@@ -4,13 +4,18 @@ The [offchain metadata migration](../../releases/dmx-offchain-v1/README.md) move
 both existing collections to the same `https://cdn.mons.shop/dmx/` JSON files.
 The [CDN media migration](../../releases/dmx-cdn-v1/README.md) established the
 `cdn.lil.org/nft/dmx/` images: NFT metadata uses PNGs; claim pages use WebPs.
-Collection addresses and NFC credentials are unchanged. Use the offchain
+Collection addresses and NFC codes are unchanged. Use the offchain
 release for current renderer identities and activation verification.
 
-The [mainnet v1 release](../../releases/dmx-mainnet-v1/README.md) activates all
-777 existing mainnet NFC links against the verified Ethereum mainnet collection.
-The original URLs and credentials are unchanged. Each holder claim mints its
+The [mainnet v1 release](../../releases/dmx-mainnet-v1/README.md) records the
+activation of all 777 existing mainnet NFC links against the verified Ethereum
+mainnet collection. The original URLs and secret codes are unchanged. Each holder claim mints its
 initial card and paired NFC receipt; redemption remains paused.
+
+The [28 November 2026 revocation](../../releases/dmx-mainnet-claim-revocation-v1/README.md)
+disabled claiming for 498 mainnet IDs and left the other 279 credentials unchanged.
+That record identifies the private ID manifest for the later owner mint; NFC
+credentials can remain revoked during owner minting.
 
 The [Sepolia v3 release](../../releases/dmx-sepolia-v3/README.md) records the
 rollout of a fresh renderer, the gas-optimized collection, and a new authorization
@@ -18,7 +23,7 @@ signer. The v2-to-v3 replacement retains all 777 existing NFC codes and URLs and
 includes retirement of the superseded deployment. Release evidence records
 which deployment, acceptance, and cleanup steps have completed.
 
-DMX has 777 initial claimable card/NFC-receipt pairs, recipient minting, signed
+DMX has 777 initial card/NFC-receipt pairs, recipient minting, signed
 redemption into future generations, configurable fee payouts, and a replaceable
 metadata renderer. The collection and EIP-712 domain name are
 `divination machina x`, the symbol is `DMX`, and the domain version is `1`.

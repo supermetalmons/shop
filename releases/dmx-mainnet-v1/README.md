@@ -1,6 +1,8 @@
 # DMX mainnet v1
 
-The DMX drop launched on **26 November 2026 (Asia/Yerevan)**. All **777 existing mainnet NFC links** are bound to the Ethereum mainnet collection and can authorize an initial card plus its NFC receipt. The links remain unchanged. Holders submit their own claim transactions and pay Ethereum gas.
+The DMX drop launched on **26 November 2026 (Asia/Yerevan)** with all **777 existing mainnet NFC links** bound and enabled for an initial card plus its NFC receipt. At launch, holders submitted their own claim transactions and paid Ethereum gas. The links remain unchanged.
+
+On **28 November 2026**, [498 mainnet claim credentials were revoked](../dmx-mainnet-claim-revocation-v1/README.md). The other 279 credentials were unchanged. The disabled IDs remain recorded privately for a later owner mint.
 
 | Deployment | Address | Creation transaction | Block |
 | --- | --- | --- | --- |
@@ -13,11 +15,13 @@ Both contracts have exact Etherscan source matches. Sourcify independently confi
 
 Renderer deployment cost **0.000143049017071395 ETH**, below its **0.0003 ETH** cap. Collection deployment cost **0.000638946542937825 ETH**, below its **0.0012 ETH** cap. Total deployment cost was **0.00078199556000922 ETH**.
 
-The active API version is `cf7c7986-b2f3-4fd7-b35b-c36544309770`. Acceptance verified all 777 credentials and all 777 unclaimed initial pairs, simulated four valid claim calls, checked mainnet wallet selection and cancellation recovery, and confirmed that public artwork remains accessible without claim credentials. Acceptance did not broadcast claim transactions. [Credential binding](credential-binding.json) · [API release](application-release.json) · [Live acceptance](live-acceptance.json) · [Browser acceptance](browser-acceptance.json)
+The launch API version was `cf7c7986-b2f3-4fd7-b35b-c36544309770`. Acceptance verified all 777 credentials and all 777 unclaimed initial pairs, simulated four valid claim calls, checked mainnet wallet selection and cancellation recovery, and confirmed that public artwork remains accessible without claim credentials. Acceptance did not broadcast claim transactions. [Credential binding](credential-binding.json) · [API release](application-release.json) · [Live acceptance](live-acceptance.json) · [Browser acceptance](browser-acceptance.json)
 
 Validation passed 93 contract tests, 88 deployment/source-verification tests, 32 mainnet credential tests, 231 Tarot/NFC frontend tests, nine gas benchmarks, both local E2E flows, all 2,341 media checks, the production build, and the strict browser credential-leak scan. [Validation](validation.json) · [Completion](completion-verification.json)
 
 ## Disable and resume
+
+These global controls do not clear the per-ID revocations recorded above.
 
 To stop issuing new claim authorizations, set `ETHEREUM_TAROT_MAINNET_ENABLED=false` in `cloud/workers/api/wrangler.jsonc`, release with `npm run deploy:api`, and verify the active API configuration and unavailable prepare response. Already issued signatures can remain valid for up to ten minutes. An immediate onchain stop requires the owner to call `setMintingPaused(true)` after simulation and transaction journaling, then verify the receipt and pause flag with three canonical confirmations.
 
