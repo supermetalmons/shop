@@ -544,6 +544,7 @@ test('the header and large artwork appear before validation and remain mounted w
 
 test('valid unclaimed links display one decorative layer per category with their card and receipt', async () => {
   mockService();
+  mock.method(Math, 'random', () => 0.99);
   const view = render(page(search(777)));
   await view.findByRole('button', { name: 'Claim' });
   assert.equal(view.getAllByRole('img').length, 2);
@@ -552,10 +553,11 @@ test('valid unclaimed links display one decorative layer per category with their
   assert.equal(view.getByRole('img', { name: 'NFC Card Receipt' }).getAttribute('src'), 'https://cdn.lil.org/nft/dmx/receipts/777.webp');
   const layers = cardLayers(view.container);
   assert.equal(layers.length, 3);
-  for (const [index, ids] of [[1, 6, 7, 10], [3, 4, 5], [2, 8, 9]].entries()) {
-    const urls = ids.map(id => `https://cdn.lil.org/nft/dmx/layers/${id}.webp`);
-    assert.ok(urls.includes(layers[index].src));
-  }
+  assert.deepEqual(layers.map(layer => [layer.dataset.layer, layer.src]), [
+    ['objects', 'https://cdn.lil.org/nft/dmx/layers/86.webp'],
+    ['full-size', 'https://cdn.lil.org/nft/dmx/layers/84.webp'],
+    ['particles', 'https://cdn.lil.org/nft/dmx/layers/85.webp'],
+  ]);
   for (const layer of layers) assert.equal(layer.alt, '');
   for (const image of view.container.querySelectorAll('main img')) assert.equal(image.getAttribute('referrerpolicy'), 'no-referrer');
   assert.equal(view.queryByRole('textbox'), null);

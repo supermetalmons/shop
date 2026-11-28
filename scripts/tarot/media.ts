@@ -7,7 +7,7 @@ export async function verifyTarotMedia(fetcher: typeof fetch = fetch) {
     ['receipts', 'png', TAROT_MAX_CARDS],
     ['receipts', 'webp', TAROT_MAX_CARDS],
     ['clean', 'webp', TAROT_MAX_CARDS],
-    ['layers', 'webp', 10],
+    ['layers', 'webp', 86],
   ] as const).flatMap(([kind, format, count]) => Array.from({ length: count }, (_, index) => ({
     url: `https://cdn.lil.org/nft/dmx/${kind}/${index + 1}.${format}`,
     contentType: `image/${format}`,
