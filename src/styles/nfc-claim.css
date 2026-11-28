@@ -199,6 +199,7 @@
 }
 
 .nfc-tarot-receipt {
+  outline: none;
   opacity: 0;
   transition: opacity 160ms ease-out;
 }
