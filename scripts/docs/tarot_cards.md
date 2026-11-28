@@ -14,7 +14,7 @@ initial card and paired NFC receipt; redemption remains paused.
 
 The [28 November 2026 revocation](../../releases/dmx-mainnet-claim-revocation-v1/README.md)
 disabled claiming for 498 mainnet IDs and left the other 279 credentials unchanged.
-That record identifies the private ID manifest for the later owner mint; NFC
+That record links the tracked ID list for the later owner mint; NFC
 credentials can remain revoked during owner minting.
 
 The [Sepolia v3 release](../../releases/dmx-sepolia-v3/README.md) records the

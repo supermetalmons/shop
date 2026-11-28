@@ -2,7 +2,7 @@
 
 The DMX drop launched on **26 November 2026 (Asia/Yerevan)** with all **777 existing mainnet NFC links** bound and enabled for an initial card plus its NFC receipt. At launch, holders submitted their own claim transactions and paid Ethereum gas. The links remain unchanged.
 
-On **28 November 2026**, [498 mainnet claim credentials were revoked](../dmx-mainnet-claim-revocation-v1/README.md). The other 279 credentials were unchanged. The disabled IDs remain recorded privately for a later owner mint.
+On **28 November 2026**, [498 mainnet claim credentials were revoked](../dmx-mainnet-claim-revocation-v1/README.md). The other 279 credentials were unchanged. The disabled IDs are tracked in that release for a later owner mint.
 
 | Deployment | Address | Creation transaction | Block |
 | --- | --- | --- | --- |

@@ -11,10 +11,10 @@ The update was applied at `2026-11-28T13:04:38.186Z`. Verification completed aft
 
 ## Later owner mint
 
-The authoritative ID list remains private at `.operations/dmx-mainnet-v1/claim-revocation-2026-11-28/admin-mint-manifest.private.json`. Its SHA-256 is `9a47cd1469a1a7618ca171bdbcc10d4c19ddc0511e3edaae7c3e69612f26ede0`.
+The authoritative later-mint list is [disabled-ids.json](disabled-ids.json), tracked in this repository. It contains exactly **498 unique numeric card IDs**, sorted ascending, with no claim codes or credentials.
 
-This manifest contains all **498 IDs** once, the chain and contract, and the completed eligibility check. No recipient has been selected. The manifest is ignored by Git and must be retained separately from a fresh checkout.
+The SHA-256 of the compact JSON array (no whitespace or trailing newline) is `5030159150aff517e4af18da135b20b704f8e2b87df332c7f56d513dde0f60fa`, matching the original disabled set. No recipient has been selected.
 
 Use owner-only `mintTo(recipient, cardIds)` with up to 50 IDs per transaction. Each initial card also mints its NFC receipt. The credentials can stay revoked. Recheck live ownership, pause state, issuance, recipients, and simulations before the later mint; this release records historical verification.
 
-The same private directory retains `completion.private.json`, SHA-256 `376f909e3eb2489bb76b7a96d9a8ffea70df36490bd0a6d744f16cb777d10ec8`. The one-off disabling scripts, raw snapshots, logs, and duplicate records were removed after verification. These two private records are the retained handoff.
+Private verification records remain under `.operations/dmx-mainnet-v1/claim-revocation-2026-11-28/`, including `completion.private.json` with SHA-256 `376f909e3eb2489bb76b7a96d9a8ffea70df36490bd0a6d744f16cb777d10ec8`. The one-off disabling tooling was removed after verification. The later-mint IDs are available from a fresh checkout through the tracked list above.
