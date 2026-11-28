@@ -70,7 +70,6 @@ function TarotCardPage({ tokenId, header, model, suspended = false, pickerOpen =
         {model.recipientError && <p id="nfc-recipient-error" className="nfc-claim-error" role="alert">{model.recipientError}</p>}
       </div>}
     </main>
-    {!compact && <span className="nfc-tarot-token-id">{tokenId}</span>}
   </>;
 }
 
