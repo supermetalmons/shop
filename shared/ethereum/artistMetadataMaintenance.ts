@@ -4,7 +4,7 @@ import { normalizeEthereumAddress } from './protocol.ts';
 import { ETHEREUM_REVEAL_CATALOG_VERSION_PATTERN, type EthereumRevealDeployment } from './revealDeployment.ts';
 
 export const ARTIST_METADATA_MAX_PAGE_SIZE = 256;
-export const ARTIST_METADATA_PLAN_PAGE_SIZE = 1024;
+const ARTIST_METADATA_PLAN_PAGE_SIZE = 1024;
 
 export type ArtistMetadataScope = {
   deploymentId: 'mainnet-v1'; chainId: 1; contractAddress: string; metadataBaseUri: 'https://cdn.mons.shop/111k/';

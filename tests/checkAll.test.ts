@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test, { type TestContext } from 'node:test';
 import { runAllChecks, runEthereumChecks, runEthereumForkChecks, runSbfChecks, runValidationCommand } from '../scripts/check-all.mjs';
 import { withValidationWorkspace } from '../scripts/shared/validationWorkspace.mjs';
@@ -61,6 +62,17 @@ test('validation copies current source and untracked lock dependencies, then cle
   }), /test failure/);
   assert.equal(existsSync(workspace), false);
   assert.equal(readFileSync(join(root, 'onchain/ethereum/fixtures/eip712.json'), 'utf8'), '{"version":1}');
+});
+
+test('isolated validation imports the real 111k and Tarot deployment dependencies', async () => {
+  let workspace = '';
+  await withValidationWorkspace(fileURLToPath(new URL('../', import.meta.url)), 'ethereum', async directory => {
+    workspace = directory;
+    const modules = ['111k-deployment.mjs', '111k-mainnet-deployment.mjs', 'tarot-deployment.mjs', 'tarot-renderer.mjs'];
+    const source = modules.map(name => `await import('./onchain/ethereum/scripts/${name}');`).join('\n');
+    execFileSync(process.execPath, ['--input-type=module', '-e', source], { cwd: directory, stdio: 'pipe' });
+  });
+  assert.equal(existsSync(workspace), false);
 });
 
 test('Ethereum validation rejects changed generated fixtures without altering the source fixture', async t => {

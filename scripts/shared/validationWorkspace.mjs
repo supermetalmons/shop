@@ -9,7 +9,9 @@ export async function withValidationWorkspace(root, kind, action) {
   const directory = mkdtempSync(join(tmpdir(), `mons-${kind}-validation-`));
   try {
     const scopes = ['package.json', 'onchain/ethereum', 'shared', 'src/ethereum/discounts', 'scripts/ethereum-metadata/lock.ts',
-      'scripts/shared/ethereum111kReleaseLocations.ts', 'scripts/shared/ownershipFile.ts'];
+      'scripts/shared/ethereum111kReleaseLocations.ts', 'scripts/shared/ownershipFile.ts', 'scripts/shared/durableFile.ts',
+      'scripts/shared/asyncD1MaintenanceQuery.ts', 'scripts/shared/commerceD1Maintenance.ts', 'scripts/shared/d1MaintenanceRunner.ts',
+      'scripts/tarot/metadata.ts', 'scripts/tarot/metadata'];
     const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...scopes],
       { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
     for (const name of new Set(files)) {
