@@ -334,8 +334,10 @@ test('generation drains pending object writes before releasing its lock after a 
   });
   mockMethod(t, fs, 'open', async (path, flags, mode) => {
     const handle = await originalOpen(path, flags, mode);
-    const close = handle.close.bind(handle);
-    t.mock.method(handle, 'close', () => { closed = true; return close(); });
+    if (path === join(directory, 'objects.jsonl.tmp')) {
+      const close = handle.close.bind(handle);
+      t.mock.method(handle, 'close', () => { closed = true; return close(); });
+    }
     return handle;
   });
   syncBuiltinESMExports();

@@ -8,6 +8,7 @@ const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const suites = {
   portable: [
+    'scripts/111k-receipts/render.test.mjs',
     'scripts/painting-canvas/render.test.mjs',
     'scripts/egg-render/publish.test.mjs',
     'scripts/egg-render/sources.test.mjs',
@@ -38,7 +39,7 @@ function checkSuiteCoverage(root) {
       else if (/\.test\.(mjs|py|swift)$|^test_.*\.py$/.test(entry.name)) discovered.add(path);
     }
   };
-  for (const directory of ['scripts/painting-canvas', 'scripts/egg-render', 'scripts/video-frames']) visit(directory);
+  for (const directory of ['scripts/111k-receipts', 'scripts/painting-canvas', 'scripts/egg-render', 'scripts/video-frames']) visit(directory);
   const missing = [...registered].filter(path => !discovered.has(path));
   const unregistered = [...discovered].filter(path => !registered.has(path));
   if (missing.length || unregistered.length) {
@@ -52,13 +53,13 @@ export async function runRendererChecks(tier = 'portable', {
   if (tier !== 'portable' && tier !== 'native') throw new Error('Renderer tier must be portable or native.');
   checkSuiteCoverage(root);
   if (tier === 'native' && platform !== 'darwin') {
-    throw new Error('Native renderer checks require macOS with Swift/Metal, Blender, FFmpeg and the pinned Mi Note runtime. Use test:renderers for portable checks.');
+    throw new Error('Native renderer checks require macOS with Swift/Metal, Blender, ImageMagick, FFmpeg and the pinned Mi Note runtime. Use test:renderers for portable checks.');
   }
   const python = env.PYTHON || 'python3';
   const blender = env.BLENDER_BIN || '/Applications/Blender.app/Contents/MacOS/Blender';
   const options = label => ({ cwd: root, env: { ...env, PYTHONDONTWRITEBYTECODE: '1' }, label });
   if (tier === 'native') {
-    for (const [command, args] of [[python, ['--version']], ['ffmpeg', ['-version']], ['ffprobe', ['-version']],
+    for (const [command, args] of [[python, ['--version']], ['magick', ['-version']], ['ffmpeg', ['-version']], ['ffprobe', ['-version']],
       ['swift', ['--version']], [blender, ['--version']]]) {
       await run(command, args, options(`Required native renderer tool: ${command}`));
     }
@@ -72,6 +73,7 @@ export async function runRendererChecks(tier = 'portable', {
     } else await run(python, ['-B', 'scripts/shared/runPythonTests.py', path], options(`Renderer tests: ${path}`));
   }
   if (tier === 'native') {
+    await run(npm, ['run', 'render:receipts', '--', '--verify'], options('Approved 111k receipt reproduction'));
     await run(npm, ['run', 'render:video-frames', '--', '--verify'], options('Approved acrylic preset verification'));
     const output = mkdtempSync(join(tmpdir(), 'mons-canvas-verification-'));
     try {

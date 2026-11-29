@@ -1,0 +1,21 @@
+{
+  "id": "111k-receipt-v1",
+  "version": 1,
+  "template": "assets/receipt-template.png",
+  "templateSha256": "3e9eb7fa287b24bbe60f7639a42c380b1c7e8ce31547cc3bbe49db5cfc9f38a6",
+  "templateDimensions": { "width": 4061, "height": 4061 },
+  "output": { "width": 2000, "height": 2000, "depth": 8, "compressionLevel": 9 },
+  "artwork": { "maximumWidth": 1038, "maximumHeight": 1038, "centerX": 1000, "centerY": 1074 },
+  "filter": "Lanczos",
+  "trim": "fully-transparent-padding",
+  "compose": "Over",
+  "imageMagick": { "version": "7.1.2-13", "quantum": "Q16-HDRI" },
+  "provenance": {
+    "approvedAt": "2026-11-28",
+    "templateName": "receipt_template.png",
+    "sampleName": "receipt_sample.png",
+    "sampleSha256": "c5e616a09247dd734c62888d5a82c0d8677ef45123447ea11994d688b46ac297",
+    "preview": "reference/layout-preview.webp",
+    "previewSha256": "a0dccac6ff0f114129a5e5c08f0e3d6f3a301a1fdc7e26d382cb793448557570"
+  }
+}

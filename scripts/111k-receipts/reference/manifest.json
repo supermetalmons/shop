@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "presetId": "111k-receipt-v1",
+  "pixelFormat": "RGBA8",
+  "templatePixelSha256": "058b5ae39ece8bc64cd3064f7a922eff393911ed19f41910afec23e7963caaf6",
+  "provenance": "Decoded pixels of the approved receipts published on 2026-11-28; downloaded read-only on 2026-11-29. Source fixtures retain the exact original alt bytes.",
+  "images": [
+    {
+      "tokenId": "2900",
+      "assetId": 9726,
+      "sourceFile": "2900.webp",
+      "sourceUrl": "https://cdn.lil.org/nft/111k/paintings/alt/9726.webp",
+      "sourceSha256": "8507c2f5d07a69d1bc9ea5efdd9f7768912358c622833e3db26906d59b945621",
+      "imageUrl": "https://cdn.lil.org/nft/111k/receipts/2900.png",
+      "publishedSha256": "0ec9e66b5f2b01482125c18ac074b4226664a45035aa58031b2ab4e1b3cc5694",
+      "outputPixelSha256": "dc9a34a2dc5e44f046bdc1d7d71e66cc90292576b8e9304054265b5f6187cd9e",
+      "placement": { "left": 519, "top": 555, "width": 962, "height": 1038 }
+    },
+    {
+      "tokenId": "13588",
+      "assetId": 67573,
+      "sourceFile": "13588.webp",
+      "sourceUrl": "https://cdn.lil.org/nft/111k/paintings/alt/67573.webp",
+      "sourceSha256": "1ed431159ebbefbfbf2f2e634a76c06a1b5e6b3bd91b37dbafd4c85801193775",
+      "imageUrl": "https://cdn.lil.org/nft/111k/receipts/13588.png",
+      "publishedSha256": "2b74b8937d4ce00f2364cd15d3c138d3661eb9f672f9f6a34ce616abf49cfb6f",
+      "outputPixelSha256": "af769d87206fbc8653d121d6869f72da501f811f4952bcce117bc69e88c383f7",
+      "placement": { "left": 481, "top": 555, "width": 1038, "height": 1038 }
+    },
+    {
+      "tokenId": "23414",
+      "assetId": 55540,
+      "sourceFile": "23414.webp",
+      "sourceUrl": "https://cdn.lil.org/nft/111k/paintings/alt/55540.webp",
+      "sourceSha256": "9c162a220e1eaffcd3cba305cf6360d714f666e275f68021f0e4ce304907cd6f",
+      "imageUrl": "https://cdn.lil.org/nft/111k/receipts/23414.png",
+      "publishedSha256": "fe3f28634ce8d896063909437c860ee57b552e5c00df2601799bb2eb6b2b2f75",
+      "outputPixelSha256": "ed49d3b03c1e1fb748b0b2c95e6715aae25e6decb1c3827778225dafc4d013b9",
+      "placement": { "left": 519, "top": 555, "width": 963, "height": 1038 }
+    }
+  ]
+}

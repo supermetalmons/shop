@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { writeOwnershipFile } from '../shared/ownershipFile.ts';
 
 async function removeOwner(path: string, marker: string): Promise<void> {
   await rm(join(path, marker), { force: true });
@@ -49,7 +50,7 @@ export async function withMetadataLock<T>(lockPath: string, work: () => Promise<
   const marker = `${id}.json`;
   let acquired = false;
   try {
-    await writeFile(join(temporary, marker), JSON.stringify({ id, pid: process.pid, host: hostname() }), { flag: 'wx' });
+    await writeOwnershipFile(join(temporary, marker), { id, pid: process.pid, host: hostname() });
     while (!acquired) {
       try {
         await rename(temporary, path);

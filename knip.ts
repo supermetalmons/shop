@@ -47,7 +47,7 @@ const config = {
         'tests/**/*.ts',
       ],
       ignoreDependencies: ['buffer', 'cloudflare'],
-      ignoreBinaries: ['mkfifo', 'solana', 'forge', 'anvil', 'cast'],
+      ignoreBinaries: ['mkfifo', 'solana', 'forge', 'anvil', 'cast', 'magick'],
       ignoreExportsUsedInFile: { type: true },
     },
     'onchain/ethereum': {

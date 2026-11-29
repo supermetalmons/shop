@@ -25,7 +25,7 @@ function project(t: TestContext) {
   write('onchain/ethereum/package.json', '{"private":true}');
   write('onchain/ethereum/fixtures/eip712.json', '{"version":1}');
   write('onchain/ethereum/src/NFT111K.sol', 'original Solidity source');
-  write('scripts/ethereum-metadata/lock.ts', 'export const withMetadataLock = async (_path, work) => work();');
+  write('scripts/ethereum-metadata/lock.ts', readFileSync(new URL('../scripts/ethereum-metadata/lock.ts', import.meta.url), 'utf8'));
   write('scripts/shared/ethereum111kReleaseLocations.ts', "import { withMetadataLock } from '../ethereum-metadata/lock.ts'; export const probe = () => withMetadataLock('test', () => 'release locations available');");
   write('onchain/ethereum/scripts/release-location-probe.mjs', "import { probe } from '../../../scripts/shared/ethereum111kReleaseLocations.ts'; process.stdout.write(await probe());");
   write('shared/removed.ts', 'removed after staging');
@@ -36,11 +36,12 @@ function project(t: TestContext) {
   execFileSync('git', ['add', '.'], { cwd: root });
   write('onchain/ethereum/src/NFT111K.sol', 'current unstaged Solidity source');
   write('shared/new.ts', 'current untracked source');
+  write('scripts/shared/ownershipFile.ts', readFileSync(new URL('../scripts/shared/ownershipFile.ts', import.meta.url), 'utf8'));
   rmSync(join(root, 'shared/removed.ts'));
   return { root, write };
 }
 
-test('validation copies current source and removes temporary changes after failure', async t => {
+test('validation copies current source and untracked lock dependencies, then cleans up after failure', async t => {
   const { root } = project(t);
   let workspace = '';
   await assert.rejects(withValidationWorkspace(root, 'ethereum', async directory => {
@@ -48,9 +49,12 @@ test('validation copies current source and removes temporary changes after failu
     assert.equal(readFileSync(join(directory, 'onchain/ethereum/src/NFT111K.sol'), 'utf8'), 'current unstaged Solidity source');
     assert.equal(readFileSync(join(directory, 'shared/new.ts'), 'utf8'), 'current untracked source');
     assert.equal(readFileSync(join(directory, 'scripts/ethereum-metadata/lock.ts'), 'utf8'),
-      'export const withMetadataLock = async (_path, work) => work();');
+      readFileSync(join(root, 'scripts/ethereum-metadata/lock.ts'), 'utf8'));
+    assert.equal(readFileSync(join(directory, 'scripts/shared/ownershipFile.ts'), 'utf8'),
+      readFileSync(join(root, 'scripts/shared/ownershipFile.ts'), 'utf8'));
     assert.equal(execFileSync(process.execPath, [join(directory, 'onchain/ethereum/scripts/release-location-probe.mjs')],
-      { encoding: 'utf8' }), 'release locations available');
+      { cwd: directory, encoding: 'utf8' }), 'release locations available');
+    assert.equal(existsSync(join(directory, 'test')), false);
     assert.equal(existsSync(join(directory, 'shared/removed.ts')), false);
     writeFileSync(join(directory, 'onchain/ethereum/fixtures/eip712.json'), 'temporary generated fixture');
     throw new Error('test failure');

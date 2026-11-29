@@ -8,7 +8,7 @@ import test from 'node:test';
 import { runRendererChecks } from '../scripts/test-renderers.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const directories = ['scripts/painting-canvas', 'scripts/egg-render', 'scripts/video-frames'];
+const directories = ['scripts/111k-receipts', 'scripts/painting-canvas', 'scripts/egg-render', 'scripts/video-frames'];
 
 function rendererTestFiles(directory: string): string[] {
   return readdirSync(join(root, directory), { withFileTypes: true }).flatMap(entry => {
@@ -31,7 +31,7 @@ test('renderer tiers execute every suite once and keep native tools outside port
   assert.ok(commands.portable.every(call => call.command === process.execPath || call.command === 'python3'));
   assert.ok(commands.portable.filter(call => call.command === 'python3').every(call => call.args[1] === 'scripts/shared/runPythonTests.py'));
   assert.equal(commands.native.filter(call => call.args.includes('test:mi-note-videos')).length, 1);
-  for (const command of ['render:video-frames', 'render:canvases']) {
+  for (const command of ['render:receipts', 'render:video-frames', 'render:canvases']) {
     assert.ok(commands.native.some(call => call.args.includes(command) && call.args.includes('--verify')));
   }
   const egg = commands.native.find(call => call.args.includes('scripts/egg-render/batch.test.py'))!;

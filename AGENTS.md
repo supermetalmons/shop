@@ -72,6 +72,30 @@ with the requested painting IDs or local images. This is the sole approved look:
 Keep all rendering headless. Do not recreate variants or change the preset unless
 the user explicitly requests a new appearance. Use `--verify` to check reproduction.
 
+## 111k receipts
+
+Use `scripts/111k-receipts/README.md` and `npm run render:receipts --` for receipt
+images. Preserve the approved template, 2000×2000 PNG output, and the saved
+artwork placement. Composite the published painting `/alt` image with its
+original proportions and transparent edges. Resolve artwork asset IDs from
+public metadata; receipt image filenames use the original NFT token ID.
+Use `--verify` to check reproduction. Change the appearance only when requested.
+
+For receipt-only Ethereum mainnet redemptions, follow
+`scripts/ethereum-receipts/README.md` and `npm run ethereum:receipts --` end to end.
+Freeze the exact holder, original token IDs, rendering manifest, uploaded image
+hashes, and gas budget before signing. The operator flow uses zero delivery fee,
+mints receipts to the holder, and creates no shipping order. Mainnet broadcasts,
+metadata publication, and any subsequent transfers require the user's explicit
+instructions for that operation. Rendering alone does not authorize them.
+
+Resume the existing operation journal after interruption. Finish canonical
+redemption verification, conditional metadata publication, and the scheduler
+observation before reporting completion. Keep signing keys in their existing
+external keystores and only credential references in private signer profiles.
+Compact an operation only after successful completion and transaction finality;
+retain full recovery journals for unfinished operations.
+
 ## 111k framed media
 
 Use the approved white acrylic presets, `08-soft-clear` and `15-high-key`,

@@ -11,7 +11,7 @@ Thumbs.db
 .env.*
 !.env.example
 
-node_modules/
+node_modules
 dist/
 .vite/
 .cache/
@@ -24,6 +24,7 @@ dist/
 /releases/111k-*/**/*assignments*.json*
 /releases/111k-*/**/*affected-samples*.json
 /output/canvas/
+/output/111k-receipts/
 /output/eggs/
 /output/video-frames/
 .wrangler/
