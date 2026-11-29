@@ -12,10 +12,15 @@ activation of all 777 existing mainnet NFC links against the verified Ethereum
 mainnet collection. The original URLs and secret codes are unchanged. Each holder claim mints its
 initial card and paired NFC receipt; redemption remains paused.
 
-The [28 November 2026 revocation](../../releases/dmx-mainnet-claim-revocation-v1/README.md)
-disabled claiming for 498 mainnet IDs and left the other 279 credentials unchanged.
-That record links the tracked ID list for the later owner mint; NFC
-credentials can remain revoked during owner minting.
+The [mainnet revocation record](../../releases/dmx-mainnet-claim-revocation-v1/README.md)
+records 498 IDs disabled on 28 November 2026, when the other 279 credentials
+were unchanged. Card 351 was also disabled on 29 November 2026, bringing the
+tracked set for a later owner mint to **499 IDs**, with **278 active credentials**
+remaining. This live database addition required no application deployment or
+global pause. Verification after the authorization expiry window confirmed all
+499 card/receipt pairs remained unissued. The record links the current tracked
+ID list for the later owner mint; NFC credentials can remain revoked during
+owner minting.
 
 The [Sepolia v3 release](../../releases/dmx-sepolia-v3/README.md) records the
 rollout of a fresh renderer, the gas-optimized collection, and a new authorization
