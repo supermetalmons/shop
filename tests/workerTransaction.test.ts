@@ -140,6 +140,143 @@ test('explicit write freezes one message, journals it before broadcast and saves
   assert.equal(statSync(path.join(f.root, '.operations')).mode & 0o777, 0o700);
 });
 
+test('Durable Object Workers use a pinned preview capability and verify expiration before clearing it', async t => {
+  const f = fixture(t);
+  writeFileSync(path.join(f.root, '.env'), 'CLOUDFLARE_API_TOKEN=preview-test-token\n');
+  const baseSnapshot = f.dependencies.client.snapshot;
+  f.dependencies.client.snapshot = async () => ({ ...await baseSnapshot(), durableObjects: { migrationTag: 'v1', bindings: [] } });
+  const previewFactory: NonNullable<NonNullable<Parameters<typeof runWorkerTransaction>[2]>['previewClient']> = ({ versionClient }) => ({
+    ...versionClient,
+    async upload(options) {
+      const version = await versionClient.upload(options);
+      assert.equal(f.journal().signerTransport, 'remote-preview');
+      assert.equal(f.journal().signerExpiresAt, options.expiresAt);
+      const message = Buffer.from(JSON.parse(f.state.bundle).messageBase64, 'base64');
+      assert.equal(createHash('sha256').update(message).digest('hex'), options.messageSha256);
+      assert.equal(JSON.parse(f.state.bundle).expiresAt, options.expiresAt);
+      const preview = { ...version, id: options.operationId, url: 'https://test-api.test.workers.dev',
+        preview: { token: 'preview-capability', expiresAt: options.expiresAt, messageSha256: options.messageSha256 } };
+      options.onVersionCreated?.(preview);
+      assert.equal(f.journal().workerVersion?.preview?.token, 'preview-capability');
+      return preview;
+    },
+    async remove() { f.state.events.push('expired'); },
+    async verifyRemoved() { return { expired: true as const, previewStatus: 410 as const, productionUnchanged: true as const }; },
+  });
+  Object.assign(f.dependencies, { previewClient: previewFactory });
+  const fetch = f.dependencies.fetch;
+  f.dependencies.fetch = async (input, init) => {
+    assert.equal(new Headers(init?.headers).get('cf-workers-preview-token'), 'preview-capability');
+    assert.equal(f.journal().workerVersion?.preview?.token, 'preview-capability');
+    return fetch(input, init);
+  };
+  const result = await f.run(true);
+  assert.equal(result.mode, 'complete');
+  assert.equal(f.journal().cleanup?.expired, true);
+  assert.equal(f.journal().workerVersion?.preview?.token, '');
+  assert.equal(f.state.sends, 1);
+  assert(f.state.events.indexOf('broadcast') < f.state.events.indexOf('expired'));
+  const receipt = readFileSync(f.receiptPath, 'utf8');
+  assert(!receipt.includes('preview-capability'));
+  assert(!receipt.includes('temporaryVersion'));
+  assert.equal(JSON.parse(receipt).worker.previewSession, f.journal().attemptId);
+  const next = { ...f.operation, id: 'next-transfer', preflight: async () => { throw new Error('Next operation reached preflight'); } };
+  await assert.rejects(f.run(true, next), /Next operation reached preflight/);
+  assert.equal(f.state.sends, 1);
+});
+
+test('signed preview failures preserve retry time and recover only matching saved operations', async t => {
+  for (const mismatch of [undefined, 'input', 'target', 'signer', 'expired'] as const) {
+    const f = fixture(t);
+    writeFileSync(path.join(f.root, '.env'), 'CLOUDFLARE_API_TOKEN=preview-test-token\n');
+    const baseSnapshot = f.dependencies.client.snapshot;
+    f.dependencies.client.snapshot = async () => ({ ...await baseSnapshot(), durableObjects: { migrationTag: 'v1', bindings: [] } });
+    let previewVersion: TemporaryWorkerVersion & { preview: NonNullable<TemporaryWorkerVersion['preview']> };
+    const previewFactory: NonNullable<NonNullable<Parameters<typeof runWorkerTransaction>[2]>['previewClient']> = ({ versionClient }) => ({
+      ...versionClient,
+      async upload(options) {
+        const version = await versionClient.upload(options);
+        previewVersion = { ...version, id: options.operationId, url: 'https://test-api.test.workers.dev',
+          preview: { token: 'preview-capability', expiresAt: options.expiresAt, messageSha256: options.messageSha256 } };
+        options.onVersionCreated?.(previewVersion);
+        return previewVersion;
+      },
+      async remove() {
+        f.state.events.push('expired');
+        f.state.blockHeight = 201;
+      },
+      async verifyRemoved() { return { expired: true as const, previewStatus: 410 as const, productionUnchanged: true as const }; },
+    });
+    Object.assign(f.dependencies, { previewClient: previewFactory });
+    const status = f.dependencies.connection.getSignatureStatuses;
+    const transientError = new Error('Interrupted before first broadcast');
+    let statusReads = 0;
+    f.dependencies.connection.getSignatureStatuses = async (...args) => {
+      if (++statusReads === 1) {
+        if (mismatch === 'expired') previewVersion.preview!.expiresAt = Date.now() - 1;
+        throw transientError;
+      }
+      return status(...args);
+    };
+    await assert.rejects(f.run(true), error => error === transientError);
+    const signed = f.journal().signed;
+    assert.ok(signed);
+    assert.equal(f.state.sends, 0);
+    assert.equal(existsSync(f.lockPath), false);
+    assert.equal(existsSync(f.lockPath.replace('/.operations/', '/.cache/')), false);
+    assert.equal(existsSync(path.join(path.dirname(f.journalPath), 'operation.lock')), false);
+    if (mismatch === 'expired') {
+      assert.equal(f.journal().cleanup?.expired, true);
+      assert.equal(f.journal().workerVersion?.preview?.token, '');
+      assert.equal(f.state.blockHeight, 201);
+      assert.equal(f.state.events.filter(event => event === 'expired').length, 1);
+      continue;
+    }
+    assert.equal(f.journal().cleanup, undefined);
+    assert.equal(f.journal().workerVersion?.preview?.token, 'preview-capability');
+    assert.ok(f.journal().workerVersion!.preview!.expiresAt > Date.now());
+    assert.equal(f.state.events.includes('expired'), false);
+    assert.equal(f.state.blockHeight, 150);
+    f.state.events.length = 0;
+    if (!mismatch) {
+      const genesis = f.dependencies.connection.getGenesisHash;
+      const genesisError = new Error('RPC genesis temporarily unavailable');
+      f.dependencies.connection.getGenesisHash = async () => { throw genesisError; };
+      await assert.rejects(f.run(true), error => error === genesisError);
+      assert.equal(f.journal().cleanup, undefined);
+      assert.equal(f.journal().workerVersion?.preview?.token, 'preview-capability');
+      assert.deepEqual(f.journal().signed, signed);
+      assert.deepEqual(f.state.events, []);
+      assert.equal(f.state.blockHeight, 150);
+      assert.equal(f.state.sends, 0);
+      assert.equal(existsSync(f.lockPath), false);
+      assert.equal(existsSync(f.lockPath.replace('/.operations/', '/.cache/')), false);
+      assert.equal(existsSync(path.join(path.dirname(f.journalPath), 'operation.lock')), false);
+      f.dependencies.connection.getGenesisHash = genesis;
+    }
+    const operation = mismatch === 'input' ? { ...f.operation,
+      instructions: [SystemProgram.transfer({ fromPubkey: f.payer.publicKey, toPubkey: f.recipient, lamports: 2 })] } : f.operation;
+    const resume = runWorkerTransaction(operation, { root: f.root, write: true,
+      cloudflare: mismatch === 'target' ? { ...f.target, workerName: 'other-api' } : f.target,
+      ...(mismatch === 'signer' ? { signerBinding: 'OTHER_SECRET' } : {}),
+    }, f.dependencies);
+    if (mismatch) {
+      await assert.rejects(resume, mismatch === 'input' ? /input differs/ : /target or signer binding differs/);
+      assert.deepEqual(f.state.events, ['expired']);
+      assert.equal(f.state.sends, 0);
+    } else {
+      assert.equal((await resume).mode, 'complete');
+      assert.deepEqual(f.state.events, ['preflight', 'validate', 'broadcast', 'verify', 'expired']);
+      assert.equal(f.state.sends, 1);
+      assert.equal(f.state.blockhashReads, 1);
+    }
+    assert.deepEqual(f.journal().signed, signed);
+    assert.equal(f.journal().cleanup?.expired, true);
+    assert.equal(f.journal().workerVersion?.preview?.token, '');
+    assert.equal(f.state.uploads, 1);
+  }
+});
+
 test('legacy Worker journals resume in place and read-only inspection creates no new operation storage', async t => {
   const f = fixture(t, true);
   assert.equal((await f.run()).mode, 'preflight');

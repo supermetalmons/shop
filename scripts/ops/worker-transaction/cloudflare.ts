@@ -5,7 +5,7 @@ const TAG_PREFIX = 'worker-tx-';
 const RESTORE_TAG_PREFIX = 'worker-source-';
 const BINDING_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/;
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+const MAX_RESPONSE_BYTES = 48 * 1024 * 1024;
 const CONFIG_FIELDS = ['compatibility_date', 'compatibility_flags', 'main_module', 'modules', 'placement', 'usage_model',
   'assets', 'exports', 'limits', 'observability', 'tail_consumers', 'logpush', 'cache_options', 'containers', 'package_dependencies'];
 
@@ -22,12 +22,20 @@ export type WorkerSnapshot = {
   compatibilityDate: string;
   compatibilityFlags: string[];
   secretNames: string[];
+  durableObjects?: DurableObjectState;
+  latestDurableObjects?: DurableObjectState;
+};
+
+type DurableObjectState = {
+  migrationTag: string;
+  bindings: Record<string, unknown>[];
 };
 
 export type TemporaryWorkerVersion = {
   id: string;
   url: string;
   operationId: string;
+  preview?: { token: string; expiresAt: number; messageSha256: string };
 };
 
 export type SourceRestoration = {
@@ -117,12 +125,6 @@ function sameDeployment(expected: WorkerSnapshot, current: Deployment): boolean 
     current.versions[0].version_id === expected.versionId && current.versions[0].percentage === 100;
 }
 
-function assertSameDeployment(expected: WorkerSnapshot, current: Deployment): void {
-  if (!sameDeployment(expected, current)) {
-    throw new Error('The production Worker deployment changed during the transaction operation.');
-  }
-}
-
 function assertSupportedSource(value: Record<string, unknown>): void {
   const sourceTag = record(value.annotations) ? value.annotations['workers/tag'] : undefined;
   if ((typeof sourceTag === 'string' && sourceTag.startsWith(TAG_PREFIX)) || value.main_module === 'worker-transaction-signer.js') {
@@ -135,15 +137,31 @@ function assertSupportedSource(value: Record<string, unknown>): void {
   const bindings = value.bindings;
   const reconciliation = value.exports_reconciliation;
   if ((migrations !== undefined && (!record(migrations) || Object.keys(migrations).length > 0)) ||
-    (migrationTag !== undefined && (typeof migrationTag !== 'string' || migrationTag.length > 0)) ||
+    (migrationTag !== undefined && typeof migrationTag !== 'string') ||
     (containers !== undefined && (!Array.isArray(containers) || containers.length > 0)) ||
     (reconciliation !== undefined && (!record(reconciliation) || ['deleted', 'renamed', 'transferred', 'transfer_pending'].some(field =>
       reconciliation[field] !== undefined && (!Array.isArray(reconciliation[field]) || reconciliation[field].length > 0)))) ||
-    (bindings !== undefined && (!Array.isArray(bindings) || bindings.some(binding => !record(binding) || binding.type === 'durable_object_namespace'))) ||
+    (bindings !== undefined && (!Array.isArray(bindings) || bindings.some(binding => !record(binding) ||
+      (binding.type === 'durable_object_namespace' && (typeof binding.name !== 'string' || !BINDING_NAME.test(binding.name) ||
+        typeof binding.class_name !== 'string' || !BINDING_NAME.test(binding.class_name) ||
+        typeof binding.namespace_id !== 'string' || !/^[0-9a-f]{32}$/i.test(binding.namespace_id)))))) ||
     (exports !== undefined && (!record(exports) || Object.values(exports).some(entry => !record(entry) ||
       !['worker', 'workflow'].includes(String(entry.type)) || (entry.state !== undefined && entry.state !== 'created') ||
       ['renamed_to', 'transferred_to', 'transfer_from', 'storage', 'container'].some(field => Object.hasOwn(entry, field)))))) {
     throw new Error('Durable Object lifecycle sources are unsupported for temporary Worker transactions.');
+  }
+}
+
+function durableObjectState(value: Record<string, unknown>): DurableObjectState | undefined {
+  const bindings = Array.isArray(value.bindings)
+    ? sortedBindings(value.bindings).filter(binding => binding.type === 'durable_object_namespace') : [];
+  const migrationTag = typeof value.migration_tag === 'string' ? value.migration_tag : '';
+  return migrationTag || bindings.length ? { migrationTag, bindings } : undefined;
+}
+
+function assertDurableObjectState(value: Record<string, unknown>, expected: DurableObjectState | undefined): void {
+  if (!isDeepStrictEqual(durableObjectState(value), expected)) {
+    throw new Error('Worker Durable Object namespace identities or migration tag changed.');
   }
 }
 
@@ -196,9 +214,23 @@ export function createWorkerVersionClient(args: {
         await response.body?.cancel();
         return null;
       }
-      const body = await response.text();
-      if (Buffer.byteLength(body) > MAX_RESPONSE_BYTES) throw new Error();
-      payload = JSON.parse(body);
+      if (!response.body) throw new Error();
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          size += value.length;
+          if (size > MAX_RESPONSE_BYTES) throw new Error();
+          chunks.push(value);
+        }
+      } finally {
+        await reader.cancel();
+        reader.releaseLock();
+      }
+      payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     } catch {
       throw new Error('Cloudflare version request failed or returned an unreadable response.');
     }
@@ -218,9 +250,17 @@ export function createWorkerVersionClient(args: {
     return deployment((await request(deploymentsPath))!.result);
   }
 
-  async function assertUnchanged(snapshot: WorkerSnapshot): Promise<void> {
+  async function productionUnchanged(snapshot: WorkerSnapshot): Promise<boolean> {
     validatePreviewSuffix(snapshot.previewSuffix, workerName);
-    assertSameDeployment(snapshot, await readDeployment());
+    if (!sameDeployment(snapshot, await readDeployment())) return false;
+    if (snapshot.durableObjects) await assertActiveSource(snapshot);
+    return true;
+  }
+
+  async function assertUnchanged(snapshot: WorkerSnapshot): Promise<void> {
+    if (!await productionUnchanged(snapshot)) {
+      throw new Error('The production Worker deployment changed during the transaction operation.');
+    }
   }
 
   async function latestVersionId(): Promise<string> {
@@ -236,12 +276,14 @@ export function createWorkerVersionClient(args: {
       throw new Error('The latest Worker version changed before upload. Retry with a fresh snapshot; no version was uploaded.');
     }
     assertSupportedSource(latest);
+    assertDurableObjectState(latest, snapshot.latestDurableObjects);
   }
 
   async function assertActiveSource(snapshot: WorkerSnapshot): Promise<void> {
     const active = (await request(`${versionsPath}/${uuid(snapshot.versionId)}`))!.result;
     if (!record(active) || active.id !== snapshot.versionId) throw new Error('Cloudflare production version identity is invalid.');
     assertSupportedSource(active);
+    assertDurableObjectState(active, snapshot.durableObjects);
   }
 
   async function findRestoration(restoreTag: string): Promise<string> {
@@ -286,6 +328,7 @@ export function createWorkerVersionClient(args: {
     const source = (await request(`${versionsPath}/${sourceVersionId}?include=modules`))!.result;
     if (!record(source) || source.id !== sourceVersionId) throw new Error('Cloudflare source version identity is invalid.');
     const configuration = sourceConfiguration(source);
+    assertDurableObjectState(source, snapshot.latestDurableObjects);
     const bindings = sortedBindings(source.bindings);
     if (!restoredId) {
       if (!options.onRestorationChange) throw new Error('Source restoration requires a durable upload marker before creating a version.');
@@ -318,7 +361,8 @@ export function createWorkerVersionClient(args: {
     const restored = (await request(`${versionsPath}/${restoredId}?include=modules`))!.result;
     if (!record(restored) || restored.id !== restoredId || !record(restored.annotations) || restored.annotations['workers/tag'] !== restoreTag ||
       !isDeepStrictEqual(configuration, sourceConfiguration(restored)) ||
-      !isDeepStrictEqual(bindings, sortedBindings(restored.bindings)) || !isDeepStrictEqual(source.env, restored.env)) {
+      !isDeepStrictEqual(bindings, sortedBindings(restored.bindings)) || !isDeepStrictEqual(source.env, restored.env) ||
+      (restored.migration_tag && restored.migration_tag !== source.migration_tag)) {
       throw new Error('Restored Worker code or resource bindings differ from the production source.');
     }
     return { id: restoredId, sourceVersionId };
@@ -338,7 +382,17 @@ export function createWorkerVersionClient(args: {
         !compatibilityFlags.every(flag => typeof flag === 'string') || !Array.isArray(version.bindings)) {
         throw new Error('Cloudflare production version configuration is invalid.');
       }
-      const previewSuffix = sourcePreviewSuffix(version.urls, versionId, workerName);
+      let previewSuffix: string;
+      if (Array.isArray(version.urls) && version.urls.length === 0) {
+        const worker = (await request(`/workers/workers/${encodeURIComponent(workerName)}`))!.result;
+        if (!record(worker) || worker.name !== workerName || !record(worker.subdomain) ||
+          worker.subdomain.previews_enabled !== true || typeof worker.subdomain.preview_url_suffix !== 'string') {
+          throw new Error('The Worker does not have Version URLs enabled.');
+        }
+        previewSuffix = validatePreviewSuffix(worker.subdomain.preview_url_suffix.replace(/^-/, ''), workerName);
+      } else {
+        previewSuffix = sourcePreviewSuffix(version.urls, versionId, workerName);
+      }
       const secretNames = version.bindings.filter(binding => record(binding) && binding.type === 'secret_text').map(binding => {
         if (!record(binding) || typeof binding.name !== 'string' || !BINDING_NAME.test(binding.name)) {
           throw new Error('Cloudflare production secret binding name is invalid.');
@@ -351,17 +405,23 @@ export function createWorkerVersionClient(args: {
       const latest = (await request(`${versionsPath}/latest`))!.result;
       if (!record(latest)) throw new Error('Cloudflare latest version metadata is invalid.');
       assertSupportedSource(latest);
+      const durableObjects = durableObjectState(version);
+      const latestDurableObjects = durableObjectState(latest);
       const result = {
         deploymentId: active.id, versionId, latestVersionId: uuid(latest.id), previewSuffix, compatibilityDate: version.compatibility_date,
         compatibilityFlags: [...compatibilityFlags] as string[], secretNames,
+        ...(durableObjects ? { durableObjects } : {}), ...(latestDurableObjects ? { latestDurableObjects } : {}),
       };
       await assertUnchanged(result);
       await assertLatestUnchanged(result);
       return result;
     },
     assertUnchanged,
+    productionUnchanged,
+    assertLatestUnchanged,
     restoreSourceLatest,
-    async upload(options: { snapshot: WorkerSnapshot; bundle: string; operationId: string; onUploadChange: (started: boolean) => void }): Promise<TemporaryWorkerVersion> {
+    async upload(options: { snapshot: WorkerSnapshot; bundle: string; operationId: string; onUploadChange: (started: boolean) => void;
+      expiresAt?: number; messageSha256?: string; onVersionCreated?: (version: TemporaryWorkerVersion) => void }): Promise<TemporaryWorkerVersion> {
       const { snapshot, bundle, operationId } = options;
       if (!bundle || Buffer.byteLength(bundle) > 8 * 1024 * 1024) throw new Error('Temporary signer bundle is empty or too large.');
       await assertUnchanged(snapshot);
@@ -371,7 +431,7 @@ export function createWorkerVersionClient(args: {
         main_module: 'worker-transaction-signer.js',
         modules: [{ name: 'worker-transaction-signer.js', content_type: 'application/javascript+module', content_base64: Buffer.from(bundle).toString('base64') }],
         ...WORKER_SIGNER_RUNTIME,
-        bindings: snapshot.secretNames.map(name => ({ name, type: 'inherit', version_id: snapshot.versionId })),
+        bindings: [{ name: signerBinding, type: 'inherit', version_id: snapshot.versionId }],
         annotations: { 'workers/tag': tag(operationId), 'workers/message': 'Temporary pinned transaction signer; do not deploy.' },
       });
       options.onUploadChange(true);
@@ -384,6 +444,11 @@ export function createWorkerVersionClient(args: {
       }
       const uploaded = parseTemporary(result!.result, operationId, snapshot, workerName);
       if (uploaded.id === snapshot.versionId) throw new Error('Cloudflare unexpectedly returned the production version for the temporary signer.');
+      options.onVersionCreated?.(uploaded);
+      if (!record(result!.result) || sourcePreviewSuffix(result!.result.urls, uploaded.id, workerName) !== snapshot.previewSuffix) {
+        throw new Error('Cloudflare did not enable the expected temporary signer Version URL.');
+      }
+      await assertUnchanged(snapshot);
       return uploaded;
     },
     async findOperation(options: { operationId: string; snapshot: WorkerSnapshot }): Promise<TemporaryWorkerVersion[]> {
@@ -456,6 +521,7 @@ export function createWorkerVersionClient(args: {
         throw new Error(`Temporary Version URL removal is not yet confirmed (HTTP ${response.status}).`);
       }
       const productionUnchanged = sameDeployment(snapshot, await readDeployment());
+      if (productionUnchanged && snapshot.durableObjects) await assertActiveSource(snapshot);
       const latest = (await request(`${versionsPath}/latest`))!.result;
       const restoredVersion = record(latest) && record(latest.annotations) &&
         latest.annotations['workers/tag'] === `${RESTORE_TAG_PREFIX}${uuid(version.operationId)}` ? uuid(latest.id) : undefined;

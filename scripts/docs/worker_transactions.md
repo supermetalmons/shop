@@ -48,10 +48,13 @@ The default fee cap is 10,000 lamports. The Worker key must be the authority,
 sole signer, and fee payer. Transactions use a v0 message without lookup tables
 or durable nonces. Additional signers are not supported.
 
-The private key stays in Cloudflare. A temporary authenticated Worker version
-contains the exact unsigned message and accepts only an empty POST to sign it.
+The private key stays in Cloudflare. A temporary authenticated signer contains
+the exact unsigned message and accepts only an empty POST to sign it.
 It accepts no caller-provided transaction or target. The runner validates the
 returned signature and message before recording and broadcasting the transaction.
+Only the selected signing secret is inherited by the temporary signer.
+
+Workers without Durable Objects use an undeployed version with a Version URL.
 Temporary versions receive no production traffic. Cleanup preserves production
 routing and removes the signer version, restoring the previously latest uploaded
 version, including staged changes, when Cloudflare requires a newer version before
@@ -59,6 +62,23 @@ deletion. A separate production deployment is recorded without invalidating
 verified removal of the signer.
 The temporary signer uses its own tested runtime settings; restoration retains
 the source Worker's original compatibility date and flags.
+
+Workers with existing Durable Objects use an authenticated remote-development
+preview because Cloudflare does not issue Version URLs for these Workers. This
+creates no Worker version or production deployment. The preview inherits only
+the selected secret from the latest configuration; active and latest identities
+are checked around upload, and the signature must match the expected authority.
+The signer has a fixed two-minute deadline recorded before upload. Recovery
+settles a matching saved transaction before waiting for that deadline. A settlement
+error before the deadline returns promptly with the signed transaction and preview
+capability preserved, so the same operation can retry without waiting for expiry. Cleanup
+verifies the exact expired response and message hash, or Cloudflare's specific
+expired-preview response after the deadline, then clears the saved capability.
+Unrelated Worker deployments or staged versions do not block verified cleanup;
+the receipt records whether production stayed unchanged.
+Cloudflare does not expose a session-deletion API: these signers are
+recorded as expired and verified inactive, not deleted. An upload with an unknown
+outcome remains pending and is never blindly repeated.
 
 New state is saved under `.operations/worker-transactions/<id>/`:
 `journal.json` retains recovery evidence and `receipt.json` records success.
@@ -76,7 +96,14 @@ Unresolved cleanup in either root blocks new operation IDs on that same Worker;
 resume the original operation to finish cleanup first. A definitively rejected
 upload that created no version does not block other operations. Temporary signer
 versions cannot serve as restoration sources, and Workers with Durable Object
-bindings or lifecycle/migration state are rejected before upload.
+bindings are supported only when their existing namespaces are fully identified
+and no migrations or declarative Durable Object exports are pending. The helper
+freezes the active and latest namespace bindings and historical migration tags,
+checks them before upload, and reports production changes during cleanup. The standalone signer contains
+no Durable Object classes, bindings, exports, or migrations and is never deployed.
+If the source has no Version URL, the helper reads the Worker's enabled preview
+settings. Version-based uploads must return the expected Version URL.
+A rejected upload is never retried with a migration or production deployment.
 
 Resume an interrupted operation with the same ID and instructions. Preserve its
 journal and resolve any uncertain upload or transaction outcome before starting

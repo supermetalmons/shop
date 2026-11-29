@@ -194,7 +194,8 @@ test('uploaded signer runtime works independently of an older production Worker 
       assert.equal(url.search, '?deploy=false');
       const body = JSON.parse(String(init.body));
       uploaded = body;
-      return response({ id: randomUUID(), annotations: body.annotations });
+      const uploadedId = randomUUID();
+      return response({ id: uploadedId, urls: [`https://${uploadedId.slice(0, 8)}-${snapshot.previewSuffix}`], annotations: body.annotations });
     },
   });
   await api.upload({ snapshot, bundle: bundle.outputFiles[0].text, operationId: randomUUID(), onUploadChange: () => {} });

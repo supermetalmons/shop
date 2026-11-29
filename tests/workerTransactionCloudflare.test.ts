@@ -55,6 +55,45 @@ test('snapshots the active production version and exposes only secret binding na
   assert.equal(calls.length, 5);
 });
 
+test('resolves an empty source URL list through enabled Worker preview settings', async () => {
+  for (const prefix of ['', '-']) {
+    let workerReads = 0;
+    const api = client((url, init) => {
+      assert.equal(init.method, undefined);
+      if (url.pathname.endsWith('/deployments')) return deployed();
+      if (url.pathname.endsWith('/workers/workers/test-worker')) {
+        workerReads++;
+        return envelope({ name: 'test-worker', subdomain: { previews_enabled: true,
+          preview_url_suffix: `${prefix}${snapshot.previewSuffix}` } });
+      }
+      return envelope(sourceMetadata(SOURCE, { urls: [] }));
+    });
+    assert.deepEqual(await api.snapshot(), snapshot);
+    assert.equal(workerReads, 1);
+  }
+});
+
+test('disabled or malformed Worker preview settings cannot supply an upload origin', async () => {
+  const worker = { name: 'test-worker', subdomain: { previews_enabled: true, preview_url_suffix: `-${snapshot.previewSuffix}` } };
+  for (const unsafe of [
+    { ...worker, name: 'another-worker' },
+    { ...worker, subdomain: { ...worker.subdomain, previews_enabled: false } },
+    { ...worker, subdomain: {} },
+    { ...worker, subdomain: { ...worker.subdomain, previews_enabled: 'true' } },
+    ...[`--${snapshot.previewSuffix}`, '-another-worker.test-account.workers.dev', `-${snapshot.previewSuffix}.example`,
+      `https://${snapshot.previewSuffix}`, `-${snapshot.previewSuffix}/sign`, null].map(preview_url_suffix =>
+      ({ ...worker, subdomain: { ...worker.subdomain, preview_url_suffix } })),
+  ]) {
+    const api = client((url, init) => {
+      assert.equal(init.method, undefined);
+      if (url.pathname.endsWith('/deployments')) return deployed();
+      if (url.pathname.endsWith('/workers/workers/test-worker')) return envelope(unsafe);
+      return envelope(sourceMetadata(SOURCE, { urls: [] }));
+    });
+    await assert.rejects(api.snapshot(), /preview|Version URL|Worker.*(invalid|match)/i);
+  }
+});
+
 test('normalizes omitted compatibility flags while rejecting malformed supplied values', async () => {
   for (const flags of [undefined, [], null, 'nodejs_compat', {}, [false], ['nodejs_compat', 1]]) {
     const api = client((url, init) => {
@@ -75,7 +114,7 @@ test('normalizes omitted compatibility flags while rejecting malformed supplied 
   }
 });
 
-test('supports another Worker and signing binding without an RPC secret or trusted upload URL', async () => {
+test('supports another Worker and signing binding without an RPC secret', async () => {
   const alternate = { accountId: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', workerName: 'maintenance-worker' };
   const alternateSuffix = 'maintenance-worker.another-account.workers.dev';
   const api = createWorkerVersionClient({ token: 'private-token', target: alternate, signerBinding: 'MaintenanceKey', fetch: async (input, init) => {
@@ -88,7 +127,7 @@ test('supports another Worker and signing binding without an RPC secret or trust
     if (init?.method === 'POST') {
       const body = JSON.parse(String(init.body));
       assert.deepEqual(body.bindings, [{ name: 'MaintenanceKey', type: 'inherit', version_id: SOURCE }]);
-      return envelope({ ...temporaryResult(), urls: ['https://untrusted.example/sign'] });
+      return envelope({ ...temporaryResult(), urls: [`https://${TEMP.slice(0, 8)}-${alternateSuffix}`] });
     }
     return envelope({ id: SOURCE, urls: [`https://${SOURCE.slice(0, 8)}-${alternateSuffix}`],
       compatibility_date: snapshot.compatibilityDate, compatibility_flags: snapshot.compatibilityFlags,
@@ -150,7 +189,7 @@ test('uploads a compatible signer independently of an older source runtime', asy
     assert.equal(url.search, '?deploy=false');
     assert.equal(init.method, 'POST');
     const body = JSON.parse(String(init.body));
-    assert.deepEqual(body.bindings, snapshot.secretNames.map(name => ({ name, type: 'inherit', version_id: SOURCE })));
+    assert.deepEqual(body.bindings, [{ name: 'COSIGNER_SECRET', type: 'inherit', version_id: SOURCE }]);
     assert.equal(body.main_module, 'worker-transaction-signer.js');
     assert.equal(Buffer.from(body.modules[0].content_base64, 'base64').toString(), 'export default {};');
     assert.equal(body.modules[0].content_type, 'application/javascript+module');
@@ -175,6 +214,17 @@ test('refuses upload if production changes between snapshot and mutation', async
     onUploadChange: () => assert.fail('Upload marker changed before preflight passed') }), /deployment changed/);
 });
 
+test('cleanup can report a different production deployment without treating API failures as drift', async () => {
+  const changed = client((url, init) => {
+    assert.equal(init.method, undefined);
+    assert.ok(url.pathname.endsWith('/deployments'));
+    return deployed(RESTORED, RESTORED);
+  });
+  assert.equal(await changed.productionUnchanged(snapshot), false);
+  const unavailable = client(() => Response.json({ success: false }, { status: 503 }));
+  await assert.rejects(unavailable.productionUnchanged(snapshot), /HTTP 503/);
+});
+
 test('refuses a signer upload when another version was staged after the snapshot', async () => {
   const api = client((url, init) => {
     assert.notEqual(init.method, 'POST');
@@ -190,6 +240,71 @@ function sourceMetadata(id = SOURCE, additions: Record<string, unknown> = {}) {
     compatibility_date: snapshot.compatibilityDate, compatibility_flags: snapshot.compatibilityFlags,
     bindings: snapshot.secretNames.map(name => ({ name, type: 'secret_text' })), ...additions };
 }
+
+const resolvedDurableObject = {
+  name: 'STATE', type: 'durable_object_namespace', class_name: 'State', namespace_id: 'a'.repeat(32),
+};
+
+test('historical migrations and resolved Durable Objects permit an isolated signer with only its selected key', async () => {
+  const durableObjects = { migrationTag: 'state-v1', bindings: [resolvedDurableObject] };
+  const source = sourceMetadata(SOURCE, {
+    migration_tag: durableObjects.migrationTag,
+    bindings: [...snapshot.secretNames.map(name => ({ name, type: 'secret_text' })), resolvedDurableObject],
+  });
+  let posts = 0;
+  const api = client((url, init) => {
+    if (url.pathname.endsWith('/deployments')) return deployed();
+    if (init.method === 'POST') {
+      posts++;
+      assert.equal(url.search, '?deploy=false');
+      const body = JSON.parse(String(init.body));
+      assert.equal(body.main_module, 'worker-transaction-signer.js');
+      assert.deepEqual(body.modules, [{ name: 'worker-transaction-signer.js', content_type: 'application/javascript+module',
+        content_base64: Buffer.from('export default {};').toString('base64') }]);
+      assert.deepEqual(body.bindings, [{ name: 'COSIGNER_SECRET', type: 'inherit', version_id: SOURCE }]);
+      for (const field of ['migration_tag', 'migrations', 'exports', 'exports_reconciliation', 'containers']) assert.equal(Object.hasOwn(body, field), false);
+      return envelope(temporaryResult());
+    }
+    if (url.pathname.endsWith(`/${TEMP}`)) return envelope(temporaryResult());
+    return envelope(source);
+  });
+  const captured = await api.snapshot();
+  assert.deepEqual(captured, { ...snapshot, durableObjects, latestDurableObjects: durableObjects });
+  assert.deepEqual(await api.upload({ snapshot: captured, bundle: 'export default {};', operationId: OPERATION,
+    onUploadChange: () => {} }), temporary);
+  assert.equal(posts, 1);
+});
+
+test('active and latest Durable Object identities are frozen independently and rechecked before upload', async () => {
+  const activeObjects = { migrationTag: 'active-v1', bindings: [resolvedDurableObject] };
+  const stagedObjects = { migrationTag: 'staged-v2', bindings: [{ ...resolvedDurableObject, namespace_id: 'b'.repeat(32) }] };
+  for (const placement of ['active', 'latest'] as const) {
+    for (const field of ['migrationTag', 'namespace_id', 'class_name', 'name'] as const) {
+      let changed = false;
+      const active = sourceMetadata(SOURCE, { migration_tag: activeObjects.migrationTag,
+        bindings: [...snapshot.secretNames.map(name => ({ name, type: 'secret_text' })), ...activeObjects.bindings] });
+      const staged = sourceMetadata(RESTORED, { migration_tag: stagedObjects.migrationTag,
+        bindings: [...snapshot.secretNames.map(name => ({ name, type: 'secret_text' })), ...stagedObjects.bindings] });
+      const api = client((url, init) => {
+        assert.notEqual(init.method, 'POST');
+        if (url.pathname.endsWith('/deployments')) return deployed();
+        const isLatest = url.pathname.endsWith('/latest');
+        const source = isLatest ? staged : active;
+        if (!changed || (isLatest ? 'latest' : 'active') !== placement) return envelope(source);
+        if (field === 'migrationTag') return envelope({ ...source, migration_tag: 'changed-v3' });
+        const value = field === 'namespace_id' ? 'c'.repeat(32) : field === 'class_name' ? 'OtherState' : 'OTHER_STATE';
+        return envelope({ ...source, bindings: source.bindings.map(binding => binding.type === 'durable_object_namespace'
+          ? { ...binding, [field]: value } : binding) });
+      });
+      const captured = await api.snapshot();
+      assert.deepEqual(captured, { ...snapshot, latestVersionId: RESTORED,
+        durableObjects: activeObjects, latestDurableObjects: stagedObjects });
+      changed = true;
+      await assert.rejects(api.upload({ snapshot: captured, bundle: 'export default {};', operationId: OPERATION,
+        onUploadChange: () => assert.fail('Changed Durable Object identity must fail before marking an upload.') }), /Durable Object|fingerprint|changed/i);
+    }
+  }
+});
 
 function guardedSources(active: Record<string, unknown>, latest: Record<string, unknown>) {
   let posts = 0;
@@ -226,7 +341,7 @@ test('active and staged Durable Object lifecycle metadata blocks signing before 
     { migrations: { old_tag: 'v1', new_tag: 'v2', renamed_classes: [{ from: 'OldState', to: 'NewState' }] } },
     { migrations: { new_sqlite_classes: ['NewState'] } },
     { migrations: null }, { migrations: [] }, { migrations: 'v2' },
-    { migration_tag: 'v2' }, { migration_tag: null },
+    { migration_tag: null }, { migration_tag: 2 },
     { exports: { State: { type: 'durable-object', storage: 'sqlite' } } },
     { exports: { State: { type: 'durable_object', state: 'deleted' } } },
     { exports: { State: { type: 'worker', state: 'deleted' } } },
@@ -240,6 +355,11 @@ test('active and staged Durable Object lifecycle metadata blocks signing before 
     { exports_reconciliation: { deleted: null } }, { exports_reconciliation: { renamed: {} } },
     { exports_reconciliation: null },
     { bindings: [{ name: 'REMOTE_STATE', type: 'durable_object_namespace', script_name: 'other-worker' }] },
+    { bindings: [{ name: 'STATE', type: 'durable_object_namespace', class_name: 'State' }] },
+    { bindings: [{ name: 'STATE', type: 'durable_object_namespace', namespace_id: 'a'.repeat(32) }] },
+    { bindings: [{ name: 'invalid name', type: 'durable_object_namespace', class_name: 'State', namespace_id: 'a'.repeat(32) }] },
+    { bindings: [{ name: 'STATE', type: 'durable_object_namespace', class_name: '../State', namespace_id: 'a'.repeat(32) }] },
+    { bindings: [{ name: 'STATE', type: 'durable_object_namespace', class_name: 'State', namespace_id: 'invalid' }] },
     { containers: [{ class_name: 'State' }] }, { containers: {} },
   ];
   for (const unsafe of unsupported) {
@@ -381,6 +501,17 @@ test('uncertain upload responses retain pending markers, including malformed suc
   }
 });
 
+test('a successful upload without the exact expected Version URL remains unresolved', async () => {
+  for (const urls of [undefined, [], ['https://untrusted.example/sign'],
+    [`${temporary.url}/sign`], [`${temporary.url}.example`],
+    [`https://${SOURCE.slice(0, 8)}-${snapshot.previewSuffix}`]]) {
+    const f = uploadAttempt('signer', () => envelope({ ...temporaryResult(), urls }));
+    await assert.rejects(f.run(), /Version URL|preview|URL/i);
+    assert.deepEqual(f.state(), { started: true, posts: 1 });
+    assert.deepEqual(f.changes, [true]);
+  }
+});
+
 test('recovers a lost upload response using the exact operation tag', async () => {
   const api = client((url, init) => {
     assert.equal(init.method, undefined);
@@ -446,6 +577,59 @@ test('API failures never expose response messages or transport error credentials
   await assert.rejects(broken.snapshot(), error => error instanceof Error && !error.message.includes('private-token') && !error.message.includes('https://'));
 });
 
+test('restores and verifies source modules larger than sixteen MiB', async () => {
+  const content = Buffer.from(`export default {};\n//${' '.repeat(13 * 1024 * 1024)}`).toString('base64');
+  assert.ok(content.length > 16 * 1024 * 1024);
+  const source = { ...sourceMetadata(SOURCE),
+    modules: [{ name: 'index.js', content_type: 'application/javascript+module', content_base64: content }],
+  };
+  let uploads = 0;
+  const api = client((url, init) => {
+    if (url.pathname.endsWith('/latest')) return envelope(temporaryResult());
+    if (url.pathname.endsWith(`/${SOURCE}`)) {
+      assert.equal(url.searchParams.get('include'), 'modules');
+      return envelope(source);
+    }
+    if (url.pathname.endsWith(`/${RESTORED}`)) return envelope({ ...source, id: RESTORED,
+      annotations: { 'workers/tag': `worker-source-${OPERATION}` } });
+    assert.equal(init.method, 'POST');
+    assert.equal(url.search, '?deploy=false');
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.modules[0].content_base64, content);
+    assert.equal(body.modules.length, 1);
+    uploads++;
+    return envelope({ id: RESTORED, annotations: body.annotations });
+  });
+  assert.deepEqual(await api.restoreSourceLatest({ snapshot, operationId: OPERATION, onRestorationChange: () => {} }),
+    { id: RESTORED, sourceVersionId: SOURCE });
+  assert.equal(uploads, 1);
+});
+
+test('stops and cancels an oversized source response before buffering or parsing its remainder', async () => {
+  const chunk = new Uint8Array(1024 * 1024).fill(32);
+  let pulls = 0;
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls++;
+      assert.ok(pulls <= 49, 'Reader continued past the first over-limit chunk.');
+      controller.enqueue(chunk);
+    },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 });
+  const api = client((url, init) => {
+    assert.equal(init.method, undefined);
+    assert.ok(url.pathname.endsWith(`/${SOURCE}`));
+    assert.equal(url.searchParams.get('include'), 'modules');
+    return new Response(stream, { headers: { 'content-type': 'application/json' } });
+  });
+  await assert.rejects(api.restoreSourceLatest({ snapshot, operationId: OPERATION,
+    restoration: { started: true, versionId: RESTORED } }), /version request failed or returned an unreadable response/);
+  assert.equal(pulls, 49);
+  assert.equal(cancelled, true);
+  assert.equal(stream.locked, false);
+});
+
 test('copies the exact production source and every resource binding before deleting a latest temporary version', async () => {
   const sourceSnapshot = { ...snapshot, compatibilityDate: '2025-01-01', compatibilityFlags: [] };
   const source = {
@@ -490,6 +674,81 @@ test('copies the exact production source and every resource binding before delet
   assert.deepEqual(restorationChanges, [{ started: true }, { started: true, versionId: RESTORED }]);
   assert.ok(events.indexOf('POST versions') < events.indexOf(`DELETE ${TEMP}`));
   assert.ok(events.includes(`GET ${RESTORED}`));
+});
+
+test('restores original Durable Object code and resolved bindings without replaying historical migrations', async () => {
+  const durableObjects = { migrationTag: 'state-v1', bindings: [resolvedDurableObject] };
+  const sourceSnapshot = { ...snapshot, durableObjects, latestDurableObjects: durableObjects };
+  const source = { ...sourceMetadata(SOURCE),
+    migration_tag: durableObjects.migrationTag,
+    modules: [
+      { name: 'index.js', content_type: 'application/javascript+module', content_base64: Buffer.from('export { State } from "./state.js"; export default {};').toString('base64') },
+      { name: 'state.js', content_type: 'application/javascript+module', content_base64: Buffer.from('export class State {}').toString('base64') },
+    ],
+    bindings: [{ name: 'COSIGNER_SECRET', type: 'secret_text' }, resolvedDurableObject,
+      { name: 'FEATURE', type: 'plain_text', text: 'true' }],
+  };
+  const restored = { ...source, id: RESTORED, migration_tag: undefined, annotations: { 'workers/tag': `worker-source-${OPERATION}` } };
+  let verified = false;
+  let deleted = false;
+  const changes: SourceRestoration[] = [];
+  const api = client((url, init) => {
+    if (url.pathname.endsWith('/deployments')) return deployed();
+    if (url.pathname.endsWith('/latest')) return envelope(temporaryResult());
+    if (url.pathname.endsWith(`/${SOURCE}`)) return envelope(source);
+    if (url.pathname.endsWith(`/${RESTORED}`)) { verified = true; return envelope(restored); }
+    if (init.method === 'POST') {
+      assert.equal(url.search, '?deploy=false');
+      const body = JSON.parse(String(init.body));
+      assert.deepEqual(body.modules, source.modules);
+      assert.equal(body.main_module, source.main_module);
+      assert.deepEqual(body.bindings, [
+        { name: 'COSIGNER_SECRET', type: 'inherit', version_id: SOURCE },
+        { name: 'FEATURE', type: 'inherit', version_id: SOURCE },
+        { name: 'STATE', type: 'inherit', version_id: SOURCE },
+      ]);
+      for (const field of ['migration_tag', 'migrations', 'exports_reconciliation']) assert.equal(Object.hasOwn(body, field), false);
+      assert.deepEqual(changes, [{ started: true }]);
+      return envelope({ id: RESTORED, annotations: body.annotations });
+    }
+    assert.ok(url.pathname.endsWith(`/${TEMP}`));
+    if (init.method === 'DELETE') { assert.equal(verified, true); deleted = true; return envelope(null); }
+    return envelope(temporaryResult());
+  });
+  await api.remove({ snapshot: sourceSnapshot, version: temporary, onRestorationChange: state => changes.push(state) });
+  assert.equal(deleted, true);
+  assert.deepEqual(changes, [{ started: true }, { started: true, versionId: RESTORED }]);
+});
+
+test('restoration refuses changed frozen or cloned Durable Object identity', async () => {
+  const durableObjects = { migrationTag: 'state-v1', bindings: [resolvedDurableObject] };
+  const sourceSnapshot = { ...snapshot, durableObjects, latestDurableObjects: durableObjects };
+  const source = sourceMetadata(SOURCE, {
+    migration_tag: durableObjects.migrationTag,
+    modules: [{ name: 'index.js', content_type: 'application/javascript+module', content_base64: 'YQ==' }],
+    bindings: [{ name: 'COSIGNER_SECRET', type: 'secret_text' }, resolvedDurableObject],
+  });
+  for (const placement of ['source', 'clone'] as const) {
+    for (const changes of [
+      { migration_tag: 'different-v2' },
+      { bindings: [{ name: 'COSIGNER_SECRET', type: 'secret_text' }, { ...resolvedDurableObject, namespace_id: 'b'.repeat(32) }] },
+      { bindings: [{ name: 'COSIGNER_SECRET', type: 'secret_text' }, { ...resolvedDurableObject, class_name: 'OtherState' }] },
+      { bindings: [{ name: 'COSIGNER_SECRET', type: 'secret_text' }] },
+    ]) {
+      const clone = { ...source, id: RESTORED, annotations: { 'workers/tag': `worker-source-${OPERATION}` },
+        ...(placement === 'clone' ? changes : {}) };
+      const api = client((url, init) => {
+        assert.equal(init.method, undefined);
+        if (url.pathname.endsWith('/latest')) return envelope(temporaryResult());
+        if (url.pathname.endsWith(`/${SOURCE}`)) return envelope({ ...source, ...(placement === 'source' ? changes : {}) });
+        assert.ok(url.pathname.endsWith(`/${RESTORED}`));
+        return envelope(clone);
+      });
+      await assert.rejects(api.restoreSourceLatest({ snapshot: sourceSnapshot, operationId: OPERATION,
+        ...(placement === 'clone' ? { restoration: { started: true, versionId: RESTORED } } : {}),
+        onRestorationChange: () => assert.fail('Changed Durable Object source cannot be cloned.') }), /Durable Object|fingerprint|changed|differ from the production source/i);
+    }
+  }
 });
 
 test('preserves staged latest during cleanup after production rolls back while the signer remains latest', async () => {

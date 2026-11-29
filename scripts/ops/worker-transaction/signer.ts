@@ -1,5 +1,5 @@
 import { Buffer } from 'buffer';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { Keypair, MessageV0, VersionedTransaction } from '@solana/web3.js';
 import bs58 from 'bs58';
 import { assertSignedTransaction, assertUnsignedTransaction } from './transaction.ts';
@@ -39,11 +39,13 @@ export function createWorkerTransactionSigner(
   const message = MessageV0.deserialize(messageBytes);
   if (!Buffer.from(message.serialize()).equals(messageBytes)) throw new Error('Embedded message is not canonical.');
   assertUnsignedTransaction(new VersionedTransaction(message), authority);
+  const messageSha256 = createHash('sha256').update(messageBytes).digest('hex');
   const expectedToken = Buffer.from(tokenHash, 'hex');
   const now = dependencies.now ?? Date.now;
   return {
     async fetch(request: Request, env: Record<string, string>): Promise<Response> {
-      const respond = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+      const respond = (body: unknown, status = 200) => Response.json(body, { status,
+        headers: { 'Cache-Control': 'no-store', 'X-Worker-Transaction-Message-Sha256': messageSha256 } });
       const url = new URL(request.url);
       if (url.pathname !== '/sign' || request.method !== 'POST') return respond({ error: 'not-found' }, 404);
       if (now() >= expiresAt) return respond({ error: 'expired' }, 410);

@@ -11,6 +11,7 @@ import { createScriptSolanaConnection } from '../../shared/solanaRpcEnvironment.
 import { operationPathCandidates, prepareOperationPath, resolveOperationPath } from '../../shared/operationLocations.ts';
 import { writeDurableFile } from '../../shared/durableFile.ts';
 import { createWorkerVersionClient, type WorkerSnapshot, type TemporaryWorkerVersion, type SourceRestoration } from './cloudflare.ts';
+import { createWorkerPreviewClient } from './preview.ts';
 import { assertSignedTransaction, buildTransaction } from './transaction.ts';
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
@@ -35,8 +36,13 @@ export type WorkerTransactionOptions = {
   signerBinding?: string;
 };
 
-type Client = ReturnType<typeof createWorkerVersionClient>;
-type Cleanup = Awaited<ReturnType<Client['verifyRemoved']>>;
+type VersionClient = ReturnType<typeof createWorkerVersionClient>;
+type Cleanup = (Awaited<ReturnType<VersionClient['verifyRemoved']>> & { expired?: never }) |
+  { expired: true; absent?: never; restoredVersion?: never; previewStatus: number; productionUnchanged: boolean };
+type Client = Omit<VersionClient, 'verifyRemoved' | 'upload'> & {
+  upload(options: Parameters<VersionClient['upload']>[0] & { expiresAt: number; messageSha256: string }): Promise<TemporaryWorkerVersion>;
+  verifyRemoved(options: Parameters<VersionClient['verifyRemoved']>[0]): Promise<Cleanup>;
+};
 type Prepared = { transactionBase64: string; blockhash: string; lastValidBlockHeight: number; slot: number };
 export type WorkerTransactionJournal = {
   version: 1;
@@ -45,6 +51,8 @@ export type WorkerTransactionJournal = {
   attemptId: string;
   target: { accountId: string; workerName: string };
   signerBinding: string;
+  signerTransport?: 'remote-preview';
+  signerExpiresAt?: number;
   snapshot: WorkerSnapshot;
   prepared: Prepared;
   uploadStarted: boolean;
@@ -57,13 +65,14 @@ export type WorkerTransactionJournal = {
 
 type Dependencies = {
   connection?: Connection;
-  client?: Client;
+  client?: VersionClient;
+  previewClient?: typeof createWorkerPreviewClient;
   bundle?: typeof signerBundle;
   fetch?: typeof fetch;
   wait?: (milliseconds: number) => Promise<void>;
 };
 
-function hash(value: string): string { return createHash('sha256').update(value).digest('hex'); }
+function hash(value: string | Uint8Array): string { return createHash('sha256').update(value).digest('hex'); }
 
 function operationIntent(operation: WorkerTransactionOperation) {
   if (!/^[a-z][a-z0-9-]{0,63}$/.test(operation.id) || !Object.hasOwn(GENESIS, operation.cluster)) throw new Error('Invalid operation ID or cluster.');
@@ -142,7 +151,8 @@ function assertNoPendingWorkerCleanup(root: string, operationId: string, target:
       throw new Error(`Invalid Worker cleanup journal ${file}; preserve it for inspection.`);
     }
     if (pending.target.accountId.toLowerCase() === target.accountId.toLowerCase() && pending.target.workerName === target.workerName &&
-      pending.cleanup?.absent !== true &&
+      !(pending.cleanup && (('absent' in pending.cleanup && pending.cleanup.absent === true) ||
+        ('expired' in pending.cleanup && pending.cleanup.expired === true))) &&
       (pending.uploadStarted !== false || pending.workerVersion || pending.signed || pending.restoration?.started)) {
       throw new Error(`Operation ${name} has unresolved Worker cleanup. Resume that operation before starting another for ${target.workerName}.`);
     }
@@ -189,6 +199,7 @@ async function cleanupWorkerTransaction(client: Client, journal: WorkerTransacti
   await client.remove({ snapshot: journal.snapshot, version, restoration: journal.restoration,
     onRestorationChange: state => { journal.restoration = state; persist(); } });
   journal.cleanup = await client.verifyRemoved({ snapshot: journal.snapshot, version });
+  if (journal.workerVersion.preview) journal.workerVersion.preview.token = '';
   persist();
 }
 
@@ -268,6 +279,7 @@ export async function runWorkerTransaction(operation: WorkerTransactionOperation
   const operationLock = acquireWorkerTransactionLock(operationLockPath);
   const locks: Array<{ path: string; descriptor: number }> = [];
   let targetLocked = false;
+  let settlementPending = false;
   let client: Client | undefined;
   const persist = () => save(journalPath, journal);
   try {
@@ -278,7 +290,10 @@ export async function runWorkerTransaction(operation: WorkerTransactionOperation
     const target = { ...selectedTarget, accountId: selectedTarget.accountId.toLowerCase() };
     const signerBinding = journal?.signerBinding ?? options.signerBinding ?? 'COSIGNER_SECRET';
     if (!/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/.test(signerBinding)) throw new Error('Invalid signer binding name.');
-    client = dependencies.client ?? createWorkerVersionClient({ token: cloudflareToken(root), target, signerBinding });
+    const versionClient = dependencies.client ?? createWorkerVersionClient({ token: cloudflareToken(root), target, signerBinding });
+    const previewClient = () => (dependencies.previewClient ?? createWorkerPreviewClient)({ versionClient,
+      token: cloudflareToken(root), target, signerBinding });
+    client = journal?.signerTransport === 'remote-preview' ? previewClient() : versionClient;
     for (const lockPath of operationPathCandidates(root, `worker-transactions/locks/${target.accountId}-${target.workerName}.lock`).reverse()) {
       prepareOperationPath(root, lockPath);
       const descriptor = acquireWorkerTransactionLock(lockPath);
@@ -289,10 +304,14 @@ export async function runWorkerTransaction(operation: WorkerTransactionOperation
     targetLocked = true;
     if (journal) {
       if (journal.version !== 1 || journal.operationId !== operation.id) throw new Error('Invalid operation journal.');
-      if (!journal.cleanup) await cleanupWorkerTransaction(client, journal, persist);
-      if ((options.cloudflare && (options.cloudflare.accountId.toLowerCase() !== target.accountId || options.cloudflare.workerName !== target.workerName)) ||
-        (options.signerBinding && options.signerBinding !== signerBinding)) throw new Error('Worker target or signer binding differs from the recorded journal.');
+      const targetMismatch = (options.cloudflare && (options.cloudflare.accountId.toLowerCase() !== target.accountId || options.cloudflare.workerName !== target.workerName)) ||
+        (options.signerBinding && options.signerBinding !== signerBinding);
+      const settleBeforeCleanup = journal.signerTransport === 'remote-preview' && journal.signed &&
+        journal.intentHash === intentHash && !targetMismatch;
+      if (!journal.cleanup && !settleBeforeCleanup) await cleanupWorkerTransaction(client, journal, persist);
+      if (targetMismatch) throw new Error('Worker target or signer binding differs from the recorded journal.');
       if (journal.intentHash !== intentHash) throw new Error('Operation input differs from its recorded journal; cleanup completed before refusing submission.');
+      settlementPending = Boolean(settleBeforeCleanup);
       if (!journal.signed) {
         const archive = path.join(directory, `${journal.attemptId}.json`);
         if (operation.id === 'locks') save(archive, journal);
@@ -305,19 +324,27 @@ export async function runWorkerTransaction(operation: WorkerTransactionOperation
     if (await connection.getGenesisHash() !== GENESIS[operation.cluster]) throw new Error('RPC cluster mismatch.');
     if (!journal) {
       const snapshot = await client.snapshot();
+      const remotePreview = Boolean(snapshot.durableObjects || snapshot.latestDurableObjects);
+      client = remotePreview ? previewClient() : versionClient;
       const { prepared } = await prepare(operation, connection);
       const unsigned = VersionedTransaction.deserialize(Buffer.from(prepared.transactionBase64, 'base64'));
       const token = randomBytes(32).toString('hex');
+      const signerExpiresAt = Date.now() + (remotePreview ? 120_000 : 15 * 60_000);
       const bundle = await (dependencies.bundle ?? signerBundle)({ messageBase64: Buffer.from(unsigned.message.serialize()).toString('base64'),
-        authority: operation.authority, signerBinding, tokenHash: hash(token), expiresAt: Date.now() + 15 * 60_000 });
-      journal = { version: 1, operationId: operation.id, intentHash, attemptId: randomUUID(), target, signerBinding, snapshot, prepared, uploadStarted: false };
+        authority: operation.authority, signerBinding, tokenHash: hash(token), expiresAt: signerExpiresAt });
+      journal = { version: 1, operationId: operation.id, intentHash, attemptId: randomUUID(), target, signerBinding, snapshot, prepared, uploadStarted: false,
+        signerExpiresAt, ...(remotePreview ? { signerTransport: 'remote-preview' } : {}) };
       persist();
       journal.workerVersion = await client.upload({ snapshot, bundle, operationId: journal.attemptId,
-        onUploadChange: started => { journal!.uploadStarted = started; persist(); } });
+        expiresAt: signerExpiresAt, messageSha256: hash(unsigned.message.serialize()),
+        onUploadChange: started => { journal!.uploadStarted = started; persist(); },
+        onVersionCreated: version => { journal!.workerVersion = version; persist(); } });
       persist();
       await client.assertUnchanged(snapshot);
       const response = await (dependencies.fetch ?? fetch)(`${journal.workerVersion.url}/sign`, {
-        method: 'POST', headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(20_000) });
+        method: 'POST', headers: { Authorization: `Bearer ${token}`,
+          ...(journal.workerVersion.preview ? { 'cf-workers-preview-token': journal.workerVersion.preview.token } : {}) },
+        redirect: 'error', signal: AbortSignal.timeout(20_000) });
       if (!response.ok) throw new Error(`Temporary signer returned HTTP ${response.status}.`);
       const result = await response.json() as { signature?: string };
       if (typeof result.signature !== 'string' || result.signature.length > 100) throw new Error('Invalid signer response.');
@@ -326,15 +353,20 @@ export async function runWorkerTransaction(operation: WorkerTransactionOperation
       journal.signed = { transactionBase64: Buffer.from(unsigned.serialize()).toString('base64'), signature };
       persist();
     }
+    settlementPending = true;
     await settleWorkerTransaction(operation, connection, journal, persist, dependencies.wait);
+    settlementPending = false;
     if (!journal.cleanup) await cleanupWorkerTransaction(client, journal, persist);
     const receipt = { operationId: operation.id, intentHash, intent, signature: journal.signed!.signature, finalizedSlot: journal.finalized!.slot,
       feeLamports: journal.finalized!.feeLamports, worker: { target, sourceVersion: journal.snapshot.versionId, previousLatestVersion: journal.snapshot.latestVersionId,
-        temporaryVersion: journal.workerVersion?.id, ...journal.cleanup } };
+        ...(journal.workerVersion?.preview ? { previewSession: journal.workerVersion.operationId, signerExpiresAt: journal.signerExpiresAt }
+          : { temporaryVersion: journal.workerVersion?.id }), ...journal.cleanup } };
     save(path.join(directory, 'receipt.json'), receipt);
     return { mode: 'complete' as const, ...receipt };
   } finally {
-    try { if (journal && !journal.cleanup && client && targetLocked) await cleanupWorkerTransaction(client, journal, persist); }
+    const preservePreviewRetry = settlementPending && journal?.signerTransport === 'remote-preview' &&
+      !journal.finalized && (journal.workerVersion?.preview?.expiresAt ?? 0) > Date.now();
+    try { if (journal && !journal.cleanup && client && targetLocked && !preservePreviewRetry) await cleanupWorkerTransaction(client, journal, persist); }
     finally {
       for (const lock of locks.reverse()) { closeSync(lock.descriptor); rmSync(lock.path, { force: true }); }
       closeSync(operationLock); rmSync(operationLockPath, { force: true });
