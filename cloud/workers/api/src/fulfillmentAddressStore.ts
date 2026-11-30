@@ -1,4 +1,4 @@
-import { isActiveShipStationLabel } from '../../../../shared/shipstationLabels.js';
+import { isActiveShipStationLabel } from '../../../../shared/fulfillmentTracking.js';
 import type { FulfillmentOrderAddress, UpdateFulfillmentAddressResponse } from '../../../../shared/contracts.js';
 import { ProfileReadError } from './dataAccess.js';
 import { commerceFieldValue } from './commerceRepository.js';

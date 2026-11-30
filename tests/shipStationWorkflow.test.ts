@@ -520,8 +520,12 @@ test('expired quotes leave purchase review and require fresh rates', async (t) =
   assert.equal(view.result.current.workflow.activeShipstationCanGetRates, true);
 });
 
-for (const tracking of ['TRACK-1', 'MANUAL-TRACKING']) {
-  test(`voiding a label ${tracking === 'TRACK-1' ? 'clears its matching' : 'preserves unrelated'} tracking`, async () => {
+for (const [tracking, expected] of [
+  ['TRACK-1', undefined],
+  [' TRACK-1 ', undefined],
+  ['MANUAL-TRACKING', 'MANUAL-TRACKING'],
+] as const) {
+  test(`voiding a label ${expected ? 'preserves' : 'clears'} tracking ${JSON.stringify(tracking)}`, async () => {
     const initial = order({ shipstationLabel: label(), fulfillmentTrackingCode: tracking });
     const view = mount([initial], {
       voidFulfillmentShipStationLabel: async () => ({
@@ -534,7 +538,7 @@ for (const tracking of ['TRACK-1', 'MANUAL-TRACKING']) {
     await act(async () => { await view.result.current.workflow.handleConfirmShipstationVoid(); });
     const updated = view.result.current.orders[fulfillmentOrderKey(initial)];
     assert.equal(updated.shipstationLabel?.status, 'voided');
-    assert.equal(updated.fulfillmentTrackingCode, tracking === 'TRACK-1' ? undefined : tracking);
+    assert.equal(updated.fulfillmentTrackingCode, expected);
     assert.equal(view.result.current.workflow.shipstationReviewingVoid, false);
     assert.equal(view.result.current.workflow.shipstationLabelDownloadUrl, null);
     assert.equal(view.result.current.workflow.activeShipstationCanGetRates, true);

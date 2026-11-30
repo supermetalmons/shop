@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
 import { normalizeCountryCode } from '../../shared/countryNormalization.ts';
+import { isActiveShipStationLabel } from '../../shared/fulfillmentTracking.ts';
 import {
   addFulfillmentOrderToShipStation,
   fulfillmentShipStationAddressCorrectionDetails,
@@ -24,7 +25,6 @@ import {
   createShipStationWorkflowState,
   defaultShipStationPackageDraft,
   downloadShipStationLabel,
-  isActiveShipStationLabel,
   parseShipStationPackageDraft,
   SHIPSTATION_PACKAGE_FIELDS,
   shipStationLabelOrderUpdate,

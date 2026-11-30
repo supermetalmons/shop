@@ -35,7 +35,7 @@ function mainnetPin() {
 }
 
 function validate(content: string, options: {
-  strict?: boolean; manifest?: unknown; rawManifest?: string;
+  strict?: boolean; viaNpm?: boolean; manifest?: unknown; rawManifest?: string;
   pin?: unknown; rawPin?: string; omitPin?: boolean;
   location?: 'explicit' | 'default' | 'absent' | 'missing-explicit'; args?: string[];
   mainnet?: { manifest?: unknown; rawManifest?: string; location?: 'explicit' | 'default' | 'absent' | 'missing-explicit';
@@ -50,7 +50,8 @@ function validate(content: string, options: {
       copyFileSync(resolve(filename), join(directory, filename));
     }
     symlinkSync(resolve('node_modules'), join(directory, 'node_modules'));
-    writeFileSync(join(directory, 'package.json'), '{"type":"module"}');
+    if (options.viaNpm) copyFileSync(resolve('package.json'), join(directory, 'package.json'));
+    else writeFileSync(join(directory, 'package.json'), '{"type":"module"}');
     const config = structuredClone(api);
     if (options.mainnet?.contractAddress !== undefined) config.vars.ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS = options.mainnet.contractAddress;
     if (options.mainnet?.enabled !== undefined) config.vars.ETHEREUM_TAROT_MAINNET_ENABLED = options.mainnet.enabled;
@@ -94,10 +95,16 @@ function validate(content: string, options: {
         writeFileSync(pinFilename, mainnet.rawPin ?? JSON.stringify(Object.hasOwn(mainnet, 'pin') ? mainnet.pin : mainnetPin()));
       }
     }
+    const spawnOptions = { cwd: directory, encoding: 'utf8' as const, env };
+    if (options.viaNpm) {
+      const envFile = join(directory, 'cloud/workers/frontend/.env.bundle-scan');
+      mkdirSync(dirname(envFile), { recursive: true });
+      writeFileSync(envFile, `ETHEREUM_PRE111K_ACCESS_CODES='${env.ETHEREUM_PRE111K_ACCESS_CODES}'\n`);
+      delete env.ETHEREUM_PRE111K_ACCESS_CODES;
+      return spawnSync('npm', ['run', options.strict ? 'validate:browser-bundle:release' : 'validate:browser-bundle'], spawnOptions);
+    }
     return spawnSync(process.execPath, ['--experimental-strip-types', join(directory, 'scripts/validate-browser-bundle.ts'),
-      ...(options.strict ? ['--require-tarot-manifest'] : []), ...(options.args ?? [])], {
-      cwd: directory, encoding: 'utf8', env,
-    });
+      ...(options.strict ? ['--require-tarot-manifest'] : []), ...(options.args ?? [])], spawnOptions);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
@@ -121,6 +128,18 @@ test('bundle validation permits unrelated UUIDs', () => {
     assert.match(result.stdout, /No private credentials/);
     assert.equal(codes.some(value => (result.stdout + result.stderr).toLowerCase().includes(value)), false);
   }
+});
+
+test('the npm release scan rejects a configured code in dist and accepts a clean bundle', () => {
+  const options = { strict: true, viaNpm: true };
+  const leaked = validate('const relic = "SYNTHETIC-RELIC-PLACEHOLDER";', options);
+  assert.equal(leaked.status, 1);
+  assert.match(leaked.stderr, /\[browser-bundle\] Found a configured relic access code in browser output\./);
+  assert.doesNotMatch(leaked.stdout + leaked.stderr, /synthetic-relic-placeholder/i);
+
+  const clean = validate('const publicAsset = true;', options);
+  assert.equal(clean.status, 0);
+  assert.match(clean.stdout, /\[browser-bundle\] No private credentials/);
 });
 
 test('bundle scans inspect every staged mainnet code without printing credentials', () => {
@@ -242,9 +261,9 @@ test('mainnet release scans reject enabled mainnet without a configured contract
 });
 
 test('release scans require the Tarot manifest while local scans preserve optional behavior', () => {
-  assert.equal(validate('const value = "safe";', { location: 'absent' }).status, 0);
+  assert.equal(validate('const value = "safe";', { location: 'absent', viaNpm: true }).status, 0);
   for (const location of ['absent', 'missing-explicit'] as const) {
-    const result = validate('const value = "safe";', { strict: true, location });
+    const result = validate('const value = "safe";', { strict: true, location, viaNpm: location === 'absent' });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /private Tarot manifest for the configured deployment is required/);
     assert.doesNotMatch(result.stdout, /No private credentials/);
@@ -312,17 +331,7 @@ test('unknown or repeated release flags cannot silently select an optional scan'
   }
 });
 
-test('frontend publication and release dry runs enforce the strict scan before Wrangler', () => {
+test('the Vite build stays independent of the bundle scanner', () => {
   const { scripts } = JSON.parse(readFileSync(resolve('package.json'), 'utf8')) as { scripts: Record<string, string> };
-  assert.equal(scripts['validate:browser-bundle:release'], 'npm run validate:browser-bundle -- --require-tarot-manifest');
-  for (const command of ['deploy', 'dry-run:frontend']) {
-    const steps = scripts[command].split(' && ');
-    assert.equal(steps[0], 'npm run check:frontend', command);
-    const scan = steps.indexOf('npm run validate:browser-bundle:release');
-    const publication = steps.findIndex(step => step.startsWith('wrangler deploy '));
-    assert.ok(scan > steps.indexOf('npm run check:frontend') && scan < publication, command);
-  }
   assert.equal(scripts.build, 'vite build');
-  assert.doesNotMatch(scripts['validate:browser-bundle'], /--require-tarot-manifest/);
-  assert.doesNotMatch(scripts.build, /PRIVATE_MANIFEST|bundle-scan/);
 });

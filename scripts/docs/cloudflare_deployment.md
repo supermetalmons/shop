@@ -53,10 +53,11 @@ npm run dry-run:frontend
 npm run deploy
 ```
 
-`dry-run:frontend` performs all frontend checks, the strict release scan, and a native
-`wrangler deploy --dry-run`. `deploy` repeats the checks and publishes with
-`wrangler deploy --strict`. It changes only the frontend Worker and does not
-deploy the API.
+All three commands run the same frontend checks and build, then scan the bundle
+once. `check:frontend` uses the local scan. `dry-run:frontend` and `deploy`
+use the strict release scan before running `wrangler deploy --dry-run` and
+`wrangler deploy --strict`, respectively, for the frontend Worker.
+Run these commands in the [POSIX validation environment](../../README.md#validation).
 
 ### DMX Sepolia replacement
 

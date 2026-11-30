@@ -1,3 +1,5 @@
+import type { FulfillmentShipStationLabel } from './contracts.ts';
+
 export function sanitizeFulfillmentTrackingCode(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
@@ -23,4 +25,28 @@ export function shouldDisplayFulfillmentTrackingCode(
   trackingCode: unknown,
 ): boolean {
   return status === 'Shipped' && Boolean(normalizeOptionalFulfillmentTrackingCode(trackingCode));
+}
+
+export function isActiveShipStationLabel(
+  label: Pick<FulfillmentShipStationLabel, 'status'> | null | undefined,
+): boolean {
+  return label?.status === 'completed' || label?.status === 'processing';
+}
+
+export function shipStationTrackingCodeUpdate(
+  currentTrackingCode: string | undefined,
+  currentLabel: Pick<FulfillmentShipStationLabel, 'labelId' | 'trackingNumber'> | undefined,
+  nextLabel: Pick<FulfillmentShipStationLabel, 'labelId' | 'status' | 'trackingNumber'> | undefined,
+): string | null | undefined {
+  if (!nextLabel) return undefined;
+  const active = isActiveShipStationLabel(nextLabel);
+  if (active && nextLabel.trackingNumber) return nextLabel.trackingNumber;
+  if (
+    currentTrackingCode &&
+    currentLabel?.trackingNumber === currentTrackingCode &&
+    (currentLabel.labelId !== nextLabel.labelId || !active)
+  ) {
+    return null;
+  }
+  return undefined;
 }

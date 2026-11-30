@@ -7,7 +7,7 @@ import type {
   ShipStationPackageInput,
 } from '../types';
 import type { FulfillmentShipStationAddressCorrectionSession } from '../lib/fulfillmentShipStationAddress';
-import { normalizeOptionalFulfillmentTrackingCode } from '../../shared/fulfillmentTracking.ts';
+import { normalizeOptionalFulfillmentTrackingCode, shipStationTrackingCodeUpdate } from '../../shared/fulfillmentTracking.ts';
 import { defaultShipStationPackage } from '../../shared/shipstationPackage.js';
 import { buildShipStationCustomsDeclaration } from '../../shared/shipstationCustoms.js';
 import { parseShipStationShipTo } from '../../shared/shipstationAddress.js';
@@ -55,32 +55,15 @@ export function parseShipStationPackageDraft(draft: ShipStationPackageDraft): Sh
   };
 }
 
-export function isActiveShipStationLabel(label: FulfillmentOrder['shipstationLabel']): boolean {
-  return label?.status === 'completed' || label?.status === 'processing';
-}
-
-function shipStationTrackingCodeUpdateForOrder(
-  order: FulfillmentOrder,
-  nextLabel: FulfillmentOrder['shipstationLabel'],
-): string | null | undefined {
-  if (!nextLabel) return undefined;
-  if (isActiveShipStationLabel(nextLabel) && nextLabel.trackingNumber) return nextLabel.trackingNumber;
-  const currentTrackingCode = normalizeOptionalFulfillmentTrackingCode(order.fulfillmentTrackingCode);
-  if (
-    currentTrackingCode &&
-    order.shipstationLabel?.trackingNumber === currentTrackingCode &&
-    (order.shipstationLabel.labelId !== nextLabel.labelId || !isActiveShipStationLabel(nextLabel))
-  ) {
-    return null;
-  }
-  return undefined;
-}
-
 export function shipStationLabelOrderUpdate(
   order: FulfillmentOrder,
   nextLabel: FulfillmentOrder['shipstationLabel'],
 ) {
-  const trackingCodeUpdate = shipStationTrackingCodeUpdateForOrder(order, nextLabel);
+  const trackingCodeUpdate = shipStationTrackingCodeUpdate(
+    normalizeOptionalFulfillmentTrackingCode(order.fulfillmentTrackingCode),
+    order.shipstationLabel,
+    nextLabel,
+  );
   return {
     shipstationLabel: nextLabel,
     ...(trackingCodeUpdate === null

@@ -41,17 +41,29 @@ export async function runEthereumRevealE2E(input: {
     const env = await worker.getEnv();
     const deployment = await initializeLocalEthereumReveal(env, input);
     const storage = await worker.getDurableObjectStorage('ETHEREUM_REVEAL', { name: `31337:${input.contractAddress}` });
+    const [egg] = await storage.exec<{ asset_id: number }>("SELECT asset_id FROM free_slots WHERE category='egg' ORDER BY slot DESC LIMIT 1");
+    assert.ok(egg, 'The reveal fixture needs a free egg');
     const forcedAssets = [
       { category: '3d', assetId: 3000, path: '3d/3000.png', animation: '3d/3000.glb', aspectRatio: { width: 1, height: 1 } },
       { category: 'animated', assetId: 421, path: 'animated/421.png', animation: 'animated/421.mp4', aspectRatio: { width: 466, height: 503 } },
-      { category: 'egg', assetId: 32190, path: 'eggs/32190.png', aspectRatio: { width: 1, height: 1 } },
+      { category: 'egg', assetId: egg.asset_id, path: `eggs/${egg.asset_id}.png`, aspectRatio: { width: 1, height: 1 } },
       { category: 'painting', assetId: 75442, path: 'paintings/75442.png', aspectRatio: { width: 466, height: 503 } },
       { category: 'video', assetId: 58, path: 'videos/58.webp', animation: 'videos/58.mp4', aspectRatio: { width: 16, height: 9 } },
     ];
-    await storage.exec(`INSERT INTO crates(crate_token_id) VALUES('111112');${forcedAssets.map((asset, slot) => `
-      DELETE FROM free_slots WHERE category='${asset.category}' AND slot=${asset.assetId - 1} AND asset_id=${asset.assetId};
-      UPDATE pools SET available=available-1 WHERE category='${asset.category}';
-      INSERT INTO assignments(category,asset_id,crate_token_id,slot) VALUES('${asset.category}',${asset.assetId},'111112',${slot});`).join('')}`);
+    await storage.exec("INSERT INTO crates(crate_token_id) VALUES('111112')");
+    for (const [crateSlot, asset] of forcedAssets.entries()) {
+      const [selected] = await storage.exec<{ slot: number }>(
+        'DELETE FROM free_slots WHERE category=? AND asset_id=? RETURNING slot', asset.category, asset.assetId);
+      assert.ok(selected, `Missing free ${asset.category} in the reveal fixture`);
+      await storage.exec(`UPDATE free_slots SET slot=? WHERE category=?
+        AND slot=(SELECT available-1 FROM pools WHERE category=?)`, selected.slot, asset.category, asset.category);
+      await storage.exec('UPDATE pools SET available=available-1 WHERE category=?', asset.category);
+      await storage.exec("INSERT INTO assignments(category,asset_id,crate_token_id,slot) VALUES(?,?,'111112',?)",
+        asset.category, asset.assetId, crateSlot);
+    }
+    assert.deepEqual(await storage.exec(`SELECT p.category FROM pools p LEFT JOIN free_slots f ON f.category=p.category
+      GROUP BY p.category HAVING p.available<>p.seeded-1 OR COUNT(f.slot)<>p.available
+        OR MIN(f.slot)<>0 OR MAX(f.slot)<>p.available-1`), []);
     const scope = { chainId: 31337, contractAddress: input.contractAddress };
     async function request<T>(path: string, body: object): Promise<T> {
       const response = await worker.fetch(`https://api.mons.shop${path}`, {

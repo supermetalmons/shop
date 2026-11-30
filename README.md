@@ -62,6 +62,10 @@ npm run check
 npm run check:all
 ```
 
+`npm test` and `npm run check:frontend` require a POSIX environment with
+`/bin/sh`, `mkfifo`, and a temporary filesystem that supports Unix permissions
+and named pipes. On Windows, run these checks with Linux Node and npm in WSL.
+
 `check` is the routine repository gate: generated schema and Worker types,
 frontend, API, and strict operational-tool typechecks, TypeScript unit/runtime tests,
 portable renderer tests, Rust host tests, dead-code checks, production bundles,

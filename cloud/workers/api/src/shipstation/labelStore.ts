@@ -1,7 +1,6 @@
 import { parseDeliveryFulfillmentState, parseDeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
+import { isActiveShipStationLabel, shipStationTrackingCodeUpdate } from '../../../../../shared/fulfillmentTracking.js';
 import {
-  isActiveShipStationLabel,
-  shipStationTrackingCodeUpdate,
   shouldClearShipStationPurchaseState,
   shouldTransitionShipStationPurchaseState,
   type ShipStationLabelResult,

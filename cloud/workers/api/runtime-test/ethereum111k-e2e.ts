@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { secp256k1 } from '@noble/curves/secp256k1';
@@ -25,6 +24,7 @@ import { readBoundedResponseJson } from '../src/boundedResponse.ts';
 import { runEthereumRevealE2E } from './ethereum111k-reveal-e2e.ts';
 import { readMetadataManifest } from '../../../../scripts/ethereum-metadata/catalog.ts';
 import { buildEthereumRevealRegistration } from '../../../../scripts/ops/ethereumRevealControl.ts';
+import { startAnvil } from './anvil.ts';
 
 type Receipt = { status: string; transactionHash: string; blockNumber: string; blockHash: string; contractAddress: string | null; gasUsed: string; logs: EthereumLog[] };
 const root = resolve(import.meta.dirname, '../../../..');
@@ -46,29 +46,7 @@ const metadataFetch: typeof fetch = async (input, init) => {
 };
 await readTestMetadata(`${metadataBaseURI}1.json`);
 
-const port = await new Promise<number>((done, reject) => {
-  const server = createServer();
-  server.once('error', reject);
-  server.listen(0, '127.0.0.1', () => {
-    const address = server.address();
-    if (!address || typeof address === 'string') { server.close(); reject(new Error('Unable to allocate a local port')); return; }
-    server.close(error => error ? reject(error) : done(address.port));
-  });
-});
-const anvil = spawn('anvil', ['--host', '127.0.0.1', '--port', String(port), '--chain-id', '31337', '--hardfork', 'prague', '--enable-tx-gas-limit', '--silent'], { stdio: ['ignore', 'ignore', 'pipe'] });
-let anvilError = '';
-anvil.stderr.on('data', data => { anvilError += String(data); });
-anvil.on('error', error => { anvilError += error.message; });
-const rpcUrl = `http://127.0.0.1:${port}`;
 const cratesUnboxedTopic = `0x${bytesToHex(keccak_256(new TextEncoder().encode('CratesUnboxed(address,bytes32,uint256,uint256)')))}`;
-let rpcId = 0;
-async function rpc<T>(method: string, params: unknown[] = []): Promise<T> {
-  const response = await fetch(rpcUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params }), signal: AbortSignal.timeout(15_000) })
-    .catch(error => { throw new Error(`Local RPC ${method} failed`, { cause: error }); });
-  const body = await response.json() as { result?: T; error?: { message: string } };
-  if (!response.ok || body.error || body.result === undefined) throw new Error(body.error?.message || `RPC ${method} failed`);
-  return body.result;
-}
 async function send(from: string, data: string, to?: string, value = 0n): Promise<Receipt> {
   const transaction = { from, ...(to ? { to } : {}), data, value: ethereumHexQuantity(value) };
   const gas = await rpc<string>('eth_estimateGas', [transaction]);
@@ -154,13 +132,8 @@ function apiClient(environment: EthereumEnvironment) {
   };
 }
 
+const { rpcUrl, rpc, stop } = await startAnvil({ chainId: 31337, hardfork: 'prague', enableTxGasLimit: true, rpcTimeoutMs: 15_000 });
 try {
-  for (let attempt = 0; ; attempt++) {
-    try { await rpc('eth_chainId'); break; } catch {
-      if (attempt >= 100 || anvil.exitCode !== null) throw new Error(`Local Anvil failed: ${anvilError}`);
-      await new Promise(done => setTimeout(done, 50));
-    }
-  }
   const accounts = await rpc<string[]>('eth_accounts');
   const [admin, buyer, secondBuyer] = accounts;
   const key = bytesToHex(secp256k1.utils.randomPrivateKey());
@@ -1061,6 +1034,5 @@ try {
   await writeFile(resolve(output, 'results.json'), JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report, null, 2));
 } finally {
-  anvil.kill('SIGTERM');
-  await new Promise<void>(done => { if (anvil.exitCode !== null) done(); else { anvil.once('exit', () => done()); setTimeout(() => { anvil.kill('SIGKILL'); done(); }, 2000).unref(); } });
+  await stop();
 }

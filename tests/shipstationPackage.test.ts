@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { isActiveShipStationLabel, shipStationTrackingCodeUpdate } from '../shared/fulfillmentTracking.ts';
 import {
   defaultShipStationPackage,
   normalizeShipStationPackage,
@@ -8,9 +9,7 @@ import {
 import {
   adoptOrPurchaseShipStationLabel,
   createShipStationLabelFromRate,
-  isActiveShipStationLabel,
   shipStationLabelResult,
-  shipStationTrackingCodeUpdate,
   shouldClearShipStationPurchaseState,
   shouldTransitionShipStationPurchaseState,
   voidShipStationLabel,

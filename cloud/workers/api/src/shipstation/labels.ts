@@ -1,4 +1,5 @@
 import { parseDeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
+import { isActiveShipStationLabel } from '../../../../../shared/fulfillmentTracking.js';
 import {
   type ShipStationRateMutationExpectation,
   rejectIrlShipStationOrder,
@@ -15,7 +16,6 @@ import {
   adoptOrPurchaseShipStationLabel,
   createShipStationLabelFromRate,
   getShipStationLabelById,
-  isActiveShipStationLabel,
   listShipStationLabelsForShipment,
   shouldTransitionShipStationPurchaseState,
   ShipStationLabelProviderError,

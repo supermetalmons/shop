@@ -1,5 +1,5 @@
 import { parseDeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
-import { isActiveShipStationLabel } from '../../../../../shared/shipstationLabels.js';
+import { isActiveShipStationLabel } from '../../../../../shared/fulfillmentTracking.js';
 import type { ShipStationPackageInput } from '../../../../../shared/shipstationPackage.js';
 import type { GetFulfillmentShipStationRatesResponse } from '../../../../../shared/contracts.js';
 import { ProfileReadError } from '../dataAccess.js';

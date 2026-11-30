@@ -4,6 +4,7 @@ import type {
   ShipStationMoney,
 } from './contracts.ts';
 import { shipStationErrorDetails, type ShipStationErrorDiagnostics } from './shipstationErrors.ts';
+import { isActiveShipStationLabel } from './fulfillmentTracking.ts';
 
 export type ShipStationLabelResult = {
   label: FulfillmentShipStationLabel;
@@ -83,12 +84,6 @@ function optionalString(value: unknown): string | undefined {
   return normalized || undefined;
 }
 
-export function isActiveShipStationLabel(
-  label: Pick<FulfillmentShipStationLabel, 'status'> | null | undefined,
-): boolean {
-  return label?.status === 'completed' || label?.status === 'processing';
-}
-
 export function shouldClearShipStationPurchaseState(
   label: Pick<FulfillmentShipStationLabel, 'status'>,
   confirmedPurchase = false,
@@ -105,22 +100,6 @@ export function shouldTransitionShipStationPurchaseState(
   if (hasActiveLabel || raw.status !== 'purchasing') return false;
   const currentRequestId = typeof raw.requestId === 'string' ? raw.requestId : undefined;
   return expectedRequestId ? currentRequestId === expectedRequestId : currentRequestId === undefined;
-}
-
-export function shipStationTrackingCodeUpdate(
-  currentTrackingCode: string | undefined,
-  currentLabel: Pick<FulfillmentShipStationLabel, 'labelId' | 'trackingNumber'> | undefined,
-  nextLabel: Pick<FulfillmentShipStationLabel, 'labelId' | 'status' | 'trackingNumber'>,
-): string | null | undefined {
-  if (isActiveShipStationLabel(nextLabel) && nextLabel.trackingNumber) return nextLabel.trackingNumber;
-  if (
-    currentTrackingCode &&
-    currentLabel?.trackingNumber === currentTrackingCode &&
-    (currentLabel.labelId !== nextLabel.labelId || !isActiveShipStationLabel(nextLabel))
-  ) {
-    return null;
-  }
-  return undefined;
 }
 
 export function shipStationLabelResult(value: unknown): ShipStationLabelResult | null {

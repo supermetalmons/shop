@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { decodeReturn, encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
@@ -19,6 +18,7 @@ import { buildDmxCollectionMetadata, buildDmxMetadata, dmxMetadataBody,
 import { handleTarotRequest, type TarotEnvironment } from '../src/tarot.ts';
 import { d1Database } from '../test/commerceD1Harness.ts';
 import { writeTarotMainnetReleaseFixture } from './tarotReleaseFixture.ts';
+import { startAnvil } from './anvil.ts';
 
 const root = resolve(import.meta.dirname, '../../../..');
 const project = resolve(root, 'onchain/ethereum');
@@ -53,33 +53,8 @@ async function metadataFetch(uri: string): Promise<Response> {
 }
 const build = spawnSync('forge', ['build', '--offline'], { cwd: project, stdio: 'inherit' });
 if (build.status !== 0) throw new Error('Contract compilation failed');
-const port = await new Promise<number>((done, reject) => {
-  const server = createServer();
-  server.once('error', reject);
-  server.listen(0, '127.0.0.1', () => {
-    const address = server.address();
-    if (!address || typeof address === 'string') { server.close(); reject(new Error('Unable to allocate local port')); return; }
-    server.close(error => error ? reject(error) : done(address.port));
-  });
-});
-const anvil = spawn('anvil', ['--host', '127.0.0.1', '--port', String(port), '--chain-id', String(chainId),
-  '--hardfork', testnet ? 'prague' : 'osaka', ...(!testnet ? ['--enable-tx-gas-limit'] : []), '--silent'],
-  { stdio: ['ignore', 'ignore', 'pipe'] });
-let anvilError = '';
-anvil.stderr.on('data', data => { anvilError += String(data); });
-anvil.on('error', error => { anvilError += error.message; });
-const rpcUrl = `http://127.0.0.1:${port}`;
 const db = new DatabaseSync(':memory:');
-db.exec('PRAGMA foreign_keys = ON');
 let releaseDirectory: string | undefined;
-let rpcId = 0;
-async function rpc<T>(method: string, params: unknown[] = []): Promise<T> {
-  const response = await fetch(rpcUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params }), signal: AbortSignal.timeout(10_000) });
-  const body = await response.json() as { result?: T; error?: { message: string } };
-  if (!response.ok || body.error || body.result === undefined) throw new Error(body.error?.message || `RPC ${method} failed`);
-  return body.result;
-}
 type Receipt = { status: string; contractAddress: string | null; blockNumber: string; blockHash: string; transactionHash: string };
 async function send(from: string, transaction: { data: string; to?: string; value?: string }): Promise<Receipt> {
   const gas = await rpc<string>('eth_estimateGas', [{ from, ...transaction }]);
@@ -92,13 +67,9 @@ async function send(from: string, transaction: { data: string; to?: string; valu
   throw new Error('Local transaction did not mine');
 }
 
+const { rpcUrl, rpc, stop } = await startAnvil({ chainId, hardfork: testnet ? 'prague' : 'osaka', enableTxGasLimit: !testnet });
 try {
-  let connected = false;
-  for (let i = 0; i < 100; i++) {
-    try { await rpc('eth_chainId'); connected = true; break; } catch {}
-    await new Promise(done => setTimeout(done, 25));
-  }
-  if (!connected) throw new Error(`Anvil did not start: ${anvilError}`);
+  db.exec('PRAGMA foreign_keys = ON');
   const [admin, wallet, other] = await rpc<string[]>('eth_accounts');
   const key = `0x${'44'.repeat(32)}`;
   const originalRendererArtifact = JSON.parse(await readFile(resolve(project, 'out/DMXWebpRenderer.sol/DMXWebpRenderer.json'), 'utf8')) as { bytecode: { object: string } };
@@ -378,7 +349,10 @@ try {
   }
   console.log(`DMX ${testnet ? 'Sepolia' : 'mainnet'} E2E passed: offchain metadata migration, initial claims, relayed and owner mints, signed multi-generation redemption, fee splitting, onchain provenance, renderer swaps, replay rejection and paused recovery. Maximum 50-input/50-output redemption gas estimate:`, maximumBatchGas.toString());
 } finally {
-  db.close();
-  anvil.kill('SIGTERM');
-  if (releaseDirectory) await rm(releaseDirectory, { recursive: true, force: true });
+  try {
+    db.close();
+    if (releaseDirectory) await rm(releaseDirectory, { recursive: true, force: true });
+  } finally {
+    await stop();
+  }
 }

@@ -1,40 +1,17 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
 import { ethereumSignerAddress } from '../../../../shared/ethereum/crypto.ts';
 import { PRE111K_API_PATHS, PRE111K_MAX_RELICS, PRE111K_TREASURY, type Pre111kPrepareResponse, type Pre111kStatus } from '../../../../shared/ethereum/pre111k.ts';
 import { handlePre111kRequest, type Pre111kEnvironment } from '../src/pre111k.ts';
+import { startAnvil } from './anvil.ts';
 
 const root = resolve(import.meta.dirname, '../../../..');
 const project = resolve(root, 'onchain/ethereum');
 const build = spawnSync('forge', ['build', '--offline'], { cwd: project, stdio: 'inherit' });
 if (build.status !== 0) throw new Error('Contract compilation failed');
-const port = await new Promise<number>((done, reject) => {
-  const server = createServer();
-  server.once('error', reject);
-  server.listen(0, '127.0.0.1', () => {
-    const address = server.address();
-    if (!address || typeof address === 'string') { server.close(); reject(new Error('Unable to allocate local port')); return; }
-    server.close(error => error ? reject(error) : done(address.port));
-  });
-});
-const anvil = spawn('anvil', ['--host', '127.0.0.1', '--port', String(port), '--chain-id', '11155111', '--hardfork', 'prague', '--silent'],
-  { stdio: ['ignore', 'ignore', 'pipe'] });
-let anvilError = '';
-anvil.stderr.on('data', data => { anvilError += String(data); });
-anvil.on('error', error => { anvilError += error.message; });
-const rpcUrl = `http://127.0.0.1:${port}`;
-let rpcId = 0;
-async function rpc<T>(method: string, params: unknown[] = []): Promise<T> {
-  const response = await fetch(rpcUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params }), signal: AbortSignal.timeout(10_000) });
-  const body = await response.json() as { result?: T; error?: { message: string } };
-  if (!response.ok || body.error || body.result === undefined) throw new Error(body.error?.message || `RPC ${method} failed`);
-  return body.result;
-}
 type Receipt = { status: string; contractAddress: string | null; blockNumber: string; transactionHash: string };
 async function send(from: string, transaction: { data: string; to?: string; value?: string }): Promise<Receipt> {
   const gas = await rpc<string>('eth_estimateGas', [{ from, ...transaction }]);
@@ -47,13 +24,8 @@ async function send(from: string, transaction: { data: string; to?: string; valu
   throw new Error('Local transaction did not mine');
 }
 
+const { rpcUrl, rpc, stop } = await startAnvil({ chainId: 11155111, hardfork: 'prague' });
 try {
-  let connected = false;
-  for (let i = 0; i < 100; i++) {
-    try { await rpc('eth_chainId'); connected = true; break; } catch {}
-    await new Promise(done => setTimeout(done, 25));
-  }
-  if (!connected) throw new Error(`Anvil did not start: ${anvilError}`);
   const [admin, wallet, other] = await rpc<string[]>('eth_accounts');
   const key = `0x${'44'.repeat(32)}`;
   const artifact = JSON.parse(await readFile(resolve(project, 'out/Pre111K.sol/Pre111K.json'), 'utf8')) as { bytecode: { object: string } };
@@ -141,5 +113,5 @@ try {
   assert.equal((await status()).reservedRelics, PRE111K_MAX_RELICS);
   console.log('pre111k E2E passed: backend repricing, tampered-value rejection, confirmation, replay rejection, 17-slot race, and public withdrawal');
 } finally {
-  anvil.kill('SIGTERM');
+  await stop();
 }

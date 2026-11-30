@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { createViteConfig, resolveViteClientSettings } from '../vite.config.ts';
 
 const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
@@ -30,7 +32,7 @@ function commandStages(name: string, scripts = packageJson.scripts): string[] {
     assert.ok(stage, `${name} has an empty command`);
     assert.doesNotMatch(stage, /[|;&<>`#\r\n]|\$\(/, `${name} must use simple commands joined by &&`);
   }
-  return stages;
+  return stages.map(stage => stage.replace(/^npm[ \t]+run[ \t]+/, 'npm run '));
 }
 
 function requiredChecks(name: string, required: string[], scripts = packageJson.scripts): void {
@@ -72,11 +74,87 @@ function deploymentStage(name: string, scripts = packageJson.scripts) {
   return { stages, position, options: wranglerOptions(tokens.slice(2)) };
 }
 
+function frontendEvents(entry: string, scripts = packageJson.scripts): string[] {
+  const parent = mkdtempSync(join(tmpdir(), 'mons-frontend-checks-'));
+  try {
+    const root = join(parent, 'project');
+    const parentBin = join(parent, 'node_modules', '.bin');
+    const bin = join(root, 'node_modules', '.bin');
+    const events = join(root, 'events');
+    mkdirSync(parentBin, { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(events, '');
+    symlinkSync(process.env.npm_execpath ?? join(dirname(process.execPath), 'npm'), join(bin, 'npm'));
+    writeFileSync(join(bin, 'node'), `#!/bin/sh
+if [ "$1" = "--import" ] && [ "$2" = "tsx" ]; then
+  case "$3" in
+    --test|scripts/ethereum-metadata/assetCli.ts) exit 0 ;;
+    scripts/generatePreorderCatalog.ts|scripts/generateCommerceSchema.ts|scripts/generateDatabaseSchema.ts) exit 0 ;;
+  esac
+fi
+exec "$FRONTEND_NODE" "$@"
+`, { mode: 0o755 });
+    writeFileSync(join(bin, 'tsc'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    for (const [tool, action] of [['vite', 'build'], ['wrangler', 'deploy']]) {
+      writeFileSync(join(parentBin, tool), `#!/bin/sh\necho "Unexpected parent ${tool}" >&2\nexit 1\n`, { mode: 0o755 });
+      writeFileSync(join(bin, tool), `#!/bin/sh\nif [ "$1" = "${action}" ]; then echo ${action} >> "$FRONTEND_EVENTS"; fi\n`, { mode: 0o755 });
+    }
+    const project = fileURLToPath(new URL('../', import.meta.url));
+    const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
+      '*.js', '*.jsx', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.mts', '*.cts', '*/package.json',
+    ], { cwd: project, encoding: 'utf8' }).split('\0').filter(Boolean);
+    for (const file of files) {
+      const source = join(project, file);
+      if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) continue;
+      const target = join(root, file);
+      mkdirSync(dirname(target), { recursive: true });
+      copyFileSync(source, target);
+    }
+    writeFileSync(join(root, 'scripts/validate-browser-bundle.ts'),
+      "import { appendFileSync } from 'node:fs';\nappendFileSync(process.env.FRONTEND_EVENTS, ['scan', ...process.argv.slice(2)].join(' ') + '\\n');");
+    mkdirSync(join(root, 'cloud/workers/frontend'), { recursive: true });
+    writeFileSync(join(root, 'cloud/workers/frontend/.env.bundle-scan'), '');
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'frontend-fixture', private: true, type: 'module', scripts }));
+    execFileSync(join(bin, 'npm'), ['run', entry], {
+      cwd: root, timeout: 60_000,
+      env: {
+        PATH: bin, FRONTEND_NODE: process.execPath, FRONTEND_EVENTS: events,
+        npm_config_script_shell: '/bin/sh', npm_config_offline: 'true', npm_config_loglevel: 'silent',
+        npm_config_cache: join(root, 'cache'), npm_config_userconfig: join(root, '.npmrc'),
+      },
+    });
+    return readFileSync(events, 'utf8').trimEnd().split('\n');
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+}
+
+test('frontend entry points build once and run the correct scan before deployment', () => {
+  assert.deepEqual(frontendEvents('check:frontend'), ['build', 'scan']);
+  for (const name of ['dry-run:frontend', 'deploy']) {
+    assert.deepEqual(frontendEvents(name), ['build', 'scan --require-tarot-manifest', 'deploy'], name);
+  }
+});
+
+test('preflights can check project files and scans inside prerequisites and lifecycle hooks are counted', () => {
+  const scripts = {
+    ...packageJson.scripts,
+    prebuild: [
+      '(cd cloud/workers/frontend && node -c --no-warnings -- src/index.ts)', 'node --no-warnings --check vite.config.ts',
+      'node --check scripts/validate-api-bundle.ts', 'node --check scripts/validate-browser-bundle.ts',
+    ].join(' && '),
+    'check:db-generated': packageJson.scripts['check:db-generated'] + ' && npm run validate:browser-bundle',
+    postbuild: 'npm run validate:browser-bundle',
+  };
+  assert.deepEqual(frontendEvents('deploy', scripts), ['scan', 'build', 'scan', 'scan --require-tarot-manifest', 'deploy']);
+});
+
 test('release gates retain required validation without fixing command formatting or patch versions', () => {
   assert.match(packageJson.devDependencies.wrangler, /^\d+\.\d+\.\d+$/);
-  requiredChecks('check:frontend', [
-    'types:frontend-worker:check', 'typecheck:frontend-worker', 'test:frontend-worker',
-    'typecheck', 'test:shop-api', 'test:card-nft-2-common-ids', 'test', 'build', 'validate:browser-bundle',
+  requiredChecks('check:frontend', ['check:frontend:build']);
+  requiredChecks('check:frontend:build', [
+    'check:db-generated', 'check:ethereum-assets', 'types:frontend-worker:check', 'typecheck:frontend-worker',
+    'test:frontend-worker', 'typecheck', 'test:shop-api', 'test:card-nft-2-common-ids', 'test', 'build',
   ]);
   requiredChecks('check:api', [
     'types:api:check', 'typecheck:api', 'test:api', 'test:api:runtime', 'dry-run:api', 'startup:api',
@@ -86,15 +164,10 @@ test('release gates retain required validation without fixing command formatting
     'typecheck', 'check:api', 'typecheck:tools', 'typecheck:tests', 'check:dead-code', 'test:renderers', 'test', 'test:onchain',
     'build', 'validate:browser-bundle',
   ]);
-  for (const name of ['check:frontend', 'check']) {
-    const stages = commandStages(name);
-    const build = stages.indexOf('npm run build');
-    const validation = stages.indexOf('npm run validate:browser-bundle');
-    assert.ok(
-      build >= 0 && validation > build,
-      `${name} must build before validating its browser bundle`,
-    );
-  }
+  const stages = commandStages('check');
+  const build = stages.indexOf('npm run build');
+  assert.ok(build >= 0 && stages.indexOf('npm run validate:browser-bundle') > build,
+    'check must build before validating its browser bundle');
   for (const [name, testFiles] of [
     ['test:shop-api', ['tests/api/shopApiClient.test.ts']],
     ['test:card-nft-2-common-ids', ['tests/api/cardNft2CommonIds.test.ts']],
@@ -108,7 +181,7 @@ test('release gates retain required validation without fixing command formatting
 
 function assertPublicationPolicy(scripts = packageJson.scripts) {
   for (const [name, config, envFile, prerequisite] of [
-    ['deploy', 'wrangler.jsonc', 'cloud/workers/frontend/release.env', 'check:frontend'],
+    ['deploy', 'wrangler.jsonc', 'cloud/workers/frontend/release.env', 'check:frontend:build'],
     ['deploy:api', 'cloud/workers/api/wrangler.jsonc', 'cloud/workers/api/release.env', 'check:api'],
     ['deploy:api:full', 'cloud/workers/api/wrangler.jsonc', 'cloud/workers/api/release.env', 'check:api'],
   ]) {
@@ -167,14 +240,14 @@ test('full Commerce audit is explicit and cannot replace or be added to the rout
 });
 
 function assertDryRunPolicy(scripts = packageJson.scripts) {
-  requiredChecks('dry-run:frontend', ['check:frontend'], scripts);
+  requiredChecks('dry-run:frontend', ['check:frontend:build'], scripts);
   for (const [name, config, envFile] of [
     ['dry-run:frontend', 'wrangler.jsonc', 'cloud/workers/frontend/release.env'],
     ['dry-run:api', 'cloud/workers/api/wrangler.jsonc', 'cloud/workers/api/release.env'],
   ]) {
     const { stages, position, options } = deploymentStage(name, scripts);
     if (name === 'dry-run:frontend') {
-      const prerequisitePosition = stages.indexOf('npm run check:frontend');
+      const prerequisitePosition = stages.indexOf('npm run check:frontend:build');
       assert.ok(prerequisitePosition >= 0 && prerequisitePosition < position);
     }
     assert.equal(options.get('--dry-run'), true);
@@ -199,10 +272,10 @@ test('dry runs cannot publish and keep API bundle validation tied to their outpu
 
 test('release policies reject ignored prerequisite failures and missing checks', () => {
   for (const [name, prerequisite, policy] of [
-    ['deploy', 'npm run check:frontend', assertPublicationPolicy],
+    ['deploy', 'npm run check:frontend:build', assertPublicationPolicy],
     ['deploy:api', 'npm run check:commerce-ready', assertPublicationPolicy],
     ['deploy:api:full', 'npm run check:commerce-d1 -- --for-deployment', assertPublicationPolicy],
-    ['dry-run:frontend', 'npm run check:frontend', assertDryRunPolicy],
+    ['dry-run:frontend', 'npm run check:frontend:build', assertDryRunPolicy],
   ] as const) {
     for (const replacement of [`${prerequisite} || true`, `${prerequisite}; true`, `${prerequisite} & true`, 'true']) {
       assert.throws(() => policy({

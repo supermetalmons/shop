@@ -1,4 +1,5 @@
 import type { FulfillmentOrder } from '../types';
+import { isActiveShipStationLabel } from '../../shared/fulfillmentTracking.ts';
 import {
   isAdminIrlRedeemDeliveryOrderSource,
   isInternalReceiptDeliveryOrderSource,
@@ -37,14 +38,12 @@ export function canEditFulfillmentOrderAddress(
   >,
   options: { showFullAddress: boolean; hasAddressAccess: boolean },
 ): boolean {
-  const labelStatus = order.shipstationLabel?.status;
-  const hasActiveLabel = labelStatus === 'completed' || labelStatus === 'processing';
   return (
     options.showFullAddress &&
     options.hasAddressAccess &&
     !isInternalReceiptDeliveryOrderSource(order.source) &&
     !order.shipstationShipmentId &&
-    !hasActiveLabel &&
+    !isActiveShipStationLabel(order.shipstationLabel) &&
     !order.shipstationPurchaseUnknown
   );
 }
