@@ -138,24 +138,25 @@ test('media verification checks DMX metadata PNGs and claim-page WebPs without p
       'content-type': String(input).endsWith('.png') ? 'image/png' : 'image/webp', 'content-length': '100',
     } });
   });
-  assert.deepEqual(result, { verified: true, artworkCount: 3194 });
-  assert.equal(media.length, 3194);
-  assert.equal(new Set(media).size, 3194);
+  assert.deepEqual(result, { verified: true, artworkCount: 3971 });
+  assert.equal(media.length, 3971);
+  assert.equal(new Set(media).size, 3971);
   for (const [kind, extension, count] of [
     ['cards', 'png', 777], ['receipts', 'png', 777], ['receipts', 'webp', 777],
-    ['clean', 'webp', 777], ['layers', 'webp', 86],
+    ['clean', 'webp', 777], ['heroes', 'webp', 777], ['layers', 'webp', 86],
   ] as const) {
     const prefix = `https://cdn.lil.org/nft/dmx/${kind}/`;
     const urls = media.filter(url => url.startsWith(prefix) && url.endsWith(`.${extension}`));
     assert.deepEqual(new Set(urls), new Set(Array.from({ length: count }, (_, index) => `${prefix}${index + 1}.${extension}`)));
   }
-  const missingLayerUrl = 'https://cdn.lil.org/nft/dmx/layers/86.webp';
-  await assert.rejects(() => verifyTarotMedia(async input => new Response(null, {
-    status: String(input) === missingLayerUrl ? 404 : 200,
-    headers: {
-      'content-type': String(input).endsWith('.png') ? 'image/png' : 'image/webp', 'content-length': '100',
-    },
-  })), { message: `Tarot media unavailable: ${missingLayerUrl}` });
+  for (const missingUrl of ['https://cdn.lil.org/nft/dmx/layers/86.webp', 'https://cdn.lil.org/nft/dmx/heroes/777.webp']) {
+    await assert.rejects(() => verifyTarotMedia(async input => new Response(null, {
+      status: String(input) === missingUrl ? 404 : 200,
+      headers: {
+        'content-type': String(input).endsWith('.png') ? 'image/png' : 'image/webp', 'content-length': '100',
+      },
+    })), { message: `Tarot media unavailable: ${missingUrl}` });
+  }
   const invalidResponses: ResponseInit[] = [
     { status: 404 },
     { headers: { 'content-type': 'text/html', 'content-length': '100' } },

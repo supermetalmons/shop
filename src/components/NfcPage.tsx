@@ -19,7 +19,7 @@ function TarotCardPage({ tokenId, header, model, suspended = false, pickerOpen =
 }) {
   const { visible: walletModalVisible } = useWalletModal();
   const eligible = Boolean(model?.status && !model.status.claimed && (model.status.config.enabled || model.backendPending));
-  const { cardRef, receiptRef, receiptState, compact, transitioning, animateCard } =
+  const { cardRef, artworkRef, receiptRef, receiptState, compact, transitioning, animateCard } =
     useTarotCardTransition(eligible, suspended || walletModalVisible || pickerOpen || headerWalletOpen);
   const initialScrollPending = useRef(true);
   useEffect(() => {
@@ -38,7 +38,7 @@ function TarotCardPage({ tokenId, header, model, suspended = false, pickerOpen =
       {compact && <h1 className="nfc-claim-page__title nfc-claim-reveal">You got 2 NFTs:</h1>}
       <ul className="nfc-claim-nfts" aria-label={compact ? 'Your NFTs' : undefined} role={compact ? 'list' : 'presentation'}>
         <li className="nfc-claim-nft" role={compact ? undefined : 'presentation'}>
-          <NfcTarotCard tokenId={tokenId} heroRef={cardRef} animate={animateCard} />
+          <NfcTarotCard tokenId={tokenId} cardRef={cardRef} artworkRef={artworkRef} animate={animateCard} />
           {compact && <div className="nfc-claim-nft__copy nfc-claim-reveal"><h2>Mutating Card #{tokenId}</h2><p>Evolve it and get it physically delivered when you’re ready.</p></div>}
         </li>
         {eligible && <li className="nfc-claim-nft nfc-claim-reveal" hidden={!compact}>

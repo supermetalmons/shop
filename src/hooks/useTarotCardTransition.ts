@@ -25,7 +25,8 @@ function prepareImage(image: HTMLImageElement, onReady: (ready: boolean) => void
 }
 
 export function useTarotCardTransition(eligible: boolean, paused: boolean) {
-  const cardRef = useRef<HTMLImageElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const artworkRef = useRef<HTMLImageElement>(null);
   const receiptRef = useRef<HTMLImageElement>(null);
   const receiptPreparation = useRef<Promise<void> | null>(null);
   const [receiptState, setReceiptState] = useState<'loading' | 'ready' | 'failed'>('loading');
@@ -62,11 +63,12 @@ export function useTarotCardTransition(eligible: boolean, paused: boolean) {
 
   useLayoutEffect(() => {
     const card = cardRef.current;
+    const artwork = artworkRef.current;
     if (!eligible) {
       setPhase('artwork');
       return;
     }
-    if (!card || phase === 'claim') return;
+    if (!card || !artwork || phase === 'claim') return;
     if (phase === 'artwork') {
       if (paused || hidden) return;
       if (reducedMotion || typeof card.animate !== 'function') {
@@ -94,7 +96,7 @@ export function useTarotCardTransition(eligible: boolean, paused: boolean) {
           setPhase('claim');
         }
       }, 1_500);
-      const stop = prepareImage(card, ready => {
+      const stop = prepareImage(artwork, ready => {
         if (!active) return;
         if (!ready) {
           setPhase('claim');
@@ -161,7 +163,7 @@ export function useTarotCardTransition(eligible: boolean, paused: boolean) {
   }, [eligible, paused, hidden, reducedMotion, phase]);
 
   return {
-    cardRef, receiptRef, receiptState,
+    cardRef, artworkRef, receiptRef, receiptState,
     compact: eligible && phase !== 'artwork',
     transitioning: eligible && phase === 'entering',
     animateCard: eligible && phase === 'claim' && !reducedMotion,

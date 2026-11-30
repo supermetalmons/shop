@@ -550,6 +550,11 @@ test('valid unclaimed links display one decorative layer per category with their
   assert.equal(view.getAllByRole('img').length, 2);
   const hero = view.getByRole('img', { name: 'Mutating Card' });
   assert.equal(hero.getAttribute('src'), 'https://cdn.lil.org/nft/dmx/clean/777.webp');
+  const foreground = view.container.querySelector<HTMLImageElement>('.nfc-tarot-hero')!;
+  assert.equal(foreground.src, 'https://cdn.lil.org/nft/dmx/heroes/777.webp');
+  assert.equal(foreground.alt, '');
+  assert.equal(foreground.getAttribute('aria-hidden'), 'true');
+  assert.equal(hero.nextElementSibling, foreground);
   assert.equal(view.getByRole('img', { name: 'NFC Card Receipt' }).getAttribute('src'), 'https://cdn.lil.org/nft/dmx/receipts/777.webp');
   const layers = cardLayers(view.container);
   assert.equal(layers.length, 3);
@@ -562,7 +567,7 @@ test('valid unclaimed links display one decorative layer per category with their
   for (const image of view.container.querySelectorAll('main img')) assert.equal(image.getAttribute('referrerpolicy'), 'no-referrer');
   assert.equal(view.queryByRole('textbox'), null);
   const layerStack = layers[0].parentElement!;
-  const decodes = [hero, ...layers].map(image => {
+  const decodes = [hero, ...layers, foreground].map(image => {
     const { promise, resolve } = Promise.withResolvers<void>();
     const decode = mock.fn(() => promise);
     Object.defineProperty(image, 'decode', { value: decode });
@@ -577,7 +582,36 @@ test('valid unclaimed links display one decorative layer per category with their
     await act(async () => resolve());
   }
   assert.equal(layerStack.dataset.ready, 'true');
+  assert.equal(foreground.dataset.ready, 'true');
 });
+
+for (const asset of ['hero', 'layer'] as const) {
+  for (const failure of ['load', 'decode'] as const) {
+    test(`a ${failure} failure for a ${asset} keeps the clean card ready without starting mutation`, async () => {
+      mockService();
+      const view = render(page(search()));
+      await view.findByRole('button', { name: 'Claim' });
+      const clean = view.getByRole('img', { name: 'Mutating Card' });
+      const foreground = view.container.querySelector<HTMLImageElement>('.nfc-tarot-hero')!;
+      const layers = cardLayers(view.container);
+      const failed = asset === 'hero' ? foreground : layers[1];
+      for (const image of [clean, foreground, ...layers]) {
+        Object.defineProperty(image, 'decode', { value: () => image === failed && failure === 'decode'
+          ? Promise.reject(new Error('Decode failed')) : Promise.resolve() });
+      }
+      await act(async () => {
+        for (const image of [clean, foreground, ...layers]) {
+          if (image === failed && failure === 'load') fireEvent.error(image);
+          else fireEvent.load(image);
+        }
+      });
+      assert.equal(clean.parentElement!.dataset.ready, 'true');
+      assert.equal(layers[0].parentElement!.dataset.ready, 'false');
+      if (asset === 'hero') assert.equal(foreground.dataset.ready, 'false');
+      assert.equal(view.getByRole('img', { name: 'Mutating Card' }), clean);
+    });
+  }
+}
 
 test('the live claim card follows reduced-motion changes while keeping its hero and Claim control', async () => {
   const preference = '(prefers-reduced-motion: reduce)';
@@ -630,8 +664,9 @@ test('claim layers wait until the same hero finishes moving into the claim layou
   const connect = mock.method(value, 'connect');
   const view = render(page(search(), value));
   const image = assertArtworkPage(view).getByRole('img');
-  Object.defineProperty(image, 'animate', { value: animate });
-  mock.method(image, 'getBoundingClientRect', () => new dom.window.DOMRect(0, 0, 220, 350));
+  const card = image.parentElement!;
+  Object.defineProperty(card, 'animate', { value: animate });
+  mock.method(card, 'getBoundingClientRect', () => new dom.window.DOMRect(0, 0, 220, 350));
   const header = view.getByRole('banner');
   assert.equal(view.container.querySelector('img[src*="/dmx/receipts/"]'), null);
   await act(async () => validation.resolve(status()));

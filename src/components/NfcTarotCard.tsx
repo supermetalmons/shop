@@ -21,15 +21,13 @@ function selectLayers() {
   }));
 }
 
-type HeroRef = RefObject<HTMLImageElement | null>;
-
-function TarotLayers({ layers, heroReady }: { layers: ReturnType<typeof selectLayers>; heroReady: boolean }) {
+function TarotLayers({ layers, artworkReady }: { layers: ReturnType<typeof selectLayers>; artworkReady: boolean }) {
   const imagesRef = useRef<Array<HTMLImageElement | null>>([]);
   const getImages = useCallback(() => imagesRef.current, []);
   const ready = useNfcCardImagesReady(getImages);
 
   return (
-    <div className="nfc-tarot-layers" data-ready={heroReady && ready} aria-hidden="true">
+    <div className="nfc-tarot-layers" data-ready={artworkReady && ready} aria-hidden="true">
       {layers.map(({ category, id }, index) => (
         <img key={category} ref={image => { imagesRef.current[index] = image; }}
           data-layer={category} src={`https://cdn.lil.org/nft/dmx/layers/${id}.webp`}
@@ -39,15 +37,23 @@ function TarotLayers({ layers, heroReady }: { layers: ReturnType<typeof selectLa
   );
 }
 
-export function NfcTarotCard({ tokenId, heroRef, animate }: { tokenId: number; heroRef: HeroRef; animate: boolean }) {
+export function NfcTarotCard({ tokenId, cardRef, artworkRef, animate }: {
+  tokenId: number; cardRef: RefObject<HTMLDivElement | null>; artworkRef: RefObject<HTMLImageElement | null>; animate: boolean;
+}) {
   const [layers] = useState(selectLayers);
-  const getHeroImage = useCallback(() => [heroRef.current], [heroRef]);
-  const ready = useNfcCardImagesReady(getHeroImage, { allowLoadedFallback: true });
+  const heroRef = useRef<HTMLImageElement>(null);
+  const getArtworkImage = useCallback(() => [artworkRef.current], [artworkRef]);
+  const getHeroImage = useCallback(() => [heroRef.current], []);
+  const ready = useNfcCardImagesReady(getArtworkImage, { allowLoadedFallback: true });
+  const heroReady = useNfcCardImagesReady(getHeroImage);
   return (
-    <div className="nfc-tarot-card-stack" data-ready={ready}>
-      {animate && <TarotLayers layers={layers} heroReady={ready} />}
-      <img ref={heroRef} className="nfc-tarot-card" src={`https://cdn.lil.org/nft/dmx/clean/${tokenId}.webp`}
+    <div ref={cardRef} className="nfc-tarot-card-stack" data-ready={ready}>
+      {animate && <TarotLayers layers={layers} artworkReady={ready && heroReady} />}
+      <img ref={artworkRef} className="nfc-tarot-card" src={`https://cdn.lil.org/nft/dmx/clean/${tokenId}.webp`}
         alt="Mutating Card" width={1008} height={1600} loading="eager" fetchPriority="high"
+        decoding="async" draggable={false} referrerPolicy="no-referrer" />
+      <img ref={heroRef} className="nfc-tarot-hero" data-ready={heroReady} src={`https://cdn.lil.org/nft/dmx/heroes/${tokenId}.webp`}
+        alt="" aria-hidden="true" width={1008} height={1600} loading="eager"
         decoding="async" draggable={false} referrerPolicy="no-referrer" />
     </div>
   );

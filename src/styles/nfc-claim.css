@@ -55,7 +55,8 @@
 }
 
 .nfc-mutating-card__frame,
-.nfc-tarot-layers img {
+.nfc-tarot-layers img,
+.nfc-tarot-card {
   animation-duration: 6216ms;
   animation-timing-function: linear;
   animation-iteration-count: infinite;
@@ -79,6 +80,15 @@
 @keyframes nfc-mutating-card-last {
   0%, 37.5%, 75%, 100% { opacity: 0; }
   50%, 62.5% { opacity: 1; }
+}
+
+.nfc-tarot-layers[data-ready="true"] + .nfc-tarot-card {
+  animation-name: nfc-tarot-clean;
+}
+
+@keyframes nfc-tarot-clean {
+  0%, 12.5%, 100% { opacity: 1; }
+  25%, 87.5% { opacity: 0; }
 }
 
 .nfc-claim-nft .nfc-claim-nft__image--certificate {
@@ -110,23 +120,33 @@
 }
 
 .nfc-tarot-card-stack {
+  --nfc-card-ring-color: color-mix(in srgb, var(--fg) 20%, transparent);
   position: relative;
   forced-color-adjust: none;
-}
-
-.nfc-tarot-card-stack[data-ready="false"] {
-  visibility: hidden;
-}
-
-.nfc-tarot-card {
-  --nfc-card-ring-color: color-mix(in srgb, var(--fg) 20%, transparent);
+  aspect-ratio: 1008 / 1600;
   background: white;
   color: #111;
   border-radius: var(--interactive-card-radius);
   box-shadow: 0 0 0 1px var(--nfc-card-ring-color);
-  object-fit: contain;
   will-change: transform;
   transform-origin: top left;
+}
+
+.nfc-tarot-card-stack[data-ready="false"],
+.nfc-tarot-hero[data-ready="false"] {
+  visibility: hidden;
+}
+
+.nfc-claim-nft .nfc-tarot-card,
+.nfc-claim-nft .nfc-tarot-hero {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  border-radius: inherit;
+}
+
+.nfc-tarot-hero {
+  pointer-events: none;
 }
 
 .nfc-tarot-layers {
@@ -144,11 +164,6 @@
   height: 100%;
   object-fit: fill;
   opacity: 0;
-}
-
-.nfc-tarot-layers + .nfc-tarot-card {
-  position: relative;
-  background: transparent;
 }
 
 .nfc-tarot-page {
@@ -219,8 +234,7 @@
   animation: nfc-claim-enter 160ms ease-out both;
 }
 
-.nfc-claim-page--entering .nfc-tarot-card {
-  position: relative;
+.nfc-claim-page--entering .nfc-tarot-card-stack {
   z-index: 1;
 }
 
@@ -249,25 +263,27 @@ body:has(.nfc-claim-page--artwork) {
 }
 
 .nfc-claim-page--artwork .nfc-claim-nfts,
-.nfc-claim-page--artwork .nfc-claim-nft,
-.nfc-claim-page--artwork .nfc-tarot-card-stack {
+.nfc-claim-page--artwork .nfc-claim-nft {
   display: contents;
 }
 
-.nfc-claim-page--artwork .nfc-tarot-card {
-  display: block;
-  aspect-ratio: 1008 / 1600;
+.nfc-claim-page--artwork .nfc-tarot-card-stack {
+  display: flex;
   width: auto;
   height: auto;
   max-width: 100%;
   max-height: 100%;
+  flex: 0 1 auto;
 }
 
-@supports (contain-intrinsic-size: 1px) {
-  .nfc-claim-page--artwork .nfc-tarot-card {
-    contain: size;
-    contain-intrinsic-size: 1008px 1600px;
-  }
+.nfc-claim-page--artwork .nfc-tarot-card {
+  position: relative;
+  width: auto;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
 }
 
 .nfc-claim-error {
