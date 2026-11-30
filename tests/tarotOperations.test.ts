@@ -138,9 +138,10 @@ test('media verification checks DMX metadata PNGs and claim-page WebPs without p
       'content-type': String(input).endsWith('.png') ? 'image/png' : 'image/webp', 'content-length': '100',
     } });
   });
-  assert.deepEqual(result, { verified: true, artworkCount: 3971 });
-  assert.equal(media.length, 3971);
-  assert.equal(new Set(media).size, 3971);
+  assert.deepEqual(result, { verified: true, artworkCount: 3972 });
+  assert.equal(media.length, 3972);
+  assert.equal(new Set(media).size, 3972);
+  assert.ok(media.includes('https://cdn.lil.org/nft/dmx/holo.webp'));
   for (const [kind, extension, count] of [
     ['cards', 'png', 777], ['receipts', 'png', 777], ['receipts', 'webp', 777],
     ['clean', 'webp', 777], ['heroes', 'webp', 777], ['layers', 'webp', 86],
@@ -148,14 +149,6 @@ test('media verification checks DMX metadata PNGs and claim-page WebPs without p
     const prefix = `https://cdn.lil.org/nft/dmx/${kind}/`;
     const urls = media.filter(url => url.startsWith(prefix) && url.endsWith(`.${extension}`));
     assert.deepEqual(new Set(urls), new Set(Array.from({ length: count }, (_, index) => `${prefix}${index + 1}.${extension}`)));
-  }
-  for (const missingUrl of ['https://cdn.lil.org/nft/dmx/layers/86.webp', 'https://cdn.lil.org/nft/dmx/heroes/777.webp']) {
-    await assert.rejects(() => verifyTarotMedia(async input => new Response(null, {
-      status: String(input) === missingUrl ? 404 : 200,
-      headers: {
-        'content-type': String(input).endsWith('.png') ? 'image/png' : 'image/webp', 'content-length': '100',
-      },
-    })), { message: `Tarot media unavailable: ${missingUrl}` });
   }
   const invalidResponses: ResponseInit[] = [
     { status: 404 },
@@ -172,6 +165,18 @@ test('media verification checks DMX metadata PNGs and claim-page WebPs without p
     })), /media unavailable/);
   }
 });
+
+for (const file of ['layers/86.webp', 'heroes/777.webp', 'holo.webp']) {
+  test(`media verification rejects a missing ${file}`, async () => {
+    const missingUrl = `https://cdn.lil.org/nft/dmx/${file}`;
+    await assert.rejects(() => verifyTarotMedia(async input => new Response(null, {
+      status: String(input) === missingUrl ? 404 : 200,
+      headers: {
+        'content-type': String(input).endsWith('.png') ? 'image/png' : 'image/webp', 'content-length': '100',
+      },
+    })), { message: `Tarot media unavailable: ${missingUrl}` });
+  });
+}
 
 function rebindFixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'dmx-rebind-test-'));

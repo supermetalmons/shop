@@ -593,13 +593,14 @@ Use `refreshMetadata(fromTokenId, toTokenId)` or `refreshContractMetadata()` whe
 changing data inside a future mutable renderer. Initial NFC receipts also emit
 `MetadataUpdate` when their source card is redeemed.
 
-`npm run tarot:ops -- verify-media` checks card PNGs, receipt PNGs,
-receipt WEBPs, clean WEBPs, and hero WEBPs for IDs 1–777 plus layer WEBPs 1–86 under
-`https://cdn.lil.org/nft/dmx/`: 3,971 images with format-specific content-type
-checks, without publishing metadata. The NFC page uses `clean/<cardId>.webp`,
-`heroes/<cardId>.webp`, `receipts/<cardId>.webp`, and `layers/<layerId>.webp`;
-collection metadata uses `cover.webp`, verified separately when updating the
-collection document.
+`npm run tarot:ops -- verify-media` checks 3,972 images under
+`https://cdn.lil.org/nft/dmx/`. It checks the shared `holo.webp` texture,
+card and receipt PNGs for IDs 1–777, `clean/<cardId>.webp`, `heroes/<cardId>.webp`
+and `receipts/<cardId>.webp` for those same IDs, and `layers/<layerId>.webp`
+for IDs 1–86. Each image must have the expected content type
+and a positive content length. The NFC page shows the holo texture behind
+designated cards in both the artwork and claim views. Collection metadata uses
+`cover.webp`, verified separately when updating the collection document.
 Preserve these images and the shared `dmx/` metadata during any network-specific
 retirement. The v2-to-v3 replacement had no static JSON prefix to delete: v2
 used renderer-generated metadata, and the legacy v1 static metadata cleanup is

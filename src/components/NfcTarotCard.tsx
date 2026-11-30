@@ -1,5 +1,8 @@
 import { useCallback, useRef, useState, type RefObject } from 'react';
+import holoCardIds from '../../scripts/tarot/metadata/holo-card-ids.json' with { type: 'json' };
 import { useNfcCardImagesReady } from '../hooks/useNfcCardImagesReady';
+
+const holoCards = new Set(holoCardIds);
 
 const layerGroups = [
   { category: 'objects', ids: [
@@ -47,7 +50,7 @@ export function NfcTarotCard({ tokenId, cardRef, artworkRef, animate }: {
   const ready = useNfcCardImagesReady(getArtworkImage, { allowLoadedFallback: true });
   const heroReady = useNfcCardImagesReady(getHeroImage);
   return (
-    <div ref={cardRef} className="nfc-tarot-card-stack" data-ready={ready}>
+    <div ref={cardRef} className="nfc-tarot-card-stack" data-ready={ready} data-holo={holoCards.has(tokenId) || undefined}>
       {animate && <TarotLayers layers={layers} artworkReady={ready && heroReady} />}
       <img ref={artworkRef} className="nfc-tarot-card" src={`https://cdn.lil.org/nft/dmx/clean/${tokenId}.webp`}
         alt="Mutating Card" width={1008} height={1600} loading="eager" fetchPriority="high"

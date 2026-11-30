@@ -651,6 +651,24 @@ test('public artwork links render immediately without validation, receipt loadin
   assert.equal(connect.mock.callCount(), 0);
 });
 
+test('holo follows the card ID across artwork links and the compact claim view', async () => {
+  const service = mockService();
+  const view = render(page('?tokenId=768'));
+  const cardStack = () => view.getByRole('img', { name: 'Mutating Card' }).closest('.nfc-tarot-card-stack')!;
+  assert.equal(cardStack().getAttribute('data-holo'), 'true');
+  view.rerender(page('?tokenId=4&testnet=true'));
+  assert.equal(cardStack().hasAttribute('data-holo'), false);
+  assert.equal(service.status.mock.callCount(), 0);
+
+  view.rerender(page(search(22)));
+  const stack = cardStack();
+  assert.equal(stack.getAttribute('data-holo'), 'true');
+  await view.findByRole('button', { name: 'Claim' });
+  assert.equal(cardStack(), stack);
+  assert.equal(cardStack().getAttribute('data-holo'), 'true');
+  assert.equal(view.getByRole('img', { name: 'NFC Card Receipt' }).getAttribute('src'), 'https://cdn.lil.org/nft/dmx/receipts/22.webp');
+});
+
 test('claim layers wait until the same hero finishes moving into the claim layout', async () => {
   const validation = Promise.withResolvers<TarotStatus>();
   const motion = Promise.withResolvers<void>();

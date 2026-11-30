@@ -132,6 +132,12 @@
   transform-origin: top left;
 }
 
+.nfc-tarot-card-stack[data-holo="true"] {
+  background-image: url("https://cdn.lil.org/nft/dmx/holo.webp");
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+}
+
 .nfc-tarot-card-stack[data-ready="false"],
 .nfc-tarot-hero[data-ready="false"] {
   visibility: hidden;
@@ -154,7 +160,6 @@
   inset: 0;
   overflow: hidden;
   border-radius: var(--interactive-card-radius);
-  background: white;
   pointer-events: none;
 }
 
