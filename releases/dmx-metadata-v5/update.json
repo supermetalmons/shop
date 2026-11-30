@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "completedAt": "2026-11-30T15:14:56.419Z",
+  "baseURI": "https://cdn.mons.shop/dmx/",
+  "previousManifestSha256": "e249009ee8ef6b2bde685dc70b3f124306adfe085f883856976a2ca2caee1142",
+  "manifestSha256": "6678a251bddad6e3033743be9a7e0e3a888f9f295fa32847a7a9b66c85f4b198",
+  "objectsSha256": "5cf1c34e50a58d024aea1626d0e4ad6becf5769556316cd521b61164b5a7d05c",
+  "objectsUpdated": 1554,
+  "objectsVerified": 1555,
+  "sourceCount": 777,
+  "cardCount": 777,
+  "receiptCount": 777,
+  "sourceTraitTypeCount": 14,
+  "sourceSnapshotSha256": "188a5318f622b7648a3242574bc3a842492b06ffeeb8b4fd416321798cae09b3",
+  "sourceObjectsSha256": "c1a12ded9a3a91df14612d7a657ac4cccb40592a327d2d7e7b8e79d4df9cc64d",
+  "sourceAttributesCopied": 15574,
+  "excludedTraitTypes": [
+    "Status"
+  ],
+  "sourceTraitsMatch": true,
+  "existingTypePreserved": true,
+  "otherTokenFieldsUnchanged": true,
+  "collectionUnchanged": true,
+  "sharedAcrossNetworks": true,
+  "storageVerified": true,
+  "publicVerified": true,
+  "contentType": "application/json; charset=utf-8",
+  "cacheControl": "no-store",
+  "cors": "*",
+  "verifiedAt": "2026-11-30T15:14:56.419Z",
+  "validation": {
+    "metadataTestsPassed": 20,
+    "toolsTypecheckPassed": true,
+    "allSourceAndPairComparisonsPassed": true,
+    "independentReviewPassed": true
+  },
+  "samples": [
+    {
+      "url": "https://cdn.mons.shop/dmx/1.json",
+      "name": "Card #1",
+      "attributeCount": 7,
+      "statusAbsent": true
+    },
+    {
+      "url": "https://cdn.mons.shop/dmx/1000000.json",
+      "name": "Receipt #1",
+      "attributeCount": 7,
+      "statusAbsent": true
+    },
+    {
+      "url": "https://cdn.mons.shop/dmx/1000001.json",
+      "name": "Receipt #2",
+      "attributeCount": 7,
+      "statusAbsent": true
+    }
+  ]
+}

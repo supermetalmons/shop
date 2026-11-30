@@ -478,6 +478,7 @@ unissued and burned NFTs cannot return a collection `tokenURI()`.
 The initial publication contains 777 cards (`1.json`–`777.json`), 777 NFC receipts
 (`1000000.json`–`1000776.json`), and `collection.json`: 1,555 objects total.
 Receipt filenames use ERC-721 token IDs; their displayed Card IDs remain 1–777.
+For an initial card, the corresponding NFC receipt token ID is `cardId + 999999`.
 The initial names, descriptions and attributes matched the preceding inline renderer. Card
 artwork remains `https://cdn.lil.org/nft/dmx/cards/<cardId>.png`; NFC receipt
 artwork remains `https://cdn.lil.org/nft/dmx/receipts/<cardId>.png`.
@@ -494,14 +495,38 @@ subsequently sets the collection image to
 `external_link` strings. The collection name and symbol remain
 `divination machina x` and `DMX`.
 
-The [current collection metadata revision](../../releases/dmx-metadata-v4/README.md)
+The [collection title and cover revision](../../releases/dmx-metadata-v4/README.md)
 sets the display name to `Divination Machina X`, the description to
 `mutating nfc cards based on the major tarot arcana by Evil Biscuit x Parker Ito`,
 and the image to `https://cdn.lil.org/nft/dmx/cover.webp`. The symbol remains
 `DMX` and `external_link` remains empty. The onchain collection name and
 EIP-712 domain remain `divination machina x`.
 
-Editable authoring templates live under `scripts/tarot/metadata/`. Generate,
+The [source traits revision](../../releases/dmx-metadata-v5/README.md) appends each
+original card's attributes from `https://cdn.lil.org/nft/dmx/json/<cardId>.json`,
+excluding `Status`, to all 777 card and corresponding NFC receipt pairs. The
+source contains 14 trait types across the collection; optional traits remain
+absent where the original card has none. Each token retains its lowercase
+`type` trait (`card` or `receipt`), followed by its source traits with their
+original names, values, value types and order. Token names, descriptions, image
+URLs and `collection.json` are unchanged by this revision.
+
+The [card name revision](../../releases/dmx-metadata-v6/README.md) names all 777
+cards `Card #<cardId> — <Major Arcana>`, using the exact `Major Arcana` value in
+the pinned source snapshot. For example, card #1 is `Card #1 — The Fool`.
+NFC receipts retained their `Receipt #<cardId>` names in that revision. All
+other token fields and `collection.json` remained unchanged.
+
+The [receipt name revision](../../releases/dmx-metadata-v7/README.md) names all
+777 NFC receipts `Receipt #<cardId> — <Major Arcana>`, using the same exact
+source title as their paired card. Receipt token IDs remain `cardId + 999999`;
+for example, token `1000000` is `Receipt #1 — The Fool`. All card JSONs, other
+receipt fields and `collection.json` remain unchanged by this revision.
+
+Editable authoring templates and the pinned source snapshot
+[`traits.json`](../tarot/metadata/traits.json) live under `scripts/tarot/metadata/`.
+Generation reads this local snapshot and performs no source metadata fetches.
+Keep its reviewed source provenance with the release evidence. Generate,
 publish, and verify from the repository root with the existing R2 credentials
 described in [111k metadata publication](111k_metadata.md#generate-and-publish):
 
@@ -520,13 +545,13 @@ contents and headers. Keep generated files in `.cache/` and private journals in
 `.operations/`. Reviewed release evidence contains the manifest and aggregate
 verification results, never signing material or claim credentials.
 
-To update existing JSONs, edit the authoring templates, generate a new revision,
-and review its JSON files and manifest before applying it. Keep the previous
-revision unchanged:
+To update existing JSONs, edit the authoring templates or source snapshot,
+generate a new revision, and review its JSON files and manifest before applying
+it. Keep the previous revision unchanged:
 
 ```sh
 npm run tarot:ops -- metadata-generate --directory .cache/dmx-metadata/<new-revision>
-npm run tarot:ops -- metadata-update --directory .cache/dmx-metadata/<new-revision> --previous-manifest releases/dmx-metadata-v4/metadata-manifest.json
+npm run tarot:ops -- metadata-update --directory .cache/dmx-metadata/<new-revision> --previous-manifest releases/dmx-metadata-v7/metadata-manifest.json
 ```
 
 For later updates, pass the latest successful revision's `manifest.json` as

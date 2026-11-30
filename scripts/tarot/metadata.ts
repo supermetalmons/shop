@@ -8,6 +8,7 @@ import { withMetadataLock } from '../ethereum-metadata/lock.ts';
 import cardTemplate from './metadata/card.json' with { type: 'json' };
 import receiptTemplate from './metadata/receipt.json' with { type: 'json' };
 import collectionTemplate from './metadata/collection.json' with { type: 'json' };
+import traitSnapshot from './metadata/traits.json' with { type: 'json' };
 
 export const DMX_METADATA_BASE_URI = 'https://cdn.mons.shop/dmx/';
 export const DMX_COLLECTION_METADATA_URI = `${DMX_METADATA_BASE_URI}collection.json`;
@@ -51,7 +52,20 @@ export function buildDmxMetadata(tokenId: number): DmxTokenMetadata {
   }
   const metadata: DmxTokenMetadata = JSON.parse(JSON.stringify(receipt ? receiptTemplate : cardTemplate)
     .replaceAll('{{cardId}}', String(cardId)));
+  const traits = (traitSnapshot.cards as Record<string, DmxTokenMetadata['attributes']>)[String(cardId)];
+  if (!Array.isArray(traits) || !traits.length || traits.some(trait =>
+    !trait || typeof trait.trait_type !== 'string' || !trait.trait_type ||
+    trait.trait_type === 'Status' || trait.trait_type === 'type')) {
+    throw new Error(`Invalid DMX trait snapshot for card ${cardId}`);
+  }
+  const arcana = traits.filter(trait => trait.trait_type === 'Major Arcana');
+  const title = arcana[0]?.value;
+  if (arcana.length !== 1 || typeof title !== 'string' || !title.trim()) {
+    throw new Error(`Invalid DMX Major Arcana for card ${cardId}`);
+  }
+  metadata.name = metadata.name.replaceAll('{{majorArcana}}', () => title);
   if (JSON.stringify(metadata).includes('{{')) throw new Error('Invalid DMX metadata template');
+  metadata.attributes.push(...structuredClone(traits));
   return metadata;
 }
 

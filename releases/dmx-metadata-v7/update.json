@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "completedAt": "2026-11-30T16:06:07.078Z",
+  "baseURI": "https://cdn.mons.shop/dmx/",
+  "previousManifestSha256": "c3c4e4b8490ff9f8b6fcb3635627e3e5e4f26d6ccdcbd84849f16d09ef520ace",
+  "manifestSha256": "6bb7013561f76bc5ebf083ff671b703ca68141061b4bf10fbf723b5f1bd450a1",
+  "objectsSha256": "262c388af6d644f2e1eb08e923a7e8eb2cd086e7bd84dee902af8570e76bf29d",
+  "objectsUpdated": 777,
+  "objectsVerified": 1555,
+  "changedReceiptCount": 777,
+  "unchangedCardCount": 777,
+  "unchangedObjectCount": 778,
+  "changedField": "name",
+  "nameTemplate": "Receipt #<cardId> — <Major Arcana>",
+  "sourceSnapshotSha256": "188a5318f622b7648a3242574bc3a842492b06ffeeb8b4fd416321798cae09b3",
+  "onlyReceiptNamesChanged": true,
+  "receiptNamesMatchMajorArcana": true,
+  "pairedNamesConsistent": true,
+  "collectionUnchanged": true,
+  "sharedAcrossNetworks": true,
+  "storageVerified": true,
+  "publicVerified": true,
+  "contentType": "application/json; charset=utf-8",
+  "cacheControl": "no-store",
+  "cors": "*",
+  "verifiedAt": "2026-11-30T16:06:07.078Z",
+  "validation": {
+    "metadataTestsPassed": 21,
+    "toolsTypecheckPassed": true,
+    "allReceiptNameAndPreservationComparisonsPassed": true,
+    "independentReviewPassed": true
+  },
+  "samples": [
+    {
+      "url": "https://cdn.mons.shop/dmx/1.json",
+      "name": "Card #1 — The Fool"
+    },
+    {
+      "url": "https://cdn.mons.shop/dmx/1000000.json",
+      "name": "Receipt #1 — The Fool"
+    },
+    {
+      "url": "https://cdn.mons.shop/dmx/1000001.json",
+      "name": "Receipt #2 — The Magician"
+    },
+    {
+      "url": "https://cdn.mons.shop/dmx/1000776.json",
+      "name": "Receipt #777 — The Lovers"
+    }
+  ]
+}

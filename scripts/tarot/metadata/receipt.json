@@ -1,5 +1,5 @@
 {
-  "name": "Receipt #{{cardId}}",
+  "name": "Receipt #{{cardId}} — {{majorArcana}}",
   "description": "",
   "image": "https://cdn.lil.org/nft/dmx/receipts/{{cardId}}.png",
   "attributes": [

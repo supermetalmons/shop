@@ -8,13 +8,15 @@ import { runTarotOperations } from '../scripts/tarot/cli.ts';
 import { buildDmxCollectionMetadata, buildDmxMetadata, DMX_METADATA_BASE_URI, dmxMetadataBody,
   dmxMetadataManifestSha256, dmxMetadataSha256, generateDmxMetadata, loadDmxMetadataBody,
   loadDmxMetadataManifest, validateDmxMetadataManifest, verifyDmxPublishedMetadata,
-  type DmxMetadataManifest } from '../scripts/tarot/metadata.ts';
+  type DmxMetadataManifest, type DmxTokenMetadata } from '../scripts/tarot/metadata.ts';
 import { publishDmxMetadata, updateDmxMetadata, verifyDmxMetadata } from '../scripts/tarot/metadataPublication.ts';
+import traitSnapshot from '../scripts/tarot/metadata/traits.json' with { type: 'json' };
 
 let root: string;
 let directory: string;
 let manifest: DmxMetadataManifest;
 const bodies = new Map<string, Buffer>();
+const sourceTraits = traitSnapshot.cards as Record<string, DmxTokenMetadata['attributes']>;
 
 before(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), 'dmx-metadata-')));
@@ -110,17 +112,27 @@ async function updatedRevision(files: string[]) {
 }
 
 test('DMX templates use the approved metadata format and reject future or invalid identities', () => {
-  for (const cardId of [1, 777]) {
+  assert.equal(traitSnapshot.version, 1);
+  assert.equal(traitSnapshot.sourceBaseURI, 'https://cdn.lil.org/nft/dmx/json/');
+  assert.deepEqual(Object.keys(sourceTraits), Array.from({ length: 777 }, (_, index) => String(index + 1)));
+  for (let cardId = 1; cardId <= 777; cardId++) {
+    const arcana = sourceTraits[String(cardId)].filter(trait => trait.trait_type === 'Major Arcana');
+    assert.equal(arcana.length, 1);
+    assert.equal(typeof arcana[0].value, 'string');
     const card = buildDmxMetadata(cardId);
     const receipt = buildDmxMetadata(cardId + 999_999);
-    assert.deepEqual(card, { name: `Card #${cardId}`, description: '',
+    assert.deepEqual(card, { name: `Card #${cardId} — ${arcana[0].value}`, description: '',
       image: `https://cdn.lil.org/nft/dmx/cards/${cardId}.png`, attributes: [
-        { trait_type: 'type', value: 'card' },
+        { trait_type: 'type', value: 'card' }, ...sourceTraits[String(cardId)],
       ] });
-    assert.deepEqual(receipt, { name: `Receipt #${cardId}`, description: '',
+    assert.deepEqual(receipt, { name: `Receipt #${cardId} — ${arcana[0].value}`, description: '',
       image: `https://cdn.lil.org/nft/dmx/receipts/${cardId}.png`, attributes: [
-        { trait_type: 'type', value: 'receipt' },
+        { trait_type: 'type', value: 'receipt' }, ...sourceTraits[String(cardId)],
       ] });
+    for (const metadata of [card, receipt]) {
+      assert.equal(metadata.attributes.some(trait => trait.trait_type === 'Status'), false);
+      assert.equal(metadata.attributes.filter(trait => trait.trait_type === 'type').length, 1);
+    }
   }
   assert.deepEqual(buildDmxCollectionMetadata(), { name: 'Divination Machina X', symbol: 'DMX',
     description: 'mutating nfc cards based on the major tarot arcana by Evil Biscuit x Parker Ito',
@@ -128,6 +140,67 @@ test('DMX templates use the approved metadata format and reject future or invali
   for (const tokenId of [0, -1, 1.5, NaN, 778, 999_999, 1_000_777, 2_000_775]) {
     assert.throws(() => buildDmxMetadata(tokenId), /initial card or NFC receipt/);
   }
+});
+
+test('source traits preserve numeric zero, optional absence and independent metadata objects', () => {
+  const zero = Object.entries(sourceTraits).find(([, traits]) =>
+    traits.some(trait => trait.trait_type === 'Arcana Number' && trait.value === 0));
+  assert.ok(zero);
+  for (const tokenId of [Number(zero[0]), Number(zero[0]) + 999_999]) {
+    assert.equal(buildDmxMetadata(tokenId).attributes.find(trait => trait.trait_type === 'Arcana Number')?.value, 0);
+  }
+  for (const traitType of ['Card UI', 'Variant', 'Background Asset 4', 'Scattered Symbol 2']) {
+    const missing = Object.entries(sourceTraits).find(([, traits]) => !traits.some(trait => trait.trait_type === traitType));
+    assert.ok(missing);
+    for (const tokenId of [Number(missing[0]), Number(missing[0]) + 999_999]) {
+      assert.equal(buildDmxMetadata(tokenId).attributes.some(trait => trait.trait_type === traitType), false);
+    }
+  }
+  const expected = structuredClone(sourceTraits['1']);
+  const card = buildDmxMetadata(1);
+  const receipt = buildDmxMetadata(1_000_000);
+  card.attributes[1].value = 'changed by caller';
+  card.attributes.push({ trait_type: 'Extra', value: 'changed by caller' });
+  assert.deepEqual(sourceTraits['1'], expected);
+  assert.deepEqual(receipt.attributes.slice(1), expected);
+  assert.deepEqual(buildDmxMetadata(1).attributes.slice(1), expected);
+  assert.deepEqual(buildDmxMetadata(1_000_000).attributes.slice(1), expected);
+});
+
+test('generation rejects missing, empty and reserved source traits', () => {
+  const original = sourceTraits['1'];
+  try {
+    delete sourceTraits['1'];
+    assert.throws(() => buildDmxMetadata(1), /Invalid DMX trait snapshot/);
+    for (const traits of [[], [{ trait_type: 'Status', value: 'Artwork' }], [{ trait_type: 'type', value: 'card' }]]) {
+      sourceTraits['1'] = traits;
+      assert.throws(() => buildDmxMetadata(1), /Invalid DMX trait snapshot/);
+      assert.throws(() => buildDmxMetadata(1_000_000), /Invalid DMX trait snapshot/);
+    }
+  } finally { sourceTraits['1'] = original; }
+});
+
+test('card and receipt names require exactly one nonempty Major Arcana string and preserve its exact value', () => {
+  const original = sourceTraits['1'];
+  const otherTraits = original.filter(trait => trait.trait_type !== 'Major Arcana');
+  try {
+    const invalidTitles: DmxTokenMetadata['attributes'][] = [
+      [],
+      [{ trait_type: 'Major Arcana', value: 'The Fool' }, { trait_type: 'Major Arcana', value: 'The Lovers' }],
+      [{ trait_type: 'Major Arcana', value: 0 }],
+      [{ trait_type: 'Major Arcana', value: '' }],
+      [{ trait_type: 'Major Arcana', value: ' \t ' }],
+    ];
+    for (const arcana of invalidTitles) {
+      sourceTraits['1'] = [...otherTraits, ...arcana];
+      assert.throws(() => buildDmxMetadata(1), /Invalid DMX Major Arcana for card 1/);
+      assert.throws(() => buildDmxMetadata(1_000_000), /Invalid DMX Major Arcana for card 1/);
+    }
+    const title = '  The "Fool" $&  ';
+    sourceTraits['1'] = [...otherTraits, { trait_type: 'Major Arcana', value: title }];
+    assert.equal(buildDmxMetadata(1).name, `Card #1 — ${title}`);
+    assert.equal(buildDmxMetadata(1_000_000).name, `Receipt #1 — ${title}`);
+  } finally { sourceTraits['1'] = original; }
 });
 
 test('generation is deterministic, complete, resumable and pinned to safe decimal filenames', async () => {
