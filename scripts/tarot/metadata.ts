@@ -8,6 +8,7 @@ import { withMetadataLock } from '../ethereum-metadata/lock.ts';
 import cardTemplate from './metadata/card.json' with { type: 'json' };
 import receiptTemplate from './metadata/receipt.json' with { type: 'json' };
 import collectionTemplate from './metadata/collection.json' with { type: 'json' };
+import holoCardIds from './metadata/holo-card-ids.json' with { type: 'json' };
 import traitSnapshot from './metadata/traits.json' with { type: 'json' };
 
 export const DMX_METADATA_BASE_URI = 'https://cdn.mons.shop/dmx/';
@@ -15,10 +16,11 @@ export const DMX_COLLECTION_METADATA_URI = `${DMX_METADATA_BASE_URI}collection.j
 export const DMX_METADATA_PREFIX = 'dmx/';
 export const DMX_METADATA_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const MAX_METADATA_BYTES = 128 * 1024;
+const holoCards = new Set(holoCardIds);
 
 export type DmxTokenMetadata = {
   name: string; description: string; image: string;
-  attributes: Array<{ trait_type: string; value: string | number }>;
+  attributes: Array<{ trait_type: string; value: string | number | boolean }>;
 };
 export type DmxCollectionMetadata = typeof collectionTemplate;
 export type DmxMetadataObject = { file: string; bytes: number; sha256: string };
@@ -55,7 +57,7 @@ export function buildDmxMetadata(tokenId: number): DmxTokenMetadata {
   const traits = (traitSnapshot.cards as Record<string, DmxTokenMetadata['attributes']>)[String(cardId)];
   if (!Array.isArray(traits) || !traits.length || traits.some(trait =>
     !trait || typeof trait.trait_type !== 'string' || !trait.trait_type ||
-    trait.trait_type === 'Status' || trait.trait_type === 'type')) {
+    trait.trait_type === 'Status' || trait.trait_type === 'type' || trait.trait_type === 'holo')) {
     throw new Error(`Invalid DMX trait snapshot for card ${cardId}`);
   }
   const arcana = traits.filter(trait => trait.trait_type === 'Major Arcana');
@@ -66,6 +68,7 @@ export function buildDmxMetadata(tokenId: number): DmxTokenMetadata {
   metadata.name = metadata.name.replaceAll('{{majorArcana}}', () => title);
   if (JSON.stringify(metadata).includes('{{')) throw new Error('Invalid DMX metadata template');
   metadata.attributes.push(...structuredClone(traits));
+  if (holoCards.has(cardId)) metadata.attributes.push({ trait_type: 'holo', value: true });
   return metadata;
 }
 

@@ -10,6 +10,7 @@ import { buildDmxCollectionMetadata, buildDmxMetadata, DMX_METADATA_BASE_URI, dm
   loadDmxMetadataManifest, validateDmxMetadataManifest, verifyDmxPublishedMetadata,
   type DmxMetadataManifest, type DmxTokenMetadata } from '../scripts/tarot/metadata.ts';
 import { publishDmxMetadata, updateDmxMetadata, verifyDmxMetadata } from '../scripts/tarot/metadataPublication.ts';
+import holoCardIds from '../scripts/tarot/metadata/holo-card-ids.json' with { type: 'json' };
 import traitSnapshot from '../scripts/tarot/metadata/traits.json' with { type: 'json' };
 
 let root: string;
@@ -115,19 +116,24 @@ test('DMX templates use the approved metadata format and reject future or invali
   assert.equal(traitSnapshot.version, 1);
   assert.equal(traitSnapshot.sourceBaseURI, 'https://cdn.lil.org/nft/dmx/json/');
   assert.deepEqual(Object.keys(sourceTraits), Array.from({ length: 777 }, (_, index) => String(index + 1)));
+  assert.equal(holoCardIds.length, 121);
+  assert.deepEqual(holoCardIds, [...new Set(holoCardIds)].sort((a, b) => a - b));
+  assert.ok(holoCardIds.every(id => Number.isInteger(id) && id >= 1 && id <= 777));
   for (let cardId = 1; cardId <= 777; cardId++) {
     const arcana = sourceTraits[String(cardId)].filter(trait => trait.trait_type === 'Major Arcana');
     assert.equal(arcana.length, 1);
     assert.equal(typeof arcana[0].value, 'string');
     const card = buildDmxMetadata(cardId);
     const receipt = buildDmxMetadata(cardId + 999_999);
+    const expectedTraits = [...sourceTraits[String(cardId)]];
+    if (holoCardIds.includes(cardId)) expectedTraits.push({ trait_type: 'holo', value: true });
     assert.deepEqual(card, { name: `Card #${cardId} — ${arcana[0].value}`, description: '',
       image: `https://cdn.lil.org/nft/dmx/cards/${cardId}.png`, attributes: [
-        { trait_type: 'type', value: 'card' }, ...sourceTraits[String(cardId)],
+        { trait_type: 'type', value: 'card' }, ...expectedTraits,
       ] });
     assert.deepEqual(receipt, { name: `Receipt #${cardId} — ${arcana[0].value}`, description: '',
       image: `https://cdn.lil.org/nft/dmx/receipts/${cardId}.png`, attributes: [
-        { trait_type: 'type', value: 'receipt' }, ...sourceTraits[String(cardId)],
+        { trait_type: 'type', value: 'receipt' }, ...expectedTraits,
       ] });
     for (const metadata of [card, receipt]) {
       assert.equal(metadata.attributes.some(trait => trait.trait_type === 'Status'), false);
@@ -172,7 +178,8 @@ test('generation rejects missing, empty and reserved source traits', () => {
   try {
     delete sourceTraits['1'];
     assert.throws(() => buildDmxMetadata(1), /Invalid DMX trait snapshot/);
-    for (const traits of [[], [{ trait_type: 'Status', value: 'Artwork' }], [{ trait_type: 'type', value: 'card' }]]) {
+    for (const traits of [[], [...original, { trait_type: 'Status', value: 'Artwork' }],
+      [...original, { trait_type: 'type', value: 'card' }], [...original, { trait_type: 'holo', value: true }]]) {
       sourceTraits['1'] = traits;
       assert.throws(() => buildDmxMetadata(1), /Invalid DMX trait snapshot/);
       assert.throws(() => buildDmxMetadata(1_000_000), /Invalid DMX trait snapshot/);

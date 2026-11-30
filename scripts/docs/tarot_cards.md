@@ -523,6 +523,11 @@ source title as their paired card. Receipt token IDs remain `cardId + 999999`;
 for example, token `1000000` is `Receipt #1 — The Fool`. All card JSONs, other
 receipt fields and `collection.json` remain unchanged by this revision.
 
+The [holo revision](../../releases/dmx-metadata-v8/README.md) appends
+`{"trait_type":"holo","value":true}` to the cards listed in
+[`holo-card-ids.json`](../tarot/metadata/holo-card-ids.json) and their paired
+NFC receipts. Both token kinds use the original card ID for this lookup.
+
 Editable authoring templates and the pinned source snapshot
 [`traits.json`](../tarot/metadata/traits.json) live under `scripts/tarot/metadata/`.
 Generation reads this local snapshot and performs no source metadata fetches.
@@ -551,7 +556,7 @@ it. Keep the previous revision unchanged:
 
 ```sh
 npm run tarot:ops -- metadata-generate --directory .cache/dmx-metadata/<new-revision>
-npm run tarot:ops -- metadata-update --directory .cache/dmx-metadata/<new-revision> --previous-manifest releases/dmx-metadata-v7/metadata-manifest.json
+npm run tarot:ops -- metadata-update --directory .cache/dmx-metadata/<new-revision> --previous-manifest releases/dmx-metadata-v8/metadata-manifest.json
 ```
 
 For later updates, pass the latest successful revision's `manifest.json` as

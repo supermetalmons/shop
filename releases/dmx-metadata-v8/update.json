@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "completedAt": "2026-11-30T16:26:54.814Z",
+  "baseURI": "https://cdn.mons.shop/dmx/",
+  "previousManifestSha256": "6bb7013561f76bc5ebf083ff671b703ca68141061b4bf10fbf723b5f1bd450a1",
+  "manifestSha256": "f97918dca14c7bc5d827ff190cc6076c9d64f5d3c4a5e21fa99ea020959afc40",
+  "objectsSha256": "a54392bec842188ac3bff728d6fcc04cceff34e1121ab9493b8e4bb0895f2512",
+  "objectsUpdated": 242,
+  "objectsVerified": 1555,
+  "changedCardCount": 121,
+  "changedReceiptCount": 121,
+  "unchangedObjectCount": 1313,
+  "attributeAdded": {
+    "trait_type": "holo",
+    "value": true
+  },
+  "holoCardIdsSha256": "85d15ac6cc59806c44d8c84f5dab3a57719abc0b89066030ae3b25ff9aa7d0a1",
+  "sharedAcrossNetworks": true,
+  "storageVerified": true,
+  "publicVerified": true,
+  "verifiedAt": "2026-11-30T16:26:54.814Z",
+  "samples": [
+    {
+      "url": "https://cdn.mons.shop/dmx/768.json",
+      "name": "Card #768 — The Sun"
+    },
+    {
+      "url": "https://cdn.mons.shop/dmx/1000767.json",
+      "name": "Receipt #768 — The Sun"
+    }
+  ]
+}
