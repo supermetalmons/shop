@@ -3,7 +3,7 @@
 The [offchain metadata migration](../../releases/dmx-offchain-v1/README.md) moves
 both existing collections to the same `https://cdn.mons.shop/dmx/` JSON files.
 The [CDN media migration](../../releases/dmx-cdn-v1/README.md) established the
-`cdn.lil.org/nft/dmx/` images: NFT metadata uses PNGs; claim pages use WebPs.
+`cdn.lil.org/nft/dmx/` images: card and receipt metadata uses PNGs; claim pages use WebPs.
 Collection addresses and NFC codes are unchanged. Use the offchain
 release for current renderer identities and activation verification.
 
@@ -494,6 +494,13 @@ subsequently sets the collection image to
 `external_link` strings. The collection name and symbol remain
 `divination machina x` and `DMX`.
 
+The [current collection metadata revision](../../releases/dmx-metadata-v4/README.md)
+sets the display name to `Divination Machina X`, the description to
+`mutating nfc cards based on the major tarot arcana by Evil Biscuit x Parker Ito`,
+and the image to `https://cdn.lil.org/nft/dmx/cover.webp`. The symbol remains
+`DMX` and `external_link` remains empty. The onchain collection name and
+EIP-712 domain remain `divination machina x`.
+
 Editable authoring templates live under `scripts/tarot/metadata/`. Generate,
 publish, and verify from the repository root with the existing R2 credentials
 described in [111k metadata publication](111k_metadata.md#generate-and-publish):
@@ -519,7 +526,7 @@ revision unchanged:
 
 ```sh
 npm run tarot:ops -- metadata-generate --directory .cache/dmx-metadata/<new-revision>
-npm run tarot:ops -- metadata-update --directory .cache/dmx-metadata/<new-revision> --previous-manifest releases/dmx-metadata-v3/metadata-manifest.json
+npm run tarot:ops -- metadata-update --directory .cache/dmx-metadata/<new-revision> --previous-manifest releases/dmx-metadata-v4/metadata-manifest.json
 ```
 
 For later updates, pass the latest successful revision's `manifest.json` as
@@ -561,7 +568,7 @@ receipt WEBPs, and clean WEBPs for IDs 1–777 plus layer WEBPs 1–86 under
 `https://cdn.lil.org/nft/dmx/`: 3,194 images with format-specific content-type
 checks, without publishing metadata. The NFC page uses `clean/<cardId>.webp`,
 `receipts/<cardId>.webp`, and `layers/<layerId>.webp`; collection metadata uses
-`cards/1.png`.
+`cover.webp`, verified separately when updating the collection document.
 Preserve these images and the shared `dmx/` metadata during any network-specific
 retirement. The v2-to-v3 replacement had no static JSON prefix to delete: v2
 used renderer-generated metadata, and the legacy v1 static metadata cleanup is
@@ -660,8 +667,8 @@ runner defaults to Sepolia and freezes source, constructor inputs, bytecode,
 nonce, and fees. New manifests also pin `expectedCollectionImage` to the DMX
 collection image. Historical manifests with the old explicit image pin, and
 original manifests without that field, are verified against their frozen
-deployment metadata and bytecode; preserve that evidence unchanged. New releases
-pin the CDN PNG image.
+deployment metadata and bytecode; preserve that evidence unchanged. New offchain
+releases pin the image from the selected verified publication.
 Renderer and collection have separate manifests and journals.
 The compact-storage source revision changes collection creation and runtime
 bytecode. Rebuild and prepare a fresh collection release for that revision;

@@ -122,8 +122,9 @@ test('DMX templates use the approved metadata format and reject future or invali
         { trait_type: 'type', value: 'receipt' },
       ] });
   }
-  assert.deepEqual(buildDmxCollectionMetadata(), { name: 'divination machina x', symbol: 'DMX',
-    description: '', image: 'https://cdn.lil.org/nft/dmx/receipts/7.png', external_link: '' });
+  assert.deepEqual(buildDmxCollectionMetadata(), { name: 'Divination Machina X', symbol: 'DMX',
+    description: 'mutating nfc cards based on the major tarot arcana by Evil Biscuit x Parker Ito',
+    image: 'https://cdn.lil.org/nft/dmx/cover.webp', external_link: '' });
   for (const tokenId of [0, -1, 1.5, NaN, 778, 999_999, 1_000_777, 2_000_775]) {
     assert.throws(() => buildDmxMetadata(tokenId), /initial card or NFC receipt/);
   }

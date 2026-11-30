@@ -121,7 +121,9 @@ export function validateCollectionMetadata(uri, expectedImage = collectionImage)
 }
 
 function validateMetadataObject(metadata, expectedImage, offchain = false) {
-  assert.equal(metadata.name, 'divination machina x');
+  if (offchain) assert.ok(['divination machina x', 'Divination Machina X'].includes(metadata.name),
+    'Unexpected offchain collection name');
+  else assert.equal(metadata.name, 'divination machina x');
   assert.equal(metadata.symbol, 'DMX');
   if (expectedImage !== undefined) assert.equal(metadata.image, expectedImage);
   if (offchain) {

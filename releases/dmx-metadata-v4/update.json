@@ -1,0 +1,41 @@
+{
+  "completedAt": "2026-11-30T11:02:57.549Z",
+  "baseURI": "https://cdn.mons.shop/dmx/",
+  "previousManifestSha256": "4eb4e0db1f4379d93a6cb8f1085783636e62a07d74783f6a9b1a6507c7f3e13d",
+  "manifestSha256": "e249009ee8ef6b2bde685dc70b3f124306adfe085f883856976a2ca2caee1142",
+  "objectsSha256": "5bc0060ad9e66fd2c4f7cac33ab41523e835fe36adc0117163f187db0475a76b",
+  "updatedFiles": [
+    "collection.json"
+  ],
+  "objectsUpdated": 1,
+  "objectsVerified": 1555,
+  "unchangedTokenCount": 1554,
+  "approvedTemplateMatch": true,
+  "collectionMetadata": {
+    "name": "Divination Machina X",
+    "symbol": "DMX",
+    "description": "mutating nfc cards based on the major tarot arcana by Evil Biscuit x Parker Ito",
+    "image": "https://cdn.lil.org/nft/dmx/cover.webp",
+    "external_link": ""
+  },
+  "imageVerification": {
+    "url": "https://cdn.lil.org/nft/dmx/cover.webp",
+    "status": 200,
+    "contentType": "image/webp",
+    "bytes": 24760,
+    "sha256": "b05663a9c87b5994fe9d7b6b60f87762932631ec0f523e0ceae34f5e2d77c744",
+    "checkedAt": "2026-11-30T11:01:38.553Z"
+  },
+  "sharedAcrossNetworks": true,
+  "storageVerified": true,
+  "publicVerified": true,
+  "contentType": "application/json; charset=utf-8",
+  "cacheControl": "no-store",
+  "cors": "*",
+  "verifiedAt": "2026-11-30T11:02:57.549Z",
+  "validation": {
+    "metadataTestsPassed": 18,
+    "deploymentActivationAndSourceVerificationTestsPassed": 120,
+    "toolsTypecheckPassed": true
+  }
+}

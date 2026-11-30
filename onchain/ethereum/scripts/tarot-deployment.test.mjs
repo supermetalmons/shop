@@ -124,7 +124,9 @@ test('offchain publication evidence binds all objects and the collection documen
 });
 
 test('offchain collection metadata accepts revised fields only under their exact publication hash', async () => {
-  const metadata = { ...collectionMetadata, description: '', image: 'https://cdn.lil.org/nft/dmx/receipts/7.png', external_link: '' };
+  const metadata = { ...collectionMetadata, name: 'Divination Machina X',
+    description: 'mutating nfc cards based on the major tarot arcana by Evil Biscuit x Parker Ito',
+    image: 'https://cdn.lil.org/nft/dmx/cover.webp', external_link: '' };
   const body = Buffer.from(json(metadata));
   const manifest = { contractName: 'DMXOffchainRenderer', expectedCollectionUri: OFFCHAIN_COLLECTION_URI,
     collectionMetadataSha256: sha256(body), metadataManifestSha256: 'a'.repeat(64) };
@@ -136,7 +138,14 @@ test('offchain collection metadata accepts revised fields only under their exact
   await assert.rejects(resolveCollectionMetadata(OFFCHAIN_COLLECTION_URI, manifest, collectionMetadata.image, fetcher));
   await assert.rejects(resolveCollectionMetadata(OFFCHAIN_COLLECTION_URI,
     { ...manifest, collectionMetadataSha256: sha256(Buffer.from(json(collectionMetadata))) }, undefined, fetcher), /content hash differs/);
-  assert.throws(() => validateCollectionMetadata('data:application/json;base64,' + body.toString('base64'), metadata.image));
+  for (const name of ['DIVINATION MACHINA X', 'another collection', '']) {
+    const invalid = Buffer.from(json({ ...metadata, name }));
+    await assert.rejects(resolveCollectionMetadata(OFFCHAIN_COLLECTION_URI,
+      { ...manifest, collectionMetadataSha256: sha256(invalid) }, undefined,
+      async () => new Response(invalid, { headers: { 'content-type': 'application/json' } })), /collection name/);
+  }
+  const inline = Buffer.from(json({ ...metadata, external_link: 'https://mons.shop' }));
+  assert.throws(() => validateCollectionMetadata('data:application/json;base64,' + inline.toString('base64'), metadata.image));
 });
 
 test('DMX configuration pins Sepolia, the approved admin and verified renderer', () => {
