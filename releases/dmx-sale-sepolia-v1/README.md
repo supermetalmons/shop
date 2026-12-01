@@ -7,3 +7,5 @@ The [sale controller](https://sepolia.etherscan.io/address/0x3c84a6285b2dcbeab79
 The [opening transaction](https://sepolia.etherscan.io/tx/0x09b82ad75948c9a548acecbc58e70d729323a27dd6cdf360607941953509aa63) confirmed in block 12,250,399. A live browser verified the original DMX cover, both quantity endpoints and displayed prices. Simulated purchases of one and fifteen cards succeeded against the opening block. Release verification consumed zero cards.
 
 [Contract deployment and ownership](deployment.json) · [Application release and tests](application.json) · [Live acceptance](acceptance.json) · [Operations guide](../../scripts/dmx-sale/README.md)
+
+The [storefront recovery update](storefront-recovery.json) added purchase tracking across lost wallet replies and replacements, immediate mined-revert feedback, and inventory access after sellout. Its live bundle matched the tested artifact.

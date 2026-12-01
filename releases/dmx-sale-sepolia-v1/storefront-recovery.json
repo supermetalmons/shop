@@ -1,0 +1,45 @@
+{
+  "sourceRevision": "fbfc245adf67df1e7461a09bf2db23abc6bedf20",
+  "checkedAt": "2026-12-01T13:30:52.276Z",
+  "storefront": {
+    "previousVersion": "a02b07b6-ec8f-4a45-8f21-1e92cf845770",
+    "version": "f6c94a7b-c512-46ea-8317-1af9c4c2214d",
+    "trafficPercent": 100,
+    "route": "https://mons.shop/divination_machina_x_testnet",
+    "checkedAt": "2026-12-01T13:30:47.523Z",
+    "bundle": "/assets/index-BIHgohSa.js",
+    "sha256": "80da0634c547cbcba37b6f9cc74c75501016d8f459e37ca744564709dea62a6c"
+  },
+  "verification": {
+    "storefrontTests": 6079,
+    "isolatedBrowserScenarios": [
+      "wallet rejection and successful retry",
+      "lost response recovered without another send",
+      "wallet connection to view inventory after sellout"
+    ],
+    "chainId": 11155111,
+    "controller": "0x3c84a6285b2dcbeab79e7aee11c3c1e5c6fd745f",
+    "block": 12250502,
+    "blockHash": "0x4d3c0eed8060acdb425418ae3b0b276b9051fc0a16ffabb283cf537fd8791e5b",
+    "remaining": 499,
+    "saleOpen": true,
+    "browser": {
+      "routeStatus": 200,
+      "coverLoaded": true,
+      "displayedRemaining": 499,
+      "maximumSelectable": 15,
+      "displayedPriceVerified": true,
+      "walletConnected": false
+    },
+    "claims": {
+      "reservedCredentialStatus": 401,
+      "unaffectedCredentialStatus": 200,
+      "reservedPrepareStatus": 401
+    },
+    "simulatedQuantities": [
+      1,
+      15
+    ],
+    "verificationBroadcasts": 0
+  }
+}
