@@ -8,8 +8,8 @@ import { resolveUpcomingDropRouteByPath } from '../lib/dropConfig';
 import { ShopInventorySection } from '../shop/ui/ShopInventorySection';
 import type { InventoryItem } from '../types';
 import { EthereumWalletPicker } from './EthereumWalletPicker';
-import { dmxTrackingLifetime, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, fetchDmxSaleConfig, readDmxOwned, reconcileDmxOwnership, saveDmxPurchase } from './dmxSale';
-import { writeEthereumStorage } from './state';
+import { dmxTrackingLifetime, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, fetchDmxSaleConfig, readDmxOwned, reconcileDmxOwnership, saveDmxPurchase, type DmxPurchase } from './dmxSale';
+import { readEthereumStorage, writeEthereumStorage } from './state';
 import type { EthereumWallet } from './useEthereum111k';
 import { ethereumWalletActionChanged, useEthereumWalletAction } from './useEthereumWalletAction';
 import { hasDmxIntent, subscribeDmxIntent, submitDmxPurchase } from './dmxSubmission';
@@ -80,6 +80,10 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
         const nextPurchase = { ...purchase, ...result };
         if (!changed && nextPurchase.settled === purchase.settled && nextPurchase.blockHash === purchase.blockHash && nextPurchase.nonce === purchase.nonce &&
           nextPurchase.envelopeHash === purchase.envelopeHash) continue;
+        if (purchase.manualPaymentFor) {
+          const stored = readEthereumStorage<DmxPurchase>(`${scope}:purchase:${purchase.hash}`);
+          if (stored?.manualPaymentFor !== purchase.manualPaymentFor || stored.settled) continue;
+        }
         saveDmxPurchase(scope!, purchase.hash, nextPurchase);
         if (nextPurchase.failed && !purchase.failed && current.current.scope === scope) current.current.showToast('The purchase did not deliver any cards.');
         if (!changed && result.settled === purchase.settled) continue;
@@ -134,10 +138,19 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
           if (!recoverOnly && current.current.config.remaining < intent.quantity) throw new Error('That quantity is no longer available.');
         },
         recover: () => window.prompt('Enter the current purchase transaction hash. To review an earlier order first, enter EARLIER. Type NOT SENT only if you verified the current request was never submitted.'),
-        recoverEarlier: prior => window.prompt(`Earlier ${prior.quantity}-card order, originally submitted as ${prior.hash}. Enter its confirmed payment hash from your wallet. This leaves the current request protected.`),
+        recoverEarlier: prior => window.prompt(`Earlier ${prior.quantity ? prior.quantity + '-card ' : ''}order, originally submitted as ${prior.hash}. ` +
+          (prior.selection ? `Selected payment: ${prior.selection}. Enter a corrected hash, or REMOVE to discard this selection.` : 'Enter its confirmed payment hash from your wallet.') +
+          ' The current request stays protected.'),
       });
-      if (current.current.scope === walletScope) current.current.showToast(sent === 'earlier-recorded'
-        ? 'Earlier payment saved. After finality, use Check previous mint for the current order.' : sent ? 'Mint submitted.' : 'Tracking your previous mint.');
+      if (sent === 'earlier-recorded' || sent === 'earlier-removed') {
+        void client.invalidateQueries({ queryKey: ['dmx-sale', 'inventory', walletScope] });
+      }
+      if (current.current.scope === walletScope) {
+        const message = sent === 'earlier-recorded' ? 'Earlier payment saved. After finality, use Check previous mint for the current order.'
+          : sent === 'earlier-removed' ? 'Earlier selection removed. The current request is still protected.'
+          : sent ? 'Mint submitted.' : 'Tracking your previous mint.';
+        current.current.showToast(message);
+      }
       return sent === true;
     } catch (error) {
       if (current.current.scope === walletScope) current.current.showToast(ethereumWalletError(error));

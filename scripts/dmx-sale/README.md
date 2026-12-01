@@ -4,9 +4,11 @@ The sale uses the existing Sepolia v3 DMX collection and the 499 IDs frozen at l
 
 If a lost wallet reply overlaps an older order, choose **Check previous mint**
 and enter `EARLIER`. Verify the older order’s transaction hash in your wallet
-and enter it when prompted. Then check the current mint separately. The
-storefront waits for distinct finalized outcomes before releasing the retry
-guard; neither recovery step sends a payment.
+and enter it when prompted. Use `EARLIER` again to correct a provisional
+selection, or enter `REMOVE` at the earlier-payment prompt to discard it.
+Then check the current mint separately. Overlapping orders require distinct
+finalized outcomes. A completed assignment leaves unrelated orders free to
+recover normally. These steps send no payment.
 
 ## Prepare inventory
 

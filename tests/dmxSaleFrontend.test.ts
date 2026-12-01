@@ -591,7 +591,8 @@ test('shared relayer replacements credit a matching envelope and leave an unrela
   logs = receipt.logs;
   const unrelated = await dmxPurchaseReceipt(provider, config, buyer, restored);
   assert.deepEqual(unrelated?.cardIds, []);
-  assert.equal(unrelated?.settled, false);
+  assert.equal(unrelated?.settled, true);
+  assert.equal(unrelated?.consumedBy, replacementHash);
   assert.equal(unrelated?.replacementHash, undefined);
   to = original.to;
   const delivered = await dmxPurchaseReceipt(provider, config, buyer, restored);

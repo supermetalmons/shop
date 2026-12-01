@@ -92,6 +92,7 @@ export function dmxPurchaseGas(estimate: bigint): bigint {
 export type DmxPurchase = {
   hash: string; quantity: number; submittedAt: number; cardIds: number[]; settled: boolean;
   blockNumber?: number; blockHash?: string; nonce?: string; replacementHash?: string; failed?: boolean;
+  replacementEnvelopeHash?: string; consumedBy?: string;
   submissionBlock?: number; requestId?: string; sender?: string; envelopeHash?: string; manualPaymentFor?: string;
 };
 export const dmxTrackingLifetime = 24 * 60 * 60_000;
@@ -114,8 +115,42 @@ export function saveDmxPurchase(scope: string, hash: string, purchase: DmxPurcha
   writeEthereumStorage(`${scope}:purchase:${hash}`, purchase);
 }
 
+type PaymentIdentity = { sender: string; nonce: string; envelopeHash: string };
+
+function normalizeRelayerReplacement(order: DmxPurchase, buyer: string): DmxPurchase {
+  if (!order.sender || order.sender === buyer || !order.replacementHash || order.replacementHash === order.hash ||
+    order.replacementEnvelopeHash && order.replacementEnvelopeHash === order.envelopeHash) return order;
+  if (order.settled && order.blockHash && !order.failed && !order.cardIds.length) {
+    return { ...order, consumedBy: order.replacementHash, replacementHash: undefined };
+  }
+  return { ...order, cardIds: [], settled: false, failed: false, replacementHash: undefined, blockNumber: undefined, blockHash: undefined };
+}
+
+function sameSenderNonce(order: DmxPurchase, buyer: string, identity?: PaymentIdentity): boolean {
+  return identity !== undefined && order.nonce !== undefined && (order.sender ?? buyer) === identity.sender &&
+    BigInt(order.nonce) === BigInt(identity.nonce);
+}
+
+export function dmxOwnsPayment(order: DmxPurchase, hash: string, buyer: string, identity?: PaymentIdentity): boolean {
+  if (order.hash === hash) return true;
+  const prior = normalizeRelayerReplacement(order, buyer);
+  if (prior.consumedBy) return false;
+  if (prior.replacementHash === hash) return true;
+  return !!identity && sameSenderNonce(prior, buyer, identity) &&
+    (!prior.sender || prior.sender === buyer || prior.envelopeHash === identity.envelopeHash);
+}
+
+export function dmxUnattributedRelayer(order: DmxPurchase, buyer: string, identity?: PaymentIdentity): boolean {
+  if (!order.sender || order.sender === buyer) return false;
+  const prior = normalizeRelayerReplacement(order, buyer);
+  if (prior.consumedBy) return true;
+  if (prior.settled) return false;
+  return !identity || sameSenderNonce(prior, buyer, identity) && prior.envelopeHash !== identity.envelopeHash;
+}
+
 export function dmxPurchases(scope: string): DmxPurchase[] {
   const prefix = `${scope}:purchase:`;
+  const buyer = address(scope.slice(scope.lastIndexOf(':') + 1));
   const result: DmxPurchase[] = [];
   for (const key of ethereumStorageKeys(prefix)) {
     const row = readEthereumStorage<DmxPurchase>(key);
@@ -126,8 +161,12 @@ export function dmxPurchases(scope: string): DmxPurchase[] {
       (row.nonce === undefined || typeof row.nonce === 'string' && /^0x[0-9a-f]{1,16}$/.test(row.nonce)) &&
       (row.sender === undefined || address(row.sender) === row.sender) &&
       (row.envelopeHash === undefined || validHash(row.envelopeHash)) &&
+      (row.replacementEnvelopeHash === undefined || validHash(row.replacementEnvelopeHash)) &&
+      (row.consumedBy === undefined || validHash(row.consumedBy)) &&
       (row.manualPaymentFor === undefined || validHash(row.manualPaymentFor) && row.manualPaymentFor.toLowerCase() !== row.hash.toLowerCase()) &&
-      (row.blockNumber === undefined || Number.isSafeInteger(row.blockNumber) && row.blockNumber >= 0 && validHash(row.blockHash))) result.push(row);
+      (row.blockNumber === undefined || Number.isSafeInteger(row.blockNumber) && row.blockNumber >= 0 && validHash(row.blockHash))) {
+      result.push(buyer ? normalizeRelayerReplacement(row, buyer) : row);
+    }
   }
   return result.sort((a, b) => b.submittedAt - a.submittedAt);
 }
@@ -137,7 +176,8 @@ function dmxInventoryOrder(ids: number[], recent: number[]): number[] {
   return [...new Set([...recent.filter(id => owned.has(id)), ...ids])];
 }
 
-type ReceiptObservation = Pick<DmxPurchase, 'cardIds' | 'settled' | 'blockNumber' | 'blockHash' | 'nonce' | 'replacementHash' | 'failed' | 'sender' | 'envelopeHash'>;
+type ReceiptObservation = Pick<DmxPurchase, 'cardIds' | 'settled' | 'blockNumber' | 'blockHash' | 'nonce' |
+  'replacementHash' | 'replacementEnvelopeHash' | 'consumedBy' | 'failed' | 'sender' | 'envelopeHash'>;
 
 function hexNumber(value: unknown): number | null {
   if (typeof value !== 'string' || !/^0x[0-9a-f]+$/i.test(value)) return null;
@@ -285,15 +325,25 @@ async function finalizedReplacement(provider: EIP1193Provider, config: DmxSaleCo
   if (actual.to !== null && !address(actual.to) || typeof actual.input !== 'string' || typeof actual.value !== 'string' ||
     !/^0x[0-9a-f]+$/i.test(actual.value)) throw new Error('Invalid Sepolia replacement transaction.');
   const direct = sender === buyer && address(actual.to) === address(intent.to) && actual.input.toLowerCase() === intent.data && BigInt(actual.value) === BigInt(intent.value);
-  const sameEnvelope = purchase.envelopeHash === dmxEnvelopeHash(address(actual.to), actual.input, actual.value);
-  const mode = direct ? 'required' : sameEnvelope ? 'wallet' : 'candidate';
+  const envelopeHash = dmxEnvelopeHash(address(actual.to), actual.input, actual.value);
+  const knownPayment = hash === purchase.hash || purchase.envelopeHash === envelopeHash;
+  if (sender !== buyer && !knownPayment) {
+    if (receipt.status !== '0x0' && receipt.status !== '0x1') return;
+    const canonical = await provider.request({ method: 'eth_getBlockByNumber', params: [receipt.blockNumber, false] });
+    if (!record(canonical) || canonical.hash !== block.hash) return;
+    return { cardIds: [], settled: true, failed: false, consumedBy: hash, replacementHash: undefined,
+      replacementEnvelopeHash: undefined, nonce, sender, blockNumber: first, blockHash: block.hash };
+  }
+  const mode = direct ? 'required' : knownPayment ? 'wallet' : 'candidate';
   const verified = await observePurchaseReceipt(provider, config, buyer, purchase.quantity, hash, receipt, mode);
-  if (!verified?.settled || sender !== buyer && !sameEnvelope && verified.cardIds.length) return;
-  return { ...verified, replacementHash: hash, nonce };
+  if (!verified?.settled) return;
+  return { ...verified, replacementHash: hash, replacementEnvelopeHash: envelopeHash, nonce, sender };
 }
 
 export async function dmxPurchaseReceipt(provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
   purchase: DmxPurchase): Promise<ReceiptObservation | undefined> {
+  purchase = normalizeRelayerReplacement(purchase, buyer);
+  if (purchase.settled && purchase.consumedBy) return purchase;
   if (ethereumChainId(await provider.request({ method: 'eth_chainId' })) !== config.chainId) return;
   const receipt = await provider.request({ method: 'eth_getTransactionReceipt', params: [purchase.hash] });
   if (receipt !== null) {

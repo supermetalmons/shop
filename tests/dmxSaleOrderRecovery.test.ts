@@ -30,7 +30,7 @@ const group = (ids: number[]) => [...ids.map(id => ({ address: collection, topic
 ], data: '0x' })), { address: controller, topics: [purchaseTopic, word(buyer)], data: encodeAbi(['uint256[]'], [ids]) }];
 
 async function fixture(olderQuantity: number) {
-  const state = { sends: 0, final: 60, earlierGroups: [group([9])], currentGroups: [group([10]), group([11, 12])],
+  const state = { sends: 0, final: 60, pendingCurrent: false, lookedUp: [] as string[], earlierGroups: [group([9])], currentGroups: [group([10]), group([11, 12])],
     directEarlier: false, directCurrent: false, cancelled: false, reverted: false, canonical: true };
   saveDmxPurchase(scope, originalHash, { hash: originalHash, quantity: olderQuantity, submittedAt: 1000, submissionBlock: 20,
     requestId: 'older', settled: false, cardIds: [] });
@@ -44,6 +44,7 @@ async function fixture(olderQuantity: number) {
       case 'eth_estimateGas': return '0x20000';
       case 'eth_sendTransaction': state.sends++; throw new Error('Lost reply');
       case 'eth_getTransactionByHash': {
+        state.lookedUp.push(String(arg));
         if (arg === originalHash) return null;
         assert.ok(arg === earlierHash || arg === currentHash);
         const earlier = arg === earlierHash;
@@ -54,6 +55,8 @@ async function fixture(olderQuantity: number) {
           nonce: earlier ? '0x3' : '0x4', input: direct ? (cancelled ? '0x' : buy.data) : '0x0123', value: direct && !cancelled ? buy.value : '0x0' };
       }
       case 'eth_getTransactionReceipt': {
+        state.lookedUp.push(String(arg));
+        if (arg === currentHash && state.pendingCurrent) return null;
         if (arg === originalHash) return null;
         const earlier = arg === earlierHash;
         return { transactionHash: arg, blockNumber: earlier ? '0x28' : '0x29', blockHash: hash(earlier ? 40 : 41),
@@ -166,5 +169,113 @@ test('a confirmed batch with no group of the unresolved earlier quantity can rec
   assert.equal(await recover(currentHash), false);
   assert.equal(active(), null);
   assert.equal(dmxPurchases(scope).find(p => p.hash === currentHash)?.sender, addr(5));
+  assert.equal(state.sends, 1);
+});
+
+for (const quantity of [1, 2]) {
+  test(`a finalized ${quantity}-card payment needs no new RPC check when recovering another pending order`, async () => {
+    const { state, recover } = await fixture(quantity);
+    state.pendingCurrent = state.directCurrent = true;
+    saveDmxPurchase(scope, earlierHash, {
+      hash: earlierHash, manualPaymentFor: originalHash, submittedAt: 1000, quantity,
+      settled: true, blockNumber: 40, blockHash: hash(40), cardIds: [7, 8].slice(0, quantity),
+      sender: buyer, nonce: '0x3',
+    });
+    assert.equal(await recover(currentHash), false);
+    assert.equal(active(), null);
+    assert.deepEqual([...new Set(state.lookedUp)], [currentHash]);
+    assert.equal(dmxPurchases(scope).find(p => p.hash === currentHash)?.settled, false);
+    assert.equal(state.sends, 1);
+  });
+}
+
+test('NOT SENT retains the current intent until the selected payment is finalized or the buyer removes it', async () => {
+  const { state, recover } = await fixture(1);
+  const id = active().id;
+  state.final = 39;
+  assert.equal(await recover('EARLIER', earlierHash), 'earlier-recorded');
+  await assert.rejects(recover('NOT SENT'), /not finalized.*REMOVE/i);
+  assert.equal(active().id, id);
+  assert.equal(dmxPurchases(scope).find(p => p.hash === earlierHash), undefined);
+  const [original] = dmxPurchases(scope);
+  saveDmxPurchase(scope, originalHash, { ...original, nonce: '0x7', sender: buyer });
+  state.canonical = false;
+  await assert.rejects(recover('NOT SENT'), /correct or REMOVE/);
+  assert.deepEqual(active().earlierPayments, { [originalHash]: earlierHash });
+  const lookups = state.lookedUp.length;
+  assert.equal(await recover('EARLIER ' + originalHash, 'REMOVE'), 'earlier-removed');
+  assert.equal(state.lookedUp.length, lookups);
+  assert.equal(active().id, id);
+  assert.deepEqual(active().earlierPayments, {});
+  await assert.rejects(recover('NOT SENT'), /Choose Mint again/);
+  assert.equal(active(), null);
+  assert.equal(dmxPurchases(scope)[0].nonce, '0x7');
+  assert.equal(state.sends, 1);
+});
+
+test('a known sender nonce does not prevent correcting an orphaned provisional selection', async () => {
+  const { state, recover } = await fixture(1);
+  const id = active().id;
+  assert.equal(await recover('EARLIER', earlierHash), 'earlier-recorded');
+  const [original] = dmxPurchases(scope);
+  saveDmxPurchase(scope, originalHash, { ...original, nonce: '0x7', sender: buyer });
+  state.canonical = false;
+  assert.equal(await recover('EARLIER ' + originalHash, currentHash), 'earlier-recorded');
+  assert.equal(active().id, id);
+  assert.deepEqual(active().earlierPayments, { [originalHash]: currentHash });
+  await assert.rejects(recover(currentHash), /reserved for an earlier purchase/);
+  assert.equal(state.sends, 1);
+});
+
+test('an older-format provisional manual row can be corrected and a finalized assignment stays reserved', async () => {
+  const { state, recover } = await fixture(1);
+  const id = active().id;
+  const [original] = dmxPurchases(scope);
+  saveDmxPurchase(scope, originalHash, { ...original, nonce: '0x7', sender: buyer });
+  const provisional = { ...original, hash: earlierHash, requestId: undefined, manualPaymentFor: originalHash,
+    nonce: '0x3', sender: addr(4), settled: false, blockNumber: 40, blockHash: hash(40), cardIds: [9] };
+  saveDmxPurchase(scope, earlierHash, provisional);
+  state.canonical = false;
+  assert.equal(await recover('EARLIER ' + originalHash, currentHash), 'earlier-recorded');
+  assert.deepEqual(active().earlierPayments, { [originalHash]: currentHash });
+  assert.equal(dmxPurchases(scope).find(row => row.hash === earlierHash), undefined);
+  state.canonical = true;
+  saveDmxPurchase(scope, earlierHash, { ...provisional, settled: true, sender: buyer, replacementHash: hash(105) });
+  await assert.rejects(recover('EARLIER ' + originalHash, currentHash), /finalized payment is already assigned/);
+  assert.equal(await recover('EARLIER ' + originalHash, 'REMOVE'), 'earlier-removed');
+  assert.equal(dmxPurchases(scope).find(row => row.hash === earlierHash)?.settled, true);
+  assert.equal(active().id, id);
+  assert.equal(state.sends, 1);
+});
+
+test('removing an orphaned older-format assignment preserves the original record and performs no payment lookup', async () => {
+  const { state, recover } = await fixture(1);
+  const [original] = dmxPurchases(scope);
+  saveDmxPurchase(scope, earlierHash, { ...original, hash: earlierHash, manualPaymentFor: originalHash, requestId: undefined });
+  state.canonical = false;
+  const lookups = state.lookedUp.length;
+  assert.equal(await recover('EARLIER ' + originalHash, 'REMOVE'), 'earlier-removed');
+  assert.equal(state.lookedUp.length, lookups);
+  assert.deepEqual(dmxPurchases(scope), [original]);
+  assert.ok(active());
+  await assert.rejects(recover('NOT SENT'), /Choose Mint again/);
+  assert.equal(state.sends, 1);
+});
+
+test('NOT SENT validates every selection before writing any finalized manual assignment', async () => {
+  const { state, recover } = await fixture(1);
+  const otherOriginal = hash(104);
+  saveDmxPurchase(scope, otherOriginal, { hash: otherOriginal, quantity: 2, submittedAt: 1001, submissionBlock: 21,
+    requestId: 'another-older-order', cardIds: [], settled: false });
+  const guarded = { ...active(), earlierPayments: { [originalHash]: earlierHash, [otherOriginal]: currentHash } };
+  window.localStorage.setItem('ethereum111k:' + scope + ':purchase:wallet-intent', JSON.stringify(guarded));
+  state.final = 40;
+  await assert.rejects(recover('NOT SENT'), /not finalized/);
+  assert.equal(dmxPurchases(scope).filter(row => row.manualPaymentFor).length, 0);
+  assert.deepEqual(active(), guarded);
+  state.final = 60;
+  await assert.rejects(recover('NOT SENT'), /Choose Mint again/);
+  assert.equal(active(), null);
+  assert.equal(dmxPurchases(scope).filter(row => row.manualPaymentFor && row.settled).length, 2);
   assert.equal(state.sends, 1);
 });
