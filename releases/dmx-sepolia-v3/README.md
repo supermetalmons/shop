@@ -65,3 +65,7 @@ The [offchain metadata migration](../dmx-offchain-v1/README.md) activated
 `https://cdn.mons.shop/dmx/<tokenId>.json` and `collection.json`. That release
 contains the current renderer identity, activation and complete publication
 verification. Original deployment evidence and NFC credentials remain unchanged.
+
+## Subsequent public card sale
+
+On 1 December 2026 the existing collection opened a [Sepolia card sale](../dmx-sale-sepolia-v1/README.md). The sale reserved 499 initial card IDs and kept 278 NFC credentials active. Public purchases deliver cards to buyers and hold the paired NFC receipts in the sale controller.

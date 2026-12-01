@@ -1,0 +1,51 @@
+{
+  "checkedAt": "2026-12-01T13:09:34.902Z",
+  "chainId": 11155111,
+  "collection": "0xc465f98f824a9d4017d09ef219f3b546794e49ef",
+  "controller": "0x3c84a6285b2dcbeab79e7aee11c3c1e5c6fd745f",
+  "confirmedBlock": 12250401,
+  "blockHash": "0x22b9422bcdf2d77c9d283224851d1e9bb56d3d1aae28995b581e8c4e6b059001",
+  "openingBlock": 12250399,
+  "openingBlockHash": "0xf20d85cdd39d2dde540296d56997124f483acfebaab6ff1f5a6b3b74f67db5fd",
+  "openingRemaining": 499,
+  "reserved": 499,
+  "confirmedRemaining": 499,
+  "apiRemaining": 499,
+  "latestRemaining": 499,
+  "collectionOwnedByController": true,
+  "controllerOwnedByAdmin": true,
+  "saleOpen": true,
+  "signerPreserved": true,
+  "priceWei": "1000000000000000",
+  "maxQuantity": 15,
+  "purchases": [
+    {
+      "quantity": 1,
+      "gasEstimate": 555874,
+      "simulatedGasLimit": 794842
+    },
+    {
+      "quantity": 15,
+      "gasEstimate": 4273190,
+      "simulatedGasLimit": 5441487
+    }
+  ],
+  "storefront": {
+    "routeStatus": 200,
+    "bundle": "/assets/index-Bq1CrjmL.js"
+  },
+  "browser": {
+    "routeStatus": 200,
+    "coverLoaded": true,
+    "displayedRemaining": 499,
+    "maximumSelectable": 15,
+    "displayedPriceVerified": true,
+    "walletConnected": false
+  },
+  "claims": {
+    "reservedCredentialStatus": 401,
+    "unaffectedCredentialStatus": 200,
+    "reservedPrepareStatus": 401
+  },
+  "broadcasts": 0
+}

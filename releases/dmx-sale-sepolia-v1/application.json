@@ -1,0 +1,45 @@
+{
+  "chainId": 11155111,
+  "route": "https://mons.shop/divination_machina_x_testnet",
+  "sourceRevision": "e458abab2514da0227cf3f3b752b89f1537c684a",
+  "api": {
+    "previousVersion": "75155f33-76b9-43ed-8858-b161952d0b4d",
+    "version": "2a8e430a-0ddb-4047-a283-5924522133cb"
+  },
+  "storefront": {
+    "previousVersion": "e002fdf8-cc34-4d5e-a4ec-ca2d77d63cb3",
+    "version": "a02b07b6-ec8f-4a45-8f21-1e92cf845770",
+    "entry": "/assets/index-Bq1CrjmL.js",
+    "sha256": "849407885eb937d819b559eef1c5baf204df3b815eaa1c4cb99200adad9ed784"
+  },
+  "closedAcceptance": {
+    "checkedAt": "2026-12-01T13:07:32.990Z",
+    "config": {
+      "chainId": 11155111,
+      "collectionAddress": "0xc465f98f824a9d4017d09ef219f3b546794e49ef",
+      "controllerAddress": "0x3c84a6285b2dcbeab79e7aee11c3c1e5c6fd745f",
+      "priceWei": "1000000000000000",
+      "maxQuantity": 15,
+      "remaining": 499,
+      "saleOpen": false
+    },
+    "inventoryStatus": 200,
+    "inventorySnapshot": 12250395,
+    "storefrontStatus": 200,
+    "entry": "/assets/index-Bq1CrjmL.js"
+  },
+  "validation": {
+    "storefrontTests": 6070,
+    "apiUnitTests": 3915,
+    "apiRuntimeTests": 99,
+    "solidityTestsPassed": 403,
+    "solidityTestsSkipped": 4,
+    "localMixedBatchSellout": 499,
+    "fullBatchLimit": 15,
+    "parallelConfigRequests": 100,
+    "providerSnapshots": 1,
+    "localSepoliaClaims": true,
+    "localMainnetClaims": true,
+    "privateCredentialBundleScan": true
+  }
+}
