@@ -75,7 +75,7 @@ export type ResolvedAppRoute = {
   upcoming: UpcomingDropRouteConfig | null;
   wipExperience: ShopWipExperience | null;
   walletCluster: SolanaCluster;
-  ethereumDropId?: '111k_devnet';
+  ethereumDropId?: '111k_devnet' | 'divination_machina_x_testnet';
   ethereumClaimReceiptId?: string;
   ethereumClaimCode?: string;
   checkoutId?: string;
@@ -144,6 +144,9 @@ export function resolveAppRoute(location: AppRouteLocation, savedNfcCode?: (toke
       checkoutId: path === '/checkout' ? undefined : path.slice('/checkout/'.length),
       checkoutSearch: search,
     });
+  }
+  if (path === '/divination_machina_x_testnet') {
+    return createRoute('ethereum-drop', path, replacementHref, { ethereumDropId: 'divination_machina_x_testnet' });
   }
   if (path === '/111k_devnet') {
     const params = new URLSearchParams(search);

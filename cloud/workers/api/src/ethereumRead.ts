@@ -21,7 +21,7 @@ import { ProviderBudgetUnavailable } from './ethereumProviderBudget.js';
 import { MAX_REVEAL_METADATA_BYTES } from './ethereumRevealAttributes.js';
 import {
   ethereumAddress, ethereumBlockSnapshot, ethereumCall, ethereumCallBatch, ethereumRpc, requireEthereumContract, rpcInteger,
-  verifyEthereumBlockSnapshot, ethereumRelicInterfaceAvailable, withEthereumReadProvider, type EthereumContext, type EthereumCollectionReadContext,
+  verifyEthereumBlockSnapshot, ethereumRelicInterfaceAvailable, withEthereumReadProvider, type EthereumContext, type EthereumCollectionReadContext, type EthereumReadContext,
 } from './ethereumRuntime.js';
 
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
@@ -180,7 +180,7 @@ async function ethereumInventorySnapshot(context: EthereumCollectionReadContext,
   return { items, catalogRevision: catalog.catalogRevision, deploymentId: catalog.deploymentId };
 }
 
-export async function readAlchemyOwnerIds(context: EthereumCollectionReadContext, wallet: string, cursor: string | null): Promise<EthereumOwnerIds> {
+export async function readAlchemyOwnerIds(context: EthereumReadContext, wallet: string, cursor: string | null): Promise<EthereumOwnerIds> {
   const key = context.env.ALCHEMY_MI_NOTE_API_KEY?.trim();
   if (!key) throw new EthereumApiError('unavailable', 'Ethereum inventory is unavailable.');
   const host = context.config.chainId === 1 ? 'eth-mainnet' : context.config.chainId === 11155111 ? 'eth-sepolia' : null;

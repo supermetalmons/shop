@@ -46,6 +46,11 @@ not migrated; retiring a deployment does not erase its onchain history.
 
 ## Contract operations
 
+The [Sepolia public sale guide](../dmx-sale/README.md) covers the controller for
+`/divination_machina_x_testnet`. A public purchase delivers cards to the buyer
+and holds their paired NFC receipts in the controller. Eligible NFC claims
+continue to deliver both tokens to the claimant.
+
 | Token kind | IDs | Issuance |
 | --- | --- | --- |
 | Initial cards | `1..777` | Claim or authorized mint, always with an NFC receipt |

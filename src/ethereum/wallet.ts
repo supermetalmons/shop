@@ -80,17 +80,25 @@ export function ethereumOperation(getWallet: () => EthereumWalletSnapshot, netwo
   };
   return {
     address, provider, signal: abortController.signal, assertCurrent, ensureNetwork,
-    async send(transaction: EthereumTransaction, beforeSend?: () => void) {
+    async send(transaction: EthereumTransaction, beforeSend?: () => void, gasLimit?: (estimate: bigint) => bigint) {
       if (transaction.chainId !== network.chainId || !ethereumAddress(transaction.to) ||
         !/^0x(?:[0-9a-fA-F]{2})*$/.test(transaction.data) || !/^0x[0-9a-fA-F]+$/.test(transaction.value)) {
         throw new Error('The transaction does not match this Ethereum network.');
       }
       await ensureNetwork();
+      const params = { from: address, to: transaction.to, data: transaction.data, value: transaction.value,
+        chainId: `0x${network.chainId.toString(16)}` };
+      let gas: string | undefined;
+      if (gasLimit) {
+        const estimate = await provider.request({ method: 'eth_estimateGas', params: [params] });
+        if (typeof estimate !== 'string' || !/^0x[0-9a-f]+$/i.test(estimate) || BigInt(estimate) <= 0n) {
+          throw new Error('Your wallet could not estimate gas. Please try again.');
+        }
+        gas = `0x${gasLimit(BigInt(estimate)).toString(16)}`;
+        await ensureNetwork();
+      }
       beforeSend?.();
-      const result = await provider.request({ method: 'eth_sendTransaction', params: [{
-        from: address, to: transaction.to, data: transaction.data, value: transaction.value,
-        chainId: `0x${network.chainId.toString(16)}`,
-      }] });
+      const result = await provider.request({ method: 'eth_sendTransaction', params: [gas ? { ...params, gas } : params] });
       if (typeof result !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(result)) throw new Error('Your wallet did not return a transaction hash.');
       return result.toLowerCase();
     },

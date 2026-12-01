@@ -1,0 +1,41 @@
+# DMX Sepolia card sale
+
+The sale uses the existing Sepolia v3 DMX collection and the mainnet reservation list as an input. On Sepolia, 499 scoped NFC credentials are disabled. The pool includes only unissued initial cards after the signature drain. The other 278 NFC credentials continue to work. The buyer pays 0.001 Sepolia ETH per card, receives their cards in the purchase transaction, and the controller retains the paired NFC receipts.
+
+## Prepare inventory
+
+Run from the repository root with the project dependencies installed. Supply the normal Sepolia RPC and Cloudflare OPS D1 credentials. All commands use the fixed journal at `.operations/dmx-sale-sepolia-v1/`. The operator wallet is the encrypted Sepolia deployer keystore used by the existing collection, with its established macOS Keychain password reference. The signing helper reads the password through an unlinked local file descriptor.
+
+```sh
+node scripts/dmx-sale/credentials.mjs check
+node --import tsx --test scripts/dmx-sale/*.test.mjs cloud/workers/api/test/tarot.test.ts cloud/workers/api/test/tarotClaimRelayer.test.ts tests/dmxMainnetClaims.test.ts
+node scripts/dmx-sale/credentials.mjs fence
+npm run dmx-sale:acceptance -- --nfc-only
+node scripts/dmx-sale/credentials.mjs drain
+```
+
+The check verifies the verified collection runtime, owner, signer, minting state, current issuance, relayer nonce and full published Sepolia credential fingerprint. The fence freezes an aggregate baseline, sets the revocation timestamp in a single scoped operation, and checks every selected timestamp and every unaffected row. The status probe uses the private Sepolia claim manifest. Pass `--credential-root /path/to/operator-checkout` to acceptance when the private manifest lives in another checkout.
+
+The drain waits for a canonical block with three confirming successors beyond the 10-minute signature window and the 30-second request timeout. The relayer checks credential revocation before both authorization and broadcast. The drain also checks the relayer's latest and pending nonces, and freezes the eligible IDs and exclusion list from confirmed issuance. Repeat interrupted commands against the same journal.
+
+## Deploy and open
+
+```sh
+(cd onchain/ethereum && forge build --offline)
+node scripts/dmx-sale/deployment.mjs
+node scripts/dmx-sale/release.mjs prepare
+node scripts/dmx-sale/release.mjs deploy
+node scripts/dmx-sale/release.mjs handoff
+node scripts/dmx-sale/release.mjs verify
+```
+
+Preparation verifies the build sources and freezes the ABI, compiler input, eligible list, predicted CREATE address, nonce, calldata hash and gas estimate. The bounded gas offer is requoted before signing. The controller deploys closed. Handoff checks its runtime and parameters, nominates it as the collection's pending owner, then accepts ownership through the controller. The original administrator retains two-step ownership of the controller. Each transaction is signed with chain ID 11155111, decoded and recovered, and stored privately before broadcast. Each step checks the canonical receipt, ownership and inventory. The maximum fee is 0.005 Sepolia ETH per transaction and 0.01 Sepolia ETH across the four release transactions.
+
+Set the Worker variable `ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS` to the verified controller address and deploy the API and storefront. Verify the configured collection, price, quantity limit, closed state and inventory in the deployed application. Open after those checks pass.
+
+```sh
+node scripts/dmx-sale/release.mjs open
+node scripts/dmx-sale/release.mjs verify
+```
+
+Save the public output of `verify` as release evidence. Keep the private transaction journals and credential verification inputs under the operation directory. Once open, verification permits sales that were mined during rollout and reconciles the remaining count with issuance in one confirmed block. The admin may close the sale with `setSaleOpen(false)` and nominate a replacement collection owner with `transferCollectionOwnership(address)`. The designated owner must call `acceptOwnership()` on the collection to finish returning custody.

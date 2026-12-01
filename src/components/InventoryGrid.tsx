@@ -24,6 +24,7 @@ type InventoryGridSharedProps = {
   className?: string;
   pendingRevealIds?: Set<string>;
   busyItemIds?: ReadonlySet<string>;
+  displayOnlyIds?: ReadonlySet<string>;
   onReveal?: (id: string, rect: DOMRect) => void;
   onViewItem?: (item: InventoryItem, rect: DOMRect) => void;
   canRevealItem?: (item: InventoryItem) => boolean;
@@ -66,6 +67,7 @@ type InventoryInteractionContext = {
   interactionMode?: InventoryGridProps['interactionMode'];
   pendingRevealIds?: Set<string>;
   busyItemIds?: ReadonlySet<string>;
+  displayOnlyIds?: ReadonlySet<string>;
   onReveal?: InventoryGridProps['onReveal'];
   onViewItem?: InventoryGridProps['onViewItem'];
   canRevealItem?: InventoryGridProps['canRevealItem'];
@@ -104,6 +106,7 @@ function getInventoryItemInteraction(
     interactionMode = 'default',
     pendingRevealIds,
     busyItemIds,
+    displayOnlyIds,
     onReveal,
     onViewItem,
     canRevealItem,
@@ -114,7 +117,7 @@ function getInventoryItemInteraction(
   const isReceipt = item.kind === 'certificate';
   const isPendingReveal = pendingRevealIds?.has(item.id) ?? false;
   const isPendingLocal = item.status === 'pending';
-  if (busyItemIds?.has(item.id)) {
+  if (busyItemIds?.has(item.id) || displayOnlyIds?.has(item.id)) {
     return {
       mode: null,
       isReceipt,
@@ -418,6 +421,7 @@ export function InventoryGrid({
   className,
   pendingRevealIds,
   busyItemIds,
+  displayOnlyIds,
   onReveal,
   onViewItem,
   canRevealItem,
@@ -438,6 +442,7 @@ export function InventoryGrid({
     onToggle,
     pendingRevealIds,
     busyItemIds,
+    displayOnlyIds,
     onReveal,
     onViewItem,
     canRevealItem,
@@ -452,6 +457,7 @@ export function InventoryGrid({
       onToggle,
       pendingRevealIds,
       busyItemIds,
+      displayOnlyIds,
       onReveal,
       onViewItem,
       canRevealItem,
@@ -554,6 +560,7 @@ export function InventoryGrid({
           interactionMode,
           pendingRevealIds,
           busyItemIds,
+          displayOnlyIds,
           onReveal,
           onViewItem,
           canRevealItem,

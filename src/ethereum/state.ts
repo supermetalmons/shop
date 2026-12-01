@@ -104,7 +104,7 @@ function readPersistedEthereumStorage(key: string): string | null {
   return value;
 }
 
-function readEthereumStorage<T>(key: string): T | null {
+export function readEthereumStorage<T>(key: string): T | null {
   if (typeof window === 'undefined') return null;
   const fallback = storageFallbacks.get(window)?.get(key);
   let stored: string | null;
@@ -160,7 +160,7 @@ const revealClosedPrefix = (scope: string) => `${scope}:reveal-closed:v2:`;
 const revealClosedKey = (scope: string, hash: string, trackingId: string) => `${revealClosedPrefix(scope)}${hash}:${trackingId}`;
 const revealCompletedKey = (scope: string, hash: string, trackingId: string) => `${revealClosedKey(scope, hash, trackingId)}:revealed`;
 
-function ethereumStorageKeys(prefix: string): Set<string> {
+export function ethereumStorageKeys(prefix: string): Set<string> {
   if (typeof window === 'undefined') return new Set();
   const keys = new Set([...storageFallbacks.get(window)?.keys() ?? [], ...storageSnapshots.get(window)?.keys() ?? []]
     .filter(key => key.startsWith(prefix)));

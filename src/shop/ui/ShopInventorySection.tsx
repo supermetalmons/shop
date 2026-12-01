@@ -5,6 +5,7 @@ import {
 
 type ShopInventorySectionProps = {
   inventoryItems: InventoryItem[];
+  displayOnlyIds?: ReadonlySet<string>;
   selected: Set<string>;
   toggleSelected: (id: string) => void;
   pendingRevealIds: Set<string>;
@@ -16,6 +17,7 @@ type ShopInventorySectionProps = {
 };
 export function ShopInventorySection({
   inventoryItems,
+  displayOnlyIds,
   selected,
   toggleSelected,
   pendingRevealIds,
@@ -32,6 +34,7 @@ export function ShopInventorySection({
     <InventoryGrid
       items={inventoryItems}
       selected={selected}
+      displayOnlyIds={displayOnlyIds}
       onToggle={toggleSelected}
       pendingRevealIds={pendingRevealIds}
       canRevealItem={(item) => canOpenBoxesForDropId(item.dropId)}

@@ -106,7 +106,7 @@ export function ethereumPublicReadCacheKey(scope: EthereumPublicReadCacheScope, 
     owner === null ? null : ethereumAddress(owner), cursor]);
 }
 
-async function readCached<T>(operation: Promise<EthereumPublicReadCacheResult<T>>, signal: AbortSignal): Promise<T> {
+export async function readCached<T>(operation: Promise<EthereumPublicReadCacheResult<T>>, signal: AbortSignal): Promise<T> {
   try {
     const result = await raceWithSignal(operation, signal);
     if (!result.ok) throw new EthereumApiError(result.error.code, result.error.message, result.error.details);

@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { encodeFunctionData, isAddress, parseAbi, zeroAddress } from 'viem';
+import { assertTarotCredentialPin, loadTarotClaimLinks, TAROT_CREDENTIAL_PIN_PATH } from '../tarot/claimLinks.ts';
+import { DMX_SALE_MAX_QUANTITY, DMX_SALE_PATHS, DMX_SALE_PRICE_WEI } from '../../shared/ethereum/dmxSale.ts';
+import { record, save } from './credentials.mjs';
+import { transactionGasCap } from './deployment.mjs';
+import { admin, chainState, collection, confirmedBlock, ids, provider, release, root, safeFailure, sameBlock } from './sepolia.mjs';
+
+const shop = 'https://mons.shop';
+const api = 'https://api.mons.shop';
+const salePath = '/divination_machina_x_testnet';
+const cover = 'https://cdn.lil.org/nft/dmx/vending.webp';
+const saleAbi = parseAbi([
+  'function collection() view returns (address)', 'function owner() view returns (address)',
+  'function remaining() view returns (uint256)', 'function PRICE() view returns (uint256)',
+  'function MAX_QUANTITY() view returns (uint256)', 'function saleOpen() view returns (bool)',
+  'function buy(uint256 quantity) payable',
+]);
+
+function request(input, options = {}) {
+  return fetch(input, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(30_000), ...options });
+}
+
+export async function checkCredentials(credentialRoot, fetchStatus = request) {
+  const directory = resolve(credentialRoot, '.operations/dmx-sepolia-v3');
+  const manifest = loadTarotClaimLinks(directory, credentialRoot);
+  const pin = JSON.parse(readFileSync(resolve(root, TAROT_CREDENTIAL_PIN_PATH), 'utf8'));
+  assertTarotCredentialPin(manifest, pin);
+  const selected = new Set(ids);
+  const probe = async (reserved, path = 'status') => {
+    const link = manifest.links.find(row => selected.has(row.tokenId) === reserved);
+    const response = await fetchStatus(shop + '/api/ethereum/tarot/' + path, {
+      method: 'POST', headers: { Origin: shop, 'Content-Type': 'application/json', 'X-Mons-CSRF': '1' },
+      body: JSON.stringify({ testnet: true, tokenId: link.tokenId, code: link.code, ...(path === 'prepare' ? {wallet: admin} : {}) }),
+    });
+    const value = await response.json();
+    if (reserved) {
+      assert.ok(response.status === 401 && value.error?.code === 'unauthenticated', 'Reserved NFC ' + path + ' did not reject the verified credential');
+    } else {
+      assert.ok(response.status === 200 && value.config?.enabled === true && value.config.testnet === true &&
+        value.config.chainId === 11155111 && value.config.contractAddress === collection &&
+        value.tokenId === link.tokenId && value.receiptTokenId === 999_999 + link.tokenId,
+      'Unaffected NFC status did not validate the verified Sepolia credential');
+    }
+    return response.status;
+  };
+  const [reservedCredentialStatus, unaffectedCredentialStatus] = await Promise.all([probe(true), probe(false)]);
+  const reservedPrepareStatus = await probe(true, 'prepare');
+  return { reservedCredentialStatus, unaffectedCredentialStatus, reservedPrepareStatus };
+}
+
+async function checkFrontend() {
+  const response = await request(shop + salePath, {headers: {Accept: 'text/html', 'Sec-Fetch-Mode': 'navigate'}});
+  assert.ok(response.ok && /text\/html/i.test(response.headers.get('content-type')), 'Sale navigation failed');
+  const html = await response.text();
+  const entry = html.match(/<script\b[^>]*\btype="module"[^>]*\bsrc="(\/assets\/[A-Za-z0-9._-]+\.js)"/i)?.[1];
+  assert.ok(entry, 'Storefront entry bundle missing');
+  const bundle = await request(shop + entry);
+  assert.ok(bundle.ok, 'Storefront entry bundle unavailable');
+  const source = await bundle.text();
+  assert.ok(source.includes(salePath) && source.includes('dmx-sale-mint') && source.includes(cover),
+    'Production bundle does not contain the testnet sale and DMX cover');
+  return { routeStatus: response.status, bundle: entry };
+}
+
+async function checkBrowser() {
+  const {chromium} = await import(process.env.DMX_PLAYWRIGHT_MODULE || 'playwright');
+  const browser = await chromium.launch({headless: true, executablePath: process.env.DMX_HEADLESS_CHROMIUM});
+  try {
+    const context = await browser.newContext({serviceWorkers: 'block'});
+    await context.route('**/*', route => ['GET', 'HEAD', 'OPTIONS'].includes(route.request().method())
+      ? route.continue() : route.abort('blockedbyclient'));
+    const page = await context.newPage();
+    const response = await page.goto(shop + salePath, {waitUntil: 'domcontentloaded'});
+    assert.equal(response?.status(), 200, 'Live sale route failed in Chromium');
+    await page.waitForFunction(url => [...document.images].some(image => image.currentSrc === url &&
+      image.complete && image.naturalWidth > 0 && image.getBoundingClientRect().width > 0), cover);
+    const status = page.locator('.mint-panel__remaining').filter({hasText: /^(?:\d+ left|Sold out)$/});
+    await status.waitFor();
+    const stock = (await status.innerText()).trim();
+    const available = stock === 'Sold out' ? 0 : Number.parseInt(stock, 10);
+    const maximum = Math.min(available, DMX_SALE_MAX_QUANTITY);
+    const button = page.locator('button[form="dmx-sale-mint"]');
+    assert.equal(await button.isEnabled(), available > 0, 'Live mint action does not reflect available supply');
+    assert.match(await button.innerText(), /0\.001 ETH/);
+    if (maximum > 1) {
+      const slider = page.getByRole('slider', {name: 'Mint quantity'});
+      assert.equal(await slider.getAttribute('max'), String(maximum));
+      await slider.press('End');
+      assert.equal(await slider.inputValue(), String(maximum));
+      assert.ok((await button.innerText()).includes((maximum / 1000) + ' ETH'), 'Maximum available quantity has the wrong price');
+    }
+    assert.ok(await page.locator('.inventory-section').isVisible(), 'Existing inventory section missing');
+    assert.ok(await page.evaluate(() => window.ethereum === undefined), 'Unexpected wallet in the isolated browser');
+    return { routeStatus: response.status(), coverLoaded: true, displayedRemaining: available, maximumSelectable: maximum,
+      displayedPriceVerified: true, walletConnected: false };
+  } finally { await browser.close(); }
+}
+
+async function readConfig() {
+  const response = await request(api + DMX_SALE_PATHS.config, {headers: {Origin: shop, Accept: 'application/json'}});
+  assert.ok(response.ok, 'Production sale configuration unavailable');
+  return response.json();
+}
+
+async function simulateBuy(client, controller, block, quantity) {
+  const data = encodeFunctionData({abi: saleAbi, functionName: 'buy', args: [BigInt(quantity)]});
+  const transaction = { account: admin, to: controller, data, value: BigInt(DMX_SALE_PRICE_WEI) * BigInt(quantity), blockNumber: block.number };
+  const estimate = await client.estimateGas({ ...transaction, gas: transactionGasCap });
+  assert.ok(estimate > 21_000n && estimate <= transactionGasCap, 'Unexpected Sepolia purchase gas estimate');
+  const gas = estimate + estimate / 4n + 100_000n;
+  assert.ok(gas <= transactionGasCap, 'The storefront purchase gas limit exceeds the Sepolia transaction cap');
+  await client.call({ ...transaction, gas });
+  return { quantity, gasEstimate: Number(estimate), simulatedGasLimit: Number(gas) };
+}
+
+async function checkSale(controller) {
+  const client = provider();
+  const opening = record('open-verified');
+  assert.ok(opening.open === true && opening.owner === controller, 'Expected a verified controller opening in the release journal');
+  const block = await confirmedBlock(client);
+  const read = functionName => ({ address: controller, abi: saleAbi, functionName });
+  const [state, values, openingBlock, openingReceipt] = await Promise.all([
+    chainState(client, ids, block),
+    client.multicall({blockNumber: block.number, allowFailure: false,
+      contracts: ['owner', 'collection', 'remaining', 'PRICE', 'MAX_QUANTITY', 'saleOpen'].map(read)}),
+    client.getBlock({blockNumber: BigInt(opening.block)}), client.getTransactionReceipt({hash: opening.hash}),
+  ]);
+  assert.ok(block.number >= openingBlock.number && openingBlock.hash === opening.blockHash &&
+    openingReceipt.status === 'success' && openingReceipt.blockHash === openingBlock.hash &&
+    openingReceipt.to?.toLowerCase() === controller, 'Opening transaction is not canonically confirmed');
+  const openingRemaining = await client.readContract({...read('remaining'), blockNumber: openingBlock.number});
+  assert.equal(Number(openingRemaining), opening.remaining, 'Opening supply changed');
+  const [owner, boundCollection, remaining, price, cap, open] = values;
+  assert.ok(state.owner === controller && state.pendingOwner === zeroAddress && !state.mintingPaused &&
+    state.signer === release.quoteSigner && state.redemptionsPaused, 'Unexpected confirmed collection controls');
+  assert.ok(owner.toLowerCase() === admin && boundCollection.toLowerCase() === collection && open &&
+    price.toString() === DMX_SALE_PRICE_WEI && Number(cap) === DMX_SALE_MAX_QUANTITY, 'Unexpected confirmed controller settings');
+  assert.equal(Number(remaining), ids.length - state.issuedIds.length, 'Controller supply disagrees with confirmed unissued cards');
+  const quantities = [...new Set([1, Math.min(opening.remaining, DMX_SALE_MAX_QUANTITY)])].filter(q => q > 0 && q <= opening.remaining);
+  const cacheLookback = block.number - 3n > openingBlock.number ? block.number - 3n : openingBlock.number;
+  const [purchases, config, priorRemaining] = await Promise.all([
+    Promise.all(quantities.map(quantity => simulateBuy(client, controller, openingBlock, quantity))),
+    readConfig(), client.readContract({...read('remaining'), blockNumber: cacheLookback}),
+  ]);
+  const currentRemaining = await client.readContract(read('remaining'));
+  assert.ok(config.chainId === 11155111 && config.collectionAddress === collection && config.controllerAddress === controller &&
+    config.saleOpen === true && config.priceWei === DMX_SALE_PRICE_WEI && config.maxQuantity === DMX_SALE_MAX_QUANTITY &&
+    Number.isInteger(config.remaining) && BigInt(config.remaining) >= currentRemaining && BigInt(config.remaining) <= priorRemaining,
+  'Production configuration disagrees with the active controller');
+  await Promise.all([sameBlock(client, openingBlock), sameBlock(client, block)]);
+  return { chainId: 11155111, collection, controller, confirmedBlock: Number(block.number), blockHash: block.hash,
+    openingBlock: Number(openingBlock.number), openingBlockHash: openingBlock.hash, openingRemaining: opening.remaining,
+    reserved: ids.length, confirmedRemaining: Number(remaining), apiRemaining: config.remaining, latestRemaining: Number(currentRemaining),
+    collectionOwnedByController: true, controllerOwnedByAdmin: true, saleOpen: true, signerPreserved: true,
+    priceWei: price.toString(), maxQuantity: Number(cap), purchases };
+}
+
+if (import.meta.main) {
+  try {
+    const {values} = parseArgs({options: {controller: {type: 'string'}, 'credential-root': {type: 'string', default: root}, 'nfc-only': {type: 'boolean'}}});
+    const credentialRoot = resolve(values['credential-root']);
+    if (values['nfc-only']) {
+      console.log(JSON.stringify(await checkCredentials(credentialRoot)));
+    } else {
+      assert.ok(isAddress(values.controller ?? '') && values.controller.toLowerCase() !== zeroAddress, 'Provide --controller with the confirmed Sepolia sale controller');
+      const [sale, storefront, browser, claims] = await Promise.all([
+        checkSale(values.controller.toLowerCase()), checkFrontend(), checkBrowser(), checkCredentials(credentialRoot),
+      ]);
+      const result = { checkedAt: new Date().toISOString(), ...sale, storefront, browser, claims, broadcasts: 0 };
+      save('acceptance-' + Date.now(), result);
+      console.log(JSON.stringify(result, null, 2));
+    }
+  } catch (error) { console.error(safeFailure(error)); process.exitCode = 1; }
+}

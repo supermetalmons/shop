@@ -6,6 +6,7 @@ import { NotifySubscription } from './components/NotifySubscription';
 import { ShopHeader } from './components/ShopHeader';
 import { ADDRESS_ENCRYPTION_PUBLIC_KEY } from './config/addressEncryption';
 import Ethereum111kPage from './ethereum/Ethereum111kPage';
+import DmxSalePage from './ethereum/DmxSalePage';
 import { useSolanaAuth } from './hooks/useSolanaAuth';
 import { useMiNoteEthereumWallet } from './hooks/useMiNoteEthereumWallet';
 import { useStripeCheckoutInventoryRecovery } from './hooks/useStripeCheckoutInventoryRecovery';
@@ -80,8 +81,9 @@ function App({ route, suspended = false }: AppProps) {
   const notificationDropFamily = drop.upcomingDropRoute?.dropFamily ?? drop.routeDrop?.dropFamily;
   const isNfcPage = route.kind === 'nfc';
   const commerceUiSuspended = suspended || isNfcPage;
-  const isEthereum111kPage = route.kind === 'ethereum-drop';
-  const ethereumWallet = useMiNoteEthereumWallet((isEthereum111kPage || route.nfcLink?.kind === 'tarot') && !suspended);
+  const isEthereum111kPage = route.ethereumDropId === '111k_devnet';
+  const isDmxSalePage = route.ethereumDropId === 'divination_machina_x_testnet';
+  const ethereumWallet = useMiNoteEthereumWallet((isEthereum111kPage || isDmxSalePage || route.nfcLink?.kind === 'tarot') && !suspended);
   const feedback = useShopFeedback(statusUiSuspended);
   const { showToast, showSuccessHud } = feedback;
   const purchaseState = useShopPurchaseState(drop);
@@ -409,6 +411,19 @@ function App({ route, suspended = false }: AppProps) {
     />
   );
 
+  const shopInventoryProps = {
+    ...inventory,
+    selected: selection.selected,
+    toggleSelected: (id: string) => { if (!walletActionBusy) selection.toggleSelected(id); },
+    canOpenBoxesForDropId: drop.canOpenBoxesForDropId,
+    onReveal: (id: string, rect: DOMRect) => {
+      const item = inventory.inventoryIndex.get(id);
+      if (item) void actionHandlers.openPendingReveal(item, rect);
+    },
+    revealLoading: reveal.revealLoading,
+    revealDisabled: walletActionBusy || Boolean(reveal.revealLoading || reveal.startOpenLoading || reveal.revealOverlay),
+  };
+
   return (
     <div className="page">
       {!isNfcPage && <ShopStatus feedback={feedback} suspended={statusUiSuspended} toastAboveModal={toastAboveModal} />}
@@ -421,7 +436,10 @@ function App({ route, suspended = false }: AppProps) {
           suspended={isModalLayerSuspended({ activeLayer: activeModalLayer, appSuspended: suspended, layer: 'notify', open: notifications.notifyOpen })}
         />
       )}
-      {isEthereum111kPage ? (
+      {isDmxSalePage ? (
+        <DmxSalePage header={shopHeader} wallet={ethereumWallet} inventory={shopInventoryProps}
+          suspended={Boolean(activeModalLayer) || suspended} blocked={walletActionBusy} showToast={showToast} />
+      ) : isEthereum111kPage ? (
         <Ethereum111kPage
           header={shopHeader}
           onModalOpenChange={onEthereumModalOpenChange}
@@ -471,20 +489,7 @@ function App({ route, suspended = false }: AppProps) {
           )}
         </div>
       )}
-      {!isNfcPage && !isEthereum111kPage && (
-        <ShopInventorySection
-          {...inventory}
-          selected={selection.selected}
-          toggleSelected={(id) => { if (!walletActionBusy) selection.toggleSelected(id); }}
-          canOpenBoxesForDropId={drop.canOpenBoxesForDropId}
-          onReveal={(id, rect) => {
-            const item = inventory.inventoryIndex.get(id);
-            if (item) void actionHandlers.openPendingReveal(item, rect);
-          }}
-          revealLoading={reveal.revealLoading}
-          revealDisabled={walletActionBusy || Boolean(reveal.revealLoading || reveal.startOpenLoading || reveal.revealOverlay)}
-        />
-      )}
+      {!isNfcPage && !isEthereum111kPage && !isDmxSalePage && <ShopInventorySection {...shopInventoryProps} />}
       {!isNfcPage && (
         <ShopCommerceModals
           modals={modals}

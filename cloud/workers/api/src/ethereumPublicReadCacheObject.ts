@@ -2,6 +2,8 @@ import { DurableObject } from 'cloudflare:workers';
 import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
 import type { EthereumStats } from '../../../../shared/ethereum/api.js';
 import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_RELICS } from '../../../../shared/ethereum/protocol.js';
+import { dmxSaleCacheName, readDmxSaleConfig, saleConfig } from './dmxSaleState.js';
+import type { DmxSaleConfig } from '../../../../shared/ethereum/dmxSale.js';
 import { EthereumApiError } from './ethereumError.js';
 import { ethereumProviderApiError, ethereumProviderBudget, withEthereumProvider } from './ethereumProvider.js';
 import type { ProviderBudgetClient } from './ethereumProviderBudget.js';
@@ -9,7 +11,7 @@ import { ethereumCollectionStatsFromData, readAlchemyOwnerIds } from './ethereum
 import { EthereumPublicReadCache, ethereumPublicReadCacheKey, ethereumPublicReadCacheName,
   type EthereumOwnerIds, type EthereumPublicCacheEvent, type EthereumPublicReadCacheEntry,
   type EthereumPublicReadCacheResult, type EthereumPublicReadCacheScope } from './ethereumPublicReadCache.js';
-import { ethereumAddress, ethereumCallBatch, type EthereumCollectionReadContext } from './ethereumRuntime.js';
+import { ethereumAddress, ethereumCallBatch, withEthereumReadProvider, type EthereumCollectionReadContext } from './ethereumRuntime.js';
 import { sha256Hex } from './sessionSecrets.js';
 
 export class EthereumPublicReadCacheObject extends DurableObject<Env> {
@@ -18,6 +20,20 @@ export class EthereumPublicReadCacheObject extends DurableObject<Env> {
   private providerBudgetClient: ProviderBudgetClient | undefined;
   private cacheCounts = { hit: 0, fill: 0, coalesced: 0, capacity: 0 };
   private nextCacheReportMs = Date.now() + 60_000;
+
+  dmxSaleConfig(): Promise<EthereumPublicReadCacheResult<DmxSaleConfig>> {
+    return this.result(async () => {
+      const base = saleConfig(this.env);
+      const key = dmxSaleCacheName(base);
+      if (!base.controllerAddress || !this.ctx.id.equals(this.env.ETHEREUM_PUBLIC_READ_CACHE.idFromName(key))) {
+        throw new EthereumApiError('failed-precondition', 'DMX sale cache scope changed.');
+      }
+      return this.cache.read(key, 3000, signal => withEthereumReadProvider({
+        env: this.env, signal, fetch: (input, init) => fetch(input, init),
+        config: { chainId: base.chainId, enabled: true, contractAddress: base.collectionAddress },
+      }, selected => readDmxSaleConfig(selected, base)));
+    });
+  }
 
   stats(scope: EthereumPublicReadCacheScope, owner: string | null): Promise<EthereumPublicReadCacheResult<EthereumPublicReadCacheEntry<EthereumStats>>> {
     return this.result(async () => {
