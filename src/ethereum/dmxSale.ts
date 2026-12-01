@@ -140,33 +140,39 @@ export function dmxOwnsPayment(order: DmxPurchase, hash: string, buyer: string, 
     (!prior.sender || prior.sender === buyer || prior.envelopeHash === identity.envelopeHash);
 }
 
-export function dmxUnattributedRelayer(order: DmxPurchase, buyer: string, identity?: PaymentIdentity): boolean {
+export function dmxUnattributedRelayer(order: DmxPurchase, buyer: string, identity?: PaymentIdentity, candidateHash?: string): boolean {
   if (!order.sender || order.sender === buyer) return false;
   const prior = normalizeRelayerReplacement(order, buyer);
-  if (prior.consumedBy) return true;
-  if (prior.settled) return false;
-  return !identity || sameSenderNonce(prior, buyer, identity) && prior.envelopeHash !== identity.envelopeHash;
+  if (!identity) return !!prior.consumedBy || !prior.settled;
+  if (!sameSenderNonce(prior, buyer, identity)) return false;
+  if (prior.consumedBy) return candidateHash === undefined || prior.consumedBy === candidateHash;
+  return !prior.settled && prior.envelopeHash !== identity.envelopeHash;
+}
+
+export function readDmxPurchase(scope: string, hash: string): DmxPurchase | undefined {
+  const row = readEthereumStorage<DmxPurchase>(`${scope}:purchase:${hash}`);
+  if (row && validHash(hash) && row.hash === hash && Number.isSafeInteger(row.submittedAt) &&
+    Number.isSafeInteger(row.quantity) && row.quantity >= 1 && row.quantity <= DMX_SALE_MAX_QUANTITY &&
+    typeof row.settled === 'boolean' && Array.isArray(row.cardIds) && row.cardIds.length <= row.quantity &&
+    row.cardIds.every(isTarotTokenId) &&
+    (row.nonce === undefined || typeof row.nonce === 'string' && /^0x[0-9a-f]{1,16}$/.test(row.nonce)) &&
+    (row.sender === undefined || address(row.sender) === row.sender) &&
+    (row.envelopeHash === undefined || validHash(row.envelopeHash)) &&
+    (row.replacementEnvelopeHash === undefined || validHash(row.replacementEnvelopeHash)) &&
+    (row.consumedBy === undefined || validHash(row.consumedBy)) &&
+    (row.manualPaymentFor === undefined || validHash(row.manualPaymentFor) && row.manualPaymentFor.toLowerCase() !== row.hash.toLowerCase()) &&
+    (row.blockNumber === undefined || Number.isSafeInteger(row.blockNumber) && row.blockNumber >= 0 && validHash(row.blockHash))) {
+    const buyer = address(scope.slice(scope.lastIndexOf(':') + 1));
+    return buyer ? normalizeRelayerReplacement(row, buyer) : row;
+  }
 }
 
 export function dmxPurchases(scope: string): DmxPurchase[] {
   const prefix = `${scope}:purchase:`;
-  const buyer = address(scope.slice(scope.lastIndexOf(':') + 1));
   const result: DmxPurchase[] = [];
   for (const key of ethereumStorageKeys(prefix)) {
-    const row = readEthereumStorage<DmxPurchase>(key);
-    if (row && validHash(row.hash) && key === prefix + row.hash && Number.isSafeInteger(row.submittedAt) &&
-      Number.isSafeInteger(row.quantity) && row.quantity >= 1 && row.quantity <= DMX_SALE_MAX_QUANTITY &&
-      typeof row.settled === 'boolean' && Array.isArray(row.cardIds) && row.cardIds.length <= row.quantity &&
-      row.cardIds.every(isTarotTokenId) &&
-      (row.nonce === undefined || typeof row.nonce === 'string' && /^0x[0-9a-f]{1,16}$/.test(row.nonce)) &&
-      (row.sender === undefined || address(row.sender) === row.sender) &&
-      (row.envelopeHash === undefined || validHash(row.envelopeHash)) &&
-      (row.replacementEnvelopeHash === undefined || validHash(row.replacementEnvelopeHash)) &&
-      (row.consumedBy === undefined || validHash(row.consumedBy)) &&
-      (row.manualPaymentFor === undefined || validHash(row.manualPaymentFor) && row.manualPaymentFor.toLowerCase() !== row.hash.toLowerCase()) &&
-      (row.blockNumber === undefined || Number.isSafeInteger(row.blockNumber) && row.blockNumber >= 0 && validHash(row.blockHash))) {
-      result.push(buyer ? normalizeRelayerReplacement(row, buyer) : row);
-    }
+    const purchase = readDmxPurchase(scope, key.slice(prefix.length));
+    if (purchase) result.push(purchase);
   }
   return result.sort((a, b) => b.submittedAt - a.submittedAt);
 }

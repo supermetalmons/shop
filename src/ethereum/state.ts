@@ -66,10 +66,18 @@ const storageFallbacks = new WeakMap<Window, Map<string, { value: unknown; basel
 const storageSnapshots = new WeakMap<Window, Map<string, string | null>>();
 const activeOperations = new WeakMap<Window, Map<string, { label: string }>>();
 
-async function withEthereumSubmissionLock<T>(scope: string, run: () => T): Promise<T> {
+export async function withEthereumSubmissionLock<T>(scope: string, run: () => T,
+  options: {signal?: AbortSignal; allowUnlocked?: boolean} = {}): Promise<T> {
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
-  if (typeof locks?.request !== 'function') throw new Error('This browser cannot safely coordinate wallet transactions. Update your browser and try again.');
-  return locks.request(`ethereum111k-submission:${scope}`, {}, run);
+  const commit = () => {
+    options.signal?.throwIfAborted();
+    return run();
+  };
+  if (typeof locks?.request !== 'function') {
+    if (options.allowUnlocked) return commit();
+    throw new Error('This browser cannot safely coordinate wallet transactions. Update your browser and try again.');
+  }
+  return locks.request(`ethereum111k-submission:${scope}`, {signal: options.signal}, commit);
 }
 
 export async function runEthereumOperation<T>(scope: string, label: string, run: () => Promise<T>): Promise<T> {

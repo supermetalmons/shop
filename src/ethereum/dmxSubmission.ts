@@ -74,7 +74,7 @@ type PurchaseMatch = NonNullable<Awaited<ReturnType<typeof purchaseMatch>>>;
 type EarlierPrompt = (order: {hash: string; quantity?: number; selection?: string}) => string | null;
 
 function unknownPayment(order: DmxPurchase) {
-  return Boolean(order.consumedBy || !order.nonce && !order.replacementHash && !(order.settled && order.blockHash));
+  return !order.consumedBy && !order.nonce && !order.replacementHash && !(order.settled && order.blockHash);
 }
 
 function samePayment(order: DmxPurchase, hash: string, identity: PurchaseIdentity, buyer: string) {
@@ -85,8 +85,22 @@ function earlierHash(history: DmxPurchase[], intent: WalletIntent, order: DmxPur
   return intent.earlierPayments?.[order.hash] ?? history.find(p => p.manualPaymentFor === order.hash)?.hash;
 }
 
+function finalizedPurchase(order: DmxPurchase) {
+  return Boolean(order.settled && order.blockHash && !order.consumedBy && (order.cardIds.length === order.quantity || order.failed));
+}
+
+function finalizedEarlier(history: DmxPurchase[], prior: DmxPurchase, hash: string) {
+  const linked = [prior, ...history.filter(row => row.manualPaymentFor === prior.hash)].filter(finalizedPurchase);
+  if (linked.some(row => (row.replacementHash ?? row.hash) !== hash)) {
+    throw new Error('A different finalized payment is already assigned to this earlier purchase. Enter EARLIER ' + prior.hash + ' to correct or REMOVE the selection.');
+  }
+  return linked[0];
+}
+
 async function earlierPayment(provider: EIP1193Provider, config: DmxSaleConfig, buyer: string, history: DmxPurchase[],
   prior: DmxPurchase, hash: string) {
+  const committed = finalizedEarlier(history, prior, hash);
+  if (committed) return committed;
   const match = await purchaseMatch(provider, config, buyer, prior.quantity, hash, hash === prior.hash ? undefined : prior.submissionBlock);
   if (!match?.proof?.blockHash || match.proof.cardIds.length !== prior.quantity && !match.proof.failed) {
     throw new Error('Enter a confirmed card delivery or a failed direct purchase from this wallet for the earlier quantity.');
@@ -104,8 +118,7 @@ async function earlierPayment(provider: EIP1193Provider, config: DmxSaleConfig, 
 }
 
 function finalizedManualPayment(order: DmxPurchase) {
-  return Boolean(order.manualPaymentFor && order.settled && order.blockHash && !order.consumedBy &&
-    (order.cardIds.length === order.quantity || order.failed));
+  return Boolean(order.manualPaymentFor) && finalizedPurchase(order);
 }
 
 async function selectEarlierPayment(scope: string, provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
@@ -140,39 +153,87 @@ async function selectEarlierPayment(scope: string, provider: EIP1193Provider, co
   }
   await earlierPayment(provider, config, buyer, history, prior, answer);
   check();
-  const displaced = dmxPurchases(scope).filter(p => p.manualPaymentFor === prior.hash && p.hash !== answer);
-  if (displaced.some(finalizedManualPayment)) throw new Error('A finalized payment is already assigned to this earlier purchase.');
+  const fresh = dmxPurchases(scope);
+  const freshPrior = fresh.find(row => row.hash === prior.hash);
+  if (!freshPrior) throw new Error('The earlier purchase record changed. Check the current request again.');
+  finalizedEarlier(fresh, freshPrior, answer);
+  const displaced = fresh.filter(p => p.manualPaymentFor === prior.hash && p.hash !== answer && !finalizedManualPayment(p));
   writeEthereumStorage(intentKey(scope), { ...intent, earlierPayments: { ...selections, [prior.hash]: answer } }, true);
   for (const row of displaced) writeEthereumStorage(`${scope}:purchase:${row.hash}`, null, true);
   return 'earlier-recorded' as const;
 }
 
+type EarlierAssignment = { original: string; selected: string; paid: DmxPurchase };
+
+function commitEarlierPayments(scope: string, buyer: string, intent: WalletIntent, assignments: EarlierAssignment[],
+  current?: { hash: string; identity: PurchaseIdentity }) {
+  const saved = readDmxIntent(scope);
+  const selected = Object.entries(intent.earlierPayments ?? {});
+  if (saved?.id !== intent.id || Object.keys(saved.earlierPayments ?? {}).length !== selected.length ||
+    selected.some(([original, hash]) => saved.earlierPayments?.[original] !== hash)) {
+    throw new Error('This wallet request changed. Check the current request again.');
+  }
+  for (const [original, hash] of selected) {
+    if (!assignments.some(assignment => assignment.original === original && assignment.selected === hash)) {
+      throw new Error('An earlier selection was not reconciled. Enter EARLIER ' + original + ' to correct or REMOVE it.');
+    }
+  }
+  const history = dmxPurchases(scope);
+  const writes: DmxPurchase[] = [];
+  for (const {original, selected, paid} of assignments) {
+    const prior = history.find(row => row.hash === original);
+    if (!prior) throw new Error('The earlier order is missing. Enter EARLIER ' + original + ' to REMOVE the selection.');
+    const identity = paid.sender && paid.nonce && paid.envelopeHash ?
+      { sender: paid.sender, nonce: paid.nonce, envelopeHash: paid.envelopeHash } : undefined;
+    const records = [...history, ...writes];
+    const committed = finalizedEarlier(records, prior, selected);
+    if (!committed && prior.nonce && (prior.sender ?? buyer) === buyer && !dmxOwnsPayment(prior, selected, buyer, identity)) {
+      throw new Error('The selected payment differs from the earlier wallet transaction. Enter EARLIER ' + original + ' to correct or REMOVE the selection.');
+    }
+    if (records.some(row => row.manualPaymentFor === original && !finalizedManualPayment(row) && row.hash !== selected)) {
+      throw new Error('An earlier selection has changed. Enter EARLIER ' + original + ' to correct or REMOVE it.');
+    }
+    if (records.some(row => row.hash !== original && row.manualPaymentFor !== original &&
+      dmxOwnsPayment(row, selected, buyer, identity))) throw new Error('That transaction already belongs to another purchase.');
+    if (!committed) writes.push(paid);
+  }
+  if (current && [...history, ...writes].some(row => row.requestId !== intent.id &&
+    samePayment(row, current.hash, current.identity, buyer))) throw new Error('That transaction already belongs to another purchase.');
+  for (const paid of writes) writeEthereumStorage(`${scope}:purchase:${paid.hash}`, paid, true);
+}
+
 async function excludeEarlierPurchases(scope: string, provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
   intent: WalletIntent, hash: string, match: PurchaseMatch) {
   const history = dmxPurchases(scope);
-  const payments: DmxPurchase[] = [];
+  const payments: EarlierAssignment[] = [];
+  for (const original of Object.keys(intent.earlierPayments ?? {})) {
+    if (!history.some(row => row.hash === original)) throw new Error('The earlier order is missing. Enter EARLIER ' + original + ' to REMOVE the selection.');
+  }
   const reserved = Object.values(intent.earlierPayments ?? {});
   const resolved = new Set(history.filter(finalizedManualPayment).map(p => p.manualPaymentFor));
+  const couldOverlap = (order: DmxPurchase) => match.quantities.includes(order.quantity) &&
+    (order.submissionBlock === undefined || match.proof?.blockNumber === undefined || match.proof.blockNumber > order.submissionBlock) &&
+    (unknownPayment(order) && (!order.sender || order.sender === match.identity.sender) ||
+      dmxUnattributedRelayer(order, buyer, match.identity, hash));
   if (reserved.includes(hash)) throw new Error('That transaction is already reserved for an earlier purchase.');
   for (const prior of history) {
     if (prior.requestId === intent.id) continue;
     if (samePayment(prior, hash, match.identity, buyer)) throw new Error('That transaction already belongs to another purchase.');
-    if (resolved.has(prior.hash)) continue;
-    const overlaps = match.quantities.includes(prior.quantity);
-    if (!overlaps && !intent.earlierPayments?.[prior.hash]) continue;
+    if (resolved.has(prior.hash) && !intent.earlierPayments?.[prior.hash]) continue;
+    if (!couldOverlap(prior) && !intent.earlierPayments?.[prior.hash]) continue;
     const selected = earlierHash(history, intent, prior);
-    if (!unknownPayment(prior) && !dmxUnattributedRelayer(prior, buyer, match.identity)) continue;
     const observation = await dmxPurchaseReceipt(provider, config, buyer, prior).catch(() => undefined);
     const observed = { ...prior, ...observation };
     if (samePayment(observed, hash, match.identity, buyer)) throw new Error('That transaction already belongs to another purchase.');
-    if (!unknownPayment(observed) && !dmxUnattributedRelayer(observed, buyer, match.identity) && !selected) continue;
+    const overlaps = couldOverlap(observed);
+    if (!overlaps && !selected) continue;
     if (!selected) throw new Error('An earlier purchase is still unresolved. Choose Check previous mint and enter EARLIER ' + prior.hash + '.');
-    const paid = await earlierPayment(provider, config, buyer, history, prior, selected);
+    const paid = await earlierPayment(provider, config, buyer, history, observed, selected);
     if (samePayment(paid, hash, match.identity, buyer)) throw new Error('Use a different confirmed payment for the current purchase.');
     if (!paid.settled || overlaps && (!match.proof?.settled || !match.proof.cardIds.length && !match.proof.failed)) {
       throw new Error('Both purchases need separate finalized outcomes. Your earlier selection is saved. Check the current mint again after finality.');
     }
-    payments.push(paid);
+    payments.push({original: prior.hash, selected, paid});
   }
   return payments;
 }
@@ -195,18 +256,19 @@ export async function submitDmxPurchase({ scope, config, quantity, wallet, check
         const answer = recover()?.trim();
         if (answer === 'NOT SENT') {
           const history = dmxPurchases(scope);
-          const payments: DmxPurchase[] = [];
+          const payments: EarlierAssignment[] = [];
           for (const [original, payment] of Object.entries(previous.earlierPayments ?? {})) {
             const prior = history.find(row => row.hash === original);
             if (!prior) throw new Error('The earlier purchase record is missing. Enter EARLIER ' + original + ' and REMOVE its provisional selection.');
-            const paid = await earlierPayment(operation.provider, config, operation.address, [...history, ...payments], prior, payment)
+            finalizedEarlier(history, prior, payment);
+            const paid = await earlierPayment(operation.provider, config, operation.address, history, prior, payment)
               .catch(() => { throw new Error('Could not confirm the earlier payment. Retry, or enter EARLIER ' + original + ' to correct or REMOVE it.'); });
             if (!paid.settled) throw new Error('The earlier payment is not finalized. Wait, or enter EARLIER ' + original + ' to correct or REMOVE it.');
-            payments.push(paid);
+            payments.push({original, selected: payment, paid});
           }
           operation.assertCurrent();
           check();
-          for (const paid of payments) writeEthereumStorage(`${scope}:purchase:${paid.hash}`, paid, true);
+          commitEarlierPayments(scope, operation.address, previous, payments);
           clearIntent(scope, previous.id);
           throw new Error('Previous request cleared. Choose Mint again to start a new purchase.');
         }
@@ -214,7 +276,7 @@ export async function submitDmxPurchase({ scope, config, quantity, wallet, check
         if (/^EARLIER(?:\s|$)/i.test(answer)) {
           const [, original, ...extra] = answer.split(/\s+/);
           if (extra.length || original && !txHash(original)) throw new Error('Enter EARLIER or EARLIER followed by the original transaction hash.');
-          return selectEarlierPayment(scope, operation.provider, config, operation.address, previous, original?.toLowerCase(), recoverEarlier,
+          return await selectEarlierPayment(scope, operation.provider, config, operation.address, previous, original?.toLowerCase(), recoverEarlier,
             () => { operation.assertCurrent(); check(); });
         }
         const expected = { to: config.controllerAddress!, data: encodeCall('buy(uint256)', ['uint256'], [previous.quantity]),
@@ -230,7 +292,7 @@ export async function submitDmxPurchase({ scope, config, quantity, wallet, check
         const earlier = await excludeEarlierPurchases(scope, operation.provider, config, operation.address, previous, hash, match);
         operation.assertCurrent();
         check();
-        for (const paid of earlier) writeEthereumStorage(`${scope}:purchase:${paid.hash}`, paid, true);
+        commitEarlierPayments(scope, operation.address, previous, earlier, {hash, identity: match.identity});
         bindIntent(scope, previous, hash, operation.address, match.identity);
         return false;
       }

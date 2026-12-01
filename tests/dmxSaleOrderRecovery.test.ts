@@ -4,8 +4,9 @@ import { keccak_256 } from '@noble/hashes/sha3';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { encodeAbi, ETHEREUM_EVENT_TOPICS } from '../shared/ethereum/abi.ts';
 import { DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
-import { dmxBuy, dmxPurchases, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
+import { dmxBuy, dmxEnvelopeHash, dmxPurchases, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
 import { submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
+import type { EIP1193Provider, EthereumProviderListener } from '../src/wallet/injectedEthereumProviders.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 
 const { dom } = setupFrontendDom();
@@ -72,8 +73,39 @@ async function fixture(olderQuantity: number) {
     wallet: () => ({ address: buyer, provider }), check() {}, recover: () => answer,
     recoverEarlier: prior => { assert.equal(prior.hash, originalHash); assert.equal(prior.quantity, olderQuantity); return earlier ?? null; } });
   await assert.rejects(recover(null), /Check your wallet/);
-  return { state, recover };
+  return { state, recover, provider };
 }
+
+test('a wallet disconnect during the earlier-payment lookup leaves the selection unchanged', async () => {
+  const { provider, state } = await fixture(1);
+  const before = active();
+  const lookup = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const listeners = new Map<string, EthereumProviderListener>();
+  const connected: EIP1193Provider = {
+    on: (event, fn) => listeners.set(event, fn),
+    removeListener: (event, fn) => {
+      assert.equal(listeners.get(event), fn);
+      listeners.delete(event);
+    },
+    request: async args => {
+      if (args.method === 'eth_getTransactionReceipt') {
+        lookup.resolve();
+        await resume.promise;
+      }
+      return provider.request(args);
+    },
+  };
+  const selecting = submitDmxPurchase({ scope, config, quantity: 2, wallet: () => ({ address: buyer, provider: connected }),
+    check() {}, recover: () => 'EARLIER', recoverEarlier: () => earlierHash, recoverOnly: true });
+  await lookup.promise;
+  listeners.get('disconnect')?.();
+  resume.resolve();
+  await assert.rejects(selecting, /wallet changed/);
+  assert.deepEqual(active(), before);
+  assert.equal(listeners.size, 0);
+  assert.equal(state.sends, 1);
+});
 
 test('overlapping quantities in a relayer batch keep the guard until two independently selected payments are finalized', async () => {
   const { state, recover } = await fixture(1);
@@ -277,5 +309,106 @@ test('NOT SENT validates every selection before writing any finalized manual ass
   await assert.rejects(recover('NOT SENT'), /Choose Mint again/);
   assert.equal(active(), null);
   assert.equal(dmxPurchases(scope).filter(row => row.manualPaymentFor && row.settled).length, 2);
+  assert.equal(state.sends, 1);
+});
+
+for (const answer of ['NOT SENT', currentHash]) {
+  test('a finalized conflicting assignment appearing during recovery preserves the guard and both journals: ' + answer, async () => {
+    const { recover, provider, state } = await fixture(1);
+    assert.equal(await recover('EARLIER', earlierHash), 'earlier-recorded');
+    const guarded = active();
+    const conflict = { hash: hash(300), quantity: 1, submittedAt: 1000, manualPaymentFor: originalHash, nonce: '0x7', sender: buyer,
+      blockNumber: 39, blockHash: hash(39), cardIds: [88], settled: true };
+    const rpc = provider.request;
+    let inserted = false;
+    provider.request = async args => {
+      const result = await rpc(args);
+      if (!inserted && args.method === 'eth_getBlockByNumber' && Array.isArray(args.params) && args.params[0] === '0x28') {
+        inserted = true;
+        saveDmxPurchase(scope, conflict.hash, conflict);
+      }
+      return result;
+    };
+    await assert.rejects(recover(answer), /finalized payment.*EARLIER.*REMOVE/i);
+    assert.equal(inserted, true);
+    assert.deepEqual(active(), guarded);
+    assert.deepEqual(dmxPurchases(scope).find(p => p.hash === conflict.hash), conflict);
+    assert.equal(dmxPurchases(scope).length, 2);
+    assert.equal(state.sends, 1);
+  });
+}
+
+test('an explicit finalized earlier choice is recorded after its original sender nonce becomes known', async () => {
+  const { recover, state } = await fixture(1);
+  assert.equal(await recover('EARLIER', earlierHash), 'earlier-recorded');
+  const [original] = dmxPurchases(scope);
+  saveDmxPurchase(scope, originalHash, { ...original, sender: addr(4), nonce: '0x3' });
+  assert.equal(await recover(currentHash), false);
+  const payments = dmxPurchases(scope);
+  assert.equal(payments.filter(row => row.manualPaymentFor === originalHash).length, 1);
+  assert.equal(payments.find(row => row.manualPaymentFor === originalHash)?.hash, earlierHash);
+  assert.deepEqual(payments.find(row => row.hash === earlierHash)?.cardIds, [9]);
+  assert.equal(active(), null);
+  assert.equal(state.sends, 1);
+});
+
+test('a different finalized original transaction cannot be overwritten by a saved earlier choice', async () => {
+  const { recover, state } = await fixture(1);
+  assert.equal(await recover('EARLIER', earlierHash), 'earlier-recorded');
+  const [original] = dmxPurchases(scope);
+  const final = { ...original, sender: buyer, nonce: '0x6', settled: true, cardIds: [91], blockNumber: 42, blockHash: hash(42) };
+  saveDmxPurchase(scope, originalHash, final);
+  const guarded = active();
+  await assert.rejects(recover(currentHash), /finalized payment.*EARLIER.*REMOVE/i);
+  assert.deepEqual(active(), guarded);
+  assert.deepEqual(dmxPurchases(scope), [final]);
+  assert.equal(state.sends, 1);
+});
+
+test('missing original journal triggers an explicit removal path before a newer paid receipt is linked', async () => {
+  const { recover, state } = await fixture(1);
+  assert.equal(await recover('EARLIER', earlierHash), 'earlier-recorded');
+  saveDmxPurchase(scope, originalHash, null);
+  const guarded = active();
+  await assert.rejects(recover(currentHash), /earlier order is missing.*EARLIER.*REMOVE/i);
+  assert.deepEqual(active(), guarded);
+  assert.equal(dmxPurchases(scope).length, 0);
+  assert.equal(state.sends, 1);
+});
+
+
+test('a newly learned original nonce cannot claim the current candidate after earlier outcomes have been staged', async () => {
+  const { recover, provider, state } = await fixture(1);
+  assert.equal(await recover('EARLIER', earlierHash), 'earlier-recorded');
+  const guarded = active();
+  const rpc = provider.request;
+  let inserted = false;
+  provider.request = async args => {
+    const result = await rpc(args);
+    if (!inserted && args.method === 'eth_getBlockByNumber' && Array.isArray(args.params) && args.params[0] === '0x28') {
+      inserted = true;
+      const [original] = dmxPurchases(scope);
+      saveDmxPurchase(scope, originalHash, { ...original, nonce: '0x4', sender: addr(5), envelopeHash: dmxEnvelopeHash(buyer, '0x0123', '0x0') });
+    }
+    return result;
+  };
+  await assert.rejects(recover(currentHash), /already belongs/);
+  assert.equal(inserted, true);
+  assert.deepEqual(active(), guarded);
+  assert.equal(dmxPurchases(scope).length, 1);
+  assert.equal(state.sends, 1);
+});
+
+
+test('NOT SENT reports a conflicting buyer nonce learned after selection without writing either payment', async () => {
+  const { recover, state } = await fixture(1);
+  state.directEarlier = true;
+  assert.equal(await recover('EARLIER', earlierHash), 'earlier-recorded');
+  const [original] = dmxPurchases(scope);
+  saveDmxPurchase(scope, originalHash, { ...original, sender: buyer, nonce: '0x8' });
+  const guarded = active();
+  await assert.rejects(recover('NOT SENT'), /earlier wallet transaction.*EARLIER.*REMOVE/i);
+  assert.deepEqual(active(), guarded);
+  assert.equal(dmxPurchases(scope).length, 1);
   assert.equal(state.sends, 1);
 });

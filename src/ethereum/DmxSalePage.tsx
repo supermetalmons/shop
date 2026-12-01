@@ -8,8 +8,8 @@ import { resolveUpcomingDropRouteByPath } from '../lib/dropConfig';
 import { ShopInventorySection } from '../shop/ui/ShopInventorySection';
 import type { InventoryItem } from '../types';
 import { EthereumWalletPicker } from './EthereumWalletPicker';
-import { dmxTrackingLifetime, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, fetchDmxSaleConfig, readDmxOwned, reconcileDmxOwnership, saveDmxPurchase, type DmxPurchase } from './dmxSale';
-import { readEthereumStorage, writeEthereumStorage } from './state';
+import { dmxTrackingLifetime, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, fetchDmxSaleConfig, readDmxOwned, readDmxPurchase, reconcileDmxOwnership, saveDmxPurchase } from './dmxSale';
+import { withEthereumSubmissionLock, writeEthereumStorage } from './state';
 import type { EthereumWallet } from './useEthereum111k';
 import { ethereumWalletActionChanged, useEthereumWalletAction } from './useEthereumWalletAction';
 import { hasDmxIntent, subscribeDmxIntent, submitDmxPurchase } from './dmxSubmission';
@@ -78,18 +78,25 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
         if (!result) continue;
         const changed = purchase.cardIds.join(',') !== result.cardIds.join(',');
         const nextPurchase = { ...purchase, ...result };
-        if (!changed && nextPurchase.settled === purchase.settled && nextPurchase.blockHash === purchase.blockHash && nextPurchase.nonce === purchase.nonce &&
-          nextPurchase.envelopeHash === purchase.envelopeHash) continue;
-        if (purchase.manualPaymentFor) {
-          const stored = readEthereumStorage<DmxPurchase>(`${scope}:purchase:${purchase.hash}`);
-          if (stored?.manualPaymentFor !== purchase.manualPaymentFor || stored.settled) continue;
-        }
-        saveDmxPurchase(scope!, purchase.hash, nextPurchase);
-        if (nextPurchase.failed && !purchase.failed && current.current.scope === scope) current.current.showToast('The purchase did not deliver any cards.');
-        if (!changed && result.settled === purchase.settled) continue;
+        const snapshot = JSON.stringify(purchase);
+        if (JSON.stringify(nextPurchase) === snapshot) continue;
         if (changed) {
           await client.cancelQueries({ queryKey: inventoryKey });
           signal.throwIfAborted();
+        }
+        const saved = await withEthereumSubmissionLock(scope!, () => {
+          if (JSON.stringify(readDmxPurchase(scope!, purchase.hash)) !== snapshot) return false;
+          saveDmxPurchase(scope!, purchase.hash, nextPurchase);
+          return true;
+        }, {signal, allowUnlocked: true});
+        signal.throwIfAborted();
+        if (!saved) {
+          if (changed) void client.invalidateQueries({ queryKey: inventoryKey });
+          continue;
+        }
+        if (nextPurchase.failed && !purchase.failed && current.current.scope === scope) current.current.showToast('The purchase did not deliver any cards.');
+        if (!changed && result.settled === purchase.settled) continue;
+        if (changed) {
           const previous = client.getQueryData<number[]>(inventoryKey) ?? [];
           const kept = previous.filter(id => !purchase.cardIds.includes(id));
           const next = [...new Set([...result.cardIds, ...kept])];

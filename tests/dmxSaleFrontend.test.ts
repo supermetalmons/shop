@@ -6,10 +6,11 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { DMX_SALE_PATHS, DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
 import { ETHEREUM_EVENT_TOPICS, encodeAbi, encodeCall, type EthereumLog } from '../shared/ethereum/abi.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
-import { dmxBuy, dmxPurchaseGas, dmxPurchaseReceipt, dmxPurchases, dmxReceiptPurchaseQuantities, fetchDmxInventory, reconcileDmxOwnership, saveDmxPurchase, verifyDmxPurchaseReceipt } from '../src/ethereum/dmxSale.ts';
+import { dmxBuy, dmxPurchaseGas, dmxPurchaseReceipt, dmxPurchases, dmxReceiptPurchaseQuantities, fetchDmxInventory, reconcileDmxOwnership, saveDmxPurchase, verifyDmxPurchaseReceipt, type DmxPurchase } from '../src/ethereum/dmxSale.ts';
 import { submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
 import { resolveAppRoute } from '../src/routes.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
+import { installBrowserLocks } from './helpers/browserLocks.ts';
 
 const { dom } = setupFrontendDom();
 const locks = new Set<string>();
@@ -462,6 +463,118 @@ test('the first canonical revert is reported before finality and a reorg can res
     assert.equal(dmxPurchases(scope)[0].settled, true);
     assert.equal(notices.length, 1);
   } finally { view.unmount(); queryClient.clear(); }
+});
+
+const manualTarget = '0x' + 'a'.repeat(64);
+const newerReceipt = { ...purchase, cardIds: [12, 13], blockHash: '0x' + 'b'.repeat(64), blockNumber: 34 };
+const pollingConflicts: Array<{ name: string; before: DmxPurchase; after: DmxPurchase | null }> = [
+  { name: 'an ordinary order deleted during polling', before: purchase, after: null },
+  { name: 'an ordinary order reassigned as a companion', before: purchase, after: { ...purchase, manualPaymentFor: manualTarget } },
+  { name: 'a newer unsettled receipt for the same manual assignment', before: { ...purchase, manualPaymentFor: manualTarget },
+    after: { ...newerReceipt, manualPaymentFor: manualTarget } },
+  { name: 'an ordinary order finalized by another observer', before: purchase, after: { ...newerReceipt, settled: true } },
+];
+
+const receiptKey = ['dmx-sale', 'receipts', scope];
+
+function mountReceiptPoll(readReceipt: () => Promise<unknown>, onCanonicalRead = () => {}) {
+  const provider = { request: async ({ method, params }: { method: string; params?: unknown[] | Record<string, unknown> }) => {
+    if (method === 'eth_chainId') return '0xaa36a7';
+    if (method === 'eth_getTransactionReceipt') return readReceipt();
+    if (method === 'eth_getTransactionByHash') return null;
+    if (method === 'eth_getBlockByNumber') {
+      if (Array.isArray(params) && params[0] === 'finalized') return { number: '0x30' };
+      onCanonicalRead();
+      return { hash: blockHash };
+    }
+    throw new Error('Unexpected poll RPC ' + method);
+  } };
+  const wallet: EthereumWallet = { address: buyer, provider, ready: true, status: 'connected', providerAvailability: 'available', wallets: [],
+    error: null, connect() {}, chooseWallet() {}, changeAccount() {}, checkAccount() {}, selectWallet() {}, cancel() {}, disconnect() {} };
+  const inventory = { inventoryItems: [], selected: new Set<string>(), toggleSelected() {}, pendingRevealIds: new Set<string>(),
+    canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false, inventoryEmptyStateVisibility: 'visible' as const };
+  mock.method(globalThis, 'fetch', async (input: string) => new URL(input).pathname === DMX_SALE_PATHS.config ?
+    Response.json(config) : Response.json({ items: [], nextCursor: null, observedBlock: 30 }));
+  const notices: string[] = [];
+  const queryClient = client();
+  const view = render(createElement(QueryClientProvider, { client: queryClient }, createElement(DmxSalePage, {
+    header: null, wallet, inventory, suspended: false, blocked: false, showToast: message => notices.push(message),
+  })));
+  return { notices, queryClient, close: () => { view.unmount(); queryClient.clear(); } };
+}
+
+for (const { name, before, after } of pollingConflicts) {
+  test(`a late receipt cannot overwrite ${name}`, async () => {
+    const delayed = Promise.withResolvers<unknown>();
+    let pending = false;
+    saveDmxPurchase(scope, hash, before);
+    const poll = mountReceiptPoll(() => { pending = true; return delayed.promise; });
+    try {
+      await waitFor(() => assert.ok(pending));
+      saveDmxPurchase(scope, hash, after);
+      delayed.resolve({ ...receipt, status: '0x0', logs: [] });
+      await waitFor(() => assert.equal(poll.queryClient.getQueryState(receiptKey)?.status, 'success'));
+      assert.deepEqual(dmxPurchases(scope), after ? [after] : []);
+      assert.deepEqual(poll.notices, []);
+    } finally { poll.close(); }
+  });
+}
+
+for (const outcome of ['finalized', 'deleted', 'aborted'] as const) {
+  test(`a queued receipt commit skips an order ${outcome} during recovery`, async t => {
+    const manager = installBrowserLocks(t);
+    const requested = t.mock.method(manager, 'request');
+    const lockCountsDuringRpc: number[] = [];
+    const lockName = 'ethereum111k-submission:' + scope;
+    const release = Promise.withResolvers<void>();
+    const holding = Promise.withResolvers<void>();
+    const { runEthereumOperation } = await import('../src/ethereum/state.ts');
+    const saved = outcome === 'finalized' ? { ...newerReceipt, settled: true } : outcome === 'deleted' ? null : purchase;
+    saveDmxPurchase(scope, hash, purchase);
+    const recovery = runEthereumOperation(scope, 'DMX recovery', async () => {
+      holding.resolve();
+      await release.promise;
+      if (outcome !== 'aborted') saveDmxPurchase(scope, hash, saved);
+    });
+    await holding.promise;
+    const poll = mountReceiptPoll(async () => {
+      lockCountsDuringRpc.push(requested.mock.callCount());
+      return { ...receipt, status: '0x0', logs: [] };
+    }, () => { lockCountsDuringRpc.push(requested.mock.callCount()); });
+    try {
+      await waitFor(() => assert.equal(requested.mock.callCount(), 2));
+      assert.deepEqual(requested.mock.calls.map(call => call.arguments[0]), [lockName, lockName]);
+      assert.deepEqual(lockCountsDuringRpc, [1, 1]);
+      assert.deepEqual(dmxPurchases(scope), [purchase]);
+      if (outcome === 'aborted') await poll.queryClient.cancelQueries({ queryKey: receiptKey });
+      release.resolve();
+      await recovery;
+      await manager.request(lockName, () => {});
+      if (outcome !== 'aborted') await waitFor(() => assert.equal(poll.queryClient.getQueryState(receiptKey)?.status, 'success'));
+      assert.deepEqual(dmxPurchases(scope), saved ? [saved] : []);
+      assert.deepEqual(poll.notices, []);
+    } finally {
+      release.resolve();
+      await recovery;
+      poll.close();
+    }
+  });
+}
+
+test('receipt observation can settle an unchanged order without Web Locks', async () => {
+  const previousLocks = navigator.locks;
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
+  saveDmxPurchase(scope, hash, purchase);
+  const poll = mountReceiptPoll(async () => receipt);
+  try {
+    await waitFor(() => assert.equal(poll.queryClient.getQueryState(receiptKey)?.status, 'success'));
+    const [settled] = dmxPurchases(scope);
+    assert.equal(settled.settled, true);
+    assert.deepEqual(settled.cardIds, cardIds);
+  } finally {
+    poll.close();
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: previousLocks });
+  }
 });
 
 test('the existing mint button recovers a hashless request on a sold-out page and tracks intent changes', async () => {
