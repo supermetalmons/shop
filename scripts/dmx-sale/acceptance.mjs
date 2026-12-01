@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { encodeFunctionData, isAddress, parseAbi, zeroAddress } from 'viem';
 import { assertTarotCredentialPin, loadTarotClaimLinks, TAROT_CREDENTIAL_PIN_PATH } from '../tarot/claimLinks.ts';
 import { DMX_SALE_MAX_QUANTITY, DMX_SALE_PATHS, DMX_SALE_PRICE_WEI } from '../../shared/ethereum/dmxSale.ts';
-import { has, record, save } from './credentials.mjs';
-import { latestProof } from './releaseRecovery.mjs';
+import { directory, has, record, save } from './credentials.mjs';
+import { journaledSteps, latestProof } from './releaseRecovery.mjs';
 import { transactionGasCap } from './deployment.mjs';
 import { admin, chainState, collection, confirmedBlock, ids, provider, release, root, safeFailure, sameBlock } from './sepolia.mjs';
 
@@ -67,6 +67,25 @@ async function checkFrontend() {
   return { routeStatus: response.status, bundle: entry };
 }
 
+export async function checkPurchaseControls(page, available) {
+  const maximum = Math.min(available, DMX_SALE_MAX_QUANTITY);
+  const button = page.locator('button[form="dmx-sale-mint"]');
+  await button.filter({hasText: available > 0 ? /0\.001 ETH/ : /Connect wallet/}).waitFor();
+  assert.ok(await button.isEnabled(), 'Expected a purchase or inventory connection action');
+  if (maximum > 1) {
+    const slider = page.getByRole('slider', {name: 'Mint quantity'});
+    assert.equal(await slider.getAttribute('max'), String(maximum));
+    await slider.press('End');
+    assert.equal(await slider.inputValue(), String(maximum));
+    assert.ok((await button.innerText()).includes((maximum / 1000) + ' ETH'), 'Maximum available quantity has the wrong price');
+  }
+  if (available === 0) {
+    await button.click();
+    await page.getByRole('status').filter({hasText: /No Ethereum wallet found/}).waitFor();
+  }
+  return {maximumSelectable: maximum, displayedPriceVerified: available > 0, inventoryConnectActionVerified: available === 0};
+}
+
 async function checkBrowser() {
   const {chromium} = await import(process.env.DMX_PLAYWRIGHT_MODULE || 'playwright');
   const browser = await chromium.launch({headless: true, executablePath: process.env.DMX_HEADLESS_CHROMIUM});
@@ -83,21 +102,10 @@ async function checkBrowser() {
     await status.waitFor();
     const stock = (await status.innerText()).trim();
     const available = stock === 'Sold out' ? 0 : Number.parseInt(stock, 10);
-    const maximum = Math.min(available, DMX_SALE_MAX_QUANTITY);
-    const button = page.locator('button[form="dmx-sale-mint"]');
-    await button.filter({hasText: available > 0 ? /0\.001 ETH/ : /Connect wallet/}).waitFor();
-    assert.ok(await button.isEnabled(), 'Expected a purchase or inventory connection action');
-    if (maximum > 1) {
-      const slider = page.getByRole('slider', {name: 'Mint quantity'});
-      assert.equal(await slider.getAttribute('max'), String(maximum));
-      await slider.press('End');
-      assert.equal(await slider.inputValue(), String(maximum));
-      assert.ok((await button.innerText()).includes((maximum / 1000) + ' ETH'), 'Maximum available quantity has the wrong price');
-    }
+    const controls = await checkPurchaseControls(page, available);
     assert.ok(await page.locator('.inventory-section').isVisible(), 'Existing inventory section missing');
     assert.ok(await page.evaluate(() => window.ethereum === undefined), 'Unexpected wallet in the isolated browser');
-    return { routeStatus: response.status(), coverLoaded: true, displayedRemaining: available, maximumSelectable: maximum,
-      displayedPriceVerified: true, walletConnected: false };
+    return { routeStatus: response.status(), coverLoaded: true, displayedRemaining: available, ...controls, walletConnected: false };
   } finally { await browser.close(); }
 }
 
@@ -120,6 +128,7 @@ async function simulateBuy(client, controller, block, quantity) {
 
 async function checkSale(controller) {
   const client = provider();
+  assert.equal(journaledSteps(readdirSync(directory)).at(-1), 'open', 'Expected a complete signed sale release');
   const opening = latestProof('open', {has, record});
   assert.ok(opening?.open === true && opening.owner === controller, 'Expected a verified controller opening in the release journal');
   const block = await confirmedBlock(client);

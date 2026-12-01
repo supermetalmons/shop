@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { keccak256, toHex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { perTxCap, totalCap } from './deployment.mjs';
-import { inspectAttempts, replacementFees, waitForWinner } from './releaseRecovery.mjs';
+import { canonicalAttempt, inspectAttempts, journaledSteps, replacementFees, verifyReleaseSnapshot, waitForWinner } from './releaseRecovery.mjs';
 
 const wallet = privateKeyToAccount('0x' + 'ab'.repeat(32));
 const address = wallet.address.toLowerCase();
@@ -211,4 +211,62 @@ test('replacement fees round the minimum increase upward, reserve only the winni
   assert.doesNotThrow(() => replacementFees(step, 1_102n, totalCap - cost));
   assert.throws(() => replacementFees(step, 1_102n, totalCap - cost + 1n));
   assert.throws(() => replacementFees(step, perTxCap / BigInt(step.gasLimit) + 1n, 0n));
+});
+
+
+test('release journals require a contiguous sequence of steps, signed alternatives and verified revisions', () => {
+  const complete = ['deploy-signed', 'deploy-verified', 'nominate-signed', 'nominate-verified',
+    'accept-signed', 'accept-verified', 'open-signed', 'open-verified'].map(name => name + '.json');
+  assert.deepEqual(journaledSteps([]), []);
+  assert.deepEqual(journaledSteps(complete.slice(0, 3)), ['deploy', 'nominate']);
+  assert.deepEqual(journaledSteps([...complete, 'deploy-signed-1.json', 'deploy-signed-2.json', 'open-verified-1.json']),
+    ['deploy', 'nominate', 'accept', 'open']);
+  for (const files of [
+    complete.filter(name => !name.startsWith('nominate-')),
+    complete.filter(name => name !== 'accept-verified.json'),
+    complete.filter(name => name !== 'open-signed.json'),
+    ['deploy-signed.json', 'nominate-signed.json'],
+    ['deploy-signed-1.json'],
+    ['deploy-signed.json', 'deploy-verified-2.json'],
+    [...complete, 'open-signed-2.json'],
+    [...complete, 'open-verified-3.json'],
+  ]) assert.throws(() => journaledSteps(files), /Missing|no signed attempt/);
+});
+
+test('read-only proofs use one confirmed anchor and reject mixed forks or lost confirmations', async () => {
+  const old = hashAt(99n);
+  const anchorHash = hashAt(100n);
+  const newHash = hashAt(200n);
+  let head;
+  let canonical;
+  const client = {
+    getChainId: async () => 11155111,
+    getBlockNumber: async () => head,
+    getBlock: async ({blockNumber: number}) => ({number, hash: canonical.get(number)}),
+  };
+  const run = async (change = () => {}) => {
+    head = 103n;
+    canonical = new Map([[99n, old], [100n, anchorHash]]);
+    const readProof = async (name, anchor) => {
+      assert.deepEqual(anchor, {number: 100n, hash: anchorHash});
+      if (name === 'deploy') return {block: 99, blockHash: old};
+      return {block: 100, blockHash: anchorHash};
+    };
+    return verifyReleaseSnapshot(client, ['deploy', 'nominate'], readProof, async (last, anchor) => {
+      assert.equal(last, 'nominate');
+      assert.equal(anchor.number, 100n);
+      change();
+      return {open: false};
+    });
+  };
+  assert.deepEqual((await run()).transactions, {deploy: {block: 99, blockHash: old}, nominate: {block: 100, blockHash: anchorHash}});
+  await assert.rejects(run(() => canonical.set(99n, newHash)), /reorganized/);
+  await assert.rejects(run(() => canonical.set(100n, newHash)), /reorganized/);
+  await assert.rejects(run(() => { head = 102n; }), /lost its required confirmations/);
+
+  const f = fixture();
+  f.include(replacement);
+  assert.equal(await canonicalAttempt(f.client, attempts, blockNumber - 1n), null);
+  assert.equal((await canonicalAttempt(f.client, attempts, blockNumber)).attempt.hash, replacement.hash);
+  assert.deepEqual(f.state.broadcasts, []);
 });

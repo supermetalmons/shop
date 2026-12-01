@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { closeSync, openSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, openSync, readdirSync, unlinkSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
@@ -12,10 +12,10 @@ import { matchingRuntime } from '../../onchain/ethereum/scripts/pre111k-deployme
 import { admin, chainState, collection, collectionAbi, confirmedBlock, digest, ids, idsHash, provider,
   release, root, safeFailure, sameBlock } from './sepolia.mjs';
 import { directory, has, readCredentialState, record, save, verifyFence } from './credentials.mjs';
-import { appendReplacement, inspectAttempts, latestProof, readAttempts, replacementFees, saveProof, waitForWinner } from './releaseRecovery.mjs';
+import { appendReplacement, canonicalAttempt, inspectAttempts, journaledSteps, latestProof, readAttempts, releaseSteps as steps,
+  replacementFees, saveProof, verifyReleaseSnapshot, waitForWinner } from './releaseRecovery.mjs';
 import { boundedFees, buildInput, perTxCap, planDeployment, totalCap, transactionGasCap } from './deployment.mjs';
 
-const steps = ['deploy', 'nominate', 'accept', 'open'];
 const price = parseEther('0.001');
 const journal = {has, record, save};
 
@@ -272,10 +272,10 @@ async function proofAtReceipt(client, name, plan, artifact, eligible, winner) {
     feeWei: (BigInt(receipt.gasUsed) * BigInt(receipt.effectiveGasPrice)).toString(), ...verified};
 }
 
-async function runStep(client, name, plan, artifact, eligible, {readOnly = false, replacement} = {}) {
+async function runStep(client, name, plan, artifact, eligible, {anchor, replacement} = {}) {
   const call = callFor(name, plan, artifact, eligible);
   if (!has(name + '-signed')) {
-    assert.ok(!readOnly && !replacement, 'This step has no signed attempt');
+    assert.ok(!anchor && !replacement, 'This step has no signed attempt');
     await signFirst(client, name, plan, artifact, eligible, call);
   }
   let attempts = await validatedAttempts(name, plan, call);
@@ -283,15 +283,16 @@ async function runStep(client, name, plan, artifact, eligible, {readOnly = false
     await replacePending(client, name, plan, artifact, eligible, call, attempts, replacement);
     attempts = await validatedAttempts(name, plan, call);
   }
-  const winner = await waitForWinner(client, attempts, {address: admin, allowBroadcast: !readOnly,
-    ...(readOnly ? {timeoutMs: 0} : {})});
+  const winner = anchor ? await canonicalAttempt(client, attempts, anchor.number) : await waitForWinner(client, attempts, {address: admin});
+  assert.ok(winner?.receipt.status === '0x1', 'No successful canonical ' + name + ' attempt at the confirmed verification block');
   const result = await proofAtReceipt(client, name, plan, artifact, eligible, winner);
-  if (!readOnly) saveProof(name, result, journal);
+  if (!anchor) saveProof(name, result, journal);
   return result;
 }
 
 async function run(action, replacement) {
   const eligible = validateBasis();
+  const signed = journaledSteps(readdirSync(directory));
   const client = provider();
   assert.equal(await client.getChainId(), 11155111);
   verifyCredentials();
@@ -299,16 +300,13 @@ async function run(action, replacement) {
   const {plan, artifact} = frozenRelease(eligible);
   if (action === 'prepare') return plan;
   if (action === 'verify') {
-    const signed = steps.filter(name => has(name + '-signed'));
-    assert.ok(signed.length, 'Controller deployment has not been signed');
-    const transactions = {};
-    for (const name of signed) transactions[name] = await runStep(client, name, plan, artifact, eligible, {readOnly: true});
-    const block = await confirmedBlock(client);
-    const verified = await verifyAt(client, plan, artifact, eligible, signed.at(-1), block);
+    const verified = await verifyReleaseSnapshot(client, signed,
+      (name, anchor) => runStep(client, name, plan, artifact, eligible, {anchor}),
+      (name, anchor) => verifyAt(client, plan, artifact, eligible, name, anchor));
     return {chainId: 11155111, collection, controller: plan.address, admin, priceWei: price.toString(), initialCount: plan.count,
       minimumConfirmingSuccessors: 3, verifiedCompiledRuntime: true,
       reservedCount: ids.length, poolSha256: plan.eligibleHash, creationCodeHash: plan.creationCodeHash,
-      compilerInputHash: plan.compilerInputHash, ...verified, transactions};
+      compilerInputHash: plan.compilerInputHash, ...verified};
   }
   if (action === 'replace') {
     const result = await runStep(client, replacement.name, plan, artifact, eligible, {replacement});

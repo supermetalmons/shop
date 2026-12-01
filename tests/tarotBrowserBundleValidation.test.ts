@@ -39,12 +39,12 @@ function validate(content: string, options: {
   pin?: unknown; rawPin?: string; omitPin?: boolean;
   location?: 'explicit' | 'default' | 'absent' | 'missing-explicit'; args?: string[];
   mainnet?: { manifest?: unknown; rawManifest?: string; location?: 'explicit' | 'default' | 'absent' | 'missing-explicit';
-    pin?: unknown; rawPin?: string; omitPin?: boolean; contractAddress?: string; enabled?: string };
+    pin?: unknown; rawPin?: string; omitPin?: boolean; contractAddress?: string; enabled?: string; disabledIds?: number[] };
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'tarot-browser-bundle-'));
   try {
     for (const filename of ['scripts/validate-browser-bundle.ts', 'scripts/tarot/claimLinks.ts', 'scripts/tarot/mainnetClaims.ts',
-      'releases/dmx-sale-sepolia-v1/deployment.json', 'releases/dmx-mainnet-claim-revocation-v1/disabled-ids.json',
+      'releases/dmx-sale-sepolia-v1/deployment.json', 'releases/dmx-sale-sepolia-v1/reserved-ids.json',
       'shared/ethereum/tarot.ts', 'shared/ethereum/tarotCard.ts', 'shared/ethereum/dmx.ts', 'shared/ethereum/abi.ts', 'shared/ethereum/protocol.ts',
       'cloud/workers/api/wrangler.jsonc']) {
       mkdirSync(dirname(join(directory, filename)), { recursive: true });
@@ -80,6 +80,11 @@ function validate(content: string, options: {
     if (location === 'explicit' || location === 'missing-explicit') env.ETHEREUM_TAROT_PRIVATE_MANIFEST = manifest;
     const mainnet = options.mainnet ?? (options.strict ? {} : undefined);
     if (mainnet) {
+      if (mainnet.disabledIds !== undefined) {
+        const filename = join(directory, 'releases/dmx-mainnet-claim-revocation-v1/disabled-ids.json');
+        mkdirSync(dirname(filename), { recursive: true });
+        writeFileSync(filename, JSON.stringify(mainnet.disabledIds));
+      }
       const mainnetLocation = mainnet.location ?? 'default';
       const filename = mainnetLocation === 'default'
         ? join(directory, '.operations', 'dmx-mainnet-v1', 'claim-links.private.json')
@@ -128,6 +133,18 @@ test('bundle validation permits unrelated UUIDs', () => {
     assert.equal(result.status, 0);
     assert.match(result.stdout, /No private credentials/);
     assert.equal(codes.some(value => (result.stdout + result.stderr).toLowerCase().includes(value)), false);
+  }
+});
+
+test('release scanning stays independent of the mainnet claim revocation list', () => {
+  for (const mainnet of [{}, { disabledIds: [1, 2] }]) {
+    const clean = validate('const publicAsset = true;', { strict: true, mainnet });
+    assert.equal(clean.status, 0);
+    assert.match(clean.stdout, /No private credentials/);
+    const leaked = validate(`const claim = "${code}";`, { strict: true, mainnet });
+    assert.equal(leaked.status, 1);
+    assert.match(leaked.stderr, /a configured Tarot claim code/);
+    assert.ok(!(leaked.stdout + leaked.stderr).toLowerCase().includes(code));
   }
 });
 

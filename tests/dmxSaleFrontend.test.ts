@@ -6,7 +6,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { DMX_SALE_PATHS, DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
 import { ETHEREUM_EVENT_TOPICS, encodeAbi, encodeCall } from '../shared/ethereum/abi.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
-import { dmxBuy, dmxPurchaseGas, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, reconcileDmxOwnership } from '../src/ethereum/dmxSale.ts';
+import { dmxBuy, dmxPurchaseGas, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, reconcileDmxOwnership, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
 import { submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
 import { resolveAppRoute } from '../src/routes.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
@@ -186,13 +186,15 @@ test('a finalized sender nonce resolves a sped-up purchase or cancellation and u
   let originalVisible = true;
   let nonceConsumed = false;
   let cancelled = false;
+  let wrapped = false;
   let sentRequests = 0;
-  const tx = (txHash: string) => ({ hash: txHash, from: buyer, to: controller, nonce: '0x3', chainId: '0xaa36a7',
-    input: encodeCall('buy(uint256)', ['uint256'], [purchase.quantity]), value: dmxBuy(config, purchase.quantity).value });
+  const tx = (txHash: string) => ({ hash: txHash, from: buyer, to: wrapped ? buyer : controller, nonce: '0x3', chainId: '0xaa36a7',
+    input: wrapped ? '0x12345678' : encodeCall('buy(uint256)', ['uint256'], [purchase.quantity]), value: wrapped ? '0x0' : dmxBuy(config, purchase.quantity).value });
   const provider = { request: async ({ method, params }: { method: string; params?: unknown[] | Record<string, unknown> }) => {
     const arg = Array.isArray(params) ? params[0] : null;
     if (method === 'eth_chainId') return '0xaa36a7';
-    if (method === 'eth_getTransactionReceipt') return arg === replacementHash ? { ...receipt, transactionHash: replacementHash } : null;
+    if (method === 'eth_getTransactionReceipt') return arg === replacementHash
+      ? { ...receipt, logs: cancelled ? [] : receipt.logs, transactionHash: replacementHash } : null;
     if (method === 'eth_getTransactionByHash') return arg === replacementHash || originalVisible ? tx(String(arg)) : null;
     if (method === 'eth_getBlockByNumber' && Array.isArray(params) && params[1] === true) {
       return { number: '0x20', hash: blockHash, transactions: [{ ...tx(replacementHash), ...(cancelled ? { input: '0x', value: '0x0' } : {}) }] };
@@ -212,6 +214,13 @@ test('a finalized sender nonce resolves a sped-up purchase or cancellation and u
   assert.equal(replacement?.replacementHash, replacementHash);
   assert.deepEqual(replacement?.cardIds, cardIds);
   assert.equal(replacement?.settled, true);
+  wrapped = true;
+  const wrappedSpeedup = await dmxPurchaseReceipt(provider, config, buyer, tracked);
+  assert.deepEqual(wrappedSpeedup?.cardIds, cardIds);
+  assert.equal(wrappedSpeedup?.replacementHash, replacementHash);
+  originalVisible = true;
+  assert.equal((await dmxPurchaseReceipt(provider, config, buyer, purchase))?.nonce, '0x3');
+  originalVisible = false;
   cancelled = true;
   const cancellation = await dmxPurchaseReceipt(provider, config, buyer, tracked);
   assert.deepEqual(cancellation?.cardIds, []);
@@ -223,7 +232,6 @@ test('a finalized sender nonce resolves a sped-up purchase or cancellation and u
 
 for (const [reason, stock] of Object.entries({ paused: { saleOpen: false, remaining: 499 }, soldOut: { saleOpen: true, remaining: 0 } })) {
   test(reason + ' sale allows an inventory-only connection and rechecks older purchases missing from the indexer', async () => {
-    const { saveDmxPurchase } = await import('../src/ethereum/dmxSale.ts');
     saveDmxPurchase(scope, hash, { ...purchase, settled: true, cardIds: [63], blockNumber: 32, blockHash });
     const expected: string[] = [];
     let holderStillOwnsCard = true;
@@ -298,6 +306,53 @@ test('lost wallet replies preserve a scoped intent and require explicit recovery
   assert.equal(dmxPurchases(scope)[0]?.requestId, savedId);
 });
 
+test('manual recovery requires exact canonical delivery for a wallet executor and rejects occupied hashes and sender nonces', async () => {
+  const previousHash = '0x' + '6'.repeat(64);
+  const oldRequest = { ...purchase, hash: previousHash, requestId: 'previous', settled: true };
+  let nonce = '0x3', canonical = blockHash, mined: typeof receipt | null = null;
+  let sends = 0;
+  const provider = { request: async ({ method, params }: { method: string; params?: unknown[] | Record<string, unknown> }) => {
+    switch (method) {
+      case 'eth_accounts': return [buyer];
+      case 'eth_chainId': return '0xaa36a7';
+      case 'eth_blockNumber': return '0x10';
+      case 'eth_getTransactionCount': return '0x2';
+      case 'eth_estimateGas': return '0x10000';
+      case 'eth_sendTransaction': sends++; throw new Error('Lost wallet reply');
+      case 'eth_getTransactionByHash': return { hash, from: buyer, to: buyer, nonce, input: '0x12345678', value: '0x0', chainId: '0xaa36a7' };
+      case 'eth_getTransactionReceipt': return mined;
+      case 'eth_getBlockByNumber': return Array.isArray(params) && params[0] === 'finalized' ? { number: '0x22' } : { hash: canonical };
+      default: throw new Error(method);
+    }
+  } };
+  const recover = () => submitDmxPurchase({scope, config, quantity: 2, wallet: () => ({address: buyer, provider}),
+    check() {}, recover: () => hash});
+  await assert.rejects(recover(), /Check your wallet activity/);
+  const savedIntent = readDmxIntent(scope);
+  await assert.rejects(recover(), /does not match/);
+  mined = { ...receipt, status: '0x0', logs: [] };
+  await assert.rejects(recover(), /does not match/);
+  mined = { ...receipt, logs: receipt.logs.slice(1) };
+  await assert.rejects(recover(), /does not match/);
+  mined = receipt;
+  canonical = previousHash;
+  await assert.rejects(recover(), /does not match/);
+  canonical = blockHash;
+  saveDmxPurchase(scope, previousHash, { ...oldRequest, replacementHash: hash });
+  await assert.rejects(recover(), /already belongs/);
+  saveDmxPurchase(scope, previousHash, { ...oldRequest, nonce });
+  await assert.rejects(recover(), /already belongs/);
+  assert.deepEqual(readDmxIntent(scope), savedIntent);
+  nonce = '0x4';
+  assert.equal(await recover(), false);
+  assert.equal(readDmxIntent(scope), null);
+  assert.equal(sends, 1);
+  const recovered = dmxPurchases(scope).find(row => row.requestId === savedIntent.id);
+  assert.ok(recovered);
+  assert.equal(recovered.nonce, nonce);
+  assert.deepEqual((await dmxPurchaseReceipt(provider, config, buyer, recovered))?.cardIds, cardIds);
+});
+
 test('definite rejection clears the guard, ambiguous retry requires a separate decision and fresh mint', async () => {
   let dispatched = 0;
   const provider = { request: async ({ method }: { method: string }) => {
@@ -356,7 +411,6 @@ test('a transient historical read or missing replacement receipt cannot settle t
 });
 
 test('the first canonical revert is reported before finality and a reorg can restore the cards', async () => {
-  const { saveDmxPurchase } = await import('../src/ethereum/dmxSale.ts');
   saveDmxPurchase(scope, hash, { ...purchase, submittedAt: Date.now() });
   let state: 'reverted' | 'orphaned' | 'mined' = 'reverted';
   const nextBlock = '0x' + '8'.repeat(64);

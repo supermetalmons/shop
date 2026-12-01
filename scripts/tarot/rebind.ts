@@ -15,6 +15,7 @@ import {
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 const transactionPattern = /^0x[0-9a-f]{64}$/;
+const legacyTargetPin = 'releases/dmx-sepolia-v3/credential-set.json';
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Sepolia rebind evidence.');
@@ -109,10 +110,8 @@ export async function rebindTarotCredentials(options: {
   const sourceDirectory = resolve(options.sourceDirectory);
   const directory = resolve(options.directory);
   const sourcePin = resolve(options.sourcePin);
-  const targetPin = resolve(root, options.targetPin ?? TAROT_CREDENTIAL_PIN_PATH);
   const deploymentDirectory = resolve(options.deploymentDirectory);
-  if (overlaps(sourceDirectory, directory) || overlaps(directory, sourceDirectory) || overlaps(sourceDirectory, deploymentDirectory) ||
-    sourcePin === targetPin) throw new Error('Rebind source and target must be distinct.');
+  if (overlaps(sourceDirectory, directory) || overlaps(directory, sourceDirectory) || overlaps(sourceDirectory, deploymentDirectory)) throw new Error('Rebind source and target must be distinct.');
   privateDirectory(sourceDirectory, root);
   privateDirectory(directory, root);
   const locks = [resolve(sourceDirectory, 'claim-links.lock'), resolve(directory, 'claim-links.lock'),
@@ -120,6 +119,14 @@ export async function rebindTarotCredentials(options: {
   const locked = async <T>(index: number, work: () => Promise<T>): Promise<T> => index === locks.length
     ? work() : withMetadataLock(locks[index], () => locked(index + 1, work));
   return locked(0, async () => {
+    const journalPath = resolve(directory, 'credential-rebind.private.json');
+    const existing = lstatSync(journalPath, { throwIfNoEntry: false }) ? readJson(journalPath, true) : null;
+    const legacy = existing !== null && !Object.hasOwn(existing, 'targetPin');
+    const defaultPin = existing ? (legacy ? legacyTargetPin : existing.targetPin) : TAROT_CREDENTIAL_PIN_PATH;
+    if (typeof defaultPin !== 'string' || !defaultPin.trim()) throw new Error('Invalid frozen rebind target pin.');
+    const targetPin = resolve(root, options.targetPin ?? defaultPin);
+    if (sourcePin === targetPin) throw new Error('Rebind source and target must be distinct.');
+    if (existing && resolve(root, defaultPin) !== targetPin) throw new Error('Rebind target pin changed after freezing.');
     const source = loadTarotClaimLinks(sourceDirectory, root);
     const pin = readJson(sourcePin);
     assertTarotCredentialPin(source, pin);
@@ -130,9 +137,7 @@ export async function rebindTarotCredentials(options: {
     const sourcePinSha256 = sha256(json(pin));
     const frozen = { version: 1, sourceContractAddress: source.contractAddress, sourceManifestSha256, sourcePinSha256,
       targetContractAddress: replacement.contractAddress, targetDeploymentSha256: replacement.identitySha256,
-      ...(targetPin === resolve(root, TAROT_CREDENTIAL_PIN_PATH) ? {} : { targetPin: relative(root, targetPin) }) };
-    const journalPath = resolve(directory, 'credential-rebind.private.json');
-    const existing = lstatSync(journalPath, { throwIfNoEntry: false }) ? readJson(journalPath, true) : null;
+      ...(legacy ? {} : { targetPin: relative(root, targetPin) }) };
     if (!existing && lstatSync(resolve(directory, 'claim-links.private.json'), { throwIfNoEntry: false })) {
       throw new Error('Existing target credentials have no frozen rebind evidence.');
     }

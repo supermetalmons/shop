@@ -10,7 +10,7 @@ const readJson = path => JSON.parse(readFileSync(new URL(path, import.meta.url),
 export const release = readJson('../../releases/dmx-sepolia-v3/collection-deployment.json');
 export const collection = release.contractAddress;
 export const admin = release.admin;
-export const ids = readJson('../../releases/dmx-mainnet-claim-revocation-v1/disabled-ids.json');
+export const ids = readJson('../../releases/dmx-sale-sepolia-v1/reserved-ids.json');
 export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const idsHash = '9a04d07878275e4ec296f994876748c0e0cf3b7f82f5d83e78789ec7bc70f5e5';
 assert.equal(digest(ids), idsHash);

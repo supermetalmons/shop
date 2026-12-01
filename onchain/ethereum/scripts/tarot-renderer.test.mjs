@@ -11,7 +11,7 @@ import { encodeAbi, encodeCall } from '../../../shared/ethereum/abi.ts';
 import { withMetadataLock } from '../../../scripts/ethereum-metadata/lock.ts';
 import { COLLECTION_IMAGE, main, parseArguments, readState, runActivation, validateTransaction, verifyEvents } from './tarot-renderer.mjs';
 import { OFFCHAIN_COLLECTION_URI } from './tarot-deployment.mjs';
-import { generateDmxMetadata, loadDmxMetadataManifest, dmxMetadataManifestSha256 } from '../../../scripts/tarot/metadata.ts';
+import { dmxMetadataBody, generateDmxMetadata, loadDmxMetadataManifest, dmxMetadataManifestSha256 } from '../../../scripts/tarot/metadata.ts';
 
 const owner = '0x7e5f4552091a69125d5dfcb7b8c2659029395bdf';
 const collection = '0x2222222222222222222222222222222222222222';
@@ -113,6 +113,8 @@ test('CLI requires explicit network, release paths and positive cap; later stage
   assert.throws(() => parseArguments(['broadcast', '--network', 'mainnet', '--directory', '/tmp/activate', '--maximum-fee-wei', cap]));
   assert.throws(() => parseArguments(['sign', '--network', 'mainnet', '--directory', '/tmp/activate']));
   assert.throws(() => parseArguments([...args, '--network', 'mainnet']));
+  assert.throws(() => parseArguments([...args, '--historical']));
+  assert.equal(parseArguments(['verify', '--historical', '--network', 'sepolia', '--directory', '/tmp/activate']).options['--historical'], true);
 });
 
 test('Sepolia controller activation freezes the external admin, forwarded target, and original collection event emitter', async () => {
@@ -279,32 +281,38 @@ test('confirmed activation verifies collection PNG metadata, preserved state and
 });
 
 for (const image of [COLLECTION_IMAGE, 'https://cdn.lil.org/nft/dmx/receipts/7.png']) {
-test(`confirmed offchain activation preserves publication fields for ${image}`, async t => {
+test(`confirmed offchain activation uses frozen publication evidence for ${image}`, async t => {
   const f = fixture();
-  const body = image === COLLECTION_IMAGE ? Buffer.from(uri(image).split(',')[1], 'base64')
-    : Buffer.from(JSON.stringify({ name: 'divination machina x', symbol: 'DMX', description: '', image, external_link: '' }));
+  const metadata = { name: 'divination machina x', symbol: 'DMX', description: '', image, external_link: '' };
+  f.deps.collectionMetadata = metadata;
   const pins = { expectedCollectionUri: OFFCHAIN_COLLECTION_URI,
-    collectionMetadataSha256: createHash('sha256').update(body).digest('hex'), metadataManifestSha256: 'c'.repeat(64) };
+    collectionMetadataSha256: createHash('sha256').update(dmxMetadataBody(metadata)).digest('hex'), metadataManifestSha256: 'c'.repeat(64) };
   Object.assign(f.deps.scope, pins, { expectedCollectionImage: image });
   const state = f.deps.state;
   f.deps.state = async () => {
     const result = await state();
     return { ...result, uri: result.renderer === next ? OFFCHAIN_COLLECTION_URI : result.uri };
   };
-  f.deps.fetch = async url => {
-    assert.equal(url, OFFCHAIN_COLLECTION_URI);
-    return new Response(body, { headers: { 'content-type': 'application/json' } });
-  };
   await f.prepare(); await f.sign(); await f.broadcast();
+  f.deps.guard = async historical => assert.equal(historical, false, 'First verification must check the current publication');
   const result = await f.verify();
+  assert.equal(result.metadataEvidence, 'live-and-frozen-publication');
+  f.deps.guard = async historical => assert.equal(historical, true, 'Rechecking a completed activation must use frozen evidence');
+  t.mock.method(globalThis, 'fetch', () => assert.fail('Historical verification must use frozen metadata'));
+  assert.equal((await f.verify()).metadataEvidence, 'frozen-publication');
+  f.files.delete('activation.json');
+  assert.equal((await runActivation('verify', {historical: true}, f.deps)).metadataEvidence, 'frozen-publication');
   assert.equal(result.collectionImage, image);
   assert.equal(f.files.get('manifest.json').expectedCollectionImage, image);
   for (const [name, value] of Object.entries(pins)) assert.equal(result[name], value);
   f.deps.scope.metadataManifestSha256 = 'd'.repeat(64);
   await assert.rejects(f.verify(), /metadata pins changed/);
   f.deps.scope.metadataManifestSha256 = pins.metadataManifestSha256;
-  f.deps.fetch = async () => new Response('{}', { headers: { 'content-type': 'application/json' } });
+  f.deps.collectionMetadata = { ...metadata, description: 'later publication' };
   await assert.rejects(f.verify(), /content hash differs/);
+  f.deps.collectionMetadata = metadata;
+  f.deps.state = async () => ({...await state(), uri: 'https://other.example/collection.json'});
+  await assert.rejects(f.verify(), /URI differs/);
 });
 }
 

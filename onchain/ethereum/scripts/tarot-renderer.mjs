@@ -9,7 +9,7 @@ import { decodeReturn, encodeAbi, encodeCall } from '../../../shared/ethereum/ab
 import sepoliaSale from '../../../releases/dmx-sale-sepolia-v1/deployment.json' with { type: 'json' };
 import { withMetadataLock } from '../../../scripts/ethereum-metadata/lock.ts';
 import { deploymentGas, matchingRuntime, readCollectionRelease, readRendererRelease, verifyRendererRelease,
-  metadataPins, resolveCollectionMetadata, verifyRendererPublication,
+  metadataPins, verifyFrozenCollectionMetadata, verifyRendererPublication,
   validateDeploymentBalance, validateDeploymentGasPrice } from './tarot-deployment.mjs';
 
 const repository = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)));
@@ -32,11 +32,16 @@ export function parseArguments(argv) {
   const [command, ...args] = argv;
   assert.ok(['prepare', 'sign', 'broadcast', 'verify'].includes(command), 'Use prepare|sign|broadcast|verify');
   const options = {};
-  for (let index = 0; index < args.length; index += 2) {
-    const name = args[index];
+  for (let index = 0; index < args.length;) {
+    const name = args[index++];
+    if (name === '--historical') {
+      assert.ok(command === 'verify' && !options[name], '--historical is only valid once with verify');
+      options[name] = true;
+      continue;
+    }
     assert.ok(['--network', '--directory', '--collection-directory', '--renderer-directory', '--maximum-fee-wei',
-      '--keystore', '--password-file'].includes(name) && args[index + 1] && !options[name], 'Invalid or repeated option');
-    options[name] = args[index + 1];
+      '--keystore', '--password-file'].includes(name) && args[index] && !options[name], 'Invalid or repeated option');
+    options[name] = args[index++];
   }
   assert.ok(Object.hasOwn(NETWORKS, options['--network']), 'An explicit mainnet or sepolia network is required');
   assert.ok(options['--directory']?.trim(), 'An explicit private activation directory is required');
@@ -242,7 +247,10 @@ async function readyToSend(deps, manifest) {
 
 export async function runActivation(command, options, deps) {
   assert.ok(['prepare', 'sign', 'broadcast', 'verify'].includes(command), 'Unknown activation command');
-  await deps.guard();
+  const previous = command === 'verify' && deps.read('activation.json');
+  const historical = command === 'verify' && (options.historical === true ||
+    Boolean(previous?.verified && previous.transactionHash === deps.read('transactions.private.json')?.transactionHash));
+  await deps.guard(historical);
   let manifest = deps.read('manifest.json');
   if (command === 'prepare' && !manifest) {
     assert.equal(deps.read('transactions.private.json'), null, 'Recover the original activation manifest');
@@ -316,7 +324,7 @@ export async function runActivation(command, options, deps) {
       pin?.collection === manifest.collection && pin.admin === manifest.owner && state.owner === pin.controller &&
       quantity(receipt.blockNumber) < BigInt(pin.transactions.accept.block)) subsequentController = pin.controller;
     assertState(state, manifest, manifest.nextRenderer, subsequentController);
-    await resolveCollectionMetadata(state.uri, manifest, manifest.expectedCollectionImage, deps.fetch);
+    verifyFrozenCollectionMetadata(state.uri, manifest, deps.collectionMetadata);
   }
   assert.equal((await deps.rpc('eth_getBlockByNumber', [receipt.blockNumber, false]))?.hash, receipt.blockHash, 'Activation verification encountered a reorg');
   const result = { verified: true, network: manifest.network, chainId: manifest.chainId, collection: manifest.collection,
@@ -328,6 +336,7 @@ export async function runActivation(command, options, deps) {
     actualFeeWei: (quantity(receipt.gasUsed) * quantity(receipt.effectiveGasPrice)).toString(),
     feeCeilingWei: manifest.feeCeilingWei, checkedAt: deps.now() };
   Object.assign(result, metadataPins(manifest));
+  if (manifest.expectedCollectionUri) result.metadataEvidence = historical ? 'frozen-publication' : 'live-and-frozen-publication';
   if (manifest.version === 2) Object.assign(result, {controller: manifest.controller, controllerRuntimeHash: manifest.controllerRuntimeHash});
   assert.ok(BigInt(result.actualFeeWei) <= BigInt(manifest.maximumFeeWei), 'Actual activation fee exceeds frozen allowance');
   deps.save('activation.json', result);
@@ -363,14 +372,15 @@ export async function main(argv = process.argv.slice(2)) {
       assert.ok(response.ok && !body.error && Object.hasOwn(body, 'result'), 'Activation RPC failed: ' + method);
       return body.result;
     };
-    return runActivation(command, { feeCeilingWei: options['--maximum-fee-wei'] }, {
-      ...privateFiles(directory), scope, rpc, controllerPin, now: () => new Date().toISOString(),
+    return runActivation(command, { feeCeilingWei: options['--maximum-fee-wei'], historical: options['--historical'] }, {
+      ...privateFiles(directory), scope, rpc, controllerPin, collectionMetadata: renderer.deployment.collectionMetadata,
+      now: () => new Date().toISOString(),
       state: tag => readState(rpc, scope.collection, tag, controllerPin),
-      guard: async () => {
+      guard: async historical => {
         assert.equal(quantity(await rpc('eth_chainId')), BigInt(scope.chainId), 'Wrong activation chain');
         await collectionProof(collection, rpc);
-        await verifyRendererRelease(renderer, rpc);
-        await verifyRendererPublication(renderer);
+        await verifyRendererRelease(renderer, rpc, {frozenPublication: historical});
+        if (!historical) await verifyRendererPublication(renderer);
       },
       decode: raw => { const result = JSON.parse(cast(['decode-transaction', raw])); return typeof result === 'string' ? JSON.parse(result) : result; },
       sign: manifest => {

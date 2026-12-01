@@ -7,6 +7,7 @@ import { writeTarotJsonOnce } from '../tarot/claimLinks.ts';
 import { appendReplacement, latestProof, readAttempts, saveProof } from './releaseRecovery.mjs';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { getContractAddress, keccak256 } from 'viem';
+import { checkPurchaseControls } from './acceptance.mjs';
 import { boundedFees, transactionGasCap } from './deployment.mjs';
 import { validateRaw } from './release.mjs';
 
@@ -85,4 +86,25 @@ test('legacy verification evidence is retained when a winner is canonically re-i
   assert.deepEqual(journal.record('deploy-verified-1'), revised);
   assert.ok(!journal.has('deploy-verified-3'));
   assert.throws(() => saveProof('deploy', {...alternative, feeWei: '77'}, journal), /inconsistent/i);
+});
+
+
+test('sellout evidence checks the inventory connection action and skips price verification', async () => {
+  let clicked = false;
+  const page = {
+    locator: () => ({
+      filter: ({hasText}) => ({waitFor: async () => assert.match('Connect wallet', hasText)}),
+      isEnabled: async () => true,
+      click: async () => { clicked = true; },
+    }),
+    getByRole: role => ({
+      filter: ({hasText}) => ({waitFor: async () => {
+        assert.equal(role, 'status');
+        assert.ok(clicked);
+        assert.match('No Ethereum wallet found.', hasText);
+      }}),
+    }),
+  };
+  assert.deepEqual(await checkPurchaseControls(page, 0),
+    {maximumSelectable: 0, displayedPriceVerified: false, inventoryConnectActionVerified: true});
 });

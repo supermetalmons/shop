@@ -456,7 +456,9 @@ for this rollout.
 
 For a replacement of the current Sepolia sale collection, supply the existing
 v3 source pin and a new target pin. Use the same target pin when verifying or
-resuming provisioning.
+resuming provisioning. Rebind records the resolved target pin in the journal
+and reuses it when resuming, including after the scanner’s active pin changes.
+Historical journals without a target pin retain the original v3 pin path.
 
 ```sh
 npm run tarot:ops -- rebind --source-directory .operations/dmx-sepolia-v3 --source-pin releases/dmx-sepolia-v3/credential-set.json --deployment-directory <verified-new-collection-release> --directory .operations/dmx-sepolia-v4 --target-pin releases/dmx-sepolia-v4/credential-set.json
@@ -697,6 +699,11 @@ administrator signs a zero-value `setRenderer(address)` transaction to the
 controller. Verification checks that transaction and receipt against the
 controller address and checks the metadata events on the DMX collection.
 Use the same activation commands below for direct and controller ownership.
+Preparation, signing, broadcast and first verification check the current CDN
+publication. Rechecking a completed activation verifies its onchain URI and
+saved collection metadata against the frozen publication evidence. If the
+original activation report is missing, use `verify --historical` to perform
+the same archival check after a later CDN update.
 Historical direct transactions retain their original signing target. When
 verifying a successful activation from before the sale handoff, the runner
 checks direct ownership at the receipt block and the verified controller

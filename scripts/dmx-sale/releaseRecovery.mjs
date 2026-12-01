@@ -1,7 +1,31 @@
 import assert from 'node:assert/strict';
 import { perTxCap, totalCap } from './deployment.mjs';
+import { confirmedBlock, sameBlock } from './sepolia.mjs';
 
 const delay = ms => new Promise(done => setTimeout(done, ms));
+
+export const releaseSteps = ['deploy', 'nominate', 'accept', 'open'];
+
+export function journaledSteps(files) {
+  const signed = [];
+  const verified = [];
+  for (const name of releaseSteps) {
+    for (const [kind, prefix] of [['signed', signed], ['verified', verified]]) {
+      const base = name + '-' + kind;
+      const records = new Set(files.filter(file => file === base + '.json' || file.startsWith(base + '-') && file.endsWith('.json')));
+      if (!records.size) continue;
+      for (let i = 0; i < records.size; i++) {
+        const filename = (i === 0 ? base : base + '-' + i) + '.json';
+        assert.ok(records.has(filename), 'Missing release journal record: ' + filename);
+      }
+      assert.equal(name, releaseSteps[prefix.length], 'Missing earlier ' + kind + ' step before ' + name);
+      prefix.push(name);
+    }
+    assert.ok(verified.length <= signed.length, 'Verified release step has no signed attempt: ' + name);
+    assert.ok(signed.length <= verified.length + 1, 'Missing predecessor proof before signing ' + name);
+  }
+  return signed;
+}
 
 export function replacementFees(step, priceWei, otherFeeWei) {
   const minimum = (BigInt(step.gasPrice) * 110n + 99n) / 100n;
@@ -58,25 +82,51 @@ function readRpc(client, method, hash) {
   return client.request({method, params: [hash]});
 }
 
-export async function inspectAttempts(client, attempts, address) {
+export async function canonicalAttempt(client, attempts, through) {
   assert.ok(attempts.length > 0, 'No journaled transaction to observe');
-  const nonce = attempts[0].step.nonce;
   const receipts = await Promise.all(attempts.map(a => readRpc(client, 'eth_getTransactionReceipt', a.hash)));
-  const head = await client.getBlockNumber({cacheTime: 0});
   const winners = [];
   for (const [i, receipt] of receipts.entries()) {
     if (!receipt) continue;
     const number = BigInt(receipt.blockNumber);
-    if (number > head) continue;
+    if (number > through) continue;
     const block = await client.getBlock({blockNumber: number});
     if (block.hash === receipt.blockHash) {
       assert.equal(receipt.transactionHash, attempts[i].hash, 'Receipt does not match its requested transaction');
-      winners.push({attempt: attempts[i], receipt, confirmed: head >= number + 3n});
+      winners.push({attempt: attempts[i], receipt});
     }
   }
   assert.ok(winners.length <= 1, 'Conflicting canonical receipts for one nonce; retry with a consistent RPC');
+  return winners[0] ?? null;
+}
+
+export async function verifyReleaseSnapshot(client, names, readProof, readState) {
+  assert.ok(names.length, 'Controller deployment has not been signed');
+  const anchor = await confirmedBlock(client);
+  const transactions = {};
+  const receiptBlocks = new Map();
+  for (const name of names) {
+    const proof = await readProof(name, anchor);
+    const number = BigInt(proof.block);
+    assert.ok(number <= anchor.number, 'Release transaction follows the confirmed verification block');
+    const prior = receiptBlocks.get(number);
+    assert.ok(!prior || prior.hash === proof.blockHash, 'Conflicting release blocks at the same height');
+    receiptBlocks.set(number, {number, hash: proof.blockHash});
+    transactions[name] = proof;
+  }
+  const state = await readState(names.at(-1), anchor);
+  await Promise.all([...receiptBlocks.values()].map(block => sameBlock(client, block)));
+  assert.ok(await client.getBlockNumber({cacheTime: 0}) >= anchor.number + 3n, 'Verification block lost its required confirmations');
+  await sameBlock(client, anchor);
+  return {...state, transactions};
+}
+
+export async function inspectAttempts(client, attempts, address) {
+  const nonce = attempts[0].step.nonce;
+  const head = await client.getBlockNumber({cacheTime: 0});
+  const winner = await canonicalAttempt(client, attempts, head);
   const visible = new Set();
-  if (winners.length) return {winner: winners[0], visible};
+  if (winner) return {winner: {...winner, confirmed: head >= BigInt(winner.receipt.blockNumber) + 3n}, visible};
   const [transactions, latestNonce, pendingNonce] = await Promise.all([
     Promise.all(attempts.map(a => readRpc(client, 'eth_getTransactionByHash', a.hash))),
     client.getTransactionCount({address, blockTag: 'latest'}), client.getTransactionCount({address, blockTag: 'pending'}),

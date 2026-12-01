@@ -18,7 +18,7 @@ import { withMetadataLock } from '../scripts/ethereum-metadata/lock.ts';
 import { encodeAbi } from '../shared/ethereum/abi.ts';
 import { tarotCodeHashInput } from '../shared/ethereum/tarot.ts';
 import sepoliaSale from '../releases/dmx-sale-sepolia-v1/deployment.json' with { type: 'json' };
-import reservedIds from '../releases/dmx-mainnet-claim-revocation-v1/disabled-ids.json' with { type: 'json' };
+import reservedIds from '../releases/dmx-sale-sepolia-v1/reserved-ids.json' with { type: 'json' };
 
 const contract = `0x${'12'.repeat(20)}`;
 const replacementContract = `0x${'23'.repeat(20)}`;
@@ -323,6 +323,38 @@ test('sale replacement inserts the reserved codes already fenced and pins the in
   f.database.prepare('UPDATE tarot_claim_codes SET revoked_at_ms=revoked_at_ms+1 WHERE contract_address=? AND token_id=?')
     .run(f.source.contractAddress, reservedIds[0]);
   await assert.rejects(rebindTarotCredentials(options, f.adapter), /conflict/);
+});
+
+test('rebind resumes the journaled pin independently of the current scanner default', async t => {
+  const f = rebindFixture(t);
+  const targetPin = 'releases/dmx-replacement/credential-set.json';
+  const journalPath = join(f.directory, 'credential-rebind.private.json');
+  await rebindTarotCredentials({...f.options, targetPin}, f.adapter);
+  const original = readFileSync(journalPath, 'utf8');
+  assert.equal(JSON.parse(original).targetPin, targetPin);
+  const oldPin = readFileSync(join(f.root, targetPin), 'utf8');
+  await f.run();
+  assert.equal(readFileSync(journalPath, 'utf8'), original);
+  assert.equal(readFileSync(join(f.root, targetPin), 'utf8'), oldPin);
+  assert.equal(existsSync(join(f.root, TAROT_CREDENTIAL_PIN_PATH)), false);
+  await assert.rejects(rebindTarotCredentials({...f.options, targetPin: TAROT_CREDENTIAL_PIN_PATH}, f.adapter), /changed after freezing/);
+});
+
+test('rebind freezes an explicit path for the default, and retains a legacy v3 journal without rewriting it', async t => {
+  const f = rebindFixture(t);
+  const journalPath = join(f.directory, 'credential-rebind.private.json');
+  await f.run();
+  const original = readFileSync(journalPath, 'utf8');
+  const journal = JSON.parse(original);
+  assert.equal(journal.targetPin, TAROT_CREDENTIAL_PIN_PATH);
+  await rebindTarotCredentials({...f.options, targetPin: TAROT_CREDENTIAL_PIN_PATH}, f.adapter);
+  assert.equal(readFileSync(journalPath, 'utf8'), original);
+  delete journal.targetPin;
+  writeFileSync(journalPath, json(journal));
+  const legacy = readFileSync(journalPath, 'utf8');
+  await f.run();
+  assert.equal(readFileSync(journalPath, 'utf8'), legacy);
+  await assert.rejects(rebindTarotCredentials({...f.options, targetPin: 'releases/other/credential-set.json'}, f.adapter), /changed after freezing/);
 });
 
 test('rebind refuses missing or mismatched source pins, incomplete and revoked source rows before target writes', async t => {

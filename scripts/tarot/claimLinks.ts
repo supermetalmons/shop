@@ -4,7 +4,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { TAROT_CHAIN_ID, TAROT_MAX_CARDS, tarotCodeHashInput } from '../../shared/ethereum/tarot.ts';
 import { normalizeEthereumAddress } from '../../shared/ethereum/protocol.ts';
 import saleDeployment from '../../releases/dmx-sale-sepolia-v1/deployment.json' with { type: 'json' };
-import reservedIds from '../../releases/dmx-mainnet-claim-revocation-v1/disabled-ids.json' with { type: 'json' };
+import reservedIds from '../../releases/dmx-sale-sepolia-v1/reserved-ids.json' with { type: 'json' };
 
 type ClaimLink = { tokenId: number; code: string; url: string };
 const saleFence = 'dmx-sale-sepolia-v1';

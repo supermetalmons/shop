@@ -1,6 +1,6 @@
 # DMX Sepolia card sale
 
-The sale uses the existing Sepolia v3 DMX collection and the mainnet reservation list as an input. On Sepolia, 499 scoped NFC credentials are disabled. The pool includes only unissued initial cards after the signature drain. The other 278 NFC credentials continue to work. The buyer pays 0.001 Sepolia ETH per card, receives their cards in the purchase transaction, and the controller retains the paired NFC receipts.
+The sale uses the existing Sepolia v3 DMX collection and the 499 IDs frozen at launch. The Sepolia release includes the full reservation set and its SHA-256 digest. On Sepolia, 499 scoped NFC credentials are disabled. The pool includes only unissued initial cards after the signature drain. The other 278 NFC credentials continue to work. The buyer pays 0.001 Sepolia ETH per card, receives their cards in the purchase transaction, and the controller retains the paired NFC receipts. [Reserved IDs](../../releases/dmx-sale-sepolia-v1/reserved-ids.json) · [Deployment evidence](../../releases/dmx-sale-sepolia-v1/deployment.json)
 
 ## Prepare inventory
 

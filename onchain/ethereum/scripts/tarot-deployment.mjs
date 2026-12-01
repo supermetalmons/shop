@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { withMetadataLock } from '../../../scripts/ethereum-metadata/lock.ts';
-import { dmxMetadataManifestSha256, loadDmxMetadataManifest, validateDmxMetadataManifest,
+import { dmxMetadataBody, dmxMetadataManifestSha256, loadDmxMetadataManifest, validateDmxMetadataManifest,
   verifyDmxPublishedMetadata } from '../../../scripts/tarot/metadata.ts';
 import { deploymentGas, matchingRuntime, validateDeploymentBalance, validateDeploymentGasPrice } from './pre111k-deployment.mjs';
 
@@ -155,6 +155,15 @@ export async function resolveCollectionMetadata(uri, manifest = {}, expectedImag
   return validateMetadataObject(JSON.parse(bytes.toString('utf8')), expectedImage, true);
 }
 
+export function verifyFrozenCollectionMetadata(uri, manifest, metadata) {
+  const pins = metadataPins(manifest);
+  if (!pins.expectedCollectionUri) return validateCollectionMetadata(uri, manifest.expectedCollectionImage ?? collectionImage);
+  assert.equal(uri, pins.expectedCollectionUri, 'Offchain collection metadata URI differs from release');
+  assert.ok(metadata && sha256(dmxMetadataBody(metadata)) === pins.collectionMetadataSha256,
+    'Frozen collection metadata content hash differs');
+  return validateMetadataObject(metadata, manifest.expectedCollectionImage, true);
+}
+
 export function validateMetadataPublication(publication, verification, manifest) {
   validateDmxMetadataManifest(publication);
   const pins = metadataPins(manifest);
@@ -290,8 +299,12 @@ export async function verifyRendererRelease(release, rpc, options = {}) {
   assert.equal(BigInt(supports), 1n, 'Renderer interface is unsupported');
   const metadata = await rpc('eth_call', [{ to: manifest.contractAddress,
     data: run(['calldata', 'contractURI(address)', manifest.admin]) }, 'latest']);
-  await resolveCollectionMetadata(JSON.parse(run(['abi-decode', 'value()(string)', metadata, '--json']))[0], manifest,
-    deploymentCollectionImage(manifest, deployment), options.fetch);
+  const uri = JSON.parse(run(['abi-decode', 'value()(string)', metadata, '--json']))[0];
+  if (options.frozenPublication && metadataPins(manifest).expectedCollectionUri) {
+    verifyFrozenCollectionMetadata(uri, manifest, deployment.collectionMetadata);
+  } else {
+    await resolveCollectionMetadata(uri, manifest, deploymentCollectionImage(manifest, deployment), options.fetch);
+  }
 }
 
 export async function verifyDeploymentState(manifest, rpc, block, deployment, options = {}) {
