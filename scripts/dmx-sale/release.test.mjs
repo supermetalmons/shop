@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeTarotJsonOnce } from '../tarot/claimLinks.ts';
-import { appendReplacement, readAttempts, saveProof } from './releaseRecovery.mjs';
+import { appendReplacement, checkArchivedBlocks, checkCanonicalProof, lastStepInReceiptBlock, readAttempts, saveProof } from './releaseRecovery.mjs';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { encodeDeployData, getContractAddress, keccak256, parseAbi, toHex, zeroAddress } from 'viem';
 import { checkPurchaseControls } from './acceptance.mjs';
@@ -129,6 +129,56 @@ test('legacy verification evidence is retained when a winner is canonically re-i
   assert.throws(() => saveProof('deploy', {...alternative, feeWei: '77'}, journal), /inconsistent/i);
 });
 
+
+test('a returning inclusion must match any saved revision before appending its new canonical proof', t => {
+  const journal = testJournal(t);
+  const proof = {hash: 'a', blockHash: 'block-1', gasUsed: 100};
+  const other = {hash: 'b', blockHash: 'block-2', gasUsed: 125};
+  saveProof('deploy', proof, journal);
+  saveProof('deploy', other, journal);
+  assert.throws(() => saveProof('deploy', {...proof, gasUsed: 101}, journal), /Inconsistent evidence/);
+  assert.throws(() => saveProof('deploy', {...proof, hash: 'b'}, journal), /Inconsistent evidence/);
+  assert.ok(!journal.has('deploy-verified-2'));
+  saveProof('deploy', proof, journal);
+  assert.deepEqual(journal.record('deploy-verified-2'), proof);
+});
+
+test('same-block sibling proofs share the final state but retain their individual receipt details', t => {
+  const journal = testJournal(t);
+  const proof = {hash: 'a', block: 40, blockHash: 'block-40', gasUsed: 100, remaining: 496, open: true};
+  const sibling = {...proof, hash: 'b', gasUsed: 104};
+  saveProof('deploy', proof, journal);
+  assert.throws(() => checkCanonicalProof('open', journal, {...sibling, remaining: 495}), /same block/);
+  saveProof('open', sibling, journal);
+  assert.doesNotThrow(() => checkCanonicalProof('open', journal, sibling));
+});
+
+test('canonical end-of-block state can only advance through ordered successful signed receipts', async () => {
+  const receipt = {blockNumber: '0x28', blockHash: 'block-40', transactionIndex: '0x04', status: '0x1'};
+  const later = i => ({...receipt, transactionIndex: toHex(i)});
+  const receipts = {nominate: [later(5)], accept: [later(7)], open: [later(8)]};
+  const last = rows => lastStepInReceiptBlock('deploy', receipt, name => rows[name]);
+  assert.equal(await last(receipts), 'open');
+  assert.equal(await last({...receipts, open: [null]}), 'accept');
+  assert.equal(await last({nominate: [], accept: [], open: []}), 'deploy');
+  await assert.rejects(last({...receipts, accept: []}), /intervening signed receipt/);
+  await assert.rejects(last({...receipts, accept: [later(4)]}), /out of order/);
+  await assert.rejects(last({...receipts, accept: [{...later(7), status: '0x0'}]}), /reverted/);
+  await assert.rejects(last({...receipts, accept: [{...later(7), blockNumber: '0x30'}]}), /height/);
+});
+
+test('a saved alternative must be orphaned when its claimed block lies within the verification anchor', async t => {
+  const journal = testJournal(t);
+  const proof = {hash: 'a', block: 100, blockHash: 'block-100'};
+  const old = {hash: 'b', block: 110, blockHash: 'block-alternate'};
+  journal.save('open-verified', old);
+  let canonical = 'block-110';
+  const client = {getBlock: async ({blockNumber}) => { assert.equal(blockNumber, 110n); return {hash: canonical}; }};
+  await checkArchivedBlocks(client, 'open', journal, proof, 115n);
+  canonical = old.blockHash;
+  await checkArchivedBlocks(client, 'open', journal, proof, 105n);
+  await assert.rejects(checkArchivedBlocks(client, 'open', journal, proof, 115n), /different canonical inclusion/);
+});
 
 test('sellout evidence checks the inventory connection action and skips price verification', async () => {
   let clicked = false;

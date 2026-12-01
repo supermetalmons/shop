@@ -64,7 +64,17 @@ export function readAttempts(name, journal) {
   return series(name + '-signed', journal);
 }
 
-export function validateProofHistory(name, journal, attempts, plan) {
+function requireSameProof(prior, proof) {
+  assert.deepEqual(prior, proof, 'Inconsistent evidence for the same canonical transaction and block');
+}
+
+function endOfBlock(proof) {
+  return {block: proof.block, remaining: proof.remaining, open: proof.open, runtimeHash: proof.runtimeHash,
+    owner: proof.owner, pendingOwner: proof.pendingOwner};
+}
+
+export function validateProofHistory(name, journal, attempts, plan, signedNames, statesByBlock = new Map()) {
+  const inclusions = new Map();
   const byHash = new Map(attempts.map(attempt => [attempt.hash, attempt.step]));
   const proofs = series(name + '-verified', journal);
   for (const proof of proofs) {
@@ -90,23 +100,78 @@ export function validateProofHistory(name, journal, attempts, plan) {
       observed = proof.pendingOwner === zeroAddress ? 'deploy' : 'nominate';
     }
     assert.ok(releaseSteps.indexOf(observed) >= releaseSteps.indexOf(name), 'Release proof predates its own operation');
+    assert.ok(signedNames.includes(observed), 'Release proof claims an unsigned later operation: ' + observed);
+    const block = proof.blockHash.toLowerCase();
+    const prior = inclusions.get(block);
+    if (prior) requireSameProof(prior, proof);
+    else inclusions.set(block, proof);
+    const state = endOfBlock(proof);
+    if (statesByBlock.has(block)) assert.deepEqual(statesByBlock.get(block), state, 'Contradictory release state at the same block');
+    else statesByBlock.set(block, state);
   }
   return proofs.at(-1);
+}
+
+function checkInclusion(history, proof) {
+  for (const prior of history) {
+    if (prior.blockHash.toLowerCase() === proof.blockHash.toLowerCase()) requireSameProof(prior, proof);
+  }
+}
+
+export function checkCanonicalProof(name, journal, proof) {
+  checkInclusion(series(name + '-verified', journal), proof);
+  for (const other of releaseSteps) {
+    if (other === name) continue;
+    for (const prior of series(other + '-verified', journal)) {
+      if (prior.blockHash.toLowerCase() === proof.blockHash.toLowerCase()) {
+        assert.deepEqual(endOfBlock(prior), endOfBlock(proof), 'Contradictory release state at the same block');
+      }
+    }
+  }
+}
+
+export async function checkArchivedBlocks(client, name, journal, current, through) {
+  const alternatives = new Map();
+  for (const prior of series(name + '-verified', journal)) {
+    if (prior.blockHash.toLowerCase() === current.blockHash.toLowerCase() || BigInt(prior.block) > through) continue;
+    const hashes = alternatives.get(prior.block) ?? new Set();
+    hashes.add(prior.blockHash.toLowerCase());
+    alternatives.set(prior.block, hashes);
+  }
+  for (const [height, hashes] of alternatives) {
+    const block = await client.getBlock({blockNumber: BigInt(height)});
+    assert.ok(!hashes.has(block.hash.toLowerCase()), 'Saved proof names a different canonical inclusion for ' + name);
+  }
 }
 
 export function saveProof(name, value, journal) {
   const base = name + '-verified';
   const proofs = series(base, journal);
-  const last = proofs.at(-1);
-  if (last?.blockHash === value.blockHash && last.hash === value.hash) {
-    assert.deepEqual(last, value, 'Inconsistent evidence for the same canonical transaction and block');
-    return;
-  }
+  checkCanonicalProof(name, journal, value);
+  if (proofs.at(-1)?.blockHash.toLowerCase() === value.blockHash.toLowerCase()) return;
   journal.save(proofs.length ? base + '-' + proofs.length : base, value);
 }
 
 function readRpc(client, method, hash) {
   return client.request({method, params: [hash]});
+}
+
+export async function lastStepInReceiptBlock(name, receipt, readTrackedReceipts) {
+  let through = name;
+  let index = BigInt(receipt.transactionIndex);
+  for (const later of releaseSteps.slice(releaseSteps.indexOf(name) + 1)) {
+    const receipts = await readTrackedReceipts(later);
+    const same = receipts.filter(r => r && r.blockHash === receipt.blockHash);
+    if (!same.length) continue;
+    assert.equal(releaseSteps[releaseSteps.indexOf(through) + 1], later, 'Missing intervening signed receipt in release block');
+    assert.equal(same.length, 1, 'Several transactions at one release nonce claim the same block');
+    const [next] = same;
+    assert.equal(BigInt(next.blockNumber), BigInt(receipt.blockNumber), 'Inconsistent release block height');
+    assert.ok(next.status === '0x1' && BigInt(next.transactionIndex) > index, 'Release receipt reverted or is out of order');
+    index = BigInt(next.transactionIndex);
+    through = later;
+  }
+  return through;
 }
 
 export async function canonicalAttempt(client, attempts, through) {

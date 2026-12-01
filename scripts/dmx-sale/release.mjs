@@ -12,7 +12,7 @@ import { matchingRuntime } from '../../onchain/ethereum/scripts/pre111k-deployme
 import { admin, chainState, collection, collectionAbi, confirmedBlock, digest, ids, idsHash, provider,
   release, root, safeFailure, sameBlock } from './sepolia.mjs';
 import { directory, has, readCredentialState, record, save, verifyFence } from './credentials.mjs';
-import { appendReplacement, canonicalAttempt, inspectAttempts, journaledSteps, readAttempts, releaseSteps as steps,
+import { appendReplacement, canonicalAttempt, checkArchivedBlocks, checkCanonicalProof, inspectAttempts, journaledSteps, lastStepInReceiptBlock, readAttempts, releaseSteps as steps,
   replacementFees, saveProof, validateProofHistory, verifyReleaseSnapshot, waitForWinner } from './releaseRecovery.mjs';
 import { boundedFees, buildInput, perTxCap, planDeployment, totalCap, transactionGasCap } from './deployment.mjs';
 
@@ -197,12 +197,13 @@ async function validatedAttempts(name, plan, call, store = journal) {
 
 export async function validateReleaseRecords(signed, store, plan, artifact, eligible) {
   const proofs = {};
+  const statesByBlock = new Map();
   let fees = 0n;
   for (const name of signed) {
     const attempts = await validatedAttempts(name, plan, callFor(name, plan, artifact, eligible), store);
     assert.ok(attempts.length, 'Signed transaction disappeared during journal validation');
     fees += BigInt(attempts.at(-1).step.maximumFeeWei);
-    const proof = validateProofHistory(name, store, attempts, plan);
+    const proof = validateProofHistory(name, store, attempts, plan, signed, statesByBlock);
     if (proof) proofs[name] = proof;
   }
   assert.ok(fees <= totalCap, 'Journal exceeds the combined release fee ceiling');
@@ -278,23 +279,19 @@ async function proofAtReceipt(client, name, plan, artifact, eligible, winner) {
   if (name === 'deploy') assert.equal(receipt.contractAddress?.toLowerCase(), plan.address);
   const block = await client.getBlock({blockNumber: BigInt(receipt.blockNumber)});
   assert.equal(block.hash, receipt.blockHash, 'Receipt was reorganized before verification');
-  let through = name;
-  let previousIndex = BigInt(receipt.transactionIndex);
-  for (const later of steps.slice(steps.indexOf(name) + 1)) {
+  const through = await lastStepInReceiptBlock(name, receipt, async later => {
     const laterCall = callFor(later, plan, artifact, eligible);
-    const laterAttempts = await validatedAttempts(later, plan, laterCall);
-    const receipts = await Promise.all(laterAttempts.map(a =>
-      client.request({method: 'eth_getTransactionReceipt', params: [a.hash]})));
-    const inBlock = receipts.filter((r, i) => {
-      if (r) assert.equal(r.transactionHash, laterAttempts[i].hash, 'Receipt hash mismatch');
-      return r && r.blockHash === receipt.blockHash;
-    });
-    if (!inBlock.length) break;
-    assert.equal(inBlock.length, 1);
-    assert.ok(inBlock[0].status === '0x1' && BigInt(inBlock[0].transactionIndex) > previousIndex);
-    previousIndex = BigInt(inBlock[0].transactionIndex);
-    through = later;
-  }
+    const attempts = await validatedAttempts(later, plan, laterCall);
+    return Promise.all(attempts.map(async attempt => {
+      const result = await client.request({method: 'eth_getTransactionReceipt', params: [attempt.hash]});
+      if (result) assert.equal(result.transactionHash, attempt.hash, 'Receipt hash mismatch');
+      if (result?.blockHash === receipt.blockHash) {
+        assert.equal(result.from.toLowerCase(), plan.admin, 'Unexpected sender of later release receipt');
+        assert.equal(result.to?.toLowerCase(), laterCall.to, 'Unexpected target of later release receipt');
+      }
+      return result;
+    }));
+  });
   const verified = await verifyAt(client, plan, artifact, eligible, through, block);
   return {hash: attempt.hash, nonce: attempt.step.nonce, gasUsed: Number(BigInt(receipt.gasUsed)),
     feeWei: (BigInt(receipt.gasUsed) * BigInt(receipt.effectiveGasPrice)).toString(), ...verified};
@@ -314,7 +311,9 @@ async function runStep(client, name, plan, artifact, eligible, {anchor, replacem
   const winner = anchor ? await canonicalAttempt(client, attempts, anchor.number) : await waitForWinner(client, attempts, {address: admin});
   assert.ok(winner?.receipt.status === '0x1', 'No successful canonical ' + name + ' attempt at the confirmed verification block');
   const result = await proofAtReceipt(client, name, plan, artifact, eligible, winner);
-  if (!anchor) saveProof(name, result, journal);
+  await checkArchivedBlocks(client, name, journal, result, anchor?.number ?? await client.getBlockNumber({cacheTime: 0}));
+  if (anchor) checkCanonicalProof(name, journal, result);
+  else saveProof(name, result, journal);
   return result;
 }
 

@@ -2,6 +2,12 @@
 
 The sale uses the existing Sepolia v3 DMX collection and the 499 IDs frozen at launch. The Sepolia release includes the full reservation set and its SHA-256 digest. On Sepolia, 499 scoped NFC credentials are disabled. The pool includes only unissued initial cards after the signature drain. The other 278 NFC credentials continue to work. The buyer pays 0.001 Sepolia ETH per card, receives their cards in the purchase transaction, and the controller retains the paired NFC receipts. [Reserved IDs](../../releases/dmx-sale-sepolia-v1/reserved-ids.json) · [Deployment evidence](../../releases/dmx-sale-sepolia-v1/deployment.json)
 
+If a lost wallet reply overlaps an older order, choose **Check previous mint**
+and enter `EARLIER`. Verify the older order’s transaction hash in your wallet
+and enter it when prompted. Then check the current mint separately. The
+storefront waits for distinct finalized outcomes before releasing the retry
+guard; neither recovery step sends a payment.
+
 ## Prepare inventory
 
 Run from the repository root with the project dependencies installed. Supply the normal Sepolia RPC and Cloudflare OPS D1 credentials. All commands use the fixed journal at `.operations/dmx-sale-sepolia-v1/`. The operator wallet is the encrypted Sepolia deployer keystore used by the existing collection, with its established macOS Keychain password reference. The signing helper reads the password through an unlinked local file descriptor.
@@ -52,6 +58,6 @@ npm run dmx-sale:release -- replace STEP PREVIOUS_TRANSACTION_HASH EXACT_GAS_PRI
 
 The new price must exceed the previous price by at least 10%, cover the current gas quote, and fit both release fee ceilings. The transaction retains the sender, chain, nonce, destination, payload, value and gas limit. Each nonce contributes its largest signed maximum fee to the combined budget. Repeating a replacement with the same hash and price resumes it while it is the most recent attempt. A subsequent increase names the replacement hash. A superseded request stops for reconciliation.
 
-Before checking the chain, the release runner verifies every signed attempt and binds each saved proof to an attempt for the same step. This includes the original unnumbered record and each numbered revision. A restore must contain the signed bytes for historical winners, including transactions later displaced by a reorganization. A newly signed step can resume before its first proof exists.
+Before checking the chain, the release runner verifies every signed attempt and binds each saved proof to an attempt for the same step. This includes the original unnumbered record and each numbered revision. A restore must contain the signed bytes for historical winners, including transactions later displaced by a reorganization. A newly signed step can resume before its first proof exists. Repeated proofs for the same inclusion must agree across the entire journal. Transactions mined together share the final state of that block. The verifier checks later phases against the signed steps and their ordered, successful receipts. Once a winning receipt is canonical, archived proofs at other heights within the verification snapshot must belong to orphaned blocks.
 
 Either signed transaction can win. The receipt observer checks all known hashes against the canonical chain before accepting the winning receipt. If a previously confirmed transaction is re-included or a different journaled hash wins after a reorganization, rerunning the release step records a new numbered proof alongside earlier evidence. `verify` reads the current canonical proof without signing or broadcasting. Run the corresponding release step to save a revised local proof before publishing updated evidence.

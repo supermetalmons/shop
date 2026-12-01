@@ -81,7 +81,7 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
         if (!changed && nextPurchase.settled === purchase.settled && nextPurchase.blockHash === purchase.blockHash && nextPurchase.nonce === purchase.nonce &&
           nextPurchase.envelopeHash === purchase.envelopeHash) continue;
         saveDmxPurchase(scope!, purchase.hash, nextPurchase);
-        if (nextPurchase.failed && !purchase.failed && current.current.scope === scope) current.current.showToast('The card purchase reverted.');
+        if (nextPurchase.failed && !purchase.failed && current.current.scope === scope) current.current.showToast('The purchase did not deliver any cards.');
         if (!changed && result.settled === purchase.settled) continue;
         if (changed) {
           await client.cancelQueries({ queryKey: inventoryKey });
@@ -133,10 +133,12 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
           if (current.current.scope !== walletScope || !current.current.config || !recoverOnly && !current.current.config.saleOpen) throw new Error('This sale changed. Please try again.');
           if (!recoverOnly && current.current.config.remaining < intent.quantity) throw new Error('That quantity is no longer available.');
         },
-        recover: () => window.prompt('Check your previous purchase in your wallet. Enter its transaction hash, or type NOT SENT only if you verified it was never submitted.'),
+        recover: () => window.prompt('Enter the current purchase transaction hash. To review an earlier order first, enter EARLIER. Type NOT SENT only if you verified the current request was never submitted.'),
+        recoverEarlier: prior => window.prompt(`Earlier ${prior.quantity}-card order, originally submitted as ${prior.hash}. Enter its confirmed payment hash from your wallet. This leaves the current request protected.`),
       });
-      if (current.current.scope === walletScope) current.current.showToast(sent ? 'Mint submitted.' : 'Tracking your previous mint.');
-      return sent;
+      if (current.current.scope === walletScope) current.current.showToast(sent === 'earlier-recorded'
+        ? 'Earlier payment saved. After finality, use Check previous mint for the current order.' : sent ? 'Mint submitted.' : 'Tracking your previous mint.');
+      return sent === true;
     } catch (error) {
       if (current.current.scope === walletScope) current.current.showToast(ethereumWalletError(error));
       return false;

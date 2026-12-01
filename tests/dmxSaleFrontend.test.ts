@@ -4,9 +4,9 @@ import { createElement } from 'react';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { DMX_SALE_PATHS, DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
-import { ETHEREUM_EVENT_TOPICS, encodeAbi, encodeCall } from '../shared/ethereum/abi.ts';
+import { ETHEREUM_EVENT_TOPICS, encodeAbi, encodeCall, type EthereumLog } from '../shared/ethereum/abi.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
-import { dmxBuy, dmxPurchaseGas, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, reconcileDmxOwnership, saveDmxPurchase, verifyDmxPurchaseReceipt } from '../src/ethereum/dmxSale.ts';
+import { dmxBuy, dmxPurchaseGas, dmxPurchaseReceipt, dmxPurchases, dmxReceiptPurchaseQuantities, fetchDmxInventory, reconcileDmxOwnership, saveDmxPurchase, verifyDmxPurchaseReceipt } from '../src/ethereum/dmxSale.ts';
 import { submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
 import { resolveAppRoute } from '../src/routes.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
@@ -448,7 +448,7 @@ test('the first canonical revert is reported before finality and a reorg can res
   const { act } = await import('@testing-library/react');
   const refresh = () => act(async () => { await queryClient.refetchQueries({ queryKey: ['dmx-sale', 'receipts', scope] }); });
   try {
-    await waitFor(() => assert.deepEqual(notices, ['The card purchase reverted.']));
+    await waitFor(() => assert.deepEqual(notices, ['The purchase did not deliver any cards.']));
     assert.equal(dmxPurchases(scope)[0].settled, false);
     await refresh();
     assert.equal(notices.length, 1);
@@ -526,6 +526,9 @@ test('batched wallet purchases verify one matching group and keep duplicate or i
   const verify = (logs: typeof receipt.logs, quantity: number, required = false) =>
     verifyDmxPurchaseReceipt(provider, config, buyer, quantity, hash, { ...receipt, logs }, required);
   const batch = [...group([10, 11], other), ...group([12]), ...group(cardIds), ...group([13, 14, 15])];
+  assert.deepEqual(dmxReceiptPurchaseQuantities(config, buyer, {...receipt, logs: batch}), [1, 2, 3]);
+  assert.deepEqual(dmxReceiptPurchaseQuantities(config, buyer, {...receipt, logs: [...batch, ...group([21, 22])]}), [1, 2, 3, 2]);
+  assert.equal(dmxReceiptPurchaseQuantities(config, buyer, {...receipt, logs: [...batch, transfer(18, buyer)]}), null);
   assert.deepEqual((await verify(batch, 2))?.cardIds, cardIds);
   assert.deepEqual((await verify(batch, 1))?.cardIds, [12]);
   assert.equal(await verify([...batch, ...group([21, 22])], 2), undefined);
@@ -535,7 +538,7 @@ test('batched wallet purchases verify one matching group and keep duplicate or i
   assert.deepEqual((await verify(group([12]), 2))?.cardIds, []);
 });
 
-test('a persisted executor envelope distinguishes its reverted speed-up from an unrelated replacement', async () => {
+test('shared relayer replacements credit a matching envelope and leave an unrelated matching purchase unresolved', async () => {
   const relayer = '0x' + '8'.repeat(40);
   const replacementHash = '0x' + '9'.repeat(64);
   const original = { hash, from: relayer, to: buyer, input: '0xaabbccdd', value: '0x00', nonce: '0x3', chainId: '0xaa36a7', gasPrice: '0x1' };
@@ -543,11 +546,20 @@ test('a persisted executor envelope distinguishes its reverted speed-up from an 
   let value = '0x0';
   let to = buyer;
   let originalVisible = true;
+  let status = '0x0';
+  let logs: EthereumLog[] = [];
+  let indexed: EthereumLog[] | null = [];
+  let originalMined = false;
+  let logsBloom: string | undefined;
   const provider = { request: async ({ method, params }: { method: string; params?: unknown[] | Record<string, unknown> }) => {
     const arg = Array.isArray(params) ? params[0] : null;
     if (method === 'eth_chainId') return '0xaa36a7';
-    if (method === 'eth_getTransactionReceipt') return arg === hash ? null : { ...receipt, transactionHash: replacementHash, status: '0x0', logs: [] };
+    if (method === 'eth_getTransactionReceipt') return arg === hash && !originalMined ? null : { ...receipt, transactionHash: arg, status, logs, logsBloom };
     if (method === 'eth_getTransactionByHash') return originalVisible ? original : null;
+    if (method === 'eth_getLogs') {
+      assert.deepEqual(arg, { blockHash, address: controller, topics: [topic, wordAddress(buyer)] });
+      return indexed;
+    }
     if (method === 'eth_getTransactionCount' && Array.isArray(params)) {
       assert.equal(params[0], relayer);
       return BigInt(String(params[1])) >= 32n ? '0x4' : '0x3';
@@ -575,4 +587,43 @@ test('a persisted executor envelope distinguishes its reverted speed-up from an 
   assert.equal((await dmxPurchaseReceipt(provider, config, buyer, restored))?.failed, false);
   value = '0x0'; to = relayer;
   assert.equal((await dmxPurchaseReceipt(provider, config, buyer, restored))?.failed, false);
+  status = '0x1';
+  logs = receipt.logs;
+  const unrelated = await dmxPurchaseReceipt(provider, config, buyer, restored);
+  assert.deepEqual(unrelated?.cardIds, []);
+  assert.equal(unrelated?.settled, false);
+  assert.equal(unrelated?.replacementHash, undefined);
+  to = original.to;
+  const delivered = await dmxPurchaseReceipt(provider, config, buyer, restored);
+  assert.equal(delivered?.replacementHash, replacementHash);
+  assert.equal(delivered?.settled, true);
+  assert.deepEqual(delivered?.cardIds, cardIds);
+
+  logs = [{ address: buyer, topics: [], data: '0x' }];
+  const missing = await dmxPurchaseReceipt(provider, config, buyer, restored);
+  assert.equal(missing?.failed, true);
+  assert.equal(missing?.settled, true);
+  assert.deepEqual(missing?.cardIds, []);
+  indexed = [{ ...sale, blockHash, transactionHash: replacementHash }];
+  assert.equal((await dmxPurchaseReceipt(provider, config, buyer, restored))?.settled, false);
+  indexed = null;
+  assert.equal((await dmxPurchaseReceipt(provider, config, buyer, restored))?.settled, false);
+  indexed = [];
+  logs = [transfer(cardIds[0], buyer)];
+  assert.equal((await dmxPurchaseReceipt(provider, config, buyer, restored))?.settled, false);
+  logs = [{ ...sale, removed: true }];
+  assert.equal((await dmxPurchaseReceipt(provider, config, buyer, restored))?.settled, false);
+  logs = [...receipt.logs, ...receipt.logs];
+  assert.equal((await dmxPurchaseReceipt(provider, config, buyer, restored))?.settled, false);
+
+  originalMined = true; originalVisible = true; logs = [];
+  const originalFailure = await dmxPurchaseReceipt(provider, config, buyer, purchase);
+  assert.equal(originalFailure?.failed, true);
+  assert.equal(originalFailure?.settled, true);
+  assert.deepEqual(originalFailure?.cardIds, []);
+  indexed = null;
+  logsBloom = '0x' + '00'.repeat(256);
+  assert.equal((await dmxPurchaseReceipt(provider, config, buyer, purchase))?.failed, true);
+  logsBloom = '0x' + 'ff'.repeat(256);
+  assert.equal(await dmxPurchaseReceipt(provider, config, buyer, purchase), undefined);
 });

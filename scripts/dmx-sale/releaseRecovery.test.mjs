@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { keccak256, toHex, zeroAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { perTxCap, totalCap } from './deployment.mjs';
-import { canonicalAttempt, inspectAttempts, journaledSteps, replacementFees, validateProofHistory, verifyReleaseSnapshot, waitForWinner } from './releaseRecovery.mjs';
+import { canonicalAttempt, checkCanonicalProof, inspectAttempts, journaledSteps, replacementFees, validateProofHistory, verifyReleaseSnapshot, waitForWinner } from './releaseRecovery.mjs';
 
 const wallet = privateKeyToAccount('0x' + 'ab'.repeat(32));
 const address = wallet.address.toLowerCase();
@@ -23,6 +23,7 @@ const original = await signedAttempt(1_001n);
 const replacement = await signedAttempt(1_102n);
 const attempts = [original, replacement];
 
+const signedNames = ['deploy', 'nominate', 'accept', 'open'];
 const proofPlan = {nonce: 0, admin: address, address: '0x' + 'bc'.repeat(20), count: 499};
 
 function openingProof(attempt, height) {
@@ -41,20 +42,58 @@ function proofJournal(proofs, name = 'open') {
 }
 
 test('a signed step interrupted before its first proof has no verified history', () => {
-  assert.equal(validateProofHistory('open', proofJournal([]), [original], proofPlan), undefined);
+  assert.equal(validateProofHistory('open', proofJournal([]), [original], proofPlan, signedNames), undefined);
 });
 
 test('reorg history may retain orphaned winners and a reincluded original, but every proof needs its signed attempt', () => {
   const proofs = [openingProof(original, 102), openingProof(replacement, 100), openingProof(original, 101)];
   const journal = proofJournal(proofs);
-  assert.deepEqual(validateProofHistory('open', journal, attempts, proofPlan), proofs[2]);
-  assert.throws(() => validateProofHistory('open', journal, [original], proofPlan));
+  assert.deepEqual(validateProofHistory('open', journal, attempts, proofPlan, signedNames), proofs[2]);
+  assert.throws(() => validateProofHistory('open', journal, [original], proofPlan, signedNames));
 });
 
 test('an earlier step may record the end-of-block state of a later step after a reorg', () => {
   const proof = {...openingProof(original, 100), remaining: proofPlan.count - 2};
   const plan = {...proofPlan, nonce: original.step.nonce};
-  assert.deepEqual(validateProofHistory('deploy', proofJournal([proof], 'deploy'), [original], plan), proof);
+  assert.deepEqual(validateProofHistory('deploy', proofJournal([proof], 'deploy'), [original], plan, signedNames), proof);
+});
+
+test('a deployment proof can show another phase only if the corresponding step was signed', () => {
+  const plan = {...proofPlan, nonce};
+  const opening = openingProof(original, 100);
+  const closed = {...opening, open: false};
+  const phases = [
+    {...closed, owner: plan.admin},
+    {...closed, owner: plan.admin, pendingOwner: plan.address},
+    closed,
+    opening,
+  ];
+  for (const [index, proof] of phases.entries()) {
+    const journal = proofJournal([proof], 'deploy');
+    const throughPhase = signedNames.slice(0, index + 1);
+    assert.deepEqual(validateProofHistory('deploy', journal, [original], plan, throughPhase), proof);
+    if (index > 0) assert.throws(() => validateProofHistory('deploy', journal, [original], plan, throughPhase.slice(0, -1)));
+  }
+});
+
+test('a returning inclusion can repeat its original proof but cannot contradict it after an intervening reorg', () => {
+  const first = openingProof(original, 100);
+  const alternative = openingProof(replacement, 101);
+  const returned = {...first};
+  assert.deepEqual(validateProofHistory('open', proofJournal([first, alternative, returned]), attempts, proofPlan, signedNames), returned);
+  const changed = {...returned, remaining: returned.remaining - 1};
+  assert.throws(() => validateProofHistory('open', proofJournal([first, alternative, changed]), attempts, proofPlan, signedNames));
+});
+
+test('a canonical proof must agree with every saved record of its inclusion, including a nonlatest one', () => {
+  const first = openingProof(original, 100);
+  const alternative = openingProof(replacement, 101);
+  const journal = proofJournal([first, alternative]);
+  const changed = {...first, remaining: first.remaining - 1};
+  assert.doesNotThrow(() => checkCanonicalProof('open', journal, {...first}));
+  assert.throws(() => checkCanonicalProof('open', journal, changed));
+  assert.doesNotThrow(() => checkCanonicalProof('open', journal, {...changed, blockHash: hashAt(900n)}));
+  assert.throws(() => checkCanonicalProof('open', proofJournal([changed, alternative, first]), first));
 });
 
 test('a proof naming another release step’s signed hash cannot validate this step', async () => {
@@ -62,7 +101,7 @@ test('a proof naming another release step’s signed hash cannot validate this s
   const misplaced = {...openingProof(original, 100), hash: otherStep.hash};
   const records = new Map([['open-verified', misplaced], ['accept-signed', otherStep]]);
   const journal = {has: key => records.has(key), record: key => records.get(key)};
-  assert.throws(() => validateProofHistory('open', journal, attempts, proofPlan));
+  assert.throws(() => validateProofHistory('open', journal, attempts, proofPlan, signedNames));
 });
 
 test('invalid proof nonce, gas use, paid fee, block hash or remaining supply is rejected even in an older revision', () => {
@@ -77,7 +116,7 @@ test('invalid proof nonce, gas use, paid fee, block hash or remaining supply is 
     {remaining: proofPlan.count + 1},
   ]) {
     const journal = proofJournal([{...first, ...change}, latest]);
-    assert.throws(() => validateProofHistory('open', journal, attempts, proofPlan), JSON.stringify(change));
+    assert.throws(() => validateProofHistory('open', journal, attempts, proofPlan, signedNames), JSON.stringify(change));
   }
 });
 
