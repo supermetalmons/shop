@@ -4,12 +4,12 @@ import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeTarotJsonOnce } from '../tarot/claimLinks.ts';
-import { appendReplacement, latestProof, readAttempts, saveProof } from './releaseRecovery.mjs';
+import { appendReplacement, readAttempts, saveProof } from './releaseRecovery.mjs';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { getContractAddress, keccak256 } from 'viem';
+import { encodeDeployData, getContractAddress, keccak256, parseAbi, toHex, zeroAddress } from 'viem';
 import { checkPurchaseControls } from './acceptance.mjs';
 import { boundedFees, transactionGasCap } from './deployment.mjs';
-import { validateRaw } from './release.mjs';
+import { validateRaw, validateReleaseRecords } from './release.mjs';
 
 test('a release signature binds nonce, destination, exact payload, fees, Sepolia and the admin', async () => {
   const wallet = privateKeyToAccount(generatePrivateKey());
@@ -71,6 +71,47 @@ test('legacy signed records survive replacement retries and stale fee requests',
   assert.equal(signed, 1);
 });
 
+test('restored historical proofs require the complete signed deployment and replacement chain', async t => {
+  const journal = testJournal(t);
+  const wallet = privateKeyToAccount(generatePrivateKey());
+  const admin = wallet.address.toLowerCase();
+  const collection = '0x' + '27'.repeat(20);
+  const artifact = {abi: parseAbi(['constructor(address collection,address admin,uint256[] ids)']), bytecode: {object: '0x6000'}};
+  const eligible = [7];
+  const data = encodeDeployData({abi: artifact.abi, bytecode: artifact.bytecode.object, args: [collection, admin, [7n]]});
+  const nonce = 3;
+  const plan = {collection, admin, nonce, count: 1, address: getContractAddress({from: admin, nonce: BigInt(nonce)}).toLowerCase(),
+    creationCodeHash: keccak256(data)};
+  const gas = 100_000n;
+  async function sign(price) {
+    const raw = await wallet.signTransaction({type: 'legacy', chainId: 11155111, nonce, data, gas, gasPrice: price, value: 0n});
+    return {raw, hash: keccak256(raw), step: {nonce, to: null, dataHash: keccak256(data), gasPrice: price.toString(),
+      gasLimit: gas.toString(), maximumFeeWei: (price * gas).toString()}};
+  }
+  const first = await sign(1000n);
+  const second = {...await sign(1200n), replaces: first.hash};
+  const read = store => validateReleaseRecords(['deploy'], store, plan, artifact, eligible);
+  journal.save('deploy-signed', first);
+  assert.deepEqual(await read(journal), {});
+  journal.save('deploy-signed-1', second);
+  function receipt(attempt, height) {
+    return {hash: attempt.hash, nonce, gasUsed: 30_000, feeWei: (30_000n * BigInt(attempt.step.gasPrice)).toString(),
+      block: height, blockHash: toHex(height, {size: 32}), remaining: 1, open: false, runtimeHash: toHex(7, {size: 32}),
+      owner: admin, pendingOwner: zeroAddress};
+  }
+  journal.save('deploy-verified', receipt(first, 105));
+  journal.save('deploy-verified-1', receipt(second, 108));
+  const current = receipt(first, 106);
+  journal.save('deploy-verified-2', current);
+  assert.deepEqual(await read(journal), {deploy: current});
+  const missing = {...journal, has: name => name !== 'deploy-signed-1' && journal.has(name)};
+  await assert.rejects(read(missing), /no matching signed transaction/);
+  const wrongBytes = {...journal, record: name => name === 'deploy-signed-1' ? {...second, raw: first.raw} : journal.record(name)};
+  await assert.rejects(read(wrongBytes), /Expected values to be strictly equal/);
+  const missingOriginal = {...journal, record: name => name === 'deploy-signed' ? {...first, replaces: second.hash} : journal.record(name)};
+  await assert.rejects(read(missingOriginal), /Original signed transaction is missing/);
+});
+
 test('legacy verification evidence is retained when a winner is canonically re-included or changes', t => {
   const journal = testJournal(t);
   const first = {hash: 'a', blockHash: 'block-1', feeWei: '20'};
@@ -81,7 +122,7 @@ test('legacy verification evidence is retained when a winner is canonically re-i
   saveProof('deploy', revised, journal);
   const alternative = {hash: 'b', blockHash: 'block-3', feeWei: '25'};
   saveProof('deploy', alternative, journal);
-  assert.deepEqual(latestProof('deploy', journal), alternative);
+  assert.deepEqual(journal.record('deploy-verified-2'), alternative);
   assert.deepEqual(journal.record('deploy-verified'), first);
   assert.deepEqual(journal.record('deploy-verified-1'), revised);
   assert.ok(!journal.has('deploy-verified-3'));
@@ -91,8 +132,9 @@ test('legacy verification evidence is retained when a winner is canonically re-i
 
 test('sellout evidence checks the inventory connection action and skips price verification', async () => {
   let clicked = false;
+  const stock = {waitFor: async () => {}, innerText: async () => 'Sold out'};
   const page = {
-    locator: () => ({
+    locator: selector => selector === '.mint-panel__remaining' ? {filter: () => stock} : ({
       filter: ({hasText}) => ({waitFor: async () => assert.match('Connect wallet', hasText)}),
       isEnabled: async () => true,
       click: async () => { clicked = true; },
@@ -107,4 +149,8 @@ test('sellout evidence checks the inventory connection action and skips price ve
   };
   assert.deepEqual(await checkPurchaseControls(page, 0),
     {maximumSelectable: 0, displayedPriceVerified: false, inventoryConnectActionVerified: true});
+  for (const label of ['Sold out', '498 left']) {
+    stock.innerText = async () => label;
+    await assert.rejects(checkPurchaseControls(page, 499), /Displayed stock differs/);
+  }
 });

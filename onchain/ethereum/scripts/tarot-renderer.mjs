@@ -39,12 +39,13 @@ export function parseArguments(argv) {
       options[name] = true;
       continue;
     }
-    assert.ok(['--network', '--directory', '--collection-directory', '--renderer-directory', '--maximum-fee-wei',
+    assert.ok(['--network', '--directory', '--collection-directory', '--renderer-directory', '--maximum-fee-wei', '--collection-metadata',
       '--keystore', '--password-file'].includes(name) && args[index] && !options[name], 'Invalid or repeated option');
     options[name] = args[index++];
   }
   assert.ok(Object.hasOwn(NETWORKS, options['--network']), 'An explicit mainnet or sepolia network is required');
   assert.ok(options['--directory']?.trim(), 'An explicit private activation directory is required');
+  if (options['--collection-metadata']) assert.ok(options['--historical'], '--collection-metadata requires verify --historical');
   for (const name of ['--collection-directory', '--renderer-directory', '--maximum-fee-wei']) {
     assert.ok(command === 'prepare' ? options[name] : !options[name], name + ' is required only for prepare');
   }
@@ -247,11 +248,17 @@ async function readyToSend(deps, manifest) {
 
 export async function runActivation(command, options, deps) {
   assert.ok(['prepare', 'sign', 'broadcast', 'verify'].includes(command), 'Unknown activation command');
-  const previous = command === 'verify' && deps.read('activation.json');
-  const historical = command === 'verify' && (options.historical === true ||
-    Boolean(previous?.verified && previous.transactionHash === deps.read('transactions.private.json')?.transactionHash));
-  await deps.guard(historical);
   let manifest = deps.read('manifest.json');
+  const previous = command === 'verify' && deps.read('activation.json');
+  if (previous) assert.ok(previous.verified === true && previous.transactionHash === deps.read('transactions.private.json')?.transactionHash,
+    'Existing activation report belongs to another operation');
+  const historical = command === 'verify' && (options.historical === true || Boolean(previous));
+  const storedBody = manifest?.collectionMetadataBase64 ?? previous?.collectionMetadataBase64 ?? deps.rendererMetadataBase64;
+  const frozenBytes = options.collectionMetadataBytes ?? (storedBody !== undefined ? Buffer.from(storedBody, 'base64') : undefined);
+  const liveBytes = await deps.guard(historical, frozenBytes);
+  if (deps.scope.expectedCollectionUri && frozenBytes) {
+    verifyFrozenCollectionMetadata(deps.scope.expectedCollectionUri, manifest ?? deps.scope, deps.collectionMetadata, frozenBytes);
+  }
   if (command === 'prepare' && !manifest) {
     assert.equal(deps.read('transactions.private.json'), null, 'Recover the original activation manifest');
     const state = await deps.state();
@@ -268,6 +275,7 @@ export async function runActivation(command, options, deps) {
       quoteSigner: state.quoteSigner, mintingPaused: state.mintingPaused, redemptionsPaused: state.redemptionsPaused,
       expectedCollectionImage: deps.scope.expectedCollectionImage ?? COLLECTION_IMAGE,
       data: request.data, feeCeilingWei: options.feeCeilingWei,
+      ...(liveBytes && !deps.rendererMetadataBase64 ? {collectionMetadataBase64: liveBytes.toString('base64')} : {}),
       nonce: quantity(await deps.rpc('eth_getTransactionCount', [deps.scope.owner, 'latest'])).toString(), ...allowance,
       observedBlock: state.blockNumber, observedBlockHash: state.blockHash, preparedAt: deps.now() };
     validateManifest(manifest, deps);
@@ -324,7 +332,7 @@ export async function runActivation(command, options, deps) {
       pin?.collection === manifest.collection && pin.admin === manifest.owner && state.owner === pin.controller &&
       quantity(receipt.blockNumber) < BigInt(pin.transactions.accept.block)) subsequentController = pin.controller;
     assertState(state, manifest, manifest.nextRenderer, subsequentController);
-    verifyFrozenCollectionMetadata(state.uri, manifest, deps.collectionMetadata);
+    verifyFrozenCollectionMetadata(state.uri, manifest, deps.collectionMetadata, liveBytes ?? frozenBytes);
   }
   assert.equal((await deps.rpc('eth_getBlockByNumber', [receipt.blockNumber, false]))?.hash, receipt.blockHash, 'Activation verification encountered a reorg');
   const result = { verified: true, network: manifest.network, chainId: manifest.chainId, collection: manifest.collection,
@@ -337,9 +345,11 @@ export async function runActivation(command, options, deps) {
     feeCeilingWei: manifest.feeCeilingWei, checkedAt: deps.now() };
   Object.assign(result, metadataPins(manifest));
   if (manifest.expectedCollectionUri) result.metadataEvidence = historical ? 'frozen-publication' : 'live-and-frozen-publication';
+  if (manifest.expectedCollectionUri && !storedBody && liveBytes) result.collectionMetadataBase64 = liveBytes.toString('base64');
   if (manifest.version === 2) Object.assign(result, {controller: manifest.controller, controllerRuntimeHash: manifest.controllerRuntimeHash});
   assert.ok(BigInt(result.actualFeeWei) <= BigInt(manifest.maximumFeeWei), 'Actual activation fee exceeds frozen allowance');
-  deps.save('activation.json', result);
+  if (historical) deps.save('activation-recheck.json', result);
+  else deps.save('activation.json', result, true);
   return result;
 }
 
@@ -372,15 +382,24 @@ export async function main(argv = process.argv.slice(2)) {
       assert.ok(response.ok && !body.error && Object.hasOwn(body, 'result'), 'Activation RPC failed: ' + method);
       return body.result;
     };
-    return runActivation(command, { feeCeilingWei: options['--maximum-fee-wei'], historical: options['--historical'] }, {
+    let collectionMetadataBytes;
+    if (options['--collection-metadata']) {
+      const stat = fs.lstatSync(options['--collection-metadata']);
+      assert.ok(stat.isFile() && stat.size > 0 && stat.size <= 1_048_576, 'Invalid archived collection metadata file');
+      assert.ok(metadataPins(renderer.manifest).expectedCollectionUri, 'Archived collection metadata requires an offchain renderer');
+      collectionMetadataBytes = fs.readFileSync(options['--collection-metadata']);
+    }
+    return runActivation(command, { feeCeilingWei: options['--maximum-fee-wei'], historical: options['--historical'], collectionMetadataBytes }, {
       ...privateFiles(directory), scope, rpc, controllerPin, collectionMetadata: renderer.deployment.collectionMetadata,
+      rendererMetadataBase64: renderer.manifest.collectionMetadataBase64,
       now: () => new Date().toISOString(),
       state: tag => readState(rpc, scope.collection, tag, controllerPin),
-      guard: async historical => {
+      guard: async (historical, archivedBytes) => {
         assert.equal(quantity(await rpc('eth_chainId')), BigInt(scope.chainId), 'Wrong activation chain');
         await collectionProof(collection, rpc);
-        await verifyRendererRelease(renderer, rpc, {frozenPublication: historical});
+        const bytes = await verifyRendererRelease(renderer, rpc, {frozenPublication: historical, collectionMetadataBytes: archivedBytes});
         if (!historical) await verifyRendererPublication(renderer);
+        return bytes;
       },
       decode: raw => { const result = JSON.parse(cast(['decode-transaction', raw])); return typeof result === 'string' ? JSON.parse(result) : result; },
       sign: manifest => {

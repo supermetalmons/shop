@@ -115,6 +115,9 @@ test('CLI requires explicit network, release paths and positive cap; later stage
   assert.throws(() => parseArguments([...args, '--network', 'mainnet']));
   assert.throws(() => parseArguments([...args, '--historical']));
   assert.equal(parseArguments(['verify', '--historical', '--network', 'sepolia', '--directory', '/tmp/activate']).options['--historical'], true);
+  const archive = ['verify', '--network', 'sepolia', '--directory', '/tmp/activate', '--collection-metadata', '/tmp/original-collection.json'];
+  assert.throws(() => parseArguments(archive), /requires verify --historical/);
+  assert.equal(parseArguments([...archive, '--historical']).options['--collection-metadata'], '/tmp/original-collection.json');
 });
 
 test('Sepolia controller activation freezes the external admin, forwarded target, and original collection event emitter', async () => {
@@ -285,8 +288,10 @@ test(`confirmed offchain activation uses frozen publication evidence for ${image
   const f = fixture();
   const metadata = { name: 'divination machina x', symbol: 'DMX', description: '', image, external_link: '' };
   f.deps.collectionMetadata = metadata;
+  const compact = image !== COLLECTION_IMAGE;
+  const body = compact ? Buffer.from(JSON.stringify(metadata)) : dmxMetadataBody(metadata);
   const pins = { expectedCollectionUri: OFFCHAIN_COLLECTION_URI,
-    collectionMetadataSha256: createHash('sha256').update(dmxMetadataBody(metadata)).digest('hex'), metadataManifestSha256: 'c'.repeat(64) };
+    collectionMetadataSha256: createHash('sha256').update(body).digest('hex'), metadataManifestSha256: 'c'.repeat(64) };
   Object.assign(f.deps.scope, pins, { expectedCollectionImage: image });
   const state = f.deps.state;
   f.deps.state = async () => {
@@ -294,25 +299,32 @@ test(`confirmed offchain activation uses frozen publication evidence for ${image
     return { ...result, uri: result.renderer === next ? OFFCHAIN_COLLECTION_URI : result.uri };
   };
   await f.prepare(); await f.sign(); await f.broadcast();
-  f.deps.guard = async historical => assert.equal(historical, false, 'First verification must check the current publication');
+  f.deps.guard = async historical => { assert.equal(historical, false, 'First verification must check the current publication'); return body; };
   const result = await f.verify();
   assert.equal(result.metadataEvidence, 'live-and-frozen-publication');
+  const firstReport = structuredClone(f.files.get('activation.json'));
+  assert.equal(firstReport.collectionMetadataBase64, body.toString('base64'));
   f.deps.guard = async historical => assert.equal(historical, true, 'Rechecking a completed activation must use frozen evidence');
   t.mock.method(globalThis, 'fetch', () => assert.fail('Historical verification must use frozen metadata'));
   assert.equal((await f.verify()).metadataEvidence, 'frozen-publication');
+  assert.deepEqual(f.files.get('activation.json'), firstReport);
+  assert.equal(f.files.get('activation-recheck.json').metadataEvidence, 'frozen-publication');
   f.files.delete('activation.json');
-  assert.equal((await runActivation('verify', {historical: true}, f.deps)).metadataEvidence, 'frozen-publication');
+  const archive = () => runActivation('verify', {historical: true, ...(compact ? {collectionMetadataBytes: body} : {})}, f.deps);
+  if (compact) await assert.rejects(runActivation('verify', {historical: true}, f.deps), /original collection.json bytes/);
+  assert.equal((await archive()).metadataEvidence, 'frozen-publication');
+  assert.equal(f.files.has('activation.json'), false);
   assert.equal(result.collectionImage, image);
   assert.equal(f.files.get('manifest.json').expectedCollectionImage, image);
   for (const [name, value] of Object.entries(pins)) assert.equal(result[name], value);
   f.deps.scope.metadataManifestSha256 = 'd'.repeat(64);
-  await assert.rejects(f.verify(), /metadata pins changed/);
+  await assert.rejects(archive(), /metadata pins changed/);
   f.deps.scope.metadataManifestSha256 = pins.metadataManifestSha256;
   f.deps.collectionMetadata = { ...metadata, description: 'later publication' };
-  await assert.rejects(f.verify(), /content hash differs/);
+  await assert.rejects(archive(), /content hash differs|differs from its verified bytes/);
   f.deps.collectionMetadata = metadata;
   f.deps.state = async () => ({...await state(), uri: 'https://other.example/collection.json'});
-  await assert.rejects(f.verify(), /URI differs/);
+  await assert.rejects(archive(), /URI differs/);
 });
 }
 
@@ -509,6 +521,7 @@ test(`main freezes ${rendererName} evidence and refuses concurrent operations or
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, 'renderer/manifest.json'), 'utf8')), replacement.manifest);
   if (publication) {
     assert.equal(publicReads.size, 1555);
+    assert.equal(manifest.collectionMetadataBase64, fs.readFileSync(path.join(metadataDirectory, 'collection.json')).toString('base64'));
     assert.equal(manifest.metadataManifestSha256, pins.metadataManifestSha256);
     assert.equal(manifest.collectionMetadataSha256, pins.collectionMetadataSha256);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, 'renderer/publication-manifest.json'), 'utf8')), publication);
@@ -521,6 +534,11 @@ test(`main freezes ${rendererName} evidence and refuses concurrent operations or
       ? new Response('missing', { status: 404 }) : workingFetch(url, init);
     await assert.rejects(main(args), /metadata headers failed/);
     globalThis.fetch = workingFetch;
+    publicReads.clear();
+    const archived = ['verify', '--historical', '--network', 'mainnet', '--directory', directory, '--collection-metadata'];
+    await assert.rejects(main([...archived, path.join(metadataDirectory, '1.json')]), /content hash differs/);
+    await assert.rejects(main([...archived, path.join(metadataDirectory, 'collection.json')]), /Sign and journal/);
+    assert.equal(publicReads.size, 0);
   }
   assert.equal(methods.includes('eth_sendRawTransaction'), false);
   await withMetadataLock(path.join(directory, 'operation.lock'), () => assert.rejects(main(args), /Another metadata operation/));

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { keccak256, toHex } from 'viem';
+import { keccak256, toHex, zeroAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { perTxCap, totalCap } from './deployment.mjs';
-import { canonicalAttempt, inspectAttempts, journaledSteps, replacementFees, verifyReleaseSnapshot, waitForWinner } from './releaseRecovery.mjs';
+import { canonicalAttempt, inspectAttempts, journaledSteps, replacementFees, validateProofHistory, verifyReleaseSnapshot, waitForWinner } from './releaseRecovery.mjs';
 
 const wallet = privateKeyToAccount('0x' + 'ab'.repeat(32));
 const address = wallet.address.toLowerCase();
@@ -11,17 +11,75 @@ const nonce = 3;
 const blockNumber = 100n;
 const hashAt = number => toHex(number, {size: 32});
 
-async function signedAttempt(price) {
+async function signedAttempt(price, transactionNonce = nonce) {
   const gas = 30_000n;
-  const raw = await wallet.signTransaction({type: 'legacy', chainId: 11155111, nonce, to: address,
+  const raw = await wallet.signTransaction({type: 'legacy', chainId: 11155111, nonce: transactionNonce, to: address,
     data: '0xabcd', value: 0n, gas, gasPrice: price});
-  const step = {nonce, gasLimit: gas.toString(), gasPrice: price.toString(), maximumFeeWei: (gas * price).toString()};
+  const step = {nonce: transactionNonce, gasLimit: gas.toString(), gasPrice: price.toString(), maximumFeeWei: (gas * price).toString()};
   return {raw, hash: keccak256(raw), step};
 }
 
 const original = await signedAttempt(1_001n);
 const replacement = await signedAttempt(1_102n);
 const attempts = [original, replacement];
+
+const proofPlan = {nonce: 0, admin: address, address: '0x' + 'bc'.repeat(20), count: 499};
+
+function openingProof(attempt, height) {
+  const gasUsed = 23_000;
+  return {
+    hash: attempt.hash, nonce: attempt.step.nonce, gasUsed, feeWei: (BigInt(gasUsed) * BigInt(attempt.step.gasPrice)).toString(),
+    block: height, blockHash: hashAt(BigInt(height)), remaining: proofPlan.count, open: true, runtimeHash: hashAt(12n),
+    owner: proofPlan.address, pendingOwner: zeroAddress,
+  };
+}
+
+function proofJournal(proofs, name = 'open') {
+  const base = name + '-verified';
+  const records = new Map(proofs.map((proof, index) => [index ? base + '-' + index : base, proof]));
+  return {has: key => records.has(key), record: key => records.get(key)};
+}
+
+test('a signed step interrupted before its first proof has no verified history', () => {
+  assert.equal(validateProofHistory('open', proofJournal([]), [original], proofPlan), undefined);
+});
+
+test('reorg history may retain orphaned winners and a reincluded original, but every proof needs its signed attempt', () => {
+  const proofs = [openingProof(original, 102), openingProof(replacement, 100), openingProof(original, 101)];
+  const journal = proofJournal(proofs);
+  assert.deepEqual(validateProofHistory('open', journal, attempts, proofPlan), proofs[2]);
+  assert.throws(() => validateProofHistory('open', journal, [original], proofPlan));
+});
+
+test('an earlier step may record the end-of-block state of a later step after a reorg', () => {
+  const proof = {...openingProof(original, 100), remaining: proofPlan.count - 2};
+  const plan = {...proofPlan, nonce: original.step.nonce};
+  assert.deepEqual(validateProofHistory('deploy', proofJournal([proof], 'deploy'), [original], plan), proof);
+});
+
+test('a proof naming another release step’s signed hash cannot validate this step', async () => {
+  const otherStep = await signedAttempt(1_001n, nonce - 1);
+  const misplaced = {...openingProof(original, 100), hash: otherStep.hash};
+  const records = new Map([['open-verified', misplaced], ['accept-signed', otherStep]]);
+  const journal = {has: key => records.has(key), record: key => records.get(key)};
+  assert.throws(() => validateProofHistory('open', journal, attempts, proofPlan));
+});
+
+test('invalid proof nonce, gas use, paid fee, block hash or remaining supply is rejected even in an older revision', () => {
+  const first = openingProof(original, 100);
+  const latest = openingProof(replacement, 101);
+  const tooMuchGas = Number(original.step.gasLimit) + 1;
+  for (const change of [
+    {nonce: nonce + 1},
+    {gasUsed: tooMuchGas, feeWei: (BigInt(tooMuchGas) * BigInt(original.step.gasPrice)).toString()},
+    {feeWei: (BigInt(first.feeWei) + 1n).toString()},
+    {blockHash: '0x1234'},
+    {remaining: proofPlan.count + 1},
+  ]) {
+    const journal = proofJournal([{...first, ...change}, latest]);
+    assert.throws(() => validateProofHistory('open', journal, attempts, proofPlan), JSON.stringify(change));
+  }
+});
 
 function fixture(afterSleep = () => {}) {
   const state = {head: blockNumber, latestNonce: nonce, pendingNonce: nonce, visible: new Set(), receipts: new Map(), mined: new Map(),

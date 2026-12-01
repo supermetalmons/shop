@@ -6,7 +6,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { DMX_SALE_PATHS, DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
 import { ETHEREUM_EVENT_TOPICS, encodeAbi, encodeCall } from '../shared/ethereum/abi.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
-import { dmxBuy, dmxPurchaseGas, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, reconcileDmxOwnership, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
+import { dmxBuy, dmxPurchaseGas, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, reconcileDmxOwnership, saveDmxPurchase, verifyDmxPurchaseReceipt } from '../src/ethereum/dmxSale.ts';
 import { submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
 import { resolveAppRoute } from '../src/routes.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
@@ -311,6 +311,7 @@ test('manual recovery requires exact canonical delivery for a wallet executor an
   const oldRequest = { ...purchase, hash: previousHash, requestId: 'previous', settled: true };
   let nonce = '0x3', canonical = blockHash, mined: typeof receipt | null = null;
   let sends = 0;
+  let earlierNonce: string | null = null;
   const provider = { request: async ({ method, params }: { method: string; params?: unknown[] | Record<string, unknown> }) => {
     switch (method) {
       case 'eth_accounts': return [buyer];
@@ -319,8 +320,12 @@ test('manual recovery requires exact canonical delivery for a wallet executor an
       case 'eth_getTransactionCount': return '0x2';
       case 'eth_estimateGas': return '0x10000';
       case 'eth_sendTransaction': sends++; throw new Error('Lost wallet reply');
-      case 'eth_getTransactionByHash': return { hash, from: buyer, to: buyer, nonce, input: '0x12345678', value: '0x0', chainId: '0xaa36a7' };
-      case 'eth_getTransactionReceipt': return mined;
+      case 'eth_getTransactionByHash': {
+        if (Array.isArray(params) && params[0] === previousHash) return earlierNonce === null ? null : {
+          hash: previousHash, from: buyer, to: buyer, nonce: earlierNonce, input: '0x12345678', value: '0x0', chainId: '0xaa36a7' };
+        return { hash, from: buyer, to: buyer, nonce, input: '0x12345678', value: '0x0', chainId: '0xaa36a7' };
+      }
+      case 'eth_getTransactionReceipt': return Array.isArray(params) && params[0] === previousHash ? null : mined;
       case 'eth_getBlockByNumber': return Array.isArray(params) && params[0] === 'finalized' ? { number: '0x22' } : { hash: canonical };
       default: throw new Error(method);
     }
@@ -341,6 +346,13 @@ test('manual recovery requires exact canonical delivery for a wallet executor an
   saveDmxPurchase(scope, previousHash, { ...oldRequest, replacementHash: hash });
   await assert.rejects(recover(), /already belongs/);
   saveDmxPurchase(scope, previousHash, { ...oldRequest, nonce });
+  await assert.rejects(recover(), /already belongs/);
+  assert.deepEqual(readDmxIntent(scope), savedIntent);
+  saveDmxPurchase(scope, previousHash, { ...oldRequest, settled: false });
+  await assert.rejects(recover(), /earlier purchase.*unresolved/i);
+  assert.deepEqual(readDmxIntent(scope), savedIntent);
+  assert.equal(dmxPurchases(scope).length, 1);
+  earlierNonce = nonce;
   await assert.rejects(recover(), /already belongs/);
   assert.deepEqual(readDmxIntent(scope), savedIntent);
   nonce = '0x4';
@@ -500,4 +512,67 @@ test('checkout stops before wallet dispatch if browser storage cannot persist an
   await assert.rejects(submitDmxPurchase({ scope, config, quantity: 1, wallet: () => ({ address: buyer, provider }),
     check() {}, recover: () => null }), /Enable browser storage/);
   assert.equal(dispatched, false);
+});
+
+
+test('batched wallet purchases verify one matching group and keep duplicate or incomplete groups unresolved', async () => {
+  const other = '0x' + '7'.repeat(40);
+  const group = (ids: number[], recipient = buyer) => [
+    ...ids.map(id => transfer(id, recipient)),
+    { address: controller, topics: [topic, wordAddress(recipient)], data: encodeAbi(['uint256[]'], [ids]) },
+  ];
+  const provider = { request: async ({ params }: { params?: unknown[] | Record<string, unknown> }) =>
+    Array.isArray(params) && params[0] === 'finalized' ? { number: '0x30' } : { hash: blockHash } };
+  const verify = (logs: typeof receipt.logs, quantity: number, required = false) =>
+    verifyDmxPurchaseReceipt(provider, config, buyer, quantity, hash, { ...receipt, logs }, required);
+  const batch = [...group([10, 11], other), ...group([12]), ...group(cardIds), ...group([13, 14, 15])];
+  assert.deepEqual((await verify(batch, 2))?.cardIds, cardIds);
+  assert.deepEqual((await verify(batch, 1))?.cardIds, [12]);
+  assert.equal(await verify([...batch, ...group([21, 22])], 2), undefined);
+  await assert.rejects(verify([...batch, ...group([21, 22])], 2, true), /verify the purchased cards/);
+  assert.equal(await verify([...group(cardIds), sale], 2), undefined);
+  assert.equal(await verify([...group(cardIds), transfer(18, buyer)], 2), undefined);
+  assert.deepEqual((await verify(group([12]), 2))?.cardIds, []);
+});
+
+test('a persisted executor envelope distinguishes its reverted speed-up from an unrelated replacement', async () => {
+  const relayer = '0x' + '8'.repeat(40);
+  const replacementHash = '0x' + '9'.repeat(64);
+  const original = { hash, from: relayer, to: buyer, input: '0xaabbccdd', value: '0x00', nonce: '0x3', chainId: '0xaa36a7', gasPrice: '0x1' };
+  let input = original.input;
+  let value = '0x0';
+  let to = buyer;
+  let originalVisible = true;
+  const provider = { request: async ({ method, params }: { method: string; params?: unknown[] | Record<string, unknown> }) => {
+    const arg = Array.isArray(params) ? params[0] : null;
+    if (method === 'eth_chainId') return '0xaa36a7';
+    if (method === 'eth_getTransactionReceipt') return arg === hash ? null : { ...receipt, transactionHash: replacementHash, status: '0x0', logs: [] };
+    if (method === 'eth_getTransactionByHash') return originalVisible ? original : null;
+    if (method === 'eth_getTransactionCount' && Array.isArray(params)) {
+      assert.equal(params[0], relayer);
+      return BigInt(String(params[1])) >= 32n ? '0x4' : '0x3';
+    }
+    if (method === 'eth_getBlockByNumber' && Array.isArray(params) && params[1] === true) {
+      return { number: '0x20', hash: blockHash, transactions: [{ ...original, hash: replacementHash, input, value, to, gasPrice: '0x2' }] };
+    }
+    if (method === 'eth_getBlockByNumber') return arg === 'finalized' ? { number: '0x30' } : { hash: blockHash };
+    throw new Error(method);
+  } };
+  const originalIdentity = await dmxPurchaseReceipt(provider, config, buyer, purchase);
+  assert.equal(originalIdentity?.sender, relayer);
+  assert.equal(originalIdentity?.nonce, '0x3');
+  assert.match(originalIdentity?.envelopeHash ?? '', /^0x[0-9a-f]{64}$/);
+  saveDmxPurchase(scope, hash, { ...purchase, ...originalIdentity });
+  const [restored] = dmxPurchases(scope);
+  originalVisible = false;
+  const speedup = await dmxPurchaseReceipt(provider, config, buyer, restored);
+  assert.equal(speedup?.replacementHash, replacementHash);
+  assert.equal(speedup?.settled, true);
+  assert.equal(speedup?.failed, true);
+  input = '0x1122';
+  assert.equal((await dmxPurchaseReceipt(provider, config, buyer, restored))?.failed, false);
+  input = original.input; value = '0x1';
+  assert.equal((await dmxPurchaseReceipt(provider, config, buyer, restored))?.failed, false);
+  value = '0x0'; to = relayer;
+  assert.equal((await dmxPurchaseReceipt(provider, config, buyer, restored))?.failed, false);
 });

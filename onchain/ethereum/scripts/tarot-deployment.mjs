@@ -143,6 +143,10 @@ export function metadataPins(manifest) {
 export async function resolveCollectionMetadata(uri, manifest = {}, expectedImage = manifest.expectedCollectionImage, fetcher = fetch) {
   const pins = metadataPins(manifest);
   if (!pins.expectedCollectionUri) return validateCollectionMetadata(uri, expectedImage ?? collectionImage);
+  return (await readPublishedCollection(uri, pins, expectedImage, fetcher)).metadata;
+}
+
+async function readPublishedCollection(uri, pins, expectedImage, fetcher = fetch) {
   assert.equal(uri, pins.expectedCollectionUri, 'Offchain collection metadata URI differs from release');
   const response = await fetcher(uri, { redirect: 'error', signal: AbortSignal.timeout(30_000),
     headers: { accept: 'application/json', 'cache-control': 'no-cache' } });
@@ -152,15 +156,20 @@ export async function resolveCollectionMetadata(uri, manifest = {}, expectedImag
   const bytes = Buffer.from(await response.arrayBuffer());
   assert.ok(bytes.length > 0 && bytes.length <= 1_048_576, 'Invalid offchain collection metadata size');
   assert.equal(sha256(bytes), pins.collectionMetadataSha256, 'Offchain collection metadata content hash differs');
-  return validateMetadataObject(JSON.parse(bytes.toString('utf8')), expectedImage, true);
+  return {bytes, metadata: validateMetadataObject(JSON.parse(bytes.toString('utf8')), expectedImage, true)};
 }
 
-export function verifyFrozenCollectionMetadata(uri, manifest, metadata) {
+export function verifyFrozenCollectionMetadata(uri, manifest, metadata, originalBytes) {
   const pins = metadataPins(manifest);
   if (!pins.expectedCollectionUri) return validateCollectionMetadata(uri, manifest.expectedCollectionImage ?? collectionImage);
   assert.equal(uri, pins.expectedCollectionUri, 'Offchain collection metadata URI differs from release');
-  assert.ok(metadata && sha256(dmxMetadataBody(metadata)) === pins.collectionMetadataSha256,
-    'Frozen collection metadata content hash differs');
+  const bytes = originalBytes ?? (manifest.collectionMetadataBase64 !== undefined ?
+    Buffer.from(manifest.collectionMetadataBase64, 'base64') : dmxMetadataBody(metadata));
+  assert.ok(metadata && bytes.length > 0 && bytes.length <= 1_048_576 && sha256(bytes) === pins.collectionMetadataSha256,
+    'Frozen collection metadata content hash differs; use the original collection.json bytes for historical verification');
+  if (manifest.collectionMetadataBase64 !== undefined) assert.equal(bytes.toString('base64'), manifest.collectionMetadataBase64,
+    'Collection metadata bytes differ from the frozen manifest');
+  assert.deepEqual(JSON.parse(bytes.toString('utf8')), metadata, 'Frozen collection metadata differs from its verified bytes');
   return validateMetadataObject(metadata, manifest.expectedCollectionImage, true);
 }
 
@@ -300,10 +309,19 @@ export async function verifyRendererRelease(release, rpc, options = {}) {
   const metadata = await rpc('eth_call', [{ to: manifest.contractAddress,
     data: run(['calldata', 'contractURI(address)', manifest.admin]) }, 'latest']);
   const uri = JSON.parse(run(['abi-decode', 'value()(string)', metadata, '--json']))[0];
-  if (options.frozenPublication && metadataPins(manifest).expectedCollectionUri) {
-    verifyFrozenCollectionMetadata(uri, manifest, deployment.collectionMetadata);
+  const pins = metadataPins(manifest);
+  if (pins.expectedCollectionUri) {
+    if (options.frozenPublication) {
+      verifyFrozenCollectionMetadata(uri, manifest, deployment.collectionMetadata, options.collectionMetadataBytes);
+    } else {
+      const {metadata, bytes} = await readPublishedCollection(uri, pins, deploymentCollectionImage(manifest, deployment), options.fetch);
+      assert.deepEqual(metadata, deployment.collectionMetadata, 'Published collection metadata differs from the deployment');
+      if (manifest.collectionMetadataBase64 !== undefined) assert.equal(bytes.toString('base64'), manifest.collectionMetadataBase64,
+        'Published collection bytes differ from the frozen deployment');
+      return bytes;
+    }
   } else {
-    await resolveCollectionMetadata(uri, manifest, deploymentCollectionImage(manifest, deployment), options.fetch);
+    validateCollectionMetadata(uri, deploymentCollectionImage(manifest, deployment));
   }
 }
 
@@ -458,6 +476,7 @@ async function runDeployment(command, options, network, directory) {
     : deploymentConfiguration(network, options['--quote-signer'], rendererRelease?.manifest.contractAddress, options['--contract'], preparationRoles(options));
   const contractName = configuration.contractName;
   let publication;
+  let collectionMetadataBase64;
   let expectedCollectionImage = manifest?.expectedCollectionImage ?? collectionImage;
   let pins = manifest ? metadataPins(manifest) : rendererRelease ? metadataPins(rendererRelease.manifest) : {};
   if (contractName === 'DMXOffchainRenderer') {
@@ -471,8 +490,10 @@ async function runDeployment(command, options, network, directory) {
       assert.equal(publicationVerification.storageVerified, true, 'Metadata storage verification is missing');
       publication = { publicationManifest, publicationVerification };
     } else publication = readMetadataPublication(directory, manifest);
-    const metadata = await resolveCollectionMetadata(OFFCHAIN_COLLECTION_URI, { contractName, ...pins },
-      manifest?.expectedCollectionImage);
+    const {metadata, bytes} = await readPublishedCollection(OFFCHAIN_COLLECTION_URI, pins, manifest?.expectedCollectionImage);
+    collectionMetadataBase64 = bytes.toString('base64');
+    if (manifest?.collectionMetadataBase64 !== undefined) assert.equal(manifest.collectionMetadataBase64, collectionMetadataBase64,
+      'Published collection bytes differ from the frozen deployment');
     expectedCollectionImage = metadata.image;
     await verifyRendererPublication({ manifest: { contractName, ...pins }, ...publication });
   }
@@ -539,6 +560,7 @@ async function runDeployment(command, options, network, directory) {
     const standardInput = { language: 'Solidity', sources,
       settings: { ...settings, outputSelection: { '*': { '*': ['abi', 'evm.bytecode', 'evm.deployedBytecode', 'metadata'] } } } };
     const manifest = { network, ...configuration, expectedCollectionImage, ...pins,
+      ...(collectionMetadataBase64 === undefined ? {} : {collectionMetadataBase64}),
       preparedAt: new Date().toISOString(), contractAddress: predicted,
       nonce: nonce.toString(), constructorArgs, creationCode, ...gas,
       ...(rendererRelease ? { rendererReleaseSha256: sha256(json(rendererRelease.files)) } : {}),

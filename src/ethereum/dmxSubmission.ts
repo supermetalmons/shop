@@ -4,7 +4,7 @@ import { encodeCall } from '../../shared/ethereum/abi';
 import { ethereumHexQuantity } from '../../shared/ethereum/protocol';
 import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
 import { definiteEthereumSubmissionRejection } from './dropOperations';
-import { dmxBuy, dmxNetwork, dmxPurchaseGas, verifyDmxPurchaseReceipt, dmxPurchases, type DmxPurchase } from './dmxSale';
+import { dmxBuy, dmxEnvelopeHash, dmxNetwork, dmxPurchaseGas, dmxPurchaseReceipt, verifyDmxPurchaseReceipt, dmxPurchases, type DmxPurchase } from './dmxSale';
 import { readTransaction, ethereumTransactionMatchesIntent } from './recovery';
 import { readEthereumStorage, runEthereumOperation, subscribeEthereumStorage, writeEthereumStorage } from './state';
 import { ethereumOperation, type EthereumTransaction, type EthereumWalletSnapshot } from './wallet';
@@ -34,16 +34,17 @@ function clearIntent(scope: string, id: string) {
   if (readDmxIntent(scope)?.id === id) writeEthereumStorage(intentKey(scope), null, true);
 }
 
-function bindIntent(scope: string, intent: WalletIntent, hash: string, nonce?: string) {
+type PurchaseIdentity = { sender: string; nonce: string; envelopeHash: string };
+
+function bindIntent(scope: string, intent: WalletIntent, hash: string, identity?: PurchaseIdentity) {
   if (readDmxIntent(scope)?.id !== intent.id) return;
   const history = dmxPurchases(scope);
-  if (history.some(p => p.requestId !== intent.id && (p.hash === hash || p.replacementHash === hash ||
-    nonce !== undefined && p.nonce !== undefined && BigInt(p.nonce) === BigInt(nonce)))) {
+  if (history.some(p => p.requestId !== intent.id && (p.hash === hash || p.replacementHash === hash))) {
     throw new Error('That transaction already belongs to another purchase.');
   }
   if (!history.some(p => p.requestId === intent.id)) {
     const purchase: DmxPurchase = { hash, quantity: intent.quantity, submittedAt: intent.submittedAt, cardIds: [], settled: false,
-      requestId: intent.id, submissionBlock: intent.firstBlock, nonce };
+      requestId: intent.id, submissionBlock: intent.firstBlock, ...identity };
     writeEthereumStorage(`${scope}:purchase:${hash}`, purchase, true);
   }
   clearIntent(scope, intent.id);
@@ -56,14 +57,33 @@ async function savedPurchaseMatch(provider: EIP1193Provider, config: DmxSaleConf
     intent.transaction.data !== expected.data || intent.transaction.value !== expected.value) throw new Error('The saved DMX purchase terms have changed.');
   const tx = await readTransaction(provider, hash, config.chainId);
   if (!tx) throw new Error('The transaction is not visible yet. Check the hash and try again.');
-  const nonce = tx.from === buyer ? tx.nonce : undefined;
-  if (nonce !== undefined && BigInt(nonce) < BigInt(intent.nonceFloor)) return null;
+  if (tx.from === buyer && BigInt(tx.nonce) < BigInt(intent.nonceFloor)) return null;
+  const identity = { sender: tx.from, nonce: tx.nonce, envelopeHash: dmxEnvelopeHash(tx.to, tx.data, tx.value) };
   const direct = tx.from === buyer && ethereumTransactionMatchesIntent(tx, expected);
   const receipt = await provider.request({ method: 'eth_getTransactionReceipt', params: [hash] });
-  if (receipt === null) return direct ? { nonce } : null;
+  if (receipt === null) return direct ? identity : null;
   const result = await verifyDmxPurchaseReceipt(provider, config, buyer, intent.quantity, hash, receipt, direct);
   return result?.blockNumber !== undefined && result.blockNumber > intent.firstBlock &&
-    (result.cardIds.length === intent.quantity || result.failed && direct) ? { nonce } : null;
+    (result.cardIds.length === intent.quantity || result.failed && direct) ? identity : null;
+}
+
+async function excludeEarlierPurchases(scope: string, provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
+  intent: WalletIntent, hash: string, identity: PurchaseIdentity) {
+  for (const prior of dmxPurchases(scope)) {
+    if (prior.requestId === intent.id) continue;
+    let observed = prior;
+    if (prior.quantity === intent.quantity && !prior.nonce && !prior.replacementHash && !(prior.settled && prior.blockHash)) {
+      const update = await dmxPurchaseReceipt(provider, config, buyer, prior);
+      observed = { ...prior, ...update };
+      if (!observed.nonce && !observed.replacementHash && !(observed.settled && observed.blockHash)) {
+        throw new Error('An earlier purchase of this quantity is still unresolved. Check both purchases in your wallet and try again.');
+      }
+    }
+    if (observed.hash === hash || observed.replacementHash === hash || observed.nonce !== undefined &&
+      (observed.sender ?? buyer) === identity.sender && BigInt(observed.nonce) === BigInt(identity.nonce)) {
+      throw new Error('That transaction already belongs to another purchase.');
+    }
+  }
 }
 
 export async function submitDmxPurchase({ scope, config, quantity, wallet, check, recover, recoverOnly = false }: {
@@ -92,9 +112,10 @@ export async function submitDmxPurchase({ scope, config, quantity, wallet, check
         if (!match) {
           throw new Error('That transaction does not match the saved purchase. Check your wallet activity.');
         }
+        await excludeEarlierPurchases(scope, operation.provider, config, operation.address, previous, hash, match);
         operation.assertCurrent();
         check();
-        bindIntent(scope, previous, hash, match.nonce);
+        bindIntent(scope, previous, hash, match);
         return false;
       }
       if (recoverOnly) throw new Error('The previous wallet request has already been resolved.');

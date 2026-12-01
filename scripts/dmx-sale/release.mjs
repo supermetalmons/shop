@@ -12,8 +12,8 @@ import { matchingRuntime } from '../../onchain/ethereum/scripts/pre111k-deployme
 import { admin, chainState, collection, collectionAbi, confirmedBlock, digest, ids, idsHash, provider,
   release, root, safeFailure, sameBlock } from './sepolia.mjs';
 import { directory, has, readCredentialState, record, save, verifyFence } from './credentials.mjs';
-import { appendReplacement, canonicalAttempt, inspectAttempts, journaledSteps, latestProof, readAttempts, releaseSteps as steps,
-  replacementFees, saveProof, verifyReleaseSnapshot, waitForWinner } from './releaseRecovery.mjs';
+import { appendReplacement, canonicalAttempt, inspectAttempts, journaledSteps, readAttempts, releaseSteps as steps,
+  replacementFees, saveProof, validateProofHistory, verifyReleaseSnapshot, waitForWinner } from './releaseRecovery.mjs';
 import { boundedFees, buildInput, perTxCap, planDeployment, totalCap, transactionGasCap } from './deployment.mjs';
 
 const price = parseEther('0.001');
@@ -147,12 +147,12 @@ function frozenRelease(eligible) {
 
 function callFor(name, plan, artifact, eligible) {
   if (name === 'deploy') {
-    const data = encodeDeployData({abi: artifact.abi, bytecode: artifact.bytecode.object, args: [collection, admin, eligible.map(BigInt)]});
+    const data = encodeDeployData({abi: artifact.abi, bytecode: artifact.bytecode.object, args: [plan.collection, plan.admin, eligible.map(BigInt)]});
     assert.equal(keccak256(data), plan.creationCodeHash);
     return {to: null, data};
   }
   if (name === 'nominate') {
-    return {to: collection, data: encodeFunctionData({abi: collectionAbi, functionName: 'transferOwnership', args: [plan.address]})};
+    return {to: plan.collection, data: encodeFunctionData({abi: collectionAbi, functionName: 'transferOwnership', args: [plan.address]})};
   }
   if (name === 'accept') {
     return {to: plan.address, data: encodeFunctionData({abi: artifact.abi, functionName: 'acceptCollectionOwnership'})};
@@ -173,8 +173,8 @@ function otherFees(name) {
   }, 0n);
 }
 
-async function validatedAttempts(name, plan, call) {
-  const attempts = readAttempts(name, journal);
+async function validatedAttempts(name, plan, call, store = journal) {
+  const attempts = readAttempts(name, store);
   const nonce = plan.nonce + steps.indexOf(name);
   for (const [i, attempt] of attempts.entries()) {
     const {step, raw, hash} = attempt;
@@ -183,7 +183,9 @@ async function validatedAttempts(name, plan, call) {
     assert.equal(step.to, call.to);
     assert.equal(hash, keccak256(raw));
     await validateRaw(raw, plan, step);
-    if (i > 0) {
+    if (i === 0) {
+      assert.ok(!Object.hasOwn(attempt, 'replaces'), 'Original signed transaction is missing from the restored journal');
+    } else {
       const previous = attempts[i - 1];
       assert.equal(attempt.replaces, previous.hash);
       const expected = replacementFees(previous.step, BigInt(step.gasPrice), 0n);
@@ -191,6 +193,32 @@ async function validatedAttempts(name, plan, call) {
     }
   }
   return attempts;
+}
+
+export async function validateReleaseRecords(signed, store, plan, artifact, eligible) {
+  const proofs = {};
+  let fees = 0n;
+  for (const name of signed) {
+    const attempts = await validatedAttempts(name, plan, callFor(name, plan, artifact, eligible), store);
+    assert.ok(attempts.length, 'Signed transaction disappeared during journal validation');
+    fees += BigInt(attempts.at(-1).step.maximumFeeWei);
+    const proof = validateProofHistory(name, store, attempts, plan);
+    if (proof) proofs[name] = proof;
+  }
+  assert.ok(fees <= totalCap, 'Journal exceeds the combined release fee ceiling');
+  return proofs;
+}
+
+export async function validatedReleaseJournal() {
+  const signed = journaledSteps(readdirSync(directory));
+  const eligible = validateBasis();
+  if (!has('release')) {
+    assert.ok(!signed.length, 'Signed transactions require the original frozen release');
+    return {eligible, signed, proofs: {}};
+  }
+  const frozen = frozenRelease(eligible);
+  const proofs = await validateReleaseRecords(signed, journal, frozen.plan, frozen.artifact, eligible);
+  return {eligible, signed, proofs, frozen};
 }
 
 async function verifyPredecessor(client, name, plan, artifact, eligible) {
@@ -291,13 +319,12 @@ async function runStep(client, name, plan, artifact, eligible, {anchor, replacem
 }
 
 async function run(action, replacement) {
-  const eligible = validateBasis();
-  const signed = journaledSteps(readdirSync(directory));
+  const {eligible, signed, proofs, frozen} = await validatedReleaseJournal();
   const client = provider();
   assert.equal(await client.getChainId(), 11155111);
   verifyCredentials();
   if (action === 'prepare') await prepare(client, eligible);
-  const {plan, artifact} = frozenRelease(eligible);
+  const {plan, artifact} = frozen ?? frozenRelease(eligible);
   if (action === 'prepare') return plan;
   if (action === 'verify') {
     const verified = await verifyReleaseSnapshot(client, signed,
@@ -313,8 +340,8 @@ async function run(action, replacement) {
     return {step: replacement.name, ...result};
   }
   const end = {deploy: 0, handoff: 2, open: 3}[action];
-  if (action !== 'deploy') assert.ok(latestProof('deploy', journal), 'Deploy and verify the paused controller first');
-  if (action === 'open') assert.ok(latestProof('accept', journal), 'Complete and verify ownership handoff first');
+  if (action !== 'deploy') assert.ok(proofs.deploy, 'Deploy and verify the paused controller first');
+  if (action === 'open') assert.ok(proofs.accept, 'Complete and verify ownership handoff first');
   const previous = steps.slice(0, end + 1);
   for (const name of previous) {
     const result = await runStep(client, name, plan, artifact, eligible);

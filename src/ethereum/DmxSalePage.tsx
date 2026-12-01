@@ -78,7 +78,8 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
         if (!result) continue;
         const changed = purchase.cardIds.join(',') !== result.cardIds.join(',');
         const nextPurchase = { ...purchase, ...result };
-        if (!changed && nextPurchase.settled === purchase.settled && nextPurchase.blockHash === purchase.blockHash && nextPurchase.nonce === purchase.nonce) continue;
+        if (!changed && nextPurchase.settled === purchase.settled && nextPurchase.blockHash === purchase.blockHash && nextPurchase.nonce === purchase.nonce &&
+          nextPurchase.envelopeHash === purchase.envelopeHash) continue;
         saveDmxPurchase(scope!, purchase.hash, nextPurchase);
         if (nextPurchase.failed && !purchase.failed && current.current.scope === scope) current.current.showToast('The card purchase reverted.');
         if (!changed && result.settled === purchase.settled) continue;

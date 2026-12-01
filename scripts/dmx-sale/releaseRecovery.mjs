@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { zeroAddress } from 'viem';
 import { perTxCap, totalCap } from './deployment.mjs';
 import { confirmedBlock, sameBlock } from './sepolia.mjs';
 
@@ -63,8 +64,34 @@ export function readAttempts(name, journal) {
   return series(name + '-signed', journal);
 }
 
-export function latestProof(name, journal) {
-  return series(name + '-verified', journal).at(-1);
+export function validateProofHistory(name, journal, attempts, plan) {
+  const byHash = new Map(attempts.map(attempt => [attempt.hash, attempt.step]));
+  const proofs = series(name + '-verified', journal);
+  for (const proof of proofs) {
+    assert.ok(proof && typeof proof === 'object' && !Array.isArray(proof), 'Invalid saved release proof');
+    const step = byHash.get(proof.hash);
+    assert.ok(step, name + ' proof has no matching signed transaction');
+    assert.equal(proof.nonce, step.nonce, 'Proof nonce differs from signed transaction');
+    assert.ok(Number.isSafeInteger(proof.gasUsed) && proof.gasUsed > 0 && BigInt(proof.gasUsed) <= BigInt(step.gasLimit),
+      'Invalid release proof gas use');
+    assert.equal(proof.feeWei, (BigInt(proof.gasUsed) * BigInt(step.gasPrice)).toString(), 'Proof fee differs from signed gas price');
+    assert.ok(Number.isSafeInteger(proof.block) && proof.block > 0 &&
+      typeof proof.blockHash === 'string' && /^0x[0-9a-f]{64}$/i.test(proof.blockHash) &&
+      typeof proof.runtimeHash === 'string' && /^0x[0-9a-f]{64}$/i.test(proof.runtimeHash), 'Invalid release proof block or runtime');
+    assert.ok(typeof proof.open === 'boolean' && Number.isSafeInteger(proof.remaining) && proof.remaining >= 0 &&
+      proof.remaining <= plan.count && (proof.open || proof.remaining === plan.count), 'Invalid release proof sale state');
+    let observed;
+    if (proof.owner === plan.address) {
+      assert.equal(proof.pendingOwner, zeroAddress, 'Unexpected pending collection owner in proof');
+      observed = proof.open ? 'open' : 'accept';
+    } else {
+      assert.ok(proof.owner === plan.admin && !proof.open &&
+        (proof.pendingOwner === zeroAddress || proof.pendingOwner === plan.address), 'Invalid collection ownership in proof');
+      observed = proof.pendingOwner === zeroAddress ? 'deploy' : 'nominate';
+    }
+    assert.ok(releaseSteps.indexOf(observed) >= releaseSteps.indexOf(name), 'Release proof predates its own operation');
+  }
+  return proofs.at(-1);
 }
 
 export function saveProof(name, value, journal) {

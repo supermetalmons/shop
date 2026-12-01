@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import {
   deploymentConfiguration, deploymentConstructorArgs, deploymentGas, main, TAROT_SEPOLIA,
   validateDeploymentConfiguration, validateSignedDeployment, readRendererRelease, rendererInterfaceId, validateCollectionMetadata,
-  verifyDeploymentState, verifyRendererRelease, readCollectionRelease, resolveCollectionMetadata,
+  verifyDeploymentState, verifyRendererRelease, readCollectionRelease, resolveCollectionMetadata, verifyFrozenCollectionMetadata,
   OFFCHAIN_COLLECTION_URI, metadataPins, validateMetadataPublication, verifyRendererPublication,
 } from './tarot-deployment.mjs';
 import { generateDmxMetadata, loadDmxMetadataManifest, dmxMetadataManifestSha256 } from '../../../scripts/tarot/metadata.ts';
@@ -51,12 +51,22 @@ after(() => {
   assert.equal(fs.readFileSync, originalReadFileSync, 'Filesystem mock must be restored after tests');
 });
 
-async function metadataFixture(t) {
+async function metadataFixture(t, compact = false) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dmx-publication-test-')));
   const directory = path.join(root, '.cache/dmx-metadata/test');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   await generateDmxMetadata(directory, { root });
   const publication = await loadDmxMetadataManifest(directory);
+  if (compact) {
+    const filename = path.join(directory, 'collection.json');
+    const body = JSON.stringify(JSON.parse(fs.readFileSync(filename, 'utf8')));
+    const object = publication.objects.find(row => row.file === 'collection.json');
+    publication.totalBytes += Buffer.byteLength(body) - object.bytes;
+    Object.assign(object, {bytes: Buffer.byteLength(body), sha256: sha256(body)});
+    publication.objectsSha256 = sha256(json(publication.objects));
+    fs.writeFileSync(filename, body);
+    fs.writeFileSync(path.join(directory, 'manifest.json'), json(publication));
+  }
   const pins = { expectedCollectionUri: OFFCHAIN_COLLECTION_URI,
     collectionMetadataSha256: publication.objects.find(object => object.file === 'collection.json').sha256,
     metadataManifestSha256: dmxMetadataManifestSha256(publication) };
@@ -377,7 +387,7 @@ test('mainnet renderer preparation uses its own explicit release and mainnet RPC
 for (const network of ['sepolia', 'mainnet']) {
   test(`${network} offchain renderer preparation freezes published metadata and its exact URI`, async t => {
     const f = fixture(t, {}, network);
-    const m = await metadataFixture(t);
+    const m = await metadataFixture(t, network === 'sepolia');
     const cdn = publicMetadataFixture(t, m);
     const args = ['prepare', '--network', network, '--contract', 'DMXOffchainRenderer', '--directory', f.directory,
       '--metadata-directory', m.directory, ...(network === 'mainnet'
@@ -388,6 +398,9 @@ for (const network of ['sepolia', 'mainnet']) {
     assert.equal(manifest.contractName, 'DMXOffchainRenderer');
     assert.equal(manifest.constructorArgs, '0x');
     assert.equal(manifest.expectedCollectionImage, m.collection.image);
+    const original = fs.readFileSync(path.join(m.directory, 'collection.json'));
+    assert.equal(manifest.collectionMetadataBase64, original.toString('base64'));
+    assert.deepEqual(verifyFrozenCollectionMetadata(OFFCHAIN_COLLECTION_URI, manifest, m.collection), m.collection);
     assert.deepEqual(metadataPins(manifest), m.pins);
     assert.equal(manifest.creationCode, artifacts.DMXOffchainRenderer.bytecode.object);
     assert.deepEqual(f.read('publication-manifest.json'), m.publication);

@@ -700,10 +700,15 @@ controller. Verification checks that transaction and receipt against the
 controller address and checks the metadata events on the DMX collection.
 Use the same activation commands below for direct and controller ownership.
 Preparation, signing, broadcast and first verification check the current CDN
-publication. Rechecking a completed activation verifies its onchain URI and
-saved collection metadata against the frozen publication evidence. If the
-original activation report is missing, use `verify --historical` to perform
-the same archival check after a later CDN update.
+publication. New offchain renderer releases freeze the exact published bytes of
+`collection.json`. Activation of an older renderer freezes those bytes during
+preparation. The first live verification writes `activation.json` once.
+Subsequent checks write the latest observation to `activation-recheck.json`.
+If the original report is missing, `verify --historical` checks the onchain
+URI and frozen publication evidence. For legacy records whose parsed metadata
+cannot reproduce the published bytes, pass `--collection-metadata
+/absolute/path/to/original/collection.json` to that command. The runner checks
+the file's exact SHA-256 and decoded content against the original release.
 Historical direct transactions retain their original signing target. When
 verifying a successful activation from before the sale handoff, the runner
 checks direct ownership at the receipt block and the verified controller

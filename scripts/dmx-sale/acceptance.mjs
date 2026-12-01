@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { encodeFunctionData, isAddress, parseAbi, zeroAddress } from 'viem';
 import { assertTarotCredentialPin, loadTarotClaimLinks, TAROT_CREDENTIAL_PIN_PATH } from '../tarot/claimLinks.ts';
 import { DMX_SALE_MAX_QUANTITY, DMX_SALE_PATHS, DMX_SALE_PRICE_WEI } from '../../shared/ethereum/dmxSale.ts';
-import { directory, has, record, save } from './credentials.mjs';
-import { journaledSteps, latestProof } from './releaseRecovery.mjs';
+import { save } from './credentials.mjs';
+import { validatedReleaseJournal } from './release.mjs';
 import { transactionGasCap } from './deployment.mjs';
 import { admin, chainState, collection, confirmedBlock, ids, provider, release, root, safeFailure, sameBlock } from './sepolia.mjs';
 
@@ -68,6 +68,11 @@ async function checkFrontend() {
 }
 
 export async function checkPurchaseControls(page, available) {
+  assert.ok(Number.isInteger(available) && available >= 0 && available <= ids.length, 'Invalid browser configuration supply');
+  const status = page.locator('.mint-panel__remaining').filter({hasText: /^(?:\d+ left|Sold out)$/});
+  await status.waitFor();
+  const stock = (await status.innerText()).trim();
+  assert.equal(stock, available === 0 ? 'Sold out' : `${available} left`, 'Displayed stock differs from the configuration received by the page');
   const maximum = Math.min(available, DMX_SALE_MAX_QUANTITY);
   const button = page.locator('button[form="dmx-sale-mint"]');
   await button.filter({hasText: available > 0 ? /0\.001 ETH/ : /Connect wallet/}).waitFor();
@@ -86,7 +91,7 @@ export async function checkPurchaseControls(page, available) {
   return {maximumSelectable: maximum, displayedPriceVerified: available > 0, inventoryConnectActionVerified: available === 0};
 }
 
-async function checkBrowser() {
+async function checkBrowser(controller) {
   const {chromium} = await import(process.env.DMX_PLAYWRIGHT_MODULE || 'playwright');
   const browser = await chromium.launch({headless: true, executablePath: process.env.DMX_HEADLESS_CHROMIUM});
   try {
@@ -94,18 +99,20 @@ async function checkBrowser() {
     await context.route('**/*', route => ['GET', 'HEAD', 'OPTIONS'].includes(route.request().method())
       ? route.continue() : route.abort('blockedbyclient'));
     const page = await context.newPage();
-    const response = await page.goto(shop + salePath, {waitUntil: 'domcontentloaded'});
+    const [configResponse, response] = await Promise.all([
+      page.waitForResponse(res => res.url() === api + DMX_SALE_PATHS.config && res.request().method() === 'GET' && res.ok()),
+      page.goto(shop + salePath, {waitUntil: 'domcontentloaded'}),
+    ]);
     assert.equal(response?.status(), 200, 'Live sale route failed in Chromium');
+    const config = await configResponse.json();
+    assert.ok(config.chainId === 11155111 && config.collectionAddress === collection &&
+      config.controllerAddress === controller && config.saleOpen === true, 'Browser received an unexpected sale configuration');
+    const controls = await checkPurchaseControls(page, config.remaining);
     await page.waitForFunction(url => [...document.images].some(image => image.currentSrc === url &&
       image.complete && image.naturalWidth > 0 && image.getBoundingClientRect().width > 0), cover);
-    const status = page.locator('.mint-panel__remaining').filter({hasText: /^(?:\d+ left|Sold out)$/});
-    await status.waitFor();
-    const stock = (await status.innerText()).trim();
-    const available = stock === 'Sold out' ? 0 : Number.parseInt(stock, 10);
-    const controls = await checkPurchaseControls(page, available);
     assert.ok(await page.locator('.inventory-section').isVisible(), 'Existing inventory section missing');
     assert.ok(await page.evaluate(() => window.ethereum === undefined), 'Unexpected wallet in the isolated browser');
-    return { routeStatus: response.status(), coverLoaded: true, displayedRemaining: available, ...controls, walletConnected: false };
+    return { routeStatus: response.status(), coverLoaded: true, displayedRemaining: config.remaining, ...controls, walletConnected: false };
   } finally { await browser.close(); }
 }
 
@@ -128,8 +135,9 @@ async function simulateBuy(client, controller, block, quantity) {
 
 async function checkSale(controller) {
   const client = provider();
-  assert.equal(journaledSteps(readdirSync(directory)).at(-1), 'open', 'Expected a complete signed sale release');
-  const opening = latestProof('open', {has, record});
+  const {signed, proofs} = await validatedReleaseJournal();
+  assert.equal(signed.at(-1), 'open', 'Expected a complete signed sale release');
+  const opening = proofs.open;
   assert.ok(opening?.open === true && opening.owner === controller, 'Expected a verified controller opening in the release journal');
   const block = await confirmedBlock(client);
   const read = functionName => ({ address: controller, abi: saleAbi, functionName });
@@ -178,7 +186,7 @@ if (import.meta.main) {
     } else {
       assert.ok(isAddress(values.controller ?? '') && values.controller.toLowerCase() !== zeroAddress, 'Provide --controller with the confirmed Sepolia sale controller');
       const [sale, storefront, browser, claims] = await Promise.all([
-        checkSale(values.controller.toLowerCase()), checkFrontend(), checkBrowser(), checkCredentials(credentialRoot),
+        checkSale(values.controller.toLowerCase()), checkFrontend(), checkBrowser(values.controller.toLowerCase()), checkCredentials(credentialRoot),
       ]);
       const result = { checkedAt: new Date().toISOString(), ...sale, storefront, browser, claims, broadcasts: 0 };
       save('acceptance-' + Date.now(), result);
