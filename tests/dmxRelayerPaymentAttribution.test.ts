@@ -63,7 +63,7 @@ function fixture(earlierQuantity: number, exactEnvelope = false, currentHead = 1
       case 'eth_getTransactionReceipt': return args[0] === minedHash ? receipt :
         laterTransactions.slice(0, 3).some(tx => tx.hash === args[0]) ? {...receipt, transactionHash: args[0], blockNumber: laterBlock, blockHash: hash(48), logs: purchaseLogs([21, 43])} : null;
       case 'eth_getTransactionCount': return args[0] === buyer ? '0x0' : BigInt(String(args[1])) < 32n ? '0x5' : '0x6';
-      case 'eth_getBlockByNumber': return args[0] === 'finalized' ? {number: '0x39'} :
+      case 'eth_getBlockByNumber': return args[0] === 'latest' ? {number: '0x' + currentHead.toString(16), hash: currentHead === 48 ? hash(48) : blockHash} : args[0] === 'finalized' ? {number: '0x39'} :
         {number: args[0], hash: args[0] === laterBlock ? hash(48) : blockHash, ...(args[1] ? {transactions: [mined]} : {})};
       default: throw new Error(method);
     }

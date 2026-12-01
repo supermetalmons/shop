@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,9 +8,21 @@ import { writeTarotJsonOnce } from '../tarot/claimLinks.ts';
 import { appendReplacement, checkArchivedBlocks, checkCanonicalProof, lastStepInReceiptBlock, readAttempts, saveProof } from './releaseRecovery.mjs';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { encodeDeployData, getContractAddress, keccak256, parseAbi, toHex, zeroAddress } from 'viem';
-import { checkPurchaseControls } from './acceptance.mjs';
+import { checkFrontend, checkPurchaseControls } from './acceptance.mjs';
 import { boundedFees, transactionGasCap } from './deployment.mjs';
 import { validateRaw, validateReleaseRecords } from './release.mjs';
+
+test('acceptance rejects an older entry or different bytes at the same entry URL', async () => {
+  const bundle = '/assets/index-build.js';
+  const content = Buffer.from('tested storefront');
+  const sha256 = createHash('sha256').update(content).digest('hex');
+  const expected = {bundle, sha256};
+  const serve = (entry, bytes) => async url => new URL(url).pathname === entry ? new Response(bytes) :
+    new Response(`<script type="module" src="${entry}"></script>`, {headers: {'Content-Type': 'text/html'}});
+  assert.deepEqual(await checkFrontend(expected, serve(bundle, content)), {routeStatus: 200, bundle, expectedSha256: sha256, sha256});
+  await assert.rejects(checkFrontend(expected, serve('/assets/index-old.js', content)), /different storefront build/);
+  await assert.rejects(checkFrontend(expected, serve(bundle, 'old storefront')), /differs from the tested build/);
+});
 
 test('a release signature binds nonce, destination, exact payload, fees, Sepolia and the admin', async () => {
   const wallet = privateKeyToAccount(generatePrivateKey());

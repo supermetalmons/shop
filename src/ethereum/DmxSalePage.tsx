@@ -8,8 +8,8 @@ import { resolveUpcomingDropRouteByPath } from '../lib/dropConfig';
 import { ShopInventorySection } from '../shop/ui/ShopInventorySection';
 import type { InventoryItem } from '../types';
 import { EthereumWalletPicker } from './EthereumWalletPicker';
-import { dmxTrackingLifetime, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, fetchDmxSaleConfig, readDmxOwned, readDmxPurchase, reconcileDmxOwnership, saveDmxPurchase } from './dmxSale';
-import { withEthereumSubmissionLock, writeEthereumStorage } from './state';
+import { dmxTrackingLifetime, dmxPurchaseKey, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, fetchDmxSaleConfig, readDmxOwned, readDmxPurchase, reconcileDmxOwnership, persistDmxReceipt } from './dmxSale';
+import { subscribeEthereumStorage, withDmxJournalLock, writeEthereumStorage } from './state';
 import type { EthereumWallet } from './useEthereum111k';
 import { ethereumWalletActionChanged, useEthereumWalletAction } from './useEthereumWalletAction';
 import { hasDmxIntent, subscribeDmxIntent, submitDmxPurchase } from './dmxSubmission';
@@ -40,12 +40,45 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
   const scope = owner && config?.controllerAddress ? `dmx-sale:${config.chainId}:${config.collectionAddress}:${config.controllerAddress}:${owner}` : null;
   const inventoryKey = useMemo(() => ['dmx-sale', 'inventory', scope] as const, [scope]);
   const receiptKey = useMemo(() => ['dmx-sale', 'receipts', scope] as const, [scope]);
-  const reconciledScope = useRef<string | null>(null);
+  const writingPollResult = useRef(false);
+  const reconciled = useRef<{scope: string; receipts: Map<string, string | undefined>} | null>(null);
   const current = useRef({ wallet, scope, config, showToast });
   useLayoutEffect(() => {
     current.current = { wallet, scope, config, showToast };
     return () => { current.current.scope = null; };
   }, [wallet, scope, config, showToast]);
+
+  const failures = useRef<{scope: string; watched: Map<string, string>; notified: Set<string>} | null>(null);
+  useLayoutEffect(() => {
+    if (!scope) { failures.current = null; return; }
+    const tracker = failures.current?.scope === scope ? failures.current : {scope, watched: new Map<string, string>(), notified: new Set<string>()};
+    failures.current = tracker;
+    const prefix = `${scope}:purchase:`;
+    const observe = (key: string) => {
+      const row = readDmxPurchase(scope, key);
+      if (!row) { tracker.watched.delete(key); return; }
+      const identity = row.manualPaymentFor ?? row.requestId ?? '';
+      if (!row.failed && !row.settled) tracker.watched.set(key, identity);
+      if (row.failed && tracker.watched.get(key) === identity && !tracker.notified.has(key) &&
+        !suspended && document.visibilityState === 'visible' && document.hasFocus()) {
+        tracker.notified.add(key);
+        showToast('The purchase did not deliver any cards.');
+      }
+    };
+    const refresh = () => {
+      const keys = new Set([...tracker.watched.keys(), ...dmxPurchases(scope).map(dmxPurchaseKey)]);
+      keys.forEach(observe);
+    };
+    const unsubscribe = subscribeEthereumStorage('', key => key ? observe(key.slice(prefix.length)) : refresh(), [prefix]);
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      unsubscribe();
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [scope, showToast, suspended]);
 
   const owned = useQuery({
     queryKey: inventoryKey,
@@ -53,16 +86,39 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
     initialData: () => scope ? readDmxOwned(scope)?.ids : undefined,
     initialDataUpdatedAt: 0,
     queryFn: async ({ signal }) => {
-      const purchases = dmxPurchases(scope!);
-      const previous = readDmxOwned(scope!);
-      const receiptsToCheck = reconciledScope.current !== scope || !previous ? purchases
-        : purchases.filter(p => !p.settled || p.blockNumber === undefined || p.blockNumber > previous.observedBlock);
-      const snapshot = await fetchDmxInventory(owner!, [...(previous?.ids ?? []), ...receiptsToCheck.flatMap(p => p.cardIds)], signal);
-      signal.throwIfAborted();
-      const result = reconcileDmxOwnership(snapshot, dmxPurchases(scope!), readDmxOwned(scope!));
-      if (result.observedBlock === snapshot.observedBlock) reconciledScope.current = scope;
-      writeEthereumStorage(`${scope}:owned`, result);
-      return result.ids;
+      const checked = reconciled.current?.scope === scope ? reconciled.current.receipts : undefined;
+      const expectedIds = (owned: ReturnType<typeof readDmxOwned>, purchases: ReturnType<typeof dmxPurchases>) => {
+        const receipts = !owned || !checked ? purchases : purchases.filter(p =>
+          !p.settled || p.blockNumber === undefined || p.blockNumber > owned.observedBlock || checked.get(dmxPurchaseKey(p)) !== p.blockHash);
+        return [...new Set([...(owned?.ids ?? []), ...(owned?.receiptCheck?.ids ?? []), ...receipts.flatMap(p => p.cardIds)])];
+      };
+      let previous = readDmxOwned(scope!);
+      let expected = expectedIds(previous, dmxPurchases(scope!));
+      for (let pass = 0; ; pass++) {
+        const snapshot = await fetchDmxInventory(owner!, expected, signal);
+        const covered = new Set([...expected, ...snapshot.ids]);
+        const ids = await withDmxJournalLock(scope!, () => {
+          const latest = readDmxOwned(scope!);
+          const changed = JSON.stringify(latest) !== JSON.stringify(previous);
+          if ((changed && !latest) || (latest && (latest.observedBlock > snapshot.observedBlock ||
+            changed && latest.observedBlock === snapshot.observedBlock))) return latest?.ids ?? [];
+          const purchases = dmxPurchases(scope!);
+          const needed = expectedIds(latest, purchases);
+          if (needed.some(id => !covered.has(id))) {
+            if (pass > 0) return latest?.ids ?? [];
+            previous = latest;
+            expected = [...new Set([...needed, ...snapshot.ids])];
+            return null;
+          }
+          const result = reconcileDmxOwnership(snapshot, purchases, latest);
+          reconciled.current = {scope: scope!, receipts: new Map(purchases.map(p => [dmxPurchaseKey(p), p.blockHash]))};
+          if (latest?.receiptCheck && snapshot.observedBlock < latest.receiptCheck.block) result.receiptCheck = latest.receiptCheck;
+          writeEthereumStorage(`${scope}:owned`, result);
+          return result.ids;
+        }, {signal, allowUnlocked: true});
+        if (ids !== null) return ids;
+        signal.throwIfAborted();
+      }
     },
     refetchInterval: 30_000, retry: 1,
   });
@@ -70,6 +126,7 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
     queryKey: receiptKey, enabled: Boolean(scope && wallet.provider && config?.controllerAddress),
     queryFn: async ({ signal }) => {
       let lastError: unknown;
+      let journalBusy = false;
       const purchases = dmxPurchases(scope!).filter(row => !row.settled);
       for (const purchase of purchases.reverse()) {
         signal.throwIfAborted();
@@ -80,37 +137,28 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
         const nextPurchase = { ...purchase, ...result };
         const snapshot = JSON.stringify(purchase);
         if (JSON.stringify(nextPurchase) === snapshot) continue;
+        const saved = await withDmxJournalLock(scope!, () => {
+          if (JSON.stringify(readDmxPurchase(scope!, dmxPurchaseKey(purchase))) !== snapshot) return false;
+          writingPollResult.current = true;
+          try { persistDmxReceipt(scope!, purchase, nextPurchase); }
+          finally { writingPollResult.current = false; }
+          return true;
+        }, {signal, allowUnlocked: true, onBusy: () => { journalBusy = true; return false; }});
+        if (!saved || !changed && result.settled === purchase.settled) continue;
         if (changed) {
           await client.cancelQueries({ queryKey: inventoryKey });
-          signal.throwIfAborted();
-        }
-        const saved = await withEthereumSubmissionLock(scope!, () => {
-          if (JSON.stringify(readDmxPurchase(scope!, purchase.hash)) !== snapshot) return false;
-          saveDmxPurchase(scope!, purchase.hash, nextPurchase);
-          return true;
-        }, {signal, allowUnlocked: true});
-        signal.throwIfAborted();
-        if (!saved) {
-          if (changed) void client.invalidateQueries({ queryKey: inventoryKey });
-          continue;
-        }
-        if (nextPurchase.failed && !purchase.failed && current.current.scope === scope) current.current.showToast('The purchase did not deliver any cards.');
-        if (!changed && result.settled === purchase.settled) continue;
-        if (changed) {
-          const previous = client.getQueryData<number[]>(inventoryKey) ?? [];
-          const kept = previous.filter(id => !purchase.cardIds.includes(id));
-          const next = [...new Set([...result.cardIds, ...kept])];
-          const priorOwnership = readDmxOwned(scope!);
-          writeEthereumStorage(`${scope}:owned`, { ...priorOwnership, ids: next, observedBlock: priorOwnership?.observedBlock ?? 0 });
-          client.setQueryData(inventoryKey, next);
+          const latest = readDmxOwned(scope!);
+          if (latest) client.setQueryData(inventoryKey, latest.ids);
         }
         void client.invalidateQueries({ queryKey: inventoryKey });
         void client.invalidateQueries({ queryKey: configKey });
+        signal.throwIfAborted();
       }
       if (lastError) throw lastError;
-      return null;
+      return journalBusy;
     },
-    refetchInterval: () => {
+    refetchInterval: query => {
+      if (query.state.data === true) return 1_000;
       const open = scope ? dmxPurchases(scope).filter(row => !row.settled && (row.cardIds.length || row.nonce || row.blockNumber !== undefined || Date.now() - row.submittedAt < dmxTrackingLifetime)) : [];
       if (!open.length) return false;
       return open.some(row => !row.cardIds.length && Date.now() - row.submittedAt < 30 * 60_000) ? 5_000 : 30_000;
@@ -119,14 +167,17 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
   });
   useEffect(() => {
     if (!scope) return;
-    const storage = (event: StorageEvent) => {
-      if (event.key?.includes(`${scope}:purchase:`)) {
-        void client.invalidateQueries({ queryKey: receiptKey });
-        void client.invalidateQueries({ queryKey: inventoryKey });
+    const prefix = `${scope}:purchase:`;
+    return subscribeEthereumStorage('', (key, fromPeer) => {
+      if (fromPeer) {
+        void client.invalidateQueries({queryKey: receiptKey});
+      } else {
+        if (writingPollResult.current || !key) return;
+        const row = readDmxPurchase(scope, key.slice(prefix.length));
+        if (!row?.settled || !row.cardIds.length) return;
       }
-    };
-    window.addEventListener('storage', storage);
-    return () => window.removeEventListener('storage', storage);
+      void client.invalidateQueries({queryKey: inventoryKey});
+    }, [prefix]);
   }, [client, inventoryKey, receiptKey, scope]);
 
   const max = Math.max(1, Math.min(DMX_SALE_MAX_QUANTITY, config?.remaining ?? 1));
@@ -144,9 +195,13 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
           if (current.current.scope !== walletScope || !current.current.config || !recoverOnly && !current.current.config.saleOpen) throw new Error('This sale changed. Please try again.');
           if (!recoverOnly && current.current.config.remaining < intent.quantity) throw new Error('That quantity is no longer available.');
         },
-        recover: () => window.prompt('Enter the current purchase transaction hash. To review an earlier order first, enter EARLIER. Type NOT SENT only if you verified the current request was never submitted.'),
+        recover: walletHash => window.prompt('Enter the purchase hash (HASH#N for buyer group N in a batch, starting at 1), EARLIER, FAILED <hash>, or CANCELLED <cancellation hash> [original purchase hash]. Use NOT SENT only if your wallet never submitted this request.', walletHash),
+        confirmFailed: hash => window.confirm(`Transaction ${hash} finalized without a matching card delivery. Confirm only if your wallet shows it for this purchase. This closes the recovery request without sending a payment.`),
+        confirmCancellation: (hash, original) => window.confirm(original
+          ? `Cancellation ${hash} used the same nonce as purchase ${original}. Confirm your wallet shows that purchase for this request. This closes recovery without sending a payment.`
+          : `Cancellation ${hash} is final, but its link to this purchase could not be verified. If it canceled another transaction, buying again could charge you twice. Close recovery only if you verified this cancellation in your wallet.`),
         recoverEarlier: prior => window.prompt(`Earlier ${prior.quantity ? prior.quantity + '-card ' : ''}order, originally submitted as ${prior.hash}. ` +
-          (prior.selection ? `Selected payment: ${prior.selection}. Enter a corrected hash, or REMOVE to discard this selection.` : 'Enter its confirmed payment hash from your wallet.') +
+          (prior.selection ? `Selected payment: ${prior.selection}. Enter a corrected hash (HASH#N for buyer group N), or REMOVE to discard this selection.` : 'Enter its confirmed payment hash (HASH#N for buyer group N) from your wallet.') +
           ' The current request stays protected.'),
       });
       if (sent === 'earlier-recorded' || sent === 'earlier-removed') {
@@ -155,6 +210,8 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
       if (current.current.scope === walletScope) {
         const message = sent === 'earlier-recorded' ? 'Earlier payment saved. After finality, use Check previous mint for the current order.'
           : sent === 'earlier-removed' ? 'Earlier selection removed. The current request is still protected.'
+          : sent === 'cancellation-acknowledged' ? 'Wallet cancellation acknowledged. No new payment was sent.'
+          : sent === 'failure-acknowledged' ? 'Failed wallet request acknowledged. No new payment was sent.'
           : sent ? 'Mint submitted.' : 'Tracking your previous mint.';
         current.current.showToast(message);
       }

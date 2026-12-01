@@ -212,6 +212,7 @@
     "mediabunny": "^1.52.3",
     "miniflare": "5.20261023.3-beta",
     "npm-check-updates": "^23.0.1",
+    "playwright": "1.62.1",
     "tsx": "^4.23.7",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vite": "^8.2.0",

@@ -6,21 +6,16 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { DMX_SALE_PATHS, DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
 import { ETHEREUM_EVENT_TOPICS, encodeAbi, encodeCall, type EthereumLog } from '../shared/ethereum/abi.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
-import { dmxBuy, dmxPurchaseGas, dmxPurchaseReceipt, dmxPurchases, dmxReceiptPurchaseQuantities, fetchDmxInventory, reconcileDmxOwnership, saveDmxPurchase, verifyDmxPurchaseReceipt, type DmxPurchase } from '../src/ethereum/dmxSale.ts';
+import { dmxBuy, dmxPurchaseGas, dmxPurchaseReceipt, dmxPurchases, dmxReceiptGroups, fetchDmxInventory, persistDmxReceipt,
+  readDmxOwned, reconcileDmxOwnership, saveDmxPurchase, verifyDmxPurchaseReceipt, type DmxPurchase } from '../src/ethereum/dmxSale.ts';
 import { submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
 import { resolveAppRoute } from '../src/routes.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
-import { installBrowserLocks } from './helpers/browserLocks.ts';
+import { createBrowserLockManager, installBrowserLocks } from './helpers/browserLocks.ts';
 
 const { dom } = setupFrontendDom();
-const locks = new Set<string>();
-Object.defineProperty(navigator, 'locks', { configurable: true, value: {
-  async request<T>(name: string, _options: unknown, callback: (lock: object | null) => Promise<T>) {
-    if (locks.has(name)) return callback(null);
-    locks.add(name);
-    try { return await callback({ name }); } finally { locks.delete(name); }
-  },
-} });
+Object.defineProperty(navigator, 'locks', { configurable: true, value: createBrowserLockManager() });
+Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => true });
 const { cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
 const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
 const { default: DmxSalePage } = await import('../src/ethereum/DmxSalePage.tsx');
@@ -86,22 +81,88 @@ test('only the sale contract event and all corresponding card transfers verify a
   assert.equal((await read())?.settled, false);
 });
 
-test('owner lookup merges pages and expected IDs in bounded batches and rejects receipt IDs', async () => {
-  const expected = Array.from({ length: 17 }, (_, index) => 101 + index);
-  const paths: URL[] = [];
+function inventoryPage(ids: number[], observedBlock: number, nextCursor: string | null = null, observedBlockHash?: string) {
+  return Response.json({items: ids.map(tokenId => ({tokenId})), observedBlock, nextCursor, observedBlockHash});
+}
+
+function inventoryRequests(respond: (params: URLSearchParams, index: number) => Response) {
+  const requests: URLSearchParams[] = [];
   mock.method(globalThis, 'fetch', async (input: string) => {
     const url = new URL(input);
-    paths.push(url);
-    const ids = url.searchParams.get('expectedIds')?.split(',').map(Number) ?? [];
-    return Response.json({ items: [...ids, ...(url.searchParams.get('cursor') ? [7] : [8])].map(tokenId => ({ tokenId })),
-      nextCursor: paths.length === 1 ? 'next' : null, observedBlock: paths.length === 2 ? 105 : 106 });
+    assert.equal(url.pathname, DMX_SALE_PATHS.inventory);
+    assert.equal(url.searchParams.get('wallet'), buyer);
+    requests.push(url.searchParams);
+    return respond(url.searchParams, requests.length - 1);
   });
-  const ids = await fetchDmxInventory(buyer, expected, new AbortController().signal);
-  assert.deepEqual(new Set(ids.ids), new Set([7, 8, ...expected]));
-  assert.equal(ids.observedBlock, 105);
-  assert.deepEqual(paths.map(url => url.searchParams.get('expectedIds')?.split(',').length ?? 0), [15, 2]);
-  mock.restoreAll();
-  mock.method(globalThis, 'fetch', async () => Response.json({ items: [{ tokenId: 1000000 }], nextCursor: null, observedBlock: 25 }));
+  return requests;
+}
+
+test('inventory pins every continuation and skips discovery on expected-only batches', async () => {
+  const expected = Array.from({length: 46}, (_, index) => 101 + index);
+  const requests = inventoryRequests((params, i) => {
+    const checked = params.get('expectedIds')!.split(',').map(Number);
+    return inventoryPage(i < 2 ? [...checked, 8 - i] : checked, 105, i === 0 ? 'next' : null, blockHash);
+  });
+  const result = await fetchDmxInventory(buyer, expected, new AbortController().signal);
+  assert.deepEqual(new Set(result.ids), new Set([7, 8, ...expected]));
+  assert.equal(result.observedBlock, 105);
+  assert.deepEqual(requests.map(p => p.get('cursor')), [null, 'next', null, null]);
+  assert.deepEqual(requests.map(p => p.get('expectedOnly')), [null, null, 'true', 'true']);
+  assert.deepEqual(requests.map(p => p.get('blockNumber')), [null, '105', '105', '105']);
+  assert.deepEqual(requests.map(p => p.get('blockHash')), [null, blockHash, blockHash, blockHash]);
+  assert.deepEqual(requests.map(p => p.get('expectedIds')), [0, 15, 30, 45].map(i => expected.slice(i, i + 15).join(',')));
+});
+
+test('legacy inventory restarts at page one when heights differ, restoring expected IDs and discarding abandoned cards', async () => {
+  const expected = Array.from({length: 17}, (_, i) => 101 + i);
+  const requests = inventoryRequests((params, i) => {
+    if (i === 0) return inventoryPage([777], 101, 'next');
+    if (i === 1) return inventoryPage([776], 102);
+    const checked = params.get('expectedIds')!.split(',').map(Number);
+    return inventoryPage(checked, 104, i === 2 ? 'next' : null);
+  });
+  const result = await fetchDmxInventory(buyer, expected, new AbortController().signal);
+  assert.deepEqual(result.ids, expected);
+  assert.equal(result.observedBlock, 104);
+  assert.deepEqual(requests.map(p => p.get('cursor')), [null, 'next', null, 'next']);
+  assert.deepEqual(requests.map(p => p.get('expectedIds')), [0, 15, 0, 15].map(i => expected.slice(i, i + 15).join(',')));
+  assert.ok(requests.every(p => !p.has('blockNumber') && !p.has('blockHash') && !p.has('expectedOnly')));
+});
+
+test('legacy inventory rejects a second mixed-height scan without restarting again', async () => {
+  const requests = inventoryRequests((_params, i) => {
+    assert.ok(i < 4, 'Only one snapshot restart is permitted');
+    return inventoryPage([70 + i], 100 + i, i % 2 === 0 ? 'next' : null);
+  });
+  await assert.rejects(fetchDmxInventory(buyer, [], new AbortController().signal));
+  assert.equal(requests.length, 4);
+});
+
+for (const reason of ['snapshot replaced', 'older API on continuation', 'same-height hash mismatch'] as const) {
+  test(`inventory abandons the pinned pages and renegotiates after ${reason}`, async () => {
+    const nextHash = '0x' + '7'.repeat(64);
+    const requests = inventoryRequests((_params, i) => {
+      if (i === 0) return inventoryPage([777], 105, 'old', blockHash);
+      if (i === 1) {
+        if (reason === 'same-height hash mismatch') return inventoryPage([776], 105, null, nextHash);
+        const legacy = reason === 'older API on continuation';
+        return Response.json({ok: false, error: {code: legacy ? 'invalid-argument' : 'aborted', message: 'Snapshot unavailable'}},
+          {status: legacy ? 400 : 409});
+      }
+      assert.ok(i < 4);
+      return inventoryPage([i === 2 ? 7 : 8], 107, i === 2 ? 'new' : null, reason === 'older API on continuation' ? undefined : nextHash);
+    });
+    const result = await fetchDmxInventory(buyer, [], new AbortController().signal);
+    assert.deepEqual(result.ids, [7, 8]);
+    assert.equal(result.observedBlock, 107);
+    assert.deepEqual(requests.map(p => p.get('cursor')), [null, 'old', null, 'new']);
+    assert.deepEqual(requests.map(p => p.get('blockNumber')), [null, '105', null, reason === 'older API on continuation' ? null : '107']);
+    assert.deepEqual(requests.map(p => p.get('blockHash')), [null, blockHash, null, reason === 'older API on continuation' ? null : nextHash]);
+  });
+}
+
+test('inventory validates returned card IDs', async () => {
+  inventoryRequests(() => inventoryPage([1000000], 25));
   await assert.rejects(fetchDmxInventory(buyer, [], new AbortController().signal), /Invalid Sepolia card inventory/);
 });
 
@@ -122,7 +183,7 @@ test('checkout recovers after reload, adds confirmed cards first, and removes a 
       if (method === 'eth_estimateGas') return '0x30d40';
       if (method === 'eth_sendTransaction' && Array.isArray(params)) { sent = params[0] as Record<string, string>; return hash; }
       if (method === 'eth_getTransactionReceipt') return mined ? receipt : null;
-      if (method === 'eth_getBlockByNumber') return { hash: blockHash, number: '0x21' };
+      if (method === 'eth_getBlockByNumber') return { hash: blockHash, number: Array.isArray(params) && params[0] === 'finalized' ? '0x21' : Array.isArray(params) && params[0] === '0x20' ? '0x20' : '0x1d' };
       throw new Error(method);
     } } };
   mock.method(globalThis, 'fetch', async (input: string) => {
@@ -275,7 +336,7 @@ for (const [reason, stock] of Object.entries({ paused: { saleOpen: false, remain
 
 test('lost wallet replies preserve a scoped intent and require explicit recovery without another payment', async () => {
   let dispatched = 0;
-  const provider = { request: async ({ method }: { method: string }) => {
+  const provider = { request: async ({ method, params }: { method: string; params?: unknown[] | Record<string, unknown> }) => {
     if (method === 'eth_accounts') return [buyer];
     if (method === 'eth_chainId') return '0xaa36a7';
     if (method === 'eth_blockNumber') return '0x10';
@@ -287,7 +348,7 @@ test('lost wallet replies preserve a scoped intent and require explicit recovery
       dispatched++;
       throw new Error('Disconnected after submitting');
     }
-    if (method === 'eth_getBlockByNumber') return { number: '0x2d', hash: blockHash };
+    if (method === 'eth_getBlockByNumber') return { number: Array.isArray(params) && params[0] === 'finalized' ? '0x2d' : Array.isArray(params) && params[0] === '0x20' ? '0x20' : '0x10', hash: blockHash };
     if (method === 'eth_getLogs') assert.fail('Identical external purchases must never resolve a hashless intent automatically.');
     if (method === 'eth_getTransactionByHash') return { hash, from: buyer, to: controller, nonce: '0x2', chainId: '0xaa36a7',
       input: encodeCall('buy(uint256)', ['uint256'], [2]), value: dmxBuy(config, 2).value };
@@ -327,7 +388,10 @@ test('manual recovery requires exact canonical delivery for a wallet executor an
         return { hash, from: buyer, to: buyer, nonce, input: '0x12345678', value: '0x0', chainId: '0xaa36a7' };
       }
       case 'eth_getTransactionReceipt': return Array.isArray(params) && params[0] === previousHash ? null : mined;
-      case 'eth_getBlockByNumber': return Array.isArray(params) && params[0] === 'finalized' ? { number: '0x22' } : { hash: canonical };
+      case 'eth_getBlockByNumber': {
+        const tag = Array.isArray(params) ? params[0] : null;
+        return tag === 'finalized' ? { number: '0x22' } : { number: tag === '0x20' ? '0x20' : '0x10', hash: tag === '0x20' ? canonical : blockHash };
+      }
       default: throw new Error(method);
     }
   } };
@@ -372,6 +436,7 @@ test('definite rejection clears the guard, ambiguous retry requires a separate d
     if (method === 'eth_accounts') return [buyer];
     if (method === 'eth_chainId') return '0xaa36a7';
     if (method === 'eth_blockNumber') return '0x10';
+    if (method === 'eth_getBlockByNumber') return { number: '0x10', hash: blockHash };
     if (method === 'eth_getTransactionCount') return '0x0';
     if (method === 'eth_estimateGas') return '0x10000';
     if (method === 'eth_sendTransaction') {
@@ -477,7 +542,8 @@ const pollingConflicts: Array<{ name: string; before: DmxPurchase; after: DmxPur
 
 const receiptKey = ['dmx-sale', 'receipts', scope];
 
-function mountReceiptPoll(readReceipt: () => Promise<unknown>, onCanonicalRead = () => {}) {
+function mountReceiptPoll(readReceipt: () => Promise<unknown>, onCanonicalRead = () => {},
+  fetchInventory?: (url: URL, signal?: AbortSignal | null) => Promise<Response>) {
   const provider = { request: async ({ method, params }: { method: string; params?: unknown[] | Record<string, unknown> }) => {
     if (method === 'eth_chainId') return '0xaa36a7';
     if (method === 'eth_getTransactionReceipt') return readReceipt();
@@ -493,14 +559,14 @@ function mountReceiptPoll(readReceipt: () => Promise<unknown>, onCanonicalRead =
     error: null, connect() {}, chooseWallet() {}, changeAccount() {}, checkAccount() {}, selectWallet() {}, cancel() {}, disconnect() {} };
   const inventory = { inventoryItems: [], selected: new Set<string>(), toggleSelected() {}, pendingRevealIds: new Set<string>(),
     canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false, inventoryEmptyStateVisibility: 'visible' as const };
-  mock.method(globalThis, 'fetch', async (input: string) => new URL(input).pathname === DMX_SALE_PATHS.config ?
-    Response.json(config) : Response.json({ items: [], nextCursor: null, observedBlock: 30 }));
+  mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => new URL(input).pathname === DMX_SALE_PATHS.config ?
+    Response.json(config) : fetchInventory ? fetchInventory(new URL(input), init?.signal) : Response.json({ items: [], nextCursor: null, observedBlock: 30 }));
   const notices: string[] = [];
   const queryClient = client();
   const view = render(createElement(QueryClientProvider, { client: queryClient }, createElement(DmxSalePage, {
     header: null, wallet, inventory, suspended: false, blocked: false, showToast: message => notices.push(message),
   })));
-  return { notices, queryClient, close: () => { view.unmount(); queryClient.clear(); } };
+  return { notices, queryClient, view, close: () => { view.unmount(); queryClient.clear(); } };
 }
 
 for (const { name, before, after } of pollingConflicts) {
@@ -520,46 +586,341 @@ for (const { name, before, after } of pollingConflicts) {
   });
 }
 
-for (const outcome of ['finalized', 'deleted', 'aborted'] as const) {
-  test(`a queued receipt commit skips an order ${outcome} during recovery`, async t => {
-    const manager = installBrowserLocks(t);
-    const requested = t.mock.method(manager, 'request');
-    const lockCountsDuringRpc: number[] = [];
-    const lockName = 'ethereum111k-submission:' + scope;
-    const release = Promise.withResolvers<void>();
-    const holding = Promise.withResolvers<void>();
-    const { runEthereumOperation } = await import('../src/ethereum/state.ts');
-    const saved = outcome === 'finalized' ? { ...newerReceipt, settled: true } : outcome === 'deleted' ? null : purchase;
-    saveDmxPurchase(scope, hash, purchase);
-    const recovery = runEthereumOperation(scope, 'DMX recovery', async () => {
-      holding.resolve();
-      await release.promise;
-      if (outcome !== 'aborted') saveDmxPurchase(scope, hash, saved);
+test('an open wallet prompt does not postpone receipt confirmation or delivery of an earlier purchase', async t => {
+  installBrowserLocks(t);
+  const release = Promise.withResolvers<void>();
+  const holding = Promise.withResolvers<void>();
+  const { runEthereumOperation } = await import('../src/ethereum/state.ts');
+  saveDmxPurchase(scope, hash, purchase);
+  const wallet = runEthereumOperation(scope, 'Open wallet prompt', async () => {
+    holding.resolve();
+    await release.promise;
+  });
+  await holding.promise;
+  const poll = mountReceiptPoll(async () => receipt);
+  try {
+    await waitFor(() => assert.deepEqual(dmxPurchases(scope)[0].cardIds, cardIds));
+    await waitFor(() => assert.deepEqual(poll.queryClient.getQueryData(['dmx-sale', 'inventory', scope]), cardIds));
+    await assert.rejects(runEthereumOperation(scope, 'Another payment', async () => {}), /already in progress/);
+  } finally { release.resolve(); await wallet; poll.close(); }
+});
+
+test('a passive journal write cannot reject a real mint; two wallet actions still conflict', async t => {
+  const locks = installBrowserLocks(t);
+  const requested = t.mock.method(locks, 'request');
+  const release = Promise.withResolvers<void>();
+  const holding = Promise.withResolvers<void>();
+  const journalName = 'dmx-journal:' + scope;
+  const journal = locks.request(journalName, async () => { holding.resolve(); await release.promise; });
+  let sends = 0;
+  const provider = { request: async ({method}: {method: string}) => {
+    if (method === 'eth_accounts') return [buyer];
+    if (method === 'eth_chainId') return '0xaa36a7';
+    if (method === 'eth_getBlockByNumber') return {number: '0x10', hash: blockHash};
+    if (method === 'eth_getTransactionCount') return '0x2';
+    if (method === 'eth_estimateGas') return '0x10000';
+    if (method === 'eth_sendTransaction') { sends++; return hash; }
+    throw new Error(method);
+  } };
+  const buy = () => submitDmxPurchase({scope, config, quantity: 2, wallet: () => ({address: buyer, provider}), check() {}, recover: () => null});
+  await holding.promise;
+  const submission = buy();
+  try {
+    await waitFor(() => assert.equal(requested.mock.calls.filter(call => call.arguments[0] === journalName).length, 2));
+    await assert.rejects(buy(), /already in progress/);
+    assert.equal(sends, 0);
+  } finally { release.resolve(); await journal; }
+  assert.equal(await submission, true);
+  assert.equal(sends, 1);
+  assert.equal(dmxPurchases(scope)[0]?.hash, hash);
+});
+
+test('a busy journal drops a receipt observation and the next poll checks the reorganized chain', async t => {
+  const locks = installBrowserLocks(t);
+  const release = Promise.withResolvers<void>();
+  const holding = Promise.withResolvers<void>();
+  const journal = locks.request('dmx-journal:' + scope, async () => { holding.resolve(); await release.promise; });
+  await holding.promise;
+  let mined = true;
+  saveDmxPurchase(scope, hash, purchase);
+  const inventoryResponse = Promise.withResolvers<Response>();
+  let inventorySignal: AbortSignal | null | undefined;
+  const poll = mountReceiptPoll(async () => mined ? receipt : null, () => {}, async (_url, signal) => {
+    inventorySignal = signal;
+    return inventoryResponse.promise;
+  });
+  const cancellations = t.mock.method(poll.queryClient, 'cancelQueries');
+  try {
+    await waitFor(() => assert.equal(poll.queryClient.getQueryState(receiptKey)?.status, 'success'));
+    assert.equal(poll.queryClient.getQueryData(receiptKey), true);
+    assert.deepEqual(dmxPurchases(scope), [purchase]);
+    assert.equal(cancellations.mock.callCount(), 0);
+    assert.equal(inventorySignal?.aborted, false);
+    inventoryResponse.resolve(Response.json({ items: [], nextCursor: null, observedBlock: 30 }));
+    mined = false;
+    release.resolve(); await journal;
+    await poll.queryClient.refetchQueries({queryKey: receiptKey});
+    assert.deepEqual(dmxPurchases(scope)[0].cardIds, []);
+    assert.deepEqual(poll.notices, []);
+  } finally { release.resolve(); await journal; poll.close(); }
+});
+
+test('an interested foreground tab reports a peer failure once, and drops an orphaned hidden failure', async t => {
+  saveDmxPurchase(scope, hash, purchase);
+  let focused = false;
+  t.mock.method(document, 'hasFocus', () => focused);
+  const poll = mountReceiptPoll(async () => null);
+  const {act} = await import('@testing-library/react');
+  const key = 'ethereum111k:' + scope + ':purchase:' + hash;
+  const peer = (value: DmxPurchase) => {
+    window.localStorage.setItem(key, JSON.stringify(value));
+    window.dispatchEvent(new window.StorageEvent('storage', { key, storageArea: window.localStorage }));
+  };
+  const failure = { ...purchase, failed: true, settled: true, blockNumber: 32, blockHash };
+  try {
+    await waitFor(() => assert.equal(poll.queryClient.getQueryState(receiptKey)?.status, 'success'));
+    await act(async () => { peer(failure); peer(purchase); });
+    focused = true;
+    window.dispatchEvent(new window.Event('focus'));
+    assert.deepEqual(poll.notices, []);
+    await act(async () => { peer(failure); });
+    await waitFor(() => assert.deepEqual(poll.notices, ['The purchase did not deliver any cards.']));
+    await act(async () => { peer(failure); window.dispatchEvent(new window.Event('focus')); });
+    assert.equal(poll.notices.length, 1);
+  } finally { poll.close(); }
+});
+
+for (const writer of ['this tab', 'another tab', 'an older tab without an ownership marker'] as const) {
+  test(`a finalized earlier payment recorded by ${writer} finds unindexed cards and preserves purchase order`, async t => {
+    installBrowserLocks(t);
+    const { act } = await import('@testing-library/react');
+    const { withDmxJournalLock, writeEthereumStorage } = await import('../src/ethereum/state.ts');
+    const inventoryKey = ['dmx-sale', 'inventory', scope];
+    const newestHash = '0x' + 'c'.repeat(64);
+    saveDmxPurchase(scope, newestHash, { ...purchase, hash: newestHash, submittedAt: 2_000,
+      quantity: 1, settled: true, cardIds: [7], blockNumber: 80, blockHash });
+    saveDmxPurchase(scope, manualTarget, { ...purchase, hash: manualTarget, requestId: 'earlier' });
+    writeEthereumStorage(scope + ':owned', { ids: [7, 5], observedBlock: 100 });
+
+    const paid: DmxPurchase = { ...purchase, manualPaymentFor: manualTarget, cardIds, settled: true, blockNumber: 32, blockHash };
+    const releaseCheck = Promise.withResolvers<void>();
+    const checks: number[][] = [];
+    let transferred = false;
+    const poll = mountReceiptPoll(async () => null, () => {}, async url => {
+      const expected = (url.searchParams.get('expectedIds') ?? '').split(',').filter(Boolean).map(Number);
+      checks.push(expected);
+      if (expected.some(id => cardIds.includes(id))) await releaseCheck.promise;
+      const unindexed = cardIds.filter(id => expected.includes(id) && (!transferred || id !== 63));
+      const returned = [5, 7, ...unindexed.reverse()];
+      return Response.json({ items: returned.map(tokenId => ({ tokenId })), nextCursor: null, observedBlock: transferred ? 101 : 100 });
     });
-    await holding.promise;
-    const poll = mountReceiptPoll(async () => {
-      lockCountsDuringRpc.push(requested.mock.callCount());
-      return { ...receipt, status: '0x0', logs: [] };
-    }, () => { lockCountsDuringRpc.push(requested.mock.callCount()); });
+    const displayed = () => Array.from(poll.view.container.querySelectorAll('.inventory__media [aria-label],.inventory__media img'))
+      .map(element => element.getAttribute('aria-label') ?? element.getAttribute('alt')).filter(Boolean);
     try {
-      await waitFor(() => assert.equal(requested.mock.callCount(), 2));
-      assert.deepEqual(requested.mock.calls.map(call => call.arguments[0]), [lockName, lockName]);
-      assert.deepEqual(lockCountsDuringRpc, [1, 1]);
-      assert.deepEqual(dmxPurchases(scope), [purchase]);
-      if (outcome === 'aborted') await poll.queryClient.cancelQueries({ queryKey: receiptKey });
-      release.resolve();
-      await recovery;
-      await manager.request(lockName, () => {});
-      if (outcome !== 'aborted') await waitFor(() => assert.equal(poll.queryClient.getQueryState(receiptKey)?.status, 'success'));
-      assert.deepEqual(dmxPurchases(scope), saved ? [saved] : []);
-      assert.deepEqual(poll.notices, []);
-    } finally {
-      release.resolve();
-      await recovery;
-      poll.close();
-    }
+      await waitFor(() => assert.deepEqual(displayed(), ['Card #7', 'Card #5']));
+      await waitFor(() => assert.equal(poll.queryClient.getQueryState(inventoryKey)?.fetchStatus, 'idle'));
+      assert.ok(checks.length > 0 && checks.every(ids => !ids.some(id => cardIds.includes(id))));
+      const beforePromotion = checks.length;
+
+      await act(async () => {
+        if (writer === 'this tab') {
+          await withDmxJournalLock(scope, () => persistDmxReceipt(scope, undefined, paid, true));
+        } else {
+          const key = 'ethereum111k:' + scope + ':purchase:' + hash;
+          const value = JSON.stringify(paid);
+          if (writer === 'another tab') {
+            window.localStorage.setItem('ethereum111k:' + scope + ':owned', JSON.stringify({
+              ...readDmxOwned(scope), receiptCheck: { ids: cardIds, block: 32 },
+            }));
+          }
+          window.localStorage.setItem(key, value);
+          window.dispatchEvent(new window.StorageEvent('storage', { key, newValue: value, storageArea: window.localStorage }));
+        }
+      });
+      await waitFor(() => assert.ok(checks.some(ids => cardIds.every(id => ids.includes(id)))));
+      assert.equal(checks.length, beforePromotion + 1, 'One payment change starts one targeted inventory check');
+      assert.deepEqual(readDmxOwned(scope)?.receiptCheck, writer === 'an older tab without an ownership marker' ? undefined : { ids: cardIds, block: 32 });
+      assert.deepEqual(displayed(), ['Card #7', 'Card #5']);
+      releaseCheck.resolve();
+      await waitFor(() => assert.deepEqual(displayed(), ['Card #7', 'Card #63', 'Card #27', 'Card #5']));
+      assert.equal(readDmxOwned(scope)?.receiptCheck, undefined);
+
+      transferred = true;
+      await act(async () => { await poll.queryClient.invalidateQueries({queryKey: inventoryKey}); });
+      await waitFor(() => assert.deepEqual(displayed(), ['Card #7', 'Card #27', 'Card #5']));
+      const firstNewCheck = checks.length;
+      await act(async () => { await poll.queryClient.invalidateQueries({queryKey: inventoryKey}); });
+      assert.ok(checks.length > firstNewCheck);
+      assert.ok(checks.slice(firstNewCheck).every(ids => !ids.includes(63)));
+    } finally { releaseCheck.resolve(); poll.close(); }
   });
 }
+
+test('a receipt committed just before cancellation still causes a newer inventory snapshot to verify the delivered IDs', async () => {
+  const {subscribeEthereumStorage, writeEthereumStorage} = await import('../src/ethereum/state.ts');
+  writeEthereumStorage(scope + ':owned', { ids: [], observedBlock: 100 });
+  saveDmxPurchase(scope, hash, purchase);
+  const release = Promise.withResolvers<unknown>();
+  const checked: string[] = [];
+  const poll = mountReceiptPoll(() => release.promise, () => {}, async url => {
+    const ids = url.searchParams.get('expectedIds') ?? '';
+    checked.push(ids);
+    return Response.json({items: ids === cardIds.join(',') ? cardIds.map(tokenId => ({tokenId})) : [], nextCursor: null, observedBlock: 100});
+  });
+  let aborted = false;
+  const unsub = subscribeEthereumStorage(scope + ':purchase:' + hash, () => {
+    if (!aborted) { aborted = true; void poll.queryClient.cancelQueries({ queryKey: receiptKey }); }
+  });
+  try {
+    await waitFor(() => assert.deepEqual(checked, ['']));
+    release.resolve(receipt);
+    await waitFor(() => assert.ok(aborted && checked.includes(cardIds.join(','))));
+    await waitFor(() => assert.deepEqual(poll.queryClient.getQueryData(['dmx-sale', 'inventory', scope]), cardIds));
+    assert.equal(dmxPurchases(scope)[0].settled, true);
+  } finally { unsub(); release.resolve(null); poll.close(); }
+});
+
+test('a newer durable ownership update wins while the poller is canceling an old inventory query', async t => {
+  const {writeEthereumStorage} = await import('../src/ethereum/state.ts');
+  const release = Promise.withResolvers<unknown>();
+  saveDmxPurchase(scope, hash, purchase);
+  const poll = mountReceiptPoll(() => release.promise, () => {}, async () =>
+    Response.json({items: [{tokenId: 7}], nextCursor: null, observedBlock: 77}));
+  const original = poll.queryClient.cancelQueries.bind(poll.queryClient);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const cancels = t.mock.method(poll.queryClient, 'cancelQueries', async (...args: Parameters<typeof original>) => {
+    await original(...args);
+    entered.resolve(); await resume.promise;
+  });
+  try {
+    await waitFor(() => assert.deepEqual(poll.queryClient.getQueryData(['dmx-sale', 'inventory', scope]), [7]));
+    release.resolve(receipt);
+    await entered.promise;
+    writeEthereumStorage(scope + ':owned', {ids: [7], observedBlock: 80});
+    resume.resolve();
+    await waitFor(() => assert.equal(poll.queryClient.getQueryState(receiptKey)?.status, 'success'));
+    assert.equal(cancels.mock.callCount(), 1);
+    assert.deepEqual(poll.queryClient.getQueryData(['dmx-sale', 'inventory', scope]), [7]);
+    assert.deepEqual(JSON.parse(window.localStorage.getItem('ethereum111k:' + scope + ':owned')!), {ids:[7],observedBlock:80});
+  } finally { resume.resolve(); release.resolve(null); poll.close(); }
+});
+
+function mountInventoryRace() {
+  const requests: Array<{
+    expected: number[];
+    signal?: AbortSignal | null;
+    reply: (ids: number[], block: number) => void;
+  }> = [];
+  const poll = mountReceiptPoll(async () => null, () => {}, async (url, signal) => {
+    const deferred = Promise.withResolvers<Response>();
+    requests.push({
+      expected: (url.searchParams.get('expectedIds') ?? '').split(',').filter(Boolean).map(Number),
+      signal,
+      reply: (ids, observedBlock) => deferred.resolve(Response.json({items: ids.map(tokenId => ({tokenId})), nextCursor: null, observedBlock})),
+    });
+    return deferred.promise;
+  });
+  const key = ['dmx-sale', 'inventory', scope];
+  return { ...poll, key, requests, async request(index: number) {
+    await waitFor(() => assert.ok(requests[index], `Expected inventory request ${index + 1}`));
+    return requests[index];
+  } };
+}
+
+for (const peerBlock of [105, 115]) {
+  test(`inventory uses the newer verified snapshot without refetching covered peer IDs at block ${peerBlock}`, async t => {
+    installBrowserLocks(t);
+    const {writeEthereumStorage} = await import('../src/ethereum/state.ts');
+    writeEthereumStorage(scope + ':owned', {ids: [7, 8], observedBlock: 100});
+    const poll = mountInventoryRace();
+    try {
+      const first = await poll.request(0);
+      assert.deepEqual(first.expected, [7, 8]);
+      const peer = {ids: [7, 11], observedBlock: peerBlock};
+      writeEthereumStorage(scope + ':owned', peer);
+      first.reply([8, 11], 110);
+      await waitFor(() => assert.equal(poll.queryClient.getQueryState(poll.key)?.fetchStatus, 'idle'));
+      const winner = peerBlock > 110 ? peer : {ids: [8, 11], observedBlock: 110};
+      assert.deepEqual(readDmxOwned(scope), winner);
+      assert.deepEqual(poll.queryClient.getQueryData(poll.key), winner.ids);
+      assert.equal(poll.requests.length, 1);
+    } finally { poll.close(); }
+  });
+}
+
+for (const source of ['owned IDs', 'receipt marker'] as const) {
+  test(`inventory refetches once for unseen peer ${source} and retains a future receipt marker`, async t => {
+    installBrowserLocks(t);
+    const {writeEthereumStorage} = await import('../src/ethereum/state.ts');
+    writeEthereumStorage(scope + ':owned', {ids: [7, 8], observedBlock: 100});
+    const poll = mountInventoryRace();
+    try {
+      const first = await poll.request(0);
+      assert.deepEqual(first.expected, [7, 8]);
+      const marker = {ids: source === 'owned IDs' ? [8] : [27], block: 115};
+      writeEthereumStorage(scope + ':owned', {ids: source === 'owned IDs' ? [7, 27] : [7], observedBlock: 105, receiptCheck: marker});
+      first.reply([8, 11], 110);
+      const followup = await poll.request(1);
+      assert.ok(followup.expected.includes(27));
+      followup.reply([11, 27], 111);
+      await waitFor(() => assert.equal(poll.queryClient.getQueryState(poll.key)?.fetchStatus, 'idle'));
+      assert.deepEqual(readDmxOwned(scope), {ids: [11, 27], observedBlock: 111, receiptCheck: marker});
+      assert.deepEqual(poll.queryClient.getQueryData(poll.key), [11, 27]);
+      assert.equal(poll.requests.length, 2);
+    } finally { poll.close(); }
+  });
+}
+
+test('a second inventory conflict preserves the latest peer hints for the next refresh', async t => {
+  installBrowserLocks(t);
+  const {writeEthereumStorage} = await import('../src/ethereum/state.ts');
+  writeEthereumStorage(scope + ':owned', {ids: [7], observedBlock: 100});
+  const poll = mountInventoryRace();
+  try {
+    const first = await poll.request(0);
+    writeEthereumStorage(scope + ':owned', {ids: [7], observedBlock: 105, receiptCheck: {ids: [27], block: 108}});
+    first.reply([], 110);
+    const retry = await poll.request(1);
+    assert.ok(retry.expected.includes(27));
+    const peer = {ids: [7], observedBlock: 106, receiptCheck: {ids: [27, 63], block: 109}};
+    writeEthereumStorage(scope + ':owned', peer);
+    retry.reply([27], 111);
+    await waitFor(() => assert.equal(poll.queryClient.getQueryState(poll.key)?.fetchStatus, 'idle'));
+    assert.equal(poll.requests.length, 2);
+    assert.deepEqual(readDmxOwned(scope), peer);
+    assert.deepEqual(poll.queryClient.getQueryData(poll.key), peer.ids);
+
+    const refresh = poll.queryClient.refetchQueries({queryKey: poll.key});
+    const next = await poll.request(2);
+    assert.ok(peer.receiptCheck.ids.every(id => next.expected.includes(id)));
+    next.reply([63], 112);
+    await refresh;
+    assert.deepEqual(readDmxOwned(scope), {ids: [63], observedBlock: 112});
+    assert.equal(poll.requests.length, 3);
+  } finally { poll.close(); }
+});
+
+test('canceling the targeted inventory retry leaves the peer snapshot and receipt hint intact', async t => {
+  installBrowserLocks(t);
+  const {act} = await import('@testing-library/react');
+  const {writeEthereumStorage} = await import('../src/ethereum/state.ts');
+  writeEthereumStorage(scope + ':owned', {ids: [7], observedBlock: 100});
+  const poll = mountInventoryRace();
+  try {
+    const first = await poll.request(0);
+    const peer = {ids: [7], observedBlock: 105, receiptCheck: {ids: [27], block: 109}};
+    writeEthereumStorage(scope + ':owned', peer);
+    first.reply([], 110);
+    const followup = await poll.request(1);
+    assert.ok(followup.expected.includes(27));
+    await poll.queryClient.cancelQueries({queryKey: poll.key});
+    assert.ok(followup.signal?.aborted);
+    await act(async () => { followup.reply([27], 111); });
+    assert.deepEqual(readDmxOwned(scope), peer);
+    assert.equal(poll.requests.length, 2);
+  } finally { poll.close(); }
+});
 
 test('receipt observation can settle an unchanged order without Web Locks', async () => {
   const previousLocks = navigator.locks;
@@ -577,7 +938,7 @@ test('receipt observation can settle an unchanged order without Web Locks', asyn
   }
 });
 
-test('the existing mint button recovers a hashless request on a sold-out page and tracks intent changes', async () => {
+test('sold-out checkout recovers a hashless request and prefills a saved wallet hash', async () => {
   const storage = await import('../src/ethereum/state.ts');
   const { act } = await import('@testing-library/react');
   const provider = { request: async ({ method }: { method: string }) => {
@@ -607,6 +968,12 @@ test('the existing mint button recovers a hashless request on a sold-out page an
     assert.equal(prompt.mock.callCount(), 1);
     assert.equal(dmxPurchases(scope).length, 0);
     await waitFor(() => assert.equal(view.queryByRole('button', { name: /Check previous mint/i }), null));
+    await act(async () => { storage.writeEthereumStorage(scope + ':purchase:wallet-intent',
+      { id: crypto.randomUUID(), firstBlock: 30, nonceFloor: '0x0', quantity: 2, submittedAt: Date.now(), walletHash: hash }, true); });
+    fireEvent.click(await view.findByRole('button', { name: /Check previous mint/i }));
+    await waitFor(() => assert.equal(prompt.mock.callCount(), 2));
+    assert.equal(prompt.mock.calls[1].arguments[1], hash);
+    assert.equal(readDmxIntent(scope)?.walletHash, hash);
   } finally { view.unmount(); queryClient.clear(); }
 });
 
@@ -616,6 +983,7 @@ test('checkout stops before wallet dispatch if browser storage cannot persist an
     if (method === 'eth_accounts') return [buyer];
     if (method === 'eth_chainId') return '0xaa36a7';
     if (method === 'eth_blockNumber') return '0x10';
+    if (method === 'eth_getBlockByNumber') return { number: '0x10', hash: blockHash };
     if (method === 'eth_getTransactionCount') return '0x0';
     if (method === 'eth_estimateGas') return '0x10000';
     dispatched = true;
@@ -639,9 +1007,9 @@ test('batched wallet purchases verify one matching group and keep duplicate or i
   const verify = (logs: typeof receipt.logs, quantity: number, required = false) =>
     verifyDmxPurchaseReceipt(provider, config, buyer, quantity, hash, { ...receipt, logs }, required);
   const batch = [...group([10, 11], other), ...group([12]), ...group(cardIds), ...group([13, 14, 15])];
-  assert.deepEqual(dmxReceiptPurchaseQuantities(config, buyer, {...receipt, logs: batch}), [1, 2, 3]);
-  assert.deepEqual(dmxReceiptPurchaseQuantities(config, buyer, {...receipt, logs: [...batch, ...group([21, 22])]}), [1, 2, 3, 2]);
-  assert.equal(dmxReceiptPurchaseQuantities(config, buyer, {...receipt, logs: [...batch, transfer(18, buyer)]}), null);
+  assert.deepEqual(dmxReceiptGroups(config, buyer, {...receipt, logs: batch}), [[12], cardIds, [13, 14, 15]]);
+  assert.deepEqual(dmxReceiptGroups(config, buyer, {...receipt, logs: [...batch, ...group([21, 22])]}), [[12], cardIds, [13, 14, 15], [21, 22]]);
+  assert.equal(dmxReceiptGroups(config, buyer, {...receipt, logs: [...batch, transfer(18, buyer)]}), null);
   assert.deepEqual((await verify(batch, 2))?.cardIds, cardIds);
   assert.deepEqual((await verify(batch, 1))?.cardIds, [12]);
   assert.equal(await verify([...batch, ...group([21, 22])], 2), undefined);

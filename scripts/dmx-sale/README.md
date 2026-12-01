@@ -10,9 +10,30 @@ Then check the current mint separately. Overlapping orders require distinct
 finalized outcomes. A completed assignment leaves unrelated orders free to
 recover normally. These steps send no payment.
 
+If a wallet combined several buys into one transaction, enter its hash.
+When more than one delivery matches the order quantity, append `#N`, where
+`N` is the delivery's position among that buyer's `CardsPurchased` events
+in the receipt, starting at 1. Each finalized delivery can settle one order.
+If a tab opened before the update reports that the saved request is unreadable,
+reload it to continue with the same selection.
+
+If a smart-wallet mint failed after the wallet lost its reply, enter
+`FAILED <transaction hash>` in **Check previous mint**. Confirm that it was
+this purchase in your wallet. The storefront checks finality and nondelivery
+before clearing local tracking. Choose Mint separately to buy again.
+
+For a wallet cancellation, enter `CANCELLED <cancellation hash>`. Include
+the original purchase hash after it if available. A finalized self-transfer
+alone cannot identify which pending request it replaced. If the original
+cannot be linked, check the wallet history before acknowledging the
+cancellation. The storefront waits for outstanding wallet transactions to
+settle. Buying again could charge you twice if a different request was canceled.
+
 ## Prepare inventory
 
 Run from the repository root with the project dependencies installed. Supply the normal Sepolia RPC and Cloudflare OPS D1 credentials. All commands use the fixed journal at `.operations/dmx-sale-sepolia-v1/`. The operator wallet is the encrypted Sepolia deployer keystore used by the existing collection, with its established macOS Keychain password reference. The signing helper reads the password through an unlinked local file descriptor.
+
+For full storefront acceptance, run `npm ci` and `npx --no-install playwright install chromium`. Set `DMX_HEADLESS_CHROMIUM` to use an existing Chromium executable. The `--nfc-only` check runs without a browser.
 
 ```sh
 node scripts/dmx-sale/credentials.mjs check
@@ -45,6 +66,12 @@ Set the Worker variable `ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS` to the verified cont
 node scripts/dmx-sale/release.mjs open
 node scripts/dmx-sale/release.mjs verify
 ```
+
+After publishing the tested frontend, run
+`npm run dmx-sale:acceptance -- --controller <confirmed-controller-address>`
+with its `dist/` directory present. Acceptance compares the live entry
+URL and JavaScript bytes against that build, checks the bundle loaded by
+Chromium, and records the expected and observed SHA-256 digests.
 
 Save the public output of `verify` as release evidence. Keep the private transaction journals and credential verification inputs under the operation directory. Once open, verification permits sales that were mined during rollout and reconciles the remaining count with issuance in one confirmed block. The admin may close the sale with `setSaleOpen(false)` and nominate a replacement collection owner with `transferCollectionOwnership(address)`. The designated owner must call `acceptOwnership()` on the collection to finish returning custody.
 

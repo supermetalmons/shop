@@ -38,37 +38,60 @@ export async function fetchDmxSaleConfig(signal: AbortSignal): Promise<DmxSaleCo
 }
 
 export async function fetchDmxInventory(owner: string, expected: number[], signal: AbortSignal) {
-  let observedBlock = Infinity;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    signal.throwIfAborted();
+    const snapshot = await fetchInventoryPages(owner, expected, signal);
+    if (snapshot) return snapshot;
+  }
+  throw new Error('The Sepolia inventory changed while loading. Please try again.');
+}
+
+async function fetchInventoryPages(owner: string, expected: number[], signal: AbortSignal) {
+  let anchor: {number: number; hash: string | undefined} | undefined;
   const ids = new Set<number>();
   const cursors = new Set<string>();
   const unchecked = new Set(expected);
-  const page = async (cursor: string | null) => {
+  let cursor: string | null = null;
+  do {
+    signal.throwIfAborted();
     const expectedIds = [...unchecked].slice(0, DMX_SALE_MAX_QUANTITY);
     const params = new URLSearchParams({ wallet: owner });
     if (cursor) params.set('cursor', cursor);
     if (expectedIds.length) params.set('expectedIds', expectedIds.join(','));
-    const data = await get(`${DMX_SALE_PATHS.inventory}?${params}`, signal);
-    if (typeof data.observedBlock !== 'number' || !Number.isSafeInteger(data.observedBlock) || data.observedBlock < 0 ||
-      !Array.isArray(data.items) || !data.items.every(item => record(item) && isTarotTokenId(item.tokenId)) ||
-      !(data.nextCursor === null || typeof data.nextCursor === 'string' && data.nextCursor.length > 0 && data.nextCursor.length <= 4096)) {
+    if (anchor?.hash) {
+      params.set('blockNumber', String(anchor.number));
+      params.set('blockHash', anchor.hash);
+      if (!cursor) params.set('expectedOnly', 'true');
+    }
+    const {response, value} = await requestEthereumJson(`${DMX_SALE_PATHS.inventory}?${params}`, {signal});
+    if (!response.ok || !record(value)) {
+      const code = record(value) && record(value.error) ? value.error.code : undefined;
+      if ((response.status === 409 && code === 'aborted') || (anchor?.hash && response.status === 400 && code === 'invalid-argument')) return null;
+      throw new Error('Couldn’t load the Sepolia card sale. Please try again.');
+    }
+    const hash = value.observedBlockHash;
+    if (typeof value.observedBlock !== 'number' || !Number.isSafeInteger(value.observedBlock) || value.observedBlock < 0 ||
+      hash !== undefined && !validHash(hash) ||
+      !Array.isArray(value.items) || !value.items.every(item => record(item) && isTarotTokenId(item.tokenId)) ||
+      !(value.nextCursor === null || typeof value.nextCursor === 'string' && value.nextCursor.length > 0 && value.nextCursor.length <= 4096)) {
       throw new Error('Invalid Sepolia card inventory.');
     }
-    observedBlock = Math.min(observedBlock, data.observedBlock);
+    const pageHash = typeof hash === 'string' ? hash.toLowerCase() : undefined;
+    if (anchor && (anchor.number !== value.observedBlock || anchor.hash !== pageHash)) return null;
     for (const id of expectedIds) unchecked.delete(id);
-    for (const { tokenId } of data.items) {
+    for (const {tokenId} of value.items) {
       ids.add(tokenId);
       unchecked.delete(tokenId);
     }
-    return data.nextCursor;
-  };
-  let cursor = await page(null);
-  while (cursor) {
-    if (cursors.has(cursor)) throw new Error('Invalid Sepolia inventory pagination.');
-    cursors.add(cursor);
-    cursor = await page(cursor);
-  }
-  while (unchecked.size) await page(null);
-  return { ids: [...ids], observedBlock };
+    const expectedOnly: boolean = anchor !== undefined && cursor === null;
+    anchor = {number: value.observedBlock, hash: pageHash};
+    cursor = expectedOnly ? null : value.nextCursor;
+    if (cursor) {
+      if (cursors.has(cursor)) throw new Error('Invalid Sepolia inventory pagination.');
+      cursors.add(cursor);
+    }
+  } while (cursor || unchecked.size);
+  return {ids: [...ids], observedBlock: anchor.number};
 }
 
 function dmxTransaction(config: DmxSaleConfig, quantity: number) {
@@ -93,16 +116,20 @@ export type DmxPurchase = {
   hash: string; quantity: number; submittedAt: number; cardIds: number[]; settled: boolean;
   blockNumber?: number; blockHash?: string; nonce?: string; replacementHash?: string; failed?: boolean;
   replacementEnvelopeHash?: string; consumedBy?: string;
-  submissionBlock?: number; requestId?: string; sender?: string; envelopeHash?: string; manualPaymentFor?: string;
+  eventOrdinal?: number; journalEvent?: number;
+  walletHash?: string;
+  submissionBlock?: number; submissionBlockHash?: string; submissionNonceFloor?: string; requestId?: string; sender?: string; envelopeHash?: string; manualPaymentFor?: string;
 };
 export const dmxTrackingLifetime = 24 * 60 * 60_000;
 
-type OwnedSnapshot = { ids: number[]; observedBlock: number };
+type OwnedSnapshot = { ids: number[]; observedBlock: number; receiptCheck?: { ids: number[]; block: number } };
 
 export function readDmxOwned(scope: string): OwnedSnapshot | undefined {
   const saved = readEthereumStorage<OwnedSnapshot>(`${scope}:owned`);
   return saved && Array.isArray(saved.ids) && saved.ids.every(isTarotTokenId) &&
-    Number.isSafeInteger(saved.observedBlock) && saved.observedBlock >= 0 ? saved : undefined;
+    Number.isSafeInteger(saved.observedBlock) && saved.observedBlock >= 0 &&
+    (saved.receiptCheck === undefined || Array.isArray(saved.receiptCheck?.ids) && saved.receiptCheck.ids.every(isTarotTokenId) &&
+      Number.isSafeInteger(saved.receiptCheck.block) && saved.receiptCheck.block >= 0) ? saved : undefined;
 }
 
 export function reconcileDmxOwnership(owned: OwnedSnapshot, purchases: DmxPurchase[], previous?: OwnedSnapshot): OwnedSnapshot {
@@ -111,11 +138,31 @@ export function reconcileDmxOwnership(owned: OwnedSnapshot, purchases: DmxPurcha
   return { ids: dmxInventoryOrder([...newer, ...owned.ids], purchases.flatMap(p => p.cardIds)), observedBlock: owned.observedBlock };
 }
 
-export function saveDmxPurchase(scope: string, hash: string, purchase: DmxPurchase | null) {
-  writeEthereumStorage(`${scope}:purchase:${hash}`, purchase);
+export function dmxPurchaseKey(row: Pick<DmxPurchase, 'hash' | 'journalEvent'>): string {
+  return row.journalEvent ? `${row.hash}#${row.journalEvent}` : row.hash;
 }
 
-type PaymentIdentity = { sender: string; nonce: string; envelopeHash: string };
+export function saveDmxPurchase(scope: string, key: string, purchase: DmxPurchase | null, requirePersistence = false) {
+  writeEthereumStorage(`${scope}:purchase:${purchase ? dmxPurchaseKey(purchase) : key}`, purchase, requirePersistence);
+}
+
+export function persistDmxReceipt(scope: string, previous: DmxPurchase | undefined, next: DmxPurchase, requirePersistence = false) {
+  const priorIds = previous?.cardIds ?? [];
+  if (priorIds.join(',') !== next.cardIds.join(',') || next.settled && !previous?.settled && next.cardIds.length) {
+    const owned = readDmxOwned(scope) ?? {ids: [], observedBlock: 0};
+    const receiptBlock = next.blockNumber ?? previous?.blockNumber ?? 0;
+    const ids = receiptBlock > owned.observedBlock
+      ? [...new Set([...next.cardIds, ...owned.ids.filter(id => !priorIds.includes(id))])] : owned.ids;
+    const receiptCheck = {ids: [...new Set([...(owned.receiptCheck?.ids ?? []), ...priorIds, ...next.cardIds])],
+      block: Math.max(owned.receiptCheck?.block ?? 0, receiptBlock)};
+    writeEthereumStorage(`${scope}:owned`, {...owned, ids, receiptCheck}, requirePersistence);
+  }
+  saveDmxPurchase(scope, next.hash, next, requirePersistence);
+}
+
+export type DmxPaymentIdentity = { sender: string; nonce: string; envelopeHash: string;
+  delivery?: {blockHash: string; blockNumber: number; ordinal: number; groups: number[][]} };
+type PaymentIdentity = DmxPaymentIdentity;
 
 function normalizeRelayerReplacement(order: DmxPurchase, buyer: string): DmxPurchase {
   if (!order.sender || order.sender === buyer || !order.replacementHash || order.replacementHash === order.hash ||
@@ -131,13 +178,52 @@ function sameSenderNonce(order: DmxPurchase, buyer: string, identity?: PaymentId
     BigInt(order.nonce) === BigInt(identity.nonce);
 }
 
-export function dmxOwnsPayment(order: DmxPurchase, hash: string, buyer: string, identity?: PaymentIdentity): boolean {
-  if (order.hash === hash) return true;
+type DmxTransport = Partial<Pick<DmxPaymentIdentity, 'sender' | 'nonce' | 'envelopeHash'>>;
+
+export function dmxSameEnvelope(original: DmxTransport, candidate: DmxTransport): boolean {
+  return !!original.sender && original.sender === candidate.sender && !!original.nonce && !!candidate.nonce &&
+    BigInt(original.nonce) === BigInt(candidate.nonce) && !!original.envelopeHash && original.envelopeHash === candidate.envelopeHash;
+}
+
+export type DmxEventEvidence = {blockHash: string; groups?: number[][]; cardIds?: number[]};
+
+export function dmxMatchesEvent(row: DmxPurchase, hash: string, ordinal?: number, evidence?: DmxEventEvidence): boolean | undefined {
+  if ((row.replacementHash ?? row.hash) !== hash) return false;
+  if (evidence && (!row.blockHash || row.blockHash !== evidence.blockHash)) return undefined;
+  const sameCards = (cards: number[]) => cards.length === row.cardIds.length && cards.every((id, i) => row.cardIds[i] === id);
+  let recorded = row.eventOrdinal;
+  if (!row.failed && row.cardIds.length === row.quantity) {
+    if (evidence?.groups) {
+      const index = evidence.groups.findIndex(sameCards);
+      if (index < 0 || recorded !== undefined && recorded !== index + 1) return undefined;
+      recorded = index + 1;
+    }
+    if (evidence?.cardIds) {
+      const matches = sameCards(evidence.cardIds);
+      if (recorded && ordinal && matches !== (recorded === ordinal)) return undefined;
+      return matches;
+    }
+  }
+  if (!ordinal) return true;
+  return recorded === undefined ? undefined : ordinal === recorded;
+}
+
+export function dmxOwnsPayment(order: DmxPurchase, hash: string, buyer: string, identity?: PaymentIdentity, event?: DmxEventEvidence & {ordinal?: number}): boolean {
   const prior = normalizeRelayerReplacement(order, buyer);
+  const delivery = identity?.delivery ?? event;
+  if (delivery && (prior.replacementHash ?? prior.hash) === hash) {
+    if (prior.settled && !prior.failed && prior.blockHash === delivery.blockHash && prior.cardIds.length === prior.quantity) {
+      const same = dmxMatchesEvent(prior, hash, delivery.ordinal, delivery);
+      if (same !== undefined) return same;
+    }
+    const groups = delivery.groups;
+    if (!prior.settled && groups && delivery.ordinal && groups[delivery.ordinal - 1]?.length !== prior.quantity &&
+      groups.filter(g => g.length === prior.quantity).length === 1) return false;
+  }
+  if (order.hash === hash || order.walletHash === hash) return true;
   if (prior.consumedBy) return false;
   if (prior.replacementHash === hash) return true;
-  return !!identity && sameSenderNonce(prior, buyer, identity) &&
-    (!prior.sender || prior.sender === buyer || prior.envelopeHash === identity.envelopeHash);
+  return !!identity && (dmxSameEnvelope(prior, identity) || sameSenderNonce(prior, buyer, identity) && (!prior.sender || prior.sender === buyer));
 }
 
 export function dmxUnattributedRelayer(order: DmxPurchase, buyer: string, identity?: PaymentIdentity, candidateHash?: string): boolean {
@@ -149,12 +235,17 @@ export function dmxUnattributedRelayer(order: DmxPurchase, buyer: string, identi
   return !prior.settled && prior.envelopeHash !== identity.envelopeHash;
 }
 
-export function readDmxPurchase(scope: string, hash: string): DmxPurchase | undefined {
-  const row = readEthereumStorage<DmxPurchase>(`${scope}:purchase:${hash}`);
-  if (row && validHash(hash) && row.hash === hash && Number.isSafeInteger(row.submittedAt) &&
+export function readDmxPurchase(scope: string, key: string): DmxPurchase | undefined {
+  const row = readEthereumStorage<DmxPurchase>(`${scope}:purchase:${key}`);
+  if (row && validHash(row.hash) && dmxPurchaseKey(row) === key && Number.isSafeInteger(row.submittedAt) &&
+    (row.walletHash === undefined || validHash(row.walletHash)) &&
     Number.isSafeInteger(row.quantity) && row.quantity >= 1 && row.quantity <= DMX_SALE_MAX_QUANTITY &&
+    (row.eventOrdinal === undefined || Number.isSafeInteger(row.eventOrdinal) && row.eventOrdinal > 0) &&
+    (row.journalEvent === undefined || row.journalEvent === row.eventOrdinal) &&
     typeof row.settled === 'boolean' && Array.isArray(row.cardIds) && row.cardIds.length <= row.quantity &&
     row.cardIds.every(isTarotTokenId) &&
+    (row.submissionBlockHash === undefined || validHash(row.submissionBlockHash) && Number.isSafeInteger(row.submissionBlock)) &&
+    (row.submissionNonceFloor === undefined || typeof row.submissionNonceFloor === 'string' && /^0x[0-9a-f]{1,16}$/i.test(row.submissionNonceFloor)) &&
     (row.nonce === undefined || typeof row.nonce === 'string' && /^0x[0-9a-f]{1,16}$/.test(row.nonce)) &&
     (row.sender === undefined || address(row.sender) === row.sender) &&
     (row.envelopeHash === undefined || validHash(row.envelopeHash)) &&
@@ -182,7 +273,7 @@ function dmxInventoryOrder(ids: number[], recent: number[]): number[] {
   return [...new Set([...recent.filter(id => owned.has(id)), ...ids])];
 }
 
-type ReceiptObservation = Pick<DmxPurchase, 'cardIds' | 'settled' | 'blockNumber' | 'blockHash' | 'nonce' |
+type ReceiptObservation = Pick<DmxPurchase, 'cardIds' | 'settled' | 'blockNumber' | 'blockHash' | 'nonce' | 'eventOrdinal' |
   'replacementHash' | 'replacementEnvelopeHash' | 'consumedBy' | 'failed' | 'sender' | 'envelopeHash'>;
 
 function hexNumber(value: unknown): number | null {
@@ -235,8 +326,8 @@ function purchaseGroups(config: DmxSaleConfig, buyer: string, receipt: Record<st
   return transfers.length ? null : groups;
 }
 
-export function dmxReceiptPurchaseQuantities(config: DmxSaleConfig, buyer: string, receipt: unknown): number[] | null {
-  return record(receipt) ? purchaseGroups(config, buyer, receipt)?.map(ids => ids.length) ?? null : null;
+export function dmxReceiptGroups(config: DmxSaleConfig, buyer: string, receipt: unknown): number[][] | null {
+  return record(receipt) ? purchaseGroups(config, buyer, receipt) : null;
 }
 
 export function dmxEnvelopeHash(to: string | null, data: string, value: string): string {
@@ -244,12 +335,20 @@ export function dmxEnvelopeHash(to: string | null, data: string, value: string):
 }
 
 export function verifyDmxPurchaseReceipt(provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
-  quantity: number, hash: string, receipt: unknown, requirePurchase = true): Promise<ReceiptObservation | undefined> {
-  return observePurchaseReceipt(provider, config, buyer, quantity, hash, receipt, requirePurchase ? 'required' : 'candidate');
+  quantity: number, hash: string, receipt: unknown, requirePurchase = true, ordinal?: number): Promise<ReceiptObservation | undefined> {
+  return observePurchaseReceipt(provider, config, buyer, quantity, hash, receipt, requirePurchase ? 'required' : 'candidate', ordinal);
+}
+
+export async function verifyDmxNoDelivery(provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
+  quantity: number, hash: string, receipt: unknown) {
+  const groups = dmxReceiptGroups(config, buyer, receipt);
+  if (!groups || groups.length) return;
+  const proof = await observePurchaseReceipt(provider, config, buyer, quantity, hash, receipt, 'wallet');
+  return proof?.settled && proof.failed ? proof : undefined;
 }
 
 async function observePurchaseReceipt(provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
-  quantity: number, hash: string, receipt: unknown, mode: 'required' | 'candidate' | 'wallet'): Promise<ReceiptObservation | undefined> {
+  quantity: number, hash: string, receipt: unknown, mode: 'required' | 'candidate' | 'wallet', ordinal?: number): Promise<ReceiptObservation | undefined> {
   if (!record(receipt) || receipt.transactionHash !== hash || !validHash(receipt.blockHash) ||
     typeof receipt.blockNumber !== 'string' || !/^0x[0-9a-f]+$/i.test(receipt.blockNumber) || !Array.isArray(receipt.logs)) {
     throw new Error('Invalid Sepolia transaction receipt.');
@@ -259,8 +358,10 @@ async function observePurchaseReceipt(provider: EIP1193Provider, config: DmxSale
   if (!record(canonical) || !validHash(canonical.hash)) return;
   if (canonical.hash !== receipt.blockHash) return { cardIds: [], settled: false, failed: false, blockNumber: undefined, blockHash: undefined };
   if (receipt.status !== '0x1' && receipt.status !== '0x0') throw new Error('Invalid transaction status.');
-  const matches = purchaseGroups(config, buyer, receipt)?.filter(ids => ids.length === quantity);
-  const cardIds = matches && matches.length <= 1 ? matches[0] ?? [] : null;
+  const groups = purchaseGroups(config, buyer, receipt);
+  if (ordinal !== undefined && groups?.[ordinal - 1]?.length !== quantity) return;
+  const matches = groups?.filter(ids => ids.length === quantity);
+  const cardIds = ordinal !== undefined ? groups![ordinal - 1] : matches && matches.length <= 1 ? matches[0] ?? [] : null;
   if (mode === 'required' && receipt.status === '0x1' && !cardIds?.length) throw new Error('Couldn’t verify the purchased cards.');
   if (!cardIds) return;
   const blockNumber = hexNumber(receipt.blockNumber);
@@ -271,7 +372,7 @@ async function observePurchaseReceipt(provider: EIP1193Provider, config: DmxSale
     if (!settled || !await confirmAbsentPurchase(provider, config, buyer, hash, receipt)) return;
     failed = true;
   }
-  return { cardIds, settled, failed,
+  return { cardIds, settled, failed, ...(groups && groups.length > 1 && cardIds.length ? {eventOrdinal: groups.indexOf(cardIds) + 1} : {}),
     blockNumber, blockHash: receipt.blockHash.toLowerCase() };
 }
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -53,18 +54,28 @@ export async function checkCredentials(credentialRoot, fetchStatus = request) {
   return { reservedCredentialStatus, unaffectedCredentialStatus, reservedPrepareStatus };
 }
 
-async function checkFrontend() {
-  const response = await request(shop + salePath, {headers: {Accept: 'text/html', 'Sec-Fetch-Mode': 'navigate'}});
-  assert.ok(response.ok && /text\/html/i.test(response.headers.get('content-type')), 'Sale navigation failed');
-  const html = await response.text();
+function storefrontEntry(html) {
   const entry = html.match(/<script\b[^>]*\btype="module"[^>]*\bsrc="(\/assets\/[A-Za-z0-9._-]+\.js)"/i)?.[1];
   assert.ok(entry, 'Storefront entry bundle missing');
-  const bundle = await request(shop + entry);
+  return entry;
+}
+
+function testedStorefront() {
+  const bundle = storefrontEntry(readFileSync(resolve(root, 'dist/index.html'), 'utf8'));
+  const bytes = readFileSync(resolve(root, 'dist', bundle.slice(1)));
+  return {bundle, sha256: createHash('sha256').update(bytes).digest('hex')};
+}
+
+export async function checkFrontend(expected, fetchPage = request) {
+  const response = await fetchPage(shop + salePath, {headers: {Accept: 'text/html', 'Sec-Fetch-Mode': 'navigate'}});
+  assert.ok(response.ok && /text\/html/i.test(response.headers.get('content-type')), 'Sale navigation failed');
+  const entry = storefrontEntry(await response.text());
+  assert.equal(entry, expected.bundle, 'Live page references a different storefront build');
+  const bundle = await fetchPage(shop + entry);
   assert.ok(bundle.ok, 'Storefront entry bundle unavailable');
-  const source = await bundle.text();
-  assert.ok(source.includes(salePath) && source.includes('dmx-sale-mint') && source.includes(cover),
-    'Production bundle does not contain the testnet sale and DMX cover');
-  return { routeStatus: response.status, bundle: entry };
+  const sha256 = createHash('sha256').update(Buffer.from(await bundle.arrayBuffer())).digest('hex');
+  assert.equal(sha256, expected.sha256, 'Live storefront bundle differs from the tested build');
+  return {routeStatus: response.status, bundle: entry, expectedSha256: expected.sha256, sha256};
 }
 
 export async function checkPurchaseControls(page, available) {
@@ -91,19 +102,23 @@ export async function checkPurchaseControls(page, available) {
   return {maximumSelectable: maximum, displayedPriceVerified: available > 0, inventoryConnectActionVerified: available === 0};
 }
 
-async function checkBrowser(controller) {
-  const {chromium} = await import(process.env.DMX_PLAYWRIGHT_MODULE || 'playwright');
+async function checkBrowser(controller, expected) {
+  const {chromium} = process.env.DMX_PLAYWRIGHT_MODULE
+    ? await import(process.env.DMX_PLAYWRIGHT_MODULE) : await import('playwright');
   const browser = await chromium.launch({headless: true, executablePath: process.env.DMX_HEADLESS_CHROMIUM});
   try {
     const context = await browser.newContext({serviceWorkers: 'block'});
     await context.route('**/*', route => ['GET', 'HEAD', 'OPTIONS'].includes(route.request().method())
       ? route.continue() : route.abort('blockedbyclient'));
     const page = await context.newPage();
-    const [configResponse, response] = await Promise.all([
+    const [configResponse, bundle, response] = await Promise.all([
       page.waitForResponse(res => res.url() === api + DMX_SALE_PATHS.config && res.request().method() === 'GET' && res.ok()),
+      page.waitForResponse(res => res.url() === shop + expected.bundle && res.request().resourceType() === 'script'),
       page.goto(shop + salePath, {waitUntil: 'domcontentloaded'}),
     ]);
     assert.equal(response?.status(), 200, 'Live sale route failed in Chromium');
+    assert.ok(bundle.ok(), 'Browser could not load the expected storefront bundle');
+    assert.equal(createHash('sha256').update(await bundle.body()).digest('hex'), expected.sha256, 'Browser received a different storefront build');
     const config = await configResponse.json();
     assert.ok(config.chainId === 11155111 && config.collectionAddress === collection &&
       config.controllerAddress === controller && config.saleOpen === true, 'Browser received an unexpected sale configuration');
@@ -185,8 +200,9 @@ if (import.meta.main) {
       console.log(JSON.stringify(await checkCredentials(credentialRoot)));
     } else {
       assert.ok(isAddress(values.controller ?? '') && values.controller.toLowerCase() !== zeroAddress, 'Provide --controller with the confirmed Sepolia sale controller');
+      const expected = testedStorefront();
       const [sale, storefront, browser, claims] = await Promise.all([
-        checkSale(values.controller.toLowerCase()), checkFrontend(), checkBrowser(values.controller.toLowerCase()), checkCredentials(credentialRoot),
+        checkSale(values.controller.toLowerCase()), checkFrontend(expected), checkBrowser(values.controller.toLowerCase(), expected), checkCredentials(credentialRoot),
       ]);
       const result = { checkedAt: new Date().toISOString(), ...sale, storefront, browser, claims, broadcasts: 0 };
       save('acceptance-' + Date.now(), result);

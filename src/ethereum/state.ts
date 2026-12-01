@@ -66,18 +66,27 @@ const storageFallbacks = new WeakMap<Window, Map<string, { value: unknown; basel
 const storageSnapshots = new WeakMap<Window, Map<string, string | null>>();
 const activeOperations = new WeakMap<Window, Map<string, { label: string }>>();
 
-export async function withEthereumSubmissionLock<T>(scope: string, run: () => T,
-  options: {signal?: AbortSignal; allowUnlocked?: boolean} = {}): Promise<T> {
+async function withEthereumSubmissionLock<T>(scope: string, run: () => T): Promise<T> {
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  if (typeof locks?.request !== 'function') throw new Error('This browser cannot safely coordinate wallet transactions. Update your browser and try again.');
+  return locks.request(`ethereum111k-submission:${scope}`, {}, run);
+}
+
+export async function withDmxJournalLock<T>(scope: string, run: () => T,
+  options: {signal?: AbortSignal; allowUnlocked?: boolean; onBusy?: () => T} = {}): Promise<T> {
   const commit = () => {
     options.signal?.throwIfAborted();
     return run();
   };
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
   if (typeof locks?.request !== 'function') {
     if (options.allowUnlocked) return commit();
     throw new Error('This browser cannot safely coordinate wallet transactions. Update your browser and try again.');
   }
-  return locks.request(`ethereum111k-submission:${scope}`, {signal: options.signal}, commit);
+  const name = `dmx-journal:${scope}`;
+  const {onBusy} = options;
+  return onBusy ? locks.request(name, {ifAvailable: true}, lock => lock ? commit() : onBusy())
+    : locks.request(name, {signal: options.signal}, commit);
 }
 
 export async function runEthereumOperation<T>(scope: string, label: string, run: () => Promise<T>): Promise<T> {
@@ -142,13 +151,16 @@ export function writeEthereumStorage(key: string, value: unknown, requirePersist
   window.dispatchEvent(new window.CustomEvent(STORAGE_CHANGED_EVENT, { detail: key }));
 }
 
-export function subscribeEthereumStorage(key: string, listener: () => void, prefixes: readonly string[] = []): () => void {
+export function subscribeEthereumStorage(key: string, listener: (changedKey?: string, fromPeer?: boolean) => void, prefixes: readonly string[] = []): () => void {
   const matches = (value: unknown) => typeof value === 'string' && (value === key || prefixes.some(prefix => value.startsWith(prefix)));
-  const changed = (event: Event) => { if (matches((event as CustomEvent<string>).detail)) listener(); };
+  const changed = (event: Event) => {
+    const changedKey = (event as CustomEvent<string>).detail;
+    if (matches(changedKey)) listener(changedKey);
+  };
   const storage = (event: StorageEvent) => {
     if (event.key !== null && (!event.key.startsWith(STORAGE_PREFIX) || !matches(event.key.slice(STORAGE_PREFIX.length)))) return;
     try { if (event.storageArea && event.storageArea !== window.localStorage) return; } catch { return; }
-    listener();
+    listener(event.key?.slice(STORAGE_PREFIX.length), true);
   };
   window.addEventListener(STORAGE_CHANGED_EVENT, changed);
   window.addEventListener('storage', storage);
