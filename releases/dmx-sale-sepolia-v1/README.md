@@ -9,3 +9,5 @@ The [opening transaction](https://sepolia.etherscan.io/tx/0x09b82ad75948c9a548ac
 [Contract deployment and ownership](deployment.json) · [Application release and tests](application.json) · [Live acceptance](acceptance.json) · [Operations guide](../../scripts/dmx-sale/README.md)
 
 The [storefront recovery update](storefront-recovery.json) added purchase tracking across lost wallet replies and replacements, immediate mined-revert feedback, and inventory access after sellout. Its live bundle matched the tested artifact.
+
+The follow-up storefront release `32a59ea3-f892-4cb7-b26d-11ae6071755c` (source `cabfccdc`) prevents a tracked payment from being assigned to a second order and recognizes confirmed smart-wallet deliveries. All 6,083 storefront tests passed. On 1 December 2026 the live bundle matched SHA-256 `66b7de7a312029cfa498c6b1828a3f7deb377abc217454406f9f108246e6781f`. Live acceptance observed 499 cards available at Sepolia block 12,250,564 and broadcast zero transactions.
