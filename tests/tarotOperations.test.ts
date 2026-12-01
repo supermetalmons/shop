@@ -17,6 +17,8 @@ import { verifyTarotMedia } from '../scripts/tarot/media.ts';
 import { withMetadataLock } from '../scripts/ethereum-metadata/lock.ts';
 import { encodeAbi } from '../shared/ethereum/abi.ts';
 import { tarotCodeHashInput } from '../shared/ethereum/tarot.ts';
+import sepoliaSale from '../releases/dmx-sale-sepolia-v1/deployment.json' with { type: 'json' };
+import reservedIds from '../releases/dmx-mainnet-claim-revocation-v1/disabled-ids.json' with { type: 'json' };
 
 const contract = `0x${'12'.repeat(20)}`;
 const replacementContract = `0x${'23'.repeat(20)}`;
@@ -178,14 +180,18 @@ for (const file of ['layers/86.webp', 'heroes/777.webp', 'holo.webp']) {
   });
 }
 
-function rebindFixture(t: TestContext) {
+function rebindFixture(t: TestContext, sourceContract = contract) {
   const root = mkdtempSync(join(tmpdir(), 'dmx-rebind-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const sourceDirectory = join(root, '.operations', 'dmx-sepolia-v2');
   const directory = join(root, '.operations', 'dmx-sepolia-v3');
   const deploymentDirectory = join(root, '.operations', 'deployment');
   const sourcePin = join(root, 'releases', 'dmx-sepolia-v2', 'credential-set.json');
-  const source = createTarotClaimLinks(sourceDirectory, contract, root);
+  const source = createTarotClaimLinks(sourceDirectory, sourceContract, root);
+  if (sourceContract === sepoliaSale.collection) {
+    source.createdAtMs = Date.UTC(2026, 10, 25);
+    writeFileSync(join(sourceDirectory, 'claim-links.private.json'), json(source));
+  }
   mkdirSync(dirname(sourcePin), { recursive: true });
   writeFileSync(sourcePin, json({ ...tarotCredentialPin(source), verifiedAt: new Date().toISOString() }));
   mkdirSync(deploymentDirectory, { mode: 0o700 });
@@ -277,6 +283,46 @@ test('rebind resumes partial database writes and a journal-only local preparatio
   assert.deepEqual(f.target(), target);
   assert.deepEqual(f.rows(replacementContract).slice(0, partial.length), partial);
   verifyTarotCredentials(target, f.rows(replacementContract), true);
+});
+
+test('sale replacement inserts the reserved codes already fenced and pins the inherited policy across retries', async t => {
+  const f = rebindFixture(t, sepoliaSale.collection);
+  const reserved = new Set(reservedIds);
+  const sourceRows = f.rows(f.source.contractAddress);
+  const sourcePin = join(f.root, TAROT_CREDENTIAL_PIN_PATH);
+  mkdirSync(dirname(sourcePin), {recursive: true});
+  const originalPin = readFileSync(f.sourcePin, 'utf8');
+  writeFileSync(sourcePin, originalPin);
+  const targetPin = 'releases/dmx-sepolia-v4/credential-set.json';
+  const options = {...f.options, sourcePin, targetPin};
+  let writes = 0;
+  const interrupt = {...f.adapter, executeCommand(sql: string) {
+    if (++writes === 3) throw new Error('Synthetic interruption');
+    f.adapter.executeCommand(sql);
+  }};
+  await assert.rejects(rebindTarotCredentials(options, interrupt), /Synthetic interruption/);
+  const verifyFence = () => {
+    for (const row of f.rows(replacementContract)) {
+      assert.equal(row.revoked_at_ms, reserved.has(Number(row.token_id)) ? f.target().createdAtMs : null);
+    }
+  };
+  verifyFence();
+  await rebindTarotCredentials(options, f.adapter);
+  verifyFence();
+  assert.equal(f.rows(replacementContract).filter(row => row.revoked_at_ms !== null).length, 499);
+  assert.deepEqual(f.rows(f.source.contractAddress), sourceRows);
+  assert.deepEqual(f.target().links, f.source.links);
+  assert.equal(readFileSync(sourcePin, 'utf8'), originalPin);
+  const pin = JSON.parse(readFileSync(join(f.root, targetPin), 'utf8'));
+  assert.equal(pin.saleFence, 'dmx-sale-sepolia-v1');
+  assertTarotCredentialPin(f.target(), pin);
+  assert.throws(() => assertTarotCredentialPin({...f.target(), saleFence: undefined}, pin));
+  assert.throws(() => assertTarotCredentialPin(f.source, {...JSON.parse(originalPin), saleFence: 'dmx-sale-sepolia-v1'}));
+  assert.throws(() => assertExistingTarotCredentialPin({...f.source, saleFence: 'dmx-sale-sepolia-v1'}, f.root, targetPin));
+  await assert.rejects(rebindTarotCredentials({...options, targetPin: 'releases/other/credential-set.json'}, f.adapter), /changed after freezing/);
+  f.database.prepare('UPDATE tarot_claim_codes SET revoked_at_ms=revoked_at_ms+1 WHERE contract_address=? AND token_id=?')
+    .run(f.source.contractAddress, reservedIds[0]);
+  await assert.rejects(rebindTarotCredentials(options, f.adapter), /conflict/);
 });
 
 test('rebind refuses missing or mismatched source pins, incomplete and revoked source rows before target writes', async t => {

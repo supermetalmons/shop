@@ -12,11 +12,12 @@ import { matchingRuntime } from '../../onchain/ethereum/scripts/pre111k-deployme
 import { admin, chainState, collection, collectionAbi, confirmedBlock, digest, ids, idsHash, provider,
   release, root, safeFailure, sameBlock } from './sepolia.mjs';
 import { directory, has, readCredentialState, record, save, verifyFence } from './credentials.mjs';
+import { appendReplacement, inspectAttempts, latestProof, readAttempts, replacementFees, saveProof, waitForWinner } from './releaseRecovery.mjs';
 import { boundedFees, buildInput, perTxCap, planDeployment, totalCap, transactionGasCap } from './deployment.mjs';
 
 const steps = ['deploy', 'nominate', 'accept', 'open'];
 const price = parseEther('0.001');
-const pause = ms => new Promise(done => setTimeout(done, ms));
+const journal = {has, record, save};
 
 export async function validateRaw(raw, plan, step) {
   const tx = parseTransaction(raw);
@@ -165,82 +166,131 @@ async function checkNonce(client, expected) {
   assert.deepEqual(values, [expected, expected], 'Unexpected or pending deployer nonce; reconcile the original journal');
 }
 
-async function confirmedReceipt(client, hash, raw, nonce) {
-  let nextLookup = Date.now() + 45_000;
-  for (;;) {
-    const receipt = await client.request({method: 'eth_getTransactionReceipt', params: [hash]});
-    if (receipt) {
-      assert.equal(receipt.status, '0x1', 'Transaction reverted; inspect its receipt');
-      const block = await confirmedBlock(client);
-      if (block.number >= BigInt(receipt.blockNumber)) {
-        assert.equal((await client.getBlock({blockNumber: BigInt(receipt.blockNumber)})).hash, receipt.blockHash, 'Receipt reorganized');
-        return receipt;
-      }
-    } else if (Date.now() >= nextLookup) {
-      const pending = await client.request({method: 'eth_getTransactionByHash', params: [hash]});
-      if (!pending) {
-        await checkNonce(client, nonce);
-        assert.equal(await client.getChainId(), 11155111);
-        assert.equal(await client.sendRawTransaction({serializedTransaction: raw}), hash);
-      }
-      nextLookup = Date.now() + 45_000;
-    }
-    await pause(5000);
-  }
+function otherFees(name) {
+  return steps.filter(other => other !== name).reduce((sum, other) => {
+    const highest = readAttempts(other, journal).at(-1);
+    return sum + BigInt(highest?.step.maximumFeeWei ?? 0);
+  }, 0n);
 }
 
-async function runStep(client, name, plan, artifact, eligible) {
-  const index = steps.indexOf(name);
-  const call = callFor(name, plan, artifact, eligible);
-  const request = {account: admin, ...(call.to ? {to: call.to} : {}), data: call.data, value: 0n};
-  const nonce = plan.nonce + index;
-  if (!has(name + '-signed')) {
-    if (index === 0) await initialState(client, eligible);
-    else await verifyAt(client, plan, artifact, eligible, steps[index - 1], await confirmedBlock(client));
-    assert.equal(digest(buildInput().artifact), plan.artifactHash, 'Current build differs from frozen artifact');
-    await checkNonce(client, nonce);
-    const gasPrice = await client.getGasPrice();
-    const fees = name === 'deploy' ? boundedFees(BigInt(plan.gasEstimate), gasPrice) :
-      boundedFees(await client.estimateGas({...request, gas: transactionGasCap}), gasPrice);
-    assert.ok(BigInt(fees.gasPrice) >= gasPrice, 'Network gas price exceeds frozen offer; inspect the fee quote');
-    const block = await client.getBlock();
-    assert.ok(BigInt(fees.gasPrice) >= block.baseFeePerGas, 'Gas price below current base fee');
-    assert.ok(await client.getBalance({address: admin, blockTag: 'pending'}) >= BigInt(fees.maximumFeeWei), 'Insufficient Sepolia ETH');
-    const sum = steps.slice(0, index).reduce((acc, previous) => acc + BigInt(record(previous + '-signed').step.maximumFeeWei), 0n);
-    assert.ok(sum + BigInt(fees.maximumFeeWei) <= totalCap, 'Combined Sepolia fee ceiling exceeded');
-    await client.call({...request, gas: BigInt(fees.gasLimit)});
-    const step = {...fees, nonce, to: call.to, dataHash: keccak256(call.data)};
-    const raw = sign(step, call.data);
+async function validatedAttempts(name, plan, call) {
+  const attempts = readAttempts(name, journal);
+  const nonce = plan.nonce + steps.indexOf(name);
+  for (const [i, attempt] of attempts.entries()) {
+    const {step, raw, hash} = attempt;
+    assert.equal(step.nonce, nonce);
+    assert.equal(step.dataHash, keccak256(call.data));
+    assert.equal(step.to, call.to);
+    assert.equal(hash, keccak256(raw));
     await validateRaw(raw, plan, step);
-    save(name + '-signed', {step, raw, hash: keccak256(raw)});
+    if (i > 0) {
+      const previous = attempts[i - 1];
+      assert.equal(attempt.replaces, previous.hash);
+      const expected = replacementFees(previous.step, BigInt(step.gasPrice), 0n);
+      assert.deepEqual(step, expected, 'Replacement altered the frozen operation');
+    }
   }
-  const {step, raw, hash} = record(name + '-signed');
-  assert.equal(step.dataHash, keccak256(call.data));
-  assert.equal(step.nonce, nonce);
-  assert.equal(step.to, call.to);
-  assert.equal(hash, keccak256(raw));
+  return attempts;
+}
+
+async function verifyPredecessor(client, name, plan, artifact, eligible) {
+  const index = steps.indexOf(name);
+  if (index === 0) await initialState(client, eligible);
+  else await verifyAt(client, plan, artifact, eligible, steps[index - 1], await confirmedBlock(client));
+}
+
+async function simulateStep(client, name, step, call, replacing) {
+  const offered = BigInt(step.gasPrice);
+  const [suggestion, block, balance] = await Promise.all([client.getGasPrice(), client.getBlock(),
+    client.getBalance({address: admin, blockTag: replacing ? 'latest' : 'pending'})]);
+  assert.ok(offered >= suggestion && offered >= block.baseFeePerGas, 'Gas price below current network quote');
+  assert.ok(balance >= BigInt(step.maximumFeeWei), 'Insufficient Sepolia ETH');
+  assert.ok(otherFees(name) + BigInt(step.maximumFeeWei) <= totalCap, 'Combined Sepolia fee ceiling exceeded');
+  const account = {account: admin, ...(call.to ? {to: call.to} : {}), data: call.data, value: 0n};
+  await client.call({...account, gas: BigInt(step.gasLimit), blockTag: 'latest'});
+  assert.equal(await client.getChainId(), 11155111);
+}
+
+async function signedAttempt(plan, step, data) {
+  const raw = sign(step, data);
   await validateRaw(raw, plan, step);
-  const existing = await client.request({method: 'eth_getTransactionByHash', params: [hash]});
-  if (!existing) {
-    await checkNonce(client, nonce);
-    assert.equal(await client.getChainId(), 11155111);
-    assert.equal(await client.sendRawTransaction({serializedTransaction: raw}), hash);
-  }
-  const receipt = await confirmedReceipt(client, hash, raw, nonce);
+  return {step, raw, hash: keccak256(raw)};
+}
+
+async function signFirst(client, name, plan, artifact, eligible, call) {
+  await verifyPredecessor(client, name, plan, artifact, eligible);
+  assert.equal(digest(buildInput().artifact), plan.artifactHash, 'Current build differs from frozen artifact');
+  const nonce = plan.nonce + steps.indexOf(name);
+  await checkNonce(client, nonce);
+  const estimate = name === 'deploy' ? BigInt(plan.gasEstimate) :
+    await client.estimateGas({account: admin, to: call.to, data: call.data, gas: transactionGasCap});
+  const fees = boundedFees(estimate, await client.getGasPrice());
+  const step = {...fees, nonce, to: call.to, dataHash: keccak256(call.data)};
+  await simulateStep(client, name, step, call, false);
+  await checkNonce(client, nonce);
+  save(name + '-signed', await signedAttempt(plan, step, call.data));
+}
+
+async function replacePending(client, name, plan, artifact, eligible, call, attempts, replacement) {
+  await appendReplacement(name, attempts, replacement, otherFees(name), journal, async step => {
+    const status = await inspectAttempts(client, attempts, admin);
+    if (status.winner || status.indexing) return null;
+    await verifyPredecessor(client, name, plan, artifact, eligible);
+    await simulateStep(client, name, step, call, true);
+    const checked = await inspectAttempts(client, attempts, admin);
+    if (checked.winner || checked.indexing) return null;
+    return signedAttempt(plan, step, call.data);
+  });
+}
+
+async function proofAtReceipt(client, name, plan, artifact, eligible, winner) {
+  const {attempt, receipt} = winner;
   assert.equal(receipt.from.toLowerCase(), admin);
-  assert.equal(receipt.to?.toLowerCase() ?? null, call.to);
+  assert.equal(receipt.to?.toLowerCase() ?? null, attempt.step.to);
   if (name === 'deploy') assert.equal(receipt.contractAddress?.toLowerCase(), plan.address);
   const block = await client.getBlock({blockNumber: BigInt(receipt.blockNumber)});
   assert.equal(block.hash, receipt.blockHash, 'Receipt was reorganized before verification');
-  const verified = await verifyAt(client, plan, artifact, eligible, name, block);
-  const result = {hash, nonce, gasUsed: Number(BigInt(receipt.gasUsed)),
+  let through = name;
+  let previousIndex = BigInt(receipt.transactionIndex);
+  for (const later of steps.slice(steps.indexOf(name) + 1)) {
+    const laterCall = callFor(later, plan, artifact, eligible);
+    const laterAttempts = await validatedAttempts(later, plan, laterCall);
+    const receipts = await Promise.all(laterAttempts.map(a =>
+      client.request({method: 'eth_getTransactionReceipt', params: [a.hash]})));
+    const inBlock = receipts.filter((r, i) => {
+      if (r) assert.equal(r.transactionHash, laterAttempts[i].hash, 'Receipt hash mismatch');
+      return r && r.blockHash === receipt.blockHash;
+    });
+    if (!inBlock.length) break;
+    assert.equal(inBlock.length, 1);
+    assert.ok(inBlock[0].status === '0x1' && BigInt(inBlock[0].transactionIndex) > previousIndex);
+    previousIndex = BigInt(inBlock[0].transactionIndex);
+    through = later;
+  }
+  const verified = await verifyAt(client, plan, artifact, eligible, through, block);
+  return {hash: attempt.hash, nonce: attempt.step.nonce, gasUsed: Number(BigInt(receipt.gasUsed)),
     feeWei: (BigInt(receipt.gasUsed) * BigInt(receipt.effectiveGasPrice)).toString(), ...verified};
-  if (!has(name + '-verified')) save(name + '-verified', result);
-  else assert.deepEqual(record(name + '-verified'), result, 'Canonical release evidence changed');
+}
+
+async function runStep(client, name, plan, artifact, eligible, {readOnly = false, replacement} = {}) {
+  const call = callFor(name, plan, artifact, eligible);
+  if (!has(name + '-signed')) {
+    assert.ok(!readOnly && !replacement, 'This step has no signed attempt');
+    await signFirst(client, name, plan, artifact, eligible, call);
+  }
+  let attempts = await validatedAttempts(name, plan, call);
+  if (replacement) {
+    await replacePending(client, name, plan, artifact, eligible, call, attempts, replacement);
+    attempts = await validatedAttempts(name, plan, call);
+  }
+  const winner = await waitForWinner(client, attempts, {address: admin, allowBroadcast: !readOnly,
+    ...(readOnly ? {timeoutMs: 0} : {})});
+  const result = await proofAtReceipt(client, name, plan, artifact, eligible, winner);
+  if (!readOnly) saveProof(name, result, journal);
   return result;
 }
 
-async function run(action) {
+async function run(action, replacement) {
   const eligible = validateBasis();
   const client = provider();
   assert.equal(await client.getChainId(), 11155111);
@@ -249,27 +299,24 @@ async function run(action) {
   const {plan, artifact} = frozenRelease(eligible);
   if (action === 'prepare') return plan;
   if (action === 'verify') {
-    const last = steps.filter(step => has(step + '-verified')).at(-1);
-    assert.ok(last, 'Controller deployment has not been verified');
-    const block = await confirmedBlock(client);
-    const verified = await verifyAt(client, plan, artifact, eligible, last, block);
+    const signed = steps.filter(name => has(name + '-signed'));
+    assert.ok(signed.length, 'Controller deployment has not been signed');
     const transactions = {};
-    for (const name of steps.filter(name => has(name + '-verified'))) {
-      const prior = record(name + '-verified');
-      const receipt = await client.request({method: 'eth_getTransactionReceipt', params: [prior.hash]});
-      assert.ok(receipt?.status === '0x1' && receipt.blockHash === prior.blockHash &&
-        BigInt(receipt.blockNumber) === BigInt(prior.block), 'Release receipt changed; reconcile ' + name);
-      assert.equal((await client.getBlock({blockNumber: BigInt(prior.block)})).hash, prior.blockHash);
-      transactions[name] = prior;
-    }
+    for (const name of signed) transactions[name] = await runStep(client, name, plan, artifact, eligible, {readOnly: true});
+    const block = await confirmedBlock(client);
+    const verified = await verifyAt(client, plan, artifact, eligible, signed.at(-1), block);
     return {chainId: 11155111, collection, controller: plan.address, admin, priceWei: price.toString(), initialCount: plan.count,
       minimumConfirmingSuccessors: 3, verifiedCompiledRuntime: true,
       reservedCount: ids.length, poolSha256: plan.eligibleHash, creationCodeHash: plan.creationCodeHash,
       compilerInputHash: plan.compilerInputHash, ...verified, transactions};
   }
+  if (action === 'replace') {
+    const result = await runStep(client, replacement.name, plan, artifact, eligible, {replacement});
+    return {step: replacement.name, ...result};
+  }
   const end = {deploy: 0, handoff: 2, open: 3}[action];
-  if (action !== 'deploy') assert.ok(has('deploy-verified'), 'Deploy and verify the paused controller first');
-  if (action === 'open') assert.ok(has('accept-verified'), 'Complete and verify ownership handoff first');
+  if (action !== 'deploy') assert.ok(latestProof('deploy', journal), 'Deploy and verify the paused controller first');
+  if (action === 'open') assert.ok(latestProof('accept', journal), 'Complete and verify ownership handoff first');
   const previous = steps.slice(0, end + 1);
   for (const name of previous) {
     const result = await runStep(client, name, plan, artifact, eligible);
@@ -280,10 +327,17 @@ async function run(action) {
 
 if (import.meta.main) {
   try {
-    const [action] = process.argv.slice(2);
-    assert.ok(process.argv.length === 3 && ['prepare','deploy','handoff','open','verify'].includes(action),
-      'Use prepare|deploy|handoff|open|verify');
-    const result = await withMetadataLock(resolve(directory, 'operation.lock'), () => run(action));
+    const [action, name, hash, gasPrice, ...extra] = process.argv.slice(2);
+    let replacement;
+    if (action === 'replace') {
+      assert.ok(steps.includes(name) && /^0x[0-9a-f]{64}$/.test(hash) && /^[1-9][0-9]{0,30}$/.test(gasPrice) && !extra.length,
+        'Use replace STEP PREVIOUS_TRANSACTION_HASH EXACT_GAS_PRICE_WEI');
+      replacement = {name, hash, price: BigInt(gasPrice)};
+    } else {
+      assert.ok(process.argv.length === 3 && ['prepare','deploy','handoff','open','verify'].includes(action),
+        'Use prepare|deploy|handoff|open|verify, or replace STEP HASH GAS_PRICE_WEI');
+    }
+    const result = await withMetadataLock(resolve(directory, 'operation.lock'), () => run(action, replacement));
     console.log(JSON.stringify(result, null, 2));
   } catch (error) {
     console.error(safeFailure(error));

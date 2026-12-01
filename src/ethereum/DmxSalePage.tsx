@@ -1,4 +1,4 @@
-import { type ComponentProps, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentProps, type ReactNode, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ethereumAssetId, formatEtherAmount } from '../../shared/ethereum/protocol';
 import { DMX_SALE_MAX_QUANTITY, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
@@ -8,11 +8,12 @@ import { resolveUpcomingDropRouteByPath } from '../lib/dropConfig';
 import { ShopInventorySection } from '../shop/ui/ShopInventorySection';
 import type { InventoryItem } from '../types';
 import { EthereumWalletPicker } from './EthereumWalletPicker';
-import { dmxBuy, dmxTrackingLifetime, dmxNetwork, dmxPurchaseGas, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, fetchDmxSaleConfig, readDmxOwned, reconcileDmxOwnership, saveDmxPurchase } from './dmxSale';
+import { dmxTrackingLifetime, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, fetchDmxSaleConfig, readDmxOwned, reconcileDmxOwnership, saveDmxPurchase } from './dmxSale';
 import { writeEthereumStorage } from './state';
 import type { EthereumWallet } from './useEthereum111k';
 import { ethereumWalletActionChanged, useEthereumWalletAction } from './useEthereumWalletAction';
-import { ethereumAddress, ethereumOperation, ethereumWalletError } from './wallet';
+import { hasDmxIntent, subscribeDmxIntent, submitDmxPurchase } from './dmxSubmission';
+import { ethereumAddress, ethereumWalletError } from './wallet';
 
 const dropId = 'divination_machina_x_testnet';
 const cover = resolveUpcomingDropRouteByPath('/divination_machina_x')!;
@@ -39,6 +40,7 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
   const scope = owner && config?.controllerAddress ? `dmx-sale:${config.chainId}:${config.collectionAddress}:${config.controllerAddress}:${owner}` : null;
   const inventoryKey = useMemo(() => ['dmx-sale', 'inventory', scope] as const, [scope]);
   const receiptKey = useMemo(() => ['dmx-sale', 'receipts', scope] as const, [scope]);
+  const reconciledScope = useRef<string | null>(null);
   const current = useRef({ wallet, scope, config, showToast });
   useLayoutEffect(() => {
     current.current = { wallet, scope, config, showToast };
@@ -52,10 +54,13 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
     initialDataUpdatedAt: 0,
     queryFn: async ({ signal }) => {
       const purchases = dmxPurchases(scope!);
-      const expected = purchases.filter(p => !p.settled || Date.now() - p.submittedAt < 30 * 60_000).flatMap(p => p.cardIds);
-      const snapshot = await fetchDmxInventory(owner!, [...new Set(expected)], signal);
+      const previous = readDmxOwned(scope!);
+      const receiptsToCheck = reconciledScope.current !== scope || !previous ? purchases
+        : purchases.filter(p => !p.settled || p.blockNumber === undefined || p.blockNumber > previous.observedBlock);
+      const snapshot = await fetchDmxInventory(owner!, [...(previous?.ids ?? []), ...receiptsToCheck.flatMap(p => p.cardIds)], signal);
       signal.throwIfAborted();
       const result = reconcileDmxOwnership(snapshot, dmxPurchases(scope!), readDmxOwned(scope!));
+      if (result.observedBlock === snapshot.observedBlock) reconciledScope.current = scope;
       writeEthereumStorage(`${scope}:owned`, result);
       return result.ids;
     },
@@ -64,8 +69,8 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
   useQuery({
     queryKey: receiptKey, enabled: Boolean(scope && wallet.provider && config?.controllerAddress),
     queryFn: async ({ signal }) => {
-      const purchases = dmxPurchases(scope!).filter(row => !row.settled);
       let lastError: unknown;
+      const purchases = dmxPurchases(scope!).filter(row => !row.settled);
       for (const purchase of purchases.reverse()) {
         signal.throwIfAborted();
         const result = await dmxPurchaseReceipt(wallet.provider!, config!, owner!, purchase).catch(error => { lastError = error; });
@@ -75,6 +80,7 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
         const nextPurchase = { ...purchase, ...result };
         if (!changed && nextPurchase.settled === purchase.settled && nextPurchase.blockHash === purchase.blockHash && nextPurchase.nonce === purchase.nonce) continue;
         saveDmxPurchase(scope!, purchase.hash, nextPurchase);
+        if (nextPurchase.failed && !purchase.failed && current.current.scope === scope) current.current.showToast('The card purchase reverted.');
         if (!changed && result.settled === purchase.settled) continue;
         if (changed) {
           await client.cancelQueries({ queryKey: inventoryKey });
@@ -82,10 +88,10 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
           const previous = client.getQueryData<number[]>(inventoryKey) ?? [];
           const kept = previous.filter(id => !purchase.cardIds.includes(id));
           const next = [...new Set([...result.cardIds, ...kept])];
-          writeEthereumStorage(`${scope}:owned`, { ids: next, observedBlock: readDmxOwned(scope!)?.observedBlock ?? 0 });
+          const priorOwnership = readDmxOwned(scope!);
+          writeEthereumStorage(`${scope}:owned`, { ...priorOwnership, ids: next, observedBlock: priorOwnership?.observedBlock ?? 0 });
           client.setQueryData(inventoryKey, next);
         }
-        if (result.failed && result.settled && current.current.scope === scope) current.current.showToast('The card purchase reverted.');
         void client.invalidateQueries({ queryKey: inventoryKey });
         void client.invalidateQueries({ queryKey: configKey });
       }
@@ -93,7 +99,7 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
       return null;
     },
     refetchInterval: () => {
-      const open = scope ? dmxPurchases(scope).filter(row => !row.settled && (row.cardIds.length || Date.now() - row.submittedAt < dmxTrackingLifetime)) : [];
+      const open = scope ? dmxPurchases(scope).filter(row => !row.settled && (row.cardIds.length || row.nonce || row.blockNumber !== undefined || Date.now() - row.submittedAt < dmxTrackingLifetime)) : [];
       if (!open.length) return false;
       return open.some(row => !row.cardIds.length && Date.now() - row.submittedAt < 30 * 60_000) ? 5_000 : 30_000;
     },
@@ -113,23 +119,30 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
 
   const max = Math.max(1, Math.min(DMX_SALE_MAX_QUANTITY, config?.remaining ?? 1));
   const quantity = Math.min(max, selectedQuantity);
-  async function submit(intent: PurchaseIntent) {
+  const recoveryNeeded = useSyncExternalStore(useCallback(listener => subscribeDmxIntent(scope, listener), [scope]),
+    () => hasDmxIntent(scope), () => false);
+  const [recovering, setRecovering] = useState(false);
+  async function submit(intent: PurchaseIntent, recoverOnly = false) {
     const walletScope = current.current.scope;
     if (!walletScope) return false;
-    const operation = ethereumOperation(() => current.current.wallet, dmxNetwork);
+    if (recoverOnly) setRecovering(true);
     try {
-      const hash = await operation.send(dmxBuy(intent.config, intent.quantity), () => {
-        if (current.current.scope !== walletScope || !current.current.config?.saleOpen) throw new Error('This sale changed. Please try again.');
-        if (current.current.config.remaining < intent.quantity) throw new Error('That quantity is no longer available.');
-      }, dmxPurchaseGas);
-      saveDmxPurchase(walletScope, hash, { hash, submittedAt: Date.now(), quantity: intent.quantity, cardIds: [], settled: false });
-      void client.invalidateQueries({ queryKey: ['dmx-sale', 'receipts', walletScope] });
-      if (current.current.scope === walletScope) current.current.showToast('Mint submitted.');
-      return true;
+      const sent = await submitDmxPurchase({ scope: walletScope, recoverOnly, config: intent.config, quantity: intent.quantity, wallet: () => current.current.wallet,
+        check: () => {
+          if (current.current.scope !== walletScope || !current.current.config || !recoverOnly && !current.current.config.saleOpen) throw new Error('This sale changed. Please try again.');
+          if (!recoverOnly && current.current.config.remaining < intent.quantity) throw new Error('That quantity is no longer available.');
+        },
+        recover: () => window.prompt('Check your previous purchase in your wallet. Enter its transaction hash, or type NOT SENT only if you verified it was never submitted.'),
+      });
+      if (current.current.scope === walletScope) current.current.showToast(sent ? 'Mint submitted.' : 'Tracking your previous mint.');
+      return sent;
     } catch (error) {
       if (current.current.scope === walletScope) current.current.showToast(ethereumWalletError(error));
       return false;
-    } finally { operation.dispose(); }
+    } finally {
+      if (recoverOnly) setRecovering(false);
+      void client.invalidateQueries({ queryKey: ['dmx-sale', 'receipts', walletScope] });
+    }
   }
   const options = {
     wallet, blocked, suspended, config: config && { chainId: config.chainId, contractAddress: config.controllerAddress, enabled: config.saleOpen },
@@ -159,6 +172,8 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
   })) : [], [config, owned.data]);
   const displayOnlyIds = useMemo(() => new Set(cards.map(item => item.id)), [cards]);
   const disabled = blocked || suspended || !config?.saleOpen || !config.remaining || action.pending;
+  const connectForInventory = Boolean(!owner && config?.controllerAddress && (!config.saleOpen || config.remaining === 0));
+  const actionDisabled = recoveryNeeded ? blocked || suspended || recovering || action.pending : connectForInventory ? blocked || suspended || !wallet.ready || wallet.status !== 'disconnected' : disabled;
   const label = `${quantity} ${quantity === 1 ? 'card' : 'cards'}`;
   const status = !config ? (configQuery.isError ? 'Unavailable' : 'Loading…') : !config.controllerAddress ? 'Mint unavailable'
     : config.remaining === 0 ? 'Sold out' : !config.saleOpen ? 'Minting is paused' : `${config.remaining} left`;
@@ -171,13 +186,20 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
         <MintPanelPurchaseFooter hasControls={max > 1}
           info={<><MintPanelTitle title={cover.title} /><div className="mint-panel__remaining">{status}</div></>}
           controls={<form id={formId} className={max > 1 ? 'mint-panel__slider' : 'mint-panel__slider mint-panel__slider--hidden'}
-            onSubmit={event => { event.preventDefault(); if (!disabled) action.start(); }}>
+            onSubmit={event => {
+              event.preventDefault();
+              if (actionDisabled) return;
+              if (connectForInventory) wallet.connect();
+              else if (recoveryNeeded && config) void submit({ config, quantity }, true);
+              else action.start();
+            }}>
             {max > 1 && <MintQuantityControl quantity={quantity} max={max} quantityLabel={label} disabled={disabled} onChange={setQuantity} />}
           </form>}
           actions={<MintPanelActions formId={formId} showStripePaymentButton={false} showMintButton stripePaymentPending={false}
-            submitBusy={action.pending} disabled={disabled} useDiscountMint={false} showQuantitySlider={max > 1}
+            submitBusy={action.pending || recovering} busyLabel={recovering ? 'Checking…' : undefined} disabled={actionDisabled} useDiscountMint={false} showQuantitySlider={max > 1 && !connectForInventory && !recoveryNeeded}
+            actionLabel={connectForInventory ? 'Connect wallet' : recoveryNeeded ? 'Check previous mint' : undefined}
             quantityLabel={label} currencyLabel="ETH" totalPriceLabel={formatEtherAmount(BigInt(config?.priceWei ?? 0) * BigInt(quantity))}
-            totalDiscountPriceLabel="" showPrice={Boolean(config?.controllerAddress)} stripePaymentDisplayPriceLabel={undefined} onStripePayment={async () => {}} />}
+            totalDiscountPriceLabel="" showPrice={Boolean(config?.controllerAddress) && !connectForInventory && !recoveryNeeded} stripePaymentDisplayPriceLabel={undefined} onStripePayment={async () => {}} />}
         />
       </MintPanelFrame>
     </div>

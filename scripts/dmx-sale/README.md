@@ -16,7 +16,7 @@ node scripts/dmx-sale/credentials.mjs drain
 
 The check verifies the verified collection runtime, owner, signer, minting state, current issuance, relayer nonce and full published Sepolia credential fingerprint. The fence freezes an aggregate baseline, sets the revocation timestamp in a single scoped operation, and checks every selected timestamp and every unaffected row. The status probe uses the private Sepolia claim manifest. Pass `--credential-root /path/to/operator-checkout` to acceptance when the private manifest lives in another checkout.
 
-The drain waits for a canonical block with three confirming successors beyond the 10-minute signature window and the 30-second request timeout. The relayer checks credential revocation before both authorization and broadcast. The drain also checks the relayer's latest and pending nonces, and freezes the eligible IDs and exclusion list from confirmed issuance. Repeat interrupted commands against the same journal. The original Sepolia NFC provisioning verifier expects all 777 credentials to be active. Use the sale credential and release checks for the fenced deployment.
+The drain waits for a canonical block with three confirming successors beyond the 10-minute signature window and the 30-second request timeout. The relayer checks credential revocation before both authorization and broadcast. The drain also checks the relayer's latest and pending nonces, and freezes the eligible IDs and exclusion list from confirmed issuance. Repeat interrupted commands against the same journal. Sepolia `tarot:ops verify-codes` and `rebind` verify the 499 reserved IDs against the recorded revocation timestamp and require the other 278 credentials to be active. A replacement inherits the same 499 reserved IDs, applies their revocations at its own frozen credential creation timestamp, and preserves the original 777 NFC links. Follow the [Sepolia credential rebind procedure](../docs/tarot_cards.md#private-credentials) with a distinct target pin.
 
 ## Deploy and open
 
@@ -39,3 +39,17 @@ node scripts/dmx-sale/release.mjs verify
 ```
 
 Save the public output of `verify` as release evidence. Keep the private transaction journals and credential verification inputs under the operation directory. Once open, verification permits sales that were mined during rollout and reconciles the remaining count with issuance in one confirmed block. The admin may close the sale with `setSaleOpen(false)` and nominate a replacement collection owner with `transferCollectionOwnership(address)`. The designated owner must call `acceptOwnership()` on the collection to finish returning custody.
+
+## Pending transactions and reorganizations
+
+Each release step waits up to three minutes for a canonical receipt with three confirming successors. A timeout leaves the signed attempt in the private journal. Rerun the same step to check both the original and any replacements. The runner can rebroadcast the newest journaled bytes when an attempt is missing. It stops on an unknown occupant of the nonce.
+
+To increase a pending transaction’s gas price, explicitly identify the step (`deploy`, `nominate`, `accept` or `open`), its most recent signed hash, and the exact new legacy gas price in wei.
+
+```sh
+npm run dmx-sale:release -- replace STEP PREVIOUS_TRANSACTION_HASH EXACT_GAS_PRICE_WEI
+```
+
+The new price must exceed the previous price by at least 10%, cover the current gas quote, and fit both release fee ceilings. The transaction retains the sender, chain, nonce, destination, payload, value and gas limit. Each nonce contributes its largest signed maximum fee to the combined budget. Repeating a replacement with the same hash and price resumes it while it is the most recent attempt. A subsequent increase names the replacement hash. A superseded request stops for reconciliation.
+
+Either signed transaction can win. The receipt observer checks all known hashes against the canonical chain before accepting the winning receipt. If a previously confirmed transaction is re-included or a different journaled hash wins after a reorganization, rerunning the release step records a new numbered proof alongside earlier evidence. `verify` reads the current canonical proof without signing or broadcasting. Run the corresponding release step to save a revised local proof before publishing updated evidence.

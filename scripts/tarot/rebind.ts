@@ -7,7 +7,7 @@ import { normalizeEthereumAddress } from '../../shared/ethereum/protocol.ts';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
 import {
   assertExistingTarotCredentialPin, assertTarotCredentialPin, assertTarotDeploymentActive, freezeTarotClaimLinks,
-  loadTarotClaimLinks, privateDirectory, provisionTarotCredentials, readTarotCredentials, recordVerifiedTarotCredentials,
+  inheritedTarotSaleFence, loadTarotClaimLinks, privateDirectory, provisionTarotCredentials, readTarotCredentials, recordVerifiedTarotCredentials,
   TAROT_CREDENTIAL_PIN_PATH, tarotCredentialPin, verifyTarotCredentials, writeTarotJsonOnce,
   type TarotClaimLinks, type TarotCredentialDatabase,
 } from './claimLinks.ts';
@@ -103,15 +103,16 @@ function overlaps(left: string, right: string): boolean {
 }
 
 export async function rebindTarotCredentials(options: {
-  sourceDirectory: string; sourcePin: string; deploymentDirectory: string; directory: string; root: string;
+  sourceDirectory: string; sourcePin: string; targetPin?: string; deploymentDirectory: string; directory: string; root: string;
 }, database: TarotCredentialDatabase) {
   const root = resolve(options.root);
   const sourceDirectory = resolve(options.sourceDirectory);
   const directory = resolve(options.directory);
   const sourcePin = resolve(options.sourcePin);
+  const targetPin = resolve(root, options.targetPin ?? TAROT_CREDENTIAL_PIN_PATH);
   const deploymentDirectory = resolve(options.deploymentDirectory);
   if (overlaps(sourceDirectory, directory) || overlaps(directory, sourceDirectory) || overlaps(sourceDirectory, deploymentDirectory) ||
-    sourcePin === resolve(root, TAROT_CREDENTIAL_PIN_PATH)) throw new Error('Rebind source and target must be distinct.');
+    sourcePin === targetPin) throw new Error('Rebind source and target must be distinct.');
   privateDirectory(sourceDirectory, root);
   privateDirectory(directory, root);
   const locks = [resolve(sourceDirectory, 'claim-links.lock'), resolve(directory, 'claim-links.lock'),
@@ -128,7 +129,8 @@ export async function rebindTarotCredentials(options: {
     const sourceManifestSha256 = sha256(json(source));
     const sourcePinSha256 = sha256(json(pin));
     const frozen = { version: 1, sourceContractAddress: source.contractAddress, sourceManifestSha256, sourcePinSha256,
-      targetContractAddress: replacement.contractAddress, targetDeploymentSha256: replacement.identitySha256 };
+      targetContractAddress: replacement.contractAddress, targetDeploymentSha256: replacement.identitySha256,
+      ...(targetPin === resolve(root, TAROT_CREDENTIAL_PIN_PATH) ? {} : { targetPin: relative(root, targetPin) }) };
     const journalPath = resolve(directory, 'credential-rebind.private.json');
     const existing = lstatSync(journalPath, { throwIfNoEntry: false }) ? readJson(journalPath, true) : null;
     if (!existing && lstatSync(resolve(directory, 'claim-links.private.json'), { throwIfNoEntry: false })) {
@@ -137,17 +139,18 @@ export async function rebindTarotCredentials(options: {
     const createdAtMs = existing?.createdAtMs ?? Math.max(Date.now(), source.createdAtMs + 1);
     if (!Number.isSafeInteger(createdAtMs) || Number(createdAtMs) <= source.createdAtMs) throw new Error('Invalid frozen rebind timestamp.');
     const manifest: TarotClaimLinks = { version: 1, chainId: source.chainId, contractAddress: replacement.contractAddress,
-      createdAtMs: Number(createdAtMs), links: source.links.map(({ tokenId, code, url }) => ({ tokenId, code, url })) };
+      createdAtMs: Number(createdAtMs), ...inheritedTarotSaleFence(source),
+      links: source.links.map(({ tokenId, code, url }) => ({ tokenId, code, url })) };
     const journal = { ...frozen, createdAtMs, targetManifestSha256: sha256(json(manifest)) };
     if (existing && (Object.keys(existing).length !== Object.keys(journal).length ||
       Object.entries(journal).some(([key, value]) => existing[key] !== value))) {
       throw new Error('Rebind source or replacement changed after freezing.');
     }
-    assertExistingTarotCredentialPin(manifest, root);
+    assertExistingTarotCredentialPin(manifest, root, targetPin);
     assertTarotDeploymentActive(manifest, database);
     writeTarotJsonOnce(journalPath, journal);
     freezeTarotClaimLinks(directory, manifest, root);
-    provisionTarotCredentials(manifest, database, root);
+    provisionTarotCredentials(manifest, database, root, targetPin);
     const currentSource = loadTarotClaimLinks(sourceDirectory, root);
     if (sha256(json(currentSource)) !== sourceManifestSha256 || sha256(json(readJson(sourcePin))) !== sourcePinSha256 ||
       replacementDeployment(deploymentDirectory).identitySha256 !== replacement.identitySha256) {
@@ -158,7 +161,7 @@ export async function rebindTarotCredentials(options: {
       throw new Error('Target credentials changed during provisioning.');
     }
     assertTarotDeploymentActive(manifest, database);
-    recordVerifiedTarotCredentials(manifest, readTarotCredentials(manifest, database), root);
+    recordVerifiedTarotCredentials(manifest, readTarotCredentials(manifest, database), root, targetPin);
     return { operation: 'rebind', ...tarotCredentialPin(manifest), sourceContractAddress: source.contractAddress,
       privateManifest: resolve(directory, 'claim-links.private.json'), verified: true };
   });

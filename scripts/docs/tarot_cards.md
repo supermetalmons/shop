@@ -454,6 +454,23 @@ closed. Keep the source files and pin through replacement verification and live
 acceptance, then remove them during retirement cleanup. Do not regenerate codes
 for this rollout.
 
+For a replacement of the current Sepolia sale collection, supply the existing
+v3 source pin and a new target pin. Use the same target pin when verifying or
+resuming provisioning.
+
+```sh
+npm run tarot:ops -- rebind --source-directory .operations/dmx-sepolia-v3 --source-pin releases/dmx-sepolia-v3/credential-set.json --deployment-directory <verified-new-collection-release> --directory .operations/dmx-sepolia-v4 --target-pin releases/dmx-sepolia-v4/credential-set.json
+npm run tarot:ops -- verify-codes --directory .operations/dmx-sepolia-v4 --target-pin releases/dmx-sepolia-v4/credential-set.json
+```
+
+Rebind verifies the exact 499 reserved IDs and the original Sepolia revocation
+timestamp against the old rows. It inserts the matching replacement rows already
+revoked, using the replacement credential creation timestamp. The other 278
+codes stay active. The replacement manifest and pin record the inherited policy
+for retries and subsequent replacements. The original 777 physical URLs survive
+every replacement. At application cutover, update the bundle scanner's fixed
+release pin to the verified replacement pin.
+
 The default operator manifest is
 `.operations/dmx-sepolia-v3/claim-links.private.json`, with directory mode 0700
 and file mode 0600. Never publish it, paste its contents into logs, or add it to
@@ -672,6 +689,18 @@ collection metadata, and refresh events. Preserve the original deployment
 evidence and append the renderer deployment and activation records. The
 collection address, credentials, signer, and API deployment block stay unchanged;
 this operation does not require collection replacement or retirement.
+
+On the current Sepolia sale collection, the activation runner verifies the
+sale controller's runtime hash, collection binding, and accepted administrator
+at the same canonical block. Both ownership transfers must be settled. The
+administrator signs a zero-value `setRenderer(address)` transaction to the
+controller. Verification checks that transaction and receipt against the
+controller address and checks the metadata events on the DMX collection.
+Use the same activation commands below for direct and controller ownership.
+Historical direct transactions retain their original signing target. When
+verifying a successful activation from before the sale handoff, the runner
+checks direct ownership at the receipt block and the verified controller
+ownership chain at the current block.
 
 Use the journaled activation runner after deploying and verifying the new
 renderer. Supply the existing collection's frozen release and the new renderer's

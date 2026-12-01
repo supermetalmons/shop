@@ -1,0 +1,214 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { keccak256, toHex } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import { perTxCap, totalCap } from './deployment.mjs';
+import { inspectAttempts, replacementFees, waitForWinner } from './releaseRecovery.mjs';
+
+const wallet = privateKeyToAccount('0x' + 'ab'.repeat(32));
+const address = wallet.address.toLowerCase();
+const nonce = 3;
+const blockNumber = 100n;
+const hashAt = number => toHex(number, {size: 32});
+
+async function signedAttempt(price) {
+  const gas = 30_000n;
+  const raw = await wallet.signTransaction({type: 'legacy', chainId: 11155111, nonce, to: address,
+    data: '0xabcd', value: 0n, gas, gasPrice: price});
+  const step = {nonce, gasLimit: gas.toString(), gasPrice: price.toString(), maximumFeeWei: (gas * price).toString()};
+  return {raw, hash: keccak256(raw), step};
+}
+
+const original = await signedAttempt(1_001n);
+const replacement = await signedAttempt(1_102n);
+const attempts = [original, replacement];
+
+function fixture(afterSleep = () => {}) {
+  const state = {head: blockNumber, latestNonce: nonce, pendingNonce: nonce, visible: new Set(), receipts: new Map(), mined: new Map(),
+    broadcasts: [], time: 0, waits: 0};
+  const block = number => ({number, hash: hashAt(number)});
+  const nonceFor = tag => tag === 'pending' ? state.pendingNonce : state.latestNonce;
+  function include(attempt, status = '0x1') {
+    state.visible.clear();
+    state.latestNonce = state.pendingNonce = nonce + 1;
+    const receipt = {transactionHash: attempt.hash, blockNumber: toHex(blockNumber), blockHash: hashAt(blockNumber), status};
+    state.receipts.set(attempt.hash, receipt);
+    return receipt;
+  }
+  function transaction(hash) {
+    const receipt = state.mined.get(hash) ?? state.receipts.get(hash);
+    if (!receipt && !state.visible.has(hash)) return null;
+    return {hash, nonce: toHex(nonce), from: address, to: address, blockHash: receipt?.blockHash ?? null,
+      blockNumber: receipt?.blockNumber ?? null};
+  }
+  function broadcast(raw) {
+    const attempt = attempts.find(row => row.raw === raw);
+    assert.ok(attempt, 'Only original frozen bytes or the signed replacement may be sent');
+    state.broadcasts.push(attempt.hash);
+    state.visible.clear();
+    state.visible.add(attempt.hash);
+    state.pendingNonce = nonce + 1;
+    return attempt.hash;
+  }
+  const client = {
+    getChainId: async () => 11155111,
+    getBlockNumber: async () => state.head,
+    getBlock: async ({blockNumber: number}) => block(number ?? state.head),
+    getTransactionCount: async ({address: actor, blockTag}) => {
+      assert.equal(actor.toLowerCase(), address);
+      return nonceFor(blockTag);
+    },
+    sendRawTransaction: async ({serializedTransaction}) => broadcast(serializedTransaction),
+    request: async ({method, params = []}) => {
+      switch (method) {
+        case 'eth_getTransactionReceipt': return state.receipts.get(params[0]) ?? null;
+        case 'eth_getTransactionByHash': return transaction(params[0]);
+        default: throw new Error('Unexpected mock RPC method ' + method);
+      }
+    },
+  };
+  const options = {address, pollMs: 10, timeoutMs: 100, now: () => state.time, allowBroadcast: true,
+    sleep: async ms => {
+      assert.ok(ms > 0, 'Polling must advance time');
+      state.time += ms;
+      state.waits++;
+      assert.ok(state.waits <= 20, 'Observer failed to honor bounded wait');
+      await afterSleep(state, include);
+    }};
+  return {client, state, include, options};
+}
+
+for (const [label, candidate] of [['original',original], ['replacement',replacement]]) {
+  test('accepts the canonical ' + label + ' when both alternatives are journaled', async () => {
+    const f = fixture();
+    const receipt = f.include(candidate);
+    f.state.head = blockNumber + 3n;
+    const result = await waitForWinner(f.client, attempts, f.options);
+    assert.equal(result.attempt.hash, candidate.hash);
+    assert.equal(result.receipt.transactionHash, receipt.transactionHash);
+    assert.deepEqual(f.state.broadcasts, []);
+    assert.equal(f.state.waits, 0);
+  });
+}
+
+test('an included original suppresses replacement broadcasts until three successors exist', async () => {
+  const f = fixture(state => { state.head++; });
+  f.include(original);
+  f.state.head = blockNumber + 1n;
+  const seen = await inspectAttempts(f.client, attempts, address);
+  assert.equal(seen.winner.attempt.hash, original.hash);
+  assert.equal(seen.winner.confirmed, false);
+  const result = await waitForWinner(f.client, attempts, f.options);
+  assert.equal(result.attempt.hash, original.hash);
+  assert.equal(f.state.waits, 2);
+  assert.deepEqual(f.state.broadcasts, []);
+});
+
+test('an unconfirmed revert may reorganize before the replacement wins', async () => {
+  const f = fixture((state, include) => {
+    state.receipts.clear();
+    include(replacement);
+    state.head = blockNumber + 3n;
+  });
+  f.include(original, '0x0');
+  const result = await waitForWinner(f.client, attempts, f.options);
+  assert.equal(result.attempt.hash, replacement.hash);
+  assert.equal(f.state.waits, 1);
+  assert.deepEqual(f.state.broadcasts, []);
+});
+
+test('a transaction included before its receipt is indexed suppresses replacement broadcast', async () => {
+  const f = fixture((state, include) => {
+    include(original);
+    state.head = blockNumber + 3n;
+  });
+  f.state.mined.set(original.hash, {blockNumber: toHex(blockNumber), blockHash: hashAt(blockNumber)});
+  f.state.latestNonce = f.state.pendingNonce = nonce + 1;
+  const result = await waitForWinner(f.client, attempts, f.options);
+  assert.equal(result.attempt.hash, original.hash);
+  assert.equal(f.state.waits, 1);
+  assert.deepEqual(f.state.broadcasts, []);
+});
+
+test('an orphan receipt cannot override the alternative that was mined canonically', async () => {
+  const f = fixture();
+  f.include(replacement);
+  const orphan = {...f.include(original), blockHash: hashAt(blockNumber + 10n)};
+  f.state.receipts.set(original.hash, orphan);
+  f.state.head = blockNumber + 3n;
+  const result = await waitForWinner(f.client, attempts, f.options);
+  assert.equal(result.attempt.hash, replacement.hash);
+  assert.deepEqual(f.state.broadcasts, []);
+});
+
+test('a confirmed reverted winner fails verification and cannot be resubmitted', async () => {
+  const f = fixture();
+  f.include(replacement, '0x0');
+  f.state.head = blockNumber + 3n;
+  await assert.rejects(waitForWinner(f.client, attempts, f.options), /revert|fail/i);
+  assert.deepEqual(f.state.broadcasts, []);
+  assert.equal(f.state.waits, 0);
+});
+
+for (const pending of [false, true]) {
+  test(pending ? 'submits only the absent signed replacement over a known pending original' :
+    'rebroadcasts only the latest signed bytes when the nonce is free', async () => {
+    const f = fixture((state, include) => {
+      if (state.waits < 2) return;
+      include(replacement);
+      state.head = blockNumber + 3n;
+    });
+    if (pending) {
+      f.state.visible.add(original.hash);
+      f.state.pendingNonce++;
+    }
+    const seen = await inspectAttempts(f.client, attempts, address);
+    assert.equal(seen.winner, null);
+    assert.deepEqual([...seen.visible], pending ? [original.hash] : []);
+    assert.equal(seen.latestNonce, nonce);
+    assert.equal(seen.pendingNonce, pending ? nonce + 1 : nonce);
+    const result = await waitForWinner(f.client, attempts, f.options);
+    assert.equal(result.attempt.hash, replacement.hash);
+    assert.deepEqual(f.state.broadcasts, [replacement.hash]);
+  });
+}
+
+for (const latest of [nonce, nonce + 1]) {
+  test('an unknown occupied nonce fails closed at latest nonce ' + latest, async () => {
+    const f = fixture();
+    f.state.latestNonce = latest;
+    f.state.pendingNonce = nonce + 1;
+    await assert.rejects(waitForWinner(f.client, attempts, f.options), /nonce|occup|reconcil/i);
+    assert.deepEqual(f.state.broadcasts, []);
+    assert.equal(f.state.waits, 0);
+  });
+}
+
+test('a read-only observer times out without broadcasting a missing attempt', async () => {
+  const f = fixture();
+  await assert.rejects(waitForWinner(f.client, attempts, {...f.options, allowBroadcast: false, timeoutMs: 30}), /wait expired/i);
+  assert.deepEqual(f.state.broadcasts, []);
+  assert.ok(f.state.time >= 30 && f.state.time <= 40);
+});
+
+test('a visible replacement is never rebroadcast while waiting for inclusion', async () => {
+  const f = fixture();
+  f.state.visible.add(replacement.hash);
+  f.state.pendingNonce++;
+  await assert.rejects(waitForWinner(f.client, attempts, {...f.options, timeoutMs: 30}), /wait expired/i);
+  assert.deepEqual(f.state.broadcasts, []);
+});
+
+test('replacement fees round the minimum increase upward, reserve only the winning attempt and respect both budgets', () => {
+  const {step} = original;
+  assert.throws(() => replacementFees(step, 1_101n, 0n));
+  const updated = replacementFees(step, 1_102n, 0n);
+  assert.equal(updated.gasLimit, step.gasLimit);
+  assert.equal(updated.nonce, step.nonce);
+  assert.equal(updated.gasPrice, '1102');
+  const cost = BigInt(step.gasLimit) * 1_102n;
+  assert.equal(BigInt(updated.maximumFeeWei), cost);
+  assert.doesNotThrow(() => replacementFees(step, 1_102n, totalCap - cost));
+  assert.throws(() => replacementFees(step, 1_102n, totalCap - cost + 1n));
+  assert.throws(() => replacementFees(step, perTxCap / BigInt(step.gasLimit) + 1n, 0n));
+});

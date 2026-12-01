@@ -36,13 +36,13 @@ function events(manifest) {
   ];
 }
 
-function fixture() {
+function fixture(controller) {
   const files = new Map(), writes = [], calls = [];
   let active = false, sent = false, failAfterBroadcast = false, signed = 0;
   const overrides = new Map();
-  const state = { owner, pendingOwner: ZERO, renderer: previous, quoteSigner: signer,
+  const state = { owner: controller || owner, ...(controller ? {controllerAdmin: owner} : {}), pendingOwner: ZERO, renderer: previous, quoteSigner: signer,
     mintingPaused: false, redemptionsPaused: true, blockNumber: 90, blockHash };
-  const scope = { network: 'mainnet', chainId: 1, collection, owner, nextRenderer: next,
+  const scope = { network: controller ? 'sepolia' : 'mainnet', chainId: controller ? 11155111 : 1, collection, owner, nextRenderer: next,
     collectionReleaseSha256: 'a'.repeat(64), rendererReleaseSha256: 'b'.repeat(64) };
   const decoded = () => {
     const journal = files.get('transactions.private.json');
@@ -51,7 +51,8 @@ function fixture() {
     return { ...result, from: result.signer, blockHash, blockNumber: '0x64' };
   };
   const deps = {
-    scope, now: () => '2026-11-26T11:00:00.000Z',
+    scope, ...(controller ? {controllerPin: {controller, collection, admin: owner, runtimeHash: blockHash}} : {}),
+    now: () => '2026-11-26T11:00:00.000Z',
     read: name => files.has(name) ? structuredClone(files.get(name)) : null,
     save: (name, value, exclusive = false) => {
       if (exclusive && files.has(name)) assert.deepEqual(files.get(name), value);
@@ -62,15 +63,15 @@ function fixture() {
       uri: uri(active ? COLLECTION_IMAGE : 'https://historical.example/card.webp') }),
     sign: manifest => {
       signed++;
-      return cast(['mktx', '--legacy', '--chain', '1', '--nonce', manifest.nonce,
+      return cast(['mktx', '--legacy', '--chain', String(scope.chainId), '--nonce', manifest.nonce,
         '--gas-limit', manifest.gasLimit, '--gas-price', manifest.gasPrice, '--value', '0',
-        '--private-key', '0x' + '0'.repeat(63) + '1', collection, 'setRenderer(address)', next]);
+        '--private-key', '0x' + '0'.repeat(63) + '1', controller || collection, 'setRenderer(address)', next]);
     },
     decode: raw => { let result = JSON.parse(cast(['decode-transaction', raw])); return typeof result === 'string' ? JSON.parse(result) : result; },
     rpc: async (method, params = []) => {
       calls.push(method);
       if (overrides.has(method)) return overrides.get(method)(params);
-      if (method === 'eth_chainId') return '0x1';
+      if (method === 'eth_chainId') return '0x' + scope.chainId.toString(16);
       if (method === 'eth_call') return '0x';
       if (method === 'eth_estimateGas') return '0xea60';
       if (method === 'eth_gasPrice') return '0x3e8';
@@ -87,7 +88,7 @@ function fixture() {
       }
       if (method === 'eth_getTransactionReceipt') return sent ? {
         status: '0x1', transactionHash: files.get('transactions.private.json').transactionHash,
-        from: owner, to: collection, blockHash, blockNumber: '0x64', logs: events(files.get('manifest.json')),
+        from: owner, to: controller || collection, blockHash, blockNumber: '0x64', logs: events(files.get('manifest.json')),
         gasUsed: '0xea60', effectiveGasPrice: '0x5dc',
       } : null;
       throw new Error('Unexpected RPC: ' + method);
@@ -112,6 +113,53 @@ test('CLI requires explicit network, release paths and positive cap; later stage
   assert.throws(() => parseArguments(['broadcast', '--network', 'mainnet', '--directory', '/tmp/activate', '--maximum-fee-wei', cap]));
   assert.throws(() => parseArguments(['sign', '--network', 'mainnet', '--directory', '/tmp/activate']));
   assert.throws(() => parseArguments([...args, '--network', 'mainnet']));
+});
+
+test('Sepolia controller activation freezes the external admin, forwarded target, and original collection event emitter', async () => {
+  const controller = '0x' + '63'.repeat(20), f = fixture(controller);
+  const simulated = [];
+  f.overrides.set('eth_call', ([request]) => { simulated.push(request); return '0x'; });
+  f.overrides.set('eth_getTransactionCount', ([account]) => { assert.equal(account, owner); return '0x7'; });
+  await f.prepare();
+  const manifest = f.files.get('manifest.json');
+  assert.equal(manifest.version, 2);
+  assert.equal(manifest.collection, collection);
+  assert.equal(manifest.controller, controller);
+  assert.equal(manifest.owner, owner);
+  assert.equal(manifest.controllerRuntimeHash, blockHash);
+  assert.ok(simulated.every(tx => tx.from === owner && tx.to === controller && tx.data === manifest.data));
+  f.state.controllerAdmin = previous;
+  await assert.rejects(f.sign(), /administrator changed/);
+  f.state.controllerAdmin = owner;
+  await f.sign();
+  const journal = f.files.get('transactions.private.json');
+  const tx = await f.deps.decode(journal.raw);
+  assert.equal(tx.to.toLowerCase(), controller);
+  assert.throws(() => validateTransaction({...tx, to: collection}, journal, manifest), /target/);
+  await f.broadcast();
+  assert.equal((await f.verify()).controller, controller);
+  const receipt = await f.deps.rpc('eth_getTransactionReceipt', [journal.transactionHash]);
+  f.overrides.set('eth_getTransactionReceipt', () => ({...receipt, to: collection}));
+  await assert.rejects(f.verify(), /receipt target/);
+  f.overrides.set('eth_getTransactionReceipt', () => ({...receipt, logs: receipt.logs.map(log => ({...log, address: controller}))}));
+  await assert.rejects(f.verify(), /refresh event/);
+});
+
+test('an earlier direct Sepolia activation remains verifiable after the verified sale handoff', async () => {
+  const f = fixture(), controller = '0x' + '63'.repeat(20);
+  Object.assign(f.deps.scope, {network: 'sepolia', chainId: 11155111});
+  f.deps.controllerPin = {controller, collection, admin: owner, runtimeHash: blockHash, transactions: {accept: {block: 101}}};
+  await f.prepare(); await f.sign(); await f.broadcast();
+  assert.equal(f.files.get('manifest.json').version, 1);
+  const direct = f.deps.state;
+  f.deps.state = async tag => tag === '0x64' ? direct() : {...await direct(), owner: controller, controllerAdmin: owner};
+  const verified = await f.verify();
+  assert.equal(verified.currentCollectionOwner, controller);
+  assert.equal(verified.collectionStateUnchanged, false);
+  f.deps.state = async () => ({...await direct(), owner: controller, controllerAdmin: owner});
+  await assert.rejects(f.verify(), /state changed: owner/);
+  f.deps.state = async tag => tag === '0x64' ? direct() : {...await direct(), owner: controller, controllerAdmin: next};
+  await assert.rejects(f.verify(), /administrator changed/);
 });
 
 test('prepare freezes the exact collection, old/new renderer, state, calldata, nonce and cap without signing', async () => {
@@ -307,6 +355,27 @@ test('readState pins one canonical block, validates collection identity, and dec
   };
   const state = await readState(rpc, collection);
   assert.equal(state.renderer, previous); assert.equal(state.blockNumber, 100); assert.equal(state.mintingPaused, false);
+  const controller = '0x' + '63'.repeat(20);
+  const bytecode = '0x6000', pin = {controller, admin: owner, runtimeHash: '0x' + Buffer.from(keccak_256(Buffer.from('6000', 'hex'))).toString('hex')};
+  encoded[encodeCall('owner()', [], [])] = encodeAbi(['address'], [controller]);
+  const forwarded = new Map([['owner()', owner], ['pendingOwner()', ZERO], ['collection()', collection]]);
+  const routedRpc = (method, params) => {
+    if (method === 'eth_getCode') { assert.deepEqual(params, [controller, '0x64']); return bytecode; }
+    if (method === 'eth_call' && params[0].to === controller) {
+      assert.equal(params[1], '0x64');
+      const value = [...forwarded].find(([signature]) => encodeCall(signature, [], []) === params[0].data)[1];
+      return encodeAbi(['address'], [value]);
+    }
+    return rpc(method, params);
+  };
+  assert.equal((await readState(routedRpc, collection, 'latest', pin)).controllerAdmin, owner);
+  await assert.rejects(readState(routedRpc, collection, 'latest', {...pin, runtimeHash: blockHash}), /runtime/);
+  for (const [signature, wrong, error] of [['owner()', next, /administrator/], ['pendingOwner()', next, /Pending/], ['collection()', next, /another collection/]]) {
+    const before = forwarded.get(signature);
+    forwarded.set(signature, wrong);
+    await assert.rejects(readState(routedRpc, collection, 'latest', pin), error);
+    forwarded.set(signature, before);
+  }
   encoded[encodeCall('name()', [], [])] = encodeAbi(['string'], ['Wrong collection']);
   await assert.rejects(readState(rpc, collection), /Wrong collection name/);
   encoded[encodeCall('name()', [], [])] = encodeAbi(['string'], ['divination machina x']);

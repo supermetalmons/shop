@@ -10,7 +10,7 @@ import type { EthereumPendingTransaction, EthereumSubmission } from './state';
 
 type WalletTransaction = { hash: string; from: string; to: string; data: string; value: string; nonce: string };
 
-async function readTransaction(provider: EIP1193Provider, hash: string, chainId: number): Promise<WalletTransaction | null> {
+export async function readTransaction(provider: EIP1193Provider, hash: string, chainId: number): Promise<WalletTransaction | null> {
   const value = await provider.request({ method: 'eth_getTransactionByHash', params: [hash] });
   if (value === null) return null;
   if (!value || typeof value !== 'object') throw new Error('Your wallet returned an invalid transaction.');
@@ -61,7 +61,7 @@ export async function ethereumSubmittedNonceConsumed(provider: EIP1193Provider,
   return await provider.request({ method: 'eth_getTransactionReceipt', params: [operation.hash] }) === null;
 }
 
-function ethereumTransactionMatchesIntent(actual: Pick<WalletTransaction, 'to' | 'data' | 'value'>, intended: Pick<EthereumPreparedTransaction, 'to' | 'data' | 'value'>): boolean {
+export function ethereumTransactionMatchesIntent(actual: Pick<WalletTransaction, 'to' | 'data' | 'value'>, intended: Pick<EthereumPreparedTransaction, 'to' | 'data' | 'value'>): boolean {
   return ethereumAddress(actual.to) === ethereumAddress(intended.to) && actual.data.toLowerCase() === intended.data.toLowerCase() &&
     BigInt(actual.value) === BigInt(intended.value);
 }

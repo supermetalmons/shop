@@ -5,7 +5,8 @@ import { parseArgs } from 'node:util';
 import { encodeFunctionData, isAddress, parseAbi, zeroAddress } from 'viem';
 import { assertTarotCredentialPin, loadTarotClaimLinks, TAROT_CREDENTIAL_PIN_PATH } from '../tarot/claimLinks.ts';
 import { DMX_SALE_MAX_QUANTITY, DMX_SALE_PATHS, DMX_SALE_PRICE_WEI } from '../../shared/ethereum/dmxSale.ts';
-import { record, save } from './credentials.mjs';
+import { has, record, save } from './credentials.mjs';
+import { latestProof } from './releaseRecovery.mjs';
 import { transactionGasCap } from './deployment.mjs';
 import { admin, chainState, collection, confirmedBlock, ids, provider, release, root, safeFailure, sameBlock } from './sepolia.mjs';
 
@@ -84,8 +85,8 @@ async function checkBrowser() {
     const available = stock === 'Sold out' ? 0 : Number.parseInt(stock, 10);
     const maximum = Math.min(available, DMX_SALE_MAX_QUANTITY);
     const button = page.locator('button[form="dmx-sale-mint"]');
-    assert.equal(await button.isEnabled(), available > 0, 'Live mint action does not reflect available supply');
-    assert.match(await button.innerText(), /0\.001 ETH/);
+    await button.filter({hasText: available > 0 ? /0\.001 ETH/ : /Connect wallet/}).waitFor();
+    assert.ok(await button.isEnabled(), 'Expected a purchase or inventory connection action');
     if (maximum > 1) {
       const slider = page.getByRole('slider', {name: 'Mint quantity'});
       assert.equal(await slider.getAttribute('max'), String(maximum));
@@ -119,8 +120,8 @@ async function simulateBuy(client, controller, block, quantity) {
 
 async function checkSale(controller) {
   const client = provider();
-  const opening = record('open-verified');
-  assert.ok(opening.open === true && opening.owner === controller, 'Expected a verified controller opening in the release journal');
+  const opening = latestProof('open', {has, record});
+  assert.ok(opening?.open === true && opening.owner === controller, 'Expected a verified controller opening in the release journal');
   const block = await confirmedBlock(client);
   const read = functionName => ({ address: controller, abi: saleAbi, functionName });
   const [state, values, openingBlock, openingReceipt] = await Promise.all([

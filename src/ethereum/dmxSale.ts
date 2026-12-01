@@ -41,7 +41,9 @@ export async function fetchDmxInventory(owner: string, expected: number[], signa
   let observedBlock = Infinity;
   const ids = new Set<number>();
   const cursors = new Set<string>();
-  const page = async (cursor: string | null, expectedIds: number[]) => {
+  const unchecked = new Set(expected);
+  const page = async (cursor: string | null) => {
+    const expectedIds = [...unchecked].slice(0, DMX_SALE_MAX_QUANTITY);
     const params = new URLSearchParams({ wallet: owner });
     if (cursor) params.set('cursor', cursor);
     if (expectedIds.length) params.set('expectedIds', expectedIds.join(','));
@@ -52,18 +54,20 @@ export async function fetchDmxInventory(owner: string, expected: number[], signa
       throw new Error('Invalid Sepolia card inventory.');
     }
     observedBlock = Math.min(observedBlock, data.observedBlock);
-    for (const { tokenId } of data.items) ids.add(tokenId);
+    for (const id of expectedIds) unchecked.delete(id);
+    for (const { tokenId } of data.items) {
+      ids.add(tokenId);
+      unchecked.delete(tokenId);
+    }
     return data.nextCursor;
   };
-  let cursor = await page(null, expected.slice(0, DMX_SALE_MAX_QUANTITY));
+  let cursor = await page(null);
   while (cursor) {
     if (cursors.has(cursor)) throw new Error('Invalid Sepolia inventory pagination.');
     cursors.add(cursor);
-    cursor = await page(cursor, []);
+    cursor = await page(cursor);
   }
-  for (let i = DMX_SALE_MAX_QUANTITY; i < expected.length; i += DMX_SALE_MAX_QUANTITY) {
-    await page(null, expected.slice(i, i + DMX_SALE_MAX_QUANTITY));
-  }
+  while (unchecked.size) await page(null);
   return { ids: [...ids], observedBlock };
 }
 
@@ -88,6 +92,7 @@ export function dmxPurchaseGas(estimate: bigint): bigint {
 export type DmxPurchase = {
   hash: string; quantity: number; submittedAt: number; cardIds: number[]; settled: boolean;
   blockNumber?: number; blockHash?: string; nonce?: string; replacementHash?: string; failed?: boolean;
+  submissionBlock?: number; requestId?: string;
 };
 export const dmxTrackingLifetime = 24 * 60 * 60_000;
 
@@ -148,9 +153,10 @@ async function verifyPurchaseReceipt(provider: EIP1193Provider, config: DmxSaleC
     typeof receipt.blockNumber !== 'string' || !/^0x[0-9a-f]+$/i.test(receipt.blockNumber) || !Array.isArray(receipt.logs)) {
     throw new Error('Invalid Sepolia transaction receipt.');
   }
+  const finalized = await finalizedHeight(provider);
   const canonical = await provider.request({ method: 'eth_getBlockByNumber', params: [receipt.blockNumber, false] });
   if (!record(canonical) || !validHash(canonical.hash)) return;
-  if (canonical.hash !== receipt.blockHash) return { cardIds: [], settled: false, blockNumber: undefined, blockHash: undefined };
+  if (canonical.hash !== receipt.blockHash) return { cardIds: [], settled: false, failed: false, blockNumber: undefined, blockHash: undefined };
   if (receipt.status !== '0x1' && receipt.status !== '0x0') throw new Error('Invalid transaction status.');
   const logs: EthereumLog[] = receipt.logs.filter((log): log is EthereumLog => record(log) && !log.removed &&
     typeof log.address === 'string' && typeof log.data === 'string' && Array.isArray(log.topics) && log.topics.every(validHash));
@@ -163,53 +169,68 @@ async function verifyPurchaseReceipt(provider: EIP1193Provider, config: DmxSaleC
   if (receipt.status === '0x1' && !purchaseEvent) throw new Error('Couldn’t verify the purchased cards.');
   const blockNumber = hexNumber(receipt.blockNumber);
   if (blockNumber === null) throw new Error('Invalid Sepolia purchase block.');
-  const finalized = await finalizedHeight(provider);
   return { cardIds, settled: finalized !== null && finalized >= blockNumber, failed: receipt.status === '0x0',
     blockNumber, blockHash: receipt.blockHash.toLowerCase() };
+}
+
+function rpcNonce(value: unknown): bigint {
+  if (typeof value !== 'string' || !/^0x[0-9a-f]{1,16}$/i.test(value)) throw new Error('Invalid Sepolia account nonce.');
+  return BigInt(value);
 }
 
 async function finalizedReplacement(provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
   purchase: DmxPurchase, nonce: string): Promise<ReceiptObservation | undefined> {
   const height = await finalizedHeight(provider);
   if (height === null) return;
-  const block = ethereumHexQuantity(height);
-  const count = await provider.request({ method: 'eth_getTransactionCount', params: [buyer, block] });
-  if (hexNumber(count) === null || BigInt(count as string) <= BigInt(nonce)) return;
-  const logs = await provider.request({ method: 'eth_getLogs', params: [{ address: config.controllerAddress,
-    topics: [purchaseTopic, encodeAbi(['address'], [buyer])], fromBlock: ethereumHexQuantity(Math.max(0, height - 1023)), toBlock: block }] }).catch(() => null);
-  if (Array.isArray(logs)) {
-    if (logs.some(log => record(log) && log.transactionHash === purchase.hash)) return;
-    for (const log of logs) {
-      if (!record(log) || !validHash(log.transactionHash) || log.transactionHash === purchase.hash) continue;
-      const hash = log.transactionHash.toLowerCase();
-      const tx = await readEthereumSubmittedTransaction(provider, hash, config.chainId, buyer, dmxTransaction(config, purchase.quantity)).catch(() => null);
-      if (!tx || tx.transactionSender !== buyer || tx.nonce !== nonce) continue;
-      const receipt = await provider.request({ method: 'eth_getTransactionReceipt', params: [hash] });
-      if (receipt === null) continue;
-      const verified = await verifyPurchaseReceipt(provider, config, buyer, purchase, hash, receipt);
-      if (verified?.settled) return { ...verified, replacementHash: hash, nonce };
-    }
+  const sequence = rpcNonce(nonce);
+  const countAt = async (block: number) => rpcNonce(await provider.request({
+    method: 'eth_getTransactionCount', params: [buyer, ethereumHexQuantity(block)],
+  }));
+  if (await countAt(height) <= sequence) return;
+  let first = Math.min(purchase.submissionBlock ?? 0, height);
+  if (first && await countAt(first) > sequence) first = 0;
+  let last = height;
+  while (first < last) {
+    const middle = first + Math.floor((last - first) / 2);
+    if (await countAt(middle) > sequence) last = middle;
+    else first = middle + 1;
   }
-  return { cardIds: [], settled: true, nonce, blockNumber: undefined, blockHash: undefined };
+  const block = await provider.request({ method: 'eth_getBlockByNumber', params: [ethereumHexQuantity(first), true] });
+  if (!record(block) || !validHash(block.hash) || hexNumber(block.number) !== first || !Array.isArray(block.transactions)) return;
+  const actual = block.transactions.find(tx => record(tx) && address(tx.from) === buyer && rpcNonce(tx.nonce) === sequence);
+  if (!record(actual) || !validHash(actual.hash)) return;
+  const hash = actual.hash.toLowerCase();
+  const receipt = await provider.request({ method: 'eth_getTransactionReceipt', params: [hash] });
+  if (!record(receipt) || receipt.blockHash !== block.hash || receipt.transactionHash !== hash || hexNumber(receipt.blockNumber) !== first) return;
+  const intent = dmxTransaction(config, purchase.quantity);
+  if (actual.to !== null && !address(actual.to) || typeof actual.input !== 'string' || typeof actual.value !== 'string' ||
+    !/^0x[0-9a-f]+$/i.test(actual.value)) throw new Error('Invalid Sepolia replacement transaction.');
+  if (address(actual.to) !== address(intent.to) || actual.input.toLowerCase() !== intent.data || BigInt(actual.value) !== BigInt(intent.value)) {
+    return { cardIds: [], settled: true, nonce, replacementHash: hash, failed: false, blockNumber: first, blockHash: block.hash };
+  }
+  const verified = await verifyPurchaseReceipt(provider, config, buyer, purchase, hash, receipt);
+  return verified?.settled ? { ...verified, replacementHash: hash, nonce } : undefined;
 }
 
 export async function dmxPurchaseReceipt(provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
-  purchase: DmxPurchase, now = Date.now()): Promise<ReceiptObservation | undefined> {
+  purchase: DmxPurchase): Promise<ReceiptObservation | undefined> {
   if (ethereumChainId(await provider.request({ method: 'eth_chainId' })) !== config.chainId) return;
   const receipt = await provider.request({ method: 'eth_getTransactionReceipt', params: [purchase.hash] });
   if (receipt !== null) return verifyPurchaseReceipt(provider, config, buyer, purchase, purchase.hash, receipt);
   if (purchase.blockNumber !== undefined && purchase.blockHash) {
     const block = await provider.request({ method: 'eth_getBlockByNumber', params: [ethereumHexQuantity(purchase.blockNumber), false] });
     if (!record(block) || !validHash(block.hash) || block.hash.toLowerCase() === purchase.blockHash) return;
+    return { cardIds: [], settled: false, failed: false, blockHash: undefined, blockNumber: undefined };
   }
-  let nonce = purchase.nonce;
+  const nonce = purchase.nonce;
   if (!nonce) {
-    const tx = await readEthereumSubmittedTransaction(provider, purchase.hash, config.chainId, buyer, dmxTransaction(config, purchase.quantity)).catch(() => null);
-    if (tx?.transactionSender === buyer) nonce = tx.nonce;
+    const tx = await readEthereumSubmittedTransaction(provider, purchase.hash, config.chainId, buyer, dmxTransaction(config, purchase.quantity));
+    if (tx?.transactionSender === buyer) return { cardIds: [], settled: false, failed: false, nonce: tx.nonce,
+      blockNumber: undefined, blockHash: undefined };
   }
   if (nonce) {
     const replacement = await finalizedReplacement(provider, config, buyer, purchase, nonce);
     if (replacement) return replacement;
   }
-  return { cardIds: [], settled: now - purchase.submittedAt >= dmxTrackingLifetime, nonce, blockNumber: undefined, blockHash: undefined };
+  return { cardIds: [], settled: false, failed: false, nonce, blockNumber: undefined, blockHash: undefined };
 }

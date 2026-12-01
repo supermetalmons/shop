@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { encodeDeployData, getContractAddress, keccak256, stringToHex } from 'viem';
+import { encodeDeployData, getContractAddress, keccak256, maxUint256, stringToHex } from 'viem';
 import { deploymentGas } from '../../onchain/ethereum/scripts/pre111k-deployment.mjs';
 import { admin, collection, ids, idsHash, provider, root, safeFailure } from './sepolia.mjs';
 
@@ -35,9 +35,12 @@ export function buildInput() {
 
 export function boundedFees(estimate, price) {
   assert.ok(estimate <= transactionGasCap, 'Gas estimate exceeds transaction cap');
-  const fees = deploymentGas(estimate, price, perTxCap);
-  if (BigInt(fees.gasLimit) <= transactionGasCap) return fees;
-  return {...fees, gasLimit: transactionGasCap.toString(), maximumFeeWei: (transactionGasCap * BigInt(fees.gasPrice)).toString()};
+  const fees = deploymentGas(estimate, price, maxUint256);
+  const padded = BigInt(fees.gasLimit);
+  const gasLimit = padded < transactionGasCap ? padded : transactionGasCap;
+  const maximumFee = gasLimit * BigInt(fees.gasPrice);
+  assert.ok(maximumFee <= perTxCap, 'Deployment exceeds the Sepolia fee ceiling');
+  return {...fees, gasLimit: gasLimit.toString(), maximumFeeWei: maximumFee.toString()};
 }
 
 async function estimateCreation(client, data) {

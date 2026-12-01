@@ -3,17 +3,36 @@ import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openS
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { TAROT_CHAIN_ID, TAROT_MAX_CARDS, tarotCodeHashInput } from '../../shared/ethereum/tarot.ts';
 import { normalizeEthereumAddress } from '../../shared/ethereum/protocol.ts';
+import saleDeployment from '../../releases/dmx-sale-sepolia-v1/deployment.json' with { type: 'json' };
+import reservedIds from '../../releases/dmx-mainnet-claim-revocation-v1/disabled-ids.json' with { type: 'json' };
 
 type ClaimLink = { tokenId: number; code: string; url: string };
-export type TarotClaimLinks = { version: 1; chainId: number; contractAddress: string; createdAtMs: number; links: ClaimLink[] };
+const saleFence = 'dmx-sale-sepolia-v1';
+const saleRevokedAtMs = Date.parse('2026-12-01T12:38:09.248Z');
+const reserved = new Set(reservedIds);
+if (reserved.size !== saleDeployment.reservedCount || createHash('sha256').update(JSON.stringify(reservedIds)).digest('hex') !== saleDeployment.poolSha256) {
+  throw new Error('Sepolia sale fence differs from its verified release.');
+}
+export type TarotClaimLinks = { version: 1; chainId: number; contractAddress: string; createdAtMs: number; links: ClaimLink[]; saleFence?: typeof saleFence };
 type Credential = { tokenId: number; codeHash: string };
 export type TarotCredentialDatabase = { query(sql: string): Record<string, unknown>[]; executeCommand(sql: string): unknown };
 export const TAROT_CREDENTIAL_PIN_PATH = 'releases/dmx-sepolia-v3/credential-set.json';
+
+export function inheritedTarotSaleFence(source: TarotClaimLinks): Pick<TarotClaimLinks, 'saleFence'> {
+  return source.contractAddress === saleDeployment.collection || source.saleFence === saleFence ? { saleFence } : {};
+}
+
+function revokedAt(manifest: TarotClaimLinks, id: number): number | null {
+  if (!reserved.has(id)) return null;
+  if (manifest.contractAddress === saleDeployment.collection) return saleRevokedAtMs;
+  return manifest.saleFence === saleFence ? manifest.createdAtMs : null;
+}
 
 export function tarotCredentials(manifest: TarotClaimLinks): Credential[] {
   if (manifest.version !== 1 || manifest.chainId !== TAROT_CHAIN_ID ||
     normalizeEthereumAddress(manifest.contractAddress) !== manifest.contractAddress ||
     !Number.isSafeInteger(manifest.createdAtMs) || manifest.createdAtMs < 0 ||
+    (manifest.saleFence !== undefined && manifest.saleFence !== saleFence) ||
     !Array.isArray(manifest.links) || manifest.links.length !== TAROT_MAX_CARDS) throw new Error('Invalid private Tarot link manifest.');
   const unique = new Set<string>();
   return manifest.links.map((link, index) => {
@@ -110,7 +129,7 @@ export function loadTarotClaimLinks(directory: string, root: string): TarotClaim
 
 export function tarotCredentialSql(manifest: TarotClaimLinks): string {
   const rows = tarotCredentials(manifest);
-  return rows.map(({ tokenId, codeHash }) => `INSERT INTO tarot_claim_codes(chain_id,contract_address,token_id,code_hash,created_at_ms,revoked_at_ms) VALUES (${TAROT_CHAIN_ID},'${manifest.contractAddress}',${tokenId},'${codeHash}',${manifest.createdAtMs},NULL) ON CONFLICT(chain_id,contract_address,token_id) DO UPDATE SET code_hash=CASE WHEN tarot_claim_codes.code_hash=excluded.code_hash AND tarot_claim_codes.created_at_ms=excluded.created_at_ms AND tarot_claim_codes.revoked_at_ms IS NULL THEN tarot_claim_codes.code_hash ELSE NULL END;`).join('\n');
+  return rows.map(({ tokenId, codeHash }) => `INSERT INTO tarot_claim_codes(chain_id,contract_address,token_id,code_hash,created_at_ms,revoked_at_ms) VALUES (${TAROT_CHAIN_ID},'${manifest.contractAddress}',${tokenId},'${codeHash}',${manifest.createdAtMs},${revokedAt(manifest, tokenId) ?? 'NULL'}) ON CONFLICT(chain_id,contract_address,token_id) DO UPDATE SET code_hash=CASE WHEN tarot_claim_codes.code_hash=excluded.code_hash AND tarot_claim_codes.created_at_ms=excluded.created_at_ms AND tarot_claim_codes.revoked_at_ms IS excluded.revoked_at_ms THEN tarot_claim_codes.code_hash ELSE NULL END;`).join('\n');
 }
 
 export function readTarotCredentials(manifest: TarotClaimLinks, database: TarotCredentialDatabase): Record<string, unknown>[] {
@@ -126,8 +145,8 @@ export function assertTarotDeploymentActive(manifest: TarotClaimLinks, database:
   if (retired.length) throw new Error('The Sepolia credential deployment is retired.');
 }
 
-export function provisionTarotCredentials(manifest: TarotClaimLinks, database: TarotCredentialDatabase, root: string): Record<string, unknown>[] {
-  assertExistingTarotCredentialPin(manifest, root);
+export function provisionTarotCredentials(manifest: TarotClaimLinks, database: TarotCredentialDatabase, root: string, targetPin?: string): Record<string, unknown>[] {
+  assertExistingTarotCredentialPin(manifest, root, targetPin);
   assertTarotDeploymentActive(manifest, database);
   const existing = readTarotCredentials(manifest, database);
   verifyTarotCredentials(manifest, existing, false);
@@ -149,7 +168,7 @@ export function verifyTarotCredentials(manifest: TarotClaimLinks, rows: Record<s
   for (const row of rows) {
     const tokenId = Number(row.token_id);
     if (seen.has(tokenId) || row.chain_id !== TAROT_CHAIN_ID || row.contract_address !== manifest.contractAddress ||
-      expected.get(tokenId) !== row.code_hash || row.created_at_ms !== manifest.createdAtMs || row.revoked_at_ms !== null) {
+      expected.get(tokenId) !== row.code_hash || row.created_at_ms !== manifest.createdAtMs || row.revoked_at_ms !== revokedAt(manifest, tokenId)) {
       throw new Error('Existing Tarot credentials conflict with the private manifest.');
     }
     seen.add(tokenId);
@@ -158,7 +177,8 @@ export function verifyTarotCredentials(manifest: TarotClaimLinks, rows: Record<s
 
 export function tarotCredentialPin(manifest: TarotClaimLinks) {
   const credentials = tarotCredentials(manifest);
-  const scope = { version: 1, chainId: manifest.chainId, contractAddress: manifest.contractAddress, credentialCount: credentials.length };
+  const scope = { version: 1, chainId: manifest.chainId, contractAddress: manifest.contractAddress, credentialCount: credentials.length,
+    ...(manifest.saleFence ? {saleFence: manifest.saleFence} : {}) };
   const credentialSetSha256 = createHash('sha256').update('mons:tarot:credential-set:v1\n')
     .update(JSON.stringify({ ...scope, credentials })).digest('hex');
   return { ...scope, credentialSetSha256 };
@@ -167,22 +187,28 @@ export function tarotCredentialPin(manifest: TarotClaimLinks) {
 export function assertTarotCredentialPin(manifest: TarotClaimLinks, pin: unknown): void {
   const expected = tarotCredentialPin(manifest);
   if (!pin || typeof pin !== 'object' || Array.isArray(pin) ||
+    (pin as Record<string, unknown>).saleFence !== manifest.saleFence ||
     Object.entries(expected).some(([key, value]) => (pin as Record<string, unknown>)[key] !== value) ||
     !('verifiedAt' in pin) || typeof pin.verifiedAt !== 'string' || !Number.isFinite(Date.parse(pin.verifiedAt))) {
     throw new Error('Private Tarot manifest does not match the verified credential set.');
   }
 }
 
-export function assertExistingTarotCredentialPin(manifest: TarotClaimLinks, root: string): void {
-  const filename = resolve(root, TAROT_CREDENTIAL_PIN_PATH);
+export function assertExistingTarotCredentialPin(manifest: TarotClaimLinks, root: string, targetPin = TAROT_CREDENTIAL_PIN_PATH): void {
+  const filename = resolve(root, targetPin);
+  const activeFile = resolve(root, TAROT_CREDENTIAL_PIN_PATH);
+  if (filename !== activeFile && existsSync(activeFile)) {
+    const active = JSON.parse(readFileSync(activeFile, 'utf8'));
+    if (active.contractAddress === manifest.contractAddress) assertTarotCredentialPin(manifest, active);
+  }
   if (existsSync(filename)) assertTarotCredentialPin(manifest, JSON.parse(readFileSync(filename, 'utf8')));
 }
 
-export function recordVerifiedTarotCredentials(manifest: TarotClaimLinks, rows: Record<string, unknown>[], root: string): void {
+export function recordVerifiedTarotCredentials(manifest: TarotClaimLinks, rows: Record<string, unknown>[], root: string, targetPin = TAROT_CREDENTIAL_PIN_PATH): void {
   verifyTarotCredentials(manifest, rows, true);
-  const filename = resolve(root, TAROT_CREDENTIAL_PIN_PATH);
+  const filename = resolve(root, targetPin);
   if (existsSync(filename)) {
-    assertExistingTarotCredentialPin(manifest, root);
+    assertExistingTarotCredentialPin(manifest, root, targetPin);
     return;
   }
   const pin = { ...tarotCredentialPin(manifest), verifiedAt: new Date().toISOString() };

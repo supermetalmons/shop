@@ -115,7 +115,7 @@ export function readEthereumStorage<T>(key: string): T | null {
   try { return JSON.parse(stored ?? 'null') as T | null; } catch { return null; }
 }
 
-export function writeEthereumStorage(key: string, value: unknown): void {
+export function writeEthereumStorage(key: string, value: unknown, requirePersistent = false): void {
   if (typeof window === 'undefined') return;
   let baseline = storageSnapshots.get(window)?.get(key) ?? null;
   try { baseline = readPersistedEthereumStorage(key); } catch {}
@@ -126,6 +126,7 @@ export function writeEthereumStorage(key: string, value: unknown): void {
     if (readPersistedEthereumStorage(key) !== serialized) throw new Error('Storage unavailable');
     storageFallbacks.get(window)?.delete(key);
   } catch {
+    if (requirePersistent) throw new Error('Your browser could not save the wallet request. Enable browser storage and try again.');
     let fallback = storageFallbacks.get(window);
     if (!fallback) storageFallbacks.set(window, fallback = new Map());
     fallback.set(key, { value, baseline });
@@ -133,7 +134,7 @@ export function writeEthereumStorage(key: string, value: unknown): void {
   window.dispatchEvent(new window.CustomEvent(STORAGE_CHANGED_EVENT, { detail: key }));
 }
 
-function subscribeEthereumStorage(key: string, listener: () => void, prefixes: readonly string[] = []): () => void {
+export function subscribeEthereumStorage(key: string, listener: () => void, prefixes: readonly string[] = []): () => void {
   const matches = (value: unknown) => typeof value === 'string' && (value === key || prefixes.some(prefix => value.startsWith(prefix)));
   const changed = (event: Event) => { if (matches((event as CustomEvent<string>).detail)) listener(); };
   const storage = (event: StorageEvent) => {

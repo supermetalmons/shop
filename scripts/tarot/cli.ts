@@ -18,7 +18,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export async function runTarotOperations(argv: string[]) {
   const { values, positionals, tokens } = parseArgs({ args: argv, allowPositionals: true, tokens: true,
     options: { directory: { type: 'string' }, contract: { type: 'string' }, 'deployment-block': { type: 'string' },
-      'deployment-transaction': { type: 'string' }, 'source-directory': { type: 'string' }, 'source-pin': { type: 'string' },
+      'deployment-transaction': { type: 'string' }, 'source-directory': { type: 'string' }, 'source-pin': { type: 'string' }, 'target-pin': { type: 'string' },
       'deployment-directory': { type: 'string' }, 'previous-manifest': { type: 'string' } } });
   const options = tokens.filter(token => token.kind === 'option').map(token => token.name);
   const command = positionals[0];
@@ -27,6 +27,10 @@ export async function runTarotOperations(argv: string[]) {
       'mainnet-links', 'mainnet-provision', 'mainnet-verify', 'mainnet-bind'].includes(command)) {
     throw new Error('Use verify-media|metadata-generate|metadata-publish|metadata-update|metadata-verify|links|rebind|provision|verify-codes|mainnet-links|mainnet-provision|mainnet-verify|mainnet-bind [--directory PATH] [--previous-manifest PATH for metadata-update] [--contract ADDRESS for links or mainnet-bind] [--source-directory PATH --source-pin PATH --deployment-directory PATH for rebind] [--deployment-block BLOCK --deployment-transaction HASH --deployment-directory PATH for mainnet-bind].');
   }
+  if (values['target-pin'] !== undefined && (!values['target-pin'].trim() || !['rebind', 'provision', 'verify-codes'].includes(command))) {
+    throw new Error('--target-pin is only allowed for rebind, provision and verify-codes.');
+  }
+  const targetPin = values['target-pin'];
   if (command.startsWith('metadata-')) {
     if (command === 'metadata-update') {
       if (options.length !== 2 || !options.includes('directory') || !options.includes('previous-manifest') ||
@@ -68,7 +72,7 @@ export async function runTarotOperations(argv: string[]) {
   if (command === 'rebind') {
     loadD1Credentials(root);
     return rebindTarotCredentials({ root, sourceDirectory: resolve(root, values['source-directory']!),
-      sourcePin: resolve(root, values['source-pin']!), deploymentDirectory: resolve(root, values['deployment-directory']!),
+      sourcePin: resolve(root, values['source-pin']!), targetPin, deploymentDirectory: resolve(root, values['deployment-directory']!),
       directory: resolve(root, values.directory || '.operations/dmx-sepolia-v3') }, createD1MaintenanceRunner('ops'));
   }
   if (command.startsWith('mainnet-')) {
@@ -111,16 +115,16 @@ export async function runTarotOperations(argv: string[]) {
   return withMetadataLock(resolve(directory, 'claim-links.lock'), async () => {
     const manifest = command === 'links' ? createTarotClaimLinks(directory, values.contract || '', root) : loadTarotClaimLinks(directory, root);
     if (command !== 'links') {
-      assertExistingTarotCredentialPin(manifest, root);
+      assertExistingTarotCredentialPin(manifest, root, targetPin);
       loadD1Credentials(root);
       const database = createD1MaintenanceRunner('ops');
       assertTarotDeploymentActive(manifest, database);
-      const rows = command === 'provision' ? provisionTarotCredentials(manifest, database, root) : readTarotCredentials(manifest, database);
+      const rows = command === 'provision' ? provisionTarotCredentials(manifest, database, root, targetPin) : readTarotCredentials(manifest, database);
       if (JSON.stringify(loadTarotClaimLinks(directory, root)) !== JSON.stringify(manifest)) {
         throw new Error('Private Sepolia credentials changed during verification.');
       }
       assertTarotDeploymentActive(manifest, database);
-      recordVerifiedTarotCredentials(manifest, rows, root);
+      recordVerifiedTarotCredentials(manifest, rows, root, targetPin);
     }
     return { operation: command, chainId: manifest.chainId, contractAddress: manifest.contractAddress,
       credentialCount: manifest.links.length, privateManifest: resolve(directory, 'claim-links.private.json'), verified: command !== 'links' };
