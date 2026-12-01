@@ -5,7 +5,7 @@ import { DMX_MAX_CARDS } from '../../../../shared/ethereum/dmx.js';
 import {
   TAROT_AUTHORIZATION_TTL_SECONDS, TAROT_MAX_CARDS, TAROT_RECEIPT_OFFSET,
   encodeTarotClaim, encodeTarotClaimTo, resolveTarotConfig, tarotCodeHashInput, tarotReceiptTokenId,
-  type TarotConfig, type TarotConfirmResponse, type TarotPrepareResponse,
+  type TarotConfig, type TarotConfirmResponse, type TarotFinalizedState, type TarotPrepareResponse,
 } from '../../../../shared/ethereum/tarot.js';
 import { TAROT_CLAIMED_TOPIC, tarotClaimDigest } from '../../../../shared/ethereum/tarotCrypto.js';
 import { EthereumApiError } from './ethereumError.js';
@@ -194,13 +194,13 @@ function requireClaimLogs(context: TarotContext, logs: unknown[], wallet: string
   }
 }
 
-export async function confirmTarotClaim(context: TarotContext, tokenId: number, wallet: string, transactionHash: string,
+async function readTarotClaim(context: TarotContext, tokenId: number, wallet: string, transactionHash: string,
   expectedRelayer?: { sender: string; data: string }): Promise<TarotConfirmResponse> {
   const read = readContext(context);
   const result = (status: TarotConfirmResponse['status'], confirmations = 0,
     block: { blockNumber: number; blockHash: string } | null = null): TarotConfirmResponse =>
     ({ status, confirmations, transactionHash, tokenId, receiptTokenId: tarotReceiptTokenId(tokenId),
-      blockNumber: block?.blockNumber ?? null, blockHash: block?.blockHash ?? null });
+      blockNumber: block?.blockNumber ?? null, blockHash: block?.blockHash ?? null, finalized: false });
   const raw = await ethereumRpc(read, 'eth_getTransactionReceipt', [transactionHash]);
   if (raw === null) return result('pending');
   const receipt = object(raw);
@@ -241,6 +241,56 @@ export async function confirmTarotClaim(context: TarotContext, tokenId: number, 
   const confirmations = Math.max(0, rpcInteger(headRaw) - blockNumber + 1);
   return result(confirmations < context.config.confirmationBlocks ? 'pending' : receipt.status === '0x1' ? 'confirmed' : 'failed',
     confirmations, { blockNumber, blockHash });
+}
+
+async function finalizedSnapshot(context: TarotContext): Promise<Omit<TarotFinalizedState, 'claimed'>> {
+  const block = object(await ethereumRpc(readContext(context), 'eth_getBlockByNumber', ['finalized', false]));
+  const blockNumber = rpcInteger(block.number);
+  const timestamp = rpcInteger(block.timestamp);
+  if (blockNumber < context.config.deploymentBlock || typeof block.hash !== 'string' || !HASH.test(block.hash)) return unavailable();
+  return { blockNumber, blockHash: block.hash.toLowerCase(), timestamp };
+}
+
+async function finalizedClaimState(context: TarotContext, tokenId: number,
+  snapshot: Omit<TarotFinalizedState, 'claimed'>): Promise<TarotFinalizedState> {
+  const read = readContext(context);
+  const [value] = await ethereumCallBatch(read, [encodeCall('claimed(uint256)', ['uint256'], [tokenId])], snapshot.blockHash);
+  if (value.length !== 66) return unavailable();
+  const [claimed] = decodeReturn(['uint256'], value);
+  if (claimed !== 0n && claimed !== 1n) return unavailable();
+  await verifyFinalizedSnapshot(context, snapshot);
+  return { ...snapshot, claimed: claimed === 1n };
+}
+
+async function verifyFinalizedSnapshot(context: TarotContext, snapshot: Omit<TarotFinalizedState, 'claimed'>): Promise<void> {
+  const block = object(await ethereumRpc(readContext(context), 'eth_getBlockByNumber', [ethereumHexQuantity(snapshot.blockNumber), false]));
+  if (rpcInteger(block.number) !== snapshot.blockNumber || typeof block.hash !== 'string' ||
+    block.hash.toLowerCase() !== snapshot.blockHash || rpcInteger(block.timestamp) !== snapshot.timestamp) return unavailable();
+}
+
+export async function tarotFinalizedState(context: TarotContext, tokenId: number): Promise<TarotFinalizedState | undefined> {
+  try { return await finalizedClaimState(context, tokenId, await finalizedSnapshot(context)); } catch { return undefined; }
+}
+
+export async function confirmTarotClaim(context: TarotContext, tokenId: number, wallet: string, transactionHash: string,
+  options: { includeFinalized?: boolean; expectedRelayer?: { sender: string; data: string } } = {}): Promise<TarotConfirmResponse> {
+  const { expectedRelayer } = options;
+  const confirm = () => readTarotClaim(context, tokenId, wallet, transactionHash, expectedRelayer);
+  let result = await confirm();
+  if (!options.includeFinalized || result.status === 'pending' && expectedRelayer) return result;
+  let snapshot: Omit<TarotFinalizedState, 'claimed'> | undefined;
+  try { snapshot = await finalizedSnapshot(context); } catch {}
+  try {
+    result = await confirm();
+    if (!snapshot) return result;
+    if (result.blockNumber === snapshot.blockNumber && result.blockHash !== snapshot.blockHash) return result;
+    const finalizedState = expectedRelayer ? undefined : await finalizedClaimState(context, tokenId, snapshot);
+    if (expectedRelayer) await verifyFinalizedSnapshot(context, snapshot);
+    const finalized = result.status !== 'pending' && result.blockNumber !== null && snapshot.blockNumber >= result.blockNumber;
+    if (finalized && result.status === 'confirmed' && finalizedState && !finalizedState.claimed) return result;
+    return { ...result, finalized,
+      ...(finalizedState ? { finalizedState } : {}) };
+  } catch { return result; }
 }
 
 export function tarotConfig(env: TarotEnvironment, testnet: boolean): TarotConfig {

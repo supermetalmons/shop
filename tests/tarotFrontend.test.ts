@@ -37,8 +37,8 @@ function prepared(tokenId = 1, testnet = true): TarotPrepareResponse {
     transaction: { to: contract, chainId: testnet ? config.chainId : mainnetConfig.chainId, value: '0x0', data: encodeTarotClaim(tokenId, deadline, signature) } };
 }
 function confirmed(tokenId = 1, blockNumber = 6): TarotConfirmResponse {
-  return { status: 'confirmed', transactionHash, confirmations: 3, tokenId, receiptTokenId: tarotReceiptTokenId(tokenId),
-    blockNumber, blockHash: receiptBlockHash };
+  return { status: 'confirmed', transactionHash, confirmations: 1, tokenId, receiptTokenId: tarotReceiptTokenId(tokenId),
+    blockNumber, blockHash: receiptBlockHash, finalized: true };
 }
 function wallet(connected = false): EthereumWallet {
   return {
@@ -120,16 +120,19 @@ function pendingClaimFixture(t: TestContext, method = 'eth_sendTransaction') {
     return wait.promise;
   });
   let snapshot = { ...status(), observedBlock: 100, observedTimestamp: now - 24 };
-  mock.method(tarotApi, 'status', async () => snapshot);
+  const finalizedState = () => ({ blockNumber: snapshot.observedBlock, blockHash: snapshot.blockHash,
+    timestamp: snapshot.observedTimestamp, claimed: snapshot.claimed });
+  const service = mock.method(tarotApi, 'status', async (input: TarotStatusRequest): Promise<TarotStatus> => ({ ...snapshot,
+    ...(input.includeFinalized ? { finalizedState: finalizedState() } : {}) }));
   const prepare = mock.method(tarotApi, 'prepare', async () => prepared());
   const confirm = mock.method(tarotApi, 'confirm', async (input: TarotConfirmRequest): Promise<TarotConfirmResponse> => ({
     status: 'pending', tokenId: 1, receiptTokenId: tarotReceiptTokenId(1), transactionHash: input.transactionHash,
-    confirmations: 0, blockNumber: null, blockHash: null,
+    confirmations: 0, blockNumber: null, blockHash: null, finalized: false, finalizedState: finalizedState(),
   }));
   const mount = (input = value) => renderHook(({ wallet: current }) => useTarotClaim(request, current), { initialProps: { wallet: input } });
   const focus = () => act(async () => window.dispatchEvent(new dom.window.Event('focus')));
   return {
-    now, value, waits, prepare, confirm, mount, focus,
+    now, value, waits, prepare, confirm, service, mount, focus,
     key: `mons.shop.tarot.pending:${config.chainId}:${contract}:1`,
     emit(event: string, ...args: unknown[]) { for (const listener of listeners.get(event) ?? []) listener(...args); },
     setSnapshot(next: Partial<TarotStatus>) { snapshot = { ...snapshot, ...next }; },
@@ -145,12 +148,620 @@ function pendingClaimFixture(t: TestContext, method = 'eth_sendTransaction') {
       t.mock.timers.setTime((now + 720) * 1000);
       snapshot = { ...snapshot, observedBlock: 160, observedTimestamp: now + 696, blockHash: `0x${'e'.repeat(64)}` };
       await focus();
+      await act(async () => t.mock.timers.tick(4_000));
     },
   };
 }
 beforeEach(() => { dom.window.close(); ({ dom, setMediaQueryMatches } = setupFrontendDom()); });
 afterEach(() => { cleanup(); mock.restoreAll(); window.sessionStorage.clear(); window.localStorage.clear(); });
 after(() => dom.window.close());
+
+test('wallet success at one confirmation keeps checking through reorg and finality', async t => {
+  const f = pendingClaimFixture(t);
+  f.setSnapshot({ claimed: true, observedBlock: 100, blockHash: receiptBlockHash });
+  let receipt: TarotConfirmResponse = { ...confirmed(1, 100), finalized: false };
+  f.confirm.mock.mockImplementation(async () => receipt);
+  window.sessionStorage.setItem(f.key, JSON.stringify({ id: 'watch', wallet: owner, transactionHash, deadline: f.now + 600 }));
+  const view = f.mount(wallet());
+  await act(async () => undefined);
+  assert.equal(view.result.current.status?.claimed, true);
+  assert.equal(view.result.current.pending, false);
+  assert.ok(window.sessionStorage.getItem(f.key));
+  const reads = f.confirm.mock.callCount();
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.ok(f.confirm.mock.callCount() > reads);
+
+  f.setSnapshot({ claimed: false, observedBlock: 101, blockHash: `0x${'e'.repeat(64)}` });
+  receipt = { ...receipt, status: 'pending', confirmations: 0, blockNumber: null, blockHash: null };
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(view.result.current.status?.claimed, false);
+  assert.equal(view.result.current.pending, true);
+  assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).transactionHash, transactionHash);
+
+  f.setSnapshot({ claimed: true, observedBlock: 102, blockHash: receiptBlockHash });
+  receipt = { ...confirmed(1, 102), finalized: false };
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(view.result.current.status?.claimed, true);
+  assert.equal(view.result.current.pending, false);
+  assert.ok(window.sessionStorage.getItem(f.key));
+  f.setSnapshot({ observedBlock: 170 });
+  receipt = { ...receipt, finalized: true };
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(window.sessionStorage.getItem(f.key), null);
+  const settledReads = f.confirm.mock.callCount();
+  await act(async () => t.mock.timers.tick(120_000));
+  assert.equal(f.confirm.mock.callCount(), settledReads);
+});
+
+test('reload restores an already-successful wallet watch past the authorization deadline', async t => {
+  const f = pendingClaimFixture(t);
+  f.setSnapshot({ claimed: true, observedBlock: 100, blockHash: receiptBlockHash });
+  f.confirm.mock.mockImplementation(async () => ({ ...confirmed(1, 100), finalized: false }));
+  window.sessionStorage.setItem(f.key, JSON.stringify({ id: 'watch', wallet: owner, transactionHash, deadline: f.now - 1 }));
+  const first = f.mount(wallet());
+  await act(async () => undefined);
+  assert.equal(first.result.current.pending, false);
+  assert.ok(window.sessionStorage.getItem(f.key));
+  first.unmount();
+  const reads = f.confirm.mock.callCount();
+  const second = f.mount(wallet());
+  await act(async () => undefined);
+  assert.equal(second.result.current.status?.claimed, true);
+  assert.ok(f.confirm.mock.callCount() > reads);
+  assert.ok(window.sessionStorage.getItem(f.key));
+  f.confirm.mock.mockImplementation(async () => { throw new TarotApiError('Temporarily unavailable.', 503); });
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(second.result.current.status?.claimed, true);
+  assert.equal(second.result.current.claimError, null);
+  assert.equal(second.result.current.error, null);
+  assert.ok(window.sessionStorage.getItem(f.key));
+});
+
+for (const reload of [false, true]) test(`wallet preflight success follows reorgs and finality without a submission (reload=${reload})`, async t => {
+  const f = pendingClaimFixture(t);
+  let snapshot = { ...status(), observedBlock: 100, observedTimestamp: f.now };
+  let finalizedState = { blockNumber: 99, blockHash: `0x${'f'.repeat(64)}`, timestamp: f.now - 24, claimed: false };
+  f.service.mock.mockImplementation(async (input: TarotStatusRequest) => ({ ...snapshot,
+    ...(input.includeFinalized ? { finalizedState } : {}) }));
+  let view = f.mount();
+  await act(async () => undefined);
+  assert.equal(view.result.current.status?.claimed, false);
+  snapshot = { ...snapshot, claimed: true, observedBlock: 101, blockHash: receiptBlockHash };
+  await act(async () => view.result.current.claim());
+  assert.equal(view.result.current.status?.claimed, true);
+  assert.equal(view.result.current.pending, false);
+  assert.equal(view.result.current.submitted, false);
+  const observer = JSON.parse(window.sessionStorage.getItem(f.key)!);
+  assert.equal(typeof observer.id, 'string');
+  assert.deepEqual(observer, { id: observer.id, transactionHash: null, settled: true });
+  if (reload) {
+    await act(async () => view.unmount());
+    openTab(window.location.href, snapshotTab());
+    view = f.mount(wallet());
+    await act(async () => undefined);
+    assert.equal(view.result.current.status?.claimed, true);
+    assert.equal(view.result.current.pending, false);
+    assert.deepEqual(JSON.parse(window.sessionStorage.getItem(f.key)!), observer);
+  }
+  const proofReads = () => f.service.mock.calls.filter(call => call.arguments[0].includeFinalized).length;
+  const before = proofReads();
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.ok(proofReads() > before);
+  snapshot = { ...snapshot, claimed: false, observedBlock: 102, blockHash: `0x${'e'.repeat(64)}` };
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(view.result.current.status?.claimed, false);
+  assert.equal(view.result.current.pending, false);
+  assert.equal(view.result.current.submitted, false);
+  assert.deepEqual(JSON.parse(window.sessionStorage.getItem(f.key)!), observer);
+  const dormantReads = f.service.mock.callCount();
+  await act(async () => t.mock.timers.tick(12_000));
+  assert.equal(f.service.mock.callCount(), dormantReads);
+  snapshot = { ...snapshot, claimed: true, observedBlock: 103, blockHash: receiptBlockHash };
+  await f.focus();
+  assert.equal(view.result.current.status?.claimed, true);
+  assert.deepEqual(JSON.parse(window.sessionStorage.getItem(f.key)!), observer);
+  finalizedState = { blockNumber: snapshot.observedBlock, blockHash: snapshot.blockHash,
+    timestamp: snapshot.observedTimestamp, claimed: true };
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(window.sessionStorage.getItem(f.key), null);
+  const completedReads = f.service.mock.callCount();
+  await act(async () => t.mock.timers.tick(12_000));
+  assert.equal(f.service.mock.callCount(), completedReads);
+  assert.equal(f.prepare.mock.callCount(), 0);
+  assert.equal(f.waits.length, 0);
+  assert.equal(f.confirm.mock.callCount(), 0);
+});
+
+test('wallet preflight success permits an explicit retry after a reorg', async t => {
+  const f = pendingClaimFixture(t);
+  let snapshot = { ...status(), observedBlock: 100, observedTimestamp: f.now };
+  f.service.mock.mockImplementation(async () => snapshot);
+  const view = f.mount();
+  await act(async () => undefined);
+  snapshot = { ...snapshot, claimed: true, observedBlock: 101, blockHash: receiptBlockHash };
+  await act(async () => view.result.current.claim());
+  const observer = JSON.parse(window.sessionStorage.getItem(f.key)!);
+  snapshot = { ...snapshot, claimed: false, observedBlock: 102, blockHash: `0x${'e'.repeat(64)}` };
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(view.result.current.pending, false);
+  assert.equal(f.waits.length, 0);
+  await act(async () => view.result.current.claim());
+  assert.equal(f.prepare.mock.callCount(), 1);
+  assert.equal(f.waits.length, 1);
+  assert.equal(view.result.current.pending, true);
+  const retry = JSON.parse(window.sessionStorage.getItem(f.key)!);
+  assert.notEqual(retry.id, observer.id);
+  assert.equal(retry.settled, undefined);
+  assert.equal(retry.wallet, owner);
+});
+
+test('legacy preflight success creates no card observer or wallet submission', async t => {
+  const f = pendingClaimFixture(t);
+  f.setSnapshot({ config: { ...config, confirmationBlocks: 3 } });
+  const view = f.mount();
+  await act(async () => undefined);
+  f.setSnapshot({ claimed: true, observedBlock: 101, blockHash: receiptBlockHash });
+  await act(async () => view.result.current.claim());
+  assert.equal(view.result.current.status?.claimed, true);
+  assert.equal(view.result.current.pending, false);
+  assert.equal(window.sessionStorage.getItem(f.key), null);
+  const reads = f.service.mock.callCount();
+  await act(async () => t.mock.timers.tick(60_000));
+  assert.equal(f.service.mock.callCount(), reads);
+  assert.equal(f.prepare.mock.callCount(), 0);
+  assert.equal(f.waits.length, 0);
+  assert.equal(f.confirm.mock.callCount(), 0);
+});
+
+test('one-confirmation success retains an unresolved wallet intent for its late hash', async t => {
+  const f = pendingClaimFixture(t);
+  const view = await f.begin();
+  f.service.mock.mockImplementation(async (input: TarotStatusRequest) => ({ ...status(1, true),
+    observedBlock: 101, blockHash: receiptBlockHash,
+    ...(input.includeFinalized ? { finalizedState: { blockNumber: 99, blockHash: `0x${'f'.repeat(64)}`,
+      timestamp: f.now - 24, claimed: false } } : {}) }));
+  await f.focus();
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(view.result.current.status?.claimed, true);
+  assert.equal(view.result.current.pending, false);
+  assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).transactionHash, null);
+  f.confirm.mock.mockImplementation(async () => ({ ...confirmed(1, 101), finalized: false }));
+  await act(async () => f.waits[0].resolve(transactionHash));
+  assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).transactionHash, transactionHash);
+  assert.equal(view.result.current.status?.claimed, true);
+  assert.ok(f.confirm.mock.callCount() > 0);
+  f.confirm.mock.mockImplementation(async () => confirmed(1, 101));
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(window.sessionStorage.getItem(f.key), null);
+});
+
+async function settledWalletClaimFixture(t: TestContext, outcome: 'rejection' | 'finalized failure') {
+  const f = pendingClaimFixture(t);
+  const view = await f.begin();
+  const original = JSON.parse(window.sessionStorage.getItem(f.key)!);
+  let snapshot = { ...status(1, true), observedBlock: 101, observedTimestamp: f.now, blockHash: receiptBlockHash };
+  let finalizedState = { blockNumber: 99, blockHash: `0x${'f'.repeat(64)}`, timestamp: f.now - 24, claimed: false };
+  f.service.mock.mockImplementation(async (input: TarotStatusRequest) => ({ ...snapshot,
+    ...(input.includeFinalized ? { finalizedState } : {}) }));
+  f.confirm.mock.mockImplementation(async () => ({ ...confirmed(1, 90), status: 'failed' as const, confirmations: 12,
+    finalizedState }));
+  await f.focus();
+  assert.equal(view.result.current.status?.claimed, true);
+  await act(async () => {
+    if (outcome === 'rejection') f.waits[0].reject(Object.assign(new Error('Rejected'), { code: 4001 }));
+    else f.waits[0].resolve(transactionHash);
+  });
+  assert.equal(view.result.current.pending, false);
+  assert.equal(view.result.current.submitted, false);
+  assert.equal(view.result.current.claimError, null);
+  const settled = JSON.parse(window.sessionStorage.getItem(f.key)!);
+  assert.equal(settled.id, original.id);
+  assert.equal(settled.settled, true);
+  assert.equal(settled.transactionHash, outcome === 'rejection' ? null : transactionHash);
+  return { ...f, view, settled,
+    observe(claimed: boolean, block: number) {
+      snapshot = { ...snapshot, claimed, observedBlock: block, observedTimestamp: f.now + (block - 101) * 12,
+        blockHash: claimed ? receiptBlockHash : `0x${'e'.repeat(64)}` };
+    },
+    finalize() { finalizedState = { blockNumber: snapshot.observedBlock, blockHash: snapshot.blockHash,
+      timestamp: snapshot.observedTimestamp, claimed: true }; },
+  };
+}
+
+for (const outcome of ['rejection', 'finalized failure'] as const) {
+  test(`wallet ${outcome} preserves provisional success through reload, reorg and card finality`, async t => {
+    const f = await settledWalletClaimFixture(t, outcome);
+    const confirmations = f.confirm.mock.callCount();
+    const proofReads = () => f.service.mock.calls.filter(call => call.arguments[0].includeFinalized).length;
+    await act(async () => f.view.unmount());
+    openTab(window.location.href, snapshotTab());
+    const view = f.mount();
+    await act(async () => undefined);
+    assert.equal(view.result.current.status?.claimed, true);
+    assert.equal(view.result.current.pending, false);
+    assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).settled, true);
+    const before = proofReads();
+    await act(async () => t.mock.timers.tick(4_000));
+    assert.ok(proofReads() > before);
+    assert.equal(f.confirm.mock.callCount(), confirmations);
+    assert.equal(f.waits.length, 1);
+
+    f.observe(false, 102);
+    await act(async () => t.mock.timers.tick(4_000));
+    assert.equal(view.result.current.status?.claimed, false);
+    assert.equal(view.result.current.pending, false);
+    assert.equal(view.result.current.submitted, false);
+    assert.deepEqual(JSON.parse(window.sessionStorage.getItem(f.key)!), f.settled);
+    const dormantReads = f.service.mock.callCount();
+    await act(async () => t.mock.timers.tick(12_000));
+    assert.equal(f.service.mock.callCount(), dormantReads);
+    assert.equal(f.waits.length, 1);
+
+    f.observe(true, 103);
+    await f.focus();
+    assert.equal(view.result.current.status?.claimed, true);
+    const resumedReads = proofReads();
+    await act(async () => t.mock.timers.tick(4_000));
+    assert.ok(proofReads() > resumedReads);
+    assert.ok(window.sessionStorage.getItem(f.key));
+    f.finalize();
+    await act(async () => t.mock.timers.tick(4_000));
+    assert.equal(window.sessionStorage.getItem(f.key), null);
+    const completedReads = f.service.mock.callCount();
+    await act(async () => t.mock.timers.tick(12_000));
+    assert.equal(f.service.mock.callCount(), completedReads);
+    assert.equal(f.confirm.mock.callCount(), confirmations);
+  });
+
+  test(`wallet ${outcome} permits an explicit retry after the observed success is reorganized`, async t => {
+    const f = await settledWalletClaimFixture(t, outcome);
+    f.observe(false, 102);
+    await act(async () => t.mock.timers.tick(4_000));
+    assert.equal(f.view.result.current.status?.claimed, false);
+    assert.equal(f.view.result.current.pending, false);
+    assert.equal(f.waits.length, 1);
+    await act(async () => f.view.result.current.claim());
+    assert.equal(f.waits.length, 2);
+    assert.equal(f.view.result.current.pending, true);
+    const retry = JSON.parse(window.sessionStorage.getItem(f.key)!);
+    assert.notEqual(retry.id, f.settled.id);
+    assert.equal(retry.settled, undefined);
+    assert.equal(retry.transactionHash, null);
+  });
+}
+
+test('same-batch wallet rejection and provisional success retain card observation', async t => {
+  const f = pendingClaimFixture(t);
+  const view = await f.begin();
+  const live = Promise.withResolvers<TarotStatus>();
+  let snapshot = { ...status(1, true), observedBlock: 101, blockHash: receiptBlockHash };
+  let reads = 0;
+  f.service.mock.mockImplementation(async (input: TarotStatusRequest) => ++reads === 1 ? live.promise : { ...snapshot,
+    ...(input.includeFinalized ? { finalizedState: { blockNumber: 99, blockHash: `0x${'f'.repeat(64)}`,
+      timestamp: f.now - 24, claimed: false } } : {}) });
+  await act(async () => t.mock.timers.tick(4_000));
+  await act(async () => {
+    live.resolve(snapshot);
+    f.waits[0].reject(Object.assign(new Error('Rejected'), { code: 4001 }));
+  });
+  assert.equal(view.result.current.status?.claimed, true);
+  assert.equal(view.result.current.pending, false);
+  assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).settled, true);
+  snapshot = { ...snapshot, claimed: false, observedBlock: 102, blockHash: `0x${'e'.repeat(64)}` };
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(view.result.current.status?.claimed, false);
+  assert.equal(view.result.current.pending, false);
+  assert.equal(f.waits.length, 1);
+});
+
+test('orphaned wallet claims require finalized unclaimed expiry before releasing recovery', async t => {
+  const f = pendingClaimFixture(t);
+  f.setSnapshot({ claimed: true, observedBlock: 100, blockHash: receiptBlockHash });
+  let receipt: TarotConfirmResponse = { ...confirmed(1, 100), finalized: false };
+  f.confirm.mock.mockImplementation(async () => receipt);
+  window.sessionStorage.setItem(f.key, JSON.stringify({ id: 'watch', wallet: owner, transactionHash, deadline: f.now + 600 }));
+  const view = f.mount(wallet());
+  await act(async () => undefined);
+  f.setSnapshot({ claimed: false });
+  receipt = { ...receipt, status: 'pending', confirmations: 0, blockNumber: null, blockHash: null };
+  await f.expire();
+  assert.equal(view.result.current.pending, true);
+  assert.ok(window.sessionStorage.getItem(f.key));
+  receipt = { ...receipt, finalizedState: { blockNumber: 160, blockHash: receiptBlockHash,
+    timestamp: f.now + 696, claimed: false } };
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(view.result.current.pending, false);
+  assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).settled, true);
+});
+
+test('finalized expiry preserves observation when an overlapping live response later reports success', async t => {
+  const f = pendingClaimFixture(t);
+  const proof = Promise.withResolvers<TarotStatus>();
+  const live = Promise.withResolvers<TarotStatus>();
+  const deadline = f.now - 600;
+  const finalizedState = { blockNumber: 90, blockHash: `0x${'f'.repeat(64)}`, timestamp: deadline + 1, claimed: false };
+  let snapshot = { ...status(), observedBlock: 100, observedTimestamp: f.now };
+  let holdLive = false;
+  let liveStarted = false;
+  let proofReads = 0;
+  f.service.mock.mockImplementation(async (input: TarotStatusRequest) => {
+    if (input.includeFinalized) return ++proofReads === 1 ? proof.promise : { ...snapshot, finalizedState };
+    if (holdLive) { liveStarted = true; return live.promise; }
+    return snapshot;
+  });
+  window.sessionStorage.setItem(f.key, JSON.stringify({ id: 'expired', wallet: owner, transactionHash: null, deadline }));
+  const view = f.mount(wallet());
+  await act(async () => undefined);
+  assert.equal(proofReads, 1);
+  assert.equal(view.result.current.pending, true);
+  holdLive = true;
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(liveStarted, true);
+  await act(async () => proof.resolve({ ...snapshot, finalizedState }));
+  assert.equal(view.result.current.status?.claimed, false);
+  assert.equal(view.result.current.pending, false);
+  assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).settled, true);
+
+  snapshot = { ...snapshot, claimed: true, observedBlock: 101, blockHash: receiptBlockHash };
+  holdLive = false;
+  await act(async () => live.resolve(snapshot));
+  assert.equal(view.result.current.status?.claimed, true);
+  assert.equal(view.result.current.pending, false);
+  const reads = proofReads;
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.ok(proofReads > reads);
+  assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).settled, true);
+  assert.equal(f.confirm.mock.callCount(), 0);
+  assert.equal(f.waits.length, 0);
+});
+
+test('a reverted wallet receipt stays watched until its failure is finalized', async t => {
+  const f = pendingClaimFixture(t);
+  f.confirm.mock.mockImplementation(async () => ({ ...confirmed(1, 100), status: 'failed' as const, finalized: false }));
+  window.sessionStorage.setItem(f.key, JSON.stringify({ id: 'watch', wallet: owner, transactionHash, deadline: f.now + 600 }));
+  const view = f.mount(wallet());
+  await act(async () => undefined);
+  assert.equal(view.result.current.pending, true);
+  assert.equal(view.result.current.claimError, null);
+  assert.ok(window.sessionStorage.getItem(f.key));
+  assert.equal(f.confirm.mock.calls[0].arguments[0].includeFinalized, undefined);
+  f.confirm.mock.mockImplementation(async () => ({ ...confirmed(1, 100), status: 'failed' as const }));
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(f.confirm.mock.calls.at(-1)!.arguments[0].includeFinalized, true);
+  assert.equal(view.result.current.pending, false);
+  assert.equal(view.result.current.claimError, 'The claim transaction failed. Please try again.');
+  assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).settled, true);
+});
+
+test('slow wallet finality checks never block live success or reorg status polling', async t => {
+  const f = pendingClaimFixture(t);
+  const proof = Promise.withResolvers<TarotConfirmResponse>();
+  let finalityCalls = 0;
+  f.confirm.mock.mockImplementation(async (input: TarotConfirmRequest): Promise<TarotConfirmResponse> => {
+    if (input.includeFinalized) { finalityCalls++; return proof.promise; }
+    return { ...confirmed(1, 100), status: 'pending', confirmations: 0, blockNumber: null, blockHash: null, finalized: false };
+  });
+  window.sessionStorage.setItem(f.key, JSON.stringify({ id: 'watch', wallet: owner, transactionHash, deadline: f.now + 600 }));
+  const view = f.mount(wallet());
+  await act(async () => undefined);
+  assert.equal(finalityCalls, 0);
+  assert.equal(view.result.current.pending, true);
+  f.setSnapshot({ claimed: true, observedBlock: 101, blockHash: receiptBlockHash });
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(view.result.current.status?.claimed, true);
+  assert.equal(view.result.current.pending, false);
+  assert.equal(finalityCalls, 1);
+  f.setSnapshot({ claimed: false, observedBlock: 102, blockHash: `0x${'e'.repeat(64)}` });
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(view.result.current.status?.claimed, false);
+  assert.equal(view.result.current.pending, true);
+  f.setSnapshot({ claimed: true, observedBlock: 103, blockHash: receiptBlockHash });
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(view.result.current.status?.claimed, true);
+  assert.equal(view.result.current.pending, false);
+  assert.equal(finalityCalls, 1);
+  assert.ok(window.sessionStorage.getItem(f.key));
+  await act(async () => proof.resolve({ ...confirmed(1, 103), finalized: true }));
+  assert.equal(window.sessionStorage.getItem(f.key), null);
+});
+
+test('completed claim observers leave the fresh claim access budget available', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2_000_000_000_000 });
+  let accessReads = 0;
+  let observerReads = 0;
+  mock.method(tarotApi, 'status', async (input: TarotStatusRequest) => {
+    if (input.background || input.includeFinalized) observerReads++;
+    else if (++accessReads > 30) throw new TarotApiError('Too many attempts.', 429, Date.now() + 60_000);
+    return { ...status(input.tokenId, input.tokenId < 4), backendClaim: input.tokenId < 4
+      ? backendOperation({ state: 'confirmed', revision: 1, finalized: false }) : null };
+  });
+  for (const tokenId of [1, 2, 3]) renderHook(() => useTarotClaim({ ...request, tokenId }, noProviderWallet()));
+  await act(async () => undefined);
+  for (let tick = 0; tick < 15; tick++) await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(accessReads, 3);
+  assert.equal(observerReads, 45);
+  const fresh = renderHook(() => useTarotClaim({ ...request, tokenId: 4 }, noProviderWallet()));
+  await act(async () => undefined);
+  assert.equal(fresh.result.current.status?.claimed, false);
+  assert.equal(fresh.result.current.coolingDown, false);
+  assert.equal(fresh.result.current.error, null);
+  assert.equal(accessReads, 4);
+});
+
+test('a late finality response cannot clear a wallet watcher after live reorg status', async t => {
+  const f = pendingClaimFixture(t);
+  const proof = Promise.withResolvers<TarotConfirmResponse>();
+  f.setSnapshot({ claimed: true, observedBlock: 100, blockHash: receiptBlockHash });
+  f.confirm.mock.mockImplementation(() => proof.promise);
+  window.sessionStorage.setItem(f.key, JSON.stringify({ id: 'watch', wallet: owner, transactionHash, deadline: f.now + 600 }));
+  const view = f.mount(wallet());
+  await act(async () => undefined);
+  assert.equal(f.confirm.mock.calls[0].arguments[0].includeFinalized, true);
+  f.setSnapshot({ claimed: false, observedBlock: 101, blockHash: `0x${'e'.repeat(64)}` });
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(view.result.current.status?.claimed, false);
+  await act(async () => proof.resolve(confirmed(1, 100)));
+  assert.equal(view.result.current.status?.claimed, false);
+  assert.equal(view.result.current.pending, true);
+  assert.ok(window.sessionStorage.getItem(f.key));
+});
+
+test('DMX API accepts rollout compatibility and validates optional finality evidence', async () => {
+  let response: unknown = { ...status(), config: { ...config, confirmationBlocks: 3 } };
+  mock.method(globalThis, 'fetch', async () => Response.json(response));
+  assert.equal((await tarotApi.status(request)).config.confirmationBlocks, 3);
+  response = { ...status(), config: { ...config, confirmationBlocks: 1 } };
+  assert.equal((await tarotApi.status(request)).config.confirmationBlocks, 1);
+  const input = { ...request, wallet: owner, transactionHash };
+  const finalState = { blockNumber: 6, blockHash: receiptBlockHash, timestamp: 2_000_000_000, claimed: true };
+  for (const finalized of [undefined, false, true]) {
+    response = { ...confirmed(), finalized, finalizedState: finalState };
+    assert.equal((await tarotApi.confirm(input)).finalized, finalized);
+  }
+  response = { ...status(), finalizedState: finalState };
+  assert.deepEqual((await tarotApi.status({ ...request, includeFinalized: true })).finalizedState, finalState);
+  for (const finalizedState of [null, {}, { ...finalState, timestamp: -1 }, { ...finalState, claimed: 'true' },
+    { ...finalState, blockNumber: 1.5 }, { ...finalState, blockHash: 'bad' }]) {
+    response = { ...status(), finalizedState };
+    await assert.rejects(tarotApi.status(request), /verify/);
+    response = { ...confirmed(), finalizedState };
+    await assert.rejects(tarotApi.confirm(input), /verify/);
+  }
+  for (const value of [{ ...confirmed(), finalized: 'true' }, { ...confirmed(), status: 'pending' },
+    { ...confirmed(), finalizedState: { ...finalState, blockNumber: 5 } },
+    { ...confirmed(), finalizedState: { ...finalState, blockHash: transactionHash } }]) {
+    response = value;
+    await assert.rejects(tarotApi.confirm(input), /verify/);
+  }
+});
+
+test('an expired rejected wallet receipt recovers only with independent finalized evidence', async t => {
+  const f = pendingClaimFixture(t);
+  const deadline = f.now - 600;
+  let finalizedTimestamp = deadline;
+  f.confirm.mock.mockImplementation(async () => { throw new TarotApiError('Unrecognized failed receipt.', 400); });
+  f.service.mock.mockImplementation(async (input: TarotStatusRequest) => ({ ...status(), observedBlock: 100,
+    observedTimestamp: f.now, ...(input.includeFinalized ? { finalizedState: {
+      blockNumber: 90, blockHash: receiptBlockHash, timestamp: finalizedTimestamp, claimed: false,
+    } } : {}) }));
+  window.sessionStorage.setItem(f.key, JSON.stringify({ id: 'expired', wallet: owner, transactionHash, deadline }));
+  const view = f.mount(wallet());
+  await act(async () => undefined);
+  assert.equal(view.result.current.pending, true);
+  assert.ok(window.sessionStorage.getItem(f.key));
+  assert.equal(f.service.mock.calls.filter(call => call.arguments[0].includeFinalized).length, 1);
+  finalizedTimestamp = deadline + 1;
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(f.confirm.mock.callCount(), 2);
+  assert.equal(view.result.current.pending, false);
+  assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).settled, true);
+  assert.equal(view.result.current.claimError, null);
+});
+
+test('a slow receipt-rejection fallback keeps live polling without overlapping proofs', async t => {
+  const f = pendingClaimFixture(t);
+  const proof = Promise.withResolvers<TarotStatus>();
+  f.confirm.mock.mockImplementation(async () => { throw new TarotApiError('Unrecognized failed receipt.', 400); });
+  f.service.mock.mockImplementation(async (input: TarotStatusRequest) => input.includeFinalized ? proof.promise : status());
+  window.sessionStorage.setItem(f.key, JSON.stringify({ id: 'expired', wallet: owner, transactionHash, deadline: f.now - 600 }));
+  const view = f.mount(wallet());
+  await act(async () => undefined);
+  const reads = f.service.mock.callCount();
+  for (let tick = 0; tick < 3; tick++) await act(async () => t.mock.timers.tick(4_000));
+  assert.ok(f.service.mock.callCount() > reads);
+  assert.equal(f.service.mock.calls.filter(call => call.arguments[0].includeFinalized).length, 1);
+  assert.equal(f.confirm.mock.callCount(), 1);
+  assert.equal(view.result.current.pending, true);
+  await act(async () => proof.resolve({ ...status(), finalizedState: {
+    blockNumber: 5, blockHash: status().blockHash, timestamp: f.now, claimed: false,
+  } }));
+  assert.equal(view.result.current.pending, false);
+  assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).settled, true);
+});
+
+for (const responseStatus of [401, 429]) test(`receipt-rejection fallback preserves recovery on HTTP ${responseStatus}`, async t => {
+  const f = pendingClaimFixture(t);
+  f.confirm.mock.mockImplementation(async () => { throw new TarotApiError('Unrecognized failed receipt.', 400); });
+  f.service.mock.mockImplementation(async (input: TarotStatusRequest) => {
+    if (input.includeFinalized) throw new TarotApiError('Finality unavailable.', responseStatus,
+      responseStatus === 429 ? Date.now() + 60_000 : null);
+    return status();
+  });
+  window.sessionStorage.setItem(f.key, JSON.stringify({ id: 'expired', wallet: owner, transactionHash, deadline: f.now - 600 }));
+  const view = f.mount(wallet());
+  await act(async () => undefined);
+  assert.ok(window.sessionStorage.getItem(f.key));
+  if (responseStatus === 429) assert.equal(view.result.current.coolingDown, true);
+  else assert.equal(view.result.current.status, null);
+});
+
+for (const receiptStatus of ['confirmed', 'failed'] as const) test(`legacy three-confirmation ${receiptStatus} receipts settle without finality fields`, async t => {
+  const f = pendingClaimFixture(t);
+  f.setSnapshot({ config: { ...config, confirmationBlocks: 3 }, observedBlock: 99 });
+  f.confirm.mock.mockImplementation(async () => ({ ...confirmed(1, 100), status: receiptStatus, confirmations: 3, finalized: undefined }));
+  window.sessionStorage.setItem(f.key, JSON.stringify({ id: 'legacy', wallet: owner, transactionHash, deadline: f.now + 600 }));
+  const view = f.mount(wallet());
+  await act(async () => undefined);
+  assert.equal(view.result.current.pending, false);
+  assert.equal(view.result.current.status?.claimed, receiptStatus === 'confirmed');
+  assert.equal(window.sessionStorage.getItem(f.key), null);
+  assert.ok(f.confirm.mock.calls.every(call => call.arguments[0].includeFinalized === undefined));
+  assert.ok(f.service.mock.calls.every(call => call.arguments[0].background === undefined && call.arguments[0].includeFinalized === undefined));
+});
+
+test('legacy three-confirmation wallet rejection clears recovery without a settled observer', async t => {
+  const f = pendingClaimFixture(t);
+  f.setSnapshot({ config: { ...config, confirmationBlocks: 3 } });
+  const view = await f.begin();
+  await act(async () => f.waits[0].reject(Object.assign(new Error('Rejected'), { code: 4001 })));
+  assert.equal(view.result.current.pending, false);
+  assert.equal(window.sessionStorage.getItem(f.key), null);
+  const reads = f.service.mock.callCount();
+  await act(async () => t.mock.timers.tick(12_000));
+  assert.equal(f.service.mock.callCount(), reads);
+});
+
+for (const hash of [null, transactionHash]) test(`legacy expiry releases ${hash ? 'submitted' : 'hashless'} wallet recovery`, async t => {
+  const f = pendingClaimFixture(t);
+  f.setSnapshot({ config: { ...config, confirmationBlocks: 3 } });
+  window.sessionStorage.setItem(f.key, JSON.stringify({ id: 'legacy', wallet: owner, transactionHash: hash, deadline: f.now - 600 }));
+  const view = f.mount(wallet());
+  await act(async () => undefined);
+  assert.equal(view.result.current.pending, false);
+  assert.equal(window.sessionStorage.getItem(f.key), null);
+  assert.equal(f.confirm.mock.callCount(), 0);
+  assert.ok(f.service.mock.calls.every(call => call.arguments[0].includeFinalized === undefined));
+});
+
+test('legacy claimed status releases an unresolved wallet wait without reviving its late hash', async t => {
+  const f = pendingClaimFixture(t);
+  f.setSnapshot({ config: { ...config, confirmationBlocks: 3 } });
+  const view = await f.begin();
+  f.setSnapshot({ claimed: true, observedBlock: 101, blockHash: receiptBlockHash });
+  await f.focus();
+  assert.equal(view.result.current.status?.claimed, true);
+  assert.equal(view.result.current.pending, false);
+  assert.equal(window.sessionStorage.getItem(f.key), null);
+  await act(async () => f.waits[0].resolve(transactionHash));
+  assert.equal(window.sessionStorage.getItem(f.key), null);
+  assert.equal(f.confirm.mock.callCount(), 0);
+});
+
+test('status observation falls back to the legacy request shape after an API rollback', async () => {
+  const bodies: TarotStatusRequest[] = [];
+  mock.method(globalThis, 'fetch', async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as TarotStatusRequest;
+    bodies.push(body);
+    return body.background || body.includeFinalized
+      ? Response.json({ error: { code: 'invalid-argument' } }, { status: 400 })
+      : Response.json({ ...status(), config: { ...config, confirmationBlocks: 3 } });
+  });
+  const requestId = '00000000-0000-4000-8000-000000000002';
+  const response = await tarotApi.status({ ...request, requestId, background: true, includeFinalized: true });
+  assert.equal(response.config.confirmationBlocks, 3);
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(bodies[1], { ...request, requestId });
+});
 
 test('Tarot routing separates public artwork IDs from network-specific claim credentials', () => {
   assert.equal(resolveNfcLink('?code=basel').kind, 'placeholder');
@@ -1147,7 +1758,7 @@ test('ENS resolution errors stay beside the input and preserve the entered name'
   assert.equal(claim.mock.calls[0].arguments[0].recipient, 'missing.eth');
   assert.equal((view.getByRole('textbox') as HTMLInputElement).value, 'missing.eth');
   assert.equal(view.getByRole('alert').textContent, 'This ENS name has no Ethereum address.');
-  assert.equal(window.sessionStorage.getItem(`mons.shop.tarot.backend:${config.chainId}:${contract}:1`), null);
+  assert.equal(JSON.parse(window.sessionStorage.getItem(`mons.shop.tarot.backend:${config.chainId}:${contract}:1`)!).rejected, 'retry');
 });
 
 test('a rejected preadmission request restores the form with its safe error', async () => {
@@ -1160,7 +1771,7 @@ test('a rejected preadmission request restores the form with its safe error', as
   assert.equal((view.getByRole('textbox') as HTMLInputElement).value, 'holder.eth');
   assert.equal((view.getByRole('button', { name: 'OK' }) as HTMLButtonElement).disabled, false);
   assert.match(view.getByRole('alert').textContent ?? '', /lookup is temporarily unavailable/);
-  assert.equal(window.sessionStorage.getItem(`mons.shop.tarot.backend:${config.chainId}:${contract}:1`), null);
+  assert.equal(JSON.parse(window.sessionStorage.getItem(`mons.shop.tarot.backend:${config.chainId}:${contract}:1`)!).rejected, 'retry');
 });
 
 test('a failed backend transaction can be retried despite retaining its old hash', async () => {
@@ -1266,8 +1877,10 @@ test('a provisional confirmation recovers its own finalized failure when scope s
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2_000_000_000_000 });
   const original = backendOperation({ state: 'confirmed', revision: 4, finalized: false });
   let snapshot: TarotStatus = { ...status(), backendClaim: original };
-  const service = mock.method(tarotApi, 'status', async (input: TarotStatusRequest) => input.requestId
-    ? { ...status(), observedBlock: 8, backendClaim: { ...original, state: 'failed' as const, revision: 6, finalized: true } } : snapshot);
+  const service = mock.method(tarotApi, 'status', async (input: TarotStatusRequest) => ({ ...snapshot,
+    ...(input.requestId ? { backendClaim: { ...original, requestId: input.requestId, state: 'failed' as const, revision: 6, finalized: true } } : {}),
+    ...(input.includeFinalized && snapshot.claimed ? { finalizedState: { blockNumber: snapshot.observedBlock,
+      blockHash: snapshot.blockHash, timestamp: snapshot.observedTimestamp, claimed: true } } : {}) }));
   const claim = mock.method(tarotApi, 'claim', async () => { throw new Error('Must not sponsor again'); });
   const prepare = mock.method(tarotApi, 'prepare', async () => prepared());
   mock.method(tarotApi, 'confirm', async () => confirmed(1, 9));
@@ -1292,6 +1905,9 @@ test('a provisional confirmation recovers its own finalized failure when scope s
   assert.equal(prepare.mock.callCount(), 1);
   assert.equal(claim.mock.callCount(), 0);
   assert.equal(view.result.current.status?.claimed, true);
+  snapshot = { ...snapshot, claimed: true, observedBlock: 9, blockHash: receiptBlockHash };
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.ok(service.mock.calls.some(call => call.arguments[0].includeFinalized));
   const reads = service.mock.callCount();
   await act(async () => t.mock.timers.tick(60_000));
   assert.equal(service.mock.callCount(), reads);
@@ -1330,7 +1946,7 @@ test('a finalized failure before signing still allows recipient retry', async ()
   assert.ok(view.getByRole('link', { name: 'View transaction' }));
 });
 
-for (const state of ['pending', 'recovery-required'] as const) test(`a newer ${state} revision restores reorg recovery after the three-confirmation artwork view`, async t => {
+for (const state of ['pending', 'recovery-required'] as const) test(`a newer ${state} revision restores reorg recovery after the one-confirmation artwork view`, async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2_000_000_000_000 });
   let snapshot = { ...status(1, true), backendClaim: backendOperation({ state: 'confirmed', revision: 4, finalized: false }) };
   const service = mock.method(tarotApi, 'status', async () => snapshot);
@@ -1339,7 +1955,7 @@ for (const state of ['pending', 'recovery-required'] as const) test(`a newer ${s
   await act(async () => undefined);
   assertArtworkPage(view);
   await act(async () => t.mock.timers.tick(60_000));
-  assert.equal(service.mock.callCount(), 1);
+  assert.equal(service.mock.callCount(), 2);
   snapshot = { ...snapshot, claimed: false, observedBlock: 6, blockHash: receiptBlockHash,
     backendClaim: backendOperation({ state, revision: 5, finalized: false, error: state === 'recovery-required' ? 'Receipt recovery is pending.' : undefined }) };
   await act(async () => window.dispatchEvent(new dom.window.Event('focus')));
@@ -1729,22 +2345,25 @@ test('reload recovers a submitted receipt without storing a secret or requiring 
   assertArtworkPage(view);
 });
 
-test('a dropped or cancelled transaction becomes claimable only after confirmed onchain expiry', async () => {
+test('a dropped or cancelled transaction becomes claimable only after finalized onchain expiry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2_000_000_000_000 });
   const deadline = Math.floor(Date.now() / 1000) + 600;
   let observedTimestamp = deadline;
   mock.method(tarotApi, 'status', async () => ({ ...status(), observedTimestamp }));
   mock.method(tarotApi, 'confirm', async () => ({ status: 'pending' as const, transactionHash, confirmations: 0, tokenId: 1,
-    receiptTokenId: tarotReceiptTokenId(1), blockNumber: null, blockHash: null }));
+    receiptTokenId: tarotReceiptTokenId(1), blockNumber: null, blockHash: null, finalized: false,
+    finalizedState: { blockNumber: 5, blockHash: receiptBlockHash, timestamp: observedTimestamp, claimed: false } }));
   const key = `mons.shop.tarot.pending:${config.chainId}:${contract}:1`;
   window.sessionStorage.setItem(key, JSON.stringify({ id: 'existing-intent', wallet: owner, transactionHash, deadline }));
   const view = render(page(search()));
-  const claiming = await view.findByRole('button', { name: 'Claiming…' });
+  await act(async () => undefined);
+  const claiming = view.getByRole('button', { name: 'Claiming…' });
   assert.equal((claiming as HTMLButtonElement).disabled, true);
   assert.ok(window.sessionStorage.getItem(key));
   observedTimestamp = deadline + 1;
-  await act(async () => window.dispatchEvent(new dom.window.Event('focus')));
-  await waitFor(() => assert.equal((view.getByRole('button', { name: 'Claim' }) as HTMLButtonElement).disabled, false));
-  assert.equal(window.sessionStorage.getItem(key), null);
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal((view.getByRole('button', { name: 'Claim' }) as HTMLButtonElement).disabled, false);
+  assert.equal(JSON.parse(window.sessionStorage.getItem(key)!).settled, true);
   assert.equal(view.getAllByRole('img').length, 2);
 });
 
@@ -2071,15 +2690,15 @@ test('confirmation responses require paired canonical receipt proof for terminal
   mock.method(globalThis, 'fetch', async () => Response.json(response));
   const input = { ...request, wallet: owner, transactionHash };
   for (const result of [confirmed(), { ...confirmed(), status: 'failed' },
-    { ...confirmed(), status: 'pending', confirmations: 1 },
-    { ...confirmed(), status: 'pending', confirmations: 0, blockNumber: null, blockHash: null }]) {
+    { ...confirmed(), status: 'pending', confirmations: 1, finalized: false },
+    { ...confirmed(), status: 'pending', confirmations: 0, blockNumber: null, blockHash: null, finalized: false }]) {
     response = result;
     assert.deepEqual(await tarotApi.confirm(input), result);
   }
   for (const result of [
     { ...confirmed(), blockNumber: null, blockHash: null }, { ...confirmed(), blockNumber: undefined },
     { ...confirmed(), blockHash: undefined }, { ...confirmed(), blockNumber: -1 }, { ...confirmed(), blockNumber: 1.5 },
-    { ...confirmed(), blockNumber: 0 }, { ...confirmed(), blockHash: 'wrong' }, { ...confirmed(), confirmations: 2 },
+    { ...confirmed(), blockNumber: 0 }, { ...confirmed(), blockHash: 'wrong' }, { ...confirmed(), confirmations: 0 },
     { ...confirmed(), status: 'failed', blockHash: null }, { ...confirmed(), status: 'pending', blockNumber: null },
   ]) {
     response = result;
@@ -2408,10 +3027,11 @@ for (const disconnect of [false, true]) {
     assert.equal(f.confirm.mock.callCount(), 0);
     await f.expire();
     assert.equal(view.result.current.pending, false);
-    assert.equal(window.sessionStorage.getItem(f.key), null);
+    const settled = { ...intent, settled: true };
+    assert.deepEqual(JSON.parse(window.sessionStorage.getItem(f.key)!), settled);
     await act(async () => f.waits[0].resolve(transactionHash));
     assert.equal(view.result.current.pending, false);
-    assert.equal(window.sessionStorage.getItem(f.key), null);
+    assert.deepEqual(JSON.parse(window.sessionStorage.getItem(f.key)!), settled);
   });
 }
 
@@ -2465,7 +3085,9 @@ for (const outcome of ['reverted transaction', 'wallet rejection']) {
     } else await act(async () => f.waits[0].reject(Object.assign(new Error('Rejected'), { code: 4001 })));
     await f.focus();
     assert.equal(second.result.current.pending, false);
-    assert.equal(window.sessionStorage.getItem(f.key), null);
+    const settled = JSON.parse(window.sessionStorage.getItem(f.key)!);
+    assert.equal(settled.id, original.id);
+    assert.equal(settled.settled, true);
   });
 }
 
@@ -2496,13 +3118,15 @@ test('a late hash after unmount cannot revive an intent expired by the replaceme
   assert.equal(second.result.current.pending, true);
   await f.expire();
   assert.equal(second.result.current.pending, false);
+  const settled = window.sessionStorage.getItem(f.key);
+  assert.equal(JSON.parse(settled!).settled, true);
   await act(async () => f.waits[0].resolve(transactionHash));
-  assert.equal(window.sessionStorage.getItem(f.key), null);
+  assert.equal(window.sessionStorage.getItem(f.key), settled);
   await f.focus();
   assert.equal(second.result.current.pending, false);
 });
 
-test('uncertain wallet errors retain the intent while definite rejection clears it', async t => {
+test('uncertain wallet errors retain the intent while definite rejection retires the attempt', async t => {
   const f = pendingClaimFixture(t);
   const view = await f.begin();
   await act(async () => f.waits[0].reject(new TypeError('Wallet connection interrupted')));
@@ -2513,7 +3137,7 @@ test('uncertain wallet errors retain the intent while definite rejection clears 
   assert.equal(f.waits.length, 2);
   await act(async () => f.waits[1].reject(Object.assign(new Error('Rejected'), { code: 4001 })));
   assert.equal(view.result.current.pending, false);
-  assert.equal(window.sessionStorage.getItem(f.key), null);
+  assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).settled, true);
   assert.equal(view.result.current.error, 'Request cancelled in your wallet.');
 });
 
@@ -2583,8 +3207,9 @@ for (const failure of ['writes', 'reads']) {
   }
 }
 
-test('failed removal tombstones survive remount and honor later real storage changes', async t => {
+test('legacy failed removal tombstones survive remount and honor later real storage changes', async t => {
   const f = pendingClaimFixture(t);
+  f.setSnapshot({ config: { ...config, confirmationBlocks: 3 } });
   const first = await f.begin();
   const original = window.sessionStorage.getItem(f.key);
   const remove = dom.window.Storage.prototype.removeItem;
@@ -2603,7 +3228,7 @@ test('failed removal tombstones survive remount and honor later real storage cha
   assert.equal(second.result.current.pending, false);
 });
 
-test('a remounted expiry tombstone blocks the original late hash when stored removal fails', async t => {
+test('a remounted finalized-claim tombstone blocks the original late hash when stored removal fails', async t => {
   const f = pendingClaimFixture(t);
   const first = await f.begin();
   const original = window.sessionStorage.getItem(f.key);
@@ -2611,7 +3236,10 @@ test('a remounted expiry tombstone blocks the original late hash when stored rem
   await act(async () => first.unmount());
   const second = f.mount(wallet());
   await act(async () => undefined);
-  await f.expire();
+  f.setSnapshot({ claimed: true, observedBlock: 101, blockHash: receiptBlockHash });
+  await f.focus();
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(second.result.current.status?.claimed, true);
   assert.equal(second.result.current.pending, false);
   await act(async () => f.waits[0].resolve(transactionHash));
   await f.focus();
@@ -2658,7 +3286,10 @@ test('a late hash cannot revive a cleared local intent when removing its stored 
   const view = await f.begin();
   const original = window.sessionStorage.getItem(f.key);
   mock.method(dom.window.Storage.prototype, 'removeItem', () => { throw new DOMException('Storage unavailable', 'SecurityError'); });
-  await f.expire();
+  f.setSnapshot({ claimed: true, observedBlock: 101, blockHash: receiptBlockHash });
+  await f.focus();
+  await act(async () => t.mock.timers.tick(4_000));
+  assert.equal(view.result.current.status?.claimed, true);
   assert.equal(view.result.current.pending, false);
   assert.equal(window.sessionStorage.getItem(f.key), original);
   await act(async () => f.waits[0].resolve(transactionHash));
@@ -2723,7 +3354,7 @@ test('failed receipt reconciliation preserves a newer reorg observation and acce
   f.confirm.mock.mockImplementation(async () => ({ ...confirmed(1, 103), status: 'failed' as const, confirmations: 5 }));
   await act(async () => t.mock.timers.tick(4_000));
   assert.equal(view.result.current.pending, false);
-  assert.equal(window.sessionStorage.getItem(f.key), null);
+  assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).settled, true);
   assert.equal(view.result.current.status?.claimed, false);
   assert.equal(view.result.current.status?.observedBlock, 105);
   assert.equal(view.result.current.status?.blockHash, reorgHash);
@@ -2758,7 +3389,7 @@ for (const failure of ['unavailable', 'rate-limit', 'network', 'invalid-response
   });
 }
 
-test('canonical expiry clears temporary confirmation feedback and stops receipt polling', async t => {
+test('confirmation failures retain recovery past expiry until finalized evidence is available', async t => {
   const f = pendingClaimFixture(t);
   f.confirm.mock.mockImplementation(async () => { throw new TarotApiError('Confirmation unavailable.', 503); });
   window.sessionStorage.setItem(f.key, JSON.stringify({ id: 'existing-intent', wallet: owner, transactionHash, deadline: f.now + 600 }));
@@ -2768,11 +3399,18 @@ test('canonical expiry clears temporary confirmation feedback and stops receipt 
   assert.equal(view.result.current.claimError, 'Confirmation unavailable.');
   assert.equal(f.confirm.mock.callCount(), 1);
   await f.expire();
+  assert.equal(view.result.current.pending, true);
+  assert.ok(window.sessionStorage.getItem(f.key));
+  f.confirm.mock.mockImplementation(async () => ({ ...confirmed(), status: 'pending' as const, confirmations: 0,
+    blockNumber: null, blockHash: null, finalized: false,
+    finalizedState: { blockNumber: 160, blockHash: receiptBlockHash, timestamp: f.now + 696, claimed: false } }));
+  await act(async () => t.mock.timers.tick(4_000));
   assert.equal(view.result.current.pending, false);
-  assert.equal(window.sessionStorage.getItem(f.key), null);
+  assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).settled, true);
   assert.equal(view.result.current.claimError, null);
+  const calls = f.confirm.mock.callCount();
   await act(async () => t.mock.timers.tick(120_000));
-  assert.equal(f.confirm.mock.callCount(), 1);
+  assert.equal(f.confirm.mock.callCount(), calls);
 });
 
 test('canonical expiry preserves durable wallet feedback from an uncertain submission', async t => {
@@ -2783,7 +3421,7 @@ test('canonical expiry preserves durable wallet feedback from an uncertain submi
   assert.match(message ?? '', /wallet changed/);
   await f.expire();
   assert.equal(view.result.current.pending, false);
-  assert.equal(window.sessionStorage.getItem(f.key), null);
+  assert.equal(JSON.parse(window.sessionStorage.getItem(f.key)!).settled, true);
   assert.equal(view.result.current.claimError, message);
   await act(async () => f.waits[0].resolve(transactionHash));
   assert.equal(view.result.current.claimError, message);

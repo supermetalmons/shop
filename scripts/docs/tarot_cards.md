@@ -262,8 +262,10 @@ card shrinks and moves into its slot while the other content fades in. Reduced
 motion skips the animation. If artwork loading or decoding stalls, the eligible
 claim layout appears without animation after 1.5 seconds. Wallet dialogs defer
 the start of the transition until they close. If a dialog opens during movement,
-the card settles into its final frame. After three canonical confirmations, the
+the card settles into its final frame. After one canonical confirmation, the
 view returns to the large artwork, including after either NFT is transferred.
+Sponsored claims use the onchain claimed state immediately; the relayer's
+observation cycle and finality do not delay this transition.
 
 Temporary initial validation failures retry automatically with bounded backoff
 and honor `Retry-After`, without opening a wallet or adding controls. Retries
@@ -282,7 +284,11 @@ confirmation polling succeeds.
 Wallet submission records a public recovery intent before handing off to the
 wallet. A shared window cache preserves it across SPA navigation when browser
 storage fails. Disconnects cancel the active wait; uncertain submissions remain tracked
-until a receipt arrives or confirmed unclaimed chain state passes the deadline.
+through the success view until the receipt is finalized or finalized unclaimed
+chain state passes the deadline. Background checks continue every four seconds
+while visible, resume on reload, and restore the pending view after a reorg.
+A cancelled, expired, or finalized failed wallet attempt releases retry while retaining
+observation of any visible provisional card success until that success finalizes.
 Late wallet replies update only their original intent. Failed receipt replies
 are ignored if a newer chain observation arrived during their request.
 
@@ -296,10 +302,27 @@ deadline, contract, and chain; it expires within ten minutes. Code validation
 does not reserve or consume a card. The contract permanently records each claim.
 
 Confirmation responses include the canonical receipt's `blockNumber` and
-`blockHash`, or null values while no canonical receipt is available. The page
+`blockHash`, or null values while no canonical receipt is available, plus
+`finalized` and optional `finalizedState` evidence. Normal confirmations only
+check the receipt; `includeFinalized: true` requests the background finality
+proof. Status requests may also opt into that evidence for an intent awaiting
+its wallet transaction hash, or an expired intent whose receipt cannot be
+validated. A rejected receipt alone never releases recovery. Live status polling continues while a finality
+request is in flight. Normal status reads do not wait for finality evidence. The page
 uses accepted snapshots and confirmed receipt blocks to ignore stale chain
-reads while still allowing fresh canonical reorg state. Deploy API changes
-before frontend code that requires new confirmation fields.
+reads while still allowing fresh canonical reorg state. Deploy the compatible
+frontend before switching the API to one confirmation. The frontend accepts the
+previous three-confirmation configuration and preserves its receipt settlement
+and confirmed-chain expiry behavior, without requiring the new finality fields.
+The one-confirmation configuration requires finalized evidence before retiring
+recovery. Older open tabs may need a reload after the API switch.
+
+After visible success, status polling sends `background: true`. These reads and
+explicit finality status reads use a separate 60-per-minute IP observation quota,
+so completed claims do not consume the 30-per-minute fresh claim access quota.
+An unsigned saved sponsored request with no backend history is retired only
+after finalized success for the card is verified. A late submission rejection
+does not discard observation of a provisional success.
 
 ### Backend-funded address and ENS fallback
 
@@ -333,8 +356,9 @@ that no claim was accepted, so concurrent retries cannot reverse that outcome.
 
 The initial request leaves the form disabled while processing, then replaces it
 with View transaction. Refresh reads backend state before exposing Claim, even
-without browser storage. Three canonical confirmations enter the existing
-single-card view. Pending state wins over newly disabled minting or a newly
+without browser storage. One canonical confirmation enters the existing
+single-card view, even while the relayer still reports pending or the original
+submission request is unresolved. Pending state wins over newly disabled minting or a newly
 connected wallet. Lost responses and absent receipts do not unlock a new claim.
 The backend keeps checking successful and failed receipts until Ethereum
 finality. A newer revision can restore pending state after a reorg; failed

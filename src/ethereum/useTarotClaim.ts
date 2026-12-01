@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { TarotConfig, TarotRequest, TarotStatus } from '../../shared/ethereum/tarot';
+import type { TarotConfig, TarotFinalizedState, TarotRequest, TarotStatus } from '../../shared/ethereum/tarot';
 import { tarotChainId } from '../../shared/ethereum/tarot';
 import type { EthereumWallet } from './useEthereum111k';
 import { captureEthereumWalletActionConfig, ethereumWalletActionChanged, useEthereumWalletAction } from './useEthereumWalletAction';
@@ -10,7 +10,8 @@ import { abortableEthereumOperation } from './operationReconciliation';
 import { definiteEthereumSubmissionRejection } from './dropOperations';
 import { useTarotBackendClaim } from './useTarotBackendClaim';
 
-type PendingClaim = { id: string; wallet: string; transactionHash: string | null; deadline: number };
+type SubmittedClaim = { id: string; wallet: string; transactionHash: string | null; deadline: number; settled?: boolean };
+type PendingClaim = SubmittedClaim | { id: string; transactionHash: null; settled: true; wallet?: never; deadline?: never };
 type ChainObservation = { blockNumber: number; blockHash: string; claimed: boolean };
 const pendingMemory = new WeakMap<Window, Map<string, { value: PendingClaim | null; baseline: string | null }>>();
 const INITIAL_RETRY_DELAYS = [2_000, 4_000, 8_000, 16_000, 30_000];
@@ -42,11 +43,20 @@ function readPending(browserWindow: Window, config: TarotConfig, tokenId: number
   pendingMemory.get(browserWindow)?.delete(key);
   try {
     const value: unknown = JSON.parse(stored ?? 'null');
+    if (value && typeof value === 'object' && 'id' in value && typeof value.id === 'string' && value.id &&
+      'settled' in value && value.settled === true && 'transactionHash' in value && value.transactionHash === null &&
+      !('wallet' in value) && !('deadline' in value)) {
+      const observer: PendingClaim = { id: value.id, transactionHash: null, settled: true };
+      cachePending(browserWindow, key, observer, stored);
+      return observer;
+    }
     if (value && typeof value === 'object' && 'wallet' in value && 'transactionHash' in value &&
       'id' in value && typeof value.id === 'string' && value.id &&
       'deadline' in value && typeof value.deadline === 'number' && Number.isSafeInteger(value.deadline) && value.deadline > 0 &&
+      (!('settled' in value) || typeof value.settled === 'boolean') &&
       (value.transactionHash === null || typeof value.transactionHash === 'string' && /^0x[0-9a-f]{64}$/.test(value.transactionHash)) && ethereumAddress(value.wallet)) {
-      const pending = { id: value.id, wallet: ethereumAddress(value.wallet)!, transactionHash: value.transactionHash, deadline: value.deadline };
+      const pending = { id: value.id, wallet: ethereumAddress(value.wallet)!, transactionHash: value.transactionHash, deadline: value.deadline,
+        ...('settled' in value && value.settled === true ? { settled: true } : {}) };
       cachePending(browserWindow, key, pending, stored);
       return pending;
     }
@@ -83,6 +93,7 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
   const retryAt = useRef(0);
   const loading = useRef(false);
   const deployment = useRef<string | null>(null);
+  const confirmationBlocks = useRef<number | null>(null);
   const chainObservation = useRef<ChainObservation | null>(null);
   const reconciliationEpoch = useRef(0);
   const initialValidation = useRef({ succeeded: false, failures: 0, permanentFailure: false });
@@ -93,6 +104,8 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
   const [pending, setPending] = useState<PendingClaim | null>(null);
   const [claimFeedback, setClaimFeedback] = useState<{ identity: string; error: string | null; transientConfirmation?: boolean } | null>(null);
   const currentStatus = state.identity === identity ? state.status : null;
+  const awaitingClaim = Boolean(pending && !pending.settled);
+  const watchingClaim = Boolean(pending && (!pending.settled || currentStatus?.claimed));
   const current = () => lifecycle.current !== null && !lifecycle.current.signal.aborted && latest.current.identity === identity;
 
   const updatePending = (config: TarotConfig, value: PendingClaim | null) => {
@@ -101,8 +114,8 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
     const previous = pendingRef.current;
     pendingRef.current = value;
     setPending(value);
-    if (!value) setClaimFeedback(feedback => feedback?.identity === identity && feedback.transientConfirmation ? null : feedback);
-    if (!value && previous && walletWait.current?.id === previous.id) {
+    if (!value || value.settled) setClaimFeedback(feedback => feedback?.identity === identity && feedback.transientConfirmation ? null : feedback);
+    if ((!value || value.settled) && previous && walletWait.current?.id === previous.id) {
       walletWait.current.controller.abort(new Error('This claim expired or changed. Please try again.'));
     }
   };
@@ -111,7 +124,7 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
     const local = activeScope ? pendingRef.current : null;
     if (activeScope && local?.id !== expected.id) return;
     const existing = readPending(browserWindow, config, request.tokenId);
-    if (existing?.id !== expected.id) return;
+    if (existing?.id !== expected.id || existing.settled) return;
     updatePending(config, value);
   };
   const recordError = (error: unknown) => {
@@ -129,7 +142,7 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
     }
     setRetryDeadline(retryAt.current > Date.now() ? retryAt.current : null);
     setState(previous => ({ ...previous, status: denied && !previous.status?.claimed ? null : previous.status, loading: false,
-      error: error instanceof TarotApiError ? error.message : 'Couldn’t verify this Tarot claim. Please try again.' }));
+      error: previous.status?.claimed ? null : error instanceof TarotApiError ? error.message : 'Couldn’t verify this Tarot claim. Please try again.' }));
   };
   const acceptChainObservation = (blockNumber: number, blockHash: string, claimed: boolean,
     observedBeforeRequest: ChainObservation | null): boolean => {
@@ -153,10 +166,12 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
       setPending(null);
       setClaimFeedback(connectingClaim.current ? { identity, error: null } : null);
     }
-    return acceptChainObservation(status.observedBlock, status.blockHash, status.claimed, observedBeforeRequest);
+    const accepted = acceptChainObservation(status.observedBlock, status.blockHash, status.claimed, observedBeforeRequest);
+    if (accepted) confirmationBlocks.current = status.config.confirmationBlocks;
+    return accepted;
   };
 
-  const refresh = useCallback(async (): Promise<TarotStatus | null> => {
+  const refresh = useCallback(async (background = false): Promise<TarotStatus | null> => {
     const controller = lifecycle.current;
     const initial = initialValidation.current;
     if (!controller || controller.signal.aborted || loading.current || retryAt.current > Date.now() ||
@@ -169,7 +184,7 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
       let status: TarotStatus | null = null;
       for (let attempt = 0; attempt < 2; attempt++) {
         const saved = readSavedNfcCode(browserWindow, request.tokenId, request.testnet);
-        const result = await tarotApi.status(request, controller.signal);
+        const result = await tarotApi.status(background ? { ...request, background: true } : request, controller.signal);
         controller.signal.throwIfAborted();
         if (latest.current.identity !== identity || reconciliationEpoch.current !== epoch) return null;
         if (readSavedNfcCode(browserWindow, request.tokenId, request.testnet) === saved) {
@@ -186,17 +201,13 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
       settleNfcScan(browserWindow, request, true);
       setRetryDeadline(null);
       setState({ identity, status, loading: false, error: null });
-      if (status.claimed) {
-        setClaimFeedback(null);
+      if (status.claimed) setClaimFeedback(null);
+      const recovered = readPending(browserWindow, status.config, request.tokenId);
+      if (status.config.confirmationBlocks === 3 && (status.claimed || recovered &&
+        (recovered.settled || status.observedTimestamp > recovered.deadline))) {
         updatePending(status.config, null);
-        walletWait.current?.controller.abort(new Error('This card has already been claimed.'));
-      }
-      else {
-        const local = pendingRef.current;
-        const recovered = readPending(browserWindow, status.config, request.tokenId);
-        if (recovered && status.observedTimestamp > recovered.deadline) updatePending(status.config, null);
-        else if (recovered !== local) updatePending(status.config, recovered);
-      }
+        if (status.claimed) walletWait.current?.controller.abort(new Error('This card has already been claimed.'));
+      } else if (recovered !== pendingRef.current) updatePending(status.config, recovered);
       retryAt.current = 0;
       return status;
     } catch (error) {
@@ -224,6 +235,7 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
     setRetryDeadline(null);
     pendingRef.current = null;
     deployment.current = null;
+    confirmationBlocks.current = null;
     chainObservation.current = null;
     retryAt.current = 0;
     loading.current = false;
@@ -277,61 +289,118 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
 
   useEffect(() => {
     const controller = lifecycle.current;
-    if (!pending || !currentStatus || currentStatus.claimed || !controller || suspended) return;
+    if (!pending || !currentStatus || !watchingClaim || !controller || suspended) return;
     let active = true;
+    let checkingReceipt = false;
+    let observedReceipt = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      if (active && timer === undefined) timer = setTimeout(() => {
+        timer = undefined;
+        void check();
+      }, Math.max(4_000, retryAt.current - Date.now()));
+    };
+    const finishFinalizedState = (finalized: TarotFinalizedState | undefined, refreshed: TarotStatus,
+      observation: ChainObservation | null): boolean => {
+      if (!finalized) return false;
+      if (finalized.claimed) {
+        if (!refreshed.claimed && !acceptChainObservation(finalized.blockNumber, finalized.blockHash, true, observation)) return false;
+        reconciliationEpoch.current++;
+        setClaimFeedback(null);
+        setState(previous => ({ ...previous, status: previous.status ? { ...previous.status, claimed: true } : null, loading: false, error: null }));
+      } else {
+        if (pending.settled || finalized.timestamp <= pending.deadline) return false;
+        updatePending(refreshed.config, { ...pending, settled: true });
+        return true;
+      }
+      updatePending(refreshed.config, null);
+      return true;
+    };
     const check = async () => {
       if (!active || controller.signal.aborted) return;
       let epoch = reconciliationEpoch.current;
       try {
         if (retryAt.current <= Date.now() && document.visibilityState !== 'hidden') {
-          const refreshed = await refresh();
+          const refreshed = await refresh(currentStatus.config.confirmationBlocks === 1 && chainObservation.current?.claimed === true);
           if (!active || controller.signal.aborted || !pendingRef.current) return;
-          if (!refreshed) {
-            timer = setTimeout(() => { void check(); }, Math.max(4_000, retryAt.current - Date.now()));
-            return;
-          }
-          if (pending.transactionHash === null) {
-            timer = setTimeout(() => { void check(); }, 4_000);
-            return;
-          }
+          schedule();
+          if (!refreshed || checkingReceipt) return;
           const observation = chainObservation.current;
           epoch = reconciliationEpoch.current;
-          const result = await tarotApi.confirm({ ...request, wallet: pending.wallet, transactionHash: pending.transactionHash }, controller.signal);
-          if (!active || controller.signal.aborted || !pendingRef.current || deployment.current !== deploymentKey(currentStatus.config)) return;
-          if (reconciliationEpoch.current === epoch && result.status === 'confirmed' && result.blockNumber !== null && result.blockHash !== null &&
-            acceptChainObservation(result.blockNumber, result.blockHash, true, observation)) {
-            reconciliationEpoch.current++;
-            setClaimFeedback(null);
-            updatePending(currentStatus.config, null);
-            setState(previous => ({ ...previous, status: previous.status ? { ...previous.status, claimed: true } : null, loading: false, error: null }));
+          const unchanged = () => chainObservation.current === observation;
+          const proofCurrent = () => unchanged() || Boolean(observation && chainObservation.current &&
+            chainObservation.current.claimed === observation.claimed && chainObservation.current.blockNumber >= observation.blockNumber &&
+            (chainObservation.current.blockNumber !== observation.blockNumber || chainObservation.current.blockHash === observation.blockHash));
+          if (pending.settled || pending.transactionHash === null) {
+            if (refreshed.config.confirmationBlocks === 1 && (refreshed.claimed || !pending.settled && refreshed.observedTimestamp > pending.deadline)) {
+              checkingReceipt = true;
+              const result = await tarotApi.status({ ...request, includeFinalized: true }, controller.signal).finally(() => { checkingReceipt = false; });
+              if (!active || controller.signal.aborted || pendingRef.current?.id !== pending.id ||
+                deploymentKey(result.config) !== deploymentKey(refreshed.config)) return;
+              if (reconciliationEpoch.current === epoch && proofCurrent() &&
+                finishFinalizedState(result.finalizedState, refreshed, observation)) return;
+            }
             return;
           }
-          if (reconciliationEpoch.current === epoch && result.status === 'failed' && chainObservation.current === observation) {
-            updatePending(currentStatus.config, null);
-            setClaimFeedback({ identity, error: 'The claim transaction failed. Please try again.' });
-            setState(previous => ({ ...previous, error: 'The claim transaction failed. Please try again.' }));
+          const includeFinalized = refreshed.config.confirmationBlocks === 1 &&
+            (refreshed.claimed || observedReceipt || refreshed.observedTimestamp > pending.deadline);
+          checkingReceipt = true;
+          const result = await tarotApi.confirm({ ...request, wallet: pending.wallet, transactionHash: pending.transactionHash,
+            ...(includeFinalized ? { includeFinalized: true } : {}) }, controller.signal).catch(async error => {
+              if (!active || controller.signal.aborted || pendingRef.current?.id !== pending.id ||
+                deployment.current !== deploymentKey(refreshed.config)) return null;
+              if (refreshed.config.confirmationBlocks === 1 && refreshed.observedTimestamp > pending.deadline &&
+                error instanceof TarotApiError && error.status === 400) {
+                const evidence = await tarotApi.status({ ...request, includeFinalized: true }, controller.signal);
+                if (!active || controller.signal.aborted || pendingRef.current?.id !== pending.id ||
+                  deploymentKey(evidence.config) !== deploymentKey(refreshed.config) ||
+                  deployment.current !== deploymentKey(refreshed.config)) return null;
+                if (reconciliationEpoch.current === epoch && proofCurrent() &&
+                  finishFinalizedState(evidence.finalizedState, refreshed, observation)) return null;
+              }
+              throw error;
+            }).finally(() => { checkingReceipt = false; });
+          if (!result || !active || controller.signal.aborted || pendingRef.current?.id !== pending.id || deployment.current !== deploymentKey(currentStatus.config)) return;
+          observedReceipt = result.blockNumber !== null;
+          const accepted = includeFinalized ? proofCurrent() : unchanged();
+          const confirmed = result.confirmations >= refreshed.config.confirmationBlocks;
+          const settled = result.finalized === true || refreshed.config.confirmationBlocks === 3 && confirmed;
+          if (reconciliationEpoch.current === epoch && result.status === 'confirmed' && result.blockNumber !== null && result.blockHash !== null &&
+            confirmed && accepted && (refreshed.claimed || acceptChainObservation(result.blockNumber, result.blockHash, true, observation))) {
+            reconciliationEpoch.current++;
+            setClaimFeedback(null);
+            setState(previous => ({ ...previous, status: previous.status ? { ...previous.status, claimed: true } : null, loading: false, error: null }));
+            if (settled) { updatePending(currentStatus.config, null); return; }
+          }
+          if (reconciliationEpoch.current === epoch && result.status === 'failed' && settled && confirmed && accepted) {
+            updatePending(currentStatus.config, refreshed.config.confirmationBlocks === 1 ? { ...pending, settled: true } : null);
+            if (!refreshed.claimed) {
+              setClaimFeedback({ identity, error: 'The claim transaction failed. Please try again.' });
+              setState(previous => ({ ...previous, error: 'The claim transaction failed. Please try again.' }));
+            }
             void refresh();
             return;
           }
-          if (reconciliationEpoch.current === epoch && result.status === 'pending' && chainObservation.current === observation) {
+          if (reconciliationEpoch.current === epoch && result.status === 'pending' && accepted) {
+            if (result.blockNumber === null && finishFinalizedState(result.finalizedState, refreshed, observation)) return;
             setClaimFeedback(previous => previous?.identity === identity && previous.transientConfirmation ? null : previous);
           }
         }
       } catch (error) {
         if (!controller.signal.aborted && active && reconciliationEpoch.current === epoch) {
           recordError(error);
-          if (!isCredentialDenial(error)) setClaimFeedback(previous => previous?.identity === identity &&
+          if (!isCredentialDenial(error) && !chainObservation.current?.claimed) setClaimFeedback(previous => previous?.identity === identity &&
             previous.error && !previous.transientConfirmation ? previous : { identity,
               error: error instanceof TarotApiError ? error.message : 'Couldn’t verify this Tarot claim. Please try again.',
               transientConfirmation: true });
         }
       }
-      if (active) timer = setTimeout(() => { void check(); }, Math.max(4_000, retryAt.current - Date.now()));
+      schedule();
     };
     void check();
     return () => { active = false; if (timer) clearTimeout(timer); };
-  }, [identity, pending, currentStatus?.config.chainId, currentStatus?.config.contractAddress, currentStatus?.claimed, suspended, refresh]);
+  }, [identity, pending, currentStatus?.config.chainId, currentStatus?.config.contractAddress, currentStatus?.config.confirmationBlocks,
+    watchingClaim, suspended, refresh]);
 
   const submit = async (): Promise<boolean> => {
     const controller = lifecycle.current;
@@ -360,12 +429,18 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
         return false;
       }
       setState({ identity, status, loading: false, error: null });
-      if (status.claimed) { setClaimFeedback(null); return true; }
+      if (status.claimed) {
+        if (status.config.confirmationBlocks === 1) updatePending(status.config,
+          pendingRef.current ?? readPending(browserWindow, status.config, request.tokenId) ??
+          { id: crypto.randomUUID(), transactionHash: null, settled: true });
+        setClaimFeedback(null);
+        return true;
+      }
       if (status.backendClaim && status.backendClaim.state !== 'failed') return false;
       const authorization = await tarotApi.prepare({ ...request, wallet: operation.address }, config, signal);
       operation.assertCurrent();
       signal.throwIfAborted();
-      let intent: PendingClaim | null = null;
+      let intent: SubmittedClaim | null = null;
       const submission = operation.send(authorization.transaction, () => {
         signal.throwIfAborted();
         if (authorization.expiresAtMs <= Date.now()) throw new Error('This claim expired. Please try again.');
@@ -377,7 +452,8 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
       }, error => {
         if (intent && definiteEthereumSubmissionRejection(error)) {
           if (walletWait.current === wait) walletWait.current = null;
-          settlePending(config, intent, null);
+          const blocks = current() && deployment.current === wait.scope ? confirmationBlocks.current : config.confirmationBlocks;
+          settlePending(config, intent, blocks === 1 ? { ...intent, settled: true } : null);
         }
         throw error;
       });
@@ -401,9 +477,9 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
 
   const coolingDown = retryDeadline !== null && retryDeadline > Date.now();
   const backend = useTarotBackendClaim({ request, status: currentStatus, wallet, suspended,
-    blocked: Boolean(pending || currentStatus?.claimed || coolingDown || state.loading), refresh, reportError: recordError });
+    blocked: Boolean(awaitingClaim || currentStatus?.claimed || coolingDown || state.loading), refresh, reportError: recordError });
   const action = useEthereumWalletAction({
-    wallet, config: currentStatus?.config, blocked: Boolean(pending || currentStatus?.claimed || coolingDown || backend.pending), suspended,
+    wallet, config: currentStatus?.config, blocked: Boolean(awaitingClaim || currentStatus?.claimed || coolingDown || backend.pending), suspended,
     loadError: !currentStatus ? state.error : null,
   }, {
     canStart: () => Boolean(currentStatus && !state.loading && retryAt.current <= Date.now()),
@@ -425,8 +501,8 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
   const claimError = !currentStatus?.claimed && claimFeedback?.identity === identity ? claimFeedback.error || actionError : null;
   return { status: currentStatus, loading: state.loading, coolingDown, error: state.error || actionError || wallet.error, claimError,
     claim: () => backend.claim(action.start), cancel: action.cancel, connecting: action.connecting || backend.discovering,
-    pending: Boolean(pending) || action.pending || backend.pending || backend.discovering,
-    submitted: backend.pending || Boolean(pending && (!action.pending || pending.transactionHash !== null)),
+    pending: !currentStatus?.claimed && (awaitingClaim || action.pending || backend.pending || backend.discovering),
+    submitted: !currentStatus?.claimed && (backend.pending || Boolean(awaitingClaim && (!action.pending || pending?.transactionHash !== null))),
     recipientForm: backend.formVisible, recipient: backend.recipient, setRecipient: backend.setRecipient,
     recipientValid: backend.recipientValid, submitRecipient: backend.submitRecipient, recipientError: backend.error,
     backendPending: backend.pending,

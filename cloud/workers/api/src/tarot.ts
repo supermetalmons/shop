@@ -12,7 +12,7 @@ import { ethereumAddress, ethereumTransactionHash } from './ethereumRuntime.js';
 import { jsonResponse } from './httpResponse.js';
 import { sha256Hex } from './sessionSecrets.js';
 import {
-  confirmTarotClaim, createTarotAuthorization, requireTarotCode, tarotConfig, tarotSigner, tarotState,
+  confirmTarotClaim, createTarotAuthorization, requireTarotCode, tarotConfig, tarotFinalizedState, tarotSigner, tarotState,
   type TarotContext, type TarotEnvironment,
 } from './tarotClaimSupport.js';
 import { resolveTarotRecipient } from './tarotClaimChain.js';
@@ -26,7 +26,7 @@ const requestSchema = z.object({
   code: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i),
 }).strict();
 
-async function limitTarotRequest(request: Request, signal: AbortSignal, operation: 'access' | 'confirm', limiter: RateLimit): Promise<void> {
+async function limitTarotRequest(request: Request, signal: AbortSignal, operation: 'access' | 'confirm' | 'observe', limiter: RateLimit): Promise<void> {
   const ip = request.headers.get('CF-Connecting-IP');
   if (!ip || !isIP(ip)) throw new EthereumApiError('unavailable', 'Tarot Cards are temporarily unavailable.');
   const key = await sha256Hex(`tarot:${operation}:${ip.toLowerCase()}`);
@@ -47,14 +47,16 @@ function activeClaim(claim: TarotBackendClaim | null | undefined): boolean {
   return !!claim && (claim.state !== 'failed' || claim.transactionHash !== null && claim.finalized !== true);
 }
 
-async function status(context: TarotContext, tokenId: number, requestId?: string): Promise<TarotStatus> {
-  const [current, backendClaim] = await Promise.all([
+async function status(context: TarotContext, tokenId: number, requestId?: string, includeFinalized = false): Promise<TarotStatus> {
+  const [current, backendClaim, finalizedState] = await Promise.all([
     tarotState(context, tokenId, true), relayer(context)?.status({ ...scope(context, tokenId), ...(requestId ? { requestId } : {}) }) ?? null,
+    includeFinalized ? tarotFinalizedState(context, tokenId) : undefined,
   ]);
   const signer = tarotSigner(context);
   return { config: { ...context.config, enabled: context.config.enabled && !current.mintingPaused && signer?.address === current.signer },
     tokenId, receiptTokenId: tarotReceiptTokenId(tokenId), claimed: current.claimed,
     observedBlock: current.blockNumber, observedTimestamp: current.timestamp, blockHash: current.blockHash,
+    ...(finalizedState ? { finalizedState } : {}),
     ...(context.env.TAROT_CLAIM_RELAYER ? { backendClaim } : {}) };
 }
 
@@ -117,22 +119,31 @@ export async function handleTarotRequest(request: Request, env: TarotEnvironment
     if (request.headers.get('X-Mons-CSRF') !== '1') throw new EthereumApiError('permission-denied', 'Invalid Tarot Cards request.');
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
     const confirmation = path === TAROT_API_PATHS.confirm;
-    await limitTarotRequest(request, signal, confirmation ? 'confirm' : 'access',
-      confirmation ? env.TAROT_CONFIRM_IP_RATE_LIMITER : env.TAROT_ACCESS_IP_RATE_LIMITER);
-    const schema = path === TAROT_API_PATHS.status ? requestSchema.extend({ requestId: z.uuidv4().optional() }).strict() : confirmation
-      ? requestSchema.extend({ wallet: z.string(), transactionHash: z.string() }).strict()
+    const schema = path === TAROT_API_PATHS.status ? requestSchema.extend({
+      requestId: z.uuidv4().optional(), includeFinalized: z.boolean().optional(), background: z.boolean().optional(),
+    }).strict() : confirmation
+      ? requestSchema.extend({ wallet: z.string(), transactionHash: z.string(), includeFinalized: z.boolean().optional() }).strict()
       : path === TAROT_API_PATHS.claim ? requestSchema.extend({
         recipient: z.string().trim().min(1).max(255), requestId: z.uuidv4(),
       }).strict() : requestSchema.extend({ wallet: z.string() }).strict();
-    const body = await readEthereumBody<z.infer<typeof schema>>(request, signal, schema);
+    const body = await readEthereumBody<z.infer<typeof schema>>(request, signal, schema).catch(async error => {
+      await limitTarotRequest(request, signal, confirmation ? 'confirm' : 'access',
+        confirmation ? env.TAROT_CONFIRM_IP_RATE_LIMITER : env.TAROT_ACCESS_IP_RATE_LIMITER);
+      throw error;
+    });
+    const observation = path === TAROT_API_PATHS.status &&
+      ('background' in body && body.background === true || 'includeFinalized' in body && body.includeFinalized === true);
+    await limitTarotRequest(request, signal, confirmation ? 'confirm' : observation ? 'observe' : 'access',
+      confirmation || observation ? env.TAROT_CONFIRM_IP_RATE_LIMITER : env.TAROT_ACCESS_IP_RATE_LIMITER);
     const wallet = 'wallet' in body ? ethereumAddress(body.wallet) : null;
     const config = tarotConfig(env, body.testnet);
     const context: TarotContext = { env, config, signal, nowMs: (dependencies.nowMs || Date.now)(),
       fetch: dependencies.fetch || ((input, init) => fetch(input, init)) };
     const codeHash = await requireTarotCode(context, body.tokenId, body.code);
     const response = path === TAROT_API_PATHS.status ? await status(context, body.tokenId,
-      'requestId' in body ? body.requestId : undefined) : confirmation
-      ? await confirmTarotClaim(context, body.tokenId, wallet!, ethereumTransactionHash('transactionHash' in body ? body.transactionHash : undefined))
+      'requestId' in body ? body.requestId : undefined, 'includeFinalized' in body ? body.includeFinalized : false) : confirmation
+      ? await confirmTarotClaim(context, body.tokenId, wallet!, ethereumTransactionHash('transactionHash' in body ? body.transactionHash : undefined),
+        { includeFinalized: 'includeFinalized' in body && body.includeFinalized === true })
       : 'recipient' in body && typeof body.recipient === 'string' && 'requestId' in body && typeof body.requestId === 'string'
         ? await claim(context, { ...body, recipient: body.recipient, requestId: body.requestId }, codeHash)
         : await prepare(context, body.tokenId, wallet!);

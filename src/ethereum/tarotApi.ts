@@ -1,6 +1,6 @@
 import { encodeTarotClaim, TAROT_API_PATHS, TAROT_MAX_CARDS, tarotChainId, tarotReceiptTokenId,
   type TarotBackendClaim, type TarotClaimRequest, type TarotClaimResponse,
-  type TarotConfig, type TarotConfirmRequest, type TarotConfirmResponse, type TarotPrepareRequest,
+  type TarotConfig, type TarotConfirmRequest, type TarotConfirmResponse, type TarotFinalizedState, type TarotPrepareRequest,
   type TarotPrepareResponse, type TarotRequest, type TarotStatus, type TarotStatusRequest } from '../../shared/ethereum/tarot';
 import { normalizeEthereumAddress } from '../../shared/ethereum/protocol';
 import { ethereumRetryAfterMs } from './retryAfter';
@@ -22,7 +22,7 @@ function parseConfig(value: unknown, request: TarotRequest): TarotConfig {
   if (!record(value) || typeof value.testnet !== 'boolean' || value.testnet !== request.testnet ||
     value.chainId !== tarotChainId(request.testnet) || value.maxCards !== TAROT_MAX_CARDS ||
     typeof value.enabled !== 'boolean' || typeof value.chainName !== 'string' || !integer(value.deploymentBlock) ||
-    value.confirmationBlocks !== 3 || typeof value.walletRpcUrl !== 'string' ||
+    (value.confirmationBlocks !== 1 && value.confirmationBlocks !== 3) || typeof value.walletRpcUrl !== 'string' ||
     typeof value.explorerUrl !== 'string') return invalid();
   const address = normalizeEthereumAddress(value.contractAddress);
   if (value.contractAddress !== null && (!address || /^0x0{40}$/.test(address)) || value.enabled && !address) return invalid();
@@ -30,6 +30,13 @@ function parseConfig(value: unknown, request: TarotRequest): TarotConfig {
     try { if (new URL(url).protocol !== 'https:') return invalid(); } catch { return invalid(); }
   }
   return { ...value, contractAddress: address } as TarotConfig;
+}
+
+function parseFinalizedState(value: unknown): TarotFinalizedState | undefined {
+  if (value === undefined) return undefined;
+  if (!record(value) || !integer(value.blockNumber) || !hash(value.blockHash) ||
+    !integer(value.timestamp) || typeof value.claimed !== 'boolean') return invalid();
+  return { blockNumber: value.blockNumber, blockHash: value.blockHash.toLowerCase(), timestamp: value.timestamp, claimed: value.claimed };
 }
 
 function parseBackendClaim(value: unknown): TarotBackendClaim {
@@ -87,12 +94,20 @@ function matchesCard(value: Record<string, unknown>, request: TarotRequest): boo
 
 export const tarotApi = {
   async status(request: TarotStatusRequest, signal?: AbortSignal): Promise<TarotStatus> {
-    const value = await post(TAROT_API_PATHS.status, request, signal);
+    let value: unknown;
+    try { value = await post(TAROT_API_PATHS.status, request, signal); }
+    catch (error) {
+      if (!(error instanceof TarotApiError) || error.status !== 400 || !request.background && !request.includeFinalized) throw error;
+      const { background: _background, includeFinalized: _includeFinalized, ...legacyRequest } = request;
+      value = await post(TAROT_API_PATHS.status, legacyRequest, signal);
+    }
     if (!record(value) || !matchesCard(value, request) || typeof value.claimed !== 'boolean' ||
       !integer(value.observedBlock) || !integer(value.observedTimestamp) || !hash(value.blockHash)) return invalid();
     const backendClaim = value.backendClaim == null ? value.backendClaim : parseBackendClaim(value.backendClaim);
+    const finalizedState = parseFinalizedState(value.finalizedState);
     if (request.requestId && backendClaim && backendClaim.requestId !== request.requestId) return invalid();
     return { ...value, config: parseConfig(value.config, request),
+      ...(finalizedState !== undefined ? { finalizedState } : {}),
       ...(backendClaim !== undefined ? { backendClaim } : {}) } as TarotStatus;
   },
   async claim(request: TarotClaimRequest, signal?: AbortSignal): Promise<TarotClaimResponse> {
@@ -116,7 +131,13 @@ export const tarotApi = {
     if (!record(value) || !matchesCard(value, request) || value.transactionHash !== request.transactionHash ||
       !['pending', 'confirmed', 'failed'].includes(String(value.status)) || !integer(value.confirmations) ||
       !(value.blockNumber === null && value.blockHash === null || integer(value.blockNumber) && value.blockNumber > 0 && hash(value.blockHash)) ||
-      value.status !== 'pending' && (value.confirmations < 3 || value.blockNumber === null)) return invalid();
-    return value as TarotConfirmResponse;
+      value.status !== 'pending' && (value.confirmations < 1 || value.blockNumber === null) ||
+      value.finalized !== undefined && typeof value.finalized !== 'boolean' ||
+      value.finalized === true && value.status === 'pending') return invalid();
+    const finalizedState = parseFinalizedState(value.finalizedState);
+    if (value.finalized === true && finalizedState &&
+      (finalizedState.blockNumber < Number(value.blockNumber) || finalizedState.blockNumber === value.blockNumber &&
+        finalizedState.blockHash !== String(value.blockHash).toLowerCase())) return invalid();
+    return { ...value, ...(finalizedState !== undefined ? { finalizedState } : {}) } as TarotConfirmResponse;
   },
 };

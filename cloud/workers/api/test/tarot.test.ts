@@ -67,6 +67,9 @@ function fixture(t: TestContext, testnet = true) {
     TAROT_ACCESS_IP_RATE_LIMITER: limiter('access'), TAROT_PREPARE_RATE_LIMITER: limiter('prepare'), TAROT_CONFIRM_IP_RATE_LIMITER: limiter('confirm'),
   };
   const state = { chainId: Number(chainId), blockNumber: 100, canonicalHash: BLOCK_HASH, timestamp: NOW / 1000,
+    finalizedNumber: 97, finalizedBlock: undefined as unknown,
+    finalityWait: null as Promise<void> | null, finalityStarted: null as (() => void) | null,
+    beforeRpc: null as ((payload: RpcRequest) => void) | null,
     claimed: 0, initial: 777, maximum: 999_999, offset: 999_999, lifetime: 600, mintingPaused: 0, signer: String(SIGNER),
     callHash: null as string | null,
     claimBlock: 0,
@@ -75,10 +78,13 @@ function fixture(t: TestContext, testnet = true) {
   const blockHash = (number: number, fork = state.canonicalHash) => `0x${createHash('sha256').update(`${fork}:${number}`).digest('hex')}`;
   const result = (payload: RpcRequest): unknown => {
     calls.push(payload);
+    state.beforeRpc?.(payload);
     if (payload.method === 'eth_chainId') return ethereumHexQuantity(state.chainId);
     if (payload.method === 'eth_blockNumber') return ethereumHexQuantity(state.blockNumber);
     if (payload.method === 'eth_getBlockByNumber') {
-      const number = payload.params[0] === 'latest' ? ethereumHexQuantity(state.blockNumber) : payload.params[0];
+      if (payload.params[0] === 'finalized' && state.finalizedBlock !== undefined) return state.finalizedBlock;
+      const number = payload.params[0] === 'latest' ? ethereumHexQuantity(state.blockNumber)
+        : payload.params[0] === 'finalized' ? ethereumHexQuantity(state.finalizedNumber) : payload.params[0];
       const hash = blockHash(Number(number));
       blockNumbers.set(hash, Number(number));
       return { hash, number, timestamp: ethereumHexQuantity(state.timestamp) };
@@ -106,6 +112,10 @@ function fixture(t: TestContext, testnet = true) {
   };
   const providerFetch: typeof fetch = async (_input, init) => {
     const body = JSON.parse(String(init?.body)) as RpcRequest | RpcRequest[];
+    if (!Array.isArray(body) && body.method === 'eth_getBlockByNumber' && body.params[0] === 'finalized') {
+      state.finalityStarted?.();
+      await state.finalityWait;
+    }
     const respond = (payload: RpcRequest) => {
       const reference = payload.params[1] as { blockHash?: string; requireCanonical?: boolean } | undefined;
       if (payload.method === 'eth_call' && reference?.requireCanonical &&
@@ -139,7 +149,8 @@ function fixture(t: TestContext, testnet = true) {
       chainId: ethereumHexQuantity(chainId), value: '0x0', input: quote.transaction.data };
     return quote;
   };
-  const confirm = () => call(TAROT_API_PATHS.confirm, { ...scopedCredentials, wallet: WALLET, transactionHash: HASH });
+  const confirm = (includeFinalized = false) => call(TAROT_API_PATHS.confirm,
+    { ...scopedCredentials, wallet: WALLET, transactionHash: HASH, ...(includeFinalized ? { includeFinalized } : {}) });
   return { env, state, calls, db, call, prepared, mined, confirm, blockHash, limitKeys,
     credentials: scopedCredentials, dbReads: () => dbReads };
 }
@@ -310,19 +321,20 @@ test('mainnet confirms its own chain and keeps recovery readable while disabled 
   assert.equal((await f.confirm()).response.status, 503);
 });
 
-test('Tarot status waits for three confirmations while preparation sees the latest claim', async t => {
+test('Tarot status shows the claim at its first canonical confirmation', async t => {
   const f = fixture(t);
   f.state.claimed = 1;
   f.state.claimBlock = 100;
   let response = await f.call(TAROT_API_PATHS.status);
-  assert.equal(response.body.claimed, false);
-  assert.equal(response.body.observedBlock, 98);
-  assert.equal(response.body.observedTimestamp, NOW / 1000);
-  assert.equal((await f.call(TAROT_API_PATHS.prepare, { ...credentials, wallet: WALLET })).response.status, 409);
-  f.state.blockNumber = 102;
-  response = await f.call(TAROT_API_PATHS.status);
   assert.equal(response.body.claimed, true);
   assert.equal(response.body.observedBlock, 100);
+  assert.equal((response.body.config as TarotStatus['config']).confirmationBlocks, 1);
+  assert.equal(response.body.observedTimestamp, NOW / 1000);
+  assert.equal((await f.call(TAROT_API_PATHS.prepare, { ...credentials, wallet: WALLET })).response.status, 409);
+  f.state.blockNumber = 99;
+  response = await f.call(TAROT_API_PATHS.status);
+  assert.equal(response.body.claimed, false);
+  assert.equal(response.body.observedBlock, 99);
   f.env.ETHEREUM_TAROT_SEPOLIA_DEPLOYMENT_BLOCK = '101';
   assert.equal((await f.call(TAROT_API_PATHS.status)).response.status, 503);
 });
@@ -356,6 +368,62 @@ test('Tarot rate limits access and preparation together, separates confirmation,
   f.env.TAROT_PREPARE_RATE_LIMITER = { limit: async () => ({ success: false }) };
   assert.equal((await f.call(TAROT_API_PATHS.prepare, { ...credentials, wallet: WALLET })).response.status, 429);
   assert.equal(f.calls.length, calls);
+});
+
+test('background Tarot observations have a bounded quota separate from fresh access and receipt confirmation', async t => {
+  const f = fixture(t);
+  const counts = { access: new Map<string, number>(), confirm: new Map<string, number>() };
+  const limiter = (kind: keyof typeof counts, maximum: number): RateLimit => ({ limit: async ({ key }) => {
+    const count = (counts[kind].get(key) ?? 0) + 1;
+    counts[kind].set(key, count);
+    return { success: count <= maximum };
+  } });
+  f.env.TAROT_ACCESS_IP_RATE_LIMITER = limiter('access', 30);
+  f.env.TAROT_CONFIRM_IP_RATE_LIMITER = limiter('confirm', 60);
+  for (let index = 0; index < 60; index++) {
+    const flags = index % 2 ? { includeFinalized: true } : { background: true };
+    const response = await f.call(TAROT_API_PATHS.status, { ...f.credentials, ...flags },
+      { Origin: index % 2 ? 'https://mons.shop' : 'http://localhost:3000' });
+    assert.equal(response.response.status, 200);
+  }
+  assert.equal(counts.access.size, 0);
+  assert.equal(counts.confirm.size, 1);
+  const [observationKey] = counts.confirm.keys();
+  const reads = f.dbReads();
+  const rpcCalls = f.calls.length;
+  assert.equal((await f.call(TAROT_API_PATHS.status, { ...f.credentials, background: true })).response.status, 429);
+  assert.equal((await f.call(TAROT_API_PATHS.status, { ...f.credentials, includeFinalized: true })).response.status, 429);
+  assert.equal(f.dbReads(), reads);
+  assert.equal(f.calls.length, rpcCalls);
+  assert.equal((await f.call(TAROT_API_PATHS.status)).response.status, 200);
+  await f.prepared();
+  const backend = sponsoredFixture(f);
+  assert.equal((await f.call(TAROT_API_PATHS.claim, backend.request)).response.status, 200);
+  assert.equal((await f.confirm()).response.status, 200);
+  assert.equal(counts.access.size, 1);
+  assert.equal([...counts.access.values()][0], 3);
+  assert.equal(counts.confirm.size, 2);
+  assert.equal(counts.confirm.get(observationKey), 62);
+  assert.ok([...counts.confirm.keys()].some(key => key !== observationKey && counts.confirm.get(key) === 1));
+});
+
+test('malformed Tarot bodies consume their original quota before any credential or chain reads', async t => {
+  const f = fixture(t);
+  const counts = { access: 0, confirm: 0 };
+  f.env.TAROT_ACCESS_IP_RATE_LIMITER = { limit: async () => ({ success: ++counts.access <= 2 }) };
+  f.env.TAROT_CONFIRM_IP_RATE_LIMITER = { limit: async () => ({ success: ++counts.confirm <= 2 }) };
+  for (const path of [TAROT_API_PATHS.status, TAROT_API_PATHS.confirm]) {
+    const body = { ...f.credentials, tokenId: 0, includeFinalized: true,
+      ...(path === TAROT_API_PATHS.status ? { background: true } : { wallet: WALLET, transactionHash: HASH }) };
+    assert.equal((await f.call(path, body)).response.status, 400);
+    assert.equal((await f.call(path, body)).response.status, 400);
+    const rejected = await f.call(path, body);
+    assert.equal(rejected.response.status, 429);
+    assert.equal(rejected.response.headers.get('Retry-After'), '60');
+  }
+  assert.deepEqual(counts, { access: 3, confirm: 3 });
+  assert.equal(f.dbReads(), 0);
+  assert.equal(f.calls.length, 0);
 });
 
 test('Tarot rejects missing or malformed trusted IPs without a localhost-origin fallback', async t => {
@@ -398,24 +466,26 @@ test('Tarot fails closed on unavailable admission, signer mismatch and invalid c
   }
 });
 
-test('Tarot confirms only the matching card and receipt after three canonical confirmations, including while paused', async t => {
+test('Tarot confirms only the matching card and receipt after one canonical confirmation, including while paused', async t => {
   const f = fixture(t);
   const unavailable = (await f.confirm()).body;
   assert.equal(unavailable.status, 'pending');
   assert.equal(unavailable.blockNumber, null);
   assert.equal(unavailable.blockHash, null);
   await f.mined();
+  f.state.blockNumber = 98;
   f.env.ETHEREUM_TAROT_SEPOLIA_ENABLED = 'false';
   f.env.ETHEREUM_TAROT_SEPOLIA_SIGNER_SECRET = '';
   let response = await f.confirm();
   assert.equal(response.response.status, 200);
   assert.equal(response.body.status, 'confirmed');
-  assert.equal(response.body.confirmations, 3);
+  assert.equal(response.body.confirmations, 1);
+  assert.equal(response.body.finalized, false);
   assert.equal(response.body.blockNumber, 98);
   assert.equal(response.body.blockHash, f.blockHash(98));
   assert.equal(response.body.receiptTokenId, tarotReceiptTokenId(1));
   assert.equal(response.response.headers.get('Cache-Control'), 'no-store');
-  f.state.blockNumber = 99;
+  f.state.blockNumber = 97;
   const pending = (await f.confirm()).body;
   assert.equal(pending.status, 'pending');
   assert.equal(pending.blockNumber, 98);
@@ -427,6 +497,129 @@ test('Tarot confirms only the matching card and receipt after three canonical co
   assert.equal(response.body.confirmations, 0);
   assert.equal(response.body.blockNumber, null);
   assert.equal(response.body.blockHash, null);
+});
+
+for (const testnet of [false, true]) test(`Tarot ${testnet ? 'Sepolia' : 'mainnet'} confirmation reports canonical finality separately from inclusion`, async t => {
+  const f = fixture(t, testnet);
+  await f.mined();
+  f.state.blockNumber = 98;
+  f.state.claimed = 1;
+  f.state.claimBlock = 98;
+  let response = await f.confirm(true);
+  assert.equal(response.body.status, 'confirmed');
+  assert.equal(response.body.confirmations, 1);
+  assert.equal(response.body.finalized, false);
+  assert.deepEqual(response.body.finalizedState, { blockNumber: 97, blockHash: f.blockHash(97), timestamp: NOW / 1000, claimed: false });
+  f.state.finalizedNumber = 98;
+  response = await f.confirm(true);
+  assert.equal(response.body.status, 'confirmed');
+  assert.equal(response.body.finalized, true);
+  assert.deepEqual(response.body.finalizedState, { blockNumber: 98, blockHash: f.blockHash(98), timestamp: NOW / 1000, claimed: true });
+});
+
+test('Tarot reads finality only for explicitly requested confirmation and status observations', async t => {
+  const f = fixture(t);
+  f.state.finalizedNumber = 100;
+  const expected = { blockNumber: 100, blockHash: f.blockHash(100), timestamp: NOW / 1000, claimed: false };
+  const regular = await f.call(TAROT_API_PATHS.status);
+  assert.equal(regular.body.finalizedState, undefined);
+  assert.ok(!f.calls.some(call => call.method === 'eth_getBlockByNumber' && call.params[0] === 'finalized'));
+  const fast = await f.confirm();
+  assert.equal(fast.body.status, 'pending');
+  assert.equal(fast.body.finalizedState, undefined);
+  assert.ok(!f.calls.some(call => call.method === 'eth_getBlockByNumber' && call.params[0] === 'finalized'));
+  assert.equal(f.calls.filter(call => call.method === 'eth_getTransactionReceipt').length, 1);
+  const missing = await f.confirm(true);
+  assert.equal(missing.body.status, 'pending');
+  assert.equal(missing.body.finalized, false);
+  assert.deepEqual(missing.body.finalizedState, expected);
+  const watching = await f.call(TAROT_API_PATHS.status, { ...f.credentials, includeFinalized: true });
+  assert.equal(watching.response.status, 200);
+  assert.deepEqual(watching.body.finalizedState, expected);
+  assert.equal((await f.call(TAROT_API_PATHS.status, { ...f.credentials, includeFinalized: 'true' })).response.status, 400);
+  assert.equal((await f.call(TAROT_API_PATHS.status, { ...f.credentials, background: 'true' })).response.status, 400);
+  assert.equal((await f.call(TAROT_API_PATHS.confirm, { ...f.credentials, wallet: WALLET,
+    transactionHash: HASH, includeFinalized: 'true' })).response.status, 400);
+});
+
+test('a hanging finality observation does not gate the default one-confirmation response', { timeout: 5_000 }, async t => {
+  const f = fixture(t);
+  await f.mined();
+  f.state.blockNumber = 98;
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  t.after(() => gate.resolve());
+  f.state.finalityWait = gate.promise;
+  f.state.finalityStarted = () => started.resolve();
+  const observation = f.confirm(true);
+  await started.promise;
+  const response = await f.confirm();
+  assert.equal(response.response.status, 200);
+  assert.equal(response.body.status, 'confirmed');
+  assert.equal(response.body.confirmations, 1);
+  assert.equal(response.body.finalized, false);
+  assert.equal(response.body.finalizedState, undefined);
+  gate.resolve();
+  assert.equal((await observation).response.status, 200);
+});
+
+test('unavailable or invalid finality never withholds an included Tarot claim', async t => {
+  const f = fixture(t);
+  await f.mined();
+  f.state.blockNumber = 98;
+  for (const finalizedBlock of [null, {}, { number: '0x62', hash: f.blockHash(98) },
+    { number: '0x62', hash: HASH, timestamp: ethereumHexQuantity(NOW / 1000) },
+    { number: '0x62', hash: f.blockHash(98), timestamp: ethereumHexQuantity(NOW / 1000 + 1) }]) {
+    f.state.finalizedBlock = finalizedBlock;
+    const response = await f.confirm(true);
+    assert.equal(response.response.status, 200);
+    assert.equal(response.body.status, 'confirmed');
+    assert.equal(response.body.confirmations, 1);
+    assert.equal(response.body.finalized, false);
+    assert.equal(response.body.finalizedState, undefined);
+  }
+  f.state.beforeRpc = payload => {
+    if (payload.method === 'eth_getBlockByNumber' && payload.params[0] === 'finalized') throw new Error('Finality unavailable');
+  };
+  const response = await f.confirm(true);
+  assert.equal(response.body.status, 'confirmed');
+  assert.equal(response.body.finalized, false);
+  const status = await f.call(TAROT_API_PATHS.status, { ...f.credentials, includeFinalized: true });
+  assert.equal(status.response.status, 200);
+  assert.equal(status.body.finalizedState, undefined);
+});
+
+test('finalized Tarot claim state is rejected if its block changes during the state read', async t => {
+  const f = fixture(t);
+  f.state.afterCall = () => { f.state.canonicalHash = HASH; };
+  const response = await f.confirm(true);
+  assert.equal(response.body.status, 'pending');
+  assert.equal(response.body.finalized, false);
+  assert.equal(response.body.finalizedState, undefined);
+});
+
+test('a finalized unclaimed snapshot cannot retire a successful Tarot receipt it covers', async t => {
+  const f = fixture(t);
+  await f.mined();
+  f.state.finalizedNumber = 98;
+  const response = await f.confirm(true);
+  assert.equal(response.body.status, 'confirmed');
+  assert.equal(response.body.finalized, false);
+  assert.equal(response.body.finalizedState, undefined);
+});
+
+test('Tarot confirmation rechecks inclusion after fetching finality', async t => {
+  const f = fixture(t);
+  await f.mined();
+  f.state.finalizedNumber = 98;
+  f.state.beforeRpc = payload => {
+    if (payload.method === 'eth_getBlockByNumber' && payload.params[0] === 'finalized') f.state.receipt = null;
+  };
+  const response = await f.confirm(true);
+  assert.equal(response.body.status, 'pending');
+  assert.equal(response.body.blockNumber, null);
+  assert.equal(response.body.finalized, false);
+  assert.deepEqual(response.body.finalizedState, { blockNumber: 98, blockHash: f.blockHash(98), timestamp: NOW / 1000, claimed: false });
 });
 
 test('DMX minting pause disables initial claims while preserving status and confirmation recovery', async t => {
@@ -605,7 +798,14 @@ for (const testnet of [true, false]) test(`sponsored Tarot ${testnet ? 'Sepolia'
   assert.equal(refreshed.body.claimed, false);
   assert.equal((await f.call(TAROT_API_PATHS.prepare, { ...f.credentials, wallet: WALLET })).response.status, 409);
   f.state.claimed = 1;
-  assert.equal((await f.call(TAROT_API_PATHS.status)).body.claimed, true);
+  f.state.claimBlock = f.state.blockNumber;
+  backend.setLatest({ ...(result.body.backendClaim as TarotBackendClaim), finalized: false });
+  const included = await f.call(TAROT_API_PATHS.status);
+  assert.equal(included.body.claimed, true);
+  assert.equal(included.body.observedBlock, f.state.blockNumber);
+  assert.equal((included.body.backendClaim as TarotBackendClaim).state, 'pending');
+  assert.equal((included.body.backendClaim as TarotBackendClaim).finalized, false);
+  assert.ok(!f.calls.some(call => call.method === 'eth_getBlockByNumber' && call.params[0] === 'finalized'));
 });
 
 test('sponsored retries reuse the original attempt before resolving a changed recipient', async t => {

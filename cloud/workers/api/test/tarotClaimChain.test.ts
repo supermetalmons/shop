@@ -58,7 +58,8 @@ function fixture(t: TestContext) {
     transaction: null as Record<string, unknown> | null, canonicalHash: BLOCK };
   const result = (rpc: Rpc): unknown => {
     if (rpc.method === 'eth_chainId') return ethereumHexQuantity(state.chainId);
-    if (rpc.method === 'eth_getBlockByNumber' && rpc.params[0] === 'finalized') return state.finalizedBlock;
+    if (rpc.method === 'eth_getBlockByNumber' && rpc.params[0] === 'finalized') return state.finalizedBlock && typeof state.finalizedBlock === 'object'
+      ? { timestamp: ethereumHexQuantity(state.blockTimestamp ?? Math.floor(state.now / 1000)), ...state.finalizedBlock } : state.finalizedBlock;
     if (rpc.method === 'eth_getBlockByNumber' && state.blockOverrides.has(String(rpc.params[0]))) return state.blockOverrides.get(String(rpc.params[0]));
     if (rpc.method === 'eth_getBlockByNumber') return { number: ethereumHexQuantity(rpc.params[0] === 'latest' ? state.blockNumber : Number(rpc.params[0])),
       hash: state.canonicalHash, timestamp: ethereumHexQuantity(state.blockTimestamp ?? Math.floor(state.now / 1000)) };
@@ -260,7 +261,7 @@ test('broadcast refuses revoked credentials, expired signatures and tampered tra
   assert.equal(f.calls.filter(call => call.method === 'eth_sendRawTransaction').length, 0);
 });
 
-test('broadcast can replay an already-included claim while it awaits three confirmations', async t => {
+test('broadcast can replay an already-included claim while its receipt is being observed', async t => {
   const f = fixture(t);
   const signed = await f.chain.prepare(input, '5', '0');
   f.state.claimed = true;
@@ -320,7 +321,7 @@ test('inspection verifies reverted relayer calls and canonical confirmations wit
   delete f.env.ETHEREUM_TAROT_SEPOLIA_RELAYER_SECRET;
   f.env.ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED = 'false';
   assert.deepEqual(await f.chain.inspect(attempt), { status: 'failed', blockNumber: 100, blockHash: BLOCK, finalized: false });
-  f.state.blockNumber = 101;
+  f.state.blockNumber = 99;
   assert.deepEqual(await f.chain.inspect(attempt), { status: 'pending', blockNumber: 100, blockHash: BLOCK, finalized: false });
   f.state.blockNumber = 102;
   f.state.canonicalHash = `0x${'ab'.repeat(32)}`;
@@ -373,7 +374,7 @@ for (const successful of [true, false]) test(`${successful ? 'successful' : 'rev
   assert.deepEqual(await f.chain.inspect(f.attempt(signed)), {
     status: successful ? 'confirmed' : 'failed', blockNumber: 100, blockHash: BLOCK, finalized: false,
   });
-  assert.equal(readsAtReceiptHeight, 5);
+  assert.equal(readsAtReceiptHeight, 4);
 });
 
 test('unavailable finality preserves an expired authorization’s included receipt and still rechecks for a reorg', async t => {
@@ -410,7 +411,7 @@ for (const change of ['missing', 'orphaned', 'reincluded'] as const) test(`final
       if (change === 'reincluded') f.mined(signed, false, 101, replacementHash);
     }
   });
-  assert.deepEqual(await f.chain.inspect(attempt), { status: 'pending',
+  assert.deepEqual(await f.chain.inspect(attempt), { status: change === 'reincluded' ? 'failed' : 'pending',
     blockNumber: change === 'reincluded' ? 101 : null, blockHash: change === 'reincluded' ? replacementHash : null, finalized: false });
 });
 

@@ -7,12 +7,12 @@ import { normalize } from 'viem/ens';
 import { decodeReturn } from '../../../../shared/ethereum/abi.js';
 import { recoverEthereumAddress } from '../../../../shared/ethereum/crypto.js';
 import { ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
-import { encodeTarotClaimTo, type TarotConfirmResponse } from '../../../../shared/ethereum/tarot.js';
+import { encodeTarotClaimTo } from '../../../../shared/ethereum/tarot.js';
 import { tarotClaimDigest } from '../../../../shared/ethereum/tarotCrypto.js';
 import { cancelResponseBody, readBoundedResponseJson } from './boundedResponse.js';
 import { EthereumApiError } from './ethereumError.js';
 import { createEthereumProviderAttempt, RpcProviderError, type EthereumProviderEnvironment } from './ethereumProvider.js';
-import { ethereumRpc, rpcInteger } from './ethereumRuntime.js';
+import { ethereumRpc } from './ethereumRuntime.js';
 import { confirmTarotClaim, createTarotAuthorization, requireTarotCodeHash, tarotConfig, tarotSigner, tarotState,
   type TarotContext, type TarotEnvironment } from './tarotClaimSupport.js';
 import type { TarotClaimAttempt, TarotClaimChain, TarotClaimInput, TarotClaimScope, TarotSignedClaim } from './tarotClaimRelayer.js';
@@ -251,28 +251,9 @@ export function createTarotClaimChain(env: TarotRelayerEnvironment, dependencies
     async inspect(attempt) {
       const { data } = await signedData(attempt);
       const read = context(attempt, true);
-      const confirm = () => confirmTarotClaim(read, attempt.tokenId, attempt.recipient,
-        attempt.signed.transactionHash, { sender: attempt.signed.relayerAddress, data });
-      const observation = (result: TarotConfirmResponse) => ({ status: result.status,
-        blockNumber: result.blockNumber, blockHash: result.blockHash, finalized: false });
-      let result = await confirm();
-      if (result.status === 'pending') return observation(result);
-      let finalizedSnapshot: { blockNumber: number; blockHash: string } | null = null;
-      try {
-        const finalized = object(await ethereumRpc(read, 'eth_getBlockByNumber', ['finalized', false]));
-        const blockNumber = rpcInteger(finalized.number);
-        if (typeof finalized.hash !== 'string' || !/^0x[0-9a-f]{64}$/i.test(finalized.hash)) return unavailable();
-        finalizedSnapshot = { blockNumber, blockHash: finalized.hash.toLowerCase() };
-      } catch {}
-      try {
-        result = await confirm();
-        if (result.status === 'pending' || result.blockNumber === null || !finalizedSnapshot) return observation(result);
-        const canonical = object(await ethereumRpc(read, 'eth_getBlockByNumber', [ethereumHexQuantity(finalizedSnapshot.blockNumber), false]));
-        if (rpcInteger(canonical.number) !== finalizedSnapshot.blockNumber || typeof canonical.hash !== 'string' ||
-          canonical.hash.toLowerCase() !== finalizedSnapshot.blockHash ||
-          result.blockNumber === finalizedSnapshot.blockNumber && result.blockHash !== finalizedSnapshot.blockHash) return observation(result);
-        return { ...observation(result), finalized: finalizedSnapshot.blockNumber >= result.blockNumber };
-      } catch { return observation(result); }
+      const result = await confirmTarotClaim(read, attempt.tokenId, attempt.recipient,
+        attempt.signed.transactionHash, { includeFinalized: true, expectedRelayer: { sender: attempt.signed.relayerAddress, data } });
+      return { status: result.status, blockNumber: result.blockNumber, blockHash: result.blockHash, finalized: result.finalized === true };
     },
     async broadcast(attempt) {
       requireSponsorship(env, attempt.chainId);

@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { createTestHarness } from 'wrangler';
 import { ethereumSignerAddress, recoverEthereumAddress } from '../../../../shared/ethereum/crypto.ts';
-import { TAROT_API_PATHS, TAROT_CHAIN_ID, tarotCodeHashInput, type TarotConfirmResponse, type TarotPrepareResponse } from '../../../../shared/ethereum/tarot.ts';
+import { TAROT_API_PATHS, TAROT_CHAIN_ID, tarotCodeHashInput, type TarotConfirmResponse, type TarotPrepareResponse, type TarotStatus } from '../../../../shared/ethereum/tarot.ts';
 import { tarotClaimDigest } from '../../../../shared/ethereum/tarotCrypto.ts';
 
 test('Tarot credentials, signatures and repeated claimed-link checks work in the native Worker runtime', async t => {
@@ -28,19 +28,21 @@ export default {
   fetch(request, env) {
     const claimed = request.headers.get('X-Test-Claimed') === 'true';
     const claimInput = request.headers.get('X-Test-Claim-Input');
+    const finalized = request.headers.get('X-Test-Finalized') === 'true';
+    const timestamp = '0x'+Math.floor(Date.now()/1000).toString(16);
     return handleTarotRequest(request, env, new URL(request.url).pathname, {
       fetch: async (_input, init) => {
         const respond = ({id, method, params}) => {
           let result;
           if (method === 'eth_chainId') result = '0xaa36a7';
           else if (method === 'eth_blockNumber') result = '0x64';
-          else if (method === 'eth_getBlockByNumber') result = {number:params[0]==='latest'?'0x64':params[0], hash:'0x'+'ab'.repeat(32), timestamp:'0x'+Math.floor(Date.now()/1000).toString(16)};
-          else if (method === 'eth_getTransactionByHash') result = {hash:params[0],blockNumber:'0x62',blockHash:'0x'+'ab'.repeat(32),
+          else if (method === 'eth_getBlockByNumber') result = {number:params[0]==='latest'?'0x64':params[0]==='finalized'?(finalized?'0x64':'0x63'):params[0], hash:'0x'+'ab'.repeat(32), timestamp};
+          else if (method === 'eth_getTransactionByHash') result = {hash:params[0],blockNumber:'0x64',blockHash:'0x'+'ab'.repeat(32),
             from:${JSON.stringify(wallet)},to:${JSON.stringify(contractAddress)},chainId:'0xaa36a7',value:'0x0',input:claimInput};
           else if (method === 'eth_getTransactionReceipt') {
             const log = topics => ({address:${JSON.stringify(contractAddress)},topics,data:'0x',removed:false,
-              transactionHash:params[0],blockNumber:'0x62',blockHash:'0x'+'ab'.repeat(32)});
-            result = claimInput ? {transactionHash:params[0],blockNumber:'0x62',blockHash:'0x'+'ab'.repeat(32),
+              transactionHash:params[0],blockNumber:'0x64',blockHash:'0x'+'ab'.repeat(32)});
+            result = claimInput ? {transactionHash:params[0],blockNumber:'0x64',blockHash:'0x'+'ab'.repeat(32),
               from:${JSON.stringify(wallet)},to:${JSON.stringify(contractAddress)},status:'0x1',logs:[
                 log([TAROT_CLAIMED_TOPIC,encodeAbi(['address'],[${JSON.stringify(wallet)}]),encodeAbi(['uint256'],[1]),encodeAbi(['uint256'],[1000000])]),
                 ...[1,1000000].map(id=>log(['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
@@ -100,8 +102,18 @@ export default {
   const confirmed = await (await call(TAROT_API_PATHS.confirm, confirmationRequest, false,
     { 'X-Test-Claim-Input': quote.transaction.data })).json() as TarotConfirmResponse;
   assert.equal(confirmed.status, 'confirmed');
-  assert.equal(confirmed.blockNumber, 98);
+  assert.equal(confirmed.confirmations, 1);
+  assert.equal(confirmed.finalized, false);
+  assert.equal(confirmed.blockNumber, 100);
   assert.equal(confirmed.blockHash, `0x${'ab'.repeat(32)}`);
+  const finalized = await (await call(TAROT_API_PATHS.confirm, { ...confirmationRequest, includeFinalized: true }, true,
+    { 'X-Test-Claim-Input': quote.transaction.data, 'X-Test-Finalized': 'true' })).json() as TarotConfirmResponse;
+  assert.equal(finalized.status, 'confirmed');
+  assert.equal(finalized.finalized, true);
+  assert.equal(finalized.finalizedState?.claimed, true);
+  const watched = await (await call(TAROT_API_PATHS.status, { ...credentials, includeFinalized: true })).json() as TarotStatus;
+  assert.equal(watched.finalizedState?.blockNumber, 99);
+  assert.equal(watched.finalizedState?.claimed, false);
   assert.equal((await call(TAROT_API_PATHS.status, credentials, true)).status, 200);
   assert.equal((await call(TAROT_API_PATHS.prepare, { ...credentials, wallet }, true)).status, 409);
   for (const tokenId of [1, 2]) {

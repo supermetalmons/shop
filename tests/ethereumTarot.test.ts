@@ -29,7 +29,8 @@ test('Tarot defaults to mainnet, keeps Sepolia explicit, and requires enablement
   assert.equal(config.chainId, 11155111);
   assert.equal(config.testnet, true);
   assert.equal(config.enabled, true);
-  assert.equal(config.confirmationBlocks, 3);
+  assert.equal(mainnet.confirmationBlocks, 1);
+  assert.equal(config.confirmationBlocks, 1);
   assert.equal(config.maxCards, 777);
   assert.equal(config.deploymentBlock, 123);
   assert.equal(resolveTarotConfig({ enabled: true }).enabled, false);

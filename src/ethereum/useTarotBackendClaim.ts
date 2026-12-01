@@ -5,13 +5,16 @@ import { ethereumAddress } from './wallet';
 import { TarotApiError, tarotApi } from './tarotApi';
 import { getInjectedEthereumProviderAvailability, listInjectedEthereumProviders } from '../wallet/injectedEthereumProviders';
 
-type Intent = { requestId: string; recipient: string; operation: TarotBackendClaim | null };
+type Intent = { requestId: string; recipient: string; operation: TarotBackendClaim | null;
+  rejected?: 'retry' | 'wallet'; rejectionError?: string | null };
 type Options = {
   request: TarotRequest; status: TarotStatus | null; wallet: EthereumWallet; suspended: boolean; blocked: boolean;
-  refresh: () => Promise<TarotStatus | null>; reportError: (error: TarotApiError) => void;
+  refresh: (background?: boolean) => Promise<TarotStatus | null>; reportError: (error: TarotApiError) => void;
 };
 const memory = new WeakMap<Window, Map<string, Intent | null>>();
 const terminal = (operation: TarotBackendClaim) => operation.state === 'failed' || operation.state === 'confirmed';
+const canObserveCard = (operation: TarotBackendClaim | null | undefined) =>
+  !operation?.transactionHash || operation.state === 'failed' && operation.finalized === true;
 const WALLET_RETRY = 'This sponsored claim failed. Connect an Ethereum wallet to try again.';
 
 function readIntent(browser: Window, key: string): Intent | null {
@@ -21,8 +24,12 @@ function readIntent(browser: Window, key: string): Intent | null {
     const value: unknown = JSON.parse(browser.sessionStorage.getItem(key) ?? 'null');
     if (value && typeof value === 'object' && 'requestId' in value && typeof value.requestId === 'string' &&
       /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value.requestId) &&
-      'recipient' in value && typeof value.recipient === 'string' && validRecipient(value.recipient)) {
-      return { requestId: value.requestId, recipient: value.recipient, operation: null };
+      'recipient' in value && typeof value.recipient === 'string' && validRecipient(value.recipient) &&
+      (!('rejected' in value) || value.rejected === 'retry' || value.rejected === 'wallet') &&
+      (!('rejectionError' in value) || value.rejectionError === null || typeof value.rejectionError === 'string')) {
+      return { requestId: value.requestId, recipient: value.recipient, operation: null,
+        ...('rejected' in value ? { rejected: value.rejected as 'retry' | 'wallet' } : {}),
+        ...('rejectionError' in value ? { rejectionError: value.rejectionError as string | null } : {}) };
     }
   } catch {}
   return null;
@@ -33,8 +40,11 @@ function writeIntent(browser: Window, key: string, value: Intent | null) {
   if (!cache) memory.set(browser, cache = new Map());
   cache.set(key, value);
   try {
-    if (value) browser.sessionStorage.setItem(key, JSON.stringify({ requestId: value.requestId, recipient: value.recipient }));
-    else browser.sessionStorage.removeItem(key);
+    if (value && !(value.operation?.finalized === true && terminal(value.operation) && !value.rejected)) {
+      browser.sessionStorage.setItem(key, JSON.stringify({ requestId: value.requestId, recipient: value.recipient,
+        ...(value.rejected ? { rejected: value.rejected } : {}),
+        ...(value.rejectionError !== undefined ? { rejectionError: value.rejectionError } : {}) }));
+    } else browser.sessionStorage.removeItem(key);
   } catch {}
 }
 
@@ -56,9 +66,11 @@ export function useTarotBackendClaim(options: Options) {
   const lifetime = useRef<AbortController | null>(null);
   const activeScope = useRef(scope);
   const intentRef = useRef<Intent | null>(null);
+  const finalizedCard = useRef<string | null>(null);
   const sponsorshipLimit = useRef<string | null>(null);
   const recoveryRequest = useRef<string | null>(null);
   const sending = useRef(false);
+  const historyInFlight = useRef(false);
   const retryAt = useRef(0);
   const [intentState, setIntentState] = useState<{ scope: string | null; intent: Intent | null }>({ scope: null, intent: null });
   const [formVisible, setFormVisible] = useState(false);
@@ -69,14 +81,18 @@ export function useTarotBackendClaim(options: Options) {
   const reported = status?.backendClaim;
   const operation = intent?.operation ?? (reported && (!intent || reported.requestId === intent.requestId || !terminal(reported)) ? reported : null);
   const requiresWallet = (candidate: TarotBackendClaim | null | undefined) =>
-    scope !== null && sponsorshipLimit.current === scope ||
+    scope !== null && sponsorshipLimit.current === scope || intentRef.current?.rejected === 'wallet' ||
     candidate?.state === 'failed' && candidate.finalized === true && candidate.transactionHash !== null;
-  const pending = !status?.claimed && Boolean(operation ? operation.state !== 'failed' : intent);
+  const pending = !status?.claimed && Boolean(operation ? operation.state !== 'failed' : intent && !intent.rejected);
+  const watching = pending || status?.config.confirmationBlocks === 1 && Boolean(
+    status.claimed && intent?.rejected && canObserveCard(operation) || (operation ? operation.finalized !== true &&
+      (operation.transactionHash !== null || !terminal(operation)) : intent && !intent.rejected));
+  const backgroundObservation = () => latest.current.status?.claimed === true && latest.current.status.config.confirmationBlocks === 1;
   const providerAvailable = () => Boolean(latest.current.wallet.provider || latest.current.wallet.providerAvailability === 'available' ||
     getInjectedEthereumProviderAvailability() === 'available');
   const providerUnavailable = () => !providerAvailable() && (latest.current.wallet.providerAvailability === 'unavailable' ||
     getInjectedEthereumProviderAvailability() === 'unavailable');
-  const intentPending = () => Boolean(intentRef.current && intentRef.current.operation?.state !== 'failed');
+  const intentPending = () => Boolean(intentRef.current && !intentRef.current.rejected && intentRef.current.operation?.state !== 'failed');
   const current = (controller: AbortController, expectedScope: string) => lifetime.current === controller &&
     !controller.signal.aborted && activeScope.current === expectedScope;
   const update = (key: string, next: Intent | null) => {
@@ -87,6 +103,7 @@ export function useTarotBackendClaim(options: Options) {
   };
   const accept = (key: string, incoming: TarotBackendClaim) => {
     const previous = intentRef.current;
+    if (previous?.requestId === incoming.requestId && previous.rejected && !incoming.transactionHash && incoming.state !== 'failed') return;
     const activeSigned = previous?.operation?.transactionHash && previous.operation.state !== 'failed';
     if (previous && previous.requestId !== incoming.requestId && terminal(incoming) &&
       (!requiresWallet(incoming) || activeSigned)) return;
@@ -98,10 +115,21 @@ export function useTarotBackendClaim(options: Options) {
         terminal(existing) && !terminal(incoming) && !(newer && existing.finalized !== true && existing.transactionHash &&
           incoming.transactionHash === existing.transactionHash) || existing.transactionHash && !incoming.transactionHash) return;
     }
+    const rejected = latest.current.status?.config.confirmationBlocks === 1 && finalizedCard.current !== key &&
+      incoming.state === 'failed' && canObserveCard(incoming);
     update(key, { requestId: incoming.requestId,
-      recipient: previous?.requestId === incoming.requestId ? previous.recipient : incoming.recipient, operation: incoming });
-    setError(requiresWallet(incoming) ? WALLET_RETRY : incoming.state === 'failed' || incoming.state === 'recovery-required'
-      ? incoming.error ?? 'This claim could not be completed. Please try again later.' : null);
+      recipient: previous?.requestId === incoming.requestId ? previous.recipient : incoming.recipient, operation: incoming,
+      ...(rejected ? { rejected: incoming.transactionHash ? 'wallet' : previous?.rejected ?? 'retry',
+        rejectionError: previous?.requestId === incoming.requestId && previous.rejectionError !== undefined
+          ? previous.rejectionError : incoming.error ?? 'This claim could not be completed. Please try again later.' } : {}) });
+    if (latest.current.status?.claimed) {
+      setFormVisible(false);
+      setError(null);
+      return;
+    }
+    setError(requiresWallet(incoming) ? WALLET_RETRY : rejected ? intentRef.current?.rejectionError ?? null
+      : incoming.state === 'failed' || incoming.state === 'recovery-required'
+        ? incoming.error ?? 'This claim could not be completed. Please try again later.' : null);
     if (incoming.state === 'failed' && !requiresWallet(incoming) && providerUnavailable()) {
       if (recoveryRequest.current !== incoming.requestId) {
         recoveryRequest.current = incoming.requestId;
@@ -131,9 +159,16 @@ export function useTarotBackendClaim(options: Options) {
     if (!scope || !status) return;
     if (status.backendClaim) accept(scope, status.backendClaim);
     if (status.claimed) {
-      if (intentRef.current?.operation?.revision === undefined) update(scope, null);
+      if (status.config.confirmationBlocks === 3 && intentRef.current?.operation?.revision === undefined) update(scope, null);
       setFormVisible(false);
       setError(null);
+    } else if (intentRef.current?.rejected && !intentRef.current.operation?.transactionHash) {
+      if (recoveryRequest.current !== intentRef.current.requestId) {
+        recoveryRequest.current = intentRef.current.requestId;
+        setRecipient(intentRef.current.recipient);
+      }
+      setFormVisible(!requiresWallet(null) && providerUnavailable());
+      setError(requiresWallet(null) ? WALLET_RETRY : intentRef.current.rejectionError ?? null);
     }
   }, [scope, status]);
 
@@ -142,81 +177,125 @@ export function useTarotBackendClaim(options: Options) {
   }, [options.wallet.provider, options.wallet.providerAvailability, formVisible, pending]);
 
   const send = async (expected: Intent, key: string, controller: AbortController) => {
-    if (sending.current || !current(controller, key) || retryAt.current > Date.now()) return;
+    if (sending.current || expected.rejected || intentRef.current?.rejected || !current(controller, key) ||
+      retryAt.current > Date.now() || latest.current.status?.claimed) return;
     sending.current = true;
     try {
       const response = await tarotApi.claim({ ...latest.current.request, requestId: expected.requestId, recipient: expected.recipient }, controller.signal);
       if (!current(controller, key) || intentRef.current?.requestId !== expected.requestId) return;
       accept(key, response.backendClaim);
       retryAt.current = 0;
-      void latest.current.refresh();
+      void latest.current.refresh(backgroundObservation());
     } catch (cause) {
       if (!current(controller, key) || intentRef.current?.requestId !== expected.requestId) return;
+      if (cause instanceof TarotApiError && (cause.status === 401 || cause.status === 403)) latest.current.reportError(cause);
+      if (intentRef.current.operation?.transactionHash && cause instanceof TarotApiError &&
+        (cause.sponsorshipExhausted || cause.field === 'recipient' || cause.claimAccepted === false)) {
+        void latest.current.refresh(backgroundObservation());
+        return;
+      }
+      if (cause instanceof TarotApiError && latest.current.status?.config.confirmationBlocks === 1 &&
+        (cause.sponsorshipExhausted || cause.field === 'recipient' || cause.claimAccepted === false)) {
+        if (cause.sponsorshipExhausted) sponsorshipLimit.current = key;
+        update(key, { ...intentRef.current, rejected: cause.sponsorshipExhausted ? 'wallet' : 'retry',
+          rejectionError: cause.status === 401 || cause.status === 403 ? null : cause.message });
+        setRecipient(expected.recipient);
+        setFormVisible(!latest.current.status.claimed && !cause.sponsorshipExhausted);
+        setError(latest.current.status.claimed || cause.status === 401 || cause.status === 403 ? null
+          : cause.sponsorshipExhausted ? WALLET_RETRY : cause.message);
+        if (cause.status === 429) {
+          retryAt.current = cause.retryAt ?? Date.now() + 60_000;
+          latest.current.reportError(cause);
+        }
+        return;
+      }
       if (cause instanceof TarotApiError && cause.sponsorshipExhausted) {
         sponsorshipLimit.current = key;
         update(key, null);
         setFormVisible(false);
-        setError(WALLET_RETRY);
-        void latest.current.refresh();
+        setError(latest.current.status?.claimed ? null : WALLET_RETRY);
+        void latest.current.refresh(backgroundObservation());
       } else if (cause instanceof TarotApiError && (cause.field === 'recipient' || cause.claimAccepted === false)) {
         update(key, null);
         setRecipient(expected.recipient);
         setFormVisible(true);
-        setError(cause.status === 401 || cause.status === 403 ? null : cause.message);
-        if (cause.status === 401 || cause.status === 403 || cause.status === 429) latest.current.reportError(cause);
+        setError(latest.current.status?.claimed || cause.status === 401 || cause.status === 403 ? null : cause.message);
+        if (cause.status === 429) latest.current.reportError(cause);
       } else {
         retryAt.current = cause instanceof TarotApiError ? cause.retryAt ?? Date.now() + 4_000 : Date.now() + 4_000;
-        if (cause instanceof TarotApiError && (cause.status === 401 || cause.status === 403 || cause.status === 429)) {
+        if (cause instanceof TarotApiError && cause.status === 429) {
           latest.current.reportError(cause);
         }
-        setError(cause instanceof TarotApiError && cause.status === 429 ? cause.message : null);
-        void latest.current.refresh();
+        setError(!latest.current.status?.claimed && cause instanceof TarotApiError && cause.status === 429 ? cause.message : null);
+        void latest.current.refresh(backgroundObservation());
       }
     } finally { if (lifetime.current === controller) sending.current = false; }
   };
 
   useEffect(() => {
     const controller = lifetime.current;
-    if (!scope || !pending || !controller || options.suspended) return;
+    if (!scope || !watching || !controller || options.suspended) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      if (active && current(controller, scope)) timer = setTimeout(() => { void poll(); }, Math.max(4_000, retryAt.current - Date.now()));
+    };
     const poll = async () => {
       if (!active || !current(controller, scope)) return;
       if (document.visibilityState !== 'hidden' && !latest.current.suspended) {
-        const snapshot = await latest.current.refresh();
+        const background = backgroundObservation();
+        const snapshot = await latest.current.refresh(background);
         if (!active || !current(controller, scope)) return;
-        if (snapshot?.claimed) return;
+        schedule();
         const saved = intentRef.current;
-        if (snapshot && saved && !saved.operation && (!snapshot.backendClaim ||
+        if (snapshot && !snapshot.claimed && saved && !saved.operation && !saved.rejected && (!snapshot.backendClaim ||
           terminal(snapshot.backendClaim) && snapshot.backendClaim.requestId !== saved.requestId) && retryAt.current <= Date.now()) {
-          await send(saved, scope, controller);
-        } else if (snapshot?.backendClaim && saved?.operation &&
-          (!terminal(saved.operation) || saved.operation.state === 'confirmed' && saved.operation.finalized !== true) &&
-          terminal(snapshot.backendClaim) && snapshot.backendClaim.requestId !== saved.requestId && retryAt.current <= Date.now()) {
+          void send(saved, scope, controller);
+        } else if (snapshot && saved && !historyInFlight.current && retryAt.current <= Date.now() &&
+          (snapshot.claimed ? snapshot.backendClaim?.requestId !== saved.requestId || saved.rejected && canObserveCard(saved.operation) : snapshot.backendClaim && saved.operation &&
+            (!terminal(saved.operation) || saved.operation.state === 'confirmed' && saved.operation.finalized !== true) &&
+            terminal(snapshot.backendClaim) && snapshot.backendClaim.requestId !== saved.requestId)) {
+          const unchanged = () => intentRef.current?.requestId === saved.requestId && intentRef.current.rejected === saved.rejected &&
+            intentRef.current.operation?.revision === saved.operation?.revision &&
+            intentRef.current.operation?.state === saved.operation?.state &&
+            intentRef.current.operation?.transactionHash === saved.operation?.transactionHash &&
+            intentRef.current.operation?.finalized === saved.operation?.finalized;
+          historyInFlight.current = true;
           try {
-            const history = await tarotApi.status({ ...latest.current.request, requestId: saved.requestId }, controller.signal);
-            if (active && current(controller, scope) && intentRef.current?.requestId === saved.requestId && !history.claimed &&
-              history.config.chainId === snapshot.config.chainId && history.config.contractAddress === snapshot.config.contractAddress &&
-              history.backendClaim?.requestId === saved.requestId) {
-              accept(scope, history.backendClaim);
-              retryAt.current = 0;
+            const finalizedClaim = snapshot.backendClaim?.state === 'confirmed' && snapshot.backendClaim.finalized === true;
+            const history = await tarotApi.status({ ...latest.current.request, requestId: saved.requestId,
+              ...(background ? { background: true } : {}),
+              ...(background && canObserveCard(saved.operation) && !finalizedClaim ? { includeFinalized: true } : {}) }, controller.signal);
+            if (active && current(controller, scope) && intentRef.current?.requestId === saved.requestId &&
+              (snapshot.claimed || !history.claimed) &&
+              history.config.chainId === snapshot.config.chainId && history.config.contractAddress === snapshot.config.contractAddress) {
+              if ((!history.backendClaim || history.backendClaim.state === 'failed' && canObserveCard(history.backendClaim)) &&
+                unchanged() && canObserveCard(saved.operation) &&
+                latest.current.status?.claimed && (finalizedClaim || history.finalizedState?.claimed === true)) {
+                finalizedCard.current = scope;
+                update(scope, null);
+                setFormVisible(false);
+                setError(null);
+              } else if (history.backendClaim?.requestId === saved.requestId) accept(scope, history.backendClaim);
+              if (unchanged()) retryAt.current = 0;
             }
           } catch (cause) {
-            if (active && current(controller, scope) && intentRef.current?.requestId === saved.requestId) {
+            if (active && current(controller, scope) && unchanged()) {
               retryAt.current = cause instanceof TarotApiError ? cause.retryAt ?? Date.now() + 4_000 : Date.now() + 4_000;
               if (cause instanceof TarotApiError && (cause.status === 401 || cause.status === 403 || cause.status === 429)) {
                 latest.current.reportError(cause);
               }
-              setError(cause instanceof TarotApiError && cause.status === 429 ? cause.message : null);
+              setError(!latest.current.status?.claimed && cause instanceof TarotApiError && cause.status === 429 ? cause.message : null);
+              schedule();
             }
-          }
+          } finally { historyInFlight.current = false; }
         }
-      }
-      if (active && current(controller, scope)) timer = setTimeout(() => { void poll(); }, Math.max(4_000, retryAt.current - Date.now()));
+      } else schedule();
     };
     timer = setTimeout(() => { void poll(); }, 4_000);
     return () => { active = false; if (timer) clearTimeout(timer); };
-  }, [identity, scope, pending, options.suspended]);
+  }, [identity, scope, watching, options.suspended]);
 
   const claim = (walletClaim: () => void) => {
     if (latest.current.blocked || pending || intentPending() || discovering || latest.current.suspended || !latest.current.status?.config.enabled) return;
@@ -251,7 +330,11 @@ export function useTarotBackendClaim(options: Options) {
   };
 
   return { claim, submitRecipient, formVisible: formVisible && (!operation?.transactionHash || operation.state === 'failed') && !status?.claimed, recipient,
-    setRecipient: (value: string) => { setRecipient(value); setError(null); },
+    setRecipient: (value: string) => {
+      setRecipient(value);
+      setError(null);
+      if (scope && intentRef.current?.rejectionError) update(scope, { ...intentRef.current, rejectionError: null });
+    },
     recipientValid: validRecipient(recipient), error, pending, discovering,
     transactionHash: pending ? operation?.transactionHash ?? null : null };
 }

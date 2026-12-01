@@ -177,11 +177,12 @@ try {
   const receipt = await send(wallet, quote.transaction);
   assert.equal(await ownerOf(1), wallet);
   assert.equal(await ownerOf(tarotReceiptTokenId(1)), wallet);
-  assert.equal((await status(1)).claimed, false);
-  const pending = await confirm(1, receipt.transactionHash);
-  assert.equal(pending.status, 'pending');
-  assert.equal(pending.blockNumber, Number(receipt.blockNumber));
-  assert.equal(pending.blockHash, receipt.blockHash);
+  assert.equal((await status(1)).claimed, true);
+  const included = await confirm(1, receipt.transactionHash);
+  assert.equal(included.status, 'confirmed');
+  assert.equal(included.confirmations, 1);
+  assert.equal(included.blockNumber, Number(receipt.blockNumber));
+  assert.equal(included.blockHash, receipt.blockHash);
   await api(TAROT_API_PATHS.prepare, { ...request(1), wallet }, 409);
   await rpc('anvil_mine', ['0x2']);
   const confirmed = await confirm(1, receipt.transactionHash);

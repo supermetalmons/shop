@@ -23,9 +23,9 @@ export type TarotConfig = {
   confirmationBlocks: number; maxCards: number;
 };
 export type TarotRequest = { tokenId: number; testnet: boolean; code: string };
-export type TarotStatusRequest = TarotRequest & { requestId?: string };
+export type TarotStatusRequest = TarotRequest & { requestId?: string; includeFinalized?: boolean; background?: boolean };
 export type TarotPrepareRequest = TarotRequest & { wallet: string };
-export type TarotConfirmRequest = TarotPrepareRequest & { transactionHash: string };
+export type TarotConfirmRequest = TarotPrepareRequest & { transactionHash: string; includeFinalized?: boolean };
 export type TarotClaimRequest = TarotRequest & { recipient: string; requestId: string };
 export type TarotBackendClaim = {
   requestId: string;
@@ -39,10 +39,12 @@ export type TarotBackendClaim = {
 export type TarotClaimResponse = {
   tokenId: number; receiptTokenId: number; backendClaim: TarotBackendClaim;
 };
+export type TarotFinalizedState = { blockNumber: number; blockHash: string; timestamp: number; claimed: boolean };
 export type TarotStatus = {
   config: TarotConfig; tokenId: number; receiptTokenId: number; claimed: boolean;
   observedBlock: number; observedTimestamp: number; blockHash: string;
   backendClaim?: TarotBackendClaim | null;
+  finalizedState?: TarotFinalizedState;
 };
 export type TarotPrepareResponse = {
   tokenId: number; receiptTokenId: number; wallet: string; deadline: number; expiresAtMs: number;
@@ -51,6 +53,7 @@ export type TarotPrepareResponse = {
 export type TarotConfirmResponse = {
   status: 'pending' | 'confirmed' | 'failed'; transactionHash: string; confirmations: number;
   tokenId: number; receiptTokenId: number; blockNumber: number | null; blockHash: string | null;
+  finalized?: boolean; finalizedState?: TarotFinalizedState;
 };
 
 export function tarotReceiptTokenId(tokenId: number): number {
@@ -87,7 +90,7 @@ export function resolveTarotConfig(input: {
     enabled: !!contractAddress && input.enabled === true,
     explorerUrl: testnet ? 'https://sepolia.etherscan.io' : 'https://etherscan.io',
     walletRpcUrl: testnet ? 'https://ethereum-sepolia-rpc.publicnode.com' : 'https://ethereum-rpc.publicnode.com',
-    confirmationBlocks: 3, maxCards: TAROT_MAX_CARDS,
+    confirmationBlocks: 1, maxCards: TAROT_MAX_CARDS,
   };
 }
 
