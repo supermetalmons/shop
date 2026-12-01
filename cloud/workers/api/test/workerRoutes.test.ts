@@ -107,6 +107,8 @@ const EXPECTED_EXACT_ROUTES = [
   ['/ethereum/tarot/prepare', 'ethereum', true, 'skip', true, 'profile', '/ethereum/tarot/prepare'],
   ['/ethereum/tarot/confirm', 'ethereum', true, 'skip', false, 'profile', '/ethereum/tarot/confirm'],
   ['/ethereum/tarot/claim', 'ethereum', true, 'skip', true, 'profile', '/ethereum/tarot/claim'],
+  ['/ethereum/dmx-sale/config', 'ethereum', true, 'skip', false, 'profile', '/ethereum/dmx-sale/config'],
+  ['/ethereum/dmx-sale/inventory', 'ethereum', true, 'skip', false, 'profile', '/ethereum/dmx-sale/inventory'],
 ] satisfies readonly ExpectedExactRoute[];
 
 function routeContract(pathname: string) {
@@ -181,6 +183,8 @@ test('route CORS policies preserve preflight, response, and error headers across
     { path: '/ethereum/tarot/prepare', methods: 'GET, POST, OPTIONS', headers: `${profileHeaders}, X-Mons-Ethereum-Session`, partner: false },
     { path: '/ethereum/tarot/confirm', methods: 'GET, POST, OPTIONS', headers: `${profileHeaders}, X-Mons-Ethereum-Session`, partner: false },
     { path: '/ethereum/tarot/claim', methods: 'GET, POST, OPTIONS', headers: `${profileHeaders}, X-Mons-Ethereum-Session`, partner: false },
+    { path: '/ethereum/dmx-sale/config', methods: 'GET, POST, OPTIONS', headers: `${profileHeaders}, X-Mons-Ethereum-Session`, partner: false },
+    { path: '/ethereum/dmx-sale/inventory', methods: 'GET, POST, OPTIONS', headers: `${profileHeaders}, X-Mons-Ethereum-Session`, partner: false },
     { path: '/ethereum/111k/config', methods: 'GET, POST, OPTIONS', headers: `${profileHeaders}, X-Mons-Ethereum-Session`,
       partner: true, partnerMethods: 'GET, OPTIONS', partnerHeaders: 'Accept, Content-Type', legacyMons: true },
     { path: '/ethereum/111k/transactions/confirm', methods: 'GET, POST, OPTIONS', headers: `${profileHeaders}, X-Mons-Ethereum-Session`,

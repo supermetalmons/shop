@@ -16,7 +16,7 @@ node scripts/dmx-sale/credentials.mjs drain
 
 The check verifies the verified collection runtime, owner, signer, minting state, current issuance, relayer nonce and full published Sepolia credential fingerprint. The fence freezes an aggregate baseline, sets the revocation timestamp in a single scoped operation, and checks every selected timestamp and every unaffected row. The status probe uses the private Sepolia claim manifest. Pass `--credential-root /path/to/operator-checkout` to acceptance when the private manifest lives in another checkout.
 
-The drain waits for a canonical block with three confirming successors beyond the 10-minute signature window and the 30-second request timeout. The relayer checks credential revocation before both authorization and broadcast. The drain also checks the relayer's latest and pending nonces, and freezes the eligible IDs and exclusion list from confirmed issuance. Repeat interrupted commands against the same journal.
+The drain waits for a canonical block with three confirming successors beyond the 10-minute signature window and the 30-second request timeout. The relayer checks credential revocation before both authorization and broadcast. The drain also checks the relayer's latest and pending nonces, and freezes the eligible IDs and exclusion list from confirmed issuance. Repeat interrupted commands against the same journal. The original Sepolia NFC provisioning verifier expects all 777 credentials to be active. Use the sale credential and release checks for the fenced deployment.
 
 ## Deploy and open
 

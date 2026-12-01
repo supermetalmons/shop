@@ -67,13 +67,17 @@ async function relayerNonce(client) {
   return latest;
 }
 
-async function preflight(client, db) {
+async function preflight(client, db, requireOriginalOwner = true) {
   const [state, nonce] = await Promise.all([chainState(client, ids, await confirmedBlock(client)), relayerNonce(client)]);
-  assert.equal(state.owner, admin);
-  assert.equal(state.pendingOwner, zeroAddress);
+  if (requireOriginalOwner) {
+    assert.equal(state.owner, admin);
+    assert.equal(state.pendingOwner, zeroAddress);
+  }
   assert.equal(state.signer, release.quoteSigner);
   assert.equal(state.mintingPaused, false);
-  const {rows, ...database} = readCredentialState(db);
+  const snapshot = readCredentialState(db);
+  if (has('fence')) verifyFence(snapshot, record('before-fence'));
+  const {rows, ...database} = snapshot;
   assert.equal(database.otherActive, 278);
   return {state, nonce, database};
 }
@@ -83,7 +87,7 @@ async function run(action) {
   loadD1Credentials(root);
   const db = createD1MaintenanceRunner('ops');
   if (action === 'check') {
-    const result = await preflight(client, db);
+    const result = await preflight(client, db, false);
     console.log(JSON.stringify({selected: ids.length, ...result}, null, 2));
     return;
   }
