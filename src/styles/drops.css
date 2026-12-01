@@ -22,6 +22,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-template-rows:
+    minmax(var(--drops-panel-full-min-height), auto)
     auto
     minmax(var(--drops-panel-full-min-height), 1fr)
     minmax(var(--drops-panel-half-min-height), 1fr)
@@ -32,6 +33,7 @@
 
 .drops-panel__grid--with-drifella-items {
   grid-template-rows:
+    minmax(var(--drops-panel-full-min-height), auto)
     auto
     minmax(var(--drops-panel-full-min-height), 1fr)
     minmax(var(--drops-panel-full-min-height), auto)
@@ -232,6 +234,7 @@
     --drops-panel-full-min-height: var(--drops-panel-half-min-height);
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows:
+      minmax(var(--drops-panel-full-min-height), auto)
       auto
       minmax(var(--drops-panel-card-nft-2-min-height), auto)
       minmax(var(--drops-panel-half-min-height), auto)
@@ -240,6 +243,7 @@
 
   .drops-panel__grid--with-drifella-items {
     grid-template-rows:
+      minmax(var(--drops-panel-full-min-height), auto)
       auto
       minmax(var(--drops-panel-card-nft-2-min-height), auto)
       minmax(var(--drops-panel-full-min-height), auto)

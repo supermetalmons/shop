@@ -279,6 +279,17 @@ function DropPanelTile({ item }: { item: DropPanelItem }) {
 }
 
 export function DropsPanel() {
+  const divinationMachinaX: DropPanelItem = {
+    key: 'divination_machina_x',
+    size: 'full',
+    ...resolveUpcomingTileSource('divination_machina_x', 'Divination Machina X'),
+    imageMaxHeight: 'clamp(247px, 32.7cqw, 327px)',
+    compactImageMaxHeight: 'clamp(184px, 54.5cqw, 260px)',
+    imageGap: 'clamp(24px, 3cqw, 34px)',
+    compactImageGap: 'clamp(10px, 3cqw, 16px)',
+    imageBottomSpace: 'clamp(24px, 3cqw, 34px)',
+    compactImageBottomSpace: 'clamp(12px, 3.4cqw, 18px)',
+  };
   const clearCards = resolveUpcomingTileSource('clear_cards', 'Clear Cards');
   const tbd = resolveUpcomingTileSource('tbd', 'TBD');
   const littleSwagHoodies = resolveUpcomingTileSource('little_swag_hoodies', 'Little Swag Hoodies');
@@ -448,6 +459,7 @@ export function DropsPanel() {
       <div
         className={`drops-panel__grid drops-panel__grid--with-drifella-items${showsTbaOnMain ? '' : ' drops-panel__grid--without-tba'}`}
       >
+        <DropPanelTile item={divinationMachinaX} />
         <MiNoteCardsTile />
         {items.map((item) => (
           <DropPanelTile key={item.key} item={item} />

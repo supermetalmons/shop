@@ -8,6 +8,7 @@ export type SolanaCluster = 'devnet' | 'testnet' | 'mainnet-beta';
 export type DropFamily =
   | 'default'
   | '111k'
+  | 'divination_machina_x'
   | 'little_swag_boxes'
   | 'poncho_drifella'
   | 'doge_day_2026'
@@ -272,6 +273,7 @@ const DROP_FAMILY_BY_DROP_ID: Record<string, Exclude<DropFamily, 'default'>> = {
   card_nft_binder: 'card_nft_binder',
   card_nft_binder_devnet: 'card_nft_binder',
   clear_cards: 'clear_cards',
+  divination_machina_x: 'divination_machina_x',
   doge_day_2026: 'doge_day_2026',
   drifella_binder: 'drifella_binder',
   drifella_shirt: 'drifella_shirt',
@@ -296,6 +298,7 @@ export function normalizeDropFamily(value: unknown, dropId?: string): DropFamily
   const normalized = String(value ?? '').trim().toLowerCase();
   if (
     normalized === '111k' ||
+    normalized === 'divination_machina_x' ||
     normalized === 'little_swag_boxes' ||
     normalized === 'little_swag_hoodies' ||
     normalized === 'poncho_drifella' ||

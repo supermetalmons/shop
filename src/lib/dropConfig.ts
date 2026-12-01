@@ -48,6 +48,16 @@ export const LEGACY_DROP_ROUTE_ALIASES = {
 
 const UPCOMING_DROP_ROUTES: readonly UpcomingDropRouteConfig[] = [
   {
+    path: '/divination_machina_x',
+    dropFamily: 'divination_machina_x',
+    solanaCluster: 'mainnet-beta',
+    label: 'Divination Machina X',
+    title: 'Divination Machina X',
+    previewImageUrl: 'https://cdn.lil.org/nft/dmx/vending.webp',
+    previewAspectRatio: 1024 / 1536,
+    boxNamePrefix: 'drop',
+  },
+  {
     path: '/111k',
     dropFamily: '111k',
     solanaCluster: 'mainnet-beta',
