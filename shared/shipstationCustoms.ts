@@ -1,5 +1,6 @@
 import { normalizeDropId, type DropFamily } from './deploymentCore.ts';
 import { DEPLOYMENT_DROPS } from './deploymentRegistry.ts';
+import { DMX_MAINNET_STRIPE_DROP_ID } from './ethereum/dmxStripe.ts';
 import type { ShipStationPackageProduct } from './shipstationRates.ts';
 
 export type ShipStationCustomsCatalogEntry = Readonly<{
@@ -62,6 +63,14 @@ export const SHIPSTATION_CUSTOMS_CATALOG: Readonly<
     sku: 'mi-note-card',
     unitValueUsd: 14.67,
   }),
+  divination_machina_x: Object.freeze({
+    contentDescription: 'Printed collectible art card',
+    description: 'Printed collectible art card',
+    harmonizedTariffCode: '4911.99',
+    netWeightOunces: 0.2,
+    sku: 'dmx-card',
+    unitValueUsd: 200,
+  }),
   clear_cards: Object.freeze({
     contentDescription: 'Printed plastic collectible card',
     description: 'Printed plastic collectible card',
@@ -94,7 +103,9 @@ function nonNegativeInteger(value: number): number {
 export function shipStationCustomsCatalogEntry(
   dropId: string,
 ): ShipStationCustomsCatalogEntry | undefined {
-  const drop = DEPLOYMENT_DROPS[normalizeDropId(dropId)];
+  const normalized = normalizeDropId(dropId);
+  if (normalized === DMX_MAINNET_STRIPE_DROP_ID) return SHIPSTATION_CUSTOMS_CATALOG.divination_machina_x;
+  const drop = DEPLOYMENT_DROPS[normalized];
   if (!drop) return undefined;
   return SHIPSTATION_CUSTOMS_CATALOG[drop.dropFamily];
 }

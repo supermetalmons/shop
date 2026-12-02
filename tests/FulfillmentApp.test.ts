@@ -183,13 +183,18 @@ test('the testnet admin can select physical DMX orders without claim-code or lab
   assert.deepEqual(requests.filter(request => request.path === ORDERS_PATH).map(request => request.dropId), [DMX_DROP]);
 });
 
-test('the DMX admin can select mainnet physical orders with a distinct network label and no claim-code export', async () => {
+test('the DMX admin can open mainnet shipping labels with a distinct network label and no claim-code export', async () => {
   await installSession(ADMIN);
   const requests = interceptRequests({withDmxOrder: true});
   const view = render(createElement(AppHarness, {wallet: ADMIN, initialDropId: DMX_MAINNET_STRIPE_DROP_ID}));
   await view.findByText('Card #2');
   assert.ok(view.getByRole('option', {name: 'Divination Machina X · Ethereum mainnet'}));
   assert.ok(view.getByRole('option', {name: 'Divination Machina X · Ethereum testnet'}));
+  fireEvent.click(view.getByRole('button', {name: 'Print Label'}));
+  assert.ok(await view.findByRole('dialog', {name: 'Print label · Order 7'}));
+  assert.equal(view.getByRole('button', {name: 'Add to ShipStation'}).hasAttribute('disabled'), false);
+  fireEvent.click(view.getByRole('button', {name: 'Cancel'}));
+  await waitFor(() => assert.equal(view.queryByRole('dialog', {name: 'Print label · Order 7'}), null));
   fireEvent.click(view.getByRole('button', {name: 'Fulfillment export menu'}));
   assert.ok(view.getByRole('menuitem', {name: 'Download Orders'}));
   assert.equal(view.queryByRole('menuitem', {name: 'Download Secret Codes ZIP'}), null);

@@ -29,7 +29,7 @@ import { formatOrderDate } from './manualReview';
 import { fulfillmentOrderKey } from './orders';
 import type { FulfillmentSecretCodeDownloadTarget } from './useFulfillmentExports';
 import { EthereumFulfillmentCard } from './EthereumFulfillmentCard';
-import { isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
+import { DMX_STRIPE_DROP_ID, isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
 import { dmxFulfillmentCardImage, dmxFulfillmentCardLabel } from '../../shared/fulfillmentProducts';
 
 const BOX_CONTENTS_FIGURE_WIDTH = 130;
@@ -200,6 +200,7 @@ export function FulfillmentOrderCard({
     secretCodeDownloadDisabled, onEditAddress, onEditStatus, onDownloadSecretCode,
   }} />;
   const isDmx = isDmxStripeDropId(order.dropId);
+  const isDmxTestnet = order.dropId === DMX_STRIPE_DROP_ID;
   if (!orderDrop && !isDmx) return null;
   const orderKey = fulfillmentOrderKey(order);
   const orderDropContent = orderDrop ? resolveDropContent(orderDrop) : null;
@@ -214,7 +215,7 @@ export function FulfillmentOrderCard({
     hasAddressAccess: canAdminEditFulfillmentAddress,
   });
   const canPrintOrderLabel =
-    !isDmx &&
+    !isDmxTestnet &&
     !isInternalReceiptDeliveryOrderSource(order.source) &&
     (Boolean(order.shipstationShipmentId) || normalizeFulfillmentStatus(order.fulfillmentStatus) !== 'Shipped');
   const showOrderEmailLine =
@@ -224,7 +225,7 @@ export function FulfillmentOrderCard({
       <div className="card__head">
         <div>
           <FulfillmentOrderTitle order={order} />
-          {isDmx ? <div className="muted small">Divination Machina X · Ethereum testnet</div> : null}
+          {isDmx ? <div className="muted small">Divination Machina X · Ethereum {isDmxTestnet ? 'testnet' : 'mainnet'}</div> : null}
           <div className="muted fulfillment-order-date small">{formatOrderDate(order.processedAt || order.createdAt)}</div>
           {showOrderEmailLine ? (
             <div className="fulfillment-order-email-line">

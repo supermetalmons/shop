@@ -7,17 +7,32 @@ import {getContractAddress} from 'viem';
 import {STRIPE_CHECKOUT_OPERATION_HEADER} from '../../shared/contracts.ts';
 import {mainnetSaleRevokedAtMs} from '../../shared/ethereum/dmxMainnetClaimFence.ts';
 import binding from '../../releases/dmx-mainnet-v1/credential-binding.json' with {type: 'json'};
-import {closedAcceptanceJournal, closedMainnetIdentity, closedMainnetSamples, MainnetClosedAcceptance, validateMainnetApiDeployment} from './mainnet-acceptance.mjs';
+import {closedAcceptanceJournal, closedMainnetIdentity, closedMainnetSamples, MainnetClosedAcceptance} from './mainnet-acceptance.mjs';
 import {acceptedV2SourceSha256, mainnetReleaseSteps} from './mainnet-release.mjs';
 import {admin, collection, digest, reservedIds, unitPriceWei} from './mainnet-state.mjs';
+import {readCurrentMainnetApiDeployment} from './mainnet-api-deployment.mjs';
 
 const code = id => `ORIGINAL-PRIVATE-NFC-CODE-${id}`;
 const manifest = {links: Array.from({length: 777}, (_, index) => ({tokenId: index + 1, code: code(index + 1),
   url: `https://mons.shop/nfc?tokenId=${index + 1}&code=${code(index + 1)}`}))};
 const samples = closedMainnetSamples(manifest);
 const identity = {chainId: 1, collection, controller: `0x${'22'.repeat(20)}`, sourceSha256: '3'.repeat(64),
-  closedProofSha256: '4'.repeat(64), originalCredentialSetSha256: binding.credentialSetSha256};
-const apiDeployment = {apiVersionId: 'api-version-fixture', stripePriceVerifiedFrom: 'deployed-api-binding', stripeUnitAmountCents: 20000};
+  closedProofSha256: '4'.repeat(64), originalCredentialSetSha256: binding.credentialSetSha256,
+  deploymentBlock: 26544671, deploymentBlockHash: `0x${'55'.repeat(32)}`};
+const versionId = '44444444-4444-4444-8444-444444444444';
+function apiProof() {
+  return {worker: 'mons-shop-api', accountId: 'e25f90fc073ea309b54b8b5144bf28e0', checkedAt: '2026-12-03T00:00:00Z',
+    current: {id: '55555555-5555-4555-8555-555555555555', created_on: '2026-12-03T00:00:00Z', versions: [{version_id: versionId, percentage: 100}]},
+    version: {id: versionId, resources: {bindings: [
+      ...Object.entries({ETHEREUM_DMX_MAINNET_STRIPE_ENABLED: 'false', ETHEREUM_DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS: '20000',
+        ETHEREUM_DMX_MAINNET_SALE_ADDRESS: identity.controller, ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK: String(identity.deploymentBlock),
+        ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH: identity.deploymentBlockHash, ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: collection,
+        ETHEREUM_TAROT_MAINNET_ENABLED: 'true', ETHEREUM_TAROT_MAINNET_SPONSORSHIP_ENABLED: 'true'})
+        .map(([name, text]) => ({name, type: 'plain_text', text})),
+      ...['ETHEREUM_TAROT_MAINNET_SIGNER_SECRET', 'ETHEREUM_TAROT_MAINNET_RELAYER_SECRET', 'ETHEREUM_DMX_MAINNET_ALLOCATOR_SECRET']
+        .map(name => ({name, type: 'secret_text'})),
+    ]}}};
+}
 const subject = 'anon:11111111-1111-4111-8111-111111111111';
 const operationId = '22222222-2222-4222-8222-222222222222';
 
@@ -27,8 +42,11 @@ function fixture() {
   const calls = [];
   const state = {config: {chainId: 1, collectionAddress: collection, controllerAddress: identity.controller,
     priceWei: unitPriceWei, maxQuantity: 15, remaining: 499, saleOpen: false},
-  subject, cookie: 'PRIVATE-GUEST-COOKIE', afterGuest: null, lostProbe: false, checkoutResponse: null, nfcOverride: null};
-  const runner = new MainnetClosedAcceptance({identity, apiDeployment, samples, loadLinks: async () => manifest,
+  subject, cookie: 'PRIVATE-GUEST-COOKIE', afterGuest: null, lostProbe: false, checkoutResponse: null, nfcOverride: null, apiProof: apiProof()};
+  const metadataReads = [];
+  const runner = new MainnetClosedAcceptance({identity, readApiDeployment: () => readCurrentMainnetApiDeployment(identity, {
+    read: async args => {metadataReads.push(args); return structuredClone(args[0] === 'deployments' ? [state.apiProof.current] : state.apiProof.version);},
+    now: () => 1000}), samples, loadLinks: async () => manifest,
     now: () => 1000, createId: () => operationId,
     journal: {read: async () => structuredClone(saved), save: async value => {saved = structuredClone(value);},
       evidence: async value => {evidence = structuredClone(value);}},
@@ -61,7 +79,7 @@ function fixture() {
       }
       assert.fail(`Unexpected acceptance request: ${path}`);
     }});
-  return {runner, state, calls, saved: () => saved, evidence: () => evidence};
+  return {runner, state, calls, metadataReads, saved: () => saved, evidence: () => evidence};
 }
 
 test('closed acceptance probes once and verifies current state without another checkout request', async () => {
@@ -72,8 +90,10 @@ test('closed acceptance probes once and verifies current state without another c
   assert.equal(first.remaining, 499);
   assert.equal(first.unitPriceWei, '120000000000000000');
   assert.equal(first.stripeUnitAmountCents, 20000);
-  assert.equal(first.apiVersionId, apiDeployment.apiVersionId);
-  assert.equal(first.stripePriceVerifiedFrom, 'deployed-api-binding');
+  assert.equal(first.apiVersionId, versionId);
+  assert.equal(first.stripePriceVerifiedFrom, 'current-deployed-api-binding');
+  assert.equal(first.apiDeploymentStable, true);
+  assert.equal(f.metadataReads.length, 6);
   assert.equal(first.checkoutRejected, true);
   assert.equal(first.checkoutCreated, false);
   assert.equal(first.reservedSamplesDenied, samples.reserved.length);
@@ -220,33 +240,54 @@ test('closed acceptance journals and aggregate evidence are private atomic files
 });
 
 
-test('deployed API binding proof verifies the disabled flag and USD 200 against the sole active version', () => {
-  const f = fixture();
-  const proof = {checkedAt: '2026-12-02T20:00:00Z', unrelatedBindingsUnchanged: true, config: f.state.config,
-    current: {versions: [{version_id: 'version-current', percentage: 100}]},
-    version: {id: 'version-current', resources: {bindings: [
-      {name: 'ETHEREUM_DMX_MAINNET_STRIPE_ENABLED', type: 'plain_text', text: 'false'},
-      {name: 'ETHEREUM_DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS', type: 'plain_text', text: '20000'},
-      {name: 'ETHEREUM_DMX_MAINNET_SALE_ADDRESS', type: 'plain_text', text: identity.controller},
-    ]}}};
-  assert.deepEqual(validateMainnetApiDeployment(proof, identity), {apiVersionId: 'version-current',
-    stripePriceVerifiedFrom: 'deployed-api-binding', stripeUnitAmountCents: 20000});
-  for (const patch of [{current: {versions: [{version_id: 'another-version', percentage: 100}]}},
-    {current: {versions: [{version_id: 'version-current', percentage: 50}]}},
-    {current: {versions: [{version_id: 'version-current', percentage: 100}, {version_id: 'other', percentage: 0}]}},
-    {unrelatedBindingsUnchanged: false}]) assert.throws(() => validateMainnetApiDeployment({...proof, ...patch}, identity));
-  for (const [index, text] of [[0, 'true'], [1, '100'], [2, admin]]) {
-    const modified = structuredClone(proof);
-    modified.version.resources.bindings[index].text = text;
-    assert.throws(() => validateMainnetApiDeployment(modified, identity), /binding proof/);
-  }
-  const missing = structuredClone(proof);
-  missing.version.resources.bindings.pop();
-  assert.throws(() => validateMainnetApiDeployment(missing, identity), /binding proof/);
-});
-
 test('an explicit disabled Stripe public field remains compatible with deployed binding verification', async () => {
   const f = fixture();
   f.state.config.stripeCheckout = {enabled: false, unitAmountCents: 20000};
   assert.equal((await f.runner.run()).complete, true);
+});
+
+test('closed public configuration cannot hide changed live Stripe price or admission settings', async () => {
+  for (const [name, text] of [['ETHEREUM_DMX_MAINNET_STRIPE_ENABLED', 'true'],
+    ['ETHEREUM_DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS', '30000']]) {
+    const f = fixture();
+    await f.runner.run();
+    const prior = structuredClone(f.saved());
+    f.calls.length = 0;
+    f.state.apiProof.version.resources.bindings.find(binding => binding.name === name).text = text;
+    assert.equal(f.state.config.stripeCheckout, undefined);
+    await assert.rejects(f.runner.verify(), /current API binding/);
+    assert.equal(f.calls.length, 0);
+    assert.deepEqual(f.saved(), prior);
+    await assert.rejects(f.runner.run(), /current API binding/);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test('a new correctly configured API deployment is verified without replacing the original guest session', async () => {
+  const f = fixture();
+  await f.runner.run();
+  const previous = structuredClone(f.saved());
+  const nextVersion = '66666666-6666-4666-8666-666666666666';
+  f.state.apiProof.version.id = nextVersion;
+  f.state.apiProof.current.versions[0].version_id = nextVersion;
+  f.state.apiProof.current.id = '77777777-7777-4777-8777-777777777777';
+  const result = await f.runner.verify();
+  assert.equal(result.apiVersionId, nextVersion);
+  assert.equal(result.apiDeploymentStable, true);
+  assert.equal(f.saved().cookie, previous.cookie);
+  assert.equal(f.saved().subject, previous.subject);
+  assert.equal(f.saved().operationId, previous.operationId);
+  assert.equal(f.calls.filter(call => call.path === '/api/checkout/session').length, 1);
+});
+
+test('deployment or binding changes during endpoint checks cannot publish complete evidence', async () => {
+  for (const change of [proof => {proof.current.id = '77777777-7777-4777-8777-777777777777';},
+    proof => {proof.version.resources.bindings.push({name: 'UNRELATED_SETTING', type: 'plain_text', text: 'changed'});},
+    proof => {proof.version.resources.bindings.find(binding => binding.name === 'ETHEREUM_DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS').text = '30000';}]) {
+    const f = fixture();
+    f.state.afterGuest = () => change(f.state.apiProof);
+    await assert.rejects(f.runner.run(), /API deployment or bindings changed|current API binding/);
+    assert.equal(f.evidence(), null);
+    assert.equal(f.saved().lastVerification, undefined);
+  }
 });

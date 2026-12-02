@@ -65,7 +65,7 @@ test('an unknown drop renders no order or actions', () => {
   assert.equal(view.container.childElementCount, 0);
 });
 
-test('DMX physical orders show original card IDs, preserve status editing, and hide claim and label actions', t => {
+test('testnet DMX physical orders show original card IDs, preserve status editing, and hide claim and label actions', t => {
   const onEditStatus = t.mock.fn<Props['onEditStatus']>();
   const current = order({dropId: 'divination_machina_x_testnet', source: 'stripe_offchain', fulfillmentMode: 'dmx_physical',
     looseDudes: [2, 777], cardClaims: [{figureId: 2, receiptClaimCode: 'DO-NOT-EXPOSE'}]});
@@ -81,6 +81,31 @@ test('DMX physical orders show original card IDs, preserve status editing, and h
   fireEvent.click(view.getByRole('button', {name: 'Edit status'}));
   assert.equal(onEditStatus.mock.calls[0].arguments[0], 'divination_machina_x_testnet:42');
 });
+
+for (const countryCode of ['US', 'CA']) {
+  test(`mainnet DMX ${countryCode} orders expose label printing without exposing original claim codes`, t => {
+    const onPrintLabel = t.mock.fn<Props['onPrintLabel']>();
+    const onDownloadSecretCode = t.mock.fn<Props['onDownloadSecretCode']>();
+    const current = order({dropId: 'divination_machina_x', source: 'stripe_offchain', fulfillmentMode: 'dmx_physical',
+      address: {full: `Ada Example\n123 Main Street\n${countryCode}`, countryCode},
+      looseDudes: [2, 777], cardClaims: [{figureId: 2, receiptClaimCode: 'DO-NOT-EXPOSE'}]});
+    const inputs = props({order: current, drop: undefined, onPrintLabel, onDownloadSecretCode});
+    const view = render(createElement(FulfillmentOrderCard, inputs));
+    assert.ok(view.getByText('Divination Machina X · Ethereum mainnet'));
+    assert.equal(view.queryByText('Divination Machina X · Ethereum testnet'), null);
+    assert.equal(view.queryByText('DO-NOT-EXPOSE'), null);
+    assert.equal(view.queryByRole('button', {name: /Download|Claim/}), null);
+    fireEvent.click(view.getByRole('button', {name: 'Print Label'}));
+    assert.deepEqual(onPrintLabel.mock.calls.map(call => call.arguments), [['divination_machina_x:42']]);
+    assert.equal(onDownloadSecretCode.mock.callCount(), 0);
+
+    view.rerender(createElement(FulfillmentOrderCard, {...inputs, order: {...current, fulfillmentStatus: 'Shipped'}}));
+    assert.equal(view.queryByRole('button', {name: 'Print Label'}), null);
+    view.rerender(createElement(FulfillmentOrderCard, {...inputs,
+      order: {...current, fulfillmentStatus: 'Shipped', shipstationShipmentId: 'shipment-42'}}));
+    assert.ok(view.getByRole('button', {name: 'Print Label'}));
+  });
+}
 
 test('Ethereum relic fulfillment shows the matching relic without contents or code actions', async (t) => {
   const urls: string[] = [];

@@ -7,8 +7,9 @@ import {writeOwnershipFile} from '../shared/ownershipFile.ts';
 import {privateDirectory} from '../tarot/claimLinks.ts';
 import {replacementJournal} from './replacement.mjs';
 import {MainnetClosedRelease} from './mainnet-release.mjs';
-import {closedStripePublicConfig, validateMainnetApiDeployment} from './mainnet-acceptance.mjs';
-import {collection, digest, mainnetDirectory, root, unitPriceWei} from './mainnet-state.mjs';
+import {closedMainnetIdentity, closedStripePublicConfig} from './mainnet-acceptance.mjs';
+import {mainnetApiDeploymentReader, sameMainnetApiDeployment} from './mainnet-api-deployment.mjs';
+import {mainnetDirectory, root, unitPriceWei} from './mainnet-state.mjs';
 
 const shop = 'https://mons.shop';
 const salePath = '/divination_machina_x';
@@ -81,8 +82,7 @@ function frozenIdentity(directory) {
   privateDirectory(directory, root, 'existing');
   const journal = replacementJournal(directory);
   const {source} = new MainnetClosedRelease({client: null, journal}).source();
-  const identity = {collection, controller: source.address, sourceSha256: digest(source)};
-  return {...identity, ...validateMainnetApiDeployment(journal.record('api-deployed'), identity)};
+  return closedMainnetIdentity(source, journal.record('closed-complete'));
 }
 
 async function repoPlaywright() {
@@ -235,8 +235,11 @@ async function inspectViewport(browser, viewport, expected, bundle, directory, s
   } finally {await context.close();}
 }
 
-export async function runMainnetBrowserSmoke({directory = mainnetDirectory, screenshots = true, browserType} = {}) {
-  const expected = frozenIdentity(directory);
+export async function runMainnetBrowserSmoke({directory = mainnetDirectory, screenshots = true, browserType, readApiDeployment} = {}) {
+  const identity = frozenIdentity(directory);
+  const readDeployment = readApiDeployment ?? mainnetApiDeploymentReader(identity, directory);
+  const before = await readDeployment();
+  const expected = {...identity, ...before};
   const bundle = await testedBundle();
   const output = resolve(directory, 'browser', `check-${Date.now()}-${randomUUID().slice(0, 8)}`);
   privateDirectory(output, root);
@@ -246,7 +249,9 @@ export async function runMainnetBrowserSmoke({directory = mainnetDirectory, scre
   const traffic = {guestSessionRequestsForwarded: 0, readOnlyProfileRequestsForwarded: 0};
   try {
     for (const viewport of mainnetBrowserViewports) results.push(await inspectViewport(browser, viewport, expected, bundle, output, screenshots, traffic));
-    const evidence = {checkedAt: new Date().toISOString(), mode: 'headless-live-closed-mainnet-browser', complete: true,
+    const after = await readDeployment();
+    sameMainnetApiDeployment(before, after);
+    const evidence = {apiDeploymentStable: true, apiVerifiedAfter: after.apiObservedAt, checkedAt: new Date().toISOString(), mode: 'headless-live-closed-mainnet-browser', complete: true,
       route: shop + salePath, ...expected, testedBundle: bundle, ...traffic,
       nonReadRequestsForwarded: traffic.guestSessionRequestsForwarded + traffic.readOnlyProfileRequestsForwarded,
       otherNonReadRequestsForwarded: 0,

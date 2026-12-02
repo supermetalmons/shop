@@ -21,6 +21,11 @@ The fork runner permits upstream reads only. Every simulated deployment,
 purchase, allocation, and claim runs on loopback Anvil. Do not temporarily open
 mainnet or consume its sale inventory for acceptance.
 
+After the ownership handoff, the same command reuses the deployed V2 controller
+at the current finalized block. It verifies the published runtime, canonical
+handoff evidence, owner, allocator, price, and untouched closed inventory before
+exercising the local purchase and claim flows.
+
 ## Operator and preparation
 
 ```sh
@@ -87,6 +92,10 @@ existing eligible NFC status, and reserved credential fences. Observe the
 five-minute reconciliation schedule and retain aggregate evidence and private
 recovery journals.
 
+For later fixes that leave persisted schemas and row semantics unchanged, use
+`npm run deploy:api` with its bounded readiness checks. Do not repeat the full
+Commerce audit solely for an application deployment.
+
 ```sh
 npm run dmx-sale:mainnet-source -- sourcify submit
 npm run dmx-sale:mainnet-source -- sourcify verify
@@ -107,6 +116,13 @@ Closed acceptance requires `closed-complete.json`. It retains one private guest
 session, verifies a checkout rejection without a provider session, and checks
 original NFC status samples. `verify` after the scheduler interval does not create
 another checkout probe or submit any claim transaction.
+
+Acceptance and browser checks read the currently deployed API version and
+bindings before and after their checks. They verify disabled admission, the
+USD 200 price, the controller deployment identity, and existing claim settings,
+and reject deployment or binding changes during verification. Historical
+`api-deployed.json` evidence remains unchanged; fresh observations are retained
+as separate private records.
 
 The browser check uses fresh desktop and mobile contexts and verifies the served
 bundle against the tested build. The scheduler observer filters the deployed API

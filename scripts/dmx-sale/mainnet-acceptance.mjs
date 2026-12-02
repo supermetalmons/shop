@@ -14,6 +14,8 @@ import {loadMainnetClaimLinks, mainnetCredentialFingerprint} from '../tarot/main
 import {replacementJournal} from './replacement.mjs';
 import {acceptedV2SourceSha256, MainnetClosedRelease, mainnetReleaseSteps} from './mainnet-release.mjs';
 import {admin, collection, digest, mainnetDirectory, reservedIds, root, unitPriceWei} from './mainnet-state.mjs';
+import {mainnetApiDeploymentReader, sameMainnetApiDeployment} from './mainnet-api-deployment.mjs';
+export {validateMainnetApiDeployment} from './mainnet-api-deployment.mjs';
 
 const origin = 'https://mons.shop';
 const configPath = '/api/ethereum/dmx-sale/mainnet/config';
@@ -32,29 +34,6 @@ export class ClosedAcceptanceError extends Error {}
 export function closedStripePublicConfig(value) {
   return value === undefined || value !== null && typeof value === 'object' && !Array.isArray(value) &&
     value.enabled === false && (value.unitAmountCents === undefined || value.unitAmountCents === 20000);
-}
-
-export function validateMainnetApiDeployment(proof, expected) {
-  const versionId = proof?.version?.id;
-  requireValue(typeof versionId === 'string' && versionId.length > 0 && versionId.length <= 128 &&
-    Array.isArray(proof.current?.versions) && proof.current.versions.length === 1 &&
-    proof.current.versions[0].version_id === versionId && proof.current.versions[0].percentage === 100 &&
-    proof.unrelatedBindingsUnchanged === true && Number.isFinite(Date.parse(proof.checkedAt)),
-  'The deployed API proof does not identify one current version at 100 percent.');
-  const bindings = proof.version.resources?.bindings;
-  requireValue(Array.isArray(bindings), 'The deployed API binding proof is unavailable.');
-  for (const [name, text] of Object.entries({ETHEREUM_DMX_MAINNET_STRIPE_ENABLED: 'false',
-    ETHEREUM_DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS: '20000', ETHEREUM_DMX_MAINNET_SALE_ADDRESS: expected.controller})) {
-    const matches = bindings.filter(binding => binding.name === name);
-    requireValue(matches.length === 1 && matches[0].type === 'plain_text' && matches[0].text === text,
-      'The deployed API binding proof does not match the closed mainnet configuration.');
-  }
-  const value = proof.config;
-  requireValue(value?.chainId === 1 && value.collectionAddress === expected.collection && value.controllerAddress === expected.controller &&
-    value.priceWei === unitPriceWei && value.remaining === 499 && value.maxQuantity === 15 && value.saleOpen === false &&
-    (value.hasPurchases === undefined || value.hasPurchases === false) && closedStripePublicConfig(value.stripeCheckout),
-  'The deployed API proof contains an unexpected public sale configuration.');
-  return {apiVersionId: versionId, stripePriceVerifiedFrom: 'deployed-api-binding', stripeUnitAmountCents: 20000};
 }
 
 export function closedMainnetIdentity(source, proof) {
@@ -129,11 +108,9 @@ function cookiesAfter(current, response) {
 }
 
 export class MainnetClosedAcceptance {
-  constructor({identity, apiDeployment, journal, samples, loadLinks, fetch: request = fetch, now = Date.now, createId = randomUUID}) {
-    Object.assign(this, {identity, apiDeployment, journal, samples, loadLinks, request, now, createId});
-    requireValue(typeof apiDeployment?.apiVersionId === 'string' && apiDeployment.apiVersionId.length > 0 &&
-      apiDeployment.stripePriceVerifiedFrom === 'deployed-api-binding' && apiDeployment.stripeUnitAmountCents === 20000,
-    'A verified deployed API binding proof is required.');
+  constructor({identity, readApiDeployment, journal, samples, loadLinks, fetch: request = fetch, now = Date.now, createId = randomUUID}) {
+    Object.assign(this, {identity, readApiDeployment, journal, samples, loadLinks, request, now, createId});
+    requireValue(typeof readApiDeployment === 'function', 'A current API deployment reader is required.');
     requireValue(identity?.chainId === 1 && identity.collection === collection && /^0x[0-9a-f]{40}$/.test(identity.controller ?? '') &&
       sha256(identity.sourceSha256) && sha256(identity.closedProofSha256) && sha256(identity.originalCredentialSetSha256),
     'Invalid closed acceptance identity.');
@@ -267,15 +244,18 @@ export class MainnetClosedAcceptance {
     const state = await this.state(mode === 'verify');
     if (mode === 'verify') requireValue(state.checkoutRejection?.status === 409 &&
       state.checkoutRejection.errorCode === 'failed-precondition', 'Run the closed-checkout rejection check before verification.');
+    this.apiDeployment = await this.readApiDeployment();
     await this.config(state);
     if (!state.subject) await this.journal.save(state);
     await this.guest(state);
     if (mode === 'run') await this.rejectCheckout(state);
     const nfc = await this.nfc(state);
     const config = await this.config(state);
+    const after = await this.readApiDeployment();
+    sameMainnetApiDeployment(this.apiDeployment, after);
     const summary = {version: 1, mode, verifiedAtMs: this.now(), complete: true, ...config,
       sourceSha256: this.identity.sourceSha256, closedProofSha256: this.identity.closedProofSha256,
-      finalizedDeploymentProofMatched: true, checkoutRejected: true, checkoutRejectionStatus: 409,
+      apiDeploymentStable: true, apiVerifiedAfter: after.apiObservedAt, finalizedDeploymentProofMatched: true, checkoutRejected: true, checkoutRejectionStatus: 409,
       checkoutCreated: false, onchainTransactionsSent: 0, ...nfc};
     state.lastVerification = summary;
     await this.journal.save(state);
@@ -292,14 +272,14 @@ function liveDependencies(directory) {
   const journal = replacementJournal(directory);
   const {source} = new MainnetClosedRelease({client: null, journal}).source();
   const identity = closedMainnetIdentity(source, journal.record('closed-complete'));
-  const apiDeployment = validateMainnetApiDeployment(journal.record('api-deployed'), identity);
+  const readApiDeployment = mainnetApiDeploymentReader(identity, directory);
   const loadLinks = async () => {
     const manifest = loadMainnetClaimLinks(resolve(root, '.operations/dmx-mainnet-v1'), root);
     requireValue(mainnetCredentialFingerprint(manifest) === identity.originalCredentialSetSha256,
       'The original mainnet credential manifest changed.');
     return manifest;
   };
-  return loadLinks().then(manifest => ({identity, apiDeployment, loadLinks, samples: closedMainnetSamples(manifest)}));
+  return loadLinks().then(manifest => ({identity, readApiDeployment, loadLinks, samples: closedMainnetSamples(manifest)}));
 }
 
 if (import.meta.main) {

@@ -12,6 +12,7 @@ import {matchingRuntime} from '../../onchain/ethereum/scripts/pre111k-deployment
 import {ethereumSignerAddress, signDigest} from '../../shared/ethereum/crypto.ts';
 import {tarotClaimDigest} from '../../shared/ethereum/tarotCrypto.ts';
 import deployments from '../../releases/dmx-mainnet-v1/deployments.json' with {type: 'json'};
+import mainnetRelease from '../../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 'json'};
 import {buildInput, transactionGasCap} from './controller-build.mjs';
 import {admin, collection, digest, mainnetProvider, reservedIds, root, safeMainnetFailure, unitPriceWei} from './mainnet-state.mjs';
 
@@ -28,6 +29,42 @@ const collectionAbi = parseAbi(['function owner() view returns(address)', 'funct
   'function balanceOf(address) view returns(uint256)', 'function transferOwnership(address)',
   'function claimTo(address,uint256,uint256,bytes)']);
 const calldata = (abi, functionName, args = []) => encodeFunctionData({abi, functionName, args});
+
+export async function existingMainnetV2ForkController(rpc, artifact, anchor, release = mainnetRelease) {
+  const view = async (address, abi, functionName) => decodeFunctionResult({abi, functionName,
+    data: await rpc('eth_call', [{to: address, data: calldata(abi, functionName)}, 'latest'])});
+  const owner = (await view(collection, collectionAbi, 'owner')).toLowerCase();
+  assert.equal(await view(collection, collectionAbi, 'pendingOwner'), zeroAddress);
+  if (owner === admin) return null;
+  assert.equal(release.chainId, 1);
+  assert.equal(release.contractName, 'DMXSaleControllerV2');
+  assert.equal(release.collection, collection);
+  assert.equal(release.controllerOwner, admin);
+  assert.equal(owner, release.controller, 'The collection owner is not the verified mainnet V2 controller');
+  assert.equal(release.collectionOwner, release.controller);
+  assert.equal(release.unitPriceWei, unitPriceWei);
+  assert.equal(release.allTransactionsFinalized, true);
+  assert.match(release.allocationOperator, /^0x[0-9a-f]{40}$/);
+  assert.ok(![zeroAddress, admin, collection, release.controller, buyer, holder].includes(release.allocationOperator));
+  for (const name of ['deploy', 'nominate', 'accept', 'allocator']) {
+    const proof = release.transactions[name];
+    assert.ok(proof?.finalized === true && Number.isSafeInteger(proof.block) && proof.block > 0 &&
+      BigInt(proof.block) <= BigInt(anchor.number), 'Fork anchor must include the finalized controller handoff');
+    const block = await rpc('eth_getBlockByNumber', [toHex(proof.block), false]);
+    assert.equal(block?.hash, proof.blockHash, 'The published controller handoff is not canonical at the fork anchor');
+  }
+  const runtime = await rpc('eth_getCode', [owner, 'latest']);
+  assert.equal(keccak256(runtime), release.runtimeKeccak256, 'The deployed V2 runtime differs from its verified release');
+  assert.ok(matchingRuntime(artifact.deployedBytecode.object, runtime, artifact.deployedBytecode.immutableReferences ?? {}),
+    'The current V2 build differs from the deployed controller');
+  const expected = {collection, owner: admin, pendingOwner: zeroAddress, PRICE: BigInt(unitPriceWei), MAX_QUANTITY: 15n,
+    remaining: 499n, allocatedCount: 0n, saleOpen: false, allocationOperator: release.allocationOperator};
+  for (const [name, value] of Object.entries(expected)) {
+    const actual = await view(owner, artifact.abi, name);
+    assert.equal(typeof actual === 'string' ? actual.toLowerCase() : actual, value, `Unexpected deployed V2 ${name}`);
+  }
+  return {controller: owner, allocator: release.allocationOperator, runtime};
+}
 
 export function mainnetV2ForkReadsOnly(payload) {
   const calls = Array.isArray(payload) ? payload : [payload];
@@ -115,8 +152,8 @@ async function rehearse(anvil, artifact, anchor) {
     data: await rpc('eth_call', [{to: address, data: calldata(abi, functionName, args)}, 'latest'])});
   const token = (name, args = []) => view(collection, collectionAbi, name, args);
   assert.equal(keccak256(await rpc('eth_getCode', [collection, 'latest'])), deployments.collection.runtimeKeccak256);
-  assert.equal((await token('owner')).toLowerCase(), admin, 'Fork anchor must precede the new controller handoff');
-  assert.equal(await token('pendingOwner'), zeroAddress);
+  const existing = await existingMainnetV2ForkController(rpc, artifact, anchor);
+  const allocationOperator = existing?.allocator ?? allocator;
   const controls = () => Promise.all(['quoteSigner', 'renderer', 'mintingPaused', 'redemptionsPaused'].map(name => token(name)));
   const originalControls = await controls();
   assert.equal(originalControls[0].toLowerCase(), deployments.collection.quoteSigner);
@@ -145,15 +182,18 @@ async function rehearse(anvil, artifact, anchor) {
     }
     throw new Error(`Local rehearsal ${step} did not mine`);
   };
-  for (const account of [admin, allocator, buyer, holder]) {
+  for (const account of [admin, allocationOperator, buyer, holder]) {
     await rpc('anvil_impersonateAccount', [account]);
     await rpc('anvil_setBalance', [account, toHex(100n * 10n ** 18n)]);
   }
-  const nonce = BigInt(await rpc('eth_getTransactionCount', [admin, 'latest']));
-  const controller = getContractAddress({from: admin, nonce}).toLowerCase();
-  assert.equal(await rpc('eth_getCode', [controller, 'latest']), '0x');
-  const deployment = await send('deploy-v2-closed', {from: admin, value: '0x0', data: mainnetV2CreationData(artifact)});
-  assert.equal(deployment.contractAddress.toLowerCase(), controller);
+  let controller = existing?.controller;
+  if (!controller) {
+    const nonce = BigInt(await rpc('eth_getTransactionCount', [admin, 'latest']));
+    controller = getContractAddress({from: admin, nonce}).toLowerCase();
+    assert.equal(await rpc('eth_getCode', [controller, 'latest']), '0x');
+    const deployment = await send('deploy-v2-closed', {from: admin, value: '0x0', data: mainnetV2CreationData(artifact)});
+    assert.equal(deployment.contractAddress.toLowerCase(), controller);
+  }
   const runtime = await rpc('eth_getCode', [controller, 'latest']);
   assert.ok(matchingRuntime(artifact.deployedBytecode.object, runtime, artifact.deployedBytecode.immutableReferences ?? {}));
   const sale = (name, args = []) => view(controller, artifact.abi, name, args);
@@ -163,21 +203,25 @@ async function rehearse(anvil, artifact, anchor) {
   assert.equal(await sale('PRICE'), unitPrice);
   assert.equal(await sale('remaining'), 499n);
   assert.equal(await sale('allocatedCount'), 0n);
-  assert.equal(await sale('allocationOperator'), zeroAddress);
-  await send('nominate-controller', {from: admin, to: collection, data: calldata(collectionAbi, 'transferOwnership', [controller])});
-  assert.equal((await token('owner')).toLowerCase(), admin);
-  assert.equal((await token('pendingOwner')).toLowerCase(), controller);
-  await adminCall('accept-collection', 'acceptCollectionOwnership');
-  await adminCall('configure-allocator', 'setAllocationOperator', [allocator]);
+  if (!existing) {
+    assert.equal(await sale('allocationOperator'), zeroAddress);
+    await send('nominate-controller', {from: admin, to: collection, data: calldata(collectionAbi, 'transferOwnership', [controller])});
+    assert.equal((await token('owner')).toLowerCase(), admin);
+    assert.equal((await token('pendingOwner')).toLowerCase(), controller);
+    await adminCall('accept-collection', 'acceptCollectionOwnership');
+    await adminCall('configure-allocator', 'setAllocationOperator', [allocationOperator]);
+  }
   assert.equal((await token('owner')).toLowerCase(), controller);
   assert.equal(await token('pendingOwner'), zeroAddress);
-  assert.equal((await sale('allocationOperator')).toLowerCase(), allocator);
+  assert.equal((await sale('allocationOperator')).toLowerCase(), allocationOperator);
   assert.equal(await sale('saleOpen'), false);
   assert.deepEqual(await controls(), originalControls);
+  const controllerInitialTokens = await token('balanceOf', [controller]);
+  const controllerInitialBalance = BigInt(await rpc('eth_getBalance', [controller, 'latest']));
   const nativeCall = quantity => ({from: buyer, to: controller, value: toHex(unitPrice * BigInt(quantity)),
     data: calldata(artifact.abi, 'buy', [BigInt(quantity)])});
   const orderId = index => keccak256(stringToHex(`dmx-mainnet-v2-local-rehearsal:${anchor.hash}:${index}`));
-  const allocationCall = (order, quantity) => ({from: allocator, to: controller,
+  const allocationCall = (order, quantity) => ({from: allocationOperator, to: controller,
     data: calldata(artifact.abi, 'allocatePaidOrder', [order, BigInt(quantity)])});
   await assert.rejects(rpc('eth_call', [nativeCall(1), 'latest']), /revert/i);
   await assert.rejects(rpc('eth_call', [allocationCall(orderId(0), 1), 'latest']), /revert/i);
@@ -199,8 +243,8 @@ async function rehearse(anvil, artifact, anchor) {
     }
   }
   assert.equal(await token('balanceOf', [buyer]), buyerInitialBalance + 16n);
-  assert.equal(await token('balanceOf', [controller]), 16n);
-  assert.equal(BigInt(await rpc('eth_getBalance', [controller, 'latest'])), 16n * unitPrice);
+  assert.equal(await token('balanceOf', [controller]), controllerInitialTokens + 16n);
+  assert.equal(BigInt(await rpc('eth_getBalance', [controller, 'latest'])), controllerInitialBalance + 16n * unitPrice);
   const allocated = [];
   const orders = [];
   for (const [index, quantity] of [2, 15].entries()) {
@@ -229,7 +273,7 @@ async function rehearse(anvil, artifact, anchor) {
   }
   assert.equal(new Set([...purchased, ...allocated]).size, 33);
   assert.ok([...purchased, ...allocated].every(id => reservedIds.includes(id)));
-  assert.equal(await token('balanceOf', [controller]), 16n);
+  assert.equal(await token('balanceOf', [controller]), controllerInitialTokens + 16n);
   assert.equal(await sale('allocatedCount'), 17n);
   assert.equal(await sale('remaining'), 466n);
   const localSignerKey = generatePrivateKey();
@@ -238,7 +282,7 @@ async function rehearse(anvil, artifact, anchor) {
     const deadline = BigInt((await rpc('eth_getBlockByNumber', ['latest', false])).timestamp) + 600n;
     const signature = signDigest(localSignerKey, tarotClaimDigest({chainId: 1, contractAddress: collection,
       tokenId: id, wallet: holder, deadline}));
-    await send(step, {from: allocator, to: collection, data: calldata(collectionAbi, 'claimTo', [holder, BigInt(id), deadline, signature])});
+    await send(step, {from: allocationOperator, to: collection, data: calldata(collectionAbi, 'claimTo', [holder, BigInt(id), deadline, signature])});
     assert.equal((await token('ownerOf', [BigInt(id)])).toLowerCase(), holder);
     assert.equal((await token('ownerOf', [BigInt(id + 999_999)])).toLowerCase(), holder);
   };
@@ -268,11 +312,12 @@ async function rehearse(anvil, artifact, anchor) {
   assert.equal(remaining + purchased.length + allocated.length, 499);
   assert.equal(remaining + issuedCount + allocated.length - orders.length, 499);
   assert.equal(await token('balanceOf', [holder]), holderInitialBalance + 6n);
-  assert.equal(await token('balanceOf', [controller]), 16n);
+  assert.equal(await token('balanceOf', [controller]), controllerInitialTokens + 16n);
   assert.equal(await sale('saleOpen'), false);
   assert.equal(await sale('allocatedCount'), 17n);
-  for (const account of [admin, allocator, buyer, holder]) await rpc('anvil_stopImpersonatingAccount', [account]);
+  for (const account of [admin, allocationOperator, buyer, holder]) await rpc('anvil_stopImpersonatingAccount', [account]);
   return {chainId: 1, forkBlock: Number(BigInt(anchor.number)), forkBlockHash: anchor.hash, collection,
+    controller, allocationOperator, reusedExistingController: existing !== null,
     controllerRuntimeKeccak256: keccak256(runtime), sourceSha256: createHash('sha256')
       .update(readFileSync(resolve(root, 'onchain/ethereum/src/DMXSaleControllerV2.sol'))).digest('hex'),
     reserveSha256: digest(reservedIds), originalReservedCount: 499, unitPriceWei,
@@ -289,6 +334,8 @@ async function rehearse(anvil, artifact, anchor) {
 
 export async function runMainnetV2Fork() {
   const {artifact} = buildInput('DMXSaleControllerV2');
+  assert.equal(createHash('sha256').update(readFileSync(resolve(root, 'onchain/ethereum/src/DMXSaleControllerV2.sol'))).digest('hex'),
+    mainnetRelease.acceptedControllerSourceSha256, 'Keep the reviewed V2 controller source unchanged');
   const proxy = await readOnlyProxy(mainnetProvider());
   let anvil;
   try {

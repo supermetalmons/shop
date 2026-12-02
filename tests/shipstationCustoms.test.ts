@@ -8,6 +8,7 @@ import {
   shipStationPhysicalProductQuantity,
 } from '../shared/shipstationCustoms.ts';
 import { DEPLOYMENT_DROPS } from '../shared/deploymentRegistry.ts';
+import { ETHEREUM_FULFILLMENT_PRODUCTS } from '../shared/fulfillmentProducts.ts';
 
 test('the ShipStation customs catalog contains every mainnet-deployed drop family', () => {
   const deployedFamilies = Array.from(new Set(
@@ -15,6 +16,9 @@ test('the ShipStation customs catalog contains every mainnet-deployed drop famil
   )).sort();
   for (const family of deployedFamilies) {
     assert.ok(SHIPSTATION_CUSTOMS_CATALOG[family], `${family} requires customs defaults before mainnet fulfillment`);
+  }
+  for (const product of ETHEREUM_FULFILLMENT_PRODUCTS.filter(product => !product.testnet)) {
+    assert.ok(shipStationCustomsCatalogEntry(product.dropId), `${product.dropId} requires customs defaults before mainnet fulfillment`);
   }
   assert.deepEqual(SHIPSTATION_CUSTOMS_CATALOG, {
     little_swag_boxes: {
@@ -65,6 +69,14 @@ test('the ShipStation customs catalog contains every mainnet-deployed drop famil
       sku: 'mi-note-card',
       unitValueUsd: 14.67,
     },
+    divination_machina_x: {
+      contentDescription: 'Printed collectible art card',
+      description: 'Printed collectible art card',
+      harmonizedTariffCode: '4911.99',
+      netWeightOunces: 0.2,
+      sku: 'dmx-card',
+      unitValueUsd: 200,
+    },
     clear_cards: {
       contentDescription: 'Printed plastic collectible card',
       description: 'Printed plastic collectible card',
@@ -82,6 +94,23 @@ test('the ShipStation customs catalog contains every mainnet-deployed drop famil
       unitValueUsd: 100,
     },
   });
+});
+
+test('mainnet DMX customs count each physical card at its USD200 sale value', () => {
+  const catalog = shipStationCustomsCatalogEntry('divination_machina_x')!;
+  assert.deepEqual(catalog, {...SHIPSTATION_CUSTOMS_CATALOG.card_nft_2, sku: 'dmx-card', unitValueUsd: 200});
+  for (const quantity of [1, 5, 15]) {
+    const declaration = buildShipStationCustomsDeclaration('divination_machina_x', 0, quantity)!;
+    assert.equal(declaration.product.quantity, quantity);
+    assert.deepEqual(declaration.product.value, {amount: 200, currency: 'usd'});
+    assert.deepEqual(declaration.product.weight, {value: 0.2, unit: 'ounce'});
+    assert.equal(declaration.product.country_of_origin, 'US');
+    assert.equal(declaration.product.harmonized_tariff_code, '4911.99');
+    assert.equal(declaration.totalNetWeightOunces, quantity * 0.2);
+    assert.equal(declaration.minimumPackageWeightOunces, quantity * 0.2 + 1);
+  }
+  assert.equal(buildShipStationCustomsDeclaration('divination_machina_x', 0, 0), undefined);
+  assert.equal(shipStationCustomsCatalogEntry('divination_machina_x_testnet'), undefined);
 });
 
 test('physical customs quantities expand boxes and count loose products individually', () => {
