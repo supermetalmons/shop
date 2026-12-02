@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "status": "deployed-and-verified",
+  "completedAt": "2026-12-02T22:11:48.571Z",
+  "sourceRevision": "4c57d518",
+  "fix": "DMX staff manual-review Stripe credential selection follows the network policy; Solana behavior and address masking are preserved.",
+  "api": {
+    "versionId": "58147c0d-f9c2-41f9-8b98-7e0dc257db03",
+    "deploymentId": "0db37128-9094-41a8-b8b6-05e15bf899fc",
+    "productionBindingsUnchanged": true
+  },
+  "frontendRedeployed": false,
+  "validation": {
+    "newManualReviewRegressionCases": 12,
+    "focusedStaffAndPaginationTestsPassed": 39,
+    "apiUnitTestsPassed": 4073,
+    "nativeRuntimeTestsPassed": 101,
+    "typecheckPassed": true,
+    "independentReviewPassed": true,
+    "boundedCommerceReadinessPassed": true,
+    "fullCommerceAuditRepeated": false,
+    "liveStripePaymentCreated": false
+  },
+  "mainnet": {
+    "controller": "0x710028a55e9c7170f2ba5b95ddcd73f7a1da9f53",
+    "saleOpen": false,
+    "remaining": 499,
+    "allocatedCount": 0,
+    "nativeUnitPriceWei": "120000000000000000",
+    "stripeEnabled": false,
+    "stripeUnitAmountCents": 20000,
+    "taxBehavior": "exclusive",
+    "allocatorFundingDeferred": true,
+    "allocatorBalanceWei": "0",
+    "latestVerifiedBlock": 26545336,
+    "latestVerifiedBlockHash": "0xa2ee35ab4e5c56a3571db8495277a5792e9acf687ca036ab77ff05fbd99afd19",
+    "credentialsUnchanged": true
+  },
+  "acceptance": {
+    "apiVersionId": "58147c0d-f9c2-41f9-8b98-7e0dc257db03",
+    "apiDeploymentStable": true,
+    "apiVerifiedAfter": "2026-12-02T22:10:56.376Z",
+    "existingNfcSamplesAvailable": 3,
+    "reservedNfcSamplesDenied": 4,
+    "claimRequestsSent": 0
+  },
+  "browser": {
+    "desktopSoon": true,
+    "mobileSoon": true,
+    "unexpectedConsoleErrors": 0,
+    "testedBundle": {
+      "bundle": "/assets/index-DVjT3ueI.js",
+      "sha256": "a02f8dbfcec84b4c9723edb497f8fe58966d59080a5a7089f515f5fea4048aa2"
+    }
+  },
+  "scheduler": {
+    "workerVersionId": "58147c0d-f9c2-41f9-8b98-7e0dc257db03",
+    "scheduledTimeMs": 1796249407000,
+    "jobCount": 11,
+    "allJobsSucceeded": true,
+    "exceptionCount": 0
+  },
+  "onchainTransactionsSent": 0
+}

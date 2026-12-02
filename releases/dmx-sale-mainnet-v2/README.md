@@ -51,3 +51,16 @@ The mainnet controller remains unchanged and closed, with all 499 sale cards
 untouched. Stripe remains disabled, the storefront remains on Soon, and allocator
 funding stays deferred. No mainnet transaction or shipping-label purchase was
 made for these fixes. [Fix deployment and verification evidence](review-fixes.json).
+
+## Manual-review follow-up — 3 December 2026
+
+Staff manual-review lookups now use live Stripe credentials for mainnet DMX and
+test credentials for Sepolia. Solana mode selection and sensitive-address masking
+remain unchanged. Twelve new regressions cover both networks, restricted-key
+fallback, missing or misconfigured credentials, and staff authorization.
+
+All 4,073 API unit tests and 101 native runtime tests passed. The API-only release
+preserved every production binding and passed bounded readiness, current-version,
+NFC, browser, and scheduler checks. The mainnet sale and Stripe admission remain
+closed, Soon stays visible, and all 499 sale cards are untouched.
+[Manual-review fix evidence](manual-review-fix.json).
