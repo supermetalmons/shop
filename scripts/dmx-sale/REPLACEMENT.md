@@ -171,6 +171,12 @@ international country list and creates a physical fulfillment order only after
 allocation finality and original-link activation. Claim secrets never enter
 the customer order response or emails.
 
+The customer sees payment confirmation as soon as Stripe payment is verified.
+Mined assignments appear as provisional card previews and are refreshed from
+canonical chain state, so a reorganization can remove or replace the preview.
+These reads never allocate cards or publish shipping orders. Original NFC
+activation and shipping readiness continue to require allocation finality.
+
 Complete a test Stripe
 payment, observe finalized allocation, verify no NFT was minted during payment,
 verify only its original NFC credentials became active, and claim through the

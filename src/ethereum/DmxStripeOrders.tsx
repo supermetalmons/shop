@@ -14,9 +14,19 @@ export function DmxStripeOrders({ checkout }: { checkout: ReturnType<typeof useD
         <div className="delivery-row__head">
           <div className="delivery-row__title">{order.quantity} {order.quantity === 1 ? 'card' : 'cards'}</div>
           <div className="delivery-status" role="status">{order.state === 'manual_review' ? 'Payment received · Order needs attention'
-            : order.state === 'allocating' ? 'Payment received · Assigning your cards'
+            : order.state === 'allocating' ? 'Payment confirmed · Order received'
               : order.state === 'unavailable' ? 'Order status temporarily unavailable' : 'Awaiting payment confirmation'}</div>
         </div>
+        {order.state === 'allocating' ? <>
+          <div className="muted small">You can close this page. Your order will keep processing.</div>
+          {order.provisionalCardIds ? <>
+            <div className="muted small" role="status">Confirming assignment</div>
+            <div className="figure-grid shipment-item-grid">{order.provisionalCardIds.map(tokenId => <div className="figure-tile shipment-item-tile" key={tokenId}>
+              <img className="figure-image" src={`https://cdn.lil.org/nft/dmx/cards/${tokenId}.png`} alt={`Card #${tokenId}`} loading="lazy" />
+              <div className="muted small">Card #{tokenId}</div>
+            </div>)}</div>
+          </> : null}
+        </> : null}
         {order.state === 'manual_review' ? <div className="muted small">{order.retrying
           ? 'Your payment is recorded. We’re retrying your order.'
           : 'Your payment is recorded. Contact support for help with this order.'}</div> : null}

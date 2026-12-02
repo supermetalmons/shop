@@ -5,6 +5,7 @@ import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE } from '../../../../sha
 import { parseDmxStripeOrders } from '../../../../shared/ethereum/dmxStripeOrders.ts';
 import { buildStripeCheckoutSessionMetadata, createStripeCheckoutIdentity } from '../../../../shared/stripeCheckoutSession.ts';
 import type { fetchStripeCheckoutLineItems } from '../src/stripeCheckout/service.ts';
+import type { DmxStripeAllocationInput } from '../src/dmxStripeAllocation.ts';
 import { commerceKeys, D1CommerceRepository } from '../src/commerceRepository.ts';
 import { handleDmxStripeOrders } from '../src/dmxStripeOrders.ts';
 import { RequestIdentityError } from '../src/requestIdentity.ts';
@@ -40,6 +41,7 @@ function fixture(context: TestContext) {
   const repository = new D1CommerceRepository(harness.db);
   const providerOverrides: Partial<Stripe.Checkout.Session> = {};
   const providerCalls: string[] = [];
+  const previewCalls: DmxStripeAllocationInput[] = [];
   const dependencies = {
     verifyIdentity: async () => ({ kind: 'anonymous' as const, authSubject: SUBJECT }),
     fetchSession: async (sessionId: string, keys: readonly string[], mode: string) => {
@@ -50,6 +52,7 @@ function fixture(context: TestContext) {
     },
     fetchLineItems: async () => ({ data: [{ quantity: 2, currency: 'usd', price: { unit_amount: 100 } }],
       has_more: false } as Awaited<ReturnType<typeof fetchStripeCheckoutLineItems>>),
+    readPreview: async (_env: unknown, input: DmxStripeAllocationInput) => { previewCalls.push(input); return null; },
   };
   const checkout = (data: Record<string, unknown> = {}, sessionId = SESSION) => seedCommerceDocument(harness, {
     key: commerceKeys.stripeCheckout(DMX_STRIPE_DROP_ID, sessionId), data: {
@@ -72,7 +75,7 @@ function fixture(context: TestContext) {
       ...data,
     },
   });
-  return { env, repository, dependencies, checkout, delivery, providerOverrides, providerCalls };
+  return { env, repository, dependencies, checkout, delivery, providerOverrides, providerCalls, previewCalls };
 }
 
 test('DMX customer order states expose only the owning anonymous session and safe shipment summary', async context => {
@@ -252,6 +255,79 @@ test('recoverable allocation attention remains visible and advertises automatic 
     { sessionId: SESSION, quantity: 2, state: 'manual_review', retrying: true },
   ]);
   assert.equal(f.providerCalls.length, 0);
+  assert.equal(f.previewCalls.length, 0);
+});
+
+test('paid order previews follow current mined assignments without changing checkout or fulfillment records', async context => {
+  const f = fixture(context);
+  f.checkout({ status: 'fulfillment_pending', paymentStatus: 'paid' });
+  const key = commerceKeys.stripeCheckout(DMX_STRIPE_DROP_ID, SESSION);
+  const before = await f.repository.get(key);
+  let cards: number[] | null = [17, 23];
+  let reads = 0;
+  const dependencies = { ...f.dependencies, readPreview: async (_env: unknown, input: DmxStripeAllocationInput) => {
+    reads++;
+    assert.deepEqual(input, { ...DMX, sessionId: SESSION, quantity: 2 });
+    return cards;
+  } };
+  for (const current of [[17, 23], null, [41, 77]]) {
+    cards = current;
+    const result = await handleDmxStripeOrders(request(), f.env, {}, dependencies);
+    assert.equal(result.response.status, 200);
+    assert.deepEqual(parseDmxStripeOrders(await result.response.json()), [{ sessionId: SESSION, quantity: 2, state: 'allocating',
+      ...(current ? { provisionalCardIds: current } : {}) }]);
+    assert.deepEqual(await f.repository.get(key), before);
+    assert.equal(await f.repository.get(commerceKeys.deliveryOrder(DMX_STRIPE_DROP_ID, '42')), null);
+  }
+  assert.equal(reads, 3);
+  assert.equal(f.providerCalls.length, 0);
+});
+
+test('preview reads require the owning guest and verified paid status', async context => {
+  const f = fixture(context);
+  f.checkout();
+  const preview = async (_env: unknown, input: DmxStripeAllocationInput) => {
+    f.previewCalls.push(input);
+    return [17, 23];
+  };
+  const dependencies = { ...f.dependencies, readPreview: preview };
+  const unpaid = await handleDmxStripeOrders(request(), f.env, {}, dependencies);
+  assert.deepEqual(parseDmxStripeOrders(await unpaid.response.json()), [{ sessionId: SESSION, quantity: 2, state: 'awaiting_payment' }]);
+  assert.equal(f.previewCalls.length, 0);
+  const foreign = await handleDmxStripeOrders(request(), f.env, {}, { ...dependencies,
+    verifyIdentity: async () => ({ kind: 'anonymous', authSubject: 'different-buyer' }) });
+  assert.deepEqual(await foreign.response.json(), { orders: [] });
+  assert.equal(f.previewCalls.length, 0);
+  f.providerOverrides.status = 'complete';
+  f.providerOverrides.payment_status = 'paid';
+  const paid = await handleDmxStripeOrders(request(), f.env, {}, dependencies);
+  assert.deepEqual(parseDmxStripeOrders(await paid.response.json()), [{ sessionId: SESSION, quantity: 2,
+    state: 'allocating', provisionalCardIds: [17, 23] }]);
+  assert.equal(f.previewCalls.length, 1);
+  assert.equal((await f.repository.get(commerceKeys.stripeCheckout(DMX_STRIPE_DROP_ID, SESSION)))?.data.status, 'created');
+});
+
+test('preview outages omit only provisional cards and preserve payment confirmation', async context => {
+  const f = fixture(context);
+  f.checkout({ status: 'fulfillment_pending', paymentStatus: 'paid' });
+  const result = await handleDmxStripeOrders(request(), f.env, {}, { ...f.dependencies,
+    readPreview: async () => { throw new Error(`${PRIVATE} ${RAW}`); } });
+  assert.equal(result.response.status, 200);
+  assert.deepEqual(await result.response.json(), { orders: [{ sessionId: SESSION, quantity: 2, state: 'allocating' }] });
+});
+
+test('preview reads share a short timeout and stop dispatching without delaying paid orders indefinitely', async context => {
+  const f = fixture(context);
+  const ids = Array.from({ length: 20 }, (_, index) => `cs_test_preview_${index}`);
+  for (const id of ids) f.checkout({ status: 'processing', paymentStatus: 'paid' }, id);
+  let reads = 0;
+  const result = await handleDmxStripeOrders(request({ sessionIds: ids }), f.env, {}, { ...f.dependencies,
+    previewTimeoutMs: 20, readPreview: async () => { reads++; return new Promise<never>(() => {}); } });
+  assert.equal(result.response.status, 200);
+  assert.equal(reads, 4);
+  const orders = parseDmxStripeOrders(await result.response.json());
+  assert.equal(orders.length, 20);
+  assert.ok(orders.every(order => order.state === 'allocating' && !order.provisionalCardIds && !order.delivery));
 });
 
 test('DMX customer orders reject staff identities and unauthenticated access', async context => {

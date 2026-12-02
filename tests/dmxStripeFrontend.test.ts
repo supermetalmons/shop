@@ -211,7 +211,7 @@ test('success return consumes only Stripe parameters and renders private allocat
   assert.equal(statusRequest.headers.get('authorization'), null);
   f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating'}];
   await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
-  await view.findByText('Payment received · Assigning your cards');
+  await view.findByText('Payment confirmed · Order received');
   f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'manual_review'}];
   await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
   await view.findByText('Payment received · Order needs attention');
@@ -238,7 +238,7 @@ test('reload recovers the saved order without a return URL or another payment', 
   seedMarker();
   f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating'}];
   const first = f.mount();
-  await first.view.findByText('Payment received · Assigning your cards');
+  await first.view.findByText('Payment confirmed · Order received');
   first.view.unmount();
   first.client.clear();
   anonymousSessionTestHooks.resetValidation();
@@ -248,6 +248,89 @@ test('reload recovers the saved order without a return URL or another payment', 
   assert.equal(f.requests.filter(request => request.path === '/api/checkout/session').length, 0);
   assert.equal(f.connections.mock.callCount(), 0);
   assert.deepEqual(redirects, []);
+});
+
+test('payment confirmation precedes the mined preview and previews follow reassignment until final delivery', async () => {
+  const f = fixture();
+  seedSession();
+  seedMarker();
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating'}];
+  const {view, client} = f.mount();
+  await view.findByText('Payment confirmed · Order received');
+  assert.ok(view.getByText('You can close this page. Your order will keep processing.'));
+  assert.equal(view.queryByText('Confirming assignment'), null);
+  assert.equal(view.queryAllByRole('img', {name: /^Card #/}).length, 0);
+  assert.equal(orderPollDelay(client), 10_000);
+
+  for (const ids of [[17, 23], [], [29, 31]]) {
+    f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating',
+      ...(ids.length ? {provisionalCardIds: ids} : {})}];
+    await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
+    await waitFor(() => assert.deepEqual(view.queryAllByRole('img', {name: /^Card #/})
+      .map(element => element.getAttribute('alt')), ids.map(id => `Card #${id}`)));
+    assert.equal(Boolean(view.queryByText('Confirming assignment')), ids.length > 0);
+    assert.ok(view.getByText('Payment confirmed · Order received'));
+    assert.equal(view.queryByText('Preparing'), null);
+    assert.equal(view.queryByText('Use the link on each physical card to claim it when it arrives.'), null);
+    assert.equal(view.container.querySelector('a[href*="/nfc"], a[href*="/claim"]'), null);
+    assert.equal(orderPollDelay(client), 10_000);
+  }
+
+  const ready = delivery({items: [{kind: 'dude', refId: 29}, {kind: 'dude', refId: 31}]});
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'ready_to_ship', delivery: ready}];
+  f.state.history = [ready];
+  await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
+  await view.findByText('DMX · Order 42');
+  assert.equal(view.queryByText('Confirming assignment'), null);
+  assert.equal(view.queryByText('Payment confirmed · Order received'), null);
+  assert.ok(view.getByText('Preparing'));
+  assert.equal(view.container.querySelectorAll('.delivery-row').length, 1);
+  assert.equal(view.queryAllByRole('img', {name: /^Card #/}).length, 2);
+  assert.equal(orderPollDelay(client), false);
+  assert.equal(f.requests.some(request => request.path === '/api/checkout/session'), false);
+});
+
+test('unavailable order status clears provisional cards without losing payment confirmation', async () => {
+  const f = fixture();
+  seedSession();
+  seedMarker();
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating', provisionalCardIds: [17, 23]}];
+  const {view, client} = f.mount();
+  await view.findByRole('img', {name: 'Card #17'});
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'unavailable'}];
+  await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
+  await waitFor(() => assert.equal(view.queryAllByRole('img', {name: /^Card #/}).length, 0));
+  assert.ok(view.getByText('Payment confirmed · Order received'));
+  assert.equal(view.queryByText('Confirming assignment'), null);
+  assert.equal(orderPollDelay(client), 10_000);
+});
+
+test('failed order refresh hides an unverified preview and fresh success restores only current cards', async () => {
+  const f = fixture();
+  seedSession();
+  seedMarker();
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating', provisionalCardIds: [17, 23]}];
+  const {view, client} = f.mount();
+  await view.findByRole('img', {name: 'Card #17'});
+  const baseFetch = globalThis.fetch;
+  let unavailable = true;
+  mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    if (unavailable && new URL(String(input), dom.window.location.origin).pathname === ORDER_PATH) {
+      throw new TypeError('Order endpoint temporarily unavailable');
+    }
+    return baseFetch(input, init);
+  });
+  await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
+  await waitFor(() => assert.equal(view.queryAllByRole('img', {name: /^Card #/}).length, 0));
+  assert.ok(view.getByText('Payment confirmed · Order received'));
+  assert.equal(view.queryByText('Confirming assignment'), null);
+  assert.equal(orderPollDelay(client), 10_000);
+  unavailable = false;
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating', provisionalCardIds: [29, 31]}];
+  await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
+  await view.findByRole('img', {name: 'Card #29'});
+  assert.equal(view.queryByRole('img', {name: 'Card #17'}), null);
+  assert.ok(view.getByText('Confirming assignment'));
 });
 
 test('cached testnet orders stay hidden on mainnet and return when navigating back', async () => {
@@ -304,7 +387,7 @@ test('guest bootstrap failure stays visible and can be retried before identity r
   await view.findByText('Could not load your card orders. Try again.');
   unavailable = false;
   fireEvent.click(view.getByRole('button', {name: 'Check order status again'}));
-  await view.findByText('Payment received · Assigning your cards');
+  await view.findByText('Payment confirmed · Order received');
 });
 
 test('independent anonymous and guest bootstraps cannot change the checkout owner', async () => {
@@ -354,11 +437,11 @@ test('an unavailable unpaid lookup retains other orders and does not erase verif
     {sessionId: 'cs_test_unavailable', quantity: 2, state: 'unavailable'}];
   const {view, client} = f.mount();
   await view.findByText('Order status temporarily unavailable');
-  assert.ok(view.getByText('Payment received · Assigning your cards'));
+  assert.ok(view.getByText('Payment confirmed · Order received'));
   assert.equal(orderPollDelay(client), 10_000);
   f.state.orders[0] = {sessionId: SESSION, quantity: 2, state: 'unavailable'};
   await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
-  assert.ok(view.getByText('Payment received · Assigning your cards'));
+  assert.ok(view.getByText('Payment confirmed · Order received'));
   assert.equal(orderPollDelay(client), 10_000);
   f.state.orders[0] = {sessionId: SESSION, quantity: 2, state: 'manual_review', retrying: true};
   await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
@@ -431,14 +514,14 @@ test('payment state changes keep one query for the same selected sessions', asyn
   f.state.orders = [{sessionId: 'cs_test_a', quantity: 2, state: 'allocating'},
     {sessionId: 'cs_test_b', quantity: 2, state: 'awaiting_payment'}];
   const {view, client} = f.mount();
-  await view.findByText('Payment received · Assigning your cards');
+  await view.findByText('Payment confirmed · Order received');
   assert.equal(client.getQueryCache().findAll({queryKey: ['dmx-stripe-orders'], predicate: query =>
     query.queryKey[1] === SUBJECT}).length, 1);
   f.state.orders[0] = {sessionId: 'cs_test_a', quantity: 2, state: 'ready_to_ship',
     delivery: delivery({stripeCheckoutSessionId: 'cs_test_a'})};
   await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
   await view.findByText('DMX · Order 42');
-  assert.equal(view.queryByText('Payment received · Assigning your cards'), null);
+  assert.equal(view.queryByText('Payment confirmed · Order received'), null);
   const requests = f.requests.filter(request => request.path === ORDER_PATH);
   assert.equal(requests.length, 2);
   assert.ok(requests.every(request => JSON.stringify(request.body.sessionIds) === JSON.stringify(['cs_test_a', 'cs_test_b'])));
@@ -480,13 +563,13 @@ for (const sameTimestamp of [false, true]) test(`changing the selected session s
   try {
     await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders'], type: 'active'}); });
     await waitFor(() => assert.equal(waiting, true));
-    assert.match(view.getByText('3 cards').closest('.delivery-row')!.textContent!, /Payment received · Assigning your cards/);
+    assert.match(view.getByText('3 cards').closest('.delivery-row')!.textContent!, /Payment confirmed · Order received/);
     assert.ok(view.getByText('DMX · Order 42'));
   } finally {
     await act(async () => { release(); await responseReady; });
   }
   await waitFor(() => assert.equal(client.getQueryCache().find({queryKey: ['dmx-stripe-orders', SUBJECT, nextSessions]})?.state.fetchStatus, 'idle'));
-  assert.match(view.getByText('3 cards').closest('.delivery-row')!.textContent!, /Payment received · Assigning your cards/);
+  assert.match(view.getByText('3 cards').closest('.delivery-row')!.textContent!, /Payment confirmed · Order received/);
 });
 
 for (const sameTimestamp of [false, true]) for (const latestState of ['allocating', 'manual_review'] as const) {
@@ -533,7 +616,7 @@ for (const sameTimestamp of [false, true]) for (const latestState of ['allocatin
       assert.equal(failures, 2);
     }, {timeout: 5_000});
     const stateLabel = (state: string) => state === 'allocating'
-      ? 'Payment received · Assigning your cards' : 'Payment received · Order needs attention';
+      ? 'Payment confirmed · Order received' : 'Payment received · Order needs attention';
     assert.ok(view.getByText(stateLabel(latestState)));
     assert.equal(orderPollDelay(client), latestState === 'allocating' ? 10_000 : false);
     unavailable = false;
@@ -556,7 +639,7 @@ test('unresolved payments enter the session window ahead of observed completed o
     });
   }
   const {view} = f.mount();
-  await view.findByText('Payment received · Assigning your cards');
+  await view.findByText('Payment confirmed · Order received');
   assert.ok(f.requests.some(request => request.path === ORDER_PATH &&
     (request.body.sessionIds as string[])[0] === 'cs_test_1'));
   assert.equal(view.getAllByText(/DMX · Order/).length, 20);
@@ -584,7 +667,7 @@ test('cancel return matches its operation and only hides the unpaid attempt', as
   assert.equal(orderPollDelay(client), false);
   f.state.orders[0] = {sessionId: SESSION, quantity: 2, state: 'allocating'};
   await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
-  await view.findByText('Payment received · Assigning your cards');
+  await view.findByText('Payment confirmed · Order received');
   assert.equal(orderPollDelay(client), 10_000);
 });
 
@@ -631,7 +714,7 @@ test('old unverified attempts stop automatic polling while manual refresh can re
   assert.equal(orderPollDelay(client), false);
   f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating'}];
   fireEvent.click(view.getByRole('button', {name: 'Check order status again'}));
-  await view.findByText('Payment received · Assigning your cards');
+  await view.findByText('Payment confirmed · Order received');
   assert.equal(orderPollDelay(client), 10_000);
 });
 

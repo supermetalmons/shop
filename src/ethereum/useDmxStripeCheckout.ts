@@ -19,12 +19,20 @@ const subscribeSubject = (listener: () => void) => subscribeDmxGuestSession(list
 const historyRuntime = { loadPage: (_identity: unknown, page: ShipmentPageRequest) => getDmxStripeDeliveryHistory(page) };
 const PAYMENT_POLL_WINDOW_MS = 2 * 60_000;
 
+function withoutProvisionalCards(order: DmxStripeOrderSummary): DmxStripeOrderSummary {
+  const { provisionalCardIds: _provisionalCardIds, ...confirmed } = order;
+  return confirmed;
+}
+
 function mergeOrders(previous: DmxStripeOrderSummary[], next: DmxStripeOrderSummary[]) {
   const orders = new Map(previous.map(order => [order.sessionId, order]));
   for (const order of next) {
     const known = orders.get(order.sessionId);
     if (order.state === 'unavailable' && known &&
-      ['allocating', 'manual_review', 'ready_to_ship'].includes(known.state)) continue;
+      ['allocating', 'manual_review', 'ready_to_ship'].includes(known.state)) {
+      orders.set(order.sessionId, withoutProvisionalCards(known));
+      continue;
+    }
     orders.set(order.sessionId, order);
   }
   return [...orders.values()];
@@ -128,8 +136,9 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
     });
   }, [latestData, query.dataUpdatedAt, authSubject]);
   const orders = useMemo(() => mergeOrders(knownOrders, latestData ?? [])
+    .map(order => query.isError ? withoutProvisionalCards(order) : order)
     .filter(order => order.state !== 'expired' && !(order.state === 'awaiting_payment' && markersBySession.get(order.sessionId)?.cancelledAt)),
-  [knownOrders, latestData, markersBySession]);
+  [knownOrders, latestData, markersBySession, query.isError]);
   const readyKey = orders.filter(order => order.state === 'ready_to_ship').map(order => order.sessionId).join(',');
   const historyKey = useMemo(() => ['dmx-stripe-shipments', authSubject] as const, [authSubject]);
   const historyPage = useQuery({

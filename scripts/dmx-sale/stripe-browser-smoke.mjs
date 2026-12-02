@@ -54,7 +54,7 @@ try {
         if (endpoint === '/profile/reconcile') return respond({mergedStripeDeliveryOrders: 0});
         if (endpoint === '/checkout/dmx/history') return respond({orders: phase === 'ready' ? [delivery] : [], nextCursor: null});
         if (endpoint === '/checkout/dmx/orders') return respond({orders: phase === 'empty' ? [] : [{sessionId, quantity: 3,
-          state: phase === 'ready' ? 'ready_to_ship' : 'allocating', ...(phase === 'ready' ? {delivery} : {})}]});
+          state: phase === 'ready' ? 'ready_to_ship' : 'allocating', ...(phase === 'ready' ? {delivery} : {provisionalCardIds: cardIds})}]});
         if (endpoint === '/checkout/session') {
           checkoutRequests.push({body: request.postDataJSON(), headers: request.headers()});
           return respond({id: sessionId, url: mockCheckoutUrl, livemode: false});
@@ -102,7 +102,10 @@ try {
       assert.equal(checkoutRequests[0].headers.authorization, undefined);
       phase = 'allocating';
       await page.goto(`${returnUrl}&stripe_checkout=success&session_id=${sessionId}`, {waitUntil: 'domcontentloaded'});
-      await page.getByText('Payment received · Assigning your cards', {exact: true}).waitFor();
+      await page.getByText('Payment confirmed · Order received', {exact: true}).waitFor();
+      await page.getByText('Confirming assignment', {exact: true}).waitFor();
+      for (const id of cardIds) await page.getByRole('img', {name: `Card #${id}`, exact: true}).waitFor();
+      assert.equal(await page.getByText('DMX · Order 42', {exact: true}).count(), 0);
       assert.equal(new URL(page.url()).search, '');
       phase = 'ready';
       await page.reload({waitUntil: 'domcontentloaded'});

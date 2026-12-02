@@ -1,10 +1,10 @@
-import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE } from '../../../../shared/ethereum/dmxStripe.js';
+import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeIdentity } from '../../../../shared/ethereum/dmxStripe.js';
 import { DMX_STRIPE_ORDERS_PATH, type DmxStripeOrderSummary } from '../../../../shared/ethereum/dmxStripeOrders.js';
 import { normalizeStripeCheckoutIdentity } from '../../../../shared/checkoutIdentity.js';
 import { validateDmxStripeSessionIdentity, validateStripeCheckoutDocumentData, type StripeCheckoutDocumentData } from '../../../../shared/stripeWebhook.js';
 import { parseDeliveryOrderSummary } from '../../../../shared/deliveryOrderSummary.js';
 import { withAuthenticatedRequest } from './authenticatedRequest.js';
-import { raceReadWithSignal } from './boundedRequest.js';
+import { createTimedAbortScope, raceReadWithSignal } from './boundedRequest.js';
 import { commerceKeys, D1CommerceRepository } from './commerceRepository.js';
 import { ProfileReadError } from './dataAccess.js';
 import { jsonResponse } from './httpResponse.js';
@@ -15,6 +15,9 @@ import { mapWithConcurrency } from './mapWithConcurrency.js';
 import { stripeKeysForMode, type StripeProviderEnv } from './stripeProviderConfig.js';
 import { fetchStripeCheckoutLineItems, fetchStripeCheckoutSession } from './stripeCheckout/service.js';
 import { validateStripeCheckoutContract } from './stripeCheckout/contract.js';
+import { readDmxStripeAllocationPreview } from './dmxStripeAllocationPreview.js';
+import type { DmxStripeAllocationInput } from './dmxStripeAllocation.js';
+import type { EthereumProviderEnvironment } from './ethereumProvider.js';
 
 export { DMX_STRIPE_ORDERS_PATH };
 
@@ -24,12 +27,15 @@ type Dependencies = {
   nowMs: () => number;
   providerFetch: typeof fetch;
   timeoutMs: number;
+  previewTimeoutMs: number;
   fetchSession: typeof fetchStripeCheckoutSession;
   fetchLineItems: typeof fetchStripeCheckoutLineItems;
+  readPreview: typeof readDmxStripeAllocationPreview;
 };
 
 const defaults: Dependencies = { createRepository: db => new D1CommerceRepository(db), verifyIdentity: verifyDmxGuestRequestIdentity,
   nowMs: Date.now, providerFetch: (input, init) => fetch(input, init), timeoutMs: 15_000,
+  previewTimeoutMs: 2_500, readPreview: readDmxStripeAllocationPreview,
   fetchSession: fetchStripeCheckoutSession, fetchLineItems: fetchStripeCheckoutLineItems };
 
 async function providerOrderState(args: {
@@ -74,12 +80,12 @@ async function providerOrderState(args: {
   }
 }
 
-export async function handleDmxStripeOrders(request: Request, env: Pick<Env, 'COMMERCE_DB' | 'OPS_DB'> & StripeProviderEnv,
+export async function handleDmxStripeOrders(request: Request, env: Pick<Env, 'COMMERCE_DB' | 'OPS_DB'> & StripeProviderEnv & EthereumProviderEnvironment,
   authContext: RequestAuthContext = {}, overrides: Partial<Dependencies> = {}): Promise<ReadRequestResult> {
   if (request.method !== 'POST') return readMethodNotAllowed(request);
   const dependencies = { ...defaults, ...overrides };
   return withAuthenticatedRequest(request, { authContext, opsDb: env.OPS_DB, timeoutMessage: 'DMX order request timed out.', dependencies },
-    async ({ deadline, metrics, authenticate }) => {
+    async ({ deadline, metrics, trackedFetch, authenticate }) => {
       let identity: RequestIdentity | undefined;
       try {
         const body = await readProfileRequestBody(request, deadline.signal, 8192);
@@ -92,6 +98,7 @@ export async function handleDmxStripeOrders(request: Request, env: Pick<Env, 'CO
         const subject = identity.authSubject;
         const repository = dependencies.createRepository(env.COMMERCE_DB);
         const pendingPayments: Array<{ checkout: StripeCheckoutDocumentData; order: DmxStripeOrderSummary }> = [];
+        const previews: Array<{ input: DmxStripeAllocationInput; order: DmxStripeOrderSummary }> = [];
         const orders = await raceReadWithSignal(mapWithConcurrency([...new Set(body.sessionIds)], 4, async (sessionId, _index, signal) => {
           signal.throwIfAborted();
           const record = await repository.get(commerceKeys.stripeCheckout(DMX_STRIPE_DROP_ID, sessionId));
@@ -132,6 +139,8 @@ export async function handleDmxStripeOrders(request: Request, env: Pick<Env, 'CO
               }
             }
           }
+          const dmx = parseDmxStripeIdentity(fields.dmx);
+          if (dmx) previews.push({ input: { ...dmx, sessionId, quantity }, order });
           return order;
         }, { signal: deadline.signal, failureMode: 'fail-fast' }), deadline.signal);
         try {
@@ -145,6 +154,22 @@ export async function handleDmxStripeOrders(request: Request, env: Pick<Env, 'CO
         } catch (error) {
           if (request.signal.aborted || !deadline.signal.aborted) throw error;
         }
+        const previewScope = createTimedAbortScope(deadline.signal, { timeoutMs: dependencies.previewTimeoutMs,
+          timeoutMessage: 'Card assignment preview timed out.' });
+        try {
+          await raceReadWithSignal(mapWithConcurrency(previews.filter(({ order }) => order.state === 'allocating'), 4,
+            async ({ input, order }, _index, signal) => {
+              try {
+                const cards = await dependencies.readPreview(env, input, signal, trackedFetch);
+                signal.throwIfAborted();
+                if (cards) order.provisionalCardIds = cards;
+              } catch (error) {
+                if (signal.aborted) throw error;
+              }
+            }, { signal: previewScope.signal, failureMode: 'fail-fast' }), previewScope.signal);
+        } catch (error) {
+          if (request.signal.aborted || !previewScope.signal.aborted) throw error;
+        } finally { previewScope.dispose(); }
         return { response: jsonResponse({ orders: orders.filter((order): order is DmxStripeOrderSummary => order !== null) }, 200),
           metrics, authOutcome: 'accepted' };
       } catch (error) { return profileReadFailure(error, request, identity, deadline, metrics); }

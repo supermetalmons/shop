@@ -11,6 +11,7 @@ export type DmxStripeOrderSummary = {
   quantity: number;
   state: DmxStripeOrderState;
   retrying?: true;
+  provisionalCardIds?: number[];
   delivery?: DeliveryOrderSummary;
 };
 
@@ -27,6 +28,10 @@ export function parseDmxStripeOrders(value: unknown): DmxStripeOrderSummary[] {
       !DMX_STRIPE_ORDER_STATES.some(state => state === order.state)) throw new Error('Invalid DMX order.');
     ids.add(order.sessionId);
     if (order.retrying !== undefined && (order.retrying !== true || order.state !== 'manual_review')) throw new Error('Invalid DMX order retry state.');
+    const preview = order.provisionalCardIds;
+    if (preview !== undefined && (order.state !== 'allocating' || order.delivery !== undefined ||
+      !Array.isArray(preview) || preview.length !== order.quantity || !preview.every(isTarotTokenId) ||
+      new Set(preview).size !== preview.length)) throw new Error('Invalid DMX provisional assignment.');
     const delivery = order.delivery === undefined ? null : parseDeliveryOrderSummary(order.delivery);
     if (order.delivery !== undefined && (!delivery || delivery.dropId !== DMX_STRIPE_DROP_ID ||
       delivery.stripeCheckoutSessionId !== order.sessionId || delivery.items.length !== order.quantity ||
@@ -36,6 +41,7 @@ export function parseDmxStripeOrders(value: unknown): DmxStripeOrderSummary[] {
     }
     return { sessionId: order.sessionId, quantity: order.quantity, state: order.state as DmxStripeOrderState,
       ...(order.retrying === true ? { retrying: true as const } : {}),
+      ...(Array.isArray(preview) ? { provisionalCardIds: [...preview] as number[] } : {}),
       ...(delivery ? { delivery } : {}) };
   });
 }
