@@ -117,7 +117,7 @@ for (const countryCode of ['CA', 'US'] as const) {
   });
 }
 
-for (const path of [FULFILLMENT_SHIPSTATION_SHIPMENT_PATH, FULFILLMENT_SHIPSTATION_RATES_PATH]) {
+for (const path of [FULFILLMENT_SHIPSTATION_SHIPMENT_PATH, FULFILLMENT_SHIPSTATION_RATES_PATH] as const) {
   test(`DMX testnet ${path} rejects external shipping before a provider call`, async t => {
     const fixture = orderFixture(t, fields('CA', 11155111), DMX_STRIPE_DROP_ID);
     const before = fixture.read();
