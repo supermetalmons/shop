@@ -1,10 +1,11 @@
 import { dmxCancellation } from './dmxCancellation';
 import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { DMX_SALE_MAX_QUANTITY } from '../../shared/ethereum/dmxSale';
+import { resolveTarotConfig } from '../../shared/ethereum/tarot';
 import { ethereumHexQuantity } from '../../shared/ethereum/protocol';
 import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
 import { definiteEthereumSubmissionRejection } from './dropOperations';
-import { dmxBuy, dmxPurchaseTransaction, dmxSavedUnitPrice, dmxEnvelopeHash, dmxNetwork, dmxPurchaseGas, dmxMatchesEvent, dmxOwnsPayment, dmxPurchaseKey, dmxPurchaseReceipt, dmxReceiptGroups, dmxSameEnvelope, dmxUnattributedRelayer, verifyDmxPurchaseReceipt, verifyDmxNoDelivery, persistDmxReceipt, saveDmxPurchase, dmxPurchases, type DmxPurchase, type DmxPaymentIdentity, type DmxEventEvidence } from './dmxSale';
+import { dmxBuy, dmxPurchaseTransaction, dmxSavedUnitPrice, dmxEnvelopeHash, dmxPurchaseGas, dmxMatchesEvent, dmxOwnsPayment, dmxPurchaseKey, dmxPurchaseReceipt, dmxReceiptGroups, dmxSameEnvelope, dmxUnattributedRelayer, verifyDmxPurchaseReceipt, verifyDmxNoDelivery, persistDmxReceipt, saveDmxPurchase, dmxPurchases, type DmxPurchase, type DmxPaymentIdentity, type DmxEventEvidence } from './dmxSale';
 import { readTransaction, ethereumTransactionMatchesIntent } from './recovery';
 import { readEthereumStorage, runEthereumOperation, subscribeEthereumStorage, withDmxJournalLock, writeEthereumStorage } from './state';
 import { afterDmxSubmission, captureDmxSubmissionAnchor, type DmxSubmissionAnchor } from './dmxSubmissionAnchor';
@@ -390,7 +391,7 @@ export async function submitDmxPurchase({ scope, config, quantity, wallet, check
 }): Promise<boolean | 'earlier-recorded' | 'earlier-removed' | 'failure-acknowledged' | 'cancellation-acknowledged'> {
   return runEthereumOperation(scope, 'DMX purchase', async () => {
     check();
-    const operation = ethereumOperation(wallet, dmxNetwork);
+    const operation = ethereumOperation(wallet, resolveTarotConfig({testnet: config.chainId === 11155111}));
     try {
       await operation.ensureNetwork();
       const commit: Commit = change => withDmxJournalLock(scope, () => {

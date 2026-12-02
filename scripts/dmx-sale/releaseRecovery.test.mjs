@@ -247,6 +247,35 @@ test('a confirmed reverted winner fails verification and cannot be resubmitted',
   assert.equal(f.state.waits, 0);
 });
 
+test('resuming a journaled deployment cannot rebroadcast if the frozen inventory no longer verifies', async () => {
+  const f = fixture();
+  await assert.rejects(waitForWinner(f.client, attempts, {...f.options, beforeBroadcast: async () => {
+    throw new Error('Credential drain block was reorganized');
+  }}), /drain block was reorganized/);
+  assert.deepEqual(f.state.broadcasts, []);
+});
+
+test('an unknown pending transaction taking the release nonce during predecessor checks prevents rebroadcast', async () => {
+  const f = fixture();
+  await assert.rejects(waitForWinner(f.client, attempts, {...f.options, beforeBroadcast: async () => {
+    f.state.pendingNonce = nonce + 1;
+  }}), /nonce is occupied by an unknown transaction/);
+  assert.deepEqual(f.state.broadcasts, []);
+});
+
+for (const alreadyMined of [false, true]) {
+  test('a release transaction ' + (alreadyMined ? 'mined' : 'visible') + ' during predecessor checks is observed without rebroadcasting', async () => {
+    const winner = alreadyMined ? original : replacement;
+    const f = fixture((state, include) => {include(winner); state.head = blockNumber + 3n;});
+    const result = await waitForWinner(f.client, attempts, {...f.options, beforeBroadcast: async () => {
+      if (alreadyMined) f.include(winner);
+      else {f.state.visible.add(winner.hash); f.state.pendingNonce = nonce + 1;}
+    }});
+    assert.equal(result.attempt.hash, winner.hash);
+    assert.deepEqual(f.state.broadcasts, []);
+  });
+}
+
 for (const pending of [false, true]) {
   test(pending ? 'submits only the absent signed replacement over a known pending original' :
     'rebroadcasts only the latest signed bytes when the nonce is free', async () => {
@@ -264,7 +293,7 @@ for (const pending of [false, true]) {
     assert.deepEqual([...seen.visible], pending ? [original.hash] : []);
     assert.equal(seen.latestNonce, nonce);
     assert.equal(seen.pendingNonce, pending ? nonce + 1 : nonce);
-    const result = await waitForWinner(f.client, attempts, f.options);
+    const result = await waitForWinner(f.client, attempts, {...f.options, beforeBroadcast: async () => {}});
     assert.equal(result.attempt.hash, replacement.hash);
     assert.deepEqual(f.state.broadcasts, [replacement.hash]);
   });

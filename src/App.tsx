@@ -7,6 +7,7 @@ import { ShopHeader } from './components/ShopHeader';
 import { ADDRESS_ENCRYPTION_PUBLIC_KEY } from './config/addressEncryption';
 import Ethereum111kPage from './ethereum/Ethereum111kPage';
 import DmxSalePage from './ethereum/DmxSalePage';
+import { useDmxSaleConfig } from './ethereum/useDmxSaleConfig';
 import { useSolanaAuth } from './hooks/useSolanaAuth';
 import { useMiNoteEthereumWallet } from './hooks/useMiNoteEthereumWallet';
 import { useStripeCheckoutInventoryRecovery } from './hooks/useStripeCheckoutInventoryRecovery';
@@ -82,7 +83,9 @@ function App({ route, suspended = false }: AppProps) {
   const isNfcPage = route.kind === 'nfc';
   const commerceUiSuspended = suspended || isNfcPage;
   const isEthereum111kPage = route.ethereumDropId === '111k_devnet';
-  const isDmxSalePage = route.ethereumDropId === 'divination_machina_x_testnet';
+  const dmxChain = route.ethereumDropId === 'divination_machina_x_testnet' ? 11155111 : route.upcoming?.path === '/divination_machina_x' ? 1 : null;
+  const dmx = useDmxSaleConfig(dmxChain);
+  const isDmxSalePage = dmxChain === 11155111 || dmxChain === 1 && dmx.showSale;
   const ethereumWallet = useMiNoteEthereumWallet((isEthereum111kPage || isDmxSalePage || route.nfcLink?.kind === 'tarot') && !suspended);
   const feedback = useShopFeedback(statusUiSuspended);
   const { showToast, showSuccessHud } = feedback;
@@ -437,7 +440,7 @@ function App({ route, suspended = false }: AppProps) {
         />
       )}
       {isDmxSalePage ? (
-        <DmxSalePage header={shopHeader} wallet={ethereumWallet} inventory={shopInventoryProps}
+        <DmxSalePage key={dmxChain} chainId={dmxChain} config={dmx.config} configError={dmx.configError} header={shopHeader} wallet={ethereumWallet} inventory={shopInventoryProps}
           suspended={Boolean(activeModalLayer) || suspended} blocked={walletActionBusy} showToast={showToast} />
       ) : isEthereum111kPage ? (
         <Ethereum111kPage

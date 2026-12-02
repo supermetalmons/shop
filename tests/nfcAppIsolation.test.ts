@@ -10,10 +10,13 @@ import { useAppRoute } from '../src/hooks/useAppRoute.ts';
 import type { useSolanaAuth } from '../src/hooks/useSolanaAuth.ts';
 import { resolveAppRoute, type ResolvedAppRoute } from '../src/routes.ts';
 import { resolveTarotConfig, tarotReceiptTokenId } from '../shared/ethereum/tarot.ts';
+import { dmxSalePaths, DMX_MAINNET_COLLECTION, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
+import { dmxSaleConfigKey } from '../src/ethereum/dmxSale.ts';
 import { tarotApi, TarotApiError } from '../src/ethereum/tarotApi.ts';
 import { FULFILLMENT_ADMIN_WALLET_ADDRESSES } from '../shared/fulfillmentAccess.ts';
 import { anonymousSessionTestHooks } from '../src/lib/anonymousSession.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
+import { installBrowserLocks } from './helpers/browserLocks.ts';
 
 const { dom } = setupFrontendDom();
 function blockLocalStorage(): never { throw new DOMException('Storage unavailable', 'SecurityError'); }
@@ -68,8 +71,8 @@ afterEach(() => {
 });
 after(() => { Reflect.deleteProperty(globalThis, bridgeKey); dom.window.close(); });
 
-function fixture(t: TestContext, setVisible: (visible: boolean) => void = () => {}) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+function fixture(t: TestContext, setVisible: (visible: boolean) => void = () => {},
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })) {
   t.after(() => queryClient.clear());
   const connection = new Connection('http://127.0.0.1:9999');
   return (route: ResolvedAppRoute) => createElement(QueryClientProvider, { client: queryClient },
@@ -198,3 +201,185 @@ test('public artwork navigation keeps the standard header and requires no Tarot 
   assert.equal(view.queryByRole('alert'), null);
   assert.equal(view.queryByRole('button', { name: 'Claim' }), null);
 });
+
+const mainnetDmxRoute = resolveAppRoute({pathname: '/divination_machina_x'});
+const sepoliaDmxRoute = resolveAppRoute({pathname: '/divination_machina_x_testnet'});
+const mainnetSale: DmxSaleConfig = {chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION, controllerAddress: '0x' + '2'.repeat(40),
+  priceWei: '1000000000000000', remaining: 499, maxQuantity: 15, saleOpen: true};
+const sepoliaSale: DmxSaleConfig = {...mainnetSale, chainId: 11155111, collectionAddress: '0x' + '3'.repeat(40)};
+const buyer = '0x' + 'a'.repeat(40);
+
+function installBuyerWallet(t: TestContext) {
+  const requests: string[] = [];
+  Object.defineProperty(window, 'ethereum', {configurable: true, value: {request: async ({method}: {method: string}) => {
+    requests.push(method);
+    if (method === 'eth_accounts' || method === 'eth_requestAccounts') return [buyer];
+    if (method === 'eth_chainId') return '0x1';
+    throw new Error('Unexpected wallet request ' + method);
+  }}});
+  t.after(() => {Reflect.deleteProperty(window, 'ethereum');});
+  return requests;
+}
+
+function saleFixture(t: TestContext) {
+  const client = new QueryClient({defaultOptions: {queries: {retryDelay: 0, gcTime: Infinity}}});
+  const state = {mainnet: async () => Response.json(mainnetSale), subscriptions: [] as unknown[]};
+  mock.method(globalThis, 'fetch', async (input: unknown, init?: RequestInit) => {
+    const path = new URL(String(input), window.location.origin).pathname;
+    if (path === dmxSalePaths(1).config) return state.mainnet();
+    if (path === dmxSalePaths(11155111).config) return Response.json(sepoliaSale);
+    if (path === dmxSalePaths(1).inventory) return Response.json({items: [{tokenId: 17}], nextCursor: null, observedBlock: 30,
+      observedBlockHash: '0x' + '4'.repeat(64)});
+    if (path === '/notifications/subscribe') {
+      state.subscriptions.push(JSON.parse(String(init?.body)));
+      return Response.json({subscribed: true});
+    }
+    return Response.json({});
+  });
+  const refreshMainnet = () => act(async () => {await client.invalidateQueries({queryKey: dmxSaleConfigKey(1)});});
+  return {page: fixture(t, undefined, client), refreshMainnet, state, client};
+}
+
+test('the existing mainnet DMX announcement accepts notifications pending activation and stays visible for unavailable or mismatched sale configurations', async t => {
+  const {page, state, client, refreshMainnet} = saleFixture(t);
+  const pending = Promise.withResolvers<Response>();
+  state.mainnet = () => pending.promise;
+  client.setQueryData(dmxSaleConfigKey(1), mainnetSale);
+  client.setQueryData(dmxSaleConfigKey(11155111), sepoliaSale);
+  const view = render(page(mainnetDmxRoute));
+  const notify = view.getByRole('button', {name: 'Notify Me'});
+  assert.ok(view.getByText('Soon'));
+  assert.equal(view.container.querySelector('#dmx-sale-mint'), null);
+  fireEvent.click(notify);
+  const dialog = within(await view.findByRole('dialog', {name: 'Notify me'}));
+  fireEvent.change(dialog.getByRole('textbox', {name: 'Email'}), {target: {value: 'collector@example.com'}});
+  fireEvent.click(dialog.getByRole('button', {name: 'OK'}));
+  await waitFor(() => assert.deepEqual(state.subscriptions, [{email: 'collector@example.com', dropFamily: 'divination_machina_x'}]));
+  await act(async () => {pending.resolve(Response.json({}, {status: 503}));});
+  await waitFor(() => assert.equal(client.getQueryState(dmxSaleConfigKey(1))?.status, 'error'));
+  for (const reply of [
+    {...mainnetSale, controllerAddress: null, saleOpen: false, remaining: 0, priceWei: '0'},
+    {...mainnetSale, saleOpen: false, remaining: 73}, sepoliaSale, {...mainnetSale, collectionAddress: sepoliaSale.collectionAddress},
+    {...mainnetSale, saleOpen: false, hasPurchases: false}, {...mainnetSale, saleOpen: false, hasPurchases: 'true'},
+    {...mainnetSale, saleOpen: false, priceWei: '0', hasPurchases: true},
+    {...mainnetSale, controllerAddress: null},
+  ]) {
+    state.mainnet = async () => Response.json(reply);
+    await refreshMainnet();
+    assert.equal(view.getByRole('button', {name: 'Notify Me'}), notify);
+    assert.ok(view.getByText('Soon'));
+    assert.equal(view.container.querySelector('#dmx-sale-mint'), null);
+  }
+});
+
+test('only a fresh mainnet opening activates DMX, preserving the checkout during refetch and separating route sessions', async t => {
+  const {page, state, refreshMainnet} = saleFixture(t);
+  const view = render(page(sepoliaDmxRoute));
+  assert.ok(await view.findByText('499 left'));
+  const pending = Promise.withResolvers<Response>();
+  state.mainnet = () => pending.promise;
+  view.rerender(page(mainnetDmxRoute));
+  assert.ok(view.getByRole('button', {name: 'Notify Me'}));
+  await act(async () => {pending.resolve(Response.json({...mainnetSale, remaining: 73}));});
+  assert.ok(await view.findByText('73 left'));
+  const slider = view.getByRole('slider') as HTMLInputElement;
+  fireEvent.change(slider, {target: {value: '3'}});
+  const refetch = Promise.withResolvers<Response>();
+  state.mainnet = () => refetch.promise;
+  const invalidation = refreshMainnet();
+  assert.equal(view.getByRole('slider'), slider);
+  refetch.resolve(Response.json({}, {status: 503}));
+  await invalidation;
+  assert.equal(view.getByRole('slider'), slider);
+  assert.equal(slider.value, '3');
+  state.mainnet = async () => Response.json(sepoliaSale);
+  await refreshMainnet();
+  assert.ok(view.getByRole('button', {name: 'Notify Me'}));
+  state.mainnet = async () => Response.json({}, {status: 503});
+  await refreshMainnet();
+  assert.ok(view.getByRole('button', {name: 'Notify Me'}));
+  state.mainnet = async () => Response.json(mainnetSale);
+  await refreshMainnet();
+  assert.ok(await view.findByText('499 left'));
+  state.mainnet = async () => Response.json({...mainnetSale, saleOpen: false});
+  await refreshMainnet();
+  assert.ok(await view.findByText('Minting is paused'));
+  assert.ok(view.getByRole('button', {name: 'Connect wallet'}));
+  view.rerender(page(sepoliaDmxRoute));
+  assert.equal((await view.findByRole('slider') as HTMLInputElement).value, '1');
+  const anotherVisit = Promise.withResolvers<Response>();
+  state.mainnet = () => anotherVisit.promise;
+  view.rerender(page(mainnetDmxRoute));
+  assert.ok(view.getByRole('button', {name: 'Notify Me'}));
+  await act(async () => {anotherVisit.resolve(Response.json({...mainnetSale, saleOpen: false}));});
+  assert.ok(await view.findByText('Minting is paused'));
+  assert.ok(view.getByRole('button', {name: 'Connect wallet'}));
+});
+
+test('verified deployment mismatch removes both an open mainnet checkout and its remembered launch', async t => {
+  const {page, state, refreshMainnet} = saleFixture(t);
+  const view = render(page(mainnetDmxRoute));
+  assert.ok(await view.findByText('499 left'));
+  state.mainnet = async () => Response.json({error: {code: 'failed-precondition'}}, {status: 409});
+  await refreshMainnet();
+  assert.ok(await view.findByRole('button', {name: 'Notify Me'}));
+  state.mainnet = async () => Response.json({...mainnetSale, saleOpen: false});
+  await refreshMainnet();
+  assert.ok(view.getByText('Soon'));
+  assert.equal(view.container.querySelector('#dmx-sale-mint'), null);
+});
+
+test('a clean browser can connect for inventory while a mainnet controller with verified prior purchases is paused', async t => {
+  const requests = installBuyerWallet(t);
+  const {page, state, refreshMainnet} = saleFixture(t);
+  state.mainnet = async () => Response.json({...mainnetSale, remaining: 36, saleOpen: false, hasPurchases: true});
+  const view = render(page(mainnetDmxRoute));
+  assert.ok(await view.findByText('Minting is paused'));
+  const connect = await view.findByRole('button', {name: 'Connect wallet'});
+  await waitFor(() => assert.equal((connect as HTMLButtonElement).disabled, false));
+  fireEvent.click(connect);
+  assert.ok(await view.findByRole('img', {name: 'Card #17'}));
+  const mint = view.container.querySelector<HTMLButtonElement>('button[form="dmx-sale-mint"]')!;
+  assert.ok(mint.disabled);
+  fireEvent.click(mint);
+  assert.ok(requests.includes('eth_requestAccounts'));
+  assert.equal(requests.includes('eth_sendTransaction'), false);
+  state.mainnet = async () => Response.json({...mainnetSale, controllerAddress: '0x' + '9'.repeat(40), remaining: 36, saleOpen: false});
+  await refreshMainnet();
+  assert.ok(await view.findByRole('button', {name: 'Notify Me'}));
+  assert.equal(view.queryByRole('img', {name: 'Card #17'}), null);
+});
+
+for (const history of ['purchase', 'wallet-intent'] as const) {
+  test(`a paused mainnet sale restores inventory and protects checkout after reload with a scoped ${history}`, async t => {
+    installBrowserLocks(t);
+    const {page, state, client, refreshMainnet} = saleFixture(t);
+    const requests = installBuyerWallet(t);
+    const hash = '0x' + '7'.repeat(64);
+    const suffix = history === 'purchase' ? hash : history;
+    const record = history === 'purchase' ? {hash, quantity: 1, cardIds: [17], settled: true, submittedAt: 1000}
+      : {id: 'guarded', quantity: 1, submittedAt: 1000, firstBlock: 30, nonceFloor: '0x1'};
+    const key = `ethereum111k:dmx-sale:1:${DMX_MAINNET_COLLECTION}:${mainnetSale.controllerAddress}:${buyer}:purchase:${suffix}`;
+    const otherKey = key.replace(mainnetSale.controllerAddress!, '0x' + '9'.repeat(40));
+    window.localStorage.setItem(key, JSON.stringify(record));
+    if (history === 'purchase') window.localStorage.setItem(otherKey, JSON.stringify({}));
+    window.localStorage.setItem('mons.shop.mi-note.ethereum-wallet', JSON.stringify({type: 'legacy'}));
+    state.mainnet = async () => Response.json({...mainnetSale, controllerAddress: '0x' + '9'.repeat(40), saleOpen: false});
+    const view = render(page(mainnetDmxRoute));
+    await waitFor(() => assert.equal(client.getQueryState(dmxSaleConfigKey(1))?.status, 'success'));
+    assert.ok(view.getByRole('button', {name: 'Notify Me'}));
+    state.mainnet = async () => Response.json({...mainnetSale, saleOpen: false});
+    await refreshMainnet();
+    assert.ok(await view.findByRole('img', {name: 'Card #17'}));
+    assert.ok(view.getByText('Minting is paused'));
+    if (history === 'wallet-intent') {
+      t.mock.method(window, 'prompt', () => 'NOT SENT');
+      fireEvent.click(view.getByRole('button', {name: /Check previous mint/i}));
+      await waitFor(() => assert.equal(window.localStorage.getItem(key), null));
+    }
+    const mint = view.container.querySelector<HTMLButtonElement>('button[form="dmx-sale-mint"]')!;
+    assert.ok(mint.disabled);
+    fireEvent.click(mint);
+    assert.equal(requests.includes('eth_sendTransaction'), false);
+  });
+}

@@ -706,6 +706,23 @@ at the same canonical block. Both ownership transfers must be settled. The
 administrator signs a zero-value `setRenderer(address)` transaction to the
 controller. Verification checks that transaction and receipt against the
 controller address and checks the metadata events on the DMX collection.
+For Ethereum mainnet, supply `--controller-evidence /path/to/verified/deployment.json` on
+`prepare` after the controller handoff has confirmed. Use the public sale deployment
+report format. It records `chainId: 1`, the collection, controller, administrator,
+verified compiled runtime hash, and the transaction hash, height and block hash
+for both `transactions.deploy` and `transactions.accept`. The runner checks
+the CREATE transaction and bytecode, the collection's ownership-transfer event,
+the administrator's acceptance call, and both contracts' settled ownership
+against canonical mainnet blocks with three confirmations. It saves these pins
+as `controller-handoff.json` in the activation directory. The forwarded activation
+manifest binds their digest, and subsequent commands recheck the frozen pins.
+A direct activation continues to use the collection as its signing target.
+
+To recheck a historical direct mainnet activation after handoff, supply the same
+`--controller-evidence` on `verify --historical`. For an activation immediately
+before handoff in the same block, canonical transaction order distinguishes the
+direct call from later calls through the controller.
+
 Use the same activation commands below for direct and controller ownership.
 Preparation, signing, broadcast and first verification check the current CDN
 publication. New offchain renderer releases freeze the exact published bytes of

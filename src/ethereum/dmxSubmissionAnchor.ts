@@ -21,14 +21,14 @@ async function readBlock(provider: EIP1193Provider, tag: string) {
 
 export async function captureDmxSubmissionAnchor(provider: EIP1193Provider, buyer: string): Promise<Required<DmxSubmissionAnchor>> {
   const wallet = normalizeEthereumAddress(buyer);
-  if (!wallet || wallet === zeroAddress) throw new Error('Invalid Sepolia wallet address.');
+  if (!wallet || wallet === zeroAddress) throw new Error('Invalid Ethereum wallet address.');
   const head = await readBlock(provider, 'latest');
-  if (!head) throw new Error('Could not record the Sepolia wallet state. Please try again.');
+  if (!head) throw new Error('Could not record the Ethereum wallet state. Please try again.');
   const tag = ethereumHexQuantity(head.number);
   const count = await provider.request({ method: 'eth_getTransactionCount', params: [wallet, tag] });
   const confirmed = await readBlock(provider, tag);
   if (!nonce(count) || confirmed?.number !== head.number || confirmed.hash !== head.hash) {
-    throw new Error('Could not record a consistent Sepolia wallet state. Please try again.');
+    throw new Error('Could not record a consistent Ethereum wallet state. Please try again.');
   }
   return { firstBlock: head.number, firstBlockHash: head.hash, nonceFloor: ethereumHexQuantity(count) };
 }

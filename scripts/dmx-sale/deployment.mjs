@@ -1,37 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { encodeDeployData, getContractAddress, keccak256, maxUint256, stringToHex } from 'viem';
+import { encodeDeployData, getContractAddress, keccak256, maxUint256 } from 'viem';
 import { deploymentGas } from '../../onchain/ethereum/scripts/pre111k-deployment.mjs';
-import { admin, collection, ids, idsHash, provider, root, safeFailure } from './sepolia.mjs';
+import { admin, collection, ids, idsHash, provider, safeFailure } from './sepolia.mjs';
 
-export const transactionGasCap = 16_777_216n;
+import { buildInput, transactionGasCap } from './controller-build.mjs';
+export { buildInput, transactionGasCap };
 export const perTxCap = 5_000_000_000_000_000n;
 export const totalCap = 10_000_000_000_000_000n;
-const artifactName = 'DMXSaleController';
-const project = resolve(root, 'onchain/ethereum');
-
-export function buildInput() {
-  const artifact = JSON.parse(readFileSync(resolve(project, 'out/DMXSaleController.sol/DMXSaleController.json'), 'utf8'));
-  const {settings, compiler, sources: metadataSources} = artifact.metadata;
-  assert.deepEqual(settings.compilationTarget, {'src/DMXSaleController.sol': artifactName});
-  assert.equal(compiler.version, '0.8.38+commit.1835d247');
-  assert.equal(settings.evmVersion, 'prague');
-  assert.equal(settings.optimizer.enabled, true);
-  assert.equal(settings.optimizer.runs, 200);
-  const sources = {};
-  for (const [file, metadata] of Object.entries(metadataSources)) {
-    const src = resolve(project, file);
-    assert.ok(src.startsWith(project + '/'));
-    const content = readFileSync(src, 'utf8');
-    assert.equal(keccak256(stringToHex(content)), metadata.keccak256, 'Rebuild stale artifact for ' + file);
-    sources[file] = {content};
-  }
-  const {compilationTarget, ...compileSettings} = settings;
-  const standardInput = {language: 'Solidity', sources, settings: {...compileSettings, outputSelection: {'*': {'*':
-    ['abi', 'evm.bytecode', 'evm.deployedBytecode', 'metadata']}}}};
-  return {standardInput, artifact};
-}
 
 export function boundedFees(estimate, price) {
   assert.ok(estimate <= transactionGasCap, 'Gas estimate exceeds transaction cap');

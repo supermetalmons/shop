@@ -241,9 +241,10 @@ export async function inspectAttempts(client, attempts, address) {
 }
 
 export async function waitForWinner(client, attempts, {address, timeoutMs = 180_000, pollMs = 5_000,
-  now = Date.now, sleep = delay, allowBroadcast = true}) {
+  now = Date.now, sleep = delay, allowBroadcast = true, beforeBroadcast}) {
   const until = now() + timeoutMs;
   const newest = attempts.at(-1);
+  const missing = status => !status.winner && !status.indexing && !status.visible.has(newest.hash);
   let nextSend = 0;
   for (;;) {
     const status = await inspectAttempts(client, attempts, address);
@@ -254,13 +255,18 @@ export async function waitForWinner(client, attempts, {address, timeoutMs = 180_
     if (now() >= until) {
       throw new Error('Confirmation wait expired. Resume the original release step to observe it again. To raise its fee explicitly use replace with the last journaled hash ' + newest.hash);
     }
-    if (allowBroadcast && !status.winner && !status.indexing && !status.visible.has(newest.hash) && now() >= nextSend) {
+    if (allowBroadcast && missing(status) && now() >= nextSend) {
       assert.equal(await client.getChainId(), 11155111);
+      if (beforeBroadcast) {
+        await beforeBroadcast();
+        const fresh = await inspectAttempts(client, attempts, address);
+        if (!missing(fresh) || now() >= until) continue;
+      }
       try {
         assert.equal(await client.sendRawTransaction({serializedTransaction: newest.raw}), newest.hash);
       } catch (error) {
         const observed = await inspectAttempts(client, attempts, address);
-        if (!observed.winner && !observed.indexing && !observed.visible.has(newest.hash)) throw error;
+        if (missing(observed)) throw error;
       }
       nextSend = now() + 45_000;
     }

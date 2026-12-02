@@ -39,7 +39,7 @@ test('capture rejects a changed or unavailable head, malformed numbers and inval
     [null, head, '0x4'], [{ number: '0x20000000000000', hash: original }, head, '0x4'],
     [{ ...head, hash: '0x01' }, head, '0x4'], [head, head, '0x'], [head, head, '-1'],
   ]) {
-    await assert.rejects(captureDmxSubmissionAnchor(captureProvider(latest, confirmed, count).provider, buyer), /Sepolia wallet state/);
+    await assert.rejects(captureDmxSubmissionAnchor(captureProvider(latest, confirmed, count).provider, buyer), /Ethereum wallet state/);
   }
   await assert.rejects(captureDmxSubmissionAnchor(noRpc, '0x' + '0'.repeat(40)), /wallet address/);
 });

@@ -3,7 +3,7 @@ import test, { after, afterEach, mock } from 'node:test';
 import { createElement } from 'react';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
-import { DMX_SALE_PATHS, DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
+import { dmxSalePaths, DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
 import { ETHEREUM_EVENT_TOPICS, encodeAbi, encodeCall, type EthereumLog } from '../shared/ethereum/abi.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
 import { dmxBuy, dmxPurchaseGas, dmxPurchaseReceipt, dmxPurchases, dmxReceiptGroups, fetchDmxInventory, persistDmxReceipt,
@@ -18,7 +18,8 @@ Object.defineProperty(navigator, 'locks', { configurable: true, value: createBro
 Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => true });
 const { cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
 const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
-const { default: DmxSalePage } = await import('../src/ethereum/DmxSalePage.tsx');
+const { default: DmxSalePage } = await import('./helpers/dmxSalePage.tsx');
+const sepoliaPaths = dmxSalePaths(11155111);
 const collection = '0x' + '1'.repeat(40);
 const controller = '0x' + '2'.repeat(40);
 const buyer = '0x' + '3'.repeat(40);
@@ -89,7 +90,7 @@ function inventoryRequests(respond: (params: URLSearchParams, index: number) => 
   const requests: URLSearchParams[] = [];
   mock.method(globalThis, 'fetch', async (input: string) => {
     const url = new URL(input);
-    assert.equal(url.pathname, DMX_SALE_PATHS.inventory);
+    assert.equal(url.pathname, sepoliaPaths.inventory);
     assert.equal(url.searchParams.get('wallet'), buyer);
     requests.push(url.searchParams);
     return respond(url.searchParams, requests.length - 1);
@@ -163,7 +164,7 @@ for (const reason of ['snapshot replaced', 'older API on continuation', 'same-he
 
 test('inventory validates returned card IDs', async () => {
   inventoryRequests(() => inventoryPage([1000000], 25));
-  await assert.rejects(fetchDmxInventory(buyer, [], new AbortController().signal), /Invalid Sepolia card inventory/);
+  await assert.rejects(fetchDmxInventory(buyer, [], new AbortController().signal), /Invalid DMX card inventory/);
 });
 
 test('checkout recovers after reload, adds confirmed cards first, and removes a transferred card', async () => {
@@ -188,8 +189,8 @@ test('checkout recovers after reload, adds confirmed cards first, and removes a 
     } } };
   mock.method(globalThis, 'fetch', async (input: string) => {
     const url = new URL(input);
-    if (url.pathname === DMX_SALE_PATHS.config) return Response.json(config);
-    assert.equal(url.pathname, DMX_SALE_PATHS.inventory);
+    if (url.pathname === sepoliaPaths.config) return Response.json(config);
+    assert.equal(url.pathname, sepoliaPaths.inventory);
     if (!available) return Response.json({}, { status: 503 });
     const ids = url.searchParams.get('wallet') === buyer ? ownedIds : [];
     return Response.json({ items: ids.map(tokenId => ({ tokenId })), nextCursor: null, observedBlock });
@@ -299,8 +300,8 @@ for (const [reason, stock] of Object.entries({ paused: { saleOpen: false, remain
     let holderStillOwnsCard = true;
     mock.method(globalThis, 'fetch', async (input: string) => {
       const url = new URL(input);
-      if (url.pathname === DMX_SALE_PATHS.config) return Response.json({ ...config, ...stock });
-      assert.equal(url.pathname, DMX_SALE_PATHS.inventory);
+      if (url.pathname === sepoliaPaths.config) return Response.json({ ...config, ...stock });
+      assert.equal(url.pathname, sepoliaPaths.inventory);
       const checked = url.searchParams.get('expectedIds') || '';
       expected.push(checked);
       return Response.json({ items: checked === '63' && holderStillOwnsCard ? [{ tokenId: 63 }] : [], nextCursor: null, observedBlock: 100 });
@@ -500,7 +501,7 @@ test('the first canonical revert is reported before finality and a reorg can res
       { number: state === 'mined' ? '0x20' : '0x12' } : { number: '0x20', hash: state === 'reverted' ? blockHash : nextBlock };
     throw new Error(method);
   } };
-  mock.method(globalThis, 'fetch', async (input: string) => new URL(input).pathname === DMX_SALE_PATHS.config ?
+  mock.method(globalThis, 'fetch', async (input: string) => new URL(input).pathname === sepoliaPaths.config ?
     Response.json(config) : Response.json({ items: [], nextCursor: null, observedBlock: 24 }));
   const wallet: EthereumWallet = { address: buyer, provider, ready: true, status: 'connected', providerAvailability: 'available', wallets: [],
     error: null, connect() {}, chooseWallet() {}, changeAccount() {}, checkAccount() {}, selectWallet() {}, cancel() {}, disconnect() {} };
@@ -559,7 +560,7 @@ function mountReceiptPoll(readReceipt: () => Promise<unknown>, onCanonicalRead =
     error: null, connect() {}, chooseWallet() {}, changeAccount() {}, checkAccount() {}, selectWallet() {}, cancel() {}, disconnect() {} };
   const inventory = { inventoryItems: [], selected: new Set<string>(), toggleSelected() {}, pendingRevealIds: new Set<string>(),
     canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false, inventoryEmptyStateVisibility: 'visible' as const };
-  mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => new URL(input).pathname === DMX_SALE_PATHS.config ?
+  mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => new URL(input).pathname === sepoliaPaths.config ?
     Response.json(config) : fetchInventory ? fetchInventory(new URL(input), init?.signal) : Response.json({ items: [], nextCursor: null, observedBlock: 30 }));
   const notices: string[] = [];
   const queryClient = client();
@@ -950,7 +951,7 @@ test('sold-out checkout recovers a hashless request and prefills a saved wallet 
     error: null, connect() {}, chooseWallet() {}, changeAccount() {}, checkAccount() {}, selectWallet() {}, cancel() {}, disconnect() {} };
   const inventory = { inventoryItems: [], selected: new Set<string>(), toggleSelected() {}, pendingRevealIds: new Set<string>(),
     canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false, inventoryEmptyStateVisibility: 'visible' as const };
-  mock.method(globalThis, 'fetch', async (input: string) => new URL(input).pathname === DMX_SALE_PATHS.config ?
+  mock.method(globalThis, 'fetch', async (input: string) => new URL(input).pathname === sepoliaPaths.config ?
     Response.json({ ...config, remaining: 0 }) : Response.json({ items: [], nextCursor: null, observedBlock: 30 }));
   const prompt = mock.method(window, 'prompt', () => 'NOT SENT');
   const queryClient = client();

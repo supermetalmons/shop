@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
-import { DMX_SALE_PATHS, DMX_SALE_PRICE_WEI } from '../../../../shared/ethereum/dmxSale.ts';
+import { decodeReturn, encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
+import { DMX_MAINNET_COLLECTION, DMX_SALE_PRICE_WEI, dmxSalePaths } from '../../../../shared/ethereum/dmxSale.ts';
 import { loadApiWorkerIndex } from './cloudflareWorkersTestLoader.ts';
 import { failOnDeferredWork } from './deferredWork.ts';
 
@@ -10,45 +10,75 @@ const collection = '0x' + '11'.repeat(20);
 const controller = '0x' + '22'.repeat(20);
 const wallet = '0x' + '33'.repeat(20);
 const head = '0x' + 'ab'.repeat(32);
+const nextHead = '0x' + 'cd'.repeat(32);
+const deploymentHash = '0x' + 'ef'.repeat(32);
+const sepoliaPaths = dmxSalePaths(11155111);
+const inventoryPath = sepoliaPaths.inventory + '?wallet=' + wallet;
+const ownerSelector = encodeCall('ownedCards(address,uint256[])', ['address', 'uint256[]'], [wallet, []]).slice(0, 10);
 
-function fixture() {
-  const state = { priceWei: DMX_SALE_PRICE_WEI, saleOpen: true, paused: false, owner: controller, configured: true, requests: 0, blockReads: 0 };
-  const env = { ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: collection, get ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS() {
-    return state.configured ? controller : '';
-  }, PUBLIC_SHOP_RATE_LIMITER: { limit: async () => ({ success: true }) }, ALCHEMY_MI_NOTE_API_KEY: 'test' } satisfies Partial<Env>;
+function fixture(chainId: 1 | 11155111 = 11155111) {
+  const expectedCollection = chainId === 1 ? DMX_MAINNET_COLLECTION : collection;
+  const network = chainId === 1 ? 'eth-mainnet' : 'eth-sepolia';
+  const state = { priceWei: DMX_SALE_PRICE_WEI, saleOpen: true, paused: false, owner: controller, configured: true, requests: 0, blockReads: 0,
+    rpcChain: '0x' + chainId.toString(16), boundCollection: expectedCollection, remaining: 491, initialRemaining: 491, emptyController: false,
+    latest: {number: '0x42', hash: head},
+    ownerCalls: [] as Array<{ ids: number[]; blockHash: string }> };
+  const env = { ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: collection, ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: DMX_MAINNET_COLLECTION,
+    ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH: '',
+    get ETHEREUM_DMX_MAINNET_SALE_ADDRESS() { return state.configured ? controller : ''; },
+    get ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS() { return state.configured ? controller : ''; },
+    PUBLIC_SHOP_RATE_LIMITER: { limit: async () => ({ success: true }) }, ALCHEMY_MI_NOTE_API_KEY: 'test' } satisfies Partial<Env>;
   const fetcher: typeof fetch = async (url, init) => {
     state.requests++;
-    if (String(url).includes('getNFTsForOwner')) {
-      const query = new URL(String(url)).searchParams;
+    const upstream = new URL(String(url));
+    if (upstream.pathname.includes('getNFTsForOwner')) {
+      assert.equal(upstream.hostname, network + '.g.alchemy.com');
+      const query = upstream.searchParams;
       assert.equal(query.get('owner'), wallet);
-      assert.equal(query.get('contractAddresses[]'), collection);
-      return Response.json({ ownedNfts: [19, 22, 1_000_018].map(id => ({ tokenId: String(id), contractAddress: collection })), pageKey: 'next' });
+      assert.equal(query.get('contractAddresses[]'), expectedCollection);
+      return Response.json({ ownedNfts: [19, 22, 1_000_018].map(id => ({ tokenId: String(id), contractAddress: expectedCollection })), pageKey: 'next' });
     }
-    const rpc = (request: { id: number; method: string; params: [{ to: string; data: string }, unknown] }) => {
-      let result: string | Record<string, unknown>;
-      if (request.method === 'eth_chainId') result = '0xaa36a7';
+    assert.equal(upstream.hostname, network + '.g.alchemy.com');
+    const rpc = (request: { id: number; method: string; params: [string | { to: string; data: string }, unknown] }) => {
+      let result: string | Record<string, unknown> | null;
+      if (request.method === 'eth_chainId') result = state.rpcChain;
       else if (request.method === 'eth_getBlockByNumber') {
         state.blockReads++;
-        result = { number: '0x42', hash: head };
+        const tag = request.params[0];
+        assert.ok(tag === 'latest' || tag === state.latest.number);
+        result = state.latest;
       }
       else {
         assert.equal(request.method, 'eth_call');
-        const [{ to, data }, block] = request.params;
-        if (data === encodeCall('ownedCards(address,uint256[])', ['address', 'uint256[]'], [wallet, [7, 19, 22]])) {
+        const [call, block] = request.params;
+        assert.ok(typeof call === 'object');
+        const { to, data } = call;
+        if (data.startsWith(ownerSelector)) {
           assert.equal(to, controller);
-          assert.deepEqual(block, { blockHash: head, requireCanonical: true });
-          result = encodeAbi(['uint256[]'], [[7, 22]]);
+          assert.ok(block && typeof block === 'object' && 'blockHash' in block && typeof block.blockHash === 'string');
+          assert.deepEqual(block, {blockHash: block.blockHash, requireCanonical: true});
+          const [buyerAddress, cardIds] = decodeReturn(['address', 'uint256[]'], '0x' + data.slice(10));
+          assert.equal(buyerAddress, wallet);
+          assert.ok(Array.isArray(cardIds));
+          const ids = cardIds.map(Number);
+          state.ownerCalls.push({ids, blockHash: block.blockHash});
+          result = encodeAbi(['uint256[]'], [ids.filter(id => id === 7 || id === 22)]);
+        } else if (typeof block === 'object' && block !== null && 'blockHash' in block && block.blockHash === deploymentHash) {
+          assert.deepEqual(block, {blockHash: deploymentHash, requireCanonical: true});
+          assert.equal(to, controller);
+          assert.equal(data, encodeCall('remaining()', [], []));
+          result = state.initialRemaining < 0 ? '0x' : encodeAbi(['uint256'], [state.initialRemaining]);
         } else {
-          assert.deepEqual(block, { blockHash: head, requireCanonical: true });
+          assert.deepEqual(block, { blockHash: state.latest.hash, requireCanonical: true });
           const calls = Object.entries({
-            'collection()': [controller, 'address', collection], 'PRICE()': [controller, 'uint256', state.priceWei],
-            'MAX_QUANTITY()': [controller, 'uint256', 15], 'remaining()': [controller, 'uint256', 491],
-            'saleOpen()': [controller, 'bool', state.saleOpen], 'owner()': [collection, 'address', state.owner],
-            'mintingPaused()': [collection, 'bool', state.paused],
+            'collection()': [controller, 'address', state.boundCollection], 'PRICE()': [controller, 'uint256', state.priceWei],
+            'MAX_QUANTITY()': [controller, 'uint256', 15], 'remaining()': [controller, 'uint256', state.remaining],
+            'saleOpen()': [controller, 'bool', state.saleOpen], 'owner()': [expectedCollection, 'address', state.owner],
+            'mintingPaused()': [expectedCollection, 'bool', state.paused],
           }).find(([sig]) => encodeCall(sig, [], []) === data);
           assert.ok(calls);
           assert.equal(to, calls[1][0]);
-          result = encodeAbi([String(calls[1][1])], [calls[1][2]]);
+          result = state.emptyController && to === controller ? '0x' : encodeAbi([String(calls[1][1])], [calls[1][2]]);
         }
       }
       return { id: request.id, jsonrpc: '2.0', result };
@@ -65,7 +95,7 @@ function fixture() {
 test('Sepolia sale reads the controller and collection at one canonical block before enabling purchases', async () => {
   const { get, state } = fixture();
   const config = async () => {
-    const res = await get(DMX_SALE_PATHS.config);
+    const res = await get(sepoliaPaths.config);
     assert.equal(res.status, 200, await res.clone().text());
     return await res.json() as { saleOpen: boolean; remaining: number };
   };
@@ -83,7 +113,7 @@ test('configured sale returns the exact controller price through the maximum saf
   const maxUnitPrice = ((1n << 256n) - 1n) / 15n;
   for (const wei of [9_007_199_254_740_993n, maxUnitPrice]) {
     state.priceWei = wei.toString();
-    const response = await get(DMX_SALE_PATHS.config);
+    const response = await get(sepoliaPaths.config);
     assert.equal(response.status, 200, await response.clone().text());
     const config = await response.json() as { priceWei: string; saleOpen: boolean };
     assert.equal(config.priceWei, wei.toString());
@@ -91,7 +121,7 @@ test('configured sale returns the exact controller price through the maximum saf
   }
   state.priceWei = (maxUnitPrice + 1n).toString();
   state.saleOpen = false;
-  const invalid = await get(DMX_SALE_PATHS.config);
+  const invalid = await get(sepoliaPaths.config);
   assert.equal(invalid.status, 503);
   assert.equal((await invalid.json() as {error: {code: string}}).error.code, 'unavailable');
 });
@@ -100,7 +130,7 @@ test('zero price requires a closed controller even when the collection is paused
   const { get, state } = fixture();
   state.priceWei = '0';
   state.saleOpen = false;
-  const closed = await get(DMX_SALE_PATHS.config);
+  const closed = await get(sepoliaPaths.config);
   assert.equal(closed.status, 200, await closed.clone().text());
   const config = await closed.json() as { priceWei: string; saleOpen: boolean };
   assert.equal(config.priceWei, '0');
@@ -108,7 +138,7 @@ test('zero price requires a closed controller even when the collection is paused
   state.saleOpen = true;
   for (const paused of [false, true]) {
     state.paused = paused;
-    const invalid = await get(DMX_SALE_PATHS.config);
+    const invalid = await get(sepoliaPaths.config);
     assert.equal(invalid.status, 503);
     assert.equal((await invalid.json() as {error: {code: string}}).error.code, 'unavailable');
   }
@@ -116,7 +146,7 @@ test('zero price requires a closed controller even when the collection is paused
 
 test('inventory merges recent cards before indexed cards and excludes receipts and cards that changed owners', async () => {
   const { get } = fixture();
-  const result = await get(DMX_SALE_PATHS.inventory + '?wallet=' + wallet + '&expectedIds=7,19');
+  const result = await get(inventoryPath + '&expectedIds=7,19');
   assert.equal(result.status, 200, await result.clone().text());
   assert.deepEqual(await result.json(), { items: [{ tokenId: 7 }, { tokenId: 22 }], nextCursor: 'next', observedBlock: 66 });
 });
@@ -124,13 +154,151 @@ test('inventory merges recent cards before indexed cards and excludes receipts a
 test('unconfigured sale is closed and invalid requests do not perform provider reads', async () => {
   const { get, state } = fixture();
   state.configured = false;
-  assert.deepEqual(await (await get(DMX_SALE_PATHS.config)).json(), { chainId: 11155111, collectionAddress: collection,
+  assert.deepEqual(await (await get(sepoliaPaths.config)).json(), { chainId: 11155111, collectionAddress: collection,
     controllerAddress: null, priceWei: DMX_SALE_PRICE_WEI, maxQuantity: 15, remaining: 0, saleOpen: false });
-  assert.equal((await get(DMX_SALE_PATHS.config, 'POST')).status, 405);
+  assert.equal((await get(sepoliaPaths.config, 'POST')).status, 405);
   for (const query of ['wallet=invalid', 'wallet=' + wallet + '&expectedIds=778', 'wallet=' + wallet + '&wallet=' + wallet]) {
-    assert.equal((await get(DMX_SALE_PATHS.inventory + '?' + query)).status, 400);
+    assert.equal((await get(sepoliaPaths.inventory + '?' + query)).status, 400);
   }
   assert.equal(state.requests, 0);
+});
+
+const mainnet = dmxSalePaths(1);
+
+async function assertDeploymentMismatch(response: Response) {
+  assert.equal(response.status, 409);
+  assert.equal((await response.json() as {error: {code: string}}).error.code, 'failed-precondition');
+}
+
+test('mainnet requires the pinned collection and returns a zero-price closed configuration for a blank controller', async () => {
+  const {env, get, state} = fixture(1);
+  state.configured = false;
+  const disabled = await get(mainnet.config);
+  assert.equal(disabled.status, 200);
+  assert.deepEqual(await disabled.json(), {chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION,
+    controllerAddress: null, priceWei: '0', maxQuantity: 15, remaining: 0, saleOpen: false});
+  assert.equal((await get(mainnet.inventory + '?wallet=' + wallet)).status, 503);
+  assert.equal(state.requests, 0);
+  state.configured = true;
+  Object.assign(env, {ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: collection});
+  await assertDeploymentMismatch(await get(mainnet.config));
+  Object.assign(env, {ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: DMX_MAINNET_COLLECTION});
+  Object.defineProperty(env, 'ETHEREUM_DMX_MAINNET_SALE_ADDRESS', {value: 'bad-address'});
+  await assertDeploymentMismatch(await get(mainnet.config));
+  assert.equal(state.requests, 0);
+});
+
+test('mainnet opens only when the correct controller and collection agree on chain 1', async () => {
+  const {get, state} = fixture(1);
+  const config = async () => {
+    const response = await get(mainnet.config);
+    assert.equal(response.status, 200, await response.clone().text());
+    return await response.json() as {saleOpen: boolean};
+  };
+  state.priceWei = '543210987654321';
+  state.remaining = 397;
+  assert.deepEqual(await config(), {chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION, controllerAddress: controller,
+    priceWei: state.priceWei, maxQuantity: 15, remaining: 397, saleOpen: true});
+  state.owner = wallet;
+  assert.equal((await config()).saleOpen, false);
+  state.owner = controller;
+  state.paused = true;
+  assert.equal((await config()).saleOpen, false);
+  state.paused = false;
+  state.saleOpen = false;
+  assert.equal((await config()).saleOpen, false);
+  state.saleOpen = true;
+  state.boundCollection = collection;
+  await assertDeploymentMismatch(await get(mainnet.config));
+  state.boundCollection = DMX_MAINNET_COLLECTION;
+  state.emptyController = true;
+  await assertDeploymentMismatch(await get(mainnet.config));
+  state.emptyController = false;
+  state.priceWei = '0';
+  await assertDeploymentMismatch(await get(mainnet.config));
+});
+
+test('mainnet inventory indexes the mainnet collection and verifies card ownership at its canonical head', async () => {
+  const {get, state} = fixture(1);
+  state.latest = {number: '0x43', hash: nextHead};
+  const response = await get(mainnet.inventory + '?wallet=' + wallet + '&expectedIds=7');
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.deepEqual(await response.json(), {items: [{tokenId: 7}, {tokenId: 22}], nextCursor: 'next', observedBlock: 67});
+  assert.deepEqual(state.ownerCalls, [{ids: [7, 19, 22], blockHash: nextHead}]);
+});
+
+test('a closed controller proves a previous purchase only when its own on-chain pool has shrunk', async () => {
+  const {env, get, state} = fixture(1);
+  env.ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH = deploymentHash;
+  state.saleOpen = false;
+  state.remaining = 100;
+  const read = async () => {
+    const response = await get(mainnet.config);
+    assert.equal(response.status, 200, await response.clone().text());
+    const config = await response.json() as {saleOpen: boolean; hasPurchases?: boolean};
+    assert.equal(config.saleOpen, false);
+    return config.hasPurchases === true;
+  };
+  for (const amount of [100, 99, -1]) {
+    state.initialRemaining = amount;
+    assert.equal(await read(), false);
+  }
+  state.initialRemaining = 102;
+  assert.equal(await read(), true);
+  env.ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH = '';
+  assert.equal(await read(), false);
+  state.remaining = 0;
+  assert.equal(await read(), true);
+});
+
+test('mainnet rejects a provider answering with the Sepolia chain ID for configuration and inventory', async () => {
+  const {get, state} = fixture(1);
+  state.rpcChain = '0xaa36a7';
+  for (const path of [mainnet.config, mainnet.inventory + '?wallet=' + wallet + '&expectedIds=7']) {
+    const response = await get(path);
+    assert.equal(response.status, 503);
+    assert.equal((await response.json() as {error: {code: string}}).error.code, 'unavailable');
+  }
+  assert.deepEqual(state.ownerCalls, []);
+});
+
+test('mainnet and Sepolia cache priming stays independent with the same controller address', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const eth = fixture(1);
+  const sep = fixture(11155111);
+  eth.state.priceWei = '123456789';
+  eth.state.remaining = 397;
+  const keys = {eth: 'dmx-sale:1:' + DMX_MAINNET_COLLECTION + ':' + controller, sep: 'dmx-sale:11155111:' + collection + ':' + controller};
+  const caches = new Map<string, InstanceType<typeof EthereumPublicReadCacheObject>>();
+  const namespace = {
+    idFromName: (name: string) => name,
+    getByName: (name: string) => {
+      const cache = caches.get(name);
+      assert.ok(cache, 'Unexpected sale cache key ' + name);
+      return cache;
+    },
+  };
+  for (const [key, f] of [[keys.eth, eth], [keys.sep, sep]] as const) {
+    Object.assign(f.env, {ETHEREUM_PUBLIC_READ_CACHE: namespace});
+    const ctx = {id: {equals: (target: unknown) => target === key}} as unknown as DurableObjectState;
+    caches.set(key, new EthereumPublicReadCacheObject(ctx, f.env as unknown as Env));
+  }
+  t.mock.method(globalThis, 'fetch', ((url, init) =>
+    new URL(String(url)).hostname === 'eth-mainnet.g.alchemy.com' ? eth.fetcher(url, init) : sep.fetcher(url, init)) satisfies typeof fetch);
+  for (const [f, chainId] of [[eth, 1], [sep, 11155111], [eth, 1], [sep, 11155111]] as const) {
+    const response = await f.get(dmxSalePaths(chainId).config);
+    assert.equal(response.status, 200, await response.clone().text());
+    const config = await response.json() as {chainId: number; remaining: number; priceWei: string};
+    assert.equal(config.chainId, chainId);
+    assert.equal(config.priceWei, f.state.priceWei);
+    assert.equal(config.remaining, f.state.remaining);
+  }
+  assert.equal(eth.state.blockReads, 1);
+  assert.equal(sep.state.blockReads, 1);
+  now += 3_001;
+  eth.state.boundCollection = collection;
+  await assertDeploymentMismatch(await eth.get(mainnet.config));
 });
 
 
@@ -147,7 +315,7 @@ test('a burst of 100 sale page reads shares one price snapshot per three-second 
     getByName: (name: string) => { assert.equal(name, key); return cache; },
   } });
   const readPrices = async (count: number, expected: string) => {
-    const responses = await Promise.all(Array.from({length: count}, () => get(DMX_SALE_PATHS.config)));
+    const responses = await Promise.all(Array.from({length: count}, () => get(sepoliaPaths.config)));
     for (const response of responses) {
       assert.equal(response.status, 200);
       const config = await response.json() as {remaining: number; priceWei: string};
@@ -160,6 +328,7 @@ test('a burst of 100 sale page reads shares one price snapshot per three-second 
   await readPrices(100, initial);
   assert.equal(state.blockReads, 1);
   state.priceWei = '3750000000000001';
+  state.latest = {number: '0x43', hash: nextHead};
   now += 2999;
   await readPrices(1, initial);
   assert.equal(state.blockReads, 1);

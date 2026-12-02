@@ -178,7 +178,7 @@ test('legacy exact-envelope replacements retain ownership after canonical verifi
 test('the page persists a verified legacy manual payment even when its old storage record was settled', async t => {
   const {render, waitFor} = await import('@testing-library/react');
   const {QueryClient, QueryClientProvider} = await import('@tanstack/react-query');
-  const {default: DmxSalePage} = await import('../src/ethereum/DmxSalePage');
+  const {default: DmxSalePage} = await import('./helpers/dmxSalePage.tsx');
   const f = fixture(2, true);
   const parent = hash(55);
   saveDmxPurchase(scope, firstHash, {...f.prior, manualPaymentFor: parent, replacementHash: minedHash,

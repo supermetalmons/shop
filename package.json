@@ -24,6 +24,7 @@
     "ethereum:metadata": "node --import tsx scripts/ethereum-metadata/cli.ts",
     "tarot:ops": "node --import tsx scripts/tarot/cli.ts",
     "dmx-sale:preflight": "node scripts/dmx-sale/preflight.mjs",
+    "dmx-sale:fork": "node scripts/dmx-sale/mainnet-fork.mjs",
     "dmx-sale:credentials": "node scripts/dmx-sale/credentials.mjs",
     "dmx-sale:release": "node scripts/dmx-sale/release.mjs",
     "dmx-sale:acceptance": "node scripts/dmx-sale/acceptance.mjs",

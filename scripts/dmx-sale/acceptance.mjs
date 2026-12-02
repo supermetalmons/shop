@@ -5,12 +5,13 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { encodeFunctionData, formatEther, isAddress, parseAbi, zeroAddress } from 'viem';
 import { assertTarotCredentialPin, loadTarotClaimLinks, TAROT_CREDENTIAL_PIN_PATH } from '../tarot/claimLinks.ts';
-import { DMX_SALE_MAX_QUANTITY, DMX_SALE_PATHS, validDmxUnitPrice } from '../../shared/ethereum/dmxSale.ts';
+import { DMX_SALE_MAX_QUANTITY, dmxSalePaths, validDmxUnitPrice } from '../../shared/ethereum/dmxSale.ts';
 import { save } from './credentials.mjs';
 import { validatedReleaseJournal } from './release.mjs';
 import { transactionGasCap } from './deployment.mjs';
 import { admin, chainState, collection, confirmedBlock, ids, provider, release, root, safeFailure, sameBlock } from './sepolia.mjs';
 
+const sepoliaPaths = dmxSalePaths(11155111);
 const shop = 'https://mons.shop';
 const api = 'https://api.mons.shop';
 const salePath = '/divination_machina_x_testnet';
@@ -118,7 +119,7 @@ async function checkBrowser(controller, expected) {
       ? route.continue() : route.abort('blockedbyclient'));
     const page = await context.newPage();
     const [configResponse, bundle, response] = await Promise.all([
-      page.waitForResponse(res => res.url() === api + DMX_SALE_PATHS.config && res.request().method() === 'GET' && res.ok()),
+      page.waitForResponse(res => res.url() === api + sepoliaPaths.config && res.request().method() === 'GET' && res.ok()),
       page.waitForResponse(res => res.url() === shop + expected.bundle && res.request().resourceType() === 'script'),
       page.goto(shop + salePath, {waitUntil: 'domcontentloaded'}),
     ]);
@@ -138,7 +139,7 @@ async function checkBrowser(controller, expected) {
 }
 
 async function readConfig() {
-  const response = await request(api + DMX_SALE_PATHS.config, {headers: {Origin: shop, Accept: 'application/json'}});
+  const response = await request(api + sepoliaPaths.config, {headers: {Origin: shop, Accept: 'application/json'}});
   assert.ok(response.ok, 'Production sale configuration unavailable');
   return response.json();
 }

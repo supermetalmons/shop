@@ -311,7 +311,9 @@ async function runStep(client, name, plan, artifact, eligible, {anchor, replacem
     await replacePending(client, name, plan, artifact, eligible, call, attempts, replacement);
     attempts = await validatedAttempts(name, plan, call);
   }
-  const winner = anchor ? await canonicalAttempt(client, attempts, anchor.number) : await waitForWinner(client, attempts, {address: admin});
+  const winner = anchor ? await canonicalAttempt(client, attempts, anchor.number) : await waitForWinner(client, attempts, {
+    address: admin, beforeBroadcast: () => verifyPredecessor(client, name, plan, artifact, eligible),
+  });
   assert.ok(winner?.receipt.status === '0x1', 'No successful canonical ' + name + ' attempt at the confirmed verification block');
   const result = await proofAtReceipt(client, name, plan, artifact, eligible, winner);
   await checkArchivedBlocks(client, name, journal, result, anchor?.number ?? await client.getBlockNumber({cacheTime: 0}));

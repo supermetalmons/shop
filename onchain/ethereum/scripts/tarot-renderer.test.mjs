@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { encodeAbi, encodeCall } from '../../../shared/ethereum/abi.ts';
 import { withMetadataLock } from '../../../scripts/ethereum-metadata/lock.ts';
-import { COLLECTION_IMAGE, main, parseArguments, readState, runActivation, validateTransaction, verifyEvents } from './tarot-renderer.mjs';
+import { COLLECTION_IMAGE, main, parseArguments, readState, runActivation, validateTransaction, verifyControllerHandoff, verifyEvents } from './tarot-renderer.mjs';
 import { OFFCHAIN_COLLECTION_URI } from './tarot-deployment.mjs';
 import { dmxMetadataBody, generateDmxMetadata, loadDmxMetadataManifest, dmxMetadataManifestSha256 } from '../../../scripts/tarot/metadata.ts';
 
@@ -48,7 +48,7 @@ function fixture(controller) {
     const journal = files.get('transactions.private.json');
     let result = JSON.parse(cast(['decode-transaction', journal.raw]));
     if (typeof result === 'string') result = JSON.parse(result);
-    return { ...result, from: result.signer, blockHash, blockNumber: '0x64' };
+    return { ...result, from: result.signer, blockHash, blockNumber: '0x64', transactionIndex: '0x0' };
   };
   const deps = {
     scope, ...(controller ? {controllerPin: {controller, collection, admin: owner, runtimeHash: blockHash}} : {}),
@@ -88,7 +88,7 @@ function fixture(controller) {
       }
       if (method === 'eth_getTransactionReceipt') return sent ? {
         status: '0x1', transactionHash: files.get('transactions.private.json').transactionHash,
-        from: owner, to: controller || collection, blockHash, blockNumber: '0x64', logs: events(files.get('manifest.json')),
+        from: owner, to: controller || collection, blockHash, blockNumber: '0x64', transactionIndex: '0x0', logs: events(files.get('manifest.json')),
         gasUsed: '0xea60', effectiveGasPrice: '0x5dc',
       } : null;
       throw new Error('Unexpected RPC: ' + method);
@@ -118,6 +118,177 @@ test('CLI requires explicit network, release paths and positive cap; later stage
   const archive = ['verify', '--network', 'sepolia', '--directory', '/tmp/activate', '--collection-metadata', '/tmp/original-collection.json'];
   assert.throws(() => parseArguments(archive), /requires verify --historical/);
   assert.equal(parseArguments([...archive, '--historical']).options['--collection-metadata'], '/tmp/original-collection.json');
+});
+
+function mainnetPin() {
+  const hash = n => '0x' + n.toString(16).padStart(64, '0');
+  return {chainId: 1, collection, admin: owner, controller: '0x' + '63'.repeat(20),
+    runtimeHash: '0x' + Buffer.from(keccak_256(Buffer.from('6000', 'hex'))).toString('hex'),
+    transactions: {deploy: {hash: hash(90), block: 95, blockHash: hash(95)},
+      accept: {hash: hash(1000), block: 105, blockHash: hash(105)}}};
+}
+
+function handoffFixture() {
+  const pin = mainnetPin(), {deploy, accept} = pin.transactions;
+  const receipts = new Map(), transactions = new Map(), blocks = new Map();
+  const data = new Map();
+  for (const [proof, to, input] of [[deploy, null, '0x6000'], [accept, pin.controller, encodeCall('acceptCollectionOwnership()', [], [])]]) {
+    const number = '0x' + proof.block.toString(16);
+    const common = {from: owner, to, blockNumber: number, blockHash: proof.blockHash, transactionIndex: to ? '0x1' : '0x0'};
+    transactions.set(proof.hash, {...common, hash: proof.hash, chainId: '0x1', value: '0x0', input});
+    receipts.set(proof.hash, {...common, transactionHash: proof.hash, status: '0x1',
+      contractAddress: to ? null : pin.controller, logs: []});
+    blocks.set(number, {number, hash: proof.blockHash, transactions: to ? [blockHash, proof.hash] : [proof.hash]});
+  }
+  blocks.set('latest', {number: '0x70', hash: '0x' + 'cc'.repeat(32)});
+  const log = {address: collection, removed: false, data: '0x', topics: [topic('OwnershipTransferred(address,address)'),
+    encodeAbi(['address'], [owner]), encodeAbi(['address'], [pin.controller])], blockHash: accept.blockHash,
+    blockNumber: '0x69', transactionHash: accept.hash, transactionIndex: '0x1', logIndex: '0x0'};
+  receipts.get(accept.hash).logs = [log];
+  for (const [to, signature, value] of [[pin.controller, 'owner()', owner], [pin.controller, 'collection()', collection],
+    [collection, 'owner()', pin.controller], [pin.controller, 'pendingOwner()', ZERO], [collection, 'pendingOwner()', ZERO]]) {
+    data.set(to + encodeCall(signature, [], []), encodeAbi(['address'], [value]));
+  }
+  const chain = {id: '0x1', runtime: '0x6000'};
+  const rpc = async (method, [arg] = []) => {
+    switch (method) {
+      case 'eth_chainId': return chain.id;
+      case 'eth_getBlockByNumber': return blocks.get(arg) ?? null;
+      case 'eth_getTransactionByHash': return transactions.get(arg) ?? null;
+      case 'eth_getTransactionReceipt': return receipts.get(arg) ?? null;
+      case 'eth_getCode': assert.equal(arg, pin.controller); return chain.runtime;
+      case 'eth_call': assert.ok(data.has(arg.to + arg.data)); return data.get(arg.to + arg.data);
+      default: assert.fail('Unexpected handoff RPC ' + method);
+    }
+  };
+  return {pin, rpc, chain, log, blocks, receipts, transactions, data};
+}
+
+test('controller handoff proof requires canonical deployment, acceptance and the collection ownership event', async () => {
+  const valid = handoffFixture();
+  assert.equal(await verifyControllerHandoff(valid.pin, valid.rpc), 1n);
+  const cases = [
+    ['wrong chain', f => { f.chain.id = '0xaa36a7'; }],
+    ['different runtime', f => { f.chain.runtime = '0x6001'; }],
+    ['missing deployment', f => f.receipts.delete(f.pin.transactions.deploy.hash)],
+    ['missing deployment transaction', f => f.transactions.delete(f.pin.transactions.deploy.hash)],
+    ['wrong deployment sender', f => { f.transactions.get(f.pin.transactions.deploy.hash).from = signer; }],
+    ['missing acceptance', f => f.receipts.delete(f.pin.transactions.accept.hash)],
+    ['orphan deployment', f => { f.blocks.get('0x5f').hash = blockHash; }],
+    ['orphan acceptance', f => { f.blocks.get('0x69').hash = blockHash; }],
+    ['unconfirmed acceptance', f => { f.blocks.get('latest').number = '0x69'; }],
+    ['CREATE transaction index differs from receipt', f => { f.transactions.get(f.pin.transactions.deploy.hash).transactionIndex = '0x1'; }],
+    ['CREATE absent from canonical slot', f => { f.blocks.get('0x5f').transactions[0] = blockHash; }],
+    ['acceptance receipt index differs from transaction', f => { f.receipts.get(f.pin.transactions.accept.hash).transactionIndex = '0x0'; }],
+    ['acceptance in a different canonical slot', f => { f.blocks.get('0x69').transactions.reverse(); }],
+    ['acceptance index beyond canonical transaction list', f => { f.blocks.get('0x69').transactions.pop(); }],
+    ['reverted acceptance', f => { f.receipts.get(f.pin.transactions.accept.hash).status = '0x0'; }],
+    ['different deployed controller', f => { f.receipts.get(f.pin.transactions.deploy.hash).contractAddress = signer; }],
+    ['missing acceptance transaction', f => f.transactions.delete(f.pin.transactions.accept.hash)],
+    ['wrong acceptance target', f => { f.transactions.get(f.pin.transactions.accept.hash).to = collection; }],
+    ['wrong caller', f => { f.transactions.get(f.pin.transactions.accept.hash).from = signer; }],
+    ['wrong acceptance calldata', f => { f.transactions.get(f.pin.transactions.accept.hash).input = '0x'; }],
+    ['nonzero acceptance value', f => { f.transactions.get(f.pin.transactions.accept.hash).value = '0x1'; }],
+    ['no ownership event', f => { f.receipts.get(f.pin.transactions.accept.hash).logs = []; }],
+    ['wrong emitter', f => { f.log.address = f.pin.controller; }],
+    ['ownership event from a different transaction', f => { f.log.transactionHash = f.pin.transactions.deploy.hash; }],
+    ['ownership event from a different block', f => { f.log.blockHash = blockHash; }],
+    ['ownership event from another transaction index', f => { f.log.transactionIndex = '0x0'; }],
+    ['wrong previous owner', f => { f.log.topics[1] = encodeAbi(['address'], [signer]); }],
+    ['wrong new owner', f => { f.log.topics[2] = encodeAbi(['address'], [signer]); }],
+    ...[[collection, 'owner()'], [collection, 'pendingOwner()'], [valid.pin.controller, 'owner()'],
+      [valid.pin.controller, 'pendingOwner()'], [valid.pin.controller, 'collection()']].map(([target, signature]) =>
+      [target + ' ' + signature, f => f.data.set(target + encodeCall(signature, [], []), encodeAbi(['address'], [signer]))]),
+  ];
+  for (const [label, change] of cases) {
+    const f = handoffFixture();
+    change(f);
+    await assert.rejects(verifyControllerHandoff(f.pin, f.rpc), label);
+  }
+});
+
+test('mainnet controller evidence can only be supplied on prepare or verify', () => {
+  const directory = ['--directory', '/tmp/activation'];
+  const flag = ['--controller-evidence', '/tmp/sale/deployment.json'];
+  const prepare = ['--collection-directory', '/tmp/collection', '--renderer-directory', '/tmp/renderer', '--maximum-fee-wei', cap];
+  assert.equal(parseArguments(['prepare', '--network', 'mainnet', ...directory, ...prepare, ...flag]).options[flag[0]], flag[1]);
+  assert.equal(parseArguments(['verify', '--network', 'mainnet', ...directory, ...flag]).options[flag[0]], flag[1]);
+  assert.equal(parseArguments(['verify', '--network', 'mainnet', ...directory]).options[flag[0]], undefined);
+  for (const args of [
+    ['prepare', '--network', 'sepolia', ...directory, ...prepare], ['verify', '--network', 'sepolia', ...directory],
+    ['broadcast', '--network', 'mainnet', ...directory],
+    ['sign', '--network', 'mainnet', ...directory, '--keystore', '/tmp/key', '--password-file', '/tmp/password'],
+  ]) assert.throws(() => parseArguments([...args, ...flag]), /controller.evidence|mainnet/i);
+});
+
+test('mainnet activation requires matching controller evidence and retains the forwarded target through verification', async () => {
+  const pin = {...mainnetPin(), handoffIndex: 1n};
+  const f = fixture(pin.controller);
+  Object.assign(f.deps.scope, {network: 'mainnet', chainId: 1});
+  f.deps.controllerPin = null;
+  await assert.rejects(f.prepare());
+  f.deps.controllerPin = pin.controller;
+  await assert.rejects(f.prepare());
+  for (const changed of [{controller: signer}, {admin: signer}, {collection: signer}]) {
+    f.deps.controllerPin = {...pin, ...changed};
+    await assert.rejects(f.prepare());
+  }
+  assert.equal(f.files.size, 0);
+  f.deps.controllerPin = pin;
+  await f.prepare();
+  const manifest = f.files.get('manifest.json');
+  assert.equal(manifest.owner, owner);
+  assert.equal(manifest.controller, pin.controller);
+  assert.equal(manifest.controllerRuntimeHash, pin.runtimeHash);
+  assert.equal(manifest.chainId, 1);
+  assert.equal(manifest.version, 2);
+  f.state.controllerAdmin = signer;
+  await assert.rejects(f.sign());
+  f.state.controllerAdmin = owner;
+  await f.sign();
+  assert.equal(f.decoded().to.toLowerCase(), pin.controller);
+  await f.broadcast();
+  assert.equal((await f.verify()).controller, pin.controller);
+});
+
+test('a historical mainnet direct activation keeps its collection target after a verified controller handoff', async () => {
+  const f = fixture(), pin = {...mainnetPin(), handoffIndex: 1n};
+  await f.prepare(); await f.sign(); await f.broadcast();
+  const original = await f.verify();
+  const direct = await f.deps.state();
+  f.deps.controllerPin = pin;
+  f.deps.state = async tag => tag === 'latest' ? {...direct, owner: pin.controller, controllerAdmin: owner, blockNumber: 110} : direct;
+  const historical = await runActivation('verify', {historical: true}, f.deps);
+  assert.equal(f.files.get('manifest.json').version, 1);
+  assert.equal(f.decoded().to.toLowerCase(), collection);
+  assert.equal(historical.currentCollectionOwner, pin.controller);
+  assert.deepEqual(f.files.get('activation.json'), original);
+});
+
+test('mainnet distinguishes direct activation before and after acceptance in the same canonical block', async () => {
+  const f = fixture(), pin = {...mainnetPin(), handoffIndex: 1n};
+  pin.transactions.accept = {...pin.transactions.accept, block: 100, blockHash};
+  await f.prepare(); await f.sign(); await f.broadcast();
+  f.deps.controllerPin = pin;
+  const activated = await f.deps.state();
+  f.deps.state = async tag => ({...activated, owner: pin.controller, controllerAdmin: owner, blockNumber: tag === 'latest' ? 102 : 100});
+  const verify = () => runActivation('verify', {historical: true}, f.deps);
+  const hash = f.files.get('transactions.private.json').transactionHash;
+  const receipt = await f.deps.rpc('eth_getTransactionReceipt', [hash]), tx = f.decoded();
+  const handoff = pin.transactions.accept.hash;
+  const block = {number: '0x64', hash: blockHash, transactions: [hash, handoff]};
+  const latest = {number: '0x66', hash: '0x' + 'ea'.repeat(32)};
+  f.overrides.set('eth_getBlockByNumber', ([tag]) => tag === 'latest' ? latest : block);
+  f.overrides.set('eth_getTransactionReceipt', () => receipt);
+  f.overrides.set('eth_getTransactionByHash', () => tx);
+  assert.equal((await verify()).verified, true);
+  tx.transactionIndex = '0x1';
+  await assert.rejects(verify(), 'The receipt and transaction must agree on the activation index');
+  tx.transactionIndex = '0x0';
+  block.transactions = [blockHash, handoff, hash];
+  await assert.rejects(verify(), 'The reported activation index must contain the activation transaction');
+  receipt.transactionIndex = tx.transactionIndex = '0x2';
+  await assert.rejects(verify(), 'A direct activation cannot follow collection ownership acceptance');
 });
 
 test('Sepolia controller activation freezes the external admin, forwarded target, and original collection event emitter', async () => {
@@ -509,6 +680,18 @@ test(`main freezes ${rendererName} evidence and refuses concurrent operations or
   const directory = path.join(temporary, 'activation');
   const args = ['prepare', '--network', 'mainnet', '--directory', directory, '--collection-directory', originalCollection,
     '--renderer-directory', rendererDirectory, '--maximum-fee-wei', cap];
+  if (!publication) {
+    const predictedAddress = mainnetPin().controller;
+    const candidate = path.join(temporary, 'predicted-address.json');
+    fs.writeFileSync(candidate, JSON.stringify({chainId: 1, controller: predictedAddress}));
+    for (const [index, evidence] of [predictedAddress, candidate].entries()) {
+      const attempt = [...args];
+      const target = path.join(temporary, 'unverified-controller-' + index);
+      attempt[attempt.indexOf('--directory') + 1] = target;
+      await assert.rejects(main([...attempt, '--controller-evidence', evidence]));
+      assert.equal(fs.existsSync(path.join(target, 'manifest.json')), false);
+    }
+  }
   const result = await main(args);
   assert.equal(result.collection, predicted);
   const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'manifest.json'), 'utf8'));

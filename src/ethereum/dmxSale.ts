@@ -1,7 +1,6 @@
 import { ETHEREUM_EVENT_TOPICS, encodeAbi, encodeCall, type EthereumLog } from '../../shared/ethereum/abi';
-import { DMX_SALE_PATHS, DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, validDmxUnitPrice, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
+import { dmxSalePaths, DMX_MAINNET_COLLECTION, DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, validDmxUnitPrice, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { ethereumHexQuantity, normalizeEthereumAddress } from '../../shared/ethereum/protocol';
-import { resolveTarotConfig } from '../../shared/ethereum/tarot';
 import { isTarotTokenId } from '../../shared/ethereum/tarotCard';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
@@ -12,42 +11,48 @@ import { requestEthereumJson } from './request';
 import { ethereumStorageKeys, readEthereumStorage, writeEthereumStorage } from './state';
 import { ethereumChainId } from './wallet';
 
-export const dmxNetwork = resolveTarotConfig({ testnet: true });
 const purchaseTopic = '0x' + bytesToHex(keccak_256(utf8ToBytes('CardsPurchased(address,uint256[])')));
 const validHash = (value: unknown): value is string => typeof value === 'string' && /^0x[0-9a-f]{64}$/i.test(value);
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object';
 const address = (value: unknown) => normalizeEthereumAddress(value)?.replace(/^0x0{40}$/, '') || null;
 
-async function get(path: string, signal: AbortSignal) {
-  const { response, value } = await requestEthereumJson(path, { signal });
-  if (!response.ok || !record(value)) throw new Error('Couldn’t load the Sepolia card sale. Please try again.');
-  return value;
-}
+export const dmxSaleConfigKey = (chainId: DmxSaleChainId | null) => ['dmx-sale', 'config', chainId] as const;
+export const dmxControllerScope = (sale: DmxSaleConfig) => `dmx-sale:${sale.chainId}:${sale.collectionAddress}:${sale.controllerAddress}`;
 
-export async function fetchDmxSaleConfig(signal: AbortSignal): Promise<DmxSaleConfig> {
-  const value = await get(DMX_SALE_PATHS.config, signal);
+export class DmxInvalidConfig extends Error {}
+
+export async function fetchDmxSaleConfig(signal: AbortSignal, chainId: DmxSaleChainId = 11155111): Promise<DmxSaleConfig> {
+  const {response, value} = await requestEthereumJson(dmxSalePaths(chainId).config, {signal});
+  if (response.status === 404 || response.status === 410) throw new DmxInvalidConfig('DMX card sale not configured.');
+  if (chainId === 1 && response.status === 409 && record(value) && record(value.error) && value.error.code === 'failed-precondition') {
+    throw new DmxInvalidConfig('DMX card sale does not match the deployment.');
+  }
+  if (!response.ok) throw new Error('Couldn’t load the DMX card sale. Please try again.');
+  if (!record(value)) throw new DmxInvalidConfig('Invalid DMX card sale configuration.');
   const collectionAddress = address(value.collectionAddress);
   const controllerAddress = address(value.controllerAddress);
-  if (value.chainId !== dmxNetwork.chainId || !collectionAddress || value.controllerAddress !== null && !controllerAddress ||
+  const hasPurchases = chainId === 1 ? value.hasPurchases : undefined;
+  if (value.chainId !== chainId || !collectionAddress || chainId === 1 && collectionAddress !== DMX_MAINNET_COLLECTION || value.controllerAddress !== null && !controllerAddress ||
     typeof value.saleOpen !== 'boolean' || !validDmxUnitPrice(value.priceWei, value.saleOpen) ||
+    hasPurchases !== undefined && (typeof hasPurchases !== 'boolean' || hasPurchases && (!controllerAddress || value.priceWei === '0')) ||
     value.maxQuantity !== DMX_SALE_MAX_QUANTITY || value.saleOpen && !controllerAddress ||
     typeof value.remaining !== 'number' || !Number.isInteger(value.remaining) || value.remaining < 0 || value.remaining > 499) {
-    throw new Error('Invalid Sepolia card sale configuration.');
+    throw new DmxInvalidConfig('Invalid DMX card sale configuration.');
   }
-  return { chainId: 11155111, collectionAddress, controllerAddress, priceWei: value.priceWei,
-    maxQuantity: value.maxQuantity, remaining: value.remaining, saleOpen: value.saleOpen };
+  return { chainId, collectionAddress, controllerAddress, priceWei: value.priceWei,
+    maxQuantity: value.maxQuantity, remaining: value.remaining, saleOpen: value.saleOpen, ...(hasPurchases !== undefined && {hasPurchases}) };
 }
 
-export async function fetchDmxInventory(owner: string, expected: number[], signal: AbortSignal) {
+export async function fetchDmxInventory(owner: string, expected: number[], signal: AbortSignal, chainId: DmxSaleChainId = 11155111) {
   for (let attempt = 0; attempt < 2; attempt++) {
     signal.throwIfAborted();
-    const snapshot = await fetchInventoryPages(owner, expected, signal);
+    const snapshot = await fetchInventoryPages(owner, expected, signal, chainId);
     if (snapshot) return snapshot;
   }
-  throw new Error('The Sepolia inventory changed while loading. Please try again.');
+  throw new Error('The card inventory changed while loading. Please try again.');
 }
 
-async function fetchInventoryPages(owner: string, expected: number[], signal: AbortSignal) {
+async function fetchInventoryPages(owner: string, expected: number[], signal: AbortSignal, chainId: DmxSaleChainId) {
   let anchor: {number: number; hash: string | undefined} | undefined;
   const ids = new Set<number>();
   const cursors = new Set<string>();
@@ -64,18 +69,18 @@ async function fetchInventoryPages(owner: string, expected: number[], signal: Ab
       params.set('blockHash', anchor.hash);
       if (!cursor) params.set('expectedOnly', 'true');
     }
-    const {response, value} = await requestEthereumJson(`${DMX_SALE_PATHS.inventory}?${params}`, {signal});
+    const {response, value} = await requestEthereumJson(`${dmxSalePaths(chainId).inventory}?${params}`, {signal});
     if (!response.ok || !record(value)) {
       const code = record(value) && record(value.error) ? value.error.code : undefined;
       if ((response.status === 409 && code === 'aborted') || (anchor?.hash && response.status === 400 && code === 'invalid-argument')) return null;
-      throw new Error('Couldn’t load the Sepolia card sale. Please try again.');
+      throw new Error('Couldn’t load the DMX card sale. Please try again.');
     }
     const hash = value.observedBlockHash;
     if (typeof value.observedBlock !== 'number' || !Number.isSafeInteger(value.observedBlock) || value.observedBlock < 0 ||
       hash !== undefined && !validHash(hash) ||
       !Array.isArray(value.items) || !value.items.every(item => record(item) && isTarotTokenId(item.tokenId)) ||
       !(value.nextCursor === null || typeof value.nextCursor === 'string' && value.nextCursor.length > 0 && value.nextCursor.length <= 4096)) {
-      throw new Error('Invalid Sepolia card inventory.');
+      throw new Error('Invalid DMX card inventory.');
     }
     const pageHash = typeof hash === 'string' ? hash.toLowerCase() : undefined;
     if (anchor && (anchor.number !== value.observedBlock || anchor.hash !== pageHash)) return null;
@@ -88,7 +93,7 @@ async function fetchInventoryPages(owner: string, expected: number[], signal: Ab
     anchor = {number: value.observedBlock, hash: pageHash};
     cursor = expectedOnly ? null : value.nextCursor;
     if (cursor) {
-      if (cursors.has(cursor)) throw new Error('Invalid Sepolia inventory pagination.');
+      if (cursors.has(cursor)) throw new Error('Invalid DMX inventory pagination.');
       cursors.add(cursor);
     }
   } while (cursor || unchecked.size);
@@ -129,7 +134,7 @@ export function dmxBuy(config: DmxSaleConfig, quantity: number) {
 
 export function dmxPurchaseGas(estimate: bigint): bigint {
   const cap = 16_777_216n;
-  if (estimate > cap) throw new Error('This purchase exceeds the Sepolia transaction gas limit.');
+  if (estimate > cap) throw new Error('This purchase exceeds the transaction gas limit.');
   const padded = estimate + estimate / 4n + 100_000n;
   return padded < cap ? padded : cap;
 }
@@ -374,7 +379,7 @@ async function observePurchaseReceipt(provider: EIP1193Provider, config: DmxSale
   quantity: number, hash: string, receipt: unknown, mode: 'required' | 'candidate' | 'wallet', ordinal?: number): Promise<ReceiptObservation | undefined> {
   if (!record(receipt) || receipt.transactionHash !== hash || !validHash(receipt.blockHash) ||
     typeof receipt.blockNumber !== 'string' || !/^0x[0-9a-f]+$/i.test(receipt.blockNumber) || !Array.isArray(receipt.logs)) {
-    throw new Error('Invalid Sepolia transaction receipt.');
+    throw new Error('Invalid Ethereum transaction receipt.');
   }
   const finalized = await finalizedHeight(provider);
   const canonical = await provider.request({ method: 'eth_getBlockByNumber', params: [receipt.blockNumber, false] });
@@ -388,7 +393,7 @@ async function observePurchaseReceipt(provider: EIP1193Provider, config: DmxSale
   if (mode === 'required' && receipt.status === '0x1' && !cardIds?.length) throw new Error('Couldn’t verify the purchased cards.');
   if (!cardIds) return;
   const blockNumber = hexNumber(receipt.blockNumber);
-  if (blockNumber === null) throw new Error('Invalid Sepolia purchase block.');
+  if (blockNumber === null) throw new Error('Invalid Ethereum purchase block.');
   const settled = finalized !== null && finalized >= blockNumber;
   let failed = receipt.status === '0x0' && mode !== 'candidate';
   if (mode === 'wallet' && receipt.status === '0x1' && !cardIds.length) {
@@ -400,7 +405,7 @@ async function observePurchaseReceipt(provider: EIP1193Provider, config: DmxSale
 }
 
 function rpcNonce(value: unknown): bigint {
-  if (typeof value !== 'string' || !/^0x[0-9a-f]{1,16}$/i.test(value)) throw new Error('Invalid Sepolia account nonce.');
+  if (typeof value !== 'string' || !/^0x[0-9a-f]{1,16}$/i.test(value)) throw new Error('Invalid Ethereum account nonce.');
   return BigInt(value);
 }
 
@@ -453,7 +458,7 @@ async function finalizedReplacement(provider: EIP1193Provider, config: DmxSaleCo
   if (!record(receipt) || receipt.blockHash !== block.hash || receipt.transactionHash !== hash || hexNumber(receipt.blockNumber) !== first) return;
   const intent = dmxPurchaseTransaction(config, purchase);
   if (actual.to !== null && !address(actual.to) || typeof actual.input !== 'string' || typeof actual.value !== 'string' ||
-    !/^0x[0-9a-f]+$/i.test(actual.value)) throw new Error('Invalid Sepolia replacement transaction.');
+    !/^0x[0-9a-f]+$/i.test(actual.value)) throw new Error('Invalid Ethereum replacement transaction.');
   const direct = sender === buyer && address(actual.to) === address(intent.to) && actual.input.toLowerCase() === intent.data && BigInt(actual.value) === BigInt(intent.value);
   const envelopeHash = dmxEnvelopeHash(address(actual.to), actual.input, actual.value);
   const knownPayment = hash === purchase.hash || purchase.envelopeHash === envelopeHash;

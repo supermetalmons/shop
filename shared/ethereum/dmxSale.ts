@@ -1,7 +1,20 @@
-export const DMX_SALE_PATHS = {
+import mainnetBinding from '../../releases/dmx-mainnet-v1/credential-binding.json' with {type: 'json'};
+
+export type DmxSaleChainId = 1 | 11155111;
+export const DMX_MAINNET_COLLECTION = mainnetBinding.contractAddress;
+const sepoliaPaths = {
   config: '/ethereum/dmx-sale/config',
   inventory: '/ethereum/dmx-sale/inventory',
 } as const;
+
+const mainnetPaths = {
+  config: '/ethereum/dmx-sale/mainnet/config',
+  inventory: '/ethereum/dmx-sale/mainnet/inventory',
+} as const;
+
+export function dmxSalePaths(chainId: DmxSaleChainId) {
+  return chainId === 1 ? mainnetPaths : sepoliaPaths;
+}
 
 export const DMX_SALE_PRICE_WEI = '1000000000000000';
 export const DMX_SALE_MAX_QUANTITY = 15;
@@ -13,13 +26,14 @@ export function validDmxUnitPrice(value: unknown, saleOpen: boolean): value is s
 }
 
 export type DmxSaleConfig = {
-  chainId: 11155111;
+  chainId: DmxSaleChainId;
   collectionAddress: string;
   controllerAddress: string | null;
   priceWei: string;
   maxQuantity: number;
   remaining: number;
   saleOpen: boolean;
+  hasPurchases?: boolean;
 };
 
 export type DmxSaleInventory = { items: { tokenId: number }[]; nextCursor: string | null; observedBlock: number };

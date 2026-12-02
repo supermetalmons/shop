@@ -3,7 +3,7 @@ import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
 import type { EthereumStats } from '../../../../shared/ethereum/api.js';
 import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_RELICS } from '../../../../shared/ethereum/protocol.js';
 import { dmxSaleCacheName, readDmxSaleConfig, saleConfig } from './dmxSaleState.js';
-import type { DmxSaleConfig } from '../../../../shared/ethereum/dmxSale.js';
+import type { DmxSaleChainId, DmxSaleConfig } from '../../../../shared/ethereum/dmxSale.js';
 import { EthereumApiError } from './ethereumError.js';
 import { ethereumProviderApiError, ethereumProviderBudget, withEthereumProvider } from './ethereumProvider.js';
 import type { ProviderBudgetClient } from './ethereumProviderBudget.js';
@@ -21,9 +21,9 @@ export class EthereumPublicReadCacheObject extends DurableObject<Env> {
   private cacheCounts = { hit: 0, fill: 0, coalesced: 0, capacity: 0 };
   private nextCacheReportMs = Date.now() + 60_000;
 
-  dmxSaleConfig(): Promise<EthereumPublicReadCacheResult<DmxSaleConfig>> {
+  dmxSaleConfig(chainId: DmxSaleChainId = 11155111): Promise<EthereumPublicReadCacheResult<DmxSaleConfig>> {
     return this.result(async () => {
-      const base = saleConfig(this.env);
+      const base = saleConfig(this.env, chainId);
       const key = dmxSaleCacheName(base);
       if (!base.controllerAddress || !this.ctx.id.equals(this.env.ETHEREUM_PUBLIC_READ_CACHE.idFromName(key))) {
         throw new EthereumApiError('failed-precondition', 'DMX sale cache scope changed.');
@@ -31,7 +31,7 @@ export class EthereumPublicReadCacheObject extends DurableObject<Env> {
       return this.cache.read(key, 3000, signal => withEthereumReadProvider({
         env: this.env, signal, fetch: (input, init) => fetch(input, init),
         config: { chainId: base.chainId, enabled: true, contractAddress: base.collectionAddress },
-      }, selected => readDmxSaleConfig(selected, base)));
+      }, selected => readDmxSaleConfig(selected, base, this.env.ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH)));
     });
   }
 

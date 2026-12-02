@@ -1,27 +1,29 @@
 import { type ComponentProps, type ReactNode, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ethereumAssetId, formatEtherAmount } from '../../shared/ethereum/protocol';
-import { DMX_SALE_MAX_QUANTITY, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
+import { DMX_SALE_MAX_QUANTITY, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { MintPanelFrame, MintPanelPurchaseFooter, MintPanelTitle, MintQuantityControl } from '../components/MintPanel';
 import { MintPanelActions } from '../components/MintPanelActions';
 import { resolveUpcomingDropRouteByPath } from '../lib/dropConfig';
 import { ShopInventorySection } from '../shop/ui/ShopInventorySection';
 import type { InventoryItem } from '../types';
 import { EthereumWalletPicker } from './EthereumWalletPicker';
-import { dmxTrackingLifetime, dmxPurchaseKey, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, fetchDmxSaleConfig, readDmxOwned, readDmxPurchase, reconcileDmxOwnership, persistDmxReceipt } from './dmxSale';
+import { dmxControllerScope, dmxSaleConfigKey, dmxTrackingLifetime, dmxPurchaseKey, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, readDmxOwned, readDmxPurchase, reconcileDmxOwnership, persistDmxReceipt } from './dmxSale';
+import { dmxSaleConfigQuery } from './useDmxSaleConfig';
 import { subscribeEthereumStorage, withDmxJournalLock, writeEthereumStorage } from './state';
 import type { EthereumWallet } from './useEthereum111k';
 import { ethereumWalletActionChanged, useEthereumWalletAction } from './useEthereumWalletAction';
 import { hasDmxIntent, subscribeDmxIntent, submitDmxPurchase } from './dmxSubmission';
 import { ethereumAddress, ethereumWalletError } from './wallet';
 
-const dropId = 'divination_machina_x_testnet';
 const cover = resolveUpcomingDropRouteByPath('/divination_machina_x')!;
 const formId = 'dmx-sale-mint';
-const configKey = ['dmx-sale', 'config'] as const;
 const priceChanged = 'The mint price changed. Review the updated price and choose Mint again.';
 
 type Props = {
+  chainId: DmxSaleChainId;
+  config: DmxSaleConfig | undefined;
+  configError: boolean;
   wallet: EthereumWallet;
   header: ReactNode;
   inventory: ComponentProps<typeof ShopInventorySection>;
@@ -31,14 +33,12 @@ type Props = {
 };
 type PurchaseIntent = { config: DmxSaleConfig; quantity: number };
 
-export default function DmxSalePage({ wallet, header, inventory, suspended, blocked, showToast }: Props) {
+export default function DmxSalePage({ chainId, config, configError, wallet, header, inventory, suspended, blocked, showToast }: Props) {
   const client = useQueryClient();
   const [selectedQuantity, setQuantity] = useState(1);
-  const configQuery = useQuery({ queryKey: configKey, queryFn: ({ signal }) => fetchDmxSaleConfig(signal),
-    refetchInterval: 20_000, retry: 1 });
-  const config = configQuery.data;
+  const configKey = dmxSaleConfigKey(chainId);
   const owner = ethereumAddress(wallet.address);
-  const scope = owner && config?.controllerAddress ? `dmx-sale:${config.chainId}:${config.collectionAddress}:${config.controllerAddress}:${owner}` : null;
+  const scope = owner && config?.controllerAddress ? `${dmxControllerScope(config)}:${owner}` : null;
   const inventoryKey = useMemo(() => ['dmx-sale', 'inventory', scope] as const, [scope]);
   const receiptKey = useMemo(() => ['dmx-sale', 'receipts', scope] as const, [scope]);
   const writingPollResult = useRef(false);
@@ -96,7 +96,7 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
       let previous = readDmxOwned(scope!);
       let expected = expectedIds(previous, dmxPurchases(scope!));
       for (let pass = 0; ; pass++) {
-        const snapshot = await fetchDmxInventory(owner!, expected, signal);
+        const snapshot = await fetchDmxInventory(owner!, expected, signal, chainId);
         const covered = new Set([...expected, ...snapshot.ids]);
         const ids = await withDmxJournalLock(scope!, () => {
           const latest = readDmxOwned(scope!);
@@ -192,7 +192,7 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
     if (recoverOnly) setRecovering(true);
     try {
       const checkQuote = () => {
-        const latest = client.getQueryData<DmxSaleConfig>(configKey);
+        const latest = client.getQueryData<DmxSaleConfig | null>(configKey);
         if (current.current.wallet.provider !== submittingWallet.provider || current.current.wallet.address !== submittingWallet.address) {
           throw new Error('Your Ethereum wallet changed. Try again.');
         }
@@ -207,7 +207,7 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
       };
       if (!recoverOnly) {
         checkQuote();
-        await client.fetchQuery({queryKey: configKey, queryFn: ({signal}) => fetchDmxSaleConfig(signal), staleTime: 0, retry: false});
+        await client.fetchQuery({...dmxSaleConfigQuery(chainId), retry: false});
         checkQuote();
       }
       const sent = await submitDmxPurchase({ scope: walletScope, recoverOnly, config: intent.config, quantity: intent.quantity, wallet: () => current.current.wallet,
@@ -261,11 +261,11 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
     submit: (intent, options) => options.submit(intent),
     connectionError: 'Couldn’t connect your Ethereum wallet.',
   });
-  const error = action.error || wallet.error || (configQuery.isError && !config ? 'Couldn’t load this card sale.' : null)
+  const error = action.error || wallet.error || (configError && !config ? 'Couldn’t load this card sale.' : null)
     || (owned.isError && !owned.data ? 'Couldn’t load your cards.' : null);
   useEffect(() => { if (error) showToast(error); }, [error, showToast]);
   const cards = useMemo<InventoryItem[]>(() => config ? (owned.data ?? []).map(tokenId => ({
-    id: ethereumAssetId(config.chainId, config.collectionAddress, String(tokenId)), dropId, kind: 'dude',
+    id: ethereumAssetId(config.chainId, config.collectionAddress, String(tokenId)), dropId: config.chainId === 1 ? 'divination_machina_x' : 'divination_machina_x_testnet', kind: 'dude',
     name: `Card #${tokenId}`, image: `https://cdn.lil.org/nft/dmx/cards/${tokenId}.png`,
   })) : [], [config, owned.data]);
   const displayOnlyIds = useMemo(() => new Set(cards.map(item => item.id)), [cards]);
@@ -273,7 +273,7 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
   const connectForInventory = Boolean(!owner && config?.controllerAddress && (!config.saleOpen || config.remaining === 0));
   const actionDisabled = recoveryNeeded ? blocked || suspended || recovering || action.pending : connectForInventory ? blocked || suspended || !wallet.ready || wallet.status !== 'disconnected' : disabled;
   const label = `${quantity} ${quantity === 1 ? 'card' : 'cards'}`;
-  const status = !config ? (configQuery.isError ? 'Unavailable' : 'Loading…') : !config.controllerAddress ? 'Mint unavailable'
+  const status = !config ? (configError ? 'Unavailable' : 'Loading…') : !config.controllerAddress ? 'Mint unavailable'
     : config.remaining === 0 ? 'Sold out' : !config.saleOpen ? 'Minting is paused' : `${config.remaining} left`;
 
   return <>

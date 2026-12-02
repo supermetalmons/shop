@@ -39,13 +39,15 @@ export function parseArguments(argv) {
       options[name] = true;
       continue;
     }
-    assert.ok(['--network', '--directory', '--collection-directory', '--renderer-directory', '--maximum-fee-wei', '--collection-metadata',
+    assert.ok(['--network', '--directory', '--collection-directory', '--renderer-directory', '--maximum-fee-wei', '--collection-metadata', '--controller-evidence',
       '--keystore', '--password-file'].includes(name) && args[index] && !options[name], 'Invalid or repeated option');
     options[name] = args[index++];
   }
   assert.ok(Object.hasOwn(NETWORKS, options['--network']), 'An explicit mainnet or sepolia network is required');
   assert.ok(options['--directory']?.trim(), 'An explicit private activation directory is required');
   if (options['--collection-metadata']) assert.ok(options['--historical'], '--collection-metadata requires verify --historical');
+  if (options['--controller-evidence']) assert.ok(options['--network'] === 'mainnet' && ['prepare', 'verify'].includes(command),
+    '--controller-evidence is valid only for mainnet prepare or verify');
   for (const name of ['--collection-directory', '--renderer-directory', '--maximum-fee-wei']) {
     assert.ok(command === 'prepare' ? options[name] : !options[name], name + ' is required only for prepare');
   }
@@ -137,6 +139,76 @@ async function collectionProof(release, rpc) {
   }
 }
 
+function mainnetControllerPin(report, scope) {
+  assert.equal(report?.verifiedCompiledRuntime, true, 'Verified controller deployment evidence is required');
+  assert.equal(report.chainId, 1, 'Controller evidence is not for mainnet');
+  assert.equal(address(report.collection), scope.collection, 'Controller evidence belongs to another collection');
+  assert.equal(address(report.admin), scope.owner, 'Controller evidence names a different administrator');
+  const controller = address(report.controller);
+  assert.ok(controller !== ZERO && controller !== scope.collection && controller !== scope.owner, 'Invalid mainnet controller');
+  assert.match(report.runtimeHash, /^0x[0-9a-f]{64}$/i, 'Invalid controller runtime hash');
+  const step = name => {
+    const tx = report.transactions?.[name];
+    assert.ok(Number.isSafeInteger(tx?.block) && tx.block > 0, 'Missing controller ' + name + ' block');
+    assert.match(tx.hash, /^0x[0-9a-f]{64}$/i, 'Missing controller ' + name + ' transaction hash');
+    assert.match(tx.blockHash, /^0x[0-9a-f]{64}$/i, 'Missing controller ' + name + ' block hash');
+    return {hash: tx.hash.toLowerCase(), block: tx.block, blockHash: tx.blockHash.toLowerCase()};
+  };
+  return {chainId: 1, collection: scope.collection, admin: scope.owner, controller, runtimeHash: report.runtimeHash.toLowerCase(),
+    transactions: {deploy: step('deploy'), accept: step('accept')}};
+}
+
+const controllerEvidenceHash = ({chainId, collection, admin, controller, runtimeHash, transactions}) =>
+  sha256(json({chainId, collection, admin, controller, runtimeHash, transactions}));
+
+export async function verifyControllerHandoff(pin, rpc) {
+  assert.equal(pin.chainId, 1);
+  assert.equal(quantity(await rpc('eth_chainId', [])), 1n, 'Wrong mainnet handoff chain');
+  const head = await rpc('eth_getBlockByNumber', ['latest', false]);
+  const prove = async (name, target) => {
+    const ref = pin.transactions[name];
+    const tag = '0x' + ref.block.toString(16);
+    const [receipt, tx, block] = await Promise.all([rpc('eth_getTransactionReceipt', [ref.hash]),
+      rpc('eth_getTransactionByHash', [ref.hash]), rpc('eth_getBlockByNumber', [tag, false])]);
+    assert.ok(receipt?.status === '0x1' && receipt.transactionHash === ref.hash && receipt.blockNumber === tag &&
+      receipt.blockHash === ref.blockHash && receipt.from?.toLowerCase() === pin.admin &&
+      (target ? receipt.to?.toLowerCase() === target : receipt.to === null), 'Invalid mainnet controller ' + name + ' receipt');
+    assert.ok(tx?.hash === ref.hash && tx.blockHash === ref.blockHash && tx.blockNumber === tag && quantity(tx.chainId) === 1n &&
+      tx.from?.toLowerCase() === pin.admin && quantity(tx.value) === 0n && (target ? tx.to?.toLowerCase() === target : tx.to === null),
+    'Invalid mainnet controller ' + name + ' transaction');
+    assert.ok(block?.hash === ref.blockHash && block.number === tag && quantity(head.number) >= BigInt(ref.block) + 2n,
+      'Controller ' + name + ' needs three canonical confirmations');
+    const index = quantity(receipt.transactionIndex);
+    assert.ok(tx.transactionIndex === receipt.transactionIndex && Array.isArray(block.transactions) &&
+      block.transactions[Number(index)] === ref.hash, 'Controller transaction index differs from the canonical block');
+    if (target) {
+      assert.equal(tx.input, encodeCall('acceptCollectionOwnership()', [], []), 'Unexpected controller handoff calldata');
+      const topics = [topic('OwnershipTransferred(address,address)'), encodeAbi(['address'], [pin.admin]), encodeAbi(['address'], [pin.controller])];
+      assert.ok(receipt.logs?.some(log => log.address?.toLowerCase() === pin.collection && !log.removed && log.data === '0x' &&
+        log.transactionHash === ref.hash && log.blockHash === ref.blockHash && log.blockNumber === tag &&
+        log.transactionIndex === receipt.transactionIndex && log.topics?.length === topics.length && topics.every((value, i) => log.topics[i]?.toLowerCase() === value)), 'Missing collection ownership handoff event');
+    } else {
+      assert.equal(receipt.contractAddress?.toLowerCase(), pin.controller, 'Controller CREATE address differs');
+    }
+    assert.equal(hashHex(await rpc('eth_getCode', [pin.controller, tag])), pin.runtimeHash, 'Controller runtime differs from verified evidence');
+    return index;
+  };
+  const {deploy, accept} = pin.transactions;
+  const [creationIndex, handoffIndex] = await Promise.all([prove('deploy', null), prove('accept', pin.controller)]);
+  assert.ok(deploy.block < accept.block || deploy.block === accept.block && creationIndex < handoffIndex,
+    'Controller handoff must follow deployment');
+  const tag = '0x' + accept.block.toString(16);
+  const read = async (to, signature) => address(decodeReturn(['address'], await rpc('eth_call', [{to, data: encodeCall(signature, [], [])}, tag]))[0]);
+  const settled = await Promise.all([read(pin.collection, 'owner()'), read(pin.collection, 'pendingOwner()'),
+    read(pin.controller, 'owner()'), read(pin.controller, 'pendingOwner()'), read(pin.controller, 'collection()')]);
+  assert.deepEqual(settled, [pin.controller, ZERO, pin.admin, ZERO, pin.collection], 'Unexpected mainnet controller handoff state');
+  await Promise.all([deploy, accept].map(async ref => {
+    const block = await rpc('eth_getBlockByNumber', ['0x' + ref.block.toString(16), false]);
+    assert.equal(block?.hash, ref.blockHash, 'Controller handoff evidence reorganized');
+  }));
+  return handoffIndex;
+}
+
 export async function readState(rpc, collection, block = 'latest', controllerPin) {
   const head = await rpc('eth_getBlockByNumber', [block, false]);
   assert.match(head?.hash, /^0x[0-9a-f]{64}$/i, 'Invalid state block');
@@ -179,11 +251,15 @@ function assertState(state, manifest, renderer, controller = manifest.controller
 function validateManifest(manifest, deps) {
   assert.ok(manifest?.version === 1 || manifest?.version === 2, 'Missing activation manifest');
   if (manifest.version === 2) {
-    assert.ok(deps.controllerPin && manifest.network === 'sepolia' && manifest.chainId === 11155111 &&
-      manifest.controller === deps.controllerPin.controller && manifest.collection === deps.controllerPin.collection &&
-      manifest.owner === deps.controllerPin.admin && manifest.controllerRuntimeHash === deps.controllerPin.runtimeHash,
-    'Controller activation differs from the verified Sepolia sale');
-  } else assert.ok(!Object.hasOwn(manifest, 'controller') && !Object.hasOwn(manifest, 'controllerRuntimeHash'), 'Unexpected legacy activation controller');
+    const pin = deps.controllerPin;
+    assert.ok(pin && manifest.controller === pin.controller && manifest.collection === pin.collection && manifest.owner === pin.admin &&
+      manifest.controllerRuntimeHash === pin.runtimeHash, 'Controller activation differs from the verified sale');
+    if (manifest.network === 'mainnet') {
+      assert.ok(manifest.chainId === 1 && pin.chainId === 1 && manifest.controllerEvidenceSha256 === controllerEvidenceHash(pin),
+        'Controller activation differs from its verified mainnet handoff');
+    } else assert.ok(manifest.network === 'sepolia' && manifest.chainId === 11155111, 'Wrong controller activation network');
+  } else assert.ok(!['controller', 'controllerRuntimeHash', 'controllerEvidenceSha256'].some(key => Object.hasOwn(manifest, key)),
+    'Unexpected legacy activation controller');
   for (const field of ['network', 'chainId', 'collection', 'owner', 'nextRenderer', 'collectionReleaseSha256', 'rendererReleaseSha256']) {
     assert.equal(manifest[field], deps.scope[field], 'Frozen activation identity changed: ' + field);
   }
@@ -267,7 +343,8 @@ export async function runActivation(command, options, deps) {
     assert.equal(state.pendingOwner, ZERO, 'Pending collection ownership transfer');
     assert.notEqual(state.renderer, deps.scope.nextRenderer, 'Renderer is already active; recover its activation evidence');
     assert.ok(positive(options.feeCeilingWei), 'A positive activation fee ceiling is required');
-    const route = routed ? { version: 2, controller: state.owner, controllerRuntimeHash: deps.controllerPin.runtimeHash } : { version: 1 };
+    const route = routed ? { version: 2, controller: state.owner, controllerRuntimeHash: deps.controllerPin.runtimeHash,
+      ...(deps.scope.chainId === 1 ? {controllerEvidenceSha256: controllerEvidenceHash(deps.controllerPin)} : {}) } : { version: 1 };
     const request = requestFor({ ...deps.scope, ...route, data: dataFor(deps.scope.nextRenderer) });
     assert.equal(await deps.rpc('eth_call', [request, 'latest']), '0x', 'Renderer activation simulation failed');
     const allowance = deploymentGas(await deps.rpc('eth_estimateGas', [request]), await deps.rpc('eth_gasPrice', []), options.feeCeilingWei);
@@ -322,18 +399,28 @@ export async function runActivation(command, options, deps) {
   assert.equal(transaction.blockNumber, receipt.blockNumber, 'Activation transaction height differs');
   const confirmations = quantity(head.number) - quantity(receipt.blockNumber) + 1n;
   assert.ok(confirmations >= 3n, 'Renderer activation needs three canonical confirmations');
-  assert.equal((await deps.rpc('eth_getBlockByNumber', [receipt.blockNumber, false]))?.hash, receipt.blockHash, 'Activation receipt is no longer canonical');
+  const activationBlock = await deps.rpc('eth_getBlockByNumber', [receipt.blockNumber, false]);
+  assert.equal(activationBlock?.hash, receipt.blockHash, 'Activation receipt is no longer canonical');
   verifyEvents(receipt.logs, manifest);
-  let subsequentController;
-  for (const tag of [receipt.blockNumber, 'latest']) {
-    const state = await deps.state(tag);
-    const pin = deps.controllerPin;
-    if (tag === 'latest' && manifest.version === 1 && manifest.network === 'sepolia' && manifest.chainId === 11155111 &&
-      pin?.collection === manifest.collection && pin.admin === manifest.owner && state.owner === pin.controller &&
-      quantity(receipt.blockNumber) < BigInt(pin.transactions.accept.block)) subsequentController = pin.controller;
-    assertState(state, manifest, manifest.nextRenderer, subsequentController);
-    verifyFrozenCollectionMetadata(state.uri, manifest, deps.collectionMetadata, liveBytes ?? frozenBytes);
+  const activated = await deps.state(receipt.blockNumber);
+  const pin = deps.controllerPin;
+  const accepted = pin?.transactions?.accept;
+  const directHandoff = manifest.version === 1 && accepted && pin.collection === manifest.collection && pin.admin === manifest.owner &&
+    ((manifest.chainId === 1 && pin.chainId === 1) || manifest.chainId === 11155111);
+  let inHandoffBlock = false;
+  if (directHandoff && manifest.chainId === 1 && receipt.blockHash === accepted.blockHash) {
+    const index = quantity(receipt.transactionIndex);
+    assert.ok(transaction.transactionIndex === receipt.transactionIndex && Array.isArray(activationBlock.transactions) &&
+      activationBlock.transactions[Number(index)] === receipt.transactionHash, 'Historical activation index differs from the canonical block');
+    inHandoffBlock = index < pin.handoffIndex;
   }
+  assertState(activated, manifest, manifest.nextRenderer, inHandoffBlock ? pin.controller : manifest.controller);
+  verifyFrozenCollectionMetadata(activated.uri, manifest, deps.collectionMetadata, liveBytes ?? frozenBytes);
+  const latest = await deps.state('latest');
+  const subsequentController = directHandoff && latest.owner === pin.controller &&
+    (quantity(receipt.blockNumber) < BigInt(accepted.block) || inHandoffBlock) ? pin.controller : undefined;
+  assertState(latest, manifest, manifest.nextRenderer, subsequentController);
+  verifyFrozenCollectionMetadata(latest.uri, manifest, deps.collectionMetadata, liveBytes ?? frozenBytes);
   assert.equal((await deps.rpc('eth_getBlockByNumber', [receipt.blockNumber, false]))?.hash, receipt.blockHash, 'Activation verification encountered a reorg');
   const result = { verified: true, network: manifest.network, chainId: manifest.chainId, collection: manifest.collection,
     owner: manifest.owner, previousRenderer: manifest.previousRenderer, nextRenderer: manifest.nextRenderer,
@@ -346,7 +433,8 @@ export async function runActivation(command, options, deps) {
   Object.assign(result, metadataPins(manifest));
   if (manifest.expectedCollectionUri) result.metadataEvidence = historical ? 'frozen-publication' : 'live-and-frozen-publication';
   if (manifest.expectedCollectionUri && !storedBody && liveBytes) result.collectionMetadataBase64 = liveBytes.toString('base64');
-  if (manifest.version === 2) Object.assign(result, {controller: manifest.controller, controllerRuntimeHash: manifest.controllerRuntimeHash});
+  if (manifest.version === 2) Object.assign(result, {controller: manifest.controller, controllerRuntimeHash: manifest.controllerRuntimeHash,
+    ...(manifest.controllerEvidenceSha256 ? {controllerEvidenceSha256: manifest.controllerEvidenceSha256} : {})});
   assert.ok(BigInt(result.actualFeeWei) <= BigInt(manifest.maximumFeeWei), 'Actual activation fee exceeds frozen allowance');
   if (historical) deps.save('activation-recheck.json', result);
   else deps.save('activation.json', result, true);
@@ -371,7 +459,7 @@ export async function main(argv = process.argv.slice(2)) {
       owner: collection.manifest.admin, nextRenderer: renderer.manifest.contractAddress,
       ...metadataPins(renderer.manifest), expectedCollectionImage,
       collectionReleaseSha256: releaseHash(collection), rendererReleaseSha256: releaseHash(renderer) };
-    const controllerPin = scope.chainId === sepoliaSale.chainId && scope.collection === sepoliaSale.collection ? sepoliaSale : null;
+    let controllerPin = scope.chainId === sepoliaSale.chainId && scope.collection === sepoliaSale.collection ? sepoliaSale : null;
     const endpoint = (network === 'mainnet' ? process.env.ETHEREUM_TAROT_MAINNET_RPC_URL : process.env.ETHEREUM_TAROT_RPC_URL) ||
       (process.env.ALCHEMY_API_KEY ? 'https://eth-' + network + '.g.alchemy.com/v2/' + encodeURIComponent(process.env.ALCHEMY_API_KEY) : null);
     assert.ok(endpoint && new URL(endpoint).protocol === 'https:', 'An HTTPS RPC is required for the activation network');
@@ -382,6 +470,25 @@ export async function main(argv = process.argv.slice(2)) {
       assert.ok(response.ok && !body.error && Object.hasOwn(body, 'result'), 'Activation RPC failed: ' + method);
       return body.result;
     };
+    if (network === 'mainnet') {
+      const files = privateFiles(directory);
+      const frozen = files.read('controller-handoff.json');
+      let selected = frozen;
+      if (options['--controller-evidence']) {
+        const file = options['--controller-evidence'];
+        const stat = fs.lstatSync(file);
+        assert.ok(stat.isFile() && stat.size > 0 && stat.size < 1_048_576, 'Invalid controller evidence file');
+        selected = mainnetControllerPin(JSON.parse(fs.readFileSync(file, 'utf8')), scope);
+        if (frozen) assert.deepEqual(selected, frozen, 'Controller handoff differs from frozen activation evidence');
+      }
+      if (selected) {
+        assert.equal(selected.collection, scope.collection, 'Frozen controller belongs to another collection');
+        assert.equal(selected.admin, scope.owner, 'Frozen controller administrator changed');
+        const handoffIndex = await verifyControllerHandoff(selected, rpc);
+        controllerPin = {...selected, handoffIndex};
+        if (command === 'prepare') files.save('controller-handoff.json', selected, true);
+      }
+    }
     let collectionMetadataBytes;
     if (options['--collection-metadata']) {
       const stat = fs.lstatSync(options['--collection-metadata']);
