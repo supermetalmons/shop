@@ -320,6 +320,81 @@ test('the four mainnet steps remain closed and verification waits for finality w
   assert.deepEqual([...f.store.records], before);
 });
 
+test('completed verification retains the finalized anchor and also reports checked latest state', async () => {
+  const f = await prepared();
+  for (const name of mainnetReleaseSteps) await f.runner.runStep(name);
+  f.state.finalized = f.state.transactions.get('allocator').block;
+  const before = structuredClone([...f.store.records]);
+  const result = await f.runner.verify();
+  assert.equal(result.complete, true);
+  assert.equal(result.allFinalized, true);
+  assert.equal(result.block, Number(f.state.finalized));
+  assert.equal(result.blockHash, hash(f.state.finalized));
+  assert.equal(result.latestState.block, Number(f.state.head));
+  assert.equal(result.latestState.blockHash, hash(f.state.head));
+  assert.ok(result.latestState.block > result.block);
+  assert.equal(result.latestState.saleOpen, false);
+  assert.equal(result.latestState.remaining, 499);
+  assert.deepEqual([...f.store.records], before);
+});
+
+test('a finalized closed release cannot hide a more recent opening, inventory or control change', async () => {
+  for (const [target, index, value] of [['controller', 6, true], ['controller', 5, 498n],
+    ['controller', 7, collection], ['controller', 8, 1n], ['collection', 0, allocator], ['collection', 4, true]]) {
+    const f = await prepared();
+    for (const name of mainnetReleaseSteps) await f.runner.runStep(name);
+    f.state.finalized = f.state.transactions.get('allocator').block;
+    const {latestState: _latestState, ...historical} = await f.runner.verify();
+    f.store.save('closed-complete', historical);
+    const before = structuredClone([...f.store.records]);
+    const {source, artifact} = f.runner.source();
+    const read = f.client.multicall;
+    f.client.multicall = async args => {
+      const values = await read(args);
+      const selected = target === 'collection' ? collection : source.address;
+      if (args.blockNumber > f.state.finalized && args.contracts[0].address === selected) {
+        values[index] = value;
+      }
+      return values;
+    };
+    assert.equal((await f.runner.state(source, artifact, 'allocator',
+      {number: f.state.finalized, hash: hash(f.state.finalized), timestamp: 2_000_000_000n})).saleOpen, false);
+    await assert.rejects(f.runner.verify());
+    assert.deepEqual([...f.store.records], before);
+    assert.deepEqual([f.state.signCalls, f.state.broadcasts], [4, 4]);
+  }
+});
+
+test('completed verification refuses a latest head older than its finalized state anchor', async () => {
+  const f = await prepared();
+  for (const name of mainnetReleaseSteps) await f.runner.runStep(name);
+  f.state.finalized = f.state.transactions.get('allocator').block;
+  const read = f.client.getBlock;
+  f.client.getBlock = async args => {
+    if (args.blockTag === 'latest') return read({blockNumber: f.state.finalized - 1n});
+    return read(args);
+  };
+  await assert.rejects(f.runner.verify(), /precedes the finalized/);
+});
+
+test('completed verification rechecks the latest snapshot after all reads finish', async () => {
+  const f = await prepared();
+  for (const name of mainnetReleaseSteps) await f.runner.runStep(name);
+  f.state.finalized = f.state.transactions.get('allocator').block;
+  let changed = false;
+  const readBalance = f.client.getBalance;
+  const readBlock = f.client.getBlock;
+  f.client.getBalance = async args => {
+    if (args.address === allocator) changed = true;
+    return readBalance(args);
+  };
+  f.client.getBlock = async args => {
+    const block = await readBlock(args);
+    return changed && args.blockNumber === f.state.head ? {...block, hash: hash(999)} : block;
+  };
+  await assert.rejects(f.runner.verify(), /reorganized/);
+});
+
 test('interrupted deployment resumes its durable signed bytes without another signature or controller', async () => {
   const f = await prepared();
   f.state.interruptAfterSigning = true;

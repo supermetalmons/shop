@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "chainId": 1,
+  "contractName": "DMXSaleControllerV2",
+  "controller": "0x710028a55e9c7170f2ba5b95ddcd73f7a1da9f53",
+  "collection": "0xe7801065a91aa8e472dffe893dfb29d2c3d4798a",
+  "controllerOwner": "0xd58d143ca63d9baccc33fdf69ea203f59c58ae93",
+  "collectionOwner": "0x710028a55e9c7170f2ba5b95ddcd73f7a1da9f53",
+  "allocationOperator": "0x213d86938f60bc6ec7b102400dca89dd3f26ebf9",
+  "unitPriceWei": "120000000000000000",
+  "maxQuantity": 15,
+  "initialReservedCards": 499,
+  "remaining": 499,
+  "allocatedCount": 0,
+  "saleOpen": false,
+  "publicOpeningPerformed": false,
+  "allocatorFundingDeferred": true,
+  "allocatorBalanceWei": "0",
+  "quoteSigner": "0xef2dce4856be44b2061251c0286791d0e66331e9",
+  "renderer": "0xbf5c6c8cbf0fb2ce37f5315092148ab2fc95681c",
+  "mintingPaused": false,
+  "redemptionsPaused": true,
+  "allTransactionsFinalized": true,
+  "deploymentBlock": 26544671,
+  "deploymentBlockHash": "0xa0f76b15ec9dea5052a3c951f76c09afd8e10332b4f2e9c8ca4e5e8f488299f2",
+  "runtimeKeccak256": "0xc9bcb896be7e9e8201afa580f6cd91d5e844005897a85237de5b599993f5f0b7",
+  "acceptedControllerSourceSha256": "5532fafc5cf60da4be8e0b59523fbcf1ab69232118845e547ae2be1329686a69",
+  "artifactSha256": "4cea9d67cf4af1a9958171b8670a9ca9670e5885a519e6d13be0ee00ad10d9eb",
+  "standardInputSha256": "7f53bcddc98d5453a4421229f63e5a69f5bbb42d3f95b67219a0764fe15f18d4",
+  "maximumOperationFeeWei": "2100000000000000",
+  "frozenAggregateMaximumFeeWei": "1631169178321998",
+  "actualFeeWei": "682714085094454",
+  "transactions": {
+    "deploy": {
+      "hash": "0x36ed3201617f4373900bb1fa5291cc546432d443592a6e5922d22b3091ef5c8f",
+      "nonce": 68,
+      "block": 26544671,
+      "blockHash": "0xa0f76b15ec9dea5052a3c951f76c09afd8e10332b4f2e9c8ca4e5e8f488299f2",
+      "gasUsed": "4024656",
+      "effectiveGasPriceWei": "164725428",
+      "feeWei": "662963182152768",
+      "finalized": true
+    },
+    "nominate": {
+      "hash": "0x0f06e581e140ab985976765ebc0eff5b84a212cdc2c24459ff499d7f9cfe200e",
+      "nonce": 69,
+      "block": 26544676,
+      "blockHash": "0x6d92d4ad4c7ff8f606d01f1dabe73ecb07b997fa94517320aeadf4e15802d58c",
+      "gasUsed": "47843",
+      "effectiveGasPriceWei": "157765894",
+      "feeWei": "7547993666642",
+      "finalized": true
+    },
+    "accept": {
+      "hash": "0xab12581bf6485be2944a402c2cc4a7c17878a10ee24cff313fd39a795b90f981",
+      "nonce": 70,
+      "block": 26544680,
+      "blockHash": "0x7ca318ad0329ce373ace9276cdb8de5cb8db689d7fe58c8c96a52598c21902f7",
+      "gasUsed": "33513",
+      "effectiveGasPriceWei": "148847716",
+      "feeWei": "4988333506308",
+      "finalized": true
+    },
+    "allocator": {
+      "hash": "0x2b01ef38c09f370b9e63eef79fa5e23c093fba78a9bf3ab452b724c6ef18f1c4",
+      "nonce": 71,
+      "block": 26544685,
+      "blockHash": "0x10960d7f3e7ae22d6971116509f616c7d51e0ac218920c82e22e1431ce98a329",
+      "gasUsed": "47392",
+      "effectiveGasPriceWei": "152231933",
+      "feeWei": "7214575768736",
+      "finalized": true
+    }
+  },
+  "latestClosedState": {
+    "block": 26544886,
+    "blockHash": "0xe765a0574a50a1cc298034dbd1a5e50f05ba5d9436cfaa072583fde7592277d6",
+    "timestamp": 1796244011,
+    "saleOpen": false,
+    "remaining": 499,
+    "allocatedCount": 0
+  },
+  "closedCallSimulations": [
+    {
+      "function": "buy",
+      "error": "SaleClosed",
+      "readOnlySimulation": true
+    },
+    {
+      "function": "allocatePaidOrder",
+      "error": "SaleClosed",
+      "readOnlySimulation": true
+    }
+  ]
+}

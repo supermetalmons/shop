@@ -35,6 +35,8 @@
     "dmx-sale:mainnet-v2-fork": "node --import tsx scripts/dmx-sale/mainnet-v2-fork.mjs",
     "dmx-sale:mainnet-acceptance": "node --import tsx scripts/dmx-sale/mainnet-acceptance.mjs",
     "dmx-sale:mainnet-source": "node --import tsx scripts/dmx-sale/mainnet-source.mjs",
+    "dmx-sale:mainnet-browser": "node --import tsx scripts/dmx-sale/mainnet-browser-smoke.mjs",
+    "dmx-sale:mainnet-observe": "node --import tsx scripts/dmx-sale/mainnet-observe.mjs",
     "dmx-sale:stripe-smoke": "node scripts/dmx-sale/stripe-browser-smoke.mjs",
     "dmx-sale:stripe-acceptance": "node --import tsx scripts/dmx-sale/stripe-live-acceptance.mjs",
     "dmx-sale:native-acceptance": "node scripts/dmx-sale/native-smoke.mjs",

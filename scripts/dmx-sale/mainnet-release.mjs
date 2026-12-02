@@ -245,8 +245,12 @@ export class MainnetClosedRelease {
     }
     const block = await this.client.getBlock({blockTag: allFinalized ? 'finalized' : 'latest'});
     const state = await this.state(source, artifact, through, block);
+    const latest = allFinalized ? await this.client.getBlock({blockTag: 'latest'}) : block;
+    assert.ok(latest.number >= block.number, 'Latest mainnet state precedes the finalized verification anchor');
+    const latestState = allFinalized ? await this.state(source, artifact, through, latest) : state;
     const balance = await this.client.getBalance({address: source.allocator, blockNumber: block.number});
-    return this.summary(source, {...state, controller: source.address, allFinalized, transactions,
+    await Promise.all([sameBlock(this.client, block), ...(allFinalized ? [sameBlock(this.client, latest)] : [])]);
+    return this.summary(source, {...state, latestState, controller: source.address, allFinalized, transactions,
       allocatorBalanceWei: balance.toString(), complete: allFinalized && through === 'allocator',
       actualFeeWei: Object.values(transactions).reduce((sum, proof) => sum + BigInt(proof.feeWei), 0n).toString()});
   }

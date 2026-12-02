@@ -7,7 +7,7 @@ import {getContractAddress} from 'viem';
 import {STRIPE_CHECKOUT_OPERATION_HEADER} from '../../shared/contracts.ts';
 import {mainnetSaleRevokedAtMs} from '../../shared/ethereum/dmxMainnetClaimFence.ts';
 import binding from '../../releases/dmx-mainnet-v1/credential-binding.json' with {type: 'json'};
-import {closedAcceptanceJournal, closedMainnetIdentity, closedMainnetSamples, MainnetClosedAcceptance} from './mainnet-acceptance.mjs';
+import {closedAcceptanceJournal, closedMainnetIdentity, closedMainnetSamples, MainnetClosedAcceptance, validateMainnetApiDeployment} from './mainnet-acceptance.mjs';
 import {acceptedV2SourceSha256, mainnetReleaseSteps} from './mainnet-release.mjs';
 import {admin, collection, digest, reservedIds, unitPriceWei} from './mainnet-state.mjs';
 
@@ -17,6 +17,7 @@ const manifest = {links: Array.from({length: 777}, (_, index) => ({tokenId: inde
 const samples = closedMainnetSamples(manifest);
 const identity = {chainId: 1, collection, controller: `0x${'22'.repeat(20)}`, sourceSha256: '3'.repeat(64),
   closedProofSha256: '4'.repeat(64), originalCredentialSetSha256: binding.credentialSetSha256};
+const apiDeployment = {apiVersionId: 'api-version-fixture', stripePriceVerifiedFrom: 'deployed-api-binding', stripeUnitAmountCents: 20000};
 const subject = 'anon:11111111-1111-4111-8111-111111111111';
 const operationId = '22222222-2222-4222-8222-222222222222';
 
@@ -25,9 +26,9 @@ function fixture() {
   let evidence = null;
   const calls = [];
   const state = {config: {chainId: 1, collectionAddress: collection, controllerAddress: identity.controller,
-    priceWei: unitPriceWei, maxQuantity: 15, remaining: 499, saleOpen: false, stripeCheckout: {enabled: false, unitAmountCents: 20000}},
+    priceWei: unitPriceWei, maxQuantity: 15, remaining: 499, saleOpen: false},
   subject, cookie: 'PRIVATE-GUEST-COOKIE', afterGuest: null, lostProbe: false, checkoutResponse: null, nfcOverride: null};
-  const runner = new MainnetClosedAcceptance({identity, samples, loadLinks: async () => manifest,
+  const runner = new MainnetClosedAcceptance({identity, apiDeployment, samples, loadLinks: async () => manifest,
     now: () => 1000, createId: () => operationId,
     journal: {read: async () => structuredClone(saved), save: async value => {saved = structuredClone(value);},
       evidence: async value => {evidence = structuredClone(value);}},
@@ -71,6 +72,8 @@ test('closed acceptance probes once and verifies current state without another c
   assert.equal(first.remaining, 499);
   assert.equal(first.unitPriceWei, '120000000000000000');
   assert.equal(first.stripeUnitAmountCents, 20000);
+  assert.equal(first.apiVersionId, apiDeployment.apiVersionId);
+  assert.equal(first.stripePriceVerifiedFrom, 'deployed-api-binding');
   assert.equal(first.checkoutRejected, true);
   assert.equal(first.checkoutCreated, false);
   assert.equal(first.reservedSamplesDenied, samples.reserved.length);
@@ -214,4 +217,36 @@ test('closed acceptance journals and aggregate evidence are private atomic files
   assert.equal((await stat(directory)).mode & 0o777, 0o700);
   for (const filename of ['state.json', 'verification.json']) assert.equal((await stat(join(directory, filename))).mode & 0o777, 0o600);
   assert.doesNotMatch(await readFile(join(directory, 'verification.json'), 'utf8'), /PRIVATE/);
+});
+
+
+test('deployed API binding proof verifies the disabled flag and USD 200 against the sole active version', () => {
+  const f = fixture();
+  const proof = {checkedAt: '2026-12-02T20:00:00Z', unrelatedBindingsUnchanged: true, config: f.state.config,
+    current: {versions: [{version_id: 'version-current', percentage: 100}]},
+    version: {id: 'version-current', resources: {bindings: [
+      {name: 'ETHEREUM_DMX_MAINNET_STRIPE_ENABLED', type: 'plain_text', text: 'false'},
+      {name: 'ETHEREUM_DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS', type: 'plain_text', text: '20000'},
+      {name: 'ETHEREUM_DMX_MAINNET_SALE_ADDRESS', type: 'plain_text', text: identity.controller},
+    ]}}};
+  assert.deepEqual(validateMainnetApiDeployment(proof, identity), {apiVersionId: 'version-current',
+    stripePriceVerifiedFrom: 'deployed-api-binding', stripeUnitAmountCents: 20000});
+  for (const patch of [{current: {versions: [{version_id: 'another-version', percentage: 100}]}},
+    {current: {versions: [{version_id: 'version-current', percentage: 50}]}},
+    {current: {versions: [{version_id: 'version-current', percentage: 100}, {version_id: 'other', percentage: 0}]}},
+    {unrelatedBindingsUnchanged: false}]) assert.throws(() => validateMainnetApiDeployment({...proof, ...patch}, identity));
+  for (const [index, text] of [[0, 'true'], [1, '100'], [2, admin]]) {
+    const modified = structuredClone(proof);
+    modified.version.resources.bindings[index].text = text;
+    assert.throws(() => validateMainnetApiDeployment(modified, identity), /binding proof/);
+  }
+  const missing = structuredClone(proof);
+  missing.version.resources.bindings.pop();
+  assert.throws(() => validateMainnetApiDeployment(missing, identity), /binding proof/);
+});
+
+test('an explicit disabled Stripe public field remains compatible with deployed binding verification', async () => {
+  const f = fixture();
+  f.state.config.stripeCheckout = {enabled: false, unitAmountCents: 20000};
+  assert.equal((await f.runner.run()).complete, true);
 });

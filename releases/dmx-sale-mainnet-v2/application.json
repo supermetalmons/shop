@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "checkedAt": "2026-12-02T20:40:24.551Z",
+  "applicationSourceRevision": "cf618d8bd08c4f0086e7bfa0848ad9e67dfb3da8",
+  "api": {
+    "worker": "mons-shop-api",
+    "deploymentId": "00a7dbde-fc51-4e62-a3bb-e5b22ef93c33",
+    "versionId": "65c449af-9cd7-4001-9afd-1de2a27ec4b2",
+    "percentage": 100,
+    "unrelatedBindingsUnchanged": true
+  },
+  "frontend": {
+    "worker": "mons-shop",
+    "deploymentId": "cb4f923f-1dcb-4316-aa4f-6e8115c7be30",
+    "versionId": "dcf836e4-3fd3-4f99-8846-fa652467c71c",
+    "percentage": 100,
+    "serviceBindingsUnchanged": true,
+    "testedBundle": {
+      "bundle": "/assets/index-DD0YvF-d.js",
+      "sha256": "9b7158ee5cb1aed75b10aaf64ddb9c984d7efc33727c7d90f7e8b308c0b0b1a6"
+    }
+  },
+  "route": "https://mons.shop/divination_machina_x",
+  "storefrontState": "Soon",
+  "nativeUnitPriceWei": "120000000000000000",
+  "stripe": {
+    "enabled": false,
+    "currency": "usd",
+    "unitAmountCents": 20000,
+    "taxBehavior": "exclusive",
+    "automaticTax": true,
+    "priceVerifiedFrom": "deployed-api-binding",
+    "livePaymentCreated": false
+  },
+  "nfc": {
+    "originalCredentialsUnchanged": true,
+    "reservedCredentials": 499,
+    "otherActiveCredentials": 278,
+    "eligibleSamplesAvailable": 3,
+    "reservedSamplesDenied": 4,
+    "claimsExecuted": 0
+  },
+  "checkout": {
+    "rejected": true,
+    "httpStatus": 409,
+    "providerSessionCreated": false
+  },
+  "browser": [
+    {
+      "viewport": "desktop",
+      "width": 1440,
+      "height": 900,
+      "soonVisible": true,
+      "notifyMeVisible": true,
+      "emptyNotifyFormOpenedAndClosed": true,
+      "publicPurchaseControls": false,
+      "ordinarySessionReady": true,
+      "visibleInventoryError": false,
+      "unexpectedConsoleErrors": 0,
+      "screenshotSha256": "8b4be7ea7f4d117e9587264fe225886ddbb11eaf45beea9766c43d809f6caf02"
+    },
+    {
+      "viewport": "mobile",
+      "width": 390,
+      "height": 844,
+      "soonVisible": true,
+      "notifyMeVisible": true,
+      "emptyNotifyFormOpenedAndClosed": true,
+      "publicPurchaseControls": false,
+      "ordinarySessionReady": true,
+      "visibleInventoryError": false,
+      "unexpectedConsoleErrors": 0,
+      "screenshotSha256": "c915b75abaa1777026d5727db39d002851715955d9e8837245ac9f2d81d96304"
+    }
+  ],
+  "validation": {
+    "frontendRootTestsPassed": 6323,
+    "apiUnitTestsPassed": 4055,
+    "apiNativeRuntimeTestsPassed": 101,
+    "fullCommerceAuditPassed": true,
+    "opsValidationPassed": true,
+    "localMainnetForkPassed": true
+  },
+  "allocatorFundingDeferred": true
+}

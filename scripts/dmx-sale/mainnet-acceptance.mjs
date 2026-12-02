@@ -29,6 +29,34 @@ const requireValue = (condition, message) => { if (!condition) throw new ClosedA
 
 export class ClosedAcceptanceError extends Error {}
 
+export function closedStripePublicConfig(value) {
+  return value === undefined || value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    value.enabled === false && (value.unitAmountCents === undefined || value.unitAmountCents === 20000);
+}
+
+export function validateMainnetApiDeployment(proof, expected) {
+  const versionId = proof?.version?.id;
+  requireValue(typeof versionId === 'string' && versionId.length > 0 && versionId.length <= 128 &&
+    Array.isArray(proof.current?.versions) && proof.current.versions.length === 1 &&
+    proof.current.versions[0].version_id === versionId && proof.current.versions[0].percentage === 100 &&
+    proof.unrelatedBindingsUnchanged === true && Number.isFinite(Date.parse(proof.checkedAt)),
+  'The deployed API proof does not identify one current version at 100 percent.');
+  const bindings = proof.version.resources?.bindings;
+  requireValue(Array.isArray(bindings), 'The deployed API binding proof is unavailable.');
+  for (const [name, text] of Object.entries({ETHEREUM_DMX_MAINNET_STRIPE_ENABLED: 'false',
+    ETHEREUM_DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS: '20000', ETHEREUM_DMX_MAINNET_SALE_ADDRESS: expected.controller})) {
+    const matches = bindings.filter(binding => binding.name === name);
+    requireValue(matches.length === 1 && matches[0].type === 'plain_text' && matches[0].text === text,
+      'The deployed API binding proof does not match the closed mainnet configuration.');
+  }
+  const value = proof.config;
+  requireValue(value?.chainId === 1 && value.collectionAddress === expected.collection && value.controllerAddress === expected.controller &&
+    value.priceWei === unitPriceWei && value.remaining === 499 && value.maxQuantity === 15 && value.saleOpen === false &&
+    (value.hasPurchases === undefined || value.hasPurchases === false) && closedStripePublicConfig(value.stripeCheckout),
+  'The deployed API proof contains an unexpected public sale configuration.');
+  return {apiVersionId: versionId, stripePriceVerifiedFrom: 'deployed-api-binding', stripeUnitAmountCents: 20000};
+}
+
 export function closedMainnetIdentity(source, proof) {
   requireValue(source?.version === 1 && source.chainId === 1 && source.collection === collection && source.admin === admin &&
     source.unitPriceWei === unitPriceWei && source.reserveHash === digest(reservedIds) &&
@@ -101,8 +129,11 @@ function cookiesAfter(current, response) {
 }
 
 export class MainnetClosedAcceptance {
-  constructor({identity, journal, samples, loadLinks, fetch: request = fetch, now = Date.now, createId = randomUUID}) {
-    Object.assign(this, {identity, journal, samples, loadLinks, request, now, createId});
+  constructor({identity, apiDeployment, journal, samples, loadLinks, fetch: request = fetch, now = Date.now, createId = randomUUID}) {
+    Object.assign(this, {identity, apiDeployment, journal, samples, loadLinks, request, now, createId});
+    requireValue(typeof apiDeployment?.apiVersionId === 'string' && apiDeployment.apiVersionId.length > 0 &&
+      apiDeployment.stripePriceVerifiedFrom === 'deployed-api-binding' && apiDeployment.stripeUnitAmountCents === 20000,
+    'A verified deployed API binding proof is required.');
     requireValue(identity?.chainId === 1 && identity.collection === collection && /^0x[0-9a-f]{40}$/.test(identity.controller ?? '') &&
       sha256(identity.sourceSha256) && sha256(identity.closedProofSha256) && sha256(identity.originalCredentialSetSha256),
     'Invalid closed acceptance identity.');
@@ -159,10 +190,10 @@ export class MainnetClosedAcceptance {
     requireValue(response.status === 200 && value?.chainId === 1 && value.collectionAddress === this.identity.collection &&
       value.controllerAddress === this.identity.controller && value.priceWei === unitPriceWei && value.maxQuantity === 15 &&
       value.remaining === 499 && value.saleOpen === false && (value.hasPurchases === undefined || value.hasPurchases === false) &&
-      value.stripeCheckout?.enabled === false && value.stripeCheckout.unitAmountCents === 20000,
+      closedStripePublicConfig(value.stripeCheckout),
     'The live mainnet configuration is not the expected closed, untouched V2 sale.');
     return {chainId: 1, collection: this.identity.collection, controller: this.identity.controller, unitPriceWei,
-      remaining: 499, saleOpen: false, stripeEnabled: false, stripeUnitAmountCents: 20000, hasPurchases: false};
+      remaining: 499, saleOpen: false, stripeEnabled: false, hasPurchases: false, ...this.apiDeployment};
   }
 
   async guest(state) {
@@ -261,13 +292,14 @@ function liveDependencies(directory) {
   const journal = replacementJournal(directory);
   const {source} = new MainnetClosedRelease({client: null, journal}).source();
   const identity = closedMainnetIdentity(source, journal.record('closed-complete'));
+  const apiDeployment = validateMainnetApiDeployment(journal.record('api-deployed'), identity);
   const loadLinks = async () => {
     const manifest = loadMainnetClaimLinks(resolve(root, '.operations/dmx-mainnet-v1'), root);
     requireValue(mainnetCredentialFingerprint(manifest) === identity.originalCredentialSetSha256,
       'The original mainnet credential manifest changed.');
     return manifest;
   };
-  return loadLinks().then(manifest => ({identity, loadLinks, samples: closedMainnetSamples(manifest)}));
+  return loadLinks().then(manifest => ({identity, apiDeployment, loadLinks, samples: closedMainnetSamples(manifest)}));
 }
 
 if (import.meta.main) {

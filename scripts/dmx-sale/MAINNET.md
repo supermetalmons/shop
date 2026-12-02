@@ -93,6 +93,8 @@ npm run dmx-sale:mainnet-source -- sourcify verify
 npm run dmx-sale:mainnet-source -- etherscan submit
 npm run dmx-sale:mainnet-source -- etherscan verify
 npm run dmx-sale:mainnet-acceptance -- run
+npm run dmx-sale:mainnet-browser
+npm run dmx-sale:mainnet-observe -- --version-id <deployed-api-version> --after-ms <frontend-publication-time-ms>
 npm run dmx-sale:mainnet-acceptance -- verify
 ```
 
@@ -105,6 +107,12 @@ Closed acceptance requires `closed-complete.json`. It retains one private guest
 session, verifies a checkout rejection without a provider session, and checks
 original NFC status samples. `verify` after the scheduler interval does not create
 another checkout probe or submit any claim transaction.
+
+The browser check uses fresh desktop and mobile contexts and verifies the served
+bundle against the tested build. The scheduler observer filters the deployed API
+version and requires a successful cron after the publication cutoff, with all
+eleven reconciliation jobs reporting no failures. Its raw tail logs remain
+private.
 
 ## Fund before a later opening
 
