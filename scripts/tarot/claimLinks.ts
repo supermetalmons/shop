@@ -3,28 +3,24 @@ import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openS
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { TAROT_CHAIN_ID, TAROT_MAX_CARDS, tarotCodeHashInput } from '../../shared/ethereum/tarot.ts';
 import { normalizeEthereumAddress } from '../../shared/ethereum/protocol.ts';
-import saleDeployment from '../../releases/dmx-sale-sepolia-v1/deployment.json' with { type: 'json' };
-import reservedIds from '../../releases/dmx-sale-sepolia-v1/reserved-ids.json' with { type: 'json' };
+import { DMX_CLAIM_FENCE, DMX_CLAIM_FENCE_IDS } from '../../shared/ethereum/dmxSepoliaClaimFence.ts';
 
 type ClaimLink = { tokenId: number; code: string; url: string };
 const saleFence = 'dmx-sale-sepolia-v1';
 const saleRevokedAtMs = Date.parse('2026-12-01T12:38:09.248Z');
-const reserved = new Set(reservedIds);
-if (reserved.size !== saleDeployment.reservedCount || createHash('sha256').update(JSON.stringify(reservedIds)).digest('hex') !== saleDeployment.poolSha256) {
-  throw new Error('Sepolia sale fence differs from its verified release.');
-}
+const reserved = new Set(DMX_CLAIM_FENCE_IDS);
 export type TarotClaimLinks = { version: 1; chainId: number; contractAddress: string; createdAtMs: number; links: ClaimLink[]; saleFence?: typeof saleFence };
 type Credential = { tokenId: number; codeHash: string };
 export type TarotCredentialDatabase = { query(sql: string): Record<string, unknown>[]; executeCommand(sql: string): unknown };
 export const TAROT_CREDENTIAL_PIN_PATH = 'releases/dmx-sepolia-v3/credential-set.json';
 
 export function inheritedTarotSaleFence(source: TarotClaimLinks): Pick<TarotClaimLinks, 'saleFence'> {
-  return source.contractAddress === saleDeployment.collection || source.saleFence === saleFence ? { saleFence } : {};
+  return source.contractAddress === DMX_CLAIM_FENCE.collection || source.saleFence === saleFence ? { saleFence } : {};
 }
 
 function revokedAt(manifest: TarotClaimLinks, id: number): number | null {
   if (!reserved.has(id)) return null;
-  if (manifest.contractAddress === saleDeployment.collection) return saleRevokedAtMs;
+  if (manifest.contractAddress === DMX_CLAIM_FENCE.collection) return saleRevokedAtMs;
   return manifest.saleFence === saleFence ? manifest.createdAtMs : null;
 }
 
@@ -49,19 +45,19 @@ function tarotLinkUrl(tokenId: number, code: string): string {
   return `https://mons.shop/nfc?code=${code}&tokenId=${tokenId}&testnet=true`;
 }
 
-export function privateDirectory(directory: string, root: string): void {
+export function privateDirectory(directory: string, root: string, mode: 'create' | 'existing' = 'create'): void {
   const allowed = resolve(root, '.operations');
   const target = resolve(directory);
   const child = relative(allowed, target);
   if (!child || child.startsWith(`..${sep}`) || child === '..' || isAbsolute(child)) throw new Error('Tarot secrets must be stored beneath .operations/.');
-  mkdirSync(allowed, { recursive: true, mode: 0o700 });
+  if (mode === 'create') mkdirSync(allowed, { recursive: true, mode: 0o700 });
   let current = allowed;
   if (lstatSync(current).isSymbolicLink() || realpathSync(current) !== resolve(realpathSync(root), '.operations')) {
     throw new Error('Unsafe private operations directory.');
   }
   for (const part of child.split(sep)) {
     current = resolve(current, part);
-    if (!existsSync(current)) mkdirSync(current, { mode: 0o700 });
+    if (mode === 'create' && !existsSync(current)) mkdirSync(current, { mode: 0o700 });
     const stat = lstatSync(current);
     if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0) throw new Error('Tarot secret directories must have mode 0700.');
   }
@@ -123,7 +119,7 @@ export function createTarotClaimLinks(directory: string, contract: string, root:
 }
 
 export function loadTarotClaimLinks(directory: string, root: string): TarotClaimLinks {
-  privateDirectory(directory, root);
+  privateDirectory(directory, root, 'existing');
   return readPrivateManifest(resolve(directory, 'claim-links.private.json'));
 }
 

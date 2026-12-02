@@ -20,6 +20,8 @@ The command starts its own loopback Anvil process and filters upstream RPC to re
 
 The sale uses the existing Sepolia v3 DMX collection and the 499 IDs frozen at launch. The Sepolia release includes the full reservation set and its SHA-256 digest. On Sepolia, 499 scoped NFC credentials are disabled. The pool includes only unissued initial cards after the signature drain. The other 278 NFC credentials continue to work. The buyer pays 0.001 Sepolia ETH per card, receives their cards in the purchase transaction, and the controller retains the paired NFC receipts. [Reserved IDs](../../releases/dmx-sale-sepolia-v1/reserved-ids.json) · [Deployment evidence](../../releases/dmx-sale-sepolia-v1/deployment.json)
 
+Keep the public sale reservation list when retiring the v3 collection. The API signing fence pins the original collection address and checks that list against its recorded digest.
+
 If a lost wallet reply overlaps an older order, choose **Check previous mint**
 and enter `EARLIER`. Verify the older order’s transaction hash in your wallet
 and enter it when prompted. Use `EARLIER` again to correct a provisional
@@ -53,6 +55,16 @@ Run from the repository root with the project dependencies installed. Supply the
 
 For full storefront acceptance, run `npm ci` and `npx --no-install playwright install chromium`. Set `DMX_HEADLESS_CHROMIUM` to use an existing Chromium executable. The `--nfc-only` check runs without a browser.
 
+Before the next credential fence, publish the relayer update with `npm run deploy:api`.
+It stops new signatures for the reserved Sepolia IDs while existing signed claims
+can finish. The fence checks the relayer journal through an unaffected credential.
+It can revoke the reserved credentials once their signed claims have finalized,
+no claim needs recovery, and both RPC providers agree on the relayer nonce and the hashes of its pending transactions.
+If the nonce or a pending transaction cannot be matched, check the journal before retrying. Run
+`node scripts/dmx-sale/credentials.mjs readiness` to inspect those counts separately.
+During a sponsorship pause the command prints the journal counts, nonce status and
+`sponsorshipEnabled: false`. It exits unsuccessfully until revocation can proceed.
+
 ```sh
 node scripts/dmx-sale/credentials.mjs check
 node --import tsx --test scripts/dmx-sale/*.test.mjs cloud/workers/api/test/tarot.test.ts cloud/workers/api/test/tarotClaimRelayer.test.ts tests/dmxMainnetClaims.test.ts
@@ -61,7 +73,7 @@ npm run dmx-sale:acceptance -- --nfc-only
 node scripts/dmx-sale/credentials.mjs drain
 ```
 
-The check verifies the verified collection runtime, owner, signer, minting state, current issuance, relayer nonce and full published Sepolia credential fingerprint. The fence freezes an aggregate baseline, sets the revocation timestamp in a single scoped operation, and checks every selected timestamp and every unaffected row. The status probe uses the private Sepolia claim manifest. Pass `--credential-root /path/to/operator-checkout` to acceptance when the private manifest lives in another checkout.
+The check verifies the collection runtime, owner, signer, minting state, current issuance, relayer nonce and published Sepolia credential fingerprint. The fence freezes an aggregate baseline, sets the revocation timestamp in a single scoped operation, and checks every selected timestamp and every unaffected row. Pass `--credential-root /path/to/operator-checkout` to readiness, fence, drain, or acceptance when the private Sepolia claim manifest lives in another checkout.
 
 The drain waits for a canonical block with three confirming successors beyond the 10-minute signature window and the 30-second request timeout. The relayer checks credential revocation before both authorization and broadcast. The drain also checks the relayer's latest and pending nonces, and freezes the eligible IDs and exclusion list from confirmed issuance. Repeat interrupted commands against the same journal. Sepolia `tarot:ops verify-codes` and `rebind` verify the 499 reserved IDs against the recorded revocation timestamp and require the other 278 credentials to be active. A replacement inherits the same 499 reserved IDs, applies their revocations at its own frozen credential creation timestamp, and preserves the original 777 NFC links. Follow the [Sepolia credential rebind procedure](../docs/tarot_cards.md#private-credentials) with a distinct target pin.
 
@@ -77,6 +89,11 @@ node scripts/dmx-sale/release.mjs verify
 ```
 
 Preparation verifies the build sources and freezes the ABI, compiler input, eligible list, predicted CREATE address, nonce, calldata hash and gas estimate. The bounded gas offer is requoted before signing. The controller deploys closed. Handoff checks its runtime and parameters, nominates it as the collection's pending owner, then accepts ownership through the controller. The original administrator retains two-step ownership of the controller. Each transaction is signed with chain ID 11155111, decoded and recovered, and stored privately before broadcast. Each step checks the canonical receipt, ownership and inventory. The maximum fee is 0.005 Sepolia ETH per transaction and 0.01 Sepolia ETH across the four release transactions.
+
+Repeating the drain checks that the original block remains canonical and
+confirmed. Before signing or broadcasting deployment, the runner rechecks
+that block hash and issuance across all reserved IDs. If the canonical pool
+differs, reconcile the release journal before continuing.
 
 Set the Worker variable `ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS` to the verified controller address and deploy the API and storefront. Verify the configured collection, price, quantity limit, closed state and inventory in the deployed application. Open after those checks pass.
 

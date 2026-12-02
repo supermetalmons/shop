@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeTarotJsonOnce } from '../tarot/claimLinks.ts';
@@ -9,8 +9,36 @@ import { appendReplacement, checkArchivedBlocks, checkCanonicalProof, lastStepIn
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { encodeDeployData, getContractAddress, keccak256, parseAbi, toHex, zeroAddress } from 'viem';
 import { checkFrontend, checkPurchaseControls } from './acceptance.mjs';
-import { boundedFees, transactionGasCap } from './deployment.mjs';
-import { validateRaw, validateReleaseRecords } from './release.mjs';
+import { boundedFees, drainedInventory, transactionGasCap } from './deployment.mjs';
+import { checkUndeployedPool, validateRaw, validateReleaseRecords, withReleaseJournal } from './release.mjs';
+import { checkDrainAnchor, collection, ids, idsHash } from './sepolia.mjs';
+
+test('deployment uses the frozen post-drain pool and rejects an already-issued card in the journal', () => {
+  const fence = {observedAt: 1000};
+  const drain = {collection, idsHash, requiredTimestamp: 631, state: {timestamp: 631, issuedIds: [ids[0]]},
+    eligible: ids.slice(1)};
+  assert.deepEqual(drainedInventory(drain, fence), ids.slice(1));
+  assert.throws(() => drainedInventory({...drain, eligible: ids}, fence));
+});
+
+test('deployment rejects an orphaned drain or a change on either side of the reserved pool', async () => {
+  const [excluded, newlyIssued] = ids;
+  const eligible = ids.slice(1);
+  const hash = '0x' + '11'.repeat(32);
+  let canonical = hash;
+  const client = {getBlock: async ({blockNumber}) => {
+    assert.equal(blockNumber, 30n);
+    return {hash: canonical};
+  }};
+  const drain = {state: {block: 30, blockHash: hash}};
+  await checkDrainAnchor(client, drain, 30);
+  checkUndeployedPool(eligible, [excluded]);
+  assert.throws(() => checkUndeployedPool(eligible, []), /issuance/);
+  assert.throws(() => checkUndeployedPool(eligible, [newlyIssued]), /issuance/);
+  assert.throws(() => checkUndeployedPool(eligible, [excluded, newlyIssued]), /issuance/);
+  canonical = '0x' + '22'.repeat(32);
+  await assert.rejects(checkDrainAnchor(client, drain, 30), /reorganized/);
+});
 
 test('acceptance rejects an older entry or different bytes at the same entry URL', async () => {
   const bundle = '/assets/index-build.js';
@@ -22,6 +50,19 @@ test('acceptance rejects an older entry or different bytes at the same entry URL
   assert.deepEqual(await checkFrontend(expected, serve(bundle, content)), {routeStatus: 200, bundle, expectedSha256: sha256, sha256});
   await assert.rejects(checkFrontend(expected, serve('/assets/index-old.js', content)), /different storefront build/);
   await assert.rejects(checkFrontend(expected, serve(bundle, 'old storefront')), /differs from the tested build/);
+});
+
+test('release verification only locks an existing private journal', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dmx-release-dir-'));
+  t.after(() => rmSync(root, {recursive: true}));
+  const path = join(root, '.operations', 'sale');
+  assert.throws(() => withReleaseJournal(path, root, () => assert.fail()), /Missing private release journal/);
+  assert.equal(existsSync(join(root, '.operations')), false);
+  mkdirSync(path, {recursive: true, mode: 0o700});
+  chmodSync(path, 0o755);
+  assert.throws(() => withReleaseJournal(path, root, () => assert.fail()), /0700/);
+  chmodSync(path, 0o700);
+  assert.equal(await withReleaseJournal(path, root, () => 'verified'), 'verified');
 });
 
 test('a release signature binds nonce, destination, exact payload, fees, Sepolia and the admin', async () => {

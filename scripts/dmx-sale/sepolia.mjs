@@ -4,17 +4,19 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createPublicClient, http, keccak256, parseAbi } from 'viem';
 import { sepolia } from 'viem/chains';
+import { DMX_CLAIM_FENCE, DMX_CLAIM_FENCE_IDS } from '../../shared/ethereum/dmxSepoliaClaimFence.ts';
 
 export const root = fileURLToPath(new URL('../../', import.meta.url));
 const readJson = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
 export const release = readJson('../../releases/dmx-sepolia-v3/collection-deployment.json');
 export const collection = release.contractAddress;
 export const admin = release.admin;
-export const ids = readJson('../../releases/dmx-sale-sepolia-v1/reserved-ids.json');
+export const ids = DMX_CLAIM_FENCE_IDS;
 export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-export const idsHash = '9a04d07878275e4ec296f994876748c0e0cf3b7f82f5d83e78789ec7bc70f5e5';
-assert.equal(digest(ids), idsHash);
+export const idsHash = DMX_CLAIM_FENCE.poolSha256;
 assert.equal(release.chainId, sepolia.id);
+assert.equal(release.chainId, DMX_CLAIM_FENCE.chainId);
+assert.equal(collection, DMX_CLAIM_FENCE.collection);
 
 export const collectionAbi = parseAbi([
   'function owner() view returns (address)', 'function pendingOwner() view returns (address)',
@@ -38,6 +40,14 @@ export async function confirmedBlock(client) {
 
 export async function sameBlock(client, block) {
   assert.equal((await client.getBlock({blockNumber: block.number})).hash, block.hash, 'Chain reorganized; retry');
+}
+
+export async function checkDrainAnchor(client, drain, confirmedHeight) {
+  assert.ok(Number.isSafeInteger(drain.state.block) && drain.state.block >= 0 && /^0x[0-9a-f]{64}$/i.test(drain.state.blockHash),
+    'Invalid frozen credential drain block');
+  assert.ok(confirmedHeight >= drain.state.block, 'The frozen credential drain has lost confirmations; retry');
+  const canonical = await client.getBlock({blockNumber: BigInt(drain.state.block)});
+  assert.equal(canonical.hash, drain.state.blockHash, 'Credential drain block was reorganized; reconcile the frozen inventory before deployment');
 }
 
 export async function chainState(client, selected, block) {

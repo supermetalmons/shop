@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { encodeDeployData, getContractAddress, keccak256, maxUint256 } from 'viem';
 import { deploymentGas } from '../../onchain/ethereum/scripts/pre111k-deployment.mjs';
 import { admin, collection, ids, idsHash, provider, safeFailure } from './sepolia.mjs';
+import { record } from './credentials.mjs';
 
 import { buildInput, transactionGasCap } from './controller-build.mjs';
 export { buildInput, transactionGasCap };
@@ -30,7 +31,17 @@ async function estimateCreation(client, data) {
   throw new Error('Creation exceeds the Sepolia transaction gas cap');
 }
 
-export async function planDeployment(client, eligible = ids) {
+export function drainedInventory(drain = record('drain'), fence = record('fence')) {
+  assert.equal(drain.collection, collection);
+  assert.equal(drain.idsHash, idsHash);
+  assert.equal(drain.requiredTimestamp, Math.ceil(fence.observedAt / 1000) + 630);
+  assert.ok(drain.state.timestamp >= drain.requiredTimestamp);
+  assert.deepEqual(drain.eligible, ids.filter(id => !drain.state.issuedIds.includes(id)));
+  assert.ok(drain.eligible.length > 0);
+  return drain.eligible;
+}
+
+export async function planDeployment(client, eligible = drainedInventory()) {
   assert.equal(await client.getChainId(), 11155111);
   const {artifact, standardInput} = buildInput();
   const data = encodeDeployData({abi: artifact.abi, bytecode: artifact.bytecode.object, args: [collection, admin, eligible.map(BigInt)]});

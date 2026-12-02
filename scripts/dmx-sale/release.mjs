@@ -1,21 +1,22 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { closeSync, openSync, readdirSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, unlinkSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { encodeDeployData, encodeFunctionData, getContractAddress, keccak256, parseTransaction,
   recoverTransactionAddress, zeroAddress } from 'viem';
-import { DMX_SALE_PRICE_WEI, validDmxUnitPrice } from '../../shared/ethereum/dmxSale.ts';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
+import { DMX_SALE_PRICE_WEI, validDmxUnitPrice } from '../../shared/ethereum/dmxSale.ts';
+import { privateDirectory } from '../tarot/claimLinks.ts';
 import { createD1MaintenanceRunner, loadD1Credentials } from '../shared/d1MaintenanceRunner.ts';
 import { matchingRuntime } from '../../onchain/ethereum/scripts/pre111k-deployment.mjs';
-import { admin, chainState, collection, collectionAbi, confirmedBlock, digest, ids, idsHash, provider,
+import { admin, chainState, checkDrainAnchor, collection, collectionAbi, confirmedBlock, digest, ids, idsHash, provider,
   release, root, safeFailure, sameBlock } from './sepolia.mjs';
 import { directory, has, readCredentialState, record, save, verifyFence } from './credentials.mjs';
 import { appendReplacement, canonicalAttempt, checkArchivedBlocks, checkCanonicalProof, inspectAttempts, journaledSteps, lastStepInReceiptBlock, readAttempts, releaseSteps as steps,
   replacementFees, saveProof, validateProofHistory, verifyReleaseSnapshot, waitForWinner } from './releaseRecovery.mjs';
-import { boundedFees, buildInput, perTxCap, planDeployment, totalCap, transactionGasCap } from './deployment.mjs';
+import { boundedFees, buildInput, drainedInventory, perTxCap, planDeployment, totalCap, transactionGasCap } from './deployment.mjs';
 
 const sepoliaLaunchPrice = BigInt(DMX_SALE_PRICE_WEI);
 const journal = {has, record, save};
@@ -82,7 +83,7 @@ async function controls(client, plan, artifact, block) {
 }
 
 async function verifyAt(client, plan, artifact, eligible, through, block, currentSnapshot = false) {
-  const state = await chainState(client, eligible, block);
+  const state = await chainState(client, ids, block);
   const {unitPrice, ...sale} = await controls(client, plan, artifact, block);
   if (!currentSnapshot || through !== 'open') assert.equal(unitPrice, sepoliaLaunchPrice, 'Sepolia launch price changed');
   assert.equal(state.owner, ['accept','open'].includes(through) ? plan.address : admin);
@@ -91,33 +92,30 @@ async function verifyAt(client, plan, artifact, eligible, through, block, curren
   assert.equal(state.mintingPaused, false);
   assert.equal(state.redemptionsPaused, record('drain').state.redemptionsPaused);
   assert.equal(sale.open, through === 'open');
-  assert.equal(sale.remaining + state.issuedIds.length, plan.count);
+  const issued = new Set(state.issuedIds);
+  const issuedFromPool = eligible.filter(id => issued.has(id)).length;
+  assert.equal(issued.size - issuedFromPool, ids.length - eligible.length, 'An excluded card is no longer issued');
+  assert.equal(sale.remaining + issuedFromPool, plan.count);
   if (!sale.open) assert.equal(sale.remaining, plan.count, 'Inventory changed before opening');
   await sameBlock(client, block);
   return {block: Number(block.number), blockHash: block.hash, ...sale, owner: state.owner, pendingOwner: state.pendingOwner,
     ...(currentSnapshot ? {priceWei: unitPrice.toString()} : {})};
 }
 
+export function checkUndeployedPool(eligible, issued) {
+  const issuedIds = new Set(issued);
+  assert.deepEqual(ids.filter(id => !issuedIds.has(id)), eligible, 'Reserved issuance no longer matches the frozen deployment pool');
+}
+
 async function initialState(client, eligible) {
   const block = await confirmedBlock(client);
-  const state = await chainState(client, eligible, block);
+  const state = await chainState(client, ids, block);
+  await checkDrainAnchor(client, record('drain'), state.block);
   assert.equal(state.owner, admin);
   assert.equal(state.pendingOwner, zeroAddress);
   assert.equal(state.signer, release.quoteSigner);
   assert.equal(state.mintingPaused, false);
-  assert.equal(state.issuedIds.length, 0, 'Frozen sale inventory changed');
-}
-
-function validateBasis() {
-  const drain = record('drain');
-  const fence = record('fence');
-  assert.equal(drain.collection, collection);
-  assert.equal(drain.idsHash, idsHash);
-  assert.equal(drain.requiredTimestamp, Math.ceil(fence.observedAt / 1000) + 630);
-  assert.ok(drain.state.timestamp >= drain.requiredTimestamp);
-  assert.deepEqual(drain.eligible, ids.filter(id => !drain.state.issuedIds.includes(id)));
-  assert.ok(drain.eligible.length > 0);
-  return drain.eligible;
+  checkUndeployedPool(eligible, state.issuedIds);
 }
 
 function verifyCredentials() {
@@ -215,7 +213,7 @@ export async function validateReleaseRecords(signed, store, plan, artifact, elig
 
 export async function validatedReleaseJournal() {
   const signed = journaledSteps(readdirSync(directory));
-  const eligible = validateBasis();
+  const eligible = drainedInventory();
   if (!has('release')) {
     assert.ok(!signed.length, 'Signed transactions require the original frozen release');
     return {eligible, signed, proofs: {}};
@@ -354,6 +352,12 @@ async function run(action, replacement) {
   return {chainId: 11155111, controller: plan.address, verifiedThrough: steps[end]};
 }
 
+export function withReleaseJournal(path, projectRoot, run) {
+  assert.ok(existsSync(path), 'Missing private release journal. Prepare the credential fence and drain first.');
+  privateDirectory(path, projectRoot, 'existing');
+  return withMetadataLock(resolve(path, 'operation.lock'), run);
+}
+
 if (import.meta.main) {
   try {
     const [action, name, hash, gasPrice, ...extra] = process.argv.slice(2);
@@ -366,7 +370,7 @@ if (import.meta.main) {
       assert.ok(process.argv.length === 3 && ['prepare','deploy','handoff','open','verify'].includes(action),
         'Use prepare|deploy|handoff|open|verify, or replace STEP HASH GAS_PRICE_WEI');
     }
-    const result = await withMetadataLock(resolve(directory, 'operation.lock'), () => run(action, replacement));
+    const result = await withReleaseJournal(directory, root, () => run(action, replacement));
     console.log(JSON.stringify(result, null, 2));
   } catch (error) {
     console.error(safeFailure(error));
