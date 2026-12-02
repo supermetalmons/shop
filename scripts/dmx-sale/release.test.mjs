@@ -217,3 +217,19 @@ test('sellout evidence checks the inventory connection action and skips price ve
     await assert.rejects(checkPurchaseControls(page, 499), /Displayed stock differs/);
   }
 });
+
+test('browser acceptance checks the exact configured ETH price for one card and the selected batch', async () => {
+  let quantity = '1';
+  const labels = [];
+  const page = {
+    locator: selector => selector === '.mint-panel__remaining'
+      ? {filter: () => ({waitFor: async () => {}, innerText: async () => '3 left'})}
+      : {isEnabled: async () => true, getByText: (text, options) => ({waitFor: async () => {
+        assert.equal(options.exact, true);
+        labels.push([quantity, text]);
+      }})},
+    getByRole: () => ({getAttribute: async () => '3', press: async () => { quantity = '3'; }, inputValue: async () => quantity}),
+  };
+  await checkPurchaseControls(page, 3, '12000000000000001');
+  assert.deepEqual(labels, [['1', '0.012000000000000001 ETH'], ['3', '0.036000000000000003 ETH']]);
+});

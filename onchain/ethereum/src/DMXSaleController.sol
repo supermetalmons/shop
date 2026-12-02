@@ -8,11 +8,11 @@ import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/Reentrancy
 import {TarotCards} from "./TarotCards.sol";
 
 contract DMXSaleController is Ownable2Step, ReentrancyGuardTransient, IERC721Receiver {
-    uint256 public constant PRICE = 0.001 ether;
     uint256 public constant MAX_QUANTITY = 15;
     TarotCards public immutable collection;
     bool public saleOpen;
     uint16[] private pool;
+    uint256 public PRICE;
 
     error UnsupportedChain();
     error InvalidAddress();
@@ -22,16 +22,18 @@ contract DMXSaleController is Ownable2Step, ReentrancyGuardTransient, IERC721Rec
     error InvalidQuantity();
     error InsufficientSupply();
     error WrongPayment();
+    error InvalidPrice();
     error UnexpectedToken();
     error WithdrawalFailed();
     error OwnershipRenunciationDisabled();
 
     event SaleOpenUpdated(bool open);
+    event PriceUpdated(uint256 previousPrice, uint256 newPrice);
     event CardsPurchased(address indexed buyer, uint256[] cardIds);
     event ProceedsWithdrawn(address indexed recipient, uint256 amount);
 
     constructor(address collection_, address admin_, uint256[] memory cardIds) Ownable(admin_) {
-        if (block.chainid != 11155111 && block.chainid != 31337) revert UnsupportedChain();
+        if (block.chainid != 1 && block.chainid != 11155111 && block.chainid != 31337) revert UnsupportedChain();
         if (collection_.code.length == 0 || admin_ == collection_ || admin_ == address(this)) revert InvalidAddress();
         collection = TarotCards(collection_);
         uint256 ceiling = collection.INITIAL_CARDS();
@@ -43,6 +45,7 @@ contract DMXSaleController is Ownable2Step, ReentrancyGuardTransient, IERC721Rec
             pool.push(uint16(id));
             previous = id;
         }
+        if (block.chainid != 1) _setPrice(0.001 ether);
     }
 
     function remaining() external view returns (uint256) {
@@ -121,8 +124,20 @@ contract DMXSaleController is Ownable2Step, ReentrancyGuardTransient, IERC721Rec
         collection.transferOwnership(nextOwner);
     }
 
+    function setPrice(uint256 unitPriceWei) external onlyOwner {
+        _setPrice(unitPriceWei);
+    }
+
+    function _setPrice(uint256 unitPriceWei) private {
+        if (unitPriceWei == 0 || unitPriceWei > type(uint256).max / MAX_QUANTITY) revert InvalidPrice();
+        uint256 previousPrice = PRICE;
+        PRICE = unitPriceWei;
+        emit PriceUpdated(previousPrice, unitPriceWei);
+    }
+
     function setSaleOpen(bool open) external onlyOwner {
         if (open) {
+            if (PRICE == 0) revert InvalidPrice();
             if (collection.owner() != address(this) || collection.pendingOwner() != address(0)
                 || collection.mintingPaused() || pool.length == 0) revert CollectionUnavailable();
             for (uint256 i; i < pool.length; ++i) {

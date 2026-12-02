@@ -16,9 +16,9 @@ const config: DmxSaleConfig = {chainId: 11155111, collectionAddress: collection,
   priceWei: DMX_SALE_PRICE_WEI, maxQuantity: 15, saleOpen: true, remaining: 499};
 const scope = `dmx-sale:11155111:${collection}:${controller}:${buyer}`;
 const intentKey = 'ethereum111k:' + scope + ':purchase:wallet-intent';
-const terms = dmxBuy(config, 2);
-
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, initialPrice = config.priceWei) {
+  const sale = { ...config, priceWei: initialPrice };
+  const terms = dmxBuy(sale, 2);
   installBrowserLocks(t);
   const outer = {hash: cancel, from: buyer, to: buyer, nonce:'0xc', input:'0x', value:'0x0', chainId:'0xaa36a7'};
   const purchase = {...outer, hash: original, to: controller, input: terms.data, value: terms.value};
@@ -48,12 +48,12 @@ async function fixture(t: TestContext) {
       default: throw new Error(method);
     }
   }};
-  const submit = (answer: string | null, confirmed: boolean | null = true) => submitDmxPurchase({scope, config, quantity:2, wallet:() => ({address:buyer, provider}),
+  const submit = (answer: string | null, confirmed: boolean | null = true) => submitDmxPurchase({scope, config: sale, quantity:2, wallet:() => ({address:buyer, provider}),
     check() {}, recover:() => answer, ...(confirmed === null ? {} : {confirmCancellation: (tx: string, prior?: string) => {
       state.confirmations.push([tx, prior]); state.beforeCommit(); return confirmed;
     }})});
   await assert.rejects(submit(null), /Check your wallet activity/);
-  return {state, outer, purchase, submit};
+  return {state, outer, purchase, submit, sale};
 }
 
 test('an identified same-nonce cancellation uses the exact saved buy and requires a fresh separate mint', async t => {
@@ -156,5 +156,21 @@ test('verified cancellation preserves distinct finalized earlier payments and ne
   const earlier = dmxPurchases(scope);
   assert.equal(await submit('CANCELLED '+cancel+' '+original), 'cancellation-acknowledged');
   assert.deepEqual(dmxPurchases(scope), earlier);
+  assert.equal(state.sends, 1);
+});
+
+
+test('a cancellation matches its original quote after the current sale price changes', async t => {
+  const {state, sale, purchase, submit} = await fixture(t, '123456789012345');
+  const originalValue = purchase.value;
+  sale.priceWei = '456789012345678';
+  purchase.value = dmxBuy(sale, 2).value;
+  await assert.rejects(submit('CANCELLED '+cancel+' '+original), /saved card quantity, price/);
+  assert.equal(hasDmxIntent(scope), true);
+  assert.equal(state.confirmations.length, 0);
+  purchase.value = originalValue;
+  sale.priceWei = '0'; sale.saleOpen = false;
+  assert.equal(await submit('CANCELLED '+cancel+' '+original), 'cancellation-acknowledged');
+  assert.deepEqual(state.confirmations, [[cancel, original]]);
   assert.equal(state.sends, 1);
 });

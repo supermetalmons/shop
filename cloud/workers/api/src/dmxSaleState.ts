@@ -1,5 +1,5 @@
 import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
-import { DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../../../../shared/ethereum/dmxSale.js';
+import { DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, validDmxUnitPrice, type DmxSaleConfig } from '../../../../shared/ethereum/dmxSale.js';
 import { EthereumApiError } from './ethereumError.js';
 import { ethereumAddress, ethereumBlockSnapshot, ethereumCallBatch, type EthereumReadContext } from './ethereumRuntime.js';
 
@@ -23,14 +23,17 @@ export async function readDmxSaleConfig(context: EthereumReadContext, base: DmxS
   ]);
   const [collection, price, max, supply, open] = controllerState;
   const remaining = Number(decodeReturn(['uint256'], supply)[0]);
+  const unitPrice = decodeReturn(['uint256'], price)[0];
+  const openOnchain = decodeReturn(['bool'], open)[0] === true;
+  const priceWei = typeof unitPrice === 'bigint' ? unitPrice.toString() : null;
   if (decodeReturn(['address'], collection)[0] !== base.collectionAddress ||
-    decodeReturn(['uint256'], price)[0] !== BigInt(base.priceWei) ||
+    !validDmxUnitPrice(priceWei, openOnchain) ||
     decodeReturn(['uint256'], max)[0] !== BigInt(base.maxQuantity) ||
     !Number.isInteger(remaining) || remaining < 0 || remaining > 499) {
     throw new EthereumApiError('unavailable', 'DMX sale configuration does not match the deployment.');
   }
-  const active = decodeReturn(['bool'], open)[0] === true &&
+  const active = openOnchain &&
     decodeReturn(['address'], collectionState[0])[0] === base.controllerAddress &&
     decodeReturn(['bool'], collectionState[1])[0] === false;
-  return { ...base, remaining, saleOpen: active };
+  return { ...base, priceWei, remaining, saleOpen: active };
 }

@@ -4,8 +4,9 @@ import { closeSync, openSync, readdirSync, unlinkSync, writeSync } from 'node:fs
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
-import { encodeDeployData, encodeFunctionData, getContractAddress, keccak256, parseEther, parseTransaction,
+import { encodeDeployData, encodeFunctionData, getContractAddress, keccak256, parseTransaction,
   recoverTransactionAddress, zeroAddress } from 'viem';
+import { DMX_SALE_PRICE_WEI, validDmxUnitPrice } from '../../shared/ethereum/dmxSale.ts';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
 import { createD1MaintenanceRunner, loadD1Credentials } from '../shared/d1MaintenanceRunner.ts';
 import { matchingRuntime } from '../../onchain/ethereum/scripts/pre111k-deployment.mjs';
@@ -16,7 +17,7 @@ import { appendReplacement, canonicalAttempt, checkArchivedBlocks, checkCanonica
   replacementFees, saveProof, validateProofHistory, verifyReleaseSnapshot, waitForWinner } from './releaseRecovery.mjs';
 import { boundedFees, buildInput, perTxCap, planDeployment, totalCap, transactionGasCap } from './deployment.mjs';
 
-const price = parseEther('0.001');
+const sepoliaLaunchPrice = BigInt(DMX_SALE_PRICE_WEI);
 const journal = {has, record, save};
 
 export async function validateRaw(raw, plan, step) {
@@ -74,15 +75,16 @@ async function controls(client, plan, artifact, block) {
   assert.equal(bound.toLowerCase(), collection);
   assert.equal(owner.toLowerCase(), admin);
   assert.equal(pending, zeroAddress);
-  assert.equal(unitPrice, price);
   assert.equal(limit, 15n);
+  assert.ok(validDmxUnitPrice(unitPrice.toString(), true), 'Invalid controller price');
   assert.ok(remaining <= BigInt(plan.count));
-  return {remaining: Number(remaining), open, runtimeHash: keccak256(code)};
+  return {unitPrice, remaining: Number(remaining), open, runtimeHash: keccak256(code)};
 }
 
-async function verifyAt(client, plan, artifact, eligible, through, block) {
+async function verifyAt(client, plan, artifact, eligible, through, block, currentSnapshot = false) {
   const state = await chainState(client, eligible, block);
-  const sale = await controls(client, plan, artifact, block);
+  const {unitPrice, ...sale} = await controls(client, plan, artifact, block);
+  if (!currentSnapshot || through !== 'open') assert.equal(unitPrice, sepoliaLaunchPrice, 'Sepolia launch price changed');
   assert.equal(state.owner, ['accept','open'].includes(through) ? plan.address : admin);
   assert.equal(state.pendingOwner, through === 'nominate' ? plan.address : zeroAddress);
   assert.equal(state.signer, release.quoteSigner);
@@ -92,7 +94,8 @@ async function verifyAt(client, plan, artifact, eligible, through, block) {
   assert.equal(sale.remaining + state.issuedIds.length, plan.count);
   if (!sale.open) assert.equal(sale.remaining, plan.count, 'Inventory changed before opening');
   await sameBlock(client, block);
-  return {block: Number(block.number), blockHash: block.hash, ...sale, owner: state.owner, pendingOwner: state.pendingOwner};
+  return {block: Number(block.number), blockHash: block.hash, ...sale, owner: state.owner, pendingOwner: state.pendingOwner,
+    ...(currentSnapshot ? {priceWei: unitPrice.toString()} : {})};
 }
 
 async function initialState(client, eligible) {
@@ -328,8 +331,8 @@ async function run(action, replacement) {
   if (action === 'verify') {
     const verified = await verifyReleaseSnapshot(client, signed,
       (name, anchor) => runStep(client, name, plan, artifact, eligible, {anchor}),
-      (name, anchor) => verifyAt(client, plan, artifact, eligible, name, anchor));
-    return {chainId: 11155111, collection, controller: plan.address, admin, priceWei: price.toString(), initialCount: plan.count,
+      (name, anchor) => verifyAt(client, plan, artifact, eligible, name, anchor, true));
+    return {chainId: 11155111, collection, controller: plan.address, admin, initialCount: plan.count,
       minimumConfirmingSuccessors: 3, verifiedCompiledRuntime: true,
       reservedCount: ids.length, poolSha256: plan.eligibleHash, creationCodeHash: plan.creationCodeHash,
       compilerInputHash: plan.compilerInputHash, ...verified};

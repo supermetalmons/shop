@@ -5,6 +5,12 @@ export const DMX_SALE_PATHS = {
 
 export const DMX_SALE_PRICE_WEI = '1000000000000000';
 export const DMX_SALE_MAX_QUANTITY = 15;
+const maxUnitPrice = ((1n << 256n) - 1n) / BigInt(DMX_SALE_MAX_QUANTITY);
+
+export function validDmxUnitPrice(value: unknown, saleOpen: boolean): value is string {
+  return typeof value === 'string' && /^(0|[1-9][0-9]{0,77})$/.test(value) &&
+    BigInt(value) <= maxUnitPrice && (!saleOpen || value !== '0');
+}
 
 export type DmxSaleConfig = {
   chainId: 11155111;

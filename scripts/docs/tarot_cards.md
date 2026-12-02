@@ -51,6 +51,14 @@ The [Sepolia public sale guide](../dmx-sale/README.md) covers the controller for
 and holds their paired NFC receipts in the controller. Eligible NFC claims
 continue to deliver both tokens to the claimant.
 
+A new mainnet sale controller starts closed with `PRICE() == 0`. Its owner sets
+the ETH price per card, in wei, with `setPrice(unitPriceWei)` before opening
+the sale. The same call can change the price while the sale is open.
+`PriceUpdated(previousPrice, newPrice)` records each change. A purchase
+requires the exact current price times the quantity; a transaction carrying
+an old total reverts. A failed transaction that is mined can still cost gas.
+The deployed Sepolia v1 controller retains its fixed price of 0.001 ETH.
+
 | Token kind | IDs | Issuance |
 | --- | --- | --- |
 | Initial cards | `1..777` | Claim or authorized mint, always with an NFC receipt |

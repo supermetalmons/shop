@@ -19,6 +19,7 @@ const dropId = 'divination_machina_x_testnet';
 const cover = resolveUpcomingDropRouteByPath('/divination_machina_x')!;
 const formId = 'dmx-sale-mint';
 const configKey = ['dmx-sale', 'config'] as const;
+const priceChanged = 'The mint price changed. Review the updated price and choose Mint again.';
 
 type Props = {
   wallet: EthereumWallet;
@@ -186,15 +187,31 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
     () => hasDmxIntent(scope), () => false);
   const [recovering, setRecovering] = useState(false);
   async function submit(intent: PurchaseIntent, recoverOnly = false) {
-    const walletScope = current.current.scope;
+    const {scope: walletScope, wallet: submittingWallet} = current.current;
     if (!walletScope) return false;
     if (recoverOnly) setRecovering(true);
     try {
+      const checkQuote = () => {
+        const latest = client.getQueryData<DmxSaleConfig>(configKey);
+        if (current.current.wallet.provider !== submittingWallet.provider || current.current.wallet.address !== submittingWallet.address) {
+          throw new Error('Your Ethereum wallet changed. Try again.');
+        }
+        if (current.current.scope !== walletScope || !latest || latest.chainId !== intent.config.chainId ||
+          latest.controllerAddress !== intent.config.controllerAddress || latest.collectionAddress !== intent.config.collectionAddress) {
+          throw new Error('This sale changed. Please try again.');
+        }
+        if (recoverOnly) return;
+        if (latest.priceWei !== intent.config.priceWei) throw new Error(priceChanged);
+        if (!latest.saleOpen) throw new Error('Minting is unavailable.');
+        if (latest.remaining < intent.quantity) throw new Error('That quantity is no longer available.');
+      };
+      if (!recoverOnly) {
+        checkQuote();
+        await client.fetchQuery({queryKey: configKey, queryFn: ({signal}) => fetchDmxSaleConfig(signal), staleTime: 0, retry: false});
+        checkQuote();
+      }
       const sent = await submitDmxPurchase({ scope: walletScope, recoverOnly, config: intent.config, quantity: intent.quantity, wallet: () => current.current.wallet,
-        check: () => {
-          if (current.current.scope !== walletScope || !current.current.config || !recoverOnly && !current.current.config.saleOpen) throw new Error('This sale changed. Please try again.');
-          if (!recoverOnly && current.current.config.remaining < intent.quantity) throw new Error('That quantity is no longer available.');
-        },
+        check: checkQuote,
         recover: walletHash => window.prompt('Enter the purchase hash (HASH#N for buyer group N in a batch, starting at 1), EARLIER, FAILED <hash>, or CANCELLED <cancellation hash> [original purchase hash]. Use NOT SENT only if your wallet never submitted this request.', walletHash),
         confirmFailed: hash => window.confirm(`Transaction ${hash} finalized without a matching card delivery. Confirm only if your wallet shows it for this purchase. This closes the recovery request without sending a payment.`),
         confirmCancellation: (hash, original) => window.confirm(original
@@ -236,6 +253,7 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
       if (ethereumWalletActionChanged(attempt, options.wallet)) return 'Your Ethereum wallet changed. Try again.';
       if (attempt.data.config.controllerAddress !== options.sale?.controllerAddress || !options.sale.saleOpen ||
         options.sale.remaining === 0) return 'Minting is unavailable.';
+      if (options.sale.priceWei !== attempt.data.config.priceWei) return priceChanged;
       if (options.sale.remaining < attempt.data.quantity) return 'That quantity is no longer available.';
       return null;
     },
@@ -278,8 +296,8 @@ export default function DmxSalePage({ wallet, header, inventory, suspended, bloc
           actions={<MintPanelActions formId={formId} showStripePaymentButton={false} showMintButton stripePaymentPending={false}
             submitBusy={action.pending || recovering} busyLabel={recovering ? 'Checking…' : undefined} disabled={actionDisabled} useDiscountMint={false} showQuantitySlider={max > 1 && !connectForInventory && !recoveryNeeded}
             actionLabel={connectForInventory ? 'Connect wallet' : recoveryNeeded ? 'Check previous mint' : undefined}
-            quantityLabel={label} currencyLabel="ETH" totalPriceLabel={formatEtherAmount(BigInt(config?.priceWei ?? 0) * BigInt(quantity))}
-            totalDiscountPriceLabel="" showPrice={Boolean(config?.controllerAddress) && !connectForInventory && !recoveryNeeded} stripePaymentDisplayPriceLabel={undefined} onStripePayment={async () => {}} />}
+            quantityLabel={label} currencyLabel="ETH" totalPriceLabel={formatEtherAmount(BigInt(config?.priceWei ?? 0) * BigInt(quantity), 18)}
+            totalDiscountPriceLabel="" showPrice={Boolean(config?.controllerAddress) && config?.priceWei !== '0' && !connectForInventory && !recoveryNeeded} stripePaymentDisplayPriceLabel={undefined} onStripePayment={async () => {}} />}
         />
       </MintPanelFrame>
     </div>

@@ -4,7 +4,7 @@ import { keccak_256 } from '@noble/hashes/sha3';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { encodeAbi, ETHEREUM_EVENT_TOPICS } from '../shared/ethereum/abi.ts';
 import { DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
-import { dmxBuy, dmxEnvelopeHash, dmxPurchaseKey, dmxPurchases, readDmxPurchase, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
+import { dmxBuy, dmxEnvelopeHash, dmxPurchaseKey, dmxPurchaseReceipt, dmxPurchases, readDmxPurchase, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
 import { submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
 import type { EIP1193Provider, EthereumProviderListener } from '../src/wallet/injectedEthereumProviders.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
@@ -30,8 +30,9 @@ const group = (ids: number[]) => [...ids.map(id => ({ address: collection, topic
   ETHEREUM_EVENT_TOPICS.Transfer, word(controller), word(buyer), encodeAbi(['uint256'], [id]),
 ], data: '0x' })), { address: controller, topics: [purchaseTopic, word(buyer)], data: encodeAbi(['uint256[]'], [ids]) }];
 
-async function fixture(olderQuantity: number) {
-  const state = { sends: 0, final: 60, pendingCurrent: false, lookedUp: [] as string[], earlierGroups: [group([9])], currentGroups: [group([10]), group([11, 12])],
+async function fixture(olderQuantity: number, initialPrice = config.priceWei) {
+  const sale = {...config, priceWei: initialPrice};
+  const state = { sends: 0, earlierPrice: config.priceWei, currentPrice: initialPrice, final: 60, pendingCurrent: false, lookedUp: [] as string[], earlierGroups: [group([9])], currentGroups: [group([10]), group([11, 12])],
     directEarlier: false, directCurrent: false, cancelled: false, reverted: false, canonical: true };
   saveDmxPurchase(scope, originalHash, { hash: originalHash, quantity: olderQuantity, submittedAt: 1000, submissionBlock: 20,
     requestId: 'older', settled: false, cardIds: [] });
@@ -49,7 +50,7 @@ async function fixture(olderQuantity: number) {
         if (arg !== earlierHash && arg !== currentHash) return null;
         const earlier = arg === earlierHash;
         const direct = earlier ? state.directEarlier : state.directCurrent;
-        const buy = dmxBuy(config, earlier ? olderQuantity : 2);
+        const buy = dmxBuy({...config, priceWei: earlier ? state.earlierPrice : state.currentPrice}, earlier ? olderQuantity : 2);
         const cancelled = earlier && state.cancelled;
         return { hash: arg, from: direct ? buyer : addr(earlier ? 4 : 5), to: direct && !cancelled ? controller : buyer,
           nonce: earlier ? '0x3' : '0x4', input: direct ? (cancelled ? '0x' : buy.data) : '0x0123', value: direct && !cancelled ? buy.value : '0x0' };
@@ -68,11 +69,11 @@ async function fixture(olderQuantity: number) {
       default: throw new Error(method);
     }
   } };
-  const recover = (answer: string | null, earlier?: string) => submitDmxPurchase({ scope, config, quantity: 2,
+  const recover = (answer: string | null, earlier?: string) => submitDmxPurchase({ scope, config: sale, quantity: 2,
     wallet: () => ({ address: buyer, provider }), check() {}, recover: () => answer,
     recoverEarlier: prior => { assert.equal(prior.hash, originalHash); assert.equal(prior.quantity, olderQuantity); return earlier ?? null; } });
   await assert.rejects(recover(null), /Check your wallet/);
-  return { state, recover, provider };
+  return { state, recover, provider, sale };
 }
 
 test('a wallet disconnect during the earlier-payment lookup leaves the selection unchanged', async () => {
@@ -775,3 +776,97 @@ for (const selected of [1, 2]) {
     assert.equal(state.sends, 1);
   });
 }
+
+
+for (const legacy of [false, true]) {
+  test('an earlier direct payment and later wallet request retain independent quotes after repricing (' + (legacy ? 'legacy' : 'new') + ')', async () => {
+    const firstPrice = legacy ? DMX_SALE_PRICE_WEI : '1234567890123456';
+    const secondPrice = '3333333333333333';
+    const {state, recover, sale} = await fixture(1, secondPrice);
+    const prior = readDmxPurchase(scope, originalHash)!;
+    if (!legacy) saveDmxPurchase(scope, originalHash, {...prior, unitPriceWei: firstPrice});
+    const guard = active();
+    assert.equal(guard.transaction.value, dmxBuy({...config, priceWei:secondPrice}, 2).value);
+    assert.equal(guard.unitPriceWei, secondPrice);
+    if (legacy) {
+      delete guard.unitPriceWei;
+      window.localStorage.setItem('ethereum111k:' + scope + ':purchase:wallet-intent', JSON.stringify(guard));
+    }
+    sale.priceWei = '9999999999999999';
+    state.directEarlier = state.directCurrent = true;
+    state.earlierPrice = firstPrice;
+    state.currentPrice = sale.priceWei;
+    state.currentGroups = [group([11, 12])];
+    await assert.rejects(recover(currentHash), /does not match/);
+    assert.equal(active().id, guard.id);
+    assert.equal(await recover('EARLIER', earlierHash), 'earlier-recorded');
+    state.currentPrice = secondPrice;
+    sale.saleOpen = false; sale.priceWei = '0';
+    assert.equal(await recover(currentHash), false);
+    const rows = dmxPurchases(scope);
+    assert.equal(rows.find(row => row.manualPaymentFor === originalHash)?.unitPriceWei, firstPrice);
+    assert.equal(rows.find(row => row.requestId === guard.id)?.unitPriceWei, secondPrice);
+    assert.equal(state.sends, 1);
+  });
+}
+
+test('a newly submitted direct purchase journals its exact quote and wallet total', async () => {
+  const {recover, provider} = await fixture(1);
+  await assert.rejects(recover('NOT SENT'), /Choose Mint again/);
+  const quote = {...config, priceWei:'2370000000000001'};
+  const rpc = provider.request;
+  let paid: unknown;
+  provider.request = async args => {
+    if (args.method !== 'eth_sendTransaction') return rpc(args);
+    paid = (args.params as Array<{value:string}>)[0].value;
+    return currentHash;
+  };
+  assert.equal(await submitDmxPurchase({scope, config:quote, quantity:3, wallet:() => ({address:buyer, provider}), check() {}, recover:() => null}), true);
+  assert.equal(paid, '0x' + (3n * BigInt(quote.priceWei)).toString(16));
+  assert.equal(readDmxPurchase(scope, currentHash)?.unitPriceWei, quote.priceWei);
+});
+
+
+for (const legacy of [true, false]) {
+  test('replacement checks use the ' + (legacy ? 'original Sepolia price for a legacy row' : 'recorded price for a newer row'), async () => {
+    const unitPriceWei = legacy ? DMX_SALE_PRICE_WEI : '919191919191919';
+    const {provider} = await fixture(2);
+    const row = readDmxPurchase(scope, originalHash)!;
+    const order = {...row, nonce:'0x3', sender:buyer, ...(legacy ? {} : {unitPriceWei})};
+    const expected = dmxBuy({...config, priceWei:unitPriceWei}, order.quantity);
+    const current = {...config, priceWei:'7777777777777777'};
+    let value = expected.value, status = '0x0';
+    const rpc = provider.request;
+    provider.request = async args => {
+      const params = Array.isArray(args.params) ? args.params : [];
+      if (args.method === 'eth_getTransactionCount' && params[0] === buyer) return BigInt(String(params[1])) >= 40n ? '0x4' : '0x3';
+      if (args.method === 'eth_getBlockByNumber' && params[1] === true) return {
+        number:'0x28', hash:hash(40), transactions:[{hash:earlierHash, from:buyer, to:controller, nonce:'0x3', input:expected.data, value}],
+      };
+      if (args.method === 'eth_getTransactionReceipt' && params[0] === earlierHash) return {
+        transactionHash:earlierHash, blockNumber:'0x28', blockHash:hash(40), status, logs:status === '0x1' ? group([61, 62]) : [],
+      };
+      return rpc(args);
+    };
+    const old = await dmxPurchaseReceipt(provider, current, buyer, order);
+    assert.equal(old?.replacementHash, earlierHash);
+    assert.equal(old?.settled, true);
+    assert.equal(old?.failed, true);
+    value = dmxBuy(current, 2).value;
+    status = '0x1';
+    const repriced = await dmxPurchaseReceipt(provider, current, buyer, order);
+    assert.equal(repriced?.consumedBy, earlierHash);
+    assert.equal(repriced?.replacementHash, undefined);
+    assert.deepEqual(repriced?.cardIds, []);
+  });
+}
+
+test('a mismatch between the saved unit price and original wallet value keeps the request protected', async () => {
+  const {recover, state, sale} = await fixture(1, '33333333333333');
+  const damaged = {...active(), unitPriceWei: '11111111111111'};
+  window.localStorage.setItem('ethereum111k:' + scope + ':purchase:wallet-intent', JSON.stringify(damaged));
+  sale.priceWei = damaged.unitPriceWei;
+  await assert.rejects(recover(currentHash), /saved DMX purchase price/);
+  assert.deepEqual(active(), damaged);
+  assert.equal(state.sends, 1);
+});

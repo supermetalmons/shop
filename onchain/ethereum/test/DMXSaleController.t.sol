@@ -48,9 +48,10 @@ contract DMXSaleControllerTest is DMXTestSupport {
     }
 
     function _buy(address buyer, uint256 quantity) private returns (uint256[] memory ids) {
+        uint256 payment = sale.PRICE() * quantity;
         vm.recordLogs();
         vm.prank(buyer);
-        sale.buy{value: PRICE * quantity}(quantity);
+        sale.buy{value: payment}(quantity);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         Vm.Log memory purchase = logs[logs.length - 1];
         assertEq(purchase.emitter, address(sale));
@@ -203,9 +204,87 @@ contract DMXSaleControllerTest is DMXTestSupport {
         new DMXSaleController(address(token), BOB, _one(8));
         vm.expectRevert(DMXSaleController.InvalidPool.selector);
         sale.setSaleOpen(true);
-        vm.chainId(1);
+        vm.chainId(8453);
         vm.expectRevert(DMXSaleController.UnsupportedChain.selector);
         new DMXSaleController(address(token), BOB, _one(2));
+    }
+
+    function testMainnetRequiresOwnerPricingBeforeOpeningAndKeepsClaimReceiptsSeparate() public {
+        vm.chainId(1);
+        token = new TarotCards(address(this), vm.addr(SIGNER_KEY), address(new DMXFixtureRenderer()));
+        sale = new DMXSaleController(address(token), address(this), _range(2, 16));
+        token.transferOwnership(address(sale));
+        sale.acceptCollectionOwnership();
+        assertFalse(sale.saleOpen());
+        assertEq(sale.PRICE(), 0);
+        vm.expectRevert(DMXSaleController.InvalidPrice.selector);
+        sale.setSaleOpen(true);
+        vm.prank(ALICE);
+        vm.expectRevert(DMXSaleController.SaleClosed.selector);
+        sale.buy(1);
+        vm.prank(ALICE);
+        vm.expectRevert();
+        sale.setPrice(1);
+        assertEq(sale.PRICE(), 0);
+        _claim(BOB, 1);
+        assertEq(token.ownerOf(1), BOB);
+        assertEq(token.ownerOf(token.receiptTokenId(1)), BOB);
+
+        vm.recordLogs();
+        sale.setPrice(0.002 ether);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(logs.length, 1);
+        assertEq(logs[0].emitter, address(sale));
+        assertEq(logs[0].topics[0], keccak256("PriceUpdated(uint256,uint256)"));
+        (uint256 previous, uint256 current) = abi.decode(logs[0].data, (uint256, uint256));
+        assertEq(previous, 0);
+        assertEq(current, 0.002 ether);
+        assertFalse(sale.saleOpen());
+        sale.setSaleOpen(true);
+        _buy(ALICE, 15);
+        assertEq(address(sale).balance, 0.03 ether);
+        assertEq(token.balanceOf(ALICE), 15);
+        assertEq(token.balanceOf(address(sale)), 15);
+    }
+
+    function testRepricingAnOpenSaleRejectsStalePaymentsInBothDirections() public {
+        sale.setPrice(PRICE * 2);
+        vm.prank(ALICE);
+        vm.expectRevert(DMXSaleController.WrongPayment.selector);
+        sale.buy{value: PRICE * 2}(2);
+        assertEq(sale.remaining(), 32);
+        assertEq(address(sale).balance, 0);
+        _buy(ALICE, 2);
+
+        vm.recordLogs();
+        sale.setPrice(PRICE);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        (uint256 previous, uint256 current) = abi.decode(logs[0].data, (uint256, uint256));
+        assertEq(previous, PRICE * 2);
+        assertEq(current, PRICE);
+        vm.prank(BOB);
+        vm.expectRevert(DMXSaleController.WrongPayment.selector);
+        sale.buy{value: PRICE * 4}(2);
+        assertEq(sale.remaining(), 30);
+        assertEq(address(sale).balance, PRICE * 4);
+        _buy(BOB, 2);
+        assertEq(address(sale).balance, PRICE * 6);
+    }
+
+    function testPriceMustSupportEveryBatchAndLocalDeploymentKeepsSepoliaDefault() public {
+        uint256 largest = type(uint256).max / sale.MAX_QUANTITY();
+        vm.expectRevert(DMXSaleController.InvalidPrice.selector);
+        sale.setPrice(0);
+        vm.expectRevert(DMXSaleController.InvalidPrice.selector);
+        sale.setPrice(largest + 1);
+        assertEq(sale.PRICE(), PRICE);
+        sale.setPrice(largest);
+        assertEq(sale.PRICE(), largest);
+
+        vm.chainId(31337);
+        DMXSaleController localSale = new DMXSaleController(address(token), address(this), _one(100));
+        assertEq(localSale.PRICE(), PRICE);
+        assertFalse(localSale.saleOpen());
     }
 
     function testCollectionAdministrationStaysWithControllerOwner() public {

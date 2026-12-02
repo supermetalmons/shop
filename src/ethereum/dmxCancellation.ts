@@ -1,8 +1,7 @@
 import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
-import { encodeCall } from '../../shared/ethereum/abi';
 import { ethereumHexQuantity, normalizeEthereumAddress } from '../../shared/ethereum/protocol';
 import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
-import { dmxEnvelopeHash, verifyDmxNoDelivery } from './dmxSale';
+import { dmxEnvelopeHash, dmxPurchaseTransaction, verifyDmxNoDelivery } from './dmxSale';
 import { afterDmxSubmission, type DmxSubmissionAnchor } from './dmxSubmissionAnchor';
 import { ethereumTransactionMatchesIntent, readTransaction } from './recovery';
 import type { EthereumTransaction } from './wallet';
@@ -10,16 +9,12 @@ import type { EthereumTransaction } from './wallet';
 const hashPattern = /^0x[0-9a-f]{64}$/i;
 
 export async function dmxCancellation(provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
-  intent: DmxSubmissionAnchor & {quantity: number; transaction?: EthereumTransaction}, answer: string) {
+  intent: DmxSubmissionAnchor & {quantity: number; unitPriceWei?: string; transaction?: EthereumTransaction}, answer: string) {
   const [, cancel, original, ...extra] = answer.toLowerCase().split(/\s+/);
   if (!cancel || !hashPattern.test(cancel) || original !== undefined && (!hashPattern.test(original) || cancel === original) || extra.length) {
     throw new Error('Enter CANCELLED followed by the cancellation hash and, if available, the original purchase hash.');
   }
-  const expected = { to: config.controllerAddress!, data: encodeCall('buy(uint256)', ['uint256'], [intent.quantity]),
-    value: ethereumHexQuantity(BigInt(config.priceWei) * BigInt(intent.quantity)) };
-  if (intent.transaction && (intent.transaction.chainId !== config.chainId || !ethereumTransactionMatchesIntent(intent.transaction, expected))) {
-    throw new Error('The saved DMX purchase terms have changed.');
-  }
+  const expected = dmxPurchaseTransaction(config, intent);
 
   const tx = await readTransaction(provider, cancel, config.chainId);
   if (!tx || tx.from !== buyer || tx.to !== buyer || tx.data !== '0x' || BigInt(tx.value) !== 0n) {
