@@ -1,0 +1,70 @@
+{
+  "sourceRevision": "8a52db5029e7a0ffe514e401cddd0f022730fbd4",
+  "trafficCheckedAt": "2026-12-02T13:36:19.520206+00:00",
+  "api": {
+    "worker": "mons-shop-api",
+    "previousVersion": "2a8e430a-0ddb-4047-a283-5924522133cb",
+    "version": "7ace94c2-be6e-44b6-ac9c-24920965cbfb",
+    "deploymentId": "f00f299d-183f-4e84-8566-d7cfe2c96151",
+    "deployedAt": "2026-12-02T13:28:50.647727Z",
+    "trafficPercent": 100,
+    "unitTestsPassed": 3941,
+    "runtimeTestsPassed": 101,
+    "d1MigrationsApplied": 0
+  },
+  "storefront": {
+    "worker": "mons-shop",
+    "previousVersion": "790dae25-cb5a-43d3-9287-a899ee739f5c",
+    "version": "f15f873a-f5df-45fe-8e42-1cb6f12622e4",
+    "deploymentId": "f19755a8-4360-4a34-a38d-5c3152ef4b12",
+    "deployedAt": "2026-12-02T13:36:10.853294Z",
+    "trafficPercent": 100,
+    "entry": "/assets/index-D_x7UKbA.js",
+    "entrySha256": "bc20607a7cce323b15a54b37b119217bff7fe2529c7505fe1394f469f47b4848",
+    "unitTestsPassed": 6257,
+    "releaseBundleScanPassed": true
+  },
+  "acceptance": {
+    "apiCheckedAt": "2026-12-02T13:31:09.262Z",
+    "browserCheckedAt": "2026-12-02T13:36:39.718Z",
+    "mainnet": {
+      "chainId": 1,
+      "configured": false,
+      "saleOpen": false,
+      "announcement": "Soon",
+      "notifyFormOpenedAndCancelled": true,
+      "mintFormPresent": false
+    },
+    "sepolia": {
+      "chainId": 11155111,
+      "controller": "0x3c84a6285b2dcbeab79e7aee11c3c1e5c6fd745f",
+      "priceWei": "1000000000000000",
+      "remaining": 495,
+      "maxQuantity": 15,
+      "configBlock": {
+        "height": 12256987,
+        "hash": "0x6230c88d1dae0739e08d113f3bb30e1409f7b97a22ea30372114b07116542e31"
+      },
+      "inventoryBlock": 12256987,
+      "inventoryBlockHash": "0x6230c88d1dae0739e08d113f3bb30e1409f7b97a22ea30372114b07116542e31",
+      "verifiedCardsOnPage": 3,
+      "browser": {
+        "displayedRemaining": 495,
+        "displayedPriceWei": "1000000000000000",
+        "maximumSelected": 15,
+        "inventoryVisible": true
+      },
+      "coversLoaded": true,
+      "credentialStatusHttp": {
+        "reserved": 401,
+        "unaffected": 200
+      },
+      "relayer": {
+        "nonceStatus": "ready",
+        "signedReservedPending": 0,
+        "chainRecoveryRequired": 0
+      }
+    },
+    "transactionsBroadcast": 0
+  }
+}
