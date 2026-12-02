@@ -1,8 +1,9 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
+import { DMX_CLAIM_FENCE } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
 import {
   TAROT_API_PATHS, TAROT_MAX_CARDS, tarotReceiptTokenId,
-  type TarotBackendClaim, type TarotClaimRequest, type TarotClaimResponse, type TarotStatus,
+  type TarotBackendClaim, type TarotClaimRequest, type TarotClaimResponse, type TarotStatus, type TarotStatusRequest,
 } from '../../../../shared/ethereum/tarot.js';
 import { ethereumRequestOrigin } from './ethereumAuth.js';
 import { EthereumApiError, ethereumErrorResponse, readEthereumBody } from './ethereumError.js';
@@ -12,7 +13,7 @@ import { ethereumAddress, ethereumTransactionHash } from './ethereumRuntime.js';
 import { jsonResponse } from './httpResponse.js';
 import { sha256Hex } from './sessionSecrets.js';
 import {
-  confirmTarotClaim, createTarotAuthorization, requireTarotCode, tarotConfig, tarotFinalizedState, tarotSigner, tarotState,
+  confirmTarotClaim, createTarotAuthorization, requireClaimSigningAllowed, requireTarotCode, tarotConfig, tarotFinalizedState, tarotSigner, tarotState,
   type TarotContext, type TarotEnvironment,
 } from './tarotClaimSupport.js';
 import { resolveTarotRecipient } from './tarotClaimChain.js';
@@ -47,16 +48,27 @@ function activeClaim(claim: TarotBackendClaim | null | undefined): boolean {
   return !!claim && (claim.state !== 'failed' || claim.transactionHash !== null && claim.finalized !== true);
 }
 
-async function status(context: TarotContext, tokenId: number, requestId?: string, includeFinalized = false): Promise<TarotStatus> {
-  const [current, backendClaim, finalizedState] = await Promise.all([
-    tarotState(context, tokenId, true), relayer(context)?.status({ ...scope(context, tokenId), ...(requestId ? { requestId } : {}) }) ?? null,
+async function status(context: TarotContext, {tokenId, requestId, includeFinalized, includeSaleFence}: TarotStatusRequest): Promise<TarotStatus> {
+  const sender = relayer(context);
+  const input = scope(context, tokenId);
+  let readiness: Promise<TarotStatus['saleFence']> | undefined;
+  if (includeSaleFence) {
+    if (input.chainId !== DMX_CLAIM_FENCE.chainId || input.contractAddress !== DMX_CLAIM_FENCE.collection || !sender?.saleFenceReadiness) {
+      throw new EthereumApiError('unavailable', 'The Sepolia signing fence is unavailable.');
+    }
+    requireClaimSigningAllowed(context, tokenId);
+    readiness = sender.saleFenceReadiness(input);
+  }
+  const [current, backendClaim, finalizedState, saleFence] = await Promise.all([
+    tarotState(context, tokenId, true), sender?.status({ ...input, ...(requestId ? { requestId } : {}) }) ?? null,
     includeFinalized ? tarotFinalizedState(context, tokenId) : undefined,
+    readiness,
   ]);
   const signer = tarotSigner(context);
   return { config: { ...context.config, enabled: context.config.enabled && !current.mintingPaused && signer?.address === current.signer },
     tokenId, receiptTokenId: tarotReceiptTokenId(tokenId), claimed: current.claimed,
     observedBlock: current.blockNumber, observedTimestamp: current.timestamp, blockHash: current.blockHash,
-    ...(finalizedState ? { finalizedState } : {}),
+    ...(finalizedState ? { finalizedState } : {}), ...(saleFence ? {saleFence} : {}),
     ...(context.env.TAROT_CLAIM_RELAYER ? { backendClaim } : {}) };
 }
 
@@ -89,6 +101,7 @@ async function claim(context: TarotContext, request: TarotClaimRequest, codeHash
   if (prior || activeClaim(current)) return result((prior ?? current)!);
   let recipient: string;
   try {
+    requireClaimSigningAllowed(context, request.tokenId);
     const enabled = context.config.testnet ? context.env.ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED
       : context.env.ETHEREUM_TAROT_MAINNET_SPONSORSHIP_ENABLED;
     if (enabled !== 'true' || !context.config.enabled) {
@@ -120,7 +133,7 @@ export async function handleTarotRequest(request: Request, env: TarotEnvironment
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
     const confirmation = path === TAROT_API_PATHS.confirm;
     const schema = path === TAROT_API_PATHS.status ? requestSchema.extend({
-      requestId: z.uuidv4().optional(), includeFinalized: z.boolean().optional(), background: z.boolean().optional(),
+      requestId: z.uuidv4().optional(), includeFinalized: z.boolean().optional(), background: z.boolean().optional(), includeSaleFence: z.boolean().optional(),
     }).strict() : confirmation
       ? requestSchema.extend({ wallet: z.string(), transactionHash: z.string(), includeFinalized: z.boolean().optional() }).strict()
       : path === TAROT_API_PATHS.claim ? requestSchema.extend({
@@ -140,8 +153,7 @@ export async function handleTarotRequest(request: Request, env: TarotEnvironment
     const context: TarotContext = { env, config, signal, nowMs: (dependencies.nowMs || Date.now)(),
       fetch: dependencies.fetch || ((input, init) => fetch(input, init)) };
     const codeHash = await requireTarotCode(context, body.tokenId, body.code);
-    const response = path === TAROT_API_PATHS.status ? await status(context, body.tokenId,
-      'requestId' in body ? body.requestId : undefined, 'includeFinalized' in body ? body.includeFinalized : false) : confirmation
+    const response = path === TAROT_API_PATHS.status ? await status(context, body) : confirmation
       ? await confirmTarotClaim(context, body.tokenId, wallet!, ethereumTransactionHash('transactionHash' in body ? body.transactionHash : undefined),
         { includeFinalized: 'includeFinalized' in body && body.includeFinalized === true })
       : 'recipient' in body && typeof body.recipient === 'string' && 'requestId' in body && typeof body.requestId === 'string'

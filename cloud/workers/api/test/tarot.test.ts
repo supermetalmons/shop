@@ -15,6 +15,7 @@ import { d1Database } from './commerceD1Harness.ts';
 import type { TarotClaimInput, TarotClaimScope } from '../src/tarotClaimRelayer.ts';
 import { TarotClaimRejected, type TarotClaimFailure } from '../src/tarotClaimRejection.ts';
 import { TarotClaimRelayerStore, type TarotClaimSql } from '../src/tarotClaimRelayerStore.ts';
+import { DMX_CLAIM_FENCE } from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
 
 const NOW = 2_000_000_000_000;
 const CONTRACT = `0x${'11'.repeat(20)}`;
@@ -31,7 +32,7 @@ const credentials = { tokenId: 1, testnet: true, code: CODE };
 const BATCH_ID = '44444444-4444-4444-8444-444444444444';
 type RpcRequest = { id: number; method: string; params: unknown[] };
 
-function fixture(t: TestContext, testnet = true) {
+function fixture(t: TestContext, testnet = true, contract = CONTRACT) {
   const chainId = tarotChainId(testnet);
   const scopedCredentials = { ...credentials, testnet };
   const db = new DatabaseSync(':memory:');
@@ -39,19 +40,19 @@ function fixture(t: TestContext, testnet = true) {
   db.exec(readFileSync('cloud/workers/api/ops-migrations/0014_tarot_claim_codes.sql', 'utf8'));
   db.exec(readFileSync('cloud/workers/api/ops-migrations/0017_dmx_sepolia_retirement.sql', 'utf8'));
   for (const tokenId of [1, 777]) db.prepare('INSERT INTO tarot_claim_codes VALUES (?, ?, ?, ?, ?, NULL)')
-    .run(TAROT_CHAIN_ID, CONTRACT, tokenId, createHash('sha256').update(tarotCodeHashInput({ chainId: TAROT_CHAIN_ID,
-      contractAddress: CONTRACT, tokenId, code: CODE })).digest('hex'), NOW);
+    .run(TAROT_CHAIN_ID, contract, tokenId, createHash('sha256').update(tarotCodeHashInput({ chainId: TAROT_CHAIN_ID,
+      contractAddress: contract, tokenId, code: CODE })).digest('hex'), NOW);
   if (!testnet) {
     for (const name of ['0015_dmx_mainnet_claim_staging.sql', '0016_dmx_mainnet_bound_claim_codes.sql']) {
       db.exec(readFileSync(`cloud/workers/api/ops-migrations/${name}`, 'utf8'));
     }
     db.prepare(`INSERT INTO dmx_mainnet_claim_batches
       (batch_id,chain_id,collection_key,status,contract_address,credential_count,credential_set_sha256,created_at_ms,verified_at_ms,bound_at_ms)
-      VALUES (?,1,'dmx-mainnet-v1','bound',?,777,?,?,?,?)`).run(BATCH_ID, CONTRACT, 'a'.repeat(64), NOW, NOW, NOW);
+      VALUES (?,1,'dmx-mainnet-v1','bound',?,777,?,?,?,?)`).run(BATCH_ID, contract, 'a'.repeat(64), NOW, NOW, NOW);
     for (const tokenId of [1, 777]) db.prepare(`INSERT INTO dmx_mainnet_bound_claim_codes
       (batch_id,chain_id,contract_address,token_id,code_hash,created_at_ms,revoked_at_ms) VALUES (?,1,?,?,?,?,NULL)`)
-      .run(BATCH_ID, CONTRACT, tokenId, createHash('sha256').update(tarotCodeHashInput({ chainId: 1,
-        contractAddress: CONTRACT, tokenId, code: CODE })).digest('hex'), NOW);
+      .run(BATCH_ID, contract, tokenId, createHash('sha256').update(tarotCodeHashInput({ chainId: 1,
+        contractAddress: contract, tokenId, code: CODE })).digest('hex'), NOW);
   }
   const calls: RpcRequest[] = [];
   const blockNumbers = new Map<string, number>();
@@ -60,9 +61,9 @@ function fixture(t: TestContext, testnet = true) {
   let dbReads = 0;
   const env: TarotEnvironment = {
     OPS_DB: d1Database(db, () => { dbReads++; }), ALCHEMY_MI_NOTE_API_KEY: 'test', ETHEREUM_111K_RPC_URL: '',
-    ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: CONTRACT, ETHEREUM_TAROT_SEPOLIA_DEPLOYMENT_BLOCK: '1',
+    ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: contract, ETHEREUM_TAROT_SEPOLIA_DEPLOYMENT_BLOCK: '1',
     ETHEREUM_TAROT_SEPOLIA_ENABLED: 'true', ETHEREUM_TAROT_SEPOLIA_SIGNER_SECRET: KEY,
-    ...(!testnet ? { ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: CONTRACT, ETHEREUM_TAROT_MAINNET_DEPLOYMENT_BLOCK: '1',
+    ...(!testnet ? { ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: contract, ETHEREUM_TAROT_MAINNET_DEPLOYMENT_BLOCK: '1',
       ETHEREUM_TAROT_MAINNET_ENABLED: 'true', ETHEREUM_TAROT_MAINNET_SIGNER_SECRET: KEY } : {}),
     TAROT_ACCESS_IP_RATE_LIMITER: limiter('access'), TAROT_PREPARE_RATE_LIMITER: limiter('prepare'), TAROT_CONFIRM_IP_RATE_LIMITER: limiter('confirm'),
   };
@@ -93,7 +94,7 @@ function fixture(t: TestContext, testnet = true) {
     if (payload.method === 'eth_getTransactionByHash') return state.transaction;
     assert.equal(payload.method, 'eth_call');
     const transaction = payload.params[0] as { to: string; data: string };
-    assert.equal(transaction.to, CONTRACT);
+    assert.equal(transaction.to, contract);
     const reference = payload.params[1] as string | { blockHash: string; requireCanonical: boolean };
     const blockNumber = typeof reference === 'string' ? Number(reference) : blockNumbers.get(reference.blockHash)!;
     const signature = (name: string) => encodeCall(`${name}()`, [], []);
@@ -141,11 +142,11 @@ function fixture(t: TestContext, testnet = true) {
   const mined = async () => {
     const quote = await prepared();
     const topics = [TAROT_CLAIMED_TOPIC, encodeAbi(['address'], [WALLET]), encodeAbi(['uint256'], [1]), encodeAbi(['uint256'], [tarotReceiptTokenId(1)])];
-    const log = (topics: string[]) => ({ address: CONTRACT, topics, data: '0x', removed: false, blockNumber: '0x62',
+    const log = (topics: string[]) => ({ address: contract, topics, data: '0x', removed: false, blockNumber: '0x62',
       blockHash: blockHash(98), transactionHash: HASH });
-    state.receipt = { transactionHash: HASH, blockHash: blockHash(98), blockNumber: '0x62', from: WALLET, to: CONTRACT, status: '0x1',
+    state.receipt = { transactionHash: HASH, blockHash: blockHash(98), blockNumber: '0x62', from: WALLET, to: contract, status: '0x1',
       logs: [log(topics), ...[1, tarotReceiptTokenId(1)].map(id => log([TRANSFER, encodeAbi(['uint256'], [0]), encodeAbi(['address'], [WALLET]), encodeAbi(['uint256'], [id])]))] };
-    state.transaction = { hash: HASH, blockHash: blockHash(98), blockNumber: '0x62', from: WALLET, to: CONTRACT,
+    state.transaction = { hash: HASH, blockHash: blockHash(98), blockNumber: '0x62', from: WALLET, to: contract,
       chainId: ethereumHexQuantity(chainId), value: '0x0', input: quote.transaction.data };
     return quote;
   };
@@ -781,6 +782,34 @@ function sponsoredFixture(f: ReturnType<typeof fixture>) {
   const request = { ...f.credentials, recipient: WALLET, requestId: '55555555-5555-4555-8555-555555555555' };
   return { submitted, reads, attempts, request, setLatest(value: TarotBackendClaim | null) { latest = value; } };
 }
+
+test('the sale signing fence denies new direct and sponsored reserved claims while ordinary status and unaffected claims work', async t => {
+  const f = fixture(t, true, DMX_CLAIM_FENCE.collection);
+  const sponsored = sponsoredFixture(f);
+  const get = f.env.TAROT_CLAIM_RELAYER!.getByName;
+  let attestations = 0;
+  const ready = {...DMX_CLAIM_FENCE, sponsorshipEnabled: true, relayerAddress: OTHER, signedReservedPending: 1, chainRecoveryRequired: 0,
+    latestNonce: '0', pendingNonce: '1', pendingOccupancySha256: 'a'.repeat(64), journalNextNonce: '1', nonceStatus: 'ready' as const};
+  f.env.TAROT_CLAIM_RELAYER = {getByName: name => ({...get(name), async saleFenceReadiness(scope) {
+    assert.equal(scope.tokenId, 1); attestations++; return ready;
+  }})};
+  const status = await f.call(TAROT_API_PATHS.status, {...f.credentials, tokenId: 777});
+  assert.equal(status.response.status, 200);
+  assert.ok(!Object.hasOwn(status.body, 'saleFence'));
+  assert.equal((await f.call(TAROT_API_PATHS.prepare, {...f.credentials, tokenId: 777, wallet: WALLET})).response.status, 409);
+  assert.equal((await f.call(TAROT_API_PATHS.claim, {...sponsored.request, tokenId: 777})).response.status, 409);
+  assert.equal(sponsored.submitted.length, 0);
+  assert.equal((await f.call(TAROT_API_PATHS.prepare, {...f.credentials, wallet: WALLET})).response.status, 200);
+  assert.equal((await f.call(TAROT_API_PATHS.status, {...f.credentials, code: BAD_CODE, includeSaleFence: true})).response.status, 401);
+  assert.equal((await f.call(TAROT_API_PATHS.status, {...f.credentials, tokenId: 777, includeSaleFence: true})).response.status, 409);
+  assert.equal(attestations, 0);
+  const observed = await f.call(TAROT_API_PATHS.status, {...f.credentials, includeSaleFence: true});
+  assert.equal(observed.response.status, 200); assert.deepEqual(observed.body.saleFence, ready); assert.equal(attestations, 1);
+  f.env.TAROT_CLAIM_RELAYER = {getByName: get};
+  assert.equal((await f.call(TAROT_API_PATHS.status, {...f.credentials, includeSaleFence: true})).response.status, 503);
+  const mainnet = fixture(t, false, DMX_CLAIM_FENCE.collection);
+  assert.equal((await mainnet.call(TAROT_API_PATHS.prepare, {...mainnet.credentials, tokenId: 777, wallet: WALLET})).response.status, 200);
+});
 
 for (const testnet of [true, false]) test(`sponsored Tarot ${testnet ? 'Sepolia' : 'mainnet'} claims are authenticated and recover through status`, async t => {
   const f = fixture(t, testnet);

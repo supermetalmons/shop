@@ -2,6 +2,7 @@ import { decodeReturn, encodeAbi, encodeCall } from '../../../../shared/ethereum
 import { ethereumSignerAddress, signDigest } from '../../../../shared/ethereum/crypto.js';
 import { ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
 import { DMX_MAX_CARDS } from '../../../../shared/ethereum/dmx.js';
+import { saleSigningFenced } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
 import {
   TAROT_AUTHORIZATION_TTL_SECONDS, TAROT_MAX_CARDS, TAROT_RECEIPT_OFFSET,
   encodeTarotClaim, encodeTarotClaimTo, resolveTarotConfig, tarotCodeHashInput, tarotReceiptTokenId,
@@ -134,8 +135,15 @@ export async function tarotState(context: TarotContext, tokenId: number, confirm
   return { ...snapshot, timestamp, signer, claimed: claimed === 1n, mintingPaused: mintingPaused === 1n };
 }
 
+export function requireClaimSigningAllowed(context: TarotContext, tokenId: number): void {
+  if (saleSigningFenced(context.config.chainId, context.config.contractAddress, tokenId)) {
+    throw new EthereumApiError('failed-precondition', 'This card is reserved for the Sepolia public sale.');
+  }
+}
+
 export async function createTarotAuthorization(context: TarotContext, tokenId: number, wallet: string): Promise<TarotPrepareResponse> {
   if (!context.config.enabled || !context.config.contractAddress) return unavailable();
+  requireClaimSigningAllowed(context, tokenId);
   const signer = tarotSigner(context);
   if (!signer) return unavailable();
   const current = await tarotState(context, tokenId);

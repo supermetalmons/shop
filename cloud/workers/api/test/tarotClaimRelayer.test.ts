@@ -5,6 +5,7 @@ import { EthereumApiError } from '../src/ethereumError.ts';
 import { TarotClaimRelayer, type TarotClaimChain, type TarotClaimInput, type TarotClaimInspection, type TarotSignedAttempt, type TarotSignedClaim } from '../src/tarotClaimRelayer.ts';
 import { TarotClaimRelayerStore, type TarotClaimSql } from '../src/tarotClaimRelayerStore.ts';
 import { TarotClaimRejected } from '../src/tarotClaimRejection.ts';
+import { DMX_CLAIM_FENCE, DMX_CLAIM_FENCE_IDS, pendingOccupancyDigest } from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
 
 const CONTRACT = `0x${'11'.repeat(20)}`;
 const RECIPIENT = `0x${'22'.repeat(20)}`;
@@ -78,6 +79,7 @@ function fixture(t: TestContext) {
   const reopen = () => new TarotClaimRelayer(new TarotClaimRelayerStore(sql, atomic), chain,
     async at => { alarms.push(at); }, () => now, event => events.push(event));
   return { store, chain, db, events, alarms, sent, prepared, receipts, signed, reopen, relayer: reopen(),
+    installSaleFence: () => new TarotClaimRelayerStore(sql, atomic, true),
     advance: (ms: number) => { now += ms; }, now: () => now,
     setPayer: (value: string) => { payer = value; nextNetworkNonce = '0'; }, setNonce: (value: string) => { nextNetworkNonce = value; },
     failValidation: (value: Error | null) => { validationFailure = value; },
@@ -87,6 +89,163 @@ function fixture(t: TestContext) {
     beforeBroadcast: (value: ((attempt: TarotSignedAttempt) => void) | null) => { onBroadcast = value; },
   };
 }
+
+test('Sepolia signer cutover allows an existing signature to finalize and fences a pre-upgrade writer without spending its nonce', async t => {
+  const f = fixture(t);
+  const selected = {...input(1), chainId: DMX_CLAIM_FENCE.chainId, contractAddress: DMX_CLAIM_FENCE.collection,
+    tokenId: DMX_CLAIM_FENCE_IDS[0]};
+  const racing = {...selected, tokenId: DMX_CLAIM_FENCE_IDS[1], requestId: requestId(2)};
+  f.store.pinAccount(selected.chainId, PAYER);
+  const first = f.store.admit(selected, f.now());
+  const second = f.store.admit(racing, f.now());
+  const signed = f.signed(selected, '0');
+  f.store.persistSigned(first.id, signed, f.now());
+  const upgraded = f.installSaleFence();
+  assert.equal(upgraded.saleFenceReadiness(PAYER).signedReservedPending, 1);
+  assert.throws(() => f.store.persistSigned(second.id, f.signed(racing, '1'), f.now()), /reserved/);
+  assert.equal(f.store.account()?.nextNonce, '1');
+  assert.equal(f.store.get(second.id).signed, null);
+  await f.relayer.tick();
+  assert.ok(f.sent.some(attempt => attempt.signed.transactionHash === signed.transactionHash));
+  assert.equal(f.store.get(second.id).state, 'failed');
+  f.receipts.set(signed.transactionHash, observation('confirmed', false)); f.advance(15_000); await f.relayer.tick();
+  assert.equal(upgraded.saleFenceReadiness(PAYER).signedReservedPending, 1);
+  f.receipts.set(signed.transactionHash, observation('confirmed', true)); f.advance(15_000); await f.relayer.tick();
+  assert.equal(upgraded.saleFenceReadiness(PAYER).signedReservedPending, 0);
+  const unaffected = {...selected, tokenId: 1, requestId: requestId(3)};
+  f.failBroadcast(new EthereumApiError('unauthenticated', 'independent failure'));
+  assert.equal((await f.relayer.claim(unaffected)).state, 'recovery-required');
+  assert.equal(upgraded.saleFenceReadiness(PAYER).chainRecoveryRequired, 1);
+  assert.throws(() => upgraded.saleFenceReadiness(RECIPIENT), /account has changed/);
+});
+
+function nonceReadinessFixture(t: TestContext) {
+  const f = fixture(t);
+  const store = f.installSaleFence();
+  const scope = {chainId: 11155111 as const, contractAddress: DMX_CLAIM_FENCE.collection, tokenId: 1};
+  const network = {latest: '0', pending: '0'};
+  const hash = (n: number) => '0x' + n.toString(16).padStart(64, '0');
+  const pending: string[] = [];
+  const included = new Map<number, string[]>();
+  let requests = 0;
+  f.chain.nonce = async () => ({...network});
+  f.chain.nonceBlock = async (_scope, tag) => {
+    requests++;
+    if (tag === 'pending') return {number: '0x21', hash: null, parentHash: hash(32), transactions: [...pending]};
+    const height = tag === 'latest' ? 32 : Number(BigInt(tag));
+    return {number: '0x' + height.toString(16), hash: hash(height), parentHash: hash(height - 1), transactions: included.get(height) ?? []};
+  };
+  const engine = new TarotClaimRelayer(store, f.chain, async () => {}, f.now);
+  const add = (id: number, nonce: number, height?: number, finalized = false) => {
+    const choice = {...input(id), ...scope, tokenId: id};
+    store.pinAccount(scope.chainId, PAYER);
+    const row = store.admit(choice, f.now());
+    const signed = f.signed(choice, String(nonce));
+    store.persistSigned(row.id, signed, f.now());
+    if (height !== undefined) {
+      store.observe(row.id, observation('confirmed', finalized, height, hash(height)), f.now());
+      included.set(height, [...included.get(height) ?? [], signed.transactionHash]);
+    } else pending.push(signed.transactionHash);
+    return signed.transactionHash;
+  };
+  return {f, store, network, pending, included, add, hash, requests: () => requests,
+    read: (sponsorshipEnabled = true) => engine.saleFenceReadiness(scope, sponsorshipEnabled)};
+}
+
+test('paused diagnostics read outstanding claims using the journaled payer without a signing key', async t => {
+  const f = nonceReadinessFixture(t);
+  f.add(1, 0);
+  const [attempt] = f.store.unresolved();
+  f.store.settle(attempt.id, 'recovery-required', 'Needs recovery', f.f.now());
+  f.f.chain.relayerAddress = () => assert.fail('Paused diagnostics accessed the signing key');
+  f.f.chain.nonce = async (_scope, sender) => {
+    assert.equal(sender, PAYER);
+    return {latest: '0', pending: '1'};
+  };
+  const result = await f.read(false);
+  assert.equal(result.sponsorshipEnabled, false);
+  assert.equal(result.relayerAddress, PAYER);
+  assert.equal(result.chainRecoveryRequired, 1);
+  assert.equal(result.nonceStatus, 'ready');
+  assert.equal(f.f.sent.length, 0);
+});
+
+test('fence nonce readiness rejects untracked pending occupancy, stale tips and incomplete current-account journal tails', async t => {
+  const f = nonceReadinessFixture(t);
+  Object.assign(f.network, {latest: '4', pending: '4'});
+  assert.equal((await f.read()).nonceStatus, 'ready');
+  f.network.pending = '5';
+  assert.equal((await f.read()).nonceStatus, 'untracked');
+  f.add(1, 3, 20, true);
+  assert.equal((await f.read()).nonceStatus, 'untracked');
+  f.network.pending = '4';
+  assert.equal((await f.read()).nonceStatus, 'ready');
+  f.f.db.exec("UPDATE relayer_account SET next_nonce='6'");
+  Object.assign(f.network, {latest: '6', pending: '6'});
+  assert.equal((await f.read()).nonceStatus, 'untracked');
+  f.f.db.exec("UPDATE relayer_account SET next_nonce='4'");
+  Object.assign(f.network, {latest: '2', pending: '3'});
+  assert.equal((await f.read()).nonceStatus, 'retry');
+});
+
+test('known unrelated pending nonces require their actual hashes in both pending block samples', async t => {
+  const f = nonceReadinessFixture(t);
+  const known = f.add(1, 8);
+  Object.assign(f.network, {latest: '8', pending: '9'});
+  const ready = await f.read();
+  assert.equal(ready.nonceStatus, 'ready');
+  assert.equal(ready.pendingOccupancySha256, pendingOccupancyDigest('8', '9', [{nonce: '8', hash: known}], f.hash(32)));
+  assert.ok(!JSON.stringify(ready).includes(known));
+  f.pending[0] = f.hash(999);
+  const missing = await f.read();
+  assert.equal(missing.nonceStatus, 'retry');
+  assert.equal(missing.pendingOccupancySha256, null);
+  f.pending[0] = known;
+  const read = f.f.chain.nonceBlock!;
+  let reads = 0;
+  f.f.chain.nonceBlock = async (scope, tag) => {
+    const value = await read(scope, tag);
+    if (tag === 'pending' && ++reads === 2) return {...value, transactions: [f.hash(1000)]};
+    return value;
+  };
+  assert.equal((await f.read()).nonceStatus, 'retry');
+  assert.equal(reads, 2);
+});
+
+test('fence nonce readiness verifies journaled mined hashes, ignores unrelated block activity and rejects a missing pending slot', async t => {
+  const f = nonceReadinessFixture(t);
+  f.add(1, 0, 12, true);
+  const mined = f.add(2, 1, 24);
+  f.add(6, 2);
+  Object.assign(f.network, {latest: '2', pending: '3'});
+  f.pending.unshift(f.hash(77777));
+  assert.equal((await f.read()).nonceStatus, 'ready');
+  f.included.set(24, [f.hash(88888)]);
+  assert.equal((await f.read()).nonceStatus, 'retry');
+  f.included.set(24, [mined]);
+  f.f.db.exec("DELETE FROM claim_attempts WHERE nonce='2'");
+  assert.equal((await f.read()).nonceStatus, 'untracked');
+});
+
+test('fence nonce readiness retries when journal, network counters or canonical head change during sampling', async t => {
+  const f = nonceReadinessFixture(t);
+  const read = f.f.chain.nonceBlock!;
+  let latestReads = 0;
+  f.f.chain.nonceBlock = async (scope, tag) => {
+    const value = await read(scope, tag);
+    return tag === 'latest' && ++latestReads === 2 ? {...value, hash: f.hash(9999)} : value;
+  };
+  assert.equal((await f.read()).nonceStatus, 'retry');
+  f.f.chain.nonceBlock = read;
+  let count = 0;
+  f.f.chain.nonce = async () => ({latest: '0', pending: count++ ? '1' : '0'});
+  assert.equal((await f.read()).nonceStatus, 'retry');
+  f.f.chain.nonce = async () => {
+    if (!f.store.account()) f.add(1, 0);
+    return {latest: '0', pending: '0'};
+  };
+  assert.equal((await f.read()).nonceStatus, 'retry');
+});
 
 test('concurrent claims lock one recipient and persist one signed transaction before broadcasting', async t => {
   const f = fixture(t);

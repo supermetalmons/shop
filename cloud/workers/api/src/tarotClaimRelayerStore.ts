@@ -2,12 +2,21 @@ import { EthereumApiError } from './ethereumError.js';
 import { validateTarotClaimScope, type TarotClaimAttempt, type TarotClaimInput, type TarotClaimInspection, type TarotClaimScope,
   type TarotSignedClaim } from './tarotClaimRelayer.js';
 import { TarotClaimRejected, type TarotClaimFailure, type TarotClaimRejection, type TarotClaimRejectionInput } from './tarotClaimRejection.js';
+import { DMX_CLAIM_FENCE, DMX_CLAIM_FENCE_IDS } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
+import type { TarotNonceJournal } from './tarotRelayerNonceReadiness.js';
 
 export interface TarotClaimSql {
   exec<T extends Record<string, string | number | null>>(query: string, ...bindings: Array<string | number | null>): { toArray(): T[] };
 }
 
 type Row = Record<string, string | number | null>;
+function saleScope(prefix = ''): string {
+  return `${prefix}chain_id=${DMX_CLAIM_FENCE.chainId} AND ${prefix}contract_address='${DMX_CLAIM_FENCE.collection}' AND ${prefix}token_id IN (${DMX_CLAIM_FENCE_IDS.join(',')})`;
+}
+const triggerName = 'dmx_sepolia_v3_sale_signing_fence';
+const saleTrigger = `CREATE TRIGGER ${triggerName} BEFORE UPDATE OF raw_transaction ON claim_attempts
+  WHEN OLD.raw_transaction IS NULL AND NEW.raw_transaction IS NOT NULL AND ${saleScope('NEW.')}
+  BEGIN SELECT RAISE(ABORT, 'This card is reserved for the Sepolia public sale'); END`;
 export const TAROT_SPONSORSHIP_LIMIT_MESSAGE = 'This sponsored claim failed. Connect an Ethereum wallet to try again.';
 
 function attempt(row: Row): TarotClaimAttempt {
@@ -30,7 +39,8 @@ function attempt(row: Row): TarotClaimAttempt {
 }
 
 export class TarotClaimRelayerStore {
-  constructor(private readonly sql: TarotClaimSql, private readonly atomic: <T>(action: () => T) => T) {
+  constructor(private readonly sql: TarotClaimSql, private readonly atomic: <T>(action: () => T) => T,
+    installSaleFence = false) {
     this.atomic(() => {
       this.sql.exec(`CREATE TABLE IF NOT EXISTS relayer_account (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), chain_id INTEGER NOT NULL,
@@ -61,10 +71,42 @@ export class TarotClaimRelayerStore {
       this.sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS claim_relayer_nonce ON claim_attempts(chain_id,relayer_address,nonce)
         WHERE nonce IS NOT NULL`);
       this.sql.exec('CREATE INDEX IF NOT EXISTS claim_attempt_scope ON claim_attempts(chain_id,contract_address,token_id,id)');
+      if (installSaleFence) {
+        this.sql.exec(saleTrigger.replace('CREATE TRIGGER ', 'CREATE TRIGGER IF NOT EXISTS '));
+        this.requireSaleFence();
+      }
       this.sql.exec(`CREATE TABLE IF NOT EXISTS claim_rejections (
         request_id TEXT PRIMARY KEY, chain_id INTEGER NOT NULL, contract_address TEXT NOT NULL,
         token_id INTEGER NOT NULL, code_hash TEXT NOT NULL, failure TEXT NOT NULL, created_at_ms INTEGER NOT NULL)`);
     });
+  }
+
+  private requireSaleFence(): void {
+    const [trigger] = this.sql.exec('SELECT sql FROM sqlite_schema WHERE type=\'trigger\' AND name=?', triggerName).toArray();
+    if (trigger?.sql !== saleTrigger) throw new EthereumApiError('unavailable', 'The Sepolia signing fence is unavailable.');
+  }
+
+  saleFenceReadiness(relayerAddress: string) {
+    this.requireSaleFence();
+    const account = this.account();
+    if (account && (account.chainId !== DMX_CLAIM_FENCE.chainId || account.address !== relayerAddress)) {
+      throw new EthereumApiError('unavailable', 'The Sepolia relayer account has changed.');
+    }
+    const [counts] = this.sql.exec<{signedReservedPending: number; chainRecoveryRequired: number}>(`SELECT
+      count(*) FILTER (WHERE ${saleScope()} AND raw_transaction IS NOT NULL) AS signedReservedPending,
+      count(*) FILTER (WHERE chain_id=? AND state='recovery-required') AS chainRecoveryRequired
+      FROM claim_attempts WHERE finalized=0`, DMX_CLAIM_FENCE.chainId).toArray();
+    return {...DMX_CLAIM_FENCE, relayerAddress, ...counts};
+  }
+
+  saleNonceJournal(address: string): TarotNonceJournal {
+    const chainId = DMX_CLAIM_FENCE.chainId;
+    const active = this.sql.exec<{nonce: string; hash: string; block: number | null; blockHash: string | null}>(`SELECT
+      nonce,transaction_hash AS hash,receipt_block_number AS block,receipt_block_hash AS blockHash FROM claim_attempts
+      WHERE chain_id=? AND relayer_address=? AND raw_transaction IS NOT NULL AND finalized=0 ORDER BY id`, chainId, address).toArray();
+    const [last] = this.sql.exec<{nonce: string}>(`SELECT nonce FROM claim_attempts WHERE chain_id=? AND relayer_address=?
+      AND finalized=1 AND nonce IS NOT NULL ORDER BY length(nonce) DESC,nonce DESC LIMIT 1`, chainId, address).toArray();
+    return {next: this.account()?.nextNonce ?? null, finalized: last?.nonce ?? null, active};
   }
 
   pinAccount(chainId: number, address: string): void {

@@ -23,7 +23,7 @@ export type TarotConfig = {
   confirmationBlocks: number; maxCards: number;
 };
 export type TarotRequest = { tokenId: number; testnet: boolean; code: string };
-export type TarotStatusRequest = TarotRequest & { requestId?: string; includeFinalized?: boolean; background?: boolean };
+export type TarotStatusRequest = TarotRequest & { requestId?: string; includeFinalized?: boolean; background?: boolean; includeSaleFence?: boolean };
 export type TarotPrepareRequest = TarotRequest & { wallet: string };
 export type TarotConfirmRequest = TarotPrepareRequest & { transactionHash: string; includeFinalized?: boolean };
 export type TarotClaimRequest = TarotRequest & { recipient: string; requestId: string };
@@ -41,6 +41,7 @@ export type TarotClaimResponse = {
 };
 export type TarotFinalizedState = { blockNumber: number; blockHash: string; timestamp: number; claimed: boolean };
 export type TarotStatus = {
+  saleFence?: import('./dmxSepoliaClaimFence.ts').DmxClaimFenceReadiness;
   config: TarotConfig; tokenId: number; receiptTokenId: number; claimed: boolean;
   observedBlock: number; observedTimestamp: number; blockHash: string;
   backendClaim?: TarotBackendClaim | null;

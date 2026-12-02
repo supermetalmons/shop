@@ -6,13 +6,15 @@ import { Miniflare } from 'miniflare';
 import type { TarotBackendClaim } from '../../../../shared/ethereum/tarot.ts';
 import type { TarotClaimRejection, TarotClaimRejectionInput } from '../src/tarotClaimRejection.ts';
 import type { TarotClaimInput } from '../src/tarotClaimRelayer.ts';
+import { DMX_CLAIM_FENCE, DMX_CLAIM_FENCE_IDS, DMX_SEPOLIA_SALE_RELAYER, pendingOccupancyDigest, type DmxClaimFenceReadiness } from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
 
 const CONTRACT = `0x${'11'.repeat(20)}`;
 const RECIPIENT = `0x${'22'.repeat(20)}`;
+const PAYER = '0x4444444444444444444444444444444444444444';
 const input: TarotClaimInput = { chainId: 1, contractAddress: CONTRACT, tokenId: 1, recipient: RECIPIENT,
   requestId: '11111111-1111-4111-8111-111111111111', codeHash: '33'.repeat(32) };
 
-async function fixture() {
+async function fixture(sponsorshipEnabled = true) {
   const source = `
     import { TarotClaimRelayerObject } from ${JSON.stringify(resolve('cloud/workers/api/src/tarotClaimRelayerObject.ts'))};
     export class RuntimeTarotClaimRelayer extends TarotClaimRelayerObject {
@@ -42,16 +44,18 @@ async function fixture() {
         if(body.action==='clearAlarm') { await target.clearAlarm();return Response.json({ok:true}); }
         if(body.action==='details') return Response.json(await target.details());
         if(body.action==='status') return Response.json(await target.status(body.input));
+        if(body.action==='readiness') return Response.json(await target.saleFenceReadiness(body.input));
         if(body.action==='reject') return Response.json(await target.reject(body.input));
         return Response.json(await target.claim(body.input));
       } catch(error) { return Response.json({error:error.message},{status:400}); }
     } };
   `;
   const adapter = `
-    const payer='0x4444444444444444444444444444444444444444';
+    const payer='${PAYER}';
     let networkNonce=0;
     export function createTarotClaimChain() { return {
       relayerAddress:()=>payer, validate:async()=>{}, nonce:async()=>({latest:'0',pending:String(networkNonce)}),
+      nonceBlock:async()=>({number:'0x1', hash:'0x'+'ab'.repeat(32), parentHash:'0x'+'00'.repeat(32), transactions:[]}),
       async prepare(input,nonce) { return { rawTransaction:'0x0200'+Number(nonce).toString(16).padStart(2,'0'),
         transactionHash:'0x'+(Number(nonce)+1).toString(16).padStart(64,'0'),nonce,
         authorizationDeadline:Math.floor(Date.now()/1000)+600,maximumFeeWei:'1000',relayerAddress:payer }; },
@@ -75,7 +79,8 @@ async function fixture() {
     manifest: { mainModule: 'tarot.mjs', modulesRoot: resolve('.'), modules: {
       'tarot.mjs': { type: 'esm', contents: bundle.outputFiles[0].text },
     } },
-    env: { TAROT_CLAIM_RELAYER: { type: 'durable-object', worker: name, exportName: 'RuntimeTarotClaimRelayer' } },
+    env: { TAROT_CLAIM_RELAYER: { type: 'durable-object', worker: name, exportName: 'RuntimeTarotClaimRelayer' },
+      ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED: {type: 'text', value: String(sponsorshipEnabled)} },
     exports: { RuntimeTarotClaimRelayer: { type: 'durable-object', storage: 'sqlite' } },
   } }] });
   const run = async <T>(action: string, value: typeof input | TarotClaimRejectionInput = input, objectName?: string): Promise<T> => {
@@ -90,6 +95,38 @@ async function fixture() {
 
 type Details = { alarmAt: number | null; alarms: number; account: { next_nonce: string };
   rows: Array<{ state: string; raw_transaction: string; transaction_hash: string; nonce: string; broadcast_accepted: number }> };
+
+test('native Sepolia signing fence attests an empty journal and rolls back reserved nonce allocation across eviction', {timeout: 30_000}, async () => {
+  const f = await fixture();
+  const name = 'tarot-claims:11155111';
+  const reserved = {...input, chainId: DMX_CLAIM_FENCE.chainId, contractAddress: DMX_CLAIM_FENCE.collection, tokenId: DMX_CLAIM_FENCE_IDS[0]};
+  try {
+    const ready = () => f.run<DmxClaimFenceReadiness>('readiness', reserved, name);
+    assert.deepEqual(await ready(), {...DMX_CLAIM_FENCE, sponsorshipEnabled: true, relayerAddress: PAYER, signedReservedPending: 0, chainRecoveryRequired: 0,
+      latestNonce: '0', pendingNonce: '0', pendingOccupancySha256: pendingOccupancyDigest('0', '0', []), journalNextNonce: null, nonceStatus: 'ready'});
+    const denied = await f.run<TarotBackendClaim>('claim', reserved, name);
+    assert.equal(denied.state, 'failed'); assert.equal(denied.transactionHash, null);
+    await f.runtime.unsafeEvictDurableObject('tarot-relayer-runtime', 'RuntimeTarotClaimRelayer', {name});
+    assert.equal((await ready()).signedReservedPending, 0);
+    const unaffectedId = Array.from({length: 777}, (_, index) => index + 1).find(id => !DMX_CLAIM_FENCE_IDS.includes(id))!;
+    const allowed = await f.run<TarotBackendClaim>('claim', {...reserved, tokenId: unaffectedId, requestId: '22222222-2222-4222-8222-222222222222'}, name);
+    assert.equal(allowed.state, 'pending'); assert.ok(allowed.transactionHash);
+    assert.equal((await f.run<Details>('details', reserved, name)).account.next_nonce, '1');
+  } finally { await f.runtime.dispose(); }
+});
+
+test('native Sepolia readiness returns journal diagnostics while sponsorship is paused', {timeout: 30_000}, async () => {
+  const f = await fixture(false);
+  const scope = {...input, chainId: DMX_CLAIM_FENCE.chainId, contractAddress: DMX_CLAIM_FENCE.collection};
+  try {
+    const status = await f.run<DmxClaimFenceReadiness>('readiness', scope, 'tarot-claims:11155111');
+    assert.equal(status.sponsorshipEnabled, false);
+    assert.equal(status.relayerAddress, DMX_SEPOLIA_SALE_RELAYER);
+    assert.equal(status.signedReservedPending, 0);
+    assert.equal(status.chainRecoveryRequired, 0);
+    assert.equal(status.nonceStatus, 'ready');
+  } finally { await f.runtime.dispose(); }
+});
 
 test('native Tarot relayer fences network objects and restores durable pending claims after eviction and a real alarm', { timeout: 30_000 }, async () => {
   const f = await fixture();

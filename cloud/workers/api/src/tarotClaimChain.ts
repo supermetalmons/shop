@@ -197,11 +197,19 @@ export function createTarotClaimChain(env: TarotRelayerEnvironment, dependencies
   return {
     relayerAddress: chainId => relayerAccount(env, chainId).address.toLowerCase(),
     validate,
-    async nonce(scope) {
-      const read = context(scope);
-      const sender = relayerAccount(env, scope.chainId).address.toLowerCase();
+    async nonce(scope, observedAddress) {
+      const read = context(scope, observedAddress !== undefined);
+      const sender = observedAddress ?? relayerAccount(env, scope.chainId).address.toLowerCase();
       const [latest, pending] = await Promise.all(['latest', 'pending'].map(tag => ethereumRpc(read, 'eth_getTransactionCount', [sender, tag])));
       return { latest: quantity(latest).toString(), pending: quantity(pending).toString() };
+    },
+    async nonceBlock(scope, tag) {
+      const row = object(await ethereumRpc(context(scope, true), 'eth_getBlockByNumber', [tag, false]));
+      const hash = (value: unknown): value is string => typeof value === 'string' && /^0x[0-9a-f]{64}$/i.test(value);
+      if (!hash(row.parentHash) || !hash(row.hash) && !(tag === 'pending' && row.hash === null) ||
+        !Array.isArray(row.transactions) || !row.transactions.every(hash)) return unavailable('Invalid relayer nonce block.');
+      return {number: tag === 'pending' && row.number === null ? null : ethereumHexQuantity(quantity(row.number)),
+        hash: row.hash?.toLowerCase() ?? null, parentHash: row.parentHash.toLowerCase(), transactions: row.transactions.map(value => value.toLowerCase())};
     },
     async prepare(input, nonce, outstandingFeeWei) {
       requireSponsorship(env, input.chainId);

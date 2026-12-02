@@ -13,6 +13,7 @@ import { tarotCodeHashInput } from '../../../../shared/ethereum/tarot.ts';
 import { createTarotClaimChain, resolveTarotRecipient, type TarotRelayerEnvironment } from '../src/tarotClaimChain.ts';
 import { EthereumApiError } from '../src/ethereumError.ts';
 import type { TarotClaimInput, TarotSignedAttempt, TarotSignedClaim } from '../src/tarotClaimRelayer.ts';
+import { tarotRelayerNonceReadiness } from '../src/tarotRelayerNonceReadiness.ts';
 import { d1Database } from './commerceD1Harness.ts';
 
 const NOW = 2_000_000_000_000;
@@ -214,6 +215,20 @@ test('replays send precisely the persisted transaction and accept an already-kno
   f.state.sendError = null;
   f.state.sendResult = `0x${'ab'.repeat(32)}`;
   await assert.rejects(f.chain.broadcast(f.attempt(signed)), /unavailable/);
+});
+
+test('fence readiness can observe the pinned payer while both claiming and sponsorship are disabled', async t => {
+  const f = fixture(t);
+  f.env.ETHEREUM_TAROT_SEPOLIA_ENABLED = 'false';
+  f.env.ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED = 'false';
+  delete f.env.ETHEREUM_TAROT_SEPOLIA_RELAYER_SECRET;
+  f.state.pendingNonce = f.state.latestNonce;
+  f.state.blockOverrides.set('latest', { number: '0x66', hash: BLOCK, parentHash: `0x${'aa'.repeat(32)}`, transactions: [] });
+  const readiness = await tarotRelayerNonceReadiness(input, f.chain, { next: null, finalized: null, active: [] }, RELAYER);
+  assert.equal(readiness.nonceStatus, 'ready');
+  assert.equal(readiness.latestNonce, '4');
+  assert.ok(f.calls.some(call => call.method === 'eth_getTransactionCount' && call.params[0] === RELAYER));
+  await assert.rejects(f.chain.prepare(input, '4', '0'), /temporarily unavailable/);
 });
 
 test('disabled sponsorship is retryable and resuming sends the saved transaction', async t => {

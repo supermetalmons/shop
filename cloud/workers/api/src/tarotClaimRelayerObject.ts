@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { DMX_CLAIM_FENCE } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
 import type { TarotBackendClaim } from '../../../../shared/ethereum/tarot.js';
 import { createTarotClaimChain } from './tarotClaimChain.js';
 import { EthereumApiError } from './ethereumError.js';
@@ -13,7 +14,8 @@ export class TarotClaimRelayerObject extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.store = new TarotClaimRelayerStore(ctx.storage.sql, action => ctx.storage.transactionSync(action));
+    const sepolia = ctx.id.equals(env.TAROT_CLAIM_RELAYER.idFromName(tarotClaimRelayerName(DMX_CLAIM_FENCE.chainId)));
+    this.store = new TarotClaimRelayerStore(ctx.storage.sql, action => ctx.storage.transactionSync(action), sepolia);
     this.relayer = new TarotClaimRelayer(this.store,
       createTarotClaimChain(env), at => this.schedule(at));
     ctx.blockConcurrencyWhile(async () => {
@@ -44,6 +46,14 @@ export class TarotClaimRelayerObject extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> { await this.relayer.tick(); }
+
+  async saleFenceReadiness(scope: TarotClaimScope) {
+    this.requireScope(scope);
+    if (scope.chainId !== DMX_CLAIM_FENCE.chainId || scope.contractAddress !== DMX_CLAIM_FENCE.collection) {
+      throw new EthereumApiError('unavailable', 'The Sepolia signing fence is unavailable.');
+    }
+    return this.relayer.saleFenceReadiness(scope, this.env.ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED === 'true');
+  }
 
   private async schedule(at: number | null): Promise<void> {
     if (at === null) return;

@@ -1,4 +1,6 @@
 import type { TarotBackendClaim } from '../../../../shared/ethereum/tarot.js';
+import { DMX_SEPOLIA_SALE_RELAYER, type DmxClaimFenceReadiness } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
+import { tarotRelayerNonceReadiness } from './tarotRelayerNonceReadiness.js';
 import { EthereumApiError } from './ethereumError.js';
 import type { TarotClaimRejection, TarotClaimRejectionInput } from './tarotClaimRejection.js';
 import { TAROT_SPONSORSHIP_LIMIT_MESSAGE, type TarotClaimRelayerStore } from './tarotClaimRelayerStore.js';
@@ -21,7 +23,8 @@ export type TarotClaimInspection = {
 };
 export interface TarotClaimChain {
   relayerAddress(chainId: 1 | 11155111): string;
-  nonce(scope: TarotClaimScope): Promise<{ latest: string; pending: string }>;
+  nonce(scope: TarotClaimScope, address?: string): Promise<{ latest: string; pending: string }>;
+  nonceBlock?(scope: TarotClaimScope, tag: string): Promise<{number: string | null; hash: string | null; parentHash: string; transactions: string[]}>;
   validate(input: TarotClaimInput): Promise<void>;
   prepare(input: TarotClaimInput, nonce: string, outstandingFeeWei: string): Promise<TarotSignedClaim>;
   inspect(attempt: TarotSignedAttempt): Promise<TarotClaimInspection>;
@@ -32,6 +35,7 @@ export interface TarotClaimRelayerNamespace {
     claim(input: TarotClaimInput): Promise<TarotBackendClaim | TarotClaimRejection>;
     reject(input: TarotClaimRejectionInput): Promise<TarotBackendClaim | TarotClaimRejection>;
     status(scope: TarotClaimScope & { requestId?: string }): Promise<TarotBackendClaim | null>;
+    saleFenceReadiness?(scope: TarotClaimScope): Promise<DmxClaimFenceReadiness>;
   };
 }
 
@@ -89,6 +93,18 @@ export class TarotClaimRelayer {
     validateTarotClaimScope(scope);
     const attempt = this.store.status(scope);
     return attempt ? presentation(attempt) : null;
+  }
+
+  async saleFenceReadiness(scope: TarotClaimScope, sponsorshipEnabled: boolean): Promise<DmxClaimFenceReadiness> {
+    const address = sponsorshipEnabled ? this.chain.relayerAddress(scope.chainId) : this.store.account()?.address ?? DMX_SEPOLIA_SALE_RELAYER;
+    const before = this.store.saleNonceJournal(address);
+    const nonces = await tarotRelayerNonceReadiness(scope, this.chain, before, address);
+    const after = this.store.saleNonceJournal(address);
+    if (JSON.stringify(before) !== JSON.stringify(after)) {
+      nonces.nonceStatus = 'retry';
+      nonces.pendingOccupancySha256 = null;
+    }
+    return {...this.store.saleFenceReadiness(address), ...nonces, sponsorshipEnabled};
   }
 
   tick(): Promise<void> {
