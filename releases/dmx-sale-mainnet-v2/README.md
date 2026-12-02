@@ -33,3 +33,21 @@ chain, database, application, NFC, and browser checks preserved the closed state
 Private recovery records, signed transactions, original credentials, screenshots,
 and raw logs remain under `.operations/`. Public evidence contains identities,
 counts, hashes, and aggregate verification results.
+
+## Review fixes — 3 December 2026
+
+The API and frontend now include the four rollout-review fixes. Mainnet DMX
+orders expose the shipping-label workflow and use the approved Card NFT 2 /
+Mi Note customs defaults with a USD 200 unit value. Testnet shipping remains
+disabled. Acceptance and browser checks verify current API metadata, and the
+fork rehearsal reuses the verified deployed V2 at a fresh finalized block.
+
+All 6,326 frontend tests, 4,061 API unit tests, 101 native runtime tests, and the
+targeted shipping/operator regressions passed. The routine API release passed
+bounded Commerce readiness checks without repeating the full audit. Live browser,
+checkout-rejection, NFC, current-deployment, and scheduler checks passed.
+
+The mainnet controller remains unchanged and closed, with all 499 sale cards
+untouched. Stripe remains disabled, the storefront remains on Soon, and allocator
+funding stays deferred. No mainnet transaction or shipping-label purchase was
+made for these fixes. [Fix deployment and verification evidence](review-fixes.json).

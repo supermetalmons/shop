@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "completedAt": "2026-12-02T21:47:13.189Z",
+  "status": "deployed-and-verified",
+  "sourceRevisions": [
+    "54910e3d",
+    "d37c462a"
+  ],
+  "fixes": {
+    "mainnetShippingLabels": true,
+    "correctMainnetOrderLabels": true,
+    "mainnetInternationalCustoms": true,
+    "currentApiMetadataVerification": true,
+    "postHandoffForkRehearsal": true
+  },
+  "customs": {
+    "description": "Printed collectible art card",
+    "harmonizedTariffCode": "4911.99",
+    "netWeightOunces": 0.2,
+    "countryOfOrigin": "US",
+    "sku": "dmx-card",
+    "unitValueUsd": 200,
+    "defaultsChosenByUser": "Card NFT 2 / Mi Note Cards; DMX USD200 unit value"
+  },
+  "deployments": {
+    "api": {
+      "versionId": "ea8b8584-0a44-4497-8db8-172af829d91a",
+      "deploymentId": "319a7a22-d6a6-4332-83c1-60b8945363ea",
+      "productionBindingsUnchanged": true
+    },
+    "frontend": {
+      "versionId": "ee84c65a-34c9-40da-9cb1-6b8177ff0c7d",
+      "deploymentId": "2edd9d62-4bb0-4139-9f05-57bde46e2275",
+      "productionBindingsUnchanged": true,
+      "bundle": {
+        "bundle": "/assets/index-DVjT3ueI.js",
+        "sha256": "a02f8dbfcec84b4c9723edb497f8fe58966d59080a5a7089f515f5fea4048aa2"
+      }
+    }
+  },
+  "validation": {
+    "frontendRootTestsPassed": 6326,
+    "apiUnitTestsPassed": 4061,
+    "nativeApiRuntimeTestsPassed": 101,
+    "targetedShippingTestsPassed": 104,
+    "targetedOperatorTestsPassed": 39,
+    "boundedCommerceReadinessPassed": true,
+    "fullCommerceAuditRepeated": false,
+    "mainnetFork": {
+      "reusedExistingController": true,
+      "forkBlock": 26545038,
+      "controller": "0x710028a55e9c7170f2ba5b95ddcd73f7a1da9f53",
+      "inventoryAccountingVerified": true,
+      "publicWrites": 0,
+      "realSigningKeysUsed": false
+    }
+  },
+  "closedMainnet": {
+    "controller": "0x710028a55e9c7170f2ba5b95ddcd73f7a1da9f53",
+    "runtimeKeccak256": "0xc9bcb896be7e9e8201afa580f6cd91d5e844005897a85237de5b599993f5f0b7",
+    "runtimeUnchanged": true,
+    "latestBlock": 26545212,
+    "latestBlockHash": "0xc9aa0570c89e98601d4edc2b8e195cd1d5e07db1b67d45ce45c1e9f486050372",
+    "saleOpen": false,
+    "remaining": 499,
+    "allocatedCount": 0,
+    "nativeUnitPriceWei": "120000000000000000",
+    "stripeEnabled": false,
+    "stripeUnitAmountCents": 20000,
+    "automaticTax": true,
+    "taxBehavior": "exclusive",
+    "allocatorFundingDeferred": true,
+    "allocatorBalanceWei": "0",
+    "credentialsUnchanged": true,
+    "otherActiveCredentials": 278
+  },
+  "liveAcceptance": {
+    "apiVersionId": "ea8b8584-0a44-4497-8db8-172af829d91a",
+    "apiDeploymentStable": true,
+    "stripePriceVerifiedFrom": "current-deployed-api-binding",
+    "apiVerifiedAfter": "2026-12-02T21:45:34.682Z",
+    "checkoutRejected": true,
+    "checkoutStatus": 409,
+    "providerSessionCreated": false,
+    "existingNfcSamplesAvailable": 3,
+    "reservedNfcSamplesDenied": 4,
+    "claimRequestsSent": 0
+  },
+  "browser": [
+    {
+      "viewport": "desktop",
+      "width": 1440,
+      "height": 900,
+      "soonVisible": true,
+      "notifyMeVisible": true,
+      "publicPurchaseControls": false,
+      "ordinarySessionReady": true,
+      "visibleInventoryError": false,
+      "unexpectedConsoleErrors": 0,
+      "screenshotSha256": "8b4be7ea7f4d117e9587264fe225886ddbb11eaf45beea9766c43d809f6caf02"
+    },
+    {
+      "viewport": "mobile",
+      "width": 390,
+      "height": 844,
+      "soonVisible": true,
+      "notifyMeVisible": true,
+      "publicPurchaseControls": false,
+      "ordinarySessionReady": true,
+      "visibleInventoryError": false,
+      "unexpectedConsoleErrors": 0,
+      "screenshotSha256": "c915b75abaa1777026d5727db39d002851715955d9e8837245ac9f2d81d96304"
+    }
+  ],
+  "scheduler": {
+    "workerVersionId": "ea8b8584-0a44-4497-8db8-172af829d91a",
+    "scheduledTimeMs": 1796247907000,
+    "invocationOutcome": "ok",
+    "jobCount": 11,
+    "exceptionCount": 0,
+    "allJobsSucceeded": true
+  },
+  "mainnetTransactionsSent": 0,
+  "shippingLabelsPurchased": 0
+}
