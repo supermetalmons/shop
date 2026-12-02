@@ -239,9 +239,13 @@ export async function readState(rpc, collection, block = 'latest', controllerPin
   return { ...state, uri, blockNumber: Number(quantity(head.number)), blockHash: head.hash };
 }
 
-function assertState(state, manifest, renderer, controller = manifest.controller) {
+function assertOwnership(state, manifest, controller) {
   assert.equal(state.owner, controller ?? manifest.owner, 'Collection state changed: owner');
   if (controller) assert.equal(state.controllerAdmin, manifest.owner, 'Sale controller administrator changed');
+}
+
+function assertState(state, manifest, renderer, controller = manifest.controller) {
+  assertOwnership(state, manifest, controller);
   for (const field of ['pendingOwner', 'quoteSigner', 'mintingPaused', 'redemptionsPaused']) {
     assert.equal(state[field], manifest[field], 'Collection state changed: ' + field);
   }
@@ -403,6 +407,8 @@ export async function runActivation(command, options, deps) {
   assert.equal(activationBlock?.hash, receipt.blockHash, 'Activation receipt is no longer canonical');
   verifyEvents(receipt.logs, manifest);
   const activated = await deps.state(receipt.blockNumber);
+  assert.ok(activated.blockHash === receipt.blockHash && BigInt(activated.blockNumber) === quantity(receipt.blockNumber),
+    'Activation state snapshot differs from the canonical receipt block');
   const pin = deps.controllerPin;
   const accepted = pin?.transactions?.accept;
   const directHandoff = manifest.version === 1 && accepted && pin.collection === manifest.collection && pin.admin === manifest.owner &&
@@ -417,16 +423,31 @@ export async function runActivation(command, options, deps) {
   assertState(activated, manifest, manifest.nextRenderer, inHandoffBlock ? pin.controller : manifest.controller);
   verifyFrozenCollectionMetadata(activated.uri, manifest, deps.collectionMetadata, liveBytes ?? frozenBytes);
   const latest = await deps.state('latest');
+  assert.ok(latest.blockNumber >= activated.blockNumber, 'Current collection observation predates the activation');
   const subsequentController = directHandoff && latest.owner === pin.controller &&
     (quantity(receipt.blockNumber) < BigInt(accepted.block) || inHandoffBlock) ? pin.controller : undefined;
-  assertState(latest, manifest, manifest.nextRenderer, subsequentController);
-  verifyFrozenCollectionMetadata(latest.uri, manifest, deps.collectionMetadata, liveBytes ?? frozenBytes);
+  if (!historical) {
+    assertState(latest, manifest, manifest.nextRenderer, subsequentController);
+    verifyFrozenCollectionMetadata(latest.uri, manifest, deps.collectionMetadata, liveBytes ?? frozenBytes);
+  } else {
+    const currentController = latest.owner === manifest.owner ? undefined : subsequentController ?? manifest.controller;
+    assertOwnership(latest, manifest, currentController);
+  }
+  const currentChanges = {};
+  if (latest.owner !== (manifest.controller ?? manifest.owner)) currentChanges.owner = latest.owner;
+  for (const field of ['pendingOwner', 'renderer', 'quoteSigner', 'mintingPaused', 'redemptionsPaused']) {
+    if (latest[field] !== activated[field]) currentChanges[field] = latest[field];
+  }
+  if (latest.uri !== activated.uri) currentChanges.collectionUriChanged = true;
+  const collectionStateUnchanged = Object.keys(currentChanges).length === 0;
   assert.equal((await deps.rpc('eth_getBlockByNumber', [receipt.blockNumber, false]))?.hash, receipt.blockHash, 'Activation verification encountered a reorg');
   const result = { verified: true, network: manifest.network, chainId: manifest.chainId, collection: manifest.collection,
     owner: manifest.owner, previousRenderer: manifest.previousRenderer, nextRenderer: manifest.nextRenderer,
     transactionHash: journal.transactionHash, blockNumber: Number(quantity(receipt.blockNumber)), blockHash: receipt.blockHash,
     confirmations: Number(confirmations), collectionImage: manifest.expectedCollectionImage, refreshEventsVerified: true,
-    collectionStateUnchanged: !subsequentController, ...(subsequentController ? {currentCollectionOwner: subsequentController} : {}),
+    collectionStateUnchanged,
+    ...(!collectionStateUnchanged ? {currentChanges, currentBlockNumber: latest.blockNumber, currentBlockHash: latest.blockHash} : {}),
+    ...(currentChanges.owner ? {currentCollectionOwner: latest.owner} : {}),
     gasUsed: quantity(receipt.gasUsed).toString(),
     actualFeeWei: (quantity(receipt.gasUsed) * quantity(receipt.effectiveGasPrice)).toString(),
     feeCeilingWei: manifest.feeCeilingWei, checkedAt: deps.now() };

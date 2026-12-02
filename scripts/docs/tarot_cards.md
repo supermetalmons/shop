@@ -734,10 +734,16 @@ URI and frozen publication evidence. For legacy records whose parsed metadata
 cannot reproduce the published bytes, pass `--collection-metadata
 /absolute/path/to/original/collection.json` to that command. The runner checks
 the file's exact SHA-256 and decoded content against the original release.
-Historical direct transactions retain their original signing target. When
-verifying a successful activation from before the sale handoff, the runner
-checks direct ownership at the receipt block and the verified controller
-ownership chain at the current block.
+Historical direct transactions retain their original signing target. The
+runner verifies the activation against the canonical receipt block and accepts
+the original administrator or the verified controller as the current collection
+owner. When the controller owns the collection, its runtime, collection
+binding and administrator must match the handoff evidence. The recheck
+report records subsequent renderer and control changes in `currentChanges`,
+along with the block number and hash where it observed them. Ownership is
+compared with the collection owner when the activation call ran. This includes
+a verified handoff later in the same block and ownership returned to the original
+administrator after a forwarded activation. An unrecognized current owner fails verification.
 
 Use the journaled activation runner after deploying and verifying the new
 renderer. Supply the existing collection's frozen release and the new renderer's

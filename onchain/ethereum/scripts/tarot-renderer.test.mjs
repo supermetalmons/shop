@@ -59,7 +59,7 @@ function fixture(controller) {
       files.set(name, structuredClone(value)); writes.push(name);
     },
     guard: async () => {},
-    state: async () => ({ ...state, renderer: active ? next : state.renderer,
+    state: async () => ({ ...state, blockNumber: sent ? 100 : state.blockNumber, renderer: active ? next : state.renderer,
       uri: uri(active ? COLLECTION_IMAGE : 'https://historical.example/card.webp') }),
     sign: manifest => {
       signed++;
@@ -256,12 +256,20 @@ test('a historical mainnet direct activation keeps its collection target after a
   await f.prepare(); await f.sign(); await f.broadcast();
   const original = await f.verify();
   const direct = await f.deps.state();
+  const current = {...direct, owner: pin.controller, controllerAdmin: owner, blockNumber: 110, blockHash: pin.transactions.accept.blockHash};
+  f.deps.state = async tag => tag === 'latest' ? current : direct;
+  await assert.rejects(f.verify(), /state changed: owner/);
   f.deps.controllerPin = pin;
-  f.deps.state = async tag => tag === 'latest' ? {...direct, owner: pin.controller, controllerAdmin: owner, blockNumber: 110} : direct;
   const historical = await runActivation('verify', {historical: true}, f.deps);
   assert.equal(f.files.get('manifest.json').version, 1);
   assert.equal(f.decoded().to.toLowerCase(), collection);
   assert.equal(historical.currentCollectionOwner, pin.controller);
+  assert.equal(historical.currentBlockNumber, current.blockNumber);
+  assert.equal(historical.currentBlockHash, current.blockHash);
+  current.owner = signer;
+  await assert.rejects(f.verify(), /state changed: owner/);
+  current.owner = owner;
+  assert.equal((await f.verify()).collectionStateUnchanged, true);
   assert.deepEqual(f.files.get('activation.json'), original);
 });
 
@@ -281,7 +289,11 @@ test('mainnet distinguishes direct activation before and after acceptance in the
   f.overrides.set('eth_getBlockByNumber', ([tag]) => tag === 'latest' ? latest : block);
   f.overrides.set('eth_getTransactionReceipt', () => receipt);
   f.overrides.set('eth_getTransactionByHash', () => tx);
-  assert.equal((await verify()).verified, true);
+  const report = await verify();
+  assert.equal(report.verified, true);
+  assert.equal(report.collectionStateUnchanged, false);
+  assert.deepEqual(report.currentChanges, {owner: pin.controller});
+  assert.equal(report.currentCollectionOwner, pin.controller);
   tx.transactionIndex = '0x1';
   await assert.rejects(verify(), 'The receipt and transaction must agree on the activation index');
   tx.transactionIndex = '0x0';
@@ -336,6 +348,24 @@ test('an earlier direct Sepolia activation remains verifiable after the verified
   await assert.rejects(f.verify(), /state changed: owner/);
   f.deps.state = async tag => tag === '0x64' ? direct() : {...await direct(), owner: controller, controllerAdmin: next};
   await assert.rejects(f.verify(), /administrator changed/);
+});
+
+test('historical controller activations recognize ownership returned to the pinned administrator', async () => {
+  const f = fixture('0x' + '63'.repeat(20));
+  await f.prepare(); await f.sign(); await f.broadcast();
+  const activated = await f.deps.state();
+  const current = {...activated, owner, controllerAdmin: undefined};
+  f.deps.state = async tag => tag === 'latest' ? current : activated;
+  await assert.rejects(f.verify(), /state changed: owner/);
+  const archive = () => runActivation('verify', {historical: true}, f.deps);
+  const report = await archive();
+  assert.deepEqual(report.currentChanges, {owner});
+  assert.equal(report.currentCollectionOwner, owner);
+  current.owner = signer;
+  await assert.rejects(archive(), /state changed: owner/);
+  current.owner = owner;
+  f.deps.state = async () => current;
+  await assert.rejects(archive(), /state changed: owner/);
 });
 
 test('prepare freezes the exact collection, old/new renderer, state, calldata, nonce and cap without signing', async () => {
@@ -453,6 +483,36 @@ test('confirmed activation verifies collection PNG metadata, preserved state and
   assert.equal(result.actualFeeWei, '90000000');
   assert.deepEqual(await f.verify(), result);
 });
+
+test('archived metadata and controls must come from the receipt block and the current read cannot predate it', async () => {
+  const f = fixture();
+  await f.prepare(); await f.sign(); await f.broadcast(); await f.verify();
+  const snapshot = await f.deps.state();
+  for (const mismatch of [{blockHash: '0x' + '9c'.repeat(32)}, {blockNumber: 99}]) {
+    f.deps.state = async tag => tag === 'latest' ? snapshot : {...snapshot, ...mismatch};
+    await assert.rejects(f.verify(), /Activation state snapshot differs/);
+  }
+  f.deps.state = async tag => tag === 'latest' ? {...snapshot, blockNumber: 99} : snapshot;
+  await assert.rejects(f.verify(), /predates the activation/);
+  assert.equal(f.files.has('activation-recheck.json'), false);
+});
+
+for (const network of ['mainnet', 'sepolia']) {
+  test(`historical ${network} verification reports later renderer and control changes`, async () => {
+    const f = fixture(network === 'sepolia' ? '0x' + '63'.repeat(20) : undefined);
+    await f.prepare(); await f.sign(); await f.broadcast();
+    const snapshot = await f.deps.state();
+    const successor = {...snapshot, renderer: signer, quoteSigner: previous, mintingPaused: true, uri: OFFCHAIN_COLLECTION_URI};
+    f.deps.state = async tag => tag === 'latest' ? successor : snapshot;
+    await assert.rejects(f.verify(), /Collection state changed/);
+    const verifyArchive = () => runActivation('verify', {historical: true}, f.deps);
+    const report = await verifyArchive();
+    assert.equal(report.collectionStateUnchanged, false);
+    assert.deepEqual(report.currentChanges, {renderer: signer, quoteSigner: previous, mintingPaused: true, collectionUriChanged: true});
+    f.deps.state = async () => successor;
+    await assert.rejects(verifyArchive(), /Collection state changed/);
+  });
+}
 
 for (const image of [COLLECTION_IMAGE, 'https://cdn.lil.org/nft/dmx/receipts/7.png']) {
 test(`confirmed offchain activation uses frozen publication evidence for ${image}`, async t => {
