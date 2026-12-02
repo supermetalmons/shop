@@ -1,5 +1,6 @@
 import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
 import { DMX_SALE_MAX_QUANTITY, dmxSalePaths, type DmxSaleChainId, type DmxSaleInventory } from '../../../../shared/ethereum/dmxSale.js';
+import { ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
 import { isTarotTokenId } from '../../../../shared/ethereum/tarotCard.js';
 import { dmxSaleCacheName, readDmxSaleConfig, saleConfig } from './dmxSaleState.js';
 import { readCached } from './ethereumPublicReadCache.js';
@@ -7,7 +8,7 @@ import { limitEthereumRequest } from './ethereumAuth.js';
 import { EthereumApiError, ethereumErrorResponse } from './ethereumError.js';
 import { ethereumProviderApiError } from './ethereumProvider.js';
 import { readAlchemyOwnerIds } from './ethereumRead.js';
-import { ethereumAddress, ethereumBlockSnapshot, ethereumCallBatch, withEthereumReadProvider, type EthereumReadContext } from './ethereumRuntime.js';
+import { ethereumAddress, ethereumBlockSnapshot, ethereumCallBatch, ethereumRpc, withEthereumReadProvider, type EthereumReadContext } from './ethereumRuntime.js';
 import { jsonResponse } from './httpResponse.js';
 import { trackProviderFetch } from './providerMetrics.js';
 import { exactRoute, type WorkerRouteContext } from './workerRoutes/support.js';
@@ -23,26 +24,57 @@ function inventoryQuery(params: URLSearchParams) {
   if (cursor !== null && (!cursor.length || cursor.length > 4096)) invalidParameters();
   const ids = rawIds === null ? [] : rawIds.split(',');
   if (ids.length > DMX_SALE_MAX_QUANTITY || ids.some(id => !/^[1-9]\d{0,2}$/.test(id) || !isTarotTokenId(Number(id)))) invalidParameters();
-  return { wallet, cursor, expectedIds: ids.map(Number) };
+  const height = params.get('blockNumber');
+  const hash = params.get('blockHash');
+  const expectedOnly = params.get('expectedOnly');
+  if ((height === null) !== (hash === null) || height !== null && (!/^(0|[1-9]\d{0,15})$/.test(height) || !Number.isSafeInteger(Number(height))) ||
+    hash !== null && !/^0x[0-9a-f]{64}$/i.test(hash) ||
+    expectedOnly !== null && (expectedOnly !== 'true' || !ids.length || cursor !== null || hash === null)) invalidParameters();
+  const anchor = hash !== null ? {blockNumber: Number(height), blockHash: hash.toLowerCase()} : undefined;
+  return { wallet, cursor, expectedIds: ids.map(Number), anchor, expectedOnly: expectedOnly !== null };
+}
+
+async function confirmInventoryBlock(context: EthereumReadContext, snapshot: {blockNumber: number; blockHash: string}) {
+  const height = ethereumHexQuantity(snapshot.blockNumber);
+  const block = await ethereumRpc(context, 'eth_getBlockByNumber', [height, false]);
+  if (block === null) throw new EthereumApiError('aborted', 'The inventory block is no longer canonical.');
+  if (typeof block !== 'object' || !('hash' in block) || typeof block.hash !== 'string' ||
+    !/^0x[0-9a-f]{64}$/i.test(block.hash) || !('number' in block) || typeof block.number !== 'string' || !/^0x(?:0|[1-9a-f][0-9a-f]*)$/i.test(block.number)) {
+    throw new EthereumApiError('unavailable', 'Ethereum block data is unavailable.');
+  }
+  if (block.number.toLowerCase() !== height || block.hash.toLowerCase() !== snapshot.blockHash) {
+    throw new EthereumApiError('aborted', 'The inventory block is no longer canonical.');
+  }
 }
 
 async function inventory(context: EthereumReadContext, controllerAddress: string,
-  { wallet, cursor, expectedIds }: ReturnType<typeof inventoryQuery>): Promise<DmxSaleInventory> {
+  { wallet, cursor, expectedIds, anchor, expectedOnly }: ReturnType<typeof inventoryQuery>): Promise<DmxSaleInventory> {
   const [{ ids, nextCursor }, snapshot] = await Promise.all([
-    readAlchemyOwnerIds(context, wallet, cursor), ethereumBlockSnapshot(context),
+    expectedOnly ? {ids: [], nextCursor: null} : readAlchemyOwnerIds(context, wallet, cursor),
+    anchor ?? ethereumBlockSnapshot(context),
   ]);
-  const observedBlock = snapshot.blockNumber;
   const candidates = [...new Set([...expectedIds, ...ids.map(Number).filter(isTarotTokenId)])];
-  if (!candidates.length) return { items: [], nextCursor, observedBlock };
+  const page = {nextCursor, observedBlock: snapshot.blockNumber, observedBlockHash: snapshot.blockHash};
+  if (!candidates.length) {
+    await confirmInventoryBlock(context, snapshot);
+    return {...page, items: []};
+  }
   const controller = { ...context, config: { ...context.config, contractAddress: controllerAddress } };
-  const [result] = await ethereumCallBatch(controller, [
-    encodeCall('ownedCards(address,uint256[])', ['address', 'uint256[]'], [wallet, candidates]),
-  ], snapshot.blockHash);
-  const [owned] = decodeReturn(['uint256[]'], result);
+  const call = encodeCall('ownedCards(address,uint256[])', ['address', 'uint256[]'], [wallet, candidates]);
+  let result: string[];
+  try {
+    result = await ethereumCallBatch(controller, [call], snapshot.blockHash);
+  } catch (error) {
+    context.signal.throwIfAborted();
+    await confirmInventoryBlock(context, snapshot);
+    throw error;
+  }
+  await confirmInventoryBlock(context, snapshot);
+  const [owned] = decodeReturn(['uint256[]'], result[0]);
   if (!Array.isArray(owned) || owned.length > candidates.length || owned.some(id => !candidates.includes(Number(id)))) {
     throw new EthereumApiError('unavailable', 'Invalid DMX inventory response.');
   }
-  return { items: candidates.filter(id => owned.includes(BigInt(id))).map(tokenId => ({ tokenId })), nextCursor, observedBlock };
+  return { ...page, items: candidates.filter(id => owned.includes(BigInt(id))).map(tokenId => ({ tokenId })) };
 }
 
 async function handleSale({ request, env, dependencies, metrics }: WorkerRouteContext, chainId: DmxSaleChainId, path: string) {
@@ -56,7 +88,7 @@ async function handleSale({ request, env, dependencies, metrics }: WorkerRouteCo
     const configRequest = path === dmxSalePaths(chainId).config;
     const url = new URL(request.url);
     for (const key of url.searchParams.keys()) {
-      if (configRequest || !['wallet', 'cursor', 'expectedIds'].includes(key) || url.searchParams.getAll(key).length > 1) invalidParameters();
+      if (configRequest || !['wallet', 'cursor', 'expectedIds', 'blockNumber', 'blockHash', 'expectedOnly'].includes(key) || url.searchParams.getAll(key).length > 1) invalidParameters();
     }
     const base = saleConfig(env, chainId);
     const { collectionAddress, controllerAddress } = base;

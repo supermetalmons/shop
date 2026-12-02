@@ -91,6 +91,11 @@ with its `dist/` directory present. Acceptance compares the live entry
 URL and JavaScript bytes against that build, checks the bundle loaded by
 Chromium, and records the expected and observed SHA-256 digests.
 
+The NFT indexer discovers candidate cards. The updated API checks their ownership
+at the first page’s block and returns its hash for subsequent pages. If that block
+is reorganized, the storefront restarts the refresh. With the previous API, it
+checks that every page reports the same height and retries once if the height changes.
+
 Save the public output of `verify` as release evidence. Keep the private transaction journals and credential verification inputs under the operation directory. Once open, verification permits sales that were mined during rollout and reconciles the remaining count with issuance in one confirmed block. The admin may close the sale with `setSaleOpen(false)` and nominate a replacement collection owner with `transferCollectionOwnership(address)`. The designated owner must call `acceptOwnership()` on the collection to finish returning custody.
 
 ## Pending transactions and reorganizations

@@ -14,6 +14,7 @@ const nextHead = '0x' + 'cd'.repeat(32);
 const deploymentHash = '0x' + 'ef'.repeat(32);
 const sepoliaPaths = dmxSalePaths(11155111);
 const inventoryPath = sepoliaPaths.inventory + '?wallet=' + wallet;
+const pin = 'blockNumber=66&blockHash=' + head;
 const ownerSelector = encodeCall('ownedCards(address,uint256[])', ['address', 'uint256[]'], [wallet, []]).slice(0, 10);
 
 function fixture(chainId: 1 | 11155111 = 11155111) {
@@ -21,7 +22,8 @@ function fixture(chainId: 1 | 11155111 = 11155111) {
   const network = chainId === 1 ? 'eth-mainnet' : 'eth-sepolia';
   const state = { priceWei: DMX_SALE_PRICE_WEI, saleOpen: true, paused: false, owner: controller, configured: true, requests: 0, blockReads: 0,
     rpcChain: '0x' + chainId.toString(16), boundCollection: expectedCollection, remaining: 491, initialRemaining: 491, emptyController: false,
-    latest: {number: '0x42', hash: head},
+    latest: { number: '0x42', hash: head }, pinned: { number: '0x42', hash: head } as {number: string; hash: string} | null,
+    indexed: [19, 22, 1_000_018], indexedNext: [23, 1_000_022], cursors: [] as Array<string | null>,
     ownerCalls: [] as Array<{ ids: number[]; blockHash: string }> };
   const env = { ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: collection, ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: DMX_MAINNET_COLLECTION,
     ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH: '',
@@ -36,7 +38,11 @@ function fixture(chainId: 1 | 11155111 = 11155111) {
       const query = upstream.searchParams;
       assert.equal(query.get('owner'), wallet);
       assert.equal(query.get('contractAddresses[]'), expectedCollection);
-      return Response.json({ ownedNfts: [19, 22, 1_000_018].map(id => ({ tokenId: String(id), contractAddress: expectedCollection })), pageKey: 'next' });
+      const cursor = query.get('pageKey');
+      state.cursors.push(cursor);
+      assert.ok(cursor === null || cursor === 'next');
+      const page = cursor ? state.indexedNext : state.indexed;
+      return Response.json({ ownedNfts: page.map(id => ({ tokenId: String(id), contractAddress: expectedCollection })), pageKey: cursor ? null : 'next' });
     }
     assert.equal(upstream.hostname, network + '.g.alchemy.com');
     const rpc = (request: { id: number; method: string; params: [string | { to: string; data: string }, unknown] }) => {
@@ -45,8 +51,8 @@ function fixture(chainId: 1 | 11155111 = 11155111) {
       else if (request.method === 'eth_getBlockByNumber') {
         state.blockReads++;
         const tag = request.params[0];
-        assert.ok(tag === 'latest' || tag === state.latest.number);
-        result = state.latest;
+        assert.ok(tag === 'latest' || tag === '0x42' || tag === '0x43');
+        result = tag === '0x42' ? state.pinned : state.latest;
       }
       else {
         assert.equal(request.method, 'eth_call');
@@ -62,7 +68,8 @@ function fixture(chainId: 1 | 11155111 = 11155111) {
           assert.ok(Array.isArray(cardIds));
           const ids = cardIds.map(Number);
           state.ownerCalls.push({ids, blockHash: block.blockHash});
-          result = encodeAbi(['uint256[]'], [ids.filter(id => id === 7 || id === 22)]);
+          const owned = block.blockHash === head ? [7, 22, 23] : [19, 23];
+          result = encodeAbi(['uint256[]'], [ids.filter(id => owned.includes(id))]);
         } else if (typeof block === 'object' && block !== null && 'blockHash' in block && block.blockHash === deploymentHash) {
           assert.deepEqual(block, {blockHash: deploymentHash, requireCanonical: true});
           assert.equal(to, controller);
@@ -148,7 +155,76 @@ test('inventory merges recent cards before indexed cards and excludes receipts a
   const { get } = fixture();
   const result = await get(inventoryPath + '&expectedIds=7,19');
   assert.equal(result.status, 200, await result.clone().text());
-  assert.deepEqual(await result.json(), { items: [{ tokenId: 7 }, { tokenId: 22 }], nextCursor: 'next', observedBlock: 66 });
+  assert.deepEqual(await result.json(), { items: [{ tokenId: 7 }, { tokenId: 22 }], nextCursor: 'next', observedBlock: 66, observedBlockHash: head });
+});
+
+test('pinned inventory continuation keeps the first block after the head moves; legacy cursors still use the current head', async () => {
+  const { get, state } = fixture();
+  const first = await get(inventoryPath);
+  assert.equal(first.status, 200);
+  const page = await first.json() as { nextCursor: string; observedBlock: number; observedBlockHash: string };
+  assert.equal(page.observedBlockHash, head);
+  state.latest = {number: '0x43', hash: nextHead};
+  const continuation = inventoryPath + '&cursor=' + page.nextCursor + '&expectedIds=7,19';
+  const pinned = await get(continuation + '&blockNumber=' + page.observedBlock + '&blockHash=' + page.observedBlockHash);
+  assert.equal(pinned.status, 200, await pinned.clone().text());
+  assert.deepEqual(await pinned.json(), {items: [{tokenId: 7}, {tokenId: 23}], nextCursor: null, observedBlock: 66, observedBlockHash: head});
+  const legacy = await get(continuation);
+  assert.equal(legacy.status, 200, await legacy.clone().text());
+  assert.deepEqual(await legacy.json(), {items: [{tokenId: 19}, {tokenId: 23}], nextCursor: null, observedBlock: 67, observedBlockHash: nextHead});
+  assert.deepEqual(state.cursors, [null, 'next', 'next']);
+  assert.deepEqual(state.ownerCalls.slice(1), [{ids: [7, 19, 23], blockHash: head}, {ids: [7, 19, 23], blockHash: nextHead}]);
+});
+
+test('expected-only verification bypasses the NFT indexer and reads only requested IDs at the pinned block', async () => {
+  const {get, state} = fixture();
+  state.latest = {number: '0x43', hash: nextHead};
+  const response = await get(inventoryPath + '&expectedIds=7,19&expectedOnly=true&' + pin);
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.deepEqual(await response.json(), {items: [{tokenId: 7}], nextCursor: null, observedBlock: 66, observedBlockHash: head});
+  assert.deepEqual(state.cursors, []);
+  assert.deepEqual(state.ownerCalls, [{ids: [7, 19], blockHash: head}]);
+});
+
+test('incomplete pins and invalid expected-only queries fail before any provider reads', async () => {
+  const {get, state} = fixture();
+  const queries = ['blockNumber=66', 'blockHash=' + head, 'blockNumber=0x42&blockHash=' + head,
+    'blockNumber=1.5&blockHash=' + head, 'blockNumber=-1&blockHash=' + head, 'blockNumber=9007199254740992&blockHash=' + head,
+    'blockNumber=66&blockHash=0x1234', pin + '&blockNumber=66', pin + '&blockHash=' + head,
+    'expectedOnly=true&expectedIds=7', pin + '&expectedOnly=true', pin + '&expectedOnly=true&expectedIds=',
+    pin + '&expectedOnly=true&expectedIds=7&cursor=next', pin + '&expectedOnly=invalid&expectedIds=7'];
+  for (const query of queries) {
+    const response = await get(inventoryPath + '&' + query);
+    assert.equal(response.status, 400, query);
+    assert.equal(state.requests, 0, query);
+  }
+});
+
+for (const mismatch of ['height', 'hash', 'missing block']) {
+  for (const empty of [false, true]) {
+    test(`pinned inventory reports a conflict for ${mismatch} with ${empty ? 'no eligible cards' : 'indexed cards'}`, async () => {
+      const {get, state} = fixture();
+      state.latest = {number: '0x43', hash: nextHead};
+      if (mismatch === 'height') state.pinned = {number: '0x43', hash: head};
+      else if (mismatch === 'hash') state.pinned = {number: '0x42', hash: nextHead};
+      else state.pinned = null;
+      if (empty) state.indexedNext = [1_000_022];
+      const response = await get(inventoryPath + '&cursor=next&' + pin);
+      assert.equal(response.status, 409, await response.clone().text());
+      const body = await response.json() as {error: {code: string}};
+      assert.equal(body.error.code, 'aborted');
+    });
+  }
+}
+
+test('malformed provider data stays unavailable instead of reporting a canonical change', async () => {
+  const {get, state} = fixture();
+  for (const malformed of [{number: 'invalid', hash: head}, {number: '0x42', hash: '0x123'}]) {
+    state.pinned = malformed;
+    const response = await get(inventoryPath + '&cursor=next&' + pin);
+    assert.equal(response.status, 503, await response.clone().text());
+    assert.equal((await response.json() as {error: {code: string}}).error.code, 'unavailable');
+  }
 });
 
 test('unconfigured sale is closed and invalid requests do not perform provider reads', async () => {
@@ -218,13 +294,14 @@ test('mainnet opens only when the correct controller and collection agree on cha
   await assertDeploymentMismatch(await get(mainnet.config));
 });
 
-test('mainnet inventory indexes the mainnet collection and verifies card ownership at its canonical head', async () => {
+test('mainnet inventory indexes the mainnet collection and verifies only at the requested canonical block', async () => {
   const {get, state} = fixture(1);
   state.latest = {number: '0x43', hash: nextHead};
-  const response = await get(mainnet.inventory + '?wallet=' + wallet + '&expectedIds=7');
+  const response = await get(mainnet.inventory + '?wallet=' + wallet + '&expectedIds=7&' + pin);
   assert.equal(response.status, 200, await response.clone().text());
-  assert.deepEqual(await response.json(), {items: [{tokenId: 7}, {tokenId: 22}], nextCursor: 'next', observedBlock: 67});
-  assert.deepEqual(state.ownerCalls, [{ids: [7, 19, 22], blockHash: nextHead}]);
+  assert.deepEqual(await response.json(), {items: [{tokenId: 7}, {tokenId: 22}], nextCursor: 'next', observedBlock: 66, observedBlockHash: head});
+  assert.deepEqual(state.ownerCalls, [{ids: [7, 19, 22], blockHash: head}]);
+  assert.deepEqual(state.cursors, [null]);
 });
 
 test('a closed controller proves a previous purchase only when its own on-chain pool has shrunk', async () => {
@@ -254,7 +331,7 @@ test('a closed controller proves a previous purchase only when its own on-chain 
 test('mainnet rejects a provider answering with the Sepolia chain ID for configuration and inventory', async () => {
   const {get, state} = fixture(1);
   state.rpcChain = '0xaa36a7';
-  for (const path of [mainnet.config, mainnet.inventory + '?wallet=' + wallet + '&expectedIds=7']) {
+  for (const path of [mainnet.config, mainnet.inventory + '?wallet=' + wallet + '&expectedOnly=true&expectedIds=7&' + pin]) {
     const response = await get(path);
     assert.equal(response.status, 503);
     assert.equal((await response.json() as {error: {code: string}}).error.code, 'unavailable');

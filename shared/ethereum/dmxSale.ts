@@ -36,4 +36,9 @@ export type DmxSaleConfig = {
   hasPurchases?: boolean;
 };
 
-export type DmxSaleInventory = { items: { tokenId: number }[]; nextCursor: string | null; observedBlock: number };
+export type DmxSaleInventory = {
+  items: { tokenId: number }[];
+  nextCursor: string | null;
+  observedBlock: number;
+  observedBlockHash: string;
+};
