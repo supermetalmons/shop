@@ -1,5 +1,6 @@
 import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
 import { DMX_SALE_MAX_QUANTITY, dmxSalePaths, type DmxSaleChainId, type DmxSaleInventory } from '../../../../shared/ethereum/dmxSale.js';
+import { resolveDmxStripeCheckoutProduct } from '../../../../shared/ethereum/dmxStripe.js';
 import { ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
 import { isTarotTokenId } from '../../../../shared/ethereum/tarotCard.js';
 import { dmxSaleCacheName, readDmxSaleConfig, saleConfig } from './dmxSaleState.js';
@@ -104,7 +105,14 @@ async function handleSale({ request, env, dependencies, metrics }: WorkerRouteCo
     const value = cache && env.ETHEREUM_PUBLIC_READ_CACHE_ENABLED !== 'false'
       ? await readCached(cache.getByName(dmxSaleCacheName(base)).dmxSaleConfig(chainId), signal)
       : await withEthereumReadProvider(context, selected => readDmxSaleConfig(selected, base, env.ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH));
-    return jsonResponse(value, 200);
+    const stripe = chainId === 11155111 ? resolveDmxStripeCheckoutProduct({
+      enabled: env.ETHEREUM_DMX_SEPOLIA_STRIPE_ENABLED,
+      unitAmountCents: env.ETHEREUM_DMX_SEPOLIA_STRIPE_UNIT_AMOUNT_CENTS,
+      collectionAddress, controllerAddress,
+    }) : null;
+    return jsonResponse({ ...value, ...(stripe?.enabled ? {
+      stripeCheckout: { enabled: true, unitAmountCents: stripe.unitAmountCents },
+    } : {}) }, 200);
   } catch (error) {
     if (request.signal.aborted) throw request.signal.reason;
     return ethereumErrorResponse(ethereumProviderApiError(error));

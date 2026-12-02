@@ -35,6 +35,8 @@ import {
   normalizePositiveInteger,
 } from '../../../../shared/mediaMap.js';
 import { isDirectDeliveryItemsPerBox } from '../../../../shared/shipping.js';
+import { DMX_STRIPE_DROP_ID, parseDmxStripeAllocation } from '../../../../shared/ethereum/dmxStripe.js';
+import { dmxFulfillmentCardImage, dmxFulfillmentCardLabel } from '../../../../shared/fulfillmentProducts.js';
 
 type DeliveryOrderItem = {
   kind: 'box' | 'dude';
@@ -170,6 +172,12 @@ function buildAudienceVisibleOrderEmailItems(
   audience: OrderEmailAudience,
 ): NotificationEmailItem[] {
   const dropId = normalizeDropId(selectedOrder.dropId);
+  if (dropId === DMX_STRIPE_DROP_ID) {
+    const allocation = parseDmxStripeAllocation(order?.dmx);
+    return allocation ? [...allocation.cardIds].sort((left, right) => left - right).map(tokenId => ({
+      label: dmxFulfillmentCardLabel(tokenId), thumbnailUrl: dmxFulfillmentCardImage(tokenId),
+    })) : [];
+  }
   const drop = getApiDrop(dropId);
   const context = orderEmailItemContext(order);
   const isDirectDelivery = isDirectDeliveryItemsPerBox(drop?.itemsPerBox);

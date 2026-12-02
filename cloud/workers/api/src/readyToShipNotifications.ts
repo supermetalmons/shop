@@ -10,7 +10,7 @@ import {
   shouldNotifyShippersForDeliveryReadyToShipWrite,
 } from './notifications.js';
 import { ADMIN_IRL_REDEEM_DELIVERY_ORDER_SOURCE, ADMIN_RECEIPT_ISSUANCE_DELIVERY_ORDER_SOURCE } from '../../../../shared/fulfillmentSources.js';
-import { DEPLOYMENT_DROPS } from '../../../../shared/deploymentRegistry.js';
+import { fulfillmentProductForDrop } from '../../../../shared/fulfillmentProducts.js';
 import {
   createNotificationEmailJobV1,
   isNotificationEmailIdempotencyKey,
@@ -41,7 +41,7 @@ type ReadyNotificationPlanOptions = {
 const SHIPPER_READY_TO_SHIP_RECIPIENTS = ['fulfillment@mons.shop'] as const;
 
 function shipperReadyToShipRecipients(dropId: string): string[] {
-  return DEPLOYMENT_DROPS[dropId]?.solanaCluster === 'mainnet-beta'
+  return fulfillmentProductForDrop(dropId)?.testnet === false
     ? [...SHIPPER_READY_TO_SHIP_RECIPIENTS]
     : [];
 }
@@ -108,10 +108,10 @@ export async function createReadyToShipNotificationJobs(args: {
 }): Promise<NotificationEmailJobV1[]> {
   const order = parseDeliveryOrderNotificationView(args.order);
   const deliveryId = notificationDeliveryId(order, args.deliveryId);
-  const drop = DEPLOYMENT_DROPS[args.dropId];
-  if (!drop) throw new Error('Ready-to-ship notification drop is unsupported');
+  const drop = fulfillmentProductForDrop(args.dropId);
+  if (!drop?.buyerNotifications) throw new Error('Ready-to-ship notification drop is unsupported');
   const plan = readyToShipNotificationPlan(order, args.dropId);
-  const dropName = drop.displayName || drop.collectionName || args.dropId;
+  const dropName = drop.displayName;
   const jobs: NotificationEmailJobV1[] = [];
   for (const marker of args.pending) {
     const expectedIdempotencyKey = `${args.dropId}:${deliveryId}:${(marker.kind === 'buyer_order_received' ? 'order_received' : 'ready_to_ship')}`;

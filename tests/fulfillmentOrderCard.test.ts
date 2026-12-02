@@ -65,6 +65,23 @@ test('an unknown drop renders no order or actions', () => {
   assert.equal(view.container.childElementCount, 0);
 });
 
+test('DMX physical orders show original card IDs, preserve status editing, and hide claim and label actions', t => {
+  const onEditStatus = t.mock.fn<Props['onEditStatus']>();
+  const current = order({dropId: 'divination_machina_x_testnet', source: 'stripe_offchain', fulfillmentMode: 'dmx_physical',
+    looseDudes: [2, 777], cardClaims: [{figureId: 2, receiptClaimCode: 'DO-NOT-EXPOSE'}]});
+  const view = render(createElement(FulfillmentOrderCard, props({order: current, drop: undefined, onEditStatus})));
+  assert.ok(view.getByText('Divination Machina X · Ethereum testnet'));
+  for (const id of [2, 777]) {
+    assert.ok(view.getByText(`Card #${id}`));
+    assert.equal(view.getByRole('img', {name: `Card #${id}`}).getAttribute('src'), `https://cdn.lil.org/nft/dmx/cards/${id}.png`);
+  }
+  assert.equal(view.queryByText('DO-NOT-EXPOSE'), null);
+  assert.equal(view.queryByRole('button', {name: 'Print Label'}), null);
+  assert.equal(view.queryByRole('button', {name: /Download|Claim/}), null);
+  fireEvent.click(view.getByRole('button', {name: 'Edit status'}));
+  assert.equal(onEditStatus.mock.calls[0].arguments[0], 'divination_machina_x_testnet:42');
+});
+
 test('Ethereum relic fulfillment shows the matching relic without contents or code actions', async (t) => {
   const urls: string[] = [];
   mockMethod(t, globalThis, 'fetch', async input => {

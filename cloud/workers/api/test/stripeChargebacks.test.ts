@@ -21,6 +21,7 @@ import {
   type CommerceD1Harness,
 } from './commerceD1Harness.ts';
 import { normalizeStripeDispute } from '../../../../shared/stripeChargebacks.ts';
+import { DMX_STRIPE_FULFILLMENT_MODE, DMX_STRIPE_DROP_ID } from '../../../../shared/ethereum/dmxStripe.ts';
 
 function rawDispute(overrides: Record<string, unknown> = {}) {
   return { object: 'dispute', id: 'du_history', charge: 'ch_history', payment_intent: 'pi_history',
@@ -308,6 +309,9 @@ test('app-marked unmatched sessions retry while unrelated sessions and non-Check
   const harness = createCommerceD1Harness();
   await assert.rejects(processStripeDispute(normalizeStripeDispute(rawDispute())!, env(harness),
     serviceOptions(provider(() => list([session()])))), { code: 'chargeback-order-pending' });
+  await assert.rejects(processStripeDispute(normalizeStripeDispute(rawDispute())!, env(harness),
+    serviceOptions(provider(() => list([session({ metadata: { fulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE,
+      dropId: DMX_STRIPE_DROP_ID } })])))), { code: 'chargeback-order-pending' });
   const unrelated = await processStripeDispute(normalizeStripeDispute(rawDispute())!, env(harness),
     serviceOptions(provider(() => list([session({ metadata: {} })]))));
   assert.equal(unrelated.unrelated, 1);

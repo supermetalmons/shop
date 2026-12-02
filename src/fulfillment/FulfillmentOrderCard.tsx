@@ -29,6 +29,8 @@ import { formatOrderDate } from './manualReview';
 import { fulfillmentOrderKey } from './orders';
 import type { FulfillmentSecretCodeDownloadTarget } from './useFulfillmentExports';
 import { EthereumFulfillmentCard } from './EthereumFulfillmentCard';
+import { DMX_STRIPE_DROP_ID } from '../../shared/ethereum/dmxStripe';
+import { dmxFulfillmentCardImage, dmxFulfillmentCardLabel } from '../../shared/fulfillmentProducts';
 
 const BOX_CONTENTS_FIGURE_WIDTH = 130;
 const BOX_CONTENTS_FIGURE_GAP = 12;
@@ -197,13 +199,14 @@ export function FulfillmentOrderCard({
     order, showContactInfo, showFullAddress, canAdminEditFulfillmentAddress,
     secretCodeDownloadDisabled, onEditAddress, onEditStatus, onDownloadSecretCode,
   }} />;
-  if (!orderDrop) return null;
+  const isDmx = order.dropId === DMX_STRIPE_DROP_ID;
+  if (!orderDrop && !isDmx) return null;
   const orderKey = fulfillmentOrderKey(order);
-  const orderDropContent = resolveDropContent(orderDrop);
-  const orderFigureMediaBase = orderDropContent.figures.fulfillmentMediaBaseUrl;
-  const orderIsDirectDeliveryDrop = isDirectDeliveryItemsPerBox(orderDrop.itemsPerBox);
-  const orderIsMiNoteCards = isDropFamily(orderDrop, 'mi_note_cards');
-  const orderShowsFulfillmentPackPreview = isDropFamily(orderDrop, 'card_nft_2') || orderIsMiNoteCards;
+  const orderDropContent = orderDrop ? resolveDropContent(orderDrop) : null;
+  const orderFigureMediaBase = orderDropContent?.figures.fulfillmentMediaBaseUrl;
+  const orderIsDirectDeliveryDrop = isDirectDeliveryItemsPerBox(orderDrop?.itemsPerBox);
+  const orderIsMiNoteCards = orderDrop ? isDropFamily(orderDrop, 'mi_note_cards') : false;
+  const orderShowsFulfillmentPackPreview = orderDrop ? isDropFamily(orderDrop, 'card_nft_2') || orderIsMiNoteCards : false;
   const cardClaims = order.cardClaims;
   const looseDudes = fulfillmentLooseFigureIdsExcludingCardClaims(order);
   const canEditOrderAddress = canEditFulfillmentOrderAddress(order, {
@@ -211,6 +214,7 @@ export function FulfillmentOrderCard({
     hasAddressAccess: canAdminEditFulfillmentAddress,
   });
   const canPrintOrderLabel =
+    !isDmx &&
     !isInternalReceiptDeliveryOrderSource(order.source) &&
     (Boolean(order.shipstationShipmentId) || normalizeFulfillmentStatus(order.fulfillmentStatus) !== 'Shipped');
   const showOrderEmailLine =
@@ -220,6 +224,7 @@ export function FulfillmentOrderCard({
       <div className="card__head">
         <div>
           <FulfillmentOrderTitle order={order} />
+          {isDmx ? <div className="muted small">Divination Machina X · Ethereum testnet</div> : null}
           <div className="muted fulfillment-order-date small">{formatOrderDate(order.processedAt || order.createdAt)}</div>
           {showOrderEmailLine ? (
             <div className="fulfillment-order-email-line">
@@ -306,7 +311,13 @@ export function FulfillmentOrderCard({
           </div>
         ) : null}
 
-        {order.boxes.length ? (
+        {isDmx ? <div className="figure-grid">{order.looseDudes.map(tokenId => <div className="figure-tile" key={`${orderKey}:dmx:${tokenId}`}>
+          <FulfillmentImage dropId={order.dropId} src={dmxFulfillmentCardImage(tokenId)}
+            alt={dmxFulfillmentCardLabel(tokenId)} aspectRatio={5 / 7} />
+          <span className="muted small">{dmxFulfillmentCardLabel(tokenId)}</span>
+        </div>)}</div> : null}
+
+        {!isDmx && orderDrop && orderDropContent && order.boxes.length ? (
           orderIsDirectDeliveryDrop ? (
             <FulfillmentBoxTiles
               dropId={orderDrop.dropId}
@@ -390,7 +401,7 @@ export function FulfillmentOrderCard({
           )
         ) : null}
 
-        {cardClaims.length ? (
+        {!isDmx && orderDrop && orderDropContent && cardClaims.length ? (
           <FulfillmentFigureTiles
             dropId={orderDrop.dropId}
             drop={orderDrop}
@@ -425,7 +436,7 @@ export function FulfillmentOrderCard({
           />
         ) : null}
 
-        {looseDudes.length ? (
+        {!isDmx && orderDrop && orderDropContent && looseDudes.length ? (
           <FulfillmentFigureTiles
             dropId={orderDrop.dropId}
             drop={orderDrop}

@@ -82,7 +82,9 @@ export function supportedDropId(value: string): string {
 }
 
 export function requireShipStationEnabled(dropId: string): void {
-  if (dropId === '111k_devnet') throw new ProfileReadError('failed-precondition', 409, 'ShipStation is disabled for Ethereum test orders.');
+  if (dropId === '111k_devnet' || dropId === 'divination_machina_x_testnet') {
+    throw new ProfileReadError('failed-precondition', 409, 'ShipStation is disabled for Ethereum test orders.');
+  }
 }
 
 function decodeBase64(value: string): Uint8Array | null {

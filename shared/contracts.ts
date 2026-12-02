@@ -293,6 +293,8 @@ export type FulfillmentShipStationLabel = {
 };
 
 export type FulfillmentOrder = {
+  dmx?: import('./ethereum/dmxStripe.ts').DmxStripeAllocation;
+  fulfillmentMode?: string;
   dropId: string;
   deliveryId: number;
   owner: string;

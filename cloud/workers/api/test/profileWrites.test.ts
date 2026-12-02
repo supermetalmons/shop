@@ -156,30 +156,33 @@ for (const dropId of ['111k_devnet', 'mi_note_cards_devnet', 'card_nft_binder_de
 }
 
 test('Ethereum ShipStation operations remain disabled for the designated admin before accessing data', async () => {
-  for (const [path, body] of ETHEREUM_SHIPSTATION_REQUESTS) {
-    let dataAccesses = 0;
-    const db = new Proxy({} as D1Database, {
-      get: () => {
-        dataAccesses += 1;
-        assert.fail('Disabled Ethereum ShipStation must not access data');
-      },
-    });
-    const result = await handleProfileWriteRequest(
-      request(path, body),
-      { ...fulfillmentEnv, COMMERCE_DB: db },
-      path,
-      {},
-      d1Dependencies(async () => assert.fail('Disabled Ethereum ShipStation must not contact a provider'), {
-        verifyIdentity: async () => ({ kind: 'staff-wallet' as const, wallet: ADMIN }),
-      }),
-    );
-    assert.equal(result.response.status, 409, path);
-    assert.deepEqual(await result.response.json(), {
-      ok: false,
-      error: { code: 'failed-precondition', message: 'ShipStation is disabled for Ethereum test orders.' },
-    }, path);
-    assert.equal(dataAccesses, 0, path);
-    assert.deepEqual(result.metrics, { upstreamCalls: 0, providerDurationMs: 0 }, path);
+  for (const [path, originalBody] of ETHEREUM_SHIPSTATION_REQUESTS) {
+    for (const dropId of ['111k_devnet', 'divination_machina_x_testnet']) {
+      const body = {...originalBody, dropId};
+      let dataAccesses = 0;
+      const db = new Proxy({} as D1Database, {
+        get: () => {
+          dataAccesses += 1;
+          assert.fail('Disabled Ethereum ShipStation must not access data');
+        },
+      });
+      const result = await handleProfileWriteRequest(
+        request(path, body),
+        { ...fulfillmentEnv, COMMERCE_DB: db },
+        path,
+        {},
+        d1Dependencies(async () => assert.fail('Disabled Ethereum ShipStation must not contact a provider'), {
+          verifyIdentity: async () => ({ kind: 'staff-wallet' as const, wallet: ADMIN }),
+        }),
+      );
+      assert.equal(result.response.status, 409, path);
+      assert.deepEqual(await result.response.json(), {
+        ok: false,
+        error: { code: 'failed-precondition', message: 'ShipStation is disabled for Ethereum test orders.' },
+      }, path);
+      assert.equal(dataAccesses, 0, path);
+      assert.deepEqual(result.metrics, { upstreamCalls: 0, providerDurationMs: 0 }, path);
+    }
   }
 });
 

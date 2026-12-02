@@ -17,6 +17,7 @@ import { normalizeBoxDisplayImage, resolveBoxMediaIdForDrop, resolveDropContent 
 import { isDirectDeliveryItemsPerBox } from '../../shared/shipping.ts';
 import { formatAddressForDisplay } from '../../shared/addressFormatting.ts';
 import { findCountryByCode } from './countries';
+import { DMX_STRIPE_DROP_ID } from '../../shared/ethereum/dmxStripe';
 import {
   resolveFulfillmentDirectDeliveryBoxLabel,
   resolveFulfillmentFigureLabel,
@@ -214,6 +215,10 @@ export function buildFulfillmentOrdersExport(
   options: FulfillmentOrdersExportOptions,
 ): FulfillmentOrderExport[] {
   return orders.map((order) => {
+    if (order.dropId === DMX_STRIPE_DROP_ID) return {
+      orderId: fulfillmentExportOrderId(order), ...countryExportFields(order.address),
+      looseFigures: [...(order.dmx?.cardIds ?? order.looseDudes)].sort((left, right) => left - right),
+    };
     if (order.dropId === '111k_devnet') return {
       orderId: fulfillmentExportOrderId(order), ...countryExportFields(order.address),
       ...(order.boxes.length ? { boxes: order.boxes.map((box) => ({
@@ -272,7 +277,7 @@ export function buildFulfillmentAddressExport(orders: FulfillmentOrder[]): Recor
 
 export function countFulfillmentSecretCodeExportEntries(orders: FulfillmentOrder[]): number {
   return orders.reduce(
-    (total, order) =>
+    (total, order) => order.dropId === DMX_STRIPE_DROP_ID ? total :
       total +
       order.boxes.reduce((boxTotal, box) => boxTotal + (exportableBoxSecretCode(box) ? 1 : 0), 0) +
       order.cardClaims.reduce(
@@ -474,6 +479,7 @@ export function buildFulfillmentSecretCodeExportEntry(args: {
   options?: FulfillmentSecretCodeExportOptions;
   usedFilenames?: Set<string>;
 }): FulfillmentSecretCodeExportEntry | null {
+  if (args.order.dropId === DMX_STRIPE_DROP_ID) return null;
   const box = args.order.boxes[args.boxIndex];
   if (!box) return null;
 
@@ -528,6 +534,7 @@ export function buildFulfillmentCardClaimSecretCodeExportEntry(args: {
   options?: FulfillmentSecretCodeExportOptions;
   usedFilenames?: Set<string>;
 }): FulfillmentSecretCodeExportEntry | null {
+  if (args.order.dropId === DMX_STRIPE_DROP_ID) return null;
   const claim = args.order.cardClaims[args.cardClaimIndex];
   if (!claim) return null;
 
@@ -551,6 +558,7 @@ export function buildFulfillmentSecretCodeExportEntries(
 ): FulfillmentSecretCodeExportEntry[] {
   const usedFilenames = new Set<string>();
   return orders.flatMap((order) => {
+    if (order.dropId === DMX_STRIPE_DROP_ID) return [];
     let secretCodeOrdinal = 0;
     const boxEntries = order.boxes.flatMap((box, boxIndex) => {
       const secretCode = exportableBoxSecretCode(box);

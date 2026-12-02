@@ -220,3 +220,16 @@ test('current baseline checking ignores metadata but detects changed measurement
   current.provenance.harnessSha256 = 'different';
   assert.throws(() => assertCurrentCompilerBaseline(recorded, current), /Compiler baseline is stale/);
 });
+
+test('new contract source fingerprints require an explicit current-baseline refresh', () => {
+  const comparison = comparisonFixture();
+  const recorded = {schemaVersion: 1, provenance: {sourceSha256: comparison.sourceSha256},
+    artifacts: comparison.variants[0].artifacts, gas: comparison.variants[0].gas};
+  const current = structuredClone(recorded);
+  current.provenance.sourceSha256['DMXSaleControllerV2.sol'] = 'reviewed-v2-source';
+  assert.throws(() => assertCurrentCompilerBaseline(recorded, current), /Compiler baseline is stale/);
+  const refreshed = structuredClone(current);
+  assert.doesNotThrow(() => assertCurrentCompilerBaseline(refreshed, current));
+  current.provenance.sourceSha256['DMXSaleControllerV2.sol'] = 'changed-v2-source';
+  assert.throws(() => assertCurrentCompilerBaseline(refreshed, current), /Compiler baseline is stale/);
+});

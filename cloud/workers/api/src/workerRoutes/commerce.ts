@@ -1,4 +1,6 @@
 import { handleStripeCheckoutSession, STRIPE_CHECKOUT_SESSION_PATH } from '../stripeCheckout.js';
+import { handleDmxStripeOrders, DMX_STRIPE_ORDERS_PATH } from '../dmxStripeOrders.js';
+import { handleDmxStripeHistory, DMX_STRIPE_HISTORY_PATH } from '../dmxStripeHistory.js';
 import { handleStripeWebhookRequest, STRIPE_WEBHOOK_PATH } from '../stripeWebhook.js';
 import { IRL_CLAIM_PREPARE_PATH, handleIrlClaimPrepare } from '../irlClaim.js';
 import { RECEIPT_TRANSFER_PREPARE_PATH, handleReceiptTransferPrepare } from '../receiptTransfer.js';
@@ -186,6 +188,16 @@ export const commerceRoutes: readonly ExactWorkerRoute[] = [
     profilePolicy({ commerceMutation: true }),
     dispatchStripeCheckout,
   ),
+  exactRoute(DMX_STRIPE_ORDERS_PATH, profilePolicy({ commerceMutation: false }), async context => {
+    const result = await handleDmxStripeOrders(context.request, context.env, context.authContext);
+    addMetrics(context.metrics, result);
+    return { response: result.response, logFields: { profileAuthOutcome: result.authOutcome } };
+  }),
+  exactRoute(DMX_STRIPE_HISTORY_PATH, profilePolicy({ staff: 'skip' }), async context => {
+    const result = await handleDmxStripeHistory(context.request, context.env, context.authContext);
+    addMetrics(context.metrics, result);
+    return { response: result.response, logFields: { profileAuthOutcome: result.authOutcome } };
+  }),
   exactRoute(
     STRIPE_WEBHOOK_PATH,
     Object.freeze({

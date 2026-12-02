@@ -107,6 +107,7 @@ function expiryCleanupQueryPlans(
   db: DatabaseSync,
 ): OpsD1IntegrityInput['expiryCleanupQueryPlans'] {
   return {
+    dmxGuestSessions: queryRows(db, OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.dmxGuestSessions.sql),
     anonymousAuthSessions: queryRows(
       db,
       OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.anonymousAuthSessions.sql,
@@ -205,7 +206,7 @@ test('Ops integrity reads all checks in one command without changing the report'
       calls += 1;
       assert.equal(args.includes('--file'), false);
       const statements = unstable_splitSqlQuery(args[args.indexOf('--command') + 1]);
-      assert.equal(statements.length, 33);
+      assert.equal(statements.length, 34);
       return JSON.stringify(statements.map((sql) => ({ success: true, results: queryRows(db, sql) })));
     });
     assert.deepEqual(readRemoteOpsD1Integrity(runner.queryBatch), assertOpsD1Integrity(expected));

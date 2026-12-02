@@ -1,6 +1,7 @@
 import {
   AnonymousAuthError,
   verifyAnonymousSession,
+  verifyDmxGuestSession,
 } from './anonymousAuth.js';
 import { raceWithSignal } from './boundedRequest.js';
 
@@ -60,12 +61,13 @@ function throwIfIdentitySignalAborted(request: Request, signal: AbortSignal): vo
   throw new RequestIdentityError('provider-timeout');
 }
 
-export async function verifyRequestIdentity(
+async function verifyIdentity(
   request: Request,
   db: D1Database | undefined,
   signal: AbortSignal,
-  nowMs = Date.now(),
-  authContext: RequestAuthContext = {},
+  nowMs: number,
+  authContext: RequestAuthContext,
+  verifySession: typeof verifyAnonymousSession,
 ): Promise<RequestIdentity> {
   if (authContext.verifiedStaffIdentity) return authContext.verifiedStaffIdentity;
   const normalized = String(request.headers.get('Authorization') || '');
@@ -73,7 +75,7 @@ export async function verifyRequestIdentity(
   throwIfIdentitySignalAborted(request, signal);
   try {
     const session = await raceWithSignal(
-      verifyAnonymousSession(request, db, nowMs),
+      verifySession(request, db, nowMs),
       signal,
     );
     throwIfIdentitySignalAborted(request, signal);
@@ -90,4 +92,19 @@ export async function verifyRequestIdentity(
     if (error instanceof AnonymousAuthError) throw new RequestIdentityError(error.kind);
     throw error;
   }
+}
+
+export function verifyRequestIdentity(
+  request: Request, db: D1Database | undefined, signal: AbortSignal,
+  nowMs = Date.now(), authContext: RequestAuthContext = {},
+): Promise<RequestIdentity> {
+  return verifyIdentity(request, db, signal, nowMs, authContext, verifyAnonymousSession);
+}
+
+export async function verifyDmxGuestRequestIdentity(
+  request: Request, db: D1Database | undefined, signal: AbortSignal,
+  nowMs = Date.now(), authContext: RequestAuthContext = {},
+): Promise<RequestIdentity> {
+  if (authContext.verifiedStaffIdentity) throw new RequestIdentityError('invalid-token');
+  return verifyIdentity(request, db, signal, nowMs, {}, verifyDmxGuestSession);
 }

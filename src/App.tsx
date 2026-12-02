@@ -518,8 +518,10 @@ function App({ route, suspended = false }: AppProps) {
       {!isNfcPage && activeError ? <div className="error">{activeError}</div> : null}
       {!isNfcPage && (
         <>
-          <ShopShipmentsSection
+          {(!isDmxSalePage || shipments.shipmentHistory.hasMore ||
+            shipments.deliveryOrders.some(order => order.dropId !== 'divination_machina_x_testnet')) && <ShopShipmentsSection
             {...shipments}
+            deliveryOrders={isDmxSalePage ? shipments.deliveryOrders.filter(order => order.dropId !== 'divination_machina_x_testnet') : shipments.deliveryOrders}
             {...reveal}
             figureMetadataByKey={inventorySource.figureMetadataByKey}
             getDropContent={drop.getDropContent}
@@ -529,15 +531,15 @@ function App({ route, suspended = false }: AppProps) {
               handleSignInForShipments={actionHandlers.handleShipmentsSignIn}
               pendingShipmentsSignIn={walletActionBusy}
             />}
-          />
-          <ShopReceiptsSection
+          />}
+          {(!isDmxSalePage || inventory.receiptItems.length > 0) && <ShopReceiptsSection
             onEnterCode={() => { if (!blockViewerModeAction()) modals.openClaim(); }}
             receiptsContentVisible={shipments.receiptsContentVisible}
             receiptItems={inventory.receiptItems}
             selected={selection.selected}
             toggleSelected={(id) => { if (!walletActionBusy) selection.toggleSelected(id); }}
             openReceiptImageViewer={reveal.openReceiptImageViewer}
-          />
+          />}
           <ShopSelectionBar
             {...selection}
             clearSelection={() => { continuation.cancel(); selectionState.clearSelection(); }}

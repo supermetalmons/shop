@@ -10,13 +10,14 @@ import { fileURLToPath } from 'node:url';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { assertExistingTarotCredentialPin, assertTarotCredentialPin, assertTarotDeploymentActive, createTarotClaimLinks, loadTarotClaimLinks,
   provisionTarotCredentials, recordVerifiedTarotCredentials, TAROT_CREDENTIAL_PIN_PATH, tarotCredentialPin, tarotCredentialSql,
-  tarotCredentials, verifyTarotCredentials } from '../scripts/tarot/claimLinks.ts';
+  tarotCredentials, verifyTarotCredentials, type TarotClaimLinks } from '../scripts/tarot/claimLinks.ts';
 import { runTarotOperations } from '../scripts/tarot/cli.ts';
 import { rebindTarotCredentials } from '../scripts/tarot/rebind.ts';
 import { verifyTarotMedia } from '../scripts/tarot/media.ts';
 import { withMetadataLock } from '../scripts/ethereum-metadata/lock.ts';
 import { encodeAbi } from '../shared/ethereum/abi.ts';
 import { tarotCodeHashInput } from '../shared/ethereum/tarot.ts';
+import { DMX_SEPOLIA_SALE_REVOKED_AT_MS } from '../shared/ethereum/dmxSepoliaClaimFence.ts';
 import sepoliaSale from '../releases/dmx-sale-sepolia-v1/deployment.json' with { type: 'json' };
 import reservedIds from '../releases/dmx-sale-sepolia-v1/reserved-ids.json' with { type: 'json' };
 
@@ -95,6 +96,82 @@ test('credential provisioning resumes, stores hashes only, and refuses mismatche
   database.exec('UPDATE tarot_claim_codes SET revoked_at_ms=created_at_ms WHERE token_id=777');
   assert.throws(() => verifyTarotCredentials(manifest, rows(), true), /conflict/);
   assert.throws(() => database.exec(tarotCredentialSql(manifest)), /NOT NULL/);
+});
+
+function paidCredentialFixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'tarot-paid-provision-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const database = new DatabaseSync(':memory:');
+  t.after(() => database.close());
+  for (const name of ['0014_tarot_claim_codes.sql', '0017_dmx_sepolia_retirement.sql', '0018_dmx_paid_claim_activations.sql']) {
+    database.exec(readFileSync(new URL(`../cloud/workers/api/ops-migrations/${name}`, import.meta.url), 'utf8'));
+  }
+  const manifest: TarotClaimLinks = {version: 1, chainId: 11155111, contractAddress: sepoliaSale.collection, createdAtMs: 1,
+    links: Array.from({length: 777}, (_, index) => {
+      const tokenId = index + 1;
+      const code = `00000000-0000-4000-8000-${String(tokenId).padStart(12, '0')}`;
+      return {tokenId, code, url: `https://mons.shop/nfc?code=${code}&tokenId=${tokenId}&testnet=true`};
+    })};
+  database.exec(tarotCredentialSql(manifest));
+  const paidId = reservedIds[0];
+  const missingId = paidId === 777 ? 776 : 777;
+  const controller = `0x${'22'.repeat(20)}`;
+  const order = `0x${'33'.repeat(32)}`;
+  database.prepare('INSERT INTO dmx_paid_claim_allocations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(
+    11155111, manifest.contractAddress, controller, order, 'cs_test_provision', 1, JSON.stringify([paidId]),
+    `0x${'44'.repeat(32)}`, 1, `0x${'55'.repeat(32)}`, 1, DMX_SEPOLIA_SALE_REVOKED_AT_MS + 1);
+  database.prepare('INSERT INTO dmx_paid_claim_activations VALUES (?,?,?,?,?,?,?,?,?)').run(
+    11155111, manifest.contractAddress, paidId, controller, order, 0,
+    tarotCredentials(manifest)[paidId - 1].codeHash, 1, DMX_SEPOLIA_SALE_REVOKED_AT_MS);
+  const credential = (tokenId: number) => database.prepare('SELECT * FROM tarot_claim_codes WHERE token_id=?').get(tokenId);
+  const missing = credential(missingId)!;
+  database.prepare('DELETE FROM tarot_claim_codes WHERE token_id=?').run(missingId);
+  const writes: string[] = [];
+  const adapter = {query: (sql: string) => database.prepare(sql).all(), executeCommand: (sql: string) => {
+    writes.push(sql);
+    database.exec(sql);
+  }};
+  return {root, database, manifest, adapter, paidId, missingId, missing, credential, writes};
+}
+
+test('partial provisioning restores a missing credential and preserves paid activations on retry', t => {
+  const f = paidCredentialFixture(t);
+  const before = f.adapter.query('SELECT * FROM tarot_claim_codes ORDER BY token_id');
+  const activations = f.adapter.query('SELECT * FROM dmx_paid_claim_activations');
+  const rows = provisionTarotCredentials(f.manifest, f.adapter, f.root);
+  assert.equal(rows.length, 777);
+  assert.equal(rows.find(row => row.token_id === f.paidId)?.paid_allocation_valid, 1);
+  assert.deepEqual(f.credential(f.missingId), f.missing);
+  assert.deepEqual(f.adapter.query('SELECT * FROM tarot_claim_codes ORDER BY token_id')
+    .filter(row => row.token_id !== f.missingId), before);
+  assert.deepEqual(f.adapter.query('SELECT * FROM dmx_paid_claim_activations'), activations);
+  const writeCount = f.writes.length;
+  assert.deepEqual(provisionTarotCredentials(f.manifest, f.adapter, f.root), rows);
+  assert.equal(f.writes.length, writeCount);
+});
+
+test('partial provisioning rejects a conflicting credential inserted after validation', t => {
+  const f = paidCredentialFixture(t);
+  const execute = f.adapter.executeCommand;
+  f.adapter.executeCommand = sql => {
+    f.database.prepare('INSERT INTO tarot_claim_codes VALUES (?,?,?,?,?,?)').run(
+      11155111, f.manifest.contractAddress, f.missingId, 'f'.repeat(64), 1, f.missing.revoked_at_ms);
+    execute(sql);
+  };
+  assert.throws(() => provisionTarotCredentials(f.manifest, f.adapter, f.root), /NOT NULL/);
+  assert.equal(f.credential(f.missingId)?.code_hash, 'f'.repeat(64));
+  assert.equal(f.credential(f.paidId)?.revoked_at_ms, null);
+});
+
+test('partial provisioning detects an existing credential changed after validation', t => {
+  const f = paidCredentialFixture(t);
+  const execute = f.adapter.executeCommand;
+  f.adapter.executeCommand = sql => {
+    f.database.prepare('UPDATE tarot_claim_codes SET code_hash=? WHERE token_id=?').run('f'.repeat(64), f.paidId);
+    execute(sql);
+  };
+  assert.throws(() => provisionTarotCredentials(f.manifest, f.adapter, f.root), /conflict/);
+  assert.equal(f.credential(f.paidId)?.code_hash, 'f'.repeat(64));
 });
 
 test('credential pins require complete verification and cannot be replaced by another same-contract manifest', t => {

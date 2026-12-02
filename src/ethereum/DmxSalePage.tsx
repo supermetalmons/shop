@@ -15,6 +15,8 @@ import type { EthereumWallet } from './useEthereum111k';
 import { ethereumWalletActionChanged, useEthereumWalletAction } from './useEthereumWalletAction';
 import { hasDmxIntent, subscribeDmxIntent, submitDmxPurchase } from './dmxSubmission';
 import { ethereumAddress, ethereumWalletError } from './wallet';
+import { useDmxStripeCheckout } from './useDmxStripeCheckout';
+import { DmxStripeOrders } from './DmxStripeOrders';
 
 const cover = resolveUpcomingDropRouteByPath('/divination_machina_x')!;
 const formId = 'dmx-sale-mint';
@@ -35,6 +37,7 @@ type PurchaseIntent = { config: DmxSaleConfig; quantity: number };
 
 export default function DmxSalePage({ chainId, config, configError, wallet, header, inventory, suspended, blocked, showToast }: Props) {
   const client = useQueryClient();
+  const stripe = useDmxStripeCheckout(chainId, config, showToast);
   const [selectedQuantity, setQuantity] = useState(1);
   const configKey = dmxSaleConfigKey(chainId);
   const owner = ethereumAddress(wallet.address);
@@ -269,7 +272,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
     name: `Card #${tokenId}`, image: `https://cdn.lil.org/nft/dmx/cards/${tokenId}.png`,
   })) : [], [config, owned.data]);
   const displayOnlyIds = useMemo(() => new Set(cards.map(item => item.id)), [cards]);
-  const disabled = blocked || suspended || !config?.saleOpen || !config.remaining || action.pending;
+  const disabled = blocked || suspended || !config?.saleOpen || !config.remaining || action.pending || stripe.busy;
   const connectForInventory = Boolean(!owner && config?.controllerAddress && (!config.saleOpen || config.remaining === 0));
   const actionDisabled = recoveryNeeded ? blocked || suspended || recovering || action.pending : connectForInventory ? blocked || suspended || !wallet.ready || wallet.status !== 'disconnected' : disabled;
   const label = `${quantity} ${quantity === 1 ? 'card' : 'cards'}`;
@@ -293,14 +296,17 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
             }}>
             {max > 1 && <MintQuantityControl quantity={quantity} max={max} quantityLabel={label} disabled={disabled} onChange={setQuantity} />}
           </form>}
-          actions={<MintPanelActions formId={formId} showStripePaymentButton={false} showMintButton stripePaymentPending={false}
+          actions={<MintPanelActions formId={formId} showStripePaymentButton={Boolean(config?.stripeCheckout?.enabled && config.saleOpen && config.remaining > 0)} showMintButton stripePaymentPending={stripe.busy}
             submitBusy={action.pending || recovering} busyLabel={recovering ? 'Checking…' : undefined} disabled={actionDisabled} useDiscountMint={false} showQuantitySlider={max > 1 && !connectForInventory && !recoveryNeeded}
             actionLabel={connectForInventory ? 'Connect wallet' : recoveryNeeded ? 'Check previous mint' : undefined}
             quantityLabel={label} currencyLabel="ETH" totalPriceLabel={formatEtherAmount(BigInt(config?.priceWei ?? 0) * BigInt(quantity), 18)}
-            totalDiscountPriceLabel="" showPrice={Boolean(config?.controllerAddress) && config?.priceWei !== '0' && !connectForInventory && !recoveryNeeded} stripePaymentDisplayPriceLabel={undefined} onStripePayment={async () => {}} />}
+            totalDiscountPriceLabel="" showPrice={Boolean(config?.controllerAddress) && config?.priceWei !== '0' && !connectForInventory && !recoveryNeeded}
+            stripePaymentDisplayPriceLabel={config?.stripeCheckout ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(config.stripeCheckout.unitAmountCents * quantity / 100) : undefined}
+            onStripePayment={async () => { if (!blocked && !suspended && !action.pending && !recovering) await stripe.start(quantity); }} />}
         />
       </MintPanelFrame>
     </div>
+    {chainId === 11155111 && <DmxStripeOrders checkout={stripe} />}
     <ShopInventorySection {...inventory} inventoryItems={[...cards, ...inventory.inventoryItems]} displayOnlyIds={displayOnlyIds}
       inventoryEmptyStateVisibility={scope && owned.isPending ? 'hidden' : inventory.inventoryEmptyStateVisibility} />
     <EthereumWalletPicker wallet={wallet} onClose={() => { action.cancel(); wallet.cancel(); }} suspended={suspended} />

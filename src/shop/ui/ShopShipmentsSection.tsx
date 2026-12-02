@@ -39,6 +39,8 @@ import { getRenderedImagePreview } from '../reveal/layout';
 import type { ShopRevealController } from '../reveal/useShopReveal';
 import type { ShopShipments } from '../account/useShopShipments';
 import { ShipmentHistoryContinuation } from './ShipmentHistoryContinuation';
+import { DMX_STRIPE_DROP_ID } from '../../../shared/ethereum/dmxStripe';
+import { dmxFulfillmentCardImage, dmxFulfillmentCardLabel, fulfillmentProductForDrop } from '../../../shared/fulfillmentProducts';
 
 type ShopShipmentsSectionProps = Pick<ShopRevealController,
   'openClearCardModelViewer'
@@ -75,6 +77,14 @@ export function ShopShipmentsSection({
 }: ShopShipmentsSectionProps) {
   const renderShipmentItems = useCallback(
     (order: DeliveryOrderSummary) => {
+      if (order.dropId === DMX_STRIPE_DROP_ID) return <div className="figure-grid shipment-item-grid">
+        {order.items.filter(item => item.kind === 'dude').map(item => <div
+          className="figure-tile shipment-item-tile" key={`${order.dropId}:${order.deliveryId}:${item.refId}`}>
+          <img src={dmxFulfillmentCardImage(item.refId)} alt={dmxFulfillmentCardLabel(item.refId)}
+            loading="lazy" className="figure-image" draggable={false} />
+          <span className="muted small">{dmxFulfillmentCardLabel(item.refId)}</span>
+        </div>)}
+      </div>;
       const dropConfig = getFrontendDrop(order.dropId);
       const dropContent = getDropContent(order.dropId);
       const figureMediaBase = dropContent.figures.fulfillmentMediaBaseUrl;
@@ -251,7 +261,8 @@ export function ShopShipmentsSection({
                   <div className="delivery-row__head">
                     <div>
                       <div className="delivery-row__title">
-                        {dropById.get(order.dropId)?.displayName || dropById.get(order.dropId)?.collectionName || order.dropId}
+                        {dropById.get(order.dropId)?.displayName || dropById.get(order.dropId)?.collectionName ||
+                          fulfillmentProductForDrop(order.dropId)?.displayName || order.dropId}
                       </div>
                       <div className="muted small">{formatOrderDate(order)}</div>
                     </div>

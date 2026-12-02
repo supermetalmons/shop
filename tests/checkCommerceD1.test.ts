@@ -35,6 +35,16 @@ import { DEPLOYMENT_DROPS } from '../shared/deploymentRegistry.ts';
 import { getPreorderConfig, PREORDER_CONFIGS } from '../shared/preorders.ts';
 import { requestedPreorderInventoryQuery } from '../cloud/workers/api/src/preorderInventoryQueries.ts';
 import { miNoteDropFixture } from './helpers/miNoteDropFixture.ts';
+import type Stripe from 'stripe';
+import { d1Database } from '../cloud/workers/api/test/commerceD1Harness.ts';
+import { D1CommerceRepository, commerceKeys } from '../cloud/workers/api/src/commerceRepository.ts';
+import { createStripeCheckoutDocument, stripeCheckoutCreateInput, applyStripeCheckoutWebhook } from '../cloud/workers/api/src/stripeCheckout/sessionStore.ts';
+import { processDmxStripeCheckoutFulfillment } from '../cloud/workers/api/src/stripeCheckout/dmxFulfillment.ts';
+import type { fetchStripeCheckoutLineItems } from '../cloud/workers/api/src/stripeCheckout/service.ts';
+import { buildStripeCheckoutDocument, buildStripeCheckoutSessionMetadata, createStripeCheckoutIdentity } from '../shared/stripeCheckoutSession.ts';
+import { resolveStripeWebhookAction } from '../shared/stripeWebhook.ts';
+import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE } from '../shared/ethereum/dmxStripe.ts';
+import { checkCommerceReadiness } from '../scripts/ops/checkCommerceReadiness.ts';
 
 const commerceMigrations = readCommerceMigrations();
 const latestMigrationError = {
@@ -214,6 +224,66 @@ function currentPackStatusDatabase(): DatabaseSync {
   pauseDatabase(database);
   return database;
 }
+
+test('full Commerce audit accepts actual DMX paid, fulfilled and failed writes without changing Solana inventory', async context => {
+  const database = currentDatabase(false);
+  context.after(() => database.close());
+  resumeDatabase(database);
+  const query = localQuery(database);
+  const beforeInventory = query('SELECT * FROM commerce_inventory_drops ORDER BY drop_id');
+  const beforeAvailable = query('SELECT * FROM commerce_available_dudes ORDER BY drop_id,dude_id');
+  const repository = new D1CommerceRepository(d1Database(database));
+  const commerce = { repository, nowMs: Date.now, signal: new AbortController().signal };
+  const dmx = { chainId: 11155111 as const, collectionAddress: `0x${'44'.repeat(20)}`, controllerAddress: `0x${'55'.repeat(20)}` };
+  const identity = createStripeCheckoutIdentity('dmx-audit-customer');
+  const sessions = new Map<string, Stripe.Checkout.Session>();
+  for (const suffix of ['pending', 'ready', 'failed']) {
+    const sessionId = `cs_test_dmx_audit_${suffix}`;
+    const document = buildStripeCheckoutDocument({ ...identity, dmx, dropId: DMX_STRIPE_DROP_ID, sessionId,
+      quantity: 2, unitAmountCents: 100, createdAt: 0, updatedAt: 0 });
+    await createStripeCheckoutDocument(commerce, commerceKeys.stripeCheckout(DMX_STRIPE_DROP_ID, sessionId), stripeCheckoutCreateInput(document));
+    const session = { id: sessionId, livemode: false, mode: 'payment', payment_status: 'paid', currency: 'usd',
+      amount_subtotal: 200, amount_total: 200, automatic_tax: { enabled: true, status: 'complete' },
+      metadata: buildStripeCheckoutSessionMetadata({ dropId: DMX_STRIPE_DROP_ID, identity, quantity: 2, dmx }),
+      customer_details: { email: 'audit@example.com' },
+      collected_information: { shipping_details: { name: 'Audit', address: { line1: '1 Main Street', city: 'Yerevan', country: 'AM' } } },
+    } as Stripe.Checkout.Session & { metadata: Record<string, string> };
+    sessions.set(sessionId, session);
+    const action = resolveStripeWebhookAction({ id: `evt_${suffix}`, type: 'checkout.session.completed', data: { object: session } },
+      () => ({ kind: DMX_STRIPE_FULFILLMENT_MODE, dropId: DMX_STRIPE_DROP_ID, chainId: 11155111 }));
+    if (action.kind !== 'enqueue') throw new Error('Expected paid checkout');
+    await applyStripeCheckoutWebhook(action, commerce);
+    const stored = await repository.get(commerceKeys.stripeCheckout(DMX_STRIPE_DROP_ID, sessionId));
+    assert.equal(stored?.data.owner, identity.owner);
+    const snapshot = stored?.data.stripeSessionSummary as { metadata: Record<string, unknown> };
+    assert.equal(snapshot.metadata.owner, undefined);
+    assert.equal(snapshot.metadata.ownerKind, undefined);
+    assert.equal(snapshot.metadata.authSubject, undefined);
+  }
+  assert.equal(checkCommerceD1(query, { forDeployment: true }).stripeCheckoutStateRows, 3);
+  for (const suffix of ['ready', 'failed']) {
+    const sessionId = `cs_test_dmx_audit_${suffix}`;
+    const result = await processDmxStripeCheckoutFulfillment({ commerce, sessionId, signal: commerce.signal, apiKeys: ['sk_test_test'],
+      encryptAddress: () => ({ encrypted: 'encrypted-audit-address', hint: 'AM' }), isAlreadyExistsError: () => false,
+      summarizeError: error => error instanceof Error ? { name: error.name, message: error.message } : String(error),
+      fetchSession: async () => ({ session: sessions.get(sessionId)!, stripe: {} as Stripe }),
+      fetchLineItems: async () => ({ data: [{ quantity: 2, currency: 'usd', price: { unit_amount: 100 } }], has_more: false } as Awaited<ReturnType<typeof fetchStripeCheckoutLineItems>>),
+      requestAllocation: async () => suffix === 'failed' ? { status: 'failed', reason: 'Allocation sold out.' }
+        : { status: 'ready', cardIds: [17, 23], orderId: `0x${'66'.repeat(32)}`, transactionHash: `0x${'77'.repeat(32)}`,
+          blockNumber: 50, blockHash: `0x${'88'.repeat(32)}` },
+    });
+    assert.equal(result.status, suffix === 'failed' ? 'failed' : 'fulfilled');
+  }
+  const audit = checkCommerceD1(query, { forDeployment: true });
+  assert.deepEqual(audit.kindCounts, { delivery_order: 1, offchain_order: 1, stripe_checkout: 3 });
+  assert.equal(audit.deliveryRecoveryStateRows, 1);
+  assert.equal(audit.notificationOutboxGroups, 2);
+  assert.equal(audit.packStatusOutboxRows, 0);
+  assert.equal(audit.receiptClaimFailureOutboxRows, 0);
+  assert.deepEqual(query('SELECT * FROM commerce_inventory_drops ORDER BY drop_id'), beforeInventory);
+  assert.deepEqual(query('SELECT * FROM commerce_available_dudes ORDER BY drop_id,dude_id'), beforeAvailable);
+  assert.equal((await checkCommerceReadiness(query)).inventoryDrops, beforeInventory.length);
+});
 
 for (let count = 1; count < commerceMigrations.length; count += 1) {
   test(`Commerce D1 checker rejects historical schema ${commerceMigrations[count - 1].name} for inspection and deployment`, () => {

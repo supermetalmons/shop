@@ -10,6 +10,7 @@ import {
   type StripeDispute,
 } from '../../../../shared/stripeChargebacks.js';
 import { STRIPE_OFFCHAIN_FULFILLMENT_MODE } from '../../../../shared/stripeCheckoutSession.js';
+import { DMX_STRIPE_FULFILLMENT_MODE } from '../../../../shared/ethereum/dmxStripe.js';
 import { createTimedAbortScope, raceWithSignal } from './boundedRequest.js';
 import { cancelResponseBody, readBoundedResponseJson } from './boundedResponse.js';
 import { recordStripeChargeback, StripeChargebackStoreError } from './stripeChargebackStore.js';
@@ -166,7 +167,7 @@ function stripeSession(value: unknown, pi: string, livemode: boolean): StripeSes
     value.livemode !== livemode || value.id.startsWith('cs_live_') !== livemode ||
     paymentIntentId(value.payment_intent, livemode) !== pi) throw invalidProvider();
   const metadata = record(value.metadata) ? value.metadata : {};
-  const appMarked = metadata.fulfillmentMode === STRIPE_OFFCHAIN_FULFILLMENT_MODE;
+  const appMarked = metadata.fulfillmentMode === STRIPE_OFFCHAIN_FULFILLMENT_MODE || metadata.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE;
   if (appMarked && !isCommerceDocumentSegment(metadata.dropId)) throw invalidProvider();
   return {
     id: value.id,

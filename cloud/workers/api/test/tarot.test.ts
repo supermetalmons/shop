@@ -15,7 +15,8 @@ import { d1Database } from './commerceD1Harness.ts';
 import type { TarotClaimInput, TarotClaimScope } from '../src/tarotClaimRelayer.ts';
 import { TarotClaimRejected, type TarotClaimFailure } from '../src/tarotClaimRejection.ts';
 import { TarotClaimRelayerStore, type TarotClaimSql } from '../src/tarotClaimRelayerStore.ts';
-import { DMX_CLAIM_FENCE } from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
+import { DMX_CLAIM_FENCE, DMX_SEPOLIA_SALE_REVOKED_AT_MS } from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
+import { activateDmxPaidAllocation } from '../src/dmxPaidClaimActivation.ts';
 
 const NOW = 2_000_000_000_000;
 const CONTRACT = `0x${'11'.repeat(20)}`;
@@ -39,6 +40,7 @@ function fixture(t: TestContext, testnet = true, contract = CONTRACT) {
   t.after(() => db.close());
   db.exec(readFileSync('cloud/workers/api/ops-migrations/0014_tarot_claim_codes.sql', 'utf8'));
   db.exec(readFileSync('cloud/workers/api/ops-migrations/0017_dmx_sepolia_retirement.sql', 'utf8'));
+  db.exec(readFileSync('cloud/workers/api/ops-migrations/0018_dmx_paid_claim_activations.sql', 'utf8'));
   for (const tokenId of [1, 777]) db.prepare('INSERT INTO tarot_claim_codes VALUES (?, ?, ?, ?, ?, NULL)')
     .run(TAROT_CHAIN_ID, contract, tokenId, createHash('sha256').update(tarotCodeHashInput({ chainId: TAROT_CHAIN_ID,
       contractAddress: contract, tokenId, code: CODE })).digest('hex'), NOW);
@@ -809,6 +811,25 @@ test('the sale signing fence denies new direct and sponsored reserved claims whi
   assert.equal((await f.call(TAROT_API_PATHS.status, {...f.credentials, includeSaleFence: true})).response.status, 503);
   const mainnet = fixture(t, false, DMX_CLAIM_FENCE.collection);
   assert.equal((await mainnet.call(TAROT_API_PATHS.prepare, {...mainnet.credentials, tokenId: 777, wallet: WALLET})).response.status, 200);
+});
+
+test('a paid allocation reactivates the original code for both direct and sponsored claims only', async t => {
+  const f = fixture(t, true, DMX_CLAIM_FENCE.collection);
+  const backend = sponsoredFixture(f);
+  f.db.prepare('UPDATE tarot_claim_codes SET created_at_ms=1,revoked_at_ms=? WHERE token_id=777')
+    .run(DMX_SEPOLIA_SALE_REVOKED_AT_MS);
+  const original = f.db.prepare('SELECT code_hash,created_at_ms FROM tarot_claim_codes WHERE token_id=777').get();
+  assert.equal((await f.call(TAROT_API_PATHS.prepare, {...f.credentials, tokenId: 777, wallet: WALLET})).response.status, 401);
+  await activateDmxPaidAllocation(f.env.OPS_DB, {chainId: 11155111, collectionAddress: DMX_CLAIM_FENCE.collection,
+    controllerAddress: OTHER, orderId: HASH, stripeSessionId: 'cs_test_original_links', quantity: 1, cardIds: [777],
+    transactionHash: BLOCK_HASH, blockNumber: 90, blockHash: f.blockHash(90), finalized: true}, NOW);
+  assert.deepEqual(f.db.prepare('SELECT code_hash,created_at_ms FROM tarot_claim_codes WHERE token_id=777').get(), original);
+  assert.equal((await f.call(TAROT_API_PATHS.prepare, {...f.credentials, tokenId: 777, wallet: WALLET})).response.status, 200);
+  assert.equal((await f.call(TAROT_API_PATHS.prepare, {...f.credentials, tokenId: 777, wallet: WALLET, code: BAD_CODE})).response.status, 401);
+  assert.equal((await f.call(TAROT_API_PATHS.claim, {...backend.request, tokenId: 777})).response.status, 200);
+  assert.equal(backend.submitted[0]?.tokenId, 777);
+  f.db.prepare('UPDATE tarot_claim_codes SET revoked_at_ms=? WHERE token_id=777').run(NOW);
+  assert.equal((await f.call(TAROT_API_PATHS.prepare, {...f.credentials, tokenId: 777, wallet: WALLET})).response.status, 401);
 });
 
 for (const testnet of [true, false]) test(`sponsored Tarot ${testnet ? 'Sepolia' : 'mainnet'} claims are authenticated and recover through status`, async t => {

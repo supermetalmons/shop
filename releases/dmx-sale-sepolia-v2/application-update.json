@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "checkedAt": "2026-12-02T18:20:35.086Z",
+  "chainId": 11155111,
+  "collection": "0xc465f98f824a9d4017d09ef219f3b546794e49ef",
+  "controller": "0xf7750baf04a70f849ef27da0f2237c8bf750898e",
+  "applications": {
+    "apiVersion": "13e837c1-6e89-4069-b7fd-60fba0762c92",
+    "frontend": {
+      "version": "20b1fffa-4fae-4c37-9748-b736421eb69a",
+      "entry": "/assets/index-CZW6ELTK.js",
+      "sha256": "f64249a9228d7c5b2ae51cbc0be72ee11333b173a4f6274f7ef866976698a1e3",
+      "liveBytesVerified": true
+    }
+  },
+  "migrationsApplied": [
+    "0019_dmx_guest_sessions.sql"
+  ],
+  "verification": {
+    "guestCookieProtected": true,
+    "existingOwnerAdoption": true,
+    "guestSurvivesSolanaLogout": true,
+    "ordinarySessionRevoked": true,
+    "orderStatusAndHistory": true,
+    "existingStripeAcceptance": true,
+    "existingOriginalLinkClaimFinalized": true,
+    "unaffectedOriginalLinkUsable": true,
+    "unallocatedSaleLinkDenied": true,
+    "existingNativeAcceptance": true,
+    "mainnetSaleOpen": false,
+    "routesVerified": true,
+    "scheduler": {
+      "observedAt": "2026-12-02T18:20:07.242000+00:00",
+      "outcome": "ok",
+      "jobs": [
+        {
+          "job": "packStatus",
+          "outcome": "succeeded",
+          "failed": 0
+        },
+        {
+          "job": "shippedNotifications",
+          "outcome": "succeeded",
+          "failed": 0
+        },
+        {
+          "job": "notifications",
+          "outcome": "succeeded",
+          "failed": 0
+        },
+        {
+          "job": "preorders",
+          "outcome": "succeeded",
+          "failed": 0
+        },
+        {
+          "job": "stripeNotifications",
+          "outcome": "succeeded",
+          "failed": 0
+        },
+        {
+          "job": "receiptClaims",
+          "outcome": "succeeded",
+          "failed": 0
+        },
+        {
+          "job": "stripe",
+          "outcome": "succeeded",
+          "failed": 0
+        },
+        {
+          "job": "ops",
+          "outcome": "succeeded",
+          "failed": 0
+        },
+        {
+          "job": "receiptClaimNotifications",
+          "outcome": "succeeded",
+          "failed": 0
+        },
+        {
+          "job": "ethereum",
+          "outcome": "succeeded",
+          "failed": 0
+        },
+        {
+          "job": "ethereumReveal",
+          "outcome": "succeeded",
+          "failed": 0
+        }
+      ]
+    }
+  },
+  "checks": {
+    "apiTestsPassed": 4026,
+    "nativeRuntimeTestsPassed": 101,
+    "frontendTestsPassed": 6305,
+    "fullCommerceAuditPassed": true,
+    "authoritativeCommerceDocuments": 16183,
+    "packStatusHealthy": true,
+    "opsHealthy": true,
+    "browserSecretScanPassed": true
+  },
+  "newPayments": 0,
+  "newClaims": 0,
+  "newChainTransactions": 0
+}

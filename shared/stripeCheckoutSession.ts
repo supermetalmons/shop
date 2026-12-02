@@ -1,5 +1,8 @@
 import type { MintSelectionConfig, SolanaCluster } from './deploymentCore.ts';
 import type { DropFamily, DropSalesMode } from './deploymentCore.ts';
+import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeIdentity,
+  type DmxStripeCheckoutProduct, type DmxStripeIdentity } from './ethereum/dmxStripe.ts';
+import { DMX_CLAIM_FENCE } from './ethereum/dmxSepoliaClaimFence.ts';
 import {
   BOX_MINTER_MINT_VARIANT_KIND_NONE,
   BOX_MINTER_MINT_VARIANT_KIND_SIZE,
@@ -101,6 +104,16 @@ export type StripeCheckoutSessionDrop = {
   receiptsMerkleTree: string;
 };
 
+export type StripeCheckoutProduct = StripeCheckoutSessionDrop | DmxStripeCheckoutProduct;
+
+function isDmxStripeProduct(product: StripeCheckoutProduct): product is DmxStripeCheckoutProduct {
+  return 'kind' in product && product.kind === DMX_STRIPE_FULFILLMENT_MODE;
+}
+
+export type StripeCheckoutFulfillment =
+  | { fulfillmentMode: typeof STRIPE_OFFCHAIN_FULFILLMENT_MODE; dmx?: never }
+  | { fulfillmentMode: typeof DMX_STRIPE_FULFILLMENT_MODE; dmx: DmxStripeIdentity };
+
 export type StripeCheckoutOnchainConfig = {
   admin: string;
   coreCollection: string;
@@ -125,9 +138,10 @@ export type StripeCheckoutDocumentInput = StripeCheckoutIdentity & {
   livemode?: boolean;
   createdAt: unknown;
   updatedAt: unknown;
+  dmx?: DmxStripeIdentity;
 };
 
-export type StripeCheckoutCreatedDocument = StripeCheckoutIdentity & {
+export type StripeCheckoutCreatedDocument = StripeCheckoutIdentity & StripeCheckoutFulfillment & {
   dropId: string;
   operationId?: string;
   sessionId: string;
@@ -135,7 +149,6 @@ export type StripeCheckoutCreatedDocument = StripeCheckoutIdentity & {
   quantity: number;
   currency: typeof STRIPE_OFFCHAIN_CURRENCY;
   unitAmountCents: number;
-  fulfillmentMode: typeof STRIPE_OFFCHAIN_FULFILLMENT_MODE;
   livemode: boolean;
   status: typeof STRIPE_CHECKOUT_STATUS.CREATED;
   createdAt: unknown;
@@ -181,7 +194,7 @@ export type StripeCheckoutSessionCoreResult = {
 };
 
 export type StripeCheckoutSessionCoreDependencies = {
-  getDrop: (dropId: string) => StripeCheckoutSessionDrop | undefined;
+  getDrop: (dropId: string) => StripeCheckoutProduct | undefined;
   loadOnchainConfig: (drop: StripeCheckoutSessionDrop) => Promise<StripeCheckoutOnchainConfig>;
   requireFulfillmentPrerequisites: (config: StripeCheckoutOnchainConfig) => void;
   createProviderSession: (
@@ -191,6 +204,8 @@ export type StripeCheckoutSessionCoreDependencies = {
   persistCheckout: (path: string, document: StripeCheckoutCreatedDocument) => Promise<void>;
   nowMs?: () => number;
   testUnitAmountCents?: number;
+  loadDmxSaleConfig?: (product: DmxStripeCheckoutProduct) => Promise<{ saleOpen: boolean; remaining: number; maxQuantity: number }>;
+  requireDmxFulfillmentPrerequisites?: () => void;
 };
 
 function normalizedString(value: unknown): string {
@@ -474,6 +489,7 @@ export function buildStripeCheckoutSessionMetadata(args: {
   identity: StripeCheckoutIdentity;
   variantKey?: string;
   quantity?: number;
+  dmx?: DmxStripeIdentity;
 }): Record<string, string> {
   const quantity = normalizeStripeCheckoutQuantity(args.quantity);
   const variantKey = normalizedString(args.variantKey);
@@ -484,8 +500,10 @@ export function buildStripeCheckoutSessionMetadata(args: {
     ownerKind: identity.ownerKind,
     owner: identity.owner,
     ...('authSubject' in identity ? { authSubject: identity.authSubject } : {}),
-    fulfillmentMode: STRIPE_OFFCHAIN_FULFILLMENT_MODE,
-    placeholder: 'stripe_direct_delivery',
+    fulfillmentMode: args.dmx ? DMX_STRIPE_FULFILLMENT_MODE : STRIPE_OFFCHAIN_FULFILLMENT_MODE,
+    placeholder: args.dmx ? 'dmx_physical_cards' : 'stripe_direct_delivery',
+    ...(args.dmx ? { chainId: String(args.dmx.chainId), collectionAddress: args.dmx.collectionAddress,
+      controllerAddress: args.dmx.controllerAddress } : {}),
     quantity: String(quantity),
     ...(variantKey ? { variantKey } : {}),
   };
@@ -495,6 +513,10 @@ export function buildStripeCheckoutDocument(args: StripeCheckoutDocumentInput): 
   const quantity = normalizeStripeCheckoutQuantity(args.quantity);
   const variantKey = normalizedString(args.variantKey);
   const identity = normalizeStripeCheckoutIdentity(args);
+  const dmx = args.dmx ? parseDmxStripeIdentity(args.dmx) : null;
+  if (args.dmx && (!dmx || args.dropId !== DMX_STRIPE_DROP_ID || args.livemode || identity.ownerKind !== 'anonymous')) {
+    throw new StripeCheckoutSessionError('failed-precondition', 'Invalid DMX checkout identity.');
+  }
   return {
     sessionId: args.sessionId,
     dropId: args.dropId,
@@ -504,7 +526,8 @@ export function buildStripeCheckoutDocument(args: StripeCheckoutDocumentInput): 
     quantity,
     currency: STRIPE_OFFCHAIN_CURRENCY,
     unitAmountCents: args.unitAmountCents,
-    fulfillmentMode: STRIPE_OFFCHAIN_FULFILLMENT_MODE,
+    ...(dmx ? { fulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE, dmx }
+      : { fulfillmentMode: STRIPE_OFFCHAIN_FULFILLMENT_MODE }),
     livemode: args.livemode === true,
     status: STRIPE_CHECKOUT_STATUS.CREATED,
     createdAt: args.createdAt,
@@ -544,31 +567,59 @@ export async function createStripeCheckoutSessionCore(
   }
   const drop = dependencies.getDrop(request.dropId);
   if (!drop) throw new StripeCheckoutSessionError('invalid-argument', `Unsupported dropId: ${request.dropId}`);
-  const mode = drop.solanaCluster === 'devnet' ? 'test' : drop.solanaCluster === 'mainnet-beta' ? 'live' : null;
-  if (!mode) throw new StripeCheckoutSessionError('failed-precondition', 'Stripe checkout is only enabled for devnet and mainnet drops.');
-  const checkoutKind = stripeCheckoutKindForDrop(drop);
-  if (!normalizedString(drop.receiptsMerkleTree)) {
-    throw new StripeCheckoutSessionError('failed-precondition', 'Stripe checkout requires a configured receipt cNFT tree.');
-  }
-  const variantKey = normalizeStripeCheckoutVariantKey(drop, request.variantKey, checkoutKind);
   const quantity = normalizeStripeCheckoutQuantity(request.quantity);
-  try {
-    assertStripeCheckoutQuantityForKind(checkoutKind, quantity);
-  } catch (error) {
-    throw new StripeCheckoutSessionError('invalid-argument', error instanceof Error ? error.message : 'Invalid checkout quantity.');
+  let mode: StripeCheckoutMode;
+  let variantKey: string | undefined;
+  let dmx: DmxStripeIdentity | undefined;
+  let productTaxCode: string;
+  let productName: string;
+  let unitAmountCents: number;
+  let allowedCountries: readonly StripeCheckoutAllowedCountry[];
+  if (isDmxStripeProduct(drop)) {
+    if (!drop.enabled || drop.dropId !== DMX_STRIPE_DROP_ID || !parseDmxStripeIdentity(drop) ||
+      drop.collectionAddress !== DMX_CLAIM_FENCE.collection ||
+      identity.ownerKind !== 'anonymous' || !dependencies.loadDmxSaleConfig || !dependencies.requireDmxFulfillmentPrerequisites) {
+      throw new StripeCheckoutSessionError('failed-precondition', 'DMX Stripe checkout is unavailable.');
+    }
+    if (request.variantKey) throw new StripeCheckoutSessionError('invalid-argument', 'DMX checkout does not support variants.');
+    const config = await dependencies.loadDmxSaleConfig(drop);
+    if (!config.saleOpen) throw new StripeCheckoutSessionError('failed-precondition', 'Mint has not started.');
+    if (quantity > config.remaining) throw new StripeCheckoutSessionError('failed-precondition', 'Mint is sold out.');
+    if (quantity > config.maxQuantity) throw new StripeCheckoutSessionError('invalid-argument', 'DMX checkout quantity is too large.');
+    dependencies.requireDmxFulfillmentPrerequisites();
+    dmx = { chainId: drop.chainId, collectionAddress: drop.collectionAddress, controllerAddress: drop.controllerAddress };
+    mode = 'test';
+    productTaxCode = 'txcd_99999999';
+    productName = 'Divination Machina X Card (test)';
+    unitAmountCents = drop.unitAmountCents;
+    allowedCountries = STRIPE_CHECKOUT_BINDER_SHIPPING_COUNTRIES;
+  } else {
+    const resolvedMode = drop.solanaCluster === 'devnet' ? 'test' : drop.solanaCluster === 'mainnet-beta' ? 'live' : null;
+    if (!resolvedMode) throw new StripeCheckoutSessionError('failed-precondition', 'Stripe checkout is only enabled for devnet and mainnet drops.');
+    mode = resolvedMode;
+    const checkoutKind = stripeCheckoutKindForDrop(drop);
+    if (!normalizedString(drop.receiptsMerkleTree)) {
+      throw new StripeCheckoutSessionError('failed-precondition', 'Stripe checkout requires a configured receipt cNFT tree.');
+    }
+    variantKey = normalizeStripeCheckoutVariantKey(drop, request.variantKey, checkoutKind);
+    try {
+      assertStripeCheckoutQuantityForKind(checkoutKind, quantity);
+    } catch (error) {
+      throw new StripeCheckoutSessionError('invalid-argument', error instanceof Error ? error.message : 'Invalid checkout quantity.');
+    }
+    productTaxCode = stripeCheckoutProductTaxCodeForDrop(drop);
+    productName = stripeCheckoutProductName(drop, variantKey, mode);
+    unitAmountCents = stripeCheckoutUnitAmountCentsForDrop(drop, dependencies.testUnitAmountCents);
+    allowedCountries = stripeCheckoutShippingCountriesForDropFamily(drop.dropFamily);
+    const config = await dependencies.loadOnchainConfig(drop);
+    assertStripeCheckoutAvailable({ drop, config, checkoutKind, variantKey, quantity });
+    if (config.coreCollection !== drop.collectionMint) {
+      throw new StripeCheckoutSessionError('failed-precondition', 'COLLECTION_MINT does not match on-chain config', {
+        configured: drop.collectionMint, onchain: config.coreCollection, dropId: drop.dropId,
+      });
+    }
+    dependencies.requireFulfillmentPrerequisites(config);
   }
-  const productTaxCode = stripeCheckoutProductTaxCodeForDrop(drop);
-  const unitAmountCents = stripeCheckoutUnitAmountCentsForDrop(drop, dependencies.testUnitAmountCents);
-  const config = await dependencies.loadOnchainConfig(drop);
-  assertStripeCheckoutAvailable({ drop, config, checkoutKind, variantKey, quantity });
-  if (config.coreCollection !== drop.collectionMint) {
-    throw new StripeCheckoutSessionError('failed-precondition', 'COLLECTION_MINT does not match on-chain config', {
-      configured: drop.collectionMint,
-      onchain: config.coreCollection,
-      dropId: drop.dropId,
-    });
-  }
-  dependencies.requireFulfillmentPrerequisites(config);
   const providerRequest: StripeCheckoutProviderRequest = {
     mode: 'payment',
     automaticTax: true,
@@ -581,10 +632,10 @@ export async function createStripeCheckoutSessionCore(
     quantity,
     currency: STRIPE_OFFCHAIN_CURRENCY,
     unitAmountCents,
-    productName: stripeCheckoutProductName(drop, variantKey, mode),
+    productName,
     productTaxCode,
-    metadata: buildStripeCheckoutSessionMetadata({ dropId: drop.dropId, identity, variantKey, quantity }),
-    allowedCountries: stripeCheckoutShippingCountriesForDropFamily(drop.dropFamily),
+    metadata: buildStripeCheckoutSessionMetadata({ dropId: drop.dropId, identity, variantKey, quantity, ...(dmx ? { dmx } : {}) }),
+    allowedCountries,
   };
   const session = await dependencies.createProviderSession(providerRequest, mode);
   let checkoutUrl: URL;
@@ -605,6 +656,7 @@ export async function createStripeCheckoutSessionCore(
     operationId: request.operationId,
     sessionId: session.id,
     ...identity,
+    ...(dmx ? { dmx } : {}),
     ...(variantKey ? { variantKey } : {}),
     unitAmountCents,
     quantity,

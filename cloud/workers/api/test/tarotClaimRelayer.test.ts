@@ -119,6 +119,39 @@ test('Sepolia signer cutover allows an existing signature to finalize and fences
   assert.throws(() => upgraded.saleFenceReadiness(RECIPIENT), /account has changed/);
 });
 
+test('paid allocation references admit only upgraded signed claims and survive relayer restart', t => {
+  const f = fixture(t);
+  const selected = {...input(1), chainId: DMX_CLAIM_FENCE.chainId, contractAddress: DMX_CLAIM_FENCE.collection,
+    tokenId: DMX_CLAIM_FENCE_IDS[0]};
+  f.store.pinAccount(selected.chainId, PAYER);
+  const first = f.store.admit(selected, f.now());
+  const upgraded = f.installSaleFence();
+  assert.throws(() => f.store.persistSigned(first.id, f.signed(selected, '0'), f.now()), /reserved/);
+  const signed = {...f.signed(selected, '0'), paidAllocation: {controllerAddress: OTHER, orderId: `0x${'ab'.repeat(32)}`}};
+  upgraded.persistSigned(first.id, signed, f.now());
+  assert.deepEqual(f.installSaleFence().get(first.id).signed, signed);
+  assert.equal(upgraded.saleFenceReadiness(PAYER).signedReservedPending, 0);
+  assert.equal(upgraded.saleFenceReadiness(PAYER).paidAllocatedPending, 1);
+  assert.equal(upgraded.saleFenceReadiness(PAYER).paidAllocationVersion, 1);
+  const racing = {...selected, tokenId: DMX_CLAIM_FENCE_IDS[1], requestId: requestId(2)};
+  const next = f.store.admit(racing, f.now());
+  assert.throws(() => f.store.persistSigned(next.id, {...f.signed(racing, '1'),
+    paidAllocation: {controllerAddress: OTHER, orderId: 'invalid'}}, f.now()), /reserved/);
+  assert.equal(f.store.account()?.nextNonce, '1');
+});
+
+test('the paid-allocation fence migrates the exact legacy trigger and rejects unknown trigger definitions', t => {
+  const f = fixture(t);
+  const name = 'dmx_sepolia_v3_sale_signing_fence';
+  const scope = `NEW.chain_id=${DMX_CLAIM_FENCE.chainId} AND NEW.contract_address='${DMX_CLAIM_FENCE.collection}' AND NEW.token_id IN (${DMX_CLAIM_FENCE_IDS.join(',')})`;
+  f.db.exec(`CREATE TRIGGER ${name} BEFORE UPDATE OF raw_transaction ON claim_attempts
+  WHEN OLD.raw_transaction IS NULL AND NEW.raw_transaction IS NOT NULL AND ${scope}
+  BEGIN SELECT RAISE(ABORT, 'This card is reserved for the Sepolia public sale'); END`);
+  assert.equal(f.installSaleFence().saleFenceReadiness(PAYER).paidAllocationVersion, 1);
+  f.db.exec(`DROP TRIGGER ${name}; CREATE TRIGGER ${name} BEFORE UPDATE ON claim_attempts BEGIN SELECT 1; END`);
+  assert.throws(() => f.installSaleFence(), /fence is unavailable/);
+});
+
 function nonceReadinessFixture(t: TestContext) {
   const f = fixture(t);
   const store = f.installSaleFence();

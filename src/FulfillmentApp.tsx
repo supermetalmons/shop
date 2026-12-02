@@ -51,6 +51,8 @@ import { fulfillmentOrderKey, groupFulfillmentOrders } from './fulfillment/order
 import {
   collectFulfillmentFigureMetadataTargets,
 } from './fulfillment/figureMetadata';
+import { DMX_STRIPE_DROP_ID } from '../shared/ethereum/dmxStripe';
+import { ETHEREUM_FULFILLMENT_PRODUCTS } from '../shared/fulfillmentProducts';
 
 const LITTLE_SWAG_BOXES_DROP_ID = 'little_swag_boxes';
 
@@ -138,10 +140,12 @@ export default function FulfillmentApp({
   const authenticatedWallet = authenticated && sessionWallet ? sessionWallet : '';
   const walletAddress = connectedWallet || authenticatedWallet;
   const allowedDropIds = useMemo(
-    () => listAllowedFulfillmentDropIds(walletAddress, [...allDrops.map((drop) => drop.dropId), '111k_devnet']),
+    () => listAllowedFulfillmentDropIds(walletAddress, [...allDrops.map((drop) => drop.dropId),
+      ...ETHEREUM_FULFILLMENT_PRODUCTS.map(product => product.dropId)]),
     [allDrops, walletAddress],
   );
-  const hasEthereumDropAccess = allowedDropIds.includes('111k_devnet');
+  const ethereumProducts = useMemo(() => ETHEREUM_FULFILLMENT_PRODUCTS.filter(product => allowedDropIds.includes(product.dropId)), [allowedDropIds]);
+  const hasEthereumDropAccess = ethereumProducts.length > 0;
   const visibleDrops = useMemo(() => {
     const allowedDropIdsSet = new Set(allowedDropIds);
     return allDrops.filter((drop) => allowedDropIdsSet.has(drop.dropId));
@@ -157,10 +161,11 @@ export default function FulfillmentApp({
     return [];
   }, [selectedDrop, selectedDropId, visibleDrops]);
   const selectedDropIds = useMemo(
-    () => selectedDropId === '111k_devnet' && hasEthereumDropAccess
-      ? ['111k_devnet']
-      : selectedDrops.map((drop) => drop.dropId),
-    [selectedDrops, selectedDropId, hasEthereumDropAccess],
+    () => ethereumProducts.some(product => product.dropId === selectedDropId)
+      ? [selectedDropId]
+      : [...selectedDrops.map((drop) => drop.dropId),
+        ...(!selectedDropId && allowedDropIds.includes(DMX_STRIPE_DROP_ID) ? [DMX_STRIPE_DROP_ID] : [])],
+    [selectedDrops, selectedDropId, ethereumProducts, allowedDropIds],
   );
   const duplicateDrop = useMemo(
     () => selectedDrops.find((drop) => normalizeDropId(drop.dropId) === LITTLE_SWAG_BOXES_DROP_ID) || null,
@@ -228,10 +233,10 @@ export default function FulfillmentApp({
       if (selectedDropId) onSelectedDropIdChange('');
       return;
     }
-    if (selectedDropId && !(selectedDropId === '111k_devnet' && hasEthereumDropAccess) && !visibleDrops.some((drop) => drop.dropId === selectedDropId)) {
+    if (selectedDropId && !ethereumProducts.some(product => product.dropId === selectedDropId) && !visibleDrops.some((drop) => drop.dropId === selectedDropId)) {
       onSelectedDropIdChange('');
     }
-  }, [onSelectedDropIdChange, selectedDropId, visibleDrops, walletAddress, hasEthereumDropAccess]);
+  }, [onSelectedDropIdChange, selectedDropId, visibleDrops, walletAddress, hasEthereumDropAccess, ethereumProducts]);
 
   const resetOrderUi = useCallback(() => {
     setManualReviewMenuOpen(false);
@@ -498,7 +503,7 @@ export default function FulfillmentApp({
         <FiDownload aria-hidden="true" />
         <span>Download Orders</span>
       </button>
-      <button
+      {selectedDropId !== DMX_STRIPE_DROP_ID ? <button
         type="button"
         className="fulfillment-export-menu__item"
         role="menuitem"
@@ -507,7 +512,7 @@ export default function FulfillmentApp({
       >
         <FiDownload aria-hidden="true" />
         <span>{secretCodesExporting ? 'Preparing Secret Codes ZIP…' : 'Download Secret Codes ZIP'}</span>
-      </button>
+      </button> : null}
       <button
         type="button"
         className="fulfillment-export-menu__item"
@@ -561,7 +566,9 @@ export default function FulfillmentApp({
                 }}
               >
                 <option value="">All drops</option>
-                {hasEthereumDropAccess ? <option value="111k_devnet">111K · Ethereum testnet</option> : null}
+                {ethereumProducts.map(product => <option key={product.dropId} value={product.dropId}>
+                  {product.displayName} · Ethereum testnet
+                </option>)}
                 {visibleDrops.map((drop) => (
                   <option key={drop.dropId} value={drop.dropId}>
                     {drop.dropId}

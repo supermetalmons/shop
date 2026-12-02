@@ -14,8 +14,15 @@ function saleScope(prefix = ''): string {
   return `${prefix}chain_id=${DMX_CLAIM_FENCE.chainId} AND ${prefix}contract_address='${DMX_CLAIM_FENCE.collection}' AND ${prefix}token_id IN (${DMX_CLAIM_FENCE_IDS.join(',')})`;
 }
 const triggerName = 'dmx_sepolia_v3_sale_signing_fence';
+const legacySaleTrigger = `CREATE TRIGGER ${triggerName} BEFORE UPDATE OF raw_transaction ON claim_attempts
+  WHEN OLD.raw_transaction IS NULL AND NEW.raw_transaction IS NOT NULL AND ${saleScope('NEW.')}
+  BEGIN SELECT RAISE(ABORT, 'This card is reserved for the Sepolia public sale'); END`;
 const saleTrigger = `CREATE TRIGGER ${triggerName} BEFORE UPDATE OF raw_transaction ON claim_attempts
   WHEN OLD.raw_transaction IS NULL AND NEW.raw_transaction IS NOT NULL AND ${saleScope('NEW.')}
+    AND (NEW.paid_allocation_controller IS NULL OR length(NEW.paid_allocation_controller) <> 42
+      OR substr(NEW.paid_allocation_controller, 1, 2) <> '0x' OR substr(NEW.paid_allocation_controller, 3) GLOB '*[^0-9a-f]*'
+      OR NEW.paid_allocation_order_id IS NULL OR length(NEW.paid_allocation_order_id) <> 66
+      OR substr(NEW.paid_allocation_order_id, 1, 2) <> '0x' OR substr(NEW.paid_allocation_order_id, 3) GLOB '*[^0-9a-f]*')
   BEGIN SELECT RAISE(ABORT, 'This card is reserved for the Sepolia public sale'); END`;
 export const TAROT_SPONSORSHIP_LIMIT_MESSAGE = 'This sponsored claim failed. Connect an Ethereum wallet to try again.';
 
@@ -34,6 +41,9 @@ function attempt(row: Row): TarotClaimAttempt {
       rawTransaction: String(row.raw_transaction), transactionHash: String(row.transaction_hash), nonce: String(row.nonce),
       authorizationDeadline: Number(row.authorization_deadline), maximumFeeWei: String(row.maximum_fee_wei),
       relayerAddress: String(row.relayer_address),
+      ...(row.paid_allocation_controller && row.paid_allocation_order_id ? { paidAllocation: {
+        controllerAddress: String(row.paid_allocation_controller), orderId: String(row.paid_allocation_order_id),
+      } } : {}),
     },
   };
 }
@@ -63,6 +73,7 @@ export class TarotClaimRelayerStore {
       for (const [name, definition] of [
         ['receipt_block_number', 'INTEGER'], ['receipt_block_hash', 'TEXT'],
         ['finalized', 'INTEGER NOT NULL DEFAULT 0'], ['revision', 'INTEGER NOT NULL DEFAULT 0'],
+        ['paid_allocation_controller', 'TEXT'], ['paid_allocation_order_id', 'TEXT'],
       ]) {
         if (!columns.has(name)) this.sql.exec(`ALTER TABLE claim_attempts ADD COLUMN ${name} ${definition}`);
       }
@@ -72,6 +83,9 @@ export class TarotClaimRelayerStore {
         WHERE nonce IS NOT NULL`);
       this.sql.exec('CREATE INDEX IF NOT EXISTS claim_attempt_scope ON claim_attempts(chain_id,contract_address,token_id,id)');
       if (installSaleFence) {
+        const [existing] = this.sql.exec('SELECT sql FROM sqlite_schema WHERE type=\'trigger\' AND name=?', triggerName).toArray();
+        if (existing?.sql === legacySaleTrigger) this.sql.exec(`DROP TRIGGER ${triggerName}`);
+        else if (existing && existing.sql !== saleTrigger) throw new EthereumApiError('unavailable', 'The Sepolia signing fence is unavailable.');
         this.sql.exec(saleTrigger.replace('CREATE TRIGGER ', 'CREATE TRIGGER IF NOT EXISTS '));
         this.requireSaleFence();
       }
@@ -92,11 +106,12 @@ export class TarotClaimRelayerStore {
     if (account && (account.chainId !== DMX_CLAIM_FENCE.chainId || account.address !== relayerAddress)) {
       throw new EthereumApiError('unavailable', 'The Sepolia relayer account has changed.');
     }
-    const [counts] = this.sql.exec<{signedReservedPending: number; chainRecoveryRequired: number}>(`SELECT
-      count(*) FILTER (WHERE ${saleScope()} AND raw_transaction IS NOT NULL) AS signedReservedPending,
+    const [counts] = this.sql.exec<{signedReservedPending: number; chainRecoveryRequired: number; paidAllocatedPending: number}>(`SELECT
+      count(*) FILTER (WHERE ${saleScope()} AND raw_transaction IS NOT NULL AND paid_allocation_order_id IS NULL) AS signedReservedPending,
+      count(*) FILTER (WHERE ${saleScope()} AND raw_transaction IS NOT NULL AND paid_allocation_order_id IS NOT NULL) AS paidAllocatedPending,
       count(*) FILTER (WHERE chain_id=? AND state='recovery-required') AS chainRecoveryRequired
       FROM claim_attempts WHERE finalized=0`, DMX_CLAIM_FENCE.chainId).toArray();
-    return {...DMX_CLAIM_FENCE, relayerAddress, ...counts};
+    return {...DMX_CLAIM_FENCE, relayerAddress, ...counts, paidAllocationVersion: 1 as const};
   }
 
   saleNonceJournal(address: string): TarotNonceJournal {
@@ -249,8 +264,10 @@ export class TarotClaimRelayerStore {
       if (this.sponsorshipExhausted(row)) throw new EthereumApiError('failed-precondition', TAROT_SPONSORSHIP_LIMIT_MESSAGE);
       if (this.hasUnfinalizedClaim(row, id)) throw new Error('This card has an unresolved sponsored claim.');
       this.sql.exec(`UPDATE claim_attempts SET state='pending',raw_transaction=?,transaction_hash=?,nonce=?,authorization_deadline=?,
-        maximum_fee_wei=?,relayer_address=?,updated_at_ms=?,error=NULL,revision=revision+1 WHERE id=?`, signed.rawTransaction, signed.transactionHash,
-      signed.nonce, signed.authorizationDeadline, signed.maximumFeeWei, signed.relayerAddress, now, id);
+        maximum_fee_wei=?,relayer_address=?,paid_allocation_controller=?,paid_allocation_order_id=?,
+        updated_at_ms=?,error=NULL,revision=revision+1 WHERE id=?`, signed.rawTransaction, signed.transactionHash,
+      signed.nonce, signed.authorizationDeadline, signed.maximumFeeWei, signed.relayerAddress,
+      signed.paidAllocation?.controllerAddress ?? null, signed.paidAllocation?.orderId ?? null, now, id);
       this.sql.exec('UPDATE relayer_account SET next_nonce=? WHERE singleton=1', (BigInt(signed.nonce) + 1n).toString());
     });
   }

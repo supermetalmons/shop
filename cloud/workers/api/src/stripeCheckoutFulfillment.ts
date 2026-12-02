@@ -9,6 +9,9 @@ import {
   VersionedTransaction,
 } from '@solana/web3.js';
 import { getApiDrop, type ApiDropConfig } from './dropConfig.js';
+import { DMX_STRIPE_DROP_ID } from '../../../../shared/ethereum/dmxStripe.js';
+import { requestDmxStripeAllocation, type DmxStripeAllocationNamespace } from './dmxStripeAllocation.js';
+import { processDmxStripeCheckoutFulfillment } from './stripeCheckout/dmxFulfillment.js';
 import {
   ADDRESS_CIPHER_SECRET_KEY_LENGTH,
   addressCipherHint,
@@ -100,7 +103,7 @@ type FulfillmentEnv = Pick<Env,
   | 'STRIPE_RESTRICTED_KEY_LIVE'
   | 'STRIPE_SECRET_KEY'
   | 'STRIPE_SECRET_KEY_LIVE'
-> & Pick<Env, 'COMMERCE_DB'> & Partial<Pick<Env, 'DATA_DB' | 'OPS_DB'>>;
+> & Pick<Env, 'COMMERCE_DB'> & Partial<Pick<Env, 'DATA_DB' | 'OPS_DB'>> & { DMX_STRIPE_ALLOCATOR?: DmxStripeAllocationNamespace };
 
 type FulfillmentProcessingResult = {
   fulfillment: StripeCheckoutFulfillmentProcessResult;
@@ -669,7 +672,15 @@ export async function processStripeCheckoutFulfillmentJob(
     signal: options.persistenceSignal || signal,
   };
   const checkoutKey = commerceKeys.stripeCheckout(job.dropId, job.sessionId);
-  const fulfillment = await processStripeCheckoutFulfillmentDocument({
+  const fulfillment = job.dropId === DMX_STRIPE_DROP_ID ? await processDmxStripeCheckoutFulfillment({
+    commerce, sessionId: job.sessionId, signal, apiKeys: stripeKeys(env),
+    encryptAddress: lazyAddressEncryptor(env.ADDRESS_DECRYPTION_SECRET),
+    requestAllocation: (input) => requestDmxStripeAllocation(env, input),
+    isAlreadyExistsError: (error) => error instanceof CommerceWriteConflict && error.code === 'already-exists',
+    summarizeError: summary,
+    treatRetryableFailureAsTerminal: options.treatRetryableFailureAsTerminal,
+    fulfillmentCompletionFields: workerFulfillmentCompletionFields(),
+  }) : await processStripeCheckoutFulfillmentDocument({
     commerce,
     dropId: job.dropId,
     sessionId: job.sessionId,
@@ -693,6 +704,7 @@ export async function processStripeCheckoutFulfillmentJob(
     queue: env.NOTIFICATION_EMAIL_QUEUE,
     initializeMissing: true,
     getDropName: (dropId) => {
+      if (dropId === DMX_STRIPE_DROP_ID) return 'Divination Machina X';
       const config = getApiDrop(dropId);
       return config?.displayName || config?.collectionName || dropId;
     },

@@ -1,0 +1,133 @@
+{
+  "version": 2,
+  "checkedAt": "2026-12-02T17:00:39.238Z",
+  "chainId": 11155111,
+  "storefront": "https://mons.shop/divination_machina_x_testnet",
+  "collection": "0xc465f98f824a9d4017d09ef219f3b546794e49ef",
+  "controller": "0xf7750baf04a70f849ef27da0f2237c8bf750898e",
+  "admin": "0xd58d143ca63d9baccc33fdf69ea203f59c58ae93",
+  "allocationOperator": "0xdd93193919e43ef6df8bfb17ae255352406fd5e2",
+  "runtimeHash": "0xd7e4935df4ccef62115544cc760fa6cb93f747dbc0fe57f9b4bca970361818bd",
+  "artifactHash": "4cea9d67cf4af1a9958171b8670a9ca9670e5885a519e6d13be0ee00ad10d9eb",
+  "compilerInputHash": "7f53bcddc98d5453a4421229f63e5a69f5bbb42d3f95b67219a0764fe15f18d4",
+  "initialCount": 495,
+  "remaining": 493,
+  "priceWei": "1000000000000000",
+  "maxQuantity": 15,
+  "stripe": {
+    "enabled": true,
+    "mode": "test",
+    "currency": "usd",
+    "unitAmountCents": 100,
+    "holds": false,
+    "fulfillment": "physical_cards",
+    "claimCredentials": "original_physical_card_links",
+    "activationRequiresAllocationFinality": true,
+    "allocationMintsNfts": false
+  },
+  "predecessor": {
+    "controller": "0x3c84a6285b2dcbeab79e7aee11c3c1e5c6fd745f",
+    "closed": true,
+    "receiptsRetained": 4,
+    "proceedsRetainedWei": "4000000000000000"
+  },
+  "verification": {
+    "block": 12257910,
+    "blockHash": "0x4b69a62e5a71189be1744db6f823711affd0cd5c27bf12b8cc677982e1cdaa56",
+    "transactionsFinalized": true,
+    "sameCollection": true,
+    "allocated": 1,
+    "allocatedUnissued": 0,
+    "nativeIssued": 1,
+    "activePaidCredentials": 1,
+    "transactions": {
+      "close": {
+        "hash": "0x3e8d0512f7ee31293d8c7e2d9cce0417f61c4e5daf37bd96f7db33dec84fe767",
+        "nonce": 112,
+        "block": 12257300,
+        "blockHash": "0x0566de891f93a9831961aa161183dbb4fb2855291fade9a5a8e41055e01fd261",
+        "gasUsed": 24851,
+        "feeWei": "24851000"
+      },
+      "deploy": {
+        "hash": "0x969bb9aaa86f90d6a47eb39877a9f4945c0957e3fab66392beac11e5e6a3912a",
+        "nonce": 113,
+        "block": 12257408,
+        "blockHash": "0xc63c71518a8e80a016d48a7b779986f1dfa712f162cc250a0b4da6655dd39345",
+        "gasUsed": 20011468,
+        "feeWei": "20011468000"
+      },
+      "nominate": {
+        "hash": "0xe101f0859d269c64138d615807302d16c1cf33cc4d93bffb2bf1f55a510efbb4",
+        "nonce": 114,
+        "block": 12257414,
+        "blockHash": "0xa7bffbe3e12ecdb95a740fdfab05ea7448fad2dc731a71a7b915be50781db386",
+        "gasUsed": 139113,
+        "feeWei": "139113000"
+      },
+      "accept": {
+        "hash": "0xa0d2d16cfddea8475476f8b2da5d559bd476fb90b18427ee40e82e7c73228472",
+        "nonce": 115,
+        "block": 12257419,
+        "blockHash": "0xea8702a0a2368a43a2cc1e1bd06df1ea446225b5094725b7c65cbda99436b1b9",
+        "gasUsed": 37771,
+        "feeWei": "37771000"
+      },
+      "allocator": {
+        "hash": "0x340e175960d90fe5e8a1b76c60a2fca1f63ab76006337cc9974d90514f752f03",
+        "nonce": 116,
+        "block": 12257684,
+        "blockHash": "0x1af72c615c69beafbc236bb9c564a49900a835a53aa0d0c6a4c457a2a34b92aa",
+        "gasUsed": 129412,
+        "feeWei": "129412000"
+      },
+      "open": {
+        "hash": "0x72657655cc57e81266296a4c1ee306597a3d301a56e2b9b3274cc3800ec24835",
+        "nonce": 117,
+        "block": 12257694,
+        "blockHash": "0x6071743cfef76cc4840578ed6afa35fc6c363d0f8f365692d0326ac75c8ba81c",
+        "gasUsed": 1069708,
+        "feeWei": "1069708000"
+      }
+    }
+  },
+  "applications": {
+    "frontend": {
+      "version": "8a8e700c-af89-4e75-bce5-c2865427979b",
+      "entry": "/assets/index-DCkURXkG.js",
+      "sha256": "32208d078cbf9ccc50a4307f2f2ada60cb4892323b52b6fb97a8469bb14165a6",
+      "liveBytesVerified": true
+    },
+    "apiVersion": "6a3e2239-da91-4d17-898e-6c909838e8c9"
+  },
+  "acceptance": {
+    "stripeTestPayments": 1,
+    "nativeTestMints": 1,
+    "originalLinkClaimsFinalized": 1,
+    "shippingOrders": 1,
+    "orderMarkers": 1,
+    "encryptedShippingAddress": true,
+    "originalCardIdsMatched": true,
+    "originalCredentialSetPreserved": true,
+    "unaffectedLinkUsable": true,
+    "unallocatedSaleLinkDenied": true,
+    "buyerEmailSent": true,
+    "productionShipperEmailSuppressed": true,
+    "shippingLabelsPurchased": 0,
+    "customerReturnAndReloadWithoutWallet": true,
+    "onlineClaimLinksExposed": false,
+    "schedulerRecoveredPendingOrder": true,
+    "duplicateFulfillments": 0
+  },
+  "checks": {
+    "frontendTestsPassed": 6279,
+    "apiTestsPassed": 3992,
+    "nativeRuntimeTestsPassed": 101,
+    "solidityTestsPassed": 416,
+    "fullCommerceAuditPassed": true,
+    "boundedReleaseReadinessPassed": true,
+    "browserSecretScanPassed": true,
+    "localForkRehearsalPassed": true,
+    "mainnetTransactions": 0
+  }
+}

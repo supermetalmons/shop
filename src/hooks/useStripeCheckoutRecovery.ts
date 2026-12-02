@@ -29,40 +29,17 @@ import {
 } from '../lib/stripeCheckoutRecovery';
 import type { MintStats } from '../types';
 import type { useSolanaAuth } from './useSolanaAuth';
+import { consumeStripeCheckoutReturnFromUrl, type StripeCheckoutReturn } from '../lib/stripeCheckoutReturn';
+import { DMX_STRIPE_DROP_ID } from '../../shared/ethereum/dmxStripe';
 
 const STRIPE_CHECKOUT_HISTORY_POLL_WINDOW_MS = 2 * 60_000;
 
-type StripeCheckoutReturn =
-  | {
-      status: 'success';
-      sessionId: string;
-    }
-  | {
-      status: 'cancel' | 'unverified_success';
-      sessionId?: undefined;
-    };
 type StripeCheckoutOptimisticMintProgress = StripeCheckoutMintProgress & {
   expiresAt: number;
 };
 
 function anonymousStripeDeliveryHistoryQueryKey(authSubject: string | null, markerKey: string) {
   return ['anonymousStripeDeliveryHistory', authSubject, markerKey] as const;
-}
-
-function consumeStripeCheckoutReturnFromUrl(): StripeCheckoutReturn | null {
-  if (typeof window === 'undefined') return null;
-  const parsed = new URL(window.location.href);
-  const status = parsed.searchParams.get('stripe_checkout');
-  if (status !== 'success' && status !== 'cancel') return null;
-
-  const sessionId = parsed.searchParams.get('session_id')?.trim() || '';
-  parsed.searchParams.delete('stripe_checkout');
-  parsed.searchParams.delete('session_id');
-  window.history.replaceState(window.history.state, '', `${parsed.pathname}${parsed.search}${parsed.hash}`);
-
-  if (status === 'success' && !sessionId) return { status: 'unverified_success' };
-  if (status === 'success') return { status, sessionId };
-  return { status };
 }
 
 type StripeCheckoutRecoveryOptions = {
@@ -221,7 +198,8 @@ export function useStripeCheckoutRecovery({
 
   useEffect(() => {
     if (stripeCheckoutReturnRef.current === undefined) {
-      stripeCheckoutReturnRef.current = consumeStripeCheckoutReturnFromUrl();
+      stripeCheckoutReturnRef.current = window.location.pathname === `/${DMX_STRIPE_DROP_ID}`
+        ? null : consumeStripeCheckoutReturnFromUrl();
     }
     const checkoutReturn = stripeCheckoutReturnRef.current;
     if (!checkoutReturn) return;

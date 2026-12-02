@@ -19,7 +19,16 @@ import {
   type StripeCheckoutProviderRequest,
   type StripeCheckoutProviderResponse,
   type StripeCheckoutSessionDrop,
+  type StripeCheckoutProduct,
 } from '../../../../shared/stripeCheckoutSession.js';
+import { DMX_STRIPE_DROP_ID, resolveDmxStripeCheckoutProduct, type DmxStripeCheckoutProduct } from '../../../../shared/ethereum/dmxStripe.js';
+import { DMX_SEPOLIA_SALE_RELAYER } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
+import { verifyDmxGuestRequestIdentity } from './requestIdentity.js';
+import { saleConfig, readDmxSaleConfig } from './dmxSaleState.js';
+import { ethereumCallBatch, withEthereumReadProvider } from './ethereumRuntime.js';
+import type { EthereumProviderEnvironment } from './ethereumProvider.js';
+import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
+import { ethereumSignerAddress } from '../../../../shared/ethereum/crypto.js';
 import {
   STRIPE_CHECKOUT_OPERATION_HEADER,
   STRIPE_CHECKOUT_RETRY_HEADER,
@@ -90,7 +99,10 @@ type CheckoutEnv = Pick<Env,
   | 'STRIPE_RESTRICTED_KEY_LIVE'
   | 'STRIPE_SECRET_KEY'
   | 'STRIPE_SECRET_KEY_LIVE'
-> & Pick<Env, 'COMMERCE_DB'> & Partial<Pick<Env, 'OPS_DB'>>;
+> & Pick<Env, 'COMMERCE_DB'> & Partial<Pick<Env, 'OPS_DB' | 'ETHEREUM_DMX_SEPOLIA_STRIPE_ENABLED' |
+  'ETHEREUM_DMX_SEPOLIA_STRIPE_UNIT_AMOUNT_CENTS' | 'ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS' |
+  'ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS' | 'ETHEREUM_DMX_SEPOLIA_ALLOCATOR_SECRET' | 'ETHEREUM_TAROT_SEPOLIA_RELAYER_SECRET' |
+  'DMX_STRIPE_ALLOCATOR'>> & EthereumProviderEnvironment;
 
 type StripeCheckoutMetrics = {
   upstreamCalls: number;
@@ -118,9 +130,11 @@ type CheckoutDependencies = {
     providerFetch: ProfileProviderFetch,
     signal: AbortSignal,
   ) => Promise<StripeCheckoutProviderResponse>;
-  getDrop?: (dropId: string) => StripeCheckoutSessionDrop | undefined;
+  getDrop?: (dropId: string) => StripeCheckoutProduct | undefined;
   loadOnchainConfig?: (drop: StripeCheckoutSessionDrop) => Promise<StripeCheckoutOnchainConfig>;
   requireFulfillmentPrerequisites?: (config: StripeCheckoutOnchainConfig) => void;
+  loadDmxSaleConfig?: (product: DmxStripeCheckoutProduct) => Promise<{ saleOpen: boolean; remaining: number; maxQuantity: number }>;
+  requireDmxFulfillmentPrerequisites?: () => void;
   persistCheckout?: (path: string, document: StripeCheckoutCreatedDocument) => Promise<void>;
   resolveAuthWalletBinding: typeof resolveD1AuthWalletBinding;
 };
@@ -278,12 +292,29 @@ export function requireFulfillmentPrerequisites(env: CheckoutEnv, config: Stripe
       cosigner,
     });
   }
+  requireAddressEncryption(env);
+}
+
+function requireAddressEncryption(env: Pick<CheckoutEnv, 'ADDRESS_DECRYPTION_SECRET'>): void {
   const addressKey = Buffer.from(String(env.ADDRESS_DECRYPTION_SECRET || '').trim(), 'base64');
   if (addressKey.length !== ADDRESS_CIPHER_SECRET_KEY_LENGTH) {
     throw new StripeCheckoutSessionError(
       'failed-precondition',
       'ADDRESS_DECRYPTION_SECRET is not configured correctly for Stripe checkout fulfillment',
     );
+  }
+}
+
+function dmxAllocatorAddress(env: CheckoutEnv): string {
+  try {
+    if (!env.DMX_STRIPE_ALLOCATOR) throw new Error();
+    const address = ethereumSignerAddress(env.ETHEREUM_DMX_SEPOLIA_ALLOCATOR_SECRET?.trim() ?? '');
+    if (address === DMX_SEPOLIA_SALE_RELAYER) throw new Error();
+    const relayer = env.ETHEREUM_TAROT_SEPOLIA_RELAYER_SECRET?.trim();
+    if (relayer && address === ethereumSignerAddress(relayer)) throw new Error();
+    return address;
+  } catch {
+    throw new StripeCheckoutSessionError('failed-precondition', 'DMX card allocation is not configured.');
   }
 }
 
@@ -452,12 +483,16 @@ export async function handleStripeCheckoutSession(
               : 'Invalid checkout request.',
         ),
       });
-      identity = await authenticate();
+      const isDmx = isRecord(body) && typeof body.dropId === 'string' && body.dropId.trim() === DMX_STRIPE_DROP_ID;
+      identity = isDmx && !overrides.verifyIdentity
+        ? await verifyDmxGuestRequestIdentity(request, env.OPS_DB, deadline.signal, dependencies.nowMs(), authContext)
+        : await authenticate();
+      if (isDmx && identity.kind !== 'anonymous') throw new RequestIdentityError('invalid-token');
       const heliusApiKey = String(env.HELIUS_API_KEY || '').trim();
-      if (!heliusApiKey) {
+      if (!isDmx && !heliusApiKey) {
         throw new StripeCheckoutSessionError('unavailable', 'Stripe checkout is temporarily unavailable.');
       }
-      const resolvedWallet = identity.kind === 'staff-wallet'
+      const resolvedWallet = isDmx ? null : identity.kind === 'staff-wallet'
         ? identity.wallet
         : env.OPS_DB
           ? (await raceReadWithSignal(
@@ -479,11 +514,40 @@ export async function handleStripeCheckoutSession(
         body,
         operationId: request.headers.get(STRIPE_CHECKOUT_OPERATION_HEADER) || undefined,
       }, {
-        getDrop: dependencies.getDrop || checkoutDrop,
+        getDrop: dependencies.getDrop || ((dropId) => dropId === DMX_STRIPE_DROP_ID
+          ? resolveDmxStripeCheckoutProduct({ enabled: env.ETHEREUM_DMX_SEPOLIA_STRIPE_ENABLED,
+            unitAmountCents: env.ETHEREUM_DMX_SEPOLIA_STRIPE_UNIT_AMOUNT_CENTS,
+            collectionAddress: env.ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS,
+            controllerAddress: env.ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS }) ?? undefined
+          : checkoutDrop(dropId)),
         loadOnchainConfig: dependencies.loadOnchainConfig ||
           ((drop) => fetchOnchainConfig(drop, heliusApiKey, trackedFetch, deadline.signal)),
         requireFulfillmentPrerequisites: dependencies.requireFulfillmentPrerequisites ||
           ((config) => requireFulfillmentPrerequisites(env, config)),
+        loadDmxSaleConfig: dependencies.loadDmxSaleConfig || ((product) => {
+          const base = saleConfig({ ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: '', ETHEREUM_DMX_MAINNET_SALE_ADDRESS: '',
+            ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: product.collectionAddress,
+            ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS: product.controllerAddress }, 11155111);
+          return withEthereumReadProvider({ env: { ...env, ALCHEMY_MI_NOTE_API_KEY: env.ALCHEMY_MI_NOTE_API_KEY ?? '',
+            ETHEREUM_111K_RPC_URL: env.ETHEREUM_111K_RPC_URL ?? '' }, signal: deadline.signal, fetch: trackedFetch,
+            config: { chainId: 11155111, contractAddress: product.collectionAddress, enabled: true } },
+          async context => {
+            const expectedOperator = dmxAllocatorAddress(env);
+            const [config, [operator]] = await Promise.all([
+              readDmxSaleConfig(context, base),
+              ethereumCallBatch({ ...context, config: { ...context.config, contractAddress: product.controllerAddress } },
+                [encodeCall('allocationOperator()', [], [])]),
+            ]);
+            if (decodeReturn(['address'], operator)[0] !== expectedOperator) {
+              throw new StripeCheckoutSessionError('failed-precondition', 'DMX card allocator does not match the sale controller.');
+            }
+            return config;
+          });
+        }),
+        requireDmxFulfillmentPrerequisites: dependencies.requireDmxFulfillmentPrerequisites || (() => {
+          dmxAllocatorAddress(env);
+          requireAddressEncryption(env);
+        }),
         createProviderSession: (providerRequest, mode) =>
           (dependencies.createProviderSession || createStripeProviderSession)(
             providerRequest,

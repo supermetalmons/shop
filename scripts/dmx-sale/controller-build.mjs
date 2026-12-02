@@ -6,13 +6,14 @@ import {keccak256, stringToHex} from 'viem';
 
 export const root = fileURLToPath(new URL('../../', import.meta.url));
 export const transactionGasCap = 16_777_216n;
-const artifactName = 'DMXSaleController';
 const project = resolve(root, 'onchain/ethereum');
 
-export function buildInput() {
-  const artifact = JSON.parse(readFileSync(resolve(project, 'out/DMXSaleController.sol/DMXSaleController.json'), 'utf8'));
+export function buildInput(artifactName = 'DMXSaleController') {
+  assert.ok(['DMXSaleController', 'DMXSaleControllerV2'].includes(artifactName), 'Unsupported DMX controller build');
+  const source = `src/${artifactName}.sol`;
+  const artifact = JSON.parse(readFileSync(resolve(project, `out/${artifactName}.sol/${artifactName}.json`), 'utf8'));
   const {settings, compiler, sources: metadataSources} = artifact.metadata;
-  assert.deepEqual(settings.compilationTarget, {'src/DMXSaleController.sol': artifactName});
+  assert.deepEqual(settings.compilationTarget, {[source]: artifactName});
   assert.equal(compiler.version, '0.8.38+commit.1835d247');
   assert.equal(settings.evmVersion, 'prague');
   assert.equal(settings.optimizer.enabled, true);

@@ -23,8 +23,10 @@ import {
 import { canonicalWalletAddress } from '../../../../../shared/walletLifecycle.js';
 import type { StripeCheckoutIdentity } from '../../../../../shared/checkoutIdentity.js';
 import type { StripeDeliveryOrderFields } from '../deliveryOrderCreate.js';
+import { DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeAllocation, type DmxStripeAllocation } from '../../../../../shared/ethereum/dmxStripe.js';
 import {
   isStripeOffchainFulfillmentSession,
+  isDmxStripeFulfillmentSession,
 } from '../../../../../shared/stripeWebhook.js';
 
 const ADMIN_ORDER_SEED = 'admin_order';
@@ -73,7 +75,7 @@ type StripeOffchainDeliveryOrderIdentity = {
   authSubject?: string;
 };
 
-export type StripeOffchainDeliveryOrderDocumentInput = StripeOffchainDeliveryOrderIdentity & {
+type SolanaStripeOffchainDeliveryOrderDocumentInput = StripeOffchainDeliveryOrderIdentity & {
   dropId: string;
   deliveryId: number;
   receiptOwner: string;
@@ -98,7 +100,24 @@ export type StripeOffchainDeliveryOrderDocumentInput = StripeOffchainDeliveryOrd
     boxId: number;
     status?: string;
   }>;
+  fulfillmentMode?: never;
+  dmx?: never;
 };
+
+export type DmxStripeOffchainDeliveryOrderDocumentInput = Omit<SolanaStripeOffchainDeliveryOrderDocumentInput,
+  'receiptOwner' | 'receiptTx' | 'stripeReceiptClaim' | 'stripeReceiptClaims' | 'fulfillmentMode' | 'dmx'> & {
+    ownerKind: 'anonymous';
+    authSubject: string;
+    fulfillmentMode: typeof DMX_STRIPE_FULFILLMENT_MODE;
+    dmx: DmxStripeAllocation;
+    receiptOwner?: never;
+    receiptTx?: never;
+    stripeReceiptClaim?: never;
+    stripeReceiptClaims?: never;
+  };
+
+export type StripeOffchainDeliveryOrderDocumentInput =
+  SolanaStripeOffchainDeliveryOrderDocumentInput | DmxStripeOffchainDeliveryOrderDocumentInput;
 
 export type StripeAddressEncryptionResult = {
   encrypted: string;
@@ -198,9 +217,12 @@ export function validateStripeCheckoutContract(args: {
   expectedQuantity?: number;
   expectedCurrency?: string;
   expectedLivemode: boolean;
+  expectedFulfillmentMode?: typeof DMX_STRIPE_FULFILLMENT_MODE;
 }): { ignored: true } | { quantity: number; currency: string; unitAmountCents: number } {
   const { session, lineItems } = args;
-  if (!isStripeOffchainFulfillmentSession(session)) return { ignored: true };
+  if (args.expectedFulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE) {
+    if (!isDmxStripeFulfillmentSession(session)) throw new Error('Stripe checkout fulfillment mode does not match');
+  } else if (!isStripeOffchainFulfillmentSession(session)) return { ignored: true };
   const expectedLivemode = args.expectedLivemode === true;
   const expectedQuantity = normalizeStripeCheckoutQuantity(args.expectedQuantity);
 
@@ -264,6 +286,7 @@ export function buildStripeOffchainAddressSnapshot(args: {
   encryptAddress: (plaintext: string) => StripeAddressEncryptionResult | null;
   normalizeCountryCode?: (country?: string) => string;
   dropFamily?: unknown;
+  allowedCountries?: readonly string[];
 }): Record<string, unknown> {
   const parsed = stripeFulfillmentAddressFromSession(args.session);
   if (!parsed) throw new Error('Stripe checkout session is missing a shipping address');
@@ -272,7 +295,7 @@ export function buildStripeOffchainAddressSnapshot(args: {
   const countryCode = normalize(parsed.countryCode || parsed.country);
   if (!countryCode) throw new Error('Stripe checkout shipping address country is invalid');
   const allowedCountries = new Set<string>(
-    stripeCheckoutShippingCountriesForDropFamily(args.dropFamily),
+    args.allowedCountries ?? stripeCheckoutShippingCountriesForDropFamily(args.dropFamily),
   );
   if (!allowedCountries.has(countryCode)) {
     throw new Error(
@@ -428,6 +451,22 @@ export function buildStripeOffchainDeliveryOrderDocument(
 ): StripeDeliveryOrderFields<Record<string, unknown>> {
   const identity = normalizeStripeOffchainDeliveryOrderIdentity(args);
   const metadataIds = normalizeStripeMetadataIds(args);
+  if (args.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE) {
+    const dmx = parseDmxStripeAllocation(args.dmx);
+    if (!dmx || identity.ownerKind !== 'anonymous' || metadataIds.length !== dmx.cardIds.length ||
+      metadataIds.some((id, index) => id !== dmx.cardIds[index])) throw new Error('Invalid DMX physical delivery allocation');
+    return {
+      dropId: args.dropId, source: STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE, status: 'ready_to_ship',
+      ...identity, fulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE, dmx,
+      addressSnapshot: args.addressSnapshot, itemIds: [], items: metadataIds.map(refId => ({ kind: 'dude', refId })),
+      deliveryId: args.deliveryId, quantity: metadataIds.length, metadataIds,
+      ...(metadataIds.length === 1 ? { metadataId: metadataIds[0] } : {}),
+      offchainOrderHash: args.orderHashHex, stripeCheckoutSessionId: args.stripeSession.id,
+      ...(typeof args.stripeSession.payment_intent === 'string' ? { stripePaymentIntentId: args.stripeSession.payment_intent } : {}),
+      ...(typeof args.stripeSession.customer === 'string' ? { stripeCustomerId: args.stripeSession.customer } : {}),
+      receiptsMinted: 0, receiptTxs: [],
+    };
+  }
   const stripeReceiptClaims = normalizeStripeReceiptClaims(args, metadataIds);
   const stripeReceiptClaimsByBoxId = buildStripeReceiptClaimsByBoxId(stripeReceiptClaims);
   const legacyStripeReceiptClaim = stripeReceiptClaims.length === 1 ? stripeReceiptClaims[0] : undefined;
@@ -466,6 +505,14 @@ export function buildStripeOffchainDeliveryOrderDocument(
 export function buildStripeOffchainOrderMarkerDocument(args: StripeOffchainDeliveryOrderDocumentInput) {
   const identity = normalizeStripeOffchainDeliveryOrderIdentity(args);
   const metadataIds = normalizeStripeMetadataIds(args);
+  if (args.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE) {
+    buildStripeOffchainDeliveryOrderDocument(args);
+    return { dropId: args.dropId, deliveryId: args.deliveryId, ...identity,
+      fulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE, dmx: args.dmx,
+      quantity: metadataIds.length, firstMetadataId: metadataIds[0], metadataIds,
+      ...(metadataIds.length === 1 ? { metadataId: metadataIds[0] } : {}),
+      offchainOrderHash: args.orderHashHex, stripeCheckoutSessionId: args.stripeSession.id };
+  }
   const stripeReceiptClaims = normalizeStripeReceiptClaims(args, metadataIds);
   const stripeReceiptClaimCodesByBoxId = Object.fromEntries(
     stripeReceiptClaims.map((claim) => [stripeReceiptClaimBoxMapKey(claim.boxId), claim.code]),

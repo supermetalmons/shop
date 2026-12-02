@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { zeroAddress } from 'viem';
 import { createD1MaintenanceRunner, loadD1Credentials } from '../shared/d1MaintenanceRunner.ts';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
-import { assertTarotCredentialPin, loadTarotClaimLinks, privateDirectory, writeTarotJsonOnce } from '../tarot/claimLinks.ts';
+import { assertTarotCredentialPin, loadTarotClaimLinks, privateDirectory, readTarotPaidActivationIds, writeTarotJsonOnce } from '../tarot/claimLinks.ts';
 import { TAROT_AUTHORIZATION_TTL_SECONDS } from '../../shared/ethereum/tarot.ts';
 import { DMX_SEPOLIA_SALE_RELAYER as relayer, pendingOccupancyDigest } from '../../shared/ethereum/dmxSepoliaClaimFence.ts';
 import { admin, chainState, checkDrainAnchor, collection, confirmedBlock, digest, ids, idsHash, provider, release, root, safeFailure } from './sepolia.mjs';
@@ -28,10 +28,12 @@ export function verifyRows(rows) {
     version: 1, chainId: 11155111, contractAddress: collection, credentialCount: 777, credentials,
   })).digest('hex');
   assert.equal(fingerprint, pin.credentialSetSha256, 'Sepolia credential fingerprint mismatch');
+  const originalRows = rows.map(({token_id,code_hash,created_at_ms,revoked_at_ms}) => ({token_id,code_hash,created_at_ms,revoked_at_ms}));
   return {
     integrity: digest(rows.map(row => [row.token_id, row.code_hash, row.created_at_ms])),
-    controls: digest(rows.filter(row => !selected.has(row.token_id))),
-    prior: digest(rows), revoked: rows.filter(row => selected.has(row.token_id) && row.revoked_at_ms !== null).length,
+    controls: digest(originalRows.filter(row => !selected.has(row.token_id))),
+    prior: digest(originalRows), revoked: rows.filter(row => selected.has(row.token_id) && row.revoked_at_ms !== null).length,
+    activated: rows.filter(row => selected.has(row.token_id) && row.revoked_at_ms === null && row.paid_allocation_valid === 1).length,
     otherActive: rows.filter(row => !selected.has(row.token_id) && row.revoked_at_ms === null).length,
   };
 }
@@ -42,7 +44,9 @@ export function readCredentialState(db) {
     retired: 'SELECT 1 FROM dmx_retired_sepolia_deployments WHERE ' + scope,
   });
   assert.equal(queries.retired.length, 0, 'Sepolia collection is retired');
-  return {...verifyRows(queries.rows), rows: queries.rows};
+  const activated = readTarotPaidActivationIds(11155111, collection, db);
+  const rows = queries.rows.map(row => activated.has(row.token_id) ? {...row, paid_allocation_valid: 1} : row);
+  return {...verifyRows(rows), rows};
 }
 
 export function fenceSql(timestamp) {
@@ -56,15 +60,18 @@ export function fenceSql(timestamp) {
 export function verifyFence(snapshot, before) {
   assert.equal(snapshot.integrity, before.integrity, 'Credential identity changed');
   assert.equal(snapshot.controls, before.controls, 'A non-sale credential changed');
-  assert.equal(snapshot.revoked, ids.length, 'Incomplete Sepolia fence');
-  assert.ok(snapshot.rows.filter(row => selected.has(row.token_id)).every(row => row.revoked_at_ms === before.timestamp),
+  assert.equal(snapshot.revoked + (snapshot.activated ?? 0), ids.length, 'Incomplete Sepolia fence');
+  assert.ok(snapshot.rows.filter(row => selected.has(row.token_id)).every(row => row.revoked_at_ms === before.timestamp ||
+    row.revoked_at_ms === null && row.paid_allocation_valid === 1),
     'Scoped revocation timestamps mismatch');
 }
 
 export function validateReadiness(value, anchorId) {
   const readiness = value?.saleFence;
   const nonce = text => typeof text === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(text) && BigInt(text) < 2n ** 64n;
-  assert.ok(value?.config?.chainId === 11155111 && value.config.contractAddress === collection &&
+  assert.ok((readiness?.paidAllocationVersion === undefined || readiness.paidAllocationVersion === 1 &&
+    Number.isSafeInteger(readiness.paidAllocatedPending) && readiness.paidAllocatedPending >= 0 && readiness.paidAllocatedPending <= ids.length) &&
+    value?.config?.chainId === 11155111 && value.config.contractAddress === collection &&
     typeof value.config.enabled === 'boolean' && typeof readiness?.sponsorshipEnabled === 'boolean' &&
     (!readiness.sponsorshipEnabled || value.config.enabled) &&
     value.config.testnet === true && Number.isInteger(anchorId) && anchorId >= 1 && anchorId <= 777 &&
@@ -83,6 +90,7 @@ export function validateReadiness(value, anchorId) {
     'Missing or incorrect Sepolia relayer signing-fence attestation; verify the deployed API and relayer');
   return {version: 1, chainId: 11155111, collection, poolSha256: idsHash, count: ids.length, relayerAddress: relayer,
     sponsorshipEnabled: readiness.sponsorshipEnabled, signedReservedPending: readiness.signedReservedPending, chainRecoveryRequired: readiness.chainRecoveryRequired,
+    ...(readiness.paidAllocationVersion === 1 ? {paidAllocationVersion: 1, paidAllocatedPending: readiness.paidAllocatedPending} : {}),
     latestNonce: readiness.latestNonce, pendingNonce: readiness.pendingNonce, pendingOccupancySha256: readiness.pendingOccupancySha256, journalNextNonce: readiness.journalNextNonce, nonceStatus: readiness.nonceStatus};
 }
 

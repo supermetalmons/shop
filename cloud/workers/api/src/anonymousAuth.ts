@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DMX_GUEST_SESSION_PATH } from '../../../../shared/ethereum/dmxGuest.js';
 import { cleanupExpiredOpsRecords } from './opsExpiryCleanup.js';
 import { isRequestCancellationError, readBoundedRequestJson } from './boundedRequest.js';
 import { jsonResponse as sharedJsonResponse } from './httpResponse.js';
@@ -9,16 +10,23 @@ const ANONYMOUS_AUTH_LOGOUT_PATH = '/auth/anonymous/logout';
 export const ANONYMOUS_AUTH_PATHS = new Set([
   ANONYMOUS_AUTH_SESSION_PATH,
   ANONYMOUS_AUTH_LOGOUT_PATH,
+  DMX_GUEST_SESSION_PATH,
 ]);
 
 const ANONYMOUS_AUTH_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ANONYMOUS_AUTH_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const ANONYMOUS_AUTH_MAX_REQUEST_BYTES = 256;
 const ANONYMOUS_AUTH_RATE_LIMIT_RETRY_MS = 60_000;
-const PRODUCTION_COOKIE_NAME = '__Host-mons_anon_v1';
-const DEVELOPMENT_COOKIE_NAME = 'mons_anon_dev_v1';
+type SessionPurpose = 'anonymous' | 'dmx';
+const sessionPolicies = {
+  anonymous: { table: 'anonymous_auth_sessions', productionCookie: '__Host-mons_anon_v1', developmentCookie: 'mons_anon_dev_v1', tokenPrefix: 'mons_anon_v1' },
+  dmx: { table: 'dmx_guest_sessions', productionCookie: '__Host-mons_dmx_v1', developmentCookie: 'mons_dmx_dev_v1', tokenPrefix: 'mons_dmx_v1' },
+} as const;
 const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const SESSION_TOKEN_PATTERN = /^mons_anon_v1\.([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.([A-Za-z0-9_-]{43})$/;
+const SESSION_TOKEN_PATTERNS = {
+  anonymous: /^mons_anon_v1\.([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.([A-Za-z0-9_-]{43})$/,
+  dmx: /^mons_dmx_v1\.([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.([A-Za-z0-9_-]{43})$/,
+};
 const emptySchema = z.object({}).strict();
 
 type AnonymousAuthEnv = Pick<Env, 'ANONYMOUS_AUTH_SESSION_RATE_LIMITER' | 'OPS_DB'>;
@@ -105,8 +113,9 @@ function requireCsrf(request: Request): void {
   }
 }
 
-function cookieName(originUrl: URL): string {
-  return originUrl.protocol === 'https:' ? PRODUCTION_COOKIE_NAME : DEVELOPMENT_COOKIE_NAME;
+function cookieName(originUrl: URL, purpose: SessionPurpose = 'anonymous'): string {
+  const policy = sessionPolicies[purpose];
+  return originUrl.protocol === 'https:' ? policy.productionCookie : policy.developmentCookie;
 }
 
 function cookieValue(request: Request, name: string): string | null {
@@ -119,9 +128,9 @@ function cookieValue(request: Request, name: string): string | null {
   return null;
 }
 
-function sessionCookie(originUrl: URL, token: string, maxAgeSeconds: number): string {
+function sessionCookie(originUrl: URL, token: string, maxAgeSeconds: number, purpose: SessionPurpose = 'anonymous'): string {
   return [
-    `${cookieName(originUrl)}=${token}`,
+    `${cookieName(originUrl, purpose)}=${token}`,
     'Path=/',
     'HttpOnly',
     'SameSite=Strict',
@@ -162,7 +171,7 @@ function callerIdentifier(request: Request): string {
   throw new AnonymousAuthError('provider-unavailable');
 }
 
-async function loadSession(db: D1Database, sessionId: string): Promise<AnonymousAuthRow | null> {
+async function loadSession(db: D1Database, sessionId: string, purpose: SessionPurpose): Promise<AnonymousAuthRow | null> {
   return rowFromValue(await db.prepare(`SELECT
       session_id,
       secret_hash,
@@ -171,7 +180,7 @@ async function loadSession(db: D1Database, sessionId: string): Promise<Anonymous
       created_at_ms,
       refreshed_at_ms,
       expires_at_ms
-    FROM anonymous_auth_sessions
+    FROM ${sessionPolicies[purpose].table}
     WHERE session_id = ?`)
     .bind(sessionId)
     .first<Record<string, unknown>>());
@@ -182,27 +191,29 @@ async function verifyToken(
   originHostname: string,
   db: D1Database,
   nowMs: number,
+  purpose: SessionPurpose = 'anonymous',
 ): Promise<AnonymousAuthRow | null> {
-  const match = SESSION_TOKEN_PATTERN.exec(token);
+  const match = SESSION_TOKEN_PATTERNS[purpose].exec(token);
   if (!match) return null;
-  const row = await loadSession(db, match[1]);
+  const row = await loadSession(db, match[1], purpose);
   if (!row || row.originHostname !== originHostname || row.expiresAtMs <= nowMs) return null;
   return await matchesSha256Hex(match[2], row.secretHash) ? row : null;
 }
 
-export async function verifyAnonymousSession(
+async function verifySession(
   request: Request,
   db: D1Database | undefined,
-  nowMs = Date.now(),
+  nowMs: number,
+  purpose: SessionPurpose,
 ): Promise<VerifiedAnonymousSession> {
   if (!db) throw new AnonymousAuthError('provider-unavailable');
   requireCsrf(request);
   const requestOrigin = origin(request);
-  const token = cookieValue(request, cookieName(requestOrigin));
+  const token = cookieValue(request, cookieName(requestOrigin, purpose));
   if (!token) throw new AnonymousAuthError('invalid-token');
   let row: AnonymousAuthRow | null;
   try {
-    row = await verifyToken(token, requestOrigin.hostname.toLowerCase(), db, nowMs);
+    row = await verifyToken(token, requestOrigin.hostname.toLowerCase(), db, nowMs, purpose);
   } catch {
     throw new AnonymousAuthError('provider-unavailable');
   }
@@ -211,18 +222,25 @@ export async function verifyAnonymousSession(
   return verified;
 }
 
+export const verifyAnonymousSession = (request: Request, db: D1Database | undefined, nowMs = Date.now()) =>
+  verifySession(request, db, nowMs, 'anonymous');
+
+export const verifyDmxGuestSession = (request: Request, db: D1Database | undefined, nowMs = Date.now()) =>
+  verifySession(request, db, nowMs, 'dmx');
+
 async function createOrRefreshSession(
   request: Request,
   env: AnonymousAuthEnv,
   requestOrigin: URL,
   nowMs: number,
+  purpose: SessionPurpose,
 ): Promise<Response> {
-  const name = cookieName(requestOrigin);
+  const name = cookieName(requestOrigin, purpose);
   const existingToken = cookieValue(request, name);
   if (existingToken) {
     let existing: AnonymousAuthRow | null;
     try {
-      existing = await verifyToken(existingToken, requestOrigin.hostname.toLowerCase(), env.OPS_DB, nowMs);
+      existing = await verifyToken(existingToken, requestOrigin.hostname.toLowerCase(), env.OPS_DB, nowMs, purpose);
     } catch {
       throw new AnonymousAuthError('provider-unavailable');
     }
@@ -230,7 +248,7 @@ async function createOrRefreshSession(
       let refreshed = existing;
       if (nowMs - existing.refreshedAtMs >= ANONYMOUS_AUTH_REFRESH_INTERVAL_MS) {
         const expiresAtMs = nowMs + ANONYMOUS_AUTH_SESSION_TTL_MS;
-        const result = await env.OPS_DB.prepare(`UPDATE anonymous_auth_sessions
+        const result = await env.OPS_DB.prepare(`UPDATE ${sessionPolicies[purpose].table}
           SET refreshed_at_ms = ?, expires_at_ms = ?
           WHERE
             session_id = ? AND
@@ -256,6 +274,7 @@ async function createOrRefreshSession(
             requestOrigin.hostname.toLowerCase(),
             env.OPS_DB,
             nowMs,
+            purpose,
           );
           if (!winner) throw new AnonymousAuthError('provider-unavailable');
           refreshed = winner;
@@ -265,11 +284,11 @@ async function createOrRefreshSession(
         subject: refreshed.authSubject,
         refreshedAt: refreshed.refreshedAtMs,
         expiresAt: refreshed.expiresAtMs,
-      }, 200, sessionCookie(requestOrigin, existingToken, Math.floor(ANONYMOUS_AUTH_SESSION_TTL_MS / 1000)));
+      }, 200, sessionCookie(requestOrigin, existingToken, Math.floor(ANONYMOUS_AUTH_SESSION_TTL_MS / 1000), purpose));
     }
   }
 
-  const rateKey = await sha256Hex(`anonymous-auth:v1:${callerIdentifier(request)}:${requestOrigin.hostname.toLowerCase()}`);
+  const rateKey = await sha256Hex(`${purpose}-auth:v1:${callerIdentifier(request)}:${requestOrigin.hostname.toLowerCase()}`);
   let allowed: boolean;
   try {
     ({ success: allowed } = await env.ANONYMOUS_AUTH_SESSION_RATE_LIMITER.limit({ key: rateKey }));
@@ -290,11 +309,13 @@ async function createOrRefreshSession(
   }
 
   const sessionId = crypto.randomUUID();
-  const authSubject = `anon:${crypto.randomUUID()}`;
+  const ordinaryToken = purpose === 'dmx' ? cookieValue(request, cookieName(requestOrigin)) : null;
+  const ordinary = ordinaryToken ? await verifyToken(ordinaryToken, requestOrigin.hostname.toLowerCase(), env.OPS_DB, nowMs) : null;
+  const authSubject = ordinary?.authSubject ?? `anon:${crypto.randomUUID()}`;
   const secret = randomSessionSecret();
   const secretHash = await sha256Hex(secret);
   const expiresAtMs = nowMs + ANONYMOUS_AUTH_SESSION_TTL_MS;
-  const result = await env.OPS_DB.prepare(`INSERT INTO anonymous_auth_sessions (
+  const result = await env.OPS_DB.prepare(`INSERT INTO ${sessionPolicies[purpose].table} (
       session_id,
       secret_hash,
       auth_subject,
@@ -314,11 +335,12 @@ async function createOrRefreshSession(
     )
     .run();
   if (Number(result.meta.changes || 0) !== 1) throw new AnonymousAuthError('provider-unavailable');
-  console.log({ event: 'anonymous_auth_session_created', originHostname: requestOrigin.hostname.toLowerCase() });
+  console.log({ event: 'anonymous_auth_session_created', purpose, originHostname: requestOrigin.hostname.toLowerCase() });
   return jsonResponse({ subject: authSubject, refreshedAt: nowMs, expiresAt: expiresAtMs }, 201, sessionCookie(
     requestOrigin,
-    `mons_anon_v1.${sessionId}.${secret}`,
+    `${sessionPolicies[purpose].tokenPrefix}.${sessionId}.${secret}`,
     Math.floor(ANONYMOUS_AUTH_SESSION_TTL_MS / 1000),
+    purpose,
   ));
 }
 
@@ -330,7 +352,7 @@ async function logoutSession(
 ): Promise<Response> {
   const name = cookieName(requestOrigin);
   const token = cookieValue(request, name);
-  const match = token ? SESSION_TOKEN_PATTERN.exec(token) : null;
+  const match = token ? SESSION_TOKEN_PATTERNS.anonymous.exec(token) : null;
   try {
     if (match && await verifyToken(token!, requestOrigin.hostname.toLowerCase(), env.OPS_DB, nowMs)) {
       await env.OPS_DB.prepare('DELETE FROM anonymous_auth_sessions WHERE session_id = ? AND secret_hash = ?')
@@ -360,8 +382,8 @@ export async function handleAnonymousAuthRequest(
     requireCsrf(request);
     const requestOrigin = origin(request);
     await parseEmptyBody(request);
-    if (path === ANONYMOUS_AUTH_SESSION_PATH) {
-      return await createOrRefreshSession(request, env, requestOrigin, nowMs);
+    if (path === ANONYMOUS_AUTH_SESSION_PATH || path === DMX_GUEST_SESSION_PATH) {
+      return await createOrRefreshSession(request, env, requestOrigin, nowMs, path === DMX_GUEST_SESSION_PATH ? 'dmx' : 'anonymous');
     }
     failureCookie = sessionCookie(requestOrigin, '', 0);
     return await logoutSession(request, env, requestOrigin, nowMs);
@@ -394,13 +416,14 @@ export async function cleanupExpiredAnonymousAuthSessions(
   db: D1Database,
   nowMs: number,
 ): Promise<{ deletedCount: number; limitReached: boolean; hasMore: boolean }> {
-  const { deletedCounts: [deletedCount], limitReached, hasMore } =
-    await cleanupExpiredOpsRecords(db, ['anonymousAuthSessions'], nowMs);
-  return { deletedCount, limitReached, hasMore };
+  const { deletedCounts, limitReached, hasMore } =
+    await cleanupExpiredOpsRecords(db, ['anonymousAuthSessions', 'dmxGuestSessions'], nowMs);
+  return { deletedCount: deletedCounts.reduce((sum, count) => sum + count, 0), limitReached, hasMore };
 }
 
 export const anonymousAuthTestHooks = {
   cookieName,
   sessionCookie,
-  tokenPattern: SESSION_TOKEN_PATTERN,
+  tokenPattern: SESSION_TOKEN_PATTERNS.anonymous,
+  dmxTokenPattern: SESSION_TOKEN_PATTERNS.dmx,
 };

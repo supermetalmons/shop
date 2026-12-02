@@ -17,6 +17,8 @@ export type StripeCheckoutMarker = {
   status: StripeCheckoutMarkerStatus;
   createdAt: number;
   completedAt?: number;
+  operationId?: string;
+  cancelledAt?: number;
   quantity?: number;
   remainingBeforeCheckout?: number;
   variantKey?: string;
@@ -70,6 +72,8 @@ function normalizeMarker(value: unknown): StripeCheckoutMarker | null {
   if (!sessionId || !dropId || !authSubject || !status) return null;
   const createdAt = normalizeTimestamp(raw.createdAt, Date.now());
   const completedAt = status === 'completed' ? normalizeTimestamp(raw.completedAt, createdAt) : undefined;
+  const operationId = normalizedString(raw.operationId) || undefined;
+  const cancelledAt = normalizePositiveInteger(raw.cancelledAt);
   const quantity = normalizePositiveInteger(raw.quantity);
   const remainingBeforeCheckout = normalizeNonnegativeInteger(raw.remainingBeforeCheckout);
   const variantKey = normalizedString(raw.variantKey) || undefined;
@@ -81,6 +85,8 @@ function normalizeMarker(value: unknown): StripeCheckoutMarker | null {
     status,
     createdAt,
     ...(completedAt ? { completedAt } : {}),
+    ...(operationId ? { operationId } : {}),
+    ...(cancelledAt ? { cancelledAt } : {}),
     ...(quantity ? { quantity } : {}),
     ...(remainingBeforeCheckout != null ? { remainingBeforeCheckout } : {}),
     ...(variantKey ? { variantKey } : {}),
@@ -170,6 +176,7 @@ export function loadStripeCheckoutMarkers(
 export function rememberStripeCheckoutStarted(
   marker: Pick<StripeCheckoutMarker, 'sessionId' | 'dropId' | 'authSubject'> & {
     createdAt?: number;
+    operationId?: string;
     quantity?: number;
     remainingBeforeCheckout?: number;
     variantKey?: string;
@@ -185,6 +192,7 @@ export function rememberStripeCheckoutStarted(
   }
   const markers = loadStripeCheckoutMarkers(storage);
   const existing = markers.find((entry) => isMarkerForSession(entry, sessionId, authSubject));
+  const operationId = normalizedString(marker.operationId) || existing?.operationId;
   const quantity = normalizePositiveInteger(marker.quantity) || existing?.quantity;
   const remainingBeforeCheckout =
     normalizeNonnegativeInteger(marker.remainingBeforeCheckout) ?? existing?.remainingBeforeCheckout;
@@ -199,6 +207,8 @@ export function rememberStripeCheckoutStarted(
     status: existing?.status === 'completed' ? 'completed' : 'started',
     createdAt: normalizeTimestamp(marker.createdAt, Date.now()),
     ...(existing?.completedAt ? { completedAt: existing.completedAt } : {}),
+    ...(operationId ? { operationId } : {}),
+    ...(existing?.cancelledAt ? { cancelledAt: existing.cancelledAt } : {}),
     ...(quantity ? { quantity } : {}),
     ...(remainingBeforeCheckout != null ? { remainingBeforeCheckout } : {}),
     ...(variantKey ? { variantKey } : {}),
@@ -226,13 +236,32 @@ export function completeStripeCheckoutMarker(
   const nextMarkers = markers.map((marker) => {
     if (!isMarkerForSession(marker, sessionId, authSubject)) return marker;
     completed = true;
-    return {
+    const completedMarker = {
       ...marker,
       status: 'completed' as const,
       completedAt,
     };
+    delete completedMarker.cancelledAt;
+    return completedMarker;
   });
   return { markers: completed ? persistStripeCheckoutMarkers(nextMarkers, storage) : markers, completed };
+}
+
+export function cancelStripeCheckoutMarker(
+  args: { operationId: string; authSubject: string; cancelledAt?: number },
+  storage: StripeCheckoutMarkerStorage | null = defaultStorage(),
+): { markers: StripeCheckoutMarker[]; cancelled: boolean } {
+  const operationId = normalizedString(args.operationId);
+  const authSubject = normalizedString(args.authSubject);
+  const markers = loadStripeCheckoutMarkers(storage);
+  if (!operationId || !authSubject) return { markers, cancelled: false };
+  let cancelled = false;
+  const nextMarkers = markers.map(marker => {
+    if (marker.operationId !== operationId || marker.authSubject !== authSubject) return marker;
+    cancelled = true;
+    return { ...marker, cancelledAt: normalizeTimestamp(args.cancelledAt, Date.now()) };
+  });
+  return { markers: cancelled ? persistStripeCheckoutMarkers(nextMarkers, storage) : markers, cancelled };
 }
 
 export function forgetCompletedStripeCheckoutMarkersForAuthSubject(

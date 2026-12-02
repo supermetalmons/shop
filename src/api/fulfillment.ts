@@ -31,6 +31,7 @@ import {
   type AuthenticatedApiCall,
 } from './transport';
 import { hasExactKeys, hasExactRequiredAndOptionalKeys, isRecord } from './validation';
+import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeAllocation } from '../../shared/ethereum/dmxStripe';
 
 export function parseFulfillmentShipStationAddressCorrectionDetails(
   value: unknown,
@@ -477,6 +478,17 @@ export function addFulfillmentOrderToShipStationRequestPayload(
   };
 }
 
+function validDmxFulfillmentOrder(order: Record<string, unknown>): boolean {
+  if (order.dropId !== DMX_STRIPE_DROP_ID) return order.dmx === undefined && order.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE;
+  const allocation = parseDmxStripeAllocation(order.dmx);
+  return order.source === 'stripe_offchain' && order.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE && allocation !== null &&
+    Array.isArray(order.looseDudes) && Array.isArray(order.boxes) && order.boxes.length === 0 &&
+    Array.isArray(order.cardClaims) && order.cardClaims.length === 0 &&
+    (order.relics === undefined || Array.isArray(order.relics) && order.relics.length === 0) &&
+    order.looseDudes.length === allocation.cardIds.length && new Set(order.looseDudes).size === order.looseDudes.length &&
+    order.looseDudes.every(id => typeof id === 'number' && allocation.cardIds.includes(id));
+}
+
 export function createFulfillmentApiClient(
   callProfileApi: AuthenticatedApiCall = defaultCallProfileApi,
 ) {
@@ -497,6 +509,7 @@ export function createFulfillmentApiClient(
       Number.isSafeInteger(order.deliveryId) && Number(order.deliveryId) > 0 &&
       typeof order.owner === 'string' &&
       typeof order.status === 'string' &&
+      validDmxFulfillmentOrder(order) &&
       (order.ethereumTransaction === undefined ||
         order.source === 'ethereum' && isRecord(order.ethereumTransaction) &&
         hasExactKeys(order.ethereumTransaction, ['chainId', 'hash']) &&

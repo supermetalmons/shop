@@ -34,6 +34,7 @@ export type DmxSaleConfig = {
   remaining: number;
   saleOpen: boolean;
   hasPurchases?: boolean;
+  stripeCheckout?: { enabled: boolean; unitAmountCents: number };
 };
 
 export type DmxSaleInventory = {

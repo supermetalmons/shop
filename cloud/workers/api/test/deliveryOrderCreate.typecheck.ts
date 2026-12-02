@@ -18,7 +18,7 @@ function deliveryContracts(
   const key = commerceKeys.deliveryOrder('drop', '1');
   void createDeliveryOrder(transaction, key, prepared);
   void createDeliveryOrder(transaction, key, stripe);
-  void createDeliveryOrder(transaction, key, {
+  if (!('dmx' in stripe)) void createDeliveryOrder(transaction, key, {
     ...stripe, ownerKind: 'wallet', owner: 'wallet', authSubject: 'retained-subject',
   } satisfies StripeDeliveryOrderCreate);
   void createDeliveryOrder(transaction, key, pack);

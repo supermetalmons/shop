@@ -17,6 +17,7 @@ import {
 } from './ethereumRuntime.js';
 import { matchesSha256Hex } from './sessionSecrets.js';
 import type { TarotClaimRelayerNamespace } from './tarotClaimRelayer.js';
+import { readDmxPaidClaimActivation, type DmxPaidClaimReference } from './dmxPaidClaimActivation.js';
 
 export type TarotEnvironment = Pick<Env,
   'OPS_DB' | 'ALCHEMY_MI_NOTE_API_KEY' | 'ETHEREUM_111K_RPC_URL' |
@@ -135,15 +136,21 @@ export async function tarotState(context: TarotContext, tokenId: number, confirm
   return { ...snapshot, timestamp, signer, claimed: claimed === 1n, mintingPaused: mintingPaused === 1n };
 }
 
-export function requireClaimSigningAllowed(context: TarotContext, tokenId: number): void {
+export async function requireClaimSigningAllowed(context: TarotContext, tokenId: number): Promise<DmxPaidClaimReference | null> {
   if (saleSigningFenced(context.config.chainId, context.config.contractAddress, tokenId)) {
+    const activation = await readDmxPaidClaimActivation(context.env.OPS_DB, {
+      chainId: context.config.chainId, collectionAddress: context.config.contractAddress!, tokenId,
+    });
+    context.signal.throwIfAborted();
+    if (activation) return activation;
     throw new EthereumApiError('failed-precondition', 'This card is reserved for the Sepolia public sale.');
   }
+  return null;
 }
 
 export async function createTarotAuthorization(context: TarotContext, tokenId: number, wallet: string): Promise<TarotPrepareResponse> {
   if (!context.config.enabled || !context.config.contractAddress) return unavailable();
-  requireClaimSigningAllowed(context, tokenId);
+  await requireClaimSigningAllowed(context, tokenId);
   const signer = tarotSigner(context);
   if (!signer) return unavailable();
   const current = await tarotState(context, tokenId);

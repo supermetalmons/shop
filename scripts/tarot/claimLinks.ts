@@ -3,11 +3,11 @@ import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openS
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { TAROT_CHAIN_ID, TAROT_MAX_CARDS, tarotCodeHashInput } from '../../shared/ethereum/tarot.ts';
 import { normalizeEthereumAddress } from '../../shared/ethereum/protocol.ts';
-import { DMX_CLAIM_FENCE, DMX_CLAIM_FENCE_IDS } from '../../shared/ethereum/dmxSepoliaClaimFence.ts';
+import { DMX_CLAIM_FENCE, DMX_CLAIM_FENCE_IDS, DMX_SEPOLIA_SALE_REVOKED_AT_MS } from '../../shared/ethereum/dmxSepoliaClaimFence.ts';
 
 type ClaimLink = { tokenId: number; code: string; url: string };
 const saleFence = 'dmx-sale-sepolia-v1';
-const saleRevokedAtMs = Date.parse('2026-12-01T12:38:09.248Z');
+const saleRevokedAtMs = DMX_SEPOLIA_SALE_REVOKED_AT_MS;
 const reserved = new Set(DMX_CLAIM_FENCE_IDS);
 export type TarotClaimLinks = { version: 1; chainId: number; contractAddress: string; createdAtMs: number; links: ClaimLink[]; saleFence?: typeof saleFence };
 type Credential = { tokenId: number; codeHash: string };
@@ -130,8 +130,29 @@ export function tarotCredentialSql(manifest: TarotClaimLinks): string {
 
 export function readTarotCredentials(manifest: TarotClaimLinks, database: TarotCredentialDatabase): Record<string, unknown>[] {
   tarotCredentials(manifest);
-  return database.query(`SELECT chain_id,contract_address,token_id,code_hash,created_at_ms,revoked_at_ms FROM tarot_claim_codes
+  const rows = database.query(`SELECT chain_id,contract_address,token_id,code_hash,created_at_ms,revoked_at_ms FROM tarot_claim_codes
     WHERE chain_id=${manifest.chainId} AND contract_address='${manifest.contractAddress}' ORDER BY token_id`);
+  const activated = readTarotPaidActivationIds(manifest.chainId, manifest.contractAddress, database);
+  return rows.map(row => activated.has(Number(row.token_id)) ? {...row, paid_allocation_valid: 1} : row);
+}
+
+export function readTarotPaidActivationIds(chainId: number, contractAddress: string,
+  database: Pick<TarotCredentialDatabase, 'query'>): Set<number> {
+  if (chainId !== DMX_CLAIM_FENCE.chainId || contractAddress !== DMX_CLAIM_FENCE.collection ||
+    !database.query("SELECT name FROM sqlite_schema WHERE type='table' AND name='dmx_paid_claim_activations'").length) return new Set();
+  return new Set(database.query(`SELECT a.token_id FROM dmx_paid_claim_activations a
+    JOIN dmx_paid_claim_allocations p ON p.chain_id=a.chain_id
+      AND p.controller_address=a.controller_address AND p.order_id=a.order_id
+    JOIN tarot_claim_codes c ON c.chain_id=a.chain_id AND c.contract_address=a.contract_address AND c.token_id=a.token_id
+    WHERE a.chain_id=${chainId} AND a.contract_address='${contractAddress}'
+      AND p.contract_address=a.contract_address AND p.finalized=1
+      AND json_extract(p.card_ids_json, '$[' || a.card_index || ']')=a.token_id
+      AND c.code_hash=a.code_hash AND c.created_at_ms=a.credential_created_at_ms AND c.revoked_at_ms IS NULL
+      AND (SELECT count(*) FROM dmx_paid_claim_activations all_cards WHERE all_cards.chain_id=p.chain_id
+        AND all_cards.controller_address=p.controller_address AND all_cards.order_id=p.order_id)=p.quantity
+      AND NOT EXISTS (SELECT 1 FROM dmx_retired_sepolia_deployments r
+        WHERE r.chain_id=a.chain_id AND r.contract_address=a.contract_address)`)
+    .map(row => Number(row.token_id)));
 }
 
 export function assertTarotDeploymentActive(manifest: TarotClaimLinks, database: TarotCredentialDatabase): void {
@@ -147,7 +168,9 @@ export function provisionTarotCredentials(manifest: TarotClaimLinks, database: T
   const existing = readTarotCredentials(manifest, database);
   verifyTarotCredentials(manifest, existing, false);
   if (existing.length === TAROT_MAX_CARDS) return existing;
-  const statements = tarotCredentialSql(manifest).split('\n');
+  const existingIds = new Set(existing.map(row => Number(row.token_id)));
+  const statements = tarotCredentialSql(manifest).split('\n')
+    .filter((_, index) => !existingIds.has(manifest.links[index].tokenId));
   for (let offset = 0; offset < statements.length; offset += 50) {
     database.executeCommand(statements.slice(offset, offset + 50).join('\n'));
   }
@@ -163,8 +186,11 @@ export function verifyTarotCredentials(manifest: TarotClaimLinks, rows: Record<s
   if (complete && rows.length !== TAROT_MAX_CARDS) throw new Error('Tarot credential provisioning is incomplete.');
   for (const row of rows) {
     const tokenId = Number(row.token_id);
+    const paidActivation = manifest.contractAddress === DMX_CLAIM_FENCE.collection && reserved.has(tokenId) &&
+      row.revoked_at_ms === null && row.paid_allocation_valid === 1;
     if (seen.has(tokenId) || row.chain_id !== TAROT_CHAIN_ID || row.contract_address !== manifest.contractAddress ||
-      expected.get(tokenId) !== row.code_hash || row.created_at_ms !== manifest.createdAtMs || row.revoked_at_ms !== revokedAt(manifest, tokenId)) {
+      expected.get(tokenId) !== row.code_hash || row.created_at_ms !== manifest.createdAtMs ||
+      row.revoked_at_ms !== revokedAt(manifest, tokenId) && !paidActivation) {
       throw new Error('Existing Tarot credentials conflict with the private manifest.');
     }
     seen.add(tokenId);

@@ -56,7 +56,7 @@ async function status(context: TarotContext, {tokenId, requestId, includeFinaliz
     if (input.chainId !== DMX_CLAIM_FENCE.chainId || input.contractAddress !== DMX_CLAIM_FENCE.collection || !sender?.saleFenceReadiness) {
       throw new EthereumApiError('unavailable', 'The Sepolia signing fence is unavailable.');
     }
-    requireClaimSigningAllowed(context, tokenId);
+    await requireClaimSigningAllowed(context, tokenId);
     readiness = sender.saleFenceReadiness(input);
   }
   const [current, backendClaim, finalizedState, saleFence] = await Promise.all([
@@ -101,7 +101,7 @@ async function claim(context: TarotContext, request: TarotClaimRequest, codeHash
   if (prior || activeClaim(current)) return result((prior ?? current)!);
   let recipient: string;
   try {
-    requireClaimSigningAllowed(context, request.tokenId);
+    await requireClaimSigningAllowed(context, request.tokenId);
     const enabled = context.config.testnet ? context.env.ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED
       : context.env.ETHEREUM_TAROT_MAINNET_SPONSORSHIP_ENABLED;
     if (enabled !== 'true' || !context.config.enabled) {

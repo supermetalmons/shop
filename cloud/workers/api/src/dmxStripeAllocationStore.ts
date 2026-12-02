@@ -1,0 +1,161 @@
+import { dmxAllocationOrderId, type DmxStripeAllocationInput, type DmxStripeAllocationProof } from './dmxStripeAllocation.js';
+
+export type DmxAllocationSignedTransaction = {
+  rawTransaction: string;
+  transactionHash: string;
+  nonce: string;
+  allocatorAddress: string;
+  maximumFeeWei: string;
+};
+
+export type DmxAllocationRecovery = {
+  fromBlock: number;
+  toBlock: number;
+  blockHash: string;
+  nextToBlock: number;
+  blockRange: number;
+};
+
+export type DmxAllocationJob = DmxStripeAllocationInput & {
+  orderId: string;
+  state: 'pending' | 'allocated' | 'ready' | 'failed';
+  signed: DmxAllocationSignedTransaction | null;
+  proof: DmxStripeAllocationProof | null;
+  broadcastAccepted: boolean;
+  lastBroadcastAt: number | null;
+  lastCheckedAt: number | null;
+  error: string | null;
+  needsAttention: boolean;
+  recovery: DmxAllocationRecovery | null;
+};
+
+export interface DmxAllocationSql {
+  exec<T extends Record<string, string | number | null>>(query: string, ...bindings: Array<string | number | null>): { toArray(): T[] };
+}
+
+function jobFromRow(row: Record<string, string | number | null>): DmxAllocationJob {
+  const input: DmxStripeAllocationInput = JSON.parse(String(row.input_json));
+  const orderId = dmxAllocationOrderId(input);
+  if (orderId !== row.order_id || !['pending', 'allocated', 'ready', 'failed'].includes(String(row.state))) {
+    throw new Error('Invalid stored DMX allocation.');
+  }
+  return { ...input, orderId, state: row.state as DmxAllocationJob['state'],
+    signed: row.signed_json === null ? null : JSON.parse(String(row.signed_json)),
+    proof: row.proof_json === null ? null : JSON.parse(String(row.proof_json)),
+    broadcastAccepted: row.broadcast_accepted === 1,
+    lastBroadcastAt: row.last_broadcast_at === null ? null : Number(row.last_broadcast_at),
+    lastCheckedAt: row.last_checked_at === null ? null : Number(row.last_checked_at),
+    error: row.error === null ? null : String(row.error), needsAttention: row.needs_attention === 1,
+    recovery: row.recovery_json === null ? null : JSON.parse(String(row.recovery_json)) };
+}
+
+export class DmxStripeAllocationStore {
+  constructor(private readonly sql: DmxAllocationSql, private readonly atomic: <T>(action: () => T) => T) {
+    this.atomic(() => {
+      sql.exec(`CREATE TABLE IF NOT EXISTS allocation_account (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), address TEXT NOT NULL, next_nonce TEXT)`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS allocation_jobs (
+        order_id TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE, input_json TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('pending','allocated','ready','failed')),
+        signed_json TEXT, proof_json TEXT, allocator_address TEXT, nonce TEXT,
+        broadcast_accepted INTEGER NOT NULL DEFAULT 0, last_broadcast_at INTEGER,
+        last_checked_at INTEGER, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        UNIQUE(allocator_address,nonce))`);
+      sql.exec('CREATE INDEX IF NOT EXISTS allocation_jobs_state ON allocation_jobs(state,last_checked_at,created_at)');
+      const columns = new Set(sql.exec('PRAGMA table_info(allocation_jobs)').toArray().map(row => row.name));
+      if (!columns.has('needs_attention')) sql.exec('ALTER TABLE allocation_jobs ADD COLUMN needs_attention INTEGER NOT NULL DEFAULT 0');
+      if (!columns.has('recovery_json')) sql.exec('ALTER TABLE allocation_jobs ADD COLUMN recovery_json TEXT');
+    });
+  }
+
+  get(orderId: string): DmxAllocationJob | null {
+    const row = this.sql.exec('SELECT * FROM allocation_jobs WHERE order_id=?', orderId).toArray()[0];
+    return row ? jobFromRow(row) : null;
+  }
+
+  admit(input: DmxStripeAllocationInput, now: number): DmxAllocationJob {
+    const orderId = dmxAllocationOrderId(input);
+    return this.atomic(() => {
+      const existing = this.sql.exec('SELECT * FROM allocation_jobs WHERE session_id=?', input.sessionId).toArray()[0];
+      if (existing) {
+        const job = jobFromRow(existing);
+        if (job.orderId !== orderId || job.quantity !== input.quantity) throw new Error('The payment already identifies another DMX allocation.');
+        return job;
+      }
+      this.sql.exec(`INSERT INTO allocation_jobs(order_id,session_id,input_json,state,created_at,updated_at)
+        VALUES(?,?,?,'pending',?,?)`, orderId, input.sessionId, JSON.stringify(input), now, now);
+      return this.get(orderId)!;
+    });
+  }
+
+  unresolved(): DmxAllocationJob[] {
+    return this.sql.exec("SELECT * FROM allocation_jobs WHERE state IN ('pending','allocated') ORDER BY last_checked_at,created_at LIMIT 64")
+      .toArray().map(jobFromRow);
+  }
+
+  account(): { address: string; nextNonce: string | null } | null {
+    const row = this.sql.exec('SELECT * FROM allocation_account WHERE singleton=1').toArray()[0];
+    return row ? { address: String(row.address), nextNonce: row.next_nonce === null ? null : String(row.next_nonce) } : null;
+  }
+
+  pinAccount(address: string): void {
+    this.atomic(() => {
+      const current = this.account();
+      if (current?.address === address) return;
+      if (current && this.sql.exec("SELECT order_id FROM allocation_jobs WHERE state='pending' AND signed_json IS NOT NULL LIMIT 1").toArray().length) {
+        throw new Error('The DMX allocator has unresolved transactions.');
+      }
+      this.sql.exec('INSERT INTO allocation_account(singleton,address,next_nonce) VALUES(1,?,NULL) ON CONFLICT(singleton) DO UPDATE SET address=excluded.address,next_nonce=NULL', address);
+    });
+  }
+
+  persistSigned(orderId: string, signed: DmxAllocationSignedTransaction, now: number): void {
+    this.atomic(() => {
+      const job = this.get(orderId);
+      const account = this.account();
+      if (!job || job.state !== 'pending' || job.signed || !account || account.address !== signed.allocatorAddress ||
+        account.nextNonce !== null && account.nextNonce !== signed.nonce) throw new Error('The DMX allocation changed while signing.');
+      this.sql.exec('UPDATE allocation_jobs SET signed_json=?,allocator_address=?,nonce=?,updated_at=? WHERE order_id=?',
+        JSON.stringify(signed), signed.allocatorAddress, signed.nonce, now, orderId);
+      this.sql.exec('UPDATE allocation_account SET next_nonce=? WHERE singleton=1', String(BigInt(signed.nonce) + 1n));
+    });
+  }
+
+  checked(orderId: string, now: number): void {
+    this.sql.exec('UPDATE allocation_jobs SET last_checked_at=?,updated_at=? WHERE order_id=?', now, now, orderId);
+  }
+
+  broadcast(orderId: string, now: number, accepted = false): void {
+    this.sql.exec('UPDATE allocation_jobs SET last_broadcast_at=?,broadcast_accepted=max(broadcast_accepted,?),updated_at=? WHERE order_id=?',
+      now, accepted ? 1 : 0, now, orderId);
+  }
+
+  error(orderId: string, message: string, now: number, failed = false, attention = false): void {
+    this.sql.exec(`UPDATE allocation_jobs SET error=?,updated_at=?,state=CASE WHEN ?=1 THEN 'failed' ELSE state END,
+      needs_attention=max(needs_attention,?) WHERE order_id=?`, message, now, failed ? 1 : 0, attention ? 1 : 0, orderId);
+  }
+
+  recovery(orderId: string, recovery: DmxAllocationRecovery, now: number): void {
+    this.sql.exec("UPDATE allocation_jobs SET recovery_json=?,updated_at=? WHERE order_id=? AND state='pending'",
+      JSON.stringify(recovery), now, orderId);
+  }
+
+  allocated(orderId: string, proof: DmxStripeAllocationProof, now: number): void {
+    this.sql.exec("UPDATE allocation_jobs SET state='allocated',proof_json=?,error=NULL,recovery_json=NULL,needs_attention=0,updated_at=? WHERE order_id=? AND state='pending'",
+      JSON.stringify(proof), now, orderId);
+  }
+
+  ready(orderId: string, now: number): void {
+    this.sql.exec("UPDATE allocation_jobs SET state='ready',error=NULL,needs_attention=0,updated_at=? WHERE order_id=? AND state='allocated' AND proof_json IS NOT NULL", now, orderId);
+  }
+
+  outstandingFeeWei(): string {
+    return this.sql.exec("SELECT signed_json FROM allocation_jobs WHERE state='pending' AND signed_json IS NOT NULL")
+      .toArray().reduce((sum, row) => sum + BigInt((JSON.parse(String(row.signed_json)) as DmxAllocationSignedTransaction).maximumFeeWei), 0n).toString();
+  }
+
+  hasUnacknowledgedTransaction(): boolean {
+    return this.sql.exec("SELECT order_id FROM allocation_jobs WHERE state='pending' AND signed_json IS NOT NULL AND broadcast_accepted=0 LIMIT 1")
+      .toArray().length !== 0;
+  }
+}

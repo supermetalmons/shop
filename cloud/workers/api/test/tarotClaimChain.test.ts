@@ -15,6 +15,8 @@ import { EthereumApiError } from '../src/ethereumError.ts';
 import type { TarotClaimInput, TarotSignedAttempt, TarotSignedClaim } from '../src/tarotClaimRelayer.ts';
 import { tarotRelayerNonceReadiness } from '../src/tarotRelayerNonceReadiness.ts';
 import { d1Database } from './commerceD1Harness.ts';
+import { activateDmxPaidAllocation } from '../src/dmxPaidClaimActivation.ts';
+import { DMX_CLAIM_FENCE, DMX_SEPOLIA_SALE_REVOKED_AT_MS } from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
 
 const NOW = 2_000_000_000_000;
 const CONTRACT = `0x${'11'.repeat(20)}`;
@@ -31,17 +33,22 @@ const input: TarotClaimInput = { chainId: CHAIN, contractAddress: CONTRACT, toke
   recipient: RECIPIENT, requestId: '22222222-2222-4222-8222-222222222222', codeHash };
 type Rpc = { jsonrpc: string; id: number; method: string; params: unknown[] };
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, paid = false) {
+  const contract = paid ? DMX_CLAIM_FENCE.collection : CONTRACT;
+  const tokenId = paid ? 777 : 1;
+  const scopedInput = {...input, contractAddress: contract, tokenId, codeHash: createHash('sha256')
+    .update(tarotCodeHashInput({chainId: CHAIN, contractAddress: contract, tokenId, code: CODE})).digest('hex')};
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0014_tarot_claim_codes.sql', '0017_dmx_sepolia_retirement.sql']) {
+  for (const name of ['0014_tarot_claim_codes.sql', '0017_dmx_sepolia_retirement.sql', '0018_dmx_paid_claim_activations.sql']) {
     db.exec(readFileSync(`cloud/workers/api/ops-migrations/${name}`, 'utf8'));
   }
-  db.prepare('INSERT INTO tarot_claim_codes VALUES (?, ?, ?, ?, ?, NULL)').run(CHAIN, CONTRACT, 1, codeHash, NOW);
+  db.prepare('INSERT INTO tarot_claim_codes VALUES (?, ?, ?, ?, ?, ?)')
+    .run(CHAIN, contract, tokenId, scopedInput.codeHash, paid ? 1 : NOW, paid ? DMX_SEPOLIA_SALE_REVOKED_AT_MS : null);
   const limiter = { limit: async () => ({ success: true }) };
   const env: TarotRelayerEnvironment = {
     OPS_DB: d1Database(db), ALCHEMY_MI_NOTE_API_KEY: 'test', ETHEREUM_111K_RPC_URL: '',
-    ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: CONTRACT, ETHEREUM_TAROT_SEPOLIA_DEPLOYMENT_BLOCK: '1',
+    ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: contract, ETHEREUM_TAROT_SEPOLIA_DEPLOYMENT_BLOCK: '1',
     ETHEREUM_TAROT_SEPOLIA_ENABLED: 'true', ETHEREUM_TAROT_SEPOLIA_SIGNER_SECRET: SIGNER_KEY,
     ETHEREUM_TAROT_SEPOLIA_RELAYER_SECRET: RELAYER_KEY, ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED: 'true',
     TAROT_ACCESS_IP_RATE_LIMITER: limiter, TAROT_PREPARE_RATE_LIMITER: limiter, TAROT_CONFIRM_IP_RATE_LIMITER: limiter,
@@ -75,14 +82,14 @@ function fixture(t: TestContext) {
     if (rpc.method === 'eth_sendRawTransaction') return state.sendResult ?? keccak256(rpc.params[0] as Hex);
     assert.equal(rpc.method, 'eth_call');
     const transaction = rpc.params[0] as { to: string; data: string };
-    assert.equal(transaction.to, CONTRACT);
+    assert.equal(transaction.to, contract);
     const reads: Record<string, [string, unknown]> = {
       [encodeCall('MAX_CARDS()', [], [])]: ['uint256', 999_999],
       [encodeCall('INITIAL_CARDS()', [], [])]: ['uint256', 777],
       [encodeCall('RECEIPT_OFFSET()', [], [])]: ['uint256', 999_999],
       [encodeCall('MAX_AUTHORIZATION_LIFETIME()', [], [])]: ['uint256', 600],
       [encodeCall('quoteSigner()', [], [])]: ['address', state.signer],
-      [encodeCall('claimed(uint256)', ['uint256'], [1])]: ['uint256', Number(state.claimed)],
+      [encodeCall('claimed(uint256)', ['uint256'], [tokenId])]: ['uint256', Number(state.claimed)],
       [encodeCall('mintingPaused()', [], [])]: ['uint256', Number(state.paused)],
     };
     const read = reads[transaction.data];
@@ -100,7 +107,7 @@ function fixture(t: TestContext) {
     return Response.json(Array.isArray(payload) ? payload.map(respond) : respond(payload));
   };
   const chain = createTarotClaimChain(env, { fetch: providerFetch, nowMs: () => state.now });
-  const attempt = (signed: TarotSignedClaim): TarotSignedAttempt => ({ ...input, id: 1, state: 'pending', createdAtMs: NOW,
+  const attempt = (signed: TarotSignedClaim): TarotSignedAttempt => ({ ...scopedInput, id: 1, state: 'pending', createdAtMs: NOW,
     updatedAtMs: NOW, lastBroadcastAtMs: NOW, lastCheckedAtMs: null, broadcastAccepted: false, error: null, signed,
     receiptBlockNumber: null, receiptBlockHash: null, finalized: false, revision: 0 });
   const mined = (signed: TarotSignedClaim, successful = false, blockNumber = 100, blockHash = BLOCK) => {
@@ -116,8 +123,27 @@ function fixture(t: TestContext) {
     state.transaction = { hash: signed.transactionHash, from: RELAYER, to: CONTRACT, value: '0x0',
       blockNumber: ethereumHexQuantity(blockNumber), blockHash, chainId: ethereumHexQuantity(CHAIN), input: data };
   };
-  return { db, env, state, calls, chain, attempt, mined, beforeRpc: (value: ((rpc: Rpc) => void) | null) => { onRpc = value; } };
+  return { db, env, state, calls, chain, attempt, mined, input: scopedInput,
+    beforeRpc: (value: ((rpc: Rpc) => void) | null) => { onRpc = value; } };
 }
+
+test('paid claims bind the verified allocation through signing and recheck it before broadcast', async t => {
+  const f = fixture(t, true);
+  await assert.rejects(f.chain.validate(f.input), /invalid/);
+  const allocation = {controllerAddress: CONTRACT, orderId: `0x${'ab'.repeat(32)}`};
+  await activateDmxPaidAllocation(f.env.OPS_DB, {chainId: CHAIN, collectionAddress: DMX_CLAIM_FENCE.collection,
+    ...allocation, stripeSessionId: 'cs_test_chain', quantity: 1, cardIds: [777], transactionHash: `0x${'cd'.repeat(32)}`,
+    blockNumber: 90, blockHash: BLOCK, finalized: true}, NOW);
+  await f.chain.validate(f.input);
+  const signed = await f.chain.prepare(f.input, '5', '0');
+  assert.deepEqual(signed.paidAllocation, allocation);
+  await assert.rejects(f.chain.broadcast(f.attempt({...signed, paidAllocation: undefined})), /allocation is no longer valid/);
+  await f.chain.broadcast(f.attempt(signed));
+  const sent = f.calls.filter(call => call.method === 'eth_sendRawTransaction').length;
+  f.db.prepare('DELETE FROM dmx_paid_claim_activations WHERE token_id=777').run();
+  await assert.rejects(f.chain.broadcast(f.attempt(signed)), /reserved/);
+  assert.equal(f.calls.filter(call => call.method === 'eth_sendRawTransaction').length, sent);
+});
 
 test('sponsored claim signs the exact recipient-bound claimTo with an exclusive relayer and estimated bounded fees', async t => {
   const f = fixture(t);

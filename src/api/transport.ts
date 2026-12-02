@@ -13,6 +13,7 @@ import {
   STRIPE_RECEIPT_CLAIM_STATUS_PATH,
 } from '../../shared/stripeReceiptClaimWorkflow.ts';
 import { ensureAnonymousSession } from '../lib/anonymousSession';
+import { ensureDmxGuestSession } from '../lib/dmxGuestSession';
 import { AUTHENTICATED_API_ORIGIN } from '../lib/authenticatedApiOrigin';
 import { ensureStaffWalletSession } from '../lib/staffWalletSession';
 
@@ -170,6 +171,8 @@ export type AuthenticatedApiPath =
   | '/preorders/cancel'
   | '/preorders/status'
   | '/checkout/session'
+  | '/checkout/dmx/orders'
+  | '/checkout/dmx/history'
   | '/claims/irl/prepare'
   | typeof STRIPE_RECEIPT_CLAIM_START_PATH
   | typeof STRIPE_RECEIPT_CLAIM_STATUS_PATH
@@ -203,6 +206,7 @@ export type AuthenticatedApiCall = <Req>(
 ) => Promise<unknown>;
 
 export type AuthenticatedApiCallOptions = {
+  dmxGuestIdentity?: boolean;
   headers?: Readonly<Record<string, string>>;
   onCredential?: (authSubject: string) => void;
   onResponseStatus?: (status: number) => void;
@@ -407,6 +411,9 @@ export async function callProfileApi<Req>(
 ): Promise<unknown> {
   return requestProfileApi(pathname, data, {
     ...defaultProfileApiDependencies,
+    ...(options?.dmxGuestIdentity ? { getCredential: async (forceRefresh: boolean) => ({
+      authSubject: (await ensureDmxGuestSession(forceRefresh)).subject,
+    }) } : {}),
     timeoutMs: profileApiTimeoutMs(pathname),
   }, credentialCapture, options);
 }

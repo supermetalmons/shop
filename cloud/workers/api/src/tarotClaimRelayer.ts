@@ -4,12 +4,14 @@ import { tarotRelayerNonceReadiness } from './tarotRelayerNonceReadiness.js';
 import { EthereumApiError } from './ethereumError.js';
 import type { TarotClaimRejection, TarotClaimRejectionInput } from './tarotClaimRejection.js';
 import { TAROT_SPONSORSHIP_LIMIT_MESSAGE, type TarotClaimRelayerStore } from './tarotClaimRelayerStore.js';
+import type { DmxPaidClaimReference } from './dmxPaidClaimActivation.js';
 
 export type TarotClaimScope = { chainId: 1 | 11155111; contractAddress: string; tokenId: number };
 export type TarotClaimInput = TarotClaimScope & { requestId: string; recipient: string; codeHash: string };
 export type TarotSignedClaim = {
   rawTransaction: string; transactionHash: string; nonce: string; authorizationDeadline: number;
   maximumFeeWei: string; relayerAddress: string;
+  paidAllocation?: DmxPaidClaimReference;
 };
 export type TarotClaimAttempt = TarotClaimInput & {
   id: number; state: TarotBackendClaim['state']; createdAtMs: number; updatedAtMs: number;

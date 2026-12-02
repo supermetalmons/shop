@@ -1,3 +1,4 @@
+import { DMX_STRIPE_HISTORY_PATH } from '../../shared/ethereum/dmxGuest';
 import type {
   DeliveryOrderSummary,
   GetAdminProfileViewRequest,
@@ -349,6 +350,14 @@ export function createProfileApiClient(
     return shipmentPage(response, orders);
   }
 
+  async function getDmxStripeDeliveryHistory(shipmentsPage: ShipmentPageRequest = {}): Promise<ShipmentHistoryPage> {
+    const response = await callProfileApi(DMX_STRIPE_HISTORY_PATH, { shipmentsPage }, undefined, { dmxGuestIdentity: true });
+    if (!isRecord(response)) throw new Error('Invalid card shipment history response');
+    const orders = profileOrders(response.orders);
+    if (!orders) throw new Error('Invalid card shipment history response');
+    return shipmentPage(response, orders);
+  }
+
   async function getProfileShipments(ownerWallet: string, page: ShipmentPageRequest = {}): Promise<ShipmentHistoryPage> {
     const response = await callProfileApi('/profile/shipments', { ownerWallet, shipmentsPage: page });
     if (!isRecord(response) || response.responseMode !== 'shipments' || response.wallet !== ownerWallet) {
@@ -428,6 +437,7 @@ export function createProfileApiClient(
   return {
     getAdminProfileView,
     getAnonymousStripeDeliveryHistory,
+    getDmxStripeDeliveryHistory,
     getProfileShipments,
     getShipmentPresence,
     listDeliveryOrderOwners,
@@ -443,6 +453,7 @@ const profileApiClient = createProfileApiClient();
 export const {
   getAdminProfileView,
   getAnonymousStripeDeliveryHistory,
+  getDmxStripeDeliveryHistory,
   getProfileShipments,
   getShipmentPresence,
   listDeliveryOrderOwners,

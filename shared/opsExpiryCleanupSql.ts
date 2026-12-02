@@ -59,6 +59,19 @@ export const OPS_EXPIRY_CLEANUP_STATEMENTS = {
         LIMIT ?
       )`,
   },
+  dmxGuestSessions: {
+    tableName: 'dmx_guest_sessions',
+    indexName: 'dmx_guest_sessions_expires_at_ms',
+    limit: 500,
+    sql: `DELETE FROM dmx_guest_sessions
+      WHERE session_id IN (
+        SELECT session_id
+        FROM dmx_guest_sessions
+        WHERE expires_at_ms <= ?
+        ORDER BY expires_at_ms, session_id
+        LIMIT ?
+      )`,
+  },
   staffAuthSessions: {
     tableName: 'staff_auth_sessions',
     indexName: 'staff_auth_sessions_expires_at_ms',

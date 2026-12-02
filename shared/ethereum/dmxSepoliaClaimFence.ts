@@ -8,6 +8,7 @@ export const DMX_CLAIM_FENCE = Object.freeze({
 });
 export const DMX_CLAIM_FENCE_IDS = Object.freeze([...ids]);
 export const DMX_SEPOLIA_SALE_RELAYER = '0x0af969392e7598e577c2623bbef9c141fb505c3d';
+export const DMX_SEPOLIA_SALE_REVOKED_AT_MS = Date.parse('2026-12-01T12:38:09.248Z');
 const selected = new Set(DMX_CLAIM_FENCE_IDS);
 if (ids.length !== selected.size || selected.size !== DMX_CLAIM_FENCE.count || ids.some(id => !Number.isInteger(id) || id < 1 || id > 777) ||
   bytesToHex(sha256(JSON.stringify(ids))) !== DMX_CLAIM_FENCE.poolSha256) throw new Error('Invalid Sepolia signing fence policy.');
@@ -36,4 +37,6 @@ export type DmxClaimFenceReadiness = typeof DMX_CLAIM_FENCE & {
   sponsorshipEnabled: boolean;
   signedReservedPending: number; chainRecoveryRequired: number; relayerAddress: string;
   latestNonce: string; pendingNonce: string; pendingOccupancySha256: string | null; journalNextNonce: string | null; nonceStatus: 'ready' | 'untracked' | 'retry';
+  paidAllocationVersion?: 1;
+  paidAllocatedPending?: number;
 };

@@ -60,6 +60,7 @@ type TimestampWrite = number | ReturnType<typeof commerceFieldValue.timestamp> |
   ReturnType<typeof commerceFieldValue.serverTimestamp>;
 
 export type StripeCheckoutUpdate = {
+  dmxAllocationAttention?: boolean | DeleteField;
   status?: typeof STRIPE_CHECKOUT_STATUS[keyof typeof STRIPE_CHECKOUT_STATUS];
   dropId?: string;
   sessionId?: string;

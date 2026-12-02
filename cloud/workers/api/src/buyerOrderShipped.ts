@@ -7,7 +7,7 @@ import {
   isNotificationEmailJobId,
   type NotificationEmailJobV1,
 } from '../../../../shared/notificationEmailJob.js';
-import { DEPLOYMENT_DROPS } from '../../../../shared/deploymentRegistry.js';
+import { fulfillmentProductForDrop } from '../../../../shared/fulfillmentProducts.js';
 
 export const BUYER_ORDER_SHIPPED_EMAIL_PENDING = 'pending' as const;
 export const BUYER_ORDER_SHIPPED_EMAIL_QUEUED = 'queued' as const;
@@ -120,13 +120,13 @@ export async function createBuyerOrderShippedNotificationJob(args: {
   if (!trackingUrl) throw new Error('Buyer order shipped notification requires a valid tracking URL');
   const recipient = order.buyerRecipient;
   if (!recipient) throw new Error('Buyer order shipped notification requires a valid recipient');
-  const drop = DEPLOYMENT_DROPS[args.dropId];
-  if (!drop) throw new Error('Buyer order shipped notification requires a supported drop');
+  const drop = fulfillmentProductForDrop(args.dropId);
+  if (!drop?.buyerNotifications) throw new Error('Buyer order shipped notification requires a supported drop');
   const message = {
     idempotencyKey: args.idempotencyKey,
     recipients: [recipient],
     dropId: args.dropId,
-    dropName: drop.displayName || drop.collectionName || args.dropId,
+    dropName: drop.displayName,
     deliveryId: args.deliveryId,
     items: await order.buyerItems(args.dropId),
     trackingUrl,

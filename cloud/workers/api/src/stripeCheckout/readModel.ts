@@ -72,7 +72,7 @@ export function stripeCheckoutManualReviewSummary(args: {
 }): ReturnType<typeof manualReviewCheckoutFromRecord> {
   const fields = args.document.data;
   const checkout = Object.fromEntries([
-    'manualRefundReviewRequired', 'status', 'sessionId', 'stripeSessionSummary', 'quantity', 'owner',
+    'manualRefundReviewRequired', 'status', 'sessionId', 'stripeSessionSummary', 'quantity', 'owner', 'fulfillmentMode', 'dmxAllocationAttention',
     'ownerKind', 'authSubject', 'uid', 'manualRefundReviewReason', 'lastFulfillmentError', 'createdAt', 'failedAt',
   ].filter((field) => Object.hasOwn(fields, field)).map((field) => [field, fields[field]]));
   return manualReviewCheckoutFromRecord({ ...args, checkout });

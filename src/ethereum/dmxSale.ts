@@ -39,8 +39,13 @@ export async function fetchDmxSaleConfig(signal: AbortSignal, chainId: DmxSaleCh
     typeof value.remaining !== 'number' || !Number.isInteger(value.remaining) || value.remaining < 0 || value.remaining > 499) {
     throw new DmxInvalidConfig('Invalid DMX card sale configuration.');
   }
+  const stripe = value.stripeCheckout;
+  if (stripe !== undefined && (!record(stripe) || chainId !== 11155111 || typeof stripe.enabled !== 'boolean' ||
+    typeof stripe.unitAmountCents !== 'number' || !Number.isInteger(stripe.unitAmountCents) || stripe.unitAmountCents < 50 ||
+    stripe.unitAmountCents > 99_999_999)) throw new DmxInvalidConfig('Invalid DMX payment configuration.');
   return { chainId, collectionAddress, controllerAddress, priceWei: value.priceWei,
-    maxQuantity: value.maxQuantity, remaining: value.remaining, saleOpen: value.saleOpen, ...(hasPurchases !== undefined && {hasPurchases}) };
+    maxQuantity: value.maxQuantity, remaining: value.remaining, saleOpen: value.saleOpen, ...(hasPurchases !== undefined && {hasPurchases}),
+    ...(record(stripe) && { stripeCheckout: { enabled: stripe.enabled as boolean, unitAmountCents: stripe.unitAmountCents as number } }) };
 }
 
 export async function fetchDmxInventory(owner: string, expected: number[], signal: AbortSignal, chainId: DmxSaleChainId = 11155111) {

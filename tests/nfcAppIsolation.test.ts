@@ -3,7 +3,7 @@ import { registerHooks } from 'node:module';
 import test, { after, afterEach, mock, type TestContext } from 'node:test';
 import { createElement } from 'react';
 import { Connection } from '@solana/web3.js';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/react-query';
 import { ConnectionContext, WalletContext, type WalletContextState } from '@solana/wallet-adapter-react';
 import { WalletModalContext } from '@solana/wallet-adapter-react-ui';
 import { useAppRoute } from '../src/hooks/useAppRoute.ts';
@@ -11,10 +11,14 @@ import type { useSolanaAuth } from '../src/hooks/useSolanaAuth.ts';
 import { resolveAppRoute, type ResolvedAppRoute } from '../src/routes.ts';
 import { resolveTarotConfig, tarotReceiptTokenId } from '../shared/ethereum/tarot.ts';
 import { dmxSalePaths, DMX_MAINNET_COLLECTION, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
+import { DMX_STRIPE_DROP_ID } from '../shared/ethereum/dmxStripe.ts';
+import { DEFAULT_SHIPMENT_PAGE_LIMIT, type ShipmentHistoryPage, type ShipmentPageRequest } from '../shared/shipmentHistory.ts';
 import { dmxSaleConfigKey } from '../src/ethereum/dmxSale.ts';
 import { tarotApi, TarotApiError } from '../src/ethereum/tarotApi.ts';
 import { FULFILLMENT_ADMIN_WALLET_ADDRESSES } from '../shared/fulfillmentAccess.ts';
 import { anonymousSessionTestHooks } from '../src/lib/anonymousSession.ts';
+import { dmxGuestSessionTestHooks } from '../src/lib/dmxGuestSession.ts';
+import { completeStripeCheckoutMarker, rememberStripeCheckoutStarted } from '../src/lib/stripeCheckoutMarkers.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
 
@@ -66,6 +70,7 @@ afterEach(() => {
   mock.restoreAll();
   activeAuth = auth;
   anonymousSessionTestHooks.resetValidation();
+  dmxGuestSessionTestHooks.resetValidation();
   window.sessionStorage.clear();
   window.localStorage.clear();
 });
@@ -227,6 +232,9 @@ function saleFixture(t: TestContext) {
   mock.method(globalThis, 'fetch', async (input: unknown, init?: RequestInit) => {
     const path = new URL(String(input), window.location.origin).pathname;
     if (path === dmxSalePaths(1).config) return state.mainnet();
+    if (path === '/api/auth/dmx/session') return Response.json({subject: 'anon:123e4567-e89b-42d3-a456-426614174000',
+      refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000});
+    if (path === '/api/checkout/dmx/history') return Response.json({orders: [], nextCursor: null});
     if (path === dmxSalePaths(11155111).config) return Response.json(sepoliaSale);
     if (path === dmxSalePaths(1).inventory) return Response.json({items: [{tokenId: 17}], nextCursor: null, observedBlock: 30,
       observedBlockHash: '0x' + '4'.repeat(64)});
@@ -239,6 +247,64 @@ function saleFixture(t: TestContext) {
   const refreshMainnet = () => act(async () => {await client.invalidateQueries({queryKey: dmxSaleConfigKey(1)});});
   return {page: fixture(t, undefined, client), refreshMainnet, state, client};
 }
+
+test('DMX navigation preserves older shipment pages while mainnet hides testnet orders', async t => {
+  const subject = 'anon:123e4567-e89b-42d3-a456-426614174000';
+  const sessionId = 'cs_test_older_solana';
+  activeAuth = {...auth, authSubject: subject, error: null,
+    reconcileProfile: async () => assert.fail('An unbound anonymous session must not merge orders')};
+  const session = {subject, refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000};
+  window.localStorage.setItem(anonymousSessionTestHooks.storageKey, JSON.stringify(session));
+  rememberStripeCheckoutStarted({sessionId, authSubject: subject, dropId: 'card_nft_2', createdAt: Date.now() - 600_000});
+  completeStripeCheckoutMarker({sessionId, authSubject: subject, completedAt: Date.now() - 600_000});
+  const firstPage: ShipmentHistoryPage = {
+    orders: Array.from({length: DEFAULT_SHIPMENT_PAGE_LIMIT}, (_, index) => ({dropId: DMX_STRIPE_DROP_ID,
+      deliveryId: index + 1, status: 'ready_to_ship', createdAt: 2_100 - index, items: [{kind: 'dude', refId: index + 1}]})),
+    nextCursor: {version: 1, owner: `anonymous:${subject}`, sortAtMs: 2_051,
+      documentPath: `drops/${DMX_STRIPE_DROP_ID}/deliveryOrders/50`},
+  };
+  const olderPage: ShipmentHistoryPage = {orders: [{dropId: 'card_nft_2', deliveryId: 51,
+    stripeCheckoutSessionId: sessionId, status: 'ready_to_ship', createdAt: 1_000, items: [{kind: 'box', refId: 1}]}],
+  nextCursor: null};
+  const historyRequests: ShipmentPageRequest[] = [];
+  mock.method(globalThis, 'fetch', async (input: unknown, init?: RequestInit) => {
+    const path = new URL(String(input), window.location.origin).pathname;
+    if (path === dmxSalePaths(1).config) return Response.json(mainnetSale);
+    if (path === dmxSalePaths(11155111).config) return Response.json(sepoliaSale);
+    if (path === '/api/auth/anonymous/session' || path === '/api/auth/dmx/session') return Response.json(session);
+    if (path === '/api/checkout/dmx/history') return Response.json({orders: firstPage.orders, nextCursor: null});
+    if (path === '/api/profile/shipment-presence') return Response.json({stripeSessionIds: [sessionId], deliveries: []});
+    if (path === '/api/profile/anonymous-stripe-delivery-history') {
+      const {shipmentsPage} = JSON.parse(String(init?.body)) as {shipmentsPage: ShipmentPageRequest};
+      assert.equal(shipmentsPage.limit, DEFAULT_SHIPMENT_PAGE_LIMIT);
+      historyRequests.push(shipmentsPage);
+      return Response.json(shipmentsPage.cursor ? olderPage : firstPage);
+    }
+    if (path === '/api/preorders/status') return Response.json({order: null, recoveries: [], nextRecoveryCursor: null});
+    assert.fail(`Unexpected request: ${path}`);
+  });
+  window.history.replaceState(null, '', '/divination_machina_x');
+  const client = new QueryClient({defaultOptions: {queries: {retry: false, gcTime: Infinity}}});
+  const page = fixture(t, undefined, client);
+  const view = render(page(mainnetDmxRoute));
+  await view.findByText('499 left');
+  const loadMore = await view.findByRole('button', {name: 'Load older shipments'});
+  assert.equal(view.container.querySelectorAll('.delivery-row').length, 0);
+  fireEvent.click(loadMore);
+  await waitFor(() => assert.equal(view.container.querySelectorAll('.delivery-row').length, 1));
+  assert.deepEqual(historyRequests.find(request => request.cursor)?.cursor, firstPage.nextCursor);
+  assert.equal(view.queryByRole('region', {name: 'DMX card orders'}), null);
+  assert.equal(view.queryByRole('img', {name: 'Card #1'}), null);
+  assert.equal(view.queryByRole('button', {name: 'Load older shipments'}), null);
+  window.history.replaceState(null, '', '/divination_machina_x_testnet');
+  view.rerender(page(sepoliaDmxRoute));
+  await view.findByRole('region', {name: 'DMX card orders'});
+  window.history.replaceState(null, '', '/');
+  await act(async () => { view.rerender(page(resolveAppRoute({pathname: '/'}))); });
+  const historyKey = ['shipmentHistory', JSON.stringify([subject, null, 'anonymous', subject])];
+  assert.equal(client.getQueryData<InfiniteData<ShipmentHistoryPage>>(historyKey)?.pages.length, 2);
+  assert.equal(view.container.querySelectorAll('.delivery-row').length, 51);
+});
 
 test('the existing mainnet DMX announcement accepts notifications pending activation and stays visible for unavailable or mismatched sale configurations', async t => {
   const {page, state, client, refreshMainnet} = saleFixture(t);

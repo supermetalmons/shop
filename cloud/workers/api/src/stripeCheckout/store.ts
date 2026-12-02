@@ -28,6 +28,7 @@ import {
 import { STRIPE_CHECKOUT_STATUS } from '../../../../../shared/stripeCheckoutSession.js';
 import { StripeCheckoutProcessingAttemptOwnershipCheckError } from './errors.js';
 import { enqueueStripeTerminalNotifications } from './notificationOutboxState.js';
+import { DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeAllocation } from '../../../../../shared/ethereum/dmxStripe.js';
 
 const STRIPE_MANUAL_REFUND_REASON = 'fulfillment_failed_after_payment';
 export const STRIPE_CHECKOUT_FULFILLMENT_MAX_ATTEMPTS = 2;
@@ -57,7 +58,8 @@ type StripeOffchainDeliveryOrderMarker = {
   metadataIds?: number[];
   receiptTx?: string | null;
 };
-export type StripeOffchainDeliveryOrderDraft = Omit<StripeOffchainDeliveryOrderDocumentInput, 'deliveryId'>;
+type WithoutDeliveryId<T> = T extends unknown ? Omit<T, 'deliveryId'> : never;
+export type StripeOffchainDeliveryOrderDraft = WithoutDeliveryId<StripeOffchainDeliveryOrderDocumentInput>;
 export type StripeOffchainDeliveryOrderResult =
   | { checkoutStatus: 'fulfilled'; deliveryId: number; created?: boolean }
   | { checkoutStatus: 'already_fulfilled'; deliveryId?: number }
@@ -153,6 +155,7 @@ function stripeCheckoutFulfillmentClearUpdate(): StripeCheckoutUpdate {
   return {
     ...stripeCheckoutFailureStateClearUpdate(),
     ...stripeCheckoutProcessingStateClearUpdate(),
+    dmxAllocationAttention: commerceFieldValue.delete(),
   };
 }
 
@@ -328,6 +331,11 @@ export async function startStripeCheckoutFulfillmentDocument(params: {
       processingStartedAt: commerceFieldValue.serverTimestamp(),
       processingAttemptCount: commerceFieldValue.increment(1),
       ...stripeCheckoutFailureStateClearUpdate(),
+      ...(checkoutData.fields.dmxAllocationAttention === true ? {
+        manualRefundReviewRequired: true,
+        manualRefundReviewReason: 'dmx_allocation_activation_attention',
+        lastFulfillmentError: checkoutData.fields.lastFulfillmentError,
+      } : {}),
       processingAttemptId,
       processingLeaseExpiresAt: commerceTimestamp(nowMs + STRIPE_CHECKOUT_PROCESSING_LEASE_MS),
       updatedAt: commerceFieldValue.serverTimestamp(),
@@ -340,6 +348,22 @@ type StripeCheckoutFulfillmentFailureMarkResult =
   | { status: 'failed' }
   | { status: 'already_fulfilled' }
   | { status: 'stale_processing_attempt' };
+
+export async function markDmxStripeAllocationAttention(commerce: StripeCheckoutCommerceContext,
+  checkoutKey: CommerceDocumentKey<'stripe_checkout'>, processingAttemptId: string, reason: string): Promise<boolean> {
+  return runCommerceTransaction(commerce, async tx => {
+    const checkout = await getStripeCheckout(tx, checkoutKey);
+    if (stripeCheckoutProcessingAttemptWriteStatus(checkout, processingAttemptId) !== 'current') return false;
+    if (checkout?.fields.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE) throw new Error('Invalid DMX attention marker.');
+    await updateStripeCheckout(tx, checkoutKey, {
+      dmxAllocationAttention: true,
+      manualRefundReviewRequired: true, manualRefundReviewReason: 'dmx_allocation_activation_attention',
+      lastFulfillmentError: { code: 'failed-precondition', message: reason },
+      updatedAt: commerceFieldValue.serverTimestamp(),
+    });
+    return true;
+  }, { shouldRetry: error => error.code === 'aborted' });
+}
 
 type StripeCheckoutFulfillmentRetryReleaseResult =
   | { status: 'released' }
@@ -408,6 +432,7 @@ export async function markStripeCheckoutFulfillmentFailed(
         lastFulfillmentError: error,
         manualRefundReviewRequired: true,
         manualRefundReviewReason: STRIPE_MANUAL_REFUND_REASON,
+        dmxAllocationAttention: commerceFieldValue.delete(),
         nextFulfillmentRetryAt: commerceFieldValue.delete(),
         ...stripeCheckoutProcessingStateClearUpdate(),
         updatedAt: commerceFieldValue.serverTimestamp(),
@@ -442,6 +467,13 @@ export function publishStripeOffchainDeliveryOrder(params: {
       params.processingAttemptId,
     );
     if (marker) {
+      if (order.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE) {
+        const stored = parseDmxStripeAllocation(marker.data.dmx);
+        if (marker.data.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE || !stored ||
+          JSON.stringify(stored) !== JSON.stringify(parseDmxStripeAllocation(order.dmx))) {
+          throw new Error('Stripe DMX order allocation conflicts with its existing delivery');
+        }
+      }
       const existingOrder = readStripeOffchainDeliveryOrderMarker(marker.data);
       if (existingOrder) {
         if (checkoutStatus === 'stale_processing_attempt') {
@@ -473,12 +505,13 @@ export function publishStripeOffchainDeliveryOrder(params: {
       return deliveryId ? { deliveryId, checkoutStatus } : { checkoutStatus };
     }
 
-    const stripeReceiptClaims = metadataIds.map((boxId, index) => ({
+    const stripeReceiptClaims = order.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE ? [] : metadataIds.map((boxId, index) => ({
       code: requireStripeReceiptClaimCode(claimCodes[index]),
       boxId,
       status: 'unclaimed',
     }));
-    const deliveryOrder = {
+    const deliveryOrder: StripeOffchainDeliveryOrderDocumentInput = order.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE
+      ? { ...order, deliveryId, metadataIds } : {
       ...order,
       deliveryId,
       metadataIds,
@@ -497,7 +530,7 @@ export function publishStripeOffchainDeliveryOrder(params: {
       ...buildStripeOffchainOrderMarkerDocument(deliveryOrder),
       createdAt: commerceFieldValue.serverTimestamp(),
     }));
-    for (const [index, claim] of stripeReceiptClaims.entries()) {
+    if (deliveryOrder.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE) for (const [index, claim] of stripeReceiptClaims.entries()) {
       await tx.create(claimKeys[index], stripeCheckoutWriteData({
         version: 1,
         namespace: STRIPE_RECEIPT_CLAIM_CODE_NAMESPACE,
@@ -507,7 +540,7 @@ export function publishStripeOffchainDeliveryOrder(params: {
         owner: order.owner,
         ownerKind: order.ownerKind,
         ...(order.authSubject ? { authSubject: order.authSubject } : {}),
-        receiptOwner: order.receiptOwner,
+        receiptOwner: deliveryOrder.receiptOwner,
         boxId: claim.boxId,
         ...(order.variantKey ? { variantKey: order.variantKey } : {}),
         offchainOrderHash: order.orderHashHex,

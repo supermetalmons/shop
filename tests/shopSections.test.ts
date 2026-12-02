@@ -209,6 +209,16 @@ test('shipment rows preserve retained-data warnings and keyboard image viewing',
   assert.equal(view.queryByRole('button', { name: /^View / }), null);
   assert.equal(view.queryByRole('img'), null);
 
+  view.rerender(createElement(ShopShipmentsSection, { ...props,
+    deliveryOrders: [{dropId: 'divination_machina_x_testnet', deliveryId: 9, status: 'ready_to_ship',
+      items: [{kind: 'dude', refId: 777}]}],
+    getDropContent: () => assert.fail('DMX must not use a Solana content descriptor'),
+  }));
+  assert.ok(view.getByText('Divination Machina X'));
+  assert.ok(view.getByText('Card #777'));
+  assert.equal(view.getByRole('img', {name: 'Card #777'}).getAttribute('src'), 'https://cdn.lil.org/nft/dmx/cards/777.png');
+  assert.equal(view.queryByRole('button', {name: /Claim/}), null);
+
   view.rerender(createElement(ShopShipmentsSection, { ...props, shipmentsSectionReady: false, shipmentsEmptyContent: 'Loading shipments…' }));
   assert.equal(view.queryByRole('button', { name: /^View / }), null);
   const hiddenPlaceholder = view.container.querySelector('.empty-state--hidden');

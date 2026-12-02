@@ -1,4 +1,5 @@
 import type { StripeCheckoutIdentity } from '../../../../shared/checkoutIdentity.js';
+import type { DmxStripeAllocation } from '../../../../shared/ethereum/dmxStripe.js';
 import type {
   ADMIN_IRL_REDEEM_DELIVERY_ORDER_SOURCE,
   STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE,
@@ -28,7 +29,7 @@ export type PreparedDeliveryOrderCreate = {
   createdAt: ServerTimestamp;
 };
 
-export type StripeDeliveryOrderFields<Address extends Record<string, unknown> = CommerceDocumentData> = StripeCheckoutIdentity & {
+type SolanaStripeDeliveryOrderFields<Address extends Record<string, unknown> = CommerceDocumentData> = StripeCheckoutIdentity & {
   authSubject?: string;
   dropId: string;
   source: typeof STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE;
@@ -50,6 +51,20 @@ export type StripeDeliveryOrderFields<Address extends Record<string, unknown> = 
   stripeReceiptClaimsByBoxId?: Record<string, ReceiptClaim>;
   stripeReceiptClaim?: ReceiptClaim;
 };
+
+export type DmxStripeDeliveryOrderFields<Address extends Record<string, unknown> = CommerceDocumentData> =
+  Omit<SolanaStripeDeliveryOrderFields<Address>, 'receiptOwner' | 'items' | 'receiptsMinted' |
+    'stripeReceiptClaimsByBoxId' | 'stripeReceiptClaim' | 'fulfillmentMode' | 'dmx'> & {
+    ownerKind: 'anonymous';
+    authSubject: string;
+    fulfillmentMode: 'dmx_physical';
+    dmx: DmxStripeAllocation;
+    items: Array<{ kind: 'dude'; refId: number }>;
+    receiptsMinted: 0;
+  };
+
+export type StripeDeliveryOrderFields<Address extends Record<string, unknown> = CommerceDocumentData> =
+  SolanaStripeDeliveryOrderFields<Address> | DmxStripeDeliveryOrderFields<Address>;
 
 export type StripeDeliveryOrderCreate = StripeDeliveryOrderFields & ReadyOrderTimestamps;
 

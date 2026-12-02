@@ -103,6 +103,7 @@ test('native Sepolia signing fence attests an empty journal and rolls back reser
   try {
     const ready = () => f.run<DmxClaimFenceReadiness>('readiness', reserved, name);
     assert.deepEqual(await ready(), {...DMX_CLAIM_FENCE, sponsorshipEnabled: true, relayerAddress: PAYER, signedReservedPending: 0, chainRecoveryRequired: 0,
+      paidAllocationVersion: 1, paidAllocatedPending: 0,
       latestNonce: '0', pendingNonce: '0', pendingOccupancySha256: pendingOccupancyDigest('0', '0', []), journalNextNonce: null, nonceStatus: 'ready'});
     const denied = await f.run<TarotBackendClaim>('claim', reserved, name);
     assert.equal(denied.state, 'failed'); assert.equal(denied.transactionHash, null);

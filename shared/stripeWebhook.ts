@@ -1,4 +1,6 @@
 import type { MintSelectionConfig, SolanaCluster } from './deploymentCore.ts';
+import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeIdentity,
+  type DmxStripeCheckoutProduct, type DmxStripeIdentity } from './ethereum/dmxStripe.ts';
 import {
   classifyStripeCheckoutKind,
   STRIPE_UNIT_AMOUNT_CENTS_MAX,
@@ -33,6 +35,8 @@ export type StripeCheckoutDocumentData = StripeCheckoutIdentity & {
   livemode: boolean;
   status: string;
   deliveryId?: number;
+  dmx?: DmxStripeIdentity;
+  fulfillmentMode?: typeof DMX_STRIPE_FULFILLMENT_MODE;
 };
 
 export type StripeWebhookDrop = {
@@ -42,6 +46,7 @@ export type StripeWebhookDrop = {
   mintSelection?: MintSelectionConfig;
   salesMode?: unknown;
 };
+export type StripeWebhookProduct = StripeWebhookDrop | Pick<DmxStripeCheckoutProduct, 'kind' | 'dropId' | 'chainId'>;
 
 export type StripeWebhookSession = {
   id: string;
@@ -81,7 +86,7 @@ export type StripeWebhookAction =
     }
   | {
       kind: 'enqueue';
-      checkoutKind: StripeCheckoutKind;
+      checkoutKind: StripeCheckoutKind | typeof DMX_STRIPE_FULFILLMENT_MODE;
       dropId: string;
       eventId: string;
       eventType: StripeCheckoutFulfillmentEventType;
@@ -172,6 +177,9 @@ function normalizeVariantKey(
 }
 
 function sessionSnapshot(session: StripeWebhookSession): StripeWebhookSession {
+  const metadata = isDmxStripeFulfillmentSession(session)
+    ? Object.fromEntries(Object.entries(session.metadata).filter(([key]) => !['owner', 'ownerKind', 'authSubject'].includes(key)))
+    : session.metadata;
   return {
     id: session.id,
     livemode: session.livemode,
@@ -182,7 +190,7 @@ function sessionSnapshot(session: StripeWebhookSession): StripeWebhookSession {
     ...(session.amount_total === undefined ? {} : { amount_total: session.amount_total }),
     ...(session.total_details === undefined ? {} : { total_details: session.total_details }),
     ...(session.currency === undefined ? {} : { currency: session.currency }),
-    metadata: session.metadata,
+    metadata,
   };
 }
 
@@ -190,6 +198,20 @@ export function isStripeOffchainFulfillmentSession(
   session: { metadata?: Record<string, unknown> | null } | null | undefined,
 ): boolean {
   return normalizedString(session?.metadata?.fulfillmentMode) === STRIPE_OFFCHAIN_FULFILLMENT_MODE;
+}
+
+export function isDmxStripeFulfillmentSession(
+  session: { metadata?: Record<string, unknown> | null } | null | undefined,
+): boolean {
+  return normalizedString(session?.metadata?.fulfillmentMode) === DMX_STRIPE_FULFILLMENT_MODE;
+}
+
+export function validateDmxStripeSessionIdentity(metadata: Record<string, unknown>, dmx: DmxStripeIdentity): void {
+  const scope = parseDmxStripeIdentity({ ...metadata, chainId: Number(metadata.chainId) });
+  if (!scope || scope.collectionAddress !== dmx.collectionAddress || scope.controllerAddress !== dmx.controllerAddress ||
+    metadata.dropId !== DMX_STRIPE_DROP_ID || metadata.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE) {
+    throw new Error('Stripe DMX checkout deployment does not match its order');
+  }
 }
 
 export function validateStripeCheckoutDocumentData(params: {
@@ -210,7 +232,8 @@ export function validateStripeCheckoutDocumentData(params: {
   };
 
   requireString(checkout.sessionId, params.sessionId, 'session id');
-  requireString(checkout.fulfillmentMode, STRIPE_OFFCHAIN_FULFILLMENT_MODE, 'fulfillment mode');
+  const isDmx = checkout.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE;
+  requireString(checkout.fulfillmentMode, isDmx ? DMX_STRIPE_FULFILLMENT_MODE : STRIPE_OFFCHAIN_FULFILLMENT_MODE, 'fulfillment mode');
   requireString(checkout.dropId, params.dropId, 'drop id');
   const expectedVariantKey = normalizedString(params.variantKey);
   const checkoutVariantKey = normalizedString(checkout.variantKey);
@@ -239,9 +262,14 @@ export function validateStripeCheckoutDocumentData(params: {
   }
 
   const identity = normalizeStripeCheckoutIdentity(checkout);
+  const dmx = isDmx ? parseDmxStripeIdentity(checkout.dmx) : null;
+  if (isDmx && (!dmx || params.dropId !== DMX_STRIPE_DROP_ID || expectedLivemode || identity.ownerKind !== 'anonymous' || expectedVariantKey)) {
+    throw new Error('App-created Stripe checkout has invalid DMX identity');
+  }
   const deliveryId = positiveIntegerOrNull(checkout.deliveryId);
   return {
     ...identity,
+    ...(dmx ? { dmx, fulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE } : {}),
     ...(expectedVariantKey ? { variantKey: expectedVariantKey } : {}),
     quantity,
     unitAmountCents,
@@ -253,7 +281,7 @@ export function validateStripeCheckoutDocumentData(params: {
 
 export function resolveStripeWebhookAction(
   event: StripeWebhookEvent,
-  getDrop: (dropId: string) => StripeWebhookDrop | undefined,
+  getDrop: (dropId: string) => StripeWebhookProduct | undefined,
 ): StripeWebhookAction {
   const eventId = normalizedString(event.id);
   const eventType = normalizedString(event.type);
@@ -264,13 +292,27 @@ export function resolveStripeWebhookAction(
 
   const session = event.data?.object;
   const sessionId = requireSessionId(session?.id);
-  if (!isStripeOffchainFulfillmentSession(session)) {
+  if (!isStripeOffchainFulfillmentSession(session) && !isDmxStripeFulfillmentSession(session)) {
     return { kind: 'ignored', reason: 'not_app_fulfillment', eventId, eventType, sessionId };
   }
   const dropId = normalizedString(session.metadata?.dropId);
   if (!dropId) throw new Error('Stripe checkout session is missing off-chain fulfillment metadata');
   const drop = getDrop(dropId);
   if (!drop || drop.dropId !== dropId) throw new Error(`Unsupported dropId: ${dropId}`);
+  if ('kind' in drop && drop.kind === DMX_STRIPE_FULFILLMENT_MODE) {
+    const identity = parseDmxStripeIdentity({ ...session.metadata, chainId: Number(session.metadata.chainId) });
+    if (!identity) throw new Error('Stripe DMX checkout deployment is invalid');
+    validateDmxStripeSessionIdentity(session.metadata, identity);
+    if (session.livemode || drop.chainId !== 11155111) throw new Error('Stripe DMX checkout must use test mode');
+    if (session.metadata.variantKey) throw new Error('Stripe DMX checkout does not support variants');
+    if (eventType === 'checkout.session.completed' && session.payment_status !== 'paid') {
+      return { kind: 'awaiting_payment', dropId, eventId, eventType, expectedSecretScope: 'devnet', sessionId };
+    }
+    return { kind: 'enqueue', checkoutKind: DMX_STRIPE_FULFILLMENT_MODE, dropId, eventId, eventType,
+      expectedLivemode: false, expectedSecretScope: 'devnet', session, sessionId };
+  }
+  if (isDmxStripeFulfillmentSession(session)) throw new Error('Invalid Stripe DMX checkout product');
+  if (!('solanaCluster' in drop)) throw new Error('Invalid Stripe checkout product');
   const expectedSecretScope = drop.solanaCluster === 'devnet' ? 'devnet' : 'mainnet';
   if (drop.solanaCluster !== 'devnet' && drop.solanaCluster !== 'mainnet-beta') {
     throw new Error('Stripe checkout is only enabled for devnet and mainnet drops');
@@ -314,6 +356,15 @@ export function stripeWebhookTransition(
     sessionId: action.sessionId,
     ...(action.variantKey ? { variantKey: action.variantKey } : {}),
   });
+  if (checkoutData.dmx) {
+    validateDmxStripeSessionIdentity(action.session.metadata, checkoutData.dmx);
+    const sessionIdentity = normalizeStripeCheckoutIdentity(action.session.metadata);
+    if (sessionIdentity.owner !== checkoutData.owner || sessionIdentity.ownerKind !== checkoutData.ownerKind) {
+      throw new Error('Stripe DMX checkout owner does not match its order');
+    }
+  } else if (action.checkoutKind === DMX_STRIPE_FULFILLMENT_MODE) {
+    throw new Error('Stripe DMX checkout fulfillment mode does not match its order');
+  }
   const seenFields = { lastStripeWebhookEventId: action.eventId };
   if (checkoutData.status === STRIPE_CHECKOUT_STATUS.FULFILLED) {
     return {

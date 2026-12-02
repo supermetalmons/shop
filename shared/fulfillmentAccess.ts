@@ -1,5 +1,7 @@
 import { DEPLOYMENT_DROPS } from './deploymentRegistry.ts';
 import { ETHEREUM_111K_DROP_ID } from './ethereum/protocol.ts';
+import { DMX_STRIPE_DROP_ID } from './ethereum/dmxStripe.ts';
+import { fulfillmentProductForDrop } from './fulfillmentProducts.ts';
 
 export type ShipperFulfillmentAccessConfig = Readonly<{
   wallet: string;
@@ -59,7 +61,7 @@ export const STAFF_WALLET_ADDRESSES: readonly string[] = Object.freeze(Array.fro
 const STAFF_WALLET_ADDRESS_SET = new Set(STAFF_WALLET_ADDRESSES);
 
 export function isSupportedFulfillmentDrop(dropId: string): boolean {
-  return dropId === ETHEREUM_111K_DROP_ID || Object.hasOwn(DEPLOYMENT_DROPS, dropId);
+  return fulfillmentProductForDrop(dropId) !== undefined;
 }
 
 export function isStaffWalletAddress(wallet: string | null | undefined): boolean {
@@ -111,7 +113,7 @@ export function walletHasFulfillmentDropAccess(
 ): boolean {
   if (!wallet) return false;
   if (isMainnetOnlyStaffWallet(wallet) && !MAINNET_FULFILLMENT_DROP_IDS.includes(dropId)) return false;
-  if (dropId === ETHEREUM_111K_DROP_ID && wallet !== ETHEREUM_FULFILLMENT_ADMIN_WALLET) return false;
+  if ((dropId === ETHEREUM_111K_DROP_ID || dropId === DMX_STRIPE_DROP_ID) && wallet !== ETHEREUM_FULFILLMENT_ADMIN_WALLET) return false;
   if (walletHasAdminAccess(wallet, adminWallets)) return true;
   const grants = shipperDropIdsByWallet.get(wallet);
   return Boolean(grants && dropGrantsInclude(grants, dropId));
@@ -143,11 +145,7 @@ export function allowedFulfillmentDropIdsForWallet(
   if (isMainnetOnlyStaffWallet(wallet)) {
     return allowedDropIds.filter((dropId) => MAINNET_FULFILLMENT_DROP_IDS.includes(dropId));
   }
-  if (
-    allowedDropIds.includes(ETHEREUM_111K_DROP_ID) &&
-    !walletHasFulfillmentDropAccess(wallet, ETHEREUM_111K_DROP_ID, adminWallets, shipperDropIdsByWallet)
-  ) {
-    return allowedDropIds.filter((dropId) => dropId !== ETHEREUM_111K_DROP_ID);
-  }
-  return allowedDropIds;
+  const denied = new Set(allowedDropIds.filter(dropId => (dropId === ETHEREUM_111K_DROP_ID || dropId === DMX_STRIPE_DROP_ID) &&
+    !walletHasFulfillmentDropAccess(wallet, dropId, adminWallets, shipperDropIdsByWallet)));
+  return denied.size ? allowedDropIds.filter(dropId => !denied.has(dropId)) : allowedDropIds;
 }

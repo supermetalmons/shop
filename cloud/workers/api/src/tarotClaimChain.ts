@@ -13,7 +13,7 @@ import { cancelResponseBody, readBoundedResponseJson } from './boundedResponse.j
 import { EthereumApiError } from './ethereumError.js';
 import { createEthereumProviderAttempt, RpcProviderError, type EthereumProviderEnvironment } from './ethereumProvider.js';
 import { ethereumRpc } from './ethereumRuntime.js';
-import { confirmTarotClaim, createTarotAuthorization, requireTarotCodeHash, tarotConfig, tarotSigner, tarotState,
+import { confirmTarotClaim, createTarotAuthorization, requireClaimSigningAllowed, requireTarotCodeHash, tarotConfig, tarotSigner, tarotState,
   type TarotContext, type TarotEnvironment } from './tarotClaimSupport.js';
 import type { TarotClaimAttempt, TarotClaimChain, TarotClaimInput, TarotClaimScope, TarotSignedClaim } from './tarotClaimRelayer.js';
 
@@ -187,6 +187,7 @@ export function createTarotClaimChain(env: TarotRelayerEnvironment, dependencies
     requireSponsorship(env, input.chainId);
     const read = context(input);
     await requireTarotCodeHash(read, input.tokenId, input.codeHash);
+    await requireClaimSigningAllowed(read, input.tokenId);
     if (relayerAccount(env, input.chainId).address.toLowerCase() === tarotSigner(read)?.address) {
       throw new EthereumApiError('failed-precondition', 'Backend claiming is temporarily unavailable.', { kind: 'relayer-configuration' });
     }
@@ -217,6 +218,7 @@ export function createTarotClaimChain(env: TarotRelayerEnvironment, dependencies
       const recipient = address(input.recipient);
       const account = relayerAccount(env, input.chainId);
       await requireTarotCodeHash(read, input.tokenId, input.codeHash);
+      const paidAllocation = await requireClaimSigningAllowed(read, input.tokenId);
       if (account.address.toLowerCase() === tarotSigner(read)?.address) {
         throw new EthereumApiError('failed-precondition', 'Backend claiming is temporarily unavailable.', { kind: 'relayer-configuration' });
       }
@@ -254,7 +256,8 @@ export function createTarotClaimChain(env: TarotRelayerEnvironment, dependencies
       const rawTransaction = await account.signTransaction({ type: 'eip1559', chainId: input.chainId, nonce: Number(nonceValue),
         to: input.contractAddress as Hex, data, value: 0n, gas, maxFeePerGas, maxPriorityFeePerGas });
       return { rawTransaction, transactionHash: keccak256(rawTransaction), nonce,
-        authorizationDeadline: authorization.deadline, maximumFeeWei: maximumFeeWei.toString(), relayerAddress: account.address.toLowerCase() };
+        authorizationDeadline: authorization.deadline, maximumFeeWei: maximumFeeWei.toString(), relayerAddress: account.address.toLowerCase(),
+        ...(paidAllocation ? { paidAllocation } : {}) };
     },
     async inspect(attempt) {
       const { data } = await signedData(attempt);
@@ -271,6 +274,11 @@ export function createTarotClaimChain(env: TarotRelayerEnvironment, dependencies
         throw expirationError;
       }
       await requireTarotCodeHash(read, attempt.tokenId, attempt.codeHash);
+      const paidAllocation = await requireClaimSigningAllowed(read, attempt.tokenId);
+      if (paidAllocation?.controllerAddress !== attempt.signed.paidAllocation?.controllerAddress ||
+        paidAllocation?.orderId !== attempt.signed.paidAllocation?.orderId) {
+        throw new EthereumApiError('failed-precondition', 'This paid claim allocation is no longer valid.');
+      }
       const { authorizationSigner } = await signedData(attempt);
       if (relayerAccount(env, attempt.chainId).address.toLowerCase() !== attempt.signed.relayerAddress) return unavailable();
       const current = await tarotState(read, attempt.tokenId);

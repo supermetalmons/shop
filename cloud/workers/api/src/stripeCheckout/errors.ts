@@ -18,6 +18,13 @@ export class StripeCheckoutFulfillmentError extends Error {
   }
 }
 
+export class StripeCheckoutFulfillmentPendingError extends StripeCheckoutFulfillmentError {
+  constructor() {
+    super('aborted', 'The paid order allocation is still being confirmed.');
+    this.name = 'StripeCheckoutFulfillmentPendingError';
+  }
+}
+
 export class StripeCheckoutProcessingAttemptOwnershipCheckError extends Error {
   readonly cause?: unknown;
 

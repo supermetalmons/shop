@@ -19,6 +19,7 @@ import { parseShipStationPackage } from './shipstationPackage.ts';
 import { normalizeStripeCheckoutIdentity } from './checkoutIdentity.ts';
 import { normalizeStripeReceiptClaimCode } from './stripeReceiptClaims.ts';
 import { formatAddressLocality } from './addressFormatting.ts';
+import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeAllocation } from './ethereum/dmxStripe.ts';
 
 const ADMIN_IRL_REDEEM_LABEL = 'Redeemed for IRL';
 
@@ -130,6 +131,9 @@ export function fulfillmentOrderFromRecord(
   const deliveryId = positiveInteger(order.deliveryId ?? documentId);
   if (deliveryId === null) return null;
   const source = optionalString(order.source);
+  const dmx = options.dropId === DMX_STRIPE_DROP_ID && source === STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE &&
+    order.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE ? parseDmxStripeAllocation(order.dmx) : null;
+  if (options.dropId === DMX_STRIPE_DROP_ID && !dmx) return null;
   const ethereumTransaction: FulfillmentOrder['ethereumTransaction'] = source === 'ethereum' &&
     (order.chainId === 11155111 || order.chainId === 31337) &&
     typeof order.deliverySignature === 'string' && /^0x[0-9a-fA-F]{64}$/.test(order.deliverySignature)
@@ -177,6 +181,10 @@ export function fulfillmentOrderFromRecord(
   };
 
   const items = Array.isArray(order.items) ? order.items : [];
+  if (dmx && (items.length !== dmx.cardIds.length || items.some(value => {
+    const item = record(value);
+    return item?.kind !== 'dude' || typeof item.refId !== 'number' || !dmx.cardIds.includes(item.refId);
+  }) || new Set(items.map(value => record(value)?.refId)).size !== dmx.cardIds.length)) return null;
   const boxItems = items.flatMap((value) => {
     const item = record(value);
     const boxId = item?.kind === 'box' ? positiveInteger(item.refId) : null;
@@ -252,6 +260,7 @@ export function fulfillmentOrderFromRecord(
     deliveryId,
     owner: optionalString(order.owner) || '',
     source,
+    ...(dmx ? { dmx, fulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE } : {}),
     ...(ethereumTransaction ? { ethereumTransaction } : {}),
     ...(source === STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE && options.stripeChargeback === true
       ? { stripeChargeback: true }
@@ -330,7 +339,9 @@ function firstErrorLine(value: unknown): string | undefined {
 
 export function isManualReviewCheckout(value: unknown): boolean {
   const checkout = record(value);
-  return checkout?.manualRefundReviewRequired === true && checkout.status === 'fulfillment_failed';
+  return checkout?.manualRefundReviewRequired === true && (checkout.status === 'fulfillment_failed' ||
+    checkout.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE && checkout.dmxAllocationAttention === true &&
+    (checkout.status === 'fulfillment_pending' || checkout.status === 'processing'));
 }
 
 export function manualReviewCheckoutFromRecord(args: {

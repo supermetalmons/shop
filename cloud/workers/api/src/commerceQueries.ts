@@ -181,7 +181,10 @@ export function manualReviewCheckoutsQuery(args: ManualReviewCheckoutsQueryArgs)
         AND manual_refund_review_required = 1
         AND EXISTS (SELECT 1 FROM commerce_stripe_checkout_state AS checkout_state
           WHERE checkout_state.document_path = commerce_documents.document_path
-            AND checkout_state.status = 'fulfillment_failed')
+            AND (checkout_state.status = 'fulfillment_failed' OR
+              (checkout_state.status IN ('fulfillment_pending', 'processing') AND
+                json_extract(document_json, '$.fulfillmentMode') = 'dmx_physical' AND
+                json_type(document_json, '$.dmxAllocationAttention') = 'true')))
         AND json_type(document_json, '$.manualRefundReviewRequired') = 'true'
         AND length(CAST(manual_review_session_id AS BLOB)) <= 256
         AND length(CAST(document_path AS BLOB)) <= 512${cursor === undefined ? '' : `
@@ -316,6 +319,7 @@ export function deliveryRecoveryPageQuery(args: DeliveryRecoveryPageQuery): Comm
 export function deliveryOrdersByOwnerQuery(args: Readonly<{
   owner: string;
   limit: number;
+  excludeDropId?: string;
 }>): CommerceSqlQuery {
   return {
     sql: `SELECT ${qualifiedDocumentColumns('document')},
@@ -324,9 +328,10 @@ export function deliveryOrdersByOwnerQuery(args: Readonly<{
         LEFT JOIN commerce_document_path_revisions AS path_revision
           ON path_revision.document_path = document.document_path
         WHERE document.document_kind = 'delivery_order' AND document.owner = ?
+        ${args.excludeDropId === undefined ? '' : 'AND document.drop_id <> ?'}
         ORDER BY document.document_path ASC
         LIMIT ?`,
-    bindings: [args.owner, args.limit],
+    bindings: [args.owner, ...(args.excludeDropId === undefined ? [] : [args.excludeDropId]), args.limit],
   };
 }
 

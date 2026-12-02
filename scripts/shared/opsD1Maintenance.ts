@@ -45,6 +45,7 @@ export const OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS = {
     OPS_EXPIRY_CLEANUP_STATEMENTS.anonymousAuthSessions,
     'anonymous-auth session cleanup',
   ),
+  dmxGuestSessions: expiryCleanupQueryPlanSpec(OPS_EXPIRY_CLEANUP_STATEMENTS.dmxGuestSessions, 'DMX guest session cleanup'),
   staffAuthSessions: expiryCleanupQueryPlanSpec(
     OPS_EXPIRY_CLEANUP_STATEMENTS.staffAuthSessions,
     'staff-auth session cleanup',
@@ -541,6 +542,7 @@ export function readRemoteOpsD1Integrity(
 ): OpsD1IntegrityReport {
   const {
     anonymousAuthSessionsQueryPlan,
+    dmxGuestSessionsQueryPlan,
     miNoteAuthSessionsQueryPlan,
     miNoteAuthChallengesQueryPlan,
     staffAuthSessionsQueryPlan,
@@ -556,6 +558,7 @@ export function readRemoteOpsD1Integrity(
     anonymousAuthSessionCounts: 'SELECT COUNT(*) AS anonymous_auth_session_count FROM anonymous_auth_sessions',
     anonymousAuthSessionExpiryIndexColumns: 'PRAGMA index_info(anonymous_auth_sessions_expires_at_ms)',
     anonymousAuthSessionsQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.anonymousAuthSessions.sql,
+    dmxGuestSessionsQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.dmxGuestSessions.sql,
     staffAuthSessionsQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.staffAuthSessions.sql,
     staffAuthChallengesQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.staffAuthChallenges.sql,
     rateLimitBucketsQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.rateLimitBuckets.sql,
@@ -604,6 +607,7 @@ export function readRemoteOpsD1Integrity(
     ...rows,
     expiryCleanupQueryPlans: {
       anonymousAuthSessions: anonymousAuthSessionsQueryPlan,
+      dmxGuestSessions: dmxGuestSessionsQueryPlan,
       miNoteAuthSessions: miNoteAuthSessionsQueryPlan,
       miNoteAuthChallenges: miNoteAuthChallengesQueryPlan,
       staffAuthSessions: staffAuthSessionsQueryPlan,

@@ -1244,6 +1244,7 @@ test('buildStripeOffchainDeliveryOrderDocument shapes fulfillment UI fields', ()
   assert.equal(doc.owner, 'anonymous:anon_uid_123');
   assert.equal(doc.ownerKind, STRIPE_CHECKOUT_OWNER_KIND_ANONYMOUS);
   assert.equal(doc.authSubject, 'anon_uid_123');
+  assert.ok('receiptOwner' in doc);
   assert.equal(doc.receiptOwner, pubkey(90).toBase58());
   assert.equal(doc.quantity, 1);
   assert.deepEqual(doc.metadataIds, [16]);
@@ -1328,6 +1329,7 @@ test('buildStripeOffchainDeliveryOrderDocument shapes multi-item receipt claims'
   });
 
   const marker = buildStripeOffchainOrderMarkerDocument(input);
+  assert.ok('stripeReceiptClaimCodesByBoxId' in marker);
   assert.equal(marker.quantity, 3);
   assert.equal(marker.firstMetadataId, 16);
   assert.deepEqual(marker.metadataIds, [16, 17, 18]);

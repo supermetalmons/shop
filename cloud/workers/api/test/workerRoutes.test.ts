@@ -32,6 +32,8 @@ const EXPECTED_EXACT_ROUTES = [
   ['/mi-note-cards', 'mi-note', true, 'optional', false, 'profile', '/mi-note-cards'],
   ['/internal/notifications/enqueue', 'none', false, 'optional', false, 'internal', '/internal/notifications/enqueue'],
   ['/checkout/session', 'profile', true, 'optional', true, 'profile', '/checkout/session'],
+  ['/checkout/dmx/orders', 'profile', true, 'optional', false, 'profile', '/checkout/dmx/orders'],
+  ['/checkout/dmx/history', 'profile', true, 'skip', false, 'profile', '/checkout/dmx/history'],
   ['/webhooks/stripe', 'none', false, 'optional', true, 'stripe-webhook', '/webhooks/stripe'],
   ['/admin/stripe-chargebacks/backfill', 'profile', true, 'required', true, 'profile', '/admin/stripe-chargebacks/backfill'],
   ['/claims/irl/prepare', 'profile', true, 'optional', true, 'profile', '/claims/irl/prepare'],
@@ -52,6 +54,7 @@ const EXPECTED_EXACT_ROUTES = [
   ['/rpc/devnet', 'rpc', false, 'skip', false, 'rpc', '/rpc/devnet'],
   ['/auth/anonymous/session', 'profile', false, 'optional', false, 'profile', '/auth/anonymous/session'],
   ['/auth/anonymous/logout', 'profile', false, 'optional', false, 'profile', '/auth/anonymous/logout'],
+  ['/auth/dmx/session', 'profile', false, 'optional', false, 'profile', '/auth/dmx/session'],
   ['/staff/auth/challenge', 'staff-auth', false, 'skip', false, 'profile', '/staff/auth/challenge'],
   ['/staff/auth/session', 'staff-auth', false, 'skip', false, 'profile', '/staff/auth/session'],
   ['/staff/auth/refresh', 'staff-auth', false, 'skip', false, 'profile', '/staff/auth/refresh'],
@@ -177,6 +180,9 @@ test('route CORS policies preserve preflight, response, and error headers across
   const cases: Array<{ path: string; methods: string; headers: string; partner: boolean; partnerMethods?: string;
     partnerHeaders?: string; legacyMons?: boolean }> = [
     { path: '/profile/state', methods: 'POST, OPTIONS', headers: profileHeaders, partner: false },
+    { path: '/checkout/dmx/orders', methods: 'POST, OPTIONS', headers: profileHeaders, partner: false },
+    { path: '/checkout/dmx/history', methods: 'POST, OPTIONS', headers: profileHeaders, partner: false },
+    { path: '/auth/dmx/session', methods: 'POST, OPTIONS', headers: profileHeaders, partner: false },
     { path: '/staff/auth/challenge', methods: 'POST, OPTIONS', headers: profileHeaders, partner: false },
     { path: '/mi-note-cards', methods: 'GET, POST, OPTIONS', headers: `${profileHeaders}, X-Mi-Note-Session`, partner: false },
     { path: '/ethereum/profile', methods: 'GET, POST, OPTIONS', headers: `${profileHeaders}, X-Mons-Ethereum-Session`, partner: false },

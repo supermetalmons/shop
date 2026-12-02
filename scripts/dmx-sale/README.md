@@ -1,5 +1,11 @@
 # DMX card sale
 
+For the Sepolia V2 controller and walletless Stripe purchases, use the
+[replacement runbook](./REPLACEMENT.md) and
+[current release evidence](../../releases/dmx-sale-sepolia-v2/README.md).
+The replacement preserves the existing collection and original physical-card
+claim links. Paid allocations reactivate only their assigned links after finality.
+
 The mainnet storefront at `/divination_machina_x` keeps **Soon** and **Notify Me** before opening. At release, set `ETHEREUM_DMX_MAINNET_SALE_ADDRESS` and `ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH` from the verified controller deployment receipt. Both default to empty.
 
 During a pause, buyers can connect to view their cards and recover pending purchases. On a fresh browser, the API verifies that the controller's pool has shrunk since deployment. A browser with a recorded opening or checkout for that controller can also recover while historical RPC reads are unavailable. Only a current open sale can accept a new purchase.
@@ -16,9 +22,17 @@ Use a plan directory containing `unsigned-transactions.json`, `preparation-evide
 
 The command starts its own loopback Anvil process and filters upstream RPC to reads. On the fork it funds and impersonates the admin, replays the preparation transactions, verifies the controller owns the collection while the sale is closed and unpriced, then sets an illustrative price and buys two cards in one transaction. It verifies both card owners and both NFC receipt owners, and prints the local RPC URL, buyer, transaction hash and inventory IDs. Each run writes a new observation under `.cache/dmx-sale/mainnet-fork-*/rehearsal.json`. Use Ctrl-C to stop a retained fork. Real deployment requires a fresh mainnet reserve, nonce and fee check and separate authorization.
 
-## Sepolia sale
+## Original Sepolia sale (V1)
 
-The sale uses the existing Sepolia v3 DMX collection and the 499 IDs frozen at launch. The Sepolia release includes the full reservation set and its SHA-256 digest. On Sepolia, 499 scoped NFC credentials are disabled. The pool includes only unissued initial cards after the signature drain. The other 278 NFC credentials continue to work. The buyer pays 0.001 Sepolia ETH per card, receives their cards in the purchase transaction, and the controller retains the paired NFC receipts. [Reserved IDs](../../releases/dmx-sale-sepolia-v1/reserved-ids.json) · [Deployment evidence](../../releases/dmx-sale-sepolia-v1/deployment.json)
+The original sale used the Sepolia v3 DMX collection and 499 IDs frozen at launch.
+Its release includes the full reservation set and SHA-256 digest. All 499 scoped
+NFC credentials were disabled, while the other 278 remained active. The pool
+included only unissued initial cards after the signature drain. Native buyers
+paid 0.001 Sepolia ETH per card and received their cards while the controller
+retained the paired NFC receipts. V1 is now closed; its retained receipts and
+proceeds remain in place. Use the V2 runbook for current operations.
+[Original reserved IDs](../../releases/dmx-sale-sepolia-v1/reserved-ids.json) ·
+[Original deployment evidence](../../releases/dmx-sale-sepolia-v1/deployment.json)
 
 Keep the public sale reservation list when retiring the v3 collection. The API signing fence pins the original collection address and checks that list against its recorded digest.
 

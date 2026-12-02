@@ -1,4 +1,5 @@
 import { resolveDropMaxFigureId } from '../../shared/dropFigureIds';
+import { DMX_STRIPE_DROP_ID } from '../../shared/ethereum/dmxStripe';
 import type {
   AdminIrlRedeemFinalizeResult,
   AdminIrlRedeemPreparedTxResponse,
@@ -634,6 +635,7 @@ export function createCommerceApiClient(
       credential,
       {
         headers: { [STRIPE_CHECKOUT_OPERATION_HEADER]: operationId },
+        ...(args.dropId === DMX_STRIPE_DROP_ID ? { dmxGuestIdentity: true } : {}),
         ...(onCredential ? { onCredential } : {}),
         replaySafe: true,
       },

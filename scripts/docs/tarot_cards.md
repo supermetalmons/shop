@@ -47,9 +47,16 @@ not migrated; retiring a deployment does not erase its onchain history.
 ## Contract operations
 
 The [Sepolia public sale guide](../dmx-sale/README.md) covers the controller for
-`/divination_machina_x_testnet`. A public purchase delivers cards to the buyer
+`/divination_machina_x_testnet`. A native ETH purchase delivers cards to the buyer
 and holds their paired NFC receipts in the controller. Eligible NFC claims
 continue to deliver both tokens to the claimant.
+
+The [Sepolia V2 release](../../releases/dmx-sale-sepolia-v2/README.md) adds walletless
+Stripe test checkout and physical shipping orders. Paid allocation removes cards
+from public supply without minting them. After allocation finality, the original
+physical-card links are reactivated for those IDs. No replacement credentials are
+created or exposed online. See the [replacement runbook](../dmx-sale/REPLACEMENT.md)
+for the resumable payment, allocation, and claim verification flow.
 
 A new mainnet sale controller starts closed with `PRICE() == 0`. Its owner sets
 the ETH price per card, in wei, with `setPrice(unitPriceWei)` before opening
@@ -57,7 +64,8 @@ the sale. The same call can change the price while the sale is open.
 `PriceUpdated(previousPrice, newPrice)` records each change. A purchase
 requires the exact current price times the quantity; a transaction carrying
 an old total reverts. A failed transaction that is mined can still cost gas.
-The deployed Sepolia v1 controller retains its fixed price of 0.001 ETH.
+The closed Sepolia V1 controller retains its fixed price of 0.001 ETH. V2 preserves
+that price at replacement and supports the same explicit price-update controls.
 
 | Token kind | IDs | Issuance |
 | --- | --- | --- |

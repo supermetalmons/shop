@@ -1,10 +1,12 @@
-import { isExactStripeCheckoutFulfillmentJobV1 } from '../../../../shared/stripeCheckoutFulfillmentJob.js';
+import { createStripeCheckoutFulfillmentJobV1, isExactStripeCheckoutFulfillmentJobV1 } from '../../../../shared/stripeCheckoutFulfillmentJob.js';
+import { DMX_STRIPE_DROP_ID } from '../../../../shared/ethereum/dmxStripe.js';
 import type { BackgroundJobMessage, BackgroundJobOutcome } from './backgroundJobOutcome.js';
 import { createTimedAbortScope } from './boundedRequest.js';
 import { loadCommerceAuthorityControl } from './commerceRepository.js';
 import { processNotificationQueueMessage } from './notificationEnqueue.js';
 import { processRevealBackgroundJobMessage } from './revealDudesBackground.js';
 import { processStripeCheckoutFulfillmentJob } from './stripeCheckoutFulfillment.js';
+import { StripeCheckoutFulfillmentPendingError } from './stripeCheckout/errors.js';
 
 const NOTIFICATION_EMAIL_QUEUE_NAME = 'mons-shop-notification-emails';
 const REVEAL_BACKGROUND_QUEUE_NAME = 'mons-shop-reveal-reconciliation';
@@ -81,6 +83,13 @@ export async function processStripeFulfillmentMessage(
       notificationPublication: result.notifications.publication,
       notificationQueuedJobs: result.notifications.queuedJobs,
     });
+    return { outcome: 'complete' };
+  } catch (error) {
+    if (job.dropId !== DMX_STRIPE_DROP_ID || !(error instanceof StripeCheckoutFulfillmentPendingError)) throw error;
+    await env.STRIPE_FULFILLMENT_QUEUE.send(createStripeCheckoutFulfillmentJobV1({ ...job, enqueuedAtMs: Date.now() }),
+      { delaySeconds: STRIPE_FULFILLMENT_RETRY_DELAY_SECONDS });
+    log({ event: 'stripe_fulfillment_job_deferred', dropId: job.dropId, sessionId: job.sessionId,
+      delaySeconds: STRIPE_FULFILLMENT_RETRY_DELAY_SECONDS });
     return { outcome: 'complete' };
   } finally {
     scope.dispose();

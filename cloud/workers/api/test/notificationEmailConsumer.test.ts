@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createNotificationEmailJobV1 } from '../../../../shared/notificationEmailJob.ts';
 import { createStripeCheckoutFulfillmentJobV1 } from '../../../../shared/stripeCheckoutFulfillmentJob.ts';
+import { DMX_STRIPE_DROP_ID } from '../../../../shared/ethereum/dmxStripe.ts';
+import { StripeCheckoutFulfillmentPendingError } from '../src/stripeCheckout/errors.ts';
 import {
   notificationEmailRetryDelaySeconds,
   processNotificationEmailMessage,
@@ -537,6 +539,71 @@ test('Stripe fulfillment queue processing validates jobs and records terminal ou
     }),
     /Invalid Stripe checkout fulfillment queue message/,
   );
+});
+
+test('DMX finality waiting defers a fresh job before acknowledging even at the retry limit', async () => {
+  const job = createStripeCheckoutFulfillmentJobV1({ dropId: DMX_STRIPE_DROP_ID,
+    sessionId: 'cs_test_waiting', stripeEventId: 'evt_waiting', stripeEventType: 'checkout.session.completed', enqueuedAtMs: 1 });
+  const queued = queueMessage(job, 11);
+  const sent: unknown[] = [];
+  const events: string[] = [];
+  const workerEnv = env() as Env;
+  workerEnv.STRIPE_FULFILLMENT_QUEUE = {
+    async send(body: unknown, options: unknown) {
+      assert.equal(queued.actions.acks, 0);
+      sent.push({ body, options });
+      return { metadata: { metrics: { backlogCount: 1, backlogBytes: 100 } } };
+    },
+    sendBatch: async () => assert.fail('Deferral sends exactly one job'),
+    metrics: async () => ({ backlogCount: 0, backlogBytes: 0 }),
+  };
+  await processBackgroundJobBatch(batch('mons-shop-stripe-fulfillment', queued.message), workerEnv, {
+    fulfillment: (message, env) => processStripeFulfillmentMessage(message, env, {
+      process: async () => { throw new StripeCheckoutFulfillmentPendingError(); },
+      log: entry => events.push(String(entry.event)),
+    }),
+    log: entry => events.push(String(entry.event)),
+    error: () => assert.fail('Expected finality is not a failed job'),
+  });
+  assert.deepEqual(queued.actions, { acks: 1, retries: [] });
+  assert.equal(sent.length, 1);
+  const deferred = sent[0] as { body: typeof job; options: { delaySeconds: number } };
+  assert.ok(deferred.body.enqueuedAtMs > job.enqueuedAtMs);
+  assert.deepEqual({ ...deferred.body, enqueuedAtMs: 1 }, job);
+  assert.deepEqual(deferred.options, { delaySeconds: 60 });
+  assert.ok(events.includes('stripe_fulfillment_job_deferred'));
+  assert.ok(!events.includes('stripe_fulfillment_job_dlq_bound'));
+});
+
+test('failed DMX deferral keeps the original queue message for retry', async () => {
+  const queued = queueMessage(createStripeCheckoutFulfillmentJobV1({ dropId: DMX_STRIPE_DROP_ID,
+    sessionId: 'cs_test_waiting', stripeEventId: 'evt_waiting', stripeEventType: 'checkout.session.completed' }));
+  const workerEnv = env() as Env;
+  workerEnv.STRIPE_FULFILLMENT_QUEUE = {
+    send: async () => { throw new Error('Queue is unavailable'); },
+    sendBatch: async () => assert.fail('Deferral sends exactly one job'),
+    metrics: async () => ({ backlogCount: 0, backlogBytes: 0 }),
+  };
+  await processBackgroundJobBatch(batch('mons-shop-stripe-fulfillment', queued.message), workerEnv, {
+    fulfillment: (message, env) => processStripeFulfillmentMessage(message, env, {
+      process: async () => { throw new StripeCheckoutFulfillmentPendingError(); }, log: () => {},
+    }), log: () => {}, error: () => {},
+  });
+  assert.deepEqual(queued.actions, { acks: 0, retries: [{ delaySeconds: 60 }] });
+});
+
+test('Solana jobs do not enter the DMX finality deferral path', async () => {
+  const queued = queueMessage(createStripeCheckoutFulfillmentJobV1({ dropId: 'card_nft_binder_devnet',
+    sessionId: 'cs_test_solana_waiting', stripeEventId: 'evt_waiting', stripeEventType: 'checkout.session.completed' }));
+  const workerEnv = env() as Env;
+  workerEnv.STRIPE_FULFILLMENT_QUEUE = {
+    send: async () => assert.fail('Solana jobs retain their existing retry behavior'),
+    sendBatch: async () => assert.fail('Unexpected enqueue'),
+    metrics: async () => ({ backlogCount: 0, backlogBytes: 0 }),
+  };
+  await assert.rejects(processStripeFulfillmentMessage(queued.message, workerEnv, {
+    process: async () => { throw new StripeCheckoutFulfillmentPendingError(); }, log: () => {},
+  }), StripeCheckoutFulfillmentPendingError);
 });
 
 test('Stripe fulfillment persists retryable failures on the final Queue attempt', async () => {
