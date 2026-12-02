@@ -39,7 +39,7 @@ import { getRenderedImagePreview } from '../reveal/layout';
 import type { ShopRevealController } from '../reveal/useShopReveal';
 import type { ShopShipments } from '../account/useShopShipments';
 import { ShipmentHistoryContinuation } from './ShipmentHistoryContinuation';
-import { DMX_STRIPE_DROP_ID } from '../../../shared/ethereum/dmxStripe';
+import { isDmxStripeDropId } from '../../../shared/ethereum/dmxStripe';
 import { dmxFulfillmentCardImage, dmxFulfillmentCardLabel, fulfillmentProductForDrop } from '../../../shared/fulfillmentProducts';
 
 type ShopShipmentsSectionProps = Pick<ShopRevealController,
@@ -77,7 +77,7 @@ export function ShopShipmentsSection({
 }: ShopShipmentsSectionProps) {
   const renderShipmentItems = useCallback(
     (order: DeliveryOrderSummary) => {
-      if (order.dropId === DMX_STRIPE_DROP_ID) return <div className="figure-grid shipment-item-grid">
+      if (isDmxStripeDropId(order.dropId)) return <div className="figure-grid shipment-item-grid">
         {order.items.filter(item => item.kind === 'dude').map(item => <div
           className="figure-tile shipment-item-tile" key={`${order.dropId}:${order.deliveryId}:${item.refId}`}>
           <img src={dmxFulfillmentCardImage(item.refId)} alt={dmxFulfillmentCardLabel(item.refId)}

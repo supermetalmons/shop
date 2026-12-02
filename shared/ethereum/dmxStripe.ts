@@ -2,19 +2,47 @@ import { normalizeStripeUnitAmountCents, STRIPE_TEST_UNIT_AMOUNT_CENTS_DEFAULT }
 import { normalizeEthereumAddress } from './protocol.ts';
 import { isTarotTokenId } from './tarotCard.ts';
 import { DMX_CLAIM_FENCE } from './dmxSepoliaClaimFence.ts';
+import { DMX_MAINNET_COLLECTION, type DmxSaleChainId } from './dmxSale.ts';
 
 export const DMX_STRIPE_DROP_ID = 'divination_machina_x_testnet';
+export const DMX_MAINNET_STRIPE_DROP_ID = 'divination_machina_x';
 export const DMX_STRIPE_FULFILLMENT_MODE = 'dmx_physical';
+export type DmxStripeChainId = DmxSaleChainId;
+export type DmxStripeDropId = typeof DMX_STRIPE_DROP_ID | typeof DMX_MAINNET_STRIPE_DROP_ID;
+
+export function dmxStripeNetwork(chainId: DmxStripeChainId): {
+  chainId: DmxStripeChainId; dropId: DmxStripeDropId; livemode: boolean; stripeMode: 'live' | 'test';
+  collectionAddress: string; unitAmountCentsDefault: number;
+} {
+  return chainId === 1
+    ? { chainId, dropId: DMX_MAINNET_STRIPE_DROP_ID, livemode: true, stripeMode: 'live' as const,
+      collectionAddress: DMX_MAINNET_COLLECTION, unitAmountCentsDefault: 20000 }
+    : { chainId, dropId: DMX_STRIPE_DROP_ID, livemode: false, stripeMode: 'test' as const,
+      collectionAddress: DMX_CLAIM_FENCE.collection, unitAmountCentsDefault: STRIPE_TEST_UNIT_AMOUNT_CENTS_DEFAULT };
+}
+
+export function dmxStripeChainIdForDropId(dropId: unknown): DmxStripeChainId | null {
+  return dropId === DMX_MAINNET_STRIPE_DROP_ID ? 1 : dropId === DMX_STRIPE_DROP_ID ? 11155111 : null;
+}
+
+export function isDmxStripeDropId(dropId: unknown): dropId is DmxStripeDropId {
+  return dmxStripeChainIdForDropId(dropId) !== null;
+}
+
+export function isDmxStripeSessionId(sessionId: unknown, chainId?: DmxStripeChainId): sessionId is string {
+  return typeof sessionId === 'string' && (chainId === 1 ? /^cs_live_[A-Za-z0-9_]{1,240}$/
+    : chainId === 11155111 ? /^cs_test_[A-Za-z0-9_]{1,240}$/ : /^cs_(?:test|live)_[A-Za-z0-9_]{1,240}$/).test(sessionId);
+}
 
 export type DmxStripeIdentity = {
-  chainId: 11155111;
+  chainId: DmxStripeChainId;
   collectionAddress: string;
   controllerAddress: string;
 };
 
 export type DmxStripeCheckoutProduct = DmxStripeIdentity & {
   kind: typeof DMX_STRIPE_FULFILLMENT_MODE;
-  dropId: typeof DMX_STRIPE_DROP_ID;
+  dropId: DmxStripeDropId;
   enabled: boolean;
   unitAmountCents: number;
 };
@@ -35,21 +63,24 @@ export function parseDmxStripeIdentity(value: unknown): DmxStripeIdentity | null
   const raw = value as Record<string, unknown>;
   const collectionAddress = normalizeEthereumAddress(raw.collectionAddress);
   const controllerAddress = normalizeEthereumAddress(raw.controllerAddress);
-  if (raw.chainId !== 11155111 || !collectionAddress || !controllerAddress ||
-    /^0x0{40}$/.test(collectionAddress) || /^0x0{40}$/.test(controllerAddress)) return null;
-  return { chainId: 11155111, collectionAddress, controllerAddress };
+  if ((raw.chainId !== 1 && raw.chainId !== 11155111) || !collectionAddress || !controllerAddress ||
+    /^0x0{40}$/.test(collectionAddress) || /^0x0{40}$/.test(controllerAddress) || collectionAddress === controllerAddress) return null;
+  return { chainId: raw.chainId, collectionAddress, controllerAddress };
 }
 
 export function resolveDmxStripeCheckoutProduct(input: {
+  chainId?: DmxStripeChainId;
   enabled?: string;
   unitAmountCents?: string;
   collectionAddress?: string;
   controllerAddress?: string;
 }): DmxStripeCheckoutProduct | null {
   const identity = parseDmxStripeIdentity({ chainId: 11155111, ...input });
-  const unitAmountCents = normalizeStripeUnitAmountCents(input.unitAmountCents ?? STRIPE_TEST_UNIT_AMOUNT_CENTS_DEFAULT);
-  if (!identity || identity.collectionAddress !== DMX_CLAIM_FENCE.collection || unitAmountCents === null) return null;
-  return { ...identity, kind: DMX_STRIPE_FULFILLMENT_MODE, dropId: DMX_STRIPE_DROP_ID,
+  if (!identity) return null;
+  const network = dmxStripeNetwork(identity.chainId);
+  const unitAmountCents = normalizeStripeUnitAmountCents(input.unitAmountCents ?? network.unitAmountCentsDefault);
+  if (identity.collectionAddress !== network.collectionAddress || unitAmountCents === null) return null;
+  return { ...identity, kind: DMX_STRIPE_FULFILLMENT_MODE, dropId: network.dropId,
     enabled: input.enabled === 'true', unitAmountCents };
 }
 

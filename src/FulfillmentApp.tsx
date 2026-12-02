@@ -51,7 +51,7 @@ import { fulfillmentOrderKey, groupFulfillmentOrders } from './fulfillment/order
 import {
   collectFulfillmentFigureMetadataTargets,
 } from './fulfillment/figureMetadata';
-import { DMX_STRIPE_DROP_ID } from '../shared/ethereum/dmxStripe';
+import { isDmxStripeDropId } from '../shared/ethereum/dmxStripe';
 import { ETHEREUM_FULFILLMENT_PRODUCTS } from '../shared/fulfillmentProducts';
 
 const LITTLE_SWAG_BOXES_DROP_ID = 'little_swag_boxes';
@@ -164,7 +164,7 @@ export default function FulfillmentApp({
     () => ethereumProducts.some(product => product.dropId === selectedDropId)
       ? [selectedDropId]
       : [...selectedDrops.map((drop) => drop.dropId),
-        ...(!selectedDropId && allowedDropIds.includes(DMX_STRIPE_DROP_ID) ? [DMX_STRIPE_DROP_ID] : [])],
+        ...(!selectedDropId ? allowedDropIds.filter(isDmxStripeDropId) : [])],
     [selectedDrops, selectedDropId, ethereumProducts, allowedDropIds],
   );
   const duplicateDrop = useMemo(
@@ -503,7 +503,7 @@ export default function FulfillmentApp({
         <FiDownload aria-hidden="true" />
         <span>Download Orders</span>
       </button>
-      {selectedDropId !== DMX_STRIPE_DROP_ID ? <button
+      {!isDmxStripeDropId(selectedDropId) ? <button
         type="button"
         className="fulfillment-export-menu__item"
         role="menuitem"
@@ -567,7 +567,7 @@ export default function FulfillmentApp({
               >
                 <option value="">All drops</option>
                 {ethereumProducts.map(product => <option key={product.dropId} value={product.dropId}>
-                  {product.displayName} · Ethereum testnet
+                  {product.displayName} · Ethereum {product.testnet ? 'testnet' : 'mainnet'}
                 </option>)}
                 {visibleDrops.map((drop) => (
                   <option key={drop.dropId} value={drop.dropId}>

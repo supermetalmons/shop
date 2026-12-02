@@ -2,7 +2,7 @@ import type { NotificationEmailJobV1 } from '../../../../../shared/notificationE
 import { D1CommerceRepository } from '../commerceRepository.js';
 import type { StripeTerminalNotificationCandidate } from '../commerceDiscoveryCandidates.js';
 import { getApiDrop } from '../dropConfig.js';
-import { DMX_STRIPE_DROP_ID } from '../../../../../shared/ethereum/dmxStripe.js';
+import { isDmxStripeDropId } from '../../../../../shared/ethereum/dmxStripe.js';
 import { drainReconciliationCandidates } from '../reconciliationPass.js';
 import type { StripeCheckoutCommerceContext } from './commerce.js';
 import { publishPendingStripeCheckoutTerminalNotifications } from './notificationOutbox.js';
@@ -50,7 +50,7 @@ export async function reconcilePendingStripeTerminalNotifications(
         signal,
         nowMs,
         getDropName: (dropId) => {
-          if (dropId === DMX_STRIPE_DROP_ID) return 'Divination Machina X';
+          if (isDmxStripeDropId(dropId)) return 'Divination Machina X';
           const drop = getApiDrop(dropId);
           return drop?.displayName || drop?.collectionName || dropId;
         },

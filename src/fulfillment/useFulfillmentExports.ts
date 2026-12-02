@@ -30,7 +30,7 @@ import {
 import { collectFulfillmentFigureMetadataTargets, mergeFigureMetadataRecords } from './figureMetadata';
 import { fulfillmentOrderKey } from './orders';
 import { loadEthereumFulfillmentPreview } from './EthereumFulfillmentCard';
-import { DMX_STRIPE_DROP_ID } from '../../shared/ethereum/dmxStripe';
+import { isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
 
 const defaultFulfillmentExportDependencies = {
   loadFigureMetadataBatch,
@@ -108,7 +108,7 @@ export function useFulfillmentExports({
 
   const downloadSecretCodePng = useCallback(
     async (order: FulfillmentOrder, target: FulfillmentSecretCodeDownloadTarget) => {
-      if (order.dropId === DMX_STRIPE_DROP_ID) return;
+      if (isDmxStripeDropId(order.dropId)) return;
       if (secretCodesExporting || secretCodePngExportingKey) return;
 
       let figureIds: number[];

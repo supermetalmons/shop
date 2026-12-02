@@ -1,7 +1,10 @@
 import { keccak256, parseTransaction, recoverTransactionAddress, toHex, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
-import { DMX_CLAIM_FENCE, DMX_CLAIM_FENCE_IDS, DMX_SEPOLIA_SALE_RELAYER } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
+import { DMX_CLAIM_FENCE_IDS, DMX_SEPOLIA_SALE_RELAYER } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
+import { DMX_MAINNET_CLAIM_FENCE_IDS } from '../../../../shared/ethereum/dmxMainnetClaimFence.js';
+import { dmxStripeNetwork, type DmxStripeChainId } from '../../../../shared/ethereum/dmxStripe.js';
+import { dmxStripeSettings, type DmxStripeEnvironment } from './dmxStripeEnvironment.js';
 import { ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
 import { activateDmxPaidAllocation } from './dmxPaidClaimActivation.js';
 import type { DmxStripeAllocationProof } from './dmxStripeAllocation.js';
@@ -11,14 +14,7 @@ import { EthereumApiError } from './ethereumError.js';
 import { createEthereumProviderAttempt, RpcProviderError, type EthereumProviderEnvironment } from './ethereumProvider.js';
 import { ethereumCallBatch, ethereumRpc, rpcInteger, type EthereumReadContext } from './ethereumRuntime.js';
 
-export type DmxAllocationEnvironment = EthereumProviderEnvironment & Pick<Env, 'OPS_DB'> & {
-  ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS?: string;
-  ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS?: string;
-  ETHEREUM_DMX_SEPOLIA_SALE_DEPLOYMENT_BLOCK?: string;
-  ETHEREUM_DMX_SEPOLIA_ALLOCATOR_SECRET?: string;
-  ETHEREUM_DMX_SEPOLIA_MAX_ALLOCATION_FEE_WEI?: string;
-  ETHEREUM_TAROT_SEPOLIA_RELAYER_SECRET?: string;
-};
+export type DmxAllocationEnvironment = EthereumProviderEnvironment & Pick<Env, 'OPS_DB'> & DmxStripeEnvironment;
 
 const HASH = /^0x[0-9a-f]{64}$/;
 const ALLOCATION_TOPIC = keccak256(toHex('PaidOrderAllocated(bytes32,uint256[])'));
@@ -53,14 +49,15 @@ function finalizedHeight(value: unknown): number {
   return rpcInteger(block.number);
 }
 
-function account(env: DmxAllocationEnvironment) {
-  const secret = env.ETHEREUM_DMX_SEPOLIA_ALLOCATOR_SECRET?.trim();
+function account(env: DmxAllocationEnvironment, chainId: DmxStripeChainId) {
+  const settings = dmxStripeSettings(env, chainId);
+  const secret = settings.allocatorSecret?.trim();
   if (!secret || !/^(?:0x)?[0-9a-f]{64}$/i.test(secret)) return unavailable('The DMX allocation account is not configured.');
   const signer = privateKeyToAccount(`0x${secret.replace(/^0x/, '')}`);
-  const relayerSecret = env.ETHEREUM_TAROT_SEPOLIA_RELAYER_SECRET?.trim();
-  if (relayerSecret && !/^(?:0x)?[0-9a-f]{64}$/i.test(relayerSecret)) return unavailable('The Sepolia claim relayer account is not configured correctly.');
+  const relayerSecret = settings.relayerSecret?.trim();
+  if (relayerSecret && !/^(?:0x)?[0-9a-f]{64}$/i.test(relayerSecret)) return unavailable('The claim relayer account is not configured correctly.');
   const relayerAddress = relayerSecret ? privateKeyToAccount(`0x${relayerSecret.replace(/^0x/, '')}`).address.toLowerCase() : null;
-  if (signer.address.toLowerCase() === DMX_SEPOLIA_SALE_RELAYER || signer.address.toLowerCase() === relayerAddress) {
+  if ((chainId === 11155111 && signer.address.toLowerCase() === DMX_SEPOLIA_SALE_RELAYER) || signer.address.toLowerCase() === relayerAddress) {
     return unavailable('The DMX allocator must use a dedicated account.');
   }
   return signer;
@@ -84,12 +81,13 @@ function allocationCall(job: DmxAllocationJob): string {
   return encodeCall('allocatePaidOrder(bytes32,uint256)', ['bytes32', 'uint256'], [job.orderId, job.quantity]);
 }
 
-function decodeCards(value: string, expectedQuantity: number): number[] {
+function decodeCards(value: string, expectedQuantity: number, chainId: DmxStripeChainId): number[] {
+  const reserveIds = chainId === 1 ? DMX_MAINNET_CLAIM_FENCE_IDS : DMX_CLAIM_FENCE_IDS;
   const [decoded] = decodeReturn(['uint256[]'], value);
   if (!Array.isArray(decoded)) return unavailable();
   const ids = decoded.map(Number);
   if (ids.length !== expectedQuantity || new Set(ids).size !== ids.length ||
-    ids.some(id => !Number.isInteger(id) || !DMX_CLAIM_FENCE_IDS.includes(id))) return unavailable('The DMX allocation proof is invalid.');
+    ids.some(id => !Number.isInteger(id) || !reserveIds.includes(id))) return unavailable('The DMX allocation proof is invalid.');
   return ids;
 }
 
@@ -107,21 +105,29 @@ export async function validateDmxAllocationTransaction(job: DmxAllocationJob & {
   return data as Hex;
 }
 
-export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependencies: { fetch?: typeof fetch } = {}): DmxAllocationChain {
+export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependencies: { fetch?: typeof fetch; chainId?: DmxStripeChainId } = {}): DmxAllocationChain {
   const providerFetch = dependencies.fetch ?? fetch;
-  const context = (controllerAddress = env.ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS): EthereumReadContext => ({
+  const chainId = dependencies.chainId ?? 11155111;
+  const settings = dmxStripeSettings(env, chainId);
+  const requireChain = (job: DmxAllocationJob) => {
+    if (job.chainId !== chainId || job.collectionAddress !== dmxStripeNetwork(chainId).collectionAddress) {
+      throw new EthereumApiError('failed-precondition', 'This payment belongs to another DMX network.');
+    }
+  };
+  const context = (controllerAddress = settings.controllerAddress): EthereumReadContext => ({
     env: { ...env, ETHEREUM_111K_RPC_URL: env.ETHEREUM_111K_RPC_URL ?? '', ALCHEMY_MI_NOTE_API_KEY: env.ALCHEMY_MI_NOTE_API_KEY ?? '' },
-    config: { chainId: 11155111, contractAddress: controllerAddress ?? null, enabled: true },
+    config: { chainId, contractAddress: controllerAddress ?? null, enabled: true },
     signal: AbortSignal.timeout(25_000), fetch: providerFetch, providerLane: 'background',
   });
   const requireActive = (job: DmxAllocationJob) => {
-    if (job.chainId !== 11155111 || job.collectionAddress !== DMX_CLAIM_FENCE.collection ||
-      job.collectionAddress !== env.ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS?.toLowerCase() ||
-      job.controllerAddress !== env.ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS?.toLowerCase()) {
+    requireChain(job);
+    if (job.collectionAddress !== settings.collectionAddress?.toLowerCase() ||
+      job.controllerAddress !== settings.controllerAddress?.toLowerCase()) {
       throw new EthereumApiError('failed-precondition', 'This payment identifies a DMX sale that is no longer active.');
     }
   };
   const verifyAllocation = async (job: DmxAllocationJob, proof: DmxStripeAllocationProof): Promise<void> => {
+    requireChain(job);
     if (proof.orderId !== job.orderId || proof.cardIds.length !== job.quantity || !HASH.test(proof.transactionHash) ||
       !HASH.test(proof.blockHash) || !Number.isSafeInteger(proof.blockNumber) || proof.blockNumber < 0) return unavailable();
     const read = context(job.controllerAddress);
@@ -134,7 +140,7 @@ export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependen
       encodeCall('allocatedCards(bytes32)', ['bytes32'], [job.orderId]),
       ...proof.cardIds.map(id => encodeCall('allocationOrderOf(uint256)', ['uint256'], [id])),
     ], proof.blockHash);
-    const cards = decodeCards(results[0], job.quantity);
+    const cards = decodeCards(results[0], job.quantity, chainId);
     if (cards.some((id, index) => id !== proof.cardIds[index]) || results.slice(1).some(result => decodeReturn(['bytes32'], result)[0] !== job.orderId)) {
       return unavailable('The DMX allocation does not match its payment.');
     }
@@ -147,23 +153,24 @@ export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependen
       log.topics[0] !== ALLOCATION_TOPIC || log.topics[1] !== job.orderId || typeof log.data !== 'string' ||
       typeof log.transactionHash !== 'string' || !HASH.test(log.transactionHash) ||
       typeof log.blockHash !== 'string' || !HASH.test(log.blockHash)) return unavailable('Invalid DMX allocation event.');
-    return { cardIds: decodeCards(log.data, job.quantity), orderId: job.orderId, transactionHash: log.transactionHash,
+    return { cardIds: decodeCards(log.data, job.quantity, chainId), orderId: job.orderId, transactionHash: log.transactionHash,
       blockNumber: rpcInteger(log.blockNumber), blockHash: log.blockHash };
   };
   const recover = async (job: DmxAllocationJob): Promise<DmxAllocationInspection | null> => {
+    requireChain(job);
     const read = context(job.controllerAddress);
     const [value] = await ethereumCallBatch(read, [encodeCall('allocatedCards(bytes32)', ['bytes32'], [job.orderId])]);
     const [cards] = decodeReturn(['uint256[]'], value);
     if (!Array.isArray(cards)) return unavailable();
     if (!cards.length) return null;
-    decodeCards(value, job.quantity);
+    decodeCards(value, job.quantity, chainId);
     const finalized = await finalizedSnapshot(read);
     const [finalizedValue] = await ethereumCallBatch(read, [encodeCall('allocatedCards(bytes32)', ['bytes32'], [job.orderId])], finalized.blockHash);
     const [finalizedCards] = decodeReturn(['uint256[]'], finalizedValue);
     if (!Array.isArray(finalizedCards)) return unavailable();
     if (!finalizedCards.length) return { status: 'pending', included: true };
-    decodeCards(finalizedValue, job.quantity);
-    const configuredFrom = env.ETHEREUM_DMX_SEPOLIA_SALE_DEPLOYMENT_BLOCK;
+    decodeCards(finalizedValue, job.quantity, chainId);
+    const configuredFrom = settings.deploymentBlock;
     if (!configuredFrom || decimal(configuredFrom) === 0n || decimal(configuredFrom) > BigInt(Number.MAX_SAFE_INTEGER)) {
       return unavailable('The DMX allocation deployment block is not configured.');
     }
@@ -213,7 +220,7 @@ export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependen
     const [cards] = decodeReturn(['uint256[]'], value);
     if (!Array.isArray(cards)) return unavailable();
     if (cards.length) {
-      decodeCards(value, job.quantity);
+      decodeCards(value, job.quantity, chainId);
       return { status: 'pending', included: true };
     }
     if (quantity(nonce) <= decimal(job.signed.nonce)) return { status: 'pending', included: false };
@@ -223,16 +230,16 @@ export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependen
     ]);
     const [latestCards] = decodeReturn(['uint256[]'], latestValue);
     if (!Array.isArray(latestCards)) return unavailable();
-    if (latestCards.length) decodeCards(latestValue, job.quantity);
+    if (latestCards.length) decodeCards(latestValue, job.quantity, chainId);
     await verifySnapshot(read, finalized);
     if (receipt !== null || latestCards.length) return { status: 'pending', included: true };
     return { status: 'failed', reason: 'Payment received, but the allocation nonce was finalized without this order. This order needs manual review.' };
   };
   return {
-    address: () => account(env).address.toLowerCase(),
+    address: () => account(env, chainId).address.toLowerCase(),
     async nonce() {
       const read = context();
-      const sender = account(env).address;
+      const sender = account(env, chainId).address;
       const [latest, pending] = await Promise.all(['latest', 'pending'].map(tag => ethereumRpc(read, 'eth_getTransactionCount', [sender, tag])));
       return { latest: quantity(latest).toString(), pending: quantity(pending).toString() };
     },
@@ -240,7 +247,7 @@ export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependen
     async prepare(job, nonce, outstandingFeeWei) {
       requireActive(job);
       const read = context(job.controllerAddress);
-      const signer = account(env);
+      const signer = account(env, chainId);
       const values = await ethereumCallBatch(read, ['collection()', 'allocationOperator()', 'remaining()', 'saleOpen()'].map(name => encodeCall(name, [], [])));
       if (decodeReturn(['address'], values[0])[0] !== job.collectionAddress ||
         decodeReturn(['address'], values[1])[0] !== signer.address.toLowerCase()) return unavailable('The DMX allocator is not authorized.');
@@ -253,7 +260,7 @@ export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependen
         const [cards] = decodeReturn(['uint256[]'], allocation);
         if (!Array.isArray(cards)) return unavailable();
         if (cards.length) {
-          decodeCards(allocation, job.quantity);
+          decodeCards(allocation, job.quantity, chainId);
           return unavailable('The existing DMX allocation is awaiting reconciliation.');
         }
         if (BigInt(job.quantity) <= (decodeReturn(['uint256'], remaining)[0] as bigint)) return unavailable('DMX inventory is awaiting finality.');
@@ -277,7 +284,7 @@ export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependen
         maxFeePerGas: ethereumHexQuantity(maxFeePerGas), maxPriorityFeePerGas: ethereumHexQuantity(maxPriorityFeePerGas) }]);
       const gas = (quantity(estimate) * 120n + 99n) / 100n;
       const maximumFeeWei = gas * maxFeePerGas;
-      const limit = decimal(env.ETHEREUM_DMX_SEPOLIA_MAX_ALLOCATION_FEE_WEI ?? '5000000000000000');
+      const limit = decimal(settings.maximumFeeWei ?? (chainId === 1 ? '0' : '5000000000000000'));
       if (gas <= 0n || gas > MAX_ALLOCATION_TOTAL_GAS || limit <= 0n || maximumFeeWei > limit) return unavailable('DMX allocation fees are temporarily too high.');
       if (quantity(balance) < decimal(outstandingFeeWei) + maximumFeeWei) return unavailable('The DMX allocation account needs funding.');
       const nonceValue = decimal(nonce);
@@ -289,6 +296,7 @@ export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependen
         maximumFeeWei: maximumFeeWei.toString() };
     },
     async inspect(job) {
+      requireChain(job);
       await validateDmxAllocationTransaction(job);
       const read = context(job.controllerAddress);
       const value = await ethereumRpc(read, 'eth_getTransactionReceipt', [job.signed.transactionHash]);
@@ -335,7 +343,7 @@ export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependen
     async broadcast(job) {
       requireActive(job);
       await validateDmxAllocationTransaction(job);
-      if (account(env).address.toLowerCase() !== job.signed.allocatorAddress) return unavailable('The DMX allocation signer has changed.');
+      if (account(env, chainId).address.toLowerCase() !== job.signed.allocatorAddress) return unavailable('The DMX allocation signer has changed.');
       const signal = AbortSignal.timeout(25_000);
       const attempt = createEthereumProviderAttempt(env, job.chainId, 'alchemy', signal,
         { fetch: providerFetch, lane: 'background', allowTransactionSubmission: true });

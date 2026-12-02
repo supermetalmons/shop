@@ -1,4 +1,4 @@
-import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeIdentity } from '../../../../shared/ethereum/dmxStripe.js';
+import { dmxStripeNetwork, isDmxStripeSessionId, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeIdentity } from '../../../../shared/ethereum/dmxStripe.js';
 import { DMX_STRIPE_ORDERS_PATH, type DmxStripeOrderSummary } from '../../../../shared/ethereum/dmxStripeOrders.js';
 import { normalizeStripeCheckoutIdentity } from '../../../../shared/checkoutIdentity.js';
 import { validateDmxStripeSessionIdentity, validateStripeCheckoutDocumentData, type StripeCheckoutDocumentData } from '../../../../shared/stripeWebhook.js';
@@ -55,8 +55,10 @@ async function providerOrderState(args: {
     finally { metrics.providerDurationMs += Math.max(0, performance.now() - started); }
   };
   try {
-    const { session, stripe } = await read(() => dependencies.fetchSession(sessionId, stripeKeysForMode(args.env, 'test'), 'test', signal));
-    if (!checkout.dmx || session.id !== sessionId || session.mode !== 'payment' || session.livemode !== false ||
+    if (!checkout.dmx) throw new Error('Invalid DMX checkout identity.');
+    const network = dmxStripeNetwork(checkout.dmx.chainId);
+    const { session, stripe } = await read(() => dependencies.fetchSession(sessionId, stripeKeysForMode(args.env, network.stripeMode), network.stripeMode, signal));
+    if (!checkout.dmx || session.id !== sessionId || session.mode !== 'payment' || session.livemode !== network.livemode ||
       session.currency !== 'usd' || session.amount_subtotal !== checkout.unitAmountCents * checkout.quantity ||
       session.metadata?.quantity !== String(checkout.quantity) || session.automatic_tax?.enabled !== true ||
       !['open', 'complete', 'expired'].includes(session.status ?? '') || !['paid', 'unpaid'].includes(session.payment_status)) {
@@ -70,7 +72,7 @@ async function providerOrderState(args: {
       if (session.status !== 'complete') throw new Error('Invalid paid Stripe order status.');
       const lineItems = await read(() => dependencies.fetchLineItems(stripe, session, signal));
       validateStripeCheckoutContract({ session, lineItems, expectedUnitAmountCents: checkout.unitAmountCents,
-        expectedQuantity: checkout.quantity, expectedLivemode: false, expectedFulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE });
+        expectedQuantity: checkout.quantity, expectedLivemode: network.livemode, expectedFulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE });
       return 'allocating';
     }
     return session.status === 'expired' ? 'expired' : 'awaiting_payment';
@@ -89,10 +91,13 @@ export async function handleDmxStripeOrders(request: Request, env: Pick<Env, 'CO
       let identity: RequestIdentity | undefined;
       try {
         const body = await readProfileRequestBody(request, deadline.signal, 8192);
-        if (Object.keys(body).some(key => key !== 'sessionIds') || !Array.isArray(body.sessionIds) || body.sessionIds.length > 20 ||
-          !body.sessionIds.every((id): id is string => typeof id === 'string' && /^cs_test_[A-Za-z0-9_]{1,240}$/.test(id))) {
+        const chainId = body.chainId ?? 11155111;
+        if ((chainId !== 1 && chainId !== 11155111) || Object.keys(body).some(key => key !== 'sessionIds' && key !== 'chainId') ||
+          !Array.isArray(body.sessionIds) || body.sessionIds.length > 20 ||
+          !body.sessionIds.every((id): id is string => isDmxStripeSessionId(id, chainId))) {
           throw new ProfileReadError('invalid-argument', 400, 'Invalid DMX order request.');
         }
+        const network = dmxStripeNetwork(chainId);
         identity = await authenticate();
         if (identity.kind !== 'anonymous') throw new ProfileReadError('permission-denied', 403, 'This order requires its original browser session.');
         const subject = identity.authSubject;
@@ -101,12 +106,12 @@ export async function handleDmxStripeOrders(request: Request, env: Pick<Env, 'CO
         const previews: Array<{ input: DmxStripeAllocationInput; order: DmxStripeOrderSummary }> = [];
         const orders = await raceReadWithSignal(mapWithConcurrency([...new Set(body.sessionIds)], 4, async (sessionId, _index, signal) => {
           signal.throwIfAborted();
-          const record = await repository.get(commerceKeys.stripeCheckout(DMX_STRIPE_DROP_ID, sessionId));
+          const record = await repository.get(commerceKeys.stripeCheckout(network.dropId, sessionId));
           signal.throwIfAborted();
           if (!record || record.data.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE) return null;
           const owner = normalizeStripeCheckoutIdentity(record.data);
           if (owner.ownerKind !== 'anonymous' || owner.authSubject !== subject) return null;
-          if (record.data.dropId !== DMX_STRIPE_DROP_ID || record.data.sessionId !== sessionId || record.data.livemode !== false) {
+          if (record.data.dropId !== network.dropId || record.data.sessionId !== sessionId || record.data.livemode !== network.livemode) {
             throw new Error('Invalid stored DMX checkout identity.');
           }
           const fields = record.data;
@@ -117,19 +122,19 @@ export async function handleDmxStripeOrders(request: Request, env: Pick<Env, 'CO
             : fields.paymentStatus === 'paid' || fields.status === 'fulfilled' ? 'allocating' : 'awaiting_payment',
             ...(retrying ? { retrying: true } : {}) };
           if (order.state === 'awaiting_payment') {
-            const checkout = validateStripeCheckoutDocumentData({ dropId: DMX_STRIPE_DROP_ID, sessionId,
-              expectedLivemode: false, checkout: fields });
+            const checkout = validateStripeCheckoutDocumentData({ dropId: network.dropId, sessionId,
+              expectedLivemode: network.livemode, checkout: fields });
             order.state = 'unavailable';
             pendingPayments.push({ checkout, order });
           }
           if (fields.status === 'fulfilled' && Number.isSafeInteger(fields.deliveryId)) {
-            const record = await repository.get(commerceKeys.deliveryOrder(DMX_STRIPE_DROP_ID, String(fields.deliveryId)));
+            const record = await repository.get(commerceKeys.deliveryOrder(network.dropId, String(fields.deliveryId)));
             if (record) {
               if (record.data.stripeCheckoutSessionId !== sessionId) return order;
               const deliveryOwner = normalizeStripeCheckoutIdentity(record.data);
               if (deliveryOwner.ownerKind !== 'anonymous' || deliveryOwner.authSubject !== subject ||
                 record.data.source !== 'stripe_offchain' || record.data.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE ||
-                record.data.dropId !== DMX_STRIPE_DROP_ID || record.data.deliveryId !== fields.deliveryId ||
+                record.data.dropId !== network.dropId || record.data.deliveryId !== fields.deliveryId ||
                 record.data.stripeCheckoutSessionId !== sessionId) throw new Error('Invalid stored DMX shipment identity.');
               const delivery = parseDeliveryOrderSummary({ ...record.data, createdAt: toMillisMaybe(record.data.createdAt),
                 processedAt: toMillisMaybe(record.data.processedAt), fulfillmentUpdatedAt: toMillisMaybe(record.data.fulfillmentUpdatedAt) });
@@ -140,6 +145,9 @@ export async function handleDmxStripeOrders(request: Request, env: Pick<Env, 'CO
             }
           }
           const dmx = parseDmxStripeIdentity(fields.dmx);
+          if (!dmx || dmx.chainId !== chainId || dmx.collectionAddress !== network.collectionAddress) {
+            throw new Error('Invalid stored DMX network identity.');
+          }
           if (dmx) previews.push({ input: { ...dmx, sessionId, quantity }, order });
           return order;
         }, { signal: deadline.signal, failureMode: 'fail-fast' }), deadline.signal);

@@ -1,6 +1,6 @@
 import { keccak256, toHex } from 'viem';
-import { DMX_CLAIM_FENCE } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
-import type { DmxStripeIdentity, DmxStripeAllocation, DmxStripeAllocationResult } from '../../../../shared/ethereum/dmxStripe.js';
+import { dmxStripeNetwork, isDmxStripeSessionId, type DmxStripeChainId,
+  type DmxStripeIdentity, type DmxStripeAllocation, type DmxStripeAllocationResult } from '../../../../shared/ethereum/dmxStripe.js';
 import { EthereumApiError } from './ethereumError.js';
 
 export type { DmxStripeAllocationResult } from '../../../../shared/ethereum/dmxStripe.js';
@@ -18,12 +18,17 @@ export interface DmxStripeAllocationNamespace {
   };
 }
 
-export const DMX_STRIPE_ALLOCATOR_NAME = 'dmx-stripe:11155111';
+const DMX_STRIPE_ALLOCATOR_NAME = 'dmx-stripe:11155111';
+
+export function dmxStripeAllocatorName(chainId: DmxStripeChainId): string {
+  return chainId === 1 ? 'dmx-stripe:1' : DMX_STRIPE_ALLOCATOR_NAME;
+}
 
 export function validateDmxAllocationInput(input: DmxStripeAllocationInput): void {
-  if (!input || input.chainId !== 11155111 || input.collectionAddress !== DMX_CLAIM_FENCE.collection ||
+  if (!input || (input.chainId !== 1 && input.chainId !== 11155111) ||
+    input.collectionAddress !== dmxStripeNetwork(input.chainId).collectionAddress ||
     !/^0x[0-9a-f]{40}$/.test(input.controllerAddress) || /^0x0{40}$/.test(input.controllerAddress) ||
-    input.controllerAddress === input.collectionAddress || !/^cs_test_[A-Za-z0-9_]{1,240}$/.test(input.sessionId) ||
+    input.controllerAddress === input.collectionAddress || !isDmxStripeSessionId(input.sessionId, input.chainId) ||
     !Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 15) {
     throw new EthereumApiError('invalid-argument', 'Invalid DMX allocation request.');
   }
@@ -40,5 +45,5 @@ export async function requestDmxStripeAllocation(
 ): Promise<DmxStripeAllocationResult> {
   validateDmxAllocationInput(input);
   if (!env.DMX_STRIPE_ALLOCATOR) throw new EthereumApiError('unavailable', 'DMX allocation is temporarily unavailable.');
-  return env.DMX_STRIPE_ALLOCATOR.getByName(DMX_STRIPE_ALLOCATOR_NAME).allocate(input);
+  return env.DMX_STRIPE_ALLOCATOR.getByName(dmxStripeAllocatorName(input.chainId)).allocate(input);
 }

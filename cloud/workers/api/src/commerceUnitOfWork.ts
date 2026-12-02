@@ -272,14 +272,15 @@ export class CommerceUnitOfWork {
   }
 
   async queryDeliveryOrdersByOwner(
-    args: Readonly<{ owner: string; limit: number; excludeDropId?: string }>,
+    args: Readonly<{ owner: string; limit: number; excludeDropId?: string; excludeDropIds?: readonly string[] }>,
   ): Promise<CommerceDocumentRecord[]> {
     this.assertOpen();
     if (this.writesStarted) throw new CommerceRepositoryError('invalid-argument', 'Commerce reads must precede writes.');
     const scopedOwner = deliveryOwner(args.owner);
     const boundedLimit = positiveQueryLimit(args.limit);
     const query = deliveryOrdersByOwnerQuery({ owner: scopedOwner, limit: boundedLimit,
-      ...(args.excludeDropId === undefined ? {} : { excludeDropId: args.excludeDropId }) });
+      ...(args.excludeDropId === undefined ? {} : { excludeDropId: args.excludeDropId }),
+      ...(args.excludeDropIds === undefined ? {} : { excludeDropIds: args.excludeDropIds }) });
     return this.readBatch([
       deliveryOwnerRevisionStatement(this.db, scopedOwner),
       this.db.prepare(query.sql).bind(...query.bindings),

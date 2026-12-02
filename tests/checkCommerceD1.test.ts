@@ -43,7 +43,7 @@ import { processDmxStripeCheckoutFulfillment } from '../cloud/workers/api/src/st
 import type { fetchStripeCheckoutLineItems } from '../cloud/workers/api/src/stripeCheckout/service.ts';
 import { buildStripeCheckoutDocument, buildStripeCheckoutSessionMetadata, createStripeCheckoutIdentity } from '../shared/stripeCheckoutSession.ts';
 import { resolveStripeWebhookAction } from '../shared/stripeWebhook.ts';
-import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE } from '../shared/ethereum/dmxStripe.ts';
+import { dmxStripeNetwork, DMX_STRIPE_FULFILLMENT_MODE } from '../shared/ethereum/dmxStripe.ts';
 import { checkCommerceReadiness } from '../scripts/ops/checkCommerceReadiness.ts';
 
 const commerceMigrations = readCommerceMigrations();
@@ -225,7 +225,10 @@ function currentPackStatusDatabase(): DatabaseSync {
   return database;
 }
 
-test('full Commerce audit accepts actual DMX paid, fulfilled and failed writes without changing Solana inventory', async context => {
+for (const chainId of [11155111, 1] as const) test(`full Commerce audit accepts actual DMX chain ${chainId} paid, fulfilled and failed writes without changing Solana inventory`, async context => {
+  const network = dmxStripeNetwork(chainId);
+  const unitAmountCents = network.unitAmountCentsDefault;
+  const sessionPrefix = network.livemode ? 'cs_live_' : 'cs_test_';
   const database = currentDatabase(false);
   context.after(() => database.close());
   resumeDatabase(database);
@@ -234,26 +237,26 @@ test('full Commerce audit accepts actual DMX paid, fulfilled and failed writes w
   const beforeAvailable = query('SELECT * FROM commerce_available_dudes ORDER BY drop_id,dude_id');
   const repository = new D1CommerceRepository(d1Database(database));
   const commerce = { repository, nowMs: Date.now, signal: new AbortController().signal };
-  const dmx = { chainId: 11155111 as const, collectionAddress: `0x${'44'.repeat(20)}`, controllerAddress: `0x${'55'.repeat(20)}` };
+  const dmx = { chainId, collectionAddress: network.collectionAddress, controllerAddress: `0x${'55'.repeat(20)}` };
   const identity = createStripeCheckoutIdentity('dmx-audit-customer');
   const sessions = new Map<string, Stripe.Checkout.Session>();
   for (const suffix of ['pending', 'ready', 'failed']) {
-    const sessionId = `cs_test_dmx_audit_${suffix}`;
-    const document = buildStripeCheckoutDocument({ ...identity, dmx, dropId: DMX_STRIPE_DROP_ID, sessionId,
-      quantity: 2, unitAmountCents: 100, createdAt: 0, updatedAt: 0 });
-    await createStripeCheckoutDocument(commerce, commerceKeys.stripeCheckout(DMX_STRIPE_DROP_ID, sessionId), stripeCheckoutCreateInput(document));
-    const session = { id: sessionId, livemode: false, mode: 'payment', payment_status: 'paid', currency: 'usd',
-      amount_subtotal: 200, amount_total: 200, automatic_tax: { enabled: true, status: 'complete' },
-      metadata: buildStripeCheckoutSessionMetadata({ dropId: DMX_STRIPE_DROP_ID, identity, quantity: 2, dmx }),
+    const sessionId = `${sessionPrefix}dmx_audit_${suffix}`;
+    const document = buildStripeCheckoutDocument({ ...identity, dmx, dropId: network.dropId, sessionId,
+      quantity: 2, unitAmountCents, livemode: network.livemode, createdAt: 0, updatedAt: 0 });
+    await createStripeCheckoutDocument(commerce, commerceKeys.stripeCheckout(network.dropId, sessionId), stripeCheckoutCreateInput(document));
+    const session = { id: sessionId, livemode: network.livemode, mode: 'payment', payment_status: 'paid', currency: 'usd',
+      amount_subtotal: unitAmountCents * 2, amount_total: unitAmountCents * 2, automatic_tax: { enabled: true, status: 'complete' },
+      metadata: buildStripeCheckoutSessionMetadata({ dropId: network.dropId, identity, quantity: 2, dmx }),
       customer_details: { email: 'audit@example.com' },
       collected_information: { shipping_details: { name: 'Audit', address: { line1: '1 Main Street', city: 'Yerevan', country: 'AM' } } },
     } as Stripe.Checkout.Session & { metadata: Record<string, string> };
     sessions.set(sessionId, session);
     const action = resolveStripeWebhookAction({ id: `evt_${suffix}`, type: 'checkout.session.completed', data: { object: session } },
-      () => ({ kind: DMX_STRIPE_FULFILLMENT_MODE, dropId: DMX_STRIPE_DROP_ID, chainId: 11155111 }));
+      () => ({ kind: DMX_STRIPE_FULFILLMENT_MODE, dropId: network.dropId, chainId }));
     if (action.kind !== 'enqueue') throw new Error('Expected paid checkout');
     await applyStripeCheckoutWebhook(action, commerce);
-    const stored = await repository.get(commerceKeys.stripeCheckout(DMX_STRIPE_DROP_ID, sessionId));
+    const stored = await repository.get(commerceKeys.stripeCheckout(network.dropId, sessionId));
     assert.equal(stored?.data.owner, identity.owner);
     const snapshot = stored?.data.stripeSessionSummary as { metadata: Record<string, unknown> };
     assert.equal(snapshot.metadata.owner, undefined);
@@ -262,12 +265,12 @@ test('full Commerce audit accepts actual DMX paid, fulfilled and failed writes w
   }
   assert.equal(checkCommerceD1(query, { forDeployment: true }).stripeCheckoutStateRows, 3);
   for (const suffix of ['ready', 'failed']) {
-    const sessionId = `cs_test_dmx_audit_${suffix}`;
-    const result = await processDmxStripeCheckoutFulfillment({ commerce, sessionId, signal: commerce.signal, apiKeys: ['sk_test_test'],
+    const sessionId = `${sessionPrefix}dmx_audit_${suffix}`;
+    const result = await processDmxStripeCheckoutFulfillment({ commerce, dropId: network.dropId, sessionId, signal: commerce.signal, apiKeys: [network.livemode ? 'sk_live_test' : 'sk_test_test'],
       encryptAddress: () => ({ encrypted: 'encrypted-audit-address', hint: 'AM' }), isAlreadyExistsError: () => false,
       summarizeError: error => error instanceof Error ? { name: error.name, message: error.message } : String(error),
       fetchSession: async () => ({ session: sessions.get(sessionId)!, stripe: {} as Stripe }),
-      fetchLineItems: async () => ({ data: [{ quantity: 2, currency: 'usd', price: { unit_amount: 100 } }], has_more: false } as Awaited<ReturnType<typeof fetchStripeCheckoutLineItems>>),
+      fetchLineItems: async () => ({ data: [{ quantity: 2, currency: 'usd', price: { unit_amount: unitAmountCents } }], has_more: false } as Awaited<ReturnType<typeof fetchStripeCheckoutLineItems>>),
       requestAllocation: async () => suffix === 'failed' ? { status: 'failed', reason: 'Allocation sold out.' }
         : { status: 'ready', cardIds: [17, 23], orderId: `0x${'66'.repeat(32)}`, transactionHash: `0x${'77'.repeat(32)}`,
           blockNumber: 50, blockHash: `0x${'88'.repeat(32)}` },

@@ -30,7 +30,7 @@ import {
 import type { MintStats } from '../types';
 import type { useSolanaAuth } from './useSolanaAuth';
 import { consumeStripeCheckoutReturnFromUrl, type StripeCheckoutReturn } from '../lib/stripeCheckoutReturn';
-import { DMX_STRIPE_DROP_ID } from '../../shared/ethereum/dmxStripe';
+import { isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
 
 const STRIPE_CHECKOUT_HISTORY_POLL_WINDOW_MS = 2 * 60_000;
 
@@ -198,7 +198,7 @@ export function useStripeCheckoutRecovery({
 
   useEffect(() => {
     if (stripeCheckoutReturnRef.current === undefined) {
-      stripeCheckoutReturnRef.current = window.location.pathname === `/${DMX_STRIPE_DROP_ID}`
+      stripeCheckoutReturnRef.current = isDmxStripeDropId(window.location.pathname.replace(/^\/|\/$/g, ''))
         ? null : consumeStripeCheckoutReturnFromUrl();
     }
     const checkoutReturn = stripeCheckoutReturnRef.current;

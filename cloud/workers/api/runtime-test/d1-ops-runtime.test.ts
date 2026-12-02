@@ -39,6 +39,8 @@ import {
   setD1RevealSubmissionStatus,
   type RevealSubmissionRecord,
 } from '../src/revealSubmissionD1.ts';
+import { activateDmxPaidAllocation, readDmxPaidClaimActivation } from '../src/dmxPaidClaimActivation.ts';
+import { DMX_MAINNET_CLAIM_FENCE, mainnetSaleRevokedAtMs } from '../../../../shared/ethereum/dmxMainnetClaimFence.ts';
 import { cleanupExpiredAnonymousAuthSessions } from '../src/anonymousAuth.ts';
 
 const PROFILE_WALLET = 'kPG2L5zuxqNkvWvJNptbkqnPhk4nGjnGp7jwDFZPQgx';
@@ -111,6 +113,33 @@ async function assertDmxSepoliaRetirementPersistence(db: D1Database): Promise<vo
   for (const table of ['dmx_mainnet_claim_codes', 'dmx_mainnet_bound_claim_codes']) {
     assert.equal(await db.prepare(`SELECT code_hash FROM ${table} WHERE batch_id=? AND token_id=1`).bind(batch).first('code_hash'), originalHash);
   }
+}
+
+async function assertDmxMainnetActivationPersistence(db: D1Database): Promise<void> {
+  const batch = '11111111-1111-4111-8111-111111111111';
+  const collection = DMX_MAINNET_CLAIM_FENCE.collection;
+  const ids = [41, 351];
+  await db.batch([
+    db.prepare("UPDATE dmx_mainnet_claim_batches SET status='bound',contract_address=?,bound_at_ms=2000 WHERE batch_id=?")
+      .bind(collection, batch),
+    ...ids.map(id => db.prepare('INSERT INTO dmx_mainnet_bound_claim_codes VALUES (?,1,?,?,?,?,?)')
+      .bind(batch, collection, id, id.toString(16).padStart(64, '0'), 1000, mainnetSaleRevokedAtMs(id))),
+  ]);
+  const before = await db.prepare('SELECT * FROM dmx_mainnet_bound_claim_codes ORDER BY token_id').all();
+  const proof = {chainId: 1 as const, collectionAddress: collection, controllerAddress: `0x${'22'.repeat(20)}`,
+    orderId: `0x${'33'.repeat(32)}`, stripeSessionId: 'cs_live_runtime', quantity: 2, cardIds: ids,
+    transactionHash: `0x${'44'.repeat(32)}`, blockNumber: 100, blockHash: `0x${'55'.repeat(32)}`, finalized: true as const};
+  await activateDmxPaidAllocation(db, proof, 2_000_000_000_000);
+  assert.deepEqual((await db.prepare('SELECT * FROM dmx_mainnet_bound_claim_codes ORDER BY token_id').all()).results,
+    before.results.map(row => ids.includes(Number(row.token_id)) ? {...row, revoked_at_ms: null} : row));
+  assert.deepEqual(await readDmxPaidClaimActivation(db, {chainId: 1, collectionAddress: collection, tokenId: 351}),
+    {controllerAddress: proof.controllerAddress, orderId: proof.orderId});
+  await assert.rejects(db.prepare('UPDATE dmx_mainnet_paid_claim_activations SET batch_id=? WHERE token_id=351')
+    .bind('99999999-9999-4999-8999-999999999999').run(), /FOREIGN KEY/);
+  await db.prepare('UPDATE dmx_mainnet_bound_claim_codes SET revoked_at_ms=? WHERE token_id=351').bind(2_000_000_000_001).run();
+  assert.equal((await activateDmxPaidAllocation(db, proof, 2_000_000_000_002)).alreadyActivated, 2);
+  assert.equal(await readDmxPaidClaimActivation(db, {chainId: 1, collectionAddress: collection, tokenId: 351}), null);
+  assert.equal(await db.prepare('SELECT count(*) count FROM dmx_paid_claim_allocations').first('count'), 0);
 }
 
 function normalizeRuntimeRevealSubmission(
@@ -254,8 +283,10 @@ test('ops D1 migrations preserve historical controls and receipt-transfer limits
       '0017_dmx_sepolia_retirement.sql',
       '0018_dmx_paid_claim_activations.sql',
       '0019_dmx_guest_sessions.sql',
+      '0020_dmx_mainnet_paid_claim_activations.sql',
     ]);
     await assertDmxSepoliaRetirementPersistence(env.OPS_DB);
+    await assertDmxMainnetActivationPersistence(env.OPS_DB);
     await assertEthereumProfilePersistence(env.OPS_DB);
     assert.equal((await env.OPS_DB.prepare(`SELECT COUNT(*) AS count
       FROM sqlite_schema

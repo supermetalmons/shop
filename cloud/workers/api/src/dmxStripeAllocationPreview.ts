@@ -1,5 +1,6 @@
 import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
 import { DMX_CLAIM_FENCE_IDS } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
+import { DMX_MAINNET_CLAIM_FENCE_IDS } from '../../../../shared/ethereum/dmxMainnetClaimFence.js';
 import { dmxAllocationOrderId, type DmxStripeAllocationInput } from './dmxStripeAllocation.js';
 import { EthereumApiError } from './ethereumError.js';
 import type { EthereumProviderEnvironment } from './ethereumProvider.js';
@@ -21,7 +22,7 @@ export async function readDmxStripeAllocationPreview(env: EthereumProviderEnviro
     if (!Array.isArray(decoded)) throw new EthereumApiError('unavailable', 'Card assignment is temporarily unavailable.');
     const ids = decoded.map(Number);
     if (ids.length && (ids.length !== input.quantity || new Set(ids).size !== ids.length ||
-      ids.some(id => !Number.isInteger(id) || !DMX_CLAIM_FENCE_IDS.includes(id)))) {
+      ids.some(id => !Number.isInteger(id) || !(input.chainId === 1 ? DMX_MAINNET_CLAIM_FENCE_IDS : DMX_CLAIM_FENCE_IDS).includes(id)))) {
       throw new EthereumApiError('unavailable', 'Card assignment is temporarily unavailable.');
     }
     const mappings = await ethereumCallBatch(context,

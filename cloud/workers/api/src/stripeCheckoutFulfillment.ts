@@ -9,7 +9,7 @@ import {
   VersionedTransaction,
 } from '@solana/web3.js';
 import { getApiDrop, type ApiDropConfig } from './dropConfig.js';
-import { DMX_STRIPE_DROP_ID } from '../../../../shared/ethereum/dmxStripe.js';
+import { isDmxStripeDropId } from '../../../../shared/ethereum/dmxStripe.js';
 import { requestDmxStripeAllocation, type DmxStripeAllocationNamespace } from './dmxStripeAllocation.js';
 import { processDmxStripeCheckoutFulfillment } from './stripeCheckout/dmxFulfillment.js';
 import {
@@ -672,8 +672,8 @@ export async function processStripeCheckoutFulfillmentJob(
     signal: options.persistenceSignal || signal,
   };
   const checkoutKey = commerceKeys.stripeCheckout(job.dropId, job.sessionId);
-  const fulfillment = job.dropId === DMX_STRIPE_DROP_ID ? await processDmxStripeCheckoutFulfillment({
-    commerce, sessionId: job.sessionId, signal, apiKeys: stripeKeys(env),
+  const fulfillment = isDmxStripeDropId(job.dropId) ? await processDmxStripeCheckoutFulfillment({
+    commerce, dropId: job.dropId, sessionId: job.sessionId, signal, apiKeys: stripeKeys(env),
     encryptAddress: lazyAddressEncryptor(env.ADDRESS_DECRYPTION_SECRET),
     requestAllocation: (input) => requestDmxStripeAllocation(env, input),
     isAlreadyExistsError: (error) => error instanceof CommerceWriteConflict && error.code === 'already-exists',
@@ -704,7 +704,7 @@ export async function processStripeCheckoutFulfillmentJob(
     queue: env.NOTIFICATION_EMAIL_QUEUE,
     initializeMissing: true,
     getDropName: (dropId) => {
-      if (dropId === DMX_STRIPE_DROP_ID) return 'Divination Machina X';
+      if (isDmxStripeDropId(dropId)) return 'Divination Machina X';
       const config = getApiDrop(dropId);
       return config?.displayName || config?.collectionName || dropId;
     },

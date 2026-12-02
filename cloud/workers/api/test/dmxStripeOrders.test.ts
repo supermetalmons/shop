@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import type Stripe from 'stripe';
 import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE } from '../../../../shared/ethereum/dmxStripe.ts';
+import { DMX_CLAIM_FENCE } from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
 import { parseDmxStripeOrders } from '../../../../shared/ethereum/dmxStripeOrders.ts';
 import { buildStripeCheckoutSessionMetadata, createStripeCheckoutIdentity } from '../../../../shared/stripeCheckoutSession.ts';
 import type { fetchStripeCheckoutLineItems } from '../src/stripeCheckout/service.ts';
@@ -16,7 +17,7 @@ const SESSION = 'cs_test_dmx_order';
 const PRIVATE = 'private-original-nfc-code';
 const RAW = 'private-signed-transaction';
 const ADDRESS = 'private-recipient-address';
-const DMX = { chainId: 11155111 as const, collectionAddress: `0x${'44'.repeat(20)}`, controllerAddress: `0x${'55'.repeat(20)}` };
+const DMX = { chainId: 11155111 as const, collectionAddress: DMX_CLAIM_FENCE.collection, controllerAddress: `0x${'55'.repeat(20)}` };
 
 function stripeSession(sessionId: string, overrides: Partial<Stripe.Checkout.Session> = {}) {
   return { id: sessionId, mode: 'payment', status: 'open', payment_status: 'unpaid', livemode: false,

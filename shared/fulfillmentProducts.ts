@@ -1,6 +1,6 @@
 import { DEPLOYMENT_DROPS } from './deploymentRegistry.ts';
 import { ETHEREUM_111K_DROP_ID } from './ethereum/protocol.ts';
-import { DMX_STRIPE_DROP_ID } from './ethereum/dmxStripe.ts';
+import { DMX_STRIPE_DROP_ID, DMX_MAINNET_STRIPE_DROP_ID } from './ethereum/dmxStripe.ts';
 import { isTarotTokenId } from './ethereum/tarotCard.ts';
 
 type FulfillmentProduct = {
@@ -14,6 +14,7 @@ type FulfillmentProduct = {
 export const ETHEREUM_FULFILLMENT_PRODUCTS: readonly FulfillmentProduct[] = Object.freeze([
   { dropId: ETHEREUM_111K_DROP_ID, displayName: '111K', kind: 'ethereum_111k', testnet: true, buyerNotifications: false },
   { dropId: DMX_STRIPE_DROP_ID, displayName: 'Divination Machina X', kind: 'dmx', testnet: true, buyerNotifications: true },
+  { dropId: DMX_MAINNET_STRIPE_DROP_ID, displayName: 'Divination Machina X', kind: 'dmx', testnet: false, buyerNotifications: true },
 ]);
 
 export function fulfillmentProductForDrop(dropId: string): FulfillmentProduct | undefined {

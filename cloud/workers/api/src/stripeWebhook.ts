@@ -1,5 +1,5 @@
 import Stripe from 'stripe';
-import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE } from '../../../../shared/ethereum/dmxStripe.js';
+import { dmxStripeChainIdForDropId, dmxStripeNetwork, DMX_STRIPE_FULFILLMENT_MODE } from '../../../../shared/ethereum/dmxStripe.js';
 import { getApiDrop } from './dropConfig.js';
 import {
   isStripeDisputeEventType,
@@ -297,9 +297,11 @@ export async function handleStripeWebhookRequest(
   overrides: Partial<StripeWebhookDependencies> = {},
 ): Promise<StripeWebhookRequestResult> {
   const dependencies = { ...defaultDependencies, ...overrides };
-  if (!overrides.getDrop) dependencies.getDrop = (dropId) => dropId === DMX_STRIPE_DROP_ID
-    ? { kind: DMX_STRIPE_FULFILLMENT_MODE, dropId: DMX_STRIPE_DROP_ID, chainId: 11155111 }
-    : defaultDependencies.getDrop(dropId);
+  if (!overrides.getDrop) dependencies.getDrop = (dropId) => {
+    const chainId = dmxStripeChainIdForDropId(dropId);
+    return chainId === null ? defaultDependencies.getDrop(dropId)
+      : { kind: DMX_STRIPE_FULFILLMENT_MODE, dropId: dmxStripeNetwork(chainId).dropId, chainId };
+  };
   const metrics: StripeWebhookMetrics = { upstreamCalls: 0, providerDurationMs: 0 };
   const startedAt = performance.now();
   let responseStatus = 500;

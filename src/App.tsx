@@ -1,3 +1,4 @@
+import { isDmxStripeDropId } from '../shared/ethereum/dmxStripe';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -519,9 +520,9 @@ function App({ route, suspended = false }: AppProps) {
       {!isNfcPage && (
         <>
           {(!isDmxSalePage || shipments.shipmentHistory.hasMore ||
-            shipments.deliveryOrders.some(order => order.dropId !== 'divination_machina_x_testnet')) && <ShopShipmentsSection
+            shipments.deliveryOrders.some(order => !isDmxStripeDropId(order.dropId))) && <ShopShipmentsSection
             {...shipments}
-            deliveryOrders={isDmxSalePage ? shipments.deliveryOrders.filter(order => order.dropId !== 'divination_machina_x_testnet') : shipments.deliveryOrders}
+            deliveryOrders={isDmxSalePage ? shipments.deliveryOrders.filter(order => !isDmxStripeDropId(order.dropId)) : shipments.deliveryOrders}
             {...reveal}
             figureMetadataByKey={inventorySource.figureMetadataByKey}
             getDropContent={drop.getDropContent}

@@ -306,7 +306,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
         />
       </MintPanelFrame>
     </div>
-    {chainId === 11155111 && <DmxStripeOrders checkout={stripe} />}
+    <DmxStripeOrders checkout={stripe} />
     <ShopInventorySection {...inventory} inventoryItems={[...cards, ...inventory.inventoryItems]} displayOnlyIds={displayOnlyIds}
       inventoryEmptyStateVisibility={scope && owned.isPending ? 'hidden' : inventory.inventoryEmptyStateVisibility} />
     <EthereumWalletPicker wallet={wallet} onClose={() => { action.cancel(); wallet.cancel(); }} suspended={suspended} />

@@ -16,6 +16,7 @@ import type { TarotClaimInput, TarotClaimScope } from '../src/tarotClaimRelayer.
 import { TarotClaimRejected, type TarotClaimFailure } from '../src/tarotClaimRejection.ts';
 import { TarotClaimRelayerStore, type TarotClaimSql } from '../src/tarotClaimRelayerStore.ts';
 import { DMX_CLAIM_FENCE, DMX_SEPOLIA_SALE_REVOKED_AT_MS } from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
+import { DMX_MAINNET_CLAIM_FENCE, mainnetSaleRevokedAtMs } from '../../../../shared/ethereum/dmxMainnetClaimFence.ts';
 import { activateDmxPaidAllocation } from '../src/dmxPaidClaimActivation.ts';
 
 const NOW = 2_000_000_000_000;
@@ -45,7 +46,7 @@ function fixture(t: TestContext, testnet = true, contract = CONTRACT) {
     .run(TAROT_CHAIN_ID, contract, tokenId, createHash('sha256').update(tarotCodeHashInput({ chainId: TAROT_CHAIN_ID,
       contractAddress: contract, tokenId, code: CODE })).digest('hex'), NOW);
   if (!testnet) {
-    for (const name of ['0015_dmx_mainnet_claim_staging.sql', '0016_dmx_mainnet_bound_claim_codes.sql']) {
+    for (const name of ['0015_dmx_mainnet_claim_staging.sql', '0016_dmx_mainnet_bound_claim_codes.sql', '0020_dmx_mainnet_paid_claim_activations.sql']) {
       db.exec(readFileSync(`cloud/workers/api/ops-migrations/${name}`, 'utf8'));
     }
     db.prepare(`INSERT INTO dmx_mainnet_claim_batches
@@ -1059,4 +1060,32 @@ test('a finalized paid failure rejects new sponsorship but allows a wallet-funde
   assert.deepEqual(await backend.call(backend.resolve, { ...next, recipient: OTHER }), rejected);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS count FROM claim_attempts').get()?.count, 1);
   assert.equal((await f.call(TAROT_API_PATHS.prepare, { ...f.credentials, wallet: WALLET })).response.status, 200);
+});
+
+
+test('mainnet sale credentials require paid activation while existing eligible NFC claims stay available', async t => {
+  const f = fixture(t, false, DMX_MAINNET_CLAIM_FENCE.collection);
+  const backend = sponsoredFixture(f);
+  f.env.ETHEREUM_TAROT_MAINNET_SPONSORSHIP_ENABLED = 'true';
+  assert.equal((await f.call(TAROT_API_PATHS.prepare, {...f.credentials, wallet: WALLET})).response.status, 200);
+  assert.equal((await f.call(TAROT_API_PATHS.prepare, {...f.credentials, tokenId: 777, wallet: WALLET})).response.status, 409);
+  assert.equal((await f.call(TAROT_API_PATHS.claim, {...backend.request, tokenId: 777})).response.status, 409);
+  assert.equal(backend.submitted.length, 0);
+  f.db.prepare('UPDATE dmx_mainnet_bound_claim_codes SET created_at_ms=1,revoked_at_ms=? WHERE token_id=777')
+    .run(mainnetSaleRevokedAtMs(777));
+  const original = f.db.prepare('SELECT batch_id,code_hash,created_at_ms FROM dmx_mainnet_bound_claim_codes WHERE token_id=777').get();
+  assert.equal((await f.call(TAROT_API_PATHS.prepare, {...f.credentials, tokenId: 777, wallet: WALLET})).response.status, 401);
+  await activateDmxPaidAllocation(f.env.OPS_DB, {chainId: 1, collectionAddress: DMX_MAINNET_CLAIM_FENCE.collection,
+    controllerAddress: OTHER, orderId: HASH, stripeSessionId: 'cs_live_original_links', quantity: 1, cardIds: [777],
+    transactionHash: BLOCK_HASH, blockNumber: 90, blockHash: f.blockHash(90), finalized: true}, NOW);
+  assert.deepEqual(f.db.prepare('SELECT batch_id,code_hash,created_at_ms FROM dmx_mainnet_bound_claim_codes WHERE token_id=777').get(), original);
+  assert.equal((await f.call(TAROT_API_PATHS.prepare, {...f.credentials, tokenId: 777, wallet: WALLET})).response.status, 200);
+  assert.equal((await f.call(TAROT_API_PATHS.prepare, {...f.credentials, tokenId: 777, wallet: WALLET, code: BAD_CODE})).response.status, 401);
+  assert.equal((await f.call(TAROT_API_PATHS.claim, {...backend.request, tokenId: 777,
+    requestId: '66666666-6666-4666-8666-666666666666'})).response.status, 200);
+  assert.equal(backend.submitted[0]?.tokenId, 777);
+  f.db.prepare('UPDATE dmx_mainnet_bound_claim_codes SET revoked_at_ms=? WHERE token_id=777').run(NOW);
+  assert.equal((await f.call(TAROT_API_PATHS.prepare, {...f.credentials, tokenId: 777, wallet: WALLET})).response.status, 401);
+  backend.setLatest(null);
+  assert.equal((await f.call(TAROT_API_PATHS.prepare, {...f.credentials, wallet: WALLET})).response.status, 200);
 });

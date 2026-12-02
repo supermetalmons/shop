@@ -248,7 +248,7 @@ export function completeStripeCheckoutMarker(
 }
 
 export function cancelStripeCheckoutMarker(
-  args: { operationId: string; authSubject: string; cancelledAt?: number },
+  args: { operationId: string; authSubject: string; dropId?: string; cancelledAt?: number },
   storage: StripeCheckoutMarkerStorage | null = defaultStorage(),
 ): { markers: StripeCheckoutMarker[]; cancelled: boolean } {
   const operationId = normalizedString(args.operationId);
@@ -257,7 +257,8 @@ export function cancelStripeCheckoutMarker(
   if (!operationId || !authSubject) return { markers, cancelled: false };
   let cancelled = false;
   const nextMarkers = markers.map(marker => {
-    if (marker.operationId !== operationId || marker.authSubject !== authSubject) return marker;
+    if (marker.operationId !== operationId || marker.authSubject !== authSubject ||
+      args.dropId !== undefined && marker.dropId !== args.dropId) return marker;
     cancelled = true;
     return { ...marker, cancelledAt: normalizeTimestamp(args.cancelledAt, Date.now()) };
   });

@@ -29,7 +29,7 @@ import { formatOrderDate } from './manualReview';
 import { fulfillmentOrderKey } from './orders';
 import type { FulfillmentSecretCodeDownloadTarget } from './useFulfillmentExports';
 import { EthereumFulfillmentCard } from './EthereumFulfillmentCard';
-import { DMX_STRIPE_DROP_ID } from '../../shared/ethereum/dmxStripe';
+import { isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
 import { dmxFulfillmentCardImage, dmxFulfillmentCardLabel } from '../../shared/fulfillmentProducts';
 
 const BOX_CONTENTS_FIGURE_WIDTH = 130;
@@ -199,7 +199,7 @@ export function FulfillmentOrderCard({
     order, showContactInfo, showFullAddress, canAdminEditFulfillmentAddress,
     secretCodeDownloadDisabled, onEditAddress, onEditStatus, onDownloadSecretCode,
   }} />;
-  const isDmx = order.dropId === DMX_STRIPE_DROP_ID;
+  const isDmx = isDmxStripeDropId(order.dropId);
   if (!orderDrop && !isDmx) return null;
   const orderKey = fulfillmentOrderKey(order);
   const orderDropContent = orderDrop ? resolveDropContent(orderDrop) : null;

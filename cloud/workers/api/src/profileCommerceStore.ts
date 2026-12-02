@@ -1,5 +1,5 @@
 import { stripeCheckoutAnonymousOwnerId } from '../../../../shared/stripeCheckoutSession.js';
-import { DMX_STRIPE_DROP_ID } from '../../../../shared/ethereum/dmxStripe.js';
+import { DMX_STRIPE_DROP_ID, DMX_MAINNET_STRIPE_DROP_ID } from '../../../../shared/ethereum/dmxStripe.js';
 import { normalizeDropId } from '../../../../shared/deploymentCore.js';
 import { parseDropDeliveryOrderPath } from './dropPaths.js';
 import { isSignalCancellationError } from './boundedRequest.js';
@@ -50,7 +50,7 @@ export async function mergeAnonymousStripeOwnerBatch(params: {
       const documents = await unit.queryDeliveryOrdersByOwner({
         owner: stripeCheckoutAnonymousOwnerId(params.authSubject),
         limit: STRIPE_OWNER_MERGE_BATCH_SIZE,
-        excludeDropId: DMX_STRIPE_DROP_ID,
+        excludeDropIds: [DMX_STRIPE_DROP_ID, DMX_MAINNET_STRIPE_DROP_ID],
       });
       if (documents.length > STRIPE_OWNER_MERGE_BATCH_SIZE) {
         throw new ProfileReadError('unavailable', 502, 'Profile data is temporarily unavailable.');

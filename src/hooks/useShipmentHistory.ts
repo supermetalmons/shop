@@ -23,7 +23,7 @@ type ShipmentHistoryOptions = {
   identity: ShipmentHistoryIdentity | null;
   initialPage?: ShipmentHistoryPage;
   revision: number;
-  namespace?: 'dmx';
+  namespace?: 'dmx' | 'dmx-mainnet';
 };
 
 async function loadShipmentPage(identity: ShipmentHistoryIdentity, page: ShipmentPageRequest): Promise<ShipmentHistoryPage> {
@@ -44,7 +44,7 @@ export function useShipmentHistory(
 ) {
   const client = useQueryClient();
   const key = JSON.stringify(identity ? [identity.authSubject, identity.sessionWallet, identity.scope, identity.owner] : null);
-  const queryKey = useMemo(() => [namespace === 'dmx' ? 'dmxShipmentHistory' : 'shipmentHistory', key] as const, [key, namespace]);
+  const queryKey = useMemo(() => [namespace === 'dmx' ? 'dmxShipmentHistory' : namespace === 'dmx-mainnet' ? 'dmxMainnetShipmentHistory' : 'shipmentHistory', key] as const, [key, namespace]);
   const seeded = useRef<{ key: string; revision: number } | null>(null);
   const refreshRun = useRef<{ key: string; pending: boolean } | null>(null);
   const query = useInfiniteQuery({

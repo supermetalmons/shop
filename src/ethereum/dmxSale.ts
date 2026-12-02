@@ -40,7 +40,7 @@ export async function fetchDmxSaleConfig(signal: AbortSignal, chainId: DmxSaleCh
     throw new DmxInvalidConfig('Invalid DMX card sale configuration.');
   }
   const stripe = value.stripeCheckout;
-  if (stripe !== undefined && (!record(stripe) || chainId !== 11155111 || typeof stripe.enabled !== 'boolean' ||
+  if (stripe !== undefined && (!record(stripe) || typeof stripe.enabled !== 'boolean' ||
     typeof stripe.unitAmountCents !== 'number' || !Number.isInteger(stripe.unitAmountCents) || stripe.unitAmountCents < 50 ||
     stripe.unitAmountCents > 99_999_999)) throw new DmxInvalidConfig('Invalid DMX payment configuration.');
   return { chainId, collectionAddress, controllerAddress, priceWei: value.priceWei,

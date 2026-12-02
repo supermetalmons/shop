@@ -11,7 +11,7 @@ import type { useSolanaAuth } from '../src/hooks/useSolanaAuth.ts';
 import { resolveAppRoute, type ResolvedAppRoute } from '../src/routes.ts';
 import { resolveTarotConfig, tarotReceiptTokenId } from '../shared/ethereum/tarot.ts';
 import { dmxSalePaths, DMX_MAINNET_COLLECTION, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
-import { DMX_STRIPE_DROP_ID } from '../shared/ethereum/dmxStripe.ts';
+import { DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_DROP_ID } from '../shared/ethereum/dmxStripe.ts';
 import { DEFAULT_SHIPMENT_PAGE_LIMIT, type ShipmentHistoryPage, type ShipmentPageRequest } from '../shared/shipmentHistory.ts';
 import { dmxSaleConfigKey } from '../src/ethereum/dmxSale.ts';
 import { tarotApi, TarotApiError } from '../src/ethereum/tarotApi.ts';
@@ -449,3 +449,39 @@ for (const history of ['purchase', 'wallet-intent'] as const) {
     assert.equal(requests.includes('eth_sendTransaction'), false);
   });
 }
+
+
+test('closed mainnet V2 stays on Soon with USD 200 Stripe config and cached testnet activity', async t => {
+  const {page, state, client, refreshMainnet} = saleFixture(t);
+  state.mainnet = async () => Response.json({...mainnetSale, priceWei: '120000000000000000', saleOpen: false,
+    stripeCheckout: {enabled: false, unitAmountCents: 20000}});
+  const subject = 'anon:123e4567-e89b-42d3-a456-426614174000';
+  const saved = {subject, refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000};
+  window.localStorage.setItem(dmxGuestSessionTestHooks.storageKey, JSON.stringify(saved));
+  const storage = {getItem: (key: string) => window.localStorage.getItem(`dmx:${key}`),
+    setItem: (key: string, value: string) => window.localStorage.setItem(`dmx:${key}`, value),
+    removeItem: (key: string) => window.localStorage.removeItem(`dmx:${key}`)};
+  rememberStripeCheckoutStarted({sessionId: 'cs_test_old_dmx', dropId: DMX_STRIPE_DROP_ID, authSubject: subject,
+    createdAt: Date.now(), quantity: 2}, storage);
+  client.setQueryData(dmxSaleConfigKey(1), {...mainnetSale, stripeCheckout: {enabled: true, unitAmountCents: 20000}});
+  client.setQueryData(['dmx-stripe-orders', 11155111, subject, ['cs_test_old_dmx']],
+    [{sessionId: 'cs_test_old_dmx', quantity: 2, state: 'allocating', provisionalCardIds: [17, 23]}]);
+  const paths: string[] = [];
+  const fetch = globalThis.fetch;
+  mock.method(globalThis, 'fetch', async (input: unknown, init?: RequestInit) => {
+    paths.push(new URL(String(input), window.location.origin).pathname);
+    return fetch(input as RequestInfo, init);
+  });
+  window.history.replaceState(null, '', `/${DMX_MAINNET_STRIPE_DROP_ID}?stripe_checkout=success&session_id=cs_test_old_dmx`);
+  const view = render(page(mainnetDmxRoute));
+  assert.ok(view.getByText('Soon'));
+  await refreshMainnet();
+  assert.ok(view.getByText('Soon'));
+  assert.ok(view.getByRole('button', {name: 'Notify Me'}));
+  assert.equal(view.queryByRole('button', {name: /Checkout|Mint/}), null);
+  assert.equal(view.queryByRole('region', {name: 'DMX card orders'}), null);
+  assert.equal(view.queryByRole('img', {name: 'Card #17'}), null);
+  assert.equal(view.container.querySelector('#dmx-sale-mint'), null);
+  assert.equal(paths.some(path => path === '/api/checkout/session' || path === '/api/checkout/dmx/orders'), false);
+  assert.equal(new URL(window.location.href).searchParams.get('stripe_checkout'), 'success');
+});

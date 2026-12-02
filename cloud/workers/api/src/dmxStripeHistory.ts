@@ -1,4 +1,4 @@
-import { DMX_STRIPE_DROP_ID } from '../../../../shared/ethereum/dmxStripe.js';
+import { dmxStripeNetwork } from '../../../../shared/ethereum/dmxStripe.js';
 import { DMX_STRIPE_HISTORY_PATH } from '../../../../shared/ethereum/dmxGuest.js';
 import { stripeCheckoutAnonymousOwnerId } from '../../../../shared/checkoutIdentity.js';
 import { DEFAULT_SHIPMENT_PAGE_LIMIT, isShipmentHistoryCursor } from '../../../../shared/shipmentHistory.js';
@@ -30,16 +30,20 @@ export async function handleDmxStripeHistory(request: Request, env: Pick<Env, 'C
     let identity: RequestIdentity | undefined;
     try {
       const body = await readProfileRequestBody(request, deadline.signal);
-      if (!exactKeys(body, ['shipmentsPage'])) throw new ProfileReadError('invalid-argument', 400, 'Invalid request.');
+      const chainId = body.chainId ?? 11155111;
+      if ((chainId !== 1 && chainId !== 11155111) || !exactKeys(body, ['shipmentsPage', 'chainId'])) {
+        throw new ProfileReadError('invalid-argument', 400, 'Invalid request.');
+      }
+      const { dropId } = dmxStripeNetwork(chainId);
       const page = parseShipmentsPage(body);
       identity = await authenticate();
       if (identity.kind !== 'anonymous') throw new ProfileReadError('permission-denied', 403, 'Card order session required.');
       const owner = stripeCheckoutAnonymousOwnerId(identity.authSubject);
-      if (page.cursor && (!isShipmentHistoryCursor(page.cursor, owner) || page.cursor.documentPath.split('/')[1] !== DMX_STRIPE_DROP_ID)) {
+      if (page.cursor && (!isShipmentHistoryCursor(page.cursor, owner) || page.cursor.documentPath.split('/')[1] !== dropId)) {
         throw new ProfileReadError('invalid-argument', 400, 'Invalid card shipment cursor.');
       }
       const result = await raceReadWithSignal(dependencies.createRepository(env.COMMERCE_DB).queryShipmentHistoryPage({
-        owner, dropId: DMX_STRIPE_DROP_ID,
+        owner, dropId,
         limit: page.limit ?? DEFAULT_SHIPMENT_PAGE_LIMIT, ...(page.cursor ? {startAfter: page.cursor} : {}),
       }), deadline.signal);
       return {response: jsonResponse(result, 200), metrics, authOutcome: 'accepted'};

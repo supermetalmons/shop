@@ -1,5 +1,5 @@
 import { normalizeStripeCheckoutIdentity } from '../../../../../shared/checkoutIdentity.js';
-import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeAllocation,
+import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, dmxStripeChainIdForDropId, dmxStripeNetwork, parseDmxStripeAllocation,
   type DmxStripeIdentity, type DmxStripeAllocationResult } from '../../../../../shared/ethereum/dmxStripe.js';
 import { STRIPE_CHECKOUT_BINDER_SHIPPING_COUNTRIES } from '../../../../../shared/stripeCheckoutSession.js';
 import { validateDmxStripeSessionIdentity } from '../../../../../shared/stripeWebhook.js';
@@ -24,6 +24,7 @@ async function readDmxStripePayment<T>(operation: () => Promise<T>): Promise<T> 
 export async function processDmxStripeCheckoutFulfillment(args: {
   commerce: StripeCheckoutCommerceContext;
   sessionId: string;
+  dropId?: string;
   signal: AbortSignal;
   apiKeys: readonly string[];
   encryptAddress: (plaintext: string) => StripeAddressEncryptionResult | null;
@@ -35,19 +36,22 @@ export async function processDmxStripeCheckoutFulfillment(args: {
   fetchSession?: typeof fetchStripeCheckoutSession;
   fetchLineItems?: typeof fetchStripeCheckoutLineItems;
 }) {
-  const dropId = DMX_STRIPE_DROP_ID;
+  const dropId = args.dropId ?? DMX_STRIPE_DROP_ID;
+  const chainId = dmxStripeChainIdForDropId(dropId);
+  if (chainId === null) throw new StripeCheckoutFulfillmentError('failed-precondition', 'Invalid DMX product.');
+  const network = dmxStripeNetwork(chainId);
   const checkoutKey = commerceKeys.stripeCheckout(dropId, args.sessionId);
   let fetched: Awaited<ReturnType<typeof fetchStripeCheckoutSession>> | undefined;
   return processStripeCheckoutFulfillmentOperation({
-    commerce: args.commerce, dropId, sessionId: args.sessionId, checkoutKey, expectedLivemode: false,
+    commerce: args.commerce, dropId, sessionId: args.sessionId, checkoutKey, expectedLivemode: network.livemode,
     deps: { signal: args.signal, summarizeError: args.summarizeError },
     treatRetryableFailureAsTerminal: false,
     fulfill: async (checkout, processingAttemptId) => {
-      if (checkout.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE || !checkout.dmx || checkout.ownerKind !== 'anonymous') {
+      if (checkout.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE || !checkout.dmx || checkout.dmx.chainId !== chainId || checkout.ownerKind !== 'anonymous') {
         throw new StripeCheckoutFulfillmentError('failed-precondition', 'Invalid DMX checkout identity.');
       }
       fetched ??= await readDmxStripePayment(() =>
-        (args.fetchSession ?? fetchStripeCheckoutSession)(args.sessionId, args.apiKeys, 'test', args.signal));
+        (args.fetchSession ?? fetchStripeCheckoutSession)(args.sessionId, args.apiKeys, network.stripeMode, args.signal));
       const { session, stripe } = fetched;
       if (session.id !== args.sessionId) throw new StripeCheckoutFulfillmentError('failed-precondition', 'Stripe checkout session does not match the order.');
       const lineItems = await readDmxStripePayment(() =>
@@ -60,7 +64,7 @@ export async function processDmxStripeCheckoutFulfillment(args: {
         }
         validateStripeCheckoutContract({ session, lineItems,
           expectedUnitAmountCents: checkout.unitAmountCents, expectedQuantity: checkout.quantity,
-          expectedLivemode: false, expectedFulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE });
+          expectedLivemode: network.livemode, expectedFulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE });
       } catch (error) {
         throw new StripeCheckoutFulfillmentError('failed-precondition', error instanceof Error ? error.message : 'Invalid Stripe payment.');
       }
@@ -107,7 +111,7 @@ export async function processDmxStripeCheckoutFulfillment(args: {
         isAlreadyExistsError: args.isAlreadyExistsError,
         order: { dropId, owner: checkout.owner, ownerKind: 'anonymous', authSubject: checkout.authSubject,
           fulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE, dmx, metadataIds: dmx.cardIds,
-          orderHashHex: stripeCheckoutSessionOrderHash(args.sessionId, false).toString('hex'),
+          orderHashHex: stripeCheckoutSessionOrderHash(args.sessionId, network.livemode).toString('hex'),
           stripeSession: session, addressSnapshot },
       }).catch((error: unknown) => {
         if (error instanceof StaleStripeCheckoutProcessingAttemptError || error instanceof StripeCheckoutProcessingAttemptOwnershipCheckError) throw error;

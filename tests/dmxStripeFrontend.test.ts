@@ -3,7 +3,7 @@ import test, { after, afterEach, mock } from 'node:test';
 import { createElement } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { DMX_MAINNET_COLLECTION, DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
-import { DMX_STRIPE_DROP_ID } from '../shared/ethereum/dmxStripe.ts';
+import { DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_DROP_ID } from '../shared/ethereum/dmxStripe.ts';
 import { STRIPE_CHECKOUT_OPERATION_HEADER } from '../shared/contracts.ts';
 import type { DeliveryOrderSummary } from '../shared/contracts.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
@@ -78,7 +78,7 @@ function seedSession(subject = SUBJECT) {
   dmxGuestSessionTestHooks.resetValidation();
 }
 
-function seedMarker(sessionId = SESSION, authSubject = SUBJECT, extra: { createdAt?: number; operationId?: string } = {}) {
+function seedMarker(sessionId = SESSION, authSubject = SUBJECT, extra: { createdAt?: number; operationId?: string; dropId?: string } = {}) {
   rememberStripeCheckoutStarted({sessionId, authSubject, dropId: DMX_STRIPE_DROP_ID, quantity: 2,
     createdAt: Date.now(), ...extra}, markerStorage);
 }
@@ -98,7 +98,8 @@ function fixture() {
   dom.reconfigure({url: `https://mons.shop${ROUTE}`});
   installNavigationCapture();
   const requests: Array<{path: string; body: Record<string, unknown>; headers: Headers; credentials?: RequestCredentials}> = [];
-  const state = {config: {...config}, subject: SUBJECT, orders: [] as unknown[], history: [] as DeliveryOrderSummary[],
+  const state = {config: {...config}, mainnetConfig: {...config, chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION,
+    priceWei: '120000000000000000', saleOpen: false, stripeCheckout: {enabled: false, unitAmountCents: 20000}} as DmxSaleConfig, subject: SUBJECT, orders: [] as unknown[], history: [] as DeliveryOrderSummary[],
     checkout: {id: SESSION, url: CHECKOUT_URL, livemode: false}, checkoutWait: null as Promise<void> | null,
     checkoutError: null as Error | null};
   mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
@@ -106,8 +107,7 @@ function fixture() {
     const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
     requests.push({path, body, headers: new Headers(init?.headers), credentials: init?.credentials});
     if (path === CONFIG_PATH) return Response.json(state.config);
-    if (path === '/ethereum/dmx-sale/mainnet/config') return Response.json({...state.config,
-      chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION, stripeCheckout: undefined});
+    if (path === '/ethereum/dmx-sale/mainnet/config') return Response.json(state.mainnetConfig);
     if (path === '/api/auth/anonymous/session' || path === '/api/auth/dmx/session') return Response.json({subject: state.subject,
       refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000});
     if (path === '/api/checkout/session') {
@@ -128,13 +128,13 @@ function fixture() {
     canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false,
     inventoryEmptyStateVisibility: 'visible' as const};
   const toasts: string[] = [];
-  const mount = () => {
+  const mount = (initialChainId: DmxSaleConfig['chainId'] = 11155111) => {
     const client = new QueryClient({defaultOptions: {queries: {retry: false, gcTime: Infinity}}});
     clients.add(client);
     const page = (chainId: DmxSaleConfig['chainId']) => createElement(QueryClientProvider, {client}, createElement(DmxSalePage, {
       key: chainId, chainId, wallet, inventory, header: null, blocked: false, suspended: false, showToast: message => toasts.push(message),
     }));
-    const view = render(page(11155111));
+    const view = render(page(initialChainId));
     return {view, client, changeChain: (chainId: DmxSaleConfig['chainId']) => {
       dom.reconfigure({url: `https://mons.shop/${chainId === 11155111 ? DMX_STRIPE_DROP_ID : 'divination_machina_x'}`});
       view.rerender(page(chainId));
@@ -516,7 +516,7 @@ test('payment state changes keep one query for the same selected sessions', asyn
   const {view, client} = f.mount();
   await view.findByText('Payment confirmed · Order received');
   assert.equal(client.getQueryCache().findAll({queryKey: ['dmx-stripe-orders'], predicate: query =>
-    query.queryKey[1] === SUBJECT}).length, 1);
+    query.queryKey[2] === SUBJECT}).length, 1);
   f.state.orders[0] = {sessionId: 'cs_test_a', quantity: 2, state: 'ready_to_ship',
     delivery: delivery({stripeCheckoutSessionId: 'cs_test_a'})};
   await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
@@ -543,7 +543,7 @@ for (const sameTimestamp of [false, true]) test(`changing the selected session s
   await view.findByText('3 cards');
   const nextSessions = (f.state.orders as Array<{sessionId: string}>).map(order => order.sessionId)
     .filter(sessionId => sessionId !== 'cs_test_20').sort();
-  client.setQueryData(['dmx-stripe-orders', SUBJECT, nextSessions],
+  client.setQueryData(['dmx-stripe-orders', 11155111, SUBJECT, nextSessions],
     f.state.orders.filter(order => (order as {sessionId: string}).sessionId !== 'cs_test_20'), {updatedAt: sameTimestamp ? Date.now() : 1});
   const baseFetch = globalThis.fetch;
   let release!: () => void;
@@ -568,7 +568,7 @@ for (const sameTimestamp of [false, true]) test(`changing the selected session s
   } finally {
     await act(async () => { release(); await responseReady; });
   }
-  await waitFor(() => assert.equal(client.getQueryCache().find({queryKey: ['dmx-stripe-orders', SUBJECT, nextSessions]})?.state.fetchStatus, 'idle'));
+  await waitFor(() => assert.equal(client.getQueryCache().find({queryKey: ['dmx-stripe-orders', 11155111, SUBJECT, nextSessions]})?.state.fetchStatus, 'idle'));
   assert.match(view.getByText('3 cards').closest('.delivery-row')!.textContent!, /Payment confirmed · Order received/);
 });
 
@@ -592,7 +592,7 @@ for (const sameTimestamp of [false, true]) for (const latestState of ['allocatin
     const cachedOrders = f.state.orders.filter(order => (order as {sessionId: string}).sessionId !== 'cs_test_20');
     cachedOrders[1] = {sessionId: 'cs_test_02', quantity: 3,
       state: latestState === 'allocating' ? 'awaiting_payment' : 'allocating'};
-    client.setQueryData(['dmx-stripe-orders', SUBJECT, nextSessions], cachedOrders,
+    client.setQueryData(['dmx-stripe-orders', 11155111, SUBJECT, nextSessions], cachedOrders,
       {updatedAt: sameTimestamp ? Date.now() : 1});
     const baseFetch = globalThis.fetch;
     let unavailable = true;
@@ -610,7 +610,7 @@ for (const sameTimestamp of [false, true]) for (const latestState of ['allocatin
       delivery: delivery({stripeCheckoutSessionId: 'cs_test_20'})};
     await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders'], type: 'active'}); });
     await waitFor(() => {
-      const query = client.getQueryCache().find({queryKey: ['dmx-stripe-orders', SUBJECT, nextSessions], exact: true});
+      const query = client.getQueryCache().find({queryKey: ['dmx-stripe-orders', 11155111, SUBJECT, nextSessions], exact: true});
       assert.equal(query?.state.fetchStatus, 'idle');
       assert.equal(query?.state.status, 'error');
       assert.equal(failures, 2);
@@ -779,4 +779,127 @@ test('a live-mode checkout response is rejected without navigation or a saved te
   assert.deepEqual(redirects, []);
   assert.deepEqual(loadStripeCheckoutMarkers(markerStorage), []);
   assert.equal(f.connections.mock.callCount(), 0);
+});
+
+function mainnetFixture() {
+  const f = fixture();
+  dom.reconfigure({url: `https://mons.shop/${DMX_MAINNET_STRIPE_DROP_ID}`});
+  f.state.mainnetConfig = {...f.state.mainnetConfig, saleOpen: true, stripeCheckout: {enabled: true, unitAmountCents: 20000}};
+  f.state.checkout = {id: 'cs_live_dmx_mainnet', url: 'https://checkout.stripe.com/c/pay/cs_live_dmx_mainnet', livemode: true};
+  return f;
+}
+
+test('mainnet checkout uses the live guest flow and its configured USD 200 unit price', async () => {
+  const f = mainnetFixture();
+  const {view} = f.mount(1);
+  fireEvent.change(await view.findByRole('slider'), {target: {value: '3'}});
+  const checkout = await view.findByRole('button', {name: /Checkout/});
+  assert.match(checkout.textContent || '', /\$600/);
+  fireEvent.click(checkout);
+  await waitFor(() => assert.deepEqual(redirects, [f.state.checkout.url]));
+  const calls = f.requests.filter(request => request.path === '/api/checkout/session');
+  assert.equal(calls.length, 1);
+  const operationId = calls[0].headers.get(STRIPE_CHECKOUT_OPERATION_HEADER)!;
+  assert.deepEqual(calls[0].body, {dropId: DMX_MAINNET_STRIPE_DROP_ID, quantity: 3,
+    returnUrl: `https://mons.shop/${DMX_MAINNET_STRIPE_DROP_ID}?dmx_checkout=${operationId}`});
+  assert.equal(calls[0].headers.get('authorization'), null);
+  assert.equal(calls[0].credentials, 'same-origin');
+  assert.equal(f.connections.mock.callCount(), 0);
+  assert.ok(f.requests.some(request => request.path === '/api/auth/dmx/session'));
+  assert.equal(f.requests.some(request => request.path === '/api/auth/anonymous/session'), false);
+  assert.deepEqual(loadStripeCheckoutMarkers(markerStorage).map(marker => ({dropId: marker.dropId, sessionId: marker.sessionId})),
+    [{dropId: DMX_MAINNET_STRIPE_DROP_ID, sessionId: 'cs_live_dmx_mainnet'}]);
+});
+
+for (const closedBy of ['controller', 'stripe'] as const) test(`mainnet checkout cannot start when ${closedBy} admission is closed`, async () => {
+  const f = mainnetFixture();
+  if (closedBy === 'controller') f.state.mainnetConfig.saleOpen = false;
+  else f.state.mainnetConfig.stripeCheckout!.enabled = false;
+  const {view, client} = f.mount(1);
+  await waitFor(() => assert.equal(client.getQueryData<DmxSaleConfig>(['dmx-sale', 'config', 1])?.chainId, 1));
+  assert.equal(view.queryByRole('button', {name: /Checkout/}), null);
+  assert.equal(f.requests.some(request => request.path === '/api/checkout/session'), false);
+  assert.deepEqual(redirects, []);
+});
+
+test('mainnet rejects a test-mode checkout response without redirecting or saving an order', async () => {
+  const f = mainnetFixture();
+  f.state.checkout = {id: SESSION, url: CHECKOUT_URL, livemode: false};
+  const {view} = f.mount(1);
+  fireEvent.click(await view.findByRole('button', {name: /Checkout/}));
+  await waitFor(() => assert.ok(f.toasts.some(message => message.includes('unexpected payment mode'))));
+  assert.deepEqual(redirects, []);
+  assert.deepEqual(loadStripeCheckoutMarkers(markerStorage), []);
+});
+
+test('mainnet return and shipment recovery stay separate from cached Sepolia orders', async () => {
+  const f = mainnetFixture();
+  seedSession();
+  seedMarker();
+  const mainnetSession = 'cs_live_dmx_mainnet';
+  seedMarker(mainnetSession, SUBJECT, {dropId: DMX_MAINNET_STRIPE_DROP_ID});
+  const mainnetDelivery = delivery({dropId: DMX_MAINNET_STRIPE_DROP_ID, deliveryId: 84,
+    stripeCheckoutSessionId: mainnetSession, items: [{kind: 'dude', refId: 17}, {kind: 'dude', refId: 23}]});
+  f.state.orders = [{sessionId: mainnetSession, quantity: 2, state: 'allocating', provisionalCardIds: [17, 23]},
+    {sessionId: SESSION, quantity: 2, state: 'ready_to_ship', delivery: delivery()}];
+  f.state.history = [delivery()];
+  dom.reconfigure({url: `https://mons.shop/${DMX_MAINNET_STRIPE_DROP_ID}?keep=1&stripe_checkout=success&session_id=${mainnetSession}`});
+  const {view, client, changeChain} = f.mount(1);
+  await view.findByRole('img', {name: 'Card #17'});
+  assert.equal(view.queryByText('DMX · Order 42'), null);
+  assert.equal(dom.window.location.href, `https://mons.shop/${DMX_MAINNET_STRIPE_DROP_ID}?keep=1`);
+  assert.equal(loadStripeCheckoutMarkers(markerStorage).find(marker => marker.sessionId === mainnetSession)?.status, 'completed');
+  assert.deepEqual(f.requests.find(request => request.path === ORDER_PATH)!.body, {sessionIds: [mainnetSession], chainId: 1});
+  assert.equal(f.requests.find(request => request.path === HISTORY_PATH)!.body.chainId, 1);
+  f.state.orders[0] = {sessionId: mainnetSession, quantity: 2, state: 'ready_to_ship', delivery: mainnetDelivery};
+  f.state.history = [mainnetDelivery, delivery()];
+  await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders', 1]}); });
+  await view.findByText('DMX · Order 84');
+  changeChain(11155111);
+  await view.findByText('DMX · Order 42');
+  assert.equal(view.queryByText('DMX · Order 84'), null);
+  assert.equal(view.queryByRole('img', {name: 'Card #17'}), null);
+  changeChain(1);
+  await view.findByText('DMX · Order 84');
+  assert.equal(view.queryByText('DMX · Order 42'), null);
+  assert.equal(f.requests.some(request => request.path === '/api/checkout/session'), false);
+});
+
+test('a testnet return on the mainnet route cannot complete or query a testnet order', async () => {
+  const f = mainnetFixture();
+  seedSession();
+  seedMarker();
+  dom.reconfigure({url: `https://mons.shop/${DMX_MAINNET_STRIPE_DROP_ID}?stripe_checkout=success&session_id=${SESSION}`});
+  const {view} = f.mount(1);
+  await view.findByRole('button', {name: /Checkout/});
+  assert.equal(loadStripeCheckoutMarkers(markerStorage)[0].status, 'started');
+  assert.equal(f.requests.some(request => request.path === ORDER_PATH), false);
+  assert.equal(view.queryByRole('region', {name: 'DMX card orders'}), null);
+});
+
+test('mainnet cancellation does not hide a Sepolia attempt with the same operation id', async () => {
+  const f = mainnetFixture();
+  seedSession();
+  const operationId = '123e4567-e89b-42d3-a456-426614174010';
+  seedMarker(SESSION, SUBJECT, {operationId});
+  seedMarker('cs_live_dmx_mainnet', SUBJECT, {operationId, dropId: DMX_MAINNET_STRIPE_DROP_ID});
+  dom.reconfigure({url: `https://mons.shop/${DMX_MAINNET_STRIPE_DROP_ID}?stripe_checkout=cancel&dmx_checkout=${operationId}`});
+  const {view} = f.mount(1);
+  await view.findByRole('button', {name: /Checkout/});
+  await waitFor(() => assert.ok(loadStripeCheckoutMarkers(markerStorage).find(marker => marker.sessionId === 'cs_live_dmx_mainnet')?.cancelledAt));
+  assert.equal(loadStripeCheckoutMarkers(markerStorage).find(marker => marker.sessionId === SESSION)?.cancelledAt, undefined);
+});
+
+test('leaving mainnet while checkout is pending saves its result without a late live-payment redirect', async () => {
+  const f = mainnetFixture();
+  let release!: () => void;
+  f.state.checkoutWait = new Promise<void>(resolve => { release = resolve; });
+  const {view, changeChain} = f.mount(1);
+  fireEvent.click(await view.findByRole('button', {name: /Checkout/}));
+  await waitFor(() => assert.equal(f.requests.filter(request => request.path === '/api/checkout/session').length, 1));
+  changeChain(11155111);
+  await act(async () => { release(); await f.state.checkoutWait; });
+  await waitFor(() => assert.equal(loadStripeCheckoutMarkers(markerStorage).length, 1));
+  assert.equal(loadStripeCheckoutMarkers(markerStorage)[0].dropId, DMX_MAINNET_STRIPE_DROP_ID);
+  assert.deepEqual(redirects, []);
 });

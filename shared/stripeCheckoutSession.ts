@@ -1,8 +1,7 @@
 import type { MintSelectionConfig, SolanaCluster } from './deploymentCore.ts';
 import type { DropFamily, DropSalesMode } from './deploymentCore.ts';
-import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeIdentity,
+import { DMX_STRIPE_FULFILLMENT_MODE, dmxStripeNetwork, isDmxStripeSessionId, parseDmxStripeIdentity,
   type DmxStripeCheckoutProduct, type DmxStripeIdentity } from './ethereum/dmxStripe.ts';
-import { DMX_CLAIM_FENCE } from './ethereum/dmxSepoliaClaimFence.ts';
 import {
   BOX_MINTER_MINT_VARIANT_KIND_NONE,
   BOX_MINTER_MINT_VARIANT_KIND_SIZE,
@@ -205,7 +204,7 @@ export type StripeCheckoutSessionCoreDependencies = {
   nowMs?: () => number;
   testUnitAmountCents?: number;
   loadDmxSaleConfig?: (product: DmxStripeCheckoutProduct) => Promise<{ saleOpen: boolean; remaining: number; maxQuantity: number }>;
-  requireDmxFulfillmentPrerequisites?: () => void;
+  requireDmxFulfillmentPrerequisites?: (product: DmxStripeCheckoutProduct) => void;
 };
 
 function normalizedString(value: unknown): string {
@@ -514,7 +513,9 @@ export function buildStripeCheckoutDocument(args: StripeCheckoutDocumentInput): 
   const variantKey = normalizedString(args.variantKey);
   const identity = normalizeStripeCheckoutIdentity(args);
   const dmx = args.dmx ? parseDmxStripeIdentity(args.dmx) : null;
-  if (args.dmx && (!dmx || args.dropId !== DMX_STRIPE_DROP_ID || args.livemode || identity.ownerKind !== 'anonymous')) {
+  if (args.dmx && (!dmx || args.dropId !== dmxStripeNetwork(dmx.chainId).dropId ||
+    (args.livemode === true) !== dmxStripeNetwork(dmx.chainId).livemode || !isDmxStripeSessionId(args.sessionId, dmx.chainId) ||
+    identity.ownerKind !== 'anonymous')) {
     throw new StripeCheckoutSessionError('failed-precondition', 'Invalid DMX checkout identity.');
   }
   return {
@@ -576,8 +577,9 @@ export async function createStripeCheckoutSessionCore(
   let unitAmountCents: number;
   let allowedCountries: readonly StripeCheckoutAllowedCountry[];
   if (isDmxStripeProduct(drop)) {
-    if (!drop.enabled || drop.dropId !== DMX_STRIPE_DROP_ID || !parseDmxStripeIdentity(drop) ||
-      drop.collectionAddress !== DMX_CLAIM_FENCE.collection ||
+    const network = dmxStripeNetwork(drop.chainId);
+    if (!drop.enabled || drop.dropId !== network.dropId || !parseDmxStripeIdentity(drop) ||
+      drop.collectionAddress !== network.collectionAddress ||
       identity.ownerKind !== 'anonymous' || !dependencies.loadDmxSaleConfig || !dependencies.requireDmxFulfillmentPrerequisites) {
       throw new StripeCheckoutSessionError('failed-precondition', 'DMX Stripe checkout is unavailable.');
     }
@@ -586,11 +588,11 @@ export async function createStripeCheckoutSessionCore(
     if (!config.saleOpen) throw new StripeCheckoutSessionError('failed-precondition', 'Mint has not started.');
     if (quantity > config.remaining) throw new StripeCheckoutSessionError('failed-precondition', 'Mint is sold out.');
     if (quantity > config.maxQuantity) throw new StripeCheckoutSessionError('invalid-argument', 'DMX checkout quantity is too large.');
-    dependencies.requireDmxFulfillmentPrerequisites();
+    dependencies.requireDmxFulfillmentPrerequisites(drop);
     dmx = { chainId: drop.chainId, collectionAddress: drop.collectionAddress, controllerAddress: drop.controllerAddress };
-    mode = 'test';
+    mode = network.stripeMode;
     productTaxCode = 'txcd_99999999';
-    productName = 'Divination Machina X Card (test)';
+    productName = network.livemode ? 'Divination Machina X Card' : 'Divination Machina X Card (test)';
     unitAmountCents = drop.unitAmountCents;
     allowedCountries = STRIPE_CHECKOUT_BINDER_SHIPPING_COUNTRIES;
   } else {

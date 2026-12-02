@@ -31,7 +31,7 @@ import {
   type AuthenticatedApiCall,
 } from './transport';
 import { hasExactKeys, hasExactRequiredAndOptionalKeys, isRecord } from './validation';
-import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeAllocation } from '../../shared/ethereum/dmxStripe';
+import { dmxStripeChainIdForDropId, isDmxStripeDropId, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeAllocation } from '../../shared/ethereum/dmxStripe';
 
 export function parseFulfillmentShipStationAddressCorrectionDetails(
   value: unknown,
@@ -479,9 +479,10 @@ export function addFulfillmentOrderToShipStationRequestPayload(
 }
 
 function validDmxFulfillmentOrder(order: Record<string, unknown>): boolean {
-  if (order.dropId !== DMX_STRIPE_DROP_ID) return order.dmx === undefined && order.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE;
+  if (!isDmxStripeDropId(order.dropId)) return order.dmx === undefined && order.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE;
   const allocation = parseDmxStripeAllocation(order.dmx);
   return order.source === 'stripe_offchain' && order.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE && allocation !== null &&
+    allocation.chainId === dmxStripeChainIdForDropId(order.dropId) &&
     Array.isArray(order.looseDudes) && Array.isArray(order.boxes) && order.boxes.length === 0 &&
     Array.isArray(order.cardClaims) && order.cardClaims.length === 0 &&
     (order.relics === undefined || Array.isArray(order.relics) && order.relics.length === 0) &&

@@ -1,5 +1,5 @@
 import type { MintSelectionConfig, SolanaCluster } from './deploymentCore.ts';
-import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeIdentity,
+import { DMX_STRIPE_FULFILLMENT_MODE, dmxStripeNetwork, isDmxStripeSessionId, parseDmxStripeIdentity,
   type DmxStripeCheckoutProduct, type DmxStripeIdentity } from './ethereum/dmxStripe.ts';
 import {
   classifyStripeCheckoutKind,
@@ -208,8 +208,8 @@ export function isDmxStripeFulfillmentSession(
 
 export function validateDmxStripeSessionIdentity(metadata: Record<string, unknown>, dmx: DmxStripeIdentity): void {
   const scope = parseDmxStripeIdentity({ ...metadata, chainId: Number(metadata.chainId) });
-  if (!scope || scope.collectionAddress !== dmx.collectionAddress || scope.controllerAddress !== dmx.controllerAddress ||
-    metadata.dropId !== DMX_STRIPE_DROP_ID || metadata.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE) {
+  if (!scope || scope.chainId !== dmx.chainId || scope.collectionAddress !== dmx.collectionAddress || scope.controllerAddress !== dmx.controllerAddress ||
+    metadata.dropId !== dmxStripeNetwork(dmx.chainId).dropId || metadata.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE) {
     throw new Error('Stripe DMX checkout deployment does not match its order');
   }
 }
@@ -263,7 +263,9 @@ export function validateStripeCheckoutDocumentData(params: {
 
   const identity = normalizeStripeCheckoutIdentity(checkout);
   const dmx = isDmx ? parseDmxStripeIdentity(checkout.dmx) : null;
-  if (isDmx && (!dmx || params.dropId !== DMX_STRIPE_DROP_ID || expectedLivemode || identity.ownerKind !== 'anonymous' || expectedVariantKey)) {
+  if (isDmx && (!dmx || params.dropId !== dmxStripeNetwork(dmx.chainId).dropId ||
+    expectedLivemode !== dmxStripeNetwork(dmx.chainId).livemode || !isDmxStripeSessionId(params.sessionId, dmx.chainId) ||
+    identity.ownerKind !== 'anonymous' || expectedVariantKey)) {
     throw new Error('App-created Stripe checkout has invalid DMX identity');
   }
   const deliveryId = positiveIntegerOrNull(checkout.deliveryId);
@@ -303,13 +305,17 @@ export function resolveStripeWebhookAction(
     const identity = parseDmxStripeIdentity({ ...session.metadata, chainId: Number(session.metadata.chainId) });
     if (!identity) throw new Error('Stripe DMX checkout deployment is invalid');
     validateDmxStripeSessionIdentity(session.metadata, identity);
-    if (session.livemode || drop.chainId !== 11155111) throw new Error('Stripe DMX checkout must use test mode');
+    const network = dmxStripeNetwork(drop.chainId);
+    if (identity.chainId !== drop.chainId || identity.collectionAddress !== network.collectionAddress ||
+      session.livemode !== network.livemode || !isDmxStripeSessionId(sessionId, drop.chainId)) {
+      throw new Error('Stripe DMX checkout mode does not match its network');
+    }
     if (session.metadata.variantKey) throw new Error('Stripe DMX checkout does not support variants');
     if (eventType === 'checkout.session.completed' && session.payment_status !== 'paid') {
-      return { kind: 'awaiting_payment', dropId, eventId, eventType, expectedSecretScope: 'devnet', sessionId };
+      return { kind: 'awaiting_payment', dropId, eventId, eventType, expectedSecretScope: network.livemode ? 'mainnet' : 'devnet', sessionId };
     }
     return { kind: 'enqueue', checkoutKind: DMX_STRIPE_FULFILLMENT_MODE, dropId, eventId, eventType,
-      expectedLivemode: false, expectedSecretScope: 'devnet', session, sessionId };
+      expectedLivemode: network.livemode, expectedSecretScope: network.livemode ? 'mainnet' : 'devnet', session, sessionId };
   }
   if (isDmxStripeFulfillmentSession(session)) throw new Error('Invalid Stripe DMX checkout product');
   if (!('solanaCluster' in drop)) throw new Error('Invalid Stripe checkout product');

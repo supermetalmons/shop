@@ -1,6 +1,6 @@
 import type { DeliveryOrderSummary } from '../contracts.ts';
 import { parseDeliveryOrderSummary } from '../deliveryOrderSummary.ts';
-import { DMX_STRIPE_DROP_ID } from './dmxStripe.ts';
+import { dmxStripeNetwork, isDmxStripeSessionId, type DmxStripeChainId } from './dmxStripe.ts';
 import { isTarotTokenId } from './tarotCard.ts';
 
 export const DMX_STRIPE_ORDERS_PATH = '/checkout/dmx/orders';
@@ -15,7 +15,7 @@ export type DmxStripeOrderSummary = {
   delivery?: DeliveryOrderSummary;
 };
 
-export function parseDmxStripeOrders(value: unknown): DmxStripeOrderSummary[] {
+export function parseDmxStripeOrders(value: unknown, chainId: DmxStripeChainId = 11155111): DmxStripeOrderSummary[] {
   if (!value || typeof value !== 'object' || !('orders' in value) || !Array.isArray(value.orders) || value.orders.length > 20) {
     throw new Error('Invalid DMX order response.');
   }
@@ -23,7 +23,7 @@ export function parseDmxStripeOrders(value: unknown): DmxStripeOrderSummary[] {
   return value.orders.map((raw: unknown) => {
     if (!raw || typeof raw !== 'object') throw new Error('Invalid DMX order.');
     const order = raw as Record<string, unknown>;
-    if (typeof order.sessionId !== 'string' || !/^cs_test_[A-Za-z0-9_]+$/.test(order.sessionId) || ids.has(order.sessionId) ||
+    if (!isDmxStripeSessionId(order.sessionId, chainId) || ids.has(order.sessionId) ||
       typeof order.quantity !== 'number' || !Number.isInteger(order.quantity) || order.quantity < 1 || order.quantity > 15 ||
       !DMX_STRIPE_ORDER_STATES.some(state => state === order.state)) throw new Error('Invalid DMX order.');
     ids.add(order.sessionId);
@@ -33,7 +33,7 @@ export function parseDmxStripeOrders(value: unknown): DmxStripeOrderSummary[] {
       !Array.isArray(preview) || preview.length !== order.quantity || !preview.every(isTarotTokenId) ||
       new Set(preview).size !== preview.length)) throw new Error('Invalid DMX provisional assignment.');
     const delivery = order.delivery === undefined ? null : parseDeliveryOrderSummary(order.delivery);
-    if (order.delivery !== undefined && (!delivery || delivery.dropId !== DMX_STRIPE_DROP_ID ||
+    if (order.delivery !== undefined && (!delivery || delivery.dropId !== dmxStripeNetwork(chainId).dropId ||
       delivery.stripeCheckoutSessionId !== order.sessionId || delivery.items.length !== order.quantity ||
       delivery.items.some(item => item.kind !== 'dude' || !isTarotTokenId(item.refId)) ||
       new Set(delivery.items.map(item => item.refId)).size !== order.quantity) || order.state === 'ready_to_ship' && !delivery) {

@@ -241,7 +241,8 @@ export async function inspectAttempts(client, attempts, address) {
 }
 
 export async function waitForWinner(client, attempts, {address, timeoutMs = 180_000, pollMs = 5_000,
-  now = Date.now, sleep = delay, allowBroadcast = true, beforeBroadcast}) {
+  now = Date.now, sleep = delay, allowBroadcast = true, beforeBroadcast, chainId = 11155111}) {
+  assert.ok(chainId === 1 || chainId === 11155111, 'Unsupported release chain');
   const until = now() + timeoutMs;
   const newest = attempts.at(-1);
   const missing = status => !status.winner && !status.indexing && !status.visible.has(newest.hash);
@@ -253,10 +254,12 @@ export async function waitForWinner(client, attempts, {address, timeoutMs = 180_
       return status.winner;
     }
     if (now() >= until) {
-      throw new Error('Confirmation wait expired. Resume the original release step to observe it again. To raise its fee explicitly use replace with the last journaled hash ' + newest.hash);
+      throw new Error('Confirmation wait expired. Resume the original release step to observe it again.' +
+        (chainId === 11155111 ? ' To raise its fee explicitly use replace with the last journaled hash ' + newest.hash :
+          ' The mainnet transaction keeps its frozen fee fields and signed bytes.'));
     }
     if (allowBroadcast && missing(status) && now() >= nextSend) {
-      assert.equal(await client.getChainId(), 11155111);
+      assert.equal(await client.getChainId(), chainId);
       if (beforeBroadcast) {
         await beforeBroadcast();
         const fresh = await inspectAttempts(client, attempts, address);

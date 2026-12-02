@@ -21,7 +21,8 @@ import {
   type StripeCheckoutSessionDrop,
   type StripeCheckoutProduct,
 } from '../../../../shared/stripeCheckoutSession.js';
-import { DMX_STRIPE_DROP_ID, resolveDmxStripeCheckoutProduct, type DmxStripeCheckoutProduct } from '../../../../shared/ethereum/dmxStripe.js';
+import { dmxStripeChainIdForDropId, isDmxStripeDropId, type DmxStripeChainId, type DmxStripeCheckoutProduct } from '../../../../shared/ethereum/dmxStripe.js';
+import { dmxStripeProduct, dmxStripeSettings, type DmxStripeEnvironment } from './dmxStripeEnvironment.js';
 import { DMX_SEPOLIA_SALE_RELAYER } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
 import { verifyDmxGuestRequestIdentity } from './requestIdentity.js';
 import { saleConfig, readDmxSaleConfig } from './dmxSaleState.js';
@@ -99,10 +100,8 @@ type CheckoutEnv = Pick<Env,
   | 'STRIPE_RESTRICTED_KEY_LIVE'
   | 'STRIPE_SECRET_KEY'
   | 'STRIPE_SECRET_KEY_LIVE'
-> & Pick<Env, 'COMMERCE_DB'> & Partial<Pick<Env, 'OPS_DB' | 'ETHEREUM_DMX_SEPOLIA_STRIPE_ENABLED' |
-  'ETHEREUM_DMX_SEPOLIA_STRIPE_UNIT_AMOUNT_CENTS' | 'ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS' |
-  'ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS' | 'ETHEREUM_DMX_SEPOLIA_ALLOCATOR_SECRET' | 'ETHEREUM_TAROT_SEPOLIA_RELAYER_SECRET' |
-  'DMX_STRIPE_ALLOCATOR'>> & EthereumProviderEnvironment;
+> & Pick<Env, 'COMMERCE_DB'> & Partial<Pick<Env, 'OPS_DB' | 'DMX_STRIPE_ALLOCATOR'>> &
+  EthereumProviderEnvironment & DmxStripeEnvironment;
 
 type StripeCheckoutMetrics = {
   upstreamCalls: number;
@@ -134,7 +133,7 @@ type CheckoutDependencies = {
   loadOnchainConfig?: (drop: StripeCheckoutSessionDrop) => Promise<StripeCheckoutOnchainConfig>;
   requireFulfillmentPrerequisites?: (config: StripeCheckoutOnchainConfig) => void;
   loadDmxSaleConfig?: (product: DmxStripeCheckoutProduct) => Promise<{ saleOpen: boolean; remaining: number; maxQuantity: number }>;
-  requireDmxFulfillmentPrerequisites?: () => void;
+  requireDmxFulfillmentPrerequisites?: (product: DmxStripeCheckoutProduct) => void;
   persistCheckout?: (path: string, document: StripeCheckoutCreatedDocument) => Promise<void>;
   resolveAuthWalletBinding: typeof resolveD1AuthWalletBinding;
 };
@@ -305,12 +304,13 @@ function requireAddressEncryption(env: Pick<CheckoutEnv, 'ADDRESS_DECRYPTION_SEC
   }
 }
 
-function dmxAllocatorAddress(env: CheckoutEnv): string {
+function dmxAllocatorAddress(env: CheckoutEnv, chainId: DmxStripeChainId): string {
   try {
     if (!env.DMX_STRIPE_ALLOCATOR) throw new Error();
-    const address = ethereumSignerAddress(env.ETHEREUM_DMX_SEPOLIA_ALLOCATOR_SECRET?.trim() ?? '');
-    if (address === DMX_SEPOLIA_SALE_RELAYER) throw new Error();
-    const relayer = env.ETHEREUM_TAROT_SEPOLIA_RELAYER_SECRET?.trim();
+    const settings = dmxStripeSettings(env, chainId);
+    const address = ethereumSignerAddress(settings.allocatorSecret?.trim() ?? '');
+    if (chainId === 11155111 && address === DMX_SEPOLIA_SALE_RELAYER) throw new Error();
+    const relayer = settings.relayerSecret?.trim();
     if (relayer && address === ethereumSignerAddress(relayer)) throw new Error();
     return address;
   } catch {
@@ -483,7 +483,7 @@ export async function handleStripeCheckoutSession(
               : 'Invalid checkout request.',
         ),
       });
-      const isDmx = isRecord(body) && typeof body.dropId === 'string' && body.dropId.trim() === DMX_STRIPE_DROP_ID;
+      const isDmx = isRecord(body) && typeof body.dropId === 'string' && isDmxStripeDropId(body.dropId.trim());
       identity = isDmx && !overrides.verifyIdentity
         ? await verifyDmxGuestRequestIdentity(request, env.OPS_DB, deadline.signal, dependencies.nowMs(), authContext)
         : await authenticate();
@@ -514,25 +514,24 @@ export async function handleStripeCheckoutSession(
         body,
         operationId: request.headers.get(STRIPE_CHECKOUT_OPERATION_HEADER) || undefined,
       }, {
-        getDrop: dependencies.getDrop || ((dropId) => dropId === DMX_STRIPE_DROP_ID
-          ? resolveDmxStripeCheckoutProduct({ enabled: env.ETHEREUM_DMX_SEPOLIA_STRIPE_ENABLED,
-            unitAmountCents: env.ETHEREUM_DMX_SEPOLIA_STRIPE_UNIT_AMOUNT_CENTS,
-            collectionAddress: env.ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS,
-            controllerAddress: env.ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS }) ?? undefined
-          : checkoutDrop(dropId)),
+        getDrop: dependencies.getDrop || ((dropId) => {
+          const chainId = dmxStripeChainIdForDropId(dropId);
+          return chainId === null ? checkoutDrop(dropId) : dmxStripeProduct(env, chainId) ?? undefined;
+        }),
         loadOnchainConfig: dependencies.loadOnchainConfig ||
           ((drop) => fetchOnchainConfig(drop, heliusApiKey, trackedFetch, deadline.signal)),
         requireFulfillmentPrerequisites: dependencies.requireFulfillmentPrerequisites ||
           ((config) => requireFulfillmentPrerequisites(env, config)),
         loadDmxSaleConfig: dependencies.loadDmxSaleConfig || ((product) => {
-          const base = saleConfig({ ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: '', ETHEREUM_DMX_MAINNET_SALE_ADDRESS: '',
+          const base = saleConfig({ ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: product.collectionAddress,
+            ETHEREUM_DMX_MAINNET_SALE_ADDRESS: product.controllerAddress,
             ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: product.collectionAddress,
-            ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS: product.controllerAddress }, 11155111);
+            ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS: product.controllerAddress }, product.chainId);
           return withEthereumReadProvider({ env: { ...env, ALCHEMY_MI_NOTE_API_KEY: env.ALCHEMY_MI_NOTE_API_KEY ?? '',
             ETHEREUM_111K_RPC_URL: env.ETHEREUM_111K_RPC_URL ?? '' }, signal: deadline.signal, fetch: trackedFetch,
-            config: { chainId: 11155111, contractAddress: product.collectionAddress, enabled: true } },
+            config: { chainId: product.chainId, contractAddress: product.collectionAddress, enabled: true } },
           async context => {
-            const expectedOperator = dmxAllocatorAddress(env);
+            const expectedOperator = dmxAllocatorAddress(env, product.chainId);
             const [config, [operator]] = await Promise.all([
               readDmxSaleConfig(context, base),
               ethereumCallBatch({ ...context, config: { ...context.config, contractAddress: product.controllerAddress } },
@@ -544,8 +543,8 @@ export async function handleStripeCheckoutSession(
             return config;
           });
         }),
-        requireDmxFulfillmentPrerequisites: dependencies.requireDmxFulfillmentPrerequisites || (() => {
-          dmxAllocatorAddress(env);
+        requireDmxFulfillmentPrerequisites: dependencies.requireDmxFulfillmentPrerequisites || ((product) => {
+          dmxAllocatorAddress(env, product.chainId);
           requireAddressEncryption(env);
         }),
         createProviderSession: (providerRequest, mode) =>

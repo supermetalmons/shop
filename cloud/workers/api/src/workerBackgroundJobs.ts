@@ -1,5 +1,5 @@
 import { createStripeCheckoutFulfillmentJobV1, isExactStripeCheckoutFulfillmentJobV1 } from '../../../../shared/stripeCheckoutFulfillmentJob.js';
-import { DMX_STRIPE_DROP_ID } from '../../../../shared/ethereum/dmxStripe.js';
+import { isDmxStripeDropId } from '../../../../shared/ethereum/dmxStripe.js';
 import type { BackgroundJobMessage, BackgroundJobOutcome } from './backgroundJobOutcome.js';
 import { createTimedAbortScope } from './boundedRequest.js';
 import { loadCommerceAuthorityControl } from './commerceRepository.js';
@@ -85,7 +85,7 @@ export async function processStripeFulfillmentMessage(
     });
     return { outcome: 'complete' };
   } catch (error) {
-    if (job.dropId !== DMX_STRIPE_DROP_ID || !(error instanceof StripeCheckoutFulfillmentPendingError)) throw error;
+    if (!isDmxStripeDropId(job.dropId) || !(error instanceof StripeCheckoutFulfillmentPendingError)) throw error;
     await env.STRIPE_FULFILLMENT_QUEUE.send(createStripeCheckoutFulfillmentJobV1({ ...job, enqueuedAtMs: Date.now() }),
       { delaySeconds: STRIPE_FULFILLMENT_RETRY_DELAY_SECONDS });
     log({ event: 'stripe_fulfillment_job_deferred', dropId: job.dropId, sessionId: job.sessionId,

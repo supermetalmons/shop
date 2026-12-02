@@ -1,3 +1,5 @@
+import { DMX_MAINNET_COLLECTION } from '../shared/ethereum/dmxSale.ts';
+import { DMX_MAINNET_STRIPE_DROP_ID, isDmxStripeDropId } from '../shared/ethereum/dmxStripe.ts';
 import { MAINNET_ADMIN_SHIPPER_WALLET_ADDRESSES } from '../shared/fulfillmentAccess.ts';
 import assert from 'node:assert/strict';
 import test, { afterEach, mock } from 'node:test';
@@ -63,8 +65,9 @@ function order(dropId = 'card_nft_2'): FulfillmentOrder {
     relics: [],
     cardClaims: [],
     ...(dropId === ETHEREUM_DROP ? { source: 'ethereum' as const } : {}),
-    ...(dropId === DMX_DROP ? {source: 'stripe_offchain', fulfillmentMode: 'dmx_physical', looseDudes: [2],
-      dmx: {chainId: 11155111 as const, collectionAddress: `0x${'11'.repeat(20)}`, controllerAddress: `0x${'22'.repeat(20)}`,
+    ...(isDmxStripeDropId(dropId) ? {source: 'stripe_offchain', fulfillmentMode: 'dmx_physical', looseDudes: [2],
+      dmx: {chainId: dropId === DMX_MAINNET_STRIPE_DROP_ID ? 1 as const : 11155111 as const,
+        collectionAddress: dropId === DMX_MAINNET_STRIPE_DROP_ID ? DMX_MAINNET_COLLECTION : `0x${'11'.repeat(20)}`, controllerAddress: `0x${'22'.repeat(20)}`,
         orderId: `0x${'33'.repeat(32)}`, transactionHash: `0x${'44'.repeat(32)}`, blockHash: `0x${'55'.repeat(32)}`,
         blockNumber: 99, cardIds: [2]}} : {}),
   };
@@ -137,7 +140,7 @@ function interceptRequests(options: {
     if (path === ORDERS_PATH) {
       if (body.dropId === ETHEREUM_DROP && options.pendingEthereumOrders) return options.pendingEthereumOrders;
       return Response.json({
-        orders: body.dropId === 'card_nft_2' || body.dropId === ETHEREUM_DROP || body.dropId === DMX_DROP && options.withDmxOrder
+        orders: body.dropId === 'card_nft_2' || body.dropId === ETHEREUM_DROP || isDmxStripeDropId(body.dropId) && options.withDmxOrder
           ? [order(body.dropId)] : [],
         nextCursor: null,
       });
@@ -159,7 +162,7 @@ function interceptRequests(options: {
 }
 
 function assertOrdinaryRequests(requests: ReturnType<typeof interceptRequests>, wallet: string) {
-  const expected = listAllowedFulfillmentDropIds(wallet, [...listFrontendDrops().map(({ dropId }) => dropId), DMX_DROP])
+  const expected = listAllowedFulfillmentDropIds(wallet, [...listFrontendDrops().map(({ dropId }) => dropId), DMX_DROP, DMX_MAINNET_STRIPE_DROP_ID])
     .filter((dropId) => dropId !== ETHEREUM_DROP).sort();
   for (const path of [ORDERS_PATH, MANUAL_REVIEW_PATH]) {
     assert.deepEqual(requests.filter((request) => request.path === path).map(({ dropId }) => dropId).sort(), expected);
@@ -178,6 +181,19 @@ test('the testnet admin can select physical DMX orders without claim-code or lab
   assert.ok(view.getByRole('menuitem', {name: 'Download Orders'}));
   assert.equal(view.queryByRole('menuitem', {name: 'Download Secret Codes ZIP'}), null);
   assert.deepEqual(requests.filter(request => request.path === ORDERS_PATH).map(request => request.dropId), [DMX_DROP]);
+});
+
+test('the DMX admin can select mainnet physical orders with a distinct network label and no claim-code export', async () => {
+  await installSession(ADMIN);
+  const requests = interceptRequests({withDmxOrder: true});
+  const view = render(createElement(AppHarness, {wallet: ADMIN, initialDropId: DMX_MAINNET_STRIPE_DROP_ID}));
+  await view.findByText('Card #2');
+  assert.ok(view.getByRole('option', {name: 'Divination Machina X · Ethereum mainnet'}));
+  assert.ok(view.getByRole('option', {name: 'Divination Machina X · Ethereum testnet'}));
+  fireEvent.click(view.getByRole('button', {name: 'Fulfillment export menu'}));
+  assert.ok(view.getByRole('menuitem', {name: 'Download Orders'}));
+  assert.equal(view.queryByRole('menuitem', {name: 'Download Secret Codes ZIP'}), null);
+  assert.deepEqual(requests.filter(request => request.path === ORDERS_PATH).map(request => request.dropId), [DMX_MAINNET_STRIPE_DROP_ID]);
 });
 
 async function assertOrdinaryExports(view: ReturnType<typeof render>) {

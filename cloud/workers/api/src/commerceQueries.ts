@@ -320,7 +320,9 @@ export function deliveryOrdersByOwnerQuery(args: Readonly<{
   owner: string;
   limit: number;
   excludeDropId?: string;
+  excludeDropIds?: readonly string[];
 }>): CommerceSqlQuery {
+  const excluded = [...new Set([...(args.excludeDropId === undefined ? [] : [args.excludeDropId]), ...(args.excludeDropIds ?? [])])];
   return {
     sql: `SELECT ${qualifiedDocumentColumns('document')},
           COALESCE(path_revision.revision, 0) AS path_revision
@@ -328,10 +330,10 @@ export function deliveryOrdersByOwnerQuery(args: Readonly<{
         LEFT JOIN commerce_document_path_revisions AS path_revision
           ON path_revision.document_path = document.document_path
         WHERE document.document_kind = 'delivery_order' AND document.owner = ?
-        ${args.excludeDropId === undefined ? '' : 'AND document.drop_id <> ?'}
+        ${excluded.map(() => 'AND document.drop_id <> ?').join(' ')}
         ORDER BY document.document_path ASC
         LIMIT ?`,
-    bindings: [args.owner, ...(args.excludeDropId === undefined ? [] : [args.excludeDropId]), args.limit],
+    bindings: [args.owner, ...excluded, args.limit],
   };
 }
 

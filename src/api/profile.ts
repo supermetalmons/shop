@@ -1,3 +1,4 @@
+import type { DmxSaleChainId } from '../../shared/ethereum/dmxSale';
 import { DMX_STRIPE_HISTORY_PATH } from '../../shared/ethereum/dmxGuest';
 import type {
   DeliveryOrderSummary,
@@ -350,8 +351,8 @@ export function createProfileApiClient(
     return shipmentPage(response, orders);
   }
 
-  async function getDmxStripeDeliveryHistory(shipmentsPage: ShipmentPageRequest = {}): Promise<ShipmentHistoryPage> {
-    const response = await callProfileApi(DMX_STRIPE_HISTORY_PATH, { shipmentsPage }, undefined, { dmxGuestIdentity: true });
+  async function getDmxStripeDeliveryHistory(shipmentsPage: ShipmentPageRequest = {}, chainId: DmxSaleChainId = 11155111): Promise<ShipmentHistoryPage> {
+    const response = await callProfileApi(DMX_STRIPE_HISTORY_PATH, { shipmentsPage, ...(chainId === 1 ? { chainId } : {}) }, undefined, { dmxGuestIdentity: true });
     if (!isRecord(response)) throw new Error('Invalid card shipment history response');
     const orders = profileOrders(response.orders);
     if (!orders) throw new Error('Invalid card shipment history response');
