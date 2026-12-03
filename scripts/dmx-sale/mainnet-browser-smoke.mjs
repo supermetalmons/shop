@@ -126,7 +126,12 @@ async function assertUnavailableMint(page, status = 'Mint unavailable') {
   await page.getByText(status, {exact: true}).waitFor({state: 'visible'});
   const mint = page.locator('button[form="dmx-sale-mint"]');
   assert.equal(await mint.isVisible(), true);
-  assert.equal(await mint.isEnabled(), false);
+  if (status === 'Minting is paused') {
+    assert.equal(await mint.and(page.getByRole('button', {name: 'Connect wallet', exact: true})).count(), 1);
+  } else {
+    assert.equal(await mint.isEnabled(), false);
+  }
+  assert.equal(await page.getByRole('button', {name: /^Mint\b/i, disabled: false}).count(), 0);
   assert.equal(await page.getByText('Soon', {exact: true}).count(), 0);
   assert.equal(await page.getByRole('button', {name: 'Notify Me', exact: true}).count(), 0);
   assert.equal(await page.getByRole('button', {name: /Checkout/}).count(), 0);

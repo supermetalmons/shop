@@ -124,7 +124,7 @@ function fixture() {
   const requests: Array<{path: string; body: Record<string, unknown>; headers: Headers; credentials?: RequestCredentials}> = [];
   const state = {config: {...config}, configWait: null as Promise<void> | null, mainnetConfigWait: null as Promise<void> | null, mainnetConfig: {...config, chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION,
     priceWei: '130000000000000000', saleOpen: false, storefrontVisible: true, stripeCheckout: {enabled: false, unitAmountCents: 19900}} as DmxSaleConfig, subject: SUBJECT, orders: [] as unknown[], history: [] as DeliveryOrderSummary[],
-    checkout: {id: SESSION, url: CHECKOUT_URL, livemode: false}, checkoutWait: null as Promise<void> | null,
+    guestWait: null as Promise<void> | null, checkout: {id: SESSION, url: CHECKOUT_URL, livemode: false}, checkoutWait: null as Promise<void> | null,
     checkoutError: null as Error | null};
   mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(input), dom.window.location.origin).pathname;
@@ -138,8 +138,10 @@ function fixture() {
       if (state.mainnetConfigWait) await state.mainnetConfigWait;
       return Response.json(state.mainnetConfig);
     }
-    if (path === '/api/auth/anonymous/session' || path === '/api/auth/dmx/session') return Response.json({subject: state.subject,
-      refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000});
+    if (path === '/api/auth/anonymous/session' || path === '/api/auth/dmx/session') {
+      if (path === '/api/auth/dmx/session' && state.guestWait) await state.guestWait;
+      return Response.json({subject: state.subject, refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000});
+    }
     if (path === '/api/checkout/session') {
       await state.checkoutWait;
       if (state.checkoutError) throw state.checkoutError;
@@ -350,11 +352,7 @@ for (const cached of [false, true]) test(`checkout during guest bootstrap ${cach
   f.state.subject = OTHER_SUBJECT;
   f.state.config.stripeCheckout = {enabled: true, unitAmountCents: 100};
   const gate = Promise.withResolvers<void>();
-  const fetch = globalThis.fetch;
-  mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input).endsWith('/auth/dmx/session')) await gate.promise;
-    return fetch(input, init);
-  });
+  f.state.guestWait = gate.promise;
   const {view} = f.mount();
   const checkout = view.getByRole('button', {name: /Checkout/});
   fireEvent.click(checkout);
@@ -1390,13 +1388,58 @@ test('mainnet checkout uses the live guest flow and its configured USD 199 unit 
 test('a stale mainnet Checkout button checks visibility before creating a live session', async () => {
   const f = mainnetFixture();
   const {view} = f.mount(1);
-  const button = await view.findByRole('button', {name: /Checkout/});
+  await view.findByText('499 left');
+  const button = view.getByRole('button', {name: /Checkout/});
   f.state.mainnetConfig.storefrontVisible = false;
   fireEvent.click(button);
+  await view.findByText('Mint unavailable');
+  assert.equal(view.queryByRole('button', {name: /Checkout/}), null);
   await waitFor(() => assert.ok(f.toasts.includes('Card checkout is unavailable.')));
   assert.ok(!f.requests.some(request => request.path === '/api/checkout/session'));
   assert.deepEqual(redirects, []);
 });
+
+for (const pending of ['guest credentials', 'session response'] as const) {
+  test(`hiding the mainnet storefront cancels checkout while awaiting ${pending}`, async () => {
+    const f = mainnetFixture();
+    const open = f.state.mainnetConfig;
+    const gate = Promise.withResolvers<void>();
+    if (pending === 'guest credentials') f.state.guestWait = gate.promise;
+    else f.state.checkoutWait = gate.promise;
+    const {view, client} = f.mount(1);
+    const queryKey = ['dmx-sale', 'config', 1];
+    const checkoutRequests = () => f.requests.filter(request => request.path === '/api/checkout/session');
+    await view.findByText('499 left');
+    fireEvent.click(view.getByRole('button', {name: /Checkout/}));
+    if (pending === 'guest credentials') {
+      await waitFor(() => assert.equal(client.getQueryState(queryKey)?.dataUpdateCount, 2));
+      assert.equal(checkoutRequests().length, 0);
+    } else {
+      await waitFor(() => assert.equal(checkoutRequests().length, 1));
+    }
+    f.state.mainnetConfig = {...open, storefrontVisible: false, controllerAddress: null, saleOpen: false, priceWei: '0', remaining: 0, stripeCheckout: undefined};
+    await act(async () => {await client.refetchQueries({queryKey});});
+    await view.findByText('Mint unavailable');
+    f.state.mainnetConfig = open;
+    await act(async () => {await client.refetchQueries({queryKey});});
+    await view.findByText('499 left');
+    await act(async () => gate.resolve());
+    assert.deepEqual(redirects, []);
+    if (pending === 'guest credentials') {
+      assert.equal(checkoutRequests().length, 0);
+      fireEvent.click(view.getByRole('button', {name: /Checkout/}));
+      await waitFor(() => assert.deepEqual(redirects, [f.state.checkout.url]));
+      assert.equal(checkoutRequests().length, 1);
+    } else {
+      const id = f.state.checkout.id;
+      assert.deepEqual(loadStripeCheckoutMarkers(markerStorage).map(marker => [marker.sessionId, marker.authSubject]), [[id, SUBJECT]]);
+      view.unmount();
+      f.state.orders = [{sessionId: id, quantity: 1, state: 'awaiting_payment'}];
+      await waitForOrderState(f.mount(1).client, 'awaiting_payment', id);
+      assert.equal(checkoutRequests().length, 1);
+    }
+  });
+}
 
 for (const closedBy of ['controller', 'stripe'] as const) test(`mainnet checkout cannot start when ${closedBy} admission is closed`, async () => {
   const f = mainnetFixture();

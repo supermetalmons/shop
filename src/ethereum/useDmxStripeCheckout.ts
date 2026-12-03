@@ -331,17 +331,34 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
     const scope = checkoutScope.current;
     busyRef.current = true;
     setBusy(true);
+    let stopWatchingSale: (() => void) | undefined;
     try {
       const latest = await checkSale(client, chainId);
       if (!scope.active || checkoutScope.current !== scope) return;
-      if (!latest?.saleOpen || !latest.stripeCheckout?.enabled || chainId === 1 && latest.storefrontVisible !== true) {
-        throw new Error('Card checkout is unavailable.');
+      const quoteError = (sale: DmxSaleConfig | null | undefined, expected: DmxSaleConfig | null | undefined) => {
+        if (!sale?.saleOpen || !sale.stripeCheckout?.enabled || chainId === 1 && sale.storefrontVisible !== true) {
+          return 'Card checkout is unavailable.';
+        }
+        if (expected && (sale.controllerAddress !== expected.controllerAddress || sale.collectionAddress !== expected.collectionAddress)) {
+          return 'This sale changed. Please try again.';
+        }
+        if (sale.remaining < quantity) return 'That quantity is no longer available.';
+        if (sale.stripeCheckout.unitAmountCents !== unitAmountCents) return DMX_STRIPE_PRICE_CHANGED;
+      };
+      let invalidQuote = quoteError(latest, config);
+      if (invalidQuote) throw new Error(invalidQuote);
+      if (chainId === 1) {
+        const key = dmxSaleConfigKey(chainId);
+        const cache = client.getQueryCache();
+        const saleQuery = cache.find({queryKey: key, exact: true});
+        const recheck = () => {
+          invalidQuote ??= quoteError(client.getQueryData<DmxSaleConfig | null>(key), latest);
+        };
+        recheck();
+        stopWatchingSale = cache.subscribe(event => {
+          if (event.query === saleQuery) recheck();
+        });
       }
-      if (config && (latest.controllerAddress !== config.controllerAddress || latest.collectionAddress !== config.collectionAddress)) {
-        throw new Error('This sale changed. Please try again.');
-      }
-      if (latest.remaining < quantity) throw new Error('That quantity is no longer available.');
-      if (latest.stripeCheckout.unitAmountCents !== unitAmountCents) throw new Error(DMX_STRIPE_PRICE_CHANGED);
       const request = { dropId, quantity, returnUrl: `${window.location.origin}/${dropId}`, expectedUnitAmountCents: unitAmountCents };
       const selected = stripeCheckoutOperationState(operation.current, request, authSubject);
       operation.current = selected;
@@ -349,6 +366,7 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
       returnUrl.searchParams.set('dmx_checkout', selected.operationId);
       const checkout = await createStripeCheckoutSession({ ...request, returnUrl: returnUrl.toString() }, selected.operationId, subject => {
         if (!scope.active || authSubject && authSubject !== subject) throw new Error('Your checkout session changed. Choose Checkout again.');
+        if (invalidQuote) throw new Error(invalidQuote);
         if (operation.current?.operationId === selected.operationId) operation.current = stripeCheckoutOperationWithCredential(operation.current, subject);
       });
       if (checkout.livemode !== network.livemode || !isDmxStripeSessionId(checkout.id, chainId)) {
@@ -360,6 +378,7 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
         setMarkers(saved);
         operation.current = null;
         if (currentDmxGuestSubject() !== checkout.authSubject) throw new Error('Your checkout session changed. Choose Checkout again.');
+        if (invalidQuote) throw new Error(invalidQuote);
         window.location.assign(checkout.url);
       }
     } catch (error) {
@@ -371,6 +390,7 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
         showToast(error instanceof Error ? error.message : 'Could not open card checkout.');
       }
     } finally {
+      stopWatchingSale?.();
       if (scope.active && checkoutScope.current === scope) { busyRef.current = false; setBusy(false); }
     }
   }, [authSubject, client, config, showToast, chainId, dropId, network.livemode, unitAmountCents, resolvingReturn, dismissReveal]);

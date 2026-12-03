@@ -183,12 +183,14 @@ test('a mainnet wallet receives the vending reveal for its exact submitted purch
 });
 
 test('a stale mainnet mint button checks visibility again before sending', async t => {
-  const {state, mint, price} = mountCheckout(t, '130000000000000000', 1);
-  await price('0.13');
+  const {state, view, mint} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1);
+  await view.findByText('499 left');
   const before = state.configReads;
   state.storefrontVisible = false;
   fireEvent.click(mint());
-  await waitFor(() => assert.ok(state.configReads > before && !mint().disabled));
+  await view.findByText('Mint unavailable');
+  assert.ok(state.configReads > before);
+  assert.equal(mint().disabled, true);
   assert.equal(state.estimates, 0);
   assert.equal(state.sent.length, 0);
 });
