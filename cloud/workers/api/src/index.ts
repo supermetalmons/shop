@@ -50,6 +50,7 @@ export { EthereumProviderBudgetObject } from './ethereumProviderBudgetObject.js'
 export { EthereumPublicReadCacheObject } from './ethereumPublicReadCacheObject.js';
 export { TarotClaimRelayerObject } from './tarotClaimRelayerObject.js';
 export { DmxStripeAllocatorObject } from './dmxStripeAllocatorObject.js';
+export { DmxMainnetMaintenance } from './dmxMainnetMaintenance.js';
 
 type RequestExecution = {
   defer: DeferredWork;

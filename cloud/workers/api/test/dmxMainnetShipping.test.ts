@@ -14,7 +14,7 @@ const parcel = {length: 10, width: 8, height: 3, weight: 8};
 const customs = {contents: 'merchandise', non_delivery: 'return_to_sender', terms_of_trade_code: 'dap'};
 const product = {
   description: 'Printed collectible art card', quantity: cardIds.length,
-  value: {amount: 200, currency: 'usd'}, weight: {value: 0.2, unit: 'ounce'},
+  value: {amount: 199, currency: 'usd'}, weight: {value: 0.2, unit: 'ounce'},
   harmonized_tariff_code: '4911.99', country_of_origin: 'US', sku: 'dmx-card',
 };
 
@@ -33,8 +33,8 @@ function fields(countryCode: 'US' | 'CA', chainId: 1 | 11155111 = 1): CommerceDo
   };
 }
 
-for (const countryCode of ['CA', 'US'] as const) {
-  test(`mainnet DMX ${countryCode} shipment creation and rate retrieval preserve the physical card declaration`, async t => {
+for (const [countryCode, recordedValue] of [['CA', null], ['CA', 200], ['US', null]] as const) {
+  test(`mainnet DMX ${countryCode} shipment creation and rates use ${recordedValue === null ? 'current defaults' : 'the recorded declaration'}`, async t => {
     const fixture = orderFixture(t, fields(countryCode), DMX_MAINNET_STRIPE_DROP_ID);
     const calls: Array<{method: string; path: string; body?: Record<string, unknown>}> = [];
     let shipment: Record<string, unknown> | undefined;
@@ -88,7 +88,8 @@ for (const countryCode of ['CA', 'US'] as const) {
       assert.equal(createdPackage.content_description, 'Printed collectible art card');
       assert.deepEqual(createdPackage.products, [product]);
       delete shipment!.customs;
-      shipment!.packages = [{weight: createdPackage.weight, dimensions: createdPackage.dimensions}];
+      shipment!.packages = [{weight: createdPackage.weight, dimensions: createdPackage.dimensions,
+        ...(recordedValue !== null && {products: [{...product, value: {amount: recordedValue, currency: 'usd'}}]})}];
     } else {
       assert.equal(Object.hasOwn(createdShipment, 'customs'), false);
       assert.equal(Object.hasOwn(createdPackage, 'products'), false);
@@ -105,7 +106,7 @@ for (const countryCode of ['CA', 'US'] as const) {
     const updatedPackage = (updated.packages as Array<Record<string, unknown>>)[0];
     if (countryCode === 'CA') {
       assert.deepEqual(updated.customs, customs);
-      assert.deepEqual(updatedPackage.products, [product]);
+      assert.deepEqual(updatedPackage.products, [{...product, value: {amount: recordedValue ?? 199, currency: 'usd'}}]);
       assert.equal(updatedPackage.content_description, 'Printed collectible art card');
     } else {
       assert.equal(Object.hasOwn(updated, 'customs'), false);

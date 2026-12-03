@@ -75,7 +75,7 @@ test('the ShipStation customs catalog contains every mainnet-deployed drop famil
       harmonizedTariffCode: '4911.99',
       netWeightOunces: 0.2,
       sku: 'dmx-card',
-      unitValueUsd: 200,
+      unitValueUsd: 199,
     },
     clear_cards: {
       contentDescription: 'Printed plastic collectible card',
@@ -98,11 +98,11 @@ test('the ShipStation customs catalog contains every mainnet-deployed drop famil
 
 test('mainnet DMX customs count each physical card at its USD200 sale value', () => {
   const catalog = shipStationCustomsCatalogEntry('divination_machina_x')!;
-  assert.deepEqual(catalog, {...SHIPSTATION_CUSTOMS_CATALOG.card_nft_2, sku: 'dmx-card', unitValueUsd: 200});
+  assert.deepEqual(catalog, {...SHIPSTATION_CUSTOMS_CATALOG.card_nft_2, sku: 'dmx-card', unitValueUsd: 199});
   for (const quantity of [1, 5, 15]) {
     const declaration = buildShipStationCustomsDeclaration('divination_machina_x', 0, quantity)!;
     assert.equal(declaration.product.quantity, quantity);
-    assert.deepEqual(declaration.product.value, {amount: 200, currency: 'usd'});
+    assert.deepEqual(declaration.product.value, {amount: 199, currency: 'usd'});
     assert.deepEqual(declaration.product.weight, {value: 0.2, unit: 'ounce'});
     assert.equal(declaration.product.country_of_origin, 'US');
     assert.equal(declaration.product.harmonized_tariff_code, '4911.99');

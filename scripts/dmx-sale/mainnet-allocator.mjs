@@ -122,13 +122,14 @@ export async function assertMainnetFundingWindow(client) {
   assert.ok(await client.getTransactionCount({address: admin}) >= source.startNonce + 4, 'The frozen deployment nonces are still in use');
 }
 
-export async function fundMainnetAllocator({client, journal, profile, targetBalanceWei, maximumFeeWei,
+export async function fundMainnetAllocator({client, journal, profile, targetBalanceWei, fixedValueWei, maximumFeeWei, maximumTransferWei,
   directory = mainnetAllocatorDirectory, sign = signMainnetAdmin, fundingAdmin = admin,
   deploymentReady = () => assertMainnetFundingWindow(client), transactionRunner = runMainnetTransaction}) {
   assert.equal(await client.getChainId(), 1);
   if (!journal.has('funding')) {
     await deploymentReady();
-    assert.match(targetBalanceWei ?? '', /^[1-9][0-9]*$/, 'Provide an explicit allocator funding target');
+    assert.ok(!(targetBalanceWei && fixedValueWei), 'Choose a target balance or a fixed refill amount');
+    assert.match(fixedValueWei ?? targetBalanceWei ?? '', /^[1-9][0-9]*$/, 'Provide an explicit allocator funding amount');
     assert.match(maximumFeeWei ?? '', /^[1-9][0-9]*$/, 'Provide an explicit funding fee ceiling');
     const block = await client.getBlock({blockTag: 'finalized'});
     const [balance, latest, code, nonces] = await Promise.all([
@@ -137,24 +138,27 @@ export async function fundMainnetAllocator({client, journal, profile, targetBala
       Promise.all(['latest', 'pending'].map(blockTag => client.getTransactionCount({address: fundingAdmin, blockTag}))),
     ]);
     assert.ok(!code || code === '0x', 'The mainnet allocator must be an externally owned account');
-    assert.equal(balance, latest, 'Wait for allocator balance finality before funding');
+    if (!fixedValueWei) assert.equal(balance, latest, 'Wait for allocator balance finality before funding');
     assert.deepEqual(nonces, [nonces[0], nonces[0]], 'Resolve pending administrator transactions first');
-    if (balance >= BigInt(targetBalanceWei)) {
+    if (!fixedValueWei && balance >= BigInt(targetBalanceWei)) {
       journal.save('funding', {version: 1, chainId: 1, admin: fundingAdmin, recipient: profile.address, targetBalanceWei,
         alreadyFunded: true, block: Number(block.number), blockHash: block.hash});
     } else {
-      const value = BigInt(targetBalanceWei) - balance;
+      const value = fixedValueWei ? BigInt(fixedValueWei) : BigInt(targetBalanceWei) - balance;
+      if (maximumTransferWei !== undefined) assert.ok(value <= BigInt(maximumTransferWei), 'Funding value exceeds the approved transfer');
       const estimate = await client.estimateGas({account: fundingAdmin, to: profile.address, value});
       const quote = await mainnetFeeQuote(client);
       const fees = mainnetTransactionFees(estimate, quote, maximumFeeWei);
       const step = {...fees, nonce: nonces[0], to: profile.address, value: value.toString(), dataHash: keccak256('0x')};
-      journal.save('funding', {version: 1, chainId: 1, admin: fundingAdmin, recipient: profile.address, targetBalanceWei,
+      journal.save('funding', {version: 1, chainId: 1, admin: fundingAdmin, recipient: profile.address,
+        ...(fixedValueWei ? {fixedValueWei} : {targetBalanceWei}),
         baselineBalanceWei: balance.toString(), maximumFeeWei, quote, step, block: Number(block.number), blockHash: block.hash});
     }
   }
   const plan = journal.record('funding');
   assert.equal(plan.version, 1); assert.equal(plan.chainId, 1); assert.equal(plan.admin, fundingAdmin);
   assert.equal(plan.recipient, profile.address);
+  assert.equal(plan.fixedValueWei, fixedValueWei);
   if (targetBalanceWei) assert.equal(plan.targetBalanceWei, targetBalanceWei);
   if (maximumFeeWei && !plan.alreadyFunded) assert.equal(plan.maximumFeeWei, maximumFeeWei);
   assert.equal((await client.getBlock({blockNumber: BigInt(plan.block)})).hash, plan.blockHash);
@@ -164,24 +168,27 @@ export async function fundMainnetAllocator({client, journal, profile, targetBala
     return {address: profile.address, funded: true, alreadyFunded: true, targetBalanceWei: plan.targetBalanceWei};
   }
   assert.equal(plan.step.to, profile.address);
+  if (maximumTransferWei !== undefined) assert.ok(BigInt(plan.step.value) <= BigInt(maximumTransferWei), 'Funding value exceeds the approved transfer');
   assert.equal(plan.step.dataHash, keccak256('0x'));
-  assert.equal(BigInt(plan.step.value) + BigInt(plan.baselineBalanceWei), BigInt(plan.targetBalanceWei));
+  if (fixedValueWei) assert.equal(plan.step.value, fixedValueWei);
+  else assert.equal(BigInt(plan.step.value) + BigInt(plan.baselineBalanceWei), BigInt(plan.targetBalanceWei));
   const check = async () => {
     await deploymentReady();
     const code = await client.getCode({address: profile.address});
     assert.ok(!code || code === '0x');
-    assert.equal(await client.getBalance({address: profile.address}), BigInt(plan.baselineBalanceWei), 'Allocator balance changed before funding');
+    if (!fixedValueWei) assert.equal(await client.getBalance({address: profile.address}), BigInt(plan.baselineBalanceWei), 'Allocator balance changed before funding');
     return checkMainnetOffer(client, fundingAdmin, plan.step, '0x');
   };
   await transactionRunner({client, journal, name: 'funding', admin: fundingAdmin, step: plan.step, data: '0x',
     maximumFeeWei: plan.maximumFeeWei, sign: (step, data) => sign(step, data, {directory, admin: fundingAdmin}),
     beforeSign: check, beforeBroadcast: check});
   const proof = await verifyMainnetAttempt(client, readAttempts('funding', journal), true);
+  const amount = fixedValueWei ? {fixedValueWei} : {targetBalanceWei: plan.targetBalanceWei};
   if (!proof) return {address: profile.address, funded: false, pendingFinality: true,
-    transactionHash: readAttempts('funding', journal).at(-1).hash, targetBalanceWei: plan.targetBalanceWei};
-  assert.ok(await client.getBalance({address: profile.address, blockNumber: BigInt(proof.block)}) >= BigInt(plan.targetBalanceWei));
-  if (!journal.has('funding-complete')) journal.save('funding-complete', {...proof, targetBalanceWei: plan.targetBalanceWei});
-  return {address: profile.address, funded: true, targetBalanceWei: plan.targetBalanceWei, ...proof};
+    transactionHash: readAttempts('funding', journal).at(-1).hash, ...amount};
+  if (!fixedValueWei) assert.ok(await client.getBalance({address: profile.address, blockNumber: BigInt(proof.block)}) >= BigInt(plan.targetBalanceWei));
+  if (!journal.has('funding-complete')) journal.save('funding-complete', {...proof, ...amount});
+  return {address: profile.address, funded: true, ...amount, ...proof};
 }
 
 if (import.meta.main) {

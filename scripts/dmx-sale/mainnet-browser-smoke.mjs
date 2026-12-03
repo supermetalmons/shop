@@ -3,6 +3,9 @@ import {createHash, randomUUID} from 'node:crypto';
 import {chmod, readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {parseArgs} from 'node:util';
+import {formatEther} from 'viem';
+import {DMX_MAINNET_MINT_PRICE_WEI} from '../../shared/ethereum/dmxSale.ts';
+import {DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS} from '../../shared/ethereum/dmxStripe.ts';
 import {writeOwnershipFile} from '../shared/ownershipFile.ts';
 import {privateDirectory} from '../tarot/claimLinks.ts';
 import {replacementJournal} from './replacement.mjs';
@@ -47,12 +50,35 @@ export function mainnetBrowserRequestPolicy(method, value, body) {
 }
 
 export function validateMainnetBrowserConfig(value, expected) {
+  if (expected.stage && expected.stage !== 'closed') {
+    assert.ok(value?.chainId === 1 && value.collectionAddress === expected.collection && value.controllerAddress === null &&
+      value.priceWei === '0' && value.maxQuantity === 15 && value.remaining === 0 && value.saleOpen === false &&
+      value.storefrontVisible === false && value.hasPurchases === undefined && value.stripeCheckout === undefined,
+    'The hidden mainnet storefront exposed sale or checkout state');
+    return {chainId: 1, storefrontVisible: false, saleOpen: false, stripeEnabled: false, apiVersionId: expected.apiVersionId};
+  }
   assert.ok(value?.chainId === 1 && value.collectionAddress === expected.collection && value.controllerAddress === expected.controller &&
     value.priceWei === unitPriceWei && value.maxQuantity === 15 && value.remaining === 499 && value.saleOpen === false &&
     (value.hasPurchases === undefined || value.hasPurchases === false) && closedStripePublicConfig(value.stripeCheckout), 'Browser received a mainnet configuration that is not the expected closed V2 sale');
   return {chainId: 1, collection: expected.collection, controller: expected.controller, unitPriceWei,
     remaining: 499, saleOpen: false, stripeEnabled: false, stripeUnitAmountCents: 20000, hasPurchases: false,
     apiVersionId: expected.apiVersionId, stripePriceVerifiedFrom: expected.stripePriceVerifiedFrom};
+}
+
+export async function readStagedMainnetState(expected, request = fetch) {
+  assert.ok(['prepared', 'prepared-enabled', 'open', 'unfunded'].includes(expected.stage), 'Invalid staging phase');
+  const response = await request(shop + '/api/ethereum/dmx-sale/mainnet/state', {cache: 'no-store', redirect: 'error',
+    signal: AbortSignal.timeout(30_000)});
+  assert.equal(response.status, 200, 'Mainnet operating state was unavailable');
+  const value = await response.json();
+  const open = expected.stage === 'open' || expected.stage === 'unfunded';
+  assert.ok(value?.chainId === 1 && value.collectionAddress === expected.collection && value.controllerAddress === expected.controller &&
+    value.priceWei === DMX_MAINNET_MINT_PRICE_WEI && value.maxQuantity === 15 && Number.isInteger(value.remaining) &&
+    value.remaining >= 0 && value.remaining <= 499 && value.saleOpen === open &&
+    (open ? value.stripeCheckout?.enabled === true && value.stripeCheckout.unitAmountCents === DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS
+      : closedStripePublicConfig(value.stripeCheckout, DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS)),
+  'Mainnet operating state does not match the staging phase');
+  return value;
 }
 
 export function browserEntry(html) {
@@ -72,13 +98,13 @@ export function browserDiagnostic(value) {
     .slice(0, 1000);
 }
 
-async function testedBundle() {
-  const bundle = browserEntry(await readFile(resolve(root, 'dist/index.html'), 'utf8'));
-  const bytes = await readFile(resolve(root, 'dist', bundle.slice(1)));
+async function testedBundle(dist = resolve(root, 'dist')) {
+  const bundle = browserEntry(await readFile(resolve(dist, 'index.html'), 'utf8'));
+  const bytes = await readFile(resolve(dist, bundle.slice(1)));
   return {bundle, sha256: createHash('sha256').update(bytes).digest('hex')};
 }
 
-function frozenIdentity(directory) {
+export function frozenIdentity(directory) {
   privateDirectory(directory, root, 'existing');
   const journal = replacementJournal(directory);
   const {source} = new MainnetClosedRelease({client: null, journal}).source();
@@ -87,6 +113,78 @@ function frozenIdentity(directory) {
 
 async function repoPlaywright() {
   return process.env.DMX_PLAYWRIGHT_MODULE ? import(process.env.DMX_PLAYWRIGHT_MODULE) : import('playwright');
+}
+
+async function rehearseMainnetVisibility(browser, expected, bundle, dist = resolve(root, 'dist')) {
+  const context = await browser.newContext({serviceWorkers: 'block'});
+  const hidden = {chainId: 1, collectionAddress: expected.collection, controllerAddress: null, priceWei: '0',
+    saleOpen: false, remaining: 0, maxQuantity: 15, storefrontVisible: false};
+  const open = {...hidden, controllerAddress: expected.controller, priceWei: DMX_MAINNET_MINT_PRICE_WEI, saleOpen: true,
+    remaining: 487, hasPurchases: true, storefrontVisible: true, stripeCheckout: {enabled: true, unitAmountCents: DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS}};
+  let config = hidden;
+  const unexpectedActions = [];
+  const subject = 'anon:1c792bc4-ffad-4e1f-8c41-e128dba0f3e9';
+  try {
+    await context.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const headers = {'Access-Control-Allow-Origin': shop, 'Access-Control-Allow-Credentials': 'true',
+        'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': request.headers()['access-control-request-headers'] ?? 'Content-Type,X-Mons-CSRF'};
+      const respond = value => route.fulfill({status: 200, headers, json: value});
+      if (configUrls.has(url.href)) return respond(config);
+      if (url.origin === shop && url.pathname.startsWith('/api/') || url.hostname === 'api.mons.shop') {
+        const path = url.pathname.replace(/^\/api(?=\/)/, '');
+        if (request.method() === 'OPTIONS') return route.fulfill({status: 204, headers});
+        if (path === '/auth/anonymous/session' || path === '/auth/dmx/session') return respond({subject, refreshedAt: Date.now(), expiresAt: Date.now() + 3600000});
+        if (path === '/profile/state') return respond({responseMode: 'profile-state', sessionWallet: null, profile: null, shipments: null, nextCursor: null});
+        if (path === '/checkout/dmx/history' || path === '/checkout/dmx/orders') return respond({orders: [], nextCursor: null});
+        if (path === '/profile/reconcile') return respond({mergedStripeDeliveryOrders: 0});
+        if (/^\/(?:checkout\/session|ethereum\/.*(?:confirm|prepare)|notifications\/subscribe)(?:\/|$)/.test(path)) unexpectedActions.push(path);
+        return route.fulfill({status: 404, headers, json: {error: {code: 'not-found'}}});
+      }
+      if (readMethods.has(request.method()) && (url.origin === shop || url.href === cover)) {
+        const path = url.href === cover ? '/dmx/vending.webp' : url.pathname === salePath ? '/index.html' : url.pathname;
+        if (/^\/[A-Za-z0-9_./-]+$/.test(path) && !path.includes('..')) {
+          return route.fulfill({path: resolve(dist, path.slice(1))}).catch(() => route.fulfill({status: 404}));
+        }
+      }
+      if (url.hostname === 'checkout.stripe.com' || request.method() === 'POST') unexpectedActions.push(url.hostname);
+      return route.abort('blockedbyclient');
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(35_000);
+    const loaded = page.waitForResponse(response => response.url() === shop + bundle.bundle);
+    await page.goto(shop + salePath, {waitUntil: 'domcontentloaded'});
+    assert.equal(createHash('sha256').update(await (await loaded).body()).digest('hex'), bundle.sha256);
+    const soon = page.getByText('Soon', {exact: true});
+    const mint = page.locator('button[form="dmx-sale-mint"]');
+    const checkout = page.getByRole('button', {name: /Checkout/});
+    await soon.waitFor({state: 'visible'});
+    assert.equal(await mint.count(), 0);
+    config = open;
+    await mint.waitFor({state: 'visible'});
+    await checkout.waitFor({state: 'visible'});
+    const slider = page.getByRole('slider', {name: 'Mint quantity'});
+    const displayedTotals = [];
+    for (const quantity of [1, 2]) {
+      if (quantity === 2) await slider.press('ArrowRight');
+      assert.equal(await slider.inputValue(), String(quantity));
+      const eth = formatEther(BigInt(DMX_MAINNET_MINT_PRICE_WEI) * BigInt(quantity)) + ' ETH';
+      const usd = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'}).format(DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS * quantity / 100);
+      await mint.getByText(eth, {exact: true}).waitFor();
+      await checkout.getByText(usd, {exact: true}).waitFor();
+      displayedTotals.push({quantity, eth, usd});
+    }
+    await page.getByRole('button', {name: 'Highlight mint and checkout options'}).waitFor();
+    config = hidden;
+    await soon.waitFor({state: 'visible'});
+    await page.getByRole('button', {name: 'Notify Me', exact: true}).waitFor();
+    assert.equal(await mint.count(), 0);
+    assert.equal(await checkout.count(), 0);
+    assert.deepEqual(unexpectedActions, [], 'The isolated transition attempted a purchase or external action');
+    return {mockedStorefrontResponses: true, bundleVerified: true, hiddenVisibleHidden: true,
+      displayedTotals, checkoutRequests: 0, transactionsSent: 0};
+  } finally {await context.close();}
 }
 
 async function inspectViewport(browser, viewport, expected, bundle, directory, screenshots, traffic) {
@@ -120,6 +218,10 @@ async function inspectViewport(browser, viewport, expected, bundle, directory, s
     blocked.push({method: request.method(), url: safeUrl(request.url()), policy});
     return route.abort('blockedbyclient');
   });
+  const returningVisitor = expected.stage !== 'closed' && viewport.isMobile;
+  if (returningVisitor) await context.addInitScript(({collection, controller}) => {
+    localStorage.setItem(`ethereum111k:dmx-sale:1:${collection}:opened-controller`, JSON.stringify(controller));
+  }, {collection: expected.collection, controller: expected.controller});
   const page = await context.newPage();
   page.setDefaultTimeout(30_000);
   page.setDefaultNavigationTimeout(30_000);
@@ -151,8 +253,9 @@ async function inspectViewport(browser, viewport, expected, bundle, directory, s
     const bundleWait = page.waitForResponse(response => response.url() === shop + bundle.bundle && response.request().resourceType() === 'script');
     const guestWait = page.waitForResponse(response => response.url() === guestBootstrapUrl && response.request().method() === 'POST');
     const profileWait = page.waitForResponse(response => response.url() === profileStateUrl && response.request().method() === 'POST');
+    const visitUrl = shop + salePath + (returningVisitor ? '?stripe_checkout=success&session_id=cs_live_staged_browser' : '');
     const [response, configResponse, bundleResponse, guestResponse, profileResponse] = await Promise.all([
-      page.goto(shop + salePath, {waitUntil: 'domcontentloaded'}), configWait, bundleWait, guestWait, profileWait,
+      page.goto(visitUrl, {waitUntil: 'domcontentloaded'}), configWait, bundleWait, guestWait, profileWait,
     ]);
     assert.ok(guestResponse.status() === 200 || guestResponse.status() === 201, 'Ordinary anonymous session bootstrap failed');
     assert.equal(profileResponse.status(), 200, 'The normal read-only profile request failed');
@@ -160,7 +263,7 @@ async function inspectViewport(browser, viewport, expected, bundle, directory, s
     assert.equal(profile.responseMode, 'profile-state');
     assert.equal(profile.sessionWallet, null, 'The fresh smoke browser unexpectedly acquired a wallet session');
     assert.equal(response?.status(), 200, 'The live mainnet storefront navigation failed');
-    assert.equal(page.url(), shop + salePath, 'The mainnet storefront navigated to an unexpected location');
+    assert.equal(safeUrl(page.url()), shop + salePath, 'The mainnet storefront navigated to an unexpected location');
     assert.equal(configResponse.status(), 200, 'The canonical mainnet configuration was not available to the page');
     const config = validateMainnetBrowserConfig(await configResponse.json(), expected);
     assert.equal(bundleResponse.status(), 200, 'The tested storefront bundle was unavailable');
@@ -218,7 +321,7 @@ async function inspectViewport(browser, viewport, expected, bundle, directory, s
     const image = screenshots ? await screenshot('soon') : null;
     await writeOwnershipFile(resolve(directory, `${viewport.name}-diagnostics.json`), diagnostics);
     return {viewport: viewport.name, width: viewport.width, height: viewport.height, isMobile: viewport.isMobile,
-      hasTouch: viewport.hasTouch, freshContext: true, routeStatus: response.status(), canonicalConfigResponses: configResponses.length,
+      hasTouch: viewport.hasTouch, freshContext: true, returningVisitor, routeStatus: response.status(), canonicalConfigResponses: configResponses.length,
       config, testedBundleSha256: bundle.sha256, soonVisible: true, notifyMeVisible: true, emptyNotifyFormOpenedAndClosed: true,
       notificationSubmitted: false, publicPurchaseControls: false, coverLoaded: true, ...actualViewport,
       guestSessionRequestsForwarded, readOnlyProfileRequestsForwarded,
@@ -235,11 +338,24 @@ async function inspectViewport(browser, viewport, expected, bundle, directory, s
   } finally {await context.close();}
 }
 
-export async function runMainnetBrowserSmoke({directory = mainnetDirectory, screenshots = true, browserType, readApiDeployment} = {}) {
-  const identity = frozenIdentity(directory);
+export async function runMainnetBrowserSmoke({stage = 'closed', directory, buildDirectory, screenshots = true, browserType, readApiDeployment} = {}) {
+  assert.ok(!buildDirectory || stage === 'rehearsal', 'A separate build directory applies only to isolated rehearsals');
+  if (stage === 'rehearsal') {
+    const identity = frozenIdentity(mainnetDirectory);
+    const bundle = await testedBundle(buildDirectory);
+    const chromium = browserType ?? (await repoPlaywright()).chromium;
+    const browser = await chromium.launch({headless: true, executablePath: process.env.DMX_HEADLESS_CHROMIUM});
+    try { return {bundle, transition: await rehearseMainnetVisibility(browser, identity, bundle, buildDirectory)}; }
+    finally {await browser.close();}
+  }
+  assert.ok(['closed', 'prepared', 'prepared-enabled', 'open', 'unfunded'].includes(stage),
+    'Choose closed, prepared, prepared-enabled, open or unfunded');
+  directory ??= stage === 'closed' ? mainnetDirectory : resolve(root, '.operations/dmx-sale-mainnet-opening-v1');
+  const identity = {...frozenIdentity(stage === 'closed' ? directory : mainnetDirectory), stage};
   const readDeployment = readApiDeployment ?? mainnetApiDeploymentReader(identity, directory);
   const before = await readDeployment();
   const expected = {...identity, ...before};
+  const operatingBefore = stage === 'closed' ? undefined : await readStagedMainnetState(expected);
   const bundle = await testedBundle();
   const output = resolve(directory, 'browser', `check-${Date.now()}-${randomUUID().slice(0, 8)}`);
   privateDirectory(output, root);
@@ -249,10 +365,13 @@ export async function runMainnetBrowserSmoke({directory = mainnetDirectory, scre
   const traffic = {guestSessionRequestsForwarded: 0, readOnlyProfileRequestsForwarded: 0};
   try {
     for (const viewport of mainnetBrowserViewports) results.push(await inspectViewport(browser, viewport, expected, bundle, output, screenshots, traffic));
+    const transition = stage === 'closed' ? undefined : await rehearseMainnetVisibility(browser, expected, bundle);
+    const operatingAfter = stage === 'closed' ? undefined : await readStagedMainnetState(expected);
     const after = await readDeployment();
     sameMainnetApiDeployment(before, after);
-    const evidence = {apiDeploymentStable: true, apiVerifiedAfter: after.apiObservedAt, checkedAt: new Date().toISOString(), mode: 'headless-live-closed-mainnet-browser', complete: true,
+    const evidence = {apiDeploymentStable: true, apiVerifiedAfter: after.apiObservedAt, checkedAt: new Date().toISOString(), mode: `headless-live-${stage}-mainnet-browser`, complete: true,
       route: shop + salePath, ...expected, testedBundle: bundle, ...traffic,
+      ...(transition && {transition, operatingBefore, operatingAfter}),
       nonReadRequestsForwarded: traffic.guestSessionRequestsForwarded + traffic.readOnlyProfileRequestsForwarded,
       otherNonReadRequestsForwarded: 0,
       checkoutRequestsForwarded: 0, claimRequestsForwarded: 0, emailSubmissions: 0, results};
@@ -269,10 +388,11 @@ export async function runMainnetBrowserSmoke({directory = mainnetDirectory, scre
 
 if (import.meta.main) {
   try {
-    const {values, positionals} = parseArgs({options: {directory: {type: 'string', default: mainnetDirectory},
+    const {values, positionals} = parseArgs({options: {directory: {type: 'string'}, 'build-dir': {type: 'string'}, stage: {type: 'string', default: 'closed'},
       'skip-screenshots': {type: 'boolean', default: false}}});
     assert.equal(positionals.length, 0, 'Use the closed mainnet browser smoke without positional commands');
-    const result = await runMainnetBrowserSmoke({directory: resolve(values.directory), screenshots: !values['skip-screenshots']});
+    const result = await runMainnetBrowserSmoke({stage: values.stage, buildDirectory: values['build-dir'] && resolve(values['build-dir']),
+      directory: values.directory && resolve(values.directory), screenshots: !values['skip-screenshots']});
     console.log(JSON.stringify(result, null, 2));
   } catch (error) {console.error(browserDiagnostic(error.message)); process.exitCode = 1;}
 }

@@ -23,12 +23,12 @@ function child() {
   return child;
 }
 
-test('scheduler observation requires exactly the current eleven scheduled jobs', () => {
+test('scheduler observation requires every current reconciliation job, including DMX redemption', () => {
   const source = readFileSync(new URL('../../cloud/workers/api/src/workerScheduled.ts', import.meta.url), 'utf8');
   const actual = [...source.matchAll(/runScheduledJob\('([A-Za-z]+)'/g)].map(match => match[1]);
   assert.deepEqual([...scheduledJobs].sort(), [...actual].sort());
   const result = scheduledObservation(event(), options, afterMs + 301000);
-  assert.equal(result.status, 'observed'); assert.equal(result.jobCount, 11);
+  assert.equal(result.status, 'observed'); assert.equal(result.jobCount, 12);
   assert.equal(result.workerVersionId, versionId); assert.equal(result.exceptionCount, 0);
   assert.deepEqual(result.jobs.map(row => row.job), scheduledJobs);
   assert.ok(!JSON.stringify(result).includes('DO-NOT-PUBLISH'));
@@ -39,7 +39,7 @@ test('scheduler accepts structured or JSON-string console records and ISO event 
   entry.event.scheduledTime = new Date(entry.event.scheduledTime).toISOString();
   entry.eventTimestamp = new Date(entry.eventTimestamp).toISOString();
   entry.logs = entry.logs.map(row => ({...row, message: [JSON.stringify(row.message[0])]}));
-  assert.equal(scheduledObservation(entry, options).jobCount, 11);
+  assert.equal(scheduledObservation(entry, options).jobCount, 12);
 });
 
 test('scheduler ignores older, other-version, other-worker and nonscheduled events', () => {
@@ -82,7 +82,7 @@ test('a qualifying cron stops the child automatically and returns only aggregate
   process.stdout.write(JSON.stringify(old) + '\n');
   process.stdout.write(JSON.stringify(event(), null, 2));
   const result = await waiting;
-  assert.deepEqual(process.signals, ['SIGINT']); assert.equal(result.jobCount, 11);
+  assert.deepEqual(process.signals, ['SIGINT']); assert.equal(result.jobCount, 12);
   assert.equal(result.observedAtMs, afterMs + 310000); assert.equal(captured.length, 2);
 });
 

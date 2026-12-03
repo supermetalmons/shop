@@ -308,6 +308,7 @@ test('ops D1 migrations preserve historical controls and receipt-transfer limits
       '0020_dmx_mainnet_paid_claim_activations.sql',
       '0021_ethereum_dmx_auth.sql',
       '0022_ethereum_profile_networks.sql',
+      '0023_dmx_mainnet_storefront.sql',
     ]);
     await assertDmxSepoliaRetirementPersistence(env.OPS_DB);
     await assertDmxMainnetActivationPersistence(env.OPS_DB);

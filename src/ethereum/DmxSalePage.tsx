@@ -256,7 +256,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
         }
         if (recoverOnly) return;
         if (latest.priceWei !== intent.config.priceWei) throw new Error(priceChanged);
-        if (!latest.saleOpen) throw new Error('Minting is unavailable.');
+        if (!latest.saleOpen || chainId === 1 && latest.storefrontVisible !== true) throw new Error('Minting is unavailable.');
         if (latest.remaining < intent.quantity) throw new Error('That quantity is no longer available.');
       };
       if (!recoverOnly) {
@@ -267,7 +267,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
       const sent = await submitDmxPurchase({ scope: walletScope, recoverOnly, config: intent.config, quantity: intent.quantity, wallet: () => current.current.wallet,
         check: checkQuote,
         onSubmitted: hash => {
-          if (chainId === 11155111 && current.current.scope === walletScope) {
+          if (current.current.scope === walletScope) {
             setMintReveal({ key: hash, scope: walletScope, quantity: intent.quantity, cardIds: [], opener: mintOpener.current });
           }
         },
@@ -283,7 +283,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
       if (sent === 'earlier-recorded' || sent === 'earlier-removed') {
         void client.invalidateQueries({ queryKey: ['dmx-sale', 'inventory', walletScope] });
       }
-      if (current.current.scope === walletScope && (chainId === 1 || sent !== true)) {
+      if (current.current.scope === walletScope && sent !== true) {
         const message = sent === 'earlier-recorded' ? 'Earlier payment saved. After finality, use Check previous mint for the current order.'
           : sent === 'earlier-removed' ? 'Earlier selection removed. The current request is still protected.'
           : sent === 'cancellation-acknowledged' ? 'Wallet cancellation acknowledged. No new payment was sent.'
@@ -373,7 +373,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
   const connectForInventory = Boolean(!owner && config?.controllerAddress && (!config.saleOpen || config.remaining === 0));
   const actionDisabled = recoveryNeeded ? blocked || suspended || recovering || action.pending : connectForInventory ? blocked || suspended || !wallet.ready || wallet.status !== 'disconnected' : disabled;
   const checkoutDisabled = disabled || recovering || !openingQuote && !config?.stripeCheckout?.enabled;
-  const showPurchaseAttention = testnet && !reveal && wallet.status !== 'choosing' &&
+  const showPurchaseAttention = !reveal && wallet.status !== 'choosing' &&
     ((saleAvailable && !recoveryNeeded && !actionDisabled) || !checkoutDisabled);
   const label = `${quantity} ${quantity === 1 ? 'card' : 'cards'}`;
   const status = !config ? (configError ? 'Unavailable' : 'Loading…') : !config.controllerAddress ? 'Mint unavailable'
@@ -383,9 +383,9 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
     <div className="drop-page-frame drop-page-frame--active">
       {header}
       <MintPanelFrame ariaLabel="Divination Machina X mint" quantity={1} quantityLabel="Divination Machina X"
-        previewContent={testnet ? <DmxVendingMachine quantity={quantity} reveal={reveal} suspended={suspended || wallet.status === 'choosing'}
+        previewContent={<DmxVendingMachine quantity={quantity} reveal={reveal} suspended={suspended || wallet.status === 'choosing'}
           onDismissStart={() => setQuantity(1)} onClose={closeReveal}
-          onPreviewClick={showPurchaseAttention ? () => setPurchaseAttention(token => token + 1) : undefined} /> : undefined}
+          onPreviewClick={showPurchaseAttention ? () => setPurchaseAttention(token => token + 1) : undefined} />}
         boxMedia={{ imageSrc: cover.previewImageUrl, aspectRatio: cover.previewAspectRatio }}>
         <MintPanelPurchaseFooter hasControls={showControls}
           info={<><MintPanelTitle title={cover.title} /><div className="mint-panel__remaining">{status}</div></>}
@@ -406,7 +406,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
             {showControls && <MintQuantityControl quantity={quantity} max={max} quantityLabel={label} disabled={disabled || max === 1} onChange={setQuantity} />}
           </form>}
           actions={<MintPanelActions formId={formId} showStripePaymentButton={testnet || Boolean(config?.stripeCheckout?.enabled && saleAvailable)} showMintButton stripePaymentPending={stripe.busy}
-            stripePaymentDisabled={testnet ? checkoutDisabled : undefined}
+            stripePaymentDisabled={checkoutDisabled}
             attentionToken={showPurchaseAttention ? purchaseAttention : 0}
             onAttentionEnd={token => setPurchaseAttention(current => current === token ? 0 : current)}
             submitBusy={action.pending || recovering} busyLabel={recovering ? 'Checking…' : undefined} disabled={actionDisabled} useDiscountMint={false} showQuantitySlider={showControls && !connectForInventory && !recoveryNeeded}

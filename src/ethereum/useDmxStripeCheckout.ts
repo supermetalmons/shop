@@ -23,13 +23,13 @@ import { dmxAssignmentFingerprint, useDmxShipmentDisputes } from './useDmxShipme
 const subscribeSubject = (listener: () => void) => subscribeDmxGuestSession(listener);
 const PAYMENT_POLL_WINDOW_MS = 2 * 60_000;
 
-async function checkSepoliaSale(client: QueryClient) {
+async function checkSale(client: QueryClient, chainId: DmxSaleChainId) {
   const offline = 'You’re offline. Reconnect and choose Checkout again.';
   if (!onlineManager.isOnline() || navigator.onLine === false) throw new Error(offline);
   const controller = new AbortController();
   const unsubscribe = onlineManager.subscribe(online => { if (!online) controller.abort(new Error(offline)); });
   try {
-    return await abortableEthereumOperation(client.fetchQuery({...dmxSaleConfigQuery(11155111), retry: false}), controller.signal);
+    return await abortableEthereumOperation(client.fetchQuery({...dmxSaleConfigQuery(chainId), retry: false}), controller.signal);
   } finally { unsubscribe(); }
 }
 
@@ -79,7 +79,7 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
   const knownOrders = sameBuyer ? observed.orders : [];
   const returnSession = checkoutReturn?.chainId === chainId ? checkoutReturn.sessionId : undefined;
   const [dismissedReveal, setDismissedReveal] = useState<string>();
-  const revealSession = chainId === 11155111 && returnSession !== dismissedReveal ? returnSession : undefined;
+  const revealSession = returnSession !== dismissedReveal ? returnSession : undefined;
   const dismissReveal = useCallback(() => setDismissedReveal(returnSession), [returnSession]);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -328,18 +328,17 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
     busyRef.current = true;
     setBusy(true);
     try {
-      if (chainId === 11155111) {
-        const latest = await checkSepoliaSale(client);
-        if (!scope.active || checkoutScope.current !== scope) return;
-        if (!latest?.saleOpen || !latest.stripeCheckout?.enabled) throw new Error('Card checkout is unavailable.');
-        if (config && (latest.controllerAddress !== config.controllerAddress || latest.collectionAddress !== config.collectionAddress)) {
-          throw new Error('This sale changed. Please try again.');
-        }
-        if (latest.remaining < quantity) throw new Error('That quantity is no longer available.');
-        if (latest.stripeCheckout.unitAmountCents !== unitAmountCents) throw new Error(DMX_STRIPE_PRICE_CHANGED);
+      const latest = await checkSale(client, chainId);
+      if (!scope.active || checkoutScope.current !== scope) return;
+      if (!latest?.saleOpen || !latest.stripeCheckout?.enabled || chainId === 1 && latest.storefrontVisible !== true) {
+        throw new Error('Card checkout is unavailable.');
       }
-      const request = { dropId, quantity, returnUrl: `${window.location.origin}/${dropId}`,
-        ...(chainId === 11155111 && { expectedUnitAmountCents: unitAmountCents }) };
+      if (config && (latest.controllerAddress !== config.controllerAddress || latest.collectionAddress !== config.collectionAddress)) {
+        throw new Error('This sale changed. Please try again.');
+      }
+      if (latest.remaining < quantity) throw new Error('That quantity is no longer available.');
+      if (latest.stripeCheckout.unitAmountCents !== unitAmountCents) throw new Error(DMX_STRIPE_PRICE_CHANGED);
+      const request = { dropId, quantity, returnUrl: `${window.location.origin}/${dropId}`, expectedUnitAmountCents: unitAmountCents };
       const selected = stripeCheckoutOperationState(operation.current, request, authSubject);
       operation.current = selected;
       const returnUrl = new URL(request.returnUrl);

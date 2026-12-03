@@ -77,7 +77,7 @@ async function finalizedSnapshot(read: EthereumReadContext): Promise<BlockSnapsh
   return snapshot;
 }
 
-function allocationCall(job: DmxAllocationJob): string {
+function allocationCall(job: Pick<DmxAllocationJob, 'orderId' | 'quantity'>): string {
   return encodeCall('allocatePaidOrder(bytes32,uint256)', ['bytes32', 'uint256'], [job.orderId, job.quantity]);
 }
 
@@ -105,7 +105,16 @@ export async function validateDmxAllocationTransaction(job: DmxAllocationJob & {
   return data as Hex;
 }
 
-export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependencies: { fetch?: typeof fetch; chainId?: DmxStripeChainId } = {}): DmxAllocationChain {
+export type DmxCheckoutReadinessInput = { controllerAddress: string; orderId: string; quantity: number };
+export type DmxCheckoutReadiness = {ready: true} | {ready: false; reason: 'funding' | 'fees' | 'unavailable'};
+
+export class DmxAllocationAdmissionError extends EthereumApiError {
+  constructor(readonly reason: 'funding' | 'fees') {
+    super('unavailable', reason === 'fees' ? 'DMX allocation fees are temporarily too high.' : 'The DMX allocation account needs funding.');
+  }
+}
+
+export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependencies: { fetch?: typeof fetch; chainId?: DmxStripeChainId } = {}): DmxAllocationChain & {checkCheckout(input: DmxCheckoutReadinessInput, outstandingFeeWei: string): Promise<void>} {
   const providerFetch = dependencies.fetch ?? fetch;
   const chainId = dependencies.chainId ?? 11155111;
   const settings = dmxStripeSettings(env, chainId);
@@ -235,6 +244,32 @@ export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependen
     if (receipt !== null || latestCards.length) return { status: 'pending', included: true };
     return { status: 'failed', reason: 'Payment received, but the allocation nonce was finalized without this order. This order needs manual review.' };
   };
+  async function quoteGas(read: EthereumReadContext, signer: ReturnType<typeof account>, job: DmxCheckoutReadinessInput,
+    outstandingFeeWei: string, admission: boolean) {
+    const [historyValue, balance] = await Promise.all([
+      ethereumRpc(read, 'eth_feeHistory', ['0x5', 'latest', [50]]), ethereumRpc(read, 'eth_getBalance', [signer.address, 'latest']),
+    ]);
+    if (admission && quantity(balance) <= decimal(outstandingFeeWei)) throw new DmxAllocationAdmissionError('funding');
+    const history = record(historyValue);
+    if (!Array.isArray(history.baseFeePerGas) || !Array.isArray(history.reward) || !history.reward.length || history.reward.length > 5 ||
+      history.baseFeePerGas.length !== history.reward.length + 1) return unavailable();
+    const rewards = history.reward.map(row => {
+      if (!Array.isArray(row) || row.length !== 1) return unavailable();
+      return quantity(row[0]);
+    }).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+    const median = rewards[Math.floor(rewards.length / 2)];
+    const maxPriorityFeePerGas = median < MIN_TIP ? MIN_TIP : median > MAX_TIP ? MAX_TIP : median;
+    const maxFeePerGas = quantity(history.baseFeePerGas.at(-2)) * 2n + maxPriorityFeePerGas;
+    const data = allocationCall(job) as Hex;
+    const estimate = await ethereumRpc(read, 'eth_estimateGas', [{ from: signer.address, to: job.controllerAddress, value: '0x0', data,
+      ...(!admission && { maxFeePerGas: ethereumHexQuantity(maxFeePerGas), maxPriorityFeePerGas: ethereumHexQuantity(maxPriorityFeePerGas) }) }]);
+    const gas = (quantity(estimate) * 120n + 99n) / 100n;
+    const maximumFeeWei = gas * maxFeePerGas;
+    const limit = decimal(settings.maximumFeeWei ?? (chainId === 1 ? '0' : '5000000000000000'));
+    if (gas <= 0n || gas > MAX_ALLOCATION_TOTAL_GAS || limit <= 0n || maximumFeeWei > limit) throw new DmxAllocationAdmissionError('fees');
+    if (quantity(balance) < decimal(outstandingFeeWei) + maximumFeeWei) throw new DmxAllocationAdmissionError('funding');
+    return {gas, maxFeePerGas, maxPriorityFeePerGas, data, maximumFeeWei};
+  }
   return {
     address: () => account(env, chainId).address.toLowerCase(),
     async nonce() {
@@ -242,6 +277,22 @@ export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependen
       const sender = account(env, chainId).address;
       const [latest, pending] = await Promise.all(['latest', 'pending'].map(tag => ethereumRpc(read, 'eth_getTransactionCount', [sender, tag])));
       return { latest: quantity(latest).toString(), pending: quantity(pending).toString() };
+    },
+    async checkCheckout(input, outstandingFeeWei) {
+      if (chainId !== 1 || input.controllerAddress !== settings.controllerAddress?.toLowerCase() || !HASH.test(input.orderId) ||
+        /^0x0{64}$/.test(input.orderId) || !Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 15) return unavailable();
+      const read = context(input.controllerAddress);
+      const signer = account(env, chainId);
+      const results = await ethereumCallBatch(read, [
+        ...['collection()', 'allocationOperator()', 'remaining()', 'saleOpen()'].map(name => encodeCall(name, [], [])),
+        encodeCall('allocatedCards(bytes32)', ['bytes32'], [input.orderId]),
+      ]);
+      const [cards] = decodeReturn(['uint256[]'], results[4]);
+      if (decodeReturn(['address'], results[0])[0] !== dmxStripeNetwork(1).collectionAddress ||
+        decodeReturn(['address'], results[1])[0] !== signer.address.toLowerCase() ||
+        decodeReturn(['bool'], results[3])[0] !== true || BigInt(input.quantity) > (decodeReturn(['uint256'], results[2])[0] as bigint) ||
+        !Array.isArray(cards) || cards.length !== 0) return unavailable();
+      await quoteGas(read, signer, input, outstandingFeeWei, true);
     },
     recover,
     async prepare(job, nonce, outstandingFeeWei) {
@@ -266,27 +317,8 @@ export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependen
         if (BigInt(job.quantity) <= (decodeReturn(['uint256'], remaining)[0] as bigint)) return unavailable('DMX inventory is awaiting finality.');
         throw new EthereumApiError('failed-precondition', 'Payment received, but there are not enough cards remaining. This order needs manual review.');
       }
-      const [historyValue, balance] = await Promise.all([
-        ethereumRpc(read, 'eth_feeHistory', ['0x5', 'latest', [50]]), ethereumRpc(read, 'eth_getBalance', [signer.address, 'latest']),
-      ]);
-      const history = record(historyValue);
-      if (!Array.isArray(history.baseFeePerGas) || !Array.isArray(history.reward) || !history.reward.length || history.reward.length > 5 ||
-        history.baseFeePerGas.length !== history.reward.length + 1) return unavailable();
-      const rewards = history.reward.map(row => {
-        if (!Array.isArray(row) || row.length !== 1) return unavailable();
-        return quantity(row[0]);
-      }).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
-      const median = rewards[Math.floor(rewards.length / 2)];
-      const maxPriorityFeePerGas = median < MIN_TIP ? MIN_TIP : median > MAX_TIP ? MAX_TIP : median;
-      const maxFeePerGas = quantity(history.baseFeePerGas.at(-2)) * 2n + maxPriorityFeePerGas;
-      const data = allocationCall(job) as Hex;
-      const estimate = await ethereumRpc(read, 'eth_estimateGas', [{ from: signer.address, to: job.controllerAddress, value: '0x0', data,
-        maxFeePerGas: ethereumHexQuantity(maxFeePerGas), maxPriorityFeePerGas: ethereumHexQuantity(maxPriorityFeePerGas) }]);
-      const gas = (quantity(estimate) * 120n + 99n) / 100n;
-      const maximumFeeWei = gas * maxFeePerGas;
-      const limit = decimal(settings.maximumFeeWei ?? (chainId === 1 ? '0' : '5000000000000000'));
-      if (gas <= 0n || gas > MAX_ALLOCATION_TOTAL_GAS || limit <= 0n || maximumFeeWei > limit) return unavailable('DMX allocation fees are temporarily too high.');
-      if (quantity(balance) < decimal(outstandingFeeWei) + maximumFeeWei) return unavailable('The DMX allocation account needs funding.');
+      const {gas, maxFeePerGas, maxPriorityFeePerGas, data, maximumFeeWei} =
+        await quoteGas(read, signer, job, outstandingFeeWei, false);
       const nonceValue = decimal(nonce);
       if (nonceValue > BigInt(Number.MAX_SAFE_INTEGER)) return unavailable();
       read.signal.throwIfAborted();

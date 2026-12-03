@@ -209,7 +209,7 @@ test('public artwork navigation keeps the standard header and requires no Tarot 
 
 const mainnetDmxRoute = resolveAppRoute({pathname: '/divination_machina_x'});
 const sepoliaDmxRoute = resolveAppRoute({pathname: '/divination_machina_x_testnet'});
-const mainnetSale: DmxSaleConfig = {chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION, controllerAddress: '0x' + '2'.repeat(40),
+const mainnetSale: DmxSaleConfig = {chainId: 1, storefrontVisible: true, collectionAddress: DMX_MAINNET_COLLECTION, controllerAddress: '0x' + '2'.repeat(40),
   priceWei: '1000000000000000', remaining: 499, maxQuantity: 15, saleOpen: true};
 const sepoliaSale: DmxSaleConfig = {...mainnetSale, chainId: 11155111, collectionAddress: '0x' + '3'.repeat(40)};
 const buyer = '0x' + 'a'.repeat(40);
@@ -344,6 +344,32 @@ test('the existing mainnet DMX announcement accepts notifications pending activa
     assert.ok(view.getByText('Soon'));
     assert.equal(view.container.querySelector('#dmx-sale-mint'), null);
   }
+});
+
+test('the mainnet storefront switch overrides an open contract, purchase history and Stripe return URLs', async t => {
+  const {page, state, refreshMainnet} = saleFixture(t);
+  const config = {...mainnetSale, priceWei: '130000000000000000', remaining: 467, hasPurchases: true, stripeCheckout: {enabled: true, unitAmountCents: 19900}};
+  window.history.replaceState(null, '', '/divination_machina_x?stripe_checkout=success&session_id=cs_live_pending');
+  state.mainnet = async () => Response.json({...config, storefrontVisible: false});
+  const view = render(page(mainnetDmxRoute));
+  const assertHidden = () => {
+    assert.ok(view.getByText('Soon'));
+    assert.ok(view.getByRole('button', {name: 'Notify Me'}));
+    assert.equal(view.container.querySelector('#dmx-sale-mint'), null);
+    assert.equal(view.queryByRole('button', {name: /Checkout/}), null);
+  };
+  await refreshMainnet();
+  assertHidden();
+  assert.equal(new URL(window.location.href).searchParams.get('stripe_checkout'), 'success');
+  state.mainnet = async () => Response.json({...config, storefrontVisible: true});
+  await refreshMainnet();
+  assert.ok(await view.findByText('467 left'));
+  state.mainnet = async () => Response.json({...config, storefrontVisible: undefined});
+  await refreshMainnet();
+  await waitFor(assertHidden);
+  state.mainnet = async () => Response.json({...config, storefrontVisible: false});
+  await refreshMainnet();
+  await waitFor(assertHidden);
 });
 
 test('only a fresh mainnet opening activates DMX, preserving the checkout during refetch and separating route sessions', async t => {

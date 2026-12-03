@@ -6,9 +6,13 @@ For the Sepolia V2 controller and walletless Stripe purchases, use the
 The replacement preserves the existing collection and original physical-card
 claim links. Paid allocations reactivate only their assigned links after finality.
 
-The mainnet storefront at `/divination_machina_x` keeps **Soon** and **Notify Me** before opening. At release, set `ETHEREUM_DMX_MAINNET_SALE_ADDRESS` and `ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH` from the verified controller deployment receipt. Both default to empty.
+## Publish the mainnet storefront
 
-During a pause, buyers can connect to view their cards and recover pending purchases. On a fresh browser, the API verifies that the controller's pool has shrunk since deployment. A browser with a recorded opening or checkout for that controller can also recover while historical RPC reads are unavailable. Only a current open sale can accept a new purchase.
+The mainnet rollout can enable native purchases, Stripe checkout and redemption while `/divination_machina_x` shows **Soon** and **Notify Me**. Read `/ethereum/dmx-sale/mainnet/state` on the API for the actual controller state and Stripe availability. The storefront reads `/ethereum/dmx-sale/mainnet/config`, which returns a null controller while hidden. See the [mainnet rollout runbook](./MAINNET.md).
+
+Check visibility with `npm run dmx-sale:storefront -- status`. At launch, run `npm run dmx-sale:storefront -- show`. To restore the announcement, run `npm run dmx-sale:storefront -- hide`. Each command targets the published Ethereum mainnet controller in OPS D1. Visitors see the new state on page load or at the next 20-second storefront poll. The switch works without a deployment or a transaction.
+
+On the published page, buyers can connect to view their cards and recover pending purchases during a pause. On a fresh browser, the API verifies that the controller's pool has shrunk since deployment. A browser with a recorded opening or checkout for that controller can also recover while historical RPC reads are unavailable. Only a current open sale can accept a new purchase.
 
 ## Local mainnet rehearsal
 

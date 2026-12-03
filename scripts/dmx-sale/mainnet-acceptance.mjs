@@ -31,9 +31,9 @@ const requireValue = (condition, message) => { if (!condition) throw new ClosedA
 
 export class ClosedAcceptanceError extends Error {}
 
-export function closedStripePublicConfig(value) {
+export function closedStripePublicConfig(value, unitAmountCents = 20000) {
   return value === undefined || value !== null && typeof value === 'object' && !Array.isArray(value) &&
-    value.enabled === false && (value.unitAmountCents === undefined || value.unitAmountCents === 20000);
+    value.enabled === false && (value.unitAmountCents === undefined || value.unitAmountCents === unitAmountCents);
 }
 
 export function closedMainnetIdentity(source, proof) {
@@ -94,7 +94,7 @@ export function closedAcceptanceJournal(directory, projectRoot = root) {
   };
 }
 
-function cookiesAfter(current, response) {
+export function cookiesAfter(current, response) {
   const cookies = new Map((current ?? '').split('; ').filter(Boolean).map(pair => {
     const index = pair.indexOf('=');
     return [pair.slice(0, index), pair.slice(index + 1)];

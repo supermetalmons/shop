@@ -175,7 +175,7 @@ async function rehearse(anvil, artifact, anchor) {
       const receipt = await rpc('eth_getTransactionReceipt', [hash]);
       if (receipt) {
         assert.equal(receipt.status, '0x1', `Local rehearsal ${step} reverted`);
-        transactions.push({step, gasUsed: Number(BigInt(receipt.gasUsed))});
+        transactions.push({step, gasEstimate: Number(estimate), gasUsed: Number(BigInt(receipt.gasUsed))});
         return receipt;
       }
       await delay(100);
@@ -226,6 +226,12 @@ async function rehearse(anvil, artifact, anchor) {
   await assert.rejects(rpc('eth_call', [nativeCall(1), 'latest']), /revert/i);
   await assert.rejects(rpc('eth_call', [allocationCall(orderId(0), 1), 'latest']), /revert/i);
   await adminCall('open-local-fork-only', 'setSaleOpen', [true]);
+  const allocationGas = {};
+  for (const quantity of [1, 15]) {
+    const estimates = await Promise.all(Array.from({length: 8}, (_, i) =>
+      rpc('eth_estimateGas', [allocationCall(orderId(100 + i), quantity)])));
+    allocationGas[quantity] = Math.max(...estimates.map(value => Number(BigInt(value))));
+  }
   const purchased = [];
   for (const quantity of [1, 15]) {
     const receipt = await send(`native-buy-${quantity}`, nativeCall(quantity));
@@ -286,6 +292,7 @@ async function rehearse(anvil, artifact, anchor) {
     assert.equal((await token('ownerOf', [BigInt(id)])).toLowerCase(), holder);
     assert.equal((await token('ownerOf', [BigInt(id + 999_999)])).toLowerCase(), holder);
   };
+  assert.equal(holderInitialBalance, 0n, 'Quote the sponsored claim against a fresh recipient');
   for (const [index, {ids}] of orders.entries()) await localClaim(ids[0], `claim-allocated-card-${index + 1}`);
   await adminCall('close-local-sale', 'setSaleOpen', [false]);
   await assert.rejects(rpc('eth_call', [nativeCall(1), 'latest']), /revert/i);
@@ -329,7 +336,8 @@ async function rehearse(anvil, artifact, anchor) {
     replayPreservedAllocation: true, mismatchedQuantityRejected: true, unauthorizedAllocatorRejected: true,
     remaining, issuedReservedCount: issuedCount, inventoryAccountingVerified: true,
     finalSaleOpen: false, closedBuyRejected: true, closedNewAllocationRejected: true,
-    signerAndPauseControlsPreserved: true, gasMeasurement: 'Local Osaka EVM; not a live mainnet fee estimate', transactions};
+    signerAndPauseControlsPreserved: true, gasMeasurement: 'Local Osaka EVM; not a live mainnet fee estimate',
+    allocationGas, freshRecipientClaimGas: transactions.find(tx => tx.step === 'claim-allocated-card-1').gasEstimate, transactions};
 }
 
 export async function runMainnetV2Fork() {

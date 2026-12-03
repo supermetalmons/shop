@@ -23,6 +23,7 @@ import {
 } from '../../../../shared/stripeCheckoutSession.js';
 import { DMX_STRIPE_QUOTE_HEADER, dmxStripeChainIdForDropId, isDmxStripeDropId, type DmxStripeChainId, type DmxStripeCheckoutProduct } from '../../../../shared/ethereum/dmxStripe.js';
 import { dmxStripeProduct, dmxStripeSettings, type DmxStripeEnvironment } from './dmxStripeEnvironment.js';
+import { DmxCheckoutNotReady, recoverDmxCheckout, requireDmxAllocationGas } from './dmxCheckoutAdmission.js';
 import { DMX_SEPOLIA_SALE_RELAYER } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
 import { assertDmxGuestSubject, verifyDmxGuestRequestIdentity } from './requestIdentity.js';
 import { saleConfig, readDmxSaleConfig } from './dmxSaleState.js';
@@ -150,7 +151,7 @@ const defaultDependencies: CheckoutDependencies = {
 function checkoutErrorResponse(error: ApiErrorLike, retrySameOperation = false): Response {
   const response = jsonResponse(
     apiErrorBody(error),
-    httpStatusForApiErrorCode(error.code, 502),
+    httpStatusForApiErrorCode(error.code, error instanceof DmxCheckoutNotReady ? 503 : 502),
   );
   if (retrySameOperation) {
     response.headers.set(STRIPE_CHECKOUT_RETRY_HEADER, STRIPE_CHECKOUT_RETRY_SAME_OPERATION);
@@ -551,6 +552,8 @@ export async function handleStripeCheckoutSession(
           dmxAllocatorAddress(env, product.chainId);
           requireAddressEncryption(env);
         }),
+        recoverDmxCheckout: input => recoverDmxCheckout(env, input, deadline.signal),
+        requireDmxAllocationGas: (product, quantity) => requireDmxAllocationGas(env, product, quantity),
         createProviderSession: (providerRequest, mode) =>
           (dependencies.createProviderSession || createStripeProviderSession)(
             providerRequest,

@@ -9,7 +9,7 @@ import {privateDirectory} from '../tarot/claimLinks.ts';
 import {loadMainnetEnvironment, mainnetDirectory, root} from './mainnet-state.mjs';
 
 export const scheduledJobs = Object.freeze(['notifications', 'ops', 'packStatus', 'stripe', 'stripeNotifications',
-  'shippedNotifications', 'receiptClaims', 'receiptClaimNotifications', 'preorders', 'ethereum', 'ethereumReveal']);
+  'shippedNotifications', 'receiptClaims', 'receiptClaimNotifications', 'preorders', 'ethereum', 'dmxRedemptions', 'ethereumReveal']);
 const cron = '*/5 * * * *';
 const maximumTimeoutMs = 11 * 60_000;
 const versionPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -58,7 +58,7 @@ export function scheduledObservation(event, {versionId, afterMs}, observedAtMs =
         ...Object.fromEntries(counterFields.map(key => [key, entry[key]]))});
     }
   }
-  if (jobs.size !== scheduledJobs.length) throw new Error('Scheduled invocation did not report all eleven reconciliation jobs');
+  if (jobs.size !== scheduledJobs.length) throw new Error('Scheduled invocation did not report every reconciliation job');
   return {version: 1, status: 'observed', workerVersionId: versionId, cron, afterMs, scheduledTimeMs, eventTimestampMs,
     observedAtMs, invocationOutcome: 'ok', exceptionCount: 0, jobCount: jobs.size,
     jobs: scheduledJobs.map(job => jobs.get(job))};
@@ -159,7 +159,7 @@ export function mainnetTailArguments(versionId) {
 export async function runMainnetObservation(options) {
   validateOptions(options);
   loadMainnetEnvironment();
-  const directory = resolve(mainnetDirectory, 'observation');
+  const directory = resolve(options.directory ?? mainnetDirectory, 'observation');
   privateDirectory(directory, root);
   const runDirectory = mkdtempSync(resolve(directory, 'cron-'));
   const stdout = openSync(resolve(runDirectory, 'tail.stdout.private.log'), 'wx', 0o600);
@@ -193,8 +193,9 @@ export async function runMainnetObservation(options) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    const {values} = parseArgs({options: {'version-id': {type: 'string'}, 'after-ms': {type: 'string'}, 'timeout-ms': {type: 'string'}}});
+    const {values} = parseArgs({options: {'version-id': {type: 'string'}, 'after-ms': {type: 'string'}, 'timeout-ms': {type: 'string'}, directory: {type: 'string'}}});
     const report = await runMainnetObservation({versionId: values['version-id'], afterMs: Number(values['after-ms']),
+      directory: values.directory,
       ...(values['timeout-ms'] === undefined ? {} : {timeoutMs: Number(values['timeout-ms'])})});
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   } catch (error) { process.stderr.write((error instanceof Error ? error.message : 'Scheduler observation failed') + '\n'); process.exitCode = 1; }

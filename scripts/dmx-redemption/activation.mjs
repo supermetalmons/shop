@@ -12,7 +12,7 @@ import {withMetadataLock} from '../ethereum-metadata/lock.ts';
 import {privateDirectory, writeTarotJsonOnce} from '../tarot/claimLinks.ts';
 import {boundedFees, perTxCap} from '../dmx-sale/deployment.mjs';
 import {root} from '../dmx-sale/controller-build.mjs';
-import {mainnetFeeQuote, mainnetTransactionFees} from '../dmx-sale/mainnet-transactions.mjs';
+import {mainnetFeeQuote, mainnetFeesWithinBudget} from '../dmx-sale/mainnet-transactions.mjs';
 import {canonicalAttempt, waitForWinner} from '../dmx-sale/releaseRecovery.mjs';
 import {signMainnetAdmin, signSepoliaAdmin} from '../dmx-sale/signing.mjs';
 
@@ -164,7 +164,8 @@ export class DmxRedemptionActivation {
     assert.equal(nonces[0], nonces[1], 'Resolve pending administrator transactions before activation');
     assert.ok(estimate > 0n && estimate <= activationGasCap);
     const fees = this.pin.chainId === 1
-      ? mainnetTransactionFees(estimate, await mainnetFeeQuote(this.client), BigInt(maximumFeeWei), activationGasCap)
+      ? mainnetFeesWithinBudget(estimate, await mainnetFeeQuote(this.client), maximumFeeWei,
+        await this.client.getBalance({address: this.pin.admin}), activationGasCap)
       : boundedFees(estimate, await this.client.getGasPrice(), activationGasCap);
     const plan = {version: 1, pin: this.pin, baseline, maximumFeeWei, step: {...fees, nonce: nonces[0],
       to: this.pin.controller, value: '0', dataHash: keccak256(activationData)}};
@@ -268,7 +269,7 @@ export function activationProvider(network) {
 }
 
 async function discoverActivationConfig(network, fetcher = fetch) {
-  const path = network === 'mainnet' ? '/ethereum/dmx-sale/mainnet/config' : '/ethereum/dmx-sale/config';
+  const path = network === 'mainnet' ? '/ethereum/dmx-sale/mainnet/state' : '/ethereum/dmx-sale/config';
   const response = await fetcher(`https://api.mons.shop${path}`, {headers: {Origin: 'https://mons.shop'},
     cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(20_000)});
   assert.ok(response.ok, 'The active DMX configuration is unavailable');

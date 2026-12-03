@@ -9,6 +9,7 @@ export const DMX_STRIPE_QUOTE_HEADER = 'X-Mons-DMX-Unit-Amount-Cents';
 export const DMX_CHECKOUT_GUEST_HEADER = 'X-Mons-DMX-Guest-Subject';
 export const DMX_STRIPE_PRICE_CHANGED = 'The checkout price changed. Review the updated price and choose Checkout again.';
 export const DMX_MAINNET_STRIPE_DROP_ID = 'divination_machina_x';
+export const DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS = 19_900;
 export const DMX_STRIPE_FULFILLMENT_MODE = 'dmx_physical';
 export type DmxStripeChainId = DmxSaleChainId;
 export type DmxStripeDropId = typeof DMX_STRIPE_DROP_ID | typeof DMX_MAINNET_STRIPE_DROP_ID;
@@ -19,7 +20,7 @@ export function dmxStripeNetwork(chainId: DmxStripeChainId): {
 } {
   return chainId === 1
     ? { chainId, dropId: DMX_MAINNET_STRIPE_DROP_ID, livemode: true, stripeMode: 'live' as const,
-      collectionAddress: DMX_MAINNET_COLLECTION, unitAmountCentsDefault: 20000 }
+      collectionAddress: DMX_MAINNET_COLLECTION, unitAmountCentsDefault: DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS }
     : { chainId, dropId: DMX_STRIPE_DROP_ID, livemode: false, stripeMode: 'test' as const,
       collectionAddress: DMX_CLAIM_FENCE.collection, unitAmountCentsDefault: STRIPE_TEST_UNIT_AMOUNT_CENTS_DEFAULT };
 }

@@ -27,6 +27,14 @@ function presentation(job: DmxAllocationJob): DmxStripeAllocationResult {
   return { status: 'pending' };
 }
 
+export function dmxAllocationNonceReady(network: { latest: string; pending: string }, next: string): boolean {
+  if (![network.latest, network.pending, next].every(value => /^(0|[1-9][0-9]*)$/.test(value)) ||
+    BigInt(network.pending) < BigInt(network.latest) || BigInt(network.latest) > BigInt(next) || BigInt(network.pending) > BigInt(next)) {
+    throw new EthereumApiError('unavailable', 'The DMX allocation account needs reconciliation.');
+  }
+  return network.pending === next;
+}
+
 export class DmxStripeAllocator {
   private running: Promise<void> | null = null;
 
@@ -81,9 +89,9 @@ export class DmxStripeAllocator {
           this.store.pinAccount(this.chain.address());
           const network = await this.chain.nonce();
           const nonce = this.store.account()!.nextNonce ?? network.latest;
-          if (!this.nonceReady(network, nonce)) continue;
+          if (!dmxAllocationNonceReady(network, nonce)) continue;
           const signed = await this.chain.prepare(job, nonce, this.store.outstandingFeeWei());
-          if (!this.nonceReady(await this.chain.nonce(), nonce)) continue;
+          if (!dmxAllocationNonceReady(await this.chain.nonce(), nonce)) continue;
           if (signed.nonce !== nonce || signed.allocatorAddress !== this.chain.address() ||
             !/^0x02[0-9a-f]+$/.test(signed.rawTransaction) || !/^0x[0-9a-f]{64}$/.test(signed.transactionHash) ||
             !/^[1-9][0-9]*$/.test(signed.maximumFeeWei)) throw new Error('Invalid DMX allocation transaction.');
@@ -105,13 +113,6 @@ export class DmxStripeAllocator {
     }
   }
 
-  private nonceReady(network: { latest: string; pending: string }, next: string): boolean {
-    if (![network.latest, network.pending, next].every(value => /^(0|[1-9][0-9]*)$/.test(value)) ||
-      BigInt(network.pending) < BigInt(network.latest) || BigInt(network.latest) > BigInt(next) || BigInt(network.pending) > BigInt(next)) {
-      throw new EthereumApiError('unavailable', 'The DMX allocation account needs reconciliation.');
-    }
-    return network.pending === next;
-  }
 
   private observe(job: DmxAllocationJob, inspection: DmxAllocationInspection): void {
     if (inspection.status === 'failed') this.store.error(job.orderId, inspection.reason, this.now(), true);

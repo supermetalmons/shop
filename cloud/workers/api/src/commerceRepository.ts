@@ -114,6 +114,14 @@ export class D1CommerceRepository {
     return result.results[0] ? publicRecord(parseRow(result.results[0])) : null;
   }
 
+  async getStripeCheckoutOperation(dropId: string, owner: string, operationId: string): Promise<CommerceDocumentRecord | null> {
+    const result = await this.readBatchWithAuthority(() => this.db.prepare(`SELECT ${DOCUMENT_COLUMNS} FROM commerce_documents
+      WHERE document_kind = 'stripe_checkout' AND owner = ? AND drop_id = ?
+        AND json_extract(document_json, '$.operationId') = ? LIMIT 2`).bind(owner, dropId, operationId), false, true);
+    if (result.results.length > 1) throw unavailableCommerceData();
+    return result.results[0] ? publicRecord(parseRow(result.results[0])) : null;
+  }
+
   async get(
     key: CommerceDocumentKey,
   ): Promise<CommerceDocumentRecord | null> {

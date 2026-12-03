@@ -32,8 +32,10 @@ export async function fetchDmxSaleConfig(signal: AbortSignal, chainId: DmxSaleCh
   const collectionAddress = address(value.collectionAddress);
   const controllerAddress = address(value.controllerAddress);
   const hasPurchases = chainId === 1 ? value.hasPurchases : undefined;
+  const storefrontVisible = chainId === 1 ? value.storefrontVisible : undefined;
   if (value.chainId !== chainId || !collectionAddress || chainId === 1 && collectionAddress !== DMX_MAINNET_COLLECTION || value.controllerAddress !== null && !controllerAddress ||
     typeof value.saleOpen !== 'boolean' || !validDmxUnitPrice(value.priceWei, value.saleOpen) ||
+    storefrontVisible !== undefined && typeof storefrontVisible !== 'boolean' ||
     hasPurchases !== undefined && (typeof hasPurchases !== 'boolean' || hasPurchases && (!controllerAddress || value.priceWei === '0')) ||
     value.maxQuantity !== DMX_SALE_MAX_QUANTITY || value.saleOpen && !controllerAddress ||
     typeof value.remaining !== 'number' || !Number.isInteger(value.remaining) || value.remaining < 0 || value.remaining > 499) {
@@ -45,6 +47,7 @@ export async function fetchDmxSaleConfig(signal: AbortSignal, chainId: DmxSaleCh
     stripe.unitAmountCents > 99_999_999)) throw new DmxInvalidConfig('Invalid DMX payment configuration.');
   return { chainId, collectionAddress, controllerAddress, priceWei: value.priceWei,
     maxQuantity: value.maxQuantity, remaining: value.remaining, saleOpen: value.saleOpen, ...(hasPurchases !== undefined && {hasPurchases}),
+    ...(typeof storefrontVisible === 'boolean' && {storefrontVisible}),
     ...(record(stripe) && { stripeCheckout: { enabled: stripe.enabled as boolean, unitAmountCents: stripe.unitAmountCents as number } }) };
 }
 

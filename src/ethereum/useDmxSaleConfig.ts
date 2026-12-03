@@ -31,8 +31,9 @@ export function dmxSaleConfigQuery(chainId: DmxSaleChainId | null) {
     if (chainId === 1) {
       signal.throwIfAborted();
       const previous = readEthereumStorage<string>(openedControllerKey);
-      if (config?.saleOpen && previous !== config.controllerAddress) writeEthereumStorage(openedControllerKey, config.controllerAddress);
-      else if (previous && previous !== config?.controllerAddress) writeEthereumStorage(openedControllerKey, null);
+      const controller = config?.storefrontVisible === true ? config.controllerAddress : null;
+      if (controller && config?.saleOpen && previous !== controller) writeEthereumStorage(openedControllerKey, controller);
+      else if (previous && previous !== controller) writeEthereumStorage(openedControllerKey, null);
     }
     return config;
   }};
@@ -45,6 +46,7 @@ export function useDmxSaleConfig(chainId: DmxSaleChainId | null) {
   const verifiedAt = query.isFetchedAfterMount && (client.getQueryState(dmxSaleConfigKey(chainId))?.dataUpdateCount ?? 0) > initialReadCount
     ? query.dataUpdatedAt : null;
   const showSale = useMemo(() => Boolean(verifiedAt !== null && query.data?.controllerAddress &&
+    (chainId !== 1 || query.data.storefrontVisible === true) &&
     (query.data.saleOpen || chainId === 1 && hasCheckoutHistory(query.data))), [verifiedAt, query.data, chainId]);
   return {config: query.data ?? undefined, configError: query.isError, showSale};
 }

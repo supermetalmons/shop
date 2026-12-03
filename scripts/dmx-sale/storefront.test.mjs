@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+import test from 'node:test';
+import {configureStorefront} from './storefront.mjs';
+
+test('the mainnet storefront starts hidden and can be published and hidden idempotently', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(readFileSync(new URL('../../cloud/workers/api/ops-migrations/0023_dmx_mainnet_storefront.sql', import.meta.url), 'utf8'));
+  const control = (...args) => configureStorefront(args, sql => db.prepare(sql).all());
+  assert.equal(control().storefrontVisible, false);
+  for (const command of ['show', 'show', 'hide', 'hide']) {
+    const expected = command === 'show';
+    assert.equal(control(command).storefrontVisible, expected);
+    assert.equal(control('status').storefrontVisible, expected);
+  }
+  assert.throws(() => control('open'));
+  assert.throws(() => control('show', 'extra'));
+});

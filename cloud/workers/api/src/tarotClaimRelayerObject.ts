@@ -47,6 +47,8 @@ export class TarotClaimRelayerObject extends DurableObject<Env> {
 
   async alarm(): Promise<void> { await this.relayer.tick(); }
 
+  async outstandingFeeWei(): Promise<string> { return this.store.outstandingFeeWei(); }
+
   async saleFenceReadiness(scope: TarotClaimScope) {
     this.requireScope(scope);
     if (scope.chainId !== DMX_CLAIM_FENCE.chainId || scope.contractAddress !== DMX_CLAIM_FENCE.collection) {

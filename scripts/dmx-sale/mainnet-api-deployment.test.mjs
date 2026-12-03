@@ -74,6 +74,22 @@ test('ambiguous, partial, wrong-version and duplicate-binding metadata is reject
   assert.throws(() => validateMainnetApiDeployment(proof, expected), /Invalid deployed API bindings/);
 });
 
+test('staged acceptance distinguishes disabled preparation from enabled live fulfillment', () => {
+  const proof = fixture();
+  const bindings = proof.version.resources.bindings;
+  assert.throws(() => validateMainnetApiDeployment(proof, {...expected, stage: 'prepared'}), /current API binding/);
+  bindings.find(binding => binding.name === 'ETHEREUM_DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS').text = '19900';
+  assert.equal(validateMainnetApiDeployment(proof, {...expected, stage: 'prepared'}).stripeUnitAmountCents, 19900);
+  assert.throws(() => validateMainnetApiDeployment(proof, {...expected, stage: 'closed'}), /current API binding/);
+  bindings.find(binding => binding.name === 'ETHEREUM_DMX_MAINNET_STRIPE_ENABLED').text = 'true';
+  assert.throws(() => validateMainnetApiDeployment(proof, {...expected, stage: 'open'}), /credential binding/);
+  bindings.push({name: 'STRIPE_WEBHOOK_SECRET', type: 'secret_text'});
+  assert.throws(() => validateMainnetApiDeployment(proof, {...expected, stage: 'open'}), /live Stripe credentials/);
+  bindings.push({name: 'STRIPE_RESTRICTED_KEY_LIVE', type: 'secret_text'});
+  for (const stage of ['open', 'unfunded', 'prepared-enabled']) validateMainnetApiDeployment(proof, {...expected, stage});
+  assert.throws(() => validateMainnetApiDeployment(proof, {...expected, stage: 'prepared'}));
+});
+
 test('a redeployment during metadata capture fails before saving a successful snapshot', async () => {
   const proof = fixture();
   let readCount = 0;

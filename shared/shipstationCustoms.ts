@@ -69,7 +69,7 @@ export const SHIPSTATION_CUSTOMS_CATALOG: Readonly<
     harmonizedTariffCode: '4911.99',
     netWeightOunces: 0.2,
     sku: 'dmx-card',
-    unitValueUsd: 200,
+    unitValueUsd: 199,
   }),
   clear_cards: Object.freeze({
     contentDescription: 'Printed plastic collectible card',

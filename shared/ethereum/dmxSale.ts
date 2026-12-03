@@ -2,6 +2,8 @@ import mainnetBinding from '../../releases/dmx-mainnet-v1/credential-binding.jso
 
 export type DmxSaleChainId = 1 | 11155111;
 export const DMX_MAINNET_COLLECTION = mainnetBinding.contractAddress;
+export const DMX_MAINNET_MINT_PRICE_WEI = '130000000000000000';
+export const DMX_MAINNET_SALE_STATE_PATH = '/ethereum/dmx-sale/mainnet/state';
 const sepoliaPaths = {
   config: '/ethereum/dmx-sale/config',
   inventory: '/ethereum/dmx-sale/inventory',
@@ -33,6 +35,7 @@ export type DmxSaleConfig = {
   maxQuantity: number;
   remaining: number;
   saleOpen: boolean;
+  storefrontVisible?: boolean;
   hasPurchases?: boolean;
   stripeCheckout?: { enabled: boolean; unitAmountCents: number };
 };

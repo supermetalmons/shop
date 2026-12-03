@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { decodeReturn, encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
-import { DMX_MAINNET_COLLECTION, DMX_SALE_PRICE_WEI, dmxSalePaths } from '../../../../shared/ethereum/dmxSale.ts';
+import { DMX_MAINNET_COLLECTION, DMX_MAINNET_SALE_STATE_PATH, DMX_SALE_PRICE_WEI, dmxSalePaths } from '../../../../shared/ethereum/dmxSale.ts';
 import { loadApiWorkerIndex } from './cloudflareWorkersTestLoader.ts';
 import { failOnDeferredWork } from './deferredWork.ts';
 
@@ -24,8 +24,15 @@ function fixture(chainId: 1 | 11155111 = 11155111) {
     rpcChain: '0x' + chainId.toString(16), boundCollection: expectedCollection, remaining: 491, initialRemaining: 491, emptyController: false,
     latest: { number: '0x42', hash: head }, pinned: { number: '0x42', hash: head } as {number: string; hash: string} | null,
     indexed: [19, 22, 1_000_018], indexedNext: [23, 1_000_022], cursors: [] as Array<string | null>,
-    ownerCalls: [] as Array<{ ids: number[]; blockHash: string }> };
+    ownerCalls: [] as Array<{ ids: number[]; blockHash: string }>, visibility: 1 as number | null | Error };
   const env = { ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: collection, ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: DMX_MAINNET_COLLECTION,
+    OPS_DB: {prepare: (sql: string) => ({bind: (address: string) => ({first: async (column: string) => {
+      assert.equal(sql, 'SELECT visible FROM dmx_mainnet_storefront WHERE controller_address = ?');
+      assert.equal(address, controller);
+      assert.equal(column, 'visible');
+      if (state.visibility instanceof Error) throw state.visibility;
+      return state.visibility;
+    }})})} as unknown as D1Database,
     ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH: '',
     get ETHEREUM_DMX_MAINNET_SALE_ADDRESS() { return state.configured ? controller : ''; },
     get ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS() { return state.configured ? controller : ''; },
@@ -252,7 +259,7 @@ test('mainnet requires the pinned collection and returns a zero-price closed con
   const disabled = await get(mainnet.config);
   assert.equal(disabled.status, 200);
   assert.deepEqual(await disabled.json(), {chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION,
-    controllerAddress: null, priceWei: '0', maxQuantity: 15, remaining: 0, saleOpen: false});
+    controllerAddress: null, priceWei: '0', maxQuantity: 15, remaining: 0, saleOpen: false, storefrontVisible: false});
   assert.equal((await get(mainnet.inventory + '?wallet=' + wallet)).status, 503);
   assert.equal(state.requests, 0);
   state.configured = true;
@@ -274,7 +281,7 @@ test('mainnet opens only when the correct controller and collection agree on cha
   state.priceWei = '543210987654321';
   state.remaining = 397;
   assert.deepEqual(await config(), {chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION, controllerAddress: controller,
-    priceWei: state.priceWei, maxQuantity: 15, remaining: 397, saleOpen: true});
+    priceWei: state.priceWei, maxQuantity: 15, remaining: 397, saleOpen: true, storefrontVisible: true});
   state.owner = wallet;
   assert.equal((await config()).saleOpen, false);
   state.owner = controller;
@@ -292,6 +299,28 @@ test('mainnet opens only when the correct controller and collection agree on cha
   state.emptyController = false;
   state.priceWei = '0';
   await assertDeploymentMismatch(await get(mainnet.config));
+});
+
+test('mainnet visibility immediately gates legacy storefront reads independently of chain state, checkout and inventory', async () => {
+  const {get, state, env} = fixture(1);
+  Object.assign(env, {ETHEREUM_DMX_MAINNET_STRIPE_ENABLED: 'true', ETHEREUM_DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS: '19900'});
+  for (const visibility of [0, null, new Error('Database unavailable')]) {
+    state.visibility = visibility;
+    const storefront = await get(mainnet.config);
+    assert.equal(storefront.status, 200);
+    assert.deepEqual(await storefront.json(), {chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION, controllerAddress: null,
+      priceWei: '0', maxQuantity: 15, remaining: 0, saleOpen: false, storefrontVisible: false});
+  }
+  assert.equal(state.requests, 0);
+  const real = await (await get(DMX_MAINNET_SALE_STATE_PATH)).json();
+  assert.deepEqual(real, {chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION, controllerAddress: controller, priceWei: state.priceWei,
+    maxQuantity: 15, remaining: 491, saleOpen: true, stripeCheckout: {enabled: true, unitAmountCents: 19900}});
+  assert.equal((await get(mainnet.inventory + '?wallet=' + wallet)).status, 200);
+  state.visibility = 1;
+  assert.deepEqual(await (await get(mainnet.config)).json(), {...real, storefrontVisible: true});
+  state.visibility = 0;
+  assert.equal((await (await get(mainnet.config)).json() as {controllerAddress: string | null}).controllerAddress, null);
+  assert.equal((await get(DMX_MAINNET_SALE_STATE_PATH + '?visible=true')).status, 400);
 });
 
 test('mainnet inventory indexes the mainnet collection and verifies only at the requested canonical block', async () => {

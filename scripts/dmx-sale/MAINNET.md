@@ -1,4 +1,183 @@
-# Closed DMX mainnet rollout
+# DMX mainnet rollout
+
+## Stage the public mint behind Soon / Notify Me
+
+The public rollout uses the deployed V2 controller, the original collection,
+0.13 ETH per native mint and USD 199 per Stripe card plus applicable tax.
+The storefront visibility setting lives in OPS and defaults to hidden for each
+controller. The contract, live Stripe admission and inventory redemption can
+all operate while the page shows Soon / Notify Me.
+
+### Mainnet price update
+
+The price operation journals one administrator call to the existing V2 controller.
+It verifies the finalized price-change event and the current contract price. The
+API reads that price for native purchases. New Stripe sessions use the API's
+mainnet unit-amount binding. Existing checkouts retain their original amounts.
+
+```sh
+npm run dmx-sale:mainnet-price -- prepare --maximum-fee-wei 1000000000000000
+npm run dmx-sale:mainnet-price -- apply --plan-id <frozen-plan-id>
+npm run dmx-sale:mainnet-price -- verify
+```
+
+### Open with gas-payer funding deferred
+
+Use this sequence when both gas-payer top-ups are scheduled for later.
+Keep the mainnet per-job fee limits at their approved values, enable
+`ETHEREUM_DMX_MAINNET_STRIPE_ENABLED`, and deploy the API with
+`npm run deploy:api`. Verify `npm run dmx-sale:storefront -- status` and
+`npm run dmx-sale:mainnet-browser -- --stage prepared-enabled`.
+
+```sh
+npm run dmx-sale:mainnet-public -- quote-deferred
+npm run dmx-redemption:activate -- prepare --network mainnet --maximum-fee-wei <approved-activation-ceiling>
+npm run dmx-redemption:activate -- activate --network mainnet
+npm run dmx-redemption:activate -- verify --network mainnet
+npm run dmx-sale:mainnet-public -- prepare-open --quote-id <approved-deferred-quote-id>
+npm run dmx-sale:mainnet-public -- open --quote-id <approved-deferred-quote-id> --plan-id <plan-id>
+npm run dmx-sale:mainnet-public -- verify --quote-id <approved-deferred-quote-id>
+```
+
+Quote and approve the two administrator gas ceilings before signing. The
+administrator needs to cover the activation and opening transactions even
+with deferred funding. To recheck an existing budget, pass
+`--maximum-activation-fee-wei` and `--maximum-opening-fee-wei` to
+`quote-deferred`.
+
+Verify the hidden live page, finalized native mint and inventory redemption:
+
+```sh
+npm run dmx-sale:mainnet-browser -- --stage unfunded
+npm run dmx-sale:mainnet-staged-acceptance -- run --defer-allocator-funding
+npm run dmx-sale:mainnet-observe -- --directory .operations/dmx-sale-mainnet-opening-v1 --version-id <live-api-version> --after-ms <opening-cutoff-ms>
+npm run dmx-sale:mainnet-staged-acceptance -- verify --defer-allocator-funding
+```
+
+Native buyers can mint directly once the opening is included. New Stripe
+sessions require the allocator to cover the requested quantity within its fee
+cap. The one-card probe verifies the exact pre-payment rejection and absence
+of a Commerce checkout. Its read-only recheck reports current balance or fee
+limitation after the scheduler interval. Resume with the private
+`.operations/dmx-sale-mainnet-opening-v1/prices-130000000000000000-19900/acceptance-unfunded/` journal.
+An eligible top-up takes effect on the next admission check.
+
+To add a chosen amount after opening, quote each payer separately and use
+the matching funding command with the approved refill ID.
+
+```sh
+npm run dmx-sale:mainnet-public -- quote-refill --payer allocator --amount-wei <principal>
+npm run dmx-sale:mainnet-public -- fund-allocator --quote-id <approved-allocator-refill-id>
+npm run dmx-sale:mainnet-public -- quote-refill --payer relayer --amount-wei <principal>
+npm run dmx-sale:mainnet-public -- fund-relayer --quote-id <approved-relayer-refill-id>
+```
+
+After the first opening signature, `open` and `verify` recover the original
+plan and quote IDs from the private journal. For a refill, retry the same
+payer and quote ID until the exact transfer finalizes. Verification checks
+the canonical recipient, value, fees and nonce even if the payer spent gas
+in the meantime. Choose a fresh refill amount and quote for each additional
+transfer.
+
+Deferred quotes show the balance needed to cover the two signed fee ceilings
+and the minimum projected initial balance at the observed base fee and tip.
+The latter uses the estimated activation expenditure followed by the padded
+opening gas reservation. Each signer reduces its EIP-1559 offer to the
+available wallet balance and approved ceiling, provided the current base
+fee and tip fit. The fresh checks immediately before signing and broadcasting
+use current chain conditions.
+
+When live checkout is funded and its fees fit, run the funded live-session
+acceptance below. Storefront publication uses the same `show` command in
+either funding mode.
+
+### Open with a full-pool gas reserve
+
+1. Publish the API with `npm run deploy:api` and the frontend with
+   `npm run deploy`. Check `npm run dmx-sale:storefront -- status` and run
+   `npm run dmx-sale:mainnet-browser -- --stage prepared`. Inspect the
+   real chain configuration at `/api/ethereum/dmx-sale/mainnet/state`.
+   The storefront reads the separate `/api/ethereum/dmx-sale/mainnet/config`
+   response, including in tabs opened before this rollout.
+2. Run `npm run dmx-sale:mainnet-v2-fork` and
+   `npm run dmx-redemption:fork -- --network mainnet`. Use the generated
+   V2 rehearsal file to obtain a production quote.
+
+   ```sh
+   npm run dmx-sale:mainnet-public -- quote --fork <fresh-v2-rehearsal.json>
+   ```
+
+   Review the administrator top-up and four operation fee ceilings, the Stripe
+   allocator transfer and the sponsored-claim relayer transfer. The quote
+   prices 499 individual Stripe allocations and 499 claims at current fees,
+   accounts for signed commitments and checks the 15-card allocation limit.
+   A wallet reserve is available for future transactions. Gas is spent as
+   those transactions are included. Obtain approval for the quoted transfers
+   and per-job fee ceilings, then verify the administrator has the required ETH.
+3. Use the approved quote ID to fund each gas payer. Resume the same commands
+   until each transfer reaches finality. Activate redemption while the sale
+   is closed and verify the finalized state against its private journal.
+
+   ```sh
+   npm run dmx-sale:mainnet-public -- fund-allocator --quote-id <approved-id>
+   npm run dmx-sale:mainnet-public -- fund-relayer --quote-id <approved-id>
+   npm run dmx-redemption:activate -- prepare --network mainnet --maximum-fee-wei <approved-redemption-ceiling>
+   npm run dmx-redemption:activate -- activate --network mainnet
+   npm run dmx-redemption:activate -- verify --network mainnet
+   ```
+
+4. Set the mainnet allocation and claim fee ceilings to the approved amounts
+   and enable `ETHEREUM_DMX_MAINNET_STRIPE_ENABLED` in the API release.
+   Deploy with `npm run deploy:api`. The contract's closed state still gates
+   new checkout. Prepare the opening, verify its pinned identity and fees,
+   and use its plan ID to open the sale. Resume the signed operation through
+   finality and reconcile any cards sold during verification.
+
+   ```sh
+   npm run dmx-sale:mainnet-public -- prepare-open --quote-id <approved-id>
+   npm run dmx-sale:mainnet-public -- open --quote-id <approved-id> --plan-id <plan-id>
+   npm run dmx-sale:mainnet-public -- verify --quote-id <approved-id>
+   npm run dmx-sale:mainnet-browser -- --stage open
+   npm run dmx-sale:mainnet-staged-acceptance -- run
+   npm run dmx-sale:mainnet-observe -- --directory .operations/dmx-sale-mainnet-opening-v1 --version-id <live-api-version> --after-ms <opening-cutoff-ms>
+   npm run dmx-sale:mainnet-staged-acceptance -- verify
+   ```
+
+   The quote retains each deployed per-job fee ceiling when it covers the
+   current estimate. Otherwise it proposes the amount needed for a 15-card
+   allocation or an individual sponsored claim. Opening verifies that the
+   deployed caps cover current estimates and fit the approved upper bounds.
+
+   For an expired unsigned opening offer, rerun `prepare-open` with the
+   approved quote ID and use its new plan ID. If the approved fee ceiling or
+   funding target is insufficient, obtain a new full-pool quote and approval.
+   Run both funding commands with the new ID. Each payer has a journal per
+   quote, earlier signed transfers must be reconciled through finality, and
+   each supplemental transfer is bounded by its approved deficit. A wallet
+   that already covers the new target needs zero additional funds. This also
+   recovers an expired unsigned funding offer.
+
+   For a signed offer, resume the exact opening plan or funding quote that
+   produced it. Both commands reuse the stored bytes and check the canonical
+   receipt and administrator nonce before any rebroadcast. If the saved fee
+   cannot clear the current base fee, wait and resume when it can. If a fee
+   replacement is needed, preserve the journal, inspect the canonical nonce,
+   transaction and receipt, then obtain separate approval for an explicit
+   same-nonce replacement and its budget. This tool supports exact-byte
+   recovery and does not submit fee replacements. Never start another
+   spending operation against an unresolved nonce.
+
+   The checkout check creates and expires one unpaid live session and resumes
+   that session from its private journal. Verify a successful scheduler cycle
+   including `dmxRedemptions`. Keep signed bytes, session identifiers,
+   and raw logs under `.operations/`.
+
+At launch, run `npm run dmx-sale:storefront -- show`. Confirm the live page
+shows the vending machine, ETH mint, card checkout and holder inventory.
+`npm run dmx-sale:storefront -- hide` restores the announcement. Both
+commands affect only storefront visibility.
+
+## Original closed deployment
 
 The mainnet release deploys the reviewed `DMXSaleControllerV2` against the existing
 DMX collection. It sets the native unit price to **0.12 ETH** and leaves the sale
@@ -127,7 +306,7 @@ as separate private records.
 The browser check uses fresh desktop and mobile contexts and verifies the served
 bundle against the tested build. The scheduler observer filters the deployed API
 version and requires a successful cron after the publication cutoff, with all
-eleven reconciliation jobs reporting no failures. Its raw tail logs remain
+reconciliation jobs reporting no failures. Its raw tail logs remain
 private.
 
 ## Fund before a later opening

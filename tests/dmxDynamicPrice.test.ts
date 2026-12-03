@@ -42,7 +42,7 @@ test('the sale config accepts canonical prices up to the maximum safe batch pric
 
 function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleChainId = 11155111, beforeConfig?: (chainId: DmxSaleChainId) => Promise<void>) {
   installBrowserLocks(t);
-  const state = {walletChain: '0xaa36a7', switches: [] as string[], priceWei: initialPrice, configReads: 0, estimates: 0, sent: [] as Array<{to: string; value: string; data: string; chainId: string}>,
+  const state = {walletChain: '0xaa36a7', switches: [] as string[], priceWei: initialPrice, storefrontVisible: true, configReads: 0, estimates: 0, sent: [] as Array<{to: string; value: string; data: string; chainId: string}>,
     estimate: async () => '0x18000'};
   t.mock.method(globalThis, 'fetch', async (input: string) => {
     const url = new URL(input);
@@ -51,7 +51,7 @@ function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleCha
     if (url.pathname === dmxSalePaths(chain).config) {
       state.configReads++;
       if (beforeConfig) await beforeConfig(chain);
-      const sale = chain === 1 ? {...config, chainId: chain, collectionAddress: DMX_MAINNET_COLLECTION} : config;
+      const sale = chain === 1 ? {...config, chainId: chain, collectionAddress: DMX_MAINNET_COLLECTION, storefrontVisible: state.storefrontVisible} : config;
       return Response.json({...sale, priceWei: state.priceWei});
     }
     assert.equal(url.pathname, dmxSalePaths(chain).inventory);
@@ -147,6 +147,33 @@ test('closing the reveal restores the Mint button that initiated the pending pay
   await view.findByText('This mint did not deliver any cards.');
   fireEvent.click(overlay);
   await waitFor(() => assert.ok(document.activeElement === opener));
+});
+
+test('a mainnet wallet receives the vending reveal for its exact submitted purchase', async t => {
+  const {state, view, mint, price} = mountCheckout(t, '130000000000000000', 1);
+  await price('0.13');
+  fireEvent.click(mint());
+  const overlay = await view.findByRole('dialog', {name: 'Divination Machina X vending machine'});
+  assert.equal(state.sent.length, 1);
+  assert.equal(state.sent[0].chainId, '0x1');
+  const scope = `${dmxControllerScope({...config, chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION})}:${buyer}`;
+  const [purchase] = dmxPurchases(scope);
+  assert.ok(purchase.hash);
+  await act(async () => saveDmxPurchase(scope, purchase.hash, {...purchase, settled: true, failed: true}));
+  assert.ok(await view.findByText('This mint did not deliver any cards.'));
+  fireEvent.click(overlay);
+  assert.equal(view.queryByRole('dialog', {name: 'Divination Machina X vending machine'}), null);
+});
+
+test('a stale mainnet mint button checks visibility again before sending', async t => {
+  const {state, mint, price} = mountCheckout(t, '130000000000000000', 1);
+  await price('0.13');
+  const before = state.configReads;
+  state.storefrontVisible = false;
+  fireEvent.click(mint());
+  await waitFor(() => assert.ok(state.configReads > before && !mint().disabled));
+  assert.equal(state.estimates, 0);
+  assert.equal(state.sent.length, 0);
 });
 
 test('a pending first-paint Sepolia mint cannot follow a route change to mainnet at the same price', async t => {

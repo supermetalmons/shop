@@ -100,7 +100,7 @@ function fixture() {
   installNavigationCapture();
   const requests: Array<{path: string; body: Record<string, unknown>; headers: Headers; credentials?: RequestCredentials}> = [];
   const state = {config: {...config}, configWait: null as Promise<void> | null, mainnetConfig: {...config, chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION,
-    priceWei: '120000000000000000', saleOpen: false, stripeCheckout: {enabled: false, unitAmountCents: 20000}} as DmxSaleConfig, subject: SUBJECT, orders: [] as unknown[], history: [] as DeliveryOrderSummary[],
+    priceWei: '130000000000000000', saleOpen: false, storefrontVisible: true, stripeCheckout: {enabled: false, unitAmountCents: 19900}} as DmxSaleConfig, subject: SUBJECT, orders: [] as unknown[], history: [] as DeliveryOrderSummary[],
     checkout: {id: SESSION, url: CHECKOUT_URL, livemode: false}, checkoutWait: null as Promise<void> | null,
     checkoutError: null as Error | null};
   mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
@@ -288,29 +288,33 @@ for (const repriced of [false, true]) test(`double clicks are guarded and an unc
   assert.equal(loadStripeCheckoutMarkers(markerStorage).length, 1);
 });
 
-test('a price change at checkout creation updates the buttons and the retry binds the new quote', async () => {
-  const f = fixture();
+for (const chainId of [1, 11155111] as const) test(`a price change at checkout creation on ${chainId} updates the buttons and the retry binds the new quote`, async () => {
+  const f = chainId === 1 ? mainnetFixture() : fixture();
+  const sale = chainId === 1 ? f.state.mainnetConfig : f.state.config;
+  const before = chainId === 1 ? 20000 : 125;
+  const after = chainId === 1 ? 19900 : 150;
+  sale.stripeCheckout = {enabled: true, unitAmountCents: before};
   const fetch = globalThis.fetch;
   const attempts: Headers[] = [];
   mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     if (new URL(String(input), dom.window.location.origin).pathname === '/api/checkout/session') {
       attempts.push(new Headers(init?.headers));
       if (attempts.length === 1) {
-        f.state.config.stripeCheckout = {enabled: true, unitAmountCents: 150};
+        sale.stripeCheckout = {enabled: true, unitAmountCents: after};
         return Response.json({ok: false, error: {code: 'failed-precondition', message: DMX_STRIPE_PRICE_CHANGED}}, {status: 409});
       }
     }
     return fetch(input, init);
   });
-  const {view} = f.mount();
-  fireEvent.click(await view.findByRole('button', {name: /Checkout.*\$1\.25/}));
+  const {view} = f.mount(chainId);
+  fireEvent.click(await view.findByRole('button', {name: chainId === 1 ? /Checkout.*\$200/ : /Checkout.*\$1\.25/}));
   await waitFor(() => assert.ok(f.toasts.includes(DMX_STRIPE_PRICE_CHANGED)));
-  const next = await view.findByRole('button', {name: /Checkout.*\$1\.50/});
+  const next = await view.findByRole('button', {name: chainId === 1 ? /Checkout.*\$199/ : /Checkout.*\$1\.50/});
   assert.deepEqual(redirects, []);
   assert.equal(attempts.length, 1);
   fireEvent.click(next);
   await waitFor(() => assert.equal(redirects.length, 1));
-  assert.deepEqual(attempts.map(headers => headers.get(DMX_STRIPE_QUOTE_HEADER)), ['125', '150']);
+  assert.deepEqual(attempts.map(headers => headers.get(DMX_STRIPE_QUOTE_HEADER)), [String(before), String(after)]);
   assert.notEqual(attempts[0].get(STRIPE_CHECKOUT_OPERATION_HEADER), attempts[1].get(STRIPE_CHECKOUT_OPERATION_HEADER));
 });
 
@@ -361,7 +365,7 @@ for (const chainId of [11155111, 1] as const) for (const changed of [false, true
   const f = chainId === 1 ? mainnetFixture() : fixture();
   seedSession();
   const {view} = f.mount(chainId);
-  const checkout = await view.findByRole('button', {name: chainId === 1 ? /Checkout.*\$200/ : /Checkout.*\$1\.25/});
+  const checkout = await view.findByRole('button', {name: chainId === 1 ? /Checkout.*\$199/ : /Checkout.*\$1\.25/});
   await act(async () => { await ensureDmxGuestSession(); });
   const fetch = globalThis.fetch;
   const subjects: Array<string | null> = [];
@@ -1161,17 +1165,18 @@ test('a live-mode checkout response is rejected without navigation or a saved te
 function mainnetFixture() {
   const f = fixture();
   dom.reconfigure({url: `https://mons.shop/${DMX_MAINNET_STRIPE_DROP_ID}`});
-  f.state.mainnetConfig = {...f.state.mainnetConfig, saleOpen: true, stripeCheckout: {enabled: true, unitAmountCents: 20000}};
+  f.state.mainnetConfig = {...f.state.mainnetConfig, saleOpen: true, stripeCheckout: {enabled: true, unitAmountCents: 19900}};
   f.state.checkout = {id: 'cs_live_dmx_mainnet', url: 'https://checkout.stripe.com/c/pay/cs_live_dmx_mainnet', livemode: true};
   return f;
 }
 
-test('mainnet checkout uses the live guest flow and its configured USD 200 unit price', async () => {
+test('mainnet checkout uses the live guest flow and its configured USD 199 unit price', async () => {
   const f = mainnetFixture();
   const {view} = f.mount(1);
   fireEvent.change(await view.findByRole('slider'), {target: {value: '3'}});
   const checkout = await view.findByRole('button', {name: /Checkout/});
-  assert.match(checkout.textContent || '', /\$600/);
+  assert.match(checkout.textContent || '', /\$597/);
+  assert.ok(view.getByText('0.39 ETH', {exact: true}));
   fireEvent.click(checkout);
   await waitFor(() => assert.deepEqual(redirects, [f.state.checkout.url]));
   const calls = f.requests.filter(request => request.path === '/api/checkout/session');
@@ -1179,7 +1184,7 @@ test('mainnet checkout uses the live guest flow and its configured USD 200 unit 
   const operationId = calls[0].headers.get(STRIPE_CHECKOUT_OPERATION_HEADER)!;
   assert.deepEqual(calls[0].body, {dropId: DMX_MAINNET_STRIPE_DROP_ID, quantity: 3,
     returnUrl: `https://mons.shop/${DMX_MAINNET_STRIPE_DROP_ID}?dmx_checkout=${operationId}`});
-  assert.equal(calls[0].headers.get(DMX_STRIPE_QUOTE_HEADER), null);
+  assert.equal(calls[0].headers.get(DMX_STRIPE_QUOTE_HEADER), '19900');
   assert.equal(calls[0].headers.get(DMX_CHECKOUT_GUEST_HEADER), SUBJECT);
   assert.equal(calls[0].headers.get('authorization'), null);
   assert.equal(calls[0].credentials, 'same-origin');
@@ -1188,6 +1193,17 @@ test('mainnet checkout uses the live guest flow and its configured USD 200 unit 
   assert.equal(f.requests.some(request => request.path === '/api/auth/anonymous/session'), false);
   assert.deepEqual(loadStripeCheckoutMarkers(markerStorage).map(marker => ({dropId: marker.dropId, sessionId: marker.sessionId})),
     [{dropId: DMX_MAINNET_STRIPE_DROP_ID, sessionId: 'cs_live_dmx_mainnet'}]);
+});
+
+test('a stale mainnet Checkout button checks visibility before creating a live session', async () => {
+  const f = mainnetFixture();
+  const {view} = f.mount(1);
+  const button = await view.findByRole('button', {name: /Checkout/});
+  f.state.mainnetConfig.storefrontVisible = false;
+  fireEvent.click(button);
+  await waitFor(() => assert.ok(f.toasts.includes('Card checkout is unavailable.')));
+  assert.ok(!f.requests.some(request => request.path === '/api/checkout/session'));
+  assert.deepEqual(redirects, []);
 });
 
 for (const closedBy of ['controller', 'stripe'] as const) test(`mainnet checkout cannot start when ${closedBy} admission is closed`, async () => {
@@ -1224,6 +1240,7 @@ test('mainnet return and shipment recovery stay separate from cached Sepolia ord
   f.state.history = [delivery()];
   dom.reconfigure({url: `https://mons.shop/${DMX_MAINNET_STRIPE_DROP_ID}?keep=1&stripe_checkout=success&session_id=${mainnetSession}`});
   const {view, client, changeChain} = f.mount(1);
+  assert.ok(await view.findByRole('dialog', {name: 'Divination Machina X vending machine'}));
   await view.findByRole('img', {name: 'Card #17'});
   assert.equal(view.queryByText('DMX · Order 42'), null);
   assert.equal(dom.window.location.href, `https://mons.shop/${DMX_MAINNET_STRIPE_DROP_ID}?keep=1`);

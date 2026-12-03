@@ -29,6 +29,18 @@ export function mainnetTransactionFees(estimate, quote, maximumFeeWei, gasCap = 
     maxPriorityFeePerGas: quote.maxPriorityFeePerGas, maximumFeeWei: maximum.toString()};
 }
 
+export function mainnetFeesWithinBudget(estimate, quote, maximumFeeWei, availableBalanceWei, gasCap = mainnetGasCap) {
+  assert.ok(estimate > 0n && estimate <= gasCap, 'Mainnet gas estimate exceeds the operation limit');
+  const padded = (estimate * 120n + 99n) / 100n;
+  const gas = padded > gasCap ? gasCap : padded;
+  const budget = BigInt(maximumFeeWei) < availableBalanceWei ? BigInt(maximumFeeWei) : availableBalanceWei;
+  const perGas = budget / gas;
+  const minimum = BigInt(quote.baseFeePerGas) + BigInt(quote.maxPriorityFeePerGas);
+  assert.ok(perGas >= minimum && perGas > 0n, 'Current base fee and priority exceed the administrator balance or approved fee ceiling');
+  const offered = perGas < BigInt(quote.maxFeePerGas) ? perGas : BigInt(quote.maxFeePerGas);
+  return mainnetTransactionFees(estimate, {...quote, maxFeePerGas: offered.toString()}, maximumFeeWei, gasCap);
+}
+
 export function rpcTransaction(admin, step, data) {
   return {from: admin, ...(step.to ? {to: step.to} : {}), data, value: toHex(BigInt(step.value ?? '0')),
     type: '0x2', nonce: toHex(step.nonce), gas: toHex(BigInt(step.gasLimit)),

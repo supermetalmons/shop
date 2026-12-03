@@ -3,6 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
+import {DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS} from '../../shared/ethereum/dmxStripe.ts';
 import {privateDirectory, writeTarotJsonOnce} from '../tarot/claimLinks.ts';
 import {digest, loadMainnetEnvironment, root} from './mainnet-state.mjs';
 
@@ -39,9 +40,11 @@ export function validateMainnetApiDeployment(proof, expected) {
   const bindings = proof.version.resources?.bindings;
   assert.ok(Array.isArray(bindings) && bindings.every(binding => typeof binding?.name === 'string') &&
     new Set(bindings.map(binding => binding.name)).size === bindings.length, 'Invalid deployed API bindings');
+  const stripeEnabled = ['prepared-enabled', 'open', 'unfunded'].includes(expected.stage);
+  const stripeUnitAmountCents = !expected.stage || expected.stage === 'closed' ? 20000 : DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS;
   const required = {
-    ETHEREUM_DMX_MAINNET_STRIPE_ENABLED: 'false',
-    ETHEREUM_DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS: '20000',
+    ETHEREUM_DMX_MAINNET_STRIPE_ENABLED: String(stripeEnabled),
+    ETHEREUM_DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS: String(stripeUnitAmountCents),
     ETHEREUM_DMX_MAINNET_SALE_ADDRESS: expected.controller,
     ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK: String(expected.deploymentBlock),
     ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH: expected.deploymentBlockHash,
@@ -52,16 +55,18 @@ export function validateMainnetApiDeployment(proof, expected) {
   for (const [name, text] of Object.entries(required)) {
     const binding = bindings.find(value => value.name === name);
     assert.ok(binding?.type === 'plain_text' && binding.text === text,
-      `The current API binding does not match the closed mainnet configuration: ${name}`);
+      `The current API binding does not match the expected mainnet configuration: ${name}`);
   }
   for (const name of ['ETHEREUM_TAROT_MAINNET_SIGNER_SECRET', 'ETHEREUM_TAROT_MAINNET_RELAYER_SECRET',
-    'ETHEREUM_DMX_MAINNET_ALLOCATOR_SECRET']) {
+    'ETHEREUM_DMX_MAINNET_ALLOCATOR_SECRET', ...(stripeEnabled ? ['STRIPE_WEBHOOK_SECRET'] : [])]) {
     assert.equal(bindings.find(binding => binding.name === name)?.type, 'secret_text',
       `The current API is missing a required mainnet credential binding: ${name}`);
   }
+  if (stripeEnabled) assert.ok(bindings.some(binding => binding.type === 'secret_text' &&
+    ['STRIPE_SECRET_KEY_LIVE', 'STRIPE_RESTRICTED_KEY_LIVE'].includes(binding.name)), 'The current API is missing live Stripe credentials');
   return {apiVersionId: proof.version.id, apiDeploymentId: current.id,
     apiBindingsSha256: digest(canonical(bindings.toSorted((a, b) => a.name.localeCompare(b.name)))),
-    apiObservedAt: proof.checkedAt, stripePriceVerifiedFrom: 'current-deployed-api-binding', stripeUnitAmountCents: 20000};
+    apiObservedAt: proof.checkedAt, stripePriceVerifiedFrom: 'current-deployed-api-binding', stripeUnitAmountCents};
 }
 
 function wranglerRead(args) {

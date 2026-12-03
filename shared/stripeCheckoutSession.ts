@@ -192,6 +192,16 @@ export type StripeCheckoutSessionCoreResult = {
   mode: StripeCheckoutMode;
 };
 
+export type DmxCheckoutReplayRequest = {
+  product: DmxStripeCheckoutProduct;
+  identity: Extract<StripeCheckoutIdentity, {ownerKind: 'anonymous'}>;
+  operationId: string;
+  quantity: number;
+  expectedUnitAmountCents?: string;
+  successUrl: string;
+  cancelUrl: string;
+};
+
 export type StripeCheckoutSessionCoreDependencies = {
   getDrop: (dropId: string) => StripeCheckoutProduct | undefined;
   loadOnchainConfig: (drop: StripeCheckoutSessionDrop) => Promise<StripeCheckoutOnchainConfig>;
@@ -205,6 +215,8 @@ export type StripeCheckoutSessionCoreDependencies = {
   testUnitAmountCents?: number;
   loadDmxSaleConfig?: (product: DmxStripeCheckoutProduct) => Promise<{ saleOpen: boolean; remaining: number; maxQuantity: number }>;
   requireDmxFulfillmentPrerequisites?: (product: DmxStripeCheckoutProduct) => void;
+  recoverDmxCheckout?: (input: DmxCheckoutReplayRequest) => Promise<StripeCheckoutProviderResponse | null>;
+  requireDmxAllocationGas?: (product: DmxStripeCheckoutProduct, quantity: number) => Promise<void>;
 };
 
 function normalizedString(value: unknown): string {
@@ -579,25 +591,35 @@ export async function createStripeCheckoutSessionCore(
   let allowedCountries: readonly StripeCheckoutAllowedCountry[];
   if (isDmxStripeProduct(drop)) {
     const network = dmxStripeNetwork(drop.chainId);
-    if (!drop.enabled || drop.dropId !== network.dropId || !parseDmxStripeIdentity(drop) ||
+    if (drop.dropId !== network.dropId || !parseDmxStripeIdentity(drop) ||
       drop.collectionAddress !== network.collectionAddress ||
       identity.ownerKind !== 'anonymous' || !dependencies.loadDmxSaleConfig || !dependencies.requireDmxFulfillmentPrerequisites) {
       throw new StripeCheckoutSessionError('failed-precondition', 'DMX Stripe checkout is unavailable.');
     }
     if (request.variantKey) throw new StripeCheckoutSessionError('invalid-argument', 'DMX checkout does not support variants.');
+    if (drop.chainId === 1 && dependencies.recoverDmxCheckout) {
+      const session = await dependencies.recoverDmxCheckout({product: drop, identity, quantity, operationId: request.operationId,
+        expectedUnitAmountCents: input.expectedUnitAmountCents, successUrl, cancelUrl});
+      if (session) return {session, dropId: drop.dropId, mode: 'live'};
+    }
+    if (!drop.enabled) throw new StripeCheckoutSessionError('failed-precondition', 'DMX Stripe checkout is unavailable.');
+    unitAmountCents = drop.unitAmountCents;
+    if (input.expectedUnitAmountCents !== undefined && input.expectedUnitAmountCents !== String(unitAmountCents)) {
+      throw new StripeCheckoutSessionError('failed-precondition', DMX_STRIPE_PRICE_CHANGED);
+    }
     const config = await dependencies.loadDmxSaleConfig(drop);
     if (!config.saleOpen) throw new StripeCheckoutSessionError('failed-precondition', 'Mint has not started.');
     if (quantity > config.remaining) throw new StripeCheckoutSessionError('failed-precondition', 'Mint is sold out.');
     if (quantity > config.maxQuantity) throw new StripeCheckoutSessionError('invalid-argument', 'DMX checkout quantity is too large.');
     dependencies.requireDmxFulfillmentPrerequisites(drop);
+    if (drop.chainId === 1) {
+      if (!dependencies.requireDmxAllocationGas) throw new StripeCheckoutSessionError('unavailable', 'DMX allocation is temporarily unavailable.');
+      await dependencies.requireDmxAllocationGas(drop, quantity);
+    }
     dmx = { chainId: drop.chainId, collectionAddress: drop.collectionAddress, controllerAddress: drop.controllerAddress };
     mode = network.stripeMode;
     productTaxCode = 'txcd_99999999';
     productName = network.livemode ? 'Divination Machina X Card' : 'Divination Machina X Card (test)';
-    unitAmountCents = drop.unitAmountCents;
-    if (drop.chainId === 11155111 && input.expectedUnitAmountCents !== undefined && input.expectedUnitAmountCents !== String(unitAmountCents)) {
-      throw new StripeCheckoutSessionError('failed-precondition', DMX_STRIPE_PRICE_CHANGED);
-    }
     allowedCountries = STRIPE_CHECKOUT_BINDER_SHIPPING_COUNTRIES;
   } else {
     const resolvedMode = drop.solanaCluster === 'devnet' ? 'test' : drop.solanaCluster === 'mainnet-beta' ? 'live' : null;
