@@ -351,6 +351,7 @@ test('two controller scopes cannot concurrently prepare or replace one collectio
 test('DMX cards use the existing multi-select, Shipment form and shipment rows with no receipt cards', async t => {
   const f = fixture(t);
   let cleared = 0;
+  const previews: Array<Parameters<NonNullable<Parameters<typeof DmxSalePage>[0]['openImageViewer']>>> = [];
   const ownedIds = Array.from({ length: 25 }, (_, i) => i + 1);
   t.mock.method(globalThis, 'fetch', async (input: string) => {
     const url = new URL(input);
@@ -362,6 +363,7 @@ test('DMX cards use the existing multi-select, Shipment form and shipment rows w
     canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false, inventoryEmptyStateVisibility: 'visible' as const };
   const view = render(createElement(QueryClientProvider, { client: f.client }, createElement(DmxSalePage,
     { config: f.config, configError: false, chainId: 11155111, wallet: f.wallet, header: null, inventory, suspended: false, blocked: false,
+      openImageViewer: (...args) => { previews.push(args); return true; },
       clearSolanaSelection: () => { cleared++; }, showToast: message => f.state.notices.push(message) })));
   await waitFor(() => assert.equal(view.container.querySelectorAll('.inventory__item').length, 25));
   for (const card of view.container.querySelectorAll('.inventory__item')) fireEvent.click(card);
@@ -381,6 +383,13 @@ test('DMX cards use the existing multi-select, Shipment form and shipment rows w
   assert.ok(view.getByText('Processing'));
   assert.equal(view.container.querySelectorAll('.shipments-section .figure-tile').length, 24);
   assert.doesNotMatch(view.getByRole('region', {name: 'Shipments'}).textContent || '', /Card #|You can close this page/);
+  const pendingCard = view.getByRole('button', {name: 'View Card #1'});
+  fireEvent.click(pendingCard);
+  assert.equal(previews.length, 1);
+  assert.equal(previews[0][0].dropId, f.saved.dropId);
+  assert.equal(previews[0][0].image, 'https://cdn.lil.org/nft/dmx/cards/1.webp');
+  assert.equal(previews[0][2]?.size, 'shipment-figure');
+  assert.equal(previews[0][2]?.sourceElement, pendingCard);
   f.state.orders = [{ dropId: f.saved.dropId, deliveryId: 42, status: 'ready_to_ship', createdAt: Date.now(),
     items: f.state.status!.tokenIds.map(id => ({ kind: 'dude', refId: Number(id) })) }];
   await act(async () => { await f.client.invalidateQueries({ queryKey: ['dmx-redemption-shipments', f.scope] }); });
@@ -389,6 +398,13 @@ test('DMX cards use the existing multi-select, Shipment form and shipment rows w
   assert.equal(readDmxRedemptionState(f.scope).active?.status?.state, 'pending');
   assert.equal(view.queryByText('Processing'), null);
   assert.equal(view.container.querySelectorAll('.shipments-section .delivery-row').length, 1);
+  const shippedCard = view.getByRole('button', {name: 'View Card #1'});
+  fireEvent.keyDown(shippedCard, {key: 'Enter'});
+  assert.equal(previews.length, 2);
+  assert.equal(previews[1][0].id, `shipment:${f.saved.dropId}:42:dude:1`);
+  assert.equal(previews[1][2]?.sourceElement, shippedCard);
+  assert.notEqual(previews[0][0].id, previews[1][0].id);
+  assert.equal(f.state.sent.length, 1);
   await act(async () => { f.finalize(); await f.client.invalidateQueries({ queryKey: ['dmx-redemption-status', f.scope] }); });
   await waitFor(() => assert.equal(view.container.querySelectorAll('.shipments-section .figure-tile').length, 24));
   assert.equal(view.container.querySelectorAll('.inventory__item').length, 1);

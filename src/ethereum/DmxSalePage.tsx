@@ -25,6 +25,7 @@ import { DeliveryForm } from '../components/DeliveryForm';
 import { ShopSelectionBar } from '../shop/ui/ShopSelectionBar';
 import { useDmxRedemption } from './useDmxRedemption';
 import { DmxRedemptionShipments } from './DmxRedemptionShipments';
+import type { ShopRevealController } from '../shop/reveal/useShopReveal';
 
 const cover = resolveUpcomingDropRouteByPath('/divination_machina_x')!;
 const formId = 'dmx-sale-mint';
@@ -42,6 +43,7 @@ type Props = {
   blocked: boolean;
   showToast: (message: string) => void;
   onViewCard?: (item: InventoryItem) => boolean | void;
+  openImageViewer?: ShopRevealController['openImageViewer'];
   clearSolanaSelection?: () => void;
   onModalOpenChange?: (open: boolean) => void;
   onWalletBusyChange?: (busy: boolean) => void;
@@ -51,7 +53,7 @@ type PurchaseIntent = { config: DmxSaleConfig; quantity: number };
 type MintQuote = { chainId: DmxSaleChainId; config?: DmxSaleConfig; quantity: number; priceWei: string };
 
 export default function DmxSalePage({ chainId, config, configError, wallet, header, inventory, suspended, blocked: walletBlocked, showToast,
-  onViewCard, clearSolanaSelection, onModalOpenChange, onWalletBusyChange, additionalShipments }: Props) {
+  onViewCard, openImageViewer, clearSolanaSelection, onModalOpenChange, onWalletBusyChange, additionalShipments }: Props) {
   const client = useQueryClient();
   const stripe = useDmxStripeCheckout(chainId, config, showToast);
   const hasStripeShipments = stripe.deliveries.length > 0 || stripe.orders.some(order => order.provisionalCardIds?.length);
@@ -379,6 +381,10 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
   const checkoutDisabled = disabled || recovering || !openingQuote && !config?.stripeCheckout?.enabled;
   const showPurchaseAttention = !reveal && wallet.status !== 'choosing' &&
     ((saleAvailable && !recoveryNeeded && !actionDisabled) || !checkoutDisabled);
+  const openShipmentImage: Props['openImageViewer'] = openImageViewer && ((...args) => {
+    if (redemptionBlocked || redemption.open || reveal || wallet.status === 'choosing') return false;
+    return openImageViewer(...args);
+  });
   const label = `${quantity} ${quantity === 1 ? 'card' : 'cards'}`;
   const status = !config ? (configError ? 'Unavailable' : 'Loading…') : !config.controllerAddress ? 'Mint unavailable'
     : config.remaining === 0 ? 'Sold out' : !config.saleOpen ? 'Minting is paused' : `${config.remaining} left`;
@@ -432,8 +438,9 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
       inventoryEmptyStateVisibility={scope && owned.isPending ? 'hidden' : inventory.inventoryEmptyStateVisibility} />
     {hasStripeContent || redemption.scope || additionalShipments ? <section className="app-section shipments-section" aria-label="Shipments">
       <div className="app-section__head"><div className="app-section__title">Shipments</div></div>
-      <DmxStripeShipments checkout={stripe} showRecovery={showStripeRecovery} />
-      <DmxRedemptionShipments redemption={redemption} showEmptyState={!additionalShipments && !hasStripeContent} />
+      <DmxStripeShipments checkout={stripe} showRecovery={showStripeRecovery} chainId={chainId} openImageViewer={openShipmentImage} />
+      <DmxRedemptionShipments redemption={redemption} showEmptyState={!additionalShipments && !hasStripeContent}
+        openImageViewer={openShipmentImage} />
       {additionalShipments}
     </section> : null}
     <ShopSelectionBar selectedCount={selectedCards.length}

@@ -5,6 +5,7 @@ import { setupFrontendDom } from './helpers/frontendDom.ts';
 import { getFrontendDrop } from '../src/config/deployment.ts';
 import { resolveDropContent } from '../src/lib/dropContent.ts';
 import { figureMetadataCacheKey, loadFigureMetadata, type FigureMetadataRecord } from '../src/lib/figureMetadata.ts';
+import { DMX_CARD_ASPECT_RATIO } from '../shared/fulfillmentProducts.ts';
 
 const { dom } = setupFrontendDom();
 const { cleanup, fireEvent, render } = await import('@testing-library/react');
@@ -219,6 +220,20 @@ test('shipment rows preserve retained-data warnings and keyboard image viewing',
   const dmxCard = view.getByRole('img', {name: 'Card #777'});
   assert.equal(dmxCard.getAttribute('src'), 'https://cdn.lil.org/nft/dmx/cards/777.webp');
   assert.ok(dmxCard.classList.contains('dmx-card--listed'));
+  const dmxTile = view.getByRole('button', {name: 'View Card #777'});
+  fireEvent.click(dmxCard);
+  fireEvent.keyDown(dmxTile, {key: 'Enter'});
+  fireEvent.keyDown(dmxTile, {key: ' '});
+  assert.equal(opened.length, 5);
+  for (const [item, , options] of opened.slice(2)) {
+    assert.equal(item.id, 'shipment:divination_machina_x_testnet:9:dude:777');
+    assert.equal(item.dropId, 'divination_machina_x_testnet');
+    assert.equal(item.name, 'Card #777');
+    assert.equal(item.image, dmxCard.getAttribute('src'));
+    assert.equal(options?.size, 'shipment-figure');
+    assert.equal(options?.aspectRatio, DMX_CARD_ASPECT_RATIO);
+    assert.equal(options?.sourceElement, dmxTile);
+  }
   assert.equal(view.queryByRole('button', {name: /Claim/}), null);
 
   view.rerender(createElement(ShopShipmentsSection, { ...props, shipmentsSectionReady: false, shipmentsEmptyContent: 'Loading shipments…' }));

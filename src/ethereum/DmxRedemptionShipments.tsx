@@ -2,9 +2,11 @@ import { DmxPendingShipment, DmxShipmentItems } from '../shop/ui/DmxShipmentItem
 import { ShopShipmentList } from '../shop/ui/ShopShipmentList';
 import { ShipmentHistoryContinuation } from '../shop/ui/ShipmentHistoryContinuation';
 import type { useDmxRedemption } from './useDmxRedemption';
+import type { ShopRevealController } from '../shop/reveal/useShopReveal';
 
-export function DmxRedemptionShipments({ redemption, showEmptyState = true }: {
+export function DmxRedemptionShipments({ redemption, showEmptyState = true, openImageViewer }: {
   redemption: ReturnType<typeof useDmxRedemption>; showEmptyState?: boolean;
+  openImageViewer?: ShopRevealController['openImageViewer'];
 }) {
   if (!redemption.scope) return null;
   const orderId = redemption.journal?.prepared?.orderId ?? redemption.journal?.status?.orderId;
@@ -20,8 +22,10 @@ export function DmxRedemptionShipments({ redemption, showEmptyState = true }: {
       </button>
     </div> : <>
       {pending || orders.length ? <ShopShipmentList orders={orders} renderItems={order =>
-        <DmxShipmentItems cardIds={order.items.filter(item => item.kind === 'dude').map(item => item.refId)} />}>
-        {pending ? <DmxPendingShipment cardIds={redemption.journal!.tokenIds.map(Number)} /> : null}
+        <DmxShipmentItems cardIds={order.items.filter(item => item.kind === 'dude').map(item => item.refId)}
+          dropId={order.dropId} shipmentId={order.deliveryId} openImageViewer={openImageViewer} />}>
+        {pending ? <DmxPendingShipment cardIds={redemption.journal!.tokenIds.map(Number)}
+          dropId={redemption.session.dropId} shipmentId={redemption.journal!.requestId} openImageViewer={openImageViewer} /> : null}
       </ShopShipmentList> : null}
       {showEmptyState && !pending && !redemption.error && !redemption.failure && !orders.length && !redemption.history.hasMore && redemption.historyReady
         ? <div className="muted small">No shipments yet.</div> : null}

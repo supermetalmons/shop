@@ -85,7 +85,10 @@ try {
       }
       if (local && ['GET', 'HEAD'].includes(request.method())) return route.continue();
       if (['cdn.lil.org', 'cdn.mons.shop'].includes(url.hostname) && ['GET', 'HEAD'].includes(request.method())) {
-        if (localMedia) return route.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="30"><rect width="20" height="30" fill="#ccc"/></svg>'});
+        if (localMedia) {
+          const [width, height] = /^\/nft\/dmx\/cards\/\d+\.webp$/.test(url.pathname) ? [1065, 1690] : [20, 30];
+          return route.fulfill({contentType: 'image/svg+xml', body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#ccc"/></svg>`});
+        }
         return route.continue();
       }
       return route.abort('blockedbyclient');
@@ -167,6 +170,37 @@ try {
       await page.goto(`${returnUrl}&stripe_checkout=success&session_id=${sessionId}`, {waitUntil: 'domcontentloaded'});
       await exerciseVending(page, cardIds, 1, allocation.resolve);
       const shipments = page.getByRole('region', {name: 'Shipments', exact: true});
+      const inspectShipmentCard = async (status, id) => {
+        await shipments.getByText(status, {exact: true}).waitFor();
+        const card = shipments.getByRole('img', {name: `Card #${id}`, exact: true});
+        const origin = await card.boundingBox();
+        assert.ok(origin);
+        const checkoutCount = checkoutRequests.length;
+        const previousUrl = page.url();
+        const quantity = await slider.inputValue();
+        await pressPreview(card);
+        const viewer = page.getByRole('dialog', {name: `Card #${id} viewer`, exact: true});
+        await viewer.waitFor();
+        assert.equal(await viewer.evaluate(element => element.classList.contains('receipt-viewer-overlay--shipment-figure')), true);
+        const closeup = viewer.getByRole('img', {name: `Card #${id}`, exact: true});
+        await closeup.waitFor();
+        assert.equal(await closeup.getAttribute('src'), `https://cdn.lil.org/nft/dmx/cards/${id}.webp`);
+        assert.equal(await closeup.evaluate(element => element.classList.contains('dmx-card--closeup')), true);
+        await page.waitForFunction(({id, width}) => {
+          const image = document.querySelector(`img.dmx-card--closeup[alt="Card #${id}"]`);
+          return image?.complete && image.naturalWidth > 0 && image.getBoundingClientRect().width > width * 2;
+        }, {id, width: origin.width});
+        assert.equal(await page.getByRole('dialog').count(), 1);
+        await page.screenshot({path: resolve(output, `${name}-${status.toLowerCase()}-preview.png`)});
+        await pressPreview(closeup);
+        await viewer.waitFor({state: 'detached'});
+        assert.equal(await page.getByRole('dialog').count(), 0);
+        assert.equal(await page.evaluate(() => window.ethereum === undefined), true);
+        assert.equal(checkoutRequests.length, checkoutCount);
+        assert.equal(page.url(), previousUrl);
+        assert.equal(await slider.inputValue(), quantity);
+        await card.waitFor();
+      };
       await shipments.getByText('Processing', {exact: true}).waitFor();
       assert.equal(await shipments.count(), 1);
       assert.equal(await shipments.locator('.delivery-row').count(), 1);
@@ -175,6 +209,7 @@ try {
       assert.equal(await shipments.getByRole('img').count(), cardIds.length);
       assert.equal(await shipments.getByText('Preparing', {exact: true}).count(), 0);
       assert.equal(new URL(page.url()).search, '');
+      await inspectShipmentCard('Processing', cardIds[0]);
       phase = 'ready';
       await page.goto(`${returnUrl}&stripe_checkout=success&session_id=${sessionId}`, {waitUntil: 'domcontentloaded'});
       await vendingDialog(page).waitFor();
@@ -187,6 +222,7 @@ try {
       assert.equal(await shipments.getByText('Processing', {exact: true}).count(), 0);
       for (const id of cardIds) await shipments.getByRole('img', {name: `Card #${id}`, exact: true}).waitFor();
       assert.equal(await shipments.getByRole('img').count(), cardIds.length);
+      await inspectShipmentCard('Preparing', cardIds.at(-1));
       assert.equal(await page.getByRole('button', {name: /claim|secret/i}).count(), 0);
       assert.equal(await page.locator('a[href*="/nfc"], a[href*="/claim"]').count(), 0);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true);
@@ -206,7 +242,8 @@ try {
       results.push({viewport: name, width: viewport.width, walletProvider: false, mockWalletMints: wallet.sent.length, quantity: 3,
         stripeTotal: '$3.00', nativeTotal: '0.003 ETH', mockCheckouts: checkoutRequests.length,
         originalCardIds: cardIds, walletMintCardIds: nativeIds, duplicateOrders: false, claimControls: false,
-        screenshots: [`${name}-mint.png`, `${name}-orders.png`]});
+        shipmentPreviews: ['Processing', 'Preparing'],
+        screenshots: [`${name}-mint.png`, `${name}-orders.png`, `${name}-processing-preview.png`, `${name}-preparing-preview.png`]});
     } catch (error) {
       await page.screenshot({path: resolve(output, `${name}-failure.png`), fullPage: true}).catch(() => {});
       console.error(JSON.stringify({viewport: name, unknownApiRequests, pageErrors}));

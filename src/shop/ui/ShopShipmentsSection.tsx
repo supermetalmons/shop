@@ -76,7 +76,8 @@ export function ShopShipmentsSection({
   const renderShipmentItems = useCallback(
     (order: DeliveryOrderSummary) => {
       if (isDmxStripeDropId(order.dropId)) return <DmxShipmentItems
-        cardIds={order.items.filter(item => item.kind === 'dude').map(item => item.refId)} />;
+        cardIds={order.items.filter(item => item.kind === 'dude').map(item => item.refId)}
+        dropId={order.dropId} shipmentId={order.deliveryId} openImageViewer={openImageViewer} />;
       const dropConfig = getFrontendDrop(order.dropId);
       const dropContent = getDropContent(order.dropId);
       const figureMediaBase = dropContent.figures.fulfillmentMediaBaseUrl;
