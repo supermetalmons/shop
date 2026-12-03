@@ -13,11 +13,31 @@ export function ethereumChainId(value: unknown): number | null {
   return Number.isSafeInteger(chainId) && chainId > 0 ? chainId : null;
 }
 
+function walletErrorMessage(value: unknown): string {
+  const message = value && typeof value === 'object' && 'message' in value ? value.message : value;
+  return typeof message === 'string' ? message.trim() : '';
+}
+
 export function ethereumWalletError(error: unknown): string {
-  const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+  const rawCode = error && typeof error === 'object' && 'code' in error ? error.code : null;
+  const code = typeof rawCode === 'string' && /^-?\d+$/.test(rawCode) ? Number(rawCode) : rawCode;
   if (code === 4001) return 'Request cancelled in your wallet.';
   if (code === -32002) return 'A request is already open. Check your Ethereum wallet.';
-  return error instanceof Error ? error.message : 'The Ethereum request failed. Please try again.';
+  let message = walletErrorMessage(error);
+  if ((!message || code === -32603) && error && typeof error === 'object' && 'data' in error) {
+    const data = error.data;
+    if (data && typeof data === 'object') {
+      const original = 'originalError' in data ? walletErrorMessage(data.originalError) : '';
+      message = original || walletErrorMessage(data) || message;
+    }
+  }
+  if (/insufficient funds/i.test(message)) return 'Insufficient funds. Check that your wallet has enough ETH for the transaction and the network fee.';
+  if (message) return message;
+  if (code === 4100) return 'Reconnect your Ethereum account and allow the wallet request.';
+  if (code === 4200) return 'Your wallet does not support this Ethereum request.';
+  if (code === 4900) return 'Your Ethereum wallet is disconnected. Reconnect it to continue.';
+  if (code === 4901) return 'Switch your wallet to the requested Ethereum network and reconnect.';
+  return typeof code === 'number' && Number.isSafeInteger(code) ? `Your Ethereum wallet returned error ${code}.` : 'The Ethereum request failed. Please try again.';
 }
 
 export function ethereumOperation(getWallet: () => EthereumWalletSnapshot, network: EthereumNetwork) {

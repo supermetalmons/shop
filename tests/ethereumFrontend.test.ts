@@ -9,7 +9,7 @@ import { bytesToHex } from '@noble/hashes/utils';
 import { ethereumReceiptIdsHash, ethereumTokenIdsHash } from '../shared/ethereum/crypto.ts';
 import { ethereumApi, EthereumApiError } from '../src/ethereum/api.ts';
 import { ethereumInventoryQueryKey, ethereumInventoryScope, ethereumInventoryView, toggleEthereumSelection } from '../src/ethereum/state.ts';
-import { ethereumChainId, ethereumOperation } from '../src/ethereum/wallet.ts';
+import { ethereumChainId, ethereumOperation, ethereumWalletError } from '../src/ethereum/wallet.ts';
 import { resolveAppRoute } from '../src/routes.ts';
 import type { EthereumInventoryItem } from '../shared/ethereum/api.ts';
 import type { EthereumSubmission } from '../src/ethereum/state.ts';
@@ -21,6 +21,15 @@ const other = '0x2222222222222222222222222222222222222222';
 const contract = '0x3333333333333333333333333333333333333333';
 const config = resolveEthereum111kConfig({ contractAddress: contract });
 const hash = `0x${'ab'.repeat(32)}`;
+
+test('wallet diagnostics preserve provider messages and identify code-only rejections', () => {
+  assert.equal(ethereumWalletError({code: 4200, message: 'Unsupported method eth_getBlockByNumber'}), 'Unsupported method eth_getBlockByNumber');
+  assert.equal(ethereumWalletError('Wallet timed out'), 'Wallet timed out');
+  assert.match(ethereumWalletError({code: '4001'}), /cancelled/);
+  assert.match(ethereumWalletError({code: 4900}), /disconnected/);
+  assert.match(ethereumWalletError({code: '-32602'}), /-32602/);
+  assert.equal(ethereumWalletError(null), 'The Ethereum request failed. Please try again.');
+});
 
 const mintOperation: EthereumSubmission = { scope: ethereumInventoryScope(config, owner)!, action: 'mint', submittedAt: 1,
   intent: { to: contract, data: encodeCall('mintCrates(uint256)', ['uint256'], [1]), value: `0x${BigInt(config.cratePriceWei).toString(16)}` } };

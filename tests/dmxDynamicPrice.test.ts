@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import { encodeCall } from '../shared/ethereum/abi.ts';
 import { dmxSalePaths, DMX_MAINNET_COLLECTION, DMX_MAINNET_MINT_PRICE_WEI, type DmxSaleChainId, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
 import { dmxControllerScope, dmxPurchases, fetchDmxSaleConfig, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
+import { hasDmxIntent } from '../src/ethereum/dmxSubmission.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
@@ -43,7 +44,7 @@ test('the sale config accepts canonical prices up to the maximum safe batch pric
 function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleChainId = 11155111, beforeConfig?: (chainId: DmxSaleChainId) => Promise<void>) {
   installBrowserLocks(t);
   const state = {walletChain: '0xaa36a7', switches: [] as string[], priceWei: initialPrice, storefrontVisible: true, configReads: 0, estimates: 0, sent: [] as Array<{to: string; value: string; data: string; chainId: string}>,
-    estimate: async () => '0x18000'};
+    estimate: async () => '0x18000', send: async () => '0x' + '5'.repeat(64)};
   t.mock.method(globalThis, 'fetch', async (input: string) => {
     const url = new URL(input);
     const mainnet = dmxSalePaths(1);
@@ -70,7 +71,7 @@ function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleCha
         case 'eth_getTransactionCount': return '0x1';
         case 'eth_estimateGas': state.estimates++; return state.estimate();
         case 'eth_sendTransaction':
-          assert.ok(Array.isArray(params)); state.sent.push(params[0] as {to: string; value: string; data: string; chainId: string}); return '0x' + '5'.repeat(64);
+          assert.ok(Array.isArray(params)); state.sent.push(params[0] as {to: string; value: string; data: string; chainId: string}); return state.send();
         case 'eth_getTransactionByHash':
         case 'eth_getTransactionReceipt': return null;
         default: throw new Error('Unexpected wallet request ' + method);
@@ -79,8 +80,9 @@ function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleCha
   const inventory = {inventoryItems: [], selected: new Set<string>(), toggleSelected() {}, pendingRevealIds: new Set<string>(),
     canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false, inventoryEmptyStateVisibility: 'visible' as const};
   const client = new QueryClient({defaultOptions: {queries: {retry: false, gcTime: Infinity}}});
+  const notices: string[] = [];
   const page = (chainId: DmxSaleChainId) => createElement(QueryClientProvider, {client}, createElement(DmxSalePage,
-    {chainId, header: null, wallet, inventory, suspended: false, blocked: false, showToast() {}}));
+    {chainId, header: null, wallet, inventory, suspended: false, blocked: false, showToast: message => notices.push(message)}));
   const view = render(page(chainId));
   t.after(() => {view.unmount(); client.clear();});
   const mint = () => {
@@ -88,7 +90,7 @@ function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleCha
     assert.ok(button); return button;
   };
   const price = async (amount: string) => waitFor(() => assert.ok(mint().textContent?.includes(amount + ' ETH'), mint().textContent));
-  return {state, client, view, mint, price, changeChain: (chain: DmxSaleChainId) => view.rerender(page(chain))};
+  return {state, client, view, mint, price, notices, changeChain: (chain: DmxSaleChainId) => view.rerender(page(chain))};
 }
 
 test('the purchase button displays every wei for both one card and a batch', async t => {
@@ -193,6 +195,35 @@ test('a stale mainnet mint button checks visibility again before sending', async
   assert.equal(mint().disabled, true);
   assert.equal(state.estimates, 0);
   assert.equal(state.sent.length, 0);
+});
+
+const insufficientFunds = {code: -32000, message: 'insufficient funds for gas * price + value'};
+const wrappedFundsError = {code: -32603, message: 'Internal JSON-RPC error.', data: {originalError: insufficientFunds}};
+const mainnetScope = `${dmxControllerScope({...config, chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION})}:${buyer}`;
+
+for (const [format, error] of [['plain', insufficientFunds], ['wrapped', wrappedFundsError]] as const) {
+  test(`mainnet mint shows the ${format} wallet error when gas estimation rejects the purchase`, async t => {
+    const {state, view, mint, notices} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1);
+    state.estimate = async () => { throw error; };
+    await view.findByText('499 left');
+    fireEvent.click(mint());
+    await waitFor(() => assert.match(notices.at(-1) ?? '', /insufficient funds/i));
+    assert.equal(state.estimates, 1);
+    assert.equal(state.sent.length, 0);
+    assert.equal(hasDmxIntent(mainnetScope), false);
+    assert.deepEqual(dmxPurchases(mainnetScope), []);
+  });
+}
+
+test('mainnet mint preserves wallet activity recovery after an ambiguous send error', async t => {
+  const {state, view, mint, notices} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1);
+  state.send = async () => { throw wrappedFundsError; };
+  await view.findByText('499 left');
+  fireEvent.click(mint());
+  await waitFor(() => assert.match(notices.at(-1) ?? '', /check your wallet activity before minting again/i));
+  assert.equal(state.sent.length, 1);
+  assert.equal(hasDmxIntent(mainnetScope), true);
+  assert.ok(await view.findByRole('button', {name: /Check previous mint/i}));
 });
 
 test('a pending first-paint Sepolia mint cannot follow a route change to mainnet at the same price', async t => {
