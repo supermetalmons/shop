@@ -67,9 +67,94 @@ export async function exerciseVending(page, cardIds, selectedQuantity, releaseAs
   assert.equal(await returnCard(lastId).evaluate(element => getComputedStyle(element).cursor), 'pointer');
   if (cardIds.length > 1) {
     const order = cardIds.toReversed();
-    for (const id of [...order.slice(1), lastId]) {
-      await press(dialog.getByRole('button', {name: `Swap to card #${id} close-up`}));
+    const pile = await dialog.getByRole('button', {name: `Swap to card #${order[1]} close-up`}).boundingBox();
+    const x = pile.x + pile.width / 2;
+    const y = pile.y + pile.height / 2;
+    if (order.length === 2) {
+      await dialog.locator('.dmx-pile__card[data-inspecting]').evaluate(card => {
+        const hold = new MutationObserver(() => {
+          if (!card.hasAttribute('data-tucking')) return;
+          hold.disconnect();
+          const time = card.getAnimations()[0].effect.getTiming().duration / 4;
+          const animations = card.parentElement.getAnimations({subtree: true});
+          for (const animation of animations) {
+            animation.playbackRate = 0;
+            animation.currentTime = time;
+          }
+          card.addEventListener('click', () => {
+            for (const animation of animations) animation.playbackRate = 1;
+          }, {once: true});
+        });
+        hold.observe(card, {attributes: true, attributeFilter: ['data-tucking']});
+      });
+    }
+    const exchange = order.length > 2 && page.evaluate(ids => new Promise(resolve => {
+      const cards = ids.map(id => document.querySelector(`.dmx-pile__face[aria-label="Card #${id}"]`).parentElement);
+      const [first, , last] = cards;
+      const stack = document.querySelector('.dmx-pile__stack-control');
+      const deck = stack.getBoundingClientRect();
+      const closeup = first.getBoundingClientRect();
+      const centerX = rect => rect.left + rect.width / 2;
+      const centerY = rect => rect.top + rect.height / 2;
+      const deckY = centerY(deck);
+      const closeupY = centerY(closeup);
+      const distanceFromDeck = rect => Math.hypot(centerX(rect) - centerX(deck), centerY(rect) - deckY);
+      const travel = distanceFromDeck(closeup);
+      const overlappingDraws = new Set();
+      const growingDraws = new Set();
+      let taps = 0;
+      let rapid = false;
+      let peakLift = 0;
+      stack.addEventListener('click', () => {
+        if (++taps === 2) rapid = first.hasAttribute('data-tucking');
+      }, {capture: true});
+      const deadline = performance.now() + 5000;
+      const sample = () => {
+        const boxes = cards.map(card => card.getBoundingClientRect());
+        const draw = cards.findIndex(card => card.hasAttribute('data-inspecting'));
+        for (const [index, rect] of boxes.entries()) {
+          const returning = cards[index].hasAttribute('data-tucking');
+          const y = centerY(rect);
+          if (returning && rect.width > closeup.width * .94) peakLift = Math.max(peakLift, closeupY - y);
+          const topLimit = returning ? Math.min(deckY - 8, closeupY - 20) : Math.min(deckY, closeupY) - 3;
+          if (y < topLimit || y > Math.max(deckY, closeupY) + 3)
+            return resolve('A card overshot its vertical path');
+        }
+        if (draw > 0) {
+          const outgoing = cards[draw - 1];
+          const incoming = cards[draw];
+          if (Number(getComputedStyle(incoming).zIndex) <= Number(getComputedStyle(outgoing).zIndex))
+            return resolve(`Card #${ids[draw]} dropped behind the card returning to the stack`);
+          if (outgoing.hasAttribute('data-tucking')) {
+            const returning = boxes[draw - 1];
+            if (returning.width > deck.width * 1.2) {
+              const distance = distanceFromDeck(boxes[draw]);
+              if (distance > travel * .2) return resolve('The incoming card left the stack before the returning card shrank');
+              if (distance > 3) overlappingDraws.add(draw);
+            }
+            if (distanceFromDeck(returning) > 3 && boxes[draw].width > deck.width + (closeup.width - deck.width) * .1)
+              growingDraws.add(draw);
+          }
+        }
+        if (taps === 2 && last.getBoundingClientRect().width >= closeup.width - 3) {
+          if (overlappingDraws.size !== 2) return resolve('Each incoming card should start moving while its partner returns');
+          if (growingDraws.size !== 2) return resolve('Each incoming card should grow toward close-up during the return');
+          if (peakLift < 3 || peakLift > 20) return resolve(`Expected a small lift before the outgoing card shrank, saw ${peakLift.toFixed(1)}px`);
+          return resolve(rapid ? null : 'The second tap missed the first card’s return');
+        }
+        if (performance.now() > deadline) return resolve('The second requested card never reached close-up');
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    }), order.slice(0, 3));
+    for (const [index, id] of [...order.slice(1), lastId].entries()) {
+      await dialog.getByRole('button', {name: `Swap to card #${id} close-up`}).waitFor();
+      if (order.length === 2 && index === 1) {
+        await press(dialog.locator('.dmx-pile__card[data-tucking]'));
+      } else if (touch) await page.touchscreen.tap(x, y);
+      else await page.mouse.click(x, y);
       await returnCard(id).waitFor();
+      if (index === 1 && exchange) assert.equal(await exchange, null);
       assert.equal(await dialog.isVisible(), true);
     }
   }
