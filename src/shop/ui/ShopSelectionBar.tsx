@@ -18,6 +18,7 @@ type ShopSelectionBarProps = Pick<ShopInventorySelection,
 > & {
   clearSelection: () => void;
   handleViewSelectedItem: () => void;
+  viewDisabled?: boolean;
   handleOpenSelectedBox: () => void;
   handleOpenShip: () => void;
   startOpenLoading: string | null;
@@ -121,12 +122,13 @@ function SelectionPanel({ selectedCount, selectedPreview, selectedOverflow, clea
   ) : null;
 }
 
-function ViewButton({ onClick }: { onClick: () => void }) {
+function ViewButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
   return (
     <button
       type="button"
       className="selection-panel__view"
       onClick={onClick}
+      disabled={disabled}
     >
       <svg
         aria-hidden="true"
@@ -151,10 +153,10 @@ function ViewButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-function PreorderSelectionBar({ canViewSelected, handleViewSelectedItem, ...panel }: SelectionPanelProps & Pick<ShopSelectionBarProps, 'canViewSelected' | 'handleViewSelectedItem'>) {
+function PreorderSelectionBar({ canViewSelected, handleViewSelectedItem, viewDisabled, ...panel }: SelectionPanelProps & Pick<ShopSelectionBarProps, 'canViewSelected' | 'handleViewSelectedItem' | 'viewDisabled'>) {
   return (
     <SelectionPanel {...panel}>
-      {canViewSelected && <ViewButton onClick={handleViewSelectedItem} />}
+      {canViewSelected && <ViewButton onClick={handleViewSelectedItem} disabled={viewDisabled} />}
       <button type="button" className="selection-panel__ship" disabled>
         <FaPlane aria-hidden="true" focusable="false" size={16} />
         <span>Soon</span>
@@ -174,6 +176,7 @@ export function ShopSelectionBar({
   selectedBox,
   clearSelection,
   handleViewSelectedItem,
+  viewDisabled = false,
   handleOpenSelectedBox,
   handleOpenShip,
   startOpenLoading,
@@ -183,10 +186,10 @@ export function ShopSelectionBar({
   openActionLabelForDropId,
 }: ShopSelectionBarProps) {
   const panel = { selectedCount, selectedPreview, selectedOverflow, clearSelection };
-  if (hasPreorderSelected) return <PreorderSelectionBar {...panel} canViewSelected={canViewSelected} handleViewSelectedItem={handleViewSelectedItem} />;
+  if (hasPreorderSelected) return <PreorderSelectionBar {...panel} canViewSelected={canViewSelected} handleViewSelectedItem={handleViewSelectedItem} viewDisabled={viewDisabled} />;
   return (
     <SelectionPanel {...panel}>
-      {canViewSelected && <ViewButton onClick={handleViewSelectedItem} />}
+      {canViewSelected && <ViewButton onClick={handleViewSelectedItem} disabled={viewDisabled} />}
       {canOpenSelected ? (
         <button
           type="button"

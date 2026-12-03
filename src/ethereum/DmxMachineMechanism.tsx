@@ -18,22 +18,41 @@ type Props = {
   cardFace?: HTMLImageElement;
   cardTarget?: DmxMachinePoint | null;
   onCoinInserted?: () => void;
+  onCardEmerged?: () => void;
   onCardSettled?: () => void;
 };
 
 const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const easeOut = 'cubic-bezier(.18,.78,.29,1)';
 
-function playFlight(element: HTMLElement, frames: Keyframe[], duration: number, done: () => void) {
+function playFlight(element: HTMLElement, frames: Keyframe[], duration: number, done: () => void,
+  milestone?: { offset: number; run: () => void }) {
   if (typeof element.animate !== 'function') {
-    const timeout = window.setTimeout(done, 0);
+    const timeout = window.setTimeout(() => { milestone?.run(); done(); }, 0);
     return () => window.clearTimeout(timeout);
   }
   const animation = element.animate(frames, { duration, fill: 'both' });
-  animation.onfinish = done;
+  let frame = 0;
+  let reached = false;
+  const reachMilestone = () => {
+    if (reached) return;
+    reached = true;
+    milestone?.run();
+  };
+  const checkMilestone = () => {
+    if (Number(animation.currentTime) >= duration * milestone!.offset) reachMilestone();
+    else frame = window.requestAnimationFrame(checkMilestone);
+  };
+  if (milestone) frame = window.requestAnimationFrame(checkMilestone);
+  animation.onfinish = () => {
+    window.cancelAnimationFrame(frame);
+    reachMilestone();
+    done();
+  };
   const finish = () => animation.finish();
   window.addEventListener('resize', finish, { once: true });
   return () => {
+    window.cancelAnimationFrame(frame);
     window.removeEventListener('resize', finish);
     animation.onfinish = null;
     animation.cancel();
@@ -63,7 +82,7 @@ function insertCoin(coin: HTMLElement, machine: DOMRect, origin: DmxMachinePoint
   ], 650, done);
 }
 
-function dispenseCard(card: HTMLElement, slot: DOMRect, machine: DOMRect, target: DmxMachinePoint, done: () => void) {
+function dispenseCard(card: HTMLElement, slot: DOMRect, machine: DOMRect, target: DmxMachinePoint, emerged: () => void, done: () => void) {
   const x = slot.left + slot.width / 2;
   const y = slot.top;
   const heroWidth = Math.max(1, Math.min(machine.width * .95, window.innerWidth * .53, window.innerHeight * .27));
@@ -81,21 +100,23 @@ function dispenseCard(card: HTMLElement, slot: DOMRect, machine: DOMRect, target
   const inspected = pose(heroX, heroY, -2);
   const landed = pose(target.x - x, target.y - target.width / DMX_CARD_ASPECT_RATIO / 2 - y, 0, target.width / heroWidth);
   if (reducedMotion()) {
+    emerged();
     return playFlight(card, [{ transform: landed, opacity: 0 }, { transform: landed, opacity: 1 }], 160, done);
   }
+  const emergedOffset = .28;
   return playFlight(card, [
     { offset: 0, ...emerging('var(--dmx-card-hidden)'), easing: easeOut },
     { offset: .19, ...emerging('66.67%') },
-    { offset: .28, ...emerging('0%'), easing: easeOut },
+    { offset: emergedOffset, ...emerging('0%'), easing: easeOut },
     { offset: .45, transform: pose(heroX, heroY - 4, -4, 1.025), clipPath: 'inset(-40%)', easing: easeOut },
     { offset: .52, transform: inspected, clipPath: 'inset(-40%)' },
     { offset: .77, transform: inspected, clipPath: 'inset(-40%)', easing: 'cubic-bezier(.52,.03,.23,1)' },
     { offset: 1, transform: landed, clipPath: 'inset(-40%)' },
-  ], 1720, done);
+  ], 1720, done, { offset: emergedOffset, run: emerged });
 }
 
 export function DmxMachineMechanism({ onCabinetStatus, cabinetSrc = DMX_CABINET_IMAGE, coinSrc = DMX_COIN_IMAGE, onCoinStatus, turn = 0, turnProgress = 0, coinOrigin = null, cardFace,
-  cardTarget = null, onCoinInserted, onCardSettled }: Props) {
+  cardTarget = null, onCoinInserted, onCardEmerged, onCardSettled }: Props) {
   const frame = useRef<HTMLSpanElement>(null);
   const cabinet = useRef<HTMLSpanElement>(null);
   const coin = useRef<HTMLImageElement>(null);
@@ -103,6 +124,7 @@ export function DmxMachineMechanism({ onCabinetStatus, cabinetSrc = DMX_CABINET_
   const card = useRef<HTMLSpanElement>(null);
   const lastTurn = useRef(turn);
   const inserted = useEffectEvent(() => onCoinInserted?.());
+  const emerged = useEffectEvent(() => onCardEmerged?.());
   const settled = useEffectEvent(() => onCardSettled?.());
   const tooth = [0, .16, -.09, .08][(turn + 3) % 4];
   const tension = Math.min(1, Math.max(0, turnProgress));
@@ -138,7 +160,7 @@ export function DmxMachineMechanism({ onCabinetStatus, cabinetSrc = DMX_CABINET_
   }, [coinOrigin]);
   useLayoutEffect(() => {
     if (!cardFace || !cardTarget || !slot.current || !frame.current || !card.current) return;
-    return dispenseCard(card.current, slot.current.getBoundingClientRect(), frame.current.getBoundingClientRect(), cardTarget, settled);
+    return dispenseCard(card.current, slot.current.getBoundingClientRect(), frame.current.getBoundingClientRect(), cardTarget, emerged, settled);
   }, [cardFace, cardTarget]);
   useLayoutEffect(() => {
     const tapped = turn !== lastTurn.current;

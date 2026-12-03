@@ -6,7 +6,7 @@ import { ModalFocusScope } from '../components/ModalFocusScope';
 import { useOverlayScrollLock } from '../hooks/useOverlayScrollLock';
 import { canRestoreFocus } from '../lib/focusTrap';
 import { getRevealOverlayViewport, INTERACTIVE_CARD_CLOSEUP_MAX_HEIGHT_RATIO, INTERACTIVE_CARD_CLOSEUP_MAX_WIDTH_RATIO } from '../lib/revealOverlayLayout';
-import { DmxCardFace, dmxAssetLoadTimeout, dmxAssetRetryDelay, dmxRevealRetryDelays, scheduleDmxRevealRetry, useDmxVendingArt } from './useDmxVendingArt';
+import { DmxCardFace, dmxAssetLoadTimeout, dmxAssetRetryDelay, scheduleDmxRevealRetry, useDmxVendingArt } from './useDmxVendingArt';
 import { DMX_CABINET_IMAGE, DMX_COIN_IMAGE, DmxMachineMechanism, type DmxMachinePoint } from './DmxMachineMechanism';
 import { playDmxMachineSound, preloadDmxMachineSounds } from './dmxMachineSounds';
 
@@ -144,7 +144,7 @@ type Motion =
   | { phase: 'idle' }
   | { phase: 'inserting'; origin: DmxMachinePoint }
   | { phase: 'turning'; spins: number; engagedId?: number }
-  | { phase: 'dispensing'; cardId: number; target: DmxMachinePoint };
+  | { phase: 'dispensing'; cardId: number; target: DmxMachinePoint; emerged: boolean };
 
 type CardMotion = 'opening' | 'returning' | 'drawing' | null;
 
@@ -217,6 +217,7 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
   const cardEngaged = motion.phase === 'turning' && Boolean(art.face) && motion.engagedId === nextId;
   const terminalError = Boolean(reveal.error && !reveal.retryOrder);
   const machineStopped = complete || terminalError || cabinetUnavailable || closing;
+  const canTurn = motion.phase === 'turning' || motion.phase === 'dispensing' && !motion.emerged;
   const failed = Boolean(reveal.error || reveal.retryOrder || art.failed || cabinetUnavailable);
   const waiting = !complete && !failed && (!art.face || cabinet.overlay === 'loading');
   const stalled = waiting && longWait;
@@ -268,12 +269,11 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
   const retryOrder = useEffectEvent(() => reveal.retryOrder?.());
   const needsOrderRetry = Boolean(reveal.retryOrder) && !complete && !suspended && !closing;
   useEffect(() => {
-    const delay = dmxRevealRetryDelays[orderRetryAttempt];
-    if (!needsOrderRetry || delay === undefined) return;
+    if (!needsOrderRetry) return;
     return scheduleDmxRevealRetry(() => {
       setOrderRetryAttempt(attempt => attempt + 1);
       retryOrder();
-    }, delay);
+    }, dmxAssetRetryDelay(orderRetryAttempt));
   }, [needsOrderRetry, orderRetryAttempt]);
   const completeDismissal = () => {
     if (dismissed.current) return;
@@ -293,6 +293,9 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
 
   const coinInserted = useCallback(() => {
     setMotion(previous => previous.phase === 'inserting' ? { phase: 'turning', spins: 0 } : previous);
+  }, []);
+  const cardEmerged = useCallback(() => {
+    setMotion(previous => previous.phase === 'dispensing' && !previous.emerged ? { ...previous, emerged: true } : previous);
   }, []);
   const canPlay = () => active.current;
   const returnCard = () => {
@@ -350,13 +353,13 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
     if (cardMotion === 'returning') pendingCardAction.current = 'return';
     else returnCard();
   };
-  const dismiss = () => {
+  const dismiss = (allowIncomplete = false) => {
     if (closing) return;
     if (inspecting && pendingCardAction.current !== 'return') {
       returnToStack();
       return;
     }
-    if (!canClose) return;
+    if (!canClose || (!complete && !allowIncomplete)) return;
     onDismissStart?.();
     const stack = pile.current;
     if (!stack?.childElementCount || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -391,13 +394,14 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
       void playDmxMachineSound('coin', canPlay);
       return;
     }
+    if (!canTurn) return;
     setTurn(n => n + 1);
     if (motion.phase !== 'turning') {
       void playDmxMachineSound('turn', canPlay);
       return;
     }
     if (cardEngaged && nextId !== undefined && pile.current) {
-      setMotion({ phase: 'dispensing', cardId: nextId, target: centerOf(pile.current) });
+      setMotion({ phase: 'dispensing', cardId: nextId, target: centerOf(pile.current), emerged: false });
       void playDmxMachineSound('dispense', canPlay);
     } else {
       const spins = Math.min(spinsToRelease - 1, motion.spins + 1);
@@ -409,11 +413,11 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
 
   const announcement = inspecting ? (stackTop === undefined ? 'Tap the card or outside to return it to the stack'
     : 'Tap the stack to see the next card, or tap the enlarged card or outside to return it to the stack')
-    : reveal.error ?? (reveal.retryOrder ? 'Checking your card order. Tap outside to return to the shop.'
-    : cabinetUnavailable ? 'Loading the vending machine again. Tap outside to return to the shop.'
-    : art.failed ? 'Loading card artwork again. Tap outside to return to the shop.'
+    : reveal.error ?? (reveal.retryOrder ? 'Checking your card order.'
+    : cabinetUnavailable ? 'Loading the vending machine again.'
+    : art.failed ? 'Loading card artwork again.'
     : complete ? 'Tap outside to finish'
-    : stalled ? 'Still waiting for your card. You can keep using the machine or return to the shop.'
+    : stalled ? 'Still waiting for your card.'
     : motion.phase === 'idle' ? `Tap the machine to insert ${cards.length ? 'another' : 'a'} coin`
     : motion.phase === 'inserting' ? 'Coin going in…'
     : motion.phase === 'dispensing' ? `Card #${motion.cardId}`
@@ -423,20 +427,20 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
   return createPortal(<ModalFocusScope ariaLabel="Divination Machina X vending machine"
     className="reveal-overlay dmx-vending-overlay" style={style} data-closing={closing || undefined}
     data-overlay-scroll-allow={(window.visualViewport?.scale ?? 1) > 1 || undefined}
-    focusTarget="scope" focusKey={inspectedCard ?? (closing ? 'closing' : 'machine')} onEscape={dismiss}
+    focusTarget="scope" focusKey={inspectedCard ?? (closing ? 'closing' : 'machine')} onEscape={() => dismiss(true)}
     onAnimationEnd={event => { if (closing && event.animationName === 'dmx-pile-drop') completeDismissal(); }}
     onKeyDown={event => { if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault(); }}
     onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
     <div className="dmx-stage" inert={inspecting || closing} onClick={interact}>
       <button type="button" className="dmx-machine-button" aria-label={complete ? 'All cards dispensed' : motion.phase === 'idle' ? 'Insert a coin' : 'Turn the knob'}
-        aria-disabled={machineStopped}>
+        aria-disabled={machineStopped || motion.phase !== 'idle' && !canTurn}>
         <DmxMachineMechanism onCabinetStatus={onCabinetStatus} cabinetSrc={cabinet.src} turn={turn}
           coinSrc={coinSrc} onCoinStatus={onCoinStatus}
           coinOrigin={motion.phase === 'inserting' ? motion.origin : null}
           turnProgress={motion.phase === 'turning' ? motion.spins / spinsToRelease : motion.phase === 'dispensing' ? 1 : 0}
           cardFace={cardEngaged || motion.phase === 'dispensing' ? art.face : undefined}
           cardTarget={motion.phase === 'dispensing' ? motion.target : null}
-          onCoinInserted={coinInserted} onCardSettled={cardSettled} />
+          onCoinInserted={coinInserted} onCardEmerged={cardEmerged} onCardSettled={cardSettled} />
       </button>
       <CoinRow quantity={reveal.quantity} spent={spent} nextCoin={nextCoin} src={coinSrc} onStatus={onCoinStatus} />
     </div>

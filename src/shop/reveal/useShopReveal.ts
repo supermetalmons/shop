@@ -1,5 +1,7 @@
 import { useCallback, useEffect, type TransitionEvent } from 'react';
 import { PublicKey } from '@solana/web3.js';
+import { isDmxStripeDropId } from '../../../shared/ethereum/dmxStripe';
+import { DMX_CARD_ASPECT_RATIO } from '../../../shared/fulfillmentProducts';
 import { isDropFamily } from '../../config/deployment';
 import {
   usesAssetGatedRevealFlow,
@@ -697,6 +699,14 @@ export function useShopReveal(options: ShopRevealOptions) {
     if (!selectedViewableItem) return;
     const sourceElement = findInventoryElement(selectedViewableItem.id);
     const originRect = sourceElement ? getInventoryRevealRect(sourceElement) : null;
+    if (selectedViewableItem.kind === 'dude' && isDmxStripeDropId(selectedViewableItem.dropId)) {
+      return openImageViewer(selectedViewableItem, originRect, {
+        aspectRatio: DMX_CARD_ASPECT_RATIO,
+        size: 'shipment-figure',
+        unavailableMessage: 'Card image unavailable',
+        sourceElement,
+      });
+    }
     if (selectedViewableItem.kind === 'preorder') {
       const preview = sourceElement ? getRenderedImagePreview(sourceElement, selectedViewableItem.image) : { src: selectedViewableItem.image };
       if (openImageViewer({ ...selectedViewableItem, image: preview.src }, originRect, {

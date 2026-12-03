@@ -540,7 +540,7 @@ test('the vending machine follows only the returning checkout through allocation
   assert.equal(result.current.reveal, null);
 });
 
-test('a missing saved checkout recovers automatically in the same machine', async () => {
+test('a missing saved checkout resists outside dismissal, recovers, and finishes after all cards are revealed', async () => {
   const f = fixture();
   seedSession();
   seedMarker();
@@ -552,6 +552,8 @@ test('a missing saved checkout recovers automatically in the same machine', asyn
     const {view} = f.mount();
     await view.findByText('Order status is unavailable. You can check again in Card orders.');
     const overlay = view.getByRole('dialog');
+    fireEvent.click(overlay);
+    assert.equal(view.getByRole('dialog'), overlay);
     f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating', provisionalCardIds: [63, 27]}];
     await view.findByText('Confirming assignment', undefined, {timeout: 2_500});
     fireEvent.click(await view.findByRole('button', {name: 'Insert a coin'}));
@@ -562,6 +564,17 @@ test('a missing saved checkout recovers automatically in the same machine', asyn
       fireEvent.click(view.getByRole('button', {name: 'Turn the knob'}));
     }
     await within(overlay).findByRole('img', {name: 'Card #63'});
+    fireEvent.click(overlay);
+    assert.equal(view.getByRole('dialog'), overlay);
+    fireEvent.click(view.getByRole('button', {name: 'Insert a coin'}));
+    await view.findByText('Turn the knob');
+    for (let i = 0; i < 4; i++) {
+      clock += 300;
+      fireEvent.click(view.getByRole('button', {name: 'Turn the knob'}));
+    }
+    await within(overlay).findByRole('img', {name: 'Card #27'});
+    fireEvent.click(overlay);
+    await waitFor(() => assert.ok(!view.queryByRole('dialog')));
     assert.equal(f.requests.some(request => request.path === '/api/checkout/session'), false);
   } finally {
     Reflect.deleteProperty(dom.window.HTMLImageElement.prototype, 'decode');
@@ -586,16 +599,19 @@ test('a returning unavailable order keeps polling and an expired order can be cl
   assert.equal(view.getByRole('button', {name: 'Insert a coin'}).getAttribute('aria-disabled'), 'true');
   assert.equal(orderPollDelay(client), false);
   fireEvent.click(view.getByRole('dialog', {name: 'Divination Machina X vending machine'}));
+  assert.ok(view.getByRole('dialog', {name: 'Divination Machina X vending machine'}));
+  assert.equal(view.queryByRole('button', {name: 'Return to shop'}), null);
+  fireEvent.keyDown(view.getByRole('dialog'), {key: 'Escape'});
   assert.equal(view.queryByRole('dialog', {name: 'Divination Machina X vending machine'}), null);
   assert.equal(f.toasts.at(-1), 'This checkout expired before payment.');
 });
 
-test('a guest authentication failure on return leaves a way back to card orders', async () => {
+test('a guest authentication failure keeps the reveal open and recovers automatically', async () => {
   const f = fixture();
   seedSession();
   seedMarker();
   const baseFetch = globalThis.fetch;
-  mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+  const unavailable = mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
     if (new URL(String(input), dom.window.location.origin).pathname === '/api/auth/dmx/session') {
       return Response.json({error: {message: 'Guest session temporarily unavailable'}}, {status: 503});
     }
@@ -605,8 +621,12 @@ test('a guest authentication failure on return leaves a way back to card orders'
   const {view} = f.mount();
   await view.findByText('Order status is unavailable. You can check again in Card orders.');
   fireEvent.click(view.getByRole('dialog', {name: 'Divination Machina X vending machine'}));
-  assert.equal(view.queryByRole('dialog', {name: 'Divination Machina X vending machine'}), null);
-  assert.ok(view.getByRole('button', {name: 'Check order status again'}));
+  assert.ok(view.getByRole('dialog', {name: 'Divination Machina X vending machine'}));
+  assert.equal(view.queryByRole('button', {name: 'Return to shop'}), null);
+  unavailable.mock.restore();
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating', provisionalCardIds: [63, 27]}];
+  await view.findByText('Confirming assignment', undefined, {timeout: 2_500});
+  assert.ok(view.getByRole('dialog', {name: 'Divination Machina X vending machine'}));
 });
 
 test('payment confirmation precedes the mined preview and previews follow reassignment until final delivery', async () => {

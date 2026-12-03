@@ -472,7 +472,7 @@ function App({ route, suspended = false }: AppProps) {
       {isDmxSalePage ? (
         <DmxSalePage key={dmxChain} chainId={dmxChain} config={dmx.config} configError={dmx.configError} header={shopHeader} wallet={ethereumWallet} inventory={shopInventoryProps}
           suspended={Boolean(activeModalLayer) || suspended} blocked={walletActionBusy} showToast={showToast}
-          clearSolanaSelection={selectionState.clearSelection} onModalOpenChange={onEthereumModalOpenChange}
+          onViewCard={reveal.viewItem} clearSolanaSelection={selectionState.clearSelection} onModalOpenChange={onEthereumModalOpenChange}
           additionalShipments={shipmentContent} onWalletBusyChange={setEthereumWalletBusy} />
       ) : isEthereum111kPage ? (
         <Ethereum111kPage

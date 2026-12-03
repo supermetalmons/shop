@@ -12,6 +12,12 @@ img.inventory__image.dmx-card--listed {
   max-height: 100%;
 }
 
+img.receipt-viewer-overlay__image.dmx-card--closeup {
+  width: auto;
+  height: auto;
+  border-radius: var(--interactive-card-radius);
+}
+
 img.figure-image.dmx-card--listed {
   aspect-ratio: 1065 / 1690;
   width: calc(100% * 1065 / 1690);

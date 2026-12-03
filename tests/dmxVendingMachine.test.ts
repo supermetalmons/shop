@@ -11,7 +11,7 @@ Object.defineProperty(dom.window.HTMLImageElement.prototype, 'decode', { configu
 afterEach(cleanup);
 after(() => dom.window.close());
 
-test('rapid taps give feedback throughout each three-to-five turn release', async t => {
+test('rapid taps respond after coin insertion and during each three-to-five turn release', async t => {
   t.mock.method(performance, 'now', () => 0);
   const onClose = t.mock.fn();
   const ids = [63, 27, 75];
@@ -20,14 +20,15 @@ test('rapid taps give feedback throughout each three-to-five turn release', asyn
   }));
   const overlay = view.getByRole('dialog');
   const ui = within(overlay);
-  const tapDuringFlight = (knob: HTMLElement, selector: string) => {
+  const tapDuringFlight = (knob: HTMLElement, selector: string, responsive: boolean) => {
     const flight = overlay.querySelector(selector);
     assert.ok(flight);
-    assert.equal(knob.getAttribute('aria-disabled'), 'false');
+    assert.equal(knob.getAttribute('aria-disabled'), String(!responsive));
     for (let i = 0; i < 2; i++) {
       const stroke = overlay.querySelector('.dmx-mechanism__turn');
       fireEvent.click(knob);
-      assert.notEqual(overlay.querySelector('.dmx-mechanism__turn'), stroke);
+      if (responsive) assert.notEqual(overlay.querySelector('.dmx-mechanism__turn'), stroke);
+      else assert.equal(overlay.querySelector('.dmx-mechanism__turn'), stroke);
       assert.equal(overlay.querySelector(selector), flight);
     }
   };
@@ -38,14 +39,14 @@ test('rapid taps give feedback throughout each three-to-five turn release', asyn
     assert.equal(onClose.mock.callCount(), 0);
     const knob = ui.getByRole('button', { name: 'Insert a coin' });
     fireEvent.click(knob);
-    tapDuringFlight(knob, '.dmx-mechanism__coin');
+    tapDuringFlight(knob, '.dmx-mechanism__coin', false);
     await ui.findByText('Turn the knob');
     for (let turn = 1; turn <= 3 + index; turn++) {
       assert.equal(ui.queryByRole('img', { name: `Card #${id}` }), null);
       fireEvent.click(knob);
       if (turn === 2 + index) assert.ok(ui.getByText('One more turn'));
     }
-    tapDuringFlight(knob, '.dmx-mechanism__paper');
+    tapDuringFlight(knob, '.dmx-mechanism__paper', true);
     await ui.findByRole('img', { name: `Card #${id}` });
     if (index === 0) {
       fireEvent.click(ui.getByRole('button', { name: `View card #${id} close-up` }));
@@ -77,6 +78,69 @@ test('rapid taps give feedback throughout each three-to-five turn release', asyn
   fireEvent.click(overlay);
   await waitFor(() => assert.equal(onClose.mock.callCount(), 1));
 });
+
+for (const reducedMotion of [false, true]) {
+  test(`knob feedback stops when the card clears the slot${reducedMotion ? ' with reduced motion' : ''}`, async t => {
+    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
+    t.mock.getter(media, 'matches', () => reducedMotion);
+    const flights: Array<{ element: HTMLElement; animation: {
+      currentTime: number; onfinish: (() => void) | null; finish: () => void; cancel: () => void;
+    } }> = [];
+    Object.defineProperty(dom.window.HTMLElement.prototype, 'animate', {
+      configurable: true,
+      value: function (this: HTMLElement) {
+        const animation = { currentTime: 0, onfinish: null as (() => void) | null,
+          finish() { this.onfinish?.(); }, cancel() {} };
+        flights.push({ element: this, animation });
+        return animation;
+      },
+    });
+    t.after(() => { Reflect.deleteProperty(dom.window.HTMLElement.prototype, 'animate'); });
+    const view = render(createElement(DmxVendingMachine, {
+      quantity: 2, reveal: { key: 'mint', quantity: 2, cardIds: [63, 27] }, onClose() {},
+    }));
+    const overlay = view.getByRole('dialog');
+    const ui = within(overlay);
+    await act(async () => {});
+    const knob = ui.getByRole('button', { name: 'Insert a coin' });
+    const stroke = () => overlay.querySelector('.dmx-mechanism__turn');
+    fireEvent.click(knob);
+    const coinFlight = flights.find(flight => flight.element.classList.contains('dmx-mechanism__coin'))!;
+    assert.ok(coinFlight);
+    for (let i = 0; i < 3; i++) fireEvent.click(knob);
+    assert.equal(stroke(), null);
+    assert.equal(knob.getAttribute('aria-disabled'), 'true');
+    await act(async () => coinFlight.animation.finish());
+    for (let i = 0; i < 3; i++) {
+      const previous = stroke();
+      fireEvent.click(knob);
+      assert.notEqual(stroke(), previous);
+    }
+    const cardFlight = flights.find(flight => flight.element.classList.contains('dmx-mechanism__paper'))!;
+    assert.ok(cardFlight);
+    if (!reducedMotion) {
+      cardFlight.animation.currentTime = 480;
+      const previous = stroke();
+      fireEvent.click(knob);
+      assert.notEqual(stroke(), previous);
+      cardFlight.animation.currentTime = 482;
+    }
+    await waitFor(() => assert.equal(knob.getAttribute('aria-disabled'), 'true'));
+    const stoppedStroke = stroke();
+    const animationCount = flights.length;
+    for (let i = 0; i < 3; i++) fireEvent.click(knob);
+    assert.equal(stroke(), stoppedStroke);
+    assert.equal(flights.length, animationCount);
+    assert.equal(ui.queryByRole('img', { name: 'Card #63' }), null);
+    await act(async () => cardFlight.animation.finish());
+    assert.ok(ui.getByRole('img', { name: 'Card #63' }));
+    assert.ok(ui.getByRole('button', { name: 'Insert a coin' }));
+    fireEvent.click(knob);
+    fireEvent.click(knob);
+    assert.equal(stroke(), stoppedStroke);
+    assert.equal(knob.getAttribute('aria-disabled'), 'true');
+  });
+}
 
 test('a zoomed reveal can pan from the cabinet controls to the pile and open a card', async t => {
   const viewport = Object.assign(new window.EventTarget(), {width: 320 / 3, height: 568 / 3, scale: 3, offsetLeft: 141, offsetTop: 208});
@@ -154,7 +218,7 @@ test('turns while waiting cannot release a card and a revised allocation retract
   assert.equal(ui.getByRole('status').textContent, 'Tap outside to finish');
 });
 
-test('a ten-second wait offers an explicit exit without interrupting turns or a late card', async t => {
+test('a slow mint stays open without extra controls and resumes when its card arrives', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let clock = 0;
   t.mock.method(performance, 'now', () => clock);
@@ -178,16 +242,18 @@ test('a ten-second wait offers an explicit exit without interrupting turns or a 
   assert.equal(onClose.mock.callCount(), 0);
   await tick(1);
   assert.equal(document.activeElement, knob);
-  assert.match(ui.getByRole('status').textContent!, /keep using the machine or return/);
+  assert.match(ui.getByRole('status').textContent!, /Still waiting/);
   assert.equal(knob.getAttribute('aria-disabled'), 'false');
   assert.equal(ui.queryByRole('button', { name: /retry/i }), null);
+  assert.equal(ui.getAllByRole('button').length, 1);
   fireEvent.click(overlay);
-  assert.equal(onClose.mock.callCount(), 1);
+  assert.equal(onClose.mock.callCount(), 0);
   await tick(300);
   fireEvent.click(knob);
   assert.equal(ui.queryByRole('img', { name: 'Card #63' }), null);
   await act(async () => view.rerender(machine([63])));
-  assert.doesNotMatch(ui.getByRole('status').textContent!, /keep using the machine or return/);
+  assert.doesNotMatch(ui.getByRole('status').textContent!, /Still waiting/);
+  assert.equal(ui.queryByRole('button', { name: 'Return to shop' }), null);
   assert.equal(document.activeElement, knob);
   await tick(300);
   fireEvent.click(knob);
@@ -197,14 +263,14 @@ test('a ten-second wait offers an explicit exit without interrupting turns or a 
   await tick(0);
   assert.ok(ui.getByRole('img', { name: 'Card #63' }));
   fireEvent.click(overlay);
-  assert.equal(onClose.mock.callCount(), 1);
+  assert.equal(onClose.mock.callCount(), 0);
   fireEvent(window, new window.Event('resize'));
-  assert.equal(onClose.mock.callCount(), 2);
+  assert.equal(onClose.mock.callCount(), 1);
   await tick(400);
-  assert.equal(onClose.mock.callCount(), 2);
+  assert.equal(onClose.mock.callCount(), 1);
 });
 
-test('a retryable order failure retries automatically and keeps dismissal on the background', async t => {
+test('a retryable order failure keeps retrying silently until it recovers', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const onClose = t.mock.fn();
   const retryOrder = t.mock.fn();
@@ -222,7 +288,19 @@ test('a retryable order failure retries automatically and keeps dismissal on the
   await act(async () => t.mock.timers.tick(1_000));
   assert.equal(retryOrder.mock.callCount(), 1);
   fireEvent.click(overlay);
-  assert.equal(onClose.mock.callCount(), 1);
+  assert.equal(onClose.mock.callCount(), 0);
+  for (const [delay, count] of [[3_000, 2], [10_000, 3], [10_000, 4]]) {
+    await act(async () => t.mock.timers.tick(delay));
+    assert.equal(retryOrder.mock.callCount(), count);
+    fireEvent.click(overlay);
+    assert.equal(onClose.mock.callCount(), 0);
+    assert.equal(ui.getAllByRole('button').length, 1);
+  }
+  await act(async () => view.rerender(createElement(DmxVendingMachine, {
+    quantity: 1, reveal: { key: 'checkout', quantity: 1, cardIds: [63] }, onClose,
+  })));
+  await act(async () => t.mock.timers.tick(10_000));
+  assert.equal(retryOrder.mock.callCount(), 4);
 });
 
 test('only the current decoded artwork can leave the slot, and retry uses that same image in the pile', async t => {
@@ -394,6 +472,8 @@ test('the cabinet keeps retrying automatically until it recovers with a shared s
   assert.equal(onClose.mock.callCount(), 0);
   fireEvent.error(cabinet);
   fireEvent.error(view.getByAltText('Divination Machina X vending machine'));
+  fireEvent.click(overlay);
+  assert.equal(onClose.mock.callCount(), 0);
   await tick(1_000);
   assert.equal(cabinet.getAttribute('src'), '/dmx/vending.webp');
   online = true;

@@ -41,6 +41,7 @@ type Props = {
   suspended: boolean;
   blocked: boolean;
   showToast: (message: string) => void;
+  onViewCard?: (item: InventoryItem) => boolean | void;
   clearSolanaSelection?: () => void;
   onModalOpenChange?: (open: boolean) => void;
   onWalletBusyChange?: (busy: boolean) => void;
@@ -50,7 +51,7 @@ type PurchaseIntent = { config: DmxSaleConfig; quantity: number };
 type MintQuote = { chainId: DmxSaleChainId; config?: DmxSaleConfig; quantity: number; priceWei: string };
 
 export default function DmxSalePage({ chainId, config, configError, wallet, header, inventory, suspended, blocked: walletBlocked, showToast,
-  clearSolanaSelection, onModalOpenChange, onWalletBusyChange, additionalShipments }: Props) {
+  onViewCard, clearSolanaSelection, onModalOpenChange, onWalletBusyChange, additionalShipments }: Props) {
   const client = useQueryClient();
   const stripe = useDmxStripeCheckout(chainId, config, showToast);
   const redemption = useDmxRedemption(config, wallet, showToast);
@@ -434,10 +435,13 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
     </section> : null}
     <ShopSelectionBar selectedCount={selectedCards.length}
       selectedPreview={selectedCards.slice(0, 5).map(item => ({ item, previewImage: item.image }))}
-      selectedOverflow={Math.max(0, selectedCards.length - 5)} canViewSelected={false} canOpenSelected={false}
+      selectedOverflow={Math.max(0, selectedCards.length - 5)} canViewSelected={selectedCards.length === 1 && Boolean(onViewCard)} canOpenSelected={false}
+      viewDisabled={redemptionBlocked || redemption.open}
       canShipSelected={selectedCards.length > 0 && !selectedCards.some(card => redemption.pendingIds.has(card.id))}
       hasPreorderSelected={false} selectedBox={null} clearSelection={clearSelection}
-      handleViewSelectedItem={() => {}} handleOpenSelectedBox={() => {}}
+      handleViewSelectedItem={() => {
+        if (!redemptionBlocked && !redemption.open && selectedCards.length === 1 && onViewCard?.(selectedCards[0])) clearSelection();
+      }} handleOpenSelectedBox={() => {}}
       handleOpenShip={() => { if (!redemptionBlocked) void redemption.openShipment(); }}
       walletActionBusy={redemptionBlocked} startOpenLoading={null} shippingSignInPending={redemption.busy && !redemption.open}
       openActionLabelForDropId={() => 'Open'} openActionProgressForDropId={() => 'Opening…'} />

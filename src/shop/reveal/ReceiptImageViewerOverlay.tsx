@@ -1,4 +1,5 @@
 import { FaBoxOpen } from 'react-icons/fa6';
+import { isDmxStripeDropId } from '../../../shared/ethereum/dmxStripe';
 import { MediaWithFallback } from '../../components/MediaWithFallback';
 import { MediaViewerOverlay } from './MediaViewerOverlay';
 import { ReceiptImageViewerOverlayProps, ReceiptViewerImageShellStyle } from './types';
@@ -20,6 +21,7 @@ export function ReceiptImageViewerOverlay({
   onTransitionEnd,
 }: ReceiptImageViewerOverlayProps) {
   const interactionSuspended = closing || suspended;
+  const isDmxCard = viewerSize === 'shipment-figure' && isDmxStripeDropId(dropId);
   const receiptImages = images?.length ? images : [{ key: 'receipt-image', name: alt, image: imageSrc }];
   const multiReceiptClass = receiptImages.length > 1 ? ' receipt-viewer-overlay__image-shell--multi' : '';
   const imageShellStyle: ReceiptViewerImageShellStyle | undefined =
@@ -96,7 +98,7 @@ export function ReceiptImageViewerOverlay({
                 imageSources={receiptImage.image ? [receiptImage.image] : []}
                 imageProps={{
                   alt: receiptImage.name || alt,
-                  className: 'receipt-viewer-overlay__image',
+                  className: `receipt-viewer-overlay__image${isDmxCard ? ' dmx-card--closeup' : ''}`,
                   draggable: false,
                 }}
                 renderPlaceholder={(hidden) => (
