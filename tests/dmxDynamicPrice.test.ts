@@ -146,6 +146,8 @@ test('closing the reveal restores the Mint button that initiated the pending pay
   await act(async () => saveDmxPurchase(scope, purchase.hash, {...purchase, settled: true, failed: true}));
   await view.findByText('This mint did not deliver any cards.');
   fireEvent.click(overlay);
+  assert.ok(view.queryByRole('dialog', {name: 'Divination Machina X vending machine'}) === overlay);
+  fireEvent.keyDown(overlay, {key: 'Escape'});
   await waitFor(() => assert.ok(document.activeElement === opener));
 });
 
@@ -162,6 +164,8 @@ test('a mainnet wallet receives the vending reveal for its exact submitted purch
   await act(async () => saveDmxPurchase(scope, purchase.hash, {...purchase, settled: true, failed: true}));
   assert.ok(await view.findByText('This mint did not deliver any cards.'));
   fireEvent.click(overlay);
+  assert.ok(view.queryByRole('dialog', {name: 'Divination Machina X vending machine'}) === overlay);
+  fireEvent.keyDown(overlay, {key: 'Escape'});
   assert.equal(view.queryByRole('dialog', {name: 'Divination Machina X vending machine'}), null);
 });
 
