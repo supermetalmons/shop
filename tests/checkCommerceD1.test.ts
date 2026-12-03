@@ -45,6 +45,7 @@ import { buildStripeCheckoutDocument, buildStripeCheckoutSessionMetadata, create
 import { resolveStripeWebhookAction } from '../shared/stripeWebhook.ts';
 import { dmxStripeNetwork, DMX_STRIPE_FULFILLMENT_MODE } from '../shared/ethereum/dmxStripe.ts';
 import { checkCommerceReadiness } from '../scripts/ops/checkCommerceReadiness.ts';
+import { DMX_REDEMPTION_AUDIT_QUERIES } from '../scripts/shared/dmxRedemptionAudit.ts';
 
 const commerceMigrations = readCommerceMigrations();
 const latestMigrationError = {
@@ -434,7 +435,9 @@ test('Commerce D1 checker accepts the current schema using complete production q
       const expected = `EXPLAIN QUERY PLAN ${renderCommerceQuerySql(productionQuery)}`;
       assert.equal(queries.filter((sql) => sql === expected).length, 1, expected);
     }
-    assert.equal(queries.filter((sql) => sql.startsWith('EXPLAIN QUERY PLAN')).length, productionPlans.length + 10);
+    assert.equal(queries.filter((sql) => sql === DMX_REDEMPTION_AUDIT_QUERIES.dmxReconciliationPlan).length, 1);
+    assert.equal(queries.filter((sql) => sql === DMX_REDEMPTION_AUDIT_QUERIES.dmxDeliveryIdPlan).length, 1);
+    assert.equal(queries.filter((sql) => sql.startsWith('EXPLAIN QUERY PLAN')).length, productionPlans.length + 12);
     const smokeQuery = renderCommerceQuerySql(deliveryOrderOwnersQuery({ limit: 1 }));
     assert.equal(queries.filter((sql) => sql === smokeQuery).length, 1);
     assert.equal(queries.filter((sql) => /\bFROM sqlite_(?:schema|master)\b/i.test(sql)).length, 1);

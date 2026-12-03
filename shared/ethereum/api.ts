@@ -14,7 +14,15 @@ export const ETHEREUM_API_PATHS = {
 } as const;
 
 export type EthereumAuthChallenge = { challengeId: string; message: string; expiresAtMs: number };
-export type EthereumSession = { token: string; address: string; chainId: number; dropId: '111k_devnet'; expiresAtMs: number };
+export type EthereumAuthDropId = '111k_devnet' | 'divination_machina_x_testnet' | 'divination_machina_x';
+export type EthereumAuthScope = { chainId: number; dropId: EthereumAuthDropId };
+export type EthereumSession = EthereumAuthScope & { token: string; address: string; expiresAtMs: number };
+
+export function isEthereumAuthScope(value: { chainId: unknown; dropId: unknown }): value is EthereumAuthScope {
+  return value.dropId === '111k_devnet' ? value.chainId === 11155111 || value.chainId === 31337
+    : value.dropId === 'divination_machina_x_testnet' ? value.chainId === 11155111
+      : value.dropId === 'divination_machina_x' && value.chainId === 1;
+}
 export type EthereumStats = {
   chainId: number; contractAddress: string; owner: string | null;
   allocatedCrates: number; warehousesMinted: number; relicsAllocated: number; relicsMinted: number; artworksMinted: number;

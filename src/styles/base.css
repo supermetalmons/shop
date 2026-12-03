@@ -396,6 +396,17 @@ button.top__wallet-button:disabled {
   font-size: 12px;
 }
 
+.top__wallet-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.top__wallet-section + .top__wallet-section {
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--muted) 20%, transparent);
+}
+
 .top__wallet-status {
   display: flex;
   align-items: center;

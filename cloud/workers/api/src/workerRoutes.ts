@@ -36,6 +36,7 @@ import { ethereumRoutes } from './ethereumRoutes.js';
 import { pre111kRoutes } from './pre111kRoutes.js';
 import { tarotRoutes } from './tarotRoutes.js';
 import { dmxSaleRoutes } from './dmxSale.js';
+import { dmxRedemptionRoutes } from './dmxRedemptionRoutes.js';
 import { applyWorkerRouteCors, applyWorkerRouteProfileErrorCors } from './workerRoutes/cors.js';
 
 export type { MatchedWorkerRoute, WorkerRouteResult } from './workerRoutes/support.js';
@@ -55,6 +56,7 @@ const EXACT_ROUTE_ENTRIES: readonly ExactWorkerRoute[] = [
   ...pre111kRoutes,
   ...tarotRoutes,
   ...dmxSaleRoutes,
+  ...dmxRedemptionRoutes,
 ];
 
 function compileExactRoutes(entries: readonly ExactWorkerRoute[]): ReadonlyMap<string, MatchedWorkerRoute> {

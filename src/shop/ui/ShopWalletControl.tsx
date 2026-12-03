@@ -58,13 +58,13 @@ export function ShopWalletControl({ interactive, model }: ShopWalletControlProps
       restoreAfterDisconnect.current = false;
       return;
     }
-    if (model.disconnecting || (open ? !model.disconnectError : model.buttonDisabled)) return;
+    if (model.disconnecting || (open ? !model.disconnectError && !model.ethereum : model.buttonDisabled)) return;
     restoreAfterDisconnect.current = false;
     const target = open ? popupRef.current : buttonRef.current;
     if (document.activeElement === document.body && target && canRestoreFocus(target)) {
       target.focus({ preventScroll: true });
     }
-  }, [interactive, model.address, model.buttonDisabled, model.disconnectError, model.disconnecting, open]);
+  }, [interactive, model.address, model.buttonDisabled, model.disconnectError, model.disconnecting, model.ethereum, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -129,57 +129,92 @@ export function ShopWalletControl({ interactive, model }: ShopWalletControlProps
       </button>
       {open ? (
         <div ref={popupRef} id={popupId} className="top__wallet-popup" role="dialog" aria-label="Wallet" tabIndex={-1}>
-          {model.status === 'account' ? (
-            <>
-              {model.address ? (
-                <div className="top__wallet-address" title={model.address} aria-label={`Solana wallet ${model.address}`}>
-                  {model.address.slice(0, 6)}…{model.address.slice(-4)}
+          <section className="top__wallet-section" aria-label={model.ethereum ? 'Solana' : undefined}>
+            {model.ethereum ? <div className="top__wallet-caption">Solana</div> : null}
+            {model.status === 'error' || model.status === 'account' && model.loadingError ? (
+              <>
+                <div className="top__wallet-error" role="alert">{model.loadingError || 'Unable to load wallet.'}</div>
+                <button
+                  type="button"
+                  className="top__wallet-retry"
+                  aria-label="Retry loading wallet"
+                  disabled={model.loadingRetryPending}
+                  onClick={() => {
+                    popupRef.current?.focus({ preventScroll: true });
+                    model.retryLoading();
+                  }}
+                >
+                  {model.loadingRetryPending ? 'Retrying…' : 'Retry'}
+                </button>
+              </>
+            ) : null}
+            {model.status === 'account' ? (
+              <>
+                {model.address ? (
+                  <div className="top__wallet-address" title={model.address} aria-label={`Solana wallet ${model.address}`}>
+                    {model.address.slice(0, 6)}…{model.address.slice(-4)}
+                  </div>
+                ) : null}
+                <div className="top__wallet-balance" aria-busy={model.balanceLoading}>
+                  <div className="top__wallet-caption">Mainnet balance</div>
+                  <div className="top__wallet-balance-value" aria-live="polite">
+                    {model.balanceError ? (
+                      <>
+                        <span className="top__wallet-caption">Balance unavailable</span>
+                        <button type="button" className="top__wallet-retry" onClick={model.retryBalance} aria-label="Retry balance">Retry</button>
+                      </>
+                    ) : model.balanceLamports !== undefined ? formatBalance(model.balanceLamports) : model.balanceLoading ? 'Loading balance…' : '—'}
+                  </div>
+                </div>
+                {model.ethereum && model.needsSignIn ? (
+                  <button type="button" className="top__wallet-disconnect" onClick={model.connect}
+                    disabled={model.connectDisabled} aria-label="Sign in with Solana">Sign in</button>
+                ) : null}
+                {model.disconnectError ? <div className="top__wallet-error" role="alert">{model.disconnectError}</div> : null}
+                <button
+                  type="button"
+                  className="top__wallet-disconnect"
+                  aria-label={model.ethereum ? 'Disconnect Solana' : undefined}
+                  disabled={model.disconnectDisabled || model.disconnecting}
+                  onClick={() => {
+                    restoreAfterDisconnect.current = Boolean(popupRef.current?.contains(document.activeElement));
+                    void model.disconnect();
+                  }}
+                >
+                  {model.disconnecting ? 'Disconnecting…' : model.disconnectError ? 'Retry disconnect' : 'Disconnect'}
+                </button>
+              </>
+            ) : model.status === 'disconnected' ? (
+              <button type="button" className="top__wallet-disconnect" onClick={model.connect}
+                disabled={model.connectDisabled} aria-label="Connect Solana">Connect</button>
+            ) : model.status === 'error' ? null : (
+              <div className="top__wallet-status" role="status" aria-live="polite">
+                {model.status === 'connecting' ? 'Connecting wallet…' : model.status === 'signing-in' ? 'Signing in…' : 'Loading wallet…'}
+              </div>
+            )}
+          </section>
+          {model.ethereum ? (
+            <section className="top__wallet-section" aria-label="Ethereum">
+              <div className="top__wallet-caption">Ethereum</div>
+              {model.ethereum.address ? <div className="top__wallet-address" title={model.ethereum.address}
+                aria-label={`Ethereum wallet ${model.ethereum.address}`}>
+                {model.ethereum.address.slice(0, 6)}…{model.ethereum.address.slice(-4)}
+              </div> : null}
+              {model.ethereum.error ? <div className="top__wallet-error" role="alert">{model.ethereum.error}</div> : null}
+              {model.ethereum.status === 'restoring' || model.ethereum.status === 'connecting' ? (
+                <div className="top__wallet-status" role="status" aria-live="polite">
+                  {model.ethereum.status === 'restoring' ? 'Loading wallet…' : 'Connecting wallet…'}
                 </div>
               ) : null}
-              <div className="top__wallet-balance" aria-busy={model.balanceLoading}>
-                <div className="top__wallet-caption">Mainnet balance</div>
-                <div className="top__wallet-balance-value" aria-live="polite">
-                  {model.balanceError ? (
-                    <>
-                      <span className="top__wallet-caption">Balance unavailable</span>
-                      <button type="button" className="top__wallet-retry" onClick={model.retryBalance} aria-label="Retry balance">Retry</button>
-                    </>
-                  ) : model.balanceLamports !== undefined ? formatBalance(model.balanceLamports) : model.balanceLoading ? 'Loading balance…' : '—'}
-                </div>
-              </div>
-              {model.disconnectError ? <div className="top__wallet-error" role="alert">{model.disconnectError}</div> : null}
-              <button
-                type="button"
-                className="top__wallet-disconnect"
-                disabled={model.disconnectDisabled || model.disconnecting}
-                onClick={() => {
-                  restoreAfterDisconnect.current = Boolean(popupRef.current?.contains(document.activeElement));
-                  void model.disconnect();
-                }}
-              >
-                {model.disconnecting ? 'Disconnecting…' : model.disconnectError ? 'Retry disconnect' : 'Disconnect'}
-              </button>
-            </>
-          ) : model.status === 'error' ? (
-            <>
-              <div className="top__wallet-error" role="alert">{model.loadingError || 'Unable to load wallet.'}</div>
-              <button
-                type="button"
-                className="top__wallet-retry"
-                aria-label="Retry loading wallet"
-                onClick={() => {
-                  popupRef.current?.focus({ preventScroll: true });
-                  model.retryLoading();
-                }}
-              >
-                Retry
-              </button>
-            </>
-          ) : (
-            <div className="top__wallet-status" role="status" aria-live="polite">
-              {model.status === 'connecting' ? 'Connecting wallet…' : model.status === 'signing-in' ? 'Signing in…' : 'Loading wallet…'}
-            </div>
-          )}
+              {model.ethereum.address ? (
+                <button type="button" className="top__wallet-disconnect" aria-label="Disconnect Ethereum"
+                  onClick={model.ethereum.disconnect} disabled={model.ethereum.disconnectDisabled}>Disconnect</button>
+              ) : (
+                <button type="button" className="top__wallet-disconnect" aria-label="Connect Ethereum"
+                  onClick={model.ethereum.connect} disabled={model.ethereum.connectDisabled}>Connect</button>
+              )}
+            </section>
+          ) : null}
         </div>
       ) : null}
     </div>

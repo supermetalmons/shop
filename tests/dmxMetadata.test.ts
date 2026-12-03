@@ -12,6 +12,7 @@ import { buildDmxCollectionMetadata, buildDmxMetadata, DMX_METADATA_BASE_URI, dm
 import { publishDmxMetadata, updateDmxMetadata, verifyDmxMetadata } from '../scripts/tarot/metadataPublication.ts';
 import holoCardIds from '../scripts/tarot/metadata/holo-card-ids.json' with { type: 'json' };
 import traitSnapshot from '../scripts/tarot/metadata/traits.json' with { type: 'json' };
+import previousManifest from '../releases/dmx-metadata-v8/metadata-manifest.json' with { type: 'json' };
 
 let root: string;
 let directory: string;
@@ -125,6 +126,7 @@ test('DMX templates use the approved metadata format and reject future or invali
     assert.equal(typeof arcana[0].value, 'string');
     const card = buildDmxMetadata(cardId);
     const receipt = buildDmxMetadata(cardId + 999_999);
+    const redemptionReceipt = buildDmxMetadata(cardId + 1_000_776);
     const expectedTraits = [...sourceTraits[String(cardId)]];
     if (holoCardIds.includes(cardId)) expectedTraits.push({ trait_type: 'holo', value: true });
     assert.deepEqual(card, { name: `Card #${cardId} — ${arcana[0].value}`, description: '',
@@ -135,7 +137,10 @@ test('DMX templates use the approved metadata format and reject future or invali
       image: `https://cdn.lil.org/nft/dmx/receipts/${cardId}.png`, attributes: [
         { trait_type: 'type', value: 'receipt' }, ...expectedTraits,
       ] });
-    for (const metadata of [card, receipt]) {
+    assert.deepEqual(redemptionReceipt, { name: `Redemption Receipt #${cardId} — ${arcana[0].value}`,
+      description: `Receipt for redeemed DMX Card #${cardId}.`,
+      image: receipt.image, attributes: [{ trait_type: 'type', value: 'redemption receipt' }, ...expectedTraits] });
+    for (const metadata of [card, receipt, redemptionReceipt]) {
       assert.equal(metadata.attributes.some(trait => trait.trait_type === 'Status'), false);
       assert.equal(metadata.attributes.filter(trait => trait.trait_type === 'type').length, 1);
     }
@@ -143,8 +148,8 @@ test('DMX templates use the approved metadata format and reject future or invali
   assert.deepEqual(buildDmxCollectionMetadata(), { name: 'Divination Machina X', symbol: 'DMX',
     description: 'mutating nfc cards based on the major tarot arcana by Evil Biscuit x Parker Ito',
     image: 'https://cdn.lil.org/nft/dmx/cover.webp', external_link: '' });
-  for (const tokenId of [0, -1, 1.5, NaN, 778, 999_999, 1_000_777, 2_000_775]) {
-    assert.throws(() => buildDmxMetadata(tokenId), /initial card or NFC receipt/);
+  for (const tokenId of [0, -1, 1.5, NaN, 778, 999_999, 1_001_554, 2_000_775]) {
+    assert.throws(() => buildDmxMetadata(tokenId), /initial card, NFC receipt or redemption receipt/);
   }
 });
 
@@ -211,10 +216,11 @@ test('card and receipt names require exactly one nonempty Major Arcana string an
 });
 
 test('generation is deterministic, complete, resumable and pinned to safe decimal filenames', async () => {
-  assert.equal(manifest.objectCount, 1555);
-  assert.equal(manifest.tokenCount, 1554);
-  assert.deepEqual(manifest.objects.filter(object => ['1.json', '777.json', '1000000.json', '1000776.json', 'collection.json'].includes(object.file))
-    .map(object => object.file), ['1.json', '777.json', '1000000.json', '1000776.json', 'collection.json']);
+  assert.equal(manifest.version, 2);
+  assert.equal(manifest.objectCount, 2332);
+  assert.equal(manifest.tokenCount, 2331);
+  const boundaries = ['1.json', '777.json', '1000000.json', '1000776.json', '1000777.json', '1001553.json', 'collection.json'];
+  assert.deepEqual(manifest.objects.filter(object => boundaries.includes(object.file)).map(object => object.file), boundaries);
   assert.deepEqual(await generateDmxMetadata(directory, { root }), manifest);
   assert.deepEqual(await loadDmxMetadataManifest(directory), manifest);
   assert.equal(dmxMetadataManifestSha256(manifest), dmxMetadataSha256(await readFile(join(directory, 'manifest.json'))));
@@ -230,6 +236,27 @@ test('generation is deterministic, complete, resumable and pinned to safe decima
     mutate(changed);
     assert.throws(() => validateDmxMetadataManifest(changed), /DMX metadata/);
   }
+});
+
+test('v2 retains every published v1 body and validates the frozen v1 manifest', () => {
+  assert.equal(validateDmxMetadataManifest(previousManifest).version, 1);
+  for (const object of previousManifest.objects) {
+    assert.deepEqual(manifest.objects.find(candidate => candidate.file === object.file), object);
+  }
+  assert.throws(() => validateDmxMetadataManifest({ ...manifest, version: 1 }), /scope/);
+  assert.throws(() => validateDmxMetadataManifest({ ...previousManifest, version: 2 }), /scope/);
+  assert.throws(() => validateDmxMetadataManifest({ ...manifest, version: 3 }), /scope/);
+});
+
+test('publication adds only redemption receipts to the existing v1 catalog and resumes safely', async () => {
+  const storage = new Storage();
+  for (const object of previousManifest.objects) storage.objects.set(`dmx/${object.file}`, bodies.get(`dmx/${object.file}`)!);
+  const result = await publishDmxMetadata(directory, { root, storage, concurrency: 1 });
+  assert.equal(result.uploaded, 777);
+  assert.equal(result.skipped, 1555);
+  assert.ok(storage.writes.every(key => /^dmx\/\d+\.json$/.test(key) && Number(key.slice(4, -5)) > 1_000_776));
+  assert.equal((await publishDmxMetadata(directory, { root, storage })).uploaded, 0);
+  assert.equal((await verifyDmxMetadata(directory, { root, storage, fetcher: publicFetcher(storage) })).objectCount, 2332);
 });
 
 test('generation rejects conflicting local files and paths outside the scratch namespace', async () => {
@@ -252,16 +279,16 @@ test('publisher resumes interrupted writes and journals, skips exact bytes, and 
   await appendFile(journal, '{"file":');
   storage.failAt = null;
   const result = await publishDmxMetadata(directory, { root, storage, concurrency: 8 });
-  assert.equal(result.uploaded, 1551);
+  assert.equal(result.uploaded, 2328);
   assert.equal(result.skipped, 4);
-  assert.equal(storage.objects.size, 1555);
-  assert.equal(storage.writes.length, 1555);
+  assert.equal(storage.objects.size, 2332);
+  assert.equal(storage.writes.length, 2332);
   assert.deepEqual([...storage.objects.keys()].sort(), [...bodies.keys()].sort());
   const repeat = await publishDmxMetadata(directory, { root, storage });
   assert.equal(repeat.uploaded, 0);
-  assert.equal(repeat.skipped, 1555);
+  assert.equal(repeat.skipped, 2332);
   const completed = (await readFile(journal, 'utf8')).trim().split('\n');
-  assert.equal(completed.length, 1556);
+  assert.equal(completed.length, 2333);
 });
 
 test('publisher reconciles exact bytes after a lost write response', async () => {
@@ -270,7 +297,7 @@ test('publisher reconciles exact bytes after a lost write response', async () =>
   storage.objects.delete('dmx/777.json');
   storage.loseResponse = true;
   const result = await publishDmxMetadata(directory, { root, storage });
-  assert.equal(result.skipped, 1555);
+  assert.equal(result.skipped, 2332);
   assert.equal(storage.writes.length, 1);
 });
 
@@ -295,11 +322,11 @@ test('full verification reads all storage and CDN bytes and saves manifest-bound
   const seen = new Set<string>();
   const result = await verifyDmxMetadata(directory, { root, storage, fetcher: publicFetcher(storage, seen) });
   assert.equal(result.complete, true);
-  assert.equal(result.objectCount, 1555);
+  assert.equal(result.objectCount, 2332);
   assert.equal(result.storageVerified, true);
   assert.equal(result.publicVerified, true);
   assert.equal(result.manifestSha256, dmxMetadataManifestSha256(manifest));
-  assert.equal(seen.size, 1555);
+  assert.equal(seen.size, 2332);
   assert.deepEqual(JSON.parse(await readFile(join(directory, 'verification.json'), 'utf8')), result);
   storage.objects.delete('dmx/1000776.json');
   await assert.rejects(verifyDmxMetadata(directory, { root, storage, fetcher: publicFetcher(storage) }), /incomplete/);
@@ -346,17 +373,17 @@ test('updates replace only changed cards, receipts and collection JSON with matc
   assert.equal(result.manifestSha256, dmxMetadataManifestSha256(f.manifest));
   assert.equal(result.previousManifestSha256, dmxMetadataManifestSha256(manifest));
   assert.equal(result.updated, files.length);
-  assert.equal(result.skipped, 1555 - files.length);
+  assert.equal(result.skipped, 2332 - files.length);
   assert.deepEqual(f.storage.writes, files.map(file => `dmx/${file}`));
   assert.deepEqual(f.storage.conditions, f.storage.writes.map(key => `"${metadataMd5(bodies.get(key)!)}"`));
-  assert.equal(seen.size, 1555);
+  assert.equal(seen.size, 2332);
   for (const [key, body] of f.bodies) assert.ok(f.storage.objects.get(key)!.equals(body));
   const proof = JSON.parse(await readFile(join(f.directory, 'verification.json'), 'utf8'));
   assert.equal(proof.manifestSha256, dmxMetadataManifestSha256(f.manifest));
   assert.equal(proof.publicVerified, true);
   const repeated = await updateDmxMetadata(f.directory, manifest, options);
   assert.equal(repeated.updated, 0);
-  assert.equal(repeated.skipped, 1555);
+  assert.equal(repeated.skipped, 2332);
   assert.equal(f.storage.writes.length, files.length);
 });
 
@@ -491,4 +518,22 @@ test('metadata CLI accepts only explicit revision directory and rejects credenti
   }
   await assert.rejects(runTarotOperations(['metadata-generate', '--directory', directory]), /beneath/);
   assert.ok(dmxMetadataBody(buildDmxMetadata(1)).equals(bodies.get('dmx/1.json')!));
+});
+
+
+test('the retained v2 release manifest matches the published per-object catalog and release hashes', async () => {
+  const retainedBody = await readFile(new URL('../releases/dmx-redemption-v1/metadata-manifest.json', import.meta.url));
+  const retained = validateDmxMetadataManifest(JSON.parse(retainedBody.toString('utf8')));
+  const release = JSON.parse(await readFile(new URL('../releases/dmx-redemption-v1/metadata.json', import.meta.url), 'utf8'));
+  assert.equal(retained.version, 2);
+  assert.equal(retained.objectCount, 2332);
+  assert.equal(retained.tokenCount, 2331);
+  assert.deepEqual(retainedBody, dmxMetadataBody(retained));
+  assert.equal(dmxMetadataManifestSha256(retained), release.manifestSha256);
+  assert.equal(retained.objectsSha256, release.objectsSha256);
+  assert.deepEqual(retained, manifest);
+  const previous = validateDmxMetadataManifest(previousManifest);
+  assert.equal(previous.version, 1);
+  assert.equal(previous.objectCount, 1555);
+  for (const object of previous.objects) assert.deepEqual(retained.objects.find(row => row.file === object.file), object);
 });

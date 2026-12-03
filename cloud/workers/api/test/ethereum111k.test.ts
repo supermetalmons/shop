@@ -8,6 +8,7 @@ import { ETHEREUM_API_PATHS as paths, ETHEREUM_SESSION_HEADER, type EthereumAuth
   type EthereumSession, type EthereumDeliveryPrepareResponse, type EthereumClaimPrepareResponse, type EthereumStats, type EthereumRelicStatus } from '../../../../shared/ethereum/api.ts';
 import { deliveryDigest, crateClaimDigest, ethereumReceiptIdsHash, ethereumSignerAddress, personalMessageHash, recoverEthereumAddress, signDigest } from '../../../../shared/ethereum/crypto.ts';
 import { physicalCrateArtworkIds, ethereumHexQuantity, ethereumItemKind, ethereumMetadataTokenId, type EthereumInventoryItem, type EthereumMetadata } from '../../../../shared/ethereum/protocol.ts';
+import { saveEthereumProfileAddress } from '../src/ethereumProfileStore.ts';
 import { handleEthereumRequest } from '../src/ethereumHandler.ts';
 import { reconcileEthereum111k } from '../src/ethereumReconciliation.ts';
 import { cleanupEthereumAuth } from '../src/ethereumAuth.ts';
@@ -66,6 +67,7 @@ function fixture(controlActive = true) {
   ops.exec(readFileSync('cloud/workers/api/ops-migrations/0011_ethereum_reveal_retirement.sql', 'utf8'));
   ops.exec(readFileSync('cloud/workers/api/ops-migrations/0012_ethereum_reveal_catalog_updates.sql', 'utf8'));
   ops.exec(readFileSync('cloud/workers/api/ops-migrations/0010_ethereum_profile_address_guards.sql', 'utf8'));
+  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0022_ethereum_profile_networks.sql', 'utf8'));
   const registerDeployment = (chainId = 31337, contractAddress = CONTRACT, state: EthereumRevealDeployment['state'] = 'active') => {
     const id = `test-${chainId}-${contractAddress.slice(2, 10)}`;
     ops.prepare(`INSERT INTO ethereum_reveal_deployments
@@ -351,14 +353,32 @@ test('Ethereum address conflicts return the existing error contract without chan
   const authentication = await f.session();
   await f.saveAddress(authentication.token);
   await f.saveAddress(authentication.token);
-  const before = f.ops.prepare('SELECT * FROM ethereum_profiles WHERE wallet = ?').get(WALLET);
+  const before = f.ops.prepare('SELECT * FROM ethereum_network_profiles WHERE chain_id = 31337 AND wallet = ?').get(WALLET);
   const response = await f.request<{ error: { code: string; message: string } }>(paths.addresses, {
     id: ADDRESS_ID, encrypted: 'changed-address', country: 'Canada', hint: 'CA', email: 'replacement@example.com',
   }, authentication.token);
   assert.equal(response.response.status, 409);
   assert.equal(response.body.error.code, 'failed-precondition');
   assert.equal(response.body.error.message, 'This saved address cannot be changed. Save a new address instead.');
-  assert.deepEqual(f.ops.prepare('SELECT * FROM ethereum_profiles WHERE wallet = ?').get(WALLET), before);
+  assert.deepEqual(f.ops.prepare('SELECT * FROM ethereum_network_profiles WHERE chain_id = 31337 AND wallet = ?').get(WALLET), before);
+});
+
+test('111k delivery and checkout preparation cannot use a saved address from another network', async t => {
+  const f = fixture();
+  t.after(f.close);
+  const authentication = await f.session();
+  await saveEthereumProfileAddress(f.env.OPS_DB, 1, { wallet: WALLET, id: ADDRESS_ID, encrypted: 'mainnet-ciphertext',
+    country: 'United States', hint: 'Mainnet address', email: 'mainnet@example.com', createdAtMs: NOW, updatedAtMs: NOW });
+  const delivery = await f.request(paths.deliveryPrepare,
+    { tokenIds: ['111112'], addressId: ADDRESS_ID, requestId: REQUEST_ID }, authentication.token);
+  assert.equal(delivery.response.status, 404);
+  assert.match((delivery.body.error as { message: string }).message, /address/i);
+  const { checkout } = await draftCheckout(f);
+  const prepared = await f.request(checkoutPaths.prepare,
+    { checkoutId: checkout.checkoutId, addressId: ADDRESS_ID }, authentication.token);
+  assert.equal(prepared.response.status, 404);
+  assert.match((prepared.body.error as { message: string }).message, /address/i);
+  assert.equal(f.commerce.database.prepare('SELECT COUNT(*) AS n FROM ethereum_delivery_quotes').get()!.n, 0);
 });
 
 function readContext(f: ReturnType<typeof fixture>, providerFetch = f.providerFetch): EthereumContext {

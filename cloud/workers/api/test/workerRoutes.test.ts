@@ -114,6 +114,9 @@ const EXPECTED_EXACT_ROUTES = [
   ['/ethereum/dmx-sale/inventory', 'ethereum', true, 'skip', false, 'profile', '/ethereum/dmx-sale/inventory'],
   ['/ethereum/dmx-sale/mainnet/config', 'ethereum', true, 'skip', false, 'profile', '/ethereum/dmx-sale/mainnet/config'],
   ['/ethereum/dmx-sale/mainnet/inventory', 'ethereum', true, 'skip', false, 'profile', '/ethereum/dmx-sale/mainnet/inventory'],
+  ['/ethereum/dmx/redemption/prepare', 'ethereum', true, 'skip', true, 'profile', '/ethereum/dmx/redemption/prepare'],
+  ['/ethereum/dmx/redemption/confirm', 'ethereum', true, 'skip', true, 'profile', '/ethereum/dmx/redemption/confirm'],
+  ['/ethereum/dmx/redemption/status', 'ethereum', true, 'skip', false, 'profile', '/ethereum/dmx/redemption/status'],
 ] satisfies readonly ExpectedExactRoute[];
 
 function routeContract(pathname: string) {

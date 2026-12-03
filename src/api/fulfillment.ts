@@ -31,7 +31,9 @@ import {
   type AuthenticatedApiCall,
 } from './transport';
 import { hasExactKeys, hasExactRequiredAndOptionalKeys, isRecord } from './validation';
-import { dmxStripeChainIdForDropId, isDmxStripeDropId, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeAllocation } from '../../shared/ethereum/dmxStripe';
+import { isDmxStripeDropId, DMX_STRIPE_FULFILLMENT_MODE } from '../../shared/ethereum/dmxStripe';
+import { parseDmxFulfillmentProof } from '../../shared/ethereum/dmxFulfillment';
+import { DMX_REDEMPTION_DELIVERY_ORDER_SOURCE } from '../../shared/fulfillmentSources';
 
 export function parseFulfillmentShipStationAddressCorrectionDetails(
   value: unknown,
@@ -479,15 +481,17 @@ export function addFulfillmentOrderToShipStationRequestPayload(
 }
 
 function validDmxFulfillmentOrder(order: Record<string, unknown>): boolean {
-  if (!isDmxStripeDropId(order.dropId)) return order.dmx === undefined && order.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE;
-  const allocation = parseDmxStripeAllocation(order.dmx);
-  return order.source === 'stripe_offchain' && order.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE && allocation !== null &&
-    allocation.chainId === dmxStripeChainIdForDropId(order.dropId) &&
+  if (!isDmxStripeDropId(order.dropId)) return order.dmx === undefined && order.dmxRedemption === undefined &&
+    order.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE && order.source !== DMX_REDEMPTION_DELIVERY_ORDER_SOURCE;
+  const evidence = parseDmxFulfillmentProof(order, order.dropId);
+  return evidence !== null &&
     Array.isArray(order.looseDudes) && Array.isArray(order.boxes) && order.boxes.length === 0 &&
     Array.isArray(order.cardClaims) && order.cardClaims.length === 0 &&
     (order.relics === undefined || Array.isArray(order.relics) && order.relics.length === 0) &&
-    order.looseDudes.length === allocation.cardIds.length && new Set(order.looseDudes).size === order.looseDudes.length &&
-    order.looseDudes.every(id => typeof id === 'number' && allocation.cardIds.includes(id));
+    order.looseDudes.length === evidence.proof.cardIds.length && new Set(order.looseDudes).size === order.looseDudes.length &&
+    order.looseDudes.every(id => typeof id === 'number' && evidence.proof.cardIds.includes(id)) &&
+    (evidence.kind !== 'redemption' || isRecord(order.ethereumTransaction) &&
+      order.ethereumTransaction.chainId === evidence.proof.chainId && order.ethereumTransaction.hash === evidence.proof.transactionHash);
 }
 
 export function createFulfillmentApiClient(
@@ -512,9 +516,10 @@ export function createFulfillmentApiClient(
       typeof order.status === 'string' &&
       validDmxFulfillmentOrder(order) &&
       (order.ethereumTransaction === undefined ||
-        order.source === 'ethereum' && isRecord(order.ethereumTransaction) &&
+        (order.source === 'ethereum' || order.source === DMX_REDEMPTION_DELIVERY_ORDER_SOURCE) && isRecord(order.ethereumTransaction) &&
         hasExactKeys(order.ethereumTransaction, ['chainId', 'hash']) &&
-        (order.ethereumTransaction.chainId === 11155111 || order.ethereumTransaction.chainId === 31337) &&
+        (order.ethereumTransaction.chainId === 11155111 || order.ethereumTransaction.chainId === 31337 ||
+          order.source === DMX_REDEMPTION_DELIVERY_ORDER_SOURCE && order.ethereumTransaction.chainId === 1) &&
         typeof order.ethereumTransaction.hash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(order.ethereumTransaction.hash)) &&
       (order.buyerOrderShippedEmailState === undefined ||
         order.buyerOrderShippedEmailState === 'pending' ||

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {keccak256, parseTransaction, recoverTransactionAddress, toHex} from 'viem';
-import {canonicalAttempt, inspectAttempts, readAttempts, waitForWinner} from './releaseRecovery.mjs';
+import {canonicalAttempt, readAttempts, waitForWinner} from './releaseRecovery.mjs';
 
 export const mainnetGasCap = 16_777_216n;
 export const mainnetCreationGasCap = 32_000_000n;
@@ -145,4 +145,4 @@ export async function checkMainnetOffer(client, admin, step, data) {
   return simulation;
 }
 
-export {readAttempts, inspectAttempts};
+export {readAttempts};

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { WalletContextState } from '@solana/wallet-adapter-react';
+import type { useMiNoteEthereumWallet } from '../../hooks/useMiNoteEthereumWallet';
 import type { useSolanaAuth } from '../../hooks/useSolanaAuth';
 import { readStaffWalletSession, subscribeStaffWalletSession } from '../../lib/staffWalletSession';
 import { useMainnetSolBalance } from './useMainnetSolBalance';
@@ -14,6 +15,8 @@ type HeaderWalletOptions = {
   joinPendingSignIn?: (request?: { signal?: AbortSignal }) => Promise<boolean> | null;
   signInPending?: boolean;
   mutationPending?: boolean;
+  ethereumWallet?: ReturnType<typeof useMiNoteEthereumWallet>;
+  ethereumMutationPending?: boolean;
   suspended?: boolean;
   walletModalVisible?: boolean;
   scopeKey?: string;
@@ -26,8 +29,22 @@ type HeaderWalletOptions = {
 export type HeaderWallet = {
   address: string | undefined;
   open: boolean;
-  status: 'loading' | 'connecting' | 'signing-in' | 'account' | 'error';
+  status: 'loading' | 'connecting' | 'signing-in' | 'account' | 'error' | 'disconnected';
+  connect?: () => void;
+  connectDisabled?: boolean;
+  needsSignIn?: boolean;
+  ethereum?: {
+    address: string | null;
+    status: ReturnType<typeof useMiNoteEthereumWallet>['status'];
+    error: string | null;
+    connectDisabled: boolean;
+    disconnectDisabled: boolean;
+    connect: () => void;
+    disconnect: () => void;
+  };
+  ownsEthereumConnection?: boolean;
   loadingError: string | null;
+  loadingRetryPending?: boolean;
   buttonDisabled: boolean;
   disconnectDisabled: boolean;
   disconnecting: boolean;
@@ -47,6 +64,7 @@ type OpenIntent = {
   signal: AbortSignal;
   scopeKey: string | undefined;
   signInCompleted: boolean;
+  signInRequested: boolean;
   ownsPicker: boolean;
   observedExternalSignIn: boolean;
 };
@@ -74,6 +92,8 @@ export function useHeaderWallet(options: HeaderWalletOptions): HeaderWallet {
   const openRef = useRef(false);
   const openIntent = useRef<OpenIntent | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [ownsEthereumConnection, setOwnsEthereumConnection] = useState(false);
+  const ethereumConnection = useRef(false);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
@@ -83,11 +103,16 @@ export function useHeaderWallet(options: HeaderWalletOptions): HeaderWallet {
   const disconnectFlight = useRef<Promise<void> | null>(null);
   const disconnectAttempt = useRef<DisconnectAttempt | null>(null);
   const authenticatedAddress = options.auth.authenticated ? options.auth.sessionWallet || undefined : undefined;
-  const validatedAddress = options.auth.sessionResolution === 'settled' ? authenticatedAddress : undefined;
   const connectedAddress = options.wallet.connected ? options.wallet.publicKey?.toBase58() : undefined;
-  const address = disconnectAttempt.current?.address ?? validatedAddress;
-  const balance = useMainnetSolBalance(validatedAddress,
-    open && !options.suspended && !options.walletModalVisible && !disconnectAttempt.current);
+  const validatedAddress = options.auth.sessionResolution === 'settled' &&
+    (!options.ethereumWallet || !connectedAddress || connectedAddress === authenticatedAddress) ? authenticatedAddress : undefined;
+  const accountAddress = validatedAddress ?? (options.ethereumWallet ? connectedAddress : undefined);
+  const address = disconnectAttempt.current?.address ?? accountAddress;
+  const ethereumPending = options.ethereumWallet?.status === 'choosing' || options.ethereumWallet?.status === 'connecting';
+  const externalEthereumPending = ethereumPending && !ownsEthereumConnection;
+  const ethereumPickerVisible = options.ethereumWallet?.status === 'choosing';
+  const balance = useMainnetSolBalance(accountAddress,
+    open && !options.suspended && !options.walletModalVisible && !ethereumPickerVisible && !disconnectAttempt.current);
   const balanceRef = useRef(balance);
   balanceRef.current = balance;
 
@@ -99,16 +124,26 @@ export function useHeaderWallet(options: HeaderWalletOptions): HeaderWallet {
   const cancelOpenIntent = useCallback(() => {
     const intent = openIntent.current;
     openIntent.current = null;
+    retryFlight.current = null;
+    if (mounted.current) {
+      setRetrying(false);
+      setRetryError(null);
+    }
     intent?.controller.abort();
+  }, []);
+
+  const cancelEthereumConnection = useCallback(() => {
+    if (!ethereumConnection.current) return;
+    ethereumConnection.current = false;
+    latest.current.ethereumWallet?.cancel();
+    if (mounted.current) setOwnsEthereumConnection(false);
   }, []);
 
   const close = useCallback(() => {
     cancelOpenIntent();
-    retryFlight.current = null;
+    cancelEthereumConnection();
     setOpen(false);
-    setRetrying(false);
-    setRetryError(null);
-  }, [cancelOpenIntent, setOpen]);
+  }, [cancelEthereumConnection, cancelOpenIntent, setOpen]);
 
   useEffect(() => {
     mounted.current = true;
@@ -117,9 +152,10 @@ export function useHeaderWallet(options: HeaderWalletOptions): HeaderWallet {
       mounted.current = false;
       openRef.current = false;
       cancelOpenIntent();
+      cancelEthereumConnection();
       window.removeEventListener('pagehide', close);
     };
-  }, [cancelOpenIntent, close]);
+  }, [cancelEthereumConnection, cancelOpenIntent, close]);
 
   const isCurrentIntent = useCallback((intent: OpenIntent) => mounted.current &&
     openIntent.current === intent && openRef.current && !intent.controller.signal.aborted &&
@@ -154,6 +190,7 @@ export function useHeaderWallet(options: HeaderWalletOptions): HeaderWallet {
     disconnectAttempt.current = null;
     setDisconnectError(null);
     const intent = openIntent.current;
+    if (latest.current.ethereumWallet && !attempt && !intent?.signInRequested) return;
     if (!attempt && intent && isCurrentIntent(intent) &&
       (!previous.authenticatedAddress || previous.authenticatedAddress === authenticatedAddress) &&
       (!previous.connectedAddress || previous.connectedAddress === connectedAddress) &&
@@ -178,10 +215,15 @@ export function useHeaderWallet(options: HeaderWalletOptions): HeaderWallet {
         invalidateAttempt();
       }
     }
-    if (openIntent.current && openIntent.current.signal !== signal) close();
+    const intent = openIntent.current;
+    if (intent && intent.signal !== signal) {
+      if (latest.current.ethereumWallet && !intent.signInRequested) intent.signal = signal;
+      else close();
+    }
     const onAbort = () => {
       const operation = disconnectAttempt.current;
       if (!operation || operation.intentSignal !== signal) {
+        if (latest.current.ethereumWallet && !openIntent.current?.signInRequested) return;
         close();
         return;
       }
@@ -202,12 +244,20 @@ export function useHeaderWallet(options: HeaderWalletOptions): HeaderWallet {
   useLayoutEffect(() => { close(); }, [close, options.scopeKey]);
   useLayoutEffect(() => {
     const intent = openIntent.current;
-    if (options.suspended || options.walletModalVisible && (!intent?.ownsPicker || intent.signInCompleted)) close();
-  }, [close, options.suspended, options.walletModalVisible]);
+    if (options.suspended || externalEthereumPending || options.walletModalVisible && (!intent?.ownsPicker || intent.signInCompleted)) close();
+  }, [close, externalEthereumPending, options.suspended, options.walletModalVisible]);
+
+  useEffect(() => {
+    if (ethereumConnection.current && !ethereumPending) {
+      ethereumConnection.current = false;
+      setOwnsEthereumConnection(false);
+    }
+  }, [ethereumPending]);
 
   const activate = useCallback(async () => {
     const current = latest.current;
-    if (!mounted.current || current.suspended || current.walletModalVisible) return;
+    if (!mounted.current || current.suspended || current.walletModalVisible ||
+      (current.ethereumWallet?.status === 'choosing' || current.ethereumWallet?.status === 'connecting') && !ethereumConnection.current) return;
     if (openRef.current) {
       close();
       return;
@@ -215,7 +265,7 @@ export function useHeaderWallet(options: HeaderWalletOptions): HeaderWallet {
     if (!disconnectAttempt.current) {
       openIntent.current = {
         controller: new AbortController(), signal: current.auth.intentCancellationSignal,
-        scopeKey: current.scopeKey, signInCompleted: false,
+        scopeKey: current.scopeKey, signInCompleted: false, signInRequested: !current.ethereumWallet,
         ownsPicker: false,
         observedExternalSignIn: Boolean(current.signInPending),
       };
@@ -224,15 +274,32 @@ export function useHeaderWallet(options: HeaderWalletOptions): HeaderWallet {
     current.onBeforeOpen?.();
   }, [close, setOpen]);
 
+  const connect = useCallback(() => {
+    const current = latest.current;
+    if (!mounted.current || !openRef.current || current.suspended || current.walletModalVisible ||
+      current.mutationPending || current.wallet.connecting || current.wallet.disconnecting ||
+      current.auth.sessionResolution !== 'settled' || disconnectFlight.current || signInFlight.current || ethereumConnection.current) return;
+    cancelOpenIntent();
+    openIntent.current = {
+      controller: new AbortController(), signal: current.auth.intentCancellationSignal,
+      scopeKey: current.scopeKey, signInCompleted: false, signInRequested: true,
+      ownsPicker: false, observedExternalSignIn: Boolean(current.signInPending),
+    };
+    setSigningIn(true);
+  }, [cancelOpenIntent]);
+
   useEffect(() => {
     const intent = openIntent.current;
-    if (!intent || !isCurrentIntent(intent) || options.walletModalVisible || signInFlight.current) return;
+    if (!intent?.signInRequested || !isCurrentIntent(intent) || options.walletModalVisible || signInFlight.current) return;
     if (validatedAddress) {
+      intent.signInCompleted = true;
+      if (options.ethereumWallet) intent.signInRequested = false;
+      if (signingIn) setSigningIn(false);
       if (retryError) setRetryError(null);
       return;
     }
     if (intent.signInCompleted) {
-      close();
+      if (!options.ethereumWallet) close();
       return;
     }
     const pendingSignIn = options.joinPendingSignIn?.({ signal: intent.controller.signal });
@@ -254,14 +321,16 @@ export function useHeaderWallet(options: HeaderWalletOptions): HeaderWallet {
         const signedIn = await (pendingSignIn ?? latest.current.signIn({ signal: intent.controller.signal }));
         if (!isCurrentIntent(intent)) return;
         intent.signInCompleted = true;
-        if (!signedIn) close();
+        if (!signedIn && !latest.current.ethereumWallet) close();
       } catch (error) {
         if (!isCurrentIntent(intent)) return;
         latest.current.showToast(error instanceof Error ? error.message : 'Unable to sign in. Please try again.');
-        close();
+        intent.signInCompleted = true;
+        if (!latest.current.ethereumWallet) close();
       } finally {
         if (signInFlight.current === intent) {
           signInFlight.current = null;
+          if (latest.current.ethereumWallet && openIntent.current === intent) intent.signInRequested = false;
           if (mounted.current) setSigningIn(false);
         }
       }
@@ -293,7 +362,8 @@ export function useHeaderWallet(options: HeaderWalletOptions): HeaderWallet {
     if (discardReplacedStaffSession()) return Promise.resolve();
     const current = latest.current;
     if (current.suspended || current.walletModalVisible || current.mutationPending || current.wallet.connecting ||
-      current.wallet.disconnecting || signInFlight.current || current.signInPending) {
+      current.wallet.disconnecting || signInFlight.current || current.signInPending ||
+      current.ethereumWallet?.status === 'choosing' || current.ethereumWallet?.status === 'connecting') {
       return Promise.resolve();
     }
     let attempt = disconnectAttempt.current;
@@ -302,12 +372,13 @@ export function useHeaderWallet(options: HeaderWalletOptions): HeaderWallet {
       attempt = null;
     }
     if (!attempt) {
-      const accountAddress = current.auth.authenticated ? current.auth.sessionWallet : null;
+      const accountAddress = current.ethereumWallet && current.wallet.connected ? current.wallet.publicKey?.toBase58()
+        : current.auth.authenticated ? current.auth.sessionWallet : null;
       if (!accountAddress) return Promise.resolve();
       attempt = {
         address: accountAddress,
         balanceLamports: balanceRef.current.lamports,
-        sessionPending: true,
+        sessionPending: Boolean(current.auth.authenticated),
         walletPending: Boolean(current.wallet.connected || current.wallet.wallet),
         adapter: current.wallet.wallet,
         connectedAddress: current.wallet.publicKey?.toBase58(),
@@ -366,7 +437,15 @@ export function useHeaderWallet(options: HeaderWalletOptions): HeaderWallet {
       if (!operation.sessionPending && !operation.walletPending) {
         disconnectAttempt.current = null;
         setDisconnectError(null);
-        close();
+        const active = latest.current;
+        if (!active.ethereumWallet) close();
+        else if (openRef.current) {
+          openIntent.current = {
+            controller: new AbortController(), signal: active.auth.intentCancellationSignal,
+            scopeKey: active.scopeKey, signInCompleted: false, signInRequested: false,
+            ownsPicker: false, observedExternalSignIn: Boolean(active.signInPending),
+          };
+        }
         return;
       }
       setDisconnectError(operation.sessionPending && operation.walletPending
@@ -386,20 +465,60 @@ export function useHeaderWallet(options: HeaderWalletOptions): HeaderWallet {
     return promise;
   }, [cancelOpenIntent, close, discardReplacedStaffSession, setOpen]);
 
+  const ethereumConnect = useCallback(() => {
+    const current = latest.current;
+    const ethereum = current.ethereumWallet;
+    if (!mounted.current || !openRef.current || !ethereum?.ready || ethereum.status !== 'disconnected' ||
+      current.suspended || current.walletModalVisible || current.ethereumMutationPending ||
+      current.wallet.connecting || current.wallet.disconnecting || current.signInPending || signInFlight.current || disconnectFlight.current) return;
+    ethereumConnection.current = true;
+    setOwnsEthereumConnection(true);
+    ethereum.connect();
+  }, []);
+
+  const ethereumDisconnect = useCallback(() => {
+    const current = latest.current;
+    const ethereum = current.ethereumWallet;
+    if (!mounted.current || !ethereum || ethereum.status !== 'connected' || current.suspended ||
+      current.walletModalVisible || current.ethereumMutationPending || current.signInPending ||
+      current.wallet.connecting || current.wallet.disconnecting || signInFlight.current || disconnectFlight.current) return;
+    ethereum.disconnect();
+  }, []);
+
   const loadingError = options.auth.sessionResolution !== 'settled' ? options.auth.error || retryError : null;
   const connecting = options.wallet.connecting || (signingIn || options.signInPending) && !connectedAddress;
   const status = address ? 'account'
     : connecting ? 'connecting'
       : signingIn || options.signInPending ? 'signing-in'
-        : loadingError && !retrying ? 'error' : 'loading';
+        : loadingError && !retrying ? 'error'
+          : options.auth.sessionResolution === 'settled' && options.ethereumWallet ? 'disconnected' : 'loading';
 
   return {
     address,
-    open: Boolean(open && !options.suspended && !options.walletModalVisible),
+    open: Boolean(open && !options.suspended && !options.walletModalVisible && !ethereumPickerVisible && !externalEthereumPending),
+    connect,
+    connectDisabled: Boolean(options.suspended || options.walletModalVisible || options.mutationPending ||
+      options.wallet.connecting || options.wallet.disconnecting || options.signInPending || signingIn || disconnecting || ethereumPending ||
+      options.auth.sessionResolution !== 'settled'),
+    needsSignIn: Boolean(address && !validatedAddress && !disconnectAttempt.current),
+    ownsEthereumConnection,
+    ethereum: options.ethereumWallet ? {
+      address: options.ethereumWallet.address,
+      status: options.ethereumWallet.status,
+      error: options.ethereumWallet.error,
+      connectDisabled: Boolean(!options.ethereumWallet.ready || options.ethereumWallet.status !== 'disconnected' ||
+        options.suspended || options.walletModalVisible || options.ethereumMutationPending ||
+        options.wallet.connecting || options.wallet.disconnecting || options.signInPending || signingIn || disconnecting),
+      disconnectDisabled: Boolean(options.ethereumWallet.status !== 'connected' || options.suspended || options.walletModalVisible ||
+        options.ethereumMutationPending || options.wallet.connecting || options.wallet.disconnecting ||
+        options.signInPending || signingIn || disconnecting),
+      connect: ethereumConnect, disconnect: ethereumDisconnect,
+    } : undefined,
     status,
     loadingError,
-    buttonDisabled: Boolean(options.suspended || options.walletModalVisible),
-    disconnectDisabled: Boolean(options.mutationPending || options.suspended || options.walletModalVisible || options.wallet.connecting ||
+    loadingRetryPending: retrying,
+    buttonDisabled: Boolean(options.suspended || options.walletModalVisible || ethereumPickerVisible || externalEthereumPending),
+    disconnectDisabled: Boolean(options.mutationPending || ethereumPending || options.suspended || options.walletModalVisible || options.wallet.connecting ||
       options.wallet.disconnecting || options.signInPending || signingIn || disconnecting),
     disconnecting,
     disconnectError,

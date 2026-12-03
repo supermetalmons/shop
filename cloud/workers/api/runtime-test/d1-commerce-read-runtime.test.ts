@@ -363,6 +363,9 @@ test('commerce repository reads and transaction guards run through the real D1 r
       '0046_frozen_commerce_metadata_cleanup.sql',
       '0047_ethereum_delivery_routing.sql',
       '0048_ethereum_retirement_fence.sql',
+      '0049_dmx_redemptions.sql',
+      '0050_dmx_redemption_delivery_lookup.sql',
+      '0051_dmx_redemption_state_lookup.sql',
     ]);
     assert.deepEqual(
       await env.COMMERCE_DB.prepare(`SELECT authority_state, revision, documents_revision, paused_at_ms

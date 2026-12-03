@@ -42,19 +42,19 @@ export async function saveProfileAddress(
   db: D1Database,
   address: D1ProfileAddress,
   storage: {
-    profileTable: 'profiles' | 'ethereum_profiles';
     insertAddress: (db: D1Database, address: D1ProfileAddress) => D1PreparedStatement;
-  },
+  } & ({ profileTable: 'profiles' | 'ethereum_profiles' } | { profileTable: 'ethereum_network_profiles'; chainId: number }),
   signal?: AbortSignal,
 ): Promise<ProfileAddress> {
   signal?.throwIfAborted();
   const saved = parseProfileAddress(address);
   const table = storage.profileTable;
+  const chain = storage.profileTable === 'ethereum_network_profiles' ? [storage.chainId] : [];
   try {
     await runD1Write(signal, () => db.batch([
-      db.prepare(`INSERT INTO ${table} (wallet, email, created_at_ms, updated_at_ms)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT (wallet) DO UPDATE SET
+      db.prepare(`INSERT INTO ${table} (${chain.length ? 'chain_id, ' : ''}wallet, email, created_at_ms, updated_at_ms)
+        VALUES (${chain.length ? '?, ' : ''}?, ?, ?, ?)
+        ON CONFLICT (${chain.length ? 'chain_id, ' : ''}wallet) DO UPDATE SET
           email = CASE
             WHEN excluded.email IS NOT NULL AND (
               ${table}.email IS NULL OR excluded.updated_at_ms >= ${table}.updated_at_ms
@@ -64,7 +64,7 @@ export async function saveProfileAddress(
             WHEN excluded.email IS NULL THEN ${table}.updated_at_ms
             WHEN ${table}.email IS NULL THEN excluded.updated_at_ms
             ELSE MAX(${table}.updated_at_ms, excluded.updated_at_ms) END`)
-        .bind(address.wallet, saved.email ?? null, address.createdAtMs, address.updatedAtMs),
+        .bind(...chain, address.wallet, saved.email ?? null, address.createdAtMs, address.updatedAtMs),
       storage.insertAddress(db, { ...address, ...saved }),
     ]));
   } catch (error) {

@@ -87,7 +87,7 @@ export function CheckoutPageContent({ wallet, ...location }: CheckoutLocation & 
                   onClick={() => wallet.selectWallet(candidate)}>{icon ? <img src={icon} alt="" /> : null}{candidate.info.name}</button>;
               })}
               {!wallet.wallets.length ? <p className="muted small">No Ethereum wallet found. Open this page in your wallet’s browser or install a wallet extension.</p> : null}
-              <button type="button" className="ghost" onClick={wallet.cancel}>Cancel wallet selection</button>
+              <button type="button" className="ghost" onClick={() => wallet.cancel()}>Cancel wallet selection</button>
             </div> : <div className="shipping-checkout__actions">
               <button type="button" className="ghost" onClick={wallet.address ? wallet.chooseWallet : wallet.connect}
                 disabled={Boolean(model.busy) || walletBusy}>{walletBusy ? 'Connecting…' : wallet.address ? 'Change wallet' : 'Connect wallet'}</button>

@@ -393,7 +393,7 @@ for (const network of ['sepolia', 'mainnet']) {
       '--metadata-directory', m.directory, ...(network === 'mainnet'
         ? ['--deployer', mainnetRoles.deployer, '--admin', mainnetRoles.admin, '--maximum-fee-wei', mainnetRoles.feeCeilingWei] : [])];
     await main(args);
-    assert.equal(cdn.reads.size, 1555);
+    assert.equal(cdn.reads.size, m.publication.objectCount);
     const manifest = f.read('manifest.json');
     assert.equal(manifest.contractName, 'DMXOffchainRenderer');
     assert.equal(manifest.constructorArgs, '0x');
@@ -429,7 +429,7 @@ for (const contractName of ['DMXOffchainRenderer', 'TarotCards']) {
     assert.equal(fs.existsSync(path.join(f.directory, 'manifest.json')), false);
     cdn.unavailable = null;
     await prepare();
-    assert.equal(cdn.reads.size, 1555);
+    assert.equal(cdn.reads.size, metadata.publication.objectCount);
     const frozen = fs.readFileSync(path.join(f.directory, 'manifest.json'), 'utf8');
     cdn.unavailable = '1000000.json';
     for (const command of ['sign', 'broadcast', 'verify']) {

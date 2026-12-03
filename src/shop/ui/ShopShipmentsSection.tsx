@@ -3,10 +3,6 @@ import {
   useCallback
 } from 'react';
 import {
-  normalizeOptionalFulfillmentTrackingCode,
-  resolveFulfillmentTrackingHref
-} from '../../../shared/fulfillmentTracking.ts';
-import {
   getFrontendDrop,
   isDropFamily,
   type FrontendDeploymentConfig
@@ -33,14 +29,14 @@ import { getInventoryRevealRect } from '../../lib/inventoryMediaRect';
 import {
   DeliveryOrderSummary
 } from '../../types';
-import { displayOrderStatus, formatOrderDate, shouldShowDeliveryTrackingCode } from '../account/display';
 import { FigureTileImage } from '../inventory/media';
 import { getRenderedImagePreview } from '../reveal/layout';
 import type { ShopRevealController } from '../reveal/useShopReveal';
 import type { ShopShipments } from '../account/useShopShipments';
 import { ShipmentHistoryContinuation } from './ShipmentHistoryContinuation';
+import { ShopShipmentList } from './ShopShipmentList';
 import { isDmxStripeDropId } from '../../../shared/ethereum/dmxStripe';
-import { dmxFulfillmentCardImage, dmxFulfillmentCardLabel, fulfillmentProductForDrop } from '../../../shared/fulfillmentProducts';
+import { dmxFulfillmentCardImage, dmxFulfillmentCardLabel } from '../../../shared/fulfillmentProducts';
 
 type ShopShipmentsSectionProps = Pick<ShopRevealController,
   'openClearCardModelViewer'
@@ -58,6 +54,7 @@ type ShopShipmentsSectionProps = Pick<ShopRevealController,
   shipmentsEmptyContent: ReactNode;
   figureMetadataByKey: Record<string, FigureMetadataRecord>;
   getDropContent: (dropId?: string) => ReturnType<typeof resolveDropContent>;
+  embedded?: boolean;
 };
 export function ShopShipmentsSection({
   openClearCardModelViewer,
@@ -74,6 +71,7 @@ export function ShopShipmentsSection({
   shipmentsEmptyContent,
   figureMetadataByKey,
   getDropContent,
+  embedded = false,
 }: ShopShipmentsSectionProps) {
   const renderShipmentItems = useCallback(
     (order: DeliveryOrderSummary) => {
@@ -238,10 +236,7 @@ export function ShopShipmentsSection({
       usesInteractiveCardPackRevealForDropId,
     ],
   );
-  return (<section className="app-section shipments-section">
-    <div className="app-section__head">
-      <div className="app-section__title">Shipments</div>
-    </div>
+  const content = <>
     {shipmentsSectionReady ? (
       deliveryOrders.length ? (
         <>
@@ -250,44 +245,8 @@ export function ShopShipmentsSection({
               {shipmentsRetainedError}
             </div>
           ) : null}
-          <div className="delivery-list">
-            {deliveryOrders.map((order) => {
-              const trackingCode = shouldShowDeliveryTrackingCode(order)
-                ? normalizeOptionalFulfillmentTrackingCode(order.fulfillmentTrackingCode)
-                : '';
-              const trackingHref = resolveFulfillmentTrackingHref(trackingCode);
-              return (
-                <div key={`${order.dropId}:${order.deliveryId}`} className="delivery-row">
-                  <div className="delivery-row__head">
-                    <div>
-                      <div className="delivery-row__title">
-                        {dropById.get(order.dropId)?.displayName || dropById.get(order.dropId)?.collectionName ||
-                          fulfillmentProductForDrop(order.dropId)?.displayName || order.dropId}
-                      </div>
-                      <div className="muted small">{formatOrderDate(order)}</div>
-                    </div>
-                    <div className="delivery-status">
-                      <div>{displayOrderStatus(order)}</div>
-                      {trackingCode ? (
-                        trackingHref ? (
-                          <a className="tracking-link small" href={trackingHref} target="_blank" rel="noopener noreferrer">
-                            Tracking
-                          </a>
-                        ) : (
-                          <div className="tracking-code-readout mono small">{trackingCode}</div>
-                        )
-                      ) : null}
-                    </div>
-                  </div>
-                  {order.items.length ? (
-                    renderShipmentItems(order)
-                  ) : (
-                    <div className="muted small">Items unavailable.</div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+          <ShopShipmentList orders={deliveryOrders} renderItems={renderShipmentItems}
+            titleForDrop={dropId => dropById.get(dropId)?.displayName || dropById.get(dropId)?.collectionName} />
         </>
       ) : (
         <div
@@ -303,5 +262,9 @@ export function ShopShipmentsSection({
       </div>
     )}
     {shipmentsSectionReady ? <ShipmentHistoryContinuation {...shipmentHistory} /> : null}
-  </section>);
+  </>;
+  return embedded ? content : <section className="app-section shipments-section">
+    <div className="app-section__head"><div className="app-section__title">Shipments</div></div>
+    {content}
+  </section>;
 }

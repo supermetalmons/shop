@@ -1,11 +1,11 @@
-import type { Ethereum111kConfig, EthereumSession } from '../../shared/ethereum/api';
+import type { EthereumAuthScope, EthereumSession } from '../../shared/ethereum/api';
 import { ethereumApi } from './api';
 import { readEthereumSession, saveEthereumSession } from './state';
 import type { ethereumOperation } from './wallet';
 
 export async function authenticateEthereumWallet(
   operation: ReturnType<typeof ethereumOperation>,
-  config: Ethereum111kConfig,
+  config: EthereumAuthScope,
   scope: string,
   onAuthenticated?: (session: EthereumSession) => void,
 ): Promise<EthereumSession> {

@@ -1,0 +1,8 @@
+{
+  "name": "Redemption Receipt #{{cardId}} — {{majorArcana}}",
+  "description": "Receipt for redeemed DMX Card #{{cardId}}.",
+  "image": "https://cdn.lil.org/nft/dmx/receipts/{{cardId}}.png",
+  "attributes": [
+    { "trait_type": "type", "value": "redemption receipt" }
+  ]
+}

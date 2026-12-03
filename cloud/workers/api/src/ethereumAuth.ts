@@ -1,14 +1,15 @@
 import { z } from 'zod';
-import { checksumEthereumAddress } from '../../../../shared/ethereum/crypto.js';
+import { ETHEREUM_AUTH_CHALLENGE_TTL_MS, ethereumSignInMessage } from '../../../../shared/ethereum/signIn.js';
+import { isEthereumAuthScope, type EthereumAuthScope } from '../../../../shared/ethereum/api.js';
+import { DMX_MAINNET_COLLECTION } from '../../../../shared/ethereum/dmxSale.js';
 import { EthereumApiError, readEthereumBody } from './ethereumError.js';
-import { ethereumAddress, type EthereumContext } from './ethereumRuntime.js';
+import { ethereumAddress, ethereumConfig, type EthereumContext, type EthereumRequestContext } from './ethereumRuntime.js';
 import { verifyEthereumPersonalSignature } from './ethereumPersonalSignature.js';
 import { isAllowedProfileOrigin } from './profileReadSupport.js';
 import { matchesSha256Hex, randomSessionSecret, sha256Hex } from './sessionSecrets.js';
 import { cleanupExpiredOpsRecords } from './opsExpiryCleanup.js';
 
 const ETHEREUM_SESSION_HEADER = 'X-Mons-Ethereum-Session';
-const CHALLENGE_TTL_MS = 300_000;
 const SESSION_TTL_MS = 3_600_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TOKEN = /^mons_eth_v1\.([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/;
@@ -52,46 +53,59 @@ export async function limitEthereumRequest(request: Request, context: Pick<Ether
   context.signal.throwIfAborted();
 }
 
-export async function verifyEthereumSession(request: Request, context: EthereumContext): Promise<EthereumSession> {
+function resolveEthereumAuthScope(context: Pick<EthereumRequestContext, 'env'>, input: { chainId: number; dropId: string }) {
+  if (!isEthereumAuthScope(input)) throw new EthereumApiError('invalid-argument', 'Unsupported Ethereum collection or network.');
+  if (input.dropId === '111k_devnet') {
+    const config = ethereumConfig(context.env);
+    if (input.chainId !== config.chainId) throw new EthereumApiError('invalid-argument', 'Connect to the collection test network.');
+    return config;
+  }
+  const contractAddress = ethereumAddress(input.chainId === 1
+    ? context.env.ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS : context.env.ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS);
+  if (input.chainId === 1 && contractAddress !== DMX_MAINNET_COLLECTION) {
+    throw new EthereumApiError('failed-precondition', 'DMX mainnet collection does not match its release.');
+  }
+  return { ...input, contractAddress, enabled: true };
+}
+
+export async function readEthereumSession(request: Request, context: Pick<EthereumRequestContext, 'env' | 'nowMs'>): Promise<EthereumSession> {
   const token = TOKEN.exec(request.headers.get(ETHEREUM_SESSION_HEADER) || '');
   if (!token) throw new EthereumApiError('unauthenticated', 'Verify your Ethereum wallet to continue.');
   const row = await context.env.OPS_DB.prepare('SELECT * FROM ethereum_auth_sessions WHERE session_id = ?')
     .bind(token[1]).first<EthereumSession>();
-  if (!row || row.origin !== ethereumRequestOrigin(request) || row.chain_id !== context.config.chainId ||
-    row.drop_id !== context.config.dropId || row.expires_at_ms <= context.nowMs || !await matchesSha256Hex(token[2], row.secret_hash)) {
+  if (!row || row.origin !== ethereumRequestOrigin(request) || row.expires_at_ms <= context.nowMs || !await matchesSha256Hex(token[2], row.secret_hash)) {
+    throw new EthereumApiError('unauthenticated', 'Verify your Ethereum wallet to continue.');
+  }
+  try { resolveEthereumAuthScope(context, { chainId: row.chain_id, dropId: row.drop_id }); }
+  catch { throw new EthereumApiError('unauthenticated', 'Verify your Ethereum wallet to continue.'); }
+  return row;
+}
+
+export async function verifyEthereumSession(request: Request,
+  context: Pick<EthereumRequestContext, 'env' | 'nowMs'> & { config: EthereumAuthScope }): Promise<EthereumSession> {
+  const row = await readEthereumSession(request, context);
+  if (row.chain_id !== context.config.chainId || row.drop_id !== context.config.dropId) {
     throw new EthereumApiError('unauthenticated', 'Verify your Ethereum wallet to continue.');
   }
   return row;
 }
 
-function signInMessage(args: { wallet: string; chainId: number; origin: string; challengeId: string; nowMs: number }): string {
-  return [
-    `${new URL(args.origin).host} wants you to sign in with your Ethereum account:`,
-    checksumEthereumAddress(args.wallet), '', 'Sign in to the 111K test collection for delivery and receipt claims.', '',
-    `URI: ${args.origin}`, 'Version: 1', `Chain ID: ${args.chainId}`,
-    `Nonce: ${args.challengeId.replaceAll('-', '')}`,
-    `Issued At: ${new Date(args.nowMs).toISOString()}`,
-    `Expiration Time: ${new Date(args.nowMs + CHALLENGE_TTL_MS).toISOString()}`,
-    'Resources:', '- urn:mons:drop:111k_devnet',
-  ].join('\n');
-}
-
-export async function ethereumAuth(request: Request, context: EthereumContext, path: string): Promise<unknown> {
+export async function ethereumAuth(request: Request, context: EthereumRequestContext, path: string): Promise<unknown> {
   const origin = ethereumRequestOrigin(request);
   if (path.endsWith('/challenge')) {
     const body = await readEthereumBody(request, context.signal, z.object({
-      dropId: z.literal('111k_devnet'), address: z.string(), chainId: z.number().int(),
+      dropId: z.enum(['111k_devnet', 'divination_machina_x_testnet', 'divination_machina_x']), address: z.string(), chainId: z.number().int(),
     }).strict());
-    if (body.chainId !== context.config.chainId) throw new EthereumApiError('invalid-argument', 'Connect to the collection test network.');
+    resolveEthereumAuthScope(context, body);
     const wallet = ethereumAddress(body.address);
     await limitEthereumRequest(request, context, 'challenge', context.env.STAFF_AUTH_CHALLENGE_RATE_LIMITER);
     const challengeId = crypto.randomUUID();
-    const message = signInMessage({ wallet, chainId: body.chainId, origin, challengeId, nowMs: context.nowMs });
+    const message = ethereumSignInMessage({ wallet, chainId: body.chainId, dropId: body.dropId, origin, challengeId, nowMs: context.nowMs });
     await context.env.OPS_DB.prepare(`INSERT INTO ethereum_auth_challenges
       (challenge_id, wallet, chain_id, drop_id, origin, message, issued_at_ms, expires_at_ms)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(challengeId, wallet, body.chainId, body.dropId, origin,
-      message, context.nowMs, context.nowMs + CHALLENGE_TTL_MS).run();
-    return { challengeId, message, expiresAtMs: context.nowMs + CHALLENGE_TTL_MS };
+      message, context.nowMs, context.nowMs + ETHEREUM_AUTH_CHALLENGE_TTL_MS).run();
+    return { challengeId, message, expiresAtMs: context.nowMs + ETHEREUM_AUTH_CHALLENGE_TTL_MS };
   }
   if (path.endsWith('/verify')) {
     const body = await readEthereumBody(request, context.signal, z.object({
@@ -100,11 +114,11 @@ export async function ethereumAuth(request: Request, context: EthereumContext, p
     await limitEthereumRequest(request, context, 'verify', context.env.STAFF_AUTH_SESSION_RATE_LIMITER);
     const challenge = await context.env.OPS_DB.prepare('SELECT * FROM ethereum_auth_challenges WHERE challenge_id = ?')
       .bind(body.challengeId).first<Challenge>();
-    if (!challenge || challenge.origin !== origin || challenge.drop_id !== context.config.dropId ||
-      challenge.chain_id !== context.config.chainId || challenge.consumed_at_ms !== null || challenge.expires_at_ms <= context.nowMs) {
+    if (!challenge || challenge.origin !== origin || challenge.consumed_at_ms !== null || challenge.expires_at_ms <= context.nowMs) {
       throw new EthereumApiError('failed-precondition', 'This sign-in request expired or was already used.');
     }
-    if (!await verifyEthereumPersonalSignature(context, challenge.wallet, challenge.message, body.signature)) {
+    const config = resolveEthereumAuthScope(context, { chainId: challenge.chain_id, dropId: challenge.drop_id });
+    if (!await verifyEthereumPersonalSignature({ ...context, config }, challenge.wallet, challenge.message, body.signature)) {
       throw new EthereumApiError('unauthenticated', 'The signature does not match this wallet.');
     }
     const sessionId = crypto.randomUUID();
@@ -126,7 +140,7 @@ export async function ethereumAuth(request: Request, context: EthereumContext, p
       chainId: challenge.chain_id, dropId: challenge.drop_id, expiresAtMs };
   }
   await readEthereumBody(request, context.signal, z.object({}).strict());
-  const session = await verifyEthereumSession(request, context);
+  const session = await readEthereumSession(request, context);
   await context.env.OPS_DB.prepare('DELETE FROM ethereum_auth_sessions WHERE session_id = ?').bind(session.session_id).run();
   return { ok: true };
 }

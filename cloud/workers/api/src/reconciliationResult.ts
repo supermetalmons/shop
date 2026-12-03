@@ -16,7 +16,7 @@ export type ReconciliationOptions = {
   onResult?: (result: ReconciliationResult) => void;
 };
 
-type ReconciliationJob = 'stripe' | 'stripeNotifications' | 'shippedNotifications' | 'packStatus' |
+type ReconciliationJob = 'stripe' | 'stripeNotifications' | 'shippedNotifications' | 'packStatus' | 'dmxRedemptions' |
   'notifications' | 'receiptClaims' | 'receiptClaimNotifications' | 'preorders' | 'ops';
 
 type FailureIdentity = {

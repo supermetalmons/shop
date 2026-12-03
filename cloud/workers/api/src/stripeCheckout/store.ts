@@ -1,5 +1,5 @@
 import { randomInt } from 'crypto';
-import { commerceFieldValue, commerceKeys, type CommerceDocumentKey } from '../commerceRepository.js';
+import { CommerceWriteConflict, commerceFieldValue, commerceKeys, type CommerceDocumentKey } from '../commerceRepository.js';
 import { commerceTimestamp, runCommerceTransaction } from '../commerceTransactions.js';
 import { createDeliveryOrder } from '../deliveryOrderStore.js';
 import {
@@ -503,6 +503,11 @@ export function publishStripeOffchainDeliveryOrder(params: {
     if (checkoutStatus === 'already_fulfilled') {
       const deliveryId = checkout?.fulfillmentDeliveryId;
       return deliveryId ? { deliveryId, checkoutStatus } : { checkoutStatus };
+    }
+
+    if (order.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE &&
+      await tx.isDmxRedemptionOrderIdReserved(order.dmx.chainId, order.dmx.collectionAddress, deliveryId)) {
+      throw new CommerceWriteConflict('already-exists');
     }
 
     const stripeReceiptClaims = order.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE ? [] : metadataIds.map((boxId, index) => ({

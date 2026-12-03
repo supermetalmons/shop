@@ -1,0 +1,195 @@
+{
+  "version": 1,
+  "checkedAt": "2026-12-03T12:41:11.452838+00:00",
+  "previousApplicationEvidence": "application.json",
+  "applications": {
+    "api": "e963c2ac-bd57-4508-b699-3990c0ad6f30",
+    "frontend": "59213257-4381-4d32-be4e-4a13311bfc96"
+  },
+  "frontend": {
+    "storefrontStatus": 200,
+    "entry": "/assets/index-BhejwGqi.js",
+    "bundleStatus": 200,
+    "bytes": 959214,
+    "sha256": "95d142bbe9db1cdae7f465314ff4e8fbea8e1853859552543ad9866945e99876",
+    "liveBytesMatchValidatedBuild": true
+  },
+  "migrationsApplied": {
+    "ops": [
+      "0022_ethereum_profile_networks.sql"
+    ],
+    "commerce": [
+      "0050_dmx_redemption_delivery_lookup.sql",
+      "0051_dmx_redemption_state_lookup.sql"
+    ]
+  },
+  "validation": {
+    "apiTests": {
+      "total": 4164,
+      "initialPassed": 4163,
+      "initialFailed": 1,
+      "isolatedRetry": {
+        "file": "cloud/workers/api/test/ethereumRevealObject.test.ts",
+        "passed": 121,
+        "failed": 0
+      },
+      "note": "The existing 30 ms OPS authorization test hit its deadline under parallel load; the complete file passed in isolation without source changes."
+    },
+    "nativeRuntimeTestsPassed": 101,
+    "frontendTestsPassed": 6499,
+    "dmxToolingTestsPassed": 48,
+    "typeChecksPassed": true,
+    "generatedSchemaChecksPassed": true,
+    "apiBundleAndStartupChecksPassed": true,
+    "browserReleaseScanPassed": true,
+    "deadCodeChecksPassed": true,
+    "fullCommerceAuditPassed": true,
+    "authoritativeCommerceDocuments": 16225,
+    "packStatusAndOpsChecksPassed": true
+  },
+  "live": {
+    "directHealth": {
+      "status": 200,
+      "ok": true
+    },
+    "proxyHealth": {
+      "status": 200,
+      "ok": true
+    },
+    "sepoliaIdentityMatchesSource": true,
+    "mainnetIdentityMatchesSource": true,
+    "mainnetSaleClosed": true,
+    "scheduler": {
+      "observedAt": "2026-12-03T12:40:07.347000+00:00",
+      "outcome": "ok",
+      "jobs": [
+        {
+          "job": "dmxRedemptions",
+          "outcome": "succeeded",
+          "attempted": 0,
+          "completed": 0,
+          "deferred": 0,
+          "skipped": 0,
+          "failed": 0
+        },
+        {
+          "job": "packStatus",
+          "outcome": "succeeded",
+          "attempted": 0,
+          "completed": 0,
+          "deferred": 0,
+          "skipped": 0,
+          "failed": 0
+        },
+        {
+          "job": "shippedNotifications",
+          "outcome": "succeeded",
+          "attempted": 0,
+          "completed": 0,
+          "deferred": 0,
+          "skipped": 0,
+          "failed": 0
+        },
+        {
+          "job": "stripe",
+          "outcome": "succeeded",
+          "attempted": 0,
+          "completed": 0,
+          "deferred": 0,
+          "skipped": 0,
+          "failed": 0
+        },
+        {
+          "job": "notifications",
+          "outcome": "succeeded",
+          "attempted": 0,
+          "completed": 0,
+          "deferred": 0,
+          "skipped": 0,
+          "failed": 0
+        },
+        {
+          "job": "stripeNotifications",
+          "outcome": "succeeded",
+          "attempted": 0,
+          "completed": 0,
+          "deferred": 0,
+          "skipped": 0,
+          "failed": 0
+        },
+        {
+          "job": "preorders",
+          "outcome": "succeeded",
+          "attempted": 0,
+          "completed": 0,
+          "deferred": 0,
+          "skipped": 0,
+          "failed": 0
+        },
+        {
+          "job": "receiptClaims",
+          "outcome": "succeeded",
+          "attempted": 0,
+          "completed": 0,
+          "deferred": 0,
+          "skipped": 0,
+          "failed": 0
+        },
+        {
+          "job": "ops",
+          "outcome": "succeeded",
+          "attempted": 5,
+          "completed": 5,
+          "deferred": 0,
+          "skipped": 0,
+          "failed": 0
+        },
+        {
+          "job": "receiptClaimNotifications",
+          "outcome": "succeeded",
+          "attempted": 0,
+          "completed": 0,
+          "deferred": 0,
+          "skipped": 0,
+          "failed": 0
+        },
+        {
+          "job": "ethereum",
+          "outcome": "succeeded",
+          "attempted": 0,
+          "completed": 0,
+          "deferred": 0,
+          "skipped": 0,
+          "failed": 0
+        },
+        {
+          "job": "ethereumReveal",
+          "outcome": "succeeded",
+          "attempted": 2,
+          "completed": 2,
+          "deferred": 0,
+          "skipped": 0,
+          "failed": 0
+        }
+      ]
+    }
+  },
+  "existingSepoliaSmoke": {
+    "checkedAt": "2026-12-03T12:37:16.361Z",
+    "redemption": [
+      {
+        "matching_requests": 1,
+        "confirmed_requests": 1,
+        "published_requests": 1
+      }
+    ],
+    "publication": [
+      {
+        "delivery_orders": 1,
+        "queued_ready_outboxes": 1,
+        "buyer_only_outboxes": 1
+      }
+    ]
+  },
+  "newChainTransactions": 0
+}

@@ -109,6 +109,20 @@ for (const countryCode of ['US', 'CA']) {
   });
 }
 
+for (const chainId of [1, 11155111] as const) {
+  test(`DMX ${chainId} redemptions use existing fulfillment cards and matching transaction explorer`, () => {
+    const hash = `0x${'44'.repeat(32)}`;
+    const current = order({ dropId: chainId === 1 ? 'divination_machina_x' : 'divination_machina_x_testnet',
+      source: 'dmx_redemption', fulfillmentMode: 'dmx_physical', looseDudes: [2],
+      ethereumTransaction: { chainId, hash } });
+    const view = render(createElement(FulfillmentOrderCard, props({ order: current, drop: undefined })));
+    assert.ok(view.getByText('Card #2'));
+    assert.equal(view.getByRole('link', { name: 'View delivery transaction' }).getAttribute('href'),
+      `https://${chainId === 1 ? '' : 'sepolia.'}etherscan.io/tx/${hash}`);
+    assert.equal(view.queryByRole('button', { name: /Download|Claim/ }), null);
+  });
+}
+
 test('Ethereum relic fulfillment shows the matching relic without contents or code actions', async (t) => {
   const urls: string[] = [];
   mockMethod(t, globalThis, 'fetch', async input => {

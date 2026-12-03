@@ -1,5 +1,6 @@
 import {
   ETHEREUM_API_PATHS,
+  isEthereumAuthScope, type EthereumAuthScope,
   type Ethereum111kConfig, type EthereumAuthChallenge, type EthereumClaimPrepareResponse,
   type EthereumConfirmationResponse, type EthereumDeliveryConfirmResponse, type EthereumDeliveryPrepareResponse, type EthereumInventoryItem,
   type EthereumInventoryResponse, type EthereumPreparedTransaction, type EthereumProfileResponse,
@@ -204,7 +205,7 @@ export const ethereumApi = {
       };
     }
   },
-  async challenge(address: string, config: Ethereum111kConfig, signal?: AbortSignal): Promise<EthereumAuthChallenge> {
+  async challenge(address: string, config: EthereumAuthScope, signal?: AbortSignal): Promise<EthereumAuthChallenge> {
     const value = await request(ETHEREUM_API_PATHS.authChallenge, { body: { dropId: config.dropId, address, chainId: config.chainId }, signal });
     if (!record(value) || typeof value.challengeId !== 'string' || typeof value.message !== 'string' || !Number.isSafeInteger(value.expiresAtMs)) return invalid();
     return value as EthereumAuthChallenge;
@@ -212,7 +213,7 @@ export const ethereumApi = {
   async verify(challengeId: string, signature: string, signal?: AbortSignal): Promise<EthereumSession> {
     const value = await request(ETHEREUM_API_PATHS.authVerify, { body: { challengeId, signature }, signal });
     if (!record(value) || typeof value.token !== 'string' || !normalizeEthereumAddress(value.address) ||
-      !Number.isSafeInteger(value.chainId) || value.dropId !== '111k_devnet' || !Number.isSafeInteger(value.expiresAtMs)) return invalid();
+      !isEthereumAuthScope({ chainId: value.chainId, dropId: value.dropId }) || !Number.isSafeInteger(value.expiresAtMs)) return invalid();
     return value as EthereumSession;
   },
   logout(session: EthereumSession) { return request(ETHEREUM_API_PATHS.authLogout, { body: {}, session }); },

@@ -1,4 +1,5 @@
 import { ethereumAuth, ethereumRequestOrigin, limitEthereumRequest } from './ethereumAuth.js';
+import { ethereumProfile } from './ethereumProfile.js';
 import { ethereumCommerce } from './ethereumCommerce.js';
 import { ethereumErrorResponse, EthereumApiError } from './ethereumError.js';
 import { ethereumConfig, type EthereumEnvironment, type EthereumContext } from './ethereumRuntime.js';
@@ -40,6 +41,8 @@ export async function handleEthereumRequest(request: Request, env: EthereumEnvir
     if (route?.publicRateLimit) await limitEthereumRequest(request, context, path, env.PUBLIC_SHOP_RATE_LIMITER, isAllowedOrigin);
     const handler = route?.handler || unregisteredPathHandler(path);
     const result = handler === ethereumRelics ? await ethereumRelics(request, context)
+      : handler === ethereumAuth ? await ethereumAuth(request, context, path)
+      : handler === ethereumProfile ? await ethereumProfile(request, context, path)
       : handler === ethereumReveal ? await ethereumReveal(request, context, path, dependencies)
       : handler === ethereumPublicRequest ? await ethereumPublicRequest(request, context, path)
       : handler === ethereumOwnerHatching ? await ethereumOwnerHatching(request, context, path)

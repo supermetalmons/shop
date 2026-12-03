@@ -57,25 +57,47 @@ async function assertEthereumProfilePersistence(db: D1Database): Promise<void> {
     wallet, id: 'ABCDEFGHIJKLMNOPQRST', encrypted: 'ethereum-ciphertext', country: 'United States',
     countryCode: 'US', hint: 'US', email: 'ethereum@example.com', createdAtMs: 1_000, updatedAtMs: 1_000,
   };
-  const saved = await saveEthereumProfileAddress(db, address);
-  assert.deepEqual(await saveEthereumProfileAddress(db, { ...address, createdAtMs: 2_000, updatedAtMs: 2_000 }), saved);
-  await assert.rejects(saveEthereumProfileAddress(db, {
+  const saved = await saveEthereumProfileAddress(db, 11155111, address);
+  assert.equal(await loadEthereumProfileAddress(db, 1, wallet, address.id), null);
+  const mainnet = await saveEthereumProfileAddress(db, 1, { ...address, encrypted: 'mainnet-ciphertext', email: 'mainnet@example.com' });
+  assert.deepEqual(await loadEthereumProfileAddress(db, 1, wallet, address.id), mainnet);
+  const local = await saveEthereumProfileAddress(db, 31337, { ...address, encrypted: 'local-ciphertext', email: 'local@example.com' });
+  assert.deepEqual(await loadEthereumProfileAddress(db, 31337, wallet, address.id), local);
+  assert.deepEqual(await saveEthereumProfileAddress(db, 11155111, { ...address, createdAtMs: 2_000, updatedAtMs: 2_000 }), saved);
+  await assert.rejects(saveEthereumProfileAddress(db, 11155111, {
     ...address, hint: 'changed', email: 'conflict@example.com', createdAtMs: 3_000, updatedAtMs: 3_000,
   }), ProfileAddressConflictError);
-  assert.deepEqual(await loadEthereumProfileAddress(db, wallet, address.id), saved);
-  await saveEthereumProfileAddress(db, { ...address, id: 'B'.repeat(20), email: 'older@example.com',
+  assert.deepEqual(await loadEthereumProfileAddress(db, 11155111, wallet, address.id), saved);
+  await saveEthereumProfileAddress(db, 11155111, { ...address, id: 'B'.repeat(20), email: 'older@example.com',
     createdAtMs: 500, updatedAtMs: 500 });
   assert.deepEqual(await db.prepare('SELECT email, created_at_ms, updated_at_ms FROM ethereum_profiles WHERE wallet = ?')
     .bind(wallet).first(), { email: address.email, created_at_ms: 500, updated_at_ms: 2_000 });
   const competing = await Promise.allSettled([
-    saveEthereumProfileAddress(db, { ...address, id: 'C'.repeat(20), hint: 'first', email: 'first@example.com', updatedAtMs: 4_000 }),
-    saveEthereumProfileAddress(db, { ...address, id: 'C'.repeat(20), hint: 'second', email: 'second@example.com', updatedAtMs: 4_000 }),
+    saveEthereumProfileAddress(db, 11155111, { ...address, id: 'C'.repeat(20), hint: 'first', email: 'first@example.com', updatedAtMs: 4_000 }),
+    saveEthereumProfileAddress(db, 11155111, { ...address, id: 'C'.repeat(20), hint: 'second', email: 'second@example.com', updatedAtMs: 4_000 }),
   ]);
   assert.equal(competing.filter((result) => result.status === 'fulfilled').length, 1);
   assert.equal(competing.filter((result) => result.status === 'rejected' && result.reason instanceof ProfileAddressConflictError).length, 1);
-  const winner = await loadEthereumProfileAddress(db, wallet, 'C'.repeat(20));
+  const winner = await loadEthereumProfileAddress(db, 11155111, wallet, 'C'.repeat(20));
   assert.equal((await db.prepare('SELECT email FROM ethereum_profiles WHERE wallet = ?').bind(wallet)
     .first<{ email: string }>())?.email, winner?.email);
+  assert.deepEqual(await loadEthereumProfileAddress(db, 1, wallet, address.id), mainnet);
+  assert.equal((await db.prepare('SELECT email FROM ethereum_network_profiles WHERE chain_id = 1 AND wallet = ?').bind(wallet)
+    .first<{ email: string }>())?.email, mainnet.email);
+  assert.deepEqual(await loadEthereumProfileAddress(db, 31337, wallet, address.id), local);
+  const legacyAddress = { ...saved, id: 'D'.repeat(20), email: 'legacy-worker@example.com' };
+  await db.batch([
+    db.prepare(`INSERT INTO ethereum_profiles (wallet, email, created_at_ms, updated_at_ms)
+      VALUES (?, ?, 5000, 5000) ON CONFLICT (wallet) DO UPDATE SET
+      email = excluded.email, updated_at_ms = excluded.updated_at_ms`).bind(wallet, legacyAddress.email),
+    db.prepare(`INSERT INTO ethereum_profile_addresses (wallet, address_id, address_json, created_at_ms)
+      VALUES (?, ?, ?, 5000)`).bind(wallet, legacyAddress.id, JSON.stringify(legacyAddress)),
+  ]);
+  assert.deepEqual(await loadEthereumProfileAddress(db, 11155111, wallet, legacyAddress.id), legacyAddress);
+  assert.equal(await loadEthereumProfileAddress(db, 1, wallet, legacyAddress.id), null);
+  assert.equal(await loadEthereumProfileAddress(db, 31337, wallet, legacyAddress.id), null);
+  assert.equal((await db.prepare('SELECT address_json FROM ethereum_profile_addresses WHERE wallet = ? AND address_id = ?')
+    .bind(wallet, address.id).first<{ address_json: string }>())?.address_json, JSON.stringify(saved));
 }
 
 async function assertDmxSepoliaRetirementPersistence(db: D1Database): Promise<void> {
@@ -284,6 +306,8 @@ test('ops D1 migrations preserve historical controls and receipt-transfer limits
       '0018_dmx_paid_claim_activations.sql',
       '0019_dmx_guest_sessions.sql',
       '0020_dmx_mainnet_paid_claim_activations.sql',
+      '0021_ethereum_dmx_auth.sql',
+      '0022_ethereum_profile_networks.sql',
     ]);
     await assertDmxSepoliaRetirementPersistence(env.OPS_DB);
     await assertDmxMainnetActivationPersistence(env.OPS_DB);

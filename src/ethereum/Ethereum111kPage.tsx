@@ -32,13 +32,16 @@ export type Ethereum111kPageProps = {
   externalBusy?: boolean;
   suspended?: boolean;
   onModalOpenChange?: (open: boolean) => void;
+  headerWalletConnecting?: boolean;
+  onWalletBusyChange?: (busy: boolean) => void;
   showToast?: (message: string) => void;
 };
 
 export default function Ethereum111kPage({
   header, wallet, solanaInventoryItems, solanaSelected, onSolanaToggle, clearSolanaSelection,
   pendingRevealIds, onSolanaReveal, onSolanaView, canOpenSolanaBoxes, solanaRevealLoading,
-  solanaInventoryReady, externalBusy = false, suspended = false, onModalOpenChange, showToast,
+  solanaInventoryReady, externalBusy = false, suspended = false, onModalOpenChange,
+  headerWalletConnecting = false, onWalletBusyChange, showToast,
 }: Ethereum111kPageProps) {
   const [kind, setKind] = useState<EthereumContainerKind>('crate');
   const model = useEthereum111k(wallet, kind, suspended);
@@ -107,6 +110,9 @@ export default function Ethereum111kPage({
     selectedId: selectedRelicId, status: relicReadFresh ? relicData : undefined, loadError: relicDataError,
     blocked: actionBlocked, suspended, onClaim: model.claimRelic });
   const panelActionPending = mintAction.pending || relicAction.pending;
+  const walletMutationPending = Boolean(model.busy || panelActionPending);
+  useLayoutEffect(() => { onWalletBusyChange?.(walletMutationPending); }, [onWalletBusyChange, walletMutationPending]);
+  useLayoutEffect(() => () => { onWalletBusyChange?.(false); }, [onWalletBusyChange]);
   const kindDisabled = actionBlocked || panelActionPending || wallet.status === 'connecting' || walletPickerOpen;
   const mintDisabled = kindDisabled || Boolean(mintDataError) || model.configQuery.data?.enabled === false ||
     model.stats.data?.saleActive === false || remaining === 0 || quantity > maxQuantity;
@@ -124,7 +130,7 @@ export default function Ethereum111kPage({
   };
   const presentation = useEthereumInventoryPresentation({ scope: model.scope, onUnpack,
     unpackResults: model.unpackResults, unpackErrors: model.unpackErrors, applyArtwork: model.applyArtwork, onError: showToast, suspended });
-  const modalOpen = !suspended && (walletPickerOpen || presentation.open);
+  const modalOpen = !suspended && ((walletPickerOpen && !headerWalletConnecting) || presentation.open);
   useLayoutEffect(() => { onModalOpenChange?.(modalOpen); }, [modalOpen, onModalOpenChange]);
   useLayoutEffect(() => () => { onModalOpenChange?.(false); }, [onModalOpenChange]);
   useEffect(() => { if (!relicMode) setQuantity(current => Math.min(current, maxQuantity)); }, [maxQuantity, relicMode]);

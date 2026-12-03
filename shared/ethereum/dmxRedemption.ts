@@ -1,0 +1,52 @@
+import type { EthereumPreparedTransaction } from './api.ts';
+import { dmxRedemptionReceiptTokenId } from './dmx.ts';
+import type { DmxSaleChainId } from './dmxSale.ts';
+import { dmxStripeNetwork } from './dmxStripe.ts';
+import { normalizeEthereumAddress } from './protocol.ts';
+import { isTarotTokenId } from './tarotCard.ts';
+
+export const DMX_REDEMPTION_MAX_ITEMS = 24;
+export const DMX_REDEMPTION_PATHS = {
+  prepare: '/ethereum/dmx/redemption/prepare',
+  confirm: '/ethereum/dmx/redemption/confirm',
+  status: '/ethereum/dmx/redemption/status',
+} as const;
+
+export type DmxRedemptionProof = {
+  chainId: DmxSaleChainId; collectionAddress: string; orderId: number; cardIds: number[];
+  receiptTokenIds: string[]; transactionHash: string; blockNumber: number; blockHash: string;
+};
+export type DmxRedemptionQuote = {
+  orderId: number; wallet: string; recipient: string; fee: 0; deadline: number; configId: 0;
+};
+export type DmxRedemptionPrepareRequest = {
+  chainId: DmxSaleChainId; tokenIds: string[]; addressId: string; requestId: string;
+};
+export type DmxRedemptionPrepareResponse = {
+  orderId: number; requestId: string; expiresAtMs: number; quote: DmxRedemptionQuote;
+  signature: string; transaction: EthereumPreparedTransaction;
+};
+export type DmxRedemptionConfirmRequest = { chainId: DmxSaleChainId; orderId: number; transactionHash: string };
+export type DmxRedemptionStatus = {
+  chainId: DmxSaleChainId; orderId: number; requestId: string; tokenIds: string[];
+  state: 'prepared' | 'pending' | 'confirmed' | 'failed'; expiresAtMs: number;
+  transactionHash: string | null; finalized: boolean; orderPublished: boolean;
+};
+
+export function parseDmxRedemptionProof(value: unknown): DmxRedemptionProof | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  if (raw.chainId !== 1 && raw.chainId !== 11155111) return null;
+  const collectionAddress = normalizeEthereumAddress(raw.collectionAddress);
+  const hash = (item: unknown): item is string => typeof item === 'string' && /^0x[0-9a-f]{64}$/i.test(item);
+  if (collectionAddress !== dmxStripeNetwork(raw.chainId).collectionAddress ||
+    !Number.isSafeInteger(raw.orderId) || Number(raw.orderId) < 1 ||
+    !Array.isArray(raw.cardIds) || !raw.cardIds.length || raw.cardIds.length > DMX_REDEMPTION_MAX_ITEMS ||
+    !raw.cardIds.every(isTarotTokenId) || new Set(raw.cardIds).size !== raw.cardIds.length ||
+    !Array.isArray(raw.receiptTokenIds) || raw.receiptTokenIds.length !== raw.cardIds.length ||
+    raw.receiptTokenIds.some((id, index) => id !== String(dmxRedemptionReceiptTokenId((raw.cardIds as number[])[index]))) ||
+    !hash(raw.transactionHash) || !hash(raw.blockHash) || !Number.isSafeInteger(raw.blockNumber) || Number(raw.blockNumber) < 0) return null;
+  return { chainId: raw.chainId, collectionAddress, orderId: Number(raw.orderId), cardIds: [...raw.cardIds],
+    receiptTokenIds: [...raw.receiptTokenIds] as string[], transactionHash: raw.transactionHash.toLowerCase(),
+    blockNumber: Number(raw.blockNumber), blockHash: raw.blockHash.toLowerCase() };
+}

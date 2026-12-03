@@ -883,3 +883,57 @@ test('a newer provider connection is not affected by a pending account permissio
   assert.equal(result.current.address, OTHER_ADDRESS);
   assert.equal(result.current.provider, second.wallet.provider);
 });
+
+
+test('interactive-only cancellation preserves destination restoration and an established account', async () => {
+  const wallet = makeWallet();
+  wallet.install();
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ type: 'announced', rdns: wallet.wallet.info.rdns }));
+  const { result, rerender } = renderWallet(false);
+  rerender({ active: true });
+  act(() => result.current.cancel({ interactiveOnly: true }));
+  assert.equal(result.current.status, 'restoring');
+  assert.equal(result.current.ready, false);
+  await waitForRequests(wallet);
+  act(() => result.current.cancel({ interactiveOnly: true }));
+  assert.equal(wallet.listenerCount(), 3);
+  await settle(wallet);
+  act(() => result.current.cancel({ interactiveOnly: true }));
+  act(() => wallet.emit('accountsChanged', [OTHER_ADDRESS]));
+  assert.equal(result.current.address, OTHER_ADDRESS);
+  assert.equal(result.current.status, 'connected');
+  assert.deepEqual(wallet.requests.map(request => request.method), ['eth_accounts']);
+});
+
+for (const phase of ['discovery', 'approval', 'account-change'] as const) {
+  test(`interactive-only cancellation stops ${phase} using the current wallet state`, async () => {
+    const wallet = makeWallet();
+    wallet.install();
+    const { result } = renderWallet();
+    if (phase === 'discovery') {
+      act(() => { result.current.connect(); result.current.cancel({ interactiveOnly: true }); });
+      await listInjectedEthereumProviders();
+      assert.equal(wallet.requests.length, 0);
+    } else {
+      act(() => result.current.connect());
+      await waitForRequests(wallet);
+      if (phase === 'account-change') {
+        await settle(wallet);
+        act(() => { result.current.changeAccount(); result.current.cancel({ interactiveOnly: true }); });
+        assert.equal(wallet.requests[1].method, 'wallet_requestPermissions');
+        await settle(wallet, 1, []);
+        assert.equal(wallet.requests.length, 2);
+        assert.equal(result.current.status, 'connected');
+        assert.equal(result.current.address, ADDRESS.toLowerCase());
+        assert.equal(wallet.listenerCount(), 3);
+        return;
+      }
+      act(() => result.current.cancel({ interactiveOnly: true }));
+      await settle(wallet);
+      assert.equal(wallet.listenerCount(), 0);
+    }
+    assert.equal(result.current.address, null);
+    assert.equal(result.current.status, 'disconnected');
+    assert.equal(window.localStorage.getItem(STORAGE_KEY), null);
+  });
+}

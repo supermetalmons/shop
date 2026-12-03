@@ -763,7 +763,7 @@ test(`main freezes ${rendererName} evidence and refuses concurrent operations or
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, 'collection/manifest.json'), 'utf8')), original.manifest);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, 'renderer/manifest.json'), 'utf8')), replacement.manifest);
   if (publication) {
-    assert.equal(publicReads.size, 1555);
+    assert.equal(publicReads.size, publication.objectCount);
     assert.equal(manifest.collectionMetadataBase64, fs.readFileSync(path.join(metadataDirectory, 'collection.json')).toString('base64'));
     assert.equal(manifest.metadataManifestSha256, pins.metadataManifestSha256);
     assert.equal(manifest.collectionMetadataSha256, pins.collectionMetadataSha256);

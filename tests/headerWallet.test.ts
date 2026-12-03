@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { after, afterEach, mock } from 'node:test';
 import { createElement, useRef, useState, type PropsWithChildren } from 'react';
 import { Connection, PublicKey } from '@solana/web3.js';
+import type { MiNoteEthereumWalletStatus } from '../src/hooks/useMiNoteEthereumWallet.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 
 const { dom } = setupFrontendDom();
@@ -38,7 +39,8 @@ function queryWrapper() {
   return { client, wrapper };
 }
 
-function headerRig({ session = walletA.toBase58(), connected = true }: { session?: string | null; connected?: boolean } = {}) {
+function headerRig({ session = walletA.toBase58(), connected = true, dual = false, ethereumConnected = false }:
+  { session?: string | null; connected?: boolean; dual?: boolean; ethereumConnected?: boolean } = {}) {
   mock.method(Connection.prototype, 'getAccountInfo', async () => null);
   const calls: string[] = [];
   const messages: string[] = [];
@@ -51,12 +53,13 @@ function headerRig({ session = walletA.toBase58(), connected = true }: { session
   };
   const signInSignals: Array<AbortSignal | undefined> = [];
   const initial = {
-    mutationPending: false, suspended: false, scopeKey: '/', resolving: false, disabled: false,
+    ethereumMutationPending: false, mutationPending: false, suspended: false, scopeKey: '/', resolving: false, disabled: false,
     error: null as string | null, connecting: false, disconnecting: false,
     walletModalVisible: false, signInPending: false,
   };
   const view = renderHook((props: typeof initial) => {
     const [account, setAccount] = useState(session);
+    const [ethereumStatus, setEthereumStatus] = useState<MiNoteEthereumWalletStatus>(ethereumConnected ? 'connected' : 'disconnected');
     const [connectedKey, setConnectedKey] = useState<PublicKey | null>(connected ? new PublicKey(session ?? walletA) : null);
     const controller = useRef(new AbortController());
     const [signal, setSignal] = useState(controller.current.signal);
@@ -68,6 +71,15 @@ function headerRig({ session = walletA.toBase58(), connected = true }: { session
     };
     const model = useHeaderWallet({
       ...props,
+      ethereumWallet: dual ? {
+        address: ethereumStatus === 'connected' ? '0x' + 'a'.repeat(40) : null,
+        provider: null, status: ethereumStatus, ready: true, wallets: [], error: null,
+        providerAvailability: 'available',
+        connect: () => { calls.push('ethereum-connect'); setEthereumStatus('connecting'); },
+        disconnect: () => { calls.push('ethereum-disconnect'); setEthereumStatus('disconnected'); },
+        cancel: () => { calls.push('ethereum-cancel'); setEthereumStatus('disconnected'); },
+        chooseWallet() {}, changeAccount() {}, checkAccount() {}, selectWallet() {},
+      } : undefined,
       auth: {
         authenticated: Boolean(account),
         sessionWallet: account,
@@ -106,6 +118,7 @@ function headerRig({ session = walletA.toBase58(), connected = true }: { session
     });
     return {
       model,
+      setEthereumStatus,
       account,
       connectedKey,
       restoreSession: (address: string) => setAccount(address),
@@ -715,4 +728,257 @@ test('balance waits while the page is hidden and resumes when visible', async ()
   });
   await waitFor(() => assert.equal(result.current.lamports, 0));
   assert.equal(requests, 1);
+});
+
+
+test('dual-chain opening is passive and Ethereum connects independently while Solana is resolving', async () => {
+  const rig = headerRig({ session: null, connected: false, dual: true });
+  rig.rerender({ ...rig.initial, resolving: true });
+  await act(async () => { await rig.result.current.model.activate(); });
+  assert.equal(rig.result.current.model.open, true);
+  assert.equal(rig.result.current.model.status, 'loading');
+  assert.equal(rig.result.current.model.ethereum?.connectDisabled, false);
+  assert.deepEqual(rig.calls, ['before-open']);
+  act(() => rig.result.current.model.ethereum?.connect());
+  assert.equal(rig.result.current.model.ownsEthereumConnection, true);
+  assert.equal(rig.result.current.model.open, true);
+  act(() => rig.result.current.setEthereumStatus('choosing'));
+  assert.equal(rig.result.current.model.open, false);
+  act(() => rig.result.current.setEthereumStatus('connected'));
+  assert.equal(rig.result.current.model.open, true);
+  assert.equal(rig.result.current.model.ownsEthereumConnection, false);
+  assert.equal(rig.calls.includes('sign-in'), false);
+  act(() => rig.result.current.model.ethereum?.disconnect());
+  assert.equal(rig.result.current.model.open, true);
+  assert.equal(rig.result.current.model.ethereum?.address, null);
+  assert.equal(rig.calls.includes('sign-out'), false);
+});
+
+for (const chain of ['Solana', 'Ethereum'] as const) test(`disconnecting ${chain} preserves the other connection and the popup`, async () => {
+  const rig = headerRig({ dual: true, ethereumConnected: true });
+  await act(async () => { await rig.result.current.model.activate(); });
+  if (chain === 'Solana') {
+    await act(async () => { await rig.result.current.model.disconnect(); });
+    assert.equal(rig.result.current.account, null);
+    assert.equal(rig.result.current.connectedKey, null);
+    assert.equal(rig.result.current.model.ethereum?.status, 'connected');
+    assert.equal(rig.calls.includes('ethereum-disconnect'), false);
+    assert.equal(rig.result.current.model.status, 'disconnected');
+    act(() => rig.result.current.invalidateIntent());
+  } else {
+    act(() => rig.result.current.model.ethereum?.disconnect());
+    assert.equal(rig.result.current.model.ethereum?.status, 'disconnected');
+    assert.equal(rig.result.current.model.address, walletA.toBase58());
+    assert.equal(rig.result.current.account, walletA.toBase58());
+    assert.equal(rig.calls.includes('sign-out'), false);
+    assert.equal(rig.calls.includes('disconnect'), false);
+  }
+  assert.equal(rig.result.current.model.open, true);
+});
+
+test('dual-chain Solana Connect explicitly starts sign-in and a rejected signature can be retried', async () => {
+  const rig = headerRig({ session: null, connected: true, dual: true });
+  rig.runtime.signIn = async () => false;
+  await act(async () => { await rig.result.current.model.activate(); });
+  assert.equal(rig.result.current.model.address, walletA.toBase58());
+  assert.equal(rig.result.current.model.needsSignIn, true);
+  assert.equal(rig.calls.includes('sign-in'), false);
+  await act(async () => { rig.result.current.model.connect?.(); });
+  assert.equal(rig.result.current.model.open, true);
+  assert.equal(rig.calls.filter(value => value === 'sign-in').length, 1);
+  await act(async () => { rig.result.current.model.connect?.(); });
+  assert.equal(rig.calls.filter(value => value === 'sign-in').length, 2);
+  await act(async () => { await rig.result.current.model.disconnect(); });
+  assert.equal(rig.result.current.connectedKey, null);
+  assert.equal(rig.calls.includes('sign-out'), false);
+});
+
+test('dual-chain restored Solana sessions remain disconnectable without an adapter', async () => {
+  const rig = headerRig({ connected: false, dual: true, ethereumConnected: true });
+  await act(async () => { await rig.result.current.model.activate(); });
+  assert.equal(rig.result.current.model.needsSignIn, false);
+  await act(async () => { await rig.result.current.model.disconnect(); });
+  assert.equal(rig.result.current.account, null);
+  assert.equal(rig.calls.includes('disconnect'), false);
+  assert.equal(rig.result.current.model.ethereum?.status, 'connected');
+  assert.equal(rig.result.current.model.open, true);
+});
+
+for (const reason of ['dismiss', 'route', 'overlay'] as const) test(`${reason} cancels only a header-owned Ethereum connection`, async () => {
+  const rig = headerRig({ dual: true });
+  await act(async () => { await rig.result.current.model.activate(); });
+  act(() => rig.result.current.model.ethereum?.connect());
+  if (reason === 'dismiss') act(() => rig.result.current.model.close());
+  if (reason === 'route') rig.rerender({ ...rig.initial, scopeKey: '/next' });
+  if (reason === 'overlay') rig.rerender({ ...rig.initial, suspended: true });
+  assert.equal(rig.result.current.model.open, false);
+  assert.equal(rig.calls.filter(value => value === 'ethereum-cancel').length, 1);
+  assert.equal(rig.result.current.model.ownsEthereumConnection, false);
+});
+
+test('an external Ethereum picker dismisses the header without cancelling its page action', async () => {
+  const rig = headerRig({ dual: true });
+  await act(async () => { await rig.result.current.model.activate(); });
+  act(() => rig.result.current.setEthereumStatus('choosing'));
+  assert.equal(rig.result.current.model.open, false);
+  assert.equal(rig.calls.includes('ethereum-cancel'), false);
+  act(() => rig.result.current.setEthereumStatus('connected'));
+  assert.equal(rig.result.current.model.open, false);
+});
+
+test('Ethereum transaction activity blocks its disconnect while keeping Solana and the popup accessible', async () => {
+  const rig = headerRig({ dual: true, ethereumConnected: true });
+  rig.rerender({ ...rig.initial, ethereumMutationPending: true });
+  await act(async () => { await rig.result.current.model.activate(); });
+  assert.equal(rig.result.current.model.open, true);
+  assert.equal(rig.result.current.model.disconnectDisabled, false);
+  assert.equal(rig.result.current.model.ethereum?.disconnectDisabled, true);
+  act(() => rig.result.current.model.ethereum?.disconnect());
+  assert.deepEqual(rig.calls, ['before-open']);
+  await act(async () => { await rig.result.current.model.disconnect(); });
+  assert.equal(rig.result.current.model.ethereum?.status, 'connected');
+});
+
+
+test('unrelated Solana session changes do not cancel a header Ethereum connection', async () => {
+  const rig = headerRig({ dual: true, session: null, connected: false });
+  await act(async () => { await rig.result.current.model.activate(); });
+  act(() => rig.result.current.model.ethereum?.connect());
+  act(() => rig.result.current.replaceSession(walletA.toBase58()));
+  assert.equal(rig.result.current.model.ownsEthereumConnection, true);
+  assert.equal(rig.result.current.model.open, true);
+  assert.equal(rig.calls.includes('ethereum-cancel'), false);
+  act(() => rig.result.current.setEthereumStatus('connected'));
+  assert.equal(rig.result.current.model.ethereum?.status, 'connected');
+});
+
+test('fast Solana restoration after Connect does not leave either wallet disabled', async () => {
+  const rig = headerRig({ dual: true, session: null, connected: true, ethereumConnected: true });
+  await act(async () => { await rig.result.current.model.activate(); });
+  act(() => {
+    rig.result.current.model.connect?.();
+    rig.result.current.restoreSession(walletA.toBase58());
+  });
+  assert.equal(rig.result.current.model.needsSignIn, false);
+  assert.equal(rig.result.current.model.disconnectDisabled, false);
+  assert.equal(rig.result.current.model.ethereum?.disconnectDisabled, false);
+  assert.equal(rig.calls.includes('sign-in'), false);
+});
+
+
+for (const failure of ['session', 'adapter'] as const) test(`dual-chain ${failure} disconnect failures preserve the Ethereum connection through retry`, async () => {
+  const rig = headerRig({ dual: true, ethereumConnected: true });
+  if (failure === 'session') rig.runtime.signOut = async () => { throw new Error('offline'); };
+  else rig.runtime.disconnect = async () => { throw new Error('offline'); };
+  await act(async () => { await rig.result.current.model.activate(); });
+  await act(async () => { await rig.result.current.model.disconnect(); });
+  assert.ok(rig.result.current.model.disconnectError);
+  assert.equal(rig.result.current.model.ethereum?.status, 'connected');
+  assert.equal(rig.result.current.model.open, true);
+  rig.runtime.signOut = async () => {};
+  rig.runtime.disconnect = async () => {};
+  await act(async () => { await rig.result.current.model.disconnect(); });
+  assert.equal(rig.result.current.model.disconnectError, null);
+  assert.equal(rig.result.current.model.ethereum?.status, 'connected');
+  assert.equal(rig.result.current.model.open, true);
+  assert.equal(rig.calls.filter(value => value === (failure === 'session' ? 'disconnect' : 'sign-out')).length, 1);
+});
+
+
+test('a changed Solana adapter shows its current address while the old shop session is being replaced', async () => {
+  const rig = headerRig({ dual: true, ethereumConnected: true });
+  await act(async () => { await rig.result.current.model.activate(); });
+  act(() => rig.result.current.connectWallet(walletB));
+  assert.equal(rig.result.current.model.open, true);
+  assert.equal(rig.result.current.model.address, walletB.toBase58());
+  assert.equal(rig.result.current.model.needsSignIn, true);
+  assert.equal(rig.result.current.account, walletA.toBase58());
+  assert.equal(rig.result.current.model.ethereum?.status, 'connected');
+});
+
+
+test('a connected Solana adapter exposes failed session restoration and Retry without blocking Ethereum', async () => {
+  const rig = headerRig({ dual: true, session: null, connected: true });
+  const restore = deferred<boolean>();
+  rig.runtime.refreshProfileState = () => restore.promise;
+  rig.runtime.signIn = async () => false;
+  rig.rerender({ ...rig.initial, resolving: true, error: 'Session restoration failed.' });
+  await act(async () => { await rig.result.current.model.activate(); });
+  const content = () => createElement(ShopWalletControl, { interactive: true, model: rig.result.current.model });
+  const view = render(content());
+  assert.ok(view.getByLabelText(`Solana wallet ${walletA.toBase58()}`));
+  assert.equal(view.getByRole('alert').textContent, 'Session restoration failed.');
+  assert.equal((view.getByRole('button', { name: 'Sign in with Solana' }) as HTMLButtonElement).disabled, true);
+  assert.equal((view.getByRole('button', { name: 'Connect Ethereum' }) as HTMLButtonElement).disabled, false);
+  await act(async () => { fireEvent.click(view.getByRole('button', { name: 'Retry loading wallet' })); });
+  view.rerender(content());
+  const retry = view.getByRole('button', { name: 'Retry loading wallet' }) as HTMLButtonElement;
+  assert.equal(retry.disabled, true);
+  assert.equal(retry.textContent, 'Retrying…');
+  fireEvent.click(retry);
+  assert.equal(rig.calls.filter(value => value === 'refresh').length, 1);
+  assert.equal((view.getByRole('button', { name: 'Connect Ethereum' }) as HTMLButtonElement).disabled, false);
+  await act(async () => { rig.rerender(rig.initial); restore.resolve(true); });
+  view.rerender(content());
+  assert.equal(view.queryByRole('alert'), null);
+  assert.equal(view.queryByRole('button', { name: 'Retry loading wallet' }), null);
+  const signIn = view.getByRole('button', { name: 'Sign in with Solana' }) as HTMLButtonElement;
+  assert.equal(signIn.disabled, false);
+  assert.ok(view.getByLabelText(`Solana wallet ${walletA.toBase58()}`));
+  await act(async () => { fireEvent.click(signIn); });
+  assert.equal(rig.calls.filter(value => value === 'sign-in').length, 1);
+  assert.equal(rig.calls.includes('ethereum-connect'), false);
+});
+
+
+test('the retained dual-chain popup can retry session loading after Solana disconnect', async () => {
+  const rig = headerRig({ dual: true, ethereumConnected: true });
+  await act(async () => { await rig.result.current.model.activate(); });
+  await act(async () => { await rig.result.current.model.disconnect(); });
+  assert.equal(rig.result.current.model.open, true);
+  rig.rerender({ ...rig.initial, resolving: true, error: 'Unable to restore the shop session.' });
+  assert.equal(rig.result.current.model.status, 'error');
+  await act(async () => { rig.result.current.model.retryLoading(); });
+  assert.equal(rig.calls.filter(value => value === 'refresh').length, 1);
+  assert.equal(rig.calls.includes('sign-in'), false);
+  assert.equal(rig.result.current.model.ethereum?.status, 'connected');
+  assert.equal(rig.result.current.model.open, true);
+});
+
+
+for (const outcome of ['success', 'failure'] as const) test(`Solana disconnect releases a pending session retry and ignores its late ${outcome}`, async () => {
+  const rig = headerRig({ dual: true, session: null, connected: true, ethereumConnected: true });
+  const first = deferred<boolean>();
+  const second = deferred<boolean>();
+  let refreshes = 0;
+  rig.runtime.refreshProfileState = () => ++refreshes === 1 ? first.promise : second.promise;
+  rig.rerender({ ...rig.initial, resolving: true, error: 'Session restoration failed.' });
+  await act(async () => { await rig.result.current.model.activate(); });
+  const content = () => createElement(ShopWalletControl, { interactive: true, model: rig.result.current.model });
+  const view = render(content());
+  await act(async () => { fireEvent.click(view.getByRole('button', { name: 'Retry loading wallet' })); });
+  assert.equal(rig.result.current.model.loadingRetryPending, true);
+  await act(async () => { fireEvent.click(view.getByRole('button', { name: 'Disconnect Solana' })); });
+  view.rerender(content());
+  assert.equal(rig.result.current.model.open, true);
+  assert.equal(rig.result.current.model.loadingRetryPending, false);
+  assert.equal(view.getByRole('alert').textContent, 'Session restoration failed.');
+  assert.equal((view.getByRole('button', { name: 'Retry loading wallet' }) as HTMLButtonElement).disabled, false);
+  await act(async () => { fireEvent.click(view.getByRole('button', { name: 'Retry loading wallet' })); });
+  assert.equal(refreshes, 2);
+  assert.equal(rig.result.current.model.loadingRetryPending, true);
+  await act(async () => {
+    if (outcome === 'success') first.resolve(true);
+    else first.reject(new Error('The cancelled retry failed.'));
+  });
+  assert.equal(rig.result.current.model.loadingRetryPending, true);
+  assert.equal(rig.result.current.model.status, 'loading');
+  act(() => rig.result.current.model.retryLoading());
+  assert.equal(refreshes, 2);
+  await act(async () => { second.reject(new Error('The current retry failed.')); });
+  view.rerender(content());
+  assert.equal(rig.result.current.model.loadingRetryPending, false);
+  assert.equal((view.getByRole('button', { name: 'Retry loading wallet' }) as HTMLButtonElement).disabled, false);
+  assert.equal(rig.result.current.model.ethereum?.status, 'connected');
+  assert.equal(rig.calls.includes('sign-in'), false);
 });

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "baseURI": "https://cdn.mons.shop/dmx/",
+  "metadataManifestVersion": 2,
+  "manifestSha256": "aea6b67857c6c7dbc84a35bd1dfcea53f0a14181a7e9d5db3f86ac4a729c65cf",
+  "objectsSha256": "d10f63f19758ed222bfda7a1f42b001bddb387d23026d4702526182b7284113b",
+  "objectCount": 2332,
+  "tokenCount": 2331,
+  "addedRedemptionReceiptObjects": 777,
+  "unchangedExistingObjects": 1555,
+  "existingMetadataBytesPreserved": true,
+  "existingReceiptImagesReused": true,
+  "storageVerified": true,
+  "publicVerified": true,
+  "checkedAt": "2026-12-03T10:38:40.031Z"
+}

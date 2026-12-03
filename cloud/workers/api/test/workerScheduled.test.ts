@@ -59,6 +59,7 @@ function commerceReconcilers(calls: string[] = []): Omit<ScheduledReconcilers, '
     receiptClaimNotifications: async () => { calls.push('receiptClaimNotifications'); return emptyReconciliationResult(); },
     preorders: async () => { calls.push('preorders'); return { ...emptyReconciliationResult(), attempted: 0, completed: 0 }; },
     ethereum: async () => { calls.push('ethereum'); return emptyReconciliationResult(); },
+    dmxRedemptions: async () => emptyReconciliationResult(),
     ethereumReveal: async () => emptyReconciliationResult(),
   };
 }
@@ -118,14 +119,15 @@ test('scheduled jobs report their own result counts and preserve immediate invoc
     preorders: async () => { calls.push('preorders'); return { ...emptyReconciliationResult(), attempted: 0, completed: 0 }; },
     ethereum: async () => { calls.push('ethereum'); return emptyReconciliationResult(); },
     ops: async () => { calls.push('ops'); return emptyReconciliationResult(); },
+    dmxRedemptions: async () => { calls.push('dmxRedemptions'); return emptyReconciliationResult(); },
     ethereumReveal: async () => { calls.push('ethereumReveal'); return emptyReconciliationResult(); },
   });
   assert.deepEqual(calls, [
     'stripe', 'stripeNotifications', 'shippedNotifications', 'packStatus',
-    'notifications', 'receiptClaims', 'receiptClaimNotifications', 'preorders', 'ethereum', 'ops', 'ethereumReveal',
+    'notifications', 'receiptClaims', 'receiptClaimNotifications', 'preorders', 'ethereum', 'dmxRedemptions', 'ops', 'ethereumReveal',
   ]);
   await reconciliation;
-  assert.equal(logs.length, 11);
+  assert.equal(logs.length, 12);
   for (const entry of logs) {
     assert.equal(entry.event, 'scheduled_reconciliation_job');
     assert.equal(entry.outcome, 'succeeded');
@@ -144,6 +146,7 @@ test('scheduled jobs report their own result counts and preserve immediate invoc
     receiptClaimNotifications: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
     preorders: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
     ethereum: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
+    dmxRedemptions: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
     ethereumReveal: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
     ops: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
   });

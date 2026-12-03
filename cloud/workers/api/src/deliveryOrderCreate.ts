@@ -1,7 +1,10 @@
 import type { StripeCheckoutIdentity } from '../../../../shared/checkoutIdentity.js';
 import type { DmxStripeAllocation } from '../../../../shared/ethereum/dmxStripe.js';
+import type { DmxRedemptionProof } from '../../../../shared/ethereum/dmxRedemption.js';
+import type { ProfileAddress } from '../../../../shared/contracts.js';
 import type {
   ADMIN_IRL_REDEEM_DELIVERY_ORDER_SOURCE,
+  DMX_REDEMPTION_DELIVERY_ORDER_SOURCE,
   STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE,
 } from '../../../../shared/fulfillmentSources.js';
 import type { CommerceDocumentData, commerceFieldValue } from './commerceRepositoryTypes.js';
@@ -68,6 +71,32 @@ export type StripeDeliveryOrderFields<Address extends Record<string, unknown> = 
 
 export type StripeDeliveryOrderCreate = StripeDeliveryOrderFields & ReadyOrderTimestamps;
 
+export type DmxRedemptionDeliveryOrderCreate = {
+  dropId: string;
+  source: typeof DMX_REDEMPTION_DELIVERY_ORDER_SOURCE;
+  fulfillmentMode: 'dmx_physical';
+  dmxRedemption: DmxRedemptionProof;
+  deliveryId: number;
+  owner: string;
+  status: 'ready_to_ship';
+  testnet: boolean;
+  chainId: 1 | 11155111;
+  contractAddress: string;
+  requestId: string;
+  addressId: string;
+  addressSnapshot: ProfileAddress;
+  itemIds: string[];
+  items: Array<{ kind: 'dude'; refId: number; tokenId: string; assetId: string }>;
+  quantity: number;
+  deliveryFeeWei: '0';
+  deliverySignature: string;
+  receiptsMinted: number;
+  receiptTxs: string[];
+  receiptTokenIds: string[];
+  createdAt: ReturnType<typeof commerceFieldValue.timestamp>;
+  processedAt: ServerTimestamp;
+};
+
 type AdminDeliveryOrderFields = {
   dropId: string;
   source: typeof ADMIN_IRL_REDEEM_DELIVERY_ORDER_SOURCE;
@@ -107,4 +136,4 @@ export type AdminPackDeliveryOrderCreate = AdminPackDeliveryOrderFields & ReadyO
 export type AdminCardDeliveryOrderCreate = AdminCardDeliveryOrderFields & ReadyOrderTimestamps;
 
 export type DeliveryOrderCreate = PreparedDeliveryOrderCreate | StripeDeliveryOrderCreate |
-  AdminPackDeliveryOrderCreate | AdminCardDeliveryOrderCreate;
+  AdminPackDeliveryOrderCreate | AdminCardDeliveryOrderCreate | DmxRedemptionDeliveryOrderCreate;

@@ -13,6 +13,7 @@ import { reconcileReceiptClaimWorkflows } from './stripeReceiptClaimWorkflowDisp
 import { reconcileReceiptClaimFailureNotifications } from './receiptClaimFailureNotifications.js';
 import { reconcilePendingPreorders } from './preorders.js';
 import { reconcileEthereum111k } from './ethereumReconciliation.js';
+import { reconcileDmxRedemptions } from './dmxRedemptionReconciliation.js';
 import { reconcileEthereumReveals } from './ethereumRevealReconciliation.js';
 import {
   emptyReconciliationResult, recordReconciliationOutcome, reportReconciliationFailure,
@@ -32,6 +33,7 @@ export type ScheduledReconcilers = {
   receiptClaimNotifications: typeof reconcileReceiptClaimFailureNotifications;
   preorders: typeof reconcilePendingPreorders;
   ethereum: typeof reconcileEthereum111k;
+  dmxRedemptions: typeof reconcileDmxRedemptions;
   ethereumReveal: typeof reconcileEthereumReveals;
 };
 
@@ -144,6 +146,7 @@ const defaultScheduledReconcilers: ScheduledReconcilers = {
   receiptClaimNotifications: reconcileReceiptClaimFailureNotifications,
   preorders: reconcilePendingPreorders,
   ethereum: reconcileEthereum111k,
+  dmxRedemptions: reconcileDmxRedemptions,
   ethereumReveal: reconcileEthereumReveals,
 };
 
@@ -212,6 +215,7 @@ async function runScheduledCommerceReconciliations(
     runScheduledJob('receiptClaimNotifications', (onResult) => reconcilers.receiptClaimNotifications(env, signal, { onResult })),
     runScheduledJob('preorders', (onResult) => reconcilers.preorders(env, signal, { onResult })),
     runScheduledJob('ethereum', (onResult) => reconcilers.ethereum(env, signal, { onResult })),
+    runScheduledJob('dmxRedemptions', (onResult) => reconcilers.dmxRedemptions(env, signal, { onResult })),
   ]);
   return results.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
 }

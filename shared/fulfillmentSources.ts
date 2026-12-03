@@ -1,6 +1,7 @@
 export const STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE = 'stripe_offchain' as const;
 export const ADMIN_IRL_REDEEM_DELIVERY_ORDER_SOURCE = 'admin_irl_redeem' as const;
 export const ADMIN_RECEIPT_ISSUANCE_DELIVERY_ORDER_SOURCE = 'admin_receipt_issuance' as const;
+export const DMX_REDEMPTION_DELIVERY_ORDER_SOURCE = 'dmx_redemption' as const;
 
 export type ReceiptClaimDeliveryOrderSource =
   | typeof STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE

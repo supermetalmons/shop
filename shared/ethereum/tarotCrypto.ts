@@ -51,3 +51,4 @@ export function dmxRedemptionDigest(args: Domain & DMXRedemptionQuote & {
 }
 
 export const TAROT_CLAIMED_TOPIC = textHash('TarotClaimed(address,uint256,uint256)');
+export const DMX_REDEEMED_TOPIC = textHash('CardsRedeemed(uint256,address,address,uint256,uint256[],uint256[],uint256[],uint256)');

@@ -12,6 +12,7 @@ import { normalizeFulfillmentStatus } from './fulfillmentStatus.ts';
 import {
   ADMIN_IRL_REDEEM_DELIVERY_ORDER_SOURCE,
   ADMIN_RECEIPT_ISSUANCE_DELIVERY_ORDER_SOURCE,
+  DMX_REDEMPTION_DELIVERY_ORDER_SOURCE,
   STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE,
 } from './fulfillmentSources.ts';
 import { normalizeOptionalFulfillmentTrackingCode } from './fulfillmentTracking.ts';
@@ -19,7 +20,8 @@ import { parseShipStationPackage } from './shipstationPackage.ts';
 import { normalizeStripeCheckoutIdentity } from './checkoutIdentity.ts';
 import { normalizeStripeReceiptClaimCode } from './stripeReceiptClaims.ts';
 import { formatAddressLocality } from './addressFormatting.ts';
-import { dmxStripeNetwork, isDmxStripeDropId, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeAllocation } from './ethereum/dmxStripe.ts';
+import { isDmxStripeDropId, DMX_STRIPE_FULFILLMENT_MODE } from './ethereum/dmxStripe.ts';
+import { parseDmxFulfillmentProof } from './ethereum/dmxFulfillment.ts';
 
 const ADMIN_IRL_REDEEM_LABEL = 'Redeemed for IRL';
 
@@ -131,10 +133,11 @@ export function fulfillmentOrderFromRecord(
   const deliveryId = positiveInteger(order.deliveryId ?? documentId);
   if (deliveryId === null) return null;
   const source = optionalString(order.source);
-  const dmx = isDmxStripeDropId(options.dropId) && source === STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE &&
-    order.fulfillmentMode === DMX_STRIPE_FULFILLMENT_MODE ? parseDmxStripeAllocation(order.dmx) : null;
-  if (isDmxStripeDropId(options.dropId) && (!dmx || dmxStripeNetwork(dmx.chainId).dropId !== options.dropId)) return null;
-  const ethereumTransaction: FulfillmentOrder['ethereumTransaction'] = source === 'ethereum' &&
+  const dmxProof = parseDmxFulfillmentProof({ ...order, deliveryId }, options.dropId);
+  if ((isDmxStripeDropId(options.dropId) || source === DMX_REDEMPTION_DELIVERY_ORDER_SOURCE) && !dmxProof) return null;
+  const ethereumTransaction: FulfillmentOrder['ethereumTransaction'] = dmxProof?.kind === 'redemption'
+    ? { chainId: dmxProof.proof.chainId, hash: dmxProof.proof.transactionHash }
+    : source === 'ethereum' &&
     (order.chainId === 11155111 || order.chainId === 31337) &&
     typeof order.deliverySignature === 'string' && /^0x[0-9a-fA-F]{64}$/.test(order.deliverySignature)
     ? { chainId: order.chainId, hash: order.deliverySignature.toLowerCase() }
@@ -181,10 +184,11 @@ export function fulfillmentOrderFromRecord(
   };
 
   const items = Array.isArray(order.items) ? order.items : [];
-  if (dmx && (items.length !== dmx.cardIds.length || items.some(value => {
+  const dmxCardIds = dmxProof?.proof.cardIds;
+  if (dmxCardIds && (items.length !== dmxCardIds.length || items.some(value => {
     const item = record(value);
-    return item?.kind !== 'dude' || typeof item.refId !== 'number' || !dmx.cardIds.includes(item.refId);
-  }) || new Set(items.map(value => record(value)?.refId)).size !== dmx.cardIds.length)) return null;
+    return item?.kind !== 'dude' || typeof item.refId !== 'number' || !dmxCardIds.includes(item.refId);
+  }) || new Set(items.map(value => record(value)?.refId)).size !== dmxCardIds.length)) return null;
   const boxItems = items.flatMap((value) => {
     const item = record(value);
     const boxId = item?.kind === 'box' ? positiveInteger(item.refId) : null;
@@ -260,7 +264,8 @@ export function fulfillmentOrderFromRecord(
     deliveryId,
     owner: optionalString(order.owner) || '',
     source,
-    ...(dmx ? { dmx, fulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE } : {}),
+    ...(dmxProof?.kind === 'stripe' ? { dmx: dmxProof.proof, fulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE } : {}),
+    ...(dmxProof?.kind === 'redemption' ? { dmxRedemption: dmxProof.proof, fulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE } : {}),
     ...(ethereumTransaction ? { ethereumTransaction } : {}),
     ...(source === STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE && options.stripeChargeback === true
       ? { stripeChargeback: true }

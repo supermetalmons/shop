@@ -308,3 +308,27 @@ test('outside dismissal restores abandoned focus but preserves another control f
   assert.equal(view.queryByRole('dialog'), null);
   assert.ok(document.activeElement === other, 'outside controls retain their focus');
 });
+
+
+test('one popup exposes independent Solana and Ethereum controls without changing the header icon', () => {
+  const calls: string[] = [];
+  const ethereum = { address: '0x' + 'a'.repeat(40), status: 'connected' as const, error: null,
+    connectDisabled: false, disconnectDisabled: false,
+    connect: () => calls.push('connect-ethereum'), disconnect: () => calls.push('disconnect-ethereum') };
+  const model = wallet({ open: true, ethereum, disconnect: async () => { calls.push('disconnect-solana'); } });
+  const view = render(createElement(ShopWalletControl, { interactive: true, model }));
+  assert.equal(view.getAllByRole('dialog').length, 1);
+  assert.equal(view.getByRole('button', { name: 'Wallet' }).textContent, '');
+  assert.ok(view.getByRole('region', { name: 'Solana' }));
+  assert.ok(view.getByRole('region', { name: 'Ethereum' }));
+  fireEvent.click(view.getByRole('button', { name: 'Disconnect Ethereum' }));
+  fireEvent.click(view.getByRole('button', { name: 'Disconnect Solana' }));
+  assert.deepEqual(calls, ['disconnect-ethereum', 'disconnect-solana']);
+  view.rerender(createElement(ShopWalletControl, { interactive: true, model: {
+    ...model, address: undefined, status: 'disconnected', connect: () => calls.push('connect-solana'),
+    ethereum: { ...ethereum, address: null, status: 'disconnected' },
+  } }));
+  fireEvent.click(view.getByRole('button', { name: 'Connect Solana' }));
+  fireEvent.click(view.getByRole('button', { name: 'Connect Ethereum' }));
+  assert.deepEqual(calls.slice(2), ['connect-solana', 'connect-ethereum']);
+});

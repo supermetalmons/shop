@@ -226,6 +226,9 @@ export function FulfillmentOrderCard({
         <div>
           <FulfillmentOrderTitle order={order} />
           {isDmx ? <div className="muted small">Divination Machina X · Ethereum {isDmxTestnet ? 'testnet' : 'mainnet'}</div> : null}
+          {isDmx && order.ethereumTransaction ? <a className="muted small"
+            href={`https://${order.ethereumTransaction.chainId === 1 ? '' : 'sepolia.'}etherscan.io/tx/${order.ethereumTransaction.hash}`}
+            target="_blank" rel="noopener noreferrer">View delivery transaction</a> : null}
           <div className="muted fulfillment-order-date small">{formatOrderDate(order.processedAt || order.createdAt)}</div>
           {showOrderEmailLine ? (
             <div className="fulfillment-order-email-line">

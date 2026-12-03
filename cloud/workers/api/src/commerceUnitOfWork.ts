@@ -77,7 +77,7 @@ type EthereumStateExpectation = Readonly<{
   blockNumber: number | null;
   blockHash: string | null;
   updatedAtMs: number;
-} & ({ kind: 'delivery' } | { kind: 'claim'; orderId: number; claimId: string })>;
+} & ({ kind: 'delivery' | 'dmx_redemption' } | { kind: 'claim'; orderId: number; claimId: string })>;
 
 const COMMERCE_READ_BATCH_SIZE = 50;
 
@@ -158,6 +158,14 @@ export class CommerceUnitOfWork {
     const previous = this.ethereumStateExpectations.get(key);
     if (previous && JSON.stringify(previous) !== JSON.stringify(expectation)) throw new CommerceWriteConflict();
     this.ethereumStateExpectations.set(key, expectation);
+  }
+
+  async isDmxRedemptionOrderIdReserved(chainId: number, collectionAddress: string, orderId: number): Promise<boolean> {
+    this.assertOpen();
+    if (this.writesStarted) throw new CommerceRepositoryError('invalid-argument', 'Commerce reads must precede writes.');
+    return Boolean(await this.db.prepare(`SELECT 1 FROM dmx_redemptions
+      WHERE chain_id = ? AND contract_address = ? AND order_id = ?`)
+      .bind(chainId, collectionAddress, orderId).first());
   }
 
   async getRecoverySnapshot(key: CommerceDocumentKey<'delivery_order'>): Promise<RecoverySnapshot | null> {
@@ -431,6 +439,9 @@ export class CommerceUnitOfWork {
       await this.db.batch(statements);
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
+      if (/commerce transaction conflict: DMX delivery ID reserved/i.test(message)) {
+        throw new CommerceWriteConflict('already-exists');
+      }
       if (/authority is not d1|notification outbox is unavailable|stripe checkout state is unavailable|pack-status outbox is unavailable|delivery recovery is unavailable/i.test(message)) {
         throw new CommerceRepositoryError('unavailable', 'Commerce is temporarily unavailable for maintenance.');
       }

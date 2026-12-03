@@ -1,4 +1,4 @@
-import type { Ethereum111kConfig, EthereumInventoryItem, EthereumSession } from '../../shared/ethereum/api';
+import type { EthereumAuthScope, Ethereum111kConfig, EthereumInventoryItem, EthereumSession } from '../../shared/ethereum/api';
 import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_EXPECTED_IDS, ETHEREUM_MAX_UNBOX_QUANTITY, ethereumAssetId, normalizeEthereumAddress, normalizeEthereumTokenId } from '../../shared/ethereum/protocol';
 import type { InventoryItem } from '../types';
 import { ETHEREUM_CONTAINER_MEDIA } from './containerMedia';
@@ -113,7 +113,8 @@ export async function runEthereumOperation<T>(scope: string, label: string, run:
   }
 }
 
-function readPersistedEthereumStorage(key: string): string | null {
+export function readPersistedEthereumStorage(key: string): string | null {
+  if (typeof window === 'undefined') return null;
   const value = window.localStorage.getItem(`${STORAGE_PREFIX}${key}`);
   let snapshots = storageSnapshots.get(window);
   if (!snapshots) storageSnapshots.set(window, snapshots = new Map());
@@ -386,7 +387,7 @@ export function replaceEthereumInventoryRecovery(scope: string, previousHash: st
   if (recovery?.hash === previousHash) writeEthereumExpected(scope, readEthereumExpected(scope), { ...recovery, hash });
 }
 
-export function readEthereumSession(scope: string, config: Ethereum111kConfig, owner: string): EthereumSession | null {
+export function readEthereumSession(scope: string, config: EthereumAuthScope, owner: string): EthereumSession | null {
   try {
     const session = JSON.parse(window.sessionStorage.getItem(`ethereum111k:${scope}:session`) ?? 'null') as EthereumSession | null;
     return session?.address === owner && session.chainId === config.chainId && session.dropId === config.dropId &&

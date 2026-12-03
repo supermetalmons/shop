@@ -294,12 +294,13 @@ export type FulfillmentShipStationLabel = {
 
 export type FulfillmentOrder = {
   dmx?: import('./ethereum/dmxStripe.ts').DmxStripeAllocation;
+  dmxRedemption?: import('./ethereum/dmxRedemption.ts').DmxRedemptionProof;
   fulfillmentMode?: string;
   dropId: string;
   deliveryId: number;
   owner: string;
   source?: string;
-  ethereumTransaction?: { chainId: 11155111 | 31337; hash: string };
+  ethereumTransaction?: { chainId: 1 | 11155111 | 31337; hash: string };
   stripeChargeback?: boolean;
   status: string;
   createdAt?: number;

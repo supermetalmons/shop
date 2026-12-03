@@ -108,7 +108,8 @@ export function useMiNoteEthereumWallet(active: boolean) {
     session?.cleanup();
   }, []);
 
-  const cancel = useCallback(() => {
+  const cancel = useCallback((options?: { interactiveOnly: boolean }) => {
+    if (options?.interactiveOnly && stateRef.current.status !== 'connecting' && stateRef.current.status !== 'choosing') return;
     operation.current += 1;
     releasePendingSession();
     const session = sessionRef.current;

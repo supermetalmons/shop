@@ -249,6 +249,8 @@ function saleFixture(t: TestContext) {
 }
 
 test('DMX navigation preserves older shipment pages while mainnet hides testnet orders', async t => {
+  installBuyerWallet(t);
+  window.localStorage.setItem('mons.shop.mi-note.ethereum-wallet', JSON.stringify({type: 'legacy'}));
   const subject = 'anon:123e4567-e89b-42d3-a456-426614174000';
   const sessionId = 'cs_test_older_solana';
   activeAuth = {...auth, authSubject: subject, error: null,
@@ -271,6 +273,9 @@ test('DMX navigation preserves older shipment pages while mainnet hides testnet 
     const path = new URL(String(input), window.location.origin).pathname;
     if (path === dmxSalePaths(1).config) return Response.json(mainnetSale);
     if (path === dmxSalePaths(11155111).config) return Response.json(sepoliaSale);
+    if (path === dmxSalePaths(1).inventory || path === dmxSalePaths(11155111).inventory) {
+      return Response.json({items: [], nextCursor: null, observedBlock: 30});
+    }
     if (path === '/api/auth/anonymous/session' || path === '/api/auth/dmx/session') return Response.json(session);
     if (path === '/api/checkout/dmx/history') return Response.json({orders: firstPage.orders, nextCursor: null});
     if (path === '/api/profile/shipment-presence') return Response.json({stripeSessionIds: [sessionId], deliveries: []});
@@ -288,10 +293,13 @@ test('DMX navigation preserves older shipment pages while mainnet hides testnet 
   const page = fixture(t, undefined, client);
   const view = render(page(mainnetDmxRoute));
   await view.findByText('499 left');
+  await view.findByRole('button', {name: 'Sign in to view shipments'});
   const loadMore = await view.findByRole('button', {name: 'Load older shipments'});
+  assert.equal(view.container.querySelectorAll('.shipments-section').length, 1);
   assert.equal(view.container.querySelectorAll('.delivery-row').length, 0);
   fireEvent.click(loadMore);
   await waitFor(() => assert.equal(view.container.querySelectorAll('.delivery-row').length, 1));
+  assert.equal(view.container.querySelectorAll('.shipments-section').length, 1);
   assert.deepEqual(historyRequests.find(request => request.cursor)?.cursor, firstPage.nextCursor);
   assert.equal(view.queryByRole('region', {name: 'DMX card orders'}), null);
   assert.equal(view.queryByRole('img', {name: 'Card #1'}), null);
@@ -484,4 +492,94 @@ test('closed mainnet V2 stays on Soon with USD 200 Stripe config and cached test
   assert.equal(view.container.querySelector('#dmx-sale-mint'), null);
   assert.equal(paths.some(path => path === '/api/checkout/session' || path === '/api/checkout/dmx/orders'), false);
   assert.equal(new URL(window.location.href).searchParams.get('stripe_checkout'), 'success');
+});
+
+
+test('the header connects an Ethereum-only holder during an open DMX sale without signing into Solana or buying', async t => {
+  const requests = installBuyerWallet(t);
+  const signIn = mock.fn(async () => ({ wallet: '' }));
+  activeAuth = { ...auth, signIn };
+  const { page } = saleFixture(t);
+  const view = render(page(mainnetDmxRoute));
+  assert.ok(await view.findByText('499 left'));
+  fireEvent.click(view.getByRole('button', { name: 'Wallet' }));
+  const popup = view.getByRole('dialog', { name: 'Wallet' });
+  assert.ok(within(popup).getByRole('button', { name: 'Connect Solana' }));
+  assert.deepEqual(requests, []);
+  fireEvent.click(within(popup).getByRole('button', { name: 'Connect Ethereum' }));
+  assert.ok(await view.findByRole('img', { name: 'Card #17' }));
+  assert.equal(signIn.mock.callCount(), 0);
+  assert.deepEqual(requests, ['eth_requestAccounts']);
+  assert.ok(view.getByRole('button', { name: 'Disconnect Ethereum' }));
+  assert.ok(view.getByRole('button', { name: 'Connect Solana' }));
+  fireEvent.click(view.getByRole('button', { name: 'Disconnect Ethereum' }));
+  assert.equal(window.localStorage.getItem('mons.shop.mi-note.ethereum-wallet'), null);
+  assert.ok(view.getByRole('button', { name: 'Connect Ethereum' }));
+  assert.equal(signIn.mock.callCount(), 0);
+});
+
+
+test('header connections reuse exactly one Ethereum picker on DMX and ordinary shop routes', async t => {
+  const requests: string[] = [];
+  const announce = () => {
+    for (const name of ['First wallet', 'Second wallet']) {
+      window.dispatchEvent(new dom.window.CustomEvent('eip6963:announceProvider', { detail: {
+        info: { uuid: name, name, rdns: `test.${name}`, icon: '' },
+        provider: { request: async ({ method }: { method: string }) => {
+          requests.push(method);
+          assert.equal(method, 'eth_requestAccounts');
+          return [buyer];
+        } },
+      } }));
+    }
+  };
+  window.addEventListener('eip6963:requestProvider', announce);
+  t.after(() => window.removeEventListener('eip6963:requestProvider', announce));
+  const { page } = saleFixture(t);
+  const view = render(page(mainnetDmxRoute));
+  assert.ok(await view.findByText('499 left'));
+  fireEvent.click(view.getByRole('button', { name: 'Wallet' }));
+  fireEvent.click(view.getByRole('button', { name: 'Connect Ethereum' }));
+  let picker = await view.findByRole('dialog', { name: 'Connect wallet' });
+  assert.equal(view.getAllByRole('dialog').length, 1);
+  fireEvent.keyDown(picker, { key: 'Escape' });
+  assert.ok(await view.findByRole('dialog', { name: 'Wallet' }));
+  assert.deepEqual(requests, []);
+  fireEvent.click(view.getByRole('button', { name: 'Connect Ethereum' }));
+  picker = await view.findByRole('dialog', { name: 'Connect wallet' });
+  fireEvent.click(within(picker).getByRole('button', { name: 'First wallet' }));
+  assert.ok(await view.findByRole('img', { name: 'Card #17' }));
+  assert.ok(view.getByRole('dialog', { name: 'Wallet' }));
+  fireEvent.click(view.getByRole('button', { name: 'Disconnect Ethereum' }));
+  view.rerender(page(resolveAppRoute({ pathname: '/' })));
+  fireEvent.click(view.getByRole('button', { name: 'Wallet' }));
+  fireEvent.click(view.getByRole('button', { name: 'Connect Ethereum' }));
+  picker = await view.findByRole('dialog', { name: 'Connect wallet' });
+  assert.equal(view.getAllByRole('dialog').length, 1);
+  fireEvent.keyDown(picker, { key: 'Escape' });
+  assert.ok(await view.findByRole('dialog', { name: 'Wallet' }));
+  assert.deepEqual(requests, ['eth_requestAccounts']);
+});
+
+
+test('leaving inactive NFC artwork restores the remembered Ethereum wallet on home', async t => {
+  const requests: string[] = [];
+  const rdns = 'test.destination.restore';
+  const provider = { request: async ({ method }: { method: string }) => { requests.push(method); return [buyer]; } };
+  const announce = () => window.dispatchEvent(new dom.window.CustomEvent('eip6963:announceProvider', { detail: {
+    info: { uuid: rdns, name: 'Restored wallet', rdns, icon: '' }, provider,
+  } }));
+  window.addEventListener('eip6963:requestProvider', announce);
+  t.after(() => window.removeEventListener('eip6963:requestProvider', announce));
+  window.localStorage.setItem('mons.shop.mi-note.ethereum-wallet', JSON.stringify({ type: 'announced', rdns }));
+  const { page } = saleFixture(t);
+  const view = render(page(resolveAppRoute({ pathname: '/nfc', search: '?tokenId=777' })));
+  assert.deepEqual(requests, []);
+  view.rerender(page(resolveAppRoute({ pathname: '/' })));
+  await waitFor(() => assert.deepEqual(requests, ['eth_accounts']));
+  fireEvent.click(view.getByRole('button', { name: 'Wallet' }));
+  assert.ok(await view.findByRole('button', { name: 'Disconnect Ethereum' }));
+  view.rerender(page(mainnetDmxRoute));
+  assert.ok(await view.findByRole('img', { name: 'Card #17' }));
+  assert.deepEqual(requests, ['eth_accounts']);
 });

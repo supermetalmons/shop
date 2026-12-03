@@ -2,11 +2,12 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DMX_RECEIPT_OFFSET } from '../../shared/ethereum/dmx.ts';
+import { DMX_RECEIPT_OFFSET, dmxRedemptionReceiptTokenId } from '../../shared/ethereum/dmx.ts';
 import { TAROT_MAX_CARDS } from '../../shared/ethereum/tarotCard.ts';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
 import cardTemplate from './metadata/card.json' with { type: 'json' };
 import receiptTemplate from './metadata/receipt.json' with { type: 'json' };
+import redemptionReceiptTemplate from './metadata/redemption-receipt.json' with { type: 'json' };
 import collectionTemplate from './metadata/collection.json' with { type: 'json' };
 import holoCardIds from './metadata/holo-card-ids.json' with { type: 'json' };
 import traitSnapshot from './metadata/traits.json' with { type: 'json' };
@@ -16,6 +17,7 @@ export const DMX_COLLECTION_METADATA_URI = `${DMX_METADATA_BASE_URI}collection.j
 export const DMX_METADATA_PREFIX = 'dmx/';
 export const DMX_METADATA_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const MAX_METADATA_BYTES = 128 * 1024;
+const REDEMPTION_RECEIPT_OFFSET = Number(dmxRedemptionReceiptTokenId(1)) - 1;
 const holoCards = new Set(holoCardIds);
 
 export type DmxTokenMetadata = {
@@ -25,7 +27,7 @@ export type DmxTokenMetadata = {
 export type DmxCollectionMetadata = typeof collectionTemplate;
 export type DmxMetadataObject = { file: string; bytes: number; sha256: string };
 export type DmxMetadataManifest = {
-  version: 1; baseURI: typeof DMX_METADATA_BASE_URI; objectCount: number; tokenCount: number;
+  version: 1 | 2; baseURI: typeof DMX_METADATA_BASE_URI; objectCount: number; tokenCount: number;
   totalBytes: number; objectsSha256: string; objects: DmxMetadataObject[];
 };
 export type DmxMetadataVerification = {
@@ -48,11 +50,12 @@ export function dmxMetadataConcurrency(value = 32): number {
 
 export function buildDmxMetadata(tokenId: number): DmxTokenMetadata {
   const receipt = tokenId > DMX_RECEIPT_OFFSET;
-  const cardId = receipt ? tokenId - DMX_RECEIPT_OFFSET : tokenId;
+  const redemptionReceipt = tokenId > REDEMPTION_RECEIPT_OFFSET;
+  const cardId = redemptionReceipt ? tokenId - REDEMPTION_RECEIPT_OFFSET : receipt ? tokenId - DMX_RECEIPT_OFFSET : tokenId;
   if (!Number.isSafeInteger(tokenId) || cardId < 1 || cardId > TAROT_MAX_CARDS) {
-    throw new Error('DMX static metadata requires an initial card or NFC receipt token ID');
+    throw new Error('DMX static metadata requires an initial card, NFC receipt or redemption receipt token ID');
   }
-  const metadata: DmxTokenMetadata = JSON.parse(JSON.stringify(receipt ? receiptTemplate : cardTemplate)
+  const metadata: DmxTokenMetadata = JSON.parse(JSON.stringify(redemptionReceipt ? redemptionReceiptTemplate : receipt ? receiptTemplate : cardTemplate)
     .replaceAll('{{cardId}}', String(cardId)));
   const traits = (traitSnapshot.cards as Record<string, DmxTokenMetadata['attributes']>)[String(cardId)];
   if (!Array.isArray(traits) || !traits.length || traits.some(trait =>
@@ -76,10 +79,11 @@ export function buildDmxCollectionMetadata(): DmxCollectionMetadata {
   return structuredClone(collectionTemplate);
 }
 
-function expectedFiles(): string[] {
+function expectedFiles(version: 1 | 2): string[] {
   return [
     ...Array.from({ length: TAROT_MAX_CARDS }, (_, index) => `${index + 1}.json`),
     ...Array.from({ length: TAROT_MAX_CARDS }, (_, index) => `${DMX_RECEIPT_OFFSET + index + 1}.json`),
+    ...(version === 2 ? Array.from({ length: TAROT_MAX_CARDS }, (_, index) => `${REDEMPTION_RECEIPT_OFFSET + index + 1}.json`) : []),
     'collection.json',
   ];
 }
@@ -87,8 +91,8 @@ function expectedFiles(): string[] {
 export function validateDmxMetadataManifest(value: unknown): DmxMetadataManifest {
   if (!value || typeof value !== 'object') throw new Error('Invalid DMX metadata manifest');
   const manifest = value as DmxMetadataManifest;
-  const files = expectedFiles();
-  if (manifest.version !== 1 || manifest.baseURI !== DMX_METADATA_BASE_URI ||
+  const files = expectedFiles(manifest.version);
+  if ((manifest.version !== 1 && manifest.version !== 2) || manifest.baseURI !== DMX_METADATA_BASE_URI ||
     manifest.objectCount !== files.length || manifest.tokenCount !== files.length - 1 ||
     !Array.isArray(manifest.objects) || manifest.objects.length !== files.length ||
     Object.keys(manifest).sort().join(',') !== 'baseURI,objectCount,objects,objectsSha256,tokenCount,totalBytes,version') {
@@ -163,13 +167,13 @@ export async function generateDmxMetadata(directory: string, options: { root?: s
   const target = await dmxMetadataDirectory(directory, options.root);
   return withMetadataLock(join(target, '.generate.lock'), async () => {
     const objects: DmxMetadataObject[] = [];
-    for (const file of expectedFiles()) {
+    for (const file of expectedFiles(2)) {
       const body = dmxMetadataBody(file === 'collection.json'
         ? buildDmxCollectionMetadata() : buildDmxMetadata(Number(file.slice(0, -5))));
       await createExact(join(target, file), body);
       objects.push({ file, bytes: body.length, sha256: dmxMetadataSha256(body) });
     }
-    const manifest: DmxMetadataManifest = { version: 1, baseURI: DMX_METADATA_BASE_URI,
+    const manifest: DmxMetadataManifest = { version: 2, baseURI: DMX_METADATA_BASE_URI,
       objectCount: objects.length, tokenCount: objects.length - 1,
       totalBytes: objects.reduce((sum, object) => sum + object.bytes, 0),
       objectsSha256: dmxMetadataSha256(dmxMetadataBody(objects)), objects };

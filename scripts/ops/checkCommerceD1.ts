@@ -18,6 +18,7 @@ import {
 import { commerceD1AuditRows, sequentialD1QueryBatch } from '../shared/commerceD1Audit.ts';
 import type { D1MaintenanceQueryBatch } from '../shared/d1MaintenanceRunner.ts';
 import { checkCurrentCommerceSchema } from '../shared/currentCommerceSchema.ts';
+import { auditDmxRedemptions, DMX_REDEMPTION_AUDIT_QUERIES } from '../shared/dmxRedemptionAudit.ts';
 import { inventoryDropConfigs } from '../shared/dudeInventoryMaintenance.ts';
 import { auditManifestInventory } from '../shared/commerceInventoryAudit.ts';
 import { isCommerceDocumentSegment } from '../../shared/commerceDocumentPath.ts';
@@ -91,6 +92,7 @@ function requireNoTemporaryBTree(plan: QueryPlan, operation: string): void {
 function readCommerceD1Checks(queryBatch: D1MaintenanceQueryBatch) {
   const stripeStatus = '(SELECT status FROM commerce_stripe_checkout_state WHERE document_path = document.document_path)';
   return queryBatch({
+    ...DMX_REDEMPTION_AUDIT_QUERIES,
     authorityRows: 'SELECT * FROM commerce_authority_control',
     stripeCheckoutControls: 'SELECT * FROM commerce_stripe_checkout_state_control',
     leaseRows: 'SELECT lease_token, acquired_at_ms, expires_at_ms FROM commerce_authority_control_lease',
@@ -225,7 +227,9 @@ export function checkCommerceD1(
     authorityRows, stripeCheckoutControls, leaseRows, identityState, commitGuardState, deliveryOwnerRevisionState, documentPathRevisionState,
     legacyRecovery, inventory, invalidProcessedTimeRows, notificationControls, recoveryControls, packStatusControls,
     missingRecovery, missing, invalidNotificationOwners, invalidStripeDue, preorderAssetLookup,
+    dmxReservations, dmxOrphanedShipments, dmxDeliveryIdPlan, dmxReconciliationPlan,
   } = readCommerceD1Checks(queryBatch);
+  auditDmxRedemptions(queryRemoteCommerceD1, { dmxReservations, dmxOrphanedShipments, dmxDeliveryIdPlan, dmxReconciliationPlan });
 
   if (preorderAssetLookup.length !== 1 ||
     safeInteger(preorderAssetLookup[0].missing_count, 'Missing preorder asset lookup count') !== 0 ||

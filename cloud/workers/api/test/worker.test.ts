@@ -261,6 +261,7 @@ test('scheduled reconciliation isolates all subsystems and reports failures afte
       receiptClaims: async () => { calls.push('receiptClaims'); return emptyReconciliationResult(); },
       receiptClaimNotifications: async () => { calls.push('receiptClaimNotifications'); return emptyReconciliationResult(); },
       ethereum: async () => { calls.push('ethereum'); return emptyReconciliationResult(); },
+      dmxRedemptions: async () => { calls.push('dmxRedemptions'); return emptyReconciliationResult(); },
       ethereumReveal: async () => { calls.push('ethereumReveal'); return emptyReconciliationResult(); },
     }),
     (error: unknown) => {
@@ -269,7 +270,7 @@ test('scheduled reconciliation isolates all subsystems and reports failures afte
       return true;
     },
   );
-  assert.deepEqual(calls.sort(), ['ethereum', 'ethereumReveal', 'notifications', 'ops', 'packStatus', 'receiptClaimNotifications', 'receiptClaims', 'shippedNotifications', 'stripe', 'stripeNotifications']);
+  assert.deepEqual(calls.sort(), ['dmxRedemptions', 'ethereum', 'ethereumReveal', 'notifications', 'ops', 'packStatus', 'receiptClaimNotifications', 'receiptClaims', 'shippedNotifications', 'stripe', 'stripeNotifications']);
 });
 
 test('relic preorder preparation honors commerce maintenance while status and confirmation remain accessible', async () => {

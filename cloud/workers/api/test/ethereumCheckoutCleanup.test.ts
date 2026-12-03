@@ -31,8 +31,10 @@ function fixture(t: TestContext) {
   } });
   const ops = new DatabaseSync(':memory:');
   ops.exec(readFileSync('cloud/workers/api/ops-migrations/0008_ethereum_profiles.sql', 'utf8'));
-  ops.prepare('INSERT INTO ethereum_profiles VALUES (?, NULL, ?, ?)').run(WALLET, NOW, NOW);
-  ops.prepare('INSERT INTO ethereum_profile_addresses VALUES (?, ?, ?, ?)')
+  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0010_ethereum_profile_address_guards.sql', 'utf8'));
+  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0022_ethereum_profile_networks.sql', 'utf8'));
+  ops.prepare('INSERT INTO ethereum_network_profiles VALUES (31337, ?, NULL, ?, ?)').run(WALLET, NOW, NOW);
+  ops.prepare('INSERT INTO ethereum_network_profile_addresses VALUES (31337, ?, ?, ?, ?)')
     .run(WALLET, ADDRESS_ID, JSON.stringify({ id: ADDRESS_ID, encrypted: 'saved-address', country: 'US', hint: 'US' }), NOW);
   t.after(() => { ops.close(); commerce.database.close(); });
   const limiter: RateLimit = { limit: async () => ({ success: true }) };

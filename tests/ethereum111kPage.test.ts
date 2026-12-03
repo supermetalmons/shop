@@ -1317,3 +1317,29 @@ for (const mode of ['closed', 'recovered'] as const) test(`${mode} unpack failur
   assert.deepEqual(toasts, []);
   assert.equal(view.queryByRole('dialog'), null);
 });
+
+
+test('a header-owned Ethereum picker stays singular without reporting a page-owned modal', async () => {
+  const changes: boolean[] = [];
+  let view!: ReturnType<typeof page>;
+  await act(async () => {
+    view = page({ wallet: { ...wallet, status: 'choosing' }, headerWalletConnecting: true,
+      onModalOpenChange: open => changes.push(open) });
+  });
+  assert.equal(view.getAllByRole('dialog', { name: 'Connect wallet' }).length, 1);
+  assert.equal(changes.at(-1), false);
+  await act(async () => { view.rerenderPage({ headerWalletConnecting: false }); });
+  assert.equal(changes.at(-1), true);
+});
+
+test('Ethereum mint activity reports wallet locking and clears it after cancellation and unmount', async t => {
+  const view = await delayedMintPage(t, 'disconnected');
+  const changes: boolean[] = [];
+  await act(async () => { view.rerenderPage({ onWalletBusyChange: busy => changes.push(busy) }); });
+  await act(async () => { fireEvent.click(view.getByRole('button', { name: /Mint\s*1 crate/ })); });
+  assert.equal(changes.at(-1), true);
+  await act(async () => { view.rerenderPage({ suspended: true }); });
+  assert.equal(changes.at(-1), false);
+  await act(async () => { view.unmount(); });
+  assert.equal(changes.at(-1), false);
+});

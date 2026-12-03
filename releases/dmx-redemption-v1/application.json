@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "releaseDate": "2026-12-03",
+  "apiWorkerVersion": "1a6bf339-3f7b-4b4a-a1c0-f302dd7fdcc1",
+  "frontendWorkerVersion": "0088c88b-d496-45ee-bd65-1230264d3eb2",
+  "frontendBundle": "/assets/index-DrTuAsyf.js",
+  "commerceMigration": "0049_dmx_redemptions.sql",
+  "opsMigration": "0021_ethereum_dmx_auth.sql",
+  "behavior": {
+    "maximumSelectedCards": 24,
+    "shippingFeeWei": "0",
+    "replacementCardsMinted": 0,
+    "redemptionReceiptsPerCard": 1,
+    "reusesExistingShipmentInterface": true,
+    "publicationRequiresFinality": true
+  },
+  "validation": {
+    "apiTestsPassed": 4103,
+    "nativeRuntimeChecksPassed": true,
+    "frontendRegressionChecksPassed": true,
+    "typeChecksPassed": true,
+    "productionBundleChecksPassed": true,
+    "deadCodeChecksPassed": true,
+    "fullCommerceAuditPassed": true,
+    "liveStorefrontBundleVerified": true,
+    "liveApiHealthVerified": true
+  },
+  "sepoliaSmoke": {
+    "activationTransaction": "0xd41c0b66d947c0914ee0a6e6e2783c03c9043ac183fe1adcf71268bff4d887f6",
+    "activationBlock": 12262673,
+    "redemptionTransaction": "0x873ed9be8e5823b4606af4e96fdb72aa13b1ece2041bfd8c75b4cf206fdf1b41",
+    "redemptionBlock": 12262683,
+    "transactionSucceeded": true,
+    "burnedCards": 1,
+    "redemptionReceipts": 1,
+    "transactionValueWei": "0",
+    "gasUsed": 825243,
+    "finalityAndPublicationVerification": "deferred at user request",
+    "backgroundReconciliationContinues": true
+  },
+  "mainnetTransactionsSent": 0
+}

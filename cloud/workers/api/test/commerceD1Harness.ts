@@ -227,6 +227,8 @@ export function createCommerceD1Harness(
     preorderAssetLookupMigration?: boolean;
     frozenCommerceMetadataCleanupMigration?: boolean;
     ethereumDeliveryRoutingMigration?: boolean;
+    dmxRedemptionDeliveryLookupMigration?: boolean;
+    dmxRedemptionStateLookupMigration?: boolean;
   }> = {},
 ): CommerceD1Harness {
   const database = new DatabaseSync(':memory:');
@@ -288,6 +290,8 @@ export function createCommerceD1Harness(
         if (options.preorderAssetLookupMigration === false && migration.name >= '0045_') break;
         if (options.frozenCommerceMetadataCleanupMigration === false && migration.name >= '0046_') break;
         if (options.ethereumDeliveryRoutingMigration === false && migration.name >= '0047_') break;
+        if (options.dmxRedemptionDeliveryLookupMigration === false && migration.name >= '0050_') break;
+        if (options.dmxRedemptionStateLookupMigration === false && migration.name >= '0051_') break;
         database.exec(migration.sql);
       }
     }

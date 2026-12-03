@@ -7,6 +7,7 @@ import { NotifySubscription } from './components/NotifySubscription';
 import { ShopHeader } from './components/ShopHeader';
 import { ADDRESS_ENCRYPTION_PUBLIC_KEY } from './config/addressEncryption';
 import Ethereum111kPage from './ethereum/Ethereum111kPage';
+import { EthereumWalletPicker } from './ethereum/EthereumWalletPicker';
 import DmxSalePage from './ethereum/DmxSalePage';
 import { useDmxSaleConfig } from './ethereum/useDmxSaleConfig';
 import { useSolanaAuth } from './hooks/useSolanaAuth';
@@ -77,6 +78,7 @@ function App({ route, suspended = false }: AppProps) {
   const walletBusy = wallet.connecting || wallet.disconnecting;
   const [walletDisconnecting, setWalletDisconnecting] = useState(false);
   const [ethereumModalOpen, setEthereumModalOpen] = useState(false);
+  const [ethereumWalletBusy, setEthereumWalletBusy] = useState(false);
   const statusUiSuspended = suspended || walletModalVisible;
   const auth = useSolanaAuth();
   const drop = useShopDrop(route);
@@ -87,7 +89,13 @@ function App({ route, suspended = false }: AppProps) {
   const dmxChain = route.ethereumDropId === 'divination_machina_x_testnet' ? 11155111 : route.upcoming?.path === '/divination_machina_x' ? 1 : null;
   const dmx = useDmxSaleConfig(dmxChain);
   const isDmxSalePage = dmxChain === 11155111 || dmxChain === 1 && dmx.showSale;
-  const ethereumWallet = useMiNoteEthereumWallet((isEthereum111kPage || isDmxSalePage || route.nfcLink?.kind === 'tarot') && !suspended);
+  const ethereumWallet = useMiNoteEthereumWallet((!isNfcPage || route.nfcLink?.kind === 'tarot') && !suspended);
+  const ethereumRoute = useRef(drop.normalizedCurrentPath);
+  useEffect(() => {
+    if (ethereumRoute.current === drop.normalizedCurrentPath) return;
+    ethereumRoute.current = drop.normalizedCurrentPath;
+    ethereumWallet.cancel({ interactiveOnly: true });
+  }, [drop.normalizedCurrentPath, ethereumWallet.cancel]);
   const feedback = useShopFeedback(statusUiSuspended);
   const { showToast, showSuccessHud } = feedback;
   const purchaseState = useShopPurchaseState(drop);
@@ -375,9 +383,11 @@ function App({ route, suspended = false }: AppProps) {
     signIn: actionHandlers.handleHeaderSignIn,
     joinPendingSignIn: signIn.joinPendingSignIn,
     signInPending: awaitingActionSignIn,
+    ethereumWallet,
+    ethereumMutationPending: ethereumWalletBusy,
     mutationPending: pendingAction?.phase === 'running' || purchaseActions.stripePaymentLoading,
     onDisconnectingChange: setWalletDisconnecting,
-    suspended: suspended || ethereumModalOpen || ethereumWallet.status === 'choosing' || ethereumWallet.status === 'connecting' ||
+    suspended: suspended || ethereumModalOpen ||
       Boolean(modals.receiptTransferTarget) || (reveal.revealOverlayOpen && !reveal.revealOverlayClosing) ||
       modals.claimOpen || modals.deliveryOpen || notifications.notifyOpen,
     walletModalVisible,
@@ -428,8 +438,27 @@ function App({ route, suspended = false }: AppProps) {
     revealDisabled: walletActionBusy || Boolean(reveal.revealLoading || reveal.startOpenLoading || reveal.revealOverlay),
   };
 
+  const shipmentContent = (!isDmxSalePage || shipments.shipmentHistory.hasMore ||
+    shipments.deliveryOrders.some(order => !isDmxStripeDropId(order.dropId))) && <ShopShipmentsSection embedded={isDmxSalePage}
+    {...shipments}
+    deliveryOrders={isDmxSalePage ? shipments.deliveryOrders.filter(order => !isDmxStripeDropId(order.dropId)) : shipments.deliveryOrders}
+    {...reveal}
+    figureMetadataByKey={inventorySource.figureMetadataByKey}
+    getDropContent={drop.getDropContent}
+    dropById={drop.dropById}
+    shipmentsEmptyContent={<ShopShipmentsEmptyState
+      {...shipments.emptyState}
+      handleSignInForShipments={actionHandlers.handleShipmentsSignIn}
+      pendingShipmentsSignIn={walletActionBusy}
+    />}
+  />;
+
   return (
     <div className="page">
+      {!isDmxSalePage && !isEthereum111kPage && !isNfcPage ? (
+        <EthereumWalletPicker wallet={ethereumWallet} onClose={ethereumWallet.cancel}
+          suspended={suspended || Boolean(activeModalLayer)} />
+      ) : null}
       {!isNfcPage && <ShopStatus feedback={feedback} suspended={statusUiSuspended} toastAboveModal={toastAboveModal} />}
       {!isNfcPage && (
         <NotifySubscription
@@ -442,11 +471,15 @@ function App({ route, suspended = false }: AppProps) {
       )}
       {isDmxSalePage ? (
         <DmxSalePage key={dmxChain} chainId={dmxChain} config={dmx.config} configError={dmx.configError} header={shopHeader} wallet={ethereumWallet} inventory={shopInventoryProps}
-          suspended={Boolean(activeModalLayer) || suspended} blocked={walletActionBusy} showToast={showToast} />
+          suspended={Boolean(activeModalLayer) || suspended} blocked={walletActionBusy} showToast={showToast}
+          clearSolanaSelection={selectionState.clearSelection} onModalOpenChange={onEthereumModalOpenChange}
+          additionalShipments={shipmentContent} onWalletBusyChange={setEthereumWalletBusy} />
       ) : isEthereum111kPage ? (
         <Ethereum111kPage
           header={shopHeader}
           onModalOpenChange={onEthereumModalOpenChange}
+          headerWalletConnecting={walletControl.ownsEthereumConnection}
+          onWalletBusyChange={setEthereumWalletBusy}
           wallet={ethereumWallet}
           solanaInventoryItems={inventory.inventoryItems}
           solanaSelected={selection.selected}
@@ -519,20 +552,7 @@ function App({ route, suspended = false }: AppProps) {
       {!isNfcPage && activeError ? <div className="error">{activeError}</div> : null}
       {!isNfcPage && (
         <>
-          {(!isDmxSalePage || shipments.shipmentHistory.hasMore ||
-            shipments.deliveryOrders.some(order => !isDmxStripeDropId(order.dropId))) && <ShopShipmentsSection
-            {...shipments}
-            deliveryOrders={isDmxSalePage ? shipments.deliveryOrders.filter(order => !isDmxStripeDropId(order.dropId)) : shipments.deliveryOrders}
-            {...reveal}
-            figureMetadataByKey={inventorySource.figureMetadataByKey}
-            getDropContent={drop.getDropContent}
-            dropById={drop.dropById}
-            shipmentsEmptyContent={<ShopShipmentsEmptyState
-              {...shipments.emptyState}
-              handleSignInForShipments={actionHandlers.handleShipmentsSignIn}
-              pendingShipmentsSignIn={walletActionBusy}
-            />}
-          />}
+          {!isDmxSalePage && shipmentContent}
           {(!isDmxSalePage || inventory.receiptItems.length > 0) && <ShopReceiptsSection
             onEnterCode={() => { if (!blockViewerModeAction()) modals.openClaim(); }}
             receiptsContentVisible={shipments.receiptsContentVisible}
