@@ -28,6 +28,9 @@ export async function exerciseVending(page, cardIds, selectedQuantity, releaseAs
   assert.equal(await turn.evaluate(element => getComputedStyle(element).cursor), 'pointer');
   await press(turn);
   const glint = dialog.locator('.dmx-mechanism__glint');
+  const firstGlint = await glint.elementHandle();
+  await press(turn);
+  assert.equal(await firstGlint.evaluate(element => element.isConnected), false, 'Each tap must retrigger the knob highlight');
   await page.emulateMedia({colorScheme: 'light'});
   assert.equal(await glint.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(0, 0, 0)');
   await page.emulateMedia({colorScheme: 'dark'});
@@ -41,7 +44,6 @@ export async function exerciseVending(page, cardIds, selectedQuantity, releaseAs
     const deadline = Date.now() + 30_000;
     while (!await card.count() && !await dialog.locator('.dmx-mechanism__paper').count()) {
       assert.ok(Date.now() < deadline, `Card #${id} never reached the slot`);
-      await page.waitForTimeout(240);
       await press(turn);
     }
     await card.waitFor();
@@ -54,6 +56,12 @@ export async function exerciseVending(page, cardIds, selectedQuantity, releaseAs
   const lastId = cardIds.at(-1);
   const lastCard = dialog.getByRole('img', {name: `Card #${lastId}`, exact: true});
   const original = await lastCard.boundingBox();
+  const machine = await dialog.locator('.dmx-stage').boundingBox();
+  const preview = await page.locator('.dmx-machine-preview').boundingBox();
+  assert.ok(Math.abs(machine.width - preview.width) < 1, 'Opening the reveal must preserve the machine width');
+  const cabinetLeft = machine.x + machine.width * 114 / 1024;
+  assert.ok(original.x >= 0 && original.x + original.width <= cabinetLeft, 'The cards must fit to the left of the cabinet artwork');
+  assert.ok(original.y < machine.y + machine.height && original.y + original.height > machine.y, 'The pile must sit beside the machine');
   const inspectCard = dialog.getByRole('button', {name: `View card #${lastId} close-up`});
   const returnCard = id => dialog.getByRole('button', {name: `Return card #${id} to the stack`});
   await press(inspectCard);
@@ -68,6 +76,8 @@ export async function exerciseVending(page, cardIds, selectedQuantity, releaseAs
   if (cardIds.length > 1) {
     const order = cardIds.toReversed();
     const pile = await dialog.getByRole('button', {name: `Swap to card #${order[1]} close-up`}).boundingBox();
+    const closeup = await returnCard(lastId).boundingBox();
+    assert.ok(pile.x >= 0 && pile.x + pile.width <= closeup.x + 1, 'The remaining stack must be accessible to the left of the enlarged card');
     const x = pile.x + pile.width / 2;
     const y = pile.y + pile.height / 2;
     if (order.length === 2) {

@@ -87,6 +87,13 @@
 .dmx-vending-overlay,
 .dmx-vending-overlay button { cursor: pointer; }
 
+.overlay-scroll-lock:has(.dmx-vending-overlay[data-overlay-scroll-allow]) { touch-action: pan-x pan-y; }
+
+.dmx-vending-overlay[data-overlay-scroll-allow] {
+  touch-action: pan-x pan-y;
+  overscroll-behavior: auto;
+}
+
 @keyframes dmx-blur-in {
   from { -webkit-backdrop-filter: blur(0); backdrop-filter: blur(0); background: transparent; }
 }
@@ -117,8 +124,15 @@
   padding: 0;
   border: 0;
   background: transparent;
-  pointer-events: auto;
+  pointer-events: none;
   touch-action: manipulation;
+}
+
+.dmx-machine-button::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 var(--dmx-machine-hit-inset);
+  pointer-events: auto;
 }
 
 .dmx-vending-overlay button:hover:not(:disabled) { background: transparent; }
@@ -200,7 +214,6 @@
 }
 
 .dmx-pile[data-inspecting] .dmx-pile__card {
-  --dmx-fan-step: var(--dmx-stack-fan-step);
   --dmx-card-x: var(--dmx-stack-x);
   --dmx-card-y: var(--dmx-stack-y);
   --dmx-card-scale: var(--dmx-stack-scale);
@@ -265,8 +278,17 @@
   touch-action: manipulation;
 }
 
+.dmx-pile:not([data-inspecting]) .dmx-pile__inspect,
 .dmx-pile__stack-control {
-  transform: translate(var(--dmx-stack-x), var(--dmx-stack-y)) scale(var(--dmx-stack-scale));
+  inset: 50% auto auto 50%;
+  width: max(calc(100% * var(--dmx-hit-scale, 1)), var(--dmx-min-touch));
+  height: max(calc(100% * var(--dmx-hit-scale, 1)), var(--dmx-min-touch));
+  transform: translate(-50%, -50%);
+}
+
+.dmx-pile__stack-control {
+  --dmx-hit-scale: var(--dmx-stack-scale);
+  translate: var(--dmx-stack-x) var(--dmx-stack-y);
   pointer-events: auto;
 }
 

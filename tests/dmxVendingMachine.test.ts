@@ -11,9 +11,8 @@ Object.defineProperty(dom.window.HTMLImageElement.prototype, 'decode', { configu
 afterEach(cleanup);
 after(() => dom.window.close());
 
-test('each coin has its own three-to-five turn release, even when every card is already allocated', async t => {
-  let clock = 0;
-  t.mock.method(performance, 'now', () => clock);
+test('rapid taps give feedback throughout each three-to-five turn release', async t => {
+  t.mock.method(performance, 'now', () => 0);
   const onClose = t.mock.fn();
   const ids = [63, 27, 75];
   const view = render(createElement(DmxVendingMachine, {
@@ -21,21 +20,32 @@ test('each coin has its own three-to-five turn release, even when every card is 
   }));
   const overlay = view.getByRole('dialog');
   const ui = within(overlay);
+  const tapDuringFlight = (knob: HTMLElement, selector: string) => {
+    const flight = overlay.querySelector(selector);
+    assert.ok(flight);
+    assert.equal(knob.getAttribute('aria-disabled'), 'false');
+    for (let i = 0; i < 2; i++) {
+      const stroke = overlay.querySelector('.dmx-mechanism__turn');
+      fireEvent.click(knob);
+      assert.notEqual(overlay.querySelector('.dmx-mechanism__turn'), stroke);
+      assert.equal(overlay.querySelector(selector), flight);
+    }
+  };
 
   for (const [index, id] of ids.entries()) {
     fireEvent.click(overlay);
     fireEvent.keyDown(overlay, { key: 'Escape' });
     assert.equal(onClose.mock.callCount(), 0);
-    fireEvent.click(ui.getByRole('button', { name: 'Insert a coin' }));
+    const knob = ui.getByRole('button', { name: 'Insert a coin' });
+    fireEvent.click(knob);
+    tapDuringFlight(knob, '.dmx-mechanism__coin');
     await ui.findByText('Turn the knob');
-    const knob = ui.getByRole('button', { name: 'Turn the knob' });
     for (let turn = 1; turn <= 3 + index; turn++) {
       assert.equal(ui.queryByRole('img', { name: `Card #${id}` }), null);
-      clock += 300;
-      fireEvent.click(knob);
       fireEvent.click(knob);
       if (turn === 2 + index) assert.ok(ui.getByText('One more turn'));
     }
+    tapDuringFlight(knob, '.dmx-mechanism__paper');
     await ui.findByRole('img', { name: `Card #${id}` });
     if (index === 0) {
       fireEvent.click(ui.getByRole('button', { name: `View card #${id} close-up` }));
@@ -66,6 +76,51 @@ test('each coin has its own three-to-five turn release, even when every card is 
   assert.equal(onClose.mock.callCount(), 0);
   fireEvent.click(overlay);
   await waitFor(() => assert.equal(onClose.mock.callCount(), 1));
+});
+
+test('a zoomed reveal can pan from the cabinet controls to the pile and open a card', async t => {
+  const viewport = Object.assign(new window.EventTarget(), {width: 320 / 3, height: 568 / 3, scale: 3, offsetLeft: 141, offsetTop: 208});
+  Object.defineProperty(window, 'visualViewport', {configurable: true, value: viewport});
+  t.after(() => { Reflect.deleteProperty(window, 'visualViewport'); });
+  t.mock.getter(window, 'innerWidth', () => 320);
+  t.mock.getter(window, 'innerHeight', () => 568);
+  const ids = [63, 27];
+  const view = render(createElement(DmxVendingMachine, {quantity: 2, reveal: {key: 'zoom', quantity: 2, cardIds: ids}, onClose() {}}));
+  t.mock.method(view.container.querySelector('.dmx-machine-preview')!, 'getBoundingClientRect', () => new dom.window.DOMRect(83, 110, 154, 231));
+  fireEvent(window, new window.Event('resize'));
+  const overlay = view.getByRole('dialog');
+  const ui = within(overlay);
+  const value = (name: string) => parseFloat(overlay.style.getPropertyValue('--dmx-' + name));
+  const knobX = value('left') + value('width') * .925;
+  assert.ok(overlay.hasAttribute('data-overlay-scroll-allow'));
+  assert.ok(knobX >= viewport.offsetLeft && knobX <= viewport.offsetLeft + viewport.width);
+  for (const [index, id] of ids.entries()) {
+    fireEvent.click(ui.getByRole('button', {name: 'Insert a coin'}));
+    await ui.findByText('Turn the knob');
+    for (let i = 0; i < 3 + index; i++) fireEvent.click(ui.getByRole('button', {name: 'Turn the knob'}));
+    await ui.findByRole('img', {name: `Card #${id}`});
+  }
+
+  const width = value('pile-width');
+  const x = value('pile-x');
+  viewport.offsetLeft = 0;
+  act(() => { viewport.dispatchEvent(new window.Event('scroll')); });
+  assert.equal(value('left'), 83);
+  assert.equal(value('pile-x'), x);
+  const cabinetLeft = value('left') + value('width') * 114 / 1024;
+  const halfHit = 22 / viewport.scale;
+  assert.ok(width >= 2 * halfHit);
+  assert.ok(x - Math.max(width / 2, halfHit) >= viewport.offsetLeft);
+  assert.ok(x + width / 2 <= Math.min(cabinetLeft, viewport.offsetLeft + viewport.width));
+
+  fireEvent.click(ui.getByRole('button', {name: 'View card #27 close-up'}));
+  const closeWidth = width * value('closeup-scale');
+  const closeX = x + value('closeup-x');
+  const stackX = x + value('stack-x');
+  assert.ok(closeWidth >= viewport.width * .5 && closeWidth > width, 'The enlarged card must remain readable at high zoom');
+  assert.ok(stackX - halfHit >= viewport.offsetLeft && stackX + halfHit <= closeX - closeWidth / 2);
+  fireEvent.click(ui.getByRole('button', {name: 'Swap to card #63 close-up'}));
+  assert.ok(ui.getByRole('button', {name: 'Return card #63 to the stack'}));
 });
 
 test('turns while waiting cannot release a card and a revised allocation retracts an outdated release', async t => {
@@ -217,6 +272,7 @@ test('only the current decoded artwork can leave the slot, and retry uses that s
   await act(async () => view.rerender(machine(27)));
   turn();
   assert.ok(ui.getByText('One more turn'));
+  assert.equal(overlay.querySelector('.dmx-mechanism__lip img'), retried.image);
   turn();
   assert.ok(overlay.querySelector('.dmx-mechanism__paper img') === retried.image);
   const card = await ui.findByRole('img', {name: 'Card #27'});

@@ -63,65 +63,59 @@ function CoinRow({ quantity, spent = 0, nextCoin, src, onStatus }: {
 
 function centerOf(element: HTMLElement): DmxMachinePoint {
   const { left, top, width, height } = element.getBoundingClientRect();
-  return { x: left + width / 2, y: top + height / 2, width: element.offsetWidth || width,
-    angle: parseFloat(getComputedStyle(element).rotate) || 0 };
+  const angle = parseFloat(getComputedStyle(element).rotate) || 0;
+  return { x: left + width / 2, y: top + height / 2, width: angle ? element.offsetWidth || width : width, angle };
 }
 
-function useMachineLayout(anchor: RefObject<HTMLDivElement | null>, suspended: boolean) {
+function useMachineLayout(anchor: RefObject<HTMLDivElement | null>, suspended: boolean, hasStack: boolean) {
   const [style, setStyle] = useState<CSSProperties>();
   useLayoutEffect(() => {
     const element = anchor.current;
     if (!element || suspended) return;
     const update = () => {
       const rect = element.getBoundingClientRect();
-      const vh = window.innerHeight;
-      const top = Math.max(0, Math.min(rect.top, vh - rect.height));
-      const beside = rect.left > 115;
-      const shelfTop = top + rect.height + 16;
-      const pileWidth = beside
-        ? Math.min(170, rect.left * 0.65, vh * 0.34)
-        : Math.max(34, Math.min(135, (vh - shelfTop - 14) * DMX_CARD_ASPECT_RATIO));
-      const edgeGap = 10;
+      const viewport = getRevealOverlayViewport();
+      const zoom = window.visualViewport?.scale || 1;
+      const viewportBottom = viewport.top + viewport.height;
+      const top = Math.max(0, Math.min(rect.top, window.innerHeight - rect.height));
+      const edgeGap = 10 / zoom;
+      const minTouchWidth = 44 / zoom;
       const fanAngle = 5.6 * Math.PI / 180;
       const fanSine = Math.sin(fanAngle);
-      const halfPileHeight = pileWidth / DMX_CARD_ASPECT_RATIO / 2;
-      const pileYInset = edgeGap + halfPileHeight + pileWidth * fanSine / 2;
-      const pileX = beside ? rect.left - Math.min(rect.left * 0.5, pileWidth * 0.9) : rect.left + rect.width / 2;
-      const pileY = Math.max(pileYInset, Math.min(vh - pileYInset, beside ? top + rect.height * 0.57 : shelfTop + halfPileHeight));
-      const viewport = getRevealOverlayViewport();
-      const closeupWidth = Math.min(viewport.width * INTERACTIVE_CARD_CLOSEUP_MAX_WIDTH_RATIO, viewport.height * INTERACTIVE_CARD_CLOSEUP_MAX_HEIGHT_RATIO * DMX_CARD_ASPECT_RATIO);
+      const fanWidthRatio = 1 + fanSine / DMX_CARD_ASPECT_RATIO + 2 * .0035 * maxStackDepth;
+      const fanHeightRatio = 1 / DMX_CARD_ASPECT_RATIO + fanSine;
+      const cabinetInset = rect.width * 114 / 1024;
+      const leftRoom = Math.max(0, rect.left + cabinetInset);
+      const pileGap = Math.min(edgeGap, leftRoom * .08);
+      const pileWidth = Math.max(1, Math.min(170, Math.max(72, rect.left * .65),
+        viewport.height * .34, (Math.min(leftRoom, viewport.width) - 2 * pileGap) / fanWidthRatio));
+      const pileHalfSpan = pileWidth * fanWidthRatio / 2;
+      const pileX = Math.max(pileGap + pileHalfSpan, Math.min(leftRoom - pileGap - pileHalfSpan,
+        rect.left - Math.min(rect.left / 2, pileWidth * .9)));
+      const pileYInset = edgeGap + pileWidth * fanHeightRatio / 2;
+      const pileY = Math.max(pileYInset, Math.min(window.innerHeight - pileYInset, top + rect.height * .57));
+      const closeupGap = 4 / zoom;
+      const minSideRoom = hasStack ? minTouchWidth + edgeGap + closeupGap : 0;
+      const closeupWidth = Math.max(1, Math.min(viewport.width * INTERACTIVE_CARD_CLOSEUP_MAX_WIDTH_RATIO,
+        viewport.height * INTERACTIVE_CARD_CLOSEUP_MAX_HEIGHT_RATIO * DMX_CARD_ASPECT_RATIO, viewport.width - 2 * minSideRoom));
       const closeupX = viewport.left + viewport.width / 2;
       const closeupY = viewport.top + viewport.height / 2;
       const sideRoom = (viewport.width - closeupWidth) / 2;
-      const bottomRoom = (viewport.height - closeupWidth / DMX_CARD_ASPECT_RATIO) / 2;
-      const stackGap = 12;
-      const sideWidth = sideRoom - 2 * stackGap;
-      const bottomWidth = (bottomRoom - 2 * stackGap) * DMX_CARD_ASPECT_RATIO;
-      const stackBeside = (beside && sideWidth >= 44) || (bottomWidth < 44 && sideWidth > bottomWidth);
-      const stackWidth = Math.max(1, Math.min(pileWidth, stackBeside ? sideWidth : bottomWidth));
-      const halfStackHeight = stackWidth / DMX_CARD_ASPECT_RATIO / 2;
-      const viewportBottom = viewport.top + viewport.height;
-      const stackTopEdge = stackBeside ? viewport.top : viewportBottom - bottomRoom;
-      const closeupGap = 4;
-      const freeSpace = stackBeside ? sideRoom - stackWidth : bottomRoom - 2 * halfStackHeight;
-      const crossSize = stackBeside ? 2 * halfStackHeight : stackWidth;
-      const stackFanSine = Math.min(fanSine, Math.max(0, freeSpace - edgeGap - closeupGap) / crossSize);
-      const fanReach = halfStackHeight * stackFanSine;
-      const fanShift = stackWidth * .0035 * maxStackDepth;
-      const stackLeftGap = Math.max(stackGap, edgeGap + fanReach + fanShift);
-      const stackRightGap = Math.max(stackGap, closeupGap + fanReach - fanShift);
-      const stackVerticalGap = Math.max(stackGap, edgeGap + stackWidth * stackFanSine / 2);
-      const stackX = Math.max(viewport.left + stackLeftGap + stackWidth / 2, stackBeside
-        ? Math.min(pileX, viewport.left + sideRoom - stackRightGap - stackWidth / 2) : closeupX - stackWidth / 2);
-      const stackY = Math.min(viewportBottom - stackVerticalGap - halfStackHeight,
-        Math.max(stackTopEdge + (stackBeside ? stackVerticalGap : stackGap) + halfStackHeight, pileY));
+      const stackWidth = Math.max(1, Math.min(pileWidth, (sideRoom - pileGap - closeupGap) / fanWidthRatio));
+      const stackHalfSpan = stackWidth * fanWidthRatio / 2;
+      const stackX = Math.max(viewport.left + pileGap + stackHalfSpan, Math.min(pileX,
+        viewport.left + sideRoom - closeupGap - Math.max(stackHalfSpan, minTouchWidth / 2)));
+      const stackYInset = edgeGap + stackWidth * fanHeightRatio / 2;
+      const stackY = Math.max(viewport.top + stackYInset, Math.min(viewportBottom - stackYInset, pileY));
       const dx = closeupX - stackX;
       const dy = closeupY - stackY;
-      const edgeFraction = 1 / Math.max(1, Math.abs(dx) / (stackWidth + stackGap), Math.abs(dy) / (2 * halfStackHeight + stackGap));
+      const stackGap = 12;
+      const edgeFraction = 1 / Math.max(1, Math.abs(dx) / (stackWidth + stackGap), Math.abs(dy) / (stackWidth / DMX_CARD_ASPECT_RATIO + stackGap));
       setStyle({
         '--dmx-left': `${rect.left}px`, '--dmx-top': `${top}px`, '--dmx-width': `${rect.width}px`,
+        '--dmx-machine-hit-inset': `${cabinetInset}px`, '--dmx-min-touch': `${minTouchWidth}px`,
         '--dmx-pile-x': `${pileX}px`, '--dmx-pile-y': `${pileY}px`, '--dmx-pile-width': `${pileWidth}px`,
-        '--dmx-fan-step': `${-fanAngle / maxStackDepth}rad`, '--dmx-stack-fan-step': `${-Math.asin(stackFanSine) / maxStackDepth}rad`,
+        '--dmx-fan-step': `${-fanAngle / maxStackDepth}rad`,
         '--dmx-closeup-x': `${closeupX - pileX}px`, '--dmx-closeup-y': `${closeupY - pileY}px`,
         '--dmx-closeup-scale': closeupWidth / pileWidth, '--dmx-dismiss-duration': `${dismissDuration}ms`,
         '--dmx-stack-x': `${stackX - pileX}px`, '--dmx-stack-y': `${stackY - pileY}px`, '--dmx-stack-scale': stackWidth / pileWidth,
@@ -142,7 +136,7 @@ function useMachineLayout(anchor: RefObject<HTMLDivElement | null>, suspended: b
       window.visualViewport?.removeEventListener('resize', update);
       window.visualViewport?.removeEventListener('scroll', update);
     };
-  }, [anchor, suspended]);
+  }, [anchor, suspended, hasStack]);
   return style;
 }
 
@@ -211,7 +205,6 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
   const pile = useRef<HTMLDivElement>(null);
   const active = useRef(false);
   const dismissed = useRef(false);
-  const lastTurn = useRef(-Infinity);
   const [restoreFocus] = useState(() => reveal.opener ?? document.activeElement);
   const [longWait, setLongWait] = useState(false);
   const [orderRetryAttempt, setOrderRetryAttempt] = useState(0);
@@ -243,7 +236,7 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
   }
 
   useOverlayScrollLock({ active: !suspended });
-  const style = useMachineLayout(anchor, suspended);
+  const style = useMachineLayout(anchor, suspended, cards.length > 1);
   const resetImageStatus = useEffectEvent(() => {
     onCabinetStatus('loading');
     onCoinStatus('loading');
@@ -392,23 +385,25 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
   };
   const interact = () => {
     if (inspecting || machineStopped) return;
-    if (motion.phase === 'idle' && nextCoin.current) {
+    if (motion.phase === 'idle') {
+      if (!nextCoin.current) return;
       setMotion({ phase: 'inserting', origin: centerOf(nextCoin.current) });
       void playDmxMachineSound('coin', canPlay);
-    } else if (motion.phase === 'turning') {
-      const now = performance.now();
-      if (now - lastTurn.current < 210) return;
-      lastTurn.current = now;
-      setTurn(n => n + 1);
-      if (cardEngaged && nextId !== undefined && pile.current) {
-        setMotion({ phase: 'dispensing', cardId: nextId, target: centerOf(pile.current) });
-        void playDmxMachineSound('dispense', canPlay);
-      } else {
-        const spins = Math.min(spinsToRelease - 1, motion.spins + 1);
-        const engagedId = spins === spinsToRelease - 1 && art.face ? nextId : undefined;
-        setMotion({ phase: 'turning', spins, engagedId });
-        void playDmxMachineSound(engagedId === undefined ? 'turn' : 'catch', canPlay);
-      }
+      return;
+    }
+    setTurn(n => n + 1);
+    if (motion.phase !== 'turning') {
+      void playDmxMachineSound('turn', canPlay);
+      return;
+    }
+    if (cardEngaged && nextId !== undefined && pile.current) {
+      setMotion({ phase: 'dispensing', cardId: nextId, target: centerOf(pile.current) });
+      void playDmxMachineSound('dispense', canPlay);
+    } else {
+      const spins = Math.min(spinsToRelease - 1, motion.spins + 1);
+      const engagedId = spins === spinsToRelease - 1 && art.face ? nextId : undefined;
+      setMotion({ phase: 'turning', spins, engagedId });
+      void playDmxMachineSound(engagedId === undefined ? 'turn' : 'catch', canPlay);
     }
   };
 
@@ -427,18 +422,19 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
     : 'Turn the knob');
   return createPortal(<ModalFocusScope ariaLabel="Divination Machina X vending machine"
     className="reveal-overlay dmx-vending-overlay" style={style} data-closing={closing || undefined}
+    data-overlay-scroll-allow={(window.visualViewport?.scale ?? 1) > 1 || undefined}
     focusTarget="scope" focusKey={inspectedCard ?? (closing ? 'closing' : 'machine')} onEscape={dismiss}
     onAnimationEnd={event => { if (closing && event.animationName === 'dmx-pile-drop') completeDismissal(); }}
     onKeyDown={event => { if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault(); }}
     onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
     <div className="dmx-stage" inert={inspecting || closing} onClick={interact}>
       <button type="button" className="dmx-machine-button" aria-label={complete ? 'All cards dispensed' : motion.phase === 'idle' ? 'Insert a coin' : 'Turn the knob'}
-        aria-disabled={machineStopped || motion.phase === 'inserting' || motion.phase === 'dispensing'}>
+        aria-disabled={machineStopped}>
         <DmxMachineMechanism onCabinetStatus={onCabinetStatus} cabinetSrc={cabinet.src} turn={turn}
           coinSrc={coinSrc} onCoinStatus={onCoinStatus}
           coinOrigin={motion.phase === 'inserting' ? motion.origin : null}
-          cardEngaged={cardEngaged} turnProgress={motion.phase === 'turning' ? motion.spins / spinsToRelease : motion.phase === 'dispensing' ? 1 : 0}
-          dispensingFace={motion.phase === 'dispensing' ? art.face : undefined}
+          turnProgress={motion.phase === 'turning' ? motion.spins / spinsToRelease : motion.phase === 'dispensing' ? 1 : 0}
+          cardFace={cardEngaged || motion.phase === 'dispensing' ? art.face : undefined}
           cardTarget={motion.phase === 'dispensing' ? motion.target : null}
           onCoinInserted={coinInserted} onCardSettled={cardSettled} />
       </button>
