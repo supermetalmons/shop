@@ -35,6 +35,8 @@ try {
       deviceScaleFactor: 1, serviceWorkers: 'block'});
     let phase = 'empty';
     const allocation = Promise.withResolvers();
+    const allowCabinetRetry = Promise.withResolvers();
+    let cabinetFailed = false;
     let walletCards = [];
     const checkoutRequests = [];
     const unknownApiRequests = [];
@@ -74,6 +76,13 @@ try {
       }
       if (url.href === mockCheckoutUrl) return route.fulfill({status: 200,
         contentType: 'text/html', body: '<!doctype html><title>Mock Stripe checkout</title><p>Local checkout interception only.</p>'});
+      if (local && url.pathname === '/dmx/vending.webp') {
+        if (!cabinetFailed) {
+          cabinetFailed = true;
+          return route.abort('failed');
+        }
+        if (url.searchParams.has('retry')) await allowCabinetRetry.promise;
+      }
       if (local && ['GET', 'HEAD'].includes(request.method())) return route.continue();
       if (['cdn.lil.org', 'cdn.mons.shop'].includes(url.hostname) && ['GET', 'HEAD'].includes(request.method())) {
         if (localMedia) return route.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="30"><rect width="20" height="30" fill="#ccc"/></svg>'});
@@ -93,6 +102,43 @@ try {
       const mint = page.locator('button[form="dmx-sale-mint"]');
       assert.equal(await mint.isVisible(), true);
       const slider = page.getByRole('slider', {name: 'Mint quantity'});
+      const preview = page.getByRole('button', {name: 'Highlight mint and checkout options'});
+      const pressPreview = target => name === 'mobile' ? target.tap() : target.click();
+      const coins = preview.locator('.dmx-coin');
+      const coinPositions = () => coins.evaluateAll(images => images.map(image => {
+        const {x, y, width, height} = image.getBoundingClientRect();
+        return {x, y, width, height};
+      }));
+      await slider.press('End');
+      const stack = await coinPositions();
+      const rowSize = stack.findIndex(coin => coin.y < stack[0].y - stack[0].height / 2);
+      assert.ok(rowSize > 0 && rowSize <= 5);
+      if (name === 'desktop') assert.equal(rowSize, 5);
+      await slider.fill(String(rowSize));
+      const bottomRow = await coinPositions();
+      await slider.fill(String(rowSize + 1));
+      const twoRows = await coinPositions();
+      assert.deepEqual(twoRows.slice(0, rowSize), bottomRow);
+      assert.ok(twoRows[rowSize].y < bottomRow[0].y - bottomRow[0].height / 2);
+      await page.waitForFunction(() => {
+        const cabinet = document.querySelector('.dmx-machine-cover');
+        return cabinet && !cabinet.naturalWidth && (cabinet.complete || cabinet.src.includes('?retry='));
+      });
+      const flash = '.mint-panel__action-attention';
+      const pauseFlash = await page.addStyleTag({content: `${flash} { animation-play-state: paused !important; }`});
+      await pressPreview(preview);
+      await mint.locator(flash).waitFor();
+      const previousFlash = await checkout.locator(flash).elementHandle();
+      await pressPreview(coins.last());
+      await previousFlash.waitForElementState('hidden');
+      await checkout.locator(flash).waitFor();
+      assert.equal(await page.locator(flash).count(), 2);
+      assert.equal(await previousFlash.evaluate(element => element.isConnected), false);
+      assert.equal(checkoutRequests.length, 0);
+      assert.equal(await vendingDialog(page).count(), 0);
+      await pauseFlash.evaluate(style => style.remove());
+      allowCabinetRetry.resolve();
+      await page.locator(flash).first().waitFor({state: 'detached'});
       await slider.press('Home');
       await slider.press('ArrowRight');
       await slider.press('ArrowRight');
@@ -101,7 +147,10 @@ try {
       await mint.getByText('0.003 ETH', {exact: true}).waitFor();
       assert.equal(await checkout.isEnabled(), true);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true);
-      await page.waitForFunction(() => [...document.images].some(image => image.currentSrc.includes('/dmx/vending.webp') && image.complete && image.naturalWidth > 0), {timeout: 30_000});
+      await page.waitForFunction(() => {
+        const cabinet = document.querySelector('.dmx-machine-cover');
+        return cabinet?.currentSrc.includes('/dmx/vending.webp?retry=') && cabinet.complete && cabinet.naturalWidth > 0;
+      }, undefined, {timeout: 30_000});
       await page.screenshot({path: resolve(output, `${name}-mint.png`), fullPage: true});
       console.log(JSON.stringify({viewport: name, stage: 'mint-controls-verified'}));
       await checkout.click();
@@ -154,7 +203,10 @@ try {
       await page.screenshot({path: resolve(output, `${name}-failure.png`), fullPage: true}).catch(() => {});
       console.error(JSON.stringify({viewport: name, unknownApiRequests, pageErrors}));
       throw error;
-    } finally { await context.close(); }
+    } finally {
+      allowCabinetRetry.resolve();
+      await context.close();
+    }
   }
   const evidence = {checkedAt: new Date().toISOString(), mode: 'local-vite-mocked-api', media: localMedia ? 'fixture' : 'cdn', liveMutations: 0, results};
   await writeFile(resolve(output, 'evidence.json'), JSON.stringify(evidence, null, 2) + '\n');

@@ -10,6 +10,8 @@ export const DMX_COIN_IMAGE = 'https://cdn.lil.org/nft/dmx/coin_b.webp';
 type Props = {
   cabinetSrc?: string;
   onCabinetStatus: (status: 'ready' | 'failed') => void;
+  coinSrc?: string;
+  onCoinStatus?: (status: 'ready' | 'failed') => void;
   turn?: number;
   turnProgress?: number;
   cardEngaged?: boolean;
@@ -97,7 +99,7 @@ function dispenseCard(card: HTMLElement, machine: DOMRect, target: DmxMachinePoi
   ], 1720, done);
 }
 
-export function DmxMachineMechanism({ onCabinetStatus, cabinetSrc = DMX_CABINET_IMAGE, turn = 0, turnProgress = 0, cardEngaged = false, coinOrigin = null, dispensingFace,
+export function DmxMachineMechanism({ onCabinetStatus, cabinetSrc = DMX_CABINET_IMAGE, coinSrc = DMX_COIN_IMAGE, onCoinStatus, turn = 0, turnProgress = 0, cardEngaged = false, coinOrigin = null, dispensingFace,
   cardTarget = null, onCoinInserted, onCardSettled }: Props) {
   const frame = useRef<HTMLSpanElement>(null);
   const cabinet = useRef<HTMLSpanElement>(null);
@@ -153,7 +155,8 @@ export function DmxMachineMechanism({ onCabinetStatus, cabinetSrc = DMX_CABINET_
       </span>}
       {cardEngaged && <span className="dmx-mechanism__lip" />}
     </span>
-    {coinOrigin && <img ref={coin} className="dmx-mechanism__coin" src={DMX_COIN_IMAGE} alt="" draggable={false} />}
+    {coinOrigin && <img ref={coin} className="dmx-mechanism__coin" src={coinSrc} alt="" draggable={false}
+      onLoad={() => onCoinStatus?.('ready')} onError={() => onCoinStatus?.('failed')} />}
     {dispensingFace && <span className="dmx-mechanism__paper" ref={card}>
       <DmxCardFace image={dispensingFace} />
     </span>}

@@ -17,7 +17,7 @@ import { setupFrontendDom } from './helpers/frontendDom.ts';
 
 const { dom } = setupFrontendDom();
 Object.defineProperty(navigator, 'locks', {configurable: true, value: createBrowserLockManager()});
-const { act, cleanup, fireEvent, render, renderHook, waitFor } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render, renderHook, waitFor, within } = await import('@testing-library/react');
 const { default: DmxSalePage } = await import('./helpers/dmxSalePage.tsx');
 const { useDmxStripeCheckout } = await import('../src/ethereum/useDmxStripeCheckout.ts');
 
@@ -536,7 +536,7 @@ test('the vending machine follows only the returning checkout through allocation
   assert.equal(result.current.reveal, null);
 });
 
-test('retrying a missing saved checkout reveals its cards in the same machine', async () => {
+test('a missing saved checkout recovers automatically in the same machine', async () => {
   const f = fixture();
   seedSession();
   seedMarker();
@@ -546,19 +546,18 @@ test('retrying a missing saved checkout reveals its cards in the same machine', 
   Object.defineProperty(dom.window.HTMLImageElement.prototype, 'decode', {configurable: true, value: async () => {}});
   try {
     const {view} = f.mount();
-    const retry = await view.findByRole('button', {name: 'Retry checking card order'});
+    await view.findByText('Order status is unavailable. You can check again in Card orders.');
     const overlay = view.getByRole('dialog');
-    fireEvent.click(view.getByRole('button', {name: 'Insert a coin'}));
-    fireEvent.click(overlay);
     f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating', provisionalCardIds: [63, 27]}];
-    fireEvent.click(retry);
+    await view.findByText('Confirming assignment', undefined, {timeout: 2_500});
+    fireEvent.click(await view.findByRole('button', {name: 'Insert a coin'}));
     await view.findByText('Turn the knob');
     assert.ok(view.getByRole('dialog') === overlay);
     for (let i = 0; i < 3; i++) {
       clock += 300;
       fireEvent.click(view.getByRole('button', {name: 'Turn the knob'}));
     }
-    await waitFor(() => assert.ok(overlay.querySelector('.dmx-pile__card[aria-label="Card #63"]')));
+    await within(overlay).findByRole('img', {name: 'Card #63'});
     assert.equal(f.requests.some(request => request.path === '/api/checkout/session'), false);
   } finally {
     Reflect.deleteProperty(dom.window.HTMLImageElement.prototype, 'decode');
@@ -580,9 +579,9 @@ test('a returning unavailable order keeps polling and an expired order can be cl
   f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'expired'}];
   await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
   await view.findByText('This checkout expired before payment.');
-  assert.equal(view.queryByRole('button', {name: 'Retry checking card order'}), null);
+  assert.equal(view.getByRole('button', {name: 'Insert a coin'}).getAttribute('aria-disabled'), 'true');
   assert.equal(orderPollDelay(client), false);
-  fireEvent.click(view.getByRole('button', {name: 'Close'}));
+  fireEvent.click(view.getByRole('dialog', {name: 'Divination Machina X vending machine'}));
   assert.equal(view.queryByRole('dialog', {name: 'Divination Machina X vending machine'}), null);
   assert.equal(f.toasts.at(-1), 'This checkout expired before payment.');
 });
@@ -600,8 +599,8 @@ test('a guest authentication failure on return leaves a way back to card orders'
   });
   dom.reconfigure({url: `https://mons.shop${ROUTE}?stripe_checkout=success&session_id=${SESSION}`});
   const {view} = f.mount();
-  await view.findByRole('button', {name: 'Retry checking card order'});
-  fireEvent.click(view.getByRole('button', {name: 'Close'}));
+  await view.findByText('Order status is unavailable. You can check again in Card orders.');
+  fireEvent.click(view.getByRole('dialog', {name: 'Divination Machina X vending machine'}));
   assert.equal(view.queryByRole('dialog', {name: 'Divination Machina X vending machine'}), null);
   assert.ok(view.getByRole('button', {name: 'Check order status again'}));
 });

@@ -59,9 +59,13 @@
   top: var(--dmx-rim-height);
   width: var(--dmx-glint-size);
   aspect-ratio: 1;
-  background: #fffbea;
+  background: #000;
   clip-path: polygon(50% 0, 58% 40%, 100% 50%, 59% 57%, 50% 100%, 42% 58%, 0 50%, 41% 43%);
   animation: dmx-metal-glint var(--dmx-stroke-time) both;
+}
+
+@media (prefers-color-scheme: dark) {
+  .dmx-mechanism__glint { background: #fffbea; }
 }
 
 @keyframes dmx-metal-glint {

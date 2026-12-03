@@ -44,6 +44,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
   const stripe = useDmxStripeCheckout(chainId, config, showToast);
   const blocked = walletBlocked || stripe.resolvingReturn;
   const [selectedQuantity, setQuantity] = useState(1);
+  const [purchaseAttention, setPurchaseAttention] = useState(0);
   const configKey = dmxSaleConfigKey(chainId);
   const owner = ethereumAddress(wallet.address);
   const scope = owner && config?.controllerAddress ? `${dmxControllerScope(config)}:${owner}` : null;
@@ -322,6 +323,9 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
   const disabled = blocked || suspended || !saleAvailable || action.pending || stripe.busy;
   const connectForInventory = Boolean(!owner && config?.controllerAddress && (!config.saleOpen || config.remaining === 0));
   const actionDisabled = recoveryNeeded ? blocked || suspended || recovering || action.pending : connectForInventory ? blocked || suspended || !wallet.ready || wallet.status !== 'disconnected' : disabled;
+  const checkoutDisabled = disabled || recovering || !openingQuote && !config?.stripeCheckout?.enabled;
+  const showPurchaseAttention = testnet && !reveal && wallet.status !== 'choosing' &&
+    ((saleAvailable && !recoveryNeeded && !actionDisabled) || !checkoutDisabled);
   const label = `${quantity} ${quantity === 1 ? 'card' : 'cards'}`;
   const status = !config ? (configError ? 'Unavailable' : 'Loading…') : !config.controllerAddress ? 'Mint unavailable'
     : config.remaining === 0 ? 'Sold out' : !config.saleOpen ? 'Minting is paused' : `${config.remaining} left`;
@@ -330,7 +334,8 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
     <div className="drop-page-frame drop-page-frame--active">
       {header}
       <MintPanelFrame ariaLabel="Divination Machina X mint" quantity={1} quantityLabel="Divination Machina X"
-        previewContent={chainId === 11155111 ? <DmxVendingMachine quantity={quantity} reveal={reveal} suspended={suspended || wallet.status === 'choosing'} onClose={closeReveal} /> : undefined}
+        previewContent={testnet ? <DmxVendingMachine quantity={quantity} reveal={reveal} suspended={suspended || wallet.status === 'choosing'} onClose={closeReveal}
+          onPreviewClick={showPurchaseAttention ? () => setPurchaseAttention(token => token + 1) : undefined} /> : undefined}
         boxMedia={{ imageSrc: cover.previewImageUrl, aspectRatio: cover.previewAspectRatio }}>
         <MintPanelPurchaseFooter hasControls={showControls}
           info={<><MintPanelTitle title={cover.title} /><div className="mint-panel__remaining">{status}</div></>}
@@ -338,6 +343,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
             onSubmit={event => {
               event.preventDefault();
               if (actionDisabled) return;
+              setPurchaseAttention(0);
               if (connectForInventory) wallet.connect();
               else if (recoveryNeeded && config) void submit({ config, quantity }, true);
               else {
@@ -350,13 +356,19 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
             {showControls && <MintQuantityControl quantity={quantity} max={max} quantityLabel={label} disabled={disabled || max === 1} onChange={setQuantity} />}
           </form>}
           actions={<MintPanelActions formId={formId} showStripePaymentButton={testnet || Boolean(config?.stripeCheckout?.enabled && saleAvailable)} showMintButton stripePaymentPending={stripe.busy}
-            stripePaymentDisabled={testnet ? disabled || recovering || !openingQuote && !config?.stripeCheckout?.enabled : undefined}
+            stripePaymentDisabled={testnet ? checkoutDisabled : undefined}
+            attentionToken={showPurchaseAttention ? purchaseAttention : 0}
+            onAttentionEnd={token => setPurchaseAttention(current => current === token ? 0 : current)}
             submitBusy={action.pending || recovering} busyLabel={recovering ? 'Checking…' : undefined} disabled={actionDisabled} useDiscountMint={false} showQuantitySlider={showControls && !connectForInventory && !recoveryNeeded}
             actionLabel={connectForInventory ? 'Connect wallet' : recoveryNeeded ? 'Check previous mint' : undefined}
             quantityLabel={label} currencyLabel="ETH" totalPriceLabel={formatEtherAmount(BigInt(unitPriceWei) * BigInt(quantity), 18)}
             totalDiscountPriceLabel="" showPrice={(openingQuote || Boolean(config?.controllerAddress)) && unitPriceWei !== '0' && !connectForInventory && !recoveryNeeded}
             stripePaymentDisplayPriceLabel={stripe.unitAmountCents !== undefined ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(stripe.unitAmountCents * quantity / 100) : undefined}
-            onStripePayment={async () => { if (!blocked && !suspended && !action.pending && !recovering) await stripe.start(quantity); }} />}
+            onStripePayment={async () => {
+              if (blocked || suspended || action.pending || recovering) return;
+              setPurchaseAttention(0);
+              await stripe.start(quantity);
+            }} />}
         />
       </MintPanelFrame>
     </div>

@@ -20,11 +20,19 @@ export async function exerciseVending(page, cardIds, releaseAssignment) {
   const press = (target, options) => touch ? target.tap(options) : target.click(options);
   const outside = () => press(dialog, {position: {x: 3, y: 3}});
   await dialog.waitFor();
+  assert.equal(await dialog.evaluate(element => getComputedStyle(element).cursor), 'pointer');
   await outside();
   const coin = dialog.getByRole('button', {name: 'Insert a coin'});
-  await press(coin);
+  await press(dialog.locator('.dmx-coin').last());
   const turn = dialog.getByRole('button', {name: 'Turn the knob'});
+  assert.equal(await turn.evaluate(element => getComputedStyle(element).cursor), 'pointer');
   await press(turn);
+  const glint = dialog.locator('.dmx-mechanism__glint');
+  await page.emulateMedia({colorScheme: 'light'});
+  assert.equal(await glint.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(0, 0, 0)');
+  await page.emulateMedia({colorScheme: 'dark'});
+  assert.equal(await glint.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(255, 251, 234)');
+  await page.emulateMedia({colorScheme: null});
   assert.equal(await dialog.locator('.dmx-mechanism__paper, .dmx-pile__card').count(), 0);
   await releaseAssignment();
   for (const [index, id] of cardIds.entries()) {
@@ -42,7 +50,39 @@ export async function exerciseVending(page, cardIds, releaseAssignment) {
       assert.equal(await dialog.isVisible(), true);
     }
   }
+  assert.equal(await dialog.getByRole('button').count(), 2);
+  const lastId = cardIds.at(-1);
+  const lastCard = dialog.getByRole('img', {name: `Card #${lastId}`, exact: true});
+  const original = await lastCard.boundingBox();
+  const inspectCard = dialog.getByRole('button', {name: `View card #${lastId} close-up`});
+  const returnCard = id => dialog.getByRole('button', {name: `Return card #${id} to the stack`});
+  await press(inspectCard);
+  await page.waitForFunction(width => {
+    const card = document.querySelector('.dmx-pile__card[data-inspecting]');
+    if (!card) return false;
+    const rect = card.getBoundingClientRect();
+    return rect.width > width * 1.25 && Math.abs(rect.x + rect.width / 2 - innerWidth / 2) < 3
+      && Math.abs(rect.y + rect.height / 2 - innerHeight / 2) < 3;
+  }, original.width);
+  assert.equal(await returnCard(lastId).evaluate(element => getComputedStyle(element).cursor), 'pointer');
+  if (cardIds.length > 1) {
+    const order = cardIds.toReversed();
+    for (const id of [...order.slice(1), lastId]) {
+      await press(dialog.getByRole('button', {name: `Swap to card #${id} close-up`}));
+      await returnCard(id).waitFor();
+      assert.equal(await dialog.isVisible(), true);
+    }
+  }
+  await press(returnCard(lastId));
+  await inspectCard.waitFor();
+  await press(inspectCard);
   await outside();
+  await inspectCard.waitFor();
+  assert.equal(await dialog.isVisible(), true);
+  await Promise.all([
+    page.waitForFunction(y => document.querySelector('.dmx-pile')?.getBoundingClientRect().y > y + 20, original.y),
+    outside(),
+  ]);
   await dialog.waitFor({state: 'detached'});
 }
 

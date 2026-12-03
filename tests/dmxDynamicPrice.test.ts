@@ -140,11 +140,12 @@ test('closing the reveal restores the Mint button that initiated the pending pay
   fireEvent.click(opener);
   opener.blur();
   await act(async () => gate.resolve());
-  await view.findByRole('dialog', {name: 'Divination Machina X vending machine'});
+  const overlay = await view.findByRole('dialog', {name: 'Divination Machina X vending machine'});
   const scope = `${dmxControllerScope(config)}:${buyer}`;
   const [purchase] = dmxPurchases(scope);
   await act(async () => saveDmxPurchase(scope, purchase.hash, {...purchase, settled: true, failed: true}));
-  fireEvent.click(await view.findByRole('button', {name: 'Close'}));
+  await view.findByText('This mint did not deliver any cards.');
+  fireEvent.click(overlay);
   await waitFor(() => assert.ok(document.activeElement === opener));
 });
 

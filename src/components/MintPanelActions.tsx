@@ -29,6 +29,8 @@ interface MintPanelActionsProps {
   actionLabel?: string;
   busyLabel?: string;
   showPrice?: boolean;
+  attentionToken?: number;
+  onAttentionEnd?: (token: number) => void;
 }
 
 const ACTION_TEXT_FIT_MIN_SCALE = 0.62;
@@ -200,6 +202,7 @@ export function MintPanelActions({
   revealActionBusy = false, cardQuantityLabel,
   stripePaymentDisplayPriceLabel, totalPriceLabel, totalDiscountPriceLabel, currencyLabel = 'SOL', onStripePayment,
   actionLabel = 'Mint', busyLabel = 'Minting…', showPrice = true,
+  attentionToken = 0, onAttentionEnd,
 }: MintPanelActionsProps) {
   const stripePaymentButtonRef = useRef<HTMLButtonElement | null>(null);
   const submitButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -242,6 +245,8 @@ export function MintPanelActions({
       : submitActionTextFit;
   const stripeActionTextFitStyle = actionTextFitStyle(pairedActionTextFit);
   const submitActionTextFitStyle = actionTextFitStyle(pairedActionTextFit);
+  const attention = attentionToken > 0 && <span className="mint-panel__action-attention" aria-hidden="true" key={attentionToken}
+    onAnimationEnd={() => onAttentionEnd?.(attentionToken)} />;
 
   return (
     <div className="mint-panel__cta">
@@ -257,6 +262,7 @@ export function MintPanelActions({
             }}
             disabled={stripePaymentDisabled}
           >
+            {!stripePaymentDisabled && attention}
             {stripePaymentPending ? (
               <>
                 <span className="mint-panel__stripe-text mint-panel__stripe-text--busy">
@@ -295,6 +301,7 @@ export function MintPanelActions({
             disabled={disabled || walletActionBusy}
             aria-label={submitAriaLabel}
           >
+            {!disabled && !walletActionBusy && attention}
             {submitBusy ? (
               <span className="mint-panel__submit-text" data-mint-action-fit="label">{busyLabel}</span>
             ) : (
