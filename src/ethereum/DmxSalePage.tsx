@@ -409,7 +409,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
             stripePaymentDisabled={checkoutDisabled}
             attentionToken={showPurchaseAttention ? purchaseAttention : 0}
             onAttentionEnd={token => setPurchaseAttention(current => current === token ? 0 : current)}
-            submitBusy={action.pending || recovering} busyLabel={recovering ? 'Checking…' : undefined} disabled={actionDisabled} useDiscountMint={false} showQuantitySlider={showControls && !connectForInventory && !recoveryNeeded}
+            submitBusy={action.pending || recovering} busyLabel={recovering ? 'Checking…' : undefined} disabled={actionDisabled} useDiscountMint={false} showQuantitySlider={false}
             actionLabel={connectForInventory ? 'Connect wallet' : recoveryNeeded ? 'Check previous mint' : undefined}
             quantityLabel={label} currencyLabel="ETH" totalPriceLabel={formatEtherAmount(BigInt(unitPriceWei) * BigInt(quantity), 18)}
             totalDiscountPriceLabel="" showPrice={(openingQuote || Boolean(config?.controllerAddress)) && unitPriceWei !== '0' && !connectForInventory && !recoveryNeeded}
