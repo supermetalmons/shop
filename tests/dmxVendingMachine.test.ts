@@ -177,7 +177,7 @@ test('only the current decoded artwork can leave the slot, and retry uses that s
   turn(); turn(); turn();
   assert.equal(overlay.querySelector('.dmx-mechanism__paper'), null);
   await act(async () => view.rerender(machine()));
-  assert.match(decodes[0].image.src, /\/63\.png$/);
+  assert.match(decodes[0].image.src, /\/63\.webp$/);
   await act(async () => view.rerender(machine(63)));
   assert.equal(decodes.length, 1);
   assert.equal(timers.mock.calls.filter(call => call.arguments[1] === 10_000).length, 1);
@@ -191,7 +191,7 @@ test('only the current decoded artwork can leave the slot, and retry uses that s
   fireEvent.click(ui.getByRole('button', {name: 'Retry loading card artwork'}));
   await waitFor(() => assert.equal(decodes.length, 3));
   const retried = decodes[2];
-  assert.match(retried.image.src, /\/27\.png\?retry=/);
+  assert.match(retried.image.src, /\/27\.webp\?retry=/);
   await act(async () => view.rerender(machine()));
   await act(async () => retried.request.resolve());
   turn();

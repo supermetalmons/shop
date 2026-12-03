@@ -134,7 +134,7 @@ try {
       assert.equal(await page.locator('a[href*="/nfc"], a[href*="/claim"]').count(), 0);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true);
       await page.waitForFunction(ids => ids.every(id => [...document.images].some(image =>
-        image.currentSrc.endsWith(`/dmx/cards/${id}.png`) && image.complete && image.naturalWidth > 0)), cardIds, {timeout: 30_000});
+        image.currentSrc.endsWith(`/dmx/cards/${id}.webp`) && image.complete && image.naturalWidth > 0)), cardIds, {timeout: 30_000});
       await page.screenshot({path: resolve(output, `${name}-orders.png`), fullPage: true});
       const nativeIds = [63, 27];
       const wallet = await installMockWallet(page, config, nativeIds);

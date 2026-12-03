@@ -11,6 +11,7 @@ export function FulfillmentImage(props: {
   src?: string | null;
   alt: string;
   aspectRatio: number;
+  imageClassName?: string;
   onError?: () => void;
 }) {
   return (
@@ -22,7 +23,7 @@ export function FulfillmentImage(props: {
           alt={props.alt}
           loading="lazy"
           draggable={false}
-          className="figure-image"
+          className={props.imageClassName ? `figure-image ${props.imageClassName}` : 'figure-image'}
           onError={props.onError}
         />
       ) : (

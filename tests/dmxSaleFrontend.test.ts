@@ -226,6 +226,9 @@ test('checkout recovers after reload, adds confirmed cards first, and removes a 
   const inventoryMedia = () => Array.from(view.container.querySelectorAll('.inventory__media [aria-label],.inventory__media img'))
     .map(el => el.getAttribute('aria-label') || el.getAttribute('alt')).filter(Boolean);
   await waitFor(() => assert.deepEqual(inventoryMedia(), ['Card #63', 'Card #27', 'Existing item']));
+  const card = view.getByRole('img', {name: 'Card #63'});
+  assert.equal(card.getAttribute('src'), 'https://cdn.lil.org/nft/dmx/cards/63.webp');
+  assert.ok(card.classList.contains('dmx-card--listed'));
   const { act } = await import('@testing-library/react');
   available = false;
   await act(async () => { await second.invalidateQueries({ queryKey: ['dmx-sale', 'inventory', scope] }); });

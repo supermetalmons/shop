@@ -30,7 +30,7 @@ import { fulfillmentOrderKey } from './orders';
 import type { FulfillmentSecretCodeDownloadTarget } from './useFulfillmentExports';
 import { EthereumFulfillmentCard } from './EthereumFulfillmentCard';
 import { DMX_STRIPE_DROP_ID, isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
-import { dmxFulfillmentCardImage, dmxFulfillmentCardLabel } from '../../shared/fulfillmentProducts';
+import { DMX_CARD_ASPECT_RATIO, dmxFulfillmentCardImage, dmxFulfillmentCardLabel } from '../../shared/fulfillmentProducts';
 
 const BOX_CONTENTS_FIGURE_WIDTH = 130;
 const BOX_CONTENTS_FIGURE_GAP = 12;
@@ -314,7 +314,7 @@ export function FulfillmentOrderCard({
 
         {isDmx ? <div className="figure-grid">{order.looseDudes.map(tokenId => <div className="figure-tile" key={`${orderKey}:dmx:${tokenId}`}>
           <FulfillmentImage dropId={order.dropId} src={dmxFulfillmentCardImage(tokenId)}
-            alt={dmxFulfillmentCardLabel(tokenId)} aspectRatio={5 / 7} />
+            alt={dmxFulfillmentCardLabel(tokenId)} aspectRatio={DMX_CARD_ASPECT_RATIO} imageClassName="dmx-card--listed" />
           <span className="muted small">{dmxFulfillmentCardLabel(tokenId)}</span>
         </div>)}</div> : null}
 

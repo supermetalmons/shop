@@ -93,7 +93,7 @@ test('DMX reuses buyer order emails with exact card previews and no production s
   assert.deepEqual(jobs[0].recipients, ['buyer@example.com']);
   for (const id of allocation.cardIds) {
     assert.match(jobs[0].text, new RegExp(`Card #${id}`));
-    assert.ok(jobs[0].html.includes(`https://cdn.lil.org/nft/dmx/cards/${id}.png`));
+    assert.ok(jobs[0].html.includes(`https://cdn.lil.org/nft/dmx/cards/${id}.webp`));
   }
   assert.doesNotMatch(JSON.stringify(jobs), /DO-NOT-EXPOSE|fulfillment@mons\.shop/);
   const after = {...fields, fulfillmentStatus: 'Shipped', fulfillmentTrackingCode: 'https://carrier.example/tracking/42'};
@@ -103,6 +103,6 @@ test('DMX reuses buyer order emails with exact card previews and no production s
   if (decision.kind !== 'send') return;
   const shipped = await createBuyerOrderShippedNotificationJob({...decision, dropId: DMX_STRIPE_DROP_ID, order: after});
   assert.equal(shipped.subject, 'Order shipped - Divination Machina X');
-  assert.ok(shipped.html.includes('https://cdn.lil.org/nft/dmx/cards/777.png'));
+  assert.ok(shipped.html.includes('https://cdn.lil.org/nft/dmx/cards/777.webp'));
   assert.doesNotMatch(JSON.stringify(shipped), /DO-NOT-EXPOSE/);
 });

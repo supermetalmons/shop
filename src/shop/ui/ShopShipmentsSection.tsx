@@ -81,7 +81,7 @@ export function ShopShipmentsSection({
         {order.items.filter(item => item.kind === 'dude').map(item => <div
           className="figure-tile shipment-item-tile" key={`${order.dropId}:${order.deliveryId}:${item.refId}`}>
           <img src={dmxFulfillmentCardImage(item.refId)} alt={dmxFulfillmentCardLabel(item.refId)}
-            loading="lazy" className="figure-image" draggable={false} />
+            loading="lazy" className="figure-image dmx-card--listed" draggable={false} />
           <span className="muted small">{dmxFulfillmentCardLabel(item.refId)}</span>
         </div>)}
       </div>;

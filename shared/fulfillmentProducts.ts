@@ -26,8 +26,10 @@ export function fulfillmentProductForDrop(dropId: string): FulfillmentProduct | 
     kind: 'solana', testnet: drop.solanaCluster !== 'mainnet-beta', buyerNotifications: true } : undefined;
 }
 
+export const DMX_CARD_ASPECT_RATIO = 1065 / 1690;
+
 export function dmxFulfillmentCardImage(tokenId: number): string | undefined {
-  return isTarotTokenId(tokenId) ? `https://cdn.lil.org/nft/dmx/cards/${tokenId}.png` : undefined;
+  return isTarotTokenId(tokenId) ? `https://cdn.lil.org/nft/dmx/cards/${tokenId}.webp` : undefined;
 }
 
 export function dmxFulfillmentCardLabel(tokenId: number): string {

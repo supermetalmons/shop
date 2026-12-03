@@ -216,7 +216,9 @@ test('shipment rows preserve retained-data warnings and keyboard image viewing',
   }));
   assert.ok(view.getByText('Divination Machina X'));
   assert.ok(view.getByText('Card #777'));
-  assert.equal(view.getByRole('img', {name: 'Card #777'}).getAttribute('src'), 'https://cdn.lil.org/nft/dmx/cards/777.png');
+  const dmxCard = view.getByRole('img', {name: 'Card #777'});
+  assert.equal(dmxCard.getAttribute('src'), 'https://cdn.lil.org/nft/dmx/cards/777.webp');
+  assert.ok(dmxCard.classList.contains('dmx-card--listed'));
   assert.equal(view.queryByRole('button', {name: /Claim/}), null);
 
   view.rerender(createElement(ShopShipmentsSection, { ...props, shipmentsSectionReady: false, shipmentsEmptyContent: 'Loading shipments…' }));

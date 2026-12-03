@@ -1,4 +1,5 @@
 import { useEffectEvent, useLayoutEffect, useRef, type CSSProperties } from 'react';
+import { DMX_CARD_ASPECT_RATIO } from '../../shared/fulfillmentProducts';
 import { DmxCardFace } from './useDmxVendingArt';
 
 export type DmxMachinePoint = { x: number; y: number; width: number; angle?: number };
@@ -21,7 +22,6 @@ type Props = {
 
 const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const easeOut = 'cubic-bezier(.18,.78,.29,1)';
-const cardAspect = 1278 / 2028;
 
 function playFlight(element: HTMLElement, frames: Keyframe[], duration: number, done: () => void) {
   if (typeof element.animate !== 'function') {
@@ -66,9 +66,9 @@ function dispenseCard(card: HTMLElement, machine: DOMRect, target: DmxMachinePoi
   const x = machine.left + machine.width * 510 / 1024;
   const y = machine.top + machine.height * 997 / 1536;
   const width = Math.max(1, machine.width * 218 / 1024);
-  const height = width / cardAspect;
+  const height = width / DMX_CARD_ASPECT_RATIO;
   const heroWidth = Math.max(1, Math.min(machine.width * .95, window.innerWidth * .53, window.innerHeight * .27));
-  const heroHeight = heroWidth / cardAspect;
+  const heroHeight = heroWidth / DMX_CARD_ASPECT_RATIO;
   const leftLimit = heroWidth / 2 + 10;
   const heroX = Math.min(window.innerWidth - leftLimit, Math.max(leftLimit, x)) - x;
   const heroY = Math.max(10, Math.min(window.innerHeight - heroHeight - 10, machine.top + machine.height * .48 - heroHeight / 2)) - y;
@@ -81,7 +81,7 @@ function dispenseCard(card: HTMLElement, machine: DOMRect, target: DmxMachinePoi
   const pose = (dx: number, dy: number, degrees: number, sx: number, sy = sx) =>
     `translate(${dx}px, ${dy}px) rotate(${degrees}deg) scale(${sx / heroScale}, ${sy / heroScale})`;
   const inspected = pose(heroX, heroY, -2, heroScale);
-  const landed = target ? pose(target.x - x, target.y - target.width / cardAspect / 2 - y, 0, target.width / width) : inspected;
+  const landed = target ? pose(target.x - x, target.y - target.width / DMX_CARD_ASPECT_RATIO / 2 - y, 0, target.width / width) : inspected;
   if (reducedMotion()) {
     return playFlight(card, [{ transform: landed, opacity: 0 }, { transform: landed, opacity: 1 }], 160, done);
   }

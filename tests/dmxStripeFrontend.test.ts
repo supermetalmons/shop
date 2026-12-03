@@ -461,8 +461,11 @@ test('success return consumes only Stripe parameters and renders private allocat
   await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
   await view.findByText('DMX · Order 42');
   assert.equal(view.getAllByText('DMX · Order 42').length, 1);
-  for (const id of [777, 2]) assert.equal(view.getByRole('img', {name: `Card #${id}`}).getAttribute('src'),
-    `https://cdn.lil.org/nft/dmx/cards/${id}.png`);
+  for (const id of [777, 2]) {
+    const image = view.getByRole('img', {name: `Card #${id}`});
+    assert.equal(image.getAttribute('src'), `https://cdn.lil.org/nft/dmx/cards/${id}.webp`);
+    assert.ok(image.classList.contains('dmx-card--listed'));
+  }
   assert.equal(view.getByRole('link', {name: 'Tracking'}).getAttribute('href'), 'https://carrier.example/track/42');
   assert.equal(view.queryByRole('button', {name: /claim|secret/i}), null);
   assert.equal(view.container.querySelector('a[href*="/nfc"], a[href*="/claim"]'), null);
@@ -621,6 +624,8 @@ test('payment confirmation precedes the mined preview and previews follow reassi
     await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
     await waitFor(() => assert.deepEqual(view.queryAllByRole('img', {name: /^Card #/})
       .map(element => element.getAttribute('alt')), ids.map(id => `Card #${id}`)));
+    assert.deepEqual(Array.from(view.container.querySelectorAll('img.dmx-card--listed'), image => image.getAttribute('src')),
+      ids.map(id => `https://cdn.lil.org/nft/dmx/cards/${id}.webp`));
     assert.equal(Boolean(view.queryByText('Confirming assignment')), ids.length > 0);
     assert.ok(view.getByText('Payment confirmed · Order received'));
     assert.equal(view.queryByText('Preparing'), null);

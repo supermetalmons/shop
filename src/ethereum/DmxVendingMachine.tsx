@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { DMX_CARD_ASPECT_RATIO } from '../../shared/fulfillmentProducts';
 import { createPortal } from 'react-dom';
 import { LuCircleAlert, LuLoaderCircle, LuRotateCw, LuX } from 'react-icons/lu';
 import { MintPreview } from '../components/MintPreview';
@@ -19,7 +20,6 @@ export type DmxVendingReveal = {
   opener?: HTMLElement | null;
 };
 
-const cardAspect = 1278 / 2028;
 const waitBeforeRecovery = 10_000;
 
 function CoinRow({ quantity, spent = 0, nextCoin }: {
@@ -54,9 +54,9 @@ function useMachineLayout(anchor: RefObject<HTMLDivElement | null>, suspended: b
       const shelfTop = top + rect.height + 16;
       const pileWidth = beside
         ? Math.min(170, rect.left * 0.65, vh * 0.34)
-        : Math.max(34, Math.min(135, (vh - shelfTop - 14) * cardAspect));
+        : Math.max(34, Math.min(135, (vh - shelfTop - 14) * DMX_CARD_ASPECT_RATIO));
       const pileX = beside ? rect.left - Math.min(rect.left * 0.5, pileWidth * 0.9) : rect.left + rect.width / 2;
-      const pileY = beside ? top + rect.height * 0.57 : Math.min(vh - 10 - pileWidth / cardAspect / 2, shelfTop + pileWidth / cardAspect / 2);
+      const pileY = beside ? top + rect.height * 0.57 : Math.min(vh - 10 - pileWidth / DMX_CARD_ASPECT_RATIO / 2, shelfTop + pileWidth / DMX_CARD_ASPECT_RATIO / 2);
       setStyle({
         '--dmx-left': `${rect.left}px`, '--dmx-top': `${top}px`, '--dmx-width': `${rect.width}px`,
         '--dmx-pile-x': `${pileX}px`, '--dmx-pile-y': `${pileY}px`, '--dmx-pile-width': `${pileWidth}px`,

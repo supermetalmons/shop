@@ -73,7 +73,9 @@ test('testnet DMX physical orders show original card IDs, preserve status editin
   assert.ok(view.getByText('Divination Machina X · Ethereum testnet'));
   for (const id of [2, 777]) {
     assert.ok(view.getByText(`Card #${id}`));
-    assert.equal(view.getByRole('img', {name: `Card #${id}`}).getAttribute('src'), `https://cdn.lil.org/nft/dmx/cards/${id}.png`);
+    const image = view.getByRole('img', {name: `Card #${id}`});
+    assert.equal(image.getAttribute('src'), `https://cdn.lil.org/nft/dmx/cards/${id}.webp`);
+    assert.ok(image.classList.contains('dmx-card--listed'));
   }
   assert.equal(view.queryByText('DO-NOT-EXPOSE'), null);
   assert.equal(view.queryByRole('button', {name: 'Print Label'}), null);

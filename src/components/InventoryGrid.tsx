@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import type { InventoryItem, InventoryPreviewVideo } from '../types';
+import { isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
 import { getFrontendDrop, isDropFamily } from '../config/deployment';
 import { dropAssetCount, dropMintSelectionLabel } from '../../shared/dropLabels.ts';
 import { getInventoryRevealRect } from '../lib/inventoryMediaRect';
@@ -287,6 +288,7 @@ type InventoryImageWithFallbackProps = {
   imageDimensions?: InventoryItem['imageDimensions'];
   ariaHidden?: boolean;
   decoding?: 'async' | 'auto' | 'sync';
+  className?: string;
 };
 
 function InventoryImageWithFallback({
@@ -296,13 +298,14 @@ function InventoryImageWithFallback({
   imageDimensions,
   ariaHidden = false,
   decoding,
+  className = 'inventory__image',
 }: InventoryImageWithFallbackProps) {
   return (
     <MediaWithFallback
       dropId={dropId}
       imageSources={[src]}
       imageProps={{
-        className: 'inventory__image',
+        className,
         alt: ariaHidden ? '' : alt,
         width: imageDimensions?.width,
         height: imageDimensions?.height,
@@ -393,14 +396,16 @@ function InventoryMedia({
   }
 
   if (isFigure) {
-    if (figureMediaMode === 'image') {
+    const isDmxCard = isDmxStripeDropId(item.dropId);
+    if (isDmxCard || figureMediaMode === 'image') {
       return (
         <InventoryImageWithFallback
           dropId={item.dropId}
           src={item.image}
           alt={item.name}
           imageDimensions={item.imageDimensions}
-          ariaHidden
+          ariaHidden={!isDmxCard}
+          className={isDmxCard ? 'inventory__image dmx-card--listed' : undefined}
           decoding="async"
         />
       );

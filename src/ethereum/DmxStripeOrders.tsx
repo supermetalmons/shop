@@ -23,7 +23,7 @@ export function DmxStripeOrders({ checkout }: { checkout: ReturnType<typeof useD
           {order.provisionalCardIds ? <>
             <div className="muted small" role="status">Confirming assignment</div>
             <div className="figure-grid shipment-item-grid">{order.provisionalCardIds.map(tokenId => <div className="figure-tile shipment-item-tile" key={tokenId}>
-              <img className="figure-image" src={dmxFulfillmentCardImage(tokenId)} alt={`Card #${tokenId}`} loading="lazy" />
+              <img className="figure-image dmx-card--listed" src={dmxFulfillmentCardImage(tokenId)} alt={`Card #${tokenId}`} loading="lazy" />
               <div className="muted small">Card #{tokenId}</div>
             </div>)}</div>
           </> : null}
@@ -44,7 +44,7 @@ export function DmxStripeOrders({ checkout }: { checkout: ReturnType<typeof useD
             </div>
           </div>
           <div className="figure-grid shipment-item-grid">{order.items.map(item => <div className="figure-tile shipment-item-tile" key={item.refId}>
-            <img className="figure-image" src={dmxFulfillmentCardImage(item.refId)} alt={`Card #${item.refId}`} loading="lazy" />
+            <img className="figure-image dmx-card--listed" src={dmxFulfillmentCardImage(item.refId)} alt={`Card #${item.refId}`} loading="lazy" />
             <div className="muted small">Card #{item.refId}</div>
           </div>)}</div>
           <div className="muted small">Use the link on each physical card to claim it when it arrives.</div>
