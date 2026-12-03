@@ -21,7 +21,7 @@ export type DmxVendingReveal = {
 };
 
 const waitBeforeRecovery = 10_000;
-const dismissDuration = 320;
+const dismissDuration = 250;
 type ImageStatus = 'loading' | 'ready' | 'failed';
 type ImageLoad = { src: string; attempt: number; preview: ImageStatus; overlay: ImageStatus };
 type ImageResult = Exclude<ImageStatus, 'loading'>;
@@ -257,10 +257,14 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
     onClose();
   };
   const finishDismissal = useEffectEvent(completeDismissal);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!closing) return;
+    window.addEventListener('resize', finishDismissal);
     const timer = window.setTimeout(finishDismissal, dismissDuration + 80);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.removeEventListener('resize', finishDismissal);
+      window.clearTimeout(timer);
+    };
   }, [closing]);
 
   const coinInserted = useCallback(() => {
@@ -270,11 +274,25 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
 
   const dismiss = () => {
     if (closing) return;
-    if (inspecting) setInspectedCard(null);
-    else if (canClose) {
-      if (!cards.length || window.matchMedia('(prefers-reduced-motion: reduce)').matches) onClose();
-      else setClosing(true);
+    if (inspecting) {
+      setInspectedCard(null);
+      return;
     }
+    if (!canClose) return;
+    const stack = pile.current;
+    if (!stack?.childElementCount || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      onClose();
+      return;
+    }
+    const cards = stack.querySelectorAll<HTMLElement>('.dmx-pile__card');
+    for (const card of cards) {
+      const transform = getComputedStyle(card).transform;
+      card.style.transition = 'none';
+      card.style.transform = transform;
+    }
+    const top = Math.min(...Array.from(cards, card => card.getBoundingClientRect().top));
+    stack.style.setProperty('--dmx-drop-distance', `${Math.max(0, window.innerHeight - top) + 16}px`);
+    setClosing(true);
   };
   const cardSettled = () => {
     if (motion.phase !== 'dispensing' || motion.cardId !== nextId || !art.face) return;

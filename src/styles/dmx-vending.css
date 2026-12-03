@@ -156,11 +156,19 @@
 .dmx-vending-overlay[data-closing] .dmx-pile {
   z-index: 5;
   transition-delay: 0s;
-  animation: dmx-pile-drop var(--dmx-dismiss-duration) cubic-bezier(.55, .06, .8, .42) both;
+  animation: dmx-pile-drop var(--dmx-dismiss-duration) cubic-bezier(.45, .12, .8, .55) both;
 }
 
 @keyframes dmx-pile-drop {
-  to { translate: 0 100dvh; }
+  to { translate: 0 var(--dmx-drop-distance, 100dvh); }
+}
+
+.dmx-vending-overlay[data-closing] .dmx-pile__card {
+  animation: dmx-card-slip var(--dmx-dismiss-duration) ease-out both;
+}
+
+@keyframes dmx-card-slip {
+  to { translate: 0 calc(48% - 12% * var(--dmx-depth)); }
 }
 
 .dmx-pile__card {
@@ -214,6 +222,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .dmx-vending-overlay, .dmx-vending-overlay[data-closing],
-  .dmx-vending-overlay[data-closing] .dmx-pile { animation: none; }
+  .dmx-vending-overlay[data-closing] .dmx-pile,
+  .dmx-vending-overlay[data-closing] .dmx-pile__card { animation: none; }
   .dmx-closeup-backdrop, .dmx-pile, .dmx-pile__card { transition: none; }
 }

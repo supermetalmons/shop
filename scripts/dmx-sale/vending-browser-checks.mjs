@@ -79,10 +79,22 @@ export async function exerciseVending(page, cardIds, releaseAssignment) {
   await outside();
   await inspectCard.waitFor();
   assert.equal(await dialog.isVisible(), true);
-  await Promise.all([
+  const [stayedVertical] = await Promise.all([
+    dialog.evaluate(overlay => new Promise(resolve => {
+      overlay.addEventListener('click', () => {
+        const cards = Array.from(overlay.querySelectorAll('.dmx-pile__card'));
+        const start = cards.map(card => card.getBoundingClientRect());
+        const check = () => resolve(cards.every((card, index) => {
+          const {left, top} = card.getBoundingClientRect();
+          return Math.abs(left - start[index].left) < 1 && top >= start[index].top - 1;
+        }));
+        requestAnimationFrame(() => requestAnimationFrame(check));
+      }, {once: true, capture: true});
+    })),
     page.waitForFunction(y => document.querySelector('.dmx-pile')?.getBoundingClientRect().y > y + 20, original.y),
     outside(),
   ]);
+  assert.ok(stayedVertical, 'Interrupting the close-up return must only move the cards down');
   await dialog.waitFor({state: 'detached'});
 }
 
