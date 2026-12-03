@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import test, { after, afterEach } from 'node:test';
-import { createElement, Fragment, useState } from 'react';
+import { createElement, Fragment, useLayoutEffect, useState } from 'react';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 import { prepareWalletModalDialog } from '../src/wallet/walletModalFocus.ts';
 import {
@@ -299,6 +299,39 @@ test('modal focus scopes trap focus and disable focus and Escape handling while 
   assert.equal(view.queryByRole('dialog'), null);
   assert.equal(dialog.hasAttribute('inert'), false);
   assert.equal(dialog.hasAttribute('aria-hidden'), false);
+});
+
+test('modal focus scopes handle Escape as soon as focus enters on open and resume', () => {
+  const escapes: string[] = [];
+  const handled: boolean[] = [];
+  function Picker({ enabled, suspended, phase }: { enabled: boolean; suspended: boolean; phase: string }) {
+    useLayoutEffect(() => {
+      if (!enabled || suspended) return;
+      const target = document.activeElement;
+      assert.ok(target instanceof HTMLElement);
+      assert.equal(target.getAttribute('aria-label'), 'Connect wallet');
+      const escape = new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      target.dispatchEvent(escape);
+      handled.push(escape.defaultPrevented);
+    }, [enabled, suspended, phase]);
+    return createElement(ModalFocusScope, {
+      ariaLabel: 'Connect wallet', enabled, suspended, focusTarget: 'scope',
+      onEscape: () => escapes.push(phase), children: createElement('button', null, 'Choose wallet'),
+    });
+  }
+  const view = render(createElement(Picker, { enabled: false, suspended: false, phase: 'open' }));
+  view.rerender(createElement(Picker, { enabled: true, suspended: false, phase: 'open' }));
+  assert.deepEqual(escapes, ['open']);
+  assert.deepEqual(handled, [true]);
+  view.rerender(createElement(Picker, { enabled: true, suspended: true, phase: 'suspended' }));
+  fireEvent.keyDown(document, { key: 'Escape' });
+  assert.deepEqual(escapes, ['open']);
+  view.rerender(createElement(Picker, { enabled: true, suspended: false, phase: 'resumed' }));
+  assert.deepEqual(escapes, ['open', 'resumed']);
+  assert.deepEqual(handled, [true, true]);
+  view.unmount();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  assert.deepEqual(escapes, ['open', 'resumed']);
 });
 
 test('modal focus scopes retry autofocus from the root or an invalid descendant', () => {

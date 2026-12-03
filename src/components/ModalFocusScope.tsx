@@ -1,5 +1,4 @@
 import {
-  useEffect,
   useLayoutEffect,
   useRef,
   type HTMLAttributes,
@@ -99,7 +98,7 @@ export function useModalFocusScope({
     focusModalScope(dialog, focusTarget);
   }, [dialogRef, enabled, focusKey, focusTarget, suspended]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!enabled || suspended) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !interactionActiveRef.current) return;
