@@ -8,11 +8,15 @@ claim links. Paid allocations reactivate only their assigned links after finalit
 
 ## Publish the mainnet storefront
 
-The mainnet rollout can enable native purchases, Stripe checkout and redemption while `/divination_machina_x` shows **Soon** and **Notify Me**. Read `/ethereum/dmx-sale/mainnet/state` on the API for the actual controller state and Stripe availability. The storefront reads `/ethereum/dmx-sale/mainnet/config`, which returns a null controller while hidden. See the [mainnet rollout runbook](./MAINNET.md).
+The mainnet rollout can enable native purchases, Stripe checkout and redemption while `/divination_machina_x` shows the mint page with **Mint unavailable** and disabled purchases. Read `/ethereum/dmx-sale/mainnet/state` on the API for the actual controller state and Stripe availability. The storefront reads `/ethereum/dmx-sale/mainnet/config`, which returns a null controller while hidden. See the [mainnet rollout runbook](./MAINNET.md).
 
-Check visibility with `npm run dmx-sale:storefront -- status`. At launch, run `npm run dmx-sale:storefront -- show`. To restore the announcement, run `npm run dmx-sale:storefront -- hide`. Each command targets the published Ethereum mainnet controller in OPS D1. Visitors see the new state on page load or at the next 20-second storefront poll. The switch works without a deployment or a transaction.
+Check visibility with `npm run dmx-sale:storefront -- status`. At launch, run `npm run dmx-sale:storefront -- show`. To disable storefront purchases, run `npm run dmx-sale:storefront -- hide`; the mint page stays visible. Each command targets the published Ethereum mainnet controller in OPS D1. Visitors see the new state on page load or at the next 20-second storefront poll. The switch works without a deployment or a transaction. Older frontends still show the announcement while hidden.
 
-On the published page, buyers can connect to view their cards and recover pending purchases during a pause. On a fresh browser, the API verifies that the controller's pool has shrunk since deployment. A browser with a recorded opening or checkout for that controller can also recover while historical RPC reads are unavailable. Only a current open sale can accept a new purchase.
+On the published page, buyers can connect to view their cards and recover pending purchases during a pause. Only a current open, visible sale can accept a new purchase.
+
+The slider and both purchase buttons appear immediately using the 0.13 ETH and USD 199 starting quotes. Early clicks wait for current sale configuration before sending a purchase; a changed price requires another click. A confirmed hidden, paused, sold-out or invalid configuration prevents purchases.
+
+After building, run `npm run dmx-sale:mainnet-browser -- --stage rehearsal --build-dir dist` to verify the hidden/open/hidden transition with mocked API responses. It checks disabled purchases while hidden, enabled ETH mint and card checkout while open, and displayed totals without sending transactions or creating checkouts. The other browser stages verify a hidden storefront against the real API and must run before `show`.
 
 ## Local mainnet rehearsal
 

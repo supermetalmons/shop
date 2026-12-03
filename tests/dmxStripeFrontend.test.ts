@@ -122,7 +122,7 @@ function fixture() {
   dom.reconfigure({url: `https://mons.shop${ROUTE}`});
   installNavigationCapture();
   const requests: Array<{path: string; body: Record<string, unknown>; headers: Headers; credentials?: RequestCredentials}> = [];
-  const state = {config: {...config}, configWait: null as Promise<void> | null, mainnetConfig: {...config, chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION,
+  const state = {config: {...config}, configWait: null as Promise<void> | null, mainnetConfigWait: null as Promise<void> | null, mainnetConfig: {...config, chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION,
     priceWei: '130000000000000000', saleOpen: false, storefrontVisible: true, stripeCheckout: {enabled: false, unitAmountCents: 19900}} as DmxSaleConfig, subject: SUBJECT, orders: [] as unknown[], history: [] as DeliveryOrderSummary[],
     checkout: {id: SESSION, url: CHECKOUT_URL, livemode: false}, checkoutWait: null as Promise<void> | null,
     checkoutError: null as Error | null};
@@ -134,7 +134,10 @@ function fixture() {
       if (state.configWait) await state.configWait;
       return Response.json(state.config);
     }
-    if (path === '/ethereum/dmx-sale/mainnet/config') return Response.json(state.mainnetConfig);
+    if (path === '/ethereum/dmx-sale/mainnet/config') {
+      if (state.mainnetConfigWait) await state.mainnetConfigWait;
+      return Response.json(state.mainnetConfig);
+    }
     if (path === '/api/auth/anonymous/session' || path === '/api/auth/dmx/session') return Response.json({subject: state.subject,
       refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000});
     if (path === '/api/checkout/session') {
@@ -1325,6 +1328,38 @@ function mainnetFixture() {
   f.state.mainnetConfig = {...f.state.mainnetConfig, saleOpen: true, stripeCheckout: {enabled: true, unitAmountCents: 19900}};
   f.state.checkout = {id: 'cs_live_dmx_mainnet', url: 'https://checkout.stripe.com/c/pay/cs_live_dmx_mainnet', livemode: true};
   return f;
+}
+
+for (const outcome of ['open', 'price changed', 'low stock', 'sold out', 'paused', 'hidden', 'checkout disabled'] as const) {
+  test(`a first-paint mainnet checkout validates the ${outcome} sale before creating a session`, async () => {
+    const f = mainnetFixture();
+    const gate = Promise.withResolvers<void>();
+    f.state.mainnetConfigWait = gate.promise;
+    f.state.mainnetConfig = {...f.state.mainnetConfig,
+      remaining: outcome === 'low stock' ? 1 : outcome === 'sold out' ? 0 : 499,
+      saleOpen: outcome !== 'paused', storefrontVisible: outcome !== 'hidden',
+      stripeCheckout: {enabled: outcome !== 'checkout disabled', unitAmountCents: outcome === 'price changed' ? 20000 : 19900}};
+    const {view} = f.mount(1);
+    const slider = view.getByRole('slider');
+    const checkout = view.getByRole('button', {name: /Checkout.*\$199\.00/});
+    assert.equal(slider.hasAttribute('disabled'), false);
+    assert.equal(checkout.hasAttribute('disabled'), false);
+    assert.equal(view.getByRole('button', {name: /Mint.*0\.13 ETH/}).hasAttribute('disabled'), false);
+    fireEvent.change(slider, {target: {value: '3'}});
+    assert.match(checkout.textContent || '', /\$597\.00/);
+    fireEvent.click(checkout);
+    assert.equal(f.requests.some(request => request.path === '/api/checkout/session'), false);
+    await act(async () => gate.resolve());
+    if (outcome === 'open') {
+      await waitFor(() => assert.deepEqual(redirects, [f.state.checkout.url]));
+      assert.equal(f.requests.find(request => request.path === '/api/checkout/session')?.body.quantity, 3);
+    } else {
+      await waitFor(() => assert.ok(f.toasts.some(message => /price changed|quantity is no longer|unavailable/.test(message))));
+      assert.equal(f.requests.some(request => request.path === '/api/checkout/session'), false);
+      assert.deepEqual(redirects, []);
+    }
+    assert.equal(f.connections.mock.callCount(), 0);
+  });
 }
 
 test('mainnet checkout uses the live guest flow and its configured USD 199 unit price', async () => {

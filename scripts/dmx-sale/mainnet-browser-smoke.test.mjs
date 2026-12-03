@@ -63,3 +63,19 @@ test('tested bundle detection accepts only a repository asset entry and diagnost
   const message = browserDiagnostic('failed https://mons.shop/nfc?code=PRIVATE-CODE&tokenId=1 and mons_dmx_v1.PRIVATE-TOKEN');
   assert.doesNotMatch(message, /PRIVATE-CODE|PRIVATE-TOKEN|tokenId/);
 });
+
+test('browser smoke permits bounded mainnet order reads and rejects mutations or other request shapes', () => {
+  const session = 'https://mons.shop/api/auth/dmx/session';
+  const history = 'https://mons.shop/api/checkout/dmx/history';
+  const orders = 'https://mons.shop/api/checkout/dmx/orders';
+  assert.equal(mainnetBrowserRequestPolicy('POST', session, '{}'), 'allow-guest-bootstrap');
+  for (const shipmentsPage of [{}, {limit: 50}]) {
+    assert.equal(mainnetBrowserRequestPolicy('POST', history, JSON.stringify({chainId: 1, shipmentsPage})), 'allow-profile-read');
+  }
+  assert.equal(mainnetBrowserRequestPolicy('POST', orders, JSON.stringify({chainId: 1, sessionIds: ['cs_live_staged_browser']})), 'allow-profile-read');
+  for (const [url, body] of [[session, {wallet: 'other'}], [history, {chainId: 11155111, shipmentsPage: {}}],
+    [history, {chainId: 1, shipmentsPage: {limit: 100}}], [history, {chainId: 1, shipmentsPage: {}, wallet: 'other'}],
+    [orders, {chainId: 1, sessionIds: ['cs_live_other']}], [orders, {chainId: 1, sessionIds: ['cs_live_staged_browser'], action: 'pay'}]]) {
+    assert.equal(mainnetBrowserRequestPolicy('POST', url, JSON.stringify(body)), 'block-read-only-guard');
+  }
+});

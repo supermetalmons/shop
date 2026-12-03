@@ -16,12 +16,15 @@ import {mainnetDirectory, root, unitPriceWei} from './mainnet-state.mjs';
 
 const shop = 'https://mons.shop';
 const salePath = '/divination_machina_x';
-const cover = 'https://cdn.lil.org/nft/dmx/vending.webp';
+const cover = shop + '/dmx/vending.webp';
 const configUrls = new Set(['https://api.mons.shop/ethereum/dmx-sale/mainnet/config',
   'https://mons.shop/api/ethereum/dmx-sale/mainnet/config']);
 const guestBootstrapUrl = shop + '/api/auth/anonymous/session';
+const dmxGuestBootstrapUrl = shop + '/api/auth/dmx/session';
 const profileStateUrl = shop + '/api/profile/state';
-const allowedPostUrls = new Set([guestBootstrapUrl, profileStateUrl]);
+const dmxHistoryUrl = shop + '/api/checkout/dmx/history';
+const dmxOrdersUrl = shop + '/api/checkout/dmx/orders';
+const allowedPostUrls = new Set([guestBootstrapUrl, dmxGuestBootstrapUrl, profileStateUrl, dmxHistoryUrl, dmxOrdersUrl]);
 const readMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
 export const mainnetBrowserViewports = Object.freeze([
   Object.freeze({name: 'desktop', width: 1440, height: 900, isMobile: false, hasTouch: false}),
@@ -35,9 +38,13 @@ export function mainnetBrowserRequestPolicy(method, value, body) {
     try {payload = JSON.parse(body);} catch {}
     const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
     if (record(payload)) {
-      if (url.href === guestBootstrapUrl && Object.keys(payload).length === 0) return 'allow-guest-bootstrap';
+      if ((url.href === guestBootstrapUrl || url.href === dmxGuestBootstrapUrl) && Object.keys(payload).length === 0) return 'allow-guest-bootstrap';
       if (url.href === profileStateUrl && Object.keys(payload).length === 1 && record(payload.shipmentsPage) &&
         Object.keys(payload.shipmentsPage).length === 1 && payload.shipmentsPage.limit === 50) return 'allow-profile-read';
+      if (url.href === dmxHistoryUrl && Object.keys(payload).length === 2 && payload.chainId === 1 && record(payload.shipmentsPage) &&
+        (Object.keys(payload.shipmentsPage).length === 0 || Object.keys(payload.shipmentsPage).length === 1 && payload.shipmentsPage.limit === 50)) return 'allow-profile-read';
+      if (url.href === dmxOrdersUrl && Object.keys(payload).length === 2 && payload.chainId === 1 &&
+        Array.isArray(payload.sessionIds) && payload.sessionIds.length === 1 && payload.sessionIds[0] === 'cs_live_staged_browser') return 'allow-profile-read';
     }
   }
   const path = url.pathname.replace(/^\/api(?=\/)/, '');
@@ -115,6 +122,18 @@ async function repoPlaywright() {
   return process.env.DMX_PLAYWRIGHT_MODULE ? import(process.env.DMX_PLAYWRIGHT_MODULE) : import('playwright');
 }
 
+async function assertUnavailableMint(page, status = 'Mint unavailable') {
+  await page.getByText(status, {exact: true}).waitFor({state: 'visible'});
+  const mint = page.locator('button[form="dmx-sale-mint"]');
+  assert.equal(await mint.isVisible(), true);
+  assert.equal(await mint.isEnabled(), false);
+  assert.equal(await page.getByText('Soon', {exact: true}).count(), 0);
+  assert.equal(await page.getByRole('button', {name: 'Notify Me', exact: true}).count(), 0);
+  assert.equal(await page.getByRole('button', {name: /Checkout/}).count(), 0);
+  const slider = page.getByRole('slider', {name: 'Mint quantity'});
+  if (await slider.count()) assert.equal(await slider.isEnabled(), false);
+}
+
 async function rehearseMainnetVisibility(browser, expected, bundle, dist = resolve(root, 'dist')) {
   const context = await browser.newContext({serviceWorkers: 'block'});
   const hidden = {chainId: 1, collectionAddress: expected.collection, controllerAddress: null, priceWei: '0',
@@ -122,6 +141,7 @@ async function rehearseMainnetVisibility(browser, expected, bundle, dist = resol
   const open = {...hidden, controllerAddress: expected.controller, priceWei: DMX_MAINNET_MINT_PRICE_WEI, saleOpen: true,
     remaining: 487, hasPurchases: true, storefrontVisible: true, stripeCheckout: {enabled: true, unitAmountCents: DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS}};
   let config = hidden;
+  const initialConfig = Promise.withResolvers();
   const unexpectedActions = [];
   const subject = 'anon:1c792bc4-ffad-4e1f-8c41-e128dba0f3e9';
   try {
@@ -131,7 +151,7 @@ async function rehearseMainnetVisibility(browser, expected, bundle, dist = resol
       const headers = {'Access-Control-Allow-Origin': shop, 'Access-Control-Allow-Credentials': 'true',
         'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': request.headers()['access-control-request-headers'] ?? 'Content-Type,X-Mons-CSRF'};
       const respond = value => route.fulfill({status: 200, headers, json: value});
-      if (configUrls.has(url.href)) return respond(config);
+      if (configUrls.has(url.href)) return initialConfig.promise.then(() => respond(config));
       if (url.origin === shop && url.pathname.startsWith('/api/') || url.hostname === 'api.mons.shop') {
         const path = url.pathname.replace(/^\/api(?=\/)/, '');
         if (request.method() === 'OPTIONS') return route.fulfill({status: 204, headers});
@@ -156,15 +176,21 @@ async function rehearseMainnetVisibility(browser, expected, bundle, dist = resol
     const loaded = page.waitForResponse(response => response.url() === shop + bundle.bundle);
     await page.goto(shop + salePath, {waitUntil: 'domcontentloaded'});
     assert.equal(createHash('sha256').update(await (await loaded).body()).digest('hex'), bundle.sha256);
-    const soon = page.getByText('Soon', {exact: true});
     const mint = page.locator('button[form="dmx-sale-mint"]');
     const checkout = page.getByRole('button', {name: /Checkout/});
-    await soon.waitFor({state: 'visible'});
-    assert.equal(await mint.count(), 0);
-    config = open;
-    await mint.waitFor({state: 'visible'});
-    await checkout.waitFor({state: 'visible'});
     const slider = page.getByRole('slider', {name: 'Mint quantity'});
+    await mint.getByText('0.13 ETH', {exact: true}).waitFor();
+    await checkout.getByText('$199.00', {exact: true}).waitFor();
+    assert.equal(await mint.isEnabled(), true);
+    assert.equal(await checkout.isEnabled(), true);
+    assert.equal(await slider.isEnabled(), true);
+    initialConfig.resolve();
+    await assertUnavailableMint(page);
+    config = open;
+    await page.getByText('487 left', {exact: true}).waitFor({state: 'visible'});
+    await checkout.waitFor({state: 'visible'});
+    assert.equal(await mint.isEnabled(), true);
+    assert.equal(await checkout.isEnabled(), true);
     const displayedTotals = [];
     for (const quantity of [1, 2]) {
       if (quantity === 2) await slider.press('ArrowRight');
@@ -177,14 +203,11 @@ async function rehearseMainnetVisibility(browser, expected, bundle, dist = resol
     }
     await page.getByRole('button', {name: 'Highlight mint and checkout options'}).waitFor();
     config = hidden;
-    await soon.waitFor({state: 'visible'});
-    await page.getByRole('button', {name: 'Notify Me', exact: true}).waitFor();
-    assert.equal(await mint.count(), 0);
-    assert.equal(await checkout.count(), 0);
+    await assertUnavailableMint(page);
     assert.deepEqual(unexpectedActions, [], 'The isolated transition attempted a purchase or external action');
-    return {mockedStorefrontResponses: true, bundleVerified: true, hiddenVisibleHidden: true,
+    return {mockedStorefrontResponses: true, bundleVerified: true, initialControlsEnabled: true, hiddenVisibleHidden: true,
       displayedTotals, checkoutRequests: 0, transactionsSent: 0};
-  } finally {await context.close();}
+  } finally {initialConfig.resolve(); await context.close();}
 }
 
 async function inspectViewport(browser, viewport, expected, bundle, directory, screenshots, traffic) {
@@ -265,23 +288,13 @@ async function inspectViewport(browser, viewport, expected, bundle, directory, s
     assert.equal(response?.status(), 200, 'The live mainnet storefront navigation failed');
     assert.equal(safeUrl(page.url()), shop + salePath, 'The mainnet storefront navigated to an unexpected location');
     assert.equal(configResponse.status(), 200, 'The canonical mainnet configuration was not available to the page');
-    const config = validateMainnetBrowserConfig(await configResponse.json(), expected);
+    const configValue = await configResponse.json();
+    const config = validateMainnetBrowserConfig(configValue, expected);
     assert.equal(bundleResponse.status(), 200, 'The tested storefront bundle was unavailable');
     assert.equal(createHash('sha256').update(await bundleResponse.body()).digest('hex'), bundle.sha256,
       'The browser loaded a different frontend build');
-    const soon = page.getByText('Soon', {exact: true});
-    const notify = page.getByRole('button', {name: 'Notify Me', exact: true});
-    await soon.waitFor({state: 'visible'});
-    await notify.waitFor({state: 'visible'});
-    assert.equal(await notify.isEnabled(), true);
-    const noPurchaseControls = async () => {
-      assert.equal(await page.locator('#dmx-sale-mint').count(), 0, 'Public mint form is visible before opening');
-      assert.equal(await page.getByRole('button', {name: /^(?:Checkout|Mint)(?:\b|$)/i}).count(), 0,
-        'Public purchase controls are visible before opening');
-      assert.equal(await page.getByRole('slider', {name: 'Mint quantity'}).count(), 0);
-      assert.equal(await page.getByRole('region', {name: 'Shipments', exact: true}).count(), 0);
-    };
-    await noPurchaseControls();
+    const unavailableStatus = configValue.storefrontVisible === true ? 'Minting is paused' : 'Mint unavailable';
+    await assertUnavailableMint(page, unavailableStatus);
     await page.waitForFunction(url => [...document.images].some(image => image.currentSrc === url && image.complete &&
       image.naturalWidth > 0 && image.getBoundingClientRect().width > 0), cover);
     const actualViewport = await page.evaluate(() => ({width: window.innerWidth, height: window.innerHeight,
@@ -289,17 +302,8 @@ async function inspectViewport(browser, viewport, expected, bundle, directory, s
       walletProviderPresent: window.ethereum !== undefined}));
     assert.equal(actualViewport.width, viewport.width, 'The page did not use the requested viewport width');
     assert.equal(actualViewport.height, viewport.height, 'The page did not use the requested viewport height');
-    assert.equal(actualViewport.noHorizontalOverflow, true, 'The mainnet Soon page overflows horizontally');
+    assert.equal(actualViewport.noHorizontalOverflow, true, 'The mainnet mint page overflows horizontally');
     assert.equal(actualViewport.walletProviderPresent, false, 'The fresh smoke context contains an injected wallet');
-    await notify.click();
-    const dialog = page.getByRole('dialog', {name: 'Notify me', exact: true});
-    await dialog.waitFor({state: 'visible'});
-    assert.equal(await dialog.getByRole('textbox', {name: 'Email', exact: true}).inputValue(), '',
-      'The notification form was not empty');
-    await dialog.getByRole('button', {name: 'Cancel', exact: true}).click();
-    await dialog.waitFor({state: 'hidden'});
-    await soon.waitFor({state: 'visible'});
-    await noPurchaseControls();
     await page.waitForTimeout(500);
     assert.equal(await page.getByText(/Failed to fetch|Unable to refresh profile|Could(?: not|n[’']t) load (?:your )?(?:inventory|profile|cards)/i).count(), 0,
       'The visible mainnet page contains an inventory or profile loading error');
@@ -318,12 +322,12 @@ async function inspectViewport(browser, viewport, expected, bundle, directory, s
     assert.equal(failures.filter(item => !item.expectedReadOnlyGuard && critical(item)).length, 0,
       'A required storefront resource failed');
     assert.equal(httpErrors.filter(critical).length, 0, 'A required storefront resource returned an HTTP error');
-    const image = screenshots ? await screenshot('soon') : null;
+    const image = screenshots ? await screenshot('mint-unavailable') : null;
     await writeOwnershipFile(resolve(directory, `${viewport.name}-diagnostics.json`), diagnostics);
     return {viewport: viewport.name, width: viewport.width, height: viewport.height, isMobile: viewport.isMobile,
       hasTouch: viewport.hasTouch, freshContext: true, returningVisitor, routeStatus: response.status(), canonicalConfigResponses: configResponses.length,
-      config, testedBundleSha256: bundle.sha256, soonVisible: true, notifyMeVisible: true, emptyNotifyFormOpenedAndClosed: true,
-      notificationSubmitted: false, publicPurchaseControls: false, coverLoaded: true, ...actualViewport,
+      config, testedBundleSha256: bundle.sha256, mintPageVisible: true, soonVisible: false, notifyMeVisible: false,
+      notificationSubmitted: false, mintEnabled: false, checkoutVisible: false, coverLoaded: true, ...actualViewport,
       guestSessionRequestsForwarded, readOnlyProfileRequestsForwarded,
       nonReadRequestsForwarded: guestSessionRequestsForwarded + readOnlyProfileRequestsForwarded,
       otherNonReadRequestsForwarded: 0, ordinarySessionReady: true, visibleInventoryError: false,

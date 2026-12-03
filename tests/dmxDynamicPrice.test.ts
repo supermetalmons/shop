@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { after, afterEach, type TestContext } from 'node:test';
 import { createElement } from 'react';
 import { encodeCall } from '../shared/ethereum/abi.ts';
-import { dmxSalePaths, DMX_MAINNET_COLLECTION, type DmxSaleChainId, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
+import { dmxSalePaths, DMX_MAINNET_COLLECTION, DMX_MAINNET_MINT_PRICE_WEI, type DmxSaleChainId, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
 import { dmxControllerScope, dmxPurchases, fetchDmxSaleConfig, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
@@ -98,24 +98,37 @@ test('the purchase button displays every wei for both one card and a batch', asy
   await price('0.000000000000000015');
 });
 
-for (const changed of [false, true]) test(`a first-paint mint click ${changed ? 'requires approval of a changed price' : 'submits at the verified quote'}`, async t => {
+for (const chainId of [11155111, 1] as const) for (const changed of [false, true]) test(`a first-paint mint click on ${chainId} ${changed ? 'requires approval of a changed price' : 'submits at the verified quote'}`, async t => {
   const gate = Promise.withResolvers<void>();
-  const {state, view, mint, price} = mountCheckout(t, changed ? newPrice : config.priceWei, 11155111, () => gate.promise);
+  const initialPrice = chainId === 1 ? DMX_MAINNET_MINT_PRICE_WEI : config.priceWei;
+  const {state, view, mint, price} = mountCheckout(t, changed ? (BigInt(initialPrice) + 1n).toString() : initialPrice, chainId, () => gate.promise);
   fireEvent.change(view.getByRole('slider'), {target: {value: '2'}});
   assert.equal(mint().disabled, false);
-  await price('0.002');
+  await price(chainId === 1 ? '0.26' : '0.002');
   fireEvent.click(mint());
   assert.equal(state.estimates, 0);
   assert.equal(state.sent.length, 0);
   await act(async () => gate.resolve());
   if (changed) {
-    await price('0.002000000000000002');
+    await price(chainId === 1 ? '0.260000000000000002' : '0.002000000000000002');
     assert.equal(state.estimates, 0);
     assert.equal(state.sent.length, 0);
     fireEvent.click(mint());
   }
   await waitFor(() => assert.equal(state.sent.length, 1));
   assert.equal(BigInt(state.sent[0].value), 2n * BigInt(state.priceWei));
+});
+
+test('a first-paint mainnet mint is cancelled when configuration reveals a hidden storefront', async t => {
+  const gate = Promise.withResolvers<void>();
+  const {state, view, mint} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1, () => gate.promise);
+  fireEvent.click(mint());
+  state.storefrontVisible = false;
+  await act(async () => gate.resolve());
+  await view.findByText('Mint unavailable');
+  assert.equal(state.estimates, 0);
+  assert.equal(state.sent.length, 0);
+  assert.equal(mint().disabled, true);
 });
 
 test('a failed first config load can be retried with the Mint button', async t => {

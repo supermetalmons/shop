@@ -1,7 +1,7 @@
 import { type ComponentProps, type ReactNode, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ethereumAssetId, formatEtherAmount } from '../../shared/ethereum/protocol';
-import { DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
+import { DMX_MAINNET_MINT_PRICE_WEI, DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { MintPanelFrame, MintPanelPurchaseFooter, MintPanelTitle, MintQuantityControl } from '../components/MintPanel';
 import { MintPanelActions } from '../components/MintPanelActions';
 import { resolveUpcomingDropRouteByPath } from '../lib/dropConfig';
@@ -238,11 +238,11 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
   }, [client, inventoryKey, receiptKey, scope]);
 
   const testnet = chainId === 11155111;
-  const openingQuote = testnet && !config;
+  const openingQuote = !config && (testnet || !configError);
   const max = Math.max(1, Math.min(DMX_SALE_MAX_QUANTITY, config?.remaining ?? (openingQuote ? DMX_SALE_MAX_QUANTITY : 1)));
   const showControls = testnet || max > 1;
   const quantity = Math.min(max, selectedQuantity);
-  const unitPriceWei = config?.priceWei ?? (openingQuote ? DMX_SALE_PRICE_WEI : '0');
+  const unitPriceWei = config?.priceWei ?? (openingQuote ? testnet ? DMX_SALE_PRICE_WEI : DMX_MAINNET_MINT_PRICE_WEI : '0');
   const recoveryNeeded = useSyncExternalStore(useCallback(listener => subscribeDmxIntent(scope, listener), [scope]),
     () => hasDmxIntent(scope), () => false);
   const [recovering, setRecovering] = useState(false);
@@ -316,11 +316,11 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
     isCurrent: quote => quote.chainId === chainId,
     validate: (attempt, options) => {
       if (ethereumWalletActionChanged(attempt, options.wallet)) return 'Your Ethereum wallet changed. Try again.';
-      if (!options.sale) return options.configError && client.getQueryState(configKey)?.status === 'error' ? saleLoadError : null;
+      if (!options.sale) return options.configError && (chainId === 1 || client.getQueryState(configKey)?.status === 'error') ? saleLoadError : null;
       if (options.recoveryNeeded) return 'Choose Check previous mint to review your wallet request.';
       attempt.data.config ??= options.sale;
       if (attempt.data.config.controllerAddress !== options.sale.controllerAddress || attempt.data.config.collectionAddress !== options.sale.collectionAddress || !options.sale.saleOpen ||
-        options.sale.remaining === 0) return 'Minting is unavailable.';
+        options.sale.remaining === 0 || chainId === 1 && options.sale.storefrontVisible !== true) return 'Minting is unavailable.';
       if (options.sale.priceWei !== attempt.data.priceWei) return priceChanged;
       if (options.sale.remaining < attempt.data.quantity) return 'That quantity is no longer available.';
       return null;
@@ -374,9 +374,10 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
     document.addEventListener('keydown', dismiss);
     return () => document.removeEventListener('keydown', dismiss);
   }, [selected.size, suspended, redemption.open, clearSelection]);
-  const saleAvailable = config ? config.saleOpen && config.remaining > 0 : openingQuote;
+  const storefrontVisible = chainId !== 1 || config?.storefrontVisible === true;
+  const saleAvailable = config ? storefrontVisible && config.saleOpen && config.remaining > 0 : openingQuote;
   const disabled = blocked || suspended || !saleAvailable || action.pending || stripe.busy;
-  const connectForInventory = Boolean(!owner && config?.controllerAddress && (!config.saleOpen || config.remaining === 0));
+  const connectForInventory = Boolean(storefrontVisible && !owner && config?.controllerAddress && (!config.saleOpen || config.remaining === 0));
   const actionDisabled = recoveryNeeded ? blocked || suspended || recovering || action.pending : connectForInventory ? blocked || suspended || !wallet.ready || wallet.status !== 'disconnected' : disabled;
   const checkoutDisabled = disabled || recovering || !openingQuote && !config?.stripeCheckout?.enabled;
   const showPurchaseAttention = !reveal && wallet.status !== 'choosing' &&
@@ -386,7 +387,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
     return openImageViewer(...args);
   });
   const label = `${quantity} ${quantity === 1 ? 'card' : 'cards'}`;
-  const status = !config ? (configError ? 'Unavailable' : 'Loading…') : !config.controllerAddress ? 'Mint unavailable'
+  const status = !config ? (configError ? 'Unavailable' : 'Loading…') : !storefrontVisible || !config.controllerAddress ? 'Mint unavailable'
     : config.remaining === 0 ? 'Sold out' : !config.saleOpen ? 'Minting is paused' : `${config.remaining} left`;
 
   return <>
@@ -415,7 +416,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
             }}>
             {showControls && <MintQuantityControl quantity={quantity} max={max} quantityLabel={label} disabled={disabled || max === 1} onChange={setQuantity} />}
           </form>}
-          actions={<MintPanelActions formId={formId} showStripePaymentButton={testnet || Boolean(config?.stripeCheckout?.enabled && saleAvailable)} showMintButton stripePaymentPending={stripe.busy}
+          actions={<MintPanelActions formId={formId} showStripePaymentButton={openingQuote || testnet || Boolean(config?.stripeCheckout?.enabled && saleAvailable)} showMintButton stripePaymentPending={stripe.busy}
             stripePaymentDisabled={checkoutDisabled}
             attentionToken={showPurchaseAttention ? purchaseAttention : 0}
             onAttentionEnd={token => setPurchaseAttention(current => current === token ? 0 : current)}

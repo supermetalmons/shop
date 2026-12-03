@@ -88,7 +88,7 @@ function App({ route, suspended = false }: AppProps) {
   const isEthereum111kPage = route.ethereumDropId === '111k_devnet';
   const dmxChain = route.ethereumDropId === 'divination_machina_x_testnet' ? 11155111 : route.upcoming?.path === '/divination_machina_x' ? 1 : null;
   const dmx = useDmxSaleConfig(dmxChain);
-  const isDmxSalePage = dmxChain === 11155111 || dmxChain === 1 && dmx.showSale;
+  const isDmxSalePage = dmxChain !== null;
   const ethereumWallet = useMiNoteEthereumWallet((!isNfcPage || route.nfcLink?.kind === 'tarot') && !suspended);
   const ethereumRoute = useRef(drop.normalizedCurrentPath);
   useEffect(() => {

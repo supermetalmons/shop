@@ -67,7 +67,7 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
   const client = useQueryClient();
   const network = dmxStripeNetwork(chainId);
   const dropId = network.dropId;
-  const unitAmountCents = config?.stripeCheckout?.unitAmountCents ?? (chainId === 11155111 ? network.unitAmountCentsDefault : undefined);
+  const unitAmountCents = config?.stripeCheckout?.unitAmountCents ?? network.unitAmountCentsDefault;
   const historyRuntime = useMemo(() => ({
     loadPage: (identity: ShipmentHistoryIdentity, page: ShipmentPageRequest) => getDmxStripeDeliveryHistory(page, chainId, identity.authSubject),
   }), [chainId]);

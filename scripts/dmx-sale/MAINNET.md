@@ -1,12 +1,13 @@
 # DMX mainnet rollout
 
-## Stage the public mint behind Soon / Notify Me
+## Stage the public mint with purchases disabled
 
 The public rollout uses the deployed V2 controller, the original collection,
 0.13 ETH per native mint and USD 199 per Stripe card plus applicable tax.
 The storefront visibility setting lives in OPS and defaults to hidden for each
 controller. The contract, live Stripe admission and inventory redemption can
-all operate while the page shows Soon / Notify Me.
+all operate while the mint page shows **Mint unavailable** with purchases disabled.
+Older frontends show Soon / Notify Me while hidden.
 
 ### Mainnet price update
 
@@ -174,16 +175,18 @@ either funding mode.
 
 At launch, run `npm run dmx-sale:storefront -- show`. Confirm the live page
 shows the vending machine, ETH mint, card checkout and holder inventory.
-`npm run dmx-sale:storefront -- hide` restores the announcement. Both
-commands affect only storefront visibility.
+`npm run dmx-sale:storefront -- hide` disables storefront purchases while keeping
+the mint page visible. Both commands affect only storefront visibility, not
+on-chain admission. Browser staging checks require the storefront to be hidden;
+use `--stage rehearsal --build-dir dist` to test the transition locally after launch.
 
 ## Original closed deployment
 
 The mainnet release deploys the reviewed `DMXSaleControllerV2` against the existing
 DMX collection. It sets the native unit price to **0.12 ETH** and leaves the sale
 closed. Mainnet Stripe is configured at **USD 200 per card plus applicable tax**,
-with admission disabled. `/divination_machina_x` continues to show **Soon** and
-**Notify Me**. Existing eligible NFC claims stay available.
+with admission disabled. `/divination_machina_x` shows the mint page with purchases
+disabled. Existing eligible NFC claims stay available.
 
 This runner has no opening command. Opening the contract and enabling mainnet
 Stripe require a later explicit instruction.
@@ -266,7 +269,7 @@ block, and block hash from verified deployment evidence; keep
 
 Use `npm run deploy:api:full` for the changed persisted payment/activation
 semantics and complete the separate OPS checks. Publish the validated frontend.
-Verify desktop/mobile Soon, direct checkout rejection, closed on-chain calls,
+Verify desktop/mobile disabled mint controls, direct checkout rejection, closed on-chain calls,
 existing eligible NFC status, and reserved credential fences. Observe the
 five-minute reconciliation schedule and retain aggregate evidence and private
 recovery journals.

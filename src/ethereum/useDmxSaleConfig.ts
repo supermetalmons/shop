@@ -48,5 +48,6 @@ export function useDmxSaleConfig(chainId: DmxSaleChainId | null) {
   const showSale = useMemo(() => Boolean(verifiedAt !== null && query.data?.controllerAddress &&
     (chainId !== 1 || query.data.storefrontVisible === true) &&
     (query.data.saleOpen || chainId === 1 && hasCheckoutHistory(query.data))), [verifiedAt, query.data, chainId]);
-  return {config: query.data ?? undefined, configError: query.isError, showSale};
+  return {config: chainId === 1 && verifiedAt === null ? undefined : query.data ?? undefined,
+    configError: query.isError || verifiedAt !== null && query.data === null, showSale};
 }
