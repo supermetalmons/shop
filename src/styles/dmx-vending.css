@@ -7,6 +7,19 @@
   z-index: 1;
 }
 
+.dmx-machine-preview[data-reveal="overlay"] { visibility: hidden; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .dmx-machine-preview[data-reveal="overlay"] .dmx-coins {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  .dmx-machine-preview:not([data-reveal]) .dmx-coins {
+    transition: opacity 150ms ease-out, transform 150ms ease-out;
+  }
+}
+
 .dmx-machine-cover {
   display: block;
   width: 100%;

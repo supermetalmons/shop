@@ -14,7 +14,7 @@ export function vendingDialog(page) {
   return page.getByRole('dialog', {name: 'Divination Machina X vending machine'});
 }
 
-export async function exerciseVending(page, cardIds, releaseAssignment) {
+export async function exerciseVending(page, cardIds, selectedQuantity, releaseAssignment) {
   const dialog = vendingDialog(page);
   const touch = await page.evaluate(() => navigator.maxTouchPoints > 0);
   const press = (target, options) => touch ? target.tap(options) : target.click(options);
@@ -79,23 +79,46 @@ export async function exerciseVending(page, cardIds, releaseAssignment) {
   await outside();
   await inspectCard.waitFor();
   assert.equal(await dialog.isVisible(), true);
-  const [stayedVertical] = await Promise.all([
+  const slider = page.locator('input[aria-label="Mint quantity"]');
+  assert.equal(await slider.inputValue(), String(selectedQuantity), 'Returning a close-up must preserve the purchase quantity');
+  const previewCoinRow = '.dmx-machine-preview .dmx-coins';
+  const [closingFrame] = await Promise.all([
     dialog.evaluate(overlay => new Promise(resolve => {
       overlay.addEventListener('click', () => {
         const cards = Array.from(overlay.querySelectorAll('.dmx-pile__card'));
         const start = cards.map(card => card.getBoundingClientRect());
-        const check = () => resolve(cards.every((card, index) => {
-          const {left, top} = card.getBoundingClientRect();
-          return Math.abs(left - start[index].left) < 1 && top >= start[index].top - 1;
-        }));
-        requestAnimationFrame(() => requestAnimationFrame(check));
+        requestAnimationFrame(() => {
+          const quantity = document.querySelector('input[aria-label="Mint quantity"]').value;
+          const closing = overlay.hasAttribute('data-closing');
+          requestAnimationFrame(() => resolve({quantity, closing, stayedVertical: cards.every((card, index) => {
+            const {left, top} = card.getBoundingClientRect();
+            return Math.abs(left - start[index].left) < 1 && top >= start[index].top - 1;
+          })}));
+        });
       }, {once: true, capture: true});
     })),
+    page.waitForFunction(selector => {
+      const row = document.querySelector(selector);
+      const style = getComputedStyle(row);
+      const opacity = Number(style.opacity);
+      return style.visibility === 'visible' && opacity > 0 && opacity < 1 && new DOMMatrixReadOnly(style.transform).m42 > 0;
+    }, previewCoinRow),
     page.waitForFunction(y => document.querySelector('.dmx-pile')?.getBoundingClientRect().y > y + 20, original.y),
     outside(),
   ]);
-  assert.ok(stayedVertical, 'Interrupting the close-up return must only move the cards down');
+  assert.equal(closingFrame.closing, true);
+  assert.equal(closingFrame.quantity, '1', 'The quantity must reset in the first frame of dismissal');
+  assert.ok(closingFrame.stayedVertical, 'Interrupting the close-up return must only move the cards down');
   await dialog.waitFor({state: 'detached'});
+  const previewCoins = page.locator(previewCoinRow);
+  await previewCoins.waitFor({state: 'visible'});
+  assert.equal(await previewCoins.locator('.dmx-coin').count(), 1);
+  await previewCoins.evaluate(async row => { await Promise.all(row.getAnimations().map(animation => animation.finished)); });
+  const restored = await previewCoins.evaluate(row => {
+    const style = getComputedStyle(row);
+    return style.opacity === '1' && style.transform === 'none';
+  });
+  assert.ok(restored, 'The returning preview coin must settle at full opacity in its original position');
 }
 
 export async function installMockWallet(page, config, cardIds) {

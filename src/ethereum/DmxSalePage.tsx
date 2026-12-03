@@ -334,7 +334,8 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
     <div className="drop-page-frame drop-page-frame--active">
       {header}
       <MintPanelFrame ariaLabel="Divination Machina X mint" quantity={1} quantityLabel="Divination Machina X"
-        previewContent={testnet ? <DmxVendingMachine quantity={quantity} reveal={reveal} suspended={suspended || wallet.status === 'choosing'} onClose={closeReveal}
+        previewContent={testnet ? <DmxVendingMachine quantity={quantity} reveal={reveal} suspended={suspended || wallet.status === 'choosing'}
+          onDismissStart={() => setQuantity(1)} onClose={closeReveal}
           onPreviewClick={showPurchaseAttention ? () => setPurchaseAttention(token => token + 1) : undefined} /> : undefined}
         boxMedia={{ imageSrc: cover.previewImageUrl, aspectRatio: cover.previewAspectRatio }}>
         <MintPanelPurchaseFooter hasControls={showControls}

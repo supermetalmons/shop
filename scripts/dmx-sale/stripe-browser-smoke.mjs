@@ -165,7 +165,7 @@ try {
       assert.equal(checkoutRequests[0].headers['x-mons-dmx-unit-amount-cents'], '100');
       phase = 'allocating';
       await page.goto(`${returnUrl}&stripe_checkout=success&session_id=${sessionId}`, {waitUntil: 'domcontentloaded'});
-      await exerciseVending(page, cardIds, allocation.resolve);
+      await exerciseVending(page, cardIds, 1, allocation.resolve);
       await page.getByText('Payment confirmed · Order received', {exact: true}).waitFor();
       await page.getByText('Confirming assignment', {exact: true}).waitFor();
       for (const id of cardIds) await page.getByRole('img', {name: `Card #${id}`, exact: true}).waitFor();
@@ -191,7 +191,7 @@ try {
       await slider.press('Home');
       await slider.press('ArrowRight');
       await mint.click();
-      await exerciseVending(page, nativeIds, () => { walletCards = nativeIds; wallet.mine(); });
+      await exerciseVending(page, nativeIds, nativeIds.length, () => { walletCards = nativeIds; wallet.mine(); });
       assert.equal(wallet.sent.length, 1);
       assert.deepEqual(unknownApiRequests, []);
       assert.deepEqual(pageErrors, []);

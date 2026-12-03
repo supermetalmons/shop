@@ -165,8 +165,9 @@ function CardPile({ cards, order, faces, target, inspectedCard, stackTop, closin
   </div>;
 }
 
-function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onCoinStatus, suspended, onClose }: {
+function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onCoinStatus, suspended, onDismissStart, onClose }: {
   anchor: RefObject<HTMLDivElement | null>; reveal: DmxVendingReveal; onClose: () => void;
+  onDismissStart?: () => void;
   cabinet: ImageLoad; onCabinetStatus: (result: ImageStatus) => void;
   coinSrc: string; onCoinStatus: (result: ImageStatus) => void;
   suspended: boolean;
@@ -279,6 +280,7 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
       return;
     }
     if (!canClose) return;
+    onDismissStart?.();
     const stack = pile.current;
     if (!stack?.childElementCount || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       onClose();
@@ -367,8 +369,8 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
   </ModalFocusScope>, document.body);
 }
 
-export function DmxVendingMachine({ quantity, reveal, suspended = false, onClose, onPreviewClick }: {
-  quantity: number; reveal: DmxVendingReveal | null; suspended?: boolean; onClose: () => void; onPreviewClick?: () => void;
+export function DmxVendingMachine({ quantity, reveal, suspended = false, onDismissStart, onClose, onPreviewClick }: {
+  quantity: number; reveal: DmxVendingReveal | null; suspended?: boolean; onDismissStart?: () => void; onClose: () => void; onPreviewClick?: () => void;
 }) {
   const anchor = useRef<HTMLDivElement>(null);
   const surface = reveal && !suspended ? 'overlay' : 'preview';
@@ -376,7 +378,7 @@ export function DmxVendingMachine({ quantity, reveal, suspended = false, onClose
   const coin = useMachineImage(DMX_COIN_IMAGE, surface);
   return <>
     <MintPreview quantity={1} quantityLabel="Divination Machina X" boxMedia={{ aspectRatio: 2 / 3 }}
-      renderPreviewPrimary={({ onReady }) => <div className="dmx-machine-preview" ref={anchor} style={{ visibility: reveal && !suspended ? 'hidden' : undefined }}>
+      renderPreviewPrimary={({ onReady }) => <div className="dmx-machine-preview" ref={anchor} data-reveal={reveal ? surface : undefined}>
         <button type="button" className="dmx-preview-button" aria-label="Highlight mint and checkout options"
           disabled={Boolean(reveal) || suspended || !onPreviewClick} onClick={onPreviewClick}>
           <img className="dmx-machine-cover" src={cabinet.src} alt="Divination Machina X vending machine" draggable={false}
@@ -386,6 +388,6 @@ export function DmxVendingMachine({ quantity, reveal, suspended = false, onClose
       </div>} />
     {reveal && <VendingSession key={reveal.key} anchor={anchor} reveal={reveal} cabinet={cabinet} onCabinetStatus={status => cabinet.onStatus('overlay', status)}
       coinSrc={coin.src} onCoinStatus={status => coin.onStatus('overlay', status)}
-      suspended={suspended} onClose={onClose} />}
+      suspended={suspended} onDismissStart={onDismissStart} onClose={onClose} />}
   </>;
 }
