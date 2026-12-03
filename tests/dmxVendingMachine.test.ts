@@ -142,6 +142,9 @@ test('a ten-second wait offers an explicit exit without interrupting turns or a 
   await tick(0);
   assert.ok(ui.getByRole('img', { name: 'Card #63' }));
   fireEvent.click(overlay);
+  assert.equal(onClose.mock.callCount(), 1);
+  fireEvent(window, new window.Event('resize'));
+  assert.equal(onClose.mock.callCount(), 2);
   await tick(400);
   assert.equal(onClose.mock.callCount(), 2);
 });

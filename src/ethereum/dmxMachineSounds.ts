@@ -2,9 +2,12 @@ const clips = {
   coin: '/dmx/sounds/coin.mp3',
   catch: '/dmx/sounds/catch.mp3',
   dispense: '/dmx/sounds/dispense.mp3',
+  cardOpen: '/dmx/sounds/paper-open.mp3',
+  cardReturn: '/dmx/sounds/paper-return.mp3',
+  cardSwap: '/dmx/sounds/paper-swap.mp3',
 };
 const turns = ['/dmx/sounds/turn-a.mp3', '/dmx/sounds/turn-b.mp3', '/dmx/sounds/turn-c.mp3'];
-const volume = { coin: 0.42, turn: 0.32, catch: 0.38, dispense: 0.42 };
+const volume = { coin: 0.42, turn: 0.32, catch: 0.38, dispense: 0.42, cardOpen: 0.30, cardReturn: 0.30, cardSwap: 0.28 };
 let nextTurn = 0;
 
 async function visiblePlayer() {

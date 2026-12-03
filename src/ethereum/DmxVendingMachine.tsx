@@ -21,7 +21,8 @@ export type DmxVendingReveal = {
 };
 
 const waitBeforeRecovery = 10_000;
-const dismissDuration = 320;
+const dismissDuration = 250;
+const maxStackDepth = 4;
 type ImageStatus = 'loading' | 'ready' | 'failed';
 type ImageLoad = { src: string; attempt: number; preview: ImageStatus; overlay: ImageStatus };
 type ImageResult = Exclude<ImageStatus, 'loading'>;
@@ -80,8 +81,13 @@ function useMachineLayout(anchor: RefObject<HTMLDivElement | null>, suspended: b
       const pileWidth = beside
         ? Math.min(170, rect.left * 0.65, vh * 0.34)
         : Math.max(34, Math.min(135, (vh - shelfTop - 14) * DMX_CARD_ASPECT_RATIO));
+      const edgeGap = 10;
+      const fanAngle = 5.6 * Math.PI / 180;
+      const fanSine = Math.sin(fanAngle);
+      const halfPileHeight = pileWidth / DMX_CARD_ASPECT_RATIO / 2;
+      const pileYInset = edgeGap + halfPileHeight + pileWidth * fanSine / 2;
       const pileX = beside ? rect.left - Math.min(rect.left * 0.5, pileWidth * 0.9) : rect.left + rect.width / 2;
-      const pileY = beside ? top + rect.height * 0.57 : Math.min(vh - 10 - pileWidth / DMX_CARD_ASPECT_RATIO / 2, shelfTop + pileWidth / DMX_CARD_ASPECT_RATIO / 2);
+      const pileY = Math.max(pileYInset, Math.min(vh - pileYInset, beside ? top + rect.height * 0.57 : shelfTop + halfPileHeight));
       const viewport = getRevealOverlayViewport();
       const closeupWidth = Math.min(viewport.width * INTERACTIVE_CARD_CLOSEUP_MAX_WIDTH_RATIO, viewport.height * INTERACTIVE_CARD_CLOSEUP_MAX_HEIGHT_RATIO * DMX_CARD_ASPECT_RATIO);
       const closeupX = viewport.left + viewport.width / 2;
@@ -96,16 +102,30 @@ function useMachineLayout(anchor: RefObject<HTMLDivElement | null>, suspended: b
       const halfStackHeight = stackWidth / DMX_CARD_ASPECT_RATIO / 2;
       const viewportBottom = viewport.top + viewport.height;
       const stackTopEdge = stackBeside ? viewport.top : viewportBottom - bottomRoom;
-      const stackX = stackBeside
-        ? Math.max(viewport.left + stackGap + stackWidth / 2, Math.min(pileX, viewport.left + sideRoom - stackGap - stackWidth / 2))
-        : closeupX;
-      const stackY = Math.max(stackTopEdge + stackGap + halfStackHeight, Math.min(pileY, viewportBottom - stackGap - halfStackHeight));
+      const closeupGap = 4;
+      const freeSpace = stackBeside ? sideRoom - stackWidth : bottomRoom - 2 * halfStackHeight;
+      const crossSize = stackBeside ? 2 * halfStackHeight : stackWidth;
+      const stackFanSine = Math.min(fanSine, Math.max(0, freeSpace - edgeGap - closeupGap) / crossSize);
+      const fanReach = halfStackHeight * stackFanSine;
+      const fanShift = stackWidth * .0035 * maxStackDepth;
+      const stackLeftGap = Math.max(stackGap, edgeGap + fanReach + fanShift);
+      const stackRightGap = Math.max(stackGap, closeupGap + fanReach - fanShift);
+      const stackVerticalGap = Math.max(stackGap, edgeGap + stackWidth * stackFanSine / 2);
+      const stackX = Math.max(viewport.left + stackLeftGap + stackWidth / 2, stackBeside
+        ? Math.min(pileX, viewport.left + sideRoom - stackRightGap - stackWidth / 2) : closeupX - stackWidth / 2);
+      const stackY = Math.min(viewportBottom - stackVerticalGap - halfStackHeight,
+        Math.max(stackTopEdge + (stackBeside ? stackVerticalGap : stackGap) + halfStackHeight, pileY));
+      const dx = closeupX - stackX;
+      const dy = closeupY - stackY;
+      const edgeFraction = 1 / Math.max(1, Math.abs(dx) / (stackWidth + stackGap), Math.abs(dy) / (2 * halfStackHeight + stackGap));
       setStyle({
         '--dmx-left': `${rect.left}px`, '--dmx-top': `${top}px`, '--dmx-width': `${rect.width}px`,
         '--dmx-pile-x': `${pileX}px`, '--dmx-pile-y': `${pileY}px`, '--dmx-pile-width': `${pileWidth}px`,
+        '--dmx-fan-step': `${-fanAngle / maxStackDepth}rad`, '--dmx-stack-fan-step': `${-Math.asin(stackFanSine) / maxStackDepth}rad`,
         '--dmx-closeup-x': `${closeupX - pileX}px`, '--dmx-closeup-y': `${closeupY - pileY}px`,
         '--dmx-closeup-scale': closeupWidth / pileWidth, '--dmx-dismiss-duration': `${dismissDuration}ms`,
         '--dmx-stack-x': `${stackX - pileX}px`, '--dmx-stack-y': `${stackY - pileY}px`, '--dmx-stack-scale': stackWidth / pileWidth,
+        '--dmx-stack-edge-x': `${stackX + dx * edgeFraction - pileX}px`, '--dmx-stack-edge-y': `${stackY + dy * edgeFraction - pileY}px`,
       } as CSSProperties);
     };
     update();
@@ -132,12 +152,15 @@ type Motion =
   | { phase: 'turning'; spins: number; engagedId?: number }
   | { phase: 'dispensing'; cardId: number; target: DmxMachinePoint };
 
-function CardPile({ cards, order, faces, target, inspectedCard, stackTop, closing, onStackClick, onCloseupClick }: {
+type CardMotion = 'opening' | 'returning' | 'drawing' | null;
+
+function CardPile({ cards, order, faces, target, inspectedCard, cardMotion, stackTop, closing, onStackClick, onCloseupClick }: {
   cards: readonly number[];
   order: readonly number[];
   faces: ReadonlyMap<number, HTMLImageElement>;
   target: RefObject<HTMLDivElement | null>;
   inspectedCard: number | null;
+  cardMotion: CardMotion;
   stackTop: number | undefined;
   closing: boolean;
   onStackClick: () => void;
@@ -149,24 +172,28 @@ function CardPile({ cards, order, faces, target, inspectedCard, stackTop, closin
     {cards.map(id => {
       const index = order.indexOf(id);
       const inCloseup = id === inspectedCard;
+      const tucking = cardMotion === 'returning' && id === order.at(-1);
       const interactive = inCloseup || id === stackTop;
-      const depth = inCloseup ? 0 : Math.min(4, inspecting && index > inspectedIndex ? index - 1 : index);
-      const label = inCloseup ? `Return card #${id} to the stack`
-        : inspecting ? `Swap to card #${id} close-up` : `View card #${id} close-up`;
-      return <div key={id} className="dmx-pile__card" data-inspecting={inCloseup || undefined}
+      const depth = inCloseup ? 0 : Math.min(maxStackDepth, inspecting && index > inspectedIndex ? index - 1 : index);
+      const label = inCloseup ? `Return card #${id} to the stack` : `View card #${id} close-up`;
+      return <div key={id} className="dmx-pile__card" data-opening={inCloseup && cardMotion === 'opening' || undefined} data-inspecting={inCloseup || undefined}
+        data-tucking={tucking && !closing || undefined}
         style={{ zIndex: inCloseup ? order.length + 1 : order.length - index, '--dmx-depth': depth } as CSSProperties}
-        onClick={closing ? undefined : inCloseup ? onCloseupClick : onStackClick}>
+        onClick={closing || (tucking && !interactive) ? undefined : inCloseup ? onCloseupClick : onStackClick}>
         <span className="dmx-pile__face" role="img" aria-label={`Card #${id}`} aria-hidden={!interactive || undefined}>
           <DmxCardFace image={faces.get(id)!} />
         </span>
-        {interactive && <button className="dmx-pile__inspect" type="button" disabled={closing} aria-label={label} />}
+        {(inCloseup || !inspecting && interactive) && <button className="dmx-pile__inspect" type="button" disabled={closing} aria-label={label} />}
       </div>;
     })}
+    {inspecting && !closing && stackTop !== undefined && <button className="dmx-pile__inspect dmx-pile__stack-control" type="button"
+      style={{ zIndex: order.length + 2 }} aria-label={`Swap to card #${stackTop} close-up`} onClick={onStackClick} />}
   </div>;
 }
 
-function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onCoinStatus, suspended, onClose }: {
+function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onCoinStatus, suspended, onDismissStart, onClose }: {
   anchor: RefObject<HTMLDivElement | null>; reveal: DmxVendingReveal; onClose: () => void;
+  onDismissStart?: () => void;
   cabinet: ImageLoad; onCabinetStatus: (result: ImageStatus) => void;
   coinSrc: string; onCoinStatus: (result: ImageStatus) => void;
   suspended: boolean;
@@ -175,6 +202,8 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
   const [cards, setCards] = useState<number[]>([]);
   const [pileOrder, setPileOrder] = useState<number[]>([]);
   const [inspectedCard, setInspectedCard] = useState<number | null>(null);
+  const [cardMotion, setCardMotion] = useState<CardMotion>(null);
+  const pendingCardAction = useRef<'swap' | 'return' | null>(null);
   const [closing, setClosing] = useState(false);
   const [motion, setMotion] = useState<Motion>({ phase: 'idle' });
   const [turn, setTurn] = useState(0);
@@ -206,6 +235,8 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
     setCards(kept);
     setPileOrder(pileOrder.filter(id => kept.includes(id)));
     if (inspecting && !kept.includes(inspectedCard)) setInspectedCard(null);
+    setCardMotion(null);
+    pendingCardAction.current = null;
     setMotion({ phase: 'idle' });
   } else if (motion.phase === 'dispensing' && motion.cardId !== nextId) {
     setMotion({ phase: 'turning', spins: spinsToRelease - 1 });
@@ -257,24 +288,97 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
     onClose();
   };
   const finishDismissal = useEffectEvent(completeDismissal);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!closing) return;
+    window.addEventListener('resize', finishDismissal);
     const timer = window.setTimeout(finishDismissal, dismissDuration + 80);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.removeEventListener('resize', finishDismissal);
+      window.clearTimeout(timer);
+    };
   }, [closing]);
 
   const coinInserted = useCallback(() => {
     setMotion(previous => previous.phase === 'inserting' ? { phase: 'turning', spins: 0 } : previous);
   }, []);
+  const canPlay = () => active.current;
+  const returnCard = () => {
+    pendingCardAction.current = null;
+    setCardMotion(null);
+    void playDmxMachineSound('cardReturn', canPlay);
+    setInspectedCard(null);
+  };
+  const drawCard = () => {
+    if (stackTop === undefined) return;
+    void playDmxMachineSound(inspecting ? 'cardSwap' : 'cardOpen', canPlay);
+    if (inspectedCard !== null) {
+      const outgoing = pile.current?.querySelector<HTMLElement>('.dmx-pile__card[data-inspecting]');
+      if (outgoing) outgoing.style.setProperty('--dmx-return-start', getComputedStyle(outgoing).transform);
+      setPileOrder(order => [...order.filter(id => id !== inspectedCard), inspectedCard]);
+    }
+    setCardMotion(inspecting ? 'returning' : 'opening');
+    setInspectedCard(stackTop);
+  };
+  const finishCardMotion = useEffectEvent(() => {
+    if (pendingCardAction.current === 'return') {
+      returnCard();
+    } else if (cardMotion === 'returning') {
+      setCardMotion('drawing');
+    } else if (pendingCardAction.current === 'swap') {
+      pendingCardAction.current = null;
+      drawCard();
+    } else setCardMotion(null);
+  });
+  useLayoutEffect(() => {
+    if (suspended) {
+      pendingCardAction.current = null;
+      setCardMotion(null);
+      return;
+    }
+    if (closing) return;
+    if (!cardMotion) {
+      if (pendingCardAction.current) finishCardMotion();
+      return;
+    }
+    const card = pile.current?.querySelector(cardMotion === 'returning' ? '[data-tucking]' : '[data-inspecting]');
+    let current = true;
+    const waitForCard = () => {
+      if (!current) return;
+      const movement = card?.getAnimations?.().find(animation => animation.playState === 'running');
+      if (movement) void movement.finished.then(waitForCard, waitForCard);
+      else finishCardMotion();
+    };
+    waitForCard();
+    return () => { current = false; };
+  }, [cardMotion, inspectedCard, suspended, closing]);
   if (suspended) return null;
 
+  const returnToStack = () => {
+    if (cardMotion === 'returning') pendingCardAction.current = 'return';
+    else returnCard();
+  };
   const dismiss = () => {
     if (closing) return;
-    if (inspecting) setInspectedCard(null);
-    else if (canClose) {
-      if (!cards.length || window.matchMedia('(prefers-reduced-motion: reduce)').matches) onClose();
-      else setClosing(true);
+    if (inspecting && pendingCardAction.current !== 'return') {
+      returnToStack();
+      return;
     }
+    if (!canClose) return;
+    onDismissStart?.();
+    const stack = pile.current;
+    if (!stack?.childElementCount || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      onClose();
+      return;
+    }
+    const cards = stack.querySelectorAll<HTMLElement>('.dmx-pile__card');
+    for (const card of cards) {
+      const transform = getComputedStyle(card).transform;
+      card.style.transition = 'none';
+      card.style.transform = transform;
+    }
+    const top = Math.min(...Array.from(cards, card => card.getBoundingClientRect().top));
+    stack.style.setProperty('--dmx-drop-distance', `${Math.max(0, window.innerHeight - top) + 16}px`);
+    setClosing(true);
   };
   const cardSettled = () => {
     if (motion.phase !== 'dispensing' || motion.cardId !== nextId || !art.face) return;
@@ -283,11 +387,9 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
     setMotion({ phase: 'idle' });
   };
   const inspectStack = () => {
-    if (stackTop === undefined) return;
-    if (inspectedCard !== null) setPileOrder(order => [...order.filter(id => id !== inspectedCard), inspectedCard]);
-    setInspectedCard(stackTop);
+    if (!cardMotion) drawCard();
+    else pendingCardAction.current ??= 'swap';
   };
-  const canPlay = () => active.current;
   const interact = () => {
     if (inspecting || machineStopped) return;
     if (motion.phase === 'idle' && nextCoin.current) {
@@ -327,11 +429,11 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
     className="reveal-overlay dmx-vending-overlay" style={style} data-closing={closing || undefined}
     focusTarget="scope" focusKey={inspectedCard ?? (closing ? 'closing' : 'machine')} onEscape={dismiss}
     onAnimationEnd={event => { if (closing && event.animationName === 'dmx-pile-drop') completeDismissal(); }}
+    onKeyDown={event => { if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault(); }}
     onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
     <div className="dmx-stage" inert={inspecting || closing} onClick={interact}>
       <button type="button" className="dmx-machine-button" aria-label={complete ? 'All cards dispensed' : motion.phase === 'idle' ? 'Insert a coin' : 'Turn the knob'}
-        aria-disabled={machineStopped || motion.phase === 'inserting' || motion.phase === 'dispensing'}
-        onKeyDown={event => { if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault(); }}>
+        aria-disabled={machineStopped || motion.phase === 'inserting' || motion.phase === 'dispensing'}>
         <DmxMachineMechanism onCabinetStatus={onCabinetStatus} cabinetSrc={cabinet.src} turn={turn}
           coinSrc={coinSrc} onCoinStatus={onCoinStatus}
           coinOrigin={motion.phase === 'inserting' ? motion.origin : null}
@@ -343,14 +445,14 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
       <CoinRow quantity={reveal.quantity} spent={spent} nextCoin={nextCoin} src={coinSrc} onStatus={onCoinStatus} />
     </div>
     <span className="dmx-vending-status" role="status">{announcement}</span>
-    <div className="dmx-closeup-backdrop" data-visible={inspecting || undefined} aria-hidden="true" />
-    <CardPile cards={cards} order={pileOrder} faces={art.faces} target={pile} inspectedCard={inspectedCard} stackTop={stackTop}
-      closing={closing} onStackClick={inspectStack} onCloseupClick={dismiss} />
+    <div className="dmx-closeup-backdrop" data-visible={inspecting && !closing || undefined} aria-hidden="true" />
+    <CardPile cards={cards} order={pileOrder} faces={art.faces} target={pile} inspectedCard={inspectedCard} cardMotion={cardMotion} stackTop={stackTop}
+      closing={closing} onStackClick={inspectStack} onCloseupClick={returnToStack} />
   </ModalFocusScope>, document.body);
 }
 
-export function DmxVendingMachine({ quantity, reveal, suspended = false, onClose, onPreviewClick }: {
-  quantity: number; reveal: DmxVendingReveal | null; suspended?: boolean; onClose: () => void; onPreviewClick?: () => void;
+export function DmxVendingMachine({ quantity, reveal, suspended = false, onDismissStart, onClose, onPreviewClick }: {
+  quantity: number; reveal: DmxVendingReveal | null; suspended?: boolean; onDismissStart?: () => void; onClose: () => void; onPreviewClick?: () => void;
 }) {
   const anchor = useRef<HTMLDivElement>(null);
   const surface = reveal && !suspended ? 'overlay' : 'preview';
@@ -358,7 +460,7 @@ export function DmxVendingMachine({ quantity, reveal, suspended = false, onClose
   const coin = useMachineImage(DMX_COIN_IMAGE, surface);
   return <>
     <MintPreview quantity={1} quantityLabel="Divination Machina X" boxMedia={{ aspectRatio: 2 / 3 }}
-      renderPreviewPrimary={({ onReady }) => <div className="dmx-machine-preview" ref={anchor} style={{ visibility: reveal && !suspended ? 'hidden' : undefined }}>
+      renderPreviewPrimary={({ onReady }) => <div className="dmx-machine-preview" ref={anchor} data-reveal={reveal ? surface : undefined}>
         <button type="button" className="dmx-preview-button" aria-label="Highlight mint and checkout options"
           disabled={Boolean(reveal) || suspended || !onPreviewClick} onClick={onPreviewClick}>
           <img className="dmx-machine-cover" src={cabinet.src} alt="Divination Machina X vending machine" draggable={false}
@@ -368,6 +470,6 @@ export function DmxVendingMachine({ quantity, reveal, suspended = false, onClose
       </div>} />
     {reveal && <VendingSession key={reveal.key} anchor={anchor} reveal={reveal} cabinet={cabinet} onCabinetStatus={status => cabinet.onStatus('overlay', status)}
       coinSrc={coin.src} onCoinStatus={status => coin.onStatus('overlay', status)}
-      suspended={suspended} onClose={onClose} />}
+      suspended={suspended} onDismissStart={onDismissStart} onClose={onClose} />}
   </>;
 }
