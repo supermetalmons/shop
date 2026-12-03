@@ -22,6 +22,7 @@ import { dmxAssignmentFingerprint, useDmxShipmentDisputes } from './useDmxShipme
 
 const subscribeSubject = (listener: () => void) => subscribeDmxGuestSession(listener);
 const PAYMENT_POLL_WINDOW_MS = 2 * 60_000;
+const PAYMENT_RECOVERY_WINDOW_MS = 30 * 60_000;
 
 async function checkSale(client: QueryClient, chainId: DmxSaleChainId) {
   const offline = 'You’re offline. Reconnect and choose Checkout again.';
@@ -71,6 +72,7 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
     loadPage: (identity: ShipmentHistoryIdentity, page: ShipmentPageRequest) => getDmxStripeDeliveryHistory(page, chainId, identity.authSubject),
   }), [chainId]);
   const authSubject = useSyncExternalStore(subscribeSubject, currentDmxGuestSubject, () => null);
+  const recoveryStartedAt = useMemo(() => Date.now(), [chainId, authSubject]);
   const [markers, setMarkers] = useState(() => loadStripeCheckoutMarkers(markerStorage));
   const [checkoutReturn, setCheckoutReturn] = useState<{ chainId: DmxSaleChainId; sessionId: string; receivedAt: number } | null>(null);
   const [cancelledOperation, setCancelledOperation] = useState<string | null>(null);
@@ -146,13 +148,6 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
     ])].slice(0, 20).sort().join(',');
   }, [buyerMarkers, markersBySession, knownOrders, returnSession]);
   const sessions = useMemo(() => selection ? selection.split(',') : [], [selection]);
-  const shouldPollPayment = (sessionId: string) => {
-    const marker = markersBySession.get(sessionId);
-    if (marker?.cancelledAt) return false;
-    if (sessionId === revealSession && (marker || knownOrders.some(order => order.sessionId === sessionId))) return true;
-    const startedAt = sessionId === returnSession ? checkoutReturn!.receivedAt : marker?.completedAt ?? marker?.createdAt ?? 0;
-    return Date.now() < startedAt + PAYMENT_POLL_WINDOW_MS;
-  };
   const latestOrderData = (data: DmxStripeOrderSummary[] | undefined, updatedAt: number, fetchedAfterMount = false) =>
     observed.chainId !== chainId || observed.authSubject !== authSubject || updatedAt > observed.updatedAt ||
       updatedAt === observed.updatedAt && fetchedAfterMount ? data : undefined;
@@ -167,13 +162,22 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
       return result;
     },
     refetchInterval: query => {
-      const pendingReturn = returnSession && checkoutReturn && !markersBySession.get(returnSession)?.cancelledAt &&
-        Date.now() < checkoutReturn.receivedAt + PAYMENT_POLL_WINDOW_MS && !query.state.data?.some(order => order.sessionId === returnSession);
-      return pendingReturn || mergeOrders(knownOrders.filter(order => sessions.includes(order.sessionId)),
-        latestOrderData(query.state.data, query.state.dataUpdatedAt), sessions).some(order =>
-          order.state === 'allocating' || order.retrying ||
-          (order.state === 'awaiting_payment' || order.state === 'unavailable') && shouldPollPayment(order.sessionId)) ||
-        !query.state.data && sessions.some(shouldPollPayment) ? 10_000 : false;
+      const bySession = new Map(mergeOrders(knownOrders.filter(order => sessions.includes(order.sessionId)),
+        latestOrderData(query.state.data, query.state.dataUpdatedAt), sessions).map(order => [order.sessionId, order]));
+      const now = Date.now();
+      let interval: number | false = false;
+      for (const sessionId of sessions) {
+        const order = bySession.get(sessionId);
+        if (order?.state === 'ready_to_ship' || order?.state === 'expired') continue;
+        if (order?.state === 'allocating' || order?.retrying) return 10_000;
+        const marker = markersBySession.get(sessionId);
+        if (marker?.cancelledAt && order?.state !== 'manual_review') continue;
+        const startedAt = sessionId === returnSession ? checkoutReturn!.receivedAt : marker?.completedAt ?? marker?.createdAt ?? 0;
+        if (order?.state !== 'manual_review' &&
+          (order && sessionId === revealSession || now < startedAt + PAYMENT_POLL_WINDOW_MS)) return 10_000;
+        if (now < Math.max(recoveryStartedAt, startedAt) + PAYMENT_RECOVERY_WINDOW_MS) interval = 60_000;
+      }
+      return interval;
     },
     retry: 1,
   });
@@ -309,7 +313,7 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
     if (quantity && quantity <= DMX_SALE_MAX_QUANTITY) {
       const terminalError = checkoutFailure(order);
       const error = terminalError ?? (ambiguous.has(revealSession) || !order && (omittedReturn || sessionError || query.isError)
-        ? 'Order status is unavailable. You can check again in Card orders.' : undefined);
+        ? 'Order status is unavailable. Please try again.' : undefined);
       const cardIds = delivery?.items.map(item => item.refId) ?? (error ? [] : order?.provisionalCardIds ?? []);
       const assignmentUncertain = !cardIds.length && !error && (query.isError || order?.state === 'allocating' ||
         order?.state === 'unavailable' || order?.retrying === true);

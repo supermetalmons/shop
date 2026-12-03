@@ -215,7 +215,7 @@ test('shipment rows preserve retained-data warnings and keyboard image viewing',
     getDropContent: () => assert.fail('DMX must not use a Solana content descriptor'),
   }));
   assert.ok(view.getByText('Divination Machina X'));
-  assert.ok(view.getByText('Card #777'));
+  assert.equal(view.queryByText('Card #777'), null);
   const dmxCard = view.getByRole('img', {name: 'Card #777'});
   assert.equal(dmxCard.getAttribute('src'), 'https://cdn.lil.org/nft/dmx/cards/777.webp');
   assert.ok(dmxCard.classList.contains('dmx-card--listed'));

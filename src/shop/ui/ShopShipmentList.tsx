@@ -8,10 +8,12 @@ type Props = {
   orders: DeliveryOrderSummary[];
   renderItems: (order: DeliveryOrderSummary) => ReactNode;
   titleForDrop?: (dropId: string) => string | undefined;
+  children?: ReactNode;
 };
 
-export function ShopShipmentList({ orders, renderItems, titleForDrop }: Props) {
+export function ShopShipmentList({ orders, renderItems, titleForDrop, children }: Props) {
   return <div className="delivery-list">
+    {children}
     {orders.map(order => {
       const trackingCode = shouldShowDeliveryTrackingCode(order)
         ? normalizeOptionalFulfillmentTrackingCode(order.fulfillmentTrackingCode) : '';

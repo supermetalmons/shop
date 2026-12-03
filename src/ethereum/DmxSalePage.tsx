@@ -16,7 +16,7 @@ import { ethereumWalletActionChanged, useEthereumWalletAction } from './useEther
 import { hasDmxIntent, subscribeDmxIntent, submitDmxPurchase } from './dmxSubmission';
 import { ethereumAddress, ethereumWalletError } from './wallet';
 import { useDmxStripeCheckout } from './useDmxStripeCheckout';
-import { DmxStripeOrders } from './DmxStripeOrders';
+import { DmxStripeShipments } from './DmxStripeShipments';
 import { DmxVendingMachine, type DmxVendingReveal } from './DmxVendingMachine';
 import { dmxFulfillmentCardImage } from '../../shared/fulfillmentProducts';
 import { DMX_REDEMPTION_MAX_ITEMS } from '../../shared/ethereum/dmxRedemption';
@@ -54,6 +54,9 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
   onViewCard, clearSolanaSelection, onModalOpenChange, onWalletBusyChange, additionalShipments }: Props) {
   const client = useQueryClient();
   const stripe = useDmxStripeCheckout(chainId, config, showToast);
+  const hasStripeShipments = stripe.deliveries.length > 0 || stripe.orders.some(order => order.provisionalCardIds?.length);
+  const showStripeRecovery = !stripe.reveal && !stripe.loading && Boolean(stripe.missingOrder || stripe.error && !stripe.history.error);
+  const hasStripeContent = hasStripeShipments || stripe.history.hasMore || Boolean(stripe.history.error) || showStripeRecovery;
   const redemption = useDmxRedemption(config, wallet, showToast);
   const blocked = walletBlocked || stripe.resolvingReturn || redemption.busy || redemption.open;
   const [selectedQuantity, setQuantity] = useState(1);
@@ -423,14 +426,14 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
         />
       </MintPanelFrame>
     </div>
-    <DmxStripeOrders checkout={stripe} />
     <ShopInventorySection {...inventory} inventoryItems={[...cards, ...inventory.inventoryItems]}
       selected={selected.size ? selected : inventory.selected} toggleSelected={select}
       displayOnlyIds={redemption.error ? new Set(cards.map(card => card.id)) : redemption.pendingIds}
       inventoryEmptyStateVisibility={scope && owned.isPending ? 'hidden' : inventory.inventoryEmptyStateVisibility} />
-    {redemption.scope || additionalShipments ? <section className="app-section shipments-section">
+    {hasStripeContent || redemption.scope || additionalShipments ? <section className="app-section shipments-section" aria-label="Shipments">
       <div className="app-section__head"><div className="app-section__title">Shipments</div></div>
-      <DmxRedemptionShipments redemption={redemption} showEmptyState={!additionalShipments} />
+      <DmxStripeShipments checkout={stripe} showRecovery={showStripeRecovery} />
+      <DmxRedemptionShipments redemption={redemption} showEmptyState={!additionalShipments && !hasStripeContent} />
       {additionalShipments}
     </section> : null}
     <ShopSelectionBar selectedCount={selectedCards.length}

@@ -36,7 +36,7 @@ import type { ShopShipments } from '../account/useShopShipments';
 import { ShipmentHistoryContinuation } from './ShipmentHistoryContinuation';
 import { ShopShipmentList } from './ShopShipmentList';
 import { isDmxStripeDropId } from '../../../shared/ethereum/dmxStripe';
-import { dmxFulfillmentCardImage, dmxFulfillmentCardLabel } from '../../../shared/fulfillmentProducts';
+import { DmxShipmentItems } from './DmxShipmentItems';
 
 type ShopShipmentsSectionProps = Pick<ShopRevealController,
   'openClearCardModelViewer'
@@ -75,14 +75,8 @@ export function ShopShipmentsSection({
 }: ShopShipmentsSectionProps) {
   const renderShipmentItems = useCallback(
     (order: DeliveryOrderSummary) => {
-      if (isDmxStripeDropId(order.dropId)) return <div className="figure-grid shipment-item-grid">
-        {order.items.filter(item => item.kind === 'dude').map(item => <div
-          className="figure-tile shipment-item-tile" key={`${order.dropId}:${order.deliveryId}:${item.refId}`}>
-          <img src={dmxFulfillmentCardImage(item.refId)} alt={dmxFulfillmentCardLabel(item.refId)}
-            loading="lazy" className="figure-image dmx-card--listed" draggable={false} />
-          <span className="muted small">{dmxFulfillmentCardLabel(item.refId)}</span>
-        </div>)}
-      </div>;
+      if (isDmxStripeDropId(order.dropId)) return <DmxShipmentItems
+        cardIds={order.items.filter(item => item.kind === 'dude').map(item => item.refId)} />;
       const dropConfig = getFrontendDrop(order.dropId);
       const dropContent = getDropContent(order.dropId);
       const figureMediaBase = dropContent.figures.fulfillmentMediaBaseUrl;

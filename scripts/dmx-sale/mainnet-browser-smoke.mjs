@@ -279,7 +279,7 @@ async function inspectViewport(browser, viewport, expected, bundle, directory, s
       assert.equal(await page.getByRole('button', {name: /^(?:Checkout|Mint)(?:\b|$)/i}).count(), 0,
         'Public purchase controls are visible before opening');
       assert.equal(await page.getByRole('slider', {name: 'Mint quantity'}).count(), 0);
-      assert.equal(await page.getByRole('region', {name: 'DMX card orders'}).count(), 0);
+      assert.equal(await page.getByRole('region', {name: 'Shipments', exact: true}).count(), 0);
     };
     await noPurchaseControls();
     await page.waitForFunction(url => [...document.images].some(image => image.currentSrc === url && image.complete &&

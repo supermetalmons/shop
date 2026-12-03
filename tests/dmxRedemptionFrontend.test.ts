@@ -378,13 +378,16 @@ test('DMX cards use the existing multi-select, Shipment form and shipment rows w
   fireEvent.click(within(dialog).getByRole('button', { name: /^Send$/ }));
   await waitFor(() => assert.equal(f.state.sent.length, 1));
   await waitFor(() => assert.equal(view.queryByRole('dialog', { name: 'Shipment' }), null));
-  assert.ok(view.getByText('Confirming shipment…'));
+  assert.ok(view.getByText('Processing'));
+  assert.equal(view.container.querySelectorAll('.shipments-section .figure-tile').length, 24);
+  assert.doesNotMatch(view.getByRole('region', {name: 'Shipments'}).textContent || '', /Card #|You can close this page/);
   f.state.orders = [{ dropId: f.saved.dropId, deliveryId: 42, status: 'ready_to_ship', createdAt: Date.now(),
     items: f.state.status!.tokenIds.map(id => ({ kind: 'dude', refId: Number(id) })) }];
   await act(async () => { await f.client.invalidateQueries({ queryKey: ['dmx-redemption-shipments', f.scope] }); });
+  await view.findByText('Preparing');
   await waitFor(() => assert.equal(view.container.querySelectorAll('.shipments-section .figure-tile').length, 24));
   assert.equal(readDmxRedemptionState(f.scope).active?.status?.state, 'pending');
-  assert.equal(view.queryByText('Confirming shipment…'), null);
+  assert.equal(view.queryByText('Processing'), null);
   assert.equal(view.container.querySelectorAll('.shipments-section .delivery-row').length, 1);
   await act(async () => { f.finalize(); await f.client.invalidateQueries({ queryKey: ['dmx-redemption-status', f.scope] }); });
   await waitFor(() => assert.equal(view.container.querySelectorAll('.shipments-section .figure-tile').length, 24));
