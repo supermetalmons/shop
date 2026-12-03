@@ -208,6 +208,8 @@ export type AuthenticatedApiCall = <Req>(
 export type AuthenticatedApiCallOptions = {
   dmxGuestIdentity?: boolean;
   headers?: Readonly<Record<string, string>>;
+  credentialSubjectHeader?: string;
+  expectedAuthSubject?: string | null;
   onCredential?: (authSubject: string) => void;
   onResponseStatus?: (status: number) => void;
   replaySafe?: boolean;
@@ -316,7 +318,7 @@ export async function requestProfileApi<Req>(
     () => controller.abort(new DOMException('Timed out', 'TimeoutError')),
     timeoutMs,
   );
-  let initialAuthSubject: string | undefined;
+  let initialAuthSubject = options?.expectedAuthSubject;
   let deadlineRetryAfterMs: number | undefined;
   let deadlineRetrySameOperation = replaySafe;
   try {
@@ -342,6 +344,7 @@ export async function requestProfileApi<Req>(
           method: 'POST',
           headers: {
             ...options?.headers,
+            ...(options?.credentialSubjectHeader && { [options.credentialSubjectHeader]: credential.authSubject }),
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
             'Content-Type': 'application/json',
             'X-Mons-CSRF': '1',

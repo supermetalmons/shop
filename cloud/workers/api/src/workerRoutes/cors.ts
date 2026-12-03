@@ -10,6 +10,7 @@ import { applyEthereumRevealCors } from '../ethereumReveal.js';
 import { applyEthereumPublicConfirmCors, applyEthereumPublicReadCors } from '../ethereumPublicCors.js';
 import { MI_NOTE_SESSION_HEADER } from '../../../../../shared/miNoteAuth.js';
 import { ETHEREUM_SESSION_HEADER } from '../../../../../shared/ethereum/api.js';
+import { DMX_CHECKOUT_GUEST_HEADER, DMX_STRIPE_QUOTE_HEADER } from '../../../../../shared/ethereum/dmxStripe.js';
 import type { MatchedWorkerRoute, WorkerRouteCorsPolicy } from './support.js';
 
 type CorsPolicy = Readonly<{
@@ -17,8 +18,7 @@ type CorsPolicy = Readonly<{
   response?: (request: Request, response: Response) => Response;
 }>;
 
-function profileCorsPolicy(extraHeader?: string): CorsPolicy {
-  const methods = extraHeader ? 'GET, POST, OPTIONS' : undefined;
+function profileCorsPolicy(extraHeader?: string, methods = extraHeader ? 'GET, POST, OPTIONS' : undefined): CorsPolicy {
   return {
     preflight: (request) => handleProfileCorsPreflight(request, undefined, methods, extraHeader),
     response: (request, response) => applyProfileCors(request, response, methods, extraHeader),
@@ -37,6 +37,8 @@ const CORS_POLICIES: Readonly<Record<WorkerRouteCorsPolicy, CorsPolicy>> = {
   public: { preflight: (request, route) => handlePublicPreflight(request, route.publicMethods) },
   rpc: { preflight: handleRpcPreflight },
   profile: profileCorsPolicy(),
+  'stripe-checkout': profileCorsPolicy(`${DMX_STRIPE_QUOTE_HEADER}, ${DMX_CHECKOUT_GUEST_HEADER}`, 'POST, OPTIONS'),
+  'dmx-guest': profileCorsPolicy(DMX_CHECKOUT_GUEST_HEADER, 'POST, OPTIONS'),
   'staff-auth': {
     preflight: (request) => handleProfileCorsPreflight(request, isAllowedStaffAuthOrigin),
     response: applyProfileCors,

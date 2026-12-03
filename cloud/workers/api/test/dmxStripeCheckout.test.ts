@@ -4,7 +4,7 @@ import type Stripe from 'stripe';
 import { encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
 import { ethereumSignerAddress } from '../../../../shared/ethereum/crypto.ts';
 import { DMX_CLAIM_FENCE } from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
-import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, resolveDmxStripeCheckoutProduct,
+import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, DMX_STRIPE_PRICE_CHANGED, DMX_STRIPE_QUOTE_HEADER, resolveDmxStripeCheckoutProduct,
   type DmxStripeAllocationResult } from '../../../../shared/ethereum/dmxStripe.ts';
 import { STRIPE_CHECKOUT_BINDER_SHIPPING_COUNTRIES, buildStripeCheckoutDocument, buildStripeCheckoutSessionMetadata,
   createStripeCheckoutIdentity, createStripeCheckoutSessionCore } from '../../../../shared/stripeCheckoutSession.ts';
@@ -73,11 +73,11 @@ function fulfillment(context: TestContext, result: DmxStripeAllocationResult) {
   return { ...state, args, paid, allocationCalls: () => allocationCalls };
 }
 
-test('DMX checkout uses existing anonymous Stripe endpoint without resolving a linked Solana wallet', async context => {
+for (const quote of [undefined, '100', '125', '']) test(`anonymous DMX checkout enforces the supplied unit price (${JSON.stringify(quote) ?? 'legacy client'})`, async context => {
   const { harness } = fixture(context);
   let created = 0;
   const request = new Request('https://api.mons.shop/checkout/session', { method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: 'https://mons.shop' },
+    headers: { 'Content-Type': 'application/json', Origin: 'https://mons.shop', ...(quote !== undefined && { [DMX_STRIPE_QUOTE_HEADER]: quote }) },
     body: JSON.stringify({ dropId: DMX_STRIPE_DROP_ID, quantity: 2, returnUrl: 'https://mons.shop/divination_machina_x_testnet' }) });
   const result = await handleStripeCheckoutSession(request, {
     COMMERCE_DB: harness.db, OPS_DB: harness.db, HELIUS_API_KEY: '', COSIGNER_SECRET: '',
@@ -100,6 +100,12 @@ test('DMX checkout uses existing anonymous Stripe endpoint without resolving a l
       return { id: 'cs_test_created', url: 'https://checkout.stripe.com/pay', livemode: false };
     },
   });
+  if (quote !== undefined && quote !== '100') {
+    assert.equal(result.response.status, 409);
+    assert.equal((await result.response.json() as {error: {message: string}}).error.message, DMX_STRIPE_PRICE_CHANGED);
+    assert.equal(created, 0);
+    return;
+  }
   assert.equal(result.response.status, 200);
   assert.equal(created, 1);
   const stored = await new D1CommerceRepository(harness.db).get(commerceKeys.stripeCheckout(DMX_STRIPE_DROP_ID, 'cs_test_created'));

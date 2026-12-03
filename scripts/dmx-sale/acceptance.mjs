@@ -15,7 +15,7 @@ const sepoliaPaths = dmxSalePaths(11155111);
 const shop = 'https://mons.shop';
 const api = 'https://api.mons.shop';
 const salePath = '/divination_machina_x_testnet';
-const cover = 'https://cdn.lil.org/nft/dmx/vending.webp';
+const cover = shop + '/dmx/vending.webp';
 const saleAbi = parseAbi([
   'function collection() view returns (address)', 'function owner() view returns (address)',
   'function remaining() view returns (uint256)', 'function PRICE() view returns (uint256)',

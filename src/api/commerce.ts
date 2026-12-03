@@ -1,5 +1,5 @@
 import { resolveDropMaxFigureId } from '../../shared/dropFigureIds';
-import { isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
+import { DMX_CHECKOUT_GUEST_HEADER, DMX_STRIPE_QUOTE_HEADER, isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
 import type {
   AdminIrlRedeemFinalizeResult,
   AdminIrlRedeemPreparedTxResponse,
@@ -133,6 +133,8 @@ function stripeCheckoutRequestQuantity(quantity: StripeCheckoutSessionRequest['q
   return quantity;
 }
 
+type CheckoutIntent = StripeCheckoutSessionRequest & { expectedUnitAmountCents?: number };
+
 function stripeCheckoutSessionPayload(args: StripeCheckoutSessionRequest): StripeCheckoutSessionRequest {
   const payload: StripeCheckoutSessionRequest = {
     dropId: args.dropId,
@@ -158,7 +160,7 @@ export type StripeCheckoutOperationState = {
 
 export function stripeCheckoutOperationState(
   current: StripeCheckoutOperationState | null,
-  args: StripeCheckoutSessionRequest,
+  args: CheckoutIntent,
   authSubject: string | null,
   createOperationId: () => string = () => crypto.randomUUID(),
 ): StripeCheckoutOperationState {
@@ -169,6 +171,7 @@ export function stripeCheckoutOperationState(
     payload.variantKey ?? null,
     payload.quantity ?? null,
     payload.returnUrl ?? null,
+    ...(args.expectedUnitAmountCents === undefined ? [] : [args.expectedUnitAmountCents]),
   ]);
   if (current?.key === key) {
     if (current.authSubject === normalizedAuthSubject) return current;
@@ -624,7 +627,7 @@ export function createCommerceApiClient(
     return parsed;
   }
   async function createStripeCheckoutSession(
-    args: StripeCheckoutSessionRequest,
+    args: CheckoutIntent,
     operationId: string,
     onCredential?: (authSubject: string) => void,
   ): Promise<StripeCheckoutSessionResponse & { authSubject: string }> {
@@ -634,8 +637,9 @@ export function createCommerceApiClient(
       stripeCheckoutSessionPayload(args),
       credential,
       {
-        headers: { [STRIPE_CHECKOUT_OPERATION_HEADER]: operationId },
-        ...(isDmxStripeDropId(args.dropId) ? { dmxGuestIdentity: true } : {}),
+        headers: { [STRIPE_CHECKOUT_OPERATION_HEADER]: operationId,
+          ...(args.expectedUnitAmountCents !== undefined && { [DMX_STRIPE_QUOTE_HEADER]: String(args.expectedUnitAmountCents) }) },
+        ...(isDmxStripeDropId(args.dropId) && { dmxGuestIdentity: true, credentialSubjectHeader: DMX_CHECKOUT_GUEST_HEADER }),
         ...(onCredential ? { onCredential } : {}),
         replaySafe: true,
       },

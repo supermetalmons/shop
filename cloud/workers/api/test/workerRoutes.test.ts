@@ -10,7 +10,7 @@ import { ADMIN_IRL_REDEEM_FINALIZE_RECOVERY, STRIPE_CHECKOUT_RETRY_HEADER, STRIP
 
 type ExpectedExactRoute = readonly [
   pathname: string,
-  cors: 'none' | 'public' | 'rpc' | 'profile' | 'staff-auth' | 'mi-note' | 'ethereum' | 'ethereum-checkout-status' | 'ethereum-reveal' |
+  cors: 'none' | 'public' | 'rpc' | 'profile' | 'stripe-checkout' | 'dmx-guest' | 'staff-auth' | 'mi-note' | 'ethereum' | 'ethereum-checkout-status' | 'ethereum-reveal' |
     'ethereum-public-read' | 'ethereum-public-confirm' | 'pack-status',
   profileOriginGate: boolean,
   staff: 'skip' | 'optional' | 'required',
@@ -31,9 +31,9 @@ const EXPECTED_EXACT_ROUTES = [
   ['/health', 'none', false, 'optional', false, 'internal', '/health'],
   ['/mi-note-cards', 'mi-note', true, 'optional', false, 'profile', '/mi-note-cards'],
   ['/internal/notifications/enqueue', 'none', false, 'optional', false, 'internal', '/internal/notifications/enqueue'],
-  ['/checkout/session', 'profile', true, 'optional', true, 'profile', '/checkout/session'],
-  ['/checkout/dmx/orders', 'profile', true, 'optional', false, 'profile', '/checkout/dmx/orders'],
-  ['/checkout/dmx/history', 'profile', true, 'skip', false, 'profile', '/checkout/dmx/history'],
+  ['/checkout/session', 'stripe-checkout', true, 'optional', true, 'profile', '/checkout/session'],
+  ['/checkout/dmx/orders', 'dmx-guest', true, 'optional', false, 'profile', '/checkout/dmx/orders'],
+  ['/checkout/dmx/history', 'dmx-guest', true, 'skip', false, 'profile', '/checkout/dmx/history'],
   ['/webhooks/stripe', 'none', false, 'optional', true, 'stripe-webhook', '/webhooks/stripe'],
   ['/admin/stripe-chargebacks/backfill', 'profile', true, 'required', true, 'profile', '/admin/stripe-chargebacks/backfill'],
   ['/claims/irl/prepare', 'profile', true, 'optional', true, 'profile', '/claims/irl/prepare'],
@@ -180,8 +180,8 @@ test('route CORS policies preserve preflight, response, and error headers across
   const cases: Array<{ path: string; methods: string; headers: string; partner: boolean; partnerMethods?: string;
     partnerHeaders?: string; legacyMons?: boolean }> = [
     { path: '/profile/state', methods: 'POST, OPTIONS', headers: profileHeaders, partner: false },
-    { path: '/checkout/dmx/orders', methods: 'POST, OPTIONS', headers: profileHeaders, partner: false },
-    { path: '/checkout/dmx/history', methods: 'POST, OPTIONS', headers: profileHeaders, partner: false },
+    { path: '/checkout/dmx/orders', methods: 'POST, OPTIONS', headers: profileHeaders + ', X-Mons-DMX-Guest-Subject', partner: false },
+    { path: '/checkout/dmx/history', methods: 'POST, OPTIONS', headers: profileHeaders + ', X-Mons-DMX-Guest-Subject', partner: false },
     { path: '/auth/dmx/session', methods: 'POST, OPTIONS', headers: profileHeaders, partner: false },
     { path: '/staff/auth/challenge', methods: 'POST, OPTIONS', headers: profileHeaders, partner: false },
     { path: '/mi-note-cards', methods: 'GET, POST, OPTIONS', headers: `${profileHeaders}, X-Mi-Note-Session`, partner: false },

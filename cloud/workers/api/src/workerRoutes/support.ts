@@ -7,6 +7,8 @@ export type WorkerRouteCorsPolicy =
   | 'public'
   | 'rpc'
   | 'profile'
+  | 'stripe-checkout'
+  | 'dmx-guest'
   | 'staff-auth'
   | 'mi-note'
   | 'ethereum'
@@ -69,7 +71,7 @@ export function profilePolicy(args: {
   commerceMutation?: boolean;
   profileOriginGate?: boolean;
   staff?: WorkerRouteStaffPolicy;
-  cors?: 'profile' | 'staff-auth';
+  cors?: 'profile' | 'staff-auth' | 'stripe-checkout' | 'dmx-guest';
 } = {}): WorkerRoutePolicy {
   return Object.freeze({
     commerceMutation: args.commerceMutation === true,

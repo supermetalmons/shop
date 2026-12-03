@@ -9,7 +9,7 @@ import { ProfileReadError } from './dataAccess.js';
 import { jsonResponse } from './httpResponse.js';
 import { exactKeys, parseShipmentsPage, profileReadFailure, readMethodNotAllowed, readProfileRequestBody,
   type ReadRequestResult } from './profileReadSupport.js';
-import { verifyDmxGuestRequestIdentity, type RequestAuthContext, type RequestIdentity } from './requestIdentity.js';
+import { assertDmxGuestSubject, verifyDmxGuestRequestIdentity, type RequestAuthContext, type RequestIdentity } from './requestIdentity.js';
 
 export { DMX_STRIPE_HISTORY_PATH };
 
@@ -38,6 +38,7 @@ export async function handleDmxStripeHistory(request: Request, env: Pick<Env, 'C
       const page = parseShipmentsPage(body);
       identity = await authenticate();
       if (identity.kind !== 'anonymous') throw new ProfileReadError('permission-denied', 403, 'Card order session required.');
+      assertDmxGuestSubject(request, identity.authSubject);
       const owner = stripeCheckoutAnonymousOwnerId(identity.authSubject);
       if (page.cursor && (!isShipmentHistoryCursor(page.cursor, owner) || page.cursor.documentPath.split('/')[1] !== dropId)) {
         throw new ProfileReadError('invalid-argument', 400, 'Invalid card shipment cursor.');

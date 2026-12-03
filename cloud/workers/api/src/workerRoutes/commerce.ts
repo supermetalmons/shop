@@ -185,15 +185,15 @@ export const commerceRoutes: readonly ExactWorkerRoute[] = [
   })),
   exactRoute(
     STRIPE_CHECKOUT_SESSION_PATH,
-    profilePolicy({ commerceMutation: true }),
+    profilePolicy({ cors: 'stripe-checkout', commerceMutation: true }),
     dispatchStripeCheckout,
   ),
-  exactRoute(DMX_STRIPE_ORDERS_PATH, profilePolicy({ commerceMutation: false }), async context => {
+  exactRoute(DMX_STRIPE_ORDERS_PATH, profilePolicy({ cors: 'dmx-guest' }), async context => {
     const result = await handleDmxStripeOrders(context.request, context.env, context.authContext);
     addMetrics(context.metrics, result);
     return { response: result.response, logFields: { profileAuthOutcome: result.authOutcome } };
   }),
-  exactRoute(DMX_STRIPE_HISTORY_PATH, profilePolicy({ staff: 'skip' }), async context => {
+  exactRoute(DMX_STRIPE_HISTORY_PATH, profilePolicy({ cors: 'dmx-guest', staff: 'skip' }), async context => {
     const result = await handleDmxStripeHistory(context.request, context.env, context.authContext);
     addMetrics(context.metrics, result);
     return { response: result.response, logFields: { profileAuthOutcome: result.authOutcome } };

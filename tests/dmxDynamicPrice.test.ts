@@ -3,7 +3,7 @@ import test, { after, afterEach, type TestContext } from 'node:test';
 import { createElement } from 'react';
 import { encodeCall } from '../shared/ethereum/abi.ts';
 import { dmxSalePaths, DMX_MAINNET_COLLECTION, type DmxSaleChainId, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
-import { fetchDmxSaleConfig } from '../src/ethereum/dmxSale.ts';
+import { dmxControllerScope, dmxPurchases, fetchDmxSaleConfig, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
@@ -40,19 +40,22 @@ test('the sale config accepts canonical prices up to the maximum safe batch pric
   assert.equal((await read()).priceWei, '0');
 });
 
-function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleChainId = 11155111) {
+function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleChainId = 11155111, beforeConfig?: (chainId: DmxSaleChainId) => Promise<void>) {
   installBrowserLocks(t);
-  const sale: DmxSaleConfig = chainId === 1 ? {...config, chainId, collectionAddress: DMX_MAINNET_COLLECTION} : config;
   const state = {walletChain: '0xaa36a7', switches: [] as string[], priceWei: initialPrice, configReads: 0, estimates: 0, sent: [] as Array<{to: string; value: string; data: string; chainId: string}>,
     estimate: async () => '0x18000'};
   t.mock.method(globalThis, 'fetch', async (input: string) => {
     const url = new URL(input);
-    if (url.pathname === dmxSalePaths(chainId).config) {
+    const mainnet = dmxSalePaths(1);
+    const chain = url.pathname === mainnet.config || url.pathname === mainnet.inventory ? 1 : 11155111;
+    if (url.pathname === dmxSalePaths(chain).config) {
       state.configReads++;
+      if (beforeConfig) await beforeConfig(chain);
+      const sale = chain === 1 ? {...config, chainId: chain, collectionAddress: DMX_MAINNET_COLLECTION} : config;
       return Response.json({...sale, priceWei: state.priceWei});
     }
-    assert.equal(url.pathname, dmxSalePaths(chainId).inventory);
-    return Response.json({items: chainId === 1 ? [{tokenId: 17}] : [], nextCursor: null, observedBlock: 30, observedBlockHash: '0x' + '4'.repeat(64)});
+    assert.equal(url.pathname, dmxSalePaths(chain).inventory);
+    return Response.json({items: chain === 1 ? [{tokenId: 17}] : [], nextCursor: null, observedBlock: 30, observedBlockHash: '0x' + '4'.repeat(64)});
   });
   const wallet: EthereumWallet = {address: buyer, ready: true, status: 'connected', providerAvailability: 'available', wallets: [], error: null,
     connect() {}, chooseWallet() {}, changeAccount() {}, checkAccount() {}, selectWallet() {}, cancel() {}, disconnect() {},
@@ -76,15 +79,16 @@ function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleCha
   const inventory = {inventoryItems: [], selected: new Set<string>(), toggleSelected() {}, pendingRevealIds: new Set<string>(),
     canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false, inventoryEmptyStateVisibility: 'visible' as const};
   const client = new QueryClient({defaultOptions: {queries: {retry: false, gcTime: Infinity}}});
-  const view = render(createElement(QueryClientProvider, {client}, createElement(DmxSalePage,
-    {chainId, header: null, wallet, inventory, suspended: false, blocked: false, showToast() {}})));
+  const page = (chainId: DmxSaleChainId) => createElement(QueryClientProvider, {client}, createElement(DmxSalePage,
+    {chainId, header: null, wallet, inventory, suspended: false, blocked: false, showToast() {}}));
+  const view = render(page(chainId));
   t.after(() => {view.unmount(); client.clear();});
   const mint = () => {
     const button = view.container.querySelector<HTMLButtonElement>('button[form="dmx-sale-mint"]');
     assert.ok(button); return button;
   };
   const price = async (amount: string) => waitFor(() => assert.ok(mint().textContent?.includes(amount + ' ETH'), mint().textContent));
-  return {state, client, view, mint, price};
+  return {state, client, view, mint, price, changeChain: (chain: DmxSaleChainId) => view.rerender(page(chain))};
 }
 
 test('the purchase button displays every wei for both one card and a batch', async t => {
@@ -92,6 +96,71 @@ test('the purchase button displays every wei for both one card and a batch', asy
   await price('0.000000000000000001');
   fireEvent.change(await view.findByRole('slider'), {target: {value: '15'}});
   await price('0.000000000000000015');
+});
+
+for (const changed of [false, true]) test(`a first-paint mint click ${changed ? 'requires approval of a changed price' : 'submits at the verified quote'}`, async t => {
+  const gate = Promise.withResolvers<void>();
+  const {state, view, mint, price} = mountCheckout(t, changed ? newPrice : config.priceWei, 11155111, () => gate.promise);
+  fireEvent.change(view.getByRole('slider'), {target: {value: '2'}});
+  assert.equal(mint().disabled, false);
+  await price('0.002');
+  fireEvent.click(mint());
+  assert.equal(state.estimates, 0);
+  assert.equal(state.sent.length, 0);
+  await act(async () => gate.resolve());
+  if (changed) {
+    await price('0.002000000000000002');
+    assert.equal(state.estimates, 0);
+    assert.equal(state.sent.length, 0);
+    fireEvent.click(mint());
+  }
+  await waitFor(() => assert.equal(state.sent.length, 1));
+  assert.equal(BigInt(state.sent[0].value), 2n * BigInt(state.priceWei));
+});
+
+test('a failed first config load can be retried with the Mint button', async t => {
+  let offline = true;
+  const {state, view, mint} = mountCheckout(t, config.priceWei, 11155111, async () => {
+    if (offline) throw new Error('Network unavailable');
+  });
+  await view.findByText('Unavailable', {}, {timeout: 3500});
+  assert.equal(mint().disabled, false);
+  assert.equal(state.estimates, 0);
+  offline = false;
+  fireEvent.click(mint());
+  await waitFor(() => assert.equal(state.sent.length, 1));
+  assert.equal(BigInt(state.sent[0].value), BigInt(config.priceWei));
+});
+
+test('closing the reveal restores the Mint button that initiated the pending payment', async t => {
+  const gate = Promise.withResolvers<void>();
+  const {view, mint} = mountCheckout(t, config.priceWei, 11155111, () => gate.promise);
+  const opener = mint();
+  opener.focus();
+  fireEvent.click(opener);
+  opener.blur();
+  await act(async () => gate.resolve());
+  await view.findByRole('dialog', {name: 'Divination Machina X vending machine'});
+  const scope = `${dmxControllerScope(config)}:${buyer}`;
+  const [purchase] = dmxPurchases(scope);
+  await act(async () => saveDmxPurchase(scope, purchase.hash, {...purchase, settled: true, failed: true}));
+  fireEvent.click(await view.findByRole('button', {name: 'Close'}));
+  await waitFor(() => assert.ok(document.activeElement === opener));
+});
+
+test('a pending first-paint Sepolia mint cannot follow a route change to mainnet at the same price', async t => {
+  const gate = Promise.withResolvers<void>();
+  const {state, view, mint, changeChain} = mountCheckout(t, config.priceWei, 11155111,
+    chain => chain === 11155111 ? gate.promise : Promise.resolve());
+  fireEvent.click(mint());
+  assert.equal(mint().disabled, true);
+  changeChain(1);
+  await view.findByRole('img', {name: 'Card #17'});
+  await act(async () => gate.resolve());
+  await waitFor(() => assert.equal(mint().disabled, false));
+  assert.deepEqual(state.switches, []);
+  assert.equal(state.estimates, 0);
+  assert.deepEqual(state.sent, []);
 });
 
 test('a fresh changed quote requires a separate click and sends the newly displayed exact total', async t => {

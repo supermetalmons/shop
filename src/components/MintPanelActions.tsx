@@ -14,6 +14,7 @@ interface MintPanelActionsProps {
   stripePaymentPending: boolean;
   submitBusy: boolean;
   disabled: boolean;
+  stripePaymentDisabled?: boolean;
   walletActionBusy?: boolean;
   revealActionBusy?: boolean;
   useDiscountMint: boolean;
@@ -195,7 +196,7 @@ function tighterActionTextFit(a: ActionTextFit, b: ActionTextFit): ActionTextFit
 
 export function MintPanelActions({
   formId, showStripePaymentButton, showMintButton, stripePaymentPending,
-  submitBusy, disabled, walletActionBusy = false, useDiscountMint, showQuantitySlider, quantityLabel,
+  submitBusy, disabled, stripePaymentDisabled = disabled, walletActionBusy = false, useDiscountMint, showQuantitySlider, quantityLabel,
   revealActionBusy = false, cardQuantityLabel,
   stripePaymentDisplayPriceLabel, totalPriceLabel, totalDiscountPriceLabel, currencyLabel = 'SOL', onStripePayment,
   actionLabel = 'Mint', busyLabel = 'Minting…', showPrice = true,
@@ -254,7 +255,7 @@ export function MintPanelActions({
             onClick={() => {
               void onStripePayment();
             }}
-            disabled={disabled}
+            disabled={stripePaymentDisabled}
           >
             {stripePaymentPending ? (
               <>

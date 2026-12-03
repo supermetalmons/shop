@@ -4,9 +4,11 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { exerciseVending, installMockWallet, vendingDialog } from './vending-browser-checks.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const output = resolve(root, '.cache/dmx-stripe-browser-smoke');
+const localMedia = process.argv.includes('--local-media');
+const output = resolve(root, '.cache/dmx-stripe-browser-smoke', localMedia ? 'local-media' : '.');
 const dropId = 'divination_machina_x_testnet';
 const path = `/${dropId}`;
 const subject = 'anon:123e4567-e89b-42d3-a456-426614174000';
@@ -19,7 +21,7 @@ const config = {chainId: 11155111, collectionAddress: `0x${'11'.repeat(20)}`,
 
 await mkdir(output, {recursive: true});
 const server = await createServer({root, configFile: resolve(root, 'vite.config.ts'), logLevel: 'error',
-  server: {host: '127.0.0.1', port: 0, strictPort: true}});
+  server: {host: '127.0.0.1', hmr: false}});
 let browser;
 try {
   await server.listen();
@@ -32,6 +34,8 @@ try {
     const context = await browser.newContext({viewport, isMobile: name === 'mobile', hasTouch: name === 'mobile',
       deviceScaleFactor: 1, serviceWorkers: 'block'});
     let phase = 'empty';
+    const allocation = Promise.withResolvers();
+    let walletCards = [];
     const checkoutRequests = [];
     const unknownApiRequests = [];
     const pageErrors = [];
@@ -43,18 +47,23 @@ try {
       const local = url.origin === origin;
       const api = url.hostname === 'api.mons.shop' || local && url.pathname.startsWith('/api/');
       const headers = {'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true',
-        'access-control-allow-methods': 'GET,POST,OPTIONS', 'access-control-allow-headers': 'Content-Type,X-Mons-CSRF,X-Mons-Checkout-Operation-Id'};
+        'access-control-allow-methods': 'GET,POST,OPTIONS', 'access-control-allow-headers': 'Content-Type,X-Mons-CSRF,X-Mons-Checkout-Operation-Id,X-Mons-DMX-Guest-Subject,X-Mons-DMX-Unit-Amount-Cents'};
       const respond = value => route.fulfill({status: 200, contentType: 'application/json', headers, body: JSON.stringify(value)});
       if (api) {
         if (request.method() === 'OPTIONS') return route.fulfill({status: 204, headers});
         const endpoint = url.pathname.replace(/^\/api(?=\/)/, '');
         if (endpoint === '/ethereum/dmx-sale/config') return respond(config);
+        if (endpoint === '/ethereum/dmx-sale/inventory') return respond({items: walletCards.map(tokenId => ({tokenId})),
+          nextCursor: null, observedBlock: 33, observedBlockHash: '0x' + '55'.repeat(32)});
         if (endpoint === '/auth/anonymous/session' || endpoint === '/auth/dmx/session') return respond({subject, refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000});
         if (endpoint === '/profile/state') return respond({responseMode: 'profile-state', sessionWallet: null, profile: null, shipments: null, nextCursor: null});
         if (endpoint === '/profile/reconcile') return respond({mergedStripeDeliveryOrders: 0});
         if (endpoint === '/checkout/dmx/history') return respond({orders: phase === 'ready' ? [delivery] : [], nextCursor: null});
-        if (endpoint === '/checkout/dmx/orders') return respond({orders: phase === 'empty' ? [] : [{sessionId, quantity: 3,
-          state: phase === 'ready' ? 'ready_to_ship' : 'allocating', ...(phase === 'ready' ? {delivery} : {provisionalCardIds: cardIds})}]});
+        if (endpoint === '/checkout/dmx/orders') {
+          if (phase === 'allocating') await allocation.promise;
+          return respond({orders: phase === 'empty' ? [] : [{sessionId, quantity: 3,
+            state: phase === 'ready' ? 'ready_to_ship' : 'allocating', ...(phase === 'ready' ? {delivery} : {provisionalCardIds: cardIds})}]});
+        }
         if (endpoint === '/checkout/session') {
           checkoutRequests.push({body: request.postDataJSON(), headers: request.headers()});
           return respond({id: sessionId, url: mockCheckoutUrl, livemode: false});
@@ -66,7 +75,10 @@ try {
       if (url.href === mockCheckoutUrl) return route.fulfill({status: 200,
         contentType: 'text/html', body: '<!doctype html><title>Mock Stripe checkout</title><p>Local checkout interception only.</p>'});
       if (local && ['GET', 'HEAD'].includes(request.method())) return route.continue();
-      if (['cdn.lil.org', 'cdn.mons.shop'].includes(url.hostname) && ['GET', 'HEAD'].includes(request.method())) return route.continue();
+      if (['cdn.lil.org', 'cdn.mons.shop'].includes(url.hostname) && ['GET', 'HEAD'].includes(request.method())) {
+        if (localMedia) return route.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="30"><rect width="20" height="30" fill="#ccc"/></svg>'});
+        return route.continue();
+      }
       return route.abort('blockedbyclient');
     });
     const page = await context.newPage();
@@ -100,16 +112,22 @@ try {
       const returnUrl = `${origin}${path}?dmx_checkout=${operationId}`;
       assert.deepEqual(checkoutRequests[0].body, {dropId, quantity: 3, returnUrl});
       assert.equal(checkoutRequests[0].headers.authorization, undefined);
+      assert.equal(checkoutRequests[0].headers['x-mons-dmx-guest-subject'], subject);
+      assert.equal(checkoutRequests[0].headers['x-mons-dmx-unit-amount-cents'], '100');
       phase = 'allocating';
       await page.goto(`${returnUrl}&stripe_checkout=success&session_id=${sessionId}`, {waitUntil: 'domcontentloaded'});
+      await exerciseVending(page, cardIds, allocation.resolve);
       await page.getByText('Payment confirmed · Order received', {exact: true}).waitFor();
       await page.getByText('Confirming assignment', {exact: true}).waitFor();
       for (const id of cardIds) await page.getByRole('img', {name: `Card #${id}`, exact: true}).waitFor();
       assert.equal(await page.getByText('DMX · Order 42', {exact: true}).count(), 0);
       assert.equal(new URL(page.url()).search, '');
       phase = 'ready';
+      await page.goto(`${returnUrl}&stripe_checkout=success&session_id=${sessionId}`, {waitUntil: 'domcontentloaded'});
+      await vendingDialog(page).waitFor();
       await page.reload({waitUntil: 'domcontentloaded'});
       await page.getByText('DMX · Order 42', {exact: true}).waitFor();
+      assert.equal(await vendingDialog(page).count(), 0);
       assert.equal(await page.getByText('DMX · Order 42', {exact: true}).count(), 1);
       for (const id of cardIds) await page.getByRole('img', {name: `Card #${id}`, exact: true}).waitFor();
       assert.equal(await page.getByRole('button', {name: /claim|secret/i}).count(), 0);
@@ -118,11 +136,19 @@ try {
       await page.waitForFunction(ids => ids.every(id => [...document.images].some(image =>
         image.currentSrc.endsWith(`/dmx/cards/${id}.png`) && image.complete && image.naturalWidth > 0)), cardIds, {timeout: 30_000});
       await page.screenshot({path: resolve(output, `${name}-orders.png`), fullPage: true});
+      const nativeIds = [63, 27];
+      const wallet = await installMockWallet(page, config, nativeIds);
+      await page.reload({waitUntil: 'domcontentloaded'});
+      await slider.press('Home');
+      await slider.press('ArrowRight');
+      await mint.click();
+      await exerciseVending(page, nativeIds, () => { walletCards = nativeIds; wallet.mine(); });
+      assert.equal(wallet.sent.length, 1);
       assert.deepEqual(unknownApiRequests, []);
       assert.deepEqual(pageErrors, []);
-      results.push({viewport: name, width: viewport.width, walletProvider: false, quantity: 3,
+      results.push({viewport: name, width: viewport.width, walletProvider: false, mockWalletMints: wallet.sent.length, quantity: 3,
         stripeTotal: '$3.00', nativeTotal: '0.003 ETH', mockCheckouts: checkoutRequests.length,
-        originalCardIds: cardIds, duplicateOrders: false, claimControls: false,
+        originalCardIds: cardIds, walletMintCardIds: nativeIds, duplicateOrders: false, claimControls: false,
         screenshots: [`${name}-mint.png`, `${name}-orders.png`]});
     } catch (error) {
       await page.screenshot({path: resolve(output, `${name}-failure.png`), fullPage: true}).catch(() => {});
@@ -130,7 +156,7 @@ try {
       throw error;
     } finally { await context.close(); }
   }
-  const evidence = {checkedAt: new Date().toISOString(), mode: 'local-vite-mocked-api', liveMutations: 0, results};
+  const evidence = {checkedAt: new Date().toISOString(), mode: 'local-vite-mocked-api', media: localMedia ? 'fixture' : 'cdn', liveMutations: 0, results};
   await writeFile(resolve(output, 'evidence.json'), JSON.stringify(evidence, null, 2) + '\n');
   console.log(JSON.stringify({output, ...evidence}, null, 2));
 } finally {

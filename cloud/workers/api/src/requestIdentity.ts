@@ -4,6 +4,7 @@ import {
   verifyDmxGuestSession,
 } from './anonymousAuth.js';
 import { raceWithSignal } from './boundedRequest.js';
+import { DMX_CHECKOUT_GUEST_HEADER } from '../../../../shared/ethereum/dmxStripe.js';
 
 export type RequestIdentity =
   | { kind: 'anonymous'; authSubject: string }
@@ -18,6 +19,11 @@ export class RequestIdentityError extends Error {
     super(kind);
     this.name = 'RequestIdentityError';
   }
+}
+
+export function assertDmxGuestSubject(request: Request, subject: string) {
+  const expected = request.headers.get(DMX_CHECKOUT_GUEST_HEADER);
+  if (expected !== null && expected !== subject) throw new RequestIdentityError('invalid-token');
 }
 
 export function isStaffOnlyApiPath(pathname: string): boolean {

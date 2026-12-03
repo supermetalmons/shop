@@ -2,9 +2,10 @@ import { resolveFulfillmentTrackingHref, normalizeOptionalFulfillmentTrackingCod
 import { displayOrderStatus, formatOrderDate, shouldShowDeliveryTrackingCode } from '../shop/account/display';
 import { ShipmentHistoryContinuation } from '../shop/ui/ShipmentHistoryContinuation';
 import type { useDmxStripeCheckout } from './useDmxStripeCheckout';
+import { dmxFulfillmentCardImage } from '../../shared/fulfillmentProducts';
 
 export function DmxStripeOrders({ checkout }: { checkout: ReturnType<typeof useDmxStripeCheckout> }) {
-  if (!checkout.hasSavedOrders && !checkout.deliveries.length && !checkout.history.hasMore && !checkout.error) return null;
+  if (!checkout.hasSavedOrders && !checkout.deliveries.length && !checkout.history.hasMore && !checkout.error && !checkout.missingOrder) return null;
   const pending = checkout.orders.filter(order => order.state !== 'ready_to_ship' &&
     !checkout.deliveries.some(delivery => delivery.stripeCheckoutSessionId === order.sessionId));
   return <section className="app-section shipments-section" aria-label="DMX card orders">
@@ -22,7 +23,7 @@ export function DmxStripeOrders({ checkout }: { checkout: ReturnType<typeof useD
           {order.provisionalCardIds ? <>
             <div className="muted small" role="status">Confirming assignment</div>
             <div className="figure-grid shipment-item-grid">{order.provisionalCardIds.map(tokenId => <div className="figure-tile shipment-item-tile" key={tokenId}>
-              <img className="figure-image" src={`https://cdn.lil.org/nft/dmx/cards/${tokenId}.png`} alt={`Card #${tokenId}`} loading="lazy" />
+              <img className="figure-image" src={dmxFulfillmentCardImage(tokenId)} alt={`Card #${tokenId}`} loading="lazy" />
               <div className="muted small">Card #{tokenId}</div>
             </div>)}</div>
           </> : null}
@@ -43,18 +44,19 @@ export function DmxStripeOrders({ checkout }: { checkout: ReturnType<typeof useD
             </div>
           </div>
           <div className="figure-grid shipment-item-grid">{order.items.map(item => <div className="figure-tile shipment-item-tile" key={item.refId}>
-            <img className="figure-image" src={`https://cdn.lil.org/nft/dmx/cards/${item.refId}.png`} alt={`Card #${item.refId}`} loading="lazy" />
+            <img className="figure-image" src={dmxFulfillmentCardImage(item.refId)} alt={`Card #${item.refId}`} loading="lazy" />
             <div className="muted small">Card #{item.refId}</div>
           </div>)}</div>
           <div className="muted small">Use the link on each physical card to claim it when it arrives.</div>
         </div>;
       })}
     </div>
-    {checkout.hasSavedOrders && !checkout.orders.length && !checkout.deliveries.length
+    {checkout.missingOrder
       ? <div className="muted small" role="status">{checkout.loading ? 'Checking your card orders…' : 'Your order status is not available yet.'}</div> : null}
-    {checkout.error && !checkout.hasSavedOrders && !checkout.deliveries.length
+    {checkout.error && !checkout.hasSavedOrders && !checkout.deliveries.length && !checkout.missingOrder
       ? <div className="muted small" role="status">Could not load your card orders. Try again.</div> : null}
-    {checkout.error || pending.length ? <button type="button" className="link small" onClick={checkout.refresh}>Check order status again</button> : null}
+    {checkout.error || pending.length || (checkout.missingOrder && !checkout.loading)
+      ? <button type="button" className="link small" onClick={checkout.refresh}>Check order status again</button> : null}
     <ShipmentHistoryContinuation {...checkout.history} />
   </section>;
 }

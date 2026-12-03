@@ -5,6 +5,9 @@ import { DMX_CLAIM_FENCE } from './dmxSepoliaClaimFence.ts';
 import { DMX_MAINNET_COLLECTION, type DmxSaleChainId } from './dmxSale.ts';
 
 export const DMX_STRIPE_DROP_ID = 'divination_machina_x_testnet';
+export const DMX_STRIPE_QUOTE_HEADER = 'X-Mons-DMX-Unit-Amount-Cents';
+export const DMX_CHECKOUT_GUEST_HEADER = 'X-Mons-DMX-Guest-Subject';
+export const DMX_STRIPE_PRICE_CHANGED = 'The checkout price changed. Review the updated price and choose Checkout again.';
 export const DMX_MAINNET_STRIPE_DROP_ID = 'divination_machina_x';
 export const DMX_STRIPE_FULFILLMENT_MODE = 'dmx_physical';
 export type DmxStripeChainId = DmxSaleChainId;

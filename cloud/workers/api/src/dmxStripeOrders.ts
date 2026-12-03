@@ -9,7 +9,7 @@ import { commerceKeys, D1CommerceRepository } from './commerceRepository.js';
 import { ProfileReadError } from './dataAccess.js';
 import { jsonResponse } from './httpResponse.js';
 import { profileReadFailure, readMethodNotAllowed, readProfileRequestBody, type ReadRequestResult } from './profileReadSupport.js';
-import { verifyDmxGuestRequestIdentity, type RequestAuthContext, type RequestIdentity } from './requestIdentity.js';
+import { assertDmxGuestSubject, verifyDmxGuestRequestIdentity, type RequestAuthContext, type RequestIdentity } from './requestIdentity.js';
 import { toMillisMaybe } from './time.js';
 import { mapWithConcurrency } from './mapWithConcurrency.js';
 import { stripeKeysForMode, type StripeProviderEnv } from './stripeProviderConfig.js';
@@ -101,6 +101,7 @@ export async function handleDmxStripeOrders(request: Request, env: Pick<Env, 'CO
         identity = await authenticate();
         if (identity.kind !== 'anonymous') throw new ProfileReadError('permission-denied', 403, 'This order requires its original browser session.');
         const subject = identity.authSubject;
+        assertDmxGuestSubject(request, subject);
         const repository = dependencies.createRepository(env.COMMERCE_DB);
         const pendingPayments: Array<{ checkout: StripeCheckoutDocumentData; order: DmxStripeOrderSummary }> = [];
         const previews: Array<{ input: DmxStripeAllocationInput; order: DmxStripeOrderSummary }> = [];

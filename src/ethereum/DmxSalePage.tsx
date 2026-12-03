@@ -1,7 +1,7 @@
 import { type ComponentProps, type ReactNode, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ethereumAssetId, formatEtherAmount } from '../../shared/ethereum/protocol';
-import { DMX_SALE_MAX_QUANTITY, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
+import { DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { MintPanelFrame, MintPanelPurchaseFooter, MintPanelTitle, MintQuantityControl } from '../components/MintPanel';
 import { MintPanelActions } from '../components/MintPanelActions';
 import { resolveUpcomingDropRouteByPath } from '../lib/dropConfig';
@@ -17,10 +17,13 @@ import { hasDmxIntent, subscribeDmxIntent, submitDmxPurchase } from './dmxSubmis
 import { ethereumAddress, ethereumWalletError } from './wallet';
 import { useDmxStripeCheckout } from './useDmxStripeCheckout';
 import { DmxStripeOrders } from './DmxStripeOrders';
+import { DmxVendingMachine, type DmxVendingReveal } from './DmxVendingMachine';
+import { dmxFulfillmentCardImage } from '../../shared/fulfillmentProducts';
 
 const cover = resolveUpcomingDropRouteByPath('/divination_machina_x')!;
 const formId = 'dmx-sale-mint';
 const priceChanged = 'The mint price changed. Review the updated price and choose Mint again.';
+const saleLoadError = 'Couldn’t load this card sale.';
 
 type Props = {
   chainId: DmxSaleChainId;
@@ -34,14 +37,44 @@ type Props = {
   showToast: (message: string) => void;
 };
 type PurchaseIntent = { config: DmxSaleConfig; quantity: number };
+type MintQuote = { chainId: DmxSaleChainId; config?: DmxSaleConfig; quantity: number; priceWei: string };
 
-export default function DmxSalePage({ chainId, config, configError, wallet, header, inventory, suspended, blocked, showToast }: Props) {
+export default function DmxSalePage({ chainId, config, configError, wallet, header, inventory, suspended, blocked: walletBlocked, showToast }: Props) {
   const client = useQueryClient();
   const stripe = useDmxStripeCheckout(chainId, config, showToast);
+  const blocked = walletBlocked || stripe.resolvingReturn;
   const [selectedQuantity, setQuantity] = useState(1);
   const configKey = dmxSaleConfigKey(chainId);
   const owner = ethereumAddress(wallet.address);
   const scope = owner && config?.controllerAddress ? `${dmxControllerScope(config)}:${owner}` : null;
+  const [mintReveal, setMintReveal] = useState<(DmxVendingReveal & { scope: string }) | null>(null);
+  const mintOpener = useRef<HTMLElement | null>(null);
+  const mintHash = mintReveal?.key;
+  const mintScope = mintReveal?.scope;
+  useEffect(() => {
+    if (!mintHash) return;
+    if (!scope || scope !== mintScope) {
+      setMintReveal(null);
+      return;
+    }
+    const refresh = () => {
+      const purchase = readDmxPurchase(scope, mintHash);
+      const error = purchase?.failed ? 'This mint did not deliver any cards.'
+        : !purchase || purchase.settled && !purchase.cardIds.length ? 'Card delivery could not be verified. Check your wallet.' : undefined;
+      setMintReveal(current => current?.key === mintHash && current.scope === scope
+        ? { ...current, cardIds: purchase?.cardIds ?? [], error } : current);
+    };
+    const unsubscribe = subscribeEthereumStorage(`${scope}:purchase:${mintHash}`, refresh);
+    refresh();
+    return unsubscribe;
+  }, [scope, mintScope, mintHash]);
+  const reveal = mintReveal?.scope === scope ? mintReveal : stripe.reveal;
+  const revealError = reveal?.error;
+  const closeReveal = useCallback(() => {
+    if (mintHash && mintScope === scope) setMintReveal(null);
+    else stripe.dismissReveal();
+    if (revealError) showToast(revealError);
+  }, [mintHash, mintScope, scope, stripe.dismissReveal, revealError, showToast]);
   const inventoryKey = useMemo(() => ['dmx-sale', 'inventory', scope] as const, [scope]);
   const receiptKey = useMemo(() => ['dmx-sale', 'receipts', scope] as const, [scope]);
   const writingPollResult = useRef(false);
@@ -163,7 +196,8 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
     },
     refetchInterval: query => {
       if (query.state.data === true) return 1_000;
-      const open = scope ? dmxPurchases(scope).filter(row => !row.settled && (row.cardIds.length || row.nonce || row.blockNumber !== undefined || Date.now() - row.submittedAt < dmxTrackingLifetime)) : [];
+      const open = scope ? dmxPurchases(scope).filter(row => !row.settled && (row.hash === mintHash || row.cardIds.length ||
+        row.nonce || row.blockNumber !== undefined || Date.now() - row.submittedAt < dmxTrackingLifetime)) : [];
       if (!open.length) return false;
       return open.some(row => !row.cardIds.length && Date.now() - row.submittedAt < 30 * 60_000) ? 5_000 : 30_000;
     },
@@ -184,8 +218,12 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
     }, [prefix]);
   }, [client, inventoryKey, receiptKey, scope]);
 
-  const max = Math.max(1, Math.min(DMX_SALE_MAX_QUANTITY, config?.remaining ?? 1));
+  const testnet = chainId === 11155111;
+  const openingQuote = testnet && !config;
+  const max = Math.max(1, Math.min(DMX_SALE_MAX_QUANTITY, config?.remaining ?? (openingQuote ? DMX_SALE_MAX_QUANTITY : 1)));
+  const showControls = testnet || max > 1;
   const quantity = Math.min(max, selectedQuantity);
+  const unitPriceWei = config?.priceWei ?? (openingQuote ? DMX_SALE_PRICE_WEI : '0');
   const recoveryNeeded = useSyncExternalStore(useCallback(listener => subscribeDmxIntent(scope, listener), [scope]),
     () => hasDmxIntent(scope), () => false);
   const [recovering, setRecovering] = useState(false);
@@ -215,6 +253,11 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
       }
       const sent = await submitDmxPurchase({ scope: walletScope, recoverOnly, config: intent.config, quantity: intent.quantity, wallet: () => current.current.wallet,
         check: checkQuote,
+        onSubmitted: hash => {
+          if (chainId === 11155111 && current.current.scope === walletScope) {
+            setMintReveal({ key: hash, scope: walletScope, quantity: intent.quantity, cardIds: [], opener: mintOpener.current });
+          }
+        },
         recover: walletHash => window.prompt('Enter the purchase hash (HASH#N for buyer group N in a batch, starting at 1), EARLIER, FAILED <hash>, or CANCELLED <cancellation hash> [original purchase hash]. Use NOT SENT only if your wallet never submitted this request.', walletHash),
         confirmFailed: hash => window.confirm(`Transaction ${hash} finalized without a matching card delivery. Confirm only if your wallet shows it for this purchase. This closes the recovery request without sending a payment.`),
         confirmCancellation: (hash, original) => window.confirm(original
@@ -227,7 +270,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
       if (sent === 'earlier-recorded' || sent === 'earlier-removed') {
         void client.invalidateQueries({ queryKey: ['dmx-sale', 'inventory', walletScope] });
       }
-      if (current.current.scope === walletScope) {
+      if (current.current.scope === walletScope && (chainId === 1 || sent !== true)) {
         const message = sent === 'earlier-recorded' ? 'Earlier payment saved. After finality, use Check previous mint for the current order.'
           : sent === 'earlier-removed' ? 'Earlier selection removed. The current request is still protected.'
           : sent === 'cancellation-acknowledged' ? 'Wallet cancellation acknowledged. No new payment was sent.'
@@ -246,33 +289,37 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
   }
   const options = {
     wallet, blocked, suspended, config: config && { chainId: config.chainId, contractAddress: config.controllerAddress, enabled: config.saleOpen },
-    sale: config, quantity, submit,
+    sale: config, openingQuote, unitPriceWei, quantity, submit, recoveryNeeded, configError,
   };
-  const action = useEthereumWalletAction<typeof options, PurchaseIntent>(options, {
-    capture: options => options.sale?.controllerAddress && options.sale.saleOpen && options.sale.remaining > 0 ?
-      { data: { config: options.sale, quantity: options.quantity } } : { error: 'Minting is unavailable.' },
-    isCurrent: () => true,
+  const action = useEthereumWalletAction<typeof options, MintQuote>(options, {
+    capture: options => options.openingQuote || options.sale?.controllerAddress && options.sale.saleOpen && options.sale.remaining > 0 ?
+      { data: { chainId, config: options.sale, quantity: options.quantity, priceWei: options.unitPriceWei } } : { error: 'Minting is unavailable.' },
+    isCurrent: quote => quote.chainId === chainId,
     validate: (attempt, options) => {
       if (ethereumWalletActionChanged(attempt, options.wallet)) return 'Your Ethereum wallet changed. Try again.';
-      if (attempt.data.config.controllerAddress !== options.sale?.controllerAddress || !options.sale.saleOpen ||
+      if (!options.sale) return options.configError && client.getQueryState(configKey)?.status === 'error' ? saleLoadError : null;
+      if (options.recoveryNeeded) return 'Choose Check previous mint to review your wallet request.';
+      attempt.data.config ??= options.sale;
+      if (attempt.data.config.controllerAddress !== options.sale.controllerAddress || attempt.data.config.collectionAddress !== options.sale.collectionAddress || !options.sale.saleOpen ||
         options.sale.remaining === 0) return 'Minting is unavailable.';
-      if (options.sale.priceWei !== attempt.data.config.priceWei) return priceChanged;
+      if (options.sale.priceWei !== attempt.data.priceWei) return priceChanged;
       if (options.sale.remaining < attempt.data.quantity) return 'That quantity is no longer available.';
       return null;
     },
     ready: () => true,
-    submit: (intent, options) => options.submit(intent),
+    submit: (quote, options) => quote.config ? options.submit({config: quote.config, quantity: quote.quantity}) : Promise.resolve(false),
     connectionError: 'Couldn’t connect your Ethereum wallet.',
   });
-  const error = action.error || wallet.error || (configError && !config ? 'Couldn’t load this card sale.' : null)
+  const error = action.error || wallet.error || (configError && !config ? saleLoadError : null)
     || (owned.isError && !owned.data ? 'Couldn’t load your cards.' : null);
   useEffect(() => { if (error) showToast(error); }, [error, showToast]);
   const cards = useMemo<InventoryItem[]>(() => config ? (owned.data ?? []).map(tokenId => ({
     id: ethereumAssetId(config.chainId, config.collectionAddress, String(tokenId)), dropId: config.chainId === 1 ? 'divination_machina_x' : 'divination_machina_x_testnet', kind: 'dude',
-    name: `Card #${tokenId}`, image: `https://cdn.lil.org/nft/dmx/cards/${tokenId}.png`,
+    name: `Card #${tokenId}`, image: dmxFulfillmentCardImage(tokenId)!,
   })) : [], [config, owned.data]);
   const displayOnlyIds = useMemo(() => new Set(cards.map(item => item.id)), [cards]);
-  const disabled = blocked || suspended || !config?.saleOpen || !config.remaining || action.pending || stripe.busy;
+  const saleAvailable = config ? config.saleOpen && config.remaining > 0 : openingQuote;
+  const disabled = blocked || suspended || !saleAvailable || action.pending || stripe.busy;
   const connectForInventory = Boolean(!owner && config?.controllerAddress && (!config.saleOpen || config.remaining === 0));
   const actionDisabled = recoveryNeeded ? blocked || suspended || recovering || action.pending : connectForInventory ? blocked || suspended || !wallet.ready || wallet.status !== 'disconnected' : disabled;
   const label = `${quantity} ${quantity === 1 ? 'card' : 'cards'}`;
@@ -283,25 +330,32 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
     <div className="drop-page-frame drop-page-frame--active">
       {header}
       <MintPanelFrame ariaLabel="Divination Machina X mint" quantity={1} quantityLabel="Divination Machina X"
+        previewContent={chainId === 11155111 ? <DmxVendingMachine quantity={quantity} reveal={reveal} suspended={suspended || wallet.status === 'choosing'} onClose={closeReveal} /> : undefined}
         boxMedia={{ imageSrc: cover.previewImageUrl, aspectRatio: cover.previewAspectRatio }}>
-        <MintPanelPurchaseFooter hasControls={max > 1}
+        <MintPanelPurchaseFooter hasControls={showControls}
           info={<><MintPanelTitle title={cover.title} /><div className="mint-panel__remaining">{status}</div></>}
-          controls={<form id={formId} className={max > 1 ? 'mint-panel__slider' : 'mint-panel__slider mint-panel__slider--hidden'}
+          controls={<form id={formId} className={showControls ? 'mint-panel__slider' : 'mint-panel__slider mint-panel__slider--hidden'}
             onSubmit={event => {
               event.preventDefault();
               if (actionDisabled) return;
               if (connectForInventory) wallet.connect();
               else if (recoveryNeeded && config) void submit({ config, quantity }, true);
-              else action.start();
+              else {
+                mintOpener.current = (event.nativeEvent as SubmitEvent).submitter ?? null;
+                if (openingQuote && configError) void client.refetchQueries({queryKey: configKey, exact: true});
+                stripe.dismissReveal();
+                action.start();
+              }
             }}>
-            {max > 1 && <MintQuantityControl quantity={quantity} max={max} quantityLabel={label} disabled={disabled} onChange={setQuantity} />}
+            {showControls && <MintQuantityControl quantity={quantity} max={max} quantityLabel={label} disabled={disabled || max === 1} onChange={setQuantity} />}
           </form>}
-          actions={<MintPanelActions formId={formId} showStripePaymentButton={Boolean(config?.stripeCheckout?.enabled && config.saleOpen && config.remaining > 0)} showMintButton stripePaymentPending={stripe.busy}
-            submitBusy={action.pending || recovering} busyLabel={recovering ? 'Checking…' : undefined} disabled={actionDisabled} useDiscountMint={false} showQuantitySlider={max > 1 && !connectForInventory && !recoveryNeeded}
+          actions={<MintPanelActions formId={formId} showStripePaymentButton={testnet || Boolean(config?.stripeCheckout?.enabled && saleAvailable)} showMintButton stripePaymentPending={stripe.busy}
+            stripePaymentDisabled={testnet ? disabled || recovering || !openingQuote && !config?.stripeCheckout?.enabled : undefined}
+            submitBusy={action.pending || recovering} busyLabel={recovering ? 'Checking…' : undefined} disabled={actionDisabled} useDiscountMint={false} showQuantitySlider={showControls && !connectForInventory && !recoveryNeeded}
             actionLabel={connectForInventory ? 'Connect wallet' : recoveryNeeded ? 'Check previous mint' : undefined}
-            quantityLabel={label} currencyLabel="ETH" totalPriceLabel={formatEtherAmount(BigInt(config?.priceWei ?? 0) * BigInt(quantity), 18)}
-            totalDiscountPriceLabel="" showPrice={Boolean(config?.controllerAddress) && config?.priceWei !== '0' && !connectForInventory && !recoveryNeeded}
-            stripePaymentDisplayPriceLabel={config?.stripeCheckout ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(config.stripeCheckout.unitAmountCents * quantity / 100) : undefined}
+            quantityLabel={label} currencyLabel="ETH" totalPriceLabel={formatEtherAmount(BigInt(unitPriceWei) * BigInt(quantity), 18)}
+            totalDiscountPriceLabel="" showPrice={(openingQuote || Boolean(config?.controllerAddress)) && unitPriceWei !== '0' && !connectForInventory && !recoveryNeeded}
+            stripePaymentDisplayPriceLabel={stripe.unitAmountCents !== undefined ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(stripe.unitAmountCents * quantity / 100) : undefined}
             onStripePayment={async () => { if (!blocked && !suspended && !action.pending && !recovering) await stripe.start(quantity); }} />}
         />
       </MintPanelFrame>

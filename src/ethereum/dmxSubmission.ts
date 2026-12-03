@@ -385,8 +385,9 @@ async function reconcileEarlierPayments(scope: string, provider: EIP1193Provider
   return payments;
 }
 
-export async function submitDmxPurchase({ scope, config, quantity, wallet, check, recover, recoverEarlier, confirmFailed, confirmCancellation, recoverOnly = false }: {
+export async function submitDmxPurchase({ scope, config, quantity, wallet, check, recover, recoverEarlier, confirmFailed, confirmCancellation, recoverOnly = false, onSubmitted }: {
   scope: string; config: DmxSaleConfig; quantity: number; wallet: () => EthereumWalletSnapshot; check: () => void;
+  onSubmitted?: (hash: string) => void;
   recover: (walletHash?: string) => string | null; recoverEarlier?: EarlierPrompt; confirmFailed?: (hash: string) => boolean; confirmCancellation?: (hash: string, verifiedOriginal?: string) => boolean; recoverOnly?: boolean;
 }): Promise<boolean | 'earlier-recorded' | 'earlier-removed' | 'failure-acknowledged' | 'cancellation-acknowledged'> {
   return runEthereumOperation(scope, 'DMX purchase', async () => {
@@ -505,6 +506,7 @@ export async function submitDmxPurchase({ scope, config, quantity, wallet, check
         catch { throw new Error('Your wallet returned ' + hash + ', but this browser could not save it. Copy the hash before checking your previous mint.'); }
         bindIntent(scope, returned, hash, operation.address);
       });
+      onSubmitted?.(hash);
       return true;
     } finally { operation.dispose(); }
   });

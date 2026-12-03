@@ -199,15 +199,20 @@ test('checkout recovers after reload, adds confirmed cards first, and removes a 
     selected: new Set<string>(), toggleSelected() {}, pendingRevealIds: new Set<string>(),
     canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null,
     revealDisabled: false, inventoryEmptyStateVisibility: 'visible' as const };
+  const notices: string[] = [];
   const page = (queryClient: InstanceType<typeof QueryClient>, value: EthereumWallet) => createElement(QueryClientProvider, { client: queryClient },
-    createElement(DmxSalePage, { header: null, wallet: value, inventory, blocked: false, suspended: false, showToast() {} }));
+    createElement(DmxSalePage, { header: null, wallet: value, inventory, blocked: false, suspended: false, showToast: message => notices.push(message) }));
   const mount = (queryClient: InstanceType<typeof QueryClient>) => render(page(queryClient, wallet));
   const first = client();
   let view = mount(first);
   fireEvent.change(await view.findByRole('slider'), { target: { value: '2' } });
-  assert.ok(view.container.querySelector('img[src="https://cdn.lil.org/nft/dmx/vending.webp"]'));
+  const machineDialog = { name: 'Divination Machina X vending machine' };
+  assert.equal(view.queryByRole('dialog', machineDialog), null);
+  assert.ok(view.container.querySelector('img[src="/dmx/vending.webp"]'));
   fireEvent.submit(view.container.querySelector('form')!);
   await waitFor(() => assert.equal(dmxPurchases(scope).length, 1));
+  await view.findByRole('dialog', machineDialog);
+  assert.equal(notices.includes('Mint submitted.'), false);
   assert.equal(sent?.data, encodeCall('buy(uint256)', ['uint256'], [2]));
   assert.equal(BigInt(sent!.gas), dmxPurchaseGas(200_000n));
   assert.ok(BigInt(sent!.gas) > 200_000n);
@@ -217,6 +222,7 @@ test('checkout recovers after reload, adds confirmed cards first, and removes a 
   const second = client();
   view = mount(second);
   await waitFor(() => assert.deepEqual(dmxPurchases(scope)[0]?.cardIds, cardIds));
+  assert.equal(view.queryByRole('dialog', machineDialog), null);
   const inventoryMedia = () => Array.from(view.container.querySelectorAll('.inventory__media [aria-label],.inventory__media img'))
     .map(el => el.getAttribute('aria-label') || el.getAttribute('alt')).filter(Boolean);
   await waitFor(() => assert.deepEqual(inventoryMedia(), ['Card #63', 'Card #27', 'Existing item']));

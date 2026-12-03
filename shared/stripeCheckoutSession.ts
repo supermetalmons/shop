@@ -1,6 +1,6 @@
 import type { MintSelectionConfig, SolanaCluster } from './deploymentCore.ts';
 import type { DropFamily, DropSalesMode } from './deploymentCore.ts';
-import { DMX_STRIPE_FULFILLMENT_MODE, dmxStripeNetwork, isDmxStripeSessionId, parseDmxStripeIdentity,
+import { DMX_STRIPE_FULFILLMENT_MODE, DMX_STRIPE_PRICE_CHANGED, dmxStripeNetwork, isDmxStripeSessionId, parseDmxStripeIdentity,
   type DmxStripeCheckoutProduct, type DmxStripeIdentity } from './ethereum/dmxStripe.ts';
 import {
   BOX_MINTER_MINT_VARIANT_KIND_NONE,
@@ -543,6 +543,7 @@ export async function createStripeCheckoutSessionCore(
     allowedOrigins?: readonly string[];
     body: unknown;
     operationId?: unknown;
+    expectedUnitAmountCents?: string;
   },
   dependencies: StripeCheckoutSessionCoreDependencies,
 ): Promise<StripeCheckoutSessionCoreResult> {
@@ -594,6 +595,9 @@ export async function createStripeCheckoutSessionCore(
     productTaxCode = 'txcd_99999999';
     productName = network.livemode ? 'Divination Machina X Card' : 'Divination Machina X Card (test)';
     unitAmountCents = drop.unitAmountCents;
+    if (drop.chainId === 11155111 && input.expectedUnitAmountCents !== undefined && input.expectedUnitAmountCents !== String(unitAmountCents)) {
+      throw new StripeCheckoutSessionError('failed-precondition', DMX_STRIPE_PRICE_CHANGED);
+    }
     allowedCountries = STRIPE_CHECKOUT_BINDER_SHIPPING_COUNTRIES;
   } else {
     const resolvedMode = drop.solanaCluster === 'devnet' ? 'test' : drop.solanaCluster === 'mainnet-beta' ? 'live' : null;

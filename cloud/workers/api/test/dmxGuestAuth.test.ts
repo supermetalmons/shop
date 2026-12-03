@@ -3,12 +3,15 @@ import test, {type TestContext} from 'node:test';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {DMX_GUEST_SESSION_PATH, DMX_STRIPE_HISTORY_PATH} from '../../../../shared/ethereum/dmxGuest.ts';
-import {DMX_STRIPE_DROP_ID} from '../../../../shared/ethereum/dmxStripe.ts';
+import {DMX_CHECKOUT_GUEST_HEADER, DMX_STRIPE_DROP_ID, DMX_STRIPE_QUOTE_HEADER, resolveDmxStripeCheckoutProduct} from '../../../../shared/ethereum/dmxStripe.ts';
+import {DMX_CLAIM_FENCE} from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
 import type {ShipmentHistoryPage} from '../../../../shared/shipmentHistory.ts';
 import {createStripeCheckoutIdentity} from '../../../../shared/checkoutIdentity.ts';
 import {handleAnonymousAuthRequest, cleanupExpiredAnonymousAuthSessions} from '../src/anonymousAuth.ts';
 import {verifyDmxGuestRequestIdentity, verifyRequestIdentity, RequestIdentityError} from '../src/requestIdentity.ts';
 import {handleDmxStripeHistory} from '../src/dmxStripeHistory.ts';
+import {DMX_STRIPE_ORDERS_PATH, handleDmxStripeOrders} from '../src/dmxStripeOrders.ts';
+import {handleStripeCheckoutSession} from '../src/stripeCheckout.ts';
 import {commerceKeys} from '../src/commerceRepository.ts';
 import {createCommerceD1Harness, d1Database, seedCommerceDocument} from './commerceD1Harness.ts';
 
@@ -40,6 +43,38 @@ function fixture(t: TestContext) {
   };
   return {database, env, bootstrap};
 }
+
+test('checkout binds the quoted guest to its authenticated cookie before Stripe creation', async t => {
+  const auth = fixture(t);
+  const first = await auth.bootstrap();
+  const second = await auth.bootstrap();
+  assert.notEqual(first.subject, second.subject);
+  const commerce = createCommerceD1Harness();
+  t.after(() => commerce.database.close());
+  const product = resolveDmxStripeCheckoutProduct({chainId: 11155111, collectionAddress: DMX_CLAIM_FENCE.collection,
+    controllerAddress: `0x${'55'.repeat(20)}`, enabled: 'true'})!;
+  const createProviderSession = t.mock.fn(async () => ({id: 'cs_test_guest_binding',
+    url: 'https://checkout.stripe.com/pay', livemode: false}));
+  const checkout = (expected: string) => {
+    const req = request('/checkout/session', second.cookie, {dropId: DMX_STRIPE_DROP_ID, quantity: 1,
+      returnUrl: `https://mons.shop/${DMX_STRIPE_DROP_ID}`});
+    req.headers.set(DMX_CHECKOUT_GUEST_HEADER, expected);
+    req.headers.set(DMX_STRIPE_QUOTE_HEADER, '100');
+    return handleStripeCheckoutSession(req, {...auth.env, COMMERCE_DB: commerce.db, HELIUS_API_KEY: '',
+      ADDRESS_DECRYPTION_SECRET: '', COSIGNER_SECRET: '', STRIPE_SECRET_KEY: '', STRIPE_RESTRICTED_KEY: '',
+      STRIPE_SECRET_KEY_LIVE: '', STRIPE_RESTRICTED_KEY_LIVE: ''}, {}, {
+      nowMs: () => NOW, getDrop: () => product, createProviderSession,
+      loadDmxSaleConfig: async () => ({saleOpen: true, remaining: 10, maxQuantity: 15}), requireDmxFulfillmentPrerequisites() {},
+    });
+  };
+  const stale = await checkout(first.subject);
+  assert.equal(stale.response.status, 401);
+  assert.equal(stale.authOutcome, 'rejected');
+  assert.equal(createProviderSession.mock.callCount(), 0);
+  const current = await checkout(second.subject);
+  assert.equal(current.response.status, 200);
+  assert.equal(createProviderSession.mock.callCount(), 1);
+});
 
 test('DMX guest migration preserves orders after Solana revocation without authenticating Solana requests', async t => {
   const f = fixture(t);
@@ -97,6 +132,40 @@ test('guest bootstrap races preserve equivalent subject access and cannot choose
   const csrf = request(DMX_GUEST_SESSION_PATH, ordinary.cookie);
   csrf.headers.delete('X-Mons-CSRF');
   assert.equal((await handleAnonymousAuthRequest(csrf, f.env, DMX_GUEST_SESSION_PATH, NOW)).status, 400);
+});
+
+for (const chainId of [11155111, 1]) test(`DMX ${chainId} reads reject a guest change before returning order or shipment data`, async t => {
+  const auth = fixture(t);
+  const first = await auth.bootstrap();
+  const second = await auth.bootstrap();
+  const commerce = createCommerceD1Harness();
+  t.after(() => commerce.database.close());
+  const env = {...auth.env, COMMERCE_DB: commerce.db, STRIPE_SECRET_KEY: '', STRIPE_RESTRICTED_KEY: '',
+    STRIPE_SECRET_KEY_LIVE: '', STRIPE_RESTRICTED_KEY_LIVE: ''};
+  const dropId = chainId === 1 ? 'divination_machina_x' : DMX_STRIPE_DROP_ID;
+  const sessionId = chainId === 1 ? 'cs_live_example' : 'cs_test_example';
+  seedCommerceDocument(commerce, {key: commerceKeys.deliveryOrder(dropId, '42'), data: {
+    ...createStripeCheckoutIdentity(second.subject), dropId, deliveryId: 42, source: 'stripe_offchain',
+    status: 'ready_to_ship', createdAt: NOW, items: [{kind: 'dude', refId: 17}],
+  }});
+  const run = (path: string, subject: string) => {
+    const orders = path === DMX_STRIPE_ORDERS_PATH;
+    const req = request(path, second.cookie, orders ? {chainId, sessionIds: [sessionId]} : {chainId, shipmentsPage: {}});
+    req.headers.set(DMX_CHECKOUT_GUEST_HEADER, subject);
+    return orders ? handleDmxStripeOrders(req, env, {}, {nowMs: () => NOW})
+      : handleDmxStripeHistory(req, env, {}, {nowMs: () => NOW});
+  };
+  for (const path of [DMX_STRIPE_ORDERS_PATH, DMX_STRIPE_HISTORY_PATH]) {
+    const stale = await run(path, first.subject);
+    assert.equal(stale.response.status, 401);
+    assert.equal(stale.authOutcome, 'rejected');
+    assert.doesNotMatch(await stale.response.text(), /deliveryId|refId/);
+    const current = await run(path, second.subject);
+    assert.equal(current.response.status, 200);
+    if (path === DMX_STRIPE_HISTORY_PATH) {
+      assert.deepEqual((await current.response.json() as ShipmentHistoryPage).orders.map(order => order.deliveryId), [42]);
+    }
+  }
 });
 
 test('guest shipment history pages only its own DMX orders and rejects other scopes', async t => {

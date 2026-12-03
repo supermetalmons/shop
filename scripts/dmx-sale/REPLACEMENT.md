@@ -192,8 +192,10 @@ transaction proofs, but excludes individual allocations, credentials, private
 signed bytes, and raw pool inputs. Save that output as the replacement's public
 evidence only after acceptance; retain the private recovery journal.
 
-The local browser smoke intercepts API and payment requests and performs no
-live mutations. The live acceptance helper retains one DMX guest session and
+The local browser smoke exercises the Stripe and wallet vending reveals on desktop
+and mobile with mocked payments. Use `npm run dmx-sale:stripe-smoke -- --local-media`
+to replace CDN images with fixtures and run entirely locally.
+The live acceptance helper retains one DMX guest session and
 checkout under the replacement's private `acceptance/` directory. Its `create`
 command returns a hosted test checkout URL; use Stripe test payment details.
 Preserve the journaled browser cookie when automating the return-page check.

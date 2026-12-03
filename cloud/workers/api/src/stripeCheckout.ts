@@ -21,10 +21,10 @@ import {
   type StripeCheckoutSessionDrop,
   type StripeCheckoutProduct,
 } from '../../../../shared/stripeCheckoutSession.js';
-import { dmxStripeChainIdForDropId, isDmxStripeDropId, type DmxStripeChainId, type DmxStripeCheckoutProduct } from '../../../../shared/ethereum/dmxStripe.js';
+import { DMX_STRIPE_QUOTE_HEADER, dmxStripeChainIdForDropId, isDmxStripeDropId, type DmxStripeChainId, type DmxStripeCheckoutProduct } from '../../../../shared/ethereum/dmxStripe.js';
 import { dmxStripeProduct, dmxStripeSettings, type DmxStripeEnvironment } from './dmxStripeEnvironment.js';
 import { DMX_SEPOLIA_SALE_RELAYER } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
-import { verifyDmxGuestRequestIdentity } from './requestIdentity.js';
+import { assertDmxGuestSubject, verifyDmxGuestRequestIdentity } from './requestIdentity.js';
 import { saleConfig, readDmxSaleConfig } from './dmxSaleState.js';
 import { ethereumCallBatch, withEthereumReadProvider } from './ethereumRuntime.js';
 import type { EthereumProviderEnvironment } from './ethereumProvider.js';
@@ -487,7 +487,10 @@ export async function handleStripeCheckoutSession(
       identity = isDmx && !overrides.verifyIdentity
         ? await verifyDmxGuestRequestIdentity(request, env.OPS_DB, deadline.signal, dependencies.nowMs(), authContext)
         : await authenticate();
-      if (isDmx && identity.kind !== 'anonymous') throw new RequestIdentityError('invalid-token');
+      if (isDmx) {
+        if (identity.kind !== 'anonymous') throw new RequestIdentityError('invalid-token');
+        assertDmxGuestSubject(request, identity.authSubject);
+      }
       const heliusApiKey = String(env.HELIUS_API_KEY || '').trim();
       if (!isDmx && !heliusApiKey) {
         throw new StripeCheckoutSessionError('unavailable', 'Stripe checkout is temporarily unavailable.');
@@ -513,6 +516,7 @@ export async function handleStripeCheckoutSession(
         allowedOrigins: request.headers.get('Origin') ? [request.headers.get('Origin')!] : [],
         body,
         operationId: request.headers.get(STRIPE_CHECKOUT_OPERATION_HEADER) || undefined,
+        expectedUnitAmountCents: request.headers.get(DMX_STRIPE_QUOTE_HEADER) ?? undefined,
       }, {
         getDrop: dependencies.getDrop || ((dropId) => {
           const chainId = dmxStripeChainIdForDropId(dropId);
