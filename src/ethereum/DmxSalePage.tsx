@@ -2,13 +2,13 @@ import { type ComponentProps, type ReactNode, useEffect, useLayoutEffect, useCal
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ethereumAssetId, formatEtherAmount } from '../../shared/ethereum/protocol';
 import { DMX_MAINNET_MINT_PRICE_WEI, DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
-import { MintPanelFrame, MintPanelPurchaseFooter, MintPanelTitle, MintQuantityControl } from '../components/MintPanel';
+import { MintPanelAvailability, MintPanelFrame, MintPanelPurchaseFooter, MintPanelTitle, MintQuantityControl } from '../components/MintPanel';
 import { MintPanelActions } from '../components/MintPanelActions';
 import { resolveUpcomingDropRouteByPath } from '../lib/dropConfig';
 import { ShopInventorySection } from '../shop/ui/ShopInventorySection';
 import type { InventoryItem } from '../types';
 import { EthereumWalletPicker } from './EthereumWalletPicker';
-import { dmxControllerScope, dmxSaleConfigKey, dmxTrackingLifetime, dmxPurchaseKey, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, readDmxOwned, readDmxPurchase, reconcileDmxOwnership, persistDmxReceipt } from './dmxSale';
+import { DMX_SALE_MAX_REMAINING, dmxControllerScope, dmxSaleConfigKey, dmxTrackingLifetime, dmxPurchaseKey, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, readDmxOwned, readDmxPurchase, reconcileDmxOwnership, persistDmxReceipt } from './dmxSale';
 import { dmxSaleConfigQuery } from './useDmxSaleConfig';
 import { subscribeEthereumStorage, withDmxJournalLock, writeEthereumStorage } from './state';
 import type { EthereumWallet } from './useEthereum111k';
@@ -417,8 +417,8 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
     return openImageViewer(...args);
   });
   const label = `${quantity} ${quantity === 1 ? 'card' : 'cards'}`;
-  const status = !config ? (configError ? 'Unavailable' : 'Loading…') : !storefrontVisible || !config.controllerAddress ? 'Mint unavailable'
-    : config.remaining === 0 ? 'Sold out' : !config.saleOpen ? 'Minting is paused' : `${config.remaining} left`;
+  const status = !config ? (configError ? 'Unavailable' : null) : !storefrontVisible || !config.controllerAddress ? 'Mint unavailable'
+    : config.remaining === 0 ? 'Sold out' : !config.saleOpen ? 'Minting is paused' : null;
 
   return <>
     <div className="drop-page-frame drop-page-frame--active">
@@ -429,7 +429,11 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
           onPreviewClick={showPurchaseAttention ? () => setPurchaseAttention(token => token + 1) : undefined} />}
         boxMedia={{ imageSrc: cover.previewImageUrl, aspectRatio: cover.previewAspectRatio }}>
         <MintPanelPurchaseFooter hasControls={showControls}
-          info={<><MintPanelTitle title={cover.title} /><div className="mint-panel__remaining">{status}</div></>}
+          info={<>
+            <MintPanelTitle title={cover.title} />
+            {status ? <div className="mint-panel__remaining">{status}</div>
+              : <MintPanelAvailability remaining={config?.remaining} total={DMX_SALE_MAX_REMAINING} showTotal={false} />}
+          </>}
           controls={<form id={formId} className={showControls ? 'mint-panel__slider' : 'mint-panel__slider mint-panel__slider--hidden'}
             onSubmit={event => {
               event.preventDefault();

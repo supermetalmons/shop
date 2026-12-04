@@ -14,7 +14,7 @@ import { scheduleRouteReload } from '../src/lib/routeLoading.ts';
 import { clearStaffWalletSession, saveStaffWalletSession } from '../src/lib/staffWalletSession.ts';
 import { completeStripeCheckoutMarker, loadStripeCheckoutMarkers, rememberStripeCheckoutStarted, type StripeCheckoutMarkerStorage } from '../src/lib/stripeCheckoutMarkers.ts';
 import { createBrowserLockManager } from './helpers/browserLocks.ts';
-import { setupFrontendDom } from './helpers/frontendDom.ts';
+import { mintAvailabilityText, setupFrontendDom } from './helpers/frontendDom.ts';
 
 const { dom } = setupFrontendDom();
 Object.defineProperty(navigator, 'locks', {configurable: true, value: createBrowserLockManager()});
@@ -1389,7 +1389,7 @@ test('mainnet checkout uses the live guest flow and its configured USD 199 unit 
 test('a stale mainnet Checkout button checks visibility before creating a live session', async () => {
   const f = mainnetFixture();
   const {view} = f.mount(1);
-  await view.findByText('499 left');
+  await view.findByText(mintAvailabilityText('499 left'));
   const button = view.getByRole('button', {name: /Checkout/});
   f.state.mainnetConfig.storefrontVisible = false;
   fireEvent.click(button);
@@ -1410,7 +1410,7 @@ for (const pending of ['guest credentials', 'session response'] as const) {
     const {view, client} = f.mount(1);
     const queryKey = ['dmx-sale', 'config', 1];
     const checkoutRequests = () => f.requests.filter(request => request.path === '/api/checkout/session');
-    await view.findByText('499 left');
+    await view.findByText(mintAvailabilityText('499 left'));
     fireEvent.click(view.getByRole('button', {name: /Checkout/}));
     if (pending === 'guest credentials') {
       await waitFor(() => assert.equal(client.getQueryState(queryKey)?.dataUpdateCount, 2));
@@ -1423,7 +1423,7 @@ for (const pending of ['guest credentials', 'session response'] as const) {
     await view.findByText('Mint unavailable');
     f.state.mainnetConfig = open;
     await act(async () => {await client.refetchQueries({queryKey});});
-    await view.findByText('499 left');
+    await view.findByText(mintAvailabilityText('499 left'));
     await act(async () => gate.resolve());
     assert.deepEqual(redirects, []);
     if (pending === 'guest credentials') {

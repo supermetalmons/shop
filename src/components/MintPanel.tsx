@@ -189,6 +189,28 @@ export function MintPanelPurchaseFooter({ info, controls, actions, hasControls }
   );
 }
 
+export function MintPanelAvailability({ remaining, total, showTotal = true }: {
+  remaining?: number;
+  total: number;
+  showTotal?: boolean;
+}) {
+  const digits = String(total).length;
+  return (
+    <div className="mint-panel__remaining mint-panel__availability">
+      <span className="mint-panel__remaining-count" style={{ minWidth: `${digits}ch` }}>
+        {remaining === undefined ? (
+          <span role="status" aria-label="Loading availability">
+            {Array.from({ length: digits }, (_, index) => (
+              <span key={index} className="mint-panel__digit-placeholder" aria-hidden="true" />
+            ))}
+          </span>
+        ) : formatRemainingCount(remaining, total)}
+      </span>
+      {showTotal ? ` / ${total} left` : ' left'}
+    </div>
+  );
+}
+
 export function MintQuantityControl({
   quantity, max, quantityLabel, cardQuantityLabel, disabled, onChange,
 }: {
@@ -373,21 +395,7 @@ function PurchaseMintPanel({
           hasControls={showFormControls}
           info={<>
             <MintPanelTitle title={title} dropId={dropId} />
-            <div className="mint-panel__remaining mint-panel__availability">
-              <span
-                className="mint-panel__remaining-count"
-                style={{ minWidth: `${String(total).length}ch` }}
-              >
-                {remainingReady ? formatRemainingCount(remaining, total) : (
-                  <span role="status" aria-label="Loading availability">
-                    {Array.from(String(total), (_, index) => (
-                      <span key={index} className="mint-panel__digit-placeholder" aria-hidden="true" />
-                    ))}
-                  </span>
-                )}
-              </span>
-              <span> / {total} left</span>
-            </div>
+            <MintPanelAvailability remaining={remainingReady ? remaining : undefined} total={total} />
           </>}
           controls={<form
             id={formId}

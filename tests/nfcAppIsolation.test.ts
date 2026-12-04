@@ -19,7 +19,7 @@ import { FULFILLMENT_ADMIN_WALLET_ADDRESSES } from '../shared/fulfillmentAccess.
 import { anonymousSessionTestHooks } from '../src/lib/anonymousSession.ts';
 import { dmxGuestSessionTestHooks } from '../src/lib/dmxGuestSession.ts';
 import { completeStripeCheckoutMarker, rememberStripeCheckoutStarted } from '../src/lib/stripeCheckoutMarkers.ts';
-import { setupFrontendDom } from './helpers/frontendDom.ts';
+import { mintAvailabilityText, setupFrontendDom } from './helpers/frontendDom.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
 
 const { dom } = setupFrontendDom();
@@ -293,7 +293,7 @@ test('DMX navigation preserves older shipment pages while mainnet hides testnet 
   const client = new QueryClient({defaultOptions: {queries: {retry: false, gcTime: Infinity}}});
   const page = fixture(t, undefined, client);
   const view = render(page(mainnetDmxRoute));
-  await view.findByText('499 left');
+  await view.findByText(mintAvailabilityText('499 left'));
   await view.findByRole('button', {name: 'Sign in to view shipments'});
   const loadMore = await view.findByRole('button', {name: 'Load older shipments'});
   assert.equal(view.container.querySelectorAll('.shipments-section').length, 1);
@@ -328,7 +328,9 @@ test('the mainnet DMX mint page enables initial controls and disables unavailabl
   client.setQueryData(dmxSaleConfigKey(1), mainnetSale);
   client.setQueryData(dmxSaleConfigKey(11155111), sepoliaSale);
   const view = render(page(mainnetDmxRoute));
-  assert.ok(view.getByText('Loading…'));
+  const loading = view.getByRole('status', {name: 'Loading availability'});
+  assert.equal(loading.querySelectorAll('.mint-panel__digit-placeholder[aria-hidden="true"]').length, 3);
+  assert.equal(loading.closest('.mint-panel__availability')?.textContent, ' left');
   assert.equal(view.queryByRole('button', {name: 'Notify Me'}), null);
   assert.equal(view.getByRole('slider').hasAttribute('disabled'), false);
   assert.equal(view.getByRole('button', {name: /Mint.*0\.13 ETH/}).hasAttribute('disabled'), false);
@@ -364,11 +366,11 @@ test('the mainnet storefront switch overrides an open contract, purchase history
     assert.equal(view.queryByRole('button', {name: /Checkout/}), null);
   };
   await refreshMainnet();
-  assertHidden();
+  await waitFor(assertHidden);
   assert.equal(new URL(window.location.href).searchParams.get('stripe_checkout'), null);
   state.mainnet = async () => Response.json({...config, storefrontVisible: true});
   await refreshMainnet();
-  assert.ok(await view.findByText('467 left'));
+  assert.ok(await view.findByText(mintAvailabilityText('467 left')));
   state.mainnet = async () => Response.json({...config, storefrontVisible: undefined});
   await refreshMainnet();
   await waitFor(assertHidden);
@@ -380,15 +382,15 @@ test('the mainnet storefront switch overrides an open contract, purchase history
 test('the mainnet mint page shows initial controls, preserves checkout during refetch and separates route sessions', async t => {
   const {page, state, refreshMainnet} = saleFixture(t);
   const view = render(page(sepoliaDmxRoute));
-  assert.ok(await view.findByText('499 left'));
+  assert.ok(await view.findByText(mintAvailabilityText('499 left')));
   const pending = Promise.withResolvers<Response>();
   state.mainnet = () => pending.promise;
   view.rerender(page(mainnetDmxRoute));
-  assert.ok(view.getByText('Loading…'));
+  assert.ok(view.getByRole('status', {name: 'Loading availability'}));
   assert.equal(view.container.querySelector<HTMLButtonElement>('button[form="dmx-sale-mint"]')!.disabled, false);
   assert.equal(view.queryByText('Soon'), null);
   await act(async () => {pending.resolve(Response.json({...mainnetSale, remaining: 73}));});
-  assert.ok(await view.findByText('73 left'));
+  assert.ok(await view.findByText(mintAvailabilityText('073 left')));
   const slider = view.getByRole('slider') as HTMLInputElement;
   fireEvent.change(slider, {target: {value: '3'}});
   const refetch = Promise.withResolvers<Response>();
@@ -409,7 +411,7 @@ test('the mainnet mint page shows initial controls, preserves checkout during re
   assert.equal(view.queryByText('Soon'), null);
   state.mainnet = async () => Response.json(mainnetSale);
   await refreshMainnet();
-  assert.ok(await view.findByText('499 left'));
+  assert.ok(await view.findByText(mintAvailabilityText('499 left')));
   state.mainnet = async () => Response.json({...mainnetSale, saleOpen: false});
   await refreshMainnet();
   assert.ok(await view.findByText('Minting is paused'));
@@ -429,7 +431,7 @@ test('the mainnet mint page shows initial controls, preserves checkout during re
 test('verified deployment mismatch disables checkout while retaining the mainnet mint page', async t => {
   const {page, state, refreshMainnet} = saleFixture(t);
   const view = render(page(mainnetDmxRoute));
-  assert.ok(await view.findByText('499 left'));
+  assert.ok(await view.findByText(mintAvailabilityText('499 left')));
   state.mainnet = async () => Response.json({error: {code: 'failed-precondition'}}, {status: 409});
   await refreshMainnet();
   assert.ok(await view.findByText('Unavailable'));
@@ -456,7 +458,7 @@ test('a deployment mismatch cancels a waiting mint and recovery requires another
   const {page, state, refreshMainnet} = saleFixture(t);
   const view = render(page(mainnetDmxRoute));
   const mint = () => view.container.querySelector<HTMLButtonElement>('button[form="dmx-sale-mint"]')!;
-  await view.findByText('499 left');
+  await view.findByText(mintAvailabilityText('499 left'));
   await waitFor(() => assert.equal(mint().disabled, false));
   fireEvent.click(mint());
   await waitFor(() => assert.ok(requests.includes('eth_requestAccounts')));
@@ -467,7 +469,7 @@ test('a deployment mismatch cancels a waiting mint and recovery requires another
   await act(async () => {connection.resolve([buyer]);});
   state.mainnet = async () => Response.json(mainnetSale);
   await refreshMainnet();
-  await view.findByText('499 left');
+  await view.findByText(mintAvailabilityText('499 left'));
   await waitFor(() => assert.equal(mint().disabled, false));
   assert.deepEqual(requests, ['eth_requestAccounts']);
 });
@@ -568,7 +570,7 @@ test('the header connects an Ethereum-only holder during an open DMX sale withou
   activeAuth = { ...auth, signIn };
   const { page } = saleFixture(t);
   const view = render(page(mainnetDmxRoute));
-  assert.ok(await view.findByText('499 left'));
+  assert.ok(await view.findByText(mintAvailabilityText('499 left')));
   fireEvent.click(view.getByRole('button', { name: 'Wallet' }));
   const popup = view.getByRole('dialog', { name: 'Wallet' });
   assert.ok(within(popup).getByRole('button', { name: 'Connect Solana' }));
@@ -604,7 +606,7 @@ test('header connections reuse exactly one Ethereum picker on DMX and ordinary s
   t.after(() => window.removeEventListener('eip6963:requestProvider', announce));
   const { page } = saleFixture(t);
   const view = render(page(mainnetDmxRoute));
-  assert.ok(await view.findByText('499 left'));
+  assert.ok(await view.findByText(mintAvailabilityText('499 left')));
   fireEvent.click(view.getByRole('button', { name: 'Wallet' }));
   fireEvent.click(view.getByRole('button', { name: 'Connect Ethereum' }));
   let picker = await view.findByRole('dialog', { name: 'Connect wallet' });

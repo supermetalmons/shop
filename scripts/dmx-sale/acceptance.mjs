@@ -84,7 +84,7 @@ export async function checkPurchaseControls(page, available, priceWei) {
   const status = page.locator('.mint-panel__remaining').filter({hasText: /^(?:\d+ left|Sold out)$/});
   await status.waitFor();
   const stock = (await status.innerText()).trim();
-  assert.equal(stock, available === 0 ? 'Sold out' : `${available} left`, 'Displayed stock differs from the configuration received by the page');
+  assert.equal(stock, available === 0 ? 'Sold out' : `${String(available).padStart(3, '0')} left`, 'Displayed stock differs from the configuration received by the page');
   const maximum = Math.min(available, DMX_SALE_MAX_QUANTITY);
   const button = page.locator('button[form="dmx-sale-mint"]');
   const checkPrice = quantity => button.getByText(formatEther(BigInt(priceWei) * BigInt(quantity)) + ' ETH', {exact: true}).waitFor();

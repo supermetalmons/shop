@@ -264,7 +264,7 @@ test('browser acceptance checks the exact configured ETH price for one card and 
   const labels = [];
   const page = {
     locator: selector => selector === '.mint-panel__remaining'
-      ? {filter: () => ({waitFor: async () => {}, innerText: async () => '3 left'})}
+      ? {filter: () => ({waitFor: async () => {}, innerText: async () => '003 left'})}
       : {isEnabled: async () => true, getByText: (text, options) => ({waitFor: async () => {
         assert.equal(options.exact, true);
         labels.push([quantity, text]);

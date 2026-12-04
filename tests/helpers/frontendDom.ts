@@ -1,5 +1,10 @@
 import { JSDOM } from 'jsdom';
 
+export function mintAvailabilityText(label: string) {
+  return (_text: string, element: Element | null) =>
+    element?.classList.contains('mint-panel__availability') === true && element.textContent === label;
+}
+
 export function setupFrontendDom() {
   const dom = new JSDOM('<!doctype html><html><body></body></html>', {
     url: 'https://mons.shop/',

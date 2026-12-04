@@ -7,7 +7,7 @@ import { dmxControllerScope, dmxPurchases, fetchDmxSaleConfig, saveDmxPurchase }
 import { hasDmxIntent } from '../src/ethereum/dmxSubmission.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
-import { setupFrontendDom } from './helpers/frontendDom.ts';
+import { mintAvailabilityText, setupFrontendDom } from './helpers/frontendDom.ts';
 
 const {dom} = setupFrontendDom();
 const {act, cleanup, fireEvent, render, waitFor} = await import('@testing-library/react');
@@ -186,7 +186,7 @@ test('a mainnet wallet receives the vending reveal for its exact submitted purch
 
 test('a stale mainnet mint button checks visibility again before sending', async t => {
   const {state, view, mint} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1);
-  await view.findByText('499 left');
+  await view.findByText(mintAvailabilityText('499 left'));
   const before = state.configReads;
   state.storefrontVisible = false;
   fireEvent.click(mint());
@@ -205,7 +205,7 @@ for (const [format, error] of [['plain', insufficientFunds], ['wrapped', wrapped
   test(`mainnet mint shows the ${format} wallet error when gas estimation rejects the purchase`, async t => {
     const {state, view, mint, notices} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1);
     state.estimate = async () => { throw error; };
-    await view.findByText('499 left');
+    await view.findByText(mintAvailabilityText('499 left'));
     fireEvent.click(mint());
     await waitFor(() => assert.match(notices.at(-1) ?? '', /insufficient funds/i));
     assert.equal(state.estimates, 1);
@@ -218,7 +218,7 @@ for (const [format, error] of [['plain', insufficientFunds], ['wrapped', wrapped
 test('mainnet mint preserves wallet activity recovery after an ambiguous send error', async t => {
   const {state, view, mint, notices} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1);
   state.send = async () => { throw wrappedFundsError; };
-  await view.findByText('499 left');
+  await view.findByText(mintAvailabilityText('499 left'));
   fireEvent.click(mint());
   await waitFor(() => assert.match(notices.at(-1) ?? '', /check your wallet activity before minting again/i));
   assert.equal(state.sent.length, 1);

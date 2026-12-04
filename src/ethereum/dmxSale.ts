@@ -16,6 +16,7 @@ const validHash = (value: unknown): value is string => typeof value === 'string'
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object';
 const address = (value: unknown) => normalizeEthereumAddress(value)?.replace(/^0x0{40}$/, '') || null;
 
+export const DMX_SALE_MAX_REMAINING = 499;
 export const dmxSaleConfigKey = (chainId: DmxSaleChainId | null) => ['dmx-sale', 'config', chainId] as const;
 export const dmxControllerScope = (sale: DmxSaleConfig) => `dmx-sale:${sale.chainId}:${sale.collectionAddress}:${sale.controllerAddress}`;
 
@@ -38,7 +39,7 @@ export async function fetchDmxSaleConfig(signal: AbortSignal, chainId: DmxSaleCh
     storefrontVisible !== undefined && typeof storefrontVisible !== 'boolean' ||
     hasPurchases !== undefined && (typeof hasPurchases !== 'boolean' || hasPurchases && (!controllerAddress || value.priceWei === '0')) ||
     value.maxQuantity !== DMX_SALE_MAX_QUANTITY || value.saleOpen && !controllerAddress ||
-    typeof value.remaining !== 'number' || !Number.isInteger(value.remaining) || value.remaining < 0 || value.remaining > 499) {
+    typeof value.remaining !== 'number' || !Number.isInteger(value.remaining) || value.remaining < 0 || value.remaining > DMX_SALE_MAX_REMAINING) {
     throw new DmxInvalidConfig('Invalid DMX card sale configuration.');
   }
   const stripe = value.stripeCheckout;
