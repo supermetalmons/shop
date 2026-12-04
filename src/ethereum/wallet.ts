@@ -1,5 +1,6 @@
 import { normalizeEthereumAddress as ethereumAddress } from '../../shared/ethereum/protocol';
 import type { EIP1193Provider, EthereumProviderListener } from '../wallet/injectedEthereumProviders';
+import { blockRouteReload } from '../lib/routeLoading';
 
 export { ethereumAddress };
 
@@ -46,6 +47,14 @@ export function ethereumOperation(getWallet: () => EthereumWalletSnapshot, netwo
   const address = ethereumAddress(initial.address);
   if (!provider || !address) throw new Error('Connect your Ethereum wallet first.');
   const abortController = new AbortController();
+  let pendingSends = 0;
+  let disposed = false;
+  let releaseReload: (() => void) | undefined;
+  const releaseReloadIfDone = () => {
+    if (!disposed || pendingSends) return;
+    releaseReload?.();
+    releaseReload = undefined;
+  };
   const cancel = () => abortController.abort(new Error('Your Ethereum wallet changed. Please try again.'));
   const accountsChanged: EthereumProviderListener = accounts => {
     if (!Array.isArray(accounts) || ethereumAddress(accounts[0]) !== address) cancel();
@@ -121,11 +130,20 @@ export function ethereumOperation(getWallet: () => EthereumWalletSnapshot, netwo
       if (reserved) await reserved;
       assertCurrent();
       beforeDispatch?.();
-      const result = await provider.request({ method: 'eth_sendTransaction', params: [gas ? { ...params, gas } : params] });
-      if (typeof result !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(result)) throw new Error('Your wallet did not return a transaction hash.');
-      return result.toLowerCase();
+      releaseReload ??= blockRouteReload();
+      pendingSends++;
+      try {
+        const result = await provider.request({ method: 'eth_sendTransaction', params: [gas ? { ...params, gas } : params] });
+        if (typeof result !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(result)) throw new Error('Your wallet did not return a transaction hash.');
+        return result.toLowerCase();
+      } finally {
+        pendingSends--;
+        releaseReloadIfDone();
+      }
     },
     dispose() {
+      disposed = true;
+      releaseReloadIfDone();
       provider.removeListener?.('accountsChanged', accountsChanged);
       provider.removeListener?.('chainChanged', chainChanged);
       provider.removeListener?.('disconnect', cancel);

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { blockRouteReload } from '../../lib/routeLoading';
 
 type WalletGateOptions = { signal?: AbortSignal; expectedWallet?: string };
 
@@ -44,6 +45,7 @@ type ActionOperation = {
   reject: (error: unknown) => void;
   cancel: () => void;
   removeCancellationListener: () => void;
+  releaseReload?: () => void;
 };
 
 export function useShopActionContinuation(options: ShopActionContinuationOptions) {
@@ -62,6 +64,8 @@ export function useShopActionContinuation(options: ShopActionContinuationOptions
   const release = useCallback((operation: ActionOperation) => {
     clearTimeoutFor(operation);
     operation.removeCancellationListener();
+    operation.releaseReload?.();
+    operation.releaseReload = undefined;
     if (active.current !== operation) return;
     active.current = null;
     if (mounted.current) setPendingAction(null);
@@ -159,6 +163,7 @@ export function useShopActionContinuation(options: ShopActionContinuationOptions
         operation.stage = 'running';
         clearTimeoutFor(operation);
         setPendingAction((pending) => pending ? { ...pending, phase: 'running' } : pending);
+        operation.releaseReload = blockRouteReload();
         Promise.resolve(operation.execute()).then(operation.resolve, operation.reject).finally(() => release(operation));
       } catch (error) {
         if (operation.stage === 'running') {

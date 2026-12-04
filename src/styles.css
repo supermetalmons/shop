@@ -1,3 +1,4 @@
+@import '@solana/wallet-adapter-react-ui/styles.css';
 @import './styles/base.css';
 @import './styles/mint.css';
 @import './styles/drops.css';

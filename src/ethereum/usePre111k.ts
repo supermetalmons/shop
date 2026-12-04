@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Pre111kNetwork } from '../../shared/ethereum/pre111k';
 import { useMiNoteEthereumWallet } from '../hooks/useMiNoteEthereumWallet';
@@ -61,7 +61,7 @@ export function usePre111k(network: Pre111kNetwork, accessCode: string | null, o
     if (opened && statusQuery.isStale) void statusQuery.refetch();
   }, [approved, statusQuery.isStale, statusQuery.refetch]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
@@ -70,7 +70,7 @@ export function usePre111k(network: Pre111kNetwork, accessCode: string | null, o
     };
   }, [finish]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setError(null);
     setPendingTransaction(null);
     return () => {

@@ -1,15 +1,13 @@
 import { isDmxStripeDropId } from '../shared/ethereum/dmxStripe';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { LazyRoute } from './components/LazyRoute';
 import { NfcPage } from './components/NfcPage';
 import { NotifySubscription } from './components/NotifySubscription';
 import { ShopHeader } from './components/ShopHeader';
 import { ADDRESS_ENCRYPTION_PUBLIC_KEY } from './config/addressEncryption';
-import Ethereum111kPage from './ethereum/Ethereum111kPage';
 import { EthereumWalletPicker } from './ethereum/EthereumWalletPicker';
-import DmxSalePage from './ethereum/DmxSalePage';
-import { useDmxSaleConfig } from './ethereum/useDmxSaleConfig';
 import { useSolanaAuth } from './hooks/useSolanaAuth';
 import { useMiNoteEthereumWallet } from './hooks/useMiNoteEthereumWallet';
 import { useStripeCheckoutInventoryRecovery } from './hooks/useStripeCheckoutInventoryRecovery';
@@ -63,6 +61,10 @@ import { ShopStatus } from './shop/ui/ShopStatus';
 import { useShopFeedback } from './shop/ui/useShopFeedback';
 import { useShopNotifications } from './shop/ui/useShopNotifications';
 import { useShopDrop } from './shop/useShopDrop';
+import { dmxSaleChainForRoute, loadDmxSaleRoute, loadEthereum111kPage } from './shop/productPages';
+
+const Ethereum111kPage = lazy(loadEthereum111kPage);
+const DmxSaleRoute = lazy(loadDmxSaleRoute);
 
 type AppProps = {
   route: ResolvedAppRoute;
@@ -86,8 +88,7 @@ function App({ route, suspended = false }: AppProps) {
   const isNfcPage = route.kind === 'nfc';
   const commerceUiSuspended = suspended || isNfcPage;
   const isEthereum111kPage = route.ethereumDropId === '111k_devnet';
-  const dmxChain = route.ethereumDropId === 'divination_machina_x_testnet' ? 11155111 : route.upcoming?.path === '/divination_machina_x' ? 1 : null;
-  const dmx = useDmxSaleConfig(dmxChain);
+  const dmxChain = dmxSaleChainForRoute(route);
   const isDmxSalePage = dmxChain !== null;
   const ethereumWallet = useMiNoteEthereumWallet((!isNfcPage || route.nfcLink?.kind === 'tarot') && !suspended);
   const ethereumRoute = useRef(drop.normalizedCurrentPath);
@@ -453,6 +454,9 @@ function App({ route, suspended = false }: AppProps) {
     />}
   />;
 
+  const routeRecoveryBlocked = walletActionBusy || walletBusy || ethereumWalletBusy ||
+    purchaseActions.stripePaymentLoading || purchaseActions.stripeRedirecting || modals.claimSubmitting;
+
   return (
     <div className="page">
       {!isDmxSalePage && !isEthereum111kPage && !isNfcPage ? (
@@ -470,35 +474,39 @@ function App({ route, suspended = false }: AppProps) {
         />
       )}
       {isDmxSalePage ? (
-        <DmxSalePage key={dmxChain} chainId={dmxChain} config={dmx.config} configError={dmx.configError} header={shopHeader} wallet={ethereumWallet} inventory={shopInventoryProps}
-          suspended={Boolean(activeModalLayer) || suspended} blocked={walletActionBusy} showToast={showToast}
-          onViewCard={reveal.viewItem} openImageViewer={reveal.openImageViewer}
-          clearSolanaSelection={selectionState.clearSelection} onModalOpenChange={onEthereumModalOpenChange}
-          additionalShipments={shipmentContent} onWalletBusyChange={setEthereumWalletBusy} />
+        <LazyRoute key={dmxChain} fallback={shopHeader} recoveryBlocked={routeRecoveryBlocked}>
+          <DmxSaleRoute chainId={dmxChain} header={shopHeader} wallet={ethereumWallet} inventory={shopInventoryProps}
+            suspended={Boolean(activeModalLayer) || suspended} blocked={walletActionBusy} showToast={showToast}
+            onViewCard={reveal.viewItem} openImageViewer={reveal.openImageViewer}
+            clearSolanaSelection={selectionState.clearSelection} onModalOpenChange={onEthereumModalOpenChange}
+            additionalShipments={shipmentContent} onWalletBusyChange={setEthereumWalletBusy} />
+        </LazyRoute>
       ) : isEthereum111kPage ? (
-        <Ethereum111kPage
-          header={shopHeader}
-          onModalOpenChange={onEthereumModalOpenChange}
-          headerWalletConnecting={walletControl.ownsEthereumConnection}
-          onWalletBusyChange={setEthereumWalletBusy}
-          wallet={ethereumWallet}
-          solanaInventoryItems={inventory.inventoryItems}
-          solanaSelected={selection.selected}
-          onSolanaToggle={selection.toggleSelected}
-          clearSolanaSelection={selectionState.clearSelection}
-          pendingRevealIds={inventory.pendingRevealIds}
-          onSolanaReveal={(id, rect) => {
-            const item = inventory.inventoryIndex.get(id);
-            if (item) void actionHandlers.openPendingReveal(item, rect);
-          }}
-          onSolanaView={reveal.viewItem}
-          canOpenSolanaBoxes={drop.canOpenBoxesForDropId}
-          solanaRevealLoading={reveal.revealLoading}
-          solanaInventoryReady={inventory.inventoryInitialResponseReady}
-          externalBusy={walletActionBusy}
-          suspended={Boolean(activeModalLayer) || suspended}
-          showToast={statusUiSuspended ? undefined : showToast}
-        />
+        <LazyRoute fallback={shopHeader} recoveryBlocked={routeRecoveryBlocked}>
+          <Ethereum111kPage
+            header={shopHeader}
+            onModalOpenChange={onEthereumModalOpenChange}
+            headerWalletConnecting={walletControl.ownsEthereumConnection}
+            onWalletBusyChange={setEthereumWalletBusy}
+            wallet={ethereumWallet}
+            solanaInventoryItems={inventory.inventoryItems}
+            solanaSelected={selection.selected}
+            onSolanaToggle={selection.toggleSelected}
+            clearSolanaSelection={selectionState.clearSelection}
+            pendingRevealIds={inventory.pendingRevealIds}
+            onSolanaReveal={(id, rect) => {
+              const item = inventory.inventoryIndex.get(id);
+              if (item) void actionHandlers.openPendingReveal(item, rect);
+            }}
+            onSolanaView={reveal.viewItem}
+            canOpenSolanaBoxes={drop.canOpenBoxesForDropId}
+            solanaRevealLoading={reveal.revealLoading}
+            solanaInventoryReady={inventory.inventoryInitialResponseReady}
+            externalBusy={walletActionBusy}
+            suspended={Boolean(activeModalLayer) || suspended}
+            showToast={statusUiSuspended ? undefined : showToast}
+          />
+        </LazyRoute>
       ) : (
         <div className={primaryFrameClassName}>
           {!isNfcPage && shopHeader}

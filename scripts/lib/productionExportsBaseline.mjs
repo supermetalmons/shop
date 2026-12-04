@@ -117,7 +117,6 @@ const productionExportBaseline = [
   ["shared/ethereum/checkout.ts","exports","checkoutEntryUrl","compatibility","src/shop/README.md"],
   ["shared/ethereum/dmx.ts","exports","encodeDmxMintTo","test","cloud/workers/api/runtime-test/tarot-e2e.ts"],
   ["shared/ethereum/dmx.ts","exports","encodeDmxMintToAuthorized","test","cloud/workers/api/runtime-test/tarot-e2e.ts"],
-  ["shared/ethereum/dmxSale.ts","exports","DMX_MAINNET_MINT_PRICE_WEI","tooling","scripts/dmx-sale/mainnet-price.mjs"],
   ["shared/ethereum/relicImages.ts","exports","parseRelicImagePatch","tooling","scripts/ethereum-metadata/relicImages.ts"],
   ["shared/ethereum/relicImages.ts","exports","parseRelicImagesScope","tooling","scripts/ethereum-metadata/relicImages.ts"],
   ["shared/ethereum/relicImages.ts","exports","relicImagePngJson","test","tests/ethereumRelicImages.test.ts"],

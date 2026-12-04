@@ -52,6 +52,8 @@ type Props = {
 type PurchaseIntent = { config: DmxSaleConfig; quantity: number };
 type MintQuote = { chainId: DmxSaleChainId; config?: DmxSaleConfig; quantity: number; priceWei: string };
 
+type ReceiptCheck = 'recovery' | 'scheduled';
+
 export default function DmxSalePage({ chainId, config, configError, wallet, header, inventory, suspended, blocked: walletBlocked, showToast,
   onViewCard, openImageViewer, clearSolanaSelection, onModalOpenChange, onWalletBusyChange, additionalShipments }: Props) {
   const client = useQueryClient();
@@ -96,6 +98,8 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
   }, [mintHash, mintScope, scope, stripe.dismissReveal, revealError, showToast]);
   const inventoryKey = useMemo(() => ['dmx-sale', 'inventory', scope] as const, [scope]);
   const receiptKey = useMemo(() => ['dmx-sale', 'receipts', scope] as const, [scope]);
+  const scheduledReceiptKey = useMemo(() => [...receiptKey, 'scheduled'] as const, [receiptKey]);
+  const busyReceipts = useMemo(() => new Set<string>(), [scope]);
   const writingPollResult = useRef(false);
   const reconciled = useRef<{scope: string; receipts: Map<string, string | undefined>} | null>(null);
   const current = useRef({ wallet, scope, config, showToast });
@@ -178,49 +182,75 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
     },
     refetchInterval: 30_000, retry: 1,
   });
-  useQuery({
-    queryKey: receiptKey, enabled: Boolean(scope && wallet.provider && config?.controllerAddress),
-    queryFn: async ({ signal }) => {
-      let lastError: unknown;
-      let journalBusy = false;
-      const purchases = dmxPurchases(scope!).filter(row => !row.settled);
-      for (const purchase of purchases.reverse()) {
-        signal.throwIfAborted();
-        const result = await dmxPurchaseReceipt(wallet.provider!, config!, owner!, purchase).catch(error => { lastError = error; });
-        signal.throwIfAborted();
-        if (!result) continue;
-        const changed = purchase.cardIds.join(',') !== result.cardIds.join(',');
-        const nextPurchase = { ...purchase, ...result };
-        const snapshot = JSON.stringify(purchase);
-        if (JSON.stringify(nextPurchase) === snapshot) continue;
-        const saved = await withDmxJournalLock(scope!, () => {
-          if (JSON.stringify(readDmxPurchase(scope!, dmxPurchaseKey(purchase))) !== snapshot) return false;
-          writingPollResult.current = true;
-          try { persistDmxReceipt(scope!, purchase, nextPurchase); }
-          finally { writingPollResult.current = false; }
-          return true;
-        }, {signal, allowUnlocked: true, onBusy: () => { journalBusy = true; return false; }});
-        if (!saved || !changed && result.settled === purchase.settled) continue;
-        if (changed) {
-          await client.cancelQueries({ queryKey: inventoryKey });
-          const latest = readDmxOwned(scope!);
-          if (latest) client.setQueryData(inventoryKey, latest.ids);
+  function receiptsToCheck(mode: ReceiptCheck, now: number) {
+    return scope ? dmxPurchases(scope).filter(row => !row.settled && (mode === 'recovery' ||
+      busyReceipts.has(dmxPurchaseKey(row)) || row.hash === mintHash || row.cardIds.length > 0 ||
+      row.nonce || row.blockNumber !== undefined || now - row.submittedAt < dmxTrackingLifetime)) : [];
+  }
+  async function checkReceipts(mode: ReceiptCheck, signal: AbortSignal) {
+    const scheduled = client.getQueryState(scheduledReceiptKey);
+    if (mode === 'recovery' && scheduled && scheduled.fetchStatus !== 'idle') {
+      await client.cancelQueries({queryKey: scheduledReceiptKey, exact: true});
+    }
+    if (mode === 'scheduled' && client.getQueryState(receiptKey)?.fetchStatus !== 'idle') return false;
+    const busy = new Set<string>();
+    let lastError: unknown;
+    for (const purchase of receiptsToCheck(mode, Date.now()).reverse()) {
+      signal.throwIfAborted();
+      const key = dmxPurchaseKey(purchase);
+      const result = await dmxPurchaseReceipt(wallet.provider!, config!, owner!, purchase).catch(error => { lastError = error; });
+      signal.throwIfAborted();
+      if (!result) {
+        if (busyReceipts.has(key)) {
+          const current = readDmxPurchase(scope!, key);
+          if (current && !current.settled) busy.add(key);
         }
-        void client.invalidateQueries({ queryKey: inventoryKey });
-        void client.invalidateQueries({ queryKey: configKey });
-        signal.throwIfAborted();
+        continue;
       }
-      if (lastError) throw lastError;
-      return journalBusy;
-    },
-    refetchInterval: query => {
-      if (query.state.data === true) return 1_000;
-      const open = scope ? dmxPurchases(scope).filter(row => !row.settled && (row.hash === mintHash || row.cardIds.length ||
-        row.nonce || row.blockNumber !== undefined || Date.now() - row.submittedAt < dmxTrackingLifetime)) : [];
+      const changed = purchase.cardIds.join(',') !== result.cardIds.join(',');
+      const nextPurchase = { ...purchase, ...result };
+      const snapshot = JSON.stringify(purchase);
+      if (JSON.stringify(nextPurchase) === snapshot) continue;
+      const saved = await withDmxJournalLock(scope!, () => {
+        if (JSON.stringify(readDmxPurchase(scope!, key)) !== snapshot) return false;
+        writingPollResult.current = true;
+        try { persistDmxReceipt(scope!, purchase, nextPurchase); }
+        finally { writingPollResult.current = false; }
+        return true;
+      }, {signal, allowUnlocked: true, onBusy: () => { busy.add(key); return false; }});
+      if (!saved || !changed && result.settled === purchase.settled) continue;
+      if (changed) {
+        await client.cancelQueries({ queryKey: inventoryKey });
+        const latest = readDmxOwned(scope!);
+        if (latest) client.setQueryData(inventoryKey, latest.ids);
+      }
+      void client.invalidateQueries({ queryKey: inventoryKey });
+      void client.invalidateQueries({ queryKey: configKey });
+      signal.throwIfAborted();
+    }
+    signal.throwIfAborted();
+    busyReceipts.clear();
+    for (const key of busy) busyReceipts.add(key);
+    if (lastError) throw lastError;
+    return busy.size > 0;
+  }
+  const receiptsEnabled = Boolean(scope && wallet.provider && config?.controllerAddress);
+  const receiptRecovery = useQuery({
+    queryKey: receiptKey, enabled: receiptsEnabled, retry: 1,
+    queryFn: ({signal}) => checkReceipts('recovery', signal),
+  });
+  useQuery({
+    queryKey: scheduledReceiptKey,
+    enabled: receiptsEnabled && receiptRecovery.isFetchedAfterMount && receiptRecovery.fetchStatus === 'idle',
+    initialData: false, staleTime: 'static', retry: 1,
+    queryFn: ({signal}) => checkReceipts('scheduled', signal),
+    refetchInterval: () => {
+      const now = Date.now();
+      const open = receiptsToCheck('scheduled', now);
+      if (open.some(row => busyReceipts.has(dmxPurchaseKey(row)))) return 1_000;
       if (!open.length) return false;
-      return open.some(row => !row.cardIds.length && Date.now() - row.submittedAt < 30 * 60_000) ? 5_000 : 30_000;
+      return open.some(row => !row.cardIds.length && now - row.submittedAt < 30 * 60_000) ? 5_000 : 30_000;
     },
-    retry: 1,
   });
   useEffect(() => {
     if (!scope) return;

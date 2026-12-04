@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { dmxFulfillmentCardImage } from '../../shared/fulfillmentProducts';
 
-export const dmxRevealRetryDelays = [1_000, 3_000] as const;
+const dmxRevealRetryDelays = [1_000, 3_000] as const;
 export const dmxAssetLoadTimeout = 30_000;
 export const dmxAssetRetryDelay = (attempt: number) => dmxRevealRetryDelays[attempt] ?? 10_000;
 

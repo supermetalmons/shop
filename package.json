@@ -48,6 +48,7 @@
     "dmx-redemption:activate": "node --import tsx scripts/dmx-redemption/activation.mjs",
     "dmx-redemption:fork": "node --import tsx scripts/dmx-redemption/fork.mjs",
     "dmx-redemption:smoke": "node --import tsx scripts/dmx-redemption/smoke.mjs",
+    "test:dmx-ops": "node --import tsx --test scripts/dmx-sale/*.test.mjs scripts/dmx-redemption/*.test.mjs",
     "test:dmx-redemption": "node --import tsx --test scripts/dmx-redemption/*.test.mjs tests/dmxMetadata.test.ts",
     "ethereum:assets": "node --import tsx scripts/ethereum-metadata/assetCli.ts",
     "ethereum:catalog-history": "node --import tsx scripts/ethereum-metadata/catalogUpdateCli.ts",

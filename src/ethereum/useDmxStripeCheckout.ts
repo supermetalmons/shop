@@ -13,6 +13,7 @@ import { currentDmxGuestSubject, subscribeDmxGuestSession, ensureDmxGuestSession
 import { dmxStripeMarkerStorage as markerStorage } from '../lib/dmxStripeCheckoutMarkers';
 import { cancelStripeCheckoutMarker, completeStripeCheckoutMarker, loadStripeCheckoutMarkers, rememberStripeCheckoutStarted } from '../lib/stripeCheckoutMarkers';
 import { consumeStripeCheckoutReturnFromUrl } from '../lib/stripeCheckoutReturn';
+import { blockRouteReload } from '../lib/routeLoading';
 import { dmxSaleConfigKey } from './dmxSale';
 import { dmxSaleConfigQuery } from './useDmxSaleConfig';
 import { abortableEthereumOperation } from './operationReconciliation';
@@ -332,6 +333,7 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
     busyRef.current = true;
     setBusy(true);
     let stopWatchingSale: (() => void) | undefined;
+    const releaseReload = blockRouteReload();
     try {
       const latest = await checkSale(client, chainId);
       if (!scope.active || checkoutScope.current !== scope) return;
@@ -390,6 +392,7 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
         showToast(error instanceof Error ? error.message : 'Could not open card checkout.');
       }
     } finally {
+      releaseReload();
       stopWatchingSale?.();
       if (scope.active && checkoutScope.current === scope) { busyRef.current = false; setBusy(false); }
     }

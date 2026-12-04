@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Connection, PublicKey, VersionedTransaction } from '@solana/web3.js';
 import type { FrontendDeploymentConfig } from '../../config/deployment';
 import type { MintStats } from '../../types';
@@ -13,6 +13,8 @@ import { recoverAlreadyProcessedAccounts } from '../../lib/solana';
 import { classifyStripeCheckoutKind, stripeCheckoutModeForDrop } from '../../../shared/stripeCheckoutCore';
 import { runMintWorkflow, type MintMode } from '../mint';
 import { useMintDiscount } from './useMintDiscount';
+import { subscribeToNavigation } from '../../navigation';
+import { blockRouteReload } from '../../lib/routeLoading';
 
 export type ShopPurchaseRuntime = {
   createStripeCheckoutSession: typeof import('../../api/commerce')['createStripeCheckoutSession'];
@@ -75,11 +77,13 @@ export function useShopPurchaseActionsWithRuntime({
   const [minting, setMinting] = useState(false);
   const [discountMinting, setDiscountMinting] = useState(false);
   const [stripePaymentLoading, setStripePaymentLoading] = useState(false);
+  const [stripeRedirecting, setStripeRedirecting] = useState(false);
   const [successfulMintToken, setSuccessfulMintToken] = useState(0);
   const mintActionLockRef = useRef<MintMode | null>(null);
   const stripeCheckoutOperationRef = useRef<StripeCheckoutOperationState | null>(null);
   const actionsBlockedRef = useRef(actionsBlocked);
   actionsBlockedRef.current = actionsBlocked;
+  useEffect(() => subscribeToNavigation(() => setStripeRedirecting(false)), []);
   const mintedOut = useMemo(() => {
     return !effectiveMintStats || effectiveMintStats.remaining <= 0;
   }, [effectiveMintStats]);
@@ -170,6 +174,9 @@ export function useShopPurchaseActionsWithRuntime({
     if (stripePaymentLoading) return;
 
     setStripePaymentLoading(true);
+    const unblockReload = blockRouteReload();
+    let unsubscribeRedirect: (() => void) | undefined;
+    const releaseReload = () => { unsubscribeRedirect?.(); unblockReload(); };
     try {
       const returnUrl = typeof window !== 'undefined' ? window.location.href : undefined;
       const checkoutQuantity = stripeCheckoutKind === 'size_variant' ? 1 : quantity;
@@ -209,9 +216,13 @@ export function useShopPurchaseActionsWithRuntime({
           ? effectiveMintStats?.mintSelectionAvailability?.[variantKey]
           : undefined,
       });
+      setStripeRedirecting(true);
+      unsubscribeRedirect = subscribeToNavigation(releaseReload);
       runtime.redirect(url);
       stripeCheckoutOperationRef.current = null;
     } catch (err) {
+      releaseReload();
+      setStripeRedirecting(false);
       stripeCheckoutOperationRef.current = stripeCheckoutOperationAfterFailure(
         stripeCheckoutOperationRef.current,
         err,
@@ -223,7 +234,7 @@ export function useShopPurchaseActionsWithRuntime({
   };
 
   return {
-    minting, discountMinting, stripePaymentLoading, successfulMintToken,
+    minting, discountMinting, stripePaymentLoading, stripeRedirecting, successfulMintToken,
     discountEligible, discountRemainingCount, discountChecking, discountAvailable, mintedOut,
     handleMint, handleDiscountMint, handleStripePayment,
   };

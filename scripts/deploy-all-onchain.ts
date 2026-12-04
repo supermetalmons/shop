@@ -16,8 +16,11 @@ import {
   getConcurrentMerkleTreeAccountSize,
   bubblegumTreeConfigPda,
   buildCreateBubblegumTreeConfigV2Ix,
-  validateReceiptPoolDeploymentOnchain,
 } from './shared/receiptTree.ts';
+import {
+  assertReceiptPoolDeploymentMatchesSpec,
+  validateReceiptPoolDeployment,
+} from './shared/receiptPoolDeployment.ts';
 import { retryRpcRead } from './shared/solanaRpcRead.ts';
 import { requireIntegerInRange, requireDiscountMintsPerWallet } from './shared/deploymentInputValidation.ts';
 import { registerDeploymentCleanup } from './shared/deploymentCleanup.ts';
@@ -66,7 +69,6 @@ import {
   type MetadataPathFormat,
   type MintSelectionConfigSerialized,
   type PaymentRoutingConfig,
-  type ReceiptPoolDeployment,
 } from './shared/deploymentRegistry.ts';
 import {
   requireReceiptPoolSpec,
@@ -443,40 +445,6 @@ function assertReceiptsTreeCapacityForMaxSupply(args: {
         `Fix: increase NEW_DROP.onchain.receiptsTree.maxDepth in ${getActiveNewDropConfigPath()}.`,
     );
   }
-}
-
-function assertReceiptPoolDeploymentMatchesSpec(args: {
-  deployment: ReceiptPoolDeployment;
-  spec: ReceiptPoolSpec;
-  solanaCluster: SolanaCluster;
-}): void {
-  const expected: Omit<
-    ReceiptPoolDeployment,
-    'collectionMint' | 'receiptsMerkleTree'
-  > = {
-    solanaCluster: args.solanaCluster,
-    receiptPoolId: args.spec.receiptPoolId,
-    authority: args.spec.authority,
-    collectionMetadataUri: args.spec.collectionMetadataUri,
-    collectionName: args.spec.collectionName,
-    collectionSymbol: args.spec.collectionSymbol,
-    royaltiesBasisPoints: args.spec.royaltiesBasisPoints,
-    royaltiesRecipient: args.spec.royaltiesRecipient,
-    receiptsTreeMaxDepth: args.spec.receiptsTree.maxDepth,
-    receiptsTreeMaxBufferSize: args.spec.receiptsTree.maxBufferSize,
-    receiptsTreeCanopyDepth: args.spec.receiptsTree.canopyDepth,
-  };
-  for (const [field, value] of Object.entries(expected)) {
-    if (
-      args.deployment[field as keyof ReceiptPoolDeployment] !== value
-    ) {
-      throw new Error(
-        `Receipt pool ${args.solanaCluster}:${args.spec.receiptPoolId} ${field} mismatch`,
-      );
-    }
-  }
-  new PublicKey(args.deployment.collectionMint);
-  new PublicKey(args.deployment.receiptsMerkleTree);
 }
 
 export function assertReceiptPoolCapacity(args: {
@@ -2035,26 +2003,11 @@ async function main() {
   const connection = new Connection(rpcUrlForApps, { commitment: 'confirmed' });
   await assertExternalProgramsDeployed(connection, cluster);
   if (receiptPoolSpec && receiptPoolDeployment) {
-    const treeState = await validateReceiptPoolDeploymentOnchain({
+    const treeState = await validateReceiptPoolDeployment({
       connection,
-      collectionMint: new PublicKey(
-        receiptPoolDeployment.collectionMint,
-      ),
-      receiptsMerkleTree: new PublicKey(
-        receiptPoolDeployment.receiptsMerkleTree,
-      ),
-      authority: new PublicKey(receiptPoolSpec.authority),
-      collectionMetadataUri: receiptPoolSpec.collectionMetadataUri,
-      collectionName: receiptPoolSpec.collectionName,
-      royaltiesBasisPoints: receiptPoolSpec.royaltiesBasisPoints,
-      royaltiesRecipient: new PublicKey(
-        receiptPoolSpec.royaltiesRecipient,
-      ),
-      receiptsTreeMaxDepth: receiptPoolSpec.receiptsTree.maxDepth,
-      receiptsTreeMaxBufferSize:
-        receiptPoolSpec.receiptsTree.maxBufferSize,
-      receiptsTreeCanopyDepth:
-        receiptPoolSpec.receiptsTree.canopyDepth,
+      deployment: receiptPoolDeployment,
+      spec: receiptPoolSpec,
+      solanaCluster: cluster,
     });
     assertReceiptPoolCapacity({
       solanaCluster: cluster,
@@ -2199,29 +2152,11 @@ async function main() {
         `Receipt pool ${cluster}:${receiptPoolSpec.receiptPoolId} changed while awaiting credentials`,
       );
     }
-    assertReceiptPoolDeploymentMatchesSpec({
+    const treeState = await validateReceiptPoolDeployment({
+      connection,
       deployment: lockedPool,
       spec: receiptPoolSpec,
       solanaCluster: cluster,
-    });
-    const treeState = await validateReceiptPoolDeploymentOnchain({
-      connection,
-      collectionMint: new PublicKey(lockedPool.collectionMint),
-      receiptsMerkleTree: new PublicKey(
-        lockedPool.receiptsMerkleTree,
-      ),
-      authority: new PublicKey(receiptPoolSpec.authority),
-      collectionMetadataUri: receiptPoolSpec.collectionMetadataUri,
-      collectionName: receiptPoolSpec.collectionName,
-      royaltiesBasisPoints: receiptPoolSpec.royaltiesBasisPoints,
-      royaltiesRecipient: new PublicKey(
-        receiptPoolSpec.royaltiesRecipient,
-      ),
-      receiptsTreeMaxDepth: receiptPoolSpec.receiptsTree.maxDepth,
-      receiptsTreeMaxBufferSize:
-        receiptPoolSpec.receiptsTree.maxBufferSize,
-      receiptsTreeCanopyDepth:
-        receiptPoolSpec.receiptsTree.canopyDepth,
     });
     assertReceiptPoolCapacity({
       solanaCluster: cluster,

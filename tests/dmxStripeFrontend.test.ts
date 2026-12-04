@@ -10,6 +10,7 @@ import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
 import { anonymousSessionTestHooks, currentAnonymousSubject, ensureAnonymousSession } from '../src/lib/anonymousSession.ts';
 import { dmxGuestSessionTestHooks, currentDmxGuestSubject, ensureDmxGuestSession } from '../src/lib/dmxGuestSession.ts';
 import { logoutSolanaSessions } from '../src/lib/logoutSolanaSessions.ts';
+import { scheduleRouteReload } from '../src/lib/routeLoading.ts';
 import { clearStaffWalletSession, saveStaffWalletSession } from '../src/lib/staffWalletSession.ts';
 import { completeStripeCheckoutMarker, loadStripeCheckoutMarkers, rememberStripeCheckoutStarted, type StripeCheckoutMarkerStorage } from '../src/lib/stripeCheckoutMarkers.ts';
 import { createBrowserLockManager } from './helpers/browserLocks.ts';
@@ -1535,6 +1536,43 @@ test('leaving mainnet while checkout is pending saves its result without a late 
   assert.equal(loadStripeCheckoutMarkers(markerStorage)[0].dropId, DMX_MAINNET_STRIPE_DROP_ID);
   assert.deepEqual(redirects, []);
 });
+
+let checkoutRecoveryTime = 1_800_000_000_000;
+for (const outcome of ['saved', 'invalid'] as const) {
+  test(`root recovery waits for an unmounted DMX checkout result to be ${outcome}`, async t => {
+    const f = mainnetFixture();
+    seedSession();
+    const response = Promise.withResolvers<void>();
+    f.state.checkoutWait = response.promise;
+    if (outcome === 'invalid') f.state.checkout.livemode = false;
+    const client = new QueryClient({defaultOptions: {queries: {retry: false, gcTime: Infinity}}});
+    clients.add(client);
+    const {result, unmount} = renderHook(() => useDmxStripeCheckout(1, f.state.mainnetConfig, () => {}), {
+      wrapper: ({children}: {children: ReactNode}) => createElement(QueryClientProvider, {client}, children),
+    });
+    let checkout!: Promise<void>;
+    await act(async () => { checkout = result.current.start(1); });
+    await waitFor(() => assert.equal(f.requests.filter(request => request.path === '/api/checkout/session').length, 1));
+    unmount();
+    t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: checkoutRecoveryTime += 120_000});
+    let reloads = 0;
+    const cancelRecovery = scheduleRouteReload(() => { reloads++; });
+    try {
+      t.mock.timers.tick(1_000);
+      assert.equal(reloads, 0);
+      assert.deepEqual(loadStripeCheckoutMarkers(markerStorage), []);
+      await act(async () => { response.resolve(); await checkout; });
+      assert.deepEqual(loadStripeCheckoutMarkers(markerStorage).map(marker => marker.sessionId),
+        outcome === 'saved' ? [f.state.checkout.id] : []);
+      assert.deepEqual(redirects, []);
+      t.mock.timers.tick(1_000);
+      assert.equal(reloads, 1);
+    } finally {
+      cancelRecovery();
+      await act(async () => { response.resolve(); await checkout; });
+    }
+  });
+}
 
 function mountReturningCheckout(client = new QueryClient({defaultOptions: {queries: {retry: false, gcTime: Infinity}}})) {
   dom.reconfigure({url: `https://mons.shop${ROUTE}?stripe_checkout=success&session_id=${SESSION}`});

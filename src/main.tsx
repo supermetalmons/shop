@@ -10,20 +10,27 @@ import { runBrowserBootstrap } from './bootstrap';
 import { loadCheckoutPage } from './checkout/config';
 import { discardLegacyBrowserState } from './lib/discardLegacyBrowserState';
 import type { ResolvedAppRoute } from './routes';
-import ShopRoute from './ShopRoute';
 import { BackgroundBlurProvider } from './components/BackgroundBlurLayer';
-import { WalletContextProvider } from './wallet/WalletContext';
+import { LazyRoute } from './components/LazyRoute';
+import { routeLoader } from './lib/routeLoading';
+import { dmxSaleChainForRoute, loadDmxSaleRoute, loadEthereum111kPage } from './shop/productPages';
 import './styles.css';
 
-const DrifApp = React.lazy(() => import('./DrifApp'));
-const DirectPaymentPage = React.lazy(() => import('./ethereum/DirectPaymentPage'));
-const FulfillmentRoute = React.lazy(() => import('./FulfillmentRoute'));
-const CheckoutPage = React.lazy(loadCheckoutPage);
+const ShopRoute = React.lazy(routeLoader(() => import('./ShopRoute')));
+const DrifRoute = React.lazy(routeLoader(() => import('./DrifRoute')));
+const DirectPaymentPage = React.lazy(routeLoader(() => import('./ethereum/DirectPaymentPage')));
+const FulfillmentRoute = React.lazy(routeLoader(() => import('./FulfillmentRoute')));
+const CheckoutPage = React.lazy(routeLoader(loadCheckoutPage));
 const CrateDevApp = import.meta.env?.DEV ? React.lazy(() => import('./ethereum/crate/CrateDevApp')) : null;
 const WarehouseDevApp = import.meta.env?.DEV ? React.lazy(() => import('./ethereum/warehouse/WarehouseDevApp')) : null;
 
 function RoutedApp() {
   const route = useAppRoute();
+  const loadProduct = route.ethereumDropId === '111k_devnet' ? loadEthereum111kPage
+    : dmxSaleChainForRoute(route) !== null ? loadDmxSaleRoute : null;
+  React.useEffect(() => {
+    void loadProduct?.().catch(() => {});
+  }, [loadProduct]);
 
   React.useEffect(() => {
     if (route.kind === 'notify' || route.kind === 'direct-payment') return;
@@ -40,37 +47,39 @@ type RoutedContentProps = {
 function RoutedContent({ route }: RoutedContentProps) {
   if (route.kind === 'direct-payment') {
     return (
-      <React.Suspense key={`${route.kind}:${route.path}`} fallback={null}>
+      <LazyRoute key={`${route.kind}:${route.path}`}>
         <DirectPaymentPage network={route.path === '/111k/relics_devnet' ? 'devnet' : 'mainnet'} />
-      </React.Suspense>
+      </LazyRoute>
     );
   }
   if (route.kind === 'checkout') {
     return (
-      <React.Suspense key={route.kind} fallback={null}>
+      <LazyRoute key={route.kind}>
         <CheckoutPage key={`${route.checkoutId ?? ''}:${route.checkoutSearch ?? ''}`} checkoutId={route.checkoutId} search={route.checkoutSearch ?? ''} />
-      </React.Suspense>
+      </LazyRoute>
     );
   }
   if (route.kind === 'notify') {
     return (
-      <React.Suspense fallback={null}>
-        <WalletContextProvider cluster="mainnet-beta">
-          <DrifApp />
-        </WalletContextProvider>
-      </React.Suspense>
+      <LazyRoute key={route.kind}>
+        <DrifRoute />
+      </LazyRoute>
     );
   }
 
   if (route.kind === 'fulfillment') {
     return (
-      <React.Suspense fallback={null}>
+      <LazyRoute key={route.kind}>
         <FulfillmentRoute />
-      </React.Suspense>
+      </LazyRoute>
     );
   }
 
-  return <ShopRoute route={route} />;
+  return (
+    <LazyRoute key="shop">
+      <ShopRoute route={route} />
+    </LazyRoute>
+  );
 }
 
 runBrowserBootstrap(canonicalProductionUrl(window.location.href), {

@@ -78,28 +78,50 @@ test('relic and checkout routes discard abandoned wallet and return requests', a
   const status = mockMethod(t, pre111kApi, 'status', async (network, wallet) => ({ config: config(network), wallet,
     totalReserved: 0, reservedRelics: wallet ? 0 : null, remainingRelics: 17, observedBlock: 1, blockHash: `0x${'aa'.repeat(32)}` }));
   mockMethod(t, pre111kApi, 'prepare', async (network, wallet) => { prepareCalls++; return prepareGate ? prepareGate.promise : prepared(network, wallet); });
-  let resolveDestination!: () => void;
-  const bridge = { ready: new Promise<void>(resolve => { resolveDestination = resolve; }), loads: 0 };
+  const destination = deferred<void>();
+  const shop = deferred<void>();
+  const bridge = { ready: destination.promise, shopReady: shop.promise, loads: 0, recoveries: 0, cancelledRecoveries: 0 };
+  const routeLoadingUrl = new URL('../src/lib/routeLoading.ts', import.meta.url).href;
+  let shopLoads = 0;
+  const productLoads: string[] = [];
   Object.defineProperty(globalThis, '__directPaymentRoutingTest', { configurable: true, value: bridge });
   const imports = registerHooks({
     resolve(specifier, context, nextResolve) {
+      if (context.parentURL?.endsWith('/src/components/LazyRoute.tsx') && specifier === '../lib/routeLoading') {
+        return { url: 'test:payment-route-recovery', shortCircuit: true };
+      }
       if (context.parentURL?.endsWith('/src/main.tsx')) {
         if (specifier === './ShopRoute') return { url: 'test:payment-shop-route', shortCircuit: true };
-        if (specifier === './wallet/WalletContext') return { url: 'test:payment-wallet-context', shortCircuit: true };
         if (specifier === './FulfillmentRoute') return { url: 'test:payment-fulfillment', shortCircuit: true };
+      }
+      if (context.parentURL?.endsWith('/src/shop/productPages.ts') &&
+        (specifier === '../ethereum/DmxSaleRoute' || specifier === '../ethereum/Ethereum111kPage')) {
+        return { url: 'test:product/' + specifier.split('/').pop(), shortCircuit: true };
       }
       return nextResolve(specifier, context);
     },
     load(url, context, nextLoad) {
+      if (url === 'test:payment-route-recovery') {
+        return { format: 'module', source: `export * from ${JSON.stringify(routeLoadingUrl)};
+          export function scheduleRouteReload() {
+            const bridge = globalThis.__directPaymentRoutingTest;
+            bridge.recoveries += 1;
+            return () => { bridge.cancelledRecoveries += 1; };
+          }`, shortCircuit: true };
+      }
+      if (url === 'test:payment-shop-route') shopLoads++;
+      if (url.startsWith('test:product/')) {
+        productLoads.push(url.slice('test:product/'.length));
+        return { format: 'module', source: 'throw new Error("Product chunk unavailable");', shortCircuit: true };
+      }
       const source = url.endsWith('.css') ? ''
-        : url === 'test:payment-shop-route' ? 'export default function ShopRoute() { return null; }'
-        : url === 'test:payment-wallet-context' ? 'export function WalletContextProvider({ children }) { return children; }'
+        : url === 'test:payment-shop-route' ? 'await globalThis.__directPaymentRoutingTest.shopReady; throw new Error("Shop chunk unavailable");'
         : url === 'test:payment-fulfillment' ? 'const bridge = globalThis.__directPaymentRoutingTest; bridge.loads += 1; await bridge.ready; export default function FulfillmentRoute() { return null; }' : null;
       return source === null ? nextLoad(url, context) : { format: 'module', source, shortCircuit: true };
     },
   });
   t.after(async () => {
-    await act(async () => { root?.unmount(); resolveDestination(); pendingSend?.resolve(HASH); prepareGate?.resolve(prepared('devnet', OWNER)); });
+    await act(async () => { root?.unmount(); shop.resolve(); destination.resolve(); pendingSend?.resolve(HASH); prepareGate?.resolve(prepared('devnet', OWNER)); });
     clients.forEach(client => client.clear());
     imports.deregister(); Reflect.deleteProperty(globalThis, '__directPaymentRoutingTest'); dom.window.close();
   });
@@ -158,7 +180,7 @@ test('relic and checkout routes discard abandoned wallet and return requests', a
     await act(async () => navigate('/fulfillment'));
     await act(async () => lookup.resolve());
     assert.equal(window.location.pathname, '/fulfillment');
-    await act(async () => resolveDestination());
+    await act(async () => destination.resolve());
   });
 
   await t.test('a prepared response for the previous account never opens a transaction request', async () => {
@@ -227,5 +249,45 @@ test('relic and checkout routes discard abandoned wallet and return requests', a
     assert.equal(queryByRole(document.body, 'link', { name: 'View transaction ↗' }), null);
     await visitMainnet();
     assert.equal(requests.filter(request => request.method === 'eth_sendTransaction').length, 3);
+  });
+
+  await t.test('product imports start individually while the shop module is still loading', async () => {
+    await act(async () => navigate('/checkout'));
+    await waitFor(() => getByRole(document.body, 'button', { name: 'return' }));
+    assert.equal(shopLoads, 0);
+    assert.deepEqual(productLoads, []);
+    await act(async () => navigate('/'));
+    await waitFor(() => assert.equal(shopLoads, 1));
+    assert.deepEqual(productLoads, []);
+    await act(async () => navigate('/divination_machina_x'));
+    await waitFor(() => assert.deepEqual(productLoads, ['DmxSaleRoute']));
+    await act(async () => navigate('/111k_devnet'));
+    await waitFor(() => assert.deepEqual(productLoads, ['DmxSaleRoute', 'Ethereum111kPage']));
+    await act(async () => navigate('/divination_machina_x_testnet'));
+    const { dmxSaleChainForRoute } = await import('../src/shop/productPages.ts');
+    const { resolveAppRoute } = await import('../src/routes.ts');
+    assert.equal(dmxSaleChainForRoute(resolveAppRoute(window.location)), 11155111);
+    assert.deepEqual(productLoads, ['DmxSaleRoute', 'Ethereum111kPage']);
+    assert.equal(bridge.recoveries, 0);
+  });
+
+  await t.test('a failed lazy shop import recovers without new UI and Back cancels recovery', async () => {
+    await act(async () => navigate('/checkout'));
+    await waitFor(() => getByRole(document.body, 'button', { name: 'return' }));
+    await act(async () => navigate('/'));
+    await act(async () => shop.resolve());
+    await waitFor(() => assert.ok(bridge.recoveries > 0));
+    assert.equal(bridge.recoveries - bridge.cancelledRecoveries, 1);
+    assert.equal(queryByRole(document.body, 'button'), null);
+    assert.equal(queryByRole(document.body, 'alert'), null);
+    assert.equal(document.getElementById('root')!.textContent, '');
+    assert.equal(shopLoads, 1);
+    await act(async () => {
+      const back = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+      window.history.back();
+      await back;
+    });
+    getByRole(document.body, 'button', { name: 'return' });
+    assert.equal(bridge.cancelledRecoveries, bridge.recoveries);
   });
 });

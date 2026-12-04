@@ -36,7 +36,6 @@ import {
 import {
   assertReceiptPoolCollectionUpdateDelegatePolicy,
   decodeReceiptTreeState,
-  validateReceiptPoolDeploymentOnchain,
 } from '../scripts/shared/receiptTree.ts';
 import {
   finalizeDiscountMerkleAndDeploymentRegistry,
@@ -53,8 +52,14 @@ import {
   BOX_MINTER_SPLIT_PAYMENTS_V1_MAGIC,
   BOX_MINTER_SPLIT_PAYMENTS_V1_VERSION,
 } from '../shared/boxMinterConfigCodec.ts';
-import { DEPLOYMENT_DROPS } from '../shared/deploymentRegistry.ts';
-import { MONS_SHOP_RECEIPTS_POOL_ID, assertReceiptPoolRpcGenesisHash, RECEIPT_POOL_CLUSTER_GENESIS_HASHES } from '../scripts/shared/receiptPoolConfig.ts';
+import { validateReceiptPoolDeployment } from '../scripts/shared/receiptPoolDeployment.ts';
+import { DEPLOYMENT_DROPS, RECEIPT_POOL_DEPLOYMENTS } from '../shared/deploymentRegistry.ts';
+import {
+  MONS_SHOP_RECEIPTS_POOL_ID,
+  assertReceiptPoolRpcGenesisHash,
+  RECEIPT_POOL_CLUSTER_GENESIS_HASHES,
+  requireReceiptPoolSpec,
+} from '../scripts/shared/receiptPoolConfig.ts';
 import {
   classifyReceiptPoolJournalRetry,
   completeReceiptPoolJournal,
@@ -500,38 +505,32 @@ test('receipt pool tree decoder reads Bubblegum V2 capacity and mint state', () 
   assert.equal(decoded.version, 1);
 });
 
-test('receipt pool on-chain validation uses its explicit commitment', async () => {
-  let observedCommitment: Commitment | undefined;
+test('receipt pool validation rejects registry drift before RPC and uses the requested commitment', async () => {
+  const solanaCluster = 'devnet';
+  const spec = requireReceiptPoolSpec(MONS_SHOP_RECEIPTS_POOL_ID);
+  const deployment = RECEIPT_POOL_DEPLOYMENTS[`${solanaCluster}:${spec.receiptPoolId}`];
+  const commitments: Array<Commitment | undefined> = [];
   const connection = {
-    getMultipleAccountsInfo: async (
-      _addresses: PublicKey[],
-      config?: { commitment?: Commitment },
-    ) => {
-      observedCommitment = config?.commitment;
+    getMultipleAccountsInfo: async (addresses: PublicKey[], config: { commitment?: Commitment }) => {
+      assert.equal(addresses[0].toBase58(), deployment.collectionMint);
+      assert.equal(addresses[1].toBase58(), deployment.receiptsMerkleTree);
+      commitments.push(config.commitment);
       return [null, null, null];
     },
   } as unknown as Connection;
 
-  await assert.rejects(
-    () =>
-      validateReceiptPoolDeploymentOnchain({
-        connection,
-        collectionMint: pubkey(50),
-        receiptsMerkleTree: pubkey(51),
-        authority: pubkey(52),
-        collectionMetadataUri:
-          'https://assets.example.com/receipt-pool/collection.json',
-        collectionName: 'receipt pool',
-        royaltiesBasisPoints: 500,
-        royaltiesRecipient: pubkey(53),
-        receiptsTreeMaxDepth: 14,
-        receiptsTreeMaxBufferSize: 64,
-        receiptsTreeCanopyDepth: 8,
-        commitment: RECEIPT_POOL_FINALIZED_COMMITMENT,
-      }),
-    /Missing receipt pool collection/,
-  );
-  assert.equal(observedCommitment, 'finalized');
+  const args = { connection, deployment, solanaCluster, spec } as const;
+  for (const field of ['authority', 'royaltiesBasisPoints', 'receiptsTreeCanopyDepth'] as const) {
+    const value = deployment[field];
+    const changed = { ...deployment, [field]: typeof value === 'string' ? pubkey(52).toBase58() : value + 1 };
+    await assert.rejects(validateReceiptPoolDeployment({ ...args, deployment: changed }), new RegExp(field));
+  }
+  assert.deepEqual(commitments, []);
+
+  await assert.rejects(validateReceiptPoolDeployment(args), /Missing receipt pool collection/);
+  await assert.rejects(validateReceiptPoolDeployment({ ...args, commitment: RECEIPT_POOL_FINALIZED_COMMITMENT }),
+    /Missing receipt pool collection/);
+  assert.deepEqual(commitments, ['confirmed', 'finalized']);
 });
 
 function makeDiscountMerkleFinalizationFixture() {

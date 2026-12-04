@@ -5,6 +5,8 @@ import { Connection, PublicKey, TransactionMessage, VersionedTransaction } from 
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 import { getFrontendDrop } from '../src/config/deployment.ts';
 import * as boxMinter from '../src/lib/boxMinter.ts';
+import { navigate } from '../src/navigation.ts';
+import { scheduleRouteReload } from '../src/lib/routeLoading.ts';
 
 const { dom } = setupFrontendDom();
 const { act, cleanup, renderHook, waitFor } = await import('@testing-library/react');
@@ -19,9 +21,12 @@ const queryClients: InstanceType<typeof QueryClient>[] = [];
 
 afterEach(() => {
   cleanup();
+  window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true }));
   mock.restoreAll();
   queryClients.splice(0).forEach((client) => client.clear());
   dom.window.localStorage.clear();
+  dom.window.sessionStorage.clear();
+  window.history.replaceState(null, '', '/');
 });
 after(() => dom.window.close());
 
@@ -158,8 +163,10 @@ test('Stripe retry retains the operation after credential resolution and stores 
   };
   options.rememberCheckoutStarted = (marker) => { markers.push(marker); events.push('remember-checkout'); };
   const { result, rerender } = renderHook((props: Options) => useShopPurchaseActions(props, runtime), { initialProps: options });
+  assert.equal(result.current.stripeRedirecting, false);
   await act(async () => { await result.current.handleStripePayment(3, 'L'); });
   assert.equal(result.current.stripePaymentLoading, false);
+  assert.equal(result.current.stripeRedirecting, false);
   assert.equal(markers.length, 0);
   rerender({ ...options, authSubject: 'anonymous-subject' });
   await act(async () => { await result.current.handleStripePayment(3, 'L'); });
@@ -174,7 +181,98 @@ test('Stripe retry retains the operation after credential resolution and stores 
     quantity: 1, remainingBeforeCheckout: 95, variantKey: 'L', variantRemainingBeforeCheckout: 10,
   }]);
   assert.deepEqual(events.slice(-2), ['remember-checkout', 'redirect']);
+  assert.equal(result.current.stripePaymentLoading, false);
+  assert.equal(result.current.stripeRedirecting, true);
 });
+
+for (const returningBy of ['pageshow', 'app navigation'] as const) {
+  test(`Stripe redirect remains protected until ${returningBy}`, async () => {
+    const { options, runtime, events } = harness();
+    runtime.createStripeCheckoutSession = async () => ({
+      id: 'cs_test_redirect', url: 'https://checkout.stripe.com/test', livemode: false, authSubject: 'anonymous-subject',
+    });
+    const { result, rerender } = renderHook((props: Options) => useShopPurchaseActions(props, runtime), { initialProps: options });
+    assert.equal(result.current.stripeRedirecting, false);
+    await act(async () => { await result.current.handleStripePayment(1); });
+    assert.equal(result.current.stripePaymentLoading, false);
+    assert.equal(result.current.stripeRedirecting, true);
+    assert.deepEqual(events, ['remember-checkout', 'redirect']);
+    rerender({ ...options, authSubject: 'anonymous-subject' });
+    assert.equal(result.current.stripeRedirecting, true);
+    if (returningBy === 'pageshow') {
+      act(() => window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true })));
+    } else {
+      const previousEvent = globalThis.Event;
+      Object.defineProperty(globalThis, 'Event', { configurable: true, value: dom.window.Event });
+      try { act(() => navigate('/divination_machina_x')); }
+      finally { Object.defineProperty(globalThis, 'Event', { configurable: true, value: previousEvent }); }
+      assert.equal(window.location.pathname, '/divination_machina_x');
+    }
+    assert.equal(result.current.stripeRedirecting, false);
+  });
+}
+
+test('a failed Stripe redirect clears navigation protection and leaves checkout retryable', async () => {
+  const { options, runtime, events } = harness();
+  runtime.createStripeCheckoutSession = async () => ({
+    id: 'cs_test_redirect_failure', url: 'https://checkout.stripe.com/test', livemode: false, authSubject: 'anonymous-subject',
+  });
+  runtime.redirect = () => { throw new Error('Navigation blocked'); };
+  const { result } = renderHook(() => useShopPurchaseActions(options, runtime));
+  await act(async () => { await result.current.handleStripePayment(1); });
+  assert.equal(result.current.stripePaymentLoading, false);
+  assert.equal(result.current.stripeRedirecting, false);
+  assert.deepEqual(events, ['remember-checkout', 'toast:Navigation blocked']);
+  runtime.redirect = () => { events.push('redirect'); };
+  await act(async () => { await result.current.handleStripePayment(1); });
+  assert.equal(result.current.stripePaymentLoading, false);
+  assert.equal(result.current.stripeRedirecting, true);
+  assert.deepEqual(events.slice(-2), ['remember-checkout', 'redirect']);
+});
+
+let recoveryTime = 1_800_000_000_000;
+for (const outcome of ['pageshow', 'navigation', 'session failure', 'redirect failure'] as const) {
+  test(`root recovery protects an unmounted Stripe checkout until ${outcome}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: recoveryTime += 120_000 });
+    const { options, runtime, events } = harness();
+    const response = deferred<void>();
+    runtime.createStripeCheckoutSession = async () => {
+      await response.promise;
+      if (outcome === 'session failure') throw new Error('Checkout failed');
+      return { id: 'cs_test_unmounted', url: 'https://checkout.stripe.com/test', livemode: false, authSubject: 'anonymous-subject' };
+    };
+    if (outcome === 'redirect failure') runtime.redirect = () => { throw new Error('Navigation blocked'); };
+    const { result, unmount } = renderHook(() => useShopPurchaseActions(options, runtime));
+    let checkout!: Promise<void>;
+    await act(async () => { checkout = result.current.handleStripePayment(1); });
+    unmount();
+    window.dispatchEvent(new window.Event('popstate'));
+    let reloads = 0;
+    const cancelRecovery = scheduleRouteReload(() => { reloads++; });
+    try {
+      t.mock.timers.tick(1_000);
+      assert.equal(reloads, 0);
+      assert.deepEqual(events, []);
+      await act(async () => { response.resolve(); await checkout; });
+      if (outcome === 'pageshow' || outcome === 'navigation') {
+        assert.deepEqual(events, ['remember-checkout', 'redirect']);
+        t.mock.timers.tick(30_000);
+        assert.equal(reloads, 0);
+        window.dispatchEvent(outcome === 'pageshow'
+          ? new window.PageTransitionEvent('pageshow', { persisted: true })
+          : new window.Event('popstate'));
+      } else {
+        assert.deepEqual(events, outcome === 'session failure'
+          ? ['toast:Checkout failed'] : ['remember-checkout', 'toast:Navigation blocked']);
+      }
+      t.mock.timers.tick(1_000);
+      assert.equal(reloads, 1);
+    } finally {
+      cancelRecovery();
+      await act(async () => { response.resolve(); await checkout; });
+    }
+  });
+}
 
 for (const outcome of ['success', 'failure'] as const) {
   test(`pending Stripe checkout prevents disconnect until ${outcome}`, async () => {

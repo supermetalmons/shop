@@ -48,12 +48,15 @@ import {
   requireReceiptPoolSpec,
   type ReceiptPoolSpec,
 } from './shared/receiptPoolConfig.ts';
+import {
+  receiptPoolDeploymentFromSpec,
+  validateReceiptPoolDeployment,
+} from './shared/receiptPoolDeployment.ts';
 import type { SolanaCluster } from './shared/newDropConfig.ts';
 import { buildCreateMplCoreCollectionV2Ix } from './shared/mplCoreCollection.ts';
 import {
   buildCreateBubblegumTreeConfigV2Ix,
   getConcurrentMerkleTreeAccountSize,
-  validateReceiptPoolDeploymentOnchain,
 } from './shared/receiptTree.ts';
 
 type ReceiptPoolDeployJournal = {
@@ -151,83 +154,9 @@ async function assertMetadataJson(spec: ReceiptPoolSpec): Promise<void> {
   }
 }
 
-function deploymentFromSpec(args: {
-  spec: ReceiptPoolSpec;
-  solanaCluster: SolanaCluster;
-  collectionMint: PublicKey;
-  receiptsMerkleTree: PublicKey;
-}): ReceiptPoolDeployment {
-  return {
-    solanaCluster: args.solanaCluster,
-    receiptPoolId: args.spec.receiptPoolId,
-    collectionMint: args.collectionMint.toBase58(),
-    receiptsMerkleTree: args.receiptsMerkleTree.toBase58(),
-    authority: args.spec.authority,
-    collectionMetadataUri: args.spec.collectionMetadataUri,
-    collectionName: args.spec.collectionName,
-    collectionSymbol: args.spec.collectionSymbol,
-    royaltiesBasisPoints: args.spec.royaltiesBasisPoints,
-    royaltiesRecipient: args.spec.royaltiesRecipient,
-    receiptsTreeMaxDepth: args.spec.receiptsTree.maxDepth,
-    receiptsTreeMaxBufferSize: args.spec.receiptsTree.maxBufferSize,
-    receiptsTreeCanopyDepth: args.spec.receiptsTree.canopyDepth,
-  };
-}
-
-export function assertReceiptPoolDeploymentMatchesSpec(args: {
-  deployment: ReceiptPoolDeployment;
-  spec: ReceiptPoolSpec;
-  solanaCluster: SolanaCluster;
-}): void {
-  const expected = deploymentFromSpec({
-    spec: args.spec,
-    solanaCluster: args.solanaCluster,
-    collectionMint: new PublicKey(args.deployment.collectionMint),
-    receiptsMerkleTree: new PublicKey(
-      args.deployment.receiptsMerkleTree,
-    ),
-  });
-  for (const key of Object.keys(expected) as Array<
-    keyof ReceiptPoolDeployment
-  >) {
-    if (args.deployment[key] !== expected[key]) {
-      throw new Error(
-        `Receipt pool deployment ${key} mismatch: expected ${String(expected[key])}, got ${String(args.deployment[key])}`,
-      );
-    }
-  }
-}
-
-async function validateDeployment(args: {
-  connection: Connection;
-  deployment: ReceiptPoolDeployment;
-  spec: ReceiptPoolSpec;
-  solanaCluster: SolanaCluster;
-  commitment: Commitment;
-}): Promise<void> {
-  assertReceiptPoolDeploymentMatchesSpec(args);
-  await validateReceiptPoolDeploymentOnchain({
-    connection: args.connection,
-    collectionMint: new PublicKey(args.deployment.collectionMint),
-    receiptsMerkleTree: new PublicKey(
-      args.deployment.receiptsMerkleTree,
-    ),
-    authority: new PublicKey(args.spec.authority),
-    collectionMetadataUri: args.spec.collectionMetadataUri,
-    collectionName: args.spec.collectionName,
-    royaltiesBasisPoints: args.spec.royaltiesBasisPoints,
-    royaltiesRecipient: new PublicKey(args.spec.royaltiesRecipient),
-    receiptsTreeMaxDepth: args.spec.receiptsTree.maxDepth,
-    receiptsTreeMaxBufferSize:
-      args.spec.receiptsTree.maxBufferSize,
-    receiptsTreeCanopyDepth: args.spec.receiptsTree.canopyDepth,
-    commitment: args.commitment,
-  });
-}
-
 export async function completeReceiptPoolJournal(args: {
   journalPath: string;
-  finalize: () => Promise<void>;
+  finalize: () => Promise<unknown>;
   commit?: () => Promise<void>;
   removeJournal?: (journalPath: string) => void;
 }): Promise<void> {
@@ -392,7 +321,7 @@ async function main(): Promise<void> {
     await completeReceiptPoolJournal({
       journalPath,
       finalize: () =>
-        validateDeployment({
+        validateReceiptPoolDeployment({
           connection,
           deployment: existing,
           spec,
@@ -437,7 +366,7 @@ async function main(): Promise<void> {
       );
     }
     if (retryState === 'recover' && collectionInfo && treeInfo) {
-      const deployment = deploymentFromSpec({
+      const deployment = receiptPoolDeploymentFromSpec({
         spec,
         solanaCluster,
         collectionMint,
@@ -446,7 +375,7 @@ async function main(): Promise<void> {
       await completeReceiptPoolJournal({
         journalPath,
         finalize: () =>
-          validateDeployment({
+          validateReceiptPoolDeployment({
             connection,
             deployment,
             spec,
@@ -606,7 +535,7 @@ async function main(): Promise<void> {
       `RPC returned unexpected transaction signature ${signature}`,
     );
   }
-  const deployment = deploymentFromSpec({
+  const deployment = receiptPoolDeploymentFromSpec({
     spec,
     solanaCluster,
     collectionMint: collection.publicKey,
@@ -628,7 +557,7 @@ async function main(): Promise<void> {
           `Receipt pool transaction failed: ${JSON.stringify(confirmation.value.err)}`,
         );
       }
-      await validateDeployment({
+      await validateReceiptPoolDeployment({
         connection,
         deployment,
         spec,

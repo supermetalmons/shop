@@ -73,7 +73,8 @@ and Worker startup validation. Frontend/tool tests use a separate TypeScript
 configuration that inherits the same strict checking as repository tools.
 `dry-run:frontend` and `dry-run:api` validate deployment bundles without publishing.
 
-`check:all` adds Solidity and gas checks, nested Ethereum TypeScript tests,
+`check:all` adds DMX sale and redemption tooling tests (`npm run test:dmx-ops`),
+Solidity and gas checks, nested Ethereum TypeScript tests,
 extended contract invariants, the 111K lifecycle and reveal E2E, the pre111K
 relic reservation E2E, Solana SBF, and native renderer tests.
 It requires the pinned root and Ethereum npm dependencies, Cargo, Anchor/Solana

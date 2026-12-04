@@ -39,6 +39,7 @@ export async function runSbfChecks(root = projectRoot, run = runValidationComman
 
 export async function runAllChecks(root = projectRoot, run = runValidationCommand) {
   await run(npm, ['run', 'check'], { cwd: root, label: 'Routine repository checks' });
+  await run(npm, ['run', 'test:dmx-ops'], { cwd: root, label: 'DMX sale and redemption tooling tests' });
   await runEthereumChecks(root, run);
   const ethereumTests = readdirSync(join(root, 'tests/ethereum')).filter(name => name.endsWith('.test.ts')).sort();
   if (!ethereumTests.length) throw new Error('No nested Ethereum integration tests were found.');

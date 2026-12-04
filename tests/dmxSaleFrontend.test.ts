@@ -552,16 +552,16 @@ const pollingConflicts: Array<{ name: string; before: DmxPurchase; after: DmxPur
 
 const receiptKey = ['dmx-sale', 'receipts', scope];
 
-function mountReceiptPoll(readReceipt: () => Promise<unknown>, onCanonicalRead = () => {},
-  fetchInventory?: (url: URL, signal?: AbortSignal | null) => Promise<Response>) {
+function mountReceiptPoll(readReceipt: (hash: string) => Promise<unknown>,
+  fetchInventory?: (url: URL, signal?: AbortSignal | null) => Promise<Response>,
+  readCanonicalBlock: () => {hash: string} | null = () => ({hash: blockHash})) {
   const provider = { request: async ({ method, params }: { method: string; params?: unknown[] | Record<string, unknown> }) => {
     if (method === 'eth_chainId') return '0xaa36a7';
-    if (method === 'eth_getTransactionReceipt') return readReceipt();
+    if (method === 'eth_getTransactionReceipt' && Array.isArray(params)) return readReceipt(String(params[0]));
     if (method === 'eth_getTransactionByHash') return null;
     if (method === 'eth_getBlockByNumber') {
       if (Array.isArray(params) && params[0] === 'finalized') return { number: '0x30' };
-      onCanonicalRead();
-      return { hash: blockHash };
+      return readCanonicalBlock();
     }
     throw new Error('Unexpected poll RPC ' + method);
   } };
@@ -573,11 +573,53 @@ function mountReceiptPoll(readReceipt: () => Promise<unknown>, onCanonicalRead =
     Response.json(config) : fetchInventory ? fetchInventory(new URL(input), init?.signal) : Response.json({ items: [], nextCursor: null, observedBlock: 30 }));
   const notices: string[] = [];
   const queryClient = client();
-  const view = render(createElement(QueryClientProvider, { client: queryClient }, createElement(DmxSalePage, {
+  const page = (wallet: EthereumWallet) => createElement(QueryClientProvider, { client: queryClient }, createElement(DmxSalePage, {
     header: null, wallet, inventory, suspended: false, blocked: false, showToast: message => notices.push(message),
-  })));
-  return { notices, queryClient, view, close: () => { view.unmount(); queryClient.clear(); } };
+  }));
+  const view = render(page(wallet));
+  return { notices, queryClient, view, provider,
+    changeProvider: (provider: EthereumWallet['provider']) => view.rerender(page({ ...wallet, provider })),
+    close: () => { view.unmount(); queryClient.clear(); } };
 }
+
+test('receipt polling checks recent purchases each tick and rechecks an old unresolved purchase on a peer update', async t => {
+  const { act } = await import('@testing-library/react');
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const recent = '0x' + '6'.repeat(64);
+  saveDmxPurchase(scope, hash, { ...purchase, failed: false });
+  saveDmxPurchase(scope, recent, { ...purchase, hash: recent, submittedAt: Date.now(), failed: false });
+  const reads: string[] = [];
+  const delayed = Promise.withResolvers<unknown>();
+  let delayNext = false;
+  const poll = mountReceiptPoll(async id => {
+    reads.push(id);
+    if (!delayNext) return null;
+    delayNext = false;
+    return delayed.promise;
+  });
+  try {
+    await waitFor(() => assert.equal(poll.queryClient.getQueryState(receiptKey)?.status, 'success'));
+    assert.deepEqual(reads, [hash, recent]);
+    reads.length = 0;
+    await act(async () => { t.mock.timers.tick(5_000); });
+    assert.deepEqual(reads, [recent]);
+    reads.length = 0;
+    await act(async () => {
+      window.dispatchEvent(new window.StorageEvent('storage', {
+        key: `ethereum111k:${scope}:purchase:${hash}`, storageArea: window.localStorage,
+      }));
+    });
+    assert.deepEqual(reads, [hash, recent]);
+    reads.length = 0;
+    delayNext = true;
+    await act(async () => { t.mock.timers.tick(5_000); });
+    assert.deepEqual(reads, [recent]);
+    await act(async () => { await poll.queryClient.refetchQueries({queryKey: receiptKey, exact: true}); });
+    assert.deepEqual(reads, [recent, hash, recent]);
+    await act(async () => { delayed.resolve({ ...receipt, transactionHash: recent, logs: [], status: '0x0' }); });
+    assert.ok(dmxPurchases(scope).every(row => !row.settled && !row.failed));
+  } finally { delayed.resolve(null); poll.close(); }
+});
 
 for (const { name, before, after } of pollingConflicts) {
   test(`a late receipt cannot overwrite ${name}`, async () => {
@@ -646,6 +688,8 @@ test('a passive journal write cannot reject a real mint; two wallet actions stil
 });
 
 test('a busy journal drops a receipt observation and the next poll checks the reorganized chain', async t => {
+  const { act } = await import('@testing-library/react');
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const locks = installBrowserLocks(t);
   const release = Promise.withResolvers<void>();
   const holding = Promise.withResolvers<void>();
@@ -655,7 +699,7 @@ test('a busy journal drops a receipt observation and the next poll checks the re
   saveDmxPurchase(scope, hash, purchase);
   const inventoryResponse = Promise.withResolvers<Response>();
   let inventorySignal: AbortSignal | null | undefined;
-  const poll = mountReceiptPoll(async () => mined ? receipt : null, () => {}, async (_url, signal) => {
+  const poll = mountReceiptPoll(async () => mined ? receipt : null, async (_url, signal) => {
     inventorySignal = signal;
     return inventoryResponse.promise;
   });
@@ -669,9 +713,63 @@ test('a busy journal drops a receipt observation and the next poll checks the re
     inventoryResponse.resolve(Response.json({ items: [], nextCursor: null, observedBlock: 30 }));
     mined = false;
     release.resolve(); await journal;
-    await poll.queryClient.refetchQueries({queryKey: receiptKey});
+    await act(async () => { t.mock.timers.tick(1_000); });
+    assert.equal(poll.queryClient.getQueryState([...receiptKey, 'scheduled'])?.dataUpdateCount, 1);
+    await act(async () => { t.mock.timers.tick(30_000); });
+    assert.equal(poll.queryClient.getQueryState([...receiptKey, 'scheduled'])?.dataUpdateCount, 1);
     assert.deepEqual(dmxPurchases(scope)[0].cardIds, []);
     assert.deepEqual(poll.notices, []);
+  } finally { release.resolve(); await journal; poll.close(); }
+});
+
+test('a journal-blocked old receipt retries through a new provider for the same account', async t => {
+  const { act } = await import('@testing-library/react');
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const locks = installBrowserLocks(t);
+  const release = Promise.withResolvers<void>();
+  const holding = Promise.withResolvers<void>();
+  const journal = locks.request('dmx-journal:' + scope, async () => { holding.resolve(); await release.promise; });
+  await holding.promise;
+  saveDmxPurchase(scope, hash, purchase);
+  const poll = mountReceiptPoll(async () => receipt);
+  const replacement = { request: t.mock.fn(poll.provider.request) };
+  try {
+    await waitFor(() => assert.equal(poll.queryClient.getQueryData(receiptKey), true));
+    await act(async () => { poll.changeProvider(replacement); });
+    release.resolve(); await journal;
+    await act(async () => { t.mock.timers.tick(1_000); });
+    assert.equal(dmxPurchases(scope)[0].settled, true);
+    assert.deepEqual(dmxPurchases(scope)[0].cardIds, cardIds);
+    assert.ok(replacement.request.mock.calls.some(call => call.arguments[0].method === 'eth_getTransactionReceipt'));
+  } finally { release.resolve(); await journal; poll.close(); }
+});
+
+test('a journal-blocked receipt retries after an RPC error and a missing canonical block', async t => {
+  const { act } = await import('@testing-library/react');
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const locks = installBrowserLocks(t);
+  const release = Promise.withResolvers<void>();
+  const holding = Promise.withResolvers<void>();
+  const journal = locks.request('dmx-journal:' + scope, async () => { holding.resolve(); await release.promise; });
+  await holding.promise;
+  saveDmxPurchase(scope, hash, purchase);
+  let reads = 0;
+  const poll = mountReceiptPoll(async () => {
+    reads += 1;
+    if (reads === 2) throw new Error('Temporary wallet RPC failure');
+    return receipt;
+  }, undefined, () => reads === 3 ? null : {hash: blockHash});
+  try {
+    await waitFor(() => assert.equal(poll.queryClient.getQueryData(receiptKey), true));
+    release.resolve(); await journal;
+    await act(async () => { t.mock.timers.tick(1_000); });
+    await waitFor(() => assert.equal(reads, 3), { timeout: 4_000 });
+    assert.equal(dmxPurchases(scope)[0].settled, false);
+    await act(async () => { t.mock.timers.tick(1_000); });
+    await waitFor(() => assert.ok(dmxPurchases(scope)[0].settled));
+    assert.deepEqual(dmxPurchases(scope)[0].cardIds, cardIds);
+    await act(async () => { t.mock.timers.tick(30_000); });
+    assert.equal(reads, 4);
   } finally { release.resolve(); await journal; poll.close(); }
 });
 
@@ -716,7 +814,7 @@ for (const writer of ['this tab', 'another tab', 'an older tab without an owners
     const releaseCheck = Promise.withResolvers<void>();
     const checks: number[][] = [];
     let transferred = false;
-    const poll = mountReceiptPoll(async () => null, () => {}, async url => {
+    const poll = mountReceiptPoll(async () => null, async url => {
       const expected = (url.searchParams.get('expectedIds') ?? '').split(',').filter(Boolean).map(Number);
       checks.push(expected);
       if (expected.some(id => cardIds.includes(id))) await releaseCheck.promise;
@@ -772,7 +870,7 @@ test('a receipt committed just before cancellation still causes a newer inventor
   saveDmxPurchase(scope, hash, purchase);
   const release = Promise.withResolvers<unknown>();
   const checked: string[] = [];
-  const poll = mountReceiptPoll(() => release.promise, () => {}, async url => {
+  const poll = mountReceiptPoll(() => release.promise, async url => {
     const ids = url.searchParams.get('expectedIds') ?? '';
     checked.push(ids);
     return Response.json({items: ids === cardIds.join(',') ? cardIds.map(tokenId => ({tokenId})) : [], nextCursor: null, observedBlock: 100});
@@ -794,7 +892,7 @@ test('a newer durable ownership update wins while the poller is canceling an old
   const {writeEthereumStorage} = await import('../src/ethereum/state.ts');
   const release = Promise.withResolvers<unknown>();
   saveDmxPurchase(scope, hash, purchase);
-  const poll = mountReceiptPoll(() => release.promise, () => {}, async () =>
+  const poll = mountReceiptPoll(() => release.promise, async () =>
     Response.json({items: [{tokenId: 7}], nextCursor: null, observedBlock: 77}));
   const original = poll.queryClient.cancelQueries.bind(poll.queryClient);
   const entered = Promise.withResolvers<void>();
@@ -822,7 +920,7 @@ function mountInventoryRace() {
     signal?: AbortSignal | null;
     reply: (ids: number[], block: number) => void;
   }> = [];
-  const poll = mountReceiptPoll(async () => null, () => {}, async (url, signal) => {
+  const poll = mountReceiptPoll(async () => null, async (url, signal) => {
     const deferred = Promise.withResolvers<Response>();
     requests.push({
       expected: (url.searchParams.get('expectedIds') ?? '').split(',').filter(Boolean).map(Number),
