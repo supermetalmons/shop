@@ -1,0 +1,171 @@
+import { isIP } from 'node:net';
+import { z } from 'zod';
+import { TAROT_MAX_CARDS } from '../../../../shared/ethereum/tarot.js';
+import { EthereumApiError, ethereumErrorResponse, readEthereumBody } from './ethereumError.js';
+import { ethereumAddress } from './ethereumRuntime.js';
+import { RpcProviderError, ethereumProviderApiError } from './ethereumProvider.js';
+import { ProviderBudgetUnavailable } from './ethereumProviderBudget.js';
+import { jsonResponse } from './httpResponse.js';
+import { sha256Hex } from './sessionSecrets.js';
+import { tarotConfig } from './tarotClaimSupport.js';
+import { trackProviderFetch } from './providerMetrics.js';
+import { exactRoute, type WorkerRouteContext } from './workerRoutes/support.js';
+import {
+  loginOptions, loginVerify, logout, PASSKEY_ORIGIN, registerOptions, registerVerify, sessionIdentity, walletSummary,
+} from './passkeyAuth.js';
+import { claimToWallet, readClaimOperation, submitClaimOperation, finishTransfer, inventory, newAccountClaim, openTransfers, prepareTransfer, requireExpectedWallet, validAsset } from './passkeyWallet.js';
+
+const empty = z.object({}).strict();
+const id = z.uuidv4();
+const bytes = z.string().min(1).max(16384).regex(/^[A-Za-z0-9_-]+$/);
+const addr = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
+const nfc = z.object({ testnet: z.literal(true), expectedCollection: addr, code: id, tokenId: z.int().min(1).max(TAROT_MAX_CARDS) }).strict();
+const publicCredential = z.object({
+  id: bytes.max(2048), rawId: bytes.max(2048), type: z.literal('public-key'),
+  clientExtensionResults: z.record(z.string(), z.unknown()),
+}).passthrough();
+const registration = z.object({ challengeId: id, response: publicCredential.extend({
+  response: z.object({ clientDataJSON: bytes, attestationObject: bytes }).passthrough(),
+}) }).strict();
+const authentication = z.object({ challengeId: id, response: publicCredential.extend({
+  response: z.object({ clientDataJSON: bytes, signature: bytes, authenticatorData: bytes, userHandle: bytes.nullish() })
+    .transform(({ userHandle, ...assertion }) => ({ ...assertion, ...(userHandle ? { userHandle } : {}) })),
+}) }).strict();
+
+const actions = ['register/options', 'register/verify', 'login/options', 'login/verify', 'session', 'logout',
+  'claim', 'claim/submit', 'claim/status', 'inventory', 'transfer/open', 'transfer/prepare', 'transfer/submit', 'transfer/status'] as const;
+type Action = typeof actions[number];
+
+export function passkeyClaimIntake(request: Request) {
+  return (new URL(request.url).pathname.endsWith('/passkeys/claim/submit') || request.headers.get('X-Mons-Claim-Intake') === '1') ? { claimAccepted: false, requestNotDispatched: true } : undefined;
+}
+
+function requirePinnedCollection(expected: string, active: string | null) {
+  if (expected.toLowerCase() !== active) {
+    throw new EthereumApiError('failed-precondition', 'The NFC collection changed. Reopen the card to continue.', {
+      kind: 'passkey-collection-changed', claimAccepted: false, requestNotDispatched: true,
+    });
+  }
+}
+
+export async function handlePasskeyRequest({ request, env, dependencies, metrics, defer }: WorkerRouteContext, action: Action) {
+  let intake = action === 'claim' || action === 'claim/submit' ? passkeyClaimIntake(request) : undefined;
+  try {
+    if (request.method !== 'POST') return jsonResponse({ ok: false, error: { code: 'invalid-argument', message: 'Method not allowed.', details: intake } },
+      405, { headers: { Allow: 'POST' } });
+    if (request.headers.get('Origin') !== PASSKEY_ORIGIN || request.headers.get('X-Mons-CSRF') !== '1') {
+      throw new EthereumApiError('permission-denied', 'Open mons.shop to use your passkey.');
+    }
+    if (!['session','logout','login/options','login/verify','claim/status'].includes(action) && (env.ETHEREUM_SEPOLIA_PASSKEYS_ENABLED !== 'true' || !env.PASSKEY_SAFE_SPONSOR)) {
+      throw new EthereumApiError('unavailable', 'Passkey wallets are temporarily unavailable.');
+    }
+    const ip = request.headers.get('CF-Connecting-IP');
+    if (!ip || !isIP(ip)) throw new EthereumApiError('unavailable', 'Passkey service is unavailable.');
+    const readOnly = action === 'claim/status' || action === 'transfer/status' || action === 'inventory' || action === 'transfer/open' || action === 'session';
+    const limiter = readOnly ? env.TAROT_CONFIRM_IP_RATE_LIMITER : env.TAROT_ACCESS_IP_RATE_LIMITER;
+    if (!(await limiter.limit({ key: await sha256Hex(`passkeys:${readOnly ? 'read' : 'write'}:${ip.toLowerCase()}`) })).success) {
+      throw new EthereumApiError('resource-exhausted', 'Too many requests. Try again later.');
+    }
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
+    const body = <T>(schema: z.ZodType<T>) => readEthereumBody<T>(request, signal, schema);
+    if (action === 'session') {
+      await body(empty);
+      return jsonResponse(walletSummary(await sessionIdentity(request, env, Date.now())), 200);
+    }
+    if (action === 'logout') {
+      const {expectedWallet} = await body(z.object({expectedWallet: addr.optional()}).strict());
+      return await logout(request, env, expectedWallet);
+    }
+    if (action === 'claim/status') {
+      const row = await sessionIdentity(request, env, Date.now());
+      const input = await body(z.object({ operationId:id, tokenId:z.int().min(1).max(TAROT_MAX_CARDS),
+        expectedCollection:addr, expectedWallet:addr }).strict());
+      requireExpectedWallet(row, input.expectedWallet);
+      return jsonResponse(await readClaimOperation(env, row.address, input), 200);
+    }
+    const context = { env, nowMs: Date.now(), signal, config: tarotConfig(env, true),
+      fetch: trackProviderFetch(dependencies.providerFetch, metrics) };
+    switch (action) {
+      case 'register/options': {
+        const input = await body(nfc);
+        requirePinnedCollection(input.expectedCollection, context.config.contractAddress);
+        await newAccountClaim(context, input);
+        return jsonResponse(await registerOptions(env, context.nowMs), 200);
+      }
+      case 'login/options': {
+        const { credentialId, expectedWallet } = await body(z.object({ credentialId: bytes.max(2048).optional(), expectedWallet: addr.optional() }).strict());
+        return jsonResponse(await loginOptions(env, credentialId, context.nowMs, expectedWallet), 200);
+      }
+      case 'register/verify': {
+        const input = await body(registration);
+        return jsonResponse(await registerVerify(env, input.challengeId, input.response, context.nowMs), 200);
+      }
+      case 'login/verify': {
+        const input = await body(authentication.extend({expectedWallet:addr.optional()}));
+        return await loginVerify(env, input.challengeId, input.response, context.nowMs, input.expectedWallet);
+      }
+    }
+    const row = await sessionIdentity(request, env, context.nowMs);
+    switch (action) {
+      case 'claim':
+      case 'claim/submit': {
+        const input = await body(nfc.extend({ requestId: id, expectedWallet: addr }).strict());
+        requireExpectedWallet(row, input.expectedWallet);
+        requirePinnedCollection(input.expectedCollection, context.config.contractAddress);
+        const { code, tokenId, testnet, requestId } = input;
+        intake = undefined;
+        if (action === 'claim/submit') {
+          const operation = await submitClaimOperation(context, row, {code, tokenId, testnet, requestId}, defer);
+          return jsonResponse(operation, operation.state === 'queued' ? 202 : 200);
+        }
+        return jsonResponse(await claimToWallet(context, row, { code, tokenId, testnet, requestId }), 200);
+      }
+      case 'inventory': {
+        const filter = await body(z.union([
+          z.object({ allCollections: z.literal(true), expectedWallet: addr.optional(),
+            cursor: z.object({collection: addr, tokenId: z.int().min(1).max(TAROT_MAX_CARDS)}).strict().optional() }).strict(),
+          z.object({ allCollections: z.literal(false).optional(), expectedWallet: addr.optional(),
+            cursor: z.int().min(0).max(TAROT_MAX_CARDS).optional() }).strict(),
+        ]));
+        if (filter.expectedWallet) requireExpectedWallet(row, filter.expectedWallet);
+        return jsonResponse(await inventory(context, row, filter), 200);
+      }
+      case 'transfer/open': {
+        const input = await body(z.object({ expectedWallet: addr, cursor: id.optional() }).strict());
+        requireExpectedWallet(row, input.expectedWallet);
+        return jsonResponse(await openTransfers(context.env.OPS_DB, row, input.cursor), 200);
+      }
+      case 'transfer/prepare': {
+        const input = await body(z.object({ expectedWallet: addr, recipient: addr, tokenId: z.int().refine(validAsset), collection: addr.optional(),
+          digestVersion: z.literal(2).optional(), reviewVersion: z.literal(2).optional(), replacingOperationId: id.optional(),
+          approvalReview: z.object({nonce: z.string().regex(/^(?:0|[1-9][0-9]{0,76})$/), digest: z.string().regex(/^0x[0-9a-f]{64}$/)}).strict().optional() }).strict());
+        if (input.digestVersion !== 2 || input.reviewVersion !== 2) throw new EthereumApiError('failed-precondition', 'Refresh the wallet to prepare a new transfer.');
+        requireExpectedWallet(row, input.expectedWallet);
+        return jsonResponse(await prepareTransfer(context, row, input.tokenId, ethereumAddress(input.recipient),
+          input.collection?.toLowerCase(), input.approvalReview, input.replacingOperationId), 200);
+      }
+      case 'transfer/submit': {
+        const input = await body(authentication.extend({ expectedWallet: addr.optional() }));
+        return jsonResponse(await finishTransfer(context, row, input.challengeId, input.response, input.expectedWallet), 200);
+      }
+      case 'transfer/status': {
+        const { operationId, expectedWallet } = await body(z.object({ operationId: id, expectedWallet: addr.optional() }).strict());
+        return jsonResponse(await finishTransfer(context, row, operationId, undefined, expectedWallet), 200);
+      }
+    }
+  } catch (error) {
+    if (request.signal.aborted) throw request.signal.reason;
+    const cause = error instanceof RpcProviderError || error instanceof ProviderBudgetUnavailable ? ethereumProviderApiError(error) : error;
+    if (!intake) return ethereumErrorResponse(cause);
+    const failure = cause instanceof EthereumApiError ? cause : new EthereumApiError('unavailable', 'Passkey service is unavailable.');
+    const details = failure.details && typeof failure.details === 'object' ? failure.details : {};
+    return ethereumErrorResponse(new EthereumApiError(failure.code, failure.message, {
+      ...details, ...intake, ...(failure.code === 'unauthenticated' ? { kind: 'passkey-session-required' } : {}),
+    }));
+  }
+}
+
+export const passkeyRoutes = actions.map(action => exactRoute('/passkeys/' + action, {
+  commerceMutation: action === 'claim' || action === 'claim/submit' || action === 'transfer/submit' || action === 'transfer/status', cors: 'none',
+  profileOriginGate: false, staff: 'skip', unexpectedError: 'profile',
+}, async context => ({ response: await handlePasskeyRequest(context, action) })));

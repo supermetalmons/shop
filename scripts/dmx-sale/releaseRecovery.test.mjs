@@ -243,6 +243,7 @@ test('a confirmed reverted winner fails verification and cannot be resubmitted',
   f.include(replacement, '0x0');
   f.state.head = blockNumber + 3n;
   await assert.rejects(waitForWinner(f.client, attempts, f.options), /revert|fail/i);
+  assert.equal((await waitForWinner(f.client, attempts, {...f.options, allowReverted:true})).attempt.hash, replacement.hash);
   assert.deepEqual(f.state.broadcasts, []);
   assert.equal(f.state.waits, 0);
 });

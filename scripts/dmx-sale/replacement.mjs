@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { keccak256, zeroAddress } from 'viem';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
-import { privateDirectory, writeTarotJsonOnce } from '../tarot/claimLinks.ts';
+import { privateDirectory } from '../tarot/claimLinks.ts';
 import { createD1MaintenanceRunner, loadD1Credentials } from '../shared/d1MaintenanceRunner.ts';
 import { matchingRuntime } from '../../onchain/ethereum/scripts/pre111k-deployment.mjs';
 import { admin, chainState, collection, confirmedBlock, digest, ids, idsHash, provider, release, root, safeFailure,
@@ -12,6 +12,8 @@ import { admin, chainState, collection, confirmedBlock, digest, ids, idsHash, pr
 import { boundedFees, perTxCap, totalCap } from './deployment.mjs';
 import { buildInput } from './controller-build.mjs';
 import { appendReplacement, canonicalAttempt, inspectAttempts, readAttempts, waitForWinner } from './releaseRecovery.mjs';
+import { replacementJournal, withAdminNonceLock } from './adminNonce.mjs';
+export { replacementJournal } from './adminNonce.mjs';
 import { signSepoliaAdmin } from './signing.mjs';
 import { readCredentialState, record as originalRecord, verifyFence } from './credentials.mjs';
 import { custodyAbi, frozenInventoryCheck, oldControllerAbi, replacementAddress, replacementCall,
@@ -31,20 +33,6 @@ function readReplacementCredentials() {
   assert.equal(current.otherActive, 278, 'Unaffected credential controls changed');
   return {integrity: current.integrity, controls: current.controls, activated: current.activated,
     activatedIds: current.rows.filter(row => row.revoked_at_ms === null && row.paid_allocation_valid === 1).map(row => row.token_id)};
-}
-
-export function replacementJournal(directory) {
-  const file = name => resolve(directory, name + '.json');
-  return {
-    files: () => readdirSync(directory),
-    has: name => existsSync(file(name)),
-    record: name => {
-      const stat = lstatSync(file(name));
-      assert.ok(stat.isFile() && !stat.isSymbolicLink() && (stat.mode & 0o077) === 0, 'Unsafe replacement journal file');
-      return JSON.parse(readFileSync(file(name), 'utf8'));
-    },
-    save: (name, value) => writeTarotJsonOnce(file(name), value),
-  };
 }
 
 export class ReplacementRelease {
@@ -478,16 +466,27 @@ export async function runReplacement(action, options = {}) {
     'Use prepare --allocator ADDRESS, close, snapshot, deploy, handoff, configure, open, verify, or replace STEP HASH PRICE');
   privateDirectory(replacementDirectory, root, action === 'prepare' ? 'create' : 'existing');
   return withMetadataLock(resolve(replacementDirectory, 'operation.lock'), async () => {
-    const runner = new ReplacementRelease({client: provider(), journal: replacementJournal(replacementDirectory)});
-    if (action === 'prepare') return runner.prepare(options.allocator);
+    const client = provider();
+    const journal = replacementJournal(replacementDirectory);
+    const runner = new ReplacementRelease({client, journal});
+    if (action === 'prepare') {
+      if (journal.has('source')) return runner.prepare(options.allocator);
+      return withAdminNonceLock(() => runner.prepare(options.allocator), client);
+    }
     if (action === 'snapshot') return runner.snapshot();
     if (action === 'verify') return runner.verify();
+    const { startNonce } = journal.record('source');
+    const step = (name, replacement) => {
+      const index = replacementSteps.indexOf(name);
+      assert.ok(index >= 0, 'Unknown replacement step');
+      return withAdminNonceLock(() => runner.runStep(name, replacement), client, startNonce + index);
+    };
     if (action === 'handoff') {
-      await runner.runStep('nominate');
-      return runner.runStep('accept');
+      await step('nominate');
+      return step('accept');
     }
-    if (action === 'replace') return runner.runStep(options.name, {hash: options.hash, price: options.price});
-    return runner.runStep(action === 'configure' ? 'allocator' : action);
+    if (action === 'replace') return step(options.name, {hash: options.hash, price: options.price});
+    return step(action === 'configure' ? 'allocator' : action);
   });
 }
 

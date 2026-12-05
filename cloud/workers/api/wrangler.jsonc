@@ -65,6 +65,7 @@
 		"ETHEREUM_DMX_SEPOLIA_MAX_ALLOCATION_FEE_WEI": "5000000000000000",
 		"ETHEREUM_TAROT_SEPOLIA_DEPLOYMENT_BLOCK": "12211549",
 		"ETHEREUM_TAROT_SEPOLIA_ENABLED": "true",
+		"ETHEREUM_SEPOLIA_PASSKEYS_ENABLED": "true",
 		"ETHEREUM_TAROT_MAINNET_SPONSORSHIP_ENABLED": "true",
 		"ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED": "true",
 		"ETHEREUM_TAROT_MAINNET_MAX_CLAIM_FEE_WEI": "1500000000000000",
@@ -72,6 +73,7 @@
 	},
 	"durable_objects": {
 		"bindings": [
+			{ "name": "PASSKEY_SAFE_SPONSOR", "class_name": "PasskeySafeSponsorObject" },
 			{ "name": "TAROT_CLAIM_RELAYER", "class_name": "TarotClaimRelayerObject" },
 			{ "name": "DMX_STRIPE_ALLOCATOR", "class_name": "DmxStripeAllocatorObject" },
 			{ "name": "ETHEREUM_REVEAL", "class_name": "EthereumRevealObject" },
@@ -87,7 +89,8 @@
 		{ "tag": "ethereum-reveal-publisher-v1", "new_sqlite_classes": ["EthereumRevealPublisherObject"] },
 		{ "tag": "ethereum-provider-controls-v1", "new_sqlite_classes": ["EthereumProviderBudgetObject", "EthereumPublicReadCacheObject"] },
 		{ "tag": "tarot-claim-relayer-v1", "new_sqlite_classes": ["TarotClaimRelayerObject"] },
-		{ "tag": "dmx-stripe-allocator-v1", "new_sqlite_classes": ["DmxStripeAllocatorObject"] }
+		{ "tag": "dmx-stripe-allocator-v1", "new_sqlite_classes": ["DmxStripeAllocatorObject"] },
+		{ "tag": "passkey-safe-sepolia-v1", "new_sqlite_classes": ["PasskeySafeSponsorObject"] }
 	],
 	"r2_buckets": [{ "binding": "ETHEREUM_REVEAL_METADATA", "bucket_name": "cdn-mons-shop" }],
 	"d1_databases": [
@@ -238,6 +241,7 @@
 			"ETHEREUM_TAROT_MAINNET_RELAYER_SECRET",
 			"ETHEREUM_TAROT_SEPOLIA_RELAYER_SECRET",
 			"ETHEREUM_DMX_SEPOLIA_ALLOCATOR_SECRET",
+			"PASSKEY_SAFE_SEPOLIA_SPONSOR_SECRET",
 			"ETHEREUM_DMX_MAINNET_ALLOCATOR_SECRET",
 			"ETHEREUM_PRE111K_ACCESS_CODES",
 			"OPENSEA_API_KEY",

@@ -223,6 +223,8 @@ no shipping-label purchase or production-shipper email delivery.
 
 Native `run` can return `success: false` while the saved purchase awaits finality.
 Native `verify` is read-only and exits nonzero until it returns `success: true`.
+If an unsigned plan has gone stale, `npm run dmx-sale:native-acceptance -- abandon`
+releases its administrator nonce. A later `run` uses a new quote within the original price ceiling.
 
 ## Interrupted transactions
 

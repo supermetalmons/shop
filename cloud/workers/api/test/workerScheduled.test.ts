@@ -8,8 +8,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { reconcileEthereum111k } from '../src/ethereumReconciliation.ts';
 
-type CleanupTable = 'rate_limit_buckets' | 'staff_auth_sessions' | 'anonymous_auth_sessions' | 'mi_note_auth_sessions' | 'ethereum_auth_sessions';
-const CLEANUP_TABLES: CleanupTable[] = ['rate_limit_buckets', 'staff_auth_sessions', 'anonymous_auth_sessions', 'mi_note_auth_sessions', 'ethereum_auth_sessions'];
+type CleanupTable = 'rate_limit_buckets' | 'staff_auth_sessions' | 'anonymous_auth_sessions' | 'mi_note_auth_sessions' | 'passkey_challenges' | 'ethereum_auth_sessions';
+const CLEANUP_TABLES: CleanupTable[] = ['rate_limit_buckets', 'staff_auth_sessions', 'anonymous_auth_sessions', 'mi_note_auth_sessions', 'passkey_challenges', 'ethereum_auth_sessions'];
 
 function cleanupDatabase(options: {
   onBatch?: (table: CleanupTable) => void | Promise<void>;
@@ -21,7 +21,10 @@ function cleanupDatabase(options: {
   let maxActive = 0;
   const db = {
     prepare(sql: string) {
-      return { sql, bind() { return this; } };
+      return { sql, bind() { return this; },
+        async run() { assert.match(sql, /UPDATE passkey_transfer_intents SET authorization = NULL/); return {meta:{changes:0}}; },
+        async all() { assert.match(sql, /FROM passkey_transfer_intents/); return {results:[]}; },
+      };
     },
     async batch(statements: Array<{ sql: string }>) {
       const table = statements[0].sql.match(/^DELETE FROM (\w+)/)?.[1] as CleanupTable;
@@ -60,6 +63,7 @@ function commerceReconcilers(calls: string[] = []): Omit<ScheduledReconcilers, '
     preorders: async () => { calls.push('preorders'); return { ...emptyReconciliationResult(), attempted: 0, completed: 0 }; },
     ethereum: async () => { calls.push('ethereum'); return emptyReconciliationResult(); },
     dmxRedemptions: async () => emptyReconciliationResult(),
+    passkeyMints: async () => emptyReconciliationResult(),
     ethereumReveal: async () => emptyReconciliationResult(),
   };
 }
@@ -120,14 +124,15 @@ test('scheduled jobs report their own result counts and preserve immediate invoc
     ethereum: async () => { calls.push('ethereum'); return emptyReconciliationResult(); },
     ops: async () => { calls.push('ops'); return emptyReconciliationResult(); },
     dmxRedemptions: async () => { calls.push('dmxRedemptions'); return emptyReconciliationResult(); },
+    passkeyMints: async () => { calls.push('passkeyMints'); return emptyReconciliationResult(); },
     ethereumReveal: async () => { calls.push('ethereumReveal'); return emptyReconciliationResult(); },
   });
   assert.deepEqual(calls, [
     'stripe', 'stripeNotifications', 'shippedNotifications', 'packStatus',
-    'notifications', 'receiptClaims', 'receiptClaimNotifications', 'preorders', 'ethereum', 'dmxRedemptions', 'ops', 'ethereumReveal',
+    'notifications', 'receiptClaims', 'receiptClaimNotifications', 'preorders', 'ethereum', 'dmxRedemptions', 'passkeyMints', 'ops', 'ethereumReveal',
   ]);
   await reconciliation;
-  assert.equal(logs.length, 12);
+  assert.equal(logs.length, 13);
   for (const entry of logs) {
     assert.equal(entry.event, 'scheduled_reconciliation_job');
     assert.equal(entry.outcome, 'succeeded');
@@ -146,6 +151,7 @@ test('scheduled jobs report their own result counts and preserve immediate invoc
     receiptClaimNotifications: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
     preorders: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
     ethereum: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
+    passkeyMints: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
     dmxRedemptions: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
     ethereumReveal: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
     ops: { event: 'scheduled_reconciliation_job', outcome: 'succeeded', attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 },
@@ -448,7 +454,7 @@ test('OPS cleanup preserves completion and backlog logs while commerce is paused
   assert.equal(jobLogs.find(entry => entry.job === 'ethereumReveal')?.outcome, 'succeeded');
   assert.deepEqual(Object.fromEntries(['attempted', 'completed', 'deferred', 'skipped', 'failed']
     .map((field) => [field, opsJob[field]])), {
-    attempted: 5, completed: 0, deferred: 5, skipped: 0, failed: 0,
+    attempted: 6, completed: 1, deferred: 5, skipped: 0, failed: 0,
   });
   assert.deepEqual(logs.filter((entry) => entry.event !== 'scheduled_reconciliation_job'), [
     { event: 'receipt_transfer_rate_limit_cleanup_completed', deletedCount: rateLimitCount, limitReached: true, hasMore: true },

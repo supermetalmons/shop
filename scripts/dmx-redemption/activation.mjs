@@ -14,6 +14,7 @@ import {boundedFees, perTxCap} from '../dmx-sale/deployment.mjs';
 import {root} from '../dmx-sale/controller-build.mjs';
 import {mainnetFeeQuote, mainnetFeesWithinBudget} from '../dmx-sale/mainnet-transactions.mjs';
 import {canonicalAttempt, waitForWinner} from '../dmx-sale/releaseRecovery.mjs';
+import {withRedemptionNonce} from '../dmx-sale/releaseNonce.mjs';
 import {signMainnetAdmin, signSepoliaAdmin} from '../dmx-sale/signing.mjs';
 
 const activationGasCap = 200_000n;
@@ -286,15 +287,20 @@ async function activationCommand(args = process.argv.slice(2)) {
   assert.ok(action === 'prepare' || values['maximum-fee-wei'] === undefined, 'The gas budget is frozen by prepare');
   const directory = resolve(root, values.directory || `.operations/dmx-redemption-${pin.network}-v1`);
   privateDirectory(directory, root, action === 'prepare' ? 'create' : 'existing');
+  const client = activationProvider(pin.network);
+  const journal = activationJournal(directory);
   const run = async () => {
-    const operation = new DmxRedemptionActivation({client: activationProvider(pin.network), pin, directory,
-      journal: activationJournal(directory), sign: pin.chainId === 1 ? signMainnetAdmin : signSepoliaAdmin,
+    const operation = new DmxRedemptionActivation({client, pin, directory,
+      journal, sign: pin.chainId === 1 ? signMainnetAdmin : signSepoliaAdmin,
       discover: () => discoverActivationConfig(pin.network)});
     const result = action === 'prepare' ? await operation.prepare(values['maximum-fee-wei']) : await operation[action]();
     return action === 'prepare' ? {prepared: true, chainId: pin.chainId, directory, controller: pin.controller,
       maximumFeeWei: result.step.maximumFeeWei, nonce: result.step.nonce} : result;
   };
-  return action === 'verify' ? run() : withMetadataLock(resolve(directory, 'operation.lock'), run);
+  if (action === 'verify') return run();
+  return withMetadataLock(resolve(directory, 'operation.lock'), () =>
+    pin.chainId === 11155111 && (action === 'activate' || !journal.has('plan'))
+      ? withRedemptionNonce(client, directory, 'activate-signed', run) : run());
 }
 
 if (import.meta.main) {

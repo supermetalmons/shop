@@ -95,6 +95,9 @@ try {
   };
   const codeFor = (tokenId: number) => manifest?.links[tokenId - 1].code ?? '11111111-1111-4111-8111-111111111111';
   if (testnet) {
+    for (const migration of ['0024_passkey_wallets.sql', '0028_passkey_nfc_mint_intents.sql']) {
+      db.exec(await readFile(resolve(root, 'cloud/workers/api/ops-migrations', migration), 'utf8'));
+    }
     for (const tokenId of [1, 2, 777]) db.prepare('INSERT INTO tarot_claim_codes VALUES (?, ?, ?, ?, ?, NULL)')
       .run(chainId, contractAddress, tokenId, createHash('sha256').update(tarotCodeHashInput({ chainId,
         contractAddress, tokenId, code: codeFor(tokenId) })).digest('hex'), Date.now());
@@ -105,6 +108,10 @@ try {
   }
   const limiter: RateLimit = { limit: async () => ({ success: true }) };
   const env: TarotEnvironment = {
+    ...(testnet ? {TAROT_CLAIM_RELAYER:{getByName:() => ({
+      status:async () => null, releaseDirectAuthorization:async () => true,
+      claim:async () => assert.fail('Unexpected sponsored claim'), reject:async () => assert.fail('Unexpected sponsored refusal'),
+    })}} : {}),
     OPS_DB: d1Database(db), ALCHEMY_MI_NOTE_API_KEY: 'local-test', ETHEREUM_111K_RPC_URL: '',
     TAROT_ACCESS_IP_RATE_LIMITER: limiter, TAROT_PREPARE_RATE_LIMITER: limiter, TAROT_CONFIRM_IP_RATE_LIMITER: limiter,
     ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: testnet ? contractAddress : '',

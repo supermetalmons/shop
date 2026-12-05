@@ -408,7 +408,7 @@ for (const code of [401, 403, 429]) {
     const response = Promise.withResolvers<Awaited<ReturnType<typeof tarotApi.claim>>>();
     const claim = mock.method(tarotApi, 'claim', (_input: TarotClaimRequest) => response.promise);
     const view = renderHook(({ current }) => useTarotBackendClaim({ request, status: current, wallet: wallet(), suspended: false,
-      blocked: false, refresh, reportError }), { initialProps: { current: snapshot } });
+      blocked: false, refreshing: false, refresh, reportError }), { initialProps: { current: snapshot } });
     await act(async () => undefined);
     await act(async () => view.result.current.claim(() => {}));
     await act(async () => view.result.current.setRecipient(owner));

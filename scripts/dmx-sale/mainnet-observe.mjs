@@ -9,7 +9,7 @@ import {privateDirectory} from '../tarot/claimLinks.ts';
 import {loadMainnetEnvironment, mainnetDirectory, root} from './mainnet-state.mjs';
 
 export const scheduledJobs = Object.freeze(['notifications', 'ops', 'packStatus', 'stripe', 'stripeNotifications',
-  'shippedNotifications', 'receiptClaims', 'receiptClaimNotifications', 'preorders', 'ethereum', 'dmxRedemptions', 'ethereumReveal']);
+  'shippedNotifications', 'receiptClaims', 'receiptClaimNotifications', 'preorders', 'ethereum', 'dmxRedemptions', 'passkeyMints', 'ethereumReveal']);
 const cron = '*/5 * * * *';
 const maximumTimeoutMs = 11 * 60_000;
 const versionPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

@@ -1,14 +1,18 @@
+import { abortScope } from '../lib/abortScope';
 import { encodeTarotClaim, TAROT_API_PATHS, TAROT_MAX_CARDS, tarotChainId, tarotReceiptTokenId,
-  type TarotBackendClaim, type TarotClaimRequest, type TarotClaimResponse,
+  type PasskeyClaimOperation, type TarotBackendClaim, type TarotClaimRequest, type TarotClaimResponse,
   type TarotConfig, type TarotConfirmRequest, type TarotConfirmResponse, type TarotFinalizedState, type TarotPrepareRequest,
   type TarotPrepareResponse, type TarotRequest, type TarotStatus, type TarotStatusRequest } from '../../shared/ethereum/tarot';
 import { normalizeEthereumAddress } from '../../shared/ethereum/protocol';
 import { ethereumRetryAfterMs } from './retryAfter';
 
+type PasskeyStatusRequest = { operationId: string; tokenId: number; expectedWallet: string; expectedCollection: string };
+type PasskeySubmitRequest = TarotRequest & Omit<PasskeyStatusRequest, 'operationId'> & { requestId: string };
+
 export class TarotApiError extends Error {
   constructor(message: string, readonly status: number, readonly retryAt: number | null = null,
     readonly credentialRejected = false, readonly field: 'recipient' | null = null,
-    readonly claimAccepted?: false, readonly sponsorshipExhausted = false) { super(message); }
+    readonly claimAccepted?: boolean, readonly sponsorshipExhausted = false, readonly kind?: string, readonly operationId?: string) { super(message); }
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -52,11 +56,21 @@ function parseBackendClaim(value: unknown): TarotBackendClaim {
     transactionHash: typeof value.transactionHash === 'string' ? value.transactionHash.toLowerCase() : null } as TarotBackendClaim;
 }
 
-async function post(path: string, body: TarotRequest, signal?: AbortSignal): Promise<unknown> {
-  const requestSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000);
+const operationId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const passkeySubmit = '/passkeys/claim/submit';
+const passkeyStatus = '/passkeys/claim/status';
+
+async function post(path: string, body: TarotRequest | PasskeyStatusRequest, signal?: AbortSignal): Promise<unknown> {
+  const scope = abortScope(signal ? [signal] : [], 30_000);
+  try { return await postRequest(path, body, scope.signal, signal); }
+  finally { scope.dispose(); }
+}
+
+async function postRequest(path: string, body: TarotRequest | PasskeyStatusRequest, requestSignal: AbortSignal, signal?: AbortSignal): Promise<unknown> {
   const response = await fetch(`/api${path}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Mons-CSRF': '1' },
-    body: JSON.stringify(body), cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
+    method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Mons-CSRF': '1',
+      ...(path === passkeySubmit ? { 'X-Mons-Claim-Intake': '1' } : {}) },
+    body: JSON.stringify(body), cache: 'no-store', credentials: path === passkeySubmit || path === passkeyStatus ? 'same-origin' : 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
     signal: requestSignal,
   });
   const value: unknown = await response.json().catch(error => {
@@ -71,9 +85,19 @@ async function post(path: string, body: TarotRequest, signal?: AbortSignal): Pro
     const detail = record(value) && record(value.error) ? value.error : null;
     const delay = ethereumRetryAfterMs(response.headers.get('Retry-After'),
       detail && record(detail.details) ? detail.details.retryAfterMs : undefined);
-    const recipientError = path === TAROT_API_PATHS.claim && response.status === 400 && detail?.code === 'invalid-argument' &&
+    if (path === passkeySubmit || path === passkeyStatus) {
+      const details = detail && record(detail.details) ? detail.details : null;
+      const notDispatched = path === passkeySubmit && details?.claimAccepted === false && details.requestNotDispatched === true;
+      throw new TarotApiError(typeof detail?.message === 'string' ? detail.message : 'Couldn’t check this wallet claim. Please try again.',
+        response.status, delay === null ? null : Date.now() + delay, false, null, notDispatched ? false : undefined,
+        false, typeof details?.kind === 'string' ? details.kind : undefined,
+        path === passkeySubmit && response.status === 409 && details?.kind === 'passkey-claim-operation-exists' &&
+          typeof details.operationId === 'string' && operationId.test(details.operationId) ? details.operationId : undefined);
+    }
+    const claimPath = path === TAROT_API_PATHS.claim;
+    const recipientError = claimPath && response.status === 400 && detail?.code === 'invalid-argument' &&
       record(detail.details) && detail.details.field === 'recipient';
-    const claimRejected = path === TAROT_API_PATHS.claim && detail && record(detail.details) && detail.details.claimAccepted === false;
+    const claimRejected = claimPath && detail && record(detail.details) && detail.details.claimAccepted === false;
     const sponsorshipExhausted = Boolean(claimRejected && response.status === 409 && detail?.code === 'failed-precondition' &&
       record(detail.details) && detail.details.kind === 'sponsorship-limit');
     const message = (recipientError || claimRejected && response.status !== 401 && response.status !== 403) && typeof detail?.message === 'string' ? detail.message :
@@ -88,8 +112,25 @@ async function post(path: string, body: TarotRequest, signal?: AbortSignal): Pro
   return value;
 }
 
-function matchesCard(value: Record<string, unknown>, request: TarotRequest): boolean {
+function matchesCard(value: Record<string, unknown>, request: Pick<TarotRequest,'tokenId'>): boolean {
   return value.tokenId === request.tokenId && value.receiptTokenId === tarotReceiptTokenId(request.tokenId);
+}
+
+function parsePasskeyOperation(value: unknown, request: Pick<PasskeyStatusRequest,'tokenId'|'expectedWallet'|'expectedCollection'>, expectedId: string): PasskeyClaimOperation {
+  if (!record(value) || !matchesCard(value, request) || typeof value.operationId !== 'string' ||
+    !operationId.test(value.operationId) || value.operationId !== expectedId ||
+    normalizeEthereumAddress(value.wallet) !== request.expectedWallet.toLowerCase() ||
+    normalizeEthereumAddress(value.collection) !== request.expectedCollection.toLowerCase()) return invalid();
+  if (value.state === 'admitted') {
+    const backendClaim = parseBackendClaim(value.backendClaim);
+    if (backendClaim.requestId !== value.operationId || backendClaim.recipient !== request.expectedWallet.toLowerCase()) return invalid();
+    return { ...value, backendClaim } as PasskeyClaimOperation;
+  }
+  if (value.state === 'queued' && (value.message === undefined || typeof value.message === 'string') &&
+    (value.recoveryRequired === undefined || value.recoveryRequired === true)) return value as PasskeyClaimOperation;
+  if (value.state === 'rejected' && record(value.error) && typeof value.error.code === 'string' && typeof value.error.message === 'string' &&
+    (value.error.sponsorshipExhausted === undefined || value.error.sponsorshipExhausted === true)) return value as PasskeyClaimOperation;
+  return invalid();
 }
 
 export const tarotApi = {
@@ -114,6 +155,17 @@ export const tarotApi = {
     const value = await post(TAROT_API_PATHS.claim, request, signal);
     if (!record(value) || !matchesCard(value, request)) return invalid();
     return { tokenId: request.tokenId, receiptTokenId: tarotReceiptTokenId(request.tokenId), backendClaim: parseBackendClaim(value.backendClaim) };
+  },
+  async passkeyClaim(request: PasskeySubmitRequest, signal?: AbortSignal) {
+    if (!request.testnet) return invalid();
+    return parsePasskeyOperation(await post(passkeySubmit, request, signal), request, request.requestId);
+  },
+  async passkeyClaimStatus(request: PasskeyStatusRequest, signal?: AbortSignal) {
+    try { return parsePasskeyOperation(await post(passkeyStatus, request, signal), request, request.operationId); }
+    catch (error) {
+      if (error instanceof TarotApiError && error.status === 404 && error.kind === 'passkey-claim-not-found') return null;
+      throw error;
+    }
   },
   async prepare(request: TarotPrepareRequest, config: TarotConfig, signal?: AbortSignal): Promise<TarotPrepareResponse> {
     const expected = parseConfig(config, request);

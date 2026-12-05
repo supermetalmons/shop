@@ -138,6 +138,8 @@ function env(options: {
     ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: '', ETHEREUM_TAROT_MAINNET_DEPLOYMENT_BLOCK: '0', ETHEREUM_TAROT_MAINNET_ENABLED: 'false',
     ETHEREUM_TAROT_MAINNET_SIGNER_SECRET: '',
     ETHEREUM_DMX_MAINNET_SALE_ADDRESS: '', ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH: '', ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS: '', ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: '', ETHEREUM_TAROT_SEPOLIA_DEPLOYMENT_BLOCK: '0',
+    ETHEREUM_SEPOLIA_PASSKEYS_ENABLED: 'false', PASSKEY_SAFE_SEPOLIA_SPONSOR_SECRET: '',
+    PASSKEY_SAFE_SPONSOR: {} as Env['PASSKEY_SAFE_SPONSOR'],
     ETHEREUM_TAROT_SEPOLIA_ENABLED: 'false', ETHEREUM_TAROT_SEPOLIA_SIGNER_SECRET: '',
     TAROT_ACCESS_IP_RATE_LIMITER: { limit: async () => ({ success: true }) },
     TAROT_PREPARE_RATE_LIMITER: { limit: async () => ({ success: true }) },
@@ -262,6 +264,7 @@ test('scheduled reconciliation isolates all subsystems and reports failures afte
       receiptClaimNotifications: async () => { calls.push('receiptClaimNotifications'); return emptyReconciliationResult(); },
       ethereum: async () => { calls.push('ethereum'); return emptyReconciliationResult(); },
       dmxRedemptions: async () => { calls.push('dmxRedemptions'); return emptyReconciliationResult(); },
+      passkeyMints: async () => { calls.push('passkeyMints'); return emptyReconciliationResult(); },
       ethereumReveal: async () => { calls.push('ethereumReveal'); return emptyReconciliationResult(); },
     }),
     (error: unknown) => {
@@ -270,7 +273,7 @@ test('scheduled reconciliation isolates all subsystems and reports failures afte
       return true;
     },
   );
-  assert.deepEqual(calls.sort(), ['dmxRedemptions', 'ethereum', 'ethereumReveal', 'notifications', 'ops', 'packStatus', 'receiptClaimNotifications', 'receiptClaims', 'shippedNotifications', 'stripe', 'stripeNotifications']);
+  assert.deepEqual(calls.sort(), ['dmxRedemptions', 'ethereum', 'ethereumReveal', 'notifications', 'ops', 'packStatus', 'passkeyMints', 'receiptClaimNotifications', 'receiptClaims', 'shippedNotifications', 'stripe', 'stripeNotifications']);
 });
 
 test('relic preorder preparation honors commerce maintenance while status and confirmation remain accessible', async () => {
@@ -5460,4 +5463,17 @@ test('exhausted inventory throttling does not amplify requests with an ungrouped
   assert.equal(ungroupedCalls, 0);
   assert.equal(logs[0]?.inventoryFailureKind, 'rate-limit');
   assert.equal(logs[0]?.inventoryRateLimitRetries, 3);
+});
+
+test('commerce maintenance identifies refusals for the current opt-in passkey claim request', async () => {
+  const paused = env({commerceState:'paused'});
+  for (const updated of [true,false]) {
+    const response = await handleRequest(new Request('https://api.mons.shop/passkeys/claim', {method:'POST',
+      headers:{Origin:'https://mons.shop','X-Mons-CSRF':'1',...(updated ? {'X-Mons-Claim-Intake':'1'} : {})},
+    }),paused,quietDependencies(async () => assert.fail('Paused claim must not dispatch')));
+    assert.equal(response.status,503);
+    assert.deepEqual(await response.json(), {ok:false,error:updated ? {
+      code:'unavailable',message:'NFC claiming is temporarily unavailable.',details:{claimAccepted:false,requestNotDispatched:true},
+    } : 'commerce-maintenance'});
+  }
 });

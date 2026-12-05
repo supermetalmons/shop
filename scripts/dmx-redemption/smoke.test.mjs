@@ -146,6 +146,26 @@ test('successful or contradictory smoke evidence never authorizes a failed-attem
   await assert.rejects(f.inspect(), /finality snapshot changed/);
 });
 
+test('a finalized recorded cancellation charges its own fee and can release an expired unused smoke request', async () => {
+  const f = failedSmokeFixture();
+  const cancellation = {hash:'0x'+'cc'.repeat(32), step:{gasLimit:'21000',gasPrice:'7',maximumFeeWei:'147000'}};
+  f.input.maximumFeeWei = '150000';
+  const receipt = {...f.state.receipt, transactionHash:cancellation.hash, to:f.input.holder, status:'0x1',
+    gasUsed:'0x5208', effectiveGasPrice:'0x7'};
+  f.client.request = async ({params:[hash]}) => hash === cancellation.hash ? receipt : null;
+  const inspect = () => inspectSmokeTransaction(f.client, f.input, f.prepared, f.attempt, f.fees, f.status, [cancellation]);
+  const {failure} = await inspect();
+  assert.equal(failure.reason, 'nonce-cancelled');
+  assert.equal(failure.cancellationHash, cancellation.hash);
+  assert.equal(failure.retryEligible, true);
+  assert.equal(failure.remainingBudgetWei, '3000');
+  assert.equal(retrySmokeSource(f.input, f.status, 1_200_000, failure.gasFeeWei).maximumFeeWei, '3000');
+  f.state.used = true;
+  assert.equal((await inspect()).failure.retryEligible, false);
+  f.state.head = 100n;
+  assert.equal((await inspect()).failure.finalized, false);
+});
+
 
 test('smoke authentication accepts only the complete canonical sign-in message', () => {
   const nowMs = Date.parse('2026-12-03T12:00:00.000Z');

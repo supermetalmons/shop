@@ -15,12 +15,16 @@ import {writeOwnershipFile} from '../shared/ownershipFile.ts';
 import {withMetadataLock} from '../ethereum-metadata/lock.ts';
 import {privateDirectory, writeTarotJsonOnce} from '../tarot/claimLinks.ts';
 import {boundedFees, perTxCap} from '../dmx-sale/deployment.mjs';
+import {nativePurchaseDraft, replacementJournal} from '../dmx-sale/adminNonce.mjs';
+import {validateNativeAttempt} from '../dmx-sale/native-smoke.mjs';
 import {root} from '../dmx-sale/controller-build.mjs';
-import {waitForWinner} from '../dmx-sale/releaseRecovery.mjs';
+import {canonicalAttempt, waitForWinner} from '../dmx-sale/releaseRecovery.mjs';
+import {withRedemptionNonce} from '../dmx-sale/releaseNonce.mjs';
 import {signAdminDigest, signSepoliaAdmin} from '../dmx-sale/signing.mjs';
 import {activationPin, activationProvider, readActivationState} from './activation.mjs';
 import {retrySmokeSource, smokeRetryBudget} from './smokeRetry.mjs';
 import {inspectSmokeTransaction} from './smokeFailure.mjs';
+import {cancelSmokeNonce, smokeCancellations} from './smokeCancellation.mjs';
 import {readSmokeRetrySuccessor, writeSmokeRetrySuccessor} from './smokeRetryJournal.mjs';
 
 const dropId = 'divination_machina_x_testnet';
@@ -114,8 +118,13 @@ async function freeze(maximumFeeWei) {
   assert.ok(BigInt(maximumFeeWei) <= perTxCap, 'Sepolia fee ceiling exceeded');
   assert.ok(!read('prepared') && !read('signed'), 'The original smoke source is missing');
   const nativeRoot = resolve(root, '.operations/dmx-sale-sepolia-v2/native-acceptance');
-  const purchase = JSON.parse(readFileSync(resolve(nativeRoot, 'purchase.json'), 'utf8'));
-  const proof = JSON.parse(readFileSync(resolve(nativeRoot, 'purchase-complete.json'), 'utf8'));
+  const native = replacementJournal(nativeRoot);
+  const {plan:purchase} = await nativePurchaseDraft(native);
+  assert.ok(purchase, 'Missing native purchase plan');
+  const signed = native.record('purchase-signed');
+  await validateNativeAttempt(signed, purchase);
+  const proof = native.record('purchase-complete');
+  assert.equal(proof.transactionHash, signed.hash, 'Native purchase evidence differs from the signed transaction');
   assert.equal(purchase.chainId, 11155111);
   assert.equal(purchase.collection, pin.collection);
   assert.equal(purchase.admin, pin.admin);
@@ -154,7 +163,8 @@ async function retry(fromDirectory) {
       const prepared = read('prepared', fromDirectory), fees = read('fees', fromDirectory);
       assert.ok(prepared && fees, 'Recover the original signed smoke evidence');
       await validateSigned(attempt, input, prepared, fees);
-      const {failure} = await inspectSmokeTransaction(activationProvider('sepolia'), input, prepared, attempt, fees, status);
+      const cancellations = await smokeCancellations(input, attempt, replacementJournal(fromDirectory));
+      const {failure} = await inspectSmokeTransaction(activationProvider('sepolia'), input, prepared, attempt, fees, status, cancellations);
       assert.ok(failure?.retryEligible, failure?.retryReason ?? 'The original signed attempt is not a finalized failure');
       gasFeeWei = failure.gasFeeWei;
       save('retry-proof', {requestId: input.requestId, ...failure});
@@ -236,11 +246,11 @@ async function validateSigned(attempt, input, prepared, fees) {
   assert.ok(BigInt(fees.maximumFeeWei) <= BigInt(input.maximumFeeWei));
 }
 
-async function submit() {
+async function submit(client) {
+  assert.ok(!read('cancel-signed'), 'Resume the signed cancellation with cancel or check its outcome with verify');
   const input = source(), prepared = read('prepared');
   assert.ok(prepared, 'Prepare the API redemption first');
   const data = await validateSmokePreparation(prepared, input);
-  const client = activationProvider('sepolia');
   const check = async () => {
     assert.equal(await client.getChainId(), 11155111);
     const block = await client.getBlock({blockTag: 'latest'});
@@ -274,7 +284,14 @@ async function submit() {
   const attempt = read('signed');
   await validateSigned(attempt, input, prepared, read('fees'));
   await waitForWinner(client, [attempt], {address: input.holder, chainId: 11155111, timeoutMs: 55_000, beforeBroadcast: check});
-  return verify();
+}
+
+async function cancel(client, offer) {
+  const input = source(), prepared = read('prepared'), original = read('signed');
+  assert.ok(prepared && original, 'Cancellation requires the original signed smoke transaction');
+  await validateSigned(original, input, prepared, read('fees'));
+  return cancelSmokeNonce({client, input, prepared, original, offer, journal:replacementJournal(directory),
+    sign:step => signSepoliaAdmin(step, '0x', {directory, admin:input.holder})});
 }
 
 function commerceEvidence(input, prepared, transactionHash) {
@@ -316,14 +333,17 @@ async function verify() {
   await validateSigned(attempt, input, prepared, read('fees'));
   const client = activationProvider('sepolia');
   const session = await authenticate(input);
-  const status = await api(DMX_REDEMPTION_PATHS.confirm,
-    {chainId: 11155111, orderId: prepared.orderId, transactionHash: attempt.hash}, session);
+  const cancellations = await smokeCancellations(input, attempt, replacementJournal(directory));
+  const observeOnly = cancellations.length > 0 && !await canonicalAttempt(client, [attempt], await client.getBlockNumber({cacheTime:0}));
+  const status = observeOnly
+    ? await api(DMX_REDEMPTION_PATHS.status + '?' + new URLSearchParams({chainId:'11155111', requestId:input.requestId}), undefined, session)
+    : await api(DMX_REDEMPTION_PATHS.confirm, {chainId:11155111, orderId:prepared.orderId, transactionHash:attempt.hash}, session);
   assert.equal(status.orderId, prepared.orderId);
   assert.equal(status.requestId, input.requestId);
   assert.deepEqual(status.tokenIds, [String(input.cardId)]);
   assert.ok(status.transactionHash === null || status.transactionHash === attempt.hash);
   await writeOwnershipFile(resolve(directory, 'status.json'), status);
-  const {finalized, winner, failure} = await inspectSmokeTransaction(client, input, prepared, attempt, read('fees'), status);
+  const {finalized, winner, failure} = await inspectSmokeTransaction(client, input, prepared, attempt, read('fees'), status, cancellations);
   if (failure) {
     await writeOwnershipFile(resolve(directory, 'failure.json'), {...failure, checkedAtMs: Date.now()});
     return failure;
@@ -380,18 +400,35 @@ async function observe() {
 async function command(args = process.argv.slice(2)) {
   const {positionals, values} = parseArgs({args, allowPositionals: true, options: {
     'maximum-fee-wei': {type: 'string'}, directory: {type: 'string'}, from: {type: 'string'},
+    'replace-hash': {type:'string'}, 'gas-price-wei': {type:'string'},
   }});
   const [action] = positionals;
-  assert.ok(positionals.length === 1 && ['freeze', 'retry', 'prepare', 'submit', 'verify', 'observe'].includes(action),
-    'Use freeze, retry, prepare, submit, verify or observe');
+  assert.ok(positionals.length === 1 && ['freeze', 'retry', 'prepare', 'submit', 'cancel', 'verify', 'observe'].includes(action),
+    'Use freeze, retry, prepare, submit, cancel, verify or observe');
+  let offer;
+  if (values['replace-hash'] !== undefined || values['gas-price-wei'] !== undefined) {
+    assert.ok(action === 'cancel' && /^0x[0-9a-f]{64}$/.test(values['replace-hash']) && /^[1-9]\d{0,30}$/.test(values['gas-price-wei']),
+      'Use cancel --replace-hash HASH --gas-price-wei PRICE');
+    offer = {hash:values['replace-hash'], price:BigInt(values['gas-price-wei'])};
+  }
   assert.ok(action === 'freeze' || values['maximum-fee-wei'] === undefined, 'The smoke budget is frozen before preparation');
   assert.ok(action === 'retry' ? values.from && values.directory : values.from === undefined,
     'Retry requires --from and a new --directory');
   if (values.directory) directory = resolve(root, values.directory);
   privateDirectory(directory, root, action === 'freeze' || action === 'retry' ? 'create' : 'existing');
-  return withMetadataLock(resolve(directory, 'operation.lock'), async () => ({
-    freeze: () => freeze(values['maximum-fee-wei']), retry: () => retry(resolve(root, values.from)), prepare, submit, verify, observe,
-  })[action]());
+  return withMetadataLock(resolve(directory, 'operation.lock'), async () => {
+    if (action === 'submit') {
+      const client = activationProvider('sepolia');
+      await withRedemptionNonce(client, directory, 'signed', () => submit(client));
+      return verify();
+    }
+    if (action === 'cancel') {
+      const client = activationProvider('sepolia');
+      return withRedemptionNonce(client, directory, 'signed', () => cancel(client, offer));
+    }
+    return ({freeze: () => freeze(values['maximum-fee-wei']), retry: () => retry(resolve(root, values.from)),
+      prepare, verify, observe})[action]();
+  });
 }
 
 if (import.meta.main) {

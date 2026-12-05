@@ -20,6 +20,20 @@ type ExpectedExactRoute = readonly [
 ];
 
 const EXPECTED_EXACT_ROUTES = [
+  ['/passkeys/register/options', 'none', false, 'skip', false, 'profile', '/passkeys/register/options'],
+  ['/passkeys/register/verify', 'none', false, 'skip', false, 'profile', '/passkeys/register/verify'],
+  ['/passkeys/login/options', 'none', false, 'skip', false, 'profile', '/passkeys/login/options'],
+  ['/passkeys/login/verify', 'none', false, 'skip', false, 'profile', '/passkeys/login/verify'],
+  ['/passkeys/session', 'none', false, 'skip', false, 'profile', '/passkeys/session'],
+  ['/passkeys/logout', 'none', false, 'skip', false, 'profile', '/passkeys/logout'],
+  ['/passkeys/claim', 'none', false, 'skip', true, 'profile', '/passkeys/claim'],
+  ['/passkeys/claim/submit', 'none', false, 'skip', true, 'profile', '/passkeys/claim/submit'],
+  ['/passkeys/claim/status', 'none', false, 'skip', false, 'profile', '/passkeys/claim/status'],
+  ['/passkeys/inventory', 'none', false, 'skip', false, 'profile', '/passkeys/inventory'],
+  ['/passkeys/transfer/open', 'none', false, 'skip', false, 'profile', '/passkeys/transfer/open'],
+  ['/passkeys/transfer/prepare', 'none', false, 'skip', false, 'profile', '/passkeys/transfer/prepare'],
+  ['/passkeys/transfer/submit', 'none', false, 'skip', true, 'profile', '/passkeys/transfer/submit'],
+  ['/passkeys/transfer/status', 'none', false, 'skip', true, 'profile', '/passkeys/transfer/status'],
   ['/mi-note-cards/auth/challenge', 'mi-note', true, 'skip', false, 'profile', '/mi-note-cards/auth/challenge'],
   ['/mi-note-cards/auth/verify', 'mi-note', true, 'skip', false, 'profile', '/mi-note-cards/auth/verify'],
   ['/mi-note-cards/auth/logout', 'mi-note', true, 'skip', false, 'profile', '/mi-note-cards/auth/logout'],

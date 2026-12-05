@@ -39,6 +39,9 @@ function expiryCleanupQueryPlanSpec(
 }
 
 export const OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS = {
+  passkeySessions: expiryCleanupQueryPlanSpec(OPS_EXPIRY_CLEANUP_STATEMENTS.passkeySessions, 'Passkey session cleanup'),
+  passkeyChallenges: expiryCleanupQueryPlanSpec(OPS_EXPIRY_CLEANUP_STATEMENTS.passkeyChallenges, 'Passkey challenge cleanup'),
+  passkeyTransfers: expiryCleanupQueryPlanSpec(OPS_EXPIRY_CLEANUP_STATEMENTS.passkeyTransfers, 'Passkey transfer intent cleanup'),
   miNoteAuthSessions: expiryCleanupQueryPlanSpec(OPS_EXPIRY_CLEANUP_STATEMENTS.miNoteAuthSessions, 'Mi Note session cleanup'),
   miNoteAuthChallenges: expiryCleanupQueryPlanSpec(OPS_EXPIRY_CLEANUP_STATEMENTS.miNoteAuthChallenges, 'Mi Note challenge cleanup'),
   anonymousAuthSessions: expiryCleanupQueryPlanSpec(
@@ -542,6 +545,9 @@ export function readRemoteOpsD1Integrity(
 ): OpsD1IntegrityReport {
   const {
     anonymousAuthSessionsQueryPlan,
+    passkeySessionsQueryPlan,
+    passkeyChallengesQueryPlan,
+    passkeyTransfersQueryPlan,
     dmxGuestSessionsQueryPlan,
     miNoteAuthSessionsQueryPlan,
     miNoteAuthChallengesQueryPlan,
@@ -558,6 +564,9 @@ export function readRemoteOpsD1Integrity(
     anonymousAuthSessionCounts: 'SELECT COUNT(*) AS anonymous_auth_session_count FROM anonymous_auth_sessions',
     anonymousAuthSessionExpiryIndexColumns: 'PRAGMA index_info(anonymous_auth_sessions_expires_at_ms)',
     anonymousAuthSessionsQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.anonymousAuthSessions.sql,
+    passkeySessionsQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.passkeySessions.sql,
+    passkeyChallengesQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.passkeyChallenges.sql,
+    passkeyTransfersQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.passkeyTransfers.sql,
     dmxGuestSessionsQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.dmxGuestSessions.sql,
     staffAuthSessionsQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.staffAuthSessions.sql,
     staffAuthChallengesQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.staffAuthChallenges.sql,
@@ -607,6 +616,9 @@ export function readRemoteOpsD1Integrity(
     ...rows,
     expiryCleanupQueryPlans: {
       anonymousAuthSessions: anonymousAuthSessionsQueryPlan,
+      passkeySessions: passkeySessionsQueryPlan,
+      passkeyChallenges: passkeyChallengesQueryPlan,
+      passkeyTransfers: passkeyTransfersQueryPlan,
       dmxGuestSessions: dmxGuestSessionsQueryPlan,
       miNoteAuthSessions: miNoteAuthSessionsQueryPlan,
       miNoteAuthChallenges: miNoteAuthChallengesQueryPlan,

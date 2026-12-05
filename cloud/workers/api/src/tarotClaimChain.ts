@@ -12,8 +12,9 @@ import { tarotClaimDigest } from '../../../../shared/ethereum/tarotCrypto.js';
 import { cancelResponseBody, readBoundedResponseJson } from './boundedResponse.js';
 import { EthereumApiError } from './ethereumError.js';
 import { createEthereumProviderAttempt, RpcProviderError, type EthereumProviderEnvironment } from './ethereumProvider.js';
+import { observePasskeyMint } from './tarotPasskeyMintProof.js';
 import { ethereumRpc } from './ethereumRuntime.js';
-import { confirmTarotClaim, createTarotAuthorization, requireClaimSigningAllowed, requireTarotCodeHash, tarotConfig, tarotSigner, tarotState,
+import { confirmTarotClaim, createTarotAuthorization, requireClaimSigningAllowed, requireTarotCodeHash, requireUnclaimedTarotMint, tarotConfig, tarotSigner, tarotState,
   type TarotContext, type TarotEnvironment } from './tarotClaimSupport.js';
 import type { TarotClaimAttempt, TarotClaimChain, TarotClaimInput, TarotClaimScope, TarotSignedClaim } from './tarotClaimRelayer.js';
 
@@ -175,16 +176,24 @@ async function signedData(attempt: SignedAttempt): Promise<{ data: Hex; authoriz
 export function createTarotClaimChain(env: TarotRelayerEnvironment, dependencies: Dependencies = {}): TarotClaimChain {
   const providerFetch = dependencies.fetch ?? fetch;
   const now = dependencies.nowMs ?? Date.now;
-  const context = (scope: TarotClaimScope, observing = false): TarotContext => {
+  const context = (scope: TarotClaimScope & {passkey?: true}, observing = false): TarotContext => {
     const config = tarotConfig(env, scope.chainId === 11155111);
+    if (!observing && scope.passkey && config.contractAddress === scope.contractAddress && !config.enabled) return unavailable();
     if (!observing && (config.contractAddress !== scope.contractAddress || !config.enabled)) {
       throw new EthereumApiError('failed-precondition', 'This Tarot drop is no longer available.');
     }
     return { env, config: observing ? { ...config, contractAddress: scope.contractAddress, enabled: true, deploymentBlock: 0 } : config,
       nowMs: now(), signal: AbortSignal.timeout(30_000), fetch: providerFetch, providerLane: 'background' };
   };
+  const requireActiveMint = async (input:TarotClaimInput) => {
+    if (input.passkey && input.chainId === 11155111 && await env.OPS_DB.prepare(
+      'SELECT 1 FROM dmx_retired_sepolia_deployments WHERE chain_id=? AND contract_address=?').bind(input.chainId,input.contractAddress).first()) {
+      throw new EthereumApiError('failed-precondition','This NFC collection was retired before the claim completed.');
+    }
+    requireSponsorship(env,input.chainId);
+  };
   const validate = async (input: TarotClaimInput): Promise<void> => {
-    requireSponsorship(env, input.chainId);
+    await requireActiveMint(input);
     const read = context(input);
     await requireTarotCodeHash(read, input.tokenId, input.codeHash);
     await requireClaimSigningAllowed(read, input.tokenId);
@@ -192,11 +201,15 @@ export function createTarotClaimChain(env: TarotRelayerEnvironment, dependencies
       throw new EthereumApiError('failed-precondition', 'Backend claiming is temporarily unavailable.', { kind: 'relayer-configuration' });
     }
     const state = await tarotState(read, input.tokenId);
-    if (state.claimed) throw new EthereumApiError('failed-precondition', 'This card has already been claimed.');
+    if (state.claimed && !input.passkey) throw new EthereumApiError('failed-precondition', 'This card has already been claimed.');
+    await requireUnclaimedTarotMint(read, input.tokenId, state.claimed, input.passkey === true);
     if (state.mintingPaused || tarotSigner(read)?.address !== state.signer) return unavailable();
   };
   return {
     relayerAddress: chainId => relayerAccount(env, chainId).address.toLowerCase(),
+    indexedPasskey: async input => input.chainId === 11155111 && !!await env.OPS_DB.prepare(`SELECT 1 FROM passkey_nfc_claims
+      WHERE network='eip155:11155111' AND collection=? AND token_id=? AND wallet=? AND request_id=?`).bind(
+      input.contractAddress,input.tokenId,input.recipient,input.requestId).first(),
     validate,
     async nonce(scope, observedAddress) {
       const read = context(scope, observedAddress !== undefined);
@@ -212,8 +225,8 @@ export function createTarotClaimChain(env: TarotRelayerEnvironment, dependencies
       return {number: tag === 'pending' && row.number === null ? null : ethereumHexQuantity(quantity(row.number)),
         hash: row.hash?.toLowerCase() ?? null, parentHash: row.parentHash.toLowerCase(), transactions: row.transactions.map(value => value.toLowerCase())};
     },
-    async prepare(input, nonce, outstandingFeeWei) {
-      requireSponsorship(env, input.chainId);
+    async prepare(input, nonce, outstandingFeeWei, saveAuthorization) {
+      await requireActiveMint(input);
       const read = context(input);
       const recipient = address(input.recipient);
       const account = relayerAccount(env, input.chainId);
@@ -222,7 +235,7 @@ export function createTarotClaimChain(env: TarotRelayerEnvironment, dependencies
       if (account.address.toLowerCase() === tarotSigner(read)?.address) {
         throw new EthereumApiError('failed-precondition', 'Backend claiming is temporarily unavailable.', { kind: 'relayer-configuration' });
       }
-      const authorization = await createTarotAuthorization(read, input.tokenId, recipient);
+      const authorization = await createTarotAuthorization(read, input.tokenId, recipient, input.passkey === true);
       const data = encodeTarotClaimTo(recipient, input.tokenId, authorization.deadline, authorization.signature) as Hex;
       const [historyValue, balance] = await Promise.all([
         ethereumRpc(read, 'eth_feeHistory', ['0x5', 'latest', [50]]),
@@ -241,12 +254,16 @@ export function createTarotClaimChain(env: TarotRelayerEnvironment, dependencies
       const maxFeePerGas = quantity(history.baseFeePerGas.at(-2)) * 2n + maxPriorityFeePerGas;
       const transaction = { from: account.address, to: input.contractAddress, value: '0x0', data,
         maxFeePerGas: ethereumHexQuantity(maxFeePerGas), maxPriorityFeePerGas: ethereumHexQuantity(maxPriorityFeePerGas) };
+      if (input.passkey) {
+        if (!saveAuthorization) throw new Error('Passkey mint requires a durable authorization record.');
+        saveAuthorization(keccak256(data),authorization.deadline);
+      }
       const estimate = await ethereumRpc(read, 'eth_estimateGas', [transaction]);
       const gas = (quantity(estimate) * 120n + 99n) / 100n;
       if (gas <= 0n || gas > MAXIMUM_GAS) throw new EthereumApiError('failed-precondition', 'This recipient cannot receive the card within the gas limit.');
       const maximumFeeWei = gas * maxFeePerGas;
       if (maximumFeeWei > maximumFee(env, input.chainId)) {
-        throw new EthereumApiError('failed-precondition', 'Network fees are too high. Please try again later.');
+        throw new EthereumApiError('failed-precondition', 'Network fees are too high. Please try again later.', {kind:'network-fees'});
       }
       if (quantity(balance) < decimal(outstandingFeeWei) + maximumFeeWei) return unavailable('Backend claiming is temporarily unavailable. Please try again later.');
       const nonceValue = decimal(nonce);
@@ -259,6 +276,7 @@ export function createTarotClaimChain(env: TarotRelayerEnvironment, dependencies
         authorizationDeadline: authorization.deadline, maximumFeeWei: maximumFeeWei.toString(), relayerAddress: account.address.toLowerCase(),
         ...(paidAllocation ? { paidAllocation } : {}) };
     },
+    observeMint: (attempt,cursor) => observePasskeyMint(context(attempt,true),attempt,cursor),
     async inspect(attempt) {
       const { data } = await signedData(attempt);
       const read = context(attempt, true);
@@ -285,7 +303,7 @@ export function createTarotClaimChain(env: TarotRelayerEnvironment, dependencies
       if (authorizationSigner !== current.signer) {
         throw new EthereumApiError('failed-precondition', 'This claim authorization is no longer valid.');
       }
-      if (current.mintingPaused || tarotSigner(read)?.address !== current.signer) return unavailable();
+      if (current.mintingPaused || attempt.passkey && current.claimed || tarotSigner(read)?.address !== current.signer) return unavailable();
       const requireUnexpired = () => {
         read.signal.throwIfAborted();
         if (attempt.signed.authorizationDeadline <= Math.max(Math.floor(now() / 1000), current.timestamp)) {

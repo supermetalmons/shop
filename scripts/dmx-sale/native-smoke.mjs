@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { decodeEventLog, encodeFunctionData, keccak256, parseAbi, parseTransaction, recoverTransactionAddress,
   toHex, zeroHash } from 'viem';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
+import { abandonNativePurchase, nativePurchaseDraft, withAdminNonceLock } from './adminNonce.mjs';
 import { privateDirectory } from '../tarot/claimLinks.ts';
 import { boundedFees, perTxCap, transactionGasCap } from './deployment.mjs';
 import { canonicalAttempt, waitForWinner } from './releaseRecovery.mjs';
@@ -56,7 +57,7 @@ export function nativePurchaseCard(receipt, plan, eligibleIds) {
 }
 
 export async function nativeAcceptance({client, release, journal, directory = nativeAcceptanceDirectory,
-  sign = signSepoliaAdmin, wait = waitForWinner, readOnly = false}) {
+  sign = signSepoliaAdmin, wait = waitForWinner, readOnly = false, draft}) {
   assert.equal(await client.getChainId(), 11155111);
   const loaded = await release.validateJournal();
   const {source, inventory} = loaded;
@@ -68,7 +69,8 @@ export async function nativeAcceptance({client, release, journal, directory = na
   assert.equal(state.verifiedThrough, 'open');
   assert.equal(state.open, true, 'The V2 sale is not open');
   assert.ok(state.transactions.open?.hash, 'Missing canonical opening proof');
-  if (!journal.has('purchase')) {
+  draft ??= await nativePurchaseDraft(journal, readOnly ? undefined : client, source.admin);
+  if (!draft.plan) {
     assert.ok(!readOnly, 'No native acceptance purchase has been prepared');
     assert.ok(!journal.has('purchase-signed') && !journal.has('purchase-complete'), 'The native purchase plan is missing');
     const block = await client.getBlock({blockTag: 'latest'});
@@ -79,24 +81,29 @@ export async function nativeAcceptance({client, release, journal, directory = na
     ]);
     const [price, remaining, open] = values;
     assert.ok(price > 0n && remaining > 0n && open, 'The native acceptance purchase is unavailable');
+    if (draft.name !== 'purchase') {
+      const original = journal.record('purchase');
+      assert.equal(original.sourceHash, digest(source), 'Orphaned purchase belongs to a different release');
+      assert.equal(original.inventoryHash, inventory.idsHash, 'Orphaned purchase has a different inventory');
+      assert.ok(price <= BigInt(original.value), 'The native purchase now exceeds the original price');
+    }
     assert.equal(nonces[0], nonces[1], 'Resolve pending administrator transactions before native acceptance');
     const estimate = await client.estimateGas({account: source.admin, to: controller, data: callData, value: price, gas: transactionGasCap});
     const fees = boundedFees(estimate, await client.getGasPrice());
     await sameBlock(client, block);
-    journal.save('purchase', {version: 1, chainId: 11155111, collection: source.collection, controller,
+    journal.save(draft.name, {version: 1, chainId: 11155111, collection: source.collection, controller,
       admin: source.admin, quantity: 1, unitPriceWei: price.toString(), value: price.toString(), nonce: nonces[0], fees,
       sourceHash: digest(source), inventoryHash: inventory.idsHash, openingHash: state.transactions.open.hash,
       block: Number(block.number), blockHash: block.hash});
   }
-  const plan = journal.record('purchase');
+  const plan = journal.record(draft.name);
   assert.equal(plan.collection, source.collection);
   assert.equal(plan.controller, controller);
   assert.equal(plan.admin, source.admin);
   assert.equal(plan.sourceHash, digest(source), 'Native acceptance identifies a different frozen release');
   assert.equal(plan.inventoryHash, inventory.idsHash);
   assert.equal(plan.openingHash, state.transactions.open.hash);
-  assert.equal((await client.getBlock({blockNumber: BigInt(plan.block)})).hash, plan.blockHash,
-    'The native purchase snapshot was reorganized');
+  if (draft.name !== 'purchase') assert.ok(BigInt(plan.value) <= BigInt(journal.record('purchase').value), 'The native purchase now exceeds the original price');
   assert.ok(!journal.has('purchase-complete') || journal.has('purchase-signed'), 'The completed purchase lost its signed transaction');
   const check = async () => {
     assert.equal(await client.getChainId(), 11155111);
@@ -108,6 +115,7 @@ export async function nativeAcceptance({client, release, journal, directory = na
     assert.equal(values[0].toString(), plan.value, 'The native purchase price changed');
     assert.ok(values[1] > 0n && values[2], 'The native acceptance purchase is unavailable');
     assert.ok(balance >= BigInt(plan.value) + BigInt(plan.fees.maximumFeeWei), 'Insufficient administrator balance');
+    await client.call({account:source.admin, to:controller, data:callData, value:BigInt(plan.value), gas:BigInt(plan.fees.gasLimit)});
   };
   if (!journal.has('purchase-signed')) {
     assert.ok(!readOnly, 'The native acceptance purchase has not been signed');
@@ -115,7 +123,7 @@ export async function nativeAcceptance({client, release, journal, directory = na
     assert.deepEqual(await Promise.all(['latest', 'pending'].map(blockTag => client.getTransactionCount({address: source.admin, blockTag}))),
       [plan.nonce, plan.nonce], 'The administrator nonce changed before native acceptance');
     assert.ok(BigInt(plan.fees.gasPrice) >= await client.getGasPrice(), 'The native purchase fee quote changed');
-    await client.call({account: source.admin, to: controller, data: callData, value: BigInt(plan.value), gas: BigInt(plan.fees.gasLimit)});
+    await sameBlock(client, {number:BigInt(plan.block), hash:plan.blockHash});
     const step = {...plan.fees, nonce: plan.nonce, to: controller, value: plan.value, dataHash: keccak256(callData)};
     const raw = await sign(step, callData, {directory, admin: source.admin});
     const attempt = {raw, hash: keccak256(raw), step};
@@ -159,14 +167,22 @@ export async function nativeAcceptance({client, release, journal, directory = na
 }
 
 export async function runNativeAcceptance(action = 'run') {
-  assert.ok(action === 'run' || action === 'verify', 'Use run or verify');
+  assert.ok(['run', 'verify', 'abandon'].includes(action), 'Use run, verify or abandon');
   privateDirectory(replacementDirectory, root, 'existing');
   privateDirectory(nativeAcceptanceDirectory, root, action === 'run' ? 'create' : 'existing');
   return withMetadataLock(resolve(replacementDirectory, 'operation.lock'), () =>
     withMetadataLock(resolve(nativeAcceptanceDirectory, 'operation.lock'), async () => {
+      const journal = replacementJournal(nativeAcceptanceDirectory);
+      if (action === 'abandon') return withAdminNonceLock(() => abandonNativePurchase(journal));
       const client = provider();
-      return nativeAcceptance({client, release: new ReplacementRelease({client, journal: replacementJournal(replacementDirectory)}),
-        journal: replacementJournal(nativeAcceptanceDirectory), readOnly: action === 'verify'});
+      let draft;
+      const run = () => nativeAcceptance({client, release: new ReplacementRelease({client, journal: replacementJournal(replacementDirectory)}),
+        journal, readOnly: action === 'verify', draft});
+      if (action === 'verify') return run();
+      return withAdminNonceLock(run, client, async () => {
+        draft = await nativePurchaseDraft(journal, client);
+        return draft.plan?.nonce ?? Infinity;
+      });
     }));
 }
 
@@ -178,7 +194,7 @@ export async function nativeAcceptanceCommand(action, run = runNativeAcceptance,
 
 if (import.meta.main) {
   try {
-    assert.ok(process.argv.length <= 3, 'Use run or verify');
+    assert.ok(process.argv.length <= 3, 'Use run, verify or abandon');
     process.exitCode = await nativeAcceptanceCommand(process.argv[2] ?? 'run');
   } catch (error) {console.error(safeFailure(error)); process.exitCode = 1;}
 }

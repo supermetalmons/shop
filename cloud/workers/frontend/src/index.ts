@@ -25,7 +25,7 @@ export async function handleFrontendRequest(
   }
   const response = await env.ASSETS.fetch(request);
   const path = new URL(request.url).pathname;
-  if (path.replace(/\/+$/, '') !== '/nfc') return response;
+  if (!['/nfc', '/wallet'].includes(path.replace(/\/+$/, ''))) return response;
   const headers = new Headers(response.headers);
   headers.set('Cache-Control', 'no-store');
   headers.set('Referrer-Policy', 'no-referrer');

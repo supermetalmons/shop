@@ -22,6 +22,7 @@ test('Tarot credentials, signatures and repeated claimed-link checks work in the
   const signer = ethereumSignerAddress(key);
   await writeFile(main, `
 import { handleTarotRequest } from ${JSON.stringify(resolve('cloud/workers/api/src/tarot.ts'))};
+export { TarotClaimRelayerObject } from ${JSON.stringify(resolve('cloud/workers/api/src/tarotClaimRelayerObject.ts'))};
 import { encodeAbi, encodeCall } from ${JSON.stringify(resolve('shared/ethereum/abi.ts'))};
 import { TAROT_CLAIMED_TOPIC } from ${JSON.stringify(resolve('shared/ethereum/tarotCrypto.ts'))};
 export default {
@@ -67,6 +68,8 @@ export default {
   const server = createTestHarness({ root: directory, workers: [{ config: {
     name: 'tarot-runtime', main, compatibility_date: production.compatibility_date,
     compatibility_flags: production.compatibility_flags,
+    durable_objects: {bindings:[{name:'TAROT_CLAIM_RELAYER',class_name:'TarotClaimRelayerObject'}]},
+    migrations:[{tag:'tarot-relayer',new_sqlite_classes:['TarotClaimRelayerObject']}],
     ratelimits: production.ratelimits.filter((binding: { name: string }) => binding.name.startsWith('TAROT_')),
     d1_databases: [{ binding: 'OPS_DB', database_name: 'tarot-runtime-ops', database_id: '00000000-0000-4000-8000-000000000001',
       migrations_dir: resolve('cloud/workers/api/ops-migrations') }],

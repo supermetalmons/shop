@@ -87,6 +87,14 @@ An unsigned stale plan can be replaced by preparing a new explicit
 `--directory .operations/<new-operation>` after inspecting the original. Never
 discard or replace a signed unfinished journal.
 
+Sepolia activation and smoke submission use the same administrator nonce lock as
+allocator funding, Safe sponsor funding, sale replacement and native acceptance.
+Run these commands from the checkout that holds their `.operations/` journals.
+Finish any running older administrator command before switching to the updated scripts.
+An interrupted signature in a custom operation directory also reserves its nonce.
+Resume the indicated journal when its nonce is still open. Once the finalized
+administrator nonce passes it, the next operation can proceed.
+
 The existing Sepolia native acceptance holder can exercise the live inventory
 flow without buying another card. Its card is recorded privately in
 `.operations/dmx-sale-sepolia-v2/native-acceptance/purchase-complete.json`, with
@@ -136,10 +144,25 @@ consumer log. All smoke recovery data stays in
 
 If a quote expires before anything is signed, preserve that directory and create
 a replacement only after the API confirms the old request has finalized as
-failed. A signed attempt is eligible only after its exact transaction has a
-canonical finalized reverted receipt, the order is unused and its quote expired,
-and the holder still owns the card. The holder, card and address stay frozen;
-spent gas is deducted from the original cumulative budget:
+failed. If the original signed transaction is unmined after its quote expires
+at finality, explicitly cancel its nonce with a zero-value Sepolia administrator
+self-transfer. This command signs and broadcasts using the selected smoke journal.
+
+```sh
+npm run dmx-redemption:smoke -- cancel --replace-hash <original-signed-hash> --gas-price-wei <exact-wei>
+npm run dmx-redemption:smoke -- cancel
+```
+
+Use the same `--directory` for custom journals. The first command fixes a
+21,000-gas cancellation at the original nonce within the remaining smoke budget.
+The second resumes its saved transaction and checks which hash finalized.
+To raise the fee, repeat the first command with the latest cancellation hash
+and a gas price at least 10% higher. Once finality is reported, run `verify`.
+
+A signed attempt can be retried after its exact redemption reverted at finality
+or its journaled cancellation finalized, the old order is unused and expired,
+and the holder still owns the card. The holder, card and address stay frozen,
+and the retry budget accounts for the actual fee of the transaction that consumed the nonce.
 
 ```sh
 npm run dmx-redemption:smoke -- retry --from .operations/dmx-redemption-sepolia-v1/smoke --directory .operations/dmx-redemption-sepolia-v1/smoke-retry-1

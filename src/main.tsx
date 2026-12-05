@@ -18,6 +18,7 @@ import './styles.css';
 
 const ShopRoute = React.lazy(routeLoader(() => import('./ShopRoute')));
 const DrifRoute = React.lazy(routeLoader(() => import('./DrifRoute')));
+const PasskeyWalletPage = React.lazy(routeLoader(() => import('./passkeys/WalletPage')));
 const DirectPaymentPage = React.lazy(routeLoader(() => import('./ethereum/DirectPaymentPage')));
 const FulfillmentRoute = React.lazy(routeLoader(() => import('./FulfillmentRoute')));
 const CheckoutPage = React.lazy(routeLoader(loadCheckoutPage));
@@ -45,6 +46,9 @@ type RoutedContentProps = {
 };
 
 function RoutedContent({ route }: RoutedContentProps) {
+  if (route.kind === 'passkey-wallet') {
+    return <LazyRoute key={route.expectedPasskeyWallet ?? route.kind}><PasskeyWalletPage expectedWallet={route.expectedPasskeyWallet} /></LazyRoute>;
+  }
   if (route.kind === 'direct-payment') {
     return (
       <LazyRoute key={`${route.kind}:${route.path}`}>

@@ -44,6 +44,8 @@ async function fixture(sponsorshipEnabled = true) {
         if(body.action==='clearAlarm') { await target.clearAlarm();return Response.json({ok:true}); }
         if(body.action==='details') return Response.json(await target.details());
         if(body.action==='status') return Response.json(await target.status(body.input));
+        if(body.action==='reserve') return Response.json(await target.reservePasskey(body.input));
+        if(body.action==='reservation') return Response.json(await target.passkeyReservation(body.input));
         if(body.action==='readiness') return Response.json(await target.saleFenceReadiness(body.input));
         if(body.action==='reject') return Response.json(await target.reject(body.input));
         return Response.json(await target.claim(body.input));
@@ -59,6 +61,7 @@ async function fixture(sponsorshipEnabled = true) {
       async prepare(input,nonce) { return { rawTransaction:'0x0200'+Number(nonce).toString(16).padStart(2,'0'),
         transactionHash:'0x'+(Number(nonce)+1).toString(16).padStart(64,'0'),nonce,
         authorizationDeadline:Math.floor(Date.now()/1000)+600,maximumFeeWei:'1000',relayerAddress:payer }; },
+      observeMint:async()=>({kind:'holder',mint:{transactionHash:'0x'+'af'.repeat(32),blockNumber:100,blockHash:'0x'+'bc'.repeat(32)}}),
       inspect:async attempt=>attempt.tokenId===2
         ? {status:'confirmed',blockNumber:100,blockHash:'0x'+'bb'.repeat(32),finalized:false}
         : {status:'pending',blockNumber:null,blockHash:null,finalized:false},
@@ -79,7 +82,7 @@ async function fixture(sponsorshipEnabled = true) {
     manifest: { mainModule: 'tarot.mjs', modulesRoot: resolve('.'), modules: {
       'tarot.mjs': { type: 'esm', contents: bundle.outputFiles[0].text },
     } },
-    env: { TAROT_CLAIM_RELAYER: { type: 'durable-object', worker: name, exportName: 'RuntimeTarotClaimRelayer' },
+    env: { OPS_DB:{type:'d1',id:'ops'}, TAROT_CLAIM_RELAYER: { type: 'durable-object', worker: name, exportName: 'RuntimeTarotClaimRelayer' },
       ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED: {type: 'text', value: String(sponsorshipEnabled)} },
     exports: { RuntimeTarotClaimRelayer: { type: 'durable-object', storage: 'sqlite' } },
   } }] });
@@ -229,5 +232,58 @@ test('native provisional success alone restarts reconciliation after eviction', 
     assert.equal(details.rows[0].state, 'confirmed');
     assert.ok(details.alarmAt);
     assert.deepEqual(await f.run<TarotBackendClaim>('status', second), result);
+  } finally { await f.runtime.dispose(); }
+});
+
+test('an evicted relayer keeps a live passkey outbox reserved and releases an abandoned one before spending', {timeout:30_000}, async () => {
+  const f = await fixture();
+  const name = 'tarot-claims:11155111';
+  const claim = {...input, chainId:11155111 as const};
+  try {
+    const db = await f.runtime.getD1Database('OPS_DB','tarot-relayer-runtime');
+    await db.prepare('CREATE TABLE passkey_nfc_claims(network TEXT,collection TEXT,wallet TEXT,token_id INTEGER,request_id TEXT,pending_code_hash TEXT)').run();
+    await db.prepare('INSERT INTO passkey_nfc_claims VALUES(?,?,?,?,?,?)').bind('eip155:11155111',
+      claim.contractAddress, claim.recipient, claim.tokenId, claim.requestId, claim.codeHash).run();
+    assert.equal(await f.run('reserve',claim,name),null);
+    await f.runtime.unsafeEvictDurableObject('tarot-relayer-runtime','RuntimeTarotClaimRelayer',{name});
+    assert.equal(await f.run('reservation',claim,name),true);
+    const refused = await f.run<TarotClaimRejection>('claim',{...claim,requestId:'22222222-2222-4222-8222-222222222222'},name);
+    assert.equal(refused.rejection.code, 'failed-precondition');
+    await db.prepare('DELETE FROM passkey_nfc_claims').run();
+    assert.equal(await f.run('reservation',claim,name),false);
+    assert.equal((await f.run<TarotClaimRejection>('reserve',claim,name)).rejection.code,'failed-precondition');
+    assert.equal((await f.run<TarotBackendClaim>('claim',{...claim, requestId:'33333333-3333-4333-8333-333333333333'},name)).state,'pending');
+  } finally { await f.runtime.dispose(); }
+});
+
+test('routed original issuance grants indexed wallet eligibility across eviction without changing public sponsor status', {timeout:30_000}, async () => {
+  const f = await fixture();
+  const name = 'tarot-claims:11155111';
+  const legacy = {...input,chainId:11155111 as const,tokenId:3};
+  try {
+    const db = await f.runtime.getD1Database('OPS_DB','tarot-relayer-runtime');
+    await db.prepare('CREATE TABLE passkey_nfc_claims(network TEXT,collection TEXT,wallet TEXT,token_id INTEGER,request_id TEXT,pending_code_hash TEXT)').run();
+    await db.prepare('INSERT INTO passkey_nfc_claims VALUES(?,?,?,?,?,NULL)').bind('eip155:11155111',
+      legacy.contractAddress,legacy.recipient,legacy.tokenId,legacy.requestId).run();
+    const original = await f.run<TarotBackendClaim>('claim',legacy,name);
+    assert.equal(original.state,'pending');
+    const scope = {...legacy,indexedWallet:legacy.recipient};
+    const first = await f.run<TarotBackendClaim & {indexedMintFinalized?:true;indexedMintObserved?:true}>('status',scope,name);
+    assert.equal(first.indexedMintObserved,true);
+    assert.equal(first.indexedMintFinalized,undefined);
+    await f.run('arm',legacy,name);
+    const deadline=Date.now()+10_000;
+    let privateStatus=first;
+    while (!privateStatus.indexedMintFinalized && Date.now()<deadline) {
+      await new Promise(resolve=>setTimeout(resolve,50));
+      privateStatus=await f.run('status',scope,name);
+    }
+    assert.equal(privateStatus.indexedMintFinalized,true);
+    await f.runtime.unsafeEvictDurableObject('tarot-relayer-runtime','RuntimeTarotClaimRelayer',{name});
+    const publicStatus = await f.run<TarotBackendClaim & {indexedMintFinalized?:true}>('status',legacy,name);
+    assert.equal(publicStatus.indexedMintFinalized,undefined);
+    assert.notEqual(publicStatus.state,'confirmed');
+    assert.equal(publicStatus.transactionHash,original.transactionHash);
+    assert.equal((await f.run<{indexedMintFinalized?:true}>('status',scope,name)).indexedMintFinalized,true);
   } finally { await f.runtime.dispose(); }
 });

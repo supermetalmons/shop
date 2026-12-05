@@ -1,10 +1,10 @@
 import { DurableObject } from 'cloudflare:workers';
 import { DMX_CLAIM_FENCE } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
-import type { TarotBackendClaim } from '../../../../shared/ethereum/tarot.js';
+import { TAROT_AUTHORIZATION_TTL_SECONDS, type TarotBackendClaim } from '../../../../shared/ethereum/tarot.js';
 import { createTarotClaimChain } from './tarotClaimChain.js';
 import { EthereumApiError } from './ethereumError.js';
 import { TarotClaimRelayer, tarotClaimRelayerName, validateTarotClaimScope,
-  type TarotClaimInput, type TarotClaimScope } from './tarotClaimRelayer.js';
+  type DirectAuthorizationHold, type PasskeyClaimLookup, type IndexedMintStatus, type TarotClaimInput, type TarotClaimScope } from './tarotClaimRelayer.js';
 import { TarotClaimRelayerStore } from './tarotClaimRelayerStore.js';
 import { TarotClaimRejected, type TarotClaimRejection, type TarotClaimRejectionInput } from './tarotClaimRejection.js';
 
@@ -19,12 +19,15 @@ export class TarotClaimRelayerObject extends DurableObject<Env> {
     this.relayer = new TarotClaimRelayer(this.store,
       createTarotClaimChain(env), at => this.schedule(at));
     ctx.blockConcurrencyWhile(async () => {
+      const next = this.store.nextMintCheck();
+      if (next !== null) await this.schedule(Math.max(Date.now()+1_000,next));
       if (this.store.unresolved().length) await this.schedule(Date.now() + 15_000);
     });
   }
 
   async claim(input: TarotClaimInput): Promise<TarotBackendClaim | TarotClaimRejection> {
     this.requireScope(input);
+    await this.releaseAbandonedPasskey(input);
     try { return await this.relayer.claim(input); }
     catch (error) {
       if (error instanceof TarotClaimRejected) return { rejection: error.rejection };
@@ -32,20 +35,110 @@ export class TarotClaimRelayerObject extends DurableObject<Env> {
     }
   }
 
+  async releaseDirectAuthorization(scope: TarotClaimScope, deadline: number): Promise<boolean> {
+    this.requireScope(scope);
+    await this.releaseAbandonedPasskey(scope);
+    const now = Math.floor(Date.now() / 1000);
+    if (scope.chainId !== 11155111 || !Number.isSafeInteger(deadline) || deadline <= now || deadline > now + TAROT_AUTHORIZATION_TTL_SECONDS) return false;
+    return this.store.releaseDirectAuthorization(scope, deadline);
+  }
+
+  async reservePasskey(input: TarotClaimInput, finalizedTimestamp?: number): Promise<TarotBackendClaim | TarotClaimRejection | DirectAuthorizationHold | null> {
+    this.requireScope(input);
+    await this.releaseAbandonedPasskey(input);
+    try { return this.relayer.reservePasskey(input, finalizedTimestamp); }
+    catch (error) {
+      if (error instanceof TarotClaimRejected) return {rejection:error.rejection};
+      if (error instanceof EthereumApiError && error.code === 'invalid-argument') {
+        return {rejection:{code:error.code, message:error.message, details:{requestNotDispatched:true}}};
+      }
+      throw error;
+    }
+  }
+
+  async readPasskeyClaim(input: PasskeyClaimLookup) {
+    this.requireScope(input);
+    return this.store.readPasskeyClaim(input, record => this.relayer.present(record));
+  }
+
+  async setPasskeyRecoveryMessage(input: TarotClaimInput, message: string | null) {
+    this.requireScope(input);
+    this.store.setPasskeyRecoveryMessage(input, message);
+  }
+
+  async passkeyReservation(input: TarotClaimInput): Promise<boolean> {
+    this.requireScope(input);
+    const held = this.store.reservedPasskey(input);
+    if (this.store.directAuthorizationDeadline(input) !== null || !held || held.requestId !== input.requestId || held.recipient !== input.recipient || held.codeHash !== input.codeHash) return false;
+    return !!await this.queuedPasskey(held) && this.store.reservedPasskey(input)?.requestId === held.requestId;
+  }
+
+  private queuedPasskey(held: TarotClaimInput) {
+    return this.env.OPS_DB.prepare(`SELECT 1 FROM passkey_nfc_claims WHERE network='eip155:11155111'
+      AND collection=? AND wallet=? AND token_id=? AND request_id=? AND pending_code_hash=?`)
+      .bind(held.contractAddress, held.recipient, held.tokenId, held.requestId, held.codeHash).first();
+  }
+
+  private async releaseAbandonedPasskey(input: TarotClaimScope) {
+    if (input.chainId !== 11155111) return;
+    const held = this.store.reservedPasskey(input);
+    if (!held) return;
+    const queued = await this.queuedPasskey(held);
+    if (!queued && this.store.reservedPasskey(input)?.requestId === held.requestId) {
+      this.store.reject({...held, passkeyWallet:held.recipient, failure:{
+        code:'failed-precondition', message:'This NFC claim reservation is no longer active.',
+      }}, Date.now());
+    }
+  }
+
   async reject(input: TarotClaimRejectionInput): Promise<TarotBackendClaim | TarotClaimRejection> {
     this.requireScope(input);
+    const admitted = input.passkeyWallet && input.chainId === 11155111 ? this.store.status(input) : null;
+    if (admitted?.state === 'submitting' && !admitted.signed && admitted.recipient === input.passkeyWallet &&
+      admitted.codeHash === input.codeHash && await this.env.OPS_DB.prepare(
+        'SELECT 1 FROM dmx_retired_sepolia_deployments WHERE chain_id=? AND contract_address=?').bind(input.chainId,input.contractAddress).first()) {
+      const latest = this.store.get(admitted.id);
+      if (latest.state === 'submitting' && !latest.signed) {
+        this.store.settle(latest.id,'failed','This NFC collection was retired before the claim completed.',Date.now());
+      }
+    }
     const result = this.store.reject(input, Date.now());
     return 'rejection' in result ? result : this.relayer.status(result)!;
   }
 
-  async status(scope: TarotClaimScope & { requestId?: string }): Promise<TarotBackendClaim | null> {
+  async status(scope: TarotClaimScope & { requestId?: string; indexedWallet?: string }): Promise<IndexedMintStatus | null> {
     this.requireScope(scope);
     const result = this.relayer.status(scope);
+    if (scope.chainId === 11155111 && result && (!scope.indexedWallet || scope.indexedWallet === result.recipient) && !(result.state === 'confirmed' && result.finalized)) {
+      const attempt = this.store.status({...scope,requestId:result.requestId});
+      if (attempt && !this.store.hasMintCheck(attempt.id) && (attempt.passkey || await this.env.OPS_DB.prepare(
+        `SELECT 1 FROM passkey_nfc_claims WHERE network='eip155:11155111' AND collection=? AND token_id=? AND wallet=? AND request_id=?`)
+        .bind(scope.contractAddress,scope.tokenId,attempt.recipient,attempt.requestId).first())) {
+        this.store.watchIndexedMint(attempt.id,Date.now());
+        await this.schedule(Date.now()+1_000);
+      }
+    }
     if (this.store.unresolved().length) await this.schedule(Date.now() + 15_000);
+    if (scope.chainId === 11155111 && scope.requestId && scope.indexedWallet && result?.requestId === scope.requestId &&
+      result.recipient === scope.indexedWallet) {
+      const exact = this.store.status(scope);
+      const indexed = exact && this.store.indexedMintStatus(exact.id, result);
+      if (indexed?.indexedMintObserved) {
+        const next = this.store.nextMintCheck();
+        if (next !== null) await this.schedule(Math.max(Date.now()+1_000,next));
+        return indexed;
+      }
+    }
     return result;
   }
 
-  async alarm(): Promise<void> { await this.relayer.tick(); }
+  async alarm(): Promise<void> {
+    try { await Promise.all([this.relayer.tick(),this.relayer.observeMints()]); }
+    finally {
+      const next = this.store.nextMintCheck();
+      if (next !== null) await this.schedule(Math.max(Date.now()+1_000,next));
+    }
+  }
 
   async outstandingFeeWei(): Promise<string> { return this.store.outstandingFeeWei(); }
 

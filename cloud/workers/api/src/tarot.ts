@@ -17,7 +17,7 @@ import {
   type TarotContext, type TarotEnvironment,
 } from './tarotClaimSupport.js';
 import { resolveTarotRecipient } from './tarotClaimChain.js';
-import { tarotClaimRelayerName } from './tarotClaimRelayer.js';
+import { retryableTarotMintError, tarotClaimRelayerName } from './tarotClaimRelayer.js';
 import type { TarotClaimRejection } from './tarotClaimRejection.js';
 
 export type { TarotEnvironment } from './tarotClaimSupport.js';
@@ -66,10 +66,29 @@ async function status(context: TarotContext, {tokenId, requestId, includeFinaliz
   ]);
   const signer = tarotSigner(context);
   return { config: { ...context.config, enabled: context.config.enabled && !current.mintingPaused && signer?.address === current.signer },
+    ...(context.config.testnet && context.env.ETHEREUM_SEPOLIA_PASSKEYS_ENABLED === 'true' &&
+      context.env.ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED === 'true' && sender ? { passkeyEnabled: true } : {}),
     tokenId, receiptTokenId: tarotReceiptTokenId(tokenId), claimed: current.claimed,
     observedBlock: current.blockNumber, observedTimestamp: current.timestamp, blockHash: current.blockHash,
     ...(finalizedState ? { finalizedState } : {}), ...(saleFence ? {saleFence} : {}),
     ...(context.env.TAROT_CLAIM_RELAYER ? { backendClaim } : {}) };
+}
+
+async function requireMintDestination(context: TarotContext, tokenId: number, recipient: string, passkey?: {requestId: string; codeHash: string}) {
+  if (!context.config.testnet) return;
+  const db = context.env.OPS_DB;
+  const network = 'eip155:11155111';
+  if (!passkey && await db.prepare('SELECT 1 FROM passkey_wallets WHERE network = ? AND address = ?').bind(network, recipient).first()) {
+    throw new EthereumApiError('invalid-argument', 'Use Claim with a passkey to send these NFTs to a Mons wallet.', {field:'recipient'});
+  }
+  const reserved = await db.prepare(`SELECT wallet, request_id, pending_code_hash FROM passkey_nfc_claims WHERE network = ?
+    AND collection = ? AND token_id = ? AND pending_code_hash IS NOT NULL`)
+    .bind(network, context.config.contractAddress, tokenId).first<{wallet:string; request_id:string; pending_code_hash:string}>();
+  if (passkey) {
+    if (reserved?.wallet !== recipient || reserved.request_id !== passkey.requestId || reserved.pending_code_hash !== passkey.codeHash) {
+      throw new EthereumApiError('failed-precondition', 'This NFC claim reservation has changed.');
+    }
+  } else if (reserved) throw new EthereumApiError('failed-precondition', 'This NFC claim is already queued for a passkey wallet.');
 }
 
 async function prepare(context: TarotContext, tokenId: number, wallet: string) {
@@ -80,10 +99,19 @@ async function prepare(context: TarotContext, tokenId: number, wallet: string) {
   if (activeClaim(await relayer(context)?.status(scope(context, tokenId)))) {
     throw new EthereumApiError('failed-precondition', 'This card already has a backend claim.');
   }
-  return createTarotAuthorization(context, tokenId, wallet);
+  const authorization = await createTarotAuthorization(context, tokenId, wallet);
+  await requireMintDestination(context, tokenId, wallet);
+  if (context.config.testnet) {
+    const sender = relayer(context);
+    if (!sender?.releaseDirectAuthorization) throw new EthereumApiError('unavailable', 'Wallet claiming is temporarily unavailable.');
+    if (!await sender.releaseDirectAuthorization(scope(context, tokenId), authorization.deadline)) {
+      throw new EthereumApiError('failed-precondition', 'This card cannot receive a wallet authorization right now.');
+    }
+  }
+  return authorization;
 }
 
-async function claim(context: TarotContext, request: TarotClaimRequest, codeHash: string): Promise<TarotClaimResponse> {
+export async function claim(context: TarotContext, request: Pick<TarotClaimRequest, 'requestId' | 'tokenId' | 'recipient'>, codeHash: string, destination: 'external' | 'passkey' = 'external'): Promise<TarotClaimResponse> {
   const sender = relayer(context);
   if (!sender) throw new EthereumApiError('unavailable', 'Backend claiming is temporarily unavailable.');
   const input = scope(context, request.tokenId);
@@ -112,13 +140,17 @@ async function claim(context: TarotContext, request: TarotClaimRequest, codeHash
       throw new EthereumApiError('resource-exhausted', 'Too many requests. Try again later.');
     }
     recipient = await resolveTarotRecipient(context.env, request.recipient, context.signal, { fetch: context.fetch });
+    await requireMintDestination(context, request.tokenId, recipient, destination === 'passkey' ? {requestId: request.requestId, codeHash} : undefined);
     context.signal.throwIfAborted();
   } catch (error) {
     const failure = error instanceof EthereumApiError ? error : ethereumProviderApiError(error);
+    if (destination === 'passkey' && retryableTarotMintError(failure)) throw failure;
     return result(await sender.reject({ ...input, requestId: request.requestId, codeHash,
+      ...(destination === 'passkey' ? {passkeyWallet:request.recipient} : {}),
       failure: { code: failure.code, message: failure.message, ...(failure.details === undefined ? {} : { details: failure.details }) } }));
   }
-  return result(await sender.claim({ ...input, requestId: request.requestId, recipient, codeHash }));
+  return result(await sender.claim({ ...input, requestId: request.requestId, recipient, codeHash,
+    ...(destination === 'passkey' ? {passkey:true} : {}) }));
 }
 
 export async function handleTarotRequest(request: Request, env: TarotEnvironment, path: string, dependencies: {

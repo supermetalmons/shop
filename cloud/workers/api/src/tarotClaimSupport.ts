@@ -27,7 +27,7 @@ export type TarotEnvironment = Pick<Env,
   'ETHEREUM_TAROT_MAINNET_SIGNER_SECRET' | 'ETHEREUM_TAROT_MAINNET_RELAYER_SECRET' | 'ETHEREUM_TAROT_SEPOLIA_RELAYER_SECRET' |
   'ETHEREUM_TAROT_MAINNET_SPONSORSHIP_ENABLED' | 'ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED' |
   'ETHEREUM_TAROT_MAINNET_MAX_CLAIM_FEE_WEI' | 'ETHEREUM_TAROT_SEPOLIA_MAX_CLAIM_FEE_WEI'>> &
-  { TAROT_CLAIM_RELAYER?: TarotClaimRelayerNamespace };
+  { TAROT_CLAIM_RELAYER?: TarotClaimRelayerNamespace; ETHEREUM_SEPOLIA_PASSKEYS_ENABLED?: string };
 
 export type TarotContext = EthereumReadContext & { env: TarotEnvironment; config: TarotConfig; nowMs: number };
 type State = { blockNumber: number; blockHash: string; timestamp: number; signer: string; claimed: boolean; mintingPaused: boolean };
@@ -147,14 +147,22 @@ export async function requireClaimSigningAllowed(context: TarotContext, tokenId:
   return null;
 }
 
-export async function createTarotAuthorization(context: TarotContext, tokenId: number, wallet: string): Promise<TarotPrepareResponse> {
+export async function requireUnclaimedTarotMint(context: TarotContext, tokenId: number, claimed: boolean, waitForFinality: boolean) {
+  if (!claimed) return;
+  if (waitForFinality && (await tarotFinalizedState(context, tokenId))?.claimed !== true) {
+    throw new EthereumApiError('unavailable', 'Waiting for the NFC claim to reach finality.');
+  }
+  throw new EthereumApiError('failed-precondition', 'This Tarot Card has already been claimed.');
+}
+
+export async function createTarotAuthorization(context: TarotContext, tokenId: number, wallet: string, waitForFinality = false): Promise<TarotPrepareResponse> {
   if (!context.config.enabled || !context.config.contractAddress) return unavailable();
   await requireClaimSigningAllowed(context, tokenId);
   const signer = tarotSigner(context);
   if (!signer) return unavailable();
   const current = await tarotState(context, tokenId);
   if (signer.address !== current.signer || current.mintingPaused) return unavailable();
-  if (current.claimed) throw new EthereumApiError('failed-precondition', 'This Tarot Card has already been claimed.');
+  await requireUnclaimedTarotMint(context, tokenId, current.claimed, waitForFinality);
   const now = Math.floor(context.nowMs / 1000);
   const deadline = Math.min(now, current.timestamp) + TAROT_AUTHORIZATION_TTL_SECONDS;
   if (deadline <= now || deadline <= current.timestamp) return unavailable();
@@ -182,7 +190,7 @@ function requireClaimInput(input: unknown, tokenId: number, wallet: string): voi
   } catch { throw new EthereumApiError('invalid-argument', 'This transaction does not match the Tarot Card.'); }
 }
 
-function requireClaimLogs(context: TarotContext, logs: unknown[], wallet: string, tokenId: number,
+export function requireClaimLogs(context: TarotContext, logs: unknown[], wallet: string, tokenId: number,
   transactionHash: string, blockNumber: number, blockHash: string): void {
   const expectedWallet = encodeAbi(['address'], [wallet]);
   const expectedCard = encodeAbi(['uint256'], [tokenId]);

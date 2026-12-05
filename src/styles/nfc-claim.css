@@ -340,3 +340,15 @@ body:has(.nfc-claim-page--artwork) {
     transition: none;
   }
 }
+
+.nfc-passkey-choices {
+  width: min(400px, 100%);
+  display: grid;
+  gap: 10px;
+  text-align: center;
+}
+.nfc-passkey-choices p { margin: 0 0 4px; line-height: 1.45; }
+.nfc-passkey-choices button { min-height: 44px; }
+.nfc-passkey-secondary,
+.nfc-passkey-back { background: var(--surface); color: var(--fg); }
+.nfc-open-wallet { align-self: center; color: var(--fg); }

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { encodeAbiParameters, encodeFunctionData, keccak256, parseAbi, parseAbiParameters, toHex, zeroHash } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { nativeAcceptance, nativeAcceptanceCommand, nativePurchaseCard, validateNativeAttempt } from './native-smoke.mjs';
+import { abandonNativePurchase, nativePurchaseDraft } from './adminNonce.mjs';
 import { replacementAddress, replacementSteps } from './replacementSupport.mjs';
 import { digest } from './sepolia.mjs';
 
@@ -93,6 +94,90 @@ test('one frozen native purchase resumes to finality without sending a second bu
   assert.deepEqual(await nativeAcceptance(state.options), success);
   assert.deepEqual(await nativeAcceptance({...state.options, readOnly: true}), success);
   assert.deepEqual(state.counts(), {signedCount: 1, broadcastCount: 1});
+});
+
+function orphanPurchaseSnapshot(state) {
+  const {client} = state.options;
+  const original = state.journal.record('purchase');
+  const getBlock = client.getBlock;
+  client.getBlock = async input => {
+    const block = await getBlock(input);
+    return block.number === BigInt(original.block) ? {...block, hash:hash(999)} : block;
+  };
+}
+
+test('an unsigned native draft can release its nonce and a later run can requote', async () => {
+  const state = fixture();
+  await assert.rejects(nativeAcceptance({...state.options, sign:async () => {throw new Error('unsigned');}}), /unsigned/);
+  const first = state.journal.record('purchase');
+  assert.deepEqual(await abandonNativePurchase(state.journal), {reserved:false, releasedNonce:first.nonce});
+  assert.equal((await nativePurchaseDraft(state.journal)).plan, null);
+  assert.deepEqual(await abandonNativePurchase(state.journal), {reserved:false});
+  state.options.client.getTransactionCount = async () => first.nonce + 1;
+  await nativeAcceptance(state.options);
+  assert.equal(state.journal.record('purchase-2').nonce, first.nonce + 1);
+  assert.equal(state.journal.record('purchase-2').value, first.value);
+  await assert.rejects(abandonNativePurchase(state.journal), /signed native purchase/);
+});
+
+test('only an orphaned unsigned plan can requote, within the original price and with an unoccupied nonce', async () => {
+  const state = fixture();
+  const {client} = state.options;
+  await assert.rejects(nativeAcceptance({...state.options, sign:async()=>{throw new Error('Interrupted while unsigned');}}), /while unsigned/);
+  const original = state.journal.record('purchase');
+  let currentPrice = price;
+  let pendingNonce = original.nonce + 1;
+  const multicall = client.multicall;
+  client.multicall = async input => input.contracts[0].functionName === 'PRICE' ? [currentPrice,2n,true] : multicall(input);
+  client.getTransactionCount = async ({blockTag})=>blockTag === 'pending' ? pendingNonce : original.nonce + 1;
+  await assert.rejects(nativeAcceptance(state.options), /administrator nonce changed/);
+  assert.equal(state.journal.has('purchase-superseded'),false);
+  orphanPurchaseSnapshot(state);
+  await assert.rejects(nativeAcceptance({...state.options,readOnly:true}), /has not been signed/);
+  assert.equal(state.journal.has('purchase-superseded'),false);
+  currentPrice = price + 1n;
+  await assert.rejects(nativeAcceptance(state.options), /exceeds the original price/);
+  assert.equal(state.journal.record('purchase-superseded').originalBlockHash,original.blockHash);
+  currentPrice = price - 1n;
+  pendingNonce++;
+  await assert.rejects(nativeAcceptance(state.options), /pending administrator transactions/);
+  assert.equal(state.journal.has('purchase-2'),false);
+  assert.equal(state.journal.has('purchase-signed'),false);
+  pendingNonce--;
+  await nativeAcceptance(state.options);
+  const draft = await nativePurchaseDraft(state.journal);
+  assert.equal(draft.name,'purchase-2');
+  assert.equal(draft.plan.nonce,pendingNonce);
+  assert.equal(draft.plan.value,currentPrice.toString());
+  assert.equal(draft.plan.blockHash,hash(999));
+  assert.deepEqual(state.journal.record('purchase'),original);
+  await validateNativeAttempt(state.journal.record('purchase-signed'),draft.plan);
+  state.finalize();
+  assert.equal((await nativeAcceptance(state.options)).success,true);
+  assert.equal(state.journal.record('purchase-complete').transactionHash,state.journal.record('purchase-signed').hash);
+  assert.deepEqual(state.counts(),{signedCount:1,broadcastCount:1});
+});
+
+test('an orphaned quote block preserves the signed purchase and requires its frozen price before publication', async () => {
+  const state=fixture();
+  await assert.rejects(nativeAcceptance({...state.options,wait:async()=>{throw new Error('Interrupted after signature');}}), /after signature/);
+  const original=state.journal.record('purchase'), signed=state.journal.record('purchase-signed');
+  orphanPurchaseSnapshot(state);
+  const {client}=state.options;
+  const multicall=client.multicall;
+  client.multicall=async input=>input.contracts[0].functionName==='PRICE' ? [price-1n,2n,true] : multicall(input);
+  await assert.rejects(nativeAcceptance(state.options),/native purchase price changed/);
+  assert.deepEqual(await nativePurchaseDraft(state.journal,client,admin),{name:'purchase',plan:original});
+  assert.equal(state.journal.has('purchase-superseded'),false);
+  assert.equal(state.journal.has('purchase-2'),false);
+  assert.deepEqual(state.counts(),{signedCount:1,broadcastCount:0});
+  client.multicall=multicall;
+  await nativeAcceptance(state.options);
+  state.finalize();
+  assert.equal((await nativeAcceptance({...state.options,readOnly:true})).transactionHash,signed.hash);
+  assert.deepEqual(state.journal.record('purchase-signed'),signed);
+  assert.deepEqual(state.journal.record('purchase'),original);
+  assert.deepEqual(state.counts(),{signedCount:1,broadcastCount:1});
 });
 
 test('native verification command fails its exit status until the saved purchase is finalized', async () => {

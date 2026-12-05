@@ -563,3 +563,47 @@ test('ENS supports bounded HTTPS CCIP reads and rejects private gateway targets'
   await assert.rejects(resolveTarotRecipient(env, 'example.eth', signal, { fetch: providerFetch }), /resolve this ENS name/);
   assert.equal(gatewayCalls, 1);
 });
+
+test('a passkey mint waits for canonical consumption during validation and the fresh preparation read', async t => {
+  const f = fixture(t);
+  const saved = {...f.input,passkey:true as const};
+  const finalHash = '0x'+'fc'.repeat(32);
+  const final = {number:'0x63',hash:finalHash,timestamp:ethereumHexQuantity(NOW/1000)};
+  f.state.finalizedBlock = final;
+  f.state.blockOverrides.set('0x63',final);
+  const selector = encodeCall('claimed(uint256)',['uint256'],[saved.tokenId]);
+  let latestClaimed = true;
+  let finalizedClaimed = false;
+  f.beforeRpc(rpc => {
+    const [call,block] = rpc.params as [{data?:string},{blockHash?:string}];
+    if (rpc.method === 'eth_call' && call.data === selector) f.state.claimed = block.blockHash === finalHash ? finalizedClaimed : latestClaimed;
+  });
+  const temporarily = (e: unknown) => e instanceof EthereumApiError && e.code === 'unavailable';
+  await assert.rejects(f.chain.validate(saved),temporarily);
+  await assert.rejects(f.chain.prepare(saved,'4','0'),temporarily);
+  latestClaimed = false;
+  await f.chain.validate(saved);
+  await assert.rejects(f.chain.prepare(saved,'4','0'), /durable authorization/);
+  let stored = '';
+  const prepared = await f.chain.prepare(saved,'4','0',(hash) => { stored = hash; });
+  assert.equal(stored,keccak256(parseTransaction(prepared.rawTransaction as Hex).data!));
+  latestClaimed = finalizedClaimed = true;
+  await assert.rejects(f.chain.prepare(saved,'4','0'), (e:unknown) => e instanceof EthereumApiError && e.code === 'failed-precondition');
+  f.env.ETHEREUM_TAROT_SEPOLIA_ENABLED = 'false';
+  await assert.rejects(f.chain.validate(saved),temporarily);
+  await assert.rejects(f.chain.prepare(saved,'4','0'),temporarily);
+  f.env.ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS = RECIPIENT;
+  await assert.rejects(f.chain.validate(saved),(e:unknown) => e instanceof EthereumApiError && e.code === 'failed-precondition');
+});
+
+test('retired unsigned passkey mints terminate before disabled sponsorship and collection gates',async t => {
+  const f=fixture(t);
+  f.env.ETHEREUM_TAROT_SEPOLIA_ENABLED='false';
+  f.env.ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED='false';
+  f.db.prepare('INSERT INTO dmx_retired_sepolia_deployments VALUES (11155111,?,?,?)').run(CONTRACT,RECIPIENT,NOW);
+  const claim={...f.input,passkey:true as const};
+  const retired=(e:unknown) => e instanceof EthereumApiError && e.code==='failed-precondition' && e.message.includes('retired');
+  await assert.rejects(f.chain.validate(claim),retired);
+  await assert.rejects(f.chain.prepare(claim,'0','0'),retired);
+  assert.equal(f.calls.length,0);
+});

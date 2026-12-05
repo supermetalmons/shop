@@ -440,6 +440,203 @@ Commerce validation is sufficient. Check both wallet and walletless paths,
 refresh while pending, then confirmation in a controlled Sepolia claim before
 using sponsored mainnet claims for live holders.
 
+### Sepolia passkey claims
+
+On `mons.shop/nfc`, **Claim with a passkey** creates or opens a holder-owned Safe.
+Use a synced P-256 credential registered under `mons.shop`. The holder can sign in
+again at `/wallet` and send the card or receipt separately. The first claim is
+saved before Safe deployment and resumes after finality even if the NFC page
+closes. After enrollment the holder confirms the new passkey. On later claims,
+**Claim to this wallet** shows and reuses the signed-in Safe. **Use another passkey**
+lets the holder choose a different wallet. Each transfer requires a new passkey approval.
+The wallet checks current ownership across Sepolia collections and identifies
+historical holdings by collection address. A holder who loses access to their only
+passkey loses access to the Safe.
+
+The Sepolia claim relayer records each direct wallet authorization deadline before the
+API releases its signature. A queued passkey claim waits until a finalized block reaches
+the last deadline for that card and confirms it is still unclaimed. Once the passkey
+reservation wins admission, the relayer fences direct authorizations for that card.
+A temporary pause or an unfinalized competing mint leaves the original passkey claim
+queued with its recipient and request ID. A successful queue submission returns HTTP 202
+and an operation ID. After a reload or a lost response, the NFC page checks that ID
+without sending the card code. It retries the original submission only if the operation
+was never acknowledged and the authenticated lookup reports it missing.
+
+New passkey mint attempts journal the hash and expiry of each authorization before gas
+estimation. A temporary failure leaves at least 15 seconds between attempts to sign the
+same unsigned mint. The relayer separately looks for finalized issuance to the indexed
+Safe. It verifies the canonical collection call, holder, card, receipt, mint events and
+stored calldata hash before attributing a transaction to a request. Earlier signed
+sponsor envelopes also supply a verifiable calldata hash. Inventory and transfers can
+recognize delivery to an indexed holder from finalized claim and mint events even when
+a forwarding contract submitted the mint or the older journal lacks a digest. The
+observer excludes administrator and authorized batch mints covering that card.
+The sponsor's original transaction and nonce retain their own recovery state.
+
+When upgrading from a Worker that issued untracked direct authorizations, drain the old
+direct signing path before enabling passkey minting. Wait for the finalized Sepolia
+timestamp to reach the last possible authorization deadline (up to ten minutes after
+old issuance stopped). Keep the relayer binding configured on the direct signing path
+so subsequent grants participate in the same admission check.
+
+The API stores the Mons account, its public WebAuthn credential and a network-specific
+wallet in OPS D1. The independent account ID and original credential public key can
+authorize a future Solana smart wallet. A new signer needs authorization on each chain.
+
+The NFC page offers passkeys when both `ETHEREUM_SEPOLIA_PASSKEYS_ENABLED` and
+`ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED` are enabled. The Safe sponsor has
+its own Sepolia EOA and durable nonce journal. Configure `ETHEREUM_TAROT_RPC_URL`
+with a Sepolia HTTPS RPC, then run
+`node --import tsx scripts/dmx-sale/allocator.mjs init --safe-sponsor`, followed by `provision --safe-sponsor` and `fund --safe-sponsor`
+with the same runner. Both funding operators, the replacement runner, its native purchase,
+redemption activation and redemption smoke share the Sepolia administrator nonce lock.
+Funding checks signed redemptions in default and custom private operation directories.
+Resume the indicated redemption journal if its nonce is still awaiting finality.
+An unsigned funding draft can be superseded under that lock.
+A signed payment keeps its nonce until reconciled. After a reorganization, an earlier
+signed payment can resume before a later reservation. A new funding round uses the
+higher of the finalized and latest balances to calculate the remaining deficit. If a competing transaction finalized at the same administrator nonce,
+the journal records its hash and closes the displaced round.
+
+If the native acceptance quote block is reorganized before signing, the runner
+retains the old plan and requotes one card under the original price ceiling.
+It checks that the administrator’s latest and pending nonces agree before
+freezing the replacement quote. After signing, it resumes the exact saved
+transaction. Before rebroadcast it verifies the frozen price and simulates the
+purchase. A canonical finalized receipt can be verified even if the quote block
+was reorganized.
+
+If an unsigned native purchase cannot proceed, run `npm run dmx-sale:native-acceptance -- abandon`
+to release its administrator nonce. A later `run` can prepare a fresh purchase within the original price ceiling.
+
+The Safe sponsor reserves at most 0.002 Sepolia ETH per transaction and
+0.02 Sepolia ETH per rolling 24-hour window. The Tarot relayer pays for minting.
+Each transfer approval signs a unique preparation ID. The sponsor admits it
+within five minutes and tracks admitted transfers through finality. A signed-in wallet
+can recover open transfers on another device when it opens or regains focus. It shows the
+transaction link while it waits. The Worker verifies the passkey signature
+locally and simulates the unsigned transfer through the Safe from the sponsor’s address. It reserves
+1,200,000 gas for the signed Safe transaction within the existing fee ceilings.
+The first RPC request carrying that signed approval broadcasts the transaction
+already recorded in the sponsor journal.
+
+Run `npm --prefix onchain/ethereum run build`, `npm run build`, and
+`npm run test:passkeys:browser` for a Chromium/WebAuthn
+test with synthetic NFC codes, two claims, a separate browser session, and an NFT
+transfer on local Anvil. It reads the canonical Safe contracts from Sepolia.
+A live acceptance run consumes a real pair and transfers its card to the controlled
+Sepolia administrator address. Use it only with explicit authorization for that card:
+`npm run test:passkeys:browser -- --live-card TOKEN_ID --manifest PRIVATE_SEPOLIA_MANIFEST`.
+New live journals use `.operations/passkey-safe-sepolia/acceptance-<card>/<chain>-<collection>/`.
+Matching older journals resume in place. Registration and mint requests must match the journal’s collection
+and card. On restart, the runner signs in with the saved credential and observes an admitted mint by request ID.
+Rerunning a completed acceptance checks its
+recorded mint and transfer receipts before opening a browser or unlocking the test credential.
+Before submitting a transfer, the runner checks the signed challenge against the approved NFT, recipient,
+and Safe nonce. It checks the reported mint and transfer hashes against finalized receipts,
+the signed Safe digest and NFT ownership at the transfer block. An interrupted run or
+independently executed approval can also recover those hashes from finalized events.
+For older journals it looks up missing operation records in OPS D1. Legacy receipts without a recorded
+digest require a successful direct Safe call with the exact NFT transfer calldata.
+
+#### Upgrade from untagged passkey transfers
+
+Run the normal API release before publishing the new wallet UI. OPS migration
+0027 checks for unexpired v1 preparations and approvals and installs the v1
+write fences in the same transaction. If there is an active five-minute window,
+the migration stops and the old Worker stays in service. Leave it available for
+holders to finish or resume their approved transfers at `/wallet`, then retry
+the release during a quiet interval. If traffic is continuous, withhold new
+`/api/passkeys/transfer/prepare` requests during the drain while keeping the
+submit and status endpoints available. A previous Worker can submit an outstanding
+approval through the holder's existing authenticated session. The operator has
+no separate submission path under that version. An approval that expires
+before sponsor admission needs fresh holder confirmation after the cutover.
+
+This check also runs when 0026 was applied in an earlier attempt. After 0027,
+old clients must refresh to prepare a transfer. The sponsor keeps observing
+already-admitted transactions through finality. Keep its v2-capable observer
+running if rolling the UI back while tagged transactions are outstanding.
+
+Migration 0030 marks retained older submissions whose approval may have reached
+an RPC before sponsor admission. The upgraded sponsor records those transfer
+hashes and watches the finalized Safe nonce, even when there is no sponsor
+transaction hash. An ordinary unsigned draft can expire normally. Previously
+pruned records cannot be reconstructed from this migration.
+
+Migration 0031 also finds earlier refusals based on a changed Safe nonce. A
+latest-block nonce can change during a reorganization. These approvals stay
+under observation until the finalized chain proves their outcome. During a
+Worker upgrade, the wallet keeps tracking an ambiguous refusal from an older
+sponsor. Migration 0032 preserves a retained authorization if an older Worker
+tries to discard it on that refusal. Migration 0033 also preserves an unexpired
+authorization during a pending or recovery update until the sponsor reports a
+durable transaction hash for the same transfer. A privately checked, unsubmitted
+transfer can close immediately.
+
+Migration 0034 marks earlier unfinalized Sepolia mint records for observation.
+Migration 0035 also picks up records written by older Workers during rollout.
+The scheduler checks them in bounded batches. If the first lookup finds no
+relayer record, it checks again after the ten-minute mint authorization window.
+Holders can read progress while the relayer verifies whether the original mint executed.
+
+Revisit the legacy transfer paths after the new API serves all traffic and its
+rollback window closes. Check the OPS migration ledger, then verify that the
+following count and the sponsor’s unresolved legacy approval count are both zero
+before removing the observers. Keep applied migration files in place.
+
+```sql
+SELECT count(*) AS unresolved_legacy_transfers
+FROM passkey_transfer_intents
+WHERE terminal_result IS NULL AND (approval_tracking IN (1, 3)
+  OR (digest_version = 1 AND (authorization IS NOT NULL OR reconcile_at_ms IS NOT NULL)));
+```
+
+#### Recover a delayed Safe sponsor transaction
+
+The `passkey_safe_sponsor_recovery` Worker event identifies the sponsor, Sepolia nonce,
+original hash, fee rates and maximum cost. A low fee or a missing receipt for ten minutes
+puts the attempt in `recovery-required`. The alarm keeps watching and rebroadcasts when
+fees allow. Inspect unresolved rows in the `PasskeySafeSponsorObject` namespace, named
+object `sepolia`. [Cloudflare Data Studio](https://developers.cloudflare.com/durable-objects/observability/data-studio/)
+
+```sql
+SELECT id, sender, sender_nonce, recovery, tx_hash, approval_tx_hash, fee, checked_ms
+FROM safe_attempts
+WHERE (state IN ('signed','included','reverting') AND recovery IS NOT NULL)
+   OR (state='failed' AND op GLOB 'transfer:*' AND approval_consumed=0)
+ORDER BY sender_nonce LIMIT 32;
+```
+
+Check the original receipt and latest, pending and finalized sponsor nonces on Sepolia.
+If the nonce was mined, allow the alarm to reconcile the canonical winner. To cancel an
+unmined attempt, use the existing sponsor keystore with `cast mktx`. Set chain ID
+11155111, the original nonce, recipient equal to the sponsor, zero value, empty calldata
+and 21,000 gas. Both type-2 fee rates must clear the replacement threshold. Keep
+`21000 × maxFeePerGas` within the original `fee`. Wait if that ceiling is insufficient.
+Verify the decoded fields and recovered sender, then publish the verified signed bytes.
+Check the journal’s `winning_hash` and NFT ownership after finality. The original transaction
+may win the race. A finalized cancellation or revert frees the sponsor nonce. A published
+holder approval remains executable while its Safe nonce is current, including after the
+five-minute sponsor admission deadline. The wallet shows the outstanding approval and
+links to the finalized sponsor transaction. Before approving another transfer at that
+nonce, the holder must acknowledge the outstanding recipient and NFT. Either approval
+can execute first. For a fresh approval to the same recipient at the same Safe nonce,
+the sponsor verifies that the finalized replacement succeeded without calling the Safe
+or collection or emitting logs from either. The holder reviews the earlier approval
+again and signs the new transfer. A paid transfer revert still blocks the same NFT
+and recipient until the Safe nonce advances.
+
+The alarm observes the finalized Safe nonce independently of the sponsor. When it advances,
+the alarm checks the Safe execution and ERC-721 transfer events at the block that consumed
+the nonce. A confirmed transfer links to the transaction that actually executed the approval.
+If another action consumed the nonce, the wallet closes the approval. It includes the
+sponsor receipt link when that receipt has already finalized. An independently settled holder approval
+leaves the sponsor nonce and its fee reservation open until the canonical sponsor winner
+is proved. The alarm stops rebroadcasting spent approvals and continues checking the sponsor
+nonce. Use the cancellation procedure above if its original transaction remains unmined.
+
 ## Private credentials
 
 Codes are random UUIDv4 values. `OPS_DB.tarot_claim_codes` stores only SHA-256
@@ -913,13 +1110,19 @@ Complete the v2-to-v3 replacement and cleanup in one rollout:
    matching signer, all 777 replacement credentials, exact source verification
    for both contracts, and all 777 unclaimed onchain flags without consuming an
    initial pair. Preserve the source v2 manifest and pin until acceptance.
-3. Configure `ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS`,
+3. Before switching contracts, temporarily fence new Sepolia requests to `/ethereum/tarot/prepare`,
+   `/ethereum/tarot/claim`, `/passkeys/claim`, and `/passkeys/claim/submit`, including their
+   storefront `/api` routes. Keep `/passkeys/claim/status` available to holders.
+   Keep the old collection, sponsorship and scheduler enabled while queued work finishes.
+   Check OPS D1 for rows in `passkey_nfc_claims` with the old collection, network `eip155:11155111`,
+   and a non-null `pending_code_hash`. In the Sepolia Tarot relayer, check the old contract's
+   `claim_attempts` using `state='submitting' OR (raw_transaction IS NOT NULL AND finalized=0)`.
+   With the fences active, wait for in-flight requests to finish and repeat both checks.
+   Once both return zero, disable sponsorship and configure
+   `ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS`,
    `ETHEREUM_TAROT_SEPOLIA_DEPLOYMENT_BLOCK`, and the matching signer secret for
    the verified replacement, with `ETHEREUM_TAROT_SEPOLIA_ENABLED=false`.
-   Disable Sepolia sponsorship and drain all signed relayer attempts before
-   changing the active deployment or retiring its credentials. Pending relayer
-   transactions must reach a canonical receipt; retain their nonce records until
-   that is verified.
+   Retain the old nonce records for recovery.
    Deploy this retirement-aware API configuration with `npm run deploy:api` to
    stop issuing old-contract authorizations while replacement claims remain
    disabled.
@@ -940,7 +1143,9 @@ Complete the v2-to-v3 replacement and cleanup in one rollout:
 6. After live acceptance, insert the immutable old-to-new marker in
    `dmx_retired_sepolia_deployments`. The OPS triggers fence old-scope credential
    inserts and updates, and the API rejects the retired scope. Leave that marker
-   permanently; changing configuration back is not a rollback. Keep the existing
+   permanently. The scheduler uses this marker to close any leftover old-scope mint reservations
+   even while new sponsorship is disabled. It preserves the indices for claims already admitted.
+   Keep the existing
    v1-to-v2 retirement marker unchanged and append the v2-to-v3 marker. Stop
    superseded credential tooling before removing its files.
 7. Delete only the superseded v2 contract's `tarot_claim_codes` rows. Remove its

@@ -6,6 +6,21 @@ type OpsExpiryCleanupStatement = {
 };
 
 export const OPS_EXPIRY_CLEANUP_STATEMENTS = {
+  passkeyChallenges: {
+    tableName: 'passkey_challenges', indexName: 'passkey_challenges_expiry', limit: 500,
+    sql: `DELETE FROM passkey_challenges WHERE rowid IN (
+      SELECT rowid FROM passkey_challenges WHERE expires_at_ms <= ? ORDER BY expires_at_ms, rowid LIMIT ?)`,
+  },
+  passkeySessions: {
+    tableName: 'passkey_sessions', indexName: 'passkey_sessions_expiry', limit: 500,
+    sql: `DELETE FROM passkey_sessions WHERE rowid IN (
+      SELECT rowid FROM passkey_sessions WHERE expires_at_ms <= ? ORDER BY expires_at_ms, rowid LIMIT ?)`,
+  },
+  passkeyTransfers: {
+    tableName: 'passkey_transfer_intents', indexName: 'passkey_transfer_intents_expiry', limit: 500,
+    sql: `DELETE FROM passkey_transfer_intents WHERE rowid IN (
+      SELECT rowid FROM passkey_transfer_intents WHERE expires_at_ms <= ? ORDER BY expires_at_ms, rowid LIMIT ?)`,
+  },
   ethereumAuthSessions: {
     tableName: 'ethereum_auth_sessions',
     indexName: 'ethereum_auth_sessions_expiry',

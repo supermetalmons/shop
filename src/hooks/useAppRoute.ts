@@ -18,6 +18,7 @@ const routesEqual = (a: ResolvedAppRoute, b: ResolvedAppRoute): boolean =>
   a.ethereumClaimCode === b.ethereumClaimCode &&
   a.checkoutId === b.checkoutId &&
   a.checkoutSearch === b.checkoutSearch &&
+  a.expectedPasskeyWallet === b.expectedPasskeyWallet &&
   a.ethereumCheckoutReturnId === b.ethereumCheckoutReturnId;
 
 function resolveCurrentRoute(): ResolvedAppRoute {

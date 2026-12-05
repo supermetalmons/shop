@@ -903,3 +903,127 @@ test('scope status cannot hide an unresolved signed claim behind a newer unsigne
   assert.match(limited.error!, /wallet/);
   assert.deepEqual(restarted.status({ ...input(2, 1), requestId: requestId(2) }), historical);
 });
+
+test('passkey mint admission keeps its reservation through restart, fences stale writers, and retries transient signing failure', async t => {
+  const f = fixture(t);
+  const selected = {...input(1), chainId:11155111 as const, passkey:true as const};
+  assert.equal(f.relayer.reservePasskey(selected), null);
+  const reopened = f.reopen();
+  assert.equal(reopened.reservePasskey(selected), null);
+  assert.throws(() => f.db.prepare(`INSERT INTO claim_attempts(chain_id,contract_address,token_id,request_id,recipient,code_hash,state,created_at_ms,updated_at_ms)
+    VALUES(?,?,?,?,?,?,'submitting',0,0)`).run(selected.chainId,selected.contractAddress,selected.tokenId,requestId(2),OTHER,selected.codeHash), /queued/);
+  assert.throws(() => f.db.prepare('INSERT INTO claim_rejections(request_id,chain_id,contract_address,token_id,code_hash,failure,created_at_ms) VALUES(?,?,?,?,?,?,?)')
+    .run(selected.requestId,selected.chainId,selected.contractAddress,selected.tokenId,selected.codeHash,'{}',0), /queued/);
+  const refusal = f.store.reject({...selected, failure:{code:'unavailable',message:'Ordinary preflight failed'}}, f.now());
+  assert.ok('rejection' in refusal);
+  assert.equal(f.store.reservedPasskey(selected)?.requestId, selected.requestId);
+  f.failPrepare(new EthereumApiError('unavailable','RPC temporarily unavailable'));
+  const admitted = await reopened.claim(selected);
+  assert.equal(admitted.state,'submitting');
+  assert.equal(admitted.transactionHash,null);
+  assert.equal(f.store.reservedPasskey(selected),null);
+  f.failPrepare(null);
+  await f.reopen().claim(selected);
+  assert.equal(f.store.status(selected)?.state,'submitting');
+  f.advance(14_999);
+  await f.reopen().tick();
+  assert.equal(f.store.status(selected)?.state,'submitting');
+  f.advance(1);
+  await f.reopen().tick();
+  assert.equal(f.store.status(selected)?.state,'pending');
+  assert.equal(f.sent.length,1);
+});
+
+test('sponsor recovery preserves an unsigned legacy passkey mint until signing can resume', async t => {
+  const f = fixture(t);
+  const blocked = {...input(1), chainId:11155111 as const};
+  const holder = {...input(2), chainId:11155111 as const};
+  const external = {...input(3), chainId:11155111 as const};
+  const pending = await f.relayer.claim(blocked);
+  const signed = f.store.status(blocked)!;
+  f.store.settle(signed.id, 'recovery-required', 'Waiting for the sponsor', f.now());
+  const saved = f.store.admit(holder, f.now());
+  f.store.admit(external, f.now());
+  f.chain.indexedPasskey = async attempt => attempt.requestId === holder.requestId;
+  await f.reopen().tick();
+  assert.equal(f.store.get(saved.id).passkey, true);
+  assert.equal(f.store.get(saved.id).state, 'submitting');
+  assert.equal(f.store.hasMintCheck(saved.id), true);
+  assert.equal(f.store.status(external)?.state, 'failed');
+  f.receipts.set(pending.transactionHash!, observation('confirmed'));
+  f.advance(15_000);
+  await f.reopen().tick();
+  assert.equal(f.store.get(saved.id).state, 'pending');
+});
+
+test('a slow deferred passkey mint gives another unsigned claim the next signing window after eviction', async t => {
+  const f = fixture(t);
+  const deferred = {...input(1),chainId:11155111 as const,passkey:true as const};
+  const ready = {...input(2),chainId:11155111 as const};
+  f.relayer.reservePasskey(deferred);
+  f.store.admit(deferred,f.now());
+  f.store.admit(ready,f.now());
+  f.chain.validate = async value => {
+    if (value.requestId === deferred.requestId) {
+      f.advance(21_000);
+      throw new EthereumApiError('unavailable','Waiting for finality');
+    }
+  };
+  await f.relayer.tick();
+  assert.equal(f.sent.length,0);
+  await f.reopen().tick();
+  assert.equal(f.sent.length,1);
+  assert.equal(f.sent[0].requestId,ready.requestId);
+  assert.equal(f.relayer.status(deferred)?.state,'submitting');
+});
+
+for (const sponsorSigned of [true,false]) test(`finalized holder mint survives a separate sponsor outcome (signed=${sponsorSigned})`, async t => {
+  const f = fixture(t);
+  const selected = {...input(1), chainId:11155111 as const, passkey:true as const};
+  const hash = '0x'+'a1'.repeat(32), alt = '0x'+'b2'.repeat(32), blockHash = '0x'+'c3'.repeat(32);
+  assert.equal(f.relayer.reservePasskey(selected),null);
+  f.chain.prepare = async (candidate, nonce, _outstanding, save) => {
+    save!(hash,Math.floor(f.now()/1000)+600);
+    if (!sponsorSigned) throw new EthereumApiError('unavailable','Provider stopped after preflight');
+    return f.signed(candidate,nonce);
+  };
+  f.chain.observeMint = async () => ({kind:'executed',execution:{transactionHash:alt,calldataHash:hash,blockNumber:111,blockHash}});
+  const original = await f.relayer.claim(selected);
+  const originalNonce = f.store.account()?.nextNonce;
+  const restarted = f.reopen();
+  await restarted.observeMints();
+  const result = restarted.status(selected)!;
+  assert.deepEqual({...result,revision:0},{requestId:selected.requestId,recipient:selected.recipient,state:'confirmed',finalized:true,transactionHash:alt,revision:0});
+  assert.equal(f.store.account()?.nextNonce,originalNonce);
+  if (sponsorSigned) {
+    f.receipts.set(original.transactionHash!,observation('failed',true,112));
+    f.advance(16_000); await restarted.tick();
+    const observed = f.store.status(selected)!;
+    assert.equal(observed.state,'failed');
+    assert.equal(observed.finalized,true);
+    assert.equal(restarted.status(selected)?.transactionHash,alt);
+  } else {
+    f.advance(16_000); await restarted.tick();
+    assert.equal(f.sent.length,0);
+    assert.equal(restarted.status(selected)?.state,'confirmed');
+  }
+});
+
+test('exact attribution requires frozen calldata while new and historical holder evidence is retained without it', async t => {
+  const f = fixture(t);
+  const selected = {...input(1),chainId:11155111 as const,passkey:true as const};
+  const old = {...input(2),chainId:11155111 as const};
+  f.relayer.reservePasskey(selected);
+  const current = f.store.admit(selected,f.now());
+  const legacy = f.store.admit(old,f.now());
+  f.store.saveMintAuthorization(current.id,'0x'+'12'.repeat(32),f.now()/1000+600,f.now());
+  f.store.watchIndexedMint(legacy.id,f.now());
+  f.chain.observeMint = async () => ({kind:'executed',execution:{transactionHash:'0x'+'34'.repeat(32),
+    calldataHash:'0x'+'56'.repeat(32),blockNumber:111,blockHash:'0x'+'78'.repeat(32)}});
+  await f.reopen().observeMints();
+  assert.equal(f.relayer.status(selected)?.state,'submitting');
+  assert.equal(f.relayer.status(old)?.state,'submitting');
+  assert.equal(f.store.holderMint(current.id),'0x'+'34'.repeat(32));
+  assert.equal(f.store.holderMint(legacy.id),'0x'+'34'.repeat(32));
+  assert.equal(f.store.get(legacy.id).signed,null);
+});

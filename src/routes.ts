@@ -59,6 +59,7 @@ type AppRouteKind =
   | 'upcoming'
   | 'claim'
   | 'nfc'
+  | 'passkey-wallet'
   | 'fulfillment'
   | 'notify'
   | 'direct-payment'
@@ -80,6 +81,7 @@ export type ResolvedAppRoute = {
   ethereumClaimCode?: string;
   checkoutId?: string;
   checkoutSearch?: string;
+  expectedPasskeyWallet?: string;
   ethereumCheckoutReturnId?: string;
 };
 
@@ -121,6 +123,11 @@ export function resolveAppRoute(location: AppRouteLocation, savedNfcCode?: (toke
     return createRoute('claim', '/', null, {
       claimDeepLinkCode: new URLSearchParams(search).get('code') ?? '',
     });
+  }
+
+  if (requestedPath === '/wallet') {
+    const expectedWallet = new URLSearchParams(hash.slice(1)).get('wallet');
+    return createRoute('passkey-wallet', requestedPath, null, expectedWallet === null ? {} : { expectedPasskeyWallet: expectedWallet });
   }
 
   if (requestedPath === '/nfc') {

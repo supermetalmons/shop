@@ -1,4 +1,4 @@
-import { encodeCall } from './abi.ts';
+import { decodeReturn, encodeCall } from './abi.ts';
 import type { EthereumPreparedTransaction } from './api.ts';
 import { normalizeEthereumAddress } from './protocol.ts';
 import { DMX_RECEIPT_OFFSET } from './dmx.ts';
@@ -39,8 +39,16 @@ export type TarotBackendClaim = {
 export type TarotClaimResponse = {
   tokenId: number; receiptTokenId: number; backendClaim: TarotBackendClaim;
 };
+export type PasskeyClaimOperation = {
+  operationId: string; tokenId: number; receiptTokenId: number; wallet: string; collection: string;
+} & (
+  | {state:'queued'; message?:string; recoveryRequired?:true}
+  | {state:'admitted'; backendClaim:TarotBackendClaim}
+  | {state:'rejected'; error:{code:string; message:string; sponsorshipExhausted?:true}}
+);
 export type TarotFinalizedState = { blockNumber: number; blockHash: string; timestamp: number; claimed: boolean };
 export type TarotStatus = {
+  passkeyEnabled?: boolean;
   saleFence?: import('./dmxSepoliaClaimFence.ts').DmxClaimFenceReadiness;
   config: TarotConfig; tokenId: number; receiptTokenId: number; claimed: boolean;
   observedBlock: number; observedTimestamp: number; blockHash: string;
@@ -98,6 +106,16 @@ export function resolveTarotConfig(input: {
 export function encodeTarotClaim(tokenId: number, deadline: number, signature: string): string {
   if (!isTarotTokenId(tokenId)) throw new Error('Invalid Tarot card ID');
   return encodeCall(TAROT_CLAIM_FUNCTION, ['uint256', 'uint256', 'bytes'], [tokenId, deadline, signature]);
+}
+
+export function isTarotClaimToInput(data: unknown, recipient: string, tokenId: number): boolean {
+  if (typeof data !== 'string' || !/^0x[0-9a-f]+$/i.test(data)) return false;
+  try {
+    const [wallet, card, deadline, signature] = decodeReturn(['address','uint256','uint256','bytes'], '0x' + data.slice(10));
+    return wallet === recipient.toLowerCase() && card === BigInt(tokenId) && typeof deadline === 'bigint' &&
+      deadline <= BigInt(Number.MAX_SAFE_INTEGER) && typeof signature === 'string' && /^0x[0-9a-f]{130}$/i.test(signature) &&
+      data.toLowerCase() === encodeTarotClaimTo(recipient,tokenId,Number(deadline),signature).toLowerCase();
+  } catch { return false; }
 }
 
 export function encodeTarotClaimTo(recipient: string, tokenId: number, deadline: number, signature: string): string {

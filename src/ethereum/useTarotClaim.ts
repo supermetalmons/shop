@@ -1,3 +1,4 @@
+import { abortScope } from '../lib/abortScope';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TarotConfig, TarotFinalizedState, TarotRequest, TarotStatus } from '../../shared/ethereum/tarot';
 import { tarotChainId } from '../../shared/ethereum/tarot';
@@ -412,7 +413,8 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
     const operation = ethereumOperation(() => latest.current.identity === identity && !controller.signal.aborted &&
       !wait.controller.signal.aborted && deployment.current === wait.scope
       ? latest.current.wallet : { address: null, provider: null }, config);
-    const signal = AbortSignal.any([controller.signal, operation.signal, wait.controller.signal]);
+    const scope = abortScope([controller.signal, operation.signal, wait.controller.signal]);
+    const { signal } = scope;
     try {
       await abortableEthereumOperation(operation.ensureNetwork(), signal);
       signal.throwIfAborted();
@@ -471,13 +473,14 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
       return false;
     } finally {
       if (walletWait.current === wait) walletWait.current = null;
+      scope.dispose();
       operation.dispose();
     }
   };
 
   const coolingDown = retryDeadline !== null && retryDeadline > Date.now();
   const backend = useTarotBackendClaim({ request, status: currentStatus, wallet, suspended,
-    blocked: Boolean(awaitingClaim || currentStatus?.claimed || coolingDown || state.loading), refresh, reportError: recordError });
+    blocked: Boolean(awaitingClaim || currentStatus?.claimed || coolingDown), refreshing: state.loading, refresh, reportError: recordError });
   const action = useEthereumWalletAction({
     wallet, config: currentStatus?.config, blocked: Boolean(awaitingClaim || currentStatus?.claimed || coolingDown || backend.pending), suspended,
     loadError: !currentStatus ? state.error : null,
@@ -503,9 +506,9 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
     claim: () => backend.claim(action.start), cancel: action.cancel, connecting: action.connecting || backend.discovering,
     pending: !currentStatus?.claimed && (awaitingClaim || action.pending || backend.pending || backend.discovering),
     submitted: !currentStatus?.claimed && (backend.pending || Boolean(awaitingClaim && (!action.pending || pending?.transactionHash !== null))),
-    recipientForm: backend.formVisible, recipient: backend.recipient, setRecipient: backend.setRecipient,
+    recipientForm: backend.formVisible, closeRecipient: backend.closeRecipient, recipient: backend.recipient, setRecipient: backend.setRecipient,
     recipientValid: backend.recipientValid, submitRecipient: backend.submitRecipient, recipientError: backend.error,
-    backendPending: backend.pending,
+    submitPasskey: backend.submitPasskey, resumePasskey: backend.resumePasskey, reauthenticationWallet: backend.reauthenticationWallet, walletProgress: backend.walletProgress, passkeyAvailable: backend.passkeyAvailable, claimedPasskeyWallet: backend.claimedPasskeyWallet, backendPending: backend.pending,
     transactionUrl: backend.transactionHash && currentStatus ? `${currentStatus.config.explorerUrl}/tx/${backend.transactionHash}` : null,
     refresh };
 }

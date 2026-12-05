@@ -241,7 +241,7 @@ export async function inspectAttempts(client, attempts, address) {
 }
 
 export async function waitForWinner(client, attempts, {address, timeoutMs = 180_000, pollMs = 5_000,
-  now = Date.now, sleep = delay, allowBroadcast = true, beforeBroadcast, chainId = 11155111}) {
+  now = Date.now, sleep = delay, allowBroadcast = true, allowReverted = false, beforeBroadcast, chainId = 11155111}) {
   assert.ok(chainId === 1 || chainId === 11155111, 'Unsupported release chain');
   const until = now() + timeoutMs;
   const newest = attempts.at(-1);
@@ -250,7 +250,7 @@ export async function waitForWinner(client, attempts, {address, timeoutMs = 180_
   for (;;) {
     const status = await inspectAttempts(client, attempts, address);
     if (status.winner?.confirmed) {
-      assert.equal(status.winner.receipt.status, '0x1', 'Canonical release transaction reverted; reconcile the consumed nonce');
+      if (!allowReverted) assert.equal(status.winner.receipt.status, '0x1', 'Canonical release transaction reverted; reconcile the consumed nonce');
       return status.winner;
     }
     if (now() >= until) {

@@ -309,7 +309,22 @@ test('ops D1 migrations preserve historical controls and receipt-transfer limits
       '0021_ethereum_dmx_auth.sql',
       '0022_ethereum_profile_networks.sql',
       '0023_dmx_mainnet_storefront.sql',
+      '0024_passkey_wallets.sql',
+      '0025_passkey_wallet_claim_inventory.sql',
+      '0026_passkey_recovery.sql',
+      '0027_passkey_v1_cutover.sql',
+      '0028_passkey_nfc_mint_intents.sql',
+      '0029_recheck_passkey_transfer_failures.sql',
+      '0030_passkey_private_preflight.sql',
+      '0031_passkey_historical_refusals.sql',
+      '0032_keep_historical_passkey_authorization.sql',
+      '0033_passkey_historical_admission.sql',
+      '0034_passkey_operation_indexes.sql',
+      '0035_track_legacy_mint_writes.sql',
     ]);
+    await assert.rejects(env.OPS_DB.prepare(`INSERT INTO passkey_transfer_intents
+      (intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,deadline_ms)
+      VALUES ('stale','retired','eip155:11155111','collection',6,'recipient','0','hash',0)`).run(), /Refresh the wallet/);
     await assertDmxSepoliaRetirementPersistence(env.OPS_DB);
     await assertDmxMainnetActivationPersistence(env.OPS_DB);
     await assertEthereumProfilePersistence(env.OPS_DB);

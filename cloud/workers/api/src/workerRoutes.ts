@@ -34,6 +34,7 @@ import { profileRoutes } from './workerRoutes/profile.js';
 import { staffRoutes } from './workerRoutes/staff.js';
 import { ethereumRoutes } from './ethereumRoutes.js';
 import { pre111kRoutes } from './pre111kRoutes.js';
+import { passkeyRoutes } from './passkeyRoutes.js';
 import { tarotRoutes } from './tarotRoutes.js';
 import { dmxSaleRoutes } from './dmxSale.js';
 import { dmxRedemptionRoutes } from './dmxRedemptionRoutes.js';
@@ -55,6 +56,7 @@ const EXACT_ROUTE_ENTRIES: readonly ExactWorkerRoute[] = [
   ...ethereumRoutes,
   ...pre111kRoutes,
   ...tarotRoutes,
+  ...passkeyRoutes,
   ...dmxSaleRoutes,
   ...dmxRedemptionRoutes,
 ];

@@ -6,6 +6,8 @@ import { reconcilePendingReadyToShipNotifications } from './readyToShipNotificat
 import { cleanupExpiredReceiptTransferRateLimitBuckets } from './receiptTransferRateLimit.js';
 import { cleanupExpiredStaffAuthState } from './staffWalletAuth.js';
 import { cleanupExpiredMiNoteAuthState } from './miNoteAuth.js';
+import { reconcilePasskeyMints, reconcilePasskeyTransfers } from './passkeyWallet.js';
+import { cleanupExpiredOpsRecords } from './opsExpiryCleanup.js';
 import { cleanupEthereumAuth } from './ethereumAuth.js';
 import { reconcileStaleStripeFulfillments } from './stripeCheckoutReconciliation.js';
 import { reconcilePendingStripeTerminalNotifications } from './stripeCheckout/notificationReconciliation.js';
@@ -34,11 +36,12 @@ export type ScheduledReconcilers = {
   preorders: typeof reconcilePendingPreorders;
   ethereum: typeof reconcileEthereum111k;
   dmxRedemptions: typeof reconcileDmxRedemptions;
+  passkeyMints: typeof reconcilePasskeyMints;
   ethereumReveal: typeof reconcileEthereumReveals;
 };
 
 async function cleanupScheduledOpsState(
-  env: Pick<Env, 'OPS_DB'>,
+  env: Pick<Env, 'OPS_DB' | 'PASSKEY_SAFE_SPONSOR'>,
   signal: AbortSignal,
   options: ReconciliationOptions = {},
 ): Promise<ReconciliationResult> {
@@ -100,6 +103,12 @@ async function cleanupScheduledOpsState(
       }
       return result.limitReached && result.hasMore;
     },
+    async function cleanupPasskeyState() {
+      const now = Date.now();
+      const result = await cleanupExpiredOpsRecords(env.OPS_DB, ['passkeyChallenges', 'passkeySessions', 'passkeyTransfers'], now);
+      const backlog = await reconcilePasskeyTransfers(env, now, signal);
+      return backlog || result.limitReached && result.hasMore;
+    },
     async function cleanupEthereumAuthState() {
       const result = await cleanupEthereumAuth(env.OPS_DB, Date.now());
       if (result.challengesDeleted > 0 || result.sessionsDeleted > 0) {
@@ -147,6 +156,7 @@ const defaultScheduledReconcilers: ScheduledReconcilers = {
   preorders: reconcilePendingPreorders,
   ethereum: reconcileEthereum111k,
   dmxRedemptions: reconcileDmxRedemptions,
+  passkeyMints: reconcilePasskeyMints,
   ethereumReveal: reconcileEthereumReveals,
 };
 
@@ -216,6 +226,7 @@ async function runScheduledCommerceReconciliations(
     runScheduledJob('preorders', (onResult) => reconcilers.preorders(env, signal, { onResult })),
     runScheduledJob('ethereum', (onResult) => reconcilers.ethereum(env, signal, { onResult })),
     runScheduledJob('dmxRedemptions', (onResult) => reconcilers.dmxRedemptions(env, signal, { onResult })),
+    runScheduledJob('passkeyMints', (onResult) => reconcilers.passkeyMints(env, signal, { onResult })),
   ]);
   return results.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
 }

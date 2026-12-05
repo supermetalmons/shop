@@ -168,3 +168,37 @@ button.wallet-adapter-modal-button-close:hover {
     background: rgba(255, 255, 255, 0.08) !important;
   }
 }
+
+.passkey-wallet {
+  width: min(580px, 100%);
+  margin: 32px auto;
+  display: grid;
+  gap: 28px;
+}
+.passkey-wallet :is(h1, h2, p, dl, dd) { margin: 0; }
+.passkey-wallet section, .passkey-transfer form, .passkey-login { display: grid; gap: 12px; }
+.passkey-section-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.passkey-section-head h1 { font-size: clamp(28px, 6vw, 40px); letter-spacing: -.035em; }
+.passkey-wallet h2 { font-size: 21px; }
+.passkey-network, .passkey-transfer dt { font-size: 14px; opacity: .75; }
+.passkey-address { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.passkey-wallet a { color: var(--fg); }
+.passkey-assets { display: grid; gap: 4px; padding: 0; margin: 0; list-style: none; }
+.passkey-assets li {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 18%, transparent);
+}
+.passkey-assets img { width: 52px; height: 64px; object-fit: contain; }
+.passkey-transfer { border-top: 1px solid currentColor; padding-top: 20px; }
+.passkey-transfer dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 16px; }
+.passkey-transfer label { display: grid; gap: 8px; }
+.passkey-transfer input { min-width: 0; width: 100%; min-height: 44px; font-size: 16px; }
+.passkey-transfer button, .passkey-login button { min-height: 44px; }
+
+.passkey-collection { display: block; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+
+.passkey-holdings:not([hidden]) { display: grid; gap: 28px; }
