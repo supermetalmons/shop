@@ -17,27 +17,35 @@ import { queryRemoteOpsD1 } from '../shared/opsD1Maintenance.ts';
 import { sqlString } from '../shared/commerceD1Maintenance.ts';
 import { writeDurableFile } from '../shared/durableFile.ts';
 import { finalizedNfcTransfer, observeSubmittedTransfer, verifiedTransferReceipt } from './finalized-transfer.mjs';
+import { authenticatorKeychain } from './authenticator-keychain.mjs';
 
 const origin = 'https://mons.shop';
 const nft = parseAbi([
   'function ownerOf(uint256) view returns (address)',
   'function claimed(uint256) view returns (bool)'
 ]);
-const args = parseArgs({ options: { 'live-card': { type: 'string' }, manifest: { type: 'string' }, 'mainnet-local':{type:'boolean'} } }).values;
+const args = parseArgs({ options: { 'live-card': { type: 'string' }, manifest: { type: 'string' }, 'mainnet-local':{type:'boolean'},
+  'keychain-service': { type: 'string' }, 'keychain-account': { type: 'string' } } }).values;
 const live = args['live-card'] !== undefined;
 assert.ok(!(live && args['mainnet-local']), '--mainnet-local cannot be combined with --live-card');
+const suppliedKeychain = args['keychain-service'] !== undefined || args['keychain-account'] !== undefined
+  ? { service: args['keychain-service'], account: args['keychain-account'] } : undefined;
+assert.ok(!suppliedKeychain || live, 'Keychain references are only used with --live-card');
+authenticatorKeychain(null, suppliedKeychain);
 const chain = args['mainnet-local'] ? mainnet : sepolia;
 const chainId = chain.id;
 const testnet = chainId === sepolia.id;
 const credential = { current: null };
 let encryptionKey;
 let salt;
+let keychain;
 function openCredentialStore(filename) {
   const saved = existsSync(filename) ? JSON.parse(readFileSync(filename)) : null;
+  keychain = authenticatorKeychain(saved, suppliedKeychain);
   salt = saved ? Buffer.from(saved.salt, 'base64') : randomBytes(16);
   const pw = spawnSync(
     'security',
-    ['find-generic-password', '-s', 'mons.shop.111k.sepolia.keystore', '-a', 'mons-shop-111k-sepolia-deployer', '-w'],
+    ['find-generic-password', '-s', keychain.service, '-a', keychain.account, '-w'],
     { stdio: ['ignore', 'pipe', 'ignore'] }
   );
   assert.ok(pw.status === 0 && pw.stdout.length > 1, 'Cannot open the test authenticator keystore');
@@ -69,6 +77,7 @@ function saveCredential(next, filename) {
     mode: 'replace',
     verificationMessage: 'Could not save the test passkey backup',
     source: JSON.stringify({
+      keychain,
       salt: salt.toString('base64'),
       iv: iv.toString('base64'),
       tag: cipher.getAuthTag().toString('base64'),

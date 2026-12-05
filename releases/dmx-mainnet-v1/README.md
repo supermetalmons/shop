@@ -19,6 +19,20 @@ The launch API version was `cf7c7986-b2f3-4fd7-b35b-c36544309770`. Acceptance ve
 
 Validation passed 93 contract tests, 88 deployment/source-verification tests, 32 mainnet credential tests, 231 Tarot/NFC frontend tests, nine gas benchmarks, both local E2E flows, all 2,341 media checks, the production build, and the strict browser credential-leak scan. [Validation](validation.json) · [Completion](completion-verification.json)
 
+## Mainnet passkey wallets
+
+On **6 December 2026 (Asia/Yerevan)**, passkey claiming and wallets were enabled
+for this same collection and its existing NFC links. Mainnet wallets open at
+`/wallet?network=mainnet`. Each wallet retains one synced passkey owner, without
+a recovery owner or owner-rotation flow.
+
+Safe sponsorship uses the existing shared Tarot payer, capped at **0.002 ETH
+per transaction** and **0.02 ETH per rolling 24 hours**. No new sponsor key or
+funding top-up was required. Mainnet contract checks, gas simulations and the
+old-authorization drain passed. Live Sepolia claiming, fresh-session sign-in
+and transfer were verified through finality. Mainnet acceptance used read-only
+checks and consumed no NFTs. [Aggregate rollout verification](passkey-rollout.json)
+
 ## Disable and resume
 
 These global controls do not clear the per-ID revocations recorded above.

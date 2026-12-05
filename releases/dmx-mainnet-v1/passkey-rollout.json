@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "status": "complete",
+  "releaseDate": "2026-12-06",
+  "timezone": "Asia/Yerevan",
+  "implementationCommit": "0283b691fde5fc54b92dbb7379d5bd5113a0282e",
+  "application": {
+    "apiVersion": "01073a4b-30d6-44fc-b4de-843c015811d3",
+    "frontendVersion": "2429e863-cecb-427c-9235-ca72b131d11c",
+    "mainnetPasskeysEnabled": true,
+    "sepoliaPasskeysEnabled": true
+  },
+  "safeSponsorship": {
+    "sharedTarotPayer": true,
+    "newSponsorKey": false,
+    "fundingTopUp": false,
+    "maximumTransactionFeeWei": "2000000000000000",
+    "rolling24HourBudgetWei": "20000000000000000"
+  },
+  "ownershipPolicy": "single-synced-passkey",
+  "mainnetAuthorizationDrain": {
+    "verified": true,
+    "requiredFinalizedTimestamp": 1796503803,
+    "finalizedBlock": 26566485,
+    "finalizedTimestamp": 1796503895,
+    "blockHash": "0x7a5dc53af88cd03ed0b9efa19ae91321338088071354ef8f2988370cf05d0c22"
+  },
+  "validation": {
+    "apiTestsPassed": 4330,
+    "nativeRuntimeTestsPassed": 104,
+    "acceptanceKeychainTestsPassed": 4,
+    "mainnetContractChecks": "passed",
+    "mainnetGasSimulations": "passed",
+    "routineCommerceReadiness": "passed"
+  },
+  "liveAcceptance": {
+    "chainId": 11155111,
+    "claims": 1,
+    "transfers": 1,
+    "freshSessionSignIn": true,
+    "canonicalFinalityVerified": true,
+    "canonicalRecheck": "passed",
+    "transferProofVersion": 2
+  },
+  "mainnetSmoke": {
+    "readOnly": true,
+    "status": "passed",
+    "checksPassed": 13,
+    "selectedCardRemainedUnissued": true,
+    "credentialCeremonies": 0,
+    "transactionsBroadcast": 0,
+    "nftsConsumed": 0
+  },
+  "scheduler": {
+    "workerVersionId": "01073a4b-30d6-44fc-b4de-843c015811d3",
+    "scheduledTimeMs": 1796506807000,
+    "invocationOutcome": "ok",
+    "exceptionCount": 0,
+    "jobsSucceeded": 13,
+    "failedJobs": 0
+  },
+  "completedAt": "2026-12-05T21:40:44.287Z"
+}

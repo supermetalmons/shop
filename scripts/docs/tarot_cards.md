@@ -528,6 +528,11 @@ transfer on local Anvil. It reads the canonical Safe contracts from Sepolia.
 A live acceptance run consumes a real pair and transfers its card to the controlled
 Sepolia administrator address. Use it only with explicit authorization for that card:
 `npm run test:passkeys:browser -- --live-card TOKEN_ID --manifest PRIVATE_SEPOLIA_MANIFEST`.
+For a new run with a dedicated test-authenticator Keychain entry, append both
+`--keychain-service SERVICE --keychain-account ACCOUNT`. The encrypted credential
+envelope saves that reference for resume. Existing envelopes use their saved
+reference; older envelopes retain the original Sepolia deployer Keychain reference.
+Conflicting flags are rejected without replacing the saved credential.
 New live journals use `.operations/passkey-safe-sepolia/acceptance-<card>/<chain>-<collection>/`.
 Matching older journals resume in place. Registration and mint requests must match the journal’s collection
 and card. On restart, the runner signs in with the saved credential and observes an admitted mint by request ID.
@@ -540,9 +545,10 @@ independently executed approval can also recover those hashes from finalized eve
 For older journals it looks up missing operation records in OPS D1. Legacy receipts without a recorded
 digest require a successful direct Safe call with the exact NFT transfer calldata.
 
-### Mainnet passkey support (disabled)
+### Mainnet passkey support
 
-`ETHEREUM_MAINNET_PASSKEYS_ENABLED` defaults to `false`. Mainnet and Sepolia use
+`ETHEREUM_MAINNET_PASSKEYS_ENABLED` must be `true` to admit new mainnet passkey
+operations. A missing or false flag disables admission. Mainnet and Sepolia use
 separate immutable Safe profiles, sponsor objects, wallet records, signing
 domains, mint reservations and recovery queries. Existing requests that omit a
 network remain Sepolia requests. Mainnet requests explicitly carry `chainId: 1`;

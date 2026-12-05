@@ -17,9 +17,9 @@ const key = {x:`0x${'55'.repeat(32)}`,y:`0x${'66'.repeat(32)}`};
 const requestId = '11111111-1111-4111-8111-111111111111';
 const hash = (n:number) => `0x${n.toString(16).padStart(64,'0')}` as Hex;
 
-test('checked-in configuration keeps mainnet passkeys disabled and preserves Sepolia enablement',()=>{
+test('checked-in configuration enables both passkey networks without a separate mainnet sponsor',()=>{
   const config=JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc','utf8'));
-  assert.equal(config.vars.ETHEREUM_MAINNET_PASSKEYS_ENABLED,'false');
+  assert.equal(config.vars.ETHEREUM_MAINNET_PASSKEYS_ENABLED,'true');
   assert.equal(config.vars.ETHEREUM_SEPOLIA_PASSKEYS_ENABLED,'true');
   assert.equal(JSON.stringify(config).includes('PASSKEY_SAFE_MAINNET_SPONSOR_SECRET'),false);
 });
