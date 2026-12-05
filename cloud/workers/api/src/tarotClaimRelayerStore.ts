@@ -28,6 +28,12 @@ const saleTrigger = `CREATE TRIGGER ${triggerName} BEFORE UPDATE OF raw_transact
       OR substr(NEW.paid_allocation_order_id, 1, 2) <> '0x' OR substr(NEW.paid_allocation_order_id, 3) GLOB '*[^0-9a-f]*')
   BEGIN SELECT RAISE(ABORT, 'This card is reserved for the Sepolia public sale'); END`;
 export const TAROT_SPONSORSHIP_LIMIT_MESSAGE = 'This sponsored claim failed. Connect an Ethereum wallet to try again.';
+const PASSKEY_SPONSOR_SCHEMA = `CREATE TABLE IF NOT EXISTS passkey_sponsor_transactions (
+  operation_id TEXT PRIMARY KEY, request_hash TEXT NOT NULL, sender TEXT NOT NULL, nonce INTEGER NOT NULL,
+  raw_transaction TEXT NOT NULL, transaction_hash TEXT NOT NULL UNIQUE, maximum_fee_wei TEXT NOT NULL,
+  search_from INTEGER NOT NULL, finalized INTEGER NOT NULL DEFAULT 0, broadcast_observed INTEGER NOT NULL DEFAULT 0,
+  winning_hash TEXT, created_at_ms INTEGER NOT NULL,
+  UNIQUE(sender,nonce))`;
 
 function attempt(row: Row): TarotClaimAttempt {
   return {
@@ -85,6 +91,18 @@ export class TarotClaimRelayerStore {
           AND maximum_fee_wei IS NULL AND relayer_address IS NULL) OR
           (raw_transaction IS NOT NULL AND transaction_hash IS NOT NULL AND nonce IS NOT NULL AND authorization_deadline IS NOT NULL
           AND maximum_fee_wei IS NOT NULL AND relayer_address IS NOT NULL)))`);
+      this.sql.exec(PASSKEY_SPONSOR_SCHEMA);
+      this.sql.exec(`CREATE TRIGGER IF NOT EXISTS protect_shared_sponsor_claim BEFORE UPDATE OF raw_transaction ON claim_attempts
+        WHEN NEW.chain_id=1 AND OLD.raw_transaction IS NULL AND NEW.raw_transaction IS NOT NULL
+          AND EXISTS(SELECT 1 FROM passkey_sponsor_transactions WHERE finalized=0 AND broadcast_observed=0)
+        BEGIN SELECT RAISE(ABORT,'A passkey transaction is using the shared sponsor'); END`);
+      this.sql.exec(`CREATE TRIGGER IF NOT EXISTS protect_shared_sponsor_nonce BEFORE INSERT ON passkey_sponsor_transactions
+        WHEN EXISTS(SELECT 1 FROM claim_attempts WHERE chain_id=1 AND relayer_address=NEW.sender AND nonce=CAST(NEW.nonce AS TEXT))
+        BEGIN SELECT RAISE(ABORT,'The shared sponsor nonce was already assigned'); END`);
+      this.sql.exec(`CREATE TRIGGER IF NOT EXISTS protect_shared_claim_nonce BEFORE UPDATE OF nonce ON claim_attempts
+        WHEN NEW.chain_id=1 AND NEW.nonce IS NOT NULL AND EXISTS(SELECT 1 FROM passkey_sponsor_transactions
+          WHERE sender=NEW.relayer_address AND CAST(nonce AS TEXT)=NEW.nonce)
+        BEGIN SELECT RAISE(ABORT,'The shared sponsor nonce was already assigned'); END`);
       const columns = new Set(this.sql.exec('PRAGMA table_info(claim_attempts)').toArray().map(row => row.name));
       for (const [name, definition] of [
         ['receipt_block_number', 'INTEGER'], ['receipt_block_hash', 'TEXT'], ['passkey', 'INTEGER NOT NULL DEFAULT 0'],
@@ -173,7 +191,7 @@ export class TarotClaimRelayerStore {
       } else if (current.chain_id !== chainId) {
         throw new EthereumApiError('invalid-argument', 'The claim network does not match this relayer.');
       } else if (current.address !== address) {
-        if (this.unresolved().some(row => row.signed)) throw new EthereumApiError('unavailable', 'The claim relayer has unresolved transactions.');
+        if (this.unresolved().some(row => row.signed) || this.hasPendingPasskeySponsor()) throw new EthereumApiError('unavailable', 'The claim relayer has unresolved transactions.');
         this.sql.exec('UPDATE relayer_account SET address=?,next_nonce=NULL WHERE singleton=1', address);
       }
     });
@@ -366,7 +384,7 @@ export class TarotClaimRelayerStore {
       if (!matches(held) || held.recipient !== input.recipient) return {state:'occupied'};
       if (held.recovery_message) return {state:'queued', message:String(held.recovery_message), recoveryRequired:true};
       if (this.directAuthorizationDeadline(input) !== null) {
-        return {state:'queued', message:'Your NFC claim is queued until the earlier wallet authorization expires on Sepolia.'};
+        return {state:'queued', message:`Your NFC claim is queued until the earlier wallet authorization expires on ${input.chainId === 1 ? 'Ethereum mainnet' : 'Sepolia'}.`};
       }
       return {state:'queued'};
     }
@@ -387,7 +405,7 @@ export class TarotClaimRelayerStore {
       const digest = inserted && historicalMintDigest(indexed);
       if (digest && indexed.signed) this.sql.exec('INSERT OR IGNORE INTO passkey_mint_authorizations VALUES(?,?,?)',
         id,digest,indexed.signed.authorizationDeadline);
-      this.sql.exec('UPDATE claim_attempts SET passkey=1 WHERE id=? AND chain_id=11155111 AND passkey=0',id);
+      this.sql.exec('UPDATE claim_attempts SET passkey=1 WHERE id=? AND passkey=0',id);
     });
   }
 
@@ -505,7 +523,17 @@ export class TarotClaimRelayerStore {
   }
 
   outstandingFeeWei(): string {
-    return this.unresolved().reduce((sum, row) => sum + BigInt(row.signed?.maximumFeeWei ?? '0'), 0n).toString();
+    const sponsored = this.sql.exec<{maximum_fee_wei:string}>('SELECT maximum_fee_wei FROM passkey_sponsor_transactions WHERE finalized=0')
+      .toArray().reduce((sum,row)=>sum+BigInt(row.maximum_fee_wei),0n);
+    return this.unresolved().reduce((sum, row) => sum + BigInt(row.signed?.maximumFeeWei ?? '0'), sponsored).toString();
+  }
+
+  hasPendingPasskeySponsor(): boolean {
+    return this.sql.exec('SELECT 1 FROM passkey_sponsor_transactions WHERE finalized=0 LIMIT 1').toArray().length > 0;
+  }
+
+  hasBlockingPasskeySponsor(): boolean {
+    return this.sql.exec('SELECT 1 FROM passkey_sponsor_transactions WHERE finalized=0 AND broadcast_observed=0 LIMIT 1').toArray().length > 0;
   }
 
   persistSigned(id: number, signed: TarotSignedClaim, now: number): void {

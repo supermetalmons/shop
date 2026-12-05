@@ -904,6 +904,19 @@ test('scope status cannot hide an unresolved signed claim behind a newer unsigne
   assert.deepEqual(restarted.status({ ...input(2, 1), requestId: requestId(2) }), historical);
 });
 
+for (const [chainId, network] of [[1, 'Ethereum mainnet'], [11155111, 'Sepolia']] as const) {
+  test(`a queued ${network} passkey claim names its network while an earlier wallet authorization remains live`, t => {
+    const f = fixture(t);
+    const selected = {...input(1), chainId, passkey:true as const};
+    const deadline = f.now() / 1000 + 600;
+    assert.equal(f.store.releaseDirectAuthorization(scope(selected), deadline), true);
+    assert.deepEqual(f.relayer.reservePasskey(selected), {directAuthorizationDeadline:deadline});
+    assert.deepEqual(f.store.readPasskeyClaim({...selected, indexed:true}, attempt => f.relayer.present(attempt)), {
+      state:'queued', message:`Your NFC claim is queued until the earlier wallet authorization expires on ${network}.`,
+    });
+  });
+}
+
 test('passkey mint admission keeps its reservation through restart, fences stale writers, and retries transient signing failure', async t => {
   const f = fixture(t);
   const selected = {...input(1), chainId:11155111 as const, passkey:true as const};

@@ -57,6 +57,25 @@ test('only the scoped Safe challenge can be journaled and forwarded', t => {
   assert.equal(acceptanceOperations(parent, saved).records[0].digest, transfer.hash);
 });
 
+test('local mainnet acceptance keeps the reviewed approval and submission on chain one', () => {
+  const scope = {...saved,chainId:1};
+  const id = crypto.randomUUID();
+  const {transfer} = passkeySafeTransfer(scope.holder,scope.collection,scope.token,scope.recipient,'1',id,1);
+  const challenge = Buffer.from(transfer.hash.slice(2),'hex').toString('base64url');
+  const prepared = {challengeId:id,nonce:'1',digestVersion:2,reviewVersion:2,wallet:{chainId:1,address:scope.holder},
+    collection:scope.collection,tokenId:scope.token,recipient:scope.recipient,options:{rpId:'mons.shop',userVerification:'required',challenge}};
+  const approved = acceptanceApproval(scope,prepared);
+  assert.throws(()=>acceptanceApproval(scope,{...prepared,wallet:{...prepared.wallet,chainId:11155111}}));
+  const operations = acceptanceOperations(undefined,scope);
+  operations.record(id,approved);
+  assert.equal(operations.records[0].digest,transfer.hash);
+  const body = {chainId:1,expectedWallet:scope.holder,challengeId:id,response:{id:'credential',response:{
+    clientDataJSON:Buffer.from(JSON.stringify({type:'webauthn.get',origin:'https://mons.shop',challenge})).toString('base64url'),
+  }}};
+  assert.doesNotThrow(()=>checkAcceptanceSubmission(body,scope.holder,'credential',approved,1));
+  assert.throws(()=>checkAcceptanceSubmission({...body,chainId:11155111},scope.holder,'credential',approved,1));
+});
+
 test('an interrupted mint observes the admitted request for the saved holder and collection', async () => {
   const requestId = crypto.randomUUID();
   const scope = {collection:saved.collection, tokenId:saved.token, holder:saved.holder};

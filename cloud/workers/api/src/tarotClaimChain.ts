@@ -13,6 +13,7 @@ import { cancelResponseBody, readBoundedResponseJson } from './boundedResponse.j
 import { EthereumApiError } from './ethereumError.js';
 import { createEthereumProviderAttempt, RpcProviderError, type EthereumProviderEnvironment } from './ethereumProvider.js';
 import { observePasskeyMint } from './tarotPasskeyMintProof.js';
+import { passkeyNetwork } from '../../../../shared/passkeySafe.js';
 import { ethereumRpc } from './ethereumRuntime.js';
 import { confirmTarotClaim, createTarotAuthorization, requireClaimSigningAllowed, requireTarotCodeHash, requireUnclaimedTarotMint, tarotConfig, tarotSigner, tarotState,
   type TarotContext, type TarotEnvironment } from './tarotClaimSupport.js';
@@ -207,9 +208,9 @@ export function createTarotClaimChain(env: TarotRelayerEnvironment, dependencies
   };
   return {
     relayerAddress: chainId => relayerAccount(env, chainId).address.toLowerCase(),
-    indexedPasskey: async input => input.chainId === 11155111 && !!await env.OPS_DB.prepare(`SELECT 1 FROM passkey_nfc_claims
-      WHERE network='eip155:11155111' AND collection=? AND token_id=? AND wallet=? AND request_id=?`).bind(
-      input.contractAddress,input.tokenId,input.recipient,input.requestId).first(),
+    indexedPasskey: async input => !!await env.OPS_DB.prepare(`SELECT 1 FROM passkey_nfc_claims
+      WHERE network=? AND collection=? AND token_id=? AND wallet=? AND request_id=?`).bind(
+      passkeyNetwork(input.chainId),input.contractAddress,input.tokenId,input.recipient,input.requestId).first(),
     validate,
     async nonce(scope, observedAddress) {
       const read = context(scope, observedAddress !== undefined);

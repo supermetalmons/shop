@@ -195,7 +195,8 @@ export function useTarotBackendClaim(options: Options) {
     if (!collection || sending.current || saved.needsSignIn || saved.rejected || !current(controller, key)) return;
     const unchanged = () => current(controller, key) && intentRef.current?.requestId === saved.requestId;
     const first = saved.passkey === 'unsubmitted';
-    const operation = {tokenId: request.tokenId, expectedWallet: saved.recipient, expectedCollection: collection};
+    const operation = {tokenId: request.tokenId, expectedWallet: saved.recipient, expectedCollection: collection,
+      ...(request.testnet ? {} : {chainId: 1 as const})};
     sending.current = true;
     try {
       let result = first ? null : await tarotApi.passkeyClaimStatus({...operation, operationId: saved.requestId}, controller.signal);
@@ -236,7 +237,8 @@ export function useTarotBackendClaim(options: Options) {
         setError(error.message);
         if (error.status === 429) latest.current.reportError(error);
         else void latest.current.refresh(backgroundObservation());
-      } else if (error?.status === 401 || error?.kind === 'passkey-wallet-changed') {
+      } else if (error?.status === 401 || error?.kind === 'passkey-wallet-changed' ||
+          error?.status === 409 && error.kind === 'passkey-wallet-not-provisioned') {
         update(key, { ...saved, passkey: saved.passkey === 'observing' ? 'observing' : 'uncertain', needsSignIn: true });
         setError(null);
       } else {
@@ -397,7 +399,7 @@ export function useTarotBackendClaim(options: Options) {
 
   const submitPasskey = (address: string) => {
     const controller = lifetime.current;
-    if (!scope || !controller || !current(controller, scope) || !request.testnet || !latest.current.status?.config.enabled || latest.current.status.passkeyEnabled !== true || !ethereumAddress(address) ||
+    if (!scope || !controller || !current(controller, scope) || !latest.current.status?.config.enabled || latest.current.status.passkeyEnabled !== true || !ethereumAddress(address) ||
         pending || intentPending() || sending.current || latest.current.blocked || latest.current.suspended ||
         requiresWallet(intentRef.current?.operation ?? operation)) return false;
     const next: Intent = { requestId: crypto.randomUUID(), recipient: address, operation: null, passkey: 'unsubmitted' };

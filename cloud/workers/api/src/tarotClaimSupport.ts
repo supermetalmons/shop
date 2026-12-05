@@ -27,7 +27,7 @@ export type TarotEnvironment = Pick<Env,
   'ETHEREUM_TAROT_MAINNET_SIGNER_SECRET' | 'ETHEREUM_TAROT_MAINNET_RELAYER_SECRET' | 'ETHEREUM_TAROT_SEPOLIA_RELAYER_SECRET' |
   'ETHEREUM_TAROT_MAINNET_SPONSORSHIP_ENABLED' | 'ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED' |
   'ETHEREUM_TAROT_MAINNET_MAX_CLAIM_FEE_WEI' | 'ETHEREUM_TAROT_SEPOLIA_MAX_CLAIM_FEE_WEI'>> &
-  { TAROT_CLAIM_RELAYER?: TarotClaimRelayerNamespace; ETHEREUM_SEPOLIA_PASSKEYS_ENABLED?: string };
+  { TAROT_CLAIM_RELAYER?: TarotClaimRelayerNamespace; ETHEREUM_SEPOLIA_PASSKEYS_ENABLED?: string; ETHEREUM_MAINNET_PASSKEYS_ENABLED?: string };
 
 export type TarotContext = EthereumReadContext & { env: TarotEnvironment; config: TarotConfig; nowMs: number };
 type State = { blockNumber: number; blockHash: string; timestamp: number; signer: string; claimed: boolean; mintingPaused: boolean };

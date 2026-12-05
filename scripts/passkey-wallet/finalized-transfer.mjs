@@ -36,7 +36,7 @@ async function matchingSafeExecution(client, scope, receipt) {
   if (scope.verified && scope.transferProofVersion === 2) {
     assert.ok(scope.digestVersion === 1 || scope.digestVersion === 2 && typeof scope.operationId === 'string', 'Missing frozen Safe operation');
     const tag = scope.digestVersion === 1 ? undefined : scope.operationId;
-    const {transfer} = passkeySafeTransfer(scope.holder, scope.collection, scope.token, scope.recipient, scope.safeNonce, tag);
+    const {transfer} = passkeySafeTransfer(scope.holder, scope.collection, scope.token, scope.recipient, scope.safeNonce, tag,scope.chainId);
     assert.equal(transfer.hash, scope.safeTxHash, 'Recorded Safe digest differs from the frozen transfer');
     known.push(transfer.hash);
   }
@@ -47,7 +47,7 @@ async function matchingSafeExecution(client, scope, receipt) {
     scope.approvals?.length && scope.approvals.every(record => record.digest)) return null;
   const tx = await client.getTransaction({hash:receipt.transactionHash});
   if (tx.to?.toLowerCase() !== scope.holder.toLowerCase() || tx.blockHash !== receipt.blockHash || tx.hash !== receipt.transactionHash) return null;
-  const {args:base} = passkeySafeTransfer(scope.holder, scope.collection, scope.token, scope.recipient, '0');
+  const {args:base} = passkeySafeTransfer(scope.holder, scope.collection, scope.token, scope.recipient, '0',undefined,scope.chainId);
   let call;
   try { call = decodeFunctionData({abi:passkeySafeAbi, data:tx.input}); } catch { return null; }
   if (call.functionName !== 'execTransaction') return null;
@@ -56,7 +56,7 @@ async function matchingSafeExecution(client, scope, receipt) {
   if (data !== base[2]) {
     if (!data.startsWith(base[2]) || data.length !== base[2].length + 64) return null;
     if (scope.approvals?.length && !scope.approvals.some(row => !row.digest &&
-      passkeySafeTransfer(scope.holder, scope.collection, scope.token, scope.recipient, '0', row.id).args[2] === data)) return null;
+      passkeySafeTransfer(scope.holder, scope.collection, scope.token, scope.recipient, '0', row.id,scope.chainId).args[2] === data)) return null;
   }
   const expected = encodeFunctionData({abi:passkeySafeAbi, functionName:'execTransaction',
     args:[base[0], base[1], data, ...base.slice(3), call.args[9]]});

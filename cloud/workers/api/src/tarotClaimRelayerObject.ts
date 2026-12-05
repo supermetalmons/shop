@@ -7,17 +7,27 @@ import { TarotClaimRelayer, tarotClaimRelayerName, validateTarotClaimScope,
   type DirectAuthorizationHold, type PasskeyClaimLookup, type IndexedMintStatus, type TarotClaimInput, type TarotClaimScope } from './tarotClaimRelayer.js';
 import { TarotClaimRelayerStore } from './tarotClaimRelayerStore.js';
 import { TarotClaimRejected, type TarotClaimRejection, type TarotClaimRejectionInput } from './tarotClaimRejection.js';
+import { passkeyNetwork } from '../../../../shared/passkeySafe.js';
+import { passkeySponsorPolicy } from './passkeySafeChain.js';
+import { createPasskeySponsorAuthorityChain, TarotPasskeySponsorAuthority, type PasskeySponsorTransactionInput } from './tarotPasskeySponsor.js';
 
 export class TarotClaimRelayerObject extends DurableObject<Env> {
   private readonly relayer: TarotClaimRelayer;
   private readonly store: TarotClaimRelayerStore;
+  private readonly sponsor: TarotPasskeySponsorAuthority | null;
+  private authorityTail: Promise<void> = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const sepolia = ctx.id.equals(env.TAROT_CLAIM_RELAYER.idFromName(tarotClaimRelayerName(DMX_CLAIM_FENCE.chainId)));
     this.store = new TarotClaimRelayerStore(ctx.storage.sql, action => ctx.storage.transactionSync(action), sepolia);
-    this.relayer = new TarotClaimRelayer(this.store,
-      createTarotClaimChain(env), at => this.schedule(at));
+    const mainnet = !sepolia && ctx.id.equals(env.TAROT_CLAIM_RELAYER.idFromName(tarotClaimRelayerName(1)));
+    this.sponsor = mainnet ? new TarotPasskeySponsorAuthority(ctx.storage.sql, action=>ctx.storage.transactionSync(action),
+      this.store,createPasskeySponsorAuthorityChain(env),()=>env.ETHEREUM_MAINNET_PASSKEYS_ENABLED==='true',
+      ()=>passkeySponsorPolicy(env,1).maximumFee) : null;
+    const chain=createTarotClaimChain(env);
+    if (this.sponsor) chain.refreshSharedSponsor=()=>this.sponsor!.refresh();
+    this.relayer = new TarotClaimRelayer(this.store,chain,at => this.schedule(at));
     ctx.blockConcurrencyWhile(async () => {
       const next = this.store.nextMintCheck();
       if (next !== null) await this.schedule(Math.max(Date.now()+1_000,next));
@@ -27,19 +37,47 @@ export class TarotClaimRelayerObject extends DurableObject<Env> {
 
   async claim(input: TarotClaimInput): Promise<TarotBackendClaim | TarotClaimRejection> {
     this.requireScope(input);
-    await this.releaseAbandonedPasskey(input);
-    try { return await this.relayer.claim(input); }
-    catch (error) {
-      if (error instanceof TarotClaimRejected) return { rejection: error.rejection };
-      throw error;
-    }
+    return this.withAuthority(async () => {
+      await this.releaseAbandonedPasskey(input);
+      try { return await this.relayer.claim(input); }
+      catch (error) {
+        if (error instanceof TarotClaimRejected) return { rejection: error.rejection };
+        throw error;
+      }
+    });
+  }
+
+  preparePasskeySponsorTransaction(input: PasskeySponsorTransactionInput) {
+    if (!this.sponsor) throw new EthereumApiError('invalid-argument','Shared sponsorship requires the mainnet relayer.');
+    return this.withAuthority(()=>this.sponsor!.prepare(input));
+  }
+
+  getPasskeySponsorTransaction({operationId,deadlineMs}: {operationId:string;deadlineMs?:number}) {
+    if (!this.sponsor) throw new EthereumApiError('invalid-argument','Shared sponsorship requires the mainnet relayer.');
+    return this.withAuthority(async ()=>this.sponsor!.get(operationId,deadlineMs));
+  }
+
+  settlePasskeySponsorTransaction({operationId,transactionHash}: {operationId:string;transactionHash:`0x${string}`}) {
+    if (!this.sponsor) throw new EthereumApiError('invalid-argument','Shared sponsorship requires the mainnet relayer.');
+    return this.withAuthority(async ()=> {
+      const result=await this.sponsor!.settle(operationId,transactionHash);
+      if (this.store.unresolved().length) await this.schedule(Date.now()+1_000);
+      return result;
+    });
+  }
+
+  private withAuthority<T>(run:()=>Promise<T>): Promise<T> {
+    if (!this.sponsor) return run();
+    const next=this.authorityTail.then(run);
+    this.authorityTail=next.then(()=>undefined,()=>undefined);
+    return next;
   }
 
   async releaseDirectAuthorization(scope: TarotClaimScope, deadline: number): Promise<boolean> {
     this.requireScope(scope);
     await this.releaseAbandonedPasskey(scope);
     const now = Math.floor(Date.now() / 1000);
-    if (scope.chainId !== 11155111 || !Number.isSafeInteger(deadline) || deadline <= now || deadline > now + TAROT_AUTHORIZATION_TTL_SECONDS) return false;
+    if (!Number.isSafeInteger(deadline) || deadline <= now || deadline > now + TAROT_AUTHORIZATION_TTL_SECONDS) return false;
     return this.store.releaseDirectAuthorization(scope, deadline);
   }
 
@@ -74,13 +112,12 @@ export class TarotClaimRelayerObject extends DurableObject<Env> {
   }
 
   private queuedPasskey(held: TarotClaimInput) {
-    return this.env.OPS_DB.prepare(`SELECT 1 FROM passkey_nfc_claims WHERE network='eip155:11155111'
+    return this.env.OPS_DB.prepare(`SELECT 1 FROM passkey_nfc_claims WHERE network=?
       AND collection=? AND wallet=? AND token_id=? AND request_id=? AND pending_code_hash=?`)
-      .bind(held.contractAddress, held.recipient, held.tokenId, held.requestId, held.codeHash).first();
+      .bind(passkeyNetwork(held.chainId),held.contractAddress, held.recipient, held.tokenId, held.requestId, held.codeHash).first();
   }
 
   private async releaseAbandonedPasskey(input: TarotClaimScope) {
-    if (input.chainId !== 11155111) return;
     const held = this.store.reservedPasskey(input);
     if (!held) return;
     const queued = await this.queuedPasskey(held);
@@ -109,17 +146,17 @@ export class TarotClaimRelayerObject extends DurableObject<Env> {
   async status(scope: TarotClaimScope & { requestId?: string; indexedWallet?: string }): Promise<IndexedMintStatus | null> {
     this.requireScope(scope);
     const result = this.relayer.status(scope);
-    if (scope.chainId === 11155111 && result && (!scope.indexedWallet || scope.indexedWallet === result.recipient) && !(result.state === 'confirmed' && result.finalized)) {
+    if (result && (!scope.indexedWallet || scope.indexedWallet === result.recipient) && !(result.state === 'confirmed' && result.finalized)) {
       const attempt = this.store.status({...scope,requestId:result.requestId});
       if (attempt && !this.store.hasMintCheck(attempt.id) && (attempt.passkey || await this.env.OPS_DB.prepare(
-        `SELECT 1 FROM passkey_nfc_claims WHERE network='eip155:11155111' AND collection=? AND token_id=? AND wallet=? AND request_id=?`)
-        .bind(scope.contractAddress,scope.tokenId,attempt.recipient,attempt.requestId).first())) {
+        `SELECT 1 FROM passkey_nfc_claims WHERE network=? AND collection=? AND token_id=? AND wallet=? AND request_id=?`)
+        .bind(passkeyNetwork(scope.chainId),scope.contractAddress,scope.tokenId,attempt.recipient,attempt.requestId).first())) {
         this.store.watchIndexedMint(attempt.id,Date.now());
         await this.schedule(Date.now()+1_000);
       }
     }
     if (this.store.unresolved().length) await this.schedule(Date.now() + 15_000);
-    if (scope.chainId === 11155111 && scope.requestId && scope.indexedWallet && result?.requestId === scope.requestId &&
+    if (scope.requestId && scope.indexedWallet && result?.requestId === scope.requestId &&
       result.recipient === scope.indexedWallet) {
       const exact = this.store.status(scope);
       const indexed = exact && this.store.indexedMintStatus(exact.id, result);
@@ -133,7 +170,7 @@ export class TarotClaimRelayerObject extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    try { await Promise.all([this.relayer.tick(),this.relayer.observeMints()]); }
+    try { await Promise.all([this.withAuthority(()=>this.relayer.tick()),this.relayer.observeMints()]); }
     finally {
       const next = this.store.nextMintCheck();
       if (next !== null) await this.schedule(Math.max(Date.now()+1_000,next));

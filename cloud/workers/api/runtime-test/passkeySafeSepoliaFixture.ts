@@ -10,6 +10,7 @@ import { sepolia } from 'viem/chains';
 import { PASSKEY_SAFE_CONTRACTS, passkeySafeAbi, passkeySafeDeployment, passkeySafeSignerArgs, passkeySafeTransfer } from '../../../../shared/passkeySafe.js';
 import { isoCBOR } from '@simplewebauthn/server/helpers';
 import { finishTransfer } from '../src/passkeyWallet.js';
+import { tarotConfig } from '../src/tarotClaimSupport.js';
 import { d1Database } from '../test/commerceD1Harness.js';
 import { createPasskeySafeChain, safeTransferReceiptMatches } from '../src/passkeySafeChain.js';
 import { loadCloudflareWorkersModule } from '../test/cloudflareWorkersTestLoader.js';
@@ -76,7 +77,7 @@ try {
     [1,2],[3,-7],[-1,1],[-2,hexToBytes(key.x)],[-3,hexToBytes(key.y)],
   ]))).toString('base64url');
   const identity = {user_id:'holder',credential_id:'Zml4dHVyZQ',cose_public_key:publicKey,sign_count:0,
-    x:key.x,y:key.y,address:plan.address.toLowerCase(),deployment_profile:'fixture'};
+    x:key.x,y:key.y,address:plan.address.toLowerCase(),deployment_profile:'fixture',network:'eip155:11155111'};
   ops.prepare('INSERT INTO passkey_credentials VALUES (?,?,?,?,?,?,?)').run(identity.credential_id,'holder',publicKey,key.x,key.y,0,Date.now());
   ops.prepare('INSERT INTO passkey_wallets VALUES (?,?,?,?,?)').run('holder','eip155:11155111',plan.address.toLowerCase(),'fixture',identity.credential_id);
   let paidFailure = true, reserved = false;
@@ -198,7 +199,7 @@ try {
   const beforeTransfer = await host.rpc<string>('evm_snapshot');
   failAdmission = true;
   const response = {id:identity.credential_id,rawId:identity.credential_id,type:'public-key' as const,clientExtensionResults:{},...assertion};
-  const context = {env,nowMs:Date.now(),signal:new AbortController().signal} as Parameters<typeof finishTransfer>[0];
+  const context = {env,nowMs:Date.now(),signal:new AbortController().signal,config:tarotConfig(env,true),fetch};
   const accepted = await finishTransfer(context,identity,intentId,response,plan.address);
   assert.deepEqual(accepted,{operationId:intentId,state:'pending',transactionHash:null});
   assert.ok(ops.prepare('SELECT authorization FROM passkey_transfer_intents WHERE intent_id=?').get(intentId)?.authorization);

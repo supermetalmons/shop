@@ -540,6 +540,81 @@ independently executed approval can also recover those hashes from finalized eve
 For older journals it looks up missing operation records in OPS D1. Legacy receipts without a recorded
 digest require a successful direct Safe call with the exact NFT transfer calldata.
 
+### Mainnet passkey support (disabled)
+
+`ETHEREUM_MAINNET_PASSKEYS_ENABLED` defaults to `false`. Mainnet and Sepolia use
+separate immutable Safe profiles, sponsor objects, wallet records, signing
+domains, mint reservations and recovery queries. Existing requests that omit a
+network remain Sepolia requests. Mainnet requests explicitly carry `chainId: 1`;
+NFC claims also use `testnet: false`. `/wallet?network=mainnet` selects the mainnet
+wallet, while `/wallet` preserves the Sepolia default. A holder can sign in with
+an existing passkey and explicitly create its mainnet wallet record. This uses
+the same credential and account, without moving assets between networks.
+
+Mainnet Safe sponsorship reuses `ETHEREUM_TAROT_MAINNET_RELAYER_SECRET`. The
+mainnet Tarot relayer owns nonce allocation and signing for both NFT claims and
+Safe transactions. The Safe sponsor records a durable coordination request
+before contacting that authority. The authority commits the exact signed bytes,
+nonce and maximum fee before the Safe sponsor can broadcast. Interrupted calls
+recover the same transaction, including after its admission deadline expires.
+An unsigned coordination request rechecks claim eligibility, NFT ownership, the
+Safe nonce, outstanding-approval review and the current unsigned gas quote before
+retrying. Its frozen fees are never increased: an unsuitable quote is deferred
+until conditions improve or the admission window expires. Already-committed
+transactions retain exact-byte recovery without these new-admission checks.
+Pending coordination requests rotate in durable retry order, so blocked requests
+cannot monopolize the bounded recovery batches. Their frozen inputs stay intact.
+Before closing an expired transfer, its exact coordination record is checked
+independently of that batch. Only a negative lookup begun after expiry, also
+verified against the signer's clock, can discard its unsigned outbox. An
+uncertain lookup remains recoverable; an existing signature is always adopted.
+Keep all writers for this payer on the shared authority; do not use the Stripe
+allocator or an independent sender to assign its nonces.
+
+The shared authority checks the combined outstanding fee reservations against
+the payer balance. A missing, orphaned or underpriced Safe transaction blocks new
+signing. A verified pending or canonical included transaction permits a bounded
+nonce pipeline, while its fee remains reserved until the original transaction
+or a replacement is proved finalized. Existing signed claims remain observable
+during a sponsorship pause. Safe approval execution and the payer nonce retain
+their separate recovery records.
+
+`ETHEREUM_MAINNET_PASSKEY_MAX_FEE_WEI` defaults to `2000000000000000` and
+`ETHEREUM_MAINNET_PASSKEY_DAILY_BUDGET_WEI` to `20000000000000000`. These caps apply
+to Safe sponsorship; the existing claim relayer fee policy still governs NFT
+minting. Review mainnet gas estimates and explicitly choose the funding and fee
+budget before enabling the feature. There is no additional mainnet sponsor key
+or provisioning command. Disabling mainnet passkeys stops new enrollment,
+wallet provisioning, transfer preparation, approval submission, Safe signing and
+Safe broadcasts. Authenticated inventory and operation status, and the recovery
+observers, remain available.
+
+Apply the new OPS migrations and publish the API before publishing the new UI.
+Direct wallet authorizations are tracked on mainnet even while passkey claims
+are disabled. Before a future enablement, stop the old untracked signing code,
+allow its in-flight requests to drain, and wait until finalized Ethereum time
+reaches the last possible ten-minute authorization deadline. Preserve existing
+Sepolia objects and histories. This does not replace either NFT collection.
+
+Run the local acceptance tests with:
+
+```sh
+npm --prefix onchain/ethereum run build
+npm run build
+npm run test:passkeys:browser
+npm run test:passkeys:browser:mainnet
+npm run test:passkeys:safe
+```
+
+The mainnet browser command uses generated credentials and an isolated Anvil
+chain with ID 1. Safe bytecode is read from the canonical Sepolia deployments;
+every transaction is redirected to loopback. `--mainnet-local` cannot be combined
+with `--live-card`. These tests do not authorize production enablement or any
+mainnet transaction. Production contract-bytecode verification, a separately
+authorized live acceptance, and the holder recovery policy remain launch gates.
+The wallet still has one passkey owner; this change adds no recovery owner or
+owner-rotation flow.
+
 #### Upgrade from untagged passkey transfers
 
 Run the normal API release before publishing the new wallet UI. OPS migration

@@ -19,6 +19,7 @@ import {
 import { resolveTarotRecipient } from './tarotClaimChain.js';
 import { retryableTarotMintError, tarotClaimRelayerName } from './tarotClaimRelayer.js';
 import type { TarotClaimRejection } from './tarotClaimRejection.js';
+import { passkeyNetwork } from '../../../../shared/passkeySafe.js';
 
 export type { TarotEnvironment } from './tarotClaimSupport.js';
 
@@ -66,8 +67,8 @@ async function status(context: TarotContext, {tokenId, requestId, includeFinaliz
   ]);
   const signer = tarotSigner(context);
   return { config: { ...context.config, enabled: context.config.enabled && !current.mintingPaused && signer?.address === current.signer },
-    ...(context.config.testnet && context.env.ETHEREUM_SEPOLIA_PASSKEYS_ENABLED === 'true' &&
-      context.env.ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED === 'true' && sender ? { passkeyEnabled: true } : {}),
+    ...((context.config.testnet ? context.env.ETHEREUM_SEPOLIA_PASSKEYS_ENABLED : context.env.ETHEREUM_MAINNET_PASSKEYS_ENABLED) === 'true' &&
+      (context.config.testnet ? context.env.ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED : context.env.ETHEREUM_TAROT_MAINNET_SPONSORSHIP_ENABLED) === 'true' && sender ? { passkeyEnabled: true } : {}),
     tokenId, receiptTokenId: tarotReceiptTokenId(tokenId), claimed: current.claimed,
     observedBlock: current.blockNumber, observedTimestamp: current.timestamp, blockHash: current.blockHash,
     ...(finalizedState ? { finalizedState } : {}), ...(saleFence ? {saleFence} : {}),
@@ -75,9 +76,8 @@ async function status(context: TarotContext, {tokenId, requestId, includeFinaliz
 }
 
 async function requireMintDestination(context: TarotContext, tokenId: number, recipient: string, passkey?: {requestId: string; codeHash: string}) {
-  if (!context.config.testnet) return;
   const db = context.env.OPS_DB;
-  const network = 'eip155:11155111';
+  const network = passkeyNetwork(context.config.testnet ? 11155111 : 1);
   if (!passkey && await db.prepare('SELECT 1 FROM passkey_wallets WHERE network = ? AND address = ?').bind(network, recipient).first()) {
     throw new EthereumApiError('invalid-argument', 'Use Claim with a passkey to send these NFTs to a Mons wallet.', {field:'recipient'});
   }
@@ -101,12 +101,10 @@ async function prepare(context: TarotContext, tokenId: number, wallet: string) {
   }
   const authorization = await createTarotAuthorization(context, tokenId, wallet);
   await requireMintDestination(context, tokenId, wallet);
-  if (context.config.testnet) {
-    const sender = relayer(context);
-    if (!sender?.releaseDirectAuthorization) throw new EthereumApiError('unavailable', 'Wallet claiming is temporarily unavailable.');
-    if (!await sender.releaseDirectAuthorization(scope(context, tokenId), authorization.deadline)) {
-      throw new EthereumApiError('failed-precondition', 'This card cannot receive a wallet authorization right now.');
-    }
+  const sender = relayer(context);
+  if (!sender?.releaseDirectAuthorization) throw new EthereumApiError('unavailable', 'Wallet claiming is temporarily unavailable.');
+  if (!await sender.releaseDirectAuthorization(scope(context, tokenId), authorization.deadline)) {
+    throw new EthereumApiError('failed-precondition', 'This card cannot receive a wallet authorization right now.');
   }
   return authorization;
 }

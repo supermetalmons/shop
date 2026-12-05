@@ -6,6 +6,7 @@ import { actionError, assetName, passkeyApi, PasskeyError, validAddress, type Pa
 import { TransferProgress } from './TransferProgress';
 import { useTransferReads } from './useTransferReads';
 import { persistTransferTicket, removeTransferTicket, savedTransferTickets, transferTicketPrefix } from './transferTicket';
+import { passkeyChainName, passkeyTransactionUrl } from './network';
 
 type Props = { wallet: PasskeyWallet; selection: WalletAsset | null; revision: number; onClose: () => void;
   onFreshReview: (asset: WalletAsset) => void; onWatching: (watching: boolean) => void; onInventoryChanged: () => void; onExpired: () => void };
@@ -117,7 +118,7 @@ export function WalletTransfer(props: Props) {
     try {
       let submission = retry;
       if (!submission) {
-        const review = acknowledged ? { nonce: acknowledged.nonce, digest: passkeySequenceReviewDigest(wallet.address, acknowledged.nonce, acknowledged.approvals)! } : undefined;
+        const review = acknowledged ? { nonce: acknowledged.nonce, digest: passkeySequenceReviewDigest(wallet.address, acknowledged.nonce, acknowledged.approvals, wallet.chainId)! } : undefined;
         const prepared = await passkeyApi.prepare(wallet, collection!, selection!.tokenId, preview!, controller.signal, review, replacementId);
         const response = await passkeyApi.approve(prepared.options, controller.signal);
         controller.signal.throwIfAborted();
@@ -162,14 +163,14 @@ export function WalletTransfer(props: Props) {
   });
   const hasFutureApproval = outstanding?.approvals.some(approval => BigInt(approval.nonce) > BigInt(outstanding.nonce));
   const hasCompetingApproval = outstanding?.approvals.some(approval => approval.nonce === outstanding.nonce);
-  return <>{tickets.map(ticket => <TransferProgress key={ticket.operationId} readError={readErrors[ticket.operationId]} ticket={ticket} status={statuses[ticket.operationId]}
+  return <>{tickets.map(ticket => <TransferProgress key={ticket.operationId} chainId={wallet.chainId} readError={readErrors[ticket.operationId]} ticket={ticket} status={statuses[ticket.operationId]}
     busy={busy} canRetry={assertion.current?.operationId === ticket.operationId} retry={() => void send(ticket)}
     submissionError={submissionError?.id === ticket.operationId ? submissionError.message : undefined}
     allowAnother={released.has(ticket.operationId)} chooseAnother={() => setReleased(previous => new Set(previous).add(ticket.operationId))} />)}
   {selection && !blocking && <section className="passkey-transfer" aria-label="Send NFT">
     <h2 ref={heading} tabIndex={-1}>{preview ? 'Review transfer' : 'Send ' + assetName(selection)}</h2>
     {preview ? <>
-      <dl><dt>NFT</dt><dd>{assetName(selection)} · Token {selection.tokenId}</dd><dt>Network</dt><dd>Ethereum Sepolia</dd>
+      <dl><dt>NFT</dt><dd>{assetName(selection)} · Token {selection.tokenId}</dd><dt>Network</dt><dd>{passkeyChainName(wallet.chainId)}</dd>
         <dt>Collection</dt><dd className="passkey-collection">{collection}</dd>
         <dt>Send to</dt><dd className="passkey-address">{preview}</dd><dt>Network fee</dt><dd>Paid by Mons</dd></dl>
       {outstanding && <div>
@@ -193,7 +194,7 @@ export function WalletTransfer(props: Props) {
   </section>}
   {completed && <section aria-label="Completed transfer"><p role="status">{assetName(completed.asset)} sent to <span className="passkey-address">{completed.recipient}</span>.</p>
     {completed.asset.collection && <p className="passkey-collection">Collection {completed.asset.collection}</p>}
-    <a href={'https://sepolia.etherscan.io/tx/' + completed.hash} target="_blank" rel="noreferrer">View transaction</a></section>}
+    <a href={passkeyTransactionUrl(wallet.chainId, completed.hash)} target="_blank" rel="noreferrer">View transaction</a></section>}
     {readErrors[''] && <p role="alert">{readErrors['']}</p>}
     {error && <p role="alert">{error}</p>}</>;
 }

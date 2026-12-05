@@ -1,0 +1,1 @@
+ALTER TABLE passkey_challenges ADD COLUMN network_id INTEGER NOT NULL DEFAULT 11155111 CHECK (network_id IN (1,11155111));

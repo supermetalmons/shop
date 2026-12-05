@@ -26,6 +26,7 @@ const EXPECTED_EXACT_ROUTES = [
   ['/passkeys/login/verify', 'none', false, 'skip', false, 'profile', '/passkeys/login/verify'],
   ['/passkeys/session', 'none', false, 'skip', false, 'profile', '/passkeys/session'],
   ['/passkeys/logout', 'none', false, 'skip', false, 'profile', '/passkeys/logout'],
+  ['/passkeys/wallet/provision', 'none', false, 'skip', false, 'profile', '/passkeys/wallet/provision'],
   ['/passkeys/claim', 'none', false, 'skip', true, 'profile', '/passkeys/claim'],
   ['/passkeys/claim/submit', 'none', false, 'skip', true, 'profile', '/passkeys/claim/submit'],
   ['/passkeys/claim/status', 'none', false, 'skip', false, 'profile', '/passkeys/claim/status'],

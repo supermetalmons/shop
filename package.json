@@ -118,6 +118,7 @@
     "test:pre111k:e2e": "node --import tsx cloud/workers/api/runtime-test/pre111k-e2e.ts",
     "test:passkeys:safe": "node --import tsx cloud/workers/api/runtime-test/passkeySafeSepoliaFixture.ts",
     "test:passkeys:browser": "node --import tsx scripts/passkey-wallet/browser-acceptance.mjs",
+    "test:passkeys:browser:mainnet": "node --import tsx scripts/passkey-wallet/browser-acceptance.mjs --mainnet-local",
     "test:tarot:e2e": "node --import tsx cloud/workers/api/runtime-test/tarot-e2e.ts",
     "test:tarot:mainnet:e2e": "node --import tsx cloud/workers/api/runtime-test/tarot-e2e.ts --mainnet",
     "test:onchain:sbf": "node scripts/check-all.mjs sbf",

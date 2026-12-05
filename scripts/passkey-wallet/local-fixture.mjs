@@ -6,14 +6,17 @@ import { build } from 'esbuild';
 import { Miniflare, Response as WorkerResponse } from 'miniflare';
 import { createPublicClient, encodeDeployData, http, parseAbi } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { sepolia } from 'viem/chains';
+import { mainnet, sepolia } from 'viem/chains';
 import { unstable_splitSqlQuery } from 'wrangler';
 import { startAnvil } from '../../cloud/workers/api/runtime-test/anvil.ts';
 import { tarotCodeHashInput } from '../../shared/ethereum/tarot.ts';
 import { PASSKEY_SAFE_CONTRACTS } from '../../shared/passkeySafe.ts';
 
-export async function localFixture() {
-  const anvil = await startAnvil({ chainId: sepolia.id, hardfork: 'osaka' });
+export async function localFixture({chainId = sepolia.id} = {}) {
+  assert.ok(chainId === mainnet.id || chainId === sepolia.id, 'Unsupported local fixture chain');
+  const chain = chainId === mainnet.id ? mainnet : sepolia;
+  const testnet = chainId === sepolia.id;
+  const anvil = await startAnvil({ chainId, hardfork: 'osaka' });
   let worker;
   let timer;
   let scheduler;
@@ -46,12 +49,12 @@ export async function localFixture() {
       assert.ok(code && code !== '0x', 'Safe deployment missing on Sepolia');
       await anvil.rpc('anvil_setCode', [address, code]);
     }
-    const local = createPublicClient({ chain: sepolia, transport: http(anvil.rpcUrl) });
+    const local = createPublicClient({ chain, transport: http(anvil.rpcUrl) });
     const [admin, recipient] = await anvil.rpc('eth_accounts');
     const authorization = generatePrivateKey();
-    const sponsor = generatePrivateKey();
     const relayer = generatePrivateKey();
-    for (const key of [sponsor, relayer])
+    const sponsor = testnet ? generatePrivateKey() : relayer;
+    for (const key of new Set([sponsor, relayer]))
       await anvil.rpc('anvil_setBalance', [privateKeyToAccount(key).address, '0xde0b6b3a7640000']);
     const deploy = async (name, args = []) => {
       const artifact = JSON.parse(await readFile(resolve('onchain/ethereum/out', name + '.sol', name + '.json')));
@@ -66,17 +69,18 @@ export async function localFixture() {
     const renderer = await deploy('DMXOffchainRenderer');
     const collection = await deploy('TarotCards', [admin, privateKeyToAccount(authorization).address, renderer]);
     await anvil.rpc('anvil_mine', ['0x5']);
+    const suffix = testnet ? 'SEPOLIA' : 'MAINNET';
     const vars = {
-      ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: collection,
-      ETHEREUM_TAROT_SEPOLIA_DEPLOYMENT_BLOCK: '1',
-      ETHEREUM_TAROT_SEPOLIA_ENABLED: 'true',
-      ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED: 'true',
-      ETHEREUM_SEPOLIA_PASSKEYS_ENABLED: 'true',
+      [`ETHEREUM_TAROT_${suffix}_CONTRACT_ADDRESS`]: collection,
+      [`ETHEREUM_TAROT_${suffix}_DEPLOYMENT_BLOCK`]: '1',
+      [`ETHEREUM_TAROT_${suffix}_ENABLED`]: 'true',
+      [`ETHEREUM_TAROT_${suffix}_SPONSORSHIP_ENABLED`]: 'true',
+      [`ETHEREUM_${suffix}_PASSKEYS_ENABLED`]: 'true',
       ALCHEMY_MI_NOTE_API_KEY: 'local-test-only',
-      ETHEREUM_TAROT_SEPOLIA_SIGNER_SECRET: authorization,
-      ETHEREUM_TAROT_SEPOLIA_RELAYER_SECRET: relayer,
-      PASSKEY_SAFE_SEPOLIA_SPONSOR_SECRET: sponsor,
-      ETHEREUM_TAROT_SEPOLIA_MAX_CLAIM_FEE_WEI: '1500000000000000'
+      [`ETHEREUM_TAROT_${suffix}_SIGNER_SECRET`]: authorization,
+      [`ETHEREUM_TAROT_${suffix}_RELAYER_SECRET`]: relayer,
+      ...(testnet ? {PASSKEY_SAFE_SEPOLIA_SPONSOR_SECRET:sponsor} : {}),
+      [`ETHEREUM_TAROT_${suffix}_MAX_CLAIM_FEE_WEI`]: '1500000000000000'
     };
     const wrangler = JSON.parse(await readFile('cloud/workers/api/wrangler.jsonc'));
     const bundle = await build({
@@ -127,7 +131,7 @@ export async function localFixture() {
             outboundService: {
               type: 'fetcher',
               handler: async (request) => {
-                assert.equal(new URL(request.url).hostname, 'eth-sepolia.g.alchemy.com');
+                assert.equal(new URL(request.url).hostname, testnet ? 'eth-sepolia.g.alchemy.com' : 'eth-mainnet.g.alchemy.com');
                 const upstream = await fetch(anvil.rpcUrl, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
@@ -147,6 +151,7 @@ export async function localFixture() {
     for (const file of [
       '0001_current_schema.sql',
       '0014_tarot_claim_codes.sql',
+      ...(!testnet ? ['0015_dmx_mainnet_claim_staging.sql','0016_dmx_mainnet_bound_claim_codes.sql','0020_dmx_mainnet_paid_claim_activations.sql'] : []),
       '0017_dmx_sepolia_retirement.sql',
       '0024_passkey_wallets.sql',
       '0025_passkey_wallet_claim_inventory.sql',
@@ -159,7 +164,9 @@ export async function localFixture() {
       '0032_keep_historical_passkey_authorization.sql',
       '0033_passkey_historical_admission.sql',
       '0034_passkey_operation_indexes.sql',
-      '0035_track_legacy_mint_writes.sql'
+      '0035_track_legacy_mint_writes.sql',
+      '0036_passkey_challenge_network.sql',
+      '0037_passkey_mainnet_mint_observer.sql'
     ]) {
       const sql = await readFile(resolve('cloud/workers/api/ops-migrations', file), 'utf8');
       await ops.batch(unstable_splitSqlQuery(sql).map((statement) => ops.prepare(statement)));
@@ -171,20 +178,26 @@ export async function localFixture() {
       )
       .run();
     await commerce.prepare("INSERT INTO commerce_authority_control VALUES(1,'d1',1,0)").run();
+    const batchId = randomUUID();
+    if (!testnet) {
+      const now = Date.now();
+      await ops.prepare(`INSERT INTO dmx_mainnet_claim_batches VALUES(? ,1,'dmx-mainnet-v1','bound',?,777,?,?,?,?)`)
+        .bind(batchId,collection,createHash('sha256').update('local-passkey-fixture').digest('hex'),now,now,now).run();
+    }
     const links = [];
     for (const tokenId of [6, 7]) {
       const code = randomUUID();
       const hash = createHash('sha256')
-        .update(tarotCodeHashInput({ chainId: sepolia.id, contractAddress: collection, tokenId, code }))
+        .update(tarotCodeHashInput({ chainId, contractAddress: collection, tokenId, code }))
         .digest('hex');
-      await ops
-        .prepare('INSERT INTO tarot_claim_codes VALUES(?,?,?,?,?,NULL)')
-        .bind(sepolia.id, collection, tokenId, hash, Date.now())
-        .run();
+      if (testnet) await ops.prepare('INSERT INTO tarot_claim_codes VALUES(?,?,?,?,?,NULL)')
+        .bind(chainId, collection, tokenId, hash, Date.now()).run();
+      else await ops.prepare('INSERT INTO dmx_mainnet_bound_claim_codes VALUES(?,1,?,?,?,?,NULL)')
+        .bind(batchId,collection,tokenId,hash,Date.now()).run();
       links.push({
         tokenId,
         code,
-        url: 'https://mons.shop/nfc?' + new URLSearchParams({ code, tokenId: String(tokenId), testnet: 'true' })
+        url: 'https://mons.shop/nfc?' + new URLSearchParams({ code, tokenId: String(tokenId), testnet: String(testnet) })
       });
     }
     timer = setInterval(() => {
@@ -194,7 +207,7 @@ export async function localFixture() {
     scheduler = setInterval(() => {
       void api.scheduled().catch(error => console.error('Local mint reconciliation failed', error.message));
     }, 5000);
-    return { worker, links, collection, recipient, rpc: anvil.rpc, close };
+    return { worker, chainId, links, collection, recipient, rpc: anvil.rpc, close };
   } catch (error) {
     await close();
     throw error;

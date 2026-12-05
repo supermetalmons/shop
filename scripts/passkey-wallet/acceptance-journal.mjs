@@ -20,19 +20,20 @@ const txHash = /^0x[\da-f]{64}$/i;
 
 export function acceptanceApproval(scope, prepared) {
   const {challengeId, nonce, options} = prepared;
+  const chainId = scope.chainId ?? sepolia.id;
   assert.ok(operationId.test(challengeId) && typeof nonce === 'string' && prepared.digestVersion === 2 && prepared.reviewVersion === 2 &&
-    prepared.wallet?.chainId === sepolia.id && prepared.wallet.address.toLowerCase() === scope.holder &&
+    prepared.wallet?.chainId === chainId && prepared.wallet.address.toLowerCase() === scope.holder &&
     prepared.collection.toLowerCase() === scope.collection.toLowerCase() && prepared.tokenId === scope.token &&
     prepared.recipient.toLowerCase() === scope.recipient.toLowerCase(), 'Prepared transfer differs from the approved operation');
-  const {transfer} = passkeySafeTransfer(scope.holder, scope.collection, scope.token, scope.recipient, nonce, challengeId);
+  const {transfer} = passkeySafeTransfer(scope.holder, scope.collection, scope.token, scope.recipient, nonce, challengeId,chainId);
   const challenge = Buffer.from(transfer.hash.slice(2), 'hex').toString('base64url');
   assert.ok(options?.challenge === challenge && options.rpId === 'mons.shop' && options.userVerification === 'required',
     'Prepared challenge does not authorize the reviewed Safe transaction');
   return {id:challengeId, nonce, digest:transfer.hash, challenge};
 }
 
-export function checkAcceptanceSubmission(body, holder, credentialId, approval) {
-  assert.ok(approval && body.challengeId === approval.id && body.expectedWallet?.toLowerCase() === holder &&
+export function checkAcceptanceSubmission(body, holder, credentialId, approval, chainId = sepolia.id) {
+  assert.ok(approval && (body.chainId ?? sepolia.id) === chainId && body.challengeId === approval.id && body.expectedWallet?.toLowerCase() === holder &&
     body.response?.id === credentialId, 'Submitted transfer does not match its reviewed preparation or credential');
   const data = JSON.parse(Buffer.from(body.response.response.clientDataJSON, 'base64url').toString('utf8'));
   assert.ok(data.type === 'webauthn.get' && data.origin === 'https://mons.shop' && data.challenge === approval.challenge,
@@ -55,12 +56,12 @@ export async function waitForAcceptanceSubmission(page, submission, confirm, tim
   }
 }
 
-export async function observeAdmittedMint(status, { collection, tokenId, holder }, refresh, pollMs = 12_000) {
+export async function observeAdmittedMint(status, { collection, tokenId, holder, chainId = sepolia.id }, refresh, pollMs = 12_000) {
   const id = status.backendClaim?.requestId;
   assert.ok(operationId.test(id), 'Missing admitted mint request ID');
   const deadline = Date.now() + 1_800_000;
   for (;;) {
-    assert.ok(status.config?.chainId === sepolia.id && status.config.contractAddress === collection.toLowerCase() &&
+    assert.ok(status.config?.chainId === chainId && status.config.contractAddress === collection.toLowerCase() &&
       status.tokenId === tokenId, 'Mint status belongs to another collection or card');
     const claim = status.backendClaim;
     assert.ok(claim?.requestId === id && claim.recipient.toLowerCase() === holder, 'Admitted mint belongs to another request or wallet');
@@ -72,8 +73,8 @@ export async function observeAdmittedMint(status, { collection, tokenId, holder 
   }
 }
 
-export function acceptanceOperations(directory, { collection, token, holder, recipient }, recover) {
-  const scope = { chainId: sepolia.id, collection: collection.toLowerCase(), token, holder: holder.toLowerCase(), recipient: recipient.toLowerCase() };
+export function acceptanceOperations(directory, { collection, token, holder, recipient, chainId = sepolia.id }, recover) {
+  const scope = { chainId, collection: collection.toLowerCase(), token, holder: holder.toLowerCase(), recipient: recipient.toLowerCase() };
   const path = directory && join(directory, 'transfer-operations.json');
   const existing = path && existsSync(path);
   const saved = existing ? readJson(path) : { scope, records: recover?.(scope) ?? [] };
@@ -96,7 +97,7 @@ export function acceptanceOperations(directory, { collection, token, holder, rec
     if (row.digest !== undefined || row.nonce !== undefined) {
       assert.ok(row.digestVersion === undefined || row.digestVersion === 1 || row.digestVersion === 2, 'Unknown Safe digest version');
       const tag = row.digestVersion === 1 ? undefined : row.id;
-      assert.equal(row.digest, passkeySafeTransfer(scope.holder, scope.collection, token, scope.recipient, row.nonce, tag).transfer.hash,
+      assert.equal(row.digest, passkeySafeTransfer(scope.holder, scope.collection, token, scope.recipient, row.nonce, tag,chainId).transfer.hash,
         'Saved approval does not match the authorized Safe transfer');
     }
   }
@@ -110,7 +111,7 @@ export function acceptanceOperations(directory, { collection, token, holder, rec
     record(id, approval) {
       assert.ok(typeof id === 'string' && operationId.test(id), 'Invalid transfer operation ID');
       if (approval) assert.ok(approval.id === id &&
-        approval.digest === passkeySafeTransfer(scope.holder, scope.collection, token, scope.recipient, approval.nonce, id).transfer.hash,
+        approval.digest === passkeySafeTransfer(scope.holder, scope.collection, token, scope.recipient, approval.nonce, id,chainId).transfer.hash,
         'Cannot record an approval for a different transfer');
       const prior = saved.records.find(row => row.id === id);
       if (prior) { assert.equal(prior.digest, approval?.digest, 'Conflicting approval for one operation'); return; }
@@ -196,10 +197,10 @@ export async function withAcceptanceJournal(root, { chainId, collection, token, 
   });
 }
 
-export function acceptanceScan(directory, { firstBlock, collection, token, holder, recipient }) {
+export function acceptanceScan(directory, { firstBlock, collection, token, holder, recipient, chainId = sepolia.id }) {
   if (!directory) return {};
   const filePath = join(directory, 'finalized-scan.json');
-  const scope = { chainId: sepolia.id, firstBlock, collection: collection.toLowerCase(), token, holder: holder.toLowerCase(), recipient: recipient.toLowerCase() };
+  const scope = { chainId, firstBlock, collection: collection.toLowerCase(), token, holder: holder.toLowerCase(), recipient: recipient.toLowerCase() };
   const scan = {};
   if (existsSync(filePath)) {
     const saved = readJson(filePath);

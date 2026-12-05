@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { ShopHeader } from '../components/ShopHeader';
 import { TAROT_RECEIPT_OFFSET } from '../../shared/ethereum/tarot';
-import { actionError, passkeyApi, PasskeyError, assetName, validAddress, type PasskeyWallet, type WalletAsset } from './client';
+import type { PasskeyChainId } from '../../shared/passkeySafe';
+import { actionError, passkeyApi, PasskeyError, assetName, validAddress, type PasskeyWallet, type WalletAsset, type UnprovisionedSession } from './client';
 import { supportsPasskeys } from './support';
 import { WalletTransfer } from './WalletTransfer';
 import { onPasskeySessionChange } from './sessionChanges';
+import { passkeyChainName, passkeyNetworkName } from './network';
 
 function Holdings({ wallet, signOut }: { wallet: PasskeyWallet; signOut: () => void }) {
   const [inventory, setInventory] = useState<Awaited<ReturnType<typeof passkeyApi.inventory>> | null>(null);
@@ -29,7 +31,7 @@ function Holdings({ wallet, signOut }: { wallet: PasskeyWallet; signOut: () => v
   }, [wallet, revision, signOut]);
   const showCollections = inventory?.assets.some(asset => asset.collection !== inventory.collection);
   return <>
-    <section aria-label="Wallet address"><span className="passkey-network">Ethereum Sepolia</span>
+    <section aria-label="Wallet address"><span className="passkey-network">{passkeyChainName(wallet.chainId)}</span>
       <p className="passkey-address">{wallet.address}</p></section>
     <section aria-label="Claimed NFTs">
       <div className="passkey-section-head"><h2>Your NFC claims</h2>
@@ -54,9 +56,11 @@ function Holdings({ wallet, signOut }: { wallet: PasskeyWallet; signOut: () => v
   </>;
 }
 
-export default function WalletPage({ expectedWallet }: { expectedWallet?: string }) {
+export default function WalletPage({ expectedWallet, chainId = 11155111 }: { expectedWallet?: string; chainId?: PasskeyChainId | null }) {
   const expected = expectedWallet === undefined ? undefined : validAddress(expectedWallet)?.toLowerCase() ?? null;
+  const available = expected !== null && chainId !== null;
   const [wallet, setWallet] = useState<PasskeyWallet | null>(null);
+  const [unprovisioned, setUnprovisioned] = useState<UnprovisionedSession | null>(null);
   const [restoring, setRestoring] = useState(true);
   const [sessionUnavailable, setSessionUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -64,8 +68,10 @@ export default function WalletPage({ expectedWallet }: { expectedWallet?: string
   const active = useRef<AbortController | null>(null);
   const recheck = useRef<(() => void) | null>(null);
   const checkAfterAction = useRef(false);
+  const shownWallet = wallet?.chainId === chainId && (!expected || wallet.address.toLowerCase() === expected) ? wallet : null;
+  const shownUnprovisioned = unprovisioned?.chainId === chainId && !expected ? unprovisioned : null;
   useEffect(() => {
-    if (expected === null) { setRestoring(false); return; }
+    if (!available) { setRestoring(false); return; }
     let read: AbortController | null = null;
     const cancelRead = () => {
       read?.abort();
@@ -80,10 +86,11 @@ export default function WalletPage({ expectedWallet }: { expectedWallet?: string
       read = controller;
       setRestoring(true);
       setSessionUnavailable(false);
-      void passkeyApi.session(controller.signal).then(session => {
+      void passkeyApi.session(controller.signal, chainId).then(session => {
         if (controller.signal.aborted) return;
-        const next = session && (!expected || session.wallet.address.toLowerCase() === expected) ? session.wallet : null;
-        setWallet(previous => previous?.address === next?.address ? previous : next);
+        const next = session?.wallet && (!expected || session.wallet.address.toLowerCase() === expected) ? session.wallet : null;
+        setWallet(previous => previous?.address === next?.address && previous?.chainId === next?.chainId ? previous : next);
+        setUnprovisioned(session?.wallet === null && !expected ? session : null);
         if (next) setError('');
       }).catch(cause => {
         if (!controller.signal.aborted) { setSessionUnavailable(true); setError(actionError(cause)); }
@@ -115,25 +122,34 @@ export default function WalletPage({ expectedWallet }: { expectedWallet?: string
       document.removeEventListener('visibilitychange', restore);
       unsubscribe();
     };
-  }, [expected]);
-  const expire = useRef(() => { setWallet(null); setError('Sign in with your passkey to continue.'); }).current;
-  const changeSession = async () => {
-    if (active.current || restoring) return;
+  }, [expected, chainId, available]);
+  const expire = useRef(() => { setWallet(null); setUnprovisioned(null); setError('Sign in with your passkey to continue.'); }).current;
+  const changeSession = async (action: 'login' | 'logout' | 'provision') => {
+    if (active.current || restoring || chainId === null) return;
     const controller = new AbortController();
     active.current = controller;
     setBusy(true);
     setError('');
     try {
-      if (wallet) {
-        await passkeyApi.logout(controller.signal, wallet);
-        if (!controller.signal.aborted) setWallet(null);
+      if (action === 'provision') {
+        if (!shownUnprovisioned) return;
+        const session = await passkeyApi.provision(shownUnprovisioned, controller.signal);
+        if (!controller.signal.aborted) { setWallet(session.wallet); setUnprovisioned(null); }
+      } else if (action === 'logout') {
+        const identity = shownWallet ?? shownUnprovisioned;
+        if (!identity) return;
+        await passkeyApi.logout(controller.signal, identity);
+        if (!controller.signal.aborted) { setWallet(null); setUnprovisioned(null); }
       } else {
-        const session = await passkeyApi.login(controller.signal, undefined, expected ?? undefined);
-        if (!controller.signal.aborted) setWallet(session.wallet);
+        const session = await passkeyApi.login(controller.signal, undefined, expected ?? undefined, chainId);
+        if (!controller.signal.aborted) {
+          setWallet(session.wallet);
+          setUnprovisioned(session.wallet === null ? session : null);
+        }
       }
     } catch (cause) {
       if (!controller.signal.aborted) {
-        if (cause instanceof PasskeyError && cause.needsSignIn) setWallet(null);
+        if (cause instanceof PasskeyError && cause.needsSignIn) { setWallet(null); setUnprovisioned(null); }
         setError(actionError(cause));
       }
     }
@@ -147,15 +163,17 @@ export default function WalletPage({ expectedWallet }: { expectedWallet?: string
   };
   return <div className="page"><ShopHeader />
     <main className="passkey-wallet">
-      <header className="passkey-section-head"><h1>Passkey wallet</h1>{wallet && !restoring && !sessionUnavailable &&
-        <button type="button" disabled={busy} onClick={() => void changeSession()}>Sign out</button>}</header>
-      {expected === null ? <p role="alert">This wallet link contains an invalid address.</p> :
+      <header className="passkey-section-head"><h1>Passkey wallet</h1>{available && (shownWallet || shownUnprovisioned) && !restoring && !sessionUnavailable &&
+        <button type="button" disabled={busy} onClick={() => void changeSession('logout')}>Sign out</button>}</header>
+      {chainId === null ? <p role="alert">This wallet link specifies an unsupported network.</p> : expected === null ? <p role="alert">This wallet link contains an invalid address.</p> :
         restoring ? <p role="status">Opening wallet…</p> : null}
-      {expected !== null && wallet && <div className="passkey-holdings" hidden={restoring || sessionUnavailable}><Holdings key={wallet.address} wallet={wallet} signOut={expire} /></div>}
-      {expected !== null && !wallet && !restoring && !sessionUnavailable && <section className="passkey-login"><p>{expected ? <>Sign in with the passkey for <span className="passkey-address">{expected}</span> to see your claim.</> :
-          'Sign in to see the NFTs you claimed on Sepolia.'}</p>
-          {supportsPasskeys() ? <button type="button" disabled={busy} onClick={() => void changeSession()}>
-            {busy ? 'Waiting for passkey…' : 'Use an existing passkey'}</button> :
+      {available && shownWallet && <div className="passkey-holdings" hidden={restoring || sessionUnavailable}><Holdings key={shownWallet.chainId + ':' + shownWallet.address} wallet={shownWallet} signOut={expire} /></div>}
+      {available && !shownWallet && !restoring && !sessionUnavailable && <section className="passkey-login"><p>{shownUnprovisioned ?
+          <>This passkey has no wallet on {passkeyNetworkName(chainId)} yet.</> : expected ? <>Sign in with the passkey for <span className="passkey-address">{expected}</span> on {passkeyNetworkName(chainId)} to see your claim.</> :
+          <>Sign in to see the NFTs you claimed on {passkeyNetworkName(chainId)}.</>}</p>
+          {shownUnprovisioned && <button type="button" disabled={busy} onClick={() => void changeSession('provision')}>Create wallet on {passkeyNetworkName(chainId)}</button>}
+          {supportsPasskeys() ? <button type="button" disabled={busy} onClick={() => void changeSession('login')}>
+            {busy ? 'Opening wallet…' : shownUnprovisioned ? 'Use another passkey' : 'Use an existing passkey'}</button> :
             <p>Open this page in a browser that supports passkeys.</p>}
         </section>}
       {error && <p role="alert">{error}</p>}

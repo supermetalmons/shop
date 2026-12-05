@@ -431,7 +431,7 @@ test('new transfer preparation cannot downgrade to a reusable approval on an old
   assert.equal(post.mock.callCount(), 1);
 });
 
-test('claim recovery sends the expected wallet to both WebAuthn endpoints', async t => {
+for (const chainId of [1,11155111] as const) test(`claim recovery sends the expected wallet and network to both WebAuthn endpoints (${chainId})`, async t => {
   const { default: ResumeClaim } = await import('../src/passkeys/ResumeClaim.tsx');
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'PublicKeyCredential');
   Object.defineProperty(globalThis, 'PublicKeyCredential', { configurable: true, value: window.PublicKeyCredential });
@@ -452,12 +452,13 @@ test('claim recovery sends the expected wallet to both WebAuthn endpoints', asyn
     return Response.json({ error: { code: 'failed-precondition', message: 'That passkey belongs to another wallet.' } }, { status: 409 });
   });
   const resume = t.mock.fn(() => true);
-  const view = render(createElement(ResumeClaim, { wallet: wallet.address, resume, disabled: false }));
+  const view = render(createElement(ResumeClaim, { wallet: wallet.address, resume, disabled: false, chainId }));
   fireEvent.click(view.getByRole('button', { name: 'Sign in to resume claim' }));
   assert.match((await view.findByRole('alert')).textContent ?? '', /another wallet/);
   assert.deepEqual(calls.map(call => [call.path, call.body.expectedWallet]), [
     ['/api/passkeys/login/options', wallet.address], ['/api/passkeys/login/verify', wallet.address],
   ]);
+  assert.ok(calls.every(call=>call.body.chainId===(chainId===1?1:undefined)));
   assert.equal(resume.mock.callCount(), 0);
 });
 
@@ -488,7 +489,7 @@ test('an NFC wallet link shows only the wallet that received the claim after ano
   assert.equal(inventory.mock.callCount(), 0);
   fireEvent.click(button);
   await view.findByRole('button', { name: 'Send Mutating Card #6' });
-  assert.deepEqual(login.mock.calls[0].arguments.slice(1), [undefined, wallet.address]);
+  assert.deepEqual(login.mock.calls[0].arguments.slice(1), [undefined, wallet.address, 11155111]);
   assert.deepEqual(inventory.mock.calls[0].arguments[0], wallet);
 });
 
@@ -814,4 +815,155 @@ test('a declined assertion keeps the wallet signed in and returns to review for 
   await view.findByRole('region',{name:'Completed transfer'});
   assert.deepEqual(sends,[challengeId,nextId]);
   assert.equal(approve.mock.callCount(),2);
+});
+
+test('mainnet wallet routes retain the requested network and reject ambiguous selectors', async t => {
+  const route = resolveAppRoute({pathname:'/wallet',search:'?network=mainnet',hash:'#wallet='+wallet.address});
+  assert.equal(route.passkeyWalletChainId,1);
+  assert.equal(route.expectedPasskeyWallet,wallet.address);
+  assert.equal(resolveAppRoute({pathname:'/wallet'}).passkeyWalletChainId,undefined);
+  assert.equal(resolveAppRoute({pathname:'/wallet',search:'?network=sepolia'}).passkeyWalletChainId,undefined);
+  for (const search of ['?network=unknown','?network=mainnet&network=sepolia']) {
+    assert.equal(resolveAppRoute({pathname:'/wallet',search}).passkeyWalletChainId,null);
+  }
+  const read=t.mock.method(passkeyApi,'session');
+  const view=render(createElement(WalletPage,{chainId:null}));
+  assert.match(view.getByRole('alert').textContent ?? '',/unsupported network/);
+  assert.equal(read.mock.callCount(),0);
+});
+
+test('mainnet session and wallet provisioning are pinned to the chain and displayed credential', async t => {
+  const mainnet={...wallet,chainId:1 as const};
+  const unprovisioned={wallet:null,credentialId:session.credentialId,chainId:1 as const,needsProvisioning:true as const};
+  let response: unknown=session;
+  const calls:Array<{path:string;body:Record<string,unknown>}>=[];
+  t.mock.method(globalThis,'fetch',async(url:RequestInfo|URL,init?:RequestInit)=>{
+    calls.push({path:String(url),body:JSON.parse(String(init?.body))});
+    return Response.json(response);
+  });
+  const signal=new AbortController().signal;
+  await assert.rejects(passkeyApi.session(signal,1),/verify the wallet response/);
+  assert.deepEqual(calls[0],{path:'/api/passkeys/session',body:{chainId:1}});
+  response=unprovisioned;
+  assert.deepEqual(await passkeyApi.session(signal,1),unprovisioned);
+  response={...session,wallet:mainnet};
+  assert.deepEqual(await passkeyApi.provision(unprovisioned,signal),response);
+  assert.deepEqual(calls.at(-1),{path:'/api/passkeys/wallet/provision',body:{chainId:1,expectedCredentialId:session.credentialId}});
+  response={...session,wallet:mainnet,credentialId:'another-passkey'};
+  await assert.rejects(passkeyApi.provision(unprovisioned,signal),/verify the wallet response/);
+  response={...unprovisioned,chainId:11155111};
+  await assert.rejects(passkeyApi.session(signal,1),/verify the wallet response/);
+});
+
+test('an existing passkey provisions its mainnet wallet only after an explicit action', async t => {
+  const mainnet={...wallet,chainId:1 as const};
+  const missing={wallet:null,credentialId:session.credentialId,chainId:1 as const,needsProvisioning:true as const};
+  const read=t.mock.method(passkeyApi,'session',async()=>missing);
+  const provision=t.mock.method(passkeyApi,'provision',async()=>({...session,wallet:mainnet}));
+  const registration=t.mock.method(passkeyApi,'prepareRegistration');
+  const inventory=t.mock.method(passkeyApi,'inventory',async()=>({collection,assets:[card]}));
+  const view=render(createElement(WalletPage,{chainId:1}));
+  const create=await view.findByRole('button',{name:'Create wallet on Ethereum Mainnet'});
+  assert.equal(provision.mock.callCount(),0);
+  assert.equal(inventory.mock.callCount(),0);
+  assert.equal(read.mock.calls[0].arguments[1],1);
+  fireEvent.click(create);
+  await view.findByRole('button',{name:'Send Mutating Card #6'});
+  assert.deepEqual(provision.mock.calls[0].arguments[0],missing);
+  assert.equal(registration.mock.callCount(),0);
+  assert.deepEqual(inventory.mock.calls[0].arguments[0],mainnet);
+  assert.ok(view.getByText('Ethereum Mainnet'));
+});
+
+test('mainnet wallet requests never retry against the legacy Sepolia API contract', async t => {
+  const mainnet={...wallet,chainId:1 as const};
+  const post=t.mock.method(globalThis,'fetch',async()=>Response.json({error:{code:'invalid-argument',message:'Unsupported version'}},{status:400}));
+  const signal=new AbortController().signal;
+  for(const call of [()=>passkeyApi.inventory(mainnet,signal),()=>passkeyApi.status(challengeId,mainnet,signal),
+    ()=>passkeyApi.submit(challengeId,{} as AuthenticationResponseJSON,mainnet,signal)]) {
+    post.mock.resetCalls();
+    await assert.rejects(call(),/Unsupported version/);
+    assert.equal(post.mock.callCount(),1);
+    const [,init]=post.mock.calls[0].arguments as unknown as [string,RequestInit];
+    assert.equal(JSON.parse(String(init.body)).chainId,1);
+  }
+});
+
+test('mainnet transfer approval rejects a Sepolia digest even at the same wallet and NFT addresses', async t => {
+  const mainnet={...wallet,chainId:1 as const};
+  const sepoliaHash=passkeySafeTransfer(wallet.address,collection,card.tokenId,recipient,'0',challengeId,11155111).transfer.hash;
+  const mainnetHash=passkeySafeTransfer(wallet.address,collection,card.tokenId,recipient,'0',challengeId,1).transfer.hash;
+  assert.notEqual(sepoliaHash,mainnetHash);
+  let challenge=Buffer.from(sepoliaHash.slice(2),'hex').toString('base64url');
+  const post=t.mock.method(globalThis,'fetch',async()=>Response.json({wallet:mainnet,collection,tokenId:card.tokenId,recipient,
+    nonce:'0',challengeId,digestVersion:2,reviewVersion:2,options:{challenge,userVerification:'required'}}));
+  const signal=new AbortController().signal;
+  await assert.rejects(passkeyApi.prepare(mainnet,collection,card.tokenId,recipient,signal),/verify the wallet response/);
+  challenge=Buffer.from(mainnetHash.slice(2),'hex').toString('base64url');
+  assert.equal((await passkeyApi.prepare(mainnet,collection,card.tokenId,recipient,signal)).wallet.chainId,1);
+  const [,init]=post.mock.calls[1].arguments as unknown as [string,RequestInit];
+  assert.equal(JSON.parse(String(init.body)).chainId,1);
+});
+
+test('mainnet recovery uses mainnet links and never removes a Sepolia transfer with the same operation ID', async t => {
+  const mainnet={...wallet,chainId:1 as const};
+  const ticket=JSON.stringify({operationId:challengeId,asset:card,recipient});
+  const sepoliaKey='mons.shop.passkey.transfer:11155111:'+wallet.address+':'+challengeId;
+  const mainnetKey='mons.shop.passkey.transfer:1:'+wallet.address+':'+challengeId;
+  window.localStorage.setItem(sepoliaKey,ticket);window.localStorage.setItem(mainnetKey,ticket);
+  t.mock.method(passkeyApi,'session',async()=>({...session,wallet:mainnet}));
+  t.mock.method(passkeyApi,'inventory',async()=>({collection,assets:[receipt]}));
+  const status=t.mock.method(passkeyApi,'status',async()=>({operationId:challengeId,state:'confirmed' as const,transactionHash:hash}));
+  const view=render(createElement(WalletPage,{chainId:1}));
+  const link=await view.findByRole('link',{name:'View transaction'});
+  assert.equal(link.getAttribute('href'),'https://etherscan.io/tx/'+hash);
+  assert.deepEqual(status.mock.calls[0].arguments.slice(0,2),[challengeId,mainnet]);
+  assert.equal(window.localStorage.getItem(mainnetKey),null);
+  assert.equal(window.localStorage.getItem(sepoliaKey),ticket);
+});
+
+test('mainnet registration verification rejects another network and retains its requested scope', async t => {
+  const mainnet={...wallet,chainId:1 as const};
+  const proof={challengeId,response:{id:session.credentialId} as Parameters<typeof passkeyApi.verifyRegistration>[0]['response'],expiresAt:Date.now()+1000,chainId:1 as const};
+  let result=session as {wallet:{address:string;chainId:number};credentialId:string};
+  const post=t.mock.method(globalThis,'fetch',async()=>Response.json(result));
+  const signal=new AbortController().signal;
+  await assert.rejects(passkeyApi.verifyRegistration(proof,signal),/verify the wallet response/);
+  result={...session,wallet:mainnet};
+  assert.deepEqual(await passkeyApi.verifyRegistration(proof,signal),result);
+  for(const {arguments:args} of post.mock.calls){
+    const [url,init]=args as unknown as [string,RequestInit];
+    assert.equal(url,'/api/passkeys/register/verify');assert.equal(JSON.parse(String(init.body)).chainId,1);
+  }
+});
+
+test('an authenticated mainnet account can sign out without provisioning a wallet', async t => {
+  const missing={wallet:null,credentialId:session.credentialId,chainId:1 as const,needsProvisioning:true as const};
+  t.mock.method(passkeyApi,'session',async()=>missing);
+  const provision=t.mock.method(passkeyApi,'provision');
+  const post=t.mock.method(globalThis,'fetch',async()=>Response.json({ok:true}));
+  const view=render(createElement(WalletPage,{chainId:1}));
+  fireEvent.click(await view.findByRole('button',{name:'Sign out'}));
+  await view.findByRole('button',{name:'Use an existing passkey'});
+  assert.equal(view.queryByRole('button',{name:'Create wallet on Ethereum Mainnet'}),null);
+  const [url,init]=post.mock.calls[0].arguments as unknown as [string,RequestInit];
+  assert.equal(url,'/api/passkeys/logout');assert.deepEqual(JSON.parse(String(init.body)),{expectedCredentialId:session.credentialId,chainId:1});
+  assert.equal(provision.mock.callCount(),0);
+});
+
+test('switching wallet networks hides the previous network while the matching session is checked', async t => {
+  const mainnet={...wallet,chainId:1 as const};
+  const pending=Promise.withResolvers<{wallet:typeof mainnet;credentialId:string}>();
+  const read=t.mock.method(passkeyApi,'session',async()=>session as {wallet:{address:string;chainId:1|11155111};credentialId:string});
+  const inventory=t.mock.method(passkeyApi,'inventory',async()=>({collection,assets:[card]}));
+  const view=render(createElement(WalletPage));
+  await view.findByRole('button',{name:'Send Mutating Card #6'});
+  read.mock.mockImplementationOnce(()=>pending.promise);
+  view.rerender(createElement(WalletPage,{chainId:1}));
+  assert.equal(view.queryByRole('button',{name:'Send Mutating Card #6'}),null);
+  assert.equal(view.queryByText('Ethereum Sepolia'),null);
+  await act(async()=>pending.resolve({...session,wallet:mainnet}));
+  await view.findByRole('button',{name:'Send Mutating Card #6'});
+  assert.ok(view.getByText('Ethereum Mainnet'));
+  assert.deepEqual(inventory.mock.calls.map(call=>call.arguments[0]?.chainId),[11155111,1]);
 });

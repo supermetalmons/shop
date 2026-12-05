@@ -5,6 +5,7 @@ import { EthereumApiError } from './ethereumError.js';
 import type { TarotClaimRejection, TarotClaimRejectionInput } from './tarotClaimRejection.js';
 import { TAROT_SPONSORSHIP_LIMIT_MESSAGE, type TarotClaimRelayerStore } from './tarotClaimRelayerStore.js';
 import type { DmxPaidClaimReference } from './dmxPaidClaimActivation.js';
+import type { PasskeySponsorTransaction, PasskeySponsorTransactionInput } from './tarotPasskeySponsor.js';
 
 export type TarotClaimScope = { chainId: 1 | 11155111; contractAddress: string; tokenId: number };
 export type TarotClaimInput = TarotClaimScope & { requestId: string; recipient: string; codeHash: string; passkey?: true };
@@ -30,6 +31,7 @@ export type IndexedMintStatus = TarotBackendClaim & {indexedMintFinalized?: true
 export type MintObservation = {kind:'search'; cursor:MintSearch} | {kind:'unclaimed'; from:number; timestamp:number} |
   {kind:'different'} | {kind:'holder'; mint:HolderMint} | {kind:'executed'; execution:MintExecution};
 export interface TarotClaimChain {
+  refreshSharedSponsor?(): Promise<void>;
   relayerAddress(chainId: 1 | 11155111): string;
   nonce(scope: TarotClaimScope, address?: string): Promise<{ latest: string; pending: string }>;
   nonceBlock?(scope: TarotClaimScope, tag: string): Promise<{number: string | null; hash: string | null; parentHash: string; transactions: string[]}>;
@@ -48,6 +50,9 @@ export type PasskeyClaimRecord = {state:'admitted'; backendClaim:TarotBackendCla
   {state:'queued'; message?:string; recoveryRequired?:true} | {state:'occupied'};
 export interface TarotClaimRelayerNamespace {
   getByName(name: string): {
+    preparePasskeySponsorTransaction?(input: PasskeySponsorTransactionInput): Promise<PasskeySponsorTransaction>;
+    getPasskeySponsorTransaction?(input: {operationId:string;deadlineMs?:number}): Promise<PasskeySponsorTransaction|null>;
+    settlePasskeySponsorTransaction?(input: {operationId:string;transactionHash: `0x${string}`}): Promise<PasskeySponsorTransaction>;
     claim(input: TarotClaimInput): Promise<TarotBackendClaim | TarotClaimRejection>;
     readPasskeyClaim?(input:PasskeyClaimLookup): Promise<PasskeyClaimRecord|null>;
     setPasskeyRecoveryMessage?(input: TarotClaimInput, message: string | null): Promise<void>;
@@ -120,7 +125,6 @@ export class TarotClaimRelayer {
 
   reservePasskey(input: TarotClaimInput, finalizedTimestamp?: number) {
     validateInput(input);
-    if (input.chainId !== 11155111) throw new EthereumApiError('invalid-argument', 'Passkey sponsorship requires Sepolia.');
     if (finalizedTimestamp !== undefined && (!Number.isSafeInteger(finalizedTimestamp) || finalizedTimestamp < 0)) {
       throw new EthereumApiError('invalid-argument', 'Invalid finalized authorization timestamp.');
     }
@@ -135,7 +139,7 @@ export class TarotClaimRelayer {
   }
 
   present(attempt:TarotClaimAttempt): TarotBackendClaim {
-    const execution = attempt.chainId === 11155111 && this.store.mintExecution(attempt.id);
+    const execution = this.store.mintExecution(attempt.id);
     if (execution) return {requestId:attempt.requestId, recipient:attempt.recipient, state:'confirmed',
       transactionHash:execution, finalized:true, revision:attempt.revision + 1};
     return presentation(attempt);
@@ -185,7 +189,7 @@ export class TarotClaimRelayer {
   }
 
   private async identifyPasskey(attempt: TarotClaimAttempt) {
-    if (!attempt.passkey && attempt.chainId === 11155111 && await this.chain.indexedPasskey?.(attempt)) {
+    if (!attempt.passkey && await this.chain.indexedPasskey?.(attempt)) {
       this.store.watchIndexedMint(attempt.id, this.now());
       attempt.passkey = true;
     }
@@ -194,7 +198,7 @@ export class TarotClaimRelayer {
 
   private async run(): Promise<void> {
     const reconcileStopAt = this.now() + 20_000;
-    const signingBlocked = (now = this.now()): boolean => this.store.unresolved().some(attempt =>
+    const signingBlocked = (now = this.now()): boolean => this.store.hasBlockingPasskeySponsor() || this.store.unresolved().some(attempt =>
       attempt.state === 'recovery-required' || attempt.signed &&
       attempt.receiptBlockHash === null && (!attempt.broadcastAccepted || attempt.signed.authorizationDeadline * 1000 <= now));
     try {
@@ -214,17 +218,19 @@ export class TarotClaimRelayer {
         }
         return;
       }
+      await this.chain.refreshSharedSponsor?.();
       if (signingBlocked()) return;
       const signingStopAt = this.now() + 20_000;
       const unsigned = this.store.unresolved().filter(attempt => !attempt.signed && attempt.state === 'submitting')
         .sort((a,b) => (a.lastCheckedAtMs ?? a.createdAtMs) - (b.lastCheckedAtMs ?? b.createdAtMs) ||
           Number(a.lastCheckedAtMs !== null) - Number(b.lastCheckedAtMs !== null) || a.id - b.id);
       for (const attempt of unsigned) {
+        await this.chain.refreshSharedSponsor?.();
         if (this.now() >= signingStopAt || signingBlocked()) break;
         await this.identifyPasskey(attempt);
         if (attempt.passkey && attempt.lastCheckedAtMs !== null && this.now() - attempt.lastCheckedAtMs < POLL_MS) continue;
         if (this.store.hasUnfinalizedClaim(attempt, attempt.id)) continue;
-        if (attempt.chainId === 11155111 && this.store.holderMint(attempt.id)) {
+        if (this.store.holderMint(attempt.id)) {
           this.store.settle(attempt.id, 'failed', 'The NFC mint finalized in another transaction.', this.now());
           continue;
         }
@@ -246,6 +252,10 @@ export class TarotClaimRelayer {
             attempt.passkey ? (hash,deadline) => this.store.saveMintAuthorization(attempt.id, hash, deadline, this.now()) : undefined);
           if (signingBlocked()) return;
           if (!this.nonceReady(await this.chain.nonce(attempt), nextNonce)) return;
+          if (this.chain.refreshSharedSponsor) {
+            await this.chain.refreshSharedSponsor();
+            if (!this.nonceReady(await this.chain.nonce(attempt),nextNonce)) return;
+          }
           const preparedAt = this.now();
           if (signingBlocked(preparedAt)) return;
           if (!/^0x(?:[0-9a-f]{2})+$/i.test(signed.rawTransaction) || !HASH.test(signed.transactionHash) ||
@@ -277,7 +287,7 @@ export class TarotClaimRelayer {
     if (BigInt(network.latest) > BigInt(nextNonce) || BigInt(network.pending) > BigInt(nextNonce)) {
       throw new EthereumApiError('unavailable', 'The claim relayer account needs attention.');
     }
-    return network.pending === nextNonce;
+    return network.pending === nextNonce && (!this.store.hasPendingPasskeySponsor() || BigInt(nextNonce)-BigInt(network.latest)<8n);
   }
 
   private async reconcile(attempt: TarotSignedAttempt): Promise<void> {
@@ -295,7 +305,7 @@ export class TarotClaimRelayer {
     }
     attempt = this.store.get(attempt.id) as TarotSignedAttempt;
     if (attempt.finalized || attempt.receiptBlockHash !== null) return;
-    const mint = attempt.chainId === 11155111 && this.store.holderMint(attempt.id);
+    const mint = this.store.holderMint(attempt.id);
     if (mint && mint !== attempt.signed.transactionHash) {
       this.recovery(attempt, 'The NFC mint finalized separately. The sponsor nonce still needs reconciliation.');
       return;

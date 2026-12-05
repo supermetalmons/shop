@@ -1,13 +1,15 @@
 import { DurableObject } from 'cloudflare:workers';
 import { decodeFunctionData, encodeFunctionData, getAddress, keccak256, parseTransaction, recoverTransactionAddress, TransactionReceiptNotFoundError, type Hex, type TransactionReceipt } from 'viem';
-import { PASSKEY_SAFE_CHAIN_ID, PASSKEY_SAFE_CONTRACTS, PASSKEY_SAFE_PROFILE, passkeySafeAbi, passkeySafeDeployment, passkeySafeTransfer, passkeyApprovalDigest, passkeySequenceReviewDigest, type PasskeySafeAssertion, type PasskeySafeClaim,
+import { passkeyContracts, passkeyProfile, passkeySafeAbi, passkeySafeDeployment, passkeySafeTransfer, passkeyApprovalDigest, passkeySequenceReviewDigest, type PasskeyChainId, type PasskeySafeAssertion, type PasskeySafeClaim,
   type PasskeySafeKey, type PasskeySafeTransfer, type PasskeyOutstandingApproval, type PasskeySafeTransferStatus, type PasskeySafeWallet } from '../../../../shared/passkeySafe.js';
 import { raceWithSignal } from './boundedRequest.js';
 import { EthereumApiError } from './ethereumError.js';
-import { createPasskeySafeChain, encodePasskeySafeSignature, safeTransferReceiptMatches, type SafeCall, type SafeDeployment } from './passkeySafeChain.js';
+import { createPasskeySafeChain, encodePasskeySafeSignature, passkeySponsorPolicy, safeTransferReceiptMatches, type SafeCall, type SafeDeployment } from './passkeySafeChain.js';
 import { retryPasskeyApproval } from './passkeyWallet.js';
-import { PasskeySafeJournal, transferOp, type HistoricalApproval, type ObservedApproval, type SafeAttempt, type SafeIntent } from './passkeySafeJournal.js';
+import { PasskeySafeJournal, transferOp, type CoordinatedSafeSubmission, type HistoricalApproval, type ObservedApproval, type SafeAttempt, type SafeIntent } from './passkeySafeJournal.js';
 import { PASSKEY_RECIPIENT_REJECTED } from './passkeySponsorRpc.js';
+import { tarotClaimRelayerName } from './tarotClaimRelayer.js';
+import type { PasskeySponsorTransactionInput, PasskeySponsorTransaction } from './tarotPasskeySponsor.js';
 
 type Input = {wallet: PasskeySafeKey};
 type TransferInput = Input & {tokenId: number; recipient: string; collection?: string; intentId?: string};
@@ -49,22 +51,22 @@ function transferResult(hash: Hex, attempt: SafeAttempt): PasskeySafeTransferSta
   return {hash, transactionHash: attempt.winning_hash ?? attempt.tx_hash, status, ...(attempt.recovery ? {error: attempt.recovery} : {})};
 }
 
-async function verifyStoredAttempt(row: SafeAttempt) {
+async function verifyStoredAttempt(row: Pick<SafeAttempt,'intent_json'|'key_json'|'signer'|'raw'|'sender_nonce'|'fee'|'tx_hash'|'wallet'|'sender'>, chainId:PasskeyChainId) {
   const intent: SafeIntent = JSON.parse(row.intent_json);
-  const plan = passkeySafeDeployment(JSON.parse(row.key_json) as PasskeySafeKey, row.signer);
+  const plan = passkeySafeDeployment(JSON.parse(row.key_json) as PasskeySafeKey, row.signer, chainId);
   const raw = row.raw as `0x02${string}`;
   const tx = parseTransaction(raw);
-  if (tx.type !== 'eip1559' || tx.chainId !== PASSKEY_SAFE_CHAIN_ID || tx.nonce !== row.sender_nonce ||
+  if (tx.type !== 'eip1559' || tx.chainId !== chainId || tx.nonce !== row.sender_nonce ||
       (tx.value ?? 0n) !== 0n || !tx.to || !tx.data || !tx.gas || !tx.maxFeePerGas || tx.gas * tx.maxFeePerGas !== BigInt(row.fee) ||
       keccak256(raw) !== row.tx_hash || plan.address !== row.wallet || (await recoverTransactionAddress({serializedTransaction:raw})) !== row.sender) {
     throw new Error('Invalid stored wallet sponsor transaction.');
   }
   if (intent.kind === 'deploy') {
-    if (intent.profile !== PASSKEY_SAFE_PROFILE || intent.initializer !== plan.initializer || intent.saltNonce !== plan.saltNonce ||
+    if (intent.profile !== passkeyProfile(chainId) || intent.initializer !== plan.initializer || intent.saltNonce !== plan.saltNonce ||
       getAddress(tx.to) !== plan.to || tx.data !== plan.data) throw new Error('Invalid stored wallet deployment.');
   } else {
     const transfer = intent.transfer;
-    const {transfer: calculated, args} = passkeySafeTransfer(plan.address, transfer.collection, transfer.tokenId, transfer.recipient, transfer.nonce, transfer.intentId);
+    const {transfer: calculated, args} = passkeySafeTransfer(plan.address, transfer.collection, transfer.tokenId, transfer.recipient, transfer.nonce, transfer.intentId,chainId);
     const call = decodeFunctionData({abi: passkeySafeAbi, data:tx.data});
     if (transfer.hash !== calculated.hash || getAddress(tx.to) !== plan.address || call.functionName !== 'execTransaction' ||
       tx.data !== encodeFunctionData({abi:passkeySafeAbi,functionName:'execTransaction',args:[...args, call.args[9]]})) {
@@ -76,27 +78,33 @@ async function verifyStoredAttempt(row: SafeAttempt) {
 
 export class PasskeySafeSponsorObject extends DurableObject<Env> {
   private readonly journal: PasskeySafeJournal;
+  private readonly chainId:PasskeyChainId;
   private tail: Promise<void> = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.journal = new PasskeySafeJournal(ctx.storage.sql);
-    const next = Math.min(this.journal.nextWatch() ?? Infinity, this.journal.nextApprovalCheck() ?? Infinity, this.journal.haveLive() ? Date.now() + WATCH_INTERVAL : Infinity);
+    if (ctx.id.equals(env.PASSKEY_SAFE_SPONSOR.idFromName('sepolia'))) this.chainId=11155111;
+    else if (ctx.id.equals(env.PASSKEY_SAFE_SPONSOR.idFromName('mainnet'))) this.chainId=1;
+    else throw new Error('Invalid wallet sponsor chain.');
+    this.journal = new PasskeySafeJournal(ctx.storage.sql,this.chainId,()=>passkeySponsorPolicy(env,this.chainId).dayBudget);
+    const pending = this.journal.haveLive() || this.journal.pendingSubmissions().length || this.journal.coordinatorSettlements().length;
+    const next = Math.min(this.journal.nextWatch() ?? Infinity, this.journal.nextApprovalCheck() ?? Infinity, pending ? Date.now() + WATCH_INTERVAL : Infinity);
     if (Number.isFinite(next)) ctx.blockConcurrencyWhile(() => this.schedule(Math.max(Date.now()+1_000, next)));
   }
 
   private requireScope() {
-    if (!this.ctx.id.equals(this.env.PASSKEY_SAFE_SPONSOR.idFromName('sepolia'))) throw new Error('Invalid Sepolia wallet sponsor.');
+    const name = this.chainId === 1 ? 'mainnet' : 'sepolia';
+    if (!this.ctx.id.equals(this.env.PASSKEY_SAFE_SPONSOR.idFromName(name))) throw new Error('Invalid wallet sponsor chain.');
   }
 
   private chain(signal?: AbortSignal) {
     this.requireScope();
-    return createPasskeySafeChain(this.env, signal);
+    return createPasskeySafeChain(this.env, signal,this.chainId);
   }
 
   private async deployment(chain: Chain, key: PasskeySafeKey) {
     const signer = this.journal.knownSigner(key);
-    return signer ? passkeySafeDeployment(key, signer) : chain.deployment(key);
+    return signer ? passkeySafeDeployment(key, signer,this.chainId) : chain.deployment(key);
   }
 
   private serialize<T>(work: () => Promise<T>) {
@@ -105,15 +113,132 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
     return result;
   }
 
+  private coordinator() {
+    if (this.chainId !== 1) throw new Error('Only mainnet uses the shared sponsor coordinator.');
+    return this.env.TAROT_CLAIM_RELAYER.getByName(tarotClaimRelayerName(1));
+  }
+
+  private async acceptCoordinated(pending:CoordinatedSafeSubmission, result:PasskeySponsorTransaction) {
+    const input = JSON.parse(pending.input_json) as PasskeySponsorTransactionInput;
+    const tx = parseTransaction(result.rawTransaction as `0x02${string}`);
+    const fee = BigInt(result.maximumFeeWei);
+    if (result.operationId !== pending.operation_id || tx.chainId !== 1 || tx.nonce !== result.nonce ||
+      !Number.isSafeInteger(result.nonce) || result.nonce < 0 || !Number.isSafeInteger(result.searchFrom) || result.searchFrom < 0 ||
+      !tx.to || getAddress(tx.to) !== getAddress(input.call.to) || tx.data !== input.call.data ||
+      tx.gas !== BigInt(input.gas) || tx.maxFeePerGas !== BigInt(input.maxFeePerGas) || tx.maxPriorityFeePerGas !== BigInt(input.maxPriorityFeePerGas) ||
+      fee !== BigInt(input.gas) * BigInt(input.maxFeePerGas) || fee > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new Error('Invalid shared sponsor transaction.');
+    }
+    await verifyStoredAttempt({intent_json:JSON.stringify(input.intent),key_json:JSON.stringify(input.wallet),signer:input.signer,
+      raw:result.rawTransaction,sender_nonce:result.nonce,fee:Number(fee),tx_hash:result.transactionHash,wallet:pending.wallet,sender:result.sender},1);
+    const previous = this.journal.latest(pending.op);
+    if (previous?.tx_hash === result.transactionHash) {
+      this.journal.removePendingSubmission(pending.operation_id);
+      return previous;
+    }
+    const row = this.journal.add({op:pending.op,wallet:pending.wallet,signer:input.signer,key:input.wallet,intent:input.intent,
+      sender:result.sender,nonce:result.nonce,fee,raw:result.rawTransaction,hash:result.transactionHash,now:Date.now(),
+      searchFrom:result.searchFrom,coordinatorOperationId:pending.operation_id});
+    this.journal.removePendingSubmission(pending.operation_id);
+    await this.schedule(Date.now()+WATCH_INTERVAL);
+    return row;
+  }
+
+  private async recoverCoordinated(prepare = false, signal?:AbortSignal) {
+    if (this.chainId !== 1) return;
+    const coordinator = this.coordinator();
+    for (const pending of this.journal.pendingSubmissions().slice(0,4)) {
+      signal?.throwIfAborted();
+      this.journal.checkedPendingSubmission(pending.operation_id);
+      const recovered=await this.recoverCoordinatedOperation(pending.op,signal);
+      if (recovered || !this.journal.pendingSubmission(pending.op)) continue;
+      if (prepare && this.env.ETHEREUM_MAINNET_PASSKEYS_ENABLED === 'true') {
+        signal?.throwIfAborted();
+        const input = JSON.parse(pending.input_json) as PasskeySponsorTransactionInput;
+        try { await this.revalidateUnsignedCoordinated(pending,input,signal); }
+        catch (error) {
+          signal?.throwIfAborted();
+          if (error instanceof EthereumApiError) continue;
+          throw error;
+        }
+        const result = await coordinator.preparePasskeySponsorTransaction(input);
+        await this.acceptCoordinated(pending,result);
+      }
+    }
+  }
+
+  private async recoverCoordinatedOperation(op:string, signal?:AbortSignal) {
+    if (this.chainId !== 1) return null;
+    const pending=this.journal.pendingSubmission(op);
+    if (!pending) return null;
+    signal?.throwIfAborted();
+    const expiredBeforeLookup=Date.now()>=pending.deadline_ms;
+    const result=await this.coordinator().getPasskeySponsorTransaction({operationId:pending.operation_id,
+      ...(expiredBeforeLookup ? {deadlineMs:pending.deadline_ms} : {})});
+    if (result) return this.acceptCoordinated(pending,result);
+    if (expiredBeforeLookup) this.journal.removePendingSubmission(pending.operation_id);
+    return null;
+  }
+
+  private pendingCoordinatedTransfer(op:string, hash:Hex): PasskeySafeTransferStatus|null {
+    return this.chainId===1 && this.journal.pendingSubmission(op) ? {hash,status:'pending',transactionHash:null} : null;
+  }
+
+  private async revalidateUnsignedCoordinated(pending:CoordinatedSafeSubmission, input:PasskeySponsorTransactionInput, signal?:AbortSignal) {
+    const chain=this.chain(signal);
+    const plan=await this.deployment(chain,input.wallet);
+    if (plan.address!==pending.wallet || plan.signer!==input.signer) {
+      throw new EthereumApiError('unavailable','The saved wallet configuration changed.');
+    }
+    const intent=input.intent;
+    let claim:PasskeySafeClaim|undefined;
+    if (intent.kind==='deploy') {
+      const [contractAddress,token]=intent.claimScope.split(':');
+      claim={contractAddress,tokenId:Number(token),codeHash:intent.codeHash,requestId:intent.requestId};
+      await chain.eligibility(claim);
+      await chain.requireReservation(claim,plan.address);
+    } else {
+      const transfer=intent.transfer;
+      await this.checkFailedTransfers(chain,transfer);
+      await chain.requireClaim(plan.address,transfer.collection,transfer.tokenId);
+      const prepared=await chain.prepareTransfer(plan,transfer.tokenId,transfer.recipient,transfer.collection,transfer.intentId);
+      if (prepared.transfer.hash!==transfer.hash) throw new EthereumApiError('unavailable',STALE_NONCE);
+      await this.importHistorical(plan,input.wallet);
+      if (this.journal.historical(input.wallet,transfer.hash)?.approval_consumed) throw new EthereumApiError('unavailable',STALE_NONCE);
+    }
+    this.checkTransferApprovals(plan,intent,input.approvalReview);
+    const quote=await chain.quote(intent.kind==='transfer' ? intent : {kind:'deploy',call:plan});
+    if (quote.gas>BigInt(input.gas) || quote.maxFeePerGas>BigInt(input.maxFeePerGas) ||
+      quote.maxPriorityFeePerGas>BigInt(input.maxPriorityFeePerGas)) {
+      throw new EthereumApiError('unavailable','The saved sponsor fees are not currently sufficient.');
+    }
+    if (claim) await chain.requireReservation(claim,plan.address);
+    this.checkTransferApprovals(plan,intent,input.approvalReview);
+    this.journal.requireAdmission(pending.op,pending.wallet,intent,BigInt(input.gas)*BigInt(input.maxFeePerGas),Date.now());
+    signal?.throwIfAborted();
+    if (Date.now()>=input.deadlineMs) throw new EthereumApiError('unavailable',APPROVAL_EXPIRED);
+  }
+
+  private async settleCoordinated(signal:AbortSignal) {
+    if (this.chainId !== 1) return;
+    for (const row of this.journal.coordinatorSettlements()) {
+      signal.throwIfAborted();
+      this.journal.checked(row.id,Date.now());
+      await this.coordinator().settlePasskeySponsorTransaction({operationId:row.coordinator_operation_id!,transactionHash:row.winning_hash ?? row.tx_hash});
+      this.journal.acknowledgeCoordinator(row.coordinator_operation_id!,row.tx_hash);
+    }
+  }
+
   private async walletState(chain: Chain, plan: SafeDeployment): Promise<PasskeySafeWallet> {
     const row = this.journal.latest(deployOp(plan.address));
-    const base = {profile: PASSKEY_SAFE_PROFILE, address: plan.address, signer: plan.signer, transactionHash: row?.winning_hash ?? row?.tx_hash ?? null} as const;
+    const base = {profile: passkeyProfile(this.chainId), address: plan.address, signer: plan.signer, transactionHash: row?.winning_hash ?? row?.tx_hash ?? null} as const;
     if (await chain.deployed(plan)) return {...base, status: 'ready', transactionHash: row?.state === 'confirmed' ? base.transactionHash : null};
     if (row?.state === 'signed' || row?.state === 'reverting' || row?.state === 'included') {
       return row.recovery ? {...base, status: 'recovery-required', error: row.recovery} : {...base, status: 'pending'};
     }
     const latestCode = await chain.client.getCode({address: plan.address, blockTag: 'latest'});
     if (latestCode && latestCode !== '0x') return {...base, status: 'pending'};
+    if (this.journal.pendingSubmission(deployOp(plan.address))) return {...base,status:'pending',transactionHash:null};
     if (row?.state === 'confirmed') return {...base, status: 'recovery-required', error: 'The finalized wallet deployment could not be verified.'};
     return row?.state === 'failed' ? {...base, status: 'failed', ...(row.recovery ? {error:row.recovery} : {})} : {...base, status: 'undeployed'};
   }
@@ -125,14 +250,16 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
 
   async ensureWallet({wallet, claim}: Input & {claim: PasskeySafeClaim}): Promise<PasskeySafeWallet> {
     return this.serialize(async () => {
+      await this.recoverCoordinated();
       const chain = this.chain();
       const plan = await this.deployment(chain, wallet);
       const state = await this.walletState(chain, plan);
       if (state.status === 'ready' || state.status === 'pending' || state.status === 'recovery-required') return state;
       this.journal.requireBudget(deployOp(plan.address), plan.address, Date.now());
       await chain.eligibility(claim);
-      const intent: SafeIntent = {kind: 'deploy', codeHash:claim.codeHash, profile: PASSKEY_SAFE_PROFILE, contracts: PASSKEY_SAFE_CONTRACTS,
-        initializer: plan.initializer, saltNonce: plan.saltNonce, claimScope: `${chain.collection().toLowerCase()}:${claim.tokenId}`};
+      const intent: SafeIntent = {kind: 'deploy', codeHash:claim.codeHash, profile: passkeyProfile(this.chainId), contracts: passkeyContracts(this.chainId),
+        initializer: plan.initializer, saltNonce: plan.saltNonce, claimScope: `${chain.collection().toLowerCase()}:${claim.tokenId}`,
+        ...(this.chainId === 1 ? {requestId:claim.requestId} : {})};
       const row = await this.submit(chain, plan, wallet, deployOp(plan.address), intent, plan, {claim});
       return {...state, status: 'pending', transactionHash: row.tx_hash};
     });
@@ -144,7 +271,7 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
   }
 
   private recordHistorical(plan:SafeDeployment, key:PasskeySafeKey, supplied:PasskeySafeTransfer) {
-    const {transfer} = passkeySafeTransfer(plan.address,getAddress(supplied.collection),supplied.tokenId,supplied.recipient,supplied.nonce,supplied.intentId);
+    const {transfer} = passkeySafeTransfer(plan.address,getAddress(supplied.collection),supplied.tokenId,supplied.recipient,supplied.nonce,supplied.intentId,this.chainId);
     if (getAddress(supplied.safeAddress) !== plan.address || supplied.hash !== transfer.hash) {
       throw new EthereumApiError('failed-precondition','Could not verify the historical approval.');
     }
@@ -168,8 +295,8 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
   private async importHistorical(plan:SafeDeployment, key:PasskeySafeKey) {
     const {results} = await this.env.OPS_DB.prepare(`SELECT i.intent_id,i.safe_nonce,i.collection,i.token_id,i.recipient,i.digest_version,i.safe_hash
       FROM passkey_wallets w JOIN passkey_transfer_intents i ON i.network=w.network AND i.user_id=w.user_id
-      WHERE w.network='eip155:11155111' AND w.address=? AND i.approval_tracking=1`)
-      .bind(plan.address.toLowerCase()).all<{intent_id:string;safe_nonce:string;collection:string;token_id:number;recipient:string;digest_version:number;safe_hash:Hex}>();
+      WHERE w.network=? AND w.address=? AND i.approval_tracking=1`)
+      .bind(`eip155:${this.chainId}`,plan.address.toLowerCase()).all<{intent_id:string;safe_nonce:string;collection:string;token_id:number;recipient:string;digest_version:number;safe_hash:Hex}>();
     let created = false;
     for (const i of results) {
       if (i.digest_version!==1 && i.digest_version!==2) throw new Error('Unknown historical transfer digest.');
@@ -209,6 +336,7 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
     if (!intentId) throw new EthereumApiError('failed-precondition', 'Refresh the wallet to prepare a new transfer.');
     const chain = this.chain();
     const plan = await this.deployment(chain, wallet);
+    if (this.journal.pendingWallet(plan.address)) throw new EthereumApiError('unavailable','The wallet sponsor is waiting for its pending transactions.');
     const nft = chain.collection(collection);
     await chain.requireClaim(plan.address, nft, tokenId);
     const {transfer} = await chain.prepareTransfer(plan, tokenId, recipient, nft, intentId);
@@ -256,6 +384,7 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     return this.serialize(async () => {
       signal?.throwIfAborted();
+      await this.recoverCoordinated(false,signal);
       const chain = this.chain(signal);
       const id = intentId ?? legacyOperationId;
       const hold = id && this.journal.budgetHold(id);
@@ -266,8 +395,9 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
       }
       const plan = await this.deployment(chain, wallet);
       const nft = chain.collection(collection);
-      const {transfer, args} = passkeySafeTransfer(plan.address, nft, tokenId, recipient, nonce, intentId);
+      const {transfer, args} = passkeySafeTransfer(plan.address, nft, tokenId, recipient, nonce, intentId,this.chainId);
       const op = transferOp(plan.address, transfer.hash);
+      await this.recoverCoordinatedOperation(op,signal);
       const prior = this.journal.latest(op);
       if (prior) return transferResult(transfer.hash, prior);
       await this.importHistorical(plan,wallet);
@@ -275,20 +405,22 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
       const saved = historical();
       if (saved?.approval_consumed) return historicalResult(saved);
       const rejection = this.journal.rejection(transfer.hash);
-      if (rejection) return saved ? historicalResult(saved) : {hash:transfer.hash, status:'failed' as const, transactionHash:null, error:rejection.rejection ?? STALE_NONCE};
+      if (rejection) return this.pendingCoordinatedTransfer(op,transfer.hash) ?? (saved ? historicalResult(saved) :
+        {hash:transfer.hash, status:'failed' as const, transactionHash:null, error:rejection.rejection ?? STALE_NONCE});
       if (typeof deadlineMs !== 'number' || !Number.isSafeInteger(deadlineMs) || Date.now() >= deadlineMs) {
-        return saved ? historicalResult(saved) : {hash:transfer.hash, status:'failed' as const, transactionHash:null, error:APPROVAL_EXPIRED};
+        return this.pendingCoordinatedTransfer(op,transfer.hash) ?? (saved ? historicalResult(saved) :
+          {hash:transfer.hash, status:'failed' as const, transactionHash:null, error:APPROVAL_EXPIRED});
       }
       if (!intentId) {
         if (!legacyOperationId) throw new EthereumApiError('failed-precondition', 'Refresh the wallet to prepare a new transfer.');
         const {clientDataJSON, authenticatorData, signature} = assertion.response;
         const saved = await this.env.OPS_DB.prepare(`SELECT 1 AS approved FROM passkey_transfer_intents i
           JOIN passkey_wallets w ON w.network = i.network AND w.user_id = i.user_id
-          WHERE i.intent_id = ? AND i.digest_version = 1 AND i.network = 'eip155:11155111' AND w.address = ?
+          WHERE i.intent_id = ? AND i.digest_version = 1 AND i.network = ? AND w.address = ?
           AND i.collection = ? AND i.token_id = ? AND i.recipient = ? AND i.safe_nonce = ? AND i.safe_hash = ? AND i.deadline_ms = ?
           AND json_extract(i.authorization,'$.response.clientDataJSON') = ?
           AND json_extract(i.authorization,'$.response.authenticatorData') = ? AND json_extract(i.authorization,'$.response.signature') = ?`)
-          .bind(legacyOperationId, plan.address.toLowerCase(), nft.toLowerCase(), tokenId, transfer.recipient.toLowerCase(), nonce,
+          .bind(legacyOperationId, `eip155:${this.chainId}`,plan.address.toLowerCase(), nft.toLowerCase(), tokenId, transfer.recipient.toLowerCase(), nonce,
             transfer.hash, deadlineMs, clientDataJSON, authenticatorData, signature).first();
         if (!saved) {
           const known = historical();
@@ -299,6 +431,8 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
       const reject = async (reason: string): Promise<PasskeySafeTransferStatus> => {
         const known = historical();
         if (known) return historicalResult(known);
+        const pending=this.pendingCoordinatedTransfer(op,transfer.hash);
+        if (pending) return pending;
         this.journal.rejectWatch(id!, transfer.hash, deadlineMs, reason);
         await this.schedule(Date.now() + 1_000);
         return {hash:transfer.hash, status:'failed', transactionHash:null, error:reason};
@@ -323,7 +457,8 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
         if (error instanceof EthereumApiError && error.message === APPROVAL_EXPIRED) {
           const known = historical();
           if (known) return historicalResult(known);
-          return {hash:transfer.hash, status:'failed' as const, transactionHash:null, error:error.message};
+          return this.pendingCoordinatedTransfer(op,transfer.hash) ??
+            {hash:transfer.hash, status:'failed' as const, transactionHash:null, error:error.message};
         }
         if (id && error instanceof EthereumApiError && error.code === 'resource-exhausted') {
           const details = error.details;
@@ -346,12 +481,17 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
     }
     this.requireScope();
     return this.serialize(async () => {
+      await this.recoverCoordinated();
       const digest = hash.toLowerCase() as Hex;
       const signer = this.journal.knownSigner(wallet);
-      const row = signer && this.journal.latest(transferOp(passkeySafeDeployment(wallet, signer).address, digest));
+      const op=signer ? transferOp(passkeySafeDeployment(wallet,signer,this.chainId).address,digest) : null;
+      if (op) await this.recoverCoordinatedOperation(op);
+      const row = op && this.journal.latest(op);
       if (row) return transferResult(digest, row);
       const historical = this.journal.historical(wallet,digest);
       if (historical) return historicalResult(historical);
+      const pending=op ? this.pendingCoordinatedTransfer(op,digest) : null;
+      if (pending) return pending;
       const rejection = this.journal.rejection(digest);
       if (rejection) return {hash:digest, status:'failed' as const, transactionHash:null, error:rejection.rejection ?? STALE_NONCE};
       if (deadlineMs !== undefined && Date.now() >= deadlineMs) {
@@ -361,34 +501,39 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
     });
   }
 
+  private checkTransferApprovals(plan:SafeDeployment, intent:SafeIntent,
+    {acknowledgedApprovals,reviewDigest,sequenceReviewDigest}: NonNullable<PasskeySponsorTransactionInput['approvalReview']> = {}) {
+    if (intent.kind !== 'transfer') return;
+    const {transfer} = intent;
+    this.journal.requireUnfailed(transfer);
+    const {waiting, approvals} = this.journal.transferReview(transfer);
+    if (waiting || approvals.length && sequenceReviewDigest === undefined && this.journal.blockingFailure(transfer,false)) {
+      throw new EthereumApiError('failed-precondition', REVIEW_OUTSTANDING);
+    }
+    if (sequenceReviewDigest !== undefined) {
+      if (sequenceReviewDigest !== passkeySequenceReviewDigest(plan.address, transfer.nonce, approvals,this.chainId)) {
+        throw new EthereumApiError('failed-precondition', REVIEW_OUTSTANDING);
+      }
+    } else {
+      const expected = reviewDigest ?? passkeyApprovalDigest(plan.address, transfer.nonce, acknowledgedApprovals ?? [],this.chainId);
+      if (approvals.some(approval => approval.nonce !== transfer.nonce) ||
+        expected !== passkeyApprovalDigest(plan.address, transfer.nonce, approvals.map(approval => approval.hash),this.chainId)) {
+        throw new EthereumApiError('failed-precondition', REVIEW_OUTSTANDING);
+      }
+    }
+  }
+
   private async submit(chain: Chain, plan: SafeDeployment, wallet: PasskeySafeKey, op: string, intent: SafeIntent, call: SafeCall,
     {deadlineMs,signal,acknowledgedApprovals,reviewDigest,sequenceReviewDigest,claim}: {deadlineMs?:number;signal?:AbortSignal;acknowledgedApprovals?:string[];reviewDigest?:string;sequenceReviewDigest?:string;claim?:PasskeySafeClaim}) {
     signal?.throwIfAborted();
-    const checkApprovals = () => {
-      if (intent.kind !== 'transfer') return;
-      const {transfer} = intent;
-      this.journal.requireUnfailed(transfer);
-      const {waiting, approvals} = this.journal.transferReview(transfer);
-      if (waiting || approvals.length && sequenceReviewDigest === undefined && this.journal.blockingFailure(transfer,false)) {
-        throw new EthereumApiError('failed-precondition', REVIEW_OUTSTANDING);
-      }
-      if (sequenceReviewDigest !== undefined) {
-        if (sequenceReviewDigest !== passkeySequenceReviewDigest(plan.address, transfer.nonce, approvals)) {
-          throw new EthereumApiError('failed-precondition', REVIEW_OUTSTANDING);
-        }
-      } else {
-        const expected = reviewDigest ?? passkeyApprovalDigest(plan.address, transfer.nonce, acknowledgedApprovals ?? []);
-        if (approvals.some(approval => approval.nonce !== transfer.nonce) ||
-          expected !== passkeyApprovalDigest(plan.address, transfer.nonce, approvals.map(approval => approval.hash))) {
-          throw new EthereumApiError('failed-precondition', REVIEW_OUTSTANDING);
-        }
-      }
-    };
+    const approvalReview={acknowledgedApprovals,reviewDigest,sequenceReviewDigest};
+    const checkApprovals=()=>this.checkTransferApprovals(plan,intent,approvalReview);
     const quote = await chain.quote(intent.kind === 'transfer' ? intent : {kind:'deploy',call:plan});
     const now = Date.now();
-    const nonce = this.journal.admit(op, plan.address, intent, quote, now);
+    const nonce = this.chainId === 1 ? undefined : this.journal.admit(op, plan.address, intent, quote, now);
+    if (this.chainId === 1) this.journal.requireAdmission(op,plan.address,intent,quote.fee,now);
     checkApprovals();
-    const raw = await quote.sign(nonce, call);
+    const signed = nonce === undefined ? null : await quote.sign(nonce, call);
     const alarm = await this.ctx.storage.getAlarm();
     if (claim) await chain.requireReservation(claim, plan.address);
     if (intent.kind === 'transfer') {
@@ -398,11 +543,31 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
     signal?.throwIfAborted();
     if (deadlineMs !== undefined && Date.now() >= deadlineMs) throw new EthereumApiError('failed-precondition', APPROVAL_EXPIRED);
     checkApprovals();
-    const row = this.journal.add({op, wallet: plan.address, signer: plan.signer, key: wallet, intent, sender: quote.sender,
-      nonce, fee: quote.fee, hash: keccak256(raw), raw, now, searchFrom: quote.searchFrom});
+    let row:SafeAttempt;
+    if (this.chainId === 1) {
+      const existing=this.journal.pendingSubmission(op);
+      const pending = existing ?? this.journal.putPendingSubmission(op,plan.address,{
+        operationId:`passkey:${op}:${this.journal.latest(op)?.id ?? 0}`,wallet,signer:plan.signer,intent,call:{to:call.to,data:call.data.toLowerCase() as Hex},
+        gas:String(quote.gas),maxFeePerGas:String(quote.maxFeePerGas),maxPriorityFeePerGas:String(quote.maxPriorityFeePerGas),
+        deadlineMs:deadlineMs ?? Date.now()+5*60_000,
+        ...(intent.kind==='transfer' ? {approvalReview} : {}),
+      },now);
+      await this.schedule(now+WATCH_INTERVAL);
+      const input = JSON.parse(pending.input_json) as PasskeySponsorTransactionInput;
+      let result=existing ? await this.coordinator().getPasskeySponsorTransaction({operationId:pending.operation_id}) : null;
+      if (!result) {
+        if (existing) await this.revalidateUnsignedCoordinated(pending,input,signal);
+        result=await this.coordinator().preparePasskeySponsorTransaction(input);
+      }
+      row = await this.acceptCoordinated(pending,result);
+      if (result.finalized) return row;
+    } else {
+      row = this.journal.add({op, wallet: plan.address, signer: plan.signer, key: wallet, intent, sender: quote.sender,
+        nonce:nonce!, fee: quote.fee, hash: keccak256(signed!), raw:signed!, now, searchFrom: quote.searchFrom});
+    }
     await this.ctx.storage.setAlarm(Math.min(alarm ?? Infinity, now + 8_000));
     try {
-      await chain.broadcast(raw);
+      await chain.broadcast(row.raw);
       this.journal.markBroadcast(row.id, Date.now());
     } catch { /* The alarm retries the persisted transaction after an uncertain submission. */ }
     return row;
@@ -412,7 +577,7 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
     if (row.recovery === reason && row.state === 'signed') return;
     this.journal.setState(row.id, 'signed', null, null, reason);
     const tx = parseTransaction(row.raw as `0x02${string}`);
-    console.warn({event:'passkey_safe_sponsor_recovery', attemptId:row.id, sender:row.sender, nonce:row.sender_nonce,
+    console.warn({event:'passkey_safe_sponsor_recovery', chainId:this.chainId,attemptId:row.id, sender:row.sender, nonce:row.sender_nonce,
       transactionHash:row.tx_hash, reason, maxFeeWei:String(row.fee), maxFeePerGas:String(tx.maxFeePerGas),
       maxPriorityFeePerGas:String(tx.maxPriorityFeePerGas)});
   }
@@ -460,7 +625,7 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
   }
 
   private async inspectApproval(chain: Chain, row: ObservedApproval, finalized: bigint) {
-    const intent:SafeIntent = 'transfer_json' in row ? {kind:'transfer', transfer:JSON.parse(row.transfer_json)} : (await verifyStoredAttempt(row)).intent;
+    const intent:SafeIntent = 'transfer_json' in row ? {kind:'transfer', transfer:JSON.parse(row.transfer_json)} : (await verifyStoredAttempt(row,this.chainId)).intent;
     if (intent.kind !== 'transfer') throw new Error('Expected a signed Safe transfer.');
     const nonce = BigInt(intent.transfer.nonce);
     const nonceAt = (block: number) => chain.approvalNonceAt(row.wallet, BigInt(block));
@@ -519,7 +684,7 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
       if (Date.now() - row.created_ms >= 10 * 60_000) this.flag(row, STALLED);
       else this.journal.setState(row.id, 'signed');
       if (row.state === 'included' || row.state === 'reverting' || row.broadcast_ms === null || Date.now() - row.broadcast_ms >= 60_000) {
-        await verifyStoredAttempt(row);
+        await verifyStoredAttempt(row,this.chainId);
         if (this.journal.latest(row.op)?.approval_consumed) { this.flag(row, SETTLE_SPONSOR); return; }
         await chain.broadcast(row.raw);
         this.journal.markBroadcast(row.id, Date.now());
@@ -532,7 +697,7 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
       if (receipt.blockNumber <= finalized) this.journal.setState(row.id, row.state === 'included' ? 'confirmed' : 'failed', receipt.blockHash, Number(receipt.blockNumber));
       return;
     }
-    const {intent, plan} = await verifyStoredAttempt(row);
+    const {intent, plan} = await verifyStoredAttempt(row,this.chainId);
     if (plan.address !== row.wallet || plan.signer !== row.signer || getAddress(receipt.from) !== row.sender ||
         !displaced && (receipt.transactionHash !== row.tx_hash || receipt.to === null ||
           getAddress(receipt.to) !== (intent.kind === 'deploy' ? plan.to : row.wallet))) {
@@ -555,14 +720,14 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
       this.journal.deferWatch(watch.intent_id, Math.min(watch.deadline_ms, Date.now() + WATCH_INTERVAL));
       try {
         const done = await raceWithSignal(retryPasskeyApproval(this.env.OPS_DB, watch.intent_id, watch.hash, watch.deadline_ms,
-          input => this.admitTransfer(input, watchSignal)), watchSignal);
+          input => this.admitTransfer(input, watchSignal),this.chainId), watchSignal);
         if (done) {
           if (this.journal.obsolete(watch.hash)) this.journal.deferWatch(watch.intent_id, watch.deadline_ms);
           else this.journal.removeWatch(watch.intent_id);
         }
       } catch (error) {
         if (!watchSignal.aborted && !(error instanceof EthereumApiError && error.code === 'resource-exhausted')) {
-          console.error({event:'passkey_safe_approval_retry_deferred', intentId:watch.intent_id});
+          console.error({event:'passkey_safe_approval_retry_deferred', chainId:this.chainId,intentId:watch.intent_id});
         }
       }
     }
@@ -581,7 +746,7 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
           this.journal.checked(row.id,Date.now());
           await this.inspect(chain,row,finalized.number);
         }
-      } catch { console.error({event:'passkey_safe_sponsor_observe_failed', attemptId:row.id, kind}); }
+      } catch { console.error({event:'passkey_safe_sponsor_observe_failed',chainId:this.chainId, attemptId:row.id, kind}); }
     }
   }
 
@@ -590,14 +755,17 @@ export class PasskeySafeSponsorObject extends DurableObject<Env> {
     const open = this.journal.live();
     const wake = this.journal.nextWatch();
     const approvalCheck = this.journal.nextApprovalCheck();
-    if (!open.length && wake === null && approvalCheck === null) return;
-    const nextAt = Math.min(wake ?? Infinity, approvalCheck ?? Infinity, open.length ? now + 15_000 : Infinity);
+    const coordinated = this.journal.pendingSubmissions().length || this.journal.coordinatorSettlements().length;
+    if (!open.length && wake === null && approvalCheck === null && !coordinated) return;
+    const nextAt = Math.min(wake ?? Infinity, approvalCheck ?? Infinity, open.length || coordinated ? now + 15_000 : Infinity);
     await this.schedule(nextAt > now ? nextAt : now + 15_000);
     const approvals = this.journal.dueApprovals(now);
     const results = await Promise.allSettled([
       open.length ? this.inspectAttempts(open, AbortSignal.timeout(8_000),'sponsor') : undefined,
       approvals.length ? this.inspectAttempts(approvals, AbortSignal.timeout(8_000),'approval') : undefined,
       wake !== null && wake <= now ? this.retryApprovals(now, AbortSignal.timeout(15_000)) : undefined,
+      coordinated ? this.serialize(()=>this.recoverCoordinated(true,AbortSignal.timeout(8_000))) : undefined,
+      this.chainId === 1 ? this.settleCoordinated(AbortSignal.timeout(8_000)) : undefined,
     ]);
     const next = this.journal.nextWatch();
     if (next !== null) await this.schedule(Math.max(Date.now() + 1_000, next));

@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { createPublicClient, custom, http, parseAbi } from 'viem';
-import { sepolia } from 'viem/chains';
+import { mainnet, sepolia } from 'viem/chains';
 import { admin, root } from '../dmx-sale/sepolia.mjs';
 import { writeTarotJsonOnce } from '../tarot/claimLinks.ts';
 import { tarotReceiptTokenId } from '../../shared/ethereum/tarot.ts';
@@ -23,8 +23,12 @@ const nft = parseAbi([
   'function ownerOf(uint256) view returns (address)',
   'function claimed(uint256) view returns (bool)'
 ]);
-const args = parseArgs({ options: { 'live-card': { type: 'string' }, manifest: { type: 'string' } } }).values;
+const args = parseArgs({ options: { 'live-card': { type: 'string' }, manifest: { type: 'string' }, 'mainnet-local':{type:'boolean'} } }).values;
 const live = args['live-card'] !== undefined;
+assert.ok(!(live && args['mainnet-local']), '--mainnet-local cannot be combined with --live-card');
+const chain = args['mainnet-local'] ? mainnet : sepolia;
+const chainId = chain.id;
+const testnet = chainId === sepolia.id;
 const credential = { current: null };
 let encryptionKey;
 let salt;
@@ -150,7 +154,7 @@ async function browserDevice(browser, fixture, filename) {
   };
 }
 async function openWallet(page) {
-  await page.goto(origin + '/wallet', { waitUntil: 'domcontentloaded' });
+  await page.goto(origin + '/wallet' + (testnet ? '' : '?network=mainnet'), { waitUntil: 'domcontentloaded' });
   if (
     (await page
       .getByRole('button', { name: 'Use an existing passkey' })
@@ -168,14 +172,14 @@ async function openWallet(page) {
   await page.getByRole('button', { name: 'Sign out' }).waitFor();
 }
 async function sessionWallet(page) {
-  const session = await page.evaluate(async () => {
+  const session = await page.evaluate(async chainId => {
     const response = await fetch('/api/passkeys/session', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mons-CSRF': '1' }, body: '{}'
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mons-CSRF': '1' }, body: JSON.stringify(chainId === 1 ? {chainId} : {})
     });
     if (!response.ok) throw new Error('Cannot verify the acceptance wallet');
     return response.json();
-  });
-  assert.ok(session.wallet.chainId === sepolia.id &&
+  },chainId);
+  assert.ok(session.wallet.chainId === chainId &&
     session.credentialId === Buffer.from(credential.current.credentialId, 'base64').toString('base64url'),
     'Wallet session does not match the saved acceptance credential');
   return session.wallet.address.toLowerCase();
@@ -189,7 +193,7 @@ function mintStatus(page, link, requestId) {
     });
     if (!response.ok) throw new Error('Cannot verify the admitted mint. Resume this run to retry.');
     return response.json();
-  }, { testnet: true, tokenId: link.tokenId, code: link.code, requestId, background: true });
+  }, { testnet, tokenId: link.tokenId, code: link.code, requestId, background: true });
 }
 async function waitForAsset(page, name, collection) {
   const target = page
@@ -225,7 +229,7 @@ async function submitCard(device, scope, operations, fixture) {
   await confirm.waitFor();
   const [asset, network, collection, recipient] = await review.locator('dd').allTextContents();
   assert.equal(asset, 'Mutating Card #' + scope.token + ' · Token ' + scope.token);
-  assert.equal(network, 'Ethereum Sepolia');
+  assert.equal(network, testnet ? 'Ethereum Sepolia' : 'Ethereum Mainnet');
   assert.equal(collection.toLowerCase(), scope.collection.toLowerCase());
   assert.equal(recipient.toLowerCase(), scope.recipient.toLowerCase());
   const recorded = Promise.withResolvers();
@@ -234,7 +238,7 @@ async function submitCard(device, scope, operations, fixture) {
     try {
       const input = route.request().postDataJSON();
       if (route.request().url() === origin + '/api/passkeys/transfer/prepare') {
-        assert.ok(!approval && input.expectedWallet?.toLowerCase() === scope.holder && input.tokenId === scope.token &&
+        assert.ok(!approval && (input.chainId ?? sepolia.id) === chainId && input.expectedWallet?.toLowerCase() === scope.holder && input.tokenId === scope.token &&
           input.collection?.toLowerCase() === scope.collection.toLowerCase() && input.recipient?.toLowerCase() === scope.recipient.toLowerCase() &&
           input.digestVersion === 2 && input.reviewVersion === 2 && !input.replacingOperationId && !input.approvalReview, 'Unexpected transfer preparation');
         const response = fixture ? await fixtureApi(fixture, route.request()) : await route.fetch({maxRedirects:0});
@@ -244,7 +248,7 @@ async function submitCard(device, scope, operations, fixture) {
         await route.fulfill({json:prepared});
         return;
       }
-      checkAcceptanceSubmission(input, scope.holder, Buffer.from(credential.current.credentialId,'base64').toString('base64url'), approval);
+      checkAcceptanceSubmission(input, scope.holder, Buffer.from(credential.current.credentialId,'base64').toString('base64url'), approval,chainId);
       operations.record(approval.id, approval);
       if (fixture) await fulfillFixtureApi(route, fixture);
       else await route.continue();
@@ -262,7 +266,7 @@ async function acceptance(manifest, directory, liveRpc) {
     const filename = directory && resolve(directory, 'authenticator.aes.json');
     if (live) openCredentialStore(filename);
     else {
-      fixture = await localFixture();
+      fixture = await localFixture({chainId});
       manifest = fixture;
     }
     const links = live ? manifest.links.filter((l) => l.tokenId === Number(args['live-card'])) : fixture.links;
@@ -272,11 +276,11 @@ async function acceptance(manifest, directory, liveRpc) {
     const rpc =
       liveRpc ??
       createPublicClient({
-        chain: sepolia,
+        chain,
         cacheTime: 0,
         transport: custom({ request: ({ method, params }) => fixture.rpc(method, params) })
       });
-    assert.equal(await rpc.getChainId(), sepolia.id);
+    assert.equal(await rpc.getChainId(), chainId);
     const read = (fn, id) => rpc.readContract({ address: collection, abi: nft, functionName: fn, args: [BigInt(id)] });
     browser = await chromium.launch();
     let device = await browserDevice(browser, fixture, filename);
@@ -289,7 +293,7 @@ async function acceptance(manifest, directory, liveRpc) {
     const submittedCards = new Set();
     await page.route(url => url.origin === origin && ['/api/passkeys/register/options', '/api/passkeys/claim', '/api/passkeys/claim/submit'].includes(url.pathname), async route => {
       const body = route.request().postDataJSON();
-      if (body?.testnet === true && typeof body.expectedCollection === 'string' && body.expectedCollection.toLowerCase() === collection.toLowerCase() &&
+      if (body?.testnet === testnet && typeof body.expectedCollection === 'string' && body.expectedCollection.toLowerCase() === collection.toLowerCase() &&
           links.some(link => link.tokenId === body.tokenId && link.code === body.code)) {
         if (fixture && route.request().url().endsWith('/claim/submit')) {
           assert.ok(!submittedCards.has(body.tokenId), 'Browser resubmitted an accepted card');
@@ -309,19 +313,19 @@ async function acceptance(manifest, directory, liveRpc) {
       const url = new URL(link.url);
       assert.equal(url.origin, origin);
       assert.equal(url.pathname, '/nfc');
-      assert.equal(url.searchParams.get('testnet'), 'true');
+      assert.equal(url.searchParams.get('testnet'), String(testnet));
       assert.equal(url.searchParams.get('tokenId'), String(link.tokenId));
       const status = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/ethereum/tarot/status');
       await page.goto(url.href, { waitUntil: 'domcontentloaded' });
       const snapshot = await (await status).json();
       const { config, backendClaim } = snapshot;
-      assert.equal(config.chainId, sepolia.id);
+      assert.equal(config.chainId, chainId);
       assert.equal(config.contractAddress, collection.toLowerCase());
       if (backendClaim && backendClaim.state !== 'failed') {
         assert.ok(credential.current, 'Selected card already has a mint for another wallet');
         await openWallet(page);
         const holder = await sessionWallet(page);
-        const hash = await observeAdmittedMint(snapshot, { collection, tokenId: link.tokenId, holder }, id => mintStatus(page, link, id), live ? 12_000 : 1000);
+        const hash = await observeAdmittedMint(snapshot, { chainId, collection, tokenId: link.tokenId, holder }, id => mintStatus(page, link, id), live ? 12_000 : 1000);
         if (link === links[0]) mintTx = hash;
         continue;
       }
@@ -367,7 +371,7 @@ async function acceptance(manifest, directory, liveRpc) {
     const holder = await sessionWallet(page);
     const token = links[0].tokenId;
     const receipt = tarotReceiptTokenId(token);
-    const scope = { firstBlock, collection, token, receipt, holder, recipient };
+    const scope = { chainId, firstBlock, collection, token, receipt, holder, recipient };
     const operations = acceptanceOperations(directory, scope, live && !exactProof ? previousTransferOperations : undefined);
     scope.approvals = operations.records;
     scope.legacyProof = !exactProof;
@@ -381,7 +385,7 @@ async function acceptance(manifest, directory, liveRpc) {
           signal: AbortSignal.timeout(30_000)
         });
         return { httpStatus: response.status, body: await response.json().catch(() => null) };
-      }, { operationId, expectedWallet: holder });
+      }, { operationId, expectedWallet: holder, ...(testnet ? {} : {chainId}) });
       const until = Date.now() + 1_500_000;
       let state;
       const scanFinalized = async () => {
@@ -412,7 +416,7 @@ async function acceptance(manifest, directory, liveRpc) {
     }
     const approved = operations.records.find(record => record.digest === proof.safeTxHash);
     assert.ok(approved || scope.legacyProof, 'Missing frozen transfer approval');
-    const verified = { chainId: sepolia.id, collection, token, receipt, holder, recipient, ...proof,
+    const verified = { chainId, collection, token, receipt, holder, recipient, ...proof,
       ...(approved ? {transferProofVersion:2, operationId:approved.id, safeNonce:approved.nonce, digestVersion:approved.digestVersion ?? 2} : {}),
       verified:true };
     if (live) {

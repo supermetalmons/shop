@@ -10,8 +10,9 @@ import { sha256Hex } from './sessionSecrets.js';
 import { tarotConfig } from './tarotClaimSupport.js';
 import { trackProviderFetch } from './providerMetrics.js';
 import { exactRoute, type WorkerRouteContext } from './workerRoutes/support.js';
+import { requirePasskeysEnabled } from './passkeySupport.js';
 import {
-  loginOptions, loginVerify, logout, PASSKEY_ORIGIN, registerOptions, registerVerify, sessionIdentity, walletSummary,
+  loginOptions, loginVerify, logout, PASSKEY_ORIGIN, provisionWallet, registerOptions, registerVerify, sessionIdentity, sessionSummary,
 } from './passkeyAuth.js';
 import { claimToWallet, readClaimOperation, submitClaimOperation, finishTransfer, inventory, newAccountClaim, openTransfers, prepareTransfer, requireExpectedWallet, validAsset } from './passkeyWallet.js';
 
@@ -19,7 +20,8 @@ const empty = z.object({}).strict();
 const id = z.uuidv4();
 const bytes = z.string().min(1).max(16384).regex(/^[A-Za-z0-9_-]+$/);
 const addr = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
-const nfc = z.object({ testnet: z.literal(true), expectedCollection: addr, code: id, tokenId: z.int().min(1).max(TAROT_MAX_CARDS) }).strict();
+const chain = z.union([z.literal(1), z.literal(11155111)]);
+const nfc = z.object({ testnet: z.boolean(), expectedCollection: addr, code: id, tokenId: z.int().min(1).max(TAROT_MAX_CARDS) }).strict();
 const publicCredential = z.object({
   id: bytes.max(2048), rawId: bytes.max(2048), type: z.literal('public-key'),
   clientExtensionResults: z.record(z.string(), z.unknown()),
@@ -33,7 +35,7 @@ const authentication = z.object({ challengeId: id, response: publicCredential.ex
 }) }).strict();
 
 const actions = ['register/options', 'register/verify', 'login/options', 'login/verify', 'session', 'logout',
-  'claim', 'claim/submit', 'claim/status', 'inventory', 'transfer/open', 'transfer/prepare', 'transfer/submit', 'transfer/status'] as const;
+  'wallet/provision', 'claim', 'claim/submit', 'claim/status', 'inventory', 'transfer/open', 'transfer/prepare', 'transfer/submit', 'transfer/status'] as const;
 type Action = typeof actions[number];
 
 export function passkeyClaimIntake(request: Request) {
@@ -56,9 +58,6 @@ export async function handlePasskeyRequest({ request, env, dependencies, metrics
     if (request.headers.get('Origin') !== PASSKEY_ORIGIN || request.headers.get('X-Mons-CSRF') !== '1') {
       throw new EthereumApiError('permission-denied', 'Open mons.shop to use your passkey.');
     }
-    if (!['session','logout','login/options','login/verify','claim/status'].includes(action) && (env.ETHEREUM_SEPOLIA_PASSKEYS_ENABLED !== 'true' || !env.PASSKEY_SAFE_SPONSOR)) {
-      throw new EthereumApiError('unavailable', 'Passkey wallets are temporarily unavailable.');
-    }
     const ip = request.headers.get('CF-Connecting-IP');
     if (!ip || !isIP(ip)) throw new EthereumApiError('unavailable', 'Passkey service is unavailable.');
     const readOnly = action === 'claim/status' || action === 'transfer/status' || action === 'inventory' || action === 'transfer/open' || action === 'session';
@@ -67,45 +66,63 @@ export async function handlePasskeyRequest({ request, env, dependencies, metrics
       throw new EthereumApiError('resource-exhausted', 'Too many requests. Try again later.');
     }
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
-    const body = <T>(schema: z.ZodType<T>) => readEthereumBody<T>(request, signal, schema);
+    const {chainId: selectedChain, ...payload} = await readEthereumBody(request, signal, z.object({chainId:chain.optional()}).passthrough());
+    const claiming = action === 'register/options' || action === 'claim' || action === 'claim/submit';
+    const chainId = claiming ? payload.testnet === false ? 1 : 11155111 : selectedChain ?? 11155111;
+    if (claiming && selectedChain !== undefined && selectedChain !== chainId) {
+      throw new EthereumApiError('invalid-argument', 'The claim network does not match the selected wallet.');
+    }
+    const body = async <T>(schema: z.ZodType<T>): Promise<T> => {
+      const parsed = schema.safeParse(payload);
+      if (!parsed.success) throw new EthereumApiError('invalid-argument', 'Invalid Ethereum request.');
+      return parsed.data;
+    };
+    if (['register/options','register/verify','wallet/provision','claim','claim/submit','transfer/prepare'].includes(action)) {
+      requirePasskeysEnabled(env, chainId);
+      if (!env.PASSKEY_SAFE_SPONSOR) throw new EthereumApiError('unavailable', 'Passkey wallets are temporarily unavailable.');
+    }
     if (action === 'session') {
       await body(empty);
-      return jsonResponse(walletSummary(await sessionIdentity(request, env, Date.now())), 200);
+      return jsonResponse(await sessionSummary(request, env, Date.now(), chainId), 200);
     }
     if (action === 'logout') {
-      const {expectedWallet} = await body(z.object({expectedWallet: addr.optional()}).strict());
-      return await logout(request, env, expectedWallet);
+      const {expectedWallet,expectedCredentialId} = await body(z.object({expectedWallet: addr.optional(),expectedCredentialId:bytes.max(2048).optional()}).strict());
+      return await logout(request, env, expectedWallet, chainId, expectedCredentialId);
+    }
+    if (action === 'wallet/provision') {
+      const {expectedCredentialId} = await body(z.object({expectedCredentialId:bytes.max(2048).optional()}).strict());
+      return jsonResponse(await provisionWallet(request, env, Date.now(), chainId, expectedCredentialId), 200);
     }
     if (action === 'claim/status') {
-      const row = await sessionIdentity(request, env, Date.now());
+      const row = await sessionIdentity(request, env, Date.now(), chainId);
       const input = await body(z.object({ operationId:id, tokenId:z.int().min(1).max(TAROT_MAX_CARDS),
         expectedCollection:addr, expectedWallet:addr }).strict());
       requireExpectedWallet(row, input.expectedWallet);
-      return jsonResponse(await readClaimOperation(env, row.address, input), 200);
+      return jsonResponse(await readClaimOperation(env, row.address, input, chainId), 200);
     }
-    const context = { env, nowMs: Date.now(), signal, config: tarotConfig(env, true),
+    const context = { env, nowMs: Date.now(), signal, config: tarotConfig(env, chainId === 11155111),
       fetch: trackProviderFetch(dependencies.providerFetch, metrics) };
     switch (action) {
       case 'register/options': {
         const input = await body(nfc);
         requirePinnedCollection(input.expectedCollection, context.config.contractAddress);
         await newAccountClaim(context, input);
-        return jsonResponse(await registerOptions(env, context.nowMs), 200);
+        return jsonResponse(await registerOptions(env, context.nowMs, chainId), 200);
       }
       case 'login/options': {
         const { credentialId, expectedWallet } = await body(z.object({ credentialId: bytes.max(2048).optional(), expectedWallet: addr.optional() }).strict());
-        return jsonResponse(await loginOptions(env, credentialId, context.nowMs, expectedWallet), 200);
+        return jsonResponse(await loginOptions(env, credentialId, context.nowMs, expectedWallet, chainId), 200);
       }
       case 'register/verify': {
         const input = await body(registration);
-        return jsonResponse(await registerVerify(env, input.challengeId, input.response, context.nowMs), 200);
+        return jsonResponse(await registerVerify(env, input.challengeId, input.response, context.nowMs, chainId), 200);
       }
       case 'login/verify': {
         const input = await body(authentication.extend({expectedWallet:addr.optional()}));
-        return await loginVerify(env, input.challengeId, input.response, context.nowMs, input.expectedWallet);
+        return await loginVerify(env, input.challengeId, input.response, context.nowMs, input.expectedWallet, chainId);
       }
     }
-    const row = await sessionIdentity(request, env, context.nowMs);
+    const row = await sessionIdentity(request, env, context.nowMs, chainId);
     switch (action) {
       case 'claim':
       case 'claim/submit': {

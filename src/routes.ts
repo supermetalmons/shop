@@ -82,6 +82,7 @@ export type ResolvedAppRoute = {
   checkoutId?: string;
   checkoutSearch?: string;
   expectedPasskeyWallet?: string;
+  passkeyWalletChainId?: 1 | 11155111 | null;
   ethereumCheckoutReturnId?: string;
 };
 
@@ -127,7 +128,13 @@ export function resolveAppRoute(location: AppRouteLocation, savedNfcCode?: (toke
 
   if (requestedPath === '/wallet') {
     const expectedWallet = new URLSearchParams(hash.slice(1)).get('wallet');
-    return createRoute('passkey-wallet', requestedPath, null, expectedWallet === null ? {} : { expectedPasskeyWallet: expectedWallet });
+    const networks = new URLSearchParams(search).getAll('network');
+    const chainId = networks.length === 0 || networks.length === 1 && networks[0] === 'sepolia'
+      ? undefined : networks.length === 1 && networks[0] === 'mainnet' ? 1 : null;
+    return createRoute('passkey-wallet', requestedPath, null, {
+      ...(expectedWallet === null ? {} : { expectedPasskeyWallet: expectedWallet }),
+      ...(chainId === undefined ? {} : { passkeyWalletChainId: chainId }),
+    });
   }
 
   if (requestedPath === '/nfc') {

@@ -1,16 +1,18 @@
 import type { Address, Hex } from 'viem';
-import type { PASSKEY_SAFE_PROFILE, PASSKEY_SAFE_CONTRACTS, PasskeySafeKey, PasskeySafeTransfer, PasskeyOutstandingApproval } from '../../../../shared/passkeySafe.js';
+import { passkeyProfile, type passkeyContracts, type PasskeyChainId, type PasskeySafeKey, type PasskeySafeTransfer, type PasskeyOutstandingApproval } from '../../../../shared/passkeySafe.js';
 import { EthereumApiError } from './ethereumError.js';
 import { PASSKEY_SPONSOR_WAITING } from './passkeySponsorRpc.js';
 import { SAFE_DAY_BUDGET } from './passkeySafeChain.js';
+import type { PasskeySponsorTransactionInput } from './tarotPasskeySponsor.js';
 
-export type SafeIntent = {kind: 'deploy'; claimScope: string; codeHash: string; profile: typeof PASSKEY_SAFE_PROFILE;
-  contracts: typeof PASSKEY_SAFE_CONTRACTS; initializer: Hex; saltNonce: string} | {kind: 'transfer'; transfer: PasskeySafeTransfer};
+export type SafeIntent = {kind: 'deploy'; claimScope: string; codeHash: string; requestId?:string; profile: ReturnType<typeof passkeyProfile>;
+  contracts: ReturnType<typeof passkeyContracts>; initializer: Hex; saltNonce: string} | {kind: 'transfer'; transfer: PasskeySafeTransfer};
 export type SafeAttempt = {id: number; op: string; wallet: Address; signer: Address; key_json: string; intent_json: string;
   sender: Address; sender_nonce: number; fee: number; raw: Hex; tx_hash: Hex; created_ms: number; broadcast_ms: number | null;
   checked_ms: number; recovery: string | null; winning_hash: Hex | null; search_low: number; search_high: number | null; search_block_hash: Hex | null; search_index: number;
   approval_low: number; approval_high: number | null; approval_consumed: number; approval_checked_ms:number;
   approval_tx_hash:Hex|null; approval_block_hash:Hex|null; approval_block_number:number|null;
+  coordinator_operation_id:string|null; coordinator_settled:number;
   block_hash: Hex | null; block_number: number | null; state: 'signed' | 'included' | 'reverting' | 'confirmed' | 'failed'};
 export type ApprovalWatch = { intent_id: string; hash: Hex; deadline_ms: number; next_ms: number; obsolete: number; budget_retry_ms: number };
 export type HistoricalApproval = Pick<SafeAttempt,'id'|'wallet'|'key_json'|'approval_low'|'approval_high'|'approval_consumed'|'approval_checked_ms'|'approval_tx_hash'> &
@@ -19,12 +21,29 @@ export type ObservedApproval = HistoricalApproval | SafeAttempt;
 export type FailedTransfer = Pick<SafeAttempt,'id'|'sender'|'sender_nonce'|'tx_hash'|'winning_hash'|'block_hash'|'block_number'|'approval_consumed'>;
 const VERIFIED_DISPLACEMENT = 'The finalized sponsor replacement succeeded without transferring the NFT.';
 export type NewSafeAttempt = {op: string; wallet: Address; signer: Address; key: PasskeySafeKey; intent: SafeIntent;
-  sender: Address; nonce: number; fee: bigint; raw: Hex; hash: Hex; now: number; searchFrom?: number};
+  sender: Address; nonce: number; fee: bigint; raw: Hex; hash: Hex; now: number; searchFrom?: number; coordinatorOperationId?:string};
+export type CoordinatedSafeSubmission = {operation_id:string; op:string; wallet:Address; input_json:string; created_ms:number; deadline_ms:number; retry_order:number};
 
 export const transferOp = (safe: string, digest: string) => `transfer:${safe.toLowerCase()}:${digest.toLowerCase()}`;
 
 export class PasskeySafeJournal {
-  constructor(private readonly sql: SqlStorage) {
+  constructor(private readonly sql: SqlStorage, chainId: PasskeyChainId = 11155111, private readonly dayBudget: () => bigint = () => SAFE_DAY_BUDGET) {
+    sql.exec('CREATE TABLE IF NOT EXISTS safe_chain_profile (singleton INTEGER PRIMARY KEY CHECK(singleton=1), chain_id INTEGER NOT NULL, profile TEXT NOT NULL)');
+    const profile = sql.exec<{chain_id:number;profile:string}>('SELECT chain_id,profile FROM safe_chain_profile WHERE singleton=1').toArray()[0];
+    if (profile && (profile.chain_id !== chainId || profile.profile !== passkeyProfile(chainId))) throw new Error('Wallet sponsor journal belongs to another chain profile.');
+    if (!profile) {
+      if (chainId !== 11155111 && sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='safe_attempts'").toArray().length) {
+        throw new Error('An existing wallet sponsor journal cannot be assigned to mainnet.');
+      }
+      sql.exec('INSERT INTO safe_chain_profile(singleton,chain_id,profile) VALUES(1,?,?)',chainId,passkeyProfile(chainId));
+    }
+    sql.exec(`CREATE TABLE IF NOT EXISTS safe_pending_submissions (
+      operation_id TEXT PRIMARY KEY, op TEXT NOT NULL UNIQUE, wallet TEXT NOT NULL, input_json TEXT NOT NULL,
+      created_ms INTEGER NOT NULL, deadline_ms INTEGER NOT NULL, retry_order INTEGER NOT NULL DEFAULT 0)`);
+    if (!sql.exec("SELECT 1 FROM pragma_table_info('safe_pending_submissions') WHERE name='retry_order'").toArray().length) {
+      sql.exec('ALTER TABLE safe_pending_submissions ADD COLUMN retry_order INTEGER NOT NULL DEFAULT 0');
+    }
+    sql.exec('CREATE INDEX IF NOT EXISTS safe_pending_submission_order ON safe_pending_submissions(retry_order,created_ms,operation_id)');
     sql.exec(`CREATE TABLE IF NOT EXISTS safe_approval_watches (
       intent_id TEXT PRIMARY KEY, hash TEXT NOT NULL, deadline_ms INTEGER NOT NULL, next_ms INTEGER NOT NULL,
       obsolete INTEGER NOT NULL DEFAULT 0, budget_retry_ms INTEGER NOT NULL DEFAULT 0)`);
@@ -45,7 +64,8 @@ export class PasskeySafeJournal {
     for (const [name, type] of Object.entries({checked_ms: 'INTEGER NOT NULL DEFAULT 0', recovery: 'TEXT',
       winning_hash: 'TEXT', search_low: 'INTEGER NOT NULL DEFAULT 0', search_high: 'INTEGER', search_block_hash: 'TEXT', search_index: 'INTEGER NOT NULL DEFAULT 0',
       approval_low:'INTEGER NOT NULL DEFAULT 0', approval_high:'INTEGER', approval_consumed:'INTEGER NOT NULL DEFAULT 0',
-      approval_checked_ms:'INTEGER NOT NULL DEFAULT 0', approval_tx_hash:'TEXT', approval_block_hash:'TEXT', approval_block_number:'INTEGER'})) {
+      approval_checked_ms:'INTEGER NOT NULL DEFAULT 0', approval_tx_hash:'TEXT', approval_block_hash:'TEXT', approval_block_number:'INTEGER',
+      coordinator_operation_id:'TEXT',coordinator_settled:'INTEGER NOT NULL DEFAULT 0'})) {
       if (!columns.has(name)) sql.exec(`ALTER TABLE safe_attempts ADD COLUMN ${name} ${type}`);
     }
     sql.exec("CREATE INDEX IF NOT EXISTS safe_observation ON safe_attempts(checked_ms,id) WHERE state IN ('signed','included','reverting')");
@@ -62,9 +82,38 @@ export class PasskeySafeJournal {
     sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS safe_live_op ON safe_attempts(op) WHERE state != 'failed'");
     sql.exec('CREATE INDEX IF NOT EXISTS safe_key ON safe_attempts(key_json,id DESC)');
     sql.exec('CREATE INDEX IF NOT EXISTS safe_window ON safe_attempts(created_ms)');
+    sql.exec('CREATE INDEX IF NOT EXISTS safe_coordinator_pending ON safe_attempts(checked_ms,id) WHERE coordinator_operation_id IS NOT NULL AND coordinator_settled=0');
     sql.exec(`CREATE INDEX IF NOT EXISTS safe_failed_transfers ON safe_attempts(wallet,
       json_extract(intent_json,'$.transfer.collection'),json_extract(intent_json,'$.transfer.tokenId'),
       json_extract(intent_json,'$.transfer.recipient'),json_extract(intent_json,'$.transfer.nonce')) WHERE state = 'failed'`);
+  }
+
+  pendingSubmissions() {
+    return this.sql.exec<CoordinatedSafeSubmission>('SELECT * FROM safe_pending_submissions ORDER BY retry_order,created_ms,operation_id LIMIT 32').toArray();
+  }
+  pendingSubmission(op: string) {
+    return this.sql.exec<CoordinatedSafeSubmission>('SELECT * FROM safe_pending_submissions WHERE op=?',op).toArray()[0];
+  }
+  pendingWallet(wallet: Address) {
+    return this.sql.exec<CoordinatedSafeSubmission>('SELECT * FROM safe_pending_submissions WHERE wallet=? ORDER BY created_ms LIMIT 1',wallet).toArray()[0];
+  }
+  putPendingSubmission(op:string, wallet:Address, input:PasskeySponsorTransactionInput, now:number) {
+    this.sql.exec(`INSERT INTO safe_pending_submissions(operation_id,op,wallet,input_json,created_ms,deadline_ms,retry_order)
+      VALUES(?,?,?,?,?,?,(SELECT coalesce(max(retry_order),0)+1 FROM safe_pending_submissions)) ON CONFLICT(op) DO NOTHING`,
+      input.operationId,op,wallet,JSON.stringify(input),now,input.deadlineMs);
+    return this.pendingSubmission(op)!;
+  }
+  checkedPendingSubmission(operationId:string) {
+    this.sql.exec(`UPDATE safe_pending_submissions SET retry_order=(SELECT coalesce(max(retry_order),0)+1 FROM safe_pending_submissions)
+      WHERE operation_id=?`,operationId);
+  }
+  removePendingSubmission(operationId:string) { this.sql.exec('DELETE FROM safe_pending_submissions WHERE operation_id=?',operationId); }
+  coordinatorSettlements() {
+    return this.sql.exec<SafeAttempt>(`SELECT * FROM safe_attempts WHERE coordinator_operation_id IS NOT NULL AND coordinator_settled=0
+      AND state IN ('confirmed','failed') ORDER BY checked_ms,id LIMIT 4`).toArray();
+  }
+  acknowledgeCoordinator(operationId:string, hash:Hex) {
+    this.sql.exec('UPDATE safe_attempts SET coordinator_settled=1 WHERE coordinator_operation_id=? AND tx_hash=?',operationId,hash);
   }
 
   watchApproval(id: string, hash: Hex, deadlineMs: number, at: number) {
@@ -102,8 +151,12 @@ export class PasskeySafeJournal {
   }
 
   knownSigner(key: PasskeySafeKey) {
-    return this.sql.exec<{signer: Address}>('SELECT signer FROM safe_attempts WHERE key_json = ? ORDER BY id DESC LIMIT 1',
+    const signed = this.sql.exec<{signer: Address}>('SELECT signer FROM safe_attempts WHERE key_json = ? ORDER BY id DESC LIMIT 1',
       JSON.stringify({x:key.x.toLowerCase(), y:key.y.toLowerCase()})).toArray()[0]?.signer;
+    if (signed) return signed;
+    return this.sql.exec<{signer:Address}>(`SELECT json_extract(input_json,'$.signer') AS signer FROM safe_pending_submissions
+      WHERE lower(json_extract(input_json,'$.wallet.x'))=? AND lower(json_extract(input_json,'$.wallet.y'))=? ORDER BY created_ms DESC LIMIT 1`,
+      key.x.toLowerCase(),key.y.toLowerCase()).toArray()[0]?.signer;
   }
 
   historical(key:PasskeySafeKey, hash:Hex) {
@@ -194,24 +247,25 @@ export class PasskeySafeJournal {
 
   requireBudget(op: string, wallet: Address, now: number, fee = 1n) {
     const day = 86_400_000;
-    type Totals = {fees: string; oldest: number; walletCount: number; oldestWallet: number; attempts: number; oldestAttempt: number};
+    type Totals = {fees: string; oldest: number|null; walletCount: number; oldestWallet: number|null; attempts: number; oldestAttempt: number|null};
     const totals = this.sql.exec<Totals>(`SELECT CAST(coalesce(sum(fee),0) AS TEXT) fees, min(created_ms) oldest,
       count(CASE WHEN wallet=? THEN 1 END) walletCount, min(CASE WHEN wallet=? THEN created_ms END) oldestWallet,
       count(CASE WHEN op=? THEN 1 END) attempts, min(CASE WHEN op=? THEN created_ms END) oldestAttempt
       FROM safe_attempts WHERE created_ms >= ?`, wallet, wallet, op, op, now - day).one();
     let retryAt = 0;
     const spent = BigInt(totals.fees);
-    if (spent + fee > SAFE_DAY_BUDGET) {
-      const firstRelease = totals.oldest + day + 1;
-      retryAt = spent >= SAFE_DAY_BUDGET ? firstRelease : Math.min(firstRelease, now + 60_000);
+    const dayBudget = this.dayBudget();
+    if (spent + fee > dayBudget) {
+      const firstRelease = (totals.oldest ?? now) + day + 1;
+      retryAt = spent >= dayBudget ? firstRelease : Math.min(firstRelease, now + 60_000);
     }
-    if (totals.walletCount >= 12) retryAt = Math.max(retryAt, totals.oldestWallet + day + 1);
-    if (totals.attempts >= 3) retryAt = Math.max(retryAt, totals.oldestAttempt + day + 1);
+    if (totals.walletCount >= 12) retryAt = Math.max(retryAt, (totals.oldestWallet ?? now) + day + 1);
+    if (totals.attempts >= 3) retryAt = Math.max(retryAt, (totals.oldestAttempt ?? now) + day + 1);
     if (retryAt) throw new EthereumApiError('resource-exhausted', 'The wallet sponsorship budget is temporarily unavailable.',
       {retryAfterMs: Math.max(1, retryAt - now)});
   }
 
-  admit(op: string, wallet: Address, intent: SafeIntent, quote: {sender: Address; latest: number; pending: number; fee: bigint; balance: bigint}, now: number) {
+  requireAdmission(op: string, wallet: Address, intent: SafeIntent, fee:bigint, now:number) {
     if (intent.kind === 'deploy' && this.sql.exec("SELECT 1 FROM safe_attempts WHERE claim_scope = ? AND state != 'failed' LIMIT 1", intent.claimScope).toArray().length) {
       throw new EthereumApiError('failed-precondition', 'This NFC claim already sponsored a wallet.');
     }
@@ -221,6 +275,14 @@ export class PasskeySafeJournal {
       wallet, intent.transfer.nonce).toArray().length) {
       throw new EthereumApiError('failed-precondition', 'A transaction from this wallet is already pending.');
     }
+    const pending = this.pendingWallet(wallet);
+    if (pending && pending.op !== op) throw new EthereumApiError('unavailable', PASSKEY_SPONSOR_WAITING);
+    this.requireBudget(op, wallet, now, fee);
+    if (this.live().length >= 32) throw new EthereumApiError('unavailable', PASSKEY_SPONSOR_WAITING);
+  }
+
+  admit(op: string, wallet: Address, intent: SafeIntent, quote: {sender: Address; latest: number; pending: number; fee: bigint; balance: bigint}, now: number) {
+    this.requireAdmission(op,wallet,intent,quote.fee,now);
     const prior = this.sql.exec<{last: number | null}>('SELECT max(sender_nonce) AS last FROM safe_attempts WHERE sender = ?', quote.sender).one();
     const nonce = (prior.last ?? -1) + 1;
     const open = this.live();
@@ -228,7 +290,6 @@ export class PasskeySafeJournal {
       open.some(row => row.sender !== quote.sender || row.state === 'signed' && row.recovery) || nonce - quote.latest >= 8 || open.length >= 32) {
       throw new EthereumApiError('unavailable', PASSKEY_SPONSOR_WAITING);
     }
-    this.requireBudget(op, wallet, now, quote.fee);
     const outstanding = open.filter(row => row.sender_nonce >= quote.latest).reduce((sum, row) => sum + BigInt(row.fee), 0n);
     if (outstanding + quote.fee > quote.balance) {
       throw new EthereumApiError('resource-exhausted', 'The wallet sponsorship budget is temporarily unavailable.');
@@ -237,9 +298,9 @@ export class PasskeySafeJournal {
   }
 
   add(row: NewSafeAttempt) {
-    this.sql.exec(`INSERT INTO safe_attempts(op,wallet,signer,key_json,intent_json,claim_scope,sender,sender_nonce,fee,raw,tx_hash,created_ms,search_low,approval_low,approval_checked_ms,state)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'signed')`, row.op, row.wallet, row.signer, JSON.stringify({x:row.key.x.toLowerCase(), y:row.key.y.toLowerCase()}), JSON.stringify(row.intent),
-      row.intent.kind === 'deploy' ? row.intent.claimScope : null, row.sender, row.nonce, Number(row.fee), row.raw, row.hash, row.now, row.searchFrom ?? 0, row.searchFrom ?? 0, row.now);
+    this.sql.exec(`INSERT INTO safe_attempts(op,wallet,signer,key_json,intent_json,claim_scope,sender,sender_nonce,fee,raw,tx_hash,created_ms,search_low,approval_low,approval_checked_ms,coordinator_operation_id,state)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'signed')`, row.op, row.wallet, row.signer, JSON.stringify({x:row.key.x.toLowerCase(), y:row.key.y.toLowerCase()}), JSON.stringify(row.intent),
+      row.intent.kind === 'deploy' ? row.intent.claimScope : null, row.sender, row.nonce, Number(row.fee), row.raw, row.hash, row.now, row.searchFrom ?? 0, row.searchFrom ?? 0, row.now,row.coordinatorOperationId ?? null);
     if (row.intent.kind === 'transfer') {
       const prior = this.historical(row.key,row.intent.transfer.hash);
       if (prior) {

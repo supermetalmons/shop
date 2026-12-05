@@ -144,6 +144,7 @@ const productionExportBaseline = [
   ["shared/packStatus.ts","exports","buildPackStatusCountersFromRebuildInputs","tooling","scripts/ops/rebuildPackStatus.ts"],
   ["shared/packStatus.ts","exports","deliveryOrderBoxAssetIds","tooling","scripts/ops/rebuildPackStatus.ts"],
   ["shared/packStatus.ts","exports","PACK_STATUS_SUPPORTED_DROP_IDS","tooling","scripts/ops/rebuildPackStatus.ts"],
+  ["shared/passkeySafe.ts","exports","PASSKEY_SAFE_CONTRACTS","tooling","scripts/passkey-wallet/local-fixture.mjs"],
   ["shared/preorderAssetIdentity.ts","exports","preorderCardMetadata","test","tests/preorderAssetIdentity.test.ts"],
   ["shared/receiptClaimFailureOutbox.ts","exports","parseReceiptClaimFailureOutboxRecord","test","cloud/workers/api/test/receiptClaimFailureOutboxMigration.test.ts"],
   ["shared/shipping.ts","exports","countDeliveryFigures","test","tests/shipping.test.ts"],

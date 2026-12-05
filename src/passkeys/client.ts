@@ -6,11 +6,12 @@ import {
 } from '@simplewebauthn/browser';
 import { getAddress, hexToBytes, type Address, type Hex } from 'viem';
 import { ethereumRetryAfterMs } from '../ethereum/retryAfter';
-import { isPasskeySafeNft, passkeySafeTransfer, type PasskeyApprovalReview, type PasskeyOutstandingApproval } from '../../shared/passkeySafe';
+import { isPasskeySafeNft, passkeySafeTransfer, type PasskeyApprovalReview, type PasskeyOutstandingApproval, type PasskeyChainId } from '../../shared/passkeySafe';
 import type { TarotRequest } from '../../shared/ethereum/tarot';
 import { TAROT_RECEIPT_OFFSET, TAROT_MAX_CARDS } from '../../shared/ethereum/tarot';
+import { passkeyRequestScope } from './network';
 
-export type PasskeyWallet = { address: string; chainId: 11155111 };
+export type PasskeyWallet = { address: string; chainId: PasskeyChainId };
 export type WalletAsset = { collection: string; tokenId: number; kind: 'card' | 'receipt' };
 export type TicketAsset = Omit<WalletAsset, 'collection'> & { collection?: string };
 export type TransferTicket = { operationId: string; asset: TicketAsset; recipient: string };
@@ -19,8 +20,10 @@ export const assetName = (asset: Pick<WalletAsset, 'kind' | 'tokenId'>) => asset
   ? `Mutating Card #${asset.tokenId}` : `NFC Card Receipt #${asset.tokenId - TAROT_RECEIPT_OFFSET}`;
 
 export type TransferState = { operationId: string; state: 'prepared' | 'pending' | 'recovery-required' | 'confirmed' | 'failed'; transactionHash: string | null; error?: string; approvalOutstanding?: true; safeNonceConsumed?: true; privateApprovalClosed?: true; assertionRejected?: true };
-export type RegistrationProof = { challengeId: string; response: RegistrationResponseJSON; expiresAt: number };
-type Session = { wallet: PasskeyWallet; credentialId: string };
+export type RegistrationProof = { challengeId: string; response: RegistrationResponseJSON; expiresAt: number; chainId?: PasskeyChainId };
+type WalletSession = { wallet: PasskeyWallet; credentialId: string };
+export type UnprovisionedSession = { wallet: null; credentialId: string; chainId: PasskeyChainId; needsProvisioning: true };
+type Session = WalletSession | UnprovisionedSession;
 type InventoryCursor = { collection: string; tokenId: number };
 type Inventory = { wallet: PasskeyWallet; collection: string | null; assets: (Omit<WalletAsset, 'collection'> & { collection?: string })[];
   nextCursor: InventoryCursor | number | null };
@@ -109,10 +112,10 @@ async function postRequest<T>(path: string, body: unknown, signal: AbortSignal):
   return data;
 }
 
-async function postCompatible<T>(path: string, body: unknown, legacy: unknown, signal: AbortSignal): Promise<T> {
+async function postCompatible<T>(path: string, body: unknown, legacy: unknown, signal: AbortSignal, chainId: PasskeyChainId): Promise<T> {
   try { return await post<T>(path, body, signal); }
   catch (error) {
-    if (!(error instanceof PasskeyError && error.status === 400 && error.code === 'invalid-argument')) throw error;
+    if (chainId !== 11155111 || !(error instanceof PasskeyError && error.status === 400 && error.code === 'invalid-argument')) throw error;
     return post<T>(path, legacy, signal);
   }
 }
@@ -133,9 +136,17 @@ function waitForInventoryRetry(delayMs: number, signal: AbortSignal): Promise<vo
   });
 }
 
-function checkedSession(value: Session): Session {
-  if (value.wallet?.chainId !== 11155111 || !validAddress(value.wallet.address) || !value.credentialId) invalid();
+function checkedWalletSession(value: WalletSession, chainId: PasskeyChainId): WalletSession {
+  if (value.wallet?.chainId !== chainId || !validAddress(value.wallet.address) || typeof value.credentialId !== 'string' || !value.credentialId) invalid();
   return value;
+}
+
+function checkedSession(value: Session, chainId: PasskeyChainId): Session {
+  if (value.wallet === null) {
+    if (value.needsProvisioning !== true || value.chainId !== chainId || typeof value.credentialId !== 'string' || !value.credentialId) invalid();
+    return value;
+  }
+  return checkedWalletSession(value, chainId);
 }
 
 async function ceremony<T>(signal: AbortSignal, run: () => Promise<T>) {
@@ -171,35 +182,43 @@ export const passkeyApi = {
       'register/options', request, signal);
     if (!uuid.test(challengeId) || !options?.challenge) invalid();
     const response = await ceremony(signal, () => startRegistration({ optionsJSON: options }));
-    return { challengeId, response, expiresAt: startedAt + (options.timeout ?? 300_000) };
+    return { challengeId, response, expiresAt: startedAt + (options.timeout ?? 300_000), ...(request.testnet ? {} : {chainId: 1 as const}) };
   },
-  async verifyRegistration({ challengeId, response }: RegistrationProof, signal: AbortSignal) {
-    const result = checkedSession(await post<Session>('register/verify', { challengeId, response }, signal));
+  async verifyRegistration({ challengeId, response, chainId = 11155111 }: RegistrationProof, signal: AbortSignal) {
+    const result = checkedWalletSession(await post<WalletSession>('register/verify', { challengeId, response, ...passkeyRequestScope(chainId) }, signal), chainId);
     if (result.credentialId !== response.id) invalid();
     return result;
   },
-  async login(signal: AbortSignal, credentialId?: string, expectedWallet?: string) {
+  async login(signal: AbortSignal, credentialId?: string, expectedWallet?: string, chainId: PasskeyChainId = 11155111) {
     const { challengeId, options } = await post<{ challengeId: string; options: PublicKeyCredentialRequestOptionsJSON }>('login/options',
-      { ...(credentialId ? {credentialId} : {}), ...(expectedWallet ? {expectedWallet} : {}) }, signal);
+      { ...(credentialId ? {credentialId} : {}), ...(expectedWallet ? {expectedWallet} : {}), ...passkeyRequestScope(chainId) }, signal);
     if (!uuid.test(challengeId) || !options?.challenge) invalid();
     const response = await ceremony(signal, () => startAuthentication({ optionsJSON: options }));
     if (credentialId && response.id !== credentialId) invalid();
-    const result = checkedSession(await post<Session>('login/verify', { challengeId, response, ...(expectedWallet ? {expectedWallet} : {}) }, signal)
-      .finally(announcePasskeySessionChange));
-    if (result.credentialId !== response.id || expectedWallet && result.wallet.address.toLowerCase() !== expectedWallet.toLowerCase()) invalid();
+    const result = checkedSession(await post<Session>('login/verify', { challengeId, response, ...(expectedWallet ? {expectedWallet} : {}), ...passkeyRequestScope(chainId) }, signal)
+      .finally(announcePasskeySessionChange), chainId);
+    if (result.credentialId !== response.id || expectedWallet && result.wallet?.address.toLowerCase() !== expectedWallet.toLowerCase()) invalid();
     return result;
   },
-  async session(signal: AbortSignal) {
+  async session(signal: AbortSignal, chainId: PasskeyChainId = 11155111) {
     try {
-      return checkedSession(await post<Session>('session', {}, signal));
+      return checkedSession(await post<Session>('session', passkeyRequestScope(chainId), signal), chainId);
     }
     catch (error) {
       if (!(error instanceof PasskeyError && error.status === 401)) throw error;
       return null;
     }
   },
-  async logout(signal: AbortSignal, wallet: PasskeyWallet) {
-    await post('logout', { expectedWallet: wallet.address }, signal).finally(announcePasskeySessionChange);
+  async provision(session: UnprovisionedSession, signal: AbortSignal) {
+    const result = checkedWalletSession(await post<WalletSession>('wallet/provision', {
+      chainId: session.chainId, expectedCredentialId: session.credentialId,
+    }, signal).finally(announcePasskeySessionChange), session.chainId);
+    if (result.credentialId !== session.credentialId) invalid();
+    return result;
+  },
+  async logout(signal: AbortSignal, identity: PasskeyWallet | UnprovisionedSession) {
+    const body = 'credentialId' in identity ? { expectedCredentialId: identity.credentialId } : { expectedWallet: identity.address };
+    await post('logout', { ...body, ...passkeyRequestScope(identity.chainId) }, signal).finally(announcePasskeySessionChange);
   },
   async inventory(wallet: PasskeyWallet, signal: AbortSignal) {
     const assets = new Map<string, WalletAsset>();
@@ -211,13 +230,13 @@ export const passkeyApi = {
       const pageBody: { cursor?: InventoryCursor | number } = cursor === null ? {} : { cursor };
       let page: Inventory;
       try {
-        page = await post<Inventory>('inventory', legacy ? pageBody : { ...pageBody, allCollections: true, expectedWallet: wallet.address }, signal);
+        page = await post<Inventory>('inventory', legacy ? pageBody : { ...pageBody, allCollections: true, expectedWallet: wallet.address, ...passkeyRequestScope(wallet.chainId) }, signal);
       } catch (error) {
         if (error instanceof PasskeyError && error.status === 429) {
           await waitForInventoryRetry(Math.max(1_000, error.retryAfterMs ?? 60_000), signal);
           continue;
         }
-        if (legacy || cursor !== null || !(error instanceof PasskeyError && error.status === 400 && error.code === 'invalid-argument')) throw error;
+        if (wallet.chainId !== 11155111 || legacy || cursor !== null || !(error instanceof PasskeyError && error.status === 400 && error.code === 'invalid-argument')) throw error;
         legacy = true;
         continue;
       }
@@ -250,7 +269,7 @@ export const passkeyApi = {
     return { collection: activeCollection, assets: [...assets.values()].sort((a, b) => a.tokenId - b.tokenId || a.collection.localeCompare(b.collection)) };
   },
   async openTransfers(wallet: PasskeyWallet, signal: AbortSignal, cursor?: string) {
-    const page: OpenTransfers = await post('transfer/open', { expectedWallet: wallet.address, cursor }, signal);
+    const page: OpenTransfers = await post('transfer/open', { expectedWallet: wallet.address, cursor, ...passkeyRequestScope(wallet.chainId) }, signal);
     if (!Array.isArray(page.tickets)) invalid();
     let last = cursor ?? '';
     for (const ticket of page.tickets) {
@@ -261,7 +280,7 @@ export const passkeyApi = {
     return page;
   },
   async prepare(wallet: PasskeyWallet, collection: string, tokenId: number, recipient: string, signal: AbortSignal, review?: PasskeyApprovalReview, replacingOperationId?: string) {
-    const body = { expectedWallet: wallet.address, tokenId, recipient, collection, digestVersion: 2, reviewVersion: 2,
+    const body = { expectedWallet: wallet.address, tokenId, recipient, collection, digestVersion: 2, reviewVersion: 2, ...passkeyRequestScope(wallet.chainId),
       ...(review ? { approvalReview: review } : {}), ...(replacingOperationId ? {replacingOperationId} : {}) };
     const upgrade = () => new PasskeyError('Refresh the wallet and try again after the transfer service updates.', 409);
     const data = await post<TransferOptions>('transfer/prepare', body, signal).catch(error => {
@@ -274,7 +293,7 @@ export const passkeyApi = {
         data.wallet?.chainId !== wallet.chainId || data.wallet.address.toLowerCase() !== wallet.address.toLowerCase() ||
         data.collection?.toLowerCase() !== collection.toLowerCase() || data.tokenId !== tokenId ||
         data.recipient?.toLowerCase() !== recipient.toLowerCase()) invalid();
-    const { transfer } = passkeySafeTransfer(wallet.address as Address, collection as Address, tokenId, recipient, data.nonce, data.challengeId);
+    const { transfer } = passkeySafeTransfer(wallet.address as Address, collection as Address, tokenId, recipient, data.nonce, data.challengeId, wallet.chainId);
     const challenge = btoa(String.fromCharCode(...hexToBytes(transfer.hash))).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
     if (data.options.challenge !== challenge || data.options.userVerification !== 'required') invalid();
     return data;
@@ -284,9 +303,9 @@ export const passkeyApi = {
   },
   async submit(challengeId: string, response: AuthenticationResponseJSON, wallet: PasskeyWallet, signal: AbortSignal) {
     const body = { challengeId, response };
-    return transfer(await postCompatible<TransferState>('transfer/submit', { ...body, expectedWallet: wallet.address }, body, signal), challengeId);
+    return transfer(await postCompatible<TransferState>('transfer/submit', { ...body, expectedWallet: wallet.address, ...passkeyRequestScope(wallet.chainId) }, body, signal, wallet.chainId), challengeId);
   },
   async status(operationId: string, wallet: PasskeyWallet, signal: AbortSignal) {
-    return transfer(await postCompatible<TransferState>('transfer/status', { operationId, expectedWallet: wallet.address }, { operationId }, signal), operationId);
+    return transfer(await postCompatible<TransferState>('transfer/status', { operationId, expectedWallet: wallet.address, ...passkeyRequestScope(wallet.chainId) }, { operationId }, signal, wallet.chainId), operationId);
   },
 };

@@ -13,7 +13,7 @@ import { handleTarotRequest, type TarotEnvironment } from '../src/tarot.ts';
 import { claimToWallet, inventory, newAccountClaim, prepareTransfer, readClaimOperation, reconcilePasskeyMints, submitClaimOperation } from '../src/passkeyWallet.ts';
 import type { PasskeyIdentity } from '../src/passkeyAuth.ts';
 import { handlePasskeyRequest } from '../src/passkeyRoutes.ts';
-import { PASSKEY_SAFE_PROFILE, passkeySafeTransfer } from '../../../../shared/passkeySafe.ts';
+import { passkeyContracts, passkeyNetwork, passkeyProfile, passkeySafeDeployment, passkeySafeTransfer } from '../../../../shared/passkeySafe.ts';
 import { EthereumApiError } from '../src/ethereumError.ts';
 import { tarotConfig } from '../src/tarotClaimSupport.ts';
 import { tarotRoutes } from '../src/tarotRoutes.ts';
@@ -24,6 +24,7 @@ import { TarotClaimRelayerStore, type TarotClaimSql } from '../src/tarotClaimRel
 import { DMX_CLAIM_FENCE, DMX_SEPOLIA_SALE_REVOKED_AT_MS } from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
 import { DMX_MAINNET_CLAIM_FENCE, mainnetSaleRevokedAtMs } from '../../../../shared/ethereum/dmxMainnetClaimFence.ts';
 import { activateDmxPaidAllocation } from '../src/dmxPaidClaimActivation.ts';
+import { createPasskeySponsorAuthorityChain, type PasskeySponsorTransactionInput } from '../src/tarotPasskeySponsor.ts';
 
 const NOW = 2_000_000_000_000;
 const CONTRACT = `0x${'11'.repeat(20)}`;
@@ -72,10 +73,10 @@ function fixture(t: TestContext, testnet = true, contract = CONTRACT) {
   const limiter = (kind: keyof typeof limitKeys): RateLimit => ({ limit: async ({ key }) => { limitKeys[kind].push(key); return { success: true }; } });
   let dbReads = 0;
   const env: TarotEnvironment = {
-    ...(testnet ? {TAROT_CLAIM_RELAYER:{getByName:() => ({
+    TAROT_CLAIM_RELAYER:{getByName:() => ({
       status:async () => null, releaseDirectAuthorization:async () => true,
       claim:async () => assert.fail('Unexpected sponsored claim'), reject:async () => assert.fail('Unexpected sponsored refusal'),
-    })}} : {}),
+    })},
     OPS_DB: d1Database(db, () => { dbReads++; }), ALCHEMY_MI_NOTE_API_KEY: 'test', ETHEREUM_111K_RPC_URL: '',
     ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: contract, ETHEREUM_TAROT_SEPOLIA_DEPLOYMENT_BLOCK: '1',
     ETHEREUM_TAROT_SEPOLIA_ENABLED: 'true', ETHEREUM_TAROT_SEPOLIA_SIGNER_SECRET: KEY,
@@ -941,6 +942,7 @@ function durableAdmissionFixture(f: ReturnType<typeof fixture>) {
     finalized: value.finalized, revision: value.revision,
   });
   f.env.ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED = 'true';
+  if (!f.credentials.testnet) f.env.ETHEREUM_TAROT_MAINNET_SPONSORSHIP_ENABLED = 'true';
   f.env.TAROT_CLAIM_RELAYER = { getByName() { return {
     async status(scope) {
       const value = store.status(scope);
@@ -1220,12 +1222,42 @@ test('a pre-mint refusal cannot declare an earlier in-flight claim request rejec
 });
 
 function registerMintWallet(f: ReturnType<typeof fixture>, address = WALLET) {
+  const chainId=tarotChainId(f.credentials.testnet);
+  const network=passkeyNetwork(chainId);
   const userId = 'holder-' + address, credentialId = 'cred-' + address;
   f.db.prepare('INSERT INTO passkey_accounts VALUES (?,?)').run(userId, NOW);
   f.db.prepare('INSERT INTO passkey_credentials VALUES (?,?,?,?,?,?,?)').run(credentialId, userId, 'cose', KEY, KEY, 0, NOW);
-  f.db.prepare('INSERT INTO passkey_wallets VALUES (?,?,?,?,?)').run(userId, 'eip155:11155111', address, PASSKEY_SAFE_PROFILE, credentialId);
-  return {address, x: KEY, y: KEY, user_id:userId, credential_id: credentialId} as PasskeyIdentity;
+  f.db.prepare('INSERT INTO passkey_wallets VALUES (?,?,?,?,?)').run(userId, network, address, passkeyProfile(chainId), credentialId);
+  return {address, x: KEY, y: KEY, user_id:userId, credential_id: credentialId,network} as PasskeyIdentity;
 }
+
+test('the shared signer revalidates current mainnet mint eligibility before sponsoring an unsigned Safe deployment', async t => {
+  const f=fixture(t,false);
+  const wallet={x:KEY,y:KEY};
+  const plan=passkeySafeDeployment(wallet,WALLET as `0x${string}`,1);
+  registerMintWallet(f,plan.address.toLowerCase());
+  const requestId=crypto.randomUUID();
+  const codeHash=createHash('sha256').update(tarotCodeHashInput({chainId:1,contractAddress:CONTRACT,tokenId:1,code:CODE})).digest('hex');
+  f.db.prepare(`INSERT INTO passkey_nfc_claims(network,collection,wallet,token_id,request_id,pending_code_hash,retry_at_ms)
+    VALUES ('eip155:1',?,?,1,?,?,?)`).run(CONTRACT,plan.address.toLowerCase(),requestId,codeHash,NOW);
+  const input:PasskeySponsorTransactionInput={operationId:'deploy:eligibility',wallet,signer:plan.signer,
+    intent:{kind:'deploy',claimScope:CONTRACT+':1',codeHash,requestId,profile:passkeyProfile(1),contracts:passkeyContracts(1),
+      initializer:plan.initializer,saltNonce:plan.saltNonce},call:{to:plan.to,data:plan.data},
+    gas:'900000',maxFeePerGas:'1000000000',maxPriorityFeePerGas:'100000000',deadlineMs:NOW+300_000};
+  const provider:typeof fetch=async(url,init)=>{
+    const response=await f.providerFetch(url,init);
+    const value=await response.json() as {result?:unknown}|Array<{result?:unknown}>;
+    const fees=(entry:{result?:unknown})=>entry.result&&typeof entry.result==='object'&&'number' in entry.result
+      ? {...entry,result:{...entry.result,baseFeePerGas:'0x0'}} : entry;
+    return Response.json(Array.isArray(value)?value.map(fees):fees(value));
+  };
+  const chain=createPasskeySponsorAuthorityChain(f.env as Env,provider);
+  await chain.authorize(input);
+  f.state.mintingPaused=1;await assert.rejects(chain.authorize(input),/temporarily unavailable/);
+  f.state.mintingPaused=0;f.state.signer=OTHER;await assert.rejects(chain.authorize(input),/temporarily unavailable/);
+  f.state.signer=String(SIGNER);f.state.claimed=1;await assert.rejects(chain.authorize(input),/already been claimed/);
+  assert.equal(f.calls.some(call=>call.method==='eth_sendRawTransaction'),false);
+});
 
 test('the rollout hands off historical failures in bounded pages without signing or changing a newer claim', async t => {
   const f = fixture(t);
@@ -1495,8 +1527,9 @@ for (const winner of ['ordinary','passkey']) test(`the relayer serializes two el
   }
 });
 
-for (const ready of [false,true]) test(`a direct signature cannot escape after passkey ${ready ? 'admission' : 'reservation'} completes`, async t => {
-  const f = fixture(t);
+for (const testnet of [true,false]) for (const ready of [false,true]) test(`a direct ${testnet?'Sepolia':'mainnet'} signature cannot escape after passkey ${ready ? 'admission' : 'reservation'} completes`, async t => {
+  const f = fixture(t,testnet);
+  f.env.ETHEREUM_MAINNET_PASSKEYS_ENABLED='true';
   durableAdmissionFixture(f);
   const downstream = f.env.TAROT_CLAIM_RELAYER!.getByName('tarot-claims:11155111');
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
@@ -1508,19 +1541,20 @@ for (const ready of [false,true]) test(`a direct signature cannot escape after p
   })}}) as unknown as Env;
   const direct = f.call(TAROT_API_PATHS.prepare,{...f.credentials,wallet:OTHER});
   await entered.promise;
-  const context = {env,nowMs:NOW,config:tarotConfig(env,true),fetch:f.providerFetch,signal:new AbortController().signal};
+  const context = {env,nowMs:NOW,config:tarotConfig(env,testnet),fetch:f.providerFetch,signal:new AbortController().signal};
   try {
     const passkey = claimToWallet(context,registerMintWallet(f),{...f.credentials,requestId:crypto.randomUUID()});
     if (ready) assert.equal((await passkey).backendClaim.state,'submitting');
-    else await assert.rejects(passkey,/Waiting for Sepolia/);
+    else await assert.rejects(passkey,/Waiting for (Sepolia|Ethereum)/);
   } finally { release.resolve(); }
   const result = await direct;
   assert.equal(result.response.status,409);
   assert.equal(result.body.signature,undefined);
 });
 
-test('a released direct grant holds a passkey outbox until finalized chain time reaches its actual deadline', async t => {
-  const f = fixture(t);
+for (const testnet of [true,false]) test(`a released direct ${testnet?'Sepolia':'mainnet'} grant holds a passkey outbox until finalized chain time reaches its actual deadline`, async t => {
+  const f = fixture(t,testnet);
+  f.env.ETHEREUM_MAINNET_PASSKEYS_ENABLED='true';
   durableAdmissionFixture(f);
   const grant = await f.call(TAROT_API_PATHS.prepare,{...f.credentials,wallet:OTHER});
   assert.equal(grant.response.status,200);
@@ -1529,7 +1563,7 @@ test('a released direct grant holds a passkey outbox until finalized chain time 
   const env = Object.assign(f.env,{PASSKEY_SAFE_SPONSOR:{getByName:() => ({
     ensureWallet: async () => { deployments++; return {address:WALLET,status:'ready'}; },
   })}}) as unknown as Env;
-  const context = {env,nowMs:NOW,config:tarotConfig(env,true),fetch:f.providerFetch,signal:new AbortController().signal};
+  const context = {env,nowMs:NOW,config:tarotConfig(env,testnet),fetch:f.providerFetch,signal:new AbortController().signal};
   const holder = registerMintWallet(f);
   const request = {...f.credentials,requestId:crypto.randomUUID()};
   f.state.timestamp = deadline-1;
@@ -1589,7 +1623,7 @@ function mintOperationFixture(t: TestContext, outcome: 'admit' | 'reject') {
 test('scoped claim status reads a durable queued or admitted operation without submitting work', async t => {
   const {f, env, post, activity, entered, finish} = mintOperationFixture(t, 'admit');
   const operationId = crypto.randomUUID();
-  const operation = {operationId, tokenId:1, receiptTokenId:tarotReceiptTokenId(1), collection:CONTRACT, wallet:WALLET};
+  const operation = {chainId:11155111, operationId, tokenId:1, receiptTokenId:tarotReceiptTokenId(1), collection:CONTRACT, wallet:WALLET};
   const request = {...f.credentials, expectedWallet:WALLET, expectedCollection:CONTRACT, requestId:operationId};
   const scope = {tokenId:1, expectedWallet:WALLET, expectedCollection:CONTRACT, operationId};
   const queued = {...operation, state:'queued'};
@@ -1670,7 +1704,7 @@ test('a terminal passkey operation rejection stays scoped and replayable after i
     assert.equal((await post('claim/submit', request)).status, 202);
   } finally { await finish(); }
   const scope = {expectedWallet:WALLET, expectedCollection:CONTRACT, tokenId:1, operationId};
-  const refusal = {status:200, body:{operationId, tokenId:1, receiptTokenId:tarotReceiptTokenId(1), wallet:WALLET, collection:CONTRACT,
+  const refusal = {status:200, body:{chainId:11155111, operationId, tokenId:1, receiptTokenId:tarotReceiptTokenId(1), wallet:WALLET, collection:CONTRACT,
     state:'rejected', error:{code:'failed-precondition', message:'This NFC claim already sponsored a wallet.'}}};
   assert.equal(f.db.prepare('SELECT count(*) AS n FROM passkey_nfc_claims').get()!.n, 0);
   const settled = activity();

@@ -1,6 +1,7 @@
 import { EthereumApiError } from './ethereumError.js';
 import type { TarotBackendClaim } from '../../../../shared/ethereum/tarot.js';
 import { TAROT_SPONSORSHIP_LIMIT_MESSAGE } from './tarotClaimRelayerStore.js';
+import type { PasskeyChainId } from '../../../../shared/passkeySafe.js';
 
 export const PASSKEY_SPONSOR_NOT_CONFIGURED = 'Wallet sponsorship is not configured.';
 export const PASSKEY_SPONSOR_WAITING = 'The wallet sponsor is waiting for its pending transactions.';
@@ -40,9 +41,9 @@ const errors = {
 
 type Sponsor = ReturnType<Env['PASSKEY_SAFE_SPONSOR']['getByName']>;
 
-export async function passkeySponsorRpc<T>(env: Pick<Env, 'PASSKEY_SAFE_SPONSOR'>, call: (sponsor: Sponsor) => PromiseLike<T>) {
+export async function passkeySponsorRpc<T>(env: Pick<Env, 'PASSKEY_SAFE_SPONSOR'>, call: (sponsor: Sponsor) => PromiseLike<T>, chainId: PasskeyChainId = 11155111) {
   try {
-    return await call(env.PASSKEY_SAFE_SPONSOR.getByName('sepolia'));
+    return await call(env.PASSKEY_SAFE_SPONSOR.getByName(chainId === 1 ? 'mainnet' : 'sepolia'));
   } catch (cause) {
     if (cause && typeof cause === 'object' && 'name' in cause && cause.name === 'EthereumApiError' &&
       'code' in cause && typeof cause.code === 'string' && Object.hasOwn(errors, cause.code)) {

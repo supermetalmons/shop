@@ -47,7 +47,8 @@ type RoutedContentProps = {
 
 function RoutedContent({ route }: RoutedContentProps) {
   if (route.kind === 'passkey-wallet') {
-    return <LazyRoute key={route.expectedPasskeyWallet ?? route.kind}><PasskeyWalletPage expectedWallet={route.expectedPasskeyWallet} /></LazyRoute>;
+    return <LazyRoute key={String(route.passkeyWalletChainId) + ':' + (route.expectedPasskeyWallet ?? route.kind)}>
+      <PasskeyWalletPage expectedWallet={route.expectedPasskeyWallet} chainId={route.passkeyWalletChainId} /></LazyRoute>;
   }
   if (route.kind === 'direct-payment') {
     return (

@@ -261,8 +261,8 @@ test('historical collection approvals verify the original claim for the exact ho
   let currentId = 'claim-one';
   let proofCalls = 0;
   const env = {ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS:collection, ETHEREUM_TAROT_SEPOLIA_ENABLED:'true',
-    OPS_DB:{prepare(){return {bind:(nft:string, wallet:string, cardId:number)=>({first:async() =>
-      nft===old.toLowerCase() && wallet===plan.address.toLowerCase() && cardId===6 ? {request_id:'claim-one',finalized} : null})};}},
+    OPS_DB:{prepare(){return {bind:(network:string,nft:string, wallet:string, cardId:number)=>({first:async() =>
+      network==='eip155:11155111' && nft===old.toLowerCase() && wallet===plan.address.toLowerCase() && cardId===6 ? {request_id:'claim-one',finalized} : null})};}},
     TAROT_CLAIM_RELAYER:{getByName:()=>({status:async(input:{contractAddress:string;requestId:string;tokenId:number})=>{
       proofCalls++;
       assert.equal(input.contractAddress,old.toLowerCase());

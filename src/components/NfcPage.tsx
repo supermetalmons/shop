@@ -10,6 +10,7 @@ import { NfcClaimPage } from './NfcClaimPage';
 import { NfcTarotCard } from './NfcTarotCard';
 
 import { supportsPasskeys } from '../passkeys/support';
+import { passkeyWalletHref } from '../passkeys/network';
 import { routeLoader } from '../lib/routeLoading';
 
 const ClaimChoices = lazy(routeLoader(() => import('../passkeys/ClaimChoices')));
@@ -24,9 +25,10 @@ function TarotCardPage({ tokenId, request, header, model, suspended = false, pic
   tokenId: number; request?: TarotRequest; header?: ReactNode; model?: ReturnType<typeof useTarotClaim>; suspended?: boolean; pickerOpen?: boolean; headerWalletOpen?: boolean;
 }) {
   const [passkeyOpen, setPasskeyOpen] = useState(false);
+  const chainId = request?.testnet === false ? 1 : 11155111;
   const { visible: walletModalVisible } = useWalletModal();
   const eligible = Boolean(model?.status && !model.status.claimed && (model.status.config.enabled || model.backendPending));
-  const offerPasskey = request?.testnet && model?.status?.passkeyEnabled === true && model.passkeyAvailable && supportsPasskeys();
+  const offerPasskey = request && model?.status?.passkeyEnabled === true && model.passkeyAvailable && supportsPasskeys();
   const { cardRef, artworkRef, receiptRef, receiptState, compact, transitioning, animateCard } =
     useTarotCardTransition(eligible, suspended || walletModalVisible || pickerOpen || headerWalletOpen);
   const initialScrollPending = useRef(true);
@@ -62,9 +64,9 @@ function TarotCardPage({ tokenId, request, header, model, suspended = false, pic
         </li>}
       </ul>
       {compact && model && !model.reauthenticationWallet && <div className="nfc-tarot-page__action nfc-claim-reveal">
-        {passkeyOpen && request?.testnet && model.status?.passkeyEnabled === true && model.status.config.contractAddress && !model.pending
+        {passkeyOpen && request && model.status?.passkeyEnabled === true && model.status.config.contractAddress && !model.pending
           ? <Suspense fallback={<span role="status">Loading passkeys…</span>}>
-            <ClaimChoices key={model.status.config.contractAddress} request={{ ...request, expectedCollection: model.status.config.contractAddress }}
+            <ClaimChoices key={chainId + ':' + model.status.config.contractAddress} request={{ ...request, expectedCollection: model.status.config.contractAddress }}
               disabled={transitioning || model.coolingDown || suspended || walletModalVisible || headerWalletOpen}
               submit={model.submitPasskey} close={() => setPasskeyOpen(false)} />
           </Suspense> : model.transactionUrl ? <a className="nfc-claim-button nfc-claim-transaction" href={model.transactionUrl}
@@ -89,11 +91,11 @@ function TarotCardPage({ tokenId, request, header, model, suspended = false, pic
       </div>}
       {model?.reauthenticationWallet && <div className="nfc-tarot-page__action">
         <Suspense fallback={<span role="status">Loading passkeys…</span>}>
-          <ResumeClaim key={model.reauthenticationWallet} wallet={model.reauthenticationWallet} resume={model.resumePasskey} disabled={suspended || walletModalVisible || headerWalletOpen} />
+          <ResumeClaim key={chainId + ':' + model.reauthenticationWallet} chainId={chainId} wallet={model.reauthenticationWallet} resume={model.resumePasskey} disabled={suspended || walletModalVisible || headerWalletOpen} />
         </Suspense>
       </div>}
-      {model?.claimedPasskeyWallet ? <a className="nfc-open-wallet" href={`/wallet#wallet=${model.claimedPasskeyWallet}`}>Open wallet</a> :
-        request?.testnet && model?.status?.claimed && !model.reauthenticationWallet && <a className="nfc-open-wallet" href="/wallet">Sign in to wallet</a>}
+      {model?.claimedPasskeyWallet ? <a className="nfc-open-wallet" href={passkeyWalletHref(chainId, model.claimedPasskeyWallet)}>Open wallet</a> :
+        request && (request.testnet || model?.status?.passkeyEnabled) && model?.status?.claimed && !model.reauthenticationWallet && <a className="nfc-open-wallet" href={passkeyWalletHref(chainId)}>Sign in to wallet</a>}
     </main>
   </>;
 }

@@ -40,6 +40,7 @@ export type TarotClaimResponse = {
   tokenId: number; receiptTokenId: number; backendClaim: TarotBackendClaim;
 };
 export type PasskeyClaimOperation = {
+  chainId?: 1 | 11155111;
   operationId: string; tokenId: number; receiptTokenId: number; wallet: string; collection: string;
 } & (
   | {state:'queued'; message?:string; recoveryRequired?:true}

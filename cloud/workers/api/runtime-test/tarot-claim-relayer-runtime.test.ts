@@ -70,7 +70,7 @@ async function fixture(sponsorshipEnabled = true) {
     }; }
   `;
   const bundle = await build({ stdin: { contents: source, resolveDir: resolve('.'), loader: 'ts' }, bundle: true,
-    write: false, format: 'esm', platform: 'browser', target: 'es2022', external: ['cloudflare:workers'],
+    write: false, format: 'esm', platform: 'browser', target: 'es2022', external: ['cloudflare:workers','node:*'],
     plugins: [{ name: 'fake-tarot-chain', setup(builder) {
       builder.onResolve({ filter: /^\.\/tarotClaimChain\.js$/ }, () => ({ path: 'tarot-claim-chain', namespace: 'fake' }));
       builder.onLoad({ filter: /.*/, namespace: 'fake' }, () => ({ contents: adapter, loader: 'js' }));
@@ -78,7 +78,7 @@ async function fixture(sponsorshipEnabled = true) {
   });
   const name = 'tarot-relayer-runtime';
   const runtime = new Miniflare({ unsafeInspectDurableObjects: true, workers: [{ config: {
-    name, compatibilityDate: '2026-08-08',
+    name, compatibilityDate: '2026-08-08', compatibilityFlags: ['nodejs_compat'],
     manifest: { mainModule: 'tarot.mjs', modulesRoot: resolve('.'), modules: {
       'tarot.mjs': { type: 'esm', contents: bundle.outputFiles[0].text },
     } },
@@ -86,6 +86,8 @@ async function fixture(sponsorshipEnabled = true) {
       ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED: {type: 'text', value: String(sponsorshipEnabled)} },
     exports: { RuntimeTarotClaimRelayer: { type: 'durable-object', storage: 'sqlite' } },
   } }] });
+  const ops=await runtime.getD1Database('OPS_DB',name);
+  await ops.prepare('CREATE TABLE passkey_nfc_claims(network TEXT,collection TEXT,wallet TEXT,token_id INTEGER,request_id TEXT,pending_code_hash TEXT)').run();
   const run = async <T>(action: string, value: typeof input | TarotClaimRejectionInput = input, objectName?: string): Promise<T> => {
     const response = await runtime.dispatchFetch('https://tarot.test/', { method: 'POST',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, input: value, objectName }) });
@@ -241,7 +243,6 @@ test('an evicted relayer keeps a live passkey outbox reserved and releases an ab
   const claim = {...input, chainId:11155111 as const};
   try {
     const db = await f.runtime.getD1Database('OPS_DB','tarot-relayer-runtime');
-    await db.prepare('CREATE TABLE passkey_nfc_claims(network TEXT,collection TEXT,wallet TEXT,token_id INTEGER,request_id TEXT,pending_code_hash TEXT)').run();
     await db.prepare('INSERT INTO passkey_nfc_claims VALUES(?,?,?,?,?,?)').bind('eip155:11155111',
       claim.contractAddress, claim.recipient, claim.tokenId, claim.requestId, claim.codeHash).run();
     assert.equal(await f.run('reserve',claim,name),null);
@@ -262,7 +263,6 @@ test('routed original issuance grants indexed wallet eligibility across eviction
   const legacy = {...input,chainId:11155111 as const,tokenId:3};
   try {
     const db = await f.runtime.getD1Database('OPS_DB','tarot-relayer-runtime');
-    await db.prepare('CREATE TABLE passkey_nfc_claims(network TEXT,collection TEXT,wallet TEXT,token_id INTEGER,request_id TEXT,pending_code_hash TEXT)').run();
     await db.prepare('INSERT INTO passkey_nfc_claims VALUES(?,?,?,?,?,NULL)').bind('eip155:11155111',
       legacy.contractAddress,legacy.recipient,legacy.tokenId,legacy.requestId).run();
     const original = await f.run<TarotBackendClaim>('claim',legacy,name);

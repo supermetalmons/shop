@@ -5,8 +5,9 @@ import { encodeTarotClaim, TAROT_API_PATHS, TAROT_MAX_CARDS, tarotChainId, tarot
   type TarotPrepareResponse, type TarotRequest, type TarotStatus, type TarotStatusRequest } from '../../shared/ethereum/tarot';
 import { normalizeEthereumAddress } from '../../shared/ethereum/protocol';
 import { ethereumRetryAfterMs } from './retryAfter';
+import type { PasskeyChainId } from '../../shared/passkeySafe';
 
-type PasskeyStatusRequest = { operationId: string; tokenId: number; expectedWallet: string; expectedCollection: string };
+type PasskeyStatusRequest = { operationId: string; tokenId: number; expectedWallet: string; expectedCollection: string; chainId?: PasskeyChainId };
 type PasskeySubmitRequest = TarotRequest & Omit<PasskeyStatusRequest, 'operationId'> & { requestId: string };
 
 export class TarotApiError extends Error {
@@ -116,8 +117,10 @@ function matchesCard(value: Record<string, unknown>, request: Pick<TarotRequest,
   return value.tokenId === request.tokenId && value.receiptTokenId === tarotReceiptTokenId(request.tokenId);
 }
 
-function parsePasskeyOperation(value: unknown, request: Pick<PasskeyStatusRequest,'tokenId'|'expectedWallet'|'expectedCollection'>, expectedId: string): PasskeyClaimOperation {
+function parsePasskeyOperation(value: unknown, request: Pick<PasskeyStatusRequest,'tokenId'|'expectedWallet'|'expectedCollection'|'chainId'>, expectedId: string): PasskeyClaimOperation {
+  const chainId = request.chainId ?? 11155111;
   if (!record(value) || !matchesCard(value, request) || typeof value.operationId !== 'string' ||
+    (value.chainId === undefined ? chainId !== 11155111 : value.chainId !== chainId) ||
     !operationId.test(value.operationId) || value.operationId !== expectedId ||
     normalizeEthereumAddress(value.wallet) !== request.expectedWallet.toLowerCase() ||
     normalizeEthereumAddress(value.collection) !== request.expectedCollection.toLowerCase()) return invalid();
@@ -157,8 +160,10 @@ export const tarotApi = {
     return { tokenId: request.tokenId, receiptTokenId: tarotReceiptTokenId(request.tokenId), backendClaim: parseBackendClaim(value.backendClaim) };
   },
   async passkeyClaim(request: PasskeySubmitRequest, signal?: AbortSignal) {
-    if (!request.testnet) return invalid();
-    return parsePasskeyOperation(await post(passkeySubmit, request, signal), request, request.requestId);
+    const chainId = tarotChainId(request.testnet);
+    if (request.chainId !== undefined && request.chainId !== chainId) return invalid();
+    const body = chainId === 1 ? { ...request, chainId } : request;
+    return parsePasskeyOperation(await post(passkeySubmit, body, signal), body, request.requestId);
   },
   async passkeyClaimStatus(request: PasskeyStatusRequest, signal?: AbortSignal) {
     try { return parsePasskeyOperation(await post(passkeyStatus, request, signal), request, request.operationId); }
