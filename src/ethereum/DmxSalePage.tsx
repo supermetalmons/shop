@@ -29,7 +29,7 @@ import type { ShopRevealController } from '../shop/reveal/useShopReveal';
 
 const cover = resolveUpcomingDropRouteByPath('/divination_machina_x')!;
 const formId = 'dmx-sale-mint';
-const priceChanged = 'The mint price changed. Review the updated price and choose Mint again.';
+const saleChanged = 'This sale changed. Please try again.';
 const saleLoadError = 'Couldn’t load this card sale.';
 
 type Props = {
@@ -49,10 +49,18 @@ type Props = {
   onWalletBusyChange?: (busy: boolean) => void;
   additionalShipments?: ReactNode;
 };
-type PurchaseIntent = { config: DmxSaleConfig; quantity: number };
 type MintQuote = { chainId: DmxSaleChainId; config?: DmxSaleConfig; quantity: number; priceWei: string };
 
 type ReceiptCheck = 'recovery' | 'scheduled';
+
+function mintQuoteError(quote: MintQuote, sale: DmxSaleConfig, recoverOnly = false): string | null {
+  if (sale.chainId !== quote.chainId || !quote.config || dmxControllerScope(sale) !== dmxControllerScope(quote.config)) return saleChanged;
+  if (recoverOnly) return null;
+  if (!sale.saleOpen || sale.remaining === 0 || (sale.chainId === 1 && sale.storefrontVisible !== true)) return 'Minting is unavailable.';
+  if (sale.priceWei !== quote.priceWei) return 'The mint price changed. Review the updated price and choose Mint again.';
+  if (sale.remaining < quote.quantity) return 'That quantity is no longer available.';
+  return null;
+}
 
 export default function DmxSalePage({ chainId, config, configError, wallet, header, inventory, suspended, blocked: walletBlocked, showToast,
   onViewCard, openImageViewer, clearSolanaSelection, onModalOpenChange, onWalletBusyChange, additionalShipments }: Props) {
@@ -276,9 +284,10 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
   const recoveryNeeded = useSyncExternalStore(useCallback(listener => subscribeDmxIntent(scope, listener), [scope]),
     () => hasDmxIntent(scope), () => false);
   const [recovering, setRecovering] = useState(false);
-  async function submit(intent: PurchaseIntent, recoverOnly = false) {
+  async function submit(quote: MintQuote, recoverOnly = false) {
+    const {config: sale, quantity} = quote;
     const {scope: walletScope, wallet: submittingWallet} = current.current;
-    if (!walletScope) return false;
+    if (!walletScope || !sale) return false;
     if (recoverOnly) setRecovering(true);
     try {
       const checkQuote = () => {
@@ -286,25 +295,20 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
         if (current.current.wallet.provider !== submittingWallet.provider || current.current.wallet.address !== submittingWallet.address) {
           throw new Error('Your Ethereum wallet changed. Try again.');
         }
-        if (current.current.scope !== walletScope || !latest || latest.chainId !== intent.config.chainId ||
-          latest.controllerAddress !== intent.config.controllerAddress || latest.collectionAddress !== intent.config.collectionAddress) {
-          throw new Error('This sale changed. Please try again.');
-        }
-        if (recoverOnly) return;
-        if (latest.priceWei !== intent.config.priceWei) throw new Error(priceChanged);
-        if (!latest.saleOpen || chainId === 1 && latest.storefrontVisible !== true) throw new Error('Minting is unavailable.');
-        if (latest.remaining < intent.quantity) throw new Error('That quantity is no longer available.');
+        if (current.current.scope !== walletScope || !latest) throw new Error(saleChanged);
+        const error = mintQuoteError(quote, latest, recoverOnly);
+        if (error) throw new Error(error);
       };
       if (!recoverOnly) {
         checkQuote();
         await client.fetchQuery({...dmxSaleConfigQuery(chainId), retry: false});
         checkQuote();
       }
-      const sent = await submitDmxPurchase({ scope: walletScope, recoverOnly, config: intent.config, quantity: intent.quantity, wallet: () => current.current.wallet,
+      const sent = await submitDmxPurchase({ scope: walletScope, recoverOnly, config: sale, quantity, wallet: () => current.current.wallet,
         check: checkQuote,
         onSubmitted: hash => {
           if (current.current.scope === walletScope) {
-            setMintReveal({ key: hash, scope: walletScope, quantity: intent.quantity, cardIds: [], opener: mintOpener.current });
+            setMintReveal({ key: hash, scope: walletScope, quantity, cardIds: [], opener: mintOpener.current });
           }
         },
         recover: walletHash => window.prompt('Enter the purchase hash (HASH#N for buyer group N in a batch, starting at 1), EARLIER, FAILED <hash>, or CANCELLED <cancellation hash> [original purchase hash]. Use NOT SENT only if your wallet never submitted this request.', walletHash),
@@ -349,14 +353,10 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
       if (!options.sale) return options.configError && (chainId === 1 || client.getQueryState(configKey)?.status === 'error') ? saleLoadError : null;
       if (options.recoveryNeeded) return 'Choose Check previous mint to review your wallet request.';
       attempt.data.config ??= options.sale;
-      if (attempt.data.config.controllerAddress !== options.sale.controllerAddress || attempt.data.config.collectionAddress !== options.sale.collectionAddress || !options.sale.saleOpen ||
-        options.sale.remaining === 0 || chainId === 1 && options.sale.storefrontVisible !== true) return 'Minting is unavailable.';
-      if (options.sale.priceWei !== attempt.data.priceWei) return priceChanged;
-      if (options.sale.remaining < attempt.data.quantity) return 'That quantity is no longer available.';
-      return null;
+      return mintQuoteError(attempt.data, options.sale);
     },
     ready: () => true,
-    submit: (quote, options) => quote.config ? options.submit({config: quote.config, quantity: quote.quantity}) : Promise.resolve(false),
+    submit: (quote, options) => options.submit(quote),
     connectionError: 'Couldn’t connect your Ethereum wallet.',
   });
   const walletMutationPending = action.pending || stripe.busy || stripe.resolvingReturn || recovering || redemption.busy;
@@ -440,7 +440,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
               if (actionDisabled) return;
               setPurchaseAttention(0);
               if (connectForInventory) wallet.connect();
-              else if (recoveryNeeded && config) void submit({ config, quantity }, true);
+              else if (recoveryNeeded && config) void submit({ chainId, config, quantity, priceWei: unitPriceWei }, true);
               else {
                 mintOpener.current = (event.nativeEvent as SubmitEvent).submitter ?? null;
                 if (openingQuote && configError) void client.refetchQueries({queryKey: configKey, exact: true});

@@ -4,7 +4,8 @@ import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS} from '../../shared/ethereum/dmxStripe.ts';
-import {privateDirectory, writeTarotJsonOnce} from '../tarot/claimLinks.ts';
+import {writeJsonOnce} from '../shared/durableJsonJournal.ts';
+import {privateDirectory} from '../tarot/claimLinks.ts';
 import {digest, loadMainnetEnvironment, root} from './mainnet-state.mjs';
 
 const worker = 'mons-shop-api';
@@ -108,6 +109,6 @@ export function mainnetApiDeploymentReader(expected, directory) {
   return () => readCurrentMainnetApiDeployment(expected, {save: proof => {
     const output = resolve(directory, 'api-verifications');
     privateDirectory(output, root);
-    writeTarotJsonOnce(resolve(output, `check-${Date.now()}-${randomUUID()}.json`), proof);
+    writeJsonOnce(resolve(output, `check-${Date.now()}-${randomUUID()}.json`), proof);
   }});
 }

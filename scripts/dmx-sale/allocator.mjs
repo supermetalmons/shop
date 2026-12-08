@@ -9,7 +9,8 @@ import { parseArgs } from 'node:util';
 import { keccak256, parseTransaction, recoverTransactionAddress } from 'viem';
 import { privateKeyToAddress } from 'viem/accounts';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
-import { privateDirectory, writeTarotJsonOnce } from '../tarot/claimLinks.ts';
+import { writeJsonOnce } from '../shared/durableJsonJournal.ts';
+import { privateDirectory } from '../tarot/claimLinks.ts';
 import { boundedFees, perTxCap, transactionGasCap } from './deployment.mjs';
 import { canonicalAttempt, waitForWinner } from './releaseRecovery.mjs';
 import { releaseReservesNonce } from './releaseNonce.mjs';
@@ -156,7 +157,7 @@ function initializeOperator(operator) {
         const key = randomBytes(32);
         try {
           const encrypted = encryptAllocatorKey(key, password);
-          writeTarotJsonOnce(keystorePath, encrypted);
+          writeJsonOnce(keystorePath, encrypted);
         } finally {key.fill(0);}
       }
       const encrypted = readKeystore(keystorePath);
@@ -165,7 +166,7 @@ function initializeOperator(operator) {
       try {address = keyAddress(key);} finally {key.fill(0);}
       verifyAllocatorWithCast(keystorePath, fd, address);
       const profile = {keystore: keystorePath, keychain: passwordReference, address};
-      writeTarotJsonOnce(profileFile, profile);
+      writeJsonOnce(profileFile, profile);
       return profile;
     } finally {password.fill(0);}
   });

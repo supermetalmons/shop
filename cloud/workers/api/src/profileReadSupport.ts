@@ -6,6 +6,7 @@ import {
   STRIPE_CHECKOUT_OPERATION_HEADER, STRIPE_CHECKOUT_RETRY_HEADER,
 } from '../../../../shared/contracts.js';
 import { STRIPE_RECEIPT_CLAIM_REQUEST_HEADER } from '../../../../shared/stripeReceiptClaimWorkflow.js';
+import { isStorefrontOrigin as isAllowedProfileOrigin } from '../../../../shared/storefrontOrigin.js';
 import type { D1CommerceRepository } from './commerceRepository.js';
 import type { ProfileProviderFetch } from './boundedResponse.js';
 import {
@@ -37,23 +38,7 @@ export type ReadRequestDependencies = {
   verifyIdentity: typeof verifyRequestIdentity;
 };
 
-export function isAllowedProfileOrigin(origin: string): boolean {
-  let url: URL;
-  try {
-    url = new URL(origin);
-  } catch {
-    return false;
-  }
-  if (url.origin !== origin || url.username || url.password || url.pathname !== '/' || url.search || url.hash) return false;
-  if (url.protocol === 'https:' && (url.hostname === 'mons.shop' || url.hostname === 'www.mons.shop')) return true;
-  if (
-    (url.protocol === 'http:' || url.protocol === 'https:') &&
-    (url.hostname === 'localhost' || url.hostname === '127.0.0.1')
-  ) return true;
-  if (url.protocol !== 'https:') return false;
-  const match = url.hostname.match(/^([^.]+)-mons-shop\.lil-org\.workers\.dev$/);
-  return match?.[1] === 'candidate' || /^[0-9a-f]{8}$/i.test(match?.[1] || '');
-}
+export { isAllowedProfileOrigin };
 
 function profileCorsHeaders(origin: string, allowMethods = PROFILE_CORS_ALLOW_METHODS, extraHeader?: string): Record<string, string> {
   return {

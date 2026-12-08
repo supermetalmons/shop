@@ -1,10 +1,28 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { link, open, readFile, rename, rm, type FileHandle } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { writeDurableFile, type DurableFileIo } from './durableFile.ts';
+import { syncParentDirectory, throwFileWriteErrors, writeDurableFile, type DurableFileIo } from './durableFile.ts';
 
 const DEFAULT_IO = { existsSync, mkdirSync, readFileSync };
+
+export function writeJsonOnce(
+  filePath: string, value: unknown, permissions: 0o600 | 0o644 = 0o600, ioOverrides: Partial<DurableFileIo> = {},
+): void {
+  const source = `${JSON.stringify(value, null, 2)}\n`;
+  const effectivePermissions = permissions & ~process.umask();
+  const stat = lstatSync(filePath, { throwIfNoEntry: false });
+  if (stat) {
+    if (!stat.isFile() || (stat.mode & 0o777) !== effectivePermissions || readFileSync(filePath, 'utf8') !== source) {
+      throw new Error('Existing artifact conflicts with the frozen operation.');
+    }
+    syncParentDirectory(filePath, ioOverrides);
+    return;
+  }
+  writeDurableFile({
+    filePath, source, mode: 'create', permissions: effectivePermissions, verificationMessage: 'Could not verify the saved artifact.',
+  }, ioOverrides);
+}
 
 export function writeDurableJsonJournal(args: {
   filePath: string;
@@ -46,15 +64,21 @@ export async function writeDurableJsonJournalAsync(args: {
   const directory = dirname(args.filePath);
   const temporary = `${args.filePath}.${randomUUID()}.tmp`;
   const handle = await io.open(temporary, 'wx', 0o600);
+  const errors: unknown[] = [];
   try {
     try { await handle.writeFile(source, 'utf8'); await handle.sync(); } finally { await handle.close(); }
     if (args.mode === 'create') await io.link(temporary, args.filePath);
     else await io.rename(temporary, args.filePath);
-    const parent = await io.open(directory, 'r');
-    try { await parent.sync(); } finally { await parent.close(); }
-  } finally {
-    await io.rm(temporary, { force: true });
+  } catch (error) { errors.push(error); }
+  const published = errors.length === 0;
+  try { await io.rm(temporary, { force: true }); } catch (error) { errors.push(error); }
+  if (published) {
+    try {
+      const parent = await io.open(directory, 'r');
+      try { await parent.sync(); } finally { await parent.close(); }
+    } catch (error) { errors.push(error); }
   }
+  throwFileWriteErrors(errors);
   if (await io.readFile(args.filePath, 'utf8') !== source) {
     throw new Error(args.verificationMessage ?? `Journal persistence could not be verified: ${args.filePath}.`);
   }

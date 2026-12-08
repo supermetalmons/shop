@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { TAROT_CHAIN_ID, TAROT_MAX_CARDS, tarotCodeHashInput } from '../../shared/ethereum/tarot.ts';
 import { normalizeEthereumAddress } from '../../shared/ethereum/protocol.ts';
 import { DMX_CLAIM_FENCE, DMX_CLAIM_FENCE_IDS, DMX_SEPOLIA_SALE_REVOKED_AT_MS } from '../../shared/ethereum/dmxSepoliaClaimFence.ts';
+import { writeJsonOnce } from '../shared/durableJsonJournal.ts';
 
 type ClaimLink = { tokenId: number; code: string; url: string };
 const saleFence = 'dmx-sale-sepolia-v1';
@@ -73,30 +74,10 @@ function readPrivateManifest(path: string): TarotClaimLinks {
   return manifest;
 }
 
-export function writeTarotJsonOnce(filename: string, value: unknown, mode: 0o600 | 0o644 = 0o600): void {
-  const contents = JSON.stringify(value, null, 2) + '\n';
-  const stat = lstatSync(filename, { throwIfNoEntry: false });
-  if (stat) {
-    if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o777) !== mode || readFileSync(filename, 'utf8') !== contents) {
-      throw new Error('Existing Tarot artifact conflicts with the frozen operation.');
-    }
-    return;
-  }
-  const temporary = filename + '.' + randomUUID() + '.tmp';
-  const descriptor = openSync(temporary, 'wx', mode);
-  try {
-    try { writeFileSync(descriptor, contents); fsyncSync(descriptor); }
-    finally { closeSync(descriptor); }
-    linkSync(temporary, filename);
-  } finally { unlinkSync(temporary); }
-  const parent = openSync(dirname(filename), 'r');
-  try { fsyncSync(parent); } finally { closeSync(parent); }
-}
-
 export function freezeTarotClaimLinks(directory: string, manifest: TarotClaimLinks, root: string): TarotClaimLinks {
   tarotCredentials(manifest);
   privateDirectory(directory, root);
-  writeTarotJsonOnce(resolve(directory, 'claim-links.private.json'), manifest);
+  writeJsonOnce(resolve(directory, 'claim-links.private.json'), manifest);
   return loadTarotClaimLinks(directory, root);
 }
 
@@ -235,5 +216,5 @@ export function recordVerifiedTarotCredentials(manifest: TarotClaimLinks, rows: 
   }
   const pin = { ...tarotCredentialPin(manifest), verifiedAt: new Date().toISOString() };
   mkdirSync(dirname(filename), { recursive: true });
-  writeTarotJsonOnce(filename, pin, 0o644);
+  writeJsonOnce(filename, pin, 0o644);
 }

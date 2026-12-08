@@ -7,7 +7,8 @@ import {dirname, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
 import {keccak256, parseAbi} from 'viem';
 import {privateKeyToAddress} from 'viem/accounts';
-import {privateDirectory, writeTarotJsonOnce} from '../tarot/claimLinks.ts';
+import {writeJsonOnce} from '../shared/durableJsonJournal.ts';
+import {privateDirectory} from '../tarot/claimLinks.ts';
 import {withMetadataLock} from '../ethereum-metadata/lock.ts';
 import {encryptAllocatorKey, decryptAllocatorKey, withPasswordDescriptor, verifyAllocatorWithCast} from './allocator.mjs';
 import {replacementJournal} from './replacement.mjs';
@@ -74,7 +75,7 @@ export function initializeMainnetAllocator() {
     try {
       if (!existsSync(mainnetAllocatorKeystore)) {
         const key = randomBytes(32);
-        try {writeTarotJsonOnce(mainnetAllocatorKeystore, encryptAllocatorKey(key, password));}
+        try {writeJsonOnce(mainnetAllocatorKeystore, encryptAllocatorKey(key, password));}
         finally {key.fill(0);}
       }
       const key = decryptAllocatorKey(readPrivateJson(mainnetAllocatorKeystore), password);
@@ -83,7 +84,7 @@ export function initializeMainnetAllocator() {
       finally {key.fill(0);}
       verifyAllocatorWithCast(mainnetAllocatorKeystore, fd, address);
       const profile = {chainId: 1, address, keystore: mainnetAllocatorKeystore, keychain: passwordReference};
-      writeTarotJsonOnce(resolve(mainnetAllocatorDirectory, 'profile.json'), profile);
+      writeJsonOnce(resolve(mainnetAllocatorDirectory, 'profile.json'), profile);
       return readMainnetAllocatorProfile();
     } finally {password.fill(0);}
   });

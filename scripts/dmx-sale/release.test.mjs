@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { writeTarotJsonOnce } from '../tarot/claimLinks.ts';
+import { writeJsonOnce } from '../shared/durableJsonJournal.ts';
 import { appendReplacement, checkArchivedBlocks, checkCanonicalProof, lastStepInReceiptBlock, readAttempts, saveProof } from './releaseRecovery.mjs';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { encodeDeployData, getContractAddress, keccak256, parseAbi, toHex, zeroAddress } from 'viem';
@@ -100,7 +100,7 @@ function testJournal(t) {
   t.after(() => rmSync(dir, {recursive: true}));
   const filename = name => join(dir, name + '.json');
   return {has: name => existsSync(filename(name)), record: name => JSON.parse(readFileSync(filename(name), 'utf8')),
-    save: (name, value) => writeTarotJsonOnce(filename(name), value)};
+    save: (name, value) => writeJsonOnce(filename(name), value)};
 }
 
 test('legacy signed records survive replacement retries and stale fee requests', async t => {

@@ -13,7 +13,8 @@ import {fulfillmentOrderFromRecord} from '../../shared/fulfillmentReadModel.ts';
 import {createD1MaintenanceRunner, loadD1Credentials} from '../shared/d1MaintenanceRunner.ts';
 import {writeOwnershipFile} from '../shared/ownershipFile.ts';
 import {withMetadataLock} from '../ethereum-metadata/lock.ts';
-import {privateDirectory, writeTarotJsonOnce} from '../tarot/claimLinks.ts';
+import {writeJsonOnce} from '../shared/durableJsonJournal.ts';
+import {privateDirectory} from '../tarot/claimLinks.ts';
 import {boundedFees, perTxCap} from '../dmx-sale/deployment.mjs';
 import {nativePurchaseDraft, replacementJournal} from '../dmx-sale/adminNonce.mjs';
 import {validateNativeAttempt} from '../dmx-sale/native-smoke.mjs';
@@ -43,7 +44,7 @@ function read(name, fromDirectory = directory) {
   assert.ok(stat.isFile() && !stat.isSymbolicLink() && (stat.mode & 0o077) === 0, 'Unsafe smoke journal');
   return JSON.parse(readFileSync(file, 'utf8'));
 }
-const save = (name, value) => writeTarotJsonOnce(resolve(directory, `${name}.json`), value);
+const save = (name, value) => writeJsonOnce(resolve(directory, `${name}.json`), value);
 
 function addressHash(address) {
   return digest({id: address.id, encrypted: address.encrypted, country: address.country,

@@ -9,7 +9,7 @@ import { chromium } from 'playwright';
 import { createPublicClient, custom, http, parseAbi } from 'viem';
 import { mainnet, sepolia } from 'viem/chains';
 import { admin, root } from '../dmx-sale/sepolia.mjs';
-import { writeTarotJsonOnce } from '../tarot/claimLinks.ts';
+import { writeJsonOnce } from '../shared/durableJsonJournal.ts';
 import { tarotReceiptTokenId } from '../../shared/ethereum/tarot.ts';
 import { localFixture } from './local-fixture.mjs';
 import { acceptanceApproval, acceptanceOperations, acceptanceScan, checkAcceptanceSubmission, observeAdmittedMint, recordedTransferState, waitForAcceptanceSubmission, withAcceptanceJournal } from './acceptance-journal.mjs';
@@ -298,7 +298,7 @@ async function acceptance(manifest, directory, liveRpc) {
     const previous = live && existsSync(evidencePath) ? JSON.parse(readFileSync(evidencePath)) : {};
     const firstBlock = previous.firstBlock ?? Number(await rpc.getBlockNumber());
     const exactProof = previous.firstBlock === undefined || previous.transferProofVersion === 2;
-    if (live) writeTarotJsonOnce(evidencePath, { firstBlock, collection, tokenId: links[0].tokenId, ...(exactProof ? {transferProofVersion:2} : {}) });
+    if (live) writeJsonOnce(evidencePath, { firstBlock, collection, tokenId: links[0].tokenId, ...(exactProof ? {transferProofVersion:2} : {}) });
     const submittedCards = new Set();
     await page.route(url => url.origin === origin && ['/api/passkeys/register/options', '/api/passkeys/claim', '/api/passkeys/claim/submit'].includes(url.pathname), async route => {
       const body = route.request().postDataJSON();
@@ -429,7 +429,7 @@ async function acceptance(manifest, directory, liveRpc) {
       ...(approved ? {transferProofVersion:2, operationId:approved.id, safeNonce:approved.nonce, digestVersion:approved.digestVersion ?? 2} : {}),
       verified:true };
     if (live) {
-      writeTarotJsonOnce(resolve(directory, 'verified.json'), verified);
+      writeJsonOnce(resolve(directory, 'verified.json'), verified);
       scan.clear();
     }
     console.info(JSON.stringify(verified));

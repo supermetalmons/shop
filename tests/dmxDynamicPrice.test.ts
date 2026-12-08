@@ -123,11 +123,13 @@ for (const chainId of [11155111, 1] as const) for (const changed of [false, true
 
 test('a first-paint mainnet mint is cancelled when configuration reveals a hidden storefront', async t => {
   const gate = Promise.withResolvers<void>();
-  const {state, view, mint} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1, () => gate.promise);
+  const {state, view, mint, notices} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1, () => gate.promise);
   fireEvent.click(mint());
   state.storefrontVisible = false;
+  state.priceWei = newPrice;
   await act(async () => gate.resolve());
   await view.findByText('Mint unavailable');
+  await waitFor(() => assert.equal(notices.at(-1), 'Minting is unavailable.'));
   assert.equal(state.estimates, 0);
   assert.equal(state.sent.length, 0);
   assert.equal(mint().disabled, true);
@@ -185,12 +187,14 @@ test('a mainnet wallet receives the vending reveal for its exact submitted purch
 });
 
 test('a stale mainnet mint button checks visibility again before sending', async t => {
-  const {state, view, mint} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1);
+  const {state, view, mint, notices} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1);
   await view.findByText(mintAvailabilityText('499 left'));
   const before = state.configReads;
   state.storefrontVisible = false;
+  state.priceWei = newPrice;
   fireEvent.click(mint());
   await view.findByText('Mint unavailable');
+  await waitFor(() => assert.equal(notices.at(-1), 'Minting is unavailable.'));
   assert.ok(state.configReads > before);
   assert.equal(mint().disabled, true);
   assert.equal(state.estimates, 0);

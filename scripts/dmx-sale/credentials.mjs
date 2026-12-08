@@ -6,7 +6,8 @@ import { parseArgs } from 'node:util';
 import { zeroAddress } from 'viem';
 import { createD1MaintenanceRunner, loadD1Credentials } from '../shared/d1MaintenanceRunner.ts';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
-import { assertTarotCredentialPin, loadTarotClaimLinks, privateDirectory, readTarotPaidActivationIds, writeTarotJsonOnce } from '../tarot/claimLinks.ts';
+import { writeJsonOnce } from '../shared/durableJsonJournal.ts';
+import { assertTarotCredentialPin, loadTarotClaimLinks, privateDirectory, readTarotPaidActivationIds } from '../tarot/claimLinks.ts';
 import { TAROT_AUTHORIZATION_TTL_SECONDS } from '../../shared/ethereum/tarot.ts';
 import { DMX_SEPOLIA_SALE_RELAYER as relayer, pendingOccupancyDigest } from '../../shared/ethereum/dmxSepoliaClaimFence.ts';
 import { admin, chainState, checkDrainAnchor, collection, confirmedBlock, digest, ids, idsHash, provider, release, root, safeFailure } from './sepolia.mjs';
@@ -14,7 +15,7 @@ import { admin, chainState, checkDrainAnchor, collection, confirmedBlock, digest
 export const directory = resolve(root, '.operations/dmx-sale-sepolia-v1');
 export const record = name => JSON.parse(readFileSync(resolve(directory, name + '.json'), 'utf8'));
 export const has = name => existsSync(resolve(directory, name + '.json'));
-export const save = (name, value) => writeTarotJsonOnce(resolve(directory, name + '.json'), value);
+export const save = (name, value) => writeJsonOnce(resolve(directory, name + '.json'), value);
 const pin = JSON.parse(readFileSync(resolve(root, 'releases/dmx-sepolia-v3/credential-set.json'), 'utf8'));
 const scope = "chain_id=11155111 AND contract_address='" + collection + "'";
 const selected = new Set(ids);

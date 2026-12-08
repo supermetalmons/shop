@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DMX_GUEST_SESSION_PATH } from '../../../../shared/ethereum/dmxGuest.js';
+import { isStorefrontOrigin } from '../../../../shared/storefrontOrigin.js';
 import { cleanupExpiredOpsRecords } from './opsExpiryCleanup.js';
 import { isRequestCancellationError, readBoundedRequestJson } from './boundedRequest.js';
 import { jsonResponse as sharedJsonResponse } from './httpResponse.js';
@@ -60,24 +61,6 @@ function safeTimestamp(value: unknown): number | null {
     : null;
 }
 
-function isAllowedOrigin(value: string): boolean {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return false;
-  }
-  if (url.origin !== value || url.username || url.password || url.pathname !== '/' || url.search || url.hash) return false;
-  if (url.protocol === 'https:' && (url.hostname === 'mons.shop' || url.hostname === 'www.mons.shop')) return true;
-  if (
-    (url.protocol === 'http:' || url.protocol === 'https:') &&
-    (url.hostname === 'localhost' || url.hostname === '127.0.0.1')
-  ) return true;
-  if (url.protocol !== 'https:') return false;
-  const match = url.hostname.match(/^([^.]+)-mons-shop\.lil-org\.workers\.dev$/);
-  return match?.[1] === 'candidate' || /^[0-9a-f]{8}$/i.test(match?.[1] || '');
-}
-
 function rowFromValue(value: Record<string, unknown> | null): AnonymousAuthRow | null {
   if (!value) return null;
   const sessionId = typeof value.session_id === 'string' ? value.session_id : '';
@@ -103,7 +86,7 @@ function rowFromValue(value: Record<string, unknown> | null): AnonymousAuthRow |
 
 function origin(request: Request): URL {
   const raw = request.headers.get('Origin') || '';
-  if (!isAllowedOrigin(raw)) throw new AnonymousAuthError('invalid-token', 'Origin is not allowed.');
+  if (!isStorefrontOrigin(raw)) throw new AnonymousAuthError('invalid-token', 'Origin is not allowed.');
   return new URL(raw);
 }
 

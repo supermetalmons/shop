@@ -9,7 +9,8 @@ import sepoliaCollection from '../../releases/dmx-sepolia-v3/collection-deployme
 import mainnetController from '../../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 'json'};
 import sepoliaController from '../../releases/dmx-sale-sepolia-v2/verification.json' with {type: 'json'};
 import {withMetadataLock} from '../ethereum-metadata/lock.ts';
-import {privateDirectory, writeTarotJsonOnce} from '../tarot/claimLinks.ts';
+import {writeJsonOnce} from '../shared/durableJsonJournal.ts';
+import {privateDirectory} from '../tarot/claimLinks.ts';
 import {boundedFees, perTxCap} from '../dmx-sale/deployment.mjs';
 import {root} from '../dmx-sale/controller-build.mjs';
 import {mainnetFeeQuote, mainnetFeesWithinBudget} from '../dmx-sale/mainnet-transactions.mjs';
@@ -47,7 +48,7 @@ function activationJournal(directory) {
       assert.ok(stat.isFile() && !stat.isSymbolicLink() && (stat.mode & 0o077) === 0, 'Unsafe activation journal');
       return JSON.parse(readFileSync(path(name), 'utf8'));
     },
-    save: (name, value) => writeTarotJsonOnce(path(name), value),
+    save: (name, value) => writeJsonOnce(path(name), value),
   };
 }
 

@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {retrySmokeSource} from './smokeRetry.mjs';
 import {readSmokeRetrySuccessor, writeSmokeRetrySuccessor} from './smokeRetryJournal.mjs';
-import {writeTarotJsonOnce} from '../tarot/claimLinks.ts';
+import {writeJsonOnce} from '../shared/durableJsonJournal.ts';
 
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'dmx-retry-lineage-'));
@@ -17,7 +17,7 @@ function fixture(t) {
     maximumFeeWei: '1000', createdAtMs: 100};
   const expired = source => ({chainId: source.chainId, requestId: source.requestId, tokenIds: ['42'],
     state: 'failed', finalized: true, orderPublished: false, transactionHash: null, expiresAtMs: 1000});
-  writeTarotJsonOnce(join(paths[0], 'source.json'), input);
+  writeJsonOnce(join(paths[0], 'source.json'), input);
   return {paths, input, expired};
 }
 
@@ -26,7 +26,7 @@ test('only the latest successor can continue a failed retry budget', t => {
   const original = readFileSync(join(parent, 'source.json'));
   const first = retrySmokeSource(input, expired(input), 2000, '200');
   writeSmokeRetrySuccessor(parent, child, input, first);
-  writeTarotJsonOnce(join(child, 'source.json'), first);
+  writeJsonOnce(join(child, 'source.json'), first);
   const second = retrySmokeSource(first, expired(first), 3000, '400');
   writeSmokeRetrySuccessor(child, next, first, second);
   assert.equal(second.maximumFeeWei, '400');
@@ -47,7 +47,7 @@ test('interruption after parent reservation resumes the exact child source', t =
   assert.equal(existsSync(join(child, 'source.json')), false);
   const recovered = readSmokeRetrySuccessor(parent, child, input);
   assert.deepEqual(recovered, replacement);
-  writeTarotJsonOnce(join(child, 'source.json'), recovered);
+  writeJsonOnce(join(child, 'source.json'), recovered);
   writeSmokeRetrySuccessor(parent, child, input, recovered);
   assert.deepEqual(JSON.parse(readFileSync(join(child, 'source.json'), 'utf8')), replacement);
   assert.throws(() => readSmokeRetrySuccessor(parent, sibling, input), /already has a successor/);

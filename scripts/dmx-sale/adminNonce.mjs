@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { keccak256, parseTransaction, recoverTransactionAddress } from 'viem';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
-import { writeTarotJsonOnce } from '../tarot/claimLinks.ts';
+import { writeJsonOnce } from '../shared/durableJsonJournal.ts';
 import { admin, root } from './sepolia.mjs';
 
 export const allocatorDirectory = resolve(root, '.operations/dmx-stripe-allocator');
@@ -19,7 +19,7 @@ export function replacementJournal(directory) {
       assert.ok(stat.isFile() && !stat.isSymbolicLink() && (stat.mode & 0o077) === 0, 'Unsafe replacement journal file');
       return JSON.parse(readFileSync(file(name), 'utf8'));
     },
-    save: (name, value) => writeTarotJsonOnce(file(name), value),
+    save: (name, value) => writeJsonOnce(file(name), value),
   };
 }
 

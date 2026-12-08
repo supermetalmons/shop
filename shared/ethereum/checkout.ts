@@ -1,3 +1,4 @@
+import { isStorefrontOrigin } from '../storefrontOrigin.ts';
 import type { Ethereum111kConfig, EthereumDeliveryPrepareResponse, EthereumInventoryItem } from './api.ts';
 import { ETHEREUM_111K_DROP_ID, ETHEREUM_MAX_DELIVERY_ITEMS, normalizeEthereumTokenId } from './protocol.ts';
 
@@ -75,12 +76,7 @@ export function isEthereumCheckoutPartnerOrigin(origin: string): boolean {
 }
 
 export function normalizeCheckoutCallback(value: unknown, origin: string): string {
-  let source: URL;
-  try { source = new URL(origin); } catch { throw new Error('Invalid checkout origin.'); }
-  const local = ['localhost', '127.0.0.1'].includes(source.hostname) && ['http:', 'https:'].includes(source.protocol);
-  const hosted = source.protocol === 'https:' && (['mons.shop', 'www.mons.shop'].includes(source.hostname) ||
-    /^(candidate|[0-9a-f]{8})-mons-shop\.lil-org\.workers\.dev$/.test(source.hostname));
-  if (source.origin !== origin || source.username || source.password || (!local && !hosted)) throw new Error('Invalid checkout origin.');
+  if (!isStorefrontOrigin(origin)) throw new Error('Invalid checkout origin.');
   const raw = value === undefined || value === '' ? '/111k_devnet' : value;
   if (typeof raw !== 'string' || raw.length > 2048 || raw !== raw.trim()) throw new Error('Invalid checkout return URL.');
   if (raw.startsWith('/') && raw !== '/111k_devnet') throw new Error('This checkout return URL is not allowed.');

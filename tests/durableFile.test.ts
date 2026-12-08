@@ -34,6 +34,18 @@ test('durable creation is exclusive and private by default', t => {
   assert.deepEqual(readdirSync(f.directory), ['evidence']);
 });
 
+test('durable creation syncs the directory after removing the temporary hard link', t => {
+  const f = fixture(t);
+  let entriesAtDirectorySync: string[] | undefined;
+  writeDurableFile({ ...f.options, source: 'evidence', mode: 'create' }, {
+    fsyncSync: descriptor => {
+      if (fstatSync(descriptor).isDirectory()) entriesAtDirectorySync = readdirSync(f.directory);
+      fsyncSync(descriptor);
+    },
+  });
+  assert.deepEqual(entriesAtDirectorySync, ['evidence']);
+});
+
 test('durable text writes require the existing parent directory', t => {
   const f = fixture(t);
   const parent = join(f.directory, 'missing');
@@ -42,6 +54,21 @@ test('durable text writes require the existing parent directory', t => {
 });
 
 for (const mode of ['create', 'replace'] as const) {
+  test(`durable ${mode} syncs the published file's directory even when cleanup fails`, t => {
+    const f = fixture(t);
+    if (mode === 'replace') writeFileSync(f.filePath, 'previous evidence');
+    const events: string[] = [];
+    assert.throws(() => writeDurableFile({ ...f.options, source: 'new evidence', mode }, {
+      rmSync: () => { events.push('cleanup'); throw new Error('cleanup failed'); },
+      fsyncSync: descriptor => {
+        if (fstatSync(descriptor).isDirectory()) events.push('sync directory');
+        fsyncSync(descriptor);
+      },
+    }), /cleanup failed/);
+    assert.deepEqual(events, ['cleanup', 'sync directory']);
+    assert.equal(readFileSync(f.filePath, 'utf8'), 'new evidence');
+  });
+
   for (const failure of ['write', 'file-sync', 'publish'] as const) {
     test(`durable ${mode} ${failure} failure preserves prior evidence and closes and removes its temporary`, t => {
       const f = fixture(t);

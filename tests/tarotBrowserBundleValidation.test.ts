@@ -44,6 +44,7 @@ function validate(content: string, options: {
   const directory = mkdtempSync(join(tmpdir(), 'tarot-browser-bundle-'));
   try {
     for (const filename of ['scripts/validate-browser-bundle.ts', 'scripts/tarot/claimLinks.ts', 'scripts/tarot/mainnetClaims.ts',
+      'scripts/shared/durableJsonJournal.ts', 'scripts/shared/durableFile.ts',
       'shared/ethereum/dmxSepoliaClaimFence.ts', 'releases/dmx-sale-sepolia-v1/reserved-ids.json',
       'shared/ethereum/tarot.ts', 'shared/ethereum/tarotCard.ts', 'shared/ethereum/dmx.ts', 'shared/ethereum/abi.ts', 'shared/ethereum/protocol.ts',
       'cloud/workers/api/wrangler.jsonc']) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {lstatSync, readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
-import {writeTarotJsonOnce} from '../tarot/claimLinks.ts';
+import {writeJsonOnce} from '../shared/durableJsonJournal.ts';
 import {smokeRetryBudget} from './smokeRetry.mjs';
 
 function validateSource(input, source) {
@@ -29,7 +29,7 @@ export function readSmokeRetrySuccessor(parentDirectory, targetDirectory, input)
 export function writeSmokeRetrySuccessor(parentDirectory, targetDirectory, input, source) {
   assert.notEqual(resolve(parentDirectory), resolve(targetDirectory), 'Use a new directory for the retry');
   validateSource(input, source);
-  writeTarotJsonOnce(resolve(parentDirectory, 'successor.json'), {
+  writeJsonOnce(resolve(parentDirectory, 'successor.json'), {
     version: 1, parentRequestId: input.requestId, directory: resolve(targetDirectory), source,
   });
 }

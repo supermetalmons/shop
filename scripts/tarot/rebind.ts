@@ -4,11 +4,12 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { encodeAbi } from '../../shared/ethereum/abi.ts';
 import { normalizeEthereumAddress } from '../../shared/ethereum/protocol.ts';
+import { writeJsonOnce } from '../shared/durableJsonJournal.ts';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
 import {
   assertExistingTarotCredentialPin, assertTarotCredentialPin, assertTarotDeploymentActive, freezeTarotClaimLinks,
   inheritedTarotSaleFence, loadTarotClaimLinks, privateDirectory, provisionTarotCredentials, readTarotCredentials, recordVerifiedTarotCredentials,
-  TAROT_CREDENTIAL_PIN_PATH, tarotCredentialPin, verifyTarotCredentials, writeTarotJsonOnce,
+  TAROT_CREDENTIAL_PIN_PATH, tarotCredentialPin, verifyTarotCredentials,
   type TarotClaimLinks, type TarotCredentialDatabase,
 } from './claimLinks.ts';
 
@@ -153,7 +154,7 @@ export async function rebindTarotCredentials(options: {
     }
     assertExistingTarotCredentialPin(manifest, root, targetPin);
     assertTarotDeploymentActive(manifest, database);
-    writeTarotJsonOnce(journalPath, journal);
+    writeJsonOnce(journalPath, journal);
     freezeTarotClaimLinks(directory, manifest, root);
     provisionTarotCredentials(manifest, database, root, targetPin);
     const currentSource = loadTarotClaimLinks(sourceDirectory, root);
