@@ -1,5 +1,6 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -21,6 +22,7 @@ import { buildCreateMplCoreCollectionV2Ix } from '../scripts/shared/mplCoreColle
 import { BUBBLEGUM_PROGRAM_ADDRESS, MPL_CORE_PROGRAM_ADDRESS } from '../shared/solanaProgramAddresses.ts';
 import { DEPLOYMENT_DROPS } from '../shared/deploymentRegistry.ts';
 import { getPreorderConfig } from '../shared/preorders.ts';
+import { acquireDeploymentLock } from '../scripts/shared/deploymentLock.ts';
 
 const CORE_PROGRAM = new PublicKey(MPL_CORE_PROGRAM_ADDRESS);
 const MAINNET_GENESIS = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
@@ -484,6 +486,22 @@ test('duplicate preorder journals remain untouched before recovery or signing', 
   assert.equal(f.state.sends, 1);
   assert.equal(f.state.prompts, 1);
   assert.equal(existsSync(f.recordPath), false);
+});
+
+test('a failed deployment lock write leaves the path available for retry', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'deployment-lock-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const lock = path.join(root, 'deployment.lock');
+  const moduleUrl = new URL('../scripts/shared/deploymentLock.ts', import.meta.url).href;
+  const script = `import assert from 'node:assert/strict';
+    import { acquireDeploymentLock } from ${JSON.stringify(moduleUrl)};
+    assert.throws(() => acquireDeploymentLock(process.argv[1], 'test deployment'), { code: 'EFBIG' });`;
+  const child = spawnSync('/bin/sh', ['-c', 'trap "" XFSZ && ulimit -f 0 && exec "$@"', 'sh',
+    process.execPath, '--input-type=module', '-e', script, lock], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  const release = acquireDeploymentLock(lock, 'test deployment');
+  release();
+  assert.equal(existsSync(lock), false);
 });
 
 test('preorder deployment respects locks in both roots and releases partial acquisition', async t => {

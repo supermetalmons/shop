@@ -2,13 +2,9 @@ import { mockMethod } from './helpers/mockMethod.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
-import {
-  PublicKey,
-  type Commitment,
-  type Connection,
-} from '@solana/web3.js';
+import { Connection, PublicKey, type Commitment } from '@solana/web3.js';
 import {
   assertMplCoreCollectionHasUpdateDelegates,
   buildCreateMplCoreCollectionV2Ix,
@@ -64,6 +60,7 @@ import {
   classifyReceiptPoolJournalRetry,
   completeReceiptPoolJournal,
   RECEIPT_POOL_FINALIZED_COMMITMENT,
+  runReceiptPoolDeployment,
 } from '../scripts/deploy-receipt-pool.ts';
 import {
   DeploymentRegistryPostCommitVerificationError,
@@ -71,6 +68,13 @@ import {
   type DeploymentDropConfigSerialized,
 } from '../scripts/shared/deploymentRegistry.ts';
 import { loadNewDropConfigById } from '../scripts/shared/newDropLoader.ts';
+import { runCheckoutGit } from '../scripts/shared/checkoutGit.ts';
+
+function fixtureGit(root: string, ...args: string[]): string {
+  return runCheckoutGit(root, ['-c', `core.hooksPath=${devNull}`, ...args], {
+    GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_TEMPLATE_DIR: '',
+  });
+}
 
 function u8(value: number): Buffer {
   return Buffer.from([value & 0xff]);
@@ -1474,6 +1478,154 @@ test('receipt metadata preflight limits request concurrency to 16', async () => 
   assert.equal(maxActive, 16);
 });
 
+test('receipt pool deployment locks the pool through recovery and preserves conflicting journals', async t => {
+  const { rootDir, registryPath } = makeDeploymentRegistryFixture([]);
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  fixtureGit(rootDir, 'init', '-q');
+  const spec = requireReceiptPoolSpec(MONS_SHOP_RECEIPTS_POOL_ID);
+  const key = `devnet:${spec.receiptPoolId}`;
+  const deployment = RECEIPT_POOL_DEPLOYMENTS[key];
+  writeFileSync(registryPath, `export const RECEIPT_POOL_DEPLOYMENTS = ${JSON.stringify({ [key]: deployment })};\n`, { flag: 'a' });
+  const directory = path.join(rootDir, '.cache', 'receipt-pool-deployments');
+  mkdirSync(directory, { recursive: true });
+  const journalPath = path.join(directory, `devnet-${spec.receiptPoolId}.json`);
+  const source = JSON.stringify({
+    version: 1, solanaCluster: 'devnet', receiptPoolId: spec.receiptPoolId,
+    collectionMint: pubkey(7).toBase58(), receiptsMerkleTree: deployment.receiptsMerkleTree,
+    blockhash: 'blockhash', transactionSignature: 'signature', lastValidBlockHeight: 20,
+  });
+  writeFileSync(journalPath, source);
+
+  const genesis = Promise.withResolvers<string>();
+  const entered = Promise.withResolvers<void>();
+  const genesisRead = mockMethod(t, Connection.prototype, 'getGenesisHash', async () => RECEIPT_POOL_CLUSTER_GENESIS_HASHES.devnet);
+  genesisRead.mock.mockImplementationOnce(() => { entered.resolve(); return genesis.promise; });
+  mockMethod(t, globalThis, 'fetch', async () => Response.json({
+    name: spec.collectionName, symbol: spec.collectionSymbol,
+    description: spec.collectionDescription, external_url: spec.collectionExternalUrl, image: spec.collectionImage,
+    seller_fee_basis_points: spec.royaltiesBasisPoints,
+    properties: { creators: [{ address: spec.royaltiesRecipient, share: 100 }] },
+  }));
+  mockMethod(t, Connection.prototype, 'getMultipleAccountsInfo', async addresses => addresses.map(() => ({ executable: true })));
+  const run = () => runReceiptPoolDeployment(rootDir, spec.receiptPoolId, 'devnet');
+  const first = run();
+  try {
+    await Promise.race([entered.promise, first]);
+    await assert.rejects(run, /Another receipt pool deployment may be running/);
+    assert.equal(genesisRead.mock.callCount(), 1);
+    await assert.rejects(runReceiptPoolDeployment(rootDir, spec.receiptPoolId, 'mainnet-beta'), /genesis hash mismatch/);
+  } finally {
+    genesis.resolve(RECEIPT_POOL_CLUSTER_GENESIS_HASHES.devnet);
+    await assert.rejects(first, /journal conflicts with the registered deployment/);
+  }
+  await assert.rejects(run, /journal conflicts with the registered deployment/);
+  assert.equal(readFileSync(journalPath, 'utf8'), source);
+});
+
+test('receipt pool deployments require the primary checkout and preserve linked checkout recovery state', async t => {
+  const { rootDir: primary } = makeDeploymentRegistryFixture([]);
+  const linked = mkdtempSync(path.join(tmpdir(), 'receipt-pool linked-'));
+  t.after(() => rmSync(primary, { recursive: true, force: true }));
+  t.after(() => rmSync(linked, { recursive: true, force: true }));
+  const caller = mkdtempSync(path.join(tmpdir(), 'receipt-pool-caller-'));
+  t.after(() => rmSync(caller, { recursive: true, force: true }));
+  fixtureGit(caller, 'init', '-q');
+  writeFileSync(path.join(caller, 'staged.txt'), 'pending work');
+  fixtureGit(caller, 'add', 'staged.txt');
+  const callerGitDir = path.join(caller, '.git');
+  t.mock.property(process, 'env', { ...process.env, GIT_DIR: callerGitDir, GIT_COMMON_DIR: callerGitDir,
+    GIT_WORK_TREE: caller, GIT_INDEX_FILE: path.join(callerGitDir, 'index') });
+  const git = (...args: string[]) => fixtureGit(primary, ...args);
+  git('init', '-q');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-qm', 'fixture');
+  git('worktree', 'add', '--detach', '--no-checkout', linked);
+  const genesis = mockMethod(t, Connection.prototype, 'getGenesisHash', async () => { throw new Error('reached RPC'); });
+  const run = (checkout: string) => runReceiptPoolDeployment(checkout, MONS_SHOP_RECEIPTS_POOL_ID, 'devnet');
+  await assert.rejects(run(linked), /from the primary checkout/);
+  const oldDir = path.join(linked, '.cache', 'receipt-pool-deployments');
+  assert.equal(existsSync(oldDir), false);
+  mkdirSync(oldDir, { recursive: true });
+  for (const ext of ['lock', 'json']) {
+    const oldPath = path.join(oldDir, `devnet-${MONS_SHOP_RECEIPTS_POOL_ID}.${ext}`);
+    writeFileSync(oldPath, 'existing operation');
+    await assert.rejects(run(primary), /Linked checkout contains receipt pool recovery state/);
+    assert.equal(readFileSync(oldPath, 'utf8'), 'existing operation');
+    rmSync(oldPath);
+  }
+  const linkedRegistry = path.join(linked, 'shared', 'deploymentRegistry.ts');
+  mkdirSync(path.dirname(linkedRegistry));
+  const key = `devnet:${MONS_SHOP_RECEIPTS_POOL_ID}`;
+  const registrySource = `export const RECEIPT_POOL_DEPLOYMENTS = { '${key}': ${JSON.stringify(RECEIPT_POOL_DEPLOYMENTS[key])} };`;
+  writeFileSync(linkedRegistry, registrySource);
+  await assert.rejects(run(primary), /Linked checkout registry references/);
+  assert.equal(readFileSync(linkedRegistry, 'utf8'), registrySource);
+  rmSync(linkedRegistry);
+  assert.equal(genesis.mock.callCount(), 0);
+  writeFileSync(path.join(oldDir, `mainnet-beta-${MONS_SHOP_RECEIPTS_POOL_ID}.json`), 'another pool');
+  await assert.rejects(run(primary), /reached RPC/);
+  git('worktree', 'lock', '--reason', 'removable drive', linked);
+  rmSync(linked, { recursive: true });
+  await assert.rejects(run(primary), /Locked checkout is unavailable/);
+  git('worktree', 'unlock', linked);
+  await assert.rejects(run(primary), /reached RPC/);
+  assert.equal(fixtureGit(caller, 'rev-list', '--all'), '');
+  assert.equal(fixtureGit(caller, 'diff', '--cached', '--name-only'), 'staged.txt\n');
+});
+
+test('an unmaterialized registry in a linked index or released branch prevents funding a duplicate pool', async t => {
+  const { rootDir: primary, registryPath } = makeDeploymentRegistryFixture([]);
+  const linked = mkdtempSync(path.join(tmpdir(), 'receipt-pool-history-'));
+  t.after(() => rmSync(primary, { recursive: true, force: true }));
+  t.after(() => rmSync(linked, { recursive: true, force: true }));
+  fixtureGit(primary, 'init', '-q');
+  fixtureGit(primary, 'config', 'user.name', 'Test');
+  fixtureGit(primary, 'config', 'user.email', 'test@example.com');
+  const registryFile = 'shared/deploymentRegistry.ts';
+  fixtureGit(primary, 'add', registryFile);
+  fixtureGit(primary, 'commit', '-qm', 'fixture');
+  fixtureGit(primary, 'worktree', 'add', '-q', '-b', 'released', linked);
+  const key = `devnet:${MONS_SHOP_RECEIPTS_POOL_ID}`;
+  const registry = path.join(linked, registryFile);
+  writeFileSync(registry, readFileSync(registryPath, 'utf8') +
+    `export const RECEIPT_POOL_DEPLOYMENTS = ${JSON.stringify({ [key]: RECEIPT_POOL_DEPLOYMENTS[key] })};\n`);
+  fixtureGit(linked, 'add', registryFile);
+  rmSync(registry);
+  const genesis = mockMethod(t, Connection.prototype, 'getGenesisHash', async () => { throw new Error('unexpected RPC'); });
+  const run = () => runReceiptPoolDeployment(primary, MONS_SHOP_RECEIPTS_POOL_ID, 'devnet');
+  await assert.rejects(run, /Git index references/);
+  fixtureGit(linked, 'commit', '-qm', 'completed deployment');
+  fixtureGit(linked, 'sparse-checkout', 'set', '--cone', 'scripts');
+  assert.equal(existsSync(registry), false);
+  await assert.rejects(run, /Git history references/);
+  fixtureGit(primary, 'worktree', 'remove', '--force', linked);
+  await assert.rejects(run, /Git history references/);
+  assert.equal(genesis.mock.callCount(), 0);
+});
+
+test('receipt pool completion survives branch changes and preserves a conflicting journal', async t => {
+  const { rootDir: root } = makeDeploymentRegistryFixture([]);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  fixtureGit(root, 'init', '-q');
+  const deployment = RECEIPT_POOL_DEPLOYMENTS[`devnet:${MONS_SHOP_RECEIPTS_POOL_ID}`];
+  const journalPath = path.join(root, 'pending.json');
+  const finish = () => completeReceiptPoolJournal({ root, deployment, journalPath, finalize: async () => {} });
+  writeFileSync(journalPath, 'pending');
+  await finish();
+  assert.equal(existsSync(journalPath), false);
+  const file = path.join(root, '.operations', 'receipt-pool-deployments', `devnet-${MONS_SHOP_RECEIPTS_POOL_ID}.completed.json`);
+  const original = readFileSync(file, 'utf8');
+  assert.equal(JSON.parse(original).collectionMint, deployment.collectionMint);
+  await finish();
+  const genesis = mockMethod(t, Connection.prototype, 'getGenesisHash', async () => { throw new Error('unexpected RPC'); });
+  await assert.rejects(runReceiptPoolDeployment(root, MONS_SHOP_RECEIPTS_POOL_ID, 'devnet'), /verified completion record/);
+  assert.equal(genesis.mock.callCount(), 0);
+  writeFileSync(journalPath, 'pending');
+  await assert.rejects(completeReceiptPoolJournal({ root, deployment: { ...deployment, collectionMint: pubkey(7).toBase58() },
+    journalPath, finalize: async () => {} }), /conflicts/);
+  assert.equal(readFileSync(file, 'utf8'), original);
+  assert.equal(readFileSync(journalPath, 'utf8'), 'pending');
+});
+
 test('receipt pool journal retries recover atomically and regenerate only after expiry', () => {
   assert.equal(
     classifyReceiptPoolJournalRetry({
@@ -1550,6 +1702,8 @@ test('receipt pool deployment validates cluster identity and finalization before
   await assert.rejects(
     () =>
       completeReceiptPoolJournal({
+        root: '/unused',
+        deployment: RECEIPT_POOL_DEPLOYMENTS[`devnet:${MONS_SHOP_RECEIPTS_POOL_ID}`],
         journalPath: '/unused/receipt-pool-journal.json',
         finalize: async () => {
           events.push('finalize');

@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
 import { isoCBOR } from '@simplewebauthn/server/helpers';
 import { getAddress, type Hex } from 'viem';
 import { passkeyNetwork, passkeyProfile, passkeySafeTransfer, passkeySequenceReviewDigest, PASSKEY_SAFE_PROFILE, type PasskeyChainId } from '../../../../shared/passkeySafe.ts';
 import { d1Database } from './commerceD1Harness.ts';
+import { createOpsTestDatabase } from './opsTestDatabase.ts';
 import { EthereumApiError } from '../src/ethereumError.ts';
 import { handlePasskeyRequest } from '../src/passkeyRoutes.ts';
 import { loginOptions, loginVerify, logout, provisionWallet, registerOptions, registerVerify, sessionIdentity, sessionSummary } from '../src/passkeyAuth.ts';
@@ -49,17 +48,7 @@ function authenticator() {
   return { registration, assertion };
 }
 
-function fixture({ beforeCutover = false, beforeNetworkMigration = false } = {}) {
-  const db = new DatabaseSync(':memory:');
-  db.exec(readFileSync('cloud/workers/api/ops-migrations/0024_passkey_wallets.sql', 'utf8'));
-  db.exec(readFileSync('cloud/workers/api/ops-migrations/0025_passkey_wallet_claim_inventory.sql', 'utf8'));
-  db.exec(readFileSync('cloud/workers/api/ops-migrations/0026_passkey_recovery.sql', 'utf8'));
-  if (!beforeCutover) {
-    for (const name of ['0027_passkey_v1_cutover', '0028_passkey_nfc_mint_intents', '0029_recheck_passkey_transfer_failures', '0030_passkey_private_preflight', '0031_passkey_historical_refusals', '0032_keep_historical_passkey_authorization', '0033_passkey_historical_admission', '0034_passkey_operation_indexes', '0035_track_legacy_mint_writes', '0037_passkey_mainnet_mint_observer']) {
-      db.exec(readFileSync('cloud/workers/api/ops-migrations/' + name + '.sql', 'utf8'));
-    }
-  }
-  if (!beforeNetworkMigration) db.exec(readFileSync('cloud/workers/api/ops-migrations/0036_passkey_challenge_network.sql', 'utf8'));
+function fixture(db = createOpsTestDatabase()) {
   let sends = 0;
   let clock = now;
   let activeHash = '';
@@ -277,7 +266,6 @@ test('passkey APIs reject alternate origins, disabled admissions and absent sess
 test('credentials belong to accounts and deployment signers stay within their account and network', () => {
   const { db } = fixture();
   try {
-    db.exec("PRAGMA foreign_keys = ON");
     const user = db.prepare('INSERT INTO passkey_accounts VALUES (?, ?)');
     const credential = db.prepare('INSERT INTO passkey_credentials VALUES (?, ?, ?, ?, ?, ?, ?)');
     const wallet = db.prepare('INSERT INTO passkey_wallets (user_id,network,address,deployment_profile,signing_credential_id) VALUES (?,?,?,?,?)');
@@ -428,21 +416,21 @@ test('a request-scoped pre-dispatch rejection only describes the current NFC req
 });
 
 test('migration retains authorized legacy transfers and protects writes from a previous Worker until journal resolution', async t => {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  const sql = (name:string) => readFileSync('cloud/workers/api/ops-migrations/' + name, 'utf8');
-  db.exec(sql('0024_passkey_wallets.sql'));
-  db.prepare('INSERT INTO passkey_accounts VALUES (?,?)').run('owner',now);
-  db.prepare('INSERT INTO passkey_credentials VALUES (?,?,?,?,?,?,?)').run('cred','owner','cose',transferHash,transferHash,0,now);
-  db.prepare('INSERT INTO passkey_wallets VALUES (?,?,?,?,?)').run('owner','eip155:11155111',address,PASSKEY_SAFE_PROFILE,'cred');
   const legacyInsert = `INSERT INTO passkey_transfer_intents
     (intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,deadline_ms,expires_at_ms)
     VALUES (?,'owner','eip155:11155111',?,6,?,'0',?,?,?)`;
   const before = crypto.randomUUID(), during = crypto.randomUUID(), unused = crypto.randomUUID();
   const assertion = JSON.stringify({response:{authenticatorData:'data',clientDataJSON:'client',signature:'signature'}});
   const deadline = now+300_000;
-  db.prepare(legacyInsert).run(before,collection,recipient,transferHash,deadline,deadline+1);
-  db.prepare('UPDATE passkey_transfer_intents SET authorization = ? WHERE intent_id = ?').run(assertion,before);
-  db.exec(sql('0026_passkey_recovery.sql'));
+  const db = createOpsTestDatabase(26, (db, version) => {
+    if (version !== 25) return;
+    db.prepare('INSERT INTO passkey_accounts VALUES (?,?)').run('owner',now);
+    db.prepare('INSERT INTO passkey_credentials VALUES (?,?,?,?,?,?,?)').run('cred','owner','cose',transferHash,transferHash,0,now);
+    db.prepare('INSERT INTO passkey_wallets VALUES (?,?,?,?,?)').run('owner','eip155:11155111',address,PASSKEY_SAFE_PROFILE,'cred');
+    db.prepare(legacyInsert).run(before,collection,recipient,transferHash,deadline,deadline+1);
+    db.prepare('UPDATE passkey_transfer_intents SET authorization = ? WHERE intent_id = ?').run(assertion,before);
+  });
+  t.after(() => db.close());
   for (const id of [during,unused]) db.prepare(legacyInsert).run(id,collection,recipient,transferHash,deadline,deadline+1);
   db.prepare('UPDATE passkey_transfer_intents SET authorization = ? WHERE intent_id = ?').run(assertion,during);
   db.prepare('DELETE FROM passkey_transfer_intents WHERE expires_at_ms <= ?').run(deadline+2);
@@ -536,7 +524,7 @@ for (const admitted of [false, true]) test(`expiry and delayed transfer admissio
 });
 
 test('an expired unsigned legacy sibling cannot claim another intent’s matching sponsored hash', async t => {
-  const {env, context, db} = fixture({ beforeCutover: true }); t.after(() => db.close());
+  const {env, context, db} = fixture(createOpsTestDatabase(26)); t.after(() => db.close());
   db.prepare('INSERT INTO passkey_accounts VALUES (?,?)').run('owner',now);
   const id = crypto.randomUUID();
   db.prepare(`INSERT INTO passkey_transfer_intents(intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,deadline_ms,expires_at_ms)
@@ -587,24 +575,24 @@ test('no approval is persisted unless the autonomous sponsor watch is already du
 
 test('a retained historical approval survives deferred submission and stays observable through finality', async t => {
   t.mock.method(Date, 'now', () => now);
-  const {env, context, db} = fixture({beforeCutover:true});
-  t.after(() => db.close());
-  const user = authenticator();
-  const registration = await registerOptions(env, now);
-  await registerVerify(env, registration.challengeId, user.registration(registration.options.challenge), now);
-  const login = await loginOptions(env, undefined, now);
-  const session = await loginVerify(env, login.challengeId, user.assertion(login.options.challenge), now);
-  const identity = await sessionIdentity(new Request('https://mons.shop', {headers:{cookie:session.headers.get('set-cookie')!}}), env, now);
+  const identity = { user_id: 'owner', credential_id: 'cred', cose_public_key: 'cose', x: transferHash, y: transferHash,
+    sign_count: 0, address, network: passkeyNetwork(11155111), deployment_profile: PASSKEY_SAFE_PROFILE };
   const id = crypto.randomUUID();
   const {transfer} = passkeySafeTransfer(getAddress(address), getAddress(collection), 6, recipient, '0', id);
   const proof = JSON.stringify({response:{authenticatorData:'auth', signature:'signature', clientDataJSON:'client'}});
   const deadline = now + 300_000;
-  db.prepare(`INSERT INTO passkey_transfer_intents
-    (intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,digest_version,deadline_ms,reconcile_at_ms,authorization)
-    VALUES (?,?,'eip155:11155111',?,6,?,'0',?,2,?,0,?)`).run(id, identity.user_id, collection, recipient, transfer.hash, deadline, proof);
-  for (const name of ['0029_recheck_passkey_transfer_failures', '0030_passkey_private_preflight', '0031_passkey_historical_refusals', '0032_keep_historical_passkey_authorization', '0033_passkey_historical_admission']) {
-    db.exec(readFileSync('cloud/workers/api/ops-migrations/' + name + '.sql', 'utf8'));
-  }
+  const {env, context, db} = fixture(createOpsTestDatabase(33, (db, version) => {
+    if (version !== 28) return;
+    db.prepare('INSERT INTO passkey_accounts VALUES (?,?)').run(identity.user_id, now);
+    db.prepare('INSERT INTO passkey_credentials VALUES (?,?,?,?,?,?,?)').run(identity.credential_id, identity.user_id,
+      identity.cose_public_key, identity.x, identity.y, identity.sign_count, now);
+    db.prepare('INSERT INTO passkey_wallets VALUES (?,?,?,?,?)').run(identity.user_id, identity.network, address,
+      identity.deployment_profile, identity.credential_id);
+    db.prepare(`INSERT INTO passkey_transfer_intents
+      (intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,digest_version,deadline_ms,reconcile_at_ms,authorization)
+      VALUES (?,?,'eip155:11155111',?,6,?,'0',?,2,?,0,?)`).run(id, identity.user_id, collection, recipient, transfer.hash, deadline, proof);
+  }));
+  t.after(() => db.close());
   const exposed = {hash:transfer.hash,status:'recovery-required',approvalOutstanding:true,transactionHash:null} as const;
   let confirmed = false;
   let admitted = false;
@@ -824,12 +812,13 @@ test('one passkey can authenticate without a target wallet and explicitly provis
 });
 
 test('an enrollment challenge issued before the network migration remains a Sepolia enrollment', async t => {
-  const {env,db} = fixture({beforeNetworkMigration:true}); t.after(() => db.close());
   const id=crypto.randomUUID(), userId=crypto.randomUUID(), challenge=randomBytes(32).toString('base64url');
-  db.prepare('INSERT INTO passkey_challenges (challenge_id,purpose,challenge,user_id,expires_at_ms) VALUES (?,?,?,?,?)')
-    .run(id,'register',challenge,userId,now+300_000);
+  const {env,db} = fixture(createOpsTestDatabase(36, (db, version) => {
+    if (version === 35) db.prepare('INSERT INTO passkey_challenges (challenge_id,purpose,challenge,user_id,expires_at_ms) VALUES (?,?,?,?,?)')
+      .run(id,'register',challenge,userId,now+300_000);
+  }));
+  t.after(() => db.close());
   const key=authenticator(), response=key.registration(challenge);
-  db.exec(readFileSync('cloud/workers/api/ops-migrations/0036_passkey_challenge_network.sql','utf8'));
   await assert.rejects(registerVerify(env,id,response,now,1),/expired or was already used/);
   const result=await registerVerify(env,id,response,now);
   assert.equal(result.wallet.chainId,11155111);
@@ -938,7 +927,6 @@ test('wallet inventory, transfer approvals and recovery stay separated when both
 
 test('claim operation lookup uses the selected network and both disabled-network observers continue independently', async t => {
   const {env,db} = fixture(); t.after(() => db.close());
-  db.exec('CREATE TABLE dmx_retired_sepolia_deployments (chain_id INTEGER,contract_address TEXT)');
   const sepId=crypto.randomUUID(),mainId=crypto.randomUUID();
   const insert=db.prepare('INSERT INTO passkey_nfc_claims(network,collection,wallet,token_id,request_id,finalized,retry_at_ms) VALUES (?,?,?,?,?,0,0)');
   insert.run(passkeyNetwork(11155111),collection,address,6,sepId);

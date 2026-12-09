@@ -18,6 +18,8 @@ const address = (value: unknown) => normalizeEthereumAddress(value)?.replace(/^0
 
 export const DMX_SALE_MAX_REMAINING = 499;
 export const dmxSaleConfigKey = (chainId: DmxSaleChainId | null) => ['dmx-sale', 'config', chainId] as const;
+export const dmxInventoryKey = (scope: string | null) => ['dmx-sale', 'inventory', scope] as const;
+export const dmxReceiptsKey = (scope: string | null) => ['dmx-sale', 'receipts', scope] as const;
 export const dmxControllerScope = (sale: DmxSaleConfig) => `dmx-sale:${sale.chainId}:${sale.collectionAddress}:${sale.controllerAddress}`;
 
 export class DmxInvalidConfig extends Error {}

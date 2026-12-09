@@ -1,12 +1,13 @@
 import {
   existsSync,
-  mkdirSync,
+  lstatSync,
   readFileSync,
+  realpathSync,
   rmSync,
-  writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import {
   clusterApiUrl,
   Connection,
@@ -53,6 +54,10 @@ import {
   validateReceiptPoolDeployment,
 } from './shared/receiptPoolDeployment.ts';
 import type { SolanaCluster } from './shared/newDropConfig.ts';
+import { acquireDeploymentLock } from './shared/deploymentLock.ts';
+import { runCheckoutGit } from './shared/checkoutGit.ts';
+import { writeDurableJsonJournal, writeJsonOnce } from './shared/durableJsonJournal.ts';
+import { prepareOperationPath, resolveOperationPath } from './shared/operationLocations.ts';
 import { buildCreateMplCoreCollectionV2Ix } from './shared/mplCoreCollection.ts';
 import {
   buildCreateBubblegumTreeConfigV2Ix,
@@ -155,6 +160,8 @@ async function assertMetadataJson(spec: ReceiptPoolSpec): Promise<void> {
 }
 
 export async function completeReceiptPoolJournal(args: {
+  root: string;
+  deployment: ReceiptPoolDeployment;
   journalPath: string;
   finalize: () => Promise<unknown>;
   commit?: () => Promise<void>;
@@ -162,16 +169,29 @@ export async function completeReceiptPoolJournal(args: {
 }): Promise<void> {
   await args.finalize();
   await args.commit?.();
+  const record = completionRecord(args.deployment);
+  const { solanaCluster, receiptPoolId } = record;
+  const file = completionPath(args.root, solanaCluster, receiptPoolId);
+  prepareOperationPath(args.root, file);
+  writeJsonOnce(file, record);
   (args.removeJournal || ((journalPath) => rmSync(journalPath, { force: true })))(
     args.journalPath,
   );
 }
 
-function readJournal(filePath: string): ReceiptPoolDeployJournal | null {
+function completionPath(root: string, solanaCluster: SolanaCluster, receiptPoolId: string): string {
+  const pool = receiptPoolJournalPathSegment({ solanaCluster, receiptPoolId });
+  return resolveOperationPath(root, `receipt-pool-deployments/${pool}.completed.json`);
+}
+
+function completionRecord({ solanaCluster, receiptPoolId, collectionMint, receiptsMerkleTree }: ReceiptPoolDeployment) {
+  return { version: 1, solanaCluster, receiptPoolId, collectionMint, receiptsMerkleTree };
+}
+
+function readJournal(filePath: string) {
   if (!existsSync(filePath)) return null;
-  const value = JSON.parse(
-    readFileSync(filePath, 'utf8'),
-  ) as ReceiptPoolDeployJournal;
+  const source = readFileSync(filePath, 'utf8');
+  const value = JSON.parse(source) as ReceiptPoolDeployJournal;
   if (
     value.version !== 1 ||
     !value.collectionMint ||
@@ -182,18 +202,7 @@ function readJournal(filePath: string): ReceiptPoolDeployJournal | null {
   ) {
     throw new Error(`Invalid receipt pool deployment journal: ${filePath}`);
   }
-  return value;
-}
-
-function writeJournal(
-  filePath: string,
-  journal: ReceiptPoolDeployJournal,
-): void {
-  mkdirSync(path.dirname(filePath), { recursive: true });
-  writeFileSync(filePath, `${JSON.stringify(journal, null, 2)}\n`, {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
+  return { source, value };
 }
 
 async function commitPoolDeployment(args: {
@@ -280,14 +289,85 @@ async function main(): Promise<void> {
       'Run: npm run deploy-receipt-pool -- mons_shop_receipts devnet',
     );
   }
-  const spec = requireReceiptPoolSpec(receiptPoolId);
   const solanaCluster = requireCluster(clusterArg);
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const registryPath = path.join(
-    root,
-    'shared',
-    'deploymentRegistry.ts',
-  );
+  await runReceiptPoolDeployment(root, receiptPoolId, solanaCluster);
+}
+
+export async function runReceiptPoolDeployment(
+  root: string,
+  receiptPoolId: string,
+  solanaCluster: ReceiptPoolSolanaCluster,
+): Promise<void> {
+  const spec = requireReceiptPoolSpec(receiptPoolId);
+  const pool = receiptPoolJournalPathSegment({ solanaCluster, receiptPoolId: spec.receiptPoolId });
+  const listing = runCheckoutGit(root, ['worktree', 'list', '--porcelain', '-z']);
+  const [main, ...linked] = listing.split('\0\0').filter(Boolean).map(record => record.split('\0'));
+  const primary = main?.[0].slice('worktree '.length);
+  if (!primary || main.includes('bare')) {
+    throw new Error('Receipt pool deployment requires a primary Git checkout.');
+  }
+  if (realpathSync(root) !== realpathSync(primary)) {
+    throw new Error(`Run receipt pool deployments from the primary checkout: ${primary}`);
+  }
+  const relative = path.join('.cache', 'receipt-pool-deployments', pool);
+  const journalPath = path.join(primary, relative + '.json');
+  const release = acquireDeploymentLock(path.join(primary, relative + '.lock'), 'receipt pool deployment');
+  try {
+    const key = receiptPoolDeploymentKey(solanaCluster, spec.receiptPoolId);
+    const registryFile = path.join('shared', 'deploymentRegistry.ts');
+    const registry = await readDeploymentDropRegistry(path.join(primary, registryFile));
+    const existing = registry.receiptPools[key];
+    const completion = completionPath(primary, solanaCluster, spec.receiptPoolId);
+    if (existsSync(completion) && (!existing || !isDeepStrictEqual(JSON.parse(readFileSync(completion, 'utf8')), completionRecord(existing)))) {
+      throw new Error(`Restore the primary registry entry for ${key} from its verified completion record: ${completion}`);
+    }
+    const indexRoots = [primary];
+    for (const [location, ...attributes] of linked) {
+      const worktree = location.slice('worktree '.length);
+      const available = lstatSync(path.join(worktree, '.git'), { throwIfNoEntry: false });
+      if (!available && attributes.some(field => field === 'locked' || field.startsWith('locked '))) {
+        throw new Error(`Locked checkout is unavailable. Restore access to check for receipt pool recovery state: ${worktree}`);
+      }
+      const other = path.join(worktree, relative);
+      for (const pathname of [other + '.lock', other + '.json']) {
+        if (lstatSync(pathname, { throwIfNoEntry: false })) {
+          throw new Error(`Linked checkout contains receipt pool recovery state. Reconcile it before deploying: ${pathname}`);
+        }
+      }
+      const otherRegistry = path.join(worktree, registryFile);
+      if (available) indexRoots.push(worktree);
+      if (!existing && lstatSync(otherRegistry, { throwIfNoEntry: false })) {
+        const source = readFileSync(otherRegistry, 'utf8');
+        if (source.includes(`'${key}'`) || source.includes(JSON.stringify(key))) {
+          throw new Error(`Linked checkout registry references ${key}. Reconcile its deployment in the primary checkout: ${otherRegistry}`);
+        }
+      }
+    }
+    if (!existing) {
+      const search = `-G["']${key}["']`;
+      for (const worktree of indexRoots) {
+        if (runCheckoutGit(worktree, ['diff', '--cached', '--name-only', '--no-ext-diff', '--no-textconv', search, '--', registryFile]).trim()) {
+          throw new Error(`Git index references ${key}. Reconcile the receipt pool registry in ${worktree} before deploying.`);
+        }
+      }
+      const revision = runCheckoutGit(primary, ['log', '--all', '--reflog', '--full-history', '-m', '--root', '--no-renames',
+        '--no-ext-diff', '--no-textconv', '--format=%H', '-n1', search, '--', registryFile]).trim();
+      if (revision) throw new Error(`Git history references ${key} at ${revision}. Reconcile its deployment in the primary registry.`);
+    }
+    await deployReceiptPool(primary, spec, solanaCluster, journalPath, existing);
+  } finally {
+    release();
+  }
+}
+
+async function deployReceiptPool(
+  root: string,
+  spec: ReceiptPoolSpec,
+  solanaCluster: ReceiptPoolSolanaCluster,
+  journalPath: string,
+  existing: ReceiptPoolDeployment | undefined,
+): Promise<void> {
   const rpcUrl =
     String(process.env.SOLANA_RPC_URL || '').trim() ||
     clusterApiUrl(solanaCluster);
@@ -302,23 +382,21 @@ async function main(): Promise<void> {
     assertMetadataJson(spec),
     assertRequiredPrograms(connection),
   ]);
-  const registry = await readDeploymentDropRegistry(registryPath);
   const key = receiptPoolDeploymentKey(
     solanaCluster,
     spec.receiptPoolId,
   );
-  const journalPath = path.join(
-    root,
-    '.cache',
-    'receipt-pool-deployments',
-    `${receiptPoolJournalPathSegment({
-      solanaCluster,
-      receiptPoolId: spec.receiptPoolId,
-    })}.json`,
-  );
-  const existing = registry.receiptPools[key];
+  const snapshot = readJournal(journalPath);
+  const journal = snapshot?.value;
+  if (journal && (journal.solanaCluster !== solanaCluster || journal.receiptPoolId !== spec.receiptPoolId)) {
+    throw new Error(`Receipt pool journal identity mismatch: ${journalPath}`);
+  }
   if (existing) {
+    if (journal && (journal.collectionMint !== existing.collectionMint || journal.receiptsMerkleTree !== existing.receiptsMerkleTree)) {
+      throw new Error(`Receipt pool journal conflicts with the registered deployment: ${journalPath}`);
+    }
     await completeReceiptPoolJournal({
+      root, deployment: existing,
       journalPath,
       finalize: () =>
         validateReceiptPoolDeployment({
@@ -332,16 +410,7 @@ async function main(): Promise<void> {
     console.log(`Receipt pool is already deployed and valid: ${key}`);
     return;
   }
-  const journal = readJournal(journalPath);
   if (journal) {
-    if (
-      journal.solanaCluster !== solanaCluster ||
-      journal.receiptPoolId !== spec.receiptPoolId
-    ) {
-      throw new Error(
-        `Receipt pool journal identity mismatch: ${journalPath}`,
-      );
-    }
     const collectionMint = new PublicKey(journal.collectionMint);
     const receiptsMerkleTree = new PublicKey(
       journal.receiptsMerkleTree,
@@ -373,6 +442,7 @@ async function main(): Promise<void> {
         receiptsMerkleTree,
       });
       await completeReceiptPoolJournal({
+        root, deployment,
         journalPath,
         finalize: () =>
           validateReceiptPoolDeployment({
@@ -512,16 +582,22 @@ async function main(): Promise<void> {
     throw new Error('Cancelled');
   }
 
-  writeJournal(journalPath, {
-    version: 1,
-    solanaCluster,
-    receiptPoolId: spec.receiptPoolId,
-    collectionMint: collection.publicKey.toBase58(),
-    receiptsMerkleTree: merkleTree.publicKey.toBase58(),
-    blockhash: latestBlockhash.blockhash,
-    lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
-    transactionSignature,
-    createdAt: new Date().toISOString(),
+  writeDurableJsonJournal({
+    filePath: journalPath,
+    expectedSource: snapshot?.source,
+    changedMessage: `Receipt pool deployment journal changed: ${journalPath}`,
+    verificationMessage: `Could not verify receipt pool deployment journal: ${journalPath}`,
+    value: {
+      version: 1,
+      solanaCluster,
+      receiptPoolId: spec.receiptPoolId,
+      collectionMint: collection.publicKey.toBase58(),
+      receiptsMerkleTree: merkleTree.publicKey.toBase58(),
+      blockhash: latestBlockhash.blockhash,
+      lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
+      transactionSignature,
+      createdAt: new Date().toISOString(),
+    } satisfies ReceiptPoolDeployJournal,
   });
   const signature = await connection.sendRawTransaction(
     signedTransaction.serialize(),
@@ -542,6 +618,7 @@ async function main(): Promise<void> {
     receiptsMerkleTree: merkleTree.publicKey,
   });
   await completeReceiptPoolJournal({
+    root, deployment,
     journalPath,
     finalize: async () => {
       const confirmation = await connection.confirmTransaction(

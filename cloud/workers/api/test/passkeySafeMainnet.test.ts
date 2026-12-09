@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import test from 'node:test';
 import { p256 } from '@noble/curves/p256';
@@ -15,6 +14,7 @@ import { finishTransfer, retryPasskeyApproval } from '../src/passkeyWallet.js';
 import { tarotConfig } from '../src/tarotClaimSupport.js';
 import type { PasskeySponsorTransaction, PasskeySponsorTransactionInput } from '../src/tarotPasskeySponsor.js';
 import { d1Database } from './commerceD1Harness.js';
+import { createOpsTestDatabase } from './opsTestDatabase.js';
 import { loadCloudflareWorkersModule } from './cloudflareWorkersTestLoader.js';
 
 const point = p256.ProjectivePoint.BASE.toAffine();
@@ -178,11 +178,7 @@ function queueDeployments(journal:PasskeySafeJournal, {count=5,includeTargetWall
 }
 
 function approvalDatabase(f:Awaited<ReturnType<typeof fixture>>, actor:ReturnType<typeof f.create>) {
-  const db=new DatabaseSync(':memory:');
-  const migrations=new URL('../ops-migrations/',import.meta.url);
-  for(const name of readdirSync(migrations).filter(name=>/^00(2[4-9]|3[0-7])_.*\.sql$/.test(name)).sort()) {
-    db.exec(readFileSync(new URL(name,migrations),'utf8'));
-  }
+  const db = createOpsTestDatabase();
   const identity={credential_id:'credential',user_id:'holder',cose_public_key:'unused',...key,sign_count:0,
     address:plan.address.toLowerCase(),deployment_profile:passkeyProfile(1),network:'eip155:1'};
   db.prepare('INSERT INTO passkey_accounts VALUES(?,?)').run(identity.user_id,Date.now());

@@ -3,7 +3,6 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
-  writeFileSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -30,6 +29,7 @@ import { normalizeAndValidateDropId, resolveDropAssetUrl } from './shared/deploy
 import { parsePrivateKeyInput, promptMaskedInput, promptYConfirmation } from './shared/interactive.ts';
 import { operationPathCandidates, prepareOperationPath, resolveOperationPath } from './shared/operationLocations.ts';
 import { writeDurableFile } from './shared/durableFile.ts';
+import { acquireDeploymentLock } from './shared/deploymentLock.ts';
 import {
   loadPreorderCollectionConfig,
   preparePreorderCollectionConfig,
@@ -138,20 +138,6 @@ function writePublicRecord(filePath: string, record: unknown): void {
     verificationMessage: `Preorder deployment file verification failed: ${filePath}` });
 }
 
-function acquireLock(lockPath: string): () => void {
-  mkdirSync(path.dirname(lockPath), { recursive: true });
-  const contents = JSON.stringify({ pid: process.pid, token: randomUUID() });
-  try {
-    writeFileSync(lockPath, contents, { flag: 'wx', mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    throw new Error(`Another preorder collection deployment may be running. Lock: ${lockPath}\nRemove a stale lock only after verifying its process has stopped; keep the deployment journal.`);
-  }
-  return () => {
-    if (existsSync(lockPath) && readFileSync(lockPath, 'utf8') === contents) rmSync(lockPath);
-  };
-}
-
 function requireBase58(value: unknown, bytes: number, label: string): string {
   if (typeof value === 'string') {
     try {
@@ -240,7 +226,7 @@ export async function runPreorderCollectionDeployment(
   try {
     for (const lockPath of operationPathCandidates(args.root, relativeLock).reverse()) {
       prepareOperationPath(args.root, lockPath);
-      releases.push(acquireLock(lockPath));
+      releases.push(acquireDeploymentLock(lockPath, 'preorder collection deployment'));
     }
     if (resolveOperationPath(args.root, relativeJournal) !== journalPath) throw new Error('Preorder operation evidence location changed; preserve its journal and retry.');
     const connection = deps.createConnection(config.solanaRpcUrl || clusterApiUrl(config.solanaCluster));

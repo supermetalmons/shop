@@ -333,3 +333,22 @@ test('confirmed outputs survive storage write failure within the active tab', t 
   assert.equal(window.localStorage.length, 0);
   assert.deepEqual(readEthereumConfirmedInventory(scope), { tokenIds: ['1', '2'], burnedTokenIds: ['111112'] });
 });
+
+test('an inventory update during a storage outage keeps previous hints and yields to a changed peer record', t => {
+  const scope = ethereumInventoryScope(config, owner)!;
+  const key = `ethereum111k:confirmed-inventory:v1:${scope}:unpack`;
+  const submittedAt = Date.now() - 1000;
+  const initial = { tokenIds: ['1'], burnedTokenIds: ['111112'] };
+  window.localStorage.setItem(key, JSON.stringify({ ...initial, submittedAt }));
+  assert.deepEqual(readEthereumConfirmedInventory(scope), initial);
+  const blocked = t.mock.getter(window, 'localStorage', () => { throw new Error('Blocked'); });
+  rememberEthereumConfirmedInventory(scope, 'unpack', ['2'], ['111113'], Date.now());
+  const merged = { tokenIds: ['1', '2'], burnedTokenIds: ['111112', '111113'] };
+  assert.deepEqual(readEthereumConfirmedInventory(scope), merged);
+  blocked.mock.restore();
+  assert.deepEqual(readEthereumConfirmedInventory(scope), merged);
+  const peer = { tokenIds: ['3'], burnedTokenIds: ['111114'] };
+  window.localStorage.setItem(key, JSON.stringify({ ...peer, submittedAt }));
+  window.dispatchEvent(new window.Event('focus'));
+  assert.deepEqual(readEthereumConfirmedInventory(scope), peer);
+});

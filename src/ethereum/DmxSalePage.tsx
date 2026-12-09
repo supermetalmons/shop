@@ -1,5 +1,5 @@
 import { type ComponentProps, type ReactNode, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { ethereumAssetId, formatEtherAmount } from '../../shared/ethereum/protocol';
 import { DMX_MAINNET_MINT_PRICE_WEI, DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { MintPanelAvailability, MintPanelFrame, MintPanelPurchaseFooter, MintPanelTitle, MintQuantityControl } from '../components/MintPanel';
@@ -8,13 +8,14 @@ import { resolveUpcomingDropRouteByPath } from '../lib/dropConfig';
 import { ShopInventorySection } from '../shop/ui/ShopInventorySection';
 import type { InventoryItem } from '../types';
 import { EthereumWalletPicker } from './EthereumWalletPicker';
-import { DMX_SALE_MAX_REMAINING, dmxControllerScope, dmxSaleConfigKey, dmxTrackingLifetime, dmxPurchaseKey, dmxPurchaseReceipt, dmxPurchases, fetchDmxInventory, readDmxOwned, readDmxPurchase, reconcileDmxOwnership, persistDmxReceipt } from './dmxSale';
+import { DMX_SALE_MAX_REMAINING, dmxControllerScope, dmxInventoryKey, dmxPurchaseKey, dmxPurchases, dmxReceiptsKey, dmxSaleConfigKey, readDmxPurchase } from './dmxSale';
+import { useDmxPurchaseInventory } from './useDmxPurchaseInventory';
 import { dmxSaleConfigQuery } from './useDmxSaleConfig';
-import { subscribeEthereumStorage, withDmxJournalLock, writeEthereumStorage } from './state';
+import { subscribeEthereumStorage } from './state';
 import type { EthereumWallet } from './useEthereum111k';
 import { ethereumWalletActionChanged, useEthereumWalletAction } from './useEthereumWalletAction';
 import { hasDmxIntent, subscribeDmxIntent, submitDmxPurchase } from './dmxSubmission';
-import { ethereumAddress, ethereumWalletError } from './wallet';
+import { ethereumWalletError } from './wallet';
 import { useDmxStripeCheckout } from './useDmxStripeCheckout';
 import { DmxStripeShipments } from './DmxStripeShipments';
 import { DmxVendingMachine, type DmxVendingReveal } from './DmxVendingMachine';
@@ -51,8 +52,6 @@ type Props = {
 };
 type MintQuote = { chainId: DmxSaleChainId; config?: DmxSaleConfig; quantity: number; priceWei: string };
 
-type ReceiptCheck = 'recovery' | 'scheduled';
-
 function mintQuoteError(quote: MintQuote, sale: DmxSaleConfig, recoverOnly = false): string | null {
   if (sale.chainId !== quote.chainId || !quote.config || dmxControllerScope(sale) !== dmxControllerScope(quote.config)) return saleChanged;
   if (recoverOnly) return null;
@@ -74,11 +73,10 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
   const [selectedQuantity, setQuantity] = useState(1);
   const [purchaseAttention, setPurchaseAttention] = useState(0);
   const configKey = dmxSaleConfigKey(chainId);
-  const owner = ethereumAddress(wallet.address);
-  const scope = owner && config?.controllerAddress ? `${dmxControllerScope(config)}:${owner}` : null;
   const [mintReveal, setMintReveal] = useState<(DmxVendingReveal & { scope: string }) | null>(null);
   const mintOpener = useRef<HTMLElement | null>(null);
   const mintHash = mintReveal?.key;
+  const { scope, owner, owned } = useDmxPurchaseInventory(chainId, config, wallet, mintHash);
   const mintScope = mintReveal?.scope;
   useEffect(() => {
     if (!mintHash) return;
@@ -104,12 +102,6 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
     else stripe.dismissReveal();
     if (revealError) showToast(revealError);
   }, [mintHash, mintScope, scope, stripe.dismissReveal, revealError, showToast]);
-  const inventoryKey = useMemo(() => ['dmx-sale', 'inventory', scope] as const, [scope]);
-  const receiptKey = useMemo(() => ['dmx-sale', 'receipts', scope] as const, [scope]);
-  const scheduledReceiptKey = useMemo(() => [...receiptKey, 'scheduled'] as const, [receiptKey]);
-  const busyReceipts = useMemo(() => new Set<string>(), [scope]);
-  const writingPollResult = useRef(false);
-  const reconciled = useRef<{scope: string; receipts: Map<string, string | undefined>} | null>(null);
   const current = useRef({ wallet, scope, config, showToast });
   useLayoutEffect(() => {
     current.current = { wallet, scope, config, showToast };
@@ -147,133 +139,6 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
       window.removeEventListener('focus', refresh);
     };
   }, [scope, showToast, suspended]);
-
-  const owned = useQuery({
-    queryKey: inventoryKey,
-    enabled: Boolean(scope && owner),
-    initialData: () => scope ? readDmxOwned(scope)?.ids : undefined,
-    initialDataUpdatedAt: 0,
-    queryFn: async ({ signal }) => {
-      const checked = reconciled.current?.scope === scope ? reconciled.current.receipts : undefined;
-      const expectedIds = (owned: ReturnType<typeof readDmxOwned>, purchases: ReturnType<typeof dmxPurchases>) => {
-        const receipts = !owned || !checked ? purchases : purchases.filter(p =>
-          !p.settled || p.blockNumber === undefined || p.blockNumber > owned.observedBlock || checked.get(dmxPurchaseKey(p)) !== p.blockHash);
-        return [...new Set([...(owned?.ids ?? []), ...(owned?.receiptCheck?.ids ?? []), ...receipts.flatMap(p => p.cardIds)])];
-      };
-      let previous = readDmxOwned(scope!);
-      let expected = expectedIds(previous, dmxPurchases(scope!));
-      for (let pass = 0; ; pass++) {
-        const snapshot = await fetchDmxInventory(owner!, expected, signal, chainId);
-        const covered = new Set([...expected, ...snapshot.ids]);
-        const ids = await withDmxJournalLock(scope!, () => {
-          const latest = readDmxOwned(scope!);
-          const changed = JSON.stringify(latest) !== JSON.stringify(previous);
-          if ((changed && !latest) || (latest && (latest.observedBlock > snapshot.observedBlock ||
-            changed && latest.observedBlock === snapshot.observedBlock))) return latest?.ids ?? [];
-          const purchases = dmxPurchases(scope!);
-          const needed = expectedIds(latest, purchases);
-          if (needed.some(id => !covered.has(id))) {
-            if (pass > 0) return latest?.ids ?? [];
-            previous = latest;
-            expected = [...new Set([...needed, ...snapshot.ids])];
-            return null;
-          }
-          const result = reconcileDmxOwnership(snapshot, purchases, latest);
-          reconciled.current = {scope: scope!, receipts: new Map(purchases.map(p => [dmxPurchaseKey(p), p.blockHash]))};
-          if (latest?.receiptCheck && snapshot.observedBlock < latest.receiptCheck.block) result.receiptCheck = latest.receiptCheck;
-          writeEthereumStorage(`${scope}:owned`, result);
-          return result.ids;
-        }, {signal, allowUnlocked: true});
-        if (ids !== null) return ids;
-        signal.throwIfAborted();
-      }
-    },
-    refetchInterval: 30_000, retry: 1,
-  });
-  function receiptsToCheck(mode: ReceiptCheck, now: number) {
-    return scope ? dmxPurchases(scope).filter(row => !row.settled && (mode === 'recovery' ||
-      busyReceipts.has(dmxPurchaseKey(row)) || row.hash === mintHash || row.cardIds.length > 0 ||
-      row.nonce || row.blockNumber !== undefined || now - row.submittedAt < dmxTrackingLifetime)) : [];
-  }
-  async function checkReceipts(mode: ReceiptCheck, signal: AbortSignal) {
-    const scheduled = client.getQueryState(scheduledReceiptKey);
-    if (mode === 'recovery' && scheduled && scheduled.fetchStatus !== 'idle') {
-      await client.cancelQueries({queryKey: scheduledReceiptKey, exact: true});
-    }
-    if (mode === 'scheduled' && client.getQueryState(receiptKey)?.fetchStatus !== 'idle') return false;
-    const busy = new Set<string>();
-    let lastError: unknown;
-    for (const purchase of receiptsToCheck(mode, Date.now()).reverse()) {
-      signal.throwIfAborted();
-      const key = dmxPurchaseKey(purchase);
-      const result = await dmxPurchaseReceipt(wallet.provider!, config!, owner!, purchase).catch(error => { lastError = error; });
-      signal.throwIfAborted();
-      if (!result) {
-        if (busyReceipts.has(key)) {
-          const current = readDmxPurchase(scope!, key);
-          if (current && !current.settled) busy.add(key);
-        }
-        continue;
-      }
-      const changed = purchase.cardIds.join(',') !== result.cardIds.join(',');
-      const nextPurchase = { ...purchase, ...result };
-      const snapshot = JSON.stringify(purchase);
-      if (JSON.stringify(nextPurchase) === snapshot) continue;
-      const saved = await withDmxJournalLock(scope!, () => {
-        if (JSON.stringify(readDmxPurchase(scope!, key)) !== snapshot) return false;
-        writingPollResult.current = true;
-        try { persistDmxReceipt(scope!, purchase, nextPurchase); }
-        finally { writingPollResult.current = false; }
-        return true;
-      }, {signal, allowUnlocked: true, onBusy: () => { busy.add(key); return false; }});
-      if (!saved || !changed && result.settled === purchase.settled) continue;
-      if (changed) {
-        await client.cancelQueries({ queryKey: inventoryKey });
-        const latest = readDmxOwned(scope!);
-        if (latest) client.setQueryData(inventoryKey, latest.ids);
-      }
-      void client.invalidateQueries({ queryKey: inventoryKey });
-      void client.invalidateQueries({ queryKey: configKey });
-      signal.throwIfAborted();
-    }
-    signal.throwIfAborted();
-    busyReceipts.clear();
-    for (const key of busy) busyReceipts.add(key);
-    if (lastError) throw lastError;
-    return busy.size > 0;
-  }
-  const receiptsEnabled = Boolean(scope && wallet.provider && config?.controllerAddress);
-  const receiptRecovery = useQuery({
-    queryKey: receiptKey, enabled: receiptsEnabled, retry: 1,
-    queryFn: ({signal}) => checkReceipts('recovery', signal),
-  });
-  useQuery({
-    queryKey: scheduledReceiptKey,
-    enabled: receiptsEnabled && receiptRecovery.isFetchedAfterMount && receiptRecovery.fetchStatus === 'idle',
-    initialData: false, staleTime: 'static', retry: 1,
-    queryFn: ({signal}) => checkReceipts('scheduled', signal),
-    refetchInterval: () => {
-      const now = Date.now();
-      const open = receiptsToCheck('scheduled', now);
-      if (open.some(row => busyReceipts.has(dmxPurchaseKey(row)))) return 1_000;
-      if (!open.length) return false;
-      return open.some(row => !row.cardIds.length && now - row.submittedAt < 30 * 60_000) ? 5_000 : 30_000;
-    },
-  });
-  useEffect(() => {
-    if (!scope) return;
-    const prefix = `${scope}:purchase:`;
-    return subscribeEthereumStorage('', (key, fromPeer) => {
-      if (fromPeer) {
-        void client.invalidateQueries({queryKey: receiptKey});
-      } else {
-        if (writingPollResult.current || !key) return;
-        const row = readDmxPurchase(scope, key.slice(prefix.length));
-        if (!row?.settled || !row.cardIds.length) return;
-      }
-      void client.invalidateQueries({queryKey: inventoryKey});
-    }, [prefix]);
-  }, [client, inventoryKey, receiptKey, scope]);
 
   const testnet = chainId === 11155111;
   const openingQuote = !config && (testnet || !configError);
@@ -321,7 +186,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
           ' The current request stays protected.'),
       });
       if (sent === 'earlier-recorded' || sent === 'earlier-removed') {
-        void client.invalidateQueries({ queryKey: ['dmx-sale', 'inventory', walletScope] });
+        void client.invalidateQueries({ queryKey: dmxInventoryKey(walletScope) });
       }
       if (current.current.scope === walletScope && sent !== true) {
         const message = sent === 'earlier-recorded' ? 'Earlier payment saved. After finality, use Check previous mint for the current order.'
@@ -337,7 +202,7 @@ export default function DmxSalePage({ chainId, config, configError, wallet, head
       return false;
     } finally {
       if (recoverOnly) setRecovering(false);
-      void client.invalidateQueries({ queryKey: ['dmx-sale', 'receipts', walletScope] });
+      void client.invalidateQueries({ queryKey: dmxReceiptsKey(walletScope) });
     }
   }
   const options = {

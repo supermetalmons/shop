@@ -1,8 +1,13 @@
 import { decodeReturn, encodeCall } from '../../shared/ethereum/abi';
 import { ETHEREUM_FUNCTIONS, type EthereumContainerKind } from '../../shared/ethereum/protocol';
-import { readEthereumPending, readEthereumRevealJobs, readEthereumSubmission, rememberEthereumRevealJob, writeEthereumStorage, type EthereumSubmission } from './state';
+import {
+  readEthereumPending, readEthereumRevealJobs, readEthereumSubmission,
+  rememberEthereumRevealJob, writeEthereumStorage, type EthereumSubmission,
+} from './state';
 
-export const ETHEREUM_DROP_OPERATION_TTL = 30 * 60_000;
+import { recoveryLifetime, recoveryRecords, saveRecoveryValue } from './recoveryStorage';
+
+export const ETHEREUM_DROP_OPERATION_TTL = recoveryLifetime;
 export type EthereumDropOperation = Omit<EthereumSubmission, 'action'> & {
   id: string;
   action: 'mint' | 'relic-claim' | 'unbox';
@@ -21,11 +26,10 @@ export function definiteEthereumSubmissionRejection(error: unknown): boolean {
     /insufficient funds|intrinsic gas too low|exceeds block gas limit|invalid sender|invalid transaction/i.test(error.message);
 }
 
-const prefix = 'ethereum111k:drop-operation:v1:';
+const scopePrefix = (scope: string) => `drop-operation:v1:${scope}:`;
 const eventName = 'ethereum111k-drop-operations';
-const memory = new WeakMap<Window, Map<string, { value: EthereumDropOperation | null; baseline: string | null }>>();
 const requests = new WeakMap<Window, Map<string, string>>();
-const storageKey = (scope: string, id: string) => `${prefix}${scope}:${id}`;
+const storageKey = (scope: string, id: string) => `${scopePrefix(scope)}${id}`;
 
 function valid(value: unknown, scope: string): value is EthereumDropOperation {
   if (!value || typeof value !== 'object') return false;
@@ -44,25 +48,8 @@ function valid(value: unknown, scope: string): value is EthereumDropOperation {
 
 export function readEthereumDropOperations(scope: string, now = Date.now(), includeExpired = false): EthereumDropOperation[] {
   if (typeof window === 'undefined') return [];
-  const scopedPrefix = `${prefix}${scope}:`;
-  const keys = new Set([...memory.get(window)?.keys() ?? []].filter(key => key.startsWith(scopedPrefix)));
-  try {
-    for (let index = 0; index < window.localStorage.length; index++) {
-      const key = window.localStorage.key(index);
-      if (key?.startsWith(scopedPrefix)) keys.add(key);
-    }
-  } catch {}
   const result: EthereumDropOperation[] = [];
-  for (const key of keys) {
-    const fallback = memory.get(window)?.get(key);
-    let value: unknown = fallback?.value;
-    try {
-      const raw = window.localStorage.getItem(key);
-      if (!fallback || raw !== fallback.baseline) {
-        memory.get(window)?.delete(key);
-        value = JSON.parse(raw ?? 'null');
-      }
-    } catch {}
+  for (const [key, value] of recoveryRecords(scopePrefix(scope))) {
     if (valid(value, scope) && storageKey(scope, value.id) === key &&
       (includeExpired || value.submittedAt + ETHEREUM_DROP_OPERATION_TTL > now)) result.push(value);
   }
@@ -70,25 +57,15 @@ export function readEthereumDropOperations(scope: string, now = Date.now(), incl
 }
 
 export function writeEthereumDropOperation(scope: string, id: string, value: EthereumDropOperation | null): void {
-  const key = storageKey(scope, id);
-  let baseline: string | null = null;
-  try { baseline = window.localStorage.getItem(key); } catch {}
-  try {
-    if (value) window.localStorage.setItem(key, JSON.stringify(value));
-    else window.localStorage.removeItem(key);
-    if (window.localStorage.getItem(key) !== (value ? JSON.stringify(value) : null)) throw new Error('Storage unavailable');
-    memory.get(window)?.delete(key);
-  } catch {
-    let values = memory.get(window);
-    if (!values) memory.set(window, values = new Map());
-    values.set(key, { value, baseline });
-  }
-  window.dispatchEvent(new window.CustomEvent(eventName, { detail: scope }));
+  const browser = window;
+  const notify = () => browser.dispatchEvent(new browser.CustomEvent(eventName, { detail: scope }));
+  saveRecoveryValue(storageKey(scope, id), value, notify);
+  notify();
 }
 
 export function subscribeEthereumDropOperations(scope: string, listener: () => void): () => void {
   const changed = (event: Event) => { if ((event as CustomEvent<string>).detail === scope) listener(); };
-  const storage = (event: StorageEvent) => { if (event.key === null || event.key.startsWith(`${prefix}${scope}:`)) listener(); };
+  const storage = (event: StorageEvent) => { if (event.key === null || event.key.startsWith(`ethereum111k:${scopePrefix(scope)}`)) listener(); };
   window.addEventListener(eventName, changed);
   window.addEventListener('storage', storage);
   return () => { window.removeEventListener(eventName, changed); window.removeEventListener('storage', storage); };

@@ -67,7 +67,13 @@ drop's deployer/allowed initializer, or its authority must be transferred first.
 it does not grant collection permissions. The preorder deployment command does
 not add future drop delegates.
 
-Provision a reusable cluster-scoped receipt pool:
+Provision a reusable cluster-scoped receipt pool from the primary Git checkout.
+Before funding a pool, the command checks the primary registry, linked worktrees,
+Git indexes, and local Git history for an earlier deployment. Reconcile any
+prior deployment with the primary registry before retrying. Finalized verification
+saves the collection and tree addresses in
+`.operations/receipt-pool-deployments/<cluster>-<poolId>.completed.json`
+before removing the pending journal. Keep that completion record across branch changes.
 
 ```bash
 npm run deploy-receipt-pool -- <poolId> <devnet|mainnet-beta>
