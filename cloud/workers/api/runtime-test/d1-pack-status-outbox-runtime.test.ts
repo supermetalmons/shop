@@ -1,5 +1,6 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -59,11 +60,10 @@ test('real D1 expands pack-status outboxes and preserves atomic enqueue, CAS, in
   for (const name of readdirSync(source).filter((name) => name.endsWith('.sql') && name < '0029_')) {
     copyFileSync(join(source, name), join(directory, name));
   }
-  const production = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const production = await readApiHarnessConfig();
   const runtime = { ...production, main: resolve('cloud/workers/api/src/index.ts'), routes: undefined,
-    d1_databases: production.d1_databases.map((database: Record<string, unknown>) => ({ ...database, remote: false,
-      migrations_dir: database.binding === 'COMMERCE_DB' ? directory : resolve('cloud/workers/api', String(database.migrations_dir)) })) };
-  delete runtime.$schema;
+    d1_databases: production.d1_databases.map(database => ({ ...database, remote: false,
+      migrations_dir: database.binding === 'COMMERCE_DB' ? directory : database.migrations_dir })) };
   delete runtime.secrets;
   delete runtime.services;
   const server = createTestHarness({ root: resolve('.'), workers: [{ config: runtime }] });

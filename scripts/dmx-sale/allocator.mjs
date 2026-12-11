@@ -1,9 +1,11 @@
+import {apiWorkerName} from '../../cloud/workers/api/resources.ts';
+import {cfBinary, createOperatorDirectory, operatorEnvironment} from '../shared/cloudflareCli.ts';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync,
   realpathSync, unlinkSync, writeSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { constants, homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { keccak256, parseTransaction, recoverTransactionAddress } from 'viem';
@@ -115,7 +117,7 @@ function withAdminPassword(directory, run) {
 
 function readKeystore(path) {
   const stat = lstatSync(path);
-  assert.ok(stat.isFile() && !stat.isSymbolicLink() && (stat.mode & 0o077) === 0, 'Allocator keystore must be a private regular file');
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && (stat.mode & 0o077) === 0, 'Unsafe allocator keystore: expected a private regular file');
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
@@ -172,23 +174,52 @@ function initializeOperator(operator) {
   });
 }
 
-export function provisionAllocatorSecret(profile, fd, execute = spawnSync, secretName = allocator.secret) {
+function allocatorSecretInput(profile, fd) {
   const password = readPasswordDescriptor(fd);
   let key;
-  let payload;
   try {
     key = decryptAllocatorKey(readKeystore(profile.keystore), password);
     assert.equal(keyAddress(key), profile.address);
-    payload = Buffer.from(JSON.stringify({[secretName]: '0x' + key.toString('hex')}));
-    const result = execute(process.execPath, [resolve(root, 'node_modules/wrangler/bin/wrangler.js'), 'secret', 'bulk',
-      '--config', resolve(root, 'cloud/workers/api/wrangler.jsonc'), '--env-file', resolve(root, 'cloud/workers/api/release.env')],
-    {cwd: root, input: payload, stdio: ['pipe', 'pipe', 'pipe'], env: {...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false'}});
-    const status = result.status;
-    result.stdout?.fill(0);
-    result.stderr?.fill(0);
-    assert.equal(status, 0, 'Could not provision the allocator secret; inspect authentication and retry');
+    return Buffer.from('0x' + key.toString('hex'));
+  } finally {password.fill(0); key?.fill(0);}
+}
+
+export async function provisionAllocatorSecret(profile, fd, start = spawn, secretName = allocator.secret) {
+  const env = {...operatorEnvironment(), CI: 'true'};
+  using directory = createOperatorDirectory();
+  const payload = allocatorSecretInput(profile, fd);
+  const signals = process.platform === 'win32' ? ['SIGINT', 'SIGTERM'] : ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGTSTP'];
+  let child, interrupted, killTimer;
+  function cancel(signal) {
+    if (interrupted) return;
+    interrupted = signal === 'SIGTSTP' ? 'SIGTERM' : signal;
+    child.kill(interrupted);
+    if (signal === 'SIGTSTP') child.kill('SIGCONT');
+    killTimer = setTimeout(() => child.kill('SIGKILL'), 2000).unref();
+  }
+  try {
+    child = start(process.execPath, [cfBinary, 'workers', 'secrets', 'update', secretName,
+      '--worker', apiWorkerName, '--type', 'secret_text'], {cwd: directory.path, env, stdio: ['pipe', 'ignore', 'ignore']});
+    for (const signal of signals) process.on(signal, cancel);
+    const closed = new Promise(resolve => child.once('close', (code, signal) => resolve([code, signal])));
+    let failed = false;
+    const markFailed = () => {failed = true;};
+    child.on('error', markFailed);
+    child.stdin.on('error', markFailed);
+    child.stdin.end(payload);
+    const [code, signal] = await closed;
+    interrupted ??= signal;
+    if (code !== 0 || interrupted || failed) {
+      throw Object.assign(new Error('Allocator secret provisioning did not complete; verify its status before retrying'), {
+        exitCode: interrupted ? 128 + constants.signals[interrupted] : code > 0 ? code : 1,
+      });
+    }
     return {address: profile.address, secretName, provisioned: true};
-  } finally {password.fill(0); key?.fill(0); payload?.fill(0);}
+  } finally {
+    clearTimeout(killTimer);
+    for (const signal of signals) process.off(signal, cancel);
+    payload.fill(0);
+  }
 }
 
 export async function validateFundingAttempt(attempt, plan) {
@@ -408,7 +439,7 @@ async function runAllocator(action, options = {}) {
       return {address: profile.address, keystore: profile.keystore, profile: resolve(directory, 'profile.json')};
     }
     const profile = readOperatorProfile(operator);
-    if (action === 'provision') return withAdminPassword(directory, fd => provisionAllocatorSecret(profile, fd, spawnSync, operator.secret));
+    if (action === 'provision') return withAdminPassword(directory, fd => provisionAllocatorSecret(profile, fd, undefined, operator.secret));
     const peer = operator === safeSponsor ? allocator : safeSponsor;
     return withAdminNonceLock(() => fundAllocator({
       client: provider(), journal: replacementJournal(directory), otherJournal: replacementJournal(peer.directory),
@@ -423,5 +454,5 @@ if (import.meta.main) {
     assert.equal(positionals.length, 1);
     assert.ok(positionals[0] === 'fund' || values['target-balance-wei'] === undefined);
     console.log(JSON.stringify(await runAllocator(positionals[0], {targetBalanceWei: values['target-balance-wei'], safeSponsor: values['safe-sponsor']}), null, 2));
-  } catch (error) {console.error(safeFailure(error)); process.exitCode = 1;}
+  } catch (error) {console.error(safeFailure(error)); process.exitCode = error?.exitCode ?? 1;}
 }

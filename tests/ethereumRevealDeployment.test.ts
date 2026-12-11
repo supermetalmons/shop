@@ -859,12 +859,12 @@ test('metadata SDK retries recheck the publication fence before another HTTP att
   assert.ok(checks >= 3);
 });
 
-test('asynchronous D1 queries keep SQL off argv and bound the authenticated Wrangler process', async () => {
+test('asynchronous D1 queries keep SQL off argv and bound the authenticated cf process', async () => {
   let complete: ((output: string) => void) | undefined;
   const query = createAsyncD1MaintenanceQuery('ops', async execution => {
     assert.equal(execution.timeoutMs, 15_000);
     assert.equal(execution.input, 'SELECT 1 AS count');
-    assert.ok(execution.args.includes('MONS_D1_SQL_STDIN'));
+    assert.ok(execution.args.some(arg => arg.endsWith('d1Query.mjs')));
     assert.ok(!execution.args.includes(execution.input));
     return new Promise<string>(resolve => { complete = resolve; });
   });

@@ -1,6 +1,6 @@
+import { readApiWorkerConfig } from '../../../../scripts/shared/workerConfig.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createNotificationEmailJobV1 } from '../../../../shared/notificationEmailJob.ts';
 import { createStripeCheckoutFulfillmentJobV1 } from '../../../../shared/stripeCheckoutFulfillmentJob.ts';
 import { DMX_STRIPE_DROP_ID } from '../../../../shared/ethereum/dmxStripe.ts';
@@ -607,7 +607,7 @@ test('Solana jobs do not enter the DMX finality deferral path', async () => {
 });
 
 test('Stripe fulfillment persists retryable failures on the final Queue attempt', async () => {
-  const config = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8')) as {
+  const config = await readApiWorkerConfig() as {
     queues: { consumers: Array<{ max_retries: number; queue: string }> };
   };
   const maxRetries = config.queues.consumers.find((consumer) => (
@@ -767,16 +767,16 @@ test('Stripe fulfillment logs final unhandled failures as DLQ-bound', async () =
   assert.deepEqual(queued.actions.retries, [{ delaySeconds: 60 }]);
 });
 
-test('API Worker exposes the queue handler and uses the reviewed queue policy', () => {
-  const config = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+test('API Worker exposes the queue handler and uses the reviewed queue policy', async () => {
+  const config = await readApiWorkerConfig();
   assert.equal(typeof worker.queue, 'function');
   assert.equal(typeof worker.scheduled, 'function');
   assert.equal(config.name, 'mons-shop-api');
   assert.equal(config.workers_dev, false);
   assert.equal(config.preview_urls, true);
   assert.deepEqual(config.routes, [{ pattern: 'api.mons.shop', custom_domain: true }]);
-  assert.equal(config.secrets.required.includes('RESEND_API_KEY'), true);
-  assert.deepEqual(config.queues.consumers, [
+  assert.equal(config.secrets?.required?.includes('RESEND_API_KEY'), true);
+  assert.deepEqual(config.queues?.consumers, [
     {
       queue: 'mons-shop-notification-emails',
       max_batch_size: 5,
@@ -803,11 +803,11 @@ test('API Worker exposes the queue handler and uses the reviewed queue policy', 
       dead_letter_queue: 'mons-shop-stripe-fulfillment-dlq',
     },
   ]);
-  assert.deepEqual(config.queues.producers, [
+  assert.deepEqual(config.queues?.producers, [
     { binding: 'NOTIFICATION_EMAIL_QUEUE', queue: 'mons-shop-notification-emails' },
     { binding: 'REVEAL_BACKGROUND_QUEUE', queue: 'mons-shop-reveal-reconciliation' },
     { binding: 'STRIPE_FULFILLMENT_QUEUE', queue: 'mons-shop-stripe-fulfillment' },
   ]);
-  assert.equal(config.observability.logs.head_sampling_rate, 1);
-  assert.equal(config.observability.logs.invocation_logs, false);
+  assert.equal(config.observability?.logs?.head_sampling_rate, 1);
+  assert.equal(config.observability?.logs?.invocation_logs, false);
 });

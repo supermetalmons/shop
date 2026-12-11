@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
+import {apiWorkerName, accountId as configuredAccount} from '../../cloud/workers/api/resources.ts';
+import {cfBinary, createOperatorDirectory, operatorEnvironment} from '../shared/cloudflareCli.ts';
 import {DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS} from '../../shared/ethereum/dmxStripe.ts';
 import {writeJsonOnce} from '../shared/durableJsonJournal.ts';
 import {privateDirectory} from '../tarot/claimLinks.ts';
@@ -10,8 +11,6 @@ import {digest, loadMainnetEnvironment, root} from './mainnet-state.mjs';
 
 const worker = 'mons-shop-api';
 const accountId = 'e25f90fc073ea309b54b8b5144bf28e0';
-const config = 'cloud/workers/api/wrangler.jsonc';
-const environment = 'cloud/workers/api/release.env';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const hash = /^0x[0-9a-f]{64}$/;
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
@@ -70,27 +69,27 @@ export function validateMainnetApiDeployment(proof, expected) {
     apiObservedAt: proof.checkedAt, stripePriceVerifiedFrom: 'current-deployed-api-binding', stripeUnitAmountCents};
 }
 
-function wranglerRead(args) {
+function cloudflareRead(args) {
   loadMainnetEnvironment();
-  const local = JSON.parse(readFileSync(resolve(root, config), 'utf8'));
-  assert.equal(local.name, worker, 'Wrong local API Worker configuration');
-  assert.equal(local.account_id, accountId, 'Wrong local API account configuration');
+  assert.equal(apiWorkerName, worker, 'Wrong local API Worker configuration');
+  assert.equal(configuredAccount, accountId, 'Wrong local API account configuration');
+  const env = operatorEnvironment();
   let output;
   try {
-    output = execFileSync(resolve(root, 'node_modules/.bin/wrangler'), [...args, '--name', worker,
-      '--config', config, '--env-file', environment, '--json'], {cwd: root, encoding: 'utf8',
-      env: {...process.env, CLOUDFLARE_ACCOUNT_ID: accountId, WRANGLER_SEND_METRICS: 'false',
-        WRANGLER_LOG_PATH: resolve(root, '.cache/wrangler-logs')},
+    using directory = createOperatorDirectory();
+    output = execFileSync(process.execPath, [cfBinary, 'workers', ...args, '--worker', worker], {
+      cwd: directory.path, encoding: 'utf8', env,
       stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 8 * 1024 * 1024});
   } catch {throw new Error('Current API deployment lookup failed; retry verification');}
   try {return JSON.parse(output);}
   catch {throw new Error('Current API deployment lookup returned invalid JSON');}
 }
 
-export async function readCurrentMainnetApiDeployment(expected, {read = wranglerRead, save, now = Date.now} = {}) {
-  const current = currentMainnetApiDeployment(await read(['deployments', 'list']));
-  const version = await read(['versions', 'view', current.versions[0].version_id]);
-  const after = currentMainnetApiDeployment(await read(['deployments', 'list']));
+export async function readCurrentMainnetApiDeployment(expected, {read = cloudflareRead, save, now = Date.now} = {}) {
+  const current = currentMainnetApiDeployment((await read(['deployments', 'list'])).deployments);
+  const {bindings, ...versionInfo} = await read(['versions', 'get', current.versions[0].version_id]);
+  const version = {...versionInfo, resources: {bindings}};
+  const after = currentMainnetApiDeployment((await read(['deployments', 'list'])).deployments);
   assert.deepEqual(after, current, 'API deployment changed during metadata verification');
   const proof = {worker, accountId, current, version, checkedAt: new Date(now()).toISOString()};
   const result = validateMainnetApiDeployment(proof, expected);

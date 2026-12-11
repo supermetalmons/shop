@@ -1,3 +1,4 @@
+import { readApiHarnessConfig } from '../shared/workerConfig.ts';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -82,7 +83,7 @@ export async function localFixture({chainId = sepolia.id} = {}) {
       ...(testnet ? {PASSKEY_SAFE_SEPOLIA_SPONSOR_SECRET:sponsor} : {}),
       [`ETHEREUM_TAROT_${suffix}_MAX_CLAIM_FEE_WEI`]: '1500000000000000'
     };
-    const wrangler = JSON.parse(await readFile('cloud/workers/api/wrangler.jsonc'));
+    const wrangler = await readApiHarnessConfig();
     const bundle = await build({
       stdin: {
         contents: `import api from './index.ts';

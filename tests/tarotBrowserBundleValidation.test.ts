@@ -13,10 +13,10 @@ const codes = Array.from({ length: 777 }, (_, index) => index === 0 ? code :
   `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`);
 const mainnetCodes = Array.from({ length: 777 }, (_, index) =>
   `abcdefab-0000-4000-8000-${index.toString(16).padStart(12, '0')}`);
-const api = JSON.parse(readFileSync(resolve('cloud/workers/api/wrangler.jsonc'), 'utf8'));
+const apiVars = JSON.parse(readFileSync(resolve('cloud/workers/api/vars.json'), 'utf8'));
 
 function releaseManifest(): TarotClaimLinks {
-  return { version: 1, chainId: 11155111, contractAddress: api.vars.ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS.toLowerCase(), createdAtMs: 1_000,
+  return { version: 1, chainId: 11155111, contractAddress: apiVars.ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS.toLowerCase(), createdAtMs: 1_000,
     links: codes.map((code, index) => ({ code, tokenId: index + 1,
       url: `https://mons.shop/nfc?code=${code}&tokenId=${index + 1}&testnet=true` })) };
 }
@@ -29,7 +29,7 @@ function mainnetManifest(): MainnetClaimLinks {
 }
 
 function mainnetPin() {
-  return { chainId: 1, collectionKey: 'dmx-mainnet-v1', contractAddress: api.vars.ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS.toLowerCase(),
+  return { chainId: 1, collectionKey: 'dmx-mainnet-v1', contractAddress: apiVars.ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS.toLowerCase(),
     status: 'bound', credentialCount: 777, allCredentialsVerified: true,
     credentialSetSha256: mainnetCredentialFingerprint(mainnetManifest()), checkedAt: '2026-11-25T21:31:06.838Z' };
 }
@@ -47,17 +47,17 @@ function validate(content: string, options: {
       'scripts/shared/durableJsonJournal.ts', 'scripts/shared/durableFile.ts',
       'shared/ethereum/dmxSepoliaClaimFence.ts', 'releases/dmx-sale-sepolia-v1/reserved-ids.json',
       'shared/ethereum/tarot.ts', 'shared/ethereum/tarotCard.ts', 'shared/ethereum/dmx.ts', 'shared/ethereum/abi.ts', 'shared/ethereum/protocol.ts',
-      'cloud/workers/api/wrangler.jsonc']) {
+      'cloud/workers/api/vars.json']) {
       mkdirSync(dirname(join(directory, filename)), { recursive: true });
       copyFileSync(resolve(filename), join(directory, filename));
     }
     symlinkSync(resolve('node_modules'), join(directory, 'node_modules'));
     if (options.viaNpm) copyFileSync(resolve('package.json'), join(directory, 'package.json'));
     else writeFileSync(join(directory, 'package.json'), '{"type":"module"}');
-    const config = structuredClone(api);
-    if (options.mainnet?.contractAddress !== undefined) config.vars.ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS = options.mainnet.contractAddress;
-    if (options.mainnet?.enabled !== undefined) config.vars.ETHEREUM_TAROT_MAINNET_ENABLED = options.mainnet.enabled;
-    writeFileSync(join(directory, 'cloud/workers/api/wrangler.jsonc'), JSON.stringify(config));
+    const config = structuredClone(apiVars);
+    if (options.mainnet?.contractAddress !== undefined) config.ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS = options.mainnet.contractAddress;
+    if (options.mainnet?.enabled !== undefined) config.ETHEREUM_TAROT_MAINNET_ENABLED = options.mainnet.enabled;
+    writeFileSync(join(directory, 'cloud/workers/api/vars.json'), JSON.stringify(config));
     if (!options.omitPin) {
       const pin = Object.hasOwn(options, 'pin') ? options.pin : {
         ...tarotCredentialPin(releaseManifest()), verifiedAt: '2026-11-23T00:00:00.000Z',
@@ -65,8 +65,10 @@ function validate(content: string, options: {
       mkdirSync(dirname(join(directory, TAROT_CREDENTIAL_PIN_PATH)), { recursive: true });
       writeFileSync(join(directory, TAROT_CREDENTIAL_PIN_PATH), options.rawPin ?? JSON.stringify(pin));
     }
-    mkdirSync(join(directory, 'dist'));
-    writeFileSync(join(directory, 'dist', 'bundle.js'), content);
+    const assets = join(directory, 'dist');
+    mkdirSync(assets, { recursive: true });
+    writeFileSync(join(assets, 'index.html'), '<html></html>');
+    writeFileSync(join(assets, 'bundle.js'), content);
     const location = options.location ?? 'explicit';
     const manifest = location === 'default' ? join(directory, '.operations', 'dmx-sepolia-v3', 'claim-links.private.json')
       : join(directory, 'claim-links.private.json');
@@ -149,7 +151,7 @@ test('release scanning stays independent of the mainnet claim revocation list', 
   }
 });
 
-test('the npm release scan rejects a configured code in dist and accepts a clean bundle', () => {
+test('the standalone npm release scan checks the current storefront in dist', () => {
   const options = { strict: true, viaNpm: true };
   const leaked = validate('const relic = "SYNTHETIC-RELIC-PLACEHOLDER";', options);
   assert.equal(leaked.status, 1);
@@ -173,7 +175,7 @@ test('bundle scans inspect every staged mainnet code without printing credential
 });
 
 test('mainnet release scans support explicit paths and normalized addresses without weakening Sepolia validation', () => {
-  const contractAddress = '0x' + api.vars.ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS.slice(2).toUpperCase();
+  const contractAddress = '0x' + apiVars.ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS.slice(2).toUpperCase();
   for (const location of ['default', 'explicit'] as const) {
     assert.equal(validate('const safe = true;', { strict: true, mainnet: { location, contractAddress } }).status, 0);
     for (const code of [codes[0], mainnetCodes[0], mainnetCodes[776].toUpperCase()]) {
@@ -340,6 +342,15 @@ test('release scans fail closed on missing, malformed, or conflicting credential
     assert.equal(validate('const safe = true;', { strict: true, ...options }).status, 1);
   }
   assert.equal(validate('const safe = true;', { location: 'absent', omitPin: true }).status, 0);
+});
+
+test('the release scan reads the selected snapshot even when shared output is clean', t => {
+  const assets = mkdtempSync(join(tmpdir(), 'storefront-release-assets-'));
+  t.after(() => rmSync(assets, { recursive: true, force: true }));
+  writeFileSync(join(assets, 'index.html'), code);
+  const result = validate('clean shared output', { strict: true, args: ['--assets-dir', assets] });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /a configured Tarot claim code/);
 });
 
 test('unknown or repeated release flags cannot silently select an optional scan', () => {

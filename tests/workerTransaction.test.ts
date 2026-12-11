@@ -110,6 +110,19 @@ test('default invocation only validates and simulates without Cloudflare, signin
   assert.equal(existsSync(path.join(f.root, '.operations')), false);
 });
 
+test('the default transaction target comes from the selected checkout without installing its dependencies', async t => {
+  const f = fixture(t);
+  const api = path.join(f.root, 'cloud/workers/api');
+  mkdirSync(api, { recursive: true });
+  writeFileSync(path.join(api, 'package.json'), '{"type":"module"}');
+  writeFileSync(path.join(api, 'cloudflare.config.ts'),
+    readFileSync(new URL('../cloud/workers/api/cloudflare.config.ts', import.meta.url)));
+  writeFileSync(path.join(api, 'resources.ts'), 'throw new Error("Executable resources must not be loaded");');
+  writeFileSync(path.join(api, 'resources.json'), JSON.stringify({ accountId: f.target.accountId, apiWorkerName: f.target.workerName }));
+  await runWorkerTransaction(f.operation, { root: f.root, write: true }, f.dependencies);
+  assert.deepEqual(f.journal().target, f.target);
+});
+
 test('new operations cannot use the target-lock directory as their ID', async t => {
   const f = fixture(t);
   for (const write of [false, true]) await assert.rejects(f.run(write, { ...f.operation, id: 'locks' }), /reserved/);

@@ -1,6 +1,8 @@
+import type { ApiHarnessEnv } from './harnessEnv.ts';
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -40,20 +42,18 @@ test('native retired purge removes frozen storage and alarms without recreation 
       async runAlarm() { await this.alarm(); }
     }
   `);
-  const production = JSON.parse(await readFile(resolve('cloud/workers/api/wrangler.jsonc'), 'utf8'));
+  const production = await readApiHarnessConfig();
   const config = { ...production, ...localEthereumRevealBindings(), main,
     vars: { ...production.vars, ...Object.fromEntries((production.secrets?.required || []).map((name: string) => [name, ''])),
       ETHEREUM_111K_CHAIN_ID: '11155111', ETHEREUM_111K_CONTRACT_ADDRESS: currentContract },
-    d1_databases: production.d1_databases.map((database: Record<string, unknown>) => ({ ...database, remote: false,
-      migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)) })),
   };
-  delete config.$schema; delete config.account_id; delete config.routes; delete config.secrets;
+  delete config.account_id; delete config.routes; delete config.secrets;
   process.env.CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV = 'false';
   process.env.CLOUDFLARE_INCLUDE_PROCESS_ENV = 'false';
   const runtime = createTestHarness({ root: directory, workers: [{ config }] });
   try {
     await runtime.listen();
-    const worker = runtime.getWorker<TestEnv>('mons-shop-api');
+    const worker = runtime.getWorker<ApiHarnessEnv<TestEnv>>('mons-shop-api');
     for (const binding of ['DATA_DB', 'OPS_DB', 'COMMERCE_DB'] as const) await worker.applyD1Migrations(binding);
     let env = await worker.getEnv();
     await env.COMMERCE_DB.prepare(`UPDATE ethereum_111k_control SET paused=0,paused_at_ms=NULL,

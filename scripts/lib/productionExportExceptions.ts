@@ -29,7 +29,7 @@ function parseProductionExportExceptions(value: unknown): Exception[] {
     seen.add(id);
     const testEvidence = evidence.startsWith('tests/') || /\/(?:test|runtime-test)\//.test(evidence) || /\.test\.[cm]?[jt]sx?$/.test(evidence);
     if (reason === 'test' && !testEvidence || reason === 'tooling' && (testEvidence || !/^(?:scripts|onchain\/ethereum\/scripts)\//.test(evidence)) ||
-      reason === 'platform' && !/^(?:cloud\/workers\/|scripts\/ops\/).*wrangler\.jsonc$/.test(evidence) || reason === 'compatibility' && !evidence.endsWith('.md')) {
+      reason === 'platform' && !/^(?:cloud\/workers\/[^/]+\/cloudflare\.config\.ts|scripts\/ops\/[^/]+\.wrangler\.jsonc)$/.test(evidence) || reason === 'compatibility' && !evidence.endsWith('.md')) {
       throw new Error(`Evidence does not match ${reason}: ${evidence}`);
     }
     return [file, kind, name, reason as keyof typeof productionExportReasons, evidence];
@@ -38,9 +38,10 @@ function parseProductionExportExceptions(value: unknown): Exception[] {
 
 export function validateProductionExportExceptions(value: unknown, readEvidence: (path: string) => string): Exception[] {
   const baseline = parseProductionExportExceptions(value);
-  for (const [, , name, reason, evidence] of baseline) {
+  for (const [file, , name, reason, evidence] of baseline) {
     const source = readEvidence(evidence);
-    if (reason !== 'compatibility' && name !== 'default' && !new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(source)) {
+    const exportName = file.startsWith('cloud/workers/') ? name.replace(/^entrypoint\./, '') : name;
+    if (reason !== 'compatibility' && exportName !== 'default' && !new RegExp(`\\b${exportName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(source)) {
       throw new Error(`Evidence no longer references ${name}: ${evidence}`);
     }
   }

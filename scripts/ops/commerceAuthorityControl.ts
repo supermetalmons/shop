@@ -1048,7 +1048,7 @@ export async function runCommerceAuthorityControl(
 ): Promise<CommerceAuthorityControlResult> {
   const apiToken = String(overrides.apiToken ?? process.env.CLOUDFLARE_API_TOKEN ?? '').trim();
   if (!apiToken) fail('CLOUDFLARE_API_TOKEN is required.');
-  const queueConfig = overrides.queueConfig || readCloudflareQueueMaintenanceConfig();
+  const queueConfig = overrides.queueConfig || await readCloudflareQueueMaintenanceConfig();
   const queryCommerceD1 = overrides.queryCommerceD1 || queryRemoteCommerceD1;
   const client = overrides.queueClient || createCloudflareQueueMaintenanceClient({
     config: queueConfig,

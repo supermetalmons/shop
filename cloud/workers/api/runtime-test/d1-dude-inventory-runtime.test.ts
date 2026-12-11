@@ -1,5 +1,5 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { createTestHarness } from 'wrangler';
@@ -70,25 +70,20 @@ async function available(db: D1Database): Promise<number[]> {
   return result.results.map((row) => row.dude_id);
 }
 
-function inventoryRuntimeServer() {
-  const productionConfig = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+async function inventoryRuntimeServer() {
+  const productionConfig = await readApiHarnessConfig();
   const runtimeConfig = {
     ...productionConfig,
     main: resolve('cloud/workers/api/src/index.ts'),
     routes: undefined,
-    d1_databases: productionConfig.d1_databases.map((database: Record<string, unknown>) => ({
-      ...database,
-      migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)),
-    })),
   };
-  delete runtimeConfig.$schema;
   delete runtimeConfig.secrets;
   delete runtimeConfig.services;
   return createTestHarness({ root: resolve('.'), workers: [{ config: runtimeConfig }] });
 }
 
 test('native inventory activation, atomic claims, and legacy fences work in the D1 runtime', async () => {
-  const server = inventoryRuntimeServer();
+  const server = await inventoryRuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -177,7 +172,7 @@ test('native inventory activation, atomic claims, and legacy fences work in the 
 
 test('inventory guards bound assignment reads during backfill and allocation', async () => {
   const inventorySize = 1000;
-  const server = inventoryRuntimeServer();
+  const server = await inventoryRuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -234,7 +229,7 @@ test('inventory guards bound assignment reads during backfill and allocation', a
 });
 
 test('D1 compact snapshots preserve pool order for rarity selection in one batch', async () => {
-  const server = inventoryRuntimeServer();
+  const server = await inventoryRuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -284,7 +279,7 @@ test('D1 compact snapshots preserve pool order for rarity selection in one batch
 });
 
 test('native D1 snapshots tolerate disjoint assignments after loading and before commit', async () => {
-  const server = inventoryRuntimeServer();
+  const server = await inventoryRuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -335,7 +330,7 @@ test('native D1 snapshots tolerate disjoint assignments after loading and before
 });
 
 test('native D1 returns the winning same-box assignment after a stale snapshot', async () => {
-  const server = inventoryRuntimeServer();
+  const server = await inventoryRuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -372,7 +367,7 @@ test('native D1 returns the winning same-box assignment after a stale snapshot',
 });
 
 test('native D1 retries an overlapping snapshot without assigning a figure twice', async () => {
-  const server = inventoryRuntimeServer();
+  const server = await inventoryRuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -423,7 +418,7 @@ test('native D1 retries an overlapping snapshot without assigning a figure twice
 
 test('native D1 reads a full card inventory once with a compact JSON payload', async (t) => {
   const inventorySize = CARD_NFT_2_MAX_CARD_ID;
-  const server = inventoryRuntimeServer();
+  const server = await inventoryRuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');

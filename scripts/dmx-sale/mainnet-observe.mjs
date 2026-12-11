@@ -1,3 +1,5 @@
+import {apiWorkerName} from '../../cloud/workers/api/resources.ts';
+import {operatorEnvironment, wranglerOperatorArgs} from '../shared/cloudflareCli.ts';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {closeSync, mkdtempSync, openSync, writeFileSync, writeSync} from 'node:fs';
@@ -151,8 +153,8 @@ export function observeScheduledChild(child, options, {onStdout = () => {}, onSt
 
 export function mainnetTailArguments(versionId) {
   assert.match(versionId, versionPattern, 'Invalid Worker version');
-  return [resolve(root, 'node_modules/wrangler/bin/wrangler.js'), 'tail', 'mons-shop-api',
-    '--config', 'cloud/workers/api/wrangler.jsonc', '--env-file', 'cloud/workers/api/release.env',
+  return [resolve(root, 'node_modules/wrangler/bin/wrangler.js'), 'tail', apiWorkerName,
+    ...wranglerOperatorArgs,
     '--format', 'json', '--search', 'scheduled_reconciliation_job', '--version-id', versionId];
 }
 
@@ -174,8 +176,8 @@ export async function runMainnetObservation(options) {
   const interrupt = () => abort.abort();
   process.once('SIGINT', interrupt); process.once('SIGTERM', interrupt);
   try {
-    const child = spawn(process.execPath, mainnetTailArguments(options.versionId), {cwd: root,
-      env: {...process.env, WRANGLER_SEND_METRICS: 'false', WRANGLER_LOG_PATH: resolve(runDirectory, 'wrangler')},
+    const child = spawn(process.execPath, mainnetTailArguments(options.versionId), {cwd: resolve(root, 'scripts/ops'),
+      env: {...operatorEnvironment(process.env, 'wrangler'), WRANGLER_SEND_METRICS: 'false', WRANGLER_LOG_PATH: resolve(runDirectory, 'wrangler')},
       stdio: ['ignore', 'pipe', 'pipe']});
     const report = await observeScheduledChild(child, options, {onStdout: capture(stdout), onStderr: capture(stderr), signal: abort.signal});
     writeFileSync(resolve(runDirectory, 'report.json'), JSON.stringify(report, null, 2) + '\n', {mode: 0o600, flag: 'wx'});

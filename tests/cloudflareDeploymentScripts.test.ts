@@ -1,164 +1,225 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import test, { type TestContext } from 'node:test';
+import { readApiWorkerConfig } from '../scripts/shared/workerConfig.ts';
 import { createViteConfig, resolveViteClientSettings } from '../vite.config.ts';
 
 const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
   scripts: Record<string, string>;
   devDependencies: Record<string, string>;
 };
-const apiWrangler = JSON.parse(
-  readFileSync(
-    new URL('../cloud/workers/api/wrangler.jsonc', import.meta.url),
-    'utf8',
-  ),
-) as {
-  d1_databases: Array<{
-    binding: string;
-    database_name: string;
-    database_id: string;
-    migrations_dir: string;
-  }>;
-};
+const apiWorker = await readApiWorkerConfig();
 
-function commandStages(name: string, scripts = packageJson.scripts): string[] {
-  assert.ok(scripts[name], `Missing npm script: ${name}`);
-  const stages = scripts[name].split(/\s*&&\s*/).map((stage) => stage.trim());
-  for (const stage of stages) {
-    assert.ok(stage, `${name} has an empty command`);
-    assert.doesNotMatch(stage, /[|;&<>`#\r\n]|\$\(/, `${name} must use simple commands joined by &&`);
-  }
-  return stages.map(stage => stage.replace(/^npm[ \t]+run[ \t]+/, 'npm run '));
+function commandStages(name: string): string[] {
+  return packageJson.scripts[name].split(/\s*&&\s*/);
 }
 
-function requiredChecks(name: string, required: string[], scripts = packageJson.scripts): void {
-  const checks = commandStages(name, scripts).map((stage) =>
+function requiredChecks(name: string, required: string[]): void {
+  const checks = commandStages(name).map((stage) =>
     stage === 'npm test' ? 'test' : stage.match(/^npm run ([\w:-]+)(?:\s|$)/)?.[1],
   );
   for (const check of required) assert.ok(checks.includes(check), `${name} must run ${check}`);
 }
 
-function wranglerOptions(tokens: string[]): Map<string, string | true> {
-  const valueOptions = new Set(['--config', '--env-file', '--outfile', '--experimental-provision']);
-  const flagOptions = new Set(['--strict', '--dry-run', '--remote']);
-  const options = new Map<string, string | true>();
-  for (let index = 0; index < tokens.length; index += 1) {
-    const [name, ...parts] = tokens[index].split('=');
-    assert.ok(valueOptions.has(name) || flagOptions.has(name), `Unsupported Wrangler option: ${name}`);
-    assert.ok(!options.has(name), `${name} must not be repeated`);
-    const inlineValue = parts.length ? parts.join('=') : undefined;
-    if (valueOptions.has(name)) {
-      const value = inlineValue ?? tokens[++index];
-      assert.ok(value && !value.startsWith('-'), `${name} requires one value`);
-      if (name === '--experimental-provision') assert.equal(value, 'false');
-      options.set(name, value);
-    } else {
-      assert.ok(inlineValue === undefined || inlineValue === 'true', `${name} must be enabled`);
-      options.set(name, true);
-    }
+function releaseFixture(t: TestContext, overrides: Record<string, string> = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'mons-worker-release-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  function write(file: string, source: string) {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), source, { mode: 0o755 });
   }
-  return options;
+  for (const file of ['scripts/release-worker.mjs', 'scripts/shared/cloudflareCli.ts', 'scripts/shared/apiReleaseDatabase.mjs',
+    'scripts/shared/d1MigrationReplay.ts', 'cloud/workers/api/resources.ts', 'cloud/workers/api/resources.json']) {
+    write(file, readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
+  }
+  const sql = 'SELECT 1;';
+  for (const [role, dir] of [['data', 'migrations'], ['ops', 'ops-migrations'], ['commerce', 'commerce-migrations']]) {
+    write(`cloud/workers/api/${dir}/0001_fixture.sql`, sql);
+    write(`scripts/generated/${role}SchemaManifest.json`, JSON.stringify({ migrations: [
+      { name: '0001_fixture.sql', checksum: createHash('sha256').update(sql).digest('hex') },
+    ] }));
+  }
+  const scripts = { ...packageJson.scripts };
+  for (const name of ['check:frontend:source', 'check:api:build', 'build', 'db:migrate:api',
+    'check:pack-status-d1', 'check:ops-d1', 'check:commerce-ready', 'check:commerce-d1']) {
+    scripts[name] = `node fixture.mjs ${name}`;
+  }
+  write('package.json', JSON.stringify({ private: true, type: 'module', scripts: { ...scripts, ...overrides } }));
+  const bindings = Object.fromEntries(apiWorker.d1_databases.map(db =>
+    [db.binding, { type: 'd1', name: db.database_name, id: db.database_id }]));
+  write('fixture.mjs', `
+import assert from 'node:assert/strict';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+const root = process.env.FIXTURE_ROOT;
+const target = process.env.FIXTURE_TARGET;
+const workspace = join(root, 'cloud/workers', target);
+const shared = join(workspace, '.cloudflare/output/v1');
+const file = target === 'frontend' ? 'assets/index.html' : 'bundle/index.js';
+const frozenPath = join(root, 'frozen-path');
+function write(path, content) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
 }
-
-function deploymentStage(name: string, scripts = packageJson.scripts) {
-  const stages = commandStages(name, scripts);
-  const positions = stages.flatMap((stage, index) => /(?:^|\s)wrangler\s+deploy(?:\s|$)/.test(stage) ? [index] : []);
-  assert.equal(positions.length, 1, `${name} must have exactly one deployment stage`);
-  const position = positions[0];
-  const tokens = stages[position].split(/\s+/);
-  assert.deepEqual(tokens.slice(0, 2), ['wrangler', 'deploy']);
-  return { stages, position, options: wranglerOptions(tokens.slice(2)) };
+function event(name) {
+  appendFileSync(join(root, 'events'), name + '\\n');
+  if (name === process.env.FAIL_EVENT) process.exit(23);
 }
-
-function frontendEvents(entry: string, scripts = packageJson.scripts): string[] {
-  const parent = mkdtempSync(join(tmpdir(), 'mons-frontend-checks-'));
-  try {
-    const root = join(parent, 'project');
-    const parentBin = join(parent, 'node_modules', '.bin');
-    const bin = join(root, 'node_modules', '.bin');
-    const events = join(root, 'events');
-    mkdirSync(parentBin, { recursive: true });
-    mkdirSync(bin, { recursive: true });
-    writeFileSync(events, '');
-    symlinkSync(process.env.npm_execpath ?? join(dirname(process.execPath), 'npm'), join(bin, 'npm'));
-    writeFileSync(join(bin, 'node'), `#!/bin/sh
-if [ "$1" = "--import" ] && [ "$2" = "tsx" ]; then
-  case "$3" in
-    --test|scripts/ethereum-metadata/assetCli.ts) exit 0 ;;
-    scripts/generatePreorderCatalog.ts|scripts/generateCommerceSchema.ts|scripts/generateDatabaseSchema.ts) exit 0 ;;
-  esac
-fi
-exec "$FRONTEND_NODE" "$@"
-`, { mode: 0o755 });
-    writeFileSync(join(bin, 'tsc'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    for (const [tool, action] of [['vite', 'build'], ['wrangler', 'deploy']]) {
-      writeFileSync(join(parentBin, tool), `#!/bin/sh\necho "Unexpected parent ${tool}" >&2\nexit 1\n`, { mode: 0o755 });
-      writeFileSync(join(bin, tool), `#!/bin/sh\nif [ "$1" = "${action}" ]; then echo ${action} >> "$FRONTEND_EVENTS"; fi\n`, { mode: 0o755 });
-    }
-    const project = fileURLToPath(new URL('../', import.meta.url));
-    const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
-      '*.js', '*.jsx', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.mts', '*.cts', '*/package.json',
-    ], { cwd: project, encoding: 'utf8' }).split('\0').filter(Boolean);
-    for (const file of files) {
-      const source = join(project, file);
-      if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) continue;
-      const target = join(root, file);
-      mkdirSync(dirname(target), { recursive: true });
-      copyFileSync(source, target);
-    }
-    writeFileSync(join(root, 'scripts/validate-browser-bundle.ts'),
-      "import { appendFileSync } from 'node:fs';\nappendFileSync(process.env.FRONTEND_EVENTS, ['scan', ...process.argv.slice(2)].join(' ') + '\\n');");
-    mkdirSync(join(root, 'cloud/workers/frontend'), { recursive: true });
-    writeFileSync(join(root, 'cloud/workers/frontend/.env.bundle-scan'), '');
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'frontend-fixture', private: true, type: 'module', scripts }));
-    execFileSync(join(bin, 'npm'), ['run', entry], {
-      cwd: root, timeout: 60_000,
-      env: {
-        PATH: bin, FRONTEND_NODE: process.execPath, FRONTEND_EVENTS: events,
-        npm_config_script_shell: '/bin/sh', npm_config_offline: 'true', npm_config_loglevel: 'silent',
-        npm_config_cache: join(root, 'cache'), npm_config_userconfig: join(root, '.npmrc'),
+export function workerBuild() {
+  assert.deepEqual(process.argv.slice(2), ['build', '--config', join(workspace, 'vite.config.ts')]);
+  assert.equal(dirname(process.cwd()), join(workspace, '.cloudflare'));
+  assert.equal(existsSync('cloudflare.config.ts'), true);
+  assert.equal(process.env.FIXTURE_SCAN_TOKEN, undefined);
+  const output = join(process.cwd(), '.cloudflare/output/v1');
+  const env = ${JSON.stringify(bindings)};
+  if (process.env.WRONG_BUILT_DB) env.OPS_DB.id = '11111111-1111-4111-8111-111111111111';
+  write(join(output, 'config.json'), JSON.stringify({ producer: {name:'fixture',version:'1.0.0'},
+    settings: {accountId:'${apiWorker.account_id}'}, buildContext: {isPreview:false,mode:'production'} }));
+  const worker = join(output, 'workers/default');
+  write(join(worker, 'worker.config.json'), JSON.stringify({ name: target === 'api' ? '${apiWorker.name}' : 'fixture-frontend',
+    env: target === 'api' ? env : {}, compatibilityDate:'2026-08-08', manifest:{type:'partial',mainModule:'index.js',modules:{}} }));
+  write(join(worker, 'bundle/index.js'), 'export default {};');
+  if (target === 'frontend') write(join(worker, file), readFileSync(join(root, 'dist/index.html')));
+  event('worker build');
+}
+export function scan(args) {
+  const frontend = target === 'frontend';
+  if (frontend) {
+    assert.equal(process.env.FIXTURE_SCAN_TOKEN, 'scanner-only');
+    if (!args.includes('--require-tarot-manifest')) return event('scan local');
+  }
+  const folder = frontend ? args[args.indexOf('--assets-dir') + 1] : args[0];
+  const worker = dirname(folder);
+  assert.ok(worker.startsWith(join(workspace, '.cloudflare') + '/'));
+  assert.notEqual(worker, join(shared, 'workers/default'));
+  assert.equal(readFileSync(join(worker, file), 'utf8'), frontend ? 'storefront' : 'export default {};');
+  write(frozenPath, worker);
+  write(join(shared, 'workers/default', file), 'concurrent build');
+  event('scan ' + target);
+}
+export function cf(args) {
+  assert.equal(process.env.FIXTURE_SCAN_TOKEN, undefined);
+  const worker = join(process.cwd(), '.cloudflare/output/v1/workers/default');
+  assert.equal(worker, readFileSync(frozenPath, 'utf8'));
+  assert.equal(readFileSync(join(worker, file), 'utf8'), target === 'frontend' ? 'storefront' : 'export default {};');
+  assert.equal(existsSync(join(process.cwd(), '.env.production.local')), false);
+  if (args[0] === 'workers') {
+    assert.deepEqual(args.slice(0, -1), ['workers','check','--prebuilt','--outfile']);
+    assert.equal(basename(args.at(-1)), 'mons-shop-api-startup.cpuprofile');
+    return event('profile');
+  }
+  const dry = args.includes('--dry-run');
+  assert.deepEqual(args.toSorted(), ['deploy','--prebuilt', ...(target === 'api' ? ['--no-provision'] : []),
+    ...(dry ? ['--dry-run'] : [])].toSorted());
+  event(dry ? 'cf dry-run' : 'cf publish');
+  if (dry && process.env.EDIT_DATABASE_INPUT) {
+    const path = join(workspace, process.env.EDIT_DATABASE_INPUT);
+    write(path, path.endsWith('.sql') ? 'SELECT 2;' : '{}');
+  }
+}
+if (process.argv[1] === join(root, 'fixture.mjs')) {
+  assert.equal(process.cwd(), root);
+  if (process.argv[2] === 'build') write(join(root, 'dist/index.html'), 'storefront');
+  event(process.argv.slice(2).join(' '));
+}
+`);
+  for (const target of ['frontend', 'api']) {
+    write(`cloud/workers/${target}/.env.production.local`, 'CLOUDFLARE_DEPENDENCIES_INSTRUMENTATION=invalid');
+    write(`cloud/workers/${target}/package.json`, '{"private":true,"type":"module"}');
+    write(`cloud/workers/${target}/cloudflare.config.ts`, 'export default {};');
+    write(`cloud/workers/${target}/vite.config.ts`, 'export default {};');
+  }
+  write('cloud/workers/frontend/.env.bundle-scan', 'FIXTURE_SCAN_TOKEN=scanner-only');
+  for (const file of ['validate-api-bundle.ts', 'validate-browser-bundle.ts']) {
+    write('scripts/' + file, "import {scan} from '../fixture.mjs'; scan(process.argv.slice(2));");
+  }
+  write('node_modules/cf/package.json', '{"type":"module"}');
+  write('node_modules/cf/bin/cf', "#!/usr/bin/env node\nimport {cf} from '../../../fixture.mjs'; cf(process.argv.slice(2));");
+  write('node_modules/vite/package.json', '{"type":"module"}');
+  write('node_modules/vite/bin/vite.js', "import {workerBuild} from '../../../fixture.mjs'; workerBuild();");
+  return (name: string, args: string[] = [], environment: NodeJS.ProcessEnv = {}) => {
+    write('events', '');
+    const target = name.includes('api') ? 'api' : 'frontend';
+    const result = spawnSync('npm', ['run', name, ...(args.length ? ['--', ...args] : [])], {
+      cwd: root, encoding: 'utf8', timeout: 60_000, env: {
+        PATH: process.env.PATH, HOME: root, CI: 'true', DO_NOT_TRACK: '1', FIXTURE_ROOT: root, FIXTURE_TARGET: target,
+        npm_config_offline: 'true', npm_config_loglevel: 'error', npm_config_userconfig: join(root, '.npmrc'), ...environment,
       },
     });
-    return readFileSync(events, 'utf8').trimEnd().split('\n');
-  } finally {
-    rmSync(parent, { recursive: true, force: true });
-  }
+    if (result.error) throw result.error;
+    const generated = join(root, 'cloud/workers', target, '.cloudflare');
+    if (existsSync(generated)) assert.deepEqual(readdirSync(generated).filter(name => name !== 'output'), [], result.stderr);
+    return { status: result.status, stderr: result.stderr, events: readFileSync(join(root, 'events'), 'utf8').trim().split('\n').filter(Boolean) };
+  };
 }
 
-test('frontend entry points build once and run the correct scan before deployment', () => {
-  assert.deepEqual(frontendEvents('check:frontend'), ['build', 'scan']);
-  for (const name of ['dry-run:frontend', 'deploy']) {
-    assert.deepEqual(frontendEvents(name), ['build', 'scan --require-tarot-manifest', 'deploy'], name);
+test('frontend checks run in the working tree and releases scan and publish the same private output', t => {
+  const run = releaseFixture(t, { postbuild: 'node fixture.mjs postbuild' });
+  for (const [name, final] of [['check:frontend', ['scan local']], ['dry-run:frontend', ['worker build', 'scan frontend', 'cf dry-run']],
+    ['deploy', ['worker build', 'scan frontend', 'cf publish']]] as const) {
+    const result = run(name, [], name === 'dry-run:frontend' ? { CLOUDFLARE_API_KEY: 'unused-by-dry-run' } : {});
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.events, ['check:frontend:source', 'build', 'postbuild', ...final]);
   }
 });
 
-test('preflights can check project files and scans inside prerequisites and lifecycle hooks are counted', () => {
-  const scripts = {
-    ...packageJson.scripts,
-    prebuild: [
-      '(cd cloud/workers/frontend && node -c --no-warnings -- src/index.ts)', 'node --no-warnings --check vite.config.ts',
-      'node --check scripts/validate-api-bundle.ts', 'node --check scripts/validate-browser-bundle.ts',
-    ].join(' && '),
-    'check:db-generated': packageJson.scripts['check:db-generated'] + ' && npm run validate:browser-bundle',
-    postbuild: 'npm run validate:browser-bundle',
-  };
-  assert.deepEqual(frontendEvents('deploy', scripts), ['scan', 'build', 'scan', 'scan --require-tarot-manifest', 'deploy']);
+test('API release modes scan and profile the same private bundle before their selected database gates', t => {
+  const run = releaseFixture(t);
+  const local = ['worker build', 'scan api', 'profile', 'cf dry-run'];
+  const gates = ['db:migrate:api', 'check:pack-status-d1', 'check:ops-d1'];
+  for (const [name, expected] of [
+    ['dry-run:api', local],
+    ['deploy:api', ['check:api:build', ...local, ...gates, 'check:commerce-ready', 'cf publish']],
+    ['deploy:api:full', ['check:api:build', ...local, ...gates, 'check:commerce-d1 --for-deployment', 'cf publish']],
+  ] as const) {
+    const result = run(name, [], name === 'dry-run:api' ? { CLOUDFLARE_API_KEY: 'unused-by-dry-run' } : {});
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.events, expected);
+  }
+});
+
+test('API publication stops before migration when the packaged database binding or working-tree inputs differ', t => {
+  for (const env of [{ WRONG_BUILT_DB: '1' }, { EDIT_DATABASE_INPUT: 'resources.json' },
+    { EDIT_DATABASE_INPUT: 'ops-migrations/0001_fixture.sql' }]) {
+    const result = releaseFixture(t)('deploy:api', [], env);
+    assert.notEqual(result.status, 0);
+    assert.ok(!result.events.includes('db:migrate:api'));
+    assert.ok(!result.events.includes('cf publish'));
+    if (env.EDIT_DATABASE_INPUT) assert.equal(result.events.at(-1), 'cf dry-run');
+  }
+});
+
+test('release commands reject extra flags and stop on the first failed check', t => {
+  const run = releaseFixture(t);
+  for (const [name, flag] of [['dry-run:frontend', '--no-dry-run'], ['dry-run:api', '--dry-run=false'],
+    ['deploy', '--no-prebuilt'], ['deploy:api', '--provision'], ['deploy:api:full', '--force']]) {
+    const result = run(name, [flag]);
+    assert.notEqual(result.status, 0);
+    assert.deepEqual(result.events, []);
+  }
+  for (const failed of ['scan api', 'profile', 'cf dry-run', 'check:ops-d1', 'check:commerce-ready', 'cf publish']) {
+    const result = run('deploy:api', [], { FAIL_EVENT: failed });
+    assert.equal(result.status, 23, result.stderr);
+    assert.equal(result.events.at(-1), failed);
+  }
 });
 
 test('release gates retain required validation without fixing command formatting or patch versions', () => {
-  assert.match(packageJson.devDependencies.wrangler, /^\d+\.\d+\.\d+$/);
+  assert.match(packageJson.devDependencies.cf, /^\d+\.\d+\.\d+$/);
   requiredChecks('check:frontend', ['check:frontend:build']);
-  requiredChecks('check:frontend:build', [
+  requiredChecks('check:frontend:build', ['check:frontend:source', 'build']);
+  requiredChecks('check:frontend:source', [
     'check:db-generated', 'check:ethereum-assets', 'types:frontend-worker:check', 'typecheck:frontend-worker',
-    'test:frontend-worker', 'typecheck', 'test:shop-api', 'test:card-nft-2-common-ids', 'test', 'build',
+    'test:frontend-worker', 'typecheck', 'test:shop-api', 'test:card-nft-2-common-ids', 'test',
   ]);
-  requiredChecks('check:api', [
-    'types:api:check', 'typecheck:api', 'test:api', 'test:api:runtime', 'dry-run:api', 'startup:api',
-  ]);
+  requiredChecks('check:api', ['check:api:build', 'dry-run:api']);
+  requiredChecks('check:api:build', ['check:db-generated', 'check:ethereum-assets', 'types:api:check', 'typecheck:api', 'test:api', 'test:api:runtime']);
+  assert.deepEqual(commandStages('check:commerce-ready'), ['node --import tsx scripts/ops/checkCommerceReadiness.ts']);
   requiredChecks('check', [
     'types:frontend-worker:check', 'typecheck:frontend-worker', 'test:frontend-worker',
     'typecheck', 'check:api', 'typecheck:tools', 'typecheck:tests', 'check:dead-code', 'test:renderers', 'test', 'test:onchain',
@@ -179,210 +240,31 @@ test('release gates retain required validation without fixing command formatting
   }
 });
 
-function assertPublicationPolicy(scripts = packageJson.scripts) {
-  for (const [name, config, envFile, prerequisite] of [
-    ['deploy', 'wrangler.jsonc', 'cloud/workers/frontend/release.env', 'check:frontend:build'],
-    ['deploy:api', 'cloud/workers/api/wrangler.jsonc', 'cloud/workers/api/release.env', 'check:api'],
-    ['deploy:api:full', 'cloud/workers/api/wrangler.jsonc', 'cloud/workers/api/release.env', 'check:api'],
-  ]) {
-    const { stages, position, options } = deploymentStage(name, scripts);
-    requiredChecks(name, [prerequisite], scripts);
-    assert.equal(position, stages.length - 1);
-    const prerequisitePosition = stages.indexOf(`npm run ${prerequisite}`);
-    assert.ok(prerequisitePosition >= 0 && prerequisitePosition < position);
-    assert.equal(options.get('--strict'), true);
-    assert.ok(!options.has('--dry-run'));
-    assert.equal(options.get('--config'), config);
-    assert.equal(options.get('--env-file'), envFile);
-    assert.equal(options.get('--experimental-provision'), name.startsWith('deploy:api') ? 'false' : undefined);
-  }
-
-  for (const [name, commerceGate] of [
-    ['deploy:api', 'npm run check:commerce-ready'],
-    ['deploy:api:full', 'npm run check:commerce-d1 -- --for-deployment'],
-  ]) {
-    const stages = commandStages(name, scripts);
-    const checks = ['npm run check:api', 'npm run db:migrate:api', 'npm run check:pack-status-d1', 'npm run check:ops-d1', commerceGate];
-    let previous = -1;
-    for (const check of checks) {
-      const position = stages.indexOf(check);
-      assert.ok(position > previous, `${name}: ${check} must run in order before publication`);
-      previous = position;
-    }
-    assert.equal(previous, stages.length - 2);
-  }
-  assert.ok(!commandStages('deploy:api', scripts).some(stage => /^npm run check:commerce-d1(?:\s|$)/.test(stage)));
-  assert.deepEqual(commandStages('check:commerce-ready', scripts), ['node --import tsx scripts/ops/checkCommerceReadiness.ts']);
-}
-
-test('publication uses strict native Wrangler with isolated production configuration after checks', () => {
-  assertPublicationPolicy();
-});
-
-test('API publication uses existing infrastructure without automatic resource provisioning', () => {
-  for (const name of ['deploy:api', 'deploy:api:full']) for (const replacement of ['', '--experimental-provision=true', '--experimental-provision=false --experimental-provision=false']) {
-    assert.throws(() => assertPublicationPolicy({ ...packageJson.scripts,
-      [name]: packageJson.scripts[name].replace('--experimental-provision=false', replacement),
-    }), assert.AssertionError);
-  }
-});
-
-test('full Commerce audit is explicit and cannot replace or be added to the routine gate', () => {
-  for (const replacement of ['npm run check:commerce-d1 -- --for-deployment',
-    'npm run check:commerce-ready && npm run check:commerce-d1 -- --for-deployment']) {
-    assert.throws(() => assertPublicationPolicy({ ...packageJson.scripts,
-      'deploy:api': packageJson.scripts['deploy:api'].replace('npm run check:commerce-ready', replacement),
-    }), assert.AssertionError);
-  }
-  assert.throws(() => assertPublicationPolicy({ ...packageJson.scripts,
-    'check:commerce-ready': 'npm run check:commerce-d1 -- --for-deployment',
-  }), assert.AssertionError);
-});
-
-function assertDryRunPolicy(scripts = packageJson.scripts) {
-  requiredChecks('dry-run:frontend', ['check:frontend:build'], scripts);
-  for (const [name, config, envFile] of [
-    ['dry-run:frontend', 'wrangler.jsonc', 'cloud/workers/frontend/release.env'],
-    ['dry-run:api', 'cloud/workers/api/wrangler.jsonc', 'cloud/workers/api/release.env'],
-  ]) {
-    const { stages, position, options } = deploymentStage(name, scripts);
-    if (name === 'dry-run:frontend') {
-      const prerequisitePosition = stages.indexOf('npm run check:frontend:build');
-      assert.ok(prerequisitePosition >= 0 && prerequisitePosition < position);
-    }
-    assert.equal(options.get('--dry-run'), true);
-    assert.equal(options.get('--config'), config);
-    assert.equal(options.get('--env-file'), envFile);
-    if (name === 'dry-run:api') {
-      const output = options.get('--outfile');
-      assert.ok(typeof output === 'string' && output);
-      const validation = stages.slice(position + 1).find((stage) =>
-        stage.split(/\s+/).includes('scripts/validate-api-bundle.ts'),
-      );
-      assert.deepEqual(validation?.split(/\s+/), [
-        'node', '--experimental-strip-types', 'scripts/validate-api-bundle.ts', output,
-      ]);
-    }
-  }
-}
-
-test('dry runs cannot publish and keep API bundle validation tied to their output', () => {
-  assertDryRunPolicy();
-});
-
-test('release policies reject ignored prerequisite failures and missing checks', () => {
-  for (const [name, prerequisite, policy] of [
-    ['deploy', 'npm run check:frontend:build', assertPublicationPolicy],
-    ['deploy:api', 'npm run check:commerce-ready', assertPublicationPolicy],
-    ['deploy:api:full', 'npm run check:commerce-d1 -- --for-deployment', assertPublicationPolicy],
-    ['dry-run:frontend', 'npm run check:frontend:build', assertDryRunPolicy],
-  ] as const) {
-    for (const replacement of [`${prerequisite} || true`, `${prerequisite}; true`, `${prerequisite} & true`, 'true']) {
-      assert.throws(() => policy({
-        ...packageJson.scripts,
-        [name]: packageJson.scripts[name].replace(prerequisite, replacement),
-      }), assert.AssertionError);
-    }
-  }
-});
-
-test('dry-run policy rejects false, negated, and duplicate flags', () => {
-  for (const name of ['dry-run:frontend', 'dry-run:api']) {
-    for (const replacement of [
-      '', '--dry-run false', '--dry-run=false', '--no-dry-run',
-      '--dry-run --dry-run=false', '--dry-run --no-dry-run', '--dry-run --dry-run',
-      '--dryRun', '--dry-run --dryRun=false', '--dry-run --no-dryRun',
-      '--dry-run -- --no-dry-run',
-    ]) {
-      assert.throws(() => assertDryRunPolicy({
-        ...packageJson.scripts,
-        [name]: packageJson.scripts[name].replace('--dry-run', replacement),
-      }), assert.AssertionError);
-    }
-    assert.doesNotThrow(() => assertDryRunPolicy({
-      ...packageJson.scripts,
-      [name]: packageJson.scripts[name].replace('--dry-run', '--dry-run=true'),
-    }));
-  }
-  assert.throws(() => assertDryRunPolicy({
-    ...packageJson.scripts,
-    'dry-run:frontend': `${packageJson.scripts['dry-run:frontend'].replace('--dry-run ', '')} # --dry-run`,
-  }), assert.AssertionError);
-});
-
-test('release policies reject additional or aliased Wrangler options', () => {
-  for (const [name, policy] of [
-    ['deploy', assertPublicationPolicy],
-    ['deploy:api', assertPublicationPolicy],
-    ['deploy:api:full', assertPublicationPolicy],
-    ['dry-run:frontend', assertDryRunPolicy],
-    ['dry-run:api', assertDryRunPolicy],
-  ] as const) {
-    for (const extra of [
-      '--env-file .env.local', '--env-file=.env.local', '--envFile .env.local',
-      '--config other.jsonc', '-c other.jsonc', '--unknown', '--', '.env.local',
-    ]) {
-      const { stages, position } = deploymentStage(name);
-      stages[position] += ` ${extra}`;
-      assert.throws(() => policy({
-        ...packageJson.scripts,
-        [name]: stages.join(' && '),
-      }), assert.AssertionError);
-    }
-    assert.doesNotThrow(() => policy({
-      ...packageJson.scripts,
-      [name]: packageJson.scripts[name].replace('--env-file ', '--env-file='),
-    }));
-  }
-});
-
-test('API bundle validation must execute the validator against the built output', () => {
-  const invocation = 'node --experimental-strip-types scripts/validate-api-bundle.ts';
-  for (const replacement of [
-    'echo scripts/validate-api-bundle.ts',
-    'node --check scripts/validate-api-bundle.ts',
-    `${invocation} .cache/stale-api.js`,
-  ]) {
-    assert.throws(() => assertDryRunPolicy({
-      ...packageJson.scripts,
-      'dry-run:api': packageJson.scripts['dry-run:api'].replace(invocation, replacement),
-    }), assert.AssertionError);
-  }
-});
-
 test('database migrations retain separate production targets before API publication', () => {
-  requiredChecks('db:migrate:api', ['db:migrate:data', 'db:migrate:ops', 'db:migrate:commerce']);
+  assert.deepEqual(commandStages('db:migrate:api'), ['node scripts/ops/migrateD1.ts all']);
   for (const database of ['data', 'ops', 'commerce']) {
     const stages = commandStages(`db:migrate:${database}`);
     assert.equal(stages.length, 1);
-    const tokens = stages[0].split(/\s+/);
-    assert.deepEqual(tokens.slice(0, 5), ['wrangler', 'd1', 'migrations', 'apply', `mons-shop-${database}`]);
-    const options = wranglerOptions(tokens.slice(5));
-    assert.equal(options.get('--remote'), true);
-    assert.equal(options.get('--config'), 'cloud/workers/api/wrangler.jsonc');
-    assert.equal(options.get('--env-file'), 'cloud/workers/api/release.env');
+    assert.equal(stages[0], `node scripts/ops/migrateD1.ts ${database}`);
   }
 });
 
 test('API Worker binds separate data, ops, and commerce D1 baselines', () => {
-  assert.deepEqual(apiWrangler.d1_databases, [
+  assert.deepEqual(apiWorker.d1_databases, [
     {
       binding: 'DATA_DB',
       database_name: 'mons-shop-data',
       database_id: '4b09f942-b0c6-4a1e-81df-cb802fbf7099',
-      migrations_dir: 'migrations',
     },
     {
       binding: 'OPS_DB',
       database_name: 'mons-shop-ops',
       database_id: '6f8f6e7e-e6b1-4e1d-bd68-ece26fd918d5',
-      migrations_dir: 'ops-migrations',
     },
     {
       binding: 'COMMERCE_DB',
       database_name: 'mons-shop-commerce',
       database_id: 'b9ff0689-3433-47f2-84c1-64677fe85db1',
-      migrations_dir: 'commerce-migrations',
     },
   ]);
 });

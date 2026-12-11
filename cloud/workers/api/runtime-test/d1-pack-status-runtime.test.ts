@@ -1,6 +1,6 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createTestHarness, unstable_splitSqlQuery } from 'wrangler';
 import {
@@ -12,17 +12,12 @@ import {
 import { buildD1SummaryRebuildSql } from '../../../../scripts/shared/d1PackStatusMaintenance.ts';
 
 test('D1 pack-status steady state keeps events, metadata, and rebuilds atomic', async () => {
-  const productionConfig = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const productionConfig = await readApiHarnessConfig();
   const runtimeConfig = {
     ...productionConfig,
     main: resolve('cloud/workers/api/src/index.ts'),
     routes: undefined,
-    d1_databases: productionConfig.d1_databases.map((database: Record<string, unknown>) => ({
-      ...database,
-      migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)),
-    })),
   };
-  delete runtimeConfig.$schema;
   delete runtimeConfig.secrets;
   delete runtimeConfig.services;
   const server = createTestHarness({

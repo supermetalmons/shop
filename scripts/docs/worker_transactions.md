@@ -40,8 +40,8 @@ Call `runWorkerTransaction(operation, options)`. Options are:
 - `write`: defaults to `false`, for read-only preparation and simulation. Set it
   to `true` only for an authorized operation.
 - `root`: optional project root.
-- `cloudflare`: optional `{ accountId, workerName }`; otherwise use the API
-  Worker's Wrangler configuration.
+- `cloudflare`: optional `{ accountId, workerName }`; otherwise read the API
+  Worker identity from the selected checkout's `cloud/workers/api/resources.json`.
 - `signerBinding`: defaults to `COSIGNER_SECRET`.
 
 The default fee cap is 10,000 lamports. The Worker key must be the authority,
@@ -97,8 +97,10 @@ resume the original operation to finish cleanup first. A definitively rejected
 upload that created no version does not block other operations. Temporary signer
 versions cannot serve as restoration sources, and Workers with Durable Object
 bindings are supported only when their existing namespaces are fully identified
-and no migrations or declarative Durable Object exports are pending. The helper
-freezes the active and latest namespace bindings and historical migration tags,
+and no migrations or declarative Durable Object exports are pending. A local
+export requires a namespace binding to the source Worker without an environment
+or dispatch-namespace override. The helper freezes the active and latest
+namespace bindings and historical migration tags,
 checks them before upload, and reports production changes during cleanup. The standalone signer contains
 no Durable Object classes, bindings, exports, or migrations and is never deployed.
 If the source has no Version URL, the helper reads the Worker's enabled preview

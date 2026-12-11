@@ -20,7 +20,9 @@ test('private operator files are denied alongside Vite default sensitive files',
   for (const pattern of defaults.server.fs.deny) assert.ok(config.server?.fs?.deny?.includes(pattern));
   assert.ok(config.server?.fs?.deny?.includes('**/.operations/**'));
   const privateContent = 'synthetic-private-operator-data';
-  const privateFiles = ['.operations/private/nfc.csv', '.env', '.env.local', 'private.pem', '.npmrc', '.yarnrc.yml', '.git/config'];
+  const privateFiles = ['.operations/private/nfc.csv', '.env', '.env.local', 'private.pem', '.npmrc', '.yarnrc.yml', '.git/config',
+    'cloud/workers/api/.dev.vars', 'cloud/workers/api/.dev.vars.development', 'cloud/workers/api/.cloudflare/state/v3/local.sqlite',
+    'cloud/workers/api/.wrangler/state/v3/local.sqlite'];
   for (const name of privateFiles) {
     const filename = join(root, name);
     await mkdir(dirname(filename), { recursive: true });

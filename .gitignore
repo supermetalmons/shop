@@ -28,6 +28,12 @@ dist/
 /output/eggs/
 /output/video-frames/
 .wrangler/
+**/.cloudflare/*
+!cloud/workers/api/.cloudflare/types/
+!cloud/workers/frontend/.cloudflare/types/
+**/.cloudflare/types/*
+!cloud/workers/api/.cloudflare/types/index.d.ts
+!cloud/workers/frontend/.cloudflare/types/index.d.ts
 renderer-samples/
 scripts/collection-files/
 *.tsbuildinfo

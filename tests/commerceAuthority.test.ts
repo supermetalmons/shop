@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -241,8 +241,8 @@ test('commerce authority lease and guarded transition execute against the curren
   }
 });
 
-test('Queue maintenance configuration covers every consumer in configuration order', () => {
-  const config = readCloudflareQueueMaintenanceConfig();
+test('Queue maintenance configuration covers every consumer in configuration order', async () => {
+  const config = await readCloudflareQueueMaintenanceConfig();
   assert.equal(config.accountId, 'e25f90fc073ea309b54b8b5144bf28e0');
   assert.deepEqual(config.queueNames, [
     'mons-shop-notification-emails',
@@ -276,22 +276,16 @@ test('Queue maintenance configuration covers every consumer in configuration ord
   }), /too many/);
 });
 
-test('Queue maintenance configuration accepts JSONC comments and trailing commas', (t) => {
-  const directory = mkdtempSync(join(tmpdir(), 'mons-queue-config-'));
-  t.after(() => rmSync(directory, { force: true, recursive: true }));
-  const configPath = join(directory, 'wrangler.jsonc');
-  writeFileSync(configPath, `{
-    // production account
-    "account_id": "${ACCOUNT_ID}",
-    "queues": {
-      "consumers": [{ "queue": "queue-a" },],
-      "producers": [{ "binding": "QUEUE", "queue": "queue-a" },],
-    },
-  }`);
-  assert.deepEqual(readCloudflareQueueMaintenanceConfig(configPath), {
-    accountId: ACCOUNT_ID,
-    queueNames: ['queue-a'],
-  });
+test('Queue maintenance reads consumers from the requested Cloudflare project', async (t) => {
+  const project = mkdtempSync(join(tmpdir(), 'mons-queue-config-'));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const worker = join(project, 'cloud/workers/api');
+  mkdirSync(worker, { recursive: true });
+  writeFileSync(join(worker, 'cloudflare.config.ts'), `export default {
+    accountId: '${ACCOUNT_ID}',
+    worker: { name: 'fixture', compatibilityDate: '2026-08-08', triggers: [{ type: 'queue', name: 'queue-a' }] },
+  };`);
+  assert.deepEqual(await readCloudflareQueueMaintenanceConfig(project), { accountId: ACCOUNT_ID, queueNames: ['queue-a'] });
 });
 
 test('Cloudflare Queue client lists and patches delivery state without exposing its token', async () => {

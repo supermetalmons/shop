@@ -11,7 +11,7 @@ export function createEthereum111kMaintenanceRunner(
 ) {
   return createD1MaintenanceRunner('commerce', (file, args, options) => {
     try {
-      return executeFile(file, args, { ...options, env: { ...(options.env ?? process.env), WRANGLER_LOG_SANITIZE: 'true' } });
+      return executeFile(file, args, options);
     } catch {
       throw new Error('Ethereum 111k D1 request failed.');
     }

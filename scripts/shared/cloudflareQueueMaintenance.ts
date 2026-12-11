@@ -1,11 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { parseConfigFileTextToJson } from 'typescript';
+import { readApiWorkerConfig } from './workerConfig.ts';
 
 const CLOUDFLARE_API_ORIGIN = 'https://api.cloudflare.com/client/v4';
-const DEFAULT_CONFIG_PATH = fileURLToPath(
-  new URL('../../cloud/workers/api/wrangler.jsonc', import.meta.url),
-);
 const ACCOUNT_ID_PATTERN = /^[0-9a-f]{32}$/i;
 const QUEUE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const QUEUE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -76,20 +71,8 @@ export function parseCloudflareQueueMaintenanceConfig(
   return { accountId: value.account_id, queueNames: consumerNames };
 }
 
-export function readCloudflareQueueMaintenanceConfig(
-  configPath = DEFAULT_CONFIG_PATH,
-): CloudflareQueueMaintenanceConfig {
-  let source: string;
-  try {
-    source = readFileSync(configPath, 'utf8');
-  } catch {
-    return fail('Cloudflare Worker configuration could not be read.');
-  }
-  const parsed = parseConfigFileTextToJson(configPath, source);
-  if (parsed.error || parsed.config === undefined) {
-    return fail('Cloudflare Worker configuration could not be read.');
-  }
-  return parseCloudflareQueueMaintenanceConfig(parsed.config);
+export async function readCloudflareQueueMaintenanceConfig(projectRoot?: string): Promise<CloudflareQueueMaintenanceConfig> {
+  return parseCloudflareQueueMaintenanceConfig(await readApiWorkerConfig(projectRoot));
 }
 
 function queueResource(value: unknown): CloudflareQueueDeliveryState {

@@ -100,7 +100,7 @@ funds-transfer capability.
    the API configuration.
 2. Provision the replacement signing key securely. From the administrator, call
    `setQuoteSigner(address)` and wait for confirmation.
-3. Update the corresponding Worker signer secret using Wrangler's prompt or
+3. Update the corresponding Worker signer secret using the Cloudflare CLI prompt or
    standard input. Never pass its value as a command argument or commit it.
 4. On Sepolia, verify the onchain signer matches the backend key and check
    preparation with a non-broadcast simulation. Re-enable Sepolia admission and
@@ -116,7 +116,7 @@ The API has independent `ETHEREUM_PRE111K_MAINNET_*` and
 `ETHEREUM_PRE111K_SEPOLIA_*` settings: `CONTRACT_ADDRESS`, `DEPLOYMENT_BLOCK`,
 `ENABLED`, `PRICE_WEI`, and `SIGNER_SECRET`. The mainnet `ENABLED` flag is `false`;
 the backend also enforces mainnet closure in code. For Sepolia, set `PRICE_WEI` in
-`cloud/workers/api/wrangler.jsonc` and the matching `INITIAL_PRICE_WEI` in
+`cloud/workers/api/vars.json` and the matching `INITIAL_PRICE_WEI` in
 `src/ethereum/DirectPaymentPage.tsx` to the same canonical unsigned decimal wei
 string for `devnet`. Deploy both the Worker and storefront. The devnet button
 shows that price immediately and updates if status reports a different price.
@@ -131,7 +131,7 @@ has no direct-transfer fallback.
 
 `ETHEREUM_PRE111K_ACCESS_CODES` remains a required Worker secret for Sepolia
 reservations. Its value is a JSON array of nonempty code strings; provision it through
-Wrangler's secret input rather than frontend configuration or source files.
+the Cloudflare CLI secret prompt or standard input.
 The devnet storefront stores the approved code locally, restores
 the reservation UI immediately on reload, revalidates in the background, and
 includes it with every preparation request. The local

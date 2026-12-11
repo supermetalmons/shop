@@ -1,5 +1,5 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import bs58 from 'bs58';
@@ -11,11 +11,9 @@ import { PREORDER_CARD_IDS } from '../../../../shared/preorderCardIds.generated.
 import { recoverPreorder } from '../../../../scripts/ops/recoverPreorder.ts';
 
 test('real D1 atomically claims preorders, fences submission and safely recovers verified outcomes', async (t) => {
-  const production = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const production = await readApiHarnessConfig();
   const runtime = { ...production, main: resolve('cloud/workers/api/src/index.ts'), routes: undefined,
-    d1_databases: production.d1_databases.map((database: Record<string, unknown>) => ({ ...database,
-      migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)) })) };
-  delete runtime.$schema;
+    d1_databases: production.d1_databases };
   delete runtime.secrets;
   delete runtime.services;
   const server = createTestHarness({ root: resolve('.'), workers: [{ config: runtime }] });

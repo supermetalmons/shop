@@ -22,7 +22,7 @@ collection has its own wallet session, ERC721A crates, artwork, and receipt clai
   `scripts/ops/` contains operational utilities.
 
 Server code shares the root dependency graph. Worker bindings, routes, queues,
-schedules, and required secrets are declared in `cloud/workers/api/wrangler.jsonc`.
+schedules, and required secrets are declared in `cloud/workers/api/cloudflare.config.ts`.
 
 ## Local development
 

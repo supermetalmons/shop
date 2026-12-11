@@ -1,5 +1,7 @@
+import type { ApiHarnessEnv } from './harnessEnv.ts';
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -129,16 +131,12 @@ test('native reveal handles concurrent unpacking, publication conflicts and dura
   const rpcAddress = rpc.address();
   assert.ok(rpcAddress && typeof rpcAddress === 'object');
   const directory = await mkdtemp(join(tmpdir(), 'ethereum-reveal-runtime-'));
-  const production = JSON.parse(await readFile(resolve('cloud/workers/api/wrangler.jsonc'), 'utf8'));
+  const production = await readApiHarnessConfig();
   const config = { ...production, ...localEthereumRevealBindings(), main: resolve('cloud/workers/api/src/index.ts'),
     vars: { ...production.vars, ...Object.fromEntries((production.secrets?.required || []).map((name: string) => [name, ''])),
       ETHEREUM_111K_CHAIN_ID: '31337', ETHEREUM_111K_CONTRACT_ADDRESS: CONTRACT, ETHEREUM_111K_DEPLOYMENT_BLOCK: '100',
       ETHEREUM_111K_RPC_URL: `http://127.0.0.1:${rpcAddress.port}`, ETHEREUM_111K_METADATA_BASE_URI: BASE_URI },
-    d1_databases: production.d1_databases.map((database: Record<string, unknown>) => ({
-      ...database, remote: false, migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)),
-    })),
   };
-  delete config.$schema;
   delete config.account_id;
   delete config.routes;
   delete config.secrets;
@@ -148,7 +146,7 @@ test('native reveal handles concurrent unpacking, publication conflicts and dura
   const runtime = createTestHarness({ root: directory, workers: [{ config }] });
   try {
     let apiUrl = (await runtime.listen()).url;
-    const worker = runtime.getWorker<Env>('mons-shop-api');
+    const worker = runtime.getWorker<ApiHarnessEnv>('mons-shop-api');
     for (const binding of ['DATA_DB', 'OPS_DB', 'COMMERCE_DB'] as const) await worker.applyD1Migrations(binding);
     let env = await worker.getEnv();
     const seedStarted = performance.now();

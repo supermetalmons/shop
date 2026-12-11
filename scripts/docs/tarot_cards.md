@@ -785,9 +785,8 @@ by rebind; remove it only as part of verified retirement cleanup.
 
 Use `ETHEREUM_TAROT_PRIVATE_MANIFEST` to point the browser bundle scanner at a
 non-default private manifest; otherwise it scans the default manifest when
-present. `deploy` and `dry-run:frontend` require the manifest through
-`validate:browser-bundle:release`, which validates its configured Sepolia
-contract and 777 unique, ordered IDs and codes before scanning. Ordinary builds
+present. `deploy` and `dry-run:frontend` verify the manifest's configured Sepolia
+contract and 777 unique, ordered IDs and codes before scanning the packaged assets. Ordinary builds
 and local scans keep the manifest optional. Release scans also require its
 fingerprint to match the repository's fixed release pin, regardless of the
 private manifest's location. This comparison is offline; missing or mismatched
@@ -949,7 +948,7 @@ used renderer-generated metadata, and the legacy v1 static metadata cleanup is
 complete.
 
 Use an independent encrypted Tarot authorization keystore, with its password in
-Keychain, and provision `ETHEREUM_TAROT_SEPOLIA_SIGNER_SECRET` through Wrangler's
+Keychain, and provision `ETHEREUM_TAROT_SEPOLIA_SIGNER_SECRET` through the Cloudflare CLI's
 standard input. Never pass signer keys or passwords as command arguments. The
 existing Sepolia deployment wallet is the administrator; do not reuse a 111K
 authorization signer. Configure the API's `ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS`,

@@ -621,7 +621,7 @@ test('paused reset cannot delete native rows belonging to another contract', asy
 });
 
 
-test('private row values stay out of Wrangler arguments, logs, and failure errors', async context => {
+test('private row values stay out of cf arguments, logs, and failure errors', async context => {
   const h = fixture(context);
   seed(h);
   const resetPlan = await plan(h);

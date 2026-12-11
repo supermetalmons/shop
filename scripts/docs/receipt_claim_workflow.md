@@ -61,7 +61,7 @@ completed-claim enrichment, without replacing native `fetch` with a Node mock.
 
 ## Disable or roll back
 
-Deploy the compatible Worker with `--var STRIPE_RECEIPT_CLAIM_ADMISSION_ENABLED:false` first. Keep the Workflow class, binding, status routes, and scheduled recovery deployed until accepted operations settle. Do not roll back to code that resumes synchronous transfer execution for claims already owned by a Workflow. Retain the additive indexes and operation journals. Restore the compatible frontend or disable new starts while investigating; do not reset an operation's recipient or generation manually.
+Set `STRIPE_RECEIPT_CLAIM_ADMISSION_ENABLED` to `"false"` in `cloud/workers/api/vars.json` and deploy the compatible Worker with `npm run deploy:api`. Keep the Workflow class, binding, status routes, and scheduled recovery deployed until accepted operations settle. Do not roll back to code that resumes synchronous transfer execution for claims already owned by a Workflow. Retain the additive indexes and operation journals. Restore the compatible frontend or disable new starts while investigating; do not reset an operation's recipient or generation manually.
 
 ## Validation before deployment
 

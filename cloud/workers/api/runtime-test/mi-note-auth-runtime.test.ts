@@ -1,5 +1,5 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { secp256k1 } from '@noble/curves/secp256k1';
@@ -12,13 +12,11 @@ import {
 } from '../../../../shared/miNoteAuth.ts';
 
 test('Mi Note verification signs, consumes, scopes, and revokes proofs in workerd', { timeout: 60_000 }, async () => {
-  const config = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
-  config.main = resolve('cloud/workers/api/src/index.ts');
-  config.d1_databases = config.d1_databases.map((database: Record<string, unknown>) => ({
-    ...database, migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)),
-  }));
+  const production = await readApiHarnessConfig();
+  const config = {
+    ...production, main: resolve('cloud/workers/api/src/index.ts'),
+  };
   delete config.routes;
-  delete config.$schema;
   delete config.secrets;
   delete config.services;
   const server = createTestHarness({ root: resolve('.'), workers: [{ config }] });

@@ -1,5 +1,7 @@
+import type { ApiHarnessEnv } from './harnessEnv.ts';
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createTestHarness } from 'wrangler';
@@ -13,18 +15,14 @@ export async function runEthereumRevealE2E(input: {
   root: string; rpcUrl: string; contractAddress: string; deploymentBlock: number; metadataBaseUri: string; buyer: string;
   rpc: <T>(method: string, params?: unknown[]) => Promise<T>;
 }) {
-  const production = JSON.parse(await readFile(resolve(input.root, 'cloud/workers/api/wrangler.jsonc'), 'utf8'));
+  const production = await readApiHarnessConfig(input.root);
   const emptySecrets = Object.fromEntries((production.secrets?.required || []).map((name: string) => [name, '']));
   const config = {
     ...production, ...localEthereumRevealBindings(), main: resolve(input.root, 'cloud/workers/api/src/index.ts'),
     vars: { ...production.vars, ...emptySecrets, ETHEREUM_111K_CHAIN_ID: '31337',
       ETHEREUM_111K_CONTRACT_ADDRESS: input.contractAddress, ETHEREUM_111K_RPC_URL: input.rpcUrl,
       ETHEREUM_111K_DEPLOYMENT_BLOCK: String(input.deploymentBlock), ETHEREUM_111K_METADATA_BASE_URI: input.metadataBaseUri },
-    d1_databases: production.d1_databases.map((database: Record<string, unknown>) => ({
-      ...database, remote: false, migrations_dir: resolve(input.root, 'cloud/workers/api', String(database.migrations_dir)),
-    })),
   };
-  delete config.$schema;
   delete config.account_id;
   delete config.routes;
   delete config.secrets;
@@ -36,7 +34,7 @@ export async function runEthereumRevealE2E(input: {
   globalThis.fetch = withRevealTraitFixture(originalFetch);
   try {
     await runtime.listen();
-    const worker = runtime.getWorker<Env>('mons-shop-api');
+    const worker = runtime.getWorker<ApiHarnessEnv>('mons-shop-api');
     for (const binding of ['DATA_DB', 'OPS_DB', 'COMMERCE_DB'] as const) await worker.applyD1Migrations(binding);
     const env = await worker.getEnv();
     const deployment = await initializeLocalEthereumReveal(env, input);

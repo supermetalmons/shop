@@ -1,5 +1,5 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { createCommerceD1 } from '../test/commerceD1Harness.ts';
@@ -260,17 +260,12 @@ async function assertAtomicWalletSessionPersistence(db: D1Database): Promise<voi
 }
 
 test('ops D1 migrations preserve historical controls and receipt-transfer limits', async () => {
-  const productionConfig = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const productionConfig = await readApiHarnessConfig();
   const runtimeConfig = {
     ...productionConfig,
     main: resolve('cloud/workers/api/src/index.ts'),
     routes: undefined,
-    d1_databases: productionConfig.d1_databases.map((database: Record<string, unknown>) => ({
-      ...database,
-      migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)),
-    })),
   };
-  delete runtimeConfig.$schema;
   delete runtimeConfig.secrets;
   delete runtimeConfig.services;
   const server = createTestHarness({

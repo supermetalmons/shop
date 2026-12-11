@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import {test} from 'node:test';
 import {mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {PassThrough} from 'node:stream';
 import {keccak256, parseTransaction, toHex} from 'viem';
 import {privateKeyToAccount} from 'viem/accounts';
 import {encryptAllocatorKey, withPasswordDescriptor} from './allocator.mjs';
@@ -231,7 +233,7 @@ test('mainnet funding resumes only the original recipient, amount, target and fe
   assert.deepEqual([f.state.signed, f.state.broadcasts], [1, 1]);
 });
 
-test('mainnet secret provisioning uses a temporary password descriptor and only stdin for the one key', t => {
+test('mainnet secret provisioning uses a temporary password descriptor and only stdin for the one key', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'dmx-mainnet-allocator-test-'));
   t.after(() => rmSync(directory, {recursive: true, force: true}));
   const password = Buffer.from('local-mainnet-allocator-test-password');
@@ -240,32 +242,29 @@ test('mainnet secret provisioning uses a temporary password descriptor and only 
   writeFileSync(keystore, JSON.stringify(encryptAllocatorKey(secret, password)), {mode: 0o600});
   const unlock = run => withPasswordDescriptor(directory, password, run);
   let calls = 0;
-  let payload;
-  const stdout = Buffer.from('fake output');
-  const stderr = Buffer.from('fake error');
-  const execute = (_command, args, options) => {
+  const start = (_command, args, {env, stdio}) => {
     calls++;
-    assert.ok(args.includes('bulk'));
+    assert.deepEqual(args.slice(1), ['workers', 'secrets', 'update', 'ETHEREUM_DMX_MAINNET_ALLOCATOR_SECRET', '--worker', 'mons-shop-api', '--type', 'secret_text']);
     assert.ok(args.every(value => !value.includes(key) && !value.includes(password.toString())));
-    assert.deepEqual(options.stdio, ['pipe', 'pipe', 'pipe']);
-    assert.deepEqual(JSON.parse(options.input.toString()), {ETHEREUM_DMX_MAINNET_ALLOCATOR_SECRET: key});
+    assert.equal(env.CI, 'true');
+    assert.deepEqual(stdio, ['pipe', 'ignore', 'ignore']);
     assert.deepEqual(readdirSync(directory), ['test-keystore.json']);
-    payload = options.input;
-    return {status: 0, stdout, stderr};
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdin.on('data', input => assert.equal(input.toString(), key));
+    child.stdin.on('end', () => child.emit('close', 0, null));
+    return child;
   };
   try {
-    assert.deepEqual(provisionMainnetAllocator({address: admin, keystore}, execute, unlock),
+    assert.deepEqual(await provisionMainnetAllocator({address: admin, keystore}, start, unlock),
       {address: admin, secretName: 'ETHEREUM_DMX_MAINNET_ALLOCATOR_SECRET', provisioned: true});
     assert.equal(calls, 1);
-    assert.ok(payload.every(byte => byte === 0));
-    assert.ok(stdout.every(byte => byte === 0));
-    assert.ok(stderr.every(byte => byte === 0));
     assert.deepEqual(readdirSync(directory), ['test-keystore.json']);
-    assert.throws(() => provisionMainnetAllocator({address: recipient, keystore}, execute, unlock));
+    await assert.rejects(provisionMainnetAllocator({address: recipient, keystore}, start, unlock));
     assert.equal(calls, 1);
     const link = join(directory, 'linked-keystore');
     symlinkSync(keystore, link);
-    assert.throws(() => provisionMainnetAllocator({address: admin, keystore: link}, execute, unlock), /Unsafe/);
+    await assert.rejects(provisionMainnetAllocator({address: admin, keystore: link}, start, unlock), /Unsafe/);
     assert.equal(calls, 1);
   } finally {secret.fill(0); password.fill(0);}
 });

@@ -220,10 +220,10 @@ test('D1 integrity reads all checks in one command without changing the report',
         VALUES (${columns.map(() => '?').join(', ')})`).run(...Object.values(summary) as Array<string | number | null>);
     }
     let calls = 0;
-    const runner = createD1MaintenanceRunner('data', (_file, args) => {
+    const runner = createD1MaintenanceRunner('data', (_file, args, options) => {
       calls += 1;
       assert.equal(args.includes('--file'), false);
-      const statements = unstable_splitSqlQuery(args[args.indexOf('--command') + 1]);
+      const statements = unstable_splitSqlQuery(String(options.input));
       assert.equal(statements.length, 8);
       return JSON.stringify(statements.map((sql) => ({ success: true, results: database.prepare(sql).all() })));
     });

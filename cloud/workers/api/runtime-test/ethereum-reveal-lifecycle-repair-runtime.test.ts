@@ -1,5 +1,7 @@
+import type { ApiHarnessEnv } from './harnessEnv.ts';
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -63,22 +65,20 @@ test('native lifecycle repair upgrades deployed watches, orphan deadlines and st
   const address = rpc.address();
   assert.ok(address && typeof address === 'object');
   const directory = await mkdtemp(join(tmpdir(), 'reveal-lifecycle-repair-runtime-'));
-  const production = JSON.parse(await readFile(resolve('cloud/workers/api/wrangler.jsonc'), 'utf8'));
+  const production = await readApiHarnessConfig();
   const config = { ...production, ...localEthereumRevealBindings(), main: resolve('cloud/workers/api/src/index.ts'),
     vars: { ...production.vars, ...Object.fromEntries((production.secrets?.required || []).map((name: string) => [name, ''])),
       ETHEREUM_111K_CHAIN_ID: '31337', ETHEREUM_111K_CONTRACT_ADDRESS: CONTRACT, ETHEREUM_111K_DEPLOYMENT_BLOCK: '100',
       ETHEREUM_111K_RPC_URL: `http://127.0.0.1:${address.port}`, ETHEREUM_111K_METADATA_BASE_URI: BASE_URI },
-    d1_databases: production.d1_databases.map((database: Record<string, unknown>) => ({ ...database, remote: false,
-      migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)) })),
   };
-  delete config.$schema; delete config.account_id; delete config.routes; delete config.secrets;
+  delete config.account_id; delete config.routes; delete config.secrets;
   process.env.CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV = 'false';
   process.env.CLOUDFLARE_INCLUDE_PROCESS_ENV = 'false';
   t.mock.method(globalThis, 'fetch', withRevealTraitFixture(fetch, () => new Response(null, { status: 503 })));
   const runtime = createTestHarness({ root: directory, workers: [{ config }] });
   try {
     await runtime.listen();
-    const worker = runtime.getWorker<Env>('mons-shop-api');
+    const worker = runtime.getWorker<ApiHarnessEnv>('mons-shop-api');
     for (const binding of ['DATA_DB', 'OPS_DB', 'COMMERCE_DB'] as const) await worker.applyD1Migrations(binding);
     let env = await worker.getEnv();
     const deployment = await initializeLocalEthereumReveal(env, { contractAddress: CONTRACT, metadataBaseUri: BASE_URI, deploymentBlock: 100 });

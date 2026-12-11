@@ -2,6 +2,7 @@ import { defineConfig, loadEnv, type Plugin, type UserConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
+import { privateFilePatterns } from './scripts/shared/viteFileAccess.ts';
 import { normalizeMonsApiOrigin } from './src/lib/monsApiOrigin.ts';
 
 function inlineNfcScan(): Plugin {
@@ -108,9 +109,7 @@ export function createViteConfig(
     server: {
       port: 5173,
       allowedHosts: ['.trycloudflare.com'],
-      fs: {
-        deny: ['.env', '.env.*', '*.{crt,pem,key,p12,pfx,cer,der}', '.npmrc', '.yarnrc.yml', '**/.git/**', '**/.operations/**'],
-      },
+      fs: { deny: privateFilePatterns },
       proxy: {
         '/api': {
           target: settings.apiOrigin,

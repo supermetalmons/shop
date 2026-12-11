@@ -1,3 +1,5 @@
+import type { ApiHarnessEnv } from './harnessEnv.ts';
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -104,7 +106,7 @@ test('native mainnet reveal shares expiring budget permits and preserves provide
       return Response.json(await object.revealTransaction(deployment, body.transactionHash, true));
     } };
   `);
-  const production = JSON.parse(await readFile('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const production = await readApiHarnessConfig();
   const classes = ['EthereumRevealObject', 'EthereumRevealVerifierObject', 'EthereumRevealPublisherObject', 'EthereumProviderBudgetObject', 'EthereumPublicReadCacheObject'];
   const bindings = ['ETHEREUM_REVEAL', 'ETHEREUM_REVEAL_VERIFIER', 'ETHEREUM_REVEAL_PUBLISHER', 'ETHEREUM_PROVIDER_BUDGET', 'ETHEREUM_PUBLIC_READ_CACHE'];
   process.env.CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV = 'false';
@@ -139,7 +141,7 @@ test('native mainnet reveal shares expiring budget permits and preserves provide
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: await request.text(), signal: request.signal,
       });
     });
-    const worker = runtime.getWorker<Env>('ethereum-reveal-provider-runtime');
+    const worker = runtime.getWorker<ApiHarnessEnv>('ethereum-reveal-provider-runtime');
     await worker.applyD1Migrations('OPS_DB');
     let env = await worker.getEnv();
     const templateJson = JSON.stringify(JSON.parse(await readFile('scripts/ethereum-metadata/templates/artwork.json', 'utf8')));

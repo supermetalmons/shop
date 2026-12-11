@@ -1,3 +1,4 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -26,18 +27,14 @@ async function activateEthereumControl(db: D1Database, contract: string): Promis
     .bind(contract, Date.now()).run();
 }
 
-function ethereumRuntime() {
-  const production = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+async function ethereumRuntime() {
+  const production = await readApiHarnessConfig();
   const config = {
     ...production, main: resolve('cloud/workers/api/src/index.ts'), routes: undefined,
-    d1_databases: production.d1_databases.map((database: Record<string, unknown>) => ({
-      ...database, remote: false, migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)),
-    })),
     vars: { ...production.vars, ETHEREUM_111K_CHAIN_ID: '11155111', ETHEREUM_111K_CONTRACT_ADDRESS: '',
       ETHEREUM_111K_DEPLOYMENT_BLOCK: '0',
       ETHEREUM_111K_RPC_URL: '', ALCHEMY_MI_NOTE_API_KEY: '' },
   };
-  delete config.$schema;
   delete config.secrets;
   delete config.services;
   return createTestHarness({ root: resolve('.'), workers: [{ config }] });
@@ -87,15 +84,13 @@ export default {
   },
 };
 `, 'utf8');
-  const production = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const production = await readApiHarnessConfig();
   const contract = '0x1111111111111111111111111111111111111111';
   const server = createTestHarness({ root: resolve('.'), workers: [{ config: {
     name: 'ethereum-default-fetch-runtime', main: fixturePath,
     compatibility_date: production.compatibility_date, compatibility_flags: production.compatibility_flags,
-    d1_databases: production.d1_databases.filter((database: Record<string, unknown>) =>
-      database.binding === 'OPS_DB' || database.binding === 'COMMERCE_DB').map((database: Record<string, unknown>) => ({
-      ...database, remote: false, migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)),
-    })),
+    d1_databases: production.d1_databases.filter((database) =>
+      database.binding === 'OPS_DB' || database.binding === 'COMMERCE_DB'),
     vars: { ETHEREUM_111K_CHAIN_ID: '31337', ETHEREUM_111K_CONTRACT_ADDRESS: contract,
       ETHEREUM_111K_RPC_URL: `http://127.0.0.1:${address.port}`, ETHEREUM_111K_DEPLOYMENT_BLOCK: '100' },
   } }] });
@@ -138,7 +133,7 @@ export default {
 });
 
 test('native Worker routes preserve Ethereum CORS, atomic D1 sessions and encrypted address isolation', async () => {
-  const server = ethereumRuntime();
+  const server = await ethereumRuntime();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -231,7 +226,7 @@ test('native Worker routes preserve Ethereum CORS, atomic D1 sessions and encryp
 });
 
 test('native VVV relic reads resolve registered mainnet scope with the storefront disabled', async (context) => {
-  const production = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const production = await readApiHarnessConfig();
   const directory = await mkdtemp(join(tmpdir(), '111k-relics-runtime-'));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const fixturePath = join(directory, 'worker.mjs');
@@ -281,9 +276,7 @@ export default {
   const server = createTestHarness({ root: resolve('.'), workers: [{ config: {
     name: 'ethereum-relics-runtime', main: fixturePath,
     compatibility_date: production.compatibility_date, compatibility_flags: production.compatibility_flags,
-    d1_databases: production.d1_databases.filter((database: Record<string, unknown>) => database.binding === 'OPS_DB')
-      .map((database: Record<string, unknown>) => ({ ...database, remote: false,
-        migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)) })),
+    d1_databases: production.d1_databases.filter(database => database.binding === 'OPS_DB'),
     vars: { ETHEREUM_111K_CHAIN_ID: '11155111', ETHEREUM_111K_CONTRACT_ADDRESS: '', ALCHEMY_MI_NOTE_API_KEY: 'runtime-key' },
   } }] });
   context.after(() => server.close());
@@ -331,7 +324,7 @@ export default {
 });
 
 test('native Worker contract batches consume synthetic metadata for a full 311-item confirmation and reject a changed snapshot', async () => {
-  const production = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const production = await readApiHarnessConfig();
   const directory = await mkdtemp(join(tmpdir(), '111k-read-runtime-'));
   const fixturePath = join(directory, 'worker.mjs');
   await writeFile(fixturePath, `
@@ -398,9 +391,7 @@ export default {
   const server = createTestHarness({ root: resolve('.'), workers: [{ config: {
     name: 'ethereum-read-runtime', main: fixturePath,
     compatibility_date: production.compatibility_date, compatibility_flags: production.compatibility_flags,
-    d1_databases: production.d1_databases.filter((database: Record<string, unknown>) => database.binding === 'OPS_DB')
-      .map((database: Record<string, unknown>) => ({ ...database, remote: false,
-        migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)) })),
+    d1_databases: production.d1_databases.filter(database => database.binding === 'OPS_DB'),
     vars: { ETHEREUM_111K_CHAIN_ID: '31337', ETHEREUM_111K_CONTRACT_ADDRESS: '0x1111111111111111111111111111111111111111',
       ETHEREUM_111K_RPC_URL: 'http://127.0.0.1:8545', ETHEREUM_111K_DEPLOYMENT_BLOCK: '0',
       ETHEREUM_111K_METADATA_BASE_URI: 'https://cdn.mons.shop/111k-sepolia/' },
@@ -439,7 +430,7 @@ export default {
 });
 
 test('native D1 rejects stale Ethereum state inside the document commit', async () => {
-  const server = ethereumRuntime();
+  const server = await ethereumRuntime();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -509,7 +500,7 @@ test('native D1 rejects stale Ethereum state inside the document commit', async 
 });
 
 test('native Ethereum reconciliation reads only eligible rows in oldest-first order', async () => {
-  const server = ethereumRuntime();
+  const server = await ethereumRuntime();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');

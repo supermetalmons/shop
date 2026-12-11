@@ -335,6 +335,42 @@ test('an earlier operation signer cannot become another operation active or late
   }
 });
 
+test('declarative Durable Object exports pin the settled class, storage, and namespace in each version', async () => {
+  const bindings = [...snapshot.secretNames.map(name => ({ name, type: 'secret_text' })), resolvedDurableObject];
+  const exports = { State: { type: 'durable-object', state: 'created', storage: 'sqlite' } };
+  const source = sourceMetadata(SOURCE, { exports, bindings });
+  const api = client((url, init) => {
+    assert.notEqual(init.method, 'POST');
+    return url.pathname.endsWith('/deployments') ? deployed() : envelope(source);
+  });
+  const captured = await api.snapshot();
+  const expected = { bindings: [resolvedDurableObject], migrationTag: '', exports };
+  assert.deepEqual(captured.durableObjects, expected);
+  assert.deepEqual(captured.latestDurableObjects, expected);
+  exports.State.storage = 'legacy-kv';
+  await assert.rejects(api.assertUnchanged(captured), /Durable Object/);
+});
+
+test('a same-named Worker binding proves a local export only in the source scope', async () => {
+  const binding = { ...resolvedDurableObject, script_name: target.workerName };
+  const exports = { State: { type: 'durable-object', storage: 'sqlite' } };
+  const secret = { name: 'COSIGNER_SECRET', type: 'secret_text' };
+  const local = sourceMetadata(SOURCE, { exports, bindings: [secret, binding] });
+  const captured = await guardedSources(local, local).api.snapshot();
+  assert.deepEqual(captured.durableObjects?.bindings, [binding]);
+
+  for (const scope of [{ environment: 'staging' }, { dispatch_namespace: 'tenant' }]) {
+    const scoped = sourceMetadata(SOURCE, { exports, bindings: [secret, { ...binding, ...scope }] });
+    for (const [active, latest] of [[scoped, local], [local, scoped]]) {
+      const fixture = guardedSources(active, latest);
+      await assert.rejects(fixture.api.snapshot(), /Durable Object lifecycle/);
+      await assert.rejects(fixture.api.upload({ snapshot: captured, operationId: OPERATION, bundle: 'export default {};',
+        onUploadChange: () => assert.fail('A scoped binding must fail before the upload marker.') }), /Durable Object lifecycle/);
+      assert.equal(fixture.posts(), 0);
+    }
+  }
+});
+
 test('active and staged Durable Object lifecycle metadata blocks signing before upload', async () => {
   const unsupported: Record<string, unknown>[] = [
     { migrations: { old_tag: 'v1', new_tag: 'v2', deleted_classes: ['OldState'] } },
@@ -343,6 +379,10 @@ test('active and staged Durable Object lifecycle metadata blocks signing before 
     { migrations: null }, { migrations: [] }, { migrations: 'v2' },
     { migration_tag: null }, { migration_tag: 2 },
     { exports: { State: { type: 'durable-object', storage: 'sqlite' } } },
+    { exports: { State: { type: 'durable-object', storage: 'sqlite' } },
+      bindings: [{ ...resolvedDurableObject, script_name: 'different-worker' }] },
+    { exports: { State: { type: 'durable-object', state: 'expecting-transfer', storage: 'sqlite' } }, bindings: [resolvedDurableObject] },
+    { exports: { State: { type: 'durable-object', storage: 'unknown' } }, bindings: [resolvedDurableObject] },
     { exports: { State: { type: 'durable_object', state: 'deleted' } } },
     { exports: { State: { type: 'worker', state: 'deleted' } } },
     { exports: { State: { type: 'worker', renamed_to: 'NewState' } } },

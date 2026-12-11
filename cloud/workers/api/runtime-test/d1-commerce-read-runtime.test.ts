@@ -1,3 +1,4 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import { createDeliveryRecoveryRecord } from '../../../../shared/deliveryRecoveryState.ts';
 import { deliveryRecoveryWriteStatement } from '../src/deliveryRecoveryPersistence.ts';
 import type { NotificationOutboxFamily } from '../../../../shared/notificationOutbox.ts';
@@ -6,7 +7,7 @@ import { notificationOutboxWriteStatement } from '../src/notificationOutboxRepos
 import { createNotificationEmailJobV1 } from '../../../../shared/notificationEmailJob.ts';
 import { packStatusOutboxInsertStatement } from '../src/packStatusOutboxRepository.ts';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -123,19 +124,18 @@ test('document-path migration backfills a populated Commerce D1 in the real runt
     );
   }
 
-  const productionConfig = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const productionConfig = await readApiHarnessConfig();
   const runtimeConfig = {
     ...productionConfig,
     main: resolve('cloud/workers/api/src/index.ts'),
     routes: undefined,
-    d1_databases: productionConfig.d1_databases.map((database: Record<string, unknown>) => ({
+    d1_databases: productionConfig.d1_databases.map(database => ({
       ...database,
       migrations_dir: database.binding === 'COMMERCE_DB'
         ? migrationDirectory
-        : resolve('cloud/workers/api', String(database.migrations_dir)),
+        : database.migrations_dir,
     })),
   };
-  delete runtimeConfig.$schema;
   delete runtimeConfig.secrets;
   delete runtimeConfig.services;
   const server = createTestHarness({
@@ -208,15 +208,14 @@ test('registered delivery configuration migration requires the old scope reset i
   for (const name of readdirSync(migrationsRoot).filter(name => name.endsWith('.sql') && name < '0047_')) {
     copyFileSync(join(migrationsRoot, name), join(migrationDirectory, name));
   }
-  const productionConfig = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const productionConfig = await readApiHarnessConfig();
   const runtimeConfig = {
     ...productionConfig, main: resolve('cloud/workers/api/src/index.ts'), routes: undefined,
-    d1_databases: productionConfig.d1_databases.map((database: Record<string, unknown>) => ({
-      ...database, remote: false, migrations_dir: database.binding === 'COMMERCE_DB'
-        ? migrationDirectory : resolve('cloud/workers/api', String(database.migrations_dir)),
+    d1_databases: productionConfig.d1_databases.map(database => ({
+      ...database, migrations_dir: database.binding === 'COMMERCE_DB'
+        ? migrationDirectory : database.migrations_dir,
     })),
   };
-  delete runtimeConfig.$schema;
   delete runtimeConfig.secrets;
   delete runtimeConfig.services;
   const server = createTestHarness({ root: resolve('.'), workers: [{ config: runtimeConfig }] });
@@ -289,17 +288,12 @@ test('registered delivery configuration migration requires the old scope reset i
 });
 
 test('commerce repository reads and transaction guards run through the real D1 runtime', async (context) => {
-  const productionConfig = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const productionConfig = await readApiHarnessConfig();
   const runtimeConfig = {
     ...productionConfig,
     main: resolve('cloud/workers/api/src/index.ts'),
     routes: undefined,
-    d1_databases: productionConfig.d1_databases.map((database: Record<string, unknown>) => ({
-      ...database,
-      migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)),
-    })),
   };
-  delete runtimeConfig.$schema;
   delete runtimeConfig.secrets;
   delete runtimeConfig.services;
   const server = createTestHarness({

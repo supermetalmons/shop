@@ -1,3 +1,4 @@
+import { readApiIdentity } from '../shared/workerConfig.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -167,10 +168,10 @@ export async function createReceiptMetadataStorage(options: ReadDependencies & {
       if (environment[key] === undefined && values[key] !== undefined) environment[key] = values[key];
     }
   }
-  const config = JSON.parse(await readFile(resolve(directory, 'cloud/workers/api/wrangler.jsonc'), 'utf8')) as { account_id: string };
-  const account = environment.CLOUDFLARE_ACCOUNT_ID ?? config.account_id;
-  assert.equal(account, config.account_id, 'Receipt R2 account differs from the repository configuration');
-  assert.match(account, /^[a-f0-9]{32}$/);
+  const { accountId } = await readApiIdentity(directory);
+  const account = environment.CLOUDFLARE_ACCOUNT_ID ?? accountId;
+  assert.equal(account, accountId, 'Receipt R2 account differs from the repository configuration');
+  assert.ok(account && /^[a-f0-9]{32}$/.test(account));
   const endpoint = `https://${account}.r2.cloudflarestorage.com`;
   assert.ok(environment.R2_ENDPOINT === undefined || new URL(environment.R2_ENDPOINT).href === `${endpoint}/`, 'Unexpected R2 endpoint');
   assert.ok(environment.R2_BUCKET === undefined || environment.R2_BUCKET === bucket, 'Unexpected receipt metadata bucket');

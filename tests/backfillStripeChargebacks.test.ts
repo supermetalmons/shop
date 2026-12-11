@@ -1,3 +1,4 @@
+import { readApiWorkerConfig } from '../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
 import { required } from './helpers/required.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -407,7 +408,7 @@ test('Cloudflare maintenance fixes the named service configuration and disposes 
   const option = options[0] as { configPath: string; envFiles: string[]; persist: boolean; remoteBindings: boolean };
   assert.deepEqual({ ...option, configPath: '<pinned>' }, { configPath: '<pinned>', envFiles: [], persist: false, remoteBindings: true });
   const config = JSON.parse(readFileSync(option.configPath, 'utf8'));
-  const production = JSON.parse(readFileSync(new URL('../cloud/workers/api/wrangler.jsonc', import.meta.url), 'utf8'));
+  const production = await readApiWorkerConfig();
   assert.equal(config.account_id, production.account_id);
   assert.equal(config.name, 'mons-shop-chargeback-operator');
   assert.equal(config.compatibility_date, production.compatibility_date);

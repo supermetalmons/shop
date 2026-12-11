@@ -1,5 +1,6 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -15,7 +16,7 @@ const BOOTSTRAP_CARD_IDS = [
 
 test('real D1 upgrades populated preorder claims to the catalog atomically', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'shop-preorder-catalog-runtime-'));
-  const production = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const production = await readApiHarnessConfig();
   const migrations = readCommerceMigrations();
   for (const migration of migrations.slice(0, 31)) {
     copyFileSync(join(DEFAULT_COMMERCE_MIGRATIONS_DIRECTORY, migration.name), join(directory, migration.name));
@@ -23,10 +24,9 @@ test('real D1 upgrades populated preorder claims to the catalog atomically', asy
   const runtime = {
     ...production,
     main: resolve('cloud/workers/api/src/index.ts'), routes: undefined,
-    d1_databases: production.d1_databases.map((database: Record<string, unknown>) => ({ ...database,
-      migrations_dir: database.binding === 'COMMERCE_DB' ? directory : resolve('cloud/workers/api', String(database.migrations_dir)) })),
+    d1_databases: production.d1_databases.map(database => ({ ...database,
+      migrations_dir: database.binding === 'COMMERCE_DB' ? directory : database.migrations_dir })),
   };
-  delete runtime.$schema;
   delete runtime.secrets;
   delete runtime.services;
   const server = createTestHarness({ root: resolve('.'), workers: [{ config: runtime }] });

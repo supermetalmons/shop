@@ -1,12 +1,13 @@
 import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
+import { databases } from '../../cloud/workers/api/resources.ts';
+import { createOperatorDirectory, operatorEnvironment, wranglerOperatorArgs } from './cloudflareCli.ts';
 
 type D1MaintenanceRow = Record<string, unknown>;
-type D1MaintenanceDatabase = 'data' | 'ops' | 'commerce';
+type D1MaintenanceDatabase = keyof typeof databases;
 type ExecuteFile = (
   file: string,
   args: string[],
@@ -18,14 +19,12 @@ export type D1MaintenanceQueryBatch = <Key extends string>(
 ) => Record<Key, D1MaintenanceRow[]>;
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const wranglerBinary = resolve(
-  repoRoot,
-  'node_modules',
-  '.bin',
-  process.platform === 'win32' ? 'wrangler.cmd' : 'wrangler',
-);
-const wranglerCommandInput = fileURLToPath(new URL('./d1CommandInput.cjs', import.meta.url));
-const require = createRequire(import.meta.url);
+const operatorParentArgs = ['--require', fileURLToPath(new URL('./operatorParent.cjs', import.meta.url))];
+const queryScript = fileURLToPath(new URL('./d1Query.mjs', import.meta.url));
+
+export function d1QueryArguments(database: D1MaintenanceDatabase): string[] {
+  return ['--no-warnings', ...operatorParentArgs, queryScript, databases[database].id];
+}
 
 export function loadD1Credentials(directory = repoRoot, environment: NodeJS.ProcessEnv = process.env): void {
   for (const name of ['.env.local', '.env']) {
@@ -45,24 +44,23 @@ export function createD1MaintenanceRunner(
   const label = database === 'data' ? 'D1' : database === 'ops' ? 'Ops D1' : 'Commerce D1';
   const commerce = database === 'commerce';
 
-  function execute(inputFlag: '--command' | '--file', input: string): D1MaintenanceRow[][] {
+  function execute(inputFlag: '--sql' | '--file', input: string): D1MaintenanceRow[][] {
     let output: string;
+    const fileImport = inputFlag === '--file';
+    const args = fileImport
+      ? ['--no-warnings', ...operatorParentArgs, fileURLToPath(import.meta.resolve('wrangler')), 'd1', 'execute', databases[database].id,
+          '--remote', '--file', resolve(repoRoot, input), ...wranglerOperatorArgs, '--json']
+      : d1QueryArguments(database);
+    const env = operatorEnvironment(process.env, fileImport ? 'wrangler' : 'cf');
+    using directory = createOperatorDirectory();
     try {
-      const useStdin = inputFlag === '--command' && Buffer.byteLength(input, 'utf8') >= 16_000;
-      const args = [
-        'd1', 'execute', `mons-shop-${database}`, '--remote', inputFlag, useStdin ? 'MONS_D1_SQL_STDIN' : input,
-        '--config', 'cloud/workers/api/wrangler.jsonc',
-        '--env-file', 'cloud/workers/api/release.env',
-        '--json',
-      ];
-      output = executeFile(useStdin ? process.execPath : wranglerBinary, useStdin
-        ? ['--no-warnings', '--require', wranglerCommandInput, require.resolve('wrangler'), ...args] : args, {
-        cwd: repoRoot,
+      output = executeFile(process.execPath, args, {
+        cwd: directory.path,
         encoding: 'utf8',
-        env: process.env,
+        env,
         maxBuffer: (commerce ? 64 : 32) * 1024 * 1024,
-        stdio: [useStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-        ...(useStdin ? { input } : {}),
+        stdio: [fileImport ? 'ignore' : 'pipe', 'pipe', 'pipe', 'pipe'],
+        ...(!fileImport && { input }),
         timeout: 10 * 60_000,
       }).trim();
     } catch (error) {
@@ -75,11 +73,11 @@ export function createD1MaintenanceRunner(
             .filter(Boolean)
             .join('\n')
         : '';
-      throw new Error(detail || `Wrangler ${label} command failed.`);
+      throw new Error(detail || `${label} command failed.`);
     }
     let parsed: unknown;
     try {
-      const jsonStart = commerce ? output.indexOf('[') : -1;
+      const jsonStart = fileImport && commerce ? output.indexOf('[') : -1;
       parsed = JSON.parse(jsonStart >= 0 ? output.slice(jsonStart) : output);
     } catch {
       throw new Error(`${label} returned invalid JSON.`);
@@ -99,7 +97,7 @@ export function createD1MaintenanceRunner(
   }
 
   function executeCommand(sql: string): D1MaintenanceRow[][] {
-    return execute('--command', sql);
+    return execute('--sql', sql);
   }
 
   function query(sql: string): D1MaintenanceRow[] {

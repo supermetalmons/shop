@@ -1,3 +1,4 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,7 +10,7 @@ test('local D1 evaluates populated frozen-metadata UUID guards within its GLOB l
   const directory = mkdtempSync(join(tmpdir(), 'mons-frozen-metadata-guards-'));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const main = join(directory, 'worker.js');
-  const { compatibility_date } = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const { compatibility_date } = await readApiHarnessConfig();
   writeFileSync(main, "export default { fetch() { return new Response('ok'); } };\n");
   const server = createTestHarness({ root: resolve('.'), workers: [{ config: {
     name: 'frozen-metadata-guards', main, compatibility_date,

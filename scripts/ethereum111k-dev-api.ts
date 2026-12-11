@@ -1,3 +1,4 @@
+import { readApiHarnessConfig } from './shared/workerConfig.ts';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -127,7 +128,7 @@ if (recipientCount !== BigInt(proceeds.mintRecipients.length) ||
   throw new Error('The local collection does not match its proceeds configuration. Run npm --prefix onchain/ethereum run deploy:local again.');
 }
 
-const rawConfig = JSON.parse(await readFile(resolve(root, 'cloud/workers/api/wrangler.jsonc'), 'utf8'));
+const rawConfig = await readApiHarnessConfig(root);
 const emptySecrets = Object.fromEntries((rawConfig.secrets?.required || []).map((name: string) => [name, '']));
 const addressKeyPair = nacl.box.keyPair();
 const addressPublicKey = Buffer.from(addressKeyPair.publicKey).toString('base64');
@@ -145,11 +146,7 @@ const config = {
     ETHEREUM_111K_REDEMPTION_SIGNING_ENABLED: 'true',
     ADDRESS_DECRYPTION_SECRET: Buffer.from(addressKeyPair.secretKey).toString('base64'),
   },
-  d1_databases: rawConfig.d1_databases.map((database: Record<string, unknown>) => ({
-    ...database, remote: false, migrations_dir: resolve(root, 'cloud/workers/api', String(database.migrations_dir)),
-  })),
 };
-delete config.$schema;
 delete config.account_id;
 delete config.routes;
 delete config.secrets;

@@ -7,10 +7,10 @@ import { listUpcomingDropRoutes } from '../src/lib/dropConfig.ts';
 import { subscribeToNotifications } from '../src/lib/notificationSubscriptions.ts';
 
 test('every storefront notification family has its own configured Resend segment', () => {
-  const config = JSON.parse(readFileSync(
-    new URL('../cloud/workers/api/wrangler.jsonc', import.meta.url), 'utf8',
-  )) as { vars: { RESEND_DROP_SEGMENT_IDS?: Record<string, string> } };
-  const segments = config.vars.RESEND_DROP_SEGMENT_IDS;
+  const vars = JSON.parse(readFileSync(
+    new URL('../cloud/workers/api/vars.json', import.meta.url), 'utf8',
+  )) as { RESEND_DROP_SEGMENT_IDS?: Record<string, string> };
+  const segments = vars.RESEND_DROP_SEGMENT_IDS;
   assert.ok(segments, 'API Worker must configure drop notification segments');
   const families = new Set([
     ...listFrontendDrops(),

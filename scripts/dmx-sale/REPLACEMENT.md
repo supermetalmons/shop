@@ -55,9 +55,8 @@ The private profile in `.operations/dmx-stripe-allocator/profile.json` contains
 only the keystore path, password reference, and public address. The Web3 V3
 keystore uses scrypt and AES-128-CTR and is checked by `cast wallet address`.
 
-`provision` decrypts only in captured memory and sends one-key JSON through
-Wrangler's standard input to set `ETHEREUM_DMX_SEPOLIA_ALLOCATOR_SECRET`. It
-does not place key material in arguments or operation files. `fund` targets
+`provision` decrypts the key in memory, pipes it to the Cloudflare CLI's standard
+input to set `ETHEREUM_DMX_SEPOLIA_ALLOCATOR_SECRET`, and discards CLI output. `fund` targets
 0.02 Sepolia ETH by default, or accepts `--target-balance-wei`. It freezes the
 exact transfer, signs through the existing administrator keystore, persists the
 signed transaction privately, and waits for confirmation. If finality is still

@@ -1,5 +1,5 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -9,7 +9,7 @@ import { PRE111K_API_PATHS, type Pre111kStatus } from '../../../../shared/ethere
 
 test('pre111k access verification and preparation rejection run in the Worker runtime', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'pre111k-access-runtime-'));
-  const production = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const production = await readApiHarnessConfig();
   const main = join(directory, 'worker.ts');
   await writeFile(main, `
 import { handlePre111kRequest } from ${JSON.stringify(resolve('cloud/workers/api/src/pre111k.ts'))};

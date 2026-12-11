@@ -28,6 +28,7 @@ export type WorkerSnapshot = {
 
 type DurableObjectState = {
   migrationTag: string;
+  exports?: Record<string, unknown>;
   bindings: Record<string, unknown>[];
 };
 
@@ -125,7 +126,17 @@ function sameDeployment(expected: WorkerSnapshot, current: Deployment): boolean 
     current.versions[0].version_id === expected.versionId && current.versions[0].percentage === 100;
 }
 
-function assertSupportedSource(value: Record<string, unknown>): void {
+function supportedExport(name: string, entry: unknown, bindings: unknown, workerName: string): boolean {
+  if (!record(entry) || (entry.state !== undefined && entry.state !== 'created') ||
+    ['renamed_to', 'transferred_to', 'transfer_from', 'container'].some(field => Object.hasOwn(entry, field))) return false;
+  if (entry.type !== 'durable-object') return (entry.type === 'worker' || entry.type === 'workflow') && !Object.hasOwn(entry, 'storage');
+  return (entry.storage === 'sqlite' || entry.storage === 'legacy-kv') && Array.isArray(bindings) &&
+    bindings.some(binding => record(binding) && binding.type === 'durable_object_namespace' && binding.class_name === name &&
+      (binding.script_name === undefined || binding.script_name === workerName) &&
+      binding.environment === undefined && binding.dispatch_namespace === undefined);
+}
+
+function assertSupportedSource(value: Record<string, unknown>, workerName: string): void {
   const sourceTag = record(value.annotations) ? value.annotations['workers/tag'] : undefined;
   if ((typeof sourceTag === 'string' && sourceTag.startsWith(TAG_PREFIX)) || value.main_module === 'worker-transaction-signer.js') {
     throw new Error('A temporary transaction signer cannot be used as a Worker source. Recover its original operation first.');
@@ -145,9 +156,8 @@ function assertSupportedSource(value: Record<string, unknown>): void {
       (binding.type === 'durable_object_namespace' && (typeof binding.name !== 'string' || !BINDING_NAME.test(binding.name) ||
         typeof binding.class_name !== 'string' || !BINDING_NAME.test(binding.class_name) ||
         typeof binding.namespace_id !== 'string' || !/^[0-9a-f]{32}$/i.test(binding.namespace_id)))))) ||
-    (exports !== undefined && (!record(exports) || Object.values(exports).some(entry => !record(entry) ||
-      !['worker', 'workflow'].includes(String(entry.type)) || (entry.state !== undefined && entry.state !== 'created') ||
-      ['renamed_to', 'transferred_to', 'transfer_from', 'storage', 'container'].some(field => Object.hasOwn(entry, field)))))) {
+    (exports !== undefined && (!record(exports) || Object.entries(exports).some(([name, entry]) =>
+      !supportedExport(name, entry, bindings, workerName))))) {
     throw new Error('Durable Object lifecycle sources are unsupported for temporary Worker transactions.');
   }
 }
@@ -156,7 +166,9 @@ function durableObjectState(value: Record<string, unknown>): DurableObjectState 
   const bindings = Array.isArray(value.bindings)
     ? sortedBindings(value.bindings).filter(binding => binding.type === 'durable_object_namespace') : [];
   const migrationTag = typeof value.migration_tag === 'string' ? value.migration_tag : '';
-  return migrationTag || bindings.length ? { migrationTag, bindings } : undefined;
+  const exports = Object.fromEntries(Object.entries(record(value.exports) ? value.exports : {}).filter(([, entry]) =>
+    record(entry) && entry.type === 'durable-object'));
+  return migrationTag || bindings.length ? { migrationTag, bindings, ...(Object.keys(exports).length ? { exports } : {}) } : undefined;
 }
 
 function assertDurableObjectState(value: Record<string, unknown>, expected: DurableObjectState | undefined): void {
@@ -165,13 +177,13 @@ function assertDurableObjectState(value: Record<string, unknown>, expected: Dura
   }
 }
 
-function sourceConfiguration(value: unknown): Record<string, unknown> {
+function sourceConfiguration(value: unknown, workerName: string): Record<string, unknown> {
   if (!record(value) || typeof value.main_module !== 'string' || !Array.isArray(value.modules) || !value.modules.length ||
     !value.modules.every(module => record(module) && typeof module.name === 'string' && typeof module.content_type === 'string' &&
       typeof module.content_base64 === 'string') || !Array.isArray(value.bindings)) {
     throw new Error('Cloudflare source version code or bindings are missing.');
   }
-  assertSupportedSource(value);
+  assertSupportedSource(value, workerName);
   return Object.fromEntries(CONFIG_FIELDS.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]));
 }
 
@@ -275,14 +287,14 @@ export function createWorkerVersionClient(args: {
     if (uuid(latest.id) !== uuid(snapshot.latestVersionId)) {
       throw new Error('The latest Worker version changed before upload. Retry with a fresh snapshot; no version was uploaded.');
     }
-    assertSupportedSource(latest);
+    assertSupportedSource(latest, workerName);
     assertDurableObjectState(latest, snapshot.latestDurableObjects);
   }
 
   async function assertActiveSource(snapshot: WorkerSnapshot): Promise<void> {
     const active = (await request(`${versionsPath}/${uuid(snapshot.versionId)}`))!.result;
     if (!record(active) || active.id !== snapshot.versionId) throw new Error('Cloudflare production version identity is invalid.');
-    assertSupportedSource(active);
+    assertSupportedSource(active, workerName);
     assertDurableObjectState(active, snapshot.durableObjects);
   }
 
@@ -327,7 +339,7 @@ export function createWorkerVersionClient(args: {
     const sourceVersionId = uuid(snapshot.latestVersionId);
     const source = (await request(`${versionsPath}/${sourceVersionId}?include=modules`))!.result;
     if (!record(source) || source.id !== sourceVersionId) throw new Error('Cloudflare source version identity is invalid.');
-    const configuration = sourceConfiguration(source);
+    const configuration = sourceConfiguration(source, workerName);
     assertDurableObjectState(source, snapshot.latestDurableObjects);
     const bindings = sortedBindings(source.bindings);
     if (!restoredId) {
@@ -360,7 +372,7 @@ export function createWorkerVersionClient(args: {
     }
     const restored = (await request(`${versionsPath}/${restoredId}?include=modules`))!.result;
     if (!record(restored) || restored.id !== restoredId || !record(restored.annotations) || restored.annotations['workers/tag'] !== restoreTag ||
-      !isDeepStrictEqual(configuration, sourceConfiguration(restored)) ||
+      !isDeepStrictEqual(configuration, sourceConfiguration(restored, workerName)) ||
       !isDeepStrictEqual(bindings, sortedBindings(restored.bindings)) || !isDeepStrictEqual(source.env, restored.env) ||
       (restored.migration_tag && restored.migration_tag !== source.migration_tag)) {
       throw new Error('Restored Worker code or resource bindings differ from the production source.');
@@ -375,7 +387,7 @@ export function createWorkerVersionClient(args: {
       const versionId = active.versions[0].version_id;
       const version = (await request(`${versionsPath}/${versionId}`))!.result;
       if (!record(version)) throw new Error('Cloudflare production version configuration is invalid.');
-      assertSupportedSource(version);
+      assertSupportedSource(version, workerName);
       const compatibilityFlags = version.compatibility_flags === undefined ? [] : version.compatibility_flags;
       if (version.id !== versionId || typeof version.compatibility_date !== 'string' ||
         !/^\d{4}-\d{2}-\d{2}$/.test(version.compatibility_date) || !Array.isArray(compatibilityFlags) ||
@@ -404,7 +416,7 @@ export function createWorkerVersionClient(args: {
       }
       const latest = (await request(`${versionsPath}/latest`))!.result;
       if (!record(latest)) throw new Error('Cloudflare latest version metadata is invalid.');
-      assertSupportedSource(latest);
+      assertSupportedSource(latest, workerName);
       const durableObjects = durableObjectState(version);
       const latestDurableObjects = durableObjectState(latest);
       const result = {

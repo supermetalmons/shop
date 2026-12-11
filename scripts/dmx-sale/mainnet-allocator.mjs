@@ -10,7 +10,7 @@ import {privateKeyToAddress} from 'viem/accounts';
 import {writeJsonOnce} from '../shared/durableJsonJournal.ts';
 import {privateDirectory} from '../tarot/claimLinks.ts';
 import {withMetadataLock} from '../ethereum-metadata/lock.ts';
-import {encryptAllocatorKey, decryptAllocatorKey, withPasswordDescriptor, verifyAllocatorWithCast} from './allocator.mjs';
+import {encryptAllocatorKey, decryptAllocatorKey, provisionAllocatorSecret, withPasswordDescriptor, verifyAllocatorWithCast} from './allocator.mjs';
 import {replacementJournal} from './replacement.mjs';
 import {signMainnetAdmin} from './signing.mjs';
 import {admin, collection, quoteSigner, loadMainnetEnvironment, mainnetDirectory, mainnetProvider, root, safeMainnetFailure} from './mainnet-state.mjs';
@@ -90,24 +90,8 @@ export function initializeMainnetAllocator() {
   });
 }
 
-export function provisionMainnetAllocator(profile, execute = spawnSync, unlock = withPassword) {
-  return unlock(fd => {
-    const password = passwordBytes(fd);
-    let key;
-    let payload;
-    try {
-      key = decryptAllocatorKey(readPrivateJson(profile.keystore), password);
-      assert.equal(privateKeyToAddress('0x' + key.toString('hex')).toLowerCase(), profile.address);
-      payload = Buffer.from(JSON.stringify({[secretName]: '0x' + key.toString('hex')}));
-      const result = execute(process.execPath, [resolve(root, 'node_modules/wrangler/bin/wrangler.js'), 'secret', 'bulk',
-        '--config', resolve(root, 'cloud/workers/api/wrangler.jsonc'), '--env-file', resolve(root, 'cloud/workers/api/release.env')],
-      {cwd: root, input: payload, stdio: ['pipe', 'pipe', 'pipe'], env: {...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false'}});
-      const status = result.status;
-      result.stdout?.fill(0); result.stderr?.fill(0);
-      assert.equal(status, 0, 'Could not provision the mainnet allocator secret');
-      return {address: profile.address, secretName, provisioned: true};
-    } finally {password.fill(0); key?.fill(0); payload?.fill(0);}
-  });
+export async function provisionMainnetAllocator(profile, start, unlock = withPassword) {
+  return unlock(fd => provisionAllocatorSecret(profile, fd, start, secretName));
 }
 
 export async function assertMainnetFundingWindow(client) {
@@ -209,5 +193,5 @@ if (import.meta.main) {
         targetBalanceWei: values['target-balance-wei'], maximumFeeWei: values['maximum-fee-wei']});
     });
     console.log(JSON.stringify(result, null, 2));
-  } catch (error) {console.error(safeMainnetFailure(error)); process.exitCode = 1;}
+  } catch (error) {console.error(safeMainnetFailure(error)); process.exitCode = error?.exitCode ?? 1;}
 }

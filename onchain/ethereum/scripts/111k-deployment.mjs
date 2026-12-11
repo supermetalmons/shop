@@ -156,9 +156,8 @@ function predecessorIdentity(value) {
 
 export async function resolve111kPredecessor(overrides = {}) {
   const configured = await (overrides.readConfiguration ?? (async () => {
-    const { unstable_readConfig } = await import('wrangler');
-    const config = unstable_readConfig({ config: path.join(repository, 'cloud/workers/api/wrangler.jsonc'),
-      'env-file': [path.join(repository, 'cloud/workers/api/release.env')] });
+    const { readApiWorkerConfig } = await import('../../../scripts/shared/workerConfig.ts');
+    const config = await readApiWorkerConfig(repository);
     return { chainId: config.vars.ETHEREUM_111K_CHAIN_ID, contractAddress: config.vars.ETHEREUM_111K_CONTRACT_ADDRESS,
       metadataBaseUri: config.vars.ETHEREUM_111K_METADATA_BASE_URI };
   }))();

@@ -1,3 +1,4 @@
+import { readApiHarnessConfig, readFrontendWorkerConfig } from '../../../../scripts/shared/workerConfig.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -11,7 +12,7 @@ import Stripe from 'stripe';
 import { createTestHarness } from 'wrangler';
 
 test('Wrangler test harness starts the Worker in workerd and preserves route headers', async () => {
-  const productionConfig = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const productionConfig = await readApiHarnessConfig();
   const rootRequire = createRequire(import.meta.url);
   const wranglerPackagePath = rootRequire.resolve('wrangler/package.json');
   const wranglerRequire = createRequire(wranglerPackagePath);
@@ -39,10 +40,6 @@ test('Wrangler test harness starts the Worker in workerd and preserves route hea
     ...productionConfig,
     main: resolve('cloud/workers/api/src/index.ts'),
     routes: undefined,
-    d1_databases: productionConfig.d1_databases.map((database: Record<string, unknown>) => ({
-      ...database,
-      migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)),
-    })),
     vars: {
       ...productionConfig.vars,
       STRIPE_WEBHOOK_SECRET_DEVNET: 'whsec_runtime_devnet',
@@ -51,7 +48,6 @@ test('Wrangler test harness starts the Worker in workerd and preserves route hea
   };
   assert.equal(runtimeConfig.compatibility_date, productionConfig.compatibility_date);
   assert.deepEqual(runtimeConfig.compatibility_flags, productionConfig.compatibility_flags);
-  delete runtimeConfig.$schema;
   delete runtimeConfig.secrets;
   delete runtimeConfig.services;
   const server = createTestHarness({
@@ -615,7 +611,7 @@ test('Wrangler test harness starts the Worker in workerd and preserves route hea
 });
 
 test('client socket disconnect reaches the API Worker through the frontend service binding', async () => {
-  const frontendConfig = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
+  const frontendConfig = await readFrontendWorkerConfig();
   assert.deepEqual(frontendConfig.compatibility_flags, [
     'nodejs_compat',
     'enable_request_signal',
@@ -722,18 +718,14 @@ export default {
 });
 
 test('partial upload disconnect is logged as 499 through the frontend and API Workers', async () => {
-  const frontendConfig = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
-  const productionApiConfig = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const frontendConfig = await readFrontendWorkerConfig();
+  const productionApiConfig = await readApiHarnessConfig();
   const apiConfig = {
     ...productionApiConfig,
     main: resolve('cloud/workers/api/src/index.ts'),
     routes: undefined,
-    d1_databases: productionApiConfig.d1_databases.map((database: Record<string, unknown>) => ({
-      ...database,
-      migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)),
-    })),
+    d1_databases: productionApiConfig.d1_databases,
   };
-  delete apiConfig.$schema;
   delete apiConfig.secrets;
   delete apiConfig.services;
   const server = createTestHarness({

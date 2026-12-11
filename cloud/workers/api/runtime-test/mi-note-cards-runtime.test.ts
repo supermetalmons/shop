@@ -1,3 +1,4 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -93,8 +94,8 @@ function pendingJson() {
 }
 
 test('Mi Note ownership uses fixed providers and one bounded JSON response in workerd', { timeout: 60_000 }, async (context) => {
-  const productionConfig = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
-  assert.ok(productionConfig.secrets.required.includes('OPENSEA_API_KEY'));
+  const productionConfig = await readApiHarnessConfig();
+  assert.ok(productionConfig.secrets?.required?.includes('OPENSEA_API_KEY'));
   const fixtureDirectory = await mkdtemp(join(tmpdir(), 'mons-mi-note-runtime-'));
   const fixturePath = join(fixtureDirectory, 'mi-note-runtime.mjs');
   await writeFile(fixturePath, `
@@ -153,8 +154,7 @@ export default {
       compatibility_date: productionConfig.compatibility_date,
       compatibility_flags: productionConfig.compatibility_flags,
       vars: { ALCHEMY_MI_NOTE_API_KEY: ALCHEMY_KEY, OPENSEA_API_KEY: OPENSEA_KEY },
-      d1_databases: productionConfig.d1_databases.filter((database: Record<string, unknown>) => database.binding === 'OPS_DB')
-        .map((database: Record<string, unknown>) => ({ ...database, migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)) })),
+      d1_databases: productionConfig.d1_databases.filter(database => database.binding === 'OPS_DB'),
     } }],
   });
   let provider: Provider = async () => { throw new Error('Unexpected provider request'); };

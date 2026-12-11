@@ -205,10 +205,10 @@ test('Ops integrity reads all checks in one command without changing the report'
       db.prepare('INSERT INTO d1_migrations (name) VALUES (?)').run(String(name));
     }
     let calls = 0;
-    const runner = createD1MaintenanceRunner('ops', (_file, args) => {
+    const runner = createD1MaintenanceRunner('ops', (_file, args, options) => {
       calls += 1;
       assert.equal(args.includes('--file'), false);
-      const statements = unstable_splitSqlQuery(args[args.indexOf('--command') + 1]);
+      const statements = unstable_splitSqlQuery(String(options.input));
       assert.equal(statements.length, 37);
       return JSON.stringify(statements.map((sql) => ({ success: true, results: queryRows(db, sql) })));
     });

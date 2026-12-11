@@ -220,8 +220,8 @@ npm run dmx-sale:mainnet -- prepare --allocator <verified-address> --maximum-fee
 The allocator uses the external encrypted keystore
 `~/.foundry/keystores/mons-shop-dmx-mainnet-allocator`. The private profile in
 `.operations/dmx-mainnet-allocator/` contains its public address and credential
-references. Provisioning passes the secret to Wrangler through captured stdin;
-no key is written to the repository, arguments, or logs.
+references. Provisioning decrypts the key in memory, pipes it to the Cloudflare
+CLI's standard input, and discards CLI output.
 
 The owner uses the established external administrator keystore after deriving
 and verifying its address. `prepare` performs no signing or broadcast. It checks

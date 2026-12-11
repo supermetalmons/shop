@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import { build } from 'esbuild';
-import { parseConfigFileTextToJson } from 'typescript';
+import { readApiIdentity } from '../../shared/workerConfig.ts';
 import { PublicKey, TransactionInstruction, VersionedTransaction, type Connection, type SimulatedTransactionResponse } from '@solana/web3.js';
 import bs58 from 'bs58';
 import { createScriptSolanaConnection } from '../../shared/solanaRpcEnvironment.ts';
@@ -106,11 +106,9 @@ function cloudflareToken(root: string): string {
   throw new Error('CLOUDFLARE_API_TOKEN is unavailable.');
 }
 
-function workerTarget(root: string): NonNullable<WorkerTransactionOptions['cloudflare']> {
-  const file = path.join(root, 'cloud/workers/api/wrangler.jsonc');
-  const parsed = parseConfigFileTextToJson(file, readFileSync(file, 'utf8'));
-  if (parsed.error || typeof parsed.config?.account_id !== 'string' || typeof parsed.config?.name !== 'string') throw new Error('Invalid API Worker configuration.');
-  return { accountId: parsed.config.account_id, workerName: parsed.config.name };
+async function workerTarget(root: string): Promise<NonNullable<WorkerTransactionOptions['cloudflare']>> {
+  const { accountId, apiWorkerName } = await readApiIdentity(root);
+  return { accountId, workerName: apiWorkerName };
 }
 
 function acquireWorkerTransactionLock(file: string): number {
@@ -286,7 +284,7 @@ export async function runWorkerTransaction(operation: WorkerTransactionOperation
     writeFileSync(operationLock, String(process.pid));
     journal = existsSync(journalPath) ? JSON.parse(readFileSync(journalPath, 'utf8')) : undefined;
     requireReservedOperationRecovery(operation.id, journal);
-    const selectedTarget = journal?.target ?? options.cloudflare ?? workerTarget(root);
+    const selectedTarget = journal?.target ?? options.cloudflare ?? await workerTarget(root);
     const target = { ...selectedTarget, accountId: selectedTarget.accountId.toLowerCase() };
     const signerBinding = journal?.signerBinding ?? options.signerBinding ?? 'COSIGNER_SECRET';
     if (!/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/.test(signerBinding)) throw new Error('Invalid signer binding name.');

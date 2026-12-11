@@ -1,25 +1,23 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { resolveTarotConfig, TAROT_MAX_CARDS } from '../shared/ethereum/tarot.ts';
 import { assertTarotCredentialPin, TAROT_CREDENTIAL_PIN_PATH, type TarotClaimLinks } from './tarot/claimLinks.ts';
 import { mainnetCredentialFingerprint } from './tarot/mainnetClaims.ts';
 
 const options = process.argv.slice(2);
-if (options.length > 1 || options.some(option => option !== '--require-tarot-manifest')) {
+const requireTarotManifest = options[0] === '--require-tarot-manifest';
+const assetsDirectory = options.length === 3 && options[1] === '--assets-dir' && isAbsolute(options[2]) ? options[2] : undefined;
+if (options.length && (!requireTarotManifest || (options.length !== 1 && !assetsDirectory))) {
   console.error('[browser-bundle] Use --require-tarot-manifest for release scans.');
   process.exit(1);
 }
-const requireTarotManifest = options.includes('--require-tarot-manifest');
-const apiVars = requireTarotManifest ? (JSON.parse(readFileSync(
-  new URL('../cloud/workers/api/wrangler.jsonc', import.meta.url), 'utf8')) as {
-  vars?: {
-    ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS?: string;
-    ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS?: string;
-    ETHEREUM_TAROT_MAINNET_ENABLED?: string;
-  };
-}).vars : undefined;
+const apiVars = requireTarotManifest ? JSON.parse(readFileSync(
+  new URL('../cloud/workers/api/vars.json', import.meta.url), 'utf8')) as Record<string, string> : undefined;
 
-const distDirectory = resolve(process.cwd(), 'dist');
+const distDirectory = assetsDirectory ?? resolve('dist');
+if (requireTarotManifest && !existsSync(resolve(distDirectory, 'index.html'))) {
+  throw new Error('The selected storefront build is missing index.html.');
+}
 const forbiddenStrings = [
   'eth-mainnet.g.alchemy.com',
   'ALCHEMY_MI_NOTE_API_KEY',

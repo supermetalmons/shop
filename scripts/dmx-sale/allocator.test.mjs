@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import { test } from 'node:test';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { keccak256 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { decryptAllocatorKey, encryptAllocatorKey, fundAllocator, provisionAllocatorSecret,
@@ -56,29 +60,84 @@ test('keystore rejects wrong password, address substitution, and excessive KDF p
   password.fill(0);
 });
 
-test('secret provisioning sends exactly one secret through stdin and never through arguments', t => {
+test('secret provisioning sends exactly one secret through stdin and never through arguments', async t => {
   const directory = testDirectory(t);
   const password = Buffer.from('known-throwaway-keystore-password');
   const key = Buffer.from(privateKey.slice(2), 'hex');
   const keystore = resolve(directory, 'throwaway-keystore');
   writeFileSync(keystore, JSON.stringify(encryptAllocatorKey(key, password)), {mode: 0o600});
   let sent = 0;
-  withPasswordDescriptor(directory, password, fd => {
-    const result = provisionAllocatorSecret({keystore, address}, fd, (_command, args, options) => {
+  let payload;
+  const result = await withPasswordDescriptor(directory, password, fd =>
+    provisionAllocatorSecret({keystore, address}, fd, (_command, args, {env, stdio}) => {
       ++sent;
-      assert.ok(args.includes('bulk'));
+      assert.equal(args[0], resolve(root, 'node_modules/cf/bin/cf'));
+      assert.deepEqual(args.slice(1), ['workers', 'secrets', 'update', 'ETHEREUM_DMX_SEPOLIA_ALLOCATOR_SECRET', '--worker', 'mons-shop-api', '--type', 'secret_text']);
       assert.ok(!args.some(value => value.includes(privateKey) || value.includes(password.toString())));
-      assert.deepEqual(JSON.parse(options.input.toString()), {ETHEREUM_DMX_SEPOLIA_ALLOCATOR_SECRET: privateKey});
-      assert.deepEqual(options.stdio, ['pipe', 'pipe', 'pipe']);
-      return {status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0)};
-    });
-    assert.equal(result.provisioned, true);
-    assert.equal(result.address, address);
-  });
+      assert.equal(env.CI, 'true');
+      assert.deepEqual(stdio, ['pipe', 'ignore', 'ignore']);
+      const child = new EventEmitter();
+      child.stdin = new PassThrough();
+      child.stdin.on('data', input => {assert.equal(input.toString(), privateKey); payload = input;});
+      child.stdin.on('end', () => child.emit('close', 0, null));
+      return child;
+    }));
+  assert.equal(result.provisioned, true);
+  assert.equal(result.address, address);
+  assert.ok(payload.every(byte => byte === 0));
   assert.equal(sent, 1);
   assert.deepEqual(readdirSync(directory), ['throwaway-keystore']);
   key.fill(0);
   password.fill(0);
+});
+
+test('cancelling allocator provisioning drains the silent child and cleans its workspace and lock', {skip: process.platform === 'win32'}, async t => {
+  const directory = testDirectory(t);
+  const keystore = resolve(directory, 'keystore.json');
+  writeFileSync(keystore, JSON.stringify(encryptAllocatorKey(Buffer.from(privateKey.slice(2), 'hex'), Buffer.from('fixture'))), {mode: 0o600});
+  writeFileSync(resolve(directory, 'mock-cf.mjs'), `
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+let length = 0;
+for await (const chunk of process.stdin) length += chunk.length;
+if (length !== 66) throw new Error('Expected a hex key on stdin');
+process.on('SIGTERM', () => {writeFileSync(join(process.env.FIXTURE, 'stopped'), 'yes'); process.exit(0);});
+console.log('private child stdout'); console.error('private child stderr');
+writeFileSync(join(process.env.FIXTURE, 'ready'), JSON.stringify({cwd:process.cwd(), pid:process.pid}));
+setInterval(() => {}, 60000);`);
+  writeFileSync(resolve(directory, 'provision.mjs'), `
+import { provisionAllocatorSecret, withPasswordDescriptor } from ${JSON.stringify(new URL('./allocator.mjs', import.meta.url).href)};
+import { withMetadataLock } from ${JSON.stringify(new URL('../ethereum-metadata/lock.ts', import.meta.url).href)};
+import { spawn } from 'node:child_process';
+const start = (file, _args, options) => spawn(file, [${JSON.stringify(resolve(directory, 'mock-cf.mjs'))}], options);
+try {
+  await withMetadataLock('operation.lock', async () => withPasswordDescriptor('.', Buffer.from('fixture'),
+    fd => provisionAllocatorSecret({address:${JSON.stringify(address)}, keystore:'keystore.json'}, fd, start)));
+} catch (error) {console.error(error.message); process.exitCode = error.exitCode ?? 1;}`);
+  const operator = spawn(process.execPath, ['provision.mjs'], {cwd: directory,
+    env: {PATH: process.env.PATH, HOME: directory, FIXTURE: directory}});
+  let output = '';
+  operator.stdout.on('data', data => {output += data;});
+  operator.stderr.on('data', data => {output += data;});
+  const closed = once(operator, 'close');
+  const ready = resolve(directory, 'ready');
+  try {
+    const deadline = Date.now() + 15000;
+    while (!existsSync(ready) && operator.exitCode === null && Date.now() < deadline) await delay(25);
+    assert.ok(existsSync(ready), output);
+    operator.kill('SIGTERM');
+    assert.deepEqual(await Promise.race([closed, delay(10000, 'timeout', {ref:false})]), [143, null], output);
+    assert.equal(existsSync(JSON.parse(readFileSync(ready)).cwd), false);
+    assert.equal(existsSync(resolve(directory, 'operation.lock')), false);
+    assert.ok(existsSync(resolve(directory, 'stopped')));
+    assert.doesNotMatch(output, /private child std/);
+  } finally {
+    if (operator.exitCode === null && operator.signalCode === null) operator.kill('SIGKILL');
+    if (existsSync(ready) && !existsSync(resolve(directory, 'stopped'))) {
+      try {process.kill(JSON.parse(readFileSync(ready)).pid, 'SIGKILL');}
+      catch (error) {if (error.code !== 'ESRCH') throw error;}
+    }
+  }
 });
 
 function memoryJournal() {

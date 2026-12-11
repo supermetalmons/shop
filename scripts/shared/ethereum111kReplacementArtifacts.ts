@@ -273,7 +273,7 @@ function checkDependencies(repository: string, targets: string[], old: Replaceme
       || /(?:^|\/)(?:test|tests|__tests__|fixtures|migrations?|ops-migrations|commerce-migrations)(?:\/|\.)|\.test\./.test(file.relative)) continue;
     const content = file.relative === mixedRegistry ? remainingMixedRegistry : fs.readFileSync(file.absolute, 'utf8');
     const usedPath = referencePaths.find(target => content.includes(target));
-    const live = /^(?:src|shared)\//.test(file.relative) || /^cloud\/workers\/[^/]+\/(?:src\/|wrangler\.jsonc$)/.test(file.relative)
+    const live = /^(?:src|shared)\//.test(file.relative) || /^cloud\/workers\/[^/]+\/(?:src\/|cloudflare\.config\.ts$|vars\.json$)/.test(file.relative)
       || ['onchain/ethereum/scripts/deploy-local.mjs', 'onchain/ethereum/script/Deploy111K.s.sol'].includes(file.relative);
     assert.ok(!usedPath && !(live && uses111kMetadataNamespace(content, old.metadataBaseUri)),
       `Retired artifact is still required by ${file.relative}; move or update that dependency before retirement`);

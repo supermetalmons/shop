@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 
 const paths = process.argv.slice(2);
 if (!paths.length) throw new Error('Provide at least one API bundle path.');
@@ -10,8 +11,14 @@ const forbidden = [
   { label: 'private key', pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
 ] as const;
 
-const violations = paths.flatMap((path) => {
-  if (!existsSync(path)) throw new Error(`API bundle is missing: ${path}`);
+function bundleFiles(path: string): string[] {
+  if (statSync(path).isFile()) return [path];
+  return readdirSync(path).flatMap(name => bundleFiles(join(path, name)));
+}
+
+const files = paths.flatMap(bundleFiles);
+if (!files.length) throw new Error('The API Build Output contains no modules.');
+const violations = files.flatMap((path) => {
   const content = readFileSync(path, 'utf8');
   return forbidden
     .filter(({ pattern }) => pattern.test(content))

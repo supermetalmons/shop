@@ -1,3 +1,4 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -54,7 +55,7 @@ function assertScope(value: Json, scope: Scope) {
 test('native public Ethereum APIs isolate mainnet and Sepolia without enabling Commerce', { timeout: 120_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ethereum-public-api-runtime-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const production = JSON.parse(await readFile('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const production = await readApiHarnessConfig();
   const fixturePath = join(directory, 'worker.ts');
   await writeFile(fixturePath, `
 import { handleRequest } from ${JSON.stringify(resolve('cloud/workers/api/src/index.ts'))};

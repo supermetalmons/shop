@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -29,4 +29,19 @@ test('API bundle validation rejects supported credential formats', () => {
     assert.equal(validate(credential).status, 1, credential);
   }
   assert.equal(validate('const value = "safe";').status, 0);
+});
+
+test('API release scanning includes nested chunks and rejects empty output', t => {
+  const bundle = mkdtempSync(join(tmpdir(), 'mons-shop-api-modules-'));
+  t.after(() => rmSync(bundle, { recursive: true, force: true }));
+  const scan = () => spawnSync(process.execPath, ['scripts/validate-api-bundle.ts', bundle], { encoding: 'utf8' });
+  assert.notEqual(scan().status, 0);
+  writeFileSync(join(bundle, 'index.js'), 'export default {};');
+  assert.equal(scan().status, 0);
+  mkdirSync(join(bundle, 'assets'));
+  writeFileSync(join(bundle, 'assets', 'lazy.js'), 'whsec_1234567890abcdef');
+  const result = scan();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /lazy\.js/);
+  assert.doesNotMatch(result.stderr, /whsec_1234567890abcdef/);
 });

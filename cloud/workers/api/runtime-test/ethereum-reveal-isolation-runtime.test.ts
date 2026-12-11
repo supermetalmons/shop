@@ -1,6 +1,8 @@
+import type { ApiHarnessEnv } from './harnessEnv.ts';
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -54,16 +56,14 @@ function receipt(chainId: number, transactionHash: string, contracts: readonly s
 
 test('native reveal isolates old Sepolia, replacement Sepolia and mainnet with overlapping token and transaction IDs', { timeout: 120_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'reveal-isolation-runtime-'));
-  const production = JSON.parse(await readFile(resolve('cloud/workers/api/wrangler.jsonc'), 'utf8'));
+  const production = await readApiHarnessConfig();
   const config = { ...production, ...localEthereumRevealBindings(), main: resolve('cloud/workers/api/src/index.ts'),
     vars: { ...production.vars, ...Object.fromEntries((production.secrets?.required || []).map((name: string) => [name, ''])),
       ALCHEMY_MI_NOTE_API_KEY: 'isolation-test-only', ETHEREUM_111K_CHAIN_ID: '11155111',
       ETHEREUM_111K_CONTRACT_ADDRESS: CONTRACT_B, ETHEREUM_111K_DEPLOYMENT_BLOCK: '100',
       ETHEREUM_111K_METADATA_BASE_URI: SCOPES[1].metadataBaseUri },
-    d1_databases: production.d1_databases.map((database: Record<string, unknown>) => ({ ...database, remote: false,
-      migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)) })),
   };
-  delete config.$schema; delete config.account_id; delete config.routes; delete config.secrets;
+  delete config.account_id; delete config.routes; delete config.secrets;
   process.env.CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV = 'false';
   process.env.CLOUDFLARE_INCLUDE_PROCESS_ENV = 'false';
   const runtime = createTestHarness({ root: directory, workers: [{ config }] });
@@ -124,7 +124,7 @@ test('native reveal isolates old Sepolia, replacement Sepolia and mainnet with o
         throw error;
       }
     });
-    const worker = runtime.getWorker<Env>('mons-shop-api');
+    const worker = runtime.getWorker<ApiHarnessEnv>('mons-shop-api');
     for (const binding of ['DATA_DB', 'OPS_DB', 'COMMERCE_DB'] as const) await worker.applyD1Migrations(binding);
     let env = await worker.getEnv();
     const deployments = new Map<string, EthereumRevealDeployment>();

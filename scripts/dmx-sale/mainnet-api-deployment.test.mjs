@@ -30,9 +30,9 @@ test('current API metadata is read twice around the selected version and saved o
   const result = await readCurrentMainnetApiDeployment(expected, {now: () => Date.parse(proof.checkedAt),
     read: async args => {
       reads.push(args);
-      return structuredClone(args[0] === 'deployments' ? [proof.current] : proof.version);
+      return structuredClone(args[0] === 'deployments' ? {deployments: [proof.current]} : {id: versionId, bindings: proof.version.resources.bindings});
     }, save: value => saved.push(value)});
-  assert.deepEqual(reads, [['deployments', 'list'], ['versions', 'view', versionId], ['deployments', 'list']]);
+  assert.deepEqual(reads, [['deployments', 'list'], ['versions', 'get', versionId], ['deployments', 'list']]);
   assert.deepEqual(saved, [proof]);
   assert.equal(result.apiVersionId, versionId);
   assert.equal(result.apiDeploymentId, deploymentId);
@@ -95,8 +95,8 @@ test('a redeployment during metadata capture fails before saving a successful sn
   let readCount = 0;
   let saved = false;
   await assert.rejects(readCurrentMainnetApiDeployment(expected, {read: async args => {
-    if (args[0] === 'versions') return proof.version;
-    return [{...proof.current, ...(readCount++ ? {id: '66666666-6666-4666-8666-666666666666'} : {})}];
+    if (args[0] === 'versions') return {id: versionId, bindings: proof.version.resources.bindings};
+    return {deployments: [{...proof.current, ...(readCount++ ? {id: '66666666-6666-4666-8666-666666666666'} : {})}]};
   }, save: () => {saved = true;}}), /changed during metadata/);
   assert.equal(saved, false);
 });

@@ -80,7 +80,7 @@ function usage() {
     '',
     'Requirements:',
     '  - HELIUS_API_KEY in .env or .env.local',
-    '  - Wrangler authenticated for the configured Cloudflare account',
+    '  - Cloudflare CLI authenticated for the configured account',
   ].join('\n');
 }
 

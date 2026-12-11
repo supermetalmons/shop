@@ -1,0 +1,10 @@
+{
+  "apiWorkerName": "mons-shop-api",
+  "adminFinalizationWorkflowName": "mons-shop-admin-irl-redeem-finalize-v1",
+  "accountId": "e25f90fc073ea309b54b8b5144bf28e0",
+  "databases": {
+    "data": { "id": "4b09f942-b0c6-4a1e-81df-cb802fbf7099", "name": "mons-shop-data", "migrationsDir": "migrations" },
+    "ops": { "id": "6f8f6e7e-e6b1-4e1d-bd68-ece26fd918d5", "name": "mons-shop-ops", "migrationsDir": "ops-migrations" },
+    "commerce": { "id": "b9ff0689-3433-47f2-84c1-64677fe85db1", "name": "mons-shop-commerce", "migrationsDir": "commerce-migrations" }
+  }
+}

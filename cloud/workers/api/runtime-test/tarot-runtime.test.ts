@@ -1,6 +1,6 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -13,7 +13,7 @@ import { tarotClaimDigest } from '../../../../shared/ethereum/tarotCrypto.ts';
 test('Tarot credentials, signatures and repeated claimed-link checks work in the native Worker runtime', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tarot-runtime-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const production = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const production = await readApiHarnessConfig();
   const main = join(directory, 'worker.ts');
   const contractAddress = `0x${'11'.repeat(20)}`;
   const wallet = `0x${'22'.repeat(20)}`;
@@ -70,7 +70,7 @@ export default {
     compatibility_flags: production.compatibility_flags,
     durable_objects: {bindings:[{name:'TAROT_CLAIM_RELAYER',class_name:'TarotClaimRelayerObject'}]},
     migrations:[{tag:'tarot-relayer',new_sqlite_classes:['TarotClaimRelayerObject']}],
-    ratelimits: production.ratelimits.filter((binding: { name: string }) => binding.name.startsWith('TAROT_')),
+    ratelimits: production.ratelimits.filter((binding) => binding.name.startsWith('TAROT_')),
     d1_databases: [{ binding: 'OPS_DB', database_name: 'tarot-runtime-ops', database_id: '00000000-0000-4000-8000-000000000001',
       migrations_dir: resolve('cloud/workers/api/ops-migrations') }],
     vars: { ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: contractAddress, ETHEREUM_TAROT_SEPOLIA_DEPLOYMENT_BLOCK: '1',

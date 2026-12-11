@@ -1,5 +1,5 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -11,16 +11,11 @@ import type { StripeChargebackMaintenance } from '../src/stripeChargebackMainten
 type CallerEnv = { CHARGEBACKS: Service<StripeChargebackMaintenance> };
 
 test('private chargeback maintenance runs through named workerd RPC without exposing runtime capabilities', async () => {
-  const productionConfig = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+  const productionConfig = await readApiHarnessConfig();
   const apiConfig = {
     ...productionConfig,
     main: resolve('cloud/workers/api/src/index.ts'),
     routes: undefined,
-    d1_databases: productionConfig.d1_databases.map((database: Record<string, unknown>) => ({
-      ...database,
-      remote: false,
-      migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)),
-    })),
     vars: {
       STRIPE_SECRET_KEY: '',
       STRIPE_RESTRICTED_KEY: '',
@@ -28,7 +23,6 @@ test('private chargeback maintenance runs through named workerd RPC without expo
       STRIPE_RESTRICTED_KEY_LIVE: '',
     },
   };
-  delete apiConfig.$schema;
   delete apiConfig.secrets;
   delete apiConfig.services;
   const fixtureDirectory = await mkdtemp(join(tmpdir(), 'mons-chargeback-rpc-'));

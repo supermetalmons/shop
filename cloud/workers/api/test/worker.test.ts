@@ -1,3 +1,4 @@
+import { readApiWorkerConfig } from '../../../../scripts/shared/workerConfig.ts';
 import { emptyReconciliationResult } from '../src/reconciliationResult.ts';
 import test from 'node:test';
 import { unusedEthereumRevealBindings } from './unusedEthereumRevealBindings.ts';
@@ -2380,8 +2381,8 @@ test('internal notification enqueue rejects signed invalid jobs and surfaces que
   assert.deepEqual(await unavailable.json(), { ok: false, error: 'enqueue-unavailable' });
 });
 
-test('production config has exact authentication rate limits', () => {
-  const config = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+test('production config has exact authentication rate limits', async () => {
+  const config = await readApiWorkerConfig();
   assert.deepEqual(config.ratelimits, [
     { name: 'TAROT_ACCESS_IP_RATE_LIMITER', namespace_id: '1950264152', simple: { limit: 30, period: 60 } },
     { name: 'TAROT_PREPARE_RATE_LIMITER', namespace_id: '1950264153', simple: { limit: 5, period: 60 } },

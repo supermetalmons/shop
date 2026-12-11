@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFile, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
@@ -7,9 +8,24 @@ import { applyReceiptMetadata, observeReceiptMetadata, patchReceiptMetadata, pre
   readReceiptMetadataJournal, receiptMetadataPaths, requireStableReceiptRegistration, verifyReceiptImage,
   verifyReceiptMetadata } from '../scripts/ethereum-receipts/metadata.ts';
 import { readReceiptJson } from '../scripts/ethereum-receipts/files.ts';
-import { readReceiptResource, receiptEtag, receiptReadWithRetry, receiptSha256, S3ReceiptMetadataStorage,
+import { createReceiptMetadataStorage, readReceiptResource, receiptEtag, receiptReadWithRetry, receiptSha256, S3ReceiptMetadataStorage,
   TransientReceiptReadError, type ReceiptMetadataWrite } from '../scripts/ethereum-receipts/metadataStorage.ts';
 import { receiptFixtureObject, receiptFixtureRecipient, receiptMetadataFixture } from './helpers/ethereumReceiptMetadataFixture.ts';
+
+test('receipt storage validates the selected checkout account without loading the full Worker config', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'receipt-storage-target-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const api = join(directory, 'cloud/workers/api');
+  await mkdir(api, { recursive: true });
+  const account = 'b'.repeat(32);
+  await writeFile(join(api, 'resources.ts'), 'throw new Error("Executable resources must not be loaded");');
+  await writeFile(join(api, 'resources.json'), JSON.stringify({ accountId: account, apiWorkerName: 'fixture-api' }));
+  const environment = { CLOUDFLARE_ACCOUNT_ID: account, R2_ACCESS_KEY_ID: 'fixture', R2_SECRET_ACCESS_KEY: 'fixture' };
+  const storage = await createReceiptMetadataStorage({ directory, environment });
+  storage.close();
+  await assert.rejects(createReceiptMetadataStorage({ directory, environment: { ...environment, CLOUDFLARE_ACCOUNT_ID: 'c'.repeat(32) } }),
+    /Receipt R2 account differs/);
+});
 
 test('receipt preparation freezes exact source bytes, preserves metadata, and performs no remote writes', async t => {
   const fixture = await receiptMetadataFixture(t);

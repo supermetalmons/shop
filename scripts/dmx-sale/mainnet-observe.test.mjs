@@ -1,3 +1,4 @@
+import {resolve} from 'node:path';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {readFileSync} from 'node:fs';
@@ -108,8 +109,9 @@ test('deadline, early stream exit, child errors and caller abort never report su
 
 test('tail arguments retain default sampling and pin the version without hiding failing invocations', () => {
   const args = mainnetTailArguments(versionId);
-  assert.deepEqual(args.slice(1), ['tail', 'mons-shop-api', '--config', 'cloud/workers/api/wrangler.jsonc',
-    '--env-file', 'cloud/workers/api/release.env', '--format', 'json', '--search', 'scheduled_reconciliation_job',
+  assert.deepEqual(args.slice(1), ['tail', 'mons-shop-api',
+    '--config', resolve('scripts/ops/cli.wrangler.jsonc'),
+    '--env-file', resolve('cloud/workers/api/release.env'), '--format', 'json', '--search', 'scheduled_reconciliation_job',
     '--version-id', versionId]);
   assert.ok(!args.includes('--status'));
   assert.throws(() => mainnetTailArguments('invalid'));

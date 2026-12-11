@@ -37,9 +37,9 @@ checks and consumed no NFTs. [Aggregate rollout verification](passkey-rollout.js
 
 These global controls do not clear the per-ID revocations recorded above.
 
-To stop issuing new claim authorizations, set `ETHEREUM_TAROT_MAINNET_ENABLED=false` in `cloud/workers/api/wrangler.jsonc`, release with `npm run deploy:api`, and verify the active API configuration and unavailable prepare response. Already issued signatures can remain valid for up to ten minutes. An immediate onchain stop requires the owner to call `setMintingPaused(true)` after simulation and transaction journaling, then verify the receipt and pause flag with three canonical confirmations.
+To stop issuing new claim authorizations, set `ETHEREUM_TAROT_MAINNET_ENABLED` to `"false"` in `cloud/workers/api/vars.json`, release with `npm run deploy:api`, and verify the active API configuration and unavailable prepare response. Already issued signatures can remain valid for up to ten minutes. An immediate onchain stop requires the owner to call `setMintingPaused(true)` after simulation and transaction journaling, then verify the receipt and pause flag with three canonical confirmations.
 
-To resume, retain this collection, bound credentials, and dedicated signer; restore minting if paused, set the mainnet API flag to true, release with `npm run deploy:api`, and repeat live and browser acceptance. Preserve frozen deployment evidence and signed transaction journals privately. If interrupted deployment or binding work is encountered, reconcile and resume the original journals and bound batch; do not generate replacement links or deploy another collection. See the [DMX operations guide](../../scripts/docs/tarot_cards.md#mainnet-release-preparation).
+To resume, retain this collection, bound credentials, and dedicated signer. Restore minting if paused, set the same flag in `cloud/workers/api/vars.json` to `"true"`, release with `npm run deploy:api`, and repeat live and browser acceptance. Preserve frozen deployment evidence and signed transaction journals privately. If interrupted deployment or binding work is encountered, reconcile and resume the original journals and bound batch; do not generate replacement links or deploy another collection. See the [DMX operations guide](../../scripts/docs/tarot_cards.md#mainnet-release-preparation).
 
 ## Subsequent media update
 

@@ -3,10 +3,10 @@ import test from 'node:test';
 import { updateProductionExportExceptions, validateProductionExportExceptions } from '../scripts/lib/productionExportExceptions.ts';
 
 const testException = ['src/example.ts', 'exports', 'example', 'test', 'tests/example.test.ts'] as const;
-const platformException = ['cloud/workers/api/src/index.ts', 'exports', 'ExampleObject', 'platform', 'cloud/workers/api/wrangler.jsonc'] as const;
+const platformException = ['cloud/workers/api/src/index.ts', 'nsExports', 'entrypoint.ExampleObject', 'platform', 'cloud/workers/api/cloudflare.config.ts'] as const;
 const readEvidence = (path: string) => {
   if (path === 'tests/example.test.ts') return "import { example } from '../src/example.ts';";
-  if (path === 'cloud/workers/api/wrangler.jsonc') return '{"class_name":"ExampleObject"}';
+  if (path === 'cloud/workers/api/cloudflare.config.ts') return "ExampleObject: exports.durableObject({ storage: 'sqlite' })";
   throw new Error(`Missing evidence: ${path}`);
 };
 

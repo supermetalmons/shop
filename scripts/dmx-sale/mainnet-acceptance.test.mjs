@@ -45,7 +45,7 @@ function fixture() {
   subject, cookie: 'PRIVATE-GUEST-COOKIE', afterGuest: null, lostProbe: false, checkoutResponse: null, nfcOverride: null, apiProof: apiProof()};
   const metadataReads = [];
   const runner = new MainnetClosedAcceptance({identity, readApiDeployment: () => readCurrentMainnetApiDeployment(identity, {
-    read: async args => {metadataReads.push(args); return structuredClone(args[0] === 'deployments' ? [state.apiProof.current] : state.apiProof.version);},
+    read: async args => {metadataReads.push(args); return structuredClone(args[0] === 'deployments' ? {deployments: [state.apiProof.current]} : {id: state.apiProof.version.id, bindings: state.apiProof.version.resources.bindings});},
     now: () => 1000}), samples, loadLinks: async () => manifest,
     now: () => 1000, createId: () => operationId,
     journal: {read: async () => structuredClone(saved), save: async value => {saved = structuredClone(value);},

@@ -1,3 +1,4 @@
+import { readApiWorkerConfig } from './workerConfig.ts';
 import { open, readFile, realpath, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -638,8 +639,7 @@ async function readSnapshot(release: ReplacementRelease): Promise<ReplacementSna
   }
   requireZeroEthereum111kHistory(createD1MaintenanceRunner('data').query(ETHEREUM_111K_DATA_PREFLIGHT_SQL), 'unscoped legacy DATA pack-status history');
   requireZeroEthereum111kHistory(ops.query(ETHEREUM_111K_OPS_PREFLIGHT_SQL), 'unscoped legacy OPS reveal submissions');
-  const { unstable_readConfig } = await import('wrangler');
-  const config = unstable_readConfig({ config: 'cloud/workers/api/wrangler.jsonc', 'env-file': ['cloud/workers/api/release.env'] });
+  const config = await readApiWorkerConfig();
   const expected = { chainId: CHAIN, contractAddress: release.contractAddress, metadataBaseUri: release.metadataBaseUri,
     deploymentBlock: release.deploymentBlock };
   if (!fields({ chainId: Number(config.vars.ETHEREUM_111K_CHAIN_ID), contractAddress: config.vars.ETHEREUM_111K_CONTRACT_ADDRESS,

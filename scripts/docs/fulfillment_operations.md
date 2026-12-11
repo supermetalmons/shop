@@ -23,15 +23,17 @@ instance manually before replaying.
 From the repository root, restart an existing instance with:
 
 ```bash
-npx wrangler workflows instances restart mons-shop-admin-irl-redeem-finalize-v1 '<OPERATION_ID>' --config cloud/workers/api/wrangler.jsonc --env-file cloud/workers/api/release.env
+npm run cf:api -- restart-finalization '<OPERATION_ID>'
 ```
 
 After confirming the instance is missing or past retention, recreate it with its
 stored Workflow payload:
 
 ```bash
-npx wrangler workflows trigger mons-shop-admin-irl-redeem-finalize-v1 '{"version":1,"dropId":"<DROP_ID>","requestId":"<REQUEST_ID>"}' --id '<OPERATION_ID>' --config cloud/workers/api/wrangler.jsonc --env-file cloud/workers/api/release.env
+npm run cf:api -- create-finalization '<OPERATION_ID>' '<DROP_ID>' '<REQUEST_ID>'
 ```
+
+Append `--dry-run` to either command to verify the account, instance, and payload.
 
 Keep the Workflow binding, status routes, and compatible frontend available
 while operations are active. Drain active v1 Admin instances before changing
@@ -89,12 +91,14 @@ Queue a synthetic notification email through the production API:
 npm run test-resend-notification-email -- --kind stripe-manual-review
 ```
 
-Inspect queues and live Worker logs with the pinned Wrangler:
+From the repository root, list production queues to find the IDs for
+`mons-shop-notification-emails` and `mons-shop-notification-emails-dlq`.
+Use each ID to inspect its settings.
 
 ```bash
-node_modules/.bin/wrangler queues info mons-shop-notification-emails
-node_modules/.bin/wrangler queues info mons-shop-notification-emails-dlq
-node_modules/.bin/wrangler tail mons-shop-api --format json
+npm run cf:api -- queues
+npm run cf:api -- queue '<QUEUE_ID>'
+npm run cf:api -- tail
 ```
 
 Queue processing is idempotent. Replay dead-letter jobs only after fixing the

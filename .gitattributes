@@ -1,4 +1,4 @@
-cloud/workers/**/worker-configuration.d.ts whitespace=-trailing-space
+cloud/workers/**/.cloudflare/types/index.d.ts whitespace=-trailing-space
 releases/**/*.json -text
 releases/**/*.jsonl -text
 scripts/ethereum-metadata/reveal-assets/111k_devnet/*.json -text

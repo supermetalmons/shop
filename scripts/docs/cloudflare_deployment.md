@@ -1,11 +1,14 @@
 # Cloudflare deployment
 
-Use the repository's pinned Wrangler. Authenticate interactively with native
-Wrangler or provide a scoped `CLOUDFLARE_API_TOKEN`, then verify the selected
-account:
+Install the pinned Cloudflare CLI with `npm ci` at the repository root. For interactive use,
+sign in to the Cloudflare CLI. Automation can supply a scoped `CLOUDFLARE_API_TOKEN`.
+`login` signs in to the default profile. To reauthenticate a named profile, run
+`npm exec -- cf auth create <name>` from the API workspace. Use `whoami` to
+check the credentials selected for that workspace.
 
 ```bash
-node_modules/.bin/wrangler whoami
+npm run cf:api -- login
+npm run cf:api -- whoami
 ```
 
 Deployment assumes the configured Workers, custom domains, `mons-shop-data`,
@@ -14,9 +17,27 @@ bindings, schedules, and secrets already exist. The npm commands validate and de
 changes; they do not create infrastructure, rewrite resource IDs, or pause
 consumers. Provision a new environment explicitly before using these commands.
 
-The committed `cloud/workers/api/release.env` remains empty. It isolates
-production API commands from local dotenv files and must not be used to store
-secrets.
+Run release npm commands from the repository root. Checks and builds use the
+working tree, including uncommitted changes. Keep the checkout stable during
+the release. The Cloudflare Vite plugin writes each Worker's Build Output into
+a private directory under its workspace. Scans, startup profiling, and
+`cf deploy --prebuilt` use that artifact. The browser scanner reads its
+private dotenv file and manifests from the working tree.
+For a persistent local artifact, use `npm run build:api` or
+`npm run build && npm run build:frontend-worker`.
+
+Both workspaces reject native Cloudflare Preview builds because their bindings
+point at production resources. Run `npm exec -- cf dev` in a Worker workspace
+to start its local dev server. Both dev servers restrict access to private operator files.
+
+The atomic Commerce SQL file import, the DMX full-invocation scheduler tail, and
+the private service-binding proxies use pinned Wrangler. File imports and tails
+use an explicit config so Wrangler takes the shop account ID from the operator
+environment even inside another Cloudflare project. The same scoped token
+works with both CLIs. For interactive OAuth these tools have separate logins.
+Operators migrating from a global API key can set a scoped `CLOUDFLARE_API_TOKEN`
+or remove `CLOUDFLARE_API_KEY` and `CF_API_KEY` from the environment and private
+dotenv files before using `npm run cf:api -- login`.
 
 ## Frontend Worker
 
@@ -26,8 +47,8 @@ variable or the gitignored `cloud/workers/frontend/.env.bundle-scan` file. Only
 the validator loads that file; Vite and the frontend Worker do not. Missing or
 invalid scan configuration fails validation, and diagnostics never print codes.
 
-Publishing and release dry runs additionally require the private Tarot manifest
-through `validate:browser-bundle:release`. It checks the configured Sepolia
+Publishing and release dry runs additionally require the private Tarot manifest.
+The release scanner checks the configured Sepolia
 contract and all 777 unique, ordered claim links before scanning the output.
 It also matches the credential-set fingerprint recorded in
 `releases/dmx-sepolia-v3/credential-set.json` after successful provisioning
@@ -53,10 +74,12 @@ npm run dry-run:frontend
 npm run deploy
 ```
 
-All three commands run the same frontend checks and build, then scan the bundle
-once. `check:frontend` uses the local scan. `dry-run:frontend` and `deploy`
-use the strict release scan before running `wrangler deploy --dry-run` and
-`wrangler deploy --strict`, respectively, for the frontend Worker.
+`check:frontend` scans the Vite build in `dist/`. To check that build against
+the release manifests, run `npm run build && npm run validate:browser-bundle:release`.
+Release commands build the storefront, package it with the frontend Worker using
+the Cloudflare Vite plugin, and scan the packaged assets. `dry-run:frontend` then runs
+`cf deploy --prebuilt --dry-run`. `deploy` publishes the scanned artifact with
+`cf deploy --prebuilt`.
 Run these commands in the [POSIX validation environment](../../README.md#validation).
 
 ### DMX Sepolia replacement
@@ -116,11 +139,18 @@ npm run check:commerce-ready
 npm run deploy:api
 ```
 
+The migration commands target the remote databases by default. To initialize
+the local databases used by `cf dev`, run `npm run db:migrate:api -- --local`.
+Each target uses its own migration directory and the API workspace's local state.
+Use `npm run db:migrate:api -- --dry-run` to preview all three commands. Both
+flags also work with the individual database commands.
+
 `db:migrate:api` applies all three D1 migration sets. `deploy:api` runs
 the API checks, applies all pending remote D1 migration sets, checks remote
 pack-status, ops-state, and bounded Commerce readiness, and then publishes the API Worker with
-native `wrangler deploy --strict`. This order ensures the deployed code never
-expects a schema that has not been applied.
+`cf deploy --prebuilt --no-provision`. Before migration, the release verifies
+all three database bindings against the built Worker and the SQL checksums
+against the generated schema manifests.
 
 The routine Commerce gate checks schema compatibility, required storage controls,
 and configured inventory readiness. It does not download and validate every
@@ -140,11 +170,10 @@ available as a standalone full audit. UI, documentation, and unrelated reveal
 allocation changes use the routine gate. Do not repeat a full audit already
 completed for the same unchanged maintenance flow.
 
-API deployment disables automatic resource provisioning with
-`--experimental-provision=false`. Its named databases, queues, and R2 bucket
-already exist. This avoids an unnecessary bucket-administration lookup when
-deploying an existing binding with Worker edit permissions; Durable Object
-class migrations still travel with the Worker deployment. See Cloudflare's
+The API dry run builds the Worker, scans all packaged modules for embedded credentials,
+and profiles startup with `cf workers check --prebuilt`. Both the dry run and
+publication use `--no-provision` for the existing databases, queues, and R2 bucket.
+The typed config declares the deployed SQLite Durable Objects and Workflows. See Cloudflare's
 [binding permissions](https://developers.cloudflare.com/workers/authorization/#bindings).
 
 Both API and frontend release checks verify generated catalog and schema files.
@@ -193,7 +222,7 @@ rollback targets; use a compatible correction.
 ### Drop notification segments
 
 The API Worker's `RESEND_DROP_SEGMENT_IDS` JSON variable maps canonical drop
-families to Resend segment IDs in `cloud/workers/api/wrangler.jsonc`. Before adding
+families to Resend segment IDs in `cloud/workers/api/vars.json`. Before adding
 a family, create or reuse a Resend segment named with that family's key, configure
 its ID, and regenerate API types with `npm run types:api`. Mainnet and devnet
 variants use the same family segment. Signup requests do not provision segments;
@@ -295,25 +324,21 @@ Apply the pending Ops migrations before publishing the updated API Worker.
 ## Worker secrets
 
 Cloudflare Worker secrets are the runtime secret system. The required inventory
-is declared in `cloud/workers/api/wrangler.jsonc` and includes Alchemy, OpenSea,
+is declared in `cloud/workers/api/cloudflare.config.ts` and includes Alchemy, OpenSea,
 Helius, the cosigner and address-decryption keys, Resend, notification enqueue,
 ShipStation, and Stripe values.
 
-Create or rotate a secret with native Wrangler and enter its value through the
-prompt or standard input:
+Create or rotate a secret from the repository root. Supply the value through the
+prompt or standard input. Append `--dry-run` to preview the redacted request.
 
 ```bash
-node_modules/.bin/wrangler secret put <SECRET_NAME> \
-  --config cloud/workers/api/wrangler.jsonc \
-  --env-file cloud/workers/api/release.env
+npm run cf:api -- set-secret '<SECRET_NAME>'
 ```
 
-List configured secret names with:
+To list the configured names, run the following command.
 
 ```bash
-node_modules/.bin/wrangler secret list \
-  --config cloud/workers/api/wrangler.jsonc \
-  --env-file cloud/workers/api/release.env
+npm run cf:api -- secrets
 ```
 
 Do not store runtime secrets in `release.env`, repository files, command

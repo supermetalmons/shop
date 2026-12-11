@@ -1,5 +1,5 @@
+import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { createTestHarness } from 'wrangler';
@@ -13,15 +13,11 @@ const GENERATION = '00000000-0000-4000-8000-000000001036';
 const NEW_DROP = 'mi_note_cards_devnet_runtime';
 const NOW = "CAST(strftime('%s', 'now') AS INTEGER) * 1000";
 
-function runtimeServer() {
-  const productionConfig = JSON.parse(readFileSync('cloud/workers/api/wrangler.jsonc', 'utf8'));
+async function runtimeServer() {
+  const productionConfig = await readApiHarnessConfig();
   const config = {
     ...productionConfig, main: resolve('cloud/workers/api/src/index.ts'), routes: undefined,
-    d1_databases: productionConfig.d1_databases.map((database: Record<string, unknown>) => ({
-      ...database, migrations_dir: resolve('cloud/workers/api', String(database.migrations_dir)),
-    })),
   };
-  delete config.$schema;
   delete config.secrets;
   delete config.services;
   return createTestHarness({ root: resolve('.'), workers: [{ config }] });
@@ -44,7 +40,7 @@ function initialization(
 }
 
 test('D1 atomically initializes new sparse inventory while another drop keeps assigning cards', async () => {
-  const server = runtimeServer();
+  const server = await runtimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -128,7 +124,7 @@ test('D1 atomically initializes new sparse inventory while another drop keeps as
 });
 
 test('native D1 validates a full sparse manifest with one read per available or assigned card', async (t) => {
-  const server = runtimeServer();
+  const server = await runtimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');

@@ -1,6 +1,6 @@
+import { readFrontendWorkerConfig } from '../../../../scripts/shared/workerConfig.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { apiServiceRequest, handleFrontendRequest } from '../src/index.ts';
 
 function fetcher(fetch: Fetcher['fetch']): Fetcher {
@@ -118,9 +118,11 @@ test('NFC and passkey wallet HTML is never cached or sent as a referrer, includi
   }
   const ordinary = await handleFrontendRequest(new Request('https://mons.shop/111k_devnet'), env);
   assert.equal(ordinary.headers.get('Cache-Control'), 'public, max-age=86400');
-  const config = JSON.parse(readFileSync(new URL('../../../../wrangler.jsonc', import.meta.url), 'utf8'));
-  assert.ok(config.assets.run_worker_first.includes('/wallet'));
-  assert.ok(config.assets.run_worker_first.includes('/nfc'));
-  assert.ok(config.assets.run_worker_first.includes('/nfc/*'));
-  assert.equal(config.assets.run_worker_first.includes('/nfc/'), false);
+  const config = await readFrontendWorkerConfig();
+  const paths = config.assets?.run_worker_first;
+  assert.ok(Array.isArray(paths));
+  assert.ok(paths.includes('/wallet'));
+  assert.ok(paths.includes('/nfc'));
+  assert.ok(paths.includes('/nfc/*'));
+  assert.equal(paths.includes('/nfc/'), false);
 });
