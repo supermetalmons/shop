@@ -8,6 +8,7 @@ import { NotifySubscription } from './components/NotifySubscription';
 import { ShopHeader } from './components/ShopHeader';
 import { ADDRESS_ENCRYPTION_PUBLIC_KEY } from './config/addressEncryption';
 import { EthereumWalletPicker } from './ethereum/EthereumWalletPicker';
+import DmxSaleRoute from './ethereum/DmxSaleRoute';
 import { useSolanaAuth } from './hooks/useSolanaAuth';
 import { useMiNoteEthereumWallet } from './hooks/useMiNoteEthereumWallet';
 import { useStripeCheckoutInventoryRecovery } from './hooks/useStripeCheckoutInventoryRecovery';
@@ -61,10 +62,9 @@ import { ShopStatus } from './shop/ui/ShopStatus';
 import { useShopFeedback } from './shop/ui/useShopFeedback';
 import { useShopNotifications } from './shop/ui/useShopNotifications';
 import { useShopDrop } from './shop/useShopDrop';
-import { dmxSaleChainForRoute, loadDmxSaleRoute, loadEthereum111kPage } from './shop/productPages';
+import { dmxSaleChainForRoute, loadEthereum111kPage } from './shop/productPages';
 
 const Ethereum111kPage = lazy(loadEthereum111kPage);
-const DmxSaleRoute = lazy(loadDmxSaleRoute);
 
 type AppProps = {
   route: ResolvedAppRoute;
@@ -474,13 +474,11 @@ function App({ route, suspended = false }: AppProps) {
         />
       )}
       {isDmxSalePage ? (
-        <LazyRoute key={dmxChain} fallback={shopHeader} recoveryBlocked={routeRecoveryBlocked}>
-          <DmxSaleRoute chainId={dmxChain} header={shopHeader} wallet={ethereumWallet} inventory={shopInventoryProps}
-            suspended={Boolean(activeModalLayer) || suspended} blocked={walletActionBusy} showToast={showToast}
-            onViewCard={reveal.viewItem} openImageViewer={reveal.openImageViewer}
-            clearSolanaSelection={selectionState.clearSelection} onModalOpenChange={onEthereumModalOpenChange}
-            additionalShipments={shipmentContent} onWalletBusyChange={setEthereumWalletBusy} />
-        </LazyRoute>
+        <DmxSaleRoute key={dmxChain} recoveryBlocked={routeRecoveryBlocked} chainId={dmxChain} header={shopHeader} wallet={ethereumWallet} inventory={shopInventoryProps}
+          suspended={Boolean(activeModalLayer) || suspended} blocked={walletActionBusy} showToast={showToast}
+          onViewCard={reveal.viewItem} openImageViewer={reveal.openImageViewer}
+          clearSolanaSelection={selectionState.clearSelection} onModalOpenChange={onEthereumModalOpenChange}
+          additionalShipments={shipmentContent} onWalletBusyChange={setEthereumWalletBusy} />
       ) : isEthereum111kPage ? (
         <LazyRoute fallback={shopHeader} recoveryBlocked={routeRecoveryBlocked}>
           <Ethereum111kPage

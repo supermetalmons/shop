@@ -95,7 +95,7 @@ test('relic and checkout routes discard abandoned wallet and return requests', a
         if (specifier === './FulfillmentRoute') return { url: 'test:payment-fulfillment', shortCircuit: true };
       }
       if (context.parentURL?.endsWith('/src/shop/productPages.ts') &&
-        (specifier === '../ethereum/DmxSaleRoute' || specifier === '../ethereum/Ethereum111kPage')) {
+        (specifier === '../ethereum/DmxSaleRuntime' || specifier === '../ethereum/Ethereum111kPage')) {
         return { url: 'test:product/' + specifier.split('/').pop(), shortCircuit: true };
       }
       return nextResolve(specifier, context);
@@ -260,14 +260,14 @@ test('relic and checkout routes discard abandoned wallet and return requests', a
     await waitFor(() => assert.equal(shopLoads, 1));
     assert.deepEqual(productLoads, []);
     await act(async () => navigate('/divination_machina_x'));
-    await waitFor(() => assert.deepEqual(productLoads, ['DmxSaleRoute']));
+    await waitFor(() => assert.deepEqual(productLoads, ['DmxSaleRuntime']));
     await act(async () => navigate('/111k_devnet'));
-    await waitFor(() => assert.deepEqual(productLoads, ['DmxSaleRoute', 'Ethereum111kPage']));
+    await waitFor(() => assert.deepEqual(productLoads, ['DmxSaleRuntime', 'Ethereum111kPage']));
     await act(async () => navigate('/divination_machina_x_testnet'));
     const { dmxSaleChainForRoute } = await import('../src/shop/productPages.ts');
     const { resolveAppRoute } = await import('../src/routes.ts');
     assert.equal(dmxSaleChainForRoute(resolveAppRoute(window.location)), 11155111);
-    assert.deepEqual(productLoads, ['DmxSaleRoute', 'Ethereum111kPage']);
+    assert.deepEqual(productLoads, ['DmxSaleRuntime', 'Ethereum111kPage']);
     assert.equal(bridge.recoveries, 0);
   });
 

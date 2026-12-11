@@ -7,6 +7,6 @@ export function dmxSaleChainForRoute(route: ResolvedAppRoute) {
   return null;
 }
 
-export const loadDmxSaleRoute = routeLoader(() => import('../ethereum/DmxSaleRoute'));
+export const loadDmxSaleRoute = routeLoader(() => import('../ethereum/DmxSaleRuntime'));
 
 export const loadEthereum111kPage = routeLoader(() => import('../ethereum/Ethereum111kPage'));

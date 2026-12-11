@@ -18,7 +18,7 @@ import { dmxSaleConfigKey } from './dmxSale';
 import { dmxSaleConfigQuery } from './useDmxSaleConfig';
 import { abortableEthereumOperation } from './operationReconciliation';
 import type { ShipmentPageRequest } from '../../shared/shipmentHistory';
-import type { DmxVendingReveal } from './DmxVendingMachine';
+import type { DmxVendingReveal } from './DmxVendingPreview';
 import { dmxAssignmentFingerprint, useDmxShipmentDisputes } from './useDmxShipmentDisputes';
 
 const subscribeSubject = (listener: () => void) => subscribeDmxGuestSession(listener);
@@ -325,9 +325,10 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
   }
   const resolvingReturn = Boolean(revealSession && (sessionError === undefined ||
     !sessionError && authSubject && !freshLookup && (query.isPending || query.isFetching || query.isPaused)));
-  const start = useCallback(async (quantity: number) => {
-    if (resolvingReturn || busyRef.current || unitAmountCents === undefined ||
-      config && (!config.stripeCheckout?.enabled || !config.saleOpen || config.chainId !== chainId)) return;
+  const start = useCallback(async (quantity: number, quote?: { config?: DmxSaleConfig; unitAmountCents: number }) => {
+    if (resolvingReturn || busyRef.current || unitAmountCents === undefined) return;
+    const expectedUnitAmountCents = quote?.unitAmountCents ?? unitAmountCents;
+    const expectedConfig = quote ? quote.config : config;
     dismissReveal();
     const scope = checkoutScope.current;
     busyRef.current = true;
@@ -345,9 +346,9 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
           return 'This sale changed. Please try again.';
         }
         if (sale.remaining < quantity) return 'That quantity is no longer available.';
-        if (sale.stripeCheckout.unitAmountCents !== unitAmountCents) return DMX_STRIPE_PRICE_CHANGED;
+        if (sale.stripeCheckout.unitAmountCents !== expectedUnitAmountCents) return DMX_STRIPE_PRICE_CHANGED;
       };
-      let invalidQuote = quoteError(latest, config);
+      let invalidQuote = quoteError(latest, expectedConfig);
       if (invalidQuote) throw new Error(invalidQuote);
       if (chainId === 1) {
         const key = dmxSaleConfigKey(chainId);
@@ -361,7 +362,7 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
           if (event.query === saleQuery) recheck();
         });
       }
-      const request = { dropId, quantity, returnUrl: `${window.location.origin}/${dropId}`, expectedUnitAmountCents: unitAmountCents };
+      const request = { dropId, quantity, returnUrl: `${window.location.origin}/${dropId}`, expectedUnitAmountCents };
       const selected = stripeCheckoutOperationState(operation.current, request, authSubject);
       operation.current = selected;
       const returnUrl = new URL(request.returnUrl);

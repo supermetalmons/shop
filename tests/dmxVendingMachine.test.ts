@@ -1,15 +1,48 @@
 import assert from 'node:assert/strict';
 import test, { after, afterEach } from 'node:test';
-import { createElement } from 'react';
+import { createElement, type ComponentProps } from 'react';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 
 const { dom } = setupFrontendDom();
 const { act, cleanup, fireEvent, render, waitFor, within } = await import('@testing-library/react');
-const { DmxVendingMachine } = await import('../src/ethereum/DmxVendingMachine.tsx');
+const { DmxVendingPreview } = await import('../src/ethereum/DmxVendingPreview.tsx');
+const { renderDmxVendingReveal } = await import('../src/ethereum/DmxVendingMachine.tsx');
+const DmxVendingMachine = (props: ComponentProps<typeof DmxVendingPreview>) => createElement(DmxVendingPreview, { ...props, renderReveal: renderDmxVendingReveal });
 Object.defineProperty(dom.window.HTMLImageElement.prototype, 'decode', { configurable: true, writable: true, value: async () => {} });
 
 afterEach(cleanup);
 after(() => dom.window.close());
+
+test('attaching the reveal runtime preserves the visible preview and recovered media', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const onPreviewClick = t.mock.fn();
+  const props = { quantity: 1, reveal: null, onClose() {}, onPreviewClick };
+  const view = render(createElement(DmxVendingPreview, props));
+  const cabinet = view.getByAltText('Divination Machina X vending machine') as HTMLImageElement;
+  const coin = view.container.querySelector<HTMLImageElement>('.dmx-coin')!;
+  fireEvent.error(cabinet);
+  fireEvent.error(coin);
+  await act(async () => t.mock.timers.tick(1_000));
+  const sources = [cabinet.src, coin.src];
+  fireEvent.load(cabinet);
+  fireEvent.load(coin);
+  fireEvent.click(view.getByRole('button', { name: 'Highlight mint and checkout options' }));
+  assert.equal(onPreviewClick.mock.callCount(), 1);
+
+  view.rerender(createElement(DmxVendingPreview, { ...props, quantity: 3, renderReveal: renderDmxVendingReveal }));
+  assert.equal(view.getByAltText('Divination Machina X vending machine'), cabinet);
+  assert.equal(view.container.querySelector('.dmx-coin'), coin);
+  assert.deepEqual([cabinet.src, coin.src], sources);
+  assert.equal(view.container.querySelectorAll('.dmx-coin').length, 3);
+  assert.equal(view.queryByRole('dialog'), null);
+
+  view.rerender(createElement(DmxVendingPreview, { ...props, quantity: 3,
+    reveal: { key: 'first-mint', quantity: 3, cardIds: [] }, renderReveal: renderDmxVendingReveal }));
+  assert.equal(view.getByAltText('Divination Machina X vending machine'), cabinet);
+  const overlay = view.getByRole('dialog');
+  assert.equal(overlay.querySelector<HTMLImageElement>('.dmx-mechanism__machine')!.src, sources[0]);
+  assert.equal(overlay.querySelector<HTMLImageElement>('.dmx-coin')!.src, sources[1]);
+});
 
 test('rapid taps respond after coin insertion and during each three-to-five turn release', async t => {
   t.mock.method(performance, 'now', () => 0);

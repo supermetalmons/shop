@@ -4,7 +4,8 @@ import { setupFrontendDom } from './helpers/frontendDom.ts';
 
 const { dom } = setupFrontendDom();
 const { act, cleanup, renderHook } = await import('@testing-library/react');
-const { dmxAssetLoadTimeout, useDmxVendingArt } = await import('../src/ethereum/useDmxVendingArt.tsx');
+const { useDmxVendingArt } = await import('../src/ethereum/useDmxVendingArt.tsx');
+const { dmxAssetLoadTimeout } = await import('../src/ethereum/dmxVendingMedia.ts');
 Object.defineProperty(dom.window.HTMLImageElement.prototype, 'decode', { configurable: true, writable: true, value: async () => {} });
 
 afterEach(cleanup);

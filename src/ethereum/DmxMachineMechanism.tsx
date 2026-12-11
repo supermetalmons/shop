@@ -1,11 +1,9 @@
 import { useEffectEvent, useLayoutEffect, useRef, type CSSProperties } from 'react';
 import { DMX_CARD_ASPECT_RATIO } from '../../shared/fulfillmentProducts';
 import { DmxCardFace } from './useDmxVendingArt';
+import { DMX_CABINET_IMAGE, DMX_COIN_IMAGE } from './dmxVendingMedia';
 
 export type DmxMachinePoint = { x: number; y: number; width: number; angle?: number };
-
-export const DMX_CABINET_IMAGE = '/dmx/vending.webp';
-export const DMX_COIN_IMAGE = 'https://cdn.lil.org/nft/dmx/coin_b.webp';
 
 type Props = {
   cabinetSrc?: string;

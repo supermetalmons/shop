@@ -20,6 +20,7 @@ export function dmxSalePaths(chainId: DmxSaleChainId) {
 
 export const DMX_SALE_PRICE_WEI = '1000000000000000';
 export const DMX_SALE_MAX_QUANTITY = 15;
+export const DMX_SALE_MAX_REMAINING = 499;
 const maxUnitPrice = ((1n << 256n) - 1n) / BigInt(DMX_SALE_MAX_QUANTITY);
 
 export function validDmxUnitPrice(value: unknown, saleOpen: boolean): value is string {

@@ -1,5 +1,5 @@
 import { ETHEREUM_EVENT_TOPICS, encodeAbi, encodeCall, type EthereumLog } from '../../shared/ethereum/abi';
-import { dmxSalePaths, DMX_MAINNET_COLLECTION, DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, validDmxUnitPrice, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
+import { dmxSalePaths, DMX_MAINNET_COLLECTION, DMX_SALE_MAX_REMAINING, DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, validDmxUnitPrice, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { ethereumHexQuantity, normalizeEthereumAddress } from '../../shared/ethereum/protocol';
 import { isTarotTokenId } from '../../shared/ethereum/tarotCard';
 import { keccak_256 } from '@noble/hashes/sha3';
@@ -16,7 +16,6 @@ const validHash = (value: unknown): value is string => typeof value === 'string'
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object';
 const address = (value: unknown) => normalizeEthereumAddress(value)?.replace(/^0x0{40}$/, '') || null;
 
-export const DMX_SALE_MAX_REMAINING = 499;
 export const dmxSaleConfigKey = (chainId: DmxSaleChainId | null) => ['dmx-sale', 'config', chainId] as const;
 export const dmxInventoryKey = (scope: string | null) => ['dmx-sale', 'inventory', scope] as const;
 export const dmxReceiptsKey = (scope: string | null) => ['dmx-sale', 'receipts', scope] as const;
