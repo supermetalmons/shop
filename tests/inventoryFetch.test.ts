@@ -53,7 +53,7 @@ test('pending-open resolution requires the selected drop to match the placeholde
   });
   const cardAsset = {
     grouping: [{ group_key: 'collection', group_value: cardDrop.collectionMint }],
-    content: { json_uri: `${cardDrop.metadataBase}/c1.json` },
+    content: { json_uri: `${cardDrop.metadataBase}/b1.json` },
   };
   const shirtAsset = {
     grouping: [{ group_key: 'collection', group_value: shirtDrop.collectionMint }],
@@ -68,8 +68,10 @@ test('pending-open resolution requires the selected drop to match the placeholde
   assert.equal(resolvePendingOpenDropId(entry([cardDrop], 6)), null);
   assert.equal(resolvePendingOpenDropId(entry([cardDrop], 3)), 'card_nft_2');
   assert.equal(resolvePendingOpenDropId(entry([cardDrop], 1)), null);
-  assert.equal(resolvePendingOpenDropId(entry(sharedScope.drops, 3)), 'card_nft_2');
-  assert.equal(resolvePendingOpenDropId(entry(sharedScope.drops, 1)), 'clear_cards');
+  assert.equal(resolvePendingOpenDropId(entry(sharedScope.drops, 3)), null);
+  assert.equal(resolvePendingOpenDropId(entry(sharedScope.drops, 1)), null);
+  assert.equal(resolvePendingOpenDropId(entry(sharedScope.drops, 3), cardAsset), 'card_nft_2');
+  assert.equal(resolvePendingOpenDropId(entry(sharedScope.drops, 1, clearCardsDrop.boxMinterConfigPda)), 'clear_cards');
   assert.equal(resolvePendingOpenDropId(entry([cardDrop, littleSwagDrop], 3), cardAsset), 'card_nft_2');
   assert.equal(resolvePendingOpenDropId(entry([cardDrop, shirtDrop], 2), shirtAsset), null);
 });

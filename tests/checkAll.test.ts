@@ -8,7 +8,9 @@ import test, { type TestContext } from 'node:test';
 import { runAllChecks, runEthereumChecks, runEthereumForkChecks, runSbfChecks, runValidationCommand } from '../scripts/check-all.mjs';
 import { withValidationWorkspace } from '../scripts/shared/validationWorkspace.mjs';
 
-const programBinary = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from('built artifact')]);
+const programBinary = Buffer.alloc(64);
+programBinary.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
+programBinary.writeUInt32LE(3, 48);
 
 function project(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'mons-validation-test-'));

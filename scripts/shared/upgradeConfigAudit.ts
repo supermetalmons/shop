@@ -1,9 +1,11 @@
+import { isAbsentOrEmptySystemAccount, SOLANA_LEGACY_RESTORATION_ADMIN } from './retiredDropImport.ts';
 import { createHash } from 'node:crypto';
 import bs58 from 'bs58';
 import { clusterApiUrl, PublicKey, type AccountInfo, type Connection } from '@solana/web3.js';
 import type { DeploymentRegistryDrop, PaymentRoutingConfig } from '../../shared/deploymentRegistry.ts';
 import { BOX_MINTER_CONFIG_ACCOUNT_SIZE_DROP_SEED, BOX_MINTER_CONFIG_ACCOUNT_SIZE_SPLIT_PAYMENTS_V1, BOX_MINTER_CONFIG_DISCRIMINATOR, decodeBoxMinterConfigData, type DecodedBoxMinterConfigData } from '../../shared/boxMinterConfigCodec.ts';
 import { BOX_MINTER_CONFIG_SEED } from '../../shared/boxMinterProtocol.ts';
+import { SOLANA_LEGACY_RESTORATION_SPECS, SOLANA_SHARED_MINTER_PROGRAM } from '../../shared/solanaLegacyRestoration.ts';
 import { readDeploymentDropRegistry, type BoxMinterConfigTombstone, type DeploymentDropConfigSerialized } from './deploymentRegistry.ts';
 
 export type SupportedUpgradeCluster = 'devnet' | 'mainnet-beta';
@@ -32,6 +34,16 @@ export type SharedProgramConfigAudit = {
 export type SharedProgramConfigAuditResult = {
   slot: number;
   configs: ReadonlyArray<SharedProgramConfigAudit>;
+  pendingImports?: ReadonlyArray<PendingRetiredDropImportAudit>;
+};
+
+export type PendingRetiredDropImportAudit = {
+  dropId: string;
+  configPda: string;
+  sourceConfig: string;
+  sourceSha256: string;
+  retiredProgramData: string;
+  collectionMint: string;
 };
 
 type ExpectedConfig = {
@@ -276,6 +288,7 @@ export async function inspectSharedProgramConfigs(args: {
   programId: PublicKey;
   registryPath: string;
   minContextSlot: number;
+  allowRetiredDropImports?: boolean;
 }): Promise<SharedProgramConfigAuditResult> {
   if (!Number.isSafeInteger(args.minContextSlot) || args.minContextSlot < 0) {
     throw new Error(`Invalid config audit minContextSlot: ${args.minContextSlot}`);
@@ -287,6 +300,23 @@ export async function inspectSharedProgramConfigs(args: {
     );
   }
   const registry = await readDeploymentDropRegistry(args.registryPath);
+  if (args.allowRetiredDropImports) {
+    if (args.cluster !== 'mainnet-beta' || args.programId.toBase58() !== SOLANA_SHARED_MINTER_PROGRAM) {
+      throw new Error('--allow-retired-drop-imports only supports the mainnet shared minter');
+    }
+    for (const spec of SOLANA_LEGACY_RESTORATION_SPECS) {
+      const drop = registry.drops[spec.dropId];
+      if (!drop || drop.solanaCluster !== 'mainnet-beta' || drop.boxMinterProgramId !== SOLANA_SHARED_MINTER_PROGRAM ||
+        drop.boxMinterConfigPda !== spec.sharedConfig || drop.collectionMint !== spec.collection ||
+        drop.receiptsMerkleTree !== spec.tree || drop.deliveryLookupTable !== spec.lookupTable ||
+        drop.metadataBase !== spec.metadataBase || drop.metadataPathFormat !== 'compact' ||
+        JSON.stringify(drop.metadataBaseAliases) !== JSON.stringify([spec.legacyMetadataBase, spec.historicalMetadataBase]) ||
+        drop.maxSupply !== spec.maxSupply || drop.itemsPerBox !== spec.itemsPerBox ||
+        drop.treasury !== spec.treasury || drop.paymentRouting || drop.operationsConfig || !drop.forceSoldOut) {
+        throw new Error(`Retired import registry identity mismatch for ${spec.dropId}`);
+      }
+    }
+  }
   const active = Object.values(registry.drops)
     .filter(
       (drop) =>
@@ -407,8 +437,12 @@ export async function inspectSharedProgramConfigs(args: {
     discoveredByPda.set(pda, { pubkey: row.pubkey, info, decoded });
   }
 
+  const pendingSpecs = args.allowRetiredDropImports
+    ? SOLANA_LEGACY_RESTORATION_SPECS.filter((spec) => !discoveredByPda.has(spec.sharedConfig))
+    : [];
+  const pendingByPda = new Set(pendingSpecs.map((spec) => spec.sharedConfig));
   const missing = expected
-    .filter((entry) => !discoveredByPda.has(entry.configPda.toBase58()))
+    .filter((entry) => !discoveredByPda.has(entry.configPda.toBase58()) && !pendingByPda.has(entry.configPda.toBase58()))
     .map((entry) => `${entry.dropId}:${entry.configPda.toBase58()}`);
   const unregistered = [...discoveredByPda.entries()]
     .filter(([pda]) => !expectedByPda.has(pda))
@@ -424,7 +458,45 @@ export async function inspectSharedProgramConfigs(args: {
     );
   }
 
-  const configs = expected.map((entry) => {
+  let auditSlot = response.context.slot;
+  const pendingImports: PendingRetiredDropImportAudit[] = [];
+  if (pendingSpecs.length) {
+    const result = await args.connection.getMultipleAccountsInfoAndContext(pendingSpecs.flatMap((spec) =>
+      [spec.sharedConfig, spec.legacyConfig, spec.legacyProgramData, spec.collection].map((key) => new PublicKey(key))), {
+      commitment: 'finalized', minContextSlot: auditSlot,
+    });
+    if (!Number.isSafeInteger(result.context.slot) || result.context.slot < auditSlot || result.value.length !== pendingSpecs.length * 4) {
+      throw new Error('Retired import evidence returned stale or incomplete state');
+    }
+    auditSlot = result.context.slot;
+    pendingSpecs.forEach((spec, index) => {
+      const [target, source, retiredProgramData, collection] = result.value.slice(index * 4, index * 4 + 4);
+      if (!isAbsentOrEmptySystemAccount(target) || !isAbsentOrEmptySystemAccount(retiredProgramData) || !source || source.executable ||
+        source.owner.toBase58() !== spec.legacyProgramId || source.data.length !== spec.legacyConfigBytes ||
+        createHash('sha256').update(source.data).digest('hex') !== spec.legacyConfigSha256 ||
+        !collection || collection.executable || collection.owner.toBase58() !== 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d' ||
+        collection.data.length < 33 || collection.data[0] !== 5 ||
+        new PublicKey(collection.data.subarray(1, 33)).toBase58() !== SOLANA_LEGACY_RESTORATION_ADMIN) {
+        throw new Error(`Retired import evidence mismatch for ${spec.dropId}`);
+      }
+      const decoded = decodeBoxMinterConfigData(source.data);
+      const drop = registry.drops[spec.dropId];
+      if (new PublicKey(decoded.admin).toBase58() !== SOLANA_LEGACY_RESTORATION_ADMIN ||
+        new PublicKey(decoded.coreCollection).toBase58() !== spec.collection ||
+        new PublicKey(decoded.treasury).toBase58() !== spec.treasury || decoded.maxSupply !== spec.maxSupply ||
+        decoded.minted !== spec.maxSupply || decoded.itemsPerBox !== spec.itemsPerBox || decoded.uriBase !== spec.legacyMetadataBase ||
+        decoded.namePrefix !== drop.namePrefix || decoded.figureNamePrefix !== drop.figureNamePrefix || decoded.symbol !== drop.symbol ||
+        decoded.maxPerTx !== drop.maxPerTx || decoded.discountMintsPerWallet !== drop.discountMintsPerWallet ||
+        decoded.priceLamports !== BigInt(Math.round(drop.priceSol * 1e9)) || decoded.discountPriceLamports !== BigInt(Math.round(drop.discountPriceSol * 1e9)) ||
+        Buffer.from(decoded.discountMerkleRoot).toString('hex') !== drop.discountMerkleRoot) {
+        throw new Error(`Retired import source config mismatch for ${spec.dropId}`);
+      }
+      pendingImports.push({ dropId: spec.dropId, configPda: spec.sharedConfig, sourceConfig: spec.legacyConfig,
+        sourceSha256: spec.legacyConfigSha256, retiredProgramData: spec.legacyProgramData, collectionMint: spec.collection });
+    });
+  }
+
+  const configs = expected.filter((entry) => !pendingByPda.has(entry.configPda.toBase58())).map((entry) => {
     const discovered = discoveredByPda.get(entry.configPda.toBase58());
     if (!discovered) {
       throw new Error(`Missing config after reconciliation: ${entry.dropId}`);
@@ -485,7 +557,17 @@ export async function inspectSharedProgramConfigs(args: {
       paymentRoute,
     };
   });
-  return { slot: response.context.slot, configs };
+  return { slot: auditSlot, configs, ...(pendingImports.length ? { pendingImports } : {}) };
+}
+
+export function assertPendingRetiredImportsUnchanged(
+  before: ReadonlyArray<PendingRetiredDropImportAudit> | undefined,
+  after: ReadonlyArray<PendingRetiredDropImportAudit> | undefined,
+  stage: string,
+): void {
+  if (JSON.stringify(before ?? []) !== JSON.stringify(after ?? [])) {
+    throw new Error(`Pending retired-drop imports changed ${stage}`);
+  }
 }
 
 export function assertLineageFingerprintUnchanged(

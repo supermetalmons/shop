@@ -10,6 +10,8 @@ import {
 import { DeliveryReceiptError } from './deliveryReceiptErrors.js';
 import { transactionAccountKeys } from './receiptTransferVerification.js';
 import { CommerceDudeAssignmentError, normalizeCommerceDudeIds } from './commerceDudeAssignments.js';
+import { deliveryRuntimeForOrder } from './deliveryProgramLineage.js';
+import { SOLANA_LEGACY_RETIREMENT_SLOT } from '../../../../shared/solanaLegacyRestoration.js';
 
 const ACCOUNT_DELIVERY_RECORD = Buffer.from('2b0f869afad50393', 'hex');
 
@@ -19,6 +21,7 @@ type VerifiedReceiptIssuanceTarget = {
   expectedDeliveryPda: PublicKey;
   expectedDeliveryBump: number;
   targetAssetIds: string[];
+  retiredDeliveryRecord?: boolean;
 };
 
 export function canonicalPublicKey(value: string, label: string): PublicKey {
@@ -163,18 +166,24 @@ export async function verifyReceiptIssuanceBySignature(args: {
       reason: 'transaction_not_found_or_failed',
     });
   }
-  const [expectedDeliveryPda, expectedDeliveryBump] = deriveDeliveryPda(args.runtime, args.deliveryId);
+  const verificationRuntime = deliveryRuntimeForOrder(args.runtime, args.deliveryId, args.order.deliveryPda);
+  const retiredDeliveryRecord = !verificationRuntime.boxMinterProgramId.equals(args.runtime.boxMinterProgramId);
+  if (retiredDeliveryRecord && (!Number.isSafeInteger(transaction.slot) || transaction.slot > SOLANA_LEGACY_RETIREMENT_SLOT)) {
+    throw new DeliveryReceiptError('failed-precondition', 'Historical delivery transaction is outside the retired program lifetime.');
+  }
+  const [expectedDeliveryPda, expectedDeliveryBump] = deriveDeliveryPda(verificationRuntime, args.deliveryId);
   const keys = transactionAccountKeys(transaction);
   const fixedAccountCount = 9;
   let deliverAccounts: PublicKey[] | undefined;
   let deliverData: Buffer | undefined;
   for (const instruction of transaction.transaction.message.compiledInstructions) {
     const program = keys[instruction.programIdIndex];
-    if (!program?.equals(args.runtime.boxMinterProgramId)) continue;
+    if (!program?.equals(verificationRuntime.boxMinterProgramId)) continue;
     const data = Buffer.from(instruction.data);
     if (!hasDeliverDiscriminator(data)) continue;
     const accounts = Array.from(instruction.accountKeyIndexes).map((index) => keys[index]);
-    if (accounts.length >= fixedAccountCount && accounts[8]?.equals(expectedDeliveryPda)) {
+    if (accounts.length >= fixedAccountCount && accounts[8]?.equals(expectedDeliveryPda) &&
+      (!retiredDeliveryRecord || (accounts[0]?.equals(verificationRuntime.boxMinterConfigPda) && accounts[4]?.equals(verificationRuntime.collectionMint)))) {
       deliverAccounts = accounts;
       deliverData = data;
       break;
@@ -223,6 +232,7 @@ export async function verifyReceiptIssuanceBySignature(args: {
     expectedDeliveryPda,
     expectedDeliveryBump,
     targetAssetIds,
+    ...(retiredDeliveryRecord ? { retiredDeliveryRecord: true } : {}),
   };
 }
 
@@ -237,7 +247,8 @@ export async function verifyReceiptIssuanceByDeliveryRecord(args: {
   if (!itemIds.length) {
     throw new DeliveryReceiptError('failed-precondition', 'Delivery order is missing itemIds for recovery.');
   }
-  const account = await fetchDeliveryRecord(args.connection, args.runtime, args.deliveryId);
+  const verificationRuntime = deliveryRuntimeForOrder(args.runtime, args.deliveryId, args.order.deliveryPda);
+  const account = await fetchDeliveryRecord(args.connection, verificationRuntime, args.deliveryId);
   if (!account) throw new DeliveryReceiptError('failed-precondition', 'Delivery record PDA not found.');
   assertStoredDeliveryPda(args.order, account.expectedDeliveryPda);
   const record = decodeDeliveryRecord(Buffer.from(account.deliveryInfo.data));
@@ -263,6 +274,7 @@ export async function verifyReceiptIssuanceByDeliveryRecord(args: {
     expectedDeliveryPda: account.expectedDeliveryPda,
     expectedDeliveryBump: account.expectedDeliveryBump,
     targetAssetIds: itemIds,
+    ...(!verificationRuntime.boxMinterProgramId.equals(args.runtime.boxMinterProgramId) ? { retiredDeliveryRecord: true } : {}),
   };
 }
 
@@ -273,7 +285,9 @@ export async function hasConfirmedDeliveryRecord(
   order: Record<string, unknown>,
 ): Promise<boolean> {
   const connection = createConnection(provider, runtime);
-  const [expectedDeliveryPda] = deriveDeliveryPda(runtime, deliveryId);
-  assertStoredDeliveryPda(parseDeliveryOrderReceiptView(order), expectedDeliveryPda);
-  return Boolean(await fetchDeliveryRecord(connection, runtime, deliveryId, false));
+  const receipt = parseDeliveryOrderReceiptView(order);
+  const verificationRuntime = deliveryRuntimeForOrder(runtime, deliveryId, receipt.deliveryPda);
+  const [expectedDeliveryPda] = deriveDeliveryPda(verificationRuntime, deliveryId);
+  assertStoredDeliveryPda(receipt, expectedDeliveryPda);
+  return Boolean(await fetchDeliveryRecord(connection, verificationRuntime, deliveryId, false));
 }

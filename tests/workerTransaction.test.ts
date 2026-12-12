@@ -53,7 +53,12 @@ function fixture(t: TestContext, legacy = false) {
       state.confirmed = true;
       return saved.signed!.signature;
     },
-    getTransaction: async () => ({ meta: { err: null, fee: 5000 } }),
+    getTransaction: async () => {
+      const transaction = VersionedTransaction.deserialize(Buffer.concat([
+        Buffer.from([1]), bs58.decode(state.signature), Buffer.from(JSON.parse(state.bundle).messageBase64, 'base64'),
+      ]));
+      return { slot: 110, transaction: { signatures: [state.signature], message: transaction.message }, meta: { err: null, fee: 5000 } };
+    },
   } as unknown as Connection;
   const operation: WorkerTransactionOperation = {
     id: 'test-transfer', cluster: 'devnet', authority: payer.publicKey.toBase58(),
@@ -661,4 +666,149 @@ test('expired signed pending transaction is preserved without a fresh upload, bl
   assert.equal(f.state.uploads, 1); assert.equal(f.state.blockhashReads, 1); assert.equal(f.state.sends, 1);
   assert.deepEqual(f.state.events, []);
   assert.deepEqual(f.state.simulations, [false, true]);
+});
+
+test('recovery-only requires write authorization and never creates an absent operation', async t => {
+  const f = fixture(t);
+  await assert.rejects(runWorkerTransaction(f.operation, { root: f.root, recoverOnly: true }, f.dependencies), /write authorization/);
+  const result = await runWorkerTransaction(f.operation, { root: f.root, write: true, recoverOnly: true }, f.dependencies);
+  assert.equal(result.mode, 'recovered');
+  assert.equal(result.outcome.status, 'absent');
+  assert.equal(result.cleanupComplete, true);
+  assert.deepEqual(f.state.events, []);
+  assert.equal(existsSync(path.join(f.root, '.operations')), false);
+  assert.equal(existsSync(path.join(f.root, '.cache')), false);
+});
+
+test('recovery-only cleans a finalized signer without requiring current domain state', async t => {
+  const f = fixture(t);
+  f.state.failVerify = true; f.state.failCleanup = true;
+  await assert.rejects(f.run(true), /Cleanup unavailable/);
+  const signed = f.journal().signed;
+  f.state.failCleanup = false; f.state.failPreflight = true; f.state.events.length = 0;
+  const result = await runWorkerTransaction(f.operation, { root: f.root, write: true, recoverOnly: true }, f.dependencies);
+  assert.equal(result.outcome.status, 'finalized');
+  assert.equal(result.outcome.signature, signed!.signature);
+  assert.equal(result.outcome.slot, 110);
+  assert.equal(result.outcome.feeLamports, 5000);
+  assert.equal(result.cleanupComplete, true);
+  assert.deepEqual(f.state.events, ['remove', 'removed']);
+  assert.deepEqual(f.journal().signed, signed);
+  assert.equal(f.journal().finalized, undefined);
+  assert.equal(f.journal().recovery?.status, 'finalized');
+  assert.equal(existsSync(f.receiptPath), false);
+  assert.equal(f.state.sends, 1); assert.equal(f.state.uploads, 1); assert.equal(f.state.blockhashReads, 1);
+});
+
+test('recovery-only cleans an unsigned upload without replacing its attempt', async t => {
+  const f = fixture(t);
+  f.state.uploadMode = 'unknown';
+  await assert.rejects(f.run(true), /outcome is unresolved/);
+  const attemptId = f.journal().attemptId;
+  f.state.visible = true; f.state.failPreflight = true; f.state.failVerify = true; f.state.events.length = 0;
+  const result = await runWorkerTransaction(f.operation, { root: f.root, write: true, recoverOnly: true }, f.dependencies);
+  assert.equal(result.outcome.status, 'unsigned');
+  assert.equal(result.cleanupComplete, true);
+  assert.deepEqual(f.state.events, ['discover', 'remove', 'removed']);
+  assert.equal(f.journal().attemptId, attemptId);
+  assert.equal(f.journal().signed, undefined);
+  assert.equal(existsSync(path.join(path.dirname(f.journalPath), `${attemptId}.json`)), false);
+  assert.equal(f.state.sends, 0); assert.equal(f.state.uploads, 1); assert.equal(f.state.blockhashReads, 1);
+});
+
+test('recovery-only expires a retained preview even when its domain verification no longer succeeds', async t => {
+  const f = fixture(t);
+  writeFileSync(path.join(f.root, '.env'), 'CLOUDFLARE_API_TOKEN=preview-test-token\n');
+  const snapshot = f.dependencies.client.snapshot;
+  f.dependencies.client.snapshot = async () => ({ ...await snapshot(), durableObjects: { migrationTag: 'v1', bindings: [] } });
+  const previewClient: NonNullable<NonNullable<Parameters<typeof runWorkerTransaction>[2]>['previewClient']> = ({ versionClient }) => ({
+    ...versionClient,
+    async upload(options) {
+      const version = await versionClient.upload(options);
+      const preview = { ...version, id: options.operationId,
+        preview: { token: 'preview-capability', expiresAt: options.expiresAt, messageSha256: options.messageSha256 } };
+      options.onVersionCreated?.(preview);
+      return preview;
+    },
+    async remove() { f.state.events.push('expired'); },
+    async verifyRemoved() { return { expired: true as const, previewStatus: 410, productionUnchanged: true }; },
+  });
+  Object.assign(f.dependencies, { previewClient });
+  f.state.failVerify = true;
+  await assert.rejects(f.run(true), /Final verification unavailable/);
+  assert.equal(f.journal().cleanup, undefined);
+  assert(f.journal().workerVersion!.preview!.expiresAt > Date.now());
+  f.state.failPreflight = true; f.state.events.length = 0;
+  const result = await runWorkerTransaction(f.operation, { root: f.root, write: true, recoverOnly: true }, f.dependencies);
+  assert.equal(result.outcome.status, 'finalized');
+  assert.equal(result.cleanupComplete, true);
+  assert.equal(f.journal().cleanup?.expired, true);
+  assert.equal(f.journal().workerVersion?.preview?.token, '');
+  assert.equal(f.journal().finalized, undefined);
+  assert.deepEqual(f.state.events, ['expired']);
+  assert.equal(f.state.sends, 1); assert.equal(f.state.uploads, 1);
+});
+
+test('recovery-only preserves unknown chain outcomes while completing signer cleanup', async t => {
+  for (const failure of ['genesis', 'status', 'details'] as const) {
+    const f = fixture(t);
+    f.state.failVerify = true; f.state.failCleanup = true;
+    await assert.rejects(f.run(true), /Cleanup unavailable/);
+    f.state.failCleanup = false; f.state.events.length = 0;
+    if (failure === 'genesis') f.dependencies.connection.getGenesisHash = async () => { throw new Error('Provider unavailable'); };
+    if (failure === 'status') f.dependencies.connection.getSignatureStatuses = async () => { throw new Error('Provider unavailable'); };
+    if (failure === 'details') f.dependencies.connection.getTransaction = async () => null;
+    const result = await runWorkerTransaction(f.operation, { root: f.root, write: true, recoverOnly: true }, f.dependencies);
+    assert.equal(result.outcome.status, 'unknown');
+    assert.equal(result.cleanupComplete, true);
+    assert.equal(f.journal().cleanup?.absent, true);
+    assert.equal(f.journal().finalized, undefined);
+    assert.equal(f.journal().recovery?.status, 'unknown');
+    assert.deepEqual(f.state.events, ['remove', 'removed']);
+    assert.equal(f.state.sends, 1); assert.equal(f.state.uploads, 1);
+  }
+});
+
+test('recovery-only classifies pending, failed and expired messages without rebroadcast', async t => {
+  for (const outcome of ['pending', 'failed', 'expired', 'unknown'] as const) {
+    const f = fixture(t);
+    f.state.failVerify = true; f.state.failCleanup = true;
+    await assert.rejects(f.run(true), /Cleanup unavailable/);
+    f.state.failCleanup = false; f.state.events.length = 0;
+    const details = f.dependencies.connection.getTransaction.bind(f.dependencies.connection);
+    const failed = { InstructionError: [0, { Custom: 9 }] };
+    f.dependencies.connection.getSignatureStatuses = async () => ({ context: { slot: 111 }, value: [
+      outcome === 'expired' || outcome === 'unknown' ? null : {
+        slot: 110, confirmations: outcome === 'pending' ? 1 : null,
+        confirmationStatus: outcome === 'pending' ? 'confirmed' as const : 'finalized' as const,
+        err: outcome === 'failed' ? failed : null,
+      },
+    ] });
+    if (outcome === 'failed') f.dependencies.connection.getTransaction = (async (...args: Parameters<Connection['getTransaction']>) => {
+      const result = await details(...args);
+      return result ? { ...result, meta: { ...result.meta!, err: failed } } : null;
+    }) as Connection['getTransaction'];
+    if (outcome === 'expired') f.state.blockHeight = 201;
+    const result = await runWorkerTransaction(f.operation, { root: f.root, write: true, recoverOnly: true }, f.dependencies);
+    assert.equal(result.outcome.status, outcome);
+    assert.equal(result.cleanupComplete, true);
+    assert.equal(f.journal().finalized, undefined);
+    assert.deepEqual(f.state.events, ['remove', 'removed']);
+    assert.equal(f.state.sends, 1); assert.equal(f.state.uploads, 1);
+  }
+});
+
+test('recovery-only validates signed identity and still cleans up corrupted saved messages', async t => {
+  const f = fixture(t);
+  f.state.failVerify = true; f.state.failCleanup = true;
+  await assert.rejects(f.run(true), /Cleanup unavailable/);
+  const corrupted = f.journal();
+  corrupted.signed!.signature = bs58.encode(Buffer.alloc(64, 1));
+  writeFileSync(f.journalPath, JSON.stringify(corrupted));
+  f.state.failCleanup = false; f.state.events.length = 0;
+  await assert.rejects(runWorkerTransaction(f.operation, { root: f.root, write: true, recoverOnly: true }, f.dependencies), /identity mismatch/);
+  assert.equal(f.journal().cleanup?.absent, true);
+  assert.equal(f.journal().recovery, undefined);
+  assert.deepEqual(f.state.events, ['remove', 'removed']);
+  assert.equal(f.state.sends, 1); assert.equal(f.state.uploads, 1);
 });

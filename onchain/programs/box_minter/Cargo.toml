@@ -27,16 +27,26 @@ little-swag-boxes-devnet-program-id = []
 poncho-mainnet-program-id = []
 poncho-devnet-program-id = []
 sbf-tests = []
+retired-drop-tests = ["sbf-tests", "mainnet-program-id"]
 idl-build = ["anchor-lang/idl-build"]
 
 [dependencies]
-anchor-lang = { version = "0.32.1" }
+anchor-lang = { version = "=0.32.2" }
 solana-sha256-hasher = "2.3.0"
 
 [dev-dependencies]
-litesvm = "=0.7.1"
-solana-program-runtime = "=2.3.13"
+litesvm = "=0.18.0"
+openssl = { version = "0.10", features = ["vendored"] }
+solana-program-runtime = { version = "=4.3.0", features = ["agave-unstable-api"] }
 solana-sdk = { version = "=2.3.1", default-features = false, features = ["full"] }
+svm-account = { package = "solana-account", version = "4.3.0" }
+svm-address = { package = "solana-address", version = "~2.7.0" }
+svm-hash = { package = "solana-hash", version = "~4.6.0" }
+svm-instruction-error = { package = "solana-instruction-error", version = "~2.5.0" }
+svm-message = { package = "solana-message", version = "4.2.4" }
+svm-signature = { package = "solana-signature", version = "~3.5.2" }
+svm-transaction = { package = "solana-transaction", version = "4.1.5" }
+svm-transaction-error = { package = "solana-transaction-error", version = "~3.4.0" }
 
 [[test]]
 name = "split_payments_sbf"

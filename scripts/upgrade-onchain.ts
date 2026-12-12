@@ -51,7 +51,9 @@ import {
   assertSupportedUpgradeTarget,
   inspectSharedProgramConfigs,
   assertLineageFingerprintUnchanged,
+  assertPendingRetiredImportsUnchanged,
 } from './shared/upgradeConfigAudit.ts';
+import { SOLANA_SHARED_MINTER_PROGRAM } from '../shared/solanaLegacyRestoration.ts';
 import {
   type UpgradeGateState,
   captureCoherentUpgradeGateState,
@@ -67,6 +69,7 @@ type CliOptions = {
   skipTypecheck: boolean;
   dryRun: boolean;
   auditOnly: boolean;
+  allowRetiredDropImports: boolean;
   yes: boolean;
   useRpc: boolean;
   computeUnitPrice?: string;
@@ -74,6 +77,7 @@ type CliOptions = {
   resumeBuffer?: string;
   resumeBufferKeypair?: string;
   resumeElfSha256?: string;
+  expectedElfSha256?: string;
 };
 
 type ParsedCliOptions = CliOptions & { dropId: string };
@@ -94,6 +98,8 @@ function usage(): string {
     '  --skip-typecheck                        Skip npm run typecheck.',
     '  --dry-run                               Build and audit, but do not prompt or deploy.',
     '  --audit-only                            Audit without build, credential prompt, key file, or deploy.',
+    '  --allow-retired-drop-imports             Verify the two pending mainnet legacy-drop imports.',
+    '  --expected-elf-sha256 <hash>             Require the rebuilt ELF to match the approved artifact.',
     '  --yes                                   Skip the final y/N deploy confirmation.',
     '  --use-rpc                               Send deploy transactions through RPC.',
     '  --compute-unit-price <micro-lamports>   Forward to solana program deploy.',
@@ -111,6 +117,7 @@ export function parseArgs(argv: string[]): ParsedCliOptions {
     skipTypecheck: false,
     dryRun: false,
     auditOnly: false,
+    allowRetiredDropImports: false,
     yes: false,
     useRpc: false,
   };
@@ -174,6 +181,12 @@ export function parseArgs(argv: string[]): ParsedCliOptions {
       opts.resumeElfSha256 = value;
       continue;
     }
+    if (arg === '--expected-elf-sha256') {
+      const value = requireValue(argv[++index], '--expected-elf-sha256').toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(value)) throw new Error('Invalid --expected-elf-sha256');
+      opts.expectedElfSha256 = value;
+      continue;
+    }
     if (arg === '--skip-tests') {
       opts.skipTests = true;
       continue;
@@ -188,6 +201,10 @@ export function parseArgs(argv: string[]): ParsedCliOptions {
     }
     if (arg === '--audit-only') {
       opts.auditOnly = true;
+      continue;
+    }
+    if (arg === '--allow-retired-drop-imports') {
+      opts.allowRetiredDropImports = true;
       continue;
     }
     if (arg === '--yes') {
@@ -211,6 +228,10 @@ export function parseArgs(argv: string[]): ParsedCliOptions {
   if (!opts.dropId) throw new Error(`Missing dropId.\n\n${usage()}`);
   if (opts.auditOnly && opts.dryRun) {
     throw new Error('--audit-only and --dry-run are mutually exclusive');
+  }
+  if (opts.expectedElfSha256 && opts.auditOnly) throw new Error('--expected-elf-sha256 cannot be verified with --audit-only');
+  if (opts.expectedElfSha256 && opts.resumeElfSha256 && opts.expectedElfSha256 !== opts.resumeElfSha256) {
+    throw new Error('--expected-elf-sha256 and --resume-elf-sha256 must match');
   }
   if (opts.resumeBufferKeypair && (opts.auditOnly || opts.dryRun)) {
     throw new Error(
@@ -508,6 +529,7 @@ async function captureUpgradeGateState(args: {
   minContextSlot: number;
   cancellation?: CommandCancellationController;
   allowAfterCancellation?: boolean;
+  allowRetiredDropImports?: boolean;
 }): Promise<UpgradeGateState> {
   await assertRpcTarget(args.connection, args.cluster);
   args.cancellation?.throwIfCancelled(args.allowAfterCancellation);
@@ -527,6 +549,7 @@ async function captureUpgradeGateState(args: {
         programId: args.programId,
         registryPath: args.registryPath,
         minContextSlot,
+        allowRetiredDropImports: args.allowRetiredDropImports,
       }),
   });
 }
@@ -601,6 +624,9 @@ export async function executeUpgrade(args: {
     solanaUrl,
     toolEnv,
   } = args;
+  if (opts.allowRetiredDropImports && (drop.solanaCluster !== 'mainnet-beta' || target.programId !== SOLANA_SHARED_MINTER_PROGRAM)) {
+    throw new Error('--allow-retired-drop-imports only supports the mainnet shared minter');
+  }
   const programId = new PublicKey(target.programId);
   const connection = new Connection(solanaUrl, { commitment: 'finalized' });
   const cliCompatibilitySignerInput = JSON.stringify(
@@ -664,6 +690,7 @@ export async function executeUpgrade(args: {
       cluster: drop.solanaCluster as SupportedUpgradeCluster,
       programId,
       registryPath,
+      allowRetiredDropImports: opts.allowRetiredDropImports,
       solanaUrl,
       solanaConfigPath,
       signerInput: cliCompatibilitySignerInput,
@@ -680,6 +707,9 @@ export async function executeUpgrade(args: {
     console.log('  payload capacity:', initialState.program.show.dataLen);
     console.log('  rent balance   :', formatSol(initialState.program.show.lamports));
     printSharedConfigAudit(initialState.configs);
+    if (initialState.pendingImports?.length) {
+      console.log('Verified pending retired-drop imports:', initialState.pendingImports.map((entry) => entry.dropId).join(', '));
+    }
     console.log('');
 
     if (opts.auditOnly) {
@@ -722,6 +752,7 @@ export async function executeUpgrade(args: {
       cluster: drop.solanaCluster as SupportedUpgradeCluster,
       programId,
       registryPath,
+      allowRetiredDropImports: opts.allowRetiredDropImports,
       solanaUrl,
       solanaConfigPath,
       signerInput: cliCompatibilitySignerInput,
@@ -748,6 +779,9 @@ export async function executeUpgrade(args: {
       expectedSha256: localHash,
       stage: 'after exact-ELF tests',
     });
+    if (opts.expectedElfSha256 && localHash !== opts.expectedElfSha256) {
+      throw new Error(`Approved ELF hash mismatch: expected ${opts.expectedElfSha256}, rebuilt ${localHash}`);
+    }
     if (opts.resumeElfSha256 && localHash !== opts.resumeElfSha256) {
       throw new Error(
         `Recovered-buffer ELF hash mismatch: expected ${opts.resumeElfSha256}, rebuilt ${localHash}`,
@@ -759,6 +793,7 @@ export async function executeUpgrade(args: {
       cluster: drop.solanaCluster as SupportedUpgradeCluster,
       programId,
       registryPath,
+      allowRetiredDropImports: opts.allowRetiredDropImports,
       solanaUrl,
       solanaConfigPath,
       signerInput: cliCompatibilitySignerInput,
@@ -904,6 +939,7 @@ export async function executeUpgrade(args: {
       cluster: drop.solanaCluster as SupportedUpgradeCluster,
       programId,
       registryPath,
+      allowRetiredDropImports: opts.allowRetiredDropImports,
       solanaUrl,
       solanaConfigPath,
       signerInput: cliCompatibilitySignerInput,
@@ -987,6 +1023,7 @@ export async function executeUpgrade(args: {
       cluster: drop.solanaCluster as SupportedUpgradeCluster,
       programId,
       registryPath,
+      allowRetiredDropImports: opts.allowRetiredDropImports,
       solanaUrl,
       solanaConfigPath,
       signerInput: cliCompatibilitySignerInput,
@@ -1079,6 +1116,7 @@ export async function executeUpgrade(args: {
               cluster: drop.solanaCluster as SupportedUpgradeCluster,
               programId,
               registryPath,
+              allowRetiredDropImports: opts.allowRetiredDropImports,
               solanaUrl,
               solanaConfigPath,
               signerInput: cliCompatibilitySignerInput,
@@ -1164,6 +1202,7 @@ export async function executeUpgrade(args: {
             cluster: drop.solanaCluster as SupportedUpgradeCluster,
             programId,
             registryPath,
+            allowRetiredDropImports: opts.allowRetiredDropImports,
             solanaUrl,
             solanaConfigPath,
             signerInput: cliCompatibilitySignerInput,
@@ -1189,6 +1228,7 @@ export async function executeUpgrade(args: {
             state.configs,
             'during the program upgrade',
           );
+          assertPendingRetiredImportsUnchanged(programStateBeforeUpgrade.pendingImports, state.pendingImports, 'during the program upgrade');
           if (resumeBufferAtWriteBoundary) {
             await assertResumeBufferConsumed({
               connection,

@@ -39,6 +39,10 @@ Call `runWorkerTransaction(operation, options)`. Options are:
 
 - `write`: defaults to `false`, for read-only preparation and simulation. Set it
   to `true` only for an authorized operation.
+- `recoverOnly`: requires `write: true`; cleans up an existing signer and inspects
+  its recorded transaction without a new signer upload, signing, broadcasting, or running
+  the operation's current-state callbacks. With no journal, it returns `absent`
+  without creating an attempt.
 - `root`: optional project root.
 - `cloudflare`: optional `{ accountId, workerName }`; otherwise read the API
   Worker identity from the selected checkout's `cloud/workers/api/resources.json`.
@@ -47,6 +51,13 @@ Call `runWorkerTransaction(operation, options)`. Options are:
 The default fee cap is 10,000 lamports. The Worker key must be the authority,
 sole signer, and fee payer. Transactions use a v0 message without lookup tables
 or durable nonces. Additional signers are not supported.
+
+Recovery-only calls return `mode: "recovered"`, `cleanupComplete`, and an
+`outcome` with status `absent`, `unsigned`, `finalized`, `failed`, `pending`,
+`expired`, or `unknown`. The outcome is saved separately in `journal.recovery`;
+it does not set `journal.finalized` or claim that domain verification passed.
+Cleanup still runs when chain reads fail or the application's state has changed.
+Normal execution must recheck its prerequisites before any further submission.
 
 The private key stays in Cloudflare. A temporary authenticated signer contains
 the exact unsigned message and accepts only an empty POST to sign it.

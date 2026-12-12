@@ -2,13 +2,19 @@
 
 use anchor_lang::{AccountDeserialize, InstructionData, ToAccountMetas};
 use box_minter::{
-    BoxMinterConfig, DeliverArgs, DeliveryRecord, InitializeArgs, SplitPaymentsV1Args,
+    BoxMinterConfig, DeliverArgs, DeliveryRecord, InitializeArgs, RetiredDrop, SplitPaymentsV1Args,
 };
-use litesvm::{types::FailedTransactionMetadata, LiteSVM};
-use solana_program_runtime::declare_process_instruction;
+use litesvm::types::FailedTransactionMetadata;
+use solana_program_runtime::{
+    declare_process_instruction, solana_sbpf::program::BuiltinFunctionDefinition,
+};
+use svm_instruction_error::InstructionError;
+#[path = "support/litesvm_compat.rs"]
+mod litesvm_compat;
+use litesvm_compat::LiteSVM;
 use solana_sdk::{
     account::Account,
-    instruction::{AccountMeta, Instruction, InstructionError},
+    instruction::{AccountMeta, Instruction},
     message::Message,
     native_loader,
     pubkey::Pubkey,
@@ -97,7 +103,7 @@ fn new_harness() -> Harness {
         .with_transaction_history(0);
     svm.add_program_from_file(box_minter::ID, program_path())
         .expect("load box_minter SBF program");
-    svm.add_builtin(MPL_CORE_ID, MockMplCore::vm);
+    svm.add_builtin(MPL_CORE_ID, MockMplCore::register);
     svm.set_account(
         MPL_CORE_ID,
         Account {
@@ -851,7 +857,7 @@ fn late_second_mint_failure_rolls_back_payments_config_record_and_prefund_sweep(
     let error = send_error(&mut harness, payer, rollback_ix);
     assert!(matches!(
         error.err,
-        solana_sdk::transaction::TransactionError::InstructionError(
+        svm_transaction_error::TransactionError::InstructionError(
             _,
             InstructionError::Custom(0x5242)
         )
@@ -871,4 +877,237 @@ fn late_second_mint_failure_rolls_back_payments_config_record_and_prefund_sweep(
     );
     assert_eq!(balance(&harness, prefunded_asset), 2_000_000);
     assert!(harness.svm.get_account(&discount).is_none());
+}
+
+fn retired_source(drop: RetiredDrop) -> (Pubkey, Pubkey, Pubkey, Pubkey, &'static [u8]) {
+    match drop {
+        RetiredDrop::LittleSwagBoxes => (
+            Pubkey::from_str("iGsmSPPYJovrb7jNFCX6BimZN5Z7dpkmCuW9SYAgcMc").unwrap(),
+            Pubkey::from_str("22NeePs5wgkzP4j5sPzfzJqXsFAu9SUMiGBznPQVaAep").unwrap(),
+            Pubkey::from_str("7c3tY7nEZ6yDuUCrsL6dX7AFcCqKbwMwS6HRvdZXeQXr").unwrap(),
+            Pubkey::from_str("8wtxG6HMg4sdYGixfEvJ9eAATheyYsAU3Y7pTmqeA5nM").unwrap(),
+            include_bytes!("fixtures/retired_lsb_config.bin"),
+        ),
+        RetiredDrop::PonchoDrifella => (
+            Pubkey::from_str("2bYowarQZyoBjHmu1fzHDnWUfQRctLL4YHr7yhYjnVQq").unwrap(),
+            Pubkey::from_str("C96UF1dNPzAiRoWPDyU1BRVez5Rfqf2WeFy6gipkBS5A").unwrap(),
+            Pubkey::from_str("JCTP3kK3xGtWs5mDHxJBuRro38HftaiCDdKsfkXuK2gH").unwrap(),
+            Pubkey::from_str("AmzcjtuzXkSziYHRqmavPiTsbJveW13wiRhCTRnuheiq").unwrap(),
+            include_bytes!("fixtures/retired_poncho_config.bin"),
+        ),
+    }
+}
+
+fn prepare_retired_import(
+    harness: &mut Harness,
+    drop: RetiredDrop,
+) -> (ConfigFixture, Instruction) {
+    let (source, source_program, collection, treasury, bytes) = retired_source(drop);
+    harness.collection = collection;
+    harness.delivery_receiver = treasury;
+    harness
+        .svm
+        .set_account(treasury, system_account(1_000_000))
+        .unwrap();
+    harness
+        .svm
+        .set_account(
+            source,
+            Account {
+                lamports: harness.svm.minimum_balance_for_rent_exemption(bytes.len()),
+                data: bytes.to_vec(),
+                owner: source_program,
+                executable: false,
+                rent_epoch: 0,
+            },
+        )
+        .unwrap();
+    let mut collection_data = vec![5];
+    collection_data.extend_from_slice(harness.admin.as_ref());
+    harness
+        .svm
+        .set_account(
+            collection,
+            Account {
+                lamports: harness
+                    .svm
+                    .minimum_balance_for_rent_exemption(collection_data.len()),
+                data: collection_data,
+                owner: MPL_CORE_ID,
+                executable: false,
+                rent_epoch: 0,
+            },
+        )
+        .unwrap();
+    let drop_seed = drop.seed();
+    let key = Pubkey::find_program_address(&[b"config", &drop_seed], &box_minter::ID).0;
+    let ix = instruction(
+        box_minter::accounts::ImportRetiredDrop {
+            config: key,
+            admin: harness.admin,
+            legacy_config: source,
+            core_collection: collection,
+            system_program: system_program::ID,
+        },
+        box_minter::instruction::ImportRetiredDrop { drop },
+    );
+    (ConfigFixture { key, drop_seed }, ix)
+}
+
+#[test]
+#[cfg(feature = "mainnet-program-id")]
+fn retired_import_keeps_caps_exhausted_and_rejects_reinitialization() {
+    for drop in [RetiredDrop::LittleSwagBoxes, RetiredDrop::PonchoDrifella] {
+        let mut harness = new_harness();
+        let (config, ix) = prepare_retired_import(&mut harness, drop);
+        let (source, _, collection, treasury, bytes) = retired_source(drop);
+        let before_collection = harness.svm.get_account(&collection).unwrap();
+        let old_program = retired_source(drop).1;
+        assert!(harness.svm.get_account(&old_program).is_none());
+        send_admin(&mut harness, ix.clone());
+        assert_eq!(harness.svm.get_account(&source).unwrap().data, bytes);
+        assert_eq!(
+            harness.svm.get_account(&collection).unwrap(),
+            before_collection
+        );
+        let imported = config_state(&harness, config.key);
+        let (supply, items, base, name) = match drop {
+            RetiredDrop::LittleSwagBoxes => (
+                333,
+                3,
+                "https://cdn.lil.org/nft/little_swag_boxes/json",
+                "figure",
+            ),
+            RetiredDrop::PonchoDrifella => (
+                207,
+                1,
+                "https://cdn.lil.org/nft/poncho_drifella/json",
+                "card",
+            ),
+        };
+        assert_eq!(imported.max_supply, supply);
+        assert_eq!(imported.minted, supply);
+        assert_eq!(imported.items_per_box, items);
+        assert_eq!(imported.treasury, treasury);
+        assert_eq!(imported.core_collection, collection);
+        assert_eq!(imported.drop_seed, drop.seed());
+        assert_eq!(imported.uri_base, base);
+        assert_eq!(imported.figure_name_prefix, name);
+        assert!(!imported.started);
+        assert!(imported.require_openable().is_ok());
+        assert_eq!(
+            config_account(&harness, config.key).data.len(),
+            CONFIG_SPACE
+        );
+        let before = config_account(&harness, config.key);
+        let admin = harness.admin;
+        send_error(&mut harness, admin, ix);
+        assert_eq!(config_account(&harness, config.key), before);
+        let mint = mint_boxes_ix(&harness, config.key, harness.payer, 1, 99901, &[]);
+        let payer = harness.payer;
+        assert_error_contains(&send_error(&mut harness, payer, mint), "MintNotStarted");
+        start_mint(&mut harness, config);
+        let treasury_before = balance(&harness, treasury);
+        let (new_asset, _) = asset(config.key, payer, 99902, 0);
+        let mint = mint_boxes_ix(&harness, config.key, payer, 1, 99902, &[]);
+        assert_error_contains(&send_error(&mut harness, payer, mint), "SoldOut");
+        assert_eq!(config_state(&harness, config.key).minted, supply);
+        assert_eq!(balance(&harness, treasury), treasury_before);
+        assert!(harness.svm.get_account(&new_asset).is_none());
+    }
+}
+
+#[test]
+#[cfg(feature = "mainnet-program-id")]
+fn retired_import_rejects_untrusted_accounts_and_preserves_source_atomically() {
+    for case in 0..10 {
+        let mut harness = new_harness();
+        let (config, mut ix) = prepare_retired_import(&mut harness, RetiredDrop::LittleSwagBoxes);
+        let (source, _, collection, _, _) = retired_source(RetiredDrop::LittleSwagBoxes);
+        let admin = harness.admin;
+        let mut fee_payer = admin;
+        let expected = match case {
+            0 => {
+                fee_payer = harness.payer;
+                ix.accounts[1].pubkey = fee_payer;
+                "UnauthorizedInitializer"
+            }
+            1 => {
+                let fake = Pubkey::new_unique();
+                harness
+                    .svm
+                    .set_account(fake, harness.svm.get_account(&source).unwrap())
+                    .unwrap();
+                ix.accounts[2].pubkey = fake;
+                "InvalidRetiredDropSource"
+            }
+            2 => {
+                let mut state = harness.svm.get_account(&source).unwrap();
+                state.owner = system_program::ID;
+                harness.svm.set_account(source, state).unwrap();
+                "InvalidRetiredDropSource"
+            }
+            3 => {
+                let mut state = harness.svm.get_account(&source).unwrap();
+                state.data[153] ^= 1;
+                harness.svm.set_account(source, state).unwrap();
+                "InvalidRetiredDropSource"
+            }
+            4 => {
+                let mut state = harness.svm.get_account(&collection).unwrap();
+                state.data[1..33].copy_from_slice(source.as_ref());
+                harness.svm.set_account(collection, state).unwrap();
+                "InvalidRetiredCollectionAuthority"
+            }
+            5 => {
+                let fake = Pubkey::new_unique();
+                harness
+                    .svm
+                    .set_account(fake, harness.svm.get_account(&collection).unwrap())
+                    .unwrap();
+                ix.accounts[3].pubkey = fake;
+                "InvalidCoreCollection"
+            }
+            6 => {
+                ix.accounts[0].pubkey = Pubkey::new_unique();
+                "ConstraintSeeds"
+            }
+            7 => {
+                ix.data[8] = 1;
+                ix.accounts[0].pubkey = Pubkey::find_program_address(
+                    &[b"config", &RetiredDrop::PonchoDrifella.seed()],
+                    &box_minter::ID,
+                )
+                .0;
+                "InvalidRetiredDropSource"
+            }
+            8 => {
+                fee_payer = harness.payer;
+                ix.accounts[1].is_signer = false;
+                "AccountNotSigner"
+            }
+            _ => {
+                ix.data[8] = 2;
+                "InstructionDidNotDeserialize"
+            }
+        };
+        let before = harness.svm.get_account(&source).unwrap();
+        assert_error_contains(&send_error(&mut harness, fee_payer, ix.clone()), expected);
+        assert!(harness.svm.get_account(&config.key).is_none());
+        assert!(harness.svm.get_account(&ix.accounts[0].pubkey).is_none());
+        assert_eq!(harness.svm.get_account(&source).unwrap(), before);
+    }
+}
+
+#[test]
+#[cfg(not(feature = "mainnet-program-id"))]
+fn retired_import_is_rejected_outside_the_shared_mainnet_program() {
+    let mut harness = new_harness();
+    let (config, ix) = prepare_retired_import(&mut harness, RetiredDrop::LittleSwagBoxes);
+    let admin = harness.admin;
+    assert_error_contains(
+        &send_error(&mut harness, admin, ix),
+        "InvalidRetiredDropImportProgram",
+    );
+    assert!(harness.svm.get_account(&config.key).is_none());
 }

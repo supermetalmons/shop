@@ -1,0 +1,64 @@
+[
+  {
+    "dropId": "little_swag_boxes",
+    "slot": 480236101,
+    "captures": [
+      {
+        "address": "7c3tY7nEZ6yDuUCrsL6dX7AFcCqKbwMwS6HRvdZXeQXr",
+        "ownerProgram": "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d",
+        "lamports": 3090240
+      },
+      {
+        "address": "13fqRTCV4FbTUF1yc899fWfcgSB5HkjEdaFS9DjAbx9C",
+        "ownerProgram": "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d",
+        "lamports": 697825,
+        "updateAuthorityKind": 2,
+        "updateAuthority": "7c3tY7nEZ6yDuUCrsL6dX7AFcCqKbwMwS6HRvdZXeQXr",
+        "name": "box 160",
+        "uri": "https://cdn.lil.org/nft/little_swag_boxes/json/boxes/160.json",
+        "assetOwner": "Cox9oVG9dLsVgbnumRC5P1oea5GrNjkHt9r3WAxFt4ov"
+      },
+      {
+        "address": "14aykiqDb5SRNFU2LjDLtPKYxzN8AWC7jkoz4uAiiV5L",
+        "ownerProgram": "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d",
+        "lamports": 710700,
+        "updateAuthorityKind": 2,
+        "updateAuthority": "7c3tY7nEZ6yDuUCrsL6dX7AFcCqKbwMwS6HRvdZXeQXr",
+        "name": "figure 428",
+        "uri": "https://cdn.lil.org/nft/little_swag_boxes/json/figures/428.json",
+        "assetOwner": "D9G8K4ccrkYyLj53QdpM2hzPQ2FFWvrQnyRYnZDGcWtF"
+      }
+    ]
+  },
+  {
+    "dropId": "poncho_drifella",
+    "slot": 480236101,
+    "captures": [
+      {
+        "address": "JCTP3kK3xGtWs5mDHxJBuRro38HftaiCDdKsfkXuK2gH",
+        "ownerProgram": "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d",
+        "lamports": 3048480
+      },
+      {
+        "address": "EUutuy4RZNVC4ZAfPtJx19tvqC6JZ13Vx6YfkB34VUH",
+        "ownerProgram": "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d",
+        "lamports": 690100,
+        "updateAuthorityKind": 2,
+        "updateAuthority": "JCTP3kK3xGtWs5mDHxJBuRro38HftaiCDdKsfkXuK2gH",
+        "name": "pack 77",
+        "uri": "https://cdn.lil.org/nft/poncho_drifella/json/boxes/77.json",
+        "assetOwner": "73cY9tYnc3qPRvsLpuiE7WHQztRRr5pLg6oGAnvSzjCT"
+      },
+      {
+        "address": "DDUtw3Rx3ESt91kr6rTM2yHcBYgszW2ChwbqX6yoxvD",
+        "ownerProgram": "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d",
+        "lamports": 695250,
+        "updateAuthorityKind": 2,
+        "updateAuthority": "JCTP3kK3xGtWs5mDHxJBuRro38HftaiCDdKsfkXuK2gH",
+        "name": "card 68",
+        "uri": "https://cdn.lil.org/nft/poncho_drifella/json/figures/68.json",
+        "assetOwner": "35JjexQB5SUa35a8Rb1FiVzWVD8rQKBnpPFp7jNmvL6N"
+      }
+    ]
+  }
+]

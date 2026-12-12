@@ -5,7 +5,10 @@ use box_minter::{
     BoxMinterConfig, CloseDeliveryArgs, DeliverArgs, DeliveryRecord, FinalizeOpenBoxArgs,
     InitializeArgs, MintReceiptsArgs, PendingOpenBox, SplitPaymentsV1Args,
 };
-use litesvm::{types::TransactionMetadata, LiteSVM};
+use litesvm::types::TransactionMetadata;
+#[path = "support/litesvm_compat.rs"]
+mod litesvm_compat;
+use litesvm_compat::LiteSVM;
 use solana_sdk::{
     account::Account,
     compute_budget::ComputeBudgetInstruction,
@@ -118,6 +121,7 @@ struct CollectionIdentity {
     name: String,
     uri: String,
     royalties: Vec<u8>,
+    royalties_authority: (u8, Option<Pubkey>),
     delegates: Vec<Pubkey>,
 }
 
@@ -135,6 +139,7 @@ fn collection_identity(account: &Account) -> CollectionIdentity {
     assert_eq!(reader.byte(), 4);
     let count = reader.u32();
     let mut royalties = Vec::new();
+    let mut royalties_authority = (0, None);
     let mut delegates = Vec::new();
     let mut bubblegum = false;
     for _ in 0..count {
@@ -150,7 +155,11 @@ fn collection_identity(account: &Account) -> CollectionIdentity {
         assert_eq!(data.byte(), plugin);
         match plugin {
             0 => {
-                assert_eq!(authority_kind, 2);
+                assert!(
+                    authority_kind == 2
+                        || (authority_kind == 3 && plugin_authority == Some(key(ADMIN)))
+                );
+                royalties_authority = (authority_kind, plugin_authority);
                 data.take::<2>();
                 let creators = data.u32();
                 for _ in 0..creators {
@@ -178,6 +187,7 @@ fn collection_identity(account: &Account) -> CollectionIdentity {
         name,
         uri,
         royalties,
+        royalties_authority,
         delegates,
     }
 }
@@ -1039,3 +1049,7 @@ fn deployed_mainnet_two_config_gate() {
         627,
     );
 }
+
+#[cfg(feature = "retired-drop-tests")]
+#[path = "support/retired_drop_existing_programs.rs"]
+mod retired_drop_existing_programs;

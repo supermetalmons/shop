@@ -104,12 +104,16 @@ export function createSolanaBuildWorkspace(options: BuildOptions) {
     build: async (run: BuildCommand, { test = true }: { test?: boolean } = {}) => {
       if (buildStarted) throw new Error('Solana build workspace can only produce one frozen artifact.');
       buildStarted = true;
-      await command(run, 'anchor', ['build', '--no-idl', '--arch', 'sbf', '--', '--features',
+      await command(run, 'anchor', ['build', '--no-idl', '--arch', 'sbf', '--', '--arch', 'v3', '--tools-version', 'v1.57', '--features',
         ['no-idl', 'no-log-ix-name', ...buildFeature].join(','), '--', '--locked'], 'Build locked Solana SBF program');
       const built = path.join(directory, 'target/deploy/box_minter.so');
       if (!lstatSync(built).isFile()) throw new Error('Solana build did not produce a regular program binary.');
       if (!readFileSync(built).subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))) {
         throw new Error('Solana build did not produce an ELF program binary.');
+      }
+      const header = readFileSync(built);
+      if (header.length < 64 || header[4] !== 2 || header[5] !== 1 || header.readUInt32LE(48) !== 3) {
+        throw new Error('Solana build must produce a little-endian ELF64 program targeting SBPF v3.');
       }
       const artifactDirectory = path.join(directory, 'verified');
       mkdirSync(artifactDirectory);

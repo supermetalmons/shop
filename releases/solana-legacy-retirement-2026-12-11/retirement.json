@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "status": "completed",
+  "completedAt": "2026-12-11T13:56:39.794Z",
+  "cluster": "mainnet-beta",
+  "operationId": "retire-lsb-poncho-programs-20261211",
+  "signature": "5CmEQJ9s8djMyhnUi548jUsfrKjoLkZAuvsweGeHxgDtnjZxJkY9a39ur3CoWgo4xeoMB1g1S2J1PRtP9TLAKWvy",
+  "finalizedSlot": 480226009,
+  "instructionsSha256": "e3b8db38ba7d7df256fac52602942918ecb2dfb4ea33d13204370967d664b31f",
+  "authorityAndRefundRecipient": "kPG2L5zuxqNkvWvJNptbkqnPhk4nGjnGp7jwDFZPQgx",
+  "grossRefundLamports": 7935917280,
+  "feeLamports": 5000,
+  "netRefundLamports": 7935912280,
+  "drops": [
+    {
+      "dropId": "little_swag_boxes",
+      "legacyProgram": "22NeePs5wgkzP4j5sPzfzJqXsFAu9SUMiGBznPQVaAep",
+      "closedProgramData": "2u35tdkjBJkT79tdT58XeNEw216B82BPVmMeD8WoEfa6",
+      "collection": "7c3tY7nEZ6yDuUCrsL6dX7AFcCqKbwMwS6HRvdZXeQXr",
+      "retainedConfig": "iGsmSPPYJovrb7jNFCX6BimZN5Z7dpkmCuW9SYAgcMc",
+      "receiptTree": "Bep28XBM8LEjdCHgTzhuo5hFazpKrKgxDaEcnRg2VThV",
+      "liveNftAccountsPreserved": 536
+    },
+    {
+      "dropId": "poncho_drifella",
+      "legacyProgram": "C96UF1dNPzAiRoWPDyU1BRVez5Rfqf2WeFy6gipkBS5A",
+      "closedProgramData": "3rmLDxbb6AFQfAKjWMjvFF7axnXBJYBigATFdCSm9Mvv",
+      "collection": "JCTP3kK3xGtWs5mDHxJBuRro38HftaiCDdKsfkXuK2gH",
+      "retainedConfig": "2bYowarQZyoBjHmu1fzHDnWUfQRctLL4YHr7yhYjnVQq",
+      "receiptTree": "5wCjVex6yXCms518RccxmAaVMGoPvTEQcb4UR3MYtQow",
+      "liveNftAccountsPreserved": 118
+    }
+  ],
+  "verification": {
+    "collectionRootsAreAdmin": true,
+    "bothProgramDataAccountsAbsent": true,
+    "all654NftAccountHashesUnchanged": true,
+    "receiptTreesAndLookupTablesUnchanged": true,
+    "sharedMinterUnchanged": true,
+    "postRetirementAuthorityAndUriCapabilitiesSimulated": true,
+    "temporarySignerVerifiedInactive": true,
+    "productionWorkerUnchanged": true
+  },
+  "remainingDeposits": {
+    "legacyConfigAndDiscountLamports": 192005520,
+    "programStubLamports": 2282880
+  },
+  "nextStage": {
+    "sharedMinterMigrationApplied": false,
+    "liveNftUrisChanged": false,
+    "applicationRoutingChanged": false,
+    "targetLegacyOperationsUnavailableUntilMigration": true
+  },
+  "evidenceSha256": {
+    "independentVerification": "9b74fcdf23997450e8411cc2e9e5fc71de240909251a826c7dafafd7edf2bc90",
+    "postRetirementCapabilities": "7a892cfba3980188c36d68bff064136412e39cd5be2d47442a4c5751f31ba65e"
+  }
+}

@@ -4481,6 +4481,8 @@ test('pending opens keep valid legacy rows while omitting count-mismatched and n
     PublicKey.findProgramAddressSync([Buffer.from(`shop-api-dude-${index}`)], PublicKey.default)[0]);
   const sharedScope = listShopPendingOpenProgramScopes(false).find((scope) => scope.drops.some(drop => drop.dropId === 'card_nft_2'));
   assert.ok(sharedScope);
+  const validLegacyDrop = sharedScope.drops.find((drop) => drop.dropId === 'card_nft_2');
+  assert.ok(validLegacyDrop);
   const mismatchedDudeAssets = Array.from({ length: unmatchedPendingDudeCount(sharedScope.drops) }, (_, index) =>
     PublicKey.findProgramAddressSync([Buffer.from(`shop-api-mismatched-dude-${index}`)], PublicKey.default)[0]);
   const nonOpenableDrop = sharedScope.drops.find((drop) => drop.dropId === 'drifella_shirt');
@@ -4508,12 +4510,17 @@ test('pending opens keep valid legacy rows while omitting count-mismatched and n
     }
     if (body.method === 'getAssetBatch') {
       batchCalls += 1;
-      assert.deepEqual(body.params.ids, [mismatchedBoxAsset.toBase58()]);
+      assert.deepEqual(body.params.ids, [boxAsset.toBase58(), mismatchedBoxAsset.toBase58()]);
       assert.deepEqual(body.params.options, { showUnverifiedCollections: true });
       assert.equal(Object.hasOwn(body.params.options, 'showGrandTotal'), false);
       const mismatchedTarget = sharedScope.drops.find((drop) => drop.dropId === 'drifella_shirt');
       assert.ok(mismatchedTarget);
       return rpcResult(body.id, [
+        {
+          id: boxAsset.toBase58(),
+          grouping: [{ group_key: 'collection', group_value: validLegacyDrop.collectionMint }],
+          content: { json_uri: `${validLegacyDrop.metadataBase}/b1.json`, metadata: { name: 'pack 1' } },
+        },
         {
           id: mismatchedBoxAsset.toBase58(),
           grouping: [{ group_key: 'collection', group_value: mismatchedTarget.collectionMint }],

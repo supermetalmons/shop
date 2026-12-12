@@ -10,7 +10,9 @@ import { createSolanaBuildWorkspace } from '../scripts/shared/solanaBuild.ts';
 const MAINNET = '7FGMn1z6TMi6ndyVooP9n1y3zuWhcrxfcJgcSQs6VNNU';
 const DEFAULT = 'Hr39xMTdeQFPkLb9D6yYxxzTTkfW6QgVyyUETT7jyfZw';
 const FRESH = PublicKey.default.toBase58();
-const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
+const ELF = Buffer.alloc(64);
+ELF.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
+ELF.writeUInt32LE(3, 48);
 
 function fixture(t: TestContext) {
   const directory = mkdtempSync(path.join(tmpdir(), 'solana-build-test-'));
@@ -68,6 +70,7 @@ test('locked builds test and return the identical frozen ELF with the requested 
     assert.ok(args.includes('--locked'));
     if (command === 'anchor') {
       assert.ok(args.includes('no-idl,no-log-ix-name,mainnet-program-id'));
+      assert.deepEqual(args.slice(args.indexOf('--') + 1, args.indexOf('--features')), ['--arch', 'v3', '--tools-version', 'v1.57']);
       writeElf(options.cwd);
     } else if (args.includes('split_payments_sbf')) {
       assert.ok(args.includes('sbf-tests,mainnet-program-id'));
@@ -90,6 +93,23 @@ test('locked builds test and return the identical frozen ELF with the requested 
     await assert.rejects(workspace.build(run), /only produce one/);
   } finally { workspace.cleanup(); }
   assert.equal(existsSync(testedPath), false);
+});
+
+test('deployable build rejects obsolete SBPF versions before integration tests', async t => {
+  for (const version of [0, 1, 2, 4]) {
+    const source = fixture(t);
+    const workspace = createSolanaBuildWorkspace({ onchainDirectory: source.directory });
+    let testsStarted = false;
+    try {
+      await assert.rejects(workspace.build(async (command, _args, options) => {
+        if (command !== 'anchor') { testsStarted = true; return; }
+        const obsolete = Buffer.from(ELF);
+        obsolete.writeUInt32LE(version, 48);
+        writeElf(options.cwd, obsolete);
+      }), /targeting SBPF v3/);
+      assert.equal(testsStarted, false);
+    } finally { workspace.cleanup(); }
+  }
 });
 
 test('builds reject a changed pinned lockfile and never reach exact-ELF tests', async t => {

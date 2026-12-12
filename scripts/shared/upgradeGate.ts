@@ -1,11 +1,12 @@
 import { assertProgramSnapshotUnchanged, type StableProgramSnapshot } from './upgradeProgramSnapshot.ts';
-import { assertLineageFingerprintUnchanged, type SharedProgramConfigAudit, type SharedProgramConfigAuditResult } from './upgradeConfigAudit.ts';
+import { assertLineageFingerprintUnchanged, assertPendingRetiredImportsUnchanged, type PendingRetiredDropImportAudit, type SharedProgramConfigAudit, type SharedProgramConfigAuditResult } from './upgradeConfigAudit.ts';
 import { CommandCancelledError, type CommandCancellationController } from './upgradeCommandRunner.ts';
 
 export type UpgradeGateState = {
   program: StableProgramSnapshot;
   configs: ReadonlyArray<SharedProgramConfigAudit>;
   minContextSlot: number;
+  pendingImports?: ReadonlyArray<PendingRetiredDropImportAudit>;
 };
 
 export async function captureCoherentUpgradeGateState(args: {
@@ -42,6 +43,7 @@ export async function captureCoherentUpgradeGateState(args: {
     finalAudit.configs,
     `during ${args.stage}`,
   );
+  assertPendingRetiredImportsUnchanged(firstAudit.pendingImports, finalAudit.pendingImports, `during ${args.stage}`);
   const finalProgram = await args.captureProgram(
     `${args.stage} after final config audit`,
   );
@@ -54,6 +56,7 @@ export async function captureCoherentUpgradeGateState(args: {
     program: finalProgram,
     configs: finalAudit.configs,
     minContextSlot: finalAudit.slot,
+    ...(finalAudit.pendingImports?.length ? { pendingImports: finalAudit.pendingImports } : {}),
   };
 }
 
@@ -79,6 +82,7 @@ export function assertUpgradeGateUnchanged(
 ): void {
   assertProgramSnapshotUnchanged(before.program, after.program, stage);
   assertLineageFingerprintUnchanged(before.configs, after.configs, stage);
+  assertPendingRetiredImportsUnchanged(before.pendingImports, after.pendingImports, stage);
 }
 
 export function runAfterUnchangedUpgradeGate<Result>(args: {

@@ -11,6 +11,7 @@ import {
 } from './deliveryReceiptOnchain.js';
 import { DeliveryReceiptError, summarizeDeliveryReceiptError as summarizeError } from './deliveryReceiptErrors.js';
 import { dropDeliveryOrderPath } from './dropPaths.js';
+import { deliveryRuntimeForOrder } from './deliveryProgramLineage.js';
 import { isNonZeroBase58Bytes } from '../../../../shared/solanaRpcProxy.js';
 import { resolveRequestWallet, type RequestIdentity } from './requestIdentity.js';
 import { assignDudesForBox } from './deliveryDudeAssignments.js';
@@ -150,17 +151,20 @@ async function resumeReadyOrder(
   });
   let closeDeliveryTx = receipt.closeDeliveryTx;
   if (!closeDeliveryTx) {
-    const [deliveryPda, deliveryBump] = deriveDeliveryPda(runtime, deliveryId);
     try {
-      closeDeliveryTx = await closeDeliveryPda({
-        connection,
-        runtime,
-        signer,
-        deliveryPda,
-        deliveryId,
-        deliveryBump,
-        signal: args.provider.signal,
-      });
+      const deliveryRuntime = deliveryRuntimeForOrder(runtime, deliveryId, receipt.deliveryPda);
+      if (deliveryRuntime.boxMinterProgramId.equals(runtime.boxMinterProgramId)) {
+        const [deliveryPda, deliveryBump] = deriveDeliveryPda(runtime, deliveryId);
+        closeDeliveryTx = await closeDeliveryPda({
+          connection,
+          runtime,
+          signer,
+          deliveryPda,
+          deliveryId,
+          deliveryBump,
+          signal: args.provider.signal,
+        });
+      }
       if (closeDeliveryTx) {
         await recordDeliveryClose(args.commerce, document.key, runtime.dropId, closeDeliveryTx);
       }
@@ -321,15 +325,17 @@ async function issueVerifiedReceipts(
   });
   let closeDeliveryTx: string | null = null;
   try {
-    closeDeliveryTx = await closeDeliveryPda({
-      connection,
-      runtime,
-      signer,
-      deliveryPda: verified.expectedDeliveryPda,
-      deliveryId,
-      deliveryBump: verified.expectedDeliveryBump,
-      signal: args.provider.signal,
-    });
+    if (!verified.retiredDeliveryRecord) {
+      closeDeliveryTx = await closeDeliveryPda({
+        connection,
+        runtime,
+        signer,
+        deliveryPda: verified.expectedDeliveryPda,
+        deliveryId,
+        deliveryBump: verified.expectedDeliveryBump,
+        signal: args.provider.signal,
+      });
+    }
   } catch (error) {
     console.warn({
       event: 'delivery_receipt_close_failed',

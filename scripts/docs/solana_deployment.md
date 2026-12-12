@@ -1,5 +1,10 @@
 # Solana deployment and metadata compatibility
 
+The dedicated mainnet Little Swag Boxes and Poncho Drifella programs are retired.
+Their shared-minter restoration uses the dedicated
+[restoration workflow](solana_legacy_restoration.md); ordinary new-drop deployment
+must not reset their supply or replace their collections and receipt trees.
+
 The mainnet Mi Note Cards collection is already deployed. Its current configuration
 uses `https://cdn.lil.org/nft/mi_note_cards/json/collection.json` with image
 `https://cdn.lil.org/nft/mi_note_cards/square/166.jpg`. The completed update and its

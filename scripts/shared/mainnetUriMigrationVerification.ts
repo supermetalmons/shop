@@ -1,5 +1,8 @@
+import { isAbsentOrEmptySystemAccount, SOLANA_LEGACY_RETIREMENT_SIGNATURE } from './retiredDropImport.ts';
 import { createHash } from 'node:crypto';
-import { PublicKey } from '@solana/web3.js';
+import { PublicKey, type AccountInfo } from '@solana/web3.js';
+import bs58 from 'bs58';
+import { SOLANA_LEGACY_RESTORATION_SPECS, SOLANA_LEGACY_RETIREMENT_SLOT } from '../../shared/solanaLegacyRestoration.ts';
 
 export const MAINNET_GENESIS = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
 export const ADMIN = 'kPG2L5zuxqNkvWvJNptbkqnPhk4nGjnGp7jwDFZPQgx';
@@ -50,6 +53,7 @@ export type DropSpec = {
   paths: UriPath[];
   fixedMaximumFigures?: number;
   coreAuthority: string;
+  historicalCoreAuthority?: string;
 };
 
 export const MAINNET_PROGRAM_ATTESTATIONS: Readonly<Record<DropKind, ProgramAttestation>> = Object.freeze({
@@ -299,6 +303,63 @@ export function assertProgramState(
   return decoded;
 }
 
+export function retiredLineageSpec(spec: DropSpec): DropSpec | null {
+  const retired = SOLANA_LEGACY_RESTORATION_SPECS.find((entry) => entry.dropId === spec.dropId);
+  if (!retired) return null;
+  if (spec.programAttestation.address !== retired.legacyProgramId || spec.programAttestation.programData !== retired.legacyProgramData ||
+    spec.config !== retired.legacyConfig || spec.collection !== retired.collection || spec.receiptsTree !== retired.tree || spec.receiptsTreeConfig !== retired.treeConfig) {
+    throw new Error(`${spec.dropId} retired lineage differs from the recorded deployment`);
+  }
+  return { ...spec, collectionUpdateAuthority: ADMIN, coreAuthority: ADMIN, historicalCoreAuthority: spec.coreAuthority, paths: [...spec.paths,
+    { kind: 'box', corePath: '/json/b', receiptPath: '/json/rb', maximum: 'supply' },
+    { kind: 'figure', corePath: '/json/f', receiptPath: '/json/rf', maximum: 'figures' },
+  ] };
+}
+
+export function assertRetiredProgramState(spec: DropSpec, programOwner: string, executable: boolean, data: Buffer, programData: Pick<AccountInfo<Buffer>, 'owner' | 'data' | 'executable'> | null): void {
+  if (!retiredLineageSpec(spec) || programOwner !== UPGRADEABLE_LOADER || !executable || !isAbsentOrEmptySystemAccount(programData) ||
+    parseProgramAccount(data).programData !== spec.programAttestation.programData) {
+    throw new Error(`${spec.dropId} retired program state mismatch`);
+  }
+}
+
+export function assertRetirementTransaction(value: unknown): void {
+  const record = objectValue(value);
+  const transaction = objectValue(record?.transaction);
+  const message = objectValue(transaction?.message);
+  const meta = objectValue(record?.meta);
+  const header = objectValue(message?.header);
+  const signatures = transaction?.signatures;
+  const keys = message?.accountKeys;
+  const instructions = message?.instructions;
+  if (record?.slot !== SOLANA_LEGACY_RETIREMENT_SLOT || meta?.err !== null ||
+    !Array.isArray(signatures) || signatures.length !== 1 || signatures[0] !== SOLANA_LEGACY_RETIREMENT_SIGNATURE ||
+    !Array.isArray(keys) || keys.some((key) => typeof key !== 'string') || keys[0] !== ADMIN ||
+    header?.numRequiredSignatures !== 1 || !Array.isArray(instructions) || instructions.length !== 4 ||
+    (Array.isArray(message?.addressTableLookups) && message.addressTableLookups.length !== 0)) {
+    throw new Error('Retirement transaction identity mismatch');
+  }
+  const expected = [
+    ...SOLANA_LEGACY_RESTORATION_SPECS.map((spec) => ({ program: MPL_CORE, data: Buffer.from([16, 0, 0]),
+      accounts: [spec.collection, ADMIN, ADMIN, ADMIN, PublicKey.default.toBase58(), MPL_CORE] })),
+    ...SOLANA_LEGACY_RESTORATION_SPECS.map((spec) => ({ program: UPGRADEABLE_LOADER, data: Buffer.from([5, 0, 0, 0]),
+      accounts: [spec.legacyProgramData, ADMIN, ADMIN, spec.legacyProgramId] })),
+  ];
+  instructions.forEach((raw, index) => {
+    const instruction = objectValue(raw);
+    const accountIndexes = instruction?.accounts;
+    if (!Number.isSafeInteger(instruction?.programIdIndex) || keys[Number(instruction?.programIdIndex)] !== expected[index].program ||
+      typeof instruction?.data !== 'string' || !Array.isArray(accountIndexes) ||
+      accountIndexes.some((entry) => !Number.isSafeInteger(entry) || entry < 0 || entry >= keys.length)) {
+      throw new Error('Retirement instruction accounts mismatch');
+    }
+    if (!Buffer.from(bs58.decode(instruction.data)).equals(expected[index].data) ||
+      JSON.stringify(accountIndexes.map((entry) => keys[entry])) !== JSON.stringify(expected[index].accounts)) {
+      throw new Error('Retirement instruction data or scope mismatch');
+    }
+  });
+}
+
 type UpgradeTransaction = {
   slot?: unknown;
   meta?: { err?: unknown } | null;
@@ -513,7 +574,8 @@ export function scanInventory(
       if (classification.root === 'canonical') summary.canonicalLiveReceipts += 1;
       else summary.mutableLegacy.push(id);
     } else {
-      if (!authorityIncludes(asset, spec.coreAuthority)) throw new Error(`Core authority mismatch: ${id}`);
+      if (!authorityIncludes(asset, spec.coreAuthority) &&
+        !(spec.historicalCoreAuthority && authorityIncludes(asset, spec.historicalCoreAuthority))) throw new Error(`Core authority mismatch: ${id}`);
       summary.liveCore += 1;
       summary.liveCoreAssets.push(asset);
       if (classification.root === 'canonical') summary.canonicalLiveCore += 1;

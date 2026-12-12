@@ -31,6 +31,7 @@ export type WorkerTransactionOperation = {
 
 export type WorkerTransactionOptions = {
   write?: boolean;
+  recoverOnly?: boolean;
   root?: string;
   cloudflare?: { accountId: string; workerName: string };
   signerBinding?: string;
@@ -44,6 +45,14 @@ type Client = Omit<VersionClient, 'verifyRemoved' | 'upload'> & {
   verifyRemoved(options: Parameters<VersionClient['verifyRemoved']>[0]): Promise<Cleanup>;
 };
 type Prepared = { transactionBase64: string; blockhash: string; lastValidBlockHeight: number; slot: number };
+type RecoveryOutcome = {
+  status: 'absent' | 'unsigned' | 'finalized' | 'failed' | 'pending' | 'expired' | 'unknown';
+  checkedAt: string;
+  signature?: string;
+  slot?: number;
+  feeLamports?: number;
+};
+type RecoveryResult = { mode: 'recovered'; outcome: RecoveryOutcome; cleanupComplete: boolean };
 export type WorkerTransactionJournal = {
   version: 1;
   operationId: string;
@@ -61,6 +70,7 @@ export type WorkerTransactionJournal = {
   signed?: { transactionBase64: string; signature: string };
   finalized?: { slot: number; feeLamports: number };
   cleanup?: Cleanup;
+  recovery?: RecoveryOutcome;
 };
 
 type Dependencies = {
@@ -234,7 +244,40 @@ async function settleWorkerTransaction(operation: WorkerTransactionOperation, co
   throw new Error('Finalization is not established. Preserve the journal and retry the same operation.');
 }
 
-export async function runWorkerTransaction(operation: WorkerTransactionOperation, options: WorkerTransactionOptions = {}, dependencies: Dependencies = {}) {
+async function inspectRecordedOutcome(operation: WorkerTransactionOperation, connection: Connection, journal: WorkerTransactionJournal): Promise<RecoveryOutcome> {
+  const checkedAt = new Date().toISOString();
+  if (!journal.signed) return { status: 'unsigned', checkedAt };
+  const signature = journal.signed.signature;
+  const expected = buildTransaction(operation.authority, operation.instructions, journal.prepared.blockhash).message.serialize();
+  const transaction = VersionedTransaction.deserialize(Buffer.from(journal.signed.transactionBase64, 'base64'));
+  if (assertSignedTransaction(transaction, expected, operation.authority) !== signature) throw new Error('Recorded transaction identity mismatch.');
+  try {
+    if (await connection.getGenesisHash() !== GENESIS[operation.cluster]) throw new Error('RPC cluster mismatch.');
+    const status = async () => (await connection.getSignatureStatuses([signature], { searchTransactionHistory: true })).value[0];
+    let observed = await status();
+    if (!observed) {
+      const height = await connection.getBlockHeight('finalized');
+      if (!Number.isSafeInteger(height) || height < 0) throw new Error('Invalid finalized block height.');
+      if (height > journal.prepared.lastValidBlockHeight) {
+        observed = await status();
+        if (!observed) return { status: 'expired', checkedAt, signature };
+      }
+    }
+    if (!observed) return { status: 'unknown', checkedAt, signature };
+    if (observed.confirmationStatus !== 'finalized') return { status: 'pending', checkedAt, signature };
+    const details = await connection.getTransaction(signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 });
+    if (!details?.meta || details.slot !== observed.slot || details.transaction.signatures[0] !== signature ||
+      !Buffer.from(details.transaction.message.serialize()).equals(Buffer.from(expected)) ||
+      Boolean(details.meta.err) !== Boolean(observed.err) || !Number.isSafeInteger(details.meta.fee) || details.meta.fee < 0) {
+      throw new Error('Recorded transaction details are incomplete or inconsistent.');
+    }
+    return { status: details.meta.err ? 'failed' : 'finalized', checkedAt, signature, slot: details.slot, feeLamports: details.meta.fee };
+  } catch {
+    return { status: 'unknown', checkedAt, signature };
+  }
+}
+
+async function runWorkerTransactionInternal(operation: WorkerTransactionOperation, options: WorkerTransactionOptions = {}, dependencies: Dependencies = {}) {
   operation = {
     ...operation,
     instructions: operation.instructions.map(instruction => new TransactionInstruction({
@@ -248,6 +291,7 @@ export async function runWorkerTransaction(operation: WorkerTransactionOperation
     verify: operation.verify.bind(operation),
   };
   options = { ...options, ...(options.cloudflare ? { cloudflare: { ...options.cloudflare } } : {}) };
+  if (options.recoverOnly && !options.write) throw new Error('Recovery cleanup requires explicit write authorization.');
   const intent = operationIntent(operation);
   const intentHash = hash(JSON.stringify(intent));
   const root = path.resolve(options.root ?? ROOT);
@@ -255,6 +299,7 @@ export async function runWorkerTransaction(operation: WorkerTransactionOperation
   const directory = path.dirname(journalPath);
   let journal: WorkerTransactionJournal | undefined = existsSync(journalPath) ? JSON.parse(readFileSync(journalPath, 'utf8')) : undefined;
   requireReservedOperationRecovery(operation.id, journal);
+  if (options.recoverOnly && !journal) return { mode: 'recovered' as const, outcome: { status: 'absent' as const, checkedAt: new Date().toISOString() }, cleanupComplete: true };
   const connect = () => dependencies.connection ?? createScriptSolanaConnection({ cluster: operation.cluster, root });
   if (!options.write) {
     const connection = connect();
@@ -284,6 +329,7 @@ export async function runWorkerTransaction(operation: WorkerTransactionOperation
     writeFileSync(operationLock, String(process.pid));
     journal = existsSync(journalPath) ? JSON.parse(readFileSync(journalPath, 'utf8')) : undefined;
     requireReservedOperationRecovery(operation.id, journal);
+    if (options.recoverOnly && !journal) return { mode: 'recovered' as const, outcome: { status: 'absent' as const, checkedAt: new Date().toISOString() }, cleanupComplete: true };
     const selectedTarget = journal?.target ?? options.cloudflare ?? await workerTarget(root);
     const target = { ...selectedTarget, accountId: selectedTarget.accountId.toLowerCase() };
     const signerBinding = journal?.signerBinding ?? options.signerBinding ?? 'COSIGNER_SECRET';
@@ -304,11 +350,19 @@ export async function runWorkerTransaction(operation: WorkerTransactionOperation
       if (journal.version !== 1 || journal.operationId !== operation.id) throw new Error('Invalid operation journal.');
       const targetMismatch = (options.cloudflare && (options.cloudflare.accountId.toLowerCase() !== target.accountId || options.cloudflare.workerName !== target.workerName)) ||
         (options.signerBinding && options.signerBinding !== signerBinding);
-      const settleBeforeCleanup = journal.signerTransport === 'remote-preview' && journal.signed &&
+      const settleBeforeCleanup = !options.recoverOnly && journal.signerTransport === 'remote-preview' && journal.signed &&
         journal.intentHash === intentHash && !targetMismatch;
       if (!journal.cleanup && !settleBeforeCleanup) await cleanupWorkerTransaction(client, journal, persist);
       if (targetMismatch) throw new Error('Worker target or signer binding differs from the recorded journal.');
       if (journal.intentHash !== intentHash) throw new Error('Operation input differs from its recorded journal; cleanup completed before refusing submission.');
+      if (options.recoverOnly) {
+        const outcome = await inspectRecordedOutcome(operation, connect(), journal);
+        journal.recovery = outcome;
+        persist();
+        const cleanupComplete = Boolean(journal.cleanup?.absent || journal.cleanup?.expired) ||
+          (journal.uploadStarted === false && !journal.workerVersion && !journal.signed);
+        return { mode: 'recovered' as const, outcome, cleanupComplete };
+      }
       settlementPending = Boolean(settleBeforeCleanup);
       if (!journal.signed) {
         const archive = path.join(directory, `${journal.attemptId}.json`);
@@ -370,4 +424,12 @@ export async function runWorkerTransaction(operation: WorkerTransactionOperation
       closeSync(operationLock); rmSync(operationLockPath, { force: true });
     }
   }
+}
+
+type TransactionResult = Exclude<Awaited<ReturnType<typeof runWorkerTransactionInternal>>, { mode: 'recovered' }>;
+export function runWorkerTransaction(operation: WorkerTransactionOperation, options: WorkerTransactionOptions & { recoverOnly: true }, dependencies?: Dependencies): Promise<RecoveryResult>;
+export function runWorkerTransaction(operation: WorkerTransactionOperation, options?: WorkerTransactionOptions & { recoverOnly?: false }, dependencies?: Dependencies): Promise<TransactionResult>;
+export function runWorkerTransaction(operation: WorkerTransactionOperation, options: WorkerTransactionOptions, dependencies?: Dependencies): Promise<TransactionResult | RecoveryResult>;
+export function runWorkerTransaction(operation: WorkerTransactionOperation, options: WorkerTransactionOptions = {}, dependencies: Dependencies = {}): Promise<TransactionResult | RecoveryResult> {
+  return runWorkerTransactionInternal(operation, options, dependencies);
 }

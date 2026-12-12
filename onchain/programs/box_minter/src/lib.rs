@@ -5,6 +5,9 @@ use anchor_lang::solana_program::program::invoke_signed;
 use core::fmt::Write;
 use solana_sha256_hasher::hashv;
 
+mod retired_drop;
+pub use retired_drop::RetiredDrop;
+
 #[cfg(feature = "mainnet-program-id")]
 declare_id!("7FGMn1z6TMi6ndyVooP9n1y3zuWhcrxfcJgcSQs6VNNU");
 #[cfg(all(not(feature = "mainnet-program-id"), feature = "localnet-program-id"))]
@@ -1577,6 +1580,35 @@ fn initialize_box_minter_config(
 pub mod box_minter {
     use super::*;
 
+    pub fn import_retired_drop(ctx: Context<ImportRetiredDrop>, drop: RetiredDrop) -> Result<()> {
+        require_keys_eq!(
+            *ctx.program_id,
+            retired_drop::IMPORT_PROGRAM_ID,
+            BoxMinterError::InvalidRetiredDropImportProgram
+        );
+        let legacy = ctx.accounts.legacy_config.to_account_info();
+        let collection = ctx.accounts.core_collection.to_account_info();
+        let imported = retired_drop::read_import(
+            drop,
+            legacy.key(),
+            *legacy.owner,
+            &legacy.try_borrow_data()?,
+            collection.key(),
+            *collection.owner,
+            &collection.try_borrow_data()?,
+        )?;
+        initialize_box_minter_config(
+            &mut ctx.accounts.config,
+            ctx.accounts.admin.key(),
+            imported.treasury,
+            &collection,
+            ctx.bumps.config,
+            imported.args,
+        )?;
+        ctx.accounts.config.minted = imported.minted;
+        Ok(())
+    }
+
     pub fn initialize(ctx: Context<Initialize>, args: InitializeArgs) -> Result<()> {
         let core_collection_ai = ctx.accounts.core_collection.to_account_info();
         initialize_box_minter_config(
@@ -3048,6 +3080,30 @@ fn close_program_account<'info>(
 }
 
 #[derive(Accounts)]
+#[instruction(drop: RetiredDrop)]
+pub struct ImportRetiredDrop<'info> {
+    #[account(
+        init,
+        payer = admin,
+        space = BoxMinterConfig::SPACE,
+        seeds = [BoxMinterConfig::SEED, drop.seed().as_ref()],
+        bump,
+    )]
+    pub config: Account<'info, BoxMinterConfig>,
+
+    #[account(mut, address = EXPECTED_INITIALIZER @ BoxMinterError::UnauthorizedInitializer)]
+    pub admin: Signer<'info>,
+
+    /// CHECK: Restricted to the pinned retired config address, owner, schema, and hash.
+    pub legacy_config: UncheckedAccount<'info>,
+
+    /// CHECK: Restricted to the original Core collection with its root held by admin.
+    pub core_collection: UncheckedAccount<'info>,
+
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
 #[instruction(args: InitializeArgs)]
 pub struct Initialize<'info> {
     #[account(
@@ -3748,6 +3804,12 @@ pub enum BoxMinterError {
     InvalidSplitPaymentsPercentages,
     #[msg("Invalid delivery receiver")]
     InvalidDeliveryReceiver,
+    #[msg("Invalid retired drop source")]
+    InvalidRetiredDropSource,
+    #[msg("Retired collection authority has not been transferred to admin")]
+    InvalidRetiredCollectionAuthority,
+    #[msg("Retired drops can only be imported into the shared mainnet program")]
+    InvalidRetiredDropImportProgram,
 }
 
 #[cfg(test)]

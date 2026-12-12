@@ -610,11 +610,11 @@ test('frontend and API projections retain media, sold-out, Stripe, and server de
   );
   assert.equal(
     DEPLOYMENT_DROPS.little_swag_boxes.metadataBase,
-    'https://cdn.lil.org/nft/little_swag_boxes',
+    'https://cdn.lil.org/nft/little_swag_boxes/json',
   );
   assert.deepEqual(
     DEPLOYMENT_DROPS.little_swag_boxes.metadataBaseAliases,
-    ['https://assets.mons.link/drops/lsb'],
+    ['https://cdn.lil.org/nft/little_swag_boxes', 'https://assets.mons.link/drops/lsb'],
   );
   assert.deepEqual(
     FRONTEND_DROPS.little_swag_boxes.metadataBaseAliases,
@@ -626,11 +626,11 @@ test('frontend and API projections retain media, sold-out, Stripe, and server de
   );
   assert.equal(
     DEPLOYMENT_DROPS.poncho_drifella.metadataBase,
-    'https://cdn.lil.org/nft/poncho_drifella',
+    'https://cdn.lil.org/nft/poncho_drifella/json',
   );
   assert.deepEqual(
     DEPLOYMENT_DROPS.poncho_drifella.metadataBaseAliases,
-    ['https://assets.mons.link/drops/poncho'],
+    ['https://cdn.lil.org/nft/poncho_drifella', 'https://assets.mons.link/drops/poncho'],
   );
   assert.deepEqual(
     FRONTEND_DROPS.poncho_drifella.metadataBaseAliases,

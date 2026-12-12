@@ -1,5 +1,7 @@
+import { SOLANA_LEGACY_RETIREMENT_SIGNATURE } from './shared/retiredDropImport.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { PublicKey } from '@solana/web3.js';
 import {
   ACCOUNT_COMPRESSION,
   ADMIN,
@@ -11,13 +13,18 @@ import {
   assertConfigState,
   assertNoMutableLegacy,
   assertProgramState,
+  assertRetiredProgramState,
+  assertRetirementTransaction,
   assertTreeConfig,
   assertUpgradeTransaction,
   paginateDasAssets,
   parseRawCollection,
   parseRawCoreAsset,
   scanInventory,
+  retiredLineageSpec,
 } from './shared/mainnetUriMigrationVerification.ts';
+import { resolveScriptSolanaRpcUrl } from './shared/solanaRpcEnvironment.ts';
+import { SOLANA_LEGACY_RETIREMENT_SLOT } from '../shared/solanaLegacyRestoration.ts';
 
 type RpcAccount = {
   executable: boolean;
@@ -37,13 +44,10 @@ for (let index = 0; index < argv.length; index += 1) {
   outputPath = path.resolve(value);
 }
 
-const apiKey = process.env.HELIUS_API_KEY?.trim();
-const rpcUrl = process.env.MAINNET_RPC_URL?.trim()
-  || (apiKey ? `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(apiKey)}` : '');
-if (!rpcUrl) throw new Error('HELIUS_API_KEY or MAINNET_RPC_URL is required');
+const rpcUrl = resolveScriptSolanaRpcUrl({ cluster: 'mainnet-beta', explicitUrl: process.env.MAINNET_RPC_URL });
 const sanitizedRpc = (() => {
   const value = new URL(rpcUrl);
-  return `${value.protocol}//${value.host}${value.pathname}`;
+  return `${value.protocol}//${value.host}`;
 })();
 
 let sequence = 0;
@@ -81,16 +85,24 @@ function accountData(account: RpcAccount | null, address: string): Buffer {
   return Buffer.from(account.data[0], 'base64');
 }
 
-async function getAccount(address: string): Promise<RpcAccount> {
+async function maybeAccount(address: string): Promise<RpcAccount | null> {
   const result = await rpc<{ value: RpcAccount | null }>('getAccountInfo', [
     address,
     { commitment: 'finalized', encoding: 'base64' },
   ]);
-  if (!result?.value) throw new Error(`Missing account ${address}`);
+  if (!result || !('value' in result)) throw new Error(`Invalid account response for ${address}`);
   return result.value;
 }
 
-async function verifyDrop(spec: (typeof MAINNET_URI_DROPS)[number]) {
+async function getAccount(address: string): Promise<RpcAccount> {
+  const account = await maybeAccount(address);
+  if (!account) throw new Error(`Missing account ${address}`);
+  return account;
+}
+
+async function verifyDrop(historicalSpec: (typeof MAINNET_URI_DROPS)[number]) {
+  const retiredSpec = retiredLineageSpec(historicalSpec);
+  const spec = retiredSpec ?? historicalSpec;
   const attestation = spec.programAttestation;
   const [
     program,
@@ -102,7 +114,7 @@ async function verifyDrop(spec: (typeof MAINNET_URI_DROPS)[number]) {
     upgradeTransaction,
   ] = await Promise.all([
     getAccount(attestation.address),
-    getAccount(attestation.programData),
+    maybeAccount(attestation.programData),
     getAccount(spec.config),
     getAccount(spec.collection),
     getAccount(spec.receiptsTree),
@@ -112,14 +124,15 @@ async function verifyDrop(spec: (typeof MAINNET_URI_DROPS)[number]) {
       { commitment: 'finalized', encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 },
     ]),
   ]);
-  const programData = assertProgramState(
-    spec,
-    program.owner,
-    program.executable,
-    accountData(program, attestation.address),
-    programDataAccount.owner,
-    accountData(programDataAccount, attestation.programData),
-  );
+  if (retiredSpec) {
+    assertRetiredProgramState(spec, program.owner, program.executable, accountData(program, attestation.address), programDataAccount && {
+      owner: new PublicKey(programDataAccount.owner), executable: programDataAccount.executable, data: accountData(programDataAccount, attestation.programData),
+    });
+  } else if (!programDataAccount) {
+    throw new Error(`Missing live ProgramData ${attestation.programData}`);
+  }
+  const programData = retiredSpec ? null : assertProgramState(spec, program.owner, program.executable,
+    accountData(program, attestation.address), programDataAccount!.owner, accountData(programDataAccount, attestation.programData));
   assertUpgradeTransaction(spec, upgradeTransaction);
   const config = assertConfigState(spec, configAccount.owner, accountData(configAccount, spec.config));
   if (collectionAccount.owner !== MPL_CORE) throw new Error(`${spec.dropId} collection owner mismatch`);
@@ -165,12 +178,22 @@ async function verifyDrop(spec: (typeof MAINNET_URI_DROPS)[number]) {
   const { liveCoreAssets: _liveCoreAssets, ...inventoryReport } = summary;
   return {
     dropId: spec.dropId,
-    program: {
+    program: retiredSpec ? {
+      status: 'retired',
       address: attestation.address,
       programData: attestation.programData,
-      deploymentSlot: programData.slot,
-      elfSha256: programData.payloadSha256,
-      authority: programData.authority,
+      programDataAbsent: programDataAccount === null,
+      historicalAttestation: attestation,
+      retirementSignature: SOLANA_LEGACY_RETIREMENT_SIGNATURE,
+      retiredSlot: SOLANA_LEGACY_RETIREMENT_SLOT,
+      successorReadiness: 'not-checked-use-solana-legacy-restoration-verifier',
+    } : {
+      status: 'active',
+      address: attestation.address,
+      programData: attestation.programData,
+      deploymentSlot: programData!.slot,
+      elfSha256: programData!.payloadSha256,
+      authority: programData!.authority,
       upgradeSignature: attestation.upgradeSignature,
     },
     config: {
@@ -199,6 +222,8 @@ async function verifyDrop(spec: (typeof MAINNET_URI_DROPS)[number]) {
 
 const genesisHash = await rpc<string>('getGenesisHash');
 if (genesisHash !== MAINNET_GENESIS) throw new Error(`Unexpected genesis hash ${genesisHash}`);
+assertRetirementTransaction(await rpc('getTransaction', [SOLANA_LEGACY_RETIREMENT_SIGNATURE,
+  { commitment: 'finalized', encoding: 'json', maxSupportedTransactionVersion: 0 }]));
 const drops = [];
 for (const spec of MAINNET_URI_DROPS) {
   process.stderr.write(`Verifying ${spec.dropId} at finalized commitment...\n`);
@@ -215,7 +240,9 @@ const openBuffers = KNOWN_DEPLOYMENT_BUFFERS.filter((_, index) => buffers.value[
 if (openBuffers.length) throw new Error(`Deployment buffers remain open: ${openBuffers.join(', ')}`);
 
 const report = {
-  schemaVersion: 1,
+  schemaVersion: 2,
+  scope: 'historical-uri-lineage-and-current-retirement',
+  restorationReadiness: 'not-checked',
   generatedAt: new Date().toISOString(),
   cluster: 'mainnet-beta',
   commitment: 'finalized',

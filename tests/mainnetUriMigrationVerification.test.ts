@@ -1,6 +1,8 @@
+import { SOLANA_LEGACY_RETIREMENT_SIGNATURE } from '../scripts/shared/retiredDropImport.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PublicKey } from '@solana/web3.js';
+import bs58 from 'bs58';
 import {
   ADMIN,
   MAINNET_PROGRAM_ATTESTATIONS,
@@ -9,11 +11,15 @@ import {
   assertConfigState,
   assertNoMutableLegacy,
   assertProgramState,
+  assertRetiredProgramState,
+  assertRetirementTransaction,
   assertUpgradeTransaction,
   paginateDasAssets,
   scanInventory,
   sha256,
+  retiredLineageSpec,
 } from '../scripts/shared/mainnetUriMigrationVerification.ts';
+import { SOLANA_LEGACY_RESTORATION_SPECS, SOLANA_LEGACY_RETIREMENT_SLOT } from '../shared/solanaLegacyRestoration.ts';
 
 const spec = MAINNET_URI_DROPS[0];
 const cardSpec = MAINNET_URI_DROPS.find((drop) => drop.dropId === 'card_nft_2');
@@ -268,4 +274,62 @@ test('program assertions reject mismatched live authority and ELF hash', () => {
     }, UPGRADEABLE_LOADER, true, programAccountData(matchingSpec.programAttestation.programData), UPGRADEABLE_LOADER, programData),
     /deployed program mismatch/,
   );
+});
+
+test('retired lineage preserves historical deployment evidence and recognizes compact successors', () => {
+  const historical = structuredClone(spec);
+  const retired = retiredLineageSpec(spec);
+  assert.ok(retired);
+  assert.deepEqual(spec, historical);
+  assert.equal(retired.coreAuthority, ADMIN);
+  assert.equal(retired.collectionUpdateAuthority, ADMIN);
+  const data = configData();
+  const dynamic = { ...retired, configSha256: sha256(data) };
+  const config = assertConfigState(dynamic, spec.program, data);
+  const updated = (id: string, uri: string, receipt = false) => ({ ...asset(id, uri, { receipt }), authorities: [{ address: ADMIN, scopes: ['full'] }] });
+  const summary = scanInventory(dynamic, config, [
+    asset('old-core', `${spec.canonicalBase}/json/boxes/1.json`),
+    updated('compact-core', `${spec.canonicalBase}/json/f2.json`),
+    updated('old-receipt', `${spec.canonicalBase}/json/receipts/figures/3.json`, true),
+    updated('compact-receipt', `${spec.canonicalBase}/json/rb4.json`, true),
+  ]);
+  assert.equal(summary.liveCore, 2);
+  assert.equal(summary.liveReceipts, 2);
+  assertNoMutableLegacy(summary, spec.dropId);
+  assert.throws(() => scanInventory(dynamic, config, [{ ...asset('wrong-authority', `${spec.canonicalBase}/json/boxes/1.json`),
+    authorities: [{ address: spec.collection, scopes: ['full'] }] }]), /Core authority mismatch/);
+  const stub = { owner: PublicKey.default, executable: false, data: Buffer.alloc(0), lamports: 1_000_000 };
+  for (const programData of [null, stub]) {
+    assert.doesNotThrow(() => assertRetiredProgramState(spec, UPGRADEABLE_LOADER, true, programAccountData(spec.programData), programData));
+  }
+  for (const invalid of [
+    { ...stub, owner: new PublicKey(UPGRADEABLE_LOADER) },
+    { ...stub, data: Buffer.from([0]) },
+    { ...stub, executable: true },
+  ]) assert.throws(() => assertRetiredProgramState(spec, UPGRADEABLE_LOADER, true, programAccountData(spec.programData), invalid), /retired program state mismatch/);
+  assert.throws(() => assertRetiredProgramState(spec, UPGRADEABLE_LOADER, true, programAccountData(ADMIN), null), /retired program state mismatch/);
+  assert.equal(retiredLineageSpec(cardSpec), null);
+});
+
+test('retirement evidence pins both root handoffs and both exact program closures', () => {
+  const planned = [
+    ...SOLANA_LEGACY_RESTORATION_SPECS.map((drop) => ({ program: 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d', data: Buffer.from([16, 0, 0]),
+      accounts: [drop.collection, ADMIN, ADMIN, ADMIN, PublicKey.default.toBase58(), 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d'] })),
+    ...SOLANA_LEGACY_RESTORATION_SPECS.map((drop) => ({ program: UPGRADEABLE_LOADER, data: Buffer.from([5, 0, 0, 0]),
+      accounts: [drop.legacyProgramData, ADMIN, ADMIN, drop.legacyProgramId] })),
+  ];
+  const keys = [...new Set([ADMIN, ...planned.flatMap((instruction) => [instruction.program, ...instruction.accounts])])];
+  const record = { slot: SOLANA_LEGACY_RETIREMENT_SLOT, meta: { err: null }, transaction: { signatures: [SOLANA_LEGACY_RETIREMENT_SIGNATURE], message: {
+    header: { numRequiredSignatures: 1 }, accountKeys: keys, addressTableLookups: [],
+    instructions: planned.map((instruction) => ({ programIdIndex: keys.indexOf(instruction.program), accounts: instruction.accounts.map((key) => keys.indexOf(key)), data: bs58.encode(instruction.data) })),
+  } } };
+  assert.doesNotThrow(() => assertRetirementTransaction(record));
+  const wrongRecipient = structuredClone(record);
+  wrongRecipient.transaction.message.instructions[2].accounts[1] = keys.indexOf(spec.collection);
+  assert.throws(() => assertRetirementTransaction(wrongRecipient), /data or scope mismatch/);
+  const missingHandoff = structuredClone(record);
+  missingHandoff.transaction.message.instructions.shift();
+  assert.throws(() => assertRetirementTransaction(missingHandoff), /identity mismatch/);
+  const wrongSlot = { ...record, slot: SOLANA_LEGACY_RETIREMENT_SLOT + 1 };
+  assert.throws(() => assertRetirementTransaction(wrongSlot), /identity mismatch/);
 });
