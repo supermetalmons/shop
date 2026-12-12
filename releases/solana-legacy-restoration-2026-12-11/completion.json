@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "status": "completed",
+  "completedAt": "2026-12-12T12:25:11.981Z",
+  "cluster": "mainnet-beta",
+  "sourceBranch": "codex/solana-legacy-restoration",
+  "deployedSourceCommit": "6ad3064780033de9874513de84edd40778a1d354",
+  "planSha256": "9c927e68425d3ac98a2844e8b3b2f39ea5b521e6fc10a198557c999fd9103be6",
+  "program": {
+    "address": "7FGMn1z6TMi6ndyVooP9n1y3zuWhcrxfcJgcSQs6VNNU",
+    "programData": "EoFbiCxRabimw8NHUNcdtMuVTuxVcriZSFZys4GvkWMK",
+    "authority": "kPG2L5zuxqNkvWvJNptbkqnPhk4nGjnGp7jwDFZPQgx",
+    "upgradeSignature": "49S6w8dtdHAPBni4xxWJ8NxgKDQhq3WE7f7fbR1fAJHz5JqAqt86J49z28ajk9VpiaujCdzd9KJDsFGkrE9woFjz",
+    "upgradeSlot": 480543536,
+    "elfSha256": "1cceabd4de26008ab065fbe6275152b68690438a2d995596da84601bb2978935",
+    "payloadBytes": 485488
+  },
+  "drops": [
+    {
+      "dropId": "poncho_drifella",
+      "nftsUpdated": 118,
+      "sharedConfig": "CAZ5w4UmJE4qJgaYZ6Rus1zLQQRqQ8ncb5Y1eC9iu1ew",
+      "minted": 207,
+      "maxSupply": 207,
+      "mintingStarted": false,
+      "collection": "JCTP3kK3xGtWs5mDHxJBuRro38HftaiCDdKsfkXuK2gH",
+      "receiptTree": "5wCjVex6yXCms518RccxmAaVMGoPvTEQcb4UR3MYtQow",
+      "lookupTable": "4j1YHm1iwmYDZegY5CxJUYqBcxtpPy7UBkSUfRfz6W8c",
+      "ownershipChanges": 0
+    },
+    {
+      "dropId": "little_swag_boxes",
+      "nftsUpdated": 536,
+      "sharedConfig": "3ae33cCzaTKDCzRsUS9uRNTuML7qFbR6zMpkCvXcNmL1",
+      "minted": 333,
+      "maxSupply": 333,
+      "mintingStarted": false,
+      "collection": "7c3tY7nEZ6yDuUCrsL6dX7AFcCqKbwMwS6HRvdZXeQXr",
+      "receiptTree": "Bep28XBM8LEjdCHgTzhuo5hFazpKrKgxDaEcnRg2VThV",
+      "lookupTable": "F51Mj4JFGdVKJfdbYc4aT4de8Dbst7BmWr2P2Bwxa8Wz",
+      "ownershipChanges": 0
+    }
+  ],
+  "transactions": {
+    "restoration": 88,
+    "uploadAndUpgrade": 542,
+    "finalizedTotal": 630,
+    "verifiedSignerJournals": 107,
+    "expiredUploadAttemptsResolved": 2,
+    "expiredSignaturesConfirmedAbsent": 64
+  },
+  "application": {
+    "api": {
+      "worker": "mons-shop-api",
+      "versionId": "b7264f98-94cb-458d-a19d-ba7a6a8a2d27"
+    },
+    "frontend": {
+      "worker": "mons-shop",
+      "versionId": "790d2c1a-22ff-49c0-9275-20c60a687808"
+    },
+    "liveSmoke": "passed",
+    "healthEndpoints": 2,
+    "configReads": 4,
+    "storefrontRoutes": 2,
+    "assetHashes": 4,
+    "metadataSamples": 12
+  },
+  "validation": {
+    "exactProgramImage": true,
+    "importedConfigsVerified": true,
+    "allNftMetadataVerified": true,
+    "ownershipChanges": 0,
+    "collectionAndReceiptIdentitiesPreserved": true,
+    "existingReceiptMetadataRewritten": false,
+    "commerceDataMigrationPerformed": false,
+    "inventoryInitializationPerformed": false,
+    "allSignerCleanupVerified": true,
+    "apiTestsPassed": 4330,
+    "apiRuntimeTestsPassed": 104,
+    "rootTestsPassed": 6783
+  },
+  "feesAndRent": {
+    "uploadAndUpgradeFeesLamports": 2710000,
+    "restorationFeesLamports": 440000,
+    "programStorageRentRecoveredLamports": 2360918205,
+    "uploadBufferRentReturnedLamports": 1250556475
+  },
+  "evidenceSha256": {
+    "restorationCompletion": "63a150f597546b2ad5d0d717d9e2c4cf512d23c088f560cdabfb67d47c3ca44b",
+    "restorationVerification": "ce5359be2d11f54fba1a7982dd43d7945ad6123d610fed44aa71b67578198914",
+    "independentVerification": "ab984be3f1348585751b5880260ab52abcb8a84715e2a0b3c00430045c67c067",
+    "liveSmoke": "5ebfec147120dd9ef20bdb8b93d80961dc7edda0fcc3050c91eac669cc36077b",
+    "apiReleaseLog": "0ab994745f0b0078c08a9de437d9a0bd431187a77a2a9f0f72192ce58ecad238",
+    "frontendReleaseLog": "b2f83b37f970c5f94e51bf6c9557400af3feaca5574c1de603cc5c0a1df0a5a5"
+  }
+}
