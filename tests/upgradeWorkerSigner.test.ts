@@ -26,7 +26,9 @@ function fixture(t: TestContext, bytes = 1801) {
   const program = Buffer.alloc(36); program.writeUInt32LE(2); PROGRAM_DATA.toBuffer().copy(program, 4);
   const data = Buffer.alloc(45 + bytes + 32, 0); data.writeUInt32LE(3); data.writeBigUInt64LE(100n, 4); data[12] = 1; AUTHORITY.toBuffer().copy(data, 13); data.fill(9, 45);
   let accounts = new Map<string, Account>([[PROGRAM.toBase58(), account(LOADER, program, RENT, true)], [PROGRAM_DATA.toBase58(), account(LOADER, data)], [AUTHORITY.toBase58(), account(SystemProgram.programId, Buffer.alloc(0), 10_000_000)]]);
-  const state = { slot: 200, ready: 0, verified: 0, creates: 0, upgrades: 0, writes: 0, bufferReads: 0, recoveries: 0, batchRecoveries: 0, failReady: false, failBatchAfter: -1, failAfterUpgrade: false, failBeforeUpgrade: false, corruptBeforeUpgrade: false, wrongGenesis: false, staleReads: false, failCleanup: false };
+  const state = { slot: 200, ready: 0, verified: 0, creates: 0, upgrades: 0, writes: 0, bufferReads: 0, recoveries: 0, batchRecoveries: 0, failReady: false, failBatchAfter: -1, failAfterUpgrade: false, failBeforeUpgrade: false, corruptBeforeUpgrade: false, wrongGenesis: false, staleReads: false, failCleanup: false,
+    upgradePayloadBytes: undefined as number | undefined, signedUpgradePayloadBytes: undefined as number | undefined, finalUpgradePayloadBytes: undefined as number | undefined,
+    pinnedBeforeSigning: undefined as number | undefined, verifiedPayloadBytes: undefined as number | undefined, corruptUpgradeImage: false, corruptUpgradePadding: false };
   const batches: string[][] = [];
   const settled = new Map<string, { slot: number; signature: string }>();
   const operations: WorkerTransactionOperation[] = [];
@@ -76,7 +78,10 @@ function fixture(t: TestContext, bytes = 1801) {
           assert(ix.keys[0].pubkey.equals(PROGRAM_DATA) && ix.keys[1].pubkey.equals(PROGRAM) && ix.keys[3].pubkey.equals(AUTHORITY) && ix.keys[6].pubkey.equals(AUTHORITY));
           const target = get(PROGRAM_DATA), buffer = get(ix.keys[2].pubkey);
           assert.equal(sha256(buffer.data.subarray(37)), sha256(binary));
+          if (state.upgradePayloadBytes !== undefined) target.data = Buffer.concat([target.data.subarray(0, 45), Buffer.alloc(state.upgradePayloadBytes)]);
           target.data.fill(0, 45); buffer.data.subarray(37).copy(target.data, 45); target.data.writeBigUInt64LE(BigInt(state.slot + 1), 4);
+          if (state.corruptUpgradeImage) target.data[45] ^= 1;
+          if (state.corruptUpgradePadding) target.data[target.data.length - 1] = 1;
           changed.delete(ix.keys[2].pubkey.toBase58());
         } else assert.fail(`Unexpected loader instruction ${kind}`);
       }
@@ -100,9 +105,28 @@ function fixture(t: TestContext, bytes = 1801) {
       const value = next.get(key);
       return value ? { ...value, owner: value.owner.toBase58(), data: [value.data.toString('base64'), 'base64'] } : null;
     }) } as unknown as SimulatedTransactionResponse;
-    operation.validateSimulation(result);
+    await operation.validateSimulation(result);
     const signature = `signature-${operation.id}`;
+    if (operation.id.endsWith('-upgrade')) {
+      const parent = path.join(root, '.operations/worker-upgrades', readdirSync(path.join(root, '.operations/worker-upgrades'))[0], 'journal.json');
+      state.pinnedBeforeSigning = JSON.parse(readFileSync(parent, 'utf8')).expectedPayloadBytes;
+      assert.equal(state.pinnedBeforeSigning, next.get(PROGRAM_DATA.toBase58())!.data.length - 45);
+    }
     saveChild(operation.id, { signed: { signature } });
+    if (operation.id.endsWith('-upgrade')) {
+      const signedSimulation = structuredClone(result);
+      if (state.signedUpgradePayloadBytes !== undefined) {
+        const simulated = Buffer.from(signedSimulation.accounts![1]!.data[0], 'base64');
+        const resized = Buffer.concat([simulated.subarray(0, 45), Buffer.alloc(state.signedUpgradePayloadBytes)]);
+        simulated.subarray(45).copy(resized, 45);
+        signedSimulation.accounts![1]!.data = [resized.toString('base64'), 'base64'];
+      }
+      await operation.validateSimulation(signedSimulation);
+      if (state.finalUpgradePayloadBytes !== undefined) {
+        const target = next.get(PROGRAM_DATA.toBase58())!, resized = Buffer.concat([target.data.subarray(0, 45), Buffer.alloc(state.finalUpgradePayloadBytes)]);
+        target.data.subarray(45).copy(resized, 45); target.data = resized;
+      }
+    }
     if (operation.id.endsWith('-upgrade') && state.failBeforeUpgrade) throw new Error('Unknown upgrade submission');
     accounts = next; state.slot++;
     settled.set(operation.id, { signature, slot: state.slot });
@@ -134,7 +158,7 @@ function fixture(t: TestContext, bytes = 1801) {
   };
   const options = { root, connection, programId: PROGRAM, authority: AUTHORITY.toBase58(), localBinary: binary, expectedElfSha256: sha256(binary),
     assertReady: async () => { state.ready++; if (state.failReady) throw new Error('Canonical gate changed'); },
-    verifyUpgrade: async () => { state.verified++; }, write: true };
+    verifyUpgrade: async (_slot: number, expectedPayloadBytes: number) => { state.verified++; state.verifiedPayloadBytes = expectedPayloadBytes; }, write: true };
   const run = async (write = true) => {
     const result = await runWorkerSignedUpgrade({ ...options, write }, dependencies);
     assert(result.mode !== 'recovered');
@@ -360,4 +384,73 @@ test('Worker upload simulations and finalized verification inspect live state af
   }) as typeof f.dependencies.batch;
   await assert.rejects(f.run(), /Live state checks stopped the batch/);
   assert.equal(f.state.writes, 0); assert.equal(f.state.upgrades, 0);
+});
+
+test('Worker upgrade durably pins either the existing allocation or exact ELF length before signing', async t => {
+  for (const shrink of [false, true]) {
+    const f = fixture(t), expected = shrink ? f.binary.length : f.binary.length + 32;
+    if (shrink) f.state.upgradePayloadBytes = f.binary.length;
+    const result = await f.run();
+    assert.equal(result.mode, 'complete'); assert.equal(result.expectedPayloadBytes, expected);
+    assert.equal(f.state.pinnedBeforeSigning, expected); assert.equal(f.state.verifiedPayloadBytes, expected);
+    const journal = JSON.parse(readFileSync(f.journalFile(), 'utf8'));
+    assert.equal(journal.expectedPayloadBytes, expected); assert.equal(journal.before.payloadBytes, f.binary.length + 32);
+    assert.equal(f.get(PROGRAM_DATA)!.data.length, 45 + expected);
+    assert.equal(JSON.parse(readFileSync(path.join(path.dirname(f.journalFile()), 'receipt.json'), 'utf8')).expectedPayloadBytes, expected);
+  }
+});
+
+test('Worker upgrade rejects every simulated allocation except the reviewed two sizes without pinning it', async t => {
+  for (const difference of [-1, 1, 31, 33]) {
+    const f = fixture(t); f.state.upgradePayloadBytes = f.binary.length + difference;
+    await assert.rejects(f.run(), /payload size is outside the reviewed scope/);
+    assert.equal(f.state.upgrades, 0); assert.equal(f.state.pinnedBeforeSigning, undefined);
+    assert.equal(JSON.parse(readFileSync(f.journalFile(), 'utf8')).expectedPayloadBytes, undefined);
+    const final = f.operations.find(operation => operation.id.endsWith('-upgrade'))!;
+    assert.equal(existsSync(path.join(f.root, '.operations/worker-transactions', final.id, 'journal.json')), false);
+  }
+});
+
+test('Worker upgrade does not pin a valid-sized simulation with changed ELF bytes or nonzero padding', async t => {
+  for (const corruption of ['image', 'padding'] as const) {
+    const f = fixture(t);
+    if (corruption === 'image') f.state.corruptUpgradeImage = true;
+    else f.state.corruptUpgradePadding = true;
+    await assert.rejects(f.run(), corruption === 'image' ? /does not match the local ELF/ : /non-zero data/);
+    assert.equal(f.state.upgrades, 0); assert.equal(f.state.pinnedBeforeSigning, undefined);
+    assert.equal(JSON.parse(readFileSync(f.journalFile(), 'utf8')).expectedPayloadBytes, undefined);
+  }
+});
+
+test('Worker upgrade rejects a capacity change between unsigned and signed simulations', async t => {
+  for (const shrinkFirst of [false, true]) {
+    const f = fixture(t), first = shrinkFirst ? f.binary.length : f.binary.length + 32;
+    f.state.upgradePayloadBytes = first;
+    f.state.signedUpgradePayloadBytes = shrinkFirst ? f.binary.length + 32 : f.binary.length;
+    await assert.rejects(f.run(), /payload size changed after unsigned simulation/);
+    assert.equal(f.state.upgrades, 0); assert.equal(f.state.pinnedBeforeSigning, first);
+    assert.equal(JSON.parse(readFileSync(f.journalFile(), 'utf8')).expectedPayloadBytes, first);
+  }
+});
+
+test('Worker upgrade requires finalized capacity to match the simulation pin', async t => {
+  const f = fixture(t); f.state.upgradePayloadBytes = f.binary.length; f.state.finalUpgradePayloadBytes = f.binary.length + 32;
+  await assert.rejects(f.run(), /expected exact ProgramData payload capacity/);
+  assert.equal(f.state.upgrades, 1); assert.equal(f.state.verified, 0);
+  const journal = JSON.parse(readFileSync(f.journalFile(), 'utf8'));
+  assert.equal(journal.expectedPayloadBytes, f.binary.length); assert.equal(journal.completed, undefined);
+});
+
+test('Worker upgrade never learns a missing payload pin from an existing signing attempt', async t => {
+  const f = fixture(t), original = f.dependencies.transaction!;
+  f.dependencies.transaction = (async (operation: WorkerTransactionOperation, options: WorkerTransactionOptions, supplied: Parameters<typeof original>[2]) => {
+    if (!options.recoverOnly && operation.id.endsWith('-upgrade')) {
+      const file = path.join(f.root, '.operations/worker-transactions', operation.id, 'journal.json');
+      mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify({ version: 1, operationId: operation.id, signed: { signature: 'retained-signature' } }));
+    }
+    return original(operation, options, supplied);
+  }) as typeof f.dependencies.transaction;
+  await assert.rejects(f.run(), /must be pinned before its signing attempt exists/);
+  assert.equal(f.state.upgrades, 0); assert.equal(f.state.pinnedBeforeSigning, undefined);
+  assert.equal(JSON.parse(readFileSync(f.journalFile(), 'utf8')).expectedPayloadBytes, undefined);
 });

@@ -44,7 +44,7 @@ When the upgrade authority is stored in the existing Worker, add `--worker-signe
 
 The read-only dry run does not authorize the upgrade. A later authorized upgrade uses the same reviewed source, flags, and ELF hash through the normal upgrade flow. Its buffer funding, upload transactions, upgrade transaction, and any loader refund are separate from the restoration transaction totals. Record its actual finalized signature, slot, and ELF hash; update the shared program's current attestation from that evidence without rewriting historical release records.
 
-The frozen plan reports whether the new ELF needs more allocation. The currently prepared 485,488-byte candidate fits the existing 518,720-byte payload allocation, so it requires no extension. The loader may return existing ProgramData surplus during an upgrade; this is not an extra fee or a second copy of the earlier legacy-program refund.
+The frozen plan reports whether the new ELF needs more allocation. The currently prepared 485,488-byte candidate fits the existing 518,720-byte payload allocation, so it requires no extension. Under SIMD-0433, the loader can shrink ProgramData to the exact reviewed ELF length. Worker upgrades pin the allocation observed in unsigned simulation before signing and require that same size afterward; only the existing allocation or the exact ELF length is accepted. The loader returns surplus to the retained authority, separately from the earlier legacy-program refund.
 
 ## Preflight and authorized application
 

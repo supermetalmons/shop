@@ -2076,7 +2076,7 @@ test('program inspection sends its compatibility signer through stdin and parses
 
 
 test('Worker upgrade retains canonical gates and cleans up when initial readiness fails', async t => {
-  for (const scenario of ['upgrade', 'already-current', 'initial-failure', 'dry-run-failure'] as const) {
+  for (const scenario of ['upgrade', 'shrunk-upgrade', 'already-current', 'initial-failure', 'dry-run-failure'] as const) {
     await t.test(scenario, async t => {
       const root = mkdtempSync(path.join(tmpdir(), 'mons-worker-upgrade-cli-'));
       t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -2096,8 +2096,8 @@ test('Worker upgrade retains canonical gates and cleans up when initial readines
           assert.equal(locked, input.stage !== 'initial preflight');
           return { minContextSlot: upgraded ? 200 : 100, configs: [], program: captureStableProgramSnapshot({
             expectedProgramId: programId.toBase58(), stage: 'worker integration test',
-            readShow: () => ({ programId: programId.toBase58(), programdataAddress: programData.toBase58(), owner: 'BPFLoaderUpgradeab1e11111111111111111111111', authority: SOLANA_LEGACY_RESTORATION_ADMIN, dataLen: 128, lastDeploySlot: upgraded ? 200 : 100, lamports: 1_000_000 }),
-            dumpImage: () => upgraded ? image : Buffer.alloc(128, 9),
+            readShow: () => ({ programId: programId.toBase58(), programdataAddress: programData.toBase58(), owner: 'BPFLoaderUpgradeab1e11111111111111111111111', authority: SOLANA_LEGACY_RESTORATION_ADMIN, dataLen: scenario === 'shrunk-upgrade' && upgraded ? 64 : 128, lastDeploySlot: upgraded ? 200 : 100, lamports: 1_000_000 }),
+            dumpImage: () => upgraded ? (scenario === 'shrunk-upgrade' ? elf : image) : Buffer.alloc(128, 9),
           }) };
         },
         runCommand: async (command, _args, options) => {
@@ -2112,8 +2112,8 @@ test('Worker upgrade retains canonical gates and cleans up when initial readines
           assert(locked); assert(options.write); assert.equal(options.expectedElfSha256, expected);
           assert.equal(options.authority, SOLANA_LEGACY_RESTORATION_ADMIN);
           assert(options.localBinary.equals(elf)); calls++;
-          await options.assertReady(); upgraded = true; await options.verifyUpgrade(200);
-          return { mode: 'already-current', programId: programId.toBase58(), buffer: PublicKey.default.toBase58(), elfSha256: expected, elfBytes: 64, writeTransactions: 1, batches: 1, costs: { bufferRentLamports: 0, bufferFundingLamports: 0, estimatedFeesLamports: 0, maxFeesLamports: 0 }, finalizedSlot: 200, cleanupComplete: true };
+          await options.assertReady(); upgraded = true; await options.verifyUpgrade(200, scenario === 'shrunk-upgrade' ? 64 : 128);
+          return { mode: 'already-current', programId: programId.toBase58(), buffer: PublicKey.default.toBase58(), elfSha256: expected, elfBytes: 64, writeTransactions: 1, batches: 1, costs: { bufferRentLamports: 0, bufferFundingLamports: 0, estimatedFeesLamports: 0, maxFeesLamports: 0 }, finalizedSlot: 200, expectedPayloadBytes: scenario === 'shrunk-upgrade' ? 64 : 128, cleanupComplete: true };
         },
         recoverWorkerUpgrade: async () => { cleaned++; return { mode: 'recovered', cleanupComplete: true }; },
       };

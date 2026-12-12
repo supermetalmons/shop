@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -845,7 +846,8 @@ export async function executeUpgrade(args: {
     console.log('  remaining bytes :', payloadCapacity - binaryBytes);
     console.log('Binary comparison:');
     console.log('  local ELF sha256   :', localHash);
-    console.log('  expected image sha :', expectedPaddedHash);
+    console.log(opts.workerSigner ? '  existing-size image sha :' : '  expected image sha :', expectedPaddedHash);
+    if (opts.workerSigner) console.log('  exact-ELF-size image sha:', localHash);
     console.log('  deployed image sha :', buildBaseline.program.imageSha256);
     console.log('');
 
@@ -879,11 +881,18 @@ export async function executeUpgrade(args: {
         assertUpgradeGateUnchanged(buildBaseline, state, 'before Worker signing or submission');
         cancellation.throwIfCancelled();
       };
-      const verifyUpgrade = async (minContextSlot: number) => {
+      const verifyUpgrade = async (minContextSlot: number, expectedPayloadBytes: number) => {
+        assert(expectedPayloadBytes === payloadCapacity || expectedPayloadBytes === localBinary.length, 'Unreviewed Worker upgrade allocation');
         const state = await captureWorkerGate('Worker upgrade final verification', Math.max(minContextSlot, buildBaseline.minContextSlot));
         if (alreadyUpgraded) assertProgramSnapshotUnchanged(buildBaseline.program, state.program, 'during Worker upgrade recovery');
-        else assertPostUpgradeProgramIdentity({ before: buildBaseline.program.show, after: state.program.show });
-        assertProgramImageEquivalent({ localBinary, deployedImage: state.program.image, payloadCapacity, label: 'Worker-upgraded program' });
+        else {
+          for (const field of ['programId', 'owner', 'programdataAddress', 'authority'] as const) {
+            assert.equal(state.program.show[field], buildBaseline.program.show[field], `Program ${field} changed during Worker upgrade`);
+          }
+          assert(state.program.show.lastDeploySlot > buildBaseline.program.show.lastDeploySlot, 'Worker upgrade deployment slot did not advance');
+        }
+        assert.equal(state.program.show.dataLen, expectedPayloadBytes, 'Worker upgrade allocation differs from simulation');
+        assertProgramImageEquivalent({ localBinary, deployedImage: state.program.image, payloadCapacity: expectedPayloadBytes, label: 'Worker-upgraded program' });
         assertLineageFingerprintUnchanged(buildBaseline.configs, state.configs, 'during Worker upgrade');
         assertPendingRetiredImportsUnchanged(buildBaseline.pendingImports, state.pendingImports, 'during Worker upgrade');
       };

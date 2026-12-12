@@ -20,7 +20,7 @@ type ProgramState = { deploymentSlot: number; payloadBytes: number; payloadSha25
 type Intent = { version: 1; programId: string; programData: string; authority: string; buffer: string; seed: string; elfSha256: string; elfBytes: number; chunkBytes: number; batchSize: number; maxFeeLamports: number };
 type TransactionReceipt = { operationId: string; signature: string; finalizedSlot: number; feeLamports: number };
 type Costs = { bufferRentLamports: number; bufferFundingLamports: number; estimatedFeesLamports: number; maxFeesLamports: number };
-type UpgradeJournal = { version: 1; intent: Intent; intentSha256: string; before: ProgramState; creation: { kind: 'create' | 'allocate' | 'observed'; fundingLamports: number }; costs: Costs; transactions: Record<string, TransactionReceipt>; completed?: TransactionReceipt };
+type UpgradeJournal = { version: 1; intent: Intent; intentSha256: string; before: ProgramState; creation: { kind: 'create' | 'allocate' | 'observed'; fundingLamports: number }; costs: Costs; transactions: Record<string, TransactionReceipt>; expectedPayloadBytes?: number; completed?: TransactionReceipt };
 export type WorkerSignedUpgradeOptions = {
   root: string;
   connection: Connection;
@@ -29,7 +29,7 @@ export type WorkerSignedUpgradeOptions = {
   localBinary: Buffer;
   expectedElfSha256: string;
   assertReady: () => Promise<void>;
-  verifyUpgrade: (minSlot: number) => Promise<void>;
+  verifyUpgrade: (minSlot: number, expectedPayloadBytes: number) => Promise<void>;
   write: boolean;
   recoverOnly?: boolean;
 };
@@ -101,6 +101,7 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
     integer(value.before.deploymentSlot, 'recorded deployment slot'); integer(value.before.lamports, 'recorded ProgramData balance');
     assert(/^[a-f0-9]{64}$/.test(value.before.payloadSha256));
     assertProgramBinaryFitsProgramData({ programId: intent.programId, binaryBytes: binary.length, programDataBytes: value.before.payloadBytes });
+    if (value.expectedPayloadBytes !== undefined) assert(value.expectedPayloadBytes === value.before.payloadBytes || value.expectedPayloadBytes === binary.length, 'Recorded Worker upgrade payload size is outside the reviewed scope');
     integer(value.costs.bufferRentLamports, 'recorded buffer rent'); integer(value.costs.estimatedFeesLamports, 'recorded fee estimate');
     assert(value.creation.fundingLamports <= value.costs.bufferRentLamports && value.costs.bufferFundingLamports === value.creation.fundingLamports, 'Recorded buffer funding exceeds its budget');
     assert(value.creation.kind !== 'observed' || value.creation.fundingLamports === 0, 'Observed buffers cannot require creation funding');
@@ -175,12 +176,14 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
     };
   };
   const verifyTarget = async (slot: number) => {
+    const expectedPayloadBytes = journal!.expectedPayloadBytes;
+    assert(expectedPayloadBytes !== undefined, 'Worker upgrade has no simulation-pinned payload size');
     const current = await readProgram(slot);
-    assertProgramImageEquivalent({ localBinary: binary, deployedImage: current.image, payloadCapacity: journal!.before.payloadBytes });
+    assertProgramImageEquivalent({ localBinary: binary, deployedImage: current.image, payloadCapacity: expectedPayloadBytes });
     assert.equal(current.state.deploymentSlot, slot, 'Worker upgrade deployment slot differs from its transaction');
     assert(slot > journal!.before.deploymentSlot, 'Worker upgrade deployment slot did not advance');
     assert(emptySystemAccount((await readBuffer(slot)).value), 'Worker upgrade buffer was not consumed');
-    await options.verifyUpgrade(slot);
+    await options.verifyUpgrade(slot, expectedPayloadBytes);
   };
   const upgradeOperation = (): WorkerTransactionOperation => ({
     ...baseOperation(upgradeId, [ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), loaderInstruction(3, [
@@ -192,8 +195,16 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
     preflight: async () => { await ready(); const result = await readBuffer(); assertResumeBufferComplete(inspectBuffer(result.value, result.context.slot), intent.elfSha256); },
     validateSimulation: result => {
       const accounts = simulationAccounts(result, 3), current = programState(accounts, intent);
-      assertProgramImageEquivalent({ localBinary: binary, deployedImage: current.image, payloadCapacity: journal!.before.payloadBytes });
+      const payloadBytes = current.image.length;
+      assert(payloadBytes === journal!.before.payloadBytes || payloadBytes === binary.length, 'Simulated Worker upgrade payload size is outside the reviewed scope');
+      if (journal!.expectedPayloadBytes !== undefined) assert.equal(payloadBytes, journal!.expectedPayloadBytes, 'Worker upgrade payload size changed after unsigned simulation');
+      assertProgramImageEquivalent({ localBinary: binary, deployedImage: current.image, payloadCapacity: payloadBytes });
       assert(accounts[2] === null, 'Simulated Worker upgrade did not consume the buffer');
+      if (journal!.expectedPayloadBytes === undefined) {
+        assert(!hasChild(upgradeId), 'Worker upgrade payload size must be pinned before its signing attempt exists');
+        journal!.expectedPayloadBytes = payloadBytes;
+        persist();
+      }
     },
     verify: async (_connection, slot) => verifyTarget(slot),
   });
@@ -256,8 +267,8 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
     if (!journal) {
       const prepared = await plan();
       if (programImagesAreEquivalent({ localBinary: binary, deployedImage: prepared.current.image, payloadCapacity: prepared.current.state.payloadBytes })) {
-        await options.verifyUpgrade(prepared.current.state.deploymentSlot);
-        return { mode: 'already-current' as const, ...description(prepared.journal.costs), finalizedSlot: prepared.current.state.deploymentSlot, cleanupComplete: true };
+        await options.verifyUpgrade(prepared.current.state.deploymentSlot, prepared.current.state.payloadBytes);
+        return { mode: 'already-current' as const, ...description(prepared.journal.costs), finalizedSlot: prepared.current.state.deploymentSlot, expectedPayloadBytes: prepared.current.state.payloadBytes, cleanupComplete: true };
       }
       freezeBinary(path.join(directory, 'shared-minter.so'), binary);
       journal = prepared.journal; persist();
@@ -286,9 +297,11 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
       }
       const result = await runTransaction(upgrade, { root, write: true }, { connection });
       assert(result.mode === 'complete');
+      const expectedPayloadBytes = journal.expectedPayloadBytes;
+      assert(expectedPayloadBytes !== undefined, 'Worker upgrade has no simulation-pinned payload size');
       const receipt = { operationId: upgradeId, signature: result.signature, finalizedSlot: result.finalizedSlot, feeLamports: result.feeLamports };
       journal.transactions[upgradeId] = receipt; journal.completed = receipt; persist();
-      const report = { mode: 'complete' as const, ...description(journal.costs), signature: receipt.signature, finalizedSlot: receipt.finalizedSlot, feeLamports: Object.values(journal.transactions).reduce((sum, value) => sum + value.feeLamports, 0), cleanupComplete: true };
+      const report = { mode: 'complete' as const, ...description(journal.costs), signature: receipt.signature, finalizedSlot: receipt.finalizedSlot, expectedPayloadBytes, feeLamports: Object.values(journal.transactions).reduce((sum, value) => sum + value.feeLamports, 0), cleanupComplete: true };
       writeDurableFile({ filePath: path.join(directory, 'receipt.json'), source: JSON.stringify(report, null, 2) + '\n', mode: 'replace', permissions: 0o600, verificationMessage: 'Worker upgrade receipt persistence failed' });
       return report;
     } catch (error) {
