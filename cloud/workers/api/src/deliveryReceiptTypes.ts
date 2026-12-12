@@ -12,6 +12,7 @@ export type DeliveryIrlClaim = {
 export type DeliveryProcessingUpdate = {
   dropId: string;
   status: 'processing';
+  deliveryPda?: string;
   deliverySignature?: string;
   processingAt?: ServerTimestamp;
 };
@@ -19,6 +20,7 @@ export type DeliveryProcessingUpdate = {
 export type DeliveryReadyFields = {
   dropId: string;
   status: 'ready_to_ship';
+  deliveryPda?: string;
   deliverySignature?: string;
   receiptsMinted: number;
   receiptTxs: string[];

@@ -5,12 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import bs58 from 'bs58';
-import { Keypair, SystemProgram, VersionedTransaction, type Connection } from '@solana/web3.js';
+import { Keypair, SolanaJSONRPCError, SystemProgram, VersionedTransaction, type Connection } from '@solana/web3.js';
 import { runWorkerTransactionBatch, type WorkerTransactionBatchJournal, type WorkerTransactionBatchProgress } from '../scripts/ops/worker-transaction/batch.ts';
 import { createWorkerTransactionBatchSigner, workerBatchManifestSha256, type WorkerTransactionBatchSignerConfig } from '../scripts/ops/worker-transaction/batchSigner.ts';
-import { runWorkerTransaction, type WorkerTransactionOperation } from '../scripts/ops/worker-transaction/index.ts';
+import { WorkerSubmissionPending, runWorkerTransaction, type WorkerTransactionOperation } from '../scripts/ops/worker-transaction/index.ts';
 import { buildTransaction } from '../scripts/ops/worker-transaction/transaction.ts';
 import type { WorkerSnapshot } from '../scripts/ops/worker-transaction/cloudflare.ts';
+import { CommandCancelledError } from '../scripts/shared/upgradeCommandRunner.ts';
+import { SolanaRpcUnavailable } from '../scripts/shared/solanaRpcTransport.ts';
 
 type Dependencies = NonNullable<Parameters<typeof runWorkerTransactionBatch>[1]>;
 function fixture(t: TestContext, count = 3) {
@@ -78,6 +80,7 @@ function fixture(t: TestContext, count = 3) {
   const dependencies: Dependencies = { versionClient, previewClient,
     bundle: async config => { state.config = config; return 'fixed-bundle'; },
     fetch: async (input, init) => {
+      assert.equal(journal().signingStarted, true);
       state.events.push('sign');
       if (state.rejectSign) throw new Error('Sign response unavailable');
       return createWorkerTransactionBatchSigner(state.config!).fetch(new Request(input, init), { COSIGNER_SECRET: bs58.encode(payer.secretKey) });
@@ -129,6 +132,273 @@ test('fully finalized batch resumes through recorded verification without readin
   assert.equal(result.results.length, 3); assert.equal(f.state.uploads, 1); assert.equal(f.state.sends.length, 3);
   assert(!f.state.events.includes('ready')); assert(!f.state.events.includes('sign')); assert(!f.state.events.includes('blockhash'));
   assert.deepEqual(f.journal().signed, signed);
+});
+
+test('batch cancellation propagates before upload, signing and every send while settling dispatched work', async t => {
+  for (const stage of ['preview-upload', 'signing', 'broadcast', 'partial'] as const) {
+    const f = fixture(t, 6), cancelled = new CommandCancelledError('SIGINT');
+    const checkCancelled = () => {
+      if (stage === 'partial' ? f.state.sends.length === 4 : f.state.progress.at(-1)?.phase === stage) throw cancelled;
+    };
+    await assert.rejects(runWorkerTransactionBatch({ ...f.options, checkCancelled }, f.dependencies), error => error === cancelled);
+    assert.equal(f.state.uploads, stage === 'preview-upload' ? 0 : 1);
+    assert.equal(f.state.events.includes('sign'), stage === 'broadcast' || stage === 'partial');
+    assert.equal(f.state.sends.length, stage === 'partial' ? 4 : 0);
+    assert.equal(Object.keys(f.journal().finalized).length, f.state.sends.length);
+    assert.equal(f.state.events.includes('cleanup'), stage !== 'preview-upload');
+  }
+});
+
+test('batch cancellation during preview setup prevents upload and can retry', async t => {
+  const f = fixture(t, 1), preview = f.dependencies.previewClient!, upload = preview.upload;
+  let preparing = false;
+  preview.upload = async options => {
+    preparing = true;
+    options.onUploadChange(true);
+    assert.fail('Preview upload proceeded after cancellation');
+  };
+  const checkCancelled = () => { if (preparing) throw new CommandCancelledError('SIGINT'); };
+  await assert.rejects(runWorkerTransactionBatch({ ...f.options, checkCancelled }, f.dependencies), CommandCancelledError);
+  assert.equal(f.journal().uploadStarted, false);
+  assert(!f.state.events.includes('cleanup'));
+  preview.upload = upload;
+  await f.run();
+  assert.equal(f.state.uploads, 1);
+});
+
+test('a failed signature does not prevent journaling the other finalized sends, including partial cancellation', async t => {
+  for (const cancel of [false, true]) {
+    const f = fixture(t, 8), connection = f.options.connection, send = connection.sendRawTransaction;
+    connection.sendRawTransaction = async (...args) => {
+      const signature = await send(...args);
+      if (signature === f.state.sends[0]) f.state.failed.add(signature);
+      return signature;
+    };
+    const checkCancelled = () => { if (cancel && f.state.sends.length === 6) throw new CommandCancelledError('SIGINT'); };
+    await assert.rejects(runWorkerTransactionBatch({ ...f.options, checkCancelled }, f.dependencies), cancel ? CommandCancelledError : /failed/);
+    assert.equal(f.state.sends.length, cancel ? 6 : 8);
+    const saved = f.journal();
+    assert.equal(saved.cleanup?.expired, true);
+    assert.deepEqual(Object.values(saved.finalized).map(entry => entry.signature).sort(), f.state.sends.slice(1).sort());
+  }
+});
+
+test('a batch cancelled before signing restarts only after verified preview cleanup', async t => {
+  for (const scenario of ['cleaned', 'interrupted', 'legacy'] as const) {
+    const f = fixture(t, 1);
+    f.state.failCleanup = scenario === 'interrupted';
+    const checkCancelled = () => { if (f.state.progress.at(-1)?.phase === 'signing') throw new CommandCancelledError('SIGINT'); };
+    await assert.rejects(runWorkerTransactionBatch({ ...f.options, checkCancelled }, f.dependencies),
+      f.state.failCleanup ? /cleanup is incomplete/ : /SIGINT/);
+    const stopped = f.journal();
+    assert.equal(stopped.signingStarted, false);
+    assert(!f.state.events.includes('sign'));
+    const archive = path.join(path.dirname(f.journalPath), `${stopped.attemptId}.json`);
+    if (scenario === 'legacy') {
+      delete stopped.signingStarted;
+      writeFileSync(f.journalPath, JSON.stringify(stopped));
+      await assert.rejects(f.run(), /requires inspection/);
+      assert.equal(existsSync(archive), false);
+      assert.equal(f.state.uploads, 1);
+      continue;
+    }
+    if (f.state.failCleanup) {
+      await assert.rejects(f.run(), /cleanup is incomplete/);
+      assert.equal(existsSync(archive), false);
+      assert.equal(f.state.uploads, 1);
+      f.state.failCleanup = false;
+    }
+    await f.run();
+    const previous = JSON.parse(readFileSync(archive, 'utf8'));
+    assert.equal(previous.cleanup.expired, true);
+    assert.equal(previous.workerVersion.preview.token, '');
+    assert.equal(f.state.uploads, 2);
+    assert.equal(f.state.sends.length, 1);
+  }
+});
+
+test('transient signed simulation errors retry the same messages with fresh readiness and lifetime checks', async t => {
+  for (const failure of ['transport', 'blockhash', 'expired', 'readiness'] as const) {
+    const f = fixture(t, 1), simulate = f.options.connection.simulateTransaction;
+    let signed = 0;
+    f.options.connection.simulateTransaction = (async (transaction: VersionedTransaction, options: { sigVerify: boolean }) => {
+      const result = await simulate(transaction, options);
+      if (options.sigVerify && ++signed === 1) {
+        if (failure === 'transport') throw new SolanaRpcUnavailable('RPC unavailable');
+        if (failure === 'expired') f.state.blockHeight = 201;
+        if (failure === 'readiness') f.state.failReady = true;
+        result.value.err = 'BlockhashNotFound';
+      }
+      return result;
+    }) as Connection['simulateTransaction'];
+    if (failure === 'expired' || failure === 'readiness') {
+      await assert.rejects(f.run(), failure === 'expired' ? /expired/ : /Readiness changed/);
+      assert.equal(f.state.sends.length, 0); assert.equal(signed, 1);
+    } else {
+      await f.run();
+      assert.equal(f.state.sends.length, 1); assert.equal(signed, 2);
+      assert.equal(f.state.events.filter(event => event === 'ready').length, 4);
+      assert(f.state.events.indexOf('send') < f.state.events.indexOf('cleanup'));
+    }
+    assert(f.state.simulatedMessages.filter(entry => entry.signed).every(entry => entry.message === f.journal().prepared.messagesBase64[0]));
+    assert.equal(f.state.uploads, 1); assert.equal(f.state.blockhashReads, 2);
+    assert.equal(f.journal().cleanup?.expired, true);
+  }
+});
+
+test('signed readiness and per-operation preflight distinguish retryable RPC failures from permanent errors', async t => {
+  for (const code of [-32016, -32005, -32603, -32602]) {
+    const f = fixture(t, 1);
+    let attempts = 0;
+    const check = async () => {
+      if (!f.state.events.includes('sign')) return;
+      attempts++;
+      throw new SolanaJSONRPCError({ code, message: 'Readiness RPC failed' });
+    };
+    if (code === -32016) f.options.beforeBatch = check;
+    else f.operations[0].preflight = check;
+    if (code === -32602) {
+      await assert.rejects(f.run(), /Readiness RPC failed/);
+      assert.equal(attempts, 1);
+      assert.equal(f.journal().cleanup?.expired, true);
+    } else {
+      await assert.rejects(f.run(), WorkerSubmissionPending);
+      assert.equal(attempts, 3);
+      assert.equal(f.journal().cleanup, undefined);
+    }
+    assert.equal(f.state.sends.length, 0);
+  }
+});
+
+test('a sustained signed simulation outage leaves time to resume the same batch before preview cleanup', async t => {
+  const f = fixture(t), simulate = f.options.connection.simulateTransaction;
+  const remove = f.dependencies.previewClient!.remove;
+  f.dependencies.previewClient!.remove = async options => { f.state.blockHeight = 201; await remove(options); };
+  f.options.connection.simulateTransaction = (async (transaction: VersionedTransaction, options: { sigVerify: boolean }) => {
+    if (options.sigVerify) throw new SolanaRpcUnavailable('RPC offline');
+    return simulate(transaction, options);
+  }) as Connection['simulateTransaction'];
+  await assert.rejects(f.run(), /Retry the same operation/);
+  const saved = f.journal();
+  assert.equal(saved.cleanup, undefined);
+  assert.equal(f.state.sends.length, 0);
+  await assert.rejects(runWorkerTransactionBatch({ ...f.options, id: 'another-batch' }, f.dependencies), /unresolved Worker cleanup/);
+  f.options.connection.simulateTransaction = simulate;
+  const result = await f.run();
+  assert.deepEqual(result.signatures, saved.signed!.map(item => item.signature));
+  assert.equal(f.state.uploads, 1);
+  assert.equal(f.journal().cleanup?.expired, true);
+});
+
+test('a status outage preserves a signed batch and permits verifying earlier completed batches', async t => {
+  const f = fixture(t, 1), statuses = f.options.connection.getSignatureStatuses;
+  f.options.connection.getSignatureStatuses = async () => { throw new SolanaRpcUnavailable('offline'); };
+  await assert.rejects(f.run(), /Retry the same operation/);
+  const saved = f.journal();
+  assert.equal(saved.cleanup, undefined);
+  assert.equal(f.state.sends.length, 0);
+  f.options.connection.getSignatureStatuses = statuses;
+  await f.run();
+  const pending = path.join(f.root, '.operations/worker-transactions/later-batch');
+  mkdirSync(pending);
+  writeFileSync(path.join(pending, 'journal.json'), JSON.stringify({ ...saved, operationId: 'later-batch' }));
+  assert.deepEqual((await f.run()).signatures, saved.signed!.map(item => item.signature));
+  assert.equal(f.state.uploads, 1);
+  assert.equal(f.state.sends.length, 1);
+});
+
+test('an ambiguous broadcast retries only the missing signature and preserves acknowledged or landed sends', async t => {
+  const f = fixture(t), send = f.options.connection.sendRawTransaction;
+  f.options.connection.sendRawTransaction = async (...args) => {
+    const index = f.state.sends.length, signature = await send(...args);
+    if (index === 0) f.state.confirmed.delete(signature);
+    if (index < 2) throw new SolanaRpcUnavailable('Broadcast response lost');
+    return signature;
+  };
+  const result = await f.run();
+  assert.deepEqual(f.state.sends, [...result.signatures, result.signatures[0]]);
+  assert.equal(f.state.uploads, 1); assert.equal(f.state.blockhashReads, 2);
+  assert.equal(f.state.events.filter(event => event === 'ready').length, 4);
+  assert(f.state.events.lastIndexOf('send') < f.state.events.indexOf('cleanup'));
+});
+
+test('final verification clears only transient errors after a lost batch response', async t => {
+  for (const failure of ['status', 'processed', 'hard'] as const) {
+    const f = fixture(t, 2), connection = f.options.connection;
+    const send = connection.sendRawTransaction, status = connection.getSignatureStatuses, simulate = connection.simulateTransaction;
+    connection.sendRawTransaction = async (...args) => { await send(...args); throw new SolanaRpcUnavailable('Lost response'); };
+    let reads = 0;
+    connection.getSignatureStatuses = async (...args) => {
+      if (f.state.sends.length && ++reads <= 2) {
+        if (failure === 'status') throw new SolanaRpcUnavailable('Temporarily unavailable');
+        return { context: { slot: 105 }, value: [null, null] };
+      }
+      return status(...args);
+    };
+    connection.simulateTransaction = (async (transaction: VersionedTransaction, options: { sigVerify: boolean }) => {
+      const result = await simulate(transaction, options);
+      if (f.state.sends.length) result.value.err = failure === 'hard' && bs58.encode(transaction.signatures[0]) === f.state.sends[0] ? 'InvalidAccountData' : 'AlreadyProcessed';
+      return result;
+    }) as Connection['simulateTransaction'];
+    if (failure === 'hard') await assert.rejects(f.run(), /InvalidAccountData/);
+    else assert.equal((await f.run()).results.length, 2);
+    assert.equal(f.state.sends.length, 2);
+    assert.equal(Object.keys(f.journal().finalized).length, 2);
+    assert.equal(f.journal().cleanup?.expired, true);
+  }
+});
+
+test('unacknowledged sends and a genesis outage on resume preserve the batch retry window', async t => {
+  const f = fixture(t, 2), connection = f.options.connection;
+  const send = connection.sendRawTransaction, genesis = connection.getGenesisHash;
+  let waits = 0;
+  f.dependencies.wait = async () => { waits++; };
+  connection.sendRawTransaction = async (...args) => {
+    const signature = await send(...args);
+    if (signature === f.state.sends[0]) return signature;
+    f.state.confirmed.delete(signature);
+    throw new SolanaRpcUnavailable('Lost response');
+  };
+  await assert.rejects(f.run(), WorkerSubmissionPending);
+  const saved = f.journal();
+  assert.equal(f.state.sends.length, 4);
+  assert.equal(waits, 3);
+  assert.equal(saved.cleanup, undefined);
+  assert.equal(saved.finalized['write-0'].signature, f.state.sends[0]);
+  connection.getGenesisHash = async () => { throw new SolanaRpcUnavailable('Genesis unavailable'); };
+  await assert.rejects(f.run(), WorkerSubmissionPending);
+  assert.equal(f.journal().cleanup, undefined);
+  connection.getGenesisHash = genesis;
+  connection.sendRawTransaction = send;
+  assert.deepEqual((await f.run()).signatures, saved.signed!.map(entry => entry.signature));
+  assert.equal(f.state.uploads, 1);
+  assert.equal(f.journal().cleanup?.expired, true);
+});
+
+test('permanent signed RPC rejections stop retries and clean the preview', async t => {
+  for (const method of ['getSignatureStatuses', 'getBlockHeight', 'simulateTransaction', 'getFeeForMessage', 'sendRawTransaction'] as const) {
+    const f = fixture(t, 1), connection = f.options.connection;
+    const original = connection[method].bind(connection) as (...args: unknown[]) => Promise<unknown>;
+    let failures = 0;
+    Object.assign(connection, { [method]: async (...args: unknown[]) => {
+      if (!f.state.events.includes('sign')) return original(...args);
+      failures++;
+      throw new SolanaJSONRPCError({ code: -32602, message: 'Invalid parameters' });
+    } });
+    await assert.rejects(f.run(), /Invalid parameters/);
+    assert.equal(failures, 1);
+    assert.equal(f.journal().cleanup?.expired, true);
+  }
+});
+
+test('a valid operation ID inherited from Object.prototype is not a finalization record', async t => {
+  const f = fixture(t, 1);
+  f.operations[0].id = 'constructor';
+  const result = await f.run();
+  assert.equal(result.results[0].operationId, 'constructor');
+  assert.equal(f.state.sends.length, 1);
+  assert.deepEqual((await f.run()).results, result.results);
+  assert.equal(f.state.sends.length, 1);
 });
 
 test('mixed finality retries only missing exact messages and preserves all batch membership', async t => {
@@ -205,6 +475,27 @@ test('unknown unsigned upload and lost signer response preserve attempt without 
     await assert.rejects(f.run());
     assert.equal(f.state.uploads, 1); assert.equal(f.state.sends.length, 0); assert.equal(f.state.blockhashReads, 2);
     assert.equal(f.journal().attemptId, saved.attemptId); assert.equal(f.journal().signed, undefined);
+  }
+});
+
+test('unstarted or rejected uploads can archive and retry an unsigned batch', async t => {
+  for (const rejected of [false, true]) {
+    const f = fixture(t, 1), preview = f.dependencies.previewClient!, upload = preview.upload;
+    preview.upload = async options => {
+      if (rejected) { options.onUploadChange(true); options.onUploadChange(false); }
+      throw new Error('Upload stopped');
+    };
+    await assert.rejects(f.run(), /Upload stopped/);
+    const attemptId = f.journal().attemptId;
+    const archive = path.join(path.dirname(f.journalPath), `${attemptId}.json`);
+    await runWorkerTransactionBatch({ ...f.options, recoverOnly: true }, f.dependencies);
+    assert.equal(existsSync(archive), false);
+    const saved = f.journal();
+    preview.upload = upload;
+    await f.run();
+    assert.deepEqual(JSON.parse(readFileSync(archive, 'utf8')), saved);
+    assert.notEqual(f.journal().attemptId, attemptId);
+    assert.equal(f.state.uploads, 1); assert.equal(f.state.sends.length, 1);
   }
 });
 
@@ -306,6 +597,7 @@ test('simulation failures identify the instruction operation, signature mode, er
   });
   assert.equal(f.state.sends.length, 0); assert.equal(f.journal().cleanup?.expired, true);
   assert.equal(f.journal().timings?.find(entry => entry.phase === 'signed-simulation')?.status, 'failed');
+  assert.equal(f.journal().timings?.filter(entry => entry.phase === 'signed-simulation').length, 3);
 });
 
 test('unsigned simulation uses a draft hash and only the later final messages are frozen and signed', async t => {

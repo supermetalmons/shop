@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ComputeBudgetProgram, PublicKey, SystemProgram, SYSVAR_CLOCK_PUBKEY, SYSVAR_RENT_PUBKEY, TransactionInstruction, type AccountInfo, type Connection, type SimulatedTransactionResponse } from '@solana/web3.js';
-import { runWorkerTransaction, type WorkerTransactionOperation } from '../ops/worker-transaction/index.ts';
-import { runWorkerTransactionBatch } from '../ops/worker-transaction/batch.ts';
+import { WorkerSubmissionPending, runWorkerTransaction, type WorkerTransactionOperation } from '../ops/worker-transaction/index.ts';
+import { runWorkerTransactionBatch, type WorkerTransactionBatchJournal } from '../ops/worker-transaction/batch.ts';
 import { buildTransaction } from '../ops/worker-transaction/transaction.ts';
 import { syncParentDirectory, writeDurableFile } from './durableFile.ts';
 import { operationPathCandidates, prepareOperationPath, resolveOperationPath } from './operationLocations.ts';
@@ -17,10 +17,10 @@ const BATCH_SIZE = 32;
 const MAX_FEE = 10_000;
 type ChainAccount = AccountInfo<Buffer> | null;
 type ProgramState = { deploymentSlot: number; payloadBytes: number; payloadSha256: string; lamports: number };
-type Intent = { version: 1; programId: string; programData: string; authority: string; buffer: string; seed: string; elfSha256: string; elfBytes: number; chunkBytes: number; batchSize: number; maxFeeLamports: number };
+type Intent = { version: 1; programId: string; programData: string; authority: string; buffer: string; seed: string; elfSha256: string; elfBytes: number; chunkBytes: number; batchSize: number; maxFeeLamports: number; supersededSlot?: number };
 type TransactionReceipt = { operationId: string; signature: string; finalizedSlot: number; feeLamports: number };
 type Costs = { bufferRentLamports: number; bufferFundingLamports: number; estimatedFeesLamports: number; maxFeesLamports: number };
-type UpgradeJournal = { version: 1; intent: Intent; intentSha256: string; before: ProgramState; creation: { kind: 'create' | 'allocate' | 'observed'; fundingLamports: number }; costs: Costs; transactions: Record<string, TransactionReceipt>; expectedPayloadBytes?: number; completed?: TransactionReceipt };
+type UpgradeJournal = { version: 1; intent: Intent; intentSha256: string; configsSha256: string; before: ProgramState; creation: { kind: 'create' | 'allocate' | 'observed'; fundingLamports: number }; costs: Costs; transactions: Record<string, TransactionReceipt>; expectedPayloadBytes?: number; completed?: TransactionReceipt };
 export type WorkerSignedUpgradeOptions = {
   root: string;
   connection: Connection;
@@ -28,8 +28,10 @@ export type WorkerSignedUpgradeOptions = {
   authority: string;
   localBinary: Buffer;
   expectedElfSha256: string;
-  assertReady: () => Promise<void>;
+  configsSha256: string;
+  assertReady: (minContextSlot: number) => Promise<number>;
   verifyUpgrade: (minSlot: number, expectedPayloadBytes: number) => Promise<void>;
+  checkCancelled?: () => void;
   write: boolean;
   recoverOnly?: boolean;
 };
@@ -70,23 +72,66 @@ function freezeBinary(file: string, binary: Buffer): void {
   assert.equal(sha256(readFileSync(file)), sha256(binary), 'Frozen Worker upgrade ELF differs');
 }
 
+function upgradeIdentity(programId: string, authority: string, elfSha256: string, supersededSlot?: number) {
+  const fields = [programId, authority, elfSha256];
+  if (supersededSlot !== undefined) fields.push(String(integer(supersededSlot, 'superseded upgrade slot')));
+  return sha256(Buffer.from(JSON.stringify(fields)));
+}
+
+function upgradeJournalNames(root: string) {
+  const roots = operationPathCandidates(root, 'worker-upgrades');
+  return new Set(roots.flatMap(directory => existsSync(directory) ? readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name) : []));
+}
+
+function matchingUpgrade(options: Pick<WorkerSignedUpgradeOptions, 'root' | 'programId' | 'expectedElfSha256'>, name: string) {
+  const directory = resolveOperationPath(options.root, `worker-upgrades/${name}`), file = path.join(directory, 'journal.json');
+  if (!existsSync(file)) return;
+  const journal = JSON.parse(readFileSync(file, 'utf8')) as UpgradeJournal;
+  if (journal.intent?.programId !== options.programId.toBase58() || journal.intent.elfSha256 !== options.expectedElfSha256) return;
+  const identity = upgradeIdentity(journal.intent.programId, journal.intent.authority, journal.intent.elfSha256, journal.intent.supersededSlot);
+  assert.equal(name, `worker-upgrade-${identity.slice(0, 20)}`, 'Worker upgrade journal directory differs from its identity');
+  return { directory, journal };
+}
+
 export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions, dependencies: Dependencies = {}) {
-  assert(!options.recoverOnly || options.write, 'Worker upgrade recovery requires write authorization');
+  if (options.recoverOnly) {
+    assert(options.write, 'Worker upgrade recovery requires write authorization');
+    return recoverWorkerSignedUpgrade(options, dependencies);
+  }
+  for (const name of upgradeJournalNames(options.root)) {
+    const match = matchingUpgrade(options, name);
+    if (match && !match.journal.completed) assert.equal(match.journal.intent.authority, options.authority, 'Unfinished Worker upgrade belongs to another authority');
+  }
+  let supersededSlot: number | undefined, minimumSlot = 0;
+  for (;;) {
+    const result = await runUpgradeAttempt(options, dependencies, supersededSlot, minimumSlot);
+    if (result.mode !== 'superseded') return result;
+    supersededSlot = result.slot;
+    minimumSlot = result.minimumSlot;
+  }
+}
+
+async function runUpgradeAttempt(options: WorkerSignedUpgradeOptions, dependencies: Dependencies, supersededSlot?: number, minimumSlot = 0) {
+  if (!options.recoverOnly) assert(/^[a-f0-9]{64}$/.test(options.configsSha256), 'Invalid Worker upgrade config audit hash');
   const binary = Buffer.from(options.localBinary), root = path.resolve(options.root), connection = options.connection;
   assert(/^[a-f0-9]{64}$/.test(options.expectedElfSha256) && sha256(binary) === options.expectedElfSha256, 'Approved Worker upgrade ELF hash differs');
   assert(binary.length >= 64 && binary.length <= 10 * 1024 * 1024 - 45 && binary.subarray(0, 6).equals(Buffer.from([127, 69, 76, 70, 2, 1])) && binary.readUInt32LE(48) === 3, 'Worker upgrade requires an ELF64 SBPF v3 artifact');
   const authority = new PublicKey(options.authority), program = new PublicKey(options.programId.toBytes());
   assert.equal(authority.toBase58(), options.authority);
-  const identity = sha256(Buffer.from(JSON.stringify([program.toBase58(), options.authority, options.expectedElfSha256])));
+  const identity = upgradeIdentity(program.toBase58(), options.authority, options.expectedElfSha256, supersededSlot);
   const id = `worker-upgrade-${identity.slice(0, 20)}`, seed = `upgrade-${identity.slice(0, 24)}`;
   const buffer = await PublicKey.createWithSeed(authority, seed, LOADER);
   const programData = PublicKey.findProgramAddressSync([program.toBuffer()], LOADER)[0];
-  const intent: Intent = { version: 1, programId: program.toBase58(), programData: programData.toBase58(), authority: options.authority, buffer: buffer.toBase58(), seed, elfSha256: options.expectedElfSha256, elfBytes: binary.length, chunkBytes: CHUNK_BYTES, batchSize: BATCH_SIZE, maxFeeLamports: MAX_FEE };
+  const intent: Intent = { version: 1, programId: program.toBase58(), programData: programData.toBase58(), authority: options.authority, buffer: buffer.toBase58(), seed, elfSha256: options.expectedElfSha256, elfBytes: binary.length, chunkBytes: CHUNK_BYTES, batchSize: BATCH_SIZE, maxFeeLamports: MAX_FEE,
+    ...(supersededSlot === undefined ? {} : { supersededSlot }) };
   const intentSha256 = sha256(Buffer.from(JSON.stringify(intent)));
   const directory = resolveOperationPath(root, `worker-upgrades/${id}`), journalPath = path.join(directory, 'journal.json');
   const createId = `${id}-create`, upgradeId = `${id}-upgrade`;
-  const chunks = Array.from({ length: Math.ceil(binary.length / CHUNK_BYTES) }, (_, index) => ({ index, offset: index * CHUNK_BYTES, bytes: binary.subarray(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES) }));
+  const chunks = Array.from({ length: Math.ceil(binary.length / CHUNK_BYTES) }, (_, index) => ({
+    id: `${id}-write-${String(index).padStart(5, '0')}`, offset: index * CHUNK_BYTES, bytes: binary.subarray(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES),
+  }));
   const batches = Array.from({ length: Math.ceil(chunks.length / BATCH_SIZE) }, (_, index) => ({ id: `${id}-batch-${String(index).padStart(3, '0')}`, chunks: chunks.slice(index * BATCH_SIZE, (index + 1) * BATCH_SIZE) }));
+  const fullFeeCap = (chunks.length + 2) * MAX_FEE;
   const runTransaction = dependencies.transaction ?? runWorkerTransaction, runBatch = dependencies.batch ?? runWorkerTransactionBatch;
   const childPath = (operationId: string) => path.join(resolveOperationPath(root, `worker-transactions/${operationId}`), 'journal.json');
   const hasChild = (operationId: string) => existsSync(childPath(operationId));
@@ -99,44 +144,73 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
     integer(value.creation.fundingLamports, 'recorded buffer funding');
     assert(['create', 'allocate', 'observed'].includes(value.creation.kind), 'Invalid recorded buffer creation');
     integer(value.before.deploymentSlot, 'recorded deployment slot'); integer(value.before.lamports, 'recorded ProgramData balance');
+    if (supersededSlot !== undefined) assert(value.before.deploymentSlot > supersededSlot, 'Worker upgrade baseline predates the superseded deployment');
+    if (value.completed) {
+      assert.equal(value.completed.operationId, upgradeId, 'Worker upgrade completion belongs to another operation');
+      assert.deepEqual(value.completed, value.transactions[upgradeId], 'Worker upgrade completion receipt differs');
+      assert(integer(value.completed.finalizedSlot, 'completed upgrade slot') > value.before.deploymentSlot, 'Worker upgrade completion slot did not advance');
+    } else if (!options.recoverOnly) {
+      assert.equal(value.configsSha256, options.configsSha256, 'Shared program config audit changed since the Worker upgrade began or its original audit is missing');
+    }
     assert(/^[a-f0-9]{64}$/.test(value.before.payloadSha256));
     assertProgramBinaryFitsProgramData({ programId: intent.programId, binaryBytes: binary.length, programDataBytes: value.before.payloadBytes });
     if (value.expectedPayloadBytes !== undefined) assert(value.expectedPayloadBytes === value.before.payloadBytes || value.expectedPayloadBytes === binary.length, 'Recorded Worker upgrade payload size is outside the reviewed scope');
     integer(value.costs.bufferRentLamports, 'recorded buffer rent'); integer(value.costs.estimatedFeesLamports, 'recorded fee estimate');
     assert(value.creation.fundingLamports <= value.costs.bufferRentLamports && value.costs.bufferFundingLamports === value.creation.fundingLamports, 'Recorded buffer funding exceeds its budget');
     assert(value.creation.kind !== 'observed' || value.creation.fundingLamports === 0, 'Observed buffers cannot require creation funding');
-    assert.equal(value.costs.maxFeesLamports, (chunks.length + 2) * MAX_FEE, 'Recorded Worker upgrade fee budget differs');
+    assert.equal(value.costs.maxFeesLamports, fullFeeCap, 'Recorded Worker upgrade fee budget differs');
     return value;
   };
   let journal = loadJournal();
   if (options.recoverOnly && !journal) return { mode: 'recovered' as const, cleanupComplete: true };
   const persist = () => writeDurableFile({ filePath: journalPath, source: JSON.stringify(journal, null, 2) + '\n', mode: 'replace', permissions: 0o600, verificationMessage: 'Worker upgrade journal persistence failed' });
-  const readProgram = async (minContextSlot?: number) => {
+  const readProgram = async (slot = 0) => {
     assert.equal(await connection.getGenesisHash(), GENESIS, 'Worker upgrade requires mainnet');
-    const result = await connection.getMultipleAccountsInfoAndContext([program, programData], { commitment: 'finalized', ...(minContextSlot === undefined ? {} : { minContextSlot }) });
-    if (minContextSlot !== undefined) assert(result.context.slot >= minContextSlot, 'Stale Worker upgrade program read');
-    return programState(result.value, intent);
+    const minContextSlot = Math.max(minimumSlot, slot);
+    const result = await connection.getMultipleAccountsInfoAndContext([program, programData], { commitment: 'finalized', minContextSlot });
+    assert(integer(result.context.slot, 'program context slot') >= minContextSlot, 'Stale Worker upgrade program read');
+    minimumSlot = result.context.slot;
+    const current = programState(result.value, intent);
+    assert(current.state.deploymentSlot <= result.context.slot, 'Worker upgrade deployment slot is ahead of the finalized snapshot');
+    if (supersededSlot !== undefined) assert(current.state.deploymentSlot > supersededSlot, 'Worker upgrade read predates the superseded deployment');
+    return current;
   };
-  const readBuffer = async (minContextSlot?: number) => {
-    const result = await connection.getAccountInfoAndContext(buffer, { commitment: 'finalized', ...(minContextSlot === undefined ? {} : { minContextSlot }) });
-    if (minContextSlot !== undefined) assert(result.context.slot >= minContextSlot, 'Stale Worker upgrade buffer read');
+  const readReadyProgram = async (slot = 0) => {
+    const required = Math.max(minimumSlot, slot);
+    const observed = integer(await options.assertReady(required), 'readiness context slot');
+    assert(observed >= required, 'Stale Worker upgrade readiness check');
+    minimumSlot = observed;
+    return readProgram();
+  };
+  let completedProgram: ReturnType<typeof programState> | undefined;
+  if (journal?.completed && !options.recoverOnly) {
+    const slot = journal.completed.finalizedSlot;
+    completedProgram = await readReadyProgram(slot);
+    if (completedProgram.state.deploymentSlot > slot) return { mode: 'superseded' as const, slot, minimumSlot };
+    assert.equal(completedProgram.state.deploymentSlot, slot, 'Worker upgrade deployment slot regressed');
+  }
+  const readBuffer = async (slot = 0) => {
+    const minContextSlot = Math.max(minimumSlot, slot);
+    const result = await connection.getAccountInfoAndContext(buffer, { commitment: 'finalized', minContextSlot });
+    assert(integer(result.context.slot, 'buffer context slot') >= minContextSlot, 'Stale Worker upgrade buffer read');
+    minimumSlot = Math.max(minimumSlot, result.context.slot);
     return result;
   };
-  const inspectBuffer = (account: ChainAccount, slot = 0) => inspectResumeBufferAccount({ contextSlot: slot, pubkey: buffer, account, expectedAuthority: intent.authority, localBinary: binary, minimumRentExemptLamports: journal!.costs.bufferRentLamports });
-  const ready = async () => {
-    await options.assertReady();
-    assert.deepEqual((await readProgram()).state, journal!.before, 'Deployed program changed during the Worker upload');
+  const inspectBuffer = (account: ChainAccount, slot = 0, rent = journal!.costs.bufferRentLamports) => inspectResumeBufferAccount({ contextSlot: slot, pubkey: buffer, account, expectedAuthority: intent.authority, localBinary: binary, minimumRentExemptLamports: rent });
+  const assertBaseline = (current: ProgramState) => {
+    assert(current.lamports >= journal!.before.lamports, 'ProgramData balance decreased during the Worker upload');
+    assert.deepEqual(current, { ...journal!.before, lamports: current.lamports }, 'Deployed program changed during the Worker upload');
   };
+  const ready = async () => assertBaseline((await readReadyProgram()).state);
   const baseOperation = (operationId: string, instructions: TransactionInstruction[], accounts: PublicKey[]): WorkerTransactionOperation => ({
     id: operationId, cluster: 'mainnet-beta', authority: intent.authority, instructions, simulationAccounts: accounts.map(String), maxFeeLamports: MAX_FEE,
     preflight: async () => { throw new Error('Worker upgrade operation has no preflight'); },
     validateSimulation: () => { throw new Error('Worker upgrade operation has no simulation validation'); },
     verify: async () => { throw new Error('Worker upgrade operation has no final verification'); },
   });
-  const createOperation = (): WorkerTransactionOperation => {
-    assert(journal);
-    const funding = journal.creation.fundingLamports;
-    const instructions = journal.creation.kind === 'create'
+  const createOperation = (creation = journal!.creation): WorkerTransactionOperation => {
+    const funding = creation.fundingLamports;
+    const instructions = creation.kind === 'create'
       ? [SystemProgram.createAccountWithSeed({ fromPubkey: authority, newAccountPubkey: buffer, basePubkey: authority, seed, lamports: funding, space: 37 + binary.length, programId: LOADER })]
       : [...(funding ? [SystemProgram.transfer({ fromPubkey: authority, toPubkey: buffer, lamports: funding })] : []), SystemProgram.allocate({ accountPubkey: buffer, basePubkey: authority, seed, space: 37 + binary.length, programId: LOADER })];
     instructions.push(loaderInstruction(0, [{ pubkey: buffer, isSigner: false, isWritable: true }, { pubkey: authority, isSigner: false, isWritable: false }]));
@@ -147,11 +221,14 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
       verify: async (_connection, slot) => { const result = await readBuffer(slot); inspectBuffer(result.value, result.context.slot); },
     };
   };
+  const matchesChunk = (account: ChainAccount, chunk: typeof chunks[number]) => account
+    ? account.data.subarray(37 + chunk.offset, 37 + chunk.offset + chunk.bytes.length).equals(chunk.bytes)
+    : chunk.bytes.every(byte => byte === 0);
   const writeOperation = (chunk: typeof chunks[number], preflight?: () => Promise<void>): WorkerTransactionOperation => {
     const data = Buffer.alloc(12); data.writeUInt32LE(chunk.offset); data.writeBigUInt64LE(BigInt(chunk.bytes.length), 4);
-    const check = (account: ChainAccount, slot = 0) => { inspectBuffer(account, slot); assert(account!.data.subarray(37 + chunk.offset, 37 + chunk.offset + chunk.bytes.length).equals(chunk.bytes), 'Worker upgrade buffer chunk differs'); };
+    const check = (account: ChainAccount, slot = 0) => { inspectBuffer(account, slot); assert(matchesChunk(account, chunk), 'Worker upgrade buffer chunk differs'); };
     return {
-      ...baseOperation(`${id}-write-${String(chunk.index).padStart(5, '0')}`, [loaderInstruction(1, [{ pubkey: buffer, isSigner: false, isWritable: true }, { pubkey: authority, isSigner: true, isWritable: false }], Buffer.concat([data, chunk.bytes]))], [buffer]),
+      ...baseOperation(chunk.id, [loaderInstruction(1, [{ pubkey: buffer, isSigner: false, isWritable: true }, { pubkey: authority, isSigner: true, isWritable: false }], Buffer.concat([data, chunk.bytes]))], [buffer]),
       preflight: preflight ?? (async () => { const result = await readBuffer(); inspectBuffer(result.value, result.context.slot); }),
       validateSimulation: result => check(simulationAccounts(result, 1)[0]),
       verify: async (_connection, slot) => { const result = await readBuffer(slot); check(result.value, result.context.slot); },
@@ -159,19 +236,15 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
   };
   const writeBatch = (batch: typeof batches[number]) => {
     let snapshot: ReturnType<typeof inspectBuffer> | undefined;
-    let minimumSlot = 0;
     return {
       operations: batch.chunks.map(chunk => writeOperation(chunk, async () => {
-        assert(snapshot && snapshot.contextSlot >= minimumSlot, 'Worker upload batch requires a refreshed buffer snapshot');
+        assert(snapshot, 'Worker upload batch requires a refreshed buffer snapshot');
       })),
       beforeBatch: async () => {
         snapshot = undefined;
         await ready();
-        const result = await readBuffer(minimumSlot);
-        integer(result.context.slot, 'batch buffer context slot');
-        const observed = inspectBuffer(result.value, result.context.slot);
-        minimumSlot = observed.contextSlot;
-        snapshot = observed;
+        const result = await readBuffer();
+        snapshot = inspectBuffer(result.value, result.context.slot);
       },
     };
   };
@@ -183,7 +256,7 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
     assert.equal(current.state.deploymentSlot, slot, 'Worker upgrade deployment slot differs from its transaction');
     assert(slot > journal!.before.deploymentSlot, 'Worker upgrade deployment slot did not advance');
     assert(emptySystemAccount((await readBuffer(slot)).value), 'Worker upgrade buffer was not consumed');
-    await options.verifyUpgrade(slot, expectedPayloadBytes);
+    await options.verifyUpgrade(minimumSlot, expectedPayloadBytes);
   };
   const upgradeOperation = (): WorkerTransactionOperation => ({
     ...baseOperation(upgradeId, [ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }), loaderInstruction(3, [
@@ -226,32 +299,65 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
     }
     if (failures.length) throw new AggregateError(failures, 'Worker upgrade signer recovery remains incomplete');
   };
-  const description = (costs: Costs) => ({ programId: intent.programId, buffer: intent.buffer, elfSha256: intent.elfSha256, elfBytes: binary.length, writeTransactions: chunks.length, batches: batches.length, costs });
+  const description = (costs: Costs, writeTransactions: number, batchCount: number) => ({
+    programId: intent.programId, buffer: intent.buffer, elfSha256: intent.elfSha256, elfBytes: binary.length, writeTransactions, batches: batchCount, costs,
+  });
+  const remainingWrites = (batch: typeof batches[number], account: ChainAccount) => {
+    if (!journal || !hasChild(batch.id)) return batch.chunks.every(chunk => matchesChunk(account, chunk)) ? 0 : batch.chunks.length;
+    const saved = JSON.parse(readFileSync(childPath(batch.id), 'utf8')) as WorkerTransactionBatchJournal;
+    assert(saved.version === 1 && saved.kind === 'batch' && saved.operationId === batch.id && saved.finalized, 'Worker upload batch journal differs');
+    return batch.chunks.filter(chunk => {
+      if (!saved.finalized[chunk.id]) return true;
+      assert(account && matchesChunk(account, chunk), 'Finalized Worker upload chunk differs');
+      return false;
+    }).length;
+  };
   const plan = async () => {
-    await options.assertReady();
-    const current = await readProgram();
+    const current = completedProgram ?? await readReadyProgram();
     assertProgramBinaryFitsProgramData({ programId: intent.programId, binaryBytes: binary.length, programDataBytes: current.state.payloadBytes });
+    const alreadyCurrent = programImagesAreEquivalent({ localBinary: binary, deployedImage: current.image, payloadCapacity: current.state.payloadBytes });
+    const finalAttempt = journal && hasChild(upgradeId);
+    if (journal && !(alreadyCurrent && finalAttempt)) assertBaseline(current.state);
+    if (alreadyCurrent) {
+      if (journal) {
+        assert.equal(current.state.payloadBytes, journal.expectedPayloadBytes, 'Worker upgrade allocation differs from simulation');
+        assert(current.state.deploymentSlot > journal.before.deploymentSlot, 'Worker upgrade deployment slot did not advance');
+        assert(emptySystemAccount((await readBuffer(current.state.deploymentSlot)).value), 'Worker upgrade buffer was not consumed');
+      }
+      const report = description({ bufferRentLamports: 0, bufferFundingLamports: 0, estimatedFeesLamports: 0, maxFeesLamports: 0 }, 0, 0);
+      return { current, alreadyCurrent: true as const, report };
+    }
     const observed = await readBuffer();
-    const rent = integer(await connection.getMinimumBalanceForRentExemption(37 + binary.length, 'finalized'), 'buffer rent');
-    const creation = journal?.creation ?? { kind: observed.value === null ? 'create' as const : emptySystemAccount(observed.value) ? 'allocate' as const : 'observed' as const, fundingLamports: emptySystemAccount(observed.value) ? Math.max(0, rent - integer(observed.value?.lamports ?? 0, 'buffer balance')) : 0 };
-    const temporary: UpgradeJournal = journal ?? { version: 1, intent, intentSha256, before: current.state, creation, costs: { bufferRentLamports: rent, bufferFundingLamports: creation.fundingLamports, estimatedFeesLamports: 0, maxFeesLamports: (chunks.length + 2) * MAX_FEE }, transactions: {} };
-    const previous = journal; journal = temporary;
-    try {
-      if (!emptySystemAccount(observed.value)) inspectBuffer(observed.value, observed.context.slot);
-      const block = await connection.getLatestBlockhash('finalized');
-      const fee = async (operation: WorkerTransactionOperation) => {
-        const value = (await connection.getFeeForMessage(buildTransaction(intent.authority, operation.instructions, block.blockhash).message, 'finalized')).value;
-        assert(value !== null && integer(value, 'estimated fee') <= MAX_FEE, 'Worker upgrade fee exceeds its cap');
-        return value;
-      };
-      const [createFee, writeFee, upgradeFee] = await Promise.all([creation.kind === 'observed' ? 0 : fee(createOperation()), fee(writeOperation(chunks[0])), fee(upgradeOperation())]);
-      temporary.costs.estimatedFeesLamports = createFee + chunks.length * writeFee + upgradeFee;
-      return { current, journal: temporary };
-    } finally { journal = previous; }
+    const rent = journal?.costs.bufferRentLamports ?? integer(await connection.getMinimumBalanceForRentExemption(37 + binary.length, 'finalized'), 'buffer rent');
+    const needsCreation = emptySystemAccount(observed.value);
+    const creation: UpgradeJournal['creation'] = journal?.creation ?? {
+      kind: observed.value === null ? 'create' : needsCreation ? 'allocate' : 'observed',
+      fundingLamports: needsCreation ? Math.max(0, rent - integer(observed.value?.lamports ?? 0, 'buffer balance')) : 0,
+    };
+    if (needsCreation) {
+      assert(!finalAttempt && creation.kind !== 'observed' && !journal?.transactions[createId], 'Previously observed upload buffer disappeared');
+    } else {
+      const snapshot = inspectBuffer(observed.value, observed.context.slot, rent);
+      if (finalAttempt) assertResumeBufferComplete(snapshot, intent.elfSha256);
+    }
+    const remaining = finalAttempt ? [] : batches.map(batch => remainingWrites(batch, needsCreation ? null : observed.value)).filter(count => count > 0);
+    const writes = remaining.reduce((sum, count) => sum + count, 0);
+    const block = await connection.getLatestBlockhash('finalized');
+    const fee = async (operation: WorkerTransactionOperation) => {
+      const value = (await connection.getFeeForMessage(buildTransaction(intent.authority, operation.instructions, block.blockhash).message, 'finalized')).value;
+      assert(value !== null && integer(value, 'estimated fee') <= MAX_FEE, 'Worker upgrade fee exceeds its cap');
+      return value;
+    };
+    const [createFee, writeFee, upgradeFee] = await Promise.all([needsCreation ? fee(createOperation(creation)) : 0, writes ? fee(writeOperation(chunks[0])) : 0, fee(upgradeOperation())]);
+    const report = description({
+      bufferRentLamports: rent, bufferFundingLamports: needsCreation ? creation.fundingLamports : 0,
+      estimatedFeesLamports: createFee + writes * writeFee + upgradeFee, maxFeesLamports: (writes + (needsCreation ? 2 : 1)) * MAX_FEE,
+    }, writes, remaining.length);
+    return { current, alreadyCurrent: false as const, creation, report };
   };
   if (!options.write) {
     const prepared = await plan();
-    return { mode: 'preflight' as const, ...description(prepared.journal.costs), alreadyCurrent: programImagesAreEquivalent({ localBinary: binary, deployedImage: prepared.current.image, payloadCapacity: prepared.current.state.payloadBytes }) };
+    return { mode: 'preflight' as const, ...prepared.report, alreadyCurrent: prepared.alreadyCurrent };
   }
   const lockPath = path.join(directory, 'operation.lock'); prepareOperationPath(root, lockPath);
   let lock: number;
@@ -266,12 +372,14 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
     }
     if (!journal) {
       const prepared = await plan();
-      if (programImagesAreEquivalent({ localBinary: binary, deployedImage: prepared.current.image, payloadCapacity: prepared.current.state.payloadBytes })) {
-        await options.verifyUpgrade(prepared.current.state.deploymentSlot, prepared.current.state.payloadBytes);
-        return { mode: 'already-current' as const, ...description(prepared.journal.costs), finalizedSlot: prepared.current.state.deploymentSlot, expectedPayloadBytes: prepared.current.state.payloadBytes, cleanupComplete: true };
+      if (prepared.alreadyCurrent) {
+        await options.verifyUpgrade(minimumSlot, prepared.current.state.payloadBytes);
+        return { mode: 'already-current' as const, ...prepared.report, finalizedSlot: prepared.current.state.deploymentSlot, expectedPayloadBytes: prepared.current.state.payloadBytes, cleanupComplete: true };
       }
       freezeBinary(path.join(directory, 'shared-minter.so'), binary);
-      journal = prepared.journal; persist();
+      journal = { version: 1, intent, intentSha256, configsSha256: options.configsSha256, before: prepared.current.state, creation: prepared.creation,
+        costs: { ...prepared.report.costs, maxFeesLamports: fullFeeCap }, transactions: {} };
+      persist();
     }
     const create = createOperation(), upgrade = upgradeOperation();
     try {
@@ -279,15 +387,15 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
         await ready();
         if (hasChild(createId) || emptySystemAccount((await readBuffer()).value)) {
           assert(journal.creation.kind !== 'observed', 'Previously observed upload buffer disappeared');
-          const result = await runTransaction(create, { root, write: true }, { connection });
+          const result = await runTransaction(create, { root, write: true, checkCancelled: options.checkCancelled }, { connection });
           assert(result.mode === 'complete');
           journal.transactions[createId] = { operationId: createId, signature: result.signature, finalizedSlot: result.finalizedSlot, feeLamports: result.feeLamports }; persist();
         }
         for (const batch of batches) {
           const observed = await readBuffer(); inspectBuffer(observed.value, observed.context.slot);
-          const matching = batch.chunks.every(chunk => observed.value!.data.subarray(37 + chunk.offset, 37 + chunk.offset + chunk.bytes.length).equals(chunk.bytes));
+          const matching = batch.chunks.every(chunk => matchesChunk(observed.value, chunk));
           if (!matching || hasChild(batch.id)) {
-            const result = await runBatch({ root, connection, id: batch.id, authority: intent.authority, ...writeBatch(batch) });
+            const result = await runBatch({ root, connection, id: batch.id, authority: intent.authority, ...writeBatch(batch), checkCancelled: options.checkCancelled });
             assert(result.cleanupComplete, 'Worker upload batch cleanup is incomplete');
             assert('results' in result, 'Worker upload batch did not establish finality');
             for (const receipt of result.results) journal.transactions[receipt.operationId] = receipt;
@@ -295,16 +403,21 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
           }
         }
       }
-      const result = await runTransaction(upgrade, { root, write: true }, { connection });
+      const result = await runTransaction(upgrade, { root, write: true, checkCancelled: options.checkCancelled }, { connection });
       assert(result.mode === 'complete');
       const expectedPayloadBytes = journal.expectedPayloadBytes;
       assert(expectedPayloadBytes !== undefined, 'Worker upgrade has no simulation-pinned payload size');
       const receipt = { operationId: upgradeId, signature: result.signature, finalizedSlot: result.finalizedSlot, feeLamports: result.feeLamports };
       journal.transactions[upgradeId] = receipt; journal.completed = receipt; persist();
-      const report = { mode: 'complete' as const, ...description(journal.costs), signature: receipt.signature, finalizedSlot: receipt.finalizedSlot, expectedPayloadBytes, feeLamports: Object.values(journal.transactions).reduce((sum, value) => sum + value.feeLamports, 0), cleanupComplete: true };
+      const transactions = journal.transactions, receipts = Object.values(transactions);
+      const written = (chunk: typeof chunks[number]) => Object.hasOwn(transactions, chunk.id);
+      const costs = { ...journal.costs, maxFeesLamports: receipts.length * MAX_FEE };
+      const report = { mode: 'complete' as const, ...description(costs, chunks.filter(written).length, batches.filter(batch => batch.chunks.some(written)).length),
+        signature: receipt.signature, finalizedSlot: receipt.finalizedSlot, expectedPayloadBytes, feeLamports: receipts.reduce((sum, value) => sum + value.feeLamports, 0), cleanupComplete: true };
       writeDurableFile({ filePath: path.join(directory, 'receipt.json'), source: JSON.stringify(report, null, 2) + '\n', mode: 'replace', permissions: 0o600, verificationMessage: 'Worker upgrade receipt persistence failed' });
       return report;
     } catch (error) {
+      if (error instanceof WorkerSubmissionPending) throw error;
       try { await recoverChildren(); }
       catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Worker upgrade stopped and signer recovery remains incomplete'); }
       throw error;
@@ -314,19 +427,14 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
 
 export async function recoverWorkerSignedUpgrade(options: Pick<WorkerSignedUpgradeOptions, 'root' | 'connection' | 'programId' | 'expectedElfSha256'>, dependencies: Dependencies = {}) {
   assert(/^[a-f0-9]{64}$/.test(options.expectedElfSha256), 'Invalid approved Worker upgrade hash');
-  const roots = operationPathCandidates(options.root, 'worker-upgrades');
-  const names = new Set(roots.flatMap(directory => existsSync(directory) ? readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name) : []));
   const rejectExecution = async () => { throw new Error('Worker upgrade cleanup cannot execute transactions'); };
   const failures: unknown[] = [];
-  for (const name of names) {
+  for (const name of upgradeJournalNames(options.root)) {
     try {
-      const directory = resolveOperationPath(options.root, `worker-upgrades/${name}`), file = path.join(directory, 'journal.json');
-      if (!existsSync(file)) continue;
-      const journal = JSON.parse(readFileSync(file, 'utf8')) as UpgradeJournal;
-      if (journal.intent?.programId !== options.programId.toBase58() || journal.intent.elfSha256 !== options.expectedElfSha256) continue;
-      const identity = sha256(Buffer.from(JSON.stringify([journal.intent.programId, journal.intent.authority, journal.intent.elfSha256])));
-      assert.equal(name, `worker-upgrade-${identity.slice(0, 20)}`, 'Worker upgrade journal directory differs from its identity');
-      const result = await runWorkerSignedUpgrade({ ...options, authority: journal.intent.authority, localBinary: readFileSync(path.join(directory, 'shared-minter.so')), assertReady: rejectExecution, verifyUpgrade: rejectExecution, write: true, recoverOnly: true }, dependencies);
+      const match = matchingUpgrade(options, name);
+      if (!match) continue;
+      const { directory, journal } = match;
+      const result = await runUpgradeAttempt({ ...options, authority: journal.intent.authority, configsSha256: journal.configsSha256, localBinary: readFileSync(path.join(directory, 'shared-minter.so')), assertReady: rejectExecution, verifyUpgrade: rejectExecution, write: true, recoverOnly: true }, dependencies, journal.intent.supersededSlot);
       assert(result.mode === 'recovered' && result.cleanupComplete, 'Worker upgrade cleanup is incomplete');
     } catch (error) { failures.push(error); }
   }

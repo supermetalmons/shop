@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -80,7 +80,19 @@ export type TwoConfigGateResult = {
 };
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const HARNESS_PATH = path.join(ROOT, 'onchain/programs/box_minter/tests/two_config_existing_programs.rs');
+
+function harnessDigest(): string {
+  const src = 'programs/box_minter/src';
+  const modules = readdirSync(path.join(ROOT, 'onchain', src), { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.rs')).sort();
+  const hash = createHash('sha256');
+  for (const file of [
+    'Cargo.toml', 'Cargo.lock', 'programs/box_minter/Cargo.toml',
+    ...modules.map(file => `${src}/${file}`),
+    'programs/box_minter/tests/two_config_existing_programs.rs',
+    'programs/box_minter/tests/support/litesvm_compat.rs',
+  ]) hash.update(file).update('\0').update(sha256(readFileSync(path.join(ROOT, 'onchain', file))));
+  return hash.digest('hex');
+}
 
 function sha256(data: Buffer): string {
   return createHash('sha256').update(data).digest('hex');
@@ -199,7 +211,7 @@ export async function verifyTwoConfigGateForDeployment(args: {
     gate.schemaVersion !== 1 || gate.status !== 'passed' || gate.testTarget !== 'two_config_existing_programs' ||
     !Number.isFinite(Date.parse(gate.completedAt)) ||
     gate.attestationSha256 !== sha256(readFileSync(path.join(fixturesDir, 'attestation.json'))) ||
-    gate.harnessSha256 !== sha256(readFileSync(HARNESS_PATH)) ||
+    gate.harnessSha256 !== harnessDigest() ||
     gate.runnerSha256 !== sha256(readFileSync(fileURLToPath(import.meta.url))) ||
     JSON.stringify(gate.targets) !== JSON.stringify(attestation.targets)
   ) throw new Error('Missing or stale successful two-config test gate; rerun verify-two-config-programs');
@@ -244,7 +256,7 @@ async function main() {
   console.log(`Verified binary attestation: ${path.join(fixturesDir, 'attestation.json')}`);
   if (fetchOnly) return;
   const attestationSha256 = sha256(readFileSync(path.join(fixturesDir, 'attestation.json')));
-  const harnessSha256 = sha256(readFileSync(HARNESS_PATH));
+  const harnessSha256 = harnessDigest();
   const runnerSha256 = sha256(readFileSync(fileURLToPath(import.meta.url)));
   const result = spawnSync('cargo', [
     'test', '--manifest-path', path.join(root, 'onchain/Cargo.toml'), '--locked',
@@ -259,7 +271,7 @@ async function main() {
   verifyCachedFixtures(fixturesDir);
   if (
     attestationSha256 !== sha256(readFileSync(path.join(fixturesDir, 'attestation.json'))) ||
-    harnessSha256 !== sha256(readFileSync(HARNESS_PATH)) ||
+    harnessSha256 !== harnessDigest() ||
     runnerSha256 !== sha256(readFileSync(fileURLToPath(import.meta.url)))
   ) throw new Error('Gate inputs changed during testing; rerun the local test gate');
   const gate: TwoConfigGateResult = {

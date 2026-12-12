@@ -4,10 +4,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { Keypair, SystemInstruction, SystemProgram, TransactionMessage, VersionedTransaction, type Connection } from '@solana/web3.js';
+import { Keypair, SolanaJSONRPCError, SystemInstruction, SystemProgram, TransactionMessage, VersionedTransaction, type Connection } from '@solana/web3.js';
 import bs58 from 'bs58';
+import { SolanaRpcUnavailable } from '../scripts/shared/solanaRpcTransport.ts';
 import {
-  runWorkerTransaction, type WorkerTransactionJournal, type WorkerTransactionOperation,
+  WorkerSubmissionPending, runWorkerTransaction, type WorkerTransactionJournal, type WorkerTransactionOperation,
 } from '../scripts/ops/worker-transaction/index.ts';
 import { createWorkerTransactionSigner } from '../scripts/ops/worker-transaction/signer.ts';
 import { type createWorkerVersionClient, type TemporaryWorkerVersion, type WorkerSnapshot } from '../scripts/ops/worker-transaction/cloudflare.ts';
@@ -49,7 +50,7 @@ function fixture(t: TestContext, legacy = false) {
       const transaction = VersionedTransaction.deserialize(bytes);
       assert.equal(Buffer.from(transaction.message.serialize()).toString('base64'), JSON.parse(state.bundle).messageBase64);
       state.events.push('broadcast'); state.sends++;
-      if (state.failBroadcast) throw new Error('Broadcast response unavailable');
+      if (state.failBroadcast) throw new SolanaRpcUnavailable('Broadcast response unavailable');
       state.confirmed = true;
       return saved.signed!.signature;
     },
@@ -158,6 +159,104 @@ test('explicit write freezes one message, journals it before broadcast and saves
   assert.equal(statSync(path.join(f.root, '.operations')).mode & 0o777, 0o700);
 });
 
+test('cancellation stops upload, signing or submission while allowing in-flight verification and cleanup', async t => {
+  for (const stage of ['upload', 'sign', 'send', 'verification'] as const) {
+    const f = fixture(t), cancelled = new Error('Cancelled');
+    const run = runWorkerTransaction(f.operation, { root: f.root, cloudflare: f.target, write: true, checkCancelled: () => {
+      if (stage === 'upload' || (stage === 'sign' && f.state.events.includes('unchanged')) ||
+        (stage === 'send' && f.state.simulations.includes(true)) || f.state.sends) throw cancelled;
+    } }, f.dependencies);
+    if (stage === 'verification') assert.equal((await run).mode, 'complete');
+    else await assert.rejects(run, error => error === cancelled);
+    assert.equal(f.state.uploads, stage === 'upload' ? 0 : 1);
+    assert.equal(f.state.events.includes('sign'), stage === 'send' || stage === 'verification');
+    assert.equal(f.state.sends, stage === 'verification' ? 1 : 0);
+    assert.equal(f.state.events.includes('verify'), stage === 'verification');
+    assert.equal(f.state.events.includes('removed'), stage !== 'upload');
+  }
+});
+
+test('cancellation during upload preparation prevents the upload and leaves a resumable journal', async t => {
+  const f = fixture(t), upload = f.dependencies.client.upload, cancelled = new Error('Cancelled');
+  let preparing = false;
+  f.dependencies.client.upload = async options => {
+    preparing = true;
+    options.onUploadChange(true);
+    assert.fail('Upload proceeded after cancellation');
+  };
+  await assert.rejects(runWorkerTransaction(f.operation, { root: f.root, cloudflare: f.target, write: true,
+    checkCancelled: () => { if (preparing) throw cancelled; },
+  }, f.dependencies), error => error === cancelled);
+  assert.equal(f.journal().uploadStarted, false);
+  assert.equal(f.state.events.includes('discover'), false);
+  f.dependencies.client.upload = upload;
+  assert.equal((await f.run(true)).mode, 'complete');
+});
+
+test('lost broadcast responses recheck status and retry only the same missing transaction before cleanup', async t => {
+  for (const landed of [false, true]) {
+    const f = fixture(t), send = f.dependencies.connection.sendRawTransaction;
+    f.dependencies.connection.sendRawTransaction = async (...args) => {
+      const signature = await send(...args);
+      if (f.state.sends === 1) { f.state.confirmed = landed; throw new SolanaRpcUnavailable('Lost response'); }
+      return signature;
+    };
+    await f.run(true);
+    assert.equal(f.state.sends, landed ? 1 : 2);
+    assert.equal(f.state.uploads, 1); assert.equal(f.state.blockhashReads, 1);
+    assert.equal(f.state.events.filter(event => event === 'preflight').length, 1 + f.state.sends);
+    assert(f.state.events.indexOf('removed') > f.state.events.lastIndexOf('broadcast'));
+  }
+});
+
+test('a lost broadcast is verified even when a retry is cancelled, fails readiness or loses RPC access', async t => {
+  for (const failure of ['cancelled', 'readiness', 'rpc', 'processed'] as const) {
+    const f = fixture(t), connection = f.dependencies.connection, cancelled = new Error('Cancelled');
+    const send = connection.sendRawTransaction, status = connection.getSignatureStatuses;
+    connection.sendRawTransaction = async (...args) => {
+      await send(...args);
+      f.state.failPreflight = failure === 'readiness';
+      throw new SolanaRpcUnavailable('Lost response');
+    };
+    const simulate = connection.simulateTransaction;
+    connection.simulateTransaction = (async (transaction: VersionedTransaction, options: { sigVerify: boolean }) => {
+      const result = await simulate(transaction, options);
+      if (failure === 'processed' && f.state.sends) result.value.err = 'AlreadyProcessed';
+      return result;
+    }) as Connection['simulateTransaction'];
+    let reads = 0;
+    connection.getSignatureStatuses = async (...args) => {
+      if (f.state.sends) {
+        reads++;
+        if (failure === 'rpc' && reads <= 2) throw new SolanaRpcUnavailable('Status unavailable');
+        if (reads === 1 || (failure === 'processed' && reads === 2)) return { context: { slot: 105 }, value: [null] };
+      }
+      return status(...args);
+    };
+    const run = runWorkerTransaction(f.operation, { root: f.root, cloudflare: f.target, write: true,
+      checkCancelled: () => { if (failure === 'cancelled' && f.state.sends) throw cancelled; },
+    }, f.dependencies);
+    if (failure === 'rpc' || failure === 'processed') assert.equal((await run).mode, 'complete');
+    else if (failure === 'cancelled') await assert.rejects(run, error => error === cancelled);
+    else await assert.rejects(run, /Business precondition unavailable/);
+    assert.equal(f.state.sends, 1);
+    assert.equal(f.journal().finalized?.slot, 110);
+    assert.deepEqual(f.state.events.slice(-3), ['verify', 'remove', 'removed']);
+  }
+});
+
+test('a signed block height outage reports a pending submission and resumes the same signature', async t => {
+  const f = fixture(t), connection = f.dependencies.connection, height = connection.getBlockHeight;
+  connection.getBlockHeight = async () => { throw new SolanaRpcUnavailable('Block height unavailable'); };
+  await assert.rejects(f.run(true), WorkerSubmissionPending);
+  const signed = f.journal().signed;
+  assert.equal(f.state.sends, 0);
+  connection.getBlockHeight = height;
+  assert.equal((await f.run(true)).mode, 'complete');
+  assert.deepEqual(f.journal().signed, signed);
+  assert.equal(f.state.uploads, 1);
+});
+
 test('Durable Object Workers use a pinned preview capability and verify expiration before clearing it', async t => {
   const f = fixture(t);
   writeFileSync(path.join(f.root, '.env'), 'CLOUDFLARE_API_TOKEN=preview-test-token\n');
@@ -203,8 +302,8 @@ test('Durable Object Workers use a pinned preview capability and verify expirati
   assert.equal(f.state.sends, 1);
 });
 
-test('signed preview failures preserve retry time and recover only matching saved operations', async t => {
-  for (const mismatch of [undefined, 'input', 'target', 'signer', 'expired'] as const) {
+test('signed preview failures preserve retry time only for temporary outages and matching saved operations', async t => {
+  for (const mismatch of [undefined, 'input', 'target', 'signer', 'expired', 'permanent', 'send'] as const) {
     const f = fixture(t);
     writeFileSync(path.join(f.root, '.env'), 'CLOUDFLARE_API_TOKEN=preview-test-token\n');
     const baseSnapshot = f.dependencies.client.snapshot;
@@ -227,23 +326,24 @@ test('signed preview failures preserve retry time and recover only matching save
     });
     Object.assign(f.dependencies, { previewClient: previewFactory });
     const status = f.dependencies.connection.getSignatureStatuses;
-    const transientError = new Error('Interrupted before first broadcast');
     let statusReads = 0;
     f.dependencies.connection.getSignatureStatuses = async (...args) => {
-      if (++statusReads === 1) {
+      if (++statusReads === 1 && mismatch !== 'send') {
         if (mismatch === 'expired') previewVersion.preview!.expiresAt = Date.now() - 1;
-        throw transientError;
+        if (mismatch === 'permanent') throw new SolanaJSONRPCError({ code: -32602, message: 'Invalid status parameters' });
+        throw new SolanaRpcUnavailable('Interrupted before first broadcast');
       }
       return status(...args);
     };
-    await assert.rejects(f.run(true), error => error === transientError);
+    f.state.failBroadcast = mismatch === 'send';
+    await assert.rejects(f.run(true), mismatch === 'permanent' ? /Invalid status parameters/ : WorkerSubmissionPending);
     const signed = f.journal().signed;
     assert.ok(signed);
-    assert.equal(f.state.sends, 0);
+    assert.equal(f.state.sends, mismatch === 'send' ? 3 : 0);
     assert.equal(existsSync(f.lockPath), false);
     assert.equal(existsSync(f.lockPath.replace('/.operations/', '/.cache/')), false);
     assert.equal(existsSync(path.join(path.dirname(f.journalPath), 'operation.lock')), false);
-    if (mismatch === 'expired') {
+    if (mismatch === 'expired' || mismatch === 'permanent') {
       assert.equal(f.journal().cleanup?.expired, true);
       assert.equal(f.journal().workerVersion?.preview?.token, '');
       assert.equal(f.state.blockHeight, 201);
@@ -256,11 +356,18 @@ test('signed preview failures preserve retry time and recover only matching save
     assert.equal(f.state.events.includes('expired'), false);
     assert.equal(f.state.blockHeight, 150);
     f.state.events.length = 0;
+    if (mismatch === 'send') {
+      assert.equal(statusReads, 4);
+      f.state.failBroadcast = false;
+      assert.equal((await f.run(true)).mode, 'complete');
+      assert.deepEqual(f.journal().signed, signed);
+      assert.equal(f.journal().cleanup?.expired, true);
+      continue;
+    }
     if (!mismatch) {
       const genesis = f.dependencies.connection.getGenesisHash;
-      const genesisError = new Error('RPC genesis temporarily unavailable');
-      f.dependencies.connection.getGenesisHash = async () => { throw genesisError; };
-      await assert.rejects(f.run(true), error => error === genesisError);
+      f.dependencies.connection.getGenesisHash = async () => { throw new SolanaRpcUnavailable('RPC genesis temporarily unavailable'); };
+      await assert.rejects(f.run(true), WorkerSubmissionPending);
       assert.equal(f.journal().cleanup, undefined);
       assert.equal(f.journal().workerVersion?.preview?.token, 'preview-capability');
       assert.deepEqual(f.journal().signed, signed);
@@ -657,15 +764,15 @@ test('read-only verification rejects corrupted signatures and unconfirmed record
 test('expired signed pending transaction is preserved without a fresh upload, blockhash, or send', async t => {
   const f = fixture(t);
   f.state.failBroadcast = true;
-  await assert.rejects(f.run(true), /Finalization is not established/);
+  await assert.rejects(f.run(true), WorkerSubmissionPending);
   assert.ok(f.journal().signed); assert.equal(f.journal().cleanup?.absent, true);
   const pending = readFileSync(f.journalPath, 'utf8');
   f.state.blockHeight = 201; f.state.failBroadcast = false; f.state.events.length = 0;
   await assert.rejects(f.run(true), /expired without confirmation/);
   assert.equal(readFileSync(f.journalPath, 'utf8'), pending);
-  assert.equal(f.state.uploads, 1); assert.equal(f.state.blockhashReads, 1); assert.equal(f.state.sends, 1);
+  assert.equal(f.state.uploads, 1); assert.equal(f.state.blockhashReads, 1); assert.equal(f.state.sends, 3);
   assert.deepEqual(f.state.events, []);
-  assert.deepEqual(f.state.simulations, [false, true]);
+  assert.deepEqual(f.state.simulations, [false, true, true, true]);
 });
 
 test('recovery-only requires write authorization and never creates an absent operation', async t => {
@@ -734,8 +841,8 @@ test('recovery-only expires a retained preview even when its domain verification
     async verifyRemoved() { return { expired: true as const, previewStatus: 410, productionUnchanged: true }; },
   });
   Object.assign(f.dependencies, { previewClient });
-  f.state.failVerify = true;
-  await assert.rejects(f.run(true), /Final verification unavailable/);
+  f.operation.verify = async () => { throw new SolanaRpcUnavailable('Final verification unavailable'); };
+  await assert.rejects(f.run(true), WorkerSubmissionPending);
   assert.equal(f.journal().cleanup, undefined);
   assert(f.journal().workerVersion!.preview!.expiresAt > Date.now());
   f.state.failPreflight = true; f.state.events.length = 0;
@@ -766,6 +873,29 @@ test('recovery-only preserves unknown chain outcomes while completing signer cle
     assert.equal(f.journal().recovery?.status, 'unknown');
     assert.deepEqual(f.state.events, ['remove', 'removed']);
     assert.equal(f.state.sends, 1); assert.equal(f.state.uploads, 1);
+  }
+});
+
+test('missing or malformed RPC history cannot downgrade recorded finality to expired', async t => {
+  for (const finalized of ['operation', 'recovery', 'neither'] as const) {
+    const f = fixture(t);
+    const recover = () => runWorkerTransaction(f.operation, { root: f.root, write: true, recoverOnly: true }, f.dependencies);
+    if (finalized === 'operation') await f.run(true);
+    else {
+      f.state.failVerify = true;
+      await assert.rejects(f.run(true), /Final verification unavailable/);
+      if (finalized === 'recovery') assert.equal((await recover()).outcome.status, 'finalized');
+    }
+    const saved = f.journal();
+    f.state.blockHeight = 201;
+    for (const value of [[], [undefined], [{}], [null, null], [{ confirmationStatus: 'finalized', slot: -1, err: null }], [null]]) {
+      f.dependencies.connection.getSignatureStatuses = async () => ({ context: { slot: 260 }, value } as Awaited<ReturnType<Connection['getSignatureStatuses']>>);
+      const outcome = await recover();
+      assert.equal(outcome.outcome.status, finalized === 'neither' && value.length === 1 && value[0] === null ? 'expired' : 'unknown');
+      assert.deepEqual(f.journal().finalized, saved.finalized);
+      if (finalized === 'recovery') assert.deepEqual(f.journal().recovery, saved.recovery);
+    }
+    assert.equal(f.state.sends, 1);
   }
 });
 

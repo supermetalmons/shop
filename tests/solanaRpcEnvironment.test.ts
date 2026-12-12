@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { PublicKey, TransactionMessage, VersionedTransaction } from '@solana/web3.js';
+import { SolanaRpcUnavailable } from '../scripts/shared/solanaRpcTransport.ts';
 import { createScriptSolanaConnection, resolveScriptSolanaRpcUrl, scriptSolanaRpcHost } from '../scripts/shared/solanaRpcEnvironment.ts';
 
 function fixture(t: TestContext) {
@@ -82,6 +83,55 @@ test('transient HTTP responses are retried with the identical RPC request', asyn
   assert.equal(bodies.length, 3); assert.equal(new Set(bodies).size, 1);
 });
 
+test('ordinary deployment connections retry a transient HTTP failure with the same transaction', async t => {
+  const connection = createScriptSolanaConnection({ cluster: 'devnet', explicitUrl: 'https://rpc.example/' });
+  const bodies: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_input: unknown, init: RequestInit) => {
+    bodies.push(String(init.body));
+    if (bodies.length === 1) return new Response(null, { status: 503 });
+    return Response.json({ jsonrpc: '2.0', id: JSON.parse(bodies[0]).id, result: 'saved-signature' });
+  });
+  assert.equal(await connection.sendRawTransaction(Buffer.of(1)), 'saved-signature');
+  assert.deepEqual(bodies, [bodies[0], bodies[0]]);
+});
+
+test('Worker connections preserve transient RPC codes through web3 transaction methods', async t => {
+  const connection = createScriptSolanaConnection({ cluster: 'devnet', explicitUrl: 'https://rpc.example/', retrySubmissions: false });
+  const tx = new VersionedTransaction(new TransactionMessage({
+    payerKey: PublicKey.default, recentBlockhash: PublicKey.default.toBase58(), instructions: [],
+  }).compileToV0Message());
+  for (const [code, err, retryable] of [
+    [-32005, null, true], [-32002, 'AlreadyProcessed', true], [-32002, 'InvalidAccountIndex', false], [-32602, null, false],
+  ] as const) {
+    t.mock.method(globalThis, 'fetch', async (_input: unknown, init: RequestInit) => Response.json({
+      jsonrpc: '2.0', id: JSON.parse(String(init.body)).id, error: { code, message: 'Provider error', data: { err } },
+    }));
+    const expected = retryable ? SolanaRpcUnavailable : /Provider error/;
+    await assert.rejects(connection.sendRawTransaction(Buffer.of(1)), expected);
+    await assert.rejects(connection.simulateTransaction(tx), expected);
+  }
+});
+
+test('only the transaction runner can retry a send and cancellation still permits reads', async t => {
+  let cancelled = false, sends = 0;
+  const connection = createScriptSolanaConnection({
+    cluster: 'devnet', explicitUrl: 'https://rpc.example/',
+    retrySubmissions: false,
+    checkCancelled: () => { if (cancelled) throw new Error('Cancelled'); },
+  });
+  t.mock.method(globalThis, 'fetch', async (_input: unknown, init: RequestInit) => {
+    const { method, id } = JSON.parse(String(init.body));
+    if (method === 'getBlockHeight') return Response.json({ jsonrpc: '2.0', id, result: 110 });
+    sends++;
+    cancelled = true;
+    return new Response(null, { status: 503 });
+  });
+  await assert.rejects(connection.sendRawTransaction(Buffer.of(1)), SolanaRpcUnavailable);
+  await assert.rejects(connection.sendRawTransaction(Buffer.of(1)), /Cancelled/);
+  assert.equal(sends, 1);
+  assert.equal(await connection.getBlockHeight(), 110);
+});
+
 test('retry exhaustion is bounded and never includes upstream credential URLs', async t => {
   const root = fixture(t);
   let calls = 0;
@@ -91,7 +141,7 @@ test('retry exhaustion is bounded and never includes upstream credential URLs', 
   });
   const connection = createScriptSolanaConnection({ cluster: 'devnet', root, env: { HELIUS_API_KEY: 'private-test-key' } });
   await assert.rejects(connection.getGenesisHash(), error => {
-    assert.ok(error instanceof Error); assert.match(error.message, /HTTP 504 after 4 attempt/);
+    assert.ok(error instanceof SolanaRpcUnavailable); assert.match(error.message, /HTTP 504 after 4 attempt/);
     assert.equal(error.message.includes('private-test-key'), false); assert.equal(error.message.includes('https://'), false); return true;
   });
   assert.equal(calls, 4);

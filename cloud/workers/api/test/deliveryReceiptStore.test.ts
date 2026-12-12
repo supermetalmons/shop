@@ -14,7 +14,7 @@ import {
 } from '../src/deliveryReceiptStore.ts';
 import { deliveryOrderKey, readDeliveryOrder, readDeliveryRecovery } from '../src/deliveryOrderStore.ts';
 import { readCommerceRecord, requireCommerceKey } from '../src/commerceTransactions.ts';
-import { DeliveryReceiptError, runtimeForDrop } from '../src/deliveryReceiptOnchain.ts';
+import { DeliveryReceiptError, deriveDeliveryPda, runtimeForDrop } from '../src/deliveryReceiptOnchain.ts';
 import { commerceKeys, type CommerceDocumentData } from '../src/commerceRepository.ts';
 import { publishReadyToShipNotifications } from '../src/readyToShipNotificationOutbox.ts';
 import { claimRecoveryLease, readRecoveryDocument } from './deliveryRecoveryTestSupport.ts';
@@ -26,6 +26,8 @@ import {
   OWNER, SIGNATURE, SECOND_SIGNATURE, READY_NOTIFICATION_NOW_MS,
   nativeDeliveryContext, notificationQueue, readyNotificationOrderFields, deliveryCleanupContext,
 } from './deliveryStoreTestSupport.ts';
+
+const deliveryPda = deriveDeliveryPda(runtimeForDrop('card_nft_2'), 7)[0].toBase58();
 
 test('receipt mutation contracts require delivery keys and typed completion fields', () => {
   type CloseKey = Parameters<typeof recordDeliveryClose>[1];
@@ -121,7 +123,7 @@ test('receipt status writes retain unrelated fields and apply nested deletion an
   const initial = await readDeliveryRecovery(native.context, key);
   assert.ok(initial);
   const runtime = runtimeForDrop('card_nft_2');
-  await markDeliveryProcessing(native.context, initial, runtime, SIGNATURE, lease);
+  await markDeliveryProcessing(native.context, initial, runtime, { deliveryPda, signature: SIGNATURE }, lease);
   const processing = await readRecoveryDocument(native.context, key);
   assert.ok(processing);
   assert.equal(processing.data.processingAt, Date.parse(processing.updateTime));
@@ -130,7 +132,7 @@ test('receipt status writes retain unrelated fields and apply nested deletion an
     attemptCount: 1, lastAttemptAt: native.context.nowMs,
   });
   const ready = await markDeliveryReady(native.context, processing, runtime, {
-    signature: null, receiptsMinted: 0, receiptTxs: [], irlClaims: [],
+    deliveryPda, signature: null, receiptsMinted: 0, receiptTxs: [], irlClaims: [],
   }, lease);
   assert.equal(ready.createTime, processing.createTime);
   assert.equal(ready.updateTime, processing.updateTime);
@@ -138,6 +140,7 @@ test('receipt status writes retain unrelated fields and apply nested deletion an
   assert.deepEqual(ready.processedAt, processing.processedAt);
   const readyStored = await readRecoveryDocument(native.context, key);
   assert.ok(readyStored);
+  assert.equal(readyStored.data.deliveryPda, deliveryPda);
   assert.equal(readyStored.data.processedAt, Date.parse(readyStored.updateTime));
   await recordDeliveryClose(native.context, key, runtime.dropId, SECOND_SIGNATURE);
   const stored = await readRecoveryDocument(native.context, key);
@@ -150,6 +153,21 @@ test('receipt status writes retain unrelated fields and apply nested deletion an
   assert.equal(stored.data.deliveryClosedAt, Date.parse(stored.updateTime));
   assert.equal(stored.data.deliverySignature, SIGNATURE);
   assert.equal(stored.data.closeDeliveryTx, SECOND_SIGNATURE);
+});
+
+test('ready completion preserves a conflicting delivery PDA and leaves the order processing', async (context) => {
+  const runtime = runtimeForDrop('card_nft_2');
+  const native = await nativeDeliveryContext({ deliveryId: 7, owner: OWNER, status: 'processing', deliveryPda });
+  context.after(() => native.harness.database.close());
+  const key = deliveryOrderKey('drops/card_nft_2/deliveryOrders/7');
+  const lease = await claimRecoveryLease(native.context);
+  const before = await readDeliveryRecovery(native.context, key);
+  assert.ok(before);
+  await assert.rejects(markDeliveryReady(native.context, before.order, runtime, {
+    deliveryPda: deriveDeliveryPda(runtime, 8)[0].toBase58(),
+    signature: null, receiptsMinted: 0, receiptTxs: [], irlClaims: [],
+  }, lease), /Delivery PDA changed/);
+  assert.deepEqual(await readDeliveryRecovery(native.context, key), before);
 });
 
 test('native ready-to-ship persistence includes notification and pack-status outboxes', async () => {
@@ -174,6 +192,7 @@ test('native ready-to-ship persistence includes notification and pack-status out
       document,
       runtime,
       {
+        deliveryPda,
         signature: SIGNATURE,
         receiptsMinted: 1,
         receiptTxs: [SIGNATURE],
@@ -520,7 +539,7 @@ test('ready completion rolls back order, recovery state, and outboxes together',
   assert.ok(before);
   native.harness.database.exec(`CREATE TRIGGER reject_ready_notification BEFORE INSERT ON commerce_notification_outbox
     BEGIN SELECT RAISE(ABORT, 'test notification failure'); END`);
-  const completion = { signature: SIGNATURE, receiptsMinted: 1, receiptTxs: [SIGNATURE], irlClaims: [] };
+  const completion = { deliveryPda, signature: SIGNATURE, receiptsMinted: 1, receiptTxs: [SIGNATURE], irlClaims: [] };
   await assert.rejects(markDeliveryReady(native.context, before.order, runtimeForDrop('card_nft_2'), completion, lease));
   assert.deepEqual(await readDeliveryRecovery(native.context, key), before);
   assert.equal(await native.context.repository.notificationOutbox.get(key.path, 'ready'), null);
@@ -554,9 +573,11 @@ test('stale attempts cannot extend the journal, settle a replacement claim, or c
   const aborted = (error: unknown) => error instanceof DeliveryReceiptError && error.code === 'aborted';
   await assert.rejects(persistPendingReceiptSubmission(native.context, key, pending, first, () => deliveryCleanupContext(native.context)), aborted);
   await assert.rejects(settlePendingReceiptSubmission(native.context, key, pending, 'confirmed', first, () => deliveryCleanupContext(native.context)), aborted);
-  await assert.rejects(markDeliveryProcessing(native.context, before, runtimeForDrop('card_nft_2'), SIGNATURE, first), aborted);
+  await assert.rejects(markDeliveryProcessing(native.context, before, runtimeForDrop('card_nft_2'), {
+    deliveryPda, signature: SIGNATURE,
+  }, first), aborted);
   await assert.rejects(markDeliveryReady(native.context, before.order, runtimeForDrop('card_nft_2'), {
-    signature: SIGNATURE, receiptsMinted: 1, receiptTxs: [SIGNATURE], irlClaims: [],
+    deliveryPda, signature: SIGNATURE, receiptsMinted: 1, receiptTxs: [SIGNATURE], irlClaims: [],
   }, first), aborted);
   assert.deepEqual(await readDeliveryRecovery(native.context, key), before);
   await settlePendingReceiptSubmission(native.context, key, pending, 'confirmed', reclaimed.lease, () => deliveryCleanupContext(native.context));

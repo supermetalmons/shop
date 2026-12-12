@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { DEPLOYMENT_DROPS } from '../shared/deploymentRegistry.ts';
 import {
   buildCdnMetadataTargets,
   CDN_VALIDATION_SPECS,
@@ -53,28 +54,51 @@ function jsonResponse(value: unknown = {}) {
   return new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
 }
 
-function legacyInventory(base: string, boxes: number, figures: number) {
-  return [
-    { url: `${base}/collection.json` },
-    ...['boxes', 'figures', 'receipts/boxes', 'receipts/figures'].flatMap((group, index) =>
-      Array.from({ length: index % 2 ? figures : boxes }, (_, id) => ({ url: `${base}/json/${group}/${id + 1}.json` })),
-    ),
-  ];
-}
-
-test('LSB and Poncho inventories retain every legacy metadata path and count', () => {
-  assert.deepEqual(
-    buildCdnMetadataTargets(CDN_VALIDATION_SPECS.littleSwagBoxes),
-    legacyInventory('https://cdn.lil.org/nft/little_swag_boxes', 333, 999),
-  );
-  assert.deepEqual(
-    buildCdnMetadataTargets(CDN_VALIDATION_SPECS.ponchoDrifella),
-    legacyInventory('https://cdn.lil.org/nft/poncho_drifella', 207, 207),
-  );
-  assert.equal(buildCdnMetadataTargets(CDN_VALIDATION_SPECS.littleSwagBoxes).length, 2_665);
-  assert.equal(CDN_VALIDATION_SPECS.ponchoDrifella.expectedMetadataFiles, 829);
+test('LSB and Poncho check both item layouts and the original collection exactly once', () => {
+  for (const [spec, drop] of [
+    [CDN_VALIDATION_SPECS.littleSwagBoxes, DEPLOYMENT_DROPS.little_swag_boxes],
+    [CDN_VALIDATION_SPECS.ponchoDrifella, DEPLOYMENT_DROPS.poncho_drifella],
+  ] as const) {
+    const urls = buildCdnMetadataTargets(spec).map(({ url }) => url);
+    const expected = [`${spec.base}/collection.json`];
+    for (const [group, prefix, count] of [
+      ['boxes', 'b', drop.maxSupply], ['figures', 'f', drop.maxSupply * drop.itemsPerBox],
+      ['receipts/boxes', 'rb', drop.maxSupply], ['receipts/figures', 'rf', drop.maxSupply * drop.itemsPerBox],
+    ] as const) {
+      for (let id = 1; id <= count; id++) {
+        expected.push(`${spec.base}/json/${group}/${id}.json`, `${drop.metadataBase}/${prefix}${id}.json`);
+      }
+    }
+    assert.deepEqual(urls.sort(), expected.sort());
+    assert.equal(urls.length, spec.expectedMetadataFiles);
+  }
   assert.equal(CDN_VALIDATION_SPECS.ponchoDrifella.expectedMediaFiles, 830);
   assert.equal(CDN_VALIDATION_SPECS.ponchoDrifella.mediaRoot, 'https://cdn.lil.org/nft/poncho_drifella');
+});
+
+test('a missing compact receipt fails validation even when all legacy files exist', async () => {
+  const spec = { ...CDN_VALIDATION_SPECS.ponchoDrifella, boxFiles: 1, figureFiles: 0 };
+  await assert.rejects(validateCdn(spec, {
+    fetch: async url => String(url).endsWith('/rb1.json') ? new Response(null, { status: 404 }) : jsonResponse(),
+  }), /json\/rb1\.json: 404/);
+});
+
+test('each compact file must match its legacy item before media checks', async () => {
+  const spec = { ...SPEC, pathFormat: 'both' as const, boxFiles: 1, expectedMediaFiles: 1 };
+  const valid = { name: 'Box', image: `${spec.base}/box.webp` };
+  for (const broken of ['boxes/1.json', 'b1.json', 'rb1.json']) {
+    await assert.rejects(validateCdn(spec, {
+      fetch: async (url, init) => {
+        assert.notEqual(init?.method, 'HEAD');
+        return jsonResponse(String(url).endsWith(`/${broken}`) ? {} : valid);
+      },
+    }), /metadata differs from/);
+  }
+  const result = await validateCdn(spec, {
+    fetch: async (_url, init) => init?.method === 'HEAD' ? new Response(null) : jsonResponse(valid),
+  });
+  assert.equal(result.metadataFiles, 5);
+  assert.equal(result.referencedMedia, 1);
 });
 
 test('Card NFT 2 inventory retains every compact path and exact asset name', () => {
@@ -109,6 +133,7 @@ test('each validator retains its environment variable, default, and concurrency 
     for (const [env, expected] of [
       [{}, defaultValue],
       [{ [variable]: '' }, defaultValue],
+      [{ [variable]: 'invalid' }, defaultValue],
       [{ [variable]: '2' }, 2],
       [{ [variable]: '100' }, maximum],
       [{ [variable]: '0' }, 1],

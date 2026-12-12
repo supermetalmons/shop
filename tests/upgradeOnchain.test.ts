@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import bs58 from 'bs58';
+import { WorkerSubmissionPending } from '../scripts/ops/worker-transaction/index.ts';
 import { Keypair, PublicKey, type Connection } from '@solana/web3.js';
 import {
   assertImmutableArtifactUnchanged,
@@ -1995,11 +1996,12 @@ test('program inspection sends its compatibility signer through stdin and parses
 
 
 test('Worker upgrade retains canonical gates and cleans up when initial readiness fails', async t => {
-  for (const scenario of ['upgrade', 'shrunk-upgrade', 'already-current', 'initial-failure', 'dry-run-failure'] as const) {
+  for (const scenario of ['upgrade', 'shrunk-upgrade', 'already-current', 'pending', 'cancelled-send', 'initial-failure', 'dry-run', 'dry-run-failure'] as const) {
     await t.test(scenario, async t => {
       const root = mkdtempSync(path.join(tmpdir(), 'mons-worker-upgrade-cli-'));
       t.after(() => rmSync(root, { recursive: true, force: true }));
-      t.mock.method(console, 'log', () => undefined);
+      const output: string[] = [];
+      t.mock.method(console, 'log', (...args: unknown[]) => output.push(args.join(' ')));
       const onchainDir = path.join(root, 'onchain');
       mkdirSync(path.join(onchainDir, 'programs/box_minter/src'), { recursive: true });
       for (const [name, value] of Object.entries({ 'Cargo.lock': 'version = 3', 'Cargo.toml': '[workspace]', 'Anchor.toml': '[programs.mainnet]', 'programs/box_minter/src/lib.rs': 'source' })) writeFileSync(path.join(onchainDir, name), value);
@@ -2014,7 +2016,7 @@ test('Worker upgrade retains canonical gates and cleans up when initial readines
         captureGateState: async input => {
           if (scenario === 'initial-failure' || scenario === 'dry-run-failure') throw new Error('Initial audit failed');
           assert.equal(locked, input.stage !== 'initial preflight');
-          return { minContextSlot: upgraded ? 200 : 100, configs: [], program: captureStableProgramSnapshot({
+          return { minContextSlot: Math.max(input.minContextSlot, upgraded ? 200 : 100), configs: [], program: captureStableProgramSnapshot({
             expectedProgramId: programId.toBase58(), stage: 'worker integration test',
             readShow: () => ({ programId: programId.toBase58(), programdataAddress: programData.toBase58(), owner: 'BPFLoaderUpgradeab1e11111111111111111111111', authority, dataLen: scenario === 'shrunk-upgrade' && upgraded ? 64 : 128, lastDeploySlot: upgraded ? 200 : 100, lamports: 1_000_000 }),
             dumpImage: () => upgraded ? (scenario === 'shrunk-upgrade' ? elf : image) : Buffer.alloc(128, 9),
@@ -2029,17 +2031,50 @@ test('Worker upgrade retains canonical gates and cleans up when initial readines
         },
         acquireRegistryLock: () => { assert.equal(locked, false); locked = true; return () => { locked = false; return true; }; },
         runWorkerUpgrade: async options => {
-          assert(locked); assert(options.write); assert.equal(options.expectedElfSha256, expected);
+          assert(locked); assert.equal(options.write, scenario !== 'dry-run'); assert.equal(options.expectedElfSha256, expected);
           assert.equal(options.authority, authority);
+          assert.equal(options.configsSha256, createHash('sha256').update('[]').digest('hex'));
+          assert(options.checkCancelled); options.checkCancelled();
           assert(options.localBinary.equals(elf)); calls++;
-          await options.assertReady(); upgraded = true; await options.verifyUpgrade(200, scenario === 'shrunk-upgrade' ? 64 : 128);
-          return { mode: 'already-current', programId: programId.toBase58(), buffer: PublicKey.default.toBase58(), elfSha256: expected, elfBytes: 64, writeTransactions: 1, batches: 1, costs: { bufferRentLamports: 0, bufferFundingLamports: 0, estimatedFeesLamports: 0, maxFeesLamports: 0 }, finalizedSlot: 200, expectedPayloadBytes: scenario === 'shrunk-upgrade' ? 64 : 128, cleanupComplete: true };
+          assert.equal(await options.assertReady(0), upgraded ? 200 : 100);
+          assert.equal(await options.assertReady(201), 201);
+          if (scenario === 'pending') throw new WorkerSubmissionPending();
+          if (scenario === 'cancelled-send') {
+            let sends = 0;
+            t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+              const { id, method } = JSON.parse(String(init.body));
+              if (method === 'getBlockHeight') return Response.json({ jsonrpc: '2.0', id, result: 120 });
+              assert.equal(method, 'sendTransaction');
+              if (++sends === 1) process.emit('SIGINT');
+              return new Response(null, { status: 503 });
+            });
+            await assert.rejects(options.connection.sendRawTransaction(Buffer.of(1)), /HTTP 503 after 1 attempt/);
+            await assert.rejects(options.connection.sendRawTransaction(Buffer.of(1)), /SIGINT/);
+            assert.equal(sends, 1);
+            assert.equal(await options.connection.getBlockHeight(), 120);
+            options.checkCancelled();
+          }
+          const report = { programId: programId.toBase58(), buffer: PublicKey.default.toBase58(), elfSha256: expected, elfBytes: 64, writeTransactions: 1, batches: 1, costs: { bufferRentLamports: 200, bufferFundingLamports: 123, estimatedFeesLamports: 15000, maxFeesLamports: 30000 } };
+          if (scenario === 'dry-run') return { mode: 'preflight', ...report, alreadyCurrent: false };
+          upgraded = true; await options.verifyUpgrade(200, scenario === 'shrunk-upgrade' ? 64 : 128);
+          return { mode: 'already-current', ...report, finalizedSlot: 200, expectedPayloadBytes: scenario === 'shrunk-upgrade' ? 64 : 128, cleanupComplete: true };
         },
         recoverWorkerUpgrade: async () => { cleaned++; return { mode: 'recovered', cleanupComplete: true }; },
       };
-      const execute = executeUpgrade({ opts: parseArgs(['card_nft_2', '--worker-signer', '--expected-elf-sha256', expected, scenario === 'dry-run-failure' ? '--dry-run' : '--yes']), drop: DEPLOYMENT_DROPS.card_nft_2, target: UPGRADE_PROGRAM_TARGETS['mainnet-beta'], root, onchainDir, registryPath: path.join(root, 'registry.ts'), solanaUrl: 'http://127.0.0.1:1', toolEnv: {} }, effects);
-      if (scenario === 'initial-failure' || scenario === 'dry-run-failure') { await assert.rejects(execute, /Initial audit failed/); assert.equal(cleaned, scenario === 'dry-run-failure' ? 0 : 1); assert.equal(calls, 0); }
+      const execute = executeUpgrade({ opts: parseArgs(['card_nft_2', '--worker-signer', '--expected-elf-sha256', expected, scenario.startsWith('dry-run') ? '--dry-run' : '--yes']), drop: DEPLOYMENT_DROPS.card_nft_2, target: UPGRADE_PROGRAM_TARGETS['mainnet-beta'], root, onchainDir, registryPath: path.join(root, 'registry.ts'), solanaUrl: 'http://127.0.0.1:1', toolEnv: {} }, effects);
+      if (scenario === 'pending') {
+        await assert.rejects(execute, WorkerSubmissionPending);
+        assert.equal(cleaned, 0);
+      } else if (scenario === 'cancelled-send') {
+        await assert.rejects(execute, { exitCode: 130 });
+        assert.equal(cleaned, 1);
+      } else if (scenario === 'initial-failure' || scenario === 'dry-run-failure') { await assert.rejects(execute, /Initial audit failed/); assert.equal(cleaned, scenario === 'dry-run-failure' ? 0 : 1); assert.equal(calls, 0); }
       else { await execute; assert.equal(calls, 1); assert.equal(cleaned, 0); }
+      if (scenario === 'dry-run') {
+        assert.equal(upgraded, false);
+        assert(output.some(line => /--dry-run.*"bufferFundingLamports":123.*"estimatedFeesLamports":15000.*"maxFeesLamports":30000/.test(line)));
+        assert(!output.some(line => line.includes('upgrade verified')));
+      }
       assert.equal(locked, false);
     });
   }

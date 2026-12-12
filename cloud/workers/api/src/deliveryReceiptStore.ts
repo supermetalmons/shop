@@ -18,6 +18,7 @@ import {
   type CommerceRepositoryContext,
 } from './commerceTransactions.js';
 import { isRecord } from './dataAccess.js';
+import { parseDeliveryOrderReceiptView } from './deliveryOrderReceiptView.js';
 import {
   readDeliveryRecovery,
   updateDeliveryOrder,
@@ -57,6 +58,7 @@ export type PendingReceiptSubmission = {
 };
 
 export type DeliveryReceiptCompletion = {
+  deliveryPda: string;
   signature: string | null;
   receiptsMinted: number;
   receiptTxs: string[];
@@ -280,11 +282,19 @@ export async function ensureIrlClaimCodeForBox(
   }
 }
 
+function deliveryPdaUpdate(order: DeliveryOrderDocument, deliveryPda: string) {
+  const storedPda = parseDeliveryOrderReceiptView(order.data).deliveryPda;
+  if (storedPda && storedPda !== deliveryPda) {
+    throw new DeliveryReceiptError('aborted', 'Delivery PDA changed during receipt issuance.');
+  }
+  return storedPda ? {} : { deliveryPda };
+}
+
 export async function markDeliveryProcessing(
   context: CommerceRepositoryContext,
   verifiedSnapshot: RecoverySnapshot,
   runtime: DeliveryRuntime,
-  signature: string | null,
+  proof: Pick<DeliveryReceiptCompletion, 'deliveryPda' | 'signature'>,
   lease: DeliveryRecoveryLease,
 ): Promise<void> {
   await runCommerceTransaction({ repository: context.repository, nowMs: context.nowMs }, async (transaction) => {
@@ -301,7 +311,8 @@ export async function markDeliveryProcessing(
     await updateDeliveryOrder(transaction, current.order.key, {
       dropId: runtime.dropId,
       status: 'processing',
-      ...(signature ? { deliverySignature: signature } : {}),
+      ...deliveryPdaUpdate(current.order, proof.deliveryPda),
+      ...(proof.signature ? { deliverySignature: proof.signature } : {}),
       ...(current.order.data.processingAt === undefined ? { processingAt: commerceFieldValue.serverTimestamp() } : {}),
     } satisfies DeliveryProcessingUpdate);
   }, { shouldRetry: () => false }).catch((error: unknown) => {
@@ -319,7 +330,7 @@ export async function markDeliveryReady(
   result: DeliveryReceiptCompletion,
   lease: DeliveryRecoveryLease,
 ): Promise<DeliveryOrderDocument> {
-  const fields: DeliveryReadyFields = {
+  const ready: DeliveryReadyFields = {
     dropId: runtime.dropId,
     status: 'ready_to_ship',
     ...(result.signature ? { deliverySignature: result.signature } : {}),
@@ -331,6 +342,7 @@ export async function markDeliveryReady(
     const current = await readDeliveryRecovery(context, document.key, transaction);
     if (!current) throw new DeliveryReceiptError('not-found', 'Delivery order not found.');
     requireDeliveryRecoveryLease(current, lease);
+    const fields = { ...ready, ...deliveryPdaUpdate(current.order, result.deliveryPda) };
     if (pendingReceiptSubmission(current.order.data)) {
       throw new DeliveryReceiptError('aborted', 'A receipt transaction is still being reconciled.');
     }

@@ -139,11 +139,23 @@ intentional upgrade must use `upgrade-onchain`.
 
 For the shared mainnet minter, use `card_nft_2` with `--worker-signer`,
 `--expected-elf-sha256 <reviewed-elf-hash>` and a provider `--rpc-url` to keep
-the authority key in Cloudflare. The dry run checks the build and registered
-configs. The authorized run with `--yes` checks the loader buffer, uploads the
-reviewed binary and verifies the deployed bytes against the simulated allocation.
+the authority key in Cloudflare. Use `--dry-run` to check the build, registered
+configs and loader buffer. It reports the remaining writes, buffer funding,
+estimated fees and fee cap in lamports. On resume it checks the original program
+state and counts unresolved batch transactions until their journals record
+finality. A matching deployment requires no further funding or fees, even when
+final verification is pending. The dry run leaves the signer and journals untouched.
+The authorized run with `--yes` uploads the reviewed binary and verifies the
+deployed bytes against the simulated allocation.
 Preserve `.operations/worker-upgrades/` and the [Worker transaction journals](worker_transactions.md)
-when resuming an interrupted upgrade.
+when resuming an interrupted upgrade. An unfinished upgrade requires its original
+authority and config audit hash, even if the new program already landed. A change
+to either or a missing hash stops the upgrade and still permits signer cleanup.
+Program and buffer reads must be at least as recent as the latest readiness check.
+The completion receipt counts the recorded writes and batches. Its fee cap also
+includes any buffer creation and the final upgrade. Once a later deployment
+supersedes a completed upgrade, an authorized rollback to the earlier ELF uses
+a new buffer and journals. Keep the earlier records for verification.
 
 Fresh deployments, upgrades, and `npm run test:onchain:sbf` share an isolated
 build stage. It copies the current on-chain sources and pinned `Cargo.lock`,

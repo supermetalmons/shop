@@ -1,11 +1,12 @@
 type CdnMetadataTarget = {
   url: string;
   expectedName?: string;
+  legacyIndex?: number;
 };
 
 export type CdnValidationSpec = {
   base: string;
-  pathFormat: 'legacy' | 'compact';
+  pathFormat: 'legacy' | 'compact' | 'both';
   boxFiles: number;
   figureFiles: number;
   concurrencyEnv: string;
@@ -21,22 +22,24 @@ export type CdnValidationSpec = {
 export const CDN_VALIDATION_SPECS = {
   littleSwagBoxes: {
     base: 'https://cdn.lil.org/nft/little_swag_boxes',
-    pathFormat: 'legacy',
+    pathFormat: 'both',
     boxFiles: 333,
     figureFiles: 999,
     concurrencyEnv: 'LSB_VALIDATION_CONCURRENCY',
     defaultConcurrency: 24,
     maxConcurrency: 64,
+    expectedMetadataFiles: 5_329,
+    expectedMediaFiles: 1_334,
   },
   ponchoDrifella: {
     base: 'https://cdn.lil.org/nft/poncho_drifella',
-    pathFormat: 'legacy',
+    pathFormat: 'both',
     boxFiles: 207,
     figureFiles: 207,
     concurrencyEnv: 'PONCHO_VALIDATION_CONCURRENCY',
     defaultConcurrency: 16,
     maxConcurrency: 32,
-    expectedMetadataFiles: 829,
+    expectedMetadataFiles: 1_657,
     expectedMediaFiles: 830,
     mediaRoot: 'https://cdn.lil.org/nft/poncho_drifella',
   },
@@ -67,12 +70,13 @@ export function buildCdnMetadataTargets(spec: CdnValidationSpec): CdnMetadataTar
     { count: spec.figureFiles, legacy: 'receipts/figures/', compact: 'rf', name: spec.names?.figure, receipt: true },
   ];
   for (const group of groups) {
-    const prefix = spec.pathFormat === 'legacy' ? `json/${group.legacy}` : group.compact;
     for (let id = 1; id <= group.count; id += 1) {
-      targets.push({
-        url: `${spec.base}/${prefix}${id}.json`,
-        ...(group.name ? { expectedName: `${group.name} #${id}${group.receipt ? ' Receipt' : ''}` } : {}),
-      });
+      const name = group.name ? { expectedName: `${group.name} #${id}${group.receipt ? ' Receipt' : ''}` } : {};
+      const prefix = spec.pathFormat === 'compact' ? group.compact : `json/${group.legacy}`;
+      targets.push({ url: `${spec.base}/${prefix}${id}.json`, ...name });
+      if (spec.pathFormat === 'both') {
+        targets.push({ url: `${spec.base}/json/${group.compact}${id}.json`, legacyIndex: targets.length - 1 });
+      }
     }
   }
   return targets;
@@ -126,7 +130,8 @@ export async function validateCdn(spec: CdnValidationSpec, options: {
   const schedule = options.setTimeout ?? setTimeout;
   const cancel = options.clearTimeout ?? clearTimeout;
   const env = options.env ?? process.env;
-  const concurrency = Math.max(1, Math.min(spec.maxConcurrency, Number(env[spec.concurrencyEnv] || spec.defaultConcurrency)));
+  const requested = Number(env[spec.concurrencyEnv] || spec.defaultConcurrency);
+  const concurrency = Number.isFinite(requested) ? Math.max(1, Math.min(spec.maxConcurrency, Math.floor(requested))) : spec.defaultConcurrency;
 
   async function fetchRetry(url: string, init?: RequestInit) {
     let lastError: unknown;
@@ -147,20 +152,27 @@ export async function validateCdn(spec: CdnValidationSpec, options: {
     throw new Error(`${url}: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
   }
 
-  const metadata = await mapConcurrent(buildCdnMetadataTargets(spec), concurrency, async ({ url, expectedName }) => {
+  const targets = buildCdnMetadataTargets(spec);
+  const metadata = await mapConcurrent(targets, concurrency, async ({ url, expectedName }) => {
     const response = await fetchRetry(url, { headers: { accept: 'application/json' } });
     if (!response.ok) throw new Error(`${url}: ${response.status} ${response.statusText}`);
     const contentType = response.headers.get('content-type') || '';
     if (!contentType.toLowerCase().includes('json')) throw new Error(`${url}: expected JSON content type, got ${contentType}`);
-    const json = await response.json();
+    const bytes = spec.pathFormat === 'both' ? Buffer.from(await response.arrayBuffer()) : undefined;
+    const json = bytes ? JSON.parse(bytes.toString('utf8')) : await response.json();
     if (!json || typeof json !== 'object' || Array.isArray(json)) throw new Error(`${url}: expected a JSON object`);
     if (expectedName !== undefined && json.name !== expectedName) {
       throw new Error(`${url}: expected name ${JSON.stringify(expectedName)}, got ${JSON.stringify(json.name)}`);
     }
-    return json as Record<string, unknown>;
+    return { bytes, media: [...mediaUrls(json)] };
   });
+  for (const [index, { url, legacyIndex }] of targets.entries()) {
+    if (legacyIndex !== undefined && !metadata[index].bytes!.equals(metadata[legacyIndex].bytes!)) {
+      throw new Error(`${url}: metadata differs from ${targets[legacyIndex].url}`);
+    }
+  }
 
-  const referencedMedia = [...new Set(metadata.flatMap((row) => [...mediaUrls(row)]))].sort();
+  const referencedMedia = [...new Set(metadata.flatMap(row => row.media))].sort();
   if (spec.expectedMetadataFiles !== undefined && metadata.length !== spec.expectedMetadataFiles) {
     throw new Error(`Expected ${spec.expectedMetadataFiles} metadata files, found ${metadata.length}`);
   }
@@ -181,15 +193,16 @@ export async function validateCdn(spec: CdnValidationSpec, options: {
     if (!response.ok) throw new Error(`${url}: ${response.status} ${response.statusText}`);
   });
 
+  const copies = spec.pathFormat === 'both' ? 2 : 1;
   return {
     base: spec.base,
     concurrency,
     metadataFiles: metadata.length,
     referencedMedia: referencedMedia.length,
     collectionFiles: 1,
-    boxFiles: spec.boxFiles,
-    figureFiles: spec.figureFiles,
-    receiptBoxFiles: spec.boxFiles,
-    receiptFigureFiles: spec.figureFiles,
+    boxFiles: copies * spec.boxFiles,
+    figureFiles: copies * spec.figureFiles,
+    receiptBoxFiles: copies * spec.boxFiles,
+    receiptFigureFiles: copies * spec.figureFiles,
   };
 }

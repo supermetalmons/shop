@@ -47,6 +47,10 @@ Call `runWorkerTransaction(operation, options)`. Options are:
 - `cloudflare`: optional `{ accountId, workerName }`; otherwise read the API
   Worker identity from the selected checkout's `cloud/workers/api/resources.json`.
 - `signerBinding`: defaults to `COSIGNER_SECRET`.
+- `checkCancelled` is an optional synchronous function that throws to stop work.
+  Both runners check before upload preparation, the upload request, signing and
+  each broadcast. If a send may have reached the network, both runners still
+  check finality and verify any confirmed effects before signer cleanup.
 
 The default fee cap is 10,000 lamports. The Worker key must be the authority,
 sole signer, and fee payer. Transactions use a v0 message without lookup tables
@@ -54,8 +58,10 @@ or durable nonces. Additional signers are not supported.
 
 Recovery-only calls return `mode: "recovered"`, `cleanupComplete`, and an
 `outcome` with status `absent`, `unsigned`, `finalized`, `failed`, `pending`,
-`expired`, or `unknown`. The outcome is saved separately in `journal.recovery`;
-it does not set `journal.finalized` or claim that domain verification passed.
+`expired`, or `unknown`. Recovery saves its observation in `journal.recovery`
+and leaves `journal.finalized` unchanged. Missing or inconsistent history for a
+previously finalized transaction returns `unknown` and preserves the finality
+evidence. A malformed status response also returns `unknown`.
 Cleanup still runs when chain reads fail or the application's state has changed.
 Normal execution must recheck its prerequisites before any further submission.
 
@@ -80,9 +86,9 @@ creates no Worker version or production deployment. The preview inherits only
 the selected secret from the latest configuration; active and latest identities
 are checked around upload, and the signature must match the expected authority.
 The signer has a fixed two-minute deadline recorded before upload. Recovery
-settles a matching saved transaction before waiting for that deadline. A settlement
-error before the deadline returns promptly with the signed transaction and preview
-capability preserved, so the same operation can retry without waiting for expiry. Cleanup
+settles a matching saved transaction before waiting for that deadline. A temporary
+RPC outage before the deadline returns promptly with the signed transaction and
+preview capability preserved, so the same operation can retry without waiting for expiry. Cleanup
 verifies the exact expired response and message hash, or Cloudflare's specific
 expired-preview response after the deadline, then clears the saved capability.
 Unrelated Worker deployments or staged versions do not block verified cleanup;
@@ -90,6 +96,31 @@ the receipt records whether production stayed unchanged.
 Cloudflare does not expose a session-deletion API: these signers are
 recorded as expired and verified inactive, not deleted. An upload with an unknown
 outcome remains pending and is never blindly repeated.
+
+Single transactions and batches make up to three attempts on transient RPC
+failures during signed readiness, preflight or simulation, or when a broadcast
+response is lost. Each retry checks status and block height, repeats readiness
+and simulation for missing messages, and reuses the recorded signatures.
+Batches retry only unacknowledged sends whose signatures are still absent.
+They record verified successes even when another transaction fails or the
+operator stops the batch. If all signatures subsequently finalize and pass
+verification, a transient retry error such as `AlreadyProcessed` no longer
+blocks completion. Cancellation and permanent failures still stop the operation
+and trigger signer cleanup.
+
+If a broadcast remains unacknowledged after three attempts, the runner checks
+status again before reporting a missing signature as pending. Retry the same
+operation promptly on a pending submission. The runner preserves the live
+preview for that retry and verifies expiry on completion or explicit cleanup.
+Pass `retrySubmissions: false` to `createScriptSolanaConnection` when supplying
+a connection so the runner controls every broadcast attempt.
+
+An unsigned batch can archive its journal and start a fresh attempt if the
+upload never started or was definitively rejected without creating a preview.
+If the preview was created, the runner first verifies expiry and requires
+explicit evidence that signing never started. It saves `signingStarted: true`
+immediately before requesting signatures. An uncertain upload, a lost signing
+response or an older uploaded batch without this marker requires inspection.
 
 New state is saved under `.operations/worker-transactions/<id>/`:
 `journal.json` retains recovery evidence and `receipt.json` records success.

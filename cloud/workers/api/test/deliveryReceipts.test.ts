@@ -48,6 +48,7 @@ import {
   fetchOnchainConfig,
   waitForSignature,
 } from '../src/deliveryReceiptOnchain.ts';
+import { SOLANA_RETIRED_PROGRAMS } from '../../../../shared/solanaProgramLineage.ts';
 import { MPL_CORE_PROGRAM_ADDRESS } from '../../../../shared/solanaProgramAddresses.ts';
 import { RequestIdentityError } from '../src/requestIdentity.ts';
 import { registerDeferredWork } from '../src/deferredWork.ts';
@@ -1753,13 +1754,13 @@ test('delivery record decoding validates discriminator, payer, fee, and item cou
   }), /Delivery PDA bump mismatch/);
 });
 
-function mockVerifiedReceiptProvider(
+function mockDeliveryTransaction(
   context: TestContext,
+  runtime: ReturnType<typeof deliveryReceiptTestHooks.runtimeForDrop>,
   signer: Keypair,
   asset: PublicKey,
   beforeVerification: () => Promise<'valid' | 'missing'> = async () => 'valid',
 ) {
-  const runtime = deliveryReceiptTestHooks.runtimeForDrop('card_nft_2');
   const owner = new PublicKey(OWNER);
   const [deliveryPda, deliveryBump] = deriveDeliveryPda(runtime, 7);
   const message = new TransactionMessage({
@@ -1767,8 +1768,8 @@ function mockVerifiedReceiptProvider(
     recentBlockhash: Keypair.generate().publicKey.toBase58(),
     instructions: [new TransactionInstruction({
       programId: runtime.boxMinterProgramId,
-      keys: [runtime.boxMinterConfigPda, signer.publicKey, owner, runtime.collectionMint,
-        PublicKey.default, PublicKey.default, PublicKey.default, PublicKey.default, deliveryPda, asset]
+      keys: [runtime.boxMinterConfigPda, signer.publicKey, owner, PublicKey.default,
+        runtime.collectionMint, PublicKey.default, PublicKey.default, PublicKey.default, deliveryPda, asset]
         .map((pubkey) => ({ pubkey, isSigner: pubkey.equals(owner), isWritable: true })),
       data: Buffer.concat([Buffer.from('fa83de39d3e5d193', 'hex'), u32LE(7), u64LE(10n), Buffer.from([deliveryBump])]),
     })],
@@ -1780,6 +1781,17 @@ function mockVerifiedReceiptProvider(
   };
   context.mock.method(Connection.prototype, 'getTransaction', async () =>
     await beforeVerification() === 'valid' ? transaction : null);
+  return deliveryPda;
+}
+
+function mockVerifiedReceiptProvider(
+  context: TestContext,
+  signer: Keypair,
+  asset: PublicKey,
+  beforeVerification: () => Promise<'valid' | 'missing'>,
+) {
+  const runtime = deliveryReceiptTestHooks.runtimeForDrop('card_nft_2');
+  mockDeliveryTransaction(context, runtime, signer, asset, beforeVerification);
   context.mock.method(Connection.prototype, 'getMultipleAccountsInfo', async (keys: PublicKey[]) => {
     if (keys.length === 1) return [null];
     assert.equal(keys[0].toBase58(), runtime.collectionMint.toBase58());
@@ -1875,6 +1887,106 @@ test('ready direct issuance resumes without acquiring or starting a new receipt 
   await h.deferred.drain();
 });
 
+for (const spec of SOLANA_RETIRED_PROGRAMS) {
+  const { dropId } = spec;
+  const runtime = deliveryReceiptTestHooks.runtimeForDrop(dropId);
+  const legacy = {
+    ...runtime,
+    boxMinterProgramId: new PublicKey(spec.legacyProgramId),
+    boxMinterConfigPda: new PublicKey(spec.legacyConfig),
+  };
+  const data = Buffer.concat([Buffer.from('2b0f869afad50393', 'hex'), new PublicKey(OWNER).toBuffer(), u64LE(10n), Buffer.from([1, 0])]);
+  const historicalRecord = { data, owner: legacy.boxMinterProgramId };
+  const currentRecord = { data, owner: runtime.boxMinterProgramId };
+
+  function lineageHarness(t: TestContext, status: 'prepared' | 'ready_to_ship') {
+    const harness = createCommerceD1Harness();
+    t.after(() => harness.database.close());
+    const signer = Keypair.generate();
+    const asset = Keypair.generate().publicKey;
+    const key = commerceKeys.deliveryOrder(dropId, '7');
+    seedCommerceDocument(harness, {
+      key,
+      data: {
+        dropId, deliveryId: 7, owner: OWNER, status, deliveryLamports: 10,
+        itemIds: [asset.toBase58()], items: [], source: 'admin_irl_redeem',
+      },
+    });
+    const deferred = createDeferredWorkCollector();
+    const signal = new AbortController().signal;
+    const providerFetch = async () => assert.fail('unexpected provider fetch');
+    const repository = new D1CommerceRepository(harness.db);
+    const args = [
+      { kind: 'staff-wallet', wallet: OWNER }, env({ COMMERCE_DB: harness.db, COSIGNER_SECRET: bs58.encode(signer.secretKey) }),
+      { repository, signal, nowMs: Date.now(), providerFetch }, { apiKey: 'test-key', fetch: providerFetch, signal }, deferred.defer,
+    ] as const;
+    const configAccounts = [
+      { data: Buffer.concat([Buffer.from([5]), Buffer.alloc(48)]), owner: new PublicKey(MPL_CORE_PROGRAM_ADDRESS) },
+      { data: configData(signer, dropId), owner: runtime.boxMinterProgramId },
+    ];
+    return {
+      signer, asset, configAccounts, deferred,
+      order: async () => (await repository.get(key))?.data,
+      issue: () => deliveryReceiptTestHooks.issueReceiptsRequest({ dropId, deliveryId: 7, owner: OWNER, signature: SIGNATURE }, ...args),
+      recover: (force = false) => deliveryReceiptTestHooks.recoverReceiptsRequest({ dropId, deliveryId: 7, force }, ...args),
+    };
+  }
+
+  test(`${dropId} interrupted issuance retries only the delivery PDA proved by signature`, async (t) => {
+    const { signer, asset, configAccounts, issue, recover, order, deferred } = lineageHarness(t, 'prepared');
+    const historicalPda = mockDeliveryTransaction(t, legacy, signer, asset);
+    let interrupted = false;
+    t.mock.method(Connection.prototype, 'getMultipleAccountsInfo', async (keys: PublicKey[]) => {
+      if (keys[0].equals(runtime.collectionMint)) return configAccounts;
+      if (!keys[0].equals(asset)) return [currentRecord, historicalRecord];
+      if (interrupted) return [null];
+      interrupted = true;
+      throw new Error('interrupted asset read');
+    });
+    const probes: PublicKey[] = [];
+    t.mock.method(Connection.prototype, 'getAccountInfoAndContext', async (pda: PublicKey) => {
+      probes.push(pda);
+      return { context: { slot: 1 }, value: historicalRecord };
+    });
+    await assert.rejects(issue(), /interrupted asset read/);
+    const processing = await order();
+    assert.equal(processing?.status, 'processing');
+    assert.equal(processing.deliverySignature, SIGNATURE);
+    assert.equal(processing.deliveryPda, historicalPda.toBase58());
+    assert.equal((await recover(true)).recovered, 1);
+    assert.deepEqual(probes, [historicalPda]);
+    assert.equal((await order())?.status, 'ready_to_ship');
+    await deferred.drain();
+  });
+
+  for (const lineage of ['current', 'historical', 'unknown'] as const) {
+    test(`${dropId} ready retry with ${lineage} lineage only closes a verified current PDA`, async (t) => {
+      const { asset, configAccounts, recover, order, deferred } = lineageHarness(t, lineage === 'unknown' ? 'ready_to_ship' : 'prepared');
+      const reads: unknown[] = [];
+      const closeProbes: string[] = [];
+      t.mock.method(Connection.prototype, 'getAccountInfoAndContext', async (pda: PublicKey) => {
+        closeProbes.push(pda.toBase58());
+        if (closeProbes.length === 1) throw new Error('interrupted close');
+        return { context: { slot: 1 }, value: null };
+      });
+      let verifiedPda: string | undefined;
+      t.mock.method(Connection.prototype, 'getMultipleAccountsInfo', async (keys: PublicKey[], config: unknown) => {
+        if (keys[0].equals(runtime.collectionMint)) return configAccounts;
+        if (keys[0].equals(asset)) return [null];
+        reads.push(config);
+        verifiedPda = keys[lineage === 'current' ? 0 : 1].toBase58();
+        return lineage === 'current' ? [currentRecord, null] : [null, historicalRecord];
+      });
+      assert.equal((await recover()).recovered, 1);
+      assert.equal((await order())?.deliveryPda, verifiedPda);
+      assert.deepEqual(closeProbes, lineage === 'current' ? [verifiedPda] : []);
+      assert.equal((await recover()).results[0].statusBefore, 'ready_to_ship');
+      assert.deepEqual(reads, lineage === 'unknown' ? [] : [{ commitment: 'confirmed', dataSlice: { offset: 0, length: 0 } }, { commitment: 'confirmed' }]);
+      assert.deepEqual(closeProbes, lineage === 'current' ? [verifiedPda, verifiedPda] : []);
+      await deferred.drain();
+    });
+  }
+}
 
 test('leased receipt issuance rejects a parent changed during signature verification', async (t) => {
   const h = await legacyReceiptHarness('processing');

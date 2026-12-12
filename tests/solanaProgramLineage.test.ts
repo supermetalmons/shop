@@ -12,7 +12,7 @@ import { FRONTEND_DROPS } from '../src/config/deployment.ts';
 import { buildStartOpenBoxTxWithPending, type BoxMinterConfigAccount } from '../src/lib/boxMinter.ts';
 import { runtimeForDrop as revealRuntimeForDrop } from '../cloud/workers/api/src/revealDudesDomain.ts';
 import { runtimeForDrop } from '../cloud/workers/api/src/deliveryReceiptOnchain.ts';
-import { deliveryRuntimeForOrder } from '../cloud/workers/api/src/deliveryProgramLineage.ts';
+import { deliveryTargetsForOrder } from '../cloud/workers/api/src/deliveryProgramLineage.ts';
 import { deriveDeliveryAddress, encodeDeliverInstruction } from '../cloud/workers/api/src/deliveryProtocol.ts';
 import { parseDeliveryOrderReceiptView } from '../cloud/workers/api/src/deliveryOrderReceiptView.ts';
 import { verifyReceiptIssuanceBySignature, verifyReceiptIssuanceByDeliveryRecord } from '../cloud/workers/api/src/deliveryReceiptVerification.ts';
@@ -87,11 +87,13 @@ for (const spec of SOLANA_RETIRED_PROGRAMS) {
     }
   });
 
+  const runtime = runtimeForDrop(spec.dropId);
+  const legacy = { ...runtime, boxMinterProgramId: new PublicKey(spec.legacyProgramId), boxMinterConfigPda: new PublicKey(spec.legacyConfig) };
+  const [historicalPda, bump] = deriveDeliveryAddress(legacy, 123);
+  const [sharedPda, sharedBump] = deriveDeliveryAddress(runtime, 123);
+  const order = { status: 'processing', owner: OWNER.toBase58(), deliveryLamports: 25, itemIds: [ASSET.toBase58()] };
+
   test(`${spec.dropId} verifies historical paid-delivery proof without routing cleanup to the shared program`, async () => {
-    const runtime = runtimeForDrop(spec.dropId);
-    const legacy = { ...runtime, boxMinterProgramId: new PublicKey(spec.legacyProgramId), boxMinterConfigPda: new PublicKey(spec.legacyConfig) };
-    const [deliveryPda, bump] = deriveDeliveryAddress(legacy, 123);
-    const order = parseDeliveryOrderReceiptView({ status: 'processing', owner: OWNER.toBase58(), deliveryPda: deliveryPda.toBase58(), deliveryLamports: 25, itemIds: [ASSET.toBase58()] });
     assert.ok(registry.treasury);
     const instruction = new TransactionInstruction({
       programId: legacy.boxMinterProgramId,
@@ -104,29 +106,82 @@ for (const spec of SOLANA_RETIRED_PROGRAMS) {
         { pubkey: CORE, isSigner: false, isWritable: false },
         { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
         { pubkey: NOOP, isSigner: false, isWritable: false },
-        { pubkey: deliveryPda, isSigner: false, isWritable: true },
+        { pubkey: historicalPda, isSigner: false, isWritable: true },
         { pubkey: ASSET, isSigner: false, isWritable: true },
       ],
       data: encodeDeliverInstruction(123, 25n, bump),
     });
-    const message = new TransactionMessage({ payerKey: OWNER, recentBlockhash: PublicKey.default.toBase58(), instructions: [instruction] }).compileToV0Message();
-    const transaction = { slot: SOLANA_LEGACY_RETIREMENT_SLOT - 1, transaction: { message }, meta: { err: null } };
-    const connection = { getTransaction: async () => transaction } as unknown as Connection;
-    const verified = await verifyReceiptIssuanceBySignature({ connection, deliveryId: 123, order, ownerWallet: OWNER.toBase58(), runtime, signature: 'historical-signature' });
-    assert.equal(verified.expectedDeliveryPda.toBase58(), deliveryPda.toBase58());
-    assert.equal(verified.retiredDeliveryRecord, true);
-    assert.deepEqual(verified.targetAssetIds, [ASSET.toBase58()]);
-    await assert.rejects(verifyReceiptIssuanceBySignature({ connection: { getTransaction: async () => ({ ...transaction, slot: SOLANA_LEGACY_RETIREMENT_SLOT + 1 }) } as unknown as Connection,
-      deliveryId: 123, order, ownerWallet: OWNER.toBase58(), runtime, signature: 'late-signature' }), /outside the retired program lifetime/);
-    let requested = '';
-    await assert.rejects(verifyReceiptIssuanceByDeliveryRecord({ connection: { getAccountInfoAndContext: async (address: PublicKey) => { requested = address.toBase58(); return { value: null }; } } as unknown as Connection,
-      deliveryId: 123, order, ownerWallet: OWNER.toBase58(), runtime }), /Delivery record PDA not found/);
-    assert.equal(requested, deliveryPda.toBase58());
-    assert.throws(() => deliveryRuntimeForOrder(runtime, 124, deliveryPda.toBase58()), /supported delivery lineage/);
-    assert.throws(() => deliveryRuntimeForOrder({ ...runtime, cluster: 'devnet' }, 123, deliveryPda.toBase58()), /supported delivery lineage/);
-    for (const key of ['boxMinterProgramId', 'boxMinterConfigPda', 'collectionMint', 'receiptsMerkleTree']) {
-      assert.throws(() => deliveryRuntimeForOrder({ ...runtime, [key]: PublicKey.default }, 123, deliveryPda.toBase58()), /supported delivery lineage/);
+    const verify = (ix: TransactionInstruction, stored?: PublicKey, slot = SOLANA_LEGACY_RETIREMENT_SLOT - 1) => {
+      const message = new TransactionMessage({
+        payerKey: OWNER, recentBlockhash: PublicKey.default.toBase58(), instructions: [ix],
+      }).compileToV0Message();
+      const transaction = { slot, transaction: { message }, meta: { err: null } };
+      return verifyReceiptIssuanceBySignature({
+        connection: { getTransaction: async () => transaction } as unknown as Connection,
+        deliveryId: 123, ownerWallet: OWNER.toBase58(), runtime, signature: 'historical-signature',
+        order: parseDeliveryOrderReceiptView({ ...order, deliveryPda: stored?.toBase58() }),
+      });
+    };
+    for (const stored of [historicalPda, undefined]) {
+      const verified = await verify(instruction, stored);
+      assert.equal(verified.expectedDeliveryPda.toBase58(), historicalPda.toBase58());
+      assert.equal(verified.retiredDeliveryRecord, true);
+      assert.deepEqual(verified.targetAssetIds, [ASSET.toBase58()]);
+      await assert.rejects(verify(instruction, stored, SOLANA_LEGACY_RETIREMENT_SLOT + 1), /outside the retired program lifetime/);
     }
-    assert.equal(deliveryRuntimeForOrder(runtime, 123, deriveDeliveryAddress(runtime, 123)[0].toBase58()), runtime);
+    await assert.rejects(verify(instruction, sharedPda), /missing a deliver instruction/);
+    const wrongProgram = new TransactionInstruction({ ...instruction, programId: runtime.boxMinterProgramId });
+    await assert.rejects(verify(wrongProgram), /missing a deliver instruction/);
+    for (const index of [0, 4, 8]) {
+      const keys = instruction.keys.map((key, i) => i === index ? { ...key, pubkey: PublicKey.default } : key);
+      await assert.rejects(verify(new TransactionInstruction({ ...instruction, keys })), /missing a deliver instruction/);
+    }
+    const shared = new TransactionInstruction({
+      programId: runtime.boxMinterProgramId,
+      keys: instruction.keys.map((key, i) => ({
+        ...key, pubkey: i === 0 ? runtime.boxMinterConfigPda : i === 8 ? sharedPda : key.pubkey,
+      })),
+      data: encodeDeliverInstruction(123, 25n, sharedBump),
+    });
+    await assert.rejects(verify(shared, historicalPda), /missing a deliver instruction/);
+    assert.equal((await verify(shared, undefined, SOLANA_LEGACY_RETIREMENT_SLOT + 1)).retiredDeliveryRecord, undefined);
+    assert.throws(() => deliveryTargetsForOrder(runtime, 124, historicalPda.toBase58()), /supported delivery lineage/);
+    assert.throws(() => deliveryTargetsForOrder({ ...runtime, cluster: 'devnet' }, 123, historicalPda.toBase58()), /supported delivery lineage/);
+    for (const key of ['boxMinterProgramId', 'boxMinterConfigPda', 'collectionMint', 'receiptsMerkleTree']) {
+      assert.throws(() => deliveryTargetsForOrder({ ...runtime, [key]: PublicKey.default }, 123, historicalPda.toBase58()), /supported delivery lineage/);
+    }
+    assert.deepEqual(deliveryTargetsForOrder(runtime, 123, sharedPda.toBase58()).map((target) => target.runtime), [runtime]);
+  });
+
+  test(`${spec.dropId} recovers only an unambiguous matching delivery record when the stored PDA is absent`, async () => {
+    const data = Buffer.alloc(50);
+    data.write('2b0f869afad50393', 'hex');
+    OWNER.toBuffer().copy(data, 8);
+    data.writeBigUInt64LE(25n, 40);
+    data.writeUInt16LE(1, 48);
+    const verify = (owners: (PublicKey | null)[]) => verifyReceiptIssuanceByDeliveryRecord({
+      connection: { getMultipleAccountsInfo: async (keys: PublicKey[]) => {
+        assert.deepEqual(keys, [sharedPda, historicalPda]);
+        return owners.map((owner) => owner && { owner, data });
+      } } as unknown as Connection,
+      deliveryId: 123, order: parseDeliveryOrderReceiptView(order), ownerWallet: OWNER.toBase58(), runtime,
+    });
+    const historical = await verify([null, legacy.boxMinterProgramId]);
+    assert.equal(historical.expectedDeliveryPda.toBase58(), historicalPda.toBase58());
+    assert.equal(historical.retiredDeliveryRecord, true);
+    assert.equal((await verify([runtime.boxMinterProgramId, null])).retiredDeliveryRecord, undefined);
+    await assert.rejects(verify([runtime.boxMinterProgramId, legacy.boxMinterProgramId]), /unique delivery record/);
+    await assert.rejects(verify([null, runtime.boxMinterProgramId]), /wrong program/);
+    await assert.rejects(verify([null, null]), /Delivery record PDA not found/);
+    for (const stored of [historicalPda, sharedPda]) {
+      await assert.rejects(verifyReceiptIssuanceByDeliveryRecord({
+        connection: { getAccountInfoAndContext: async (key: PublicKey) => {
+          assert.ok(key.equals(stored));
+          return { value: null };
+        } } as unknown as Connection,
+        deliveryId: 123, ownerWallet: OWNER.toBase58(), runtime,
+        order: parseDeliveryOrderReceiptView({ ...order, deliveryPda: stored.toBase58() }),
+      }), /Delivery record PDA not found/);
+    }
   });
 }

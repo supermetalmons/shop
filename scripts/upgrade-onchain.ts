@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clusterApiUrl, Connection, Keypair, PublicKey } from '@solana/web3.js';
+import { WorkerSubmissionPending } from './ops/worker-transaction/index.ts';
 import { createSolanaBuildWorkspace } from './shared/solanaBuild.ts';
 import { recoverWorkerSignedUpgrade, runWorkerSignedUpgrade } from './shared/upgradeWorkerSigner.ts';
 import { captureWorkerUpgradeGateState } from './shared/upgradeWorkerGate.ts';
@@ -638,11 +639,14 @@ export async function executeUpgrade(args: {
     throw new Error('--worker-signer only supports the reviewed mainnet shared minter');
   }
   const programId = new PublicKey(target.programId);
-  const connection = new Connection(solanaUrl, { commitment: 'finalized', disableRetryOnRateLimit: true, fetch: createScriptSolanaRpcFetch(solanaUrl) });
+  const cancellation = new CommandCancellationController();
+  const connection = new Connection(solanaUrl, {
+    commitment: 'finalized', disableRetryOnRateLimit: true,
+    fetch: createScriptSolanaRpcFetch(solanaUrl, { retrySubmissions: false, checkCancelled: () => cancellation.throwIfCancelled() }),
+  });
   const cliCompatibilitySignerInput = JSON.stringify(
     Array.from(Keypair.generate().secretKey),
   );
-  const cancellation = new CommandCancellationController();
   const temporaryFiles: string[] = [];
   const retainTemporaryFile = (filePath: string) => { temporaryFiles.push(filePath); return filePath; };
   let buildWorkspace: ReturnType<typeof createSolanaBuildWorkspace> | undefined;
@@ -842,7 +846,7 @@ export async function executeUpgrade(args: {
       console.log('Program already matches the local build; skipping upgrade.');
       return;
     }
-    if (opts.dryRun) {
+    if (opts.dryRun && !opts.workerSigner) {
       console.log('--dry-run set; not prompting for authority and not deploying.');
       return;
     }
@@ -855,12 +859,13 @@ export async function executeUpgrade(args: {
         signerInput: cliCompatibilitySignerInput, cwd: onchainDir, env: toolEnv,
         cancellation, allowAfterCancellation: true, stage, minContextSlot,
       });
-      const assertReady = async () => {
+      const assertReady = async (minContextSlot: number) => {
         cancellation.throwIfCancelled();
         assertImmutableArtifactUnchanged({ filePath: verifiedProgramBinaryPath, expectedBytes: binaryBytes, expectedSha256: localHash, stage: 'Worker upgrade' });
-        const state = await captureWorkerGate('Worker upgrade readiness', buildBaseline.minContextSlot, true);
+        const state = await captureWorkerGate('Worker upgrade readiness', Math.max(buildBaseline.minContextSlot, minContextSlot), true);
         assertUpgradeGateUnchanged(buildBaseline, state, 'before Worker signing or submission');
         cancellation.throwIfCancelled();
+        return state.minContextSlot;
       };
       const verifyUpgrade = async (minContextSlot: number, expectedPayloadBytes: number) => {
         assert(expectedPayloadBytes === payloadCapacity || expectedPayloadBytes === localBinary.length, 'Unreviewed Worker upgrade allocation');
@@ -878,9 +883,12 @@ export async function executeUpgrade(args: {
       };
       deployVerificationPending = true;
       try {
-        const receipt = await runWorkerUpgrade({ root, connection, programId, authority: buildBaseline.program.show.authority,
-          localBinary, expectedElfSha256: localHash, assertReady, verifyUpgrade, write: true });
-        console.log('Worker program upgrade verified:', JSON.stringify(receipt));
+        const receipt = await runWorkerUpgrade({
+          root, connection, programId, authority: buildBaseline.program.show.authority,
+          localBinary, expectedElfSha256: localHash, configsSha256: sha256(Buffer.from(JSON.stringify(buildBaseline.configs))),
+          assertReady, verifyUpgrade, checkCancelled: () => cancellation.throwIfCancelled(), write: !opts.dryRun,
+        });
+        console.log(opts.dryRun ? 'Worker program upgrade budget (--dry-run):' : 'Worker program upgrade verified:', JSON.stringify(receipt));
       } finally { deployVerificationPending = false; }
       cancellation.throwIfCancelled();
       return;
@@ -1289,7 +1297,7 @@ export async function executeUpgrade(args: {
     }
   } catch (error) {
     primaryError = error;
-    if (opts.workerSigner && !opts.dryRun && opts.expectedElfSha256) {
+    if (opts.workerSigner && !opts.dryRun && opts.expectedElfSha256 && !(error instanceof WorkerSubmissionPending)) {
       try { await recoverWorkerUpgrade({ root, connection, programId, expectedElfSha256: opts.expectedElfSha256 }); }
       catch (recoveryError) { throw new AggregateError([error, recoveryError], 'Upgrade stopped and Worker signer cleanup remains incomplete'); }
     }

@@ -4,6 +4,8 @@ type ScriptRpcTransportOptions = {
   retryDelay?: (attempt: number, retryAfterMs: number) => number;
   retryableStatus?: (status: number) => boolean;
   beforeAttempt?: () => Promise<void>;
+  checkCancelled?: () => void;
+  retrySubmissions?: boolean;
   retryTransportErrors?: boolean;
   retryReadErrors?: boolean;
 };
@@ -23,7 +25,13 @@ export function scriptSolanaRpcHost(endpoint: string): string {
 }
 
 class ScriptSolanaRpcError extends Error {
-  constructor(message: string) { super(message); this.name = 'ScriptSolanaRpcError'; }
+  constructor(message: string) { super(message); this.name = new.target.name; }
+}
+
+export class SolanaRpcUnavailable extends ScriptSolanaRpcError {}
+
+export function isTransientSolanaRpcCode(code: unknown): boolean {
+  return code === -32016 || code === -32005 || code === -32603;
 }
 
 function redactRpcError(value: unknown, endpoint: URL, depth = 0): unknown {
@@ -61,9 +69,9 @@ async function readRpcBody(response: Response, host: string): Promise<string> {
 export function createScriptSolanaRpcFetch(endpoint: string, options: ScriptRpcTransportOptions = {}): typeof fetch {
   const parsed = new URL(endpoint);
   const host = scriptSolanaRpcHost(endpoint);
-  const attempts = options.attempts ?? 4;
+  const maxAttempts = options.attempts ?? 4;
   const timeoutMs = options.timeoutMs ?? 20_000;
-  if (!Number.isSafeInteger(attempts) || attempts < 1 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
+  if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
     throw new Error('Solana RPC attempts and timeout must be positive integers.');
   }
   const retryableStatus = options.retryableStatus ?? (status => RETRYABLE_STATUSES.has(status));
@@ -72,8 +80,11 @@ export function createScriptSolanaRpcFetch(endpoint: string, options: ScriptRpcT
   const pause = (attempt: number, retryAfterMs = 0) => new Promise<void>(resolve =>
     setTimeout(resolve, retryDelay(attempt, retryAfterMs)));
   return async (input, init) => {
+    const method = typeof init?.body === 'string' ? JSON.parse(init.body)?.method : undefined;
+    const attempts = method === 'sendTransaction' && options.retrySubmissions === false ? 1 : maxAttempts;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       await options.beforeAttempt?.();
+      if (method === 'sendTransaction') options.checkCancelled?.();
       const signal = init?.signal
         ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
         : AbortSignal.timeout(timeoutMs);
@@ -81,25 +92,31 @@ export function createScriptSolanaRpcFetch(endpoint: string, options: ScriptRpcT
         const response = await fetch(input, { ...init, redirect: 'error', signal });
         if (!response.ok) {
           await response.body?.cancel().catch(() => {});
-          if (retryableStatus(response.status) && attempt + 1 < attempts) {
+          const transient = retryableStatus(response.status);
+          if (transient && attempt + 1 < attempts) {
             const retryAfter = Number(response.headers.get('retry-after'));
             await pause(attempt, Number.isFinite(retryAfter) ? retryAfter * 1000 : 0);
             continue;
           }
-          throw new ScriptSolanaRpcError(`Solana RPC request to ${host} failed with HTTP ${response.status} after ${attempt + 1} attempt(s).`);
+          const Failure = transient ? SolanaRpcUnavailable : ScriptSolanaRpcError;
+          throw new Failure(`Solana RPC request to ${host} failed with HTTP ${response.status} after ${attempt + 1} attempt(s).`);
         }
         const body = await readRpcBody(response, host);
         let payload: unknown;
         try { payload = JSON.parse(body); } catch { throw new ScriptSolanaRpcError(`Solana RPC returned invalid JSON from ${host}.`); }
         if (payload && typeof payload === 'object' && 'error' in payload &&
-          payload.error && typeof payload.error === 'object' && 'code' in payload.error &&
-          attempt + 1 < attempts && typeof init?.body === 'string') {
-          const method = JSON.parse(init.body).method;
-          if ((payload.error.code === -32016 && CONTEXT_RETRY_METHODS.has(method)) ||
-            (options.retryReadErrors && READ_RETRY_METHODS.has(method) &&
-              (payload.error.code === -32603 || payload.error.code === -32005))) {
+          payload.error && typeof payload.error === 'object' && 'code' in payload.error && method) {
+          const { code } = payload.error;
+          const retry = code === -32016 ? CONTEXT_RETRY_METHODS.has(method)
+            : options.retryReadErrors && READ_RETRY_METHODS.has(method) && (code === -32603 || code === -32005);
+          if (retry && attempt + 1 < attempts) {
             await pause(attempt);
             continue;
+          }
+          if (options.retrySubmissions === false && (method === 'sendTransaction' || method === 'simulateTransaction')) {
+            const data = 'data' in payload.error ? payload.error.data : null;
+            const processed = code === -32002 && data && typeof data === 'object' && 'err' in data && data.err === 'AlreadyProcessed';
+            if (processed || isTransientSolanaRpcCode(code)) throw new SolanaRpcUnavailable(`Retryable ${method} response from ${host} (${code}).`);
           }
         }
         let changed = false;
@@ -116,7 +133,7 @@ export function createScriptSolanaRpcFetch(endpoint: string, options: ScriptRpcT
           await pause(attempt);
           continue;
         }
-        throw new ScriptSolanaRpcError(`Solana RPC transport ${signal.aborted ? 'timed out or was cancelled' : 'failed'} for ${host}.`);
+        throw new SolanaRpcUnavailable(`Solana RPC transport ${signal.aborted ? 'timed out or was cancelled' : 'failed'} for ${host}.`);
       }
     }
     throw new ScriptSolanaRpcError(`Solana RPC retry limit reached for ${host}.`);

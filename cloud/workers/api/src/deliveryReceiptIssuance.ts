@@ -3,7 +3,6 @@ import { parseDeliveryOrderStatus } from './deliveryOrderReadModel.js';
 import {
   createConnection,
   decodeCosigner,
-  deriveDeliveryPda,
   fetchOnchainConfig,
   runtimeForDrop,
   transactionErrorMessage,
@@ -11,7 +10,7 @@ import {
 } from './deliveryReceiptOnchain.js';
 import { DeliveryReceiptError, summarizeDeliveryReceiptError as summarizeError } from './deliveryReceiptErrors.js';
 import { dropDeliveryOrderPath } from './dropPaths.js';
-import { deliveryRuntimeForOrder } from './deliveryProgramLineage.js';
+import { deliveryTargetsForOrder } from './deliveryProgramLineage.js';
 import { isNonZeroBase58Bytes } from '../../../../shared/solanaRpcProxy.js';
 import { resolveRequestWallet, type RequestIdentity } from './requestIdentity.js';
 import { assignDudesForBox } from './deliveryDudeAssignments.js';
@@ -152,16 +151,15 @@ async function resumeReadyOrder(
   let closeDeliveryTx = receipt.closeDeliveryTx;
   if (!closeDeliveryTx) {
     try {
-      const deliveryRuntime = deliveryRuntimeForOrder(runtime, deliveryId, receipt.deliveryPda);
-      if (deliveryRuntime.boxMinterProgramId.equals(runtime.boxMinterProgramId)) {
-        const [deliveryPda, deliveryBump] = deriveDeliveryPda(runtime, deliveryId);
+      const targets = deliveryTargetsForOrder(runtime, deliveryId, receipt.deliveryPda);
+      if (targets.length === 1 && !targets[0].retiredDeliveryRecord) {
         closeDeliveryTx = await closeDeliveryPda({
           connection,
           runtime,
           signer,
-          deliveryPda,
+          deliveryPda: targets[0].expectedDeliveryPda,
           deliveryId,
-          deliveryBump,
+          deliveryBump: targets[0].expectedDeliveryBump,
           signal: args.provider.signal,
         });
       }
@@ -201,7 +199,8 @@ async function issueVerifiedReceipts(
   const { owner, deliveryId, runtime, snapshot, connection, onchain, signer, verified } = prepared;
   let document = snapshot.order;
   const path = document.key.path;
-  await markDeliveryProcessing(args.commerce, snapshot, runtime, verified.signature, lease);
+  const proof = { deliveryPda: verified.expectedDeliveryPda.toBase58(), signature: verified.signature };
+  await markDeliveryProcessing(args.commerce, snapshot, runtime, proof, lease);
   const storedPendingSubmission = pendingReceiptSubmission(document.data);
   if (storedPendingSubmission) {
     const outcome = await reconcilePendingReceiptSubmission({
@@ -312,7 +311,7 @@ async function issueVerifiedReceipts(
     }
   }
   const readyDocument = await markDeliveryReady(args.commerce, document, runtime, {
-    signature: verified.signature,
+    ...proof,
     receiptsMinted,
     receiptTxs,
     irlClaims,

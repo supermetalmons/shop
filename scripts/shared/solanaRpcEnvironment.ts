@@ -96,11 +96,15 @@ export function resolveScriptHeliusRpcUrl(options: Omit<ScriptSolanaRpcOptions, 
   return endpoint.toString();
 }
 
-export function createScriptSolanaConnection(options: ScriptSolanaRpcOptions & { commitment?: Commitment }): Connection {
+export function createScriptSolanaConnection(options: ScriptSolanaRpcOptions & {
+  commitment?: Commitment;
+  checkCancelled?: () => void;
+  retrySubmissions?: boolean;
+}): Connection {
   const endpoint = resolveScriptSolanaRpcUrl(options);
   return new Connection(endpoint, {
     commitment: options.commitment ?? 'finalized', disableRetryOnRateLimit: true,
-    fetch: createScriptSolanaRpcFetch(endpoint),
+    fetch: createScriptSolanaRpcFetch(endpoint, { checkCancelled: options.checkCancelled, retrySubmissions: options.retrySubmissions }),
   });
 }
 
