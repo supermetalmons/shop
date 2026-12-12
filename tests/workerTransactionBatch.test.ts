@@ -22,7 +22,7 @@ function fixture(t: TestContext, count = 3) {
   const versionId = randomUUID();
   const snapshot: WorkerSnapshot = { deploymentId: randomUUID(), versionId, latestVersionId: versionId, previewSuffix: 'batch-test.test.workers.dev',
     compatibilityDate: '2026-08-08', compatibilityFlags: ['nodejs_compat'], secretNames: ['COSIGNER_SECRET'], durableObjects: { migrationTag: 'v1', bindings: [] } };
-  const state = { events: [] as string[], progress: [] as WorkerTransactionBatchProgress[], simulations: [] as boolean[], uploads: 0, sends: [] as string[], blockhashReads: 0, blockHeight: 150,
+  const state = { events: [] as string[], progress: [] as WorkerTransactionBatchProgress[], simulations: [] as boolean[], simulatedMessages: [] as { signed: boolean; message: string; blockhash: string }[], blockhashRequests: [] as unknown[], uploads: 0, sends: [] as string[], blockhashReads: 0, blockHeight: 150,
     config: undefined as WorkerTransactionBatchSignerConfig | undefined, confirmed: new Set<string>(), failed: new Set<string>(),
     failCleanup: false, failReady: false, failVerify: false, land: true, partial: false, wrongDetails: false, fee: 5000, unknownUpload: false, rejectSign: false, doWorker: true };
   const operations: WorkerTransactionOperation[] = Array.from({ length: count }, (_, index) => ({
@@ -34,9 +34,10 @@ function fixture(t: TestContext, count = 3) {
   }));
   const connection = {
     getGenesisHash: async () => '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d',
-    getLatestBlockhashAndContext: async () => { state.events.push('blockhash'); state.blockhashReads++; return { context: { slot: 100 }, value: { blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 200 } }; },
-    simulateTransaction: async (_tx: VersionedTransaction, args: { minContextSlot: number; sigVerify: boolean }) => {
+    getLatestBlockhashAndContext: async (options: unknown) => { state.events.push('blockhash'); state.blockhashReads++; state.blockhashRequests.push(options); return { context: { slot: 100 }, value: { blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 200 } }; },
+    simulateTransaction: async (transaction: VersionedTransaction, args: { minContextSlot: number; sigVerify: boolean }) => {
       state.simulations.push(args.sigVerify);
+      state.simulatedMessages.push({ signed: args.sigVerify, message: Buffer.from(transaction.message.serialize()).toString('base64'), blockhash: transaction.message.recentBlockhash });
       return { context: { slot: args.minContextSlot }, value: { err: null, logs: [], unitsConsumed: 500, accounts: [] } };
     },
     getFeeForMessage: async () => ({ value: state.fee }),
@@ -111,7 +112,7 @@ test('batch freezes messages after readiness, journals all signatures before sen
   const f = fixture(t);
   const result = await f.run();
   assert.equal(result.cleanupComplete, true); assert.equal(result.results.length, 3);
-  assert.equal(f.state.uploads, 1); assert.equal(f.state.sends.length, 3); assert.equal(f.state.blockhashReads, 1);
+  assert.equal(f.state.uploads, 1); assert.equal(f.state.sends.length, 3); assert.equal(f.state.blockhashReads, 2);
   assert.equal(f.state.events.filter(event => event === 'cleanup').length, 1);
   assert(f.state.events.indexOf('blockhash') > f.state.events.indexOf('preflight-2'));
   assert.equal(f.journal().version, 1); assert.equal(f.journal().kind, 'batch'); assert.equal(f.journal().cleanup?.expired, true);
@@ -137,7 +138,7 @@ test('mixed finality retries only missing exact messages and preserves all batch
   assert.equal(saved.cleanup?.expired, true); assert.equal(saved.signed!.length, 3);
   f.state.partial = false; f.state.events.length = 0;
   const result = await f.run();
-  assert.equal(result.results.length, 3); assert.equal(f.state.uploads, 1); assert.equal(f.state.blockhashReads, 1);
+  assert.equal(result.results.length, 3); assert.equal(f.state.uploads, 1); assert.equal(f.state.blockhashReads, 2);
   assert.equal(f.state.sends.filter(signature => signature === landed).length, 1); assert.equal(f.state.sends.length, 5);
   assert.deepEqual(f.journal().signed, saved.signed);
 });
@@ -184,7 +185,7 @@ test('expired or failed outcomes never create replacement messages or send again
     if (outcome === 'expired') f.state.blockHeight = 201;
     else f.state.failed.add(saved.signed![0].signature);
     await assert.rejects(f.run(), outcome === 'expired' ? /expired/ : /failed/);
-    assert.deepEqual(f.journal().signed, saved.signed); assert.equal(f.state.uploads, 1); assert.equal(f.state.sends.length, 3); assert.equal(f.state.blockhashReads, 1);
+    assert.deepEqual(f.journal().signed, saved.signed); assert.equal(f.state.uploads, 1); assert.equal(f.state.sends.length, 3); assert.equal(f.state.blockhashReads, 2);
   }
 });
 
@@ -202,7 +203,7 @@ test('unknown unsigned upload and lost signer response preserve attempt without 
     if (failure === 'upload') f.state.unknownUpload = true; else f.state.rejectSign = true;
     await assert.rejects(f.run()); const saved = f.journal();
     await assert.rejects(f.run());
-    assert.equal(f.state.uploads, 1); assert.equal(f.state.sends.length, 0); assert.equal(f.state.blockhashReads, 1);
+    assert.equal(f.state.uploads, 1); assert.equal(f.state.sends.length, 0); assert.equal(f.state.blockhashReads, 2);
     assert.equal(f.journal().attemptId, saved.attemptId); assert.equal(f.journal().signed, undefined);
   }
 });
@@ -262,7 +263,7 @@ test('batch size and sole authority restrictions are enforced before provider wo
 test('the maximum batch signs and finalizes every fixed message with one preview', async t => {
   const f = fixture(t, 64), result = await f.run();
   assert.equal(result.results.length, 64); assert.equal(new Set(result.signatures).size, 64);
-  assert.equal(f.state.uploads, 1); assert.equal(f.state.sends.length, 64); assert.equal(f.state.blockhashReads, 1);
+  assert.equal(f.state.uploads, 1); assert.equal(f.state.sends.length, 64); assert.equal(f.state.blockhashReads, 2);
   assert.equal(f.state.events.filter(event => event === 'cleanup').length, 1);
 });
 
@@ -305,4 +306,47 @@ test('simulation failures identify the instruction operation, signature mode, er
   });
   assert.equal(f.state.sends.length, 0); assert.equal(f.journal().cleanup?.expired, true);
   assert.equal(f.journal().timings?.find(entry => entry.phase === 'signed-simulation')?.status, 'failed');
+});
+
+test('unsigned simulation uses a draft hash and only the later final messages are frozen and signed', async t => {
+  const f = fixture(t); await f.run();
+  const saved = f.journal();
+  const unsigned = f.state.simulatedMessages.filter(message => !message.signed), signed = f.state.simulatedMessages.filter(message => message.signed);
+  assert.equal(unsigned.length, 3); assert.equal(signed.length, 3);
+  assert(unsigned.every(message => message.blockhash === unsigned[0].blockhash));
+  assert.notEqual(unsigned[0].blockhash, saved.prepared.blockhash);
+  assert(signed.every(message => message.blockhash === saved.prepared.blockhash));
+  assert.deepEqual(signed.map(message => message.message), saved.prepared.messagesBase64);
+  assert.deepEqual(f.state.config?.messagesBase64, saved.prepared.messagesBase64);
+  assert(!JSON.stringify(saved.prepared).includes(unsigned[0].blockhash));
+  const unsignedDone = f.state.progress.findIndex(event => event.phase === 'unsigned-simulation' && event.status === 'ok');
+  const finalHashStart = f.state.progress.findIndex(event => event.phase === 'blockhash' && event.status === 'started');
+  assert(finalHashStart > unsignedDone);
+  assert.deepEqual(f.state.blockhashRequests, ['finalized', { commitment: 'finalized', minContextSlot: 100 }]);
+  const originalSigned = saved.signed, blockhashReads = f.state.blockhashReads;
+  await f.run();
+  assert.equal(f.state.blockhashReads, blockhashReads); assert.deepEqual(f.journal().signed, originalSigned);
+});
+
+test('the final blockhash must include every unsigned simulation context', async t => {
+  for (const stale of [false, true]) {
+    const f = fixture(t); let simulation = 0;
+    const originalSimulation = f.options.connection.simulateTransaction;
+    f.options.connection.simulateTransaction = (async (transaction: VersionedTransaction, options: { sigVerify: boolean; minContextSlot: number }) => {
+      const response = await originalSimulation(transaction, options);
+      return { ...response, context: { slot: options.sigVerify ? options.minContextSlot : 101 + simulation++ } };
+    }) as Connection['simulateTransaction'];
+    const originalBlockhash = f.options.connection.getLatestBlockhashAndContext;
+    f.options.connection.getLatestBlockhashAndContext = async options => {
+      const response = await originalBlockhash(options);
+      return { ...response, context: { slot: f.state.blockhashReads === 1 ? 100 : stale ? 102 : 103 } };
+    };
+    if (stale) {
+      await assert.rejects(f.run(), /predates unsigned simulation/);
+      assert.equal(f.state.uploads, 0); assert.equal(f.state.sends.length, 0); assert.equal(existsSync(f.journalPath), false);
+    } else {
+      await f.run(); assert.equal(f.journal().prepared.slot, 103);
+    }
+    assert.deepEqual(f.state.blockhashRequests[1], { commitment: 'finalized', minContextSlot: 103 });
+  }
 });

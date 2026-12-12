@@ -131,6 +131,7 @@ async function simulate(operation: WorkerTransactionOperation, connection: Conne
   await operation.validateSimulation(result.value);
   const fee = (await connection.getFeeForMessage(transaction.message, 'finalized')).value;
   assert(Number.isSafeInteger(fee) && fee! >= 0 && fee! <= (operation.maxFeeLamports ?? 10_000), 'Batch transaction fee exceeds its limit or is unavailable');
+  return result.context.slot;
 }
 
 export function runWorkerTransactionBatch(options: WorkerTransactionBatchOptions & { recoverOnly: true }, dependencies?: Dependencies): Promise<Recovered>;
@@ -236,12 +237,16 @@ export async function runWorkerTransactionBatch(options: WorkerTransactionBatchO
       assert(snapshot.durableObjects || snapshot.latestDurableObjects, 'Batch signing requires the existing Durable Object remote-preview transport');
       await phase('preparation-readiness', beforeBatch);
       await phase('unsigned-preflight', () => concurrent(operations, operation => operation.preflight(connection)));
-      const block = await phase('blockhash', () => connection.getLatestBlockhashAndContext('finalized'));
-      assert(Number.isSafeInteger(block.context.slot) && block.context.slot >= 0 && Number.isSafeInteger(block.value.lastValidBlockHeight) && block.value.lastValidBlockHeight > 0);
+      const draft = await phase('draft-blockhash', () => connection.getLatestBlockhashAndContext('finalized'));
+      assert(Number.isSafeInteger(draft.context.slot) && draft.context.slot >= 0 && Number.isSafeInteger(draft.value.lastValidBlockHeight) && draft.value.lastValidBlockHeight > 0);
+      const draftTransactions = operations.map(operation => buildTransaction(authority, operation.instructions, draft.value.blockhash));
+      const simulationSlots = await phase('unsigned-simulation', () => concurrent(operations, (operation, index) => simulate(operation, connection, draftTransactions[index], draft.context.slot, false)));
+      const minContextSlot = Math.max(draft.context.slot, ...simulationSlots);
+      const block = await phase('blockhash', () => connection.getLatestBlockhashAndContext({ commitment: 'finalized', minContextSlot }));
+      assert(Number.isSafeInteger(block.context.slot) && block.context.slot >= minContextSlot && Number.isSafeInteger(block.value.lastValidBlockHeight) && block.value.lastValidBlockHeight > 0, 'Final batch blockhash context predates unsigned simulation');
       const transactions = operations.map(operation => buildTransaction(authority, operation.instructions, block.value.blockhash));
       const messagesBase64 = transactions.map(transaction => Buffer.from(transaction.message.serialize()).toString('base64'));
       assert.equal(new Set(messagesBase64).size, messagesBase64.length, 'Batch messages must be distinct');
-      await phase('unsigned-simulation', () => concurrent(operations, (operation, index) => simulate(operation, connection, transactions[index], block.context.slot, false)));
       const manifestSha256 = workerBatchManifestSha256(messagesBase64), bearer = randomBytes(32).toString('hex'), expiresAt = Date.now() + 120_000;
       const bundle = await phase('signer-bundle', () => (dependencies.bundle ?? signerBundle)({ messagesBase64, authority, signerBinding, tokenHash: hash(bearer), expiresAt }));
       journal = { version: 1, kind: 'batch', operationId: id, intentHash, attemptId: randomUUID(), target, signerBinding, signerTransport: 'remote-preview', snapshot,
