@@ -42,8 +42,9 @@ function fixture(t: TestContext, legacy = false) {
       return { context: { slot: options.minContextSlot }, value: { err: null, logs: [], unitsConsumed: 500, accounts: [] } };
     },
     getFeeForMessage: async () => ({ value: 5000 }),
-    getSignatureStatuses: async () => ({ value: [state.confirmed ? { err: null, confirmationStatus: 'finalized', slot: 110 } : null] }),
+    getSignatureStatuses: async () => ({ context: { slot: 260 }, value: [state.confirmed ? { err: null, confirmationStatus: 'finalized', slot: 110 } : null] }),
     getBlockHeight: async () => state.blockHeight,
+    getEpochInfo: async () => ({ absoluteSlot: 250, blockHeight: state.blockHeight }),
     sendRawTransaction: async (bytes: Uint8Array) => {
       const saved = journal();
       assert.equal(Buffer.from(bytes).toString('base64'), saved.signed?.transactionBase64);
@@ -243,6 +244,16 @@ test('a lost broadcast is verified even when a retry is cancelled, fails readine
     assert.equal(f.journal().finalized?.slot, 110);
     assert.deepEqual(f.state.events.slice(-3), ['verify', 'remove', 'removed']);
   }
+});
+
+test('stale follow-up history cannot turn a permanent rejection into a retry', async t => {
+  const f = fixture(t), rpc = f.dependencies.connection;
+  let sends = 0;
+  rpc.sendRawTransaction = async () => { sends++; throw new Error('Permanent rejection'); };
+  rpc.getSignatureStatuses = async () => ({ context: { slot: sends ? 99 : 110 }, value: [null] });
+  await assert.rejects(f.run(true), /Permanent rejection/);
+  assert.equal(sends, 1);
+  assert.equal(f.journal().cleanup?.absent, true);
 });
 
 test('a signed block height outage reports a pending submission and resumes the same signature', async t => {
@@ -761,6 +772,58 @@ test('read-only verification rejects corrupted signatures and unconfirmed record
   assert.deepEqual(f.state.events, []);
 });
 
+test('all verification modes reject transaction details that conflict with the signed operation or saved finality', async t => {
+  for (const savedBy of ['operation', 'recovery']) {
+    const f = fixture(t), connection = f.dependencies.connection;
+    const recover = () => runWorkerTransaction(f.operation, { root: f.root, write: true, recoverOnly: true }, f.dependencies);
+    if (savedBy === 'operation') await f.run(true);
+    else {
+      f.state.failVerify = true;
+      await assert.rejects(f.run(true), /Final verification unavailable/);
+      assert.equal((await recover()).outcome.status, 'finalized');
+      f.state.failVerify = false;
+    }
+    const original = f.journal();
+    const details = await connection.getTransaction(f.state.signature, { maxSupportedTransactionVersion: 0 });
+    assert.ok(details?.meta);
+    const otherMessage = new TransactionMessage({
+      payerKey: f.payer.publicKey, recentBlockhash: original.prepared.blockhash, instructions: [],
+    }).compileToV0Message();
+    f.state.events.length = 0;
+    for (const changed of [
+      { ...details, slot: details.slot - 1 },
+      { ...details, transaction: { ...details.transaction, signatures: ['different'] } },
+      { ...details, transaction: { ...details.transaction, message: otherMessage } },
+      { ...details, meta: { ...details.meta, err: 'AccountInUse' } },
+      { ...details, meta: { ...details.meta, fee: 5001 } },
+    ]) {
+      connection.getTransaction = (async () => changed) as Connection['getTransaction'];
+      for (const write of [false, true]) await assert.rejects(f.run(write), /incomplete or inconsistent/);
+      assert.equal((await recover()).outcome.status, 'unknown');
+      assert.deepEqual(f.journal().finalized, original.finalized);
+      if (savedBy === 'recovery') assert.deepEqual(f.journal().recovery, original.recovery);
+    }
+    assert.deepEqual(f.state.events, []);
+    assert.equal(f.state.sends, 1);
+  }
+});
+
+test('unverified fees cannot exceed the approved cap or enter the finality record', async t => {
+  const f = fixture(t), connection = f.dependencies.connection;
+  f.operation.maxFeeLamports = 5000;
+  const details = connection.getTransaction.bind(connection);
+  connection.getTransaction = (async (...args: Parameters<Connection['getTransaction']>) => {
+    const result = await details(...args);
+    return result ? { ...result, meta: { ...result.meta!, fee: 5001 } } : null;
+  }) as Connection['getTransaction'];
+  await assert.rejects(f.run(true), /incomplete or inconsistent/);
+  const recovered = await runWorkerTransaction(f.operation, { root: f.root, write: true, recoverOnly: true }, f.dependencies);
+  assert.equal(recovered.outcome.status, 'unknown');
+  assert.equal(f.journal().finalized, undefined);
+  assert.equal(f.state.events.includes('verify'), false);
+  assert.equal(existsSync(f.receiptPath), false);
+});
+
 test('expired signed pending transaction is preserved without a fresh upload, blockhash, or send', async t => {
   const f = fixture(t);
   f.state.failBroadcast = true;
@@ -899,6 +962,29 @@ test('missing or malformed RPC history cannot downgrade recorded finality to exp
   }
 });
 
+test('expiry requires a missing status at or after the finalized block height observation', async t => {
+  const f = fixture(t), connection = f.dependencies.connection;
+  f.state.failBroadcast = true;
+  await assert.rejects(f.run(true), WorkerSubmissionPending);
+  f.state.blockHeight = 201;
+  const recover = () => runWorkerTransaction(f.operation, { root: f.root, write: true, recoverOnly: true }, f.dependencies);
+  const saved = f.journal();
+  writeFileSync(f.journalPath, JSON.stringify({ ...saved, prepared: { ...saved.prepared, lastValidBlockHeight: undefined } }));
+  assert.equal((await recover()).outcome.status, 'unknown');
+  writeFileSync(f.journalPath, JSON.stringify(saved));
+  for (const [first, second, expected] of [[99, 260, 'unknown'], [201, 249, 'unknown'], [201, 250, 'expired']] as const) {
+    let reads = 0;
+    connection.getSignatureStatuses = async () => ({ context: { slot: reads++ === 0 ? first : second }, value: [null] });
+    assert.equal((await recover()).outcome.status, expected);
+  }
+  let reads = 0;
+  connection.getSignatureStatuses = async () => ++reads === 1 ? { context: { slot: 201 }, value: [null] } : {
+    context: { slot: 250 }, value: [{ slot: 110, confirmationStatus: 'finalized', confirmations: null, err: null }],
+  };
+  assert.equal((await recover()).outcome.status, 'finalized');
+  assert.equal(f.state.sends, 3);
+});
+
 test('recovery-only classifies pending, failed and expired messages without rebroadcast', async t => {
   for (const outcome of ['pending', 'failed', 'expired', 'unknown'] as const) {
     const f = fixture(t);
@@ -907,7 +993,7 @@ test('recovery-only classifies pending, failed and expired messages without rebr
     f.state.failCleanup = false; f.state.events.length = 0;
     const details = f.dependencies.connection.getTransaction.bind(f.dependencies.connection);
     const failed = { InstructionError: [0, { Custom: 9 }] };
-    f.dependencies.connection.getSignatureStatuses = async () => ({ context: { slot: 111 }, value: [
+    f.dependencies.connection.getSignatureStatuses = async () => ({ context: { slot: 260 }, value: [
       outcome === 'expired' || outcome === 'unknown' ? null : {
         slot: 110, confirmations: outcome === 'pending' ? 1 : null,
         confirmationStatus: outcome === 'pending' ? 'confirmed' as const : 'finalized' as const,

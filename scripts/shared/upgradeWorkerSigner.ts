@@ -41,6 +41,10 @@ function integer(value: number, label: string): number {
   assert(Number.isSafeInteger(value) && value >= 0, `Invalid ${label}`);
   return value;
 }
+function bufferRent(value: number): number {
+  assert(Number.isSafeInteger(value) && value > 0, 'Invalid Worker upgrade buffer rent');
+  return value;
+}
 function emptySystemAccount(account: ChainAccount): boolean {
   return account === null || (!account.executable && account.owner.equals(SystemProgram.programId) && account.data.length === 0);
 }
@@ -155,8 +159,9 @@ async function runUpgradeAttempt(options: WorkerSignedUpgradeOptions, dependenci
     assert(/^[a-f0-9]{64}$/.test(value.before.payloadSha256));
     assertProgramBinaryFitsProgramData({ programId: intent.programId, binaryBytes: binary.length, programDataBytes: value.before.payloadBytes });
     if (value.expectedPayloadBytes !== undefined) assert(value.expectedPayloadBytes === value.before.payloadBytes || value.expectedPayloadBytes === binary.length, 'Recorded Worker upgrade payload size is outside the reviewed scope');
-    integer(value.costs.bufferRentLamports, 'recorded buffer rent'); integer(value.costs.estimatedFeesLamports, 'recorded fee estimate');
-    assert(value.creation.fundingLamports <= value.costs.bufferRentLamports && value.costs.bufferFundingLamports === value.creation.fundingLamports, 'Recorded buffer funding exceeds its budget');
+    integer(value.costs.estimatedFeesLamports, 'recorded fee estimate');
+    if (!options.recoverOnly) assert(value.creation.fundingLamports <= bufferRent(value.costs.bufferRentLamports), 'Recorded buffer funding exceeds its budget');
+    assert.equal(value.costs.bufferFundingLamports, value.creation.fundingLamports, 'Recorded buffer funding differs');
     assert(value.creation.kind !== 'observed' || value.creation.fundingLamports === 0, 'Observed buffers cannot require creation funding');
     assert.equal(value.costs.maxFeesLamports, fullFeeCap, 'Recorded Worker upgrade fee budget differs');
     return value;
@@ -302,15 +307,30 @@ async function runUpgradeAttempt(options: WorkerSignedUpgradeOptions, dependenci
   const description = (costs: Costs, writeTransactions: number, batchCount: number) => ({
     programId: intent.programId, buffer: intent.buffer, elfSha256: intent.elfSha256, elfBytes: binary.length, writeTransactions, batches: batchCount, costs,
   });
-  const remainingWrites = (batch: typeof batches[number], account: ChainAccount) => {
-    if (!journal || !hasChild(batch.id)) return batch.chunks.every(chunk => matchesChunk(account, chunk)) ? 0 : batch.chunks.length;
+  const readUploadBuffer = () => {
+    const receipts = Object.values(journal?.transactions ?? {});
+    return readBuffer(Math.max(0, ...receipts.map(receipt => integer(receipt.finalizedSlot, 'recorded finalization slot'))));
+  };
+  const batchProgress = (batch: typeof batches[number], account: ChainAccount) => {
+    if (!journal || !hasChild(batch.id)) {
+      assert(!batch.chunks.some(chunk => journal?.transactions[chunk.id]), 'Missing finalized Worker upload batch journal');
+      const complete = batch.chunks.every(chunk => matchesChunk(account, chunk));
+      return { complete, remaining: complete ? 0 : batch.chunks.length };
+    }
     const saved = JSON.parse(readFileSync(childPath(batch.id), 'utf8')) as WorkerTransactionBatchJournal;
     assert(saved.version === 1 && saved.kind === 'batch' && saved.operationId === batch.id && saved.finalized, 'Worker upload batch journal differs');
-    return batch.chunks.filter(chunk => {
-      if (!saved.finalized[chunk.id]) return true;
+    let remaining = 0, complete = saved.cleanup?.expired === true;
+    for (const chunk of batch.chunks) {
+      const finalized = saved.finalized[chunk.id];
+      if (!finalized) { remaining++; continue; }
+      const recorded: TransactionReceipt | undefined = journal.transactions[chunk.id];
+      if (!recorded) { complete = false; continue; }
       assert(account && matchesChunk(account, chunk), 'Finalized Worker upload chunk differs');
-      return false;
-    }).length;
+      assert.deepEqual(recorded, finalized, 'Worker upload batch receipt differs');
+      assert(recorded.operationId === chunk.id && typeof recorded.signature === 'string' && recorded.signature &&
+        recorded.finalizedSlot > 0 && integer(recorded.feeLamports, 'recorded fee') <= MAX_FEE, 'Invalid Worker upload batch receipt');
+    }
+    return { complete: complete && remaining === 0, remaining };
   };
   const plan = async () => {
     const current = completedProgram ?? await readReadyProgram();
@@ -327,8 +347,8 @@ async function runUpgradeAttempt(options: WorkerSignedUpgradeOptions, dependenci
       const report = description({ bufferRentLamports: 0, bufferFundingLamports: 0, estimatedFeesLamports: 0, maxFeesLamports: 0 }, 0, 0);
       return { current, alreadyCurrent: true as const, report };
     }
-    const observed = await readBuffer();
-    const rent = journal?.costs.bufferRentLamports ?? integer(await connection.getMinimumBalanceForRentExemption(37 + binary.length, 'finalized'), 'buffer rent');
+    const observed = await readUploadBuffer();
+    const rent = journal?.costs.bufferRentLamports ?? bufferRent(await connection.getMinimumBalanceForRentExemption(37 + binary.length, 'finalized'));
     const needsCreation = emptySystemAccount(observed.value);
     const creation: UpgradeJournal['creation'] = journal?.creation ?? {
       kind: observed.value === null ? 'create' : needsCreation ? 'allocate' : 'observed',
@@ -340,7 +360,7 @@ async function runUpgradeAttempt(options: WorkerSignedUpgradeOptions, dependenci
       const snapshot = inspectBuffer(observed.value, observed.context.slot, rent);
       if (finalAttempt) assertResumeBufferComplete(snapshot, intent.elfSha256);
     }
-    const remaining = finalAttempt ? [] : batches.map(batch => remainingWrites(batch, needsCreation ? null : observed.value)).filter(count => count > 0);
+    const remaining = finalAttempt ? [] : batches.map(batch => batchProgress(batch, needsCreation ? null : observed.value).remaining).filter(count => count > 0);
     const writes = remaining.reduce((sum, count) => sum + count, 0);
     const block = await connection.getLatestBlockhash('finalized');
     const fee = async (operation: WorkerTransactionOperation) => {
@@ -391,16 +411,15 @@ async function runUpgradeAttempt(options: WorkerSignedUpgradeOptions, dependenci
           assert(result.mode === 'complete');
           journal.transactions[createId] = { operationId: createId, signature: result.signature, finalizedSlot: result.finalizedSlot, feeLamports: result.feeLamports }; persist();
         }
+        const observed = await readUploadBuffer();
+        inspectBuffer(observed.value, observed.context.slot);
         for (const batch of batches) {
-          const observed = await readBuffer(); inspectBuffer(observed.value, observed.context.slot);
-          const matching = batch.chunks.every(chunk => matchesChunk(observed.value, chunk));
-          if (!matching || hasChild(batch.id)) {
-            const result = await runBatch({ root, connection, id: batch.id, authority: intent.authority, ...writeBatch(batch), checkCancelled: options.checkCancelled });
-            assert(result.cleanupComplete, 'Worker upload batch cleanup is incomplete');
-            assert('results' in result, 'Worker upload batch did not establish finality');
-            for (const receipt of result.results) journal.transactions[receipt.operationId] = receipt;
-            persist();
-          }
+          if (batchProgress(batch, observed.value).complete) continue;
+          const result = await runBatch({ root, connection, id: batch.id, authority: intent.authority, ...writeBatch(batch), checkCancelled: options.checkCancelled });
+          assert(result.cleanupComplete, 'Worker upload batch cleanup is incomplete');
+          assert('results' in result, 'Worker upload batch did not establish finality');
+          for (const receipt of result.results) journal.transactions[receipt.operationId] = receipt;
+          persist();
         }
       }
       const result = await runTransaction(upgrade, { root, write: true, checkCancelled: options.checkCancelled }, { connection });

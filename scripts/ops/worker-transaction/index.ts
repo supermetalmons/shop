@@ -5,10 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual, parseEnv } from 'node:util';
 import { build } from 'esbuild';
 import { readApiIdentity } from '../../shared/workerConfig.ts';
-import { PublicKey, SolanaJSONRPCError, TransactionInstruction, VersionedTransaction, type Connection, type SimulatedTransactionResponse } from '@solana/web3.js';
+import { PublicKey, SolanaJSONRPCError, TransactionInstruction, VersionedTransaction, type Connection, type SignatureStatus, type SimulatedTransactionResponse } from '@solana/web3.js';
 import bs58 from 'bs58';
 import { createScriptSolanaConnection } from '../../shared/solanaRpcEnvironment.ts';
-import { SolanaRpcUnavailable, isTransientSolanaRpcCode } from '../../shared/solanaRpcTransport.ts';
+import { SolanaRpcUnavailable, isTransientSolanaRpcCode, isTransientTransactionError } from '../../shared/solanaRpcTransport.ts';
 import { operationPathCandidates, prepareOperationPath, resolveOperationPath } from '../../shared/operationLocations.ts';
 import { writeDurableFile } from '../../shared/durableFile.ts';
 import { createWorkerVersionClient, type WorkerSnapshot, type TemporaryWorkerVersion, type SourceRestoration } from './cloudflare.ts';
@@ -147,7 +147,7 @@ function requireReservedOperationRecovery(operationId: string, journal: WorkerTr
   }
 }
 
-function assertNoPendingWorkerCleanup(root: string, operationId: string, target: NonNullable<WorkerTransactionOptions['cloudflare']>): void {
+export function assertNoPendingWorkerCleanup(root: string, operationId: string, target: NonNullable<WorkerTransactionOptions['cloudflare']>): void {
   const names = new Set(operationPathCandidates(root, 'worker-transactions').flatMap(directory =>
     existsSync(directory) ? readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name) : []));
   for (const name of names) {
@@ -161,8 +161,7 @@ function assertNoPendingWorkerCleanup(root: string, operationId: string, target:
       throw new Error(`Invalid Worker cleanup journal ${file}; preserve it for inspection.`);
     }
     if (pending.target.accountId.toLowerCase() === target.accountId.toLowerCase() && pending.target.workerName === target.workerName &&
-      !(pending.cleanup && (('absent' in pending.cleanup && pending.cleanup.absent === true) ||
-        ('expired' in pending.cleanup && pending.cleanup.expired === true))) &&
+      pending.cleanup?.absent !== true && pending.cleanup?.expired !== true &&
       (pending.uploadStarted !== false || pending.workerVersion || pending.signed || pending.restoration?.started)) {
       throw new Error(`Operation ${name} has unresolved Worker cleanup. Resume that operation before starting another for ${target.workerName}.`);
     }
@@ -183,7 +182,7 @@ class TransientSubmissionError extends Error {}
 
 export class WorkerSubmissionPending extends TransientSubmissionError {
   constructor() {
-    super('RPC unavailable for a signed transaction. Retry the same operation promptly to reuse its recorded signature before expiry.');
+    super('Signed transaction unresolved. Inspect the recorded signature before resuming the same operation.');
   }
 }
 
@@ -193,7 +192,7 @@ export async function simulateWorkerTransaction(operation: WorkerTransactionOper
   });
   const err = result.value.err;
   if (err !== null || !Number.isSafeInteger(result.context.slot) || result.context.slot < slot) {
-    const Failure = err === 'BlockhashNotFound' || err === 'AccountInUse' || err === 'AlreadyProcessed' ? TransientSubmissionError : Error;
+    const Failure = isTransientTransactionError(err) ? TransientSubmissionError : Error;
     throw new Failure(`Transaction simulation rejected: ${JSON.stringify({ operationId: operation.id, signed, minContextSlot: slot,
       contextSlot: result.context.slot, err: (JSON.stringify(err) ?? '').length <= 1024 ? err : 'oversized RPC transaction error' })}`);
   }
@@ -209,16 +208,25 @@ export function isPendingRpcError(error: unknown): boolean {
     (error instanceof SolanaJSONRPCError && isTransientSolanaRpcCode(error.code));
 }
 
-export function isTransientSubmissionError(error: unknown): boolean {
+function isTransientSubmissionError(error: unknown): boolean {
   if (error instanceof AggregateError) return error.errors.length > 0 && error.errors.every(isTransientSubmissionError);
   return error instanceof TransientSubmissionError || isPendingRpcError(error);
 }
 
-export async function retrySignedSubmission(submit: (retry: boolean) => Promise<boolean>, wait: (ms: number) => Promise<void>) {
+export async function reconcileSubmission(failure: unknown, verify: () => Promise<void>) {
+  const stopped = failure && !isTransientSubmissionError(failure);
+  try { await verify(); }
+  catch (error) { throw stopped ? failure : error; }
+  if (stopped) throw failure;
+}
+
+export async function retrySignedSubmission(submit: (retry: boolean) => Promise<boolean | 'expired'>, wait: (ms: number) => Promise<void>) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     if (attempt > 1) await wait(1000);
-    try { if (await submit(attempt > 1)) return; }
-    catch (error) {
+    try {
+      const result = await submit(attempt > 1);
+      if (result) return result;
+    } catch (error) {
       if (attempt === 3 || !isTransientSubmissionError(error)) throw error;
     }
   }
@@ -260,11 +268,25 @@ async function cleanupWorkerTransaction(client: Client, journal: WorkerTransacti
   persist();
 }
 
-export async function readSignatureStatuses(connection: Connection, signatures: string[], minSlot: number) {
-  const { value } = await connection.getSignatureStatuses(signatures, { searchTransactionHistory: true });
+type Lifetime = Pick<Prepared, 'slot' | 'lastValidBlockHeight'>;
+
+export async function readSignatureStatuses(connection: Connection, signatures: string[], prepared: Lifetime, phase?: 'expired') {
+  const { slot, lastValidBlockHeight } = prepared;
+  if (!Number.isSafeInteger(slot) || slot < 0 || !Number.isSafeInteger(lastValidBlockHeight) || lastValidBlockHeight <= 0) {
+    throw new Error('Invalid recorded transaction lifetime.');
+  }
+  let minContextSlot = slot;
+  if (phase === 'expired') {
+    const epoch = await connection.getEpochInfo({ commitment: 'finalized', minContextSlot });
+    if (!Number.isSafeInteger(epoch.absoluteSlot) || epoch.absoluteSlot < slot || !Number.isSafeInteger(epoch.blockHeight) ||
+      epoch.blockHeight === undefined || epoch.blockHeight <= lastValidBlockHeight) throw new SolanaRpcUnavailable('Transaction expiry is not confirmed.');
+    minContextSlot = epoch.absoluteSlot;
+  }
+  const { context, value } = await connection.getSignatureStatuses(signatures, { searchTransactionHistory: true });
   if (!Array.isArray(value) || value.length !== signatures.length) throw new Error('Incomplete transaction status response.');
+  if (!Number.isSafeInteger(context?.slot) || context.slot < minContextSlot) throw new SolanaRpcUnavailable('Stale transaction status response.');
   for (const status of value) {
-    if (status !== null && (!Number.isSafeInteger(status?.slot) || status.slot < minSlot ||
+    if (status !== null && (!Number.isSafeInteger(status?.slot) || status.slot < slot || status.slot > context.slot ||
       !['processed', 'confirmed', 'finalized'].includes(status.confirmationStatus ?? '') ||
       !(status.err === null || typeof status.err === 'string' || typeof status.err === 'object'))) {
       throw new Error('Invalid transaction status response.');
@@ -273,101 +295,104 @@ export async function readSignatureStatuses(connection: Connection, signatures: 
   return value;
 }
 
+export async function isBlockhashLive(connection: Connection, prepared: Lifetime) {
+  const height = await connection.getBlockHeight('finalized');
+  if (!Number.isSafeInteger(height) || height < 0) throw new Error('Invalid finalized block height.');
+  return height <= prepared.lastValidBlockHeight;
+}
+
 function recordedFinality(journal: WorkerTransactionJournal) {
   return journal.finalized ?? (journal.recovery?.status === 'finalized' || journal.recovery?.status === 'failed' ? journal.recovery : undefined);
 }
 
-async function settleWorkerTransaction(operation: WorkerTransactionOperation, connection: Connection, journal: WorkerTransactionJournal,
-  persist: () => void, checkCancelled: () => void, wait = (milliseconds: number) => new Promise<void>(resolve => setTimeout(resolve, milliseconds))) {
+function recordedTransaction(operation: WorkerTransactionOperation, connection: Connection, journal: WorkerTransactionJournal) {
   if (!journal.signed) throw new Error('No signed transaction is recorded.');
+  const { signature } = journal.signed;
   const expected = buildTransaction(operation.authority, operation.instructions, journal.prepared.blockhash).message.serialize();
   const transaction = VersionedTransaction.deserialize(Buffer.from(journal.signed.transactionBase64, 'base64'));
-  if (assertSignedTransaction(transaction, expected, operation.authority) !== journal.signed.signature) throw new Error('Recorded transaction identity mismatch.');
-  const status = async () => (await readSignatureStatuses(connection, [journal.signed!.signature], journal.prepared.slot))[0];
-  const live = async () => {
-    const height = await connection.getBlockHeight('finalized');
-    if (!Number.isSafeInteger(height) || height < 0) throw new Error('Invalid finalized block height.');
-    return height <= journal.prepared.lastValidBlockHeight;
+  if (assertSignedTransaction(transaction, expected, operation.authority) !== signature) throw new Error('Recorded transaction identity mismatch.');
+  const prior = recordedFinality(journal);
+  const status = async (phase?: 'expired') => {
+    const [observed] = await readSignatureStatuses(connection, [signature], journal.prepared, phase);
+    if (prior && (observed?.confirmationStatus !== 'finalized' || observed.slot !== prior.slot)) {
+      throw new Error('Recorded finalization is not confirmed.');
+    }
+    return observed;
   };
+  const verifyDetails = async (observed: SignatureStatus) => {
+    const details = await connection.getTransaction(signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 });
+    if (!details?.meta || details.slot !== observed.slot || details.transaction.signatures.length !== 1 ||
+      details.transaction.signatures[0] !== signature || !Buffer.from(details.transaction.message.serialize()).equals(Buffer.from(expected)) ||
+      !isDeepStrictEqual(details.meta.err, observed.err) || !Number.isSafeInteger(details.meta.fee) || details.meta.fee < 0 ||
+      details.meta.fee > (operation.maxFeeLamports ?? 10_000) ||
+      (prior && (prior.feeLamports !== details.meta.fee || Boolean(details.meta.err) !== ('status' in prior && prior.status === 'failed')))) {
+      throw new Error('Recorded transaction details are incomplete or inconsistent.');
+    }
+    return { slot: observed.slot, feeLamports: details.meta.fee };
+  };
+  return { signature, transaction, status, verifyDetails };
+}
+
+async function settleWorkerTransaction(operation: WorkerTransactionOperation, connection: Connection, journal: WorkerTransactionJournal,
+  persist: () => void, checkCancelled: () => void, wait = (milliseconds: number) => new Promise<void>(resolve => setTimeout(resolve, milliseconds))) {
+  const { signature, transaction, status, verifyDetails } = recordedTransaction(operation, connection, journal);
   let observed = await status();
   let dispatched = false;
   let submissionFailure: unknown;
   try {
-    await retrySignedSubmission(async retry => {
+    const result = await retrySignedSubmission(async retry => {
       if (retry) observed = await status();
       if (observed) return true;
-      if (recordedFinality(journal)) throw new Error('Recorded finalization is not confirmed.');
-      if (!await live()) {
-        observed = await status();
-        if (observed) return true;
-        throw new Error('Recorded transaction expired without confirmation. Inspect its signature and chain state before retiring this journal; no new transaction was created.');
-      }
+      if (!await isBlockhashLive(connection, journal.prepared)) return 'expired';
       await operation.preflight(connection);
       await simulateWorkerTransaction(operation, connection, transaction, journal.prepared.slot, true);
-      if (!await live()) throw new Error('Recorded transaction expired before submission.');
+      if (!await isBlockhashLive(connection, journal.prepared)) return 'expired';
       checkCancelled();
       dispatched = true;
-      return submitSignedTransaction(connection, transaction, journal.signed!.signature);
+      return submitSignedTransaction(connection, transaction, signature);
     }, wait);
+    if (result === 'expired') {
+      observed = await status('expired');
+      if (!observed) throw new Error('Recorded transaction expired without confirmation. Inspect its signature before proceeding.');
+    }
   } catch (error) {
     if (!dispatched) throw error;
     submissionFailure = error;
   }
-  for (let attempt = 0; attempt < 60 && !observed?.err && observed?.confirmationStatus !== 'finalized'; attempt++) {
-    await wait(1000);
-    observed = await status();
-    if (!observed && isPendingRpcError(submissionFailure)) break;
-  }
-  if (observed?.err) throw new Error('Recorded transaction failed on-chain. Preserve its journal for inspection.');
-  if (observed?.confirmationStatus !== 'finalized') {
-    throw submissionFailure ?? new Error('Finalization is not established. Preserve the journal and retry the same operation.');
-  }
-  await operation.verify(connection, observed.slot);
-  const details = await connection.getTransaction(journal.signed.signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 });
-  if (!details?.meta || details.meta.err) throw new Error('Finalized transaction details are unavailable.');
-  journal.finalized = { slot: observed.slot, feeLamports: details.meta.fee };
-  persist();
-  if (submissionFailure && !isTransientSubmissionError(submissionFailure)) throw submissionFailure;
+  await reconcileSubmission(submissionFailure, async () => {
+    for (let attempt = 0; attempt < 60 && !observed?.err && observed?.confirmationStatus !== 'finalized'; attempt++) {
+      await wait(1000);
+      observed = await status();
+      if (!observed && isPendingRpcError(submissionFailure)) break;
+    }
+    if (observed?.err) throw new Error('Recorded transaction failed on-chain. Preserve its journal for inspection.');
+    if (observed?.confirmationStatus !== 'finalized') {
+      throw submissionFailure ?? new Error('Finalization is not established. Preserve the journal and retry the same operation.');
+    }
+    const finalized = await verifyDetails(observed);
+    await operation.verify(connection, observed.slot);
+    journal.finalized = finalized;
+    persist();
+  });
 }
 
 async function inspectRecordedOutcome(operation: WorkerTransactionOperation, connection: Connection, journal: WorkerTransactionJournal): Promise<RecoveryOutcome> {
   const checkedAt = new Date().toISOString();
   if (!journal.signed) return { status: 'unsigned', checkedAt };
-  const signature = journal.signed.signature;
-  const expected = buildTransaction(operation.authority, operation.instructions, journal.prepared.blockhash).message.serialize();
-  const transaction = VersionedTransaction.deserialize(Buffer.from(journal.signed.transactionBase64, 'base64'));
-  if (assertSignedTransaction(transaction, expected, operation.authority) !== signature) throw new Error('Recorded transaction identity mismatch.');
+  const { signature, status, verifyDetails } = recordedTransaction(operation, connection, journal);
   try {
     if (await connection.getGenesisHash() !== GENESIS[operation.cluster]) throw new Error('RPC cluster mismatch.');
-    const prior = recordedFinality(journal);
-    const status = async () => (await readSignatureStatuses(connection, [signature], journal.prepared.slot))[0];
-    let observed = await status();
-    if (prior && (observed?.confirmationStatus !== 'finalized' || observed.slot !== prior.slot)) return { status: 'unknown', checkedAt, signature };
-    if (!observed) {
-      const height = await connection.getBlockHeight('finalized');
-      if (!Number.isSafeInteger(height) || height < 0) throw new Error('Invalid finalized block height.');
-      if (height > journal.prepared.lastValidBlockHeight) {
-        observed = await status();
-        if (!observed) return { status: 'expired', checkedAt, signature };
-      }
-    }
-    if (!observed) return { status: 'unknown', checkedAt, signature };
+    const observed = await status() ?? await status('expired');
+    if (!observed) return { status: 'expired', checkedAt, signature };
     if (observed.confirmationStatus !== 'finalized') return { status: 'pending', checkedAt, signature };
-    const details = await connection.getTransaction(signature, { commitment: 'finalized', maxSupportedTransactionVersion: 0 });
-    if (!details?.meta || details.slot !== observed.slot || details.transaction.signatures[0] !== signature ||
-      !Buffer.from(details.transaction.message.serialize()).equals(Buffer.from(expected)) ||
-      !isDeepStrictEqual(details.meta.err, observed.err) || !Number.isSafeInteger(details.meta.fee) || details.meta.fee < 0 ||
-      (prior && (prior.feeLamports !== details.meta.fee || Boolean(details.meta.err) !== ('status' in prior && prior.status === 'failed')))) {
-      throw new Error('Recorded transaction details are incomplete or inconsistent.');
-    }
-    return { status: details.meta.err ? 'failed' : 'finalized', checkedAt, signature, slot: details.slot, feeLamports: details.meta.fee };
+    return { status: observed.err ? 'failed' : 'finalized', checkedAt, signature, ...await verifyDetails(observed) };
   } catch {
     return { status: 'unknown', checkedAt, signature };
   }
 }
 
-async function runWorkerTransactionInternal(operation: WorkerTransactionOperation, options: WorkerTransactionOptions = {}, dependencies: Dependencies = {}) {
-  operation = {
+export function snapshotOperation(operation: WorkerTransactionOperation): WorkerTransactionOperation {
+  return {
     ...operation,
     instructions: operation.instructions.map(instruction => new TransactionInstruction({
       programId: new PublicKey(instruction.programId.toBytes()),
@@ -379,6 +404,10 @@ async function runWorkerTransactionInternal(operation: WorkerTransactionOperatio
     validateSimulation: operation.validateSimulation.bind(operation),
     verify: operation.verify.bind(operation),
   };
+}
+
+async function runWorkerTransactionInternal(operation: WorkerTransactionOperation, options: WorkerTransactionOptions = {}, dependencies: Dependencies = {}) {
+  operation = snapshotOperation(operation);
   options = { ...options, ...(options.cloudflare ? { cloudflare: { ...options.cloudflare } } : {}) };
   if (options.recoverOnly && !options.write) throw new Error('Recovery cleanup requires explicit write authorization.');
   const intent = operationIntent(operation);
@@ -394,15 +423,13 @@ async function runWorkerTransactionInternal(operation: WorkerTransactionOperatio
     const connection = connect();
     if (await connection.getGenesisHash() !== GENESIS[operation.cluster]) throw new Error('RPC cluster mismatch.');
     if (journal && journal.intentHash !== intentHash) throw new Error('Operation input differs from its recorded journal.');
-    if (journal?.finalized) {
-      if (!journal.signed) throw new Error('Finalized journal has no signed transaction.');
-      const transaction = VersionedTransaction.deserialize(Buffer.from(journal.signed.transactionBase64, 'base64'));
-      const expected = buildTransaction(operation.authority, operation.instructions, journal.prepared.blockhash).message.serialize();
-      if (assertSignedTransaction(transaction, expected, operation.authority) !== journal.signed.signature) throw new Error('Recorded transaction identity mismatch.');
-      const status = (await connection.getSignatureStatuses([journal.signed.signature], { searchTransactionHistory: true })).value[0];
-      if (status?.err || status?.confirmationStatus !== 'finalized' || status.slot !== journal.finalized.slot) throw new Error('Recorded finalization is not confirmed.');
-      await operation.verify(connection, status.slot);
-      return { mode: 'verified' as const, signature: journal.signed!.signature, ...journal.finalized, cleanupComplete: Boolean(journal.cleanup) };
+    if (journal && recordedFinality(journal)) {
+      const { signature, status, verifyDetails } = recordedTransaction(operation, connection, journal);
+      const observed = await status();
+      if (!observed || observed.err) throw new Error('Recorded finalization is not confirmed.');
+      const finalized = await verifyDetails(observed);
+      await operation.verify(connection, observed.slot);
+      return { mode: 'verified' as const, signature, ...finalized, cleanupComplete: Boolean(journal.cleanup) };
     }
     return { mode: 'preflight' as const, intent, ...(await prepare(operation, connection)).simulation, pendingAttempt: journal?.attemptId };
   }

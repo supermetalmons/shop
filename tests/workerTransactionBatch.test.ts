@@ -43,9 +43,10 @@ function fixture(t: TestContext, count = 3) {
       return { context: { slot: args.minContextSlot }, value: { err: null, logs: [], unitsConsumed: 500, accounts: [] } };
     },
     getFeeForMessage: async () => ({ value: state.fee }),
-    getSignatureStatuses: async (signatures: string[]) => ({ value: signatures.map(signature => state.confirmed.has(signature) || state.failed.has(signature)
+    getSignatureStatuses: async (signatures: string[]) => ({ context: { slot: 260 }, value: signatures.map(signature => state.confirmed.has(signature) || state.failed.has(signature)
       ? { confirmationStatus: 'finalized', slot: 110, err: state.failed.has(signature) ? { InstructionError: [0, 'Custom'] } : null } : null) }),
     getBlockHeight: async () => state.blockHeight,
+    getEpochInfo: async () => ({ absoluteSlot: 250, blockHeight: state.blockHeight }),
     sendRawTransaction: async (bytes: Uint8Array) => {
       const transaction = VersionedTransaction.deserialize(bytes), signature = bs58.encode(transaction.signatures[0]);
       const saved = journal(); assert.equal(saved.signed?.length, count);
@@ -278,7 +279,7 @@ test('a sustained signed simulation outage leaves time to resume the same batch 
     if (options.sigVerify) throw new SolanaRpcUnavailable('RPC offline');
     return simulate(transaction, options);
   }) as Connection['simulateTransaction'];
-  await assert.rejects(f.run(), /Retry the same operation/);
+  await assert.rejects(f.run(), WorkerSubmissionPending);
   const saved = f.journal();
   assert.equal(saved.cleanup, undefined);
   assert.equal(f.state.sends.length, 0);
@@ -293,7 +294,7 @@ test('a sustained signed simulation outage leaves time to resume the same batch 
 test('a status outage preserves a signed batch and permits verifying earlier completed batches', async t => {
   const f = fixture(t, 1), statuses = f.options.connection.getSignatureStatuses;
   f.options.connection.getSignatureStatuses = async () => { throw new SolanaRpcUnavailable('offline'); };
-  await assert.rejects(f.run(), /Retry the same operation/);
+  await assert.rejects(f.run(), WorkerSubmissionPending);
   const saved = f.journal();
   assert.equal(saved.cleanup, undefined);
   assert.equal(f.state.sends.length, 0);
@@ -457,6 +458,24 @@ test('expired or failed outcomes never create replacement messages or send again
     await assert.rejects(f.run(), outcome === 'expired' ? /expired/ : /failed/);
     assert.deepEqual(f.journal().signed, saved.signed); assert.equal(f.state.uploads, 1); assert.equal(f.state.sends.length, 3); assert.equal(f.state.blockhashReads, 2);
   }
+});
+
+test('stale post-expiry batch history stays unresolved until a fresh status arrives', async t => {
+  const f = fixture(t, 1), connection = f.options.connection;
+  f.state.land = false;
+  await assert.rejects(f.run(), /unknown/);
+  f.state.blockHeight = 201;
+  let heightReads = 0;
+  connection.getBlockHeight = async () => heightReads++ === 0 ? 201 : 198;
+  const statuses = connection.getSignatureStatuses;
+  connection.getSignatureStatuses = async () => ({ context: { slot: 249 }, value: [null] });
+  await assert.rejects(f.run(), WorkerSubmissionPending);
+  assert.equal(heightReads, 1);
+  connection.getSignatureStatuses = statuses;
+  f.state.confirmed.add(f.state.sends[0]);
+  assert.equal((await f.run()).results[0].finalizedSlot, 110);
+  assert.equal(f.state.sends.length, 1);
+  assert.equal(f.state.uploads, 1);
 });
 
 test('fee cap and non-DO targets stop before any upload', async t => {

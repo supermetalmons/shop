@@ -101,7 +101,8 @@ test('Worker connections preserve transient RPC codes through web3 transaction m
     payerKey: PublicKey.default, recentBlockhash: PublicKey.default.toBase58(), instructions: [],
   }).compileToV0Message());
   for (const [code, err, retryable] of [
-    [-32005, null, true], [-32002, 'AlreadyProcessed', true], [-32002, 'InvalidAccountIndex', false], [-32602, null, false],
+    [-32005, null, true], [-32002, 'AlreadyProcessed', true], [-32002, 'BlockhashNotFound', true],
+    [-32002, 'AccountInUse', true], [-32002, 'InvalidAccountIndex', false], [-32602, null, false],
   ] as const) {
     t.mock.method(globalThis, 'fetch', async (_input: unknown, init: RequestInit) => Response.json({
       jsonrpc: '2.0', id: JSON.parse(String(init.body)).id, error: { code, message: 'Provider error', data: { err } },

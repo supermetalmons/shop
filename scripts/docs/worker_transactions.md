@@ -108,10 +108,10 @@ verification, a transient retry error such as `AlreadyProcessed` no longer
 blocks completion. Cancellation and permanent failures still stop the operation
 and trigger signer cleanup.
 
-If a broadcast remains unacknowledged after three attempts, the runner checks
-status again before reporting a missing signature as pending. Retry the same
-operation promptly on a pending submission. The runner preserves the live
-preview for that retry and verifies expiry on completion or explicit cleanup.
+After three unacknowledged attempts, the runner checks status and stops.
+Keep the journal and inspect the signature before resuming the same operation.
+Once the blockhash expires, only status checks are allowed. Inconclusive
+history requires manual verification. Never sign a replacement automatically.
 Pass `retrySubmissions: false` to `createScriptSolanaConnection` when supplying
 a connection so the runner controls every broadcast attempt.
 

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { PublicKey, SystemProgram, type AccountInfo } from '@solana/web3.js';
 import bs58 from 'bs58';
+import { resolveScriptHeliusRpcUrl, resolveScriptSolanaRpcUrl, type ScriptSolanaRpcOptions } from './solanaRpcEnvironment.ts';
 import {
   SOLANA_LEGACY_RETIREMENT_SLOT,
   SOLANA_RETIRED_PROGRAMS,
@@ -15,6 +16,43 @@ export const UPGRADEABLE_LOADER = 'BPFLoaderUpgradeab1e11111111111111111111111';
 export const MPL_CORE = 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d';
 export const ACCOUNT_COMPRESSION = 'mcmt6YrQEMKw8Mw43FmpRLmf7BqRnFMKmAcbxE3xkAW';
 export const BUBBLEGUM = 'BGUMAp9Gq7iTEuizy4pqaxsTyUCBK68MDfK752saRPUY';
+
+export function createMainnetUriVerificationRpc({ env = process.env, root }: Pick<ScriptSolanaRpcOptions, 'env' | 'root'> = {}) {
+  const options = { cluster: 'mainnet-beta' as const, env, root };
+  const explicitUrl = env.MAINNET_RPC_URL?.trim();
+  const rpcUrl = resolveScriptSolanaRpcUrl({ ...options, explicitUrl });
+  const dasUrl = explicitUrl ? rpcUrl : resolveScriptHeliusRpcUrl(options);
+  let sequence = 0;
+
+  async function rpc<T>(method: string, params: unknown = []): Promise<T> {
+    const endpoint = method === 'searchAssets' ? dasUrl : rpcUrl;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        redirect: 'error',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: ++sequence, method, params }),
+      }).catch(() => { throw new Error(`${method}: RPC request failed`); });
+      const payload = response.ok
+        ? await response.json().catch(() => { throw new Error(`${method}: invalid RPC response`); }) as { result?: T; error?: { code?: number } }
+        : undefined;
+      if (response.ok && !payload?.error) return payload?.result as T;
+      const code = payload?.error?.code;
+      if (response.status !== 429 && response.status < 500 && code !== 429 && code !== -32005) {
+        throw new Error(`${method}: ${typeof code === 'number' ? `RPC error ${code}` : `HTTP ${response.status}`}`);
+      }
+      if (attempt === 7) throw new Error(`${method}: RPC retry limit exceeded`);
+      const retryAfter = Number(response.headers.get('retry-after'));
+      const delay = Number.isFinite(retryAfter) && retryAfter > 0
+        ? retryAfter * 1_000
+        : Math.min(6_000, 250 * 2 ** attempt) + Math.floor(Math.random() * 200);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+    throw new Error(`${method}: unreachable retry state`);
+  }
+
+  return { rpc, sanitizedRpc: new URL(rpcUrl).origin };
+}
 
 const CONFIG_DISCRIMINATOR = Buffer.from([62, 29, 116, 188, 219, 247, 48, 227]);
 const TREE_CONFIG_DISCRIMINATOR = Buffer.from([122, 245, 175, 248, 171, 34, 0, 207]);

@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { PublicKey } from '@solana/web3.js';
 import bs58 from 'bs58';
@@ -15,6 +18,7 @@ import {
   assertRetiredProgramState,
   assertRetirementTransaction,
   assertUpgradeTransaction,
+  createMainnetUriVerificationRpc,
   paginateDasAssets,
   scanInventory,
   sha256,
@@ -100,6 +104,56 @@ function asset(id: string, uri: string, options: { receipt?: boolean; burnt?: bo
     compression: options.receipt ? { tree: spec.receiptsTree } : undefined,
   };
 }
+
+test('URI verification keeps generic Solana overrides separate from Helius DAS', async t => {
+  const standard = 'https://rpc.example/standard-token';
+  const helius = 'https://mainnet.helius-rpc.com/?api-key=fixture-key';
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (endpoint: string, init: RequestInit) => {
+    calls.push(endpoint);
+    const { id, method } = JSON.parse(String(init.body));
+    return Response.json({ jsonrpc: '2.0', id, result: method });
+  });
+  for (const key of ['SOLANA_RPC_URL', 'SOLANA_MAINNET_RPC_URL', 'TWO_CONFIG_MAINNET_RPC_URL']) {
+    const { rpc, sanitizedRpc } = createMainnetUriVerificationRpc({
+      env: { [key]: standard, HELIUS_API_KEY: 'fixture-key', MAINNET_RPC_URL: ' ' },
+    });
+    assert.equal(sanitizedRpc, 'https://rpc.example');
+    assert.equal(await rpc('getGenesisHash'), 'getGenesisHash');
+    assert.equal(await rpc('searchAssets', { page: 1 }), 'searchAssets');
+    assert.equal(await rpc('getMultipleAccounts'), 'getMultipleAccounts');
+    assert.deepEqual(calls.splice(0), [standard, helius, standard]);
+  }
+});
+
+test('URI verification requires a DAS provider and honors checkout-local Helius configuration', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'uri-verifier-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { SOLANA_RPC_URL: 'https://rpc.example/' };
+  assert.throws(() => createMainnetUriVerificationRpc({ root, env }), /HELIUS_API_KEY/);
+  assert.doesNotThrow(() => createMainnetUriVerificationRpc({ root, env: { MAINNET_RPC_URL: 'https://das.example/' } }));
+  writeFileSync(path.join(root, '.env.local'), 'HELIUS_API_KEY=fixture-key\n');
+  t.mock.method(globalThis, 'fetch', async (endpoint: string) => Response.json({ result: endpoint }));
+  const { rpc } = createMainnetUriVerificationRpc({ root, env });
+  assert.equal(await rpc('searchAssets'), 'https://mainnet.helius-rpc.com/?api-key=fixture-key');
+});
+
+test('an explicit DAS-capable MAINNET_RPC_URL takes priority and keeps provider secrets out of errors and reports', async t => {
+  const custom = 'https://custom.example/private-path?api-key=custom-key';
+  const { rpc, sanitizedRpc } = createMainnetUriVerificationRpc({
+    env: { MAINNET_RPC_URL: custom, SOLANA_RPC_URL: 'https://rpc.example/', HELIUS_API_KEY: 'fixture-key' },
+  });
+  assert.equal(sanitizedRpc, 'https://custom.example');
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (endpoint: string) => {
+    calls.push(endpoint);
+    if (calls.length === 1) throw new Error(`Failed to reach ${endpoint}`);
+    return Response.json({ error: { code: -32601, message: `Unknown method at ${endpoint}` } });
+  });
+  await assert.rejects(rpc('getGenesisHash'), { message: 'getGenesisHash: RPC request failed' });
+  await assert.rejects(rpc('searchAssets'), { message: 'searchAssets: RPC error -32601' });
+  assert.deepEqual(calls, [custom, custom]);
+});
 
 test('DAS pagination ignores capped totals and deduplicates identical assets', async () => {
   const first = asset('one', `${spec.canonicalBase}/json/boxes/1.json`);

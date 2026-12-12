@@ -34,6 +34,10 @@ export function isTransientSolanaRpcCode(code: unknown): boolean {
   return code === -32016 || code === -32005 || code === -32603;
 }
 
+export function isTransientTransactionError(error: unknown): boolean {
+  return error === 'BlockhashNotFound' || error === 'AccountInUse' || error === 'AlreadyProcessed';
+}
+
 function redactRpcError(value: unknown, endpoint: URL, depth = 0): unknown {
   if (typeof value === 'string') {
     let safe = value.replace(/https?:\/\/[^\s"'<>]+/gi, url => scriptSolanaRpcHost(url));
@@ -115,8 +119,8 @@ export function createScriptSolanaRpcFetch(endpoint: string, options: ScriptRpcT
           }
           if (options.retrySubmissions === false && (method === 'sendTransaction' || method === 'simulateTransaction')) {
             const data = 'data' in payload.error ? payload.error.data : null;
-            const processed = code === -32002 && data && typeof data === 'object' && 'err' in data && data.err === 'AlreadyProcessed';
-            if (processed || isTransientSolanaRpcCode(code)) throw new SolanaRpcUnavailable(`Retryable ${method} response from ${host} (${code}).`);
+            const retryablePreflight = code === -32002 && data && typeof data === 'object' && 'err' in data && isTransientTransactionError(data.err);
+            if (retryablePreflight || isTransientSolanaRpcCode(code)) throw new SolanaRpcUnavailable(`Retryable ${method} response from ${host} (${code}).`);
           }
         }
         let changed = false;

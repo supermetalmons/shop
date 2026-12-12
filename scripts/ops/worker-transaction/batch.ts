@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import { build } from 'esbuild';
 import bs58 from 'bs58';
-import { PublicKey, TransactionInstruction, VersionedTransaction, type Connection } from '@solana/web3.js';
+import { PublicKey, VersionedTransaction, type Connection } from '@solana/web3.js';
 import { operationPathCandidates, prepareOperationPath, resolveOperationPath } from '../../shared/operationLocations.ts';
 import { writeDurableFile } from '../../shared/durableFile.ts';
 import { readApiIdentity } from '../../shared/workerConfig.ts';
@@ -16,8 +16,9 @@ import { createWorkerPreviewClient } from './preview.ts';
 import { assertSignedTransaction, buildTransaction } from './transaction.ts';
 import { workerBatchManifestSha256, type WorkerTransactionBatchSignerConfig } from './batchSigner.ts';
 import {
-  WorkerSubmissionPending, isPendingRpcError, isTransientSubmissionError, readSignatureStatuses, retrySignedSubmission,
-  simulateWorkerTransaction, submitSignedTransaction, type WorkerTransactionOperation,
+  WorkerSubmissionPending, assertNoPendingWorkerCleanup, isBlockhashLive, isPendingRpcError,
+  readSignatureStatuses, reconcileSubmission, retrySignedSubmission, simulateWorkerTransaction, snapshotOperation, submitSignedTransaction,
+  type WorkerTransactionOperation,
 } from './index.ts';
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
@@ -116,24 +117,6 @@ function acquire(file: string): number {
     throw new Error(`Worker transaction locked at ${file}; confirm its process stopped before removing only the lock.`);
   }
 }
-function pendingCleanup(root: string, id: string, target: Target) {
-  const names = new Set(operationPathCandidates(root, 'worker-transactions').flatMap(directory => existsSync(directory)
-    ? readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name) : []));
-  for (const name of names) {
-    if (name === id) continue;
-    const file = name === 'locks' ? resolveOperationPath(root, 'worker-transactions/locks/journal.json')
-      : path.join(resolveOperationPath(root, `worker-transactions/${name}`), 'journal.json');
-    if (!existsSync(file)) continue;
-    const other = JSON.parse(readFileSync(file, 'utf8'));
-    assert(other.version === 1 && typeof other.target?.accountId === 'string' && typeof other.target?.workerName === 'string', 'Invalid Worker cleanup journal');
-    if (other.target.accountId.toLowerCase() === target.accountId && other.target.workerName === target.workerName &&
-      !(other.cleanup?.expired === true || other.cleanup?.absent === true) &&
-      (other.uploadStarted !== false || other.workerVersion || other.signed || other.restoration?.started)) {
-      throw new Error(`Operation ${name} has unresolved Worker cleanup; resume it first.`);
-    }
-  }
-}
-
 export function runWorkerTransactionBatch(options: WorkerTransactionBatchOptions & { recoverOnly: true }, dependencies?: Dependencies): Promise<Recovered>;
 export function runWorkerTransactionBatch(options: WorkerTransactionBatchOptions & { recoverOnly?: false }, dependencies?: Dependencies): Promise<Complete>;
 export function runWorkerTransactionBatch(options: WorkerTransactionBatchOptions, dependencies?: Dependencies): Promise<Complete | Recovered>;
@@ -143,11 +126,7 @@ export async function runWorkerTransactionBatch(options: WorkerTransactionBatchO
   const requestedTarget = options.cloudflare && { ...options.cloudflare }, requestedBinding = options.signerBinding;
   assert(/^[a-z][a-z0-9-]{0,63}$/.test(id) && id !== 'locks' && typeof beforeBatch === 'function', 'Invalid batch ID or readiness check');
   assert(Array.isArray(options.operations) && options.operations.length >= 1 && options.operations.length <= 64, 'Batch must contain 1–64 operations');
-  const operations = options.operations.map(operation => ({ ...operation,
-    instructions: operation.instructions.map(instruction => new TransactionInstruction({ programId: new PublicKey(instruction.programId.toBytes()),
-      keys: instruction.keys.map(key => ({ ...key, pubkey: new PublicKey(key.pubkey.toBytes()) })), data: Buffer.from(instruction.data) })),
-    simulationAccounts: [...operation.simulationAccounts], preflight: operation.preflight.bind(operation), validateSimulation: operation.validateSimulation.bind(operation), verify: operation.verify.bind(operation),
-  }));
+  const operations = options.operations.map(snapshotOperation);
   assert.equal(new Set(operations.map(operation => operation.id)).size, operations.length, 'Batch operation IDs must be distinct');
   const intent = operations.map(operation => {
     assert(operation.authority === authority && operation.cluster === 'mainnet-beta' && /^[a-z][a-z0-9-]{0,63}$/.test(operation.id), 'Batch operations must share the mainnet authority');
@@ -230,7 +209,7 @@ export async function runWorkerTransactionBatch(options: WorkerTransactionBatchO
       assert(!journal || journal.cleanup?.expired || (!journal.uploadStarted && !journal.workerVersion && !journal.signed), 'Batch cleanup is incomplete');
       return { mode: 'recovered', cleanupComplete: true };
     }
-    if (!journal?.cleanup?.expired || !operations.every(op => Object.hasOwn(journal!.finalized, op.id))) pendingCleanup(root, id, target);
+    if (!journal?.cleanup?.expired || !operations.every(op => Object.hasOwn(journal!.finalized, op.id))) assertNoPendingWorkerCleanup(root, id, target);
     assert.equal(await connection.getGenesisHash(), GENESIS, 'Batch RPC cluster mismatch');
     if (journal && canRestartUnsignedBatch(journal)) {
       if (journal.workerVersion) {
@@ -293,7 +272,6 @@ export async function runWorkerTransactionBatch(options: WorkerTransactionBatchO
     assert(journal.signed, 'Unsigned batch attempt requires inspection; no replacement message was created');
     assert.equal(journal.signed.length, operations.length, 'Saved batch size differs');
     assert.equal(journal.prepared.messagesBase64.length, operations.length, 'Saved manifest size differs');
-    assert(Number.isSafeInteger(journal.prepared.slot) && journal.prepared.slot >= 0 && Number.isSafeInteger(journal.prepared.lastValidBlockHeight) && journal.prepared.lastValidBlockHeight > 0, 'Saved batch lifetime is invalid');
     assert.equal(journal.prepared.manifestSha256, workerBatchManifestSha256(journal.prepared.messagesBase64), 'Saved batch manifest differs');
     const transactions = journal.signed.map((signed, index) => {
       const expected = buildTransaction(authority, operations[index].instructions, journal!.prepared.blockhash).message.serialize();
@@ -303,7 +281,7 @@ export async function runWorkerTransactionBatch(options: WorkerTransactionBatchO
       return transaction;
     });
     const signatures = journal.signed.map(signed => signed.signature);
-    const statuses = () => readSignatureStatuses(connection, signatures, journal!.prepared.slot);
+    const statuses = (phase?: 'expired') => readSignatureStatuses(connection, signatures, journal!.prepared, phase);
     let observed = await phase('recorded-status', statuses);
     const verified = new Set<number>();
     const verifyFinalized = async () => {
@@ -328,7 +306,7 @@ export async function runWorkerTransactionBatch(options: WorkerTransactionBatchO
     let missing = operations.map((_, index) => index).filter(index => !observed[index]);
     let submissionFailure: unknown;
     try {
-      await retrySignedSubmission(async retry => {
+      const outcome = await retrySignedSubmission(async retry => {
         if (retry) {
           observed = await statuses();
           await verifyFinalized();
@@ -336,14 +314,7 @@ export async function runWorkerTransactionBatch(options: WorkerTransactionBatchO
         }
         if (!missing.length) return true;
         assert(missing.every(index => !Object.hasOwn(journal!.finalized, operations[index].id)), 'Previously finalized batch transaction status is unavailable');
-        const height = await connection.getBlockHeight('finalized');
-        assert(Number.isSafeInteger(height) && height >= 0, 'Invalid finalized block height');
-        if (height > journal!.prepared.lastValidBlockHeight) {
-          observed = await statuses();
-          await verifyFinalized();
-          assert(missing.every(index => observed[index]), 'Recorded batch expired without confirmation; inspect it before any replacement');
-          return true;
-        }
+        if (!await isBlockhashLive(connection, journal!.prepared)) return 'expired';
         await phase('submission-readiness', beforeBatch);
         await phase('signed-preflight', () => concurrent(missing, index => operations[index].preflight(connection)));
         await liveBlockhash('signed simulation');
@@ -356,12 +327,16 @@ export async function runWorkerTransactionBatch(options: WorkerTransactionBatchO
         missing = missing.filter((_, index) => !accepted[index]);
         return !missing.length;
       }, wait);
+      if (outcome === 'expired') {
+        observed = await statuses('expired');
+        await verifyFinalized();
+        assert(missing.every(index => observed[index]), 'Recorded batch expired without confirmation; inspect it before any replacement');
+      }
     } catch (error) {
       if (!inFlight.size && !observed.some(status => status && status.confirmationStatus !== 'finalized')) throw error;
       submissionFailure = error;
     }
-    const stopped = submissionFailure && !isTransientSubmissionError(submissionFailure);
-    try {
+    await reconcileSubmission(submissionFailure, async () => {
       await phase('finality', async () => {
         const pending = () => observed.some((status, index) => (!submissionFailure || status || inFlight.has(index)) &&
           !status?.err && status?.confirmationStatus !== 'finalized');
@@ -371,11 +346,8 @@ export async function runWorkerTransactionBatch(options: WorkerTransactionBatchO
         }
       });
       await phase('final-verification', verifyFinalized);
-    } catch (error) {
-      if (stopped) throw submissionFailure;
-      throw error;
-    }
-    if (stopped || (submissionFailure && verified.size !== operations.length)) throw submissionFailure;
+      if (submissionFailure && verified.size !== operations.length) throw submissionFailure;
+    });
     assert(observed.every(status => status?.confirmationStatus === 'finalized'), 'Batch finalization is unknown; retry the exact recorded batch');
     result = operations.map(operation => journal!.finalized[operation.id]);
   } catch (error) {

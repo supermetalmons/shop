@@ -183,6 +183,27 @@ test('Worker upgrade preflight reports funding and fee caps without creating evi
   assert.equal(existsSync(path.join(f.root, '.operations')), false); assert.equal(f.operations.length, 0); assert.equal(f.batches.length, 0);
 });
 
+test('Worker upgrade rejects missing or invalid rent before saving a plan and still allows cleanup of old plans', async t => {
+  const f = fixture(t), connection = f.options.connection, quote = connection.getMinimumBalanceForRentExemption;
+  for (const rent of [0, -1, 0.5, NaN]) {
+    connection.getMinimumBalanceForRentExemption = async () => rent;
+    for (const write of [false, true]) await assert.rejects(f.run(write), /Invalid Worker upgrade buffer rent/);
+    assert.equal(existsSync(f.journalFile()), false);
+    assert.equal(f.operations.length, 0);
+  }
+  connection.getMinimumBalanceForRentExemption = quote;
+  f.state.failBatchAfter = 1;
+  await assert.rejects(f.run(), /Batch interrupted/);
+  const file = f.journalFile(), journal = JSON.parse(readFileSync(file, 'utf8'));
+  journal.costs.bufferRentLamports = 0;
+  writeFileSync(file, JSON.stringify(journal));
+  const calls = f.operations.length, cleanups = f.state.batchRecoveries;
+  for (const write of [false, true]) await assert.rejects(f.run(write), /Invalid Worker upgrade buffer rent/);
+  await recoverWorkerSignedUpgrade(f.options, f.dependencies);
+  assert.equal(f.state.batchRecoveries, cleanups + 1);
+  assert.equal(f.operations.length, calls);
+});
+
 test('Worker upgrade writes fixed bounded batches and upgrades only the complete reviewed ELF', async t => {
   const f = fixture(t, 900 * 33 + 17);
   const result = await f.run();
@@ -276,6 +297,67 @@ test('Worker upgrade resumes the identical batch after partial finalized writes'
   const firstBatch = f.batches[0]; assert.equal(f.state.writes, 2); assert.equal(f.state.upgrades, 0); assert.equal(f.state.batchRecoveries, 1);
   const result = await f.run();
   assert.equal(result.mode, 'complete'); assert.deepEqual(f.batches[1], firstBatch); assert.equal(f.state.creates, 1); assert.equal(f.state.writes, 5); assert.equal(f.state.upgrades, 1);
+});
+
+test('Worker upgrade resumes a late batch using one buffer snapshot for all completed batches', async t => {
+  const f = fixture(t, 900 * 66), batch = f.dependencies.batch!;
+  f.dependencies.batch = (async (options: WorkerTransactionBatchOptions) => {
+    if (!options.recoverOnly && options.id.endsWith('-002')) f.state.failBatchAfter = 1;
+    return batch(options);
+  }) as typeof batch;
+  await assert.rejects(f.run(), /Batch interrupted/);
+  assert.equal(f.state.writes, 65);
+  const latestSlot = f.state.slot, read = f.options.connection.getAccountInfoAndContext;
+  f.state.slot -= 2;
+  f.options.connection.getAccountInfoAndContext = async key => read(key);
+  await assert.rejects(f.run(false), /Stale Worker upgrade buffer read/);
+  f.state.slot = latestSlot - 1;
+  f.options.connection.getAccountInfoAndContext = async (key, config) => {
+    const snapshot = await read(key, config);
+    if (snapshot.context.slot < latestSlot) snapshot.value?.data.fill(0, 37 + 64 * 900);
+    return snapshot;
+  };
+  const reads = f.state.bufferReads;
+  f.dependencies.batch = (async (options: WorkerTransactionBatchOptions) => {
+    assert(options.id.endsWith('-002'));
+    f.state.slot = latestSlot;
+    assert.equal(f.state.bufferReads - reads, 2, 'Expected creation verification and one shared upload snapshot');
+    return batch(options);
+  }) as typeof batch;
+  const result = await f.run();
+  assert.equal(result.mode, 'complete');
+  assert.deepEqual(f.batches.map(ids => ids.length), [32, 32, 2, 2]);
+  assert.equal(f.state.writes, 66);
+  assert.equal(result.writeTransactions, 66);
+  assert.equal(result.feeLamports, 68 * 5000);
+});
+
+test('Worker upgrade skips a matching batch only after verified cleanup and consistent receipts', async t => {
+  for (const missing of ['cleanup', 'parent', 'child']) {
+    const f = fixture(t);
+    f.state.corruptUpgradeImage = true;
+    await assert.rejects(f.run(), /does not match the local ELF/);
+    f.state.corruptUpgradeImage = false;
+    const file = f.journalFile(), journal = JSON.parse(readFileSync(file, 'utf8'));
+    const childFile = path.join(f.root, '.operations/worker-transactions', path.basename(path.dirname(file)) + '-batch-000', 'journal.json');
+    const child = JSON.parse(readFileSync(childFile, 'utf8')), first = f.batches[0][0];
+    const buffer = f.get(new PublicKey(journal.intent.buffer))!.data;
+    buffer[37] = 0;
+    await assert.rejects(f.run(), /Finalized Worker upload chunk differs/);
+    buffer[37] = f.binary[0];
+    child.finalized[first].signature = 'different';
+    writeFileSync(childFile, JSON.stringify(child));
+    await assert.rejects(f.run(), /Worker upload batch receipt differs/);
+    child.finalized[first] = journal.transactions[first];
+    if (missing === 'cleanup') delete child.cleanup;
+    if (missing === 'parent') delete journal.transactions[first];
+    if (missing === 'child') delete child.finalized[first];
+    writeFileSync(file, JSON.stringify(journal));
+    writeFileSync(childFile, JSON.stringify(child));
+    assert.equal((await f.run()).mode, 'complete');
+    assert.deepEqual(f.batches, [f.batches[0], f.batches[0]]);
+    assert.equal(f.state.writes, 3);
+  }
 });
 
 test('Worker upgrade preflight budgets only outstanding transactions without touching saved evidence', async t => {

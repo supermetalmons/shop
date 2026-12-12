@@ -2064,6 +2064,7 @@ test('Worker upgrade retains canonical gates and cleans up when initial readines
       const execute = executeUpgrade({ opts: parseArgs(['card_nft_2', '--worker-signer', '--expected-elf-sha256', expected, scenario.startsWith('dry-run') ? '--dry-run' : '--yes']), drop: DEPLOYMENT_DROPS.card_nft_2, target: UPGRADE_PROGRAM_TARGETS['mainnet-beta'], root, onchainDir, registryPath: path.join(root, 'registry.ts'), solanaUrl: 'http://127.0.0.1:1', toolEnv: {} }, effects);
       if (scenario === 'pending') {
         await assert.rejects(execute, WorkerSubmissionPending);
+        assert.equal(calls, 1);
         assert.equal(cleaned, 0);
       } else if (scenario === 'cancelled-send') {
         await assert.rejects(execute, { exitCode: 130 });

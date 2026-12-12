@@ -17,13 +17,13 @@ import {
   assertRetirementTransaction,
   assertTreeConfig,
   assertUpgradeTransaction,
+  createMainnetUriVerificationRpc,
   paginateDasAssets,
   parseRawCollection,
   parseRawCoreAsset,
   scanInventory,
   retiredLineageSpec,
 } from './shared/mainnetUriMigrationVerification.ts';
-import { resolveScriptSolanaRpcUrl } from './shared/solanaRpcEnvironment.ts';
 import { SOLANA_LEGACY_RETIREMENT_SLOT } from '../shared/solanaProgramLineage.ts';
 
 type RpcAccount = {
@@ -44,38 +44,7 @@ for (let index = 0; index < argv.length; index += 1) {
   outputPath = path.resolve(value);
 }
 
-const rpcUrl = resolveScriptSolanaRpcUrl({ cluster: 'mainnet-beta', explicitUrl: process.env.MAINNET_RPC_URL });
-const sanitizedRpc = (() => {
-  const value = new URL(rpcUrl);
-  return `${value.protocol}//${value.host}`;
-})();
-
-let sequence = 0;
-async function rpc<T>(method: string, params: unknown = []): Promise<T> {
-  for (let attempt = 0; attempt < 8; attempt += 1) {
-    const response = await fetch(rpcUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: ++sequence, method, params }),
-    });
-    const payload = response.ok
-      ? await response.json() as { result?: T; error?: { code?: number; message?: string } }
-      : undefined;
-    if (response.ok && !payload?.error) return payload?.result as T;
-    const retryable = response.status === 429
-      || response.status >= 500
-      || payload?.error?.code === 429
-      || payload?.error?.code === -32005;
-    if (!retryable) throw new Error(`${method}: ${payload?.error?.message || `HTTP ${response.status}`}`);
-    if (attempt === 7) throw new Error(`${method}: RPC retry limit exceeded`);
-    const retryAfter = Number(response.headers.get('retry-after'));
-    const delay = Number.isFinite(retryAfter) && retryAfter > 0
-      ? retryAfter * 1_000
-      : Math.min(6_000, 250 * 2 ** attempt) + Math.floor(Math.random() * 200);
-    await new Promise((resolve) => setTimeout(resolve, delay));
-  }
-  throw new Error(`${method}: unreachable retry state`);
-}
+const { rpc, sanitizedRpc } = createMainnetUriVerificationRpc();
 
 function accountData(account: RpcAccount | null, address: string): Buffer {
   if (!account) throw new Error(`Missing account ${address}`);

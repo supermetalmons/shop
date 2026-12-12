@@ -146,7 +146,11 @@ state and counts unresolved batch transactions until their journals record
 finality. A matching deployment requires no further funding or fees, even when
 final verification is pending. The dry run leaves the signer and journals untouched.
 The authorized run with `--yes` uploads the reviewed binary and verifies the
-deployed bytes against the simulated allocation.
+deployed bytes against the simulated allocation. Only the transaction runner
+retries signed messages. If a submission remains pending, the CLI stops.
+Inspect the saved operation before resuming with the same reviewed hash.
+Resume skips batches with matching receipts, verified cleanup and matching
+finalized buffer bytes. The transaction runner reconciles incomplete batches.
 Preserve `.operations/worker-upgrades/` and the [Worker transaction journals](worker_transactions.md)
 when resuming an interrupted upgrade. An unfinished upgrade requires its original
 authority and config audit hash, even if the new program already landed. A change
