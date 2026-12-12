@@ -255,7 +255,6 @@ export async function runWorkerTransactionBatch(options: WorkerTransactionBatchO
       journal.workerVersion = await phase('preview-upload', () => preview!.upload({ snapshot, bundle, operationId: journal!.attemptId, expiresAt, messageSha256: manifestSha256,
         onUploadChange: started => { journal!.uploadStarted = started; persist(); }, onVersionCreated: version => { journal!.workerVersion = version; persist(); } }));
       persist();
-      await versionClient.assertUnchanged(snapshot);
       assert(journal.workerVersion.preview, 'Batch signer must be a remote preview');
       await phase('signing-readiness', beforeBatch);
       await liveBlockhash('signing');

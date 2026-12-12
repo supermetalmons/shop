@@ -26,7 +26,7 @@ function fixture(t: TestContext, bytes = 1801) {
   const program = Buffer.alloc(36); program.writeUInt32LE(2); PROGRAM_DATA.toBuffer().copy(program, 4);
   const data = Buffer.alloc(45 + bytes + 32, 0); data.writeUInt32LE(3); data.writeBigUInt64LE(100n, 4); data[12] = 1; AUTHORITY.toBuffer().copy(data, 13); data.fill(9, 45);
   let accounts = new Map<string, Account>([[PROGRAM.toBase58(), account(LOADER, program, RENT, true)], [PROGRAM_DATA.toBase58(), account(LOADER, data)], [AUTHORITY.toBase58(), account(SystemProgram.programId, Buffer.alloc(0), 10_000_000)]]);
-  const state = { slot: 200, ready: 0, verified: 0, creates: 0, upgrades: 0, writes: 0, recoveries: 0, batchRecoveries: 0, failReady: false, failBatchAfter: -1, failAfterUpgrade: false, failBeforeUpgrade: false, corruptBeforeUpgrade: false, wrongGenesis: false, staleReads: false, failCleanup: false };
+  const state = { slot: 200, ready: 0, verified: 0, creates: 0, upgrades: 0, writes: 0, bufferReads: 0, recoveries: 0, batchRecoveries: 0, failReady: false, failBatchAfter: -1, failAfterUpgrade: false, failBeforeUpgrade: false, corruptBeforeUpgrade: false, wrongGenesis: false, staleReads: false, failCleanup: false };
   const batches: string[][] = [];
   const settled = new Map<string, { slot: number; signature: string }>();
   const operations: WorkerTransactionOperation[] = [];
@@ -35,7 +35,10 @@ function fixture(t: TestContext, bytes = 1801) {
   const connection = {
     getGenesisHash: async () => state.wrongGenesis ? 'wrong-genesis' : GENESIS,
     getMultipleAccountsInfoAndContext: async (keys: PublicKey[], config?: { minContextSlot?: number }) => ({ context: { slot: state.staleReads ? 0 : Math.max(state.slot, config?.minContextSlot ?? 0) }, value: keys.map(key => accounts.has(key.toBase58()) ? copyAccount(accounts.get(key.toBase58())!) : null) }),
-    getAccountInfoAndContext: async (key: PublicKey, config?: { minContextSlot?: number }) => ({ context: { slot: state.staleReads ? 0 : Math.max(state.slot, config?.minContextSlot ?? 0) }, value: accounts.has(key.toBase58()) ? copyAccount(accounts.get(key.toBase58())!) : null }),
+    getAccountInfoAndContext: async (key: PublicKey, config?: { minContextSlot?: number }) => {
+      state.bufferReads++;
+      return { context: { slot: state.staleReads ? 0 : Math.max(state.slot, config?.minContextSlot ?? 0) }, value: accounts.has(key.toBase58()) ? copyAccount(accounts.get(key.toBase58())!) : null };
+    },
     getMinimumBalanceForRentExemption: async () => RENT,
     getLatestBlockhash: async () => ({ blockhash: PublicKey.default.toBase58(), lastValidBlockHeight: 1000 }),
     getFeeForMessage: async () => ({ value: 5000 }),
@@ -285,4 +288,76 @@ test('Worker upgrade cleanup refuses an altered frozen ELF and creates nothing f
   const recoveries = f.state.recoveries;
   await assert.rejects(recoverWorkerSignedUpgrade(f.options, f.dependencies), /recovery is incomplete/);
   assert.equal(f.state.recoveries, recoveries);
+});
+
+test('Worker upload refreshes one full buffer snapshot per phase for all 32 write preflights', async t => {
+  const f = fixture(t, 900 * 32), original = f.dependencies.batch!;
+  let phases = 0;
+  f.dependencies.batch = (async (options: WorkerTransactionBatchOptions) => {
+    if (options.recoverOnly) return original(options);
+    assert.equal(options.operations.length, 32);
+    await assert.rejects(options.operations[0].preflight(f.options.connection), /requires a refreshed buffer snapshot/);
+    for (let phase = 0; phase < 3; phase++) {
+      const before = f.state.bufferReads;
+      await options.beforeBatch();
+      assert.equal(f.state.bufferReads, before + 1);
+      await Promise.all(options.operations.map(operation => operation.preflight(f.options.connection)));
+      assert.equal(f.state.bufferReads, before + 1, 'Write preflights reread the same buffer');
+      phases++;
+    }
+    return original(options);
+  }) as typeof f.dependencies.batch;
+  const result = await f.run();
+  assert.equal(result.mode, 'complete'); assert.equal(phases, 3); assert.equal(f.state.writes, 32); assert.equal(f.state.upgrades, 1);
+});
+
+test('Worker upload rejects buffer changes between phases and invalidates the previous snapshot', async t => {
+  const f = fixture(t, 900 * 32), original = f.dependencies.batch!;
+  f.dependencies.batch = (async (options: WorkerTransactionBatchOptions) => {
+    if (options.recoverOnly) return original(options);
+    await options.beforeBatch();
+    await Promise.all(options.operations.map(operation => operation.preflight(f.options.connection)));
+    const buffer = f.get(new PublicKey(options.operations[0].simulationAccounts[0]))!;
+    buffer.data[37 + 950] = 255;
+    await assert.rejects(options.beforeBatch(), /does not match the verified ELF/);
+    await assert.rejects(options.operations[0].preflight(f.options.connection), /requires a refreshed buffer snapshot/);
+    throw new Error('Buffer change stopped the batch');
+  }) as typeof f.dependencies.batch;
+  await assert.rejects(f.run(), /Buffer change stopped the batch/);
+  assert.equal(f.state.writes, 0); assert.equal(f.state.upgrades, 0);
+});
+
+test('Worker upload invalidates its phase snapshot when readiness fails or the refreshed read is stale', async t => {
+  for (const failure of ['readiness', 'stale'] as const) {
+    const f = fixture(t), original = f.dependencies.batch!;
+    f.dependencies.batch = (async (options: WorkerTransactionBatchOptions) => {
+      if (options.recoverOnly) return original(options);
+      await options.beforeBatch();
+      if (failure === 'readiness') f.state.failReady = true;
+      else f.state.staleReads = true;
+      await assert.rejects(options.beforeBatch(), failure === 'readiness' ? /Canonical gate changed/ : /Stale Worker upgrade buffer read/);
+      await assert.rejects(options.operations[0].preflight(f.options.connection), /requires a refreshed buffer snapshot/);
+      throw new Error('Readiness change stopped the batch');
+    }) as typeof f.dependencies.batch;
+    await assert.rejects(f.run(), /Readiness change stopped the batch/);
+    assert.equal(f.state.writes, 0); assert.equal(f.state.upgrades, 0);
+  }
+});
+
+test('Worker upload simulations and finalized verification inspect live state after the shared snapshot', async t => {
+  const f = fixture(t), original = f.dependencies.batch!;
+  f.dependencies.batch = (async (options: WorkerTransactionBatchOptions) => {
+    if (options.recoverOnly) return original(options);
+    await options.beforeBatch();
+    const operation = options.operations[0], buffer = f.get(new PublicKey(operation.simulationAccounts[0]))!;
+    const simulated = Buffer.from(buffer.data); f.binary.subarray(0, 900).copy(simulated, 37); simulated[37 + 950] = 255;
+    await assert.rejects(async () => operation.validateSimulation({ err: null, logs: [], accounts: [{ ...buffer, owner: LOADER.toBase58(), data: [simulated.toString('base64'), 'base64'] }] } as unknown as SimulatedTransactionResponse), /does not match the verified ELF/);
+    buffer.data[37 + 950] = 255;
+    const before = f.state.bufferReads;
+    await assert.rejects(operation.verify(f.options.connection, f.state.slot), /does not match the verified ELF/);
+    assert.equal(f.state.bufferReads, before + 1, 'Finalized verification reused the phase snapshot');
+    throw new Error('Live state checks stopped the batch');
+  }) as typeof f.dependencies.batch;
+  await assert.rejects(f.run(), /Live state checks stopped the batch/);
+  assert.equal(f.state.writes, 0); assert.equal(f.state.upgrades, 0);
 });

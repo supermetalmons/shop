@@ -146,14 +146,32 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
       verify: async (_connection, slot) => { const result = await readBuffer(slot); inspectBuffer(result.value, result.context.slot); },
     };
   };
-  const writeOperation = (chunk: typeof chunks[number]): WorkerTransactionOperation => {
+  const writeOperation = (chunk: typeof chunks[number], preflight?: () => Promise<void>): WorkerTransactionOperation => {
     const data = Buffer.alloc(12); data.writeUInt32LE(chunk.offset); data.writeBigUInt64LE(BigInt(chunk.bytes.length), 4);
     const check = (account: ChainAccount, slot = 0) => { inspectBuffer(account, slot); assert(account!.data.subarray(37 + chunk.offset, 37 + chunk.offset + chunk.bytes.length).equals(chunk.bytes), 'Worker upgrade buffer chunk differs'); };
     return {
       ...baseOperation(`${id}-write-${String(chunk.index).padStart(5, '0')}`, [loaderInstruction(1, [{ pubkey: buffer, isSigner: false, isWritable: true }, { pubkey: authority, isSigner: true, isWritable: false }], Buffer.concat([data, chunk.bytes]))], [buffer]),
-      preflight: async () => { const result = await readBuffer(); inspectBuffer(result.value, result.context.slot); },
+      preflight: preflight ?? (async () => { const result = await readBuffer(); inspectBuffer(result.value, result.context.slot); }),
       validateSimulation: result => check(simulationAccounts(result, 1)[0]),
       verify: async (_connection, slot) => { const result = await readBuffer(slot); check(result.value, result.context.slot); },
+    };
+  };
+  const writeBatch = (batch: typeof batches[number]) => {
+    let snapshot: ReturnType<typeof inspectBuffer> | undefined;
+    let minimumSlot = 0;
+    return {
+      operations: batch.chunks.map(chunk => writeOperation(chunk, async () => {
+        assert(snapshot && snapshot.contextSlot >= minimumSlot, 'Worker upload batch requires a refreshed buffer snapshot');
+      })),
+      beforeBatch: async () => {
+        snapshot = undefined;
+        await ready();
+        const result = await readBuffer(minimumSlot);
+        integer(result.context.slot, 'batch buffer context slot');
+        const observed = inspectBuffer(result.value, result.context.slot);
+        minimumSlot = observed.contextSlot;
+        snapshot = observed;
+      },
     };
   };
   const verifyTarget = async (slot: number) => {
@@ -191,7 +209,7 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
     for (const batch of batches) {
       if (!hasChild(batch.id)) continue;
       try {
-        const result = await runBatch({ root, connection, id: batch.id, authority: intent.authority, operations: batch.chunks.map(writeOperation), beforeBatch: ready, recoverOnly: true });
+        const result = await runBatch({ root, connection, id: batch.id, authority: intent.authority, ...writeBatch(batch), recoverOnly: true });
         assert(result.cleanupComplete, 'Worker upgrade batch cleanup is incomplete');
       } catch (error) { failures.push(error); }
     }
@@ -258,7 +276,7 @@ export async function runWorkerSignedUpgrade(options: WorkerSignedUpgradeOptions
           const observed = await readBuffer(); inspectBuffer(observed.value, observed.context.slot);
           const matching = batch.chunks.every(chunk => observed.value!.data.subarray(37 + chunk.offset, 37 + chunk.offset + chunk.bytes.length).equals(chunk.bytes));
           if (!matching || hasChild(batch.id)) {
-            const result = await runBatch({ root, connection, id: batch.id, authority: intent.authority, operations: batch.chunks.map(writeOperation), beforeBatch: ready });
+            const result = await runBatch({ root, connection, id: batch.id, authority: intent.authority, ...writeBatch(batch) });
             assert(result.cleanupComplete, 'Worker upload batch cleanup is incomplete');
             assert('results' in result, 'Worker upload batch did not establish finality');
             for (const receipt of result.results) journal.transactions[receipt.operationId] = receipt;
