@@ -4,7 +4,7 @@ import { PublicKey, SystemProgram, type AccountInfo, type Connection } from '@so
 import { captureWorkerUpgradeGateState } from '../scripts/shared/upgradeWorkerGate.ts';
 import { assertUpgradeGateUnchanged } from '../scripts/shared/upgradeGate.ts';
 import { captureStableProgramSnapshot } from '../scripts/shared/upgradeProgramSnapshot.ts';
-import { type PendingRetiredDropImportAudit, type SharedProgramConfigAudit, type SharedProgramConfigAuditResult, type inspectSharedProgramConfigs } from '../scripts/shared/upgradeConfigAudit.ts';
+import { type SharedProgramConfigAudit, type SharedProgramConfigAuditResult, type inspectSharedProgramConfigs } from '../scripts/shared/upgradeConfigAudit.ts';
 
 const PROGRAM = new PublicKey('7FGMn1z6TMi6ndyVooP9n1y3zuWhcrxfcJgcSQs6VNNU');
 const AUTHORITY = new PublicKey('kPG2L5zuxqNkvWvJNptbkqnPhk4nGjnGp7jwDFZPQgx');
@@ -18,13 +18,12 @@ function fixture() {
   const data = Buffer.alloc(45 + 96); data.writeUInt32LE(3); data.writeBigUInt64LE(700n, 4); data[12] = 1; AUTHORITY.toBuffer().copy(data, 13); data.fill(9, 45);
   const image = Buffer.from(data.subarray(45));
   const config: SharedProgramConfigAudit = { dropId: 'fixture', source: 'active-registry', configPda: PublicKey.unique().toBase58(), size: 376, schema: 'legacy', dropSeed: 'ab'.repeat(32), bump: 254, collectionMint: PublicKey.unique().toBase58(), paymentRoute: { deliveryPaymentReceiver: AUTHORITY.toBase58(), mintProceeds: [{ address: AUTHORITY.toBase58(), percentage: 100 }] } };
-  const pending: PendingRetiredDropImportAudit = { dropId: 'pending', configPda: PublicKey.unique().toBase58(), sourceConfig: PublicKey.unique().toBase58(), sourceSha256: 'cd'.repeat(32), retiredProgramData: PublicKey.unique().toBase58(), collectionMint: PublicKey.unique().toBase58() };
   const events: Array<{ kind: string; minimum?: number }> = [];
   let snapshots = 0, audits = 0;
   const state = { genesis: GENESIS, genesisCalls: 0, slot: 900,
     mutate: (_index: number, _accounts: Array<Account | null>) => {},
     snapshotSlot: (_index: number, slot: number) => slot,
-    audit: (_index: number, slot: number): SharedProgramConfigAuditResult => ({ slot, configs: [config], pendingImports: [pending] }),
+    audit: (_index: number, slot: number): SharedProgramConfigAuditResult => ({ slot, configs: [config] }),
   };
   const connection = {
     getGenesisHash: async () => { state.genesisCalls++; return state.genesis; },
@@ -37,12 +36,12 @@ function fixture() {
     },
   } as unknown as Connection;
   const inspect = async (args: Parameters<typeof inspectSharedProgramConfigs>[0]) => {
-    assert.equal(args.connection, connection); assert.equal(args.cluster, 'mainnet-beta'); assert(args.programId.equals(PROGRAM)); assert.equal(args.registryPath, '/fixture/registry.ts'); assert.equal(args.allowRetiredDropImports, true);
+    assert.equal(args.connection, connection); assert.equal(args.cluster, 'mainnet-beta'); assert(args.programId.equals(PROGRAM)); assert.equal(args.registryPath, '/fixture/registry.ts');
     events.push({ kind: 'audit', minimum: args.minContextSlot });
     return state.audit(audits++, state.slot++);
   };
-  const options = { connection, cluster: 'mainnet-beta' as const, programId: PROGRAM, registryPath: '/fixture/registry.ts', allowRetiredDropImports: true, minContextSlot: 850, stage: 'Worker readiness' };
-  return { options, state, events, image, config, pending, inspect, run: () => captureWorkerUpgradeGateState(options, { inspectConfigs: inspect }) };
+  const options = { connection, cluster: 'mainnet-beta' as const, programId: PROGRAM, registryPath: '/fixture/registry.ts', minContextSlot: 850, stage: 'Worker readiness' };
+  return { options, state, events, image, config, inspect, run: () => captureWorkerUpgradeGateState(options, { inspectConfigs: inspect }) };
 }
 
 test('Worker RPC gate matches the canonical CLI snapshot with three atomic reads and two audits', async () => {
@@ -51,7 +50,7 @@ test('Worker RPC gate matches the canonical CLI snapshot with three atomic reads
   assert.deepEqual(f.events, [{ kind: 'snapshot', minimum: 850 }, { kind: 'audit', minimum: 900 }, { kind: 'snapshot', minimum: 901 }, { kind: 'audit', minimum: 902 }, { kind: 'snapshot', minimum: 903 }]);
   const cli = captureStableProgramSnapshot({ expectedProgramId: PROGRAM.toBase58(), stage: 'CLI baseline', dumpImage: () => Buffer.from(f.image), readShow: () => ({ programId: PROGRAM.toBase58(), owner: LOADER.toBase58(), programdataAddress: PROGRAM_DATA.toBase58(), authority: AUTHORITY.toBase58(), lastDeploySlot: 700, dataLen: f.image.length, lamports: 1_000_000 }) });
   assert.deepEqual(result.program, cli);
-  assert.doesNotThrow(() => assertUpgradeGateUnchanged({ program: cli, configs: [f.config], pendingImports: [f.pending], minContextSlot: 850 }, result, 'before Worker signing'));
+  assert.doesNotThrow(() => assertUpgradeGateUnchanged({ program: cli, configs: [f.config], minContextSlot: 850 }, result, 'before Worker signing'));
 });
 
 test('Worker RPC gate rejects the wrong network, target, or invalid slot before account reads', async () => {
@@ -70,7 +69,7 @@ test('Worker RPC gate refuses stale program or config results at every boundary'
     assert.equal(f.events.filter(event => event.kind === 'snapshot').length, stage + 1);
   }
   for (const stage of [0, 1]) {
-    const f = fixture(); f.state.audit = (index, slot) => ({ slot: index === stage ? 849 : slot, configs: [f.config], pendingImports: [f.pending] });
+    const f = fixture(); f.state.audit = (index, slot) => ({ slot: index === stage ? 849 : slot, configs: [f.config] });
     await assert.rejects(f.run(), /stale or invalid context/);
   }
 });
@@ -118,11 +117,8 @@ test('Worker RPC gate detects image and authority changes across either config a
   }
 });
 
-test('Worker RPC gate retains config-lineage and pending-import coherence checks', async () => {
+test('Worker RPC gate rejects config changes across finalized audits', async () => {
   const changedConfig = fixture();
-  changedConfig.state.audit = (index, slot) => ({ slot, configs: [{ ...changedConfig.config, collectionMint: index ? PublicKey.unique().toBase58() : changedConfig.config.collectionMint }], pendingImports: [changedConfig.pending] });
+  changedConfig.state.audit = (index, slot) => ({ slot, configs: [{ ...changedConfig.config, collectionMint: index ? PublicKey.unique().toBase58() : changedConfig.config.collectionMint }] });
   await assert.rejects(changedConfig.run(), /Shared program config audit changed/);
-  const changedImport = fixture();
-  changedImport.state.audit = (index, slot) => ({ slot, configs: [changedImport.config], pendingImports: index ? [] : [changedImport.pending] });
-  await assert.rejects(changedImport.run(), /Pending retired-drop imports changed/);
 });

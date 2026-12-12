@@ -1,4 +1,3 @@
-import { SOLANA_LEGACY_RESTORATION_ADMIN } from '../scripts/shared/retiredDropImport.ts';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -16,7 +15,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import bs58 from 'bs58';
-import { Keypair, PublicKey, SystemProgram, type Connection } from '@solana/web3.js';
+import { Keypair, PublicKey, type Connection } from '@solana/web3.js';
 import {
   assertImmutableArtifactUnchanged,
   assertPostUpgradeProgramIdentity,
@@ -40,7 +39,6 @@ import {
 import {
   assertSupportedUpgradeTarget,
   assertUpgradeRpcGenesisHash,
-  assertPendingRetiredImportsUnchanged,
   inspectSharedProgramConfigs,
   UPGRADE_CLUSTER_GENESIS_HASHES,
   UPGRADE_PROGRAM_TARGETS,
@@ -93,7 +91,6 @@ import {
   readDeploymentDropRegistry,
   renderDeploymentRegistryFileFromSource,
 } from '../scripts/shared/deploymentRegistry.ts';
-import { SOLANA_LEGACY_RESTORATION_SPECS, SOLANA_SHARED_MINTER_PROGRAM } from '../shared/solanaLegacyRestoration.ts';
 
 const REGISTRY_PATH = path.join(
   process.cwd(),
@@ -185,34 +182,35 @@ function activeFixture(drop: DeploymentRegistryDrop, programId = DEVNET_PROGRAM_
   };
 }
 
-function devnetFixtures(): ConfigFixture[] {
+function configFixtures(cluster: 'devnet' | 'mainnet-beta' = 'devnet'): ConfigFixture[] {
+  const programId = new PublicKey(UPGRADE_PROGRAM_TARGETS[cluster].programId);
   const active = Object.values(DEPLOYMENT_DROPS)
     .filter(
       (drop) =>
-        drop.solanaCluster === 'devnet' &&
-        drop.boxMinterProgramId === DEVNET_PROGRAM_ID.toBase58(),
+        drop.solanaCluster === cluster &&
+        drop.boxMinterProgramId === programId.toBase58(),
     )
     .flatMap((drop) => [
-      activeFixture(drop),
+      activeFixture(drop, programId),
       ...(drop.operationsConfig ? [activeFixture({
         ...drop,
         dropId: drop.operationsConfig.configId,
         boxMinterConfigPda: drop.operationsConfig.boxMinterConfigPda,
         maxSupply: drop.operationsConfig.maxSupply,
         operationsConfig: undefined,
-      })] : []),
+      }, programId)] : []),
     ]);
   const tombstones = Object.values(BOX_MINTER_CONFIG_TOMBSTONES)
     .filter(
       (tombstone) =>
-        tombstone.solanaCluster === 'devnet' &&
-        tombstone.boxMinterProgramId === DEVNET_PROGRAM_ID.toBase58(),
+        tombstone.solanaCluster === cluster &&
+        tombstone.boxMinterProgramId === programId.toBase58(),
     )
     .map((tombstone): ConfigFixture => {
       const dropSeed = Buffer.from(tombstone.dropSeed, 'hex');
       const [pda, bump] = PublicKey.findProgramAddressSync(
         [Buffer.from(BOX_MINTER_CONFIG_SEED), dropSeed],
-        DEVNET_PROGRAM_ID,
+        programId,
       );
       assert.equal(pda.toBase58(), tombstone.boxMinterConfigPda);
       return {
@@ -292,7 +290,6 @@ function mockConnection(args: {
   contextSlot?: number;
   onConfig?: (value: Record<string, unknown>) => void;
   programId?: PublicKey;
-  evidence?: Array<unknown>;
 }): Connection {
   return {
     getProgramAccounts: async (
@@ -315,11 +312,6 @@ function mockConnection(args: {
         })),
       };
     },
-    getMultipleAccountsInfoAndContext: async (keys: PublicKey[], config: { minContextSlot: number }) => {
-      assert.equal(keys.length, args.evidence?.length);
-      assert.equal(config.minContextSlot, args.contextSlot ?? 900);
-      return { context: { slot: (args.contextSlot ?? 900) + 1 }, value: args.evidence };
-    },
   } as unknown as Connection;
 }
 
@@ -332,107 +324,6 @@ function inspect(connection: Connection, minContextSlot = 700) {
     minContextSlot,
   });
 }
-
-function retiredImportFixture() {
-  const programId = new PublicKey(SOLANA_SHARED_MINTER_PROGRAM);
-  const retiredIds = new Set<string>(SOLANA_LEGACY_RESTORATION_SPECS.map((spec) => spec.dropId));
-  const rows = Object.values(DEPLOYMENT_DROPS)
-    .filter((drop) => drop.solanaCluster === 'mainnet-beta' && drop.boxMinterProgramId === SOLANA_SHARED_MINTER_PROGRAM && !retiredIds.has(drop.dropId))
-    .flatMap((drop) => [activeFixture(drop, programId), ...(drop.operationsConfig ? [activeFixture({
-      ...drop, dropId: drop.operationsConfig.configId, boxMinterConfigPda: drop.operationsConfig.boxMinterConfigPda,
-      maxSupply: drop.operationsConfig.maxSupply, operationsConfig: undefined,
-    }, programId)] : [])]);
-  const sources = JSON.parse(readFileSync(new URL('./fixtures/solanaRetiredConfigs.json', import.meta.url), 'utf8'));
-  const evidence = SOLANA_LEGACY_RESTORATION_SPECS.flatMap((spec) => {
-    const collectionData = Buffer.alloc(33);
-    collectionData[0] = 5;
-    new PublicKey(SOLANA_LEGACY_RESTORATION_ADMIN).toBuffer().copy(collectionData, 1);
-    return [null, { owner: new PublicKey(spec.legacyProgramId), executable: false, data: Buffer.from(sources[spec.dropId].dataBase64, 'base64'), lamports: 1 }, null,
-      { owner: new PublicKey('CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d'), executable: false, data: collectionData, lamports: 1 }];
-  });
-  return { programId, rows, evidence };
-}
-
-test('pending retired imports require explicit mode and exact retained retirement state', async () => {
-  const fixture = retiredImportFixture();
-  const connection = mockConnection({ ...fixture, rows: fixture.rows.map((value) => ({ fixture: value })) });
-  const args = { connection, cluster: 'mainnet-beta' as const, programId: fixture.programId, registryPath: REGISTRY_PATH, minContextSlot: 700 };
-  await assert.rejects(inspectSharedProgramConfigs(args), /Missing expected:.*little_swag_boxes/);
-  const result = await inspectSharedProgramConfigs({ ...args, allowRetiredDropImports: true });
-  assert.equal(result.slot, 901);
-  assert.equal(result.configs.length, fixture.rows.length);
-  assert.deepEqual(result.pendingImports?.map(({ dropId, sourceSha256 }) => ({ dropId, sourceSha256 })),
-    SOLANA_LEGACY_RESTORATION_SPECS.map((spec) => ({ dropId: spec.dropId, sourceSha256: spec.legacyConfigSha256 })));
-});
-
-test('pending import mode accepts prefunded empty System accounts at destination and retired ProgramData PDAs', async () => {
-  const fixture = retiredImportFixture();
-  for (const index of [0, 2, 4, 6]) fixture.evidence[index] = { owner: SystemProgram.programId, executable: false, data: Buffer.alloc(0), lamports: 1_000_000 };
-  const result = await inspectSharedProgramConfigs({
-    connection: mockConnection({ ...fixture, rows: fixture.rows.map((value) => ({ fixture: value })) }),
-    cluster: 'mainnet-beta', programId: fixture.programId, registryPath: REGISTRY_PATH, minContextSlot: 700,
-    allowRetiredDropImports: true,
-  });
-  assert.equal(result.configs.length, fixture.rows.length);
-  assert.deepEqual(result.pendingImports?.map((entry) => entry.configPda), SOLANA_LEGACY_RESTORATION_SPECS.map((spec) => spec.sharedConfig));
-});
-
-test('pending import mode rejects existing target accounts, altered sources, active legacy programs, and wrong authority', async () => {
-  for (const change of ['target', 'target-data', 'target-executable', 'source-owner', 'source-data', 'program-data', 'program-data-loader', 'program-data-bytes', 'program-data-executable', 'collection-authority']) {
-    const fixture = retiredImportFixture();
-    if (change === 'target') fixture.evidence[0] = fixture.evidence[1];
-    if (change === 'target-data') fixture.evidence[0] = { owner: SystemProgram.programId, executable: false, data: Buffer.from([0]), lamports: 1_000_000 };
-    if (change === 'target-executable') fixture.evidence[0] = { owner: SystemProgram.programId, executable: true, data: Buffer.alloc(0), lamports: 1_000_000 };
-    if (change === 'source-owner') fixture.evidence[1]!.owner = PublicKey.default;
-    if (change === 'source-data') fixture.evidence[1]!.data[104] ^= 1;
-    if (change === 'program-data') fixture.evidence[2] = fixture.evidence[1];
-    if (change === 'program-data-loader') fixture.evidence[2] = { owner: new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111'), executable: false, data: Buffer.alloc(0), lamports: 1_000_000 };
-    if (change === 'program-data-bytes') fixture.evidence[2] = { owner: SystemProgram.programId, executable: false, data: Buffer.from([0]), lamports: 1_000_000 };
-    if (change === 'program-data-executable') fixture.evidence[2] = { owner: SystemProgram.programId, executable: true, data: Buffer.alloc(0), lamports: 1_000_000 };
-    if (change === 'collection-authority') fixture.evidence[3]!.data[1] ^= 1;
-    await assert.rejects(inspectSharedProgramConfigs({
-      connection: mockConnection({ ...fixture, rows: fixture.rows.map((value) => ({ fixture: value })) }),
-      cluster: 'mainnet-beta', programId: fixture.programId, registryPath: REGISTRY_PATH, minContextSlot: 700,
-      allowRetiredDropImports: true,
-    }), /Retired import evidence mismatch/, change);
-  }
-});
-
-test('pending import mode never exempts another missing shared config or devnet target', async () => {
-  const fixture = retiredImportFixture();
-  await assert.rejects(inspectSharedProgramConfigs({
-    connection: mockConnection({ ...fixture, rows: fixture.rows.slice(1).map((value) => ({ fixture: value })) }),
-    cluster: 'mainnet-beta', programId: fixture.programId, registryPath: REGISTRY_PATH, minContextSlot: 700,
-    allowRetiredDropImports: true,
-  }), /Missing expected:/);
-  await assert.rejects(inspectSharedProgramConfigs({ connection: mockConnection({ rows: [] }), cluster: 'devnet', programId: DEVNET_PROGRAM_ID,
-    registryPath: REGISTRY_PATH, minContextSlot: 700, allowRetiredDropImports: true }), /only supports the mainnet shared minter/);
-});
-
-test('upgrade CLI and repeated gates retain explicit retired-import scope', () => {
-  assert.equal(parseArgs(['card_nft_2']).allowRetiredDropImports, false);
-  assert.equal(parseArgs(['card_nft_2', '--allow-retired-drop-imports', '--audit-only']).allowRetiredDropImports, true);
-  const spec = SOLANA_LEGACY_RESTORATION_SPECS[0];
-  const pending = [{ dropId: spec.dropId, configPda: spec.sharedConfig, sourceConfig: spec.legacyConfig,
-    sourceSha256: spec.legacyConfigSha256, retiredProgramData: spec.legacyProgramData, collectionMint: spec.collection }];
-  assert.doesNotThrow(() => assertPendingRetiredImportsUnchanged(pending, [...pending], 'test'));
-  assert.throws(() => assertPendingRetiredImportsUnchanged(pending, [], 'test'), /Pending retired-drop imports changed/);
-  assert.throws(() => runAfterUnchangedUpgradeGate({ before: { ...gateState(1), pendingImports: pending }, after: gateState(1),
-    stage: 'before deploy', action: () => assert.fail('changed import state allowed a write') }), /Pending retired-drop imports changed/);
-});
-
-test('coherent upgrade gates reject an import becoming active between finalized audits', async () => {
-  const spec = SOLANA_LEGACY_RESTORATION_SPECS[0];
-  let reads = 0;
-  await assert.rejects(captureCoherentUpgradeGateState({
-    stage: 'retired import fixture', minContextSlot: 0,
-    captureProgram: async () => gateState(1).program,
-    inspectConfigs: async () => ({ slot: ++reads + 100, configs: [], ...(reads === 1 ? { pendingImports: [{
-      dropId: spec.dropId, configPda: spec.sharedConfig, sourceConfig: spec.legacyConfig,
-      sourceSha256: spec.legacyConfigSha256, retiredProgramData: spec.legacyProgramData, collectionMint: spec.collection,
-    }] } : {}) }),
-  }), /Pending retired-drop imports changed/);
-});
 
 function showInfo(
   overrides: Partial<ProgramShowInfo> = {},
@@ -1172,7 +1063,7 @@ test('scope gate supports only the two shared programs and requires explicit RPC
   assert.throws(
     () =>
       assertSupportedUpgradeTarget({
-        drop: { ...DEPLOYMENT_DROPS.poncho_drifella, boxMinterProgramId: SOLANA_LEGACY_RESTORATION_SPECS[1].legacyProgramId },
+        drop: { ...mainnetDrop, boxMinterProgramId: PublicKey.unique().toBase58() },
         rpcUrlWasExplicit: true,
         isMutatingUpgrade: true,
       }),
@@ -1513,7 +1404,7 @@ test('recovered-buffer flow pins the audited Solana CLI version', () => {
 });
 
 test('config audit reconciles every active config and audit-only tombstone', async () => {
-  const fixtures = devnetFixtures();
+  const fixtures = configFixtures();
   let rpcConfig: Record<string, unknown> | undefined;
   const result = await inspect(
     mockConnection({
@@ -1568,6 +1459,34 @@ test('config audit reconciles every active config and audit-only tombstone', asy
   assert.equal(chained.slot, 902);
 });
 
+test('config audit requires every registered mainnet config', async () => {
+  const cluster = 'mainnet-beta';
+  const programId = new PublicKey(UPGRADE_PROGRAM_TARGETS[cluster].programId);
+  const fixtures = configFixtures(cluster);
+  const inspectMainnet = (rows: MockConfigRow[]) =>
+    inspectSharedProgramConfigs({
+      connection: mockConnection({ programId, rows }),
+      cluster,
+      programId,
+      registryPath: REGISTRY_PATH,
+      minContextSlot: 700,
+    });
+
+  const rows = fixtures.map((fixture) => ({ fixture }));
+  const result = await inspectMainnet(rows);
+  assert.deepEqual(
+    result.configs.map((config) => config.dropId),
+    fixtures.map((fixture) => fixture.dropId),
+  );
+  for (const dropId of ['little_swag_boxes', 'poncho_drifella']) {
+    assert.equal(result.configs.find((config) => config.dropId === dropId)?.source, 'active-registry');
+    await assert.rejects(
+      inspectMainnet(rows.filter(({ fixture }) => fixture.dropId !== dropId)),
+      new RegExp(`Missing expected: ${dropId}:`),
+    );
+  }
+});
+
 test('config audit accepts and exactly compares a 488-byte split route', async () => {
   const registry = await readDeploymentDropRegistry(REGISTRY_PATH);
   const template = registry.drops.clear_cards_devnet_v2;
@@ -1605,7 +1524,7 @@ test('config audit accepts and exactly compares a 488-byte split route', async (
     { encoding: 'utf8', mode: 0o600, flag: 'wx' },
   );
 
-  const fixtures = [...devnetFixtures(), splitFixture].sort((left, right) =>
+  const fixtures = [...configFixtures(), splitFixture].sort((left, right) =>
     left.dropId.localeCompare(right.dropId),
   );
   const inspectSplit = (data = configData(splitFixture)) =>
@@ -1652,7 +1571,7 @@ test('config audit accepts and exactly compares a 488-byte split route', async (
 });
 
 test('config audit rejects missing and unregistered canonical configs', async () => {
-  const fixtures = devnetFixtures();
+  const fixtures = configFixtures();
   const tombstone = fixtures.find((fixture) => fixture.source === 'tombstone');
   assert.ok(tombstone);
   await assert.rejects(
@@ -1695,7 +1614,7 @@ test('config audit rejects missing and unregistered canonical configs', async ()
 });
 
 test('config audit rejects route, collection, PDA, schema-size, and executable mismatches', async () => {
-  const fixtures = devnetFixtures();
+  const fixtures = configFixtures();
   const target = fixtures.find((fixture) => fixture.source === 'tombstone');
   assert.ok(target);
   const rowFor = (data?: Buffer, executable?: boolean, pubkey?: PublicKey) =>
@@ -1744,7 +1663,7 @@ test('config audit rejects route, collection, PDA, schema-size, and executable m
 });
 
 test('config audit rejects a response context older than minContextSlot', async () => {
-  const fixtures = devnetFixtures();
+  const fixtures = configFixtures();
   await assert.rejects(
     inspect(
       mockConnection({
@@ -2086,7 +2005,8 @@ test('Worker upgrade retains canonical gates and cleans up when initial readines
       for (const [name, value] of Object.entries({ 'Cargo.lock': 'version = 3', 'Cargo.toml': '[workspace]', 'Anchor.toml': '[programs.mainnet]', 'programs/box_minter/src/lib.rs': 'source' })) writeFileSync(path.join(onchainDir, name), value);
       const elf = Buffer.alloc(64); elf.set([127, 69, 76, 70, 2, 1]); elf.writeUInt32LE(3, 48);
       const expected = createHash('sha256').update(elf).digest('hex');
-      const programId = new PublicKey(SOLANA_SHARED_MINTER_PROGRAM);
+      const programId = new PublicKey(UPGRADE_PROGRAM_TARGETS['mainnet-beta'].programId);
+      const authority = PublicKey.unique().toBase58();
       const programData = PublicKey.findProgramAddressSync([programId.toBuffer()], new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111'))[0];
       const image = Buffer.alloc(128); elf.copy(image);
       let locked = false, upgraded = scenario === 'already-current', calls = 0, cleaned = 0;
@@ -2096,7 +2016,7 @@ test('Worker upgrade retains canonical gates and cleans up when initial readines
           assert.equal(locked, input.stage !== 'initial preflight');
           return { minContextSlot: upgraded ? 200 : 100, configs: [], program: captureStableProgramSnapshot({
             expectedProgramId: programId.toBase58(), stage: 'worker integration test',
-            readShow: () => ({ programId: programId.toBase58(), programdataAddress: programData.toBase58(), owner: 'BPFLoaderUpgradeab1e11111111111111111111111', authority: SOLANA_LEGACY_RESTORATION_ADMIN, dataLen: scenario === 'shrunk-upgrade' && upgraded ? 64 : 128, lastDeploySlot: upgraded ? 200 : 100, lamports: 1_000_000 }),
+            readShow: () => ({ programId: programId.toBase58(), programdataAddress: programData.toBase58(), owner: 'BPFLoaderUpgradeab1e11111111111111111111111', authority, dataLen: scenario === 'shrunk-upgrade' && upgraded ? 64 : 128, lastDeploySlot: upgraded ? 200 : 100, lamports: 1_000_000 }),
             dumpImage: () => upgraded ? (scenario === 'shrunk-upgrade' ? elf : image) : Buffer.alloc(128, 9),
           }) };
         },
@@ -2110,7 +2030,7 @@ test('Worker upgrade retains canonical gates and cleans up when initial readines
         acquireRegistryLock: () => { assert.equal(locked, false); locked = true; return () => { locked = false; return true; }; },
         runWorkerUpgrade: async options => {
           assert(locked); assert(options.write); assert.equal(options.expectedElfSha256, expected);
-          assert.equal(options.authority, SOLANA_LEGACY_RESTORATION_ADMIN);
+          assert.equal(options.authority, authority);
           assert(options.localBinary.equals(elf)); calls++;
           await options.assertReady(); upgraded = true; await options.verifyUpgrade(200, scenario === 'shrunk-upgrade' ? 64 : 128);
           return { mode: 'already-current', programId: programId.toBase58(), buffer: PublicKey.default.toBase58(), elfSha256: expected, elfBytes: 64, writeTransactions: 1, batches: 1, costs: { bufferRentLamports: 0, bufferFundingLamports: 0, estimatedFeesLamports: 0, maxFeesLamports: 0 }, finalizedSlot: 200, expectedPayloadBytes: scenario === 'shrunk-upgrade' ? 64 : 128, cleanupComplete: true };

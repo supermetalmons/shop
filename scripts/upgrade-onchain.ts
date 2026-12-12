@@ -56,9 +56,8 @@ import {
   assertSupportedUpgradeTarget,
   inspectSharedProgramConfigs,
   assertLineageFingerprintUnchanged,
-  assertPendingRetiredImportsUnchanged,
+  UPGRADE_PROGRAM_TARGETS,
 } from './shared/upgradeConfigAudit.ts';
-import { SOLANA_SHARED_MINTER_PROGRAM } from '../shared/solanaLegacyRestoration.ts';
 import {
   type UpgradeGateState,
   captureCoherentUpgradeGateState,
@@ -74,7 +73,6 @@ type CliOptions = {
   skipTypecheck: boolean;
   dryRun: boolean;
   auditOnly: boolean;
-  allowRetiredDropImports: boolean;
   workerSigner?: boolean;
   yes: boolean;
   useRpc: boolean;
@@ -104,7 +102,6 @@ function usage(): string {
     '  --skip-typecheck                        Skip npm run typecheck.',
     '  --dry-run                               Build and audit, but do not prompt or deploy.',
     '  --audit-only                            Audit without build, credential prompt, key file, or deploy.',
-    '  --allow-retired-drop-imports             Verify the two pending mainnet legacy-drop imports.',
     '  --expected-elf-sha256 <hash>             Require the rebuilt ELF to match the approved artifact.',
     '  --worker-signer                         Use the existing Worker key for the reviewed mainnet upgrade.',
     '  --yes                                   Skip the final y/N deploy confirmation.',
@@ -124,7 +121,6 @@ export function parseArgs(argv: string[]): ParsedCliOptions {
     skipTypecheck: false,
     dryRun: false,
     auditOnly: false,
-    allowRetiredDropImports: false,
     yes: false,
     useRpc: false,
   };
@@ -208,10 +204,6 @@ export function parseArgs(argv: string[]): ParsedCliOptions {
     }
     if (arg === '--audit-only') {
       opts.auditOnly = true;
-      continue;
-    }
-    if (arg === '--allow-retired-drop-imports') {
-      opts.allowRetiredDropImports = true;
       continue;
     }
     if (arg === '--worker-signer') {
@@ -544,7 +536,6 @@ async function captureUpgradeGateState(args: {
   minContextSlot: number;
   cancellation?: CommandCancellationController;
   allowAfterCancellation?: boolean;
-  allowRetiredDropImports?: boolean;
 }): Promise<UpgradeGateState> {
   await assertRpcTarget(args.connection, args.cluster);
   args.cancellation?.throwIfCancelled(args.allowAfterCancellation);
@@ -564,7 +555,6 @@ async function captureUpgradeGateState(args: {
         programId: args.programId,
         registryPath: args.registryPath,
         minContextSlot,
-        allowRetiredDropImports: args.allowRetiredDropImports,
       }),
   });
 }
@@ -644,10 +634,7 @@ export async function executeUpgrade(args: {
     solanaUrl,
     toolEnv,
   } = args;
-  if (opts.allowRetiredDropImports && (drop.solanaCluster !== 'mainnet-beta' || target.programId !== SOLANA_SHARED_MINTER_PROGRAM)) {
-    throw new Error('--allow-retired-drop-imports only supports the mainnet shared minter');
-  }
-  if (opts.workerSigner && (drop.solanaCluster !== 'mainnet-beta' || target.programId !== SOLANA_SHARED_MINTER_PROGRAM)) {
+  if (opts.workerSigner && (drop.solanaCluster !== 'mainnet-beta' || target.programId !== UPGRADE_PROGRAM_TARGETS['mainnet-beta'].programId)) {
     throw new Error('--worker-signer only supports the reviewed mainnet shared minter');
   }
   const programId = new PublicKey(target.programId);
@@ -713,7 +700,6 @@ export async function executeUpgrade(args: {
       cluster: drop.solanaCluster as SupportedUpgradeCluster,
       programId,
       registryPath,
-      allowRetiredDropImports: opts.allowRetiredDropImports,
       solanaUrl,
       solanaConfigPath,
       signerInput: cliCompatibilitySignerInput,
@@ -730,9 +716,6 @@ export async function executeUpgrade(args: {
     console.log('  payload capacity:', initialState.program.show.dataLen);
     console.log('  rent balance   :', formatSol(initialState.program.show.lamports));
     printSharedConfigAudit(initialState.configs);
-    if (initialState.pendingImports?.length) {
-      console.log('Verified pending retired-drop imports:', initialState.pendingImports.map((entry) => entry.dropId).join(', '));
-    }
     console.log('');
 
     if (opts.auditOnly) {
@@ -775,7 +758,6 @@ export async function executeUpgrade(args: {
       cluster: drop.solanaCluster as SupportedUpgradeCluster,
       programId,
       registryPath,
-      allowRetiredDropImports: opts.allowRetiredDropImports,
       solanaUrl,
       solanaConfigPath,
       signerInput: cliCompatibilitySignerInput,
@@ -816,7 +798,6 @@ export async function executeUpgrade(args: {
       cluster: drop.solanaCluster as SupportedUpgradeCluster,
       programId,
       registryPath,
-      allowRetiredDropImports: opts.allowRetiredDropImports,
       solanaUrl,
       solanaConfigPath,
       signerInput: cliCompatibilitySignerInput,
@@ -870,7 +851,7 @@ export async function executeUpgrade(args: {
       releaseRegistryLock = acquireRegistryLock({ root, operation: `Worker upgrade ${drop.dropId}` });
       const captureWorkerGate = (stage: string, minContextSlot: number, fast = false) => (fast ? captureWorkerGateState : captureGateState)({
         connection, cluster: 'mainnet-beta', programId, registryPath,
-        allowRetiredDropImports: opts.allowRetiredDropImports, solanaUrl, solanaConfigPath,
+        solanaUrl, solanaConfigPath,
         signerInput: cliCompatibilitySignerInput, cwd: onchainDir, env: toolEnv,
         cancellation, allowAfterCancellation: true, stage, minContextSlot,
       });
@@ -894,7 +875,6 @@ export async function executeUpgrade(args: {
         assert.equal(state.program.show.dataLen, expectedPayloadBytes, 'Worker upgrade allocation differs from simulation');
         assertProgramImageEquivalent({ localBinary, deployedImage: state.program.image, payloadCapacity: expectedPayloadBytes, label: 'Worker-upgraded program' });
         assertLineageFingerprintUnchanged(buildBaseline.configs, state.configs, 'during Worker upgrade');
-        assertPendingRetiredImportsUnchanged(buildBaseline.pendingImports, state.pendingImports, 'during Worker upgrade');
       };
       deployVerificationPending = true;
       try {
@@ -998,7 +978,6 @@ export async function executeUpgrade(args: {
       cluster: drop.solanaCluster as SupportedUpgradeCluster,
       programId,
       registryPath,
-      allowRetiredDropImports: opts.allowRetiredDropImports,
       solanaUrl,
       solanaConfigPath,
       signerInput: cliCompatibilitySignerInput,
@@ -1082,7 +1061,6 @@ export async function executeUpgrade(args: {
       cluster: drop.solanaCluster as SupportedUpgradeCluster,
       programId,
       registryPath,
-      allowRetiredDropImports: opts.allowRetiredDropImports,
       solanaUrl,
       solanaConfigPath,
       signerInput: cliCompatibilitySignerInput,
@@ -1175,7 +1153,6 @@ export async function executeUpgrade(args: {
               cluster: drop.solanaCluster as SupportedUpgradeCluster,
               programId,
               registryPath,
-              allowRetiredDropImports: opts.allowRetiredDropImports,
               solanaUrl,
               solanaConfigPath,
               signerInput: cliCompatibilitySignerInput,
@@ -1261,7 +1238,6 @@ export async function executeUpgrade(args: {
             cluster: drop.solanaCluster as SupportedUpgradeCluster,
             programId,
             registryPath,
-            allowRetiredDropImports: opts.allowRetiredDropImports,
             solanaUrl,
             solanaConfigPath,
             signerInput: cliCompatibilitySignerInput,
@@ -1287,7 +1263,6 @@ export async function executeUpgrade(args: {
             state.configs,
             'during the program upgrade',
           );
-          assertPendingRetiredImportsUnchanged(programStateBeforeUpgrade.pendingImports, state.pendingImports, 'during the program upgrade');
           if (resumeBufferAtWriteBoundary) {
             await assertResumeBufferConsumed({
               connection,

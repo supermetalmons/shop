@@ -1,8 +1,13 @@
-import { isAbsentOrEmptySystemAccount, SOLANA_LEGACY_RETIREMENT_SIGNATURE } from './retiredDropImport.ts';
 import { createHash } from 'node:crypto';
-import { PublicKey, type AccountInfo } from '@solana/web3.js';
+import { PublicKey, SystemProgram, type AccountInfo } from '@solana/web3.js';
 import bs58 from 'bs58';
-import { SOLANA_LEGACY_RESTORATION_SPECS, SOLANA_LEGACY_RETIREMENT_SLOT } from '../../shared/solanaLegacyRestoration.ts';
+import {
+  SOLANA_LEGACY_RETIREMENT_SLOT,
+  SOLANA_RETIRED_PROGRAMS,
+  SOLANA_SHARED_MINTER_PROGRAM,
+} from '../../shared/solanaProgramLineage.ts';
+
+export const SOLANA_LEGACY_RETIREMENT_SIGNATURE = '5CmEQJ9s8djMyhnUi548jUsfrKjoLkZAuvsweGeHxgDtnjZxJkY9a39ur3CoWgo4xeoMB1g1S2J1PRtP9TLAKWvy';
 
 export const MAINNET_GENESIS = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
 export const ADMIN = 'kPG2L5zuxqNkvWvJNptbkqnPhk4nGjnGp7jwDFZPQgx';
@@ -15,7 +20,8 @@ const CONFIG_DISCRIMINATOR = Buffer.from([62, 29, 116, 188, 219, 247, 48, 227]);
 const TREE_CONFIG_DISCRIMINATOR = Buffer.from([122, 245, 175, 248, 171, 34, 0, 207]);
 
 export type Asset = Record<string, any>;
-type DropKind = 'little_swag_boxes' | 'poncho_drifella' | 'card_nft_2';
+type RetiredProgram = (typeof SOLANA_RETIRED_PROGRAMS)[number];
+type DropKind = RetiredProgram['dropId'] | 'card_nft_2';
 
 export type ProgramAttestation = Readonly<{
   address: string;
@@ -56,9 +62,11 @@ export type DropSpec = {
   historicalCoreAuthority?: string;
 };
 
+const [littleSwagBoxes, ponchoDrifella] = SOLANA_RETIRED_PROGRAMS;
+
 export const MAINNET_PROGRAM_ATTESTATIONS: Readonly<Record<DropKind, ProgramAttestation>> = Object.freeze({
   little_swag_boxes: Object.freeze({
-    address: '22NeePs5wgkzP4j5sPzfzJqXsFAu9SUMiGBznPQVaAep',
+    address: littleSwagBoxes.legacyProgramId,
     programData: '2u35tdkjBJkT79tdT58XeNEw216B82BPVmMeD8WoEfa6',
     deploymentSlot: 437_191_823,
     elfSha256: '0b0b2572727d787e6c78c462afbab6d5d88124ada7b8cf65b1df94f90bbd974f',
@@ -66,7 +74,7 @@ export const MAINNET_PROGRAM_ATTESTATIONS: Readonly<Record<DropKind, ProgramAtte
     upgradeSignature: '44x6htchVQ7US11rtPp1H5a2SJqhUr3xXPZSzCqAmkPJcXM8ckgiLxDdAMWMN1duNgu8bDTuKeTxXe7oLmve1uHe',
   }),
   poncho_drifella: Object.freeze({
-    address: 'C96UF1dNPzAiRoWPDyU1BRVez5Rfqf2WeFy6gipkBS5A',
+    address: ponchoDrifella.legacyProgramId,
     programData: '3rmLDxbb6AFQfAKjWMjvFF7axnXBJYBigATFdCSm9Mvv',
     deploymentSlot: 437_216_909,
     elfSha256: '705a938ea341c07b2469bda68f6b229bc68976202c335a17fa697b46469292fc',
@@ -74,7 +82,7 @@ export const MAINNET_PROGRAM_ATTESTATIONS: Readonly<Record<DropKind, ProgramAtte
     upgradeSignature: '3dKajKrvf8JEoVT8Bgcoiw5pcByeWtMyTdjSN97wKCnoeK5yRP1RYHojmeX8be4pXcc4dDTnHhiwCmenGmNhG9sW',
   }),
   card_nft_2: Object.freeze({
-    address: '7FGMn1z6TMi6ndyVooP9n1y3zuWhcrxfcJgcSQs6VNNU',
+    address: SOLANA_SHARED_MINTER_PROGRAM,
     programData: 'EoFbiCxRabimw8NHUNcdtMuVTuxVcriZSFZys4GvkWMK',
     deploymentSlot: 480_543_536,
     elfSha256: '1cceabd4de26008ab065fbe6275152b68690438a2d995596da84601bb2978935',
@@ -113,61 +121,56 @@ export type InventorySummary = {
   liveCoreAssets: Asset[];
 };
 
+function migrationProgram(dropId: DropKind) {
+  const programAttestation = MAINNET_PROGRAM_ATTESTATIONS[dropId];
+  return {
+    dropId,
+    program: programAttestation.address,
+    programData: programAttestation.programData,
+    deploymentSlot: programAttestation.deploymentSlot,
+    elfSha256: programAttestation.elfSha256,
+    programAttestation,
+  };
+}
+
+function historicalDrop(program: RetiredProgram) {
+  return {
+    ...migrationProgram(program.dropId),
+    config: program.legacyConfig,
+    collection: program.collection,
+    collectionUpdateAuthority: program.legacyConfig,
+    receiptsTree: program.tree,
+    coreAuthority: program.legacyConfig,
+    canonicalBase: `https://cdn.lil.org/nft/${program.dropId}`,
+    paths: [
+      { kind: 'box', corePath: '/json/boxes/', receiptPath: '/json/receipts/boxes/', maximum: 'supply' },
+      { kind: 'figure', corePath: '/json/figures/', receiptPath: '/json/receipts/figures/', maximum: 'figures' },
+    ] satisfies UriPath[],
+  };
+}
+
 export const MAINNET_URI_DROPS: readonly DropSpec[] = Object.freeze([
   {
-    dropId: 'little_swag_boxes',
-    program: '22NeePs5wgkzP4j5sPzfzJqXsFAu9SUMiGBznPQVaAep',
-    programData: '2u35tdkjBJkT79tdT58XeNEw216B82BPVmMeD8WoEfa6',
-    deploymentSlot: 437_191_823,
-    elfSha256: '0b0b2572727d787e6c78c462afbab6d5d88124ada7b8cf65b1df94f90bbd974f',
-    programAttestation: MAINNET_PROGRAM_ATTESTATIONS.little_swag_boxes,
-    config: 'iGsmSPPYJovrb7jNFCX6BimZN5Z7dpkmCuW9SYAgcMc',
+    ...historicalDrop(littleSwagBoxes),
     configBytes: 289,
     configSha256: '8654ebab1f6870156bc412e231a16ec9ff5f54be6cf3e7dfdc2379c3c6fee613',
     configHasItemsPerBox: false,
-    collection: '7c3tY7nEZ6yDuUCrsL6dX7AFcCqKbwMwS6HRvdZXeQXr',
-    collectionUpdateAuthority: 'iGsmSPPYJovrb7jNFCX6BimZN5Z7dpkmCuW9SYAgcMc',
-    receiptsTree: 'Bep28XBM8LEjdCHgTzhuo5hFazpKrKgxDaEcnRg2VThV',
     receiptsTreeConfig: '61nRmLFVKe7x63Frz9TM2AkGSTmuDyYAuppAwZUee5tX',
     legacyBase: 'https://assets.mons.link/drops/lsb',
-    canonicalBase: 'https://cdn.lil.org/nft/little_swag_boxes',
     fixedMaximumFigures: 999,
-    paths: [
-      { kind: 'box', corePath: '/json/boxes/', receiptPath: '/json/receipts/boxes/', maximum: 'supply' },
-      { kind: 'figure', corePath: '/json/figures/', receiptPath: '/json/receipts/figures/', maximum: 'figures' },
-    ],
-    coreAuthority: 'iGsmSPPYJovrb7jNFCX6BimZN5Z7dpkmCuW9SYAgcMc',
   },
   {
-    dropId: 'poncho_drifella',
-    program: 'C96UF1dNPzAiRoWPDyU1BRVez5Rfqf2WeFy6gipkBS5A',
-    programData: '3rmLDxbb6AFQfAKjWMjvFF7axnXBJYBigATFdCSm9Mvv',
-    deploymentSlot: 437_216_909,
-    elfSha256: '705a938ea341c07b2469bda68f6b229bc68976202c335a17fa697b46469292fc',
-    programAttestation: MAINNET_PROGRAM_ATTESTATIONS.poncho_drifella,
-    config: '2bYowarQZyoBjHmu1fzHDnWUfQRctLL4YHr7yhYjnVQq',
+    ...historicalDrop(ponchoDrifella),
     configBytes: 307,
     configSha256: 'b94040fb4d1bf8d68b7cb17e93ebaad9cffb8bf315d729d2b7760d43ee60c068',
     configHasItemsPerBox: true,
-    collection: 'JCTP3kK3xGtWs5mDHxJBuRro38HftaiCDdKsfkXuK2gH',
-    collectionUpdateAuthority: '2bYowarQZyoBjHmu1fzHDnWUfQRctLL4YHr7yhYjnVQq',
-    receiptsTree: '5wCjVex6yXCms518RccxmAaVMGoPvTEQcb4UR3MYtQow',
     receiptsTreeConfig: '3ZDjwqjnahBUPhprv8WXt2jAyJahQo2TEEfPAwTnTRNp',
     legacyBase: 'https://assets.mons.link/drops/poncho',
-    canonicalBase: 'https://cdn.lil.org/nft/poncho_drifella',
-    paths: [
-      { kind: 'box', corePath: '/json/boxes/', receiptPath: '/json/receipts/boxes/', maximum: 'supply' },
-      { kind: 'figure', corePath: '/json/figures/', receiptPath: '/json/receipts/figures/', maximum: 'figures' },
-    ],
-    coreAuthority: '2bYowarQZyoBjHmu1fzHDnWUfQRctLL4YHr7yhYjnVQq',
   },
   {
-    dropId: 'card_nft_2',
-    program: '7FGMn1z6TMi6ndyVooP9n1y3zuWhcrxfcJgcSQs6VNNU',
-    programData: 'EoFbiCxRabimw8NHUNcdtMuVTuxVcriZSFZys4GvkWMK',
+    ...migrationProgram('card_nft_2'),
     deploymentSlot: 437_244_047,
     elfSha256: 'a11f08436c0c1f7da6d3254f5191ba297a7d73b243bd14f3f81622c61eb5cb66',
-    programAttestation: MAINNET_PROGRAM_ATTESTATIONS.card_nft_2,
     config: '5Wm8XacaTagt9UTdYuGSUmVk87GgMLeyeV5JerzjTNqm',
     configBytes: 376,
     configSha256: '8d2bb5abe151e5255d0bc5c97af90bef8b23d1a4b63858f4bf60a7dcdcbf3627',
@@ -304,10 +307,13 @@ export function assertProgramState(
 }
 
 export function retiredLineageSpec(spec: DropSpec): DropSpec | null {
-  const retired = SOLANA_LEGACY_RESTORATION_SPECS.find((entry) => entry.dropId === spec.dropId);
+  const retired = SOLANA_RETIRED_PROGRAMS.find((entry) => entry.dropId === spec.dropId);
   if (!retired) return null;
-  if (spec.programAttestation.address !== retired.legacyProgramId || spec.programAttestation.programData !== retired.legacyProgramData ||
-    spec.config !== retired.legacyConfig || spec.collection !== retired.collection || spec.receiptsTree !== retired.tree || spec.receiptsTreeConfig !== retired.treeConfig) {
+  const [treeConfig] = PublicKey.findProgramAddressSync([new PublicKey(retired.tree).toBuffer()], new PublicKey(BUBBLEGUM));
+  if (spec.programAttestation.address !== retired.legacyProgramId ||
+    spec.programAttestation.programData !== MAINNET_PROGRAM_ATTESTATIONS[retired.dropId].programData ||
+    spec.config !== retired.legacyConfig || spec.collection !== retired.collection ||
+    spec.receiptsTree !== retired.tree || spec.receiptsTreeConfig !== treeConfig.toBase58()) {
     throw new Error(`${spec.dropId} retired lineage differs from the recorded deployment`);
   }
   return { ...spec, collectionUpdateAuthority: ADMIN, coreAuthority: ADMIN, historicalCoreAuthority: spec.coreAuthority, paths: [...spec.paths,
@@ -317,7 +323,9 @@ export function retiredLineageSpec(spec: DropSpec): DropSpec | null {
 }
 
 export function assertRetiredProgramState(spec: DropSpec, programOwner: string, executable: boolean, data: Buffer, programData: Pick<AccountInfo<Buffer>, 'owner' | 'data' | 'executable'> | null): void {
-  if (!retiredLineageSpec(spec) || programOwner !== UPGRADEABLE_LOADER || !executable || !isAbsentOrEmptySystemAccount(programData) ||
+  const closed = programData === null ||
+    (!programData.executable && programData.owner.equals(SystemProgram.programId) && programData.data.length === 0);
+  if (!retiredLineageSpec(spec) || programOwner !== UPGRADEABLE_LOADER || !executable || !closed ||
     parseProgramAccount(data).programData !== spec.programAttestation.programData) {
     throw new Error(`${spec.dropId} retired program state mismatch`);
   }
@@ -340,10 +348,10 @@ export function assertRetirementTransaction(value: unknown): void {
     throw new Error('Retirement transaction identity mismatch');
   }
   const expected = [
-    ...SOLANA_LEGACY_RESTORATION_SPECS.map((spec) => ({ program: MPL_CORE, data: Buffer.from([16, 0, 0]),
+    ...SOLANA_RETIRED_PROGRAMS.map((spec) => ({ program: MPL_CORE, data: Buffer.from([16, 0, 0]),
       accounts: [spec.collection, ADMIN, ADMIN, ADMIN, PublicKey.default.toBase58(), MPL_CORE] })),
-    ...SOLANA_LEGACY_RESTORATION_SPECS.map((spec) => ({ program: UPGRADEABLE_LOADER, data: Buffer.from([5, 0, 0, 0]),
-      accounts: [spec.legacyProgramData, ADMIN, ADMIN, spec.legacyProgramId] })),
+    ...SOLANA_RETIRED_PROGRAMS.map((spec) => ({ program: UPGRADEABLE_LOADER, data: Buffer.from([5, 0, 0, 0]),
+      accounts: [MAINNET_PROGRAM_ATTESTATIONS[spec.dropId].programData, ADMIN, ADMIN, spec.legacyProgramId] })),
   ];
   instructions.forEach((raw, index) => {
     const instruction = objectValue(raw);

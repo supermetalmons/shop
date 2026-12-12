@@ -1,12 +1,13 @@
-import { SOLANA_LEGACY_RETIREMENT_SIGNATURE } from '../scripts/shared/retiredDropImport.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PublicKey } from '@solana/web3.js';
 import bs58 from 'bs58';
+import retirement from '../releases/solana-legacy-retirement-2026-12-11/retirement.json' with { type: 'json' };
 import {
   ADMIN,
   MAINNET_PROGRAM_ATTESTATIONS,
   MAINNET_URI_DROPS,
+  SOLANA_LEGACY_RETIREMENT_SIGNATURE,
   UPGRADEABLE_LOADER,
   assertConfigState,
   assertNoMutableLegacy,
@@ -19,7 +20,7 @@ import {
   sha256,
   retiredLineageSpec,
 } from '../scripts/shared/mainnetUriMigrationVerification.ts';
-import { SOLANA_LEGACY_RESTORATION_SPECS, SOLANA_LEGACY_RETIREMENT_SLOT } from '../shared/solanaLegacyRestoration.ts';
+import { SOLANA_LEGACY_RETIREMENT_SLOT, SOLANA_RETIRED_PROGRAMS } from '../shared/solanaProgramLineage.ts';
 
 const spec = MAINNET_URI_DROPS[0];
 const cardSpec = MAINNET_URI_DROPS.find((drop) => drop.dropId === 'card_nft_2');
@@ -311,12 +312,40 @@ test('retired lineage preserves historical deployment evidence and recognizes co
   assert.equal(retiredLineageSpec(cardSpec), null);
 });
 
+test('retired lineage rejects altered program, config, collection and tree identities', () => {
+  for (const historical of MAINNET_URI_DROPS.filter((drop) => drop.dropId !== 'card_nft_2')) {
+    assert.ok(retiredLineageSpec(historical));
+    for (const changed of [
+      { programAttestation: { ...historical.programAttestation, address: ADMIN } },
+      { programAttestation: { ...historical.programAttestation, programData: ADMIN } },
+      { config: ADMIN },
+      { collection: ADMIN },
+      { receiptsTree: ADMIN },
+      { receiptsTreeConfig: ADMIN },
+    ]) assert.throws(() => retiredLineageSpec({ ...historical, ...changed }), /differs from the recorded deployment/);
+  }
+});
+
 test('retirement evidence pins both root handoffs and both exact program closures', () => {
+  assert.equal(retirement.status, 'completed');
+  assert.equal(retirement.signature, SOLANA_LEGACY_RETIREMENT_SIGNATURE);
+  assert.equal(retirement.finalizedSlot, SOLANA_LEGACY_RETIREMENT_SLOT);
+  assert.equal(retirement.authorityAndRefundRecipient, ADMIN);
+  assert.deepEqual(retirement.drops.map((drop) => drop.dropId), SOLANA_RETIRED_PROGRAMS.map((drop) => drop.dropId));
+  for (const program of SOLANA_RETIRED_PROGRAMS) {
+    const recorded = retirement.drops.find((drop) => drop.dropId === program.dropId);
+    assert.ok(recorded);
+    assert.equal(recorded.legacyProgram, program.legacyProgramId);
+    assert.equal(recorded.closedProgramData, MAINNET_PROGRAM_ATTESTATIONS[program.dropId].programData);
+    assert.equal(recorded.retainedConfig, program.legacyConfig);
+    assert.equal(recorded.collection, program.collection);
+    assert.equal(recorded.receiptTree, program.tree);
+  }
   const planned = [
-    ...SOLANA_LEGACY_RESTORATION_SPECS.map((drop) => ({ program: 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d', data: Buffer.from([16, 0, 0]),
+    ...retirement.drops.map((drop) => ({ program: 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d', data: Buffer.from([16, 0, 0]),
       accounts: [drop.collection, ADMIN, ADMIN, ADMIN, PublicKey.default.toBase58(), 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d'] })),
-    ...SOLANA_LEGACY_RESTORATION_SPECS.map((drop) => ({ program: UPGRADEABLE_LOADER, data: Buffer.from([5, 0, 0, 0]),
-      accounts: [drop.legacyProgramData, ADMIN, ADMIN, drop.legacyProgramId] })),
+    ...retirement.drops.map((drop) => ({ program: UPGRADEABLE_LOADER, data: Buffer.from([5, 0, 0, 0]),
+      accounts: [drop.closedProgramData, ADMIN, ADMIN, drop.legacyProgram] })),
   ];
   const keys = [...new Set([ADMIN, ...planned.flatMap((instruction) => [instruction.program, ...instruction.accounts])])];
   const record = { slot: SOLANA_LEGACY_RETIREMENT_SLOT, meta: { err: null }, transaction: { signatures: [SOLANA_LEGACY_RETIREMENT_SIGNATURE], message: {

@@ -172,8 +172,6 @@
     "deploy-receipt-pool": "node --experimental-strip-types scripts/deploy-receipt-pool.ts",
     "deploy-preorder-collection": "node --experimental-strip-types scripts/deploy-preorder-collection.ts",
     "upgrade-onchain": "node --experimental-strip-types scripts/upgrade-onchain.ts",
-    "restore:solana-legacy:build": "node --import tsx scripts/build-solana-restoration.ts",
-    "restore:solana-legacy": "node --import tsx scripts/solana-legacy-restoration/cli.ts",
     "start-mint": "node --import tsx scripts/startMint.ts",
     "prepare:mi-note-drop": "node --import tsx scripts/prepare-mi-note-drop.ts",
     "verify:two-config-programs": "node --import tsx scripts/verify-two-config-programs.ts",

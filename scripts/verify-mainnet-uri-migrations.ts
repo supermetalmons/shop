@@ -1,4 +1,3 @@
-import { SOLANA_LEGACY_RETIREMENT_SIGNATURE } from './shared/retiredDropImport.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { PublicKey } from '@solana/web3.js';
@@ -10,6 +9,7 @@ import {
   MAINNET_GENESIS,
   MAINNET_URI_DROPS,
   MPL_CORE,
+  SOLANA_LEGACY_RETIREMENT_SIGNATURE,
   assertConfigState,
   assertNoMutableLegacy,
   assertProgramState,
@@ -24,7 +24,7 @@ import {
   retiredLineageSpec,
 } from './shared/mainnetUriMigrationVerification.ts';
 import { resolveScriptSolanaRpcUrl } from './shared/solanaRpcEnvironment.ts';
-import { SOLANA_LEGACY_RETIREMENT_SLOT } from '../shared/solanaLegacyRestoration.ts';
+import { SOLANA_LEGACY_RETIREMENT_SLOT } from '../shared/solanaProgramLineage.ts';
 
 type RpcAccount = {
   executable: boolean;
@@ -186,7 +186,7 @@ async function verifyDrop(historicalSpec: (typeof MAINNET_URI_DROPS)[number]) {
       historicalAttestation: attestation,
       retirementSignature: SOLANA_LEGACY_RETIREMENT_SIGNATURE,
       retiredSlot: SOLANA_LEGACY_RETIREMENT_SLOT,
-      successorReadiness: 'not-checked-use-solana-legacy-restoration-verifier',
+      successorReadiness: 'not-checked',
     } : {
       status: 'active',
       address: attestation.address,
@@ -242,7 +242,6 @@ if (openBuffers.length) throw new Error(`Deployment buffers remain open: ${openB
 const report = {
   schemaVersion: 2,
   scope: 'historical-uri-lineage-and-current-retirement',
-  restorationReadiness: 'not-checked',
   generatedAt: new Date().toISOString(),
   cluster: 'mainnet-beta',
   commitment: 'finalized',

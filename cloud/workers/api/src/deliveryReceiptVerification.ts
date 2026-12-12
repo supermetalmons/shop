@@ -11,7 +11,7 @@ import { DeliveryReceiptError } from './deliveryReceiptErrors.js';
 import { transactionAccountKeys } from './receiptTransferVerification.js';
 import { CommerceDudeAssignmentError, normalizeCommerceDudeIds } from './commerceDudeAssignments.js';
 import { deliveryRuntimeForOrder } from './deliveryProgramLineage.js';
-import { SOLANA_LEGACY_RETIREMENT_SLOT } from '../../../../shared/solanaLegacyRestoration.js';
+import { SOLANA_LEGACY_RETIREMENT_SLOT } from '../../../../shared/solanaProgramLineage.js';
 
 const ACCOUNT_DELIVERY_RECORD = Buffer.from('2b0f869afad50393', 'hex');
 

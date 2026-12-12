@@ -9,14 +9,13 @@ type Options = {
   cluster: SupportedUpgradeCluster;
   programId: PublicKey;
   registryPath: string;
-  allowRetiredDropImports?: boolean;
   minContextSlot: number;
   stage: string;
 };
 type Dependencies = { inspectConfigs?: typeof inspectSharedProgramConfigs };
 
 export async function captureWorkerUpgradeGateState(options: Options, dependencies: Dependencies = {}): Promise<UpgradeGateState> {
-  const { connection, cluster, registryPath, allowRetiredDropImports, stage } = options;
+  const { connection, cluster, registryPath, stage } = options;
   const programId = new PublicKey(options.programId.toBytes());
   assert.equal(cluster, 'mainnet-beta', 'Worker upgrade gates only support mainnet');
   assert.equal(programId.toBase58(), UPGRADE_PROGRAM_TARGETS['mainnet-beta'].programId, 'Worker upgrade gate targets another program');
@@ -48,7 +47,7 @@ export async function captureWorkerUpgradeGateState(options: Options, dependenci
   const result = await captureCoherentUpgradeGateState({ stage, minContextSlot: minimumSlot, captureProgram,
     inspectConfigs: async (minContextSlot) => {
       const requiredSlot = Math.max(minimumSlot, minContextSlot);
-      const audit = await inspect({ connection, cluster, programId, registryPath, allowRetiredDropImports, minContextSlot: requiredSlot });
+      const audit = await inspect({ connection, cluster, programId, registryPath, minContextSlot: requiredSlot });
       advanceSlot(audit.slot, requiredSlot);
       return audit;
     },

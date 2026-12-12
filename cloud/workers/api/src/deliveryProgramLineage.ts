@@ -1,5 +1,5 @@
 import { PublicKey } from '@solana/web3.js';
-import { SOLANA_LEGACY_RESTORATION_SPECS, SOLANA_SHARED_MINTER_PROGRAM } from '../../../../shared/solanaLegacyRestoration.js';
+import { SOLANA_RETIRED_PROGRAMS, SOLANA_SHARED_MINTER_PROGRAM } from '../../../../shared/solanaProgramLineage.js';
 import { deriveDeliveryAddress } from './deliveryProtocol.js';
 import type { DeliveryRuntime } from './deliveryReceiptOnchain.js';
 import { DeliveryReceiptError } from './deliveryReceiptErrors.js';
@@ -11,7 +11,7 @@ export function deliveryRuntimeForOrder(
 ): DeliveryRuntime {
   const current = deriveDeliveryAddress(runtime, deliveryId)[0].toBase58();
   if (!storedDeliveryPda || storedDeliveryPda === current) return runtime;
-  const retired = SOLANA_LEGACY_RESTORATION_SPECS.find((spec) => spec.dropId === runtime.dropId);
+  const retired = SOLANA_RETIRED_PROGRAMS.find((spec) => spec.dropId === runtime.dropId);
   if (retired && runtime.cluster === 'mainnet-beta' &&
     runtime.boxMinterProgramId.toBase58() === SOLANA_SHARED_MINTER_PROGRAM &&
     runtime.boxMinterConfigPda.toBase58() === retired.sharedConfig &&

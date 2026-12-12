@@ -1,9 +1,12 @@
 # Solana deployment and metadata compatibility
 
-The dedicated mainnet Little Swag Boxes and Poncho Drifella programs are retired.
-Their shared-minter restoration uses the dedicated
-[restoration workflow](solana_legacy_restoration.md); ordinary new-drop deployment
-must not reset their supply or replace their collections and receipt trees.
+Little Swag Boxes and Poncho Drifella now use the shared mainnet minter.
+Both remain sold out and retain their original collections and receipt trees.
+Keep the old metadata aliases and delivery program identities for historical
+orders and receipts. See the [retirement receipt](../../releases/solana-legacy-retirement-2026-12-11/retirement.json),
+[program upgrade](../../releases/solana-legacy-restoration-2026-12-11/program-upgrade.json)
+and [completion report](../../releases/solana-legacy-restoration-2026-12-11/completion.json).
+Commit `1e14583bb14f15391943da5f3df5c8fe9da49f40` preserves the one-time tooling.
 
 The mainnet Mi Note Cards collection is already deployed. Its current configuration
 uses `https://cdn.lil.org/nft/mi_note_cards/json/collection.json` with image
@@ -134,9 +137,22 @@ Rehearse upgrades on the corresponding devnet drop first. Reused program drops
 skip program build and deployment during ordinary `deploy-all-onchain`; an
 intentional upgrade must use `upgrade-onchain`.
 
+For the shared mainnet minter, use `card_nft_2` with `--worker-signer`,
+`--expected-elf-sha256 <reviewed-elf-hash>` and a provider `--rpc-url` to keep
+the authority key in Cloudflare. The dry run checks the build and registered
+configs. The authorized run with `--yes` checks the loader buffer, uploads the
+reviewed binary and verifies the deployed bytes against the simulated allocation.
+Preserve `.operations/worker-upgrades/` and the [Worker transaction journals](worker_transactions.md)
+when resuming an interrupted upgrade.
+
 Fresh deployments, upgrades, and `npm run test:onchain:sbf` share an isolated
 build stage. It copies the current on-chain sources and pinned `Cargo.lock`,
 selects the requested program identity, and runs Anchor with `--locked`.
+The shared mainnet build uses the `mainnet-program-id` feature, Anchor 0.32.2,
+cargo-build-sbf 4.3.0 and platform-tools v1.57 targeting SBPF v3.
+The deployed program includes the restricted import instruction. Its
+[lifecycle tests](../../onchain/programs/box_minter/tests/fixtures/README.md)
+exercise opening and redemption for both sold-out collections.
 Fresh identities are applied only to the temporary source and Anchor config;
 the checkout and its existing build output remain unchanged. Dependency or
 lockfile repairs must be performed separately before retrying a build.
