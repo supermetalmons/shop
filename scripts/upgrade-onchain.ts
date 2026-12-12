@@ -6,6 +6,7 @@ import { clusterApiUrl, Connection, Keypair, PublicKey } from '@solana/web3.js';
 import { createSolanaBuildWorkspace } from './shared/solanaBuild.ts';
 import { recoverWorkerSignedUpgrade, runWorkerSignedUpgrade } from './shared/upgradeWorkerSigner.ts';
 import { captureWorkerUpgradeGateState } from './shared/upgradeWorkerGate.ts';
+import { createScriptSolanaRpcFetch } from './shared/solanaRpcTransport.ts';
 import { parsePrivateKeyInput, promptMaskedInput, promptYConfirmation } from './shared/interactive.ts';
 import { acquireDeploymentRegistryMutationLock, readDeploymentDropRegistry, type DeploymentDropConfigSerialized, type DeploymentDropRegistry } from './shared/deploymentRegistry.ts';
 import {
@@ -649,7 +650,7 @@ export async function executeUpgrade(args: {
     throw new Error('--worker-signer only supports the reviewed mainnet shared minter');
   }
   const programId = new PublicKey(target.programId);
-  const connection = new Connection(solanaUrl, { commitment: 'finalized' });
+  const connection = new Connection(solanaUrl, { commitment: 'finalized', disableRetryOnRateLimit: true, fetch: createScriptSolanaRpcFetch(solanaUrl) });
   const cliCompatibilitySignerInput = JSON.stringify(
     Array.from(Keypair.generate().secretKey),
   );
