@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { clusterApiUrl, Connection, Keypair, PublicKey } from '@solana/web3.js';
 import { createSolanaBuildWorkspace } from './shared/solanaBuild.ts';
 import { recoverWorkerSignedUpgrade, runWorkerSignedUpgrade } from './shared/upgradeWorkerSigner.ts';
+import { captureWorkerUpgradeGateState } from './shared/upgradeWorkerGate.ts';
 import { parsePrivateKeyInput, promptMaskedInput, promptYConfirmation } from './shared/interactive.ts';
 import { acquireDeploymentRegistryMutationLock, readDeploymentDropRegistry, type DeploymentDropConfigSerialized, type DeploymentDropRegistry } from './shared/deploymentRegistry.ts';
 import {
@@ -605,6 +606,7 @@ function printSharedConfigAudit(
 
 type UpgradePreflightEffects = {
   captureGateState: typeof captureUpgradeGateState;
+  captureWorkerGateState?: typeof captureUpgradeGateState;
   runCommand: typeof runUpgradeCommand;
   acquireRegistryLock: typeof acquireDeploymentRegistryMutationLock;
   runWorkerUpgrade?: typeof runWorkerSignedUpgrade;
@@ -613,6 +615,7 @@ type UpgradePreflightEffects = {
 
 const upgradePreflightEffects: UpgradePreflightEffects = {
   captureGateState: captureUpgradeGateState,
+  captureWorkerGateState: captureWorkerUpgradeGateState,
   runCommand: runUpgradeCommand,
   acquireRegistryLock: acquireDeploymentRegistryMutationLock,
 };
@@ -627,7 +630,7 @@ export async function executeUpgrade(args: {
   solanaUrl: string;
   toolEnv: ToolEnv;
 }, effects: UpgradePreflightEffects = upgradePreflightEffects): Promise<void> {
-  const { captureGateState, runCommand, acquireRegistryLock,
+  const { captureGateState, captureWorkerGateState = captureGateState, runCommand, acquireRegistryLock,
     runWorkerUpgrade = runWorkerSignedUpgrade, recoverWorkerUpgrade = recoverWorkerSignedUpgrade } = effects;
   const {
     opts,
@@ -862,7 +865,7 @@ export async function executeUpgrade(args: {
 
     if (opts.workerSigner) {
       releaseRegistryLock = acquireRegistryLock({ root, operation: `Worker upgrade ${drop.dropId}` });
-      const captureWorkerGate = (stage: string, minContextSlot: number) => captureGateState({
+      const captureWorkerGate = (stage: string, minContextSlot: number, fast = false) => (fast ? captureWorkerGateState : captureGateState)({
         connection, cluster: 'mainnet-beta', programId, registryPath,
         allowRetiredDropImports: opts.allowRetiredDropImports, solanaUrl, solanaConfigPath,
         signerInput: cliCompatibilitySignerInput, cwd: onchainDir, env: toolEnv,
@@ -871,8 +874,9 @@ export async function executeUpgrade(args: {
       const assertReady = async () => {
         cancellation.throwIfCancelled();
         assertImmutableArtifactUnchanged({ filePath: verifiedProgramBinaryPath, expectedBytes: binaryBytes, expectedSha256: localHash, stage: 'Worker upgrade' });
-        const state = await captureWorkerGate('Worker upgrade readiness', buildBaseline.minContextSlot);
+        const state = await captureWorkerGate('Worker upgrade readiness', buildBaseline.minContextSlot, true);
         assertUpgradeGateUnchanged(buildBaseline, state, 'before Worker signing or submission');
+        cancellation.throwIfCancelled();
       };
       const verifyUpgrade = async (minContextSlot: number) => {
         const state = await captureWorkerGate('Worker upgrade final verification', Math.max(minContextSlot, buildBaseline.minContextSlot));

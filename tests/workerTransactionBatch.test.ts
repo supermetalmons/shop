@@ -6,7 +6,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import bs58 from 'bs58';
 import { Keypair, SystemProgram, VersionedTransaction, type Connection } from '@solana/web3.js';
-import { runWorkerTransactionBatch, type WorkerTransactionBatchJournal } from '../scripts/ops/worker-transaction/batch.ts';
+import { runWorkerTransactionBatch, type WorkerTransactionBatchJournal, type WorkerTransactionBatchProgress } from '../scripts/ops/worker-transaction/batch.ts';
 import { createWorkerTransactionBatchSigner, workerBatchManifestSha256, type WorkerTransactionBatchSignerConfig } from '../scripts/ops/worker-transaction/batchSigner.ts';
 import { runWorkerTransaction, type WorkerTransactionOperation } from '../scripts/ops/worker-transaction/index.ts';
 import { buildTransaction } from '../scripts/ops/worker-transaction/transaction.ts';
@@ -22,7 +22,7 @@ function fixture(t: TestContext, count = 3) {
   const versionId = randomUUID();
   const snapshot: WorkerSnapshot = { deploymentId: randomUUID(), versionId, latestVersionId: versionId, previewSuffix: 'batch-test.test.workers.dev',
     compatibilityDate: '2026-08-08', compatibilityFlags: ['nodejs_compat'], secretNames: ['COSIGNER_SECRET'], durableObjects: { migrationTag: 'v1', bindings: [] } };
-  const state = { events: [] as string[], uploads: 0, sends: [] as string[], blockhashReads: 0, blockHeight: 150,
+  const state = { events: [] as string[], progress: [] as WorkerTransactionBatchProgress[], simulations: [] as boolean[], uploads: 0, sends: [] as string[], blockhashReads: 0, blockHeight: 150,
     config: undefined as WorkerTransactionBatchSignerConfig | undefined, confirmed: new Set<string>(), failed: new Set<string>(),
     failCleanup: false, failReady: false, failVerify: false, land: true, partial: false, wrongDetails: false, fee: 5000, unknownUpload: false, rejectSign: false, doWorker: true };
   const operations: WorkerTransactionOperation[] = Array.from({ length: count }, (_, index) => ({
@@ -35,7 +35,10 @@ function fixture(t: TestContext, count = 3) {
   const connection = {
     getGenesisHash: async () => '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d',
     getLatestBlockhashAndContext: async () => { state.events.push('blockhash'); state.blockhashReads++; return { context: { slot: 100 }, value: { blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 200 } }; },
-    simulateTransaction: async (_tx: VersionedTransaction, args: { minContextSlot: number; sigVerify: boolean }) => ({ context: { slot: args.minContextSlot }, value: { err: null, logs: [], unitsConsumed: 500, accounts: [] } }),
+    simulateTransaction: async (_tx: VersionedTransaction, args: { minContextSlot: number; sigVerify: boolean }) => {
+      state.simulations.push(args.sigVerify);
+      return { context: { slot: args.minContextSlot }, value: { err: null, logs: [], unitsConsumed: 500, accounts: [] } };
+    },
     getFeeForMessage: async () => ({ value: state.fee }),
     getSignatureStatuses: async (signatures: string[]) => ({ value: signatures.map(signature => state.confirmed.has(signature) || state.failed.has(signature)
       ? { confirmationStatus: 'finalized', slot: 110, err: state.failed.has(signature) ? { InstructionError: [0, 'Custom'] } : null } : null) }),
@@ -77,7 +80,7 @@ function fixture(t: TestContext, count = 3) {
       state.events.push('sign');
       if (state.rejectSign) throw new Error('Sign response unavailable');
       return createWorkerTransactionBatchSigner(state.config!).fetch(new Request(input, init), { COSIGNER_SECRET: bs58.encode(payer.secretKey) });
-    }, wait: async () => {},
+    }, wait: async () => {}, onProgress: event => { state.progress.push(event); },
   };
   const options = { root, connection, id: 'test-batch', authority: payer.publicKey.toBase58(), operations,
     beforeBatch: async () => { state.events.push('ready'); if (state.failReady) throw new Error('Readiness changed'); }, cloudflare: target };
@@ -261,4 +264,45 @@ test('the maximum batch signs and finalizes every fixed message with one preview
   assert.equal(result.results.length, 64); assert.equal(new Set(result.signatures).size, 64);
   assert.equal(f.state.uploads, 1); assert.equal(f.state.sends.length, 64); assert.equal(f.state.blockhashReads, 1);
   assert.equal(f.state.events.filter(event => event === 'cleanup').length, 1);
+});
+
+test('phase timing and blockheight budget metadata are retained without signer capabilities', async t => {
+  const f = fixture(t); await f.run();
+  const saved = f.journal();
+  for (const phase of ['preparation-readiness', 'unsigned-preflight', 'unsigned-simulation', 'preview-upload', 'signing-readiness', 'submission-readiness', 'signed-preflight', 'signed-simulation', 'broadcast', 'cleanup']) {
+    const timing = saved.timings?.find(entry => entry.phase === phase);
+    assert(timing); assert.equal(timing.status, 'ok'); assert(timing.durationMs >= 0);
+    assert(Number.isFinite(Date.parse(timing.startedAt))); assert(Number.isFinite(Date.parse(timing.completedAt)));
+  }
+  assert.deepEqual(saved.blockheightChecks?.map(entry => entry.phase), ['signing', 'signed simulation', 'submission']);
+  assert(saved.blockheightChecks?.every(entry => entry.remainingBlocks === 50));
+  const printed = JSON.stringify(f.state.progress);
+  assert(!printed.includes('preview-capability')); assert(!printed.includes(f.state.config!.tokenHash));
+  assert(!printed.includes('messagesBase64')); assert(!printed.includes('Bearer'));
+});
+
+test('an exhausted lifetime is rejected before any signed simulation begins', async t => {
+  const f = fixture(t); let ready = 0;
+  f.options.beforeBatch = async () => { if (++ready === 3) f.state.blockHeight = 201; };
+  await assert.rejects(f.run(), /expired before signed simulation/);
+  assert.deepEqual(f.state.simulations, [false, false, false]);
+  assert.equal(f.state.sends.length, 0); assert.equal(f.journal().signed?.length, 3);
+  assert.equal(f.journal().blockheightChecks?.at(-1)?.remainingBlocks, -1);
+  assert.equal(f.journal().cleanup?.expired, true);
+});
+
+test('simulation failures identify the instruction operation, signature mode, error and context without raw logs', async t => {
+  const f = fixture(t), simulate = f.options.connection.simulateTransaction;
+  f.options.connection.simulateTransaction = (async (transaction: VersionedTransaction, options: { sigVerify: boolean; minContextSlot: number }) => {
+    if (!options.sigVerify) return simulate(transaction, options);
+    return { context: { slot: 110 }, value: { err: 'BlockhashNotFound', logs: ['sensitive raw program log'], accounts: [] } };
+  }) as Connection['simulateTransaction'];
+  await assert.rejects(f.run(), error => {
+    assert(error instanceof Error); assert.match(error.message, /BlockhashNotFound/);
+    assert.match(error.message, /"operationId":"write-0"/); assert.match(error.message, /"signed":true/);
+    assert.match(error.message, /"minContextSlot":100/); assert.match(error.message, /"contextSlot":110/);
+    assert(!error.message.includes('sensitive raw program log')); return true;
+  });
+  assert.equal(f.state.sends.length, 0); assert.equal(f.journal().cleanup?.expired, true);
+  assert.equal(f.journal().timings?.find(entry => entry.phase === 'signed-simulation')?.status, 'failed');
 });
