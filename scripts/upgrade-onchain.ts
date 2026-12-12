@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clusterApiUrl, Connection, Keypair, PublicKey } from '@solana/web3.js';
 import { createSolanaBuildWorkspace } from './shared/solanaBuild.ts';
+import { recoverWorkerSignedUpgrade, runWorkerSignedUpgrade } from './shared/upgradeWorkerSigner.ts';
 import { parsePrivateKeyInput, promptMaskedInput, promptYConfirmation } from './shared/interactive.ts';
 import { acquireDeploymentRegistryMutationLock, readDeploymentDropRegistry, type DeploymentDropConfigSerialized, type DeploymentDropRegistry } from './shared/deploymentRegistry.ts';
 import {
@@ -32,6 +33,7 @@ import {
   expectedPaddedProgramImageSha256,
   captureStableProgramSnapshotAsync,
   assertPostUpgradeProgramIdentity,
+  assertProgramSnapshotUnchanged,
   assertImmutableArtifactUnchanged,
 } from './shared/upgradeProgramSnapshot.ts';
 import {
@@ -70,6 +72,7 @@ type CliOptions = {
   dryRun: boolean;
   auditOnly: boolean;
   allowRetiredDropImports: boolean;
+  workerSigner?: boolean;
   yes: boolean;
   useRpc: boolean;
   computeUnitPrice?: string;
@@ -100,6 +103,7 @@ function usage(): string {
     '  --audit-only                            Audit without build, credential prompt, key file, or deploy.',
     '  --allow-retired-drop-imports             Verify the two pending mainnet legacy-drop imports.',
     '  --expected-elf-sha256 <hash>             Require the rebuilt ELF to match the approved artifact.',
+    '  --worker-signer                         Use the existing Worker key for the reviewed mainnet upgrade.',
     '  --yes                                   Skip the final y/N deploy confirmation.',
     '  --use-rpc                               Send deploy transactions through RPC.',
     '  --compute-unit-price <micro-lamports>   Forward to solana program deploy.',
@@ -207,6 +211,10 @@ export function parseArgs(argv: string[]): ParsedCliOptions {
       opts.allowRetiredDropImports = true;
       continue;
     }
+    if (arg === '--worker-signer') {
+      opts.workerSigner = true;
+      continue;
+    }
     if (arg === '--yes') {
       opts.yes = true;
       continue;
@@ -229,6 +237,10 @@ export function parseArgs(argv: string[]): ParsedCliOptions {
   if (opts.auditOnly && opts.dryRun) {
     throw new Error('--audit-only and --dry-run are mutually exclusive');
   }
+  if (opts.workerSigner && (!opts.expectedElfSha256 || opts.skipTests || opts.skipTypecheck || opts.resumeBuffer || opts.resumeBufferKeypair || opts.resumeElfSha256 || opts.computeUnitPrice || opts.maxSignAttempts || opts.auditOnly)) {
+    throw new Error('--worker-signer requires --expected-elf-sha256, all build checks, and no CLI buffer or fee overrides');
+  }
+  if (opts.workerSigner && !opts.dryRun && !opts.yes) throw new Error('--worker-signer requires explicit --yes authorization');
   if (opts.expectedElfSha256 && opts.auditOnly) throw new Error('--expected-elf-sha256 cannot be verified with --audit-only');
   if (opts.expectedElfSha256 && opts.resumeElfSha256 && opts.expectedElfSha256 !== opts.resumeElfSha256) {
     throw new Error('--expected-elf-sha256 and --resume-elf-sha256 must match');
@@ -595,6 +607,8 @@ type UpgradePreflightEffects = {
   captureGateState: typeof captureUpgradeGateState;
   runCommand: typeof runUpgradeCommand;
   acquireRegistryLock: typeof acquireDeploymentRegistryMutationLock;
+  runWorkerUpgrade?: typeof runWorkerSignedUpgrade;
+  recoverWorkerUpgrade?: typeof recoverWorkerSignedUpgrade;
 };
 
 const upgradePreflightEffects: UpgradePreflightEffects = {
@@ -613,7 +627,8 @@ export async function executeUpgrade(args: {
   solanaUrl: string;
   toolEnv: ToolEnv;
 }, effects: UpgradePreflightEffects = upgradePreflightEffects): Promise<void> {
-  const { captureGateState, runCommand, acquireRegistryLock } = effects;
+  const { captureGateState, runCommand, acquireRegistryLock,
+    runWorkerUpgrade = runWorkerSignedUpgrade, recoverWorkerUpgrade = recoverWorkerSignedUpgrade } = effects;
   const {
     opts,
     drop,
@@ -626,6 +641,9 @@ export async function executeUpgrade(args: {
   } = args;
   if (opts.allowRetiredDropImports && (drop.solanaCluster !== 'mainnet-beta' || target.programId !== SOLANA_SHARED_MINTER_PROGRAM)) {
     throw new Error('--allow-retired-drop-imports only supports the mainnet shared minter');
+  }
+  if (opts.workerSigner && (drop.solanaCluster !== 'mainnet-beta' || target.programId !== SOLANA_SHARED_MINTER_PROGRAM)) {
+    throw new Error('--worker-signer only supports the reviewed mainnet shared minter');
   }
   const programId = new PublicKey(target.programId);
   const connection = new Connection(solanaUrl, { commitment: 'finalized' });
@@ -832,18 +850,45 @@ export async function executeUpgrade(args: {
     }
     releaseRegistryLock = undefined;
 
-    if (
-      programImagesAreEquivalent({
-        localBinary,
-        deployedImage: buildBaseline.program.image,
-        payloadCapacity,
-      })
-    ) {
+    const alreadyUpgraded = programImagesAreEquivalent({ localBinary, deployedImage: buildBaseline.program.image, payloadCapacity });
+    if (alreadyUpgraded && !opts.workerSigner) {
       console.log('Program already matches the local build; skipping upgrade.');
       return;
     }
     if (opts.dryRun) {
       console.log('--dry-run set; not prompting for authority and not deploying.');
+      return;
+    }
+
+    if (opts.workerSigner) {
+      releaseRegistryLock = acquireRegistryLock({ root, operation: `Worker upgrade ${drop.dropId}` });
+      const captureWorkerGate = (stage: string, minContextSlot: number) => captureGateState({
+        connection, cluster: 'mainnet-beta', programId, registryPath,
+        allowRetiredDropImports: opts.allowRetiredDropImports, solanaUrl, solanaConfigPath,
+        signerInput: cliCompatibilitySignerInput, cwd: onchainDir, env: toolEnv,
+        cancellation, allowAfterCancellation: true, stage, minContextSlot,
+      });
+      const assertReady = async () => {
+        cancellation.throwIfCancelled();
+        assertImmutableArtifactUnchanged({ filePath: verifiedProgramBinaryPath, expectedBytes: binaryBytes, expectedSha256: localHash, stage: 'Worker upgrade' });
+        const state = await captureWorkerGate('Worker upgrade readiness', buildBaseline.minContextSlot);
+        assertUpgradeGateUnchanged(buildBaseline, state, 'before Worker signing or submission');
+      };
+      const verifyUpgrade = async (minContextSlot: number) => {
+        const state = await captureWorkerGate('Worker upgrade final verification', Math.max(minContextSlot, buildBaseline.minContextSlot));
+        if (alreadyUpgraded) assertProgramSnapshotUnchanged(buildBaseline.program, state.program, 'during Worker upgrade recovery');
+        else assertPostUpgradeProgramIdentity({ before: buildBaseline.program.show, after: state.program.show });
+        assertProgramImageEquivalent({ localBinary, deployedImage: state.program.image, payloadCapacity, label: 'Worker-upgraded program' });
+        assertLineageFingerprintUnchanged(buildBaseline.configs, state.configs, 'during Worker upgrade');
+        assertPendingRetiredImportsUnchanged(buildBaseline.pendingImports, state.pendingImports, 'during Worker upgrade');
+      };
+      deployVerificationPending = true;
+      try {
+        const receipt = await runWorkerUpgrade({ root, connection, programId, authority: buildBaseline.program.show.authority,
+          localBinary, expectedElfSha256: localHash, assertReady, verifyUpgrade, write: true });
+        console.log('Worker program upgrade verified:', JSON.stringify(receipt));
+      } finally { deployVerificationPending = false; }
+      cancellation.throwIfCancelled();
       return;
     }
 
@@ -1255,6 +1300,10 @@ export async function executeUpgrade(args: {
     }
   } catch (error) {
     primaryError = error;
+    if (opts.workerSigner && !opts.dryRun && opts.expectedElfSha256) {
+      try { await recoverWorkerUpgrade({ root, connection, programId, expectedElfSha256: opts.expectedElfSha256 }); }
+      catch (recoveryError) { throw new AggregateError([error, recoveryError], 'Upgrade stopped and Worker signer cleanup remains incomplete'); }
+    }
     throw error;
   } finally {
     process.removeListener('SIGINT', handleSigint);

@@ -1,0 +1,288 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { ComputeBudgetProgram, PublicKey, SystemInstruction, SystemProgram, type AccountInfo, type Connection, type SimulatedTransactionResponse, type TransactionInstruction } from '@solana/web3.js';
+import { recoverWorkerSignedUpgrade, runWorkerSignedUpgrade } from '../scripts/shared/upgradeWorkerSigner.ts';
+import { sha256 } from '../scripts/shared/upgradeProgramSnapshot.ts';
+import { buildTransaction } from '../scripts/ops/worker-transaction/transaction.ts';
+import type { WorkerTransactionOperation, WorkerTransactionOptions } from '../scripts/ops/worker-transaction/index.ts';
+import type { WorkerTransactionBatchOptions } from '../scripts/ops/worker-transaction/batch.ts';
+
+const AUTHORITY = new PublicKey('kPG2L5zuxqNkvWvJNptbkqnPhk4nGjnGp7jwDFZPQgx');
+const PROGRAM = new PublicKey('7FGMn1z6TMi6ndyVooP9n1y3zuWhcrxfcJgcSQs6VNNU');
+const LOADER = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
+const PROGRAM_DATA = PublicKey.findProgramAddressSync([PROGRAM.toBuffer()], LOADER)[0];
+const GENESIS = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
+const RENT = 2_000_000;
+type Account = AccountInfo<Buffer>;
+const account = (owner: PublicKey, data: Buffer, lamports = RENT, executable = false): Account => ({ owner, data, lamports, executable, rentEpoch: 0 });
+const copyAccount = (value: Account): Account => ({ ...value, data: Buffer.from(value.data) });
+function fixture(t: TestContext, bytes = 1801) {
+  const root = mkdtempSync(path.join(tmpdir(), 'worker-upgrade-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const binary = Buffer.alloc(bytes, 7); binary.set([127, 69, 76, 70, 2, 1]); binary.writeUInt32LE(3, 48);
+  const program = Buffer.alloc(36); program.writeUInt32LE(2); PROGRAM_DATA.toBuffer().copy(program, 4);
+  const data = Buffer.alloc(45 + bytes + 32, 0); data.writeUInt32LE(3); data.writeBigUInt64LE(100n, 4); data[12] = 1; AUTHORITY.toBuffer().copy(data, 13); data.fill(9, 45);
+  let accounts = new Map<string, Account>([[PROGRAM.toBase58(), account(LOADER, program, RENT, true)], [PROGRAM_DATA.toBase58(), account(LOADER, data)], [AUTHORITY.toBase58(), account(SystemProgram.programId, Buffer.alloc(0), 10_000_000)]]);
+  const state = { slot: 200, ready: 0, verified: 0, creates: 0, upgrades: 0, writes: 0, recoveries: 0, batchRecoveries: 0, failReady: false, failBatchAfter: -1, failAfterUpgrade: false, failBeforeUpgrade: false, corruptBeforeUpgrade: false, wrongGenesis: false, staleReads: false, failCleanup: false };
+  const batches: string[][] = [];
+  const settled = new Map<string, { slot: number; signature: string }>();
+  const operations: WorkerTransactionOperation[] = [];
+  const childPath = (id: string) => path.join(root, '.operations/worker-transactions', id, 'journal.json');
+  const saveChild = (id: string, value: object) => { const file = childPath(id); mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify({ version: 1, operationId: id, ...value })); };
+  const connection = {
+    getGenesisHash: async () => state.wrongGenesis ? 'wrong-genesis' : GENESIS,
+    getMultipleAccountsInfoAndContext: async (keys: PublicKey[], config?: { minContextSlot?: number }) => ({ context: { slot: state.staleReads ? 0 : Math.max(state.slot, config?.minContextSlot ?? 0) }, value: keys.map(key => accounts.has(key.toBase58()) ? copyAccount(accounts.get(key.toBase58())!) : null) }),
+    getAccountInfoAndContext: async (key: PublicKey, config?: { minContextSlot?: number }) => ({ context: { slot: state.staleReads ? 0 : Math.max(state.slot, config?.minContextSlot ?? 0) }, value: accounts.has(key.toBase58()) ? copyAccount(accounts.get(key.toBase58())!) : null }),
+    getMinimumBalanceForRentExemption: async () => RENT,
+    getLatestBlockhash: async () => ({ blockhash: PublicKey.default.toBase58(), lastValidBlockHeight: 1000 }),
+    getFeeForMessage: async () => ({ value: 5000 }),
+  } as unknown as Connection;
+  const mutate = (instructions: TransactionInstruction[]) => {
+    const changed = new Map([...accounts].map(([key, value]) => [key, copyAccount(value)]));
+    const get = (key: PublicKey) => changed.get(key.toBase58())!;
+    for (const ix of instructions) {
+      if (ix.programId.equals(ComputeBudgetProgram.programId)) continue;
+      if (ix.programId.equals(SystemProgram.programId)) {
+        const kind = SystemInstruction.decodeInstructionType(ix);
+        if (kind === 'CreateWithSeed') {
+          const decoded = SystemInstruction.decodeCreateWithSeed(ix);
+          assert(decoded.fromPubkey.equals(AUTHORITY) && decoded.basePubkey.equals(AUTHORITY) && decoded.programId.equals(LOADER));
+          assert(!changed.has(decoded.newAccountPubkey.toBase58()));
+          changed.set(decoded.newAccountPubkey.toBase58(), account(LOADER, Buffer.alloc(decoded.space), Number(decoded.lamports)));
+        } else if (kind === 'Transfer') {
+          const decoded = SystemInstruction.decodeTransfer(ix), existing = get(decoded.toPubkey);
+          changed.set(decoded.toPubkey.toBase58(), account(SystemProgram.programId, Buffer.alloc(0), (existing?.lamports ?? 0) + Number(decoded.lamports)));
+        } else if (kind === 'AllocateWithSeed') {
+          const decoded = SystemInstruction.decodeAllocateWithSeed(ix), existing = get(decoded.accountPubkey);
+          assert(existing.owner.equals(SystemProgram.programId) && existing.data.length === 0);
+          changed.set(decoded.accountPubkey.toBase58(), account(decoded.programId, Buffer.alloc(decoded.space), existing.lamports));
+        } else assert.fail(`Unexpected System instruction ${kind}`);
+      } else {
+        assert(ix.programId.equals(LOADER));
+        const kind = ix.data.readUInt32LE(0);
+        if (kind === 0) {
+          const buffer = get(ix.keys[0].pubkey); buffer.data.writeUInt32LE(1); buffer.data[4] = 1; AUTHORITY.toBuffer().copy(buffer.data, 5);
+        } else if (kind === 1) {
+          const buffer = get(ix.keys[0].pubkey), offset = ix.data.readUInt32LE(4), length = Number(ix.data.readBigUInt64LE(8));
+          assert.equal(ix.data.length, 16 + length); assert(ix.keys[1].pubkey.equals(AUTHORITY) && ix.keys[1].isSigner);
+          ix.data.subarray(16).copy(buffer.data, 37 + offset);
+        } else if (kind === 3) {
+          assert(ix.keys[0].pubkey.equals(PROGRAM_DATA) && ix.keys[1].pubkey.equals(PROGRAM) && ix.keys[3].pubkey.equals(AUTHORITY) && ix.keys[6].pubkey.equals(AUTHORITY));
+          const target = get(PROGRAM_DATA), buffer = get(ix.keys[2].pubkey);
+          assert.equal(sha256(buffer.data.subarray(37)), sha256(binary));
+          target.data.fill(0, 45); buffer.data.subarray(37).copy(target.data, 45); target.data.writeBigUInt64LE(BigInt(state.slot + 1), 4);
+          changed.delete(ix.keys[2].pubkey.toBase58());
+        } else assert.fail(`Unexpected loader instruction ${kind}`);
+      }
+    }
+    return changed;
+  };
+  const execute = async (operation: WorkerTransactionOperation) => {
+    operations.push(operation);
+    if (settled.has(operation.id)) {
+      const previous = settled.get(operation.id)!; await operation.verify(connection, previous.slot);
+      return { operationId: operation.id, signature: previous.signature, finalizedSlot: previous.slot, feeLamports: 5000 };
+    }
+    if (operation.id.endsWith('-upgrade') && state.corruptBeforeUpgrade) {
+      state.corruptBeforeUpgrade = false;
+      for (const value of accounts.values()) if (value.owner.equals(LOADER) && value.data.readUInt32LE(0) === 1) value.data[value.data.length - 1] ^= 1;
+    }
+    await operation.preflight(connection);
+    assert.equal(buildTransaction(AUTHORITY.toBase58(), operation.instructions, PublicKey.default.toBase58()).message.header.numRequiredSignatures, 1);
+    const next = mutate(operation.instructions);
+    const result = { err: null, logs: [], accounts: operation.simulationAccounts.map(key => {
+      const value = next.get(key);
+      return value ? { ...value, owner: value.owner.toBase58(), data: [value.data.toString('base64'), 'base64'] } : null;
+    }) } as unknown as SimulatedTransactionResponse;
+    operation.validateSimulation(result);
+    const signature = `signature-${operation.id}`;
+    saveChild(operation.id, { signed: { signature } });
+    if (operation.id.endsWith('-upgrade') && state.failBeforeUpgrade) throw new Error('Unknown upgrade submission');
+    accounts = next; state.slot++;
+    settled.set(operation.id, { signature, slot: state.slot });
+    if (operation.id.endsWith('-create')) state.creates++;
+    else if (operation.id.endsWith('-upgrade')) state.upgrades++;
+    else state.writes++;
+    if (operation.id.endsWith('-upgrade') && state.failAfterUpgrade) { state.failAfterUpgrade = false; throw new Error('Verification interrupted after upgrade'); }
+    await operation.verify(connection, state.slot);
+    saveChild(operation.id, { signed: { signature }, finalized: { slot: state.slot, feeLamports: 5000 }, cleanup: { expired: true } });
+    return { operationId: operation.id, signature, finalizedSlot: state.slot, feeLamports: 5000 };
+  };
+  const dependencies = {
+    transaction: (async (operation: WorkerTransactionOperation, options: WorkerTransactionOptions) => {
+      if (options.recoverOnly) { state.recoveries++; if (state.failCleanup) throw new Error('Cleanup unavailable'); return { mode: 'recovered', outcome: { status: 'unknown' }, cleanupComplete: true }; }
+      return { mode: 'complete', ...await execute(operation) };
+    }) as unknown as NonNullable<Parameters<typeof runWorkerSignedUpgrade>[1]>['transaction'],
+    batch: (async (options: WorkerTransactionBatchOptions) => {
+      if (options.recoverOnly) { state.batchRecoveries++; return { mode: 'recovered', cleanupComplete: true }; }
+      await options.beforeBatch(); batches.push(options.operations.map(operation => operation.id));
+      saveChild(options.id, { kind: 'batch', uploadStarted: true });
+      const results = [];
+      for (const operation of options.operations) {
+        results.push(await execute(operation));
+        if (state.failBatchAfter === results.length) { state.failBatchAfter = -1; throw new Error('Batch interrupted'); }
+      }
+      saveChild(options.id, { kind: 'batch', cleanup: { expired: true } });
+      return { results, signatures: results.map(value => value.signature), cleanupComplete: true };
+    }) as unknown as NonNullable<Parameters<typeof runWorkerSignedUpgrade>[1]>['batch'],
+  };
+  const options = { root, connection, programId: PROGRAM, authority: AUTHORITY.toBase58(), localBinary: binary, expectedElfSha256: sha256(binary),
+    assertReady: async () => { state.ready++; if (state.failReady) throw new Error('Canonical gate changed'); },
+    verifyUpgrade: async () => { state.verified++; }, write: true };
+  const run = async (write = true) => {
+    const result = await runWorkerSignedUpgrade({ ...options, write }, dependencies);
+    assert(result.mode !== 'recovered');
+    return result;
+  };
+  const journalFile = () => path.join(root, '.operations/worker-upgrades', readdirSync(path.join(root, '.operations/worker-upgrades'))[0], 'journal.json');
+  return { root, binary, state, batches, operations, options, dependencies, run, journalFile, get: (key: PublicKey) => accounts.get(key.toBase58()), set: (key: PublicKey, value: Account) => accounts.set(key.toBase58(), value) };
+}
+
+test('Worker upgrade preflight reports funding and fee caps without creating evidence or invoking signers', async t => {
+  const f = fixture(t);
+  const result = await f.run(false);
+  assert.equal(result.mode, 'preflight'); assert.equal(result.writeTransactions, 3); assert.equal(result.batches, 1);
+  assert.equal(result.costs.bufferRentLamports, RENT); assert.equal(result.costs.estimatedFeesLamports, 25_000); assert.equal(result.costs.maxFeesLamports, 50_000);
+  assert.equal(existsSync(path.join(f.root, '.operations')), false); assert.equal(f.operations.length, 0); assert.equal(f.batches.length, 0);
+});
+
+test('Worker upgrade writes fixed bounded batches and upgrades only the complete reviewed ELF', async t => {
+  const f = fixture(t, 900 * 33 + 17);
+  const result = await f.run();
+  assert.equal(result.mode, 'complete'); assert.equal(f.state.creates, 1); assert.equal(f.state.upgrades, 1); assert.equal(f.state.writes, 34);
+  assert.deepEqual(f.batches.map(value => value.length), [32, 2]); assert.equal(f.state.verified, 1);
+  assert.equal(f.get(new PublicKey(result.buffer)), undefined);
+  assert(f.get(PROGRAM_DATA)!.data.subarray(45, 45 + f.binary.length).equals(f.binary));
+  assert(f.get(PROGRAM_DATA)!.data.subarray(45 + f.binary.length).every(byte => byte === 0));
+  assert(f.state.ready < 12, 'Canonical gates must run per batch rather than per chunk');
+  const journal = JSON.parse(readFileSync(f.journalFile(), 'utf8'));
+  assert.equal(journal.intent.batchSize, 32); assert.equal(Object.keys(journal.transactions).length, 36); assert.equal(journal.completed.signature, result.signature);
+});
+
+test('Worker upgrade accepts a prefunded empty System buffer without another signer', async t => {
+  const f = fixture(t), plan = await f.run(false), buffer = new PublicKey(plan.buffer);
+  f.set(buffer, account(SystemProgram.programId, Buffer.alloc(0), RENT - 123));
+  const result = await f.run();
+  assert.equal(result.costs.bufferFundingLamports, 123);
+  const create = f.operations.find(value => value.id.endsWith('-create'))!;
+  assert.deepEqual(create.instructions.filter(ix => ix.programId.equals(SystemProgram.programId)).map(ix => SystemInstruction.decodeInstructionType(ix)), ['Transfer', 'AllocateWithSeed']);
+  assert.equal(f.state.upgrades, 1);
+});
+
+test('Worker upgrade rejects unreviewed bytes, wrong network and readiness failures before signing', async t => {
+  const f = fixture(t);
+  await assert.rejects(runWorkerSignedUpgrade({ ...f.options, expectedElfSha256: 'f'.repeat(64) }, f.dependencies), /ELF hash differs/);
+  f.state.wrongGenesis = true; await assert.rejects(f.run(), /requires mainnet/);
+  f.state.wrongGenesis = false; f.state.failReady = true; await assert.rejects(f.run(), /Canonical gate changed/);
+  assert.equal(f.operations.length, 0); assert.equal(f.batches.length, 0); assert.equal(f.state.upgrades, 0);
+});
+
+test('Worker upgrade refuses a foreign or incompatible existing buffer', async t => {
+  const f = fixture(t), plan = await f.run(false), buffer = new PublicKey(plan.buffer);
+  f.set(buffer, account(SystemProgram.programId, Buffer.from([1])));
+  await assert.rejects(f.run(), /unexpected owner/);
+  assert.equal(f.operations.length, 0); assert.equal(f.state.upgrades, 0);
+});
+
+test('Worker upgrade resumes the identical batch after partial finalized writes', async t => {
+  const f = fixture(t, 900 * 4 + 1); f.state.failBatchAfter = 2;
+  await assert.rejects(f.run(), /Batch interrupted/);
+  const firstBatch = f.batches[0]; assert.equal(f.state.writes, 2); assert.equal(f.state.upgrades, 0); assert.equal(f.state.batchRecoveries, 1);
+  const result = await f.run();
+  assert.equal(result.mode, 'complete'); assert.deepEqual(f.batches[1], firstBatch); assert.equal(f.state.creates, 1); assert.equal(f.state.writes, 5); assert.equal(f.state.upgrades, 1);
+});
+
+test('Worker upgrade retries recorded finality and cleanup when the target image already matches', async t => {
+  const f = fixture(t); f.state.failAfterUpgrade = true;
+  await assert.rejects(f.run(), /Verification interrupted/);
+  const writes = f.state.writes; assert.equal(f.state.upgrades, 1); assert(f.state.recoveries > 0);
+  f.state.failReady = true;
+  const result = await f.run();
+  assert.equal(result.mode, 'complete'); assert.equal(f.state.upgrades, 1); assert.equal(f.state.writes, writes); assert.equal(f.state.verified, 1);
+  assert.equal(f.operations.filter(value => value.id.endsWith('-upgrade')).length, 2);
+});
+
+test('Worker upgrade will not upgrade a buffer corrupted after upload', async t => {
+  const f = fixture(t); f.state.corruptBeforeUpgrade = true;
+  await assert.rejects(f.run(), /does not match the verified ELF/);
+  assert.equal(f.state.upgrades, 0); assert.equal(f.state.writes, 3); assert(f.state.batchRecoveries > 0);
+});
+
+test('Worker upgrade preserves an unresolved final transaction without a replacement upload', async t => {
+  const f = fixture(t); f.state.failBeforeUpgrade = true;
+  await assert.rejects(f.run(), /Unknown upgrade submission/);
+  const writes = f.state.writes;
+  await assert.rejects(f.run(), /Unknown upgrade submission/);
+  assert.equal(f.state.writes, writes); assert.equal(f.state.creates, 1); assert.equal(f.state.upgrades, 0);
+  const attempts = f.operations.filter(value => value.id.endsWith('-upgrade'));
+  assert.equal(attempts.length, 2); assert.equal(attempts[0].id, attempts[1].id);
+});
+
+test('Worker upgrade rejects persisted intent changes and retains the journal', async t => {
+  const f = fixture(t); f.state.failBatchAfter = 1;
+  await assert.rejects(f.run(), /Batch interrupted/);
+  const file = f.journalFile(), journal = JSON.parse(readFileSync(file, 'utf8')); journal.intent.buffer = PublicKey.default.toBase58(); writeFileSync(file, JSON.stringify(journal));
+  const pending = readFileSync(file, 'utf8'), calls = f.operations.length;
+  await assert.rejects(f.run(), /intent changed/);
+  assert.equal(readFileSync(file, 'utf8'), pending); assert.equal(f.operations.length, calls);
+});
+
+test('Worker upgrade uses the current-image verification path when there is no operation to recover', async t => {
+  const f = fixture(t), data = copyAccount(f.get(PROGRAM_DATA)!); data.data.fill(0, 45); f.binary.copy(data.data, 45); f.set(PROGRAM_DATA, data);
+  const result = await f.run();
+  assert.equal(result.mode, 'already-current'); assert.equal(f.state.verified, 1); assert.equal(f.operations.length, 0); assert.equal(f.batches.length, 0);
+});
+
+test('Worker upgrade loader encoding covers every byte once and pins all upgrade accounts', async t => {
+  const f = fixture(t, 1907), result = await f.run();
+  assert.equal(result.mode, 'complete');
+  const buffer = new PublicKey(result.buffer), writes = f.operations.filter(value => value.id.includes('-write-'));
+  let offset = 0;
+  for (const operation of writes) {
+    assert.equal(operation.instructions.length, 1);
+    const ix = operation.instructions[0];
+    assert(ix.programId.equals(LOADER)); assert.equal(ix.data.readUInt32LE(0), 1); assert.equal(ix.data.readUInt32LE(4), offset);
+    const length = Number(ix.data.readBigUInt64LE(8)); assert(length > 0 && length <= 900); assert.equal(ix.data.length, 16 + length);
+    assert(ix.data.subarray(16).equals(f.binary.subarray(offset, offset + length))); offset += length;
+    assert.deepEqual(ix.keys.map(key => [key.pubkey.toBase58(), key.isSigner, key.isWritable]), [[result.buffer, false, true], [AUTHORITY.toBase58(), true, false]]);
+  }
+  assert.equal(offset, f.binary.length);
+  const create = f.operations.find(value => value.id.endsWith('-create'))!, init = create.instructions.at(-1)!;
+  assert.deepEqual(init.data, Buffer.alloc(4)); assert.equal(init.keys[0].pubkey.toBase58(), result.buffer); assert.equal(init.keys[1].pubkey.toBase58(), AUTHORITY.toBase58());
+  const created = SystemInstruction.decodeCreateWithSeed(create.instructions[0]);
+  assert.equal(created.space, 37 + f.binary.length); assert.equal(created.lamports, RENT);
+  assert(buffer.equals(await PublicKey.createWithSeed(AUTHORITY, created.seed, LOADER)));
+  const upgrade = f.operations.find(value => value.id.endsWith('-upgrade'))!.instructions.at(-1)!;
+  assert.deepEqual(upgrade.data, Buffer.from([3, 0, 0, 0]));
+  assert.deepEqual(upgrade.keys.map(key => [key.pubkey.toBase58(), key.isSigner, key.isWritable]), [
+    [PROGRAM_DATA.toBase58(), false, true], [PROGRAM.toBase58(), false, true], [result.buffer, false, true], [AUTHORITY.toBase58(), false, true],
+    ['SysvarRent111111111111111111111111111111111', false, false], ['SysvarC1ock11111111111111111111111111111111', false, false], [AUTHORITY.toBase58(), true, false],
+  ]);
+});
+
+test('Worker upgrade cleanup reconstructs frozen intents without current source or chain readiness', async t => {
+  const f = fixture(t); f.state.failBatchAfter = 1;
+  await assert.rejects(f.run(), /Batch interrupted/);
+  const directory = path.dirname(f.journalFile());
+  assert(readFileSync(path.join(directory, 'shared-minter.so')).equals(f.binary));
+  f.state.failReady = true; f.state.wrongGenesis = true;
+  const calls = f.operations.length, ready = f.state.ready, recoveries = f.state.recoveries, batchRecoveries = f.state.batchRecoveries;
+  const result = await recoverWorkerSignedUpgrade(f.options, f.dependencies);
+  assert.equal(result.mode, 'recovered'); assert.equal(f.state.ready, ready); assert.equal(f.operations.length, calls);
+  assert(f.state.recoveries > recoveries); assert(f.state.batchRecoveries > batchRecoveries); assert.equal(f.state.upgrades, 0);
+});
+
+test('Worker upgrade cleanup refuses an altered frozen ELF and creates nothing for absent work', async t => {
+  const f = fixture(t);
+  await recoverWorkerSignedUpgrade(f.options, f.dependencies);
+  assert.equal(existsSync(path.join(f.root, '.operations')), false);
+  f.state.failBatchAfter = 1; await assert.rejects(f.run(), /Batch interrupted/);
+  const frozen = path.join(path.dirname(f.journalFile()), 'shared-minter.so');
+  rmSync(frozen); writeFileSync(frozen, Buffer.alloc(f.binary.length));
+  const recoveries = f.state.recoveries;
+  await assert.rejects(recoverWorkerSignedUpgrade(f.options, f.dependencies), /recovery is incomplete/);
+  assert.equal(f.state.recoveries, recoveries);
+});

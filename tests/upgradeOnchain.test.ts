@@ -1315,6 +1315,18 @@ test('recovered-buffer CLI options are bound together and cannot bypass gates', 
   );
 });
 
+test('Worker signing requires a reviewed hash, full checks and explicit write authorization', () => {
+  const base = ['card_nft_2', '--worker-signer', '--expected-elf-sha256', 'ab'.repeat(32)];
+  assert.equal(parseArgs([...base, '--dry-run']).workerSigner, true);
+  assert.equal(parseArgs([...base, '--yes']).workerSigner, true);
+  assert.throws(() => parseArgs(base), /explicit --yes/);
+  assert.throws(() => parseArgs(['card_nft_2', '--worker-signer', '--yes']), /requires --expected-elf/);
+  for (const forbidden of [
+    ['--skip-tests'], ['--skip-typecheck'], ['--audit-only'], ['--compute-unit-price', '1'],
+    ['--max-sign-attempts', '2'], ['--resume-buffer-keypair', '/tmp/upload.json'],
+  ]) assert.throws(() => parseArgs([...base, '--yes', ...forbidden]), /requires --expected-elf/);
+});
+
 test('approved ELF hash parsing is strict and cannot be silently skipped in audit-only mode', () => {
   const expected = 'ab'.repeat(32);
   assert.equal(parseArgs(['card_nft_2', '--expected-elf-sha256', expected.toUpperCase(), '--dry-run']).expectedElfSha256, expected);
@@ -2060,4 +2072,55 @@ test('program inspection sends its compatibility signer through stdin and parses
   await assert.rejects(readProgramShow(args, async () => 'invalid JSON'), {
     message: `solana program show returned invalid JSON for ${args.programId}`,
   });
+});
+
+
+test('Worker upgrade retains canonical gates and cleans up when initial readiness fails', async t => {
+  for (const scenario of ['upgrade', 'already-current', 'initial-failure', 'dry-run-failure'] as const) {
+    await t.test(scenario, async t => {
+      const root = mkdtempSync(path.join(tmpdir(), 'mons-worker-upgrade-cli-'));
+      t.after(() => rmSync(root, { recursive: true, force: true }));
+      t.mock.method(console, 'log', () => undefined);
+      const onchainDir = path.join(root, 'onchain');
+      mkdirSync(path.join(onchainDir, 'programs/box_minter/src'), { recursive: true });
+      for (const [name, value] of Object.entries({ 'Cargo.lock': 'version = 3', 'Cargo.toml': '[workspace]', 'Anchor.toml': '[programs.mainnet]', 'programs/box_minter/src/lib.rs': 'source' })) writeFileSync(path.join(onchainDir, name), value);
+      const elf = Buffer.alloc(64); elf.set([127, 69, 76, 70, 2, 1]); elf.writeUInt32LE(3, 48);
+      const expected = createHash('sha256').update(elf).digest('hex');
+      const programId = new PublicKey(SOLANA_SHARED_MINTER_PROGRAM);
+      const programData = PublicKey.findProgramAddressSync([programId.toBuffer()], new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111'))[0];
+      const image = Buffer.alloc(128); elf.copy(image);
+      let locked = false, upgraded = scenario === 'already-current', calls = 0, cleaned = 0;
+      const effects: Parameters<typeof executeUpgrade>[1] = {
+        captureGateState: async input => {
+          if (scenario === 'initial-failure' || scenario === 'dry-run-failure') throw new Error('Initial audit failed');
+          assert.equal(locked, input.stage !== 'initial preflight');
+          return { minContextSlot: upgraded ? 200 : 100, configs: [], program: captureStableProgramSnapshot({
+            expectedProgramId: programId.toBase58(), stage: 'worker integration test',
+            readShow: () => ({ programId: programId.toBase58(), programdataAddress: programData.toBase58(), owner: 'BPFLoaderUpgradeab1e11111111111111111111111', authority: SOLANA_LEGACY_RESTORATION_ADMIN, dataLen: 128, lastDeploySlot: upgraded ? 200 : 100, lamports: 1_000_000 }),
+            dumpImage: () => upgraded ? image : Buffer.alloc(128, 9),
+          }) };
+        },
+        runCommand: async (command, _args, options) => {
+          assert.notEqual(command, 'solana', 'Worker mode must never invoke CLI signing');
+          if (command === 'anchor') {
+            mkdirSync(path.join(options!.cwd!, 'target/deploy'), { recursive: true });
+            writeFileSync(path.join(options!.cwd!, 'target/deploy/box_minter.so'), elf);
+          }
+        },
+        acquireRegistryLock: () => { assert.equal(locked, false); locked = true; return () => { locked = false; return true; }; },
+        runWorkerUpgrade: async options => {
+          assert(locked); assert(options.write); assert.equal(options.expectedElfSha256, expected);
+          assert.equal(options.authority, SOLANA_LEGACY_RESTORATION_ADMIN);
+          assert(options.localBinary.equals(elf)); calls++;
+          await options.assertReady(); upgraded = true; await options.verifyUpgrade(200);
+          return { mode: 'already-current', programId: programId.toBase58(), buffer: PublicKey.default.toBase58(), elfSha256: expected, elfBytes: 64, writeTransactions: 1, batches: 1, costs: { bufferRentLamports: 0, bufferFundingLamports: 0, estimatedFeesLamports: 0, maxFeesLamports: 0 }, finalizedSlot: 200, cleanupComplete: true };
+        },
+        recoverWorkerUpgrade: async () => { cleaned++; return { mode: 'recovered', cleanupComplete: true }; },
+      };
+      const execute = executeUpgrade({ opts: parseArgs(['card_nft_2', '--worker-signer', '--expected-elf-sha256', expected, scenario === 'dry-run-failure' ? '--dry-run' : '--yes']), drop: DEPLOYMENT_DROPS.card_nft_2, target: UPGRADE_PROGRAM_TARGETS['mainnet-beta'], root, onchainDir, registryPath: path.join(root, 'registry.ts'), solanaUrl: 'http://127.0.0.1:1', toolEnv: {} }, effects);
+      if (scenario === 'initial-failure' || scenario === 'dry-run-failure') { await assert.rejects(execute, /Initial audit failed/); assert.equal(cleaned, scenario === 'dry-run-failure' ? 0 : 1); assert.equal(calls, 0); }
+      else { await execute; assert.equal(calls, 1); assert.equal(cleaned, 0); }
+      assert.equal(locked, false);
+    });
+  }
 });
