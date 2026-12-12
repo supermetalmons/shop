@@ -211,10 +211,10 @@ test('Card NFT 2 keeps historical migration evidence separate from its live prog
   assert.deepEqual(cardSpec.programAttestation, {
     address: '7FGMn1z6TMi6ndyVooP9n1y3zuWhcrxfcJgcSQs6VNNU',
     programData: 'EoFbiCxRabimw8NHUNcdtMuVTuxVcriZSFZys4GvkWMK',
-    deploymentSlot: 438_693_777,
-    elfSha256: '99fa84062b79da099b72b0559523e9781b0a6b31113ed0747c4ba56d15637ab5',
+    deploymentSlot: 480_543_536,
+    elfSha256: '1cceabd4de26008ab065fbe6275152b68690438a2d995596da84601bb2978935',
     authority: ADMIN,
-    upgradeSignature: '5WnCJ7BqTqNo45AprD6L2MBvU5mu97MHHPErGRHET44sTc9rhPPetBzA4isfUmKrKPpQ7vixNZBkcj5ED9r1omTc',
+    upgradeSignature: '49S6w8dtdHAPBni4xxWJ8NxgKDQhq3WE7f7fbR1fAJHz5JqAqt86J49z28ajk9VpiaujCdzd9KJDsFGkrE9woFjz',
   });
 });
 
@@ -224,7 +224,7 @@ test('live program attestations pin the successful upgrade transactions', () => 
     [
       '44x6htchVQ7US11rtPp1H5a2SJqhUr3xXPZSzCqAmkPJcXM8ckgiLxDdAMWMN1duNgu8bDTuKeTxXe7oLmve1uHe',
       '3dKajKrvf8JEoVT8Bgcoiw5pcByeWtMyTdjSN97wKCnoeK5yRP1RYHojmeX8be4pXcc4dDTnHhiwCmenGmNhG9sW',
-      '5WnCJ7BqTqNo45AprD6L2MBvU5mu97MHHPErGRHET44sTc9rhPPetBzA4isfUmKrKPpQ7vixNZBkcj5ED9r1omTc',
+      '49S6w8dtdHAPBni4xxWJ8NxgKDQhq3WE7f7fbR1fAJHz5JqAqt86J49z28ajk9VpiaujCdzd9KJDsFGkrE9woFjz',
     ],
   );
 });
