@@ -30,5 +30,69 @@
         "pool": "quota-0"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-efan-v12-20261212",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "dbc69a2ebb8bb96516923e1ded3e7c173a97ac8d1f6cbe0f1b1289e55a91e027",
+    "predecessor": {
+      "catalogVersion": "111k-v11",
+      "manifestSha256": "b682c4b7eca098cb2fef989f1ba3bff378b2ba595bda75ec1a3f0d827f9d9005"
+    },
+    "target": {
+      "catalogVersion": "111k-v12",
+      "manifestSha256": "0600671d14facbed424b87554be9be7ea48b5fb5cd8e49679e83309add641973"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "68499598a9f7f0c8deb349e8b603deae60cb0b84d7c921672d7bd129b6c13f3f",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "EFAN: An E-Girl Wakes Up Transformed into a Fan",
+        "firstId": 75457,
+        "lastId": 75789,
+        "ownerCount": 333,
+        "pool": "quota-0"
+      }
+    ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-driflady-bodies-v13-20261212",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "b3d91960db9a0992aae73f9cfaf73b31fa5d1cc1a068856fecdc70f0b553ef8e",
+    "predecessor": {
+      "catalogVersion": "111k-v12",
+      "manifestSha256": "0600671d14facbed424b87554be9be7ea48b5fb5cd8e49679e83309add641973"
+    },
+    "target": {
+      "catalogVersion": "111k-v13",
+      "manifestSha256": "9b81709e87df02ea6fc6a5e30953080192d40a076806e6510236282c4cf99b37"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "1c7ac6a91a86d6e3f8bab03cf9f6bc2c560aaa0a233076d9c3c47f99e76cb172",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "driflady bodies",
+        "firstId": 75790,
+        "lastId": 77019,
+        "ownerCount": 600,
+        "pool": "quota-0"
+      }
+    ]
   }
 ]

@@ -13,6 +13,24 @@ import {
   type OwnerHatchingTokenRow,
 } from './ethereumOwnerHatchingTypes.js';
 
+const metadataDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
+function parseOwnerCanonical(text: string): OwnerHatchingCanonical {
+  const row = parseMetadataJson(text) as OwnerHatchingCanonical;
+  const metadata = row.metadataJson;
+  if (typeof metadata !== 'string' || metadata.length < 128 * 1024 || !/[^\u0000-\u00ff]/.test(metadata)) return row;
+
+  // A single Unicode character can double the retained size of every large document in a 100-token scan.
+  const bytes = new TextEncoder().encode(metadata);
+  if (bytes.length >= metadata.length * 2 || metadataDecoder.decode(bytes) !== metadata) return row;
+  let stored: Uint8Array | string = bytes;
+  return Object.defineProperty(row, 'metadataJson', {
+    enumerable: true, configurable: true,
+    get: () => typeof stored === 'string' ? stored : metadataDecoder.decode(stored),
+    set: (value: string) => { stored = value; },
+  });
+}
+
 export class EthereumOwnerHatchingReader {
   private schemaAvailable: boolean;
   private currentSchema = false;
@@ -99,7 +117,7 @@ export class EthereumOwnerHatchingReader {
 
   canonical(tokenId: string): OwnerHatchingCanonical | null {
     const row = this.token(tokenId);
-    return row ? parseMetadataJson(row.canonical_json) as OwnerHatchingCanonical : null;
+    return row ? parseOwnerCanonical(row.canonical_json) : null;
   }
 
   canonicals(tokenIds: readonly string[]): Map<string, OwnerHatchingCanonical> {
@@ -117,7 +135,7 @@ export class EthereumOwnerHatchingReader {
         const ids = sizes.slice(start, end).map(row => row.token_id);
         const rows = this.sql.exec<Pick<OwnerHatchingTokenRow, 'token_id' | 'canonical_json'>>(
           `SELECT token_id,canonical_json FROM owner_hatching_tokens WHERE token_id IN (${ids.map(() => '?').join(',')})`, ...ids).toArray();
-        for (const row of rows) values.set(row.token_id, parseMetadataJson(row.canonical_json) as OwnerHatchingCanonical);
+        for (const row of rows) values.set(row.token_id, parseOwnerCanonical(row.canonical_json));
         start = end;
       }
     }

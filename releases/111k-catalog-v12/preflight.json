@@ -1,0 +1,62 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-efan-v12-20261212",
+  "catalog": {
+    "predecessor": {
+      "catalogVersion": "111k-v11",
+      "manifestSha256": "b682c4b7eca098cb2fef989f1ba3bff378b2ba595bda75ec1a3f0d827f9d9005"
+    },
+    "target": {
+      "catalogVersion": "111k-v12",
+      "manifestSha256": "0600671d14facbed424b87554be9be7ea48b5fb5cd8e49679e83309add641973"
+    }
+  },
+  "sourceSha256": "dbc69a2ebb8bb96516923e1ded3e7c173a97ac8d1f6cbe0f1b1289e55a91e027",
+  "definitionSha256": "24777544f7ad31b19495809a48bee210048fd71f0e58db4b70ee338a36482060",
+  "artistMappingSha256": "8131080160ca531650e046423e736165fa3d117187e56b855df8c7cacca7c282",
+  "additions": {
+    "collectionBlock": "EFAN: An E-Girl Wakes Up Transformed into a Fan",
+    "artist": "parker ito",
+    "paintings": 333,
+    "changedSourceRows": 0,
+    "removedSourceRows": 0,
+    "previousSourceRows": 148290
+  },
+  "policy": {
+    "preassigned": 333,
+    "ordinary": 0,
+    "future": 0
+  },
+  "promotionMedia": {
+    "checkedUtc": "2026-12-12T15:28:55.929Z",
+    "originalImages": 333,
+    "traitSources": 333
+  },
+  "storefrontWebps": {
+    "checked": 1332,
+    "passed": 1332,
+    "failed": 0,
+    "passedByVariant": {
+      "mid": 333,
+      "thumbs": 333,
+      "thumbs/260": 333,
+      "thumbs/140": 333
+    },
+    "requestsByOrigin": {
+      "https://mons.shop": 1332,
+      "https://vvv.so": 1332,
+      "https://www.vvv.so": 1332
+    },
+    "range": "bytes=0-32",
+    "mediaType": "image/webp",
+    "checkedUtc": "2026-12-12T15:28:21.907Z"
+  },
+  "rehearsal": {
+    "runtime": "local Miniflare with SQLite, D1, R2 and simulated chain and traits",
+    "ready": 333,
+    "published": 333,
+    "supply": 111111,
+    "verificationPasses": 2
+  }
+}

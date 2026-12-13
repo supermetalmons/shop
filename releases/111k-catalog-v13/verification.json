@@ -1,0 +1,135 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-driflady-bodies-v13-20261212",
+  "definitionSha256": "4df8d906052457fbf24b9abbf031c70156b3a8db73f0dc08a2cd9adfa2c80c76",
+  "activatedUtc": "2026-12-13T00:07:55.107Z",
+  "verifiedUtc": "2026-12-13T00:25:55Z",
+  "registry": {
+    "state": "active",
+    "catalogVersion": "111k-v13",
+    "catalogSha256": "9b81709e87df02ea6fc6a5e30953080192d40a076806e6510236282c4cf99b37",
+    "revision": 24,
+    "catalogRevision": 6,
+    "operationPointerCleared": true
+  },
+  "publication": {
+    "slots": 111111,
+    "readyAtActivation": 600,
+    "published": 600,
+    "publiclyReadyAtVerification": 581,
+    "hatchedAtVerification": 19,
+    "futureAllocations": 630,
+    "verificationPasses": 2,
+    "conflicts": 0,
+    "retrying": 0,
+    "pendingEnrichment": 0,
+    "failedEnrichment": 0
+  },
+  "allocation": {
+    "paintings": 1230,
+    "holderOnly": 600,
+    "futureOnly": 630,
+    "overlap": 0,
+    "overwrittenPrior": 0
+  },
+  "applyMedia": {
+    "checkedUtc": "2026-12-12T23:46:32.996Z",
+    "originalImages": 1230,
+    "traitSources": 1230
+  },
+  "scheduler": {
+    "worker": "mons-shop-api",
+    "cadence": "*/5 * * * *",
+    "observationDeadlineUtc": "2026-12-13T00:23:21.404Z",
+    "successfulRuns": [
+      {
+        "utc": "2026-12-13T00:10:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-13T00:15:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-13T00:20:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-13T00:25:00Z",
+        "requests": 1,
+        "errors": 0
+      }
+    ]
+  },
+  "cleanup": {
+    "obsoleteFreeRows": 0,
+    "obsoletePoolRows": 0,
+    "legacyFreeRows": 0,
+    "legacyPoolRows": 0,
+    "temporaryCandidates": 0,
+    "temporaryActivationCandidates": 0,
+    "temporaryTraitStaging": 0,
+    "temporaryFreshEggs": 0,
+    "openCatalogJobs": 0,
+    "openHatchJobs": 0
+  },
+  "publicHealth": {
+    "firstCheckedUtc": "2026-12-12T23:27:42.636Z",
+    "lastCheckedUtc": "2026-12-13T00:25:55.078Z",
+    "checks": 501,
+    "failures": 0,
+    "catalogRevisions": [
+      5,
+      6
+    ],
+    "checksByRoute": [
+      {
+        "route": "config",
+        "checks": 167,
+        "failures": 0
+      },
+      {
+        "route": "stats",
+        "checks": 167,
+        "failures": 0
+      },
+      {
+        "route": "hatching/ready",
+        "checks": 167,
+        "failures": 0
+      }
+    ],
+    "scopedMetadataSamples": 1,
+    "storefronts": [
+      {
+        "host": "mons.shop",
+        "status": 200
+      },
+      {
+        "host": "www.mons.shop",
+        "status": 200
+      }
+    ]
+  },
+  "apiRollout": {
+    "rolloutId": "fb5c38a5-0ff7-4e96-9deb-a11594de49f4",
+    "workerVersionId": "71e484de-a2b8-4225-89ea-26b106e331bf",
+    "deployedUtc": "2026-12-12T23:39:38.088194Z",
+    "observedAtFullTrafficUtc": "2026-12-12T23:39:46.542Z",
+    "trafficPercentage": 100,
+    "coordinatorPropagationMs": 300000,
+    "validation": {
+      "command": "npm run deploy:api",
+      "unitTestsPassed": 4339,
+      "runtimeTestsPassed": 104,
+      "workerBundlePassed": true,
+      "workerStartupPassed": true,
+      "pendingD1Migrations": 0,
+      "commerceReadiness": "bounded release gate passed"
+    }
+  }
+}

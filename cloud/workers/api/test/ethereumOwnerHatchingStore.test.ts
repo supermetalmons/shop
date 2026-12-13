@@ -255,6 +255,15 @@ test('owner payload queries respect the byte budget while preserving large Unico
   assert.ok(payloads.length > 1);
   assert.ok(payloads.every(page => page.bytes <= 1024 * 1024 || page.count === 1));
   assert.ok(payloads.some(page => page.bytes > 1024 * 1024 && page.count === 1));
+  const single = reader.ownerHatching.canonical('4')!;
+  const batched = reader.ownerHatching.canonicals(['4']).get('4')!;
+  for (const value of [single, batched]) {
+    assert.equal(JSON.stringify(value), JSON.stringify(expected.get('4')));
+    assert.equal(digest(value.metadataJson), value.targetSha256);
+    value.metadataJson = '';
+    assert.equal(value.metadataJson, '');
+  }
+  assert.deepEqual(reader.ownerHatching.canonical('4'), expected.get('4'));
   const count = payloads.length;
   assert.deepEqual(reader.ownerHatching.canonicals(['998', '999']), new Map());
   assert.equal(payloads.length, count);

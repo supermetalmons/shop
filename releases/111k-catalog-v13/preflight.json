@@ -1,0 +1,77 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-driflady-bodies-v13-20261212",
+  "catalog": {
+    "predecessor": {
+      "catalogVersion": "111k-v12",
+      "manifestSha256": "0600671d14facbed424b87554be9be7ea48b5fb5cd8e49679e83309add641973"
+    },
+    "target": {
+      "catalogVersion": "111k-v13",
+      "manifestSha256": "9b81709e87df02ea6fc6a5e30953080192d40a076806e6510236282c4cf99b37"
+    }
+  },
+  "sourceSha256": "b3d91960db9a0992aae73f9cfaf73b31fa5d1cc1a068856fecdc70f0b553ef8e",
+  "definitionSha256": "4df8d906052457fbf24b9abbf031c70156b3a8db73f0dc08a2cd9adfa2c80c76",
+  "artistMappingSha256": "1dc14284350bf3a3ca82e66bb686bd801a49bbca8134cd466f7e5658e8ff6242",
+  "additions": {
+    "collectionBlock": "driflady bodies",
+    "artist": "evil biscuit",
+    "paintings": 1230,
+    "changedSourceRows": 0,
+    "removedSourceRows": 0,
+    "previousSourceRows": 148623
+  },
+  "policy": {
+    "preassigned": 600,
+    "ordinary": 0,
+    "future": 630
+  },
+  "promotionMedia": {
+    "checkedUtc": "2026-12-12T20:21:56.750Z",
+    "originalImages": 1230,
+    "traitSources": 1230
+  },
+  "originalImages": {
+    "headChecks": 18,
+    "checked": 1230,
+    "matched": 1230,
+    "failures": 0,
+    "dimensions": {
+      "932x1006": 1189,
+      "1254x1254": 12,
+      "1024x1104": 15,
+      "1207x1303": 13,
+      "1206x1304": 1
+    },
+    "checkedUtc": "2026-12-12T20:20:58.682Z"
+  },
+  "storefrontWebps": {
+    "checked": 4920,
+    "passed": 4920,
+    "failed": 0,
+    "passedByVariant": {
+      "mid": 1230,
+      "thumbs": 1230,
+      "thumbs/260": 1230,
+      "thumbs/140": 1230
+    },
+    "requestsByOrigin": {
+      "https://mons.shop": 4920,
+      "https://vvv.so": 4920,
+      "https://www.vvv.so": 4920
+    },
+    "range": "bytes=0-32",
+    "mediaType": "image/webp",
+    "checkedUtc": "2026-12-12T20:22:54.719Z"
+  },
+  "rehearsal": {
+    "runtime": "local Miniflare with SQLite, D1, R2 and simulated chain and traits",
+    "ready": 600,
+    "published": 600,
+    "future": 630,
+    "supply": 111111,
+    "verificationPasses": 2
+  }
+}

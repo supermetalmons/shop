@@ -28,10 +28,10 @@ test('fresh grails resolve their collection block without a supplied or previous
   assert.equal(value.artwork.image, grail.image);
 });
 
-test('mainnet artist credits cover the v11 ordinary catalog and the owner-hatch supplement', () => {
+test('mainnet artist credits cover the current ordinary catalog and the owner-hatch supplement', () => {
   const catalogBlocks: unknown = source;
   validateRevealCollectionBlocks(catalogBlocks);
-  const blocks = selectRevealCollectionBlocks(catalogBlocks, getRevealCatalogDescriptor('111k-v11'))!;
+  const blocks = selectRevealCollectionBlocks(catalogBlocks, currentDescriptor)!;
   const labels = new Set(getOwnerHatchingGrails().map(grail => grail.collectionBlock));
   for (const category of ['painting', 'video', '3d', 'animated'] as const) {
     let start = 1;
@@ -47,6 +47,9 @@ test('mainnet artist credits cover the v11 ordinary catalog and the owner-hatch 
     painting: [[blocks.counts.painting, 'future block']] } }), /Missing 111k mainnet artist credits for future block/);
   assert.deepEqual(getMainnet111kArtists('hyperstacks'), ['meinong', 'evil biscuit']);
   assert.deepEqual(getMainnet111kArtists('In This World, We Walk on the Roof of Hell, Gazing at Flowers'), ['parker ito']);
+  assert.deepEqual(getMainnet111kArtists('EFAN: An E-Girl Wakes Up Transformed into a Fan'), ['parker ito']);
+  assert.deepEqual(getMainnet111kArtists('driflady bodies'), ['evil biscuit']);
+  assert.deepEqual(getMainnet111kArtists('driflady'), ['evil biscuit', 'turtle', 'gremlins2movie', 'meinong']);
 });
 
 test('fresh mainnet JSON includes each credit before all other traits and leaves eggs and legacy artwork intact', () => {
