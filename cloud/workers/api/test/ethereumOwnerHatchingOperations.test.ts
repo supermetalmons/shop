@@ -272,6 +272,30 @@ test('snapshot scanning pages every minted token and includes only unprotected c
   assert.ok(!JSON.stringify(result).includes('grailIds'));
 });
 
+test('a failed metadata batch rolls back all candidates and the cursor for the chain page', async t => {
+  const f = fixture(t);
+  await f.run('begin');
+  const reader = f.store.catalogUpdate.reader;
+  const read = reader.canonicalMetadata.bind(reader);
+  let calls = 0;
+  t.mock.method(reader, 'canonicalMetadata', (ids: readonly string[]) => {
+    assert.ok(ids.length <= 16);
+    if (++calls === 2) {
+      assert.ok(f.count('owner_hatching_candidates') > 0);
+      throw new Error('Failed metadata read');
+    }
+    return read(ids);
+  });
+  await assert.rejects(f.run('scan'), /Failed metadata read/);
+  assert.equal(f.count('owner_hatching_candidates'), 0);
+  assert.equal(f.row().scanned, 0);
+  const retry = await f.run('scan');
+  assert.equal(retry.scanned, 100);
+  assert.equal(retry.candidates, 100);
+  assert.equal(f.state.tokenCalls.length, 2);
+  assert.deepEqual(f.state.tokenCalls[0], f.state.tokenCalls[1]);
+});
+
 test('pending recovery, a reorg and a registry change cannot advance the frozen scan', async t => {
   const f = fixture(t);
   await f.run('begin');

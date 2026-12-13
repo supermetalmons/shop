@@ -33,6 +33,7 @@ import { revealSlotOverrideTable, type RevealSlotOverrideTable } from './ethereu
 import type { RevealSql } from './ethereumRevealStore.js';
 
 const REPEATED_MAINNET_EGG_IMAGES = { first: 62_511, last: 76_700 } as const;
+export const DECODED_METADATA_BATCH_SIZE = 16;
 const CANONICAL_METADATA_PAGE_SIZE = 99;
 const CANONICAL_METADATA_PAGE_BYTES = 1024 * 1024;
 const ALLOCATION_BASE_REVISION = `COALESCE((SELECT target_revision FROM reveal_catalog_generations
@@ -43,6 +44,13 @@ export const revealCatalogCounts = (catalog: RevealAssetCatalog): Record<Ethereu
   animated: catalog.categories.animated.count });
 export function validateCatalogPageSize(value: number, maximum = 256): void {
   if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw new Error('Invalid catalog page size.');
+}
+
+// SQL byte limits bound individual queries, but canonicalMetadata retains every decoded result it returns.
+export function* scanCanonicalMetadata(reader: EthereumRevealCatalogReader, tokenIds: readonly string[]) {
+  for (let start = 0; start < tokenIds.length; start += DECODED_METADATA_BATCH_SIZE) {
+    yield* reader.canonicalMetadata(tokenIds.slice(start, start + DECODED_METADATA_BATCH_SIZE));
+  }
 }
 
 export class EthereumRevealCatalogReader {

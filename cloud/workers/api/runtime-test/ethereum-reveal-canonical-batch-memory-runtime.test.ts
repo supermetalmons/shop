@@ -9,7 +9,7 @@ test('native canonical scans preserve complete large mapped and enriched records
   const source = `
     import { DurableObject } from 'cloudflare:workers';
     import { createHash } from 'node:crypto';
-    import { EthereumRevealCatalogReader } from ${path('cloud/workers/api/src/ethereumRevealCatalogReader.ts')};
+    import { EthereumRevealCatalogReader, scanCanonicalMetadata } from ${path('cloud/workers/api/src/ethereumRevealCatalogReader.ts')};
     import { buildRevealedArtwork, buildNewRevealedArtwork } from ${path('cloud/workers/api/src/ethereumRevealCatalog.ts')};
     import { applyRevealAttributePayload, MAX_REVEAL_METADATA_BYTES } from ${path('cloud/workers/api/src/ethereumRevealAttributes.ts')};
     import { getRevealCatalog } from ${path('shared/ethereum/revealCatalogRegistry.ts')};
@@ -30,10 +30,14 @@ test('native canonical scans preserve complete large mapped and enriched records
         sql.exec('CREATE TABLE IF NOT EXISTS reveal_enrichment(token_id TEXT PRIMARY KEY,version INTEGER,target_json TEXT,target_sha256 TEXT,assignment_revision INTEGER)');
         this.store=new EthereumRevealCatalogReader(sql);
       }
-      seed(start,unicode,enriched) {
+      seed(start,unicode,enriched,scan) {
         const sql=this.ctx.storage.sql;
+        const text=scan
+          ? '☀'+(enriched?'a'.repeat(523900):'"'.repeat(260000))
+          : (unicode?'☀':'')+'"'.repeat(unicode?145000:255000);
         const payload=JSON.stringify([{trait_type:'collection block',value:'plane of existence'},
-          {trait_type:'text',value:(unicode?'☀':'')+'"'.repeat(unicode?145000:255000)}]);
+          {trait_type:'text',value:text}]);
+        const hashes=[];
         let metadataBytes=0;
         for(let i=start;i<start+10;i++) {
           const tokenId=String(i),crateTokenId=String(111112+Math.floor((i-1)/20));
@@ -43,6 +47,7 @@ test('native canonical scans preserve complete large mapped and enriched records
           const legacy=applyRevealAttributePayload(buildRevealedArtwork({...input,category:'painting',assetId:i}).metadataJson,payload);
           const fresh=applyRevealAttributePayload(buildNewRevealedArtwork({...input,category:'painting',assetId:i}).metadataJson,payload);
           const target=enriched?fresh:legacy;
+          if(scan)hashes.push(target.metadataSha256);
           metadataBytes=Math.max(new TextEncoder().encode(fresh.metadataJson).length,new TextEncoder().encode(legacy.metadataJson).length);
           if(metadataBytes>MAX_REVEAL_METADATA_BYTES)throw new Error('Invalid fixture metadata size');
           sql.exec('INSERT INTO assignments VALUES(?,?,?,?,?,?,?,?,?)',tokenId,enriched?'painting':'egg',i,crateTokenId,
@@ -52,7 +57,20 @@ test('native canonical scans preserve complete large mapped and enriched records
           else sql.exec("INSERT INTO reveal_catalog_mappings VALUES('mapping',?,'painting',?,?,?,NULL,NULL)",
             i,i,payload,createHash('sha256').update(payload).digest('hex'));
         }
-        return {metadataBytes,attributeBytes:new TextEncoder().encode(payload).length};
+        return {metadataBytes,attributeBytes:new TextEncoder().encode(payload).length,...(scan&&{hashes})};
+      }
+      scan(enriched) {
+        if(globalThis.gc)globalThis.gc();
+        const ids=Array.from({length:100},(_,i)=>String(i+1));
+        const hashes=[];
+        for(const row of scanCanonicalMetadata(this.store,ids)) {
+          if(row.tokenId!==ids[hashes.length] || row.category!=='painting' || row.assetId!==hashes.length+1)throw new Error('Wrong scan identity');
+          if(row.metadataRevision!==(enriched?1:3))throw new Error('Wrong scan revision');
+          const bytes=new TextEncoder().encode(row.metadataJson);
+          if(bytes.length<=500*1024 || bytes.length>MAX_REVEAL_METADATA_BYTES)throw new Error('Wrong scan metadata size');
+          hashes.push(createHash('sha256').update(bytes).digest('hex'));
+        }
+        return {hashes};
       }
       read(singleton) {
         if(globalThis.gc)globalThis.gc();
@@ -65,8 +83,10 @@ test('native canonical scans preserve complete large mapped and enriched records
       }
     }
     export default {async fetch(request,env) {
-      const input=await request.json(),object=env.PROBE.getByName(input.enriched?'enriched':input.unicode?'unicode':'quotes');
-      return Response.json(input.start?await object.seed(input.start,input.unicode,input.enriched):await object.read(input.singleton));
+      const input=await request.json();
+      const object=env.PROBE.getByName((input.scan?'scan-':'')+(input.enriched?'enriched':input.unicode?'unicode':'quotes'));
+      if(input.start)return Response.json(await object.seed(input.start,input.unicode,input.enriched,input.scan));
+      return Response.json(input.scan?await object.scan(input.enriched):await object.read(input.singleton));
     }};
   `;
   const bundled = await build({ stdin: { contents: source, resolveDir: process.cwd(), sourcefile: 'canonical-memory.ts' },
@@ -79,7 +99,7 @@ test('native canonical scans preserve complete large mapped and enriched records
     exports: { Probe: { type: 'durable-object', storage: 'sqlite' } },
   } }] });
   try {
-    const request = async (input: { unicode: boolean; enriched: boolean; start?: number; singleton?: boolean }) => {
+    const request = async (input: { unicode: boolean; enriched: boolean; start?: number; singleton?: boolean; scan?: boolean }) => {
       const response = await runtime.dispatchFetch('https://test/', { method: 'POST', body: JSON.stringify(input), signal: AbortSignal.timeout(30_000) });
       const body = await response.text();
       assert.equal(response.status, 200, body);
@@ -93,6 +113,19 @@ test('native canonical scans preserve complete large mapped and enriched records
       assert.equal(batched.count, 101);
       assert.deepEqual(batched, singleton);
       t.diagnostic(JSON.stringify({ ...variant, ...sizes, count: batched.count }));
+    }
+    for (const enriched of [false, true]) {
+      const variant = { unicode: true, enriched, scan: true };
+      const expected: string[] = [];
+      for (let start = 1; start <= 100; start += 10) {
+        const seeded = await request({ ...variant, start });
+        assert.ok(seeded.metadataBytes > 500 * 1024);
+        expected.push(...seeded.hashes);
+      }
+      const scanned = await request(variant);
+      assert.equal(expected.length, 100);
+      assert.deepEqual(scanned.hashes, expected);
+      t.diagnostic(JSON.stringify({ ...variant, count: expected.length }));
     }
   } finally {
     await runtime.dispose();

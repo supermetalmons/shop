@@ -29,7 +29,7 @@ import { parseRevealAttributeBackfillRequest, parseRevealMaintenanceRequest, par
   revealMaintenanceIdentity } from './ethereumRevealMaintenanceSupport.js';
 import { createTimedAbortScope, raceWithSignal } from './boundedRequest.js';
 import { EthereumRevealCatalogUpdate, parseCatalogUpdateRequest } from './ethereumRevealCatalogUpdate.js';
-import { EthereumRevealCatalogReader } from './ethereumRevealCatalogReader.js';
+import { DECODED_METADATA_BATCH_SIZE, EthereumRevealCatalogReader } from './ethereumRevealCatalogReader.js';
 import { validateRevealArtistEnrichment } from './ethereumRevealArtistAnnotations.js';
 import { EthereumRevealCatalogUpdateStore } from './ethereumRevealCatalogUpdateStore.js';
 import type { PublicationScope, MetadataWrite } from './ethereumRevealPublisherObject.js';
@@ -707,7 +707,6 @@ export class EthereumRevealObject extends DurableObject<Env> {
   }
 
   private async completePublications(deployment: EthereumRevealDeployment, results: RevealPublicationResult[]): Promise<void> {
-    if (!await this.canContinue(deployment)) return;
     const applied = this.store.completePublications(results, Date.now());
     if (applied.some(result => result.status === 'conflict')) {
       await this.env.OPS_DB.prepare(`UPDATE ethereum_reveal_deployments SET last_error='metadata-conflict',updated_at_ms=? WHERE deployment_id=? AND retired_at_ms IS NULL`)
@@ -826,7 +825,7 @@ export class EthereumRevealObject extends DurableObject<Env> {
       let processed = 0;
       while (!this.retiring && processed < 512 && Date.now() < deadline) {
         const claimedAtMs = Date.now();
-        const jobs = this.store.claimPublications(claimedAtMs, Math.min(64, 512 - processed));
+        const jobs = this.store.claimPublications(claimedAtMs, Math.min(DECODED_METADATA_BATCH_SIZE, 512 - processed));
         if (!jobs.length) break;
         processed += jobs.length;
         const results: RevealPublicationResult[] = [];
@@ -842,8 +841,13 @@ export class EthereumRevealObject extends DurableObject<Env> {
             results.push(...await this.publishBatch(deployment, batch, claimedAtMs + 25_000));
             dispatched += batch.length;
           }
+          if (!await this.canContinue(deployment)) return;
           await this.completePublications(deployment, results);
-        } finally { if (await this.canContinue(deployment).catch(() => false)) this.store.releasePublicationClaims(jobs.slice(dispatched), Date.now()); }
+        } finally {
+          if (dispatched < jobs.length && await this.canContinue(deployment).catch(() => false)) {
+            this.store.releasePublicationClaims(jobs.slice(dispatched), Date.now());
+          }
+        }
       }
     };
     this.publicationRun = work().finally(async () => {

@@ -13,6 +13,7 @@ import { ethereumBlockSnapshot, ethereumCallBatch, verifyEthereumBlockSnapshot, 
 import { ethereumCollectionStatsFromData, ethereumTokenInfos } from './ethereumRead.js';
 import { fetchRevealAttributePayload, MAX_REVEAL_METADATA_BYTES, readPublishedRevealMetadata } from './ethereumRevealAttributes.js';
 import { REVEAL_ARTWORK_COUNT, revealRandomInteger } from './ethereumRevealCatalog.js';
+import { scanCanonicalMetadata } from './ethereumRevealCatalogReader.js';
 import { readRevealArtistAnnotation } from './ethereumRevealArtistAnnotations.js';
 import type { EthereumOwnerHatchingReader } from './ethereumOwnerHatchingReader.js';
 import type { MixedAllocationInput } from './ethereumRevealMixedAllocation.js';
@@ -280,7 +281,7 @@ export class EthereumOwnerHatchingOperations {
       const current = this.read(row.batch_id);
       if (current.phase !== 'scanning' || current.scanned !== row.scanned || current.block_hash !== row.block_hash) return;
       this.requirePreparationCatalog(current);
-      for (const token of this.options.store.catalogUpdate.reader.canonicalMetadata(minted)) {
+      for (const token of scanCanonicalMetadata(this.options.store.catalogUpdate.reader, minted)) {
         if (token.category !== 'egg' || this.options.store.catalogUpdate.ownerHatching.reader.hasProtectedEgg(token.assetId)) continue;
         this.options.sql.exec('INSERT OR IGNORE INTO owner_hatching_candidates(batch_id,token_id) VALUES(?,?)', row.batch_id, token.tokenId);
       }

@@ -2207,12 +2207,16 @@ test('publication continues while every receipt verification slot is stalled', a
 test('publication yields after 512 jobs with a durable continuation', async t => {
   const f = fixture(t);
   for (let index = 0; index < 26; index++) f.freeze(hash(index + 1), index * 20 + 1, String(111112 + index));
+  const claims = t.mock.method(f.store, 'claimPublications');
+  const releases = t.mock.method(f.store, 'releasePublicationClaims');
   await f.object.runPublications(deployment);
+  assert.ok(claims.mock.calls.every(call => call.result && call.result.length <= 16));
   assert.equal(f.published.size, 512);
   assert.equal(f.rows("SELECT COUNT(*) AS count FROM publication WHERE status='pending'")[0].count, 8);
   assert.ok(f.getAlarm() !== null);
   await f.object.runPublications(deployment);
   assert.equal(f.published.size, 520);
+  assert.equal(releases.mock.callCount(), 0);
 });
 
 test('publication yields at its time budget and resumes the remaining batch', async t => {
@@ -2220,12 +2224,24 @@ test('publication yields at its time budget and resumes the remaining batch', as
   f.freeze(hash(1));
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
+  const releases = t.mock.method(f.store, 'releasePublicationClaims');
   const put = f.metadata.put.bind(f.metadata);
   t.mock.method(f.metadata, 'put', async (...args: Parameters<typeof put>) => { now += 1000; return put(...args); });
   await f.object.runPublications(deployment);
   assert.equal(f.published.size, 8);
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments[0].length), [8]);
   await f.object.runPublications(deployment);
   assert.equal(f.published.size, 16);
+});
+
+test('publication stops claiming jobs if the deployment becomes unavailable during dispatch', async t => {
+  const f = fixture(t);
+  f.freeze(hash(1));
+  const claims = t.mock.method(f.store, 'claimPublications');
+  t.mock.method(f.object, 'canContinue', async () => f.published.size === 0);
+  await f.object.runPublications(deployment);
+  assert.equal(claims.mock.callCount(), 1);
+  assert.equal(f.rows("SELECT COUNT(*) AS count FROM publication WHERE status='published'")[0].count, 0);
 });
 
 test('concurrent publication callers share one drain without duplicate writes', async t => {
