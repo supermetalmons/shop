@@ -1,21 +1,11 @@
 import { DELIVERY_RECOVERY_FIELD_COLUMNS, parseDeliveryRecoveryRow } from '../../shared/deliveryRecoveryState.ts';
 import { createD1MaintenanceRunner, type D1MaintenanceQueryBatch } from './d1MaintenanceRunner.ts';
-import { isCommerceDocumentSegment } from '../../shared/commerceDocumentPath.ts';
+import { parseCommerceDocumentPath, type CommerceDocumentIdentity } from '../../shared/commerceDocumentPath.ts';
 import { hydrateStripeCheckoutState, parseStripeCheckoutStateRow, STRIPE_CHECKOUT_STATE_FIELD_COLUMNS } from '../../shared/stripeCheckoutState.ts';
 
 export type CommerceD1Row = Record<string, unknown>;
 
-export type CommerceD1DocumentKind =
-  | 'delivery_order'
-  | 'stripe_checkout'
-  | 'claim_code'
-  | 'box_assignment'
-  | 'dude_assignment'
-  | 'dude_pool'
-  | 'offchain_order'
-  | 'admin_irl_redeem_request'
-  | 'admin_irl_redeem_pack_marker'
-  | 'admin_irl_redeem_receipt_marker';
+export type CommerceD1DocumentKind = CommerceDocumentIdentity['kind'];
 
 export type CommerceD1Document = {
   data: Record<string, unknown>;
@@ -193,32 +183,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function commerceD1DocumentIdentity(path: string): {
-  documentId: string;
-  dropId: string | null;
-  kind: CommerceD1DocumentKind;
-} | null {
-  const segments = path.split('/');
-  if (segments.length === 2 && segments[0] === 'claimCodes' && isCommerceDocumentSegment(segments[1])) {
-    return { kind: 'claim_code', dropId: null, documentId: segments[1] };
-  }
-  if (segments.length !== 4 || segments[0] !== 'drops' ||
-    !isCommerceDocumentSegment(segments[1]) || !isCommerceDocumentSegment(segments[3])) return null;
-  const kind = new Map<string, CommerceD1DocumentKind>([
-    ['deliveryOrders', 'delivery_order'],
-    ['stripeCheckouts', 'stripe_checkout'],
-    ['boxAssignments', 'box_assignment'],
-    ['dudeAssignments', 'dude_assignment'],
-    ['offchainOrders', 'offchain_order'],
-    ['adminIrlRedeemRequests', 'admin_irl_redeem_request'],
-    ['adminIrlRedeemPackMarkers', 'admin_irl_redeem_pack_marker'],
-    ['adminIrlRedeemReceiptMarkers', 'admin_irl_redeem_receipt_marker'],
-  ]).get(segments[2]);
-  if (kind) return { kind, dropId: segments[1], documentId: segments[3] };
-  if (segments[2] === 'meta' && segments[3] === 'dudePool') {
-    return { kind: 'dude_pool', dropId: segments[1], documentId: segments[3] };
-  }
-  return null;
+export function commerceD1DocumentIdentity(path: string): CommerceDocumentIdentity | null {
+  return parseCommerceDocumentPath(path);
 }
 
 export function parseCommerceD1DocumentRow(row: CommerceD1Row): CommerceD1Document {

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decode, encode } from '@metamask/abi-utils';
 import { keccak_256 } from '@noble/hashes/sha3';
+import { deploymentJson as json, writeDeploymentFile } from './deployment-files.mjs';
 import { parseInitialDeliveryReceiver, parseProceedsConfig } from './proceeds-config.mjs';
 import { parseFreeMintConfigJson } from './free-mint-config.mjs';
 import { parseDiscountCapConfigJson } from './discount-cap-config.mjs';
@@ -32,7 +33,6 @@ const commands = ['prepare', 'deploy', 'reserve', 'pause-old', 'open', 'finalize
 const actionOrder = ['deploy', 'reserve', 'pause-old-sale', 'pause-old-redemptions', 'open', 'mint-qa', 'unpack-qa'];
 const configPaths = ['config/proceeds.json', 'config/free-mints.sepolia.json', 'config/delivery-routing.json',
   'config/discount-caps.json', '../../src/ethereum/discounts/111k.json'];
-const json = value => `${JSON.stringify(value, null, 2)}\n`;
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const hashHex = value => `0x${Buffer.from(keccak_256(Buffer.from(value.slice(2), 'hex'))).toString('hex')}`;
 const hex = value => `0x${BigInt(value).toString(16)}`;
@@ -77,16 +77,6 @@ export function run111kReplacementFinalization({ releaseDirectory }, executeFile
     && journal.verifiedAtMs - journal.metadataDeletedAtMs >= 300_000, 'Replacement cleanup has not passed its scheduler observation interval');
   return { complete: true, journalPath, retiredDeploymentId: journal.oldDeployment.deploymentId,
     deploymentId: manifest.deploymentId, verifiedAtMs: journal.verifiedAtMs, artifacts: journal.artifacts.report };
-}
-
-function durableWrite(filename, value) {
-  const temporary = `${filename}.${randomUUID()}.tmp`;
-  const descriptor = fs.openSync(temporary, 'wx', 0o600);
-  try { fs.writeFileSync(descriptor, json(value)); fs.fsyncSync(descriptor); }
-  finally { fs.closeSync(descriptor); }
-  fs.renameSync(temporary, filename);
-  const directory = fs.openSync(path.dirname(filename), 'r');
-  try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
 }
 
 function privateDirectory(directory) {
@@ -607,11 +597,11 @@ export async function run111kDeployment(argv, overrides = {}) {
       Object.assign(manifest, nft111kDeploymentGas(await rpc('eth_estimateGas', [transaction]), await rpc('eth_gasPrice')));
       validateDeploymentBalance(await rpc('eth_getBalance', [manifest.deployer, 'latest']), manifest.maximumFeeWei);
       await rpc('eth_call', [{ ...transaction, gas: hex(manifest.gasLimit) }, 'latest']);
-      durableWrite(path.join(options.directory, 'NFT111K.artifact.json'), artifact);
-      durableWrite(path.join(options.directory, 'NFT111K.standard-input.json'), input);
-      durableWrite(path.join(options.directory, 'NFT111K.compiler-output.json'), output);
-      durableWrite(path.join(options.directory, 'config.snapshot.json'), configs);
-      durableWrite(path.join(options.directory, 'manifest.json'), manifest);
+      writeDeploymentFile(path.join(options.directory, 'NFT111K.artifact.json'), json(artifact), 'create');
+      writeDeploymentFile(path.join(options.directory, 'NFT111K.standard-input.json'), json(input), 'create');
+      writeDeploymentFile(path.join(options.directory, 'NFT111K.compiler-output.json'), json(output), 'create');
+      writeDeploymentFile(path.join(options.directory, 'config.snapshot.json'), json(configs), 'create');
+      writeDeploymentFile(path.join(options.directory, 'manifest.json'), json(manifest), 'create');
       await record111kReleaseLocation(options.directory, { chainId: manifest.chainId, deploymentId,
         contractAddress, metadataBaseUri: manifest.metadataBaseURI }, overrides.releaseLocationOptions);
       return { prepared: true, chainId: 11155111, deploymentId, contractAddress, nonce, metadataBaseURI: manifest.metadataBaseURI,
@@ -632,7 +622,8 @@ export async function run111kDeployment(argv, overrides = {}) {
     const predicted = normalized(runCast(['compute-address', manifest.deployer, '--nonce', manifest.nonce]).match(/0x[0-9a-fA-F]{40}/)?.[0]);
     assert.equal(predicted, manifest.contractAddress, 'Predicted CREATE address changed');
     const journalPath = path.join(options.directory, 'transactions.private.json');
-    const journal = fs.existsSync(journalPath) ? read('transactions.private.json') : { manifestSha256: frozen.manifestSha256, actions: {} };
+    let journalExists = fs.existsSync(journalPath);
+    const journal = journalExists ? read('transactions.private.json') : { manifestSha256: frozen.manifestSha256, actions: {} };
     assert.equal(journal.manifestSha256, frozen.manifestSha256, 'Manifest changed after signing');
     assert.ok(journal.actions && typeof journal.actions === 'object' && !Array.isArray(journal.actions), 'Invalid transaction journal');
     assert.ok(Object.keys(journal.actions).every(action => actionOrder.includes(action)), 'Unexpected journal action');
@@ -648,7 +639,10 @@ export async function run111kDeployment(argv, overrides = {}) {
       assert.equal(record.nonce, nextNonce.toString(), 'Journal nonce sequence changed');
       nextNonce++;
     }
-    const save = () => durableWrite(journalPath, journal);
+    const save = () => {
+      writeDeploymentFile(journalPath, json(journal), journalExists ? 'replace' : 'create');
+      journalExists = true;
+    };
     const validateRaw = record => {
       assert.equal(hashHex(record.raw), record.hash, 'Journaled transaction changed');
       let transaction = JSON.parse(runCast(['decode-transaction', record.raw]));
@@ -760,13 +754,13 @@ export async function run111kDeployment(argv, overrides = {}) {
       record.receipt = await confirm111kTransaction(rpc, record, overrides);
       record.confirmedAt = now();
       save();
-      if (action === 'deploy') durableWrite(path.join(options.directory, 'deployment.json'), {
+      if (action === 'deploy') writeDeploymentFile(path.join(options.directory, 'deployment.json'), json({
         chainId: 11155111, deploymentId: manifest.deploymentId, contractAddress: manifest.contractAddress,
         metadataBaseURI: manifest.metadataBaseURI, deploymentBlock: Number(BigInt(record.receipt.blockNumber)),
         deploymentBlockHash: record.receipt.blockHash, transactionHash: record.hash, confirmations: 3,
         owner: manifest.owner, deployer: manifest.deployer, quoteSigner: manifest.quoteSigner, manifestSha256: frozen.manifestSha256,
         artifactSha256: manifest.artifactSha256, standardInputSha256: manifest.standardInputSha256,
-      });
+      }), 'replace');
       return { action, hash: record.hash, blockNumber: Number(BigInt(record.receipt.blockNumber)),
         ...(resuming && existing ? { alreadySatisfied: true } : {}),
         ...(action === 'mint-qa' ? { crateTokenId: nft111kMintedCrate(manifest, record.receipt) } : {}) };

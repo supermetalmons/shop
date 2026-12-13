@@ -366,14 +366,37 @@ for (const action of ['mint', 'checkout'] as const) for (const availability of [
 
 test('an early Mint click does not automatically start recovery for an existing wallet request', async t => {
   const f = await fixture(t);
-  const prompt = t.mock.method(window, 'prompt', () => null);
   fireEvent.click(f.mint());
   window.localStorage.setItem(`ethereum111k:dmx-sale:1:${DMX_MAINNET_COLLECTION}:${controller}:${buyer}:purchase:wallet-intent`,
     JSON.stringify({ id: 'earlier-request', quantity: 1, submittedAt: Date.now(), firstBlock: 30, nonceFloor: '0x1' }));
   await f.release();
   await f.view.findByRole('button', { name: /Check previous mint/ });
   await waitFor(() => assert.ok(f.state.notices.some(message => /Check previous mint/.test(message)), f.state.notices.join('; ')));
-  assert.equal(prompt.mock.callCount(), 0);
+  assert.equal(f.view.queryByRole('dialog', {name: 'Check previous mint'}), null);
+  assert.deepEqual(f.state.sent, []);
+});
+
+for (const outcome of ['completion', 'a peer update']) test(`recovery restores focus after ${outcome}`, async t => {
+  const f = await fixture(t);
+  const key = `ethereum111k:dmx-sale:1:${DMX_MAINNET_COLLECTION}:${controller}:${buyer}:purchase:wallet-intent`;
+  const intent = {id: 'pending', quantity: 1, submittedAt: Date.now(), firstBlock: 30, nonceFloor: '0x1'};
+  window.localStorage.setItem(key, JSON.stringify(intent));
+  await f.release();
+  const opener = await f.view.findByRole('button', {name: /Check previous mint/});
+  opener.focus();
+  fireEvent.click(opener);
+  const choice = await f.view.findByRole('combobox', {name: 'What happened?'});
+  if (outcome === 'completion') {
+    fireEvent.change(choice, {target: {value: 'unsent'}});
+    fireEvent.click(f.view.getByRole('button', {name: 'Review request'}));
+    fireEvent.click(await f.view.findByRole('button', {name: 'Clear unsent request'}));
+  } else {
+    window.localStorage.setItem(key, JSON.stringify({...intent, walletHash: hash}));
+    await act(async () => { window.dispatchEvent(new window.StorageEvent('storage', {key, storageArea: window.localStorage})); });
+  }
+  await waitFor(() => assert.ok(!f.view.queryByRole('dialog', {name: 'Check previous mint'})));
+  assert.ok(f.mint() === opener && !f.mint().disabled);
+  assert.ok(document.activeElement === opener);
   assert.deepEqual(f.state.sent, []);
 });
 
@@ -400,7 +423,6 @@ for (const mode of ['recovery', 'paused inventory', 'sold-out inventory'] as con
     return fetch(input, init);
   });
   t.after(() => gate.resolve());
-  const prompt = t.mock.method(window, 'prompt', () => null);
   fireEvent.click(f.checkout());
   await waitFor(() => assert.equal(checkoutStarted, true));
   if (mode !== 'recovery') {
@@ -410,13 +432,19 @@ for (const mode of ['recovery', 'paused inventory', 'sold-out inventory'] as con
   const action = await f.view.findByRole('button', { name: mode === 'recovery' ? /Check previous mint/ : 'Connect wallet' }) as HTMLButtonElement;
   assert.equal(action.disabled, true);
   fireEvent.click(action);
-  assert.equal(prompt.mock.callCount(), 0);
+  assert.equal(f.view.queryByRole('dialog', {name: 'Check previous mint'}), null);
   assert.equal(f.state.connections, 0);
   await act(async () => gate.resolve());
   await waitFor(() => assert.ok(f.state.notices.includes('Checkout failed')));
   assert.equal(action.disabled, false);
   fireEvent.click(action);
-  await waitFor(() => assert.equal(mode === 'recovery' ? prompt.mock.callCount() : f.state.connections, 1));
+  if (mode === 'recovery') {
+    const dialog = await f.view.findByRole('dialog', {name: 'Check previous mint'});
+    fireEvent.keyDown(dialog, {key: 'Escape'});
+    assert.equal(f.view.queryByRole('dialog', {name: 'Check previous mint'}), null);
+    assert.equal(action.disabled, false);
+    await waitFor(() => assert.ok(document.activeElement === action));
+  } else await waitFor(() => assert.equal(f.state.connections, 1));
   assert.deepEqual(f.state.sent, []);
 });
 

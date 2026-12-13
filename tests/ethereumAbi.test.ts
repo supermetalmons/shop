@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { encodeAbi, decodeReturn, encodeCall, decodeEventLogs, ETHEREUM_EVENT_TOPICS } from '../shared/ethereum/abi.ts';
 import { crateClaimDigest, deliveryDigest, ethereumReceiptIdsHash, ethereumTokenIdsHash, ethereumSignerAddress, personalMessageHash, recoverEthereumAddress, signDigest } from '../shared/ethereum/crypto.ts';
-import { physicalCrateArtworkIds, ethereumAssetId, ethereumReceiptTokenId, ethereumMetadataTokenId,
+import { ethereumCrateFromTokenId, isEthereumCrateTokenId, parseEthereumCrateBatch, ETHEREUM_MAX_UNBOX_QUANTITY,
+  physicalCrateArtworkIds, ethereumAssetId, ethereumReceiptTokenId, ethereumMetadataTokenId,
   ethereumItemDisplayIdMaximum, ethereumItemKind, formatEtherAmount, isEthereumDeliveryKind, ETHEREUM_ITEM_KINDS } from '../shared/ethereum/protocol.ts';
 import { ethereumMetadataBaseUri, resolveEthereum111kConfig } from '../shared/ethereum/config.ts';
 import { nft111KAbi } from '../shared/ethereum/abi.generated.ts';
@@ -139,9 +140,28 @@ test('batch calldata and ordered crate hashes match Solidity-generated fixtures'
   assert.equal(encodeCall(ETHEREUM_FUNCTIONS.claimRelic, ['uint256'], [18]), fixture.calls.claimRelic18);
   assert.equal(encodeCall(ETHEREUM_FUNCTIONS.unboxRelic, ['uint256'], [117189]), fixture.calls.unboxRelic18);
   assert.equal(ethereumTokenIdsHash(fixture.batchUnbox.tokenIds), fixture.batchUnbox.tokenIdsHash);
+  assert.equal(parseEthereumCrateBatch(fixture.batchUnbox.tokenIds.map(String))?.artworkCount, fixture.batchUnbox.artworkCount);
   assert.equal(fixture.batchUnbox.tokenIds.flatMap(id => physicalCrateArtworkIds(id - 111111)).length, fixture.batchUnbox.artworkCount);
   assert.equal(encodeCall(ETHEREUM_FUNCTIONS.tokenInfos, ['uint256[]'], [[1, 0, 111112]]), fixture.calls.getTokenInfos);
   assert.equal(encodeCall(ETHEREUM_FUNCTIONS.previewTokenURIs, ['uint8[]', 'uint256[]'], [[4, 1, 5], [111111, 42, 5555]]), fixture.calls.previewTokenURIs);
+});
+
+test('crate token IDs are canonical decimal strings and batch counts preserve the ordered selection', () => {
+  const first = ethereumMetadataTokenId('crate', 1);
+  const last = ethereumMetadataTokenId('crate', ethereumItemDisplayIdMaximum('crate'));
+  assert.deepEqual(ethereumCrateFromTokenId(first), { displayId: 1, artworkCount: 20 });
+  assert.deepEqual(ethereumCrateFromTokenId(last), { displayId: 5555, artworkCount: 31 });
+  assert.deepEqual(parseEthereumCrateBatch([last, first]), { tokenIds: [last, first], artworkCount: 51 });
+  const full = Array.from({ length: ETHEREUM_MAX_UNBOX_QUANTITY }, (_, i) => ethereumMetadataTokenId('crate', i + 1));
+  assert.equal(parseEthereumCrateBatch(full)?.artworkCount, 300);
+  assert.equal(parseEthereumCrateBatch([last, ...full.slice(1)])?.artworkCount, 311);
+  for (const id of ['1', '5555', '111111', '116667', '0111112', '111112.0', '111112 ', '0x1b208', 111112, 111112n, null]) {
+    assert.equal(isEthereumCrateTokenId(id), false);
+    assert.equal(parseEthereumCrateBatch([last, id]), null);
+  }
+  for (const batch of [first, [], [first, first], [...full, last], new Array(1)]) {
+    assert.equal(parseEthereumCrateBatch(batch), null);
+  }
 });
 
 test('events decode only the configured contract and retain exact uint256 token identities', () => {

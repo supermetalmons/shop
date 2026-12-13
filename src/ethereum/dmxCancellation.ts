@@ -9,10 +9,12 @@ import type { EthereumTransaction } from './wallet';
 const hashPattern = /^0x[0-9a-f]{64}$/i;
 
 export async function dmxCancellation(provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
-  intent: DmxSubmissionAnchor & {quantity: number; unitPriceWei?: string; transaction?: EthereumTransaction}, answer: string) {
-  const [, cancel, original, ...extra] = answer.toLowerCase().split(/\s+/);
-  if (!cancel || !hashPattern.test(cancel) || original !== undefined && (!hashPattern.test(original) || cancel === original) || extra.length) {
-    throw new Error('Enter CANCELLED followed by the cancellation hash and, if available, the original purchase hash.');
+  intent: DmxSubmissionAnchor & {quantity: number; unitPriceWei?: string; transaction?: EthereumTransaction},
+  cancellationHash: string, originalHash?: string) {
+  const cancel = cancellationHash.toLowerCase();
+  const original = originalHash?.toLowerCase();
+  if (!hashPattern.test(cancel) || original !== undefined && (!hashPattern.test(original) || cancel === original)) {
+    throw new Error('Check the cancellation hash and the original purchase hash. They must be different transactions.');
   }
   const expected = dmxPurchaseTransaction(config, intent);
 

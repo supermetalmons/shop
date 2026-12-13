@@ -371,3 +371,34 @@
   align-items: center;
   gap: 8px;
 }
+
+.modal.dmx-recovery {
+  width: min(440px, calc(100vw - 48px));
+  max-height: calc(100dvh - 48px);
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.dmx-recovery fieldset {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.dmx-recovery label {
+  gap: 6px;
+}
+
+.dmx-recovery :is(input, select) {
+  width: 100%;
+}
+
+.dmx-recovery :is(input, select, button):focus-visible {
+  box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--accent);
+}
+
+.dmx-recovery code {
+  user-select: text;
+  -webkit-user-select: text;
+}

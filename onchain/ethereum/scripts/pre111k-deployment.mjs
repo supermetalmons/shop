@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { keccak_256 } from '@noble/hashes/sha3';
+import { deploymentJson as json, freezeDeploymentInput, writeDeploymentFile } from './deployment-files.mjs';
 
 export const PRE111K_SEPOLIA = Object.freeze({
   chainId: 11155111,
@@ -24,7 +25,6 @@ export const PRE111K_MAINNET = Object.freeze({
 });
 
 const project = fileURLToPath(new URL('../', import.meta.url));
-const json = value => JSON.stringify(value, null, 2) + '\n';
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const hashHex = value => '0x' + Buffer.from(keccak_256(Buffer.from(value.slice(2), 'hex'))).toString('hex');
 const run = args => execFileSync('cast', args, { cwd: project, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -122,17 +122,6 @@ export function matchingRuntime(expected, actual, immutableReferences) {
   return left.equals(right);
 }
 
-function durableWrite(filename, value) {
-  fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
-  const temporary = filename + '.tmp';
-  const descriptor = fs.openSync(temporary, 'w', 0o600);
-  try { fs.writeFileSync(descriptor, json(value)); fs.fsyncSync(descriptor); }
-  finally { fs.closeSync(descriptor); }
-  fs.renameSync(temporary, filename);
-  const directory = fs.openSync(path.dirname(filename), 'r');
-  try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
-}
-
 export async function main(argv = process.argv.slice(2)) {
   const [command, ...arguments_] = argv;
   assert.ok(['prepare', 'sign', 'broadcast', 'verify'].includes(command),
@@ -202,9 +191,9 @@ export async function main(argv = process.argv.slice(2)) {
     const manifest = { network, ...configuration, preparedAt: new Date().toISOString(), contractAddress: predicted,
       nonce: nonce.toString(), constructorArgs, creationCode, ...gas,
       artifactSha256: sha256(json(artifact)), standardInputSha256: sha256(json(standardInput)) };
-    durableWrite(path.join(directory, 'Pre111K.artifact.json'), artifact);
-    durableWrite(path.join(directory, 'Pre111K.standard-input.json'), standardInput);
-    durableWrite(manifestPath, manifest);
+    freezeDeploymentInput(path.join(directory, 'Pre111K.artifact.json'), artifact);
+    freezeDeploymentInput(path.join(directory, 'Pre111K.standard-input.json'), standardInput);
+    writeDeploymentFile(manifestPath, json(manifest), 'create');
     console.log(json({ prepared: true, contractAddress: predicted, nonce: manifest.nonce,
       gasEstimate: manifest.gasEstimate, gasLimit: manifest.gasLimit, maximumFeeWei: manifest.maximumFeeWei }));
     return;
@@ -250,7 +239,7 @@ export async function main(argv = process.argv.slice(2)) {
     assert.match(raw, /^0x(?:[0-9a-f]{2})+$/i);
     validateRaw(raw, manifest);
     const journal = { manifestSha256, transactionHash: hashHex(raw), raw, signedAt: new Date().toISOString() };
-    durableWrite(journalPath, journal);
+    writeDeploymentFile(journalPath, json(journal), 'create');
     console.log(json({ signedAndJournaled: true, transactionHash: journal.transactionHash, nonce: manifest.nonce }));
     return;
   }
@@ -266,11 +255,11 @@ export async function main(argv = process.argv.slice(2)) {
         assert.equal(BigInt(await rpc('eth_getTransactionCount', [deployer, block])).toString(), manifest.nonce, 'Nonce occupied; reconcile before retrying');
       }
       journal.broadcastAttemptedAt = new Date().toISOString();
-      durableWrite(journalPath, journal);
+      writeDeploymentFile(journalPath, json(journal), 'replace');
       await requireChain();
       assert.equal(await rpc('eth_sendRawTransaction', [journal.raw]), journal.transactionHash);
       journal.broadcastAcceptedAt = new Date().toISOString();
-      durableWrite(journalPath, journal);
+      writeDeploymentFile(journalPath, json(journal), 'replace');
     }
     console.log(json({ broadcast: true, transactionHash: journal.transactionHash, contractAddress: manifest.contractAddress }));
     return;
@@ -312,9 +301,9 @@ export async function main(argv = process.argv.slice(2)) {
     runtimeKeccak256: hashHex(code), artifactSha256: manifest.artifactSha256, standardInputSha256: manifest.standardInputSha256,
     constructorArgs: manifest.constructorArgs, confirmations: Number(BigInt(latest.number) - BigInt(receipt.blockNumber) + 1n),
     verifiedAt: new Date().toISOString(), receipt };
-  durableWrite(path.join(directory, 'deployment.json'), report);
+  writeDeploymentFile(path.join(directory, 'deployment.json'), json(report), 'replace');
   journal.verifiedAt = report.verifiedAt;
-  durableWrite(journalPath, journal);
+  writeDeploymentFile(journalPath, json(journal), 'replace');
   console.log(json(report));
 }
 

@@ -23,9 +23,11 @@ const observation = (status: TarotClaimInspection['status'], finalized = status 
 function fixture(t: TestContext) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
+  const claimBatchSizes: number[] = [];
   const sql: TarotClaimSql = { exec<T extends Record<string, string | number | null>>(query: string, ...bindings: Array<string | number | null>) {
     const statement = db.prepare(query);
     const values = statement.columns().length ? statement.all(...bindings) : (statement.run(...bindings), []);
+    if (values.length > 1 && 'raw_transaction' in values[0]) claimBatchSizes.push(values.length);
     return { toArray: () => values as T[] };
   } };
   const atomic = <T>(action: () => T): T => {
@@ -78,7 +80,7 @@ function fixture(t: TestContext) {
   };
   const reopen = () => new TarotClaimRelayer(new TarotClaimRelayerStore(sql, atomic), chain,
     async at => { alarms.push(at); }, () => now, event => events.push(event));
-  return { store, chain, db, events, alarms, sent, prepared, receipts, signed, reopen, relayer: reopen(),
+  return { store, chain, db, sql, events, alarms, sent, prepared, receipts, signed, reopen, relayer: reopen(), claimBatchSizes,
     installSaleFence: () => new TarotClaimRelayerStore(sql, atomic, true),
     advance: (ms: number) => { now += ms; }, now: () => now,
     setPayer: (value: string) => { payer = value; nextNetworkNonce = '0'; }, setNonce: (value: string) => { nextNetworkNonce = value; },
@@ -188,7 +190,7 @@ function nonceReadinessFixture(t: TestContext) {
 test('paused diagnostics read outstanding claims using the journaled payer without a signing key', async t => {
   const f = nonceReadinessFixture(t);
   f.add(1, 0);
-  const [attempt] = f.store.unresolved();
+  const [attempt] = f.store.pendingSigned();
   f.store.settle(attempt.id, 'recovery-required', 'Needs recovery', f.f.now());
   f.f.chain.relayerAddress = () => assert.fail('Paused diagnostics accessed the signing key');
   f.f.chain.nonce = async (_scope, sender) => {
@@ -358,6 +360,81 @@ test('FIFO signing assigns unique durable nonces while already sent claims confi
   assert.equal(f.relayer.status(input(2))?.state, 'confirmed');
   assert.equal(f.relayer.status(input(1))?.state, 'pending');
   assert.equal(f.store.account()?.nextNonce, '3');
+});
+
+test('signing a backlog only loads full attempts for the work in each pass', async t => {
+  const f = fixture(t);
+  const count = 25;
+  assert.equal(f.store.hasUnresolved(), false);
+  for (let id = 1; id <= count; id++) f.store.admit(input(id), f.now());
+  assert.equal(f.store.hasUnresolved(), true);
+  await f.relayer.tick();
+  assert.equal(f.sent.length, count);
+  assert.equal(f.store.outstandingFeeWei(), String(count * 1000));
+  assert.deepEqual(f.claimBatchSizes, [count]);
+  f.advance(15_000);
+  await f.relayer.tick();
+  assert.equal(f.sent.length, count);
+  assert.deepEqual(f.claimBatchSizes, [count, count]);
+});
+
+test('claim worklists, signing and fee checks skip finalized history after upgrading an existing journal', t => {
+  const f = fixture(t);
+  f.db.exec('DROP INDEX claim_unresolved; DROP INDEX claim_signed; DROP INDEX passkey_sponsor_pending');
+  const reads = t.mock.method(f.sql, 'exec');
+  f.store.pendingUnsigned('signing');
+  f.store.pendingUnsigned('recovery');
+  f.store.pendingSigned();
+  f.store.hasUnresolved();
+  f.store.hasRecoveryRequired();
+  f.store.signingBlocked(f.now());
+  f.store.outstandingFeeWei();
+  const queries = reads.mock.calls.map(call => call.arguments);
+  reads.mock.restore();
+  const plan = () => queries.flatMap(([query, ...bindings]) => f.db.prepare('EXPLAIN QUERY PLAN ' + query)
+    .all(...bindings).map(row => String(row.detail))).filter(step => /(?:SCAN|SEARCH) (?:claim_attempts|passkey_sponsor_transactions)/.test(step));
+  const before = plan();
+  assert.ok(before.includes('SCAN claim_attempts'));
+  assert.ok(before.includes('SCAN passkey_sponsor_transactions'));
+  f.reopen();
+  const after = plan();
+  assert.equal(after.length, before.length);
+  assert.ok(after.some(step => step.includes('SEARCH claim_attempts USING INDEX claim_signed')));
+  for (const step of after) {
+    assert.match(step, step.includes('claim_attempts') ? /INDEX claim_(unresolved|signed)/ : /INDEX passkey_sponsor_pending/);
+  }
+  const version = () => f.db.prepare('PRAGMA schema_version').get()!.schema_version;
+  const current = version();
+  f.reopen();
+  assert.equal(version(), current);
+});
+
+test('the last signed claim blocks at its exact deadline and keeps its full fee until finality', t => {
+  const f = fixture(t);
+  f.store.pinAccount(1, PAYER);
+  const fee = 2n ** 80n + 1n;
+  const count = 65;
+  const deadline = f.now() + 1_000;
+  for (let id = 1; id <= count; id++) {
+    const row = f.store.admit(input(id), f.now());
+    const signed = f.signed(row, String(id - 1));
+    if (id === count) signed.authorizationDeadline = deadline / 1000;
+    f.store.persistSigned(row.id, {...signed, maximumFeeWei: fee.toString()}, f.now());
+    if (id < count) f.store.acceptBroadcast(row.id, f.now());
+  }
+  assert.equal(f.store.signingBlocked(f.now()), true);
+  f.store.acceptBroadcast(count, f.now());
+  assert.equal(f.store.signingBlocked(deadline - 1), false);
+  assert.equal(f.store.signingBlocked(deadline), true);
+  f.store.observe(count, observation('confirmed', false), deadline);
+  assert.equal(f.store.signingBlocked(deadline), false);
+  assert.equal(f.store.outstandingFeeWei(), String(fee * BigInt(count)));
+  f.store.observe(count, observation('pending'), deadline);
+  assert.equal(f.store.signingBlocked(deadline), true);
+  f.store.observe(count, observation('confirmed'), deadline);
+  assert.equal(f.store.outstandingFeeWei(), String(fee * BigInt(count - 1)));
+  assert.equal(f.store.signingBlocked(deadline), false);
+  assert.deepEqual(f.claimBatchSizes, []);
 });
 
 test('failed preparation leaves no nonce reservation and request replay never signs a second attempt', async t => {
@@ -690,7 +767,7 @@ for (const state of ['confirmed', 'failed'] as const) {
     assert.equal(included.state, state === 'failed' ? 'pending' : 'confirmed');
     assert.equal(included.finalized, false);
     assert.ok(included.revision! > pending.revision!);
-    assert.equal(f.store.unresolved().length, 1);
+    assert.equal(f.store.pendingSigned().length, 1);
     assert.equal(f.store.outstandingFeeWei(), '1000');
     assert.equal((await f.relayer.claim({ ...input(2, 1), recipient: OTHER })).requestId, input().requestId);
     assert.equal(f.prepared.length, 1);
@@ -772,7 +849,7 @@ test('receipt movement advances revision and finalized receipts leave reconcilia
   await f.relayer.tick();
   assert.equal(f.relayer.status(input())?.finalized, true);
   assert.ok(f.relayer.status(input())!.revision! > relocated.revision!);
-  assert.equal(f.store.unresolved().length, 0);
+  assert.equal(f.store.hasUnresolved(), false);
   assert.equal(f.store.outstandingFeeWei(), '0');
   assert.equal(f.store.account()?.nextNonce, '1');
   f.chain.inspect = async () => { assert.fail('Finalized receipts must not be polled.'); };
@@ -839,16 +916,19 @@ test('legacy signed terminal rows migrate as unfinalized and an orphan can coexi
   const confirmed = await f.relayer.claim(input(3, 2));
   f.store.settle(1, 'failed', 'Legacy failed receipt.', f.now());
   f.store.settle(3, 'confirmed', null, f.now());
+  f.db.exec('DROP INDEX claim_unresolved; DROP INDEX claim_signed');
   for (const column of ['receipt_block_number', 'receipt_block_hash', 'finalized', 'revision']) {
     f.db.exec(`ALTER TABLE claim_attempts DROP COLUMN ${column}`);
   }
   f.db.exec(`CREATE UNIQUE INDEX claim_active_token ON claim_attempts(chain_id,contract_address,token_id) WHERE state<>'failed'`);
   const restarted = f.reopen();
+  assert.ok(f.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='claim_unresolved'").get());
   assert.equal(f.store.get(1).finalized, false);
   assert.equal(f.store.get(3).finalized, false);
   assert.equal(f.store.get(1).revision, 0);
   assert.equal(f.store.get(3).receiptBlockHash, null);
-  assert.equal(f.store.unresolved().length, 3);
+  assert.equal(f.store.pendingSigned().length, 2);
+  assert.equal(f.store.pendingUnsigned('signing').length, 1);
   assert.equal(restarted.status(scope(input(1)))?.requestId, input(1).requestId);
   assert.equal(restarted.status(scope(input(1)))?.state, 'pending');
   assert.equal(restarted.status({ ...input(2, 1), requestId: requestId(2) })?.state, 'submitting');

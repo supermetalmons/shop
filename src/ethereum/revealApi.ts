@@ -1,5 +1,5 @@
 import type { Ethereum111kConfig } from '../../shared/ethereum/config';
-import { normalizeEthereumAddress, normalizeEthereumTokenId } from '../../shared/ethereum/protocol';
+import { ethereumItemDisplayIdMaximum, isEthereumCrateTokenId, normalizeEthereumAddress, normalizeEthereumTokenId } from '../../shared/ethereum/protocol';
 import {
   ETHEREUM_REVEAL_MAX_TOKEN_IDS, ETHEREUM_REVEAL_PATHS,
   type EthereumRevealedArtwork, type EthereumRevealTokensRequest, type EthereumRevealTokensResponse,
@@ -25,13 +25,11 @@ function record(value: unknown): value is Record<string, unknown> {
 function invalid(): never { throw new Error('The artwork service returned an invalid response.'); }
 
 function tokenId(value: unknown): value is string {
-  return typeof value === 'string' && normalizeEthereumTokenId(value) === value && BigInt(value) <= 111111n;
+  return typeof value === 'string' && normalizeEthereumTokenId(value) === value && BigInt(value) <= ethereumItemDisplayIdMaximum('artwork');
 }
 
 function parseArtwork(value: unknown): EthereumRevealedArtwork {
-  if (!record(value) || !tokenId(value.tokenId) || typeof value.crateTokenId !== 'string' ||
-    normalizeEthereumTokenId(value.crateTokenId) !== value.crateTokenId ||
-    BigInt(value.crateTokenId) < 111112n || BigInt(value.crateTokenId) > 116666n ||
+  if (!record(value) || !tokenId(value.tokenId) || !isEthereumCrateTokenId(value.crateTokenId) ||
     !['egg', 'painting', 'video', '3d', 'animated'].includes(String(value.category)) || typeof value.name !== 'string' ||
     value.description !== undefined && typeof value.description !== 'string' ||
     value.collectionBlock !== undefined && value.collectionBlock !== null &&

@@ -141,6 +141,17 @@ test('a previously broadcast NFT claim reserves its nonce and fee before a passk
   assert.equal(external.nonce,8);assert.equal(f.claims.outstandingFeeWei(),String(BigInt(external.maximumFeeWei)+1000n));
 });
 
+test('a claim entering recovery during passkey signing blocks the shared nonce commit', async t => {
+  const f = fixture(t);
+  await f.relayer.claim(f.claim);
+  const pending = f.claims.status(f.claim)!;
+  f.beforeSign(() => f.claims.settle(pending.id, 'recovery-required', 'Needs recovery', pending.updatedAtMs));
+  await assert.rejects(f.authority.prepare(f.input), /shared claim sponsor/);
+  assert.equal(f.signatures(), 1);
+  assert.equal(f.authority.get(f.input.operationId), null);
+  assert.equal(f.claims.account()?.nextNonce, '8');
+});
+
 test('known passkey broadcasts let NFT claims advance without waiting for finality, while dropped broadcasts fence new signing',async t=>{
   const f=fixture(t);
   const external=await f.authority.prepare(f.input);

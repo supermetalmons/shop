@@ -3,7 +3,9 @@ import test, { after, afterEach, type TestContext } from 'node:test';
 import { encodeAbi, ETHEREUM_EVENT_TOPICS, type EthereumLog } from '../shared/ethereum/abi.ts';
 import { DMX_SALE_PRICE_WEI } from '../shared/ethereum/dmxSale.ts';
 import { dmxBuy, dmxPurchases, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
-import { hasDmxIntent, submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
+import { submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
+import { recoverDmxPurchase, dmxRecoveryRequest } from '../src/ethereum/dmxPurchaseRecovery.ts';
+import { hasDmxIntent } from '../src/ethereum/dmxPurchaseJournal.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 import { keccak256, stringToHex } from 'viem';
@@ -62,13 +64,19 @@ async function fixture(t: TestContext) {
       default: throw new Error('Unexpected mock RPC ' + method);
     }
   }};
-  const attempt = (answer: string | null, confirm: boolean | null = true) => submitDmxPurchase({scope, config, quantity: 2,
-    wallet: () => ({address: buyer, provider}), check() {}, recover: () => answer,
-    ...(confirm === null ? {} : {confirmFailed: (submitted: string) => {state.confirmations.push(submitted); return confirm;}})});
-  await assert.rejects(attempt(null), /Check your wallet activity/i);
+  const options = {scope, config, wallet: () => ({address: buyer, provider}), check() {}};
+  await assert.rejects(submitDmxPurchase({...options, quantity: 2}), /Check your wallet activity/i);
   assert.equal(hasDmxIntent(scope), true);
   state.head = 60;
-  return {state, attempt, recover: (confirm: boolean | null = true) => attempt(`FAILED ${candidate}`, confirm)};
+  const attempt = (payment: string) => recoverDmxPurchase({...options, intent: dmxRecoveryRequest(scope, buyer).intent, action: {kind: 'payment', hash: payment}});
+  const recover = async (confirm = true) => {
+    const request = {...options, intent: dmxRecoveryRequest(scope, buyer).intent, action: {kind: 'failed', hash: candidate} as const};
+    const confirmation = await recoverDmxPurchase(request);
+    assert.ok(typeof confirmation === 'object' && confirmation.kind === 'failed');
+    state.confirmations.push(confirmation.hash);
+    return confirm ? recoverDmxPurchase({...request, confirmation}) : confirmation;
+  };
+  return {state, attempt, recover};
 }
 
 for (const kind of ['outer revert', 'successful wrapper with no delivery'] as const) {
@@ -106,7 +114,7 @@ test('a failed counterfactual purchase checks the factory at the receipt block w
   const {state, recover} = await fixture(t);
   state.tx.to = address(9); state.codeAt.set(buyer, '0x');
   assert.equal(await recover(), 'failure-acknowledged');
-  assert.deepEqual(state.codeLookups, [[state.tx.to, hex(state.height)]]);
+  assert.deepEqual(state.codeLookups, [[state.tx.to, hex(state.height)], [state.tx.to, hex(state.height)]]);
   assert.equal(state.sends, 1);
 });
 
@@ -115,7 +123,7 @@ test('a funded executor fallback with empty calldata can acknowledge a finalized
   state.tx = {...state.tx, to: address(9), input: '0x', value: '0x1'};
   state.status = '0x1'; state.codeAt.set(buyer, '0x');
   assert.equal(await recover(), 'failure-acknowledged');
-  assert.deepEqual(state.codeLookups, [[state.tx.to, hex(state.height)]]);
+  assert.deepEqual(state.codeLookups, [[state.tx.to, hex(state.height)], [state.tx.to, hex(state.height)]]);
   assert.equal(state.sends, 1);
 });
 
@@ -129,18 +137,17 @@ test('a reorg during the executor-code lookup keeps the failed-purchase guard', 
 test('cancelling the FAILED confirmation preserves the exact wallet intent', async t => {
   const {state, recover} = await fixture(t);
   const before = intent();
-  await recover(false).catch(() => {});
+  assert.deepEqual(await recover(false), {kind: 'failed', hash: candidate});
   assert.deepEqual(state.confirmations, [candidate]);
   assert.equal(intent(), before);
   assert.deepEqual(dmxPurchases(scope), []);
   assert.equal(state.sends, 1);
 });
 
-test('a bare reverted wrapper hash or absent confirmation callback cannot release the guard', async t => {
-  const {state, attempt, recover} = await fixture(t);
+test('a bare reverted wrapper hash cannot release the guard', async t => {
+  const {state, attempt} = await fixture(t);
   const before = intent();
   await assert.rejects(attempt(candidate));
-  await recover(null).catch(() => {});
   assert.deepEqual(state.confirmations, []);
   assert.equal(intent(), before);
   assert.deepEqual(dmxPurchases(scope), []);
@@ -218,7 +225,7 @@ test('a finalized direct buy can recover a nonce rolled back by replacement of t
   state.replacedHead = true;
   state.status = '0x1';
   state.logs = twoCardDelivery(buyer);
-  assert.equal(await attempt(candidate), false);
+  assert.equal(await attempt(candidate), 'tracking');
   assert.equal(dmxPurchases(scope)[0].hash, candidate);
   assert.equal(intent(), null);
   assert.equal(state.sends, 1);
@@ -241,7 +248,7 @@ test('a route change after durable reservation stops wallet dispatch and release
     if (intent()) queueMicrotask(() => { routeActive = false; });
   });
   const submit = () => submitDmxPurchase({ scope, config, quantity: 2, wallet: () => ({ address: buyer, provider }),
-    check() { if (!routeActive) throw new Error('Sale route changed'); }, recover: () => null });
+    check() { if (!routeActive) throw new Error('Sale route changed'); } });
   try {
     await assert.rejects(submit(), /Sale route changed/);
     assert.equal(sends, 0);

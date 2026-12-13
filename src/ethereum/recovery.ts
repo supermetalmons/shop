@@ -1,7 +1,7 @@
 import type { Ethereum111kConfig, EthereumPreparedTransaction } from '../../shared/ethereum/api';
 import { decodeEventLogs, decodeReturn, encodeCall, type EthereumLog } from '../../shared/ethereum/abi';
 import { ethereumReceiptIdsHash, ethereumTokenIdsHash } from '../../shared/ethereum/crypto';
-import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_UNBOX_QUANTITY } from '../../shared/ethereum/protocol';
+import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_UNBOX_QUANTITY, ethereumItemDisplayIdMaximum, parseEthereumCrateBatch } from '../../shared/ethereum/protocol';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
@@ -144,12 +144,13 @@ export function matchesEthereumOperationEvent(pending: EthereumSubmission, owner
     const batchArgs = intentArguments(intent, ETHEREUM_FUNCTIONS.unboxCrates, ['uint256[]']);
     if (batchArgs) {
       const ids = batchArgs[0] as bigint[];
-      if (!ids.length || ids.length > ETHEREUM_MAX_UNBOX_QUANTITY || new Set(ids).size !== ids.length ||
-        ids.some(id => id < 111112n || id > 116666n) || topic !== recoveryEventTopics.CratesUnboxed || log.topics.length !== 3) return false;
+      if (ids.length > ETHEREUM_MAX_UNBOX_QUANTITY || topic !== recoveryEventTopics.CratesUnboxed || log.topics.length !== 3) return false;
+      const batch = parseEthereumCrateBatch(ids.map(String));
+      if (!batch) return false;
       const [firstArtToken, artworkCount] = decodeReturn(['uint256', 'uint256'], log.data) as bigint[];
-      const expectedCount = BigInt(ids.length * 20 + (ids.includes(116666n) ? 11 : 0));
       return decodeReturn(['address'], log.topics[1])[0] === owner && log.topics[2].toLowerCase() === ethereumTokenIdsHash(ids) &&
-        artworkCount === expectedCount && firstArtToken > 0n && firstArtToken + artworkCount - 1n <= 111111n;
+        artworkCount === BigInt(batch.artworkCount) && firstArtToken > 0n &&
+        firstArtToken + artworkCount - 1n <= ethereumItemDisplayIdMaximum('artwork');
     }
     for (const [signature, event] of [[ETHEREUM_FUNCTIONS.unboxCrate, 'CrateUnboxed'], [ETHEREUM_FUNCTIONS.unboxWarehouse, 'WarehouseUnboxed'], [ETHEREUM_FUNCTIONS.unboxRelic, 'RelicUnboxed']]) {
       const args = intentArguments(intent, signature, ['uint256']);

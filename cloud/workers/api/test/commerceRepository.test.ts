@@ -7,10 +7,13 @@ import {
   CommerceWriteConflict,
   D1CommerceRepository,
   commerceFieldValue,
+  commerceKeyFromPath,
   commerceKeys,
   type CommerceDocumentData,
   type CommerceDocumentKey,
+  type CommerceDocumentKind,
 } from '../src/commerceRepository.ts';
+import { commerceD1DocumentIdentity } from '../../../../scripts/shared/commerceD1Maintenance.ts';
 import { d1RetryCount } from '../src/commerceRepositorySupport.ts';
 import {
   type CommerceD1BatchObservation,
@@ -159,29 +162,47 @@ async function readWithSingleBatch<T>(
   return result;
 }
 
-test('native repository keys cover every commerce document kind', () => {
-  assert.equal(commerceKeys.claimCode('ABC').path, 'claimCodes/ABC');
-  assert.equal(commerceKeys.deliveryOrder('poncho', '7').path, 'drops/poncho/deliveryOrders/7');
-  assert.equal(commerceKeys.stripeCheckout('poncho', 'cs_1').path, 'drops/poncho/stripeCheckouts/cs_1');
-  assert.equal(commerceKeys.boxAssignment('poncho', 'asset').path, 'drops/poncho/boxAssignments/asset');
-  assert.equal(commerceKeys.dudeAssignment('poncho', '1').path, 'drops/poncho/dudeAssignments/1');
-  assert.equal(commerceKeys.dudePool('poncho').path, 'drops/poncho/meta/dudePool');
-  assert.equal(commerceKeys.offchainOrder('poncho', 'hash').path, 'drops/poncho/offchainOrders/hash');
-  assert.equal(
-    commerceKeys.adminIrlRedeemRequest('poncho', 'id').path,
-    'drops/poncho/adminIrlRedeemRequests/id',
-  );
-  assert.equal(
-    commerceKeys.adminIrlRedeemPackMarker('poncho', 'id').path,
-    'drops/poncho/adminIrlRedeemPackMarkers/id',
-  );
-  assert.equal(
-    commerceKeys.adminIrlRedeemReceiptMarker('poncho', 'id').path,
-    'drops/poncho/adminIrlRedeemReceiptMarkers/id',
-  );
+test('repository and maintenance readers round-trip every commerce document kind', () => {
+  const cases: Record<CommerceDocumentKind, [CommerceDocumentKey, string]> = {
+    claim_code: [commerceKeys.claimCode('ABC'), 'claimCodes/ABC'],
+    delivery_order: [commerceKeys.deliveryOrder('poncho', '7'), 'drops/poncho/deliveryOrders/7'],
+    stripe_checkout: [commerceKeys.stripeCheckout('poncho', 'cs_1'), 'drops/poncho/stripeCheckouts/cs_1'],
+    box_assignment: [commerceKeys.boxAssignment('poncho', 'asset'), 'drops/poncho/boxAssignments/asset'],
+    dude_assignment: [commerceKeys.dudeAssignment('poncho', '1'), 'drops/poncho/dudeAssignments/1'],
+    dude_pool: [commerceKeys.dudePool('poncho'), 'drops/poncho/meta/dudePool'],
+    offchain_order: [commerceKeys.offchainOrder('poncho', 'hash'), 'drops/poncho/offchainOrders/hash'],
+    admin_irl_redeem_request: [commerceKeys.adminIrlRedeemRequest('poncho', 'id'), 'drops/poncho/adminIrlRedeemRequests/id'],
+    admin_irl_redeem_pack_marker: [
+      commerceKeys.adminIrlRedeemPackMarker('poncho', 'id'), 'drops/poncho/adminIrlRedeemPackMarkers/id',
+    ],
+    admin_irl_redeem_receipt_marker: [
+      commerceKeys.adminIrlRedeemReceiptMarker('poncho', 'id'), 'drops/poncho/adminIrlRedeemReceiptMarkers/id',
+    ],
+  };
+  for (const [kind, [key, path]] of Object.entries(cases)) {
+    assert.equal(key.kind, kind);
+    assert.equal(key.path, path);
+    const parsed = commerceKeyFromPath(path);
+    assert.deepEqual(parsed, key);
+    assert.ok(Object.isFrozen(parsed));
+    assert.deepEqual(commerceD1DocumentIdentity(path), { kind, dropId: key.dropId, documentId: key.documentId });
+  }
+});
+
+test('repository rejects invalid key segments while maintenance skips unsupported paths', () => {
   assert.throws(() => commerceKeys.claimCode('café'), /Invalid commerce document key/);
   assert.throws(() => commerceKeys.deliveryOrder('drop', 'bad id'), /Invalid commerce document key/);
   assert.throws(() => commerceKeys.deliveryOrder('dröp', '1'), /Invalid commerce document key/);
+  assert.throws(() => commerceKeys.boxAssignment('drop', 'bad/id'), /Invalid commerce document key/);
+  for (const path of ['claimCodes/café', 'drops/dröp/meta/dudePool', 'drops/drop/stripeCheckouts/bad id']) {
+    assert.throws(() => commerceKeyFromPath(path), { name: 'CommerceRepositoryError', code: 'invalid-argument' });
+    assert.equal(commerceD1DocumentIdentity(path), null);
+  }
+  for (const path of ['claimCodes/', 'drops//deliveryOrders/id', 'drops/drop/meta/other', 'drops/drop/__proto__/1',
+    'drops/drop/claimCodes/id', 'drops/drop/dudeAssignments/1/2', 'drops/drop/unknown/bad id']) {
+    assert.equal(commerceKeyFromPath(path), null);
+    assert.equal(commerceD1DocumentIdentity(path), null);
+  }
 });
 
 test('D1 query telemetry reports retries rather than total attempts', () => {

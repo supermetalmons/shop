@@ -10,7 +10,6 @@ import { getRevealCatalog } from '../../shared/ethereum/revealCatalogRegistry.ts
 import type { EthereumRevealInspection, EthereumRevealPurgeResult, EthereumRevealReplacementInspection,
   EthereumRevealRetirementResult } from '../../shared/ethereum/revealMaintenance.ts';
 import { verifyRevealDeployment } from '../../cloud/workers/api/src/ethereumRevealChain.ts';
-import { run111kDeployment } from '../../onchain/ethereum/scripts/111k-deployment.mjs';
 import { metadataIdentities, sha256 } from '../ethereum-metadata/catalog.ts';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
 import { createD1MaintenanceRunner } from './d1MaintenanceRunner.ts';
@@ -598,7 +597,8 @@ export async function verify111kReplacementTransactions(release: ReplacementRele
     if (!READ_ONLY_RPC_METHODS.has(method)) throw new Error('Replacement verification cannot submit transactions or mutate the chain.');
     return rpc(method, params);
   };
-  const verified = await (overrides.verify ?? run111kDeployment)(['verify', '--directory', release.releaseDirectory,
+  const verify = overrides.verify ?? (await import('../../onchain/ethereum/scripts/111k-deployment.mjs')).run111kDeployment;
+  const verified = await verify(['verify', '--directory', release.releaseDirectory,
     '--network', 'sepolia', '--deployment-id', release.deploymentId], { rpc: readOnlyRpc,
     configuration: { chainId: release.chainId, deployer: manifest.deployer, owner: manifest.owner,
       quoteSigner: manifest.quoteSigner, previousContract: manifest.previousContract } });

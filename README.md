@@ -62,6 +62,14 @@ npm run check
 npm run check:all
 ```
 
+`npm test` runs the top-level tests plus `tests/api/` and `tests/integration/`.
+Place Worker-specific tests in `cloud/workers/api/test/` or `tests/api/`.
+Use `tests/integration/` for tests that exercise Worker code together with
+the storefront or operational tools. Both release checks run the two shared
+test directories. `test:api` also includes top-level tests that import Worker
+source directly or through one local module. `test:unit` runs the remaining
+top-level tests so the repository-wide `check` runs each suite once.
+
 `npm test` and `npm run check:frontend` require a POSIX environment with
 `/bin/sh`, `mkfifo`, and a temporary filesystem that supports Unix permissions
 and named pipes. On Windows, run these checks with Linux Node and npm in WSL.

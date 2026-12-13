@@ -1,3 +1,4 @@
+import { ethereumCrateFromTokenId, ethereumItemDisplayIdMaximum } from '../../../../shared/ethereum/protocol.js';
 import catalog from '../../../../scripts/ethereum-metadata/reveal-assets/111k_devnet/manifest.json';
 import descriptor from '../../../../shared/ethereum/revealCatalog.json';
 import { computeRevealCatalogDescriptor, revealCatalogMedia, validateRevealAssetCatalog, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.js';
@@ -26,17 +27,15 @@ export function revealDeploymentCatalog(deployment: Pick<EthereumRevealDeploymen
 export function isSupportedRevealDeployment(deployment: EthereumRevealDeployment): boolean {
   return Boolean(getRevealCatalog(deployment.effectiveCatalogVersion ?? deployment.catalogVersion, deployment.effectiveCatalogSha256 ?? undefined));
 }
-export const REVEAL_ARTWORK_COUNT = 111_111;
+export const REVEAL_ARTWORK_COUNT = ethereumItemDisplayIdMaximum('artwork');
 export const REVEAL_CATEGORIES = ['egg', 'painting', 'video', '3d', 'animated'] as const;
 let validatedCatalog: RevealAssetCatalog | undefined;
 const collectionBlockLookups = new WeakMap<RevealAssetCatalog, RevealCollectionBlockLookup | null>();
 
 export function revealCrateSize(crateTokenId: string): number {
-  const id = Number(crateTokenId);
-  if (!Number.isSafeInteger(id) || id < 111_112 || id > 116_666 || String(id) !== crateTokenId) {
-    throw new Error('Invalid reveal crate token.');
-  }
-  return id === 116_666 ? 31 : 20;
+  const crate = ethereumCrateFromTokenId(crateTokenId);
+  if (!crate) throw new Error('Invalid reveal crate token.');
+  return crate.artworkCount;
 }
 
 export function validateRevealCatalog(): void {

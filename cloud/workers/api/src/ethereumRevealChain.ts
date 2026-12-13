@@ -1,5 +1,6 @@
 import { decodeEventLogs, decodeReturn, encodeCall, ETHEREUM_EVENT_TOPICS } from '../../../../shared/ethereum/abi.js';
-import { ethereumHexQuantity, ETHEREUM_FUNCTIONS, ETHEREUM_MAX_UNBOX_QUANTITY } from '../../../../shared/ethereum/protocol.js';
+import { ethereumCrateFromTokenId, ethereumHexQuantity, ethereumItemDisplayIdMaximum, ETHEREUM_FUNCTIONS,
+  ETHEREUM_MAX_UNBOX_QUANTITY, parseEthereumCrateBatch } from '../../../../shared/ethereum/protocol.js';
 import type { EthereumRevealObservation } from '../../../../shared/ethereum/reveal.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { RpcProviderError, withEthereumProvider, type EthereumProviderBudget } from './ethereumProvider.js';
@@ -11,9 +12,7 @@ const ZERO = '0x0000000000000000000000000000000000000000';
 const HASH = /^0x[0-9a-fA-F]{64}$/;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const BYTES = /^0x(?:[0-9a-fA-F]{2})*$/;
-const FIRST_CRATE = 111_112;
-const LAST_CRATE = 116_666;
-const MAX_ARTWORKS = 111_111;
+const MAX_ARTWORKS = ethereumItemDisplayIdMaximum('artwork');
 const STATS_TYPES = ['uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'bool', 'bytes32', 'uint256', 'uint256', 'uint256'];
 
 type RevealChainEnvironment = Parameters<typeof withEthereumProvider>[0];
@@ -181,9 +180,8 @@ function pendingCrateIds(input: string): string[] | null {
   } else if (selector === encodeCall(ETHEREUM_FUNCTIONS.unboxCrates, [], [])) {
     [ids] = decodeReturn(['uint256[]'], `0x${input.slice(10, 10 + Math.floor((input.length - 10) / 64) * 64)}`) as [bigint[]];
   } else return null;
-  if (!ids.length || ids.length > ETHEREUM_MAX_UNBOX_QUANTITY || new Set(ids).size !== ids.length ||
-    ids.some(id => id < BigInt(FIRST_CRATE) || id > BigInt(LAST_CRATE))) return null;
-  return ids.map(String);
+  if (ids.length > ETHEREUM_MAX_UNBOX_QUANTITY) return null;
+  return parseEthereumCrateBatch(ids.map(String))?.tokenIds ?? null;
 }
 
 async function inspectPending(rpc: Rpc, deployment: RevealChainDeployment, hash: string,
@@ -211,7 +209,7 @@ async function inspectPending(rpc: Rpc, deployment: RevealChainDeployment, hash:
   const [infos] = decodeReturn(['(uint8,uint256,address)[]'], result) as [[bigint, bigint, string][]];
   if (infos.length !== ids.length) throw unavailable();
   const owned = infos.every(([kind, displayId, owner], index) => kind === 2n &&
-    displayId === BigInt(ids![index]) - 111_111n && owner === String(row.from).toLowerCase() && owner !== ZERO);
+    displayId === BigInt(ethereumCrateFromTokenId(ids[index])!.displayId) && owner === String(row.from).toLowerCase() && owner !== ZERO);
   if (!owned) return { status: 'pending', seen: true, fromBlock: block.number };
   const canonical = parseBlock(await rpc('eth_getBlockByNumber', [ethereumHexQuantity(block.number), false]));
   if (canonical.hash !== block.hash) return { status: 'pending', seen: true };
@@ -246,9 +244,8 @@ function confirmedCrates(logs: ChainLog[], deployment: RevealChainDeployment, ob
   const crates = new Set<string>();
   const artworks = new Set<string>();
   const result = unboxes.sort((left, right) => rpcInteger(left.log.logIndex) - rpcInteger(right.log.logIndex)).map(event => {
-    const crateId = Number(event.crateTokenId);
-    const count = crateId === LAST_CRATE ? 31 : 20;
-    if (crateId < FIRST_CRATE || crateId > LAST_CRATE || event.count !== count || event.owner === ZERO ||
+    const count = ethereumCrateFromTokenId(event.crateTokenId)?.artworkCount;
+    if (count === undefined || event.count !== count || event.owner === ZERO ||
       event.firstArtToken < 1 || event.firstArtToken + count - 1 > MAX_ARTWORKS || crates.has(event.crateTokenId)) throw unavailable();
     crates.add(event.crateTokenId);
     const burn = burns.get(event.crateTokenId);
@@ -366,9 +363,7 @@ export async function recoverRevealTokens(env: RevealChainEnvironment, deploymen
 export async function recoverRevealCrates(env: RevealChainEnvironment, deployment: RevealChainDeployment, crateTokenIds: string[],
   range: { fromBlock: number; toBlock?: number }, signal: AbortSignal, providerFetch: typeof fetch = fetch,
   options: RevealProviderOptions = {}): Promise<EthereumRevealCrateRecovery> {
-  if (!crateTokenIds.length || crateTokenIds.length > ETHEREUM_MAX_UNBOX_QUANTITY ||
-    crateTokenIds.some(id => !/^[1-9][0-9]*$/.test(id) || BigInt(id) < BigInt(FIRST_CRATE) || BigInt(id) > BigInt(LAST_CRATE)) ||
-    new Set(crateTokenIds).size !== crateTokenIds.length || !Number.isSafeInteger(range.fromBlock) || range.fromBlock < deployment.deploymentBlock ||
+  if (!parseEthereumCrateBatch(crateTokenIds) || !Number.isSafeInteger(range.fromBlock) || range.fromBlock < deployment.deploymentBlock ||
     range.toBlock !== undefined && (!Number.isSafeInteger(range.toBlock) || range.toBlock < range.fromBlock)) {
     throw new EthereumApiError('invalid-argument', 'Invalid Ethereum crate search.');
   }
@@ -402,7 +397,7 @@ export async function recoverRevealCrates(env: RevealChainEnvironment, deploymen
             log.topics[0] !== ETHEREUM_EVENT_TOPICS.CrateUnboxed) throw unavailable();
           const [event] = decodeEventLogs([log], deployment.contractAddress);
           if (event?.name !== 'CrateUnboxed' || !expected.has(event.crateTokenId) || seen.has(event.crateTokenId) ||
-            event.owner === ZERO || event.count !== (Number(event.crateTokenId) === LAST_CRATE ? 31 : 20) ||
+            event.owner === ZERO || event.count !== ethereumCrateFromTokenId(event.crateTokenId)?.artworkCount ||
             event.firstArtToken < 1 || event.firstArtToken + event.count - 1 > MAX_ARTWORKS) throw unavailable();
           seen.add(event.crateTokenId);
           let transaction = transactions.get(log.transactionHash);

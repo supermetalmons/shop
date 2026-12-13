@@ -115,8 +115,7 @@ export class TarotPasskeySponsorAuthority {
       if (!this.enabled()) return unavailable('Mainnet passkey sponsorship is disabled.');
       if (input.deadlineMs <= this.now() || input.deadlineMs > this.now()+300_000) return unavailable('This passkey sponsorship request expired.');
       if (fee > this.maximumFee() || fee > BigInt(Number.MAX_SAFE_INTEGER)) return unavailable('Wallet sponsorship fees exceed the configured limit.');
-      if (this.claims.hasBlockingPasskeySponsor() || this.claims.unresolved().some(row => row.state === 'recovery-required' ||
-        row.signed && row.receiptBlockHash === null && (!row.broadcastAccepted || row.signed.authorizationDeadline * 1000 <= this.now()))) return unavailable();
+      if (this.claims.signingBlocked(this.now())) return unavailable();
       if (input.intent.kind === 'deploy') {
         const [contractAddress,token] = input.intent.claimScope.split(':');
         const scope = {chainId:1 as const,contractAddress,tokenId:Number(token)};

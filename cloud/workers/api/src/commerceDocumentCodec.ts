@@ -14,7 +14,7 @@ import {
   type CommerceTimestamp,
   type CommerceUpdateValue,
 } from './commerceRepositoryTypes.js';
-import { isCommerceDocumentSegment } from '../../../../shared/commerceDocumentPath.js';
+import { formatCommerceDocumentPath, parseCommerceDocumentPath } from '../../../../shared/commerceDocumentPath.js';
 import { isObject, unavailableCommerceData } from './commerceRepositorySupport.js';
 import { hydrateStripeCheckoutState } from '../../../../shared/stripeCheckoutState.js';
 import { stripeCheckoutStateFromJoinedRow } from './stripeCheckoutStateStore.js';
@@ -29,52 +29,23 @@ export type StoredDocument = {
   version: number;
 };
 
-const COLLECTIONS: Readonly<Record<Exclude<CommerceDocumentKind, 'claim_code' | 'dude_pool'>, string>> = Object.freeze({
-  admin_irl_redeem_pack_marker: 'adminIrlRedeemPackMarkers',
-  admin_irl_redeem_receipt_marker: 'adminIrlRedeemReceiptMarkers',
-  admin_irl_redeem_request: 'adminIrlRedeemRequests',
-  box_assignment: 'boxAssignments',
-  delivery_order: 'deliveryOrders',
-  dude_assignment: 'dudeAssignments',
-  offchain_order: 'offchainOrders',
-  stripe_checkout: 'stripeCheckouts',
-});
+function invalidCommerceKey(): never {
+  throw new CommerceRepositoryError('invalid-argument', 'Invalid commerce document key.');
+}
 
 function documentKey<K extends CommerceDocumentKind>(
   kind: K,
   dropId: string | null,
   documentId: string,
 ): CommerceDocumentKey<K> {
-  if (!isCommerceDocumentSegment(documentId) ||
-    (kind !== 'claim_code' && !isCommerceDocumentSegment(dropId))) {
-    throw new CommerceRepositoryError('invalid-argument', 'Invalid commerce document key.');
-  }
-  const path = kind === 'claim_code'
-    ? `claimCodes/${documentId}`
-    : kind === 'dude_pool'
-      ? `drops/${dropId}/meta/dudePool`
-      : `drops/${dropId}/${COLLECTIONS[kind as keyof typeof COLLECTIONS]}/${documentId}`;
-  return Object.freeze({ documentId, dropId, kind, path });
+  const identity = { documentId, dropId, kind };
+  const path = formatCommerceDocumentPath(identity) ?? invalidCommerceKey();
+  return Object.freeze({ ...identity, path });
 }
 
 export function commerceKeyFromPath(path: string): CommerceDocumentKey | null {
-  const claim = /^claimCodes\/([^/]+)$/.exec(path);
-  if (claim) return documentKey('claim_code', null, claim[1]);
-  const nested = /^drops\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path);
-  if (!nested) return null;
-  const [, dropId, collection, documentId] = nested;
-  if (collection === 'meta' && documentId === 'dudePool') return documentKey('dude_pool', dropId, documentId);
-  const kind = new Map<string, Exclude<CommerceDocumentKind, 'claim_code' | 'dude_pool'>>([
-    ['adminIrlRedeemPackMarkers', 'admin_irl_redeem_pack_marker'],
-    ['adminIrlRedeemReceiptMarkers', 'admin_irl_redeem_receipt_marker'],
-    ['adminIrlRedeemRequests', 'admin_irl_redeem_request'],
-    ['boxAssignments', 'box_assignment'],
-    ['deliveryOrders', 'delivery_order'],
-    ['dudeAssignments', 'dude_assignment'],
-    ['offchainOrders', 'offchain_order'],
-    ['stripeCheckouts', 'stripe_checkout'],
-  ]).get(collection);
-  return kind ? documentKey(kind, dropId, documentId) : null;
+  const identity = parseCommerceDocumentPath(path, invalidCommerceKey);
+  return identity ? Object.freeze({ ...identity, path }) : null;
 }
 
 export const commerceKeys = Object.freeze({

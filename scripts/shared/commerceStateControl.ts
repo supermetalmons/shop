@@ -1,4 +1,4 @@
-import { safeInteger, type CommerceAuthorityQuery } from './commerceD1Maintenance.ts';
+import { safeInteger, type CommerceAuthorityQuery, type CommerceD1Row } from './commerceD1Maintenance.ts';
 
 export const COMMERCE_STORAGE_CONTROLS = [
   'commerce_notification_outbox_control',
@@ -29,12 +29,19 @@ export async function readCommerceInspectionCount(query: CommerceAuthorityQuery,
   return safeInteger(rows[0].count, 'Commerce inspection count');
 }
 
-export async function readCommerceStorageState(query: CommerceAuthorityQuery, table: CommerceStorageControl) {
-  const rows = await query(`SELECT authority.authority_state, authority.paused_at_ms, authority.revision,
+export function commerceStorageStateSql(table: CommerceStorageControl) {
+  return `SELECT authority.authority_state, authority.paused_at_ms, authority.revision,
       authority.documents_revision, state.storage_mode, state.preparation_state,
       state.source_documents_revision, state.prepared_at_ms
     FROM commerce_authority_control AS authority JOIN ${table} AS state ON state.singleton = authority.singleton
-    WHERE authority.singleton = 1`);
+    WHERE authority.singleton = 1`;
+}
+
+export async function readCommerceStorageState(query: CommerceAuthorityQuery, table: CommerceStorageControl) {
+  return parseCommerceStorageState(table, await query(commerceStorageStateSql(table)));
+}
+
+export function parseCommerceStorageState(table: CommerceStorageControl, rows: CommerceD1Row[]) {
   const row = rows[0];
   if (rows.length !== 1 || !['legacy', 'table'].includes(String(row.storage_mode)) ||
     !['idle', 'preparing', 'ready'].includes(String(row.preparation_state)) ||

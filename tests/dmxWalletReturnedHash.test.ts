@@ -4,7 +4,9 @@ import {keccak256, stringToHex} from 'viem';
 import {encodeAbi, ETHEREUM_EVENT_TOPICS} from '../shared/ethereum/abi.ts';
 import {DMX_SALE_PRICE_WEI, type DmxSaleConfig} from '../shared/ethereum/dmxSale.ts';
 import {dmxEnvelopeHash, dmxPurchases, readDmxPurchase, saveDmxPurchase} from '../src/ethereum/dmxSale.ts';
-import {submitDmxPurchase} from '../src/ethereum/dmxSubmission.ts';
+import { paymentRef } from '../src/ethereum/dmxPurchaseJournal.ts';
+import { submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
+import { recoverDmxPurchase, dmxRecoveryRequest, type DmxRecoveryAction } from '../src/ethereum/dmxPurchaseRecovery.ts';
 import {setupFrontendDom} from './helpers/frontendDom.ts';
 import {installBrowserLocks} from './helpers/browserLocks.ts';
 
@@ -27,7 +29,7 @@ const group = (ids: number[]) => [...ids.map(id => ({address: collection, topics
 async function setup(t: TestContext) {
   installBrowserLocks(t);
   const state = {sends: 0, final: 45, missingOriginal: false, candidateNonce: '0x2', candidateData: '0x1234', candidateSender: relayer,
-    status: '0x1', promptDefaults: [] as (string | undefined)[]};
+    status: '0x1', requestHashes: [] as (string | undefined)[]};
   const provider = {request: async ({method, params}: {method: string; params?: unknown[] | Record<string, unknown>}) => {
     const args = Array.isArray(params) ? params : [];
     const id = args[0];
@@ -51,25 +53,29 @@ async function setup(t: TestContext) {
     if (method === 'eth_getCode') return '0x1234';
     throw new Error(method);
   }};
-  const buy = (quantity: number, answer?: string, earlier?: string) => submitDmxPurchase({scope, config, quantity,
-    wallet: () => ({address: buyer, provider}), check() {}, recover: (value?: string) => {state.promptDefaults.push(value); return answer ?? null;},
-    recoverEarlier: () => earlier ?? null, confirmFailed: () => true, confirmCancellation: () => true});
+  const options = { scope, config, wallet: () => ({address: buyer, provider}), check() {} };
+  const buy = (quantity: number) => submitDmxPurchase({...options, quantity});
+  const recover = (action: DmxRecoveryAction | string) => {
+    const {intent} = dmxRecoveryRequest(scope, buyer);
+    state.requestHashes.push(intent.walletHash);
+    return recoverDmxPurchase({...options, intent, action: typeof action === 'string' ? {kind: 'payment', ...paymentRef(action)!} : action});
+  };
   assert.equal(await buy(1), true);
   await assert.rejects(buy(2), /shared transaction/);
   assert.equal(active().walletHash, returned);
-  return {state, buy};
+  return {state, recover};
 }
 
-test('two successful wallet returns cannot be rebound to an unrelated mint or dismissed as NOT SENT', async t => {
-  const {state, buy} = await setup(t);
+test('two successful wallet returns cannot be rebound to an unrelated mint or dismissed as unsent', async t => {
+  const {state, recover} = await setup(t);
   state.candidateNonce = '0x3';
-  await assert.rejects(buy(2, unrelated), /hash returned by your wallet/);
-  await assert.rejects(buy(2, 'NOT SENT'), /wallet returned/);
-  await assert.rejects(buy(2, 'CANCELLED ' + unrelated + ' ' + included), /original purchase must be the hash/);
+  await assert.rejects(recover(unrelated), /hash returned by your wallet/);
+  await assert.rejects(recover({kind: 'unsent'}), /wallet returned/);
+  await assert.rejects(recover({kind: 'cancelled', hash: unrelated, original: included}), /original purchase must be the hash/);
   state.status = '0x0';
-  await assert.rejects(buy(2, 'FAILED ' + unrelated), /hash returned by your wallet/);
+  await assert.rejects(recover({kind: 'failed', hash: unrelated}), /hash returned by your wallet/);
   assert.equal(active().walletHash, returned);
-  assert.deepEqual(state.promptDefaults, [returned, returned, returned, returned]);
+  assert.deepEqual(state.requestHashes, [returned, returned, returned, returned]);
   assert.equal(state.sends, 2);
 });
 
@@ -87,23 +93,23 @@ test('a storage failure after wallet dispatch surfaces the returned hash', async
 
 for (const source of ['RPC original', 'journaled original', 'no original']) {
   test('a shared hash requires an exact finalized replacement using ' + source, async t => {
-    const {state, buy} = await setup(t);
+    const {state, recover} = await setup(t);
     const [first] = dmxPurchases(scope);
     if (source === 'journaled original') saveDmxPurchase(scope, returned, {...first, nonce: '0x2', sender: relayer,
       envelopeHash: dmxEnvelopeHash(buyer, '0x1234', '0x0')});
     state.missingOriginal = source !== 'RPC original';
     state.final = 38;
-    await assert.rejects(buy(2, included), /finalized fee replacement/);
+    await assert.rejects(recover(included), /finalized fee replacement/);
     state.final = 50;
     state.candidateData = '0xbeef';
-    await assert.rejects(buy(2, included), /finalized fee replacement/);
+    await assert.rejects(recover(included), /finalized fee replacement/);
     state.candidateData = '0x1234';
     if (source === 'no original') {
-      await assert.rejects(buy(2, included), /finalized fee replacement/);
+      await assert.rejects(recover(included), /finalized fee replacement/);
       assert.equal(active().walletHash, returned);
     } else {
-      assert.equal(await buy(2, 'EARLIER ' + returned, included+'#1'), 'earlier-recorded');
-      assert.equal(await buy(2, included+'#2'), false);
+      assert.equal(await recover({kind: 'earlier', original: returned, hash: included, ordinal: 1}), 'earlier-recorded');
+      assert.equal(await recover(included+'#2'), 'tracking');
       const second = readDmxPurchase(scope, included+'#2');
       assert.equal(second?.walletHash, returned);
       assert.deepEqual(second?.cardIds, [21, 22]);

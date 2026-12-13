@@ -7,6 +7,7 @@ import { MintPanelAvailability, MintPanelFrame, MintPanelPurchaseFooter, MintPan
 import { MintPanelActions } from '../components/MintPanelActions';
 import { resolveUpcomingDropRouteByPath } from '../lib/dropConfig';
 import { currentDmxGuestSubject } from '../lib/dmxGuestSession';
+import { canRestoreFocus } from '../lib/focusTrap';
 import { loadDmxSaleRoute } from '../shop/productPages';
 import { DmxVendingPreview } from './DmxVendingPreview';
 import { dmxSaleOffer, type DmxSaleIntent, type DmxSalePageProps, type DmxSalePresentation } from './dmxSalePresentation';
@@ -24,6 +25,15 @@ function DmxSaleShell(props: DmxSalePageProps) {
   const [pendingIntent, setPendingIntent] = useState<DmxSaleIntent | null>(null);
   const pending = useRef<DmxSaleIntent | null>(null);
   const pendingConnectionStarted = useRef(false);
+  const recoveryOpener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (presentation?.recovering) return;
+    const opener = recoveryOpener.current;
+    recoveryOpener.current = null;
+    if (opener && presentation && !presentation.vending.reveal && document.activeElement === document.body && canRestoreFocus(opener)) {
+      opener.focus({preventScroll: true});
+    }
+  }, [presentation?.recovering]);
   const onIntentHandled = useCallback((intent: DmxSaleIntent) => {
     if (pending.current !== intent) return false;
     pending.current = null;
@@ -82,6 +92,7 @@ function DmxSaleShell(props: DmxSalePageProps) {
     setPurchaseAttention(0);
     const intent: DmxSaleIntent = { kind, mintAction: presentation?.mintAction ?? 'mint', quantity, priceWei: unitPriceWei, unitAmountCents, config,
       wallet: { address: wallet.address, provider: wallet.provider }, authSubject: currentDmxGuestSubject(), opener };
+    if (kind === 'mint' && intent.mintAction === 'recover') recoveryOpener.current = opener;
     if (presentation) presentation.start(intent);
     else {
       pending.current = intent;
@@ -95,7 +106,7 @@ function DmxSaleShell(props: DmxSalePageProps) {
       {header}
       <MintPanelFrame ariaLabel="Divination Machina X mint" quantity={1} quantityLabel="Divination Machina X"
         previewContent={<DmxVendingPreview quantity={quantity} reveal={presentation?.vending.reveal ?? null}
-          renderReveal={presentation?.vending.renderReveal} suspended={suspended || wallet.status === 'choosing'}
+          renderReveal={presentation?.vending.renderReveal} suspended={suspended || wallet.status === 'choosing' || presentation?.recovering}
           onDismissStart={() => setQuantity(1)} onClose={presentation?.vending.onClose ?? closeIdlePreview}
           onPreviewClick={showPurchaseAttention ? () => setPurchaseAttention(token => token + 1) : undefined} />}
         boxMedia={{ imageSrc: cover.previewImageUrl, aspectRatio: cover.previewAspectRatio }}>

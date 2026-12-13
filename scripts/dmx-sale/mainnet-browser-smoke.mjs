@@ -246,10 +246,7 @@ async function inspectViewport(browser, viewport, expected, bundle, directory, s
     blocked.push({method: request.method(), url: safeUrl(request.url()), policy});
     return route.abort('blockedbyclient');
   });
-  const returningVisitor = expected.stage !== 'closed' && viewport.isMobile;
-  if (returningVisitor) await context.addInitScript(({collection, controller}) => {
-    localStorage.setItem(`ethereum111k:dmx-sale:1:${collection}:opened-controller`, JSON.stringify(controller));
-  }, {collection: expected.collection, controller: expected.controller});
+  const stripeReturn = expected.stage !== 'closed' && viewport.isMobile;
   const page = await context.newPage();
   page.setDefaultTimeout(30_000);
   page.setDefaultNavigationTimeout(30_000);
@@ -281,7 +278,7 @@ async function inspectViewport(browser, viewport, expected, bundle, directory, s
     const bundleWait = page.waitForResponse(response => response.url() === shop + bundle.bundle && response.request().resourceType() === 'script');
     const guestWait = page.waitForResponse(response => response.url() === guestBootstrapUrl && response.request().method() === 'POST');
     const profileWait = page.waitForResponse(response => response.url() === profileStateUrl && response.request().method() === 'POST');
-    const visitUrl = shop + salePath + (returningVisitor ? '?stripe_checkout=success&session_id=cs_live_staged_browser' : '');
+    const visitUrl = shop + salePath + (stripeReturn ? '?stripe_checkout=success&session_id=cs_live_staged_browser' : '');
     const [response, configResponse, bundleResponse, guestResponse, profileResponse] = await Promise.all([
       page.goto(visitUrl, {waitUntil: 'domcontentloaded'}), configWait, bundleWait, guestWait, profileWait,
     ]);
@@ -330,7 +327,7 @@ async function inspectViewport(browser, viewport, expected, bundle, directory, s
     const image = screenshots ? await screenshot('mint-unavailable') : null;
     await writeOwnershipFile(resolve(directory, `${viewport.name}-diagnostics.json`), diagnostics);
     return {viewport: viewport.name, width: viewport.width, height: viewport.height, isMobile: viewport.isMobile,
-      hasTouch: viewport.hasTouch, freshContext: true, returningVisitor, routeStatus: response.status(), canonicalConfigResponses: configResponses.length,
+      hasTouch: viewport.hasTouch, freshContext: true, stripeReturn, routeStatus: response.status(), canonicalConfigResponses: configResponses.length,
       config, testedBundleSha256: bundle.sha256, mintPageVisible: true, soonVisible: false, notifyMeVisible: false,
       notificationSubmitted: false, mintEnabled: false, checkoutVisible: false, coverLoaded: true, ...actualViewport,
       guestSessionRequestsForwarded, readOnlyProfileRequestsForwarded,

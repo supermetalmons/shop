@@ -1,5 +1,5 @@
 import type { EthereumAuthScope, Ethereum111kConfig, EthereumInventoryItem, EthereumSession } from '../../shared/ethereum/api';
-import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_EXPECTED_IDS, ETHEREUM_MAX_UNBOX_QUANTITY, ethereumAssetId, normalizeEthereumAddress, normalizeEthereumTokenId } from '../../shared/ethereum/protocol';
+import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_EXPECTED_IDS, ethereumAssetId, normalizeEthereumAddress, normalizeEthereumTokenId, parseEthereumCrateBatch } from '../../shared/ethereum/protocol';
 import type { InventoryItem } from '../types';
 import { ETHEREUM_CONTAINER_MEDIA } from './containerMedia';
 import { relicDisplayMedia } from './relicMedia';
@@ -196,19 +196,15 @@ export function ethereumStorageKeys(prefix: string): Set<string> {
   return keys;
 }
 
-function validRevealCrateIds(value: unknown): value is string[] {
-  return Array.isArray(value) && value.length > 0 && value.length <= ETHEREUM_MAX_UNBOX_QUANTITY &&
-    new Set(value).size === value.length && value.every(id => typeof id === 'string' && /^\d{6}$/.test(id) && Number(id) >= 111112 && Number(id) <= 116666);
-}
-
 function revealJob(value: unknown, trackingId?: string): EthereumRevealJob | null {
   if (value === null || typeof value !== 'object' || !('transactionHash' in value) ||
     typeof value.transactionHash !== 'string' || !REVEAL_HASH.test(value.transactionHash) ||
     !('submittedAt' in value) || !Number.isSafeInteger(value.submittedAt) || Number(value.submittedAt) < 0) return null;
   const id = trackingId ?? ('trackingId' in value ? value.trackingId : undefined);
   if (typeof id !== 'string' || !REVEAL_TRACKING_ID.test(id)) return null;
+  const batch = 'crateTokenIds' in value && parseEthereumCrateBatch(value.crateTokenIds);
   return { transactionHash: value.transactionHash, submittedAt: Number(value.submittedAt), trackingId: id,
-    ...('crateTokenIds' in value && validRevealCrateIds(value.crateTokenIds) ? { crateTokenIds: value.crateTokenIds } : {}) };
+    ...(batch && { crateTokenIds: batch.tokenIds }) };
 }
 
 function legacyEthereumRevealJobs(scope: string): EthereumRevealJob[] {
@@ -302,7 +298,7 @@ function ethereumCrateUnpackIds(operation: EthereumSubmission): string[] | null 
     const args = decodeReturn(types, `0x${data.slice(10)}`);
     if (encodeCall(signature, types, args) !== data) return null;
     const ids = (batch ? args[0] as bigint[] : [args[0] as bigint]).map(String);
-    return validRevealCrateIds(ids) ? ids : null;
+    return parseEthereumCrateBatch(ids)?.tokenIds ?? null;
   } catch { return null; }
 }
 

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { encode } from '@metamask/abi-utils';
 import { keccak_256 } from '@noble/hashes/sha3';
+import { writeDeploymentFile } from './deployment-files.mjs';
 import { compileFrozen, frozenCompilerInput } from './111k-deployment.mjs';
 import { load111kVerification, verify111kDeployment } from './111k-verification.mjs';
 import { deploymentGas, validateDeploymentBalance, validateDeploymentGasPrice } from './pre111k-deployment.mjs';
@@ -44,16 +45,6 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function cast(args) {
   try { return execFileSync('cast', args, { cwd: project, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 }).trim(); }
   catch { throw new Error(`Cast ${args[0]} failed; inspect the private mainnet release state`); }
-}
-
-function durableWrite(filename, value) {
-  const temporary = `${filename}.${randomUUID()}.tmp`;
-  const descriptor = fs.openSync(temporary, 'wx', 0o600);
-  try { fs.writeFileSync(descriptor, json(value)); fs.fsyncSync(descriptor); }
-  finally { fs.closeSync(descriptor); }
-  fs.renameSync(temporary, filename);
-  const directory = fs.openSync(path.dirname(filename), 'r');
-  try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
 }
 
 function privateDirectory(directory) {
@@ -310,7 +301,7 @@ export async function run111kMainnetDeployment(argv, overrides = {}) {
       requireIdentity(manifest, configuration);
       await preflight(rpc, manifest);
       for (const [name, value] of [['NFT111K.artifact', artifact], ['NFT111K.standard-input', input], ['NFT111K.compiler-output', output],
-        ['config.snapshot', configs], ['manifest', manifest]]) durableWrite(path.join(directory, `${name}.json`), value);
+        ['config.snapshot', configs], ['manifest', manifest]]) writeDeploymentFile(path.join(directory, `${name}.json`), json(value), 'create');
       return { prepared: true, chainId: 1, deploymentId: manifest.deploymentId, contractAddress, nonce, metadataBaseURI: manifest.metadataBaseURI,
         owner: manifest.owner, quoteSigner: manifest.quoteSigner, initialDeliveryReceiver: manifest.initialDeliveryReceiver,
         maxDiscountedMints: manifest.maxDiscountedMints, freeMintAllocations: [], relicReservation: manifest.relicReservation,
@@ -321,7 +312,8 @@ export async function run111kMainnetDeployment(argv, overrides = {}) {
     const verification = await load111kVerification(directory);
     const { manifest } = frozen;
     const journalPath = path.join(directory, 'transactions.private.json');
-    const journal = fs.existsSync(journalPath) ? readJson(journalPath) : { version: 1, manifestSha256: frozen.manifestSha256, actions: {} };
+    const journalExists = fs.existsSync(journalPath);
+    const journal = journalExists ? readJson(journalPath) : { version: 1, manifestSha256: frozen.manifestSha256, actions: {} };
     assert.equal(journal.version, 1, 'Unsupported mainnet transaction journal');
     assert.equal(journal.manifestSha256, frozen.manifestSha256, 'Transaction journal belongs to another manifest');
     assert.ok(Object.keys(journal.actions).every(action => action === 'deploy'), 'Mainnet journal contains an unauthorized action');
@@ -351,7 +343,7 @@ export async function run111kMainnetDeployment(argv, overrides = {}) {
         record.hash = hashHex(record.raw);
         validateRaw(record);
         journal.actions.deploy = record;
-        durableWrite(journalPath, journal);
+        writeDeploymentFile(journalPath, json(journal), journalExists ? 'replace' : 'create');
       }
       return { signedAndJournaled: true, transactionHash: record.hash, contractAddress: manifest.contractAddress, nonce: manifest.nonce };
     }
@@ -363,27 +355,27 @@ export async function run111kMainnetDeployment(argv, overrides = {}) {
         requireCurrentSources(frozen);
         await preflight(rpc, manifest);
         record.broadcastAttemptedAt = now();
-        durableWrite(journalPath, journal);
+        writeDeploymentFile(journalPath, json(journal), 'replace');
         await requireChain(rpc);
         await requireNonce(rpc, manifest);
         await requireUnregisteredIdentity(manifest, query);
         assert.equal(await rpc('eth_sendRawTransaction', [record.raw]), record.hash, 'RPC returned an unexpected transaction hash');
         record.broadcastAcceptedAt = now();
-        durableWrite(journalPath, journal);
+        writeDeploymentFile(journalPath, json(journal), 'replace');
       }
       record.receipt = await confirm(rpc, manifest, record, overrides);
       record.confirmedAt = now();
-      durableWrite(journalPath, journal);
+      writeDeploymentFile(journalPath, json(journal), 'replace');
       const report = { chainId: 1, deploymentId: manifest.deploymentId, contractAddress: manifest.contractAddress,
         metadataBaseURI: manifest.metadataBaseURI, owner: manifest.owner, quoteSigner: manifest.quoteSigner,
         initialDeliveryReceiver: manifest.initialDeliveryReceiver, deploymentBlock: Number(BigInt(record.receipt.blockNumber)),
         transactionHash: record.hash, receipt: record.receipt };
-      durableWrite(path.join(directory, 'deployment.json'), report);
+      writeDeploymentFile(path.join(directory, 'deployment.json'), json(report), 'replace');
       return report;
     }
 
     const report = await verify111kDeployment(verification, rpc, 'closed');
-    durableWrite(path.join(directory, 'deployment-closed.json'), report);
+    writeDeploymentFile(path.join(directory, 'deployment-closed.json'), json(report), 'replace');
     return report;
   });
 }

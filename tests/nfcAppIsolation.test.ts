@@ -520,8 +520,10 @@ for (const history of ['purchase', 'wallet-intent'] as const) {
     assert.ok(await view.findByRole('img', {name: 'Card #17'}));
     assert.ok(view.getByText('Minting is paused'));
     if (history === 'wallet-intent') {
-      t.mock.method(window, 'prompt', () => 'NOT SENT');
       fireEvent.click(view.getByRole('button', {name: /Check previous mint/i}));
+      fireEvent.change(await view.findByRole('combobox', {name: 'What happened?'}), {target: {value: 'unsent'}});
+      fireEvent.click(view.getByRole('button', {name: 'Review request'}));
+      fireEvent.click(await view.findByRole('button', {name: 'Clear unsent request'}));
       await waitFor(() => assert.equal(window.localStorage.getItem(key), null));
     }
     const mint = view.container.querySelector<HTMLButtonElement>('button[form="dmx-sale-mint"]')!;

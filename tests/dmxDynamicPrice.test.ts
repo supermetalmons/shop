@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { encodeCall } from '../shared/ethereum/abi.ts';
 import { dmxSalePaths, DMX_MAINNET_COLLECTION, DMX_MAINNET_MINT_PRICE_WEI, type DmxSaleChainId, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
 import { dmxControllerScope, dmxPurchases, fetchDmxSaleConfig, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
-import { hasDmxIntent } from '../src/ethereum/dmxSubmission.ts';
+import { hasDmxIntent } from '../src/ethereum/dmxPurchaseJournal.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
 import { mintAvailabilityText, setupFrontendDom } from './helpers/frontendDom.ts';
@@ -297,18 +297,31 @@ test('mainnet batch checkout switches a Sepolia wallet to chain 1 and uses the m
   assert.ok(Object.keys(window.localStorage).every(key => !key.includes('dmx-sale:11155111:')));
 });
 
-test('recovering a mainnet wallet request preserves the same buyer’s Sepolia request and sends no transaction', async t => {
-  const intent = {id: 'guarded', quantity: 1, submittedAt: Date.now(), firstBlock: 30, nonceFloor: '0x1'};
+test('an unsent mainnet request is reviewed on the correct network with the saved quote', async t => {
+  const intent = {id: 'guarded', quantity: 2, unitPriceWei: '12000000000000000', submittedAt: Date.now(), firstBlock: 30, nonceFloor: '0x1'};
   const key = (chain: number, collection: string) => `ethereum111k:dmx-sale:${chain}:${collection}:${controller}:${buyer}:purchase:wallet-intent`;
   const mainnetKey = key(1, DMX_MAINNET_COLLECTION);
   const sepoliaKey = key(11155111, config.collectionAddress);
   window.localStorage.setItem(mainnetKey, JSON.stringify(intent));
   window.localStorage.setItem(sepoliaKey, JSON.stringify(intent));
-  t.mock.method(window, 'prompt', () => 'NOT SENT');
   const {state, view} = mountCheckout(t, newPrice, 1);
   fireEvent.click(await view.findByRole('button', {name: /Check previous mint/i}));
+  fireEvent.change(await view.findByRole('combobox', {name: 'What happened?'}), {target: {value: 'unsent'}});
+  fireEvent.click(view.getByRole('button', {name: 'Review request'}));
+  await view.findByRole('button', {name: 'Clear unsent request'});
+  assert.equal(state.walletChain, '0x1');
+  const dialog = view.getByRole('dialog');
+  assert.match(dialog.textContent!, /Ethereum mainnet.*0\.024 ETH/);
+  assert.ok(dialog.textContent!.includes(buyer));
+  state.walletChain = '0xaa36a7';
+  fireEvent.click(view.getByRole('button', {name: 'Clear unsent request'}));
+  await view.findByText(/network changed/i);
+  assert.equal(window.localStorage.getItem(mainnetKey), JSON.stringify(intent));
+  assert.equal(state.walletChain, '0xaa36a7');
+  fireEvent.click(view.getByRole('button', {name: 'Review request'}));
+  fireEvent.click(await view.findByRole('button', {name: 'Clear unsent request'}));
   await waitFor(() => assert.equal(window.localStorage.getItem(mainnetKey), null));
   assert.equal(window.localStorage.getItem(sepoliaKey), JSON.stringify(intent));
-  assert.deepEqual(state.switches, ['0x1']);
+  assert.deepEqual(state.switches, ['0x1', '0x1']);
   assert.equal(state.sent.length, 0);
 });

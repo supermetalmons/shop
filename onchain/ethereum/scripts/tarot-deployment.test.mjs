@@ -9,7 +9,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
-  deploymentConfiguration, deploymentConstructorArgs, deploymentGas, main, TAROT_SEPOLIA,
+  castAbiValues, deploymentConfiguration, deploymentConstructorArgs, deploymentGas, main, TAROT_SEPOLIA,
   validateDeploymentConfiguration, validateSignedDeployment, readRendererRelease, rendererInterfaceId, validateCollectionMetadata,
   verifyDeploymentState, verifyRendererRelease, readCollectionRelease, resolveCollectionMetadata, verifyFrozenCollectionMetadata,
   OFFCHAIN_COLLECTION_URI, metadataPins, validateMetadataPublication, verifyRendererPublication,
@@ -204,10 +204,19 @@ test('frozen deployment identity rejects changed roles, network and release vers
   }
 });
 
+test('Cast ABI results accept legacy arrays and successful versioned envelopes only', () => {
+  const result = { schema_version: 1, success: true, data: ['DMX'], errors: [] };
+  assert.deepEqual(castAbiValues(JSON.stringify(result.data)), result.data);
+  assert.deepEqual(castAbiValues(JSON.stringify(result)), result.data);
+  for (const change of [{ success: false }, { errors: ['error'] }, { schema_version: 2 }, { data: 'DMX' }]) {
+    assert.throws(() => castAbiValues(JSON.stringify({ ...result, ...change })), /Invalid Cast ABI result/);
+  }
+});
+
 test('constructor encoding supplies owner, independent signer and renderer', () => {
   const config = configuration();
   const encoded = deploymentConstructorArgs(config);
-  const values = JSON.parse(execFileSync('cast', ['abi-decode', 'constructor()(address,address,address)', encoded, '--json'], { encoding: 'utf8' }));
+  const values = castAbiValues(execFileSync('cast', ['abi-decode', 'constructor()(address,address,address)', encoded, '--json'], { encoding: 'utf8' }));
   assert.deepEqual(values.map(value => value.startsWith('0x') ? value.toLowerCase() : value),
     [config.admin, config.quoteSigner, config.renderer]);
 });

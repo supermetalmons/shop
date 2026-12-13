@@ -67,27 +67,38 @@ test('readiness accepts initialized paused and active Commerce without scanning 
   assert.equal((await checkCommerceReadiness(query)).authorityState, 'd1');
 });
 
-test('readiness supports an explicit schema query batch', async t => {
+test('readiness batches the authority, storage controls and inventory after schema verification', async t => {
   const { query } = fixture(t);
   const expected = await checkCommerceReadiness(query);
   const batches: string[][] = [];
+  const singles: string[] = [];
   const executeBatch = sequentialD1QueryBatch(query);
-  const actual = await checkCommerceReadiness(query, { queryBatch: statements => {
+  const actual = await checkCommerceReadiness(sql => {
+    singles.push(sql);
+    return query(sql);
+  }, { queryBatch: statements => {
     batches.push(Object.keys(statements));
     return executeBatch(statements);
   } });
   assert.deepEqual(actual, expected);
-  assert.deepEqual(batches, [['quick', 'foreignKeys', 'migrations'], ['catalog', 'tables']]);
+  assert.deepEqual(batches, [
+    ['quick', 'foreignKeys', 'migrations'],
+    ['catalog', 'tables'],
+    ['authority', ...COMMERCE_STORAGE_CONTROLS, 'inventory'],
+  ]);
+  assert.equal(singles.length, 1);
+  assert.match(singles[0], /FROM commerce_preorder_cards/);
 });
 
-test('readiness rejects missing migrations and altered schema', async t => {
-  const { database, query } = fixture(t);
+test('readiness rejects missing migrations and altered schema before reading controls', async t => {
+  const { database, query, queries } = fixture(t);
   const migration = readCommerceMigrations().at(-1)!;
   database.prepare('DELETE FROM d1_migrations WHERE name=?').run(migration.name);
   await assert.rejects(checkCommerceReadiness(query), /requires the latest migration/);
   database.prepare('INSERT INTO d1_migrations(name) VALUES (?)').run(migration.name);
   database.exec('DROP INDEX commerce_notification_outbox_family_due');
   await assert.rejects(checkCommerceReadiness(query), /schema .* invalid/);
+  for (const sql of queries) assert.doesNotMatch(sql, /FROM commerce_(authority_control|inventory_drops)/);
 });
 
 test('readiness rejects missing or non-ready storage controls', async t => {
@@ -97,7 +108,7 @@ test('readiness rejects missing or non-ready storage controls', async t => {
       await assert.rejects(checkCommerceReadiness(sql => {
         const rows = query(sql);
         return sql.includes(`JOIN ${table} AS state`) ? patch === null ? [] : rows.map(row => ({ ...row, ...patch })) : rows;
-      }), /control is invalid|requires ready table storage/);
+      }), { message: new RegExp(`^${table} (control is invalid|requires ready table storage)`) });
     }
   }
 });

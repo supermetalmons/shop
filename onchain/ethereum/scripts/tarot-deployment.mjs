@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { keccak_256 } from '@noble/hashes/sha3';
+import { deploymentJson as json, freezeDeploymentInput, writeDeploymentFile } from './deployment-files.mjs';
 import { withMetadataLock } from '../../../scripts/ethereum-metadata/lock.ts';
 import { dmxMetadataBody, dmxMetadataManifestSha256, loadDmxMetadataManifest, validateDmxMetadataManifest,
   verifyDmxPublishedMetadata } from '../../../scripts/tarot/metadata.ts';
@@ -26,10 +27,17 @@ export const OFFCHAIN_COLLECTION_URI = 'https://cdn.mons.shop/dmx/collection.jso
 const rendererNames = ['DMXWebpRenderer', 'DMXOffchainRenderer'];
 const metadataPinNames = ['expectedCollectionUri', 'collectionMetadataSha256', 'metadataManifestSha256'];
 const legacyCollectionImage = 'https://wip.lil.org/dmx/cards/1.webp';
-const json = value => JSON.stringify(value, null, 2) + '\n';
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const hashHex = value => '0x' + Buffer.from(keccak_256(Buffer.from(value.slice(2), 'hex'))).toString('hex');
 const run = args => execFileSync('cast', args, { cwd: project, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+export function castAbiValues(output) {
+  const result = JSON.parse(output);
+  if (Array.isArray(result)) return result;
+  assert.ok(result?.schema_version === 1 && result.success === true && Array.isArray(result.errors) &&
+    result.errors.length === 0 && Array.isArray(result.data), 'Invalid Cast ABI result');
+  return result.data;
+}
 
 function deploymentAddress(value, option) {
   assert.ok(typeof value === 'string' && /^0x[0-9a-f]{40}$/i.test(value) && !/^0x0{40}$/i.test(value),
@@ -308,7 +316,7 @@ export async function verifyRendererRelease(release, rpc, options = {}) {
   assert.equal(BigInt(supports), 1n, 'Renderer interface is unsupported');
   const metadata = await rpc('eth_call', [{ to: manifest.contractAddress,
     data: run(['calldata', 'contractURI(address)', manifest.admin]) }, 'latest']);
-  const uri = JSON.parse(run(['abi-decode', 'value()(string)', metadata, '--json']))[0];
+  const uri = castAbiValues(run(['abi-decode', 'value()(string)', metadata, '--json']))[0];
   const pins = metadataPins(manifest);
   if (pins.expectedCollectionUri) {
     if (options.frozenPublication) {
@@ -332,7 +340,7 @@ export async function verifyDeploymentState(manifest, rpc, block, deployment, op
     const data = run(['calldata', signature, ...args]);
     const result = await rpc('eth_call', [{ to: manifest.contractAddress, data }, block]);
     if (type === 'address') return '0x' + result.slice(-40);
-    if (type === 'string') return JSON.parse(run(['abi-decode', 'value()(string)', result, '--json']))[0];
+    if (type === 'string') return castAbiValues(run(['abi-decode', 'value()(string)', result, '--json']))[0];
     return BigInt(result).toString();
   };
   let metadata;
@@ -354,7 +362,7 @@ export async function verifyDeploymentState(manifest, rpc, block, deployment, op
     assert.equal(await call('name()', 'string'), 'divination machina x');
     assert.equal(await call('symbol()', 'string'), 'DMX');
     const domainResult = await rpc('eth_call', [{ to: manifest.contractAddress, data: run(['calldata', 'eip712Domain()']) }, block]);
-    const domain = JSON.parse(run(['abi-decode', 'domain()(bytes1,string,string,uint256,address,bytes32,uint256[])', domainResult, '--json']));
+    const domain = castAbiValues(run(['abi-decode', 'domain()(bytes1,string,string,uint256,address,bytes32,uint256[])', domainResult, '--json']));
     assert.equal(domain[0], '0x0f');
     assert.equal(domain[1], 'divination machina x');
     assert.equal(domain[2], '1');
@@ -395,17 +403,6 @@ function validateRaw(raw, manifest) {
   let decoded = JSON.parse(run(['decode-transaction', raw]));
   if (typeof decoded === 'string') decoded = JSON.parse(decoded);
   validateSignedDeployment(decoded, manifest, hashHex(raw));
-}
-
-function durableWrite(filename, value) {
-  fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
-  const temporary = filename + '.tmp';
-  const descriptor = fs.openSync(temporary, 'w', 0o600);
-  try { fs.writeFileSync(descriptor, json(value)); fs.fsyncSync(descriptor); }
-  finally { fs.closeSync(descriptor); }
-  fs.renameSync(temporary, filename);
-  const directory = fs.openSync(path.dirname(filename), 'r');
-  try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
 }
 
 function privateDirectory(directory) {
@@ -566,15 +563,15 @@ async function runDeployment(command, options, network, directory) {
       ...(rendererRelease ? { rendererReleaseSha256: sha256(json(rendererRelease.files)) } : {}),
       artifactSha256: sha256(json(artifact)), standardInputSha256: sha256(json(standardInput)) };
     if (rendererRelease) {
-      for (const [name, value] of Object.entries(rendererRelease.files)) durableWrite(path.join(directory, 'renderer', name), value);
+      for (const [name, value] of Object.entries(rendererRelease.files)) freezeDeploymentInput(path.join(directory, 'renderer', name), value);
     }
     if (publication) {
-      durableWrite(path.join(directory, 'publication-manifest.json'), publication.publicationManifest);
-      durableWrite(path.join(directory, 'publication-verification.json'), publication.publicationVerification);
+      freezeDeploymentInput(path.join(directory, 'publication-manifest.json'), publication.publicationManifest);
+      freezeDeploymentInput(path.join(directory, 'publication-verification.json'), publication.publicationVerification);
     }
-    durableWrite(path.join(directory, contractName + '.artifact.json'), artifact);
-    durableWrite(path.join(directory, contractName + '.standard-input.json'), standardInput);
-    durableWrite(manifestPath, manifest);
+    freezeDeploymentInput(path.join(directory, contractName + '.artifact.json'), artifact);
+    freezeDeploymentInput(path.join(directory, contractName + '.standard-input.json'), standardInput);
+    writeDeploymentFile(manifestPath, json(manifest), 'create');
     console.log(json({ prepared: true, contractAddress: predicted, nonce: manifest.nonce,
       gasEstimate: manifest.gasEstimate, gasLimit: manifest.gasLimit, maximumFeeWei: manifest.maximumFeeWei }));
     return;
@@ -620,7 +617,7 @@ async function runDeployment(command, options, network, directory) {
     assert.match(raw, /^0x(?:[0-9a-f]{2})+$/i);
     validateRaw(raw, manifest);
     const journal = { manifestSha256, transactionHash: hashHex(raw), raw, signedAt: new Date().toISOString() };
-    durableWrite(journalPath, journal);
+    writeDeploymentFile(journalPath, json(journal), 'create');
     console.log(json({ signedAndJournaled: true, transactionHash: journal.transactionHash, nonce: manifest.nonce }));
     return;
   }
@@ -636,11 +633,11 @@ async function runDeployment(command, options, network, directory) {
         assert.equal(BigInt(await rpc('eth_getTransactionCount', [deployer, block])).toString(), manifest.nonce, 'Nonce occupied; reconcile before retrying');
       }
       journal.broadcastAttemptedAt = new Date().toISOString();
-      durableWrite(journalPath, journal);
+      writeDeploymentFile(journalPath, json(journal), 'replace');
       await requireChain();
       assert.equal(await rpc('eth_sendRawTransaction', [journal.raw]), journal.transactionHash);
       journal.broadcastAcceptedAt = new Date().toISOString();
-      durableWrite(journalPath, journal);
+      writeDeploymentFile(journalPath, json(journal), 'replace');
     }
     console.log(json({ broadcast: true, transactionHash: journal.transactionHash, contractAddress: manifest.contractAddress }));
     return;
@@ -681,9 +678,9 @@ async function runDeployment(command, options, network, directory) {
     runtimeKeccak256: hashHex(code), artifactSha256: manifest.artifactSha256, standardInputSha256: manifest.standardInputSha256,
     constructorArgs: manifest.constructorArgs, confirmations: Number(BigInt(latest.number) - BigInt(receipt.blockNumber) + 1n),
     verifiedAt: new Date().toISOString(), receipt };
-  durableWrite(path.join(directory, 'deployment.json'), report);
+  writeDeploymentFile(path.join(directory, 'deployment.json'), json(report), 'replace');
   journal.verifiedAt = report.verifiedAt;
-  durableWrite(journalPath, journal);
+  writeDeploymentFile(journalPath, json(journal), 'replace');
   console.log(json(report));
 }
 

@@ -165,7 +165,7 @@ test('native same-catalog replacement retires durably, drains callbacks, preserv
       .first<{ state: string }>())?.state, 'cancelled');
     await env.OPS_DB.prepare("UPDATE ethereum_reveal_deployments SET last_error=NULL WHERE deployment_id='replacement-native'").run();
     await assert.rejects(call('retireForReplacement', cancelRequest));
-    await oldObject.revealTransaction(old, hash(999), true, Date.now() + 25);
+    await oldObject.revealTransaction(old, hash(999), true);
     await entered.promise;
     await env.OPS_DB.prepare("UPDATE ethereum_reveal_deployments SET state='paused',revision=4 WHERE deployment_id='old-native'").run();
     const retirementRequest = { deploymentId: old.deploymentId, expectedRevision: 4,

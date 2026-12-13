@@ -215,24 +215,28 @@ test('release gates retain required validation without fixing command formatting
   requiredChecks('check:frontend:build', ['check:frontend:source', 'build']);
   requiredChecks('check:frontend:source', [
     'check:db-generated', 'check:ethereum-assets', 'types:frontend-worker:check', 'typecheck:frontend-worker',
-    'test:frontend-worker', 'typecheck', 'test:shop-api', 'test:card-nft-2-common-ids', 'test',
+    'test:frontend-worker', 'typecheck', 'test',
   ]);
   requiredChecks('check:api', ['check:api:build', 'dry-run:api']);
   requiredChecks('check:api:build', ['check:db-generated', 'check:ethereum-assets', 'types:api:check', 'typecheck:api', 'test:api', 'test:api:runtime']);
   assert.deepEqual(commandStages('check:commerce-ready'), ['node --import tsx scripts/ops/checkCommerceReadiness.ts']);
   requiredChecks('check', [
     'types:frontend-worker:check', 'typecheck:frontend-worker', 'test:frontend-worker',
-    'typecheck', 'check:api', 'typecheck:tools', 'typecheck:tests', 'check:dead-code', 'test:renderers', 'test', 'test:onchain',
+    'typecheck', 'check:api', 'typecheck:tools', 'typecheck:tests', 'check:dead-code', 'test:renderers', 'test:unit', 'test:onchain',
     'build', 'validate:browser-bundle',
   ]);
   const stages = commandStages('check');
   const build = stages.indexOf('npm run build');
   assert.ok(build >= 0 && stages.indexOf('npm run validate:browser-bundle') > build,
     'check must build before validating its browser bundle');
+  for (const suite of ['api', 'unit']) {
+    assert.deepEqual(commandStages('test:' + suite), ['node scripts/test-shop.ts ' + suite]);
+  }
   for (const [name, testFiles] of [
     ['test:shop-api', ['tests/api/shopApiClient.test.ts']],
     ['test:card-nft-2-common-ids', ['tests/api/cardNft2CommonIds.test.ts']],
-    ['test:api', ['cloud/workers/api/test/*.test.ts', 'tests/api/*.test.ts']],
+    ['test', ['tests/*.test.ts', 'tests/api/*.test.ts', 'tests/integration/*.test.ts']],
+    ['test:ethereum', ['tests/ethereum*.test.ts', 'tests/integration/ethereum*.test.ts', 'tests/ethereum/*.test.ts']],
   ] as const) {
     const tokens = packageJson.scripts[name].split(/\s+/);
     assert.ok(tokens.includes('--test'), `${name} must execute tests`);

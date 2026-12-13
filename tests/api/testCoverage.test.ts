@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import { globSync, mkdirSync, mkdtempDisposableSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { shopTestSuites } from '../../scripts/test-shop.ts';
+
+test('API and unit checks run every routine test file once', () => {
+  const { api, unit } = shopTestSuites();
+  const shared = globSync(['cloud/workers/api/test/*.test.ts', 'tests/api/*.test.ts', 'tests/integration/*.test.ts']);
+  assert.deepEqual([...api, ...unit].sort(), [...shared, ...globSync('tests/*.test.ts')].sort());
+  const selected = new Set(api);
+  for (const file of [...shared, 'tests/ethereumLocalReveal.test.ts', 'tests/ethereum111kReplacementCleanup.test.ts']) {
+    assert.ok(selected.has(file), file);
+  }
+});
+
+test('API checks follow static and dynamic Worker imports through a local module', () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), 'shop-test-selection-'));
+  function write(path: string, code: string) {
+    const file = join(root.path, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, code);
+  }
+  write('cloud/workers/api/src/example.ts', 'export default 1');
+  write('tests/direct.test.ts', "import '../cloud/workers/api/src/example.ts'");
+  write('tests/indirect.test.ts', "import('./helpers/fixture.js')");
+  write('tests/helpers/fixture.ts', "export { default } from '../../cloud/workers/api/src/example.ts'");
+  write('tests/url.test.ts', "import(new URL('../cloud/workers/api/src/example.ts', import.meta.url).href)");
+  write('tests/variable.test.ts', "const url = new URL('../cloud/workers/api/src/example.ts', import.meta.url); await import(url.href)");
+  write('tests/fresh.test.ts', "import('./helpers/fixture.ts?fresh=1')");
+  write('tests/cached.test.ts', "const href = new URL('./helpers/fixture.ts', import.meta.url).href; await import(`${href}?t=${Date.now()}`)");
+  write('tests/unrelated.test.ts', "const url = new URL('../cloud/workers/api/src/example.ts', import.meta.url); import('./other.test.ts')");
+  write('tests/other.test.ts', "const message = '../cloud/workers/api/src/example.ts'");
+  const { api, unit } = shopTestSuites(root.path);
+  assert.deepEqual(api.sort(), [
+    'tests/cached.test.ts', 'tests/direct.test.ts', 'tests/fresh.test.ts',
+    'tests/indirect.test.ts', 'tests/url.test.ts', 'tests/variable.test.ts',
+  ]);
+  assert.deepEqual(unit.sort(), ['tests/other.test.ts', 'tests/unrelated.test.ts']);
+  unlinkSync(join(root.path, 'cloud/workers/api/src/example.ts'));
+  assert.deepEqual(shopTestSuites(root.path).api.sort(), api, 'Missing Worker imports must still run in the API checks');
+});

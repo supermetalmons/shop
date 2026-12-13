@@ -1,16 +1,7 @@
+import type { CommerceDocumentIdentity, CommerceDocumentKind } from '../../../../shared/commerceDocumentPath.js';
 import { ProfileReadError } from './dataAccess.js';
 
-export type CommerceDocumentKind =
-  | 'delivery_order'
-  | 'stripe_checkout'
-  | 'claim_code'
-  | 'box_assignment'
-  | 'dude_assignment'
-  | 'dude_pool'
-  | 'offchain_order'
-  | 'admin_irl_redeem_request'
-  | 'admin_irl_redeem_pack_marker'
-  | 'admin_irl_redeem_receipt_marker';
+export type { CommerceDocumentKind };
 
 export type CommerceJsonValue =
   | null
@@ -22,12 +13,8 @@ export type CommerceJsonValue =
 
 export type CommerceDocumentData = { [key: string]: CommerceJsonValue };
 
-export type CommerceDocumentKey<K extends CommerceDocumentKind = CommerceDocumentKind> = Readonly<{
-  documentId: string;
-  dropId: string | null;
-  kind: K;
-  path: string;
-}>;
+export type CommerceDocumentKey<K extends CommerceDocumentKind = CommerceDocumentKind> =
+  Readonly<CommerceDocumentIdentity<K> & { path: string }>;
 
 export type CommerceTimestamp = Readonly<{
   nanos: number;

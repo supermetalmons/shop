@@ -2,7 +2,7 @@ import type { TarotBackendClaim } from '../../../../shared/ethereum/tarot.js';
 import { keccak256, parseTransaction, type Hex } from 'viem';
 import { EthereumApiError } from './ethereumError.js';
 import { validateTarotClaimScope, type DirectAuthorizationHold, type IndexedMintStatus, type PasskeyClaimRecord, type PasskeyClaimLookup, type MintObservation, type TarotClaimAttempt, type TarotClaimInput, type TarotClaimInspection, type TarotClaimScope,
-  type TarotSignedClaim } from './tarotClaimRelayer.js';
+  type TarotSignedAttempt, type TarotSignedClaim } from './tarotClaimRelayer.js';
 import { TarotClaimRejected, type TarotClaimFailure, type TarotClaimRejection, type TarotClaimRejectionInput } from './tarotClaimRejection.js';
 import { DMX_CLAIM_FENCE, DMX_CLAIM_FENCE_IDS } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
 import { isTarotClaimToInput, TAROT_AUTHORIZATION_TTL_SECONDS } from '../../../../shared/ethereum/tarot.js';
@@ -28,6 +28,13 @@ const saleTrigger = `CREATE TRIGGER ${triggerName} BEFORE UPDATE OF raw_transact
       OR substr(NEW.paid_allocation_order_id, 1, 2) <> '0x' OR substr(NEW.paid_allocation_order_id, 3) GLOB '*[^0-9a-f]*')
   BEGIN SELECT RAISE(ABORT, 'This card is reserved for the Sepolia public sale'); END`;
 export const TAROT_SPONSORSHIP_LIMIT_MESSAGE = 'This sponsored claim failed. Connect an Ethereum wallet to try again.';
+const UNRESOLVED_CLAIM = "(state='submitting' OR raw_transaction IS NOT NULL AND finalized=0)";
+const SIGNED_UNRESOLVED = `${UNRESOLVED_CLAIM} AND raw_transaction IS NOT NULL`;
+const SIGNING_BLOCKED_AT_MS = `CASE
+  WHEN state='recovery-required' THEN 0
+  WHEN receipt_block_hash IS NOT NULL THEN NULL
+  WHEN broadcast_accepted<>1 THEN 0
+  ELSE authorization_deadline * 1000 END`;
 const PASSKEY_SPONSOR_SCHEMA = `CREATE TABLE IF NOT EXISTS passkey_sponsor_transactions (
   operation_id TEXT PRIMARY KEY, request_hash TEXT NOT NULL, sender TEXT NOT NULL, nonce INTEGER NOT NULL,
   raw_transaction TEXT NOT NULL, transaction_hash TEXT NOT NULL UNIQUE, maximum_fee_wei TEXT NOT NULL,
@@ -116,6 +123,10 @@ export class TarotClaimRelayerStore {
       this.sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS claim_relayer_nonce ON claim_attempts(chain_id,relayer_address,nonce)
         WHERE nonce IS NOT NULL`);
       this.sql.exec('CREATE INDEX IF NOT EXISTS claim_attempt_scope ON claim_attempts(chain_id,contract_address,token_id,id)');
+      this.sql.exec(`CREATE INDEX IF NOT EXISTS claim_unresolved ON claim_attempts(state) WHERE ${UNRESOLVED_CLAIM}`);
+      this.sql.exec(`CREATE INDEX IF NOT EXISTS claim_signed ON claim_attempts(${SIGNING_BLOCKED_AT_MS},maximum_fee_wei)
+        WHERE ${SIGNED_UNRESOLVED}`);
+      this.sql.exec('CREATE INDEX IF NOT EXISTS passkey_sponsor_pending ON passkey_sponsor_transactions(broadcast_observed) WHERE finalized=0');
       if (installSaleFence) {
         const [existing] = this.sql.exec('SELECT sql FROM sqlite_schema WHERE type=\'trigger\' AND name=?', triggerName).toArray();
         if (existing?.sql === legacySaleTrigger) this.sql.exec(`DROP TRIGGER ${triggerName}`);
@@ -191,7 +202,8 @@ export class TarotClaimRelayerStore {
       } else if (current.chain_id !== chainId) {
         throw new EthereumApiError('invalid-argument', 'The claim network does not match this relayer.');
       } else if (current.address !== address) {
-        if (this.unresolved().some(row => row.signed) || this.hasPendingPasskeySponsor()) throw new EthereumApiError('unavailable', 'The claim relayer has unresolved transactions.');
+        const signed = this.sql.exec(`SELECT 1 FROM claim_attempts WHERE ${SIGNED_UNRESOLVED} LIMIT 1`).toArray().length;
+        if (signed || this.hasPendingPasskeySponsor()) throw new EthereumApiError('unavailable', 'The claim relayer has unresolved transactions.');
         this.sql.exec('UPDATE relayer_account SET address=?,next_nonce=NULL WHERE singleton=1', address);
       }
     });
@@ -505,9 +517,29 @@ export class TarotClaimRelayerStore {
     return row ? attempt(row) : null;
   }
 
-  unresolved(): TarotClaimAttempt[] {
-    return this.sql.exec(`SELECT * FROM claim_attempts WHERE state='submitting'
-      OR raw_transaction IS NOT NULL AND finalized=0 ORDER BY id`).toArray().map(attempt);
+  hasUnresolved(): boolean {
+    return this.sql.exec(`SELECT 1 FROM claim_attempts WHERE ${UNRESOLVED_CLAIM} LIMIT 1`).toArray().length > 0;
+  }
+
+  hasRecoveryRequired(): boolean {
+    return this.sql.exec(`SELECT 1 FROM claim_attempts WHERE ${SIGNED_UNRESOLVED} AND state='recovery-required' LIMIT 1`)
+      .toArray().length > 0;
+  }
+
+  signingBlocked(nowMs: number): boolean {
+    return this.hasBlockingPasskeySponsor() || this.sql.exec(`SELECT 1 FROM claim_attempts WHERE ${SIGNED_UNRESOLVED}
+      AND ${SIGNING_BLOCKED_AT_MS} <= ? LIMIT 1`, nowMs).toArray().length > 0;
+  }
+
+  pendingSigned(): TarotSignedAttempt[] {
+    return this.sql.exec(`SELECT * FROM claim_attempts WHERE ${SIGNED_UNRESOLVED}
+      ORDER BY COALESCE(last_checked_at_ms,0),id`).toArray().map(row => attempt(row) as TarotSignedAttempt);
+  }
+
+  pendingUnsigned(order: 'signing' | 'recovery'): TarotClaimAttempt[] {
+    const priority = order === 'signing' ? 'COALESCE(last_checked_at_ms,created_at_ms),last_checked_at_ms IS NOT NULL,id' : 'id';
+    return this.sql.exec(`SELECT * FROM claim_attempts WHERE state='submitting' AND raw_transaction IS NULL
+      ORDER BY ${priority}`).toArray().map(attempt);
   }
 
   sponsorshipExhausted(scope: TarotClaimScope): boolean {
@@ -523,9 +555,9 @@ export class TarotClaimRelayerStore {
   }
 
   outstandingFeeWei(): string {
-    const sponsored = this.sql.exec<{maximum_fee_wei:string}>('SELECT maximum_fee_wei FROM passkey_sponsor_transactions WHERE finalized=0')
-      .toArray().reduce((sum,row)=>sum+BigInt(row.maximum_fee_wei),0n);
-    return this.unresolved().reduce((sum, row) => sum + BigInt(row.signed?.maximumFeeWei ?? '0'), sponsored).toString();
+    return this.sql.exec<{maximum_fee_wei:string}>(`SELECT maximum_fee_wei FROM passkey_sponsor_transactions WHERE finalized=0
+      UNION ALL SELECT maximum_fee_wei FROM claim_attempts WHERE ${SIGNED_UNRESOLVED}`)
+      .toArray().reduce((sum, row) => sum + BigInt(row.maximum_fee_wei), 0n).toString();
   }
 
   hasPendingPasskeySponsor(): boolean {

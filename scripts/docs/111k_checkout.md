@@ -1,8 +1,16 @@
 # 111K hosted checkout
 
-The hosted checkout accepts crates, artworks and unopened relics from `111k_devnet`. Mixed orders support up to 50 items. Relic redemption mints a terminal relic receipt, with no contents claim. It creates test delivery orders; no physical shipment is made. Other drops retain their existing redemption flow. Mainnet, additional wallet connectors, and partner webhooks are not enabled by this change.
+## Current availability
 
-## Open checkout
+The [storefront](../../src/checkout/config.ts) shows a “coming soon” page at `/checkout`. The return button can still look up an existing checkout and follow its saved destination. The API can create drafts while ordinary 111K writes are enabled, but [redemption signing](../../cloud/workers/api/vars.json) is paused for deliveries and crate-receipt claims. Keep persisted attempts and background reconciliation available during the pause.
+
+The full drop page does not offer delivery or crate-receipt claim entry. A saved checkout reservation or a `checkout_id` return parameter does not lock minting or unpacking on that page. See the [storefront lifecycle](../../src/shop/README.md) for the separate pending-operation rules.
+
+## Shipping flow when enabled
+
+The hosted checkout accepts crates, artworks and unopened relics from `111k_devnet`. Mixed orders support up to 50 items. Relic redemption mints a terminal relic receipt, with no contents claim. Orders are for testing and do not result in physical shipments. Other drops retain their existing redemption flow.
+
+### Open checkout
 
 Navigate the browser to:
 
@@ -25,7 +33,7 @@ The visitor connects the wallet that owns every selected NFT, enters a shipping 
 
 Preparing a delivery binds the checkout to its wallet and an immutable address snapshot. Changing the address after preparation requires a new checkout. The original signed quote remains valid until its deadline and is still reconciled if it executes.
 
-## Browser return
+### Browser return
 
 The Return button navigates to the registered callback with:
 
@@ -76,6 +84,6 @@ Deploy the API before the frontend through the [Cloudflare deployment runbook](c
 
 Unprepared checkout drafts expire after 24 hours. Expired drafts without a quote or submission attempt are deleted in bounded scheduled batches; their URLs then return not found. Prepared orders and submission attempts remain available for recovery. Anonymous creation has a separate rate limit from status polling. If another checkout already has an active submission for any of the same NFTs, Mons blocks preparation or another send and provides a link to resume the pending checkout.
 
-Abandoned submissions and unverified contract-wallet failures release their reservations only after a finalized block is past the authorization deadline and proves the order was never redeemed. Until then they remain pending; a timeout alone does not release them. An expired attempt reports `failed`, and the visitor can start a new checkout. Mons also retains pending item reservations across local navigation and tabs so those crates cannot be opened while redemption is unresolved.
+Abandoned submissions and unverified contract-wallet failures release their reservations only after a finalized block is past the authorization deadline and proves the order was never redeemed. A timeout alone leaves them pending. An expired attempt reports `failed`, and the visitor can start a new checkout when shipping is enabled. The shipping flow retains pending item reservations across local navigation and tabs to prevent duplicate checkout submissions.
 
 For local development, the internal callback is the same allowed localhost/127.0.0.1 origin at `/111k_devnet`. Production external returns allow every path on the exact HTTPS origins `https://vvv.so` and `https://www.vvv.so`, including `/111k`, `/111k/floor`, `/111k-sepolia-test`, `/111k-sepolia-test/floor`, and `/callback`. Other subdomains are not allowed. Callback registration is centralized in `shared/ethereum/checkout.ts`.

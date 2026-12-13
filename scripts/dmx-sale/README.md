@@ -44,32 +44,34 @@ proceeds remain in place. Use the V2 runbook for current operations.
 
 Keep the public sale reservation list when retiring the v3 collection. The API signing fence pins the original collection address and checks that list against its recorded digest.
 
-If a lost wallet reply overlaps an older order, choose **Check previous mint**
-and enter `EARLIER`. Verify the older order’s transaction hash in your wallet
-and enter it when prompted. Use `EARLIER` again to correct a provisional
-selection, or enter `REMOVE` at the earlier-payment prompt to discard it.
-Then check the current mint separately. Overlapping orders require distinct
-finalized outcomes. A completed assignment leaves unrelated orders free to
-recover normally. These steps send no payment.
+Choose **Check previous mint** to review a saved wallet request. Checking
+an order never sends a payment. Close the dialog at any time to keep the
+request saved. Choose **Mint** separately to make a new purchase.
 
-If a wallet combined several buys into one transaction, enter its hash.
-When more than one delivery matches the order quantity, append `#N`, where
-`N` is the delivery's position among that buyer's `CardsPurchased` events
-in the receipt, starting at 1. Each finalized delivery can settle one order.
-If a tab opened before the update reports that the saved request is unreadable,
-reload it to continue with the same selection.
-
-If a smart-wallet mint failed after the wallet lost its reply, enter
-`FAILED <transaction hash>` in **Check previous mint**. Confirm that it was
-this purchase in your wallet. The storefront checks finality and nondelivery
-before clearing local tracking. Choose Mint separately to buy again.
-
-For a wallet cancellation, enter `CANCELLED <cancellation hash>`. Include
-the original purchase hash after it if available. A finalized self-transfer
-alone cannot identify which pending request it replaced. If the original
-cannot be linked, check the wallet history before acknowledging the
-cancellation. The storefront waits for outstanding wallet transactions to
-settle. Buying again could charge you twice if a different request was canceled.
+- For a submitted payment, enter the transaction hash. If your wallet combined
+  purchases, enter the purchase number in the batch when needed. Count only
+  your own `CardsPurchased` events in receipt order, starting at 1. Each
+  finalized delivery can settle one order.
+- If a lost wallet reply overlaps an older order, choose **Earlier purchase**,
+  select the older order and verify its original transaction in your wallet.
+  Enter its payment hash and choose **Save earlier payment**. You can correct
+  that selection or choose **Remove earlier selection** before it settles.
+  Then check the current mint separately. Overlapping orders need distinct
+  finalized outcomes.
+- If a smart-wallet mint failed, choose **My transaction failed** and enter
+  its hash. The storefront checks finality and nondelivery. Confirm only
+  after matching the transaction to this purchase in your wallet.
+- For a cancellation, choose **I cancelled in my wallet**. Enter the
+  cancellation hash and, if available, the original purchase hash. A finalized
+  self-transfer alone cannot identify which pending request it replaced.
+  If the original cannot be linked, the storefront waits for outstanding
+  wallet transactions to settle. Review wallet history before confirming.
+  Buying again could charge you twice if a different request was canceled.
+- A wallet can submit a payment and lose the reply. If you received no hash,
+  check the displayed wallet and network in your wallet history. If you find
+  the payment, use **I submitted a payment** and enter its hash. Choose
+  **My wallet never submitted it** only after confirming nothing was sent.
+  If unsure, keep the request saved. Changing networks requires a fresh review.
 
 ## Prepare inventory
 

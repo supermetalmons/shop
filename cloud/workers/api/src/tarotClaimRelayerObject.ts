@@ -31,7 +31,7 @@ export class TarotClaimRelayerObject extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       const next = this.store.nextMintCheck();
       if (next !== null) await this.schedule(Math.max(Date.now()+1_000,next));
-      if (this.store.unresolved().length) await this.schedule(Date.now() + 15_000);
+      if (this.store.hasUnresolved()) await this.schedule(Date.now() + 15_000);
     });
   }
 
@@ -61,7 +61,7 @@ export class TarotClaimRelayerObject extends DurableObject<Env> {
     if (!this.sponsor) throw new EthereumApiError('invalid-argument','Shared sponsorship requires the mainnet relayer.');
     return this.withAuthority(async ()=> {
       const result=await this.sponsor!.settle(operationId,transactionHash);
-      if (this.store.unresolved().length) await this.schedule(Date.now()+1_000);
+      if (this.store.hasUnresolved()) await this.schedule(Date.now()+1_000);
       return result;
     });
   }
@@ -155,7 +155,7 @@ export class TarotClaimRelayerObject extends DurableObject<Env> {
         await this.schedule(Date.now()+1_000);
       }
     }
-    if (this.store.unresolved().length) await this.schedule(Date.now() + 15_000);
+    if (this.store.hasUnresolved()) await this.schedule(Date.now() + 15_000);
     if (scope.requestId && scope.indexedWallet && result?.requestId === scope.requestId &&
       result.recipient === scope.indexedWallet) {
       const exact = this.store.status(scope);

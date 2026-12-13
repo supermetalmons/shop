@@ -101,14 +101,38 @@ export function isPossibleArtworkMintCount(artworksMinted: bigint, allocatedCrat
   return fitsStandardCrates(artworksMinted) || (finalCrateAllocated && fitsStandardCrates(artworksMinted - BigInt(ARTWORKS_IN_FINAL_CRATE)));
 }
 
-function crateArtworkIds(crateId: number): number[] {
-  if (!Number.isInteger(crateId) || crateId < 1 || crateId > CRATE_COUNT) throw new Error('Invalid crate number');
-  const count = crateId === CRATE_COUNT ? ARTWORKS_IN_FINAL_CRATE : ARTWORKS_PER_STANDARD_CRATE;
-  return Array.from({ length: count }, (_, index) => (crateId - 1) * ARTWORKS_PER_STANDARD_CRATE + index + 1);
+function crateArtworkCount(displayId: number): number {
+  return displayId === CRATE_COUNT ? ARTWORKS_IN_FINAL_CRATE : ARTWORKS_PER_STANDARD_CRATE;
+}
+
+export function ethereumCrateFromTokenId(value: unknown): { displayId: number; artworkCount: number } | null {
+  if (typeof value !== 'string' || !/^[1-9]\d{5}$/.test(value)) return null;
+  const displayId = Number(value) - ARTWORK_COUNT;
+  if (displayId < 1 || displayId > CRATE_COUNT) return null;
+  return { displayId, artworkCount: crateArtworkCount(displayId) };
+}
+
+export function isEthereumCrateTokenId(value: unknown): value is string {
+  return ethereumCrateFromTokenId(value) !== null;
+}
+
+export function parseEthereumCrateBatch(value: unknown): { tokenIds: string[]; artworkCount: number } | null {
+  if (!Array.isArray(value) || !value.length || value.length > ETHEREUM_MAX_UNBOX_QUANTITY) return null;
+  const seen = new Set<string>();
+  let artworkCount = 0;
+  for (const id of value) {
+    const crate = ethereumCrateFromTokenId(id);
+    if (!crate || seen.has(id)) return null;
+    seen.add(id);
+    artworkCount += crate.artworkCount;
+  }
+  return { tokenIds: value, artworkCount };
 }
 
 export function physicalCrateArtworkIds(crateId: number): number[] {
-  return crateArtworkIds(crateId).map(id => ARTWORK_COUNT + id);
+  if (!Number.isInteger(crateId) || crateId < 1 || crateId > CRATE_COUNT) throw new Error('Invalid crate number');
+  const first = ARTWORK_COUNT + (crateId - 1) * ARTWORKS_PER_STANDARD_CRATE + 1;
+  return Array.from({ length: crateArtworkCount(crateId) }, (_, index) => first + index);
 }
 
 export function ethereumReceiptTokenId(kind: EthereumDeliveryKind, displayId: number): string {

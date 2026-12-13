@@ -119,7 +119,7 @@ function delivery(overrides: Partial<DeliveryOrderSummary> = {}): DeliveryOrderS
     items: [{kind: 'dude', refId: 777}, {kind: 'dude', refId: 2}], ...overrides};
 }
 
-function fixture() {
+function fixture(walletOverrides: Partial<EthereumWallet> = {}) {
   dom.reconfigure({url: `https://mons.shop${ROUTE}`});
   installNavigationCapture();
   const requests: Array<{path: string; body: Record<string, unknown>; headers: Headers; credentials?: RequestCredentials}> = [];
@@ -131,6 +131,9 @@ function fixture() {
     const path = new URL(String(input), dom.window.location.origin).pathname;
     const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
     requests.push({path, body, headers: new Headers(init?.headers), credentials: init?.credentials});
+    if (path === '/ethereum/dmx-sale/inventory' && walletOverrides.address) {
+      return Response.json({items: [], nextCursor: null, observedBlock: 30});
+    }
     if (path === CONFIG_PATH) {
       if (state.configWait) await state.configWait;
       return Response.json(state.config);
@@ -156,7 +159,7 @@ function fixture() {
   const connections = mock.fn();
   const wallet: EthereumWallet = {address: null, provider: null, ready: true, status: 'disconnected',
     providerAvailability: 'unavailable', wallets: [], error: null, connect: connections,
-    chooseWallet() {}, changeAccount() {}, checkAccount() {}, selectWallet() {}, cancel() {}, disconnect() {}};
+    chooseWallet() {}, changeAccount() {}, checkAccount() {}, selectWallet() {}, cancel() {}, disconnect() {}, ...walletOverrides};
   const inventory = {inventoryItems: [], selected: new Set<string>(), toggleSelected() {}, pendingRevealIds: new Set<string>(),
     canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false,
     inventoryEmptyStateVisibility: 'visible' as const};
@@ -1791,6 +1794,60 @@ test('a failed guest bootstrap releases purchases and a deliberate retry waits f
   try { assert.equal(checkout.disabled, true); }
   finally { await act(async () => gate.resolve()); }
   await view.findByRole('dialog', {name: 'Divination Machina X vending machine'});
+});
+
+async function openRecoveryAfterStripeReturn() {
+  const buyer = '0x' + '33'.repeat(20);
+  const f = fixture({address: buyer, status: 'connected', providerAvailability: 'available', provider: {
+    request: async ({method}) => {
+      if (method === 'eth_accounts') return [buyer];
+      if (method === 'eth_chainId') return '0xaa36a7';
+      assert.fail(method);
+    },
+  }});
+  seedSession();
+  dom.reconfigure({url: `https://mons.shop${ROUTE}?stripe_checkout=success&session_id=${SESSION}`});
+  const key = `ethereum111k:dmx-sale:11155111:${config.collectionAddress}:${config.controllerAddress}:${buyer}:purchase:wallet-intent`;
+  const intent = JSON.stringify({id: 'pending', firstBlock: 20, nonceFloor: '0x1', quantity: 1, submittedAt: Date.now()});
+  window.localStorage.setItem(key, intent);
+  const {view, client} = f.mount();
+  await view.findByRole('button', {name: 'Check order status again'});
+  fireEvent.click(await view.findByRole('button', {name: /Check previous mint/i}));
+  const recovery = await view.findByRole('dialog', {name: 'Check previous mint'});
+  return {f, view, client, recovery, key, intent};
+}
+
+test('an offline Stripe retry leaves wallet recovery dismissible while purchases stay blocked', async () => {
+  const {view, client, recovery, key, intent} = await openRecoveryAfterStripeReturn();
+  try {
+    await act(async () => {
+      onlineManager.setOnline(false);
+      seedMarker('cs_test_second');
+      window.dispatchEvent(new window.Event('focus'));
+    });
+    await waitFor(() => assert.equal(client.getQueryCache().find({queryKey: ['dmx-stripe-orders'], type: 'active', exact: false})?.state.fetchStatus, 'paused'));
+    assert.equal(recovery.hasAttribute('inert'), false);
+    fireEvent.keyDown(within(recovery).getByRole('combobox'), {key: 'Escape'});
+    assert.equal(recovery.isConnected, false);
+    assert.equal(window.localStorage.getItem(key), intent);
+    assert.ok(view.getByRole('button', {name: /Checkout/}).hasAttribute('disabled'));
+    assert.ok(view.getByRole('button', {name: /Check previous mint/i}).hasAttribute('disabled'));
+  } finally { await act(async () => onlineManager.setOnline(true)); }
+});
+
+test('a late Stripe reveal waits for wallet recovery to close before taking focus', async () => {
+  const {f, view, client, recovery, key, intent} = await openRecoveryAfterStripeReturn();
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating'}];
+  await act(async () => { await client.invalidateQueries({queryKey: ['dmx-stripe-orders']}); });
+  await waitFor(() => assert.ok(view.container.querySelector('.dmx-machine-preview[data-reveal]')));
+  assert.equal(view.getByRole('dialog'), recovery);
+  const choice = within(recovery).getByRole('combobox');
+  choice.focus();
+  assert.equal(document.activeElement, choice);
+  fireEvent.keyDown(choice, {key: 'Escape'});
+  const reveal = await view.findByRole('dialog', {name: 'Divination Machina X vending machine'});
+  assert.ok(reveal.contains(document.activeElement));
+  assert.equal(window.localStorage.getItem(key), intent);
 });
 
 for (const payment of ['wallet', 'checkout']) test(`late recovery cannot interrupt a new ${payment} purchase`, async () => {

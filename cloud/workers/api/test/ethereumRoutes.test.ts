@@ -3,6 +3,7 @@ import test from 'node:test';
 import { ETHEREUM_API_PATHS as paths } from '../../../../shared/ethereum/api.ts';
 import { ETHEREUM_CHECKOUT_PATHS as checkoutPaths } from '../../../../shared/ethereum/checkout.ts';
 import { handleEthereumRequest } from '../src/ethereumHandler.ts';
+import { ethereumRouteDefinition } from '../src/ethereumRouteDefinitions.ts';
 import { loadApiWorkerIndex } from './cloudflareWorkersTestLoader.ts';
 import { failOnDeferredWork } from './deferredWork.ts';
 
@@ -58,6 +59,22 @@ test('Ethereum addresses accept GET and POST and retain POST CSRF before session
   const response = await handleEthereumRequest(request(paths.addresses, 'POST', origin, false), environment(), paths.addresses);
   assert.equal(response.status, 403);
   assert.deepEqual(await response.json(), { ok: false, error: { code: 'permission-denied', message: 'Invalid Ethereum request.' } });
+});
+
+test('wrapped routes keep their dependencies and only configured handlers resolve the 111k deployment', async t => {
+  const env = environment();
+  env.ETHEREUM_111K_CHAIN_ID = '31337';
+  env.ETHEREUM_111K_RPC_URL = 'https://remote.example';
+  const dependencies = { cache: null, defer: failOnDeferredWork };
+  const profile = t.mock.method(ethereumRouteDefinition(paths.profile)!, 'handler');
+  const response = await handleEthereumRequest(request(paths.profile), env, paths.profile, dependencies);
+  assert.equal(response.status, 401);
+  assert.equal(profile.mock.calls[0].arguments[3], dependencies);
+  for (const path of [paths.deliveryPrepare, checkoutPaths.create]) {
+    const result = await handleEthereumRequest(request(path, 'POST'), env, path);
+    assert.equal(result.status, 503);
+    assert.deepEqual(await result.json(), { ok: false, error: { code: 'unavailable', message: 'Local Ethereum RPC configuration is invalid.' } });
+  }
 });
 
 test('Ethereum checkout status retains partner preflight and denies partner mutations', async () => {

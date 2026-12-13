@@ -27,6 +27,7 @@ const config = {
         ...newDropEntries,
         'scripts/newPreorderCollections/*.ts',
         'tests/api/*.test.ts',
+        'tests/integration/*.test.ts',
         'tests/ethereum/*.test.ts',
         'tests/*.test.ts',
       ],

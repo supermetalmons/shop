@@ -79,11 +79,12 @@ export function ethereumOperation(getWallet: () => EthereumWalletSnapshot, netwo
     assertCurrent();
     if (!Array.isArray(accounts) || ethereumAddress(accounts[0]) !== address) throw new Error('Your Ethereum account changed. Connect it again.');
   };
-  const ensureNetwork = async () => {
+  const ensureNetwork = async (allowSwitch = true) => {
     await verifyAccount();
     const chain = await provider.request({ method: 'eth_chainId' });
     assertCurrent();
     if (ethereumChainId(chain) !== network.chainId) {
+      if (!allowSwitch) throw new Error('Your wallet network changed. Review the request again.');
       try {
         await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: `0x${network.chainId.toString(16)}` }] });
       } catch (error) {

@@ -198,35 +198,27 @@ export class TarotClaimRelayer {
 
   private async run(): Promise<void> {
     const reconcileStopAt = this.now() + 20_000;
-    const signingBlocked = (now = this.now()): boolean => this.store.hasBlockingPasskeySponsor() || this.store.unresolved().some(attempt =>
-      attempt.state === 'recovery-required' || attempt.signed &&
-      attempt.receiptBlockHash === null && (!attempt.broadcastAccepted || attempt.signed.authorizationDeadline * 1000 <= now));
     try {
-      const pending = this.store.unresolved().filter((attempt): attempt is TarotSignedAttempt => attempt.signed !== null)
-        .sort((left, right) => (left.lastCheckedAtMs ?? 0) - (right.lastCheckedAtMs ?? 0) || left.id - right.id);
-      for (const attempt of pending) {
+      for (const attempt of this.store.pendingSigned()) {
         if (this.now() >= reconcileStopAt) break;
         await this.reconcile(attempt);
       }
-      if (this.store.unresolved().some(attempt => attempt.state === 'recovery-required')) {
+      if (this.store.hasRecoveryRequired()) {
         const stopAt = this.now() + 20_000;
-        for (const attempt of this.store.unresolved()) {
+        for (const attempt of this.store.pendingUnsigned('recovery')) {
           if (this.now() >= stopAt) break;
-          if (!attempt.signed && !await this.identifyPasskey(attempt)) {
+          if (!await this.identifyPasskey(attempt)) {
             this.store.settle(attempt.id, 'failed', 'Backend claiming is temporarily unavailable. Please try again later.', this.now());
           }
         }
         return;
       }
       await this.chain.refreshSharedSponsor?.();
-      if (signingBlocked()) return;
+      if (this.store.signingBlocked(this.now())) return;
       const signingStopAt = this.now() + 20_000;
-      const unsigned = this.store.unresolved().filter(attempt => !attempt.signed && attempt.state === 'submitting')
-        .sort((a,b) => (a.lastCheckedAtMs ?? a.createdAtMs) - (b.lastCheckedAtMs ?? b.createdAtMs) ||
-          Number(a.lastCheckedAtMs !== null) - Number(b.lastCheckedAtMs !== null) || a.id - b.id);
-      for (const attempt of unsigned) {
+      for (const attempt of this.store.pendingUnsigned('signing')) {
         await this.chain.refreshSharedSponsor?.();
-        if (this.now() >= signingStopAt || signingBlocked()) break;
+        if (this.now() >= signingStopAt || this.store.signingBlocked(this.now())) break;
         await this.identifyPasskey(attempt);
         if (attempt.passkey && attempt.lastCheckedAtMs !== null && this.now() - attempt.lastCheckedAtMs < POLL_MS) continue;
         if (this.store.hasUnfinalizedClaim(attempt, attempt.id)) continue;
@@ -242,22 +234,22 @@ export class TarotClaimRelayer {
           if (attempt.passkey) await this.chain.validate(attempt);
           this.store.pinAccount(attempt.chainId, this.chain.relayerAddress(attempt.chainId));
           if (!attempt.passkey) await this.chain.validate(attempt);
-          if (signingBlocked()) return;
+          if (this.store.signingBlocked(this.now())) return;
           const network = await this.chain.nonce(attempt);
-          if (signingBlocked()) return;
+          if (this.store.signingBlocked(this.now())) return;
           const account = this.store.account()!;
           const nextNonce = account.nextNonce ?? network.latest;
           if (!this.nonceReady(network, nextNonce)) return;
           const signed = await this.chain.prepare(attempt, nextNonce, this.store.outstandingFeeWei(),
             attempt.passkey ? (hash,deadline) => this.store.saveMintAuthorization(attempt.id, hash, deadline, this.now()) : undefined);
-          if (signingBlocked()) return;
+          if (this.store.signingBlocked(this.now())) return;
           if (!this.nonceReady(await this.chain.nonce(attempt), nextNonce)) return;
           if (this.chain.refreshSharedSponsor) {
             await this.chain.refreshSharedSponsor();
             if (!this.nonceReady(await this.chain.nonce(attempt),nextNonce)) return;
           }
           const preparedAt = this.now();
-          if (signingBlocked(preparedAt)) return;
+          if (this.store.signingBlocked(preparedAt)) return;
           if (!/^0x(?:[0-9a-f]{2})+$/i.test(signed.rawTransaction) || !HASH.test(signed.transactionHash) ||
             signed.nonce !== nextNonce || signed.relayerAddress !== account.address || !DECIMAL.test(signed.maximumFeeWei) ||
             BigInt(signed.maximumFeeWei) <= 0n || !Number.isSafeInteger(signed.authorizationDeadline) ||
@@ -275,7 +267,7 @@ export class TarotClaimRelayer {
         if (!this.store.get(attempt.id).broadcastAccepted) return;
       }
     } finally {
-      await this.schedule(this.store.unresolved().length ? this.now() + POLL_MS : null);
+      await this.schedule(this.store.hasUnresolved() ? this.now() + POLL_MS : null);
     }
   }
 

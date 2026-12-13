@@ -6,9 +6,11 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { dmxSalePaths, DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
 import { ETHEREUM_EVENT_TOPICS, encodeAbi, encodeCall, type EthereumLog } from '../shared/ethereum/abi.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
+import type { EthereumProviderListener } from '../src/wallet/injectedEthereumProviders.ts';
 import { dmxBuy, dmxPurchaseGas, dmxPurchaseReceipt, dmxPurchases, dmxReceiptGroups, fetchDmxInventory, persistDmxReceipt,
   readDmxOwned, reconcileDmxOwnership, saveDmxPurchase, verifyDmxPurchaseReceipt, type DmxPurchase } from '../src/ethereum/dmxSale.ts';
 import { submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
+import { recoverDmxPurchase, dmxRecoveryRequest } from '../src/ethereum/dmxPurchaseRecovery.ts';
 import { resolveAppRoute } from '../src/routes.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 import { createBrowserLockManager, installBrowserLocks } from './helpers/browserLocks.ts';
@@ -365,13 +367,15 @@ test('lost wallet replies preserve a scoped intent and require explicit recovery
     if (method === 'eth_getTransactionReceipt') return receipt;
     throw new Error(method);
   } };
-  const buy = (recover: () => string | null) => submitDmxPurchase({ scope, config, quantity: 2, wallet: () => ({ address: buyer, provider }), check() {}, recover });
-  await assert.rejects(buy(() => null), /Check your wallet activity/);
+  const options = {scope, config, wallet: () => ({address: buyer, provider}), check() {}};
+  const buy = () => submitDmxPurchase({...options, quantity: 2});
+  await assert.rejects(buy(), /Check your wallet activity/);
   const savedId = readDmxIntent(scope)?.id;
   assert.ok(savedId);
-  await assert.rejects(buy(() => null), /Check your wallet activity/);
+  await assert.rejects(buy(), /Check your wallet activity/);
   assert.equal(readDmxIntent(scope)?.id, savedId);
-  assert.equal(await buy(() => hash), false);
+  assert.equal(await recoverDmxPurchase({...options, intent: dmxRecoveryRequest(scope, buyer).intent,
+    action: {kind: 'payment', hash}}), 'tracking');
   assert.equal(dispatched, 1);
   assert.equal(readDmxIntent(scope), null);
   assert.equal(dmxPurchases(scope)[0]?.hash, hash);
@@ -405,9 +409,9 @@ test('manual recovery requires exact canonical delivery for a wallet executor an
       default: throw new Error(method);
     }
   } };
-  const recover = () => submitDmxPurchase({scope, config, quantity: 2, wallet: () => ({address: buyer, provider}),
-    check() {}, recover: () => hash});
-  await assert.rejects(recover(), /Check your wallet activity/);
+  const options = {scope, config, wallet: () => ({address: buyer, provider}), check() {}};
+  const recover = () => recoverDmxPurchase({...options, intent: dmxRecoveryRequest(scope, buyer).intent, action: {kind: 'payment', hash}});
+  await assert.rejects(submitDmxPurchase({...options, quantity: 2}), /Check your wallet activity/);
   const savedIntent = readDmxIntent(scope);
   await assert.rejects(recover(), /does not match/);
   mined = { ...receipt, status: '0x0', logs: [] };
@@ -431,7 +435,7 @@ test('manual recovery requires exact canonical delivery for a wallet executor an
   await assert.rejects(recover(), /already belongs/);
   assert.deepEqual(readDmxIntent(scope), savedIntent);
   nonce = '0x4';
-  assert.equal(await recover(), false);
+  assert.equal(await recover(), 'tracking');
   assert.equal(readDmxIntent(scope), null);
   assert.equal(sends, 1);
   const recovered = dmxPurchases(scope).find(row => row.requestId === savedIntent.id);
@@ -457,11 +461,16 @@ test('definite rejection clears the guard, ambiguous retry requires a separate d
     }
     throw new Error(method);
   } };
-  const buy = (answer: string | null = null) => submitDmxPurchase({ scope, config, quantity: 2, wallet: () => ({ address: buyer, provider }), check() {}, recover: () => answer });
+  const options = {scope, config, wallet: () => ({address: buyer, provider}), check() {}};
+  const buy = () => submitDmxPurchase({...options, quantity: 2});
   await assert.rejects(buy(), /Rejected/);
   assert.equal(readDmxIntent(scope), null);
   await assert.rejects(buy(), /Check your wallet activity/);
-  await assert.rejects(buy('NOT SENT'), /Choose Mint again/);
+  const request = {...options, intent: dmxRecoveryRequest(scope, buyer).intent, action: {kind: 'unsent'} as const};
+  const confirmation = await recoverDmxPurchase(request);
+  assert.deepEqual(confirmation, {kind: 'unsent'});
+  assert.equal(readDmxIntent(scope).id, request.intent.id);
+  assert.equal(await recoverDmxPurchase({...request, confirmation}), 'cleared');
   assert.equal(dispatched, 2);
   assert.equal(readDmxIntent(scope), null);
   assert.equal(await buy(), true);
@@ -584,6 +593,9 @@ function mountReceiptPoll(readReceipt: (hash: string) => Promise<unknown>,
 
 test('receipt polling checks recent purchases each tick and rechecks an old unresolved purchase on a peer update', async t => {
   const { act } = await import('@testing-library/react');
+  const { notifyManager, defaultScheduler } = await import('@tanstack/react-query');
+  notifyManager.setScheduler(queueMicrotask);
+  t.after(() => notifyManager.setScheduler(defaultScheduler));
   t.mock.timers.enable({ apis: ['setInterval'] });
   const recent = '0x' + '6'.repeat(64);
   saveDmxPurchase(scope, hash, { ...purchase, failed: false });
@@ -674,7 +686,7 @@ test('a passive journal write cannot reject a real mint; two wallet actions stil
     if (method === 'eth_sendTransaction') { sends++; return hash; }
     throw new Error(method);
   } };
-  const buy = () => submitDmxPurchase({scope, config, quantity: 2, wallet: () => ({address: buyer, provider}), check() {}, recover: () => null});
+  const buy = () => submitDmxPurchase({scope, config, quantity: 2, wallet: () => ({address: buyer, provider}), check() {}});
   await holding.promise;
   const submission = buy();
   try {
@@ -789,7 +801,7 @@ test('an interested foreground tab reports a peer failure once, and drops an orp
     await waitFor(() => assert.equal(poll.queryClient.getQueryState(receiptKey)?.status, 'success'));
     await act(async () => { peer(failure); peer(purchase); });
     focused = true;
-    window.dispatchEvent(new window.Event('focus'));
+    await act(async () => { window.dispatchEvent(new window.Event('focus')); });
     assert.deepEqual(poll.notices, []);
     await act(async () => { peer(failure); });
     await waitFor(() => assert.deepEqual(poll.notices, ['The purchase did not deliver any cards.']));
@@ -1046,25 +1058,163 @@ test('receipt observation can settle an unchanged order without Web Locks', asyn
   }
 });
 
-test('sold-out checkout recovers a hashless request and prefills a saved wallet hash', async () => {
-  const storage = await import('../src/ethereum/state.ts');
-  const { act } = await import('@testing-library/react');
-  const provider = { request: async ({ method }: { method: string }) => {
+function soldOutRecoveryPage(provider: EthereumWallet['provider'] = {
+  request: async ({ method }) => {
     if (method === 'eth_accounts') return [buyer];
     if (method === 'eth_chainId') return '0xaa36a7';
     assert.fail('Recovery acknowledgement must not send, estimate, or infer a purchase.');
-  } };
+  },
+}) {
   const wallet: EthereumWallet = { address: buyer, provider, ready: true, status: 'connected', providerAvailability: 'available', wallets: [],
     error: null, connect() {}, chooseWallet() {}, changeAccount() {}, checkAccount() {}, selectWallet() {}, cancel() {}, disconnect() {} };
   const inventory = { inventoryItems: [], selected: new Set<string>(), toggleSelected() {}, pendingRevealIds: new Set<string>(),
     canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false, inventoryEmptyStateVisibility: 'visible' as const };
   mock.method(globalThis, 'fetch', async (input: string) => new URL(input).pathname === sepoliaPaths.config ?
     Response.json({ ...config, remaining: 0 }) : Response.json({ items: [], nextCursor: null, observedBlock: 30 }));
-  const prompt = mock.method(window, 'prompt', () => 'NOT SENT');
   const queryClient = client();
   const view = render(createElement(QueryClientProvider, { client: queryClient }, createElement(DmxSalePage, {
     header: null, wallet, inventory, suspended: false, blocked: false, showToast() {},
   })));
+  return { view, queryClient };
+}
+
+for (const source of ['another tab', 'this tab']) test(`updates from ${source} dismiss stale recovery choices`, async () => {
+  const { act } = await import('@testing-library/react');
+  const { writeEthereumStorage } = await import('../src/ethereum/state.ts');
+  const key = 'ethereum111k:' + scope + ':purchase:wallet-intent';
+  const intent = { id: crypto.randomUUID(), firstBlock: 30, nonceFloor: '0x0', quantity: 2, submittedAt: Date.now() };
+  window.localStorage.setItem(key, JSON.stringify(intent));
+  const { view, queryClient } = soldOutRecoveryPage();
+  const update = (value: unknown, suffix = '') => act(async () => {
+    if (source === 'this tab') return writeEthereumStorage(scope + ':purchase:wallet-intent' + suffix, value, true);
+    if (value === null) window.localStorage.removeItem(key + suffix);
+    else window.localStorage.setItem(key + suffix, JSON.stringify(value));
+    window.dispatchEvent(new window.StorageEvent('storage', { key: key + suffix, storageArea: window.localStorage }));
+  });
+  try {
+    fireEvent.click(await view.findByRole('button', {name: /Check previous mint/i}));
+    fireEvent.change(await view.findByRole('combobox', {name: 'What happened?'}), {target: {value: 'unsent'}});
+    fireEvent.click(view.getByRole('button', {name: 'Review request'}));
+    await update(intent, '-unrelated');
+    assert.ok(await view.findByRole('button', {name: 'Clear unsent request'}));
+    await update({...intent, walletHash: hash});
+    assert.equal(view.queryByRole('dialog'), null);
+    assert.equal(readDmxIntent(scope)?.walletHash, hash);
+    fireEvent.click(await view.findByRole('button', {name: /Check previous mint/i}));
+    const saved = await view.findByRole('textbox', {name: 'Transaction hash'}) as HTMLInputElement;
+    assert.equal(saved.value, hash);
+    await update(null);
+    assert.equal(view.queryByRole('dialog'), null);
+    assert.equal(view.queryByRole('button', {name: /Check previous mint/i}), null);
+    assert.equal(dmxPurchases(scope).length, 0);
+  } finally { view.unmount(); queryClient.clear(); }
+});
+
+for (const slow of ['eth_accounts', 'eth_getTransactionByHash']) test(`closing recovery cancels a pending ${slow} lookup`, async () => {
+  const { act } = await import('@testing-library/react');
+  const reply = Promise.withResolvers<unknown>();
+  const calls: string[] = [];
+  const intent = {id: 'pending', firstBlock: 30, nonceFloor: '0x0', quantity: 2, submittedAt: Date.now(), transaction: dmxBuy(config, 2)};
+  window.localStorage.setItem('ethereum111k:' + scope + ':purchase:wallet-intent', JSON.stringify(intent));
+  const {view, queryClient} = soldOutRecoveryPage({request: async ({method}) => {
+    const first = !calls.includes(method);
+    calls.push(method);
+    if (method === slow && first) return reply.promise;
+    if (method === 'eth_accounts') return [buyer];
+    if (method === 'eth_chainId') return '0xaa36a7';
+    assert.fail(method);
+  }});
+  try {
+    const open = async () => fireEvent.click(await view.findByRole('button', {name: /Check previous mint/i}));
+    await open();
+    fireEvent.change(await view.findByLabelText('Transaction hash'), {target: {value: hash}});
+    fireEvent.click(view.getByRole('button', {name: 'Check payment'}));
+    await waitFor(() => assert.ok(calls.includes(slow)));
+    fireEvent.click(view.getByRole('button', {name: 'Close'}));
+    await open();
+    fireEvent.change(await view.findByRole('combobox'), {target: {value: 'unsent'}});
+    fireEvent.click(view.getByRole('button', {name: 'Review request'}));
+    await view.findByRole('button', {name: 'Clear unsent request'});
+    const before = [...calls];
+    await act(async () => { reply.resolve(slow === 'eth_accounts' ? [buyer] : null); });
+    assert.deepEqual(calls, before);
+    assert.deepEqual(readDmxIntent(scope), intent);
+  } finally { reply.resolve(null); view.unmount(); queryClient.clear(); }
+});
+
+for (const timing of ['before', 'during']) test(`switching away and back ${timing} confirmation preserves the wallet request`, async () => {
+  const { act } = await import('@testing-library/react');
+  const listeners = new Set<EthereumProviderListener>();
+  const intent = {id: 'pending', firstBlock: 30, nonceFloor: '0x0', quantity: 2, submittedAt: Date.now()};
+  window.localStorage.setItem('ethereum111k:' + scope + ':purchase:wallet-intent', JSON.stringify(intent));
+  const {view, queryClient} = soldOutRecoveryPage({
+    on(event, listener) { if (event === 'chainChanged') listeners.add(listener); },
+    removeListener(event, listener) { if (event === 'chainChanged') listeners.delete(listener); },
+    request: async ({method}) => {
+      if (method === 'eth_accounts') return [buyer];
+      if (method === 'eth_chainId') return '0xaa36a7';
+      assert.fail(method);
+    },
+  });
+  try {
+    fireEvent.click(await view.findByRole('button', {name: /Check previous mint/i}));
+    fireEvent.change(await view.findByRole('combobox'), {target: {value: 'unsent'}});
+    fireEvent.click(view.getByRole('button', {name: 'Review request'}));
+    const confirm = await view.findByRole('button', {name: 'Clear unsent request'});
+    await act(async () => {
+      if (timing === 'during') fireEvent.click(confirm);
+      for (const chain of ['0x1', '0xaa36a7']) for (const listener of listeners) listener(chain);
+    });
+    assert.deepEqual(readDmxIntent(scope), intent);
+    assert.ok(!view.queryByRole('button', {name: 'Clear unsent request'}));
+    assert.equal(view.getByRole('button', {name: 'Review request'}).hasAttribute('disabled'), false);
+    assert.match(view.getByRole('alert').textContent ?? '', /network changed/);
+    assert.equal(listeners.size, 0);
+  } finally { view.unmount(); queryClient.clear(); }
+});
+
+test('an interrupted earlier payment correction can be removed without reopening recovery', async t => {
+  const provisional = '0x' + 'b'.repeat(64);
+  const intent = {id: 'pending', firstBlock: 30, nonceFloor: '0x1', quantity: 1, submittedAt: Date.now()};
+  window.localStorage.setItem('ethereum111k:' + scope + ':purchase:wallet-intent', JSON.stringify(intent));
+  saveDmxPurchase(scope, manualTarget, {...purchase, hash: manualTarget, submissionBlock: 10});
+  saveDmxPurchase(scope, provisional, {...purchase, hash: provisional, manualPaymentFor: manualTarget});
+  const tx = dmxBuy(config, 2);
+  const {view, queryClient} = soldOutRecoveryPage({request: async ({method, params}) => {
+    const id = Array.isArray(params) ? params[0] : null;
+    if (method === 'eth_accounts') return [buyer];
+    if (method === 'eth_chainId') return '0xaa36a7';
+    if (method === 'eth_getTransactionByHash') return id === hash ?
+      {hash, from: buyer, to: controller, nonce: '0x1', input: tx.data, value: tx.value} : null;
+    if (method === 'eth_getTransactionReceipt') return id === hash ? receipt : null;
+    if (method === 'eth_getBlockByNumber') return {number: id === 'finalized' ? '0x32' : '0x20', hash: blockHash};
+    assert.fail(method);
+  }});
+  const storage = dom.window.Storage.prototype;
+  const remove = storage.removeItem;
+  let interrupted = false;
+  t.mock.method(storage, 'removeItem', function (this: Storage, key: string) {
+    if (!interrupted && key.endsWith(provisional)) { interrupted = true; throw new Error('Interrupted'); }
+    remove.call(this, key);
+  });
+  try {
+    fireEvent.click(await view.findByRole('button', {name: /Check previous mint/i}));
+    fireEvent.change(await view.findByRole('combobox'), {target: {value: 'earlier'}});
+    fireEvent.change(view.getByLabelText('Transaction hash'), {target: {value: hash}});
+    fireEvent.click(view.getByRole('button', {name: 'Save earlier payment'}));
+    await view.findByText(/could not save the wallet request/i);
+    assert.equal(readDmxIntent(scope).earlierPayments[manualTarget], hash);
+    fireEvent.click(view.getByRole('button', {name: 'Remove earlier selection'}));
+    await waitFor(() => assert.deepEqual(readDmxIntent(scope).earlierPayments, {}));
+    assert.equal(readDmxIntent(scope).id, intent.id);
+    assert.ok(!dmxPurchases(scope).some(order => order.hash === provisional));
+  } finally { view.unmount(); queryClient.clear(); }
+});
+
+test('sold-out checkout recovers a hashless request and prefills a saved wallet hash', async () => {
+  const storage = await import('../src/ethereum/state.ts');
+  const { act } = await import('@testing-library/react');
+  const { view, queryClient } = soldOutRecoveryPage();
   try {
     await view.findByText('Sold out');
     await act(async () => { storage.writeEthereumStorage(scope + ':purchase:wallet-intent',
@@ -1072,15 +1222,23 @@ test('sold-out checkout recovers a hashless request and prefills a saved wallet 
     const check = await view.findByRole('button', { name: /Check previous mint/i });
     assert.equal(check.hasAttribute('disabled'), false);
     fireEvent.click(check);
+    const choice = await view.findByRole('combobox', {name: 'What happened?'});
+    fireEvent.change(choice, {target: {value: 'unsent'}});
+    assert.equal(view.queryByRole('textbox'), null);
+    fireEvent.click(view.getByRole('button', {name: 'Review request'}));
+    assert.match((await view.findByRole('alert')).textContent ?? '', /charge you twice/);
+    assert.equal(readDmxIntent(scope)?.quantity, 2);
+    fireEvent.click(await view.findByRole('button', {name: 'Clear unsent request'}));
     await waitFor(() => assert.equal(readDmxIntent(scope), null));
-    assert.equal(prompt.mock.callCount(), 1);
     assert.equal(dmxPurchases(scope).length, 0);
     await waitFor(() => assert.equal(view.queryByRole('button', { name: /Check previous mint/i }), null));
     await act(async () => { storage.writeEthereumStorage(scope + ':purchase:wallet-intent',
       { id: crypto.randomUUID(), firstBlock: 30, nonceFloor: '0x0', quantity: 2, submittedAt: Date.now(), walletHash: hash }, true); });
     fireEvent.click(await view.findByRole('button', { name: /Check previous mint/i }));
-    await waitFor(() => assert.equal(prompt.mock.callCount(), 2));
-    assert.equal(prompt.mock.calls[1].arguments[1], hash);
+    const saved = await view.findByRole('textbox', {name: 'Transaction hash'}) as HTMLInputElement;
+    assert.equal(saved.value, hash);
+    assert.equal(view.queryByRole('option', {name: 'My wallet never submitted it'}), null);
+    fireEvent.click(view.getByRole('button', {name: 'Close'}));
     assert.equal(readDmxIntent(scope)?.walletHash, hash);
   } finally { view.unmount(); queryClient.clear(); }
 });
@@ -1099,7 +1257,7 @@ test('checkout stops before wallet dispatch if browser storage cannot persist an
   } };
   mock.method(dom.window.Storage.prototype, 'setItem', () => { throw new Error('Storage full'); });
   await assert.rejects(submitDmxPurchase({ scope, config, quantity: 1, wallet: () => ({ address: buyer, provider }),
-    check() {}, recover: () => null }), /Enable browser storage/);
+    check() {} }), /Enable browser storage/);
   assert.equal(dispatched, false);
 });
 
@@ -1216,4 +1374,77 @@ test('shared relayer replacements credit a matching envelope and leave an unrela
   assert.equal((await dmxPurchaseReceipt(provider, config, buyer, purchase))?.failed, true);
   logsBloom = '0x' + 'ff'.repeat(256);
   assert.equal(await dmxPurchaseReceipt(provider, config, buyer, purchase), undefined);
+});
+
+test('the recovery form separates batch numbers, earlier orders and verified cancellations', async () => {
+  const { DmxRecoveryForm } = await import('../src/ethereum/DmxRecoveryForm.tsx');
+  const { act } = await import('@testing-library/react');
+  const calls: unknown[] = [];
+  const previous = '0x' + '6'.repeat(64);
+  const request = {
+    intent: {id: 'current', firstBlock: 30, nonceFloor: '0x0', quantity: 2, submittedAt: 1000},
+    earlier: [{hash: previous, quantity: 1, selection: hash + '#2'}, {hash: manualTarget, selection: hash + '#1'}], tracked: undefined,
+  };
+  const view = render(createElement(DmxRecoveryForm, {request, buyer, chainId: config.chainId, provider: null, suspended: false, verify: async (action, confirmation) => {
+    calls.push({action, confirmation});
+    if (action.kind === 'cancelled' && !confirmation) return {kind: 'cancelled', hash: action.hash};
+  }}));
+  const changeMode = (value: string) => fireEvent.change(view.getByRole('combobox', {name: 'What happened?'}), {target: {value}});
+  const click = async (name: string) => act(async () => { fireEvent.click(view.getByRole('button', {name})); });
+  changeMode('earlier');
+  assert.equal((view.getByLabelText('Transaction hash') as HTMLInputElement).value, hash);
+  assert.equal((view.getByLabelText(/Purchase number in batch/) as HTMLInputElement).value, '2');
+  await click('Save earlier payment');
+  assert.deepEqual(calls.pop(), {action: {kind: 'earlier', hash, original: previous, ordinal: 2}, confirmation: undefined});
+  fireEvent.change(view.getByLabelText('Earlier order'), {target: {value: manualTarget}});
+  assert.ok(view.getByText(hash + '#1'));
+  assert.equal(view.queryByRole('textbox'), null);
+  await click('Remove earlier selection');
+  assert.deepEqual(calls.pop(), {action: {kind: 'remove', original: manualTarget}, confirmation: undefined});
+  changeMode('cancelled');
+  assert.equal(view.queryByLabelText(/Purchase number in batch/), null);
+  fireEvent.change(view.getByLabelText('Cancellation hash'), {target: {value: hash}});
+  await click('Verify cancellation');
+  assert.match((await view.findByRole('alert')).textContent ?? '', /charge you twice/);
+  const action = {kind: 'cancelled', hash, original: undefined};
+  assert.deepEqual(calls.pop(), {action, confirmation: undefined});
+  await click('Back');
+  assert.equal(calls.length, 0);
+  await click('Verify cancellation');
+  await click('Confirm and close request');
+  assert.deepEqual(calls.pop(), {action, confirmation: {kind: 'cancelled', hash}});
+});
+
+test('a settled earlier order requires explicit reselection before editing another order', async () => {
+  const { act } = await import('@testing-library/react');
+  const intent = {id: 'pending', firstBlock: 30, nonceFloor: '0x1', quantity: 1, submittedAt: Date.now()};
+  window.localStorage.setItem('ethereum111k:' + scope + ':purchase:wallet-intent', JSON.stringify(intent));
+  const first = {...purchase, hash: blockHash, submittedAt: 2000, manualPaymentFor: manualTarget};
+  const second = {...purchase, hash: '0x' + 'b'.repeat(64), manualPaymentFor: hash};
+  saveDmxPurchase(scope, manualTarget, {...purchase, hash: manualTarget});
+  saveDmxPurchase(scope, hash, purchase);
+  saveDmxPurchase(scope, first.hash, first);
+  saveDmxPurchase(scope, second.hash, second);
+  const {view, queryClient} = soldOutRecoveryPage({request: async ({method}) => {
+    if (method === 'eth_accounts') return [buyer];
+    if (method === 'eth_chainId') return '0xaa36a7';
+    if (method === 'eth_getTransactionByHash' || method === 'eth_getTransactionReceipt') return null;
+    assert.fail(method);
+  }});
+  try {
+    fireEvent.click(await view.findByRole('button', {name: /Check previous mint/i}));
+    fireEvent.change(await view.findByRole('combobox'), {target: {value: 'earlier'}});
+    const order = view.getByLabelText('Earlier order') as HTMLSelectElement;
+    assert.equal(order.value, manualTarget);
+    await act(async () => { saveDmxPurchase(scope, first.hash, {...first, settled: true, blockHash, cardIds}); });
+    fireEvent.click(view.getByText('Remove earlier selection'));
+    await view.findByText(/No matching editable earlier purchase/);
+    assert.equal(order.value, '');
+    assert.ok(!view.queryByText('Remove earlier selection'));
+    assert.ok(!view.queryByText('Save earlier payment'));
+    assert.ok(dmxPurchases(scope).some(row => row.hash === second.hash));
+    fireEvent.change(order, {target: {value: hash}});
+    assert.equal((view.getByLabelText('Transaction hash') as HTMLInputElement).value, second.hash);
+    assert.ok(view.getByText('Remove earlier selection'));
+  } finally { view.unmount(); queryClient.clear(); }
 });

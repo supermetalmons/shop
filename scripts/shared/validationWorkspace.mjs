@@ -9,7 +9,7 @@ export async function withValidationWorkspace(root, kind, action) {
   const directory = mkdtempSync(join(tmpdir(), `mons-${kind}-validation-`));
   try {
     const scopes = ['package.json', 'onchain/ethereum', 'shared', 'src/ethereum/discounts', 'scripts/ethereum-metadata/lock.ts',
-      'scripts/shared/ethereum111kReleaseLocations.ts', 'scripts/shared/ownershipFile.ts', 'scripts/shared/durableFile.ts',
+      'scripts/shared/ethereum111kReleaseLocations.ts', 'scripts/shared/ownershipFile.ts', 'scripts/shared/durableFile.ts', 'scripts/shared/durableJsonJournal.ts',
       'scripts/shared/asyncD1MaintenanceQuery.ts', 'scripts/shared/commerceD1Maintenance.ts', 'scripts/shared/d1MaintenanceRunner.ts',
       'scripts/shared/cloudflareCli.ts', 'scripts/shared/d1Query.mjs', 'scripts/shared/operatorParent.cjs',
       'cloud/workers/api/resources.ts', 'cloud/workers/api/resources.json', 'cloud/workers/api/release.env',

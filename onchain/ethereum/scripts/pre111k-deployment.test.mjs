@@ -159,6 +159,26 @@ test('preparation accepts and freezes the default project build', async t => {
   assert.equal(f.read().creationCode, artifact.bytecode.object + f.read().constructorArgs.slice(2));
 });
 
+test('interrupted preparation reuses identical frozen inputs and refuses conflicting evidence', async t => {
+  const { directory } = prepareFixture(t, '0xaa36a7');
+  const prepare = () => main(['prepare', '--network', 'sepolia', '--directory', directory]);
+  const artifact = path.join(directory, 'Pre111K.artifact.json');
+  const manifest = path.join(directory, 'manifest.json');
+  await prepare();
+  const original = fs.statSync(artifact);
+  assert.equal(original.mode & 0o777, 0o600);
+  fs.unlinkSync(manifest);
+  fs.writeFileSync(manifest + '.tmp', 'unrelated file');
+  await prepare();
+  assert.equal(fs.statSync(artifact).ino, original.ino);
+  assert.equal(fs.readFileSync(manifest + '.tmp', 'utf8'), 'unrelated file');
+  fs.unlinkSync(manifest);
+  fs.writeFileSync(artifact, 'different artifact');
+  await assert.rejects(prepare(), /conflicts with the frozen operation/);
+  assert.equal(fs.readFileSync(artifact, 'utf8'), 'different artifact');
+  assert.equal(fs.existsSync(manifest), false);
+});
+
 test('mainnet preparation freezes Safe constructor values and reads only the deployer nonce and funds', async t => {
   const f = prepareFixture(t);
   await main(['prepare', '--network', 'mainnet', '--quote-signer', mainnetSigner, '--directory', f.directory]);

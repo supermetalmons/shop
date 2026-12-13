@@ -10,7 +10,13 @@ import { ethereumPublicRequest } from './ethereumPublic.js';
 import { ethereumRelics } from './ethereumRelics.js';
 import { ethereumReveal } from './ethereumReveal.js';
 import { ethereumOwnerHatching } from './ethereumOwnerHatching.js';
-import type { EthereumContext } from './ethereumRuntime.js';
+import { ethereumConfig, type EthereumContext, type EthereumRequestContext } from './ethereumRuntime.js';
+import type { DeferredWork } from './deferredWork.js';
+
+export type EthereumRequestDependencies = {
+  nowMs?: () => number; fetch?: typeof fetch;
+  cache?: Pick<Cache, 'match' | 'put'> | null; defer?: DeferredWork;
+};
 
 type EthereumRoutePath = typeof ETHEREUM_API_PATHS[keyof typeof ETHEREUM_API_PATHS] |
   typeof ETHEREUM_CHECKOUT_PATHS[keyof typeof ETHEREUM_CHECKOUT_PATHS] |
@@ -19,11 +25,24 @@ type EthereumRoutePath = typeof ETHEREUM_API_PATHS[keyof typeof ETHEREUM_API_PAT
 
 type EthereumRouteDefinition = Readonly<{
   methods: readonly ('GET' | 'POST')[];
-  handler: (request: Request, context: EthereumContext, path: string) => Promise<unknown>;
+  handler: (request: Request, context: EthereumRequestContext, path: string, dependencies: EthereumRequestDependencies) => Promise<unknown>;
   commerceMutation: boolean;
   originPolicy: 'profile' | 'checkout-status' | 'reveal' | 'public-read' | 'public-confirm';
   publicRateLimit: boolean;
 }>;
+
+function configuredHandler(handler: (request: Request, context: EthereumContext, path: string) => Promise<unknown>): EthereumRouteDefinition['handler'] {
+  return (request, context, path) => handler(request, { ...context, config: ethereumConfig(context.env) }, path);
+}
+
+const commerce = configuredHandler(ethereumCommerce);
+const checkout = configuredHandler(ethereumCheckout);
+
+export function unregisteredEthereumHandler(path: string): EthereumRouteDefinition['handler'] {
+  if (path.startsWith('/ethereum/111k/checkout/')) return checkout;
+  if (path.startsWith('/ethereum/auth/')) return ethereumAuth;
+  return commerce;
+}
 
 export const ethereumRouteDefinitions = {
   [ETHEREUM_OWNER_HATCHING_PATHS.ready]: {
@@ -75,31 +94,31 @@ export const ethereumRouteDefinitions = {
     methods: ['GET'], handler: ethereumProfile, commerceMutation: false, originPolicy: 'profile', publicRateLimit: false,
   },
   [ETHEREUM_API_PATHS.deliveryPrepare]: {
-    methods: ['POST'], handler: ethereumCommerce, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
+    methods: ['POST'], handler: commerce, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
   },
   [ETHEREUM_API_PATHS.deliveryConfirm]: {
-    methods: ['POST'], handler: ethereumCommerce, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
+    methods: ['POST'], handler: commerce, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
   },
   [ETHEREUM_API_PATHS.claimPrepare]: {
-    methods: ['POST'], handler: ethereumCommerce, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
+    methods: ['POST'], handler: commerce, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
   },
   [ETHEREUM_API_PATHS.claimConfirm]: {
-    methods: ['POST'], handler: ethereumCommerce, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
+    methods: ['POST'], handler: commerce, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
   },
   [ETHEREUM_CHECKOUT_PATHS.create]: {
-    methods: ['POST'], handler: ethereumCheckout, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
+    methods: ['POST'], handler: checkout, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
   },
   [ETHEREUM_CHECKOUT_PATHS.status]: {
-    methods: ['GET'], handler: ethereumCheckout, commerceMutation: false, originPolicy: 'checkout-status', publicRateLimit: false,
+    methods: ['GET'], handler: checkout, commerceMutation: false, originPolicy: 'checkout-status', publicRateLimit: false,
   },
   [ETHEREUM_CHECKOUT_PATHS.prepare]: {
-    methods: ['POST'], handler: ethereumCheckout, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
+    methods: ['POST'], handler: checkout, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
   },
   [ETHEREUM_CHECKOUT_PATHS.submission]: {
-    methods: ['POST'], handler: ethereumCheckout, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
+    methods: ['POST'], handler: checkout, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
   },
   [ETHEREUM_CHECKOUT_PATHS.refresh]: {
-    methods: ['POST'], handler: ethereumCheckout, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
+    methods: ['POST'], handler: checkout, commerceMutation: true, originPolicy: 'profile', publicRateLimit: false,
   },
 } satisfies Readonly<Record<EthereumRoutePath, EthereumRouteDefinition>>;
 

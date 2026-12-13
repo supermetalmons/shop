@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test, {after, afterEach, type TestContext} from 'node:test';
 import {DMX_SALE_PRICE_WEI, type DmxSaleConfig} from '../shared/ethereum/dmxSale.ts';
 import {dmxBuy, dmxPurchases, saveDmxPurchase} from '../src/ethereum/dmxSale.ts';
-import {submitDmxPurchase, hasDmxIntent} from '../src/ethereum/dmxSubmission.ts';
+import { submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
+import { recoverDmxPurchase, dmxRecoveryRequest } from '../src/ethereum/dmxPurchaseRecovery.ts';
+import { hasDmxIntent } from '../src/ethereum/dmxPurchaseJournal.ts';
 import {installBrowserLocks} from './helpers/browserLocks.ts';
 import {setupFrontendDom} from './helpers/frontendDom.ts';
 
@@ -48,17 +50,24 @@ async function fixture(t: TestContext, initialPrice = config.priceWei) {
       default: throw new Error(method);
     }
   }};
-  const submit = (answer: string | null, confirmed: boolean | null = true) => submitDmxPurchase({scope, config: sale, quantity:2, wallet:() => ({address:buyer, provider}),
-    check() {}, recover:() => answer, ...(confirmed === null ? {} : {confirmCancellation: (tx: string, prior?: string) => {
-      state.confirmations.push([tx, prior]); state.beforeCommit(); return confirmed;
-    }})});
-  await assert.rejects(submit(null), /Check your wallet activity/);
+  const options = {scope, config: sale, wallet: () => ({address: buyer, provider}), check() {}};
+  await assert.rejects(submitDmxPurchase({...options, quantity: 2}), /Check your wallet activity/);
+  const submit = async (original?: string, confirm = true) => {
+    const action = {kind: 'cancelled', hash: cancel, original} as const;
+    const request = {...options, intent: dmxRecoveryRequest(scope, buyer).intent, action};
+    const confirmation = await recoverDmxPurchase(request);
+    assert.ok(typeof confirmation === 'object' && confirmation.kind === 'cancelled');
+    state.confirmations.push([confirmation.hash, confirmation.verifiedOriginal]);
+    if (!confirm) return confirmation;
+    state.beforeCommit();
+    return recoverDmxPurchase({...request, confirmation});
+  };
   return {state, outer, purchase, submit, sale};
 }
 
 test('an identified same-nonce cancellation uses the exact saved buy and requires a fresh separate mint', async t => {
   const {state, submit} = await fixture(t);
-  assert.equal(await submit('CANCELLED '+cancel+' '+original), 'cancellation-acknowledged');
+  assert.equal(await submit(original), 'cancellation-acknowledged');
   assert.deepEqual(state.confirmations, [[cancel, original]]);
   assert.equal(hasDmxIntent(scope), false);
   assert.deepEqual(dmxPurchases(scope), []);
@@ -68,10 +77,9 @@ test('an identified same-nonce cancellation uses the exact saved buy and require
 for (const supplied of [false,true]) {
   test('when the original is unavailable cancellation requires explicit acceptance of duplicate-payment risk (hash supplied '+supplied+')', async t => {
     const {state, submit} = await fixture(t);
-    const answer = 'CANCELLED '+cancel+(supplied ? ' '+original : '');
+    const answer = supplied ? original : undefined;
     state.originalUnavailable = true;
-    await assert.rejects(submit(answer, null), /protected/);
-    await assert.rejects(submit(answer, false), /protected/);
+    assert.deepEqual(await submit(answer, false), {kind: 'cancelled', hash: cancel, verifiedOriginal: undefined});
     assert.ok(hasDmxIntent(scope)); assert.deepEqual(state.confirmations, [[cancel,undefined]]);
     assert.equal(await submit(answer), 'cancellation-acknowledged');
     assert.equal(hasDmxIntent(scope), false);
@@ -103,7 +111,7 @@ for (const reason of ['unrelated sender','unrelated target','nonzero value','cal
       case 'RPC failure': state.readError = true; break;
     }
     const guard = window.localStorage.getItem(intentKey);
-    await assert.rejects(submit('CANCELLED '+cancel+' '+original));
+    await assert.rejects(submit(original));
     assert.equal(window.localStorage.getItem(intentKey), guard);
     assert.deepEqual(dmxPurchases(scope), []); assert.deepEqual(state.confirmations, []); assert.equal(state.sends, 1);
   });
@@ -113,11 +121,10 @@ test('the original hash cannot already be assigned to an earlier buy or be claim
   const {state, submit} = await fixture(t);
   const prior = {hash: original, quantity:2, submittedAt:1, cardIds:[], settled:false, requestId:'older'};
   state.beforeCommit = () => saveDmxPurchase(scope, original, prior);
-  const command = 'CANCELLED '+cancel+' '+original;
-  await assert.rejects(submit(command), /earlier purchase/);
+  await assert.rejects(submit(original), /earlier purchase/);
   assert.ok(hasDmxIntent(scope));
   assert.deepEqual(dmxPurchases(scope), [prior]);
-  await assert.rejects(submit(command), /earlier purchase/);
+  await assert.rejects(submit(original), /earlier purchase/);
   assert.equal(state.confirmations.length, 1);
   assert.equal(state.sends, 1);
 });
@@ -127,7 +134,7 @@ test('cancellation preserves an unresolved earlier selection and sends nothing',
   const active = JSON.parse(window.localStorage.getItem(intentKey)!);
   active.earlierPayments = {[hash(99)]: original};
   window.localStorage.setItem(intentKey, JSON.stringify(active));
-  await assert.rejects(submit('CANCELLED '+cancel+' '+original), /earlier purchase/);
+  await assert.rejects(submit(original), /earlier purchase/);
   assert.deepEqual(JSON.parse(window.localStorage.getItem(intentKey)!), active);
   assert.deepEqual(state.confirmations, []);
   assert.equal(state.sends, 1);
@@ -139,11 +146,11 @@ test('an unrelated outstanding buyer nonce prevents acknowledging an unlinked ca
   state.originalUnavailable = true;
   state.pendingNonce = '0xe';
   const guard = window.localStorage.getItem(intentKey);
-  await assert.rejects(submit('CANCELLED '+cancel), /pending or unverified transactions/);
+  await assert.rejects(submit(), /pending or unverified transactions/);
   assert.equal(window.localStorage.getItem(intentKey), guard);
   assert.deepEqual(state.confirmations, []);
   state.originalUnavailable = false;
-  assert.equal(await submit('CANCELLED '+cancel+' '+original), 'cancellation-acknowledged');
+  assert.equal(await submit(original), 'cancellation-acknowledged');
   assert.deepEqual(state.confirmations, [[cancel, original]]);
   assert.equal(state.sends, 1);
 });
@@ -154,7 +161,7 @@ test('verified cancellation preserves distinct finalized earlier payments and ne
   saveDmxPurchase(scope, old, {hash:old, quantity:1, submittedAt:100, settled:true, cardIds:[17],
     replacementHash:paid, nonce:'0x2', sender:buyer, blockNumber:14, blockHash:hash(14)});
   const earlier = dmxPurchases(scope);
-  assert.equal(await submit('CANCELLED '+cancel+' '+original), 'cancellation-acknowledged');
+  assert.equal(await submit(original), 'cancellation-acknowledged');
   assert.deepEqual(dmxPurchases(scope), earlier);
   assert.equal(state.sends, 1);
 });
@@ -165,12 +172,12 @@ test('a cancellation matches its original quote after the current sale price cha
   const originalValue = purchase.value;
   sale.priceWei = '456789012345678';
   purchase.value = dmxBuy(sale, 2).value;
-  await assert.rejects(submit('CANCELLED '+cancel+' '+original), /saved card quantity, price/);
+  await assert.rejects(submit(original), /saved card quantity, price/);
   assert.equal(hasDmxIntent(scope), true);
   assert.equal(state.confirmations.length, 0);
   purchase.value = originalValue;
   sale.priceWei = '0'; sale.saleOpen = false;
-  assert.equal(await submit('CANCELLED '+cancel+' '+original), 'cancellation-acknowledged');
+  assert.equal(await submit(original), 'cancellation-acknowledged');
   assert.deepEqual(state.confirmations, [[cancel, original]]);
   assert.equal(state.sends, 1);
 });

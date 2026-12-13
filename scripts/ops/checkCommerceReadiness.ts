@@ -4,9 +4,14 @@ import {
 } from '../shared/commerceD1Maintenance.ts';
 import { sequentialD1QueryBatch } from '../shared/commerceD1Audit.ts';
 import { checkCurrentCommerceSchema } from '../shared/currentCommerceSchema.ts';
-import { COMMERCE_STORAGE_CONTROLS, readCommerceStorageState } from '../shared/commerceStateControl.ts';
+import {
+  COMMERCE_STORAGE_CONTROLS, commerceStorageStateSql, parseCommerceStorageState, type CommerceStorageControl,
+} from '../shared/commerceStateControl.ts';
 import { inventoryDropConfigs, requireInventoryConfig } from '../shared/dudeInventoryMaintenance.ts';
 import type { D1MaintenanceQueryBatch } from '../shared/d1MaintenanceRunner.ts';
+
+const storageQueries = Object.fromEntries(COMMERCE_STORAGE_CONTROLS.map(table =>
+  [table, commerceStorageStateSql(table)])) as Record<CommerceStorageControl, string>;
 
 export async function checkCommerceReadiness(
   query: typeof queryRemoteCommerceD1 = queryRemoteCommerceD1,
@@ -15,8 +20,17 @@ export async function checkCommerceReadiness(
   const queryBatch = options.queryBatch ?? (query === queryRemoteCommerceD1
     ? queryRemoteCommerceD1Batch : sequentialD1QueryBatch(query));
   checkCurrentCommerceSchema(query, queryBatch);
-  const authorityRows = query(`SELECT singleton, authority_state, revision, documents_revision, dude_inventory_mode
-    FROM commerce_authority_control`);
+  const results = queryBatch({
+    authority: `SELECT singleton, authority_state, revision, documents_revision, dude_inventory_mode
+      FROM commerce_authority_control`,
+    ...storageQueries,
+    inventory: `SELECT inventory.*, initialization.generation AS initialization_generation,
+        initialization.manifest_sha256, initialization.eligible_card_ids_json, initialization.completed_at_ms
+      FROM commerce_inventory_drops AS inventory
+      LEFT JOIN commerce_inventory_initializations AS initialization ON initialization.drop_id = inventory.drop_id
+      ORDER BY inventory.drop_id`,
+  });
+  const { authority: authorityRows, inventory } = results;
   const authority = authorityRows[0];
   if (authorityRows.length !== 1 || authority.singleton !== 1 ||
     !['paused', 'd1'].includes(String(authority.authority_state)) || authority.dude_inventory_mode !== 'rows') {
@@ -26,18 +40,13 @@ export async function checkCommerceReadiness(
   safeInteger(authority.documents_revision, 'Commerce document revision');
   const controls: Record<string, string> = {};
   for (const table of COMMERCE_STORAGE_CONTROLS) {
-    const state = await readCommerceStorageState(query, table);
+    const state = parseCommerceStorageState(table, results[table]);
     if (state.mode !== 'table' || state.preparation !== 'ready') {
       throw new Error(`${table} requires ready table storage.`);
     }
     controls[table] = state.mode;
   }
   const configs = inventoryDropConfigs();
-  const inventory = query(`SELECT inventory.*, initialization.generation AS initialization_generation,
-      initialization.manifest_sha256, initialization.eligible_card_ids_json, initialization.completed_at_ms
-    FROM commerce_inventory_drops AS inventory
-    LEFT JOIN commerce_inventory_initializations AS initialization ON initialization.drop_id = inventory.drop_id
-    ORDER BY inventory.drop_id`);
   if (inventory.length !== configs.length) throw new Error('Commerce inventory headers differ from the configured drops.');
   for (const config of configs) {
     const row = inventory.find(value => value.drop_id === config.dropId);

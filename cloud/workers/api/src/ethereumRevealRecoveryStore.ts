@@ -1,3 +1,4 @@
+import { isEthereumCrateTokenId } from '../../../../shared/ethereum/protocol.js';
 import { initializeRevealRecoverySchemaV1, LIFECYCLE_REPAIR } from './ethereumRevealSchema/recovery.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import type { RevealArtworkReadOptions } from './ethereumRevealCatalogTypes.js';
@@ -50,10 +51,6 @@ const UNSCOPED_REQUEST = `w.requested_all=1
   AND EXISTS(SELECT 1 FROM transactions t WHERE t.hash=w.hash AND t.crates_json='[]')
   AND NOT EXISTS(SELECT 1 FROM crate_candidates c WHERE c.hash=w.hash)`;
 
-function validCrate(id: unknown): id is string {
-  return typeof id === 'string' && /^[1-9]\d*$/.test(id) && Number(id) >= 111_112 && Number(id) <= 116_666;
-}
-
 function array(value: string): unknown[] {
   try { const parsed: unknown = JSON.parse(value); return Array.isArray(parsed) ? parsed : []; } catch { return []; }
 }
@@ -83,7 +80,7 @@ export class EthereumRevealRecoveryStore {
   }
 
   private ensureCrate(id: string, fromBlock: number, now: number, activeUntil = 0): void {
-    if (!validCrate(id)) throw new Error('Invalid recovery crate.');
+    if (!isEthereumCrateTokenId(id)) throw new Error('Invalid recovery crate.');
     this.sql.exec(`INSERT INTO crate_recovery_jobs(crate_token_id,from_block,scan_due_ms,active_until_ms,receipt_due_ms) VALUES(?,?,?,?,?)
       ON CONFLICT(crate_token_id) DO UPDATE SET active_until_ms=MAX(active_until_ms,excluded.active_until_ms)`,
     id, Math.max(this.fromBlock(), fromBlock), now, activeUntil, Number.MAX_SAFE_INTEGER);
@@ -157,7 +154,7 @@ export class EthereumRevealRecoveryStore {
             : this.sql.exec<LegacyTransaction>('SELECT * FROM transactions WHERE hash>? ORDER BY hash LIMIT 1', state.cursor).toArray()[0];
           if (!row) { next('candidates'); continue; }
           const crates = [...new Set([...array(row.crates_json), ...array(row.tokens_json).map(value =>
-            value && typeof value === 'object' && 'crateTokenId' in value ? value.crateTokenId : null)].filter(validCrate))];
+            value && typeof value === 'object' && 'crateTokenId' in value ? value.crateTokenId : null)].filter(isEthereumCrateTokenId))];
           if (state.offset === 0) {
             this.work(row.hash, now);
             let stableFailure = false;
@@ -191,7 +188,7 @@ export class EthereumRevealRecoveryStore {
             `SELECT rowid,* FROM ${table} WHERE rowid>? ORDER BY rowid LIMIT ?`, Number(state.cursor || 0), available).toArray();
           if (!rows.length) { next(state.phase === 'candidates' ? 'observations' : 'chunks'); continue; }
           for (const row of rows) {
-            if (validCrate(row.crate_token_id)) {
+            if (isEthereumCrateTokenId(row.crate_token_id)) {
               this.ensureCrate(row.crate_token_id, this.fromBlock(), now);
               this.candidate(row.crate_token_id, row.transaction_hash, now, typeof row.block_hash === 'string' ? row.block_hash : undefined);
               if (typeof row.original_hash === 'string') this.candidate(row.crate_token_id, row.original_hash, now);
@@ -205,7 +202,7 @@ export class EthereumRevealRecoveryStore {
           const row = state.row_key ? this.sql.exec<{ rowid: number; original_hash: string; crate_ids_json: string }>('SELECT rowid,* FROM replacement_chunks WHERE rowid=?', Number(state.row_key)).toArray()[0]
             : this.sql.exec<{ rowid: number; original_hash: string; crate_ids_json: string }>('SELECT rowid,* FROM replacement_chunks WHERE rowid>? ORDER BY rowid LIMIT 1', Number(state.cursor || 0)).toArray()[0];
           if (!row) { next('crates'); continue; }
-          const crates = array(row.crate_ids_json).filter(validCrate);
+          const crates = array(row.crate_ids_json).filter(isEthereumCrateTokenId);
           const crate = crates[state.offset];
           if (crate) { this.ensureCrate(crate, this.fromBlock(), now); this.candidate(crate, row.original_hash, now); }
           processed++;
@@ -250,7 +247,7 @@ export class EthereumRevealRecoveryStore {
       const existing = this.sql.exec<ReceiptRow>('SELECT * FROM receipt_work WHERE hash=?', hash).toArray()[0];
       const historical = this.sql.exec<LegacyTransaction>('SELECT * FROM transactions WHERE hash=?', hash).toArray()[0];
       const associated = this.sql.exec<{ crate_token_id: string }>('SELECT crate_token_id FROM crate_candidates WHERE hash=?', hash).toArray();
-      const crates = [...new Set([...(historical ? array(historical.crates_json).filter(validCrate) : []),
+      const crates = [...new Set([...(historical ? array(historical.crates_json).filter(isEthereumCrateTokenId) : []),
         ...associated.map(row => row.crate_token_id)])];
       const opaque = !crates.length;
       const counted = existing?.opaque === 1 && existing.resolved === 0 ||
@@ -538,7 +535,7 @@ export class EthereumRevealRecoveryStore {
         const pendingCrates = (result.crates ?? []).filter(crate => work.requested_all || selected.has(crate));
         if (pendingCrates.length) {
           const history = this.sql.exec<{ crates_json: string }>('SELECT crates_json FROM transactions WHERE hash=?', claim.hash).toArray()[0];
-          const crates = [...new Set([...array(history.crates_json).filter(validCrate), ...pendingCrates])];
+          const crates = [...new Set([...array(history.crates_json).filter(isEthereumCrateTokenId), ...pendingCrates])];
           this.sql.exec('UPDATE transactions SET crates_json=? WHERE hash=?', JSON.stringify(crates), claim.hash);
           this.sql.exec('UPDATE receipt_work SET opaque=0,observed=1 WHERE hash=?', claim.hash);
           for (const crate of pendingCrates) {

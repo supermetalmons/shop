@@ -225,15 +225,15 @@ Changing the allowed contract requires the old scope to be empty. The control do
 
 Public reads are under `/ethereum/111k/config`, `/stats`, `/inventory` and `/metadata`. `/ethereum/111k/transactions/confirm` returns minted/burned items at first inclusion. Customer auth is under `/ethereum/auth/challenge`, `/verify` and `/logout`; profile/address/shipment data use `/ethereum/profile`, `/addresses` and `/shipments`. Delivery and claims each have `/prepare` and `/confirm` routes under `/ethereum/111k`.
 
-Configuration advertises `maxUnboxQuantity: 15`. Select 2–15 crates to use **Open N crates**; larger selections keep delivery available and explain the opening limit. A batch is never silently truncated or split into multiple wallet transactions. Its final aggregate event proves the exact ordered selection during confirmation and recovery.
+Configuration advertises `maxUnboxQuantity: 15`. Select 2–15 crates to use **Open N crates**. A batch is never silently truncated or split into multiple wallet transactions. Its final aggregate event proves the exact ordered selection during confirmation and recovery.
 
 Inventory and transaction confirmation use contract batches of up to 150 token-info entries and 30 metadata entries. At most four calls share an RPC envelope, with two envelopes in flight and a 3 MiB response limit. Each response pins reads to one exact block hash and verifies it remains canonical before returning. A failed chunk or changed snapshot produces a retryable error instead of a partial inventory. A normal 30-item inventory page uses two contract calls instead of 60, excluding chain and snapshot checks and larger local ownership scans.
 
 Sessions are scoped to wallet, chain, drop and browser origin. EOA and deployed ERC-1271 wallets are supported. Private routes use `X-Mons-Ethereum-Session`; POST requests also require `X-Mons-CSRF: 1`. Shipping addresses and secret codes stay offchain. The signer authorizes actions without paying gas or sending transactions.
 
-Crate and artwork deliveries now open the standalone [hosted checkout](111k_checkout.md). Checkout persists its quote and submission attempt on the server, supports VVV entry/return links, and completes through background reconciliation even if the page closes before reporting the transaction hash. The existing five-minute schedule remains unchanged.
+New delivery and crate-receipt claim signatures are paused. The [hosted checkout](111k_checkout.md#current-availability) displays a return-only page. Existing attempts retain their server-side records and background reconciliation. Checkout reservations do not block full-drop unpacking.
 
-Other Ethereum transactions require working persistent browser storage. The app saves a submission reservation before requesting the transaction, so a reload or another tab cannot silently submit again. If saving the returned transaction hash fails, the app displays the hash and keeps the reservation. Recover using the matching transaction hash from the wallet, or explicitly stop tracking after checking the wallet.
+The full drop tracks mint, relic claim and unpack requests by wallet and deployment for up to 30 minutes. Restored operations can update inventory without reopening a reveal. Check wallet activity before retrying an unresolved request.
 
 Inventory recovery retains 500 recent live IDs and 500 retained/rollback IDs per wallet/chain/contract. Requests send at most 100 expected IDs each, with two requests in flight. This preserves all 311 artworks from a maximum opening across first inclusion, stale indexing, refresh and reload. Contract-wallet confirmations remain able to return more than 311 items when a wrapper performs additional operations.
 

@@ -6,6 +6,7 @@ import { encodeAbi, ETHEREUM_EVENT_TOPICS } from '../shared/ethereum/abi.ts';
 import { DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
 import { dmxBuy, dmxEnvelopeHash, dmxOwnsPayment, dmxPurchaseReceipt, dmxPurchases, saveDmxPurchase, type DmxPurchase } from '../src/ethereum/dmxSale.ts';
 import { submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
+import { recoverDmxPurchase, dmxRecoveryRequest } from '../src/ethereum/dmxPurchaseRecovery.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
@@ -68,8 +69,9 @@ function fixture(earlierQuantity: number, exactEnvelope = false, currentHead = 1
       default: throw new Error(method);
     }
   }};
-  const submit = (reply: string | null) => submitDmxPurchase({scope, config, quantity: 2, wallet: () => ({address: buyer, provider}),
-    check() {}, recover: () => reply});
+  const options = {scope, config, wallet: () => ({address: buyer, provider}), check() {}};
+  const submit = (payment: string | null) => payment === null ? submitDmxPurchase({...options, quantity: 2}) :
+    recoverDmxPurchase({...options, intent: dmxRecoveryRequest(scope, buyer).intent, action: {kind: 'payment', hash: payment}});
   return {prior, identity, provider, submit, sends: () => sends};
 }
 
@@ -83,7 +85,7 @@ for (const state of ['before observation', 'after finality', 'from a legacy cons
       saveDmxPurchase(scope, firstHash, earlier);
       await assert.rejects(f.submit(null), /Check your wallet activity/);
       const paidHash = hash(id);
-      assert.equal(await f.submit(paidHash), false);
+      assert.equal(await f.submit(paidHash), 'tracking');
       const orders = dmxPurchases(scope);
       assert.ok(orders.find(order => order.hash === paidHash)?.requestId);
       assert.deepEqual(orders.find(order => order.hash === firstHash)?.cardIds, []);
@@ -96,7 +98,7 @@ test('an already mined payment cannot overlap an order recorded after its inclus
   const f = fixture(2);
   saveDmxPurchase(scope, firstHash, {...f.prior, submissionBlock: 33});
   await assert.rejects(f.submit(null), /Check your wallet activity/);
-  assert.equal(await f.submit(minedHash), false);
+  assert.equal(await f.submit(minedHash), 'tracking');
   assert.ok(dmxPurchases(scope).find(order => order.hash === minedHash)?.requestId);
   assert.equal(f.sends(), 1);
 });
@@ -105,7 +107,7 @@ test('a wallet purchase remains distinct from a known relayer even when its earl
   const f = fixture(2);
   saveDmxPurchase(scope, firstHash, {...f.prior, nonce: undefined});
   await assert.rejects(f.submit(null), /Check your wallet activity/);
-  assert.equal(await f.submit(hash(3)), false);
+  assert.equal(await f.submit(hash(3)), 'tracking');
   assert.equal(f.sends(), 1);
 });
 
@@ -131,7 +133,7 @@ for (const recovery of ['before observation', 'after observation', 'legacy empty
       assert.equal(saved.settled, true);
     }
     await assert.rejects(f.submit(null), /Check your wallet activity/);
-    assert.equal(await f.submit(minedHash), false);
+    assert.equal(await f.submit(minedHash), 'tracking');
     const current = dmxPurchases(scope).find(p => p.hash === minedHash);
     assert.ok(current?.requestId);
     assert.deepEqual((await dmxPurchaseReceipt(f.provider, config, buyer, current))?.cardIds, ids);
