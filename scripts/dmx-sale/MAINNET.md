@@ -64,7 +64,10 @@ limitation after the scheduler interval. Resume with the private
 An eligible top-up takes effect on the next admission check.
 
 To add a chosen amount after opening, quote each payer separately and use
-the matching funding command with the approved refill ID.
+the matching funding command with the approved refill ID. Refills follow
+the active mainnet controller. V3 quotes use its imported stock and current
+ETH price. The opening journal and prior V2 payments keep their original
+controller. Obtain a fresh quote after a controller handoff.
 
 ```sh
 npm run dmx-sale:mainnet-public -- quote-refill --payer allocator --amount-wei <principal>

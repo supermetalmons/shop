@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {keccak256, toHex, zeroAddress} from 'viem';
 import {privateKeyToAccount} from 'viem/accounts';
-import {activationData, activationPin, DmxRedemptionActivation, readActivationState, validateActivationAttempt} from './activation.mjs';
+import {activationData, activationPin, activeActivationPin, DmxRedemptionActivation, readActivationState, validateActivationAttempt} from './activation.mjs';
+import collection from '../../releases/dmx-mainnet-v1/deployments.json' with {type: 'json'};
+import legacy from '../../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 'json'};
 
 const key = `0x${'42'.repeat(32)}`;
 const account = privateKeyToAccount(key);
@@ -60,7 +62,8 @@ function fixture(chainId = 11155111) {
     state.pendingNonce++;
   };
   const operation = new DmxRedemptionActivation({client, pin, journal, sign, wait, directory: '/private/fixture',
-    discover: async () => ({chainId, collectionAddress: pin.collection, controllerAddress: state.controller})});
+    discover: async () => ({chainId, collectionAddress: pin.collection, controllerAddress: state.controller,
+      ...(pin.predecessor && {v3:true})})});
   return {operation, client, pin, journal, records, state, sign};
 }
 
@@ -68,6 +71,71 @@ test('both network pins preserve the accepted collection and current V2 controll
   assert.equal(activationPin('mainnet').controller, '0x710028a55e9c7170f2ba5b95ddcd73f7a1da9f53');
   assert.equal(activationPin('sepolia').controller, '0xf7750baf04a70f849ef27da0f2237c8bf750898e');
   assert.throws(() => activationPin('local'));
+});
+
+test('active mainnet follows the release binding while V2 operations keep their historical pin', () => {
+  const settings = {ETHEREUM_DMX_MAINNET_SALE_VERSION: '3', ETHEREUM_DMX_MAINNET_SALE_ADDRESS: address(21)};
+  const release = {chainId: 1, controller: address(21), controllerOwner: legacy.controllerOwner, collection: legacy.collection,
+    runtimeKeccak256: blockHash(91), predecessor: legacy.controller};
+  const next = activeActivationPin('mainnet', settings, () => release);
+  assert.deepEqual(next, {...activationPin('mainnet'), predecessor: legacy.controller, controller: address(21), controllerRuntime: blockHash(91)});
+  assert.deepEqual(activeActivationPin('sepolia', settings, assert.fail), activationPin('sepolia'));
+  assert.deepEqual(activeActivationPin('mainnet', {ETHEREUM_DMX_MAINNET_SALE_VERSION:'2',
+    ETHEREUM_DMX_MAINNET_SALE_ADDRESS: legacy.controller}, assert.fail), activationPin('mainnet'));
+  for (const changed of [{chainId: 11155111}, {controller: legacy.controller}, {controllerOwner: address(41)},
+    {collection: address(7)}, {predecessor: address(10)}, {runtimeKeccak256: blockHash(0)}, {runtimeKeccak256: legacy.runtimeKeccak256}]) {
+    assert.throws(() => activeActivationPin('mainnet', settings, () => ({...release, ...changed})));
+  }
+  assert.throws(() => activeActivationPin('mainnet', settings, () => { throw new Error('missing release'); }), /missing release/);
+  assert.throws(() => activeActivationPin('mainnet', {...settings, ETHEREUM_DMX_MAINNET_SALE_VERSION:'4'}, () => release));
+});
+
+test('V3 activation pins predecessor, initialized stock and pricing revision at one block', async () => {
+  const f = fixture(1);
+  f.pin.predecessor = legacy.controller;
+  const original = f.client.multicall;
+  const values = [legacy.controller, 461n, 7n];
+  f.client.multicall = async ({contracts}) => {
+    assert.deepEqual(contracts.slice(-3).map(c => c.functionName), ['predecessor', 'initialCount', 'pricingRevision']);
+    assert.ok(contracts.slice(-3).every(c => c.address === f.pin.controller));
+    return [...await original(), ...values];
+  };
+  const plan = await f.operation.prepare('1000000000000000');
+  assert.equal(plan.baseline.controls.pricingRevision, '7');
+  assert.equal(plan.baseline.controls.initialCount, 461);
+  values[2] = 8n;
+  await assert.rejects(f.operation.activate(), /controls changed/);
+  assert.equal(f.state.signs, 0);
+  values[1] = 0n;
+  await assert.rejects(readActivationState(f.client, f.pin), /handoff/);
+  values[0] = address(13);
+  await assert.rejects(readActivationState(f.client, f.pin), /predecessor/);
+});
+
+test('a completed V2 journal can be verified at its historical block after the current controller changes', async t => {
+  const f = fixture(1);
+  const pin = f.pin;
+  for (const [field, value] of Object.entries({contractAddress: pin.collection, admin: pin.admin, quoteSigner: pin.quoteSigner,
+    runtimeKeccak256: pin.collectionRuntime})) t.mock.property(collection.collection, field, value);
+  t.mock.property(legacy, 'controller', pin.controller);
+  t.mock.property(legacy, 'runtimeKeccak256', pin.controllerRuntime);
+  await f.operation.prepare('1000000000000000');
+  await assert.rejects(f.operation.verify({historical:true}), /completed V2/);
+  f.state.finalized = 102n;
+  const result = await f.operation.activate();
+  assert.equal(result.complete, true);
+  f.state.controller = address(99);
+  const oldCall = f.client.multicall;
+  f.client.multicall = async ({blockNumber}) => {
+    assert.equal(blockNumber, 101n);
+    return oldCall();
+  };
+  await assert.rejects(f.operation.verify(), /storefront controller changed/);
+  assert.deepEqual(await f.operation.verify({historical:true}), {...result, historical:true});
+  f.records.get('activation-complete').blockHash = blockHash(999);
+  await assert.rejects(f.operation.verify({historical:true}), /evidence changed/);
+  assert.equal(f.state.signs, 1);
+  assert.equal(f.state.waits, 1);
 });
 
 for (const chainId of [11155111, 1]) {

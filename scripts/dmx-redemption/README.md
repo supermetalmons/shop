@@ -22,7 +22,7 @@ node --import tsx scripts/dmx-redemption/fork.mjs --network sepolia
 node --import tsx scripts/dmx-redemption/fork.mjs --network mainnet
 ```
 
-The fork commands use the verified existing collections and V2 controllers at a
+The fork commands use the verified collections and configured controllers at a
 fresh finalized block. If redemption is already active, the rehearsal first pauses
 it inside the local fork. Their upstream proxy only permits reads. Activation,
 purchases, disposable signer installation and redemptions execute on loopback
@@ -176,12 +176,31 @@ original journal. Verification returns `terminal: true` with an explicit reason
 for a failed attempt, and `retryEligible` states whether the safe retry checks
 have passed. An exhausted budget requires an explicitly authorized new budget.
 
-## Stage mainnet for the public launch
+## Mainnet controller handoff and activation
 
-Mainnet stays paused during the Sepolia release. The code and metadata already
-support its configured collection. Run the mainnet fork rehearsal now. When the
-public launch is explicitly authorized, prepare a fresh bounded operation and
-activate redemption before opening new public purchases:
+Redemption stays on the original collection when ownership moves from V2 to
+V3. An active collection needs no new activation. Run these read-only checks
+to inspect the live controls and verify the original activation separately.
+
+```sh
+npm run dmx-redemption:activate -- status --network mainnet
+npm run dmx-redemption:activate -- verify --network mainnet --historical-v2
+```
+
+The status and fork commands follow the version and controller address in
+`cloud/workers/api/vars.json`. For V3, they require the matching release at
+`releases/dmx-sale-mainnet-v3/deployment.json`. The status check verifies the
+active storefront identity and finalized contract state, including the V2
+predecessor, initial stock and pricing revision. The fork also checks that
+V2 stays closed and its stock and token balance stay unchanged alongside the
+V3 discount counter.
+
+Historical verification reads the completed V2 journal under
+`.operations/dmx-redemption-mainnet-v1/` and rechecks the finalized receipt
+and contract controls at the activation block. This requires archive reads.
+
+Only if redemption is paused and reactivation is explicitly authorized,
+prepare and run a bounded operation on the active controller.
 
 ```sh
 node --import tsx scripts/dmx-redemption/activation.mjs prepare --network mainnet --maximum-fee-wei <budget>
@@ -189,8 +208,8 @@ node --import tsx scripts/dmx-redemption/activation.mjs activate --network mainn
 node --import tsx scripts/dmx-redemption/activation.mjs verify --network mainnet
 ```
 
-Mainnet uses `.operations/dmx-redemption-mainnet-v1/`, EIP-1559 fees, the existing
-administrator and the same finalized-proof requirements. The activation command
+V3 uses a separate `.operations/dmx-redemption-mainnet-v3/` journal, EIP-1559
+fees, the existing administrator and the same finalized-proof requirements. The activation command
 does not open the sale, change price, fund the allocator or enable Stripe. Verify
 activation before the separate public-opening operation changes the frozen sale
 controls. Mainnet activation and live holder redemption require their explicit

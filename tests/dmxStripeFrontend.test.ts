@@ -1445,6 +1445,29 @@ for (const pending of ['guest credentials', 'session response'] as const) {
   });
 }
 
+test('a mainnet pause before redirect preserves the created checkout on retry', async () => {
+  const f = mainnetFixture();
+  const gate = Promise.withResolvers<void>();
+  f.state.checkoutWait = gate.promise;
+  const {view, client} = f.mount(1);
+  const calls = () => f.requests.filter(request => request.path === '/api/checkout/session');
+  const refresh = () => act(async () => {await client.refetchQueries({queryKey: ['dmx-sale', 'config', 1]});});
+  await view.findByText(mintAvailabilityText('499 left'));
+  fireEvent.click(view.getByRole('button', {name: /Checkout/}));
+  await waitFor(() => assert.equal(calls().length, 1));
+  f.state.mainnetConfig.stripeCheckout!.enabled = false;
+  await refresh();
+  await act(async () => gate.resolve());
+  assert.deepEqual(redirects, []);
+  f.state.mainnetConfig.stripeCheckout!.enabled = true;
+  await refresh();
+  fireEvent.click(await view.findByRole('button', {name: /Checkout/}));
+  await waitFor(() => assert.deepEqual(redirects, [f.state.checkout.url]));
+  assert.equal(calls().length, 2);
+  assert.equal(calls()[1].headers.get(STRIPE_CHECKOUT_OPERATION_HEADER), calls()[0].headers.get(STRIPE_CHECKOUT_OPERATION_HEADER));
+  assert.equal(loadStripeCheckoutMarkers(markerStorage).length, 1);
+});
+
 for (const closedBy of ['controller', 'stripe'] as const) test(`mainnet checkout cannot start when ${closedBy} admission is closed`, async () => {
   const f = mainnetFixture();
   if (closedBy === 'controller') f.state.mainnetConfig.saleOpen = false;

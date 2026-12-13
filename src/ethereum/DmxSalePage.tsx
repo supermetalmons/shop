@@ -87,10 +87,15 @@ function DmxSaleShell(props: DmxSalePageProps) {
     (wallet.status !== 'choosing' && (saleAvailable && !actionDisabled || !checkoutDisabled)));
   const unitAmountCents = presentation?.unitAmountCents ?? config?.stripeCheckout?.unitAmountCents ?? dmxStripeNetwork(chainId).unitAmountCentsDefault;
   const label = `${quantity} ${quantity === 1 ? 'card' : 'cards'}`;
+  const offers = presentation?.offers;
+  const selection = offers?.selection?.quantity === quantity ? offers.selection : undefined;
+  const discount = selection?.discount;
+  const pendingMints = selection?.pending ?? [];
+  const smaller = offers?.smaller;
   const start = (kind: DmxSaleIntent['kind'], opener: HTMLElement | null = null) => {
     if (pending.current || (kind === 'mint' ? actionDisabled : checkoutDisabled)) return;
     setPurchaseAttention(0);
-    const intent: DmxSaleIntent = { kind, mintAction: presentation?.mintAction ?? 'mint', quantity, priceWei: unitPriceWei, unitAmountCents, config,
+    const intent: DmxSaleIntent = { kind, mintAction: presentation?.mintAction ?? 'mint', quantity, priceWei: unitPriceWei, selection, unitAmountCents, config,
       wallet: { address: wallet.address, provider: wallet.provider }, authSubject: currentDmxGuestSubject(), opener };
     if (kind === 'mint' && intent.mintAction === 'recover') recoveryOpener.current = opener;
     if (presentation) presentation.start(intent);
@@ -130,13 +135,32 @@ function DmxSaleShell(props: DmxSalePageProps) {
             attentionToken={showPurchaseAttention ? purchaseAttention : 0}
             onAttentionEnd={token => setPurchaseAttention(current => current === token ? 0 : current)}
             submitBusy={pendingIntent?.kind === 'mint' || Boolean(presentation?.actionPending || presentation?.recovering)}
-            busyLabel={presentation?.recovering ? 'Checking…' : undefined} disabled={actionDisabled} useDiscountMint={false} showQuantitySlider={false}
+            busyLabel={presentation?.recovering ? 'Checking…' : undefined} disabled={actionDisabled} useDiscountMint={Boolean(discount)} showQuantitySlider={false}
             actionLabel={presentation?.actionLabel}
             quantityLabel={label} currencyLabel="ETH" totalPriceLabel={formatEtherAmount(BigInt(unitPriceWei) * BigInt(quantity), 18)}
-            totalDiscountPriceLabel="" showPrice={presentation?.showPrice ?? ((openingQuote || Boolean(config?.controllerAddress)) && unitPriceWei !== '0')}
+            totalDiscountPriceLabel={discount ? formatEtherAmount(BigInt(discount.unitPriceWei) * BigInt(quantity), 18) : ''}
+            showPrice={presentation?.showPrice ?? ((openingQuote || Boolean(config?.controllerAddress)) && unitPriceWei !== '0')}
             stripePaymentDisplayPriceLabel={new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(unitAmountCents * quantity / 100)}
             onStripePayment={async () => start('checkout')} />}
         />
+        {offers && (offers.regular || offers.error || !selection || discount || smaller || pendingMints.length > 0 || offers.exhausted) &&
+          <div className="dmx-mint-offers" aria-live="polite">
+            {offers.regular ? <span>Regular ETH price selected</span> : offers.error
+              ? <><span>Couldn’t check your discount.</span><button type="button" disabled={disabled} onClick={offers.retry}>Retry</button></>
+              : !selection ? <span>Checking your mint discount…</span> : <>
+                <span>{selection.allowanceLeft} discounted {selection.allowanceLeft === 1 ? 'mint' : 'mints'} left for this wallet
+                  {pendingMints.length > 0 && ` · ${pendingMints.length} pending`}</span>
+                {offers.review && <>
+                  <span title={pendingMints.join('\n')}>An earlier mint could still go through. Check your wallet for {pendingMints.map(hash => hash.slice(0, 8) + '…' + hash.slice(-6)).join(', ')}.</span>
+                  <button type="button" disabled={disabled} onClick={offers.review}>I checked my wallet</button>
+                </>}
+                {smaller && <button type="button" disabled={disabled} onClick={() => setQuantity(smaller.maxQuantity)}>
+                  Select {smaller.maxQuantity} at {formatEtherAmount(BigInt(smaller.unitPriceWei), 18)} ETH each
+                </button>}
+              </>}
+            {(offers.regular || offers.error || !selection || discount || pendingMints.length > 0) &&
+              <button type="button" disabled={disabled} onClick={offers.toggle}>{offers.regular ? 'Check discount' : 'Use regular price'}</button>}
+          </div>}
       </MintPanelFrame>
     </div>
     <LazyRoute recoveryBlocked={props.recoveryBlocked}>

@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import test, { after, afterEach, type TestContext } from 'node:test';
 import { createElement } from 'react';
-import { encodeCall } from '../shared/ethereum/abi.ts';
+import { encodeAbi, encodeCall, ETHEREUM_EVENT_TOPICS } from '../shared/ethereum/abi.ts';
+import { keccak_256 } from '@noble/hashes/sha3';
+import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
+import { DMX_DISCOUNT_PATH, dmxDiscountLeaf, type DmxDiscountQuote } from '../shared/ethereum/dmxDiscounts.ts';
+import v2 from '../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 'json'};
 import { dmxSalePaths, DMX_MAINNET_COLLECTION, DMX_MAINNET_MINT_PRICE_WEI, type DmxSaleChainId, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
-import { dmxControllerScope, dmxPurchases, fetchDmxSaleConfig, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
+import { dmxBuy, dmxControllerScope, dmxEnvelopeHash, dmxPurchaseReceipt, dmxPurchases, fetchDmxSaleConfig, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
 import { hasDmxIntent } from '../src/ethereum/dmxPurchaseJournal.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
@@ -41,22 +45,29 @@ test('the sale config accepts canonical prices up to the maximum safe batch pric
   assert.equal((await read()).priceWei, '0');
 });
 
-function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleChainId = 11155111, beforeConfig?: (chainId: DmxSaleChainId) => Promise<void>) {
+function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleChainId = 11155111, beforeConfig?: (chainId: DmxSaleChainId) => Promise<void>,
+  v3?: { quote: () => unknown; paused?: boolean; tx?: unknown; receipt?: unknown; missingBlock?: string; inventory?: (expected: number[]) => number[] }) {
   installBrowserLocks(t);
   const state = {walletChain: '0xaa36a7', switches: [] as string[], priceWei: initialPrice, storefrontVisible: true, configReads: 0, estimates: 0, sent: [] as Array<{to: string; value: string; data: string; chainId: string}>,
     estimate: async () => '0x18000', send: async () => '0x' + '5'.repeat(64)};
   t.mock.method(globalThis, 'fetch', async (input: string) => {
     const url = new URL(input);
+    if (v3 && url.pathname === DMX_DISCOUNT_PATH) {
+      assert.equal(url.searchParams.get('wallet'), buyer);
+      return Response.json(v3.quote());
+    }
     const mainnet = dmxSalePaths(1);
     const chain = url.pathname === mainnet.config || url.pathname === mainnet.inventory ? 1 : 11155111;
     if (url.pathname === dmxSalePaths(chain).config) {
       state.configReads++;
       if (beforeConfig) await beforeConfig(chain);
       const sale = chain === 1 ? {...config, chainId: chain, collectionAddress: DMX_MAINNET_COLLECTION, storefrontVisible: state.storefrontVisible} : config;
-      return Response.json({...sale, priceWei: state.priceWei});
+      return Response.json({...sale, priceWei: state.priceWei, ...(v3 && {v3: true, saleOpen: !v3.paused,
+        stripeCheckout: {enabled: true, unitAmountCents: 19900}})});
     }
     assert.equal(url.pathname, dmxSalePaths(chain).inventory);
-    return Response.json({items: chain === 1 ? [{tokenId: 17}] : [], nextCursor: null, observedBlock: 30, observedBlockHash: '0x' + '4'.repeat(64)});
+    const ids = v3?.inventory?.(url.searchParams.get('expectedIds')?.split(',').map(Number) ?? []) ?? (chain === 1 ? [17] : []);
+    return Response.json({items: ids.map(tokenId => ({tokenId})), nextCursor: null, observedBlock: 30, observedBlockHash: '0x' + '4'.repeat(64)});
   });
   const wallet: EthereumWallet = {address: buyer, ready: true, status: 'connected', providerAvailability: 'available', wallets: [], error: null,
     connect() {}, chooseWallet() {}, changeAccount() {}, checkAccount() {}, selectWallet() {}, cancel() {}, disconnect() {},
@@ -67,13 +78,15 @@ function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleCha
         case 'wallet_switchEthereumChain':
           assert.ok(Array.isArray(params)); state.walletChain = (params[0] as {chainId: string}).chainId;
           state.switches.push(state.walletChain); return null;
-        case 'eth_getBlockByNumber': return {number: '0x1e', hash: '0x' + '4'.repeat(64)};
+        case 'eth_getBlockByNumber':
+          if (v3?.missingBlock && Array.isArray(params) && params[0] === v3.missingBlock) return null;
+          return {number: '0x1e', hash: '0x' + '4'.repeat(64)};
         case 'eth_getTransactionCount': return '0x1';
         case 'eth_estimateGas': state.estimates++; return state.estimate();
         case 'eth_sendTransaction':
           assert.ok(Array.isArray(params)); state.sent.push(params[0] as {to: string; value: string; data: string; chainId: string}); return state.send();
-        case 'eth_getTransactionByHash':
-        case 'eth_getTransactionReceipt': return null;
+        case 'eth_getTransactionByHash': return typeof v3?.tx === 'function' && Array.isArray(params) ? v3.tx(params[0]) : v3?.tx ?? null;
+        case 'eth_getTransactionReceipt': return v3?.receipt ?? null;
         default: throw new Error('Unexpected wallet request ' + method);
       }
     }}};
@@ -323,5 +336,367 @@ test('an unsent mainnet request is reviewed on the correct network with the save
   await waitFor(() => assert.equal(window.localStorage.getItem(mainnetKey), null));
   assert.equal(window.localStorage.getItem(sepoliaKey), JSON.stringify(intent));
   assert.deepEqual(state.switches, ['0x1', '0x1']);
+  assert.equal(state.sent.length, 0);
+});
+
+function walletQuote(): DmxDiscountQuote {
+  const offer = (tierId: number, maxQuantity: number, unitPriceWei: string) => ({
+    tierId, maxQuantity, tierRemaining: maxQuantity, unitPriceWei, root: dmxDiscountLeaf(1, controller, tierId, buyer), proof: [],
+  });
+  return { chainId: 1, controllerAddress: controller, wallet: buyer, blockNumber: 30, blockHash: '0x' + '4'.repeat(64),
+    revision: '7', allowance: 4, used: 1,
+    remaining: 499, globalRemaining: 12, priceWei: DMX_MAINNET_MINT_PRICE_WEI,
+    offers: [offer(0, 1, '65000000000000000'), offer(3, 3, '90000000000000000')] };
+}
+
+test('V3 picks the cheapest whole order, suggests a smaller order and saves the exact discounted purchase', async t => {
+  const {view, state, mint} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1, undefined, {quote: walletQuote});
+  await view.findByText('3 discounted mints left for this wallet');
+  assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH.*0\.13 ETH/);
+  fireEvent.change(view.getByRole('slider'), {target: {value: '2'}});
+  await waitFor(() => assert.match(mint().getAttribute('aria-label')!, /0\.18 ETH.*0\.26 ETH/));
+  assert.ok(view.getByRole('button', {name: /Checkout.*398/}));
+  fireEvent.click(view.getByRole('button', {name: /Select 1 at 0.065 ETH/}));
+  await waitFor(() => assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/));
+  fireEvent.click(mint());
+  await waitFor(() => assert.equal(state.sent.length, 1));
+  const data = encodeCall('buyDiscounted(uint256,uint256,uint256,bytes32[])', ['uint256','uint256','uint256','bytes32[]'], [1, 0, '7', []]);
+  assert.equal(state.sent[0].data, data);
+  assert.equal(BigInt(state.sent[0].value), 65_000_000_000_000_000n);
+  const [row] = dmxPurchases(mainnetScope);
+  assert.equal(row.transaction?.data, data);
+  assert.equal(row.transaction?.value, state.sent[0].value);
+  assert.equal(row.discount?.revision, '7');
+  assert.equal(row.discount?.tierId, 0);
+});
+
+test('V3 requires review after a tier change during gas estimation', async t => {
+  const quote = walletQuote();
+  const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote});
+  await view.findByText('3 discounted mints left for this wallet');
+  state.estimate = async () => { quote.revision = '8'; quote.offers.shift(); return '0x10000'; };
+  fireEvent.click(mint());
+  await waitFor(() => assert.match(notices.at(-1) ?? '', /offer changed/i));
+  assert.equal(state.sent.length, 0);
+  assert.equal(hasDmxIntent(mainnetScope), false);
+  await waitFor(() => assert.match(mint().getAttribute('aria-label')!, /0\.09 ETH/));
+});
+
+test('V3 invalid proof is retryable and only an explicit choice sends a regular purchase', async t => {
+  const quote = walletQuote();
+  const root = quote.offers[0].root;
+  quote.offers[0].root = quote.offers[1].root;
+  const {view, state, mint} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote});
+  await view.findByText('Couldn’t check your discount.');
+  assert.ok(mint().disabled);
+  assert.equal(view.getByRole('button', {name: /Checkout.*199/}).hasAttribute('disabled'), false);
+  quote.offers[0].root = root;
+  fireEvent.click(view.getByRole('button', {name: 'Retry'}));
+  await view.findByText('3 discounted mints left for this wallet');
+  fireEvent.click(view.getByRole('button', {name: 'Use regular price'}));
+  await view.findByText('Regular ETH price selected');
+  fireEvent.click(mint());
+  await waitFor(() => assert.equal(state.sent.length, 1));
+  assert.equal(state.sent[0].data, encodeCall('buy(uint256)', ['uint256'], [1]));
+  assert.equal(BigInt(state.sent[0].value), BigInt(quote.priceWei));
+});
+
+test('V3 rechecks the public price after estimating an explicit regular mint', async t => {
+  const {view, state, mint, notices} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1, undefined, {quote: walletQuote});
+  await view.findByText('3 discounted mints left for this wallet');
+  fireEvent.click(view.getByRole('button', {name: 'Use regular price'}));
+  state.estimate = async () => { state.priceWei = '150000000000000000'; return '0x10000'; };
+  fireEvent.click(mint());
+  await waitFor(() => assert.match(notices.at(-1) ?? '', /price changed/i));
+  assert.equal(state.sent.length, 0);
+  assert.equal(hasDmxIntent(mainnetScope), false);
+});
+
+test('V3 shows the quoted allowance and price independently of local pending mints', async t => {
+  const quote = walletQuote();
+  const hash = '0x' + '4'.repeat(64);
+  const row = {hash, submittedAt: Date.now(), quantity: 1, cardIds: [] as number[], settled: false,
+    discount: {tierId: 0, revision: quote.revision, proof: [], unitPriceWei: quote.offers[0].unitPriceWei}};
+  saveDmxPurchase(mainnetScope, hash, row);
+  const {view, mint} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote});
+  await view.findByText(/3 discounted mints left for this wallet.*1 pending/);
+  assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/);
+  await act(async () => saveDmxPurchase(mainnetScope, hash, {...row, discount: {...row.discount, tierId: 3, unitPriceWei: quote.offers[1].unitPriceWei}}));
+  await view.findByText(/3 discounted mints left for this wallet.*1 pending/);
+  await waitFor(() => assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/));
+  await act(async () => saveDmxPurchase(mainnetScope, hash, {...row, cardIds: [17], blockNumber: 30,
+    blockHash: '0x' + '4'.repeat(64), settled: true}));
+  await view.findByText('3 discounted mints left for this wallet');
+  assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/);
+});
+
+function pendingDiscount() {
+  const quote = walletQuote();
+  const sale: DmxSaleConfig = {...config, chainId: 1, v3: true, collectionAddress: DMX_MAINNET_COLLECTION, priceWei: quote.priceWei};
+  const discount = {tierId: 0, revision: quote.revision, proof: [], unitPriceWei: quote.offers[0].unitPriceWei};
+  const transaction = dmxBuy(sale, 1, discount);
+  const row = {hash: '0x' + '3'.repeat(64), submittedAt: Date.now(), quantity: 1, cardIds: [], settled: false,
+    discount, transaction, unitPriceWei: discount.unitPriceWei};
+  return {quote, sale, row};
+}
+
+for (const reason of ['old revision', 'insufficient tier capacity', 'sold out tier']) test(`V3 ignores an unfillable pending mint with ${reason}`, async t => {
+  const {quote, sale, row} = pendingDiscount();
+  if (reason === 'old revision') quote.revision = '8';
+  if (reason === 'sold out tier') quote.offers.shift();
+  const quantity = reason === 'insufficient tier capacity' ? 2 : 1;
+  const saved = {...row, quantity, failed: false, transaction: dmxBuy(sale, quantity, row.discount)};
+  saveDmxPurchase(mainnetScope, row.hash, saved);
+  const {view, state, mint} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote});
+  await view.findByText('3 discounted mints left for this wallet');
+  fireEvent.click(mint());
+  await waitFor(() => assert.equal(state.sent.length, 1));
+  assert.equal(BigInt(state.sent[0].value), BigInt(quote.offers[0].unitPriceWei));
+  assert.deepEqual(dmxPurchases(mainnetScope).find(p => p.hash === row.hash), saved);
+});
+
+for (const [conflict, nonces] of [
+  ['two pending mints for one tier slot', ['0x1', '0x2']],
+  ['a pending hash with an already consumed nonce', ['0x0']],
+] as const) {
+  test(`V3 requires review and never raises the quoted price for ${conflict}`, async t => {
+    const {quote, row} = pendingDiscount();
+    quote.allowance = 2;
+    quote.used = 2 - nonces.length;
+    quote.offers[1].maxQuantity = quote.allowance - quote.used;
+    const hashes = [row.hash, '0x' + '6'.repeat(64)].slice(0, nonces.length);
+    for (const hash of hashes) saveDmxPurchase(mainnetScope, hash, {...row, hash});
+    const tx = (hash: string) => ({hash, chainId: '0x1', from: buyer, to: controller,
+      input: row.transaction.data, value: row.transaction.value, nonce: nonces[hashes.indexOf(hash)],
+      blockNumber: null, blockHash: null});
+    const {view, state, mint} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote, tx});
+    await view.findByText(new RegExp(hashes.length + ' pending'));
+    assert.match(mint().getAttribute('aria-label') ?? '', /0\.065 ETH/);
+    fireEvent.click(mint());
+    const review = await view.findByRole('button', {name: 'I checked my wallet'});
+    assert.ok(mint().disabled);
+    assert.equal(state.sent.length, 0);
+    assert.equal(state.estimates, 0);
+    assert.ok(view.getByText(/An earlier mint could still go through/));
+    fireEvent.click(review);
+    fireEvent.click(mint());
+    await waitFor(() => assert.equal(state.sent.length, 1));
+    assert.equal(state.sent[0].data, row.transaction.data);
+    assert.equal(state.sent[0].value, row.transaction.value);
+  });
+}
+
+for (const mismatch of ['wallet behind', 'different hash', 'receipt ahead']) test(`V3 blocks a higher price on inconsistent blocks (${mismatch})`, async t => {
+  const {quote, row} = pendingDiscount();
+  quote.allowance = 2;
+  quote.offers.pop();
+  if (mismatch === 'wallet behind') quote.blockNumber = 31;
+  if (mismatch === 'different hash') quote.blockHash = '0x' + 'a'.repeat(64);
+  const saved = mismatch === 'receipt ahead' ? {blockNumber: 31, blockHash: '0x' + 'a'.repeat(64), cardIds: [23]} : {};
+  saveDmxPurchase(mainnetScope, row.hash, {...row, ...saved});
+  const tx = mismatch === 'receipt ahead' ? null : {hash: row.hash, chainId: '0x1', from: buyer, to: controller,
+    input: row.transaction.data, value: row.transaction.value, nonce: '0x1', blockNumber: null, blockHash: null};
+  const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote, tx, missingBlock: '0x1f'});
+  await view.findByText(/1 pending/);
+  fireEvent.click(mint());
+  await waitFor(() => assert.match(notices.at(-1) ?? '', /verify your previous mint/i));
+  assert.equal(state.estimates, 0);
+  assert.equal(state.sent.length, 0);
+});
+
+test('V3 reviews a dropped hash when only a smaller order qualifies and keeps the review on selection', async t => {
+  const {quote, row} = pendingDiscount();
+  quote.allowance = 1;
+  quote.used = 0;
+  quote.offers.pop();
+  saveDmxPurchase(mainnetScope, row.hash, row);
+  const {view, state, mint} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote});
+  await view.findByText(/1 pending/);
+  fireEvent.change(view.getByRole('slider'), {target: {value: '2'}});
+  fireEvent.click(mint());
+  fireEvent.click(await view.findByRole('button', {name: 'I checked my wallet'}));
+  assert.equal(state.estimates, 0);
+  assert.equal(state.sent.length, 0);
+  fireEvent.click(await view.findByRole('button', {name: /Select 1 at 0.065 ETH/}));
+  await waitFor(() => assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/));
+  fireEvent.click(mint());
+  await waitFor(() => assert.equal(state.sent.length, 1));
+  assert.equal(BigInt(state.sent[0].value), BigInt(row.unitPriceWei));
+  assert.ok(dmxPurchases(mainnetScope).some(p => p.hash === row.hash && !p.settled));
+});
+
+for (const visible of [false, true]) test(`V3 reviews a dropped hash and rechecks it before signing (visible again: ${visible})`, async t => {
+  const {quote, row} = pendingDiscount();
+  if (!visible) {
+    quote.allowance = 2;
+    quote.offers.pop();
+  }
+  row.submittedAt -= 45 * 24 * 3_600_000;
+  saveDmxPurchase(mainnetScope, row.hash, row);
+  const provider = {quote: () => quote, tx: null as unknown};
+  const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, provider);
+  await view.findByText(/1 pending/);
+  fireEvent.click(mint());
+  const review = await view.findByRole('button', {name: 'I checked my wallet'});
+  assert.ok(view.getByText(/An earlier mint could still go through/));
+  assert.equal(state.sent.length, 0);
+  assert.equal(state.estimates, 0);
+  fireEvent.click(review);
+  await waitFor(() => assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/));
+  if (visible) state.estimate = async () => {
+    provider.tx = {hash: row.hash, from: buyer, to: controller, input: row.transaction.data, value: row.transaction.value, nonce: '0x1'};
+    return '0x10000';
+  };
+  fireEvent.click(mint());
+  if (visible) {
+    await waitFor(() => assert.match(notices.at(-1) ?? '', /offer changed/i));
+    assert.equal(state.sent.length, 0);
+    assert.equal(hasDmxIntent(mainnetScope), false);
+  } else {
+    await waitFor(() => assert.equal(state.sent.length, 1));
+    assert.equal(BigInt(state.sent[0].value), BigInt(row.unitPriceWei));
+  }
+  assert.ok(dmxPurchases(mainnetScope).find(p => p.hash === row.hash && !p.settled));
+});
+
+for (const fallback of ['regular', 'higher tier', 'unverified block']) test(`V3 checks receipts after switching networks (${fallback})`, async t => {
+  const {quote, row} = pendingDiscount();
+  quote.remaining = 498;
+  if (fallback === 'regular') {
+    quote.allowance = 2;
+    quote.offers.pop();
+  }
+  saveDmxPurchase(mainnetScope, row.hash, row);
+  const wallet = encodeAbi(['address'], [buyer]);
+  const topic = (signature: string) => '0x' + bytesToHex(keccak_256(utf8ToBytes(signature)));
+  const data = encodeAbi(['uint256[]'], [[17]]);
+  const receipt = {transactionHash: row.hash, blockNumber: '0x1e', blockHash: '0x' + '4'.repeat(64), status: '0x1', logs: [
+    {address: DMX_MAINNET_COLLECTION, topics: [ETHEREUM_EVENT_TOPICS.Transfer, encodeAbi(['address'], [controller]), wallet,
+      encodeAbi(['uint256'], [17])], data: '0x'},
+    {address: controller, topics: [topic('CardsPurchased(address,uint256[])'), wallet], data},
+    {address: controller, topics: [topic('DiscountApplied(address,uint256,uint256,uint256,uint256,bytes32)'), wallet],
+      data: encodeAbi(['uint256', 'uint256', 'uint256', 'uint256', 'bytes32'],
+        [0, quote.revision, 1, row.unitPriceWei, '0x' + bytesToHex(keccak_256(hexToBytes(data.slice(2))))])},
+  ]};
+  const tx = {hash: row.hash, from: buyer, to: controller, input: row.transaction.data, value: row.transaction.value, nonce: '0x1', chainId: '0x1'};
+  const missingBlock = fallback === 'unverified block' ? '0x1d' : undefined;
+  if (missingBlock) receipt.blockNumber = missingBlock;
+  const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote, tx, receipt, missingBlock});
+  await view.findByText(/1 pending/);
+  assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/);
+  fireEvent.click(mint());
+  if (missingBlock) {
+    await waitFor(() => assert.match(notices.at(-1) ?? '', /verify your previous mint/i));
+    assert.equal(state.sent.length, 0);
+    assert.equal(hasDmxIntent(mainnetScope), false);
+    assert.equal(view.queryByRole('button', {name: 'I checked my wallet'}), null);
+    return;
+  }
+  await waitFor(() => assert.match(notices.at(-1) ?? '', /offer changed/i));
+  assert.deepEqual(state.switches, ['0x1']);
+  assert.equal(state.sent.length, 0);
+  assert.equal(hasDmxIntent(mainnetScope), false);
+  assert.deepEqual(dmxPurchases(mainnetScope)[0].cardIds, [17]);
+  await waitFor(() => assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/));
+});
+
+test('V3 releases a pending discount after a finalized same-nonce wallet cancellation', async t => {
+  const {quote, sale, row} = pendingDiscount();
+  const hash = '0x' + '6'.repeat(64);
+  const blockHash = '0x' + '4'.repeat(64);
+  const purchase = {...row, sender: buyer, nonce: '0x1', submissionBlock: 29,
+    envelopeHash: dmxEnvelopeHash(controller, row.transaction.data, row.transaction.value)};
+  const result = await dmxPurchaseReceipt({request: async ({method, params}) => {
+    const args = Array.isArray(params) ? params : [];
+    switch (method) {
+      case 'eth_chainId': return '0x1';
+      case 'eth_getTransactionCount': return Number(args[1]) >= 30 ? '0x2' : '0x1';
+      case 'eth_getTransactionReceipt': return args[0] === hash
+        ? {transactionHash: hash, blockNumber: '0x1e', blockHash, status: '0x1', logs: []} : null;
+      case 'eth_getBlockByNumber': return {number: '0x1e', hash: blockHash, transactions: [
+        {hash, from: buyer, to: buyer, nonce: purchase.nonce, input: '0x', value: '0x0'}]};
+      default: throw new Error(method);
+    }
+  }}, sale, buyer, purchase);
+  assert.equal(result?.settled, true);
+  saveDmxPurchase(mainnetScope, row.hash, {...purchase, ...result});
+  const {view, mint} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote});
+  await view.findByText('3 discounted mints left for this wallet');
+  assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/);
+});
+
+test('V3 never sends the first-paint regular quote before the buyer reviews their offer', async t => {
+  const gate = Promise.withResolvers<void>();
+  const {view, mint, state, notices} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1, () => gate.promise, {quote: walletQuote});
+  fireEvent.click(mint());
+  await act(async () => gate.resolve());
+  await view.findByText('3 discounted mints left for this wallet');
+  await waitFor(() => assert.match(notices.at(-1) ?? '', /Review the price/));
+  assert.equal(state.sent.length, 0);
+  assert.equal(state.estimates, 0);
+});
+
+test('V3 verifies cached V2 holdings and receipt checks once and keeps only cards still owned', async t => {
+  const scope = mainnetScope.replace(controller, v2.controller);
+  const cached = {ids: [63, 64], observedBlock: 29, receiptCheck: {ids: [64, 65], block: 29}};
+  window.localStorage.setItem('ethereum111k:' + scope + ':owned', JSON.stringify(cached));
+  const checks: number[][] = [];
+  const {view, client} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1, undefined, {quote: walletQuote, inventory: expected => {
+    checks.push(expected);
+    return expected.filter(id => id !== 64);
+  }});
+  await view.findByRole('img', {name: 'Card #63'});
+  assert.ok(view.getByRole('img', {name: 'Card #65'}));
+  assert.equal(view.queryByRole('img', {name: 'Card #64'}), null);
+  await act(async () => { await client.refetchQueries({queryKey: ['dmx-sale', 'inventory', mainnetScope]}); });
+  assert.deepEqual(checks, [[63, 64, 65], [63, 65]]);
+});
+
+test('a paused V3 sale still recovers an earlier V2 intent and displays the shared collection inventory', async t => {
+  const scope = mainnetScope.replace(controller, v2.controller);
+  const intent = {id: 'older', quantity: 2, unitPriceWei: '120000000000000000', submittedAt: Date.now(), firstBlock: 30, nonceFloor: '0x1'};
+  window.localStorage.setItem('ethereum111k:' + scope + ':purchase:wallet-intent', JSON.stringify(intent));
+  const {view, state} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1, undefined, {quote: walletQuote, paused: true});
+  await view.findByText('Minting is paused');
+  assert.ok(await view.findByRole('img', {name: 'Card #17'}));
+  fireEvent.click(await view.findByRole('button', {name: /Check previous mint/i}));
+  assert.match(view.getByRole('dialog').textContent!, /Ethereum mainnet.*0\.24 ETH/);
+  fireEvent.change(await view.findByRole('combobox', {name: 'What happened?'}), {target: {value: 'unsent'}});
+  fireEvent.click(view.getByRole('button', {name: 'Review request'}));
+  fireEvent.click(await view.findByRole('button', {name: 'Clear unsent request'}));
+  await waitFor(() => assert.equal(hasDmxIntent(scope), false));
+  assert.equal(state.sent.length, 0);
+});
+
+test('a paid V2 mint under the paused V3 storefront matches its own contract and original amount only', async t => {
+  const scope = mainnetScope.replace(controller, v2.controller);
+  const hash = '0x' + '5'.repeat(64);
+  const unitPriceWei = '120000000000000000';
+  const data = encodeCall('buy(uint256)', ['uint256'], [1]);
+  const value = '0x' + BigInt(unitPriceWei).toString(16);
+  const intent = {id: 'v2-purchase', quantity: 1, unitPriceWei, submittedAt: Date.now(), firstBlock: 20, nonceFloor: '0x1',
+    transaction: {chainId: 1, to: v2.controller, data, value}};
+  window.localStorage.setItem('ethereum111k:' + scope + ':purchase:wallet-intent', JSON.stringify(intent));
+  const wallet = encodeAbi(['address'], [buyer]);
+  const receipt = {transactionHash: hash, blockNumber: '0x1e', blockHash: '0x' + '4'.repeat(64), status:'0x1', logs: [
+    {address: DMX_MAINNET_COLLECTION, topics: [ETHEREUM_EVENT_TOPICS.Transfer, encodeAbi(['address'], [controller]), wallet,
+      encodeAbi(['uint256'], [17])], data:'0x'},
+    {address: controller, topics: ['0x' + bytesToHex(keccak_256(utf8ToBytes('CardsPurchased(address,uint256[])'))), wallet],
+      data: encodeAbi(['uint256[]'], [[17]])},
+  ]};
+  const tx = {hash, from: buyer, to: controller, input: data, value, nonce:'0x1', chainId:'0x1'};
+  const {view, state} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1, undefined, {quote: walletQuote, paused: true, receipt, tx});
+  fireEvent.click(await view.findByRole('button', {name: /Check previous mint/i}));
+  fireEvent.change(view.getByLabelText('Transaction hash'), {target: {value: hash}});
+  fireEvent.click(view.getByRole('button', {name: 'Check payment'}));
+  await view.findByText(/does not match the saved purchase/);
+  assert.equal(hasDmxIntent(scope), true);
+  tx.to = v2.controller;
+  receipt.logs[0].topics[1] = encodeAbi(['address'], [v2.controller]);
+  receipt.logs[1].address = v2.controller;
+  fireEvent.click(view.getByRole('button', {name: 'Check payment'}));
+  await waitFor(() => assert.deepEqual(dmxPurchases(scope)[0]?.cardIds, [17]));
+  assert.equal(dmxPurchases(scope)[0].unitPriceWei, unitPriceWei);
+  assert.deepEqual(dmxPurchases(mainnetScope), []);
   assert.equal(state.sent.length, 0);
 });

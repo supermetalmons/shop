@@ -13,15 +13,17 @@ import {dmxRedemptionDigest} from '../../shared/ethereum/tarotCrypto.ts';
 import {dmxRedemptionReceiptTokenId, encodeDmxRedeem} from '../../shared/ethereum/dmx.ts';
 import {root} from '../dmx-sale/controller-build.mjs';
 import {dispatchMainnetV2ForkRead, localForkRpc, mainnetV2ForkReadsOnly} from '../dmx-sale/mainnet-v2-fork.mjs';
-import {activationAbi, activationData, activationPin, activationProvider, readActivationState} from './activation.mjs';
+import {activationAbi, activationData, activeActivationPin, activationProvider, readActivationState} from './activation.mjs';
 
 const tokenAbi = parseAbi([
-  'function ownerOf(uint256) view returns(address)', 'function usedRedemptionOrders(uint256) view returns(bool)',
+  'function ownerOf(uint256) view returns(address)', 'function balanceOf(address) view returns(uint256)',
+  'function usedRedemptionOrders(uint256) view returns(bool)',
   'function redeemedByOrder(uint256) view returns(uint256)',
   'function getRedemption(uint256) view returns(address wallet,address recipient,uint256[] inputCardIds,uint256[] outputCardIds)',
   'event CardsRedeemed(uint256 indexed orderId,address indexed wallet,address indexed recipient,uint256 fee,uint256[] inputCardIds,uint256[] outputCardIds,uint256[] receiptIds,uint256 configId)',
 ]);
 const saleAbi = parseAbi(['function buy(uint256) payable', 'function setSaleOpen(bool)', 'function setQuoteSigner(address)',
+  'function remaining() view returns(uint256)', 'function totalDiscountedMints() view returns(uint256)',
   'event CardsPurchased(address indexed buyer,uint256[] cardIds)']);
 const holder = `0x${'a11ce'.padStart(40, '0')}`;
 
@@ -78,12 +80,25 @@ export async function ensureForkRedemptionsPaused(anvil, pin, redemptionsPaused)
   return true;
 }
 
+export async function checkV3ForkContinuity(pin, view) {
+  if (!pin.predecessor) return;
+  const [open, previousStock, custody, discounted] = await Promise.all([
+    view(pin.predecessor, activationAbi, 'saleOpen'), view(pin.predecessor, saleAbi, 'remaining'),
+    view(pin.collection, tokenAbi, 'balanceOf', [pin.predecessor]),
+    view(pin.controller, saleAbi, 'totalDiscountedMints'),
+  ]);
+  assert.equal(open, false, 'The V2 sale must remain closed');
+  return {previousStock: Number(previousStock), custody: Number(custody), discounted: Number(discounted)};
+}
+
 async function rehearseRedemption(anvil, pin) {
   const rpc = localForkRpc(anvil);
   const client = createPublicClient({chain: pin.chainId === 1 ? mainnet : sepolia,
     transport: http(anvil.rpcUrl, {timeout: 30_000, retryCount: 0})});
   const before = await readActivationState(client, pin);
   const view = (address, abi, functionName, args = []) => client.readContract({address, abi, functionName, args});
+  const continuity = await checkV3ForkContinuity(pin, view);
+  if (continuity) assert.equal(continuity.previousStock, before.controls.initialCount, 'Historical V2 stock changed');
   const calldata = (abi, functionName, args = []) => encodeFunctionData({abi, functionName, args});
   for (const address of [pin.admin, holder]) {
     await rpc('anvil_impersonateAccount', [address]);
@@ -137,10 +152,12 @@ async function rehearseRedemption(anvil, pin) {
   const after = await readActivationState(client, pin);
   assert.equal(after.redemptionsPaused, false);
   assert.deepEqual(after.controls, before.controls);
+  assert.deepEqual(await checkV3ForkContinuity(pin, view), continuity, 'V2 custody, stock or discount counters changed');
   const pausedCall = await rpc('eth_call', [{to: pin.collection,
     data: encodeFunctionData({abi: activationAbi, functionName: 'redemptionsPaused'})}, 'latest']);
   assert.equal(decodeFunctionResult({abi: activationAbi, functionName: 'redemptionsPaused', data: pausedCall}), false);
   return {chainId: pin.chainId, collection: pin.collection, controller: pin.controller,
+    ...(continuity && {predecessor: pin.predecessor, previousCustodyPreserved: true, discountUsagePreserved: true}),
     originalSaleOpen: before.controls.saleOpen, originalRedemptionsPaused: before.redemptionsPaused, localPauseApplied,
     saleStatePreserved: true, ownerOnlyActivationVerified: true,
     pausedRedemptionRejected: true, wrongHolderRejected: true, replayRejected: true,
@@ -151,7 +168,7 @@ async function rehearseRedemption(anvil, pin) {
 }
 
 async function runRedemptionFork(network) {
-  const pin = activationPin(network);
+  const pin = activeActivationPin(network);
   const provider = activationProvider(network);
   assert.equal(await provider.getChainId(), pin.chainId);
   const anchor = await provider.getBlock({blockTag: 'finalized'});
@@ -163,6 +180,7 @@ async function runRedemptionFork(network) {
     await assert.rejects(guarded.request({method: 'eth_sendTransaction', params: [{}]}));
     anvil = await startAnvil({chainId: pin.chainId, hardfork: 'osaka', enableTxGasLimit: true, rpcTimeoutMs: 30_000});
     await localForkRpc(anvil)('anvil_reset', [{forking: {jsonRpcUrl: proxy.rpcUrl, blockNumber: Number(anchor.number)}}]);
+    assert.equal((await localForkRpc(anvil)('eth_getBlockByNumber', [toHex(anchor.number), false])).hash, anchor.hash);
     const rehearsal = await rehearseRedemption(anvil, pin);
     assert.equal((await provider.getBlock({blockNumber: anchor.number})).hash, anchor.hash);
     const evidence = {checkedAt: new Date().toISOString(), mode: `local-anvil-dmx-redemption-${network}`,

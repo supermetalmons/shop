@@ -152,6 +152,15 @@ async function fixture(t: TestContext, chainId: 1 | 11155111 = 11155111, address
   return { ...commerce, env, state, context, request, load, order, repository, providerFetch, network, call, prepare };
 }
 
+test('mainnet redemption remains bound to the collection when sale version settings are inconsistent', async t => {
+  const f = await fixture(t, 1);
+  f.env.ETHEREUM_DMX_MAINNET_SALE_ADDRESS = '0x' + '22'.repeat(20);
+  f.env.ETHEREUM_DMX_MAINNET_SALE_VERSION = '2';
+  assert.equal(f.context().config.contractAddress, f.network.collectionAddress);
+  f.env.ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS = f.env.ETHEREUM_DMX_MAINNET_SALE_ADDRESS;
+  assert.throws(f.context, /collection does not match/);
+});
+
 for (const chainId of [11155111, 1] as const) {
   test(`DMX ${chainId} cannot prepare with an address saved for the same wallet on another network`, async t => {
     const f = await fixture(t, chainId, chainId === 1 ? 11155111 : 1);

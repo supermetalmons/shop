@@ -1,15 +1,14 @@
 import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { ethereumHexQuantity, normalizeEthereumAddress } from '../../shared/ethereum/protocol';
 import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
-import { dmxEnvelopeHash, dmxPurchaseTransaction, verifyDmxNoDelivery } from './dmxSale';
+import { dmxEnvelopeHash, dmxPurchaseTransaction, verifyDmxNoDelivery, type DmxPurchaseQuote } from './dmxSale';
 import { afterDmxSubmission, type DmxSubmissionAnchor } from './dmxSubmissionAnchor';
 import { ethereumTransactionMatchesIntent, readTransaction } from './recovery';
-import type { EthereumTransaction } from './wallet';
 
 const hashPattern = /^0x[0-9a-f]{64}$/i;
 
 export async function dmxCancellation(provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
-  intent: DmxSubmissionAnchor & {quantity: number; unitPriceWei?: string; transaction?: EthereumTransaction},
+  intent: DmxSubmissionAnchor & DmxPurchaseQuote,
   cancellationHash: string, originalHash?: string) {
   const cancel = cancellationHash.toLowerCase();
   const original = originalHash?.toLowerCase();
@@ -30,7 +29,7 @@ export async function dmxCancellation(provider: EIP1193Provider, config: DmxSale
     'type' in receipt && !['0x0', '0x1', '0x2', '0x3'].includes(String(receipt.type))) {
     throw new Error('Could not verify a successful wallet cancellation.');
   }
-  const proof = await verifyDmxNoDelivery(provider, config, buyer, intent.quantity, cancel, receipt);
+  const proof = await verifyDmxNoDelivery(provider, config, buyer, intent, cancel, receipt);
   if (!proof?.settled || proof.blockNumber === undefined || !proof.blockHash ||
     !await afterDmxSubmission(provider, intent, {blockNumber: proof.blockNumber, blockHash: proof.blockHash, settled: true,
       sender: buyer, buyer, nonce: tx.nonce})) {
@@ -57,6 +56,6 @@ export async function dmxCancellation(provider: EIP1193Provider, config: DmxSale
       throw new Error('Your wallet still has pending or unverified transactions. Supply the original purchase hash or wait before acknowledging this cancellation.');
     }
   }
-  return {hash: cancel, original, verifiedOriginal: purchase?.hash, match: {quantities: [intent.quantity], proof,
+  return {hash: cancel, original, verifiedOriginal: purchase?.hash, match: {quantities: [intent.quantity], proof, purchase, receipt,
     identity: {sender: buyer, nonce: tx.nonce, envelopeHash: dmxEnvelopeHash(tx.to, tx.data, tx.value)}}};
 }

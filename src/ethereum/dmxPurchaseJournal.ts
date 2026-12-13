@@ -1,14 +1,14 @@
 import { DMX_SALE_MAX_QUANTITY, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { resolveTarotConfig } from '../../shared/ethereum/tarot';
 import { dmxControllerScope, dmxOwnsPayment, dmxPurchases, dmxSavedUnitPrice, persistDmxReceipt,
-  type DmxPurchase, type DmxPaymentIdentity } from './dmxSale';
+  type DmxPurchase, type DmxPurchaseQuote, type DmxPaymentIdentity } from './dmxSale';
 import { readEthereumStorage, runEthereumOperation, subscribeEthereumStorage, withDmxJournalLock, writeEthereumStorage } from './state';
 import type { DmxSubmissionAnchor } from './dmxSubmissionAnchor';
 import { abortableEthereumOperation } from './operationReconciliation';
-import { ethereumOperation, type EthereumTransaction, type EthereumWalletSnapshot } from './wallet';
+import { ethereumOperation, type EthereumWalletSnapshot } from './wallet';
 
-export type WalletIntent = DmxSubmissionAnchor & {
-  id: string; submittedAt: number; quantity: number; firstBlock: number; nonceFloor: string; unitPriceWei?: string; transaction?: EthereumTransaction;
+export type WalletIntent = DmxSubmissionAnchor & DmxPurchaseQuote & {
+  id: string; submittedAt: number; firstBlock: number; nonceFloor: string;
   earlierPayments?: Record<string, string>;
   earlierEventBlocks?: Record<string, string>;
   walletHash?: string;
@@ -56,6 +56,7 @@ export function bindIntent(scope: string, intent: WalletIntent, hash: string, bu
   if (!history.some(p => p.requestId === intent.id)) {
     const delivery = identity?.delivery;
     const purchase: DmxPurchase = { hash, quantity: intent.quantity, unitPriceWei: dmxSavedUnitPrice(intent), submittedAt: intent.submittedAt,
+      ...(intent.transaction && {transaction: intent.transaction}), ...(intent.discount && {discount: intent.discount}),
       cardIds: delivery ? delivery.groups[delivery.ordinal - 1] : [], settled: !!delivery,
       requestId: intent.id, submissionBlock: intent.firstBlock, submissionBlockHash: intent.firstBlockHash, submissionNonceFloor: intent.nonceFloor,
       ...(intent.walletHash && intent.walletHash !== hash ? {walletHash: intent.walletHash} : {}),

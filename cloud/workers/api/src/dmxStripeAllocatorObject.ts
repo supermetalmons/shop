@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { dmxStripeAllocatorName, validateDmxAllocationInput, type DmxStripeAllocationInput } from './dmxStripeAllocation.js';
 import type { DmxStripeChainId } from '../../../../shared/ethereum/dmxStripe.js';
-import { createDmxAllocationChain, DmxAllocationAdmissionError, type DmxCheckoutReadiness, type DmxCheckoutReadinessInput } from './dmxStripeAllocationChain.js';
+import { createDmxAllocationChain, DmxAllocationAdmissionError, validateV3Funding, type DmxCheckoutReadiness, type DmxCheckoutReadinessInput } from './dmxStripeAllocationChain.js';
 import { DmxStripeAllocationStore } from './dmxStripeAllocationStore.js';
 import { DmxStripeAllocator, dmxAllocationNonceReady } from './dmxStripeAllocator.js';
 
@@ -37,6 +37,27 @@ export class DmxStripeAllocatorObject extends DurableObject<Env> {
   }
 
   async outstandingFeeWei(): Promise<string> { return this.store.outstandingFeeWei(); }
+
+  async drainSnapshot() {
+    if (this.chainId !== 1) throw new Error('Expected the mainnet DMX allocator.');
+    return this.store.drainSnapshot(this.chain.address());
+  }
+
+  async reserveV3Funding(input: {rawTransaction: string}) {
+    if (this.chainId !== 1) throw new Error('Expected the mainnet DMX allocator.');
+    const address = this.chain.address();
+    const {hash, nonce, requiredBalance} = await validateV3Funding(input?.rawTransaction, address);
+    if (!this.store.fundingReserved(hash, nonce)) {
+      try {
+        await this.chain.checkV3Funding(nonce, requiredBalance);
+      } catch (error) {
+        if (this.store.fundingReserved(hash, nonce)) return {hash, nonce};
+        throw error;
+      }
+      this.store.reserveV3Funding(address, hash, nonce);
+    }
+    return {hash, nonce};
+  }
 
   async checkoutReadiness(input: DmxCheckoutReadinessInput): Promise<DmxCheckoutReadiness> {
     if (this.chainId !== 1) return {ready: false, reason: 'unavailable'};

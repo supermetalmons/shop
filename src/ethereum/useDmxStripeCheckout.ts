@@ -379,10 +379,10 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
         authSubject: checkout.authSubject, createdAt: Date.now(), quantity, operationId: selected.operationId }, markerStorage);
       if (scope.active && checkoutScope.current === scope) {
         setMarkers(saved);
-        operation.current = null;
         if (currentDmxGuestSubject() !== checkout.authSubject) throw new Error('Your checkout session changed. Choose Checkout again.');
         if (invalidQuote) throw new Error(invalidQuote);
         window.location.assign(checkout.url);
+        operation.current = null;
       }
     } catch (error) {
       if (scope.active && checkoutScope.current === scope) {

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import type Stripe from 'stripe';
-import { parseTransaction, type Hex } from 'viem';
+import { keccak256, parseTransaction, toHex, type Hex } from 'viem';
+import v2 from '../../../../releases/dmx-sale-mainnet-v2/deployment.json' with { type: 'json' };
 import { privateKeyToAccount } from 'viem/accounts';
 import { encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
 import {STRIPE_CHECKOUT_OPERATION_HEADER, STRIPE_CHECKOUT_RETRY_HEADER, STRIPE_CHECKOUT_RETRY_SAME_OPERATION} from '../../../../shared/contracts.ts';
@@ -68,12 +69,13 @@ function fixture(context: TestContext) {
   context.after(() => harness.database.close());
   const repository = new D1CommerceRepository(harness.db);
   const commerce = { repository, nowMs: () => 1000, signal: new AbortController().signal };
-  const env = { COMMERCE_DB: harness.db, OPS_DB: harness.db, HELIUS_API_KEY: '', COSIGNER_SECRET: '',
+  const env = { COMMERCE_DB: harness.db, HELIUS_API_KEY: '', COSIGNER_SECRET: '',
+    OPS_DB: {prepare: () => ({first: async () => 0})} as unknown as D1Database,
     ADDRESS_DECRYPTION_SECRET: Buffer.alloc(32, 1).toString('base64'), ALCHEMY_MI_NOTE_API_KEY: 'test-key',
     STRIPE_SECRET_KEY: 'sk_test_separate', STRIPE_RESTRICTED_KEY: '',
     STRIPE_SECRET_KEY_LIVE: 'sk_live_mainnet', STRIPE_RESTRICTED_KEY_LIVE: '',
     ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: DMX.collectionAddress,
-    ETHEREUM_DMX_MAINNET_SALE_ADDRESS: CONTROLLER, ETHEREUM_DMX_MAINNET_ALLOCATOR_SECRET: SECRET,
+    ETHEREUM_DMX_MAINNET_SALE_ADDRESS: CONTROLLER, ETHEREUM_DMX_MAINNET_SALE_VERSION: '3', ETHEREUM_DMX_MAINNET_ALLOCATOR_SECRET: SECRET,
     ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK: '1', ETHEREUM_DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS: '19900',
     ETHEREUM_DMX_MAINNET_MAX_ALLOCATION_FEE_WEI: '1500000000000000',
     DMX_STRIPE_ALLOCATOR: {getByName: (name: string) => {
@@ -136,6 +138,7 @@ test('new mainnet checkout never contacts Stripe when allocator gas or nonce adm
       createProviderSession: async () => { ++creates; throw new Error('Unfunded checkout reached Stripe'); },
     });
     assert.equal(result.response.status, 503);
+    assert.equal(result.response.headers.get(STRIPE_CHECKOUT_RETRY_HEADER), STRIPE_CHECKOUT_RETRY_SAME_OPERATION);
     assert.deepEqual((await result.response.json() as {error: unknown}).error, {code: 'unavailable', message});
   }
   assert.equal(creates, 0);
@@ -175,10 +178,11 @@ test('allocator admission reconciles the signed nonce and outstanding fees witho
 
 test('a persisted live session replays only for the same buyer, operation and redirect, including a completed payment', async context => {
   const f = fixture(context);
+  Object.assign(f.env, {ETHEREUM_DMX_MAINNET_STRIPE_ENABLED: 'true'});
   const operationId = crypto.randomUUID();
   const identity = {owner: IDENTITY.owner, ownerKind: 'anonymous' as const, authSubject: SUBJECT};
   const successUrl = 'https://mons.shop/divination_machina_x?stripe_checkout=success&session_id={CHECKOUT_SESSION_ID}';
-  const input = {product: resolveDmxStripeCheckoutProduct(DMX)!, operationId, identity, quantity: 2, successUrl,
+  const input = {product: resolveDmxStripeCheckoutProduct({...DMX, enabled: 'true'})!, operationId, identity, quantity: 2, successUrl,
     cancelUrl: 'https://mons.shop/divination_machina_x?stripe_checkout=cancel'};
   seedCommerceDocument(f.harness, {key: commerceKeys.stripeCheckout(DROP, SESSION), data: stripeCheckoutJsonObject({...document(), operationId})});
   const existing = {...session(), status: 'open' as Stripe.Checkout.Session.Status, url: 'https://checkout.stripe.com/c/pay/known',
@@ -186,6 +190,8 @@ test('a persisted live session replays only for the same buyer, operation and re
   const read = async () => ({session: existing, stripe: {} as Stripe});
   const signal = new AbortController().signal;
   assert.equal((await recoverDmxCheckout(f.env, input, signal, read))?.url, existing.url);
+  const disabled = {...input, product: {...input.product, enabled: false}};
+  await assert.rejects(recoverDmxCheckout(f.env, disabled, signal, read), /unavailable/);
   assert.equal((await recoverDmxCheckout(f.env, {...input, expectedUnitAmountCents: '20000'}, signal, read))?.url, existing.url);
   await assert.rejects(recoverDmxCheckout(f.env, {...input, expectedUnitAmountCents: '19900'}, signal, read), {message: DMX_STRIPE_PRICE_CHANGED});
   assert.equal(await recoverDmxCheckout(f.env, {...input, operationId: crypto.randomUUID()}, signal, read), null);
@@ -193,6 +199,7 @@ test('a persisted live session replays only for the same buyer, operation and re
   await assert.rejects(recoverDmxCheckout(f.env, {...input, quantity: 1}, signal, read), /different card order/);
   await assert.rejects(recoverDmxCheckout(f.env, {...input, successUrl: successUrl + '&other=1'}, signal, read), /different card order/);
   existing.status = 'complete';
+  assert.equal((await recoverDmxCheckout(f.env, disabled, signal, read))?.url, successUrl.replace('{CHECKOUT_SESSION_ID}', SESSION));
   assert.equal((await recoverDmxCheckout(f.env, input, signal, read))?.url, successUrl.replace('{CHECKOUT_SESSION_ID}', SESSION));
   assert.equal((await recoverDmxCheckout(f.env, {...input, expectedUnitAmountCents: '19900'}, signal, read))?.url,
     successUrl.replace('{CHECKOUT_SESSION_ID}', SESSION));
@@ -200,10 +207,74 @@ test('a persisted live session replays only for the same buyer, operation and re
   await assert.rejects(recoverDmxCheckout(f.env, input, signal, read), /expired/);
 });
 
-for (const failure of ['d1', 'stripe-429', 'stripe-503', 'stripe-404', 'expired', 'stale-price'] as const) {
+test('mainnet admission preserves the Stripe operation after a failed Commerce write', async context => {
+  const f = fixture(context);
+  const operationId = crypto.randomUUID();
+  const original = {id: SESSION, livemode: true, url: 'https://checkout.stripe.com/c/pay/original'};
+  const creates: StripeCheckoutProviderRequest[] = [];
+  const retryKeys: (string | null)[] = [];
+  const checkout = async (admission: 'enabled' | 'paused' | 'during-check' | 'unavailable' | 'sale' | 'allocator' | 'allocator-rpc' | number, failWrite = false) => {
+    let paused = admission === 'paused';
+    const env = {...f.env, ETHEREUM_DMX_MAINNET_STRIPE_ENABLED: 'true',
+      DMX_STRIPE_ALLOCATOR: {getByName: () => ({checkoutReadiness: async () => {
+        if (admission === 'allocator-rpc') throw new Error('Allocator unavailable');
+        if (admission === 'during-check') paused = true;
+        return admission === 'allocator' ? {ready: false, reason: 'unavailable'} : {ready: true};
+      }})} as unknown as Env['DMX_STRIPE_ALLOCATOR'],
+      OPS_DB: {prepare: () => ({first: async () => {
+        if (admission === 'unavailable') throw new Error('OPS is temporarily unavailable');
+        return paused ? 1 : 0;
+      }})} as unknown as D1Database};
+    const req = request('/checkout/session', {dropId: DROP, quantity: 2,
+      returnUrl: `https://mons.shop/${DROP}?dmx_checkout=${operationId}`});
+    req.headers.set(STRIPE_CHECKOUT_OPERATION_HEADER, operationId);
+    req.headers.set(DMX_STRIPE_QUOTE_HEADER, '19900');
+    const {response} = await handleStripeCheckoutSession(req, env, {}, {
+      verifyIdentity: async () => ({kind: 'anonymous', authSubject: SUBJECT}),
+      loadDmxSaleConfig: async () => {
+        if (admission === 'sale') throw new Error('Sale read failed');
+        return {saleOpen: true, remaining: 499, maxQuantity: 15};
+      },
+      createProviderSession: typeof admission === 'number' ? undefined : async input => { creates.push(input); return original; },
+      providerFetch: async (_input, init) => {
+        retryKeys.push(new Headers(init?.headers).get('idempotency-key'));
+        return Response.json({error: {type: 'api_error', message: 'Provider failed'}},
+          {status: Number(admission), headers: {'Stripe-Should-Retry': 'false'}});
+      },
+      ...(failWrite && {persistCheckout: async () => { throw new Error('Commerce write failed'); }}),
+    });
+    return response;
+  };
+  const failed = await checkout('enabled', true);
+  assert.equal(failed.status, 502);
+  assert.equal(failed.headers.get(STRIPE_CHECKOUT_RETRY_HEADER), STRIPE_CHECKOUT_RETRY_SAME_OPERATION);
+  assert.equal(creates[0].idempotencyKey, `mons-checkout:${operationId}:${IDENTITY.ownerKind}:${IDENTITY.owner}`);
+  assert.equal(await f.repository.getStripeCheckoutOperation(DROP, IDENTITY.owner, operationId), null);
+  for (const [admission, status] of [['paused', 409], ['unavailable', 409], ['sale', 502], ['allocator', 503], ['allocator-rpc', 502],
+    ['during-check', 409], [429, 502], [503, 502]] as const) {
+    const blocked = await checkout(admission);
+    assert.equal(blocked.status, status);
+    assert.equal(blocked.headers.get(STRIPE_CHECKOUT_RETRY_HEADER), STRIPE_CHECKOUT_RETRY_SAME_OPERATION);
+    assert.equal(creates.length, 1);
+  }
+  assert.deepEqual(retryKeys, [creates[0].idempotencyKey, creates[0].idempotencyKey]);
+  const recovered = await checkout('enabled');
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(await recovered.json(), original);
+  assert.equal(creates.length, 2);
+  assert.deepEqual(creates[1], creates[0]);
+  assert.equal((await f.repository.getStripeCheckoutOperation(DROP, IDENTITY.owner, operationId))?.data.sessionId, SESSION);
+});
+
+for (const failure of ['d1', 'admission-paused', 'admission-unavailable', 'stripe-429', 'stripe-503', 'stripe-404', 'expired', 'stale-price'] as const) {
   test(`mainnet checkout replay handles ${failure} without creating a second live session`, async context => {
     const f = fixture(context);
-    const env = {...f.env, ETHEREUM_DMX_MAINNET_STRIPE_ENABLED: 'true'};
+    let failing = false;
+    const env = {...f.env, ETHEREUM_DMX_MAINNET_STRIPE_ENABLED: 'true',
+      OPS_DB: {prepare: () => ({first: async () => {
+        if (failing && failure === 'admission-unavailable') throw new Error('OPS is temporarily unavailable');
+        return failing && failure === 'admission-paused' ? 1 : 0;
+      }})} as unknown as D1Database};
     const operationId = crypto.randomUUID();
     const original = {id: SESSION, livemode: true, url: 'https://checkout.stripe.com/c/pay/original'};
     const creates: StripeCheckoutProviderRequest[] = [];
@@ -225,7 +296,7 @@ for (const failure of ['d1', 'stripe-429', 'stripe-503', 'stripe-404', 'expired'
     assert.equal(creates.length, 1);
     assert.equal(creates[0].operationId, operationId);
 
-    let failing = true;
+    failing = true;
     const stripe = await stripeClientForKey(env.STRIPE_SECRET_KEY_LIVE, 'live');
     const retrieve = context.mock.method(stripe.checkout.sessions, 'retrieve', async (id: string) => {
       assert.equal(id, original.id);
@@ -248,8 +319,9 @@ for (const failure of ['d1', 'stripe-429', 'stripe-503', 'stripe-404', 'expired'
     assert.equal(response.ok, false);
     assert.equal(creates.length, 1);
     assert.equal(retrieve.mock.callCount(), failure === 'd1' ? 0 : 1);
-    if (failure === 'd1' || failure === 'stripe-429' || failure === 'stripe-503') {
-      assert.equal((await response.json() as {error: {code: string}}).error.code, 'unavailable');
+    const admission = failure === 'admission-paused' || failure === 'admission-unavailable';
+    if (admission || failure === 'd1' || failure === 'stripe-429' || failure === 'stripe-503') {
+      assert.equal((await response.json() as {error: {code: string}}).error.code, admission ? 'failed-precondition' : 'unavailable');
       assert.equal(response.headers.get(STRIPE_CHECKOUT_RETRY_HEADER), STRIPE_CHECKOUT_RETRY_SAME_OPERATION);
       failing = false;
       const recovered = await checkout();
@@ -264,13 +336,38 @@ for (const failure of ['d1', 'stripe-429', 'stripe-503', 'stripe-404', 'expired'
   });
 }
 
-for (const quote of [undefined, '19900', '20000'] as const) test(`mainnet live checkout ${quote === '20000' ? 'rejects a stale USD200 quote before contacting Stripe' : quote ? 'accepts the displayed USD199 price' : 'accepts a legacy checkout without a quote'}`, async context => {
+test('a missing or mismatched mainnet version denies admission even when the OPS pause is clear', async context => {
+  const f = fixture(context);
+  let reads = 0;
+  let creates = 0;
+  for (const version of [undefined, '', '2', '4']) {
+    for (const paused of [0, 1]) {
+      const {response} = await handleStripeCheckoutSession(request('/checkout/session', {dropId: DROP, quantity: 2}), {
+        ...f.env, ETHEREUM_DMX_MAINNET_STRIPE_ENABLED: 'true', ETHEREUM_DMX_MAINNET_SALE_VERSION: version,
+        OPS_DB: {prepare: () => ({first: async () => { reads++; return paused; }})} as unknown as D1Database,
+      }, {}, {
+        verifyIdentity: async () => ({kind: 'anonymous', authSubject: SUBJECT}),
+        loadDmxSaleConfig: async () => ({saleOpen: true, remaining: 499, maxQuantity: 15}),
+        createProviderSession: async () => { creates++; throw new Error('Unexpected checkout'); },
+      });
+      assert.equal(response.status, 409);
+    }
+  }
+  assert.equal(reads, 8);
+  assert.equal(creates, 0);
+});
+
+async function liveCheckout(context: TestContext, {quote, owner = CONTROLLER, predecessor = v2.controller, initial = 499n}: {
+  quote?: string; owner?: string; predecessor?: string; initial?: bigint;
+}) {
   const f = fixture(context);
   let sessions = 0;
   const values = new Map<string, string>([
     [encodeCall('allocationOperator()', [], []), encodeAbi(['address'], [ACCOUNT.address])],
     [encodeCall('collection()', [], []), encodeAbi(['address'], [DMX.collectionAddress])],
-    [encodeCall('owner()', [], []), encodeAbi(['address'], [CONTROLLER])],
+    [encodeCall('owner()', [], []), encodeAbi(['address'], [owner])],
+    [encodeCall('predecessor()', [], []), encodeAbi(['address'], [predecessor])],
+    [encodeCall('initialCount()', [], []), encodeAbi(['uint256'], [initial])],
     [encodeCall('PRICE()', [], []), encodeAbi(['uint256'], [130000000000000000n])],
     [encodeCall('MAX_QUANTITY()', [], []), encodeAbi(['uint256'], [15n])],
     [encodeCall('remaining()', [], []), encodeAbi(['uint256'], [499n])],
@@ -303,6 +400,20 @@ for (const quote of [undefined, '19900', '20000'] as const) test(`mainnet live c
       return { id: SESSION, url: 'https://checkout.stripe.com/pay', livemode: true };
     },
   });
+  return {f, result, sessions};
+}
+
+test('Stripe checkout rejects a V2 fallback or inconsistent V3 handoff before contacting Stripe', async context => {
+  for (const input of [{owner: v2.controller}, {predecessor: CONTROLLER}, {initial: 0n}]) {
+    const {result, sessions} = await liveCheckout(context, input);
+    assert.equal(result.response.status, 409);
+    assert.equal(result.response.headers.get(STRIPE_CHECKOUT_RETRY_HEADER), null);
+    assert.equal(sessions, 0);
+  }
+});
+
+for (const quote of [undefined, '19900', '20000'] as const) test(`mainnet live checkout ${quote === '20000' ? 'rejects a stale USD200 quote before contacting Stripe' : quote ? 'accepts the displayed USD199 price' : 'accepts a legacy checkout without a quote'}`, async context => {
+  const {f, result, sessions} = await liveCheckout(context, {quote});
   if (quote === '20000') {
     assert.equal(result.response.status, 409);
     assert.deepEqual((await result.response.json() as {error: unknown}).error, {code: 'failed-precondition', message: DMX_STRIPE_PRICE_CHANGED});
@@ -474,4 +585,165 @@ test('mainnet allocation uses its distinct coordinator, signer, chain, and expli
   await assert.rejects(noCap.checkCheckout(probe, '0'), /fees/);
   open = false;
   await assert.rejects(chain.prepare(job, '1', '0'), /paused/);
+});
+
+test('a V2 operation can recover its completed redirect under V3 without reopening or replacing its checkout', async context => {
+  const f = fixture(context);
+  const operationId = crypto.randomUUID();
+  const env = {...f.env, ETHEREUM_DMX_MAINNET_STRIPE_ENABLED: 'true', ETHEREUM_DMX_MAINNET_SALE_ADDRESS: v2.controller,
+    ETHEREUM_DMX_MAINNET_SALE_VERSION: '2'};
+  const call = async () => {
+    const req = request('/checkout/session', {dropId: DROP, quantity: 2, returnUrl: `https://mons.shop/${DROP}?dmx_checkout=${operationId}`});
+    req.headers.set(STRIPE_CHECKOUT_OPERATION_HEADER, operationId);
+    return (await handleStripeCheckoutSession(req, env, {}, {
+      verifyIdentity: async () => ({kind: 'anonymous', authSubject: SUBJECT}),
+      loadDmxSaleConfig: async () => ({saleOpen: true, remaining: 100, maxQuantity: 15}),
+      createProviderSession: async providerRequest => {
+        creates.push(providerRequest);
+        return {id: SESSION, livemode: true, url: 'https://checkout.stripe.com/c/pay/original'};
+      },
+    })).response;
+  };
+  const creates: StripeCheckoutProviderRequest[] = [];
+  env.DMX_STRIPE_ALLOCATOR = {getByName: () => ({checkoutReadiness: async () => ({ready: true})})} as unknown as Env['DMX_STRIPE_ALLOCATOR'];
+  assert.equal((await call()).status, 200);
+  const stripe = await stripeClientForKey(env.STRIPE_SECRET_KEY_LIVE, 'live');
+  const {metadata, clientReferenceId, successUrl, cancelUrl} = creates[0];
+  const existing = {id: SESSION, livemode: true, mode: 'payment', metadata, client_reference_id: clientReferenceId,
+    success_url: successUrl, cancel_url: cancelUrl, status: 'open', payment_status: 'unpaid', url: 'https://checkout.stripe.com/c/pay/original'};
+  context.mock.method(stripe.checkout.sessions, 'retrieve', async () => existing);
+  env.ETHEREUM_DMX_MAINNET_STRIPE_ENABLED = 'false';
+  assert.equal((await call()).status, 409);
+  env.ETHEREUM_DMX_MAINNET_SALE_ADDRESS = CONTROLLER;
+  env.ETHEREUM_DMX_MAINNET_SALE_VERSION = '3';
+  for (const enabled of ['true', 'false']) {
+    env.ETHEREUM_DMX_MAINNET_STRIPE_ENABLED = enabled;
+    const response = await call();
+    assert.equal(response.status, 409);
+    assert.equal(response.headers.get(STRIPE_CHECKOUT_RETRY_HEADER), null);
+  }
+  existing.status = 'complete';
+  existing.payment_status = 'paid';
+  for (const enabled of ['true', 'false']) {
+    env.ETHEREUM_DMX_MAINNET_STRIPE_ENABLED = enabled;
+    assert.deepEqual(await (await call()).json(), {id: SESSION, livemode: true, url: successUrl.replace('{CHECKOUT_SESSION_ID}', SESSION)});
+  }
+  existing.metadata.controllerAddress = CONTROLLER;
+  assert.equal((await call()).status, 409);
+  assert.equal(creates.length, 1);
+});
+
+test('historical V2 allocation recovery scans its original block range and cannot sign or rebroadcast after handoff', async context => {
+  const f = fixture(context);
+  const input = {...DMX, controllerAddress: v2.controller, sessionId: SESSION, quantity: IDS.length};
+  const orderId = dmxAllocationOrderId(input);
+  const job: DmxAllocationJob = {...input, orderId, state: 'pending', signed: null, proof: null, broadcastAccepted: false,
+    lastBroadcastAt: null, lastCheckedAt: null, error: null, needsAttention: false, recovery: null};
+  const block = v2.deploymentBlock + 100;
+  const blockNumber = toHex(block);
+  const transactionHash = PROOF.transactionHash;
+  const results = new Map([
+    [encodeCall('allocatedCards(bytes32)', ['bytes32'], [orderId]), encodeAbi(['uint256[]'], [IDS])],
+    ...IDS.map(id => [encodeCall('allocationOrderOf(uint256)', ['uint256'], [id]), encodeAbi(['bytes32'], [orderId])] as [string, string]),
+  ]);
+  let scanned = false;
+  const fetch: typeof globalThis.fetch = async (_url, init) => {
+    const payload = JSON.parse(String(init?.body));
+    const reply = ({id, method, params}: {id: number; method: string; params: Array<{to: string; data: string}>}) => {
+      let result: unknown;
+      if (method === 'eth_chainId') result = '0x1';
+      else if (method === 'eth_getBlockByNumber') result = {number: blockNumber, hash: HASH};
+      else if (method === 'eth_call') {
+        assert.equal(params[0].to, v2.controller);
+        result = results.get(params[0].data);
+      } else if (method === 'eth_getLogs') {
+        const topics = [keccak256(toHex('PaidOrderAllocated(bytes32,uint256[])')), orderId];
+        assert.deepEqual(params[0], {address: v2.controller, fromBlock: toHex(v2.deploymentBlock), toBlock: blockNumber, topics});
+        scanned = true;
+        result = [{address: v2.controller, blockHash: HASH, blockNumber, transactionHash, topics, data: encodeAbi(['uint256[]'], [IDS])}];
+      }
+      assert.notEqual(result, undefined, method);
+      return {jsonrpc: '2.0', id, result};
+    };
+    return Response.json(Array.isArray(payload) ? payload.map(reply) : reply(payload));
+  };
+  const chain = createDmxAllocationChain({...f.env, ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK: String(block + 1)}, {chainId: 1, fetch});
+  assert.deepEqual(await chain.recover(job), {status: 'allocated', proof: {cardIds: IDS, orderId, transactionHash, blockNumber: block, blockHash: HASH}});
+  assert.ok(scanned);
+  await assert.rejects(chain.prepare(job, '0', '0'), /no longer active/);
+  await assert.rejects(chain.broadcast({...job, signed: {rawTransaction: '', transactionHash, nonce: '0', allocatorAddress: '', maximumFeeWei: '1'}}), /no longer active/);
+  await assert.rejects(chain.recover({...job, controllerAddress: `0x${'33'.repeat(20)}`}), /unknown DMX/);
+});
+
+test('V2 and V3 deliveries stay in the same guest history and legacy orders use their saved controller for allocation previews', async context => {
+  const f = fixture(context);
+  const sessions = ['cs_live_v2', 'cs_live_v3', 'cs_live_awaiting_legacy'];
+  const verifyIdentity = async () => ({kind: 'anonymous' as const, authSubject: SUBJECT});
+  for (const [i, sessionId] of sessions.entries()) {
+    const dmx = {...DMX, controllerAddress: i === 1 ? CONTROLLER : v2.controller};
+    const deliveryId = i + 100;
+    seedCommerceDocument(f.harness, {key: commerceKeys.stripeCheckout(DROP, sessionId), data: stripeCheckoutJsonObject({
+      ...document(), dmx, sessionId, paymentStatus: 'paid', ...(i < 2 ? {status: 'fulfilled', deliveryId} : {status: 'processing'}),
+    })});
+    if (i < 2) seedCommerceDocument(f.harness, {key: commerceKeys.deliveryOrder(DROP, String(deliveryId)), data: {
+      ...IDENTITY, dmx: {...dmx, ...PROOF}, deliveryId, dropId: DROP, source: 'stripe_offchain', fulfillmentMode: 'dmx_physical',
+      status: 'ready_to_ship', stripeCheckoutSessionId: sessionId, createdAt: 100 + i, items: IDS.map(refId => ({kind: 'dude', refId})),
+    }});
+  }
+  const history = await handleDmxStripeHistory(request('/checkout/dmx/history', {chainId: 1}), f.env, {}, {verifyIdentity});
+  assert.equal(history.response.status, 200);
+  const page = await history.response.json() as {orders: Array<{deliveryId: number}>};
+  assert.deepEqual(page.orders.map(order => order.deliveryId).sort(), [100, 101]);
+  const orders = await handleDmxStripeOrders(request('/checkout/dmx/orders', {chainId: 1, sessionIds: sessions}), f.env, {}, {
+    verifyIdentity,
+    readPreview: async (_env, input) => input.controllerAddress === v2.controller ? IDS : null,
+  });
+  const result = parseDmxStripeOrders(await orders.response.json(), 1);
+  assert.deepEqual(result.map(order => order.state), ['ready_to_ship', 'ready_to_ship', 'allocating']);
+  assert.deepEqual(result[2].provisionalCardIds, IDS);
+});
+
+test('V3 allocator reservation validates only signed, bounded plain ETH transfers to the mainnet administrator', async () => {
+  const {validateV3Funding} = await import('../src/dmxStripeAllocationChain.ts');
+  const account = ACCOUNT.address.toLowerCase();
+  const terms = {type: 'eip1559' as const, chainId: 1, nonce: 5, maxFeePerGas: 3_000_000_000n, maxPriorityFeePerGas: 100_000_000n,
+    gas: 21_000n, value: 15_000_000_000_000_000n, to: v2.controllerOwner as Hex};
+  const signed = await ACCOUNT.signTransaction(terms);
+  assert.deepEqual(await validateV3Funding(signed, account), {hash: keccak256(signed), nonce: 5, requiredBalance: 35_063_000_000_000_000n});
+  for (const changed of [{chainId: 11155111}, {to: CONTROLLER as Hex}, {data: '0x00' as Hex}, {gas: 21_001n},
+    {value: 0n}, {value: terms.value + 1n}, {maxFeePerGas: 5_000_000_000n}, {accessList: [{address: ACCOUNT.address, storageKeys: []}]}]) {
+    const raw = await ACCOUNT.signTransaction({...terms, ...changed});
+    await assert.rejects(validateV3Funding(raw, account), /Invalid signed/);
+  }
+  await assert.rejects(validateV3Funding(signed, CONTROLLER), /Invalid signed/);
+  for (const raw of [null, '0x02', signed + '01', '0x01' + signed.slice(4)]) {
+    await assert.rejects(validateV3Funding(raw, account), /Invalid signed/);
+  }
+});
+
+test('private allocator funding requires settled nonces and leaves its reserve intact', async context => {
+  const f = fixture(context);
+  let balance = 35_063_000_000_000_000n;
+  const counts: Record<string, number> = {latest: 5, pending: 5, finalized: 5};
+  const fetch: typeof globalThis.fetch = async (_url, init) => {
+    const payload = JSON.parse(String(init?.body));
+    const reply = ({id, method, params}: {id: number; method: string; params: string[]}) => {
+      if (method !== 'eth_chainId') assert.equal(params[0].toLowerCase(), ACCOUNT.address.toLowerCase());
+      const result = method === 'eth_chainId' ? '0x1' : method === 'eth_getTransactionCount' ? toHex(counts[params[1]])
+        : method === 'eth_getBalance' ? toHex(balance) : undefined;
+      assert.notEqual(result, undefined);
+      return {jsonrpc: '2.0', id, result};
+    };
+    return Response.json(Array.isArray(payload) ? payload.map(reply) : reply(payload));
+  };
+  const chain = createDmxAllocationChain(f.env, {chainId: 1, fetch});
+  await chain.checkV3Funding(5, balance);
+  await assert.rejects(chain.checkV3Funding(5, balance + 1n), /Insufficient/);
+  for (const tag of Object.keys(counts)) {
+    counts[tag]++;
+    await assert.rejects(chain.checkV3Funding(5, balance), /not settled/);
+    counts[tag]--;
+  }
+  balance = 0n;
+  await assert.rejects(chain.checkV3Funding(5, 1n), /Insufficient/);
 });

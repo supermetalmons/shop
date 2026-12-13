@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, {after, afterEach, type TestContext} from 'node:test';
 import {DMX_SALE_PRICE_WEI, type DmxSaleConfig} from '../shared/ethereum/dmxSale.ts';
-import {dmxBuy, dmxPurchases, saveDmxPurchase} from '../src/ethereum/dmxSale.ts';
+import {dmxBuy, dmxControllerScope, dmxPurchases, saveDmxPurchase} from '../src/ethereum/dmxSale.ts';
 import { submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
 import { recoverDmxPurchase, dmxRecoveryRequest } from '../src/ethereum/dmxPurchaseRecovery.ts';
 import { hasDmxIntent } from '../src/ethereum/dmxPurchaseJournal.ts';
@@ -18,11 +18,12 @@ const config: DmxSaleConfig = {chainId: 11155111, collectionAddress: collection,
   priceWei: DMX_SALE_PRICE_WEI, maxQuantity: 15, saleOpen: true, remaining: 499};
 const scope = `dmx-sale:11155111:${collection}:${controller}:${buyer}`;
 const intentKey = 'ethereum111k:' + scope + ':purchase:wallet-intent';
-async function fixture(t: TestContext, initialPrice = config.priceWei) {
-  const sale = { ...config, priceWei: initialPrice };
+async function fixture(t: TestContext, initialPrice = config.priceWei, base = config) {
+  const sale = { ...base, priceWei: initialPrice };
+  const scope = dmxControllerScope(sale) + ':' + buyer;
   const terms = dmxBuy(sale, 2);
   installBrowserLocks(t);
-  const outer = {hash: cancel, from: buyer, to: buyer, nonce:'0xc', input:'0x', value:'0x0', chainId:'0xaa36a7'};
+  const outer = {hash: cancel, from: buyer, to: buyer, nonce:'0xc', input:'0x', value:'0x0', chainId:'0x' + sale.chainId.toString(16)};
   const purchase = {...outer, hash: original, to: controller, input: terms.data, value: terms.value};
   const state = {sends:0, head:50, block:60, finalized:65, exists:true, code:'0x', canonical:true, liveNonce:'0xd', pendingNonce:'0xd',
     pending:false, status:'0x1', originalUnavailable:false, readError:false, beforeCommit:() => {}, confirmations:[] as Array<[string, string | undefined]>};
@@ -30,7 +31,7 @@ async function fixture(t: TestContext, initialPrice = config.priceWei) {
     const args = Array.isArray(params) ? params : [];
     switch (method) {
       case 'eth_accounts': return [buyer];
-      case 'eth_chainId': return '0xaa36a7';
+      case 'eth_chainId': return outer.chainId;
       case 'eth_getTransactionCount': return args[1] === 'latest' ? state.liveNonce : args[1] === 'pending' ? state.pendingNonce : '0x3';
       case 'eth_getBlockByNumber': {
         const number = args[0] === 'finalized' ? state.finalized : args[0] === 'latest' ? state.head : Number(BigInt(String(args[0])));
@@ -62,8 +63,25 @@ async function fixture(t: TestContext, initialPrice = config.priceWei) {
     state.beforeCommit();
     return recoverDmxPurchase({...request, confirmation});
   };
-  return {state, outer, purchase, submit, sale};
+  return {state, outer, purchase, submit, sale, scope};
 }
+
+test('a verified V3 cancellation distinguishes a dropped discount from a regular buy of the same size', async t => {
+  const {state, submit, sale, scope} = await fixture(t, config.priceWei, {...config, chainId: 1, v3: true});
+  const discount = {tierId: 0, revision: '1', unitPriceWei: '100', proof: []};
+  const earlier = {hash: hash(99), quantity: 2, submittedAt: 1, cardIds: [], settled: false};
+  for (const transaction of [undefined, dmxBuy(sale, 2)]) {
+    saveDmxPurchase(scope, earlier.hash, {...earlier, transaction});
+    await assert.rejects(submit(original), /earlier purchase is still unresolved/i);
+  }
+  const dropped = {...earlier, discount, transaction: dmxBuy(sale, 2, discount)};
+  saveDmxPurchase(scope, earlier.hash, dropped);
+  await assert.rejects(submit(), /earlier purchase is still unresolved/i);
+  assert.equal(await submit(original), 'cancellation-acknowledged');
+  assert.equal(hasDmxIntent(scope), false);
+  assert.deepEqual(dmxPurchases(scope), [dropped]);
+  assert.equal(state.sends, 1);
+});
 
 test('an identified same-nonce cancellation uses the exact saved buy and requires a fresh separate mint', async t => {
   const {state, submit} = await fixture(t);

@@ -1,3 +1,5 @@
+import legacy from '../../../../releases/dmx-sale-mainnet-v2/deployment.json' with {type:'json'};
+import { DMX_DISCOUNT_PATH, validDmxDiscountQuote, dmxDiscountLeaf } from '../../../../shared/ethereum/dmxDiscounts.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { decodeReturn, encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
@@ -7,7 +9,8 @@ import { failOnDeferredWork } from './deferredWork.ts';
 
 const { handleRequest, EthereumPublicReadCacheObject } = await loadApiWorkerIndex();
 const collection = '0x' + '11'.repeat(20);
-const controller = '0x' + '22'.repeat(20);
+const controller = legacy.controller;
+const successor = '0x' + '22'.repeat(20);
 const wallet = '0x' + '33'.repeat(20);
 const head = '0x' + 'ab'.repeat(32);
 const nextHead = '0x' + 'cd'.repeat(32);
@@ -17,22 +20,31 @@ const inventoryPath = sepoliaPaths.inventory + '?wallet=' + wallet;
 const pin = 'blockNumber=66&blockHash=' + head;
 const ownerSelector = encodeCall('ownedCards(address,uint256[])', ['address', 'uint256[]'], [wallet, []]).slice(0, 10);
 
-function fixture(chainId: 1 | 11155111 = 11155111) {
+function fixture(chainId: 1 | 11155111 = 11155111, controller = legacy.controller) {
   const expectedCollection = chainId === 1 ? DMX_MAINNET_COLLECTION : collection;
   const network = chainId === 1 ? 'eth-mainnet' : 'eth-sepolia';
   const state = { priceWei: DMX_SALE_PRICE_WEI, saleOpen: true, paused: false, owner: controller, configured: true, requests: 0, blockReads: 0,
+    discountPaused: false,
     rpcChain: '0x' + chainId.toString(16), boundCollection: expectedCollection, remaining: 491, initialRemaining: 491, emptyController: false,
     latest: { number: '0x42', hash: head }, pinned: { number: '0x42', hash: head } as {number: string; hash: string} | null,
     indexed: [19, 22, 1_000_018], indexedNext: [23, 1_000_022], cursors: [] as Array<string | null>,
     ownerCalls: [] as Array<{ ids: number[]; blockHash: string }>, visibility: 1 as number | null | Error };
   const env = { ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: collection, ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: DMX_MAINNET_COLLECTION,
-    OPS_DB: {prepare: (sql: string) => ({bind: (address: string) => ({first: async (column: string) => {
-      assert.equal(sql, 'SELECT visible FROM dmx_mainnet_storefront WHERE controller_address = ?');
-      assert.equal(address, controller);
-      assert.equal(column, 'visible');
-      if (state.visibility instanceof Error) throw state.visibility;
-      return state.visibility;
-    }})})} as unknown as D1Database,
+    ETHEREUM_DMX_MAINNET_SALE_VERSION: controller === legacy.controller ? '2' : '3',
+    OPS_DB: {prepare: (sql: string) => ({
+      first: async () => {
+        assert.equal(sql, 'SELECT paused FROM dmx_mainnet_checkout_admission WHERE singleton=1');
+        return 0;
+      },
+      bind: (address: string) => ({first: async (column: string) => {
+        if (sql.includes('FROM dmx_discount_proofs')) return {proof:'[]'};
+        assert.equal(sql, 'SELECT visible FROM dmx_mainnet_storefront WHERE controller_address = ?');
+        assert.ok(address === controller || address === legacy.controller);
+        assert.equal(column, 'visible');
+        if (state.visibility instanceof Error) throw state.visibility;
+        return state.visibility;
+      }}),
+    })} as unknown as D1Database,
     ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH: '',
     get ETHEREUM_DMX_MAINNET_SALE_ADDRESS() { return state.configured ? controller : ''; },
     get ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS() { return state.configured ? controller : ''; },
@@ -77,6 +89,11 @@ function fixture(chainId: 1 | 11155111 = 11155111) {
           state.ownerCalls.push({ids, blockHash: block.blockHash});
           const owned = block.blockHash === head ? [7, 22, 23] : [19, 23];
           result = encodeAbi(['uint256[]'], [ids.filter(id => owned.includes(id))]);
+        } else if (data === encodeCall('discountState(address)', ['address'], [wallet])) {
+          assert.equal(to,controller);
+          assert.deepEqual(block, {blockHash:state.latest.hash, requireCanonical:true});
+          result = encodeAbi(['uint256','uint256','uint256','uint256','uint256','bool','(bytes32,uint256,uint256,bool,uint256)[8]'],
+            [3,2,1,100,5,state.discountPaused,Array.from({length:8},(_,id)=>[dmxDiscountLeaf(1,controller,id,wallet),100-id,10,id<2,1])]);
         } else if (typeof block === 'object' && block !== null && 'blockHash' in block && block.blockHash === deploymentHash) {
           assert.deepEqual(block, {blockHash: deploymentHash, requireCanonical: true});
           assert.equal(to, controller);
@@ -88,10 +105,11 @@ function fixture(chainId: 1 | 11155111 = 11155111) {
             'collection()': [controller, 'address', state.boundCollection], 'PRICE()': [controller, 'uint256', state.priceWei],
             'MAX_QUANTITY()': [controller, 'uint256', 15], 'remaining()': [controller, 'uint256', state.remaining],
             'saleOpen()': [controller, 'bool', state.saleOpen], 'owner()': [expectedCollection, 'address', state.owner],
+            'predecessor()': [controller,'address',legacy.controller], 'initialCount()':[controller,'uint256',499],
             'mintingPaused()': [expectedCollection, 'bool', state.paused],
           }).find(([sig]) => encodeCall(sig, [], []) === data);
           assert.ok(calls);
-          assert.equal(to, calls[1][0]);
+          assert.equal(to, calls[1][0] === controller && state.owner === legacy.controller ? legacy.controller : calls[1][0]);
           result = state.emptyController && to === controller ? '0x' : encodeAbi([String(calls[1][1])], [calls[1][2]]);
         }
       }
@@ -271,6 +289,18 @@ test('mainnet requires the pinned collection and returns a zero-price closed con
   assert.equal(state.requests, 0);
 });
 
+test('mainnet rejects missing or mismatched controller versions before serving sale state', async () => {
+  for (const address of [legacy.controller, successor]) {
+    const {get, state, env} = fixture(1, address);
+    for (const version of [undefined, '', '4', address === legacy.controller ? '3' : '2']) {
+      Object.assign(env, {ETHEREUM_DMX_MAINNET_SALE_VERSION: version});
+      await assertDeploymentMismatch(await get(mainnet.config));
+      await assertDeploymentMismatch(await get(DMX_MAINNET_SALE_STATE_PATH));
+    }
+    assert.equal(state.requests, 0);
+  }
+});
+
 test('mainnet opens only when the correct controller and collection agree on chain 1', async () => {
   const {get, state} = fixture(1);
   const config = async () => {
@@ -441,4 +471,39 @@ test('a burst of 100 sale page reads shares one price snapshot per three-second 
   now++;
   await readPrices(100, state.priceWei);
   assert.equal(state.blockReads, 2);
+});
+
+test('a staged V3 Worker follows ownership, preserves the V2 purchase pause and quotes one canonical V3 block', async () => {
+  const {get,state} = fixture(1, successor);
+  const read = async () => {
+    const response = await get(mainnet.config);
+    assert.equal(response.status,200);
+    return await response.json() as import('../../../../shared/ethereum/dmxSale.ts').DmxSaleConfig;
+  };
+  state.owner = legacy.controller;
+  const v2 = await read();
+  assert.equal(v2.v3,undefined);
+  assert.equal(v2.controllerAddress,legacy.controller);
+  assert.equal(v2.saleOpen,true);
+  state.saleOpen = false;
+  assert.equal((await read()).saleOpen,false);
+  state.owner = successor;
+  state.saleOpen = true;
+  const v3 = await read();
+  assert.equal(v3.controllerAddress,successor);
+  assert.ok(v3.saleOpen && v3.v3);
+  const path = DMX_DISCOUNT_PATH+'?wallet='+wallet;
+  const result = await get(path);
+  assert.equal(result.status,200,await result.clone().text());
+  const quote = await result.json();
+  assert.ok(validDmxDiscountQuote(quote,v3,wallet));
+  assert.deepEqual(quote.offers.map(t=>[t.tierId,t.maxQuantity]),[[1,1],[0,1]]);
+  assert.equal(quote.blockNumber,66);
+  assert.equal(quote.blockHash,head);
+  assert.equal(quote.used,1);
+  state.discountPaused=true;
+  assert.deepEqual((await (await get(path)).json() as {offers: unknown[]}).offers,[]);
+  assert.equal((await get(path+'&wallet='+wallet)).status,400);
+  state.pinned=null;
+  assert.equal((await get(path)).status,503);
 });

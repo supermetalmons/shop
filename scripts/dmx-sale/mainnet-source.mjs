@@ -3,7 +3,7 @@ import {createHash, randomUUID} from 'node:crypto';
 import {existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {parseEnv} from 'node:util';
-import {keccak256, parseAbi, stringToHex} from 'viem';
+import {keccak256, stringToHex} from 'viem';
 import {matchingRuntime} from '../../onchain/ethereum/scripts/pre111k-deployment.mjs';
 import {withMetadataLock} from '../ethereum-metadata/lock.ts';
 import {privateDirectory} from '../tarot/claimLinks.ts';
@@ -12,9 +12,6 @@ import {mainnetDirectory, mainnetProvider, root, sameBlock} from './mainnet-stat
 import {mainnetCreationGasCap, readAttempts, validateMainnetRaw, verifyMainnetAttempt} from './mainnet-transactions.mjs';
 import {replacementJournal} from './replacement.mjs';
 
-const contractName = 'DMXSaleControllerV2';
-const contractFile = `src/${contractName}.sol`;
-const contractIdentifier = `${contractFile}:${contractName}`;
 const sourcifyBase = 'https://sourcify.dev/server/v2';
 const etherscanBase = 'https://api.etherscan.io/v2/api';
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -29,12 +26,19 @@ function settings(value) {
 
 export function frozenMainnetSource(journal) {
   const {source, artifact} = new MainnetClosedRelease({journal}).source();
-  const input = journal.record('compiler-input');
+  return frozenControllerSource({source, artifact, input: journal.record('compiler-input'),
+    contractName: 'DMXSaleControllerV2', acceptedSourceSha256: acceptedV2SourceSha256,
+    creationCode: mainnetReleaseCall('deploy', source, artifact).data});
+}
+
+export function frozenControllerSource({source, artifact, input, contractName, acceptedSourceSha256, creationCode}) {
+  const contractFile = `src/${contractName}.sol`;
+  const contractIdentifier = `${contractFile}:${contractName}`;
   assert.deepEqual(Object.keys(input).sort(), ['language', 'settings', 'sources']);
   assert.equal(input.language, 'Solidity');
   assert.deepEqual(artifact.metadata.settings.compilationTarget, {[contractFile]: contractName});
   assert.equal(artifact.metadata.compiler.version, '0.8.38+commit.1835d247');
-  assert.equal(hash(input.sources[contractFile].content), acceptedV2SourceSha256);
+  assert.equal(hash(input.sources[contractFile].content), acceptedSourceSha256);
   assert.deepEqual(Object.keys(input.sources).sort(), Object.keys(artifact.metadata.sources).sort());
   const sourceSha256 = {};
   for (const [name, item] of Object.entries(input.sources)) {
@@ -49,15 +53,15 @@ export function frozenMainnetSource(journal) {
   assert.equal(input.settings.evmVersion, 'prague');
   assert.equal(input.settings.metadata.bytecodeHash, 'none');
   assert.equal(input.settings.viaIR ?? false, false);
-  const creationCode = mainnetReleaseCall('deploy', source, artifact).data;
+  assert.ok(creationCode.startsWith(artifact.bytecode.object));
   const constructorArguments = `0x${creationCode.slice(artifact.bytecode.object.length)}`;
-  return {source, artifact, input, creationCode, constructorArguments, sourceSha256,
+  return {contractName, contractFile, contractIdentifier, source, artifact, input, creationCode, constructorArguments, sourceSha256,
     compilerVersion: artifact.metadata.compiler.version};
 }
 
 export async function verifyMainnetSourceDeployment(client, journal, bundle, verifyAttempt = verifyMainnetAttempt) {
   assert.equal(await client.getChainId(), 1);
-  const {source, artifact, creationCode} = bundle;
+  const {source, creationCode} = bundle;
   const attempts = readAttempts('deploy', journal);
   assert.ok(attempts.length, 'Deploy the frozen mainnet controller before source verification');
   for (const attempt of attempts) {
@@ -67,6 +71,14 @@ export async function verifyMainnetSourceDeployment(client, journal, bundle, ver
   }
   const proof = await verifyAttempt(client, attempts);
   assert.ok(proof, 'Wait for three canonical mainnet deployment confirmations');
+  return verifyControllerCreation(client, bundle, proof, {
+    collection: source.collection, owner: source.admin, PRICE: BigInt(source.unitPriceWei),
+    remaining: 499n, saleOpen: false, allocatedCount: 0n,
+  });
+}
+
+export async function verifyControllerCreation(client, bundle, proof, expectedState) {
+  const {source, artifact, contractName} = bundle;
   const block = {number: BigInt(proof.block), hash: proof.blockHash};
   const latest = await client.getBlock({blockTag: 'latest'});
   const [receipt, runtime, currentRuntime, values] = await Promise.all([
@@ -74,11 +86,7 @@ export async function verifyMainnetSourceDeployment(client, journal, bundle, ver
     client.getCode({address: source.address, blockNumber: block.number}),
     client.getCode({address: source.address, blockNumber: latest.number}),
     client.multicall({allowFailure: false, blockNumber: block.number, contracts:
-      ['collection', 'owner', 'PRICE', 'remaining', 'saleOpen', 'allocatedCount'].map(functionName => ({
-        address: source.address, abi: parseAbi(['function collection() view returns(address)', 'function owner() view returns(address)',
-          'function PRICE() view returns(uint256)', 'function remaining() view returns(uint256)',
-          'function saleOpen() view returns(bool)', 'function allocatedCount() view returns(uint256)']), functionName,
-      }))}),
+      Object.keys(expectedState).map(functionName => ({address: source.address, abi: artifact.abi, functionName}))}),
   ]);
   assert.equal(receipt?.transactionHash, proof.hash);
   assert.equal(receipt?.contractAddress?.toLowerCase(), source.address);
@@ -86,12 +94,8 @@ export async function verifyMainnetSourceDeployment(client, journal, bundle, ver
   assert.equal(BigInt(receipt.blockNumber), block.number);
   assert.ok(runtime && matchingRuntime(artifact.deployedBytecode.object, runtime, artifact.deployedBytecode.immutableReferences ?? {}));
   assert.equal(currentRuntime, runtime, 'Mainnet controller runtime changed since deployment');
-  assert.equal(values[0].toLowerCase(), source.collection);
-  assert.equal(values[1].toLowerCase(), source.admin);
-  assert.equal(values[2].toString(), source.unitPriceWei);
-  assert.equal(values[3], 499n);
-  assert.equal(values[4], false);
-  assert.equal(values[5], 0n);
+  assert.deepEqual(values.map(value => typeof value === 'string' ? value.toLowerCase() : value),
+    Object.values(expectedState), 'Controller state differs from the frozen deployment');
   await Promise.all([sameBlock(client, block), sameBlock(client, latest)]);
   assert.ok(await client.getBlockNumber({cacheTime: 0}) >= block.number + 3n);
   return {chainId: 1, contractName, contractAddress: source.address, transactionHash: proof.hash,
@@ -119,7 +123,7 @@ export function verifySourcifyPublication(published, bundle, deployment) {
   assert.equal(published.deployment.transactionHash.toLowerCase(), deployment.transactionHash);
   assert.equal(Number(published.deployment.blockNumber), deployment.deploymentBlock);
   assert.equal(published.compilation.compilerVersion.replace(/^v/, ''), bundle.compilerVersion);
-  assert.equal(published.compilation.fullyQualifiedName, contractIdentifier);
+  assert.equal(published.compilation.fullyQualifiedName, bundle.contractIdentifier);
   assert.deepEqual(settings(published.compilation.compilerSettings), settings(bundle.input.settings));
   assert.deepEqual(Object.keys(published.sources).sort(), Object.keys(bundle.input.sources).sort());
   for (const [name, item] of Object.entries(published.sources)) assert.equal(item.content, bundle.input.sources[name].content, `Published source differs: ${name}`);
@@ -137,8 +141,8 @@ export function verifySourcifyPublication(published, bundle, deployment) {
 }
 
 export function verifyEtherscanPublication(row, bundle, deployment) {
-  assert.equal(row.ContractName, contractName);
-  assert.equal(row.ContractFileName, contractFile);
+  assert.equal(row.ContractName, bundle.contractName);
+  assert.equal(row.ContractFileName, bundle.contractFile);
   assert.equal(row.CompilerVersion.replace(/^v/, ''), bundle.compilerVersion);
   assert.equal(row.OptimizationUsed, '1');
   assert.equal(Number(row.Runs), 200);
@@ -177,6 +181,7 @@ async function boundedJson(response) {
 
 export class MainnetSourceVerification {
   constructor({bundle, deployment, store, fetch: fetchRequest = fetch, etherscanApiKey}) {
+    assert.equal(deployment.contractName, bundle.contractName);
     this.bundle = bundle;
     this.deployment = deployment;
     this.store = store;
@@ -231,7 +236,7 @@ export class MainnetSourceVerification {
     }
     if (mode === 'status') return {...this.identity, pending: true, submitted: false};
     const body = {stdJsonInput: this.bundle.input, compilerVersion: this.bundle.compilerVersion,
-      contractIdentifier, creationTransactionHash: this.identity.transactionHash};
+      contractIdentifier: this.bundle.contractIdentifier, creationTransactionHash: this.identity.transactionHash};
     this.save('sourcify-request', body);
     const response = await this.request(`${sourcifyBase}/verify/1/${this.identity.contractAddress}`, {
       method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body),
@@ -281,7 +286,7 @@ export class MainnetSourceVerification {
     }
     if (mode === 'status') return {...this.identity, pending: true, submitted: false};
     const body = {contractaddress: this.identity.contractAddress, sourceCode: JSON.stringify(this.bundle.input),
-      codeformat: 'solidity-standard-json-input', contractname: contractIdentifier,
+      codeformat: 'solidity-standard-json-input', contractname: this.bundle.contractIdentifier,
       compilerversion: `v${this.bundle.compilerVersion}`, optimizationUsed: '1', runs: '200', evmVersion: 'prague',
       constructorArguments: this.bundle.constructorArguments.slice(2), licenseType: '1'};
     this.save('etherscan-request', body);
@@ -319,7 +324,7 @@ export function mainnetSourceStore(directory) {
     }};
 }
 
-function etherscanKey() {
+export function etherscanKey() {
   if (process.env.ETHERSCAN_API_KEY?.trim()) return process.env.ETHERSCAN_API_KEY.trim();
   for (const filename of ['.env.local', '.env']) {
     const file = resolve(root, filename);

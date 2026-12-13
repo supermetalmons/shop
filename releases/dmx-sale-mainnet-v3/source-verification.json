@@ -1,0 +1,22 @@
+{
+  "sourcify": {
+    "url": "https://repo.sourcify.dev/1/0xce3f7240ec73216826b805dc3982e1fe8ce594f0",
+    "verified": true,
+    "match": "match",
+    "compilerVersion": "0.8.38+commit.1835d247",
+    "runtimeKeccak256": "0xcec45ece2399fab955749cb6925f00915b4d63e520e80666590bd227f9d32dd8",
+    "frozenSourcesMatch": true,
+    "compilerSettingsMatch": true,
+    "constructorArgsMatch": true
+  },
+  "etherscan": {
+    "url": "https://etherscan.io/address/0xce3f7240ec73216826b805dc3982e1fe8ce594f0#code",
+    "verified": true,
+    "match": "exact_match",
+    "compilerVersion": "0.8.38+commit.1835d247",
+    "runtimeKeccak256": "0xcec45ece2399fab955749cb6925f00915b4d63e520e80666590bd227f9d32dd8",
+    "frozenSourcesMatch": true,
+    "compilerSettingsMatch": true,
+    "constructorArgsMatch": true
+  }
+}

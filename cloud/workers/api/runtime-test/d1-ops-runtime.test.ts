@@ -318,6 +318,8 @@ test('ops D1 migrations preserve historical controls and receipt-transfer limits
       '0035_track_legacy_mint_writes.sql',
       '0036_passkey_challenge_network.sql',
       '0037_passkey_mainnet_mint_observer.sql',
+      '0038_dmx_discount_proofs.sql',
+      '0039_dmx_checkout_admission.sql',
     ]);
     await assert.rejects(env.OPS_DB.prepare(`INSERT INTO passkey_transfer_intents
       (intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,deadline_ms)

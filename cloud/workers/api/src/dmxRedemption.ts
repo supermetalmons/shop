@@ -14,7 +14,7 @@ import { EthereumApiError, ethereumErrorResponse, readEthereumBody } from './eth
 import { ethereumCallBatch, ethereumRpc, rpcInteger, withEthereumReadProvider } from './ethereumRuntime.js';
 import { loadEthereumProfileAddress } from './ethereumProfileStore.js';
 import { ethereumProviderApiError } from './ethereumProvider.js';
-import { saleConfig } from './dmxSaleState.js';
+import { dmxCollectionAddress } from './dmxSaleState.js';
 import { dmxFinalizedSnapshot, inspectDmxRedemption, verifyDmxFinalizedSnapshot, type DmxRedemptionContext } from './dmxRedemptionChain.js';
 import { acknowledgeDmxRedemption, blockingDmxRedemptions, dmxRedemptionTokenIds, findDmxRedemption,
   findDmxRedemptionRequest, insertDmxRedemption, recordDmxRedemptionProof, recordDmxRedemptionScan,
@@ -28,10 +28,10 @@ const tokenId = z.string().regex(/^[1-9][0-9]{0,2}$/).refine(id => Number(id) <=
 
 export function dmxRedemptionContext(env: Env, chain: DmxSaleChainId, signal: AbortSignal,
   providerFetch: typeof fetch = fetch, nowMs = Date.now()): DmxRedemptionContext {
-  const base = saleConfig(env, chain);
+  const collectionAddress = dmxCollectionAddress(env, chain);
   const network = dmxStripeNetwork(chain);
-  if (base.collectionAddress !== network.collectionAddress) throw new EthereumApiError('unavailable', 'DMX redemption collection is not configured.');
-  return { env, signal, fetch: providerFetch, nowMs, config: { chainId: chain, contractAddress: base.collectionAddress,
+  if (collectionAddress !== network.collectionAddress) throw new EthereumApiError('unavailable', 'DMX redemption collection is not configured.');
+  return { env, signal, fetch: providerFetch, nowMs, config: { chainId: chain, contractAddress: collectionAddress,
     dropId: network.dropId, enabled: true, metadataBaseUri: 'https://cdn.mons.shop/dmx/', deploymentBlock: 0 } };
 }
 

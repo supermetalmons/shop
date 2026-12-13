@@ -1,9 +1,17 @@
 import { fileURLToPath } from 'node:url';
 import { getPlatformProxy } from 'wrangler';
 import type { DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS } from '../../shared/ethereum/dmxStripe.ts';
+import type { DmxDrainPage, DmxDrainSnapshot } from '../../shared/ethereum/dmxDrain.ts';
 import { loadD1Credentials } from './d1MaintenanceRunner.ts';
 
 type MaintenanceBinding = {
+  reserveV3Funding(input: {rawTransaction: string}): Promise<{hash: string; nonce: number}>;
+  v3Readiness(): Promise<{
+    controllerAddress: string; version: string; deploymentBlock: number; deploymentBlockHash: string;
+    stripeEnabled: boolean; stripeUnitAmountCents: number;
+  }>;
+  v2DrainSessions(cursor: string | null): Promise<DmxDrainPage>;
+  v2DrainSnapshot(): Promise<DmxDrainSnapshot>;
   stagedCheckoutReadiness(): Promise<{ ready: true } | { ready: false; reason: 'funding' | 'fees' | 'unavailable' }>;
   feeCommitments(): Promise<{
     chainId: 1; allocatorAddress: string; relayerAddress: string; observedAtMs: number;
@@ -36,6 +44,30 @@ export async function withDmxMainnetMaintenance<T>(run: (binding: MaintenanceBin
   });
   try {
     return await run({
+      async reserveV3Funding(input) {
+        const {hash,nonce} = await call(proxy.env.DMX_MAINNET.reserveV3Funding(input));
+        return {hash,nonce};
+      },
+      async v3Readiness() {
+        const {controllerAddress,version,deploymentBlock,deploymentBlockHash,stripeEnabled,stripeUnitAmountCents} =
+          await call(proxy.env.DMX_MAINNET.v3Readiness());
+        return {controllerAddress,version,deploymentBlock,deploymentBlockHash,stripeEnabled,stripeUnitAmountCents};
+      },
+      async v2DrainSessions(cursor) {
+        const {sessions,nextCursor} = await call(proxy.env.DMX_MAINNET.v2DrainSessions(cursor));
+        return {nextCursor,sessions:Array.from({length:sessions.length},(_,i)=>{
+          const {sessionId,status,paymentStatus,quantity,subtotal}=sessions[i];
+          return {sessionId,status,paymentStatus,quantity,subtotal};
+        })};
+      },
+      async v2DrainSnapshot() {
+        const {allocatorAddress,nextNonce,unresolved,orders} = await call(proxy.env.DMX_MAINNET.v2DrainSnapshot());
+        return {allocatorAddress,nextNonce,unresolved,orders:Array.from({length:orders.length},(_,i)=>{
+          const {chainId,collectionAddress,controllerAddress,sessionId,orderId,cardIds,transactionHash,blockNumber,blockHash}=orders[i];
+          return {chainId,collectionAddress,controllerAddress,sessionId,orderId,transactionHash,blockNumber,blockHash,
+            cardIds:Array.from({length:cardIds.length},(_,j)=>cardIds[j])};
+        })};
+      },
       async stagedCheckoutReadiness() {
         const result = await call(proxy.env.DMX_MAINNET.stagedCheckoutReadiness());
         if (result.ready === true) return {ready: true};

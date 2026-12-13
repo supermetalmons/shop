@@ -1,4 +1,6 @@
 import { dmxAllocationOrderId, type DmxStripeAllocationInput, type DmxStripeAllocationProof } from './dmxStripeAllocation.js';
+import type { DmxDrainSnapshot } from '../../../../shared/ethereum/dmxDrain.js';
+import { parseDmxStripeAllocation } from '../../../../shared/ethereum/dmxStripe.js';
 
 export type DmxAllocationSignedTransaction = {
   rawTransaction: string;
@@ -54,6 +56,8 @@ export class DmxStripeAllocationStore {
     this.atomic(() => {
       sql.exec(`CREATE TABLE IF NOT EXISTS allocation_account (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), address TEXT NOT NULL, next_nonce TEXT)`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS v3_funding (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), nonce TEXT NOT NULL, transaction_hash TEXT NOT NULL)`);
       sql.exec(`CREATE TABLE IF NOT EXISTS allocation_jobs (
         order_id TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE, input_json TEXT NOT NULL,
         state TEXT NOT NULL CHECK(state IN ('pending','allocated','ready','failed')),
@@ -93,9 +97,49 @@ export class DmxStripeAllocationStore {
       .toArray().map(jobFromRow);
   }
 
+  drainSnapshot(allocatorAddress: string): DmxDrainSnapshot {
+    const account = this.account();
+    if (account && account.address !== allocatorAddress) throw new Error('DMX allocator changed.');
+    const rows = this.sql.exec(`SELECT order_id, session_id, input_json, state, proof_json, needs_attention
+      FROM allocation_jobs ORDER BY order_id LIMIT 500`).toArray();
+    if (rows.length > 499) throw new Error('DMX journal exceeds the sale pool.');
+    const orders: DmxDrainSnapshot['orders'] = [];
+    for (const row of rows) {
+      if (row.state !== 'ready' || row.needs_attention !== 0) continue;
+      const input: DmxStripeAllocationInput = JSON.parse(String(row.input_json));
+      const proof = parseDmxStripeAllocation({ ...JSON.parse(String(row.proof_json)), ...input });
+      if (!proof || proof.orderId !== row.order_id || row.session_id !== input.sessionId ||
+        dmxAllocationOrderId(input) !== proof.orderId || proof.cardIds.length !== input.quantity) {
+        throw new Error('Invalid DMX allocation journal.');
+      }
+      orders.push({ ...proof, sessionId: input.sessionId });
+    }
+    return { allocatorAddress, nextNonce: account?.nextNonce ?? null, unresolved: rows.length - orders.length, orders };
+  }
+
   account(): { address: string; nextNonce: string | null } | null {
     const row = this.sql.exec('SELECT * FROM allocation_account WHERE singleton=1').toArray()[0];
     return row ? { address: String(row.address), nextNonce: row.next_nonce === null ? null : String(row.next_nonce) } : null;
+  }
+
+  fundingReserved(hash: string, nonce: number): boolean {
+    const row = this.sql.exec('SELECT nonce, transaction_hash FROM v3_funding WHERE singleton=1').toArray()[0];
+    if (!row) return false;
+    if (row.transaction_hash !== hash || row.nonce !== String(nonce)) throw new Error('A different V3 transfer is already reserved.');
+    return true;
+  }
+
+  reserveV3Funding(address: string, hash: string, nonce: number): void {
+    this.atomic(() => {
+      if (this.fundingReserved(hash, nonce)) return;
+      if (this.sql.exec("SELECT 1 FROM allocation_jobs WHERE state<>'ready' OR needs_attention<>0 LIMIT 1").toArray().length) {
+        throw new Error('Resolve all DMX allocation jobs before reserving V3 funding.');
+      }
+      const updated = this.sql.exec(`UPDATE allocation_account SET next_nonce=?
+        WHERE singleton=1 AND address=? AND next_nonce=? RETURNING next_nonce`, String(nonce + 1), address, String(nonce)).toArray();
+      if (updated.length !== 1) throw new Error('Allocator account or nonce changed.');
+      this.sql.exec('INSERT INTO v3_funding(singleton,nonce,transaction_hash) VALUES(1,?,?)', String(nonce), hash);
+    });
   }
 
   pinAccount(address: string): void {

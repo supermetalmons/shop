@@ -2,10 +2,9 @@ import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { ethereumHexQuantity } from '../../shared/ethereum/protocol';
 import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
 import { dmxCancellation } from './dmxCancellation';
-import type { EthereumTransaction } from './wallet';
 import { dmxPurchaseTransaction, dmxSavedUnitPrice, dmxEnvelopeHash, dmxMatchesEvent, dmxOwnsPayment, dmxPurchaseKey, dmxPurchaseReceipt,
   dmxReceiptGroups, dmxSameEnvelope, dmxUnattributedRelayer, verifyDmxPurchaseReceipt, verifyDmxNoDelivery, persistDmxReceipt,
-  saveDmxPurchase, dmxPurchases, type DmxPurchase, type DmxPaymentIdentity as PurchaseIdentity, type DmxEventEvidence } from './dmxSale';
+  saveDmxPurchase, dmxPurchases, type DmxPurchase, type DmxPurchaseQuote, type DmxPaymentIdentity as PurchaseIdentity, type DmxEventEvidence } from './dmxSale';
 import { readTransaction, ethereumTransactionMatchesIntent } from './recovery';
 import { writeEthereumStorage } from './state';
 import { afterDmxSubmission, type DmxSubmissionAnchor } from './dmxSubmissionAnchor';
@@ -59,9 +58,10 @@ async function plausibleFailedExecutor(provider: EIP1193Provider, buyer: string,
 }
 
 async function purchaseMatch(provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
-  order: {quantity: number; unitPriceWei?: string; transaction?: EthereumTransaction}, hash: string,
-  anchor?: DmxSubmissionAnchor, acknowledgeFailure = false, ordinal?: number) {
+  order: DmxPurchaseQuote, hash: string,
+  anchor?: DmxSubmissionAnchor, ordinal?: number, failureHistory?: DmxPurchase[]) {
   const {quantity} = order;
+  const acknowledgeFailure = failureHistory !== undefined;
   const expected = dmxPurchaseTransaction(config, order);
   const tx = await readTransaction(provider, hash, config.chainId);
   if (!tx) throw new Error('The transaction is not visible yet. Check the hash and try again.');
@@ -74,30 +74,28 @@ async function purchaseMatch(provider: EIP1193Provider, config: DmxSaleConfig, b
     return { identity, quantities: [quantity], proof: undefined };
   }
   const groups = dmxReceiptGroups(config, buyer, receipt);
-  if (!acknowledgeFailure && !ordinal && groups && groups.filter(group => group.length === quantity).length > 1) {
+  const matching = config.v3 ? dmxReceiptGroups(config, buyer, receipt, order) : groups;
+  if (!acknowledgeFailure && !ordinal && matching && matching.filter(group => group.length === quantity).length > 1) {
     throw new Error('This transaction contains several matching purchases. Enter the purchase number for your wallet in receipt order, starting at 1.');
   }
-  const proof = acknowledgeFailure ? await verifyDmxNoDelivery(provider, config, buyer, quantity, hash, receipt)
-    : await verifyDmxPurchaseReceipt(provider, config, buyer, quantity, hash, receipt, direct, ordinal);
+  const proof = acknowledgeFailure ? await verifyDmxNoDelivery(provider, config, buyer, order, hash, receipt, direct ? undefined : failureHistory)
+    : await verifyDmxPurchaseReceipt(provider, config, buyer, order, hash, receipt, direct, ordinal);
   if (proof?.blockNumber === undefined || !proof.blockHash ||
     !(proof.cardIds.length === quantity || proof.failed && (direct || acknowledgeFailure))) return null;
   if (anchor && !await afterDmxSubmission(provider, anchor, {blockNumber: proof.blockNumber, blockHash: proof.blockHash,
     settled: proof.settled, sender: tx.from, buyer, nonce: tx.nonce})) return null;
   if (acknowledgeFailure && !direct && !await plausibleFailedExecutor(provider, buyer, tx.to, receipt, proof.blockNumber, proof.blockHash)) return null;
   if (ordinal && !proof.settled) throw new Error('Wait for the selected purchase event to finalize before assigning it.');
-  if (groups && groups.length > 1 && proof.settled && proof.eventOrdinal) {
-    identity.delivery = {blockHash: proof.blockHash, blockNumber: proof.blockNumber, ordinal: proof.eventOrdinal, groups};
+  if (groups && proof.settled && proof.eventOrdinal) {
+    identity.delivery = {blockHash: proof.blockHash, blockNumber: proof.blockNumber, ordinal: proof.eventOrdinal, groups,
+      ...(config.v3 && {order})};
   }
-  return { identity, quantities: proof.failed ? [quantity] : groups!.map(group => group.length), proof };
+  return {identity, quantities: proof.failed ? [quantity] : groups!.map(group => group.length), proof, purchase: direct ? tx : null, receipt};
 }
 
 type PurchaseMatch = NonNullable<Awaited<ReturnType<typeof purchaseMatch>>>;
 function unknownPayment(order: DmxPurchase) {
   return !order.consumedBy && !order.nonce && !order.replacementHash && !(order.settled && order.blockHash);
-}
-
-function samePayment(order: DmxPurchase, hash: string, identity: PurchaseIdentity, buyer: string) {
-  return dmxOwnsPayment(order, hash, buyer, identity);
 }
 
 function earlierHash(history: DmxPurchase[], intent: WalletIntent, order: DmxPurchase) {
@@ -135,7 +133,7 @@ async function earlierPayment(provider: EIP1193Provider, config: DmxSaleConfig, 
   if (committed) return {paid: committed, evidence: knownGroups};
   const anchor = hash !== prior.hash && prior.submissionBlock !== undefined
     ? {firstBlock: prior.submissionBlock, firstBlockHash: prior.submissionBlockHash, nonceFloor: prior.submissionNonceFloor} : undefined;
-  const match = await purchaseMatch(provider, config, buyer, prior, hash, anchor, false, ordinal);
+  const match = await purchaseMatch(provider, config, buyer, prior, hash, anchor, ordinal);
   if (!match?.proof?.blockHash || match.proof.cardIds.length !== prior.quantity && !match.proof.failed) {
     throw new Error('Enter a confirmed card delivery or a failed direct purchase from this wallet for the earlier quantity.');
   }
@@ -144,7 +142,7 @@ async function earlierPayment(provider: EIP1193Provider, config: DmxSaleConfig, 
     if (!block || typeof block !== 'object' || !('timestamp' in block) || !quantityHex(block.timestamp) ||
       BigInt(block.timestamp) < BigInt(Math.floor(prior.submittedAt / 1000))) throw new Error('Could not verify that payment after the earlier request.');
   }
-  if (history.some(p => dmxPurchaseKey(p) !== dmxPurchaseKey(prior) && p.manualPaymentFor !== prior.hash && samePayment(p, hash, match.identity, buyer))) {
+  if (history.some(p => dmxPurchaseKey(p) !== dmxPurchaseKey(prior) && p.manualPaymentFor !== prior.hash && dmxOwnsPayment(p, hash, buyer, match.identity))) {
     throw new Error('That transaction already belongs to another purchase.');
   }
   const {delivery, ...identity} = match.identity;
@@ -157,6 +155,7 @@ async function earlierPayment(provider: EIP1193Provider, config: DmxSaleConfig, 
   const replacement = prior.hash !== hash && !prior.consumedBy && dmxSameEnvelope(prior, identity);
   const sameOrder = prior.hash === hash || replacement;
   const paid: DmxPurchase = { ...(sameOrder ? prior : {manualPaymentFor: prior.hash}), ...match.proof, ...identity,
+    ...(prior.transaction && {transaction: prior.transaction}), ...(prior.discount && {discount: prior.discount}),
     ...(replacement ? {replacementHash: hash, replacementEnvelopeHash: identity.envelopeHash} : {}),
     ...(!sameOrder && delivery ? {journalEvent: delivery.ordinal} : {}),
     hash: sameOrder ? prior.hash : hash, quantity: prior.quantity, unitPriceWei: dmxSavedUnitPrice(prior), submittedAt: prior.submittedAt };
@@ -297,7 +296,7 @@ function commitEarlierPayments(scope: string, buyer: string, intent: WalletInten
   const latest = new Map(history.map(row => [dmxPurchaseKey(row), row]));
   for (const row of writes) latest.set(dmxPurchaseKey(row), row);
   if (current && [...latest.values()].some(row => row.requestId !== intent.id &&
-    samePayment(row, current.hash, current.identity, buyer))) throw new Error('That transaction already belongs to another purchase.');
+    dmxOwnsPayment(row, current.hash, buyer, current.identity))) throw new Error('That transaction already belongs to another purchase.');
   for (const paid of writes) persistDmxReceipt(scope, history.find(row => dmxPurchaseKey(row) === dmxPurchaseKey(paid)), paid, true);
 }
 
@@ -309,11 +308,18 @@ async function reconcileEarlierPayments(scope: string, provider: EIP1193Provider
     if (!originalOrder(original, history)) throw new Error('The earlier order is missing. Choose Earlier purchase for ' + original + ' to remove the selection.');
   }
   const resolved = new Set(history.filter(finalizedManualPayment).map(p => p.manualPaymentFor));
+  const matchesTerms = (prior: DmxPurchase) => {
+    if (!config.v3 || !current?.match.proof?.settled || !prior.transaction) return true;
+    const {purchase, receipt, proof} = current.match;
+    const earlier = dmxPurchaseTransaction(config, prior);
+    if (purchase) return ethereumTransactionMatchesIntent(purchase, earlier);
+    return proof.failed || dmxReceiptGroups(config, buyer, receipt, prior)?.some(ids => ids.length === prior.quantity) !== false;
+  };
   const couldOverlap = (order: DmxPurchase) => !!current && current.match.quantities.includes(order.quantity) &&
     (order.submissionBlock === undefined || current.match.proof?.blockNumber === undefined || current.match.proof.blockNumber > order.submissionBlock ||
       current.match.proof.blockNumber === order.submissionBlock && !!order.submissionBlockHash && current.match.proof.blockHash !== order.submissionBlockHash) &&
     (unknownPayment(order) && (!order.sender || order.sender === current.match.identity.sender) ||
-      dmxUnattributedRelayer(order, buyer, current.match.identity, current.hash));
+      dmxUnattributedRelayer(order, buyer, current.match.identity, current.hash)) && matchesTerms(order);
   if (current && !current.match.identity.delivery && Object.values(intent.earlierPayments ?? {}).some(ref => paymentRef(ref)?.hash === current.hash)) {
     throw new Error('That transaction is already reserved for an earlier purchase.');
   }
@@ -326,7 +332,7 @@ async function reconcileEarlierPayments(scope: string, provider: EIP1193Provider
     const sharesSelection = (row: DmxPurchase) => sameReceipt && current && (row.hash === current.hash ||
       row.replacementHash === current.hash || dmxSameEnvelope(row, current.match.identity));
     const selectingGroupOnOriginal = sharesSelection(prior);
-    if (current && !selectingGroupOnOriginal && samePayment(prior, current.hash, current.match.identity, buyer)) throw new Error('That transaction already belongs to another purchase.');
+    if (current && !selectingGroupOnOriginal && dmxOwnsPayment(prior, current.hash, buyer, current.match.identity)) throw new Error('That transaction already belongs to another purchase.');
     if (!explicit && (resolved.has(prior.hash) || !couldOverlap(prior))) continue;
     const selected = explicit ?? (prior.journalEvent ? undefined : earlierHash(history, intent, prior));
     if (selected) finalizedEarlier(history, prior, selected, sameReceipt);
@@ -337,7 +343,7 @@ async function reconcileEarlierPayments(scope: string, provider: EIP1193Provider
       throw new Error('The original earlier purchase could not be verified. Retry, or choose Earlier purchase for ' + prior.hash + next);
     }
     const observed = { ...prior, ...observation };
-    if (current && !sharesSelection(observed) && samePayment(observed, current.hash, current.match.identity, buyer)) throw new Error('That transaction already belongs to another purchase.');
+    if (current && !sharesSelection(observed) && dmxOwnsPayment(observed, current.hash, buyer, current.match.identity)) throw new Error('That transaction already belongs to another purchase.');
     const overlaps = couldOverlap(observed);
     if (!overlaps && !selected) continue;
     if (!selected) throw new Error('An earlier purchase is still unresolved. Choose Earlier purchase for ' + prior.hash + '.');
@@ -348,7 +354,7 @@ async function reconcileEarlierPayments(scope: string, provider: EIP1193Provider
     if (explicit && intent.earlierEventBlocks?.[prior.hash] && intent.earlierEventBlocks[prior.hash] !== paid.blockHash) {
       throw new Error('The earlier purchase event moved to another block. Select its event again in Earlier purchase.');
     }
-    if (current && samePayment(paid, current.hash, current.match.identity, buyer)) throw new Error('That payment is already reserved for an earlier purchase. Use a different purchase event.');
+    if (current && dmxOwnsPayment(paid, current.hash, buyer, current.match.identity)) throw new Error('That payment is already reserved for an earlier purchase. Use a different purchase event.');
     if (!paid.settled || overlaps && !current?.match.proof?.settled) {
       throw new Error('Both purchases need separate finalized outcomes. The earlier payment is not finalized or the current purchase is pending. Wait, or choose Earlier purchase for ' + prior.hash + ' to correct or remove it.');
     }
@@ -425,14 +431,16 @@ export function recoverDmxPurchase(request: DmxWalletRequest & {
     const failure = action.kind === 'failed';
     if (!intent.transaction && !failure) throw new Error('The saved DMX purchase terms are missing. Check the request in your wallet.');
     const hash = action.hash.toLowerCase();
-    const match = await purchaseMatch(provider, config, buyer, intent, hash, intent, failure, failure ? undefined : action.ordinal);
+    const match = await purchaseMatch(provider, config, buyer, intent, hash, intent,
+      failure ? undefined : action.ordinal, failure ? dmxPurchases(scope) : undefined);
     if (!match) throw new Error(failure ? 'Could not verify a finalized transaction with no card delivery. Keep checking your wallet.'
       : 'That transaction does not match the saved purchase. Check your wallet activity.');
     if (intent.walletHash) await constrainReturnedHash(provider, config.chainId, scope, intent.walletHash, hash, match.identity, match.proof?.settled === true);
-    const earlier = await reconcileEarlierPayments(scope, provider, config, buyer, intent, {hash, match});
+    const sharedFailure = config.v3 && match.proof?.failed && !match.purchase && intent.walletHash;
+    const earlier = await reconcileEarlierPayments(scope, provider, config, buyer, intent, sharedFailure ? undefined : {hash, match});
     if (failure && (confirmation?.kind !== 'failed' || confirmation.hash !== hash)) return {kind: 'failed', hash};
     await commit(() => {
-      commitEarlierPayments(scope, buyer, intent, earlier, {hash, identity: match.identity});
+      commitEarlierPayments(scope, buyer, intent, earlier, sharedFailure ? undefined : {hash, identity: match.identity});
       if (failure) clearIntent(scope, intent.id);
       else bindIntent(scope, intent, hash, buyer, match.identity);
     });

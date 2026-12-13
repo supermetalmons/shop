@@ -218,3 +218,89 @@ test('temporary retry errors preserve the original actionable activation problem
   assert.deepEqual(f.store.get(orderId)!.proof, result);
   assert.equal(f.store.get(orderId)!.state, 'allocated');
 });
+
+test('the private drain snapshot covers the entire journal including failures and never returns signed bytes', t => {
+  const f = fixture(t);
+  f.store.pinAccount(payer);
+  for (let i = 0; i < 68; i++) {
+    const job = f.store.admit(input(i), i);
+    if (i === 64) f.store.error(job.orderId, 'failed', i, true);
+    if (i === 65) f.store.allocated(job.orderId, proof(job), i);
+    if (i === 66) f.store.persistSigned(job.orderId, {rawTransaction: 'private', allocatorAddress: payer, nonce: '4',
+      maximumFeeWei: '3', transactionHash: 'pending'}, i);
+    if (i === 67) {
+      f.store.allocated(job.orderId, proof(job), i);
+      f.store.ready(job.orderId, i);
+    }
+  }
+  const snapshot = f.store.drainSnapshot(payer);
+  assert.equal(snapshot.nextNonce, '5');
+  assert.equal(snapshot.unresolved, 67);
+  assert.equal(snapshot.orders.length, 1);
+  assert.equal(snapshot.orders[0].sessionId, input(67).sessionId);
+  assert.ok(!JSON.stringify(snapshot).includes('private'));
+  assert.throws(() => f.store.drainSnapshot('another'), /allocator changed/);
+});
+
+test('private V3 funding reserves one allocator nonce, survives restart, and leaves the next allocation usable', async t => {
+  const {loadApiWorkerIndex} = await import('./cloudflareWorkersTestLoader.ts');
+  const {DmxMainnetMaintenance, DmxStripeAllocatorObject} = await loadApiWorkerIndex();
+  const {privateKeyToAccount} = await import('viem/accounts');
+  const {keccak256} = await import('viem');
+  const {default: deployment} = await import('../../../../releases/dmx-sale-mainnet-v2/deployment.json', {with: {type: 'json'}});
+  const signer = privateKeyToAccount('0x0101010101010101010101010101010101010101010101010101010101010101');
+  const address = signer.address.toLowerCase();
+  const terms = {type: 'eip1559' as const, chainId: 1, nonce: 5, gas: 21_000n, maxFeePerGas: 2_000_000_000n,
+    maxPriorityFeePerGas: 200_000_000n, value: 10_000_000_000_000_000n, to: deployment.controllerOwner as `0x${string}`};
+  const rawTransaction = await signer.signTransaction(terms);
+  const expected = {hash: keccak256(rawTransaction), nonce: 5};
+  const f = fixture(t);
+  f.db.exec(`INSERT INTO allocation_account VALUES(1,'${address}','5')`);
+  let calls = 0;
+  const target = {chainId: 1, store: f.store, chain: {address: () => address, checkV3Funding: async (nonce: number, amount: bigint) => {
+    calls++;
+    assert.equal(nonce, 5);
+    assert.equal(amount, 30_042_000_000_000_000n);
+  }}};
+  const rpc = new DmxMainnetMaintenance({} as ExecutionContext, {
+    DMX_STRIPE_ALLOCATOR: {getByName: (name: string) => {
+      assert.equal(name, 'dmx-stripe:1');
+      return {reserveV3Funding: (request: unknown) => Reflect.apply(DmxStripeAllocatorObject.prototype.reserveV3Funding, target, [request])};
+    }},
+  } as unknown as Env);
+  assert.deepEqual(await rpc.reserveV3Funding({rawTransaction}), expected);
+  target.store = f.reopenStore();
+  assert.deepEqual(await rpc.reserveV3Funding({rawTransaction}), expected);
+  assert.equal(calls, 1);
+  assert.deepEqual(target.store.account(), {address, nextNonce: '6'});
+  assert.deepEqual({...f.db.prepare('SELECT * FROM v3_funding').get()}, {singleton: 1, nonce: '5', transaction_hash: expected.hash});
+  await assert.rejects(rpc.reserveV3Funding({rawTransaction: await signer.signTransaction({...terms, value: 1n})}), /different V3 transfer/);
+  target.chainId = 11155111;
+  await assert.rejects(rpc.reserveV3Funding({rawTransaction}), /mainnet/);
+  const order = target.store.admit(input(), 1);
+  target.store.persistSigned(order.orderId, {nonce: '6', allocatorAddress: address, rawTransaction: '0x02',
+    transactionHash: 'nextJob', maximumFeeWei: '2'}, 2);
+  assert.equal(target.store.account()?.nextNonce, '7');
+  target.chainId = 1;
+  assert.deepEqual(await rpc.reserveV3Funding({rawTransaction}), expected);
+  assert.equal(target.store.account()?.nextNonce, '7');
+});
+
+test('V3 funding rejects allocator races and every unresolved state without advancing the nonce', t => {
+  for (const state of ['pending', 'allocated', 'failed', 'changedNonce', 'changedAccount', 'insertError']) {
+    const f = fixture(t);
+    f.db.exec(`INSERT INTO allocation_account VALUES(1,'${payer}','5')`);
+    if (state === 'changedNonce') f.db.exec("UPDATE allocation_account SET next_nonce='6'");
+    else if (state === 'changedAccount') f.db.exec("UPDATE allocation_account SET address='other'");
+    else if (state === 'insertError') f.db.exec("CREATE TRIGGER fail BEFORE INSERT ON v3_funding BEGIN SELECT RAISE(ABORT,'fail'); END");
+    else {
+      const job = f.store.admit(input(), 1);
+      if (state === 'allocated') f.store.allocated(job.orderId, proof(job), 2);
+      if (state === 'failed') f.store.error(job.orderId, 'manual review', 2, true);
+    }
+    const before = f.store.account();
+    assert.throws(() => f.store.reserveV3Funding(payer, 'hash', 5));
+    assert.deepEqual(f.store.account(), before);
+    assert.equal(f.store.fundingReserved('hash', 5), false);
+  }
+});

@@ -23,7 +23,8 @@ import {
 } from '../../../../shared/stripeCheckoutSession.js';
 import { DMX_STRIPE_QUOTE_HEADER, dmxStripeChainIdForDropId, isDmxStripeDropId, type DmxStripeChainId, type DmxStripeCheckoutProduct } from '../../../../shared/ethereum/dmxStripe.js';
 import { dmxStripeProduct, dmxStripeSettings, type DmxStripeEnvironment } from './dmxStripeEnvironment.js';
-import { DmxCheckoutNotReady, recoverDmxCheckout, requireDmxAllocationGas } from './dmxCheckoutAdmission.js';
+import { DmxCheckoutNotReady, DmxCheckoutPaused, readDmxCheckoutAdmission, recoverDmxCheckout, requireDmxAllocationGas } from './dmxCheckoutAdmission.js';
+import { isRetryableStripeCheckoutFulfillmentError } from './stripeCheckout/retryPolicy.js';
 import { DMX_SEPOLIA_SALE_RELAYER } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
 import { assertDmxGuestSubject, verifyDmxGuestRequestIdentity } from './requestIdentity.js';
 import { saleConfig, readDmxSaleConfig } from './dmxSaleState.js';
@@ -153,7 +154,7 @@ function checkoutErrorResponse(error: ApiErrorLike, retrySameOperation = false):
     apiErrorBody(error),
     httpStatusForApiErrorCode(error.code, error instanceof DmxCheckoutNotReady ? 503 : 502),
   );
-  if (retrySameOperation) {
+  if (retrySameOperation || error instanceof DmxCheckoutPaused) {
     response.headers.set(STRIPE_CHECKOUT_RETRY_HEADER, STRIPE_CHECKOUT_RETRY_SAME_OPERATION);
   }
   return response;
@@ -426,13 +427,10 @@ async function createStripeProviderSession(
           statusCode: Number(record.statusCode ?? raw.statusCode) || undefined,
           code: typeof record.code === 'string' ? record.code : undefined,
         });
-        if (settledProviderStatus === 500) {
-          throw new StripeCheckoutOperationUncertainError('Stripe checkout is temporarily unavailable.', error);
-        }
-        if (stripeSuccessBodyUncertain(error, settledProviderStatus)) {
-          throw new StripeCheckoutOperationUncertainError('Stripe checkout is temporarily unavailable.', error);
-        }
-        if (error instanceof Stripe.errors.StripeConnectionError) {
+        const retryDmx = dmxStripeChainIdForDropId(request.metadata.dropId) === 1 &&
+          isRetryableStripeCheckoutFulfillmentError({statusCode: settledProviderStatus});
+        if (retryDmx || settledProviderStatus === 500 || stripeSuccessBodyUncertain(error, settledProviderStatus) ||
+          error instanceof Stripe.errors.StripeConnectionError) {
           throw new StripeCheckoutOperationUncertainError('Stripe checkout is temporarily unavailable.', error);
         }
         throw new StripeCheckoutSessionError('unavailable', 'Stripe checkout is temporarily unavailable.');
@@ -527,9 +525,11 @@ export async function handleStripeCheckoutSession(
           ((drop) => fetchOnchainConfig(drop, heliusApiKey, trackedFetch, deadline.signal)),
         requireFulfillmentPrerequisites: dependencies.requireFulfillmentPrerequisites ||
           ((config) => requireFulfillmentPrerequisites(env, config)),
-        loadDmxSaleConfig: dependencies.loadDmxSaleConfig || ((product) => {
+        loadDmxSaleConfig: product => readDmxCheckoutAdmission(product, deadline.signal, async () => {
+          if (dependencies.loadDmxSaleConfig) return dependencies.loadDmxSaleConfig(product);
           const base = saleConfig({ ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: product.collectionAddress,
             ETHEREUM_DMX_MAINNET_SALE_ADDRESS: product.controllerAddress,
+            ETHEREUM_DMX_MAINNET_SALE_VERSION: env.ETHEREUM_DMX_MAINNET_SALE_VERSION,
             ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: product.collectionAddress,
             ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS: product.controllerAddress }, product.chainId);
           return withEthereumReadProvider({ env: { ...env, ALCHEMY_MI_NOTE_API_KEY: env.ALCHEMY_MI_NOTE_API_KEY ?? '',
@@ -542,6 +542,9 @@ export async function handleStripeCheckoutSession(
               ethereumCallBatch({ ...context, config: { ...context.config, contractAddress: product.controllerAddress } },
                 [encodeCall('allocationOperator()', [], [])]),
             ]);
+            if (config.controllerAddress !== product.controllerAddress) {
+              throw new StripeCheckoutSessionError('failed-precondition', 'The active DMX sale does not match this checkout.');
+            }
             if (decodeReturn(['address'], operator)[0] !== expectedOperator) {
               throw new StripeCheckoutSessionError('failed-precondition', 'DMX card allocator does not match the sale controller.');
             }
@@ -553,7 +556,8 @@ export async function handleStripeCheckoutSession(
           requireAddressEncryption(env);
         }),
         recoverDmxCheckout: input => recoverDmxCheckout(env, input, deadline.signal),
-        requireDmxAllocationGas: (product, quantity) => requireDmxAllocationGas(env, product, quantity),
+        requireDmxAllocationGas: (product, quantity) => readDmxCheckoutAdmission(product, deadline.signal,
+          () => requireDmxAllocationGas(env, product, quantity)),
         createProviderSession: (providerRequest, mode) =>
           (dependencies.createProviderSession || createStripeProviderSession)(
             providerRequest,

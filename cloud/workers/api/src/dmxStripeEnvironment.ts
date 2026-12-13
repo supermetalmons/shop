@@ -1,9 +1,10 @@
 import { resolveDmxStripeCheckoutProduct, type DmxStripeChainId } from '../../../../shared/ethereum/dmxStripe.js';
+import { validDmxMainnetSaleVersion } from './dmxSaleState.js';
 
 export type DmxStripeEnvironment = Partial<Pick<Env,
   'ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS' | 'ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS' |
   'ETHEREUM_TAROT_MAINNET_RELAYER_SECRET' | 'ETHEREUM_TAROT_SEPOLIA_RELAYER_SECRET' |
-  'ETHEREUM_DMX_MAINNET_SALE_ADDRESS' | 'ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS' |
+  'ETHEREUM_DMX_MAINNET_SALE_VERSION' | 'ETHEREUM_DMX_MAINNET_SALE_ADDRESS' | 'ETHEREUM_DMX_SEPOLIA_SALE_ADDRESS' |
   'ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK' | 'ETHEREUM_DMX_SEPOLIA_SALE_DEPLOYMENT_BLOCK' |
   'ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH' |
   'ETHEREUM_DMX_MAINNET_STRIPE_ENABLED' | 'ETHEREUM_DMX_SEPOLIA_STRIPE_ENABLED' |
@@ -36,4 +37,11 @@ export function dmxStripeSettings(env: DmxStripeEnvironment, chainId: DmxStripeC
 
 export function dmxStripeProduct(env: DmxStripeEnvironment, chainId: DmxStripeChainId) {
   return resolveDmxStripeCheckoutProduct(dmxStripeSettings(env, chainId));
+}
+
+export async function mainnetCheckoutPaused(env: DmxStripeEnvironment & Partial<Pick<Env, 'OPS_DB'>>) {
+  if (env.ETHEREUM_DMX_MAINNET_STRIPE_ENABLED !== 'true') return true;
+  const paused = await env.OPS_DB?.prepare('SELECT paused FROM dmx_mainnet_checkout_admission WHERE singleton=1')
+    .first<number>('paused').catch(() => null);
+  return paused !== 0 || !validDmxMainnetSaleVersion(env.ETHEREUM_DMX_MAINNET_SALE_VERSION, env.ETHEREUM_DMX_MAINNET_SALE_ADDRESS);
 }

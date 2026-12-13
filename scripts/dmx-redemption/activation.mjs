@@ -13,9 +13,11 @@ import {writeJsonOnce} from '../shared/durableJsonJournal.ts';
 import {privateDirectory} from '../tarot/claimLinks.ts';
 import {boundedFees, perTxCap} from '../dmx-sale/deployment.mjs';
 import {root} from '../dmx-sale/controller-build.mjs';
+import {mainnetSaleRelease} from '../dmx-sale/mainnet-controller.mjs';
 import {mainnetFeeQuote, mainnetFeesWithinBudget} from '../dmx-sale/mainnet-transactions.mjs';
 import {canonicalAttempt, waitForWinner} from '../dmx-sale/releaseRecovery.mjs';
 import {withRedemptionNonce} from '../dmx-sale/releaseNonce.mjs';
+import {withMainnetNonce} from '../dmx-sale/adminNonce.mjs';
 import {signMainnetAdmin, signSepoliaAdmin} from '../dmx-sale/signing.mjs';
 
 const activationGasCap = 200_000n;
@@ -26,22 +28,35 @@ export const activationAbi = parseAbi([
   'function redemptionsPaused() view returns(bool)', 'function MAX_BATCH_SIZE() view returns(uint256)',
   'function MAX_AUTHORIZATION_LIFETIME() view returns(uint256)', 'function saleOpen() view returns(bool)',
   'function PRICE() view returns(uint256)', 'function allocationOperator() view returns(address)',
+  'function predecessor() view returns(address)', 'function initialCount() view returns(uint256)',
+  'function pricingRevision() view returns(uint256)',
   'function setRedemptionsPaused(bool)',
 ]);
 export const activationData = encodeFunctionData({abi: activationAbi, functionName: 'setRedemptionsPaused', args: [false]});
 
-export function activationPin(network) {
+export function activationPin(network, mainnetRelease = mainnetController) {
   assert.ok(network === 'sepolia' || network === 'mainnet', 'Choose sepolia or mainnet');
   const collection = network === 'mainnet' ? mainnetCollection.collection : sepoliaCollection;
-  const controller = network === 'mainnet' ? mainnetController : sepoliaController;
+  const controller = network === 'mainnet' ? mainnetRelease : sepoliaController;
+  const v3 = network === 'mainnet' && controller.controller !== mainnetController.controller;
+  if (v3) {
+    assert.equal(controller.collection, collection.contractAddress);
+    assert.equal(controller.controllerOwner, collection.admin);
+  }
   return {network, chainId: collection.chainId, collection: collection.contractAddress, controller: controller.controller,
+    ...(v3 && {predecessor: mainnetController.controller}),
     admin: collection.admin, quoteSigner: collection.quoteSigner, collectionRuntime: collection.runtimeKeccak256,
     controllerRuntime: controller.runtimeKeccak256 ?? controller.runtimeHash};
+}
+
+export function activeActivationPin(network, settings, readRelease) {
+  return network === 'mainnet' ? activationPin(network, mainnetSaleRelease(settings, readRelease)) : activationPin(network);
 }
 
 function activationJournal(directory) {
   const path = name => resolve(directory, `${name}.json`);
   return {
+    directory,
     has: name => existsSync(path(name)),
     record: name => {
       const stat = lstatSync(path(name));
@@ -62,6 +77,7 @@ export async function readActivationState(client, pin, blockTag = 'latest') {
   const tokenFields = ['owner', 'pendingOwner', 'quoteSigner', 'renderer', 'mintingPaused', 'redemptionsPaused',
     'MAX_BATCH_SIZE', 'MAX_AUTHORIZATION_LIFETIME'];
   const saleFields = ['owner', 'pendingOwner', 'collection', 'saleOpen', 'PRICE', 'allocationOperator'];
+  if (pin.predecessor) saleFields.push('predecessor', 'initialCount', 'pricingRevision');
   const [tokenCode, saleCode, values] = await Promise.all([
     client.getCode({address: pin.collection, blockNumber: block.number}),
     client.getCode({address: pin.controller, blockNumber: block.number}),
@@ -73,7 +89,7 @@ export async function readActivationState(client, pin, blockTag = 'latest') {
   assert.equal(keccak256(tokenCode), pin.collectionRuntime, 'DMX collection runtime changed');
   assert.equal(keccak256(saleCode), pin.controllerRuntime, 'DMX controller runtime changed');
   const [owner, pendingOwner, signer, renderer, mintingPaused, redemptionsPaused, batchSize, lifetime,
-    controllerOwner, controllerPendingOwner, collection, saleOpen, price, allocator] = values;
+    controllerOwner, controllerPendingOwner, collection, saleOpen, price, allocator, predecessor, initialCount, revision] = values;
   assert.equal(owner.toLowerCase(), pin.controller, 'The active controller must own the collection');
   assert.equal(pendingOwner, zeroAddress, 'Collection ownership transfer is pending');
   assert.equal(controllerOwner.toLowerCase(), pin.admin, 'Unexpected controller administrator');
@@ -85,9 +101,14 @@ export async function readActivationState(client, pin, blockTag = 'latest') {
   assert.equal(typeof mintingPaused, 'boolean');
   assert.equal(typeof redemptionsPaused, 'boolean');
   assert.equal(typeof saleOpen, 'boolean');
+  if (pin.predecessor) {
+    assert.equal(predecessor.toLowerCase(), pin.predecessor, 'Unexpected V3 predecessor');
+    assert.ok(initialCount > 0n && initialCount <= 499n && revision > 0n, 'V3 handoff is incomplete');
+  }
   await stableBlock(client, block);
   return {block: Number(block.number), blockHash: block.hash, redemptionsPaused,
-    controls: {renderer: renderer.toLowerCase(), mintingPaused, saleOpen, priceWei: price.toString(), allocator: allocator.toLowerCase()}};
+    controls: {renderer: renderer.toLowerCase(), mintingPaused, saleOpen, priceWei: price.toString(), allocator: allocator.toLowerCase(),
+      ...(pin.predecessor && {pricingRevision: revision.toString(), initialCount: Number(initialCount)})}};
 }
 
 function validateActivationPlan(plan, pin) {
@@ -142,6 +163,7 @@ export class DmxRedemptionActivation {
     assert.equal(config.chainId, this.pin.chainId);
     assert.equal(config.collectionAddress, this.pin.collection, 'The storefront collection changed');
     assert.equal(config.controllerAddress, this.pin.controller, 'The storefront controller changed');
+    if (this.pin.predecessor) assert.equal(config.v3, true, 'The storefront has not enabled the V3 controller');
   }
 
   plan() { return validateActivationPlan(this.journal.record('plan'), this.pin); }
@@ -200,6 +222,12 @@ export class DmxRedemptionActivation {
 
   async activate() {
     const plan = this.plan();
+    if (this.pin.chainId === 1) return withMainnetNonce({journal: this.journal, name: 'activate', admin: this.pin.admin,
+      step: plan.step}, () => this.activateReserved(plan));
+    return this.activateReserved(plan);
+  }
+
+  async activateReserved(plan) {
     if (!this.journal.has('activate-signed')) {
       await this.checkOffer(plan);
       const nonces = await Promise.all(['latest', 'pending'].map(blockTag => this.client.getTransactionCount({address: this.pin.admin, blockTag})));
@@ -218,9 +246,12 @@ export class DmxRedemptionActivation {
     return result;
   }
 
-  async verify() {
+  async verify({historical = false} = {}) {
     const plan = this.plan();
-    await this.identity();
+    if (historical) {
+      assert.deepEqual(this.pin, activationPin('mainnet'), 'Only a completed V2 mainnet activation can be checked historically');
+      assert.ok(this.journal.has('activation-complete'), 'Missing completed V2 mainnet activation');
+    } else await this.identity();
     assert.ok(!this.journal.has('activation-complete') || this.journal.has('activate-signed'), 'The completed activation lost its signed transaction');
     if (!this.journal.has('activate-signed')) return {complete: false, chainId: this.pin.chainId, prepared: true};
     const attempt = this.journal.record('activate-signed');
@@ -228,6 +259,7 @@ export class DmxRedemptionActivation {
     const finalized = await this.client.getBlock({blockTag: 'finalized'});
     const winner = await canonicalAttempt(this.client, [attempt], finalized.number);
     if (!winner) {
+      assert.ok(!historical, 'Original V2 activation is not finalized');
       const head = await this.client.getBlock({blockTag: 'latest'});
       const included = await canonicalAttempt(this.client, [attempt], head.number);
       if (included) assert.equal(included.receipt.status, '0x1', 'Redemption activation reverted');
@@ -241,17 +273,22 @@ export class DmxRedemptionActivation {
     assert.ok(BigInt(receipt.gasUsed) <= BigInt(plan.step.gasLimit));
     const fee = BigInt(receipt.gasUsed) * BigInt(receipt.effectiveGasPrice);
     assert.ok(fee <= BigInt(plan.step.maximumFeeWei), 'Actual activation fee exceeds its frozen limit');
-    const state = await readActivationState(this.client, this.pin, finalized);
+    const inclusion = await this.client.getBlock({blockNumber: BigInt(receipt.blockNumber)});
+    const state = await readActivationState(this.client, this.pin, historical ? inclusion : finalized);
     assert.equal(state.redemptionsPaused, false, 'Redemption activation is not finalized');
     assert.deepEqual(state.controls, plan.baseline.controls, 'Unrelated DMX controls changed');
-    const inclusion = await this.client.getBlock({blockNumber: BigInt(receipt.blockNumber)});
     await stableBlock(this.client, finalized);
     assert.equal(inclusion.hash, receipt.blockHash, 'Activation receipt reorganized');
     assert.equal((await this.client.getBlock({blockNumber: BigInt(plan.baseline.block)})).hash, plan.baseline.blockHash,
       'The frozen activation baseline reorganized');
-    return {complete: true, chainId: this.pin.chainId, collection: this.pin.collection, controller: this.pin.controller,
+    const result = {complete: true, chainId: this.pin.chainId, collection: this.pin.collection, controller: this.pin.controller,
       transactionHash: attempt.hash, block: Number(BigInt(receipt.blockNumber)), blockHash: receipt.blockHash,
       feeWei: fee.toString(), redemptionsPaused: false, saleOpen: state.controls.saleOpen};
+    if (historical) {
+      assert.deepEqual(result, this.journal.record('activation-complete'), 'Historical activation evidence changed');
+      return {...result, historical: true};
+    }
+    return result;
   }
 }
 
@@ -281,12 +318,23 @@ async function discoverActivationConfig(network, fetcher = fetch) {
 async function activationCommand(args = process.argv.slice(2)) {
   const {positionals, values} = parseArgs({args, allowPositionals: true, options: {
     network: {type: 'string'}, directory: {type: 'string'}, 'maximum-fee-wei': {type: 'string'},
+    'historical-v2': {type: 'boolean'},
   }});
   const [action] = positionals;
-  assert.ok(positionals.length === 1 && ['prepare', 'activate', 'verify'].includes(action), 'Use prepare, activate or verify');
-  const pin = activationPin(values.network);
+  assert.ok(positionals.length === 1 && ['prepare', 'activate', 'verify', 'status'].includes(action), 'Use status, prepare, activate or verify');
+  const historical = values['historical-v2'] === true;
+  assert.ok(!historical || values.network === 'mainnet' && action === 'verify', 'Use --historical-v2 only for read-only mainnet verification');
+  const pin = historical ? activationPin('mainnet') : activeActivationPin(values.network);
   assert.ok(action === 'prepare' || values['maximum-fee-wei'] === undefined, 'The gas budget is frozen by prepare');
-  const directory = resolve(root, values.directory || `.operations/dmx-redemption-${pin.network}-v1`);
+  if (action === 'status') {
+    assert.equal(values.directory, undefined, 'Status reads the configured controller directly');
+    const client = activationProvider(pin.network);
+    const operation = new DmxRedemptionActivation({client, pin, discover: () => discoverActivationConfig(pin.network)});
+    await operation.identity();
+    return {chainId: pin.chainId, collection: pin.collection, controller: pin.controller,
+      ...await readActivationState(client, pin, 'finalized')};
+  }
+  const directory = resolve(root, values.directory || `.operations/dmx-redemption-${pin.network}-${pin.predecessor ? 'v3' : 'v1'}`);
   privateDirectory(directory, root, action === 'prepare' ? 'create' : 'existing');
   const client = activationProvider(pin.network);
   const journal = activationJournal(directory);
@@ -294,7 +342,8 @@ async function activationCommand(args = process.argv.slice(2)) {
     const operation = new DmxRedemptionActivation({client, pin, directory,
       journal, sign: pin.chainId === 1 ? signMainnetAdmin : signSepoliaAdmin,
       discover: () => discoverActivationConfig(pin.network)});
-    const result = action === 'prepare' ? await operation.prepare(values['maximum-fee-wei']) : await operation[action]();
+    const result = action === 'prepare' ? await operation.prepare(values['maximum-fee-wei']) :
+      action === 'verify' ? await operation.verify({historical}) : await operation.activate();
     return action === 'prepare' ? {prepared: true, chainId: pin.chainId, directory, controller: pin.controller,
       maximumFeeWei: result.step.maximumFeeWei, nonce: result.step.nonce} : result;
   };

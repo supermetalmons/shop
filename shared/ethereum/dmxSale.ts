@@ -29,6 +29,7 @@ export function validDmxUnitPrice(value: unknown, saleOpen: boolean): value is s
 }
 
 export type DmxSaleConfig = {
+  v3?: true;
   chainId: DmxSaleChainId;
   collectionAddress: string;
   controllerAddress: string | null;

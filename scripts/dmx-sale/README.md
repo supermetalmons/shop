@@ -1,5 +1,8 @@
 # DMX card sale
 
+See [V3 operations](./V3.md) for ETH tier edits and the V2 handoff. The
+[design document](./V3_PLAN.md) explains the inventory and recovery rules.
+
 For the Sepolia V2 controller and walletless Stripe purchases, use the
 [replacement runbook](./REPLACEMENT.md) and
 [current release evidence](../../releases/dmx-sale-sepolia-v2/README.md).

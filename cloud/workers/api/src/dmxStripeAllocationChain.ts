@@ -1,5 +1,6 @@
-import { keccak256, parseTransaction, recoverTransactionAddress, toHex, type Hex } from 'viem';
+import { keccak256, parseTransaction, recoverTransactionAddress, serializeTransaction, toHex, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import v2 from '../../../../releases/dmx-sale-mainnet-v2/deployment.json' with { type: 'json' };
 import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
 import { DMX_CLAIM_FENCE_IDS, DMX_SEPOLIA_SALE_RELAYER } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
 import { DMX_MAINNET_CLAIM_FENCE_IDS } from '../../../../shared/ethereum/dmxMainnetClaimFence.js';
@@ -19,6 +20,7 @@ export type DmxAllocationEnvironment = EthereumProviderEnvironment & Pick<Env, '
 const HASH = /^0x[0-9a-f]{64}$/;
 const ALLOCATION_TOPIC = keccak256(toHex('PaidOrderAllocated(bytes32,uint256[])'));
 const MAX_ALLOCATION_TOTAL_GAS = 8_000_000n;
+const SECP256K1_HALF_ORDER = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n;
 const MIN_TIP = 100_000_000n;
 const MAX_TIP = 2_000_000_000n;
 const RECOVERY_BLOCK_RANGE = 2_000;
@@ -108,19 +110,45 @@ export async function validateDmxAllocationTransaction(job: DmxAllocationJob & {
 export type DmxCheckoutReadinessInput = { controllerAddress: string; orderId: string; quantity: number };
 export type DmxCheckoutReadiness = {ready: true} | {ready: false; reason: 'funding' | 'fees' | 'unavailable'};
 
+export async function validateV3Funding(raw: unknown, allocator: string) {
+  try {
+    if (typeof raw !== 'string' || raw.length > 512 || !/^0x02(?:[0-9a-f]{2})+$/.test(raw)) throw new Error();
+    const serializedTransaction = raw as `0x02${string}`;
+    const tx = parseTransaction(serializedTransaction);
+    if (tx.type !== 'eip1559' || tx.chainId !== 1 || tx.to?.toLowerCase() !== v2.controllerOwner ||
+      tx.gas !== 21_000n || (tx.data ?? '0x') !== '0x' || tx.accessList?.length ||
+      !tx.value || tx.value > 15_000_000_000_000_000n || !tx.maxFeePerGas ||
+      tx.maxFeePerGas * tx.gas > 100_000_000_000_000n || (tx.maxPriorityFeePerGas ?? 0n) > tx.maxFeePerGas ||
+      tx.nonce === undefined || !Number.isSafeInteger(tx.nonce + 1) || !tx.r || !tx.s ||
+      BigInt(tx.s) > SECP256K1_HALF_ORDER ||
+      serializeTransaction(tx) !== serializedTransaction ||
+      (await recoverTransactionAddress({serializedTransaction})).toLowerCase() !== allocator) throw new Error();
+    return {hash: keccak256(serializedTransaction), nonce: tx.nonce,
+      requiredBalance: tx.value + tx.maxFeePerGas * tx.gas + 20_000_000_000_000_000n};
+  } catch {
+    throw new EthereumApiError('failed-precondition', 'Invalid signed V3 funding transfer.');
+  }
+}
+
 export class DmxAllocationAdmissionError extends EthereumApiError {
   constructor(readonly reason: 'funding' | 'fees') {
     super('unavailable', reason === 'fees' ? 'DMX allocation fees are temporarily too high.' : 'The DMX allocation account needs funding.');
   }
 }
 
-export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependencies: { fetch?: typeof fetch; chainId?: DmxStripeChainId } = {}): DmxAllocationChain & {checkCheckout(input: DmxCheckoutReadinessInput, outstandingFeeWei: string): Promise<void>} {
+export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependencies: { fetch?: typeof fetch; chainId?: DmxStripeChainId } = {}): DmxAllocationChain & {
+  checkCheckout(input: DmxCheckoutReadinessInput, outstandingFeeWei: string): Promise<void>;
+  checkV3Funding(nonce: number, requiredBalance: bigint): Promise<void>;
+} {
   const providerFetch = dependencies.fetch ?? fetch;
   const chainId = dependencies.chainId ?? 11155111;
   const settings = dmxStripeSettings(env, chainId);
   const requireChain = (job: DmxAllocationJob) => {
     if (job.chainId !== chainId || job.collectionAddress !== dmxStripeNetwork(chainId).collectionAddress) {
       throw new EthereumApiError('failed-precondition', 'This payment belongs to another DMX network.');
+    }
+    if (chainId === 1 && job.controllerAddress !== settings.controllerAddress?.toLowerCase() && job.controllerAddress !== v2.controller) {
+      throw new EthereumApiError('failed-precondition', 'This payment identifies an unknown DMX sale.');
     }
   };
   const context = (controllerAddress = settings.controllerAddress): EthereumReadContext => ({
@@ -179,7 +207,7 @@ export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependen
     if (!Array.isArray(finalizedCards)) return unavailable();
     if (!finalizedCards.length) return { status: 'pending', included: true };
     decodeCards(finalizedValue, job.quantity, chainId);
-    const configuredFrom = settings.deploymentBlock;
+    const configuredFrom = chainId === 1 && job.controllerAddress === v2.controller ? String(v2.deploymentBlock) : settings.deploymentBlock;
     if (!configuredFrom || decimal(configuredFrom) === 0n || decimal(configuredFrom) > BigInt(Number.MAX_SAFE_INTEGER)) {
       return unavailable('The DMX allocation deployment block is not configured.');
     }
@@ -272,6 +300,17 @@ export function createDmxAllocationChain(env: DmxAllocationEnvironment, dependen
   }
   return {
     address: () => account(env, chainId).address.toLowerCase(),
+    async checkV3Funding(nonce, requiredBalance) {
+      if (chainId !== 1) return unavailable();
+      const read = context();
+      const address = account(env, chainId).address;
+      const [balance, ...nonces] = await Promise.all([
+        ethereumRpc(read, 'eth_getBalance', [address, 'latest']),
+        ...['latest', 'pending', 'finalized'].map(tag => ethereumRpc(read, 'eth_getTransactionCount', [address, tag])),
+      ]);
+      if (nonces.some(value => quantity(value) !== BigInt(nonce))) return unavailable('The allocator nonce is not settled.');
+      if (quantity(balance) < requiredBalance) return unavailable('Insufficient allocator balance for V3 funding.');
+    },
     async nonce() {
       const read = context();
       const sender = account(env, chainId).address;

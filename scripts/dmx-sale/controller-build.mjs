@@ -9,7 +9,7 @@ export const transactionGasCap = 16_777_216n;
 const project = resolve(root, 'onchain/ethereum');
 
 export function buildInput(artifactName = 'DMXSaleController') {
-  assert.ok(['DMXSaleController', 'DMXSaleControllerV2'].includes(artifactName), 'Unsupported DMX controller build');
+  assert.ok(['DMXSaleController', 'DMXSaleControllerV2', 'DMXSaleControllerV3'].includes(artifactName), 'Unsupported DMX controller build');
   const source = `src/${artifactName}.sol`;
   const artifact = JSON.parse(readFileSync(resolve(project, `out/${artifactName}.sol/${artifactName}.json`), 'utf8'));
   const {settings, compiler, sources: metadataSources} = artifact.metadata;

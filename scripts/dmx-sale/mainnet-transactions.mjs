@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {keccak256, parseTransaction, recoverTransactionAddress, toHex} from 'viem';
 import {canonicalAttempt, readAttempts, waitForWinner} from './releaseRecovery.mjs';
+import {withMainnetNonce} from './adminNonce.mjs';
 
 export const mainnetGasCap = 16_777_216n;
 export const mainnetCreationGasCap = 32_000_000n;
@@ -68,7 +69,7 @@ export async function validateMainnetRaw(raw, expectedAdmin, step, data, maximum
   return tx;
 }
 
-export async function verifyMainnetAttempt(client, attempts, finalizedOnly = false) {
+export async function verifyMainnetAttempt(client, attempts, finalizedOnly = false, {allowFinalizedRevert = false} = {}) {
   assert.equal(await client.getChainId(), 1);
   for (const attempt of attempts) {
     assert.equal(keccak256(attempt.raw), attempt.hash);
@@ -80,7 +81,8 @@ export async function verifyMainnetAttempt(client, attempts, finalizedOnly = fal
   const winner = await canonicalAttempt(client, attempts, through);
   if (!winner) return null;
   const {attempt, receipt} = winner;
-  assert.equal(receipt.status, '0x1', 'Mainnet transaction reverted; reconcile its consumed nonce');
+  const reverted = allowFinalizedRevert && finalizedOnly && receipt.status === '0x0';
+  if (!reverted) assert.equal(receipt.status, '0x1', 'Mainnet transaction reverted; reconcile its consumed nonce');
   const tx = await client.request({method: 'eth_getTransactionByHash', params: [attempt.hash]});
   assert.equal(tx?.hash, attempt.hash);
   assert.equal(tx?.type, '0x2');
@@ -111,10 +113,15 @@ export async function verifyMainnetAttempt(client, attempts, finalizedOnly = fal
   return {hash: attempt.hash, nonce: attempt.step.nonce, block: Number(BigInt(receipt.blockNumber)),
     blockHash: receipt.blockHash, gasUsed: receipt.gasUsed,
     effectiveGasPriceWei: BigInt(receipt.effectiveGasPrice).toString(),
-    feeWei: (BigInt(receipt.gasUsed) * BigInt(receipt.effectiveGasPrice)).toString(), finalized: finalizedOnly};
+    feeWei: (BigInt(receipt.gasUsed) * BigInt(receipt.effectiveGasPrice)).toString(), finalized: finalizedOnly,
+    ...(reverted && {reverted: true})};
 }
 
-export async function runMainnetTransaction({client, journal, name, admin, step, data, maximumFeeWei,
+export async function runMainnetTransaction(options) {
+  return withMainnetNonce(options, () => runReservedTransaction(options));
+}
+
+async function runReservedTransaction({client, journal, name, admin, step, data, maximumFeeWei,
   gasCap = mainnetGasCap, sign, beforeSign, beforeBroadcast, timeoutMs = 180_000}) {
   assert.equal(await client.getChainId(), 1);
   let attempts = readAttempts(name, journal);

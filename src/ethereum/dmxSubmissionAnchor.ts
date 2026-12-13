@@ -10,7 +10,7 @@ const nonce = (value: unknown): value is string => typeof value === 'string' && 
 const height = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const zeroAddress = '0x' + '0'.repeat(40);
 
-async function readBlock(provider: EIP1193Provider, tag: string) {
+export async function readBlock(provider: EIP1193Provider, tag: string) {
   const value = await provider.request({ method: 'eth_getBlockByNumber', params: [tag, false] });
   if (!value || typeof value !== 'object' || !('number' in value) || !('hash' in value) ||
     typeof value.number !== 'string' || !/^0x[0-9a-f]{1,16}$/i.test(value.number) || !blockHash(value.hash)) return;

@@ -13,14 +13,14 @@ type Review = { action: DmxRecoveryAction; confirmation: DmxRecoveryConfirmation
 
 function reviewMessage(confirmation: DmxRecoveryConfirmation) {
   if (confirmation.kind === 'unsent') return 'Check your wallet activity first. Only clear this request if your wallet never submitted it. Buying again after a payment could charge you twice.';
-  if (confirmation.kind === 'failed') return 'This transaction finalized without a matching card delivery. Confirm only if your wallet shows it for this purchase.';
+  if (confirmation.kind === 'failed') return 'This transaction is final. No separate card delivery was found for this request. Check your wallet before confirming.';
   return confirmation.verifiedOriginal
     ? 'The cancellation used the same nonce as the original purchase. Confirm that both transactions match your wallet history.'
     : 'The cancellation is final, but its link to this purchase could not be verified. If it canceled a different transaction, buying again could charge you twice. Confirm only after checking your wallet history.';
 }
 
 const actionLabels: Record<Mode, string> = {
-  payment: 'Check payment', failed: 'Verify failed transaction', cancelled: 'Verify cancellation',
+  payment: 'Check payment', failed: 'Check delivery', cancelled: 'Verify cancellation',
   earlier: 'Save earlier payment', unsent: 'Review request',
 };
 
@@ -126,7 +126,7 @@ export function DmxRecoveryForm({ request, chainId, buyer, provider, suspended, 
         <label>What happened?
           <select ref={choiceRef} value={mode} onChange={event => { setChoice(event.target.value as Mode); setError(''); }}>
             <option value="payment">I submitted a payment</option>
-            <option value="failed">My transaction failed</option>
+            <option value="failed">My mint failed or delivered no cards</option>
             <option value="cancelled">I cancelled in my wallet</option>
             {(earlier.length > 0 || mode === 'earlier') && <option value="earlier">Earlier purchase</option>}
             {!intent.walletHash && <option value="unsent">My wallet never submitted it</option>}

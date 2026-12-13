@@ -170,3 +170,21 @@ test('mainnet reserve policy pins the original stored timestamps from both revoc
   }
   assert.equal(mainnetSaleRevokedAtMs(1), null);
 });
+
+test('legacy paid NFC credentials retain their original proof after the active controller changes', async t => {
+  const f = fixture(t);
+  const v2 = proof();
+  const v3 = proof({controllerAddress: `0x${'66'.repeat(20)}`, orderId: `0x${'77'.repeat(32)}`, stripeSessionId: 'cs_live_v3',
+    transactionHash: `0x${'88'.repeat(32)}`, cardIds: [IDS[2]], quantity: 1});
+  await activateDmxPaidAllocation(f.db, v2, NOW);
+  await activateDmxPaidAllocation(f.db, v3, NOW + 1);
+  assert.equal((await activateDmxPaidAllocation(f.db, v2, NOW + 2)).alreadyActivated, 2);
+  assert.deepEqual(await f.read(IDS[0]), {controllerAddress: v2.controllerAddress, orderId: v2.orderId});
+  assert.deepEqual(await f.read(IDS[2]), {controllerAddress: v3.controllerAddress, orderId: v3.orderId});
+  await assert.rejects(activateDmxPaidAllocation(f.db, {...v2, controllerAddress: v3.controllerAddress,
+    quantity: 1, cardIds: [DMX_MAINNET_CLAIM_FENCE_IDS[4]]}, NOW + 3));
+  await assert.rejects(activateDmxPaidAllocation(f.db, {...v3, orderId: v2.orderId, stripeSessionId: 'cs_live_retry',
+    cardIds: [IDS[0]]}, NOW + 3));
+  assert.deepEqual(f.counts(), {orders: 2, activations: 3});
+  assert.equal(await f.read(DMX_MAINNET_CLAIM_FENCE_IDS[4]), null);
+});

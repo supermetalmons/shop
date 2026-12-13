@@ -1,0 +1,145 @@
+{
+  "version": 1,
+  "status": "observed",
+  "workerVersionId": "528071bb-3ec3-4f4e-a1ab-260fcc20a3d4",
+  "cron": "*/5 * * * *",
+  "afterMs": 1797183754692,
+  "scheduledTimeMs": 1797183907000,
+  "eventTimestampMs": 1797183907262,
+  "observedAtMs": 1797183909865,
+  "invocationOutcome": "ok",
+  "exceptionCount": 0,
+  "jobCount": 13,
+  "jobs": [
+    {
+      "job": "notifications",
+      "outcome": "succeeded",
+      "durationMs": 284,
+      "attempted": 0,
+      "completed": 0,
+      "deferred": 0,
+      "skipped": 0,
+      "failed": 0
+    },
+    {
+      "job": "ops",
+      "outcome": "succeeded",
+      "durationMs": 989,
+      "attempted": 6,
+      "completed": 6,
+      "deferred": 0,
+      "skipped": 0,
+      "failed": 0
+    },
+    {
+      "job": "packStatus",
+      "outcome": "succeeded",
+      "durationMs": 271,
+      "attempted": 0,
+      "completed": 0,
+      "deferred": 0,
+      "skipped": 0,
+      "failed": 0
+    },
+    {
+      "job": "stripe",
+      "outcome": "succeeded",
+      "durationMs": 333,
+      "attempted": 0,
+      "completed": 0,
+      "deferred": 0,
+      "skipped": 0,
+      "failed": 0
+    },
+    {
+      "job": "stripeNotifications",
+      "outcome": "succeeded",
+      "durationMs": 334,
+      "attempted": 0,
+      "completed": 0,
+      "deferred": 0,
+      "skipped": 0,
+      "failed": 0
+    },
+    {
+      "job": "shippedNotifications",
+      "outcome": "succeeded",
+      "durationMs": 283,
+      "attempted": 0,
+      "completed": 0,
+      "deferred": 0,
+      "skipped": 0,
+      "failed": 0
+    },
+    {
+      "job": "receiptClaims",
+      "outcome": "succeeded",
+      "durationMs": 334,
+      "attempted": 0,
+      "completed": 0,
+      "deferred": 0,
+      "skipped": 0,
+      "failed": 0
+    },
+    {
+      "job": "receiptClaimNotifications",
+      "outcome": "succeeded",
+      "durationMs": 634,
+      "attempted": 0,
+      "completed": 0,
+      "deferred": 0,
+      "skipped": 0,
+      "failed": 0
+    },
+    {
+      "job": "preorders",
+      "outcome": "succeeded",
+      "durationMs": 411,
+      "attempted": 0,
+      "completed": 0,
+      "deferred": 0,
+      "skipped": 0,
+      "failed": 0
+    },
+    {
+      "job": "ethereum",
+      "outcome": "succeeded",
+      "durationMs": 1483,
+      "attempted": 0,
+      "completed": 0,
+      "deferred": 0,
+      "skipped": 0,
+      "failed": 0
+    },
+    {
+      "job": "dmxRedemptions",
+      "outcome": "succeeded",
+      "durationMs": 271,
+      "attempted": 0,
+      "completed": 0,
+      "deferred": 0,
+      "skipped": 0,
+      "failed": 0
+    },
+    {
+      "job": "passkeyMints",
+      "outcome": "succeeded",
+      "durationMs": 121,
+      "attempted": 0,
+      "completed": 0,
+      "deferred": 0,
+      "skipped": 0,
+      "failed": 0
+    },
+    {
+      "job": "ethereumReveal",
+      "outcome": "succeeded",
+      "durationMs": 748,
+      "attempted": 2,
+      "completed": 2,
+      "deferred": 0,
+      "skipped": 0,
+      "failed": 0
+    }
+  ]
+}

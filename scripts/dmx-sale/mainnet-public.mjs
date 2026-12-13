@@ -7,6 +7,7 @@ import {dmxSalePaths, DMX_MAINNET_MINT_PRICE_WEI, DMX_MAINNET_SALE_STATE_PATH, v
 import {privateDirectory} from '../tarot/claimLinks.ts';
 import {withMetadataLock} from '../ethereum-metadata/lock.ts';
 import {fundMainnetAllocator} from './mainnet-allocator.mjs';
+import {mainnetSaleRelease} from './mainnet-controller.mjs';
 import {admin, digest, mainnetProvider, reservedIds, root, safeMainnetFailure, sameBlock, unitPriceWei} from './mainnet-state.mjs';
 import {checkMainnetOffer, mainnetFeeQuote, mainnetFeesWithinBudget, mainnetTransactionFees, readAttempts, runMainnetTransaction,
   validateMainnetRaw, verifyMainnetAttempt} from './mainnet-transactions.mjs';
@@ -15,13 +16,15 @@ import {signMainnetAdmin} from './signing.mjs';
 import {allocator, boundDeferredQuote, checkPayerIdentities, checkSaleState, claimRelayer, feeCommitments, openData, pin,
   proposedCap, publicDirectory, quoteLimitedOperation, quotePublicSale, readSaleState, reserveTarget, saleAbi, workerMaxFeePerGas} from './mainnet-public-quote.mjs';
 
-function loadQuote(journal, id) {
+export function loadQuote(journal, id, historical = false) {
   assert.match(id ?? '', /^[0-9a-f]{64}$/, 'Provide the approved --quote-id');
   const quote = journal.record('quote-' + id);
   assert.equal(digest(quote), id, 'Frozen funding quote changed');
   assert.equal(quote.version, 1); assert.equal(quote.chainId, 1); assert.equal(quote.provisional, false,
     'Query production signer commitments before using a quote');
-  assert.equal(quote.controller, pin.controller); assert.equal(quote.allocator, allocator);
+  const live = quote.fundingMode === 'refill' && !(historical && quote.controller === pin.controller);
+  assert.equal(quote.controller, live ? mainnetSaleRelease().controller : pin.controller);
+  assert.equal(quote.allocator, allocator);
   assert.equal(quote.claimRelayer, claimRelayer); assert.equal(quote.admin, admin);
   if (quote.fundingMode === 'refill') {
     assert.ok(Number.isSafeInteger(quote.count) && quote.count >= 0 && quote.count <= reservedIds.length);
@@ -239,7 +242,7 @@ async function resolvePriorFunding(client, mainJournal, name, quoteId) {
       privateDirectory(previous, root, 'existing');
       const journal = replacementJournal(previous);
       if (!journal.has('funding-signed')) continue;
-      const resolved = await reconcilePriorFunding(client, journal, loadQuote(mainJournal, id), role);
+      const resolved = await reconcilePriorFunding(client, journal, loadQuote(mainJournal, id, true), role);
       assert.ok(resolved, 'Finish the signed ' + role + ' operation with --quote-id ' + id);
     }
   }
@@ -256,12 +259,18 @@ export async function verifyRecordedOpening(client) {
   return result.proof;
 }
 
+export async function checkRefillDeployment(client, quote, sale = mainnetSaleRelease()) {
+  assert.equal(quote.controller, sale.controller, 'Requote the refill for the current controller');
+  await Promise.all(['latest', 'finalized'].map(async blockTag =>
+    readSaleState(client, await client.getBlock({blockTag}), true, sale)));
+}
+
 async function fundGasPayer(client, journalRoot, quote, name, quoteId) {
   assert.ok(quote.fundingMode !== 'deferred', 'Deferred opening authorizes zero gas payer transfers');
   const role = name === 'fund-allocator' ? 'allocation' : 'sponsoredClaim';
   const address = role === 'allocation' ? allocator : claimRelayer;
   const cap = role === 'allocation' ? quote.adminFeeCeilings.fundAllocator : quote.adminFeeCeilings.fundRelayer;
-  checkPayerIdentities();
+  checkPayerIdentities(quote.controller);
   await resolvePriorFunding(client, journalRoot, name, quoteId);
   const directory = resolve(publicDirectory, name, quoteId);
   privateDirectory(directory, root);
@@ -269,6 +278,7 @@ async function fundGasPayer(client, journalRoot, quote, name, quoteId) {
   if (quote.fundingMode === 'refill') {
     assert.equal(address, quote.refill.address, 'Use the approved refill payer');
     const deploymentReady = async () => {
+      if (quote.controller !== pin.controller) return checkRefillDeployment(client, quote);
       assert.ok(journalRoot.has('open-signed'), 'The sale opening needs its canonical private journal');
       const planId = journalRoot.record('open-signed').planId;
       assert.match(planId, /^[0-9a-f]{64}$/);
@@ -281,7 +291,7 @@ async function fundGasPayer(client, journalRoot, quote, name, quoteId) {
       }
       const proof = await verifyMainnetAttempt(client, attempts, true);
       assert.ok(proof, 'Finalize the sale opening before using the live refill mode');
-      await checkSaleState(client, await client.getBlock({blockTag: 'latest'}), true);
+      await checkRefillDeployment(client, quote);
     };
     return fundMainnetAllocator({client, journal, profile: {address}, directory, fixedValueWei: quote.refill.amountWei,
       maximumTransferWei: quote.refill.amountWei, maximumFeeWei: cap, deploymentReady});

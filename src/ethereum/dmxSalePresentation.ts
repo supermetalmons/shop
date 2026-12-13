@@ -5,6 +5,7 @@ import type { ShopRevealController } from '../shop/reveal/useShopReveal';
 import type { InventoryItem } from '../types';
 import type { DmxVendingPreview } from './DmxVendingPreview';
 import type { EthereumWallet } from './useEthereum111k';
+import type { DmxMintSelection, DmxOfferDisplay } from './useDmxDiscount';
 
 export type DmxSalePageProps = {
   chainId: DmxSaleChainId;
@@ -30,6 +31,7 @@ export type DmxSaleIntent = {
   mintAction: 'mint' | 'connect' | 'recover';
   quantity: number;
   priceWei: string;
+  selection?: DmxMintSelection;
   unitAmountCents: number;
   config?: DmxSaleConfig;
   wallet: Pick<EthereumWallet, 'address' | 'provider'>;
@@ -38,6 +40,7 @@ export type DmxSaleIntent = {
 };
 
 export type DmxSalePresentation = {
+  offers?: DmxOfferDisplay;
   config?: DmxSaleConfig;
   configError: boolean;
   disabled: boolean;

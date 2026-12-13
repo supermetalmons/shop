@@ -2,7 +2,24 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {decodeFunctionData, encodeAbiParameters} from 'viem';
 import {activationAbi} from './activation.mjs';
-import {ensureForkRedemptionsPaused, redemptionReadOnlyProxy} from './fork.mjs';
+import {checkV3ForkContinuity, ensureForkRedemptionsPaused, redemptionReadOnlyProxy} from './fork.mjs';
+
+test('V3 fork checks the predecessor stock and custody alongside current discount usage', async () => {
+  const pin = {controller:'active', predecessor:'old', collection:'cards'};
+  const calls = [];
+  const state = {saleOpen:false, remaining:461n, totalDiscountedMints:5n, balanceOf:32n};
+  const view = async (address, abi, name, args) => {
+    assert.ok(abi.some(item => item.name === name));
+    calls.push([address, name, args]);
+    return state[name];
+  };
+  assert.equal(await checkV3ForkContinuity({}, assert.fail), undefined);
+  assert.deepEqual(await checkV3ForkContinuity(pin, view), {previousStock:461, custody:32, discounted:5});
+  assert.deepEqual(calls, [['old','saleOpen',undefined], ['old','remaining',undefined], ['cards','balanceOf',['old']],
+    ['active','totalDiscountedMints',undefined]]);
+  state.saleOpen = true;
+  await assert.rejects(checkV3ForkContinuity(pin, view), /remain closed/);
+});
 
 test('the redemption fork upstream permits reads and rejects every public signing or broadcast method', async () => {
   const forwarded = [];

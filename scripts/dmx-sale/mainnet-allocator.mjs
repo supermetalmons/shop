@@ -60,6 +60,25 @@ export function readMainnetAllocatorProfile() {
   return profile;
 }
 
+export function signV3AdministratorFunding(step, allocator) {
+  const profile = readMainnetAllocatorProfile();
+  assert.equal(profile.address, allocator);
+  assert.equal(step.to, admin);
+  assert.equal(step.gasLimit, '21000');
+  assert.ok(BigInt(step.value) > 0n && BigInt(step.value) <= 15_000_000_000_000_000n);
+  assert.ok(BigInt(step.maxFeePerGas) * 21000n <= 100_000_000_000_000n);
+  return withPassword(fd => {
+    const result = spawnSync('cast', ['mktx', '--chain', '1', '--nonce', String(step.nonce),
+      '--value', step.value, '--gas-limit', step.gasLimit, '--gas-price', step.maxFeePerGas,
+      '--priority-gas-price', step.maxPriorityFeePerGas, '--keystore', profile.keystore,
+      '--password-file', '/dev/fd/3', admin], {stdio: ['ignore', 'pipe', 'pipe', fd], encoding: 'utf8'});
+    assert.equal(result.status, 0, 'Could not sign the allocator funding transfer');
+    const raw = result.stdout.trim();
+    assert.match(raw, /^0x02[0-9a-f]+$/i);
+    return raw;
+  });
+}
+
 export function initializeMainnetAllocator() {
   privateDirectory(mainnetAllocatorDirectory, root);
   if (existsSync(resolve(mainnetAllocatorDirectory, 'profile.json'))) {

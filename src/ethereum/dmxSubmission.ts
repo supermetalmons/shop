@@ -1,5 +1,5 @@
 import { definiteEthereumSubmissionRejection } from './dropOperations';
-import { dmxBuy, dmxPurchaseGas } from './dmxSale';
+import { dmxBuy, dmxPurchaseGas, type DmxDiscount } from './dmxSale';
 import { withDmxJournalLock, writeEthereumStorage } from './state';
 import { captureDmxSubmissionAnchor } from './dmxSubmissionAnchor';
 import { bindIntent, clearIntent, intentKey, readDmxIntent, withDmxWallet, type DmxWalletRequest, type WalletIntent } from './dmxPurchaseJournal';
@@ -8,23 +8,30 @@ const ambiguous = 'Your wallet did not confirm whether it submitted this purchas
 
 export function submitDmxPurchase(request: DmxWalletRequest & {
   quantity: number;
+  discount?: DmxDiscount;
+  recheck?: (stage: 'prepare' | 'dispatch') => Promise<void>;
   onSubmitted?: (hash: string) => void;
 }): Promise<boolean> {
-  const {scope, config, quantity, check, onSubmitted} = request;
+  const {scope, config, quantity, discount, check, onSubmitted} = request;
   return withDmxWallet(request, async (operation, commit) => {
     if (readDmxIntent(scope)) throw new Error('Check your wallet activity and choose Check previous mint before starting a new purchase.');
-    const tx = dmxBuy(config, quantity);
+    await request.recheck?.('prepare');
+    const tx = dmxBuy(config, quantity, discount);
     const anchor = await captureDmxSubmissionAnchor(operation.provider, operation.address);
-    const intent: WalletIntent = {id: crypto.randomUUID(), quantity, unitPriceWei: config.priceWei, submittedAt: Date.now(), ...anchor, transaction: tx};
+    const intent: WalletIntent = {id: crypto.randomUUID(), quantity, unitPriceWei: discount?.unitPriceWei ?? config.priceWei,
+      ...(discount && {discount}), submittedAt: Date.now(), ...anchor, transaction: tx};
     let saved = false;
     let dispatched = false;
     let hash: string;
     try {
-      hash = await operation.send(tx, () => commit(() => {
-        if (readDmxIntent(scope)) throw new Error('Another purchase is waiting for wallet confirmation.');
-        writeEthereumStorage(intentKey(scope), intent, true);
-        saved = true;
-      }), dmxPurchaseGas, () => {
+      hash = await operation.send(tx, async () => {
+        await request.recheck?.('dispatch');
+        await commit(() => {
+          if (readDmxIntent(scope)) throw new Error('Another purchase is waiting for wallet confirmation.');
+          writeEthereumStorage(intentKey(scope), intent, true);
+          saved = true;
+        });
+      }, dmxPurchaseGas, () => {
         check();
         dispatched = true;
       });

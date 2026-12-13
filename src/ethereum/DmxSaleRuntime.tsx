@@ -7,6 +7,7 @@ import type { InventoryItem } from '../types';
 import { EthereumWalletPicker } from './EthereumWalletPicker';
 import { dmxControllerScope, dmxInventoryKey, dmxPurchaseKey, dmxPurchases, dmxReceiptsKey, dmxSaleConfigKey, readDmxPurchase } from './dmxSale';
 import { useDmxPurchaseInventory } from './useDmxPurchaseInventory';
+import { useDmxDiscount } from './useDmxDiscount';
 import { dmxSaleConfigQuery, useDmxSaleConfig } from './useDmxSaleConfig';
 import { subscribeEthereumStorage } from './state';
 import { ethereumWalletActionChanged, useEthereumWalletAction } from './useEthereumWalletAction';
@@ -40,74 +41,18 @@ const recoveryMessages: Record<DmxRecoveryOutcome, string> = {
 };
 const saleLoadError = 'Couldn’t load this card sale.';
 
-type MintQuote = { chainId: DmxSaleChainId; config?: DmxSaleConfig; quantity: number; priceWei: string };
+type MintQuote = { chainId: DmxSaleChainId } & Pick<DmxSaleIntent, 'config' | 'quantity' | 'priceWei' | 'selection'>;
 
 function mintQuoteError(quote: MintQuote, sale: DmxSaleConfig): string | null {
-  if (sale.chainId !== quote.chainId || !quote.config || dmxControllerScope(sale) !== dmxControllerScope(quote.config)) return saleChanged;
+  if (sale.chainId !== quote.chainId || !quote.config || dmxControllerScope(sale) !== dmxControllerScope(quote.config) ||
+    quote.config.v3 !== sale.v3) return saleChanged;
   if (!sale.saleOpen || sale.remaining === 0 || (sale.chainId === 1 && sale.storefrontVisible !== true)) return 'Minting is unavailable.';
   if (sale.priceWei !== quote.priceWei) return 'The mint price changed. Review the updated price and choose Mint again.';
   if (sale.remaining < quote.quantity) return 'That quantity is no longer available.';
   return null;
 }
 
-export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, configError: suppliedConfigError, wallet, inventory, suspended, blocked: walletBlocked, showToast,
-  onViewCard, openImageViewer, clearSolanaSelection, onModalOpenChange, additionalShipments,
-  selectedQuantity, pendingIntent, onIntentHandled, onPresentation }: DmxSaleRuntimeProps) {
-  const queried = useDmxSaleConfig(suppliedConfigError !== undefined ? null : chainId);
-  const config = suppliedConfigError !== undefined ? suppliedConfig : queried.config;
-  const configError = suppliedConfigError ?? queried.configError;
-  const client = useQueryClient();
-  const stripe = useDmxStripeCheckout(chainId, config, showToast);
-  const hasStripeShipments = stripe.deliveries.length > 0 || stripe.orders.some(order => order.provisionalCardIds?.length);
-  const showStripeRecovery = !stripe.reveal && !stripe.loading && Boolean(stripe.missingOrder || stripe.error && !stripe.history.error);
-  const hasStripeContent = hasStripeShipments || stripe.history.hasMore || Boolean(stripe.history.error) || showStripeRecovery;
-  const redemption = useDmxRedemption(config, wallet, showToast);
-  const walletBusy = walletBlocked || redemption.busy || redemption.open;
-  const blocked = walletBusy || stripe.resolvingReturn;
-  const configKey = dmxSaleConfigKey(chainId);
-  const [mintReveal, setMintReveal] = useState<(DmxVendingReveal & { scope: string }) | null>(null);
-  const mintOpener = useRef<HTMLElement | null>(null);
-  const mintHash = mintReveal?.key;
-  const { scope, owner, owned } = useDmxPurchaseInventory(chainId, config, wallet, mintHash);
-  const mintScope = mintReveal?.scope;
-  useEffect(() => {
-    if (!mintHash) return;
-    if (!scope || scope !== mintScope) {
-      setMintReveal(null);
-      return;
-    }
-    const refresh = () => {
-      const purchase = readDmxPurchase(scope, mintHash);
-      const error = purchase?.failed ? 'This mint did not deliver any cards.'
-        : !purchase || purchase.settled && !purchase.cardIds.length ? 'Card delivery could not be verified. Check your wallet.' : undefined;
-      setMintReveal(current => current?.key === mintHash && current.scope === scope
-        ? { ...current, cardIds: purchase?.cardIds ?? [], error } : current);
-    };
-    const unsubscribe = subscribeEthereumStorage(`${scope}:purchase:${mintHash}`, refresh);
-    refresh();
-    return unsubscribe;
-  }, [scope, mintScope, mintHash]);
-  const reveal = mintReveal?.scope === scope ? mintReveal : stripe.reveal;
-  const revealError = reveal?.error;
-  const closeReveal = useCallback(() => {
-    if (mintHash && mintScope === scope) setMintReveal(null);
-    else stripe.dismissReveal();
-    if (revealError) showToast(revealError);
-  }, [mintHash, mintScope, scope, stripe.dismissReveal, revealError, showToast]);
-  const [recovery, setRecovery] = useState<{
-    scope: string; provider: typeof wallet.provider; request: ReturnType<typeof dmxRecoveryRequest>;
-  } | null>(null);
-  const recovering = !!recovery && recovery.scope === scope && recovery.provider === wallet.provider;
-  const recoverySuspended = suspended || wallet.status === 'choosing' || walletBusy;
-  const verification = useRef<AbortController | null>(null);
-  useLayoutEffect(() => () => verification.current?.abort(), [recovery, recoverySuspended]);
-  const current = useRef({ wallet, scope, showToast, recovery, recoverySuspended });
-  useLayoutEffect(() => {
-    current.current = { wallet, scope, showToast, recovery, recoverySuspended };
-    if (recovery && !recovering) setRecovery(null);
-    return () => { current.current.scope = null; };
-  }, [wallet, scope, showToast, recovery, recovering, recoverySuspended]);
-
+function usePurchaseFailures(scope: string | null, suspended: boolean, showToast: DmxSaleRuntimeProps['showToast']) {
   const failures = useRef<{scope: string; watched: Map<string, string>; notified: Set<string>} | null>(null);
   useLayoutEffect(() => {
     if (!scope) { failures.current = null; return; }
@@ -139,6 +84,68 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
       window.removeEventListener('focus', refresh);
     };
   }, [scope, showToast, suspended]);
+}
+
+export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, configError: suppliedConfigError, wallet, inventory, suspended, blocked: walletBlocked, showToast,
+  onViewCard, openImageViewer, clearSolanaSelection, onModalOpenChange, additionalShipments,
+  selectedQuantity, pendingIntent, onIntentHandled, onPresentation }: DmxSaleRuntimeProps) {
+  const queried = useDmxSaleConfig(suppliedConfigError !== undefined ? null : chainId);
+  const config = suppliedConfigError !== undefined ? suppliedConfig : queried.config;
+  const configError = suppliedConfigError ?? queried.configError;
+  const client = useQueryClient();
+  const stripe = useDmxStripeCheckout(chainId, config, showToast);
+  const hasStripeShipments = stripe.deliveries.length > 0 || stripe.orders.some(order => order.provisionalCardIds?.length);
+  const showStripeRecovery = !stripe.reveal && !stripe.loading && Boolean(stripe.missingOrder || stripe.error && !stripe.history.error);
+  const hasStripeContent = hasStripeShipments || stripe.history.hasMore || Boolean(stripe.history.error) || showStripeRecovery;
+  const redemption = useDmxRedemption(config, wallet, showToast);
+  const walletBusy = walletBlocked || redemption.busy || redemption.open;
+  const blocked = walletBusy || stripe.resolvingReturn;
+  const configKey = dmxSaleConfigKey(chainId);
+  const [mintReveal, setMintReveal] = useState<(DmxVendingReveal & { scope: string }) | null>(null);
+  const mintOpener = useRef<HTMLElement | null>(null);
+  const mintHash = mintReveal?.key;
+  const { scope, owner, owned, legacy, legacyScope, refreshReceipts } = useDmxPurchaseInventory(chainId, config, wallet, mintHash);
+  const mintScope = mintReveal?.scope;
+  useEffect(() => {
+    if (!mintHash) return;
+    if (!scope || scope !== mintScope) {
+      setMintReveal(null);
+      return;
+    }
+    const refresh = () => {
+      const purchase = readDmxPurchase(scope, mintHash);
+      const error = purchase?.failed ? 'This mint did not deliver any cards.'
+        : !purchase || purchase.settled && !purchase.cardIds.length ? 'Card delivery could not be verified. Check your wallet.' : undefined;
+      setMintReveal(current => current?.key === mintHash && current.scope === scope
+        ? { ...current, cardIds: purchase?.cardIds ?? [], error } : current);
+    };
+    const unsubscribe = subscribeEthereumStorage(`${scope}:purchase:${mintHash}`, refresh);
+    refresh();
+    return unsubscribe;
+  }, [scope, mintScope, mintHash]);
+  const reveal = mintReveal?.scope === scope ? mintReveal : stripe.reveal;
+  const revealError = reveal?.error;
+  const closeReveal = useCallback(() => {
+    if (mintHash && mintScope === scope) setMintReveal(null);
+    else stripe.dismissReveal();
+    if (revealError) showToast(revealError);
+  }, [mintHash, mintScope, scope, stripe.dismissReveal, revealError, showToast]);
+  const [recovery, setRecovery] = useState<{
+    scope: string; provider: typeof wallet.provider; request: ReturnType<typeof dmxRecoveryRequest>; config: DmxSaleConfig;
+  } | null>(null);
+  const recovering = !!recovery && (recovery.scope === scope || recovery.scope === legacyScope) && recovery.provider === wallet.provider;
+  const recoverySuspended = suspended || wallet.status === 'choosing' || walletBusy;
+  const verification = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => verification.current?.abort(), [recovery, recoverySuspended]);
+  const current = useRef({ wallet, scope, showToast, recovery, recoverySuspended });
+  useLayoutEffect(() => {
+    current.current = { wallet, scope, showToast, recovery, recoverySuspended };
+    if (recovery && !recovering) setRecovery(null);
+    return () => { current.current.scope = null; };
+  }, [wallet, scope, showToast, recovery, recovering, recoverySuspended]);
+
+  usePurchaseFailures(scope, suspended, showToast);
+  usePurchaseFailures(legacyScope, suspended, showToast);
 
   const { testnet, openingQuote, quantity, unitPriceWei, storefrontVisible, saleAvailable } =
     dmxSaleOffer(chainId, config, configError, selectedQuantity);
@@ -146,13 +153,20 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
     verification.current?.abort();
     setRecovery(null);
   }, []);
-  const recoveryNeeded = useSyncExternalStore(useCallback(listener => subscribeDmxIntent(scope, (_, fromPeer) => {
-    if (current.current.recovery?.scope === scope && (fromPeer || !verification.current)) {
-      closeRecovery();
-      if (fromPeer) current.current.showToast('Your previous mint was updated in another tab.');
-    }
-    listener();
-  }), [scope, closeRecovery]), () => hasDmxIntent(scope), () => false);
+  const recoveryScope = useSyncExternalStore(useCallback(listener => {
+    const watch = (key: string | null) => subscribeDmxIntent(key, (_, fromPeer) => {
+      if (current.current.recovery?.scope === key && (fromPeer || !verification.current)) {
+        closeRecovery();
+        if (fromPeer) current.current.showToast('Your previous mint was updated in another tab.');
+      }
+      listener();
+    });
+    const active = watch(scope);
+    const historical = watch(legacyScope);
+    return () => { active(); historical(); };
+  }, [scope, legacyScope, closeRecovery]), () => hasDmxIntent(legacyScope) ? legacyScope : hasDmxIntent(scope) ? scope : null, () => null);
+  const recoveryNeeded = Boolean(recoveryScope);
+  const offers = useDmxDiscount(config, owner, scope, quantity, saleAvailable && !recoveryNeeded);
   async function submit(quote: MintQuote) {
     const {config: sale, quantity} = quote;
     const {scope: walletScope, wallet: submittingWallet} = current.current;
@@ -166,11 +180,18 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
         if (current.current.scope !== walletScope || !latest) throw new Error(saleChanged);
         const error = mintQuoteError(quote, latest);
         if (error) throw new Error(error);
+        if (hasDmxIntent(legacyScope)) throw new Error('Check your previous mint before purchasing.');
+        offers.check(quote.selection);
       };
       checkQuote();
       await client.fetchQuery({...dmxSaleConfigQuery(chainId), retry: false});
       checkQuote();
       return await submitDmxPurchase({ scope: walletScope, config: sale, quantity, wallet: () => current.current.wallet,
+        discount: quote.selection?.discount,
+        recheck: async stage => {
+          if (stage === 'dispatch' && quote.selection?.regular) await client.fetchQuery({...dmxSaleConfigQuery(chainId), retry: false});
+          await offers.recheck(quote.selection, refreshReceipts);
+        },
         check: checkQuote,
         onSubmitted: hash => {
           if (current.current.scope === walletScope) {
@@ -192,18 +213,18 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
       controller.signal.throwIfAborted();
       const latest = client.getQueryData<DmxSaleConfig | null>(configKey);
       if (current.current.recovery !== recovery || current.current.recoverySuspended ||
-        current.current.scope !== recovery.scope || !latest || dmxControllerScope(latest) !== dmxControllerScope(config)) {
+        current.current.scope !== scope || !latest || dmxControllerScope(latest) !== dmxControllerScope(config)) {
         throw new Error('The request changed. Check your previous mint again.');
       }
     };
     try {
-      const result = await recoverDmxPurchase({scope: recovery.scope, config, intent: recovery.request.intent,
+      const result = await recoverDmxPurchase({scope: recovery.scope, config: recovery.config, intent: recovery.request.intent,
         wallet: () => current.current.wallet, check, action, confirmation, signal: controller.signal});
       if (typeof result !== 'string') return result;
       if (result === 'earlier-recorded' || result === 'earlier-removed') {
-        void client.invalidateQueries({ queryKey: dmxInventoryKey(recovery.scope) });
+        void client.invalidateQueries({ queryKey: dmxInventoryKey(scope) });
       }
-      if (current.current.recovery === recovery && current.current.scope === recovery.scope) {
+      if (current.current.recovery === recovery && current.current.scope === scope) {
         closeRecovery();
         current.current.showToast(recoveryMessages[result]);
       }
@@ -237,7 +258,8 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
       attempt.data.config ??= options.sale;
       return mintQuoteError(attempt.data, options.sale);
     },
-    ready: () => true,
+    ready: (attempt, options) => options.sale?.v3 && !attempt.data.selection
+      ? 'Review the price for your wallet and choose Mint again.' : true,
     submit: (quote, options) => options.submit(quote),
     connectionError: 'Couldn’t connect your Ethereum wallet.',
   });
@@ -286,8 +308,10 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
   }, [selected.size, suspended, redemption.open, recovering, clearSelection]);
   const disabled = blocked || suspended || recovering || !saleAvailable || action.pending || stripe.busy;
   const connectForInventory = Boolean(storefrontVisible && !owner && config?.controllerAddress && (!config.saleOpen || config.remaining === 0));
+  const connectWallet = connectForInventory || Boolean(config?.v3 && saleAvailable && !owner);
   const actionBusy = blocked || suspended || action.pending || stripe.busy || recovering;
-  const actionDisabled = actionBusy || (recoveryNeeded ? false : connectForInventory ? !wallet.ready || wallet.status !== 'disconnected' : !saleAvailable);
+  const actionDisabled = actionBusy || (recoveryNeeded ? false : connectWallet ? !wallet.ready || wallet.status !== 'disconnected' :
+    !saleAvailable || Boolean(config?.v3 && (!offers.display?.selection || offers.display.review)));
   const checkoutDisabled = disabled || !openingQuote && !config?.stripeCheckout?.enabled;
   const showPurchaseAttention = !reveal && wallet.status !== 'choosing' &&
     ((saleAvailable && !recoveryNeeded && !actionDisabled) || !checkoutDisabled);
@@ -310,18 +334,19 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
       return;
     }
     if (intent.mintAction === 'connect') {
-      if (connectForInventory) wallet.connect();
+      if (connectWallet) wallet.connect();
     } else if (intent.mintAction === 'recover') {
-      if (recoveryNeeded && scope && owner) {
+      const issuingSale = recoveryScope === legacyScope ? legacy : config;
+      if (recoveryScope && issuingSale && owner) {
         try {
-          setRecovery({scope, provider: wallet.provider, request: dmxRecoveryRequest(scope, owner)});
+          setRecovery({scope: recoveryScope, config: issuingSale, provider: wallet.provider, request: dmxRecoveryRequest(recoveryScope, owner)});
         } catch (error) { showToast(ethereumWalletError(error)); }
       }
     } else {
       mintOpener.current = intent.opener;
       if (openingQuote && configError) void client.refetchQueries({queryKey: configKey, exact: true});
       stripe.dismissReveal();
-      requestedQuote.current = { chainId, config: intent.config, quantity: intent.quantity, priceWei: intent.priceWei };
+      requestedQuote.current = { chainId, config: intent.config, quantity: intent.quantity, priceWei: intent.priceWei, selection: intent.selection };
       action.start();
       requestedQuote.current = null;
     }
@@ -341,11 +366,11 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
   }, [pendingIntent, onIntentHandled]);
   useLayoutEffect(() => {
     onPresentation({
-      config, configError, disabled, actionDisabled, checkoutDisabled, showPurchaseAttention,
+      config, configError, disabled, actionDisabled, checkoutDisabled, showPurchaseAttention, offers: offers.display,
       showStripePaymentButton: openingQuote || testnet || Boolean(config?.stripeCheckout?.enabled && saleAvailable),
       showPrice: (openingQuote || Boolean(config?.controllerAddress)) && unitPriceWei !== '0' && !connectForInventory && !recoveryNeeded,
-      actionLabel: connectForInventory ? 'Connect wallet' : recoveryNeeded ? 'Check previous mint' : undefined,
-      mintAction: connectForInventory ? 'connect' : recoveryNeeded ? 'recover' : 'mint',
+      actionLabel: connectWallet ? 'Connect wallet' : recoveryNeeded ? 'Check previous mint' : undefined,
+      mintAction: connectWallet ? 'connect' : recoveryNeeded ? 'recover' : 'mint',
       actionPending: action.pending, recovering, stripeBusy: stripe.busy, unitAmountCents: stripe.unitAmountCents,
       walletMutationPending, vending: { reveal, onClose: closeReveal, renderReveal: renderDmxVendingReveal }, start,
     });

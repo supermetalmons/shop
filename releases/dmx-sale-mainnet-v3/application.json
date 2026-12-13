@@ -1,0 +1,38 @@
+{
+  "apiVersionId": "528071bb-3ec3-4f4e-a1ab-260fcc20a3d4",
+  "frontendVersionId": "57bf7a1e-c810-48ed-aa67-5f46f8207de2",
+  "stripeEnabled": true,
+  "checkoutReadinessVerified": true,
+  "drain": {
+    "paidOrders": 5,
+    "expiredOrders": 57,
+    "allocatedCount": 6,
+    "unresolved": 0,
+    "observedAtMs": 1797183571124
+  },
+  "browser": {
+    "observedAt": "2026-12-13T17:43:41.268Z",
+    "evidence": [
+      {
+        "width": 1440,
+        "height": 900,
+        "readOnly": true,
+        "verifiedBundle": "/assets/DmxSaleRuntime-CRzcwxty.js",
+        "priceWei": "130000000000000000",
+        "stripeUnitAmountCents": 19900,
+        "remaining": 461
+      },
+      {
+        "width": 390,
+        "height": 844,
+        "readOnly": true,
+        "verifiedBundle": "/assets/DmxSaleRuntime-CRzcwxty.js",
+        "priceWei": "130000000000000000",
+        "stripeUnitAmountCents": 19900,
+        "remaining": 461
+      }
+    ]
+  },
+  "ethPauseSeconds": 60,
+  "stripePauseSeconds": 516
+}

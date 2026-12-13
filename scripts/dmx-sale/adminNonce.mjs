@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { keccak256, parseTransaction, recoverTransactionAddress } from 'viem';
 import { withMetadataLock } from '../ethereum-metadata/lock.ts';
 import { writeJsonOnce } from '../shared/durableJsonJournal.ts';
@@ -12,6 +12,7 @@ export const safeSponsorDirectory = resolve(root, '.operations/passkey-safe-sepo
 export function replacementJournal(directory) {
   const file = name => resolve(directory, name + '.json');
   return {
+    directory: resolve(directory),
     files: () => readdirSync(directory),
     has: name => existsSync(file(name)),
     record: name => {
@@ -91,7 +92,7 @@ export async function requireSettledFunding(client, journals, sender = admin, th
   }
 }
 
-function* redemptionSignatures(directory) {
+function* operatorSignatures(directory, matches) {
   const directories = [directory];
   while (directories.length) {
     const current = directories.pop();
@@ -100,15 +101,52 @@ function* redemptionSignatures(directory) {
     catch (error) { if (current !== directory && error.code === 'ENOENT') continue; throw error; }
     for (const entry of entries) {
       if (entry.isDirectory()) directories.push(resolve(current, entry.name));
-      else if (entry.name === 'signed.json' || entry.name === 'activate-signed.json') yield entry;
+      else if (matches(entry)) yield entry;
     }
   }
+}
+
+export function withMainnetNonce({journal, name, admin: sender, step, supersedes}, work, operations = resolve(root, '.operations')) {
+  if (!journal.directory) return work();
+  assert.match(sender, /^0x[0-9a-f]{40}$/);
+  assert.ok(Number.isSafeInteger(step.nonce) && step.nonce >= 0);
+  const matches = entry => entry.name === 'activate-signed.json' ||
+    /^dmx-(sale-mainnet-|mainnet-allocator|proceeds-)/.test(relative(operations, entry.parentPath)) &&
+    /-signed(-\d+)?\.json$/.test(entry.name);
+  return withMetadataLock(resolve(operations, 'dmx-mainnet-' + sender + '.lock'), async () => {
+    const reservations = new Map();
+    for (const entry of operatorSignatures(operations, matches)) {
+      const attempt = replacementJournal(entry.parentPath).record(entry.name.slice(0, -5));
+      const tx = parseTransaction(attempt.raw);
+      if (tx.chainId !== 1 || tx.nonce !== step.nonce) continue;
+      assert.equal(keccak256(attempt.raw), attempt.hash, 'Invalid administrator transaction journal');
+      if ((await recoverTransactionAddress({serializedTransaction: attempt.raw})).toLowerCase() !== sender) continue;
+      if (entry.parentPath === journal.directory && entry.name === name + '-signed.json') continue;
+      assert.ok(!reservations.has(attempt.hash), 'Duplicate administrator transaction journals');
+      reservations.set(attempt.hash, {entry, supersedes: attempt.supersedes});
+    }
+    let round = Number(/^configure-retry-(\d+)$/.exec(name)?.[1]);
+    while (supersedes) {
+      const previous = reservations.get(supersedes);
+      const expected = round === 1 ? 'configure' : 'configure-retry-' + (round - 1);
+      assert.ok(round > 0 && previous?.entry.parentPath === journal.directory && previous.entry.name === expected + '-signed.json',
+        'Missing matching signed tier edit for this nonce');
+      reservations.delete(supersedes);
+      supersedes = previous.supersedes;
+      --round;
+    }
+    if (reservations.size) {
+      const {entry} = reservations.values().next().value;
+      assert.fail('Administrator nonce ' + step.nonce + ' is reserved by ' + relative(operations, resolve(entry.parentPath, entry.name)));
+    }
+    return work();
+  });
 }
 
 export async function requireSettledRedemptions(client, throughNonce = Infinity,
   {directory = resolve(root, '.operations'), sender = admin, ownHash} = {}) {
   let finalizedCount;
-  for (const entry of redemptionSignatures(directory)) {
+  for (const entry of operatorSignatures(directory, item => item.name === 'signed.json' || item.name === 'activate-signed.json')) {
     const journal = replacementJournal(entry.parentPath);
     if (entry.name === 'signed.json' && !journal.has('fees') && !journal.has('prepared')) continue;
     const {raw} = journal.record(entry.name.slice(0, -5));

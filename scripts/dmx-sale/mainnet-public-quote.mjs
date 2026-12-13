@@ -7,6 +7,7 @@ import {DMX_MAINNET_MINT_PRICE_WEI, validDmxUnitPrice} from '../../shared/ethere
 import release from '../../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 'json'};
 import {activationData, activationPin, readActivationState} from '../dmx-redemption/activation.mjs';
 import {readMainnetAllocatorProfile} from './mainnet-allocator.mjs';
+import {mainnetSaleRelease} from './mainnet-controller.mjs';
 import {admin, collection, digest, reservedIds, root, sameBlock, unitPriceWei} from './mainnet-state.mjs';
 import {mainnetFeeQuote} from './mainnet-transactions.mjs';
 import {replacementJournal} from './replacement.mjs';
@@ -24,7 +25,7 @@ const decimal = /^(0|[1-9][0-9]*)$/;
 const maxAgeMs = 24 * 60 * 60 * 1000;
 const padGas = gas => (gas * 120n + 99n) / 100n;
 
-export function checkPayerIdentities() {
+export function checkPayerIdentities(controller = pin.controller) {
   assert.equal(readMainnetAllocatorProfile().address, allocator, 'The provisioned allocator differs from the on-chain operator');
   const profile = replacementJournal(resolve(root, '.operations/dmx-claim-relayers-v1')).record('setup').wallets
     .filter(wallet => wallet.chainId === 1);
@@ -35,7 +36,7 @@ export function checkPayerIdentities() {
   const stat = lstatSync(wallet.keystore);
   assert.ok(stat.isFile() && !stat.isSymbolicLink() && (stat.mode & 0o077) === 0, 'Unsafe claim relayer keystore');
   assert.ok(Number.isFinite(Date.parse(wallet.verifiedAt)), 'Claim relayer keystore provenance is missing');
-  assert.equal(new Set([claimRelayer, allocator, admin, pin.quoteSigner, pin.controller, collection, zeroAddress]).size, 7);
+  assert.equal(new Set([claimRelayer, allocator, admin, pin.quoteSigner, controller, collection, zeroAddress]).size, 7);
 }
 
 export function workerMaxFeePerGas(history) {
@@ -81,14 +82,23 @@ export async function feeCommitments() {
   return validateCommitments(await readDmxMainnetFeeCommitments());
 }
 
-export async function readSaleState(client, block, open) {
-  const state = await readActivationState(client, pin, block);
+export async function readSaleState(client, block, open, sale = release) {
+  const target = activationPin('mainnet', sale);
+  const state = await readActivationState(client, target, block);
   const values = await client.multicall({allowFailure: false, blockNumber: block.number,
-    contracts: ['remaining', 'allocatedCount', 'MAX_QUANTITY'].map(functionName => ({address: pin.controller, abi: saleAbi, functionName}))});
+    contracts: ['remaining', 'allocatedCount', 'MAX_QUANTITY'].map(functionName => ({address: target.controller, abi: saleAbi, functionName}))});
   assert.equal(state.controls.saleOpen, open); assert.equal(state.controls.mintingPaused, false);
   assert.ok(validDmxUnitPrice(state.controls.priceWei, open)); assert.equal(state.controls.allocator, allocator);
   assert.equal(state.controls.renderer, release.renderer); assert.equal(values[2], 15n);
-  assert.ok(values[0] + values[1] <= BigInt(reservedIds.length));
+  if (target.predecessor) {
+    assert.equal(sale.allTransactionsFinalized, true);
+    assert.equal(sale.predecessor, target.predecessor);
+    assert.equal(sale.allocationOperator, allocator);
+    assert.equal(state.controls.initialCount, sale.initialCount);
+    assert.ok(block.number >= BigInt(sale.initializationBlock), 'Wait for the V3 handoff to finalize');
+    await sameBlock(client, {number: BigInt(sale.initializationBlock), hash: sale.initializationBlockHash});
+  }
+  assert.ok(values[0] + values[1] <= BigInt(state.controls.initialCount ?? reservedIds.length));
   if (!open) {assert.equal(values[0], BigInt(reservedIds.length)); assert.equal(values[1], 0n);}
   await sameBlock(client, block);
   return {...state, remaining: Number(values[0]), allocated: Number(values[1])};
@@ -160,16 +170,18 @@ export function boundDeferredQuote(quote, supplied) {
     adminTopUpWei: (approved > balance ? approved - balance : 0n).toString()};
 }
 
-export async function quoteLimitedOperation(client, commitments, refill) {
-  checkPayerIdentities(); validateCommitments(commitments);
+export async function quoteLimitedOperation(client, commitments, refill,
+  {checkPayers = checkPayerIdentities, sale = refill ? mainnetSaleRelease() : release} = {}) {
+  checkPayers(sale.controller); validateCommitments(commitments);
   if (refill) {
     assert.ok(['allocator', 'relayer'].includes(refill.payer));
     assert.match(refill.amountWei ?? '', /^[1-9][0-9]*$/, 'Specify the approved refill principal in wei');
   }
   const [latest, finalized, fees] = await Promise.all([client.getBlock({blockTag: 'latest'}),
     client.getBlock({blockTag: 'finalized'}), mainnetFeeQuote(client)]);
-  const [state, finalState, now, final] = await Promise.all([checkSaleState(client, latest, !!refill),
-    checkSaleState(client, finalized, !!refill), client.getBalance({address: admin, blockNumber: latest.number}),
+  const read = block => refill ? readSaleState(client, block, true, sale) : checkSaleState(client, block, false);
+  const [state, finalState, now, final] = await Promise.all([read(latest),
+    read(finalized), client.getBalance({address: admin, blockNumber: latest.number}),
     client.getBalance({address: admin, blockNumber: finalized.number})]);
   assert.deepEqual(state.controls, finalState.controls);
   assert.equal(state.redemptionsPaused, finalState.redemptionsPaused, 'Wait for the redemption state to finalize before quoting');
@@ -187,8 +199,9 @@ export async function quoteLimitedOperation(client, commitments, refill) {
     estimates = {activateRedemption, openSale};
   }
   await Promise.all([sameBlock(client, finalized), sameBlock(client, latest)]);
-  return {version: 1, chainId: 1, fundingMode: refill ? 'refill' : 'deferred', controller: pin.controller, allocator, claimRelayer, admin,
-    count: state.remaining, allocated: state.allocated, nativePurchased: reservedIds.length - state.remaining - state.allocated,
+  return {version: 1, chainId: 1, fundingMode: refill ? 'refill' : 'deferred', controller: sale.controller, allocator, claimRelayer, admin,
+    count: state.remaining, allocated: state.allocated, nativePurchased: (state.controls.initialCount ?? reservedIds.length) - state.remaining - state.allocated,
+    ...(refill && {unitPriceWei: state.controls.priceWei}),
     checkedAt: new Date().toISOString(), provisional: false, block: Number(latest.number), blockHash: latest.hash,
     finalizedBlock: Number(finalized.number), finalizedBlockHash: finalized.hash, commitments,
     proposedAllocatorFeeCapWei: commitments.allocatorMaximumFeeWei, proposedRelayerFeeCapWei: commitments.relayerMaximumFeeWei,
