@@ -1,8 +1,22 @@
 # 111k provider controls
 
-The implementation is local until separately deployed. `npm run check:api`
-validates and packages the Worker without publishing it. Do not use
-`deploy:api`, remote migration commands or secret-update commands for local QA.
+## Toggle the mainnet fallback
+
+Set `QUICKNODE_ETHEREUM_MAINNET_ENABLED` in the [API Worker vars](../../cloud/workers/api/vars.json)
+and run `npm run deploy:api` from the repository root. The setting persists
+across deployments. Allow five minutes for the Durable Objects to update.
+
+- `"false"` keeps Ethereum mainnet RPC on Alchemy, even during throttling,
+  temporary failures and slow reveals. Leave the QuickNode secret installed.
+- `"true"` restores QuickNode as a fallback. Enable it only on explicit request
+  and confirm the existing endpoint is still valid. For a new endpoint, follow
+  the [verification steps](#quicknode-and-correctness) first.
+
+Keep provider controls and the public read cache enabled. Check the active
+Worker flag and mainnet config and stats after deployment. Once the update
+window ends, check `mons-shop-api` subrequests by hostname in Cloudflare
+Analytics. With the fallback off, expect traffic to Alchemy and no requests to
+`*.quiknode.pro`.
 
 ## Public reads
 
@@ -101,11 +115,11 @@ including Big Wallet, still share the provider's account limit.
 requires the server-only `QUICKNODE_ETHEREUM_MAINNET_RPC_URL` secret. Keep local
 credentials in an ignored file, not Worker vars or frontend environment files.
 
-Alchemy remains primary. Mainnet operations can use QuickNode when Alchemy is
-busy or fails transiently. An active reveal still pending after 300 ms, including
-time waiting for a permit, can start
-one secondary attempt; at most two attempts run. Each attempt uses one provider
-and performs the full chain, receipt, log and canonicality validation. Only its
+Alchemy remains primary. With the fallback enabled, mainnet operations can use
+QuickNode when Alchemy is busy or fails transiently. An active reveal still
+pending after 300 ms, including time waiting for a permit, can start one
+secondary attempt. Each attempt uses one provider and performs the full chain,
+receipt, log and canonicality validation. Only its
 complete result is accepted, and the losing attempt is canceled. A valid pending
 receipt is not treated as a provider failure. NFT indexer requests remain on
 Alchemy.
@@ -177,8 +191,11 @@ should retain successful state and retry with jittered backoff.
 
 ## Staged rollout
 
-Local implementation and successful tests do not authorize deployment, remote
-readiness probes, secret changes or QuickNode activation. The first authorized
+These steps cover initial provisioning. For an existing verified endpoint,
+use the [mainnet fallback toggle](#toggle-the-mainnet-fallback).
+`npm run check:api` validates and packages the Worker locally. Local tests do
+not authorize deployment, remote readiness probes, secret changes or QuickNode
+activation. The first authorized
 release deploys the frontend and the Alchemy-only API. QuickNode verification,
 secret installation and activation require a separately authorized second
 release.

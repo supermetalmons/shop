@@ -42,6 +42,37 @@ test('fast complete provider operation does not invoke QuickNode', async () => {
   assert.ok(urls[0].includes('alchemy.com'));
 });
 
+test('disabled QuickNode leaves a retryable mainnet failure on Alchemy', async () => {
+  const b = budget();
+  const config = { ...env, QUICKNODE_ETHEREUM_MAINNET_ENABLED: 'false',
+    ETHEREUM_PROVIDER_CONTROL_ENABLED: 'true', ETHEREUM_PROVIDER_BUDGET: b.namespace };
+  const metrics: EthereumProviderMetrics[] = [];
+  await assert.rejects(withEthereumProvider(config, 1, signal(), attempt => attempt.rpc('eth_chainId', []), {
+    fetch: async () => new Response('', { status: 503 }), onMetrics: value => metrics.push(value),
+  }), error => error instanceof RpcProviderError && error.provider === 'alchemy' && error.retryable);
+  assert.deepEqual(metrics[0].attempts.map(attempt => attempt.provider), ['alchemy']);
+  assert.deepEqual(b.calls.map(call => call.provider), ['alchemy']);
+});
+
+test('disabled QuickNode does not hedge a mainnet reveal after 300 ms', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const b = budget();
+  const config = { ...env, QUICKNODE_ETHEREUM_MAINNET_ENABLED: 'false',
+    ETHEREUM_PROVIDER_CONTROL_ENABLED: 'true', ETHEREUM_PROVIDER_BUDGET: b.namespace };
+  const metrics: EthereumProviderMetrics[] = [];
+  const started = Promise.withResolvers<void>(), reply = Promise.withResolvers<Response>();
+  const pending = withEthereumProvider(config, 1, signal(), attempt => attempt.rpc('eth_chainId', []), {
+    lane: 'reveal', hedgeMs: 300, onMetrics: value => metrics.push(value),
+    fetch: async () => { started.resolve(); return reply.promise; },
+  });
+  await started.promise;
+  t.mock.timers.tick(301);
+  reply.resolve(response('0x1'));
+  assert.equal(await pending, '0x1');
+  assert.deepEqual(metrics[0].attempts.map(attempt => attempt.provider), ['alchemy']);
+  assert.deepEqual(b.calls.map(call => call.provider), ['alchemy']);
+});
+
 test('provider failure restarts the entire operation on one secondary', async () => {
   const calls: string[] = [];
   const result = await withEthereumProvider(env, 1, signal(), async attempt => {
