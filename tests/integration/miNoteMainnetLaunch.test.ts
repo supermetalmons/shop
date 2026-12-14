@@ -105,7 +105,7 @@ for (const [label, wallet] of [
       stripePaymentLoading: false,
       successfulMintToken: 0,
       discountAvailable: false,
-      discountRemainingCount: 0,
+      discountMaxQuantity: 0,
       handleMint: unexpectedPurchase,
       handleDiscountMint: unexpectedPurchase,
       handleStripePayment: unexpectedPurchase,

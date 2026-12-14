@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after, afterEach, mock } from 'node:test';
 import { createElement, useState, type PropsWithChildren } from 'react';
+import { hexToBytes } from '@noble/hashes/utils';
 import { Connection, PublicKey, TransactionMessage, VersionedTransaction } from '@solana/web3.js';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 import { getFrontendDrop } from '../src/config/deployment.ts';
@@ -36,8 +37,8 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function harness() {
-  const drop = { ...getFrontendDrop('card_nft_2')!, forceSoldOut: false, stripeCheckoutEnabled: true };
+function harness(discountMintsPerWallet = 2) {
+  const drop = { ...getFrontendDrop('card_nft_2')!, discountMintsPerWallet, forceSoldOut: false, stripeCheckoutEnabled: true };
   assert.ok(drop.dropId);
   const publicKey = new PublicKey(new Uint8Array(32).fill(1));
   const asset = new PublicKey(new Uint8Array(32).fill(2));
@@ -55,7 +56,7 @@ function harness() {
     walletBusy: false,
     authSubject: null,
     effectiveMintStats: { minted: 5, total: 100, remaining: 95, maxPerTx: 5 },
-    activeDiscountAllowance: 2,
+    activeDiscountAllowance: discountMintsPerWallet,
     activeDiscountScope: 'test-discount',
     activeDiscountVersion: 'test-version',
     shouldFetchMintStats: true,
@@ -86,7 +87,10 @@ function harness() {
     getDiscountProof: async () => null,
     createStripeCheckoutSession: async () => { throw new Error('Unexpected checkout'); },
     isDiscountListed: async () => false,
-    fetchBoxMinterConfig: async () => ({ discountMintsPerWallet: 2 } as boxMinter.BoxMinterConfigAccount),
+    fetchBoxMinterConfig: async () => ({
+      priceLamports: 440_000_000n, discountPriceLamports: 360_000_000n, discountMintsPerWallet,
+      discountMerkleRoot: hexToBytes(drop.discountMerkleRoot),
+    } as boxMinter.BoxMinterConfigAccount),
     buildMintBoxesTxWithAccounts: async () => {
       events.push('build');
       return { tx: transaction, boxAccounts: [asset] };
@@ -128,6 +132,7 @@ test('confirmed mint resets controls and registers expected assets before a slow
     return refresh.promise;
   };
   const { result } = renderHook(() => useShopPurchaseActions(options, runtime));
+  await waitFor(() => assert.equal(result.current.discountChecking, false));
   let mint!: Promise<void>;
   await act(async () => { mint = result.current.handleMint(2); });
   assert.equal(result.current.successfulMintToken, 1);
@@ -141,6 +146,54 @@ test('confirmed mint resets controls and registers expected assets before a slow
   });
   assert.equal(result.current.minting, false);
   assert.equal(result.current.successfulMintToken, 1);
+});
+
+test('a failed lookup only blocks quantities that could qualify for the discount', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const { options, runtime, events } = harness(1);
+  runtime.isDiscountListed = async () => { throw new Error('Offline'); };
+  const { result } = renderHook(() => useShopPurchaseActions(options, runtime));
+  await waitFor(() => assert.ok(result.current.retryDiscount));
+  await act(async () => { await result.current.handleMint(1); });
+  assert.deepEqual(events, []);
+  await act(async () => { await result.current.handleMint(2); });
+  assert.equal(result.current.successfulMintToken, 1);
+  assert.ok(result.current.retryDiscount);
+});
+
+test('a failed lookup cannot authorize full price when the live allowance covers the order', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const { options, runtime, events } = harness(1);
+  runtime.isDiscountListed = async () => { throw new Error('Offline'); };
+  const fetchConfig = runtime.fetchBoxMinterConfig;
+  runtime.fetchBoxMinterConfig = async (...args) => ({ ...await fetchConfig(...args), discountMintsPerWallet: 2 });
+  const { result } = renderHook(() => useShopPurchaseActions(options, runtime));
+  await waitFor(() => assert.ok(result.current.retryDiscount));
+  await act(async () => { await assert.rejects(result.current.handleMint(2), /discount.*Refresh/i); });
+  assert.deepEqual(events, []);
+  assert.equal(result.current.minting, false);
+});
+
+test('an unavailable discount never falls back to a regular mint and a retry only checks eligibility', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const { options, runtime, events } = discountHarness();
+  let attempts = 0;
+  runtime.isDiscountListed = async () => {
+    if (++attempts === 1) throw new Error('Offline');
+    return true;
+  };
+  const { result } = renderHook(() => useShopPurchaseActions(options, runtime));
+  await waitFor(() => assert.ok(result.current.retryDiscount));
+  await act(async () => { await result.current.handleMint(1); });
+  act(() => result.current.retryDiscount!());
+  assert.equal(result.current.discountChecking, true);
+  await act(async () => { await result.current.handleMint(1); });
+  await waitFor(() => assert.equal(result.current.discountAvailable, true));
+  assert.equal(result.current.retryDiscount, undefined);
+  assert.equal(attempts, 2);
+  assert.deepEqual(events, []);
+  await act(async () => { await result.current.handleMint(1); });
+  assert.deepEqual(events, ['toast:Discount available. Review the price and choose Mint again.']);
 });
 
 test('Stripe retry retains the operation after credential resolution and stores the size purchase before redirect', async () => {

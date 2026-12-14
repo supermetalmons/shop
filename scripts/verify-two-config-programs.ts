@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PublicKey } from '@solana/web3.js';
+import { SOLANA_GENESIS_HASHES } from '../shared/solanaGenesis.ts';
 import { createScriptSolanaConnection, resolveScriptSolanaRpcUrl, scriptSolanaRpcHost } from './shared/solanaRpcEnvironment.ts';
 import {
   BUBBLEGUM_PROGRAM_ADDRESS,
@@ -22,12 +23,12 @@ const TARGETS = [
   {
     cluster: 'devnet',
     programId: '8oFSao3VA9DrZouLe3ZFqkbUsjuF6aFDr1eJPh4pyh6',
-    genesisHash: 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG',
+    genesisHash: SOLANA_GENESIS_HASHES.devnet,
   },
   {
     cluster: 'mainnet-beta',
     programId: '7FGMn1z6TMi6ndyVooP9n1y3zuWhcrxfcJgcSQs6VNNU',
-    genesisHash: '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d',
+    genesisHash: SOLANA_GENESIS_HASHES['mainnet-beta'],
   },
 ] as const;
 const DEPENDENCIES = [

@@ -43,6 +43,8 @@ type MintPanelPresentationProps = {
 
 type PurchaseMintPanelProps = MintPanelPresentationProps & MintPanelFormOptions & {
   mode: 'purchase';
+  discountChecking?: boolean;
+  retryDiscount?: () => void;
   walletActionBusy?: boolean;
   revealActionBusy?: boolean;
   receiptPoolId?: string;
@@ -329,10 +331,13 @@ function MintPanelTerminalFooter({
 function PurchaseMintPanel({
   title, boxMedia, renderPreviewPrimary, previewPrimaryKey, dropId, receiptPoolId, onNotifyNextDrops,
   showPackStatusInfo, packStatusBreakdown, walletActionBusy = false, packStatusDisplayLabels,
-  revealActionBusy = false,
+  revealActionBusy = false, discountChecking: checking = false, retryDiscount: retry,
   ...formOptions
 }: PurchaseMintPanelProps) {
   const form = useMintPanelForm(formOptions);
+  const discountChecking = !form.exceedsDiscountAllowance && checking;
+  const retryDiscount = !form.exceedsDiscountAllowance && retry;
+  const discountLabel = discountChecking ? 'Checking discount…' : retryDiscount ? 'Retry discount' : undefined;
   const {
     total, remaining, remainingReady, soldOut, quantity, setQuantity, quantityLabel,
     maxSelectable, sizeOptions, sizeAvailability, selectedSize, toggleSize,
@@ -402,7 +407,9 @@ function PurchaseMintPanel({
             className={showFormControls ? 'mint-panel__slider' : 'mint-panel__slider mint-panel__slider--hidden'}
             onSubmit={(event) => {
               event.preventDefault();
-              void form.handleMint();
+              if (discountChecking || form.actionsDisabled) return;
+              if (retryDiscount) retryDiscount();
+              else void form.handleMint();
             }}
           >
             {showSizeSelector ? (
@@ -503,11 +510,14 @@ function PurchaseMintPanel({
             showMintButton={form.showSolanaMintButton}
             stripePaymentPending={form.stripePaymentPending}
             submitBusy={form.submitBusy}
-            disabled={form.actionsDisabled}
+            disabled={form.actionsDisabled || discountChecking}
+            stripePaymentDisabled={form.actionsDisabled}
+            actionLabel={discountLabel}
+            showPrice={!discountLabel}
             walletActionBusy={walletActionBusy}
             revealActionBusy={revealActionBusy}
-            useDiscountMint={form.useDiscountMint}
-            showQuantitySlider={showQuantitySlider}
+            useDiscountMint={form.useDiscountMint && !discountLabel}
+            showQuantitySlider={showQuantitySlider && !discountLabel}
             quantityLabel={quantityLabel}
             cardQuantityLabel={cardQuantityLabel}
             stripePaymentDisplayPriceLabel={form.stripePaymentDisplayPriceLabel}

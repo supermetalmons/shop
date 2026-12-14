@@ -18,7 +18,7 @@ export type DiscountMerkleDatasetRemovalPlan = DiscountMerkleDatasetIdentity & {
 
 const CANONICAL_DROP_FAMILY_PATTERN = /^[a-z0-9]+(?:_[a-z0-9]+)*$/;
 const CANONICAL_MERKLE_ROOT_PATTERN = /^[0-9a-f]{64}$/;
-const DISCOUNT_MERKLE_DATASET_DIRECTORY = 'src/drops/discountMerkles';
+export const DISCOUNT_MERKLE_DATASET_DIRECTORY = 'src/drops/discountMerkles';
 const DISABLED_DISCOUNT_MERKLE_ROOT = '66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925';
 
 function referenceLabel(reference: DiscountMerkleDatasetReference, fallback: string): string {

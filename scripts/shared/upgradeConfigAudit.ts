@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import bs58 from 'bs58';
 import { clusterApiUrl, PublicKey, type AccountInfo, type Connection } from '@solana/web3.js';
+import { SOLANA_GENESIS_HASHES } from '../../shared/solanaGenesis.ts';
 import type { DeploymentRegistryDrop, PaymentRoutingConfig } from '../../shared/deploymentRegistry.ts';
 import { BOX_MINTER_CONFIG_ACCOUNT_SIZE_DROP_SEED, BOX_MINTER_CONFIG_ACCOUNT_SIZE_SPLIT_PAYMENTS_V1, BOX_MINTER_CONFIG_DISCRIMINATOR, decodeBoxMinterConfigData, type DecodedBoxMinterConfigData } from '../../shared/boxMinterConfigCodec.ts';
 import { BOX_MINTER_CONFIG_SEED } from '../../shared/boxMinterProtocol.ts';
@@ -50,10 +51,7 @@ type ExpectedConfig = {
 
 export const UPGRADE_CLUSTER_GENESIS_HASHES: Readonly<
   Record<SupportedUpgradeCluster, string>
-> = {
-  devnet: 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG',
-  'mainnet-beta': '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d',
-};
+> = SOLANA_GENESIS_HASHES;
 
 export const UPGRADE_PROGRAM_TARGETS: Readonly<
   Record<

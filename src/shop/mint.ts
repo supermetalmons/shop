@@ -1,3 +1,5 @@
+import { bytesToHex } from '@noble/hashes/utils';
+import { LAMPORTS_PER_SOL } from '@solana/web3.js';
 import type { FrontendDeploymentConfig } from '../config/deployment';
 import type { BoxMinterConfigAccount, buildMintBoxesTxWithAccounts } from '../lib/boxMinter';
 import { dropAssetCount, dropAssetLabel } from '../../shared/dropLabels.ts';
@@ -10,7 +12,8 @@ type BuiltMintTransaction = Awaited<ReturnType<typeof buildMintBoxesTxWithAccoun
 type MintWorkflowOptions = {
   mode: MintMode;
   quantity: number;
-  drop: Pick<FrontendDeploymentConfig, 'namePrefix' | 'mintSelection'>;
+  drop: Pick<FrontendDeploymentConfig, 'namePrefix' | 'mintSelection' | 'priceSol' | 'discountPriceSol' | 'discountMerkleRoot'>;
+  activeDiscountAllowance: number;
   discountRemainingCount: number;
   lock: { current: MintMode | null };
 };
@@ -30,8 +33,13 @@ type MintWorkflowOperations = {
   warn: (message: string, error: unknown) => void;
 };
 
+function matchesPrice(sol: number, lamports: bigint): boolean {
+  const expected = Math.round(sol * LAMPORTS_PER_SOL);
+  return Number.isSafeInteger(expected) && expected > 0 && BigInt(expected) === lamports;
+}
+
 export async function runMintWorkflow(
-  { mode, quantity, drop, discountRemainingCount, lock }: MintWorkflowOptions,
+  { mode, quantity, drop, activeDiscountAllowance, discountRemainingCount, lock }: MintWorkflowOptions,
   operations: MintWorkflowOperations,
 ): Promise<void> {
   if (lock.current) return;
@@ -64,46 +72,46 @@ export async function runMintWorkflow(
     }
 
     const mintedQuantity = drop.mintSelection?.kind === 'size' ? 1 : quantity;
-    const config = await operations.fetchConfig();
-    let onchainUsedCount = 0;
-    let onchainRemainingCount = 0;
-    if (mode === 'discount') {
-      onchainUsedCount = await operations.fetchDiscountUsedCount();
-      onchainRemainingCount = Math.max(0, config.discountMintsPerWallet - onchainUsedCount);
-      if (quantity > onchainRemainingCount) {
-        operations.updateDiscount(onchainRemainingCount, onchainUsedCount);
-        showDiscountLimit(onchainRemainingCount);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const usedCount = mode === 'discount' ? await operations.fetchDiscountUsedCount() : 0;
+      const config = await operations.fetchConfig();
+      if (!matchesPrice(drop.priceSol, config.priceLamports) || !matchesPrice(drop.discountPriceSol, config.discountPriceLamports)) {
+        throw new Error('Mint prices changed. Refresh the page and review the price before minting.');
+      }
+      if (config.discountMintsPerWallet !== activeDiscountAllowance ||
+        bytesToHex(config.discountMerkleRoot) !== drop.discountMerkleRoot.trim().toLowerCase()) {
+        throw new Error('Mint discounts changed. Refresh the page and review the price before minting.');
+      }
+      const remaining = Math.max(0, config.discountMintsPerWallet - usedCount);
+      if (mode === 'discount' && quantity > remaining) {
+        operations.updateDiscount(remaining, usedCount);
+        showDiscountLimit(remaining);
         return;
       }
-    }
 
-    let mintedBoxAssetIds: string[] = [];
-    const sendOnce = async () => {
-      const mint = await operations.buildTransaction(config, proof);
-      mintedBoxAssetIds = mint.boxAccounts.map((account) => account.toBase58());
-      return operations.sendAndConfirm(mint);
-    };
-    let hasConfirmationError: boolean;
-    try {
-      hasConfirmationError = await sendOnce();
-    } catch (error) {
-      if (!isBlockhashExpiredError(error)) throw error;
-      operations.showToast('Transaction expired before you approved it. Please approve again…');
-      hasConfirmationError = await sendOnce();
-    }
+      if (attempt) operations.showToast('Transaction expired before you approved it. Please approve again…');
+      let mintedBoxAssetIds: string[];
+      let hasConfirmationError: boolean;
+      try {
+        const mint = await operations.buildTransaction(config, proof);
+        mintedBoxAssetIds = mint.boxAccounts.map(account => account.toBase58());
+        hasConfirmationError = await operations.sendAndConfirm(mint);
+      } catch (error) {
+        if (attempt === 0 && isBlockhashExpiredError(error)) continue;
+        throw error;
+      }
 
-    if (!hasConfirmationError) {
-      operations.onConfirmed(mintedQuantity, mintedBoxAssetIds);
-      didConfirmMint = true;
+      if (!hasConfirmationError) {
+        operations.onConfirmed(mintedQuantity, mintedBoxAssetIds);
+        didConfirmMint = true;
+      }
+      if (mode === 'discount') {
+        const nextUsedCount = hasConfirmationError ? usedCount : usedCount + mintedQuantity;
+        operations.updateDiscount(Math.max(0, config.discountMintsPerWallet - nextUsedCount), nextUsedCount);
+      }
+      await operations.refresh(didConfirmMint);
+      return;
     }
-    if (mode === 'discount') {
-      const nextUsedCount = hasConfirmationError ? onchainUsedCount : onchainUsedCount + mintedQuantity;
-      const nextRemainingCount = hasConfirmationError
-        ? onchainRemainingCount
-        : Math.max(0, config.discountMintsPerWallet - nextUsedCount);
-      operations.updateDiscount(nextRemainingCount, nextUsedCount);
-    }
-    await operations.refresh(didConfirmMint);
   } catch (error) {
     if (operations.isUserRejectedError(error)) return;
     if (didConfirmMint) {

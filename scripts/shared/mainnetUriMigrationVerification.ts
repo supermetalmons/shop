@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { PublicKey, SystemProgram, type AccountInfo } from '@solana/web3.js';
 import bs58 from 'bs58';
+import { SOLANA_GENESIS_HASHES } from '../../shared/solanaGenesis.ts';
 import { resolveScriptHeliusRpcUrl, resolveScriptSolanaRpcUrl, type ScriptSolanaRpcOptions } from './solanaRpcEnvironment.ts';
 import {
   SOLANA_LEGACY_RETIREMENT_SLOT,
@@ -10,7 +11,7 @@ import {
 
 export const SOLANA_LEGACY_RETIREMENT_SIGNATURE = '5CmEQJ9s8djMyhnUi548jUsfrKjoLkZAuvsweGeHxgDtnjZxJkY9a39ur3CoWgo4xeoMB1g1S2J1PRtP9TLAKWvy';
 
-export const MAINNET_GENESIS = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
+export const MAINNET_GENESIS = SOLANA_GENESIS_HASHES['mainnet-beta'];
 export const ADMIN = 'kPG2L5zuxqNkvWvJNptbkqnPhk4nGjnGp7jwDFZPQgx';
 export const UPGRADEABLE_LOADER = 'BPFLoaderUpgradeab1e11111111111111111111111';
 export const MPL_CORE = 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d';

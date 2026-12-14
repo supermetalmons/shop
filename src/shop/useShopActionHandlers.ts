@@ -72,6 +72,8 @@ export function useShopActionHandlers(options: ActionHandlersOptions) {
     return continuation.run({
       key: mode, requirement: 'wallet', cancelled: undefined,
       isCurrent: () => latest.current.routeDropId === dropId,
+      ready: () => !latest.current.purchase.discountChecking ||
+        (mode === 'mint' && quantity > latest.current.purchase.discountMaxQuantity),
       execute: () => mode === 'mint'
         ? latest.current.purchase.handleMint(quantity, variantKey)
         : latest.current.purchase.handleDiscountMint(quantity, variantKey),

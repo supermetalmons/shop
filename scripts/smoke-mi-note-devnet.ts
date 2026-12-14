@@ -12,6 +12,7 @@ import {
 import { parsePrivateKeyInput, promptMaskedInput, promptYConfirmation } from './shared/interactive.ts';
 import { createScriptSolanaConnection, resolveScriptSolanaRpcUrl, scriptSolanaRpcHost } from './shared/solanaRpcEnvironment.ts';
 import { verifyTwoConfigGateForDeployment } from './verify-two-config-programs.ts';
+import { SOLANA_GENESIS_HASHES } from '../shared/solanaGenesis.ts';
 import { resolveStripeCheckoutEnabledForDropFamily } from '../shared/stripeCheckoutCore.ts';
 import { readMintActivationJournal, type ActivationJournal } from './shared/mintActivationJournal.ts';
 import type { DeploymentRegistryDrop } from '../shared/deploymentRegistry.ts';
@@ -23,7 +24,6 @@ const DROP_ID = 'mi_note_cards_devnet';
 const PROGRAM = '8oFSao3VA9DrZouLe3ZFqkbUsjuF6aFDr1eJPh4pyh6';
 const COLLECTION = '65JF5n29WqB5Z7YsHQXLAPvgsytHRZDixKzqSq2D1RMv';
 const AUTHORITY = 'kPG2L5zuxqNkvWvJNptbkqnPhk4nGjnGp7jwDFZPQgx';
-const GENESIS = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
 const CORE = new PublicKey('CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d');
 const BUBBLEGUM = new PublicKey('BGUMAp9Gq7iTEuizy4pqaxsTyUCBK68MDfK752saRPUY');
 const NOOP = new PublicKey('noopb9bkMVfRPU8AsbpTUg8AQkHtKwMYZiFUjNRtMmV');
@@ -331,7 +331,7 @@ export async function submitMiNoteSmokeTransaction(args: {
   persist: () => void;
   approved: boolean;
 }): Promise<string> {
-  if (args.approved !== true || args.record.cluster !== 'devnet' || await args.connection.getGenesisHash() !== GENESIS) {
+  if (args.approved !== true || args.record.cluster !== 'devnet' || await args.connection.getGenesisHash() !== SOLANA_GENESIS_HASHES.devnet) {
     throw new Error('Smoke transaction requires approval and verified devnet RPC.');
   }
   const latest = await args.connection.getLatestBlockhash('confirmed');
@@ -392,7 +392,7 @@ export async function readMiNoteSmokePreorderFingerprint(
   if (drop.dropId !== config.preorderId || drop.solanaCluster !== config.cluster || drop.collectionMint !== config.collection ||
     drop.maxSupply !== manifest.packCount || drop.inventoryManifest?.sha256 !== manifest.sha256 ||
     JSON.stringify(drop.inventoryManifest.cardIds) !== JSON.stringify(manifest.eligibleCardIds) ||
-    await connection.getGenesisHash() !== modules.manifest.MI_NOTE_CLUSTER_GENESIS[manifest.sourcePreorder.cluster]) {
+    await connection.getGenesisHash() !== SOLANA_GENESIS_HASHES[manifest.sourcePreorder.cluster]) {
     throw new Error('Smoke preorder audit has an unexpected drop or RPC cluster.');
   }
   const query = overrides.query ?? modules.commerce.queryRemoteCommerceD1;
@@ -490,7 +490,7 @@ async function prepareMiNoteSmokePreflight(args: {
   step('modules');
   const modules = await loadModules();
   step('cluster');
-  if (await args.connection.getGenesisHash() !== GENESIS) throw new Error('Smoke refuses non-devnet RPC.');
+  if (await args.connection.getGenesisHash() !== SOLANA_GENESIS_HASHES.devnet) throw new Error('Smoke refuses non-devnet RPC.');
   step('registry-and-manifest');
   const registry = await modules.registry.readDeploymentDropRegistry(path.join(ROOT, 'shared/deploymentRegistry.ts'));
   const drop = registry.drops[DROP_ID];
@@ -636,7 +636,7 @@ async function runMiNoteDevnetSmokeLocked(options: MiNoteDevnetSmokeOptions, run
     stage('preflight-modules');
     modules = await loadModules();
     stage('preflight-cluster');
-    if (await connection.getGenesisHash() !== GENESIS) throw new Error('Smoke refuses non-devnet RPC.');
+    if (await connection.getGenesisHash() !== SOLANA_GENESIS_HASHES.devnet) throw new Error('Smoke refuses non-devnet RPC.');
     const resumeUnfunded = Boolean(options.recoverRunId && isNeverFundedMiNoteSmokeRecord(record));
     if (resumeUnfunded) {
       stage('preflight-unused-buyer');

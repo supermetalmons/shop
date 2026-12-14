@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ComputeBudgetProgram, PublicKey, SystemProgram, SYSVAR_CLOCK_PUBKEY, SYSVAR_RENT_PUBKEY, TransactionInstruction, type AccountInfo, type Connection, type SimulatedTransactionResponse } from '@solana/web3.js';
+import { SOLANA_GENESIS_HASHES } from '../../shared/solanaGenesis.ts';
 import { WorkerSubmissionPending, runWorkerTransaction, type WorkerTransactionOperation } from '../ops/worker-transaction/index.ts';
 import { runWorkerTransactionBatch, type WorkerTransactionBatchJournal } from '../ops/worker-transaction/batch.ts';
 import { buildTransaction } from '../ops/worker-transaction/transaction.ts';
@@ -11,7 +12,6 @@ import { BPF_LOADER_UPGRADEABLE, assertProgramBinaryFitsProgramData, assertProgr
 import { assertResumeBufferComplete, inspectResumeBufferAccount } from './upgradeResumeBuffer.ts';
 
 const LOADER = new PublicKey(BPF_LOADER_UPGRADEABLE);
-const GENESIS = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
 const CHUNK_BYTES = 900;
 const BATCH_SIZE = 32;
 const MAX_FEE = 10_000;
@@ -170,7 +170,7 @@ async function runUpgradeAttempt(options: WorkerSignedUpgradeOptions, dependenci
   if (options.recoverOnly && !journal) return { mode: 'recovered' as const, cleanupComplete: true };
   const persist = () => writeDurableFile({ filePath: journalPath, source: JSON.stringify(journal, null, 2) + '\n', mode: 'replace', permissions: 0o600, verificationMessage: 'Worker upgrade journal persistence failed' });
   const readProgram = async (slot = 0) => {
-    assert.equal(await connection.getGenesisHash(), GENESIS, 'Worker upgrade requires mainnet');
+    assert.equal(await connection.getGenesisHash(), SOLANA_GENESIS_HASHES['mainnet-beta'], 'Worker upgrade requires mainnet');
     const minContextSlot = Math.max(minimumSlot, slot);
     const result = await connection.getMultipleAccountsInfoAndContext([program, programData], { commitment: 'finalized', minContextSlot });
     assert(integer(result.context.slot, 'program context slot') >= minContextSlot, 'Stale Worker upgrade program read');

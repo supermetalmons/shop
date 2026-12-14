@@ -217,7 +217,7 @@ export function useMintPanelForm({
     sizeOptions, sizeAvailability, selectedSize, toggleSize, sizeBlinkToken, isBlinking,
     showSizeSelector, showQuantitySlider, showFormControls,
     totalPriceLabel, totalDiscountPriceLabel, stripePaymentDisplayPriceLabel,
-    showSolanaMintButton, showStripePaymentButton, useDiscountMint,
+    showSolanaMintButton, showStripePaymentButton, useDiscountMint, exceedsDiscountAllowance,
     submitBusy, stripePaymentPending, controlsBusy,
     actionsDisabled: controlsBusy || quantity < 1 || quantity > maxSelectable,
     handleMint, handleStripePaymentClick,

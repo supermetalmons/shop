@@ -81,6 +81,7 @@ test('unlisted and exhausted wallets have no available discount', async () => {
     assert.equal(result.current.discountRemainingCount, 0);
     assert.equal(result.current.discountEligible, false);
     assert.equal(result.current.discountAvailable, false);
+    assert.equal(result.current.retryDiscount, undefined);
     assert.equal(usedCalls, listed ? 1 : 0);
     assert.equal(dom.window.localStorage.getItem(cacheKey), listed ? '3' : null);
     unmount();
@@ -99,10 +100,38 @@ test('failed eligibility checks disable discounts without erasing the stored cou
     await waitFor(() => assert.equal(result.current.discountChecking, false));
     assert.equal(result.current.discountRemainingCount, 0);
     assert.equal(result.current.discountAvailable, false);
+    assert.ok(result.current.retryDiscount);
     assert.equal(dom.window.localStorage.getItem(cacheKey), '1');
     unmount();
   }
   assert.equal(warning.mock.callCount(), 2);
+});
+
+test('proof and allowance share one deadline and a late allowance cannot replace a retry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(console, 'warn', () => {});
+  const { options, runtime, cacheKey } = harness();
+  const listed = deferred<boolean>();
+  const stale = deferred<number>();
+  let reads = 0;
+  runtime.isDiscountListed = () => listed.promise;
+  runtime.fetchDiscountMintRecordUsedCount = async () => ++reads === 1 ? stale.promise : 1;
+  dom.window.localStorage.setItem(cacheKey, '2');
+  const { result } = renderHook(() => useMintDiscount(options, runtime));
+  await act(async () => { t.mock.timers.tick(9_000); listed.resolve(true); });
+  assert.equal(reads, 1);
+  assert.equal(result.current.discountChecking, true);
+  await act(async () => { t.mock.timers.tick(6_000); });
+  assert.equal(result.current.discountChecking, false);
+  assert.equal(result.current.discountAvailable, false);
+  assert.equal(dom.window.localStorage.getItem(cacheKey), '2');
+  assert.ok(result.current.retryDiscount);
+  await act(async () => { result.current.retryDiscount!(); });
+  assert.equal(result.current.discountAvailable, true);
+  await act(async () => { stale.resolve(3); t.mock.timers.tick(15_000); });
+  assert.equal(result.current.discountRemainingCount, 2);
+  assert.equal(result.current.retryDiscount, undefined);
+  assert.equal(dom.window.localStorage.getItem(cacheKey), '1');
 });
 
 test('disabled discount contexts skip network checks', () => {
@@ -110,6 +139,8 @@ test('disabled discount contexts skip network checks', () => {
   const disabled: Partial<Options>[] = [
     { routeDrop: null },
     { routeDrop: { ...options.routeDrop!, salesMode: 'stripe_receipt_only' } },
+    { routeDrop: { ...options.routeDrop!, discountPriceSol: options.routeDrop!.priceSol } },
+    { activeDiscountAllowance: 0 },
     { routeConnection: null },
     { connectedWallet: undefined },
     { publicKey: null },

@@ -1,3 +1,4 @@
+import { SOLANA_GENESIS_HASHES } from '../../shared/solanaGenesis.ts';
 import type { SolanaCluster } from './newDropConfig.ts';
 
 export const MONS_SHOP_RECEIPTS_POOL_ID = 'mons_shop_receipts';
@@ -82,10 +83,7 @@ export type ReceiptPoolSolanaCluster = Extract<
 
 export const RECEIPT_POOL_CLUSTER_GENESIS_HASHES: Readonly<
   Record<ReceiptPoolSolanaCluster, string>
-> = {
-  devnet: 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG',
-  'mainnet-beta': '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d',
-};
+> = SOLANA_GENESIS_HASHES;
 
 export function assertReceiptPoolRpcGenesisHash(args: {
   solanaCluster: ReceiptPoolSolanaCluster;

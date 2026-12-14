@@ -8,6 +8,7 @@ import { parseEnv } from 'node:util';
 import { build } from 'esbuild';
 import bs58 from 'bs58';
 import { PublicKey, VersionedTransaction, type Connection } from '@solana/web3.js';
+import { SOLANA_GENESIS_HASHES } from '../../../shared/solanaGenesis.ts';
 import { operationPathCandidates, prepareOperationPath, resolveOperationPath } from '../../shared/operationLocations.ts';
 import { writeDurableFile } from '../../shared/durableFile.ts';
 import { readApiIdentity } from '../../shared/workerConfig.ts';
@@ -22,7 +23,6 @@ import {
 } from './index.ts';
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
-const GENESIS = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 type Target = { accountId: string; workerName: string };
 type PreviewClient = ReturnType<typeof createWorkerPreviewClient>;
@@ -210,7 +210,7 @@ export async function runWorkerTransactionBatch(options: WorkerTransactionBatchO
       return { mode: 'recovered', cleanupComplete: true };
     }
     if (!journal?.cleanup?.expired || !operations.every(op => Object.hasOwn(journal!.finalized, op.id))) assertNoPendingWorkerCleanup(root, id, target);
-    assert.equal(await connection.getGenesisHash(), GENESIS, 'Batch RPC cluster mismatch');
+    assert.equal(await connection.getGenesisHash(), SOLANA_GENESIS_HASHES['mainnet-beta'], 'Batch RPC cluster mismatch');
     if (journal && canRestartUnsignedBatch(journal)) {
       if (journal.workerVersion) {
         await phase('cleanup', cleanup);

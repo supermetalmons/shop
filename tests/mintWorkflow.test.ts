@@ -21,8 +21,8 @@ function harness(mode: MintMode = 'mint') {
     admin: key,
     treasury: key,
     coreCollection: key,
-    priceLamports: 1n,
-    discountPriceLamports: 1n,
+    priceLamports: 3_000_000_000n,
+    discountPriceLamports: 2_550_000_000n,
     discountMerkleRoot: new Uint8Array(32),
     discountMintsPerWallet: 5,
     maxSupply: 100,
@@ -44,7 +44,8 @@ function harness(mode: MintMode = 'mint') {
   const options: Options = {
     mode,
     quantity: 2,
-    drop: { namePrefix: 'pack' },
+    drop: { namePrefix: 'pack', priceSol: 3, discountPriceSol: 2.55, discountMerkleRoot: '00'.repeat(32) },
+    activeDiscountAllowance: 5,
     discountRemainingCount: 4,
     lock: { current: null },
   };
@@ -133,7 +134,7 @@ for (const mode of ['mint', 'discount'] as const) {
       assert.deepEqual(h.discounts, mode === 'discount' ? [{ remaining: 4 - quantity, used: 1 + quantity }] : []);
       assert.deepEqual(h.events, [
         'busy:true',
-        ...(mode === 'discount' ? ['proof', 'config', 'used'] : ['config']),
+        ...(mode === 'discount' ? ['proof', 'used', 'config'] : ['config']),
         'build', 'send', 'confirmed',
         ...(mode === 'discount' ? ['discount'] : []),
         'refresh', 'busy:false',
@@ -142,6 +143,59 @@ for (const mode of ['mint', 'discount'] as const) {
     });
   }
 }
+
+test('a stale equal-price page cannot mint at full price after a discount activates', async () => {
+  const h = harness();
+  h.options.drop.discountPriceSol = h.options.drop.priceSol;
+  await assert.rejects(runMintWorkflow(h.options, h.operations), /prices changed.*Refresh/);
+  assert.deepEqual(h.events, ['busy:true', 'config', 'busy:false']);
+  assert.equal(h.options.lock.current, null);
+});
+
+test('a different live Merkle root blocks regular and discounted mints', async () => {
+  for (const mode of ['mint', 'discount'] as const) {
+    const h = harness(mode);
+    h.config.discountMerkleRoot[0] = 1;
+    const run = runMintWorkflow(h.options, h.operations);
+    if (mode === 'mint') await assert.rejects(run, /discount.*Refresh/i);
+    else {
+      await run;
+      assert.match(h.toasts[0], /discount.*Refresh/i);
+    }
+    assert.equal(h.built.length, 0);
+    assert.equal(h.sent.length, 0);
+    assert.equal(h.options.lock.current, null);
+  }
+});
+
+test('a price change during the usage lookup blocks the discounted transaction', async () => {
+  const h = harness('discount');
+  h.operations.fetchDiscountUsedCount = async () => {
+    h.operations.fetchConfig = async () => ({ ...h.config, discountPriceLamports: 2_750_000_000n });
+    return 0;
+  };
+  await runMintWorkflow(h.options, h.operations);
+  assert.match(h.toasts[0], /prices changed.*Refresh/);
+  assert.equal(h.built.length, 0);
+  assert.equal(h.sent.length, 0);
+});
+
+test('a one-lamport price change blocks both mint modes before construction', async () => {
+  for (const mode of ['mint', 'discount'] as const) {
+    const h = harness(mode);
+    if (mode === 'mint') h.config.priceLamports++;
+    else h.config.discountPriceLamports++;
+    const run = runMintWorkflow(h.options, h.operations);
+    if (mode === 'mint') await assert.rejects(run, /prices changed.*Refresh/);
+    else {
+      await run;
+      assert.match(h.toasts[0], /prices changed.*Refresh/);
+    }
+    assert.equal(h.built.length, 0);
+    assert.equal(h.sent.length, 0);
+    assert.deepEqual(h.discounts, []);
+  }
+});
 
 test('invalid local discount quantities stop before locking or fetching', async () => {
   for (const quantity of [0, -1, NaN, Infinity, 5]) {
@@ -172,12 +226,13 @@ test('missing discount proof resets eligibility without fetching config', async 
   assert.equal(h.options.lock.current, null);
 });
 
-test('on-chain discount allowance is checked after proof and config, before building', async () => {
+test('on-chain discount allowance is checked before building', async () => {
   for (const allowance of [1, 2]) {
     const h = harness('discount');
+    h.options.activeDiscountAllowance = allowance;
     h.config.discountMintsPerWallet = allowance;
     await runMintWorkflow(h.options, h.operations);
-    assert.deepEqual(h.events, ['busy:true', 'proof', 'config', 'used', 'discount', 'busy:false']);
+    assert.deepEqual(h.events, ['busy:true', 'proof', 'used', 'config', 'discount', 'busy:false']);
     assert.deepEqual(h.discounts, [{ remaining: allowance - 1, used: 1 }]);
     assert.deepEqual(h.toasts, [allowance === 1 ? 'Wallet is not eligible for the discount' : 'Discount available for up to 1 pack']);
     assert.equal(h.options.lock.current, null);
@@ -225,11 +280,39 @@ test('blockhash expiry rebuilds once and confirms only the final attempt asset I
   assert.notEqual(h.built[0].boxAccounts[0].toBase58(), h.built[1].boxAccounts[0].toBase58());
   assert.deepEqual(h.confirmed, [{ quantity: 2, assetIds: h.built[1].boxAccounts.map((key) => key.toBase58()) }]);
   assert.equal(h.events.filter((event) => event === 'proof').length, 1);
-  assert.equal(h.events.filter((event) => event === 'config').length, 1);
-  assert.equal(h.events.filter((event) => event === 'used').length, 1);
+  assert.equal(h.events.filter((event) => event === 'config').length, 2);
+  assert.equal(h.events.filter((event) => event === 'used').length, 2);
   assert.deepEqual(h.discounts, [{ remaining: 2, used: 3 }]);
   assert.deepEqual(h.toasts, ['Transaction expired before you approved it. Please approve again…']);
   assert.equal(h.options.lock.current, null);
+});
+
+test('a price change after blockhash expiry prevents a second wallet request', async () => {
+  const h = harness('discount');
+  h.operations.sendAndConfirm = async mint => {
+    h.sent.push(mint);
+    h.operations.fetchConfig = async () => ({ ...h.config, discountPriceLamports: 2_750_000_000n });
+    throw new Error('Blockhash not found');
+  };
+  await runMintWorkflow(h.options, h.operations);
+  assert.equal(h.built.length, 1);
+  assert.equal(h.sent.length, 1);
+  assert.deepEqual(h.confirmed, []);
+  assert.match(h.toasts.at(-1)!, /prices changed.*Refresh/);
+});
+
+test('a retry stops if another mint consumed the discount allowance', async () => {
+  const h = harness('discount');
+  h.operations.sendAndConfirm = async mint => {
+    h.sent.push(mint);
+    h.operations.fetchDiscountUsedCount = async () => 4;
+    throw new Error('Blockhash not found');
+  };
+  await runMintWorkflow(h.options, h.operations);
+  assert.equal(h.built.length, 1);
+  assert.equal(h.sent.length, 1);
+  assert.deepEqual(h.discounts, [{ remaining: 1, used: 4 }]);
+  assert.deepEqual(h.toasts, ['Discount available for up to 1 pack']);
 });
 
 test('a second blockhash expiry stops rather than starting a third attempt', async () => {

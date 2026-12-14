@@ -163,7 +163,7 @@ for (const { path, family, title, image } of [
           stripePaymentLoading: false,
           successfulMintToken: 0,
           discountAvailable: false,
-          discountRemainingCount: 0,
+          discountMaxQuantity: 0,
           handleMint: unexpectedPurchase,
           handleDiscountMint: unexpectedPurchase,
           handleStripePayment: unexpectedPurchase,
@@ -317,6 +317,44 @@ test('shared mint actions preserve exact ETH price text and currency in discount
   });
   assert.match(discounted.textContent!, /0\.000300000000000003.*0\.000150000000000003.*ETH/);
   assert.doesNotMatch(view.container.textContent!, /SOL/);
+});
+
+test('a pending or unavailable discount replaces regular minting without blocking checkout', async () => {
+  const actions: string[] = [];
+  const props = panelProps({
+    onMint: () => { actions.push('mint'); },
+    stripePaymentVisible: true, stripePaymentUnitAmountCents: 1000,
+    onStripePaymentClick: () => { actions.push('checkout'); },
+  });
+  const view = render(createElement(MintPanel, { ...props, discountChecking: true }));
+  const checking = view.getByRole('button', { name: 'Checking discount…' }) as HTMLButtonElement;
+  assert.ok(checking.disabled);
+  fireEvent.submit(checking.form!);
+  await act(async () => { fireEvent.click(view.getByRole('button', { name: /Checkout/ })); });
+  view.rerender(createElement(MintPanel, { ...props, retryDiscount: () => actions.push('retry') }));
+  fireEvent.click(view.getByRole('button', { name: 'Retry discount' }));
+  assert.deepEqual(actions, ['checkout', 'retry']);
+  view.rerender(createElement(MintPanel, props));
+  await act(async () => { fireEvent.click(view.getByRole('button', { name: /Mint/ })); });
+  assert.deepEqual(actions, ['checkout', 'retry', 'mint']);
+});
+
+test('orders above the wallet limit can mint at regular price while discount checks are pending or unavailable', async () => {
+  const actions: string[] = [];
+  const props = panelProps({
+    discountMaxQuantity: 1,
+    onMint: quantity => { actions.push(`mint ${quantity}`); },
+  });
+  const view = render(createElement(MintPanel, { ...props, discountChecking: true }));
+  const slider = view.getByRole('slider');
+  fireEvent.change(slider, { target: { value: '2' } });
+  const mint = () => fireEvent.click(view.getByRole('button', { name: /Mint.*2 SOL/ }));
+  await act(async () => { mint(); });
+  view.rerender(createElement(MintPanel, { ...props, retryDiscount: () => actions.push('retry') }));
+  await act(async () => { mint(); });
+  fireEvent.change(slider, { target: { value: '1' } });
+  fireEvent.click(view.getByRole('button', { name: 'Retry discount' }));
+  assert.deepEqual(actions, ['mint 2', 'mint 2', 'retry']);
 });
 
 test('minting switches between discounted and regular prices as quantity and allowance change', async () => {

@@ -89,11 +89,12 @@ export function useShopPurchaseActionsWithRuntime({
   }, [effectiveMintStats]);
 
   const {
-    discountEligible, discountRemainingCount, discountChecking, discountAvailable, captureDiscountUpdate,
+    discountEligible, discountRemainingCount, discountChecking, discountAvailable, retryDiscount, captureDiscountUpdate,
   } = useMintDiscount({
     routeDrop, routeConnection, connectedWallet, publicKey, walletBusy, mintedOut,
     activeDiscountAllowance, activeDiscountScope, activeDiscountVersion,
   }, runtime);
+  const discountMaxQuantity = discountChecking || retryDiscount ? activeDiscountAllowance : discountRemainingCount;
   const handleSolanaMint = async (mode: MintMode, quantity: number, variantKey?: string) => {
     if (actionsBlockedRef.current) return;
     if (blockViewerModeAction()) return;
@@ -109,6 +110,11 @@ export function useShopPurchaseActionsWithRuntime({
     }
     if (!routeConnection) throw new Error(`Missing route connection for ${action}`);
     if (mintedOut || minting || discountMinting || mintActionLockRef.current) return;
+    if ((discountChecking || retryDiscount) && (mode === 'discount' || quantity <= discountMaxQuantity)) return;
+    if (mode === 'mint' && discountEligible && quantity <= discountRemainingCount) {
+      showToast('Discount available. Review the price and choose Mint again.');
+      return;
+    }
     if (mintDrop.mintSelection?.kind === 'size' && !variantKey) {
       showToast('Select a size');
       return;
@@ -118,6 +124,7 @@ export function useShopPurchaseActionsWithRuntime({
       mode,
       quantity,
       drop: mintDrop,
+      activeDiscountAllowance,
       discountRemainingCount,
       lock: mintActionLockRef,
     }, {
@@ -235,7 +242,7 @@ export function useShopPurchaseActionsWithRuntime({
 
   return {
     minting, discountMinting, stripePaymentLoading, stripeRedirecting, successfulMintToken,
-    discountEligible, discountRemainingCount, discountChecking, discountAvailable, mintedOut,
+    discountEligible, discountRemainingCount, discountMaxQuantity, discountChecking, discountAvailable, retryDiscount, mintedOut,
     handleMint, handleDiscountMint, handleStripePayment,
   };
 }

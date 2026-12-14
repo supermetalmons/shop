@@ -2,6 +2,7 @@ import { defineConfig, loadEnv, type Plugin, type UserConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
+import { discountProofAssets } from './scripts/shared/discountProofAssets.ts';
 import { privateFilePatterns } from './scripts/shared/viteFileAccess.ts';
 import { normalizeMonsApiOrigin } from './src/lib/monsApiOrigin.ts';
 
@@ -85,7 +86,7 @@ export function createViteConfig(
   const settings = resolveViteClientSettings(mode, environmentDirectory, buildTimeMilliseconds);
 
   return {
-    plugins: [redirectDependencyPublicRpcFallbacks(settings.apiOrigin), react(), inlineNfcScan()],
+    plugins: [redirectDependencyPublicRpcFallbacks(settings.apiOrigin), react(), inlineNfcScan(), discountProofAssets()],
 
     envDir: settings.envDir,
     envPrefix: settings.envPrefix,

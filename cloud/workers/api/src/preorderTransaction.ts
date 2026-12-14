@@ -17,6 +17,7 @@ import {
   type PreorderAsset,
   type PreorderConfig,
 } from '../../../../shared/preorders.js';
+import { SOLANA_GENESIS_HASHES } from '../../../../shared/solanaGenesis.js';
 import { MPL_CORE_PROGRAM_ADDRESS } from '../../../../shared/solanaProgramAddresses.js';
 import type { ProfileProviderFetch } from './boundedResponse.js';
 import { ProfileReadError } from './dataAccess.js';
@@ -25,8 +26,6 @@ import { SOLANA_MAX_RAW_TX_BYTES } from './solanaTransaction.js';
 import { decodeSolanaSigner } from './solanaSigner.js';
 
 const CORE_PROGRAM = new PublicKey(MPL_CORE_PROGRAM_ADDRESS);
-const DEVNET_GENESIS = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
-const MAINNET_GENESIS = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
 
 type ProviderArgs = {
   config: PreorderConfig;
@@ -170,7 +169,7 @@ function verifyAllSignatures(transaction: VersionedTransaction): void {
 }
 
 async function verifyCluster(connection: PreorderConnection, config: PreorderConfig): Promise<void> {
-  const expectedGenesis = config.cluster === 'devnet' ? DEVNET_GENESIS : MAINNET_GENESIS;
+  const expectedGenesis = config.cluster === 'devnet' ? SOLANA_GENESIS_HASHES.devnet : SOLANA_GENESIS_HASHES['mainnet-beta'];
   if (await connection.getGenesisHash() !== expectedGenesis) {
     throw unavailable('Preorder RPC is connected to the wrong cluster.');
   }

@@ -6,6 +6,7 @@ import {
   getPreorderConfig, preorderIdFromMetadataUri, type PreorderAsset, type PreorderConfig,
 } from '../../shared/preorders.ts';
 import { isBase58Bytes } from '../../shared/solanaRpcProxy.ts';
+import { SOLANA_GENESIS_HASHES } from '../../shared/solanaGenesis.ts';
 import { MPL_CORE_PROGRAM_ADDRESS } from '../../shared/solanaProgramAddresses.ts';
 import { DEPLOYMENT_DROPS, type DeploymentRegistryDrop } from '../../shared/deploymentRegistry.ts';
 import { normalizeDropBase } from '../../shared/deploymentCore.ts';
@@ -20,10 +21,7 @@ const MI_NOTE_PUBLIC_METADATA_BASES = {
   'mainnet-beta': 'https://cdn.lil.org/nft/mi_note_cards/json',
 } as const;
 const MI_NOTE_CATALOG_PATH = fileURLToPath(new URL('../../mi_note_cards.json', import.meta.url));
-export const MI_NOTE_CLUSTER_GENESIS = {
-  devnet: 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG',
-  'mainnet-beta': '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d',
-} as const;
+export const MI_NOTE_CLUSTER_GENESIS = SOLANA_GENESIS_HASHES;
 
 type SnapshotOrder = {
   orderId: string;

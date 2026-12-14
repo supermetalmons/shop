@@ -22,7 +22,7 @@ type ShopPurchaseSectionProps = Pick<ReturnType<typeof useShopPurchaseActions>,
   | 'stripePaymentLoading'
   | 'successfulMintToken'
   | 'discountAvailable'
-  | 'discountRemainingCount'
+  | 'discountMaxQuantity'
   | 'handleMint'
   | 'handleDiscountMint'
   | 'handleStripePayment'
@@ -41,6 +41,8 @@ type ShopPurchaseSectionProps = Pick<ReturnType<typeof useShopPurchaseActions>,
   connectedWallet: string | undefined;
   publicKey: PublicKey | null;
   walletBusy: boolean;
+  discountChecking?: boolean;
+  retryDiscount?: () => void;
   walletActionBusy?: boolean;
   actionsBlocked?: boolean;
   revealActionBusy?: boolean;
@@ -56,7 +58,9 @@ export function ShopPurchaseSection({
   stripePaymentLoading,
   successfulMintToken,
   discountAvailable,
-  discountRemainingCount,
+  discountChecking,
+  retryDiscount,
+  discountMaxQuantity,
   handleMint,
   handleDiscountMint,
   handleStripePayment,
@@ -126,7 +130,9 @@ export function ShopPurchaseSection({
       maxSupply={routeDrop.maxSupply}
       maxPerTx={routeDrop.maxPerTx}
       discountAvailable={!routeStripeOnly && discountAvailable}
-      discountMaxQuantity={!routeStripeOnly && connectedWallet && publicKey ? discountRemainingCount : undefined}
+      discountChecking={discountChecking}
+      retryDiscount={retryDiscount}
+      discountMaxQuantity={!routeStripeOnly && connectedWallet && publicKey ? discountMaxQuantity : undefined}
       onDiscountMint={routeStripeOnly ? undefined : handleDiscountMint}
       discountBusy={discountMinting || minting || walletBusy}
       onStripePaymentClick={handleStripePayment}

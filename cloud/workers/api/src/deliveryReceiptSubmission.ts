@@ -216,43 +216,15 @@ export async function sendReceiptBatch(args: {
             { lastError: message, lastLogs: logs.slice(0, 80) },
           );
         }
-        const maybe = await waitForSignature(args.connection, signature, args.signal, TX_SEND_TIMEOUT_MS);
-        if (maybe.ok) {
-          await args.lifecycle.settle(pendingSubmission, 'confirmed');
-          return signature;
-        }
-        if (maybe.definitive) {
-          submissionMayHaveLanded = false;
-          await args.lifecycle.settle(pendingSubmission, 'expired');
-          await pause(Math.min(600 * 2 ** Math.min(attempt, 4), 4_000), args.signal);
-          continue;
-        }
-        const postInfos = await fetchReceiptAssetAccounts(args.connection,
-          args.batch.map((item) => item.asset),
-        );
-        if (postInfos.every(isConsumedReceiptAsset)) {
-          await args.lifecycle.settle(pendingSubmission, 'confirmed');
-          return signature;
-        }
-        const outcome = await args.lifecycle.reconcile(pendingSubmission);
-        if (outcome === 'confirmed') return signature;
-        if (outcome === 'unresolved') {
-          throw new DeliveryReceiptError('unavailable', 'Receipt issuance transaction submission status is unknown. Try again.', {
-            signature,
-            maybeSubmitted: true,
-          });
-        }
-        submissionMayHaveLanded = false;
-        await pause(Math.min(600 * 2 ** Math.min(attempt, 4), 4_000), args.signal);
-        continue;
       }
-      const confirmed = await waitForSignature(args.connection, signature, args.signal, TX_CONFIRM_TIMEOUT_MS);
+      const timeoutMs = sendError ? TX_SEND_TIMEOUT_MS : TX_CONFIRM_TIMEOUT_MS;
+      const confirmed = await waitForSignature(args.connection, signature, args.signal, timeoutMs);
       if (confirmed.ok) {
         await args.lifecycle.settle(pendingSubmission, 'confirmed');
         return signature;
       }
-      lastError = confirmed.error;
-      const message = transactionErrorMessage(confirmed.error);
+      if (!sendError) lastError = confirmed.error;
+      const confirmationMessage = sendError ? null : transactionErrorMessage(confirmed.error);
       if (confirmed.definitive) {
         submissionMayHaveLanded = false;
         await args.lifecycle.settle(pendingSubmission, 'expired');
@@ -274,9 +246,9 @@ export async function sendReceiptBatch(args: {
         }
         submissionMayHaveLanded = false;
       }
-      if (looksLikeComputeLimitError(message, confirmed.logs)) {
+      if (confirmationMessage !== null && looksLikeComputeLimitError(confirmationMessage, confirmed.logs)) {
         throw new DeliveryReceiptError('resource-exhausted', 'Receipt issuance batch exceeded compute limits.', {
-          lastError: message,
+          lastError: confirmationMessage,
           lastLogs: confirmed.logs.slice(0, 80),
         });
       }

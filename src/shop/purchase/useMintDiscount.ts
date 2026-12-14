@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Connection, PublicKey } from '@solana/web3.js';
+import { raceWithSignal } from '../../../shared/raceWithSignal';
 import type { FrontendDeploymentConfig } from '../../config/deployment';
 import { loadDiscountUsedCount, persistDiscountUsedCount } from '../persistedState';
+
+const DISCOUNT_CHECK_TIMEOUT_MS = 15_000;
 
 type MintDiscountOptions = {
   routeDrop: FrontendDeploymentConfig | null;
@@ -26,14 +29,14 @@ export function useMintDiscount({
 }: MintDiscountOptions, { isDiscountListed, fetchDiscountMintRecordUsedCount }: MintDiscountRuntime) {
   const [discountEligible, setDiscountEligible] = useState(false);
   const [discountRemainingCount, setDiscountRemainingCount] = useState(0);
-  const [discountChecking, setDiscountChecking] = useState(false);
+  const [status, setStatus] = useState<'checking' | 'ready' | 'unavailable'>('ready');
   const context = useMemo(() => ({}), [
     routeDrop, routeConnection, connectedWallet, publicKey, mintedOut,
     activeDiscountAllowance, activeDiscountScope, activeDiscountVersion,
   ]);
   const contextGenerationRef = useRef(0);
   const activeContextRef = useRef<{ context: object; generation: number } | null>(null);
-  const requestGenerationRef = useRef(0);
+  const requestRef = useRef<AbortController | null>(null);
   const refreshEligibilityRef = useRef<(() => void) | null>(null);
 
   useLayoutEffect(() => {
@@ -41,55 +44,55 @@ export function useMintDiscount({
     activeContextRef.current = activeContext;
     return () => {
       if (activeContextRef.current === activeContext) activeContextRef.current = null;
-      requestGenerationRef.current += 1;
     };
   }, [context]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const usedCount = loadDiscountUsedCount(activeDiscountScope, activeDiscountVersion, connectedWallet);
     setDiscountRemainingCount(Math.max(0, activeDiscountAllowance - usedCount));
     setDiscountEligible(false);
-    setDiscountChecking(false);
   }, [activeDiscountAllowance, activeDiscountScope, activeDiscountVersion, connectedWallet]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const activeContext = activeContextRef.current;
     const check = () => {
       if (activeContextRef.current !== activeContext) return;
-      const requestGeneration = ++requestGenerationRef.current;
-      const isCurrent = () => activeContextRef.current === activeContext &&
-        requestGenerationRef.current === requestGeneration;
-      if (!routeDrop || routeDrop.salesMode === 'stripe_receipt_only' || !routeConnection || !connectedWallet || !publicKey || mintedOut) {
+      if (!routeDrop || routeDrop.salesMode === 'stripe_receipt_only' || !routeConnection || !connectedWallet || !publicKey || mintedOut ||
+        routeDrop.discountPriceSol >= routeDrop.priceSol || activeDiscountAllowance <= 0) {
         setDiscountEligible(false);
         setDiscountRemainingCount(0);
-        setDiscountChecking(false);
+        setStatus('ready');
         return;
       }
-      setDiscountChecking(true);
+      requestRef.current?.abort();
+      const request = new AbortController();
+      requestRef.current = request;
+      const isCurrent = () => activeContextRef.current === activeContext && requestRef.current === request;
+      const timer = setTimeout(() => request.abort(), DISCOUNT_CHECK_TIMEOUT_MS);
+      setStatus('checking');
       void (async () => {
-        const address = publicKey.toBase58();
         try {
-          const listed = await isDiscountListed(routeDrop.dropId, address);
+          const address = publicKey.toBase58();
+          const listed = await raceWithSignal(isDiscountListed(routeDrop.dropId, address), request.signal);
           if (!isCurrent()) return;
-          if (!listed) {
-            setDiscountEligible(false);
-            setDiscountRemainingCount(0);
-            persistDiscountUsedCount(activeDiscountScope, activeDiscountVersion, address, 0);
-            return;
-          }
-          const usedCount = await fetchDiscountMintRecordUsedCount(routeConnection, publicKey, routeDrop);
+          const usedCount = listed
+            ? await raceWithSignal(fetchDiscountMintRecordUsedCount(routeConnection, publicKey, routeDrop), request.signal)
+            : 0;
           if (!isCurrent()) return;
-          const remainingCount = Math.max(0, activeDiscountAllowance - usedCount);
+          const remainingCount = listed ? Math.max(0, activeDiscountAllowance - usedCount) : 0;
           setDiscountRemainingCount(remainingCount);
           setDiscountEligible(remainingCount > 0);
+          setStatus('ready');
           persistDiscountUsedCount(activeDiscountScope, activeDiscountVersion, address, usedCount);
         } catch (error) {
           if (!isCurrent()) return;
           console.warn('[mons] failed to check discount eligibility', error);
           setDiscountEligible(false);
           setDiscountRemainingCount(0);
+          setStatus('unavailable');
         } finally {
-          if (isCurrent()) setDiscountChecking(false);
+          clearTimeout(timer);
+          if (isCurrent()) requestRef.current = null;
         }
       })();
     };
@@ -97,7 +100,8 @@ export function useMintDiscount({
     check();
     return () => {
       if (refreshEligibilityRef.current === check) refreshEligibilityRef.current = null;
-      requestGenerationRef.current += 1;
+      requestRef.current?.abort();
+      requestRef.current = null;
     };
   }, [
     context, routeDrop, routeConnection, connectedWallet, publicKey, mintedOut,
@@ -113,8 +117,9 @@ export function useMintDiscount({
         if (activeContextRef.current) refreshEligibilityRef.current?.();
         return;
       }
-      requestGenerationRef.current += 1;
-      setDiscountChecking(false);
+      requestRef.current?.abort();
+      requestRef.current = null;
+      setStatus('ready');
       setDiscountRemainingCount(remainingCount);
       setDiscountEligible(remainingCount > 0);
       if (usedCount !== undefined && connectedWallet) {
@@ -124,9 +129,10 @@ export function useMintDiscount({
   }, [context, activeDiscountScope, activeDiscountVersion, connectedWallet]);
 
   const discountAvailable = Boolean(connectedWallet && publicKey) && !mintedOut && !walletBusy &&
-    !discountChecking && discountEligible && discountRemainingCount > 0;
+    status === 'ready' && discountEligible && discountRemainingCount > 0;
 
   return {
-    discountEligible, discountRemainingCount, discountChecking, discountAvailable, captureDiscountUpdate,
+    discountEligible, discountRemainingCount, discountChecking: status === 'checking', discountAvailable, captureDiscountUpdate,
+    retryDiscount: status === 'unavailable' ? () => refreshEligibilityRef.current?.() : undefined,
   };
 }

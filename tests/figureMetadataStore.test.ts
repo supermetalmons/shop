@@ -187,6 +187,103 @@ test('retained, imperative, and batch consumers share requests and cache late su
   assert.equal(fetch.mock.callCount(), 1);
 });
 
+test('remote loads share six slots across callers while direct images bypass the queue', async (t) => {
+  const figures = Array.from({ length: 9 }, (_, i) => target(93000 + i));
+  const pending = figures.map(() => deferredResponse());
+  const started: number[] = [];
+  t.mock.method(globalThis, 'fetch', (input: RequestInfo | URL) => {
+    const id = Number(String(input).match(/(\d+)\.json$/)?.[1]);
+    started.push(id);
+    return pending[id - 93000].promise;
+  });
+  t.mock.method(console, 'warn', () => undefined);
+  t.after(retainFigureMetadataTargets(figures.slice(0, 2)));
+  const individual = loadFigureMetadata(figures[2].dropId, figures[2].figureId);
+  const batch = loadFigureMetadataBatch([...figures, figures[7]]);
+  const overlapping = loadFigureMetadataBatch([figures[7], figures[3]]);
+  assert.deepEqual(started, figures.slice(0, 6).map(f => f.figureId));
+  assert.ok((await loadFigureMetadata('mi_note_cards', 123))?.image);
+
+  pending[4].resolve(new Response(null, { status: 503 }));
+  await flushRequests();
+  assert.deepEqual(started, figures.slice(0, 7).map(f => f.figureId));
+  for (const index of [6, 3, 1, 0, 2, 5, 8, 7]) pending[index].resolve(response());
+  const records = await batch;
+  assert.deepEqual(started, figures.map(f => f.figureId));
+  assert.deepEqual(records.map(r => r.id), figures.filter((_, i) => i !== 4).map(f => f.figureId));
+  assert.equal(records[2], await individual);
+  assert.deepEqual(await overlapping, [records[6], records[3]]);
+});
+
+test('releasing queued targets keeps only jobs needed by another registration, batch or individual', async (t) => {
+  const gate = Promise.withResolvers<void>();
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    await gate.promise;
+    return response();
+  });
+  const blockers = loadFigureMetadataBatch(Array.from({ length: 6 }, (_, i) => target(93100 + i)));
+  const [released, shared, explicit, exported] = [93106, 93107, 93108, 93109].map(target);
+  const release = retainFigureMetadataTargets([released, shared, explicit, exported]);
+  t.after(retainFigureMetadataTargets([shared]));
+  const individual = loadFigureMetadata(explicit.dropId, explicit.figureId);
+  const batch = loadFigureMetadataBatch([exported]);
+  release();
+  assert.equal(fetch.mock.callCount(), 6);
+  gate.resolve();
+  await blockers;
+  assert.equal((await individual)?.id, explicit.figureId);
+  assert.equal((await batch)[0].id, exported.figureId);
+  assert.ok(getCachedFigureMetadata(shared.dropId, shared.figureId));
+  assert.equal(fetch.mock.callCount(), 9);
+  assert.equal(getCachedFigureMetadata(released.dropId, released.figureId), undefined);
+  assert.ok(await loadFigureMetadata(released.dropId, released.figureId));
+  assert.equal(fetch.mock.callCount(), 10);
+});
+
+test('one deadline covers headers and JSON, frees slots, ignores late results and retries only retained jobs', async (t) => {
+  const timers = trackRetryTimers(t);
+  const figures = Array.from({ length: 7 }, (_, i) => target(93200 + i));
+  const headers = deferredResponse();
+  const delayedHeaders = deferredResponse();
+  const body = Promise.withResolvers<unknown>();
+  const signals: AbortSignal[] = [];
+  const fetch = t.mock.method(globalThis, 'fetch', async (_input: RequestInfo | URL, init?: RequestInit) => {
+    signals.push(init!.signal!);
+    if (signals.length === 1) return headers.promise;
+    if (signals.length <= 6) return delayedHeaders.promise;
+    return response('Fresh');
+  });
+  t.mock.method(console, 'warn', () => undefined);
+  t.after(retainFigureMetadataTargets([figures[0]]));
+  const batch = loadFigureMetadataBatch(figures);
+  await flushRequests();
+  t.mock.timers.tick(9_999);
+  const delayed = new Response();
+  const readBody = t.mock.method(delayed, 'json', () => body.promise);
+  delayedHeaders.resolve(delayed);
+  await flushRequests();
+  assert.equal(readBody.mock.callCount(), 5);
+  assert.equal(fetch.mock.callCount(), 6);
+  assert.ok(signals.every(signal => !signal.aborted));
+  t.mock.timers.tick(1);
+  await flushRequests();
+  assert.equal(fetch.mock.callCount(), 7);
+  assert.ok(signals.slice(0, 6).every(signal => signal.aborted));
+  assert.equal(signals[6].aborted, false);
+  assert.deepEqual((await batch).map(r => r.id), [figures[6].figureId]);
+  assert.equal(timers.size, 1);
+
+  t.mock.timers.tick(3_000);
+  await flushRequests();
+  assert.equal(fetch.mock.callCount(), 8);
+  headers.resolve(response('Stale'));
+  body.resolve({ name: 'Late body', image: 'https://images.example/stale.webp' });
+  await flushRequests();
+  assert.equal(getCachedFigureMetadata(figures[0].dropId, figures[0].figureId)?.name, 'Fresh');
+  assert.equal(getCachedFigureMetadata(figures[1].dropId, figures[1].figureId), undefined);
+  assert.equal(timers.size, 0);
+});
+
 test('overlapping registrations share one retry timer and retry only targets still retained', async (t) => {
   const activeTimers = trackRetryTimers(t);
   const shared = target(91004);

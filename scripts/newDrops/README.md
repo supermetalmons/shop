@@ -22,6 +22,8 @@ Templates start without discounts: keep `discountPriceSol` equal to `priceSol` a
 
 To offer a lower price, set `discountWhitelistCsvRelativePath` to an existing CSV containing the eligible wallet addresses, one per line. A lower price with no real whitelist is rejected before deployment. An explicitly named missing file always fails, so a typo cannot silently disable discounts. Real whitelists retain their existing Merkle proofs and family/root restrictions; only the fixed no-discount stub root may be shared by different families.
 
+Keep one canonical proof file per family in `src/drops/discountMerkles/`. Vite automatically groups proofs by the first five bits of each decoded wallet address for development and production. The storefront fetches one of 32 JSON files for the configured family and root. Empty groups let unlisted wallets check eligibility without sending a full address. No separate generation or upload step is needed.
+
 For size variants, use exactly three contiguous ID ranges covering `1..maxSupply` and retain `itemsPerBox: 0`. For split proceeds, use distinct valid recipient addresses with positive percentages totaling 100 and a valid delivery receiver.
 
 For pooled receipts, choose a pool from `scripts/shared/receiptPoolConfig.ts` with a deployment on the target cluster. Keep `salesMode: 'stripe_receipt_only'`, Stripe enabled, `itemsPerBox: 0`, `maxPerTx: 1`, and both SOL sentinel prices at `1_000_000`. Set the Stripe amount and tax code for the new product. Symbol, royalties, collection, and tree come from the pool; do not add dedicated collection/tree fields.

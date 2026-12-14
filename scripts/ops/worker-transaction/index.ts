@@ -7,6 +7,7 @@ import { build } from 'esbuild';
 import { readApiIdentity } from '../../shared/workerConfig.ts';
 import { PublicKey, SolanaJSONRPCError, TransactionInstruction, VersionedTransaction, type Connection, type SignatureStatus, type SimulatedTransactionResponse } from '@solana/web3.js';
 import bs58 from 'bs58';
+import { SOLANA_GENESIS_HASHES } from '../../../shared/solanaGenesis.ts';
 import { createScriptSolanaConnection } from '../../shared/solanaRpcEnvironment.ts';
 import { SolanaRpcUnavailable, isTransientSolanaRpcCode, isTransientTransactionError } from '../../shared/solanaRpcTransport.ts';
 import { operationPathCandidates, prepareOperationPath, resolveOperationPath } from '../../shared/operationLocations.ts';
@@ -16,11 +17,10 @@ import { createWorkerPreviewClient } from './preview.ts';
 import { assertSignedTransaction, buildTransaction } from './transaction.ts';
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
-const GENESIS = { 'mainnet-beta': '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d', devnet: 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG' };
 
 export type WorkerTransactionOperation = {
   id: string;
-  cluster: keyof typeof GENESIS;
+  cluster: keyof typeof SOLANA_GENESIS_HASHES;
   authority: string;
   instructions: TransactionInstruction[];
   simulationAccounts: string[];
@@ -87,7 +87,7 @@ type Dependencies = {
 function hash(value: string | Uint8Array): string { return createHash('sha256').update(value).digest('hex'); }
 
 function operationIntent(operation: WorkerTransactionOperation) {
-  if (!/^[a-z][a-z0-9-]{0,63}$/.test(operation.id) || !Object.hasOwn(GENESIS, operation.cluster)) throw new Error('Invalid operation ID or cluster.');
+  if (!/^[a-z][a-z0-9-]{0,63}$/.test(operation.id) || !Object.hasOwn(SOLANA_GENESIS_HASHES, operation.cluster)) throw new Error('Invalid operation ID or cluster.');
   const maxFeeLamports = operation.maxFeeLamports ?? 10_000;
   if (!Number.isSafeInteger(maxFeeLamports) || maxFeeLamports <= 0 || operation.simulationAccounts.length > 20 ||
     !(['preflight', 'validateSimulation', 'verify'] as const).every(key => typeof operation[key] === 'function')) throw new Error('Operation checks, simulation accounts, or fee limit are invalid.');
@@ -381,7 +381,7 @@ async function inspectRecordedOutcome(operation: WorkerTransactionOperation, con
   if (!journal.signed) return { status: 'unsigned', checkedAt };
   const { signature, status, verifyDetails } = recordedTransaction(operation, connection, journal);
   try {
-    if (await connection.getGenesisHash() !== GENESIS[operation.cluster]) throw new Error('RPC cluster mismatch.');
+    if (await connection.getGenesisHash() !== SOLANA_GENESIS_HASHES[operation.cluster]) throw new Error('RPC cluster mismatch.');
     const observed = await status() ?? await status('expired');
     if (!observed) return { status: 'expired', checkedAt, signature };
     if (observed.confirmationStatus !== 'finalized') return { status: 'pending', checkedAt, signature };
@@ -421,7 +421,7 @@ async function runWorkerTransactionInternal(operation: WorkerTransactionOperatio
   const connect = () => dependencies.connection ?? createScriptSolanaConnection({ cluster: operation.cluster, root, checkCancelled: options.checkCancelled, retrySubmissions: false });
   if (!options.write) {
     const connection = connect();
-    if (await connection.getGenesisHash() !== GENESIS[operation.cluster]) throw new Error('RPC cluster mismatch.');
+    if (await connection.getGenesisHash() !== SOLANA_GENESIS_HASHES[operation.cluster]) throw new Error('RPC cluster mismatch.');
     if (journal && journal.intentHash !== intentHash) throw new Error('Operation input differs from its recorded journal.');
     if (journal && recordedFinality(journal)) {
       const { signature, status, verifyDetails } = recordedTransaction(operation, connection, journal);
@@ -489,7 +489,7 @@ async function runWorkerTransactionInternal(operation: WorkerTransactionOperatio
     }
     if (!journal) assertNoPendingWorkerCleanup(root, operation.id, target);
     const connection = connect();
-    if (await connection.getGenesisHash() !== GENESIS[operation.cluster]) throw new Error('RPC cluster mismatch.');
+    if (await connection.getGenesisHash() !== SOLANA_GENESIS_HASHES[operation.cluster]) throw new Error('RPC cluster mismatch.');
     if (!journal) {
       const snapshot = await client.snapshot();
       const remotePreview = Boolean(snapshot.durableObjects || snapshot.latestDurableObjects);

@@ -25,6 +25,8 @@ type GateOptions = Parameters<Parameters<typeof useShopActionContinuation>[0]['e
 type Call = { action: string; wallet: string | undefined; payload: unknown; selection: string[] };
 type RigProps = {
   connectedWallet: string | undefined;
+  discountChecking?: boolean;
+  discountMaxQuantity?: number;
   owner: string | undefined;
   fetched: boolean;
   inventory: InventoryItem[];
@@ -97,6 +99,8 @@ function rig(overrides: Partial<RigProps> = {}, runtime: RigRuntime = {}) {
       queries: { inventoryFetched: props.fetched, inventory: [...props.inventory, ...props.receipts] },
       modals,
       purchase: {
+        discountChecking: props.discountChecking,
+        discountMaxQuantity: props.discountMaxQuantity,
         handleMint: async (quantity: number, variantKey?: string) => { record('mint', { quantity, variantKey }); },
         handleDiscountMint: async (quantity: number, variantKey?: string) => { record('discount', { quantity, variantKey }); },
       },
@@ -209,11 +213,24 @@ test('mint continues with the chosen wallet and original quantity without reques
   assert.equal(context.signInRequests.length, 0);
   await act(async () => { context.walletConnection.resolve(owner); });
   assert.deepEqual(context.calls, []);
+  context.rerender({ ...context.initial, connectedWallet: owner, discountChecking: true, discountMaxQuantity: 3 });
+  await act(async () => {});
+  assert.deepEqual(context.calls, []);
   context.rerender({ ...context.initial, connectedWallet: owner });
   await waitFor(() => assert.equal(context.calls.length, 1));
   await completion;
   assert.deepEqual(context.calls[0], { action: 'mint', wallet: owner, payload: { quantity: 3, variantKey: 'blue' }, selection: [] });
   assert.equal(context.signInRequests.length, 0);
+});
+
+test('a regular mint above the wallet limit can continue before the discount check finishes', async () => {
+  const context = rig({ connectedWallet: owner, discountChecking: true, discountMaxQuantity: 1 });
+  let completion!: Promise<void>;
+  act(() => { completion = context.result.current.handlers.handleMint(2); });
+  await act(async () => { context.walletConnection.resolve(owner); });
+  await waitFor(() => assert.equal(context.calls.length, 1));
+  await completion;
+  assert.equal(context.calls[0].action, 'mint');
 });
 
 test('receipt Admin IRL Redeem validates against receipt inventory outside the box index', async () => {

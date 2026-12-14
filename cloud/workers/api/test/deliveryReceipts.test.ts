@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { setImmediate } from 'node:timers/promises';
 import {
   availableCommerceDudeIds,
   createCommerceD1,
@@ -2153,43 +2154,82 @@ test('concurrent owner recovery pages and targeted retries share the same receip
   await h.deferred.drain();
 });
 
-test('ambiguous send and confirmation timeouts recognize consumed Core accounts', async (t) => {
-  for (const sendFails of [false, true]) {
-    await t.test(sendFails ? 'send timeout' : 'confirmation timeout', async (child) => {
-      let nowMs = 1_000;
-      child.mock.method(Date, 'now', () => { nowMs += 30_000; return nowMs; });
+for (const phase of ['send', 'confirmation'] as const) {
+  for (const evidence of ['consumed', 'confirmed', 'unresolved', 'expired', 'compute limit'] as const) {
+    test(`receipt ${phase} timeout handles ${evidence} evidence`, async t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000 });
       const signer = Keypair.generate();
       const asset = Keypair.generate().publicKey;
       const runtime = deliveryReceiptTestHooks.runtimeForDrop('card_nft_2');
       const settled: string[] = [];
-      let signature = '';
+      const signatures: string[] = [];
+      let lookups = 0;
+      let reconciled = 0;
       const connection = {
         getLatestBlockhashAndContext: async () => ({ context: { slot: 1 }, value: {
           blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 123,
         } }),
         sendTransaction: async (transaction: VersionedTransaction) => {
-          signature = bs58.encode(transaction.signatures[0]);
-          if (sendFails) throw new Error('connection interrupted');
+          const signature = bs58.encode(transaction.signatures[0]);
+          signatures.push(signature);
+          if (phase === 'send' && signatures.length === 1) throw new Error('connection interrupted');
           return signature;
         },
-        getTransaction: async () => null,
+        getSignatureStatuses: async () => ({ value: [signatures.length === 1 ? null : { confirmationStatus: 'confirmed' }] }),
+        getTransaction: async () => {
+          lookups++;
+          return evidence === 'compute limit' ? { meta: { err: 'computational budget exceeded' } } : null;
+        },
         getMultipleAccountsInfo: async (keys: PublicKey[], config: unknown) => {
           assert.deepEqual(keys.map(key => key.toBase58()), [asset.toBase58()]);
           assert.deepEqual(config, { commitment: 'confirmed', dataSlice: { offset: 0, length: 2 } });
-          return [{ owner: new PublicKey(MPL_CORE_PROGRAM_ADDRESS), data: Buffer.from([0]), executable: false, lamports: 1 }];
+          const data = Buffer.from([evidence === 'consumed' ? 0 : 1]);
+          return [{ owner: new PublicKey(MPL_CORE_PROGRAM_ADDRESS), data, executable: false, lamports: 1 }];
         },
       } as unknown as Connection;
-      const result = await deliveryReceiptTestHooks.sendReceiptBatch({
+      const submission = deliveryReceiptTestHooks.sendReceiptBatch({
         connection, runtime, signer, owner: new PublicKey(OWNER), coreCollection: runtime.collectionMint,
         batch: [{ asset, kind: 'dude', refId: 9649 }], signal: new AbortController().signal,
         lifecycle: {
           prepare: async () => undefined,
-          reconcile: async () => assert.fail('consumed assets reached fallback reconciliation'),
+          reconcile: async pending => {
+            assert.equal(pending.signature, signatures[0]);
+            reconciled++;
+            if (evidence === 'consumed' || evidence === 'compute limit') assert.fail('unexpected reconciliation');
+            return evidence;
+          },
           settle: async (_pending, outcome) => { settled.push(outcome); },
         },
       });
-      assert.equal(result, signature);
-      assert.deepEqual(settled, ['confirmed']);
+      const retry = evidence === 'expired' || (evidence === 'compute limit' && phase === 'send');
+      const result = submission.catch((error: unknown) => error);
+      await setImmediate();
+      t.mock.timers.tick(12_000);
+      await setImmediate();
+      assert.equal(lookups, phase === 'send' ? 1 : 0);
+      if (phase === 'confirmation') {
+        t.mock.timers.tick(13_000);
+        await setImmediate();
+      }
+      assert.equal(lookups, 1);
+      if (retry) t.mock.timers.tick(600);
+      const outcome = await result;
+      assert.equal(signatures.length, retry ? 2 : 1);
+      assert.equal(reconciled, evidence === 'consumed' || evidence === 'compute limit' ? 0 : 1);
+      if (evidence === 'unresolved') {
+        assert.ok(outcome instanceof DeliveryReceiptError);
+        assert.equal(outcome.code, 'unavailable');
+        assert.deepEqual(outcome.details, { signature: signatures[0], maybeSubmitted: true });
+        assert.equal(deliveryReceiptTestHooks.shouldShrinkReceiptBatch(outcome), false);
+      } else if (evidence === 'compute limit' && !retry) {
+        assert.ok(outcome instanceof DeliveryReceiptError);
+        assert.equal(outcome.code, 'resource-exhausted');
+      } else {
+        assert.equal(outcome, signatures.at(-1));
+      }
+      const expected = evidence === 'compute limit' ? ['expired'] : [];
+      if (retry || evidence === 'consumed') expected.push('confirmed');
+      assert.deepEqual(settled, expected);
     });
   }
-});
+}

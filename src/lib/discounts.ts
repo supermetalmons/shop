@@ -1,114 +1,63 @@
-import { getFrontendDrop, normalizeDropId } from '../config/deployment';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
+import checksums from 'virtual:discount-proof-checksums';
+import { discountProofFiles, discountProofRoot, isDiscountProof } from '../../shared/discountProofs';
+import { raceWithSignal } from '../../shared/raceWithSignal';
+import { getFrontendDrop } from '../config/deployment';
+import { abortScope } from './abortScope';
 
-type DiscountMerkleJson = {
-  root: string;
-  proofs: Record<string, string[]>;
-};
+type Proofs = Record<string, string[]>;
 
-const discountMerkleModules = import.meta.glob<{ default: DiscountMerkleJson }>('../drops/discountMerkles/*.json');
+const buckets = new Map<string, Promise<Proofs>>();
 
-const discountMerkleByRoot = new Map<string, DiscountMerkleJson>();
-const discountMerkleLoadersByFamily = new Map<string, () => Promise<{ default: DiscountMerkleJson }>>();
-for (const [modulePath, moduleLoader] of Object.entries(discountMerkleModules)) {
-  const match = modulePath.match(/\/([^/]+)\.json$/);
-  if (!match) continue;
-  discountMerkleLoadersByFamily.set(match[1].toLowerCase(), moduleLoader);
-}
-
-const warnedDropIds = new Set<string>();
-const loadByRoot = new Map<string, Promise<DiscountMerkleJson | null>>();
-
-function warnDiscountMerkleIssue(dropId: string, message: string): void {
-  const normalizedDropId = normalizeDropId(dropId);
-  if (warnedDropIds.has(normalizedDropId)) return;
-  warnedDropIds.add(normalizedDropId);
-  console.warn(`[mons] ${message}`);
-}
-
-async function resolveDiscountMerkle(dropId: string): Promise<DiscountMerkleJson | null> {
-  const normalizedDropId = normalizeDropId(dropId);
-  if (!normalizedDropId) {
-    warnDiscountMerkleIssue(dropId, 'Discount merkle lookup skipped: dropId is empty');
-    return null;
-  }
-  const configuredDrop = getFrontendDrop(normalizedDropId);
-  if (!configuredDrop) {
-    warnDiscountMerkleIssue(dropId, `Missing deployment configuration for dropId: ${normalizedDropId}`);
-    return null;
-  }
-
-  const merkleRoot = configuredDrop.discountMerkleRoot.trim().toLowerCase();
-  const dropFamily = configuredDrop.dropFamily.trim().toLowerCase();
-  const cached = discountMerkleByRoot.get(merkleRoot);
-  if (cached) return cached;
-
-  const pending = loadByRoot.get(merkleRoot);
-  if (pending) return pending;
-
-  const loader = discountMerkleLoadersByFamily.get(dropFamily);
-  if (!loader) {
-    warnDiscountMerkleIssue(
-      dropId,
-      `Missing discount merkle data for dropId ${normalizedDropId} with family ${dropFamily} and root ${merkleRoot}`,
-    );
-    return null;
-  }
-  const merklePromise = loader()
-    .then((moduleData) => {
-      if (moduleData.default.root.toLowerCase() !== merkleRoot) {
-        throw new Error(`Expected root ${merkleRoot}, received ${moduleData.default.root}`);
+async function fetchProofs(path: string, root: string, bucket: number): Promise<Proofs> {
+  const scope = abortScope([], 10_000);
+  try {
+    const { signal } = scope;
+    const response = await raceWithSignal(fetch('/' + path, { credentials: 'omit', cache: 'no-cache', signal }), signal);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const body = await raceWithSignal(response.text(), signal);
+    if (bytesToHex(sha256(body)) !== checksums[root]?.[bucket]) {
+      throw new Error('Discount proof checksum mismatch');
+    }
+    const data = JSON.parse(body);
+    if (data?.root !== root || data.bucket !== bucket || !data.proofs || typeof data.proofs !== 'object' || Array.isArray(data.proofs)) {
+      throw new Error('Unexpected discount proof dataset');
+    }
+    for (const [address, proof] of Object.entries(data.proofs)) {
+      if (!isDiscountProof(proof) || discountProofFiles.bucketFor(address) !== bucket || discountProofRoot(address, proof) !== root) {
+        throw new Error('Invalid discount proof entry');
       }
-      discountMerkleByRoot.set(merkleRoot, moduleData.default);
-      return moduleData.default;
-    })
-    .catch((err) => {
-      warnDiscountMerkleIssue(
-        dropId,
-        `Failed to load discount merkle data for dropId ${normalizedDropId}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return null;
-    })
-    .finally(() => {
-      loadByRoot.delete(merkleRoot);
-    });
-  loadByRoot.set(merkleRoot, merklePromise);
-  const merkle = await merklePromise;
-  if (!merkle) {
-    return null;
+    }
+    return data.proofs;
+  } finally {
+    scope.dispose();
   }
-  return merkle;
 }
 
-function hexToBytes(hex: string): Uint8Array {
-  const clean = hex.trim().replace(/^0x/i, '');
-  if (!clean || clean.length % 2 !== 0) {
-    throw new Error('Invalid hex string');
+async function resolveProof(dropId: string, address: string): Promise<string[] | null> {
+  const drop = getFrontendDrop(dropId);
+  if (!drop) throw new Error('Missing discount configuration');
+  const bucket = discountProofFiles.bucketFor(address);
+  const root = drop.discountMerkleRoot.trim().toLowerCase();
+  const path = discountProofFiles.path(drop.dropFamily.trim().toLowerCase(), root, bucket);
+  let request = buckets.get(path);
+  if (!request) {
+    request = fetchProofs(path, root, bucket).catch(error => {
+      buckets.delete(path);
+      throw error;
+    });
+    buckets.set(path, request);
   }
-  const out = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < clean.length; i += 2) {
-    out[i / 2] = parseInt(clean.slice(i, i + 2), 16);
-  }
-  return out;
+  const proofs = await request;
+  return Object.hasOwn(proofs, address) ? proofs[address] : null;
 }
 
 export async function isDiscountListed(dropId: string, address: string): Promise<boolean> {
-  const proofs = (await resolveDiscountMerkle(dropId))?.proofs;
-  if (!proofs) return false;
-  return Boolean(proofs[address]);
+  return (await resolveProof(dropId, address)) !== null;
 }
 
 export async function getDiscountProof(dropId: string, address: string): Promise<Uint8Array[] | null> {
-  const proofs = (await resolveDiscountMerkle(dropId))?.proofs;
-  if (!proofs) return null;
-  const proof = proofs[address];
-  if (!proof) return null;
-  try {
-    return proof.map(hexToBytes);
-  } catch (err) {
-    warnDiscountMerkleIssue(
-      dropId,
-      `Invalid discount proof encoding for address ${address}: ${err instanceof Error ? err.message : String(err)}`,
-    );
-    return null;
-  }
+  const proof = await resolveProof(dropId, address);
+  return proof?.map(node => hexToBytes(node)) ?? null;
 }
