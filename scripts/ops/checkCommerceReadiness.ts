@@ -7,7 +7,7 @@ import { checkCurrentCommerceSchema } from '../shared/currentCommerceSchema.ts';
 import {
   COMMERCE_STORAGE_CONTROLS, commerceStorageStateSql, parseCommerceStorageState, type CommerceStorageControl,
 } from '../shared/commerceStateControl.ts';
-import { inventoryDropConfigs, requireInventoryConfig } from '../shared/dudeInventoryMaintenance.ts';
+import { inventoryDropConfigs, requireInventoryConfig, requireInventoryInitializationHeader } from '../shared/dudeInventoryMaintenance.ts';
 import type { D1MaintenanceQueryBatch } from '../shared/d1MaintenanceRunner.ts';
 
 const storageQueries = Object.fromEntries(COMMERCE_STORAGE_CONTROLS.map(table =>
@@ -52,16 +52,7 @@ export async function checkCommerceReadiness(
     const row = inventory.find(value => value.drop_id === config.dropId);
     requireInventoryConfig(row, config);
     if (row.ready !== 1) throw new Error(`Commerce inventory initialization is incomplete for ${config.dropId}.`);
-    safeInteger(row.initialized_at_ms, 'Commerce inventory initialization timestamp');
-    if (config.inventoryManifest) {
-      if (row.initialization_generation !== row.generation || row.manifest_sha256 !== config.inventoryManifest.sha256 ||
-        row.eligible_card_ids_json !== JSON.stringify(config.inventoryManifest.cardIds) || row.completed_at_ms == null) {
-        throw new Error(`Commerce inventory manifest header is invalid for ${config.dropId}.`);
-      }
-      safeInteger(row.completed_at_ms, 'Commerce inventory completion timestamp');
-    } else if (row.manifest_sha256 != null) {
-      throw new Error(`Commerce has an unconfigured inventory manifest for ${config.dropId}.`);
-    }
+    requireInventoryInitializationHeader(row, config, 'readiness');
   }
   return {
     scope: 'deployment-readiness', schema: 'current', authorityState: authority.authority_state,

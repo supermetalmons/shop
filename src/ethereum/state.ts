@@ -66,12 +66,6 @@ const storageFallbacks = new WeakMap<Window, Map<string, { value: unknown; basel
 const storageSnapshots = new WeakMap<Window, Map<string, string | null>>();
 const activeOperations = new WeakMap<Window, Map<string, { label: string }>>();
 
-async function withEthereumSubmissionLock<T>(scope: string, run: () => T): Promise<T> {
-  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
-  if (typeof locks?.request !== 'function') throw new Error('This browser cannot safely coordinate wallet transactions. Update your browser and try again.');
-  return locks.request(`ethereum111k-submission:${scope}`, {}, run);
-}
-
 export async function withDmxJournalLock<T>(scope: string, run: () => T,
   options: {signal?: AbortSignal; allowUnlocked?: boolean; onBusy?: () => T} = {}): Promise<T> {
   const commit = () => {
@@ -268,22 +262,6 @@ export function forgetEthereumRevealJob(scope: string, transactionHash: string, 
   if (!REVEAL_TRACKING_ID.test(trackingId)) return;
   const key = completed ? revealCompletedKey(scope, hash, trackingId) : revealClosedKey(scope, hash, trackingId);
   if (readEthereumStorage(key) !== true) writeEthereumStorage(key, true);
-}
-
-export async function restorePendingEthereumRevealJob(scope: string, transactionHash: string): Promise<void> {
-  await withEthereumSubmissionLock(scope, () => {
-    const pending = readEthereumPending(scope);
-    if (!pending || pending.hash.toLowerCase() !== transactionHash.toLowerCase() || !isEthereumCrateUnpack(pending)) return;
-    const hash = pending.hash.toLowerCase();
-    const current = currentEthereumRevealJob(scope, hash);
-    if (current) {
-      if (!ethereumRevealJobClosed(scope, current)) rememberEthereumRevealJob(scope, hash, pending.submittedAt, pending);
-      return;
-    }
-    const prefix = `${revealClosedPrefix(scope)}${hash}:`;
-    if ([...ethereumStorageKeys(prefix)].some(key => REVEAL_TRACKING_ID.test(key.slice(prefix.length).replace(/:revealed$/, '')) && readEthereumStorage(key) === true)) return;
-    rememberEthereumRevealJob(scope, hash, pending.submittedAt, pending);
-  });
 }
 
 function ethereumCrateUnpackIds(operation: EthereumSubmission): string[] | null {

@@ -19,7 +19,7 @@ import { commerceD1AuditRows, sequentialD1QueryBatch } from '../shared/commerceD
 import type { D1MaintenanceQueryBatch } from '../shared/d1MaintenanceRunner.ts';
 import { checkCurrentCommerceSchema } from '../shared/currentCommerceSchema.ts';
 import { auditDmxRedemptions, DMX_REDEMPTION_AUDIT_QUERIES } from '../shared/dmxRedemptionAudit.ts';
-import { inventoryDropConfigs } from '../shared/dudeInventoryMaintenance.ts';
+import { inventoryConfigMatches, inventoryDropConfigs, requireInventoryInitializationHeader } from '../shared/dudeInventoryMaintenance.ts';
 import { auditManifestInventory } from '../shared/commerceInventoryAudit.ts';
 import { isCommerceDocumentSegment } from '../../shared/commerceDocumentPath.ts';
 import { isStripeChargebackSessionId, isStripeDisputeId } from '../../shared/stripeChargebacks.ts';
@@ -297,25 +297,16 @@ export function checkCommerceD1(
   for (const row of inventory) {
     const config = inventoryConfigs.get(String(row.drop_id));
     if (
-      !config || !UUID_V4_PATTERN.test(String(row.generation || '')) ||
-      row.drop_family !== config.dropFamily || row.items_per_box !== config.itemsPerBox ||
-      row.max_dude_id !== config.maxDudeId || (row.ready !== 0 && row.ready !== 1) ||
+      !config || !inventoryConfigMatches(row, config) ||
       safeInteger(row.invalid_available_count, 'Commerce invalid inventory availability count') !== 0 ||
       safeInteger(row.assigned_overlap_count, 'Commerce assigned inventory overlap count') !== 0
     ) fail(`Commerce D1 inventory state is invalid for ${String(row.drop_id)}.`);
-    safeInteger(row.initialized_at_ms, 'Commerce inventory initialization timestamp');
+    requireInventoryInitializationHeader(row, config, 'audit');
     if (config.inventoryManifest) {
-      if (row.initialization_generation !== row.generation || row.manifest_sha256 !== config.inventoryManifest.sha256 ||
-        row.eligible_card_ids_json !== JSON.stringify(config.inventoryManifest.cardIds) || row.completed_at_ms == null) {
-        fail(`Commerce D1 committed inventory manifest is invalid for ${config.dropId}.`);
-      }
-      safeInteger(row.completed_at_ms, 'Commerce inventory completion timestamp');
       if (safeInteger(row.invalid_manifest_available_count, 'Invalid manifest availability count') !== 0) {
         fail(`Available and assigned cards do not exactly match the inventory manifest for ${config.dropId}.`);
       }
       auditManifestInventory(queryRemoteCommerceD1, config);
-    } else if (row.manifest_sha256 != null) {
-      fail(`Commerce D1 has an unconfigured inventory manifest for ${config.dropId}.`);
     }
     availableDudes += safeInteger(row.available_count, 'Commerce available inventory count');
     if (row.ready === 1) readyInventoryDrops.add(config.dropId);

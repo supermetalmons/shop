@@ -973,6 +973,29 @@ test('Commerce D1 checker rejects legacy inventory for inspection and deployment
   } finally { database.close(); }
 });
 
+test('Commerce readiness and full audit reject the same inventory header drift', async () => {
+  const database = currentDatabase(false);
+  try {
+    const query = localQuery(database);
+    const configs = inventoryDropConfigs();
+    const sparse = configs.find(config => config.inventoryManifest)!;
+    const regular = configs.find(config => !config.inventoryManifest)!;
+    for (const [dropId, patch, readinessError, auditError = readinessError] of [
+      [regular.dropId, { ready: 2 }, /differs from the registry/, /inventory state is invalid/],
+      [regular.dropId, { manifest_sha256: '0'.repeat(64) }, /unconfigured inventory manifest/],
+      [sparse.dropId, { initialized_at_ms: -1 }, /inventory initialization timestamp is invalid/],
+      [sparse.dropId, { completed_at_ms: -1 }, /inventory completion timestamp is invalid/],
+      [sparse.dropId, { eligible_card_ids_json: JSON.stringify(sparse.inventoryManifest!.cardIds.toReversed()) },
+        /inventory manifest header is invalid/, /committed inventory manifest is invalid/],
+    ] as const) {
+      const altered: CheckCommerceD1Query = sql => query(sql).map(row =>
+        sql.startsWith('SELECT inventory.*') && row.drop_id === dropId ? { ...row, ...patch } : row);
+      await assert.rejects(checkCommerceReadiness(altered), readinessError);
+      assert.throws(() => checkCommerceD1(altered), auditError);
+    }
+  } finally { database.close(); }
+});
+
 test('Commerce D1 deployment audit validates committed sparse manifests during concurrent allocation', () => {
   const dropId = 'mi_note_sparse_audit_fixture';
   DEPLOYMENT_DROPS[dropId] = {

@@ -15,7 +15,7 @@ test('API and unit checks run every routine test file once', () => {
   }
 });
 
-test('API checks follow static and dynamic Worker imports through a local module', () => {
+test('API checks follow static and dynamic Worker imports through nested and cyclic modules', () => {
   using root = mkdtempDisposableSync(join(tmpdir(), 'shop-test-selection-'));
   function write(path: string, code: string) {
     const file = join(root.path, path);
@@ -26,16 +26,21 @@ test('API checks follow static and dynamic Worker imports through a local module
   write('tests/direct.test.ts', "import '../cloud/workers/api/src/example.ts'");
   write('tests/indirect.test.ts', "import('./helpers/fixture.js')");
   write('tests/helpers/fixture.ts', "export { default } from '../../cloud/workers/api/src/example.ts'");
+  write('tests/deep.test.ts', "import './helpers/first.js'");
+  write('tests/shared.test.ts', "import './helpers/second.js'");
+  write('tests/helpers/first.ts', "import './second.js'; import('./bridge.ts')");
+  write('tests/helpers/second.ts', "import './first.js'");
+  write('tests/helpers/bridge.ts', "const url = new URL('./fixture.js?fresh', import.meta.url); await import(url.href)");
   write('tests/url.test.ts', "import(new URL('../cloud/workers/api/src/example.ts', import.meta.url).href)");
   write('tests/variable.test.ts', "const url = new URL('../cloud/workers/api/src/example.ts', import.meta.url); await import(url.href)");
   write('tests/fresh.test.ts', "import('./helpers/fixture.ts?fresh=1')");
   write('tests/cached.test.ts', "const href = new URL('./helpers/fixture.ts', import.meta.url).href; await import(`${href}?t=${Date.now()}`)");
   write('tests/unrelated.test.ts', "const url = new URL('../cloud/workers/api/src/example.ts', import.meta.url); import('./other.test.ts')");
-  write('tests/other.test.ts', "const message = '../cloud/workers/api/src/example.ts'");
+  write('tests/other.test.ts', "import './unrelated.test.ts'; const message = '../cloud/workers/api/src/example.ts'");
   const { api, unit } = shopTestSuites(root.path);
   assert.deepEqual(api.sort(), [
-    'tests/cached.test.ts', 'tests/direct.test.ts', 'tests/fresh.test.ts',
-    'tests/indirect.test.ts', 'tests/url.test.ts', 'tests/variable.test.ts',
+    'tests/cached.test.ts', 'tests/deep.test.ts', 'tests/direct.test.ts', 'tests/fresh.test.ts',
+    'tests/indirect.test.ts', 'tests/shared.test.ts', 'tests/url.test.ts', 'tests/variable.test.ts',
   ]);
   assert.deepEqual(unit.sort(), ['tests/other.test.ts', 'tests/unrelated.test.ts']);
   unlinkSync(join(root.path, 'cloud/workers/api/src/example.ts'));

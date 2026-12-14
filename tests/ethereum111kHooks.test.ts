@@ -637,6 +637,35 @@ test('legacy mint state migrates once without changing disabled checkout deliver
   assert.equal(readEthereumPending(scope)?.action, 'delivery');
 });
 
+for (const [kind, method, tokenId] of [
+  ['crate', ETHEREUM_FUNCTIONS.unboxCrate, '111112'],
+  ['warehouse', ETHEREUM_FUNCTIONS.unboxWarehouse, '116667'],
+  ['relic', ETHEREUM_FUNCTIONS.unboxRelic, '117172'],
+] as const) test(`migrating a pending ${kind} opening tracks only crate reveals after confirmation`, async t => {
+  const hash = hashFor(1);
+  const submittedAt = Date.now() - 1000;
+  writeEthereumStorage(`${scope}:pending`, { scope, action: 'unbox', hash, submittedAt,
+    intent: { to: contract, data: encodeCall(method, ['uint256'], [tokenId]), value: '0x0' } });
+  confirmations.set(hash, { status: 'confirmed', confirmations: 1, items: [], burnedTokenIds: [tokenId] });
+  const receipts = t.mock.method(ethereumApi, 'confirm');
+  const requests = t.mock.method(ethereumRevealApi, 'transaction');
+  const connected = wallet();
+  const view = harness(connected);
+  await ready(view);
+  await waitFor(() => assert.equal(receipts.mock.calls[0]?.arguments[0], hash));
+  assert.equal(readEthereumPending(scope), null);
+  await waitFor(() => assert.deepEqual(readEthereumDropOperations(scope), []));
+  if (kind === 'crate') {
+    await waitFor(() => assert.equal(requests.mock.callCount(), 1));
+    assert.deepEqual(readEthereumRevealJobs(scope).map(({ trackingId: _, ...job }) => job),
+      [{ transactionHash: hash, submittedAt, crateTokenIds: [tokenId] }]);
+  } else {
+    assert.equal(requests.mock.callCount(), 0);
+    assert.deepEqual(readEthereumRevealJobs(scope), []);
+  }
+  assert.equal(connected.sent.length, 0);
+});
+
 test('a migrated legacy reveal preserves its delayed receipt and inventory hints while indexing lags', async t => {
   const source = token();
   const minted = token('1', owner, 'artwork');

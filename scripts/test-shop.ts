@@ -40,6 +40,7 @@ function moduleNames(file: string) {
 
 export function shopTestSuites(root = process.cwd()) {
   const worker = resolve(root, 'cloud/workers/api/src') + sep;
+  const options = { moduleResolution: ts.ModuleResolutionKind.Bundler, allowJs: true, resolveJsonModule: false };
   const imports = new Map<string, string[]>();
   function dependencies(file: string): string[] {
     const cached = imports.get(file);
@@ -49,7 +50,6 @@ export function shopTestSuites(root = process.cwd()) {
       if (!fileName.startsWith('.')) return [];
       const path = resolve(dirname(file), fileName);
       if (path.startsWith(worker)) return [path];
-      const options = { moduleResolution: ts.ModuleResolutionKind.Bundler, allowJs: true };
       const target = ts.resolveModuleName(fileName, file, options, ts.sys).resolvedModule;
       return target ? [resolve(target.resolvedFileName)] : [];
     });
@@ -57,12 +57,21 @@ export function shopTestSuites(root = process.cwd()) {
     return files;
   }
 
+  function usesWorker(entry: string): boolean {
+    const reachable = new Set([entry]);
+    for (const file of reachable) {
+      for (const dependency of dependencies(file)) {
+        if (dependency.startsWith(worker)) return true;
+        reachable.add(dependency);
+      }
+    }
+    return false;
+  }
+
   const api = globSync(['cloud/workers/api/test/*.test.ts', 'tests/api/*.test.ts', 'tests/integration/*.test.ts'], { cwd: root });
   const unit: string[] = [];
-  const usesWorker = (file: string) => dependencies(file).some(path => path.startsWith(worker));
   for (const name of globSync('tests/*.test.ts', { cwd: root })) {
-    const file = resolve(root, name);
-    const suite = usesWorker(file) || dependencies(file).some(usesWorker) ? api : unit;
+    const suite = usesWorker(resolve(root, name)) ? api : unit;
     suite.push(name);
   }
   return { api, unit };

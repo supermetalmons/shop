@@ -158,7 +158,7 @@ export function useEthereum111k(wallet: EthereumWallet, mintKind: EthereumContai
     reconciliation.revealFailed(scope, hash, client);
   }, [scope, publishUnpackError, reconciliation, client]);
   const retainLocalReveal = useCallback((job: EthereumRevealJob) => reconciliation.retainReveal(scope, job), [scope, reconciliation]);
-  const { applyArtwork, isTracking: isTrackingReveal } = useEthereumReveals(config, scope, rawItems, null, onArtworksRevealed, onRevealFailed, retainLocalReveal);
+  const { applyArtwork, isTracking: isTrackingReveal } = useEthereumReveals(config, scope, rawItems, onArtworksRevealed, onRevealFailed, retainLocalReveal);
   const items = useMemo(() => rawItems.map(applyArtwork), [rawItems, applyArtwork]);
   const refresh = useCallback(() => {
     if (scope) void client.invalidateQueries({ queryKey: ethereumInventoryQueryKey(scope) });

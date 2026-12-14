@@ -1,5 +1,6 @@
 import type { ComponentProps, ReactNode } from 'react';
 import { DMX_MAINNET_MINT_PRICE_WEI, DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
+import { dmxStripeNetwork } from '../../shared/ethereum/dmxStripe';
 import type { ShopInventorySection } from '../shop/ui/ShopInventorySection';
 import type { ShopRevealController } from '../shop/reveal/useShopReveal';
 import type { InventoryItem } from '../types';
@@ -43,18 +44,10 @@ export type DmxSalePresentation = {
   offers?: DmxOfferDisplay;
   config?: DmxSaleConfig;
   configError: boolean;
-  disabled: boolean;
-  actionDisabled: boolean;
-  checkoutDisabled: boolean;
-  showPurchaseAttention: boolean;
-  showStripePaymentButton: boolean;
-  showPrice: boolean;
-  actionLabel?: string;
-  mintAction: DmxSaleIntent['mintAction'];
+  controls: ReturnType<typeof dmxSaleControls>;
   actionPending: boolean;
   recovering: boolean;
   stripeBusy: boolean;
-  unitAmountCents: number;
   walletMutationPending: boolean;
   vending: Pick<ComponentProps<typeof DmxVendingPreview>, 'reveal' | 'renderReveal' | 'onClose'>;
   start: (intent: DmxSaleIntent) => void;
@@ -73,12 +66,45 @@ export function dmxSaleOffer(chainId: DmxSaleChainId, config: DmxSaleConfig | un
   const max = Math.max(1, Math.min(DMX_SALE_MAX_QUANTITY, config?.remaining ?? (openingQuote ? DMX_SALE_MAX_QUANTITY : 1)));
   const storefrontVisible = chainId !== 1 || config?.storefrontVisible === true;
   return {
-    testnet, openingQuote, max, storefrontVisible,
+    chainId, config, testnet, openingQuote, max, storefrontVisible,
     quantity: Math.min(max, selectedQuantity),
     showControls: testnet || max > 1,
     unitPriceWei: config?.priceWei ?? (openingQuote ? testnet ? DMX_SALE_PRICE_WEI : DMX_MAINNET_MINT_PRICE_WEI : '0'),
     saleAvailable: config ? storefrontVisible && config.saleOpen && config.remaining > 0 : openingQuote,
     status: !config ? (configError ? 'Unavailable' : null) : !storefrontVisible || !config.controllerAddress ? 'Mint unavailable'
       : config.remaining === 0 ? 'Sold out' : !config.saleOpen ? 'Minting is paused' : null,
+  };
+}
+
+type DmxPurchaseState = {
+  owner: string | null;
+  busy: boolean;
+  revealing: boolean;
+  recoveryNeeded: boolean;
+  offers?: Pick<DmxOfferDisplay, 'selection' | 'review'>;
+  unitAmountCents: number;
+};
+
+export function dmxSaleControls(offer: ReturnType<typeof dmxSaleOffer>, wallet: Pick<EthereumWallet, 'ready' | 'status'>,
+  runtime?: DmxPurchaseState) {
+  const { chainId, config, testnet, openingQuote, storefrontVisible, saleAvailable, unitPriceWei } = offer;
+  const busy = runtime?.busy ?? false;
+  const disconnected = Boolean(runtime && !runtime.owner);
+  const connectForInventory = disconnected && storefrontVisible && Boolean(config?.controllerAddress && (!config.saleOpen || config.remaining === 0));
+  const connectWallet = connectForInventory || (disconnected && config?.v3 && saleAvailable);
+  const mintAction: DmxSaleIntent['mintAction'] = connectWallet ? 'connect' : runtime?.recoveryNeeded ? 'recover' : 'mint';
+  const disabled = busy || !saleAvailable;
+  const reviewRequired = Boolean(runtime && config?.v3 && (!runtime.offers?.selection || runtime.offers.review));
+  const actionDisabled = busy || (mintAction === 'connect' ? !wallet.ready || wallet.status !== 'disconnected'
+    : mintAction === 'mint' && (!saleAvailable || reviewRequired));
+  const checkoutDisabled = disabled || (!openingQuote && !config?.stripeCheckout?.enabled);
+  return {
+    disabled, actionDisabled, checkoutDisabled, mintAction,
+    actionLabel: mintAction === 'connect' ? 'Connect wallet' : mintAction === 'recover' ? 'Check previous mint' : undefined,
+    showPurchaseAttention: !runtime?.revealing && wallet.status !== 'choosing' &&
+      ((saleAvailable && !runtime?.recoveryNeeded && !actionDisabled) || !checkoutDisabled),
+    showStripePaymentButton: openingQuote || testnet || Boolean(config?.stripeCheckout?.enabled && saleAvailable),
+    showPrice: (openingQuote || Boolean(config?.controllerAddress)) && unitPriceWei !== '0' && !connectForInventory && !runtime?.recoveryNeeded,
+    unitAmountCents: runtime?.unitAmountCents ?? config?.stripeCheckout?.unitAmountCents ?? dmxStripeNetwork(chainId).unitAmountCentsDefault,
   };
 }

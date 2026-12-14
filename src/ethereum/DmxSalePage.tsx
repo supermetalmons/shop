@@ -1,6 +1,6 @@
 import { lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { DMX_SALE_MAX_REMAINING } from '../../shared/ethereum/dmxSale';
-import { dmxStripeNetwork, isDmxStripeSessionId } from '../../shared/ethereum/dmxStripe';
+import { isDmxStripeSessionId } from '../../shared/ethereum/dmxStripe';
 import { formatEtherAmount } from '../../shared/ethereum/protocol';
 import { LazyRoute } from '../components/LazyRoute';
 import { MintPanelAvailability, MintPanelFrame, MintPanelPurchaseFooter, MintPanelTitle, MintQuantityControl } from '../components/MintPanel';
@@ -10,7 +10,7 @@ import { currentDmxGuestSubject } from '../lib/dmxGuestSession';
 import { canRestoreFocus } from '../lib/focusTrap';
 import { loadDmxSaleRoute } from '../shop/productPages';
 import { DmxVendingPreview } from './DmxVendingPreview';
-import { dmxSaleOffer, type DmxSaleIntent, type DmxSalePageProps, type DmxSalePresentation } from './dmxSalePresentation';
+import { dmxSaleControls, dmxSaleOffer, type DmxSaleIntent, type DmxSalePageProps, type DmxSalePresentation } from './dmxSalePresentation';
 
 const DmxSaleRuntime = lazy(loadDmxSaleRoute);
 const cover = resolveUpcomingDropRouteByPath('/divination_machina_x')!;
@@ -73,19 +73,18 @@ function DmxSaleShell(props: DmxSalePageProps) {
 
   const config = presentation?.config ?? props.config;
   const configError = presentation?.configError ?? props.configError ?? false;
-  const { max, showControls, quantity, unitPriceWei, openingQuote, testnet, saleAvailable, status } =
-    dmxSaleOffer(chainId, config, configError, selectedQuantity);
+  const offer = dmxSaleOffer(chainId, config, configError, selectedQuantity);
+  const { max, showControls, quantity, unitPriceWei, status } = offer;
+  const controls = presentation?.controls ?? dmxSaleControls(offer, wallet);
+  const { mintAction, unitAmountCents } = controls;
   const returnParams = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search);
   const awaitingReturn = !presentation && returnParams.get('stripe_checkout') === 'success' &&
     isDmxStripeSessionId(returnParams.get('session_id')?.trim(), chainId);
   const interactionBlocked = blocked || suspended || awaitingReturn || Boolean(pendingIntent);
-  const disabled = interactionBlocked || (presentation?.disabled ?? !saleAvailable);
-  const actionDisabled = interactionBlocked || (presentation?.actionDisabled ?? disabled);
-  const checkoutDisabled = interactionBlocked ||
-    (presentation?.checkoutDisabled ?? (disabled || !openingQuote && !config?.stripeCheckout?.enabled));
-  const showPurchaseAttention = !interactionBlocked && (presentation?.showPurchaseAttention ??
-    (wallet.status !== 'choosing' && (saleAvailable && !actionDisabled || !checkoutDisabled)));
-  const unitAmountCents = presentation?.unitAmountCents ?? config?.stripeCheckout?.unitAmountCents ?? dmxStripeNetwork(chainId).unitAmountCentsDefault;
+  const disabled = interactionBlocked || controls.disabled;
+  const actionDisabled = interactionBlocked || controls.actionDisabled;
+  const checkoutDisabled = interactionBlocked || controls.checkoutDisabled;
+  const showPurchaseAttention = !interactionBlocked && controls.showPurchaseAttention;
   const label = `${quantity} ${quantity === 1 ? 'card' : 'cards'}`;
   const offers = presentation?.offers;
   const selection = offers?.selection?.quantity === quantity ? offers.selection : undefined;
@@ -95,7 +94,7 @@ function DmxSaleShell(props: DmxSalePageProps) {
   const start = (kind: DmxSaleIntent['kind'], opener: HTMLElement | null = null) => {
     if (pending.current || (kind === 'mint' ? actionDisabled : checkoutDisabled)) return;
     setPurchaseAttention(0);
-    const intent: DmxSaleIntent = { kind, mintAction: presentation?.mintAction ?? 'mint', quantity, priceWei: unitPriceWei, selection, unitAmountCents, config,
+    const intent: DmxSaleIntent = { kind, mintAction, quantity, priceWei: unitPriceWei, selection, unitAmountCents, config,
       wallet: { address: wallet.address, provider: wallet.provider }, authSubject: currentDmxGuestSubject(), opener };
     if (kind === 'mint' && intent.mintAction === 'recover') recoveryOpener.current = opener;
     if (presentation) presentation.start(intent);
@@ -129,17 +128,17 @@ function DmxSaleShell(props: DmxSalePageProps) {
             {showControls && <MintQuantityControl quantity={quantity} max={max} quantityLabel={label} disabled={disabled || max === 1} onChange={setQuantity} />}
           </form>}
           actions={<MintPanelActions formId={formId}
-            showStripePaymentButton={presentation?.showStripePaymentButton ?? (openingQuote || testnet || Boolean(config?.stripeCheckout?.enabled && saleAvailable))}
+            showStripePaymentButton={controls.showStripePaymentButton}
             showMintButton stripePaymentPending={pendingIntent?.kind === 'checkout' || Boolean(presentation?.stripeBusy)}
             stripePaymentDisabled={checkoutDisabled}
             attentionToken={showPurchaseAttention ? purchaseAttention : 0}
             onAttentionEnd={token => setPurchaseAttention(current => current === token ? 0 : current)}
             submitBusy={pendingIntent?.kind === 'mint' || Boolean(presentation?.actionPending || presentation?.recovering)}
             busyLabel={presentation?.recovering ? 'Checking…' : undefined} disabled={actionDisabled} useDiscountMint={Boolean(discount)} showQuantitySlider={false}
-            actionLabel={presentation?.actionLabel}
+            actionLabel={controls.actionLabel}
             quantityLabel={label} currencyLabel="ETH" totalPriceLabel={formatEtherAmount(BigInt(unitPriceWei) * BigInt(quantity), 18)}
             totalDiscountPriceLabel={discount ? formatEtherAmount(BigInt(discount.unitPriceWei) * BigInt(quantity), 18) : ''}
-            showPrice={presentation?.showPrice ?? ((openingQuote || Boolean(config?.controllerAddress)) && unitPriceWei !== '0')}
+            showPrice={controls.showPrice}
             stripePaymentDisplayPriceLabel={new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(unitAmountCents * quantity / 100)}
             onStripePayment={async () => start('checkout')} />}
         />

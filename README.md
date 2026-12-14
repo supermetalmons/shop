@@ -67,7 +67,7 @@ Place Worker-specific tests in `cloud/workers/api/test/` or `tests/api/`.
 Use `tests/integration/` for tests that exercise Worker code together with
 the storefront or operational tools. Both release checks run the two shared
 test directories. `test:api` also includes top-level tests that import Worker
-source directly or through one local module. `test:unit` runs the remaining
+source directly or through nested local imports. `test:unit` runs the remaining
 top-level tests so the repository-wide `check` runs each suite once.
 
 Keep tests that invoke Foundry in `tests/ethereum/`. Routine tests can run without

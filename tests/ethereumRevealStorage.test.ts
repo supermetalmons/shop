@@ -1,13 +1,12 @@
 import { mockMethod } from './helpers/mockMethod.ts';
 import assert from 'node:assert/strict';
-import test, { afterEach, beforeEach, type TestContext } from 'node:test';
+import test, { afterEach, beforeEach } from 'node:test';
 import { encodeCall } from '../shared/ethereum/abi.ts';
 import { ETHEREUM_FUNCTIONS } from '../shared/ethereum/protocol.ts';
 import {
   forgetEthereumRevealJob, readEthereumPending, readEthereumRevealJobs, rememberEthereumRevealJob,
-  restorePendingEthereumRevealJob, subscribeEthereumRevealJobs, writeEthereumStorage, type EthereumPendingTransaction,
+  subscribeEthereumRevealJobs, writeEthereumStorage, type EthereumPendingTransaction,
 } from '../src/ethereum/state.ts';
-import { installBrowserLocks } from './helpers/browserLocks.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 
 const contract = `0x${'33'.repeat(20)}`;
@@ -20,10 +19,7 @@ const recordKey = (hash: string, selectedScope = scope) => `ethereum111k:${selec
 const legacyKey = `ethereum111k:${scope}:reveals`;
 let environment: ReturnType<typeof setupFrontendDom>;
 
-beforeEach(context => {
-  environment = setupFrontendDom();
-  installBrowserLocks(context as TestContext);
-});
+beforeEach(() => { environment = setupFrontendDom(); });
 afterEach(() => environment.dom.window.close());
 
 function pending(hash = hashA): EthereumPendingTransaction {
@@ -69,31 +65,29 @@ test('malformed or unrelated intents cannot attribute a transaction to selected 
   assert.deepEqual(readEthereumRevealJobs(scope)[0].crateTokenIds, ['111112']);
 });
 
-for (const legacy of [false, true]) test(`pending restoration enriches ${legacy ? 'legacy' : 'current'} jobs without changing their generation`, async () => {
+for (const legacy of [false, true]) test(`pending intent enriches a ${legacy ? 'legacy' : 'current'} job without changing its generation`, () => {
   if (legacy) window.localStorage.setItem(legacyKey, JSON.stringify([{ transactionHash: hashA, submittedAt: 1 }]));
   else rememberEthereumRevealJob(scope, hashA, 1);
   const original = readEthereumRevealJobs(scope)[0];
   writeEthereumStorage(`${scope}:pending`, pending());
-  await restorePendingEthereumRevealJob(scope, hashA);
   const enriched = { ...original, crateTokenIds: ['111112'] };
   assert.deepEqual(readEthereumRevealJobs(scope), [enriched]);
+  rememberEthereumRevealJob(scope, hashA, 1, pending());
   const conflicting = pending();
   conflicting.intent!.data = encodeCall(ETHEREUM_FUNCTIONS.unboxCrate, ['uint256'], ['111113']);
   writeEthereumStorage(`${scope}:pending`, conflicting);
-  await restorePendingEthereumRevealJob(scope, hashA);
   rememberEthereumRevealJob(scope, hashA, 99, conflicting);
   assert.deepEqual(readEthereumRevealJobs(scope), [enriched]);
   forgetEthereumRevealJob(scope, hashA, original.trackingId);
-  await restorePendingEthereumRevealJob(scope, hashA);
   assert.deepEqual(readEthereumRevealJobs(scope), []);
 });
 
-test('legacy uppercase pending hashes retain the intended crate scope', async () => {
+test('legacy uppercase pending hashes retain the intended crate scope', () => {
   rememberEthereumRevealJob(scope, hashA, 1);
   const operation = { ...pending(), hash: `0x${hashA.slice(2).toUpperCase()}` };
   writeEthereumStorage(`${scope}:pending`, operation);
   assert.deepEqual(readEthereumRevealJobs(scope)[0].crateTokenIds, ['111112']);
-  await restorePendingEthereumRevealJob(scope, hashA);
+  rememberEthereumRevealJob(scope, hashA, 1, operation);
   writeEthereumStorage(`${scope}:pending`, null);
   assert.deepEqual(readEthereumRevealJobs(scope)[0].crateTokenIds, ['111112']);
 });
@@ -183,46 +177,27 @@ test('explicitly returning to a closed hash creates a generation immune to earli
   assert.ok(window.localStorage.getItem(recordKey(hashA))?.includes(reopened.trackingId));
 });
 
-test('pending restoration waits for the submission lock and rechecks dismissal', async () => {
+test('reading a pending unpack scopes only the matching open job', () => {
+  rememberEthereumRevealJob(scope, hashA, 1);
+  rememberEthereumRevealJob(scope, hashB, 2);
   writeEthereumStorage(`${scope}:pending`, pending());
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const competing = navigator.locks.request(`ethereum111k-submission:${scope}`, {}, () => { entered.resolve(); return release.promise; });
-  await entered.promise;
-  const restoring = restorePendingEthereumRevealJob(scope, hashA);
-  writeEthereumStorage(`${scope}:pending`, null);
-  forgetEthereumRevealJob(scope, hashA);
-  release.resolve();
-  await Promise.all([competing, restoring]);
-  assert.deepEqual(readEthereumRevealJobs(scope), []);
-  assert.equal(window.localStorage.getItem(recordKey(hashA)), null);
-});
-
-test('restoration preserves terminal generations and only repairs the currently pending unpack', async () => {
-  writeEthereumStorage(`${scope}:pending`, pending());
-  await restorePendingEthereumRevealJob(scope, hashA);
-  const first = readEthereumRevealJobs(scope)[0];
-  assert.ok(first);
+  const [first, second] = readEthereumRevealJobs(scope);
+  assert.deepEqual(first.crateTokenIds, ['111112']);
+  assert.equal(second.crateTokenIds, undefined);
   forgetEthereumRevealJob(scope, hashA, first.trackingId);
-  await restorePendingEthereumRevealJob(scope, hashA);
-  assert.deepEqual(readEthereumRevealJobs(scope), []);
+  assert.deepEqual(readEthereumRevealJobs(scope), [second]);
   writeEthereumStorage(`${scope}:pending`, pending(hashB));
-  await restorePendingEthereumRevealJob(scope, hashA);
-  assert.deepEqual(readEthereumRevealJobs(scope), []);
-  await restorePendingEthereumRevealJob(scope, hashB);
-  assert.deepEqual(readEthereumRevealJobs(scope).map(job => job.transactionHash), [hashB]);
+  assert.deepEqual(readEthereumRevealJobs(scope), [{ ...second, crateTokenIds: ['111112'] }]);
 });
 
-test('legacy close markers survive reload and block automatic restoration without a legacy array', async () => {
+test('legacy close markers survive reload and block stale reveal arrays', () => {
   forgetEthereumRevealJob(scope, hashA, 'legacy');
   const key = `ethereum111k:${scope}:reveal-closed:v2:${hashA}:legacy`;
   const closed = window.localStorage.getItem(key)!;
   environment.dom.window.close();
   environment = setupFrontendDom();
-  Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: async (_name: string, _options: unknown, run: () => unknown) => run() } });
   window.localStorage.setItem(key, closed);
   writeEthereumStorage(`${scope}:pending`, pending());
-  await restorePendingEthereumRevealJob(scope, hashA);
   assert.deepEqual(readEthereumRevealJobs(scope), []);
   window.localStorage.setItem(legacyKey, JSON.stringify([{ transactionHash: hashA, submittedAt: 1 }]));
   assert.deepEqual(readEthereumRevealJobs(scope), []);

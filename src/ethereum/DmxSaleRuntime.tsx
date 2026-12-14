@@ -27,7 +27,7 @@ import { DeliveryForm } from '../components/DeliveryForm';
 import { ShopSelectionBar } from '../shop/ui/ShopSelectionBar';
 import { useDmxRedemption } from './useDmxRedemption';
 import { DmxRedemptionShipments } from './DmxRedemptionShipments';
-import { dmxSaleOffer, type DmxSaleIntent, type DmxSaleRuntimeProps } from './dmxSalePresentation';
+import { dmxSaleControls, dmxSaleOffer, type DmxSaleIntent, type DmxSaleRuntimeProps } from './dmxSalePresentation';
 import { currentDmxGuestSubject } from '../lib/dmxGuestSession';
 
 const saleChanged = 'This sale changed. Please try again.';
@@ -147,8 +147,8 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
   usePurchaseFailures(scope, suspended, showToast);
   usePurchaseFailures(legacyScope, suspended, showToast);
 
-  const { testnet, openingQuote, quantity, unitPriceWei, storefrontVisible, saleAvailable } =
-    dmxSaleOffer(chainId, config, configError, selectedQuantity);
+  const offer = dmxSaleOffer(chainId, config, configError, selectedQuantity);
+  const { openingQuote, quantity, unitPriceWei, saleAvailable } = offer;
   const closeRecovery = useCallback(() => {
     verification.current?.abort();
     setRecovery(null);
@@ -308,15 +308,10 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
     document.addEventListener('keydown', dismiss);
     return () => document.removeEventListener('keydown', dismiss);
   }, [selected.size, suspended, redemption.open, recovering, clearSelection]);
-  const disabled = blocked || suspended || recovering || !saleAvailable || action.pending || stripe.busy;
-  const connectForInventory = Boolean(storefrontVisible && !owner && config?.controllerAddress && (!config.saleOpen || config.remaining === 0));
-  const connectWallet = connectForInventory || Boolean(config?.v3 && saleAvailable && !owner);
   const actionBusy = blocked || suspended || action.pending || stripe.busy || recovering;
-  const actionDisabled = actionBusy || (recoveryNeeded ? false : connectWallet ? !wallet.ready || wallet.status !== 'disconnected' :
-    !saleAvailable || Boolean(config?.v3 && (!offers.display?.selection || offers.display.review)));
-  const checkoutDisabled = disabled || !openingQuote && !config?.stripeCheckout?.enabled;
-  const showPurchaseAttention = !reveal && wallet.status !== 'choosing' &&
-    ((saleAvailable && !recoveryNeeded && !actionDisabled) || !checkoutDisabled);
+  const controls = dmxSaleControls(offer, wallet, {
+    owner, busy: actionBusy, revealing: Boolean(reveal), recoveryNeeded, offers: offers.display, unitAmountCents: stripe.unitAmountCents,
+  });
   const openShipmentImage: DmxSaleRuntimeProps['openImageViewer'] = openImageViewer && ((...args) => {
     if (redemptionBlocked || redemption.open || reveal || wallet.status === 'choosing') return false;
     return openImageViewer(...args);
@@ -336,7 +331,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
       return;
     }
     if (intent.mintAction === 'connect') {
-      if (connectWallet) wallet.connect();
+      if (controls.mintAction === 'connect') wallet.connect();
     } else if (intent.mintAction === 'recover') {
       const issuingSale = recoveryScope === legacyScope ? legacy : config;
       if (recoveryScope && issuingSale && owner) {
@@ -368,12 +363,8 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
   }, [pendingIntent, onIntentHandled]);
   useLayoutEffect(() => {
     onPresentation({
-      config, configError, disabled, actionDisabled, checkoutDisabled, showPurchaseAttention, offers: offers.display,
-      showStripePaymentButton: openingQuote || testnet || Boolean(config?.stripeCheckout?.enabled && saleAvailable),
-      showPrice: (openingQuote || Boolean(config?.controllerAddress)) && unitPriceWei !== '0' && !connectForInventory && !recoveryNeeded,
-      actionLabel: connectWallet ? 'Connect wallet' : recoveryNeeded ? 'Check previous mint' : undefined,
-      mintAction: connectWallet ? 'connect' : recoveryNeeded ? 'recover' : 'mint',
-      actionPending: action.pending, recovering, stripeBusy: stripe.busy, unitAmountCents: stripe.unitAmountCents,
+      config, configError, controls, offers: offers.display,
+      actionPending: action.pending, recovering, stripeBusy: stripe.busy,
       walletMutationPending, vending: { reveal, onClose: closeReveal, renderReveal: renderDmxVendingReveal }, start,
     });
   });

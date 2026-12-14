@@ -16,6 +16,7 @@ const { QueryClient, QueryClientProvider, focusManager, onlineManager } = await 
 const { ethereumRevealApi, EthereumRevealApiError } = await import('../src/ethereum/revealApi.ts');
 const { parseEthereumInventoryItem } = await import('../src/ethereum/api.ts');
 const { useEthereumReveals } = await import('../src/ethereum/useEthereumReveals.ts');
+const { migrateEthereumDropOperation } = await import('../src/ethereum/dropOperations.ts');
 const { EthereumArtworkMedia } = await import('../src/ethereum/EthereumArtworkMedia.tsx');
 const { ethereumInventoryScope, ethereumInventoryView, forgetEthereumRevealJob, readEthereumRevealJobs, rememberEthereumRevealJob, writeEthereumStorage } = await import('../src/ethereum/state.ts');
 environment.dom.window.close();
@@ -74,8 +75,8 @@ function item(tokenId = '1'): EthereumInventoryItem {
     contractAddress: contract, kind: 'artwork', displayId: Number(tokenId), owner, name: tokenId,
     image: 'https://cdn.lil.org/nft/111k/placeholder.png', revealStatus: 'unrevealed' };
 }
-function pending(): EthereumPendingTransaction {
-  return { scope, hash, action: 'unbox', submittedAt: submissionTime + 1, intent: {
+function pending(transactionHash = hash): EthereumPendingTransaction {
+  return { scope, hash: transactionHash, action: 'unbox', submittedAt: submissionTime + 1, intent: {
     to: contract, data: encodeCall(ETHEREUM_FUNCTIONS.unboxCrate, ['uint256'], ['111112']), value: '0x0',
   } };
 }
@@ -88,19 +89,17 @@ function mockPending(t: TestContext) {
     artworks: [], unresolved: tokenIds.map(tokenId => ({ tokenId, status: 'recovering' as const })), retryAfterMs: 2000 }));
   return { transaction, tokens };
 }
-function harness(initial: Partial<{ config: typeof config; scope: string | null; items: EthereumInventoryItem[]; pending: EthereumPendingTransaction | null }> = {},
+function harness(initial: Partial<{ config: typeof config; scope: string | null; items: EthereumInventoryItem[] }> = {},
   onRevealed: (hash: string, artworks: EthereumRevealedArtwork[]) => void = () => {},
   options: { gcTime?: number; client?: InstanceType<typeof QueryClient>; retainLocalJob?: (job: EthereumRevealJob) => boolean } = {}) {
   const client = options.client ?? new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: options.gcTime ?? Infinity } } });
   if (!options.client) clients.push(client);
   const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children);
-  const props = { config, scope: scope as string | null, items: [] as EthereumInventoryItem[], pending: null as EthereumPendingTransaction | null, ...initial };
-  if (props.scope && props.pending) writeEthereumStorage(`${props.scope}:pending`, props.pending);
-  const view = renderHook(current => useEthereumReveals(current.config, current.scope, current.items, current.pending, onRevealed, undefined, options.retainLocalJob),
+  const props = { config, scope: scope as string | null, items: [] as EthereumInventoryItem[], ...initial };
+  const view = renderHook(current => useEthereumReveals(current.config, current.scope, current.items, onRevealed, undefined, options.retainLocalJob),
     { initialProps: props, wrapper });
   return { ...view, client, update(next: Partial<typeof props>) {
     Object.assign(props, next);
-    if (props.scope && 'pending' in next) writeEthereumStorage(`${props.scope}:pending`, props.pending);
     view.rerender({ ...props });
   } };
 }
@@ -252,33 +251,45 @@ test('artwork rate limits preserve the server retry delay', async t => {
     error instanceof EthereumRevealApiError && error.status === 429 && error.retryAfterMs === 75000);
 });
 
-test('restored unpack jobs remain private and survive confirmation clearing the pending transaction', async t => {
+test('restored unpack jobs keep unpublished artwork out of storage', async t => {
   const mocks = mockPending(t);
-  const view = harness({ pending: pending() });
+  rememberEthereumRevealJob(scope, hash, submissionTime + 1, pending());
+  const view = harness();
   await waitFor(() => assert.equal(mocks.transaction.mock.callCount(), 1));
   assert.deepEqual(readEthereumRevealJobs(scope).map(({ trackingId: _, ...job }) => job), [{ transactionHash: hash, submittedAt: submissionTime + 1, crateTokenIds: ['111112'] }]);
   assert.equal(view.result.current.applyArtwork(item()).image, item().image);
-  view.update({ pending: null });
-  assert.equal(readEthereumRevealJobs(scope).length, 1);
   assert.equal(mocks.tokens.mock.callCount(), 0);
   const saved = window.localStorage.getItem(`ethereum111k:${scope}:reveal-job:v2:${hash}`)!;
   assert.ok(saved.includes(hash));
   assert.ok(!saved.includes('wip.lil.org'));
 });
 
-test('stale pending UI state cannot recreate an explicitly removed reveal job', async t => {
+test('reveal scheduling runs only with enabled jobs and resumes on storage changes', async t => {
   const mocks = mockPending(t);
-  const operation = pending();
-  const view = harness({ pending: operation });
+  const started = t.mock.method(globalThis, 'setInterval');
+  const stopped = t.mock.method(globalThis, 'clearInterval');
+  const schedulers = () => started.mock.calls.filter(call => call.arguments[1] === 250 &&
+    !stopped.mock.calls.some(clear => clear.arguments[0] === call.result));
+  const view = harness();
+  assert.equal(schedulers().length, 0);
+  view.update({ config: { ...config, enabled: false } });
+  act(() => rememberEthereumRevealJob(scope, hash, submissionTime, pending()));
+  assert.equal(schedulers().length, 0);
+  view.update({ config });
   await waitFor(() => assert.equal(mocks.transaction.mock.callCount(), 1));
-  act(() => {
-    writeEthereumStorage(`${scope}:pending`, null);
-    forgetEthereumRevealJob(scope, hash);
-  });
-  view.rerender({ config, scope, items: [], pending: { ...operation } });
-  await act(async () => {});
+  assert.equal(schedulers().length, 1);
+  act(() => forgetEthereumRevealJob(scope, hash));
+  assert.equal(schedulers().length, 0);
+  view.update({ scope: null });
+  view.update({ scope });
   assert.deepEqual(readEthereumRevealJobs(scope), []);
   assert.equal(mocks.transaction.mock.callCount(), 1);
+  assert.equal(schedulers().length, 0);
+  act(() => rememberEthereumRevealJob(scope, hash, submissionTime + 1, pending()));
+  await waitFor(() => assert.equal(mocks.transaction.mock.callCount(), 2));
+  assert.equal(schedulers().length, 1);
+  view.unmount();
+  assert.equal(schedulers().length, 0);
 });
 
 for (const status of ['reverted', 'not_unpack'] as const) test(`a generation adopted from another tab revalidates a cached ${status} result`, async t => {
@@ -429,7 +440,8 @@ test('new tracking submits once while hidden without restarting unchanged genera
 
 test('a saved hash resumes after remount and revealed media overlays stale inventory without changing ownership', async t => {
   mockPending(t);
-  const first = harness({ pending: pending() });
+  rememberEthereumRevealJob(scope, hash, submissionTime + 1, pending());
+  const first = harness();
   await waitFor(() => assert.equal(readEthereumRevealJobs(scope).length, 1));
   first.unmount();
   t.mock.method(ethereumRevealApi, 'transaction', async () => transactionResponse('revealed', [artwork('1', 'video')]));
@@ -456,7 +468,7 @@ test('an in-flight bundled reveal uses enriched crate scope without losing other
   const shown: string[][] = [];
   const view = harness({}, (_hash, artworks) => { shown.push(artworks.map(value => value.tokenId)); });
   await waitFor(() => assert.equal(requests.mock.callCount(), 1));
-  view.update({ pending: pending() });
+  act(() => rememberEthereumRevealJob(scope, hash, submissionTime + 1, pending()));
   await waitFor(() => assert.deepEqual(readEthereumRevealJobs(scope), [{ ...original, crateTokenIds: ['111112'] }]));
   const artworks = Array.from({ length: 40 }, (_, index) => ({ ...artwork(String(index + 1)),
     crateTokenId: index < 20 ? '111112' : '111113' }));
@@ -488,14 +500,14 @@ test('enriching a saved job preserves its rate-limit cooldown and generation', a
   await waitFor(() => assert.equal(view.client.getQueryState(key)?.status, 'error'));
   const original = readEthereumRevealJobs(scope)[0];
   const updatedAt = view.client.getQueryState(key)?.errorUpdatedAt;
-  view.update({ pending: pending() });
+  act(() => rememberEthereumRevealJob(scope, hash, submissionTime + 1, pending()));
   await waitFor(() => assert.deepEqual(readEthereumRevealJobs(scope), [{ ...original, crateTokenIds: ['111112'] }]));
   await waitWithRenders(400);
   assert.equal(requests.mock.callCount(), 1);
   assert.equal(view.client.getQueryState(key)?.errorUpdatedAt, updatedAt);
 });
 
-test('a legacy reveal can finish while its pending-intent restoration is waiting for the submission lock', async t => {
+test('a migrated legacy reveal can finish while another tab holds the checkout submission lock', async t => {
   mockPending(t);
   writeEthereumStorage(`${scope}:reveals`, [{ transactionHash: hash, submittedAt: submissionTime + 1 }]);
   const entered = Promise.withResolvers<void>();
@@ -505,8 +517,10 @@ test('a legacy reveal can finish while its pending-intent restoration is waiting
   const artworks = [artwork(), { ...artwork('21'), crateTokenId: '111113' }];
   t.mock.method(ethereumRevealApi, 'transaction', async () => transactionResponse('revealed', artworks));
   const shown: string[][] = [];
-  harness({ pending: pending() }, (_hash, values) => { shown.push(values.map(value => value.tokenId)); });
   try {
+    writeEthereumStorage(`${scope}:pending`, pending());
+    migrateEthereumDropOperation(scope);
+    harness({}, (_hash, values) => { shown.push(values.map(value => value.tokenId)); });
     await waitFor(() => assert.deepEqual(shown, [['1']]));
     assert.deepEqual(readEthereumRevealJobs(scope), []);
   } finally {
@@ -816,7 +830,7 @@ test('pending saved hashes do not starve later reveal jobs', async t => {
   assert.deepEqual(new Set(seen), new Set(hashes));
 });
 
-test('saved hash scheduling keeps in-flight work and prioritizes the current unpack when a slot opens', async t => {
+test('saved hash scheduling keeps in-flight work and takes the oldest due job when a slot opens', async t => {
   mockPending(t);
   const hashes = Array.from({ length: 6 }, (_, index) => `0x${String(index + 1).padStart(64, '0')}`);
   const gates = hashes.slice(0, 4).map(() => Promise.withResolvers<void>());
@@ -835,14 +849,13 @@ test('saved hash scheduling keeps in-flight work and prioritizes the current unp
       return transactionResponse();
     } finally { running--; }
   });
-  const view = harness();
+  harness();
   await waitFor(() => assert.equal(seen.length, 4));
-  view.update({ pending: { ...pending(), hash: hashes[5], submittedAt: submissionTime + 6 } });
-  await act(async () => {});
+  act(() => rememberEthereumRevealJob(scope, hashes[5], submissionTime + 6, pending(hashes[5])));
   assert.equal(seen.length, 4);
   assert.ok(signals.every(signal => !signal.aborted));
   await act(async () => { gates[0].resolve(); });
-  await waitFor(() => assert.equal(seen[4], hashes[5]));
+  await waitFor(() => assert.equal(seen[4], hashes[4]));
   assert.equal(maximum, 4);
   assert.ok(signals.slice(1, 4).every(signal => !signal.aborted));
   await act(async () => { gates.slice(1).forEach(gate => gate.resolve()); });
@@ -934,16 +947,6 @@ test('late reveal results cannot open another account or deployment and leave it
   assert.equal(shown, 0);
   assert.equal(view.result.current.applyArtwork(item()).image, item().image);
   assert.equal(readEthereumRevealJobs(scope).length, 1);
-});
-
-for (const kind of ['warehouse', 'relic'] as const) test(`${kind} opening does not register an artwork reveal job`, async t => {
-  const mocks = mockPending(t);
-  const operation = pending();
-  operation.intent!.data = encodeCall(kind === 'warehouse' ? ETHEREUM_FUNCTIONS.unboxWarehouse : ETHEREUM_FUNCTIONS.unboxRelic, ['uint256'], [kind === 'warehouse' ? '116667' : '117172']);
-  harness({ pending: operation });
-  await act(async () => {});
-  assert.equal(mocks.transaction.mock.callCount(), 0);
-  assert.equal(readEthereumRevealJobs(scope).length, 0);
 });
 
 for (const category of ['video', 'animated'] as const) test(`shared inventory preserves ${category} dimensions and playback while rejecting unsafe media`, () => {

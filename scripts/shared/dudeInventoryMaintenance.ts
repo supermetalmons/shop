@@ -1,7 +1,9 @@
 import { DEPLOYMENT_DROPS } from '../../shared/deploymentRegistry.ts';
 import { resolveDropMaxFigureId } from '../../shared/dropFigureIds.ts';
 import { resolveDropInventoryManifest, type DropInventoryManifest } from '../../shared/dropInventoryManifest.ts';
-import { COMMERCE_D1_NOW_MS_SQL, sqlString, type CommerceAuthorityQuery, type CommerceD1Document } from './commerceD1Maintenance.ts';
+import {
+  COMMERCE_D1_NOW_MS_SQL, safeInteger, sqlString, type CommerceAuthorityQuery, type CommerceD1Document, type CommerceD1Row,
+} from './commerceD1Maintenance.ts';
 import { parseMiNoteDropManifest, type MiNoteDropManifest } from './miNoteDropManifest.ts';
 
 export type InventoryDropConfig = {
@@ -106,11 +108,31 @@ export async function readAvailableInventory(query: CommerceAuthorityQuery, drop
   }));
 }
 
-export function requireInventoryConfig(row: Record<string, unknown> | undefined, config: InventoryDropConfig): asserts row is Record<string, unknown> {
-  if (!row || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(row.generation)) ||
-    row.drop_family !== config.dropFamily || row.items_per_box !== config.itemsPerBox || row.max_dude_id !== config.maxDudeId ||
-    (row.ready !== 0 && row.ready !== 1)) {
+export function inventoryConfigMatches(row: CommerceD1Row, config: InventoryDropConfig): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(row.generation)) &&
+    row.drop_family === config.dropFamily && row.items_per_box === config.itemsPerBox && row.max_dude_id === config.maxDudeId &&
+    (row.ready === 0 || row.ready === 1);
+}
+
+export function requireInventoryConfig(row: CommerceD1Row | undefined, config: InventoryDropConfig): asserts row is CommerceD1Row {
+  if (!row || !inventoryConfigMatches(row, config)) {
     throw new Error(`Inventory for ${config.dropId} is missing, incomplete, or differs from the registry.`);
+  }
+}
+
+export function requireInventoryInitializationHeader(row: CommerceD1Row, config: InventoryDropConfig, check: 'readiness' | 'audit'): void {
+  safeInteger(row.initialized_at_ms, 'Commerce inventory initialization timestamp');
+  const manifest = config.inventoryManifest;
+  if (manifest) {
+    if (row.initialization_generation !== row.generation || row.manifest_sha256 !== manifest.sha256 ||
+      row.eligible_card_ids_json !== JSON.stringify(manifest.cardIds) || row.completed_at_ms == null) {
+      throw new Error(check === 'audit'
+        ? `Commerce D1 committed inventory manifest is invalid for ${config.dropId}.`
+        : `Commerce inventory manifest header is invalid for ${config.dropId}.`);
+    }
+    safeInteger(row.completed_at_ms, 'Commerce inventory completion timestamp');
+  } else if (row.manifest_sha256 != null) {
+    throw new Error(`${check === 'audit' ? 'Commerce D1' : 'Commerce'} has an unconfigured inventory manifest for ${config.dropId}.`);
   }
 }
 

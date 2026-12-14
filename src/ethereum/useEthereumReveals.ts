@@ -7,8 +7,7 @@ import { ethereumRevealApi, EthereumRevealApiError } from './revealApi';
 import { ETHEREUM_DROP_OPERATION_TTL } from './dropOperations';
 import { assertEthereumCatalog, assertSameEthereumCatalog, ethereumCatalogKey, EthereumCatalogChangedError, refreshEthereumCatalog } from './catalogRevision';
 import {
-  forgetEthereumRevealJob, isEthereumCrateUnpack, isEthereumRevealJobCompleted, readEthereumRevealJobs, restorePendingEthereumRevealJob,
-  subscribeEthereumRevealJobs, type EthereumPendingTransaction, type EthereumRevealJob,
+  forgetEthereumRevealJob, isEthereumRevealJobCompleted, readEthereumRevealJobs, subscribeEthereumRevealJobs, type EthereumRevealJob,
 } from './state';
 
 type ArtworkDisplay = Pick<EthereumInventoryItem,
@@ -53,7 +52,7 @@ function refetchTokensWhenDue(query: TokenQuery): boolean {
 }
 
 export function useEthereumReveals(config: Ethereum111kConfig, scope: string | null,
-  inventory: readonly EthereumInventoryItem[], pending: EthereumPendingTransaction | null,
+  inventory: readonly EthereumInventoryItem[],
   onRevealed: (transactionHash: string, artworks: EthereumRevealedArtwork[], submittedAt: number) => void,
   onFailed?: (transactionHash: string, message: string) => void,
   retainLocalJob?: (job: EthereumRevealJob) => boolean) {
@@ -125,11 +124,6 @@ export function useEthereumReveals(config: Ethereum111kConfig, scope: string | n
     return () => { clearInterval(timer); unsubscribe(); };
   }, [scope, onFailed, readJobs]);
   useEffect(() => {
-    if (scope && pending && isEthereumCrateUnpack(pending)) {
-      void restorePendingEthereumRevealJob(scope, pending.hash).catch(() => {});
-    }
-  }, [scope, pending]);
-  useEffect(() => {
     if (!scope) return;
     let generations = transactionGenerations.get(client);
     if (!generations) transactionGenerations.set(client, generations = new Map());
@@ -145,8 +139,11 @@ export function useEthereumReveals(config: Ethereum111kConfig, scope: string | n
     }
   }, [client, scope, catalogIdentity, transactionKey, jobs]);
   useEffect(() => {
+    if (!scope || !config.enabled || !jobs.length) {
+      setActiveState(current => current.jobs.length || current.scope !== scope ? { scope, jobs: [] } : current);
+      return;
+    }
     const schedule = () => setActiveState(current => {
-      if (!scope || !config.enabled) return current.jobs.length || current.scope !== scope ? { scope, jobs: [] } : current;
       const state = (hash: string) => client.getQueryState<EthereumRevealTransactionResponse>(transactionKey(hash));
       const running = current.scope === scope ? current.jobs.filter(job => jobs.some(value => sameRevealJob(value, job)) &&
         state(job.transactionHash)?.fetchStatus === 'fetching') : [];
@@ -164,8 +161,7 @@ export function useEthereumReveals(config: Ethereum111kConfig, scope: string | n
         return (focusManager.isFocused() || initial || complete) &&
           !running.some(value => value.transactionHash === job.transactionHash) && nextCheck(job) <= Date.now();
       })
-        .sort((a, b) => a.transactionHash === pending?.hash ? -1 : b.transactionHash === pending?.hash ? 1 :
-          nextCheck(a) - nextCheck(b) || a.submittedAt - b.submittedAt);
+        .sort((a, b) => nextCheck(a) - nextCheck(b) || a.submittedAt - b.submittedAt);
       const next = [...running, ...due.slice(0, Math.max(0, 4 - running.length))];
       return current.scope === scope && current.jobs.length === next.length && current.jobs.every((job, index) => sameRevealJob(job, next[index]))
         ? current : { scope, jobs: next };
@@ -174,7 +170,7 @@ export function useEthereumReveals(config: Ethereum111kConfig, scope: string | n
     const timer = setInterval(schedule, 250);
     const unsubscribe = focusManager.subscribe(schedule);
     return () => { clearInterval(timer); unsubscribe(); };
-  }, [scope, config.enabled, transactionKey, jobs, pending?.hash, client, transactionIdentity]);
+  }, [scope, config.enabled, transactionKey, jobs, client, transactionIdentity]);
   const transactions = useQueries({ queries: activeJobs.map(job => ({
     queryKey: transactionKey(job.transactionHash),
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
