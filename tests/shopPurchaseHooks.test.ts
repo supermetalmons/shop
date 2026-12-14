@@ -13,6 +13,9 @@ const { dom } = setupFrontendDom();
 const { act, cleanup, renderHook, waitFor } = await import('@testing-library/react');
 const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
 const { useHeaderWallet } = await import('../src/shop/account/useHeaderWallet.ts');
+const { useShopActionContinuation } = await import('../src/shop/account/useShopActionContinuation.ts');
+const { useShopActionHandlers } = await import('../src/shop/useShopActionHandlers.ts');
+const { useMintPanelForm } = await import('../src/shop/purchase/useMintPanelForm.ts');
 const { useShopPurchaseActionsWithRuntime: useShopPurchaseActions } = await import('../src/shop/purchase/useShopPurchaseActionsWithRuntime.ts');
 const { useEffectiveMintStats } = await import('../src/shop/purchase/useShopPurchaseState.ts');
 const { discountUsedKey } = await import('../src/shop/persistedState.ts');
@@ -88,6 +91,7 @@ function harness(discountMintsPerWallet = 2) {
     createStripeCheckoutSession: async () => { throw new Error('Unexpected checkout'); },
     isDiscountListed: async () => false,
     fetchBoxMinterConfig: async () => ({
+      maxSupply: 100, minted: 5, maxPerTx: 5,
       priceLamports: 440_000_000n, discountPriceLamports: 360_000_000n, discountMintsPerWallet,
       discountMerkleRoot: hexToBytes(drop.discountMerkleRoot),
     } as boxMinter.BoxMinterConfigAccount),
@@ -174,27 +178,115 @@ test('a failed lookup cannot authorize full price when the live allowance covers
   assert.equal(result.current.minting, false);
 });
 
-test('an unavailable discount never falls back to a regular mint and a retry only checks eligibility', async t => {
-  t.mock.method(console, 'warn', () => {});
-  const { options, runtime, events } = discountHarness();
+function renderMintRetry(options: Options, runtime: Runtime) {
+  const lookup = Promise.withResolvers<boolean>();
   let attempts = 0;
   runtime.isDiscountListed = async () => {
     if (++attempts === 1) throw new Error('Offline');
-    return true;
+    return lookup.promise;
   };
-  const { result } = renderHook(() => useShopPurchaseActions(options, runtime));
-  await waitFor(() => assert.ok(result.current.retryDiscount));
-  await act(async () => { await result.current.handleMint(1); });
-  act(() => result.current.retryDiscount!());
-  assert.equal(result.current.discountChecking, true);
-  await act(async () => { await result.current.handleMint(1); });
-  await waitFor(() => assert.equal(result.current.discountAvailable, true));
-  assert.equal(result.current.retryDiscount, undefined);
-  assert.equal(attempts, 2);
-  assert.deepEqual(events, []);
-  await act(async () => { await result.current.handleMint(1); });
-  assert.deepEqual(events, ['toast:Discount available. Review the price and choose Mint again.']);
-});
+  const view = renderHook((props: Options) => {
+    const purchase = useShopPurchaseActions(props, runtime);
+    const continuation = useShopActionContinuation({
+      connectedWallet: props.connectedWallet, scopeKey: props.activeDiscountScope, showToast: props.showToast,
+      ensureWalletConnected: async () => props.connectedWallet ?? null,
+      ensureSignedIn: async () => assert.fail('Mint does not need a sign-in'),
+    });
+    const handlers = useShopActionHandlers({
+      continuation, purchase, routeDropId: props.routeDrop?.dropId,
+      blockViewerModeAction: props.blockViewerModeAction, showToast: props.showToast,
+    } as Parameters<typeof useShopActionHandlers>[0]);
+    const form = useMintPanelForm({
+      ...props.routeDrop!, stats: props.effectiveMintStats,
+      onMint: handlers.handleMint, onDiscountMint: handlers.handleDiscountMint,
+      busy: purchase.minting, actionsBlocked: Boolean(continuation.pendingAction),
+      discountAvailable: purchase.discountAvailable, discountMaxQuantity: purchase.discountMaxQuantity,
+    });
+    return { purchase, handlers, form, pending: continuation.pendingAction };
+  }, { initialProps: options });
+  return { ...view, lookup, attempts: () => attempts };
+}
+
+for (const outcome of ['regular', 'discount', 'unavailable', 'wallet change', 'price change']) {
+  test(`Mint retries the failed wallet lookup once and checks the original price (${outcome})`, async t => {
+    t.mock.method(console, 'warn', () => {});
+    const { options, runtime, events } = discountHarness();
+    const { result, rerender, lookup, attempts } = renderMintRetry(options, runtime);
+    await waitFor(() => assert.ok(result.current.purchase.retryDiscount));
+    await act(async () => {
+      void result.current.handlers.handleMint(1);
+      void result.current.handlers.handleMint(1);
+    });
+    assert.equal(attempts(), 2);
+    assert.equal(result.current.purchase.discountChecking, true);
+    assert.equal(result.current.purchase.minting, false);
+    assert.deepEqual(events, []);
+    if (outcome === 'wallet change') {
+      const publicKey = new PublicKey(new Uint8Array(32).fill(3));
+      rerender({ ...options, publicKey, connectedWallet: publicKey.toBase58() });
+    }
+    if (outcome === 'price change') {
+      const fetchConfig = runtime.fetchBoxMinterConfig;
+      runtime.fetchBoxMinterConfig = async (...args) => ({ ...await fetchConfig(...args), priceLamports: 500_000_000n });
+    }
+    await act(async () => {
+      if (outcome === 'unavailable') lookup.reject(new Error('Offline'));
+      else lookup.resolve(outcome === 'discount');
+    });
+    await waitFor(() => assert.equal(result.current.pending, null));
+    if (outcome === 'unavailable') assert.deepEqual(events, ['toast:Couldn’t verify the mint price. Please try again.']);
+    else if (outcome === 'price change') assert.match(events.join(), /^toast:Mint prices changed/);
+    else if (outcome === 'regular') assert.deepEqual(events, ['build', 'confirm', 'expected-assets', 'local-boxes', 'stats', 'inventory-after-mint']);
+    else {
+      assert.deepEqual(events, []);
+      if (outcome === 'discount') {
+        assert.equal(result.current.purchase.discountAvailable, true);
+        await act(async () => { void result.current.handlers.handleDiscountMint(1); });
+        await waitFor(() => assert.equal(result.current.purchase.successfulMintToken, 1));
+      }
+    }
+  });
+}
+
+for (const source of ['shop', 'chain']) for (const change of ['size', 'stock', 'transaction limit']) {
+  test(`Mint stops when ${change} changes in the ${source} during an eligibility retry`, async t => {
+    t.mock.method(console, 'warn', () => {});
+    const { options, runtime, events, drop } = harness();
+    if (change === 'size') {
+      drop.mintSelection = getFrontendDrop('little_swag_hoodies')!.mintSelection;
+      options.effectiveMintStats = { ...options.effectiveMintStats!, mintSelectionAvailability: { L: 1, XL: 15, '2XL': 4 } };
+      runtime.buildMintVariantBoxTxWithAccounts = async () => assert.fail('A sold-out size must not reach the builder');
+    }
+    const { result, rerender, lookup, attempts } = renderMintRetry(options, runtime);
+    await waitFor(() => assert.ok(result.current.purchase.retryDiscount));
+    act(() => {
+      if (change === 'size') result.current.form.toggleSize('L');
+      else result.current.form.setQuantity(2);
+    });
+    await act(async () => { void result.current.form.handleMint(); });
+    assert.equal(attempts(), 2);
+    assert.equal(result.current.purchase.discountChecking, true);
+    if (source === 'shop') {
+      runtime.fetchBoxMinterConfig = async () => assert.fail('A stale selection must stop before fetching the config');
+      const update = change === 'size' ? { mintSelectionAvailability: { L: 0, XL: 15, '2XL': 4 } }
+        : change === 'stock' ? { remaining: 1 } : { maxPerTx: 1 };
+      rerender({ ...options, effectiveMintStats: { ...options.effectiveMintStats!, ...update } });
+      assert.equal(result.current.form.selectedSize, null);
+      assert.equal(result.current.form.quantity, 1);
+    } else {
+      const fetchConfig = runtime.fetchBoxMinterConfig;
+      runtime.fetchBoxMinterConfig = async (...args) => {
+        const config = await fetchConfig(...args);
+        if (change === 'size') return { ...config, mintVariantKind: 1, mintVariantStartIds: [1, 16, 31],
+          mintVariantEndIds: [15, 30, 34], mintVariantNextIds: [16, 16, 31] };
+        return change === 'stock' ? { ...config, minted: 99 } : { ...config, maxPerTx: 1 };
+      };
+    }
+    await act(async () => lookup.resolve(false));
+    await waitFor(() => assert.equal(result.current.pending, null));
+    assert.deepEqual(events, [change === 'size' ? 'toast:That size is no longer available.' : 'toast:That quantity is no longer available.']);
+  });
+}
 
 test('Stripe retry retains the operation after credential resolution and stores the size purchase before redirect', async () => {
   const { options, runtime, events, drop } = harness();

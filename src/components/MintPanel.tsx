@@ -44,7 +44,6 @@ type MintPanelPresentationProps = {
 type PurchaseMintPanelProps = MintPanelPresentationProps & MintPanelFormOptions & {
   mode: 'purchase';
   discountChecking?: boolean;
-  retryDiscount?: () => void;
   walletActionBusy?: boolean;
   revealActionBusy?: boolean;
   receiptPoolId?: string;
@@ -331,13 +330,11 @@ function MintPanelTerminalFooter({
 function PurchaseMintPanel({
   title, boxMedia, renderPreviewPrimary, previewPrimaryKey, dropId, receiptPoolId, onNotifyNextDrops,
   showPackStatusInfo, packStatusBreakdown, walletActionBusy = false, packStatusDisplayLabels,
-  revealActionBusy = false, discountChecking: checking = false, retryDiscount: retry,
+  revealActionBusy = false, discountChecking: checking = false,
   ...formOptions
 }: PurchaseMintPanelProps) {
   const form = useMintPanelForm(formOptions);
   const discountChecking = !form.exceedsDiscountAllowance && checking;
-  const retryDiscount = !form.exceedsDiscountAllowance && retry;
-  const discountLabel = discountChecking ? 'Checking discount…' : retryDiscount ? 'Retry discount' : undefined;
   const {
     total, remaining, remainingReady, soldOut, quantity, setQuantity, quantityLabel,
     maxSelectable, sizeOptions, sizeAvailability, selectedSize, toggleSize,
@@ -407,9 +404,7 @@ function PurchaseMintPanel({
             className={showFormControls ? 'mint-panel__slider' : 'mint-panel__slider mint-panel__slider--hidden'}
             onSubmit={(event) => {
               event.preventDefault();
-              if (discountChecking || form.actionsDisabled) return;
-              if (retryDiscount) retryDiscount();
-              else void form.handleMint();
+              if (!discountChecking) void form.handleMint();
             }}
           >
             {showSizeSelector ? (
@@ -512,12 +507,10 @@ function PurchaseMintPanel({
             submitBusy={form.submitBusy}
             disabled={form.actionsDisabled || discountChecking}
             stripePaymentDisabled={form.actionsDisabled}
-            actionLabel={discountLabel}
-            showPrice={!discountLabel}
             walletActionBusy={walletActionBusy}
             revealActionBusy={revealActionBusy}
-            useDiscountMint={form.useDiscountMint && !discountLabel}
-            showQuantitySlider={showQuantitySlider && !discountLabel}
+            useDiscountMint={form.useDiscountMint}
+            showQuantitySlider={showQuantitySlider}
             quantityLabel={quantityLabel}
             cardQuantityLabel={cardQuantityLabel}
             stripePaymentDisplayPriceLabel={form.stripePaymentDisplayPriceLabel}

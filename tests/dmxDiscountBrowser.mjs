@@ -21,13 +21,15 @@ const offer = (tierId, unitPriceWei, maxQuantity) => ({
 });
 const subject = 'anon:123e4567-e89b-42d3-a456-426614174000';
 
-async function check(browser, name, width, height) {
+async function check(browser, name, width, height, early = false) {
   const touch = name === 'mobile';
   const context = await browser.newContext({viewport: {width, height}, isMobile: touch, hasTouch: touch, serviceWorkers: 'block'});
   const quote = {chainId: 1, controllerAddress: controller, wallet: buyer, blockNumber: 30, blockHash, revision: '7',
     allowance: 3, used: 0, globalRemaining: 10, priceWei: config.priceWei, remaining: config.remaining,
     offers: [offer(0, '65000000000000000', 1), offer(2, '90000000000000000', 3)]};
   const errors = [], sent = [], checkouts = [];
+  const runtime = early ? Promise.withResolvers() : null;
+  const initialQuote = Promise.withResolvers();
   let unavailable = false;
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
@@ -35,6 +37,7 @@ async function check(browser, name, width, height) {
   await context.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
+    if (runtime && url.pathname.startsWith('/assets/DmxSaleRuntime-')) await runtime.promise;
     if (url.hostname === 'api.mons.shop' || url.origin === origin && url.pathname.startsWith('/api/')) {
       const headers = {'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Credentials': 'true',
         'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
@@ -44,6 +47,7 @@ async function check(browser, name, width, height) {
       const endpoint = url.pathname.replace(/^\/api\//, '/');
       if (endpoint === '/ethereum/dmx-sale/mainnet/config') return reply(config);
       if (endpoint === DMX_DISCOUNT_PATH && url.searchParams.get('wallet') === buyer) {
+        await initialQuote.promise;
         return unavailable ? reply({error: {code: 'unavailable'}}, 503) : reply(quote);
       }
       if (endpoint === '/ethereum/dmx-sale/mainnet/inventory') return reply({items: [], nextCursor: null, observedBlock: 30, observedBlockHash: blockHash});
@@ -86,23 +90,49 @@ async function check(browser, name, width, height) {
   const press = locator => touch ? locator.tap() : locator.click();
   const byButton = name => page.getByRole('button', {name});
   const mint = page.locator('button[form="dmx-sale-mint"]');
+  const regularMint = mint.and(byButton(/^Mint\s*0\.13 ETH$/));
+  const checkMintPanel = async () => {
+    assert.equal(await mint.getByText('Mint', {exact: true}).isVisible(), true);
+    assert.doesNotMatch(await page.locator('.mint-panel').innerText(), /discount|regular price|select \d+ at|retry|pending/i);
+  };
   try {
-    await page.goto(origin + path);
-    await press(mint.filter({hasText: 'Connect wallet'}));
-    await byButton(/Mint with discount for 0.065 ETH/).waitFor();
+    await page.goto(origin + path, {waitUntil: 'domcontentloaded'});
+    const stock = page.getByText(`${config.remaining} left`, {exact: true});
+    if (!early) await stock.waitFor();
+    const lookup = page.waitForRequest(request => request.method() === 'GET' && new URL(request.url()).pathname.endsWith(DMX_DISCOUNT_PATH));
+    await regularMint.press('Enter');
+    if (runtime) {
+      assert.equal(await stock.isVisible(), false);
+      assert.equal(await mint.isDisabled(), true);
+      runtime.resolve();
+    }
+    await lookup;
+    await regularMint.waitFor();
+    await checkMintPanel();
+    initialQuote.resolve();
+    await page.getByRole('button', {name: /Mint with discount for 0.065 ETH/, disabled: false}).waitFor();
+    assert.equal(await mint.evaluate(button => button === document.activeElement), true);
+    await checkMintPanel();
     await page.locator('.dmx-machine-cover').evaluate(image => image.decode());
     assert.equal(sent.length, 0);
+    if (early) {
+      assert.deepEqual(errors, []);
+      console.log(name, 'early Mint focus passed');
+      return;
+    }
     await page.screenshot({path: resolve(output, name + '.png')});
     const slider = page.getByRole('slider', {name:'Mint quantity'});
     await slider.press('ArrowRight');
     await byButton(/Mint with discount for 0.18 ETH/).waitFor();
+    await checkMintPanel();
     await byButton(/Checkout.*398/).waitFor();
     await page.screenshot({path: resolve(output, name + '-batch.png')});
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
-    await press(byButton(/Select 1 at 0.065 ETH/));
-    await press(byButton('Use regular price'));
-    await mint.getByText('0.13 ETH', {exact:true}).waitFor();
-    await press(byButton('Check discount'));
+    await slider.press('ArrowRight');
+    await slider.press('ArrowRight');
+    await byButton(/^Mint\s*0\.52 ETH$/).waitFor();
+    await checkMintPanel();
+    await slider.press('Home');
     await byButton(/Mint with discount for 0.065 ETH/).waitFor();
     quote.revision = '8';
     quote.offers.shift();
@@ -111,12 +141,14 @@ async function check(browser, name, width, height) {
     assert.equal(sent.length, 0);
     unavailable = true;
     await press(mint);
-    await byButton('Retry').waitFor();
-    assert.equal(await mint.isDisabled(), true);
+    await regularMint.and(page.getByRole('button', {disabled: false})).waitFor();
+    await checkMintPanel();
     assert.equal(await byButton(/Checkout.*199/).isEnabled(), true);
     assert.equal(sent.length, 0);
     unavailable = false;
-    await press(byButton('Retry'));
+    await press(regularMint);
+    await byButton(/Mint with discount for 0.09 ETH/).waitFor();
+    assert.equal(sent.length, 0);
     await press(byButton(/Mint with discount for 0.09 ETH/));
     await page.getByRole('dialog', {name: 'Divination Machina X vending machine'}).waitFor();
     assert.equal(sent.length, 1);
@@ -125,7 +157,8 @@ async function check(browser, name, width, height) {
     assert.equal(BigInt(sent[0].value), 90_000_000_000_000_000n);
     assert.equal(sent[0].to, controller);
     await page.reload();
-    await page.getByText(/1 pending/).waitFor();
+    await byButton(/Mint with discount for 0.09 ETH/).waitFor();
+    await checkMintPanel();
     await press(byButton(/Mint with discount for 0.09 ETH/));
     await byButton('I checked my wallet').waitFor();
     assert.equal(await mint.isDisabled(), true);
@@ -142,6 +175,8 @@ async function check(browser, name, width, height) {
     await page.screenshot({path:resolve(output, name + '-failure.png')}).catch(() => {});
     throw error;
   } finally {
+    runtime?.resolve();
+    initialQuote.resolve();
     await context.close();
   }
 }
@@ -149,8 +184,10 @@ async function check(browser, name, width, height) {
 await mkdir(output, {recursive: true});
 const browser = await chromium.launch({headless: true, executablePath: process.env.DMX_HEADLESS_CHROMIUM});
 try {
-  await check(browser, 'desktop', 1440, 900);
-  await check(browser, 'mobile', 390, 844);
+  for (const early of [true, false]) {
+    await check(browser, 'desktop', 1440, 900, early);
+    await check(browser, 'mobile', 390, 844, early);
+  }
 } finally {
   await browser.close();
 }

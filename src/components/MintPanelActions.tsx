@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { canRestoreFocus } from '../lib/focusTrap';
 
 interface MintPanelActionsProps {
   formId: string;
@@ -206,6 +207,18 @@ export function MintPanelActions({
 }: MintPanelActionsProps) {
   const stripePaymentButtonRef = useRef<HTMLButtonElement | null>(null);
   const submitButtonRef = useRef<HTMLButtonElement | null>(null);
+  const focusOnDiscount = useRef(false);
+  const submitDisabled = disabled || walletActionBusy;
+  useLayoutEffect(() => {
+    if (!focusOnDiscount.current) return;
+    if (submitDisabled && showMintButton && showPrice && !submitBusy && !stripePaymentPending) return;
+    focusOnDiscount.current = false;
+    const button = submitButtonRef.current;
+    if (useDiscountMint && button && document.activeElement === document.body && canRestoreFocus(button)) {
+      button.focus({ preventScroll: true });
+    }
+  }, [submitDisabled, showMintButton, showPrice, submitBusy, stripePaymentPending, useDiscountMint]);
+
   const submitClassName = submitBusy
     ? 'mint-panel__submit mint-panel__submit--busy'
     : useDiscountMint
@@ -298,7 +311,10 @@ export function MintPanelActions({
             form={formId}
             className={`${submitClassName}${showPrice ? '' : ' mint-panel__submit--no-price'}${walletActionBusy && revealActionBusy && !disabled ? ' mint-panel__submit--reveal-locked' : ''}`}
             style={submitActionTextFitStyle}
-            disabled={disabled || walletActionBusy}
+            disabled={submitDisabled}
+            onClick={event => {
+              focusOnDiscount.current = showPrice && !useDiscountMint && document.activeElement === event.currentTarget;
+            }}
             aria-label={submitAriaLabel}
           >
             {!disabled && !walletActionBusy && attention}

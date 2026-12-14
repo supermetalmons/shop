@@ -25,18 +25,14 @@ test('initial DMX controls match the idle runtime before and after the first sal
   }
 });
 
-test('V3 requires connection and a reviewed selection for minting while Stripe remains independent', () => {
+test('V3 keeps the same purchase controls before connection and while looking up a discount', () => {
   const offer = dmxSaleOffer(1, { ...config, v3: true });
-  const connect = dmxSaleControls(offer, disconnected, { ...runtime, owner: null });
-  assert.equal(connect.mintAction, 'connect');
-  assert.equal(connect.actionDisabled, false);
-  assert.equal(connect.showPrice, true);
-  const waiting = dmxSaleControls(offer, wallet, runtime);
-  assert.equal(waiting.actionDisabled, true);
-  assert.equal(waiting.checkoutDisabled, false);
-  const selection = { wallet: runtime.owner, quantity: 1, regular: true };
-  assert.equal(dmxSaleControls(offer, wallet, { ...runtime, offers: { selection } }).actionDisabled, false);
-  assert.equal(dmxSaleControls(offer, wallet, { ...runtime, offers: { selection, review() {} } }).actionDisabled, true);
+  const regular = dmxSaleControls(dmxSaleOffer(1, config), wallet, runtime);
+  assert.deepEqual(dmxSaleControls(offer, disconnected, { ...runtime, owner: null }), regular);
+  assert.deepEqual(dmxSaleControls(offer, wallet, runtime), regular);
+  const review = dmxSaleControls(offer, wallet, { ...runtime, reviewRequired: true });
+  assert.equal(review.actionDisabled, true);
+  assert.equal(review.checkoutDisabled, false);
 });
 
 test('paused sales keep inventory access and recovery available without advertising new purchases', () => {

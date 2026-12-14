@@ -72,8 +72,16 @@ export function useShopActionHandlers(options: ActionHandlersOptions) {
     return continuation.run({
       key: mode, requirement: 'wallet', cancelled: undefined,
       isCurrent: () => latest.current.routeDropId === dropId,
-      ready: () => !latest.current.purchase.discountChecking ||
-        (mode === 'mint' && quantity > latest.current.purchase.discountMaxQuantity),
+      prepare: () => {
+        const { retryDiscount, discountMaxQuantity } = latest.current.purchase;
+        if (quantity <= discountMaxQuantity) retryDiscount?.();
+      },
+      ready: () => {
+        const { discountChecking, discountMaxQuantity, retryDiscount } = latest.current.purchase;
+        if (mode === 'mint' && quantity > discountMaxQuantity) return true;
+        if (retryDiscount) throw new Error('Couldn’t verify the mint price. Please try again.');
+        return !discountChecking;
+      },
       execute: () => mode === 'mint'
         ? latest.current.purchase.handleMint(quantity, variantKey)
         : latest.current.purchase.handleDiscountMint(quantity, variantKey),

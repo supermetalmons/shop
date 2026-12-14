@@ -319,7 +319,7 @@ test('shared mint actions preserve exact ETH price text and currency in discount
   assert.doesNotMatch(view.container.textContent!, /SOL/);
 });
 
-test('a pending or unavailable discount replaces regular minting without blocking checkout', async () => {
+test('Mint keeps its quantity and price during passive discount checks without blocking checkout', async () => {
   const actions: string[] = [];
   const props = panelProps({
     onMint: () => { actions.push('mint'); },
@@ -327,19 +327,41 @@ test('a pending or unavailable discount replaces regular minting without blockin
     onStripePaymentClick: () => { actions.push('checkout'); },
   });
   const view = render(createElement(MintPanel, { ...props, discountChecking: true }));
-  const checking = view.getByRole('button', { name: 'Checking discount…' }) as HTMLButtonElement;
+  const mint = () => view.getByRole('button', { name: /^Mint\s*1 pack\s*1 SOL$/ }) as HTMLButtonElement;
+  const checking = mint();
   assert.ok(checking.disabled);
   fireEvent.submit(checking.form!);
   await act(async () => { fireEvent.click(view.getByRole('button', { name: /Checkout/ })); });
-  view.rerender(createElement(MintPanel, { ...props, retryDiscount: () => actions.push('retry') }));
-  fireEvent.click(view.getByRole('button', { name: 'Retry discount' }));
-  assert.deepEqual(actions, ['checkout', 'retry']);
+  assert.deepEqual(actions, ['checkout']);
   view.rerender(createElement(MintPanel, props));
-  await act(async () => { fireEvent.click(view.getByRole('button', { name: /Mint/ })); });
-  assert.deepEqual(actions, ['checkout', 'retry', 'mint']);
+  await act(async () => { fireEvent.click(mint()); });
+  assert.deepEqual(actions, ['checkout', 'mint']);
 });
 
-test('orders above the wallet limit can mint at regular price while discount checks are pending or unavailable', async () => {
+test('a Solana Mint click awaiting a price keeps the label, locks the order and restores focus on a new discount', async () => {
+  const props = panelProps({
+    discountPriceSol: 0.5, discountMaxQuantity: 2,
+    onDiscountMint: () => assert.fail('A new discount requires another click'),
+    stripePaymentVisible: true, stripePaymentUnitAmountCents: 1000,
+    onStripePaymentClick: () => assert.fail('Checkout must stay blocked during a pending mint'),
+  });
+  const view = render(createElement(MintPanel, props));
+  const mint = view.getByRole('button', { name: /^Mint\s*1 pack\s*1 SOL$/ });
+  mint.focus();
+  await act(async () => { fireEvent.click(mint); });
+  mint.blur();
+  assert.ok(document.activeElement === document.body);
+  view.rerender(createElement(MintPanel, { ...props, actionsBlocked: true, walletActionBusy: true, discountChecking: true }));
+  assert.equal(view.getByRole('button', { name: /^Mint\s*1 pack\s*1 SOL$/ }), mint);
+  assert.ok(mint.hasAttribute('disabled'));
+  assert.ok(view.getByRole('button', { name: /Checkout/ }).hasAttribute('disabled'));
+  assert.ok(view.getByRole('slider').hasAttribute('disabled'));
+  view.rerender(createElement(MintPanel, { ...props, discountAvailable: true }));
+  assert.equal(view.getByRole('button', { name: /Mint with discount for 0\.5 SOL/ }), mint);
+  assert.equal(document.activeElement, mint);
+});
+
+test('orders above the wallet limit can mint at regular price while discount checks are pending', async () => {
   const actions: string[] = [];
   const props = panelProps({
     discountMaxQuantity: 1,
@@ -350,11 +372,9 @@ test('orders above the wallet limit can mint at regular price while discount che
   fireEvent.change(slider, { target: { value: '2' } });
   const mint = () => fireEvent.click(view.getByRole('button', { name: /Mint.*2 SOL/ }));
   await act(async () => { mint(); });
-  view.rerender(createElement(MintPanel, { ...props, retryDiscount: () => actions.push('retry') }));
-  await act(async () => { mint(); });
   fireEvent.change(slider, { target: { value: '1' } });
-  fireEvent.click(view.getByRole('button', { name: 'Retry discount' }));
-  assert.deepEqual(actions, ['mint 2', 'mint 2', 'retry']);
+  assert.ok(view.getByRole('button', { name: /^Mint\s*1 pack\s*1 SOL$/ }).hasAttribute('disabled'));
+  assert.deepEqual(actions, ['mint 2']);
 });
 
 test('minting switches between discounted and regular prices as quantity and allowance change', async () => {

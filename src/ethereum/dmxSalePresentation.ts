@@ -6,7 +6,7 @@ import type { ShopRevealController } from '../shop/reveal/useShopReveal';
 import type { InventoryItem } from '../types';
 import type { DmxVendingPreview } from './DmxVendingPreview';
 import type { EthereumWallet } from './useEthereum111k';
-import type { DmxMintSelection, DmxOfferDisplay } from './useDmxDiscount';
+import type { DmxMintSelection } from './useDmxDiscount';
 
 export type DmxSalePageProps = {
   chainId: DmxSaleChainId;
@@ -41,7 +41,8 @@ export type DmxSaleIntent = {
 };
 
 export type DmxSalePresentation = {
-  offers?: DmxOfferDisplay;
+  selection?: DmxMintSelection;
+  confirmPreviousMint?: () => void;
   config?: DmxSaleConfig;
   configError: boolean;
   controls: ReturnType<typeof dmxSaleControls>;
@@ -81,7 +82,7 @@ type DmxPurchaseState = {
   busy: boolean;
   revealing: boolean;
   recoveryNeeded: boolean;
-  offers?: Pick<DmxOfferDisplay, 'selection' | 'review'>;
+  reviewRequired?: boolean;
   unitAmountCents: number;
 };
 
@@ -91,12 +92,10 @@ export function dmxSaleControls(offer: ReturnType<typeof dmxSaleOffer>, wallet: 
   const busy = runtime?.busy ?? false;
   const disconnected = Boolean(runtime && !runtime.owner);
   const connectForInventory = disconnected && storefrontVisible && Boolean(config?.controllerAddress && (!config.saleOpen || config.remaining === 0));
-  const connectWallet = connectForInventory || (disconnected && config?.v3 && saleAvailable);
-  const mintAction: DmxSaleIntent['mintAction'] = connectWallet ? 'connect' : runtime?.recoveryNeeded ? 'recover' : 'mint';
+  const mintAction: DmxSaleIntent['mintAction'] = connectForInventory ? 'connect' : runtime?.recoveryNeeded ? 'recover' : 'mint';
   const disabled = busy || !saleAvailable;
-  const reviewRequired = Boolean(runtime && config?.v3 && (!runtime.offers?.selection || runtime.offers.review));
   const actionDisabled = busy || (mintAction === 'connect' ? !wallet.ready || wallet.status !== 'disconnected'
-    : mintAction === 'mint' && (!saleAvailable || reviewRequired));
+    : mintAction === 'mint' && (!saleAvailable || !!runtime?.reviewRequired));
   const checkoutDisabled = disabled || (!openingQuote && !config?.stripeCheckout?.enabled);
   return {
     disabled, actionDisabled, checkoutDisabled, mintAction,

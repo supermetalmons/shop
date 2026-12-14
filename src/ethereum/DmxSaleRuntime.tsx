@@ -191,7 +191,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
       return await submitDmxPurchase({ scope: walletScope, config: sale, quantity, wallet: () => current.current.wallet,
         discount: quote.selection?.discount,
         recheck: async stage => {
-          if (stage === 'dispatch' && quote.selection?.regular) await client.fetchQuery({...dmxSaleConfigQuery(chainId), retry: false});
+          if (stage === 'dispatch' && sale.v3 && !quote.selection?.discount) await client.fetchQuery({...dmxSaleConfigQuery(chainId), retry: false});
           checkReceipts = await offers.recheck(quote.selection, refreshReceipts);
         },
         check: checkQuote,
@@ -252,7 +252,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
   const action = useEthereumWalletAction<typeof options, MintQuote>(options, {
     capture: options => requestedQuote.current ? { data: requestedQuote.current } : options.openingQuote || options.sale?.controllerAddress && options.sale.saleOpen && options.sale.remaining > 0 ?
       { data: { chainId, config: options.sale, quantity: options.quantity, priceWei: options.unitPriceWei } } : { error: 'Minting is unavailable.' },
-    isCurrent: quote => quote.chainId === chainId,
+    isCurrent: quote => quote.chainId === chainId && (quote.selection !== undefined || !offers.selection?.discount),
     validate: (attempt, options) => {
       if (ethereumWalletActionChanged(attempt, options.wallet)) return 'Your Ethereum wallet changed. Try again.';
       if (!options.sale) return options.configError && (chainId === 1 || client.getQueryState(configKey)?.status === 'error') ? saleLoadError : null;
@@ -260,8 +260,11 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
       attempt.data.config ??= options.sale;
       return mintQuoteError(attempt.data, options.sale);
     },
-    ready: (attempt, options) => options.sale?.v3 && !attempt.data.selection
-      ? 'Review the price for your wallet and choose Mint again.' : true,
+    ready: (attempt, options) => {
+      if (!options.sale?.v3 || attempt.data.selection) return true;
+      attempt.data.selection = offers.selection;
+      return offers.ready(attempt.data.quantity);
+    },
     submit: (quote, options) => options.submit(quote),
     connectionError: 'Couldn’t connect your Ethereum wallet.',
   });
@@ -310,7 +313,8 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
   }, [selected.size, suspended, redemption.open, recovering, clearSelection]);
   const actionBusy = blocked || suspended || action.pending || stripe.busy || recovering;
   const controls = dmxSaleControls(offer, wallet, {
-    owner, busy: actionBusy, revealing: Boolean(reveal), recoveryNeeded, offers: offers.display, unitAmountCents: stripe.unitAmountCents,
+    owner, busy: actionBusy || !!pendingIntent, revealing: Boolean(reveal), recoveryNeeded,
+    reviewRequired: !!offers.confirmPreviousMint, unitAmountCents: stripe.unitAmountCents,
   });
   const openShipmentImage: DmxSaleRuntimeProps['openImageViewer'] = openImageViewer && ((...args) => {
     if (redemptionBlocked || redemption.open || reveal || wallet.status === 'choosing') return false;
@@ -342,6 +346,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
     } else {
       mintOpener.current = intent.opener;
       if (openingQuote && configError) void client.refetchQueries({queryKey: configKey, exact: true});
+      if (!intent.selection) offers.retry();
       stripe.dismissReveal();
       requestedQuote.current = { chainId, config: intent.config, quantity: intent.quantity, priceWei: intent.priceWei, selection: intent.selection };
       action.start();
@@ -363,8 +368,9 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
   }, [pendingIntent, onIntentHandled]);
   useLayoutEffect(() => {
     onPresentation({
-      config, configError, controls, offers: offers.display,
-      actionPending: action.pending, recovering, stripeBusy: stripe.busy,
+      config, configError, controls, selection: offers.selection, confirmPreviousMint: offers.confirmPreviousMint,
+      actionPending: action.pending && !action.connecting,
+      recovering, stripeBusy: stripe.busy,
       walletMutationPending, vending: { reveal, onClose: closeReveal, renderReveal: renderDmxVendingReveal }, start,
     });
   });

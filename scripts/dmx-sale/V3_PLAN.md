@@ -107,16 +107,17 @@ the shared allowance left, tier capacity left, global capacity left, stock
 and 15. Account for locally pending discount requests without double counting
 confirmed purchases.
 
-Show the cheapest valid offer for the selected quantity, breaking ties by
-tier ID. If a cheaper offer fits fewer cards, show that quantity and let the
-buyer select it. Keep regular purchases available explicitly. Do not mix
-prices in one transaction. Display the regular total, offered total and shared
-allowance left. A missing dataset or a failed check is a retryable error.
-Never infer ineligibility from it.
+Keep the Mint label and regular ETH total visible while checking the wallet
+in the background. When a discount applies, show the cheapest valid total
+for the selected quantity beside the crossed-out regular total on the same
+button. Break ties by tier ID. Use the quantity slider to change the order
+and apply one price to the whole batch. Retry failed checks on Mint without
+assuming the wallet is ineligible.
 
 The shop compares all applicable offers. The contract enforces the chosen
 offer and shared limits. A proof for one tier cannot establish that the buyer
-is absent from a cheaper list. Buyers can always choose the public price.
+is absent from a cheaper list. The contract still accepts public-price
+purchases through `buy`.
 
 Recheck the chain, controller, wallet, quantity, price, revision, proof and
 limits before requesting a signature. Require buyer review if the quote

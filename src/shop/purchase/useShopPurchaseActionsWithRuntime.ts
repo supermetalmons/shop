@@ -10,6 +10,7 @@ import {
   type StripeCheckoutOperationState,
 } from '../../api/commerce';
 import { recoverAlreadyProcessedAccounts } from '../../lib/solana';
+import { mintStatsFromConfig } from '../../lib/boxMinter';
 import { classifyStripeCheckoutKind, stripeCheckoutModeForDrop } from '../../../shared/stripeCheckoutCore';
 import { runMintWorkflow, type MintMode } from '../mint';
 import { useMintDiscount } from './useMintDiscount';
@@ -109,16 +110,22 @@ export function useShopPurchaseActionsWithRuntime({
       return;
     }
     if (!routeConnection) throw new Error(`Missing route connection for ${action}`);
-    if (mintedOut || minting || discountMinting || mintActionLockRef.current) return;
+    if (!effectiveMintStats || mintedOut || minting || discountMinting || mintActionLockRef.current) return;
     if ((discountChecking || retryDiscount) && (mode === 'discount' || quantity <= discountMaxQuantity)) return;
-    if (mode === 'mint' && discountEligible && quantity <= discountRemainingCount) {
-      showToast('Discount available. Review the price and choose Mint again.');
-      return;
-    }
+    if (mode === 'mint' && discountEligible && quantity <= discountRemainingCount) return;
     if (mintDrop.mintSelection?.kind === 'size' && !variantKey) {
       showToast('Select a size');
       return;
     }
+    const checkAvailability = (stats: MintStats) => {
+      if (!Number.isInteger(quantity) || quantity < 1 || quantity > Math.min(stats.remaining, stats.maxPerTx ?? mintDrop.maxPerTx)) {
+        throw new Error('That quantity is no longer available.');
+      }
+      if (variantKey && (quantity !== 1 || (stats.mintSelectionAvailability?.[variantKey] ?? 0) < 1)) {
+        throw new Error('That size is no longer available.');
+      }
+    };
+    checkAvailability(effectiveMintStats);
 
     await runMintWorkflow({
       mode,
@@ -133,6 +140,7 @@ export function useShopPurchaseActionsWithRuntime({
       fetchConfig: () => fetchBoxMinterConfig(routeConnection, mintDrop),
       fetchDiscountUsedCount: () => fetchDiscountMintRecordUsedCount(routeConnection, publicKey, mintDrop),
       buildTransaction: (config, proof) => {
+        checkAvailability(mintStatsFromConfig(config, mintDrop));
         if (proof) {
           return mintDrop.mintSelection?.kind === 'size'
             ? buildMintDiscountedVariantBoxTxWithAccounts(routeConnection, config, publicKey, variantKey || '', proof, mintDrop)

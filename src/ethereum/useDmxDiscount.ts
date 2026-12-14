@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { DMX_DISCOUNT_PATH, validDmxDiscountQuote, type DmxDiscountOffer, type DmxDiscountQuote } from '../../shared/ethereum/dmxDiscounts';
+import { DMX_DISCOUNT_PATH, validDmxDiscountQuote, type DmxDiscountQuote } from '../../shared/ethereum/dmxDiscounts';
 import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { dmxPurchaseKey, dmxPurchases, dmxReceiptConflictsWithQuote, type DmxDiscount } from './dmxSale';
 import { requestEthereumJson } from './request';
@@ -9,17 +9,16 @@ import { subscribeEthereumStorage } from './state';
 export type DmxMintSelection = {
   wallet: string;
   quantity: number;
-  regular: boolean;
-  revision?: string;
+  revision: string;
   discount?: DmxDiscount;
   root?: string;
   maxQuantity?: number;
-  allowanceLeft?: number;
-  pending?: string[];
+  allowanceLeft: number;
+  pending: string[];
 };
 
 const changed = 'Your mint offer changed. Review the updated price and choose Mint again.';
-const unavailable = 'Couldn’t verify your mint discount. Please try again.';
+const unavailable = 'Couldn’t verify the mint price. Please try again.';
 
 function pendingMints(quote: DmxDiscountQuote, scope: string) {
   const rows = dmxPurchases(scope);
@@ -35,29 +34,15 @@ function pendingMints(quote: DmxDiscountQuote, scope: string) {
   }).map(dmxPurchaseKey).sort();
 }
 
-function offersFor(quote: DmxDiscountQuote, quantity: number, scope: string) {
+function selectionFor(quote: DmxDiscountQuote, quantity: number, scope: string): DmxMintSelection {
   const offer = quote.offers.find(row => row.maxQuantity >= quantity);
-  const cheapest = quote.offers[0];
-  const smaller = cheapest?.unitPriceWei !== offer?.unitPriceWei ? cheapest : undefined;
-  const selection: DmxMintSelection = {
-    wallet: quote.wallet, quantity, regular: false, revision: quote.revision,
+  return {
+    wallet: quote.wallet, quantity, revision: quote.revision,
     allowanceLeft: Math.max(0, quote.allowance - quote.used), pending: pendingMints(quote, scope),
     ...(offer && {maxQuantity: offer.maxQuantity, root: offer.root,
       discount: {tierId: offer.tierId, revision: quote.revision, unitPriceWei: offer.unitPriceWei, proof: offer.proof}}),
   };
-  return {selection, smaller};
 }
-
-export type DmxOfferDisplay = {
-  selection?: DmxMintSelection;
-  smaller?: DmxDiscountOffer;
-  error: boolean;
-  exhausted: boolean;
-  regular: boolean;
-  review?: () => void;
-  toggle: () => void;
-  retry: () => void;
-};
 
 export function useDmxDiscount(config: DmxSaleConfig | undefined, wallet: string | null, scope: string | null,
   quantity: number, enabled: boolean) {
@@ -74,11 +59,7 @@ export function useDmxDiscount(config: DmxSaleConfig | undefined, wallet: string
   });
   const quote = active && query.isSuccess && query.isFetchedAfterMount ? query.data : undefined;
   const [, refresh] = useReducer(n => n + 1, 0);
-  const [regularKey, setRegularKey] = useState<string | null>(null);
   const [review, setReview] = useState<{key: string; missing: string[]; confirmed: boolean}>();
-  const choiceKey = `${scope}:${config?.priceWei}:${quantity}`;
-  const regular = regularKey === choiceKey;
-  useEffect(() => { if (!active || !regular) setRegularKey(null); }, [active, regular]);
   useEffect(() => {
     if (!active) return;
     return subscribeEthereumStorage('', () => {
@@ -86,39 +67,43 @@ export function useDmxDiscount(config: DmxSaleConfig | undefined, wallet: string
       void client.invalidateQueries({queryKey: ['dmx-sale', 'discounts', scope]});
     }, [`${scope}:purchase:`]);
   }, [active, client, scope]);
-  const current = quote && !regular ? offersFor(quote, quantity, scope!) : undefined;
-  const reviewKey = JSON.stringify([scope, config?.priceWei, quote?.revision, current?.selection.pending]);
+  const selection = quote ? selectionFor(quote, quantity, scope!) : undefined;
+  const reviewKey = JSON.stringify([scope, config?.priceWei, quote?.revision, selection?.pending]);
   const warning = review?.key === reviewKey;
   useEffect(() => { if (!warning) setReview(undefined); }, [warning]);
-  const display: DmxOfferDisplay | undefined = active ? {
-    selection: regular ? {wallet: wallet!, quantity, regular} : current?.selection,
-    smaller: current?.smaller, regular, error: query.isError, exhausted: !!quote?.used && quote.used >= quote.allowance,
-    review: warning && !review.confirmed ? () => setReview({...review, confirmed: true}) : undefined,
-    toggle: () => setRegularKey(regular ? null : choiceKey),
-    retry: () => { setRegularKey(null); void query.refetch(); },
-  } : undefined;
+  const confirmPreviousMint = warning && !review.confirmed ? () => setReview({...review, confirmed: true}) : undefined;
+
+  function ready(requestedQuantity: number) {
+    if (!active || requestedQuantity !== quantity) return changed;
+    if (selection) return true;
+    if (query.fetchStatus === 'paused' || query.isError && client.getQueryState(key)?.fetchStatus === 'idle') return unavailable;
+    return false;
+  }
+
+  function retry() {
+    if (active && query.isError) void query.refetch({cancelRefetch: false});
+  }
 
   function check(expected: DmxMintSelection | undefined) {
     if (!config?.v3) return;
-    if (!active || !expected || expected.wallet !== wallet || expected.quantity !== quantity || expected.regular !== regular) {
+    if (!active || !expected || expected.wallet !== wallet || expected.quantity !== quantity) {
       throw new Error(changed);
     }
-    if (regular) return;
     const latest = client.getQueryState<DmxDiscountQuote>(key);
     if (!latest?.data || latest.status !== 'success') throw new Error(unavailable);
     const fresh = latest.data;
     if (quantity > fresh.remaining ||
-      JSON.stringify(offersFor(fresh, quantity, scope!).selection) !== JSON.stringify(expected)) {
+      JSON.stringify(selectionFor(fresh, quantity, scope!)) !== JSON.stringify(expected)) {
       throw new Error(changed);
     }
   }
 
   async function recheck(expected: DmxMintSelection | undefined,
     refreshReceipts: (keys: string[], quote: DmxDiscountQuote) => Promise<{missing: string[]; check: () => void}>) {
-    if (!config?.v3 || expected?.regular) return;
+    if (!config?.v3) return;
     const result = await query.refetch();
     if (!result.isSuccess) throw new Error(unavailable);
-    const receipts = expected?.pending?.length ? await refreshReceipts(expected.pending, result.data) : undefined;
+    const receipts = expected?.pending.length ? await refreshReceipts(expected.pending, result.data) : undefined;
     check(expected);
     if (!receipts) return;
     const {missing} = receipts;
@@ -127,5 +112,5 @@ export function useDmxDiscount(config: DmxSaleConfig | undefined, wallet: string
     setReview({key: reviewKey, missing, confirmed: false});
     throw new Error(warning ? changed : 'Check your wallet activity before minting again.');
   }
-  return {display, check, recheck};
+  return {selection, confirmPreviousMint, ready, retry, check, recheck};
 }

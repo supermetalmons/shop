@@ -42,7 +42,6 @@ type ShopPurchaseSectionProps = Pick<ReturnType<typeof useShopPurchaseActions>,
   publicKey: PublicKey | null;
   walletBusy: boolean;
   discountChecking?: boolean;
-  retryDiscount?: () => void;
   walletActionBusy?: boolean;
   actionsBlocked?: boolean;
   revealActionBusy?: boolean;
@@ -59,7 +58,6 @@ export function ShopPurchaseSection({
   successfulMintToken,
   discountAvailable,
   discountChecking,
-  retryDiscount,
   discountMaxQuantity,
   handleMint,
   handleDiscountMint,
@@ -131,7 +129,6 @@ export function ShopPurchaseSection({
       maxPerTx={routeDrop.maxPerTx}
       discountAvailable={!routeStripeOnly && discountAvailable}
       discountChecking={discountChecking}
-      retryDiscount={retryDiscount}
       discountMaxQuantity={!routeStripeOnly && connectedWallet && publicKey ? discountMaxQuantity : undefined}
       onDiscountMint={routeStripeOnly ? undefined : handleDiscountMint}
       discountBusy={discountMinting || minting || walletBusy}

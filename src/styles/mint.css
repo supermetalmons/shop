@@ -66,7 +66,7 @@
   transition: opacity 220ms ease;
 }
 
-.dmx-mint-offers {
+.dmx-mint-review {
   display: flex;
   align-items: baseline;
   justify-content: flex-end;
@@ -78,7 +78,7 @@
   color: var(--muted);
 }
 
-.dmx-mint-offers button {
+.dmx-mint-review button {
   padding: 5px 0;
   border: 0;
   background: none;
@@ -89,13 +89,13 @@
   cursor: pointer;
 }
 
-.dmx-mint-offers button:disabled {
+.dmx-mint-review button:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
 @media (min-width: 861px) {
-  .mint-panel:has(> .dmx-mint-offers) .mint-panel__cta-stack {
+  .mint-panel__cta-stack:has(> [form="dmx-sale-mint"]) {
     width: min(100%, 248px);
     align-items: stretch;
   }
@@ -1051,7 +1051,7 @@
     font-weight: 400;
   }
 
-  .dmx-mint-offers {
+  .dmx-mint-review {
     justify-content: center;
     text-align: center;
   }

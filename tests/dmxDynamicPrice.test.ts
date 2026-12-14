@@ -54,7 +54,7 @@ function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleCha
     const url = new URL(input);
     if (v3 && url.pathname === DMX_DISCOUNT_PATH) {
       assert.equal(url.searchParams.get('wallet'), buyer);
-      return Response.json(v3.quote());
+      return Response.json(await v3.quote());
     }
     const mainnet = dmxSalePaths(1);
     const chain = url.pathname === mainnet.config || url.pathname === mainnet.inventory ? 1 : 11155111;
@@ -349,14 +349,18 @@ function walletQuote(): DmxDiscountQuote {
     offers: [offer(0, 1, '65000000000000000'), offer(3, 3, '90000000000000000')] };
 }
 
-test('V3 picks the cheapest whole order, suggests a smaller order and saves the exact discounted purchase', async t => {
+test('V3 shows only the best price for the selected quantity and saves the exact discounted purchase', async t => {
   const {view, state, mint} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1, undefined, {quote: walletQuote});
-  await view.findByText('3 discounted mints left for this wallet');
+  await view.findByRole('button', {name: /^Mint with discount/});
   assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH.*0\.13 ETH/);
   fireEvent.change(view.getByRole('slider'), {target: {value: '2'}});
   await waitFor(() => assert.match(mint().getAttribute('aria-label')!, /0\.18 ETH.*0\.26 ETH/));
   assert.ok(view.getByRole('button', {name: /Checkout.*398/}));
-  fireEvent.click(view.getByRole('button', {name: /Select 1 at 0.065 ETH/}));
+  assert.doesNotMatch(view.container.textContent!, /discount|regular price|select 1 at/i);
+  fireEvent.change(view.getByRole('slider'), {target: {value: '4'}});
+  await view.findByRole('button', {name: /^Mint\s*0\.52 ETH$/});
+  assert.doesNotMatch(view.container.textContent!, /discount|regular price|select 1 at/i);
+  fireEvent.change(view.getByRole('slider'), {target: {value: '1'}});
   await waitFor(() => assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/));
   fireEvent.click(mint());
   await waitFor(() => assert.equal(state.sent.length, 1));
@@ -373,7 +377,7 @@ test('V3 picks the cheapest whole order, suggests a smaller order and saves the 
 test('V3 requires review after a tier change during gas estimation', async t => {
   const quote = walletQuote();
   const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote});
-  await view.findByText('3 discounted mints left for this wallet');
+  await view.findByRole('button', {name: /^Mint with discount/});
   state.estimate = async () => { quote.revision = '8'; quote.offers.shift(); return '0x10000'; };
   fireEvent.click(mint());
   await waitFor(() => assert.match(notices.at(-1) ?? '', /offer changed/i));
@@ -382,29 +386,104 @@ test('V3 requires review after a tier change during gas estimation', async t => 
   await waitFor(() => assert.match(mint().getAttribute('aria-label')!, /0\.09 ETH/));
 });
 
-test('V3 invalid proof is retryable and only an explicit choice sends a regular purchase', async t => {
+test('V3 keeps the regular Mint button during a slow lookup and waits for approval of a new discount', async t => {
+  const gate = Promise.withResolvers<DmxDiscountQuote>();
+  const {view, state, mint, notices} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1, undefined, {quote: () => gate.promise});
+  await view.findByText(mintAvailabilityText('499 left'));
+  const button = view.getByRole('button', {name: /^Mint\s*0\.13 ETH$/});
+  assert.equal(mint().disabled, false);
+  assert.doesNotMatch(view.container.textContent!, /discount|regular price|connect wallet/i);
+  const labels = new Set<string | null>();
+  const observer = new window.MutationObserver(() => labels.add(button.querySelector('.mint-panel__submit-text')!.textContent));
+  observer.observe(button, {childList: true, characterData: true, subtree: true});
+  t.after(() => observer.disconnect());
+  button.focus();
+  act(() => {
+    fireEvent.click(button);
+    button.blur();
+  });
+  assert.ok(document.activeElement === document.body);
+  assert.equal(view.getByRole('button', {name: /^Mint\s*0\.13 ETH$/}), button);
+  assert.equal(state.estimates, 0);
+  await act(async () => gate.resolve(walletQuote()));
+  await view.findByRole('button', {name: /Mint with discount for 0\.065 ETH/});
+  await waitFor(() => assert.equal(mint().disabled, false));
+  assert.ok(document.activeElement === button);
+  assert.deepEqual([...labels], ['Mint']);
+  assert.equal(state.sent.length, 0);
+  assert.equal(state.estimates, 0);
+  assert.deepEqual(notices, []);
+});
+
+test('a newly available discount leaves focus on a control the buyer moved to', async t => {
+  const gate = Promise.withResolvers<DmxDiscountQuote>();
+  const {view, mint} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1, undefined, {quote: () => gate.promise});
+  await view.findByText(mintAvailabilityText('499 left'));
+  mint().focus();
+  fireEvent.click(mint());
+  const other = document.createElement('button');
+  view.container.append(other);
+  other.focus();
+  await act(async () => gate.resolve(walletQuote()));
+  await view.findByRole('button', {name: /^Mint with discount/});
+  await waitFor(() => assert.equal(mint().disabled, false));
+  assert.ok(document.activeElement === other);
+});
+
+test('V3 silently retries a failed proof on Mint without submitting a regular purchase', async t => {
   const quote = walletQuote();
   const root = quote.offers[0].root;
   quote.offers[0].root = quote.offers[1].root;
-  const {view, state, mint} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote});
-  await view.findByText('Couldn’t check your discount.');
-  assert.ok(mint().disabled);
+  const {view, state, mint, notices, client} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote});
+  await waitFor(() => assert.equal(client.getQueryState(['dmx-sale', 'discounts', mainnetScope, quote.priceWei])?.status, 'error'));
+  assert.equal(mint().disabled, false);
   assert.equal(view.getByRole('button', {name: /Checkout.*199/}).hasAttribute('disabled'), false);
+  assert.doesNotMatch(view.container.textContent!, /discount|retry|regular price/i);
   quote.offers[0].root = root;
-  fireEvent.click(view.getByRole('button', {name: 'Retry'}));
-  await view.findByText('3 discounted mints left for this wallet');
-  fireEvent.click(view.getByRole('button', {name: 'Use regular price'}));
-  await view.findByText('Regular ETH price selected');
-  fireEvent.click(mint());
-  await waitFor(() => assert.equal(state.sent.length, 1));
-  assert.equal(state.sent[0].data, encodeCall('buy(uint256)', ['uint256'], [1]));
-  assert.equal(BigInt(state.sent[0].value), BigInt(quote.priceWei));
+  fireEvent.click(view.getByRole('button', {name: /^Mint\s*0\.13 ETH$/}));
+  await view.findByRole('button', {name: /Mint with discount for 0\.065 ETH/});
+  await waitFor(() => assert.equal(mint().disabled, false));
+  assert.deepEqual(notices, []);
+  assert.equal(state.estimates, 0);
+  assert.equal(state.sent.length, 0);
 });
 
-test('V3 rechecks the public price after estimating an explicit regular mint', async t => {
-  const {view, state, mint, notices} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1, undefined, {quote: walletQuote});
-  await view.findByText('3 discounted mints left for this wallet');
-  fireEvent.click(view.getByRole('button', {name: 'Use regular price'}));
+test('V3 releases Mint after repeated lookup failures and never falls back to the public price', async t => {
+  const quote = walletQuote();
+  let offline = false;
+  const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => offline ? null : quote});
+  await view.findByRole('button', {name: /^Mint with discount/});
+  offline = true;
+  for (let i = 1; i <= 2; i++) {
+    fireEvent.click(mint());
+    await waitFor(() => assert.equal(notices.length, i));
+    assert.match(notices.at(-1)!, /verify the mint price/i);
+    assert.equal(mint().disabled, false);
+    assert.ok(view.getByRole('button', {name: /^Mint\s*0\.13 ETH$/}));
+    assert.doesNotMatch(view.container.textContent!, /discount|retry|regular price/i);
+  }
+  assert.equal(state.sent.length, 0);
+  assert.equal(state.estimates, 0);
+});
+
+test('V3 continues the original Mint click when a slow lookup confirms the regular price', async t => {
+  const quote = {...walletQuote(), used: 4, offers: []};
+  const gate = Promise.withResolvers<DmxDiscountQuote>();
+  const {view, state, notices} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => gate.promise});
+  await view.findByText(mintAvailabilityText('499 left'));
+  fireEvent.click(view.getByRole('button', {name: /^Mint\s*0\.13 ETH$/}));
+  assert.equal(state.estimates, 0);
+  await act(async () => gate.resolve(quote));
+  await waitFor(() => assert.equal(state.sent.length, 1));
+  assert.doesNotMatch(view.container.textContent!, /discount|regular price/i);
+  assert.equal(state.sent[0].data, encodeCall('buy(uint256)', ['uint256'], [1]));
+  assert.equal(BigInt(state.sent[0].value), BigInt(quote.priceWei));
+  assert.deepEqual(notices, []);
+});
+
+test('V3 rechecks the public price after estimating a regular mint', async t => {
+  const {view, state, mint, notices} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1, undefined, {quote: () => ({...walletQuote(), offers: []})});
+  await view.findByText(mintAvailabilityText('499 left'));
   state.estimate = async () => { state.priceWei = '150000000000000000'; return '0x10000'; };
   fireEvent.click(mint());
   await waitFor(() => assert.match(notices.at(-1) ?? '', /price changed/i));
@@ -412,21 +491,23 @@ test('V3 rechecks the public price after estimating an explicit regular mint', a
   assert.equal(hasDmxIntent(mainnetScope), false);
 });
 
-test('V3 shows the quoted allowance and price independently of local pending mints', async t => {
+test('V3 keeps the quoted price without showing pending counts or allowance', async t => {
   const quote = walletQuote();
   const hash = '0x' + '4'.repeat(64);
   const row = {hash, submittedAt: Date.now(), quantity: 1, cardIds: [] as number[], settled: false,
     discount: {tierId: 0, revision: quote.revision, proof: [], unitPriceWei: quote.offers[0].unitPriceWei}};
   saveDmxPurchase(mainnetScope, hash, row);
   const {view, mint} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote});
-  await view.findByText(/3 discounted mints left for this wallet.*1 pending/);
+  await view.findByRole('button', {name: /^Mint with discount/});
+  assert.doesNotMatch(view.container.textContent!, /pending|discount/i);
   assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/);
   await act(async () => saveDmxPurchase(mainnetScope, hash, {...row, discount: {...row.discount, tierId: 3, unitPriceWei: quote.offers[1].unitPriceWei}}));
-  await view.findByText(/3 discounted mints left for this wallet.*1 pending/);
+  await view.findByRole('button', {name: /^Mint with discount/});
+  assert.doesNotMatch(view.container.textContent!, /pending|discount/i);
   await waitFor(() => assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/));
   await act(async () => saveDmxPurchase(mainnetScope, hash, {...row, cardIds: [17], blockNumber: 30,
     blockHash: '0x' + '4'.repeat(64), settled: true}));
-  await view.findByText('3 discounted mints left for this wallet');
+  await view.findByRole('button', {name: /^Mint with discount/});
   assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/);
 });
 
@@ -448,7 +529,7 @@ for (const reason of ['old revision', 'insufficient tier capacity', 'sold out ti
   const saved = {...row, quantity, failed: false, transaction: dmxBuy(sale, quantity, row.discount)};
   saveDmxPurchase(mainnetScope, row.hash, saved);
   const {view, state, mint} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote});
-  await view.findByText('3 discounted mints left for this wallet');
+  await view.findByRole('button', {name: /^Mint with discount/});
   fireEvent.click(mint());
   await waitFor(() => assert.equal(state.sent.length, 1));
   assert.equal(BigInt(state.sent[0].value), BigInt(quote.offers[0].unitPriceWei));
@@ -464,7 +545,7 @@ for (const invalid of ['regular', 'discounted']) test(`V3 discount review scopes
   const tx = (hash: string) => ({...(hash === row.hash ? row.transaction : regular.transaction), chainId: '0x1', hash, from: buyer,
     nonce: hash === invalidHash ? '0x10000000000000000' : '0x1'});
   const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote, tx});
-  await view.findByText(/1 pending/);
+  await view.findByRole('button', {name: /^Mint with discount/});
   fireEvent.click(mint());
   const review = {name: 'I checked my wallet'};
   if (invalid === 'regular') await view.findByRole('button', review, {timeout: 4000});
@@ -482,7 +563,7 @@ for (const cached of [false, true]) test(`V3 blocks a pending nonce ${cached ? '
   let reads = 0;
   const tx = () => !cached && ++reads === 1 ? null : {...row.transaction, hash: row.hash, chainId: '0x1', from: buyer, nonce: '0x2'};
   const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote, tx});
-  await view.findByText(/1 pending/);
+  await view.findByRole('button', {name: /^Mint with discount/});
   fireEvent.click(mint());
   await waitFor(() => assert.ok(notices.length), {timeout: 4000});
   assert.match(notices.at(-1) ?? '', /verify your previous mint/i);
@@ -497,7 +578,7 @@ for (const invalid of ['0x10000000000000000', '0x2', undefined]) {
     let nonce: string | undefined = '0x1';
     const tx = () => ({...row.transaction, hash: row.hash, chainId: '0x1', from: buyer, nonce});
     const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote, tx});
-    await view.findByText(/1 pending/);
+    await view.findByRole('button', {name: /^Mint with discount/});
     fireEvent.click(mint());
     fireEvent.click(await view.findByRole('button', {name: 'I checked my wallet'}));
     state.estimate = async () => { nonce = invalid; return '0x10000'; };
@@ -531,7 +612,7 @@ for (const retry of [false, true]) test(`V3 stops signing after a peer update du
   state.walletChain = '0x1';
   const receiptKey = ['dmx-sale', 'receipts', mainnetScope];
   client.setQueryDefaults(receiptKey, {retryDelay: 0});
-  await view.findByText(retry ? /1 pending/ : /2 pending/);
+  await view.findByRole('button', {name: /^Mint with discount/});
   fireEvent.click(mint());
   fireEvent.click(await view.findByRole('button', {name: 'I checked my wallet'}));
   fireEvent.click(mint());
@@ -566,7 +647,7 @@ for (const [conflict, nonces] of [
       input: row.transaction.data, value: row.transaction.value, nonce: nonces[hashes.indexOf(hash)],
       blockNumber: null, blockHash: null});
     const {view, state, mint} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote, tx});
-    await view.findByText(new RegExp(hashes.length + ' pending'));
+    await view.findByRole('button', {name: /^Mint with discount/});
     assert.match(mint().getAttribute('aria-label') ?? '', /0\.065 ETH/);
     fireEvent.click(mint());
     const review = await view.findByRole('button', {name: 'I checked my wallet'});
@@ -596,7 +677,7 @@ for (const mismatch of ['wallet behind', 'different hash', 'receipt ahead', 'rec
   const tx = saved.blockNumber !== undefined ? null : {hash: row.hash, chainId: '0x1', from: buyer, to: controller,
     input: row.transaction.data, value: row.transaction.value, nonce: '0x1', blockNumber: null, blockHash: null};
   const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote, tx, missingBlock: '0x1f'});
-  await view.findByText(/1 pending/);
+  await view.findByRole('button', {name: /^Mint with discount/});
   fireEvent.click(mint());
   await waitFor(() => assert.match(notices.at(-1) ?? '', /verify your previous mint/i));
   assert.equal(state.estimates, 0);
@@ -610,13 +691,13 @@ test('V3 reviews a dropped hash when only a smaller order qualifies and keeps th
   quote.offers.pop();
   saveDmxPurchase(mainnetScope, row.hash, row);
   const {view, state, mint} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote});
-  await view.findByText(/1 pending/);
+  await view.findByRole('button', {name: /^Mint with discount/});
   fireEvent.change(view.getByRole('slider'), {target: {value: '2'}});
   fireEvent.click(mint());
   fireEvent.click(await view.findByRole('button', {name: 'I checked my wallet'}));
   assert.equal(state.estimates, 0);
   assert.equal(state.sent.length, 0);
-  fireEvent.click(await view.findByRole('button', {name: /Select 1 at 0.065 ETH/}));
+  fireEvent.change(view.getByRole('slider'), {target: {value: '1'}});
   await waitFor(() => assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/));
   fireEvent.click(mint());
   await waitFor(() => assert.equal(state.sent.length, 1));
@@ -634,7 +715,7 @@ for (const visible of [false, true]) test(`V3 reviews a dropped hash and recheck
   saveDmxPurchase(mainnetScope, row.hash, row);
   const provider = {quote: () => quote, tx: null as unknown};
   const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, provider);
-  await view.findByText(/1 pending/);
+  await view.findByRole('button', {name: /^Mint with discount/});
   fireEvent.click(mint());
   const review = await view.findByRole('button', {name: 'I checked my wallet'});
   assert.ok(view.getByText(/An earlier mint could still go through/));
@@ -681,7 +762,7 @@ for (const fallback of ['regular', 'higher tier', 'unverified block']) test(`V3 
   const missingBlock = fallback === 'unverified block' ? '0x1d' : undefined;
   if (missingBlock) receipt.blockNumber = missingBlock;
   const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote, tx, receipt, missingBlock});
-  await view.findByText(/1 pending/);
+  await view.findByRole('button', {name: /^Mint with discount/});
   assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/);
   fireEvent.click(mint());
   if (missingBlock) {
@@ -720,7 +801,7 @@ test('V3 releases a pending discount after a finalized same-nonce wallet cancell
   assert.equal(result?.settled, true);
   saveDmxPurchase(mainnetScope, row.hash, {...purchase, ...result});
   const {view, mint} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote});
-  await view.findByText('3 discounted mints left for this wallet');
+  await view.findByRole('button', {name: /^Mint with discount/});
   assert.match(mint().getAttribute('aria-label')!, /0\.065 ETH/);
 });
 
@@ -729,8 +810,9 @@ test('V3 never sends the first-paint regular quote before the buyer reviews thei
   const {view, mint, state, notices} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1, () => gate.promise, {quote: walletQuote});
   fireEvent.click(mint());
   await act(async () => gate.resolve());
-  await view.findByText('3 discounted mints left for this wallet');
-  await waitFor(() => assert.match(notices.at(-1) ?? '', /Review the price/));
+  await view.findByRole('button', {name: /^Mint with discount/});
+  await waitFor(() => assert.equal(mint().disabled, false));
+  assert.deepEqual(notices, []);
   assert.equal(state.sent.length, 0);
   assert.equal(state.estimates, 0);
 });

@@ -241,7 +241,8 @@ async function rehearseMainnetVisibility(browser, {hidden, open, quote}, bundle,
     }
     if (quote) {
       await slider.press('ArrowLeft');
-      await mint.filter({hasText: 'Connect wallet'}).click();
+      await mint.getByText(displayedTotals[0].eth, {exact: true}).waitFor();
+      await mint.getByText('Mint', {exact: true}).click();
       for (const row of displayedTotals) {
         if (row.quantity === 2) await slider.press('ArrowRight');
         assert.equal(await slider.inputValue(), String(row.quantity));

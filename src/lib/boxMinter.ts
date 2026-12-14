@@ -543,7 +543,13 @@ export async function fetchMintStatsFromProgram(
   connection: Connection,
   dropConfig: DropProgramFetchConfig & Pick<FrontendDeploymentConfig, 'maxPerTx' | 'mintSelection'>,
 ): Promise<MintStats> {
-  const cfg = await fetchBoxMinterConfig(connection, dropConfig);
+  return mintStatsFromConfig(await fetchBoxMinterConfig(connection, dropConfig), dropConfig);
+}
+
+export function mintStatsFromConfig(
+  cfg: BoxMinterConfigAccount,
+  dropConfig: Pick<FrontendDeploymentConfig, 'maxPerTx' | 'mintSelection'>,
+): MintStats {
   const minted = Number(cfg.minted || 0);
   const total = Number(cfg.maxSupply || 0);
   const remaining = Math.max(0, total - minted);
