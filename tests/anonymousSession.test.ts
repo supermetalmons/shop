@@ -178,6 +178,28 @@ test('anonymous refresh preserves its session through gateway and malformed-resp
   }
 });
 
+test('anonymous refresh accepts 8 KiB and cancels an oversized stream without replacing the session', async () => {
+  const session = { subject: SUBJECT, refreshedAt: Date.now(), expiresAt: Date.now() + 86_400_000 };
+  const json = JSON.stringify(session).padEnd(8192);
+  globalThis.fetch = async () => new Response(json);
+  assert.deepEqual(await ensureAnonymousSession(true), session);
+
+  let canceled = false;
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      const encoder = new TextEncoder();
+      for (const chunk of [json, ' ', '\n']) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+    cancel() { canceled = true; },
+  }));
+  await assert.rejects(ensureAnonymousSession(true), {
+    message: 'Authentication returned an invalid response', code: 'unavailable', responseReceived: true,
+  });
+  assert.equal(canceled, true);
+  assert.deepEqual(currentAnonymousSession(), session);
+});
+
 test('anonymous credential rejection remains terminal regardless of response format', async () => {
   for (const status of [401, 403]) {
     for (const json of [true, false]) {

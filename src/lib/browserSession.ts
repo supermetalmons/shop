@@ -1,7 +1,7 @@
 import { AUTHENTICATED_API_ORIGIN } from './authenticatedApiOrigin';
+import { readSessionJson } from './sessionResponse';
 
 const REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
-const MAX_RESPONSE_BYTES = 8192;
 const REQUEST_TIMEOUT_MS = 20_000;
 
 type BrowserSession = {
@@ -98,39 +98,6 @@ export function createBrowserSessionClient(options: { storageKey: string; lockNa
     return Object.assign(new Error('Authentication returned an invalid response'), { code: 'unavailable' });
   }
 
-  async function boundedJson(response: Response): Promise<unknown> {
-    const contentLength = Number(response.headers.get('Content-Length'));
-    if (Number.isFinite(contentLength) && contentLength > MAX_RESPONSE_BYTES) {
-      await response.body?.cancel().catch(() => undefined);
-      throw invalidResponseError();
-    }
-    if (!response.body) throw invalidResponseError();
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > MAX_RESPONSE_BYTES) {
-        await reader.cancel().catch(() => undefined);
-        throw invalidResponseError();
-      }
-      chunks.push(value);
-    }
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    try {
-      return JSON.parse(new TextDecoder().decode(bytes));
-    } catch {
-      throw invalidResponseError();
-    }
-  }
-
   function responseError(payload: unknown, response: Response): Error {
     const status = response.status;
     const raw = payload && typeof payload === 'object' && !Array.isArray(payload)
@@ -176,7 +143,7 @@ export function createBrowserSessionClient(options: { storageKey: string; lockNa
         signal: controller.signal,
       });
       responseReceived = true;
-      const payload = await boundedJson(response).catch((error) => {
+      const payload = await readSessionJson(response, invalidResponseError).catch((error) => {
         if (!response.ok) throw responseError(null, response);
         throw error;
       });

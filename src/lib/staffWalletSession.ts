@@ -1,12 +1,13 @@
 import { isStaffWalletAddress } from '../../shared/fulfillmentAccess';
 import { canonicalWalletAddress } from '../../shared/walletLifecycle';
 import { AUTHENTICATED_API_ORIGIN } from './authenticatedApiOrigin';
+import { readSessionJson } from './sessionResponse';
 
 const STAFF_SESSION_STORAGE_KEY = 'monsStaffWalletSession:v1';
 const STAFF_SESSION_LOCK_NAME = 'monsStaffWalletSession:lock';
 const STAFF_SESSION_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const STAFF_SESSION_TOKEN_PATTERN = /^mons_staff_v1\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[A-Za-z0-9_-]{43}$/;
-const STAFF_AUTH_MAX_RESPONSE_BYTES = 8192;
+const INVALID_STAFF_AUTH_RESPONSE = 'Staff authentication returned an invalid response';
 const STAFF_AUTH_TIMEOUT_MS = 20_000;
 
 export type StaffWalletSession = {
@@ -203,39 +204,6 @@ export function subscribeStaffWalletSession(listener: StaffWalletSessionListener
   };
 }
 
-async function boundedJson(response: Response): Promise<unknown> {
-  const contentLength = Number(response.headers.get('Content-Length'));
-  if (Number.isFinite(contentLength) && contentLength > STAFF_AUTH_MAX_RESPONSE_BYTES) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new Error('Staff authentication returned an invalid response');
-  }
-  if (!response.body) throw new Error('Staff authentication returned an invalid response');
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > STAFF_AUTH_MAX_RESPONSE_BYTES) {
-      await reader.cancel().catch(() => undefined);
-      throw new Error('Staff authentication returned an invalid response');
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  try {
-    return JSON.parse(new TextDecoder().decode(bytes));
-  } catch {
-    throw new Error('Staff authentication returned an invalid response');
-  }
-}
-
 async function callStaffAuth(path: string, body: unknown, token?: string): Promise<unknown> {
   const controller = new AbortController();
   const timeout = setTimeout(
@@ -263,10 +231,10 @@ async function callStaffAuth(path: string, body: unknown, token?: string): Promi
     const disposition = response.ok ? null : staffAuthResponseDisposition(response.status);
     let payload: unknown;
     try {
-      payload = await boundedJson(response);
+      payload = await readSessionJson(response, () => new Error(INVALID_STAFF_AUTH_RESPONSE));
     } catch (error) {
       if (disposition) throw staffAuthResponseError(null, response.status, disposition);
-      const message = error instanceof Error ? error.message : 'Staff authentication returned an invalid response';
+      const message = error instanceof Error ? error.message : INVALID_STAFF_AUTH_RESPONSE;
       if (path === '/staff/auth/refresh') throw new StaffAuthError('transient', message, 'unavailable');
       throw protocolStaffAuthError(message);
     }

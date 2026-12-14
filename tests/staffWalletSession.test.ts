@@ -138,6 +138,21 @@ test('staff challenge exchange stays pure until the session is installed and ref
   }
 });
 
+test('staff challenge cancels a declared oversized response as a protocol error', async () => {
+  let canceled = false;
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{}'));
+      controller.close();
+    },
+    cancel() { canceled = true; },
+  }), { headers: { 'Content-Length': '8193' } });
+  await assert.rejects(createStaffWalletChallenge(WALLET), {
+    message: 'Staff authentication returned an invalid response', disposition: 'protocol',
+  });
+  assert.equal(canceled, true);
+});
+
 test('staff session installation never overwrites a replacement token', async () => {
   const originalNow = Date.now;
   Date.now = () => NOW_MS;
