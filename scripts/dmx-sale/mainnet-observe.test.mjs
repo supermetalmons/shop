@@ -1,9 +1,10 @@
 import {resolve} from 'node:path';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {readFileSync} from 'node:fs';
 import {PassThrough} from 'node:stream';
 import test from 'node:test';
+import {runScheduledReconciliations} from '../../cloud/workers/api/src/workerScheduled.ts';
+import {emptyReconciliationResult} from '../../cloud/workers/api/src/reconciliationResult.ts';
 import {jsonObjectStream, mainnetTailArguments, observeScheduledChild, scheduledJobs, scheduledObservation} from './mainnet-observe.mjs';
 
 const versionId = '65c449af-9cd7-4001-9afd-1de2a27ec4b2';
@@ -24,15 +25,21 @@ function child() {
   return child;
 }
 
-test('scheduler observation requires every current reconciliation job, including passkey mints', () => {
-  const source = readFileSync(new URL('../../cloud/workers/api/src/workerScheduled.ts', import.meta.url), 'utf8');
-  const actual = [...source.matchAll(/runScheduledJob\('([A-Za-z]+)'/g)].map(match => match[1]);
-  assert.deepEqual([...scheduledJobs].sort(), [...actual].sort());
-  const result = scheduledObservation(event(), options, afterMs + 301000);
-  assert.equal(result.status, 'observed'); assert.equal(result.jobCount, 13);
+test('scheduler observation accepts the Worker logs and preserves report order and job counters', async t => {
+  const logs = [];
+  t.mock.method(console, 'log', entry => logs.push({message: [entry]}));
+  const reconcilers = Object.fromEntries(scheduledJobs.map((job, i) => [
+    job, async () => ({...emptyReconciliationResult(), attempted: i + 1, completed: i + 1}),
+  ]));
+  await runScheduledReconciliations({}, new AbortController().signal, reconcilers);
+  const result = scheduledObservation({...event(), logs}, options, afterMs + 301000);
+  assert.equal(result.status, 'observed');
   assert.equal(result.workerVersionId, versionId); assert.equal(result.exceptionCount, 0);
-  assert.deepEqual(result.jobs.map(row => row.job), scheduledJobs);
-  assert.ok(!JSON.stringify(result).includes('DO-NOT-PUBLISH'));
+  assert.deepEqual(result.jobs.map(row => row.job), [
+    'notifications', 'ops', 'packStatus', 'stripe', 'stripeNotifications', 'shippedNotifications', 'receiptClaims',
+    'receiptClaimNotifications', 'preorders', 'ethereum', 'dmxRedemptions', 'passkeyMints', 'ethereumReveal',
+  ]);
+  assert.deepEqual(result.jobs.map(row => row.completed), scheduledJobs.map((_, i) => i + 1));
 });
 
 test('scheduler accepts structured or JSON-string console records and ISO event timestamps', () => {
@@ -40,7 +47,9 @@ test('scheduler accepts structured or JSON-string console records and ISO event 
   entry.event.scheduledTime = new Date(entry.event.scheduledTime).toISOString();
   entry.eventTimestamp = new Date(entry.eventTimestamp).toISOString();
   entry.logs = entry.logs.map(row => ({...row, message: [JSON.stringify(row.message[0])]}));
-  assert.equal(scheduledObservation(entry, options).jobCount, 13);
+  const result = scheduledObservation(entry, options);
+  assert.equal(result.jobCount, scheduledJobs.length);
+  assert.ok(!JSON.stringify(result).includes('DO-NOT-PUBLISH'));
 });
 
 test('scheduler ignores older, other-version, other-worker and nonscheduled events', () => {
@@ -83,7 +92,7 @@ test('a qualifying cron stops the child automatically and returns only aggregate
   process.stdout.write(JSON.stringify(old) + '\n');
   process.stdout.write(JSON.stringify(event(), null, 2));
   const result = await waiting;
-  assert.deepEqual(process.signals, ['SIGINT']); assert.equal(result.jobCount, 13);
+  assert.deepEqual(process.signals, ['SIGINT']); assert.equal(result.jobCount, scheduledJobs.length);
   assert.equal(result.observedAtMs, afterMs + 310000); assert.equal(captured.length, 2);
 });
 

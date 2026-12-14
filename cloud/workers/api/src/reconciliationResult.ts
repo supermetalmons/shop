@@ -1,3 +1,5 @@
+import type { ScheduledJob } from '../../../../shared/scheduledJobs.js';
+
 export type ReconciliationResult = Readonly<{
   attempted: number;
   completed: number;
@@ -15,9 +17,6 @@ export type ReconciliationOutcome = 'completed' | 'deferred' | 'skipped' | 'fail
 export type ReconciliationOptions = {
   onResult?: (result: ReconciliationResult) => void;
 };
-
-type ReconciliationJob = 'stripe' | 'stripeNotifications' | 'shippedNotifications' | 'packStatus' | 'dmxRedemptions' |
-  'notifications' | 'receiptClaims' | 'receiptClaimNotifications' | 'preorders' | 'ops';
 
 type FailureIdentity = {
   parentPath?: string;
@@ -76,7 +75,7 @@ export function reconciliationErrorSummary(error: unknown): { name: string; code
 }
 
 export function reportReconciliationFailure(
-  job: ReconciliationJob,
+  job: ScheduledJob,
   identity: FailureIdentity,
   error?: unknown,
   terminalCode?: string,

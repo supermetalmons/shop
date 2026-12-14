@@ -1,3 +1,4 @@
+import { scheduledJobGroups, SCHEDULED_JOB_EVENT, type ScheduledJob } from '../../../../shared/scheduledJobs.js';
 import { reconcilePendingShippedNotifications } from './buyerOrderShippedOutbox.js';
 import { cleanupExpiredAnonymousAuthSessions } from './anonymousAuth.js';
 import { loadCommerceAuthorityControl } from './commerceRepository.js';
@@ -23,22 +24,6 @@ import {
 } from './reconciliationResult.js';
 
 export const SCHEDULED_RECONCILIATION_TIMEOUT_MS = 60_000;
-
-export type ScheduledReconcilers = {
-  notifications: typeof reconcilePendingReadyToShipNotifications;
-  ops: typeof cleanupScheduledOpsState;
-  packStatus: typeof reconcilePendingDeliveryPackStatusProjections;
-  stripe: typeof reconcileStaleStripeFulfillments;
-  stripeNotifications: typeof reconcilePendingStripeTerminalNotifications;
-  shippedNotifications: typeof reconcilePendingShippedNotifications;
-  receiptClaims: typeof reconcileReceiptClaimWorkflows;
-  receiptClaimNotifications: typeof reconcileReceiptClaimFailureNotifications;
-  preorders: typeof reconcilePendingPreorders;
-  ethereum: typeof reconcileEthereum111k;
-  dmxRedemptions: typeof reconcileDmxRedemptions;
-  passkeyMints: typeof reconcilePasskeyMints;
-  ethereumReveal: typeof reconcileEthereumReveals;
-};
 
 async function cleanupScheduledOpsState(
   env: Pick<Env, 'OPS_DB' | 'PASSKEY_SAFE_SPONSOR'>,
@@ -144,34 +129,42 @@ async function cleanupScheduledOpsState(
   }
 }
 
-const defaultScheduledReconcilers: ScheduledReconcilers = {
-  notifications: reconcilePendingReadyToShipNotifications,
-  ops: cleanupScheduledOpsState,
-  packStatus: reconcilePendingDeliveryPackStatusProjections,
+type Reconciler = (env: Env, signal: AbortSignal, options: ReconciliationOptions) => Promise<ReconciliationResult>;
+
+const defaultScheduledReconcilers = {
   stripe: reconcileStaleStripeFulfillments,
   stripeNotifications: reconcilePendingStripeTerminalNotifications,
   shippedNotifications: reconcilePendingShippedNotifications,
+  packStatus: reconcilePendingDeliveryPackStatusProjections,
+  notifications: reconcilePendingReadyToShipNotifications,
   receiptClaims: reconcileReceiptClaimWorkflows,
   receiptClaimNotifications: reconcileReceiptClaimFailureNotifications,
   preorders: reconcilePendingPreorders,
   ethereum: reconcileEthereum111k,
   dmxRedemptions: reconcileDmxRedemptions,
   passkeyMints: reconcilePasskeyMints,
+  ops: cleanupScheduledOpsState,
   ethereumReveal: reconcileEthereumReveals,
-};
+} satisfies Record<ScheduledJob, Reconciler>;
+
+export type ScheduledReconcilers = typeof defaultScheduledReconcilers;
+
+const dispatchOrder = Object.keys(defaultScheduledReconcilers) as ScheduledJob[];
+const commerceJobs = dispatchOrder.filter(job => scheduledJobGroups[job] === 'commerce');
+const independentJobs = dispatchOrder.filter(job => scheduledJobGroups[job] === 'independent');
 
 type ScheduledJobOutcome =
   | { outcome: 'succeeded'; result: ReconciliationResult }
   | { outcome: 'failed'; error: unknown; result: ReconciliationResult };
 
 function reportScheduledJob(
-  job: keyof ScheduledReconcilers,
+  job: ScheduledJob,
   startedAt: number,
   outcome: ScheduledJobOutcome,
 ): void {
   try {
     const entry = {
-      event: 'scheduled_reconciliation_job',
+      event: SCHEDULED_JOB_EVENT,
       job,
       outcome: outcome.outcome,
       durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
@@ -186,14 +179,16 @@ function reportScheduledJob(
 }
 
 function runScheduledJob(
-  job: keyof ScheduledReconcilers,
-  action: (onResult: NonNullable<ReconciliationOptions['onResult']>) => Promise<ReconciliationResult>,
+  job: ScheduledJob,
+  reconcilers: ScheduledReconcilers,
+  env: Env,
+  signal: AbortSignal,
 ): Promise<ReconciliationResult> {
   const startedAt = performance.now();
   let summary: ReconciliationResult = emptyReconciliationResult();
   let result: Promise<ReconciliationResult>;
   try {
-    result = action((value) => { summary = { ...value }; });
+    result = reconcilers[job](env, signal, { onResult: (value) => { summary = { ...value }; } });
   } catch (error) {
     reportScheduledJob(job, startedAt, { outcome: 'failed', error, result: summary });
     throw error;
@@ -207,43 +202,24 @@ function runScheduledJob(
   });
 }
 
-async function runScheduledCommerceReconciliations(
-  env: Env,
-  signal: AbortSignal,
-  reconcilers: ScheduledReconcilers,
-): Promise<unknown[]> {
-  if (env.COMMERCE_DB && (await loadCommerceAuthorityControl(env.COMMERCE_DB)).state === 'paused') {
-    return [];
-  }
-  const results = await Promise.allSettled([
-    runScheduledJob('stripe', (onResult) => reconcilers.stripe(env, signal, { onResult })),
-    runScheduledJob('stripeNotifications', (onResult) => reconcilers.stripeNotifications(env, signal, { onResult })),
-    runScheduledJob('shippedNotifications', (onResult) => reconcilers.shippedNotifications(env, signal, { onResult })),
-    runScheduledJob('packStatus', (onResult) => reconcilers.packStatus(env, signal, { onResult })),
-    runScheduledJob('notifications', (onResult) => reconcilers.notifications(env, signal, { onResult })),
-    runScheduledJob('receiptClaims', (onResult) => reconcilers.receiptClaims(env, signal, { onResult })),
-    runScheduledJob('receiptClaimNotifications', (onResult) => reconcilers.receiptClaimNotifications(env, signal, { onResult })),
-    runScheduledJob('preorders', (onResult) => reconcilers.preorders(env, signal, { onResult })),
-    runScheduledJob('ethereum', (onResult) => reconcilers.ethereum(env, signal, { onResult })),
-    runScheduledJob('dmxRedemptions', (onResult) => reconcilers.dmxRedemptions(env, signal, { onResult })),
-    runScheduledJob('passkeyMints', (onResult) => reconcilers.passkeyMints(env, signal, { onResult })),
-  ]);
-  return results.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
-}
-
 export async function runScheduledReconciliations(
   env: Env,
   signal: AbortSignal,
   overrides: Partial<ScheduledReconcilers> = {},
 ): Promise<void> {
   const reconcilers = { ...defaultScheduledReconcilers, ...overrides };
-  const [commerce, ops, reveal] = await Promise.allSettled([
-    runScheduledCommerceReconciliations(env, signal, reconcilers),
-    runScheduledJob('ops', (onResult) => reconcilers.ops(env, signal, { onResult })),
-    runScheduledJob('ethereumReveal', (onResult) => reconcilers.ethereumReveal(env, signal, { onResult })),
-  ]);
+  const run = (job: ScheduledJob) => runScheduledJob(job, reconcilers, env, signal);
+  async function runCommerce(): Promise<unknown[]> {
+    if (env.COMMERCE_DB && (await loadCommerceAuthorityControl(env.COMMERCE_DB)).state === 'paused') {
+      return [];
+    }
+    const results = await Promise.allSettled(commerceJobs.map(run));
+    return results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+  }
+  const [commerce, ...independent] = await Promise.allSettled([runCommerce(), ...independentJobs.map(run)]);
   const failures = commerce.status === 'rejected' ? [commerce.reason] : commerce.value;
-  if (ops.status === 'rejected') failures.push(ops.reason);
-  if (reveal.status === 'rejected') failures.push(reveal.reason);
+  for (const result of independent) {
+    if (result.status === 'rejected') failures.push(result.reason);
+  }
   if (failures.length) throw new AggregateError(failures, 'Scheduled reconciliation failed');
 }

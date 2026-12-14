@@ -1,4 +1,5 @@
 import {apiWorkerName} from '../../cloud/workers/api/resources.ts';
+import {scheduledJobGroups, SCHEDULED_JOB_EVENT} from '../../shared/scheduledJobs.ts';
 import {operatorEnvironment, wranglerOperatorArgs} from '../shared/cloudflareCli.ts';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -10,8 +11,7 @@ import {pathToFileURL} from 'node:url';
 import {privateDirectory} from '../tarot/claimLinks.ts';
 import {loadMainnetEnvironment, mainnetDirectory, root} from './mainnet-state.mjs';
 
-export const scheduledJobs = Object.freeze(['notifications', 'ops', 'packStatus', 'stripe', 'stripeNotifications',
-  'shippedNotifications', 'receiptClaims', 'receiptClaimNotifications', 'preorders', 'ethereum', 'dmxRedemptions', 'passkeyMints', 'ethereumReveal']);
+export const scheduledJobs = Object.freeze(Object.keys(scheduledJobGroups));
 const cron = '*/5 * * * *';
 const maximumTimeoutMs = 11 * 60_000;
 const versionPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -31,7 +31,7 @@ function milliseconds(value) {
 
 export function scheduledObservation(event, {versionId, afterMs}, observedAtMs = Date.now()) {
   validateOptions({versionId, afterMs});
-  if (!record(event) || event.scriptName !== 'mons-shop-api' || !record(event.event) || event.event.cron !== cron ||
+  if (!record(event) || event.scriptName !== apiWorkerName || !record(event.event) || event.event.cron !== cron ||
     event.scriptVersion?.id !== versionId) return null;
   const scheduledTimeMs = milliseconds(event.event.scheduledTime);
   const eventTimestampMs = milliseconds(event.eventTimestamp);
@@ -49,7 +49,7 @@ export function scheduledObservation(event, {versionId, afterMs}, observedAtMs =
       if (typeof entry === 'string') {
         try { entry = JSON.parse(entry); } catch { continue; }
       }
-      if (!record(entry) || entry.event !== 'scheduled_reconciliation_job') continue;
+      if (!record(entry) || entry.event !== SCHEDULED_JOB_EVENT) continue;
       if (!scheduledJobs.includes(entry.job) || jobs.has(entry.job)) throw new Error('Scheduled job evidence is duplicated or unexpected');
       if (entry.outcome !== 'succeeded' || entry.failed !== 0) throw new Error('A scheduled reconciliation job failed');
       if (!Number.isSafeInteger(entry.durationMs) || entry.durationMs < 0 ||
@@ -155,7 +155,7 @@ export function mainnetTailArguments(versionId) {
   assert.match(versionId, versionPattern, 'Invalid Worker version');
   return [resolve(root, 'node_modules/wrangler/bin/wrangler.js'), 'tail', apiWorkerName,
     ...wranglerOperatorArgs,
-    '--format', 'json', '--search', 'scheduled_reconciliation_job', '--version-id', versionId];
+    '--format', 'json', '--search', SCHEDULED_JOB_EVENT, '--version-id', versionId];
 }
 
 export async function runMainnetObservation(options) {
