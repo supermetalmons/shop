@@ -1,7 +1,7 @@
 import { cancelResponseBody, readBoundedResponseJson } from './boundedResponse.js';
 import { createTimedAbortScope, raceWithSignal } from './boundedRequest.js';
 import { EthereumApiError } from './ethereumError.js';
-import { validEthereumRpcResponse } from './ethereumRpcValue.js';
+import { validEthereumRpcResponse } from '../../../../shared/ethereum/rpcValue.js';
 import { ProviderBudgetClient, ProviderBudgetUnavailable, type ProviderBudgetNamespace, type ProviderLane, type ProviderName } from './ethereumProviderBudget.js';
 
 export type EthereumProviderEnvironment = {

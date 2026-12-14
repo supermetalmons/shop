@@ -6,7 +6,7 @@ import type { DmxRedemptionProof } from '../../../../shared/ethereum/dmxRedempti
 import { dmxStripeNetwork } from '../../../../shared/ethereum/dmxStripe.ts';
 import { createCommerceD1Harness, seedCommerceDocument } from './commerceD1Harness.ts';
 import { CommerceWriteConflict, D1CommerceRepository, commerceKeys } from '../src/commerceRepository.ts';
-import { findDmxRedemption, insertDmxRedemption, recordDmxRedemptionProof, recordDmxRedemptionScan,
+import { dmxRedemptionTokenIds, findDmxRedemption, insertDmxRedemption, recordDmxRedemptionProof, recordDmxRedemptionScan,
   type DmxRedemptionRow } from '../src/dmxRedemptionStore.ts';
 import { publishDmxRedemption } from '../src/dmxRedemptionPublication.ts';
 import { auditDmxRedemptions, DMX_REDEMPTION_AUDIT_QUERIES } from '../../../../scripts/shared/dmxRedemptionAudit.ts';
@@ -98,8 +98,12 @@ test('DMX audit rejects missing reservations, acknowledged publication gaps and 
 test('DMX audit validates canonical selections and an indexed recovery scan', async t => {
   const { database } = await fixture(t);
   const query = (sql: string) => database.prepare(sql).all();
-  assert.throws(() => auditDmxRedemptions(sql => query(sql).map(row => 'token_ids_json' in row
-    ? { ...row, token_ids_json: '["2","2"]' } : row)), /DMX redemption state is invalid/);
+  for (const token_ids_json of ['["2","2"]', '["2", "777"]', '["02"]', '["778"]', '[2]', '[]']) {
+    assert.throws(() => dmxRedemptionTokenIds({ token_ids_json }),
+      { name: 'EthereumApiError', code: 'unavailable', message: 'Stored DMX redemption is invalid.' });
+    assert.throws(() => auditDmxRedemptions(sql => query(sql).map(row => 'token_ids_json' in row
+      ? { ...row, token_ids_json } : row)), /DMX redemption state is invalid/);
+  }
   assert.throws(() => auditDmxRedemptions(sql => sql === DMX_REDEMPTION_AUDIT_QUERIES.dmxReconciliationPlan
     ? [{ detail: 'SCAN dmx_redemptions' }] : query(sql)), /reconciliation query plan is invalid/);
   for (const detail of ['SCAN redemption', 'SCAN redemption USING INDEX dmx_redemptions_delivery_id',

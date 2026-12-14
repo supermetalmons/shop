@@ -1,11 +1,10 @@
 import { dmxRedemptionReceiptTokenId } from '../../shared/ethereum/dmx.ts';
 import { matchesDmxRedemptionAddress } from '../../shared/ethereum/dmxRedemptionAddress.ts';
-import { parseDmxRedemptionProof } from '../../shared/ethereum/dmxRedemption.ts';
+import { decodeDmxRedemptionTokenIds, parseDmxRedemptionProof } from '../../shared/ethereum/dmxRedemption.ts';
 import { dmxStripeNetwork, DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_DROP_ID } from '../../shared/ethereum/dmxStripe.ts';
 import { normalizeEthereumAddress } from '../../shared/ethereum/protocol.ts';
 import { DMX_REDEMPTION_DELIVERY_ORDER_SOURCE } from '../../shared/fulfillmentSources.ts';
 import { parseProfileAddress } from '../../shared/profileD1.ts';
-import { dmxRedemptionTokenIds } from '../../cloud/workers/api/src/dmxRedemptionStore.ts';
 import { commerceD1AuditRows, sequentialD1QueryBatch } from './commerceD1Audit.ts';
 import { safeInteger, type CommerceD1Row } from './commerceD1Maintenance.ts';
 
@@ -63,7 +62,7 @@ export function auditDmxRedemptions(query: Query,
     let cardIds: number[];
     let originalAddress: unknown;
     try {
-      cardIds = dmxRedemptionTokenIds({ token_ids_json: row.token_ids_json }).map(Number);
+      cardIds = decodeDmxRedemptionTokenIds(row.token_ids_json).map(Number);
       originalAddress = JSON.parse(row.address_json);
       if (parseProfileAddress(originalAddress).id !== row.address_id) invalid();
     } catch { invalid(); }

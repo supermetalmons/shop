@@ -5474,15 +5474,19 @@ test('exhausted inventory throttling does not amplify requests with an ungrouped
   assert.equal(logs[0]?.inventoryRateLimitRetries, 3);
 });
 
-test('commerce maintenance identifies refusals for the current opt-in passkey claim request', async () => {
+test('commerce maintenance marks passkey claim refusals without marking transfer requests', async () => {
   const paused = env({commerceState:'paused'});
-  for (const updated of [true,false]) {
-    const response = await handleRequest(new Request('https://api.mons.shop/passkeys/claim', {method:'POST',
-      headers:{Origin:'https://mons.shop','X-Mons-CSRF':'1',...(updated ? {'X-Mons-Claim-Intake':'1'} : {})},
-    }),paused,quietDependencies(async () => assert.fail('Paused claim must not dispatch')));
+  for (const [action, optIn, marked] of [
+    ['claim', true, true], ['claim', false, false], ['claim/submit', false, true],
+    ['transfer/submit', true, false], ['transfer/status', true, false],
+  ] as const) {
+    const response = await handleRequest(new Request('https://api.mons.shop/passkeys/' + action, {method:'POST',
+      headers:{Origin:'https://mons.shop','X-Mons-CSRF':'1',...(optIn ? {'X-Mons-Claim-Intake':'1'} : {})},
+    }),paused,quietDependencies(async () => assert.fail('Paused mutation must not dispatch')));
     assert.equal(response.status,503);
-    assert.deepEqual(await response.json(), {ok:false,error:updated ? {
+    assert.equal(response.headers.get('Retry-After'), '60');
+    assert.deepEqual(await response.json(), {ok:false,error:marked ? {
       code:'unavailable',message:'NFC claiming is temporarily unavailable.',details:{claimAccepted:false,requestNotDispatched:true},
-    } : 'commerce-maintenance'});
+    } : 'commerce-maintenance'}, action);
   }
 });

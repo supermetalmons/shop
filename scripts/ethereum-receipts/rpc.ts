@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readBoundedResponseBytes } from '../../cloud/workers/api/src/boundedResponse.ts';
+import { readBoundedResponseBytes } from '../../shared/boundedResponse.ts';
 
 export type ReceiptRpc = (method: string, params?: unknown[]) => Promise<any>;
 const methods = new Set(['eth_chainId', 'eth_getBlockByNumber', 'eth_getCode', 'eth_call', 'eth_getTransactionCount',

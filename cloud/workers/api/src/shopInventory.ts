@@ -39,7 +39,7 @@ import { isBase58Bytes } from '../../../../shared/solanaRpcProxy.js';
 import { getPreorderConfig, preorderImageUrl } from '../../../../shared/preorders.js';
 import { resolveClaimedPreorderAsset } from '../../../../shared/preorderAssetIdentity.js';
 import { MPL_CORE_PROGRAM_ADDRESS } from '../../../../shared/solanaProgramAddresses.js';
-import { decodePreorderAssetAccount } from './preorderTransaction.js';
+import { decodePreorderAssetAccount } from '../../../../shared/preorderAssetAccount.js';
 import { listPreorderInventoryAssets, listRecentPreorderInventoryAssets } from './preorderStore.js';
 import { MAX_INVENTORY_SERIALIZED_ITEM_BYTES } from './inventoryLimits.js';
 import { mapWithConcurrency } from './mapWithConcurrency.js';

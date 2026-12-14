@@ -10,6 +10,7 @@ test('API and unit checks run every routine test file once', () => {
   const shared = globSync(['cloud/workers/api/test/*.test.ts', 'tests/api/*.test.ts', 'tests/integration/*.test.ts']);
   assert.deepEqual([...api, ...unit].sort(), [...shared, ...globSync('tests/*.test.ts')].sort());
   const selected = new Set(api);
+  assert.ok(selected.has('tests/api/checkCommerceReadiness.test.ts'), 'API releases must test bounded Commerce readiness');
   for (const file of [...shared, 'tests/ethereumLocalReveal.test.ts', 'tests/ethereum111kReplacementCleanup.test.ts']) {
     assert.ok(selected.has(file), file);
   }

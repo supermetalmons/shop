@@ -8,67 +8,33 @@ import type { DasAsset } from '../../../../shared/dasAsset.js';
 import { HELIUS_SEARCH_ASSETS_MAX_PAGE_BYTES } from '../../../../shared/heliusDas.js';
 import { AdminIrlRedeemPrepareError } from './adminIrlRedeemErrors.js';
 import type { AdminIrlRedeemRuntime } from './adminIrlRedeemRuntime.js';
-import type { ProfileProviderFetch } from './boundedResponse.js';
+import { matchesCommittedDropConfig } from './committedDropConfig.js';
 import { isRecord } from './dataAccess.js';
 import {
   decodeReceiptProof,
   ReceiptProofDecodeError,
   type DecodedReceiptProof,
 } from './receiptProof.js';
-import {
-  SolanaProviderError,
-  createSolanaProvider,
-  parseSolanaRpcAccount,
-  type SolanaRetryPolicy,
-} from './solanaProvider.js';
+import { SolanaProviderError, parseSolanaRpcAccount } from './solanaProvider.js';
 import { translateSolanaProviderError } from './solanaProviderErrors.js';
+import {
+  createSolanaReadProvider,
+  SOLANA_READ_RETRY,
+  SOLANA_REST_READ_RETRY,
+  type SolanaReadProviderContext as ProviderContext,
+} from './solanaReadProvider.js';
 import { readLatestBlockhash, readSolanaLookupTable } from './solanaRpcReads.js';
 
 export { buildRuntime } from './adminIrlRedeemRuntime.js';
-
-const PROVIDER_MAX_BYTES = HELIUS_SEARCH_ASSETS_MAX_PAGE_BYTES;
-const PROVIDER_ATTEMPT_TIMEOUT_MS = 8_000;
-const TRANSIENT_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
-
-export type ProviderContext = {
-  apiKey: string;
-  providerFetch: ProfileProviderFetch;
-  signal: AbortSignal;
-  attemptTimeoutMs?: number;
-};
+export type { ProviderContext };
 
 export type OnchainState = {
   admin: PublicKey;
   coreCollection: PublicKey;
 };
 
-const PROVIDER_RETRY: SolanaRetryPolicy = {
-  attempts: 2,
-  delayMs: () => 100,
-  shouldRetry: (failure) =>
-    failure.kind === 'network' ||
-    failure.kind === 'timeout' ||
-    failure.kind === 'body' ||
-    (failure.kind === 'http' && TRANSIENT_HTTP_STATUSES.has(failure.status || 0)),
-};
-
-const PROVIDER_REST_RETRY: SolanaRetryPolicy = {
-  ...PROVIDER_RETRY,
-  shouldRetry: (failure) =>
-    failure.kind === 'invalid-response' || PROVIDER_RETRY.shouldRetry(failure, 1),
-};
-
 function provider(context: ProviderContext, runtime: AdminIrlRedeemRuntime) {
-  return createSolanaProvider({
-    apiKey: context.apiKey,
-    attemptTimeoutMs: context.attemptTimeoutMs ?? PROVIDER_ATTEMPT_TIMEOUT_MS,
-    cluster: runtime.cluster,
-    fetch: context.providerFetch,
-    maxResponseBytes: PROVIDER_MAX_BYTES,
-    requestId: (method) => `admin-irl-redeem-${method}`,
-    retry: PROVIDER_RETRY,
-    signal: context.signal,
-  });
+  return createSolanaReadProvider(context, runtime.cluster, 'admin-irl-redeem', SOLANA_READ_RETRY);
 }
 
 function translateProviderError(
@@ -124,7 +90,7 @@ export async function fetchAsset(
         capDelayToRemaining: false,
         maxElapsedMs: 12_000,
       },
-      restRetry: PROVIDER_REST_RETRY,
+      restRetry: SOLANA_REST_READ_RETRY,
     });
   } catch (error) {
     throw translateProviderError(context, error, assetId);
@@ -138,7 +104,7 @@ export async function fetchAssetProof(
 ): Promise<Record<string, unknown>> {
   try {
     return await provider(context, runtime).getAssetProof(assetId, {
-      restRetry: PROVIDER_REST_RETRY,
+      restRetry: SOLANA_REST_READ_RETRY,
     });
   } catch (error) {
     throw translateProviderError(context, error, assetId);
@@ -147,7 +113,7 @@ export async function fetchAssetProof(
 
 function parseRpcAccount(value: unknown, label: string): { owner: PublicKey; data: Uint8Array } {
   try {
-    return parseSolanaRpcAccount(value, { maxEncodedBytes: PROVIDER_MAX_BYTES });
+    return parseSolanaRpcAccount(value, { maxEncodedBytes: HELIUS_SEARCH_ASSETS_MAX_PAGE_BYTES });
   } catch (error) {
     if (error instanceof SolanaProviderError && error.reason === 'account-shape') {
       throw new AdminIrlRedeemPrepareError('failed-precondition', `${label} is invalid.`);
@@ -281,4 +247,3 @@ export function parseProof(
     );
   }
 }
-import { matchesCommittedDropConfig } from './committedDropConfig.js';

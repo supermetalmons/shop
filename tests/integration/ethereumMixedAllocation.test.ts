@@ -90,7 +90,7 @@ test('mixed promotion preserves the installed catalog on an owner conflict and r
   const assets = 'scripts/ethereum-metadata/reveal-assets/111k_devnet';
   const release = 'releases/111k-catalog-v10';
   const v9source = 'releases/111k-catalog-v9/source.json';
-  for (const path of ['package.json', 'scripts/ethereum-metadata', 'scripts/shared', 'shared/ethereum',
+  for (const path of ['package.json', 'scripts/ethereum-metadata', 'scripts/shared', 'shared',
     release, v9source, 'releases/111k-relic-images-2026-11-11/preflight.json']) {
     await cp(resolve(path), join(root, path), { recursive: true });
   }

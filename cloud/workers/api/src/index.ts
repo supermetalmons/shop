@@ -7,7 +7,6 @@ import {
   verifyStaffSession,
 } from './staffWalletAuth.js';
 import type { RequestAuthContext } from './requestIdentity.js';
-import { passkeyClaimIntake } from './passkeyRoutes.js';
 import { loadCommerceAuthorityControl } from './commerceRepository.js';
 import {
   SCHEDULED_RECONCILIATION_TIMEOUT_MS,
@@ -279,11 +278,10 @@ async function dispatchRequest(
       request.signal,
     );
     if (authority.state === 'paused') {
-      const details = pathname === '/passkeys/claim' || pathname === '/passkeys/claim/submit' ? passkeyClaimIntake(request) : undefined;
       return {
         response: applyWorkerRouteCors(route, request, publicJsonResponse({
           ok: false,
-          error: details ? { code: 'unavailable', message: 'NFC claiming is temporarily unavailable.', details } : 'commerce-maintenance',
+          error: route.commerceMaintenanceError?.(request) ?? 'commerce-maintenance',
         }, 503, { 'Retry-After': '60' }), 'profile'),
       };
     }

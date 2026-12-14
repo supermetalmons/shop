@@ -5,7 +5,7 @@ import {
   IRL_CLAIM_CODE_DIGITS,
   IRL_CLAIM_CODE_NAMESPACE,
   normalizeIrlClaimCode,
-} from './claimCodes.js';
+} from '../../../../shared/claimCodes.js';
 import {
   CommerceWriteConflict,
   commerceFieldValue,

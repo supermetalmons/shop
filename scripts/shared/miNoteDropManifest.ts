@@ -11,7 +11,7 @@ import { DEPLOYMENT_DROPS, type DeploymentRegistryDrop } from '../../shared/depl
 import { normalizeDropBase } from '../../shared/deploymentCore.ts';
 import { resolveDropMaxFigureId } from '../../shared/dropFigureIds.ts';
 import { resolveClaimedPreorderAsset } from '../../shared/preorderAssetIdentity.ts';
-import { decodePreorderAssetAccount } from '../../cloud/workers/api/src/preorderTransaction.ts';
+import { decodePreorderAssetAccount } from '../../shared/preorderAssetAccount.ts';
 import { queryRemoteCommerceD1, sqlString, type CommerceAuthorityQuery } from './commerceD1Maintenance.ts';
 import { createScriptSolanaConnection } from './solanaRpcEnvironment.ts';
 

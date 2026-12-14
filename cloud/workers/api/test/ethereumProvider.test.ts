@@ -4,6 +4,7 @@ import { createEthereumProviderAttempt, ethereumProviderApiError, ethereumProvid
   RpcProviderError, withEthereumProvider, type EthereumProviderEnvironment, type EthereumProviderMetrics } from '../src/ethereumProvider.ts';
 import { ProviderBudgetClient, ProviderBudgetUnavailable, type ProviderBudgetNamespace } from '../src/ethereumProviderBudget.ts';
 import { EthereumApiError, ethereumErrorResponse } from '../src/ethereumError.ts';
+import { rpcInteger } from '../src/ethereumRuntime.ts';
 
 const env: EthereumProviderEnvironment = { ALCHEMY_MI_NOTE_API_KEY: 'fixture',
   QUICKNODE_ETHEREUM_MAINNET_ENABLED: 'true', QUICKNODE_ETHEREUM_MAINNET_RPC_URL: 'https://fixture.quiknode.pro/fixture/' };
@@ -24,6 +25,13 @@ function budget(deny: (provider: string) => number | null = () => null) {
   }) };
   return { calls, throttles, namespace };
 }
+
+test('RPC integer decoding preserves the Worker error type for malformed and unsafe quantities', () => {
+  assert.equal(rpcInteger('0x1fffffffffffff'), Number.MAX_SAFE_INTEGER);
+  for (const value of ['0x', '100', 100, '0x20000000000000']) {
+    assert.throws(() => rpcInteger(value), error => error instanceof EthereumApiError && error.code === 'unavailable');
+  }
+});
 
 test('Ethereum throughput weights count each operation and reject unknown methods', () => {
   assert.equal(ethereumProviderCost('eth_call', 'alchemy'), 26);

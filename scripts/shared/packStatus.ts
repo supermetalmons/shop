@@ -1,4 +1,4 @@
-import { IRL_CLAIM_CODE_NAMESPACE } from '../../cloud/workers/api/src/claimCodes.ts';
+import { IRL_CLAIM_CODE_NAMESPACE } from '../../shared/claimCodes.ts';
 import {
   PACK_STATUS_SUPPORTED_DROP_IDS,
   buildPackStatusBreakdown,

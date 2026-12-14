@@ -29,6 +29,7 @@ type WorkerRouteUnexpectedErrorPolicy =
 
 type WorkerRoutePolicy = Readonly<{
   commerceMutation: boolean;
+  commerceMaintenanceError?: (request: Request) => { code: 'unavailable'; message: string; details?: unknown } | undefined;
   cors: WorkerRouteCorsPolicy;
   profileOriginGate: boolean;
   publicMethods?: 'GET, OPTIONS' | 'POST, OPTIONS';

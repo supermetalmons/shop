@@ -1,6 +1,6 @@
 import { ETHEREUM_EVENT_TOPICS, encodeAbi, encodeCall, type EthereumLog } from '../../shared/ethereum/abi';
 import { dmxSalePaths, DMX_MAINNET_COLLECTION, DMX_SALE_MAX_REMAINING, DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, validDmxUnitPrice, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
-import { DMX_TIER_COUNT } from '../../shared/ethereum/dmxDiscounts';
+import { DMX_TIER_COUNT, type DmxDiscountQuote } from '../../shared/ethereum/dmxDiscounts';
 import { ethereumHexQuantity, normalizeEthereumAddress } from '../../shared/ethereum/protocol';
 import { isTarotTokenId } from '../../shared/ethereum/tarotCard';
 import { keccak_256 } from '@noble/hashes/sha3';
@@ -177,6 +177,12 @@ export type DmxPurchase = DmxPurchaseQuote & {
   submissionBlock?: number; submissionBlockHash?: string; submissionNonceFloor?: string; requestId?: string; sender?: string; envelopeHash?: string; manualPaymentFor?: string;
 };
 export const dmxTrackingLifetime = 24 * 60 * 60_000;
+
+export function dmxReceiptConflictsWithQuote(receipt: Pick<DmxPurchase, 'blockNumber' | 'blockHash'>,
+  quote: Pick<DmxDiscountQuote, 'blockNumber' | 'blockHash'>): boolean {
+  return receipt.blockNumber !== undefined && (receipt.blockNumber > quote.blockNumber ||
+    receipt.blockNumber === quote.blockNumber && receipt.blockHash !== quote.blockHash);
+}
 
 type OwnedSnapshot = { ids: number[]; observedBlock: number; receiptCheck?: { ids: number[]; block: number } };
 

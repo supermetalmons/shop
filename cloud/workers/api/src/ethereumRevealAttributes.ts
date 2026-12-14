@@ -1,6 +1,6 @@
 import { bytesToHex } from '@noble/hashes/utils';
 import { sha256 } from '@noble/hashes/sha256';
-import { REVEAL_ENRICHMENT_VERSION, type EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.js';
+import { MAX_REVEAL_METADATA_BYTES, REVEAL_ENRICHMENT_VERSION, type EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.js';
 import { REVEAL_ASSET_FAMILIES, revealCatalogAssetOrdinal } from '../../../../shared/ethereum/revealAssetCatalog.js';
 import { cancelResponseBody, readBoundedResponseBytes, readBoundedResponseJson, type ResponseBodyFailure } from './boundedResponse.js';
 import { metadataNumber, parseMetadataJson } from './ethereumMetadataJson.js';
@@ -8,7 +8,7 @@ import defaultCatalog from '../../../../scripts/ethereum-metadata/reveal-assets/
 import type { RevealAssetCatalog } from '../../../../shared/ethereum/revealAssetCatalog.js';
 import { getOwnerHatchingGrail } from '../../../../shared/ethereum/ownerHatchingCatalog.js';
 
-export const MAX_REVEAL_METADATA_BYTES = 512 * 1024;
+export { MAX_REVEAL_METADATA_BYTES };
 
 export async function readPublishedRevealMetadata(response: Response, signal: AbortSignal): Promise<Uint8Array> {
   if (response.status !== 200 || response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json' ||

@@ -11,7 +11,7 @@ import { Writable } from 'node:stream';
 import test, { type TestContext } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { S3Client } from '@aws-sdk/client-s3';
-import { MAX_REVEAL_METADATA_BYTES } from '../../cloud/workers/api/src/ethereumRevealAttributes.ts';
+import { MAX_REVEAL_METADATA_BYTES } from '../../shared/ethereum/reveal.ts';
 import { metadataIdentities, sha256 } from '../../scripts/ethereum-metadata/catalog.ts';
 import { publishObjects, remoteInventory, restoreMetadata, selectedInventory, snapshotMetadata, snapshotObjects } from '../../scripts/ethereum-metadata/remote.ts';
 import {

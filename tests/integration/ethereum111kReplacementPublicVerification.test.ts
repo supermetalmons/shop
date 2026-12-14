@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { sha256 } from '../../scripts/ethereum-metadata/catalog.ts';
 import { verify111kReplacementPublicSamples } from '../../scripts/shared/ethereum111kReplacementPublicVerification.ts';
-import { MAX_REVEAL_METADATA_BYTES } from '../../cloud/workers/api/src/ethereumRevealAttributes.ts';
+import { MAX_REVEAL_METADATA_BYTES } from '../../shared/ethereum/reveal.ts';
 
 const scope = { chainId: 11155111, metadataBaseUri: 'https://cdn.mons.shop/111k-sepolia/v99/' };
 const metadata = (id: number, extra: Record<string, unknown> = {}) => `${JSON.stringify({ name: `Artwork ${id}`, description: '',

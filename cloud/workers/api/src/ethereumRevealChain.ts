@@ -6,7 +6,7 @@ import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revea
 import { RpcProviderError, withEthereumProvider, type EthereumProviderBudget } from './ethereumProvider.js';
 import { ProviderBudgetUnavailable, type ProviderName } from './ethereumProviderBudget.js';
 import { EthereumApiError } from './ethereumError.js';
-import { rpcInteger } from './ethereumRpcValue.js';
+import { rpcInteger } from '../../../../shared/ethereum/rpcValue.js';
 
 const ZERO = '0x0000000000000000000000000000000000000000';
 const HASH = /^0x[0-9a-fA-F]{64}$/;

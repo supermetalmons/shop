@@ -2,7 +2,7 @@ import { useEffect, useReducer, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DMX_DISCOUNT_PATH, validDmxDiscountQuote, type DmxDiscountOffer, type DmxDiscountQuote } from '../../shared/ethereum/dmxDiscounts';
 import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
-import { dmxPurchaseKey, dmxPurchases, type DmxDiscount } from './dmxSale';
+import { dmxPurchaseKey, dmxPurchases, dmxReceiptConflictsWithQuote, type DmxDiscount } from './dmxSale';
 import { requestEthereumJson } from './request';
 import { subscribeEthereumStorage } from './state';
 
@@ -28,7 +28,7 @@ function pendingMints(quote: DmxDiscountQuote, scope: string) {
     const {discount, blockNumber, quantity} = row;
     if (!discount || row.failed || row.consumedBy || resolved.has(row.hash)) return false;
     if (blockNumber !== undefined && row.cardIds.length === quantity) {
-      return blockNumber > quote.blockNumber || blockNumber === quote.blockNumber && row.blockHash !== quote.blockHash;
+      return dmxReceiptConflictsWithQuote(row, quote);
     }
     return !row.settled && discount.revision === quote.revision && quote.offers.some(offer =>
       offer.tierId === discount.tierId && offer.unitPriceWei === discount.unitPriceWei && offer.maxQuantity >= quantity);

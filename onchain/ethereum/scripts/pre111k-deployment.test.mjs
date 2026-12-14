@@ -1,14 +1,18 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { keccak_256 } from '@noble/hashes/sha3';
 import { deploymentConfiguration, deploymentGas, main, matchingRuntime, PRE111K_MAINNET, PRE111K_SEPOLIA,
   validateDeploymentBalance, validateDeploymentConfiguration, validateDeploymentGasPrice, validateSignedDeployment } from './pre111k-deployment.mjs';
 
 const mainnetSigner = '0x2222222222222222222222222222222222222222';
+const originalFetch = globalThis.fetch;
+after(() => assert.equal(globalThis.fetch, originalFetch, 'Deployment fixtures must restore fetch'));
 
 test('Sepolia deployment pins the approved immutable configuration', () => {
   assert.equal(PRE111K_SEPOLIA.chainId, 11155111);
@@ -128,20 +132,21 @@ function prepareFixture(t, chainId = '0x1', buildArtifact) {
     ? JSON.stringify(artifact) : readFile(filename, ...args));
   t.mock.method(console, 'log', () => {});
   const requests = [];
+  const results = { eth_chainId: chainId, eth_getTransactionCount: '0x0', eth_getCode: '0x',
+    eth_estimateGas: '0xd7f83', eth_gasPrice: '0x5f5e100', eth_getBalance: '0x38d7ea4c68000' };
   t.mock.method(globalThis, 'fetch', async (_url, options) => {
     const request = JSON.parse(options.body);
     requests.push(request);
-    const results = { eth_chainId: chainId, eth_getTransactionCount: '0x0', eth_getCode: '0x',
-      eth_estimateGas: '0xd7f83', eth_gasPrice: '0x5f5e100', eth_getBalance: '0x38d7ea4c68000' };
     assert.ok(Object.hasOwn(results, request.method), 'Unexpected RPC operation ' + request.method);
-    return Response.json({ jsonrpc: '2.0', id: 1, result: results[request.method] });
+    const result = results[request.method];
+    return Response.json({ jsonrpc: '2.0', id: request.id, result: typeof result === 'function' ? result(request.params) : result });
   });
   t.after(() => {
     fs.rmSync(directory, { recursive: true, force: true });
     if (previousRpc === undefined) delete process.env.ETHEREUM_PRE111K_RPC_URL;
     else process.env.ETHEREUM_PRE111K_RPC_URL = previousRpc;
   });
-  return { directory, requests, read: () => JSON.parse(readFile(path.join(directory, 'manifest.json'), 'utf8')) };
+  return { directory, requests, results, read: () => JSON.parse(readFile(path.join(directory, 'manifest.json'), 'utf8')) };
 }
 
 test('preparation accepts and freezes the default project build', async t => {
@@ -202,6 +207,63 @@ test('mainnet preparation freezes Safe constructor values and reads only the dep
   manifest.constructorArgs = '0x' + manifest.deployer.slice(2).padStart(64, '0') + manifest.constructorArgs.slice(66);
   fs.writeFileSync(path.join(f.directory, 'manifest.json'), JSON.stringify(manifest));
   await assert.rejects(main(['verify', '--network', 'mainnet', '--directory', f.directory]), /Constructor configuration changed/);
+});
+
+test('legacy Sepolia journals recheck chain and nonce before sending and recover a lost broadcast response', async t => {
+  const f = prepareFixture(t, '0xaa36a7');
+  const invoke = (command, ...args) => main([command, '--directory', f.directory, ...args]);
+  await invoke('prepare');
+  const manifest = f.read();
+  delete manifest.network;
+  delete manifest.deployer;
+  fs.writeFileSync(path.join(f.directory, 'manifest.json'), JSON.stringify(manifest));
+  const journal = () => JSON.parse(fs.readFileSync(path.join(f.directory, 'transactions.private.json'), 'utf8'));
+  const raw = '0xcafe';
+  const hash = '0x' + Buffer.from(keccak_256(Buffer.from(raw.slice(2), 'hex'))).toString('hex');
+  const execute = childProcess.execFileSync;
+  const cast = t.mock.method(childProcess, 'execFileSync', (program, args, options) => {
+    assert.equal(program, 'cast');
+    if (args[0] === 'wallet') return manifest.admin;
+    if (args[0] === 'mktx') return raw;
+    if (args[0] === 'decode-transaction') return JSON.stringify(JSON.stringify({
+      signer: manifest.admin, type: '0x0', chainId: '0xaa36a7', nonce: manifest.nonce,
+      gasPrice: manifest.gasPrice, gas: manifest.gasLimit, to: null, value: '0x0', input: manifest.creationCode, hash,
+    }));
+    return execute(program, args, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { cast.mock.restore(); syncBuiltinESMExports(); });
+  let nonce = '0x0';
+  let switchChain = false;
+  let sends = 0;
+  Object.assign(f.results, {
+    eth_getBlockByNumber: { baseFeePerGas: '0x1' },
+    eth_getTransactionByHash: () => sends ? { hash } : null,
+    eth_getTransactionCount: ([, block]) => block === 'pending' ? nonce : '0x0',
+    eth_chainId: () => switchChain && journal().broadcastAttemptedAt ? '0x1' : '0xaa36a7',
+    eth_sendRawTransaction(params) {
+      assert.deepEqual(params, [raw]);
+      assert.ok(journal().broadcastAttemptedAt);
+      sends++;
+      throw new Error('Lost broadcast response');
+    },
+  });
+  await invoke('sign', '--keystore', 'fixture', '--password-file', 'fixture');
+  assert.equal(journal().transactionHash, hash);
+  nonce = '0x1';
+  await assert.rejects(invoke('broadcast'), /Nonce occupied/);
+  assert.equal(journal().broadcastAttemptedAt, undefined);
+  nonce = '0x0';
+  switchChain = true;
+  await assert.rejects(invoke('broadcast'), /selected deployment network/);
+  assert.equal(sends, 0);
+  switchChain = false;
+  await assert.rejects(invoke('broadcast'), /Lost broadcast response/);
+  const attempted = journal();
+  assert.equal(attempted.broadcastAcceptedAt, undefined);
+  await invoke('broadcast');
+  assert.equal(sends, 1);
+  assert.deepEqual(journal(), attempted);
 });
 
 for (const chainId of ['0xaa36a7', true, 1, null]) {

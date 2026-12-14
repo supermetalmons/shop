@@ -2,8 +2,8 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { encodeCall } from '../../shared/ethereum/abi.ts';
 import { decode111kStats } from '../../shared/ethereum/stats.ts';
-import { readBoundedResponseJson } from '../../cloud/workers/api/src/boundedResponse.ts';
-import { rpcInteger, validEthereumRpcResponse, type EthereumRpcEnvelope } from '../../cloud/workers/api/src/ethereumRpcValue.ts';
+import { readBoundedResponseJson } from '../../shared/boundedResponse.ts';
+import { rpcInteger, validEthereumRpcResponse, type EthereumRpcEnvelope } from '../../shared/ethereum/rpcValue.ts';
 
 type RpcRequest = { jsonrpc: '2.0'; id: number; method: string; params: unknown[] };
 type Check = { name: string; passed: boolean; durationMs: number };

@@ -6,7 +6,7 @@ import { ethereumHexQuantity } from '../../shared/ethereum/protocol';
 import v2 from '../../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 'json'};
 import {
   dmxControllerScope, dmxInventoryKey, dmxPurchaseKey, dmxPurchaseReceipt, dmxPurchases, dmxReceiptsKey, dmxSaleConfigKey,
-  dmxTrackingLifetime, fetchDmxInventory, persistDmxReceipt, readDmxOwned, readDmxPurchase,
+  dmxReceiptConflictsWithQuote, dmxTrackingLifetime, fetchDmxInventory, persistDmxReceipt, readDmxOwned, readDmxPurchase,
   reconcileDmxOwnership,
 } from './dmxSale';
 import { readBlock, validDmxNonce } from './dmxSubmissionAnchor';
@@ -190,8 +190,7 @@ function useDmxReceipts(chainId: DmxSaleChainId, config: DmxSaleConfig | undefin
     const missing: string[] = [];
     for (const key of keys) {
       const row = readDmxPurchase(scope!, key);
-      if (row?.blockNumber !== undefined && (row.blockNumber > quote.blockNumber ||
-        row.blockNumber === quote.blockNumber && row.blockHash !== quote.blockHash)) throw new Error(unverifiedMint);
+      if (row && dmxReceiptConflictsWithQuote(row, quote)) throw new Error(unverifiedMint);
       if (!row || row.settled) continue;
       if (recovery.verified.get(key) !== JSON.stringify(row)) throw new Error(unverifiedMint);
       pending.push(key);

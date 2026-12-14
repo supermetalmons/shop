@@ -1,3 +1,4 @@
+import { EthereumApiError } from './apiError.ts';
 import type { EthereumPreparedTransaction } from './api.ts';
 import { dmxRedemptionReceiptTokenId } from './dmx.ts';
 import type { DmxSaleChainId } from './dmxSale.ts';
@@ -32,6 +33,16 @@ export type DmxRedemptionStatus = {
   state: 'prepared' | 'pending' | 'confirmed' | 'failed'; expiresAtMs: number;
   transactionHash: string | null; finalized: boolean; orderPublished: boolean;
 };
+
+export function decodeDmxRedemptionTokenIds(json: string): string[] {
+  const ids: unknown = JSON.parse(json);
+  if (!Array.isArray(ids) || !ids.length || ids.length > DMX_REDEMPTION_MAX_ITEMS ||
+    ids.some(id => typeof id !== 'string' || !/^[1-9][0-9]{0,2}$/.test(id) || !isTarotTokenId(Number(id))) ||
+    new Set(ids).size !== ids.length || JSON.stringify(ids) !== json) {
+    throw new EthereumApiError('unavailable', 'Stored DMX redemption is invalid.');
+  }
+  return ids;
+}
 
 export function parseDmxRedemptionProof(value: unknown): DmxRedemptionProof | null {
   if (!value || typeof value !== 'object') return null;

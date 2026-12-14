@@ -1,14 +1,9 @@
 import { z } from 'zod';
-import type { ApiErrorCode } from './dataAccess.js';
+import { EthereumApiError } from '../../../../shared/ethereum/apiError.js';
 import { readBoundedRequestJson } from './boundedRequest.js';
 import { apiErrorBody, httpStatusForApiErrorCode, jsonResponse } from './httpResponse.js';
 
-export class EthereumApiError extends Error {
-  constructor(readonly code: ApiErrorCode, message: string, readonly details?: unknown) {
-    super(message);
-    this.name = 'EthereumApiError';
-  }
-}
+export { EthereumApiError };
 
 export async function readEthereumBody<T>(request: Request, signal: AbortSignal, schema: z.ZodType<T>): Promise<T> {
   const body = await readBoundedRequestJson(request, {

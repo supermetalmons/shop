@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
-import { MAX_REVEAL_METADATA_BYTES } from '../../cloud/workers/api/src/ethereumRevealAttributes.ts';
+import { MAX_REVEAL_METADATA_BYTES } from '../../shared/ethereum/reveal.ts';
 import type { MetadataWriteFence } from '../ethereum-metadata/publicationLease.ts';
 
 const ACCOUNT = 'e25f90fc073ea309b54b8b5144bf28e0';

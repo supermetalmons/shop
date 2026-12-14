@@ -20,7 +20,7 @@ import { publishReadyToShipNotifications } from '../src/readyToShipNotificationO
 import { claimRecoveryLease, readRecoveryDocument } from './deliveryRecoveryTestSupport.ts';
 import { acquireDeliveryRecoveryLease } from '../src/deliveryRecoveryStore.ts';
 
-import { IRL_CLAIM_CODE_NAMESPACE } from '../src/claimCodes.ts';
+import { IRL_CLAIM_CODE_NAMESPACE } from '../../../../shared/claimCodes.ts';
 import { seedCommerceDocument, type CommerceD1CallObservation } from './commerceD1Harness.ts';
 import {
   OWNER, SIGNATURE, SECOND_SIGNATURE, READY_NOTIFICATION_NOW_MS,

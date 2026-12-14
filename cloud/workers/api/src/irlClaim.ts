@@ -18,7 +18,7 @@ import {
 import {
   IRL_CLAIM_CODE_DIGITS,
   normalizeIrlClaimCode,
-} from './claimCodes.js';
+} from '../../../../shared/claimCodes.js';
 import {
   decodeReceiptProof,
   ReceiptProofDecodeError,

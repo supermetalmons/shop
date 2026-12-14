@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,15 +7,18 @@ import { deploymentJson as json, freezeDeploymentInput, writeDeploymentFile } fr
 import { withMetadataLock } from '../../../scripts/ethereum-metadata/lock.ts';
 import { dmxMetadataBody, dmxMetadataManifestSha256, loadDmxMetadataManifest, validateDmxMetadataManifest,
   verifyDmxPublishedMetadata } from '../../../scripts/tarot/metadata.ts';
-import { deploymentGas, matchingRuntime, validateDeploymentBalance, validateDeploymentGasPrice } from './pre111k-deployment.mjs';
+import {
+  SEPOLIA_DEPLOYMENT_FEE_CEILING_WEI, cast as run, deploymentAddressForNonce, deploymentRpc, hashHex, matchingRuntime,
+  prepareDeploymentTransaction, readDeploymentInputs, recordVerifiedDeployment, runDeploymentTransaction, sha256, validateCreationTransaction,
+} from './deployment-transaction.mjs';
 
-export { deploymentGas, matchingRuntime, validateDeploymentBalance, validateDeploymentGasPrice };
+export { deploymentGas, matchingRuntime, validateDeploymentBalance, validateDeploymentGasPrice } from './deployment-transaction.mjs';
 
 export const TAROT_SEPOLIA = Object.freeze({
   chainId: 11155111,
   deployer: '0xd58d143ca63d9baccc33fdf69ea203f59c58ae93',
   admin: '0xd58d143ca63d9baccc33fdf69ea203f59c58ae93',
-  maximumFeeWei: '5000000000000000',
+  maximumFeeWei: SEPOLIA_DEPLOYMENT_FEE_CEILING_WEI,
 });
 
 const project = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
@@ -27,9 +28,6 @@ export const OFFCHAIN_COLLECTION_URI = 'https://cdn.mons.shop/dmx/collection.jso
 const rendererNames = ['DMXWebpRenderer', 'DMXOffchainRenderer'];
 const metadataPinNames = ['expectedCollectionUri', 'collectionMetadataSha256', 'metadataManifestSha256'];
 const legacyCollectionImage = 'https://wip.lil.org/dmx/cards/1.webp';
-const sha256 = value => createHash('sha256').update(value).digest('hex');
-const hashHex = value => '0x' + Buffer.from(keccak_256(Buffer.from(value.slice(2), 'hex'))).toString('hex');
-const run = args => execFileSync('cast', args, { cwd: project, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 export function castAbiValues(output) {
   const result = JSON.parse(output);
@@ -275,8 +273,7 @@ export function readCollectionRelease(directory, network = 'sepolia') {
   assert.equal(manifest.constructorArgs, deploymentConstructorArgs(configuration), 'Constructor configuration changed');
   assert.equal(manifest.creationCode, artifact.bytecode.object + manifest.constructorArgs.slice(2), 'Creation bytecode changed');
   validateDeploymentFee(manifest, configuration.maximumFeeWei);
-  const predicted = run(['compute-address', configuration.deployer, '--nonce', manifest.nonce])
-    .match(/0x[0-9a-fA-F]{40}/)?.[0]?.toLowerCase();
+  const predicted = deploymentAddressForNonce(configuration.deployer, manifest.nonce);
   assert.equal(manifest.contractAddress, predicted, 'Predicted CREATE address changed');
   validateDeploymentEvidence(manifest, deployment, ['releaseVersion', 'chainId', 'contractName', 'contractAddress',
     'deployer', 'admin', 'quoteSigner', 'renderer', 'constructorArgs', 'artifactSha256', 'standardInputSha256', 'expectedCollectionImage']);
@@ -386,23 +383,8 @@ function validateDeploymentFee(manifest, maximumFeeWei) {
 
 export function validateSignedDeployment(transaction, manifest, hash) {
   const configuration = validateDeploymentConfiguration(manifest, manifest.network);
-  assert.equal(transaction.signer.toLowerCase(), configuration.deployer, 'Unexpected transaction signer');
-  assert.equal(transaction.type, '0x0', 'Expected legacy transaction');
-  assert.equal(BigInt(transaction.chainId), BigInt(configuration.chainId), 'Unexpected transaction chain');
-  assert.equal(BigInt(transaction.nonce).toString(), manifest.nonce);
-  assert.equal(BigInt(transaction.gasPrice).toString(), manifest.gasPrice);
-  assert.equal(BigInt(transaction.gas).toString(), manifest.gasLimit);
-  assert.equal(transaction.to, null, 'Expected contract creation');
-  assert.equal(BigInt(transaction.value), 0n, 'Deployment cannot transfer ETH');
-  assert.equal(transaction.input, manifest.creationCode);
-  assert.equal(transaction.hash, hash);
+  validateCreationTransaction(transaction, manifest, hash, configuration);
   validateDeploymentFee(manifest, configuration.maximumFeeWei);
-}
-
-function validateRaw(raw, manifest) {
-  let decoded = JSON.parse(run(['decode-transaction', raw]));
-  if (typeof decoded === 'string') decoded = JSON.parse(decoded);
-  validateSignedDeployment(decoded, manifest, hashHex(raw));
 }
 
 function privateDirectory(directory) {
@@ -497,23 +479,7 @@ async function runDeployment(command, options, network, directory) {
   const deployer = configuration.deployer;
   const rpcUrl = (network === 'mainnet' ? process.env.ETHEREUM_TAROT_MAINNET_RPC_URL : process.env.ETHEREUM_TAROT_RPC_URL) ||
     (process.env.ALCHEMY_API_KEY ? 'https://eth-' + network + '.g.alchemy.com/v2/' + encodeURIComponent(process.env.ALCHEMY_API_KEY) : null);
-  assert.ok(rpcUrl, 'Missing ' + network + ' RPC configuration');
-  const parsedRpcUrl = new URL(rpcUrl);
-  assert.ok(parsedRpcUrl.protocol === 'https:', 'Public deployment requires an HTTPS RPC');
-  const rpc = async (method, params = []) => {
-    const response = await fetch(rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: AbortSignal.timeout(30_000) });
-    assert.ok(response.ok, network + ' RPC HTTP ' + response.status);
-    const body = await response.json();
-    assert.ok(!body.error && Object.hasOwn(body, 'result'), network + ' RPC failed for ' + method);
-    return body.result;
-  };
-  const requireChain = async () => {
-    const chainId = await rpc('eth_chainId');
-    assert.ok(typeof chainId === 'string' && /^0x[0-9a-f]+$/i.test(chainId), 'Invalid RPC chain ID');
-    assert.equal(BigInt(chainId), BigInt(configuration.chainId), 'RPC does not match the selected deployment network');
-  };
-  await requireChain();
+  const rpc = await deploymentRpc(rpcUrl, network, configuration.chainId);
   if (rendererRelease) {
     assert.equal(rendererRelease.manifest.contractAddress, configuration.renderer, 'Renderer prerequisite address changed');
     if (manifest) assert.equal(manifest.rendererReleaseSha256, sha256(json(rendererRelease.files)), 'Frozen renderer release changed');
@@ -534,32 +500,12 @@ async function runDeployment(command, options, network, directory) {
     assert.equal(artifact.metadata.settings.evmVersion, 'prague');
     assert.ok(!artifact.metadata.settings.viaIR, 'Unexpected via-IR compiler setting');
     assert.equal(artifact.metadata.settings.metadata.bytecodeHash, 'none');
-    const nonce = BigInt(await rpc('eth_getTransactionCount', [deployer, 'latest']));
-    assert.equal(BigInt(await rpc('eth_getTransactionCount', [deployer, 'pending'])), nonce, 'Resolve pending deployer transactions first');
-    const predicted = run(['compute-address', deployer, '--nonce', nonce.toString()]).match(/0x[0-9a-fA-F]{40}/)?.[0]?.toLowerCase();
-    assert.ok(predicted);
-    assert.equal(await rpc('eth_getCode', [predicted, 'latest']), '0x', 'Predicted deployment address already has code');
-    const constructorArgs = deploymentConstructorArgs(configuration);
-    const creationCode = artifact.bytecode.object + constructorArgs.slice(2);
-    const estimate = await rpc('eth_estimateGas', [{ from: deployer, data: creationCode, value: '0x0' }]);
-    const gas = deploymentGas(estimate, await rpc('eth_gasPrice'), configuration.maximumFeeWei);
-    validateDeploymentBalance(await rpc('eth_getBalance', [deployer, 'latest']), gas.maximumFeeWei);
-    const sources = {};
-    for (const [source, metadata] of Object.entries(artifact.metadata.sources)) {
-      const filename = path.resolve(project, source);
-      assert.ok(filename.startsWith(project + path.sep), 'Source escapes contract project');
-      const content = fs.readFileSync(filename, 'utf8');
-      assert.equal(hashHex('0x' + Buffer.from(content).toString('hex')), metadata.keccak256, 'Build artifact is stale: ' + source);
-      sources[source] = { content };
-    }
-    const { compilationTarget, ...settings } = artifact.metadata.settings;
-    assert.deepEqual(compilationTarget, { ['src/' + contractName + '.sol']: contractName });
-    const standardInput = { language: 'Solidity', sources,
-      settings: { ...settings, outputSelection: { '*': { '*': ['abi', 'evm.bytecode', 'evm.deployedBytecode', 'metadata'] } } } };
+    const { standardInput, transaction } = await prepareDeploymentTransaction({
+      rpc, configuration, contractName, artifact, deploymentConstructorArgs,
+    });
     const manifest = { network, ...configuration, expectedCollectionImage, ...pins,
       ...(collectionMetadataBase64 === undefined ? {} : {collectionMetadataBase64}),
-      preparedAt: new Date().toISOString(), contractAddress: predicted,
-      nonce: nonce.toString(), constructorArgs, creationCode, ...gas,
+      preparedAt: new Date().toISOString(), ...transaction,
       ...(rendererRelease ? { rendererReleaseSha256: sha256(json(rendererRelease.files)) } : {}),
       artifactSha256: sha256(json(artifact)), standardInputSha256: sha256(json(standardInput)) };
     if (rendererRelease) {
@@ -572,95 +518,20 @@ async function runDeployment(command, options, network, directory) {
     freezeDeploymentInput(path.join(directory, contractName + '.artifact.json'), artifact);
     freezeDeploymentInput(path.join(directory, contractName + '.standard-input.json'), standardInput);
     writeDeploymentFile(manifestPath, json(manifest), 'create');
-    console.log(json({ prepared: true, contractAddress: predicted, nonce: manifest.nonce,
+    console.log(json({ prepared: true, contractAddress: manifest.contractAddress, nonce: manifest.nonce,
       gasEstimate: manifest.gasEstimate, gasLimit: manifest.gasLimit, maximumFeeWei: manifest.maximumFeeWei }));
     return;
   }
 
   assert.equal(manifest.constructorArgs, deploymentConstructorArgs(configuration), 'Constructor configuration changed');
   validateDeploymentFee(manifest, configuration.maximumFeeWei);
-  const predicted = run(['compute-address', deployer, '--nonce', manifest.nonce])
-    .match(/0x[0-9a-fA-F]{40}/)?.[0]?.toLowerCase();
-  assert.equal(manifest.contractAddress, predicted, 'Predicted CREATE address changed');
-  const artifact = JSON.parse(fs.readFileSync(path.join(directory, contractName + '.artifact.json'), 'utf8'));
-  const standardInput = JSON.parse(fs.readFileSync(path.join(directory, contractName + '.standard-input.json'), 'utf8'));
-  assert.equal(sha256(json(artifact)), manifest.artifactSha256, 'Frozen artifact changed');
-  assert.equal(sha256(json(standardInput)), manifest.standardInputSha256, 'Frozen compiler input changed');
+  const { artifact, standardInput } = readDeploymentInputs(directory, contractName, manifest, deployer);
   validateFrozenContract(manifest, artifact, standardInput);
-  assert.equal(manifest.creationCode, artifact.bytecode.object + manifest.constructorArgs.slice(2), 'Creation bytecode changed');
-  const manifestSha256 = sha256(json(manifest));
-
-  if (command === 'sign') {
-    assert.ok(options['--keystore'] && options['--password-file'], 'Signing requires --keystore and --password-file');
-    for (const [source, frozen] of Object.entries(standardInput.sources)) {
-      const filename = path.resolve(project, source);
-      assert.ok(filename.startsWith(project + path.sep), 'Source escapes contract project');
-      assert.equal(fs.readFileSync(filename, 'utf8'), frozen.content, 'Source changed after preparation: ' + source);
-    }
-    const walletArgs = ['--keystore', options['--keystore'], '--password-file', options['--password-file']];
-    assert.equal(run(['wallet', 'address', ...walletArgs]).toLowerCase(), deployer, 'Wrong deployer keystore');
-    for (const block of ['latest', 'pending']) {
-      assert.equal(BigInt(await rpc('eth_getTransactionCount', [deployer, block])).toString(), manifest.nonce, 'Deployer nonce changed; prepare a new release');
-    }
-    const estimate = BigInt(await rpc('eth_estimateGas', [{ from: deployer, data: manifest.creationCode, value: '0x0' }]));
-    assert.ok(estimate <= BigInt(manifest.gasLimit), 'Deployment gas estimate increased; prepare a new release');
-    const [suggestedGasPrice, latestBlock, pendingBlock, latestBalance, pendingBalance] = await Promise.all([
-      rpc('eth_gasPrice'), rpc('eth_getBlockByNumber', ['latest', false]), rpc('eth_getBlockByNumber', ['pending', false]),
-      rpc('eth_getBalance', [deployer, 'latest']), rpc('eth_getBalance', [deployer, 'pending']),
-    ]);
-    validateDeploymentGasPrice(manifest.gasPrice, suggestedGasPrice, latestBlock?.baseFeePerGas, pendingBlock?.baseFeePerGas);
-    for (const balance of [latestBalance, pendingBalance]) {
-      validateDeploymentBalance(balance, BigInt(manifest.gasPrice) * BigInt(manifest.gasLimit));
-    }
-    const raw = run(['mktx', '--legacy', '--chain', String(configuration.chainId), '--nonce', manifest.nonce, '--gas-limit', manifest.gasLimit,
-      '--gas-price', manifest.gasPrice, '--value', '0', ...walletArgs, '--create', manifest.creationCode]);
-    assert.match(raw, /^0x(?:[0-9a-f]{2})+$/i);
-    validateRaw(raw, manifest);
-    const journal = { manifestSha256, transactionHash: hashHex(raw), raw, signedAt: new Date().toISOString() };
-    writeDeploymentFile(journalPath, json(journal), 'create');
-    console.log(json({ signedAndJournaled: true, transactionHash: journal.transactionHash, nonce: manifest.nonce }));
-    return;
-  }
-
-  const journal = JSON.parse(fs.readFileSync(journalPath, 'utf8'));
-  assert.equal(journal.manifestSha256, manifestSha256, 'Manifest changed after signing');
-  assert.equal(hashHex(journal.raw), journal.transactionHash, 'Journaled transaction changed');
-  validateRaw(journal.raw, manifest);
-  if (command === 'broadcast') {
-    const existing = await rpc('eth_getTransactionByHash', [journal.transactionHash]);
-    if (!existing) {
-      for (const block of ['latest', 'pending']) {
-        assert.equal(BigInt(await rpc('eth_getTransactionCount', [deployer, block])).toString(), manifest.nonce, 'Nonce occupied; reconcile before retrying');
-      }
-      journal.broadcastAttemptedAt = new Date().toISOString();
-      writeDeploymentFile(journalPath, json(journal), 'replace');
-      await requireChain();
-      assert.equal(await rpc('eth_sendRawTransaction', [journal.raw]), journal.transactionHash);
-      journal.broadcastAcceptedAt = new Date().toISOString();
-      writeDeploymentFile(journalPath, json(journal), 'replace');
-    }
-    console.log(json({ broadcast: true, transactionHash: journal.transactionHash, contractAddress: manifest.contractAddress }));
-    return;
-  }
-
-  const receipt = await rpc('eth_getTransactionReceipt', [journal.transactionHash]);
-  assert.ok(receipt, 'Transaction is not confirmed yet');
-  assert.equal(receipt.status, '0x1', 'Deployment reverted');
-  assert.equal(receipt.contractAddress?.toLowerCase(), manifest.contractAddress, 'Unexpected deployed address');
-  assert.equal(receipt.from?.toLowerCase(), deployer);
-  assert.equal(receipt.to, null);
-  const latest = await rpc('eth_getBlockByNumber', ['latest', false]);
-  assert.ok(BigInt(latest.number) >= BigInt(receipt.blockNumber) + 2n, 'Wait for three confirmations');
-  const canonical = await rpc('eth_getBlockByNumber', [receipt.blockNumber, false]);
-  assert.equal(canonical.hash, receipt.blockHash, 'Deployment receipt is no longer canonical');
-  const transaction = await rpc('eth_getTransactionByHash', [journal.transactionHash]);
-  assert.equal(transaction.input, manifest.creationCode);
-  assert.equal(transaction.from.toLowerCase(), deployer);
-  assert.equal(transaction.to, null);
-  assert.equal(BigInt(transaction.value), 0n);
-  assert.equal(BigInt(transaction.nonce).toString(), manifest.nonce);
-  assert.equal(BigInt(transaction.chainId), BigInt(configuration.chainId));
-  const code = await rpc('eth_getCode', [manifest.contractAddress, receipt.blockNumber]);
+  const verification = await runDeploymentTransaction(command, {
+    rpc, configuration, manifest, artifact, standardInput, journalPath, options, validateSignedDeployment,
+  });
+  if (command !== 'verify') return;
+  const { journal, receipt, latest, code } = verification;
   assert.ok(matchingRuntime(artifact.deployedBytecode.object, code, artifact.deployedBytecode.immutableReferences ?? {}), 'Deployed runtime mismatch');
   const previousDeployment = Object.hasOwn(manifest, 'expectedCollectionImage') ? undefined
     : JSON.parse(fs.readFileSync(path.join(directory, 'deployment.json'), 'utf8'));
@@ -678,10 +549,7 @@ async function runDeployment(command, options, network, directory) {
     runtimeKeccak256: hashHex(code), artifactSha256: manifest.artifactSha256, standardInputSha256: manifest.standardInputSha256,
     constructorArgs: manifest.constructorArgs, confirmations: Number(BigInt(latest.number) - BigInt(receipt.blockNumber) + 1n),
     verifiedAt: new Date().toISOString(), receipt };
-  writeDeploymentFile(path.join(directory, 'deployment.json'), json(report), 'replace');
-  journal.verifiedAt = report.verifiedAt;
-  writeDeploymentFile(journalPath, json(journal), 'replace');
-  console.log(json(report));
+  recordVerifiedDeployment(directory, journalPath, journal, report);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

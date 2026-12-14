@@ -114,40 +114,6 @@ function stringBytes(value: string): Buffer {
   return Buffer.concat([length, encoded]);
 }
 
-export function decodePreorderAssetAccount(data: Uint8Array): {
-  owner: string;
-  collection: string;
-  name: string;
-  uri: string;
-} | null {
-  if (data.length < 75 || data[0] !== 1 || data[33] !== 2) return null;
-  try {
-    const bytes = Buffer.from(data);
-    let offset = 66;
-    const readString = () => {
-      if (offset + 4 > bytes.length) throw new Error('truncated');
-      const length = bytes.readUInt32LE(offset);
-      offset += 4;
-      if (length > 2048 || offset + length > bytes.length) throw new Error('truncated');
-      const value = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(offset, offset + length));
-      offset += length;
-      return value;
-    };
-    const name = readString();
-    const uri = readString();
-    const sequence = bytes[offset];
-    if (sequence !== 0 && sequence !== 1 || sequence === 1 && offset + 9 > bytes.length) return null;
-    return {
-      owner: new PublicKey(bytes.subarray(1, 33)).toBase58(),
-      collection: new PublicKey(bytes.subarray(34, 66)).toBase58(),
-      name,
-      uri,
-    };
-  } catch {
-    return null;
-  }
-}
-
 function createAssetInstruction(config: PreorderConfig, buyer: PublicKey, asset: PreorderAsset): TransactionInstruction {
   return new TransactionInstruction({
     programId: CORE_PROGRAM,

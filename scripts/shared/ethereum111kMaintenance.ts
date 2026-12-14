@@ -3,7 +3,7 @@ import { createD1MaintenanceRunner } from './d1MaintenanceRunner.ts';
 import { parseEthereum111kControl, ETHEREUM_111K_CONTROL_SQL, type Ethereum111kControl } from '../../shared/ethereum/control.ts';
 import { ETHEREUM_111K_DROP_ID } from '../../shared/ethereum/protocol.ts';
 import { parseDeliveryRecoveryRow } from '../../shared/deliveryRecoveryState.ts';
-import { serializeCommerceCommitExpectations } from '../../cloud/workers/api/src/commerceCommitExpectations.ts';
+import { serializeCommerceCommitExpectations } from '../../shared/commerceCommitExpectations.ts';
 import { COMMERCE_D1_NOW_MS_SQL, safeInteger, sqlString, type CommerceAuthorityQuery, type CommerceD1Row } from './commerceD1Maintenance.ts';
 
 export function createEthereum111kMaintenanceRunner(

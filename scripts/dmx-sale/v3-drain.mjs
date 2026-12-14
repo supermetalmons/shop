@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {keccak256, parseEventLogs} from 'viem';
 import release from '../../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 'json'};
-import {dmxAllocationOrderId} from '../../cloud/workers/api/src/dmxStripeAllocation.ts';
+import {dmxAllocationOrderId} from '../../shared/ethereum/dmxStripeAllocation.ts';
 import {mainnetSaleRevokedAtMs} from '../../shared/ethereum/dmxMainnetClaimFence.ts';
 import {DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, isDmxStripeSessionId} from '../../shared/ethereum/dmxStripe.ts';
 import {createD1MaintenanceRunner} from '../shared/d1MaintenanceRunner.ts';

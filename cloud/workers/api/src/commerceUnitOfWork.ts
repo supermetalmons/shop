@@ -64,7 +64,7 @@ import {
   serializeCommerceCommitExpectations,
   type DocumentExpectation,
   type SerializedCommerceCommitExpectations,
-} from './commerceCommitExpectations.js';
+} from '../../../../shared/commerceCommitExpectations.js';
 
 type PendingDocument = StoredDocument | null;
 

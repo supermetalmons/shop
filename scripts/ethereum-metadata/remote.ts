@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
-import { MAX_REVEAL_METADATA_BYTES } from '../../cloud/workers/api/src/ethereumRevealAttributes.ts';
+import { MAX_REVEAL_METADATA_BYTES } from '../../shared/ethereum/reveal.ts';
 import {
   fileSha256, metadataCounts, metadataIdentities, metadataObjects, readMetadataManifest, sha256,
 } from './catalog.ts';

@@ -2,7 +2,7 @@ import { mockMethod } from '../helpers/mockMethod.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { MAX_REVEAL_METADATA_BYTES } from '../../cloud/workers/api/src/ethereumRevealAttributes.ts';
+import { MAX_REVEAL_METADATA_BYTES } from '../../shared/ethereum/reveal.ts';
 import { createCleanupStorage, deleteCleanupPrefix, inventoryCleanupPrefix, validateCleanupObject,
   type CleanupObject, type CleanupStorage, type MetadataCleanupPolicy } from '../../scripts/shared/ethereum111kCleanupStorage.ts';
 

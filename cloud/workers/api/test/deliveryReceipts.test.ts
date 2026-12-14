@@ -23,7 +23,7 @@ import {
   BOX_MINTER_CONFIG_ACCOUNT_SIZE_DROP_SEED,
   BOX_MINTER_CONFIG_DISCRIMINATOR,
 } from '../../../../shared/boxMinterConfigCodec.ts';
-import { IRL_CLAIM_CODE_DIGITS } from '../src/claimCodes.ts';
+import { IRL_CLAIM_CODE_DIGITS } from '../../../../shared/claimCodes.ts';
 import { readCommerceRecord, requireCommerceKey } from '../src/commerceTransactions.ts';
 import {
   persistPendingReceiptSubmission,

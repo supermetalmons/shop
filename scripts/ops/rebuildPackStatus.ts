@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url';
 import { normalizeDropId, requireApiDrop } from '../../cloud/workers/api/src/dropConfig.ts';
-import { IRL_CLAIM_CODE_NAMESPACE } from '../../cloud/workers/api/src/claimCodes.ts';
+import { IRL_CLAIM_CODE_NAMESPACE } from '../../shared/claimCodes.ts';
 import {
   ADMIN_IRL_REDEEM_DELIVERY_ORDER_SOURCE,
   STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE,

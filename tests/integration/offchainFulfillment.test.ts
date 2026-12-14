@@ -86,7 +86,7 @@ import {
 import type { StripeCheckoutCommerceContext } from '../../cloud/workers/api/src/stripeCheckout/commerce.ts';
 import { StripeCheckoutFulfillmentError } from '../../cloud/workers/api/src/stripeCheckout/errors.ts';
 import { stripeClientForKey } from '../../cloud/workers/api/src/stripeCheckout/provider.ts';
-import { IRL_CLAIM_CODE_DIGITS, normalizeIrlClaimCode } from '../../cloud/workers/api/src/claimCodes.ts';
+import { IRL_CLAIM_CODE_DIGITS, normalizeIrlClaimCode } from '../../shared/claimCodes.ts';
 import {
   IX_BUBBLEGUM_BURN_V2,
   IX_BUBBLEGUM_TRANSFER_V2,

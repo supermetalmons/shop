@@ -46,6 +46,16 @@ test('provider verification checks canonical snapshots and accepts unordered bat
   assert.equal(JSON.stringify(report).includes('secret'), false);
 });
 
+test('provider verification preserves the API error for an unsafe head block number', async () => {
+  const fetch = provider(false, (response, request) =>
+    !Array.isArray(request) && request.method === 'eth_getBlockByNumber'
+      ? { ...response, result: { hash: blockHash, number: '0x20000000000000' } } : response);
+  await assert.rejects(
+    verifyQuickNodeProvider({ contract, transactionHash, deploymentBlock: 50, endpoint: 'https://fixture.quiknode.pro/', fetch }),
+    { name: 'EthereumApiError', code: 'unavailable', message: 'Invalid Ethereum number.' },
+  );
+});
+
 for (const words of [12, 14, 15]) test(`provider verification accepts supported ${words}-word statistics`, async () => {
   const statistics = encodeAbi(statsTypes.slice(0, words), statsValues.slice(0, words));
   const report = await verifyQuickNodeProvider({ contract, transactionHash, deploymentBlock: 50,

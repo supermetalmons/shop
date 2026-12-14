@@ -1,5 +1,5 @@
-import type { DeliveryRecoveryRecord } from '../../../../shared/deliveryRecoveryState.js';
-import type { NotificationOutboxFamily, NotificationOutboxRecord } from '../../../../shared/notificationOutbox.js';
+import type { DeliveryRecoveryRecord } from './deliveryRecoveryState.js';
+import type { NotificationOutboxFamily, NotificationOutboxRecord } from './notificationOutbox.js';
 
 export type DocumentExpectation = Readonly<{
   path: string;

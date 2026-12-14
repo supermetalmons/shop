@@ -1,4 +1,4 @@
-import { EthereumApiError } from './ethereumError.js';
+import { EthereumApiError } from './apiError.ts';
 
 export type EthereumRpcEnvelope = { jsonrpc: '2.0'; id: number; result?: unknown; error?: unknown };
 

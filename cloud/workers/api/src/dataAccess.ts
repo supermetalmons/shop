@@ -1,14 +1,6 @@
-export type ApiErrorCode =
-  | 'invalid-argument'
-  | 'unauthenticated'
-  | 'permission-denied'
-  | 'not-found'
-  | 'aborted'
-  | 'failed-precondition'
-  | 'resource-exhausted'
-  | 'deadline-exceeded'
-  | 'unavailable'
-  | 'internal';
+import type { ApiErrorCode } from '../../../../shared/apiErrorCode.js';
+
+export type { ApiErrorCode };
 
 export class ProfileReadError extends Error {
   constructor(

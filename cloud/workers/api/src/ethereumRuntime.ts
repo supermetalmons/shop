@@ -4,13 +4,13 @@ import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
 import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_RELICS, ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
 import { EthereumApiError } from './ethereumError.js';
 import { isRecord } from './dataAccess.js';
-import { rpcInteger } from './ethereumRpcValue.js';
+import { rpcInteger } from '../../../../shared/ethereum/rpcValue.js';
 import { mapWithConcurrency } from './mapWithConcurrency.js';
 import { createEthereumProviderAttempt, ethereumProviderBudget, withEthereumProvider, type EthereumProviderAttempt, type EthereumProviderEnvironment } from './ethereumProvider.js';
 import type { EthereumPublicReadCacheBinding, EthereumPublicReadCacheScope } from './ethereumPublicReadCache.js';
 import type { ProviderBudgetClient, ProviderLane } from './ethereumProviderBudget.js';
 
-export { rpcInteger } from './ethereumRpcValue.js';
+export { rpcInteger } from '../../../../shared/ethereum/rpcValue.js';
 
 const CONTRACT_READ_BATCH_SIZE = 4;
 const CONTRACT_READ_CONCURRENCY = 2;

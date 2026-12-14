@@ -5,8 +5,8 @@ import { validateRevealAssetCatalog } from '../../shared/ethereum/revealAssetCat
 import descriptor from '../../shared/ethereum/revealCatalog.json';
 import catalog from '../ethereum-metadata/reveal-assets/111k_devnet/manifest.json';
 import { loadMetadataTemplates, sha256 } from '../ethereum-metadata/catalog.ts';
-import { cancelResponseBody, readBoundedResponseBytes } from '../../cloud/workers/api/src/boundedResponse.ts';
-import { MAX_REVEAL_METADATA_BYTES } from '../../cloud/workers/api/src/ethereumRevealAttributes.ts';
+import { cancelResponseBody, readBoundedResponseBytes } from '../../shared/boundedResponse.ts';
+import { MAX_REVEAL_METADATA_BYTES } from '../../shared/ethereum/reveal.ts';
 
 type Scope = { chainId: number; metadataBaseUri: string };
 type Options = { fetch?: typeof fetch; wait?: (ms: number) => Promise<void>; onVerified?: (file: string) => Promise<void> };

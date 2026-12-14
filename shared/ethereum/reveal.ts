@@ -3,6 +3,7 @@ export const ETHEREUM_REVEAL_PATHS = {
   tokens: '/ethereum/111k/reveal/tokens',
 } as const;
 
+export const MAX_REVEAL_METADATA_BYTES = 512 * 1024;
 export const ETHEREUM_REVEAL_MAX_TOKEN_IDS = 500;
 export const ETHEREUM_REVEAL_RETRY_MS = 2_000;
 

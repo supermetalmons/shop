@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { cancelResponseBody, readBoundedResponseBytes } from '../../cloud/workers/api/src/boundedResponse.ts';
+import { cancelResponseBody, readBoundedResponseBytes } from '../../shared/boundedResponse.ts';
 import { ETHEREUM_REVEAL_DEPLOYMENT_ID, ETHEREUM_REVEAL_DEPLOYMENTS_SQL,
   parseEthereumRevealDeployment } from '../../shared/ethereum/revealDeployment.ts';
 import { parseRelicImagePatch, parseRelicImagesScope, RELIC_IMAGE_TOKEN_IDS, relicImageSha256,

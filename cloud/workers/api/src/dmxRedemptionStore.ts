@@ -1,7 +1,5 @@
 import type { DmxSaleChainId } from '../../../../shared/ethereum/dmxSale.js';
-import { DMX_REDEMPTION_MAX_ITEMS, type DmxRedemptionProof } from '../../../../shared/ethereum/dmxRedemption.js';
-import { isTarotTokenId } from '../../../../shared/ethereum/tarotCard.js';
-import { EthereumApiError } from './ethereumError.js';
+import { decodeDmxRedemptionTokenIds, type DmxRedemptionProof } from '../../../../shared/ethereum/dmxRedemption.js';
 
 export type DmxRedemptionRow = {
   chain_id: DmxSaleChainId; contract_address: string; order_id: number; request_id: string; wallet: string;
@@ -12,13 +10,7 @@ export type DmxRedemptionRow = {
 };
 
 export function dmxRedemptionTokenIds(row: Pick<DmxRedemptionRow, 'token_ids_json'>): string[] {
-  const ids: unknown = JSON.parse(row.token_ids_json);
-  if (!Array.isArray(ids) || !ids.length || ids.length > DMX_REDEMPTION_MAX_ITEMS ||
-    ids.some(id => typeof id !== 'string' || !/^[1-9][0-9]{0,2}$/.test(id) || !isTarotTokenId(Number(id))) ||
-    new Set(ids).size !== ids.length || JSON.stringify(ids) !== row.token_ids_json) {
-    throw new EthereumApiError('unavailable', 'Stored DMX redemption is invalid.');
-  }
-  return ids;
+  return decodeDmxRedemptionTokenIds(row.token_ids_json);
 }
 
 export function findDmxRedemption(db: D1Database, chainId: DmxSaleChainId, collection: string, orderId: number) {

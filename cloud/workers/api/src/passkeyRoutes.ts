@@ -34,12 +34,44 @@ const authentication = z.object({ challengeId: id, response: publicCredential.ex
     .transform(({ userHandle, ...assertion }) => ({ ...assertion, ...(userHandle ? { userHandle } : {}) })),
 }) }).strict();
 
-const actions = ['register/options', 'register/verify', 'login/options', 'login/verify', 'session', 'logout',
-  'wallet/provision', 'claim', 'claim/submit', 'claim/status', 'inventory', 'transfer/open', 'transfer/prepare', 'transfer/submit', 'transfer/status'] as const;
-type Action = typeof actions[number];
+type PasskeyPolicy = Readonly<{
+  rateLimit: 'read' | 'write';
+  networkSource: 'chainId' | 'testnet';
+  requiresSponsor: boolean;
+  commerceMutation: boolean;
+  claimIntake: 'none' | 'opt-in' | 'always';
+}>;
 
-export function passkeyClaimIntake(request: Request) {
-  return (new URL(request.url).pathname.endsWith('/passkeys/claim/submit') || request.headers.get('X-Mons-Claim-Intake') === '1') ? { claimAccepted: false, requestNotDispatched: true } : undefined;
+const walletRead = {
+  rateLimit: 'read', networkSource: 'chainId', requiresSponsor: false, commerceMutation: false, claimIntake: 'none',
+} as const;
+const walletWrite = { ...walletRead, rateLimit: 'write' } as const;
+const sponsored = { ...walletWrite, requiresSponsor: true } as const;
+const nfcRequest = { ...sponsored, networkSource: 'testnet' } as const;
+
+const policies = {
+  'register/options': nfcRequest,
+  'register/verify': sponsored,
+  'login/options': walletWrite,
+  'login/verify': walletWrite,
+  session: walletRead,
+  logout: walletWrite,
+  'wallet/provision': sponsored,
+  claim: { ...nfcRequest, commerceMutation: true, claimIntake: 'opt-in' },
+  'claim/submit': { ...nfcRequest, commerceMutation: true, claimIntake: 'always' },
+  'claim/status': walletRead,
+  inventory: walletRead,
+  'transfer/open': walletRead,
+  'transfer/prepare': sponsored,
+  'transfer/submit': { ...walletWrite, commerceMutation: true },
+  'transfer/status': { ...walletRead, commerceMutation: true },
+} satisfies Record<string, PasskeyPolicy>;
+type Action = keyof typeof policies;
+
+function claimIntake(request: Request, mode: PasskeyPolicy['claimIntake']) {
+  if (mode === 'always' || (mode === 'opt-in' && request.headers.get('X-Mons-Claim-Intake') === '1')) {
+    return { claimAccepted: false, requestNotDispatched: true };
+  }
 }
 
 function requirePinnedCollection(expected: string, active: string | null) {
@@ -50,8 +82,9 @@ function requirePinnedCollection(expected: string, active: string | null) {
   }
 }
 
-export async function handlePasskeyRequest({ request, env, dependencies, metrics, defer }: WorkerRouteContext, action: Action) {
-  let intake = action === 'claim' || action === 'claim/submit' ? passkeyClaimIntake(request) : undefined;
+export async function handlePasskeyRequest({ request, env, dependencies, metrics, defer }: WorkerRouteContext, action: Action): Promise<Response> {
+  const policy = policies[action];
+  let intake = claimIntake(request, policy.claimIntake);
   try {
     if (request.method !== 'POST') return jsonResponse({ ok: false, error: { code: 'invalid-argument', message: 'Method not allowed.', details: intake } },
       405, { headers: { Allow: 'POST' } });
@@ -60,16 +93,14 @@ export async function handlePasskeyRequest({ request, env, dependencies, metrics
     }
     const ip = request.headers.get('CF-Connecting-IP');
     if (!ip || !isIP(ip)) throw new EthereumApiError('unavailable', 'Passkey service is unavailable.');
-    const readOnly = action === 'claim/status' || action === 'transfer/status' || action === 'inventory' || action === 'transfer/open' || action === 'session';
-    const limiter = readOnly ? env.TAROT_CONFIRM_IP_RATE_LIMITER : env.TAROT_ACCESS_IP_RATE_LIMITER;
-    if (!(await limiter.limit({ key: await sha256Hex(`passkeys:${readOnly ? 'read' : 'write'}:${ip.toLowerCase()}`) })).success) {
+    const limiter = policy.rateLimit === 'read' ? env.TAROT_CONFIRM_IP_RATE_LIMITER : env.TAROT_ACCESS_IP_RATE_LIMITER;
+    if (!(await limiter.limit({ key: await sha256Hex(`passkeys:${policy.rateLimit}:${ip.toLowerCase()}`) })).success) {
       throw new EthereumApiError('resource-exhausted', 'Too many requests. Try again later.');
     }
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
     const {chainId: selectedChain, ...payload} = await readEthereumBody(request, signal, z.object({chainId:chain.optional()}).passthrough());
-    const claiming = action === 'register/options' || action === 'claim' || action === 'claim/submit';
-    const chainId = claiming ? payload.testnet === false ? 1 : 11155111 : selectedChain ?? 11155111;
-    if (claiming && selectedChain !== undefined && selectedChain !== chainId) {
+    const chainId = policy.networkSource === 'testnet' ? payload.testnet === false ? 1 : 11155111 : selectedChain ?? 11155111;
+    if (selectedChain !== undefined && selectedChain !== chainId) {
       throw new EthereumApiError('invalid-argument', 'The claim network does not match the selected wallet.');
     }
     const body = async <T>(schema: z.ZodType<T>): Promise<T> => {
@@ -77,7 +108,7 @@ export async function handlePasskeyRequest({ request, env, dependencies, metrics
       if (!parsed.success) throw new EthereumApiError('invalid-argument', 'Invalid Ethereum request.');
       return parsed.data;
     };
-    if (['register/options','register/verify','wallet/provision','claim','claim/submit','transfer/prepare'].includes(action)) {
+    if (policy.requiresSponsor) {
       requirePasskeysEnabled(env, chainId);
       if (!env.PASSKEY_SAFE_SPONSOR) throw new EthereumApiError('unavailable', 'Passkey wallets are temporarily unavailable.');
     }
@@ -182,7 +213,13 @@ export async function handlePasskeyRequest({ request, env, dependencies, metrics
   }
 }
 
-export const passkeyRoutes = actions.map(action => exactRoute('/passkeys/' + action, {
-  commerceMutation: action === 'claim' || action === 'claim/submit' || action === 'transfer/submit' || action === 'transfer/status', cors: 'none',
-  profileOriginGate: false, staff: 'skip', unexpectedError: 'profile',
-}, async context => ({ response: await handlePasskeyRequest(context, action) })));
+export const passkeyRoutes = (Object.keys(policies) as Action[]).map(action => {
+  const policy = policies[action];
+  return exactRoute('/passkeys/' + action, {
+    commerceMutation: policy.commerceMutation, cors: 'none', profileOriginGate: false, staff: 'skip', unexpectedError: 'profile',
+    commerceMaintenanceError: policy.claimIntake === 'none' ? undefined : request => {
+      const details = claimIntake(request, policy.claimIntake);
+      return details && { code: 'unavailable', message: 'NFC claiming is temporarily unavailable.', details };
+    },
+  }, async context => ({ response: await handlePasskeyRequest(context, action) }));
+});

@@ -371,12 +371,9 @@ async function loadModules() {
     tsImport('./shared/deploymentRegistry.ts', import.meta.url) as Promise<typeof import('./shared/deploymentRegistry.ts')>,
     tsImport('./shared/miNoteDropManifest.ts', import.meta.url) as Promise<typeof import('./shared/miNoteDropManifest.ts')>,
     tsImport('../src/lib/boxMinter.ts', import.meta.url) as Promise<typeof import('../src/lib/boxMinter.ts')>,
-    tsImport('../cloud/workers/api/src/preorderTransaction.ts', import.meta.url) as Promise<typeof import('../cloud/workers/api/src/preorderTransaction.ts')>,
+    tsImport('../shared/preorderAssetAccount.ts', import.meta.url) as Promise<typeof import('../shared/preorderAssetAccount.ts')>,
     tsImport('../shared/deploymentProjection.ts', import.meta.url) as Promise<typeof import('../shared/deploymentProjection.ts')>,
-    tsImport('../cloud/workers/api/src/deliveryReceiptOnchain.ts', import.meta.url) as Promise<{
-      mintReceiptsInstruction: (args: object) => TransactionInstruction;
-      closeDeliveryInstruction: (args: object) => TransactionInstruction;
-    }>,
+    tsImport('../cloud/workers/api/src/deliveryReceiptOnchain.ts', import.meta.url) as Promise<typeof import('../cloud/workers/api/src/deliveryReceiptOnchain.ts')>,
     tsImport('./shared/commerceD1Maintenance.ts', import.meta.url) as Promise<typeof import('./shared/commerceD1Maintenance.ts')>,
     tsImport('../shared/preorderAssetIdentity.ts', import.meta.url) as Promise<typeof import('../shared/preorderAssetIdentity.ts')>,
   ]);
@@ -731,7 +728,7 @@ async function runMiNoteDevnetSmokeLocked(options: MiNoteDevnetSmokeOptions, run
       }
       if (await connection.getAccountInfo(pending, 'finalized')) throw new Error('Smoke reveal left its pending account open.');
       const runtime = {
-        config: { ...projected, deliveryLookupTable: drop.deliveryLookupTable }, dropId: DROP_ID, cluster: 'devnet',
+        config: { ...projected, deliveryLookupTable: drop.deliveryLookupTable }, dropId: DROP_ID, cluster: 'devnet' as const,
         boxMinterProgramId: new PublicKey(PROGRAM), boxMinterConfigPda: operations.pubkey, collectionMint: new PublicKey(COLLECTION),
         receiptsMerkleTree: new PublicKey(drop.receiptsMerkleTree), itemsPerBox: 2, maxSupply: 704, maxDudeId: 1430,
       };

@@ -12,11 +12,11 @@ import {
   type Connection,
   type VersionedTransactionResponse,
 } from '@solana/web3.js';
+import { decodePreorderAssetAccount } from '../../../../shared/preorderAssetAccount.ts';
 import { getPreorderConfig, PREORDER_PAYMENT_RECIPIENTS } from '../../../../shared/preorders.ts';
 import { MPL_CORE_PROGRAM_ADDRESS } from '../../../../shared/solanaProgramAddresses.ts';
 import {
   authorizePreorderTransaction,
-  decodePreorderAssetAccount,
   isPreorderBlockhashValid,
   preparePreorderTransaction,
   probePreorderTransaction,
@@ -530,6 +530,14 @@ test('Core asset decoding verifies structure while retaining current owner and c
   assert.deepEqual(decodePreorderAssetAccount(bytes), {
     owner: BUYER.publicKey.toBase58(), collection: CONFIG.collection, name: name.toString(), uri: uri.toString(),
   });
+  const offset = new Uint8Array(bytes.length + 9);
+  offset.set(bytes, 1);
+  const sequenced = offset.subarray(1);
+  sequenced[bytes.length - 1] = 1;
+  assert.deepEqual(decodePreorderAssetAccount(sequenced), decodePreorderAssetAccount(bytes));
+  assert.equal(decodePreorderAssetAccount(sequenced.subarray(0, -1)), null);
+  sequenced[70] = 0xff;
+  assert.equal(decodePreorderAssetAccount(sequenced), null);
   for (let length = 0; length < bytes.length; length += 1) {
     assert.equal(decodePreorderAssetAccount(bytes.subarray(0, length)), null);
   }

@@ -582,15 +582,18 @@ for (const [conflict, nonces] of [
   });
 }
 
-for (const mismatch of ['wallet behind', 'different hash', 'receipt ahead']) test(`V3 blocks a higher price on inconsistent blocks (${mismatch})`, async t => {
+for (const mismatch of ['wallet behind', 'different hash', 'receipt ahead', 'receipt on another fork']) test(`V3 blocks a higher price on inconsistent blocks (${mismatch})`, async t => {
   const {quote, row} = pendingDiscount();
   quote.allowance = 2;
   quote.offers.pop();
   if (mismatch === 'wallet behind') quote.blockNumber = 31;
   if (mismatch === 'different hash') quote.blockHash = '0x' + 'a'.repeat(64);
-  const saved = mismatch === 'receipt ahead' ? {blockNumber: 31, blockHash: '0x' + 'a'.repeat(64), cardIds: [23]} : {};
+  const saved = mismatch === 'receipt ahead' || mismatch === 'receipt on another fork' ? {
+    blockNumber: mismatch === 'receipt ahead' ? 31 : 30, blockHash: '0x' + 'a'.repeat(64), cardIds: [23],
+    settled: mismatch === 'receipt on another fork',
+  } : {};
   saveDmxPurchase(mainnetScope, row.hash, {...row, ...saved});
-  const tx = mismatch === 'receipt ahead' ? null : {hash: row.hash, chainId: '0x1', from: buyer, to: controller,
+  const tx = saved.blockNumber !== undefined ? null : {hash: row.hash, chainId: '0x1', from: buyer, to: controller,
     input: row.transaction.data, value: row.transaction.value, nonce: '0x1', blockNumber: null, blockHash: null};
   const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote, tx, missingBlock: '0x1f'});
   await view.findByText(/1 pending/);

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { checkCommerceReadiness } from '../scripts/ops/checkCommerceReadiness.ts';
-import { COMMERCE_STORAGE_CONTROLS } from '../scripts/shared/commerceStateControl.ts';
-import { inventoryDropConfigs } from '../scripts/shared/dudeInventoryMaintenance.ts';
-import { readCommerceMigrations } from '../scripts/shared/commerceMigrationReplay.ts';
-import { sequentialD1QueryBatch } from '../scripts/shared/commerceD1Audit.ts';
-import { getPreorderConfig } from '../shared/preorders.ts';
-import { commerceTestLease, commerceTestNow, commerceTestQuery, createCurrentCommerceDatabase } from './helpers/commerceDatabase.ts';
+import { checkCommerceReadiness } from '../../scripts/ops/checkCommerceReadiness.ts';
+import { COMMERCE_STORAGE_CONTROLS } from '../../scripts/shared/commerceStateControl.ts';
+import { inventoryDropConfigs } from '../../scripts/shared/dudeInventoryMaintenance.ts';
+import { readCommerceMigrations } from '../../scripts/shared/commerceMigrationReplay.ts';
+import { sequentialD1QueryBatch } from '../../scripts/shared/commerceD1Audit.ts';
+import { getPreorderConfig } from '../../shared/preorders.ts';
+import { commerceTestLease, commerceTestNow, commerceTestQuery, createCurrentCommerceDatabase } from '../helpers/commerceDatabase.ts';
 
 const generation = '00000000-0000-4000-8000-000000001099';
 

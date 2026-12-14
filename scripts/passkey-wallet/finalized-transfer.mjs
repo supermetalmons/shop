@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { decodeFunctionData, encodeEventTopics, encodeFunctionData, parseAbi, parseAbiItem, toHex, zeroAddress } from 'viem';
 import { passkeySafeAbi, passkeySafeTransfer } from '../../shared/passkeySafe.ts';
 import { isTarotClaimToInput } from '../../shared/ethereum/tarot.ts';
-import { raceWithSignal } from '../../cloud/workers/api/src/boundedRequest.ts';
+import { raceWithSignal } from '../../shared/raceWithSignal.ts';
 import { canonicalAttempt } from '../dmx-sale/releaseRecovery.mjs';
 
 const transferEvent = parseAbiItem('event Transfer(address indexed from,address indexed to,uint256 indexed tokenId)');
