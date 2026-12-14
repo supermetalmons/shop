@@ -4,7 +4,8 @@ import { formatEtherAmount } from '../../shared/ethereum/protocol';
 import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
 import { dmxSavedUnitPrice } from './dmxSale';
 import type { DmxRecoveryAction, DmxRecoveryConfirmation, dmxRecoveryRequest } from './dmxPurchaseRecovery';
-import { paymentRef, txHash } from './dmxPurchaseJournal';
+import { paymentRef } from './dmxPurchaseJournal';
+import { validHash as txHash } from './dmxSubmissionAnchor';
 import { ethereumChainId, ethereumWalletError } from './wallet';
 
 type RecoveryRequest = ReturnType<typeof dmxRecoveryRequest>;

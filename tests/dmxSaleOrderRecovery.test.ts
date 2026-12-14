@@ -880,6 +880,107 @@ test('a mismatch between the saved unit price and original wallet value keeps th
   assert.equal(state.sends, 1);
 });
 
+test('recovery rejects invalid nonce floors and preserves a valid 16-digit floor across reloads', async () => {
+  const {recover, state} = await fixture(1);
+  saveDmxPurchase(scope, originalHash, null);
+  const key = 'ethereum111k:' + scope + ':purchase:wallet-intent';
+  const intent = {...active(), nonceFloor: '0x0000000000000004'};
+  for (const nonceFloor of ['0x10000000000000000', '0x00010000000000000000', '0x0000000000000000g', '0x', null, 4]) {
+    const damaged = {...intent, nonceFloor};
+    window.localStorage.setItem(key, JSON.stringify(damaged));
+    assert.throws(() => dmxRecoveryRequest(scope, buyer), /wallet request is unreadable/);
+    assert.deepEqual(active(), damaged);
+    assert.deepEqual(dmxPurchases(scope), []);
+  }
+
+  window.localStorage.setItem(key, JSON.stringify(intent));
+  state.directCurrent = state.pendingCurrent = true;
+  assert.equal(await recover(currentHash), 'tracking');
+  assert.equal(active(), null);
+  const [purchase] = dmxPurchases(scope);
+  assert.equal(purchase.requestId, intent.id);
+  assert.equal(purchase.submissionNonceFloor, intent.nonceFloor);
+  assert.equal(state.sends, 1);
+});
+
+test('legacy padded nonce floors open recovery without changing storage or weakening the nonce check', async () => {
+  const {recover, state} = await fixture(1);
+  saveDmxPurchase(scope, originalHash, null);
+  const key = 'ethereum111k:' + scope + ':purchase:wallet-intent';
+  const legacy = active();
+  delete legacy.firstBlockHash;
+  state.directCurrent = state.pendingCurrent = true;
+  for (const floor of ['0', 'ffffffffffffffff', '5', '4']) {
+    const stored = {...legacy, nonceFloor: '0x' + floor.padStart(64, '0')};
+    window.localStorage.setItem(key, JSON.stringify(stored));
+    assert.equal(dmxRecoveryRequest(scope, buyer).intent.nonceFloor, '0x' + floor);
+    if (floor === '5') await assert.rejects(recover(currentHash), /does not match/);
+    assert.deepEqual(active(), stored);
+  }
+  assert.equal(await recover(currentHash), 'tracking');
+  assert.equal(active(), null);
+  const [purchase] = dmxPurchases(scope);
+  assert.equal(purchase.requestId, legacy.id);
+  assert.equal(purchase.submissionNonceFloor, '0x4');
+  assert.equal(state.sends, 1);
+});
+
+test('existing purchases with padded nonce floors remain visible without rewriting the journal', async () => {
+  await fixture(1);
+  const key = 'ethereum111k:' + scope + ':purchase:' + originalHash;
+  const stored = {...readDmxPurchase(scope, originalHash), submissionNonceFloor: '0x00000000000000004'};
+  window.localStorage.setItem(key, JSON.stringify(stored));
+  assert.equal(dmxPurchases(scope)[0]?.submissionNonceFloor, '0x4');
+  assert.equal(window.localStorage.getItem(key), JSON.stringify(stored));
+  for (const submissionNonceFloor of ['0x010000000000000000', null, 4]) {
+    window.localStorage.setItem(key, JSON.stringify({...stored, submissionNonceFloor}));
+    assert.equal(dmxPurchases(scope).length, 0);
+  }
+});
+
+test('an oversized nonce cannot distinguish an unresolved earlier purchase from the current payment', async () => {
+  const {recover, state, provider} = await fixture(2);
+  state.directCurrent = state.pendingCurrent = true;
+  const intent = active();
+  const rpc = provider.request;
+  provider.request = async args => {
+    if (args.method === 'eth_getTransactionByHash' && Array.isArray(args.params) && args.params[0] === originalHash) {
+      return {...dmxBuy(config, 2), chainId: '0xaa36a7', hash: originalHash, from: buyer, nonce: '0x10000000000000000'};
+    }
+    return rpc(args);
+  };
+  await assert.rejects(recover(currentHash), /invalid DMX purchase/i);
+  assert.deepEqual(active(), intent);
+  assert.deepEqual(dmxPurchases(scope).map(row => row.hash), [originalHash]);
+});
+
+test('pending and mined lookups cannot overwrite a saved nonce for the same hash', async () => {
+  const {provider, state} = await fixture(1);
+  const purchase = {...readDmxPurchase(scope, originalHash)!, hash: earlierHash, nonce: '0x2'};
+  state.directEarlier = true;
+  const rpc = provider.request;
+  for (const pending of [true, false]) {
+    provider.request = args => pending && args.method === 'eth_getTransactionReceipt' ? Promise.resolve(null) : rpc(args);
+    await assert.rejects(dmxPurchaseReceipt(provider, config, buyer, purchase), /invalid DMX purchase/i);
+  }
+});
+
+test('a malformed pending transaction cannot replace the saved request with an unreadable purchase', async () => {
+  const {recover, state, provider} = await fixture(1);
+  saveDmxPurchase(scope, originalHash, null);
+  state.directCurrent = state.pendingCurrent = true;
+  const intent = active();
+  const rpc = provider.request;
+  provider.request = async args => {
+    const result = await rpc(args);
+    return args.method === 'eth_getTransactionByHash' ? {...(result as object), nonce: '0x10000000000000000'} : result;
+  };
+  await assert.rejects(recover(currentHash), /invalid DMX purchase/i);
+  assert.deepEqual(active(), intent);
+  assert.equal(window.localStorage.getItem('ethereum111k:' + scope + ':purchase:' + currentHash), null);
+  assert.equal(state.sends, 1);
+});
+
 test('stale recovery cannot clear an updated request or submit a fresh purchase', async () => {
   const {state, provider} = await fixture(1);
   const {intent} = dmxRecoveryRequest(scope, buyer);

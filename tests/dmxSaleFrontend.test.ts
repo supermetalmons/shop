@@ -633,6 +633,33 @@ test('receipt polling checks recent purchases each tick and rechecks an old unre
   } finally { delayed.resolve(null); poll.close(); }
 });
 
+test('receipt polling reports a malformed pending nonce and still settles the next purchase', async () => {
+  const older = { ...purchase, hash: '0x' + '6'.repeat(64), submittedAt: Date.now() - 1000 };
+  saveDmxPurchase(scope, older.hash, older);
+  saveDmxPurchase(scope, hash, { ...purchase, submittedAt: Date.now() });
+  const reads: string[] = [];
+  const poll = mountReceiptPoll(async id => {
+    reads.push(id);
+    return id === hash ? receipt : null;
+  });
+  const request = poll.provider.request;
+  poll.provider.request = async args => {
+    if (args.method === 'eth_getTransactionByHash' && Array.isArray(args.params) && args.params[0] === older.hash) {
+      return { ...dmxBuy(config, older.quantity), chainId: '0xaa36a7', hash: older.hash, from: buyer, nonce: '0x10000000000000000' };
+    }
+    return request(args);
+  };
+  try {
+    await waitFor(() => assert.equal(poll.queryClient.getQueryState(receiptKey)?.status, 'error'), { timeout: 4_000 });
+    assert.match(poll.queryClient.getQueryState(receiptKey)?.error?.message ?? '', /invalid DMX purchase/i);
+    assert.deepEqual(reads, [older.hash, hash, older.hash]);
+    const [latest, pending] = dmxPurchases(scope);
+    assert.deepEqual(pending, older);
+    assert.equal(latest.settled, true);
+    assert.deepEqual(latest.cardIds, cardIds);
+  } finally { poll.close(); }
+});
+
 for (const { name, before, after } of pollingConflicts) {
   test(`a late receipt cannot overwrite ${name}`, async () => {
     const delayed = Promise.withResolvers<unknown>();
@@ -1211,7 +1238,7 @@ test('an interrupted earlier payment correction can be removed without reopening
   } finally { view.unmount(); queryClient.clear(); }
 });
 
-test('sold-out checkout recovers a hashless request and prefills a saved wallet hash', async () => {
+test('sold-out checkout recovers a hashless request and prefills a legacy request with a padded nonce floor', async () => {
   const storage = await import('../src/ethereum/state.ts');
   const { act } = await import('@testing-library/react');
   const { view, queryClient } = soldOutRecoveryPage();
@@ -1232,14 +1259,15 @@ test('sold-out checkout recovers a hashless request and prefills a saved wallet 
     await waitFor(() => assert.equal(readDmxIntent(scope), null));
     assert.equal(dmxPurchases(scope).length, 0);
     await waitFor(() => assert.equal(view.queryByRole('button', { name: /Check previous mint/i }), null));
-    await act(async () => { storage.writeEthereumStorage(scope + ':purchase:wallet-intent',
-      { id: crypto.randomUUID(), firstBlock: 30, nonceFloor: '0x0', quantity: 2, submittedAt: Date.now(), walletHash: hash }, true); });
+    const legacy = { id: crypto.randomUUID(), firstBlock: 30, nonceFloor: '0x00000000000000004',
+      quantity: 2, submittedAt: Date.now(), walletHash: hash };
+    await act(async () => { storage.writeEthereumStorage(scope + ':purchase:wallet-intent', legacy, true); });
     fireEvent.click(await view.findByRole('button', { name: /Check previous mint/i }));
     const saved = await view.findByRole('textbox', {name: 'Transaction hash'}) as HTMLInputElement;
     assert.equal(saved.value, hash);
     assert.equal(view.queryByRole('option', {name: 'My wallet never submitted it'}), null);
     fireEvent.click(view.getByRole('button', {name: 'Close'}));
-    assert.equal(readDmxIntent(scope)?.walletHash, hash);
+    assert.deepEqual(readDmxIntent(scope), legacy);
   } finally { view.unmount(); queryClient.clear(); }
 });
 

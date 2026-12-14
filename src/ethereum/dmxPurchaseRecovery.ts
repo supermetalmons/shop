@@ -2,13 +2,13 @@ import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { ethereumHexQuantity } from '../../shared/ethereum/protocol';
 import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
 import { dmxCancellation } from './dmxCancellation';
-import { dmxPurchaseTransaction, dmxSavedUnitPrice, dmxEnvelopeHash, dmxMatchesEvent, dmxOwnsPayment, dmxPurchaseKey, dmxPurchaseReceipt,
+import { dmxPurchaseAnchor, dmxPurchaseTransaction, dmxSavedUnitPrice, dmxPaymentIdentity, dmxMatchesEvent, dmxOwnsPayment, dmxPurchaseKey, dmxPurchaseReceipt,
   dmxReceiptGroups, dmxSameEnvelope, dmxUnattributedRelayer, verifyDmxPurchaseReceipt, verifyDmxNoDelivery, persistDmxReceipt,
   saveDmxPurchase, dmxPurchases, type DmxPurchase, type DmxPurchaseQuote, type DmxPaymentIdentity as PurchaseIdentity, type DmxEventEvidence } from './dmxSale';
 import { readTransaction, ethereumTransactionMatchesIntent } from './recovery';
 import { writeEthereumStorage } from './state';
-import { afterDmxSubmission, type DmxSubmissionAnchor } from './dmxSubmissionAnchor';
-import { bindIntent, clearIntent, intentKey, paymentRef, quantityHex, readDmxIntent, txHash, withDmxWallet,
+import { afterDmxSubmission, validHash, type DmxSubmissionAnchor } from './dmxSubmissionAnchor';
+import { bindIntent, clearIntent, intentKey, paymentRef, readDmxIntent, withDmxWallet,
   type CommitDmxJournal, type DmxWalletRequest, type WalletIntent } from './dmxPurchaseJournal';
 
 export type DmxRecoveryAction =
@@ -41,7 +41,7 @@ async function constrainReturnedHash(provider: EIP1193Provider, chainId: number,
     }
   }
   const tx = await readTransaction(provider, original, chainId);
-  if (tx && dmxSameEnvelope({sender: tx.from, nonce: tx.nonce, envelopeHash: dmxEnvelopeHash(tx.to, tx.data, tx.value)}, identity)) return;
+  if (tx && dmxSameEnvelope(dmxPaymentIdentity(tx), identity)) return;
   throw new Error(mismatch);
 }
 
@@ -54,18 +54,18 @@ async function plausibleFailedExecutor(provider: EIP1193Provider, buyer: string,
   const code = await provider.request({method: 'eth_getCode', params: [target, tag]}).catch(() => null);
   if (typeof code !== 'string' || !/^0x(?:[0-9a-f]{2})+$/i.test(code)) return false;
   const block = await provider.request({method: 'eth_getBlockByNumber', params: [tag, false]});
-  return !!block && typeof block === 'object' && 'hash' in block && txHash(block.hash) && block.hash.toLowerCase() === blockHash;
+  return !!block && typeof block === 'object' && 'hash' in block && validHash(block.hash) && block.hash.toLowerCase() === blockHash;
 }
 
 async function purchaseMatch(provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
-  order: DmxPurchaseQuote, hash: string,
+  order: DmxPurchaseQuote | DmxPurchase, hash: string,
   anchor?: DmxSubmissionAnchor, ordinal?: number, failureHistory?: DmxPurchase[]) {
   const {quantity} = order;
   const acknowledgeFailure = failureHistory !== undefined;
   const expected = dmxPurchaseTransaction(config, order);
   const tx = await readTransaction(provider, hash, config.chainId);
   if (!tx) throw new Error('The transaction is not visible yet. Check the hash and try again.');
-  const identity: PurchaseIdentity = { sender: tx.from, nonce: tx.nonce, envelopeHash: dmxEnvelopeHash(tx.to, tx.data, tx.value) };
+  const identity = dmxPaymentIdentity(tx, 'hash' in order && order.hash === hash ? order.nonce : undefined);
   const direct = tx.from === buyer && ethereumTransactionMatchesIntent(tx, expected);
   if (tx.to === expected.to.toLowerCase() && !direct) return null;
   const receipt = await provider.request({ method: 'eth_getTransactionReceipt', params: [hash] });
@@ -131,15 +131,15 @@ async function earlierPayment(provider: EIP1193Provider, config: DmxSaleConfig, 
   const {hash, ordinal} = paymentRef(selection)!;
   const committed = finalizedEarlier(history, prior, selection, knownGroups);
   if (committed) return {paid: committed, evidence: knownGroups};
-  const anchor = hash !== prior.hash && prior.submissionBlock !== undefined
-    ? {firstBlock: prior.submissionBlock, firstBlockHash: prior.submissionBlockHash, nonceFloor: prior.submissionNonceFloor} : undefined;
+  const anchor = hash !== prior.hash ? dmxPurchaseAnchor(prior) : undefined;
   const match = await purchaseMatch(provider, config, buyer, prior, hash, anchor, ordinal);
   if (!match?.proof?.blockHash || match.proof.cardIds.length !== prior.quantity && !match.proof.failed) {
     throw new Error('Enter a confirmed card delivery or a failed direct purchase from this wallet for the earlier quantity.');
   }
   if (hash !== prior.hash && prior.submissionBlock === undefined) {
     const block = await provider.request({ method: 'eth_getBlockByHash', params: [match.proof.blockHash, false] });
-    if (!block || typeof block !== 'object' || !('timestamp' in block) || !quantityHex(block.timestamp) ||
+    if (!block || typeof block !== 'object' || !('timestamp' in block) ||
+      typeof block.timestamp !== 'string' || !/^0x[0-9a-f]+$/i.test(block.timestamp) ||
       BigInt(block.timestamp) < BigInt(Math.floor(prior.submittedAt / 1000))) throw new Error('Could not verify that payment after the earlier request.');
   }
   if (history.some(p => dmxPurchaseKey(p) !== dmxPurchaseKey(prior) && p.manualPaymentFor !== prior.hash && dmxOwnsPayment(p, hash, buyer, match.identity))) {
@@ -380,7 +380,7 @@ export function recoverDmxPurchase(request: DmxWalletRequest & {
       return 'tracking';
     }
     if (action.kind === 'resume') throw new Error('The recorded payment changed. Check your previous mint again.');
-    if ('hash' in action && !txHash(action.hash)) throw new Error('Enter a valid transaction hash.');
+    if ('hash' in action && !validHash(action.hash)) throw new Error('Enter a valid transaction hash.');
     if ('ordinal' in action && action.ordinal !== undefined &&
       (!Number.isSafeInteger(action.ordinal) || action.ordinal < 1 || action.ordinal > 999999)) {
       throw new Error('Enter a whole purchase number starting at 1.');

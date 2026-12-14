@@ -8,7 +8,7 @@ import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
 import { ethereumAddress, ethereumChainId } from './wallet';
 import type { EthereumPendingTransaction, EthereumSubmission } from './state';
 
-type WalletTransaction = { hash: string; from: string; to: string; data: string; value: string; nonce: string };
+export type WalletTransaction = { hash: string; from: string; to: string; data: string; value: string; nonce: string };
 
 export async function readTransaction(provider: EIP1193Provider, hash: string, chainId: number): Promise<WalletTransaction | null> {
   const value = await provider.request({ method: 'eth_getTransactionByHash', params: [hash] });

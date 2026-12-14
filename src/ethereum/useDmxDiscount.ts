@@ -114,15 +114,16 @@ export function useDmxDiscount(config: DmxSaleConfig | undefined, wallet: string
   }
 
   async function recheck(expected: DmxMintSelection | undefined,
-    refreshReceipts: (keys: string[], quote: DmxDiscountQuote) => Promise<string[]>) {
+    refreshReceipts: (keys: string[], quote: DmxDiscountQuote) => Promise<{missing: string[]; check: () => void}>) {
     if (!config?.v3 || expected?.regular) return;
     const result = await query.refetch();
     if (!result.isSuccess) throw new Error(unavailable);
-    const missing = expected?.pending?.length ? await refreshReceipts(expected.pending, result.data) : undefined;
+    const receipts = expected?.pending?.length ? await refreshReceipts(expected.pending, result.data) : undefined;
     check(expected);
-    if (!missing) return;
+    if (!receipts) return;
+    const {missing} = receipts;
     if (client.getQueryData<DmxDiscountQuote>(key)?.blockHash !== result.data.blockHash) throw new Error(changed);
-    if (warning && review.confirmed && JSON.stringify(missing) === JSON.stringify(review.missing)) return;
+    if (warning && review.confirmed && JSON.stringify(missing) === JSON.stringify(review.missing)) return receipts.check;
     setReview({key: reviewKey, missing, confirmed: false});
     throw new Error(warning ? changed : 'Check your wallet activity before minting again.');
   }

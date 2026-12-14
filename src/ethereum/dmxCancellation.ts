@@ -2,17 +2,15 @@ import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { ethereumHexQuantity, normalizeEthereumAddress } from '../../shared/ethereum/protocol';
 import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
 import { dmxEnvelopeHash, dmxPurchaseTransaction, verifyDmxNoDelivery, type DmxPurchaseQuote } from './dmxSale';
-import { afterDmxSubmission, type DmxSubmissionAnchor } from './dmxSubmissionAnchor';
+import { afterDmxSubmission, validDmxNonce, validHash, type DmxSubmissionAnchor } from './dmxSubmissionAnchor';
 import { ethereumTransactionMatchesIntent, readTransaction } from './recovery';
-
-const hashPattern = /^0x[0-9a-f]{64}$/i;
 
 export async function dmxCancellation(provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
   intent: DmxSubmissionAnchor & DmxPurchaseQuote,
   cancellationHash: string, originalHash?: string) {
   const cancel = cancellationHash.toLowerCase();
   const original = originalHash?.toLowerCase();
-  if (!hashPattern.test(cancel) || original !== undefined && (!hashPattern.test(original) || cancel === original)) {
+  if (!validHash(cancel) || original !== undefined && (!validHash(original) || cancel === original)) {
     throw new Error('Check the cancellation hash and the original purchase hash. They must be different transactions.');
   }
   const expected = dmxPurchaseTransaction(config, intent);
@@ -51,8 +49,7 @@ export async function dmxCancellation(provider: EIP1193Provider, config: DmxSale
   if (!purchase) {
     const [latest, pending] = await Promise.all(['latest', 'pending'].map(blockTag =>
       provider.request({method: 'eth_getTransactionCount', params: [buyer, blockTag]})));
-    const count = (value: unknown): value is string => typeof value === 'string' && /^0x[0-9a-f]{1,16}$/i.test(value);
-    if (!count(latest) || !count(pending) || BigInt(latest) <= BigInt(tx.nonce) || BigInt(latest) !== BigInt(pending)) {
+    if (!validDmxNonce(latest) || !validDmxNonce(pending) || BigInt(latest) <= BigInt(tx.nonce) || BigInt(latest) !== BigInt(pending)) {
       throw new Error('Your wallet still has pending or unverified transactions. Supply the original purchase hash or wait before acknowledging this cancellation.');
     }
   }

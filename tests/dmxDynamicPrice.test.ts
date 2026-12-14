@@ -86,7 +86,7 @@ function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleCha
         case 'eth_sendTransaction':
           assert.ok(Array.isArray(params)); state.sent.push(params[0] as {to: string; value: string; data: string; chainId: string}); return state.send();
         case 'eth_getTransactionByHash': return typeof v3?.tx === 'function' && Array.isArray(params) ? v3.tx(params[0]) : v3?.tx ?? null;
-        case 'eth_getTransactionReceipt': return v3?.receipt ?? null;
+        case 'eth_getTransactionReceipt': return typeof v3?.receipt === 'function' && Array.isArray(params) ? v3.receipt(params[0]) : v3?.receipt ?? null;
         default: throw new Error('Unexpected wallet request ' + method);
       }
     }}};
@@ -453,6 +453,102 @@ for (const reason of ['old revision', 'insufficient tier capacity', 'sold out ti
   await waitFor(() => assert.equal(state.sent.length, 1));
   assert.equal(BigInt(state.sent[0].value), BigInt(quote.offers[0].unitPriceWei));
   assert.deepEqual(dmxPurchases(mainnetScope).find(p => p.hash === row.hash), saved);
+});
+
+for (const invalid of ['regular', 'discounted']) test(`V3 discount review scopes a malformed nonce to the ${invalid} order`, async t => {
+  const {quote, sale, row} = pendingDiscount();
+  const regular = {hash: '0x' + '6'.repeat(64), submittedAt: row.submittedAt - 1, transaction: dmxBuy(sale, 1),
+    quantity: 1, cardIds: [], settled: false, unitPriceWei: sale.priceWei};
+  for (const order of [regular, row]) saveDmxPurchase(mainnetScope, order.hash, order);
+  const invalidHash = invalid === 'regular' ? regular.hash : row.hash;
+  const tx = (hash: string) => ({...(hash === row.hash ? row.transaction : regular.transaction), chainId: '0x1', hash, from: buyer,
+    nonce: hash === invalidHash ? '0x10000000000000000' : '0x1'});
+  const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote, tx});
+  await view.findByText(/1 pending/);
+  fireEvent.click(mint());
+  const review = {name: 'I checked my wallet'};
+  if (invalid === 'regular') await view.findByRole('button', review, {timeout: 4000});
+  else {
+    await waitFor(() => assert.match(notices.at(-1) ?? '', /verify your previous mint/i), {timeout: 4000});
+    assert.equal(view.queryByRole('button', review), null);
+  }
+  assert.equal(state.sent.length, 0);
+});
+
+for (const cached of [false, true]) test(`V3 blocks a pending nonce ${cached ? 'conflicting with a legacy record' : 'seen only at the final lookup'}`, async t => {
+  const {quote, row} = pendingDiscount();
+  const saved = cached ? {...row, nonce: '0x1', sender: buyer} : row;
+  saveDmxPurchase(mainnetScope, row.hash, saved);
+  let reads = 0;
+  const tx = () => !cached && ++reads === 1 ? null : {...row.transaction, hash: row.hash, chainId: '0x1', from: buyer, nonce: '0x2'};
+  const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote, tx});
+  await view.findByText(/1 pending/);
+  fireEvent.click(mint());
+  await waitFor(() => assert.ok(notices.length), {timeout: 4000});
+  assert.match(notices.at(-1) ?? '', /verify your previous mint/i);
+  if (cached) assert.equal(dmxPurchases(mainnetScope)[0].nonce, '0x1');
+  assert.equal(state.sent.length, 0);
+});
+
+for (const invalid of ['0x10000000000000000', '0x2', undefined]) {
+  test(`V3 blocks a changed or invalid pending nonce before signing (${invalid})`, async t => {
+    const {quote, row} = pendingDiscount();
+    saveDmxPurchase(mainnetScope, row.hash, row);
+    let nonce: string | undefined = '0x1';
+    const tx = () => ({...row.transaction, hash: row.hash, chainId: '0x1', from: buyer, nonce});
+    const {view, state, mint, notices} = mountCheckout(t, quote.priceWei, 1, undefined, {quote: () => quote, tx});
+    await view.findByText(/1 pending/);
+    fireEvent.click(mint());
+    fireEvent.click(await view.findByRole('button', {name: 'I checked my wallet'}));
+    state.estimate = async () => { nonce = invalid; return '0x10000'; };
+    fireEvent.click(mint());
+    await waitFor(() => assert.match(notices.at(-1) ?? '', /verify your previous mint/i));
+    assert.equal(state.sent.length, 0);
+    assert.equal(hasDmxIntent(mainnetScope), false);
+  });
+}
+
+for (const retry of [false, true]) test(`V3 stops signing after a peer update during ${retry ? 'a receipt retry' : 'the final lookup'}`, async t => {
+  const {quote, row, sale} = pendingDiscount();
+  const second = '0x' + '6'.repeat(64);
+  saveDmxPurchase(mainnetScope, second, {...row, hash: second});
+  saveDmxPurchase(mainnetScope, row.hash, retry ? {...row, discount: undefined, unitPriceWei: sale.priceWei,
+    transaction: dmxBuy(sale, 1), submittedAt: row.submittedAt + 1} : row);
+  const lookup = Promise.withResolvers<null>();
+  let reads = 0, changed = false;
+  const {view, state, mint, notices, client} = mountCheckout(t, quote.priceWei, 1, undefined, {
+    quote: () => quote,
+    tx: (hash: string) => !retry && state.estimates && hash === row.hash && ++reads === 2 ? lookup.promise : null,
+    receipt: async (hash: string) => {
+      if (retry && hash === row.hash) {
+        if (state.estimates && ++reads === 2) await lookup.promise;
+        throw new Error('Unrelated RPC failure');
+      }
+      return changed && hash === second ?
+        {transactionHash: hash, blockNumber: '0x1e', blockHash: quote.blockHash, status: '0x0', logs: []} : null;
+    },
+  });
+  state.walletChain = '0x1';
+  const receiptKey = ['dmx-sale', 'receipts', mainnetScope];
+  client.setQueryDefaults(receiptKey, {retryDelay: 0});
+  await view.findByText(retry ? /1 pending/ : /2 pending/);
+  fireEvent.click(mint());
+  fireEvent.click(await view.findByRole('button', {name: 'I checked my wallet'}));
+  fireEvent.click(mint());
+  try {
+    await waitFor(() => assert.equal(reads, 2));
+    changed = true;
+    const key = 'ethereum111k:' + mainnetScope + ':purchase:' + second;
+    const updates = () => client.getQueryState(receiptKey)!.dataUpdateCount;
+    const before = updates();
+    if (retry) assert.equal(before, 0);
+    window.localStorage.setItem(key, JSON.stringify({...row, hash: second, sender: buyer, nonce: '0x2'}));
+    await act(async () => { window.dispatchEvent(new window.StorageEvent('storage', {key, storageArea: window.localStorage})); });
+    if (!retry) await waitFor(() => assert.ok(updates() > before));
+  } finally { lookup.resolve(null); }
+  await waitFor(() => assert.ok(state.sent.length || notices.length > 1));
+  assert.equal(state.sent.length, 0);
+  assert.match(notices.at(-1) ?? '', /verify your previous mint/i);
 });
 
 for (const [conflict, nonces] of [

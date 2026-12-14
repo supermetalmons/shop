@@ -172,6 +172,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
     const {scope: walletScope, wallet: submittingWallet} = current.current;
     if (!walletScope || !sale) return false;
     try {
+      let checkReceipts: (() => void) | undefined;
       const checkQuote = () => {
         const latest = client.getQueryData<DmxSaleConfig | null>(configKey);
         if (current.current.wallet.provider !== submittingWallet.provider || current.current.wallet.address !== submittingWallet.address) {
@@ -182,6 +183,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
         if (error) throw new Error(error);
         if (hasDmxIntent(legacyScope)) throw new Error('Check your previous mint before purchasing.');
         offers.check(quote.selection);
+        checkReceipts?.();
       };
       checkQuote();
       await client.fetchQuery({...dmxSaleConfigQuery(chainId), retry: false});
@@ -190,7 +192,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
         discount: quote.selection?.discount,
         recheck: async stage => {
           if (stage === 'dispatch' && quote.selection?.regular) await client.fetchQuery({...dmxSaleConfigQuery(chainId), retry: false});
-          await offers.recheck(quote.selection, refreshReceipts);
+          checkReceipts = await offers.recheck(quote.selection, refreshReceipts);
         },
         check: checkQuote,
         onSubmitted: hash => {

@@ -6,7 +6,8 @@ import { isTarotTokenId } from '../../shared/ethereum/tarotCard';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
 import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
-import { ethereumTransactionMatchesIntent, readTransaction } from './recovery';
+import { unpadLegacyDmxNonceFloor, validDmxNonce, validDmxSubmissionAnchor, validHash, type DmxSubmissionAnchor } from './dmxSubmissionAnchor';
+import { ethereumTransactionMatchesIntent, readTransaction, type WalletTransaction } from './recovery';
 import type { EthereumTransaction } from './wallet';
 import { requestEthereumJson } from './request';
 import { ethereumStorageKeys, readEthereumStorage, writeEthereumStorage } from './state';
@@ -14,7 +15,6 @@ import { ethereumChainId } from './wallet';
 
 const purchaseTopic = '0x' + bytesToHex(keccak_256(utf8ToBytes('CardsPurchased(address,uint256[])')));
 const discountTopic = '0x' + bytesToHex(keccak_256(utf8ToBytes('DiscountApplied(address,uint256,uint256,uint256,uint256,bytes32)')));
-const validHash = (value: unknown): value is string => typeof value === 'string' && /^0x[0-9a-f]{64}$/i.test(value);
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object';
 const address = (value: unknown) => normalizeEthereumAddress(value)?.replace(/^0x0{40}$/, '') || null;
 
@@ -24,6 +24,9 @@ export const dmxReceiptsKey = (scope: string | null) => ['dmx-sale', 'receipts',
 export const dmxControllerScope = (sale: DmxSaleConfig) => `dmx-sale:${sale.chainId}:${sale.collectionAddress}:${sale.controllerAddress}`;
 
 export class DmxInvalidConfig extends Error {}
+class DmxInvalidPurchase extends Error {
+  constructor() { super('Invalid DMX purchase record. Check wallet activity before trying again.'); }
+}
 
 export async function fetchDmxSaleConfig(signal: AbortSignal, chainId: DmxSaleChainId = 11155111): Promise<DmxSaleConfig> {
   const {response, value} = await requestEthereumJson(dmxSalePaths(chainId).config, {signal});
@@ -200,6 +203,7 @@ export function saveDmxPurchase(scope: string, key: string, purchase: DmxPurchas
 }
 
 export function persistDmxReceipt(scope: string, previous: DmxPurchase | undefined, next: DmxPurchase, requirePersistence = false) {
+  if (!validDmxPurchase(next)) throw new DmxInvalidPurchase();
   const priorIds = previous?.cardIds ?? [];
   if (priorIds.join(',') !== next.cardIds.join(',') || next.settled && !previous?.settled && next.cardIds.length) {
     const owned = readDmxOwned(scope) ?? {ids: [], observedBlock: 0};
@@ -296,25 +300,40 @@ export function dmxUnattributedRelayer(order: DmxPurchase, buyer: string, identi
   return !prior.settled && prior.envelopeHash !== identity.envelopeHash;
 }
 
-export function readDmxPurchase(scope: string, key: string): DmxPurchase | undefined {
-  const row = readEthereumStorage<DmxPurchase>(`${scope}:purchase:${key}`);
-  if (row && validHash(row.hash) && dmxPurchaseKey(row) === key && Number.isSafeInteger(row.submittedAt) &&
-    (row.walletHash === undefined || validHash(row.walletHash)) &&
-    Number.isSafeInteger(row.quantity) && row.quantity >= 1 && row.quantity <= DMX_SALE_MAX_QUANTITY &&
+export function validDmxJournalEntry({submittedAt, quantity, walletHash}: Pick<DmxPurchase, 'submittedAt' | 'quantity' | 'walletHash'>) {
+  return Number.isSafeInteger(submittedAt) && Number.isInteger(quantity) && quantity >= 1 && quantity <= DMX_SALE_MAX_QUANTITY &&
+    (walletHash === undefined || validHash(walletHash));
+}
+
+export function dmxPurchaseAnchor(row: DmxPurchase): DmxSubmissionAnchor | undefined {
+  if (row.submissionBlock === undefined) return;
+  return {firstBlock: row.submissionBlock, firstBlockHash: row.submissionBlockHash, nonceFloor: row.submissionNonceFloor};
+}
+
+function validDmxPurchase(row: DmxPurchase) {
+  const anchor = dmxPurchaseAnchor(row);
+  return validHash(row.hash) && validDmxJournalEntry(row) &&
     (row.unitPriceWei === undefined || validDmxUnitPrice(row.unitPriceWei, true)) &&
     (row.eventOrdinal === undefined || Number.isSafeInteger(row.eventOrdinal) && row.eventOrdinal > 0) &&
     (row.journalEvent === undefined || row.journalEvent === row.eventOrdinal) &&
     typeof row.settled === 'boolean' && Array.isArray(row.cardIds) && row.cardIds.length <= row.quantity &&
     row.cardIds.every(isTarotTokenId) &&
-    (row.submissionBlockHash === undefined || validHash(row.submissionBlockHash) && Number.isSafeInteger(row.submissionBlock)) &&
-    (row.submissionNonceFloor === undefined || typeof row.submissionNonceFloor === 'string' && /^0x[0-9a-f]{1,16}$/i.test(row.submissionNonceFloor)) &&
-    (row.nonce === undefined || typeof row.nonce === 'string' && /^0x[0-9a-f]{1,16}$/.test(row.nonce)) &&
+    (anchor ? validDmxSubmissionAnchor(anchor) : row.submissionBlockHash === undefined && row.submissionNonceFloor === undefined) &&
+    (row.nonce === undefined || validDmxNonce(row.nonce) && row.nonce === row.nonce.toLowerCase()) &&
     (row.sender === undefined || address(row.sender) === row.sender) &&
     (row.envelopeHash === undefined || validHash(row.envelopeHash)) &&
     (row.replacementEnvelopeHash === undefined || validHash(row.replacementEnvelopeHash)) &&
     (row.consumedBy === undefined || validHash(row.consumedBy)) &&
     (row.manualPaymentFor === undefined || validHash(row.manualPaymentFor) && row.manualPaymentFor.toLowerCase() !== row.hash.toLowerCase()) &&
-    (row.blockNumber === undefined || Number.isSafeInteger(row.blockNumber) && row.blockNumber >= 0 && validHash(row.blockHash))) {
+    (row.blockNumber === undefined || Number.isSafeInteger(row.blockNumber) && row.blockNumber >= 0 && validHash(row.blockHash));
+}
+
+export function readDmxPurchase(scope: string, key: string): DmxPurchase | undefined {
+  const saved = readEthereumStorage<DmxPurchase>(`${scope}:purchase:${key}`);
+  if (!saved) return;
+  const submissionNonceFloor = unpadLegacyDmxNonceFloor(saved.submissionNonceFloor);
+  const row = submissionNonceFloor ? {...saved, submissionNonceFloor} : saved;
+  if (validDmxPurchase(row) && dmxPurchaseKey(row) === key) {
     const buyer = address(scope.slice(scope.lastIndexOf(':') + 1));
     return buyer ? normalizeRelayerReplacement(row, buyer) : row;
   }
@@ -408,6 +427,11 @@ export function dmxEnvelopeHash(to: string | null, data: string, value: string):
   return '0x' + bytesToHex(keccak_256(utf8ToBytes(JSON.stringify([to?.toLowerCase() ?? null, data.toLowerCase(), ethereumHexQuantity(value)]))));
 }
 
+export function dmxPaymentIdentity(tx: WalletTransaction, expectedNonce?: string): DmxPaymentIdentity {
+  if (!validDmxNonce(tx.nonce, expectedNonce)) throw new DmxInvalidPurchase();
+  return {sender: tx.from, nonce: tx.nonce, envelopeHash: dmxEnvelopeHash(tx.to, tx.data, tx.value)};
+}
+
 export function verifyDmxPurchaseReceipt(provider: EIP1193Provider, config: DmxSaleConfig, buyer: string,
   order: number | DmxPurchaseQuote, hash: string, receipt: unknown, requirePurchase = true, ordinal?: number): Promise<ReceiptObservation | undefined> {
   return observePurchaseReceipt(provider, config, buyer, typeof order === 'number' ? {quantity: order} : order,
@@ -459,7 +483,7 @@ async function observePurchaseReceipt(provider: EIP1193Provider, config: DmxSale
 }
 
 function rpcNonce(value: unknown): bigint {
-  if (typeof value !== 'string' || !/^0x[0-9a-f]{1,16}$/i.test(value)) throw new Error('Invalid Ethereum account nonce.');
+  if (!validDmxNonce(value)) throw new Error('Invalid Ethereum account nonce.');
   return BigInt(value);
 }
 
@@ -545,7 +569,7 @@ export async function dmxPurchaseReceipt(provider: EIP1193Provider, config: DmxS
     const expectedHash = dmxEnvelopeHash(intent.to, intent.data, intent.value);
     const cached = purchase.envelopeHash && purchase.sender && (!config.v3 || purchase.sender === buyer && purchase.envelopeHash === expectedHash);
     const tx = cached ? null : await readTransaction(provider, purchase.hash, config.chainId).catch(() => null);
-    const identity = tx ? { nonce: tx.nonce, sender: tx.from, envelopeHash: dmxEnvelopeHash(tx.to, tx.data, tx.value) } : undefined;
+    const identity = tx ? dmxPaymentIdentity(tx, purchase.nonce) : undefined;
     const { sender, envelopeHash } = identity ?? purchase;
     const wrapped = sender && envelopeHash && (sender !== buyer || envelopeHash !== expectedHash);
     if (config.v3 && !cached) {
@@ -566,8 +590,8 @@ export async function dmxPurchaseReceipt(provider: EIP1193Provider, config: DmxS
     const tx = nonce ? await original.catch(() => null) : await original;
     if (config.v3 && tx?.to === config.controllerAddress &&
       (tx.from !== buyer || !ethereumTransactionMatchesIntent(tx, dmxPurchaseTransaction(config, purchase)))) return;
-    if (tx) return { cardIds: [], settled: false, failed: false, nonce: tx.nonce, sender: tx.from,
-      envelopeHash: dmxEnvelopeHash(tx.to, tx.data, tx.value), blockNumber: undefined, blockHash: undefined };
+    if (tx) return { cardIds: [], settled: false, failed: false, ...dmxPaymentIdentity(tx, nonce),
+      blockNumber: undefined, blockHash: undefined };
   }
   if (nonce) {
     const replacement = await finalizedReplacement(provider, config, buyer, purchase, nonce);

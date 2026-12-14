@@ -1,14 +1,14 @@
-import { DMX_SALE_MAX_QUANTITY, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
+import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { resolveTarotConfig } from '../../shared/ethereum/tarot';
-import { dmxControllerScope, dmxOwnsPayment, dmxPurchases, dmxSavedUnitPrice, persistDmxReceipt,
+import { dmxControllerScope, dmxOwnsPayment, dmxPurchases, dmxSavedUnitPrice, persistDmxReceipt, validDmxJournalEntry,
   type DmxPurchase, type DmxPurchaseQuote, type DmxPaymentIdentity } from './dmxSale';
 import { readEthereumStorage, runEthereumOperation, subscribeEthereumStorage, withDmxJournalLock, writeEthereumStorage } from './state';
-import type { DmxSubmissionAnchor } from './dmxSubmissionAnchor';
+import { unpadLegacyDmxNonceFloor, validDmxSubmissionAnchor, validHash, type DmxSubmissionAnchor } from './dmxSubmissionAnchor';
 import { abortableEthereumOperation } from './operationReconciliation';
 import { ethereumOperation, type EthereumWalletSnapshot } from './wallet';
 
 export type WalletIntent = DmxSubmissionAnchor & DmxPurchaseQuote & {
-  id: string; submittedAt: number; firstBlock: number; nonceFloor: string;
+  id: string; submittedAt: number; nonceFloor: string;
   earlierPayments?: Record<string, string>;
   earlierEventBlocks?: Record<string, string>;
   walletHash?: string;
@@ -18,25 +18,23 @@ export function subscribeDmxIntent(scope: string | null, listener: (key?: string
   return scope ? subscribeEthereumStorage(intentKey(scope), listener) : () => {};
 }
 export const hasDmxIntent = (scope: string | null) => Boolean(scope && readEthereumStorage(intentKey(scope)));
-export const txHash = (value: unknown): value is string => typeof value === 'string' && /^0x[0-9a-f]{64}$/i.test(value);
 export function paymentRef(value: string) {
   const match = /^(0x[0-9a-f]{64})(?:#([1-9][0-9]{0,5}))?$/i.exec(value);
   return match ? {hash: match[1].toLowerCase(), ordinal: match[2] ? Number(match[2]) : undefined} : null;
 }
-export const quantityHex = (value: unknown): value is string => typeof value === 'string' && /^0x[0-9a-f]+$/i.test(value);
 
 export function readDmxIntent(scope: string): WalletIntent | null {
-  const value = readEthereumStorage<WalletIntent>(intentKey(scope));
-  if (!value) return null;
-  if (typeof value.id !== 'string' || value.walletHash !== undefined && !txHash(value.walletHash) ||
-    !Number.isSafeInteger(value.firstBlock) || value.firstBlock < 0 ||
-    !Number.isSafeInteger(value.submittedAt) || !quantityHex(value.nonceFloor) || !Number.isInteger(value.quantity) ||
-    (value.firstBlockHash !== undefined && !txHash(value.firstBlockHash)) || value.quantity < 1 || value.quantity > DMX_SALE_MAX_QUANTITY ||
+  const saved = readEthereumStorage<WalletIntent>(intentKey(scope));
+  if (!saved) return null;
+  const nonceFloor = unpadLegacyDmxNonceFloor(saved.nonceFloor);
+  const value = nonceFloor ? {...saved, nonceFloor} : saved;
+  if (typeof value.id !== 'string' || !validDmxJournalEntry(value) ||
+    value.nonceFloor === undefined || !validDmxSubmissionAnchor(value) ||
     value.earlierEventBlocks !== undefined && (!value.earlierEventBlocks || typeof value.earlierEventBlocks !== 'object' ||
-      Array.isArray(value.earlierEventBlocks) || !Object.entries(value.earlierEventBlocks).every(([key, block]) => txHash(key) && txHash(block) &&
+      Array.isArray(value.earlierEventBlocks) || !Object.entries(value.earlierEventBlocks).every(([key, block]) => validHash(key) && validHash(block) &&
         value.earlierPayments && typeof value.earlierPayments[key] === 'string' && !!paymentRef(value.earlierPayments[key])?.ordinal)) ||
     value.earlierPayments !== undefined && (!value.earlierPayments || typeof value.earlierPayments !== 'object' || Array.isArray(value.earlierPayments) ||
-      !Object.entries(value.earlierPayments).every(([original, payment]) => txHash(original) && typeof payment === 'string' && paymentRef(payment)))) throw new Error('Your saved DMX wallet request is unreadable. Check wallet activity before trying again.');
+      !Object.entries(value.earlierPayments).every(([original, payment]) => validHash(original) && typeof payment === 'string' && paymentRef(payment)))) throw new Error('Your saved DMX wallet request is unreadable. Check wallet activity before trying again.');
   return value;
 }
 

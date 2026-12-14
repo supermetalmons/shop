@@ -9,7 +9,7 @@ import {
   dmxTrackingLifetime, fetchDmxInventory, persistDmxReceipt, readDmxOwned, readDmxPurchase,
   reconcileDmxOwnership,
 } from './dmxSale';
-import { readBlock } from './dmxSubmissionAnchor';
+import { readBlock, validDmxNonce } from './dmxSubmissionAnchor';
 import { subscribeEthereumStorage, withDmxJournalLock, writeEthereumStorage } from './state';
 import type { EthereumWallet } from './useEthereum111k';
 import { ethereumAddress } from './wallet';
@@ -84,7 +84,7 @@ function useDmxReceipts(chainId: DmxSaleChainId, config: DmxSaleConfig | undefin
   const receiptKey = useMemo(() => dmxReceiptsKey(scope), [scope]);
   const scheduledReceiptKey = useMemo(() => [...receiptKey, 'scheduled'] as const, [receiptKey]);
   const busyReceipts = useMemo(() => new Set<string>(), [scope]);
-  const verifiedReceipts = useRef(new Set<string>());
+  const lastRecovery = useRef<{signal: AbortSignal; verified: Map<string, string>} | null>(null);
   const writingPollResult = useRef(false);
   function receiptsToCheck(mode: ReceiptCheck, now: number) {
     return scope ? dmxPurchases(scope).filter(row => !row.settled && (mode === 'recovery' ||
@@ -92,13 +92,14 @@ function useDmxReceipts(chainId: DmxSaleChainId, config: DmxSaleConfig | undefin
       row.nonce || row.blockNumber !== undefined || now - row.submittedAt < dmxTrackingLifetime)) : [];
   }
   async function checkReceipts(mode: ReceiptCheck, signal: AbortSignal) {
+    if (mode === 'recovery') lastRecovery.current = null;
     const scheduled = client.getQueryState(scheduledReceiptKey);
     if (mode === 'recovery' && scheduled && scheduled.fetchStatus !== 'idle') {
       await client.cancelQueries({queryKey: scheduledReceiptKey, exact: true});
     }
     if (mode === 'scheduled' && client.getQueryState(receiptKey)?.fetchStatus !== 'idle') return false;
     const busy = new Set<string>();
-    const verified = new Set<string>();
+    const verified = new Map<string, string>();
     let lastError: unknown;
     for (const purchase of receiptsToCheck(mode, Date.now()).reverse()) {
       signal.throwIfAborted();
@@ -115,8 +116,9 @@ function useDmxReceipts(chainId: DmxSaleChainId, config: DmxSaleConfig | undefin
       const changed = purchase.cardIds.join(',') !== result.cardIds.join(',');
       const nextPurchase = { ...purchase, ...result };
       const snapshot = JSON.stringify(purchase);
-      if (JSON.stringify(nextPurchase) === snapshot) {
-        verified.add(key);
+      const nextSnapshot = JSON.stringify(nextPurchase);
+      if (nextSnapshot === snapshot) {
+        verified.set(key, snapshot);
         continue;
       }
       const saved = await withDmxJournalLock(scope!, () => {
@@ -127,7 +129,7 @@ function useDmxReceipts(chainId: DmxSaleChainId, config: DmxSaleConfig | undefin
         return true;
       }, {signal, allowUnlocked: true, onBusy: () => { busy.add(key); return false; }});
       if (!saved) continue;
-      verified.add(key);
+      verified.set(key, nextSnapshot);
       if (!changed && result.settled === purchase.settled) continue;
       if (changed && scope === activeScope) {
         await client.cancelQueries({ queryKey: inventoryKey });
@@ -141,8 +143,8 @@ function useDmxReceipts(chainId: DmxSaleChainId, config: DmxSaleConfig | undefin
     signal.throwIfAborted();
     busyReceipts.clear();
     for (const key of busy) busyReceipts.add(key);
+    if (mode === 'recovery') lastRecovery.current = {signal, verified};
     if (lastError) throw lastError;
-    if (mode === 'recovery') verifiedReceipts.current = verified;
     return busy.size > 0;
   }
   const receiptsEnabled = Boolean(scope && wallet.provider && config?.controllerAddress);
@@ -180,22 +182,35 @@ function useDmxReceipts(chainId: DmxSaleChainId, config: DmxSaleConfig | undefin
   return async (keys: string[], quote: DmxDiscountQuote) => {
     const block = await readBlock(wallet.provider!, ethereumHexQuantity(quote.blockNumber));
     if (block?.number !== quote.blockNumber || block.hash !== quote.blockHash) throw new Error(unverifiedMint);
-    verifiedReceipts.current.clear();
-    const {isSuccess} = await receiptRecovery.refetch();
+    const previous = lastRecovery.current;
+    await receiptRecovery.refetch();
+    const recovery = lastRecovery.current;
+    if (!recovery || recovery === previous) throw new Error(unverifiedMint);
+    const pending: string[] = [];
     const missing: string[] = [];
     for (const key of keys) {
       const row = readDmxPurchase(scope!, key);
       if (row?.blockNumber !== undefined && (row.blockNumber > quote.blockNumber ||
         row.blockNumber === quote.blockNumber && row.blockHash !== quote.blockHash)) throw new Error(unverifiedMint);
       if (!row || row.settled) continue;
-      if (!isSuccess || !verifiedReceipts.current.has(key)) throw new Error(unverifiedMint);
+      if (recovery.verified.get(key) !== JSON.stringify(row)) throw new Error(unverifiedMint);
+      pending.push(key);
       if (row.blockHash) continue;
       const tx = await wallet.provider!.request({method: 'eth_getTransactionByHash', params: [row.hash]});
       if (tx === null) missing.push(key);
-      else if (!tx || typeof tx !== 'object' || !('hash' in tx) || tx.hash !== row.hash || 'blockNumber' in tx && tx.blockNumber != null) {
+      else if (!tx || typeof tx !== 'object' || !('hash' in tx) || tx.hash !== row.hash ||
+        !('nonce' in tx) || row.nonce === undefined || !validDmxNonce(tx.nonce, row.nonce) ||
+        'blockNumber' in tx && tx.blockNumber != null) {
         throw new Error(unverifiedMint);
       }
     }
-    return missing;
+    const check = () => {
+      if (recovery.signal.aborted || recovery !== lastRecovery.current) throw new Error(unverifiedMint);
+      for (const key of pending) {
+        if (recovery.verified.get(key) !== JSON.stringify(readDmxPurchase(scope!, key))) throw new Error(unverifiedMint);
+      }
+    };
+    check();
+    return {missing, check};
   };
 }
