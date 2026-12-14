@@ -349,7 +349,7 @@ export class LocalMixedPool extends DurableObject<FixtureEnv> {
     const canonical = this.update.ownerHatching.reader.canonical(tokenId)!;
     assert.equal(canonical.metadataJson.includes('9007199254740993'), true);
     assert.ok(!canonical.artwork.readyToHatch);
-    const artists = deployment.chainId === 1 ? getMainnet111kArtists(collection.collectionBlock) : [];
+    const artists = deployment.chainId === 1 ? getMainnet111kArtists(collection.collectionBlock, kind, assetId) : [];
     const { attributes } = JSON.parse(canonical.metadataJson);
     assert.deepEqual(attributes.filter((value: { trait_type: string }) => value.trait_type === 'artist'),
       artists.map(value => ({ trait_type: 'artist', value })));

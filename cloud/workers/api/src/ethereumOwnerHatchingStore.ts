@@ -4,7 +4,7 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { MAX_REVEAL_METADATA_BYTES } from './ethereumRevealAttributes.js';
 import { parseMetadataJson } from './ethereumMetadataJson.js';
-import { revealArtistPublication, validateRevealArtistEnrichment } from './ethereumRevealArtistAnnotations.js';
+import { applyRevealArtistArtworks, hasRevealArtistAnnotations, revealArtistPublication, validateRevealArtistEnrichment } from './ethereumRevealArtistAnnotations.js';
 import { revealRandomInteger } from './ethereumRevealCatalog.js';
 import type { RevealOriginUnit } from './ethereumRevealCatalogTypes.js';
 import type { RevealPublicationJob, RevealPublicationResult, RevealSql } from './ethereumRevealStore.js';
@@ -191,9 +191,9 @@ export class EthereumOwnerHatchingStore {
       if (!token) return { kind: 'not-ready' };
       const previous = parseMetadataJson(token.canonical_json) as OwnerHatchingCanonical;
       if (token.status === 'hatched') {
-        if (!hasTwinAnnotations(this.sql)) return { kind: 'hatched', artwork: previous.artwork };
         const artworks = new Map([[tokenId, previous.artwork]]);
-        applyTwinArtworks(this.sql, artworks);
+        if (hasTwinAnnotations(this.sql)) applyTwinArtworks(this.sql, artworks);
+        if (hasRevealArtistAnnotations(this.sql)) applyRevealArtistArtworks(this.sql, artworks);
         return { kind: 'hatched', artwork: artworks.get(tokenId)! };
       }
       if (!this.hooks.eligibleEgg(tokenId, token.egg_id)) return { kind: 'not-ready' };

@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { validateMainnet111kPaintingOverrides } from '../../shared/ethereum/mainnet111kArtists.ts';
 import previousOwnerCatalog from '../../releases/111k-catalog-v10/predecessor-owner-supplement.json';
 import { validateOwnerHatchingCatalog, type OwnerHatchingCatalog } from '../../shared/ethereum/ownerHatchingCatalog.ts';
 import { computeRevealCatalogDescriptor, REVEAL_ASSET_FAMILIES, validateRevealAssetCatalog, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from '../../shared/ethereum/revealAssetCatalog.ts';
@@ -181,6 +182,9 @@ export function prepareMixedRelease(input: {
   });
   const lookup = selectRevealCollectionBlocks(collectionBlocks, target);
   if (!lookup) throw new Error('Mixed release collection block lookup missing.');
+  if (policy.chainId === 1 && (!retainedTarget || target.catalogVersion === head.catalogVersion)) {
+    validateMainnet111kPaintingOverrides(lookup.ranges.painting);
+  }
   if (sameCatalog || retainedTarget) {
     for (const [category, family] of Object.entries(REVEAL_ASSET_FAMILIES)) {
       if (category === 'egg') continue;

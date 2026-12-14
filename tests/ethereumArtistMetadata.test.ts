@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -36,6 +36,40 @@ function select(request: ArtistMetadataRequest, ids: string[]) {
   const candidates = ids.filter(id => id > (request.after ?? '')).slice(0, request.limit);
   return { candidates, next: candidates.length === request.limit ? candidates.at(-1)! : null };
 }
+
+test('targeted corrections pin the reviewed IDs, require confirmed writes and verify the same pages', async t => {
+  const f = fixture(t);
+  const file = f.journal + '.targets';
+  const first = ['--targets', file, '--max-pages', '1'];
+  const seen: string[] = [];
+  let publish = false;
+  const send = async (request: ArtistMetadataRequest) => {
+    if (request.action === 'inspect') return page(request);
+    const [tokenId] = request.retryTokenIds!;
+    seen.push(request.action + '/' + tokenId);
+    if (request.action === 'verify') {
+      const record: ArtistMetadataEvidence = { tokenId, category: 'painting', assetId: 76299, assignmentRevision: 1,
+        metadataRevision: 3, metadataSha256: hash, frozenMetadataSha256: hash, nonAttributeSha256: hash,
+        nonArtistSha256: hash, collectionBlock: 'driflady bodies', artists: ['gremlins2movie'] };
+      return page(request, { scanned: 1, credited: 1, records: [record] });
+    }
+    return page(request, { scanned: 1, ...(publish ? { published: 1 } : { credited: 1 }) });
+  };
+  for (const invalid of [[], ['1', '1'], [1]]) {
+    writeFileSync(file, JSON.stringify(invalid));
+    await assert.rejects(f.start('apply', send, ...first), /unique artwork token ID/);
+  }
+  writeFileSync(file, '["9","10"]');
+  await assert.rejects(f.start('apply', send, ...first), /not all targeted/i);
+  publish = true;
+  assert.equal((await f.start('apply', send, ...first)).published, 1);
+  assert.equal((await f.start('verify', send, ...first)).credited, 1);
+  writeFileSync(file, '["3"]');
+  await assert.rejects(f.start('apply', send, ...first), /pinned artist targets/);
+  assert.equal((await f.start('apply', send)).published, 2);
+  assert.equal((await f.start('verify', send, '--later-cutoff')).credited, 2);
+  assert.deepEqual(seen, ['apply/10', 'apply/10', 'verify/10', 'apply/9', 'verify/10', 'verify/9']);
+});
 
 test('parallel apply plans disjoint bursts, respects the page cap, and resumes deferred tokens', async t => {
   const f = fixture(t);

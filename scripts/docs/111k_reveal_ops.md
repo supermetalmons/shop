@@ -143,22 +143,39 @@ Resume an interrupted publication with the same manifest. Verification checks ev
 
 ## Mainnet artwork artist credits
 
-Maintain the ordered artist names in [the mainnet credit mapping](../../shared/ethereum/mainnet111kArtists.json). Use the exact `collection block` label as the key. Add credits when preparing a new mainnet block. The first published artwork JSON places one `artist` trait per name immediately after `collection block`. Enrichment preserves the credits recorded for that artwork. Deploy mapping updates with the API Worker to use them for new reveals.
+Maintain ordered artist names in [the mainnet credit mapping](../../shared/ethereum/mainnet111kArtists.json) under the exact `collection block` label. Check the source names and credits for each new block. For paintings, record exceptions in [the range overrides](../../shared/ethereum/mainnet111kArtistOverrides.json) as `[firstAssetId, lastAssetId, artists]`. Each inclusive range must fit one block. Use catalog painting IDs in ascending order without overlap. Other categories always use the block default.
 
-Keep sales, reveal admission, and holder claims active during a credit release. Start with a scoped, read-only attribute audit and capture the CDN baseline in `.operations/`. Deploy the Worker with `npm run deploy:api`, verify adoption, then publish and check one small backfill page before continuing. The artist command pins the live deployment, mapping and cutoff in a private journal.
+The first published artwork JSON places one `artist` trait per name immediately after `collection block`. Enrichment preserves those credits. Deploy mapping updates with the API Worker for new reveals and holder hatches. The maintenance checksum covers both files. Existing credits require a separate backfill. Check for prior corrections first because an existing artist annotation is immutable.
 
-```sh
-journal=.operations/111k-mainnet-artists/journal.json
-npm run ethereum:artist-metadata -- inspect --deployment-id mainnet-v1 --journal "$journal"
-npm run ethereum:artist-metadata -- apply --deployment-id mainnet-v1 --journal "$journal" --write --max-pages 1 --page-size 4
-npm run ethereum:artist-metadata -- apply --deployment-id mainnet-v1 --journal "$journal" --write --page-size 128 --parallel 4
-npm run ethereum:artist-metadata -- verify --deployment-id mainnet-v1 --journal "$journal" --parallel 4
-npm run ethereum:artist-metadata -- verify --deployment-id mainnet-v1 --journal "$journal" --parallel 4 --later-cutoff --evidence .operations/111k-mainnet-artists/verify.jsonl
+Keep sales, reveals and claims active. Set `dir` to a fresh private directory under `.operations/` for each correction. Compare the read-only attribute audit and CDN baseline with the intended credits. Deploy with `npm run deploy:api`, verify adoption and recheck intervening hatches. Save only published artworks needing changes in `$dir/targets.json` as a nonempty array of unique NFT token ID strings. Omit `--targets` on a new operation only for a collection-wide scan.
+
+```bash
+: "${dir:?Set dir to the private operation directory}"
+args=(--deployment-id mainnet-v1 --journal "$dir/journal.json" --targets "$dir/targets.json")
+npm run ethereum:artist-metadata -- inspect "${args[@]}"
 ```
 
-Resume interruptions using the same journal. The Worker checks each authorized predecessor before publishing and defers tokens with another publication in progress. Watch scoped config, stats, and ready-egg reads during the operation. Reduce or stop the backfill if live publication or public reads slow down.
+The first apply pins the deployment, mapping, cutoff and targets. On resume, inspect the same journal first. If the sample was saved, skip its apply command and verify it before continuing.
 
-Verify the canonical metadata checksum, CDN headers and ordered artist traits for the full cohort, then verify a later cutoff after a successful scheduled invocation. Compare against the baseline for stable artwork identities and preservation of existing traits, with holder hatches and enrichment accounted for. Run `npm run check:commerce-d1` once after production backfill and keep per-token evidence under `.operations/`.
+```bash
+npm run ethereum:artist-metadata -- apply "${args[@]}" --write --max-pages 1 --page-size 4
+npm run ethereum:artist-metadata -- verify "${args[@]}" --max-pages 1 --page-size 4 --evidence "$dir/sample.jsonl"
+```
+
+Stop unless the first page confirms `published == scanned > 0` and every sampled CDN file matches its expected artist and original non-artist traits. A failed page may have partial writes. Reconcile those before retrying with the same journal and targets.
+
+```bash
+npm run ethereum:artist-metadata -- apply "${args[@]}" --write --page-size 128 --parallel 4
+npm run ethereum:artist-metadata -- verify "${args[@]}" --parallel 4
+```
+
+Watch config, stats and ready-egg reads. Slow or stop if publication or reads degrade. Verify canonical checksums, CDN headers and ordered credits for the full cohort. Repeat after a successful scheduled invocation.
+
+```bash
+npm run ethereum:artist-metadata -- verify "${args[@]}" --parallel 4 --later-cutoff --evidence "$dir/verify.jsonl"
+```
+
+Targeted verification stays within the pinned list, so separately audit new reveals and hatches. Run `npm run check:commerce-d1` once after production backfill. Keep per-token evidence private.
 
 ## Empty mainnet pool rebuild
 

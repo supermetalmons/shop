@@ -20,7 +20,7 @@ import { runEthereumRevealControl } from './ethereumRevealControl.ts';
 type Counts = { scanned: number; eggs: number; credited: number; published: number };
 type Journal = {
   version: 1; scope: ArtistMetadataScope; after: string | null; scanComplete: boolean; pending: string[];
-  conflicts: string[]; counts: Counts;
+  conflicts: string[]; counts: Counts; targets?: string[];
 };
 type Send = (request: ArtistMetadataRequest) => Promise<ArtistMetadataPage>;
 type Dependencies = { deployment?: () => Promise<EthereumRevealDeployment | undefined>; send?: Send };
@@ -29,11 +29,18 @@ type Paging = { limit: number; maxPages: number; parallel: number };
 const MAX_PARALLEL = 4;
 const usage = 'Usage: ethereum:artist-metadata <inspect|apply|verify> --deployment-id mainnet-v1 --journal PRIVATE_JSON' +
   ` [--write for apply] [--max-pages N] [--page-size 1..${ARTIST_METADATA_MAX_PAGE_SIZE}] [--parallel 1..${MAX_PARALLEL}]` +
-  ' [--frozen-through-ms MS] [--later-cutoff] [--evidence PRIVATE_JSONL]';
+  ' [--targets PRIVATE_JSON] [--frozen-through-ms MS] [--later-cutoff] [--evidence PRIVATE_JSONL]';
 
 function blankCounts(): Counts { return { scanned: 0, eggs: 0, credited: 0, published: 0 }; }
 
 function count(value: unknown): value is number { return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0; }
+
+function targetIds(value: unknown): string[] {
+  if (!Array.isArray(value) || !value.length || !value.every(isRevealArtworkTokenId) || new Set(value).size !== value.length) {
+    throw new Error('Artist targets must be a nonempty JSON array of unique artwork token ID strings.');
+  }
+  return value.toSorted();
+}
 
 function parseJournal(source: string): Journal {
   const journal = JSON.parse(source) as Journal;
@@ -43,6 +50,13 @@ function parseJournal(source: string): Journal {
     new Set([...journal.pending, ...journal.conflicts]).size !== journal.pending.length + journal.conflicts.length || !journal.counts ||
     !Object.keys(blankCounts()).every(key => count(journal.counts[key as keyof Counts]))) throw new Error('Invalid artist metadata journal.');
   parseArtistMetadataRequest({ action: 'inspect', scope: journal.scope });
+  if (journal.targets !== undefined) {
+    journal.targets = targetIds(journal.targets);
+    const ids = new Set(journal.targets);
+    if (journal.after && !ids.has(journal.after) || [...journal.pending, ...journal.conflicts].some(id => !ids.has(id))) {
+      throw new Error('Artist journal contains a token outside the reviewed targets.');
+    }
+  }
   return journal;
 }
 
@@ -121,7 +135,12 @@ async function explicitPages(send: Send, request: ArtworkRequest, tokenIds: stri
   }
 }
 
-async function scanPages(send: Send, request: ArtworkRequest, after: string | null, width: number) {
+async function scanPages(send: Send, request: ArtworkRequest, after: string | null, width: number, targets?: string[]) {
+  if (targets) {
+    const start = after === null ? 0 : targets.indexOf(after) + 1;
+    const ids = targets.slice(start, start + request.limit * width);
+    return { pages: await explicitPages(send, request, ids), after: start + ids.length < targets.length ? ids.at(-1)! : null };
+  }
   if (width === 1) {
     const page = await call(send, { ...request, after });
     return { pages: [page], after: page.next };
@@ -154,7 +173,10 @@ async function apply(journal: Journal, send: Send, path: string, { limit, maxPag
       deferred: journal.pending.length, conflicts: journal.conflicts.length }));
   };
   while (!journal.scanComplete && pages < maxPages) {
-    const burst = await scanPages(send, request, journal.after, Math.min(parallel, maxPages - pages));
+    const burst = await scanPages(send, request, journal.after, Math.min(parallel, maxPages - pages), journal.targets);
+    if (journal.targets && burst.pages.some(page => page.published !== page.scanned)) {
+      throw new Error('Not all targeted artist corrections were confirmed. Check the selected page before resuming.');
+    }
     journal.after = burst.after;
     journal.scanComplete = burst.after === null;
     for (const page of burst.pages) {
@@ -227,7 +249,7 @@ async function linkEvidence(temporary: string, evidence: string, recovered: Arti
   }
 }
 
-async function verify(scope: ArtistMetadataScope, send: Send, { limit, maxPages, parallel }: Paging, cutoff: number, evidence?: string) {
+async function verify({ scope, targets }: Journal, send: Send, { limit, maxPages, parallel }: Paging, cutoff: number, evidence?: string) {
   const temporary = evidence && `${evidence}.${randomUUID()}.tmp`;
   if (evidence) await mkdir(dirname(evidence), { recursive: true, mode: 0o700 });
   const output = temporary ? await open(temporary, 'wx', 0o600) : null;
@@ -254,7 +276,7 @@ async function verify(scope: ArtistMetadataScope, send: Send, { limit, maxPages,
   };
   try {
     do {
-      const burst = await scanPages(send, request, after, Math.min(parallel, maxPages - pages));
+      const burst = await scanPages(send, request, after, Math.min(parallel, maxPages - pages), targets);
       after = burst.after;
       pages += burst.pages.length;
       for (const page of burst.pages) await consume(page);
@@ -286,7 +308,7 @@ export async function artistMetadataMain(argv: string[], dependencies: Dependenc
   const { positionals, values, tokens } = parseArgs({ args: argv, allowPositionals: true, tokens: true, options: {
     'deployment-id': { type: 'string' }, journal: { type: 'string' }, write: { type: 'boolean' }, 'page-size': { type: 'string' },
     'max-pages': { type: 'string' }, parallel: { type: 'string' }, 'later-cutoff': { type: 'boolean' }, 'frozen-through-ms': { type: 'string' },
-    evidence: { type: 'string' },
+    evidence: { type: 'string' }, targets: { type: 'string' },
   } });
   const options: string[] = tokens.flatMap(token => token.kind === 'option' ? [token.name] : []);
   const [command] = positionals;
@@ -296,6 +318,7 @@ export async function artistMetadataMain(argv: string[], dependencies: Dependenc
     values['frozen-through-ms'] !== undefined && values['later-cutoff'] ||
     command === 'inspect' && ['page-size', 'max-pages', 'parallel', 'frozen-through-ms'].some(key => options.includes(key))) throw new Error(usage);
   const path = privateHatchPath(values.journal);
+  const targets = values.targets === undefined ? undefined : targetIds(JSON.parse(await readFile(privateHatchPath(values.targets), 'utf8')));
   const evidence = values.evidence === undefined ? undefined : privateHatchPath(values.evidence);
   if (evidence === path) throw new Error('Use a distinct private path for artist verification evidence.');
   const limit = optionalInteger(values['page-size'], ARTIST_METADATA_MAX_PAGE_SIZE) ??
@@ -310,8 +333,9 @@ export async function artistMetadataMain(argv: string[], dependencies: Dependenc
     const journal: Journal = source ? parseJournal(source) : {
       version: 1, scope: loadScope(await (dependencies.deployment?.() ??
         runEthereumRevealControl(['status', '--deployment-id', 'mainnet-v1']).then(value => value.deployments?.[0])), explicitCutoff ?? now),
-      after: null, scanComplete: false, pending: [], conflicts: [], counts: blankCounts(),
+      after: null, scanComplete: false, pending: [], conflicts: [], counts: blankCounts(), targets,
     };
+    if (targets && JSON.stringify(targets) !== JSON.stringify(journal.targets)) throw new Error('Resume the pinned artist targets.');
     if (journal.scope.mappingSha256 !== MAINNET_111K_ARTISTS_SHA256 || command === 'apply' &&
       explicitCutoff !== undefined && explicitCutoff !== journal.scope.frozenThroughMs) throw new Error('Resume the pinned artist map and cutoff.');
     if (command === 'apply' && !source) await writeDurableJsonJournalAsync({ filePath: path, value: journal, mode: 'create' });
@@ -323,7 +347,7 @@ export async function artistMetadataMain(argv: string[], dependencies: Dependenc
       }
       if (command === 'apply') return apply(journal, send, path, paging);
       parseArtistMetadataRequest({ scope: journal.scope, action: 'verify', after: null, limit, frozenThroughMs: cutoff });
-      return verify(journal.scope, send, paging, cutoff, evidence);
+      return verify(journal, send, paging, cutoff, evidence);
     };
     if (dependencies.send) return execute(dependencies.send);
     return withEthereumRevealMaintenance(transport => {

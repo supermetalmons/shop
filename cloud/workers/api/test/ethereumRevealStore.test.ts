@@ -303,7 +303,7 @@ for (const chainId of [1, 11155111]) for (const reserveFirst of [false, true]) t
     for (const artwork of restored.catalogUpdate.reader.canonicalMetadata(crate.tokenIds)) {
       const { attributes } = JSON.parse(artwork.metadataJson);
       const artists = attributes.filter((trait: { trait_type: string }) => trait.trait_type === 'artist');
-      const expected = artwork.category !== 'egg' && chainId === 1 ? getMainnet111kArtists(attributes[0].value) : [];
+      const expected = artwork.category !== 'egg' && chainId === 1 ? getMainnet111kArtists(attributes[0].value, artwork.category, artwork.assetId) : [];
       assert.deepEqual(artists, expected.map(value => ({ trait_type: 'artist', value })));
       if (expected.length) assert.deepEqual(attributes.slice(1, 1 + expected.length), artists);
     }

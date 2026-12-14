@@ -136,7 +136,7 @@ export class EthereumArtistMetadataOperation {
     const collectionBlock = egg ? null : getOwnerHatchingGrail(current.category, current.assetId)?.collectionBlock
       ?? lookupRevealCollectionBlock(blocks, current.category, current.assetId);
     if (!egg && collectionBlock === null) return { status: 'conflict' };
-    const artists = collectionBlock === null ? [] : getMainnet111kArtists(collectionBlock);
+    const artists = collectionBlock === null ? [] : getMainnet111kArtists(collectionBlock, current.category, current.assetId);
     const credited = creditTraits(metadata.attributes, collectionBlock, artists);
     const key = new URL(ethereumTokenMetadataUri(deployment, row.token_id)).pathname.slice(1);
     const object = await this.readObject(key);

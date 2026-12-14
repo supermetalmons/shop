@@ -90,7 +90,7 @@ function buildArtwork(input: RevealArtworkInput, includeCollectionBlock: boolean
     const block = grail?.collectionBlock ?? lookupRevealCollectionBlock(blocks, input.category, input.assetId);
     if (!block) throw new Error('Reveal collection block is unavailable.');
     attributes = input.deployment && isMainnet111kArtistDeployment(input.deployment)
-      ? withMainnet111kArtistTraits(attributes, block, getMainnet111kArtists(block))
+      ? withMainnet111kArtistTraits(attributes, block, getMainnet111kArtists(block, input.category, input.assetId))
       : [{ trait_type: 'collection block', value: block }, ...attributes.filter(attribute => attribute.trait_type !== 'collection block')];
   }
   const metadata = { ...template, name, description, ...media, attributes, category: input.category, revealStatus: 'revealed' as const };

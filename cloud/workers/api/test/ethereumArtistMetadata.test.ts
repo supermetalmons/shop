@@ -22,7 +22,7 @@ test('artist publication resumes an interrupted conditional write and audits exa
     const rows = statement.columns().length ? statement.all(...params) : (statement.run(...params), []);
     return { toArray: () => rows as T[] };
   } };
-  const catalog = getRevealCatalogDescriptor('111k-v11')!;
+  const catalog = getRevealCatalogDescriptor('111k-v13')!;
   const templateJson = '{"name":"{{tokenId}}","image":"https://cdn.lil.org/nft/111k/placeholder.png"}';
   const deployment: EthereumRevealDeployment = { deploymentId: 'mainnet-v1', dropId: '111k', chainId: 1,
     contractAddress: `0x${'ab'.repeat(20)}`, metadataBaseUri: 'https://cdn.mons.shop/111k/', deploymentBlock: 42,
@@ -50,7 +50,8 @@ test('artist publication resumes an interrupted conditional write and audits exa
     '{"trait_type":"artist","value":"source artist"},{"trait_type":"score","value":1.23000000000000001},{"trait_type":"good twin","value":true}]');
   const egg = insert('2', 'egg', 1, '[{"trait_type":"type","value":"egg"}]');
   const foreignOriginal = insert('3', 'painting', 8890, '[{"trait_type":"collection block","value":"Collage Paintings"}]');
-  insert('4', 'painting', 8891, '[{"trait_type":"collection block","value":"Collage Paintings"}]', 'pending');
+  const bodies = insert('4', 'painting', 76787, '[{"trait_type":"collection block","value":"driflady bodies"},' +
+    '{"trait_type":"artist","value":"evil biscuit"},{"trait_type":"sub block","value":"meinong bodies"}]', 'pending');
   objects.set('3', '{"foreign":true}');
   const current = async () => deployment;
   const customMetadata = new Map([['1', { extra: 'preserved', sha256: sha(painting1) }]]);
@@ -116,11 +117,12 @@ test('artist publication resumes an interrupted conditional write and audits exa
   assert.equal(readRevealArtistAnnotation(sql, '1')?.published, 1);
   assert.equal(writes, 3);
 
-  const verify = parseArtistMetadataRequest({ ...scan, action: 'verify', retryTokenIds: ['1', '2'], frozenThroughMs: 6 });
+  const verify = parseArtistMetadataRequest({ ...scan, action: 'verify', retryTokenIds: ['1', '2', '4'], frozenThroughMs: 6 });
   const verified = await operation.run(verify);
-  assert.equal(verified.credited, 1);
+  assert.equal(verified.credited, 2);
   assert.equal(verified.eggs, 1);
-  assert.deepEqual(verified.records.map(row => row.artists), [['evil biscuit', 'turtle', 'meinong'], []]);
+  assert.deepEqual(verified.records.map(row => row.artists), [['evil biscuit', 'turtle', 'meinong'], [], ['meinong']]);
+  assert.equal(objects.get('4'), bodies.replace('evil biscuit', 'meinong'));
   assert.equal(verified.records[0].frozenMetadataSha256, sha(painting1));
   assert.equal(verified.records[1].metadataSha256, sha(egg));
   assert.match(objects.get('1')!, /1\.23000000000000001/);

@@ -307,9 +307,14 @@ export class EthereumRevealCatalogReader {
         let artwork = JSON.parse(row.artwork_json) as EthereumRevealedArtwork;
         if (effective.category !== row.category || effective.assetId !== row.asset_id) {
           catalog ??= this.activeCatalog();
+          const frozen = artwork;
           artwork = buildRevealedArtwork({ templateJson: deployment.templateJson, tokenId: row.token_id, crateTokenId: row.crate_token_id,
             category: effective.category, assetId: effective.assetId, observation: artwork.observation, catalog, allocatedEgg: effective.category === 'egg',
             ownerHatching: this.ownerHatching.slotOverride({ category: row.category, assetId: row.asset_id }) !== null }).artwork;
+          if (row.assignment_revision === effective.assignmentRevision && frozen.category === artwork.category && frozen.image === artwork.image &&
+            frozen.attributes?.[0]?.trait_type === 'collection block' && frozen.attributes[1]?.trait_type === 'artist') {
+            artwork.attributes = frozen.attributes;
+          }
         }
         const metadataRevision = 2 * effective.assignmentRevision;
         const canonical = { ...artwork, ...(metadataRevision ? { metadataRevision } : {}) };

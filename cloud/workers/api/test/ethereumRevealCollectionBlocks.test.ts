@@ -12,7 +12,7 @@ import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revea
 import { buildNewRevealedArtwork, buildRevealedArtwork } from '../src/ethereumRevealCatalog.ts';
 import { getOwnerHatchingGrails } from '../../../../shared/ethereum/ownerHatchingCatalog.ts';
 import artistMapping from '../../../../shared/ethereum/mainnet111kArtists.json';
-import { getMainnet111kArtists, requireMainnet111kArtistCoverage } from '../../../../shared/ethereum/mainnet111kArtists.ts';
+import { getMainnet111kArtists, requireMainnet111kArtistCoverage, validateMainnet111kPaintingOverrides } from '../../../../shared/ethereum/mainnet111kArtists.ts';
 import { EthereumRevealStore, type RevealSql } from '../src/ethereumRevealStore.ts';
 import { applyRevealAttributePayload } from '../src/ethereumRevealAttributes.ts';
 
@@ -45,11 +45,40 @@ test('mainnet artist credits cover the current ordinary catalog and the owner-ha
   requireMainnet111kArtistCoverage(blocks);
   assert.throws(() => requireMainnet111kArtistCoverage({ ...blocks, ranges: { ...blocks.ranges,
     painting: [[blocks.counts.painting, 'future block']] } }), /Missing 111k mainnet artist credits for future block/);
-  assert.deepEqual(getMainnet111kArtists('hyperstacks'), ['meinong', 'evil biscuit']);
-  assert.deepEqual(getMainnet111kArtists('In This World, We Walk on the Roof of Hell, Gazing at Flowers'), ['parker ito']);
-  assert.deepEqual(getMainnet111kArtists('EFAN: An E-Girl Wakes Up Transformed into a Fan'), ['parker ito']);
-  assert.deepEqual(getMainnet111kArtists('driflady bodies'), ['evil biscuit']);
-  assert.deepEqual(getMainnet111kArtists('driflady'), ['evil biscuit', 'turtle', 'gremlins2movie', 'meinong']);
+  assert.deepEqual(getMainnet111kArtists('hyperstacks', 'painting', 24911), ['meinong', 'evil biscuit']);
+  assert.deepEqual(getMainnet111kArtists('In This World, We Walk on the Roof of Hell, Gazing at Flowers', 'painting', 75456), ['parker ito']);
+  assert.deepEqual(getMainnet111kArtists('EFAN: An E-Girl Wakes Up Transformed into a Fan', 'painting', 75789), ['parker ito']);
+  assert.deepEqual(getMainnet111kArtists('driflady', 'painting', 76299), ['evil biscuit', 'turtle', 'gremlins2movie', 'meinong']);
+});
+
+test('painting overrides stay within one catalog block and never affect other categories', () => {
+  const blocks: unknown = source;
+  validateRevealCollectionBlocks(blocks);
+  validateMainnet111kPaintingOverrides(blocks.ranges.painting);
+  requireMainnet111kArtistCoverage(selectRevealCollectionBlocks(blocks, getRevealCatalogDescriptor('111k-v12')));
+  const block = 'driflady bodies';
+  assert.throws(() => validateMainnet111kPaintingOverrides([[77019, 'driflady']]), /outside painting block/);
+  assert.throws(() => validateMainnet111kPaintingOverrides([[76400, block], [76500, 'driflady'], [77019, block]]), /outside painting block/);
+  assert.throws(() => validateMainnet111kPaintingOverrides([[76914, block]]), /outside painting block/);
+  for (const category of ['video', 'animated', '3d'] as const) {
+    assert.deepEqual(getMainnet111kArtists(block, category, 76299), ['evil biscuit']);
+  }
+});
+
+test('driflady bodies credits follow painting asset ranges through reveal, hatch and enrichment', () => {
+  const block = { trait_type: 'collection block', value: 'driflady bodies' };
+  const payload = JSON.stringify([block, { trait_type: 'artist', value: 'evil biscuit' }]);
+  const boundaries = [
+    [75790, 'evil biscuit'], [76298, 'evil biscuit'], [76299, 'gremlins2movie'], [76786, 'gremlins2movie'],
+    [76787, 'meinong'], [76915, 'meinong'], [76916, 'evil biscuit'], [77019, 'evil biscuit'],
+  ] as const;
+  for (const [assetId, artist] of boundaries) for (const ownerHatching of [false, true]) {
+    const value = buildNewRevealedArtwork({ templateJson, tokenId: '42', crateTokenId: '111112', observation,
+      category: 'painting', assetId, ownerHatching, deployment: { chainId: 1, dropId: '111k' } });
+    assert.deepEqual(value.artwork.attributes?.slice(0, 2), [block, { trait_type: 'artist', value: artist }]);
+    const enriched = applyRevealAttributePayload(value.metadataJson, payload, true);
+    assert.deepEqual(JSON.parse(enriched.metadataJson).attributes, value.artwork.attributes);
+  }
 });
 
 test('fresh mainnet JSON includes each credit before all other traits and leaves eggs and legacy artwork intact', () => {
@@ -83,9 +112,10 @@ test('fresh mainnet JSON includes each credit before all other traits and leaves
   }
 });
 
-function fixture(t: TestContext, catalogVersion = '111k-v9') {
-  const deployment: EthereumRevealDeployment = { deploymentId: 'collection-block-test', dropId: '111k_devnet', chainId: 11155111,
-    contractAddress: `0x${'ab'.repeat(20)}`, metadataBaseUri: 'https://cdn.mons.shop/111k-sepolia/collection-block-test/',
+function fixture(t: TestContext, catalogVersion = '111k-v9', chainId: 1 | 11155111 = 11155111) {
+  const deployment: EthereumRevealDeployment = { deploymentId: 'collection-block-test', dropId: chainId === 1 ? '111k' : '111k_devnet', chainId,
+    contractAddress: `0x${'ab'.repeat(20)}`,
+    metadataBaseUri: chainId === 1 ? 'https://cdn.mons.shop/111k/' : 'https://cdn.mons.shop/111k-sepolia/collection-block-test/',
     deploymentBlock: 100, catalogVersion, templateJson,
     templateSha256: createHash('sha256').update(templateJson).digest('hex'), state: 'active', revision: 3,
     createdAtMs: 1, updatedAtMs: 3, provisionedAtMs: 2, activatedAtMs: 3, lastError: null };
@@ -252,8 +282,8 @@ test('fresh metadata replaces template collection blocks with exactly one author
     /collection block is unavailable/);
 });
 
-test('historical mapped targets retain exact bytes while fresh mapped assignments keep one authoritative collection block', t => {
-  const f = fixture(t, '111k-v5');
+test('historical mapped targets retain exact bytes while fresh mainnet assignments keep their frozen block and artist', t => {
+  const f = fixture(t, '111k-v5', 1);
   f.seedFrozen([{ category: 'egg', assetId: 76642 }]);
   const catalog = getRevealCatalog('111k-v7')!;
   const descriptor = getRevealCatalogDescriptor('111k-v7')!;
@@ -261,8 +291,9 @@ test('historical mapped targets retain exact bytes while fresh mapped assignment
     source_revision,target_revision,mapping_count,mapping_sha256,phase,started_at_ms,activated_at_ms)
     VALUES('test',?,?,?,?,0,1,2,?,'active',1000,1001)`).run('0'.repeat(64), JSON.stringify(getRevealCatalogDescriptor('111k-v5')),
     JSON.stringify(descriptor), JSON.stringify(catalog), '0'.repeat(64));
-  const payload = JSON.stringify([{ trait_type: 'collection block', value: 'Poets, Gamblers, Fools' },
-    { trait_type: 'source', value: 'preserved' }, { trait_type: 'collection block', value: 'Poets, Gamblers, Fools' }]);
+  const block = { trait_type: 'collection block', value: 'Poets, Gamblers, Fools' };
+  const sourceTrait = { trait_type: 'source', value: 'preserved' };
+  const payload = JSON.stringify([block, { trait_type: 'artist', value: 'conflicting artist' }, sourceTrait, block]);
   const payloadSha256 = createHash('sha256').update(payload).digest('hex');
   for (const [eggId, assetId] of [[76642, 47128], [76641, 47127]]) {
     f.database.prepare(`INSERT INTO reveal_catalog_mappings(batch_id,egg_id,category,asset_id,attributes_json,attributes_sha256)
@@ -271,16 +302,19 @@ test('historical mapped targets retain exact bytes while fresh mapped assignment
   f.database.prepare(`UPDATE settings SET active_catalog_generation='test',effective_catalog_version=?,effective_catalog_sha256=?,catalog_revision=1`)
     .run(descriptor.catalogVersion, descriptor.manifestSha256);
   const fresh = buildNewRevealedArtwork({ templateJson, tokenId: '2', crateTokenId: '111112', category: 'painting', assetId: 47127,
-    observation, catalog });
+    observation, catalog, deployment: f.deployment });
   f.database.prepare(`INSERT INTO assignments(category,asset_id,crate_token_id,slot,token_id,artwork_json,metadata_json,placeholder_json,frozen_at_ms,assignment_revision)
     VALUES('egg',76641,'111112',1,'2',?,?,?,?,1)`).run(JSON.stringify(fresh.artwork), fresh.metadataJson, fresh.placeholderJson, 1002);
   const legacy = buildRevealedArtwork({ templateJson, tokenId: '1', crateTokenId: '111112', category: 'painting', assetId: 47128,
     observation, catalog });
   const [historical, current] = f.store.catalogUpdate.reader.canonicalMetadata(['1', '2']);
+  const [legacyReveal, freshReveal] = f.store.frozen(['1', '2']);
+  assert.deepEqual(legacyReveal.attributes, legacy.artwork.attributes);
   assert.equal(historical.metadataJson, applyRevealAttributePayload(legacy.metadataJson, payload).metadataJson);
   assert.equal(JSON.parse(historical.metadataJson).attributes.filter((row: { trait_type: string }) => row.trait_type === 'collection block').length, 2);
-  assert.equal(current.metadataJson, applyRevealAttributePayload(fresh.metadataJson, payload).metadataJson);
-  assert.equal(JSON.parse(current.metadataJson).attributes.filter((row: { trait_type: string }) => row.trait_type === 'collection block').length, 1);
+  const expected = [block, { trait_type: 'artist', value: 'parker ito' }, ...legacy.artwork.attributes!];
+  assert.deepEqual(freshReveal.attributes, expected);
+  assert.deepEqual(JSON.parse(current.metadataJson).attributes, [...expected, sourceTrait]);
 });
 
 test('unsupported, mismatched and incomplete effective identities do not reuse origin labels', t => {

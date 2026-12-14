@@ -187,7 +187,7 @@ supplement for holder hatching, and exchanges 6,162 free egg slots for the
 other paintings. The [v11 mainnet release](../../../../releases/111k-catalog-v11/README.md)
 adds 14 paintings for signed holder claims. The [v12 mainnet release](../../../../releases/111k-catalog-v12/README.md) adds 333 paintings from
 Parker Ito’s *EFAN: An E-Girl Wakes Up Transformed into a Fan* at a 5:6 ratio.
-The [v13 mainnet release](../../../../releases/111k-catalog-v13/README.md) adds 1,230 paintings from *driflady bodies* by evil biscuit. It made 600 eggs ready for holder claims and placed 630 paintings in the future reveal pool.
+The [v13 mainnet release](../../../../releases/111k-catalog-v13/README.md) adds 1,230 paintings from *driflady bodies*. Individual paintings credit evil biscuit (613), gremlins2movie (488) or meinong (129). It made 600 eggs ready for holder claims and placed 630 paintings in the future reveal pool.
 Existing deployments retain access to catalogs v5 through v12 until their own catalog updates activate.
 
 Generate and validate the complete 344,984-object baseline revision, then follow

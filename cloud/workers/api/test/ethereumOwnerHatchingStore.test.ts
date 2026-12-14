@@ -395,7 +395,7 @@ test('ordinary enrichment is durable, fenced by revision, and cannot change the 
   assert.equal(f.draws(), 1);
 });
 
-test('artist credits remain on the publication after a legacy holder hatch receives enrichment', t => {
+test('artist credits survive a repeated holder claim and subsequent enrichment', t => {
   const block = { trait_type: 'collection block', value: 'hyperstacks' };
   const f = fixture(t, [block]);
   f.store.prepare(f.input, 1000);
@@ -407,6 +407,8 @@ test('artist credits remain on the publication after a legacy holder hatch recei
   const raw = f.store.reader.canonical('4')!;
   stageRevealArtistAnnotation(f.sql, raw, block.value, ['meinong', 'evil biscuit'], 'artist-test', 'etag-original');
   const earlier = revealArtistPublication(f.sql, raw);
+  assert.deepEqual(f.store.hatch('4', 3500), { kind: 'hatched', artwork: earlier.artwork });
+  assert.equal(f.draws(), 1);
   const additional = { trait_type: 'source', value: 'preserved' };
   const enriched = JSON.stringify({ ...JSON.parse(job.baseJson), attributes: [block, { trait_type: 'artist', value: 'upstream' }, additional] });
   assert.equal(f.store.acceptEnrichment(job.tokenId, job.metadataRevision, enriched), true);
