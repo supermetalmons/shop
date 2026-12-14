@@ -414,6 +414,20 @@ test('pre111k confirms canonical reservations after three blocks and supports di
   assert.equal((await f.confirm()).body.status, 'pending');
 });
 
+test('pre111k treats an orphaned receipt as pending before checking its replacement transaction', async () => {
+  const f = fixture();
+  await f.mined();
+  f.state.transaction!.blockHash = HASH;
+  f.state.canonicalHash = HASH;
+  assert.deepEqual((await f.confirm()).body, { status: 'pending', confirmations: 0, transactionHash: HASH, reservationNonce: null });
+  f.state.canonicalHash = BLOCK_HASH;
+  const mismatch = await f.confirm();
+  assert.equal(mismatch.response.status, 400);
+  assert.deepEqual(mismatch.body.error, { code: 'invalid-argument', message: 'This transaction does not match a relic reservation.' });
+  f.state.transaction = null;
+  assert.equal((await f.confirm()).response.status, 503);
+});
+
 test('pre111k only accepts canonical uint256 decimal strings as quote prices', () => {
   const maximum = ((1n << 256n) - 1n).toString();
   for (const value of ['0', '1', maximum]) assert.equal(isPre111kPriceWei(value), true);

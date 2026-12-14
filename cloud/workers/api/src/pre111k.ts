@@ -14,6 +14,7 @@ import {
   ethereumAddress, ethereumCallBatch, ethereumRpc, ethereumTransactionHash, rpcInteger,
   verifyEthereumBlockSnapshot, type EthereumReadContext,
 } from './ethereumRuntime.js';
+import { readEthereumTransactionInclusion } from './ethereumTransactionInclusion.js';
 import { jsonResponse } from './httpResponse.js';
 import { matchesSha256Hex, sha256Hex } from './sessionSecrets.js';
 import { ethereumProviderApiError, RpcProviderError, type EthereumProviderEnvironment } from './ethereumProvider.js';
@@ -148,56 +149,38 @@ async function confirm(context: DeploymentContext, wallet: string, transactionHa
   const read = readContext(context);
   const pending = (confirmations = 0, reservationNonce: number | null = null): Pre111kConfirmResponse =>
     ({ status: 'pending', confirmations, transactionHash, reservationNonce });
-  const raw = await ethereumRpc(read, 'eth_getTransactionReceipt', [transactionHash]);
-  if (raw === null) return pending();
-  const receipt = object(raw);
-  if (typeof receipt.transactionHash !== 'string' || receipt.transactionHash.toLowerCase() !== transactionHash ||
-    typeof receipt.blockHash !== 'string' || !HASH.test(receipt.blockHash) ||
-    (receipt.status !== '0x0' && receipt.status !== '0x1') ||
-    !Array.isArray(receipt.logs)) return unavailable();
-  const sender = ethereumAddress(receipt.from);
-  const recipient = ethereumAddress(receipt.to);
-  const blockNumber = rpcInteger(receipt.blockNumber);
-  if (blockNumber < context.config.deploymentBlock) return unavailable();
-  const [transactionRaw, headRaw, canonicalRaw] = await Promise.all([
-    ethereumRpc(read, 'eth_getTransactionByHash', [transactionHash]), ethereumRpc(read, 'eth_blockNumber', []),
-    ethereumRpc(read, 'eth_getBlockByNumber', [ethereumHexQuantity(blockNumber), false]),
-  ]);
-  const canonical = object(canonicalRaw);
-  if (typeof canonical.hash !== 'string' || canonical.hash.toLowerCase() !== receipt.blockHash.toLowerCase()) return pending();
-  const transaction = object(transactionRaw);
-  if (ethereumAddress(transaction.from) !== sender || ethereumAddress(transaction.to) !== recipient ||
-    typeof transaction.hash !== 'string' || transaction.hash.toLowerCase() !== transactionHash ||
-    typeof transaction.blockHash !== 'string' || transaction.blockHash.toLowerCase() !== receipt.blockHash.toLowerCase() ||
-    rpcInteger(transaction.blockNumber) !== blockNumber ||
-    typeof transaction.value !== 'string' || !/^0x[0-9a-fA-F]+$/.test(transaction.value) ||
-    transaction.chainId !== undefined && rpcInteger(transaction.chainId) !== context.config.chainId ||
-    typeof transaction.input !== 'string' || !/^0x(?:[0-9a-fA-F]{2})*$/.test(transaction.input)) {
+  function mismatch(): never {
     throw new EthereumApiError('invalid-argument', 'This transaction does not match a relic reservation.');
   }
-  const direct = sender === wallet && recipient === context.config.contractAddress;
+  const inclusion = await readEthereumTransactionInclusion(read, transactionHash, {
+    deploymentBlock: context.config.deploymentBlock, unavailable, mismatch, requireHexValue: true,
+  });
+  if (!inclusion) return pending();
+  const { input, blockNumber, blockHash } = inclusion;
+  if (typeof input !== 'string' || !/^0x(?:[0-9a-fA-F]{2})*$/.test(input)) return mismatch();
+  const direct = inclusion.sender === wallet && inclusion.recipient === context.config.contractAddress;
   let reservationNonce: number | null = null;
   if (direct) {
     try {
-      const [nonce, deadline, signature] = decodeReturn(['uint256', 'uint256', 'bytes'], `0x${transaction.input.slice(10)}`);
+      const [nonce, deadline, signature] = decodeReturn(['uint256', 'uint256', 'bytes'], `0x${input.slice(10)}`);
       reservationNonce = smallInteger(nonce, PRE111K_MAX_RELICS - 1);
       const deadlineNumber = smallInteger(deadline, Number.MAX_SAFE_INTEGER);
       if (typeof signature !== 'string' || !/^0x[0-9a-fA-F]{130}$/.test(signature) ||
-        encodePre111kReservation(reservationNonce, deadlineNumber, signature).toLowerCase() !== transaction.input.toLowerCase()) throw new Error();
+        encodePre111kReservation(reservationNonce, deadlineNumber, signature).toLowerCase() !== input.toLowerCase()) throw new Error();
     } catch { throw new EthereumApiError('invalid-argument', 'This transaction is not a relic reservation call.'); }
-  } else if (receipt.status === '0x0') {
+  } else if (inclusion.status === '0x0') {
     throw new EthereumApiError('invalid-argument', 'This failed transaction does not identify the reservation wallet.');
   }
-  const confirmations = Math.max(0, rpcInteger(headRaw) - blockNumber + 1);
-  if (receipt.status === '0x1') {
-    const logs = receipt.logs.map(object).filter(log => typeof log.address === 'string' &&
+  const confirmations = inclusion.countConfirmations();
+  if (inclusion.status === '0x1') {
+    const logs = inclusion.logs.map(object).filter(log => typeof log.address === 'string' &&
       log.address.toLowerCase() === context.config.contractAddress && Array.isArray(log.topics) &&
       typeof log.topics[0] === 'string' && log.topics[0].toLowerCase() === PRE111K_RESERVED_TOPIC);
     const matching: number[] = [];
     for (const log of logs) {
       if (!Array.isArray(log.topics) || log.topics.length !== 3 || log.topics.some(topic => typeof topic !== 'string' || !HASH.test(topic)) ||
         typeof log.data !== 'string' || !HASH.test(log.data) || log.removed === true ||
-        typeof log.blockHash !== 'string' || log.blockHash.toLowerCase() !== receipt.blockHash.toLowerCase() ||
+        typeof log.blockHash !== 'string' || log.blockHash.toLowerCase() !== blockHash ||
         typeof log.transactionHash !== 'string' || log.transactionHash.toLowerCase() !== transactionHash ||
         rpcInteger(log.blockNumber) !== blockNumber) return unavailable();
       const eventWallet = decodeReturn(['address'], String(log.topics[1]))[0];
@@ -209,9 +192,9 @@ async function confirm(context: DeploymentContext, wallet: string, transactionHa
     if (matching.length !== 1 || reservationNonce !== null && matching[0] !== reservationNonce) return unavailable();
     reservationNonce = matching[0];
   }
-  await verifyEthereumBlockSnapshot(read, { blockNumber, blockHash: receipt.blockHash.toLowerCase() });
+  await verifyEthereumBlockSnapshot(read, inclusion);
   if (confirmations < context.config.confirmationBlocks) return pending(confirmations, reservationNonce);
-  return { status: receipt.status === '0x1' ? 'confirmed' : 'failed', confirmations, transactionHash, reservationNonce };
+  return { status: inclusion.status === '0x1' ? 'confirmed' : 'failed', confirmations, transactionHash, reservationNonce };
 }
 
 export async function handlePre111kRequest(request: Request, env: Pre111kEnvironment, path: string, dependencies: {

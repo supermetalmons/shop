@@ -11,9 +11,10 @@ import { TAROT_CLAIMED_TOPIC, tarotClaimDigest } from '../../../../shared/ethere
 import { EthereumApiError } from './ethereumError.js';
 import type { EthereumProviderEnvironment } from './ethereumProvider.js';
 import {
-  ethereumAddress, ethereumCallBatch, ethereumRpc, rpcInteger,
+  ethereumCallBatch, ethereumRpc, rpcInteger,
   verifyEthereumBlockSnapshot, type EthereumReadContext,
 } from './ethereumRuntime.js';
+import { readEthereumTransactionInclusion } from './ethereumTransactionInclusion.js';
 import { matchesSha256Hex } from './sessionSecrets.js';
 import type { TarotClaimRelayerNamespace } from './tarotClaimRelayer.js';
 import { isDmxSaleSigningFenced, readDmxPaidClaimActivation, type DmxPaidClaimReference } from './dmxPaidClaimActivation.js';
@@ -223,46 +224,28 @@ async function readTarotClaim(context: TarotContext, tokenId: number, wallet: st
     block: { blockNumber: number; blockHash: string } | null = null): TarotConfirmResponse =>
     ({ status, confirmations, transactionHash, tokenId, receiptTokenId: tarotReceiptTokenId(tokenId),
       blockNumber: block?.blockNumber ?? null, blockHash: block?.blockHash ?? null, finalized: false });
-  const raw = await ethereumRpc(read, 'eth_getTransactionReceipt', [transactionHash]);
-  if (raw === null) return result('pending');
-  const receipt = object(raw);
-  if (typeof receipt.transactionHash !== 'string' || receipt.transactionHash.toLowerCase() !== transactionHash ||
-    typeof receipt.blockHash !== 'string' || !HASH.test(receipt.blockHash) || !Array.isArray(receipt.logs) ||
-    (receipt.status !== '0x0' && receipt.status !== '0x1')) return unavailable();
-  const sender = ethereumAddress(receipt.from);
-  const recipient = ethereumAddress(receipt.to);
-  const blockNumber = rpcInteger(receipt.blockNumber);
-  const blockHash = receipt.blockHash.toLowerCase();
-  if (blockNumber < context.config.deploymentBlock) return unavailable();
-  const [transactionRaw, headRaw, canonicalRaw] = await Promise.all([
-    ethereumRpc(read, 'eth_getTransactionByHash', [transactionHash]), ethereumRpc(read, 'eth_blockNumber', []),
-    ethereumRpc(read, 'eth_getBlockByNumber', [ethereumHexQuantity(blockNumber), false]),
-  ]);
-  const canonical = object(canonicalRaw);
-  if (typeof canonical.hash !== 'string' || canonical.hash.toLowerCase() !== blockHash) return result('pending');
-  const transaction = object(transactionRaw);
-  if (ethereumAddress(transaction.from) !== sender || ethereumAddress(transaction.to) !== recipient ||
-    typeof transaction.hash !== 'string' || transaction.hash.toLowerCase() !== transactionHash ||
-    typeof transaction.blockHash !== 'string' || transaction.blockHash.toLowerCase() !== blockHash ||
-    rpcInteger(transaction.blockNumber) !== blockNumber ||
-    transaction.chainId !== undefined && rpcInteger(transaction.chainId) !== context.config.chainId) return unavailable();
+  const inclusion = await readEthereumTransactionInclusion(read, transactionHash, {
+    deploymentBlock: context.config.deploymentBlock, unavailable,
+  });
+  if (!inclusion) return result('pending');
+  const { sender, recipient, input, value, status, blockNumber, blockHash } = inclusion;
   const relayed = expectedRelayer !== undefined && sender === expectedRelayer.sender &&
-    recipient === context.config.contractAddress && transaction.input === expectedRelayer.data;
+    recipient === context.config.contractAddress && input === expectedRelayer.data;
   if (expectedRelayer && !relayed) {
     throw new EthereumApiError('invalid-argument', 'This transaction does not match the backend claim.');
   }
   const direct = (sender === wallet || relayed) && recipient === context.config.contractAddress;
   if (direct) {
-    requireClaimInput(transaction.input, tokenId, wallet);
-    if (rpcInteger(transaction.value) !== 0) throw new EthereumApiError('invalid-argument', 'Tarot Card claims must be free.');
-  } else if (receipt.status === '0x0') {
+    requireClaimInput(input, tokenId, wallet);
+    if (rpcInteger(value) !== 0) throw new EthereumApiError('invalid-argument', 'Tarot Card claims must be free.');
+  } else if (status === '0x0') {
     throw new EthereumApiError('invalid-argument', 'This failed transaction does not identify the Tarot Card claim.');
   }
-  if (receipt.status === '0x1') requireClaimLogs(context, receipt.logs, wallet, tokenId, transactionHash, blockNumber, blockHash);
-  await verifyEthereumBlockSnapshot(read, { blockNumber, blockHash });
-  const confirmations = Math.max(0, rpcInteger(headRaw) - blockNumber + 1);
-  return result(confirmations < context.config.confirmationBlocks ? 'pending' : receipt.status === '0x1' ? 'confirmed' : 'failed',
-    confirmations, { blockNumber, blockHash });
+  if (status === '0x1') requireClaimLogs(context, inclusion.logs, wallet, tokenId, transactionHash, blockNumber, blockHash);
+  await verifyEthereumBlockSnapshot(read, inclusion);
+  const confirmations = inclusion.countConfirmations();
+  return result(confirmations < context.config.confirmationBlocks ? 'pending' : status === '0x1' ? 'confirmed' : 'failed',
+    confirmations, inclusion);
 }
 
 async function finalizedSnapshot(context: TarotContext): Promise<Omit<TarotFinalizedState, 'claimed'>> {

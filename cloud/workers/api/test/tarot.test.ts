@@ -517,6 +517,24 @@ test('Tarot confirms only the matching card and receipt after one canonical conf
   assert.equal(response.body.blockHash, null);
 });
 
+test('Tarot treats inconsistent transaction data and a reorg during confirmation as unavailable', async t => {
+  const f = fixture(t);
+  await f.mined();
+  f.state.transaction!.blockHash = HASH;
+  const mismatch = await f.confirm();
+  assert.equal(mismatch.response.status, 503);
+  assert.deepEqual(mismatch.body.error, { code: 'unavailable', message: 'Tarot Cards are temporarily unavailable.' });
+  f.state.transaction!.blockHash = f.blockHash(98);
+  let reads = 0;
+  f.state.beforeRpc = payload => {
+    if (payload.method === 'eth_getBlockByNumber' && payload.params[0] === '0x62' && ++reads === 2) f.state.canonicalHash = HASH;
+  };
+  const reorg = await f.confirm();
+  assert.equal(reads, 2);
+  assert.equal(reorg.response.status, 503);
+  assert.deepEqual(reorg.body.error, { code: 'unavailable', message: 'Ethereum changed while reading your items. Try again.' });
+});
+
 for (const testnet of [false, true]) test(`Tarot ${testnet ? 'Sepolia' : 'mainnet'} confirmation reports canonical finality separately from inclusion`, async t => {
   const f = fixture(t, testnet);
   await f.mined();
