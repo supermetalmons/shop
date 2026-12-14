@@ -33,6 +33,8 @@ function project(t: TestContext) {
   write('onchain/ethereum/scripts/release-location-probe.mjs', "import { probe } from '../../../scripts/shared/ethereum111kReleaseLocations.ts'; process.stdout.write(await probe());");
   write('shared/removed.ts', 'removed after staging');
   write('tests/ethereum/local.test.ts', 'nested test');
+  write('tests/ethereum/receipt.test.ts', 'second nested test');
+  write('tests/ethereum/fixture.ts', 'helper');
   write('tests/ethereumRoot.test.ts', 'root test');
   for (const name of ['node_modules', 'onchain/ethereum/node_modules']) mkdirSync(join(root, name), { recursive: true });
   execFileSync('git', ['init', '--quiet'], { cwd: root });
@@ -126,8 +128,9 @@ test('full validation includes extended and native suites without repeating root
     }
   });
   assert.deepEqual(calls.map(call => call.args[0] === 'run' ? call.args[1] : call.command === process.execPath
-    ? call.args.filter(value => value.endsWith('.test.ts')) : call.command), [
-    'check', 'test:dmx-ops', 'check', ['tests/ethereum/local.test.ts'], 'test:invariants:extended', 'test:ethereum:e2e',
+    ? call.args.filter(value => value.startsWith('tests/')) : call.command), [
+    'check', 'test:dmx-ops', 'check', ['tests/ethereum/local.test.ts', 'tests/ethereum/receipt.test.ts'],
+    'test:invariants:extended', 'test:ethereum:e2e',
     'test:pre111k:e2e', 'anchor', 'cargo', 'test:renderers:native',
   ]);
   assert.equal(calls[0].cwd, root);

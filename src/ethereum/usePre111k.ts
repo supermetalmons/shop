@@ -50,7 +50,7 @@ export function usePre111k(network: Pre111kNetwork, accessCode: string | null, o
   const finish = useCallback((current: Attempt) => {
     if (attempt.current !== current) return;
     attempt.current = null;
-    current.controller.abort();
+    current.controller.abort(current.operation?.signal.reason);
     current.operation?.dispose();
     if (mounted.current) { setInFlight(false); setStage(null); }
   }, []);
@@ -114,7 +114,7 @@ export function usePre111k(network: Pre111kNetwork, accessCode: string | null, o
         operation.assertCurrent();
         if (!isCurrent()) throw new Error('Your reservation request changed. Please try again.');
       };
-      const signal = AbortSignal.any([current.controller.signal, operation.signal]);
+      const signal = current.controller.signal;
       const fresh = await runEthereumRead({ client: queryClient, queryKey, signal },
         readSignal => pre111kApi.status(network, savedWallet, readSignal));
       assertCurrent();

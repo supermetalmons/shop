@@ -3,8 +3,9 @@ import {createHash, randomUUID} from 'node:crypto';
 import {chmod, readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {parseArgs} from 'node:util';
-import {formatEther} from 'viem';
-import {DMX_MAINNET_MINT_PRICE_WEI} from '../../shared/ethereum/dmxSale.ts';
+import {formatEther, parseEther} from 'viem';
+import {DMX_DISCOUNT_PATH, dmxDiscountLeaf} from '../../shared/ethereum/dmxDiscounts.ts';
+import {DMX_MAINNET_MINT_PRICE_WEI, dmxSalePaths} from '../../shared/ethereum/dmxSale.ts';
 import {DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS} from '../../shared/ethereum/dmxStripe.ts';
 import {writeOwnershipFile} from '../shared/ownershipFile.ts';
 import {privateDirectory} from '../tarot/claimLinks.ts';
@@ -12,6 +13,7 @@ import {replacementJournal} from './replacement.mjs';
 import {MainnetClosedRelease} from './mainnet-release.mjs';
 import {closedMainnetIdentity, closedStripePublicConfig} from './mainnet-acceptance.mjs';
 import {mainnetApiDeploymentReader, sameMainnetApiDeployment} from './mainnet-api-deployment.mjs';
+import {mainnetSaleRelease} from './mainnet-controller.mjs';
 import {mainnetDirectory, root, unitPriceWei} from './mainnet-state.mjs';
 
 const shop = 'https://mons.shop';
@@ -139,12 +141,29 @@ async function assertUnavailableMint(page, status = 'Mint unavailable') {
   if (await slider.count()) assert.equal(await slider.isEnabled(), false);
 }
 
-async function rehearseMainnetVisibility(browser, expected, bundle, dist = resolve(root, 'dist')) {
-  const context = await browser.newContext({serviceWorkers: 'block'});
-  const hidden = {chainId: 1, collectionAddress: expected.collection, controllerAddress: null, priceWei: '0',
+export function mainnetRehearsalFixtures(sale = mainnetSaleRelease()) {
+  const v3 = sale.contractName === 'DMXSaleControllerV3';
+  assert.ok(v3 || sale.contractName === 'DMXSaleControllerV2', 'Unknown DMX rehearsal controller');
+  const hidden = {chainId: 1, collectionAddress: sale.collection, controllerAddress: null, priceWei: '0',
     saleOpen: false, remaining: 0, maxQuantity: 15, storefrontVisible: false};
-  const open = {...hidden, controllerAddress: expected.controller, priceWei: DMX_MAINNET_MINT_PRICE_WEI, saleOpen: true,
-    remaining: 487, hasPurchases: true, storefrontVisible: true, stripeCheckout: {enabled: true, unitAmountCents: DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS}};
+  const open = {...hidden, controllerAddress: sale.controller, priceWei: DMX_MAINNET_MINT_PRICE_WEI, saleOpen: true,
+    ...(v3 ? {v3: true, remaining: sale.initialCount} : {remaining: 487, hasPurchases: true}), storefrontVisible: true,
+    stripeCheckout: {enabled: true, unitAmountCents: DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS}};
+  if (!v3) return {hidden, open};
+
+  const wallet = '0x' + '11'.repeat(20);
+  const offers = ['0.08', '0.10'].map((price, tierId) => ({
+    tierId, unitPriceWei: String(parseEther(price)), maxQuantity: tierId + 1, tierRemaining: tierId + 1,
+    proof: [], root: dmxDiscountLeaf(1, sale.controller, tierId, wallet),
+  }));
+  const quote = {chainId: 1, controllerAddress: sale.controller, wallet, blockNumber: sale.initializationBlock + 1,
+    blockHash: '0x' + 'ab'.repeat(32), revision: '2', allowance: 2, used: 0, globalRemaining: 3,
+    remaining: open.remaining, priceWei: open.priceWei, offers};
+  return {hidden, open, quote};
+}
+
+async function rehearseMainnetVisibility(browser, {hidden, open, quote}, bundle, dist = resolve(root, 'dist')) {
+  const context = await browser.newContext({serviceWorkers: 'block'});
   let config = hidden;
   const initialConfig = Promise.withResolvers();
   const unexpectedActions = [];
@@ -160,6 +179,11 @@ async function rehearseMainnetVisibility(browser, expected, bundle, dist = resol
       if (url.origin === shop && url.pathname.startsWith('/api/') || url.hostname === 'api.mons.shop') {
         const path = url.pathname.replace(/^\/api(?=\/)/, '');
         if (request.method() === 'OPTIONS') return route.fulfill({status: 204, headers});
+        if (quote && request.method() === 'GET' && url.searchParams.get('wallet') === quote.wallet) {
+          if (path === DMX_DISCOUNT_PATH) return respond(quote);
+          if (path === dmxSalePaths(1).inventory) return respond({items: [], nextCursor: null,
+            observedBlock: quote.blockNumber, observedBlockHash: quote.blockHash});
+        }
         if (path === '/auth/anonymous/session' || path === '/auth/dmx/session') return respond({subject, refreshedAt: Date.now(), expiresAt: Date.now() + 3600000});
         if (path === '/profile/state') return respond({responseMode: 'profile-state', sessionWallet: null, profile: null, shipments: null, nextCursor: null});
         if (path === '/checkout/dmx/history' || path === '/checkout/dmx/orders') return respond({orders: [], nextCursor: null});
@@ -177,6 +201,15 @@ async function rehearseMainnetVisibility(browser, expected, bundle, dist = resol
       return route.abort('blockedbyclient');
     });
     const page = await context.newPage();
+    if (quote) {
+      await page.exposeFunction('dmxRehearsalRequest', method => {
+        if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [quote.wallet];
+        if (method === 'eth_chainId') return '0x1';
+        unexpectedActions.push(method);
+        throw new Error('The rehearsal wallet only supports account and chain reads.');
+      });
+      await page.addInitScript(() => { window.ethereum = {request: ({method}) => window.dmxRehearsalRequest(method)}; });
+    }
     page.setDefaultTimeout(35_000);
     const loaded = page.waitForResponse(response => response.url() === shop + bundle.bundle);
     await page.goto(shop + salePath, {waitUntil: 'domcontentloaded'});
@@ -192,7 +225,7 @@ async function rehearseMainnetVisibility(browser, expected, bundle, dist = resol
     initialConfig.resolve();
     await assertUnavailableMint(page);
     config = open;
-    await page.getByText('487 left', {exact: true}).waitFor({state: 'visible'});
+    await page.getByText(`${open.remaining} left`, {exact: true}).waitFor({state: 'visible'});
     await checkout.waitFor({state: 'visible'});
     assert.equal(await mint.isEnabled(), true);
     assert.equal(await checkout.isEnabled(), true);
@@ -205,6 +238,21 @@ async function rehearseMainnetVisibility(browser, expected, bundle, dist = resol
       await mint.getByText(eth, {exact: true}).waitFor();
       await checkout.getByText(usd, {exact: true}).waitFor();
       displayedTotals.push({quantity, eth, usd});
+    }
+    if (quote) {
+      await slider.press('ArrowLeft');
+      await mint.filter({hasText: 'Connect wallet'}).click();
+      for (const row of displayedTotals) {
+        if (row.quantity === 2) await slider.press('ArrowRight');
+        assert.equal(await slider.inputValue(), String(row.quantity));
+        const tier = quote.offers[row.quantity - 1];
+        row.discountedEth = formatEther(BigInt(tier.unitPriceWei) * BigInt(row.quantity)) + ' ETH';
+        await mint.and(page.getByRole('button', {
+          name: `Mint with discount for ${row.discountedEth}. Regular price ${row.eth}.`, exact: true, disabled: false,
+        })).waitFor();
+        await checkout.getByText(row.usd, {exact: true}).waitFor();
+        assert.equal(await checkout.isEnabled(), true);
+      }
     }
     await page.getByRole('button', {name: 'Highlight mint and checkout options'}).waitFor();
     config = hidden;
@@ -347,11 +395,11 @@ async function inspectViewport(browser, viewport, expected, bundle, directory, s
 export async function runMainnetBrowserSmoke({stage = 'closed', directory, buildDirectory, screenshots = true, browserType, readApiDeployment} = {}) {
   assert.ok(!buildDirectory || stage === 'rehearsal', 'A separate build directory applies only to isolated rehearsals');
   if (stage === 'rehearsal') {
-    const identity = frozenIdentity(mainnetDirectory);
+    const fixtures = mainnetRehearsalFixtures();
     const bundle = await testedBundle(buildDirectory);
     const chromium = browserType ?? (await repoPlaywright()).chromium;
     const browser = await chromium.launch({headless: true, executablePath: process.env.DMX_HEADLESS_CHROMIUM});
-    try { return {bundle, transition: await rehearseMainnetVisibility(browser, identity, bundle, buildDirectory)}; }
+    try { return {bundle, transition: await rehearseMainnetVisibility(browser, fixtures, bundle, buildDirectory)}; }
     finally {await browser.close();}
   }
   assert.ok(['closed', 'prepared', 'prepared-enabled', 'open', 'unfunded'].includes(stage),
@@ -371,7 +419,8 @@ export async function runMainnetBrowserSmoke({stage = 'closed', directory, build
   const traffic = {guestSessionRequestsForwarded: 0, readOnlyProfileRequestsForwarded: 0};
   try {
     for (const viewport of mainnetBrowserViewports) results.push(await inspectViewport(browser, viewport, expected, bundle, output, screenshots, traffic));
-    const transition = stage === 'closed' ? undefined : await rehearseMainnetVisibility(browser, expected, bundle);
+    const transition = stage === 'closed' ? undefined : await rehearseMainnetVisibility(browser,
+      mainnetRehearsalFixtures({...expected, contractName: 'DMXSaleControllerV2'}), bundle);
     const operatingAfter = stage === 'closed' ? undefined : await readStagedMainnetState(expected);
     const after = await readDeployment();
     sameMainnetApiDeployment(before, after);

@@ -11,8 +11,8 @@ import {
   type EthereumClaimPrepareRequest, type EthereumClaimConfirmRequest,
 } from '../../shared/ethereum/api';
 import { ethereumAssetId, ethereumItemDisplayIdMaximum, ethereumRelicClaimCount, ETHEREUM_ITEM_KINDS, ETHEREUM_MAX_RELICS, ETHEREUM_CRATES_PER_RELIC, ETHEREUM_MAX_DISCOUNT_ALLOWANCE, ETHEREUM_MAX_UNBOX_QUANTITY, ETHEREUM_MAX_INVENTORY_EXPECTED_IDS, ETHEREUM_INVENTORY_EXPECTED_REQUEST_SIZE, normalizeEthereumAddress, normalizeEthereumTokenId, type EthereumMetadata } from '../../shared/ethereum/protocol';
-import { requestEthereumJson, type EthereumRequestOptions } from './request';
-import { ethereumRetryAfterMs } from './retryAfter';
+import { abortScope } from '../lib/abortScope';
+import { EthereumApiError, requestEthereumApi as request } from './request';
 import type { EthereumLog } from '../../shared/ethereum/abi';
 import type { EthereumSubmission } from './state';
 import { matchesEthereumOperationEvent } from './recovery';
@@ -21,14 +21,7 @@ import { hasValidEthereumMedia } from './artworkMedia';
 import { isShipmentHistoryCursor, type ShipmentPageRequest } from '../../shared/shipmentHistory';
 import { assertEthereumCatalog, assertSameEthereumCatalog, retainEthereumMetadata, validEthereumCatalogScope, validEthereumMetadataRevision } from './catalogRevision';
 
-export class EthereumApiError extends Error {
-  readonly retryAtMs: number | null;
-  constructor(readonly status: number, message: string, readonly code: string | null = null, readonly rejectedSessionToken: string | null = null,
-    readonly retryAfterMs: number | null = null) {
-    super(message);
-    this.retryAtMs = retryAfterMs === null ? null : Date.now() + retryAfterMs;
-  }
-}
+export { EthereumApiError };
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -36,21 +29,6 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function invalid(): never { throw new Error('The Ethereum service returned an invalid response.'); }
 function amount(value: unknown): value is string { return typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value); }
-
-async function request(path: string, options: EthereumRequestOptions = {}): Promise<unknown> {
-  const { response, value } = await requestEthereumJson(path, options);
-  if (!response.ok) {
-    const detail = record(value) && record(value.error) ? value.error : value;
-    const message = record(detail) && typeof detail.message === 'string' ? detail.message :
-      response.status === 401 ? 'Your Ethereum session expired. Sign in again.' :
-      response.status === 503 ? 'This Ethereum drop is not available yet.' : 'The Ethereum request failed. Please try again.';
-    const code = record(detail) && record(detail.details) && detail.details.kind === 'transaction-reverted' ? 'transaction-reverted' :
-      record(detail) && typeof detail.code === 'string' ? detail.code : null;
-    throw new EthereumApiError(response.status, message, code, response.status === 401 ? options.session?.token ?? null : null,
-      ethereumRetryAfterMs(response.headers.get('Retry-After'), record(detail) && record(detail.details) ? detail.details.retryAfterMs : undefined));
-  }
-  return value;
-}
 
 export function parseEthereumConfig(value: unknown): Ethereum111kConfig {
   if (!record(value) || value.dropId !== '111k_devnet' || typeof value.chainId !== 'number' || ![11155111, 31337].includes(value.chainId) ||
@@ -126,21 +104,23 @@ export const ethereumApi = {
   async relicMetadata(_config: Ethereum111kConfig, signal?: AbortSignal): Promise<EthereumMetadata[]> {
     const metadata = new Array<EthereumMetadata>(ETHEREUM_MAX_RELICS);
     const cancellation = new AbortController();
-    const combined = signal ? AbortSignal.any([signal, cancellation.signal]) : cancellation.signal;
+    const { signal: combined, dispose } = abortScope(signal ? [signal, cancellation.signal] : [cancellation.signal]);
     let next = 0;
-    await Promise.all(Array.from({ length: 4 }, async () => {
-      try {
-        while (next < metadata.length) {
-          combined.throwIfAborted();
-          const index = next++;
-          const value = await request(`${ETHEREUM_API_PATHS.metadata}?${new URLSearchParams({ kind: 'relic', displayId: String(index + 1) })}`, { signal: combined, preserveTraitNumbers: true });
-          if (!record(value) || typeof value.name !== 'string' || !hasValidEthereumMedia(value)) return invalid();
-          metadata[index] = value as EthereumMetadata;
-        }
-      } catch (error) { cancellation.abort(error); throw error; }
-    }));
-    combined.throwIfAborted();
-    return metadata;
+    try {
+      await Promise.all(Array.from({ length: 4 }, async () => {
+        try {
+          while (next < metadata.length) {
+            combined.throwIfAborted();
+            const index = next++;
+            const value = await request(`${ETHEREUM_API_PATHS.metadata}?${new URLSearchParams({ kind: 'relic', displayId: String(index + 1) })}`, { signal: combined, preserveTraitNumbers: true });
+            if (!record(value) || typeof value.name !== 'string' || !hasValidEthereumMedia(value)) return invalid();
+            metadata[index] = value as EthereumMetadata;
+          }
+        } catch (error) { cancellation.abort(error); throw error; }
+      }));
+      combined.throwIfAborted();
+      return metadata;
+    } finally { dispose(); }
   },
   async stats(config: Ethereum111kConfig, owner: string | null, signal?: AbortSignal): Promise<EthereumStats> {
     const address = owner === null ? null : normalizeEthereumAddress(owner);

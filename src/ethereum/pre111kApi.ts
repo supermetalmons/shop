@@ -1,8 +1,6 @@
 import { encodePre111kReservation, isPre111kPriceWei, PRE111K_API_PATHS, PRE111K_MAX_RELICS, PRE111K_TREASURY, type Pre111kAccessResponse, type Pre111kConfig, type Pre111kConfirmResponse, type Pre111kNetwork, type Pre111kPrepareResponse, type Pre111kStatus } from '../../shared/ethereum/pre111k';
-import { EthereumApiError } from './api';
 import { ethereumAddress } from './wallet';
-import { requestEthereumJson } from './request';
-import { ethereumRetryAfterMs } from './retryAfter';
+import { requestEthereumApi } from './request';
 
 const CHAINS = { mainnet: 1, devnet: 11155111 };
 
@@ -13,16 +11,8 @@ function record(value: unknown): value is Record<string, unknown> {
 function invalid(): never { throw new Error('The relic service returned an invalid response. Please try again.'); }
 function count(value: unknown): value is number { return Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= PRE111K_MAX_RELICS; }
 
-async function request(path: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
-  const { response, value } = await requestEthereumJson(path, { body, signal });
-  if (!response.ok) {
-    const detail = record(value) && record(value.error) ? value.error : value;
-    throw new EthereumApiError(response.status,
-      record(detail) && typeof detail.message === 'string' ? detail.message : 'Couldn’t reach the relic service. Please try again.',
-      record(detail) && typeof detail.code === 'string' ? detail.code : null, null,
-      ethereumRetryAfterMs(response.headers.get('Retry-After'), record(detail) && record(detail.details) ? detail.details.retryAfterMs : undefined));
-  }
-  return value;
+function request(path: string, body?: unknown, signal?: AbortSignal) {
+  return requestEthereumApi(path, { body, signal }, 'Couldn’t reach the relic service. Please try again.');
 }
 
 function config(value: unknown, network: Pre111kNetwork): Pre111kConfig {

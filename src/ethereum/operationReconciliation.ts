@@ -2,6 +2,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import type { EthereumInventoryItem, EthereumInventoryResponse, EthereumTransactionConfirmResponse } from '../../shared/ethereum/api';
 import type { Ethereum111kConfig } from '../../shared/ethereum/config';
 import { ETHEREUM_MAX_EXPECTED_IDS } from '../../shared/ethereum/protocol';
+import { abortScope } from '../lib/abortScope';
 import { ethereumApi, EthereumApiError } from './api';
 import { retainEthereumMetadata } from './catalogRevision';
 import { hasEthereumConfirmedInventory, readEthereumConfirmedInventory, rememberEthereumConfirmedInventory } from './confirmedInventory';
@@ -136,7 +137,7 @@ export function createEthereumOperationReconciliation() {
         if (!revealedUnpacks.has(operation.hash) && !isTrackingReveal(operation.hash)) rememberEthereumRevealJob(scope, operation.hash, operation.submittedAt, operation);
         if (confirmedUnpacks.has(operation.hash)) return;
       }
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+      const { signal, dispose } = abortScope([controller.signal], 10_000);
       try {
         const result = await abortableEthereumOperation(ethereumApi.confirm(operation.hash, config, owner, signal, operation), signal);
         if (!exists(operation) || confirmedUnpacks.has(operation.hash)) return;
@@ -144,8 +145,8 @@ export function createEthereumOperationReconciliation() {
         const wallet = currentWallet();
         if (!wallet?.provider || ethereumAddress(wallet.address) !== owner) return;
         const background = ethereumOperation(() => currentWallet() ?? { address: null, provider: null }, config);
-        const backgroundSignal = AbortSignal.any([signal, background.signal]);
-        const provider = { ...wallet.provider, request: (request: Parameters<NonNullable<EthereumWallet['provider']>['request']>[0]) => abortableEthereumOperation(wallet.provider!.request(request), backgroundSignal) };
+        const cancellation = abortScope([signal, background.signal]);
+        const provider = { ...wallet.provider, request: (request: Parameters<NonNullable<EthereumWallet['provider']>['request']>[0]) => abortableEthereumOperation(wallet.provider!.request(request), cancellation.signal) };
         try {
           if (ethereumChainId(await provider.request({ method: 'eth_chainId' })) !== config.chainId || !exists(operation)) return;
           background.assertCurrent();
@@ -165,13 +166,13 @@ export function createEthereumOperationReconciliation() {
           const consumed = await ethereumSubmittedNonceConsumed(provider, observed, config.chainId);
           background.assertCurrent();
           if (consumed && ethereumChainId(await provider.request({ method: 'eth_chainId' })) === config.chainId && exists(operation)) remove(operation);
-        } finally { background.dispose(); }
+        } finally { cancellation.dispose(); background.dispose(); }
       } catch (cause) {
         if (!exists(operation)) return;
         if (cause instanceof EthereumApiError && (cause.code === 'transaction-reverted' || cause.code === 'operation-failed')) {
           remove(operation, cause.code === 'transaction-reverted' ? 'The transaction reverted. You can try again.' : cause.message);
         }
-      }
+      } finally { dispose(); }
     };
     const tick = async () => {
       if (controller.signal.aborted || sweeping) return;

@@ -70,6 +70,19 @@ test directories. `test:api` also includes top-level tests that import Worker
 source directly or through one local module. `test:unit` runs the remaining
 top-level tests so the repository-wide `check` runs each suite once.
 
+Keep tests that invoke Foundry in `tests/ethereum/`. Routine tests can run without
+Foundry. Both `npm run test:ethereum` and `npm run check:all` run the integration
+suites after the Solidity checks. To run the local deployment, DMX binding, Tarot
+credential rebinding, and receipt redemption tests independently, put `forge`,
+`anvil`, and `cast` on your `PATH`. Install Solidity 0.8.38 locally because Forge
+builds offline. From the repository root, install the [contract dependencies](onchain/ethereum/README.md#check)
+separately and run the tests.
+
+```sh
+npm ci --prefix onchain/ethereum --ignore-scripts
+node --import tsx --test tests/ethereum/*.test.ts
+```
+
 `npm test` and `npm run check:frontend` require a POSIX environment with
 `/bin/sh`, `mkfifo`, and a temporary filesystem that supports Unix permissions
 and named pipes. On Windows, run these checks with Linux Node and npm in WSL.
@@ -86,7 +99,7 @@ Solidity and gas checks, nested Ethereum TypeScript tests,
 extended contract invariants, the 111K lifecycle and reveal E2E, the pre111K
 relic reservation E2E, Solana SBF, and native renderer tests.
 It requires the pinned root and Ethereum npm dependencies, Cargo, Anchor/Solana
-SBF tooling, Foundry (`forge` and `anvil`), and the
+SBF tooling, Foundry (`forge`, `anvil`, and `cast`), and the
 [native renderer's pinned macOS runtime](scripts/mi-note-video/README.md#prerequisites),
 Blender, Swift/Metal, and FFmpeg for the other native renderer suites.
 Ethereum E2E also requires CDN access or its configured local metadata directory.

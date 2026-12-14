@@ -1,5 +1,6 @@
 import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { resolveTarotConfig } from '../../shared/ethereum/tarot';
+import { abortScope } from '../lib/abortScope';
 import { dmxControllerScope, dmxOwnsPayment, dmxPurchases, dmxSavedUnitPrice, persistDmxReceipt, validDmxJournalEntry,
   type DmxPurchase, type DmxPurchaseQuote, type DmxPaymentIdentity } from './dmxSale';
 import { readEthereumStorage, runEthereumOperation, subscribeEthereumStorage, withDmxJournalLock, writeEthereumStorage } from './state';
@@ -83,7 +84,8 @@ export function withDmxWallet<T>({scope, config, wallet, check}: DmxWalletReques
       options.signal?.throwIfAborted();
       return wallet();
     }, resolveTarotConfig({testnet: config.chainId === 11155111}));
-    const signal = options.signal ? AbortSignal.any([operation.signal, options.signal]) : operation.signal;
+    const cancellation = options.signal && abortScope([operation.signal, options.signal]);
+    const signal = cancellation?.signal ?? operation.signal;
     try {
       if (scope !== `${dmxControllerScope(config)}:${operation.address}`) throw new Error('Your Ethereum wallet changed. Try again.');
       await abortableEthereumOperation(operation.ensureNetwork(options.allowSwitch), signal);
@@ -99,6 +101,6 @@ export function withDmxWallet<T>({scope, config, wallet, check}: DmxWalletReques
         return abortableEthereumOperation(operation.provider.request(args), signal);
       }};
       return await run({...operation, provider, signal}, commit);
-    } finally { operation.dispose(); }
+    } finally { cancellation?.dispose(); operation.dispose(); }
   });
 }

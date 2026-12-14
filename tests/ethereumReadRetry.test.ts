@@ -260,6 +260,31 @@ test('network fetch errors are marked while caller aborts and malformed successe
   await assert.rejects(ethereumApi.config(), error => error instanceof EthereumApiError && error.status === 502 && ethereumReadRetry(0, error));
 });
 
+test('Ethereum requests preserve cancellation, timeouts and listener cleanup without AbortSignal helpers', async t => {
+  for (const method of ['any', 'timeout']) {
+    const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, method)!;
+    Object.defineProperty(AbortSignal, method, { configurable: true, value: undefined });
+    t.after(() => Object.defineProperty(AbortSignal, method, descriptor));
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const caller = new AbortController();
+  const remove = t.mock.method(caller.signal, 'removeEventListener');
+  const request = mockMethod(t, globalThis, 'fetch', async (_input, init) => {
+    const signal = init!.signal!;
+    return new Promise<Response>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  const pending = ethereumApi.config(caller.signal);
+  caller.abort(new Error('Wallet changed'));
+  await assert.rejects(pending, error => error === caller.signal.reason);
+  assert.equal(remove.mock.callCount(), 1);
+  const timed = pre111kApi.status('mainnet', null);
+  t.mock.timers.tick(30_000);
+  await assert.rejects(timed, { name: 'TimeoutError' });
+  assert.equal(request.mock.callCount(), 2);
+});
+
 test('preparation and transaction confirmation POSTs remain single-attempt on transient failures', async t => {
   const provider = mockMethod(t, globalThis, 'fetch', async (_input, init) => {
     assert.equal(init?.method, 'POST');

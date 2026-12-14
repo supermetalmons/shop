@@ -11,7 +11,7 @@ import type { DmxSaleChainId } from '../../../../shared/ethereum/dmxSale.js';
 import { loadCommerceAuthorityControl } from './commerceRepository.js';
 import { ethereumRequestOrigin, limitEthereumRequest, verifyEthereumSession } from './ethereumAuth.js';
 import { EthereumApiError, ethereumErrorResponse, readEthereumBody } from './ethereumError.js';
-import { ethereumCallBatch, ethereumRpc, rpcInteger, withEthereumReadProvider } from './ethereumRuntime.js';
+import { ethereumBlockSnapshot, ethereumCallBatch, withEthereumReadProvider } from './ethereumRuntime.js';
 import { loadEthereumProfileAddress } from './ethereumProfileStore.js';
 import { ethereumProviderApiError } from './ethereumProvider.js';
 import { dmxCollectionAddress } from './dmxSaleState.js';
@@ -69,15 +69,13 @@ export async function reconcileDmxRedemption(context: DmxRedemptionContext, orig
 }
 
 async function signingState(context: DmxRedemptionContext, wallet: string, ids: string[]) {
-  const [raw, finalized] = await Promise.all([
-    ethereumRpc(context, 'eth_getBlockByNumber', ['latest', false]), dmxFinalizedSnapshot(context),
+  const [head, finalized] = await Promise.all([
+    ethereumBlockSnapshot(context, 'latest', { timestamp: true, requireLowercaseHash: true,
+      unavailable: () => { throw new EthereumApiError('unavailable', 'Ethereum block time is unavailable.'); } }),
+    dmxFinalizedSnapshot(context),
   ]);
-  if (!raw || typeof raw !== 'object' || !('hash' in raw) || typeof raw.hash !== 'string' ||
-    !/^0x[0-9a-f]{64}$/.test(raw.hash) || !('timestamp' in raw) || !('number' in raw)) {
-    throw new EthereumApiError('unavailable', 'Ethereum block time is unavailable.');
-  }
   const values = await ethereumCallBatch(context, [encodeCall('quoteSigner()', [], []), encodeCall('redemptionsPaused()', [], []),
-    ...ids.map(id => encodeCall('ownerOf(uint256)', ['uint256'], [id]))], raw.hash);
+    ...ids.map(id => encodeCall('ownerOf(uint256)', ['uint256'], [id]))], head.blockHash);
   const [signer] = decodeReturn(['address'], values[0]);
   const [paused] = decodeReturn(['bool'], values[1]);
   if (paused) throw new EthereumApiError('unavailable', 'DMX redemptions are temporarily paused.');
@@ -90,11 +88,11 @@ async function signingState(context: DmxRedemptionContext, wallet: string, ids: 
   try { actual = secret ? ethereumSignerAddress(secret) : undefined; } catch {}
   if (!secret || actual !== signer) throw new EthereumApiError('unavailable', 'DMX redemption signing is unavailable.');
   const now = Math.floor(context.nowMs / 1000);
-  const chainTime = rpcInteger(raw.timestamp);
+  const chainTime = head.timestamp;
   const deadline = Math.min(now, chainTime) + 600;
   if (deadline <= now || deadline <= chainTime) throw new EthereumApiError('unavailable', 'Ethereum block time is stale.');
   await verifyDmxFinalizedSnapshot(context, finalized);
-  return { secret, deadline, blockNumber: finalized.number };
+  return { secret, deadline, blockNumber: finalized.blockNumber };
 }
 
 async function prepareDmxRedemption(context: DmxRedemptionContext, wallet: string,

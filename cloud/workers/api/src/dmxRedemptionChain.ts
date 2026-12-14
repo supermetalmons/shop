@@ -7,7 +7,8 @@ import { EthereumApiError } from './ethereumError.js';
 import { RpcProviderError } from './ethereumProvider.js';
 import { matchingDmxRedemptionProof } from './dmxRedemptionProof.js';
 import { ethereumReceipt, parseEthereumLog, type EthereumLog } from './ethereumRead.js';
-import { ethereumCallBatch, ethereumRpc, rpcInteger, type EthereumReadContext } from './ethereumRuntime.js';
+import { ethereumBlockSnapshot, ethereumCallBatch, ethereumRpc, verifyEthereumBlockSnapshot,
+  type EthereumTimedBlockSnapshot, type EthereumReadContext } from './ethereumRuntime.js';
 import { type DmxRedemptionRow } from './dmxRedemptionStore.js';
 
 export type DmxRedemptionContext = EthereumReadContext & {
@@ -16,22 +17,19 @@ export type DmxRedemptionContext = EthereumReadContext & {
     dropId: 'divination_machina_x' | 'divination_machina_x_testnet'; metadataBaseUri: string; deploymentBlock: number };
 };
 
-const HASH = /^0x[0-9a-f]{64}$/;
-
-type FinalizedSnapshot = { number: number; hash: string; timestamp: number };
-
-export async function dmxFinalizedSnapshot(context: EthereumReadContext): Promise<FinalizedSnapshot> {
-  const block = await ethereumRpc(context, 'eth_getBlockByNumber', ['finalized', false]);
-  if (!block || typeof block !== 'object' || !('hash' in block) || typeof block.hash !== 'string' || !HASH.test(block.hash) ||
-    !('number' in block) || !('timestamp' in block)) throw new EthereumApiError('unavailable', 'Ethereum finality is unavailable.');
-  return { number: rpcInteger(block.number), hash: block.hash, timestamp: rpcInteger(block.timestamp) };
+function redemptionChanged(): never {
+  throw new EthereumApiError('aborted', 'Ethereum changed during redemption verification.');
 }
 
-export async function verifyDmxFinalizedSnapshot(context: EthereumReadContext, snapshot: FinalizedSnapshot): Promise<void> {
-  const block = await ethereumRpc(context, 'eth_getBlockByNumber', [ethereumHexQuantity(snapshot.number), false]);
-  if (!block || typeof block !== 'object' || !('hash' in block) || block.hash !== snapshot.hash) {
-    throw new EthereumApiError('aborted', 'Ethereum changed during redemption verification.');
-  }
+export function dmxFinalizedSnapshot(context: EthereumReadContext) {
+  return ethereumBlockSnapshot(context, 'finalized', { timestamp: true, requireLowercaseHash: true,
+    unavailable: () => { throw new EthereumApiError('unavailable', 'Ethereum finality is unavailable.'); } });
+}
+
+export function verifyDmxFinalizedSnapshot(context: EthereumReadContext, snapshot: EthereumTimedBlockSnapshot,
+  proof?: DmxRedemptionProof) {
+  if (proof?.blockNumber === snapshot.blockNumber && proof.blockHash !== snapshot.blockHash) return redemptionChanged();
+  return verifyEthereumBlockSnapshot(context, snapshot, { requireLowercaseHash: true, changed: redemptionChanged });
 }
 
 export async function inspectDmxRedemption(context: DmxRedemptionContext, row: DmxRedemptionRow,
@@ -45,16 +43,13 @@ export async function inspectDmxRedemption(context: DmxRedemptionContext, row: D
       try { proof = matchingDmxRedemptionProof(row, receipt); }
       catch (error) { if (reportedHash) throw error; }
       if (proof) {
-        if (proof.blockNumber === final.number && proof.blockHash !== final.hash) {
-          throw new EthereumApiError('aborted', 'Ethereum changed during redemption verification.');
-        }
-        await verifyDmxFinalizedSnapshot(context, final);
-        return { proof, finalized: proof.blockNumber <= final.number };
+        await verifyDmxFinalizedSnapshot(context, final, proof);
+        return { proof, finalized: proof.blockNumber <= final.blockNumber };
       }
     }
   }
   const from = row.next_block;
-  let through = Math.min(final.number, from + 1_999);
+  let through = Math.min(final.blockNumber, from + 1_999);
   let logs: EthereumLog[] = [];
   if (from <= through) {
     let raw: unknown;
@@ -80,16 +75,13 @@ export async function inspectDmxRedemption(context: DmxRedemptionContext, row: D
     if (!receipt) throw new EthereumApiError('unavailable', 'DMX redemption confirmation is unavailable.');
     const proof = matchingDmxRedemptionProof(row, receipt);
     if (proof.blockNumber > through || proof.blockNumber < from) throw new EthereumApiError('unavailable', 'Invalid DMX redemption history.');
-    if (proof.blockNumber === final.number && proof.blockHash !== final.hash) {
-      throw new EthereumApiError('aborted', 'Ethereum changed during redemption verification.');
-    }
-    await verifyDmxFinalizedSnapshot(context, final);
+    await verifyDmxFinalizedSnapshot(context, final, proof);
     return { proof, finalized: true };
   }
   const [usedResult] = await ethereumCallBatch(context,
-    [encodeCall('usedRedemptionOrders(uint256)', ['uint256'], [row.order_id])], final.hash);
+    [encodeCall('usedRedemptionOrders(uint256)', ['uint256'], [row.order_id])], final.blockHash);
   const [used] = decodeReturn(['bool'], usedResult);
   await verifyDmxFinalizedSnapshot(context, final);
-  if (used && through === final.number) throw new EthereumApiError('unavailable', 'DMX redemption proof is still being recovered.');
+  if (used && through === final.blockNumber) throw new EthereumApiError('unavailable', 'DMX redemption proof is still being recovered.');
   return { nextBlock: Math.max(from, through + 1), expired: !used && final.timestamp > row.deadline };
 }

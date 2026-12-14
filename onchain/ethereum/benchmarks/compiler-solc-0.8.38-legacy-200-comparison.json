@@ -1275,12 +1275,13 @@
   },
   "comparison": {
     "schemaVersion": 2,
-    "measuredAt": "2026-12-02T14:37:10.818Z",
-    "sourceCommit": "5ac483daf90a582497ee5196ee8e9948ce18584a",
+    "measuredAt": "2026-12-14T11:43:16.106Z",
+    "sourceCommit": "87f00c15305fb422a168fa398d29fcd9db1e7a40",
     "sourceSha256": {
       "DMXOffchainRenderer.sol": "45b7d4bbda4c05fc7b61a8d5e78ac81c96f985aa2579c57b97a1d5486b1fa7ba",
       "DMXSaleController.sol": "be6dd697812a7292527b8a6a96c383fb16a2fe8c582e7c412e7586116ef8ba4d",
       "DMXSaleControllerV2.sol": "5532fafc5cf60da4be8e0b59523fbcf1ab69232118845e547ae2be1329686a69",
+      "DMXSaleControllerV3.sol": "2123072ed3138993858d1ee79bf9b73e125116c08ddb6b000df7818d4d9f2f60",
       "DMXWebpRenderer.sol": "5980c13fffd539d73b990fe48c8896d5c8f836dea184fadac1724deb155b9e47",
       "EthSplitter.sol": "48c74b41696a4fb22ec5b4b38eb2f43565a3ce944321a33034fb1ae7090e12da",
       "IDMXRenderer.sol": "9545abddb8493fdf40668582857a0b01f9911f3005f1a932ed235882583094c4",
@@ -1291,14 +1292,14 @@
     "baselineReference": {
       "path": "benchmarks/compiler-solc-0.8.38-legacy-200-baseline.json",
       "updated": true,
-      "sha256": "9e993ad9c4e70b49239ad04ba5de631155f0321da907b8dbbb1478ca7de96532"
+      "sha256": "f1ed2302b47e9489177b1182b97bda4c8d2d6b1af46a854efe3d76f0775d8b3e"
     },
     "benchmarkCount": 173,
     "writeBenchmarkCount": 150,
     "toolchain": {
-      "forge": "forge Version: 1.7.1-Homebrew\nCommit SHA: 4072e48705af9d93e3c0f6e29e93b5e9a40caed8\nBuild Timestamp: 2026-05-08T07:44:24.000000000Z (1778226264)\nBuild Profile: release",
-      "anvil": "anvil Version: 1.7.1-Homebrew\nCommit SHA: 4072e48705af9d93e3c0f6e29e93b5e9a40caed8\nBuild Timestamp: 2026-05-08T07:44:24.000000000Z (1778226264)\nBuild Profile: release",
-      "node": "v26.13.0",
+      "forge": "forge Version: 1.10.1\nCommit SHA: 7c15a1dd0ca75f2b4d6d7961ac55aacbe5cf6378\nBuild Timestamp: 2026-11-26T19:03:37.081103000Z (1795719817)\nBuild Profile: build",
+      "anvil": "anvil Version: 1.10.1\nCommit SHA: 7c15a1dd0ca75f2b4d6d7961ac55aacbe5cf6378\nBuild Timestamp: 2026-11-26T19:03:37.081103000Z (1795719817)\nBuild Profile: build",
+      "node": "v26.14.0",
       "dependencies": {
         "@metamask/abi-utils": "2.0.4",
         "@noble/hashes": "1.8.0",
@@ -1364,6 +1365,7 @@
           "DMXOffchainRenderer.sol": "45b7d4bbda4c05fc7b61a8d5e78ac81c96f985aa2579c57b97a1d5486b1fa7ba",
           "DMXSaleController.sol": "be6dd697812a7292527b8a6a96c383fb16a2fe8c582e7c412e7586116ef8ba4d",
           "DMXSaleControllerV2.sol": "5532fafc5cf60da4be8e0b59523fbcf1ab69232118845e547ae2be1329686a69",
+          "DMXSaleControllerV3.sol": "2123072ed3138993858d1ee79bf9b73e125116c08ddb6b000df7818d4d9f2f60",
           "DMXWebpRenderer.sol": "5980c13fffd539d73b990fe48c8896d5c8f836dea184fadac1724deb155b9e47",
           "EthSplitter.sol": "48c74b41696a4fb22ec5b4b38eb2f43565a3ce944321a33034fb1ae7090e12da",
           "IDMXRenderer.sol": "9545abddb8493fdf40668582857a0b01f9911f3005f1a932ed235882583094c4",

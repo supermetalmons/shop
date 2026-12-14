@@ -1,6 +1,6 @@
 import type { QueryFunctionContext } from '@tanstack/react-query';
-import { EthereumApiError } from './api';
-import { EthereumNetworkError } from './request';
+import { abortScope } from '../lib/abortScope';
+import { EthereumApiError, EthereumNetworkError } from './request';
 
 type ReadQuery = { state: { error: unknown; fetchFailureReason?: unknown; fetchStatus?: string } };
 const TRANSIENT_STATUSES = new Set([429, 502, 503, 504]);
@@ -19,6 +19,12 @@ function cooldown(error: unknown): number {
   return error instanceof EthereumApiError && error.retryAtMs !== null ? Math.max(0, error.retryAtMs - Date.now()) : 0;
 }
 
+export function rememberEthereumCooldown(query: ReadQuery, error: unknown) {
+  if (!(error instanceof EthereumApiError) || !transient(error) || error.retryAtMs === null) return;
+  const previous = queryCooldowns.get(query)?.retryAtMs ?? 0;
+  if (error.retryAtMs > Math.max(previous, Date.now())) queryCooldowns.set(query, error);
+}
+
 export async function runEthereumRead<T>(
   { client, queryKey, signal: querySignal }: Pick<QueryFunctionContext, 'client' | 'queryKey' | 'signal'>,
   read: (signal: AbortSignal) => Promise<T>,
@@ -26,7 +32,8 @@ export async function runEthereumRead<T>(
 ): Promise<T> {
   querySignal.throwIfAborted();
   const query = client.getQueryCache().find({ queryKey, exact: true });
-  const signal = operationSignal ? AbortSignal.any([querySignal, operationSignal]) : querySignal;
+  const scope = operationSignal && abortScope([querySignal, operationSignal]);
+  const signal = scope?.signal ?? querySignal;
   const cancelOperation = () => { if (!querySignal.aborted) void query?.cancel({ revert: true }); };
   operationSignal?.addEventListener('abort', cancelOperation, { once: true });
   try {
@@ -40,9 +47,12 @@ export async function runEthereumRead<T>(
     return value;
   } catch (error) {
     signal.throwIfAborted();
-    if (query && error instanceof EthereumApiError && transient(error) && cooldown(error) > 0) queryCooldowns.set(query, error);
+    if (query) rememberEthereumCooldown(query, error);
     throw error;
-  } finally { operationSignal?.removeEventListener('abort', cancelOperation); }
+  } finally {
+    operationSignal?.removeEventListener('abort', cancelOperation);
+    scope?.dispose();
+  }
 }
 
 export function ethereumReadRetry(failureCount: number, error: unknown): boolean {
@@ -58,15 +68,19 @@ export function ethereumReadCanRefetch(query: ReadQuery): boolean {
   return !error || transient(error) && cooldown(error) === 0;
 }
 
+export function ethereumPollInterval(query: ReadQuery, interval: number): number | false {
+  const remaining = cooldown(queryCooldowns.get(query) ?? query.state.error);
+  return remaining > MAX_TIMER_MS ? false : Math.max(interval, remaining);
+}
+
 export function ethereumReadRefetchInterval(query: ReadQuery, healthyInterval: number | false): number | false {
   const error = queryCooldowns.get(query) ?? query.state.error;
   if (error && !transient(error)) return false;
+  if (healthyInterval !== false) return ethereumPollInterval(query, healthyInterval);
   const remaining = cooldown(error);
-  if (remaining > MAX_TIMER_MS) return false;
-  if (healthyInterval === false && (query.state.fetchStatus === 'fetching' || query.state.fetchStatus === 'paused')) return false;
-  if (healthyInterval === false) return error instanceof EthereumApiError &&
+  if (remaining > MAX_TIMER_MS || query.state.fetchStatus === 'fetching' || query.state.fetchStatus === 'paused') return false;
+  return error instanceof EthereumApiError &&
     (error.retryAfterMs ?? 0) > MAX_IMMEDIATE_RETRY_DELAY_MS && (remaining > 0 || queryCooldowns.has(query)) ? Math.max(1_000, remaining) : false;
-  return Math.max(healthyInterval, remaining);
 }
 
 export const ethereumReadRetryOptions = {

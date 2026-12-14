@@ -13,7 +13,8 @@ import type { DmxAllocationJob, DmxAllocationRecovery, DmxAllocationSignedTransa
 import type { DmxAllocationChain, DmxAllocationInspection } from './dmxStripeAllocator.js';
 import { EthereumApiError } from './ethereumError.js';
 import { createEthereumProviderAttempt, RpcProviderError, type EthereumProviderEnvironment } from './ethereumProvider.js';
-import { ethereumCallBatch, ethereumRpc, rpcInteger, type EthereumReadContext } from './ethereumRuntime.js';
+import { ethereumBlockSnapshot, ethereumCallBatch, ethereumRpc, rpcInteger, verifyEthereumBlockSnapshot,
+  type EthereumBlockSnapshot, type EthereumReadContext } from './ethereumRuntime.js';
 
 export type DmxAllocationEnvironment = EthereumProviderEnvironment & Pick<Env, 'OPS_DB'> & DmxStripeEnvironment;
 
@@ -24,7 +25,6 @@ const SECP256K1_HALF_ORDER = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501dd
 const MIN_TIP = 100_000_000n;
 const MAX_TIP = 2_000_000_000n;
 const RECOVERY_BLOCK_RANGE = 2_000;
-type BlockSnapshot = { blockNumber: number; blockHash: string };
 
 function unavailable(message = 'DMX allocation is temporarily unavailable.'): never {
   throw new EthereumApiError('unavailable', message);
@@ -45,12 +45,6 @@ function decimal(value: string): bigint {
   return BigInt(value);
 }
 
-function finalizedHeight(value: unknown): number {
-  const block = record(value);
-  if (typeof block.hash !== 'string' || !HASH.test(block.hash)) return unavailable('Ethereum finality is temporarily unavailable.');
-  return rpcInteger(block.number);
-}
-
 function account(env: DmxAllocationEnvironment, chainId: DmxStripeChainId) {
   const settings = dmxStripeSettings(env, chainId);
   const secret = settings.allocatorSecret?.trim();
@@ -65,16 +59,14 @@ function account(env: DmxAllocationEnvironment, chainId: DmxStripeChainId) {
   return signer;
 }
 
-async function verifySnapshot(read: EthereumReadContext, snapshot: BlockSnapshot): Promise<void> {
-  const block = record(await ethereumRpc(read, 'eth_getBlockByNumber', [ethereumHexQuantity(snapshot.blockNumber), false]));
-  if (block.hash !== snapshot.blockHash || rpcInteger(block.number) !== snapshot.blockNumber) {
-    throw new EthereumApiError('aborted', 'Ethereum changed during allocation verification.');
-  }
+function verifySnapshot(read: EthereumReadContext, snapshot: EthereumBlockSnapshot): Promise<void> {
+  return verifyEthereumBlockSnapshot(read, snapshot, { requireLowercaseHash: true, unavailable,
+    changed: () => { throw new EthereumApiError('aborted', 'Ethereum changed during allocation verification.'); } });
 }
 
-async function finalizedSnapshot(read: EthereumReadContext): Promise<BlockSnapshot> {
-  const block = record(await ethereumRpc(read, 'eth_getBlockByNumber', ['finalized', false]));
-  const snapshot = { blockNumber: finalizedHeight(block), blockHash: String(block.hash) };
+async function finalizedSnapshot(read: EthereumReadContext): Promise<EthereumBlockSnapshot> {
+  const snapshot = await ethereumBlockSnapshot(read, 'finalized', { requireLowercaseHash: true,
+    unavailable: () => unavailable('Ethereum finality is temporarily unavailable.') });
   await verifySnapshot(read, snapshot);
   return snapshot;
 }

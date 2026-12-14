@@ -145,13 +145,12 @@ contract Deploy111K {
             }
             string memory path = string.concat(".", keys[i]);
             bytes memory encoded = vm.parseJson(json, path);
-            uint256 value = vm.parseJsonUint(json, path);
-            bytes memory text = bytes(vm.parseJsonString(json, path));
-            if (encoded.length != 32 || value > 5555 || keccak256(encoded) != keccak256(abi.encode(value))) {
+            if (encoded.length != 32) revert NFT111K.InvalidDiscountConfig();
+            uint256 value = abi.decode(encoded, (uint256));
+            bytes32 literal = keccak256(bytes(vm.parseJsonString(json, path)));
+            bool signedZero = value == 0 && literal == keccak256("-0");
+            if (value > 5555 || (!signedZero && literal != keccak256(bytes(Strings.toString(value))))) {
                 revert NFT111K.InvalidDiscountConfig();
-            }
-            for (uint256 j; j < text.length; ++j) {
-                if (text[j] < "0" || text[j] > "9") revert NFT111K.InvalidDiscountConfig();
             }
             if (key == network) maximum = value;
         }

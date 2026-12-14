@@ -3,6 +3,7 @@ import type { Ethereum111kConfig } from '../../../../shared/ethereum/api.js';
 import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
 import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_RELICS, ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
 import { EthereumApiError } from './ethereumError.js';
+import { isRecord } from './dataAccess.js';
 import { rpcInteger } from './ethereumRpcValue.js';
 import { mapWithConcurrency } from './mapWithConcurrency.js';
 import { createEthereumProviderAttempt, ethereumProviderBudget, withEthereumProvider, type EthereumProviderAttempt, type EthereumProviderEnvironment } from './ethereumProvider.js';
@@ -15,7 +16,13 @@ const CONTRACT_READ_BATCH_SIZE = 4;
 const CONTRACT_READ_CONCURRENCY = 2;
 const PUBLIC_READ_PERMIT_QUANTUM = 100;
 
-type EthereumBlockSnapshot = { blockNumber: number; blockHash: string };
+export type EthereumBlockSnapshot = { blockNumber: number; blockHash: string };
+export type EthereumTimedBlockSnapshot = EthereumBlockSnapshot & { timestamp: number };
+type BlockTag = 'latest' | 'finalized' | number;
+type BlockChecks = {
+  requireLowercaseHash?: boolean;
+  unavailable?: () => never;
+};
 
 export type EthereumEnvironment = Pick<Env,
   'OPS_DB' | 'COMMERCE_DB' | 'ALCHEMY_MI_NOTE_API_KEY' |
@@ -155,21 +162,47 @@ export async function ethereumCallBatch(context: EthereumReadContext, calls: str
   return values.flat();
 }
 
-export async function ethereumBlockSnapshot(context: EthereumReadContext): Promise<EthereumBlockSnapshot> {
-  const block = await ethereumRpc(context, 'eth_getBlockByNumber', ['latest', false]);
-  if (!block || typeof block !== 'object' || !('number' in block) || !('hash' in block) ||
-    typeof block.hash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(block.hash)) {
-    throw new EthereumApiError('unavailable', 'Ethereum block data is unavailable.');
-  }
-  return { blockNumber: rpcInteger(block.number), blockHash: block.hash.toLowerCase() };
+function blockHash(hash: unknown, checks: BlockChecks): string | null {
+  if (typeof hash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(hash)) return null;
+  const normalized = hash.toLowerCase();
+  return checks.requireLowercaseHash && normalized !== hash ? null : normalized;
 }
 
-export async function verifyEthereumBlockSnapshot(context: EthereumReadContext, snapshot: EthereumBlockSnapshot): Promise<void> {
-  const block = await ethereumRpc(context, 'eth_getBlockByNumber', [ethereumHexQuantity(snapshot.blockNumber), false]);
-  if (!block || typeof block !== 'object' || !('hash' in block) || typeof block.hash !== 'string' ||
-    block.hash.toLowerCase() !== snapshot.blockHash.toLowerCase()) {
-    throw new EthereumApiError('unavailable', 'Ethereum changed while reading your items. Try again.');
+function readBlock(context: EthereumReadContext, tag: BlockTag): Promise<unknown> {
+  return ethereumRpc(context, 'eth_getBlockByNumber', [typeof tag === 'number' ? ethereumHexQuantity(tag) : tag, false]);
+}
+
+export function ethereumBlockSnapshot(context: EthereumReadContext, tag: BlockTag,
+  checks: BlockChecks & { timestamp: true }): Promise<EthereumTimedBlockSnapshot>;
+export function ethereumBlockSnapshot(context: EthereumReadContext, tag?: BlockTag, checks?: BlockChecks): Promise<EthereumBlockSnapshot>;
+export async function ethereumBlockSnapshot(context: EthereumReadContext, tag: BlockTag = 'latest',
+  checks: BlockChecks & { timestamp?: boolean } = {}) {
+  const block = await readBlock(context, tag);
+  const hash = isRecord(block) && blockHash(block.hash, checks);
+  if (!hash || !('number' in block) || checks.timestamp && !('timestamp' in block)) {
+    if (checks.unavailable) return checks.unavailable();
+    throw new EthereumApiError('unavailable', 'Ethereum block data is unavailable.');
   }
+  const snapshot = { blockNumber: rpcInteger(block.number), blockHash: hash };
+  if (typeof tag === 'number' && snapshot.blockNumber !== tag) {
+    if (checks.unavailable) return checks.unavailable();
+    throw new EthereumApiError('unavailable', 'Ethereum returned the wrong block.');
+  }
+  return checks.timestamp ? { ...snapshot, timestamp: rpcInteger(block.timestamp) } : snapshot;
+}
+
+function blockChanged(): never {
+  throw new EthereumApiError('unavailable', 'Ethereum changed while reading your items. Try again.');
+}
+
+export async function verifyEthereumBlockSnapshot(context: EthereumReadContext, snapshot: EthereumBlockSnapshot & { timestamp?: number },
+  checks: BlockChecks & { changed?: () => never } = {}): Promise<void> {
+  const block = await readBlock(context, snapshot.blockNumber);
+  const changed = checks.changed ?? blockChanged;
+  if (!isRecord(block)) return (checks.unavailable ?? changed)();
+  if (blockHash(block.hash, checks) !== snapshot.blockHash.toLowerCase() ||
+    rpcInteger(block.number) !== snapshot.blockNumber ||
+    snapshot.timestamp !== undefined && rpcInteger(block.timestamp) !== snapshot.timestamp) return changed();
 }
 
 async function checkEthereumChain(context: EthereumReadContext): Promise<void> {

@@ -858,6 +858,34 @@ test('a pending crate prevents a warehouse mint when fewer than eleven unreserve
   assert.equal(connected.sent.length, 1);
 });
 
+test('a failed mint preflight cancels outstanding confirmations without losing completed ones when AbortSignal.any is unavailable', async t => {
+  const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, 'any')!;
+  Object.defineProperty(AbortSignal, 'any', { configurable: true, value: undefined });
+  t.after(() => Object.defineProperty(AbortSignal, 'any', descriptor));
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+  for (const id of [1, 2, 3]) {
+    writeEthereumDropOperation(scope, String(id), { ...savedOperation(hashFor(id)), id: String(id) });
+  }
+  t.mock.method(ethereumApi, 'stats', async () => ({ ...statistics, remainingCrates: 3, remainingWarehouses: 0 }));
+  const failure = new Error('Confirmation failed');
+  const late = Promise.withResolvers<EthereumTransactionConfirmResponse>();
+  let sibling: AbortSignal | undefined;
+  mockMethod(t, ethereumApi, 'confirm', async (hash, _config, _owner, signal) => {
+    if (hash === hashFor(1)) return { status: 'confirmed', confirmations: 1, items: [token()], burnedTokenIds: [] };
+    if (hash === hashFor(2)) throw failure;
+    sibling = signal;
+    return late.promise;
+  });
+  const connected = wallet();
+  const view = harness(connected);
+  await ready(view);
+  await act(async () => { assert.equal(await view.result.current.mint('crate', 1), false); });
+  assert.equal(sibling?.reason, failure);
+  await act(async () => { late.resolve({ status: 'confirmed', confirmations: 1, items: [token('111113')], burnedTokenIds: [] }); });
+  assert.deepEqual(readEthereumDropOperations(scope).map(item => item.hash).sort(), [hashFor(2), hashFor(3)]);
+  assert.equal(connected.sent.length, 0);
+});
+
 test('a just-confirmed mint is reconciled before its supply reservation rejects a valid mint', async t => {
   manualRecoveryTicks(t);
   let remainingCrates = 2;

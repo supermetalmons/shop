@@ -14,7 +14,7 @@ import { mockMethod } from './helpers/mockMethod.ts';
 
 const { dom } = setupFrontendDom();
 const { act, cleanup, fireEvent, render, renderHook, waitFor, within } = await import('@testing-library/react');
-const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
+const { QueryClient, QueryClientProvider, notifyManager, defaultScheduler } = await import('@tanstack/react-query');
 const { ethereumApi, EthereumApiError } = await import('../src/ethereum/api.ts');
 const { saveEthereumSession } = await import('../src/ethereum/state.ts');
 const { checkedDmxRedemption, dmxRedemptionApi, dmxRedemptionScope, dmxRedemptionStorageKey, readDmxRedemptionState, writeDmxRedemptionState } = await import('../src/ethereum/dmxRedemption.ts');
@@ -75,8 +75,8 @@ function fixture(t: TestContext, chainId: DmxSaleChainId = 11155111) {
     assert.notEqual(input.encrypted, address.formatted);
     return { address: { ...input, id: 'a'.repeat(20) } };
   });
-  mockMethod(t, ethereumApi, 'shipments', async () => ({ orders: state.orders, nextCursor: null }));
-  mockMethod(t, dmxRedemptionApi, 'prepare', async body => {
+  const shipments = mockMethod(t, ethereumApi, 'shipments', async () => ({ orders: state.orders, nextCursor: null }));
+  const prepare = mockMethod(t, dmxRedemptionApi, 'prepare', async body => {
     state.prepares.push(body);
     const result = prepared(config, body.tokenIds, body.requestId);
     state.status ??= { chainId, orderId: 42, requestId: body.requestId, tokenIds: body.tokenIds, state: 'prepared',
@@ -84,11 +84,11 @@ function fixture(t: TestContext, chainId: DmxSaleChainId = 11155111) {
     await state.beforePrepare();
     return state.alter(result);
   });
-  mockMethod(t, dmxRedemptionApi, 'status', async () => {
+  const statusRead = mockMethod(t, dmxRedemptionApi, 'status', async () => {
     if (!state.status) throw new EthereumApiError(404, 'Not found');
     return state.status;
   });
-  mockMethod(t, dmxRedemptionApi, 'confirm', async () => {
+  const confirm = mockMethod(t, dmxRedemptionApi, 'confirm', async () => {
     assert.ok(state.status);
     if (state.status.state === 'prepared') state.status = { ...state.status, state: 'pending', transactionHash: hash };
     return state.status;
@@ -104,7 +104,7 @@ function fixture(t: TestContext, chainId: DmxSaleChainId = 11155111) {
     state.orders = [{ dropId: saved.dropId, deliveryId: 42, status: 'ready_to_ship', createdAt: Date.now(),
       fulfillmentStatus: 'Preparing', items: state.status.tokenIds.map(id => ({ kind: 'dude', refId: Number(id) })) }];
   };
-  return { config, scope, saved, wallet, state, client, wrapper, mount, finalize };
+  return { config, scope, saved, wallet, state, client, wrapper, mount, finalize, prepare, statusRead, confirm, shipments };
 }
 
 test('prepared redemption validates exact selected-card calldata and zero-value holder receipt delivery', () => {
@@ -206,9 +206,9 @@ test('a stale missing-order response cannot erase a shipment prepared by another
   writeDmxRedemptionState(f.scope, { burnedIds: [], active: { requestId, tokenIds: ['7'], addressId: 'a'.repeat(20),
     addressFingerprint: 'a'.repeat(64), createdAt: Date.now(), attempted: false } });
   const pendingRead = Promise.withResolvers<DmxRedemptionStatus>();
-  const statusRead = mockMethod(t, dmxRedemptionApi, 'status', () => pendingRead.promise);
+  f.statusRead.mock.mockImplementation(() => pendingRead.promise);
   const view = f.mount();
-  await waitFor(() => assert.equal(statusRead.mock.calls.length, 1));
+  await waitFor(() => assert.equal(f.statusRead.mock.calls.length, 1));
   const peerPrepared = prepared(f.config, ['7']);
   await act(async () => {
     const latest = readDmxRedemptionState(f.scope);
@@ -303,7 +303,7 @@ for (const attempted of [false, true]) {
     assert.ok(reserved?.prepared);
     assert.equal(reserved.attempted, attempted);
     f.state.status = null;
-    mockMethod(t, dmxRedemptionApi, 'confirm', async () => { throw new EthereumApiError(404, 'Not found'); });
+    f.confirm.mock.mockImplementation(async () => { throw new EthereumApiError(404, 'Not found'); });
     await act(async () => { await f.client.invalidateQueries({ queryKey: ['dmx-redemption-status', f.scope] }); });
     await waitFor(() => assert.ok(view.result.current.statusError instanceof EthereumApiError));
     await act(async () => {
@@ -441,6 +441,65 @@ test('a finalized failure remains visible after reload and allows another shipme
   assert.equal(readDmxRedemptionState(f.scope).failedRequestId, undefined);
 });
 
+test('a throttled second shipment page delays manual retries and polling across all pages', async t => {
+  notifyManager.setScheduler(queueMicrotask);
+  t.after(() => notifyManager.setScheduler(defaultScheduler));
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: start });
+  const f = fixture(t);
+  const cursor = { version: 1 as const, owner, sortAtMs: start - 1, documentPath: `drops/${f.saved.dropId}/deliveryOrders/40` };
+  const pageReads: number[] = [];
+  f.shipments.mock.mockImplementation(async (_session, _signal, page) => {
+    if (!page?.cursor) return { orders: [], nextCursor: cursor };
+    pageReads.push(Date.now() - start);
+    if (pageReads.length === 2) throw new EthereumApiError(429, 'Busy', 'resource-exhausted', null, 60_000);
+    return { orders: [], nextCursor: null };
+  });
+  const view = f.mount();
+  const tick = (ms: number) => act(async () => { t.mock.timers.tick(ms); });
+  await act(async () => {});
+  await act(async () => { await view.result.current.history.fetchMore(); });
+  await tick(30_000);
+  assert.deepEqual(pageReads, [0, 30_000]);
+  assert.ok(view.result.current.history.error instanceof EthereumApiError);
+  const calls = f.shipments.mock.callCount();
+  await act(async () => { await view.result.current.history.retry(); });
+  await tick(30_000);
+  assert.equal(f.shipments.mock.callCount(), calls);
+  await tick(30_000);
+  assert.deepEqual(pageReads, [0, 30_000, 90_000]);
+  assert.equal(view.result.current.history.error, null);
+});
+
+test('a late rate limit from cancelled shipment pagination does not delay a remount', async t => {
+  const f = fixture(t);
+  const pending = Promise.withResolvers<never>();
+  let pageSignal: AbortSignal | undefined;
+  let firstPages = 0;
+  f.shipments.mock.mockImplementation(async (_session, signal, page) => {
+    if (page?.cursor) {
+      pageSignal = signal;
+      return pending.promise;
+    }
+    firstPages++;
+    return { orders: [], nextCursor: { version: 1 as const, owner, sortAtMs: Date.now(),
+      documentPath: `drops/${f.saved.dropId}/deliveryOrders/40` } };
+  });
+  const view = f.mount();
+  await waitFor(() => assert.equal(view.result.current.history.hasMore, true));
+  let loading!: Promise<void>;
+  await act(async () => { loading = view.result.current.history.fetchMore(); });
+  assert.equal(pageSignal?.aborted, false);
+  view.unmount();
+  assert.equal(pageSignal.aborted, true);
+  await act(async () => {
+    pending.reject(new EthereumApiError(429, 'Busy', 'resource-exhausted', null, 60_000));
+    await loading;
+  });
+  f.mount();
+  await waitFor(() => assert.equal(firstPages, 2));
+});
+
 for (const signIn of [true, false]) {
   test(`an old pagination 401 preserves a newer ${signIn ? 'authenticated' : 'cached'} session`, async t => {
     const f = fixture(t);
@@ -455,7 +514,7 @@ for (const signIn of [true, false]) {
     mockMethod(t, ethereumApi, 'verify', async () => nextSession);
     const oldPage = Promise.withResolvers<{ orders: DeliveryOrderSummary[]; nextCursor: null }>();
     let pageRequested = false;
-    mockMethod(t, ethereumApi, 'shipments', async (session, _signal, page) => {
+    f.shipments.mock.mockImplementation(async (session, _signal, page) => {
       if (page?.cursor) {
         assert.equal(session.token, f.saved.token);
         pageRequested = true;
@@ -558,35 +617,110 @@ test('a delayed wallet response accepts a shipment finalized by another tab', as
 });
 
 
+test('redemption polling respects Retry-After across refreshes and resumes at the original deadline', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const f = fixture(t);
+  f.statusRead.mock.restore();
+  writeDmxRedemptionState(f.scope, { burnedIds: [], active: { requestId, tokenIds: ['7'], addressId: 'a'.repeat(20),
+    addressFingerprint: 'a'.repeat(64), createdAt: Date.now(), attempted: true, prepared: prepared(f.config, ['7']) } });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ error: {
+    code: 'resource-exhausted', message: 'Busy', details: { retryAfterMs: 5_000 },
+  } }, { status: 429, headers: { 'Retry-After': '60' } }));
+  const view = f.mount();
+  const queryKey = ['dmx-redemption-status', f.scope, requestId];
+  await act(async () => { await assert.rejects(f.client.getQueryCache().find({ queryKey })!.promise!, EthereumApiError); });
+  const error = f.client.getQueryState(queryKey)?.error;
+  assert.ok(error instanceof EthereumApiError);
+  assert.equal(error.retryAtMs, Date.now() + 60_000);
+  await act(async () => {
+    t.mock.timers.tick(30_000);
+    view.result.current.refresh();
+    await f.client.invalidateQueries({ queryKey });
+    await assert.rejects(view.result.current.submit(['7'], address), cause => cause === error);
+  });
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(f.state.prepares.length, 0);
+  fetch.mock.mockImplementation(async () => Response.json({ chainId: f.config.chainId, requestId, tokenIds: ['7'],
+    orderId: 42, state: 'pending', expiresAtMs: Date.now() + 30_000, transactionHash: hash, finalized: false, orderPublished: false }));
+  await act(async () => { t.mock.timers.tick(30_000); });
+  await waitFor(() => assert.equal(view.result.current.journal?.transactionHash, hash));
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal(f.state.sent.length, 0);
+});
+
+test('throttled preparation delays status checks and preserves the request for a manual retry', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const f = fixture(t);
+  const limited = new EthereumApiError(429, 'Busy', 'resource-exhausted', null, 60_000);
+  f.prepare.mock.mockImplementationOnce(async () => { throw limited; });
+  const view = f.mount();
+  const submit = () => view.result.current.submit(['7'], address);
+  await act(async () => { await assert.rejects(submit(), error => error === limited); });
+  const reserved = readDmxRedemptionState(f.scope).active;
+  assert.ok(reserved && !reserved.prepared && !reserved.attempted);
+  assert.equal(f.statusRead.mock.callCount(), 0);
+  await act(async () => {
+    t.mock.timers.tick(30_000);
+    view.result.current.refresh();
+    await assert.rejects(submit(), error => error === limited);
+  });
+  await act(async () => { t.mock.timers.tick(25_000); });
+  assert.equal(f.statusRead.mock.callCount(), 0);
+  await act(async () => { t.mock.timers.tick(5_000); });
+  assert.equal(f.statusRead.mock.callCount(), 1);
+  assert.equal(f.prepare.mock.callCount(), 1);
+  assert.equal(f.state.sent.length, 0);
+  assert.deepEqual(readDmxRedemptionState(f.scope).active, reserved);
+  await act(async () => { assert.equal(await submit(), true); });
+  assert.equal(f.state.prepares[0].requestId, reserved.requestId);
+  assert.equal(f.state.addresses, 1);
+  assert.equal(f.state.sent.length, 1);
+});
+
+test('a throttled initial redemption confirmation delays follow-up checks without resending', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const f = fixture(t);
+  f.confirm.mock.mockImplementationOnce(async () => {
+    throw new EthereumApiError(503, 'Busy', 'unavailable', null, 60_000);
+  });
+  const view = f.mount();
+  await act(async () => { assert.equal(await view.result.current.submit(['7'], address), true); });
+  await act(async () => { t.mock.timers.tick(30_000); });
+  assert.equal(f.confirm.mock.callCount(), 1);
+  f.finalize();
+  await act(async () => { t.mock.timers.tick(30_000); });
+  await waitFor(() => assert.equal(view.result.current.journal, null));
+  assert.equal(f.confirm.mock.callCount(), 2);
+  assert.equal(f.state.sent.length, 1);
+});
+
 test('missing unsubmitted preparations pause polling and resume when a peer prepares them', async t => {
   const f = fixture(t);
   t.mock.timers.enable({ apis: ['setInterval'] });
   const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
   writeDmxRedemptionState(f.scope, { burnedIds: [], active: { requestId, tokenIds: ['7'], addressId: 'a'.repeat(20),
     addressFingerprint: 'a'.repeat(64), createdAt: Date.now(), attempted: false } });
-  let reads = 0;
-  mockMethod(t, dmxRedemptionApi, 'status', async () => { reads++; throw new EthereumApiError(404, 'Not found'); });
   const view = f.mount();
   await flush();
-  assert.equal(reads, 1);
+  assert.equal(f.statusRead.mock.callCount(), 1);
   assert.ok(view.result.current.statusError instanceof EthereumApiError);
   await act(async () => { t.mock.timers.tick(60_000); });
   await flush();
-  assert.equal(reads, 1);
+  assert.equal(f.statusRead.mock.callCount(), 1);
   assert.equal(readDmxRedemptionState(f.scope).active?.requestId, requestId);
   await act(async () => { view.result.current.refresh(); });
   await flush();
-  assert.equal(reads, 2);
+  assert.equal(f.statusRead.mock.callCount(), 2);
   await act(async () => {
     const local = readDmxRedemptionState(f.scope);
     writeDmxRedemptionState(f.scope, { ...local, active: { ...local.active!, prepared: prepared(f.config, ['7']) } });
   });
   await act(async () => { t.mock.timers.tick(5_000); });
   await flush();
-  assert.equal(reads, 3);
+  assert.equal(f.statusRead.mock.callCount(), 3);
   await act(async () => { t.mock.timers.tick(5_000); });
   await flush();
-  assert.equal(reads, 4);
+  assert.equal(f.statusRead.mock.callCount(), 4);
 });
 
 

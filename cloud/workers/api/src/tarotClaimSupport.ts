@@ -1,6 +1,5 @@
 import { decodeReturn, encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.js';
 import { ethereumSignerAddress, signDigest } from '../../../../shared/ethereum/crypto.js';
-import { ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
 import { DMX_MAX_CARDS } from '../../../../shared/ethereum/dmx.js';
 import {
   TAROT_AUTHORIZATION_TTL_SECONDS, TAROT_MAX_CARDS, TAROT_RECEIPT_OFFSET,
@@ -11,8 +10,8 @@ import { TAROT_CLAIMED_TOPIC, tarotClaimDigest } from '../../../../shared/ethere
 import { EthereumApiError } from './ethereumError.js';
 import type { EthereumProviderEnvironment } from './ethereumProvider.js';
 import {
-  ethereumCallBatch, ethereumRpc, rpcInteger,
-  verifyEthereumBlockSnapshot, type EthereumReadContext,
+  ethereumBlockSnapshot, ethereumCallBatch, rpcInteger,
+  verifyEthereumBlockSnapshot, type EthereumReadContext, type EthereumTimedBlockSnapshot,
 } from './ethereumRuntime.js';
 import { readEthereumTransactionInclusion } from './ethereumTransactionInclusion.js';
 import { matchesSha256Hex } from './sessionSecrets.js';
@@ -107,14 +106,10 @@ export async function requireTarotCodeHash(context: TarotContext, tokenId: numbe
 
 export async function tarotState(context: TarotContext, tokenId: number, confirmed = false): Promise<State> {
   const read = readContext(context);
-  const head = object(await ethereumRpc(read, 'eth_getBlockByNumber', ['latest', false]));
-  const target = rpcInteger(head.number) - (confirmed ? context.config.confirmationBlocks - 1 : 0);
+  const head = await ethereumBlockSnapshot(read, 'latest', { timestamp: true, unavailable });
+  const target = head.blockNumber - (confirmed ? context.config.confirmationBlocks - 1 : 0);
   if (target < context.config.deploymentBlock) return unavailable();
-  const block = confirmed ? object(await ethereumRpc(read, 'eth_getBlockByNumber', [ethereumHexQuantity(target), false])) : head;
-  const blockNumber = rpcInteger(block.number);
-  const timestamp = rpcInteger(block.timestamp);
-  if (typeof block.hash !== 'string' || !HASH.test(block.hash) || blockNumber !== target) return unavailable();
-  const snapshot = { blockNumber, blockHash: block.hash.toLowerCase() };
+  const snapshot = confirmed ? await ethereumBlockSnapshot(read, target, { timestamp: true, unavailable }) : head;
   const results = await ethereumCallBatch(read, [
     encodeCall('MAX_CARDS()', [], []), encodeCall('RECEIPT_OFFSET()', [], []),
     encodeCall('MAX_AUTHORIZATION_LIFETIME()', [], []), encodeCall('quoteSigner()', [], []),
@@ -133,7 +128,7 @@ export async function tarotState(context: TarotContext, tokenId: number, confirm
     lifetime !== BigInt(TAROT_AUTHORIZATION_TTL_SECONDS) || typeof signer !== 'string' || signer === ZERO_ADDRESS ||
     (claimed !== 0n && claimed !== 1n) || (mintingPaused !== 0n && mintingPaused !== 1n)) return unavailable();
   await verifyEthereumBlockSnapshot(read, snapshot);
-  return { ...snapshot, timestamp, signer, claimed: claimed === 1n, mintingPaused: mintingPaused === 1n };
+  return { ...snapshot, signer, claimed: claimed === 1n, mintingPaused: mintingPaused === 1n };
 }
 
 export async function requireClaimSigningAllowed(context: TarotContext, tokenId: number): Promise<DmxPaidClaimReference | null> {
@@ -248,16 +243,14 @@ async function readTarotClaim(context: TarotContext, tokenId: number, wallet: st
     confirmations, inclusion);
 }
 
-async function finalizedSnapshot(context: TarotContext): Promise<Omit<TarotFinalizedState, 'claimed'>> {
-  const block = object(await ethereumRpc(readContext(context), 'eth_getBlockByNumber', ['finalized', false]));
-  const blockNumber = rpcInteger(block.number);
-  const timestamp = rpcInteger(block.timestamp);
-  if (blockNumber < context.config.deploymentBlock || typeof block.hash !== 'string' || !HASH.test(block.hash)) return unavailable();
-  return { blockNumber, blockHash: block.hash.toLowerCase(), timestamp };
+async function finalizedSnapshot(context: TarotContext): Promise<EthereumTimedBlockSnapshot> {
+  const snapshot = await ethereumBlockSnapshot(readContext(context), 'finalized', { timestamp: true, unavailable });
+  if (snapshot.blockNumber < context.config.deploymentBlock) return unavailable();
+  return snapshot;
 }
 
 async function finalizedClaimState(context: TarotContext, tokenId: number,
-  snapshot: Omit<TarotFinalizedState, 'claimed'>): Promise<TarotFinalizedState> {
+  snapshot: EthereumTimedBlockSnapshot): Promise<TarotFinalizedState> {
   const read = readContext(context);
   const [value] = await ethereumCallBatch(read, [encodeCall('claimed(uint256)', ['uint256'], [tokenId])], snapshot.blockHash);
   if (value.length !== 66) return unavailable();
@@ -267,10 +260,8 @@ async function finalizedClaimState(context: TarotContext, tokenId: number,
   return { ...snapshot, claimed: claimed === 1n };
 }
 
-async function verifyFinalizedSnapshot(context: TarotContext, snapshot: Omit<TarotFinalizedState, 'claimed'>): Promise<void> {
-  const block = object(await ethereumRpc(readContext(context), 'eth_getBlockByNumber', [ethereumHexQuantity(snapshot.blockNumber), false]));
-  if (rpcInteger(block.number) !== snapshot.blockNumber || typeof block.hash !== 'string' ||
-    block.hash.toLowerCase() !== snapshot.blockHash || rpcInteger(block.timestamp) !== snapshot.timestamp) return unavailable();
+function verifyFinalizedSnapshot(context: TarotContext, snapshot: EthereumTimedBlockSnapshot): Promise<void> {
+  return verifyEthereumBlockSnapshot(readContext(context), snapshot, { changed: unavailable });
 }
 
 export async function tarotFinalizedState(context: TarotContext, tokenId: number): Promise<TarotFinalizedState | undefined> {
@@ -283,7 +274,7 @@ export async function confirmTarotClaim(context: TarotContext, tokenId: number, 
   const confirm = () => readTarotClaim(context, tokenId, wallet, transactionHash, expectedRelayer);
   let result = await confirm();
   if (!options.includeFinalized || result.status === 'pending' && expectedRelayer) return result;
-  let snapshot: Omit<TarotFinalizedState, 'claimed'> | undefined;
+  let snapshot: EthereumTimedBlockSnapshot | undefined;
   try { snapshot = await finalizedSnapshot(context); } catch {}
   try {
     result = await confirm();

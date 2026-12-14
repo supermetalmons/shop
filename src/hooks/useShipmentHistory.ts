@@ -36,11 +36,15 @@ async function loadShipmentPage(identity: ShipmentHistoryIdentity, page: Shipmen
   return { orders: response.orders, nextCursor: response.nextCursor ?? null };
 }
 
-const DEFAULT_RUNTIME = { loadPage: loadShipmentPage };
+type ShipmentHistoryRuntime = {
+  loadPage(identity: ShipmentHistoryIdentity, page: ShipmentPageRequest, signal: AbortSignal): Promise<ShipmentHistoryPage>;
+};
+
+const DEFAULT_RUNTIME: ShipmentHistoryRuntime = { loadPage: loadShipmentPage };
 
 export function useShipmentHistory(
   { identity, initialPage, revision, namespace }: ShipmentHistoryOptions,
-  runtime: typeof DEFAULT_RUNTIME = DEFAULT_RUNTIME,
+  runtime = DEFAULT_RUNTIME,
 ) {
   const client = useQueryClient();
   const key = JSON.stringify(identity ? [identity.authSubject, identity.sessionWallet, identity.scope, identity.owner] : null);
@@ -55,7 +59,7 @@ export function useShipmentHistory(
     queryFn: async ({ pageParam, signal }) => {
       signal.throwIfAborted();
       if (!identity) throw new Error('Shipment history identity is unavailable');
-      const page = await runtime.loadPage(identity, { limit: DEFAULT_SHIPMENT_PAGE_LIMIT, cursor: pageParam });
+      const page = await runtime.loadPage(identity, { limit: DEFAULT_SHIPMENT_PAGE_LIMIT, cursor: pageParam }, signal);
       signal.throwIfAborted();
       if (page.nextCursor && pageParam && (
         page.nextCursor.sortAtMs > pageParam.sortAtMs ||

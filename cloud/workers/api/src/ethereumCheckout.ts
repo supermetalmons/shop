@@ -24,7 +24,7 @@ import {
 } from './ethereumCheckoutStore.js';
 import {
   ethereumBlockSnapshot, ethereumCall, ethereumRpc, ethereumTransactionHash, requireEthereumContract,
-  rpcInteger, verifyEthereumBlockSnapshot, type EthereumContext,
+  rpcInteger, verifyEthereumBlockSnapshot, type EthereumTimedBlockSnapshot, type EthereumContext,
 } from './ethereumRuntime.js';
 import { ethereumInventoryItems, ethereumReceipt, ethereumTokenInfos, parseEthereumLog } from './ethereumRead.js';
 import { isAllowedEthereumCheckoutStatusOrigin } from './ethereumCheckoutOrigin.js';
@@ -273,14 +273,10 @@ async function recoverCheckoutAttempt(context: EthereumContext, checkout: Ethere
 
 async function expireUnusedCheckoutAttempt(context: EthereumContext, quote: EthereumDeliveryRow, attempt: EthereumCheckoutAttemptRow): Promise<void> {
   if (!['started', 'submitted'].includes(attempt.status) || quote.status !== 'prepared' || quote.transaction_hash !== null) return;
-  let snapshot: { blockNumber: number; blockHash: string };
+  let snapshot: EthereumTimedBlockSnapshot;
   try {
-    const block = await ethereumRpc(context, 'eth_getBlockByNumber', ['finalized', false]);
-    if (!block || typeof block !== 'object' || !('number' in block) || !('hash' in block) || !('timestamp' in block) ||
-      typeof block.hash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(block.hash) ||
-      rpcInteger(block.timestamp) <= Math.max(quote.deadline, attempt.quote_deadline)) return;
-    snapshot = { blockNumber: rpcInteger(block.number), blockHash: block.hash.toLowerCase() };
-    if (snapshot.blockNumber < context.config.deploymentBlock) return;
+    snapshot = await ethereumBlockSnapshot(context, 'finalized', { timestamp: true });
+    if (snapshot.timestamp <= Math.max(quote.deadline, attempt.quote_deadline) || snapshot.blockNumber < context.config.deploymentBlock) return;
     const raw = await ethereumRpc(context, 'eth_call', [{ to: quote.contract_address,
       data: encodeCall('usedDeliveryOrders(uint256)', ['uint256'], [quote.order_id]) },
     { blockHash: snapshot.blockHash, requireCanonical: true }]);

@@ -66,7 +66,8 @@ async function fixture(t: TestContext, chainId: 1 | 11155111 = 11155111, address
     .run(sessionId, crypto.randomUUID(), await sha256Hex(sessionSecret), wallet, chainId, network.dropId, 'https://mons.shop', nowMs, nowMs + 3_600_000);
   const state = { nowMs, head: 100, final: 98, headTime: nowMs / 1000, finalTime: nowMs / 1000 - 30,
     paused: false, signer: ethereumSignerAddress(secret), owner: wallet, receipt: null as EthereumReceipt | null,
-    reorg: false, failLogs: false, wrongChain: false, conflictingFinal: false, changedFinal: false,
+    reorg: false, failLogs: false, wrongChain: false, conflictingFinal: false,
+    changedFinal: null as Partial<Record<'hash' | 'number' | 'timestamp', string>> | null,
     logRangeLimit: Infinity, logError: null as { code: number; message: string } | null,
     logRanges: [] as Array<[number, number]>, afterLogRead: null as (() => void) | null,
     proofBlockReads: 0, calls: [] as string[], usedOrderResponses: [] as boolean[],
@@ -89,8 +90,8 @@ async function fixture(t: TestContext, chainId: 1 | 11155111 = 11155111, address
         const tag = request.params[0];
         result = tag === 'latest' ? block(state.head, state.headTime) : tag === 'finalized' ? block(state.final, state.finalTime)
           : block(Number(BigInt(String(tag))), state.finalTime);
-        if (state.changedFinal && tag === hex(state.final) ||
-          state.conflictingFinal && (tag === 'finalized' || tag === hex(101) && ++state.proofBlockReads > 1)) {
+        if (state.changedFinal && tag === hex(state.final)) result = { ...(result as object), ...state.changedFinal };
+        if (state.conflictingFinal && (tag === 'finalized' || tag === hex(101) && ++state.proofBlockReads > 1)) {
           result = { ...(result as Record<string, unknown>), hash: hashAt(1001) };
         }
       } else if (request.method === 'eth_getTransactionReceipt') result = request.params[0] === transactionHash ? state.receipt : null;
@@ -377,13 +378,16 @@ for (const final of [98, 2100]) {
   });
 }
 
-test('DMX range recovery preserves its checkpoint when the finalized snapshot changes', async t => {
+test('DMX range recovery preserves its checkpoint when the finalized hash, height or timestamp changes', async t => {
   const f = await fixture(t); await f.prepare(f.request);
-  const row = await f.load(); f.state.final = 2100; f.state.logRangeLimit = 2; f.state.changedFinal = true;
-  await assert.rejects(reconcileDmxRedemption(f.context(), row), /changed during redemption/);
-  assert.deepEqual(f.state.logRanges.at(-1), [98, 99]);
-  assert.deepEqual(await f.load(), row);
-  f.state.changedFinal = false;
+  const row = await f.load(); f.state.final = 2100; f.state.logRangeLimit = 2;
+  for (const change of [{ hash: hashAt(1001) }, { number: hex(2101) }, { timestamp: hex(f.state.finalTime + 1) }]) {
+    f.state.changedFinal = change;
+    await assert.rejects(reconcileDmxRedemption(f.context(), row), { code: 'aborted', message: /changed during redemption/ });
+    assert.deepEqual(f.state.logRanges.at(-1), [98, 99]);
+    assert.deepEqual(await f.load(), row);
+  }
+  f.state.changedFinal = null;
   assert.equal((await reconcileDmxRedemption(f.context(), await f.load())).next_block, 100);
 });
 

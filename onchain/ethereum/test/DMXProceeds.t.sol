@@ -264,8 +264,9 @@ contract DMXProceedsTest is DMXTestSupport {
         uint256[] memory oversized = _range(1, 33);
         vm.expectRevert(TarotCards.InvalidQuantity.selector);
         token.releaseRedemption(oversized);
+        uint256[] memory batch = _range(1, 32);
         uint256 gasBefore = gasleft();
-        token.releaseRedemption{gas: 6_000_000}(_range(1, 32));
+        token.releaseRedemption{gas: 6_000_000}(batch);
         assertTrue(gasBefore - gasleft() < 5_600_000);
         assertEq(TREASURY2.balance, 32);
         assertEq(receiver.received(), 0);

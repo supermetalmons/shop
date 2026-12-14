@@ -17,6 +17,7 @@ import { dmxControllerScope, dmxPurchaseGas } from './dmxSale';
 import { checkedDmxRedemption, dmxAddressFingerprint, dmxRedemptionApi, dmxRedemptionScope, dmxRedemptionStorageKey,
   readDmxRedemptionState, validDmxRedemptionIds, writeDmxRedemptionState, type DmxRedemptionJournal } from './dmxRedemption';
 import { definiteEthereumSubmissionRejection } from './dropOperations';
+import { ethereumPollInterval, rememberEthereumCooldown, runEthereumRead } from './readRetry';
 import { clearEthereumSession, readEthereumSession, runEthereumOperation, subscribeEthereumStorage,
   withDmxJournalLock } from './state';
 import type { EthereumWallet } from './useEthereum111k';
@@ -24,6 +25,7 @@ import { ethereumAddress, ethereumOperation, ethereumWalletError } from './walle
 
 type DeliveryAddress = { formatted: string; country: string; countryCode: string; email: string };
 const failedShipmentMessage = 'Your shipment did not complete. Select your cards to try again.';
+const statusKey = (scope: string | null, requestId?: string) => ['dmx-redemption-status', scope, requestId] as const;
 
 export function useDmxRedemption(config: DmxSaleConfig | undefined, wallet: EthereumWallet, showToast: (message: string) => void) {
   const client = useQueryClient();
@@ -64,23 +66,27 @@ export function useDmxRedemption(config: DmxSaleConfig | undefined, wallet: Ethe
     });
   }, [scope]);
 
-  const loadPage = useCallback(async (page: ShipmentPageRequest, signal?: AbortSignal) => {
+  const loadPage = useCallback(async (page: ShipmentPageRequest, signal: AbortSignal) => {
     if (!usableSession) throw new Error('Sign in to view your shipments.');
     try {
-      const result = await ethereumApi.shipments(usableSession, signal, page);
+      const result = await runEthereumRead({ client, queryKey: historyKey, signal },
+        readSignal => ethereumApi.shipments(usableSession, readSignal, page));
       const orders = result.orders.map(order => parseDeliveryOrderSummary(order));
       if (orders.some(order => !order || order.dropId !== usableSession.dropId)) throw new Error('The shipment service returned an invalid response.');
       return { ...result, orders: orders.filter((order): order is NonNullable<typeof order> => order !== null) };
     } catch (error) { rejectSession(error, usableSession); throw error; }
-  }, [usableSession, rejectSession]);
+  }, [client, historyKey, usableSession, rejectSession]);
   const historyPage = useQuery({
     queryKey: historyKey, enabled: Boolean(usableSession),
-    queryFn: ({ signal }) => loadPage({}, signal), refetchInterval: 30_000, retry: false,
+    queryFn: ({ signal }) => loadPage({}, signal),
+    refetchInterval: query => ethereumPollInterval(query, 30_000), retry: false,
   });
   const identity = useMemo<ShipmentHistoryIdentity | null>(() => usableSession && scope
     ? { authSubject: `${scope}:${usableSession.expiresAtMs}`, sessionWallet: usableSession.address, scope: 'wallet', owner: usableSession.address }
     : null, [scope, usableSession]);
-  const historyRuntime = useMemo(() => ({ loadPage: (_identity: ShipmentHistoryIdentity, page: ShipmentPageRequest) => loadPage(page) }), [loadPage]);
+  const historyRuntime = useMemo(() => ({
+    loadPage: (_identity: ShipmentHistoryIdentity, page: ShipmentPageRequest, signal: AbortSignal) => loadPage(page, signal),
+  }), [loadPage]);
   const history = useShipmentHistory({ identity, initialPage: historyPage.data, revision: historyPage.dataUpdatedAt,
     namespace: config?.chainId === 1 ? 'dmx-mainnet' : 'dmx' }, historyRuntime);
   const profile = useQuery({ queryKey: ['dmx-redemption-profile', scope, usableSession?.expiresAtMs], enabled: Boolean(usableSession),
@@ -110,10 +116,9 @@ export function useDmxRedemption(config: DmxSaleConfig | undefined, wallet: Ethe
     }
   }, [client, showToast]);
 
-  const statusKey = ['dmx-redemption-status', scope, journal?.requestId] as const;
   const status = useQuery({
-    queryKey: statusKey, enabled: Boolean(scope && journal && usableSession && !busy && !local.error),
-    queryFn: async ({ signal }) => {
+    queryKey: statusKey(scope, journal?.requestId), enabled: Boolean(scope && journal && usableSession && !busy && !local.error),
+    queryFn: context => runEthereumRead(context, async signal => {
       const active = readDmxRedemptionState(scope!).active;
       if (!active || active.requestId !== journal!.requestId) return null;
       try {
@@ -128,9 +133,9 @@ export function useDmxRedemption(config: DmxSaleConfig | undefined, wallet: Ethe
         rejectSession(error, usableSession!);
         throw error;
       }
-    },
+    }),
     refetchInterval: query => query.state.error instanceof EthereumApiError && query.state.error.status === 404 &&
-      journal && !journal.prepared && !journal.attempted ? false : 5_000,
+      journal && !journal.prepared && !journal.attempted ? false : ethereumPollInterval(query, 5_000),
     retry: false,
   });
 
@@ -185,7 +190,9 @@ export function useDmxRedemption(config: DmxSaleConfig | undefined, wallet: Ethe
             let missing: DmxRedemptionJournal | null = null;
             if (active) {
               try {
-                const observed = await dmxRedemptionApi.status({ chainId: config.chainId, requestId: active.requestId, tokenIds: active.tokenIds }, authenticated, operation.signal);
+                const expected = { chainId: config.chainId, requestId: active.requestId, tokenIds: active.tokenIds };
+                const observed = await runEthereumRead({ client, queryKey: statusKey(capturedScope, active.requestId), signal: operation.signal },
+                  signal => dmxRedemptionApi.status(expected, authenticated!, signal));
                 await observe(capturedScope, observed);
               } catch (error) {
                 if (!(error instanceof EthereumApiError && error.status === 404 && !active.attempted && !active.prepared)) throw error;
@@ -221,8 +228,13 @@ export function useDmxRedemption(config: DmxSaleConfig | undefined, wallet: Ethe
               });
             }
             const savedRequest = active;
+            const deferStatus = (error: unknown) => {
+              const queryKey = statusKey(capturedScope, savedRequest.requestId);
+              rememberEthereumCooldown(client.getQueryCache().build(client, { queryKey }), error);
+            };
             const prepared = await dmxRedemptionApi.prepare({ chainId: config.chainId, tokenIds: selected,
-              addressId: savedRequest.addressId, requestId: savedRequest.requestId }, authenticated, operation.signal);
+              addressId: savedRequest.addressId, requestId: savedRequest.requestId }, authenticated, operation.signal)
+              .catch((error: unknown) => { deferStatus(error); throw error; });
             operation.assertCurrent();
             const transaction = checkedDmxRedemption(prepared, config, owner, selected, savedRequest.requestId);
             const commit = (change: (row: DmxRedemptionJournal) => DmxRedemptionJournal) => {
@@ -270,7 +282,10 @@ export function useDmxRedemption(config: DmxSaleConfig | undefined, wallet: Ethe
               const confirmed = await dmxRedemptionApi.confirm({ chainId: config.chainId, orderId: prepared.orderId, transactionHash },
                 savedRequest, authenticated);
               await observe(capturedScope, confirmed);
-            } catch (error) { rejectSession(error, authenticated); }
+            } catch (error) {
+              deferStatus(error);
+              rejectSession(error, authenticated);
+            }
             return true;
           } finally { operation.dispose(); }
         }));

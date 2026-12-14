@@ -6,6 +6,7 @@ import { encodeCall } from '../../shared/ethereum/abi';
 import { ETHEREUM_FUNCTIONS, ETHEREUM_MINT_KINDS, ETHEREUM_MAX_RELICS, ethereumAssetId, ethereumHexQuantity, type EthereumContainerKind, type EthereumMintKind } from '../../shared/ethereum/protocol';
 import type { EthereumRevealedArtwork } from '../../shared/ethereum/reveal';
 import type { useMiNoteEthereumWallet } from '../hooks/useMiNoteEthereumWallet';
+import { abortScope } from '../lib/abortScope';
 import { ethereumApi } from './api';
 import { ethereumMintRemaining } from './mint';
 import { ethereumInventoryQueryKey, ethereumInventoryScope, type EthereumRevealJob } from './state';
@@ -185,8 +186,9 @@ export function useEthereum111k(wallet: EthereumWallet, mintKind: EthereumContai
       return await runEthereumDropRequest(scope, label, async () => {
         if (lifecycle?.aborted || !current.current.mounted || current.current.scope !== scope || current.current.wallet.provider !== capturedWallet.provider || current.current.wallet.address !== capturedWallet.address) throw new Error('Your wallet changed. Please try again.');
         const operation = ethereumOperation(() => !lifecycle?.aborted && current.current.mounted && current.current.scope === scope ? current.current.wallet : { address: null, provider: null }, config);
-        const signal = AbortSignal.any([operation.signal, ...(lifecycle ? [lifecycle] : [])]);
-        try { return await abortableEthereumOperation(action(operation, scope), signal); } finally { operation.dispose(); }
+        const cancellation = lifecycle && abortScope([operation.signal, lifecycle]);
+        try { return await abortableEthereumOperation(action(operation, scope), cancellation?.signal ?? operation.signal); }
+        finally { cancellation?.dispose(); operation.dispose(); }
       });
     } catch (cause) {
       if (current.current.mounted && current.current.scope === scope) setError(ethereumWalletError(cause));
@@ -240,14 +242,20 @@ export function useEthereum111k(wallet: EthereumWallet, mintKind: EthereumContai
       const affected = reserved.filter(item => item.hash &&
         (supplyReserved && item.action === 'mint' || discountedReserved && item.discountedQuantity > 0));
       if (affected.length) {
-        const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(10_000)]);
-        for (let offset = 0; offset < affected.length; offset += 4) {
-          await Promise.all(affected.slice(offset, offset + 4).map(async pending => {
-            const result = await abortableEthereumOperation(ethereumApi.confirm(pending.hash!, config, operation.address, signal, pending), signal);
-            operation.assertCurrent();
-            if (result.status === 'confirmed' && result.confirmations >= 1) await reconciliation.reconcile(pending, result);
-          }));
-        }
+        const cancellation = new AbortController();
+        const { signal, dispose } = abortScope([operation.signal, cancellation.signal], 10_000);
+        try {
+          for (let offset = 0; offset < affected.length; offset += 4) {
+            await Promise.all(affected.slice(offset, offset + 4).map(async pending => {
+              const result = await abortableEthereumOperation(ethereumApi.confirm(pending.hash!, config, operation.address, signal, pending), signal);
+              operation.assertCurrent();
+              if (result.status === 'confirmed' && result.confirmations >= 1) await reconciliation.reconcile(pending, result);
+            }));
+          }
+        } catch (error) {
+          cancellation.abort(error);
+          throw error;
+        } finally { dispose(); }
         terms = await readTerms();
       }
       const pending = readPendingOperations(capturedScope);

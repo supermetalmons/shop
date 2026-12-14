@@ -161,8 +161,9 @@ function fixture(controlActive = true) {
           timestamp: ethereumHexQuantity(finalized.timestamp) } : null;
       }
       const number = params[0] === 'latest' ? state.head : Number(BigInt(String(params[0])));
+      const timestamp = number === state.finalizedBlock?.number ? state.finalizedBlock.timestamp : state.blockTimestamp ?? Math.floor(state.now / 1000);
       return { number: ethereumHexQuantity(number), hash: state.canonical.get(number) || blockHash(number),
-        timestamp: ethereumHexQuantity(state.blockTimestamp ?? Math.floor(state.now / 1000)) };
+        timestamp: ethereumHexQuantity(timestamp) };
     }
     if (payload.method === 'eth_getTransactionReceipt') return state.receipts.get(String(params[0])) || null;
     if (payload.method === 'eth_getLogs') {
@@ -807,7 +808,7 @@ for (const recovery of ['scheduled', 'foreground'] as const) test(`checkout ${re
   } finally { f.close(); }
 });
 
-for (const safety of ['before-deadline', 'no-finalized-block', 'provider-error', 'snapshot-reorg', 'quote-renewal'] as const) {
+for (const safety of ['before-deadline', 'no-finalized-block', 'provider-error', 'snapshot-reorg', 'timestamp-change', 'quote-renewal'] as const) {
   test(`checkout expiry keeps an abandoned attempt unresolved for ${safety}`, async () => {
     const f = fixture();
     try {
@@ -821,6 +822,7 @@ for (const safety of ['before-deadline', 'no-finalized-block', 'provider-error',
         if (safety === 'provider-error' && payload.method === 'eth_getBlockByNumber' && payload.params[0] === 'finalized') throw new Error('Finality unavailable');
         if (payload.method !== 'eth_call' || typeof payload.params[1] !== 'object') return;
         if (safety === 'snapshot-reorg') f.state.canonical.set(990, blockHash(9999));
+        if (safety === 'timestamp-change') f.state.finalizedBlock!.timestamp++;
         if (safety === 'quote-renewal') f.commerce.database.prepare(`UPDATE ethereum_delivery_quotes SET deadline = deadline + 10000,
           updated_at_ms = updated_at_ms + 1 WHERE order_id = ?`).run(ready.prepared.orderId);
       };

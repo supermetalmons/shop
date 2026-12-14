@@ -81,7 +81,9 @@ contract NFT111KDeploymentTest is TestSupport {
     }
 
     function testDiscountCapConfigurationRejectsInvalidNumbersEvenOnAnotherNetwork() public {
-        string[11] memory invalid = ["-1", "1.5", "5556", '"500"', "true", "false", "null", "[]", "{}", '"0x01"', "1e2"];
+        string[15] memory invalid = [
+            "-1", "1.5", "5556", '"500"', "true", "false", "null", "[]", "{}", '"0x01"', "1e2", '"-0"', '"0"', "-0.0", "-0e0"
+        ];
         for (uint256 i; i < invalid.length; ++i) {
             vm.expectRevert();
             harness.discountCap(string.concat('{"mainnet":500,"sepolia":', invalid[i], ',"local":5555}'), 1);

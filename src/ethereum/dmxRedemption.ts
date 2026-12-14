@@ -5,9 +5,8 @@ import { DMX_REDEMPTION_MAX_ITEMS, DMX_REDEMPTION_PATHS, type DmxRedemptionConfi
 import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { normalizeEthereumAddress } from '../../shared/ethereum/protocol';
 import { isTarotTokenId } from '../../shared/ethereum/tarotCard';
-import { EthereumApiError } from './api';
 import { ethereumTransactionMatchesIntent } from './recovery';
-import { requestEthereumJson, type EthereumRequestOptions } from './request';
+import { requestEthereumApi, type EthereumRequestOptions } from './request';
 import { readPersistedEthereumStorage, writeEthereumStorage } from './state';
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -21,15 +20,8 @@ export function validDmxRedemptionIds(value: unknown): value is string[] {
     new Set(value).size === value.length && value.every(id => typeof id === 'string' && /^[1-9]\d{0,2}$/.test(id) && isTarotTokenId(Number(id)));
 }
 
-async function request(path: string, options: EthereumRequestOptions): Promise<unknown> {
-  const { response, value } = await requestEthereumJson(path, options);
-  if (!response.ok) {
-    const detail = record(value) && record(value.error) ? value.error : value;
-    throw new EthereumApiError(response.status, record(detail) && typeof detail.message === 'string'
-      ? detail.message : 'Could not prepare your shipment. Please try again.',
-    record(detail) && typeof detail.code === 'string' ? detail.code : null, response.status === 401 ? options.session?.token ?? null : null);
-  }
-  return value;
+function request(path: string, options: EthereumRequestOptions) {
+  return requestEthereumApi(path, options, 'Could not prepare your shipment. Please try again.');
 }
 
 export function checkedDmxRedemption(prepared: DmxRedemptionPrepareResponse, config: DmxSaleConfig, wallet: string,

@@ -19,7 +19,9 @@ On the published page, buyers can connect to view their cards and recover pendin
 
 The slider and both purchase buttons appear immediately using the 0.13 ETH and USD 199 starting quotes. Early clicks wait for current sale configuration before sending a purchase; a changed price requires another click. A confirmed hidden, paused, sold-out or invalid configuration prevents purchases.
 
-After building, run `npm run dmx-sale:mainnet-browser -- --stage rehearsal --build-dir dist` to verify the hidden/open/hidden transition with mocked API responses. It checks disabled purchases while hidden, enabled ETH mint and card checkout while open, and displayed totals without sending transactions or creating checkouts. The other browser stages verify a hidden storefront against the real API and must run before `show`.
+After building, run `npm run dmx-sale:mainnet-browser -- --stage rehearsal --build-dir dist` with Playwright Chromium. This isolated check reads the public deployment selected by the Worker configuration and needs no private journal or credentials. It checks that the storefront disables purchases while hidden, enables them when open, and disables them again when hidden.
+
+For V3, the rehearsal connects a read-only mock wallet and checks two synthetic ETH discount tiers while Stripe stays at USD 199 per card. All API responses are mocked. No transaction or checkout is submitted. The other browser stages use the original V2 journal and real API and must run before `show` during the staged V2 rollout.
 
 ## Local mainnet rehearsal
 
@@ -94,7 +96,7 @@ During a sponsorship pause the command prints the journal counts, nonce status a
 
 ```sh
 node scripts/dmx-sale/credentials.mjs check
-node --import tsx --test scripts/dmx-sale/*.test.mjs cloud/workers/api/test/tarot.test.ts cloud/workers/api/test/tarotClaimRelayer.test.ts tests/dmxMainnetClaims.test.ts
+node --import tsx --test scripts/dmx-sale/*.test.mjs cloud/workers/api/test/tarot.test.ts cloud/workers/api/test/tarotClaimRelayer.test.ts tests/dmxMainnetClaims.test.ts tests/ethereum/dmxMainnetBinding.test.ts
 node scripts/dmx-sale/credentials.mjs fence
 npm run dmx-sale:acceptance -- --nfc-only
 node scripts/dmx-sale/credentials.mjs drain

@@ -1,13 +1,49 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import legacy from '../../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 'json'};
+import v3 from '../../releases/dmx-sale-mainnet-v3/deployment.json' with {type: 'json'};
+import {validDmxDiscountQuote} from '../../shared/ethereum/dmxDiscounts.ts';
 import {browserDiagnostic, browserEntry, mainnetBrowserRequestPolicy, mainnetBrowserViewports,
-  validateMainnetBrowserConfig} from './mainnet-browser-smoke.mjs';
+  mainnetRehearsalFixtures, validateMainnetBrowserConfig} from './mainnet-browser-smoke.mjs';
+import {mainnetSaleRelease} from './mainnet-controller.mjs';
 import {collection, unitPriceWei} from './mainnet-state.mjs';
 
 const expected = {collection, controller: `0x${'22'.repeat(20)}`, apiVersionId: 'version-current',
   stripePriceVerifiedFrom: 'deployed-api-binding'};
 const config = {chainId: 1, collectionAddress: collection, controllerAddress: expected.controller,
   priceWei: unitPriceWei, maxQuantity: 15, remaining: 499, saleOpen: false};
+
+test('isolated rehearsal uses the public mainnet controller selected by the Worker', () => {
+  const sale = mainnetSaleRelease();
+  const {hidden, open} = mainnetRehearsalFixtures();
+  validateMainnetBrowserConfig(hidden, {...expected, stage: 'prepared'});
+  assert.equal(open.controllerAddress, sale.controller);
+  assert.equal(open.collectionAddress, collection);
+  assert.equal(!!open.v3, sale.contractName === 'DMXSaleControllerV3');
+  assert.throws(() => mainnetRehearsalFixtures({...sale, contractName: 'unknown'}), /Unknown DMX/);
+});
+
+test('the V3 rehearsal uses valid wallet-specific tiers and flat Stripe pricing', () => {
+  const {open, quote} = mainnetRehearsalFixtures(v3);
+  assert.deepEqual(open.stripeCheckout, {enabled: true, unitAmountCents: 19900});
+  assert.equal(open.v3, true);
+  assert.equal(Object.hasOwn(open, 'hasPurchases'), false);
+  assert.equal(quote.globalRemaining, 3);
+  assert.equal(validDmxDiscountQuote(quote, open, quote.wallet), true);
+  assert.equal(validDmxDiscountQuote({...quote, globalRemaining: 1}, open, quote.wallet), false);
+  assert.equal(validDmxDiscountQuote(quote, {...open, controllerAddress: legacy.controller}, quote.wallet), false);
+  assert.deepEqual(quote.offers.map(({maxQuantity, unitPriceWei}) => [maxQuantity, unitPriceWei]),
+    [[1, '80000000000000000'], [2, '100000000000000000']]);
+});
+
+test('the legacy V2 rehearsal retains flat pricing without a wallet or discount response', () => {
+  const {open, quote} = mainnetRehearsalFixtures(legacy);
+  assert.equal(open.controllerAddress, legacy.controller);
+  assert.equal(open.priceWei, '130000000000000000');
+  assert.equal(open.hasPurchases, true);
+  assert.equal(open.v3, undefined);
+  assert.equal(quote, undefined);
+});
 
 test('closed browser smoke uses real desktop and mobile viewport settings', () => {
   assert.deepEqual(mainnetBrowserViewports, [

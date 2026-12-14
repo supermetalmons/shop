@@ -99,7 +99,7 @@ test('local deployment rejects current-address payees and deploys one collection
     const [deployer, owner] = await rpc<string[]>('eth_accounts');
     await rpc('anvil_setNonce', [deployer, '0x5']);
     const predicted = execFileSync('cast', ['compute-address', deployer, '--nonce', '5'], { encoding: 'utf8' })
-      .match(/^Computed Address: (0x[0-9a-fA-F]{40})\s*$/)?.[1];
+      .match(/^(?:Computed Address: )?(0x[0-9a-fA-F]{40})\s*$/)?.[1];
     assert.ok(predicted);
     const proceedsPath = join(project, 'config/proceeds.json');
     const deliveryRoutingPath = join(project, 'config/delivery-routing.json');

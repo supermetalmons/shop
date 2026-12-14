@@ -3,7 +3,7 @@ import { decodeReturn, encodeAbi, encodeCall } from '../../../../shared/ethereum
 import { ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
 import { isTarotClaimToInput, tarotReceiptTokenId } from '../../../../shared/ethereum/tarot.js';
 import { TAROT_CLAIMED_TOPIC } from '../../../../shared/ethereum/tarotCrypto.js';
-import { ethereumAddress, ethereumRpc, rpcInteger, verifyEthereumBlockSnapshot } from './ethereumRuntime.js';
+import { ethereumAddress, ethereumBlockSnapshot, ethereumRpc, rpcInteger, verifyEthereumBlockSnapshot } from './ethereumRuntime.js';
 import { requireClaimLogs, type TarotContext } from './tarotClaimSupport.js';
 import type { MintObservation, MintSearch, TarotClaimAttempt } from './tarotClaimRelayer.js';
 
@@ -18,11 +18,8 @@ function record(value: unknown): Record<string, unknown> {
 export async function observePasskeyMint(context: TarotContext, attempt: TarotClaimAttempt, cursor: MintSearch): Promise<MintObservation> {
   const {contractAddress, tokenId, recipient} = attempt;
   const rpc = (method:string, params:unknown[]) => ethereumRpc(context,method,params);
-  const block = async (tag:string) => {
-    const value = record(await rpc('eth_getBlockByNumber',[tag,false]));
-    if (!hash(value.hash)) throw new Error('Invalid mint observation block');
-    return {blockNumber:rpcInteger(value.number), blockHash:value.hash.toLowerCase(), timestamp:rpcInteger(value.timestamp)};
-  };
+  const block = (tag: 'finalized' | number) => ethereumBlockSnapshot(context, tag, { timestamp: true,
+    unavailable: () => { throw new Error('Invalid mint observation block'); } });
   const data = encodeCall('claimed(uint256)',['uint256'],[tokenId]);
   const claimedAt = async (tag:unknown) => {
     const value = await rpc('eth_call',[{to:contractAddress,data},tag]);
@@ -48,8 +45,7 @@ export async function observePasskeyMint(context: TarotContext, attempt: TarotCl
     await verifyEthereumBlockSnapshot(context,finalized);
     return {kind:'search',cursor:{low,high}};
   }
-  const minted = await block(ethereumHexQuantity(low));
-  if (minted.blockNumber !== low) throw new Error('Invalid mint block');
+  const minted = await block(low);
   if (!await claimedAt({blockHash:minted.blockHash,requireCanonical:true})) return {kind:'search',cursor:{low:0,high:finalized.blockNumber}};
   if (low > 0 && await claimedAt(ethereumHexQuantity(low-1))) return {kind:'search',cursor:{low:0,high:low-1}};
   const logs = await rpc('eth_getLogs',[{address:contractAddress,blockHash:minted.blockHash,

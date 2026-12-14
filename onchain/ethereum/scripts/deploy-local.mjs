@@ -51,7 +51,7 @@ for (const address of [deployer, owner, signer]) {
 const run = (executable, args) => execFileSync(executable, args, { cwd: fileURLToPath(root), encoding: 'utf8' }).trim();
 const collectionNonce = BigInt(await rpc('eth_getTransactionCount', [deployer, 'pending']));
 const predictedCollection = run('cast', ['compute-address', deployer, '--nonce', collectionNonce.toString()])
-  .match(/^Computed Address: (0x[0-9a-fA-F]{40})$/)?.[1];
+  .match(/^(?:Computed Address: )?(0x[0-9a-fA-F]{40})$/)?.[1];
 if (!predictedCollection) throw new Error('Unable to predict the collection address.');
 parseProceedsConfig(proceeds, predictedCollection);
 const initialDeliveryReceiver = parseInitialDeliveryReceiver(
