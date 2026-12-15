@@ -16,6 +16,7 @@ import {
 import {
   BOX_MINTER_CONFIG_SEED as CONFIG_SEED,
   BOX_MINTER_MAX_ITEMS_PER_BOX as MAX_ITEMS_PER_BOX,
+  BOX_MINTER_MAX_SAFE_MINTS_PER_TX as MAX_SAFE_MINTS_PER_TX,
   BOX_MINTER_MIN_OPENABLE_ITEMS_PER_BOX as MIN_OPENABLE_ITEMS_PER_BOX,
   BOX_MINTER_MINT_VARIANT_KIND_NONE as MINT_VARIANT_KIND_NONE,
   BOX_MINTER_MINT_VARIANT_KIND_SIZE as MINT_VARIANT_KIND_SIZE,
@@ -129,11 +130,6 @@ export interface BuiltStartOpenBoxTx {
   pendingPda: PublicKey;
 }
 
-type BuiltMintInstructionPlan = {
-  instruction: TransactionInstruction;
-  boxAccounts: PublicKey[];
-};
-
 type BuiltStartOpenBoxInstructionPlan = {
   instruction: TransactionInstruction;
   pendingPda: PublicKey;
@@ -159,10 +155,10 @@ type DropProgramFetchConfig = DropProgramScopeConfig & DropProgramValidationConf
   Pick<FrontendDeploymentConfig, 'dropId' | 'maxSupply' | 'itemsPerBox' | 'operationsConfig'>;
 type ScopedConfigPda = Pick<BoxMinterConfigAccount, 'pubkey'>;
 
-function normalizeMaxMintsPerTx(config: Pick<FrontendDeploymentConfig, 'maxPerTx'> | undefined): number {
-  const parsed = Number(config?.maxPerTx);
-  if (!Number.isInteger(parsed) || parsed < 1) return 1;
-  return parsed;
+function maxMintsPerTx(cfg: BoxMinterConfigAccount, dropConfig: Pick<FrontendDeploymentConfig, 'maxPerTx'>): number {
+  const configured = Number(dropConfig.maxPerTx);
+  const limit = Number.isInteger(configured) && configured >= 1 ? configured : 1;
+  return Math.min(cfg.maxPerTx || 0, limit, MAX_SAFE_MINTS_PER_TX);
 }
 
 function isSizeMintSelection(selection: MintSelectionConfig | undefined): selection is MintSelectionConfig {
@@ -553,8 +549,7 @@ export function mintStatsFromConfig(
   const minted = Number(cfg.minted || 0);
   const total = Number(cfg.maxSupply || 0);
   const remaining = Math.max(0, total - minted);
-  // Keep in sync with on-chain config; clamp to our deployment-config defaults for safety.
-  const maxPerTx = Math.min(cfg.maxPerTx || 0, normalizeMaxMintsPerTx(dropConfig));
+  const maxPerTx = maxMintsPerTx(cfg, dropConfig);
   const mintSelectionAvailability = resolveMintSelectionAvailability(cfg, dropConfig.mintSelection);
   return {
     minted,
@@ -595,11 +590,24 @@ function randomU64(): bigint {
 }
 
 function deriveMintPlan(
+  cfg: BoxMinterConfigAccount,
   payer: PublicKey,
-  programId: PublicKey,
   quantity: number,
-  cfg?: ScopedConfigPda,
+  dropConfig: DropProgramConfig,
+  mode: 'mint' | 'discount',
 ) {
+  const maxPerTx = maxMintsPerTx(cfg, dropConfig);
+  const limit = mode === 'discount' ? Math.min(maxPerTx, cfg.discountMintsPerWallet) : maxPerTx;
+  if (!Number.isInteger(quantity)) throw new Error('Mint quantity must be an integer');
+  if (!Number.isInteger(limit) || limit < 1) throw new Error('Invalid mint quantity limit');
+  if (quantity < 1 || quantity > limit) {
+    if (mode === 'discount') throw new Error(`Discount mint quantity must be between 1 and ${limit}`);
+    if (quantity > limit) throw new Error(`Max ${limit} boxes per transaction.`);
+    throw new Error(`Quantity must be between 1 and ${limit}`);
+  }
+
+  const programId = boxMinterProgramId(dropConfig);
+  // A random mint ID keeps simultaneous mints from deriving the same asset PDAs.
   const mintId = randomU64();
   const boxAccounts: PublicKey[] = [];
   const boxBumps: number[] = [];
@@ -608,14 +616,23 @@ function deriveMintPlan(
     boxAccounts.push(pda);
     boxBumps.push(bump);
   }
-  return { mintId, boxAccounts, boxBumps };
+  const keys = [
+    { pubkey: cfg.pubkey, isSigner: false, isWritable: true },
+    { pubkey: payer, isSigner: true, isWritable: true },
+    ...(mode === 'discount' ? [{
+      pubkey: discountMintRecordPda(payer, programId, cfg)[0], isSigner: false, isWritable: true,
+    }] : []),
+    { pubkey: cfg.treasury, isSigner: false, isWritable: true },
+    { pubkey: cfg.coreCollection, isSigner: false, isWritable: true },
+    { pubkey: MPL_CORE_PROGRAM_ID, isSigner: false, isWritable: false },
+    { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ...boxAccounts.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true })),
+    ...splitPaymentRecipientMetas(cfg),
+  ];
+  return { programId, keys, mintId, boxAccounts, boxBumps };
 }
 
-function encodeMintBoxesData(quantity: number, mintId: bigint, boxBumps: number[], maxMintsPerTx: number): Buffer {
-  if (!Number.isFinite(quantity)) throw new Error('Invalid quantity');
-  if (quantity < 1 || quantity > maxMintsPerTx) {
-    throw new Error(`Quantity must be between 1 and ${maxMintsPerTx}`);
-  }
+function encodeMintBoxesData(quantity: number, mintId: bigint, boxBumps: number[]): Buffer {
   if (!Array.isArray(boxBumps) || boxBumps.length !== quantity) {
     throw new Error('Invalid box bumps');
   }
@@ -676,142 +693,16 @@ function encodeMintDiscountedVariantBoxData(variantIndex: number, mintId: bigint
   ]);
 }
 
-function buildMintBoxesInstructionPlan(
-  cfg: BoxMinterConfigAccount,
-  payer: PublicKey,
-  quantity: number,
-  dropConfig: DropProgramConfig,
-): BuiltMintInstructionPlan {
-  assertStandardMintConfig(cfg);
-  const programId = boxMinterProgramId(dropConfig);
-  const maxMintsPerTx = normalizeMaxMintsPerTx(dropConfig);
-
-  // IMPORTANT: derive box asset PDAs from (payer + random mintId), not from cfg.minted.
-  // This avoids stale-PDA failures when many users mint concurrently.
-  const { mintId, boxAccounts, boxBumps } = deriveMintPlan(payer, programId, quantity, cfg);
-
-  return {
-    instruction: new TransactionInstruction({
-      programId,
-      keys: [
-        { pubkey: cfg.pubkey, isSigner: false, isWritable: true },
-        { pubkey: payer, isSigner: true, isWritable: true },
-        { pubkey: cfg.treasury, isSigner: false, isWritable: true },
-        { pubkey: cfg.coreCollection, isSigner: false, isWritable: true },
-        { pubkey: MPL_CORE_PROGRAM_ID, isSigner: false, isWritable: false },
-        { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-        ...boxAccounts.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true })),
-        ...splitPaymentRecipientMetas(cfg),
-      ],
-      data: encodeMintBoxesData(quantity, mintId, boxBumps, maxMintsPerTx),
-    }),
-    boxAccounts,
-  };
-}
-
-function buildMintDiscountedBoxInstructionPlan(
-  cfg: BoxMinterConfigAccount,
-  payer: PublicKey,
-  quantity: number,
-  proof: Uint8Array[],
-  dropConfig: DropProgramConfig,
-): BuiltMintInstructionPlan {
-  assertStandardMintConfig(cfg);
-  const programId = boxMinterProgramId(dropConfig);
-  const [discountRecordPda] = discountMintRecordPda(payer, programId, cfg);
-  const maxDiscountMints = Math.min(normalizeMaxMintsPerTx(dropConfig), cfg.discountMintsPerWallet);
-  if (!Number.isFinite(quantity) || quantity < 1 || quantity > maxDiscountMints) {
-    throw new Error(`Discount mint quantity must be between 1 and ${maxDiscountMints}`);
-  }
-  const { mintId, boxAccounts, boxBumps } = deriveMintPlan(payer, programId, quantity, cfg);
-
-  return {
-    instruction: new TransactionInstruction({
-      programId,
-      keys: [
-        { pubkey: cfg.pubkey, isSigner: false, isWritable: true },
-        { pubkey: payer, isSigner: true, isWritable: true },
-        { pubkey: discountRecordPda, isSigner: false, isWritable: true },
-        { pubkey: cfg.treasury, isSigner: false, isWritable: true },
-        { pubkey: cfg.coreCollection, isSigner: false, isWritable: true },
-        { pubkey: MPL_CORE_PROGRAM_ID, isSigner: false, isWritable: false },
-        { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-        ...boxAccounts.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true })),
-        ...splitPaymentRecipientMetas(cfg),
-      ],
-      data: encodeMintDiscountedBoxData(mintId, boxBumps, proof),
-    }),
-    boxAccounts,
-  };
-}
-
-function buildMintVariantInstructionPlan(
-  cfg: BoxMinterConfigAccount,
-  payer: PublicKey,
-  variantKey: string,
-  dropConfig: DropProgramConfig,
-): BuiltMintInstructionPlan {
-  const programId = boxMinterProgramId(dropConfig);
-  const variantIndex = resolveMintVariantIndex(cfg, dropConfig, variantKey);
-  const { mintId, boxAccounts, boxBumps } = deriveMintPlan(payer, programId, 1, cfg);
-  return {
-    instruction: new TransactionInstruction({
-      programId,
-      keys: [
-        { pubkey: cfg.pubkey, isSigner: false, isWritable: true },
-        { pubkey: payer, isSigner: true, isWritable: true },
-        { pubkey: cfg.treasury, isSigner: false, isWritable: true },
-        { pubkey: cfg.coreCollection, isSigner: false, isWritable: true },
-        { pubkey: MPL_CORE_PROGRAM_ID, isSigner: false, isWritable: false },
-        { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-        { pubkey: boxAccounts[0], isSigner: false, isWritable: true },
-        ...splitPaymentRecipientMetas(cfg),
-      ],
-      data: encodeMintVariantBoxData(variantIndex, mintId, boxBumps[0]),
-    }),
-    boxAccounts,
-  };
-}
-
-function buildMintDiscountedVariantInstructionPlan(
-  cfg: BoxMinterConfigAccount,
-  payer: PublicKey,
-  variantKey: string,
-  proof: Uint8Array[],
-  dropConfig: DropProgramConfig,
-): BuiltMintInstructionPlan {
-  const programId = boxMinterProgramId(dropConfig);
-  const [discountRecordPda] = discountMintRecordPda(payer, programId, cfg);
-  const variantIndex = resolveMintVariantIndex(cfg, dropConfig, variantKey);
-  const { mintId, boxAccounts, boxBumps } = deriveMintPlan(payer, programId, 1, cfg);
-  return {
-    instruction: new TransactionInstruction({
-      programId,
-      keys: [
-        { pubkey: cfg.pubkey, isSigner: false, isWritable: true },
-        { pubkey: payer, isSigner: true, isWritable: true },
-        { pubkey: discountRecordPda, isSigner: false, isWritable: true },
-        { pubkey: cfg.treasury, isSigner: false, isWritable: true },
-        { pubkey: cfg.coreCollection, isSigner: false, isWritable: true },
-        { pubkey: MPL_CORE_PROGRAM_ID, isSigner: false, isWritable: false },
-        { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-        { pubkey: boxAccounts[0], isSigner: false, isWritable: true },
-        ...splitPaymentRecipientMetas(cfg),
-      ],
-      data: encodeMintDiscountedVariantBoxData(variantIndex, mintId, boxBumps[0], proof),
-    }),
-    boxAccounts,
-  };
-}
-
 async function buildMintTxFromPlan(
   connection: Connection,
   payer: PublicKey,
-  plan: BuiltMintInstructionPlan,
+  { programId, keys, boxAccounts }: ReturnType<typeof deriveMintPlan>,
+  data: Buffer,
 ): Promise<BuiltMintTx> {
+  const instruction = new TransactionInstruction({ programId, keys, data });
   return {
-    tx: await buildComputeBudgetTransaction(connection, payer, plan.instruction),
-    boxAccounts: plan.boxAccounts,
+    tx: await buildComputeBudgetTransaction(connection, payer, instruction),
+    boxAccounts,
   };
 }
 
@@ -823,13 +714,9 @@ export async function buildMintBoxesTxWithAccounts(
   dropConfig: DropProgramConfig,
 ): Promise<BuiltMintTx> {
   assertStandardMintConfig(cfg);
-  const maxMintsPerTx = normalizeMaxMintsPerTx(dropConfig);
-  // Keep conservative; each Core mint creates a new account.
-  if (quantity > maxMintsPerTx) {
-    throw new Error(`Max ${maxMintsPerTx} boxes per transaction.`);
-  }
-
-  return buildMintTxFromPlan(connection, payer, buildMintBoxesInstructionPlan(cfg, payer, quantity, dropConfig));
+  const plan = deriveMintPlan(cfg, payer, quantity, dropConfig, 'mint');
+  const data = encodeMintBoxesData(quantity, plan.mintId, plan.boxBumps);
+  return buildMintTxFromPlan(connection, payer, plan, data);
 }
 
 export async function buildMintDiscountedBoxTxWithAccounts(
@@ -840,7 +727,10 @@ export async function buildMintDiscountedBoxTxWithAccounts(
   proof: Uint8Array[],
   dropConfig: DropProgramConfig,
 ): Promise<BuiltMintTx> {
-  return buildMintTxFromPlan(connection, payer, buildMintDiscountedBoxInstructionPlan(cfg, payer, quantity, proof, dropConfig));
+  assertStandardMintConfig(cfg);
+  const plan = deriveMintPlan(cfg, payer, quantity, dropConfig, 'discount');
+  const data = encodeMintDiscountedBoxData(plan.mintId, plan.boxBumps, proof);
+  return buildMintTxFromPlan(connection, payer, plan, data);
 }
 
 export async function buildMintVariantBoxTxWithAccounts(
@@ -850,7 +740,10 @@ export async function buildMintVariantBoxTxWithAccounts(
   variantKey: string,
   dropConfig: DropProgramConfig,
 ): Promise<BuiltMintTx> {
-  return buildMintTxFromPlan(connection, payer, buildMintVariantInstructionPlan(cfg, payer, variantKey, dropConfig));
+  const variantIndex = resolveMintVariantIndex(cfg, dropConfig, variantKey);
+  const plan = deriveMintPlan(cfg, payer, 1, dropConfig, 'mint');
+  const data = encodeMintVariantBoxData(variantIndex, plan.mintId, plan.boxBumps[0]);
+  return buildMintTxFromPlan(connection, payer, plan, data);
 }
 
 export async function buildMintDiscountedVariantBoxTxWithAccounts(
@@ -861,11 +754,10 @@ export async function buildMintDiscountedVariantBoxTxWithAccounts(
   proof: Uint8Array[],
   dropConfig: DropProgramConfig,
 ): Promise<BuiltMintTx> {
-  return buildMintTxFromPlan(
-    connection,
-    payer,
-    buildMintDiscountedVariantInstructionPlan(cfg, payer, variantKey, proof, dropConfig),
-  );
+  const variantIndex = resolveMintVariantIndex(cfg, dropConfig, variantKey);
+  const plan = deriveMintPlan(cfg, payer, 1, dropConfig, 'discount');
+  const data = encodeMintDiscountedVariantBoxData(variantIndex, plan.mintId, plan.boxBumps[0], proof);
+  return buildMintTxFromPlan(connection, payer, plan, data);
 }
 
 function buildStartOpenBoxInstructionPlan(

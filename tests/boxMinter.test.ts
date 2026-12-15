@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   Connection,
   PublicKey,
+  SystemProgram,
   type VersionedTransaction,
 } from '@solana/web3.js';
 import {
@@ -19,7 +20,9 @@ import {
   discountMintRecordPda,
   fetchBoxMinterConfig,
   fetchMintStatsFromProgram,
+  mintStatsFromConfig,
   type BoxMinterConfigAccount,
+  type BuiltMintTx,
 } from '../src/lib/boxMinter.ts';
 import {
   BOX_MINTER_CONFIG_ACCOUNT_SIZE_DROP_SEED,
@@ -30,6 +33,7 @@ import {
   decodeBoxMinterConfigData,
 } from '../shared/boxMinterConfigCodec.ts';
 import type { PaymentRoutingConfig } from '../shared/deploymentRegistry.ts';
+import { MPL_CORE_PROGRAM_ADDRESS } from '../shared/solanaProgramAddresses.ts';
 
 const ACCOUNT_BOX_MINTER_CONFIG = Uint8Array.from([0x3e, 0x1d, 0x74, 0xbc, 0xdb, 0xf7, 0x30, 0xe3]);
 const LEGACY_FIXED_ITEMS_CONFIG_SIZE = 289;
@@ -179,32 +183,39 @@ function programInstructionAccounts(
   );
 }
 
-function assertMintAssetsAndRecipients(
-  tx: VersionedTransaction,
+function assertMintAccounts(
+  { tx, boxAccounts }: BuiltMintTx,
   programId: PublicKey,
-  boxAccounts: PublicKey[],
+  cfg: BoxMinterConfigAccount,
+  payer: PublicKey,
   recipientAccounts: PublicKey[],
+  { quantity, discounted }: { quantity: number; discounted?: boolean },
 ): void {
-  const accounts = programInstructionAccounts(tx, programId);
-  const expectedSuffix = [...boxAccounts, ...recipientAccounts].map((key) =>
-    key.toBase58(),
-  );
-  assert.deepEqual(
-    accounts.slice(-expectedSuffix.length).map((key) => key.toBase58()),
-    expectedSuffix,
-  );
+  assert.equal(boxAccounts.length, quantity);
+  const coreProgram = new PublicKey(MPL_CORE_PROGRAM_ADDRESS);
+  const expected = [
+    cfg.pubkey, payer,
+    ...(discounted ? [discountMintRecordPda(payer, programId, cfg)[0]] : []),
+    cfg.treasury, cfg.coreCollection, coreProgram, SystemProgram.programId,
+    ...boxAccounts, ...recipientAccounts,
+  ];
   const message = tx.message;
   const instruction = message.compiledInstructions.find((candidate) =>
     message.staticAccountKeys[candidate.programIdIndex]?.equals(programId),
   );
   assert.ok(instruction);
-  const recipientIndexes = recipientAccounts.length
-    ? Array.from(instruction.accountKeyIndexes).slice(-recipientAccounts.length)
-    : [];
-  for (const index of recipientIndexes) {
-    assert.equal(message.isAccountWritable(index), true);
-    assert.equal(message.isAccountSigner(index), false);
-  }
+  assert.deepEqual(
+    Array.from(instruction.accountKeyIndexes, index => ({
+      key: message.staticAccountKeys[index].toBase58(),
+      writable: message.isAccountWritable(index),
+      signer: message.isAccountSigner(index),
+    })),
+    expected.map(key => ({
+      key: key.toBase58(),
+      writable: !key.equals(coreProgram) && !key.equals(SystemProgram.programId),
+      signer: key.equals(payer),
+    })),
+  );
 }
 
 test('decodeBoxMinterConfigAccount handles legacy and v2 schemas', () => {
@@ -452,7 +463,31 @@ test('deployment payment routing must exactly match the on-chain route', () => {
   );
 });
 
-test('all mint builders append split recipients after asset accounts', async () => {
+test('mint builders reject invalid quantities and enforce each limit before deriving accounts', async t => {
+  const cfg = decodeBoxMinterConfigAccount(pubkey(99), encodeLegacyFixedItemsConfigAccount());
+  const payer = pubkey(21);
+  const drop = { boxMinterProgramId: pubkey(20).toBase58(), maxPerTx: 15 };
+  const derive = t.mock.method(PublicKey, 'findProgramAddressSync');
+  const blockhash = t.mock.method(mockConnection, 'getLatestBlockhash');
+  assert.equal(mintStatsFromConfig({ ...cfg, maxPerTx: 20 }, { maxPerTx: 20 }).maxPerTx, 15);
+
+  for (const [maxPerTx, configured, quantity] of [
+    ...[0, -1, 1.5, NaN, Infinity, -Infinity].map(quantity => [15, 15, quantity]),
+    [1, 15, 2],
+    [15, 1, 2],
+    [20, 20, 16],
+  ]) {
+    const config = { ...cfg, maxPerTx, discountMintsPerWallet: 2 };
+    const deployment = { ...drop, maxPerTx: configured };
+    await assert.rejects(buildMintBoxesTxWithAccounts(mockConnection, config, payer, quantity, deployment), /quantity|boxes per transaction/i);
+    await assert.rejects(buildMintDiscountedBoxTxWithAccounts(mockConnection, config, payer, quantity, [], deployment), /quantity/i);
+  }
+  await assert.rejects(buildMintDiscountedBoxTxWithAccounts(mockConnection, cfg, payer, 2, [], drop), /between 1 and 1/);
+  assert.equal(derive.mock.callCount(), 0);
+  assert.equal(blockhash.mock.callCount(), 0);
+});
+
+test('all mint builders preserve account order and permissions with split recipients', async () => {
   const programId = pubkey(20);
   const payer = pubkey(21);
   const recipients = [
@@ -468,61 +503,31 @@ test('all mint builders append split recipients after asset accounts', async () 
   const standardDrop = {
     boxMinterProgramId: programId.toBase58(),
     maxPerTx: 15,
-  } as any;
+  };
   const variantDrop = {
     ...standardDrop,
     mintSelection: {
-      kind: 'size',
+      kind: 'size' as const,
       options: [
         { key: 'L', label: 'L', startId: 1, endId: 15 },
         { key: 'XL', label: 'XL', startId: 16, endId: 30 },
         { key: '2XL', label: '2XL', startId: 31, endId: 34 },
       ],
     },
-  } as any;
+  };
   const recipientAccounts = recipients.map(({ address }) => address);
 
-  const built = [
-    await buildMintBoxesTxWithAccounts(
-      mockConnection,
-      standardCfg,
-      payer,
-      2,
-      standardDrop,
-    ),
-    await buildMintDiscountedBoxTxWithAccounts(
-      mockConnection,
-      standardCfg,
-      payer,
-      2,
-      [],
-      standardDrop,
-    ),
-    await buildMintVariantBoxTxWithAccounts(
-      mockConnection,
-      variantCfg,
-      payer,
-      'L',
-      variantDrop,
-    ),
-    await buildMintDiscountedVariantBoxTxWithAccounts(
-      mockConnection,
-      variantCfg,
-      payer,
-      'L',
-      [],
-      variantDrop,
-    ),
-  ];
+  const standard = await buildMintBoxesTxWithAccounts(mockConnection, standardCfg, payer, 2, standardDrop);
+  assertMintAccounts(standard, programId, standardCfg, payer, recipientAccounts, { quantity: 2 });
 
-  for (const { tx, boxAccounts } of built) {
-    assertMintAssetsAndRecipients(
-      tx,
-      programId,
-      boxAccounts,
-      recipientAccounts,
-    );
-  }
+  const discounted = await buildMintDiscountedBoxTxWithAccounts(mockConnection, standardCfg, payer, 2, [], standardDrop);
+  assertMintAccounts(discounted, programId, standardCfg, payer, recipientAccounts, { quantity: 2, discounted: true });
+
+  const variant = await buildMintVariantBoxTxWithAccounts(mockConnection, variantCfg, payer, 'L', variantDrop);
+  assertMintAccounts(variant, programId, variantCfg, payer, recipientAccounts, { quantity: 1 });
+
+  const discountedVariant = await buildMintDiscountedVariantBoxTxWithAccounts(mockConnection, variantCfg, payer, 'L', [], variantDrop);
+  assertMintAccounts(discountedVariant, programId, variantCfg, payer, recipientAccounts, { quantity: 1, discounted: true });
 
   const maxQuantity = await buildMintBoxesTxWithAccounts(
     mockConnection,
@@ -532,12 +537,7 @@ test('all mint builders append split recipients after asset accounts', async () 
     standardDrop,
   );
   assert.ok(maxQuantity.tx.serialize().length <= 1_232);
-  assertMintAssetsAndRecipients(
-    maxQuantity.tx,
-    programId,
-    maxQuantity.boxAccounts,
-    recipientAccounts,
-  );
+  assertMintAccounts(maxQuantity, programId, standardCfg, payer, recipientAccounts, { quantity: 15 });
 });
 
 test('legacy mint builders retain asset-only remaining account suffixes', async () => {
@@ -560,8 +560,8 @@ test('legacy mint builders retain asset-only remaining account suffixes', async 
   const drop = {
     boxMinterProgramId: programId.toBase58(),
     maxPerTx: 15,
-  } as any;
-  const { tx, boxAccounts } = await buildMintBoxesTxWithAccounts(
+  };
+  const mint = await buildMintBoxesTxWithAccounts(
     mockConnection,
     legacyCfg,
     payer,
@@ -569,7 +569,7 @@ test('legacy mint builders retain asset-only remaining account suffixes', async 
     drop,
   );
 
-  assertMintAssetsAndRecipients(tx, programId, boxAccounts, []);
+  assertMintAccounts(mint, programId, legacyCfg, payer, [], { quantity: 2 });
 });
 
 test('decodeBoxMinterConfigAccount accepts stale seed suffix padding after a shorter URI migration', () => {

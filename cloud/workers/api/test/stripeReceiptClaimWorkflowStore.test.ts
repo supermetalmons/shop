@@ -52,11 +52,11 @@ test('legacy claimed packs recover three card receipts only after verifying thei
     const stored = await fixture.context.repository.get(commerceKeys.claimCode(CODE));
     const result = await reserveReceiptClaimWorkflow(fixture.context, CODE, RECIPIENT, NOW, {
       provider: { apiKey: 'test-key', signal: fixture.context.signal, providerFetch: async (_input, init) => {
-        const request = JSON.parse(String(init?.body)) as { id: string; method: string; params: { id: string; ownerAddress: string } };
+        const request = JSON.parse(String(init?.body)) as { id: string; method: string; params: { id: string; ownerAddress: string; cursor?: string } };
         let result: unknown;
         if (request.method === 'searchAssets') {
           assert.equal(request.params.ownerAddress, RECIPIENT);
-          result = { total: 3, limit: 1000, page: 1, items: [46, 47, 48].map((id) => ({
+          result = request.params.cursor ? { items: [] } : { cursor: 'next', items: [46, 47, 48].map((id) => ({
             id: `figure-${id}`, ownership: { owner: RECIPIENT },
             grouping: [{ group_key: 'collection', group_value: runtime.collectionMint.toBase58() }],
             content: { json_uri: `${runtime.config.metadataBase}/rf${id}.json` },

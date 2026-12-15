@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PublicKey } from '@solana/web3.js';
+import { fetchCollectionAssets } from './shared/dasPagination.ts';
 import { createScriptHeliusRpc } from './shared/solanaRpcEnvironment.ts';
 
 type SolanaCluster = 'devnet' | 'testnet' | 'mainnet-beta';
@@ -27,8 +28,6 @@ const DEFAULT_COLLECTION_ADDRESSES = [
   'JDmZF2EsfWHcq9evTLDfqqUhAHh3zTYMy2rTeEfhx9hy',
 ];
 
-const PAGE_LIMIT = 1000;
-const MAX_PAGES = 1000;
 const REQUEST_DELAY_MS = 800;
 const COLLECTION_DELAY_MS = 2500;
 const RETRIES = 5;
@@ -223,74 +222,22 @@ async function fetchAssetMaybe(assetId: string): Promise<DasAsset | null> {
   }
 }
 
-async function fetchCollectionAssetsVia(method: 'searchAssets' | 'getAssetsByGroup', collectionAddress: string) {
-  const assets: DasAsset[] = [];
-  const seenAssetIds = new Set<string>();
-
-  for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const params =
-      method === 'searchAssets'
-        ? {
-            grouping: ['collection', collectionAddress],
-            page,
-            limit: PAGE_LIMIT,
-            displayOptions: {
-              showCollectionMetadata: true,
-              showUnverifiedCollections: true,
-            },
-          }
-        : {
-            groupKey: 'collection',
-            groupValue: collectionAddress,
-            page,
-            limit: PAGE_LIMIT,
-            displayOptions: {
-              showCollectionMetadata: true,
-              showUnverifiedCollections: true,
-            },
-          };
-
-    const result = await heliusRpc<any>(method, params);
-    const items = Array.isArray(result?.items) ? result.items : [];
-
-    for (const item of items) {
-      const id = pickString(item?.id);
-      if (!id || seenAssetIds.has(id)) continue;
-      seenAssetIds.add(id);
-      assets.push(item);
-    }
-
-    console.log(`[helius] ${collectionAddress} ${method} page ${page}: ${items.length} tokens`);
-    if (items.length < PAGE_LIMIT) return assets;
-  }
-
-  fail(`Reached ${MAX_PAGES} pages while fetching collection ${collectionAddress}.`);
-}
-
-async function fetchCollectionAssets(collectionAddress: string) {
-  const searchAssets = await fetchCollectionAssetsVia('searchAssets', collectionAddress);
-  if (searchAssets.length) return searchAssets;
-
-  console.log(`[helius] ${collectionAddress} searchAssets returned 0 tokens; falling back to getAssetsByGroup`);
-  return fetchCollectionAssetsVia('getAssetsByGroup', collectionAddress);
-}
-
 async function exportCollection(collectionAddress: string, outputDir: string) {
   console.log('');
   console.log(`Collection: ${collectionAddress}`);
 
   const collectionAsset = await fetchAssetMaybe(collectionAddress);
-  const assets = await fetchCollectionAssets(collectionAddress);
+  const { assets } = await fetchCollectionAssets(collectionAddress, heliusRpc, {
+    onPage: (method, page, count) => console.log(`[helius] ${collectionAddress} ${method} page ${page}: ${count} tokens`),
+    onFallback: () => console.log(`[helius] ${collectionAddress} searchAssets returned 0 tokens; falling back to getAssetsByGroup`),
+  });
   const sampleAsset = assets[0];
 
   const out: CollectionExport = {
     collectionName: collectionName(collectionAsset, sampleAsset),
     collectionAddress,
     collectionCoverImageUrl: collectionCoverImageUrl(collectionAsset, sampleAsset),
-    tokens: assets.map((asset) => ({
-      address: pickString(asset?.id) || '',
-      fileUrls: tokenFileUrls(asset),
-    })).filter((token) => Boolean(token.address)),
+    tokens: assets.map((asset) => ({ address: asset.id, fileUrls: tokenFileUrls(asset) })),
   };
 
   const outputPath = path.join(outputDir, `${collectionAddress}.json`);

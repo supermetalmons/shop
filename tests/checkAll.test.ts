@@ -131,7 +131,7 @@ test('full validation includes extended and native suites without repeating root
     ? call.args.filter(value => value.startsWith('tests/')) : call.command), [
     'check', 'test:dmx-ops', 'check', ['tests/ethereum/local.test.ts', 'tests/ethereum/receipt.test.ts'],
     'test:invariants:extended', 'test:ethereum:e2e',
-    'test:pre111k:e2e', 'anchor', 'cargo', 'test:renderers:native',
+    'test:pre111k:e2e', 'test:tarot:e2e', 'test:tarot:mainnet:e2e', 'anchor', 'cargo', 'test:renderers:native',
   ]);
   assert.equal(calls[0].cwd, root);
   assert.equal(calls[1].cwd, root);

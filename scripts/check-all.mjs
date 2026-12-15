@@ -49,6 +49,8 @@ export async function runAllChecks(root = projectRoot, run = runValidationComman
     { cwd: join(directory, 'onchain/ethereum'), label: 'Extended Ethereum invariant campaign' }));
   await run(npm, ['run', 'test:ethereum:e2e'], { cwd: root, label: 'Local Ethereum lifecycle and reveal E2E' });
   await run(npm, ['run', 'test:pre111k:e2e'], { cwd: root, label: 'Local pre111K relic reservation E2E' });
+  await run(npm, ['run', 'test:tarot:e2e'], { cwd: root, label: 'Local Tarot Sepolia claims and redemption E2E' });
+  await run(npm, ['run', 'test:tarot:mainnet:e2e'], { cwd: root, label: 'Local Tarot mainnet claims and redemption E2E' });
   await runSbfChecks(root, run);
   await run(npm, ['run', 'test:renderers:native'], { cwd: root, label: 'Native renderer tests and approved preset verification' });
 }

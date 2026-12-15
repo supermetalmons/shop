@@ -1543,25 +1543,23 @@ test('Admin IRL D1-only publication is idempotent for card and prepared-pack dra
   }
 });
 
-test('Admin IRL receipt owner scans finish pagination before checking uniqueness', async () => {
-  const pages: number[] = [];
+test('Admin IRL receipt owner scans follow cursors past capped totals before checking uniqueness', async () => {
+  const cursors: Array<string | undefined> = [];
   const visited: string[] = [];
   const providerFetch = async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const body = JSON.parse(String(init?.body)) as {
       id: string;
-      params: { page: number };
+      params: { cursor?: string; limit: number };
     };
-    pages.push(body.params.page);
-    return Response.json({
-      jsonrpc: '2.0',
-      id: body.id,
-      result: {
-        page: body.params.page,
-        limit: 1,
-        total: 2,
-        items: [{ id: body.params.page === 1 ? 'first-match' : 'later-duplicate' }],
-      },
-    });
+    assert.equal('page' in body.params, false);
+    assert.equal(body.params.limit, 1_000);
+    cursors.push(body.params.cursor);
+    const result = !body.params.cursor
+      ? { limit: 1, total: 1, cursor: 'next', items: [{ id: 'first-match' }] }
+      : body.params.cursor === 'next'
+        ? { limit: 1, total: 1, cursor: 'last', items: [{ id: 'later-duplicate' }] }
+        : { items: [] };
+    return Response.json({ jsonrpc: '2.0', id: body.id, result });
   };
   await scanAssetsByOwner(
     { apiKey: 'helius', providerFetch, signal: new AbortController().signal },
@@ -1571,7 +1569,7 @@ test('Admin IRL receipt owner scans finish pagination before checking uniqueness
       if (asset && typeof asset === 'object' && 'id' in asset) visited.push(String(asset.id));
     },
   );
-  assert.deepEqual(pages, [1, 2]);
+  assert.deepEqual(cursors, [undefined, 'next', 'last']);
   assert.deepEqual(visited, ['first-match', 'later-duplicate']);
 
   let callsAfterDeadline = 0;
@@ -1591,6 +1589,61 @@ test('Admin IRL receipt owner scans finish pagination before checking uniqueness
     Date.now() - 1,
   ), /indexing timed out/);
   assert.equal(callsAfterDeadline, 0);
+});
+
+test('Admin IRL rejects invalid owner pages before visiting any of their assets', async () => {
+  const runtime = buildRuntime(API_DROPS[DROP_ID]);
+  for (const result of [
+    {}, { items: 'bad' }, { items: [{ id: 'first' }, null], cursor: 'next' },
+    { items: [{}], cursor: 'next' }, { items: [{ id: 'first' }] }, { items: [], total: -1 },
+  ]) {
+    await assert.rejects(scanAssetsByOwner({
+      apiKey: 'helius',
+      signal: new AbortController().signal,
+      providerFetch: async (_input, init) => Response.json({ jsonrpc: '2.0', id: JSON.parse(String(init?.body)).id, result }),
+    }, runtime, OWNER, () => assert.fail('Invalid page was visited')), {
+      name: 'AdminIrlRedeemFinalizeError', code: 'unavailable', message: /invalid asset page/,
+    });
+  }
+});
+
+test('Admin IRL can exhaust 63,000 assets when the 64th page is empty', async () => {
+  let calls = 0;
+  let visited = 0;
+  await scanAssetsByOwner({
+    apiKey: 'helius',
+    signal: new AbortController().signal,
+    providerFetch: async (_input, init) => {
+      const { id, params } = JSON.parse(String(init?.body));
+      assert.equal(params.cursor, calls ? String(calls) : undefined);
+      const offset = calls++ * 1_000;
+      const result = calls === 64 ? { items: [] } : {
+        cursor: String(calls), items: Array.from({ length: 1_000 }, (_, index) => ({ id: String(offset + index) })),
+      };
+      return Response.json({ jsonrpc: '2.0', id, result });
+    },
+  }, buildRuntime(API_DROPS[DROP_ID]), OWNER, () => { visited++; });
+  assert.equal(calls, 64);
+  assert.equal(visited, 63_000);
+});
+
+test('Admin IRL rejects cursor cycles and enforces its page budget', async () => {
+  const runtime = buildRuntime(API_DROPS[DROP_ID]);
+  for (const cycle of [true, false]) {
+    let calls = 0;
+    await assert.rejects(scanAssetsByOwner({
+      apiKey: 'helius',
+      signal: new AbortController().signal,
+      providerFetch: async (_input, init) => {
+        calls++;
+        const result = { cursor: cycle ? 'same' : String(calls), items: [{ id: String(calls) }] };
+        return Response.json({ jsonrpc: '2.0', id: JSON.parse(String(init?.body)).id, result });
+      },
+    }, runtime, OWNER, () => undefined), {
+      name: 'AdminIrlRedeemFinalizeError', code: 'unavailable', message: cycle ? /invalid asset page/ : /Too many assets/,
+    });
+    assert.equal(calls, cycle ? 2 : 64);
+  }
 });
 
 test('Admin IRL card receipt indexing rejects malformed proofs without retrying', async () => {
@@ -1755,7 +1808,8 @@ for (const cancelCaller of [false, true]) {
         assert.equal(init?.signal?.aborted, false);
         assert.equal(siblingAborted, 1);
         ownerScans += 1;
-        return Response.json({ jsonrpc: '2.0', id: body.id, result: { items: assets, total: assets.length } });
+        const result = 'cursor' in body.params ? { items: [] } : { cursor: 'next', items: assets, total: assets.length };
+        return Response.json({ jsonrpc: '2.0', id: body.id, result });
       },
     }, runtime, OWNER, items, [SIGNATURE]);
     if (cancelCaller) {
@@ -1776,7 +1830,7 @@ for (const cancelCaller of [false, true]) {
       assert.deepEqual(await pending, new Map(assets.map((asset, index) => [index + 7, [asset]])));
       assert.equal(controller.signal.aborted, false);
       assert.equal(failedAssetReads, 6);
-      assert.equal(ownerScans, 1);
+      assert.equal(ownerScans, 2);
       assert.equal(warning.mock.callCount(), 1);
     }
   });

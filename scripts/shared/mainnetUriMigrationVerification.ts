@@ -8,6 +8,7 @@ import {
   SOLANA_RETIRED_PROGRAMS,
   SOLANA_SHARED_MINTER_PROGRAM,
 } from '../../shared/solanaProgramLineage.ts';
+export { paginateDasAssets } from './dasPagination.ts';
 
 export const SOLANA_LEGACY_RETIREMENT_SIGNATURE = '5CmEQJ9s8djMyhnUi548jUsfrKjoLkZAuvsweGeHxgDtnjZxJkY9a39ur3CoWgo4xeoMB1g1S2J1PRtP9TLAKWvy';
 
@@ -546,32 +547,6 @@ function authorityIncludes(asset: Asset, address: string): boolean {
       && Array.isArray(authority.scopes)
       && authority.scopes.includes('full'),
   );
-}
-
-export async function paginateDasAssets(
-  fetchPage: (page: number) => Promise<any>,
-  pageSize = 1_000,
-): Promise<{ assets: Asset[]; pages: number }> {
-  if (!Number.isInteger(pageSize) || pageSize < 1) throw new Error('Invalid DAS page size');
-  const assets = new Map<string, Asset>();
-  let pages = 0;
-  for (let page = 1; ; page += 1) {
-    const result = await fetchPage(page);
-    if (!result || !Array.isArray(result.items)) throw new Error(`Malformed DAS page ${page}`);
-    pages = page;
-    for (const asset of result.items) {
-      const id = String(asset?.id || '');
-      if (!id) throw new Error(`Missing asset ID on DAS page ${page}`);
-      const existing = assets.get(id);
-      if (existing && JSON.stringify(existing) !== JSON.stringify(asset)) {
-        throw new Error(`Conflicting duplicate DAS asset ${id}`);
-      }
-      assets.set(id, asset);
-    }
-    if (result.items.length < pageSize) break;
-    if (page >= 100) throw new Error('DAS pagination exceeded 100 pages');
-  }
-  return { assets: [...assets.values()], pages };
 }
 
 export function scanInventory(

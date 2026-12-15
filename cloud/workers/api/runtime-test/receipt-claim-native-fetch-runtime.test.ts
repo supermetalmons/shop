@@ -91,7 +91,7 @@ test('receipt claims use native Workerd fetch for DAS, web3 reads, and completed
       calls.push(body.method);
       assert.ok(['searchAssets', 'getMultipleAccounts', 'getAsset', 'getAssetProof'].includes(body.method), 'Only read-only RPC is permitted');
       const result = body.method === 'searchAssets'
-        ? { total: ownedByRecipient ? 3 : 0, limit: 1000, page: 1, items: ownedByRecipient
+        ? { cursor: 'next', items: ownedByRecipient
           ? FIGURES.map((id) => asset(new PublicKey(new Uint8Array(32).fill(id)).toBase58(), `rf${id}`, RECIPIENT)) : [] }
         : body.method === 'getMultipleAccounts' ? { context: { slot: 1 }, value: configAccounts(runtime) }
           : body.method === 'getAsset' ? asset(PACK, 'rb7', ADMIN.toBase58())

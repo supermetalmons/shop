@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from '@solana/spl-token';
 import { PublicKey, type Connection } from '@solana/web3.js';
+import { fetchCollectionAssets, tokenAccountPages } from './shared/dasPagination.ts';
 import { createScriptHeliusRpc, createScriptSolanaConnection, resolveScriptHeliusRpcUrl } from './shared/solanaRpcEnvironment.ts';
 
 type SolanaCluster = 'devnet' | 'testnet' | 'mainnet-beta';
@@ -23,12 +24,6 @@ type CollectionSummary = {
   image?: string;
   slug: string;
   slugSource: string;
-};
-
-type CollectionFetchResult = {
-  assets: DasAsset[];
-  firstAsset?: DasAsset;
-  method: 'searchAssets' | 'getAssetsByGroup';
 };
 
 type HolderType = 'wallet' | 'off_curve' | 'executable';
@@ -75,8 +70,6 @@ type FungibleHolderFetchResult = {
 };
 
 let activeCluster: SolanaCluster | null = null;
-const PAGE_LIMIT = 1000;
-const MAX_PAGES = 1000;
 const MINT_SUPPLY_OFFSET = 36;
 const MINT_DECIMALS_OFFSET = 44;
 const MINT_MIN_SIZE = MINT_DECIMALS_OFFSET + 1;
@@ -410,67 +403,6 @@ async function fetchAssetMaybe(assetId: string, warnOnFailure = true): Promise<D
   }
 }
 
-async function fetchCollectionAssetsVia(
-  method: 'searchAssets' | 'getAssetsByGroup',
-  collectionId: string,
-): Promise<CollectionFetchResult> {
-  const assets: DasAsset[] = [];
-  const seenAssetIds = new Set<string>();
-  let firstAsset: DasAsset | undefined;
-
-  for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const params =
-      method === 'searchAssets'
-        ? {
-            grouping: ['collection', collectionId],
-            page,
-            limit: PAGE_LIMIT,
-            displayOptions: {
-              showCollectionMetadata: true,
-              showUnverifiedCollections: true,
-            },
-          }
-        : {
-            groupKey: 'collection',
-            groupValue: collectionId,
-            page,
-            limit: PAGE_LIMIT,
-            displayOptions: {
-              showCollectionMetadata: true,
-              showUnverifiedCollections: true,
-            },
-          };
-
-    const result = await heliusRpc<any>(method, params);
-    const items = Array.isArray(result?.items) ? result.items : [];
-
-    if (!firstAsset && items.length) firstAsset = items[0];
-
-    for (const item of items) {
-      const id = pickString(item?.id);
-      if (!id || seenAssetIds.has(id)) continue;
-      seenAssetIds.add(id);
-      assets.push(item);
-    }
-
-    console.log(`[helius] ${method} page ${page}: ${items.length} assets`);
-
-    if (items.length < PAGE_LIMIT) {
-      return { assets, ...(firstAsset ? { firstAsset } : {}), method };
-    }
-  }
-
-  fail(`Reached ${MAX_PAGES} pages while fetching collection ${collectionId}. Refusing to continue without a stop condition.`);
-}
-
-async function fetchCollectionAssets(collectionId: string): Promise<CollectionFetchResult> {
-  const searchResult = await fetchCollectionAssetsVia('searchAssets', collectionId);
-  if (searchResult.assets.length > 0) return searchResult;
-
-  console.log('[helius] searchAssets returned 0 assets; falling back to getAssetsByGroup');
-  return fetchCollectionAssetsVia('getAssetsByGroup', collectionId);
-}
-
 function collectUniqueOwners(assets: DasAsset[]) {
   const owners = new Set<string>();
   let burntAssets = 0;
@@ -564,29 +496,13 @@ async function fetchFungibleHolderBalances(connection: Connection, mintInfo: Fun
   let tokenAccounts = 0;
   let nonZeroTokenAccounts = 0;
   let totalHeldRaw = 0n;
-  let page = 1;
-  let cursor: string | undefined;
 
-  while (true) {
-    const result = await heliusRpc<any>('getTokenAccounts', {
-      mint: mintInfo.mint,
-      limit: 1000,
-      ...(cursor ? { cursor } : {}),
-    });
+  for await (const { page, addresses } of tokenAccountPages(mintInfo.mint, heliusRpc)) {
+    tokenAccounts += addresses.length;
+    console.log(`[helius] getTokenAccounts page ${page}: ${addresses.length} accounts`);
 
-    const pageAccounts: unknown[] = Array.isArray(result?.token_accounts) ? result.token_accounts : [];
-    tokenAccounts += pageAccounts.length;
-
-    console.log(`[helius] getTokenAccounts page ${page}: ${pageAccounts.length} accounts`);
-
-    for (let i = 0; i < pageAccounts.length; i += 100) {
-      const batch = pageAccounts.slice(i, i + 100);
-      const keys = batch
-        .map((item) => pickString(item && typeof item === 'object' && 'address' in item ? item.address : undefined))
-        .filter((address): address is string => Boolean(address))
-        .map((address) => new PublicKey(address));
-
-      if (!keys.length) continue;
+    for (let i = 0; i < addresses.length; i += 100) {
+      const keys = addresses.slice(i, i + 100).map(address => new PublicKey(address));
       const infos = await connection.getMultipleAccountsInfo(keys, { commitment: 'confirmed' });
 
       for (const info of infos) {
@@ -603,12 +519,6 @@ async function fetchFungibleHolderBalances(connection: Connection, mintInfo: Fun
         balancesByOwner.set(owner, (balancesByOwner.get(owner) || 0n) + rawAmount);
       }
     }
-
-    const nextCursor = pickString(result?.cursor);
-    if (!nextCursor) break;
-
-    cursor = nextCursor;
-    page += 1;
   }
 
   const holders = Array.from(balancesByOwner.entries())
@@ -643,9 +553,12 @@ async function writeCollectionOwnersCsv(args: Args, asset: DasAsset) {
   }
 
   const assetName = pickString(asset?.content?.metadata?.name, asset?.content?.metadata?.title);
-  const collectionFetch = await fetchCollectionAssets(collectionId);
+  const collectionFetch = await fetchCollectionAssets(collectionId, heliusRpc, {
+    onPage: (method, page, count) => console.log(`[helius] ${method} page ${page}: ${count} assets`),
+    onFallback: () => console.log('[helius] searchAssets returned 0 assets; falling back to getAssetsByGroup'),
+  });
   const collectionAsset = await fetchAssetMaybe(collectionId);
-  const collection = deriveCollectionSummary(collectionId, collectionAsset, collectionFetch.firstAsset);
+  const collection = deriveCollectionSummary(collectionId, collectionAsset, collectionFetch.assets[0]);
   const ownersResult = collectUniqueOwners(collectionFetch.assets);
   const ownerClassification = await classifyOwners(connection, ownersResult.owners);
   const csvOwners = args.rawOwners ? ownerClassification.rawOwners : ownerClassification.walletOwners;

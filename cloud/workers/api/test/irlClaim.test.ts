@@ -515,6 +515,21 @@ test('IRL claim asset search cursor-paginates within the candidate budget', asyn
   assert.deepEqual(assets.map((asset) => asset.id), ['asset-1', 'asset-2']);
 });
 
+test('IRL claim asset search keeps its 6,000-candidate budget across cursor pages', async () => {
+  let pages = 0;
+  await assert.rejects(irlClaimTestHooks.fetchOwnedAssets({
+    apiKey: 'helius-key',
+    signal: new AbortController().signal,
+    providerFetch: async (_input, init) => {
+      const { id, params } = JSON.parse(String(init?.body));
+      assert.equal(params.limit, 250);
+      const items = Array.from({ length: params.limit }, (_, index) => ({ id: `${pages}-${index}` }));
+      return Response.json({ jsonrpc: '2.0', id, result: { cursor: String(++pages), items } });
+    },
+  }, irlClaimTestHooks.buildRuntime(DROP), OWNER.toBase58()), { code: 'resource-exhausted', message: /Too many assets/ });
+  assert.equal(pages, 25);
+});
+
 test('IRL claim on-chain compatibility check rejects committed configuration drift', () => {
   const runtime = irlClaimTestHooks.buildRuntime(DROP);
   assert.equal(

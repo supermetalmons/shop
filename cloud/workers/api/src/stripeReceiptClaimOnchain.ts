@@ -28,8 +28,7 @@ import {
   transactionAccountKeys,
 } from './receiptTransferVerification.js';
 import { dasAssetLooksBurntOrClosed, type DasAsset } from '../../../../shared/dasAsset.js';
-import { HELIUS_COLLECTION_GROUPING_OPTIONS } from '../../../../shared/dasAssetCollections.js';
-import { heliusSearchAssetsHasNextPage, heliusSearchAssetsItems } from '../../../../shared/heliusDas.js';
+import { ownedAssetPages, RECEIPT_WORKFLOW_SEARCH_LIMITS } from './receiptAssetSearch.js';
 import { BOX_MINTER_MIN_OPENABLE_ITEMS_PER_BOX } from '../../../../shared/boxMinterProtocol.js';
 import {
   BUBBLEGUM_PROGRAM_ADDRESS,
@@ -54,10 +53,6 @@ import {
 } from './adminIrlRedeemOnchain.js';
 import { createConnection as createDeliveryConnection } from './deliveryReceiptOnchain.js';
 import { buildSizedTransaction, SOLANA_MAX_RAW_TX_BYTES } from './solanaTransaction.js';
-
-const HELIUS_ASSETS_PAGE_LIMIT = 1000;
-
-const HELIUS_ASSETS_MAX_SEARCH_PAGES = 64;
 
 const BURN_POLICY = { missingAssetResult: true, nonBooleanFlagIsBurnt: false } as const;
 
@@ -121,63 +116,27 @@ export async function fetchAssetProof(
   }
 }
 
-async function scanOwnedAssetPages(args: {
-  provider: ProviderContext;
-  runtime: Runtime;
-  owner: string;
-  grouping?: readonly [string, string];
-  visitPage: (items: DasAsset[]) => boolean | Promise<boolean>;
-}): Promise<{ sawItems: boolean; stopped: boolean }> {
-  let sawItems = false;
-  for (let page = 1; page <= HELIUS_ASSETS_MAX_SEARCH_PAGES; page += 1) {
-    let result: unknown;
-    try {
-      result = await adminIrlRedeemRpcCall(args.provider, args.runtime, 'searchAssets', {
-        ownerAddress: args.owner,
-        page,
-        limit: HELIUS_ASSETS_PAGE_LIMIT,
-        options: HELIUS_COLLECTION_GROUPING_OPTIONS,
-        ...(args.grouping ? { grouping: args.grouping } : {}),
-      });
-    } catch (error) {
-      throw normalizedError(error, 'Receipt claim provider is temporarily unavailable.');
-    }
-    const items = heliusSearchAssetsItems(result).filter(isRecord) as DasAsset[];
-    sawItems ||= items.length > 0;
-    if (await args.visitPage(items)) return { sawItems, stopped: true };
-    if (!heliusSearchAssetsHasNextPage(result, page, items, HELIUS_ASSETS_PAGE_LIMIT)) {
-      return { sawItems, stopped: false };
-    }
+async function* receiptPages(provider: ProviderContext, runtime: Runtime, owner: string) {
+  const collection = ['collection', runtime.collectionMint.toBase58()] as const;
+  for (const grouping of [collection, undefined]) {
+    yield* ownedAssetPages({
+      ...RECEIPT_WORKFLOW_SEARCH_LIMITS,
+      owner,
+      grouping,
+      rpc: async (method, params) => {
+        try {
+          return await adminIrlRedeemRpcCall(provider, runtime, method, params);
+        } catch (error) {
+          throw normalizedError(error, 'Receipt claim provider is temporarily unavailable.');
+        }
+      },
+      invalidResponse: () => new StripeReceiptClaimError('unavailable', 'Receipt claim provider returned an invalid asset page.'),
+      tooManyPages: () => new StripeReceiptClaimError('unavailable', 'Too many assets to search for receipt; try again or contact support.', {
+        dropId: runtime.dropId,
+        maxPages: RECEIPT_WORKFLOW_SEARCH_LIMITS.maxPages,
+      }),
+    });
   }
-  throw new StripeReceiptClaimError('unavailable', 'Too many assets to search for receipt; try again or contact support.', {
-    dropId: args.runtime.dropId,
-    maxPages: HELIUS_ASSETS_MAX_SEARCH_PAGES,
-  });
-}
-
-async function findOwnedAsset(args: {
-  provider: ProviderContext;
-  runtime: Runtime;
-  owner: string;
-  grouping?: readonly [string, string];
-  matches: (asset: DasAsset) => boolean | Promise<boolean>;
-}): Promise<{ asset: DasAsset | null; sawItems: boolean }> {
-  let asset: DasAsset | null = null;
-  const scan = await scanOwnedAssetPages({
-    provider: args.provider,
-    runtime: args.runtime,
-    owner: args.owner,
-    grouping: args.grouping,
-    visitPage: async (items) => {
-      for (const candidate of items) {
-        if (!(await args.matches(candidate))) continue;
-        asset = candidate;
-        return true;
-      }
-      return false;
-    },
-  });
-  return { asset, sawItems: scan.sawItems };
 }
 
 function looksBurntOrClosed(asset: DasAsset): boolean {
@@ -212,15 +171,15 @@ export async function findPackReceipt(
   runtime: Runtime,
   boxId: number,
 ): Promise<DasAsset | null> {
-  const matches = async (asset: DasAsset) =>
-    !looksBurntOrClosed(asset) &&
-    assetOwner(asset) === owner &&
-    assetMatchesReceiptMetadataIdentity(asset, receiptIdentity(runtime), { kind: 'box', id: boxId }) &&
-    await proofMatches(provider, runtime, asset, { kind: 'box', id: boxId });
-  const grouping = ['collection', runtime.collectionMint.toBase58()] as const;
-  const grouped = await findOwnedAsset({ provider, runtime, owner, grouping, matches });
-  if (grouped.asset) return grouped.asset;
-  return (await findOwnedAsset({ provider, runtime, owner, matches })).asset;
+  const expected = { kind: 'box', id: boxId } as const;
+  for await (const items of receiptPages(provider, runtime, owner)) {
+    for (const asset of items) {
+      if (!looksBurntOrClosed(asset) && assetOwner(asset) === owner &&
+        assetMatchesReceiptMetadataIdentity(asset, receiptIdentity(runtime), expected) &&
+        await proofMatches(provider, runtime, asset, expected)) return asset;
+    }
+  }
+  return null;
 }
 
 export async function findPackReceiptById(
@@ -286,7 +245,7 @@ async function findOwnedFigureIds(
   const expected = new Set(figureIds);
   const found = new Set<number>();
   const checked = new Set<string>();
-  const visitPage = async (items: DasAsset[]) => {
+  for await (const items of receiptPages(provider, runtime, owner)) {
     const candidates: Array<{ asset: DasAsset; figureId: number }> = [];
     for (const asset of items) {
       if (looksBurntOrClosed(asset) || assetOwner(asset) !== owner) continue;
@@ -304,13 +263,9 @@ async function findOwnedFigureIds(
         matches: await proofMatches(provider, runtime, candidate.asset, { kind: 'figure', id: candidate.figureId }),
       })));
       for (const result of results) if (result.matches) found.add(result.figureId);
-      if (found.size === expected.size) return true;
+      if (found.size === expected.size) return found;
     }
-    return found.size === expected.size;
-  };
-  const grouping = ['collection', runtime.collectionMint.toBase58()] as const;
-  const grouped = await scanOwnedAssetPages({ provider, runtime, owner, grouping, visitPage });
-  if (!grouped.stopped) await scanOwnedAssetPages({ provider, runtime, owner, visitPage });
+  }
   return found;
 }
 

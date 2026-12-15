@@ -16,10 +16,7 @@ import {
   dasAssetMetadataUri,
   type DasAsset,
 } from '../../shared/dasAsset.ts';
-import {
-  heliusSearchAssetsHasNextPage,
-  heliusSearchAssetsItems,
-} from '../../shared/heliusDas.ts';
+import { fetchCollectionAssets } from '../shared/dasPagination.ts';
 
 type Args = {
   code?: string;
@@ -214,44 +211,12 @@ function isMonsAsset(asset: DasAsset): boolean {
 
 let cachedCollectionAssetsPromise: Promise<DasAsset[]> | null = null;
 
-async function fetchCollectionAssets(): Promise<DasAsset[]> {
+async function loadClaimAssets(): Promise<DasAsset[]> {
   if (!cachedCollectionAssetsPromise) {
     cachedCollectionAssetsPromise = (async () => {
       if (!collectionMint) return [];
-      const out: DasAsset[] = [];
-      const limit = 1000;
-
-      for (let page = 1; page < 20; page += 1) {
-        const result = await heliusRpc<any>('searchAssets', {
-          grouping: ['collection', collectionMint],
-          page,
-          limit,
-          displayOptions: {
-            showCollectionMetadata: true,
-            showUnverifiedCollections: true,
-          },
-        });
-        const items = heliusSearchAssetsItems<DasAsset>(result);
-        out.push(...items.filter(isMonsAsset));
-        // This audit has always paged against its requested size, even when
-        // Helius echoes a different response limit.
-        const paginationResult = { ...result, limit };
-        if (
-          !heliusSearchAssetsHasNextPage(
-            paginationResult,
-            page,
-            items,
-            limit,
-            {
-              totalPolicy: 'ignore',
-            },
-          )
-        ) {
-          break;
-        }
-      }
-
-      return out;
+      const { assets } = await fetchCollectionAssets(collectionMint, heliusRpc, { mode: 'claim-audit' });
+      return assets.filter(isMonsAsset);
     })().catch((err) => {
       cachedCollectionAssetsPromise = null;
       throw err;
@@ -340,7 +305,7 @@ function sortNumbers(values: Iterable<number>): number[] {
 }
 
 async function inspectClaims(claims: ClaimRecord[]): Promise<ClaimInspection[]> {
-  const collectionAssets = await fetchCollectionAssets();
+  const collectionAssets = await loadClaimAssets();
   const collectionCertificates = collectionAssets.filter((asset) => getAssetKind(asset) === 'certificate');
   const receiptsByDudeId = new Map<number, DasAsset[]>();
   const boxCertificatesByBoxId = new Map<number, DasAsset[]>();

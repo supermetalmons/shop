@@ -187,7 +187,7 @@ for (const [mode, handle] of [
               }
               assert.equal(rpc.method, 'searchAssets');
               return Response.json({ jsonrpc: '2.0', id: rpc.id, result: {
-                total: 3, limit: 1000, page: 1, items: [46, 47, 48].map((id) => ({
+                cursor: 'next', items: [46, 47, 48].map((id) => ({
                   id: `figure-${id}`, ownership: { owner: RECEIPT_RECIPIENT },
                   grouping: [{ group_key: 'collection', group_value: runtime.collectionMint.toBase58() }],
                   content: { json_uri: `${runtime.config.metadataBase}/rf${id}.json` },

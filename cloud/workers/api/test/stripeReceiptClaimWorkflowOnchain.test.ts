@@ -5,7 +5,7 @@ import { Connection, Keypair, PublicKey, TransactionInstruction, TransactionMess
 import { BOX_MINTER_CONFIG_ACCOUNT_SIZE_DROP_SEED, BOX_MINTER_CONFIG_DISCRIMINATOR } from '../../../../shared/boxMinterConfigCodec.ts';
 import { MPL_CORE_PROGRAM_ADDRESS, MPL_NOOP_PROGRAM_ADDRESS } from '../../../../shared/solanaProgramAddresses.ts';
 import { commerceKeys, D1CommerceRepository, type CommerceDocumentData } from '../src/commerceRepository.ts';
-import { runtimeForDrop } from '../src/stripeReceiptClaimOnchain.ts';
+import { findPackReceipt, runtimeForDrop } from '../src/stripeReceiptClaimOnchain.ts';
 import {
   broadcastReceiptClaimWorkflowTransaction, prepareReceiptClaimWorkflowTransaction,
   reconcileReceiptClaimWorkflowOnchain,
@@ -86,10 +86,11 @@ async function fixture(t: TestContext, flow: Flow, legacyProcessing = false, rec
   };
   const chain = { height: 100 };
   const providerFetch: typeof fetch = async (_input, init) => {
-    const request = JSON.parse(String(init?.body)) as { id: string; method: string };
+    const request = JSON.parse(String(init?.body)) as { id: string; method: string; params: { cursor?: string } };
     const result = request.method === 'getBlockHeight' ? chain.height : request.method === 'getAsset' ? asset
       : request.method === 'getAssetProof' ? { tree_id: runtime.receiptsMerkleTree.toBase58(), root: HASH, proof: [] }
-        : request.method === 'searchAssets' ? { total: 1, limit: 1000, page: 1, items: [asset] } : undefined;
+        : request.method === 'searchAssets' ? request.params.cursor ? { items: [] } : { cursor: 'next', items: [asset] }
+          : undefined;
     assert.ok(result, `Unexpected RPC ${request.method}`);
     return Response.json({ jsonrpc: '2.0', id: request.id, result });
   };
@@ -103,6 +104,47 @@ async function fixture(t: TestContext, flow: Flow, legacyProcessing = false, rec
   };
   return { args, context, reload, harness, signer, runtime, chain, asset };
 }
+
+test('pack receipt lookup restarts the cursor for ungrouped fallback and stops at the first verified match', async (t) => {
+  const state = await fixture(t, 'legacy_pack');
+  t.after(() => state.harness.database.close());
+  const owner = state.asset.ownership.owner;
+  const searches: Array<[boolean, string | undefined]> = [];
+  const receipt = await findPackReceipt({
+    apiKey: 'helius', signal: state.context.signal,
+    providerFetch: async (input, init) => {
+      const { id, method, params } = JSON.parse(String(init?.body));
+      if (method === 'getAssetProof') return state.args.providerFetch(input, init);
+      assert.equal(method, 'searchAssets');
+      assert.equal(params.ownerAddress, owner);
+      assert.equal('page' in params, false);
+      assert.deepEqual(params.sortBy, { sortBy: 'id', sortDirection: 'asc' });
+      searches.push([Boolean(params.grouping), params.cursor]);
+      const result = !params.cursor
+        ? { limit: 1, total: 1, cursor: 'next', items: [{ id: 'unrelated' }] }
+        : params.grouping ? { items: [] } : { cursor: 'last', items: [state.asset] };
+      return Response.json({ jsonrpc: '2.0', id, result });
+    },
+  }, owner, state.runtime, 7);
+  assert.equal(receipt?.id, ASSET);
+  assert.deepEqual(searches, [[true, undefined], [true, 'next'], [false, undefined], [false, 'next']]);
+});
+
+test('receipt reconciliation flags a malformed page as unavailable before checking proofs or falling back', async (t) => {
+  const state = await fixture(t, 'legacy_pack');
+  t.after(() => state.harness.database.close());
+  let searches = 0;
+  await assert.rejects(reconcileReceiptClaimWorkflowOnchain({
+    ...state.args,
+    providerFetch: async (_input, init) => {
+      const { id, method } = JSON.parse(String(init?.body));
+      assert.equal(method, 'searchAssets');
+      searches++;
+      return Response.json({ jsonrpc: '2.0', id, result: { items: [state.asset], cursor: '' } });
+    },
+  }), { name: 'StripeReceiptClaimError', code: 'unavailable', message: /invalid asset page/ });
+  assert.equal(searches, 1);
+});
 
 for (const flow of ['openable_pack', 'legacy_pack'] as const) {
   for (const retry of [false, true]) {
@@ -122,17 +164,17 @@ for (const flow of ['openable_pack', 'legacy_pack'] as const) {
       const args = await state.reload();
       args.providerFetch = async (input, init) => {
         const request = JSON.parse(String(init?.body)) as {
-          id: string; method: string; params: { ownerAddress?: string; grouping?: unknown; page: number };
+          id: string; method: string; params: { ownerAddress?: string; grouping?: unknown };
         };
         if (request.method !== 'searchAssets' || request.params.ownerAddress !== RECIPIENT) {
           return state.args.providerFetch(input, init);
         }
         receiverSearches += 1;
-        const items = request.params.grouping ? [] : Array.from({ length: 1000 }, () => ({
-          ownership: { owner: RECIPIENT }, content: { json_uri: 'https://unrelated.example/1.json' },
+        const items = request.params.grouping ? [] : Array.from({ length: 1000 }, (_, index) => ({
+          id: String(index), ownership: { owner: RECIPIENT }, content: { json_uri: 'https://unrelated.example/1.json' },
         }));
         return Response.json({ jsonrpc: '2.0', id: request.id, result: {
-          page: request.params.page, limit: 1000, total: request.params.grouping ? 0 : 65_000, items,
+          cursor: String(receiverSearches), limit: 1000, total: request.params.grouping ? 0 : 65_000, items,
         } });
       };
       assert.deepEqual(await reconcileReceiptClaimWorkflowOnchain(args), { status: 'prepare' });
@@ -167,7 +209,7 @@ for (const flow of ['direct_figure', 'openable_pack', 'legacy_pack'] as const) {
         args.providerFetch = async (input, init) => {
           const request = JSON.parse(String(init?.body)) as { id: string; method: string };
           return request.method === 'searchAssets'
-            ? Response.json({ jsonrpc: '2.0', id: request.id, result: { total: 3, limit: 1000, page: 1, items } })
+            ? Response.json({ jsonrpc: '2.0', id: request.id, result: { cursor: 'next', items } })
             : state.args.providerFetch(input, init);
         };
       }

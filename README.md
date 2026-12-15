@@ -97,7 +97,8 @@ configuration that inherits the same strict checking as repository tools.
 `check:all` adds DMX sale and redemption tooling tests (`npm run test:dmx-ops`),
 Solidity and gas checks, nested Ethereum TypeScript tests,
 extended contract invariants, the 111K lifecycle and reveal E2E, the pre111K
-relic reservation E2E, Solana SBF, and native renderer tests.
+relic reservation E2E, both local Tarot claim and redemption suites (Sepolia
+and mainnet configurations), Solana SBF, and native renderer tests.
 It requires the pinned root and Ethereum npm dependencies, Cargo, Anchor/Solana
 SBF tooling, Foundry (`forge`, `anvil`, and `cast`), and the
 [native renderer's pinned macOS runtime](scripts/mi-note-video/README.md#prerequisites),

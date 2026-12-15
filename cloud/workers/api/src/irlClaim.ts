@@ -42,16 +42,13 @@ import {
   dasAssetLooksBurntOrClosed,
   type DasAsset,
 } from '../../../../shared/dasAsset.js';
-import {
-  HELIUS_COLLECTION_GROUPING_OPTIONS,
-  uniqueAssetGroupingCollectionMint,
-} from '../../../../shared/dasAssetCollections.js';
+import { uniqueAssetGroupingCollectionMint } from '../../../../shared/dasAssetCollections.js';
+import { ownedAssetPages } from './receiptAssetSearch.js';
 import {
   HELIUS_SEARCH_ASSETS_MAX_CANDIDATES,
   HELIUS_SEARCH_ASSETS_MAX_CURSOR_PAGES,
   HELIUS_SEARCH_ASSETS_MAX_PAGE_BYTES,
   HELIUS_SEARCH_ASSETS_PAGE_LIMITS,
-  heliusSearchAssetsCursorPageInfo,
 } from '../../../../shared/heliusDas.js';
 import {
   BUBBLEGUM_PROGRAM_ADDRESS,
@@ -98,7 +95,6 @@ export const IRL_CLAIM_PREPARE_PATH = '/claims/irl/prepare';
 
 const REQUEST_MAX_BYTES = 1024;
 const HANDLER_TIMEOUT_MS = 55_000;
-const HELIUS_ASSETS_PAGE_LIMIT = HELIUS_SEARCH_ASSETS_PAGE_LIMITS[0];
 const NAME_POLICY = { metadataNameMode: 'string-only' } as const;
 const BURN_POLICY = { missingAssetResult: true, nonBooleanFlagIsBurnt: false } as const;
 const BUBBLEGUM_PROGRAM_ID = new PublicKey(BUBBLEGUM_PROGRAM_ADDRESS);
@@ -318,16 +314,6 @@ async function rpcCall(
   }
 }
 
-function searchAssetsResult(value: unknown): DasAsset[] {
-  if (!isRecord(value) || !Array.isArray(value.items) || value.items.length > HELIUS_ASSETS_PAGE_LIMIT) {
-    throw new IrlClaimError('unavailable', 'Claim provider returned an invalid asset response.');
-  }
-  if (!value.items.every(isRecord)) {
-    throw new IrlClaimError('unavailable', 'Claim provider returned an invalid asset response.');
-  }
-  return value.items as DasAsset[];
-}
-
 async function fetchOwnedAssets(
   context: ProviderContext,
   runtime: IrlClaimRuntime,
@@ -335,37 +321,24 @@ async function fetchOwnedAssets(
 ): Promise<DasAsset[]> {
   const scan = async (grouping?: readonly [string, string]) => {
     const assets: DasAsset[] = [];
-    const cursors = new Set<string>();
-    let cursor: string | undefined;
-    for (let page = 0; page < HELIUS_SEARCH_ASSETS_MAX_CURSOR_PAGES; page += 1) {
-      const result = await rpcCall(context, runtime, 'searchAssets', {
-        ownerAddress: owner,
-        limit: HELIUS_ASSETS_PAGE_LIMIT,
-        options: HELIUS_COLLECTION_GROUPING_OPTIONS,
-        ...(grouping ? { grouping } : {}),
-        ...(cursor ? { cursor } : {}),
-      });
-      const items = searchAssetsResult(result);
+    const pages = ownedAssetPages({
+      owner,
+      grouping,
+      limit: HELIUS_SEARCH_ASSETS_PAGE_LIMITS[0],
+      maxPages: HELIUS_SEARCH_ASSETS_MAX_CURSOR_PAGES,
+      rpc: (method, params) => rpcCall(context, runtime, method, params),
+      invalidResponse: reason => new IrlClaimError('unavailable', reason === 'items'
+        ? 'Claim provider returned an invalid asset response.'
+        : 'Claim provider returned invalid asset pagination.'),
+      tooManyPages: () => new IrlClaimError('resource-exhausted', 'Too many asset pages to search for receipt; contact support.'),
+    });
+    for await (const items of pages) {
       if (assets.length + items.length > HELIUS_SEARCH_ASSETS_MAX_CANDIDATES) {
         throw new IrlClaimError('resource-exhausted', 'Too many assets to search for receipt; contact support.');
       }
       assets.push(...items);
-      let pageInfo;
-      try {
-        pageInfo = heliusSearchAssetsCursorPageInfo(
-          result,
-          items.length,
-          HELIUS_ASSETS_PAGE_LIMIT,
-          cursors,
-        );
-      } catch {
-        throw new IrlClaimError('unavailable', 'Claim provider returned invalid asset pagination.');
-      }
-      if (!pageInfo.hasMore) return assets;
-      cursor = pageInfo.cursor;
-      cursors.add(cursor);
     }
-    throw new IrlClaimError('resource-exhausted', 'Too many asset pages to search for receipt; contact support.');
+    return assets;
   };
   const grouped = await scan(['collection', runtime.collectionMint.toBase58()]);
   if (grouped.length) return grouped;
@@ -883,6 +856,5 @@ export const irlClaimTestHooks = {
   rpcCall,
   resolveLegacyDropIds,
   resolveClaimDropId,
-  searchAssetsResult,
   validateOnchainConfig,
 };

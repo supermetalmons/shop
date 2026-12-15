@@ -18,6 +18,12 @@ Operations retain a 15-minute automatic confirmation window. A terminal retryabl
 
 Existing processing claims retain their original receiver and known submissions when adopted by a Workflow. Existing claimed results remain readable. Signed transaction bytes are stored in D1 and are not returned by Workflow steps or API responses.
 
+Stripe receipt claims and admin IRL finalization scan Helius assets in ascending
+ID order. Each grouped or ungrouped scan allows 64 pages of up to 1,000 assets.
+An exhaustive scan needs an empty final page, so it can verify at most 63,000
+assets. A missing cursor on a nonempty page or an exhausted budget leaves the
+scan incomplete and retryable.
+
 ## Failure emails
 
 Receipt delivery still has a 15-minute automatic confirmation window. Expiration

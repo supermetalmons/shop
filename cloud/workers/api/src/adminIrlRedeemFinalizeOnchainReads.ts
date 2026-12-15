@@ -1,7 +1,6 @@
 import { Connection, PublicKey } from '@solana/web3.js';
 import { dasAssetBoxId } from '../../../../shared/dasAsset.js';
-import { HELIUS_COLLECTION_GROUPING_OPTIONS } from '../../../../shared/dasAssetCollections.js';
-import { heliusSearchAssetsHasNextPage, heliusSearchAssetsItems } from '../../../../shared/heliusDas.js';
+import { ownedAssetPages, RECEIPT_WORKFLOW_SEARCH_LIMITS } from './receiptAssetSearch.js';
 import { adminIrlCardReceiptProofHasIdentity, classifyAdminIrlCardReceiptLookupError } from './adminIrlCardReceipt.js';
 import { getAdminIrlRedeemUnsupportedReason } from './adminIrlRedeem.js';
 import {
@@ -31,10 +30,6 @@ import { createSolanaConnection } from './solanaConnection.js';
 const RECEIPT_INDEX_MAX_WAIT_MS = 30_000;
 
 const RECEIPT_INDEX_POLL_MS = 2_000;
-
-const HELIUS_ASSET_PAGE_LIMIT = 1000;
-
-const HELIUS_ASSET_MAX_PAGES = 64;
 
 const NAME_POLICY = { metadataNameMode: 'string-only' } as const;
 
@@ -146,23 +141,20 @@ export async function scanAssetsByOwner(
   grouping?: readonly [string, string],
   deadlineMs = Number.POSITIVE_INFINITY,
 ): Promise<void> {
-  for (let page = 1; page <= HELIUS_ASSET_MAX_PAGES; page += 1) {
-    if (Date.now() >= deadlineMs) {
-      throw new AdminIrlRedeemFinalizeError('unavailable', 'Admin IRL redeem receipt indexing timed out.');
-    }
-    const params: Record<string, unknown> = {
-      ownerAddress: owner,
-      page,
-      limit: HELIUS_ASSET_PAGE_LIMIT,
-      options: HELIUS_COLLECTION_GROUPING_OPTIONS,
-      ...(grouping ? { grouping } : {}),
-    };
-    const result = await adminIrlRedeemRpcCall(provider, runtime, 'searchAssets', params);
-    const items = heliusSearchAssetsItems(result);
-    items.forEach(visit);
-    if (!heliusSearchAssetsHasNextPage(result, page, items, HELIUS_ASSET_PAGE_LIMIT)) return;
-  }
-  throw new AdminIrlRedeemFinalizeError('unavailable', 'Too many assets to search for Admin IRL receipts.');
+  const pages = ownedAssetPages({
+    ...RECEIPT_WORKFLOW_SEARCH_LIMITS,
+    owner,
+    grouping,
+    rpc: (method, params) => {
+      if (Date.now() >= deadlineMs) {
+        throw new AdminIrlRedeemFinalizeError('unavailable', 'Admin IRL redeem receipt indexing timed out.');
+      }
+      return adminIrlRedeemRpcCall(provider, runtime, method, params);
+    },
+    invalidResponse: () => new AdminIrlRedeemFinalizeError('unavailable', 'Admin IRL redeem provider returned an invalid asset page.'),
+    tooManyPages: () => new AdminIrlRedeemFinalizeError('unavailable', 'Too many assets to search for Admin IRL receipts.'),
+  });
+  for await (const items of pages) items.forEach(visit);
 }
 
 export async function findReceiptAssets(
