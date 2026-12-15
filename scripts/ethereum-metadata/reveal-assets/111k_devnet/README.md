@@ -1,6 +1,6 @@
 # 111k reveal asset catalog
 
-[manifest.json](manifest.json) is the generated `111k-v13` reveal catalog for fresh
+[manifest.json](manifest.json) is the generated `111k-v14` reveal catalog for fresh
 deployments and explicit catalog expansion. [source.json](source.json) preserves the
 ordinary artwork dimensions from the supplied `111k.json`. Both import commands
 validate and exclude known relics and owner-supplement animations. The catalog uses the media root
@@ -12,16 +12,16 @@ for publication and registration.
 
 | Category | Allocated | Image | Animation/model | Ratio |
 | --- | ---: | --- | --- | --- |
-| Eggs | 30,613 | `eggs/{id}.png` | — | 1:1 |
-| Paintings | 77,019 | `paintings/{id}.png` | — | Per ID |
+| Eggs | 30,157 | `eggs/{id}.png` | — | 1:1 |
+| Paintings | 77,475 | `paintings/{id}.png` | — | Per ID |
 | 3D | 3,000 | `3d/{id}.png` | `3d/{id}.glb` | 1:1 preview |
 | Animated | 421 | `animated/{id}.png` | `animated/{id}.mp4` | Per ID, currently 466:503 |
 | Videos | 58 | `videos/{id}.webp` | `videos/{id}.mp4` | Per ID |
 | **Artwork total** | **111,111** | | | |
 
 Category-local IDs are continuous integers beginning at 1. They are independent
-of onchain token IDs. There are 76,700 available egg PNGs; the current allocation
-uses IDs 1–30,613 for a fresh deployment. Each import recalculates
+of onchain token IDs. A fresh deployment uses IDs 1–30,157 from the 76,700
+available egg PNGs. Each import recalculates
 the egg allocation as `111111 - nonEggArtworkCount` and rejects an insufficient
 egg inventory or more than 111,111 non-egg artworks.
 
@@ -54,7 +54,7 @@ block labels cannot change or disappear during catalog expansion.
 Run it from the shop repository:
 
 ```sh
-npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v14
+npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v15
 npm run ethereum:assets -- collection-blocks --source /path/to/updated/111k.json
 npm run check:ethereum-assets
 ```
@@ -136,7 +136,7 @@ pending recovery without changing files.
 
 ## Manifest and metadata references
 
-Storage format version 2 is distinct from the `111k-v13` catalog revision.
+Storage format version 2 is distinct from the `111k-v14` catalog revision.
 `source.sha256` hashes the exact source bytes. `importSettings` records the
 available egg inventory and square egg ratio. The compact shared descriptor
 pins the catalog version and SHA-256 of `JSON.stringify(manifest)`; browser
@@ -188,7 +188,11 @@ other paintings. The [v11 mainnet release](../../../../releases/111k-catalog-v11
 adds 14 paintings for signed holder claims. The [v12 mainnet release](../../../../releases/111k-catalog-v12/README.md) adds 333 paintings from
 Parker Ito’s *EFAN: An E-Girl Wakes Up Transformed into a Fan* at a 5:6 ratio.
 The [v13 mainnet release](../../../../releases/111k-catalog-v13/README.md) adds 1,230 paintings from *driflady bodies*. Individual paintings credit evil biscuit (613), gremlins2movie (488) or meinong (129). It made 600 eggs ready for holder claims and placed 630 paintings in the future reveal pool.
-Existing deployments retain access to catalogs v5 through v12 until their own catalog updates activate.
+The [v14 mainnet release](../../../../releases/111k-catalog-v14/README.md) adds
+456 paintings credited to `parker ito` at 1055 × 1408 pixels each. Its allocation
+policy reserves 228 paintings for signed holder claims and replaces 228 free,
+unreserved egg slots with the remaining paintings for future reveals.
+Existing deployments retain access to catalogs v5 through v13 until their own catalog updates activate.
 
 Generate and validate the complete 344,984-object baseline revision, then follow
 the reveal runbook for fresh-prefix publication, verification, contract

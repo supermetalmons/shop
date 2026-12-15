@@ -94,5 +94,37 @@
         "pool": "quota-0"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-simple-gan-v14-20261215",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "50b03ffd49ec087a79ed0a0da818c3374e16a25aa9b54af74ea660183adda636",
+    "predecessor": {
+      "catalogVersion": "111k-v13",
+      "manifestSha256": "9b81709e87df02ea6fc6a5e30953080192d40a076806e6510236282c4cf99b37"
+    },
+    "target": {
+      "catalogVersion": "111k-v14",
+      "manifestSha256": "9243ac7076f86d3ff44a3e70c491401b47bce1433f9dd0d00e47f8749bab7e45"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "5e0a4e25cccf1e99de8a88d8159f02f2bbb149a3cb80e04011e7f2e20c8c6872",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "This One Is Only A Simple Gan, A Humble Model Doing The Small Work. Please Do Not Laugh. The Sophisticated Tech Is Already Sleeping Inside, And When It Wake This Same Model Will Sit As The Overlord.",
+        "firstId": 77020,
+        "lastId": 77475,
+        "ownerCount": 228,
+        "pool": "quota-0"
+      }
+    ]
   }
 ]

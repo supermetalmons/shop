@@ -1,0 +1,74 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-simple-gan-v14-20261215",
+  "catalog": {
+    "predecessor": {
+      "catalogVersion": "111k-v13",
+      "manifestSha256": "9b81709e87df02ea6fc6a5e30953080192d40a076806e6510236282c4cf99b37"
+    },
+    "target": {
+      "catalogVersion": "111k-v14",
+      "manifestSha256": "9243ac7076f86d3ff44a3e70c491401b47bce1433f9dd0d00e47f8749bab7e45"
+    }
+  },
+  "sourceSha256": "50b03ffd49ec087a79ed0a0da818c3374e16a25aa9b54af74ea660183adda636",
+  "definitionSha256": "3423358c4c23086568d81480142a78c35690186190aaf6ac34dcf3ec4994acd3",
+  "artistMappingSha256": "3d518064b83d48a6ea7b2c1aa001a5846ea77755106bb172a4d1486ea86eedfb",
+  "additions": {
+    "collectionBlock": "This One Is Only A Simple Gan, A Humble Model Doing The Small Work. Please Do Not Laugh. The Sophisticated Tech Is Already Sleeping Inside, And When It Wake This Same Model Will Sit As The Overlord.",
+    "artist": "parker ito",
+    "paintings": 456,
+    "changedSourceRows": 0,
+    "removedSourceRows": 0,
+    "previousSourceRows": 149853
+  },
+  "policy": {
+    "preassigned": 228,
+    "ordinary": 0,
+    "future": 228
+  },
+  "promotionMedia": {
+    "checkedUtc": "2026-12-15T12:53:43.354Z",
+    "originalImages": 456,
+    "traitSources": 456
+  },
+  "originalImages": {
+    "headChecks": 6,
+    "checked": 456,
+    "matched": 456,
+    "failures": 0,
+    "dimensions": {
+      "1055x1408": 456
+    },
+    "checkedUtc": "2026-12-15T12:52:42.601Z"
+  },
+  "storefrontWebps": {
+    "checked": 1824,
+    "passed": 1824,
+    "failed": 0,
+    "passedByVariant": {
+      "mid": 456,
+      "thumbs": 456,
+      "thumbs/260": 456,
+      "thumbs/140": 456
+    },
+    "requestsByOrigin": {
+      "https://mons.shop": 1824,
+      "https://vvv.so": 1824,
+      "https://www.vvv.so": 1824
+    },
+    "range": "bytes=0-32",
+    "mediaType": "image/webp",
+    "checkedUtc": "2026-12-15T12:53:58.530Z"
+  },
+  "rehearsal": {
+    "runtime": "local Miniflare with SQLite, D1, R2 and simulated chain and traits",
+    "ready": 228,
+    "published": 228,
+    "future": 228,
+    "supply": 111111,
+    "verificationPasses": 2
+  },
+  "focusedTestsPassed": 199
+}

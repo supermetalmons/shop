@@ -160,8 +160,8 @@ frame, represented by the reduced ratio 466:503. Always use the returned
 future assets may differ. The fragment has the same surrounding artwork fields
 as the complete example above.
 
-The `111k-v13` catalog for fresh deployments contains 30,613 eggs, 77,019 paintings, 58 videos, 3,000 3D
-models, and 421 animated artworks: 111,111 artworks total. The token-ID range
+The `111k-v14` catalog for fresh deployments contains 30,157 eggs, 77,475 paintings,
+58 videos, 3,000 3D models, and 421 animated artworks for a total of 111,111. The token-ID range
 and request limits are unchanged. Painting alts and video posters are variants
 of those artworks, not extra tokens. Videos include 16:9, 427:240, and 54:31
 ratios; use the returned ratio instead of assuming a fixed widescreen frame.

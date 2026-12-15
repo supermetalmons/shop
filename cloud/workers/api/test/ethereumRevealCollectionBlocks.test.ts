@@ -81,6 +81,19 @@ test('driflady bodies credits follow painting asset ranges through reveal, hatch
   }
 });
 
+test('both ends of the Simple Gan block credit parker ito through mainnet reveal, hatch and enrichment', () => {
+  const block = { trait_type: 'collection block', value: 'This One Is Only A Simple Gan, A Humble Model Doing The Small Work. ' +
+    'Please Do Not Laugh. The Sophisticated Tech Is Already Sleeping Inside, And When It Wake This Same Model Will Sit As The Overlord.' };
+  const payload = JSON.stringify([block, { trait_type: 'artist', value: 'source artist' }]);
+  for (const assetId of [77020, 77475]) for (const ownerHatching of [false, true]) {
+    const value = buildNewRevealedArtwork({ templateJson, tokenId: '42', crateTokenId: '111112', observation,
+      category: 'painting', assetId, ownerHatching, deployment: { chainId: 1, dropId: '111k' } });
+    assert.deepEqual(value.artwork.attributes?.slice(0, 2), [block, { trait_type: 'artist', value: 'parker ito' }]);
+    const enriched = applyRevealAttributePayload(value.metadataJson, payload, true);
+    assert.deepEqual(JSON.parse(enriched.metadataJson).attributes, value.artwork.attributes);
+  }
+});
+
 test('fresh mainnet JSON includes each credit before all other traits and leaves eggs and legacy artwork intact', () => {
   const deployment = { chainId: 1, dropId: '111k' };
   const catalog = getRevealCatalog(currentDescriptor.catalogVersion)!;
