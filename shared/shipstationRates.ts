@@ -107,6 +107,7 @@ export type ShipStationPackage = {
 export type ShipStationShipment = {
   shipment_id?: string;
   shipment_status?: string;
+  ship_date?: string;
   external_shipment_id?: string | null;
   shipment_number?: string | null;
   ship_to?: ShipStationAddress;
@@ -215,6 +216,7 @@ function shipmentValue(value: unknown): ShipStationShipment {
   const raw = record(value);
   const shipmentId = stringValue(raw.shipment_id);
   const shipmentStatus = stringValue(raw.shipment_status);
+  const shipDate = stringValue(raw.ship_date);
   const externalShipmentId = raw.external_shipment_id === null ? null : stringValue(raw.external_shipment_id);
   const shipmentNumber = raw.shipment_number === null ? null : stringValue(raw.shipment_number);
   const shipTo = shipStationAddressValue(raw.ship_to);
@@ -222,6 +224,7 @@ function shipmentValue(value: unknown): ShipStationShipment {
   return {
     ...(shipmentId ? { shipment_id: shipmentId } : {}),
     ...(shipmentStatus ? { shipment_status: shipmentStatus } : {}),
+    ...(shipDate ? { ship_date: shipDate } : {}),
     ...(externalShipmentId === null || externalShipmentId ? { external_shipment_id: externalShipmentId } : {}),
     ...(shipmentNumber === null || shipmentNumber ? { shipment_number: shipmentNumber } : {}),
     ...(shipTo ? { ship_to: shipTo } : {}),
@@ -1057,6 +1060,7 @@ export async function updateShipStationShipment(
   apiKey: string,
   shipmentId: string,
   update: {
+    ship_date?: string;
     ship_to?: ShipStationAddress;
     ship_from?: ShipStationAddress;
     packages?: ShipStationPackage[];
@@ -1081,7 +1085,7 @@ export async function updateShipStationShipment(
 export async function requestShipStationShipmentRates(
   apiKey: string,
   shipmentId: string,
-  options: ShipStationRatesClientOptions = {},
+  options: ShipStationRatesClientOptions & { beforeRateRequest?: () => void } = {},
 ): Promise<ShipStationRateResponse> {
   const carriersResponse = await shipStationFetch(
     apiKey,
@@ -1110,6 +1114,7 @@ export async function requestShipStationShipmentRates(
       'No connected USPS or DHL carriers are available for rate shopping.',
     );
   }
+  options.beforeRateRequest?.();
   const { status, json, validJson } = await shipStationFetch(apiKey, '/rates', {
     method: 'POST',
     body: { shipment_id: shipmentId, rate_options: { carrier_ids: carrierIds } },

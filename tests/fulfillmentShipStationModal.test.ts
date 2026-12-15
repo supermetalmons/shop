@@ -56,8 +56,12 @@ function api(overrides: Partial<Api> = {}): Api {
   };
 }
 
-function Harness({ suspended = false, api: client }: { suspended?: boolean; api: Api }) {
-  const [currentOrder, setOrder] = useState(order);
+function Harness({ suspended = false, api: client, initialOrder }: {
+  suspended?: boolean;
+  api: Api;
+  initialOrder?: FulfillmentOrder;
+}) {
+  const [currentOrder, setOrder] = useState(initialOrder ?? order);
   const [open, setOpen] = useState(false);
   return createElement('div', null,
     createElement('button', { onClick: () => setOpen(true) }, 'Print order label'),
@@ -72,6 +76,70 @@ function Harness({ suspended = false, api: client }: { suspended?: boolean; api:
     }),
   );
 }
+
+test('an errored label shows shipment details and requires checking status before fresh rates', async t => {
+  const label = { labelId: 'se-123', shipmentId: 'se-42', trackingNumber: 'TRACK-42', status: 'error' } as const;
+  const getLabel = t.mock.fn<Api['getFulfillmentShipStationLabel']>(async () => ({
+    deliveryId: 42, shipmentId: label.shipmentId, label,
+  }));
+  const view = render(createElement(Harness, {
+    initialOrder: { ...order(), shipstationLabel: label },
+    api: api({ getFulfillmentShipStationLabel: getLabel }),
+  }));
+  const open = () => fireEvent.click(view.getByRole('button', { name: 'Print order label' }));
+  const check = () => fireEvent.click(view.getByRole('button', { name: 'Check label status' }));
+  open();
+  const warning = view.getByRole('alert');
+  assert.match(warning.textContent!, /ShipStation label error/);
+  assert.match(warning.textContent!, /Shipment se-42/);
+  assert.match(warning.textContent!, /Label se-123/);
+  assert.match(warning.textContent!, /Tracking TRACK-42/);
+  assert.equal(view.queryByRole('button', { name: /rates|purchase|download|void/i }), null);
+  assert.equal(view.queryByRole('textbox'), null);
+  assert.equal(getLabel.mock.callCount(), 0);
+
+  check();
+  assert.ok(await view.findByText(/error is still present/));
+  assert.deepEqual(getLabel.mock.calls[0].arguments, [42, 'card_nft_2']);
+  assert.equal(view.queryByRole('button', { name: 'Get rates' }), null);
+  getLabel.mock.mockImplementation(async () => ({
+    deliveryId: 42, shipmentId: label.shipmentId, label, canRetryLabel: true,
+  }));
+  check();
+  assert.ok(await view.findByRole('button', { name: 'Get rates' }));
+  assert.match(view.getByRole('alert').textContent!, /pending/);
+
+  fireEvent.click(view.getByRole('button', { name: 'Cancel' }));
+  open();
+  assert.equal(view.queryByRole('button', { name: 'Get rates' }), null);
+  getLabel.mock.mockImplementation(async () => ({
+    deliveryId: 42, shipmentId: label.shipmentId, label: { ...label, status: 'voided' },
+  }));
+  check();
+  assert.ok(await view.findByText('Previous label was voided'));
+  assert.equal(view.queryByRole('alert'), null);
+  assert.ok(view.getByRole('button', { name: 'Get rates' }));
+});
+
+test('an unknown package count allows retry after checking, then a real multi-package shipment shows guidance', async t => {
+  const label = { labelId: 'se-123', shipmentId: 'se-42', status: 'error' } as const;
+  const response = { deliveryId: 42, shipmentId: label.shipmentId, label, rates: [], invalidRates: [] };
+  const getRates = t.mock.fn<Api['getFulfillmentShipStationRates']>(async () => ({ ...response, packageCount: 0 }));
+  const view = render(createElement(Harness, {
+    initialOrder: { ...order(), shipstationPackage: undefined, shipstationPackageCount: undefined },
+    api: api({
+      getFulfillmentShipStationRates: getRates,
+      getFulfillmentShipStationLabel: async () => ({ deliveryId: 42, shipmentId: label.shipmentId, label, canRetryLabel: true }),
+    }),
+  }));
+  fireEvent.click(view.getByRole('button', { name: 'Print order label' }));
+  fireEvent.click(view.getByRole('button', { name: 'Get rates' }));
+  fireEvent.click(await view.findByRole('button', { name: 'Check label status' }));
+  getRates.mock.mockImplementation(async () => ({ ...response, packageCount: 2, canRetryLabel: true }));
+  fireEvent.click(await view.findByRole('button', { name: 'Get rates' }));
+  assert.ok(await view.findByText(/This shipment has 2 packages/));
+  assert.equal(view.queryByRole('button', { name: /check label|rates|purchase/i }), null);
+});
 
 test('ShipStation modal blocks busy dismissal, then restores opener focus and page scroll on close', async () => {
   let resolveRates!: (response: GetFulfillmentShipStationRatesResponse) => void;

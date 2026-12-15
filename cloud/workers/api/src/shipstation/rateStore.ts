@@ -81,6 +81,7 @@ export async function releaseShipStationRatesClaim(args: {
   claimId: string;
   common: FulfillmentStoreContext;
   deliveryId: number;
+  discardPendingRequest: boolean;
   dropId: string;
   shipmentId: string;
   wallet: string;
@@ -109,6 +110,9 @@ export async function releaseShipStationRatesClaim(args: {
             'shipstation.ratesClaimFenceId': commerceFieldValue.delete(),
           }
         : { 'shipstation.ratesClaimFenceId': args.claimId };
+      if (currentClaimId && args.discardPendingRequest) {
+        updates['shipstation.rateRequest'] = commerceFieldValue.delete();
+      }
       return {
         value: undefined,
         updates,

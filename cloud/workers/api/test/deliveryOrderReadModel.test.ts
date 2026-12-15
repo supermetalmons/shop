@@ -103,7 +103,7 @@ test('recovery rollback distinguishes missing fields from explicit null and pres
 });
 
 test('ShipStation identifiers are trimmed while purchase guards can retain exact stored strings', () => {
-  const purchase = { status: ' purchasing ', requestId: ' request-1 ', legacy: true };
+  const purchase = { status: ' purchasing ', requestId: ' request-1 ', claimedAt: 123, legacy: true };
   const state = parseDeliveryOrderShipStation({
     shipstation: {
       shipmentId: ' shipment-1 ',
@@ -135,6 +135,7 @@ test('ShipStation identifiers are trimmed while purchase guards can retain exact
   ], ['shipment-1', 'claim-1', 'wallet-1', 'fence-1', 'rate-claim-1', 'wallet-2', 'fence-2']);
   assert.deepEqual(state.labelPurchase, {
     raw: purchase,
+    claimedAt: 123,
     status: 'purchasing',
     requestId: 'request-1',
     exactStatus: ' purchasing ',

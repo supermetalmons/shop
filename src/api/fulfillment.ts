@@ -222,10 +222,15 @@ export function parseAddFulfillmentOrderToShipStation(
   };
 }
 
+function validShipStationLabelRetry(value: Record<string, unknown>, label: FulfillmentOrder['shipstationLabel'] | null): boolean {
+  return value.canRetryLabel === undefined ||
+    (value.canRetryLabel === true && label?.status === 'error' && !value.purchaseUnknown);
+}
+
 export function parseGetFulfillmentShipStationLabel(value: unknown): GetFulfillmentShipStationLabelResponse | null {
   if (!isRecord(value)) return null;
   const required = ['deliveryId', 'shipmentId'] as const;
-  const optional = ['label', 'labelDownloadUrl', 'purchaseUnknown'] as const;
+  const optional = ['label', 'labelDownloadUrl', 'purchaseUnknown', 'canRetryLabel'] as const;
   const allowed = new Set<string>([...required, ...optional]);
   if (!required.every((key) => Object.hasOwn(value, key))) return null;
   if (!Object.keys(value).every((key) => allowed.has(key))) return null;
@@ -238,12 +243,14 @@ export function parseGetFulfillmentShipStationLabel(value: unknown): GetFulfillm
   ) return null;
   const label = value.label === undefined ? undefined : parseFulfillmentShipStationLabel(value.label);
   if (value.label !== undefined && (!label || label.shipmentId !== value.shipmentId)) return null;
+  if (!validShipStationLabelRetry(value, label)) return null;
   return {
     deliveryId: Number(value.deliveryId),
     shipmentId: value.shipmentId,
     ...(label ? { label } : {}),
     ...(typeof value.labelDownloadUrl === 'string' ? { labelDownloadUrl: value.labelDownloadUrl } : {}),
     ...(typeof value.purchaseUnknown === 'boolean' ? { purchaseUnknown: value.purchaseUnknown } : {}),
+    ...(value.canRetryLabel === true ? { canRetryLabel: true } : {}),
   };
 }
 
@@ -429,7 +436,7 @@ function parseFulfillmentShipStationInvalidRate(
 export function parseGetFulfillmentShipStationRates(value: unknown): GetFulfillmentShipStationRatesResponse | null {
   if (!isRecord(value)) return null;
   const required = ['deliveryId', 'shipmentId', 'packageCount', 'rates', 'invalidRates'] as const;
-  const optional = ['package', 'label', 'labelDownloadUrl', 'purchaseUnknown'] as const;
+  const optional = ['package', 'label', 'labelDownloadUrl', 'purchaseUnknown', 'canRetryLabel'] as const;
   const allowed = new Set<string>([...required, ...optional]);
   if (!required.every((key) => Object.hasOwn(value, key))) return null;
   if (!Object.keys(value).every((key) => allowed.has(key))) return null;
@@ -453,6 +460,7 @@ export function parseGetFulfillmentShipStationRates(value: unknown): GetFulfillm
   const label = value.label === undefined ? undefined : parseFulfillmentShipStationLabel(value.label);
   if (value.label !== undefined && (!label || label.shipmentId !== value.shipmentId)) return null;
   if (value.labelDownloadUrl !== undefined && !label) return null;
+  if (!validShipStationLabelRetry(value, label)) return null;
   return {
     deliveryId: Number(value.deliveryId),
     shipmentId: value.shipmentId,
@@ -463,6 +471,7 @@ export function parseGetFulfillmentShipStationRates(value: unknown): GetFulfillm
     ...(label ? { label } : {}),
     ...(typeof value.labelDownloadUrl === 'string' ? { labelDownloadUrl: value.labelDownloadUrl } : {}),
     ...(typeof value.purchaseUnknown === 'boolean' ? { purchaseUnknown: value.purchaseUnknown } : {}),
+    ...(value.canRetryLabel === true ? { canRetryLabel: true } : {}),
   };
 }
 

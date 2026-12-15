@@ -281,6 +281,26 @@ test('redacted contacts remain hidden and unavailable plaintext shows the encryp
   assert.ok(view.getByText('encrypted-payload'));
 });
 
+test('a ShipStation label error replaces printing with a warning and a review action', t => {
+  const onPrintLabel = t.mock.fn<Props['onPrintLabel']>();
+  const label = { labelId: 'label-42', shipmentId: 'shipment-42', trackingNumber: 'TRACK-42' };
+  const view = render(createElement(FulfillmentOrderCard, props({
+    order: order({ shipstationShipmentId: label.shipmentId, shipstationLabel: { ...label, status: 'error' } }),
+    onPrintLabel,
+  })));
+  assert.ok(view.getByText('ShipStation label error'));
+  assert.ok(view.getByText(/Tracking assigned.*Postage may have been charged/));
+  assert.equal(view.queryByRole('button', { name: 'Print Label' }), null);
+  fireEvent.click(view.getByRole('button', { name: 'Review label' }));
+  assert.deepEqual(onPrintLabel.mock.calls[0].arguments, ['card_nft_2:42']);
+
+  view.rerender(createElement(FulfillmentOrderCard, props({
+    order: order({ shipstationShipmentId: label.shipmentId, shipstationLabel: { ...label, status: 'voided' } }),
+  })));
+  assert.equal(view.queryByText('ShipStation label error'), null);
+  assert.ok(view.getByRole('button', { name: 'Print Label' }));
+});
+
 test('label printing stays available for existing ShipStation shipments but never IRL orders', () => {
   const view = render(createElement(FulfillmentOrderCard, props()));
   assert.ok(view.getByRole('button', { name: 'Print Label' }));

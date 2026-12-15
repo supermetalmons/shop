@@ -794,11 +794,27 @@ button.fulfillment-order-address-edit svg {
   font-weight: 600;
 }
 
+.shipstation-label-warning {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shipstation-label-summary--error {
+  overflow-wrap: anywhere;
+}
+
+.shipstation-label-summary--error .shipstation-label-summary__details {
+  color: color-mix(in srgb, var(--fg) 70%, var(--muted));
+}
+
+.shipstation-label-summary--error,
 .shipstation-review--void {
   border-color: color-mix(in srgb, #c1121f 28%, var(--border));
   background: color-mix(in srgb, #c1121f 6%, var(--surface));
 }
 
+.shipstation-label-warning,
 .shipstation-review--void .shipstation-review__title,
 button.shipstation-void-button {
   color: #c1121f;
@@ -813,6 +829,7 @@ button.shipstation-void-confirm:hover:not(:disabled) {
 }
 
 @media (prefers-color-scheme: dark) {
+  .shipstation-label-warning,
   .shipstation-review--void .shipstation-review__title,
   button.shipstation-void-button {
     color: #ff6961;

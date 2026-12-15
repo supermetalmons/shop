@@ -425,6 +425,7 @@ export type GetFulfillmentShipStationRatesResponse = {
   label?: FulfillmentShipStationLabel;
   labelDownloadUrl?: string;
   purchaseUnknown?: boolean;
+  canRetryLabel?: true;
 };
 
 export type PurchaseFulfillmentShipStationLabelRequest = {
@@ -454,6 +455,7 @@ export type GetFulfillmentShipStationLabelResponse = {
   label?: FulfillmentShipStationLabel;
   labelDownloadUrl?: string;
   purchaseUnknown?: boolean;
+  canRetryLabel?: true;
 };
 
 export type VoidFulfillmentShipStationLabelRequest = {

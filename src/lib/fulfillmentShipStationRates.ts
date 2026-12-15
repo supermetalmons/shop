@@ -43,11 +43,11 @@ function shortIdentifier(identifier: string): string {
   return `…${identifier.slice(-6)}`;
 }
 
-function readableDate(value: string | undefined): string {
+function readableShipDate(value: string | undefined): string {
   if (!value) return 'Not provided';
-  const date = new Date(value);
+  const date = new Date(value.slice(0, 10));
   if (!Number.isFinite(date.getTime())) return value;
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  return date.toLocaleDateString(undefined, { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 export function prepareFulfillmentShipStationRates(rates: readonly FulfillmentShipStationRate[]): {
@@ -137,7 +137,7 @@ export function prepareFulfillmentShipStationRates(rates: readonly FulfillmentSh
         details.push(`Carrier estimate: ${rate.carrierDeliveryDays || 'Not provided'}`);
       }
       if (shipDates.size > 1) {
-        details.push(`Ship date: ${readableDate(rate.shipDate)}`);
+        details.push(`Ship date: ${readableShipDate(rate.shipDate)}`);
       }
       for (const [label, field] of differingChargeFields) {
         details.push(`${label}: ${readableMoney(rate[field])}`);

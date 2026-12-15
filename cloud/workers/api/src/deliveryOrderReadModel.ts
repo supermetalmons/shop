@@ -55,14 +55,17 @@ export type DeliveryOrderShipStation = {
   createdAt: number | undefined;
   claimedAt: number | undefined;
   ratesClaimedAt: number | undefined;
+  ratesUpdatedAt: number | undefined;
   labelPurchase: {
     raw: unknown;
+    claimedAt: number | undefined;
     status: string | undefined;
     requestId: string | undefined;
     exactStatus: string | undefined;
     exactRequestId: string | undefined;
   };
   readonly label: FulfillmentShipStationLabel | undefined;
+  readonly voidedLabelIds: string[];
   readonly package: ShipStationPackageInput | undefined;
   readonly packageCount: number;
   readonly rateQuotes: ReturnType<typeof storedShipStationRateQuotes>;
@@ -94,8 +97,10 @@ export function parseDeliveryOrderShipStation(order: Record<string, unknown>): D
     createdAt: numberValue(state.createdAt),
     claimedAt: numberValue(state.claimedAt),
     ratesClaimedAt: numberValue(state.ratesClaimedAt),
+    ratesUpdatedAt: numberValue(state.ratesUpdatedAt),
     labelPurchase: {
       raw: state.labelPurchase,
+      claimedAt: numberValue(purchase.claimedAt),
       status: optionalString(purchase.status),
       requestId: optionalString(purchase.requestId),
       exactStatus: typeof purchase.status === 'string' ? purchase.status : undefined,
@@ -104,6 +109,9 @@ export function parseDeliveryOrderShipStation(order: Record<string, unknown>): D
     // Unrelated legacy fields must not trigger coercive validation during other operations.
     get label() {
       return storedFulfillmentShipStationLabel(state.label);
+    },
+    get voidedLabelIds() {
+      return Array.isArray(state.voidedLabelIds) ? state.voidedLabelIds.filter(id => typeof id === 'string') : [];
     },
     get package() {
       return parseShipStationPackage(state.package) ?? undefined;

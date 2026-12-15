@@ -41,6 +41,25 @@ const SHIPPER_DROP_IDS_BY_WALLET = new Map(
   SHIPPER_FULFILLMENT_ACCESS.map(({ wallet, dropIds }) => [wallet, new Set(dropIds)]),
 );
 
+const shipFromCalendar = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+
+export function shipStationOriginDay(nowMs: number): string {
+  const parts = Object.fromEntries(shipFromCalendar.formatToParts(nowMs).map(({ type, value }) => [type, value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+export function isCurrentShipDate(today: string, shipDate: string | undefined): boolean {
+  return !shipDate || shipDate.slice(0, 10) >= today;
+}
+
+export function requireCurrentShipDate(today: string, shipDate: string | undefined): void {
+  if (!isCurrentShipDate(today, shipDate)) {
+    throw new ProfileReadError('failed-precondition', 409, 'The ShipStation ship date has passed. Refresh rates before purchasing.');
+  }
+}
+
 export const shipStationRatesSchema = z.object({
   dropId: z.string().min(1).max(64),
   deliveryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),

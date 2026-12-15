@@ -49,6 +49,7 @@ export type FulfillmentDeliveryOrderUpdates = {
   'shipstation.ratesUpdatedBy'?: string;
   'shipstation.ratesUpdatedAt'?: TimestampUpdate;
   'shipstation.label'?: StoredShipStationLabel;
+  'shipstation.voidedLabelIds'?: string[];
   'shipstation.labelPurchase'?: DeletedField;
   'shipstation.labelPurchase.status'?: 'purchasing' | 'unknown' | 'failed';
   'shipstation.labelPurchase.requestId'?: string;

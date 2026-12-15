@@ -1,3 +1,4 @@
+import { FiAlertTriangle } from 'react-icons/fi';
 import type {
   FulfillmentShipStationRate,
   ShipStationMoney,
@@ -98,6 +99,7 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
     activeShipstationBusy,
     activeShipstationCanAdd,
     activeShipstationCanGetRates,
+    activeShipstationErrorCheck,
     activeShipstationHasLabel,
     activeShipstationLabel,
     activeShipstationMultiPackage,
@@ -140,6 +142,7 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
     cancelPurchaseReview,
     downloadLabel,
   } = useShipStationWorkflow(props, api);
+  const labelError = activeShipstationLabel?.status === 'error';
 
   return (
     <Modal
@@ -157,7 +160,7 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
               <div className="shipstation-header-actions">
                 <a
                   className="link small no-focus-style"
-                  href={SHIPSTATION_AWAITING_SHIPMENT_URL}
+                  href={labelError ? 'https://ship.shipstation.com/' : SHIPSTATION_AWAITING_SHIPMENT_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -176,6 +179,24 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
                   <div className="muted small">Tracking {activeShipstationLabel.trackingNumber}</div>
                 ) : null}
               </div>
+            ) : labelError ? (
+              <div className="shipstation-label-summary shipstation-label-summary--error" role="alert">
+                <strong className="shipstation-label-warning">
+                  <FiAlertTriangle aria-hidden="true" /> ShipStation label error
+                </strong>
+                <div className="small">
+                  {activeShipstationErrorCheck?.canRetry
+                    ? 'ShipStation now shows this shipment as pending. Confirm the package hasn’t shipped before buying another label.'
+                    : activeShipstationErrorCheck
+                      ? 'The error is still present. Review the shipment and any postage charges in ShipStation, then check again.'
+                      : 'ShipStation may have charged for this label. Check its status before buying another label.'}
+                </div>
+                <div className="shipstation-label-summary__details">
+                  <span>Shipment {activeShipstationLabel.shipmentId}</span>
+                  <span>Label {activeShipstationLabel.labelId}</span>
+                  {activeShipstationLabel.trackingNumber ? <span>Tracking {activeShipstationLabel.trackingNumber}</span> : null}
+                </div>
+              </div>
             ) : activeShipstationLabel ? (
               <div className="shipstation-label-summary" aria-live="polite">
                 <div className="shipstation-label-summary__heading">
@@ -183,9 +204,7 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
                     ? 'Label purchase is processing'
                     : activeShipstationLabel.status === 'completed'
                       ? 'Label purchased'
-                      : activeShipstationLabel.status === 'voided'
-                        ? 'Previous label was voided'
-                        : 'Previous label could not be created'}
+                      : 'Previous label was voided'}
                 </div>
                 {activeShipstationHasLabel ? (
                   <div className="shipstation-label-summary__details">
@@ -202,9 +221,9 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
                       <span>Tracking {activeShipstationLabel.trackingNumber}</span>
                     ) : null}
                   </div>
-                ) : (
+                ) : activeShipstationCanGetRates && !shipstationRates.length ? (
                   <div className="muted small">Get fresh rates to purchase another label.</div>
-                )}
+                ) : null}
               </div>
             ) : null}
 
@@ -214,7 +233,8 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
               </div>
             ) : null}
 
-            {activeShipstationMultiPackage && !activeShipstationHasLabel ? (
+            {activeShipstationMultiPackage && !activeShipstationHasLabel && !activeShipstationPurchaseUnknown &&
+              (!labelError || activeShipstationErrorCheck?.canRetry) ? (
               <div className="shipstation-notice">
                 {activeShipstationOrder.shipstationPackageCount
                   ? `This shipment has ${activeShipstationOrder.shipstationPackageCount} packages.`
@@ -223,7 +243,7 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
               </div>
             ) : null}
 
-            {!activeShipstationHasLabel && !activeShipstationMultiPackage && !activeShipstationPurchaseUnknown ? (
+            {activeShipstationCanAdd || activeShipstationCanGetRates ? (
               activeShipstationPackageKnown ? (
                 <div className="shipstation-package">
                   {SHIPSTATION_PACKAGE_FIELDS.map((field) => (
@@ -248,7 +268,7 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
               )
             ) : null}
 
-            {shipstationReviewingPurchase && activeShipstationSelectedRate ? (
+            {activeShipstationCanGetRates && shipstationReviewingPurchase && activeShipstationSelectedRate ? (
               <div className="shipstation-review">
                 <div className="shipstation-review__title">Review label purchase</div>
                 <div className="shipstation-review__row">
@@ -268,7 +288,7 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
                 ) : null}
                 <div className="muted small">The charge is made through your ShipStation account.</div>
               </div>
-            ) : activeShipstationPreparedRates.rates.length ? (
+            ) : activeShipstationCanGetRates && activeShipstationPreparedRates.rates.length ? (
               <div className="shipstation-rate-picker">
                 <div className="shipstation-rate-picker__head">
                   <div id="shipstation-lowest-prices-label" className="shipstation-rate-section__label">
@@ -360,7 +380,7 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
                 </div>
               </div>
             ) : null}
-            {visibleShipstationInvalidRates.length ? (
+            {activeShipstationCanGetRates && visibleShipstationInvalidRates.length ? (
               <div className="error shipstation-invalid-rates" role="status">
                 <strong>
                   {shipstationRates.length
@@ -457,9 +477,10 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
                 {shipstationVoiding ? 'Voiding…' : 'Confirm void'}
               </button>
             </>
-          ) : activeShipstationPurchaseUnknown || activeShipstationLabel?.status === 'processing' ? (
+          ) : activeShipstationPurchaseUnknown || activeShipstationLabel?.status === 'processing' ||
+            (labelError && !activeShipstationErrorCheck?.canRetry) ? (
             <button type="button" onClick={() => void refreshShipstationLabel(false)} disabled={activeShipstationBusy}>
-              {shipstationLabelLoading ? 'Checking…' : 'Check purchase status'}
+              {shipstationLabelLoading ? 'Checking…' : labelError ? 'Check label status' : 'Check purchase status'}
             </button>
           ) : activeShipstationLabel?.status === 'completed' ? (
             <>

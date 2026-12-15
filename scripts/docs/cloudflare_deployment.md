@@ -343,8 +343,12 @@ npm run cf:api -- secrets
 
 Do not store runtime secrets in `release.env`, repository files, command
 arguments, logs, or frontend environment variables.
-`SHIPSTATION_SHIP_FROM` is one JSON object; its Worker secret value is the
-canonical fulfillment origin address.
+`SHIPSTATION_SHIP_FROM` is one JSON object. Its Worker secret value is the
+canonical fulfillment origin address. The origin uses `America/New_York`.
+If the origin changes time zones, update `shipFromCalendar` in
+`cloud/workers/api/src/shipstation/common.ts` with it. Each rate refresh
+sends the local calendar day as `ship_date` at midnight UTC, following
+[ShipStation's update format](https://docs.shipstation.com/shipments/update).
 Use `"name": "mons shop"` and `"company_name": "mons.shop"` for this origin.
 USPS rejects `"name": "mons.shop"` because its full-name validation requires
 two parts containing at least two alphabetic characters each.

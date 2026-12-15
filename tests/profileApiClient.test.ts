@@ -2004,6 +2004,16 @@ test('API write response validators accept only exact public contracts', () => {
     labelDownloadUrl: 'https://labels.example/label-1.pdf',
   };
   assert.deepEqual(parseGetFulfillmentShipStationLabel(shipStationLabel), shipStationLabel);
+  const retryable = {
+    deliveryId: 7,
+    shipmentId: 'shipment-1',
+    label: { ...shipStationLabel.label, status: 'error' },
+    canRetryLabel: true,
+  };
+  assert.deepEqual(parseGetFulfillmentShipStationLabel(retryable), retryable);
+  assert.equal(parseGetFulfillmentShipStationLabel({ ...retryable, canRetryLabel: 'true' }), null);
+  assert.equal(parseGetFulfillmentShipStationLabel({ ...retryable, purchaseUnknown: true }), null);
+  assert.equal(parseGetFulfillmentShipStationLabel({ ...shipStationLabel, canRetryLabel: true }), null);
   assert.deepEqual(parseGetFulfillmentShipStationLabel({
     deliveryId: 7,
     shipmentId: 'shipment-1',
@@ -2090,6 +2100,12 @@ test('API write response validators accept only exact public contracts', () => {
     invalidRates: [],
   };
   assert.deepEqual(parseGetFulfillmentShipStationRates(shipStationRates), shipStationRates);
+  const retryableRates = { ...shipStationRates, ...retryable };
+  assert.deepEqual(parseGetFulfillmentShipStationRates(retryableRates), retryableRates);
+  assert.equal(parseGetFulfillmentShipStationRates({ ...retryableRates, canRetryLabel: 'true' }), null);
+  assert.equal(parseGetFulfillmentShipStationRates({ ...retryableRates, purchaseUnknown: true }), null);
+  assert.equal(parseGetFulfillmentShipStationRates({ ...retryableRates, label: shipStationLabel.label }), null);
+  assert.equal(parseGetFulfillmentShipStationRates({ ...shipStationRates, canRetryLabel: true }), null);
   const providerPackage = { ...shipStationRates.package, weight: 1616 };
   assert.deepEqual(parseGetFulfillmentShipStationRates({
     ...shipStationRates,

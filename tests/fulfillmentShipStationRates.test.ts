@@ -87,6 +87,18 @@ test('matching ShipStation rates from different carrier accounts stay visible wi
   assert.equal(prepared.detailByRateId.get('rate-b'), 'Account: ShipStation Balance');
 });
 
+test('ShipStation ship dates keep the carrier calendar day regardless of the browser time zone', () => {
+  const prepared = prepareFulfillmentShipStationRates([
+    shipStationRate('rate-a', { shipDate: '2026-12-15T00:00:00Z' }),
+    shipStationRate('rate-b', { shipDate: '2026-12-16' }),
+    shipStationRate('rate-c', { shipDate: '2026-12-17T00:00:00+14:00' }),
+  ]);
+  for (const [id, day] of [['rate-a', 15], ['rate-b', 16], ['rate-c', 17]] as const) {
+    const expected = new Date(2026, 11, day).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    assert.equal(prepared.detailByRateId.get(id), `Ship date: ${expected}`);
+  }
+});
+
 test('rates are compared using the delivery estimate rendered in the UI', () => {
   const prepared = prepareFulfillmentShipStationRates([
     shipStationRate('rate-a', {

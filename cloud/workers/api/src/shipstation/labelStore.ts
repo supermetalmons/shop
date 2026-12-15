@@ -1,4 +1,4 @@
-import { parseDeliveryFulfillmentState, parseDeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
+import { parseDeliveryFulfillmentState, parseDeliveryOrderShipStation, type DeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
 import { isActiveShipStationLabel, shipStationTrackingCodeUpdate } from '../../../../../shared/fulfillmentTracking.js';
 import {
   shouldClearShipStationPurchaseState,
@@ -13,6 +13,7 @@ import { mutateDeliveryOrder } from '../fulfillmentStorePersistence.js';
 import type { FulfillmentDeliveryOrderUpdates } from '../fulfillmentDeliveryOrderUpdates.js';
 import type { FulfillmentStoreContext } from '../profileWriteCommerce.js';
 import { commerceMoney } from '../profileWriteRates.js';
+import { requireCurrentShipDate, shipStationOriginDay } from './common.js';
 import {
   type ShipStationRateMutationExpectation,
   requireRateMutationState,
@@ -54,7 +55,7 @@ function labelDocumentFields(
 
 export async function persistFulfillmentShipStationLabel(args: {
   common: FulfillmentStoreContext;
-  confirmedPurchase?: boolean;
+  releasePurchaseClaim?: boolean;
   deliveryId: number;
   dropId: string;
   expectedCurrentLabel?: FulfillmentShipStationLabel | null;
@@ -85,6 +86,11 @@ export async function persistFulfillmentShipStationLabel(args: {
         );
       }
       const currentLabel = shipstation.label;
+      const voidedLabelIds = shipstation.voidedLabelIds;
+      if (voidedLabelIds.includes(label.labelId) ||
+        (currentLabel?.status === 'voided' && currentLabel.labelId === label.labelId && label.status !== 'voided')) {
+        throw new ProfileReadError('aborted', 409, 'This label was already voided. Check purchase status before retrying.');
+      }
       const currentLabelIdentity = shipStationLabelIdentity(currentLabel);
       if (
         args.expectedPurchaseRequestId
@@ -117,6 +123,9 @@ export async function persistFulfillmentShipStationLabel(args: {
         'shipstation.label': labelFields,
         'shipstation.rateQuotes': commerceFieldValue.delete(),
       };
+      if (currentLabel?.status === 'voided' && currentLabel.labelId !== label.labelId) {
+        updates['shipstation.voidedLabelIds'] = [...voidedLabelIds, currentLabel.labelId];
+      }
       if (args.expectedRateMutation) {
         updates['shipstation.ratesClaimId'] = commerceFieldValue.delete();
         updates['shipstation.ratesClaimedAt'] = commerceFieldValue.delete();
@@ -125,7 +134,7 @@ export async function persistFulfillmentShipStationLabel(args: {
       if (trackingCodeUpdate !== undefined) {
         updates.fulfillmentTrackingCode = trackingCodeUpdate || commerceFieldValue.delete();
       }
-      if (shouldClearShipStationPurchaseState(label, args.confirmedPurchase)) {
+      if (shouldClearShipStationPurchaseState(label, args.releasePurchaseClaim)) {
         updates['shipstation.labelPurchase'] = commerceFieldValue.delete();
       }
       return {
@@ -180,6 +189,19 @@ type ShipStationLabelPurchaseClaim =
   | { alreadyPurchased: true; label: FulfillmentShipStationLabel }
   | { alreadyPurchased: false };
 
+export function requireShipStationQuote(station: DeliveryOrderShipStation, body: ShipStationLabelPurchaseInput, today: string): void {
+  if (station.ratesUpdatedAt !== undefined) {
+    requireCurrentShipDate(today, shipStationOriginDay(station.ratesUpdatedAt));
+  }
+  const quote = station.rateQuotes.find(rate => rate.rateId === body.rateId);
+  if (!quote || quote.shipmentId !== station.shipmentId) {
+    throw new ProfileReadError('failed-precondition', 409, 'Refresh rates before purchasing this label.');
+  }
+  if (!shipStationMoneyMatches(body.expectedTotal, quote.totalAmount)) {
+    throw new ProfileReadError('failed-precondition', 409, 'The selected quote changed. Refresh rates before purchasing.');
+  }
+}
+
 export async function claimFulfillmentShipStationLabelPurchase(args: {
   body: ShipStationLabelPurchaseInput;
   common: FulfillmentStoreContext;
@@ -201,18 +223,6 @@ export async function claimFulfillmentShipStationLabelPurchase(args: {
       if (currentLabel && isActiveShipStationLabel(currentLabel)) {
         return { value: { alreadyPurchased: true, label: currentLabel } };
       }
-      const quotedRate = shipstation.rateQuotes
-        .find((candidate) => candidate.rateId === args.body.rateId);
-      if (!quotedRate || quotedRate.shipmentId !== args.shipmentId) {
-        throw new ProfileReadError('failed-precondition', 409, 'Refresh rates before purchasing this label.');
-      }
-      if (!shipStationMoneyMatches(args.body.expectedTotal, quotedRate.totalAmount)) {
-        throw new ProfileReadError(
-          'failed-precondition',
-          409,
-          'The selected quote changed. Refresh rates before purchasing.',
-        );
-      }
       const purchase = shipstation.labelPurchase;
       const status = purchase.status ?? '';
       const previousRequestId = purchase.requestId ?? '';
@@ -223,6 +233,7 @@ export async function claimFulfillmentShipStationLabelPurchase(args: {
           'A label purchase may already be in progress. Check purchase status before retrying.',
         );
       }
+      requireShipStationQuote(shipstation, args.body, shipStationOriginDay(args.common.nowMs));
       if (status === 'failed' && previousRequestId === args.body.requestId) {
         throw new ProfileReadError(
           'aborted',

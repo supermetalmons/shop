@@ -103,6 +103,11 @@ export function useShipStationWorkflow(
     : { length: '', width: '', height: '', weight: '' };
   const activeShipstationLabel = activeShipstationOrder?.shipstationLabel;
   const activeShipstationHasLabel = isActiveShipStationLabel(activeShipstationLabel);
+  const hasLabelError = activeShipstationLabel?.status === 'error';
+  const activeShipstationErrorCheck = hasLabelError &&
+    state.checkedError?.labelId === activeShipstationLabel.labelId &&
+    state.checkedError.shipmentId === activeShipstationOrder?.shipstationShipmentId
+    ? state.checkedError : null;
   const activeShipstationPackageKnown = Boolean(
     activeShipstationOrder &&
       (!activeShipstationOrder.shipstationShipmentId ||
@@ -130,6 +135,7 @@ export function useShipStationWorkflow(
     : state.invalidRates;
   const activeShipstationCanAdd = Boolean(
     activeShipstationOrder &&
+      !hasLabelError &&
       !activeShipstationOrder.shipstationShipmentId &&
       normalizeFulfillmentStatus(activeShipstationOrder.fulfillmentStatus) !== 'Shipped',
   );
@@ -141,6 +147,7 @@ export function useShipStationWorkflow(
   );
   const activeShipstationCanGetRates = Boolean(
     activeShipstationOrder?.shipstationShipmentId && !activeShipstationHasLabel &&
+      (!hasLabelError || activeShipstationErrorCheck?.canRetry) &&
       !activeShipstationMultiPackage && !activeShipstationPurchaseUnknown,
   );
 
@@ -233,10 +240,12 @@ export function useShipStationWorkflow(
         activeShipstationOrder.deliveryId, activeShipstationOrder.dropId, parcel,
       );
       if (!isCurrent()) return;
+      const packageCountUnknown = response.packageCount === 0 &&
+        (response.purchaseUnknown || (response.label && response.label.status !== 'voided' && !response.canRetryLabel));
       onOrderUpdated(key, (order) => ({
         ...order,
         ...(response.package ? { shipstationPackage: response.package } : {}),
-        shipstationPackageCount: response.packageCount,
+        shipstationPackageCount: packageCountUnknown ? order.shipstationPackageCount : response.packageCount,
         ...shipStationLabelOrderUpdate(order, response.label),
         shipstationPurchaseUnknown: Boolean(response.purchaseUnknown),
       }));
@@ -251,12 +260,12 @@ export function useShipStationWorkflow(
   };
 
   const handleReviewShipstationPurchase = () => {
-    if (!activeShipstationSelectedRate || operationPendingRef.current) return;
+    if (!activeShipstationCanGetRates || !activeShipstationSelectedRate || operationPendingRef.current) return;
     dispatch({ type: 'purchase-reviewed', requestId: globalThis.crypto.randomUUID() });
   };
 
   const handleConfirmShipstationPurchase = async () => {
-    if (!activeShipstationOrder || !activeShipstationSelectedRate || !canManage) return;
+    if (!activeShipstationOrder || !activeShipstationCanGetRates || !activeShipstationSelectedRate || !canManage) return;
     const isCurrent = beginOperation();
     if (!isCurrent) return;
     const key = fulfillmentOrderKey(activeShipstationOrder);
@@ -274,12 +283,15 @@ export function useShipStationWorkflow(
       onOrderUpdated(key, (order) => ({
         ...order, ...shipStationLabelOrderUpdate(order, response.label), shipstationPurchaseUnknown: false,
       }));
-      dispatch({ type: 'purchase-completed', labelDownloadUrl: response.labelDownloadUrl || null });
+      dispatch({
+        type: 'purchase-completed',
+        labelDownloadUrl: response.label.status === 'completed' ? response.labelDownloadUrl || null : null,
+      });
     } catch (err) {
       if (!isCurrent()) return;
       console.error(err);
       const message = err instanceof Error ? err.message : 'Failed to purchase the ShipStation label';
-      const reason = /check purchase status|may already|did not confirm/i.test(message)
+      const reason = /check (?:purchase|its) status|may already|did not confirm|\binvalid_status\b/i.test(message)
         ? 'unknown'
         : /rate.*changed|refresh rates|no longer valid/i.test(message) ? 'expired' : 'other';
       dispatch({ type: 'purchase-failed', message, reason });
@@ -335,13 +347,11 @@ export function useShipStationWorkflow(
         ...shipStationLabelOrderUpdate(order, response.label),
         shipstationPurchaseUnknown: Boolean(response.purchaseUnknown),
       }));
-      dispatch({
-        type: 'label-received', purchaseUnknown: Boolean(response.purchaseUnknown),
-        labelDownloadUrl: response.labelDownloadUrl || null,
-      });
-      if (downloadAfterRefresh && response.labelDownloadUrl) {
+      dispatch({ type: 'label-received', response });
+      if (!downloadAfterRefresh || response.label?.status !== 'completed') return;
+      if (response.labelDownloadUrl) {
         downloadShipStationLabel(response.labelDownloadUrl);
-      } else if (downloadAfterRefresh && !response.labelDownloadUrl) {
+      } else {
         dispatch({ type: 'failed', message: 'The ShipStation label PDF is not ready yet.' });
       }
     } catch (err) {
@@ -368,7 +378,7 @@ export function useShipStationWorkflow(
     dispatch({ type: 'address-edited', field, value });
   };
   const downloadLabel = () => {
-    if (operationPendingRef.current || !isCurrentScope()) return;
+    if (activeShipstationLabel?.status !== 'completed' || operationPendingRef.current || !isCurrentScope()) return;
     if (state.labelDownloadUrl) downloadShipStationLabel(state.labelDownloadUrl);
     else void refreshShipstationLabel(true);
   };
@@ -378,6 +388,7 @@ export function useShipStationWorkflow(
     activeShipstationOrderKeyResolved,
     activeShipstationPackageDraft,
     activeShipstationLabel,
+    activeShipstationErrorCheck,
     activeShipstationHasLabel,
     activeShipstationPackageKnown,
     activeShipstationMultiPackage,

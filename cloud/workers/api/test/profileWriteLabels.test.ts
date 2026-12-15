@@ -4,8 +4,8 @@ import { type ProfileProviderFetch } from '../src/boundedResponse.ts';
 import { type CommerceDocumentData } from '../src/commerceRepository.ts';
 import { handleProfileWriteRequest } from '../src/profileWrites.ts';
 import {
-  FULFILLMENT_SHIPSTATION_LABEL_PATH, FULFILLMENT_SHIPSTATION_LABEL_VOID_PATH, LABEL_VOID_BODY,
-  NOW_MS, OWNER, d1Dependencies, orderFixture, request,
+  FULFILLMENT_SHIPSTATION_LABEL_PATH, FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, FULFILLMENT_SHIPSTATION_LABEL_VOID_PATH,
+  LABEL_PURCHASE_BODY, LABEL_VOID_BODY, NOW_MS, OWNER, SHIP_TO, d1Dependencies, orderFixture, request,
 } from './profileWriteTestSupport.ts';
 
 const storedLabel = {
@@ -93,13 +93,15 @@ test('ShipStation label adoption replaces stale metadata from the previous label
     label: { ...storedLabel, labelId: 'old-label', status: 'voided', trackingNumber: 'stale-tracking',
       rateId: 'stale-rate', totalCost: { currency: 'usd', amount: 99 }, purchasedBy: OWNER },
   }, { fulfillmentTrackingCode: 'stale-tracking' });
+  const replacement = { ...providerLabel, label_id: 'adopted-label', status: 'processing' };
   const result = await lookup(order, async input => {
     const url = new URL(String(input));
     if (url.pathname === '/v2/labels/old-label') {
       return Response.json({ label: { ...providerLabel, label_id: 'old-label', status: 'voided' } });
     }
+    if (url.pathname === '/v2/labels/adopted-label') return Response.json(replacement);
     assert.equal(url.pathname, '/v2/labels');
-    return Response.json({ labels: [{ ...providerLabel, label_id: 'adopted-label', status: 'processing' }] });
+    return Response.json({ labels: [replacement] });
   });
   assert.equal(result.response.status, 200);
   const expected = { labelId: 'adopted-label', shipmentId: 'shipment-1', status: 'processing', purchasedAt: NOW_MS };
@@ -117,6 +119,228 @@ test('ShipStation label route keeps a voided label terminal across stale provide
   });
   assert.equal(result.response.status, 200);
   assert.equal((await result.response.json() as { label: { status: string } }).label.status, 'voided');
+});
+
+test('ShipStation label checks permit a retry only for a pending shipment with a resolved purchase', async t => {
+  for (const mode of ['pending', 'unknown', 'label_purchased', 'voided'] as const) {
+    const order = labelOrder(t, {
+      label: { ...storedLabel, status: 'error' },
+      ...(mode === 'unknown' ? { labelPurchase: { status: 'unknown' } } : {}),
+    });
+    const result = await lookup(order, async input => {
+      const { pathname } = new URL(String(input));
+      const failed = { ...providerLabel, status: 'error', tracking_number: 'updated' };
+      if (pathname === '/v2/labels/label-1') return Response.json({ ...failed, voided: mode === 'voided' });
+      if (pathname === '/v2/labels') return Response.json({ labels: [failed] });
+      assert.equal(pathname, '/v2/shipments/shipment-1');
+      return Response.json({
+        shipment_id: 'shipment-1', shipment_status: mode === 'unknown' ? 'pending' : mode, ship_to: SHIP_TO, packages: [{}],
+      });
+    });
+    assert.equal(result.response.status, 200);
+    assert.deepEqual(await result.response.json(), {
+      deliveryId: 7, shipmentId: 'shipment-1',
+      label: { ...storedLabel, status: mode === 'voided' ? 'voided' : 'error', trackingNumber: 'updated' },
+      ...(mode === 'pending' ? { canRetryLabel: true } : {}),
+      ...(mode === 'unknown' ? { purchaseUnknown: true } : {}),
+    });
+    assert.equal((order.station().label as { trackingNumber: string }).trackingNumber, 'updated');
+    assert.equal(order.read().fulfillmentTrackingCode, undefined);
+  }
+});
+
+test('ShipStation keeps direct errors and clears automatic tracking if replacement discovery fails', async t => {
+  const order = labelOrder(t, { label: { ...storedLabel, trackingNumber: 'old' } }, { fulfillmentTrackingCode: 'old' });
+  const { response } = await lookup(order, async input =>
+    new URL(String(input)).pathname === '/v2/labels/label-1'
+      ? Response.json({ ...providerLabel, status: 'error' })
+      : Response.json({}, { status: 503 }));
+  assert.equal(response.status, 502);
+  assert.equal((order.station().label as { status: string }).status, 'error');
+  assert.equal(order.read().fulfillmentTrackingCode, undefined);
+});
+
+test('ShipStation direct label errors supersede stale completed list entries and clear automatic tracking', async t => {
+  const order = labelOrder(t, { label: { ...storedLabel, trackingNumber: 'old' } }, { fulfillmentTrackingCode: 'old' });
+  const { response } = await lookup(order, async input => {
+    const label = { ...providerLabel, label_download: { pdf: 'https://labels.example/stale.pdf' } };
+    return Response.json(new URL(String(input)).pathname === '/v2/labels/label-1'
+      ? { ...label, status: 'error' } : { labels: [label] });
+  });
+  assert.equal(response.status, 200);
+  const payload = await response.json() as { label: { status: string }; labelDownloadUrl?: string };
+  assert.equal(payload.label.status, 'error');
+  assert.equal(payload.labelDownloadUrl, undefined);
+  assert.equal(order.read().fulfillmentTrackingCode, undefined);
+});
+
+test('ShipStation never restores a voided PDF from a stale list after recording a newer error', async t => {
+  const order = labelOrder(t, { label: { ...storedLabel, status: 'voided' } });
+  const stale = {
+    ...providerLabel, tracking_number: 'voided-tracking', label_download: { pdf: 'https://labels.example/voided.pdf' },
+  };
+  const failed = { ...providerLabel, label_id: 'replacement', status: 'error', created_at: new Date(NOW_MS).toISOString() };
+  const fetch: ProfileProviderFetch = async input => {
+    const { pathname } = new URL(String(input));
+    if (pathname === '/v2/labels/label-1') return Response.json({ ...stale, voided: true });
+    if (pathname === '/v2/labels/replacement') return Response.json(failed);
+    if (pathname === '/v2/labels') return Response.json({ labels: [failed, stale] });
+    assert.equal(pathname, '/v2/shipments/shipment-1');
+    return Response.json({ shipment_id: 'shipment-1', shipment_status: 'label_purchased', ship_to: SHIP_TO, packages: [{}] });
+  };
+  for (let check = 0; check < 2; check++) {
+    const { response } = await lookup(order, fetch);
+    assert.equal(response.status, 200);
+    const payload = await response.json() as { label: CommerceDocumentData; labelDownloadUrl?: string };
+    assert.equal(payload.label.labelId, 'replacement');
+    assert.equal(payload.label.status, 'error');
+    assert.equal(payload.labelDownloadUrl, undefined);
+    assert.equal(order.read().fulfillmentTrackingCode, undefined);
+  }
+});
+
+test('ShipStation keeps an unknown purchase blocked when both label lookups show a voided label as completed', async t => {
+  const labelPurchase = { status: 'unknown', requestId: 'unresolved' };
+  const order = labelOrder(t, { label: { ...storedLabel, status: 'voided' }, labelPurchase });
+  const stale = {
+    ...providerLabel, created_at: new Date(storedLabel.purchasedAt).toISOString(),
+    tracking_number: 'voided-tracking', label_download: { pdf: 'https://labels.example/voided.pdf' },
+  };
+  const failed = { ...providerLabel, label_id: 'replacement', status: 'error', created_at: new Date(NOW_MS).toISOString() };
+  const fetch: ProfileProviderFetch = async input => {
+    const { pathname } = new URL(String(input));
+    if (pathname === '/v2/labels') return Response.json({ labels: [failed, stale] });
+    if (pathname === '/v2/labels/label-1') return Response.json(stale);
+    if (pathname === '/v2/labels/replacement') return Response.json(failed);
+    assert.equal(pathname, '/v2/shipments/shipment-1');
+    return Response.json({ shipment_id: 'shipment-1', shipment_status: 'pending', ship_to: SHIP_TO, packages: [{}] });
+  };
+  for (let check = 0; check < 2; check++) {
+    const { response } = await lookup(order, fetch);
+    assert.equal(response.status, 200);
+    const payload = await response.json() as CommerceDocumentData;
+    const label = payload.label as CommerceDocumentData;
+    assert.equal(label.labelId, 'replacement');
+    assert.equal(label.status, 'error');
+    assert.equal(payload.labelDownloadUrl, undefined);
+    assert.equal(payload.purchaseUnknown, true);
+    assert.equal(order.read().fulfillmentTrackingCode, undefined);
+    const { status } = order.station().label as CommerceDocumentData;
+    assert.ok(status === 'error' || status === 'voided');
+    assert.deepEqual(order.station().labelPurchase, labelPurchase);
+  }
+});
+
+test('ShipStation verifies a replacement even when the first listed active label has failed or disappeared', async t => {
+  for (const [status, shipmentId] of [[200, 'shipment-1'], [200, 'other'], [404, 'shipment-1'], [404, 'other']] as const) {
+    const order = labelOrder(t, {
+      label: { ...storedLabel, status: 'error' }, labelPurchase: { status: 'unknown' },
+    });
+    const replacement = { ...providerLabel, label_id: 'replacement' };
+    const { response } = await lookup(order, async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels/label-1') return Response.json({ ...providerLabel, status: 'error' }, { status });
+      if (pathname === '/v2/labels') return Response.json({ labels: [providerLabel, replacement] });
+      assert.equal(pathname, '/v2/labels/replacement');
+      return Response.json({
+        ...replacement, shipment_id: shipmentId, tracking_number: 'verified',
+        label_download: { pdf: 'https://labels.example/verified.pdf' },
+      });
+    });
+    if (shipmentId === 'other') {
+      assert.equal(response.status, 409);
+      assert.deepEqual(order.station().labelPurchase, { status: 'unknown' });
+      assert.equal(order.read().fulfillmentTrackingCode, undefined);
+      continue;
+    }
+    assert.equal(response.status, 200);
+    const payload = await response.json() as { label: CommerceDocumentData; labelDownloadUrl: string };
+    assert.equal(payload.label.labelId, 'replacement');
+    assert.equal(payload.labelDownloadUrl, 'https://labels.example/verified.pdf');
+    assert.equal(order.read().fulfillmentTrackingCode, 'verified');
+    assert.equal(order.station().labelPurchase, undefined);
+  }
+});
+
+test('ShipStation keeps a missing errored label blocked without a verified active replacement', async t => {
+  const label = { ...storedLabel, status: 'error' };
+  const replacement = { ...providerLabel, label_id: 'replacement' };
+  for (const labels of [[], [replacement]]) {
+    const order = labelOrder(t, {
+      label, rateQuotes: [{ rateId: 'rate-1', shipmentId: 'shipment-1', totalAmount: LABEL_PURCHASE_BODY.expectedTotal }],
+    });
+    const fetch: ProfileProviderFetch = async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels/label-1') return Response.json({}, { status: 404 });
+      if (pathname === '/v2/labels') return Response.json({ labels });
+      if (pathname === '/v2/labels/replacement') return Response.json({ ...replacement, status: 'error' });
+      assert.fail('A missing label must not allow rate lookup or purchase');
+    };
+    const check = await lookup(order, fetch);
+    assert.equal(check.response.status, 200);
+    assert.deepEqual(await check.response.json(), { deliveryId: 7, shipmentId: 'shipment-1', label });
+    const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+    const { response } = await handleProfileWriteRequest(
+      request(path, LABEL_PURCHASE_BODY), order.env, path, {}, d1Dependencies(fetch),
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { deliveryId: 7, shipmentId: 'shipment-1', label, alreadyPurchased: false });
+    assert.equal(order.station().labelPurchase, undefined);
+    assert.deepEqual(order.station().label, label);
+  }
+});
+
+test('ShipStation only falls back to discovery on a 404 for a stored errored label', async t => {
+  for (const [status, httpStatus, expected] of [['completed', 404, 409], ['error', 503, 502]] as const) {
+    const order = labelOrder(t, { label: { ...storedLabel, status } });
+    const calls: string[] = [];
+    const { response } = await lookup(order, async input => {
+      calls.push(new URL(String(input)).pathname);
+      return Response.json({}, { status: httpStatus });
+    });
+    assert.equal(response.status, expected);
+    assert.deepEqual(calls, ['/v2/labels/label-1']);
+  }
+});
+
+test('ShipStation does not use the local observation time to dismiss a newer provider error', async t => {
+  const order = labelOrder(t, {});
+  const failed = { ...providerLabel, status: 'error' };
+  await lookup(order, async () => Response.json({ labels: [failed] }));
+  assert.equal((order.station().label as CommerceDocumentData).purchasedAt, NOW_MS);
+  const newer = { ...failed, label_id: 'replacement', created_at: new Date(NOW_MS - 5000).toISOString() };
+  const { response } = await lookup(order, async input => {
+    const { pathname } = new URL(String(input));
+    if (pathname === '/v2/labels/label-1') return Response.json(failed);
+    assert.equal(pathname, '/v2/labels');
+    return Response.json({ labels: [newer, { ...failed, created_at: new Date(NOW_MS - 10000).toISOString() }] });
+  });
+  assert.equal(response.status, 200);
+  assert.equal((order.station().label as CommerceDocumentData).labelId, 'replacement');
+});
+
+test('ShipStation label discovery ignores historical, return, and wrong-shipment errors and prefers active labels', async t => {
+  const failed = { ...providerLabel, status: 'error', created_at: '2026-08-17T12:00:00Z' };
+  const active = { ...providerLabel, label_id: 'active' };
+  const voided = { ...storedLabel, status: 'voided', labelId: 'voided' };
+  for (const [stored, labels, expected] of [
+    [undefined, [failed, active], 'active'],
+    [undefined, [{ ...failed, is_return_label: true }, { ...failed, shipment_id: 'other' }], undefined],
+    [undefined, [{ ...active, status: 'voided' }, failed], undefined],
+    [voided, [failed], 'voided'],
+  ] as const) {
+    const order = labelOrder(t, stored ? { label: stored } : {});
+    const result = await lookup(order, async input => {
+      if (new URL(String(input)).pathname === '/v2/labels/active') return Response.json(active);
+      if (new URL(String(input)).pathname === '/v2/labels/voided') {
+        return Response.json({ ...providerLabel, label_id: 'voided', status: 'voided', created_at: '2026-08-18T11:59:59Z' });
+      }
+      return Response.json({ labels });
+    });
+    assert.equal(result.response.status, 200);
+    const payload = await result.response.json() as { label?: { labelId: string } };
+    assert.equal(payload.label?.labelId, expected);
+  }
 });
 
 test('ShipStation label route does not overwrite a label created during adoption', async t => {

@@ -503,6 +503,156 @@ test('purchase uncertainty preserves its request identity and survives reopening
   assert.equal(view.result.current.orders[key].fulfillmentTrackingCode, 'TRACK-1');
 });
 
+test('a checked label error survives rate review but needs a new check after closing or a new purchase', async () => {
+  const initial = order({ shipstationLabel: label('error') });
+  const key = fulfillmentOrderKey(initial);
+  const view = mount([initial], {
+    getFulfillmentShipStationLabel: async () => labelResponse({ label: label('error'), canRetryLabel: true }),
+    getFulfillmentShipStationRates: async () => ratesResponse({ label: label('error'), canRetryLabel: true }),
+    purchaseFulfillmentShipStationLabel: async () => ({
+      deliveryId: 1, shipmentId: 'shipment-1', alreadyPurchased: false, label: label('error'),
+    }),
+  });
+  const checkAndReview = async () => {
+    await act(async () => { await view.result.current.workflow.refreshShipstationLabel(false); });
+    await act(async () => { await view.result.current.workflow.handleGetShipstationRates(); });
+    act(() => view.result.current.workflow.handleReviewShipstationPurchase());
+    assert.equal(view.result.current.workflow.shipstationReviewingPurchase, true);
+    assert.equal(view.result.current.workflow.activeShipstationErrorCheck?.canRetry, true);
+    assert.equal(view.result.current.orders[key].shipstationLabel?.status, 'error');
+  };
+  await checkAndReview();
+  act(() => view.result.current.workflow.handleCloseShipstationModal());
+  assert.equal(view.result.current.orders[key].shipstationLabel?.status, 'error');
+  act(() => view.result.current.openOrder(key));
+  assert.equal(view.result.current.workflow.activeShipstationCanGetRates, false);
+  await checkAndReview();
+  await act(async () => { await view.result.current.workflow.handleConfirmShipstationPurchase(); });
+  assert.equal(view.result.current.workflow.activeShipstationCanGetRates, false);
+  assert.equal(view.result.current.workflow.activeShipstationErrorCheck, null);
+});
+
+test('rates accompanying a newly discovered or changed label error require a local status check', async t => {
+  let failed = label('error');
+  const purchase = t.mock.fn(async () => ({
+    deliveryId: 1, shipmentId: 'shipment-1', alreadyPurchased: false, label: { ...label(), labelId: 'replacement' },
+  }));
+  const view = mount([order()], {
+    getFulfillmentShipStationRates: async () => ratesResponse({ label: failed, canRetryLabel: true }),
+    getFulfillmentShipStationLabel: async () => labelResponse({ label: failed, canRetryLabel: true }),
+    purchaseFulfillmentShipStationLabel: purchase,
+  });
+  for (const labelId of ['first-error', 'second-error']) {
+    failed = { ...failed, labelId };
+    await act(async () => { await view.result.current.workflow.handleGetShipstationRates(); });
+    act(() => view.result.current.workflow.handleReviewShipstationPurchase());
+    await act(async () => { await view.result.current.workflow.handleConfirmShipstationPurchase(); });
+    assert.equal(purchase.mock.callCount(), 0);
+    assert.equal(view.result.current.workflow.activeShipstationCanGetRates, false);
+    assert.equal(view.result.current.workflow.shipstationReviewingPurchase, false);
+    assert.deepEqual(view.result.current.workflow.shipstationRates, []);
+    await act(async () => { await view.result.current.workflow.refreshShipstationLabel(false); });
+    assert.equal(view.result.current.workflow.activeShipstationCanGetRates, true);
+  }
+  await act(async () => { await view.result.current.workflow.handleGetShipstationRates(); });
+  act(() => view.result.current.workflow.handleReviewShipstationPurchase());
+  await act(async () => { await view.result.current.workflow.handleConfirmShipstationPurchase(); });
+  assert.equal(purchase.mock.callCount(), 1);
+  assert.equal(view.result.current.workflow.activeShipstationLabel?.status, 'completed');
+});
+
+test('a failed rate refresh revokes a previous pending status check', async t => {
+  t.mock.method(console, 'error', () => undefined);
+  const view = mount([order({ shipstationLabel: label('error') })], {
+    getFulfillmentShipStationLabel: async () => labelResponse({ label: label('error'), canRetryLabel: true }),
+    getFulfillmentShipStationRates: async () => { throw new Error('The shipment is no longer pending.'); },
+  });
+  await act(async () => { await view.result.current.workflow.refreshShipstationLabel(false); });
+  assert.equal(view.result.current.workflow.activeShipstationCanGetRates, true);
+  await act(async () => { await view.result.current.workflow.handleGetShipstationRates(); });
+  assert.equal(view.result.current.workflow.activeShipstationErrorCheck, null);
+  assert.equal(view.result.current.workflow.activeShipstationCanGetRates, false);
+});
+
+test('empty rate results report the missing quotes and a voided label replaces a checked error', async () => {
+  const initial = order({ shipstationLabel: label('error') });
+  const view = mount([initial], {
+    getFulfillmentShipStationLabel: async () => labelResponse({ label: label('error'), canRetryLabel: true }),
+    getFulfillmentShipStationRates: async () => ratesResponse({ label: label('error'), canRetryLabel: true, rates: [] }),
+  });
+  await act(async () => { await view.result.current.workflow.refreshShipstationLabel(false); });
+  await act(async () => { await view.result.current.workflow.handleGetShipstationRates(); });
+  assert.match(view.result.current.workflow.shipstationError ?? '', /no valid rates/);
+  view.api.getFulfillmentShipStationRates = async () => ratesResponse({ label: label('voided'), rates: [] });
+  await act(async () => { await view.result.current.workflow.handleGetShipstationRates(); });
+  assert.equal(view.result.current.workflow.activeShipstationErrorCheck, null);
+  assert.equal(view.result.current.workflow.activeShipstationLabel?.status, 'voided');
+  assert.match(view.result.current.workflow.shipstationError ?? '', /no valid rates/);
+  view.api.getFulfillmentShipStationRates = async () => ratesResponse({ label: label('voided') });
+  await act(async () => { await view.result.current.workflow.handleGetShipstationRates(); });
+  assert.equal(view.result.current.workflow.activeShipstationSelectedRate?.rateId, 'rate-1');
+});
+
+test('a label error returned at purchase stops further rate, purchase, and PDF actions', async t => {
+  const initial = order();
+  const getRates = t.mock.fn(async () => ratesResponse());
+  const purchase = t.mock.fn(async () => ({
+    deliveryId: 1, shipmentId: 'shipment-1', alreadyPurchased: false,
+    label: label('error'), labelDownloadUrl: 'https://labels.example/error.pdf',
+  }));
+  const open = t.mock.method(dom.window, 'open', () => null);
+  const view = mount([initial], {
+    getFulfillmentShipStationRates: getRates,
+    purchaseFulfillmentShipStationLabel: purchase,
+    getFulfillmentShipStationLabel: async () => labelResponse({ label: label('error') }),
+  });
+  await act(async () => { await view.result.current.workflow.handleGetShipstationRates(); });
+  act(() => view.result.current.workflow.handleReviewShipstationPurchase());
+  await act(async () => { await view.result.current.workflow.handleConfirmShipstationPurchase(); });
+  assert.equal(view.result.current.orders[fulfillmentOrderKey(initial)].shipstationLabel?.status, 'error');
+  assert.equal(view.result.current.workflow.shipstationReviewingPurchase, false);
+  assert.equal(view.result.current.workflow.shipstationLabelDownloadUrl, null);
+  assert.equal(view.result.current.workflow.activeShipstationCanGetRates, false);
+  await act(async () => {
+    await view.result.current.workflow.handleGetShipstationRates();
+    await view.result.current.workflow.handleConfirmShipstationPurchase();
+    await view.result.current.workflow.refreshShipstationLabel(true);
+  });
+  assert.equal(getRates.mock.callCount(), 1);
+  assert.equal(purchase.mock.callCount(), 1);
+  assert.equal(open.mock.callCount(), 0);
+});
+
+for (const message of [
+  'ShipStation rejected the label purchase (code: invalid_status)',
+  'The ShipStation label changed. Check its status again.',
+  'The ShipStation label purchase changed. Check its status again.',
+]) {
+  test(`purchase requires a status check and discards the quote after “${message}”`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const purchase = t.mock.fn(async () => { throw new Error(message); });
+    const view = mount([order({ shipstationLabel: label('error') })], {
+      getFulfillmentShipStationRates: async () => ratesResponse({ label: label('error'), canRetryLabel: true }),
+      purchaseFulfillmentShipStationLabel: purchase,
+      getFulfillmentShipStationLabel: async () => labelResponse({ label: label('error'), canRetryLabel: true }),
+    });
+    await act(async () => { await view.result.current.workflow.refreshShipstationLabel(false); });
+    await act(async () => { await view.result.current.workflow.handleGetShipstationRates(); });
+    act(() => view.result.current.workflow.handleReviewShipstationPurchase());
+    await act(async () => { await view.result.current.workflow.handleConfirmShipstationPurchase(); });
+    assert.equal(view.result.current.workflow.activeShipstationPurchaseUnknown, true);
+    assert.equal(view.result.current.workflow.activeShipstationErrorCheck, null);
+    assert.equal(view.result.current.workflow.shipstationReviewingPurchase, false);
+    assert.deepEqual(view.result.current.workflow.shipstationRates, []);
+    await act(async () => { await view.result.current.workflow.handleConfirmShipstationPurchase(); });
+    assert.equal(purchase.mock.callCount(), 1);
+    await act(async () => { await view.result.current.workflow.refreshShipstationLabel(false); });
+    assert.equal(view.result.current.workflow.activeShipstationCanGetRates, true);
+    assert.equal(view.result.current.workflow.shipstationReviewingPurchase, false);
+    assert.deepEqual(view.result.current.workflow.shipstationRates, []);
+  });
+}
+
 test('expired quotes leave purchase review and require fresh rates', async (t) => {
   t.mock.method(console, 'error', () => undefined);
   const view = mount([order()], {

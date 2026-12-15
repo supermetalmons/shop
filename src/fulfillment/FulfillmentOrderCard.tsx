@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { FiDownload, FiEdit2 } from 'react-icons/fi';
+import { FiAlertTriangle, FiDownload, FiEdit2 } from 'react-icons/fi';
 import { isDirectDeliveryItemsPerBox } from '../../shared/shipping';
 import {
   normalizeOptionalFulfillmentTrackingCode,
@@ -218,6 +218,7 @@ export function FulfillmentOrderCard({
     !isDmxTestnet &&
     !isInternalReceiptDeliveryOrderSource(order.source) &&
     (Boolean(order.shipstationShipmentId) || normalizeFulfillmentStatus(order.fulfillmentStatus) !== 'Shipped');
+  const labelError = order.shipstationLabel?.status === 'error';
   const showOrderEmailLine =
     showContactInfo && ((order.address.full !== '***' && Boolean(order.address.email)) || canEditOrderAddress);
   return (
@@ -303,12 +304,21 @@ export function FulfillmentOrderCard({
             ) : null}
             {canPrintOrderLabel ? (
               <div className="fulfillment-order-address-actions">
+                {labelError ? (
+                  <div className="small">
+                    <strong className="shipstation-label-warning">
+                      <FiAlertTriangle aria-hidden="true" /> ShipStation label error
+                    </strong>
+                    {order.shipstationLabel?.trackingNumber ? 'Tracking assigned. ' : null}
+                    Postage may have been charged.
+                  </div>
+                ) : null}
                 <button
                   type="button"
                   className="link fulfillment-order-address-action small no-focus-style"
                   onClick={() => onPrintLabel(orderKey)}
                 >
-                  Print Label
+                  {labelError ? 'Review label' : 'Print Label'}
                 </button>
               </div>
             ) : null}

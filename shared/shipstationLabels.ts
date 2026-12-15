@@ -86,9 +86,9 @@ function optionalString(value: unknown): string | undefined {
 
 export function shouldClearShipStationPurchaseState(
   label: Pick<FulfillmentShipStationLabel, 'status'>,
-  confirmedPurchase = false,
+  releasePurchaseClaim = false,
 ): boolean {
-  return confirmedPurchase || isActiveShipStationLabel(label);
+  return releasePurchaseClaim || isActiveShipStationLabel(label);
 }
 
 export function shouldTransitionShipStationPurchaseState(
@@ -134,7 +134,7 @@ export function shipStationLabelResult(value: unknown): ShipStationLabelResult |
     ...(totalCost ? { totalCost } : {}),
     ...(Number.isFinite(createdAt) ? { purchasedAt: createdAt } : {}),
   };
-  const downloadUrl = labelDownloadUrl(raw.label_download);
+  const downloadUrl = status === 'completed' ? labelDownloadUrl(raw.label_download) : undefined;
   return { label, ...(downloadUrl ? { downloadUrl } : {}) };
 }
 
@@ -177,7 +177,7 @@ export async function listShipStationLabelsForShipment(
   shipmentId: string,
   options: ShipStationLabelClientOptions = {},
 ): Promise<ShipStationLabelResult[]> {
-  const query = new URLSearchParams({ shipment_id: shipmentId, page_size: '50', sort_dir: 'desc' });
+  const query = new URLSearchParams({ shipment_id: shipmentId, page_size: '50', sort_by: 'created_at', sort_dir: 'desc' });
   const { status, json } = await shipStationLabelFetch(
     apiKey,
     `/labels?${query.toString()}`,
@@ -191,13 +191,13 @@ export async function listShipStationLabelsForShipment(
   if (!Array.isArray(labels)) {
     throw new ShipStationLabelProviderError('internal', 'ShipStation returned an invalid label list');
   }
-  const parsedLabels = labels.map(shipStationLabelResult);
+  const parsedLabels = labels.filter((entry) => record(entry).is_return_label !== true).map(shipStationLabelResult);
   if (parsedLabels.some((result) => result === null)) {
     throw new ShipStationLabelProviderError('internal', 'ShipStation returned an invalid label list');
   }
   return parsedLabels
     .filter((result): result is ShipStationLabelResult => result !== null)
-    .filter((result) => result.label.shipmentId === shipmentId && isActiveShipStationLabel(result.label));
+    .filter((result) => result.label.shipmentId === shipmentId);
 }
 
 export async function getShipStationLabelById(

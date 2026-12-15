@@ -4,9 +4,11 @@ import type { CommerceDocumentData } from '../src/commerceRepository.ts';
 import { ProfileReadError } from '../src/dataAccess.ts';
 import { handleProfileWriteRequest } from '../src/profileWrites.ts';
 import {
-  FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, LABEL_PURCHASE_BODY, NOW_MS, OWNER, SHIPSTATION_RATE,
-  d1Dependencies, orderFixture, request,
+  FULFILLMENT_SHIPSTATION_LABEL_PATH, FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, LABEL_PURCHASE_BODY,
+  NOW_MS, OWNER, SHIP_TO, SHIPSTATION_RATE, d1Dependencies, orderFixture, request,
 } from './profileWriteTestSupport.ts';
+
+const pendingShipment = { shipment_id: 'shipment-1', shipment_status: 'pending', ship_to: SHIP_TO, packages: [{}] };
 
 function purchaseOrder(t: TestContext) {
   return orderFixture(t, {
@@ -46,6 +48,7 @@ test('ShipStation label purchase route claims, validates, purchases, and atomica
     assert.equal(url.hostname, 'api.shipstation.com');
     assert.equal(new Headers(init?.headers).get('api-key'), 'shipstation-api-key');
     assert.equal(init?.redirect, 'manual');
+    if (url.pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
     if (url.pathname === '/v2/labels') {
       labelListCalls += 1;
       return Response.json({ labels: [] });
@@ -108,6 +111,52 @@ test('ShipStation label purchase route claims, validates, purchases, and atomica
   assertPurchaseCommits(commits, quotedRates, 'label-1');
 });
 
+test('ShipStation checks the origin day before rate lookup and immediately before charging an open quote', async t => {
+  for (const mode of [
+    'same-day', 'stale-quote', 'stale-provider', 'stale-shipment', 'stale-shipment-undated-rate', 'midnight', 'carrier-next-day',
+  ]) {
+    const order = purchaseOrder(t);
+    let now = Date.parse('2026-12-16T04:59:59Z');
+    const ratesUpdatedAt = now - (mode === 'stale-quote' ? 86_400_000 : 60_000);
+    await order.patch({ shipstation: { ...order.station(), ratesUpdatedAt } });
+    let rateLookups = 0;
+    let charges = 0;
+    const providerFetch: typeof fetch = async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/shipments/shipment-1') {
+        return Response.json(mode.startsWith('stale-shipment')
+          ? { ...pendingShipment, ship_date: '2026-12-14T00:00:00Z' } : pendingShipment);
+      }
+      if (pathname === '/v2/labels') return Response.json({ labels: [] });
+      if (pathname === '/v2/rates/rate-1') {
+        rateLookups++;
+        if (mode === 'stale-shipment-undated-rate') return Response.json(SHIPSTATION_RATE);
+        if (mode === 'midnight') {
+          now += 1000;
+          return Response.json(SHIPSTATION_RATE);
+        }
+        const day = mode === 'stale-provider' ? '14' : mode === 'carrier-next-day' ? '16' : '15';
+        return Response.json({ ...SHIPSTATION_RATE, ship_date: `2026-12-${day}T00:00:00Z` });
+      }
+      assert.equal(pathname, '/v2/labels/rates/rate-1');
+      charges++;
+      return Response.json({ label_id: 'new', shipment_id: 'shipment-1', status: 'completed' });
+    };
+    const { response } = await handleProfileWriteRequest(
+      request(FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, LABEL_PURCHASE_BODY),
+      order.env, FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, {}, d1Dependencies(providerFetch, { nowMs: () => now }),
+    );
+    const allowed = mode === 'same-day' || mode === 'carrier-next-day';
+    assert.equal(rateLookups, mode === 'stale-quote' ? 0 : 1, mode);
+    assert.equal(charges, allowed ? 1 : 0, mode);
+    assert.equal(response.status, allowed ? 200 : 409, mode);
+    if (!allowed) {
+      assert.match(await response.text(), /Refresh rates/);
+      assert.equal(purchaseState(order)?.status, mode === 'stale-quote' ? undefined : 'failed', mode);
+    }
+  }
+});
+
 test('ShipStation label purchase route adopts an existing provider label without charging', async t => {
   const order = orderFixture(t, { shipstation: { shipmentId: 'shipment-1' } });
   let purchaseCalls = 0;
@@ -148,6 +197,237 @@ test('ShipStation label purchase route adopts an existing provider label without
   assert.equal((order.station().label as { labelId: string }).labelId, 'existing-label');
 });
 
+test('ShipStation stops purchases on current label errors and ignores earlier errors before the charge', async t => {
+  for (const mode of ['label_purchased', 'pending', 'historical-error', 'late-error', 'purchase-error'] as const) {
+    const order = purchaseOrder(t);
+    const retry = mode === 'pending' || mode === 'historical-error';
+    const stored = mode === 'label_purchased' || retry;
+    if (stored) await order.patch({ shipstation: {
+      ...order.station(), label: { labelId: 'failed', shipmentId: 'shipment-1', status: 'error' },
+    } });
+    const failed = {
+      label_id: 'failed', shipment_id: 'shipment-1', status: 'error',
+      label_download: { pdf: 'https://labels.example/failed.pdf' },
+    };
+    let charged = 0;
+    let lists = 0;
+    const providerFetch: typeof fetch = async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels/failed') return Response.json({ ...failed, created_at: new Date(NOW_MS).toISOString() });
+      if (pathname === '/v2/labels') {
+        lists += 1;
+        if (mode === 'historical-error') {
+          return Response.json({ labels: [{ ...failed, label_id: 'earlier', created_at: new Date(NOW_MS - 10000).toISOString() }] });
+        }
+        return Response.json({ labels: stored || (mode === 'late-error' && lists === 2) ? [failed] : [] });
+      }
+      if (pathname === '/v2/shipments/shipment-1') {
+        return Response.json({ ...pendingShipment, shipment_status: mode === 'label_purchased' ? mode : 'pending' });
+      }
+      if (pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
+      assert.equal(pathname, '/v2/labels/rates/rate-1');
+      charged += 1;
+      return Response.json(mode === 'purchase-error' ? failed : {
+        label_id: 'new', shipment_id: 'shipment-1', status: 'completed',
+      });
+    };
+    const { response } = await handleProfileWriteRequest(
+      request(FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, LABEL_PURCHASE_BODY),
+      order.env, FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, {}, d1Dependencies(providerFetch),
+    );
+    assert.equal(response.status, 200, mode);
+    const payload = await response.json() as { label: { status: string }; labelDownloadUrl?: string; alreadyPurchased: boolean };
+    if (retry) assert.equal(lists, 2, mode);
+    assert.equal(payload.label.status, retry ? 'completed' : 'error', mode);
+    assert.equal(payload.alreadyPurchased, false);
+    assert.equal(payload.labelDownloadUrl, undefined);
+    assert.equal(charged, retry || mode === 'purchase-error' ? 1 : 0, mode);
+    assert.equal(order.station().labelPurchase, undefined);
+    assert.equal(order.station().rateQuotes, undefined);
+  }
+});
+
+test('new tracking on an errored label stops the purchase until staff check it again', async t => {
+  for (const source of ['direct', 'final-list']) {
+    const order = purchaseOrder(t);
+    await order.patch({ shipstation: {
+      ...order.station(), label: { labelId: 'failed', shipmentId: 'shipment-1', status: 'error' },
+    } });
+    const failed = { label_id: 'failed', shipment_id: 'shipment-1', status: 'error' };
+    const tracked = { ...failed, tracking_number: 'assigned' };
+    let lists = 0;
+    const providerFetch: typeof fetch = async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels/failed') return Response.json(source === 'direct' ? tracked : failed);
+      if (pathname === '/v2/labels') return Response.json({ labels: [++lists === 2 ? tracked : failed] });
+      if (pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
+      if (pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
+      assert.fail('Unexpected purchase');
+    };
+    const { response } = await handleProfileWriteRequest(
+      request(FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, LABEL_PURCHASE_BODY),
+      order.env, FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, {}, d1Dependencies(providerFetch),
+    );
+    assert.equal(response.status, 200);
+    const { label } = await response.json() as { label: CommerceDocumentData };
+    assert.partialDeepStrictEqual(label, { status: 'error', trackingNumber: 'assigned' });
+    assert.deepEqual(order.station().label, { ...label, recordedBy: OWNER });
+    assert.equal(order.station().labelPurchase, undefined);
+    assert.equal(order.station().rateQuotes, undefined);
+    assert.equal(order.read().fulfillmentTrackingCode, undefined);
+  }
+});
+
+test('ShipStation cannot charge or adopt a stale PDF when a pending shipment label check changes', async t => {
+  for (const mode of ['missing-date', 'same-date', 'stale-active', 'late-stale-active']) {
+    const order = purchaseOrder(t);
+    const stored = { labelId: 'old', shipmentId: 'shipment-1', status: 'error', purchasedAt: NOW_MS - 10000 };
+    await order.patch({ shipstation: { ...order.station(), label: stored } });
+    const failed = { label_id: 'old', shipment_id: 'shipment-1', status: 'error' };
+    const competing = mode.endsWith('active')
+      ? { ...failed, status: 'completed', tracking_number: 'stale', label_download: { pdf: 'https://labels.example/stale.pdf' } }
+      : { ...failed, label_id: 'new', ...(mode === 'same-date' ? { created_at: new Date(stored.purchasedAt).toISOString() } : {}) };
+    let lists = 0;
+    let charges = 0;
+    const providerFetch: typeof fetch = async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels/old') return Response.json(failed);
+      if (pathname === '/v2/labels') {
+        lists += 1;
+        return Response.json({ labels: lists === 2 || mode === 'stale-active' ? [competing, failed] : [failed] });
+      }
+      if (pathname === '/v2/shipments/shipment-1') {
+        return Response.json({ shipment_id: 'shipment-1', shipment_status: 'pending', ship_to: SHIP_TO, packages: [{}] });
+      }
+      if (pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
+      charges += 1;
+      throw new Error('Unexpected purchase');
+    };
+    const { response } = await handleProfileWriteRequest(
+      request(FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, LABEL_PURCHASE_BODY),
+      order.env, FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, {}, d1Dependencies(providerFetch),
+    );
+    assert.equal(charges, 0, mode);
+    assert.equal(response.status, 200, mode);
+    const payload = await response.json() as { label: { labelId: string; status: string }; labelDownloadUrl?: string };
+    assert.equal(payload.label.status, 'error');
+    assert.equal(payload.label.labelId, mode.endsWith('active') ? 'old' : 'new');
+    assert.equal(payload.labelDownloadUrl, undefined);
+    assert.equal(order.read().fulfillmentTrackingCode, undefined);
+    assert.equal(order.station().labelPurchase, undefined);
+  }
+});
+
+test('checking the same errored label during rate lookup preserves the live purchase claim and quote', async t => {
+  for (const mode of ['valid', 'expired']) {
+    const order = purchaseOrder(t);
+    const label = { labelId: 'failed', shipmentId: 'shipment-1', status: 'error', purchasedAt: NOW_MS - 60_000 };
+    const failed = {
+      label_id: label.labelId, shipment_id: label.shipmentId, status: label.status,
+      created_at: new Date(label.purchasedAt).toISOString(),
+    };
+    await order.patch({ shipstation: { ...order.station(), label, ratesUpdatedAt: NOW_MS } });
+    const quotedRates = order.station().rateQuotes;
+    let checkResponse: Response | undefined;
+    let checked: CommerceDocumentData | undefined;
+    let charges = 0;
+    const providerFetch: typeof fetch = async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels/failed') return Response.json(failed);
+      if (pathname === '/v2/labels') return Response.json({ labels: [failed] });
+      if (pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
+      if (pathname === '/v2/rates/rate-1') {
+        assert.equal(init?.method, 'GET');
+        checkResponse = (await handleProfileWriteRequest(
+          request(FULFILLMENT_SHIPSTATION_LABEL_PATH, { deliveryId: 7, dropId: 'card_nft_2' }),
+          order.env, FULFILLMENT_SHIPSTATION_LABEL_PATH, {}, d1Dependencies(providerFetch, { nowMs: () => NOW_MS + 2_000 }),
+        )).response;
+        checked = order.station();
+        return Response.json({ ...SHIPSTATION_RATE, ship_date: mode === 'valid' ? '2026-08-18' : '2026-08-17' });
+      }
+      assert.equal(pathname, '/v2/labels/rates/rate-1');
+      assert.equal(init?.method, 'POST');
+      charges++;
+      return Response.json({ label_id: 'new', shipment_id: 'shipment-1', status: 'completed' });
+    };
+    const { response } = await handleProfileWriteRequest(
+      request(FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, LABEL_PURCHASE_BODY),
+      order.env, FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, {}, d1Dependencies(providerFetch),
+    );
+    assert.equal(checkResponse?.status, 200);
+    const status = await checkResponse.json() as { purchaseUnknown?: boolean; canRetryLabel?: boolean };
+    assert.equal(status.purchaseUnknown, true);
+    assert.equal(status.canRetryLabel, undefined);
+    assert.partialDeepStrictEqual(checked?.labelPurchase, { status: 'purchasing', requestId: LABEL_PURCHASE_BODY.requestId });
+    assert.deepEqual(checked?.rateQuotes, quotedRates);
+    assert.equal(charges, mode === 'valid' ? 1 : 0);
+    if (mode === 'valid') {
+      assert.equal(response.status, 200);
+      assert.equal(purchaseState(order), undefined);
+      assert.partialDeepStrictEqual(order.station().label, { labelId: 'new', status: 'completed' });
+    } else {
+      assert.equal(response.status, 409);
+      assert.match(await response.text(), /Refresh rates/);
+      assert.equal(purchaseState(order)?.status, 'failed');
+    }
+  }
+});
+
+test('ShipStation rechecks the shipment and local quote after a concurrent label check', async t => {
+  for (const change of ['label_purchased', 'removed', 'repriced']) {
+    const order = purchaseOrder(t);
+    const label = { labelId: 'failed', shipmentId: 'shipment-1', status: 'error' };
+    await order.patch({ shipstation: { ...order.station(), label } });
+    let checks = 0;
+    let charges = 0;
+    const providerFetch: typeof fetch = async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels/failed') return Response.json({ label_id: 'failed', shipment_id: 'shipment-1', status: 'error' });
+      if (pathname === '/v2/labels') return Response.json({ labels: [] });
+      if (pathname === '/v2/shipments/shipment-1') {
+        const blocked = ++checks === 2 && change === 'label_purchased';
+        return Response.json({ ...pendingShipment, shipment_status: blocked ? 'label_purchased' : 'pending' });
+      }
+      if (pathname === '/v2/rates/rate-1') {
+        if (change !== 'label_purchased') {
+          const rateQuotes = change === 'removed' ? [] : [
+            { rateId: 'rate-1', shipmentId: 'shipment-1', totalAmount: { currency: 'usd', amount: 11 } },
+          ];
+          await order.patch({ shipstation: { ...order.station(), rateQuotes } });
+        }
+        return Response.json(SHIPSTATION_RATE);
+      }
+      charges++;
+      throw new Error('Unexpected purchase');
+    };
+    const { response } = await handleProfileWriteRequest(
+      request(FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, LABEL_PURCHASE_BODY),
+      order.env, FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, {}, d1Dependencies(providerFetch),
+    );
+    assert.equal(response.status, 409, change);
+    assert.equal(charges, 0);
+    assert.equal(purchaseState(order)?.status, 'failed');
+    assert.deepEqual(order.station().label, label);
+  }
+});
+
+test('ShipStation discovering an error during an uncertain purchase cannot authorize a new charge', async t => {
+  const order = purchaseOrder(t);
+  const previous = { status: 'unknown', requestId: 'original-claim' };
+  await order.patch({ shipstation: { ...order.station(), labelPurchase: previous } });
+  const providerFetch: typeof fetch = async input => {
+    assert.equal(new URL(String(input)).pathname, '/v2/labels');
+    return Response.json({ labels: [{ label_id: 'failed', shipment_id: 'shipment-1', status: 'error' }] });
+  };
+  const { response } = await handleProfileWriteRequest(
+    request(FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, LABEL_PURCHASE_BODY),
+    order.env, FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, {}, d1Dependencies(providerFetch),
+  );
+  assert.equal(response.status, 409);
+  assert.match((await response.json() as { error: { message: string } }).error.message, /Check purchase status/);
+  assert.deepEqual(order.station().labelPurchase, previous);
+});
+
 test('ShipStation label purchase route records definite failures and unresolved ambiguous purchases safely', async t => {
   for (const mode of [
     'definite',
@@ -162,6 +442,7 @@ test('ShipStation label purchase route records definite failures and unresolved 
     const providerFetch: typeof fetch = async (input) => {
       const url = new URL(String(input));
       assert.equal(url.hostname, 'api.shipstation.com');
+      if (url.pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
       if (url.pathname === '/v2/labels') {
         labelListCalls += 1;
         return Response.json({ labels: [] });
@@ -211,6 +492,7 @@ test('ShipStation purchase failures retain safe provider diagnostics after a suc
     const providerFetch: typeof fetch = async (input) => {
       const url = new URL(String(input));
       assert.equal(url.hostname, 'api.shipstation.com');
+      if (url.pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
       const currentStage = url.pathname === '/v2/labels' ? 'label lookup'
         : url.pathname === '/v2/rates/rate-1' ? 'rate lookup' : 'label purchase';
       if (reject && currentStage === stage) {
@@ -285,6 +567,7 @@ test('ShipStation label purchase stays unknown after a successful charge and rep
   const providerFetch: typeof fetch = async (input) => {
     const url = new URL(String(input));
     assert.equal(url.hostname, 'api.shipstation.com');
+    if (url.pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
     if (url.pathname === '/v2/labels') {
       if (purchaseCalls) order.beforeWrite = undefined;
       return Response.json({ labels: [] });
@@ -325,6 +608,7 @@ test('ShipStation label purchase timeout uses a fresh cleanup signal and stores 
   const providerFetch: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     assert.equal(url.hostname, 'api.shipstation.com');
+    if (url.pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
     if (url.pathname === '/v2/labels') return Response.json({ labels: [] });
     if (url.pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
     if (url.pathname === '/v2/labels/rates/rate-1') {
@@ -415,6 +699,7 @@ test('ShipStation label purchase disconnect reconciles an ambiguous charge befor
   const providerFetch: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     assert.equal(url.hostname, 'api.shipstation.com');
+    if (url.pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
     if (url.pathname === '/v2/labels') {
       cleanupUsedFreshSignal ||= client.signal.aborted && init?.signal?.aborted === false;
       return Response.json({ labels: [] });
@@ -456,6 +741,7 @@ test('ShipStation label purchase cleanup failure keeps the claim blocked and log
   const providerFetch: typeof fetch = async (input) => {
     const url = new URL(String(input));
     assert.equal(url.hostname, 'api.shipstation.com');
+    if (url.pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
     if (url.pathname === '/v2/labels') return Response.json({ labels: [] });
     if (url.pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
     if (url.pathname === '/v2/labels/rates/rate-1') {
@@ -497,6 +783,7 @@ test('ShipStation label purchase route reconciles a label after an ambiguous cha
   const providerFetch: typeof fetch = async (input) => {
     const url = new URL(String(input));
     assert.equal(url.hostname, 'api.shipstation.com');
+    if (url.pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
     if (url.pathname === '/v2/labels') {
       labelListCalls += 1;
       return Response.json({
@@ -545,6 +832,7 @@ test('ShipStation label purchase route never charges after its Commerce claim is
   const providerFetch: typeof fetch = async (input) => {
     const url = new URL(String(input));
     assert.equal(url.hostname, 'api.shipstation.com');
+    if (url.pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
     if (url.pathname === '/v2/labels') return Response.json({ labels: [] });
     if (url.pathname === '/v2/rates/rate-1') {
       await order.patch({ shipstation: { ...order.station(), labelPurchase: replacement } });

@@ -2,6 +2,7 @@ import type {
   FulfillmentOrder,
   FulfillmentShipStationInvalidRate,
   FulfillmentShipStationRate,
+  GetFulfillmentShipStationLabelResponse,
   GetFulfillmentShipStationRatesResponse,
   ShipStationEditableAddressField,
   ShipStationPackageInput,
@@ -96,6 +97,7 @@ type ShipStationWorkflowState = {
   purchaseRequestId: string | null;
   labelDownloadUrl: string | null;
   purchaseUnknown: boolean;
+  checkedError: { labelId: string; shipmentId: string; canRetry: boolean } | null;
 };
 
 export function createShipStationWorkflowState(): ShipStationWorkflowState {
@@ -113,6 +115,7 @@ export function createShipStationWorkflowState(): ShipStationWorkflowState {
     purchaseRequestId: null,
     labelDownloadUrl: null,
     purchaseUnknown: false,
+    checkedError: null,
   };
 }
 
@@ -136,7 +139,7 @@ type ShipStationWorkflowEvent =
   | { type: 'void-reviewed' }
   | { type: 'void-cancelled' }
   | { type: 'void-completed' }
-  | { type: 'label-received'; purchaseUnknown: boolean; labelDownloadUrl: string | null };
+  | { type: 'label-received'; response: GetFulfillmentShipStationLabelResponse };
 
 function withoutPackageEdit(edits: ShipStationWorkflowState['packageEdits'], key: string) {
   if (!Object.hasOwn(edits, key)) return edits;
@@ -163,7 +166,7 @@ export function shipStationWorkflowReducer(
     case 'finished':
       return { ...state, operation: 'idle' };
     case 'failed':
-      return { ...state, error: event.message };
+      return { ...state, error: event.message, checkedError: state.operation === 'rates' ? null : state.checkedError };
     case 'package-edited':
       return {
         ...state,
@@ -194,16 +197,22 @@ export function shipStationWorkflowReducer(
       return { ...state, error: event.message, addressCorrection: event.correction };
     case 'rates-received': {
       const response = event.response;
-      const noRates = !response.label && !response.purchaseUnknown && response.packageCount === 1 &&
-        !response.rates.length && !response.invalidRates?.length;
+      const checkedError = response.canRetryLabel && state.checkedError?.canRetry &&
+        state.checkedError.shipmentId === response.shipmentId && state.checkedError.labelId === response.label?.labelId
+        ? state.checkedError : null;
+      const canUseRates = !response.purchaseUnknown && response.packageCount === 1 &&
+        (!response.label || response.label.status === 'voided' || checkedError !== null);
+      const rates = canUseRates ? response.rates : [];
+      const invalidRates = canUseRates ? response.invalidRates : [];
       return {
         ...state,
         packageEdits: response.package ? withoutPackageEdit(state.packageEdits, event.key) : state.packageEdits,
-        rates: response.rates, invalidRates: response.invalidRates ?? [],
-        selectedRateId: response.rates[0]?.rateId ?? null,
-        labelDownloadUrl: response.labelDownloadUrl || null,
+        rates, invalidRates, checkedError,
+        selectedRateId: rates[0]?.rateId ?? null,
+        labelDownloadUrl: response.label?.status === 'completed' ? response.labelDownloadUrl || null : null,
         purchaseUnknown: Boolean(response.purchaseUnknown),
-        error: noRates ? 'ShipStation returned no valid rates for this shipment.' : null,
+        error: canUseRates && !rates.length && !invalidRates.length
+          ? 'ShipStation returned no valid rates for this shipment.' : null,
       };
     }
     case 'rates-toggled':
@@ -219,14 +228,14 @@ export function shipStationWorkflowReducer(
     case 'purchase-completed':
       return {
         ...state, rates: [], ratesExpanded: false, selectedRateId: null, review: 'none',
-        purchaseUnknown: false, labelDownloadUrl: event.labelDownloadUrl,
+        purchaseUnknown: false, checkedError: null, labelDownloadUrl: event.labelDownloadUrl,
       };
     case 'purchase-failed':
       return {
         ...state, error: event.message,
-        ...(event.reason === 'unknown' ? { purchaseUnknown: true } : { purchaseRequestId: null }),
-        ...(event.reason === 'expired' ? {
-          rates: [], ratesExpanded: false, selectedRateId: null, review: 'none' as const, ratesRequested: true,
+        ...(event.reason === 'unknown' ? { purchaseUnknown: true, checkedError: null } : { purchaseRequestId: null }),
+        ...(event.reason !== 'other' ? {
+          rates: [], invalidRates: [], ratesExpanded: false, selectedRateId: null, review: 'none' as const, ratesRequested: true,
         } : {}),
       };
     case 'void-reviewed':
@@ -239,7 +248,19 @@ export function shipStationWorkflowReducer(
         ratesRequested: false, review: 'none', purchaseRequestId: null, purchaseUnknown: false,
         labelDownloadUrl: null,
       };
-    case 'label-received':
-      return { ...state, purchaseUnknown: event.purchaseUnknown, labelDownloadUrl: event.labelDownloadUrl };
+    case 'label-received': {
+      const { label, labelDownloadUrl, purchaseUnknown, canRetryLabel } = event.response;
+      return {
+        ...createShipStationWorkflowState(),
+        operation: state.operation,
+        packageEdits: state.packageEdits,
+        purchaseRequestId: purchaseUnknown ? state.purchaseRequestId : null,
+        purchaseUnknown: Boolean(purchaseUnknown),
+        labelDownloadUrl: label?.status === 'completed' ? labelDownloadUrl || null : null,
+        checkedError: label?.status === 'error'
+          ? { labelId: label.labelId, shipmentId: label.shipmentId, canRetry: canRetryLabel === true }
+          : null,
+      };
+    }
   }
 }

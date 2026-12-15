@@ -1,6 +1,7 @@
 import { parseDeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
 import { isActiveShipStationLabel } from '../../../../../shared/fulfillmentTracking.js';
 import {
+  SHIPSTATION_CLAIM_TTL_MS,
   type ShipStationRateMutationExpectation,
   rejectIrlShipStationOrder,
   requireShipStationShipmentId,
@@ -9,6 +10,7 @@ import {
   persistFulfillmentShipStationLabel,
   transitionShipStationPurchaseState,
   claimFulfillmentShipStationLabelPurchase,
+  requireShipStationQuote,
   transitionFulfillmentShipStationLabelPurchase,
 } from './labelStore.js';
 import { z } from 'zod';
@@ -19,10 +21,12 @@ import {
   listShipStationLabelsForShipment,
   shouldTransitionShipStationPurchaseState,
   ShipStationLabelProviderError,
+  type ShipStationLabelResult,
   voidShipStationLabel,
 } from '../../../../../shared/shipstationLabels.js';
 import {
   getShipStationRateById,
+  getShipStationShipmentById,
   shipStationMoneyMatches,
   ShipStationRatesProviderError,
 } from '../../../../../shared/shipstationRates.js';
@@ -41,6 +45,8 @@ import {
   supportedDropId,
   requireFulfillmentAccess,
   requireShipStationEnabled,
+  requireCurrentShipDate,
+  shipStationOriginDay,
   ShipStationProfileError,
   clientCancellationReason,
 } from './common.js';
@@ -83,9 +89,10 @@ const shipStationLabelVoidSchema = z.object({
 }).strict();
 
 type ReconciledShipStationLabel = {
-  active?: FulfillmentShipStationLabel;
+  blocking?: FulfillmentShipStationLabel;
   downloadUrl?: string;
   inactive?: FulfillmentShipStationLabel;
+  inactiveProviderCreatedAt?: number;
 };
 
 function regressesVoidedShipStationLabel(
@@ -95,6 +102,52 @@ function regressesVoidedShipStationLabel(
   return current?.status === 'voided' && current.labelId === next.labelId && next.status !== 'voided';
 }
 
+function hasNewErrorTracking(current: FulfillmentShipStationLabel | undefined, next: FulfillmentShipStationLabel): boolean {
+  return current?.status === 'error' && next.status === 'error' && current.labelId === next.labelId &&
+    !!next.trackingNumber && next.trackingNumber !== current.trackingNumber;
+}
+
+async function findShipStationLabel(
+  apiKey: string,
+  shipmentId: string,
+  common: CommerceWriteCommon,
+  voidedLabelIds: readonly string[],
+  current?: FulfillmentShipStationLabel,
+  currentProviderCreatedAt?: number,
+): Promise<{ discovered?: ShipStationLabelResult; currentProviderCreatedAt?: number }> {
+  const options = { fetch: common.providerFetch, signal: common.signal };
+  const labels = await listShipStationLabelsForShipment(apiKey, shipmentId, options);
+  let [latest] = labels;
+  let conflict: ShipStationLabelResult | undefined;
+  for (const candidate of labels) {
+    const { label } = candidate;
+    if (voidedLabelIds.includes(label.labelId) || regressesVoidedShipStationLabel(current, label)) continue;
+    if (current && hasNewErrorTracking(current, label)) {
+      conflict = { label: current.trackingNumber ? current : { ...current, ...label } };
+    }
+    if (!isActiveShipStationLabel(label)) continue;
+    if (!current && latest.label.status !== 'error') return { discovered: candidate };
+    if (current?.labelId === label.labelId) {
+      conflict = { label: current };
+      continue;
+    }
+    const verified = await getShipStationLabelById(apiKey, label.labelId, options);
+    if (verified.label.shipmentId !== shipmentId) {
+      throw new ProfileReadError('aborted', 409, 'The ShipStation shipment changed. Refresh the order and try again.');
+    }
+    if (isActiveShipStationLabel(verified.label)) return { discovered: verified };
+    if (candidate === latest) latest = verified;
+  }
+  const createdAt = currentProviderCreatedAt
+    ?? labels.find(({ label }) => label.labelId === current?.labelId)?.label.purchasedAt;
+  if (latest?.label.status !== 'error' || voidedLabelIds.includes(latest.label.labelId) ||
+    current?.labelId === latest.label.labelId ||
+    (latest.label.purchasedAt && createdAt && latest.label.purchasedAt < createdAt)) {
+    return { discovered: conflict, currentProviderCreatedAt: createdAt };
+  }
+  return { discovered: latest };
+}
+
 export async function reconcileFulfillmentShipStationLabel(args: {
   apiKey: string;
   common: CommerceWriteCommon;
@@ -102,59 +155,81 @@ export async function reconcileFulfillmentShipStationLabel(args: {
   dropId: string;
   expectedPurchaseRequestId?: string;
   expectedRateMutation?: ShipStationRateMutationExpectation;
+  inactiveProviderCreatedAt?: number;
   order: Record<string, unknown>;
   refreshInactiveStoredLabel: boolean;
   shipmentId: string;
   wallet: string;
 }): Promise<ReconciledShipStationLabel> {
-  const storedLabel = parseDeliveryOrderShipStation(args.order).label;
-  let inactive: FulfillmentShipStationLabel | undefined;
+  const { label: storedLabel, voidedLabelIds } = parseDeliveryOrderShipStation(args.order);
+  const options = { fetch: args.common.providerFetch, signal: args.common.signal };
+  const persist = (result: ShipStationLabelResult, previous?: FulfillmentShipStationLabel) =>
+    persistFulfillmentShipStationLabel({
+      common: args.common,
+      deliveryId: args.deliveryId,
+      dropId: args.dropId,
+      expectedCurrentLabel: previous ?? null,
+      ...(args.expectedPurchaseRequestId ? { expectedPurchaseRequestId: args.expectedPurchaseRequestId } : {}),
+      ...(args.expectedRateMutation ? { expectedRateMutation: args.expectedRateMutation } : {}),
+      ...(previous?.labelId === result.label.labelId ? { fallbackLabel: previous } : {}),
+      result,
+      wallet: args.wallet,
+    });
   try {
-    if (storedLabel?.labelId && (args.refreshInactiveStoredLabel || isActiveShipStationLabel(storedLabel))) {
-      const result = await getShipStationLabelById(args.apiKey, storedLabel.labelId, {
-        fetch: args.common.providerFetch,
-        signal: args.common.signal,
-      });
+    let result: ShipStationLabelResult | undefined;
+    let refreshed: FulfillmentShipStationLabel | undefined;
+    if (storedLabel && (args.refreshInactiveStoredLabel || isActiveShipStationLabel(storedLabel) ||
+      (storedLabel.status === 'error' && !args.expectedRateMutation))) {
+      try {
+        result = await getShipStationLabelById(args.apiKey, storedLabel.labelId, options);
+      } catch (error) {
+        if (storedLabel.status !== 'error' || !(error instanceof ShipStationLabelProviderError) ||
+          error.diagnostics?.status !== 404) throw error;
+        const { discovered } = await findShipStationLabel(
+          args.apiKey, args.shipmentId, args.common, voidedLabelIds, storedLabel,
+        );
+        if (!discovered || !isActiveShipStationLabel(discovered.label)) return { blocking: storedLabel };
+        result = discovered;
+      }
+      if (result.label.shipmentId !== args.shipmentId) {
+        throw new ProfileReadError('aborted', 409, 'The ShipStation shipment changed. Refresh the order and try again.');
+      }
+      if (!args.refreshInactiveStoredLabel && hasNewErrorTracking(storedLabel, result.label)) {
+        return { blocking: await persist(result, storedLabel) };
+      }
       if (regressesVoidedShipStationLabel(storedLabel, result.label)) {
-        inactive = storedLabel;
-      } else {
-        const label = await persistFulfillmentShipStationLabel({
-          common: args.common,
-          deliveryId: args.deliveryId,
-          dropId: args.dropId,
-          expectedCurrentLabel: storedLabel,
-          ...(args.expectedPurchaseRequestId ? { expectedPurchaseRequestId: args.expectedPurchaseRequestId } : {}),
-          ...(args.expectedRateMutation ? { expectedRateMutation: args.expectedRateMutation } : {}),
-          fallbackLabel: storedLabel,
-          result,
-          wallet: args.wallet,
-        });
-        if (isActiveShipStationLabel(label)) {
-          return { active: label, ...(result.downloadUrl ? { downloadUrl: result.downloadUrl } : {}) };
-        }
-        inactive = label;
+        result = undefined;
+      } else if (!isActiveShipStationLabel(result.label) &&
+        (args.refreshInactiveStoredLabel || storedLabel.status !== result.label.status)) {
+        refreshed = await persist(result, storedLabel);
       }
     }
-    const adopted = (await listShipStationLabelsForShipment(args.apiKey, args.shipmentId, {
-      fetch: args.common.providerFetch,
-      signal: args.common.signal,
-    })).find((candidate) => !regressesVoidedShipStationLabel(inactive ?? storedLabel, candidate.label));
-    if (adopted) {
-      const label = await persistFulfillmentShipStationLabel({
-        common: args.common,
-        deliveryId: args.deliveryId,
-        dropId: args.dropId,
-        expectedCurrentLabel: inactive ?? storedLabel ?? null,
-        ...(args.expectedPurchaseRequestId ? { expectedPurchaseRequestId: args.expectedPurchaseRequestId } : {}),
-        ...(args.expectedRateMutation ? { expectedRateMutation: args.expectedRateMutation } : {}),
-        result: adopted,
-        wallet: args.wallet,
-      });
-      return { active: label, ...(adopted.downloadUrl ? { downloadUrl: adopted.downloadUrl } : {}) };
+    let inactiveProviderCreatedAt: number | undefined;
+    if (!isActiveShipStationLabel(result?.label)) {
+      const { discovered, currentProviderCreatedAt } = await findShipStationLabel(
+        args.apiKey, args.shipmentId, args.common, voidedLabelIds, refreshed ?? storedLabel,
+        result?.label.purchasedAt ?? args.inactiveProviderCreatedAt,
+      );
+      inactiveProviderCreatedAt = currentProviderCreatedAt;
+      if (discovered) {
+        result = discovered;
+      } else if (storedLabel?.status === 'error' && result?.label.status === 'error' && !args.expectedPurchaseRequestId) {
+        const shipment = await getShipStationShipmentById(args.apiKey, args.shipmentId, options);
+        if (shipment.shipment_status === 'pending') return { inactive: refreshed ?? storedLabel, inactiveProviderCreatedAt };
+      }
     }
-    return { ...(inactive ? { inactive } : {}) };
+    if (!result) return { inactive: storedLabel, inactiveProviderCreatedAt };
+    const label = refreshed?.labelId === result.label.labelId && !hasNewErrorTracking(refreshed, result.label)
+      ? refreshed : await persist(result, refreshed ?? storedLabel);
+    if (label.status === 'voided') return { inactive: label, inactiveProviderCreatedAt };
+    return {
+      blocking: label,
+      ...(result.downloadUrl && label.labelId === result.label.labelId ? { downloadUrl: result.downloadUrl } : {}),
+    };
   } catch (error) {
-    if (error instanceof ShipStationLabelProviderError) throw profileErrorForShipStation(error);
+    if (error instanceof ShipStationLabelProviderError || error instanceof ShipStationRatesProviderError) {
+      throw profileErrorForShipStation(error);
+    }
     throw error;
   }
 }
@@ -175,6 +250,11 @@ async function getFulfillmentShipStationLabel(
   const order = initial.data;
   rejectIrlShipStationOrder(order);
   const shipmentId = requireShipStationShipmentId(order);
+  const { labelPurchase: purchase, label: storedLabel } = parseDeliveryOrderShipStation(order);
+  if (purchase.status === 'purchasing' && purchase.claimedAt !== undefined &&
+    common.nowMs - purchase.claimedAt < SHIPSTATION_CLAIM_TTL_MS) {
+    return { deliveryId: body.deliveryId, shipmentId, label: storedLabel, purchaseUnknown: true };
+  }
   const reconciled = await reconcileFulfillmentShipStationLabel({
     apiKey,
     common,
@@ -185,15 +265,14 @@ async function getFulfillmentShipStationLabel(
     shipmentId,
     wallet,
   });
-  if (reconciled.active) {
+  if (reconciled.blocking && isActiveShipStationLabel(reconciled.blocking)) {
     return {
       deliveryId: body.deliveryId,
       shipmentId,
-      label: reconciled.active,
+      label: reconciled.blocking,
       ...(reconciled.downloadUrl ? { labelDownloadUrl: reconciled.downloadUrl } : {}),
     };
   }
-  const purchase = parseDeliveryOrderShipStation(order).labelPurchase;
   const purchaseStatus = purchase.exactStatus ?? '';
   const purchaseRequestId = purchase.exactRequestId;
   const resolvedPurchase = purchaseStatus === 'purchasing'
@@ -206,10 +285,13 @@ async function getFulfillmentShipStationLabel(
         wallet,
       })
     : { purchaseUnknown: purchaseStatus === 'unknown' };
+  const label = resolvedPurchase.label ?? reconciled.blocking ?? reconciled.inactive;
   return {
     deliveryId: body.deliveryId,
     shipmentId,
-    ...(resolvedPurchase.label ? { label: resolvedPurchase.label } : reconciled.inactive ? { label: reconciled.inactive } : {}),
+    ...(label ? { label } : {}),
+    ...(!resolvedPurchase.purchaseUnknown && !resolvedPurchase.label && reconciled.inactive?.status === 'error'
+      ? { canRetryLabel: true } : {}),
     ...(resolvedPurchase.purchaseUnknown ? { purchaseUnknown: true } : {}),
   };
 }
@@ -466,11 +548,11 @@ async function recoverAmbiguousFulfillmentShipStationLabelPurchase(args: {
         shipmentId: args.shipmentId,
         wallet: args.wallet,
       });
-      if (recovered.active) {
+      if (recovered.blocking && isActiveShipStationLabel(recovered.blocking)) {
         return {
           deliveryId: args.body.deliveryId,
           shipmentId: args.shipmentId,
-          label: recovered.active,
+          label: recovered.blocking,
           ...(recovered.downloadUrl ? { labelDownloadUrl: recovered.downloadUrl } : {}),
           alreadyPurchased: false,
         };
@@ -522,6 +604,7 @@ async function purchaseFulfillmentShipStationLabel(
   wallet: string,
   common: ProfileWriteOperationContext,
   apiKey: string,
+  nowMs: () => number,
 ): Promise<PurchaseFulfillmentShipStationLabelResponse> {
   const dropId = supportedDropId(body.dropId);
   requireFulfillmentAccess(wallet, dropId);
@@ -546,13 +629,18 @@ async function purchaseFulfillmentShipStationLabel(
       shipmentId,
       wallet,
     });
-    if (reconciled.active) {
+    const station = parseDeliveryOrderShipStation(initial.data);
+    if (reconciled.blocking) {
+      const previous = station.labelPurchase.status;
+      if (reconciled.blocking.status === 'error' && (previous === 'unknown' || previous === 'purchasing')) {
+        throw new ProfileReadError('aborted', 409, 'A label purchase may already be in progress. Check purchase status before retrying.');
+      }
       return {
         deliveryId: body.deliveryId,
         shipmentId,
-        label: reconciled.active,
+        label: reconciled.blocking,
         ...(reconciled.downloadUrl ? { labelDownloadUrl: reconciled.downloadUrl } : {}),
-        alreadyPurchased: true,
+        alreadyPurchased: isActiveShipStationLabel(reconciled.blocking),
       };
     }
     const claim = await claimFulfillmentShipStationLabelPurchase({ body, common, dropId, shipmentId, wallet });
@@ -602,11 +690,16 @@ async function purchaseFulfillmentShipStationLabel(
     }
     let labelAppearedBeforePurchase: FulfillmentShipStationLabel | undefined;
     const resolution = await adoptOrPurchaseShipStationLabel(
-      async () => (await listShipStationLabelsForShipment(apiKey, shipmentId, {
-        fetch: common.providerFetch,
-        signal: common.signal,
-      }))[0] ?? null,
+      async () => (await findShipStationLabel(
+        apiKey, shipmentId, common, station.voidedLabelIds, reconciled.inactive, reconciled.inactiveProviderCreatedAt,
+      )).discovered ?? null,
       async () => {
+        const shipment = await getShipStationShipmentById(apiKey, shipmentId, {
+          fetch: common.providerFetch, signal: common.signal,
+        });
+        if (shipment.shipment_status !== 'pending') {
+          throw new ProfileReadError('failed-precondition', 409, 'The shipment is no longer pending. Check purchase status before retrying.');
+        }
         const current = await loadDeliveryOrderDocument(common, dropId, body.deliveryId);
         const currentShipstation = parseDeliveryOrderShipStation(current.data);
         if (currentShipstation.shipmentId !== shipmentId) {
@@ -624,6 +717,11 @@ async function purchaseFulfillmentShipStationLabel(
             signal: common.signal,
           });
         }
+        if (currentLabel?.status === 'error' && (
+          reconciled.inactive?.status !== 'error' || reconciled.inactive.labelId !== currentLabel.labelId
+        )) {
+          throw new ProfileReadError('aborted', 409, 'The ShipStation label changed. Check purchase status before retrying.');
+        }
         const currentPurchase = currentShipstation.labelPurchase;
         if (!shouldTransitionShipStationPurchaseState(currentPurchase.raw, body.requestId, false)) {
           throw new ProfileReadError(
@@ -632,6 +730,10 @@ async function purchaseFulfillmentShipStationLabel(
             'The ShipStation label purchase changed. Check its status again.',
           );
         }
+        const today = shipStationOriginDay(nowMs());
+        requireShipStationQuote(currentShipstation, body, today);
+        requireCurrentShipDate(today, shipment.ship_date);
+        requireCurrentShipDate(today, selectedRate.shipDate);
         purchaseAttempted = true;
         const result = await createShipStationLabelFromRate(apiKey, body.rateId, {
           fetch: common.providerFetch,
@@ -657,7 +759,8 @@ async function purchaseFulfillmentShipStationLabel(
         };
     const label = await persistFulfillmentShipStationLabel({
       common,
-      confirmedPurchase: !resolution.alreadyPurchased && labelAppearedBeforePurchase === undefined,
+      releasePurchaseClaim: purchaseAccepted || resolution.alreadyPurchased,
+      ...(resolution.alreadyPurchased ? { expectedCurrentLabel: reconciled.inactive ?? null } : {}),
       deliveryId: body.deliveryId,
       dropId,
       expectedPurchaseRequestId: body.requestId,
@@ -679,9 +782,9 @@ async function purchaseFulfillmentShipStationLabel(
       ...(label.labelId === resolution.result.label.labelId && resolution.result.downloadUrl
         ? { labelDownloadUrl: resolution.result.downloadUrl }
         : {}),
-      alreadyPurchased: resolution.alreadyPurchased
+      alreadyPurchased: isActiveShipStationLabel(label) && (resolution.alreadyPurchased
         || labelAppearedBeforePurchase !== undefined
-        || label.labelId !== resolution.result.label.labelId,
+        || label.labelId !== resolution.result.label.labelId),
     };
   } catch (error) {
     const failure = shipStationLabelPurchaseFailure(error);
@@ -775,9 +878,10 @@ export const shipStationLabelOperations = [
     schema: shipStationLabelPurchaseSchema,
     maxBytes: MAX_SHIPSTATION_LABEL_PURCHASE_REQUEST_BYTES,
     timeoutMs: SHIPSTATION_LABEL_PURCHASE_OPERATION_TIMEOUT_MS,
-    handler: (body, { wallet, common, env }) => purchaseFulfillmentShipStationLabel(
+    handler: (body, { wallet, common, env, dependencies }) => purchaseFulfillmentShipStationLabel(
       body, wallet, common,
       typeof env.SHIPSTATION_API_KEY === 'string' ? env.SHIPSTATION_API_KEY.trim() : '',
+      dependencies.nowMs,
     ),
   }),
   defineProfileWriteOperation({
