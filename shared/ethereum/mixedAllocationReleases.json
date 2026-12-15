@@ -126,5 +126,45 @@
         "pool": "quota-0"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-imago-v15-20261215",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "bdfc586e60e47c13499fc527639acc9f69f8bdf7a6db5f1ebec9162439945e26",
+    "predecessor": {
+      "catalogVersion": "111k-v14",
+      "manifestSha256": "9243ac7076f86d3ff44a3e70c491401b47bce1433f9dd0d00e47f8749bab7e45"
+    },
+    "target": {
+      "catalogVersion": "111k-v15",
+      "manifestSha256": "79c10bf3ad8e46df94e461fa5c359c410f18f03aeba4bfc0f8b31583f5315e42"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "df7855e395dba662aabb017dd521ee70223faec001801d30bffb601cfd8b70fd",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "imago",
+        "firstId": 77476,
+        "lastId": 77584,
+        "ownerCount": 111,
+        "pool": "quota-0"
+      },
+      {
+        "category": "animated",
+        "collectionBlock": "imago",
+        "firstId": 721,
+        "lastId": 722,
+        "ownerCount": 0,
+        "pool": "quota-0"
+      }
+    ]
   }
 ]

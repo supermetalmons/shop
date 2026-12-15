@@ -4,8 +4,8 @@ This runbook covers Mons deployment and maintenance. Share the standalone [VVV i
 
 ## Operator setup
 
-The `111k-v14` catalog for new deployments contains 30,157 eggs, 77,475 paintings,
-58 videos, 3,000 3D models, and 421 animated artworks. The importer fills the
+The `111k-v15` catalog for new deployments contains 30,046 eggs, 77,584 paintings,
+58 videos, 3,000 3D models, and 423 animated artworks. The importer fills the
 111,111-artwork supply from 76,700 available eggs after counting all non-egg
 artworks. The runtime supports the current catalog and explicitly retained ancestor
 catalogs. Unknown-catalog API requests return `409`, watchdog scans skip them, and
@@ -16,8 +16,9 @@ initialization require the current default catalog. Never rewrite an existing
 catalog identity; use the catalog expansion operation below for live pool changes.
 
 The media root is `https://cdn.lil.org/nft/111k/`. Eggs, paintings, 3D previews,
-and animated previews use PNGs. 3D models use GLBs; animated artworks use original
-MP4s; videos use MP4s with WEBP posters. Ratios are per asset, including videos.
+and animated previews use PNGs. 3D models use GLBs. Animated originals use MP4
+or GIF, and videos use MP4 with WebP posters. Resolve sparse animation IDs
+through the catalog. Ratios are per asset, including videos.
 Painting alts are variants, not additional allocation slots. The
 [catalog guide](../ethereum-metadata/reveal-assets/111k_devnet/README.md) documents
 the repeatable importer and source snapshot. Run `npm run check:ethereum-assets`
@@ -63,6 +64,15 @@ The contract owner can change `baseURI()`, but the registered reveal prefix is i
 Use `npm run ethereum:mixed-allocation` for new 111k releases. A signed claim by the current owner is the only way a revealed egg becomes artwork. Marking it ready publishes its ready status. Future artworks each consume one free, unreserved egg slot. Sales, reveals, owner claims and the 111,111-slot supply continue throughout activation.
 
 ### Define and rehearse a release
+
+Before inspection, compare the supplied export with the predecessor input.
+Preserve the export unchanged. If it omits previously cataloged
+`animated/{id}.gif` rows, carry them forward unchanged in the complete working
+input under `.operations/`. Include a row for each new GIF original after
+checking its aspect ratio and collection block against its PNG poster.
+Use that same working input for inspection and preparation. Verify
+[`animated/mid/{id}.mp4` previews](111k_web_assets.md) separately.
+Count each poster and its animation together as one artwork.
 
 1. Discover the active Sepolia storefront from the scoped configuration and registry. Mainnet requires explicit selection. Read `npm run ethereum-reveal-control -- status --deployment-id "$hatch_deployment"`. Check the chain, contract, base URI, deployment block, original registration catalog, effective catalog version and hash, registry revision and any pending operation. Resume matching work with its original journal.
 2. Use the complete updated `111k.json` and a policy JSON. Set `batchId`, `deploymentId`, `chainId`, `contractAddress`, `metadataBaseUri`, `deploymentBlock`, `originCatalogVersion` (the registry’s immutable `catalogVersion`), `predecessor` (the effective `catalogVersion` and `manifestSha256`), `targetVersion`, and `quotas`. Use a new catalog version for additions. An owner-only release drawing entirely from existing inventory uses the predecessor version and the corresponding complete source, including retained owner artworks.

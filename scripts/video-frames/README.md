@@ -30,8 +30,9 @@ Framed rendering remains the default.
 
 Both presets render by default. `--background white` is accepted for existing
 commands. Category-local 111k IDs download from `https://cdn.lil.org/nft/111k/`.
-Videos use `videos/{id}.mp4` and animated works use `animated/{id}.mp4`.
-The CDN catalog contains video IDs 1–58, animated IDs 1–421 and knife IDs 1–3000.
+Videos use `videos/{id}.mp4`. Animated works use `animated/{id}.mp4` for MP4
+originals and `animated/mid/{id}.mp4` for GIF originals. Animation IDs have
+gaps. The renderer checks IDs against the [current catalog](../ethereum-metadata/reveal-assets/111k_devnet/README.md).
 Their caches are `.cache/video-frames/sources/cdn-lil-111k/` and
 `.cache/video-frames/animated/sources/cdn-lil-111k/`, respectively. The CDN
 cache directories keep earlier WIP downloads from being reused.

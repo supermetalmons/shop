@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+from functools import cache
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -17,7 +18,7 @@ from media import CACHE, OUTPUT, ROOT, SOURCE_HASHES, prepare_sources, publish, 
 VARIANTS = ("08-soft-clear", "15-high-key")
 PRESETS = HERE / "presets"
 PRESET_FILES = ("plate.png", "mask-0.png", "screens.json", "outline.json", "frame.blend")
-LIMITS = {"videos": 58, "animated": 421, "3d": 3000}
+CATALOG = ROOT / "scripts/ethereum-metadata/reveal-assets/111k_devnet/manifest.json"
 SAMPLES = json.loads((HERE / "samples.json").read_text())
 SAMPLE_ORDER = [(category, str(i)) for category in ("videos", "3d") for i in SAMPLES["groups"][category]]
 
@@ -89,14 +90,22 @@ def snapshot_inputs(inputs, directory):
     return copies
 
 
+@cache
+def media_catalog():
+    categories = json.loads(CATALOG.read_text())["categories"]
+    return {key: categories[key] for key in ("videos", "animated", "3d")}
+
+
 def source_ids(collection, value, samples):
     if value is None:
         if samples:
             return SAMPLES["groups"][collection]
         return list(SOURCE_HASHES[collection]) if collection != "3d" else [1, 2, 3, 4]
     fields = value.split(",")
-    if any(not s.isascii() or not s.isdecimal() or not 1 <= int(s) <= LIMITS[collection] for s in fields):
-        raise ValueError(f"Expected {collection} IDs between 1 and {LIMITS[collection]}")
+    category = media_catalog()[collection]
+    allowed = category.get("assetIds", range(1, category["count"] + 1))
+    if any(not s.isascii() or not s.isdecimal() or int(s) not in allowed for s in fields):
+        raise ValueError(f"Expected {collection} IDs from the 111k catalog")
     ids = list(map(int, fields))
     if len(set(ids)) != len(ids):
         raise ValueError("Duplicate IDs in selection")
@@ -109,15 +118,20 @@ def prepare_media(collection, ids, inputs):
     if collection == "3d":
         from knife_sources import numbered_models
         return numbered_models(ids)
+    previews = set()
     if collection == "animated":
         manifest = HERE.parent / "animated-source-sha256.json"
         hashes = {int(i): digest for i, digest in json.loads(manifest.read_text()).items()}
         directory = CACHE / "animated/sources/cdn-lil-111k"
+        previews = set(ids).intersection(media_catalog()["animated"].get("gifAssetIds", ()))
     else:
         hashes = {**SOURCE_HASHES["videos"], **{int(i): h for i, h in SAMPLES["video_sha256"].items()}}
         directory = CACHE / "sources/cdn-lil-111k"
-    prepare_sources(directory, collection, {i: hashes.get(i) for i in ids}, "mp4")
-    return [directory / f"{i}.mp4" for i in ids]
+    if previews:
+        prepare_sources(directory / "mid", "animated/mid", dict.fromkeys(previews), "mp4")
+    if len(previews) < len(ids):
+        prepare_sources(directory, collection, {i: hashes.get(i) for i in ids if i not in previews}, "mp4")
+    return [(directory / "mid" if i in previews else directory) / f"{i}.mp4" for i in ids]
 
 
 def verify_presets(directory, variants):

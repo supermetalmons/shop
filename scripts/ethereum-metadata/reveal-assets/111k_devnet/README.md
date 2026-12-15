@@ -1,6 +1,6 @@
 # 111k reveal asset catalog
 
-[manifest.json](manifest.json) is the generated `111k-v14` reveal catalog for fresh
+[manifest.json](manifest.json) is the generated `111k-v15` reveal catalog for fresh
 deployments and explicit catalog expansion. [source.json](source.json) preserves the
 ordinary artwork dimensions from the supplied `111k.json`. Both import commands
 validate and exclude known relics and owner-supplement animations. The catalog uses the media root
@@ -12,15 +12,17 @@ for publication and registration.
 
 | Category | Allocated | Image | Animation/model | Ratio |
 | --- | ---: | --- | --- | --- |
-| Eggs | 30,157 | `eggs/{id}.png` | — | 1:1 |
-| Paintings | 77,475 | `paintings/{id}.png` | — | Per ID |
+| Eggs | 30,046 | `eggs/{id}.png` | — | 1:1 |
+| Paintings | 77,584 | `paintings/{id}.png` | — | Per ID |
 | 3D | 3,000 | `3d/{id}.png` | `3d/{id}.glb` | 1:1 preview |
-| Animated | 421 | `animated/{id}.png` | `animated/{id}.mp4` | Per ID, currently 466:503 |
+| Animated | 423 | `animated/{id}.png` | `animated/{id}.mp4` or `animated/{id}.gif` | 466:503 or 1:1 |
 | Videos | 58 | `videos/{id}.webp` | `videos/{id}.mp4` | Per ID |
 | **Artwork total** | **111,111** | | | |
 
-Category-local IDs are continuous integers beginning at 1. They are independent
-of onchain token IDs. A fresh deployment uses IDs 1–30,157 from the 76,700
+Category-local IDs are independent of onchain token IDs. Animation IDs skip
+the historical owner supplement. Resolve them through
+`categories.animated.assetIds`. The other primary categories use consecutive
+IDs starting at 1. A fresh deployment uses IDs 1–30,046 from the 76,700
 available egg PNGs. Each import recalculates
 the egg allocation as `111111 - nonEggArtworkCount` and rejects an insufficient
 egg inventory or more than 111,111 non-egg artworks.
@@ -29,8 +31,10 @@ Paintings 1–68,980 also have `paintings/alt/{id}.webp` variants. Later paintin
 have only the primary image. The variant paths
 and exact ratios are preserved separately; they do not add artworks or replace
 the PNG used by metadata. Video MP4/poster pairs also count as one artwork each.
-The source map intentionally omits 3D GLBs and animated MP4s; those companions
-follow the same category-local ID at the media paths above.
+3D models default to GLB and animated originals default to MP4. A matching
+`animated/{id}.gif` entry selects a GIF original for that poster. The
+[`animated/mid/{id}.mp4` preview](../../../docs/111k_web_assets.md) is a separate
+web asset. Each poster and its animation count as one artwork.
 
 Videos are not uniformly 16:9: 53 have that ratio, four use 427:240, and one uses
 54:31. Always render the stored per-asset ratio. Ratios describe media proportions,
@@ -51,10 +55,15 @@ The importer accepts a complete JSON object mapping relative media paths to
 Collection blocks must be nonempty strings and agree between primary/alternate
 paintings and video/poster pairs. Legacy pairs remain supported. Existing recorded
 block labels cannot change or disappear during catalog expansion.
-Run it from the shop repository:
+
+Retain the two *imago* GIF entries and all subsequent GIF entries in future
+inputs. If an export omits them, copy those rows from the previous catalog
+into the working input and keep the supplied export unchanged. Each GIF must
+match its PNG poster's aspect ratio and block. Include only one original
+animation format per poster. Run these commands from the shop repository.
 
 ```sh
-npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v15
+npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v16
 npm run ethereum:assets -- collection-blocks --source /path/to/updated/111k.json
 npm run check:ethereum-assets
 ```
@@ -92,8 +101,8 @@ npm run ethereum:assets -- import --check
 Check mode regenerates in memory and compares the source, manifest, compact
 shared descriptor, and five reference JSONs without writing files. The API and
 frontend check commands include this verification. Imports validate supported
-paths, positive safe-integer dimensions, contiguous primary IDs, valid alternative IDs,
-video/poster pairs, and supply before writing generated outputs.
+paths, positive safe-integer dimensions, primary IDs with the historical
+animation gaps, alternate IDs, media pairs and supply before writing outputs.
 
 ## Collection blocks in reveal responses
 
@@ -136,7 +145,7 @@ pending recovery without changing files.
 
 ## Manifest and metadata references
 
-Storage format version 2 is distinct from the `111k-v14` catalog revision.
+Storage format version 2 is distinct from the `111k-v15` catalog revision.
 `source.sha256` hashes the exact source bytes. `importSettings` records the
 available egg inventory and square egg ratio. The compact shared descriptor
 pins the catalog version and SHA-256 of `JSON.stringify(manifest)`; browser
@@ -145,9 +154,11 @@ code imports that descriptor without importing the full dimensions catalog.
 Each category records its count and primary `pathTemplate`. Receipts use a
 fixed `placeholder.png` path shared by every receipt ID. Moving media also
 records an `imagePathTemplate`. A category may override the global `baseUrl`. Ratios use either `aspectRatio: [width, height]` or
-a reduced, sorted `aspectRatioPalette` with `aspectRatioIndexById`. Index
-`id - 1` selects that asset's palette entry. Painting alternatives have their
-own ratio data under `variants.alt`. Complete alternative coverage retains the
+a reduced, sorted `aspectRatioPalette` with `aspectRatioIndexById`. For a category
+with `assetIds`, use the asset's zero-based position in that list as the index.
+Otherwise use `id - 1`. The `gifAssetIds` list holds actual animation IDs.
+Painting alternatives store their ratios under `variants.alt`.
+Complete alternative coverage retains the
 original representation. Partial coverage adds a sorted, unique `assetIds` list;
 its ratio indexes correspond to positions in that list. IDs must reference primary
 paintings. With no alternatives, `variants` is omitted. Existing v2 manifests and
@@ -171,7 +182,7 @@ is preserved. Other artwork categories retain the baseline name and description.
 
 Before publishing a new release, verify public GET/HEAD responses, media content
 types, and anonymous cross-origin access for first and last allocated assets in
-each category, including PNG posters and GLB/MP4 companions. Check egg inventory
+each category, including PNG posters and GLB, MP4 and GIF companions. Check egg inventory
 boundaries as well. The v4 preparation checked representative public media paths
 and confirmed that eggs 1 and 76,700 are 1024 × 1024 PNGs. The v5 media update
 uses a 1448 × 1086 crate WEBP, 1536 × 1024 warehouse WEBP, and 932 × 1006
@@ -192,7 +203,10 @@ The [v14 mainnet release](../../../../releases/111k-catalog-v14/README.md) adds
 456 paintings credited to `parker ito` at 1055 × 1408 pixels each. Its allocation
 policy reserves 228 paintings for signed holder claims and replaces 228 free,
 unreserved egg slots with the remaining paintings for future reveals.
-Existing deployments retain access to catalogs v5 through v13 until their own catalog updates activate.
+The [v15 mainnet release](../../../../releases/111k-catalog-v15/README.md)
+adds 109 paintings and two square GIFs from *imago*, credited to `「Patrician」`.
+The policy reserves all 111 works for signed holder claims.
+Existing deployments retain access to catalogs v5 through v14 until their own catalog updates activate.
 
 Generate and validate the complete 344,984-object baseline revision, then follow
 the reveal runbook for fresh-prefix publication, verification, contract

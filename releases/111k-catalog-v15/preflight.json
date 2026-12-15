@@ -1,0 +1,72 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-imago-v15-20261215",
+  "catalog": {
+    "predecessor": {
+      "catalogVersion": "111k-v14",
+      "manifestSha256": "9243ac7076f86d3ff44a3e70c491401b47bce1433f9dd0d00e47f8749bab7e45"
+    },
+    "target": {
+      "catalogVersion": "111k-v15",
+      "manifestSha256": "79c10bf3ad8e46df94e461fa5c359c410f18f03aeba4bfc0f8b31583f5315e42"
+    }
+  },
+  "suppliedInputSha256": "179de56570e9a281e9cbf01161edd5e2e6004609cbc93a78ff8037da734c377d",
+  "sourceSha256": "bdfc586e60e47c13499fc527639acc9f69f8bdf7a6db5f1ebec9162439945e26",
+  "definitionSha256": "9f0982760549b6b7c8ca05384e4856254053010d93ca99db386ce301011b13ab",
+  "artistMappingSha256": "40eba1b12f56e1f2bf69528e58be7ebc336d0c1c3d17a06dbe13ff79f66c6265",
+  "additions": {
+    "collectionBlock": "imago",
+    "artist": "「Patrician」",
+    "paintings": 109,
+    "animated": 2,
+    "gifCompanionRows": 2,
+    "changedSourceRows": 0,
+    "removedSourceRows": 0,
+    "previousSourceRows": 150309,
+    "suppliedRows": 150420,
+    "releaseRows": 150422
+  },
+  "policy": {
+    "preassigned": 111,
+    "ordinary": 0,
+    "future": 0
+  },
+  "promotionMedia": {
+    "checkedUtc": "2026-12-15T16:41:01.034Z",
+    "mediaObjects": 113,
+    "traitSources": 111
+  },
+  "mediaChecks": {
+    "matchedPngs": 111,
+    "matchedGifs": 2,
+    "traitMatches": 111,
+    "sourceCredits": 0,
+    "headChecks": 4,
+    "webpByVariant": {
+      "mid": 111,
+      "thumbs": 111,
+      "thumbs/260": 111,
+      "thumbs/140": 111
+    },
+    "midMp4": 2,
+    "origins": [
+      "https://mons.shop",
+      "https://vvv.so",
+      "https://www.vvv.so"
+    ],
+    "range": "bytes=0-32",
+    "failures": 0,
+    "checkedUtc": "2026-12-15T16:41:34.970Z"
+  },
+  "rehearsal": {
+    "runtime": "local Miniflare with SQLite, D1, R2 and simulated chain and traits",
+    "ready": 111,
+    "published": 111,
+    "future": 0,
+    "supply": 111111,
+    "verificationPasses": 2
+  },
+  "focusedTestsPassed": 140
+}

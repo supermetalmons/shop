@@ -6,6 +6,7 @@ import currentDescriptor from '../../../../shared/ethereum/revealCatalog.json';
 import { REVEAL_ASSET_FAMILIES, revealCatalogAssetId, type RevealAssetCategory } from '../../../../shared/ethereum/revealAssetCatalog.ts';
 import source from '../../../../scripts/ethereum-metadata/reveal-assets/111k_devnet/collection-blocks.json';
 import { getRevealCatalog, getRevealCatalogDescriptor } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
+import { revealCatalogAdditions } from '../../../../shared/ethereum/revealCatalogUpdate.ts';
 import { lookupRevealCollectionBlock, selectRevealCollectionBlocks, validateRevealCollectionBlocks } from '../../../../shared/ethereum/revealCollectionBlocks.ts';
 import type { EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.ts';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
@@ -91,6 +92,29 @@ test('both ends of the Simple Gan block credit parker ito through mainnet reveal
     assert.deepEqual(value.artwork.attributes?.slice(0, 2), [block, { trait_type: 'artist', value: 'parker ito' }]);
     const enriched = applyRevealAttributePayload(value.metadataJson, payload, true);
     assert.deepEqual(JSON.parse(enriched.metadataJson).attributes, value.artwork.attributes);
+  }
+});
+
+test('imago paintings and both GIFs credit 「Patrician」 through mainnet reveal, hatch and enrichment', () => {
+  const catalog = getRevealCatalog('111k-v15')!;
+  const additions = revealCatalogAdditions(getRevealCatalog('111k-v14')!, catalog);
+  assert.equal(additions.length, 111);
+  assert.equal(additions.filter(asset => asset.category === 'painting').length, 109);
+  assert.equal(additions.filter(asset => asset.category === 'animated').length, 2);
+  const block = { trait_type: 'collection block', value: 'imago' };
+  const sourceTrait = { trait_type: 'source', value: 'preserved' };
+  const payload = JSON.stringify([block, { trait_type: 'artist', value: 'source artist' }, sourceTrait]);
+  for (const { category, assetId } of additions) for (const ownerHatching of [false, true]) {
+    const value = buildNewRevealedArtwork({ templateJson, tokenId: '42', crateTokenId: '111112', observation,
+      catalog, category, assetId, ownerHatching, deployment: { chainId: 1, dropId: '111k' } });
+    const attributes = [block, { trait_type: 'artist', value: '「Patrician」' },
+      { trait_type: 'series', value: '111K' }, { trait_type: 'type', value: category }];
+    const animationUrl = category === 'animated' ? `${catalog.baseUrl}animated/${assetId}.gif` : undefined;
+    assert.deepEqual(value.artwork.attributes, attributes);
+    assert.equal(value.artwork.animation_url, animationUrl);
+    const enriched = JSON.parse(applyRevealAttributePayload(value.metadataJson, payload, true).metadataJson);
+    assert.deepEqual(enriched.attributes, [...attributes, sourceTrait]);
+    assert.equal(enriched.animation_url, animationUrl);
   }
 });
 

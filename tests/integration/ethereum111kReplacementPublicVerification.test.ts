@@ -38,6 +38,22 @@ test('public replacement proof checks matching CDN JSON and media with at most f
   assert(calls.some(call => call.url.endsWith('.glb')));
 });
 
+test('GIF animation URLs require image/gif on the public CDN', async () => {
+  const base = 'https://cdn.lil.org/nft/111k/animated/999999';
+  const body = metadata(1, { image: `${base}.png`, animation_url: `${base}.gif` });
+  const verify = (type: string) => verify111kReplacementPublicSamples(scope, { '1.json': sha256(body) }, {
+    fetch: async (input, init) => {
+      if (init?.method === 'GET') return new Response(body, { headers: jsonHeaders });
+      const headers = mediaHeaders(String(input));
+      if (String(input).endsWith('.gif')) headers['Content-Type'] = type;
+      return new Response(null, { headers });
+    },
+  });
+  await verify('image/gif');
+  await assert.rejects(verify('image/png'), /invalid headers/);
+  await assert.rejects(verify('video/mp4'), /invalid headers/);
+});
+
 test('matching shared media is checked once per verification', async () => {
   const body = metadata(1), calls: string[] = [];
   await verify111kReplacementPublicSamples(scope, { '1.json': sha256(body), '2.json': sha256(body) }, {

@@ -116,7 +116,7 @@ Each artwork has this shape (illustrative values):
 - `category`: `egg`, `painting`, `video`, `3d`, or `animated`.
 - `collectionBlock`: the artwork's collection-block name as a string, preserving spelling and case. Both endpoints return it immediately, without waiting for metadata enrichment. It is `null` for unhatched eggs or when collection-block information is unavailable.
 - `image`: the artwork image, video or animated poster, or square 3D preview.
-- `animation_url`: present for videos and animated artworks (MP4), and 3D models (GLB). Choose the renderer from `category`; a GLB URL is not a video source. Eggs and paintings have no `animation_url`.
+- `animation_url` points to an MP4 for videos, an MP4 or GIF for animated artworks, and a GLB for 3D models. Eggs and paintings have no `animation_url`.
 - `aspectRatio`: proportions, **not pixel dimensions**. Use CSS `aspect-ratio: width / height`.
 - Optional `description` and `attributes`; each attribute has `trait_type` and a string or number `value`.
 - `observation`: the first transaction/block that authorized reveal; it does not prove ownership or finality.
@@ -153,18 +153,18 @@ For an animated artwork, the media fields are:
 }
 ```
 
-Animated artworks use MP4 playback with a PNG poster and a distinct `animated`
-category and type trait. IDs 1–421 currently have a 932 × 1006
-frame, represented by the reduced ratio 466:503. Always use the returned
-`aspectRatio`: animated artworks, paintings, and videos support per-asset ratios, and
-future assets may differ. The fragment has the same surrounding artwork fields
-as the complete example above.
+Animated artworks have a PNG poster and the `animated` category and type trait.
+Use the returned `animation_url` to display a GIF as an image or play an MP4
+as video. The two square *imago* animations have GIF originals and separate
+[`animated/mid/{id}.mp4` previews](111k_web_assets.md). Animation IDs have gaps.
+Read the media ID from the poster URL when deriving preview paths.
 
-The `111k-v14` catalog for fresh deployments contains 30,157 eggs, 77,475 paintings,
-58 videos, 3,000 3D models, and 421 animated artworks for a total of 111,111. The token-ID range
-and request limits are unchanged. Painting alts and video posters are variants
-of those artworks, not extra tokens. Videos include 16:9, 427:240, and 54:31
-ratios; use the returned ratio instead of assuming a fixed widescreen frame.
+The `111k-v15` catalog for fresh deployments contains 30,046 eggs, 77,584 paintings,
+58 videos, 3,000 3D models and 423 animated artworks for a total of 111,111.
+The token-ID range and request limits are unchanged. Each animation or video
+counts once across all its media files. Painting alts are optional views.
+Use the returned `aspectRatio` for every asset. Animations include 466:503
+and 1:1 frames, and videos include 16:9, 427:240 and 54:31 frames.
 
 New assignments use a soft cap of six eggs per crate, including the final
 31-artwork crate. Once the current allocation reaches six eggs, additional

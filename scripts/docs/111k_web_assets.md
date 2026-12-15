@@ -1,8 +1,9 @@
 # 111K Web Assets
 
 The `image` URL in revealed 111K NFT metadata identifies the artwork's original
-image and lets an application construct its published web images, alternate
-views and playable media. All artwork assets below use the base URL
+image and lets an application construct its published web images and alternate
+views. Read `animation_url` for the original moving media or model.
+All artwork assets below use the base URL
 `https://cdn.lil.org/nft/111k/`.
 
 ## Derive paths from metadata
@@ -14,9 +15,9 @@ It is local to the family and independent of the NFT token ID, metadata
 filename and `name` field. IDs are positive decimal integers without leading
 zeroes.
 
-Use the original image path as the starting point. Videos use a `.webp` image;
-the other four families use `.png`. The family directory determines which
-companions are available.
+Videos use a `.webp` image and the other four families use `.png`.
+Animation IDs can have gaps. Use the filename stem from the returned image
+even when the number exceeds the catalog's animation count.
 
 ## Published assets
 
@@ -28,7 +29,7 @@ relative to the corresponding family directory.
 | Eggs | `eggs/{id}.png` | None | `{id}.webp` |
 | Paintings | `paintings/{id}.png` | All four | `alt/{id}.webp`, when available |
 | 3D | `3d/{id}.png` | All four | `{id}.glb` |
-| Animated | `animated/{id}.png` | All four | `{id}.mp4`, `mid/{id}.mp4` |
+| Animated | `animated/{id}.png` | All four | `{id}.mp4` or `{id}.gif`, plus `mid/{id}.mp4` |
 | Videos | `videos/{id}.webp` | All four | `{id}.mp4` |
 
 For paintings, 3D, animated works and videos, insert the following directories
@@ -56,11 +57,11 @@ the primary image when it is unavailable. Existing alternative views have their
 own dimensions and may contain transparency. Read their intrinsic dimensions
 when displaying them; the original image's aspect ratio need not match.
 
-Animated works have both `mid/{id}.webp` and `mid/{id}.mp4`: the former is a
-static preview and the latter is a supplied video. The mid video may have the
-same dimensions as the original MP4; it has no fixed resolution cap. Videos
-have only the root MP4, and 3D works have the root GLB model. Use
-`metadata.animation_url` as the authoritative playable media URL when supplied.
+For animated works, `mid/{id}.webp` is a static preview and `mid/{id}.mp4` is
+a video preview with no fixed resolution cap. Use `metadata.animation_url`
+to select the original. Display a GIF as an image and play an MP4 as video.
+The *imago* GIFs have MP4 previews only under `mid/`. Videos have only
+the root MP4, and 3D works have the root GLB model.
 
 For unrevealed artwork, receipts, crates, warehouses, relics and other image
 paths outside the table, retain the supplied `metadata.image`. Their URLs do
@@ -133,14 +134,14 @@ model: https://cdn.lil.org/nft/111k/3d/1.glb
 
 ## JavaScript helper
 
-Pass the original `metadata.image` string to this function. It accepts the
-exact canonical image paths in the table and returns only the applicable URL
-fields. Other inputs return just `original`, unchanged. It constructs candidate
-URLs without network requests or checking whether an asset ID or painting
-alternative exists.
+Pass `metadata.image` and `metadata.animation_url` to this function. For animated
+works it returns `gif` or `video` only when the supplied original URL matches
+the poster's asset ID. It can derive `midVideo` from the poster alone. The
+helper builds candidate URLs without checking whether they exist. Image paths
+outside the table return just `original`, unchanged.
 
 ```js
-function derive111kAssets(image) {
+function derive111kAssets(image, animationUrl) {
   const assets = { original: image };
   if (typeof image !== 'string') return assets;
 
@@ -169,10 +170,12 @@ function derive111kAssets(image) {
 
   if (family === 'paintings') assets.alt = `${root}alt/${id}.webp`;
   if (family === '3d') assets.model = `${root}${id}.glb`;
-  if (family === 'videos' || family === 'animated') {
-    assets.video = `${root}${id}.mp4`;
+  if (family === 'videos') assets.video = `${root}${id}.mp4`;
+  if (family === 'animated') {
+    if (animationUrl === `${root}${id}.gif`) assets.gif = animationUrl;
+    if (animationUrl === `${root}${id}.mp4`) assets.video = animationUrl;
+    assets.midVideo = `${root}mid/${id}.mp4`;
   }
-  if (family === 'animated') assets.midVideo = `${root}mid/${id}.mp4`;
 
   return assets;
 }
@@ -182,6 +185,6 @@ Select the 260px variant when available, falling back to the egg WebP or the
 original image:
 
 ```js
-const assets = derive111kAssets(metadata.image);
+const assets = derive111kAssets(metadata.image, metadata.animation_url);
 const preview = assets.thumbnails?.[260] ?? assets.webp ?? assets.original;
 ```

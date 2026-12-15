@@ -38,7 +38,7 @@ function mediaUrl(value: unknown, kind: Media['kind'], roots: URL[]): Media {
   const url = new URL(value);
   if (url.href !== value || url.username || url.password || url.port || url.search || url.hash
     || !roots.some(root => root.origin === url.origin && url.pathname.startsWith(root.pathname))
-    || !(kind === 'image' ? /\.(?:png|webp|jpe?g|gif|avif|svg)$/i : /\.(?:mp4|glb)$/i).test(url.pathname)) {
+    || !(kind === 'image' ? /\.(?:png|webp|jpe?g|gif|avif|svg)$/i : /\.(?:mp4|gif|glb)$/i).test(url.pathname)) {
     throw new Error('Replacement metadata media must use the current approved HTTPS catalog or template roots.');
   }
   return { url: url.href, kind };
@@ -146,6 +146,7 @@ export async function read111kReplacementPublicSamples(scope: Scope, expected: R
     try {
       const type = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() ?? '';
       const validType = item.kind === 'image' ? type.startsWith('image/')
+        : /\.gif$/i.test(item.url) ? type === 'image/gif'
         : item.url.endsWith('.glb') ? ['model/gltf-binary', 'application/octet-stream'].includes(type) : type === 'video/mp4';
       const length = response.headers.get('content-length');
       if (!validType || length !== null && (!/^\d+$/.test(length) || Number(length) <= 0)) throw new Error(`Public replacement media is unavailable or has invalid headers: ${item.url}`);
