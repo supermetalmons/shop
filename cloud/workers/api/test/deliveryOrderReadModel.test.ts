@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { fulfillmentOrderFromRecord } from '../../../../shared/fulfillmentReadModel.ts';
 import type { CommerceDocumentData, CommerceJsonValue } from '../src/commerceRepositoryTypes.ts';
 import {
   parseDeliveryAddressSnapshot,
@@ -217,6 +218,32 @@ test('ShipStation fields reuse stored-label, package, and rate-quote validation'
   }
 });
 
+test('staff summaries and shipping operations agree on stored label costs and purchase times', () => {
+  const options = { dropId: 'card_nft_2', canViewSensitiveAddress: false, decryptAddress: () => null };
+  const label = { labelId: 'label-1', shipmentId: 'shipment-1', status: 'completed' };
+  function checkLabel(fields: Record<string, unknown>, expected: Record<string, unknown>) {
+    const order = { shipstation: { label: { ...label, ...fields } } };
+    assert.deepEqual(fulfillmentOrderFromRecord('1', order, options)?.shipstationLabel, { ...label, ...expected });
+    assert.deepEqual(parseDeliveryOrderShipStation(order).label, { ...label, ...expected });
+  }
+  for (const amount of [undefined, null, '', '  ']) {
+    checkLabel({ totalCost: { currency: 'usd', amount } }, {});
+  }
+  for (const purchasedAt of [0, -1, true, ['123'], { toString: null, valueOf: null }]) {
+    checkLabel({ purchasedAt }, {});
+  }
+  checkLabel({
+    shipmentCost: { currency: ' USD ', amount: '12.345' },
+    insuranceCost: { currency: 'usd', amount: null },
+    totalCost: { currency: 'usd', amount: 0 },
+    purchasedAt: '123',
+  }, {
+    shipmentCost: { currency: 'usd', amount: 12.35 },
+    totalCost: { currency: 'usd', amount: 0 },
+    purchasedAt: 123,
+  });
+});
+
 test('missing and malformed ShipStation sections supply optional defaults without rejecting the order', () => {
   for (const shipstation of [undefined, null, [], 'legacy', 12]) {
     const state = parseDeliveryOrderShipStation({ shipstation });
@@ -253,7 +280,7 @@ test('unrelated reads do not evaluate malformed optional ShipStation numbers or 
       packageCount: { toString: null, valueOf: null },
       label: {
         labelId: 'label-1', shipmentId: 'shipment-1', status: 'completed',
-        purchasedAt: { toString: null, valueOf: null },
+        get purchasedAt(): never { throw new TypeError('Unexpected label read'); },
       },
     },
   };
@@ -264,7 +291,7 @@ test('unrelated reads do not evaluate malformed optional ShipStation numbers or 
   assert.equal(state.shipmentId, 'shipment-1');
   assert.equal(state.labelPurchase.status, undefined);
   assert.throws(() => state.packageCount, TypeError);
-  assert.throws(() => state.label, TypeError);
+  assert.throws(() => state.label, /Unexpected label read/);
 });
 
 test('parsers preserve source records and unknown fields, and fresh reads reflect updated data', () => {

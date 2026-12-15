@@ -3,8 +3,6 @@ import type {
   FulfillmentOrderAddress,
   FulfillmentOrderBox,
   FulfillmentOrderCardClaim,
-  FulfillmentShipStationLabel,
-  ShipStationMoney,
   StripeCheckoutManualReviewAddress,
   StripeCheckoutManualReviewSummary,
 } from './contracts.ts';
@@ -16,6 +14,7 @@ import {
   STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE,
 } from './fulfillmentSources.ts';
 import { normalizeOptionalFulfillmentTrackingCode } from './fulfillmentTracking.ts';
+import { storedFulfillmentShipStationLabel } from './shipstationLabels.ts';
 import { parseShipStationPackage } from './shipstationPackage.ts';
 import { normalizeStripeCheckoutIdentity } from './checkoutIdentity.ts';
 import { normalizeStripeReceiptClaimCode } from './stripeReceiptClaims.ts';
@@ -42,50 +41,6 @@ function optionalMillis(value: unknown): number | undefined {
 function positiveInteger(value: unknown): number | null {
   const parsed = Math.floor(Number(value));
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
-function storedMoney(value: unknown): ShipStationMoney | undefined {
-  const raw = record(value);
-  if (!raw) return undefined;
-  const currency = optionalString(raw.currency)?.toLowerCase() || '';
-  const amount = Number(raw.amount);
-  return /^[a-z]{3}$/.test(currency) && Number.isFinite(amount) && amount >= 0
-    ? { currency, amount }
-    : undefined;
-}
-
-function storedLabel(value: unknown): FulfillmentShipStationLabel | undefined {
-  const raw = record(value);
-  if (!raw) return undefined;
-  const labelId = optionalString(raw.labelId);
-  const shipmentId = optionalString(raw.shipmentId);
-  const status = raw.status;
-  if (
-    !labelId ||
-    !shipmentId ||
-    (status !== 'processing' && status !== 'completed' && status !== 'error' && status !== 'voided')
-  ) return undefined;
-  const shipmentCost = storedMoney(raw.shipmentCost);
-  const insuranceCost = storedMoney(raw.insuranceCost);
-  const totalCost = storedMoney(raw.totalCost);
-  const purchasedAt = optionalMillis(raw.purchasedAt);
-  return {
-    labelId,
-    shipmentId,
-    status,
-    ...(optionalString(raw.rateId) ? { rateId: optionalString(raw.rateId) } : {}),
-    ...(optionalString(raw.trackingNumber) ? { trackingNumber: optionalString(raw.trackingNumber) } : {}),
-    ...(optionalString(raw.carrierId) ? { carrierId: optionalString(raw.carrierId) } : {}),
-    ...(optionalString(raw.carrierCode) ? { carrierCode: optionalString(raw.carrierCode) } : {}),
-    ...(optionalString(raw.carrierName) ? { carrierName: optionalString(raw.carrierName) } : {}),
-    ...(optionalString(raw.serviceCode) ? { serviceCode: optionalString(raw.serviceCode) } : {}),
-    ...(optionalString(raw.serviceName) ? { serviceName: optionalString(raw.serviceName) } : {}),
-    ...(shipmentCost ? { shipmentCost } : {}),
-    ...(insuranceCost ? { insuranceCost } : {}),
-    ...(totalCost ? { totalCost } : {}),
-    ...(purchasedAt !== undefined ? { purchasedAt } : {}),
-    ...(optionalString(raw.purchasedBy) ? { purchasedBy: optionalString(raw.purchasedBy) } : {}),
-  };
 }
 
 type ReceiptClaimSummary = { code?: string; status?: string };
@@ -254,7 +209,7 @@ export function fulfillmentOrderFromRecord(
     }
   }
 
-  const shipstationLabel = storedLabel(shipstation.label);
+  const shipstationLabel = storedFulfillmentShipStationLabel(shipstation.label);
   const buyerOrderShippedEmailState = order.buyerOrderShippedEmailState === 'pending' ||
     order.buyerOrderShippedEmailState === 'queued'
     ? order.buyerOrderShippedEmailState

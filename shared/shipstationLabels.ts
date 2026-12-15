@@ -151,7 +151,8 @@ export function storedFulfillmentShipStationLabel(value: unknown): FulfillmentSh
   const shipmentCost = shipStationMoney(raw.shipmentCost);
   const insuranceCost = shipStationMoney(raw.insuranceCost);
   const totalCost = shipStationMoney(raw.totalCost);
-  const purchasedAt = finiteNumber(raw.purchasedAt);
+  const timestamp = raw.purchasedAt;
+  const purchasedAt = typeof timestamp === 'number' || typeof timestamp === 'string' ? finiteNumber(timestamp) : null;
   return {
     labelId,
     shipmentId,
@@ -166,7 +167,7 @@ export function storedFulfillmentShipStationLabel(value: unknown): FulfillmentSh
     ...(shipmentCost ? { shipmentCost } : {}),
     ...(insuranceCost ? { insuranceCost } : {}),
     ...(totalCost ? { totalCost } : {}),
-    ...(purchasedAt && purchasedAt > 0 ? { purchasedAt } : {}),
+    ...(purchasedAt !== null && purchasedAt > 0 ? { purchasedAt } : {}),
     ...(optionalString(raw.purchasedBy) ? { purchasedBy: optionalString(raw.purchasedBy) } : {}),
   };
 }

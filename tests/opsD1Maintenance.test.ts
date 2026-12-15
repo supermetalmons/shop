@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { unstable_splitSqlQuery } from 'wrangler';
+import { OPS_EXPIRY_CLEANUP_STATEMENTS, type OpsExpiryCleanupKey } from '../shared/opsExpiryCleanupSql.ts';
 import { createD1MaintenanceRunner } from '../scripts/shared/d1MaintenanceRunner.ts';
 import {
   assertOpsD1Integrity,
@@ -106,30 +107,9 @@ function controlRow(overrides: Record<string, unknown> = {}) {
 function expiryCleanupQueryPlans(
   db: DatabaseSync,
 ): OpsD1IntegrityInput['expiryCleanupQueryPlans'] {
-  return {
-    passkeySessions: queryRows(db, OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.passkeySessions.sql),
-    passkeyChallenges: queryRows(db, OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.passkeyChallenges.sql),
-    passkeyTransfers: queryRows(db, OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.passkeyTransfers.sql),
-    dmxGuestSessions: queryRows(db, OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.dmxGuestSessions.sql),
-    anonymousAuthSessions: queryRows(
-      db,
-      OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.anonymousAuthSessions.sql,
-    ),
-    miNoteAuthSessions: queryRows(db, OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.miNoteAuthSessions.sql),
-    miNoteAuthChallenges: queryRows(db, OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.miNoteAuthChallenges.sql),
-    staffAuthSessions: queryRows(
-      db,
-      OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.staffAuthSessions.sql,
-    ),
-    staffAuthChallenges: queryRows(
-      db,
-      OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.staffAuthChallenges.sql,
-    ),
-    rateLimitBuckets: queryRows(
-      db,
-      OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.rateLimitBuckets.sql,
-    ),
-  };
+  return Object.fromEntries(Object.entries(OPS_EXPIRY_CLEANUP_STATEMENTS).map(([key, { sql, limit }]) => [
+    key, db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(0, limit),
+  ])) as OpsD1IntegrityInput['expiryCleanupQueryPlans'];
 }
 
 function integrityInput(
@@ -209,7 +189,11 @@ test('Ops integrity reads all checks in one command without changing the report'
       calls += 1;
       assert.equal(args.includes('--file'), false);
       const statements = unstable_splitSqlQuery(String(options.input));
-      assert.equal(statements.length, 37);
+      const expectedPlans = Object.values(OPS_EXPIRY_CLEANUP_STATEMENTS).map(({ sql, limit }) =>
+        `EXPLAIN QUERY PLAN ${sql.replace('?', '0').replace('?', String(limit))}`);
+      const otherChecks = Object.keys(expected).filter((key) => key !== 'expiryCleanupQueryPlans');
+      assert.deepEqual(statements.filter((sql) => sql.startsWith('EXPLAIN')).sort(), expectedPlans.sort());
+      assert.equal(statements.length, otherChecks.length + expectedPlans.length);
       return JSON.stringify(statements.map((sql) => ({ success: true, results: queryRows(db, sql) })));
     });
     assert.deepEqual(readRemoteOpsD1Integrity(runner.queryBatch), assertOpsD1Integrity(expected));
@@ -344,10 +328,10 @@ test('expiry cleanup scans use covering indexes without temporary sorting', () =
   const db = database();
   try {
     const plans = expiryCleanupQueryPlans(db);
-    for (const key of Object.keys(OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS) as Array<
-      keyof typeof OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS
-    >) {
-      const { indexName } = OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS[key];
+    const keys = Object.keys(OPS_EXPIRY_CLEANUP_STATEMENTS) as OpsExpiryCleanupKey[];
+    assert.deepEqual(Object.keys(OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS).sort(), keys.sort());
+    for (const key of keys) {
+      const { indexName } = OPS_EXPIRY_CLEANUP_STATEMENTS[key];
       const plan = plans[key];
       assert.match(
         OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS[key].sql,
@@ -478,12 +462,12 @@ test('Ops integrity rejects ledger, schema, and foreign-key drift', () => {
   assert.throws(() => assertOpsD1Integrity(integrityInput({
     rateLimitBucketExpiryIndexColumns: [{ seqno: 0, cid: 9, name: 'updated_at_ms' }],
   })), /rate-limit bucket expiry index columns/);
-  assert.throws(() => assertOpsD1Integrity(integrityInput({
-    expiryCleanupQueryPlans: {
-      ...healthy.expiryCleanupQueryPlans,
-      anonymousAuthSessions: [{ detail: 'SCAN anonymous_auth_sessions' }],
-    },
-  })), /does not use anonymous_auth_sessions_expires_at_ms/);
+  for (const [key, { tableName, indexName }] of Object.entries(OPS_EXPIRY_CLEANUP_STATEMENTS)) {
+    assert.throws(() => assertOpsD1Integrity({
+      ...healthy,
+      expiryCleanupQueryPlans: { ...healthy.expiryCleanupQueryPlans, [key]: [{ detail: `SCAN ${tableName}` }] },
+    }), new RegExp(`does not use ${indexName}`));
+  }
   assert.throws(() => assertOpsD1Integrity(integrityInput({
     expiryCleanupQueryPlans: {
       ...healthy.expiryCleanupQueryPlans,

@@ -1,5 +1,5 @@
 import { createD1MaintenanceRunner, type D1MaintenanceQueryBatch } from './d1MaintenanceRunner.ts';
-import { OPS_EXPIRY_CLEANUP_STATEMENTS } from '../../shared/opsExpiryCleanupSql.ts';
+import { OPS_EXPIRY_CLEANUP_STATEMENTS, type OpsExpiryCleanupKey } from '../../shared/opsExpiryCleanupSql.ts';
 import { sqlSchemaFingerprint } from './sqlSchemaFingerprint.ts';
 import { readDatabaseSchemaManifest } from './databaseSchemaManifest.ts';
 
@@ -9,7 +9,7 @@ const OPS_D1_MIGRATIONS = schemaManifest.migrations.map((migration) => migration
 export type OpsD1Row = Record<string, unknown>;
 
 function expiryCleanupExplainSql(
-  statement: (typeof OPS_EXPIRY_CLEANUP_STATEMENTS)[keyof typeof OPS_EXPIRY_CLEANUP_STATEMENTS],
+  statement: (typeof OPS_EXPIRY_CLEANUP_STATEMENTS)[OpsExpiryCleanupKey],
 ): string {
   const parameters = [0, statement.limit];
   let parameterIndex = 0;
@@ -27,45 +27,26 @@ function expiryCleanupExplainSql(
   return `EXPLAIN QUERY PLAN ${sql}`;
 }
 
-function expiryCleanupQueryPlanSpec(
-  statement: (typeof OPS_EXPIRY_CLEANUP_STATEMENTS)[keyof typeof OPS_EXPIRY_CLEANUP_STATEMENTS],
-  label: string,
-) {
-  return {
-    indexName: statement.indexName,
-    label,
-    sql: expiryCleanupExplainSql(statement),
-  };
+const expiryCleanupKeys = Object.keys(OPS_EXPIRY_CLEANUP_STATEMENTS) as OpsExpiryCleanupKey[];
+
+function mapExpiryCleanups<T>(value: (key: OpsExpiryCleanupKey) => T): Record<OpsExpiryCleanupKey, T> {
+  return Object.fromEntries(expiryCleanupKeys.map((key) => [key, value(key)])) as Record<OpsExpiryCleanupKey, T>;
 }
 
-export const OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS = {
-  passkeySessions: expiryCleanupQueryPlanSpec(OPS_EXPIRY_CLEANUP_STATEMENTS.passkeySessions, 'Passkey session cleanup'),
-  passkeyChallenges: expiryCleanupQueryPlanSpec(OPS_EXPIRY_CLEANUP_STATEMENTS.passkeyChallenges, 'Passkey challenge cleanup'),
-  passkeyTransfers: expiryCleanupQueryPlanSpec(OPS_EXPIRY_CLEANUP_STATEMENTS.passkeyTransfers, 'Passkey transfer intent cleanup'),
-  miNoteAuthSessions: expiryCleanupQueryPlanSpec(OPS_EXPIRY_CLEANUP_STATEMENTS.miNoteAuthSessions, 'Mi Note session cleanup'),
-  miNoteAuthChallenges: expiryCleanupQueryPlanSpec(OPS_EXPIRY_CLEANUP_STATEMENTS.miNoteAuthChallenges, 'Mi Note challenge cleanup'),
-  anonymousAuthSessions: expiryCleanupQueryPlanSpec(
-    OPS_EXPIRY_CLEANUP_STATEMENTS.anonymousAuthSessions,
-    'anonymous-auth session cleanup',
-  ),
-  dmxGuestSessions: expiryCleanupQueryPlanSpec(OPS_EXPIRY_CLEANUP_STATEMENTS.dmxGuestSessions, 'DMX guest session cleanup'),
-  staffAuthSessions: expiryCleanupQueryPlanSpec(
-    OPS_EXPIRY_CLEANUP_STATEMENTS.staffAuthSessions,
-    'staff-auth session cleanup',
-  ),
-  staffAuthChallenges: expiryCleanupQueryPlanSpec(
-    OPS_EXPIRY_CLEANUP_STATEMENTS.staffAuthChallenges,
-    'staff-auth challenge cleanup',
-  ),
-  rateLimitBuckets: expiryCleanupQueryPlanSpec(
-    OPS_EXPIRY_CLEANUP_STATEMENTS.rateLimitBuckets,
-    'rate-limit bucket cleanup',
-  ),
-} as const;
+export const OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS = mapExpiryCleanups((key) => {
+  const statement = OPS_EXPIRY_CLEANUP_STATEMENTS[key];
+  return {
+    indexName: statement.indexName,
+    label: `${statement.tableName} cleanup`,
+    sql: expiryCleanupExplainSql(statement),
+  };
+});
 
-type OpsD1ExpiryCleanupQueryPlans = {
-  [Key in keyof typeof OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS]: OpsD1Row[];
-};
+const expiryCleanupQueries = Object.fromEntries(expiryCleanupKeys.map((key) => [
+  `${key}QueryPlan`, OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS[key].sql,
+])) as Record<`${OpsExpiryCleanupKey}QueryPlan`, string>;
+
+type OpsD1ExpiryCleanupQueryPlans = Record<OpsExpiryCleanupKey, OpsD1Row[]>;
 
 export type RevealSubmissionStorageControl = {
   paused: boolean;
@@ -374,9 +355,7 @@ function assertExactIndexColumns(
 function assertExpiryCleanupQueryPlans(
   plans: OpsD1ExpiryCleanupQueryPlans,
 ): void {
-  for (const key of Object.keys(OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS) as Array<
-    keyof typeof OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS
-  >) {
+  for (const key of expiryCleanupKeys) {
     const { indexName, label } = OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS[key];
     const details = plans[key].map((row) =>
       requiredString(row.detail, `Ops D1 ${label} query-plan detail`));
@@ -543,34 +522,13 @@ export function queryRemoteOpsD1(sql: string): OpsD1Row[] {
 export function readRemoteOpsD1Integrity(
   queryBatch: D1MaintenanceQueryBatch = opsD1.queryBatch,
 ): OpsD1IntegrityReport {
-  const {
-    anonymousAuthSessionsQueryPlan,
-    passkeySessionsQueryPlan,
-    passkeyChallengesQueryPlan,
-    passkeyTransfersQueryPlan,
-    dmxGuestSessionsQueryPlan,
-    miNoteAuthSessionsQueryPlan,
-    miNoteAuthChallengesQueryPlan,
-    staffAuthSessionsQueryPlan,
-    staffAuthChallengesQueryPlan,
-    rateLimitBucketsQueryPlan,
-    ...rows
-  } = queryBatch({
+  const rows = queryBatch({
+    ...expiryCleanupQueries,
     miNoteAuthSessionExpiryIndexColumns: 'PRAGMA index_info(mi_note_auth_sessions_expires_at_ms)',
     miNoteAuthChallengeExpiryIndexColumns: 'PRAGMA index_info(mi_note_auth_challenges_expires_at_ms)',
-    miNoteAuthSessionsQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.miNoteAuthSessions.sql,
-    miNoteAuthChallengesQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.miNoteAuthChallenges.sql,
     anonymousAuthSessionColumns: 'PRAGMA table_info(anonymous_auth_sessions)',
     anonymousAuthSessionCounts: 'SELECT COUNT(*) AS anonymous_auth_session_count FROM anonymous_auth_sessions',
     anonymousAuthSessionExpiryIndexColumns: 'PRAGMA index_info(anonymous_auth_sessions_expires_at_ms)',
-    anonymousAuthSessionsQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.anonymousAuthSessions.sql,
-    passkeySessionsQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.passkeySessions.sql,
-    passkeyChallengesQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.passkeyChallenges.sql,
-    passkeyTransfersQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.passkeyTransfers.sql,
-    dmxGuestSessionsQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.dmxGuestSessions.sql,
-    staffAuthSessionsQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.staffAuthSessions.sql,
-    staffAuthChallengesQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.staffAuthChallenges.sql,
-    rateLimitBucketsQueryPlan: OPS_D1_EXPIRY_CLEANUP_QUERY_PLAN_SPECS.rateLimitBuckets.sql,
     rateLimitBucketExpiryIndexColumns: 'PRAGMA index_info(rate_limit_buckets_expires_at_ms)',
     foreignKeyCheck: 'PRAGMA foreign_key_check',
     migrations: 'SELECT name FROM d1_migrations ORDER BY id',
@@ -614,17 +572,6 @@ export function readRemoteOpsD1Integrity(
   });
   return assertOpsD1Integrity({
     ...rows,
-    expiryCleanupQueryPlans: {
-      anonymousAuthSessions: anonymousAuthSessionsQueryPlan,
-      passkeySessions: passkeySessionsQueryPlan,
-      passkeyChallenges: passkeyChallengesQueryPlan,
-      passkeyTransfers: passkeyTransfersQueryPlan,
-      dmxGuestSessions: dmxGuestSessionsQueryPlan,
-      miNoteAuthSessions: miNoteAuthSessionsQueryPlan,
-      miNoteAuthChallenges: miNoteAuthChallengesQueryPlan,
-      staffAuthSessions: staffAuthSessionsQueryPlan,
-      staffAuthChallenges: staffAuthChallengesQueryPlan,
-      rateLimitBuckets: rateLimitBucketsQueryPlan,
-    },
+    expiryCleanupQueryPlans: mapExpiryCleanups((key) => rows[`${key}QueryPlan`]),
   });
 }
