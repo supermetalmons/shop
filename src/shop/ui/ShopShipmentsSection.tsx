@@ -1,50 +1,25 @@
-import type { ReactNode } from 'react';
-import {
-  useCallback
-} from 'react';
-import {
-  getFrontendDrop,
-  isDropFamily,
-  type FrontendDeploymentConfig
-} from '../../config/deployment';
-import { clearCardModelUrl } from '../../lib/clearCardModels';
-import {
-  joinDropAssetUrl,
-  normalizeBoxDisplayImage,
-  resolveDropContent
-} from '../../lib/dropContent';
-import {
-  dropAssetReference
-} from '../../../shared/dropLabels.ts';
+import { useCallback, type ReactNode } from 'react';
+import { dropAssetReference } from '../../../shared/dropLabels.ts';
+import { isDmxStripeDropId } from '../../../shared/ethereum/dmxStripe';
+import { getFrontendDrop, type FrontendDeploymentConfig } from '../../config/deployment';
+import { joinDropAssetUrl, normalizeBoxDisplayImage, type resolveDropContent } from '../../lib/dropContent';
 import { getMediaIdForFigureId } from '../../lib/figureMediaMap';
 import {
   figureMetadataCacheKey,
   figureMetadataHasImage,
   type FigureMetadataRecord
 } from '../../lib/figureMetadata';
-import {
-  getInteractiveCardPackCardByFigureId
-} from '../../lib/interactiveCardPackReveal';
 import { getInventoryRevealRect } from '../../lib/inventoryMediaRect';
-import {
-  DeliveryOrderSummary
-} from '../../types';
+import type { DeliveryOrderSummary } from '../../types';
 import { FigureTileImage } from '../inventory/media';
 import { getRenderedImagePreview } from '../reveal/layout';
 import type { ShopRevealController } from '../reveal/useShopReveal';
 import type { ShopShipments } from '../account/useShopShipments';
 import { ShipmentHistoryContinuation } from './ShipmentHistoryContinuation';
 import { ShopShipmentList } from './ShopShipmentList';
-import { isDmxStripeDropId } from '../../../shared/ethereum/dmxStripe';
 import { DmxShipmentItems } from './DmxShipmentItems';
 
-type ShopShipmentsSectionProps = Pick<ShopRevealController,
-  'openClearCardModelViewer'
-  | 'openImageViewer'
-  | 'openInteractiveCardViewer'
-  | 'usesClearCard3dRevealForDropId'
-  | 'usesInteractiveCardPackRevealForDropId'
-> & {
+type ShopShipmentsSectionProps = Pick<ShopRevealController, 'openItemViewer' | 'openImageViewer'> & {
   shipmentsSectionReady: boolean;
   deliveryOrders: DeliveryOrderSummary[];
   shipmentsRetainedError: string | null;
@@ -57,11 +32,8 @@ type ShopShipmentsSectionProps = Pick<ShopRevealController,
   embedded?: boolean;
 };
 export function ShopShipmentsSection({
-  openClearCardModelViewer,
+  openItemViewer,
   openImageViewer,
-  openInteractiveCardViewer,
-  usesClearCard3dRevealForDropId,
-  usesInteractiveCardPackRevealForDropId,
   shipmentsSectionReady,
   deliveryOrders,
   shipmentsRetainedError,
@@ -145,51 +117,11 @@ export function ShopShipmentsSection({
               ? getMediaIdForFigureId(item.refId, dropConfig?.figureMedia)
               : undefined;
             const primarySrc = mediaId ? joinDropAssetUrl(figureMediaBase, `${mediaId}.webp`) : undefined;
-            const canViewInteractiveCard =
-              (usesInteractiveCardPackRevealForDropId(order.dropId) || isDropFamily(order.dropId, 'mi_note_cards')) &&
-              Boolean(getInteractiveCardPackCardByFigureId(order.dropId, item.refId));
-            const canViewClearCardModel =
-              usesClearCard3dRevealForDropId(order.dropId) &&
-              Boolean(clearCardModelUrl(item.refId));
-            const previewImage = primarySrc || fallbackSrc;
             const openPreview = (element: HTMLDivElement) => {
-              const originRect = getInventoryRevealRect(element);
-              const renderedPreviewImage = getRenderedImagePreview(element, previewImage);
-              if (canViewClearCardModel) {
-                openClearCardModelViewer({
-                  overlayId: previewId,
-                  dropId: order.dropId,
-                  name: label,
-                  image: renderedPreviewImage.src,
-                  figureId: item.refId,
-                  viewerMode: 'clear-card',
-                  originRect,
-                  sourceElement: element,
-                });
-                return;
-              }
-              if (canViewInteractiveCard) {
-                openInteractiveCardViewer({
-                  overlayId: previewId,
-                  dropId: order.dropId,
-                  name: label,
-                  image: renderedPreviewImage.src,
-                  figureId: item.refId,
-                  originRect,
-                  sourceElement: element,
-                });
-                return;
-              }
-              openImageViewer(
-                { id: previewId, dropId: order.dropId, name: label, image: renderedPreviewImage.src },
-                originRect,
-                {
-                  aspectRatio: renderedPreviewImage.aspectRatio,
-                  size: 'shipment-figure',
-                  unavailableMessage: 'Shipment image unavailable',
-                  sourceElement: element,
-                },
-              );
+              openItemViewer({
+                id: previewId, dropId: order.dropId, name: label, image: primarySrc || fallbackSrc,
+                kind: 'dude', dudeId: item.refId,
+              }, { source: 'shipment', originRect: getInventoryRevealRect(element), sourceElement: element });
             };
 
             return (
@@ -224,11 +156,8 @@ export function ShopShipmentsSection({
     [
       figureMetadataByKey,
       getDropContent,
-      openClearCardModelViewer,
+      openItemViewer,
       openImageViewer,
-      openInteractiveCardViewer,
-      usesClearCard3dRevealForDropId,
-      usesInteractiveCardPackRevealForDropId,
     ],
   );
   const content = <>

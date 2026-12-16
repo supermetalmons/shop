@@ -1,6 +1,4 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import type { DmxSaleChainId } from '../../shared/ethereum/dmxSale';
 
 const fallback = new Map<string, string>();
@@ -9,10 +7,6 @@ const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 };
-
-export function dmxAssignmentFingerprint(sessionId: string, cardIds: readonly number[]) {
-  return bytesToHex(sha256(utf8ToBytes(JSON.stringify([sessionId, cardIds]))));
-}
 
 export function useDmxShipmentDisputes(chainId: DmxSaleChainId, subject: string | null) {
   const key = `dmx:shipment-disputes:${chainId}:${subject}`;

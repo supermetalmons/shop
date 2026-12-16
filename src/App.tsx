@@ -232,8 +232,7 @@ function App({ route, suspended = false }: AppProps) {
     onDismissSelection: continuation.cancel,
     getDropConfig: drop.getDropConfig,
     canOpenBoxesForDropId: drop.canOpenBoxesForDropId,
-    usesClearCard3dRevealForDropId: reveal.usesClearCard3dRevealForDropId,
-    usesInteractiveCardPackRevealForDropId: reveal.usesInteractiveCardPackRevealForDropId,
+    revealRendererForDropId: reveal.assets.revealRendererForDropId,
   });
   useShopRevealPreloading(reveal, inventory.shouldPreloadBoxFramesInitial, selection.selectedViewableItem);
   const purchaseActions = useShopPurchaseActions({

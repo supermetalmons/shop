@@ -176,11 +176,8 @@ test('shipment rows preserve retained-data warnings and keyboard image viewing',
       orders: [], hasMore: false, loadingMore: false, fetching: false, error: null,
       fetchMore: async () => undefined, retry: async () => undefined,
     },
-    openClearCardModelViewer: () => false,
+    openItemViewer: () => false,
     openImageViewer: (...args) => { opened.push(args); return true; },
-    openInteractiveCardViewer: () => false,
-    usesClearCard3dRevealForDropId: () => false,
-    usesInteractiveCardPackRevealForDropId: () => false,
     shipmentsSectionReady: true,
     deliveryOrders: [{ dropId: drop.dropId, deliveryId: 7, status: 'processing', items: [{ kind: 'box', refId: 1 }] }],
     shipmentsRetainedError: 'Unable to refresh shipments. Showing previously loaded data.',
@@ -252,17 +249,14 @@ for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
       [figureMetadataCacheKey(dropId, 1430)]: record,
     };
     const opened: Array<Parameters<Parameters<typeof ShopShipmentsSection>[0]['openImageViewer']>> = [];
-    const cards: Array<Parameters<Parameters<typeof ShopShipmentsSection>[0]['openInteractiveCardViewer']>[0]> = [];
+    const cards: Array<Parameters<Parameters<typeof ShopShipmentsSection>[0]['openItemViewer']>> = [];
     const view = render(createElement(ShopShipmentsSection, {
       shipmentHistory: {
         orders: [], hasMore: false, loadingMore: false, fetching: false, error: null,
         fetchMore: async () => undefined, retry: async () => undefined,
       },
-      openClearCardModelViewer: () => false,
+      openItemViewer: (...args) => { cards.push(args); return true; },
       openImageViewer: (...args) => { opened.push(args); return true; },
-      openInteractiveCardViewer: input => { cards.push(input); return true; },
-      usesClearCard3dRevealForDropId: () => false,
-      usesInteractiveCardPackRevealForDropId: () => false,
       shipmentsSectionReady: true,
       deliveryOrders: [{ dropId, deliveryId: 7, status: 'processing', items: [
         { kind: 'box', refId: 704 }, { kind: 'dude', refId: 1430 },
@@ -287,12 +281,14 @@ for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
     assert.deepEqual(opened.map(args => args[0].image), [expectedImages[0]]);
     assert.equal(opened[0][2]?.sourceElement, tiles[0]);
     assert.equal(cards.length, 3);
-    for (const card of cards) {
+    for (const [card, options] of cards) {
+      assert.equal(card.kind, 'dude');
       assert.equal(card.dropId, dropId);
-      assert.equal(card.figureId, 1430);
-      assert.equal(card.overlayId, `shipment:${dropId}:7:dude:1430:1`);
+      assert.equal(card.dudeId, 1430);
+      assert.equal(card.id, `shipment:${dropId}:7:dude:1430:1`);
       assert.equal(card.image, expectedImages[1]);
-      assert.equal(card.sourceElement, tiles[1]);
+      assert.equal(options.source, 'shipment');
+      assert.equal(options.sourceElement, tiles[1]);
     }
   });
 }

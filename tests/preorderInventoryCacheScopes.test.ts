@@ -73,8 +73,7 @@ function inventoryConsumer(client: InstanceType<typeof QueryClient>, includeDevn
       pendingRevealIds: emptyIds, pendingDeliveryItemIds: emptyIds, isSignedInWallet: true,
       deliveryCountryCode: 'US', dismissalBlocked: false,
       getDropConfig: dropId => dropId === undefined ? undefined : getFrontendDrop(dropId),
-      canOpenBoxesForDropId: () => false, usesClearCard3dRevealForDropId: () => false,
-      usesInteractiveCardPackRevealForDropId: () => false,
+      canOpenBoxesForDropId: () => false, revealRendererForDropId: () => 'default',
     });
     snapshots.push({ ids: queries.inventory.map(item => item.id), selected: selection.selectedCount });
     return { queries, state, selection };

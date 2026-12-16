@@ -1,13 +1,13 @@
 import { LAMPORTS_PER_SOL } from '@solana/web3.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { calculateDeliveryLamports, canDeliverItemKind } from '../../../shared/shipping.ts';
-import { isDropFamily, type FrontendDeploymentConfig } from '../../config/deployment';
+import type { FrontendDeploymentConfig } from '../../config/deployment';
+import type { DropRevealRenderer } from '../../config/dropsExtraContent';
 import { canAdminIrlRedeemSelection } from '../../lib/adminIrlRedeem';
-import { clearCardModelUrl } from '../../lib/clearCardModels';
 import { dropAssetCount } from '../../../shared/dropLabels.ts';
-import { getInteractiveCardPackCardByFigureId } from '../../lib/interactiveCardPackReveal';
 import { toggleInventorySelection } from '../../lib/inventorySelection';
 import type { InventoryItem } from '../../types';
+import { resolveItemViewer } from '../reveal/itemViewer';
 import { boxDisplayImageForInventoryItem } from './media';
 import { MAX_SHIPMENT_ITEMS } from './stateSupport';
 
@@ -57,8 +57,7 @@ type InventorySelectionOptions = SelectionScope & {
   onDismissSelection?: () => void;
   getDropConfig: (dropId?: string) => FrontendDeploymentConfig | undefined;
   canOpenBoxesForDropId: (dropId?: string) => boolean;
-  usesClearCard3dRevealForDropId: (dropId?: string) => boolean;
-  usesInteractiveCardPackRevealForDropId: (dropId?: string) => boolean;
+  revealRendererForDropId: (dropId: string) => DropRevealRenderer;
 };
 
 export function useShopInventorySelection({
@@ -75,8 +74,7 @@ export function useShopInventorySelection({
   onDismissSelection,
   getDropConfig,
   canOpenBoxesForDropId,
-  usesClearCard3dRevealForDropId,
-  usesInteractiveCardPackRevealForDropId,
+  revealRendererForDropId,
 }: InventorySelectionOptions) {
   const { selected, clearSelection, pruneSelection, toggleSelection } = state;
   const selectedItems = useMemo(() => {
@@ -228,32 +226,8 @@ export function useShopInventorySelection({
 
   const selectedViewableItem = useMemo(() => {
     const item = selectedCount === 1 ? selectedItems[0] : null;
-    if (!item) return null;
-    if (item.kind === 'preorder') return item;
-    if (item.kind === 'box') {
-      return usesClearCard3dRevealForDropId(item.dropId) ? item : null;
-    }
-    if (item.kind !== 'dude') return null;
-    if (typeof item.dudeId !== 'number') return null;
-    if (
-      (usesInteractiveCardPackRevealForDropId(item.dropId) || isDropFamily(item.dropId, 'mi_note_cards')) &&
-      getInteractiveCardPackCardByFigureId(item.dropId, item.dudeId)
-    ) {
-      return item;
-    }
-    if (
-      usesClearCard3dRevealForDropId(item.dropId) &&
-      clearCardModelUrl(item.dudeId)
-    ) {
-      return item;
-    }
-    return null;
-  }, [
-    selectedCount,
-    selectedItems,
-    usesClearCard3dRevealForDropId,
-    usesInteractiveCardPackRevealForDropId,
-  ]);
+    return item && resolveItemViewer(item, revealRendererForDropId(item.dropId)) ? item : null;
+  }, [selectedCount, selectedItems, revealRendererForDropId]);
 
   const canViewSelected = Boolean(selectedViewableItem);
   useEffect(() => {

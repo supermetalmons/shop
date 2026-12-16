@@ -16,11 +16,10 @@ import { fetchMiNotePackId } from '../../lib/miNotePackIdentity';
 import type { PonchoDrifellaRevealRequestStatus } from '../../lib/ponchoDrifellaReveal';
 import { preloadDrifCardVisualAssets } from '../../lib/drifCardVisualAssets';
 import {
-  getInteractiveCardPackCardByFigureId,
   getInteractiveCardPackRevealFigureIds,
   selectInteractiveCardPackRevealCardIdForDrop,
 } from '../../lib/interactiveCardPackReveal';
-import { clearCardModelIdFromRevealResult, clearCardModelUrl } from '../../lib/clearCardModels';
+import { clearCardModelIdFromRevealResult } from '../../lib/clearCardModels';
 import { reconcileSubmittedTransaction, recoverAlreadyProcessedAccounts } from '../../lib/solana';
 import { getInventoryRevealRect } from '../../lib/inventoryMediaRect';
 import {
@@ -36,8 +35,9 @@ import { isUserRejectedError } from '../commerce/transactionSupport';
 import { persistCompletedReveal } from '../persistedState';
 import type { InventoryItem } from '../../types';
 import { calcInteractiveCardViewerTargetRectInViewport, calcReceiptViewerTargetRectInViewport, calcRevealTargetRectForRendererInViewport, getRenderedImagePreview } from './layout';
-import type { ImageViewerSize, ReceiptViewerImage, ReceiptViewerSource, RevealOverlayState } from './types';
+import type { ImageViewerSize, OverlayRect, ReceiptViewerImage, ReceiptViewerSource, RevealOverlayState } from './types';
 import type { ShopRevealOptions } from './contracts';
+import { resolveItemViewer, type CardViewer } from './itemViewer';
 import { useRevealAssets } from './useRevealAssets';
 import { useRevealSession } from './useRevealSession';
 import { useRevealPresentation } from './useRevealPresentation';
@@ -55,7 +55,6 @@ export function useShopReveal(options: ShopRevealOptions) {
   } = options;
   const assets = useRevealAssets(options);
   const {
-    usesInteractiveCardPackRevealForDropId, usesClearCard3dRevealForDropId,
     revealFrameCountForDropId, revealRendererForDropId, boxAspectRatioForDropId,
     resolveInteractiveCardPackMediaIdForBox,
     preloadRevealAssetsForPackMedia, preloadInteractiveCardPackRevealCardAssetsForDropId,
@@ -425,147 +424,47 @@ export function useShopReveal(options: ShopRevealOptions) {
     }
   };
 
-  const openInteractiveCardViewer = useCallback((
-    {
-      overlayId,
-      dropId,
-      name,
-      image,
-      figureId,
-      originRect,
-      sourceElement,
-      clearSelection = false,
-    }: {
-      overlayId: string;
-      dropId: string;
-      name: string;
-      image?: string;
-      figureId: number;
-      originRect?: DOMRect | null;
-      sourceElement?: HTMLElement | null;
-      clearSelection?: boolean;
-    },
-  ) => {
-    if (!usesInteractiveCardPackRevealForDropId(dropId) && !isDropFamily(dropId, 'mi_note_cards')) return false;
-    if (getCurrentOverlay() || revealLoading) return false;
-    if (startOpenLoading) return false;
-    if (typeof window === 'undefined') return false;
-
-    const card = getInteractiveCardPackCardByFigureId(dropId, figureId);
-    if (!card) return false;
-
-    preloadDrifCardVisualAssets(card);
-
-    const targetRect = calcInteractiveCardViewerTargetRectInViewport();
-    const resolvedOriginRect = originRect
-      ? calcAspectLockedRevealOriginRect(originRect, targetRect)
-      : new DOMRect(
-          targetRect.left,
-          targetRect.top,
-          targetRect.width,
-          targetRect.height,
-        );
-    const opened = presentViewerOverlay({
+  const openCardViewer = useCallback(({
+    viewer, overlayId, name, image, originRect, sourceElement,
+  }: {
+    viewer: CardViewer;
+    overlayId: string;
+    name: string;
+    image?: string;
+    originRect?: DOMRect | null;
+    sourceElement?: HTMLElement | null;
+  }) => {
+    if (getCurrentOverlay() || revealLoading || startOpenLoading || typeof window === 'undefined') return false;
+    let targetRect: OverlayRect;
+    let origin: OverlayRect;
+    if (viewer.mode === 'poncho-card') {
+      preloadDrifCardVisualAssets(viewer.card);
+      targetRect = calcInteractiveCardViewerTargetRectInViewport();
+      origin = originRect ? calcAspectLockedRevealOriginRect(originRect, targetRect) : targetRect;
+    } else {
+      const viewport = getOverlayViewport();
+      targetRect = offsetRevealOverlayRectForViewport(
+        calcClearCardRevealTargetRect(viewport.width, viewport.height), viewport,
+      );
+      const preview = sourceElement ? getRenderedImagePreview(sourceElement, image) : undefined;
+      const aspectRatio = preview?.aspectRatio ?? (viewer.mode === 'clear-pack' ? boxAspectRatioForDropId(viewer.dropId) : 5 / 7);
+      origin = originRect ? calcContainedMediaRevealOriginRect(originRect, targetRect, aspectRatio) : targetRect;
+    }
+    return presentViewerOverlay({
       id: overlayId,
-      dropId,
+      dropId: viewer.dropId,
       name,
       image,
-      originRect: toRevealOverlayRect(resolvedOriginRect),
+      originRect: toRevealOverlayRect(origin),
       targetRect,
-      viewerMode: 'poncho-card',
-      viewerFigureId: figureId,
+      viewerMode: viewer.mode,
+      viewerFigureId: viewer.mode === 'clear-pack' ? undefined : viewer.figureId,
+      revealedIds: viewer.mode === 'clear-card' ? [viewer.figureId] : undefined,
       sourceElement,
     });
-    if (opened && clearSelection) {
-      clearInventorySelection();
-    }
-    return opened;
-  }, [
-    clearInventorySelection,
-    getCurrentOverlay,
-    presentViewerOverlay,
-    revealLoading,
-    startOpenLoading,
-    usesInteractiveCardPackRevealForDropId,
-  ]);
-
-  const openClearCardModelViewer = useCallback((
-    {
-      overlayId,
-      dropId,
-      name,
-      image,
-      figureId,
-      viewerMode,
-      originRect,
-      sourceElement,
-      clearSelection = false,
-    }: {
-      overlayId: string;
-      dropId: string;
-      name: string;
-      image?: string;
-      figureId?: number;
-      viewerMode: 'clear-card' | 'clear-pack';
-      originRect?: DOMRect | null;
-      sourceElement?: HTMLElement | null;
-      clearSelection?: boolean;
-    },
-  ) => {
-    if (!usesClearCard3dRevealForDropId(dropId)) return false;
-    if (viewerMode === 'clear-card' && !clearCardModelUrl(figureId)) return false;
-    if (getCurrentOverlay() || revealLoading) return false;
-    if (startOpenLoading) return false;
-    if (typeof window === 'undefined') return false;
-
-    const viewport = getOverlayViewport();
-    const targetRect = offsetRevealOverlayRectForViewport(
-      calcClearCardRevealTargetRect(viewport.width, viewport.height),
-      viewport,
-    );
-    const preview = sourceElement ? getRenderedImagePreview(sourceElement, image) : undefined;
-    const resolvedOriginRect = originRect
-      ? calcContainedMediaRevealOriginRect(
-          originRect,
-          targetRect,
-          preview?.aspectRatio ?? (viewerMode === 'clear-pack' ? boxAspectRatioForDropId(dropId) : 5 / 7),
-        )
-      : new DOMRect(
-          targetRect.left,
-          targetRect.top,
-          targetRect.width,
-          targetRect.height,
-        );
-    const opened = presentViewerOverlay({
-      id: overlayId,
-      dropId,
-      name,
-      image,
-      originRect: toRevealOverlayRect(resolvedOriginRect),
-      targetRect,
-      revealedIds: viewerMode === 'clear-card' && typeof figureId === 'number'
-        ? [figureId]
-        : undefined,
-      viewerMode,
-      viewerFigureId: viewerMode === 'clear-card' ? figureId : undefined,
-      sourceElement,
-    });
-    if (opened && clearSelection) {
-      clearInventorySelection();
-    }
-    return opened;
-  }, [
-    boxAspectRatioForDropId,
-    clearInventorySelection,
-    getCurrentOverlay,
-    presentViewerOverlay,
-    revealLoading,
-    startOpenLoading,
-    usesClearCard3dRevealForDropId,
-  ]);
+  }, [boxAspectRatioForDropId, getCurrentOverlay, presentViewerOverlay, revealLoading, startOpenLoading]);
 
   const openMiNotePackViewer = useCallback((item: InventoryItem, originRect?: DOMRect | null, sourceElement?: HTMLElement | null) => {
-    if (item.kind !== 'box' || !isDropFamily(item.dropId, 'mi_note_cards')) return false;
     if (getCurrentOverlay() || revealLoading || startOpenLoading || typeof window === 'undefined') return false;
     const targetRect = calcRevealTargetRectForRendererInViewport(
       revealRendererForDropId(item.dropId), boxAspectRatioForDropId(item.dropId),
@@ -695,80 +594,48 @@ export function useShopReveal(options: ShopRevealOptions) {
     });
   }, [findInventoryElement, openReceiptImageViewerGroup]);
 
-  const viewItem = useCallback((selectedViewableItem: InventoryItem) => {
-    if (!selectedViewableItem) return;
-    const sourceElement = findInventoryElement(selectedViewableItem.id);
+  const openItemViewer = useCallback((item: InventoryItem, {
+    source, originRect, sourceElement,
+  }: {
+    source: 'inventory' | 'shipment';
+    originRect?: DOMRect | null;
+    sourceElement?: HTMLElement | null;
+  }) => {
+    const viewer = resolveItemViewer(item, revealRendererForDropId(item.dropId));
+    if (!viewer && source === 'inventory') return false;
+    const preview = sourceElement && (source === 'shipment' || viewer?.mode === 'preorder')
+      ? getRenderedImagePreview(sourceElement, item.image)
+      : { src: item.image };
+    const opened = viewer && viewer.mode !== 'preorder'
+      ? openCardViewer({ viewer, overlayId: item.id, name: item.name, image: preview.src, originRect, sourceElement })
+      : openImageViewer({ ...item, image: preview.src }, originRect, {
+          aspectRatio: preview.aspectRatio,
+          size: source === 'shipment' ? 'shipment-figure' : 'preorder',
+          unavailableMessage: source === 'shipment' ? 'Shipment image unavailable' : 'Preorder image unavailable',
+          sourceElement,
+        });
+    if (opened && source === 'inventory') clearInventorySelection();
+    return opened;
+  }, [clearInventorySelection, openCardViewer, openImageViewer, revealRendererForDropId]);
+
+  const viewItem = useCallback((item: InventoryItem) => {
+    if (!item) return;
+    const sourceElement = findInventoryElement(item.id);
     const originRect = sourceElement ? getInventoryRevealRect(sourceElement) : null;
-    if (selectedViewableItem.kind === 'dude' && isDmxStripeDropId(selectedViewableItem.dropId)) {
-      return openImageViewer(selectedViewableItem, originRect, {
+    if (item.kind === 'dude' && isDmxStripeDropId(item.dropId)) {
+      return openImageViewer(item, originRect, {
         aspectRatio: DMX_CARD_ASPECT_RATIO,
         size: 'shipment-figure',
         unavailableMessage: 'Card image unavailable',
         sourceElement,
       });
     }
-    if (selectedViewableItem.kind === 'preorder') {
-      const preview = sourceElement ? getRenderedImagePreview(sourceElement, selectedViewableItem.image) : { src: selectedViewableItem.image };
-      if (openImageViewer({ ...selectedViewableItem, image: preview.src }, originRect, {
-        aspectRatio: preview.aspectRatio,
-        size: 'preorder',
-        unavailableMessage: 'Preorder image unavailable',
-        sourceElement,
-      })) clearInventorySelection();
+    if (item.kind === 'box' && isDropFamily(item.dropId, 'mi_note_cards')) {
+      openMiNotePackViewer(item, originRect, sourceElement);
       return;
     }
-    if (selectedViewableItem.kind === 'box') {
-      if (isDropFamily(selectedViewableItem.dropId, 'mi_note_cards')) {
-        openMiNotePackViewer(selectedViewableItem, originRect, sourceElement);
-        return;
-      }
-      openClearCardModelViewer({
-        overlayId: selectedViewableItem.id,
-        dropId: selectedViewableItem.dropId,
-        name: selectedViewableItem.name,
-        image: selectedViewableItem.image,
-        viewerMode: 'clear-pack',
-        originRect,
-        sourceElement,
-        clearSelection: true,
-      });
-      return;
-    }
-    const figureId = selectedViewableItem.dudeId;
-    if (typeof figureId !== 'number') return;
-    if (usesClearCard3dRevealForDropId(selectedViewableItem.dropId)) {
-      openClearCardModelViewer({
-        overlayId: selectedViewableItem.id,
-        dropId: selectedViewableItem.dropId,
-        name: selectedViewableItem.name,
-        image: selectedViewableItem.image,
-        figureId,
-        viewerMode: 'clear-card',
-        originRect,
-        sourceElement,
-        clearSelection: true,
-      });
-      return;
-    }
-    openInteractiveCardViewer({
-      overlayId: selectedViewableItem.id,
-      dropId: selectedViewableItem.dropId,
-      name: selectedViewableItem.name,
-      image: selectedViewableItem.image,
-      figureId,
-      originRect,
-      sourceElement,
-      clearSelection: true,
-    });
-  }, [
-    clearInventorySelection,
-    findInventoryElement,
-    openClearCardModelViewer,
-    openImageViewer,
-    openInteractiveCardViewer,
-    openMiNotePackViewer,
-    usesClearCard3dRevealForDropId,
-  ]);
+    openItemViewer(item, { source: 'inventory', originRect, sourceElement });
+  }, [findInventoryElement, openImageViewer, openItemViewer, openMiNotePackViewer]);
 
   const handlePonchoOverlayRequestReveal = useCallback(() => {
     if (!revealOverlay) return 'retry' as const;
@@ -833,11 +700,8 @@ export function useShopReveal(options: ShopRevealOptions) {
     openImageViewer,
     openReceiptImageViewerGroup,
     openReceiptImageViewer,
-    openInteractiveCardViewer,
-    openClearCardModelViewer,
+    openItemViewer,
     presentation,
-    usesInteractiveCardPackRevealForDropId,
-    usesClearCard3dRevealForDropId,
     boxImageForDropId: assets.boxImageForDropId,
     assets,
     routeDrop,

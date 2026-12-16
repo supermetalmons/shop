@@ -45,7 +45,6 @@ export function useRevealAssets({ getDropConfig, getDropContent }: Pick<RevealDr
   const boxFramePreloadImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const ponchoImageCacheRef = useRef(createPonchoDrifellaImageCache());
   const preloadedInteractivePackKeysRef = useRef<Set<string>>(new Set());
-  const autoplayFramePreloadScheduledDropIdRef = useRef<string | null>(null);
   const { ensureSoundReady, soundInitPromiseRef } = useSoundReadiness();
   const assetsGenerationRef = useRef(0);
   const soundPreloadTimersRef = useRef(new Set<number>());
@@ -397,7 +396,6 @@ export function useRevealAssets({ getDropConfig, getDropContent }: Pick<RevealDr
     boxFramePreloadImagesRef.current = new Map();
     preloadedInteractivePackKeysRef.current.clear();
     clearPonchoDrifellaImageCache(ponchoImageCacheRef.current);
-    autoplayFramePreloadScheduledDropIdRef.current = null;
     clearRevealVideos();
     if (videoPreloadRootRef.current) {
       videoPreloadRootRef.current.remove();
@@ -436,7 +434,6 @@ export function useRevealAssets({ getDropConfig, getDropContent }: Pick<RevealDr
     clearRevealVideos,
     resetRevealAssets,
     ponchoImageCacheRef,
-    autoplayFramePreloadScheduledDropIdRef,
   };
 }
 

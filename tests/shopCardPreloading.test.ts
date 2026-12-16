@@ -56,6 +56,44 @@ function mountPreloading(input: PreloadingInput) {
   }, { initialProps: input });
 }
 
+for (const scheduler of ['idle callback', 'timeout']) {
+  test(`returning to a drop retries canceled autoplay preloading via ${scheduler}`, t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const requestIdle = t.mock.fn((callback: IdleRequestCallback) =>
+      window.setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 50 }), 1));
+    const cancelIdle = t.mock.fn((id: number) => window.clearTimeout(id));
+    if (scheduler === 'idle callback') {
+      const { requestIdleCallback, cancelIdleCallback } = window;
+      window.requestIdleCallback = requestIdle;
+      window.cancelIdleCallback = cancelIdle;
+      t.after(() => { Object.assign(window, { requestIdleCallback, cancelIdleCallback }); });
+    }
+    const images = mockCardAssetImages(t);
+    const drop = getFrontendDrop('little_swag_boxes');
+    assert.ok(drop);
+    const { frameTiming } = resolveDropContent(drop).reveal;
+    assert.ok(frameTiming);
+    const options = fixture();
+    const { rerender } = renderHook<void, ShopRevealOptions['routeDrop']>(routeDrop => {
+      const reveal = useShopReveal({ ...options, routeDrop });
+      useShopRevealPreloading(reveal, true);
+    }, { initialProps: drop });
+    assert.equal(images.length, frameTiming.clickMax);
+    rerender(null);
+    if (scheduler === 'idle callback') {
+      assert.equal(requestIdle.mock.callCount(), 1);
+      assert.deepEqual(cancelIdle.mock.calls.map(call => call.arguments[0]), [requestIdle.mock.calls[0].result]);
+    }
+    t.mock.timers.tick(2000);
+    assert.equal(images.length, frameTiming.clickMax);
+    rerender(drop);
+    if (scheduler === 'idle callback') assert.equal(requestIdle.mock.callCount(), 2);
+    t.mock.timers.tick(2000);
+    assert.equal(images.length, frameTiming.frameCount);
+    assert.equal(new Set(images.map(image => image.src)).size, frameTiming.frameCount);
+  });
+}
+
 for (const dropId of ['poncho_drifella', 'mi_note_cards', 'mi_note_cards_devnet', 'card_nft_2']) {
   test(`${dropId} selection prepares only the required visual assets before opening`, async (t) => {
     const images = mockCardAssetImages(t);

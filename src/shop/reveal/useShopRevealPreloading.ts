@@ -1,66 +1,45 @@
 import { useEffect } from 'react';
 import { isDropFamily } from '../../config/deployment';
 import { preloadDrifCardVisualAssets } from '../../lib/drifCardVisualAssets';
-import { getInteractiveCardPackCardByFigureId } from '../../lib/interactiveCardPackReveal';
 import type { InventoryItem } from '../../types';
+import { resolveItemViewer } from './itemViewer';
 import type { ShopRevealController } from './useShopReveal';
 
 export function useShopRevealPreloading(
-  { routeDrop, assets, revealOverlay, suspended, usesInteractiveCardPackRevealForDropId }: ShopRevealController,
+  { routeDrop, assets, revealOverlay, suspended }: ShopRevealController,
   shouldPreloadBoxFramesInitial: boolean,
   selectedViewableItem?: InventoryItem | null,
 ) {
   const {
     dropRevealIsAnimated, preloadBoxFrames, preloadInteractiveCardPackRevealPackAssetsForDropId,
-    revealClickMaxForDropId, revealAutoplayStartForDropId, revealFrameCountForDropId,
-    autoplayFramePreloadScheduledDropIdRef,
+    revealClickMaxForDropId, revealAutoplayStartForDropId, revealFrameCountForDropId, revealRendererForDropId,
   } = assets;
   useEffect(() => {
-    if (suspended || selectedViewableItem?.kind !== 'dude' || typeof selectedViewableItem.dudeId !== 'number') return;
-    const { dropId, dudeId } = selectedViewableItem;
-    if (!usesInteractiveCardPackRevealForDropId(dropId) && !isDropFamily(dropId, 'mi_note_cards')) return;
-    const card = getInteractiveCardPackCardByFigureId(dropId, dudeId);
-    if (card) preloadDrifCardVisualAssets(card);
-  }, [selectedViewableItem, suspended, usesInteractiveCardPackRevealForDropId]);
+    if (suspended || !selectedViewableItem) return;
+    const viewer = resolveItemViewer(selectedViewableItem, revealRendererForDropId(selectedViewableItem.dropId));
+    if (viewer?.mode === 'poncho-card') preloadDrifCardVisualAssets(viewer.card);
+  }, [selectedViewableItem, suspended, revealRendererForDropId]);
   useEffect(() => {
-    if (!routeDrop || !shouldPreloadBoxFramesInitial) return;
+    if (!routeDrop || !shouldPreloadBoxFramesInitial || typeof window === 'undefined') return;
+    const { dropId } = routeDrop;
     if (!isDropFamily(routeDrop, 'card_nft_2')) {
-      preloadInteractiveCardPackRevealPackAssetsForDropId(routeDrop.dropId);
+      preloadInteractiveCardPackRevealPackAssetsForDropId(dropId);
     }
-    if (!dropRevealIsAnimated(routeDrop.dropId)) return;
-    preloadBoxFrames(1, revealClickMaxForDropId(routeDrop.dropId), routeDrop.dropId);
+    if (!dropRevealIsAnimated(dropId)) return;
+    preloadBoxFrames(1, revealClickMaxForDropId(dropId), dropId);
+    const preloadAutoplay = () => preloadBoxFrames(revealAutoplayStartForDropId(dropId), revealFrameCountForDropId(dropId), dropId);
+    if (typeof window.requestIdleCallback === 'function' && typeof window.cancelIdleCallback === 'function') {
+      const handle = window.requestIdleCallback(preloadAutoplay, { timeout: 1500 });
+      return () => window.cancelIdleCallback(handle);
+    }
+    const timeout = window.setTimeout(preloadAutoplay, 750);
+    return () => window.clearTimeout(timeout);
   }, [
     routeDrop,
     dropRevealIsAnimated,
     preloadBoxFrames,
     preloadInteractiveCardPackRevealPackAssetsForDropId,
     revealClickMaxForDropId,
-    shouldPreloadBoxFramesInitial,
-  ]);
-  useEffect(() => {
-    if (!routeDrop || !shouldPreloadBoxFramesInitial) return;
-    if (!dropRevealIsAnimated(routeDrop.dropId)) return;
-    if (typeof window === 'undefined') return;
-    if (autoplayFramePreloadScheduledDropIdRef.current === routeDrop.dropId) return;
-    autoplayFramePreloadScheduledDropIdRef.current = routeDrop.dropId;
-    const run = () =>
-      preloadBoxFrames(routeDrop.dropId ? revealAutoplayStartForDropId(routeDrop.dropId) : 1, revealFrameCountForDropId(routeDrop.dropId), routeDrop.dropId);
-    const win = window as unknown as {
-      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
-      cancelIdleCallback?: (handle: number) => void;
-    };
-    if (typeof win.requestIdleCallback === 'function') {
-      const handle = win.requestIdleCallback(run, { timeout: 1500 });
-      return () => {
-        if (typeof win.cancelIdleCallback === 'function') win.cancelIdleCallback(handle);
-      };
-    }
-    const timeout = window.setTimeout(run, 750);
-    return () => window.clearTimeout(timeout);
-  }, [
-    routeDrop,
-    dropRevealIsAnimated,
-    preloadBoxFrames,
     revealAutoplayStartForDropId,
     revealFrameCountForDropId,
     shouldPreloadBoxFramesInitial,

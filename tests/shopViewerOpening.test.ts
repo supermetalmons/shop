@@ -63,13 +63,10 @@ function openCardViewer(
   originRect?: DOMRect,
   sourceElement?: HTMLElement,
 ) {
-  const input = {
-    overlayId: 'asset-a', dropId: viewer.dropId, name: 'Asset A', image: 'https://example.com/card.webp',
-    figureId, originRect, sourceElement, clearSelection: true,
-  };
-  return viewer.viewerMode === 'poncho-card'
-    ? controller.openInteractiveCardViewer(input)
-    : controller.openClearCardModelViewer({ ...input, viewerMode: viewer.viewerMode });
+  return controller.openItemViewer({
+    id: 'asset-a', dropId: viewer.dropId, name: 'Asset A', image: 'https://example.com/card.webp',
+    kind: viewer.viewerMode === 'clear-pack' ? 'box' : 'dude', dudeId: figureId,
+  }, { source: 'inventory', originRect, sourceElement });
 }
 
 test('opening starts only required card assets and the viewer reuses their pending decode', async (t) => {
@@ -276,20 +273,44 @@ for (const viewer of cardViewers) {
   });
 }
 
-test('invalid card identities and mismatched renderers leave selection and presentation unchanged', () => {
+test('invalid cards and unsupported drops leave selection and presentation unchanged', () => {
   const { options, calls } = fixture();
   const { result } = renderHook(useShopReveal, { initialProps: options });
   act(() => {
-    assert.equal(openCardViewer(result.current, cardViewers[0], 0), false);
-    assert.equal(openCardViewer(result.current, { viewerMode: 'clear-card', dropId: 'clear_cards' }, 193), false);
-    assert.equal(openCardViewer(result.current, { viewerMode: 'poncho-card', dropId: 'mi_note_cards' }, 1431), false);
-    assert.equal(openCardViewer(result.current, { viewerMode: 'clear-card', dropId: 'poncho_drifella' }), false);
-    assert.equal(openCardViewer(result.current, { viewerMode: 'poncho-card', dropId: 'clear_cards' }), false);
+    for (const [dropId, dudeId] of [
+      ['poncho_drifella', 0], ['clear_cards', 193], ['mi_note_cards', 1431], ['little_swag_boxes', 1],
+    ] as const) {
+      assert.equal(result.current.openItemViewer({
+        kind: 'dude', dropId, dudeId, id: 'asset-a', name: 'Asset A',
+      }, { source: 'inventory' }), false);
+    }
   });
   assert.equal(result.current.revealOverlay, null);
   assert.equal(calls.cleared, 0);
   assert.deepEqual(calls.toasts, []);
 });
+
+for (const [dropId, dudeId, expected] of [
+  ['mi_note_cards', 1430, 'poncho-card'],
+  ['clear_cards', 1, 'clear-card'],
+  ['clear_cards', 193, 'receipt-image'],
+  ['little_swag_boxes', 1, 'receipt-image'],
+] as const) {
+  test(`shipment ${dropId} figure ${dudeId} opens ${expected} without clearing the inventory selection`, () => {
+    const { options, calls } = fixture();
+    const { result } = renderHook(useShopReveal, { initialProps: options });
+    const element = document.createElement('div');
+    element.innerHTML = '<img class="figure-image" src="https://example.com/rendered.webp">';
+    act(() => assert.equal(result.current.openItemViewer({
+      id: 'shipment-card', dropId, name: 'Shipment', kind: 'dude', dudeId, image: 'https://example.com/fallback.webp',
+    }, { source: 'shipment', sourceElement: element }), true));
+    const overlay = result.current.revealOverlay!;
+    assert.equal(overlay.viewerMode, expected);
+    assert.equal(overlay.image, 'https://example.com/rendered.webp');
+    assert.equal(overlay.imageViewerSize, expected === 'receipt-image' ? 'shipment-figure' : undefined);
+    assert.equal(calls.cleared, 0);
+  });
+}
 
 for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
   test(`${dropId} pack preview keeps its source geometry until the frame finishes closing`, (t) => {

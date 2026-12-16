@@ -6,7 +6,7 @@ beforeEach(context => { if ('after' in context) installBrowserLocks(context); })
 import { createElement, type PropsWithChildren } from 'react';
 import { PublicKey } from '@solana/web3.js';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
-import { FRONTEND_DROPS, getFrontendDrop, isDropFamily } from '../src/config/deployment.ts';
+import { FRONTEND_DROPS, getFrontendDrop } from '../src/config/deployment.ts';
 import { normalizeBoxDisplayImage, resolveDropContent } from '../src/lib/dropContent.ts';
 import { isOpenableBoxMinterItemsPerBox } from '../shared/boxMinterProtocol.ts';
 import { hasDevnetInventoryAccess } from '../src/lib/fulfillmentAccess.ts';
@@ -207,8 +207,7 @@ const selectionDefaults: Omit<SelectionOptions, 'state' | 'inventoryView' | 'inv
   dismissalBlocked: false,
   getDropConfig: (dropId) => getFrontendDrop(dropId || 'card_nft_2'),
   canOpenBoxesForDropId: () => true,
-  usesClearCard3dRevealForDropId: (dropId) => isDropFamily(dropId, 'clear_cards'),
-  usesInteractiveCardPackRevealForDropId: () => false,
+  revealRendererForDropId: dropId => resolveDropContent(dropId).reveal.renderer,
 };
 
 type InventoryHarnessProps = {

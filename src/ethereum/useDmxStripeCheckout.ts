@@ -3,7 +3,6 @@ import { onlineManager, useQuery, useQueryClient, type QueryClient } from '@tans
 import { DMX_CHECKOUT_GUEST_HEADER, DMX_STRIPE_PRICE_CHANGED, dmxStripeNetwork, isDmxStripeSessionId } from '../../shared/ethereum/dmxStripe';
 import { DMX_STRIPE_ORDERS_PATH, parseDmxStripeOrders, type DmxStripeOrderSummary } from '../../shared/ethereum/dmxStripeOrders';
 import { DMX_SALE_MAX_QUANTITY, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
-import { isTarotTokenId } from '../../shared/ethereum/tarotCard';
 import { createStripeCheckoutSession, stripeCheckoutOperationAfterFailure, stripeCheckoutOperationState,
   stripeCheckoutOperationWithCredential, type StripeCheckoutOperationState } from '../api/commerce';
 import { getDmxStripeDeliveryHistory } from '../api/profile';
@@ -19,7 +18,8 @@ import { dmxSaleConfigQuery } from './useDmxSaleConfig';
 import { abortableEthereumOperation } from './operationReconciliation';
 import type { ShipmentPageRequest } from '../../shared/shipmentHistory';
 import type { DmxVendingReveal } from './DmxVendingPreview';
-import { dmxAssignmentFingerprint, useDmxShipmentDisputes } from './useDmxShipmentDisputes';
+import { checkoutFailure, reconcileDmxShipments } from './dmxShipmentReconciliation';
+import { useDmxShipmentDisputes } from './useDmxShipmentDisputes';
 
 const subscribeSubject = (listener: () => void) => subscribeDmxGuestSession(listener);
 const PAYMENT_POLL_WINDOW_MS = 2 * 60_000;
@@ -38,11 +38,6 @@ async function checkSale(client: QueryClient, chainId: DmxSaleChainId) {
 function withoutProvisionalCards(order: DmxStripeOrderSummary): DmxStripeOrderSummary {
   const { provisionalCardIds: _provisionalCardIds, ...confirmed } = order;
   return confirmed;
-}
-
-function checkoutFailure(order?: DmxStripeOrderSummary) {
-  if (order?.state === 'expired') return 'This checkout expired before payment.';
-  if (order?.state === 'manual_review' && !order.retrying) return 'Your payment was received. Contact support about this card order.';
 }
 
 function mergeOrders(previous: DmxStripeOrderSummary[], next: DmxStripeOrderSummary[] | undefined, requested: readonly string[]) {
@@ -234,65 +229,12 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
     void refetchOrders({cancelRefetch: false});
   }, [shipmentEvidence, refetchOrders]);
   const { disputed: rejectedHistory, save: saveDisputes } = useDmxShipmentDisputes(chainId, authSubject);
-  const { deliveries, ambiguous, rejected } = useMemo(() => {
-    let rejected = rejectedHistory;
-    if (freshLookup && rejected.size) for (const order of query.data ?? []) {
-      const cardIds = order.delivery?.items.map(item => item.refId) ?? order.provisionalCardIds;
-      const key = cardIds && dmxAssignmentFingerprint(order.sessionId, cardIds);
-      if (key && rejected.has(key)) {
-        rejected = new Set(rejected);
-        rejected.delete(key);
-      }
-    }
-    const bySession = new Map(orderUpdates.map(order => {
-      const ids = order.delivery?.items.map(item => item.refId) ?? order.provisionalCardIds;
-      const key = ids && dmxAssignmentFingerprint(order.sessionId, ids);
-      return [order.sessionId, {order, key}] as const;
-    }));
-    const rows = new Map([...bySession.values()].flatMap(({order, key}) => order.delivery && !checkoutFailure(order) && !(key && rejected.has(key))
-      ? [[order.delivery.deliveryId, order.delivery] as const] : []));
-    const firstShipment = new Map<string, typeof history.orders[number]>();
-    const ambiguous = new Set<string>();
-    for (const shipment of history.orders) {
-      if (shipment.dropId !== dropId) continue;
-      const sessionId = shipment.stripeCheckoutSessionId;
-      const known = sessionId ? bySession.get(sessionId) : undefined;
-      const checkout = known?.order;
-      const existing = rows.get(shipment.deliveryId);
-      if (existing && existing.stripeCheckoutSessionId !== sessionId) continue;
-      if (checkoutFailure(checkout) || (sessionId === returnSession && omittedReturn)) continue;
-      if (checkout?.state === 'awaiting_payment' && (sessionId === revealSession ||
-        checkedSessions?.includes(checkout.sessionId) && historyPage.dataUpdatedAt <= checkedAt)) continue;
-      const ids = shipment.items.map(item => item.refId);
-      const key = sessionId && (known?.key || rejected.size) ? dmxAssignmentFingerprint(sessionId, ids) : undefined;
-      if (key && known?.key && key !== known.key && !rejected.has(key)) rejected = new Set(rejected).add(key);
-      if (checkout?.delivery) {
-        if (rows.has(shipment.deliveryId) && shipment.deliveryId === checkout.delivery.deliveryId &&
-          (shipment.fulfillmentUpdatedAt ?? 0) >= (checkout.delivery.fulfillmentUpdatedAt ?? 0)) {
-          rows.set(shipment.deliveryId, { ...shipment, items: checkout.delivery.items });
-        }
-        continue;
-      }
-      if (sessionId) {
-        const first = firstShipment.get(sessionId);
-        if (first) {
-          if (first.items.length !== shipment.items.length || first.items.some((item, index) =>
-            item.kind !== shipment.items[index].kind || item.refId !== shipment.items[index].refId)) {
-            rows.delete(first.deliveryId);
-            ambiguous.add(sessionId);
-          }
-          continue;
-        }
-        firstShipment.set(sessionId, shipment);
-        if (key && rejected.has(key)) continue;
-      }
-      const quantity = checkout?.quantity ?? (sessionId ? markersBySession.get(sessionId)?.quantity : undefined);
-      if ((revealSession && sessionId === revealSession && !quantity) || (quantity && quantity !== shipment.items.length)) continue;
-      if (!shipment.items.every(item => item.kind === 'dude' && isTarotTokenId(item.refId)) || new Set(ids).size !== ids.length) continue;
-      rows.set(shipment.deliveryId, shipment);
-    }
-    return { deliveries: [...rows.values()], ambiguous, rejected };
-  }, [history.orders, historyPage.dataUpdatedAt, orderUpdates, markersBySession, dropId, revealSession,
+  const { deliveries, ambiguous, rejected } = useMemo(() => reconcileDmxShipments({
+    dropId, orders: orderUpdates, freshOrders: freshLookup ? query.data : undefined,
+    shipments: history.orders, historyUpdatedAt: historyPage.dataUpdatedAt,
+    checkedSessions, checkedAt, revealSession, omittedSession: omittedReturn ? returnSession : undefined,
+    markersBySession, rejectedHistory,
+  }), [history.orders, historyPage.dataUpdatedAt, orderUpdates, markersBySession, dropId, revealSession,
     returnSession, omittedReturn, checkedAt, checkedSessions, rejectedHistory, freshLookup, query.data]);
   useLayoutEffect(() => saveDisputes(rejected), [rejected, saveDisputes]);
   function refresh() {
