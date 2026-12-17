@@ -150,7 +150,7 @@ test('mainnet admin shippers and the address operator can read encrypted address
   }
 });
 
-for (const dropId of ['111k_devnet', 'mi_note_cards_devnet', 'card_nft_binder_devnet']) {
+for (const dropId of ['111k_devnet', 'divination_machina_x_testnet', 'mi_note_cards_devnet', 'card_nft_binder_devnet']) {
   test(`${dropId} fulfillment reads reject mainnet admin shippers and the address operator before accessing data or providers`, async () => {
     for (const wallet of [OWNER, ...MAINNET_ADMIN_SHIPPER_WALLET_ADDRESSES, OTHER]) {
       for (const path of [FULFILLMENT_ORDERS_PATH, FULFILLMENT_MANUAL_REVIEW_PATH] as const) {

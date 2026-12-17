@@ -111,7 +111,7 @@ test('profile writes preserve identity failure responses and rejected authentica
   }
 });
 
-for (const dropId of ['111k_devnet', 'mi_note_cards_devnet', 'card_nft_binder_devnet']) {
+for (const dropId of ['111k_devnet', 'divination_machina_x_testnet', 'mi_note_cards_devnet', 'card_nft_binder_devnet']) {
   test(`${dropId} fulfillment writes reject mainnet admin shippers and the address operator before accessing data or providers`, async () => {
     const requests: Array<[ProfileWritePath, object]> = [
       [FULFILLMENT_ORDER_STATUS_PATH, { dropId: '111k_devnet', deliveryId: 7, status: 'Preparing' }],

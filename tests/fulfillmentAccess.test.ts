@@ -4,6 +4,7 @@ import {
   DEPLOYMENT_DROPS,
   deploymentTreasuryAlias,
 } from '../shared/deploymentRegistry.ts';
+import { DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_DROP_ID } from '../shared/ethereum/dmxStripe.ts';
 import {
   ADMIN_IRL_REDEEM_WALLET_ADDRESSES,
   FULFILLMENT_ADDRESS_ADMIN_WALLET_ADDRESSES,
@@ -33,10 +34,12 @@ const MAINNET_ADMIN_SHIPPER_WALLETS = [
   'AmzcjtuzXkSziYHRqmavPiTsbJveW13wiRhCTRnuheiq',
   '8wtxG6HMg4sdYGixfEvJ9eAATheyYsAU3Y7pTmqeA5nM',
 ];
-const ALL_DROP_IDS = Object.keys(DEPLOYMENT_DROPS);
+const ETHEREUM_TEST_DROP_IDS = ['111k_devnet', DMX_STRIPE_DROP_ID];
+const ALL_DROP_IDS = [...Object.keys(DEPLOYMENT_DROPS), DMX_MAINNET_STRIPE_DROP_ID, ...ETHEREUM_TEST_DROP_IDS];
 const MAINNET_DROP_IDS = Object.values(DEPLOYMENT_DROPS)
   .filter((drop) => drop.solanaCluster === 'mainnet-beta')
   .map((drop) => drop.dropId)
+  .concat(DMX_MAINNET_STRIPE_DROP_ID)
   .sort();
 const ADMIN_ONLY_DROP_ID = 'card_nft_binder_devnet';
 const FULFILLMENT_ONLY_WALLET = 'kPG2L5zuxqNkvWvJNptbkqnPhk4nGjnGp7jwDFZPQgx';
@@ -179,36 +182,42 @@ test('sensitive fulfillment addresses require an authorized shipper', () => {
 test('Ethereum test fulfillment is limited to the designated admin in the frontend and backend', () => {
   const admins = new Set(FULFILLMENT_ADMIN_WALLET_ADDRESSES);
   const grants = new Map(SHIPPER_FULFILLMENT_ACCESS.map(({ wallet, dropIds }) => [wallet, new Set(dropIds)]));
-  const dropIds = [...ALL_DROP_IDS, '111k_devnet'];
-  assert.equal(walletHasFulfillmentDropAccess(ADMIN_WALLET, '111k_devnet', admins, grants), true);
-  assert.equal(listAllowedFulfillmentDropIds(ADMIN_WALLET, dropIds), dropIds);
+  assert.equal(listAllowedFulfillmentDropIds(ADMIN_WALLET, ALL_DROP_IDS), ALL_DROP_IDS);
+  for (const dropId of ETHEREUM_TEST_DROP_IDS) {
+    assert.equal(walletHasFulfillmentDropAccess(ADMIN_WALLET, dropId, admins, grants), true);
+  }
   for (const wallet of [
-    ...MAINNET_ADMIN_SHIPPER_WALLETS,
     ...SHIPPER_FULFILLMENT_ACCESS.map(({ wallet }) => wallet),
     '0x1111111111111111111111111111111111111111',
     null,
     undefined,
   ]) {
-    assert.equal(walletHasFulfillmentDropAccess(wallet, '111k_devnet', admins, grants), false);
-    assert.equal(listAllowedFulfillmentDropIds(wallet, dropIds).includes('111k_devnet'), false);
-    assert.equal(walletCanViewSensitiveFulfillmentAddress(wallet, '111k_devnet', admins, grants), false);
+    for (const dropId of ETHEREUM_TEST_DROP_IDS) {
+      assert.equal(walletHasFulfillmentDropAccess(wallet, dropId, admins, grants), false);
+      assert.equal(listAllowedFulfillmentDropIds(wallet, ALL_DROP_IDS).includes(dropId), false);
+      assert.equal(walletCanViewSensitiveFulfillmentAddress(wallet, dropId, admins, grants), false);
+    }
   }
 });
 
-test('generic admin and explicit shipper grants cannot bypass the Ethereum wallet restriction', () => {
-  const dropIds = ['card_nft_2', '111k_devnet'];
+test('generic admin and explicit shipper grants cannot bypass the Ethereum testnet wallet restriction', () => {
+  const dropIds = ['card_nft_2', ...ETHEREUM_TEST_DROP_IDS];
   const admins = new Set([ADMIN_WALLET, ADDITIONAL_DEVNET_INVENTORY_WALLET]);
   const shipperGrants = new Map([[FULFILLMENT_ONLY_WALLET, [...dropIds]]]);
   const shipperSetGrants = new Map([[FULFILLMENT_ONLY_WALLET, new Set(dropIds)]]);
 
   for (const wallet of [ADDITIONAL_DEVNET_INVENTORY_WALLET, FULFILLMENT_ONLY_WALLET]) {
     for (const grants of [shipperGrants, shipperSetGrants]) {
-      assert.equal(walletHasFulfillmentDropAccess(wallet, '111k_devnet', admins, grants), false);
+      for (const dropId of ETHEREUM_TEST_DROP_IDS) {
+        assert.equal(walletHasFulfillmentDropAccess(wallet, dropId, admins, grants), false);
+      }
       assert.equal(walletHasFulfillmentDropAccess(wallet, 'card_nft_2', admins, grants), true);
     }
     assert.deepEqual(allowedFulfillmentDropIdsForWallet(wallet, dropIds, admins, shipperGrants), ['card_nft_2']);
   }
-  assert.deepEqual(dropIds, ['card_nft_2', '111k_devnet']);
+  assert.deepEqual(dropIds, ['card_nft_2', ...ETHEREUM_TEST_DROP_IDS]);
   assert.deepEqual(shipperGrants.get(FULFILLMENT_ONLY_WALLET), dropIds);
-  assert.equal(walletHasFulfillmentDropAccess(ADMIN_WALLET, '111k_devnet', new Set(), new Map()), false);
+  for (const dropId of ETHEREUM_TEST_DROP_IDS) {
+    assert.equal(walletHasFulfillmentDropAccess(ADMIN_WALLET, dropId, new Set(), new Map()), false);
+  }
 });

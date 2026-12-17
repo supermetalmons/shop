@@ -262,7 +262,7 @@ for (const [label, wallet] of [
   ...MAINNET_ADMIN_SHIPPER_WALLET_ADDRESSES.map((wallet) => [`mainnet admin-shipper ${wallet.slice(0, 4)}`, wallet]),
   ['address operator', ADDRESS_OPERATOR],
 ]) {
-  test(`All drops excludes Ethereum requests, cards, and exports for the ${label}`, async () => {
+  test(`All drops includes mainnet DMX and excludes 111K for the ${label}`, async () => {
     await installSession(wallet);
     const requests = interceptRequests();
     const view = render(createElement(AppHarness, { wallet }));
@@ -270,6 +270,8 @@ for (const [label, wallet] of [
     assert.equal(Boolean(view.queryByRole('button', { name: 'Edit address for order 7' })), wallet !== ADMIN);
     assert.equal((view.getByRole('combobox', { name: 'Drop' }) as HTMLSelectElement).value, '');
     assert.equal(Boolean(view.queryByRole('option', { name: '111K · Ethereum testnet' })), wallet === ADMIN);
+    assert.ok(view.getByRole('option', { name: 'Divination Machina X · Ethereum mainnet' }));
+    assert.equal(Boolean(view.queryByRole('option', { name: 'Divination Machina X · Ethereum testnet' })), wallet === ADMIN);
     assert.equal(view.queryByText('111K · Ethereum test order'), null);
     await assertOrdinaryExports(view);
     assertOrdinaryRequests(requests, wallet);
@@ -355,13 +357,14 @@ for (const wallet of MAINNET_ADMIN_SHIPPER_WALLET_ADDRESSES) {
     assert.equal(selector.value, '');
     assert.deepEqual(
       Array.from(selector.options).map((option) => option.value).filter(Boolean).sort(),
-      listFrontendDrops().filter((drop) => drop.solanaCluster === 'mainnet-beta').map((drop) => drop.dropId).sort(),
+      listFrontendDrops().filter((drop) => drop.solanaCluster === 'mainnet-beta').map((drop) => drop.dropId)
+        .concat(DMX_MAINNET_STRIPE_DROP_ID).sort(),
     );
     assertOrdinaryRequests(requests, wallet);
   });
 }
 
-test('an Ethereum direct selection resets to All drops for another operator without requesting Ethereum', async () => {
+test('a 111K direct selection resets to All drops for another operator without requesting 111K', async () => {
   await installSession(ADDRESS_OPERATOR);
   const requests = interceptRequests();
   const view = render(createElement(AppHarness, { wallet: ADDRESS_OPERATOR, initialDropId: ETHEREUM_DROP }));

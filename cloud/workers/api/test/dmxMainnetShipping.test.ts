@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { FulfillmentOrder } from '../../../../shared/contracts.ts';
 import { DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_DROP_ID, dmxStripeNetwork } from '../../../../shared/ethereum/dmxStripe.ts';
+import { MAINNET_ADMIN_SHIPPER_WALLET_ADDRESSES } from '../../../../shared/fulfillmentAccess.ts';
 import type { CommerceDocumentData } from '../src/commerceRepository.ts';
 import { handleProfileWriteRequest } from '../src/profileWrites.ts';
+import { FULFILLMENT_ORDERS_PATH, handleStaffReadRequest } from '../src/staffReads.ts';
+import { d1StaffDependencies, tokenRequest } from './readTestFixtures.ts';
 import {
-  ADMIN, OWNER, FULFILLMENT_SHIPSTATION_RATES_PATH, FULFILLMENT_SHIPSTATION_SHIPMENT_PATH,
+  ADMIN, OWNER, OTHER, FULFILLMENT_ORDER_ADDRESS_PATH, FULFILLMENT_ORDER_STATUS_PATH,
+  FULFILLMENT_SHIPSTATION_RATES_PATH, FULFILLMENT_SHIPSTATION_SHIPMENT_PATH,
   SHIPSTATION_RATE, d1Dependencies, encryptedAddress, orderFixture, request,
 } from './profileWriteTestSupport.ts';
 
@@ -33,7 +38,40 @@ function fields(countryCode: 'US' | 'CA', chainId: 1 | 11155111 = 1): CommerceDo
   };
 }
 
-for (const [countryCode, recordedValue] of [['CA', null], ['CA', 200], ['US', null]] as const) {
+test('all four shippers can update mainnet DMX orders and read the full delivery address', async t => {
+  const dropId = DMX_MAINNET_STRIPE_DROP_ID;
+  const full = 'Ada Example\n101 Main Street\nNew York, NY 10001\nUnited States';
+  const noProvider = async () => assert.fail('Unexpected provider call');
+  for (const wallet of [...MAINNET_ADMIN_SHIPPER_WALLET_ADDRESSES, OWNER]) {
+    const fixture = orderFixture(t, {...fields('US'), fulfillmentStatus: ''}, dropId);
+    const verifyIdentity = async () => ({kind: 'staff-wallet' as const, wallet});
+    const dependencies = d1Dependencies(noProvider, {verifyIdentity});
+    for (const [path, update] of [
+      [FULFILLMENT_ORDER_ADDRESS_PATH, {full}],
+      [FULFILLMENT_ORDER_STATUS_PATH, {status: 'Preparing'}],
+    ] as const) {
+      const result = await handleProfileWriteRequest(request(path, {dropId, deliveryId: 7, ...update}),
+        fixture.env, path, {}, dependencies);
+      assert.equal(result.response.status, 200, `${wallet}: ${path}`);
+    }
+    assert.equal(fixture.read().fulfillmentAddressUpdatedBy, wallet);
+    assert.equal(fixture.read().fulfillmentUpdatedBy, wallet);
+    const result = await handleStaffReadRequest(tokenRequest(FULFILLMENT_ORDERS_PATH, {dropId}),
+      fixture.env, FULFILLMENT_ORDERS_PATH, {}, d1StaffDependencies(noProvider, {verifyIdentity}));
+    assert.equal(result.response.status, 200, wallet);
+    const {orders} = await result.response.json() as {orders: FulfillmentOrder[]};
+    assert.equal(orders.length, 1);
+    assert.equal(orders[0].fulfillmentStatus, 'Preparing');
+    assert.equal(orders[0].address.full, full);
+    assert.equal(orders[0].address.email, 'collector@example.com');
+  }
+});
+
+for (const [countryCode, recordedValue, wallet] of [
+  ['CA', null, OWNER],
+  ['CA', 200, ADMIN],
+  ['US', null, MAINNET_ADMIN_SHIPPER_WALLET_ADDRESSES[0]],
+] as const) {
   test(`mainnet DMX ${countryCode} shipment creation and rates use ${recordedValue === null ? 'current defaults' : 'the recorded declaration'}`, async t => {
     const fixture = orderFixture(t, fields(countryCode), DMX_MAINNET_STRIPE_DROP_ID);
     const calls: Array<{method: string; path: string; body?: Record<string, unknown>}> = [];
@@ -70,7 +108,7 @@ for (const [countryCode, recordedValue] of [['CA', null], ['CA', 200], ['US', nu
       assert.fail(`Unexpected mock provider request: ${method} ${url.pathname}`);
     };
     const dependencies = d1Dependencies(providerFetch, {
-      verifyIdentity: async () => ({kind: 'staff-wallet', wallet: ADMIN}),
+      verifyIdentity: async () => ({kind: 'staff-wallet', wallet}),
     });
     const created = await handleProfileWriteRequest(request(FULFILLMENT_SHIPSTATION_SHIPMENT_PATH, {
       dropId: DMX_MAINNET_STRIPE_DROP_ID, deliveryId: 7, package: parcel,
@@ -131,12 +169,12 @@ for (const path of [FULFILLMENT_SHIPSTATION_SHIPMENT_PATH, FULFILLMENT_SHIPSTATI
     assert.deepEqual(fixture.read(), before);
   });
 
-  test(`mainnet DMX ${path} requires the Ethereum fulfillment administrator`, async t => {
+  test(`mainnet DMX ${path} rejects wallets without fulfillment access`, async t => {
     const fixture = orderFixture(t, fields('CA'), DMX_MAINNET_STRIPE_DROP_ID);
     const before = fixture.read();
     const result = await handleProfileWriteRequest(request(path, {dropId: DMX_MAINNET_STRIPE_DROP_ID, deliveryId: 7}),
       fixture.env, path, {}, d1Dependencies(async () => assert.fail('An unauthorized operator must not call ShipStation'), {
-        verifyIdentity: async () => ({kind: 'staff-wallet', wallet: OWNER}),
+        verifyIdentity: async () => ({kind: 'staff-wallet', wallet: OTHER}),
       }));
     assert.equal(result.response.status, 403);
     assert.deepEqual(fixture.read(), before);

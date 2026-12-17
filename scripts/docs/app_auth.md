@@ -36,9 +36,11 @@ rate-limit challenge and signature requests without storing caller counters in D
 
 [shared/fulfillmentAccess.ts](../../shared/fulfillmentAccess.ts) is the canonical
 wallet and permission inventory shared by the frontend and API. Mainnet shipper
-grants automatically include registered `mainnet-beta` drops. Address access,
-address editing, customer profile access, admin IRL redemption, and Ethereum test
-fulfillment remain separate grants; treasury membership alone does not grant them.
+grants include all registered Solana `mainnet-beta` drops and mainnet DMX
+purchases and redemptions. Only the designated fulfillment admin can access
+DMX and 111K testnet orders. Address access, address editing, customer profile
+access and admin IRL redemption remain separate grants. Treasury membership
+alone does not grant them.
 
 Address editing changes the delivery order snapshot, retains ShipStation state
 restrictions, and leaves the customer's address book unchanged. Mainnet-only
