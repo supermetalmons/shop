@@ -133,7 +133,10 @@ export async function drainReconciliationCandidates<T>(
   } finally {
     if (!args.signal.aborted) {
       try {
-        const backlog = await raceWithSignal(paging.probeBacklog(), args.signal);
+        const emptyFirstPage = result.stopReason === 'drained' && result.pages === 1 && result.inspected === 0;
+        const backlog = emptyFirstPage
+          ? { hasMore: false, oldestDueAgeMs: null }
+          : await raceWithSignal(paging.probeBacklog(), args.signal);
         result.hasMore = backlog.hasMore;
         result.oldestDueAgeMs = backlog.oldestDueAgeMs;
       } catch {}

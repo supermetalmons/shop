@@ -2154,6 +2154,7 @@ test('all standalone reads fail closed when commerce is paused', async () => {
     read: (value: D1CommerceRepository) => Promise<unknown>;
   }[] = [
     { name: 'get', read: (value) => value.get(commerceKeys.claimCode('MISSING')) },
+    { name: 'getMany', read: (value) => value.getMany([commerceKeys.claimCode('A'), commerceKeys.claimCode('B')]) },
     { name: 'queryShipmentHistoryPage', read: (value) => value.queryShipmentHistoryPage({ owner: 'owner', limit: 1 }) },
     { name: 'queryFulfillmentOrders', read: (value) => value.queryFulfillmentOrders({ dropId: 'drop', limit: 1 }) },
     { name: 'queryManualReviewCheckouts', read: (value) => value.queryManualReviewCheckouts({ dropId: 'drop', limit: 26 }) },
@@ -2308,6 +2309,9 @@ test('guarded read policies reject missing store modes before returning results'
   }> = [
     { name: 'Stripe checkout', read: (repository) => repository.get(commerceKeys.stripeCheckout('drop', 'session')),
       guardIndex: 0, column: 'checkout_state_mode', message: 'Commerce is temporarily unavailable for maintenance.' },
+    { name: 'mixed batch with Stripe checkout', read: (repository) => repository.getMany([
+      commerceKeys.deliveryOrder('drop', '1'), commerceKeys.stripeCheckout('drop', 'session'),
+    ]), guardIndex: 0, column: 'checkout_state_mode', message: 'Commerce is temporarily unavailable for maintenance.' },
     { name: 'delivery recovery', read: (repository) => repository.getRecoverySnapshot(commerceKeys.deliveryOrder('drop', '1')),
       guardIndex: 0, column: 'recovery_mode', message: 'Commerce is temporarily unavailable for maintenance.' },
     { name: 'ready recovery state', read: (repository) => repository.queryDeliveryRecoveryPage({ owner: 'owner', phase: 'ready', limit: 1 }),

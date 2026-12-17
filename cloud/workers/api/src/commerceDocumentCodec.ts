@@ -281,6 +281,31 @@ export function assertDocumentIdentity(key: CommerceDocumentKey, expected: Comme
   ) throw new CommerceRepositoryError('internal', 'Commerce document identity mismatch.');
 }
 
+export function documentKeysByPath(keys: readonly CommerceDocumentKey[]): Map<string, CommerceDocumentKey> {
+  const uniqueKeys = new Map<string, CommerceDocumentKey>();
+  for (const key of keys) {
+    const previous = uniqueKeys.get(key.path);
+    if (previous) assertDocumentIdentity(key, previous);
+    uniqueKeys.set(key.path, key);
+  }
+  return uniqueKeys;
+}
+
+export function parseDocumentBatch(
+  rows: readonly unknown[],
+  keysByPath: ReadonlyMap<string, CommerceDocumentKey>,
+): Map<string, StoredDocument> {
+  const documents = new Map<string, StoredDocument>();
+  for (const row of rows) {
+    const document = parseRow(row);
+    const key = keysByPath.get(document.key.path);
+    if (!key || documents.has(document.key.path)) throw unavailableCommerceData();
+    assertDocumentIdentity(document.key, key);
+    documents.set(key.path, document);
+  }
+  return documents;
+}
+
 export function isTimestampLike(value: unknown): value is CommerceTimestamp {
   return isObject(value) && validTimestamp(value as CommerceTimestamp);
 }

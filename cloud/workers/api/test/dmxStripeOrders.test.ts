@@ -35,7 +35,8 @@ function request(body: unknown = { sessionIds: [SESSION] }, method = 'POST') {
 }
 
 function fixture(context: TestContext) {
-  const harness = createCommerceD1Harness();
+  const d1Calls: string[] = [];
+  const harness = createCommerceD1Harness({ observeCall: ({ method }) => d1Calls.push(method) });
   context.after(() => harness.database.close());
   const env = { COMMERCE_DB: harness.db, OPS_DB: harness.db, STRIPE_SECRET_KEY: 'sk_test_order_status',
     STRIPE_SECRET_KEY_LIVE: 'sk_live_never_for_dmx' };
@@ -65,7 +66,7 @@ function fixture(context: TestContext) {
     },
   });
   const delivery = (data: Record<string, unknown> = {}) => seedCommerceDocument(harness, {
-    key: commerceKeys.deliveryOrder(DMX_STRIPE_DROP_ID, '42'), data: {
+    key: commerceKeys.deliveryOrder(DMX_STRIPE_DROP_ID, String(data.deliveryId ?? 42)), data: {
       ...createStripeCheckoutIdentity(SUBJECT), dropId: DMX_STRIPE_DROP_ID, deliveryId: 42,
       source: 'stripe_offchain', fulfillmentMode: DMX_STRIPE_FULFILLMENT_MODE,
       status: 'ready_to_ship', stripeCheckoutSessionId: SESSION,
@@ -76,7 +77,7 @@ function fixture(context: TestContext) {
       ...data,
     },
   });
-  return { env, repository, dependencies, checkout, delivery, providerOverrides, providerCalls, previewCalls };
+  return { env, repository, dependencies, checkout, delivery, providerOverrides, providerCalls, previewCalls, d1Calls };
 }
 
 test('DMX customer order states expose only the owning anonymous session and safe shipment summary', async context => {
@@ -102,6 +103,37 @@ test('DMX customer order states expose only the owning anonymous session and saf
     fulfillmentTrackingCode: 'https://tracking.example.com/order/42', fulfillmentUpdatedAt: 300 });
 });
 
+test('twenty fulfilled DMX orders use two D1 batches and preserve request order', async context => {
+  const f = fixture(context);
+  const requested = Array.from({ length: 20 }, (_, index) => ({ sessionId: `cs_test_fulfilled_${index}`, deliveryId: index + 100 }));
+  for (const { sessionId, deliveryId } of requested.toReversed()) {
+    f.checkout({ status: 'fulfilled', paymentStatus: 'paid', deliveryId }, sessionId);
+    f.delivery({ deliveryId, stripeCheckoutSessionId: sessionId });
+  }
+  const sessionIds = requested.map(order => order.sessionId);
+  const result = await handleDmxStripeOrders(request({ sessionIds }), f.env, {}, f.dependencies);
+  assert.equal(result.response.status, 200);
+  const orders = parseDmxStripeOrders(await result.response.json());
+  assert.deepEqual(orders.map(order => [order.sessionId, order.state, order.delivery?.deliveryId]),
+    requested.map(order => [order.sessionId, 'ready_to_ship', order.deliveryId]));
+  assert.deepEqual(f.d1Calls, ['batch', 'batch']);
+});
+
+test('DMX only loads deliveries for owned fulfilled checkouts in a mixed batch', async context => {
+  const f = fixture(context);
+  f.checkout({ status: 'fulfilled', paymentStatus: 'paid', deliveryId: 42 });
+  f.delivery();
+  f.checkout({ ...createStripeCheckoutIdentity('another-buyer'), status: 'fulfilled', paymentStatus: 'paid', deliveryId: 43 }, 'cs_test_other');
+  f.checkout({ status: 'processing', paymentStatus: 'paid' }, 'cs_test_paid');
+  const reads = context.mock.method(f.repository, 'getMany');
+  const sessionIds = ['cs_test_unknown', 'cs_test_other', SESSION, 'cs_test_paid', SESSION];
+  const result = await handleDmxStripeOrders(request({ sessionIds }), f.env, {}, { ...f.dependencies, createRepository: () => f.repository });
+  const orders = parseDmxStripeOrders(await result.response.json());
+  assert.deepEqual(orders.map(order => [order.sessionId, order.state]), [[SESSION, 'ready_to_ship'], ['cs_test_paid', 'allocating']]);
+  assert.deepEqual(reads.mock.calls[1].arguments[0], [commerceKeys.deliveryOrder(DMX_STRIPE_DROP_ID, '42')]);
+  assert.deepEqual(f.d1Calls, ['batch', 'batch']);
+});
+
 test('unknown or another customer’s DMX checkout returns no order and duplicate selectors are deduplicated', async context => {
   const f = fixture(context);
   f.checkout();
@@ -117,6 +149,7 @@ test('unknown or another customer’s DMX checkout returns no order and duplicat
   const duplicate = await handleDmxStripeOrders(request({ sessionIds: [SESSION, SESSION] }), f.env, {}, f.dependencies);
   assert.deepEqual(await duplicate.response.json(), { orders: [{ sessionId: SESSION, quantity: 2, state: 'awaiting_payment' }] });
   assert.deepEqual(f.providerCalls, [SESSION]);
+  assert.deepEqual(f.d1Calls, ['batch', 'batch', 'batch']);
 });
 
 test('old unpaid DMX checkout expires only from authoritative Stripe status without persisting a mutation', async context => {
@@ -360,7 +393,7 @@ test('DMX customer order request validation runs before authentication or data r
 test('DMX customer order failures do not leak provider or stored sensitive errors', async context => {
   const f = fixture(context);
   const result = await handleDmxStripeOrders(request(), f.env, {}, { ...f.dependencies,
-    createRepository: () => ({ get: async () => { throw new Error(`${RAW} ${PRIVATE} ${ADDRESS}`); } }),
+    createRepository: () => ({ getMany: async () => { throw new Error(`${RAW} ${PRIVATE} ${ADDRESS}`); } }),
   });
   assert.ok(result.response.status >= 500);
   const body = await result.response.text();

@@ -20,9 +20,11 @@ import {
   cloneData,
   compareTimestamps,
   dataField,
+  documentKeysByPath,
   materializeDocument,
   materializeUpdate,
   nextTimestamp,
+  parseDocumentBatch,
   parseRow,
   parseTimestampString,
   processedTimestampForUpdate,
@@ -260,12 +262,7 @@ export class CommerceUnitOfWork {
   ): Promise<Array<CommerceDocumentRecord | null>> {
     this.assertOpen();
     if (this.writesStarted) throw new CommerceRepositoryError('invalid-argument', 'Commerce reads must precede writes.');
-    const uniqueKeys = new Map<string, CommerceDocumentKey>();
-    for (const key of keys) {
-      const previous = uniqueKeys.get(key.path);
-      if (previous) assertDocumentIdentity(key, previous);
-      uniqueKeys.set(key.path, key);
-    }
+    const uniqueKeys = documentKeysByPath(keys);
     const uncachedKeys = Array.from(uniqueKeys.values()).filter((key) =>
       !this.original.has(key.path) || this.expectations.get(key.path)?.pathRevision === undefined);
     for (let offset = 0; offset < uncachedKeys.length; offset += COMMERCE_READ_BATCH_SIZE) {
@@ -594,14 +591,7 @@ export class CommerceUnitOfWork {
         ) throw unavailableCommerceData();
         revisions.set(row.document_path, row.revision);
       }
-      const documents = new Map<string, StoredDocument>();
-      for (const row of documentResult.results) {
-        const document = parseRow(row);
-        const key = keysByPath.get(document.key.path);
-        if (!key || documents.has(document.key.path)) throw unavailableCommerceData();
-        assertDocumentIdentity(document.key, key);
-        documents.set(key.path, document);
-      }
+      const documents = parseDocumentBatch(documentResult.results, keysByPath);
       for (const key of keys) {
         const document = documents.get(key.path) ?? null;
         this.recordRead(key.path, document?.version ?? -1, document, revisions.get(key.path) ?? 0);

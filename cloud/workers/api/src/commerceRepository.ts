@@ -32,7 +32,9 @@ import {
   type FulfillmentOrdersQueryArgs,
   type ManualReviewCheckoutsQueryArgs,
 } from './commerceQueries.js';
-import { commerceKeys, isTimestampLike, parseRow, publicRecord } from './commerceDocumentCodec.js';
+import {
+  commerceKeys, documentKeysByPath, isTimestampLike, parseDocumentBatch, parseRow, publicRecord,
+} from './commerceDocumentCodec.js';
 import {
   parseReadyNotificationCandidate, parseStripeCheckoutRequeueCandidate, parseStripeTerminalNotificationCandidate,
   validateNotificationDueCursor, validateStripeCheckoutRequeueCursor, type NotificationDueCursor,
@@ -137,6 +139,21 @@ export class D1CommerceRepository {
       document.key.documentId !== key.documentId
     )) throw new CommerceRepositoryError('internal', 'Commerce document identity mismatch.');
     return document ? publicRecord(document) : null;
+  }
+
+  async getMany(keys: readonly CommerceDocumentKey[]): Promise<Array<CommerceDocumentRecord | null>> {
+    if (!keys.length) return [];
+    const keysByPath = documentKeysByPath(keys);
+    const result = await this.readBatchWithAuthority(() => this.db.prepare(`SELECT ${DOCUMENT_COLUMNS}
+      FROM commerce_authority_control AS authority CROSS JOIN commerce_documents
+      WHERE authority.singleton = 1 AND authority.authority_state = 'd1'
+        AND document_path IN (SELECT value FROM json_each(?))`).bind(JSON.stringify([...keysByPath.keys()])),
+      false, keys.some(key => key.kind === 'stripe_checkout'));
+    const documents = parseDocumentBatch(result.results, keysByPath);
+    return keys.map(key => {
+      const document = documents.get(key.path);
+      return document ? publicRecord(document) : null;
+    });
   }
 
   async queryShipmentHistoryPage(args: {

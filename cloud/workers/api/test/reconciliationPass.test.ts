@@ -43,6 +43,43 @@ test('candidate query failures propagate without being wrapped', async () => {
   }]);
 });
 
+test('an empty first page reports no backlog without a second read', async () => {
+  for (const page of [[], { candidates: [], hasMore: false }]) {
+    const reads: string[] = [];
+    const result = await drainReconciliationCandidates<number>({
+      signal: new AbortController().signal,
+      failureMessage: 'reconciliation failed',
+      paging: {
+        loadPage: async () => { reads.push('page'); return page; },
+        candidateKey: String,
+        probeBacklog: async () => { reads.push('probe'); return { hasMore: true, oldestDueAgeMs: 100 }; },
+      },
+      processCandidate: async () => assert.fail('no work'),
+    });
+    assert.deepEqual(reads, ['page']);
+    assert.deepEqual(result, {
+      attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0,
+      inspected: 0, pages: 1, stopReason: 'drained', hasMore: false, oldestDueAgeMs: null,
+    });
+  }
+});
+
+test('an empty last page still probes for deferred work behind the cursor', async () => {
+  const result = await drainReconciliationCandidates<number>({
+    signal: new AbortController().signal,
+    failureMessage: 'reconciliation failed',
+    paging: {
+      loadPage: async (startAfter, limit) => startAfter === undefined ? Array.from({ length: limit }, (_, i) => i) : [],
+      candidateKey: String,
+      probeBacklog: async () => ({ hasMore: true, oldestDueAgeMs: 100 }),
+    },
+    processCandidate: async () => 'deferred',
+  });
+  assert.equal(result.pages, 2);
+  assert.equal(result.hasMore, true);
+  assert.equal(result.oldestDueAgeMs, 100);
+});
+
 test('a bounded pass counts candidate outcomes and preserves the stop boundary', async () => {
   const visited: number[] = [];
   assert.deepEqual(await drainReconciliationCandidates({
@@ -557,17 +594,18 @@ test('the outer cancellation bounds a pending backlog observation', async () => 
     signal: controller.signal,
     failureMessage: 'paged reconciliation failed',
     paging: {
-      loadPage: async () => [], candidateKey: String,
+      loadPage: async () => [1], candidateKey: String,
       probeBacklog: () => {
         controller.abort(new Error('cron deadline reached'));
         return new Promise(() => undefined);
       },
     },
-    processCandidate: async () => assert.fail('no work'),
+    processCandidate: async () => 'completed',
   });
+  assert.equal(controller.signal.aborted, true);
   assert.equal(result.hasMore, null);
   assert.equal(result.oldestDueAgeMs, null);
-  assert.equal(result.attempted, 0);
+  assert.equal(result.completed, 1);
 });
 
 test('the outer cancellation bounds a pending page read and reports prior outcomes', async () => {

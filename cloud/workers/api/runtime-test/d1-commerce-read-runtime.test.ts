@@ -891,6 +891,17 @@ test('commerce repository reads and transaction guards run through the real D1 r
       },
     } as D1Database;
     const observedRepository = new D1CommerceRepository(observedDb);
+    assert.deepEqual(await observedRepository.getMany([]), []);
+    const requested = [checkoutKey, commerceKeys.claimCode('MISSING'), deliveryKey, checkoutKey];
+    const records = await observedRepository.getMany(requested);
+    assert.deepEqual(observedBatchSizes, [2]);
+    assert.deepEqual(records.map(record => record?.key.path ?? null), [checkoutKey.path, null, deliveryKey.path, checkoutKey.path]);
+    assert.equal(records[0]?.data.status, 'fulfillment_pending');
+    assert.notEqual(records[0]?.data, records[3]?.data);
+    assert.equal(latestObservedBatchResults()?.[1].results.length, 2);
+
+    observedBatchSizes.length = 0;
+    observedPreparedSql.length = 0;
     const missingOutboxPath = commerceKeys.deliveryOrder('runtime', 'outbox-bulk-missing').path;
     const outboxPaths = Array.from({ length: 101 }, (_, index) => index === 37
       ? missingOutboxPath
