@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import { createNotificationEmailJobV1 } from '../../../../shared/notificationEmailJob.ts';
 import { createStripeCheckoutFulfillmentJobV1 } from '../../../../shared/stripeCheckoutFulfillmentJob.ts';
 import { DMX_STRIPE_DROP_ID } from '../../../../shared/ethereum/dmxStripe.ts';
+import { notificationEmailRetryDelaySeconds } from '../queues.ts';
 import { StripeCheckoutFulfillmentPendingError } from '../src/stripeCheckout/errors.ts';
 import {
-  notificationEmailRetryDelaySeconds,
   processNotificationEmailMessage,
   resendSend,
   type NotificationEmailSend,

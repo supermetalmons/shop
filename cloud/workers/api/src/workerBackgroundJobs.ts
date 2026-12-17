@@ -1,5 +1,6 @@
 import { createStripeCheckoutFulfillmentJobV1, isExactStripeCheckoutFulfillmentJobV1 } from '../../../../shared/stripeCheckoutFulfillmentJob.js';
 import { isDmxStripeDropId } from '../../../../shared/ethereum/dmxStripe.js';
+import { apiQueues } from '../queues.js';
 import type { BackgroundJobMessage, BackgroundJobOutcome } from './backgroundJobOutcome.js';
 import { createTimedAbortScope } from './boundedRequest.js';
 import { loadCommerceAuthorityControl } from './commerceRepository.js';
@@ -8,14 +9,10 @@ import { processRevealBackgroundJobMessage } from './revealDudesBackground.js';
 import { processStripeCheckoutFulfillmentJob } from './stripeCheckoutFulfillment.js';
 import { StripeCheckoutFulfillmentPendingError } from './stripeCheckout/errors.js';
 
-const NOTIFICATION_EMAIL_QUEUE_NAME = 'mons-shop-notification-emails';
-const REVEAL_BACKGROUND_QUEUE_NAME = 'mons-shop-reveal-reconciliation';
-const STRIPE_FULFILLMENT_QUEUE_NAME = 'mons-shop-stripe-fulfillment';
 const STRIPE_FULFILLMENT_TIMEOUT_MS = 180_000;
 const STRIPE_FULFILLMENT_CLEANUP_GRACE_MS = 60_000;
-const STRIPE_FULFILLMENT_MAX_RETRIES = 10;
-const STRIPE_FULFILLMENT_TERMINAL_ATTEMPT = STRIPE_FULFILLMENT_MAX_RETRIES + 1;
-const STRIPE_FULFILLMENT_RETRY_DELAY_SECONDS = 60;
+const STRIPE_FULFILLMENT_TERMINAL_ATTEMPT = apiQueues.stripeFulfillment.maxRetries + 1;
+const STRIPE_FULFILLMENT_RETRY_DELAY_SECONDS = apiQueues.stripeFulfillment.retryDelay;
 
 export type BackgroundJobProcessors = {
   notification: typeof processNotificationQueueMessage;
@@ -109,13 +106,13 @@ function backgroundJobRoute(
   queue: string,
   processors: BackgroundJobProcessors,
 ): BackgroundJobRoute | null {
-  if (queue === NOTIFICATION_EMAIL_QUEUE_NAME) {
+  if (queue === apiQueues.notificationEmail.name) {
     return { processor: processors.notification, requiresCommerce: false };
   }
-  if (queue === REVEAL_BACKGROUND_QUEUE_NAME) {
+  if (queue === apiQueues.revealBackground.name) {
     return { processor: processors.reveal, requiresCommerce: true };
   }
-  if (queue === STRIPE_FULFILLMENT_QUEUE_NAME) {
+  if (queue === apiQueues.stripeFulfillment.name) {
     return { processor: processors.fulfillment, requiresCommerce: true };
   }
   return null;
@@ -164,7 +161,7 @@ export async function processBackgroundJobBatch(
         attempts: message.attempts,
         error: error instanceof Error ? { name: error.name, message: error.message } : { name: 'UnknownError' },
       });
-      if (batch.queue === STRIPE_FULFILLMENT_QUEUE_NAME) {
+      if (batch.queue === apiQueues.stripeFulfillment.name) {
         const finalAttempt = message.attempts >= STRIPE_FULFILLMENT_TERMINAL_ATTEMPT;
         processors.log({
           event: finalAttempt ? 'stripe_fulfillment_job_dlq_bound' : 'stripe_fulfillment_job_retry',

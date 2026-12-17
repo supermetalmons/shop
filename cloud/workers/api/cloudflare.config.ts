@@ -1,5 +1,6 @@
 import { bindings, defineConfig, defineWorker, exports, triggers } from 'cf/config';
 import * as entrypoint from './src/index.ts' with { type: 'cf-worker' };
+import { apiQueues } from './queues.ts';
 import { accountId, adminFinalizationWorkflowName, apiWorkerName, databases } from './resources.ts';
 import variables from './vars.json' with { type: 'json' };
 
@@ -44,22 +45,7 @@ export default defineConfig(({ isPreview }) => {
       domains: ['api.mons.shop'],
       triggers: [
         triggers.scheduled({ schedule: '*/5 * * * *' }),
-        triggers.queue({
-          name: 'mons-shop-notification-emails',
-          deadLetterQueue: 'mons-shop-notification-emails-dlq',
-          maxBatchSize: 5, maxBatchTimeout: 5, maxConcurrency: 1, maxRetries: 5,
-        }),
-        triggers.queue({
-          name: 'mons-shop-reveal-reconciliation',
-          deadLetterQueue: 'mons-shop-reveal-reconciliation-dlq',
-          maxBatchSize: 1, maxBatchTimeout: 1, maxConcurrency: 1, maxRetries: 10,
-        }),
-        triggers.queue({
-          name: 'mons-shop-stripe-fulfillment',
-          deadLetterQueue: 'mons-shop-stripe-fulfillment-dlq',
-          maxBatchSize: 1, maxBatchTimeout: 1, maxConcurrency: 1, maxRetries: 10,
-          retryDelay: 60,
-        }),
+        ...Object.values(apiQueues).map(queue => triggers.queue(queue)),
       ],
       env: {
         ...textBindings,
@@ -96,9 +82,9 @@ export default defineConfig(({ isPreview }) => {
         OPS_DB: bindings.d1({ id: databases.ops.id, name: databases.ops.name }),
         COMMERCE_DB: bindings.d1({ id: databases.commerce.id, name: databases.commerce.name }),
         ETHEREUM_REVEAL_METADATA: bindings.r2({ name: 'cdn-mons-shop' }),
-        NOTIFICATION_EMAIL_QUEUE: bindings.queue({ name: 'mons-shop-notification-emails' }),
-        REVEAL_BACKGROUND_QUEUE: bindings.queue({ name: 'mons-shop-reveal-reconciliation' }),
-        STRIPE_FULFILLMENT_QUEUE: bindings.queue({ name: 'mons-shop-stripe-fulfillment' }),
+        NOTIFICATION_EMAIL_QUEUE: bindings.queue({ name: apiQueues.notificationEmail.name }),
+        REVEAL_BACKGROUND_QUEUE: bindings.queue({ name: apiQueues.revealBackground.name }),
+        STRIPE_FULFILLMENT_QUEUE: bindings.queue({ name: apiQueues.stripeFulfillment.name }),
         PASSKEY_SAFE_SPONSOR: bindings.durableObject({ worker: api, exportName: 'PasskeySafeSponsorObject' as const }),
         TAROT_CLAIM_RELAYER: bindings.durableObject({ worker: api, exportName: 'TarotClaimRelayerObject' as const }),
         DMX_STRIPE_ALLOCATOR: bindings.durableObject({ worker: api, exportName: 'DmxStripeAllocatorObject' as const }),

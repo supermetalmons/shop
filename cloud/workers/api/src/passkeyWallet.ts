@@ -14,6 +14,7 @@ import {
   verifyPasskeyAssertion, walletSummary, type PasskeyIdentity,
 } from './passkeyAuth.js';
 import { identityChainId, passkeysEnabled, requirePasskeysEnabled } from './passkeySupport.js';
+import { DUE_PASSKEY_TRANSFERS_SQL, PASSKEY_TRANSFER_BATCH_SIZE } from './passkeyTransferQueries.js';
 
 type Context = TarotContext & { env: Env };
 type ClaimEntry = { collection: string; token_id: number; request_id: string; finalized: number };
@@ -770,11 +771,8 @@ export async function reconcilePasskeyTransfers(env: TransferEnv, now: number, s
 
 async function reconcileNetworkTransfers(env: TransferEnv, now: number, signal: AbortSignal, chainId: PasskeyChainId) {
   const db = env.OPS_DB;
-  const due = await db.prepare(`SELECT i.*, w.address, c.x, c.y FROM passkey_transfer_intents i
-    JOIN passkey_wallets w ON w.user_id = i.user_id AND w.network = i.network
-    JOIN passkey_credentials c ON c.credential_id = w.signing_credential_id AND c.user_id = w.user_id
-    WHERE i.reconcile_at_ms <= ? AND i.network = ? ORDER BY i.reconcile_at_ms LIMIT 16`)
-    .bind(now, passkeyNetwork(chainId)).all<Intent & PasskeySafeKey & {address:string}>();
+  const due = await db.prepare(DUE_PASSKEY_TRANSFERS_SQL)
+    .bind(passkeyNetwork(chainId), now).all<Intent & PasskeySafeKey & {address:string}>();
   const failures = [];
   for (const item of due.results) {
     signal.throwIfAborted();
@@ -788,5 +786,5 @@ async function reconcileNetworkTransfers(env: TransferEnv, now: number, signal: 
     } catch (error) { failures.push(error); }
   }
   if (failures.length) throw new AggregateError(failures, 'Could not reconcile pending wallet transfers.');
-  return due.results.length === 16;
+  return due.results.length === PASSKEY_TRANSFER_BATCH_SIZE;
 }

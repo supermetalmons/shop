@@ -5,6 +5,8 @@ import test from 'node:test';
 import { createCommerceD1 } from '../test/commerceD1Harness.ts';
 import { createTestHarness } from 'wrangler';
 import { OPS_EXPIRY_CLEANUP_STATEMENTS } from '../../../../shared/opsExpiryCleanupSql.ts';
+import { passkeyNetwork } from '../../../../shared/passkeySafe.ts';
+import { DUE_PASSKEY_TRANSFERS_SQL } from '../src/passkeyTransferQueries.ts';
 import {
   cleanupExpiredReceiptTransferRateLimitBuckets,
   consumeReceiptTransferRateLimit,
@@ -320,6 +322,7 @@ test('ops D1 migrations preserve historical controls and receipt-transfer limits
       '0037_passkey_mainnet_mint_observer.sql',
       '0038_dmx_discount_proofs.sql',
       '0039_dmx_checkout_admission.sql',
+      '0040_passkey_transfer_reconciliation_network.sql',
     ]);
     await assert.rejects(env.OPS_DB.prepare(`INSERT INTO passkey_transfer_intents
       (intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,deadline_ms)
@@ -338,6 +341,13 @@ test('ops D1 migrations preserve historical controls and receipt-transfer limits
       .all<{ detail: string }>();
     assert.ok(anonymousAuthSubjectPlan.results.some((row) =>
       /^SEARCH anonymous_auth_sessions USING INDEX sqlite_autoindex_anonymous_auth_sessions_\d+ \(auth_subject=\?\)$/.test(row.detail)));
+    for (const chainId of [1, 11155111] as const) {
+      const plan = await env.OPS_DB.prepare(`EXPLAIN QUERY PLAN ${DUE_PASSKEY_TRANSFERS_SQL}`)
+        .bind(passkeyNetwork(chainId), 1_000).all<{ detail: string }>();
+      const details = plan.results.map(row => row.detail).join('\n');
+      assert.match(details, /USING INDEX passkey_transfer_reconciliation \(network=\? AND reconcile_at_ms</);
+      assert.doesNotMatch(details, /USE TEMP B-TREE/);
+    }
     for (const query of Object.values(OPS_EXPIRY_CLEANUP_STATEMENTS)) {
       const plan = await env.OPS_DB.prepare(`EXPLAIN QUERY PLAN ${query.sql}`)
         .bind(1_000, query.limit)

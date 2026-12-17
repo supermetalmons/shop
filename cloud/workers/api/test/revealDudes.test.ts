@@ -21,6 +21,7 @@ import {
   VersionedTransaction,
 } from '@solana/web3.js';
 import { PENDING_OPEN_BOX_DISCRIMINATOR } from '../../../../shared/pendingOpenCodec.ts';
+import { revealBackgroundJobRetryDelaySeconds } from '../queues.ts';
 import { RequestIdentityError } from '../src/requestIdentity.ts';
 import { ProfileReadError } from '../src/dataAccess.ts';
 import { RevealSubmissionStoragePausedError } from '../src/revealSubmissionD1.ts';
@@ -30,7 +31,6 @@ import { RevealDudesError } from '../src/revealDudesDomain.ts';
 import {
   isRevealBackgroundJob,
   processRevealBackgroundJobMessage,
-  revealBackgroundJobRetryDelaySeconds,
   type RevealBackgroundJob,
 } from '../src/revealDudesBackground.ts';
 
@@ -2527,7 +2527,7 @@ test('reveal background consumer retries unknown outcomes and pack-count outages
   });
 
   assert.deepEqual(unknownOutcome, { outcome: 'retry', delaySeconds: 300 });
-  assert.equal(revealBackgroundJobRetryDelaySeconds(10_000), 300);
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 10_000].map(revealBackgroundJobRetryDelaySeconds), [5, 15, 30, 60, 120, 300, 300]);
   assert.deepEqual(countOutageOutcome, { outcome: 'retry', delaySeconds: 15 });
 });
 

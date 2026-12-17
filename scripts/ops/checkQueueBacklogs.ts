@@ -1,15 +1,9 @@
 import { pathToFileURL } from 'node:url';
+import { apiQueues } from '../../cloud/workers/api/queues.ts';
+import { accountId } from '../../cloud/workers/api/resources.ts';
 
-const ACCOUNT_ID = 'e25f90fc073ea309b54b8b5144bf28e0';
-const API_BASE = `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/queues`;
-const REQUIRED_QUEUES = [
-  'mons-shop-notification-emails',
-  'mons-shop-notification-emails-dlq',
-  'mons-shop-reveal-reconciliation',
-  'mons-shop-reveal-reconciliation-dlq',
-  'mons-shop-stripe-fulfillment',
-  'mons-shop-stripe-fulfillment-dlq',
-] as const;
+const API_BASE = `https://api.cloudflare.com/client/v4/accounts/${accountId}/queues`;
+const REQUIRED_QUEUES = Object.values(apiQueues).flatMap(queue => [queue.name, queue.deadLetterQueue]);
 
 type CloudflareEnvelope = {
   result?: unknown;

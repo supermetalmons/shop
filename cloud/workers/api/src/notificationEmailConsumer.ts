@@ -9,11 +9,11 @@ import {
   summarizeResendError,
   type ResendErrorSummary,
 } from '../../../../shared/resendErrors.js';
+import { notificationEmailRetryDelaySeconds } from '../queues.js';
 import { readBoundedResponseJson } from './boundedResponse.js';
 import { createTimedAbortScope } from './boundedRequest.js';
 import type { BackgroundJobMessage, BackgroundJobOutcome } from './backgroundJobOutcome.js';
 
-const RETRY_DELAYS_SECONDS = [30, 2 * 60, 10 * 60, 30 * 60, 2 * 60 * 60] as const;
 const RESEND_EMAILS_API_URL = 'https://api.resend.com/emails';
 const RESEND_RESPONSE_MAX_BYTES = 16 * 1024;
 const RESEND_TIMEOUT_MS = 10_000;
@@ -132,11 +132,6 @@ const defaultDependencies: NotificationConsumerDependencies = {
   warn: (entry) => console.warn(entry),
   error: (entry) => console.error(entry),
 };
-
-export function notificationEmailRetryDelaySeconds(attempts: number): number {
-  const index = Math.min(Math.max(1, Math.floor(attempts)) - 1, RETRY_DELAYS_SECONDS.length - 1);
-  return RETRY_DELAYS_SECONDS[index];
-}
 
 async function deliverNotificationEmail(
   job: NotificationEmailJobV1,

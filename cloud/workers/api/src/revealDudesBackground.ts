@@ -1,4 +1,5 @@
 import { isBase58Bytes, isNonZeroBase58Bytes } from '../../../../shared/solanaRpcProxy.js';
+import { revealBackgroundJobRetryDelaySeconds } from '../queues.js';
 import type { ProfileProviderFetch } from './boundedResponse.js';
 import { isRecord } from './dataAccess.js';
 import {
@@ -21,8 +22,6 @@ import { resolveRevealSubmission } from './revealSubmissionLifecycle.js';
 import type { BackgroundJobMessage, BackgroundJobOutcome } from './backgroundJobOutcome.js';
 
 export const REVEAL_BACKGROUND_JOB_TIMEOUT_MS = 60_000;
-
-const REVEAL_BACKGROUND_JOB_RETRY_DELAYS_SECONDS = [5, 15, 30, 60, 120, 300] as const;
 
 export type RevealBackgroundJob = {
   kind: 'reveal_submission_reconcile';
@@ -105,14 +104,6 @@ const defaultRevealBackgroundJobDependencies: RevealBackgroundJobDependencies = 
   warn: (entry) => console.warn(entry),
   error: (entry) => console.error(entry),
 };
-
-export function revealBackgroundJobRetryDelaySeconds(attempts: number): number {
-  const index = Math.min(
-    Math.max(1, Math.floor(attempts)) - 1,
-    REVEAL_BACKGROUND_JOB_RETRY_DELAYS_SECONDS.length - 1,
-  );
-  return REVEAL_BACKGROUND_JOB_RETRY_DELAYS_SECONDS[index];
-}
 
 function retryRevealBackgroundJob(
   message: BackgroundJobMessage,
