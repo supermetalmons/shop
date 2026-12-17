@@ -88,13 +88,119 @@ test('status saves sanitized tracking once and merges the normalized response in
   const save = view.getByRole('button', { name: 'Save' });
   act(() => { fireEvent.click(save); fireEvent.click(save); });
   assert.equal(update.mock.callCount(), 1);
-  assert.deepEqual(update.mock.calls[0].arguments, [42, 'Shipped', 'card_nft_2', 'https://tracking.example/package']);
+  assert.deepEqual(update.mock.calls[0].arguments, [42, 'Shipped', 'card_nft_2', 'Preparing', 'https://tracking.example/package']);
   assert.equal((save as HTMLButtonElement).disabled, true);
   await act(async () => request.resolve({ deliveryId: 42, fulfillmentStatus: 'Shipped', fulfillmentTrackingCode: '  https://tracking.example/canonical  ' }));
   assert.equal(current.fulfillmentStatus, 'Shipped');
   assert.equal(current.stripeChargeback, true);
   assert.equal(current.fulfillmentTrackingCode, 'https://tracking.example/canonical');
   assert.equal(onClose.mock.callCount(), 1);
+});
+
+const uspsLabel = {
+  labelId: 'label-1', shipmentId: 'shipment-1', status: 'completed' as const,
+  carrierCode: 'stamps_com', trackingNumber: 'TRACK-1',
+};
+const uspsLink = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=TRACK-1';
+
+test('saving untouched tracking uses the latest server value even if the visible label is stale', async t => {
+  const latest = 'https://tracking.example/updated';
+  const update = t.mock.fn(async () => ({ deliveryId: 42, fulfillmentStatus: 'Shipped' as const, fulfillmentTrackingCode: latest }));
+  let current = order();
+  const view = render(createElement(FulfillmentStatusModal, statusProps({
+    order: { ...current, shipstationLabel: uspsLabel, fulfillmentTrackingCode: uspsLink },
+    api: { updateFulfillmentStatus: update },
+    onOrderUpdated: (_key, apply) => { current = apply(current); },
+  })));
+  fireEvent.change(view.getByRole('combobox'), { target: { value: 'Shipped' } });
+  assert.equal((view.getByRole('textbox') as HTMLInputElement).value, uspsLink);
+  await act(async () => fireEvent.click(view.getByRole('button', { name: 'Save' })));
+  assert.deepEqual(update.mock.calls[0].arguments, [42, 'Shipped', 'card_nft_2', 'Preparing', { mode: 'preserve', value: uspsLink }]);
+  assert.equal(current.fulfillmentTrackingCode, latest);
+});
+
+test('Shipped prefills a matching label number and follows label updates until staff edit the link', async (t) => {
+  const manual = 'https://tracking.example/custom';
+  const update = t.mock.fn(async () => ({ deliveryId: 42, fulfillmentStatus: 'Shipped' as const, fulfillmentTrackingCode: manual }));
+  const element = (trackingNumber: string) => createElement(FulfillmentStatusModal, statusProps({
+    order: { ...order(), shipstationLabel: { ...uspsLabel, trackingNumber }, fulfillmentTrackingCode: trackingNumber },
+    api: { updateFulfillmentStatus: update },
+  }));
+  const view = render(element('TRACK-1'));
+  fireEvent.change(view.getByRole('combobox'), { target: { value: 'Shipped' } });
+  const input = view.getByRole('textbox', { name: 'Tracking link' }) as HTMLInputElement;
+  assert.equal(input.value, uspsLink);
+  assert.equal(view.queryByRole('button', { name: 'Use carrier link' }), null);
+  view.rerender(element('TRACK-2'));
+  assert.equal(input.value, uspsLink.replace('TRACK-1', 'TRACK-2'));
+  fireEvent.change(input, { target: { value: manual } });
+  view.rerender(element('TRACK-3'));
+  assert.equal(input.value, manual);
+  await act(async () => fireEvent.click(view.getByRole('button', { name: 'Save' })));
+  assert.deepEqual(update.mock.calls[0].arguments, [42, 'Shipped', 'card_nft_2', 'Preparing', manual]);
+});
+
+test('restoring the carrier link follows the latest label until Save', async (t) => {
+  const manual = 'https://tracking.example/custom';
+  const latest = uspsLink.replace('TRACK-1', 'TRACK-2');
+  const update = t.mock.fn(async () => ({ deliveryId: 42, fulfillmentStatus: 'Shipped' as const, fulfillmentTrackingCode: latest }));
+  const element = (trackingNumber: string) => createElement(FulfillmentStatusModal, statusProps({
+    order: { ...order(), fulfillmentStatus: 'Shipped', shipstationLabel: { ...uspsLabel, trackingNumber }, fulfillmentTrackingCode: manual },
+    api: { updateFulfillmentStatus: update },
+  }));
+  const view = render(element('TRACK-1'));
+  const input = view.getByRole('textbox') as HTMLInputElement;
+  assert.equal(input.value, manual);
+  const save = view.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+  assert.equal(save.disabled, true);
+  fireEvent.click(view.getByRole('button', { name: 'Use carrier link' }));
+  assert.equal(input.value, uspsLink);
+  view.rerender(element('TRACK-2'));
+  assert.equal(input.value, latest);
+  assert.equal(update.mock.callCount(), 0);
+  await act(async () => fireEvent.click(save));
+  assert.deepEqual(update.mock.calls[0].arguments, [42, 'Shipped', 'card_nft_2', 'Shipped', { mode: 'carrier', value: latest }]);
+});
+
+for (const tracking of ['https://tracking.example/manual', { mode: 'carrier', value: uspsLink }] as const) {
+  test(`a ${typeof tracking === 'string' ? 'manual' : 'carrier'} tracking edit keeps its original status after a concurrent change`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const update = t.mock.fn(async () => { throw new Error('Order status changed'); });
+    const onOrderUpdated = t.mock.fn();
+    const element = (fulfillmentStatus: 'Shipped' | 'Preparing') => createElement(FulfillmentStatusModal, statusProps({
+      order: { ...order(), fulfillmentStatus, shipstationLabel: uspsLabel },
+      api: { updateFulfillmentStatus: update },
+      onOrderUpdated,
+    }));
+    const view = render(element('Shipped'));
+    if (typeof tracking === 'string') fireEvent.change(view.getByRole('textbox'), { target: { value: tracking } });
+    else fireEvent.click(view.getByRole('button', { name: 'Use carrier link' }));
+    view.rerender(element('Preparing'));
+    await act(async () => fireEvent.click(view.getByRole('button', { name: 'Save' })));
+    assert.deepEqual(update.mock.calls[0].arguments, [42, 'Shipped', 'card_nft_2', 'Shipped', tracking]);
+    assert.equal(onOrderUpdated.mock.callCount(), 0);
+  });
+}
+
+test('staff can clear a prefilled link and reopen the shipped order without repopulating it', async (t) => {
+  const update = t.mock.fn(async () => ({ deliveryId: 42, fulfillmentStatus: 'Shipped' as const }));
+  const props = statusProps({
+    order: { ...order(), shipstationLabel: uspsLabel },
+    api: { updateFulfillmentStatus: update },
+  });
+  const view = render(createElement(FulfillmentStatusModal, props));
+  fireEvent.change(view.getByRole('combobox'), { target: { value: 'Shipped' } });
+  const input = view.getByRole('textbox') as HTMLInputElement;
+  assert.equal(input.value, uspsLink);
+  fireEvent.change(input, { target: { value: '' } });
+  await act(async () => fireEvent.click(view.getByRole('button', { name: 'Save' })));
+  assert.deepEqual(update.mock.calls[0].arguments, [42, 'Shipped', 'card_nft_2', 'Preparing', '']);
+  view.rerender(createElement(FulfillmentStatusModal, { ...props, order: null }));
+  view.rerender(createElement(FulfillmentStatusModal, {
+    ...props, order: { ...order(), fulfillmentStatus: 'Shipped', shipstationLabel: uspsLabel },
+  }));
+  assert.equal((view.getByRole('textbox') as HTMLInputElement).value, '');
+  assert.ok(view.getByRole('button', { name: 'Use carrier link' }));
 });
 
 test('non-shipped status updates retain stored tracking and Not set clears the status', async (t) => {
@@ -108,7 +214,7 @@ test('non-shipped status updates retain stored tracking and Not set clears the s
   fireEvent.change(view.getByRole('combobox'), { target: { value: '' } });
   assert.equal(view.queryByRole('textbox', { name: 'Tracking link' }), null);
   await act(async () => fireEvent.click(view.getByRole('button', { name: 'Save' })));
-  assert.deepEqual(update.mock.calls[0].arguments, [42, '', 'card_nft_2', undefined]);
+  assert.deepEqual(update.mock.calls[0].arguments, [42, '', 'card_nft_2', 'Shipped', undefined]);
   assert.equal(current.fulfillmentStatus, undefined);
   assert.equal(current.fulfillmentTrackingCode, 'https://tracking.example/old');
 });

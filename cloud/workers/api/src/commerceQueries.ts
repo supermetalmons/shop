@@ -50,8 +50,11 @@ const SHIPMENT_FIELDS = [
   'createdAt', 'processingAt', 'processedAt', 'fulfillmentStatus',
   'fulfillmentTrackingCode', 'fulfillmentUpdatedAt',
 ] as const;
+const SHIPMENT_LABEL_FIELDS = ['labelId', 'shipmentId', 'status', 'carrierCode', 'serviceCode', 'trackingNumber', 'trackable'] as const;
 const SHIPMENT_COLUMNS = DOCUMENT_COLUMN_NAMES.map((name) => name === 'document_json'
-  ? `json_object(${SHIPMENT_FIELDS.map((field) => `'${field}', document_json -> '$.${field}'`).join(', ')}) AS document_json`
+  ? `json_object(${SHIPMENT_FIELDS.map((field) => `'${field}', document_json -> '$.${field}'`).join(', ')},
+      'shipstation', json_object('label', json_object(${SHIPMENT_LABEL_FIELDS.map((field) =>
+        `'${field}', document_json -> '$.shipstation.label.${field}'`).join(', ')}))) AS document_json`
   : name).join(', ');
 const SHIPMENT_PREDICATE = `document_kind = 'delivery_order'
   AND status IN ('processing', 'ready_to_ship') AND source IS NOT 'admin_irl_redeem'

@@ -1,10 +1,12 @@
 import { parseDeliveryOrderSummary } from '../../../../shared/deliveryOrderSummary.js';
+import { fulfillmentTrackingForShipment } from '../../../../shared/fulfillmentTracking.js';
 import { parseCanonicalPositiveInteger, parsePositiveSafeInteger } from '../../../../shared/positiveInteger.js';
 import type { DeliveryOrderSummary } from '../../../../shared/contracts.js';
 import type { CommerceDocumentRecord } from './commerceRepository.js';
 import { normalizeDropId } from '../../../../shared/deploymentCore.js';
 import { isInternalReceiptDeliveryOrderSource } from '../../../../shared/fulfillmentSources.js';
 import { parseDropDeliveryOrderPath, type DropDeliveryOrderPathIdentity } from './dropPaths.js';
+import { parseDeliveryOrderShipStation } from './deliveryOrderReadModel.js';
 
 function normalizeDropIdMaybe(value: unknown): string | null {
   if (typeof value !== 'string' || !value.trim()) return null;
@@ -48,6 +50,16 @@ export function resolveDeliveryOrderDropId(order: unknown, path: string): string
   return normalizeDropIdMaybe((order as { dropId?: unknown } | null)?.dropId) || dropIdFromDeliveryOrderPath(path);
 }
 
+export function buyerShipmentSummary(fields: Record<string, unknown>): DeliveryOrderSummary | null {
+  const summary = parseDeliveryOrderSummary(fields);
+  if (summary?.fulfillmentStatus === 'Shipped' && summary.fulfillmentTrackingCode) {
+    summary.fulfillmentTrackingCode = fulfillmentTrackingForShipment(
+      summary.fulfillmentTrackingCode, parseDeliveryOrderShipStation(fields).label, summary.fulfillmentStatus,
+    );
+  }
+  return summary;
+}
+
 export function deliveryOrderSummaryFromDocument(document: Pick<CommerceDocumentRecord, 'key' | 'data'>): DeliveryOrderSummary | null {
   const dropId = normalizeDropId(document.key.dropId || '');
   const deliveryId = parseCanonicalPositiveInteger(document.key.documentId);
@@ -58,5 +70,5 @@ export function deliveryOrderSummaryFromDocument(document: Pick<CommerceDocument
     : dropId;
   const storedDeliveryId = Number.isSafeInteger(fields.deliveryId) ? Number(fields.deliveryId) : deliveryId;
   if (storedDropId !== dropId || storedDeliveryId !== deliveryId) return null;
-  return parseDeliveryOrderSummary({ ...fields, dropId, deliveryId });
+  return buyerShipmentSummary({ ...fields, dropId, deliveryId });
 }

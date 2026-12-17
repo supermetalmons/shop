@@ -50,6 +50,7 @@ type ProfileWriteHandlerContext = {
   common: ProfileWriteOperationContext;
   dependencies: ProfileWriteDependencies;
   env: ProfileWriteEnv;
+  headers: Headers;
   wallet: string;
 };
 

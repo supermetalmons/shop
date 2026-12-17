@@ -4,6 +4,7 @@ import { type ProfileProviderFetch } from '../src/boundedResponse.ts';
 import { type CommerceDocumentData } from '../src/commerceRepository.ts';
 import { handleProfileWriteRequest } from '../src/profileWrites.ts';
 import {
+  FULFILLMENT_ORDER_STATUS_PATH,
   FULFILLMENT_SHIPSTATION_LABEL_PATH, FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, FULFILLMENT_SHIPSTATION_LABEL_VOID_PATH,
   LABEL_PURCHASE_BODY, LABEL_VOID_BODY, NOW_MS, OWNER, SHIP_TO, d1Dependencies, orderFixture, request,
 } from './profileWriteTestSupport.ts';
@@ -67,6 +68,75 @@ test('ShipStation label route refreshes and conditionally persists an active sto
   assert.equal(order.read().fulfillmentTrackingCode, 'new-tracking');
   assert.equal(reads, 2);
   assert.equal(order.read().operatorNote, 'keep the concurrent update');
+});
+
+test('ShipStation refresh and void update automatic tracking links and preserve manual overrides', async t => {
+  const dhlUrl = (trackingNumber: string) => `https://www.dhl.com/us-en/home/tracking.html?tracking-id=${trackingNumber}&submit=1`;
+  const label = { ...storedLabel, carrierCode: 'dhl_express', trackingNumber: '1234567890' };
+  const manual = 'https://tracking.example/manual';
+  for (const [before, afterRefresh, afterVoid] of [
+    [dhlUrl(label.trackingNumber), dhlUrl('9876543210'), undefined],
+    [manual, manual, manual],
+    [undefined, undefined, undefined],
+  ] as const) {
+    const order = labelOrder(t, { label }, {
+      fulfillmentStatus: 'Shipped', addressSnapshot: { email: 'buyer@example.com' },
+      ...(before ? { fulfillmentTrackingCode: before } : {}),
+    });
+    const refreshed = await lookup(order, async () => Response.json({
+      ...providerLabel, carrier_code: 'dhl_express', tracking_number: '9876543210',
+    }));
+    assert.equal(refreshed.response.status, 200);
+    assert.partialDeepStrictEqual(order.station().label, { trackingNumber: '9876543210' });
+    assert.equal(order.read().fulfillmentTrackingCode, afterRefresh);
+    assert.equal(await order.repository.notificationOutbox.get(order.key.path, 'shipped'), null);
+
+    const voided = await voidLabel(order, async () => Response.json({ approved: true }));
+    assert.equal(voided.response.status, 200);
+    assert.equal(order.read().fulfillmentTrackingCode, afterVoid);
+  }
+});
+
+test('refreshing, adopting or reprinting a label adds tracking to a shipped order without sending email', async t => {
+  const label = {
+    ...providerLabel, carrier_code: 'stamps_com', tracking_number: '12345',
+    label_download: { pdf: 'https://labels.example/label-1.pdf' },
+  };
+  for (const [mode, station] of [
+    ['refresh', { label: { ...storedLabel, status: 'processing' } }],
+    ['adopt', {}],
+    ['reprint', { label: { ...storedLabel, carrierCode: 'stamps_com', trackingNumber: '12345' } }],
+  ] as const) {
+    const order = labelOrder(t, station, {
+      fulfillmentStatus: 'Shipped', addressSnapshot: { email: 'buyer@example.com' },
+      ...(mode === 'reprint' ? { fulfillmentTrackingCode: '12345' } : {}),
+    });
+    const { response } = await lookup(order, async () => Response.json(mode === 'adopt' ? { labels: [label] } : label));
+    assert.equal(response.status, 200, mode);
+    assert.equal((await response.json() as { labelDownloadUrl: string }).labelDownloadUrl, label.label_download.pdf, mode);
+    assert.equal(order.read().fulfillmentTrackingCode, 'https://tools.usps.com/go/TrackConfirmAction?tLabels=12345', mode);
+    assert.equal(await order.repository.notificationOutbox.get(order.key.path, 'shipped'), null, mode);
+  }
+});
+
+test('voiding a label cancels a pending email from marking the order shipped with automatic tracking', async t => {
+  const label = { ...storedLabel, carrierCode: 'stamps_com', trackingNumber: '12345' };
+  const order = labelOrder(t, { label }, {
+    fulfillmentStatus: 'Preparing', fulfillmentTrackingCode: label.trackingNumber, addressSnapshot: { email: 'buyer@example.com' },
+  });
+  const outbox = () => order.repository.notificationOutbox.get(order.key.path, 'shipped');
+  const req = request(FULFILLMENT_ORDER_STATUS_PATH, { ...lookupBody, status: 'Shipped' });
+  req.headers.set('X-Mons-Expected-Status', 'Preparing');
+  const shipped = await handleProfileWriteRequest(
+    req,
+    order.env, FULFILLMENT_ORDER_STATUS_PATH, {}, d1Dependencies(async () => assert.fail('Unexpected provider call')),
+  );
+  assert.equal(shipped.response.status, 200);
+  assert.equal(order.read().fulfillmentTrackingCode, 'https://tools.usps.com/go/TrackConfirmAction?tLabels=12345');
+  assert.equal((await outbox())?.state, 'pending');
+  assert.equal((await voidLabel(order, async () => Response.json({ approved: true }))).response.status, 200);
+  assert.equal(order.read().fulfillmentTrackingCode, undefined);
+  assert.equal((await outbox())?.state, 'cancelled');
 });
 
 test('ShipStation label route adopts a discovered label and resolves an uncertain purchase', async t => {

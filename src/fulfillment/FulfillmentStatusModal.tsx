@@ -3,8 +3,10 @@ import { updateFulfillmentStatus } from '../api/fulfillment';
 import { Modal } from '../components/Modal';
 import { FULFILLMENT_STATUS_OPTIONS, normalizeFulfillmentStatus } from '../lib/fulfillmentStatus';
 import {
+  fulfillmentTrackingForShipment,
   normalizeOptionalFulfillmentTrackingCode,
   sanitizeFulfillmentTrackingCode,
+  shipStationTrackingHref,
 } from '../../shared/fulfillmentTracking';
 import type { FulfillmentOrder, FulfillmentStatus } from '../types';
 import { fulfillmentOrderKey } from './orders';
@@ -20,7 +22,12 @@ type FulfillmentStatusModalProps = {
   api?: { updateFulfillmentStatus: typeof updateFulfillmentStatus };
 };
 
-type StatusDraft = { status: FulfillmentStatus | ''; trackingCode: string };
+type StatusDraft = {
+  expectedStatus: FulfillmentStatus | '';
+  status: FulfillmentStatus | '';
+  trackingCode?: string;
+  useCarrier?: boolean;
+};
 const defaultApi = { updateFulfillmentStatus };
 
 export function FulfillmentStatusModal({
@@ -40,11 +47,14 @@ export function FulfillmentStatusModal({
   const mountedRef = useRef(false);
   const orderKey = order ? fulfillmentOrderKey(order) : '';
   const currentStatus = normalizeFulfillmentStatus(order?.fulfillmentStatus);
-  const currentTrackingCode = normalizeOptionalFulfillmentTrackingCode(order?.fulfillmentTrackingCode) || '';
+  const expectedStatus = draft?.expectedStatus ?? currentStatus;
+  const currentTrackingCode = normalizeOptionalFulfillmentTrackingCode(order?.fulfillmentTrackingCode);
+  const carrierLink = shipStationTrackingHref(order?.shipstationLabel);
   const status = draft?.status ?? currentStatus;
-  const trackingCode = draft?.trackingCode ?? currentTrackingCode;
-  const dirty = currentStatus !== status ||
-    (status === 'Shipped' && currentTrackingCode !== sanitizeFulfillmentTrackingCode(trackingCode));
+  const trackingCode = (draft?.useCarrier ? carrierLink : draft?.trackingCode) ??
+    fulfillmentTrackingForShipment(currentTrackingCode, order?.shipstationLabel, currentStatus) ?? '';
+  const value = sanitizeFulfillmentTrackingCode(trackingCode);
+  const dirty = currentStatus !== status || (status === 'Shipped' && (currentTrackingCode ?? '') !== value);
   const saving = pendingKeys.has(orderKey);
 
   useLayoutEffect(() => {
@@ -75,12 +85,15 @@ export function FulfillmentStatusModal({
     const requestIsCurrent = () => mountedRef.current && isCurrentScope();
     const sessionIsCurrent = () => requestIsCurrent() && sessionRef.current === session;
     const nextStatus = normalizeFulfillmentStatus(status);
-    const nextTrackingCode = nextStatus === 'Shipped' ? sanitizeFulfillmentTrackingCode(trackingCode) : undefined;
+    const mode = draft?.useCarrier && carrierLink ? 'carrier' : 'preserve';
+    const tracking = draft?.trackingCode === undefined ? { mode, value } as const : value;
     pendingKeysRef.current.add(key);
     setPendingKeys(new Set(pendingKeysRef.current));
     onError(null);
     try {
-      const response = await api.updateFulfillmentStatus(order.deliveryId, nextStatus, order.dropId, nextTrackingCode);
+      const response = await api.updateFulfillmentStatus(
+        order.deliveryId, nextStatus, order.dropId, expectedStatus, nextStatus === 'Shipped' ? tracking : undefined,
+      );
       if (!requestIsCurrent()) return;
       const normalized = normalizeFulfillmentStatus(response.fulfillmentStatus || nextStatus);
       const responseTrackingCode = normalizeOptionalFulfillmentTrackingCode(response.fulfillmentTrackingCode);
@@ -116,7 +129,7 @@ export function FulfillmentStatusModal({
         <select
           className="status-input"
           value={status}
-          onChange={(event) => setDraft({ status: normalizeFulfillmentStatus(event.target.value), trackingCode })}
+          onChange={(event) => setDraft({ ...draft, expectedStatus, status: normalizeFulfillmentStatus(event.target.value) })}
           aria-label="Fulfillment status"
         >
           <option value="">Not set</option>
@@ -126,13 +139,23 @@ export function FulfillmentStatusModal({
           <input
             className="tracking-input"
             value={trackingCode}
-            onChange={(event) => setDraft({ status, trackingCode: event.target.value })}
+            onChange={(event) => setDraft({ expectedStatus, status, trackingCode: event.target.value })}
             placeholder="Tracking link"
             aria-label="Tracking link"
             autoComplete="off"
           />
         ) : null}
         <div className="row row--end">
+          {status === 'Shipped' && carrierLink && carrierLink !== value ? (
+            <button
+              type="button"
+              className="ghost"
+              disabled={!canManage || saving}
+              onClick={() => setDraft({ expectedStatus, status, useCarrier: true })}
+            >
+              Use carrier link
+            </button>
+          ) : null}
           <button type="button" className="secondary-light" onClick={close}>Cancel</button>
           <button type="button" onClick={() => void save()} disabled={!order || !canManage || saving || !dirty}>
             Save

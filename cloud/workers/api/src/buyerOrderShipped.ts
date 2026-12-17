@@ -1,5 +1,6 @@
 import { parseDeliveryOrderNotificationView, type DeliveryOrderNotificationView } from './deliveryOrderNotificationView.js';
 import { buildBuyerOrderShippedEmailContent } from './notificationEmails.js';
+import { shouldNotifyBuyerForDeliveryShippedWrite } from './notifications.js';
 import { isInternalReceiptDeliveryOrderSource } from '../../../../shared/fulfillmentSources.js';
 import {
   createNotificationEmailJobV1,
@@ -31,7 +32,7 @@ export type BuyerOrderShippedDecision =
         | 'missing-or-invalid-recipient'
         | 'not-first-shipped-with-tracking'
         | 'pending-no-longer-shipped'
-        | 'retry-not-shipped';
+        | 'already-pending';
     };
 
 type DeliveryOrder = Record<string, unknown>;
@@ -55,34 +56,25 @@ export function decideBuyerOrderShippedNotification(args: {
   deliveryDocId: number;
   dropId: string;
   emailState?: unknown;
-  forceRetry?: boolean;
-  idempotencyKey?: unknown;
-  jobId?: unknown;
   createJobId?: () => string;
 }): BuyerOrderShippedDecision {
-  const before = parseDeliveryOrderNotificationView(args.before);
   const after = parseDeliveryOrderNotificationView(args.after);
   const pending = args.emailState === BUYER_ORDER_SHIPPED_EMAIL_PENDING;
-  if (!args.forceRetry && (args.emailState === 'failed' || args.emailState === 'cancelled')) {
+  if (args.emailState === 'failed' || args.emailState === 'cancelled') {
     return { kind: 'skip', clearPending: false, reason: args.emailState === 'failed' ? 'publication-failed' : 'cancelled' };
   }
-  if (args.emailState === BUYER_ORDER_SHIPPED_EMAIL_QUEUED && !args.forceRetry) {
+  if (args.emailState === BUYER_ORDER_SHIPPED_EMAIL_QUEUED) {
     return { kind: 'skip', clearPending: false, reason: 'already-queued' };
   }
   if (isIgnoredSource(after)) {
     return { kind: 'skip', clearPending: pending, reason: 'ignored-source' };
   }
 
-  const firstShippedWithTracking = after.shippedWithTracking && !before.shippedWithTracking;
-  if (args.forceRetry && !shippedWithTracking(after)) {
-    return { kind: 'skip', clearPending: pending, reason: 'retry-not-shipped' };
+  if (pending && !after.shippedWithTracking) {
+    return { kind: 'skip', clearPending: true, reason: 'pending-no-longer-shipped' };
   }
-  if (!args.forceRetry && !firstShippedWithTracking && !(pending && shippedWithTracking(after))) {
-    return {
-      kind: 'skip',
-      clearPending: pending,
-      reason: pending ? 'pending-no-longer-shipped' : 'not-first-shipped-with-tracking',
-    };
+  if (!pending && !shouldNotifyBuyerForDeliveryShippedWrite(args)) {
+    return { kind: 'skip', clearPending: false, reason: 'not-first-shipped-with-tracking' };
   }
 
   const deliveryId = after.resolveDeliveryId(String(args.deliveryDocId));
@@ -91,17 +83,10 @@ export function decideBuyerOrderShippedNotification(args: {
     return { kind: 'skip', clearPending: pending, reason: 'missing-or-invalid-recipient' };
   }
 
-  const createJobId = args.createJobId || (() => crypto.randomUUID());
-  const jobId = !args.forceRetry && isNotificationEmailJobId(args.jobId)
-    ? args.jobId
-    : createJobId();
+  if (pending) return { kind: 'skip', clearPending: false, reason: 'already-pending' };
+  const jobId = args.createJobId ? args.createJobId() : crypto.randomUUID();
   if (!isNotificationEmailJobId(jobId)) throw new Error('Invalid buyer order shipped notification job ID');
-  const defaultIdempotencyKey = `${args.dropId}:${deliveryId}:order_shipped`;
-  const idempotencyKey = args.forceRetry
-    ? `${defaultIdempotencyKey}:retry:${jobId}`
-    : pending && isNotificationEmailIdempotencyKey(args.idempotencyKey)
-      ? args.idempotencyKey
-      : defaultIdempotencyKey;
+  const idempotencyKey = `${args.dropId}:${deliveryId}:order_shipped`;
   if (!isNotificationEmailIdempotencyKey(idempotencyKey)) {
     throw new Error('Invalid buyer order shipped notification idempotency key');
   }

@@ -2,7 +2,7 @@ import { dmxStripeNetwork, isDmxStripeSessionId, DMX_STRIPE_FULFILLMENT_MODE, pa
 import { DMX_STRIPE_ORDERS_PATH, type DmxStripeOrderSummary } from '../../../../shared/ethereum/dmxStripeOrders.js';
 import { normalizeStripeCheckoutIdentity } from '../../../../shared/checkoutIdentity.js';
 import { validateDmxStripeSessionIdentity, validateStripeCheckoutDocumentData, type StripeCheckoutDocumentData } from '../../../../shared/stripeWebhook.js';
-import { parseDeliveryOrderSummary } from '../../../../shared/deliveryOrderSummary.js';
+import { buyerShipmentSummary } from './deliveryOrderSummaries.js';
 import { withAuthenticatedRequest } from './authenticatedRequest.js';
 import { createTimedAbortScope, raceReadWithSignal } from './boundedRequest.js';
 import { commerceKeys, D1CommerceRepository } from './commerceRepository.js';
@@ -137,7 +137,7 @@ export async function handleDmxStripeOrders(request: Request, env: Pick<Env, 'CO
                 record.data.source !== 'stripe_offchain' || record.data.fulfillmentMode !== DMX_STRIPE_FULFILLMENT_MODE ||
                 record.data.dropId !== network.dropId || record.data.deliveryId !== fields.deliveryId ||
                 record.data.stripeCheckoutSessionId !== sessionId) throw new Error('Invalid stored DMX shipment identity.');
-              const delivery = parseDeliveryOrderSummary({ ...record.data, createdAt: toMillisMaybe(record.data.createdAt),
+              const delivery = buyerShipmentSummary({ ...record.data, createdAt: toMillisMaybe(record.data.createdAt),
                 processedAt: toMillisMaybe(record.data.processedAt), fulfillmentUpdatedAt: toMillisMaybe(record.data.fulfillmentUpdatedAt) });
               if (delivery?.stripeCheckoutSessionId === sessionId) {
                 order.delivery = delivery;

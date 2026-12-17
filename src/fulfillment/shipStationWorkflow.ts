@@ -64,6 +64,7 @@ export function shipStationLabelOrderUpdate(
     normalizeOptionalFulfillmentTrackingCode(order.fulfillmentTrackingCode),
     order.shipstationLabel,
     nextLabel,
+    order.fulfillmentStatus,
   );
   return {
     shipstationLabel: nextLabel,

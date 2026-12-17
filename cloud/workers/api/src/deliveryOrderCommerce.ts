@@ -1,7 +1,10 @@
 import { shippedNotificationState } from '../../../../shared/notificationOutbox.js';
 import { NOTIFICATION_PUBLICATION_RETRY_WINDOW_MS } from './notificationOutboxPublication.js';
 import type { FulfillmentStatus } from '../../../../shared/fulfillmentStatus.js';
-import { sanitizeFulfillmentTrackingCode } from '../../../../shared/fulfillmentTracking.js';
+import {
+  fulfillmentTrackingForShipment, sanitizeFulfillmentTrackingCode, shipStationTrackingHref,
+} from '../../../../shared/fulfillmentTracking.js';
+import { parseDeliveryOrderShipStation } from './deliveryOrderReadModel.js';
 import {
   BUYER_ORDER_SHIPPED_EMAIL_PENDING,
   BUYER_ORDER_SHIPPED_EMAIL_QUEUED,
@@ -72,19 +75,33 @@ export function setDeliveryOrderFulfillment(args: {
   createNotificationJobId: () => string;
   deliveryId: number;
   dropId: string;
-  retryShippedEmail?: boolean;
   status: FulfillmentStatus | '' | null;
+  expectedStatus?: string;
   trackingCode?: string;
+  useCarrierTracking?: boolean;
   wallet: string;
 }): Promise<DeliveryOrderFulfillmentMutation> {
   return withDeliveryOrderFulfillment(args, async (unit, document) => {
+    if (args.expectedStatus !== undefined && args.expectedStatus !== (document.fulfillment.fulfillmentStatus ?? 'unset')) {
+      throw new ProfileReadError('aborted', 409, 'Refresh the order and try again. The fulfillment status may have changed.');
+    }
     const existingOutbox = await unit.getNotificationOutbox(document.key.path, 'shipped');
     let outbox = existingOutbox;
-    const existingEntry = existingOutbox?.entries[0];
+    const cancelledBeforeSend = existingOutbox?.state === 'cancelled' && existingOutbox.attemptCount === 0 &&
+      existingOutbox.entries[0]?.state === 'pending' &&
+      existingOutbox.entries[0].idempotencyKey === `${args.dropId}:${args.deliveryId}:order_shipped`;
     const nextStatus = args.status || '';
-    const nextTrackingCode = nextStatus === 'Shipped'
-      ? sanitizeFulfillmentTrackingCode(args.trackingCode)
-      : document.fulfillment.fulfillmentTrackingCode;
+    let nextTrackingCode = document.fulfillment.fulfillmentTrackingCode;
+    if (nextStatus === 'Shipped') {
+      const label = parseDeliveryOrderShipStation(document.data).label;
+      if (args.useCarrierTracking) {
+        nextTrackingCode = shipStationTrackingHref(label);
+        if (!nextTrackingCode) throw new ProfileReadError('aborted', 409, 'Carrier tracking is unavailable. Refresh the order.');
+      } else {
+        const code = args.trackingCode === undefined ? nextTrackingCode : sanitizeFulfillmentTrackingCode(args.trackingCode);
+        nextTrackingCode = fulfillmentTrackingForShipment(code, label, document.fulfillment.fulfillmentStatus);
+      }
+    }
     const order: CommerceDocumentData = {
       ...document.data,
       dropId: args.dropId,
@@ -101,10 +118,7 @@ export function setDeliveryOrderFulfillment(args: {
       after: order,
       deliveryDocId: args.deliveryId,
       dropId: args.dropId,
-      emailState: existingOutbox?.state,
-      forceRetry: args.retryShippedEmail === true,
-      idempotencyKey: existingEntry?.idempotencyKey,
-      jobId: existingEntry?.jobId,
+      emailState: cancelledBeforeSend ? undefined : existingOutbox?.state,
       createJobId: args.createNotificationJobId,
     });
     const updates: DeliveryOrderFulfillmentUpdates = {
@@ -132,7 +146,7 @@ export function setDeliveryOrderFulfillment(args: {
         }],
         retryUntilMs: nowMs + NOTIFICATION_PUBLICATION_RETRY_WINDOW_MS,
       };
-      outbox = args.retryShippedEmail
+      outbox = cancelledBeforeSend
         ? await unit.replaceNotificationOutbox(intent)
         : await unit.enqueueNotificationOutbox(intent);
     } else if (decision.clearPending || (existingOutbox?.state === 'failed' && !isBuyerOrderShippedNotificationEligible(order))) {

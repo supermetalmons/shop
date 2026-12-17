@@ -59,23 +59,12 @@ test('planner creates the first shipped notification and exact Queue job', async
   assert.match(job.html, /Track package/);
 });
 
-test('planner retries a pending notification with the stored job ID', () => {
-  const shipped = order();
+test('same-status edits leave pending delivery to the existing job', () => {
   const decision = decideBuyerOrderShippedNotification({
-    before: shipped,
-    after: shipped,
-    deliveryDocId: DELIVERY_ID,
-    dropId: DROP_ID,
+    before: order(), after: order(), deliveryDocId: DELIVERY_ID, dropId: DROP_ID,
     emailState: BUYER_ORDER_SHIPPED_EMAIL_PENDING,
-    idempotencyKey: `${DROP_ID}:${DELIVERY_ID}:order_shipped`,
-    jobId: JOB_ID,
   });
-  assert.deepEqual(decision, {
-    kind: 'send',
-    deliveryId: DELIVERY_ID,
-    idempotencyKey: `${DROP_ID}:${DELIVERY_ID}:order_shipped`,
-    jobId: JOB_ID,
-  });
+  assert.deepEqual(decision, { kind: 'skip', clearPending: false, reason: 'already-pending' });
 });
 
 test('planner skips non-qualifying and already queued orders', () => {
@@ -96,7 +85,6 @@ test('planner skips non-qualifying and already queued orders', () => {
       deliveryDocId: DELIVERY_ID,
       dropId: DROP_ID,
       emailState: BUYER_ORDER_SHIPPED_EMAIL_QUEUED,
-      jobId: JOB_ID,
     }),
     { kind: 'skip', clearPending: false, reason: 'already-queued' },
   );
@@ -107,7 +95,6 @@ test('planner skips non-qualifying and already queued orders', () => {
       deliveryDocId: DELIVERY_ID,
       dropId: DROP_ID,
       emailState: BUYER_ORDER_SHIPPED_EMAIL_PENDING,
-      jobId: JOB_ID,
     }),
     { kind: 'skip', clearPending: true, reason: 'pending-no-longer-shipped' },
   );
@@ -144,21 +131,12 @@ test('planner skips ignored sources, invalid recipients, and delivery ID mismatc
   );
 });
 
-test('planner creates a fresh idempotency attempt for an explicit queued retry', () => {
+test('adding a link to an already shipped order does not start a notification', () => {
   const decision = decideBuyerOrderShippedNotification({
-    before: order(),
+    before: order({ fulfillmentTrackingCode: undefined }),
     after: order(),
     deliveryDocId: DELIVERY_ID,
     dropId: DROP_ID,
-    emailState: BUYER_ORDER_SHIPPED_EMAIL_QUEUED,
-    forceRetry: true,
-    jobId: '123e4567-e89b-42d3-a456-426614174001',
-    createJobId: () => JOB_ID,
   });
-  assert.deepEqual(decision, {
-    kind: 'send',
-    deliveryId: DELIVERY_ID,
-    idempotencyKey: `${DROP_ID}:${DELIVERY_ID}:order_shipped:retry:${JOB_ID}`,
-    jobId: JOB_ID,
-  });
+  assert.equal(decision.kind, 'skip');
 });

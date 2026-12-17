@@ -296,7 +296,7 @@ test('domain clients select authenticated routes through injected transport', as
     () => commerce.claimStripeReceipt({ code: 'ABCDEF-1234567890', recipient: OWNER }),
     () => fulfillment.listFulfillmentOrders({ dropId: 'card_nft_2', limit: 10 }),
     () => fulfillment.listFulfillmentManualReviewCheckouts({ dropId: 'card_nft_2' }),
-    () => fulfillment.updateFulfillmentStatus(17, 'Shipped', 'card_nft_2', 'tracking'),
+    () => fulfillment.updateFulfillmentStatus(17, 'Shipped', 'card_nft_2', '', 'tracking'),
     () => fulfillment.updateFulfillmentAddress(17, 'Full address', 'card_nft_2'),
     () => fulfillment.addFulfillmentOrderToShipStation(17, 'card_nft_2'),
     () => fulfillment.getFulfillmentShipStationRates(17, 'card_nft_2'),
@@ -359,6 +359,21 @@ test('domain clients select authenticated routes through injected transport', as
   assert.equal(calls[7]?.headers?.[STRIPE_CHECKOUT_OPERATION_HEADER], STRIPE_CHECKOUT_OPERATION_ID);
   assert.equal(calls[7]?.replaySafe, true);
   assert.equal(calls[12]?.replaySafe, true);
+  assert.equal(calls[19]?.headers?.['X-Mons-Expected-Status'], 'unset');
+  for (const call of calls.slice(-4)) assert.equal(call.headers?.['X-Mons-Tracking'], 'label');
+});
+
+test('automatic saves carry a compatible URL for older Workers', async () => {
+  const value = 'https://tracking.example/label';
+  for (const mode of ['preserve', 'carrier'] as const) {
+    const api = createFulfillmentApiClient(async (_path, data, _credential, options) => {
+      assert.deepEqual(data, { deliveryId: 17, status: 'Shipped', dropId: 'card_nft_2', trackingCode: value });
+      assert.equal(options?.headers?.['X-Mons-Tracking'], mode);
+      assert.equal(options?.headers?.['X-Mons-Expected-Status'], 'Preparing');
+      return { deliveryId: 17, fulfillmentStatus: 'Shipped', fulfillmentTrackingCode: value };
+    });
+    await api.updateFulfillmentStatus(17, 'Shipped', 'card_nft_2', 'Preparing', { mode, value });
+  }
 });
 
 test('fulfillment orders require a valid card-claims array at the API boundary', async () => {
@@ -453,8 +468,9 @@ test('domain client factories apply successful response contracts', async () => 
     fulfillmentStatus: 'Shipped' as const,
     fulfillmentTrackingCode: 'tracking-17',
   };
-  const fulfillment = createFulfillmentApiClient(async (pathname, data) => {
+  const fulfillment = createFulfillmentApiClient(async (pathname, data, _credential, options) => {
     assert.equal(pathname, '/fulfillment/order-status');
+    assert.deepEqual(options?.headers, { 'X-Mons-Expected-Status': 'Shipped' });
     assert.deepEqual(data, {
       deliveryId: 17,
       status: 'Shipped',
@@ -464,7 +480,7 @@ test('domain client factories apply successful response contracts', async () => 
     return statusUpdate;
   });
   assert.deepEqual(
-    await fulfillment.updateFulfillmentStatus(17, 'Shipped', 'card_nft_2', 'tracking-17'),
+    await fulfillment.updateFulfillmentStatus(17, 'Shipped', 'card_nft_2', 'Shipped', 'tracking-17'),
     statusUpdate,
   );
 });
@@ -1998,12 +2014,16 @@ test('API write response validators accept only exact public contracts', () => {
       shipmentId: 'shipment-1',
       status: 'completed',
       trackingNumber: 'tracking-1',
+      trackable: false,
       totalCost: { currency: 'usd', amount: 12.5 },
       purchasedAt: 1_776_513_600_000,
     },
     labelDownloadUrl: 'https://labels.example/label-1.pdf',
   };
   assert.deepEqual(parseGetFulfillmentShipStationLabel(shipStationLabel), shipStationLabel);
+  assert.equal(parseGetFulfillmentShipStationLabel({
+    ...shipStationLabel, label: { ...shipStationLabel.label, trackable: 'false' },
+  }), null);
   const retryable = {
     deliveryId: 7,
     shipmentId: 'shipment-1',

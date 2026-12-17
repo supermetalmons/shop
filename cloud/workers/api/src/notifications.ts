@@ -86,13 +86,7 @@ export function shouldNotifyBuyerForDeliveryShippedWrite(args: {
   const source = typeof args.after?.source === 'string' ? args.after.source : '';
   if (source && args.ignoredSources?.includes(source)) return false;
 
-  const afterIsShippedWithTracking =
+  return normalizeFulfillmentStatus(args.before?.fulfillmentStatus) !== 'Shipped' &&
     normalizeFulfillmentStatus(args.after?.fulfillmentStatus) === 'Shipped' &&
     Boolean(resolveFulfillmentTrackingHref(args.after?.fulfillmentTrackingCode));
-  if (!afterIsShippedWithTracking) return false;
-
-  const beforeWasShippedWithTracking =
-    normalizeFulfillmentStatus(args.before?.fulfillmentStatus) === 'Shipped' &&
-    Boolean(resolveFulfillmentTrackingHref(args.before?.fulfillmentTrackingCode));
-  return !beforeWasShippedWithTracking;
 }

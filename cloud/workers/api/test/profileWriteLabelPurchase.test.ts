@@ -38,6 +38,7 @@ function assertPurchaseCommits(commits: CommerceDocumentData[], quotedRates: Com
 
 test('ShipStation label purchase route claims, validates, purchases, and atomically persists a label', async t => {
   const order = purchaseOrder(t);
+  const trackingNumber = '9400111899223856928499';
   const quotedRates = order.station().rateQuotes;
   const commits: CommerceDocumentData[] = [];
   order.afterWrite = () => { commits.push(order.station()); };
@@ -68,7 +69,8 @@ test('ShipStation label purchase route claims, validates, purchases, and atomica
         label_id: 'label-1',
         shipment_id: 'shipment-1',
         status: 'completed',
-        tracking_number: 'tracking-1',
+        tracking_number: trackingNumber,
+        trackable: true,
         shipment_cost: { currency: 'usd', amount: 10 },
         created_at: '2026-08-18T12:00:00.000Z',
         label_download: { pdf: 'https://labels.example/label-1.pdf' },
@@ -76,8 +78,10 @@ test('ShipStation label purchase route claims, validates, purchases, and atomica
     }
     return Response.json({ error: 'unexpected ShipStation request' }, { status: 500 });
   };
+  const purchase = request(FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, LABEL_PURCHASE_BODY);
+  purchase.headers.set('X-Mons-Tracking', 'label');
   const result = await handleProfileWriteRequest(
-    request(FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, LABEL_PURCHASE_BODY),
+    purchase,
     order.env,
     FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH,
     {},
@@ -92,7 +96,8 @@ test('ShipStation label purchase route claims, validates, purchases, and atomica
       shipmentId: 'shipment-1',
       status: 'completed',
       rateId: 'rate-1',
-      trackingNumber: 'tracking-1',
+      trackingNumber,
+      trackable: true,
       carrierId: 'carrier-1',
       carrierCode: 'stamps_com',
       carrierName: 'USPS',
@@ -109,6 +114,7 @@ test('ShipStation label purchase route claims, validates, purchases, and atomica
   assert.equal(labelListCalls, 2);
   assert.equal(purchaseCalls, 1);
   assertPurchaseCommits(commits, quotedRates, 'label-1');
+  assert.equal(order.read().fulfillmentTrackingCode, `https://tools.usps.com/go/TrackConfirmAction?tLabels=${trackingNumber}`);
 });
 
 test('ShipStation checks the origin day before rate lookup and immediately before charging an open quote', async t => {
@@ -170,6 +176,8 @@ test('ShipStation label purchase route adopts an existing provider label without
           shipment_id: 'shipment-1',
           status: 'completed',
           tracking_number: 'existing-tracking',
+          carrier_code: 'stamps_com',
+          trackable: false,
           label_download: { pdf: 'https://labels.example/existing.pdf' },
         }],
       });
@@ -192,9 +200,11 @@ test('ShipStation label purchase route adopts an existing provider label without
   };
   assert.equal(payload.alreadyPurchased, true);
   assert.equal(payload.label.labelId, 'existing-label');
+  assert.equal(Object.hasOwn(payload.label, 'trackable'), false);
   assert.equal(payload.labelDownloadUrl, 'https://labels.example/existing.pdf');
   assert.equal(purchaseCalls, 0);
-  assert.equal((order.station().label as { labelId: string }).labelId, 'existing-label');
+  assert.partialDeepStrictEqual(order.station().label, { labelId: 'existing-label', trackable: false });
+  assert.equal(order.read().fulfillmentTrackingCode, 'existing-tracking');
 });
 
 test('ShipStation stops purchases on current label errors and ignores earlier errors before the charge', async t => {

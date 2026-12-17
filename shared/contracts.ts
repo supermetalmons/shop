@@ -280,6 +280,7 @@ export type FulfillmentShipStationLabel = {
   status: 'processing' | 'completed' | 'error' | 'voided';
   rateId?: string;
   trackingNumber?: string;
+  trackable?: boolean;
   carrierId?: string;
   carrierCode?: string;
   carrierName?: string;

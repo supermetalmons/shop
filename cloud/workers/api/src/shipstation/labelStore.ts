@@ -39,6 +39,7 @@ function labelDocumentFields(
     status: label.status,
     ...(label.rateId ? { rateId: label.rateId } : {}),
     ...(label.trackingNumber ? { trackingNumber: label.trackingNumber } : {}),
+    ...(label.trackable !== undefined ? { trackable: label.trackable } : {}),
     ...(label.carrierId ? { carrierId: label.carrierId } : {}),
     ...(label.carrierCode ? { carrierCode: label.carrierCode } : {}),
     ...(label.carrierName ? { carrierName: label.carrierName } : {}),
@@ -113,10 +114,12 @@ export async function persistFulfillmentShipStationLabel(args: {
       ) {
         throw new ProfileReadError('aborted', 409, 'The ShipStation label changed. Check its status again.');
       }
+      const fulfillment = parseDeliveryFulfillmentState(order);
       const trackingCodeUpdate = shipStationTrackingCodeUpdate(
-        parseDeliveryFulfillmentState(order).fulfillmentTrackingCode,
+        fulfillment.fulfillmentTrackingCode,
         currentLabel,
         label,
+        fulfillment.fulfillmentStatus,
       );
       const updates: FulfillmentDeliveryOrderUpdates = {
         dropId: args.dropId,

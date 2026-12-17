@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ShipStationAddress } from './shipstationAddress.ts';
+import { shipStationRateCarrier } from './shipstationCarriers.ts';
 import { createShipStationTransport, type ShipStationClientOptions, type ShipStationProviderErrorCode } from './shipstationTransport.ts';
 
 import { countryRequiresPostalCode, normalizeCountryCode } from './countryNormalization.ts';
@@ -156,12 +157,6 @@ function roundCurrency(value: number): number {
 
 function stringValue(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
-}
-
-function isAllowedShipStationCarrier(value: unknown): boolean {
-  const code = stringValue(value).toLowerCase();
-  return code === 'usps' || code === 'usps_walleted' || code === 'stamps_com' || code === 'endicia' ||
-    code.startsWith('dhl_') || code === 'deutsche_post_dhl';
 }
 
 function boundedString(value: unknown, maxLength: number): string {
@@ -646,7 +641,7 @@ function responseInvalidRates(value: unknown): FulfillmentShipStationInvalidRate
     const carrierName = stringValue(error.carrier_name) || stringValue(error.carrier_friendly_name) ||
       stringValue(error.carrier_nickname);
     const hasCarrierIdentity = Boolean(carrierId || carrierCode || carrierName);
-    if ((hasCarrierIdentity || source.toLowerCase() === 'carrier') && !isAllowedShipStationCarrier(carrierCode)) {
+    if ((hasCarrierIdentity || source.toLowerCase() === 'carrier') && !shipStationRateCarrier(carrierCode)) {
       return [];
     }
     const responseIssue = !hasCarrierIdentity || Boolean(source && source.toLowerCase() !== 'carrier');
@@ -693,7 +688,7 @@ export function shipStationRateSummaries(value: unknown, expectedRateRequestId?:
   const rejectedRates: FulfillmentShipStationInvalidRate[] = [];
   for (const candidate of Array.isArray(raw.rates) ? raw.rates : []) {
     const rate = record(candidate);
-    if (!isAllowedShipStationCarrier(rate.carrier_code)) continue;
+    if (!shipStationRateCarrier(rate.carrier_code)) continue;
     const rateId = stringValue(rate.rate_id);
     const rateShipmentId = stringValue(rate.shipment_id) || shipmentId;
     const rejectionMessages = rateErrorMessages(rate.error_messages);
@@ -788,7 +783,7 @@ export function shipStationRateSummaries(value: unknown, expectedRateRequestId?:
     a.serviceName.localeCompare(b.serviceName));
   const explicitInvalidRates = (Array.isArray(raw.invalid_rates) ? raw.invalid_rates : []).flatMap((candidate) => {
     const rate = record(candidate);
-    return isAllowedShipStationCarrier(rate.carrier_code)
+    return shipStationRateCarrier(rate.carrier_code)
       ? [invalidRate(rate, rateErrorMessages(rate.error_messages))]
       : [];
   });
@@ -1103,7 +1098,7 @@ export async function requestShipStationShipmentRates(
   const carrierIds = Array.from(new Set(carriers.flatMap((candidate): string[] => {
     const carrier = record(candidate);
     const carrierId = stringValue(carrier.carrier_id);
-    if (!carrierId || !isAllowedShipStationCarrier(carrier.carrier_code) ||
+    if (!carrierId || !shipStationRateCarrier(carrier.carrier_code) ||
       carrier.send_rates === false || carrier.disabled_by_billing_plan === true ||
       stringValue(carrier.connection_status) === 'pending_approval') return [];
     return [carrierId];

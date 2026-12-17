@@ -31,12 +31,12 @@ function fixture(context: { after: (run: () => void) => void }) {
     deliveryId: 7, status: 'ready_to_ship', fulfillmentStatus: 'Preparing',
     addressSnapshot: { email: 'buyer@example.com' }, futureField: { preserved: true },
   } });
-  const update = (args: { status?: 'Preparing' | 'Shipped'; retryShippedEmail?: boolean; jobId?: string; trackingCode?: string; nowMs?: number } = {}) =>
+  const update = (args: { status?: 'Preparing' | 'Shipped'; jobId?: string; trackingCode?: string; nowMs?: number } = {}) =>
     setDeliveryOrderFulfillment({
       common: { repository, nowMs: args.nowMs ?? NOW_MS },
       createNotificationJobId: () => args.jobId ?? JOB_ID, deliveryId: 7, dropId: DROP_ID,
       status: args.status ?? 'Shipped', trackingCode: args.trackingCode ?? TRACKING_URL,
-      retryShippedEmail: args.retryShippedEmail, wallet: 'staff',
+      wallet: 'staff',
     });
   return { harness, repository, update };
 }
@@ -258,17 +258,30 @@ test('shipment backlog probing finds skipped due rows behind the final page curs
   assert.equal((await state.load(100))?.state, 'pending');
 });
 
-test('explicit shipment resend supersedes an old lease and creates a fresh idempotency key', async (context) => {
+test('editing tracking leaves an existing publication claim intact', async (context) => {
   const { repository, update } = fixture(context);
   await update();
   const claimed = await claimNotificationOutbox({ repository, parentPath: key.path, family: 'shipped', nowMs: () => NOW_MS });
   assert.equal(claimed.outcome, 'claimed');
   if (claimed.outcome !== 'claimed') return;
-  await update({ retryShippedEmail: true, jobId: NEXT_JOB_ID });
-  const current = await repository.notificationOutbox.get(key.path, 'shipped');
-  assert.equal(current?.generation, NEXT_JOB_ID);
-  assert.equal(current?.entries[0].idempotencyKey, `card_nft_2:7:order_shipped:retry:${NEXT_JOB_ID}`);
-  assert.equal(await markClaimedNotificationQueued({ repository, claim: claimed.claim, nowMs: () => NOW_MS, jobs: [] }), null);
+  const { decision } = await update({ trackingCode: 'https://carrier.example/replacement', jobId: NEXT_JOB_ID });
+  assert.equal(decision.kind, 'skip');
+  assert.deepEqual(await repository.notificationOutbox.get(key.path, 'shipped'), claimed.claim);
+});
+
+test('a cancelled, never-attempted email needs a new manual transition to Shipped', async context => {
+  const { repository, update } = fixture(context);
+  await update();
+  await update({ trackingCode: '' });
+  assert.equal((await update({ trackingCode: TRACKING_URL })).decision.kind, 'skip');
+  assert.equal((await repository.notificationOutbox.get(key.path, 'shipped'))?.state, 'cancelled');
+  await update({ status: 'Preparing' });
+  const next = await update({ jobId: NEXT_JOB_ID });
+  assert.equal(next.decision.kind, 'send');
+  const pending = await repository.notificationOutbox.get(key.path, 'shipped');
+  assert.equal(pending?.state, 'pending');
+  assert.equal(pending?.generation, NEXT_JOB_ID);
+  assert.equal(pending?.entries[0].idempotencyKey, `${DROP_ID}:7:order_shipped`);
 });
 
 test('unshipping cancels pending work and prevents a held publisher from finalizing', async (context) => {
@@ -287,7 +300,7 @@ test('unshipping cancels pending work and prevents a held publisher from finaliz
   assert.equal((await update()).response.buyerOrderShippedEmailState, undefined);
 });
 
-test('failed historical shipment state stays pending publicly and requires explicit retry', async (context) => {
+test('uncertain historical shipment state cannot be resent by toggling the status', async (context) => {
   const { repository, update } = fixture(context);
   await update();
   const group = (await repository.notificationOutbox.get(key.path, 'shipped'))!;
@@ -297,6 +310,7 @@ test('failed historical shipment state stays pending publicly and requires expli
   } });
   assert.equal((await update()).response.buyerOrderShippedEmailState, 'pending');
   assert.equal((await repository.notificationOutbox.get(key.path, 'shipped'))?.state, 'failed');
-  await update({ retryShippedEmail: true, jobId: NEXT_JOB_ID });
-  assert.equal((await repository.notificationOutbox.get(key.path, 'shipped'))?.state, 'pending');
+  await update({ status: 'Preparing' });
+  assert.equal((await update({ jobId: NEXT_JOB_ID })).decision.kind, 'skip');
+  assert.equal((await repository.notificationOutbox.get(key.path, 'shipped'))?.generation, group.generation);
 });

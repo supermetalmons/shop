@@ -75,8 +75,10 @@ Publication keeps ten-minute
 claims, four attempts, six-hour retry windows, and stable job IDs/idempotency keys.
 Rendered payloads are persisted before sending and reused exactly across retries;
 Queue acceptance or cancellation removes payloads. Failed entries remain available
-for investigation. Shipped-email intent is saved with fulfillment status and cron
-recovers enqueue failures automatically; explicit resend uses a new generation.
+for investigation. A manual change to Shipped records one buyer confirmation
+only when the order already has a valid HTTPS tracking link or staff supply
+one in that save. Tracking edits, label updates and reprints never trigger
+emails. Cron only retries previously authorized work.
 
 Use `npm run notification-outbox-control -- status` for mode, readiness, pending
 age, failures, and expired claims. The public shipped state remains `pending` or

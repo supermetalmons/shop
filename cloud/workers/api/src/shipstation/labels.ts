@@ -754,6 +754,7 @@ async function purchaseFulfillmentShipStationLabel(
           carrierId: selectedRate.carrierId,
           carrierCode: selectedRate.carrierCode,
           carrierName: selectedRate.carrierName,
+          ...(selectedRate.trackable !== undefined ? { trackable: selectedRate.trackable } : {}),
           serviceCode: selectedRate.serviceCode,
           serviceName: selectedRate.serviceName,
         };

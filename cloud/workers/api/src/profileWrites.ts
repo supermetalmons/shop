@@ -6,6 +6,7 @@ import {
   walletHasFulfillmentAddressAdminAccess,
 } from '../../../../shared/fulfillmentAccess.js';
 import { FULFILLMENT_STATUS_OPTIONS } from '../../../../shared/fulfillmentStatus.js';
+import { FULFILLMENT_EXPECTED_STATUS_HEADER, FULFILLMENT_TRACKING_HEADER } from '../../../../shared/fulfillmentTracking.js';
 import {
   createProfileAddressId,
   PROFILE_ADDRESS_ID_PATTERN,
@@ -31,6 +32,7 @@ import {
 } from './boundedRequest.js';
 import { classifyAuthenticatedRequestError, requestIdentityErrorDetails, withAuthenticatedRequest } from './authenticatedRequest.js';
 import {
+  isRecord,
   ProfileReadError,
 } from './dataAccess.js';
 import {
@@ -109,7 +111,6 @@ const saveAddressSchema = z.object({
 const fulfillmentStatusSchema = z.object({
   dropId: z.string().min(1).max(64),
   deliveryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  retryShippedEmail: z.boolean().optional(),
   status: z.union([z.enum(FULFILLMENT_STATUS_OPTIONS), z.literal(''), z.null()]),
   trackingCode: z.string().optional(),
 }).strict();
@@ -199,6 +200,7 @@ async function saveAddress(
 
 async function updateFulfillmentStatus(
   body: z.infer<typeof fulfillmentStatusSchema>,
+  headers: Headers,
   wallet: string,
   common: CommerceWriteCommon,
   env: ProfileWriteEnv,
@@ -210,14 +212,17 @@ async function updateFulfillmentStatus(
   const dropId = supportedDropId(body.dropId);
   requireFulfillmentAccess(wallet, dropId);
   await requireEthereumFulfillmentWrites(env, dropId, common.signal);
+  const trackingMode = headers.get(FULFILLMENT_TRACKING_HEADER);
   const mutation = await setDeliveryOrderFulfillment({
     common,
     createNotificationJobId: dependencies.createNotificationJobId,
     deliveryId: body.deliveryId,
     dropId,
-    retryShippedEmail: body.retryShippedEmail,
     status: body.status,
-    trackingCode: body.trackingCode,
+    // Older tabs cannot distinguish a tracking edit from a transition to Shipped.
+    expectedStatus: headers.get(FULFILLMENT_EXPECTED_STATUS_HEADER) ?? (body.status === 'Shipped' ? 'Shipped' : undefined),
+    trackingCode: trackingMode === 'preserve' ? undefined : body.trackingCode,
+    useCarrierTracking: trackingMode === 'carrier',
     wallet,
   });
   if (mutation.decision.kind === 'skip') {
@@ -311,8 +316,8 @@ const profileWriteOperationDefinitions = [
     schema: fulfillmentStatusSchema,
     maxBytes: MAX_STATUS_REQUEST_BYTES,
     timeoutMs: PROFILE_WRITE_TIMEOUT_MS,
-    handler: (body, { wallet, common, env, dependencies }) => updateFulfillmentStatus(
-      body, wallet, common, env, dependencies,
+    handler: (body, { wallet, common, env, dependencies, headers }) => updateFulfillmentStatus(
+      body, headers, wallet, common, env, dependencies,
     ),
   }),
   defineProfileWriteOperation({
@@ -378,11 +383,15 @@ export async function handleProfileWriteRequest(
       })), deadline.signal);
       const payload = await runCriticalRequestOperation(() => Promise.resolve().then(() => {
         deadline.signal.throwIfAborted();
-        return operation({ wallet, common, env, dependencies });
+        return operation({ wallet, common, env, dependencies, headers: request.headers });
       }), {
         deadline,
         defer: dependencies.defer,
       });
+      // Older fulfillment tabs reject unknown fields on a purchased label.
+      if (isRecord(payload) && isRecord(payload.label) && request.headers.get(FULFILLMENT_TRACKING_HEADER) !== 'label') {
+        delete payload.label.trackable;
+      }
       return { response: jsonResponse(payload, 200), metrics, authOutcome: 'accepted' };
     } catch (error) {
       rethrowDeferredWorkRegistrationError(error);

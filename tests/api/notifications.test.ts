@@ -48,7 +48,7 @@ function shipperVisibleItemsForEmailBuilderTest(items: NotificationEmailItem[]):
   return items as ShipperVisibleOrderEmailItem[];
 }
 
-test('shipped notification requires the first Shipped state with a valid HTTPS tracking link', () => {
+test('shipped notification requires a transition to Shipped with a valid HTTPS tracking link', () => {
   assert.equal(
     shouldNotifyBuyerForDeliveryShippedWrite({
       before: { fulfillmentStatus: 'Preparing' },
@@ -64,7 +64,7 @@ test('shipped notification requires the first Shipped state with a valid HTTPS t
       before: { fulfillmentStatus: 'Shipped' },
       after: { fulfillmentStatus: 'Shipped', fulfillmentTrackingCode: 'https://carrier.example/track?id=AB123' },
     }),
-    true,
+    false,
   );
   assert.equal(
     shouldNotifyBuyerForDeliveryShippedWrite({

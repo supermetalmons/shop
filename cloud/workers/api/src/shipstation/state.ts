@@ -35,6 +35,7 @@ export function shipStationLabelIdentity(value: unknown): string {
     label.status,
     label.rateId ?? null,
     label.trackingNumber ?? null,
+    label.trackable ?? null,
     label.carrierId ?? null,
     label.carrierCode ?? null,
     label.carrierName ?? null,

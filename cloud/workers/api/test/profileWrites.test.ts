@@ -749,10 +749,12 @@ for (const queueFails of [false, true]) {
     } });
     const repository = new D1CommerceRepository(harness.db);
     const queued: unknown[] = [];
+    const req = request(FULFILLMENT_ORDER_STATUS_PATH, {
+      dropId: 'card_nft_2', deliveryId: 7, status: 'Shipped', trackingCode: 'https://tracking.example/new',
+    });
+    req.headers.set('X-Mons-Expected-Status', 'Preparing');
     const result = await handleProfileWriteRequest(
-      request(FULFILLMENT_ORDER_STATUS_PATH, {
-        dropId: 'card_nft_2', deliveryId: 7, status: 'Shipped', trackingCode: 'https://tracking.example/new',
-      }),
+      req,
       {
         COMMERCE_DB: harness.db,
         NOTIFICATION_EMAIL_QUEUE: notificationQueue(async (body) => {
@@ -779,6 +781,124 @@ for (const queueFails of [false, true]) {
     assert.equal((await repository.notificationOutbox.get(key.path, 'shipped'))?.state, queueFails ? 'pending' : 'queued');
   });
 }
+
+test('marking an order shipped uses the stored ShipStation number unless staff override or clear it', async t => {
+  const label = {
+    labelId: 'label-1', shipmentId: 'shipment-1', status: 'completed', carrierCode: 'dhl_express', trackingNumber: '1234567890',
+  };
+  const manual = 'https://tracking.example/manual';
+  const carrier = 'https://www.dhl.com/us-en/home/tracking.html?tracking-id=1234567890&submit=1';
+  for (const [stored, input, expected, mode] of [
+    [label.trackingNumber, {}, carrier],
+    [manual, {}, manual],
+    [manual, { trackingCode: 'https://old.example/label' }, manual, 'preserve'],
+    [manual, { trackingCode: 'https://old.example/label' }, carrier, 'carrier'],
+    [label.trackingNumber, { trackingCode: manual }, manual],
+    [label.trackingNumber, { trackingCode: '' }, undefined],
+  ] as const) {
+    const order = orderFixture(t, {
+      addressSnapshot: { email: 'buyer@example.com' }, fulfillmentStatus: 'Preparing',
+      shipstation: { shipmentId: label.shipmentId, label }, fulfillmentTrackingCode: stored,
+    });
+    const queued: unknown[] = [];
+    const queue = notificationQueue(async body => {
+      queued.push(body);
+      return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
+    });
+    const req = request(FULFILLMENT_ORDER_STATUS_PATH, { dropId: 'card_nft_2', deliveryId: 7, status: 'Shipped', ...input });
+    req.headers.set('X-Mons-Expected-Status', 'Preparing');
+    if (mode) req.headers.set('X-Mons-Tracking', mode);
+    const { response } = await handleProfileWriteRequest(
+      req, { ...order.env, NOTIFICATION_EMAIL_QUEUE: queue },
+      FULFILLMENT_ORDER_STATUS_PATH, {}, d1Dependencies(async () => assert.fail('Unexpected provider call')),
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      deliveryId: 7, fulfillmentStatus: 'Shipped',
+      ...(expected ? { fulfillmentTrackingCode: expected, buyerOrderShippedEmailState: 'queued' } : {}),
+    });
+    assert.equal(order.read().fulfillmentTrackingCode, expected);
+    assert.equal(queued.length, expected ? 1 : 0);
+    if (expected) {
+      const job = queued[0] as { text: string; html: string };
+      assert.ok(job.text.includes(`Tracking: ${expected}`));
+      assert.ok(job.html.includes(`href="${expected.replace('&', '&amp;')}"`));
+    }
+  }
+});
+
+test('only the first manual transition to Shipped with a link sends a confirmation', async t => {
+  const order = orderFixture(t, { addressSnapshot: { email: 'buyer@example.com' } });
+  let now = NOW_MS;
+  const sent: unknown[] = [];
+  const queue = notificationQueue(async body => {
+    sent.push(body);
+    return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
+  });
+  const save = async (status: 'Preparing' | 'Shipped', fields: Record<string, unknown> = {}) => {
+    now += 1000;
+    const req = request(FULFILLMENT_ORDER_STATUS_PATH, { dropId: 'card_nft_2', deliveryId: 7, status, ...fields });
+    req.headers.set('X-Mons-Expected-Status', String(order.read().fulfillmentStatus ?? 'unset'));
+    const { response } = await handleProfileWriteRequest(
+      req,
+      { ...order.env, NOTIFICATION_EMAIL_QUEUE: queue }, FULFILLMENT_ORDER_STATUS_PATH, {},
+      d1Dependencies(async () => assert.fail('Unexpected provider call'), { nowMs: () => now }),
+    );
+    return response.status;
+  };
+  const trackingCode = 'https://tracking.example/manual';
+  assert.equal(await save('Shipped', { trackingCode: 'PLAIN123' }), 200);
+  assert.equal(await save('Shipped', { trackingCode }), 200);
+  assert.equal(order.read().fulfillmentTrackingCode, trackingCode);
+  assert.equal(await order.repository.notificationOutbox.get(order.key.path, 'shipped'), null);
+  assert.equal(sent.length, 0);
+
+  assert.equal(await save('Preparing'), 200);
+  assert.equal(await save('Shipped'), 200);
+  assert.equal(sent.length, 1);
+  assert.equal(await save('Shipped', { trackingCode: 'https://tracking.example/updated' }), 200);
+  assert.equal(await save('Preparing'), 200);
+  assert.equal(await save('Shipped'), 200);
+  assert.equal(await save('Shipped', { retryShippedEmail: true }), 400);
+  assert.equal(sent.length, 1);
+});
+
+test('stale tracking edits cannot change Preparing back to Shipped or queue an email', async t => {
+  const order = orderFixture(t, {
+    fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' },
+    shipstation: { label: { labelId: 'label', shipmentId: 'shipment', status: 'completed', carrierCode: 'usps', trackingNumber: 'NEW' } },
+  });
+  const before = order.read();
+  for (const mode of ['manual', 'carrier', 'legacy']) {
+    const req = request(FULFILLMENT_ORDER_STATUS_PATH, {
+      dropId: 'card_nft_2', deliveryId: 7, status: 'Shipped', trackingCode: 'https://old.example/label',
+    });
+    if (mode !== 'legacy') req.headers.set('X-Mons-Expected-Status', 'Shipped');
+    if (mode === 'carrier') req.headers.set('X-Mons-Tracking', 'carrier');
+    const result = await handleProfileWriteRequest(req, order.env, FULFILLMENT_ORDER_STATUS_PATH, {},
+      d1Dependencies(async () => assert.fail('Unexpected provider call')));
+    assert.equal(result.response.status, 409, mode);
+    assert.deepEqual(order.read(), before);
+    assert.equal(await order.repository.notificationOutbox.get(order.key.path, 'shipped'), null);
+  }
+});
+
+test('restoring a voided carrier link never saves the stale fallback or sends an email', async t => {
+  const order = orderFixture(t, {
+    shipstation: { label: { labelId: 'label', shipmentId: 'shipment', status: 'voided', carrierCode: 'usps', trackingNumber: 'OLD' } },
+    addressSnapshot: { email: 'buyer@example.com' }, fulfillmentStatus: 'Preparing',
+  });
+  const req = request(FULFILLMENT_ORDER_STATUS_PATH, {
+    dropId: 'card_nft_2', deliveryId: 7, status: 'Shipped', trackingCode: 'https://old.example/label',
+  });
+  req.headers.set('X-Mons-Tracking', 'carrier');
+  req.headers.set('X-Mons-Expected-Status', 'Preparing');
+  const result = await handleProfileWriteRequest(req, order.env, FULFILLMENT_ORDER_STATUS_PATH, {},
+    d1Dependencies(async () => assert.fail('Unexpected provider call')));
+  assert.equal(result.response.status, 409);
+  assert.equal(order.read().fulfillmentStatus, 'Preparing');
+  assert.equal(await order.repository.notificationOutbox.get(order.key.path, 'shipped'), null);
+});
 
 test('ShipStation rejects an oversized valid JSON stream before authentication or side effects', async () => {
   const body = JSON.stringify(LABEL_PURCHASE_BODY).padEnd(4097, ' ');
@@ -1079,7 +1199,7 @@ test('status edits preserve omitted tracking, replace supplied tracking, and rem
     { body: { status: null }, status: undefined, tracking: 'https://tracking.example/old' },
   ]) {
     const fixture = orderFixture(t, {
-      ...(entry.body.status === null ? { fulfillmentStatus: 'Preparing' } : {}),
+      fulfillmentStatus: entry.body.status === 'Shipped' ? 'Shipped' : 'Preparing',
       fulfillmentTrackingCode: 'https://tracking.example/old',
       sibling: 'keep',
     });

@@ -122,6 +122,35 @@ test('shipment page projection preserves summary coercion without private docume
   assert.equal(narrow.nextCursor, null);
 });
 
+test('shipment history links matching legacy numbers without exposing label data or rewriting orders', async context => {
+  const harness = createCommerceD1Harness();
+  context.after(() => harness.database.close());
+  const label = {
+    labelId: 'private-label', shipmentId: 'private-shipment', status: 'completed', trackingNumber: 'GP123',
+    carrierCode: 'stamps_com', serviceCode: 'gp_plus', purchasedBy: 'private-wallet',
+  };
+  const fields = { fulfillmentStatus: 'Shipped', fulfillmentTrackingCode: label.trackingNumber, shipstation: { label } };
+  const standalone = { ...label, carrierCode: 'globalpost', serviceCode: 'globalpost_standard_single_piece' };
+  seed(harness, [
+    { id: 6, data: { ...fields, fulfillmentTrackingCode: '' } },
+    { id: 5, data: { ...fields, fulfillmentTrackingCode: '  GP123\n', shipstation: { label: standalone } } },
+    { id: 4, data: fields },
+    { id: 3, data: { ...fields, fulfillmentTrackingCode: 'https://tracking.example/manual' } },
+    { id: 2, data: { ...fields, shipstation: { label: { ...label, trackable: false } } } },
+    { id: 1, data: { ...fields, fulfillmentTrackingCode: 'MANUAL' } },
+  ]);
+  const repository = new D1CommerceRepository(harness.db);
+  const { orders } = await repository.queryShipmentHistoryPage({ owner: OWNER, limit: 50 });
+  const globalPostUrl = 'https://www.goglobalpost.com/track-detail/?t=GP123';
+  assert.deepEqual(orders.map(order => order.fulfillmentTrackingCode), [
+    undefined, globalPostUrl, globalPostUrl, 'https://tracking.example/manual', 'GP123', 'MANUAL',
+  ]);
+  assert.doesNotMatch(JSON.stringify(orders), /private|shipstation|carrierCode|trackingNumber/);
+  const key = commerceKeys.deliveryOrder('card_nft_2', '4');
+  assert.equal((await repository.get(key))?.data.fulfillmentTrackingCode, label.trackingNumber);
+  assert.equal(await repository.notificationOutbox.get(key.path, 'shipped'), null);
+});
+
 test('shipment pages preserve zero, resolve ties, and advance through invalid summary rows', async (context) => {
   const harness = createCommerceD1Harness();
   context.after(() => harness.database.close());

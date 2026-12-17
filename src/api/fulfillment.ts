@@ -24,6 +24,7 @@ import type {
 } from '../types';
 import { SHIPSTATION_EDITABLE_ADDRESS_FIELDS } from '../types';
 import { parseShipStationPackage } from '../../shared/shipstationPackage.ts';
+import { FULFILLMENT_EXPECTED_STATUS_HEADER, FULFILLMENT_TRACKING_HEADER } from '../../shared/fulfillmentTracking.ts';
 import { isFulfillmentManualReviewCursor } from '../../shared/fulfillmentManualReviewPagination.ts';
 import {
   callProfileApi as defaultCallProfileApi,
@@ -156,7 +157,7 @@ function parseFulfillmentShipStationLabel(value: unknown): NonNullable<GetFulfil
     'serviceName',
     'purchasedBy',
   ] as const;
-  const optional = [...optionalStrings, 'shipmentCost', 'insuranceCost', 'totalCost', 'purchasedAt'] as const;
+  const optional = [...optionalStrings, 'trackable', 'shipmentCost', 'insuranceCost', 'totalCost', 'purchasedAt'] as const;
   const allowed = new Set<string>([...required, ...optional]);
   if (!required.every((key) => Object.hasOwn(value, key))) return null;
   if (!Object.keys(value).every((key) => allowed.has(key))) return null;
@@ -164,6 +165,7 @@ function parseFulfillmentShipStationLabel(value: unknown): NonNullable<GetFulfil
     typeof value.labelId !== 'string' || !value.labelId ||
     typeof value.shipmentId !== 'string' || !value.shipmentId ||
     (value.status !== 'processing' && value.status !== 'completed' && value.status !== 'error' && value.status !== 'voided') ||
+    (value.trackable !== undefined && typeof value.trackable !== 'boolean') ||
     optionalStrings.some((key) => value[key] !== undefined && (typeof value[key] !== 'string' || !value[key])) ||
     (value.purchasedAt !== undefined && (typeof value.purchasedAt !== 'number' || !Number.isFinite(value.purchasedAt)))
   ) return null;
@@ -181,6 +183,7 @@ function parseFulfillmentShipStationLabel(value: unknown): NonNullable<GetFulfil
     status: value.status,
     ...(typeof value.rateId === 'string' ? { rateId: value.rateId } : {}),
     ...(typeof value.trackingNumber === 'string' ? { trackingNumber: value.trackingNumber } : {}),
+    ...(typeof value.trackable === 'boolean' ? { trackable: value.trackable } : {}),
     ...(typeof value.carrierId === 'string' ? { carrierId: value.carrierId } : {}),
     ...(typeof value.carrierCode === 'string' ? { carrierCode: value.carrierCode } : {}),
     ...(typeof value.carrierName === 'string' ? { carrierName: value.carrierName } : {}),
@@ -503,6 +506,8 @@ function validDmxFulfillmentOrder(order: Record<string, unknown>): boolean {
       order.ethereumTransaction.chainId === evidence.proof.chainId && order.ethereumTransaction.hash === evidence.proof.transactionHash);
 }
 
+const labelOptions = { headers: { [FULFILLMENT_TRACKING_HEADER]: 'label' } };
+
 export function createFulfillmentApiClient(
   callProfileApi: AuthenticatedApiCall = defaultCallProfileApi,
 ) {
@@ -608,21 +613,25 @@ export function createFulfillmentApiClient(
     deliveryId: number,
     status: FulfillmentStatus | '' | null,
     dropId: string,
-    trackingCode?: string,
-    options: { retryShippedEmail?: boolean } = {},
+    expectedStatus: FulfillmentStatus | '',
+    tracking?: string | { mode: 'preserve' | 'carrier'; value: string },
   ): Promise<{
     buyerOrderShippedEmailState?: 'pending' | 'queued';
     deliveryId: number;
     fulfillmentStatus: FulfillmentStatus | '';
     fulfillmentTrackingCode?: string;
   }> {
+    // Older Workers use the displayed value and interpret an omitted field as a clear.
+    const trackingCode = typeof tracking === 'object' ? tracking.value : tracking;
     const response = await callProfileApi('/fulfillment/order-status', {
       deliveryId,
       status,
       dropId,
-      ...(options.retryShippedEmail === true ? { retryShippedEmail: true } : {}),
       ...(trackingCode != null ? { trackingCode } : {}),
-    });
+    }, undefined, { headers: {
+      [FULFILLMENT_EXPECTED_STATUS_HEADER]: expectedStatus || 'unset',
+      ...(typeof tracking === 'object' ? { [FULFILLMENT_TRACKING_HEADER]: tracking.mode } : {}),
+    } });
     const result = parseFulfillmentStatusUpdate(response);
     if (!result) throw new Error('Invalid fulfillment status response');
     return result;
@@ -665,6 +674,7 @@ export function createFulfillmentApiClient(
     const response = await callProfileApi<GetFulfillmentShipStationRatesRequest>(
       '/fulfillment/shipstation-rates',
       { deliveryId, dropId, ...(packageInput ? { package: packageInput } : {}) },
+      undefined, labelOptions,
     );
     const result = parseGetFulfillmentShipStationRates(response);
     if (!result) throw new Error('Invalid fulfillment ShipStation rates response');
@@ -677,6 +687,7 @@ export function createFulfillmentApiClient(
     const response = await callProfileApi<PurchaseFulfillmentShipStationLabelRequest>(
       '/fulfillment/shipstation-label-purchase',
       args,
+      undefined, labelOptions,
     );
     const result = parsePurchaseFulfillmentShipStationLabel(response);
     if (!result) throw new Error('Invalid fulfillment ShipStation label purchase response');
@@ -690,6 +701,7 @@ export function createFulfillmentApiClient(
     const response = await callProfileApi<GetFulfillmentShipStationLabelRequest>(
       '/fulfillment/shipstation-label',
       { deliveryId, dropId },
+      undefined, labelOptions,
     );
     const result = parseGetFulfillmentShipStationLabel(response);
     if (!result) throw new Error('Invalid fulfillment ShipStation label response');
@@ -702,6 +714,7 @@ export function createFulfillmentApiClient(
     const response = await callProfileApi<VoidFulfillmentShipStationLabelRequest>(
       '/fulfillment/shipstation-label-void',
       args,
+      undefined, labelOptions,
     );
     const result = parseVoidFulfillmentShipStationLabel(response);
     if (!result) throw new Error('Invalid fulfillment ShipStation label void response');
