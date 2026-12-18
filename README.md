@@ -150,6 +150,7 @@ Release evidence describes the recorded verification time, not live service stat
 | Pause/drain, bootstrap, inspect or recover Commerce | [Commerce operations](scripts/docs/commerce_operations.md) |
 | Sessions, staff access, address encryption | [Authentication and access](scripts/docs/app_auth.md) |
 | Packing, notifications, chargebacks, admin recovery | [Fulfillment operations](scripts/docs/fulfillment_operations.md) |
+| Manually requested commercial invoices | [Commercial invoice template](scripts/invoice/README.md) |
 | Receipt claims and retry recovery | [Receipt claim Workflow](scripts/docs/receipt_claim_workflow.md) |
 | Solana deployments and metadata compatibility | [Solana deployment](scripts/docs/solana_deployment.md) |
 | New drop configuration | [Typed drop templates](scripts/newDrops/README.md) |

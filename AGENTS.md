@@ -72,6 +72,14 @@ with the requested painting IDs or local images. This is the sole approved look:
 Keep all rendering headless. Do not recreate variants or change the preset unless
 the user explicitly requests a new appearance. Use `--verify` to check reproduction.
 
+## Commercial invoices
+
+Only create an invoice when explicitly asked. Follow `scripts/invoice/README.md`
+and use `npm run render:invoice -- --input .operations/invoices/request.json`.
+Use the saved layout and supply all invoice details at render time. Keep both
+addresses, customer and order data, and generated PDFs in Git-ignored
+`.operations/`. Never commit them or attach invoice generation to fulfillment.
+
 ## 111k receipts
 
 Use `scripts/111k-receipts/README.md` and `npm run render:receipts --` for receipt
