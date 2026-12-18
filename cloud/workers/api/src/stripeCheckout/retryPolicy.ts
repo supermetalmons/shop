@@ -1,12 +1,14 @@
 import { isSignalCancellationError, sleepWithSignal } from '../boundedRequest.js';
 import type { CommerceDocumentKey } from '../commerceRepository.js';
 import type { StripeCheckoutCommerceContext } from './commerce.js';
-import { StaleStripeCheckoutProcessingAttemptError, StripeCheckoutFulfillmentError } from './errors.js';
 import {
-  recordStripeCheckoutRetryableFulfillmentError,
-  STRIPE_CHECKOUT_FULFILLMENT_MAX_ATTEMPTS,
-} from './store.js';
+  StaleStripeCheckoutProcessingAttemptError,
+  StripeCheckoutFulfillmentError,
+  StripeCheckoutFulfillmentPendingError,
+} from './errors.js';
+import { recordStripeCheckoutRetryableFulfillmentError } from './store.js';
 
+const STRIPE_CHECKOUT_FULFILLMENT_MAX_ATTEMPTS = 2;
 const STRIPE_CHECKOUT_FULFILLMENT_RETRY_DELAY_MS = 1_000;
 const RETRYABLE_STRIPE_FULFILLMENT_CODES = new Set([
   'aborted',
@@ -112,6 +114,7 @@ export async function runStripeCheckoutFulfillmentWithRetry<T>(
     try {
       return await operation(attempt);
     } catch (err) {
+      if (err instanceof StripeCheckoutFulfillmentPendingError) throw err;
       if (signal.aborted || attempt >= maxAttempts || !isRetryableStripeCheckoutFulfillmentError(err)) throw err;
 
       const retryRecordStatus = await recordStripeCheckoutRetryableFulfillmentError({

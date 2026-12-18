@@ -235,21 +235,41 @@ test('finalized DMX allocation creates one physical order and outbox without min
   assert.equal(state.allocationCalls(), 1);
 });
 
-test('pending DMX allocation remains recoverable even at the normal terminal queue attempt', async context => {
+test('pending DMX allocation defers without an inline retry even at the normal terminal queue attempt', async context => {
   const state = fulfillment(context, { status: 'pending' });
+  const lineItems = context.mock.method(state.args, 'fetchLineItems');
   await assert.rejects(processDmxStripeCheckoutFulfillment({ ...state.args, treatRetryableFailureAsTerminal: true }), StripeCheckoutFulfillmentPendingError);
+  assert.equal(lineItems.mock.callCount(), 1);
+  assert.equal(state.allocationCalls(), 1);
   const checkout = await state.repository.get(KEY);
   assert.equal(checkout?.data.status, 'fulfillment_pending');
+  assert.equal(checkout?.data.lastRetryableFulfillmentAttempt, 1);
+  assert.equal(checkout?.data.processingAttemptId, undefined);
+  assert.equal(checkout?.data.processingLeaseExpiresAt, undefined);
   assert.equal(checkout?.data.manualRefundReviewRequired, undefined);
   assert.equal(await state.repository.notificationOutbox.get(KEY.path, 'stripe_terminal'), null);
+});
+
+test('a transient DMX failure still retries inline and counts both attempts if the allocation is then pending', async context => {
+  const state = fulfillment(context, { status: 'pending' });
+  const lineItems = context.mock.method(state.args, 'fetchLineItems');
+  lineItems.mock.mockImplementationOnce(async () => { throw new Error('Stripe unavailable'); });
+  await assert.rejects(processDmxStripeCheckoutFulfillment(state.args), StripeCheckoutFulfillmentPendingError);
+  assert.equal(lineItems.mock.callCount(), 2);
+  assert.equal(state.allocationCalls(), 1);
+  const checkout = await state.repository.get(KEY);
+  assert.equal(checkout?.data.status, 'fulfillment_pending');
+  assert.equal(checkout?.data.lastRetryableFulfillmentAttempt, 2);
 });
 
 test('activation attention is visible to staff while retaining retries and clears after repair', async context => {
   const state = fulfillment(context, { status: 'attention', reason: 'The original card credential needs repair.' });
   for (let retry = 0; retry < 2; retry++) {
     await assert.rejects(processDmxStripeCheckoutFulfillment(state.args), StripeCheckoutFulfillmentPendingError);
+    assert.equal(state.allocationCalls(), retry + 1);
     const checkout = (await state.repository.get(KEY))!;
     assert.equal(checkout.data.status, 'fulfillment_pending');
+    assert.equal(checkout.data.lastRetryableFulfillmentAttempt, 1);
     assert.equal(checkout.data.dmxAllocationAttention, true);
     assert.equal(checkout.data.manualRefundReviewRequired, true);
     assert.equal(stripeCheckoutManualReviewSessionId(checkout), SESSION_ID);

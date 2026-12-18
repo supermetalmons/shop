@@ -130,18 +130,7 @@ export function packStatusRoute(pathname: string): MatchedWorkerRoute | undefine
           ),
         };
       }
-      const result = await handlePackStatus(
-        dropId,
-        context.env,
-        context.dependencies,
-        context.defer,
-      );
-      return {
-        response: result.response,
-        logFields: {
-          ...(result.cacheStatus ? { providerCacheStatus: result.cacheStatus } : {}),
-        },
-      };
+      return { response: await handlePackStatus(dropId, context.env, context.dependencies) };
     },
   });
 }

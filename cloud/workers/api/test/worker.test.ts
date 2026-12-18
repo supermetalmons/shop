@@ -182,58 +182,11 @@ function env(options: {
   };
 }
 
-function packStatusD1(options: {
-  failure?: Error;
-  metadataRow?: Record<string, unknown> | null;
-  row?: Record<string, unknown> | null;
-} = {}): D1Database {
-  return {
-    prepare(query: string) {
-      let bindings: unknown[] = [];
-      return {
-        bind(...values: unknown[]) {
-          bindings = values;
-          return this;
-        },
-        async first() {
-          if (options.failure) throw options.failure;
-          if (query.includes('pack_status_metadata')) {
-            if (Object.hasOwn(options, 'metadataRow')) return options.metadataRow;
-            return { cache_generation: 7 };
-          }
-          if (query.includes('FROM pack_status')) {
-            const dropId = String(bindings[0] || 'card_nft_2');
-            return options.row === null ? null : options.row || {
-              drop_id: dropId,
-              version: 1,
-              total_initial_supply: 10,
-              total_cards: 30,
-              cards_per_pack: 3,
-              unsealed_online: 2,
-              redeemed_irl_normal: 1,
-              redeemed_irl_stripe: 2,
-              redeemed_unsealed_cards: 1,
-              rebuilt_at_ms: 100,
-              updated_at_ms: 200,
-            };
-          }
-          return null;
-        },
-      } as D1PreparedStatement;
-    },
-  } as D1Database;
-}
-
-function memoryPackStatusCache(): Pick<Cache, 'match' | 'put'> {
-  const values = new Map<string, Response>();
-  return {
-    async match(request) {
-      return values.get(String(request))?.clone();
-    },
-    async put(request, response) {
-      values.set(String(request), response.clone());
-    },
-  };
+function packStatusD1(row: Record<string, unknown> | null): D1Database {
+  return d1Database(() => ({
+    bind() { return this; },
+    first: async () => row,
+  } as D1PreparedStatement));
 }
 
 test('scheduled reconciliation isolates all subsystems and reports failures after settlement', async () => {
@@ -1549,19 +1502,17 @@ test('pack-status route reads every supported drop from D1 only', async () => {
     const response = await handleRequest(
       new Request(`https://api.mons.shop/pack-status/${dropId}`),
       env({ dataDb: packStatusD1({
-        row: {
-          drop_id: dropId,
-          version: 1,
-          total_initial_supply: 10,
-          total_cards: 10 * cardsPerPack,
-          cards_per_pack: cardsPerPack,
-          unsealed_online: 2,
-          redeemed_irl_normal: 1,
-          redeemed_irl_stripe: 2,
-          redeemed_unsealed_cards: 1,
-          rebuilt_at_ms: 100,
-          updated_at_ms: 200,
-        },
+        drop_id: dropId,
+        version: 1,
+        total_initial_supply: 10,
+        total_cards: 10 * cardsPerPack,
+        cards_per_pack: cardsPerPack,
+        unsealed_online: 2,
+        redeemed_irl_normal: 1,
+        redeemed_irl_stripe: 2,
+        redeemed_unsealed_cards: 1,
+        rebuilt_at_ms: 100,
+        updated_at_ms: 200,
       }) }),
       {
         ...quietDependencies(async () => {
@@ -1582,25 +1533,29 @@ test('pack-status route reads every supported drop from D1 only', async () => {
     assert.equal(providerCalls, 0);
     assert.equal(logs[0]?.route, '/pack-status/:dropId');
     assert.equal(logs[0]?.dropId, dropId);
-    assert.equal(logs[0]?.providerCacheStatus, 'D1-MISS');
+    assert.equal(logs[0]?.providerCacheStatus, undefined);
     assert.equal(logs[0]?.upstreamCalls, 0);
   }
 });
 
-test('pack-status route reads and internally caches D1 while preserving the response contract', async () => {
-  const dataDb = packStatusD1();
-  const cache = memoryPackStatusCache();
-  const logs: Record<string, unknown>[] = [];
-  const dependencies = {
-    ...quietDependencies(fetch),
-    cache,
-    log: (entry: Record<string, unknown>) => logs.push(entry),
-  };
-  const first = await handleRequest(
+test('pack-status reads the current summary in one D1 query per request without using the cache', async (context) => {
+  const database = new DatabaseSync(':memory:');
+  context.after(() => database.close());
+  database.exec(readFileSync(new URL('../migrations/0001_current_schema.sql', import.meta.url), 'utf8'));
+  database.exec(`INSERT INTO pack_status (
+    drop_id, version, total_initial_supply, total_cards, cards_per_pack, unsealed_online,
+    redeemed_irl_normal, redeemed_irl_stripe, redeemed_unsealed_cards, updated_at_ms
+  ) VALUES ('card_nft_2', 1, 10, 30, 3, 2, 1, 2, 1, 200)`);
+  let reads = 0;
+  const requestEnv = env({ dataDb: sqliteD1Database(database, () => { reads += 1; }) });
+  const cache = { match: context.mock.fn(async () => undefined), put: context.mock.fn(async () => undefined) };
+  const read = () => handleRequest(
     new Request('https://api.mons.shop/pack-status/card_nft_2'),
-    env({ dataDb }),
-    dependencies,
+    requestEnv,
+    { ...quietDependencies(fetch), cache },
   );
+  const first = await read();
+  assert.equal(reads, 1);
   assert.equal(first.status, 200);
   assert.equal(first.headers.get('x-mons-pack-status-source'), null);
   assert.deepEqual(await first.json(), {
@@ -1625,95 +1580,13 @@ test('pack-status route reads and internally caches D1 while preserving the resp
       ],
     },
   });
-  assert.equal(Object.hasOwn(logs.at(-1) || {}, 'packStatusSource'), false);
-  assert.equal(logs.at(-1)?.providerCacheStatus, 'D1-MISS');
-  assert.equal(logs.at(-1)?.upstreamCalls, 0);
-  const second = await handleRequest(
-    new Request('https://api.mons.shop/pack-status/card_nft_2'),
-    env({ dataDb }),
-    dependencies,
-  );
+  database.exec("UPDATE pack_status SET unsealed_online = 3 WHERE drop_id = 'card_nft_2'");
+  const second = await read();
   assert.equal(second.status, 200);
-  assert.equal(logs.at(-1)?.providerCacheStatus, 'D1-HIT');
-});
-
-test('request boundary defers a pack-status cache write without delaying the response', async () => {
-  let resolveCacheWrite!: () => void;
-  const cacheWrite = new Promise<void>((resolve) => {
-    resolveCacheWrite = resolve;
-  });
-  let guardedCacheWrite: Promise<unknown> | undefined;
-  const catchCacheWrite = cacheWrite.catch.bind(cacheWrite);
-  Object.defineProperty(cacheWrite, 'catch', {
-    value: (onRejected: (reason: unknown) => unknown) => {
-      guardedCacheWrite = catchCacheWrite(onRejected);
-      return guardedCacheWrite;
-    },
-  });
-  const deferred = createDeferredWorkCollector();
-  const responsePromise = rawHandleRequest(
-    new Request('https://api.mons.shop/pack-status/card_nft_2'),
-    env({ dataDb: packStatusD1() }),
-    deferred.defer,
-    {
-      ...quietDependencies(fetch),
-      cache: {
-        match: async () => undefined,
-        put: () => cacheWrite,
-      },
-    },
-  );
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const response = await Promise.race([
-      responsePromise,
-      new Promise<never>((_resolve, reject) => {
-        timeout = setTimeout(() => reject(new Error('Response waited for deferred cache work')), 1_000);
-      }),
-    ]);
-    assert.equal(response.status, 200);
-    assert.equal(deferred.promises.length, 1);
-    const deferredPromise = deferred.promises[0];
-    assert.equal(deferredPromise, guardedCacheWrite);
-    let settled = false;
-    void deferredPromise.then(() => {
-      settled = true;
-    });
-    await Promise.resolve();
-    assert.equal(settled, false);
-    resolveCacheWrite();
-    await deferred.drain();
-    assert.equal(settled, true);
-  } finally {
-    if (timeout !== undefined) clearTimeout(timeout);
-    resolveCacheWrite();
-  }
-});
-
-test('request boundary maps pack-status deferral registration failures to the route envelope', async (context) => {
-  const cause = new Error('waitUntil rejected pack-status work');
-  const errors: Record<string, unknown>[] = [];
-  context.mock.method(console, 'error', (entry: unknown) => {
-    errors.push(entry as Record<string, unknown>);
-  });
-  const response = await rawHandleRequest(
-    new Request('https://api.mons.shop/pack-status/card_nft_2'),
-    env({ dataDb: packStatusD1() }),
-    () => { throw cause; },
-    {
-      ...quietDependencies(fetch),
-      cache: {
-        match: async () => undefined,
-        put: async () => undefined,
-      },
-    },
-  );
-  assert.equal(response.status, 503);
-  assert.deepEqual(await response.json(), { ok: false, error: 'provider-unavailable' });
-  assert.deepEqual(errors.find((entry) => entry.event === 'shop_api_unhandled_error')?.error, {
-    name: 'DeferredWorkRegistrationError',
-    cause: { name: 'Error', message: cause.message },
-  });
+  assert.equal((await second.json() as { packStatus: { unsealedCards: number } }).packStatus.unsealedCards, 9);
+  assert.equal(reads, 2);
+  assert.equal(cache.match.mock.callCount(), 0);
+  assert.equal(cache.put.mock.callCount(), 0);
 });
 
 test('early route exits retain matched-route log fields', async () => {
@@ -1755,83 +1628,12 @@ test('early route exits retain matched-route log fields', async () => {
   }
 });
 
-test('pack-status route rejects malformed cache entries and refreshes them from D1', async () => {
-  for (const [label, cachedResponse] of [
-    ['invalid JSON', () => new Response('{')],
-    ['invalid data', () => Response.json({ dropId: 'card_nft_2', total: 999 })],
-  ] as const) {
-    let cacheWrites = 0;
-    let providerCalls = 0;
-    const logs: Record<string, unknown>[] = [];
-    const response = await handleRequest(
-      new Request('https://api.mons.shop/pack-status/card_nft_2'),
-      env({ dataDb: packStatusD1() }),
-      {
-        ...quietDependencies(async () => {
-          providerCalls += 1;
-          throw new Error('pack-status must not call Commerce or another provider');
-        }),
-        cache: {
-          match: async () => cachedResponse(),
-          put: async () => { cacheWrites += 1; },
-        },
-        log: (entry) => logs.push(entry),
-      },
-    );
-    assert.equal(response.status, 200, label);
-    assert.equal(response.headers.get('x-mons-pack-status-source'), null, label);
-    const payload = await response.json() as { packStatus: { dropId: string; total: number } };
-    assert.deepEqual(payload.packStatus, {
-      dropId: 'card_nft_2',
-      total: 30,
-      totalInitialSupply: 10,
-      totalCards: 30,
-      cardsPerPack: 3,
-      unsealedOnline: 2,
-      unsealedCards: 6,
-      redeemedIrl: 3,
-      redeemedIrlNormal: 1,
-      redeemedIrlStripe: 2,
-      redeemedUnsealedCards: 1,
-      redeemedCards: 10,
-      items: [
-        { key: 'unsealed', label: 'Unpacked', amount: 6, percentage: 20 },
-        { key: 'redeemed', label: 'Redeemed', amount: 10, percentage: 33.33 },
-        { key: 'total', label: 'Total', amount: 30, percentage: 100 },
-      ],
-    }, label);
-    assert.equal(cacheWrites, 1, label);
-    assert.equal(providerCalls, 0, label);
-    assert.equal(logs.some((entry) => entry.event === 'pack_status_d1_cache_invalid'), true, label);
-    assert.equal(logs.at(-1)?.providerCacheStatus, 'D1-MISS', label);
-  }
-
-  const failClosed = await handleRequest(
-    new Request('https://api.mons.shop/pack-status/card_nft_2'),
-    env({ dataDb: packStatusD1({ row: null }) }),
-    {
-      ...quietDependencies(async () => assert.fail('pack-status must not call Commerce or another provider')),
-      cache: {
-        match: async () => Response.json({ dropId: 'card_nft_2', total: 999 }),
-        put: async () => assert.fail('missing D1 data must not be cached'),
-      },
-      log: () => undefined,
-    },
-  );
-  assert.equal(failClosed.status, 502);
-  assert.equal(failClosed.headers.get('x-mons-pack-status-source'), null);
-  assert.deepEqual(await failClosed.json(), { ok: false, error: 'provider-unavailable' });
-});
-
 test('pack-status route fails closed on missing or invalid D1 state', async () => {
   const cases: Array<{ label: string; dataDb: D1Database }> = [
     { label: 'missing binding', dataDb: {} as D1Database },
-    { label: 'missing metadata', dataDb: packStatusD1({ metadataRow: null }) },
-    { label: 'zero metadata generation', dataDb: packStatusD1({ metadataRow: { cache_generation: 0 } }) },
-    { label: 'malformed metadata', dataDb: packStatusD1({ metadataRow: { cache_generation: 'invalid' } }) },
-    { label: 'missing summary', dataDb: packStatusD1({ row: null }) },
-    { label: 'malformed summary', dataDb: packStatusD1({ row: { drop_id: 'card_nft_2', version: 1 } }) },
-    { label: 'query failure', dataDb: packStatusD1({ failure: new Error('d1 unavailable') }) },
+    { label: 'missing summary', dataDb: packStatusD1(null) },
+    { label: 'malformed summary', dataDb: packStatusD1({ drop_id: 'card_nft_2', version: 1 }) },
+    { label: 'query failure', dataDb: d1Database(() => { throw new Error('d1 unavailable'); }) },
   ];
   for (const { label, dataDb } of cases) {
     const logs: Record<string, unknown>[] = [];

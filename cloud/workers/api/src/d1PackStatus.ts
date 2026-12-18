@@ -8,8 +8,6 @@ import {
 } from '../../../../shared/packStatus.js';
 import { shopDropById } from '../../../../shared/shopDomain.js';
 
-export const D1_PACK_STATUS_CACHE_TTL_SECONDS = 15;
-
 export type PackStatusD1Statement = {
   bind(...values: unknown[]): PackStatusD1Statement;
   first<T = Record<string, unknown>>(): Promise<T | null>;
@@ -18,10 +16,6 @@ export type PackStatusD1Statement = {
 
 export type PackStatusD1Database = {
   prepare(query: string): PackStatusD1Statement;
-};
-
-export type PackStatusMetadata = {
-  cacheGeneration: number;
 };
 
 export type D1PackStatusRecord = PackStatusStatsFields & {
@@ -45,10 +39,6 @@ type PackStatusRow = {
   updated_at_ms: number;
 };
 
-type MetadataRow = {
-  cache_generation: number;
-};
-
 function positiveSafeInteger(value: unknown): number | null {
   const normalized = Number(value);
   return Number.isSafeInteger(normalized) && normalized > 0 ? normalized : null;
@@ -63,25 +53,6 @@ function optionalTimestamp(value: unknown): number | null | undefined {
   if (value === null) return null;
   const normalized = nonnegativeSafeInteger(value);
   return normalized === null ? undefined : normalized;
-}
-
-function exactValue(value: unknown, expected: unknown): boolean {
-  if (Array.isArray(expected)) {
-    return Array.isArray(value) &&
-      value.length === expected.length &&
-      expected.every((entry, index) => exactValue(value[index], entry));
-  }
-  if (expected && typeof expected === 'object') {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-    const valueRecord = value as Record<string, unknown>;
-    const expectedRecord = expected as Record<string, unknown>;
-    const valueKeys = Object.keys(valueRecord).sort();
-    const expectedKeys = Object.keys(expectedRecord).sort();
-    return valueKeys.length === expectedKeys.length &&
-      valueKeys.every((key, index) => key === expectedKeys[index]) &&
-      expectedKeys.every((key) => exactValue(valueRecord[key], expectedRecord[key]));
-  }
-  return Object.is(value, expected);
 }
 
 function parsePackStatusRow(row: PackStatusRow | null, dropId: string): D1PackStatusRecord | null {
@@ -122,18 +93,6 @@ function parsePackStatusRow(row: PackStatusRow | null, dropId: string): D1PackSt
   };
 }
 
-export async function readPackStatusMetadata(db: PackStatusD1Database): Promise<PackStatusMetadata> {
-  const row = await db.prepare(
-    'SELECT cache_generation FROM pack_status_metadata WHERE singleton = 1',
-  ).first<MetadataRow>();
-  if (!row || positiveSafeInteger(row.cache_generation) === null) {
-    throw new Error('invalid_pack_status_metadata');
-  }
-  return {
-    cacheGeneration: Number(row.cache_generation),
-  };
-}
-
 export async function readD1PackStatusRecord(
   db: PackStatusD1Database,
   dropId: string,
@@ -164,44 +123,6 @@ export async function readD1PackStatus(
   const record = await readD1PackStatusRecord(db, dropId);
   if (!record) return null;
   return normalizePackStatusBreakdown(record, dropId, shopDropById(dropId)?.itemsPerBox);
-}
-
-export function parseD1PackStatusCache(
-  value: unknown,
-  dropId: string,
-): PackStatusBreakdown | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  const totalInitialSupply = positiveSafeInteger(record.totalInitialSupply);
-  const totalCards = positiveSafeInteger(record.totalCards);
-  const cardsPerPack = positiveSafeInteger(record.cardsPerPack);
-  const unsealedOnline = nonnegativeSafeInteger(record.unsealedOnline);
-  const redeemedIrlNormal = nonnegativeSafeInteger(record.redeemedIrlNormal);
-  const redeemedIrlStripe = nonnegativeSafeInteger(record.redeemedIrlStripe);
-  const redeemedUnsealedCards = nonnegativeSafeInteger(record.redeemedUnsealedCards);
-  if (
-    record.dropId !== dropId ||
-    totalInitialSupply === null ||
-    totalCards === null ||
-    cardsPerPack === null ||
-    totalCards !== totalInitialSupply * cardsPerPack ||
-    unsealedOnline === null ||
-    redeemedIrlNormal === null ||
-    redeemedIrlStripe === null ||
-    redeemedUnsealedCards === null
-  ) return null;
-  const expected = normalizePackStatusBreakdown({
-    version: PACK_STATUS_SCHEMA_VERSION,
-    dropId,
-    totalInitialSupply,
-    totalCards,
-    cardsPerPack,
-    unsealedOnline,
-    redeemedIrlNormal,
-    redeemedIrlStripe,
-    redeemedUnsealedCards,
-  }, dropId, shopDropById(dropId)?.itemsPerBox);
-  return expected && exactValue(value, expected) ? expected : null;
 }
 
 function increment(event: PackStatusEvent, key: keyof PackStatusEventIncrements): number {
@@ -273,14 +194,4 @@ export async function applyD1PackStatusEvent(
   }
   if (!result.success) throw new Error('pack_status_d1_event_insert_failed');
   return Number(result.meta.changes) > 0 ? 'applied' : 'duplicate';
-}
-
-export function packStatusCacheRequest(
-  generation: number,
-  dropId: string,
-): Request {
-  return new Request(
-    `https://pack-status-cache.invalid/v1/${generation}/${encodeURIComponent(dropId)}`,
-    { method: 'GET' },
-  );
 }

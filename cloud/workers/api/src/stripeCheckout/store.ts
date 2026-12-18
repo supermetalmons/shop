@@ -31,7 +31,6 @@ import { enqueueStripeTerminalNotifications } from './notificationOutboxState.js
 import { DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeAllocation } from '../../../../../shared/ethereum/dmxStripe.js';
 
 const STRIPE_MANUAL_REFUND_REASON = 'fulfillment_failed_after_payment';
-export const STRIPE_CHECKOUT_FULFILLMENT_MAX_ATTEMPTS = 2;
 
 export type StripeCheckoutFulfillmentStart =
   | {
@@ -377,6 +376,7 @@ export async function releaseStripeCheckoutFulfillmentForRetry(
   params: {
     summarizeError: (err: unknown) => unknown;
     processingAttemptId: string;
+    attempt: number;
   },
 ): Promise<StripeCheckoutFulfillmentRetryReleaseResult> {
   return runCommerceTransaction(commerce, async (tx) => {
@@ -385,7 +385,7 @@ export async function releaseStripeCheckoutFulfillmentForRetry(
     if (writeStatus !== 'current') return { status: writeStatus };
     await updateStripeCheckout(tx, checkoutKey, {
       status: STRIPE_CHECKOUT_STATUS.FULFILLMENT_PENDING,
-      lastRetryableFulfillmentAttempt: STRIPE_CHECKOUT_FULFILLMENT_MAX_ATTEMPTS,
+      lastRetryableFulfillmentAttempt: params.attempt,
       lastRetryableFulfillmentError: params.summarizeError(err),
       lastRetryableFulfillmentErrorAt: commerceFieldValue.serverTimestamp(),
       nextFulfillmentRetryAt: commerceFieldValue.delete(),

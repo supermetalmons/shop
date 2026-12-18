@@ -160,6 +160,7 @@ for (const previousSend of ['unpublished', 'ambiguous'] as const) {
     assert.deepEqual(await state.publish(), { outcome: 'not_terminal', publication: 'none', queuedJobs: 0 });
     assert.deepEqual(await state.read(), original);
     assert.equal((await releaseStripeCheckoutFulfillmentForRetry(commerce, checkoutKey, new Error('retryable failure'), {
+      attempt: 1,
       processingAttemptId: first.processingAttemptId, summarizeError: () => ({ message: 'retryable failure' }),
     })).status, 'released');
     assert.deepEqual(await state.read(), original);

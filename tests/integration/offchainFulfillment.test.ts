@@ -2378,6 +2378,7 @@ test('retryable fulfillment failures release the current lease back to pending',
     {
       summarizeError: (error) => ({ message: error instanceof Error ? error.message : String(error) }),
       processingAttemptId: 'attempt_current',
+      attempt: 1,
     },
   );
 
@@ -2387,6 +2388,7 @@ test('retryable fulfillment failures release the current lease back to pending',
   assert.equal(commerceDocumentWriteBatches(calls).length, 1);
   assert.equal(checkout.version, 2);
   assert.equal(checkout.data.status, STRIPE_CHECKOUT_STATUS.FULFILLMENT_PENDING);
+  assert.equal(checkout.data.lastRetryableFulfillmentAttempt, 1);
   assert.deepEqual(checkout.data.lastRetryableFulfillmentError, { message: 'provider unavailable' });
   assert.equal(Object.hasOwn(checkout.data, 'processingAttemptId'), false);
   assert.equal(Object.hasOwn(checkout.data, 'processingLeaseExpiresAt'), false);

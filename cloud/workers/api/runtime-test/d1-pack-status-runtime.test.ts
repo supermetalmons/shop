@@ -7,7 +7,6 @@ import {
   applyD1PackStatusEvent,
   readD1PackStatus,
   readD1PackStatusRecord,
-  readPackStatusMetadata,
 } from '../src/d1PackStatus.ts';
 import { buildD1SummaryRebuildSql } from '../../../../scripts/shared/d1PackStatusMaintenance.ts';
 
@@ -29,7 +28,10 @@ test('D1 pack-status steady state keeps events, metadata, and rebuilds atomic', 
     const worker = server.getWorker<Env>('mons-shop-api');
     await worker.applyD1Migrations('DATA_DB');
     const env = await worker.getEnv();
-    assert.deepEqual(await readPackStatusMetadata(env.DATA_DB), { cacheGeneration: 1 });
+    const readGeneration = () => env.DATA_DB.prepare(
+      'SELECT cache_generation FROM pack_status_metadata WHERE singleton = 1',
+    ).first<number>('cache_generation');
+    assert.equal(await readGeneration(), 1);
     const migrations = await env.DATA_DB.prepare(
       'SELECT name FROM d1_migrations ORDER BY name',
     ).all<{ name: string }>();
@@ -229,7 +231,7 @@ test('D1 pack-status steady state keeps events, metadata, and rebuilds atomic', 
       rebuiltAtMs: 500,
       updatedAtMs: 500,
     });
-    assert.deepEqual(await readPackStatusMetadata(env.DATA_DB), { cacheGeneration: 2 });
+    assert.equal(await readGeneration(), 2);
 
     const staleRebuildSql = buildD1SummaryRebuildSql({
       dropId: 'card_nft_2',
@@ -250,12 +252,12 @@ test('D1 pack-status steady state keeps events, metadata, and rebuilds atomic', 
     );
     assert.equal((await readD1PackStatusRecord(env.DATA_DB, 'card_nft_2'))?.totalInitialSupply, 10);
     assert.equal((await readD1PackStatusRecord(env.DATA_DB, 'card_nft_2'))?.rebuiltAtMs, 500);
-    assert.deepEqual(await readPackStatusMetadata(env.DATA_DB), { cacheGeneration: 2 });
+    assert.equal(await readGeneration(), 2);
 
     await env.DATA_DB.prepare(
       'UPDATE pack_status_metadata SET cache_generation = 4, updated_at_ms = 700 WHERE singleton = 1',
     ).run();
-    assert.deepEqual(await readPackStatusMetadata(env.DATA_DB), { cacheGeneration: 4 });
+    assert.equal(await readGeneration(), 4);
 
     const eventCount = await env.DATA_DB.prepare(
       "SELECT COUNT(*) AS event_count FROM pack_status_events WHERE drop_id = 'card_nft_2'",

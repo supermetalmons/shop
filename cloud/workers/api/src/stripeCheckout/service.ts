@@ -648,9 +648,13 @@ export async function processStripeCheckoutFulfillmentOperation(params: {
     return { status: 'ignored', dropId, sessionId, reason: started.reason };
   }
 
+  let fulfillmentAttempt = 0;
   try {
     const result = await runStripeCheckoutFulfillmentWithRetry(
-      () => params.fulfill(started.checkout, started.processingAttemptId),
+      (attempt) => {
+        fulfillmentAttempt = attempt;
+        return params.fulfill(started.checkout, started.processingAttemptId);
+      },
       {
         commerce,
         checkoutKey: started.checkoutKey,
@@ -673,6 +677,7 @@ export async function processStripeCheckoutFulfillmentOperation(params: {
       const releaseResult = await releaseStripeCheckoutFulfillmentForRetry(commerce, started.checkoutKey, err, {
         summarizeError: deps.summarizeError,
         processingAttemptId: started.processingAttemptId,
+        attempt: fulfillmentAttempt,
       });
       if (releaseResult.status !== 'released') {
         return { status: 'ignored', dropId, sessionId, reason: releaseResult.status };

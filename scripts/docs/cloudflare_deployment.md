@@ -236,8 +236,8 @@ them into drop segments. Adding these groups does not send a broadcast.
 ## Pack-status D1
 
 The API Worker binds the existing `mons-shop-data` database as `DATA_DB`.
-Customer pack-status endpoints read its supported-drop summaries, immutable
-event history, and cache-generation metadata.
+Each pack-status request reads one summary by drop ID. Maintenance tools also
+check the immutable event history and cache-generation metadata.
 
 `cloud/workers/api/migrations/0001_current_schema.sql` is the clean pack-status
 baseline. Never edit a migration after it has been applied. Append a new numbered
