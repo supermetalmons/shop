@@ -118,6 +118,23 @@ test('imago paintings and both GIFs credit 「Patrician」 through mainnet revea
   }
 });
 
+test('all v16 derivs paintings retain the meinong credit through mainnet hatching and enrichment', () => {
+  const catalog = getRevealCatalog('111k-v16')!;
+  const additions = revealCatalogAdditions(getRevealCatalog('111k-v15')!, catalog);
+  assert.equal(additions.length, 350);
+  const block = { trait_type: 'collection block', value: 'derivs' };
+  const credit = { trait_type: 'artist', value: 'meinong' };
+  const payload = JSON.stringify([block, { trait_type: 'artist', value: 'source artist' }]);
+  for (const { category, assetId } of additions) {
+    assert.equal(category, 'painting');
+    const value = buildNewRevealedArtwork({ templateJson, tokenId: '42', crateTokenId: '111112', observation,
+      catalog, category, assetId, ownerHatching: true, deployment: { chainId: 1, dropId: '111k' } });
+    assert.deepEqual(value.artwork.attributes?.slice(0, 2), [block, credit]);
+    const enriched = applyRevealAttributePayload(value.metadataJson, payload, true);
+    assert.deepEqual(JSON.parse(enriched.metadataJson).attributes, value.artwork.attributes);
+  }
+});
+
 test('fresh mainnet JSON includes each credit before all other traits and leaves eggs and legacy artwork intact', () => {
   const deployment = { chainId: 1, dropId: '111k' };
   const catalog = getRevealCatalog(currentDescriptor.catalogVersion)!;

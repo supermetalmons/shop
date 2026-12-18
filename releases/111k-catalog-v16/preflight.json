@@ -1,0 +1,76 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-derivs-v16-20261218",
+  "catalog": {
+    "predecessor": {
+      "catalogVersion": "111k-v15",
+      "manifestSha256": "79c10bf3ad8e46df94e461fa5c359c410f18f03aeba4bfc0f8b31583f5315e42"
+    },
+    "target": {
+      "catalogVersion": "111k-v16",
+      "manifestSha256": "702fea09a576d0ffe1ee7c81a0f3e95cce36000e2e40739057788e77b0b9cdce"
+    }
+  },
+  "suppliedInputSha256": "133bb65896a341312c0573af3cbe75446816684e0fd782bd83b51ef96771987d",
+  "sourceSha256": "a2549d1b04f3f872361af48daac30d8e27d3caffca37a2c1fb5373f21abda9c0",
+  "definitionSha256": "0559a6b1504471a9cece641421e31bfbc8b3a2d869c660a3213dd0517c1f9bd1",
+  "artistMappingSha256": "40eba1b12f56e1f2bf69528e58be7ebc336d0c1c3d17a06dbe13ff79f66c6265",
+  "additions": {
+    "collectionBlock": "derivs",
+    "artist": "meinong",
+    "paintings": 350,
+    "animated": 0,
+    "carriedForwardGifs": 2,
+    "changedSourceRows": 0,
+    "removedSourceRows": 0,
+    "previousSourceRows": 150422,
+    "suppliedRows": 150770,
+    "releaseRows": 150772
+  },
+  "policy": {
+    "preassigned": 350,
+    "ordinary": 0,
+    "future": 0
+  },
+  "promotionMedia": {
+    "checkedUtc": "2026-12-18T18:57:47.548Z",
+    "mediaObjects": 350,
+    "traitSources": 350
+  },
+  "mediaChecks": {
+    "suppliedSha256": "133bb65896a341312c0573af3cbe75446816684e0fd782bd83b51ef96771987d",
+    "startedUtc": "2026-12-18T18:56:33.643Z",
+    "newPaintings": 350,
+    "matchedPngs": 350,
+    "traitMatches": 350,
+    "sourceCredits": 0,
+    "mappedCredits": 350,
+    "headChecks": 4,
+    "webpByVariant": {
+      "mid": 350,
+      "thumbs": 350,
+      "thumbs/260": 350,
+      "thumbs/140": 350
+    },
+    "origins": [
+      "https://mons.shop",
+      "https://vvv.so",
+      "https://www.vvv.so"
+    ],
+    "range": "bytes=0-32",
+    "retries": 0,
+    "failures": 0,
+    "complete": true,
+    "checkedUtc": "2026-12-18T18:58:22.667Z"
+  },
+  "rehearsal": {
+    "runtime": "local Miniflare with SQLite, D1, R2 and simulated chain and traits",
+    "ready": 350,
+    "published": 350,
+    "future": 0,
+    "supply": 111111,
+    "verificationPasses": 2
+  },
+  "focusedTestsPassed": 198
+}

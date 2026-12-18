@@ -1,0 +1,158 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-derivs-v16-20261218",
+  "definitionSha256": "0559a6b1504471a9cece641421e31bfbc8b3a2d869c660a3213dd0517c1f9bd1",
+  "activatedUtc": "2026-12-18T19:36:35.529Z",
+  "verifiedUtc": "2026-12-18T19:50:54Z",
+  "registry": {
+    "state": "active",
+    "catalogVersion": "111k-v16",
+    "catalogSha256": "702fea09a576d0ffe1ee7c81a0f3e95cce36000e2e40739057788e77b0b9cdce",
+    "revision": 33,
+    "catalogRevision": 9,
+    "operationPointerCleared": true
+  },
+  "publication": {
+    "slots": 111111,
+    "readyAtActivation": 350,
+    "published": 350,
+    "publiclyReadyAtVerification": 350,
+    "hatchedAtVerification": 0,
+    "futureAllocations": 0,
+    "verificationPasses": 2,
+    "conflicts": 0,
+    "retrying": 0,
+    "pendingEnrichment": 0,
+    "failedEnrichment": 0
+  },
+  "allocation": {
+    "paintings": 350,
+    "animated": 0,
+    "holderOnly": 350,
+    "futureOnly": 0,
+    "overlap": 0,
+    "overwrittenPrior": 0
+  },
+  "applyMedia": {
+    "checkedUtc": "2026-12-18T19:18:03.948Z",
+    "mediaObjects": 350,
+    "traitSources": 350
+  },
+  "scheduler": {
+    "worker": "mons-shop-api",
+    "cadence": "*/5 * * * *",
+    "observationDeadlineUtc": "2026-12-18T19:46:51.757Z",
+    "successfulRuns": [
+      {
+        "utc": "2026-12-18T19:40:00Z",
+        "requests": 10,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-18T19:45:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-18T19:50:00Z",
+        "requests": 1,
+        "errors": 0
+      }
+    ],
+    "verifiedInvocation": {
+      "scheduledUtc": "2026-12-18T19:50:07.000Z",
+      "workerVersionId": "bec58a2d-9512-4211-9a75-a225727e84d1",
+      "jobCount": 13,
+      "ethereumReveal": "succeeded"
+    }
+  },
+  "cleanup": {
+    "obsoleteFreeRows": 0,
+    "obsoletePoolRows": 0,
+    "legacyFreeRows": 0,
+    "legacyPoolRows": 0,
+    "temporaryCandidates": 0,
+    "temporaryActivationCandidates": 0,
+    "temporaryTraitStaging": 0,
+    "temporaryFreshEggs": 0,
+    "openCatalogJobs": 0,
+    "openHatchJobs": 0
+  },
+  "publicHealth": {
+    "firstCheckedUtc": "2026-12-18T18:56:07.279Z",
+    "lastCheckedUtc": "2026-12-18T19:50:54.556Z",
+    "checks": 486,
+    "failures": 2,
+    "catalogRevisions": [
+      8,
+      9
+    ],
+    "checksByRoute": [
+      {
+        "route": "config",
+        "checks": 162,
+        "failures": 1
+      },
+      {
+        "route": "stats",
+        "checks": 162,
+        "failures": 1
+      },
+      {
+        "route": "hatching/ready",
+        "checks": 162,
+        "failures": 0
+      }
+    ],
+    "scopedMetadataSamples": 1,
+    "storefronts": [
+      {
+        "host": "mons.shop",
+        "status": 200
+      },
+      {
+        "host": "www.mons.shop",
+        "status": 200
+      }
+    ],
+    "transientFailures": [
+      {
+        "route": "config",
+        "utc": "2026-12-18T19:32:00.351Z",
+        "status": 503,
+        "nextSuccessUtc": "2026-12-18T19:32:21.863Z"
+      },
+      {
+        "route": "stats",
+        "utc": "2026-12-18T19:32:00.351Z",
+        "status": 503,
+        "nextSuccessUtc": "2026-12-18T19:32:21.864Z"
+      }
+    ]
+  },
+  "apiRollout": {
+    "rolloutId": "878333a5-fa89-4fe3-86d6-2029274930f4",
+    "workerVersionId": "bec58a2d-9512-4211-9a75-a225727e84d1",
+    "deployedUtc": "2026-12-18T19:11:44.768349Z",
+    "observedAtFullTrafficUtc": "2026-12-18T19:11:53.374Z",
+    "trafficPercentage": 100,
+    "coordinatorPropagationMs": 300000,
+    "validation": {
+      "command": "npm run deploy:api",
+      "unitTestsPassed": 5541,
+      "runtimeTestsPassed": 104,
+      "workerBundlePassed": true,
+      "workerStartupPassed": true,
+      "pendingD1Migrations": 0,
+      "commerceReadiness": "bounded release gate passed",
+      "initialAttempt": {
+        "published": false,
+        "failedRuntimeTests": 1,
+        "failedCheck": "128 MiB canonical metadata scan",
+        "isolatedPasses": 3,
+        "fullRetryPassed": true
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # 111k reveal asset catalog
 
-[manifest.json](manifest.json) is the generated `111k-v15` reveal catalog for fresh
+[manifest.json](manifest.json) is the generated `111k-v16` reveal catalog for fresh
 deployments and explicit catalog expansion. [source.json](source.json) preserves the
 ordinary artwork dimensions from the supplied `111k.json`. Both import commands
 validate and exclude known relics and owner-supplement animations. The catalog uses the media root
@@ -12,8 +12,8 @@ for publication and registration.
 
 | Category | Allocated | Image | Animation/model | Ratio |
 | --- | ---: | --- | --- | --- |
-| Eggs | 30,046 | `eggs/{id}.png` | — | 1:1 |
-| Paintings | 77,584 | `paintings/{id}.png` | — | Per ID |
+| Eggs | 29,696 | `eggs/{id}.png` | — | 1:1 |
+| Paintings | 77,934 | `paintings/{id}.png` | — | Per ID |
 | 3D | 3,000 | `3d/{id}.png` | `3d/{id}.glb` | 1:1 preview |
 | Animated | 423 | `animated/{id}.png` | `animated/{id}.mp4` or `animated/{id}.gif` | 466:503 or 1:1 |
 | Videos | 58 | `videos/{id}.webp` | `videos/{id}.mp4` | Per ID |
@@ -22,7 +22,7 @@ for publication and registration.
 Category-local IDs are independent of onchain token IDs. Animation IDs skip
 the historical owner supplement. Resolve them through
 `categories.animated.assetIds`. The other primary categories use consecutive
-IDs starting at 1. A fresh deployment uses IDs 1–30,046 from the 76,700
+IDs starting at 1. A fresh deployment uses IDs 1–29,696 from the 76,700
 available egg PNGs. Each import recalculates
 the egg allocation as `111111 - nonEggArtworkCount` and rejects an insufficient
 egg inventory or more than 111,111 non-egg artworks.
@@ -63,7 +63,7 @@ match its PNG poster's aspect ratio and block. Include only one original
 animation format per poster. Run these commands from the shop repository.
 
 ```sh
-npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v16
+npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v17
 npm run ethereum:assets -- collection-blocks --source /path/to/updated/111k.json
 npm run check:ethereum-assets
 ```
@@ -145,7 +145,7 @@ pending recovery without changing files.
 
 ## Manifest and metadata references
 
-Storage format version 2 is distinct from the `111k-v15` catalog revision.
+Storage format version 2 is distinct from the `111k-v16` catalog revision.
 `source.sha256` hashes the exact source bytes. `importSettings` records the
 available egg inventory and square egg ratio. The compact shared descriptor
 pins the catalog version and SHA-256 of `JSON.stringify(manifest)`; browser
@@ -206,7 +206,9 @@ unreserved egg slots with the remaining paintings for future reveals.
 The [v15 mainnet release](../../../../releases/111k-catalog-v15/README.md)
 adds 109 paintings and two square GIFs from *imago*, credited to `「Patrician」`.
 The policy reserves all 111 works for signed holder claims.
-Existing deployments retain access to catalogs v5 through v14 until their own catalog updates activate.
+The [v16 mainnet release](../../../../releases/111k-catalog-v16/README.md)
+adds 350 paintings from *derivs* by `meinong`. All 350 are reserved for signed holder claims.
+Existing deployments retain access to catalogs v5 through v15 until their own catalog updates activate.
 
 Generate and validate the complete 344,984-object baseline revision, then follow
 the reveal runbook for fresh-prefix publication, verification, contract
