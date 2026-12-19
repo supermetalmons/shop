@@ -1,5 +1,6 @@
 import { isEthereumCrateTokenId } from '../../../../shared/ethereum/protocol.js';
-import { initializeRevealRecoverySchemaV1, LIFECYCLE_REPAIR } from './ethereumRevealSchema/recovery.js';
+import { DIRECT_RECEIPT, initializeRevealRecoverySchemaV1, LIFECYCLE_REPAIR, RECEIPT_WAKE } from './ethereumRevealSchema/recovery.js';
+import { revealHealthCounts } from './ethereumRevealHealth.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import type { RevealArtworkReadOptions } from './ethereumRevealCatalogTypes.js';
 import type { EthereumRevealedArtwork, EthereumRevealObservation, EthereumRevealTokensResponse } from '../../../../shared/ethereum/reveal.js';
@@ -406,8 +407,8 @@ export class EthereumRevealRecoveryStore {
       const hashBindings = [...(preferredHash ? [preferredHash] : []), ...excludeHashes];
       const choices: Array<{ hash: string; served: number }> = [];
       const opaque = this.sql.exec<{ hash: string; served: number }>(`SELECT w.hash,w.last_checked_ms AS served FROM receipt_work w
-        WHERE w.resolved=0 AND (w.opaque=1 OR w.request_pending=1 OR EXISTS(SELECT 1 FROM receipt_token_interest i WHERE i.hash=w.hash))
-        AND w.active_until_ms${laneSql} AND w.next_check_ms<=? AND w.lease_until_ms<=?
+        ${preferredHash ? '' : 'INDEXED BY receipt_direct_due'}
+        WHERE ${DIRECT_RECEIPT} AND w.active_until_ms${laneSql} AND w.next_check_ms<=? AND w.lease_until_ms<=?
         AND (w.attempts=0 OR w.last_checked_ms<=?)${hashFilter} ORDER BY w.last_checked_ms,w.next_check_ms,w.hash LIMIT 1`,
       now, now, now, now - COOLDOWN_MS, ...hashBindings).toArray()[0];
       if (opaque) choices.push(opaque);
@@ -735,11 +736,10 @@ export class EthereumRevealRecoveryStore {
     if (!this.migrationReady()) return now + 250;
     const state = this.dispatchState(now);
     const receipt = this.sql.exec<{ due: number | null }>(`SELECT MIN(due) AS due FROM (
-      SELECT MIN(MAX(w.next_check_ms,w.lease_until_ms,CASE WHEN w.attempts>0 THEN w.last_checked_ms+2000 ELSE 0 END)) AS due
-        FROM receipt_work w WHERE w.resolved=0 AND (w.opaque=1 OR w.request_pending=1 OR EXISTS(SELECT 1 FROM receipt_token_interest i WHERE i.hash=w.hash))
+      SELECT MIN(${RECEIPT_WAKE}) AS due FROM receipt_work INDEXED BY receipt_direct_wake WHERE ${DIRECT_RECEIPT}
       UNION ALL SELECT MIN(receipt_due_ms) FROM crate_recovery_jobs WHERE receipt_due_ms<9007199254740991)`).toArray()[0]?.due;
     const scan = this.sql.exec<{ due: number | null }>(`SELECT MIN(due) AS due FROM (
-      SELECT MIN(MAX(scan_due_ms,scan_lease_until_ms)) AS due FROM crate_recovery_jobs WHERE scan_due_ms IS NOT NULL
+      SELECT MIN(MAX(scan_due_ms,scan_lease_until_ms)) AS due FROM crate_recovery_jobs INDEXED BY crate_scan_due WHERE scan_due_ms IS NOT NULL
       UNION ALL SELECT MIN(MAX(next_check_ms,lease_until_ms)) FROM recovery_jobs)`).toArray()[0];
     const overflow = this.sql.exec<{ due: number | null }>('SELECT MIN(lease_until_ms) AS due FROM reveal_overflow_claims').toArray()[0]?.due;
     const times: number[] = [];
@@ -756,14 +756,16 @@ export class EthereumRevealRecoveryStore {
   summary() {
     const now = Date.now();
     const migration = this.sql.exec<MigrationRow>('SELECT * FROM reveal_recovery_migration WHERE id=1').toArray()[0];
-    const crates = this.sql.exec<{ mode: string; count: number }>('SELECT mode,COUNT(*) AS count FROM crate_recovery_jobs GROUP BY mode').toArray();
+    const crates = revealHealthCounts(this.sql, 'crates', () => {
+      const rows = this.sql.exec<{ mode: string; count: number }>('SELECT mode,COUNT(*) AS count FROM crate_recovery_jobs GROUP BY mode').toArray();
+      return Object.fromEntries(rows.map(row => [row.mode, row.count]));
+    });
     const pending = this.sql.exec<{ active: number; receipt_jobs: number; scan_jobs: number; oldest: number | null }>(`SELECT active,
       SUM(receipt_jobs) AS receipt_jobs,SUM(scan_jobs) AS scan_jobs,MIN(oldest) AS oldest FROM (
       SELECT (active_until_ms>?) AS active,COUNT(*) AS receipt_jobs,0 AS scan_jobs,MIN(CASE WHEN receipt_due_ms>0 THEN receipt_due_ms ELSE ? END) AS oldest
         FROM crate_recovery_jobs WHERE receipt_due_ms<=? GROUP BY active
       UNION ALL SELECT (w.active_until_ms>?),COUNT(*),0,MIN(CASE WHEN w.next_check_ms>0 THEN w.next_check_ms ELSE w.created_at_ms END)
-        FROM receipt_work w WHERE w.resolved=0 AND w.next_check_ms<=? AND (w.opaque=1 OR w.request_pending=1
-          OR EXISTS(SELECT 1 FROM receipt_token_interest i WHERE i.hash=w.hash)) GROUP BY (w.active_until_ms>?)
+        FROM receipt_work w INDEXED BY receipt_direct_due WHERE ${DIRECT_RECEIPT} AND w.next_check_ms<=? GROUP BY (w.active_until_ms>?)
       UNION ALL SELECT (active_until_ms>?),0,COUNT(*),MIN(scan_due_ms) FROM crate_recovery_jobs WHERE scan_due_ms<=? GROUP BY (active_until_ms>?)
       UNION ALL SELECT (active_until_ms>?),0,COUNT(*),MIN(CASE WHEN next_check_ms>0 THEN next_check_ms ELSE ? END)
         FROM recovery_jobs WHERE next_check_ms<=? GROUP BY (active_until_ms>?)) GROUP BY active`,
@@ -776,7 +778,7 @@ export class EthereumRevealRecoveryStore {
     const opaque = this.opaqueCount();
     return { migrationReady: migration.phase === 'ready', migration: { phase: migration.phase, cursor: migration.cursor,
       rowKey: migration.row_key, offset: migration.offset }, opaque, opaqueCapacity: { used: opaque, limit: OPAQUE_LIMIT,
-      available: Math.max(0, OPAQUE_LIMIT - opaque) }, crates: Object.fromEntries(crates.map(row => [row.mode, row.count])),
+      available: Math.max(0, OPAQUE_LIMIT - opaque) }, crates,
       due: { active: due(1), background: due(0) }, dispatch: this.dispatchState(now) };
   }
 }

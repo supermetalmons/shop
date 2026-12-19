@@ -339,19 +339,19 @@ export class EthereumRevealCatalogUpdateStore {
     limit(pageSize, operation.mode === 'empty-rebuild' ? 4096 : 256);
     if (!['complete', 'cancelled'].includes(operation.phase)) throw new Error('Finish or cancel the operation before pruning.');
     const saved = this.reader.settings()!;
+    const keep = [saved.active_catalog_generation ?? '', saved.candidate_catalog_generation ?? ''];
+    const obsolete = 'generation IN (SELECT generation FROM reveal_catalog_pools WHERE generation!=? AND generation!=?)';
     this.transaction(() => {
-      this.sql.exec(`DELETE FROM reveal_catalog_free WHERE rowid IN (SELECT rowid FROM reveal_catalog_free WHERE generation!=?
-        AND generation!=? LIMIT ?)`, saved.active_catalog_generation ?? '', saved.candidate_catalog_generation ?? '', pageSize);
+      this.sql.exec(`DELETE FROM reveal_catalog_free WHERE rowid IN (
+        SELECT rowid FROM reveal_catalog_free WHERE ${obsolete} LIMIT ?)`, ...keep, pageSize);
       this.sql.exec(`DELETE FROM reveal_catalog_pools WHERE generation!=? AND generation!=? AND
-        NOT EXISTS(SELECT 1 FROM reveal_catalog_free f WHERE f.generation=reveal_catalog_pools.generation)`,
-        saved.active_catalog_generation ?? '', saved.candidate_catalog_generation ?? '');
+        NOT EXISTS(SELECT 1 FROM reveal_catalog_free f WHERE f.generation=reveal_catalog_pools.generation)`, ...keep);
       if (saved.active_catalog_generation) {
         this.sql.exec('DELETE FROM free_slots WHERE rowid IN (SELECT rowid FROM free_slots LIMIT ?)', pageSize);
         if (!this.sql.exec('SELECT 1 FROM free_slots LIMIT 1').toArray().length) this.sql.exec('DELETE FROM pools');
       }
     });
-    const count = this.sql.exec<{ count: number }>(`SELECT COUNT(*) AS count FROM reveal_catalog_free WHERE generation!=? AND generation!=?`,
-      saved.active_catalog_generation ?? '', saved.candidate_catalog_generation ?? '').toArray()[0].count;
+    const count = this.sql.exec<{ count: number }>(`SELECT COUNT(*) AS count FROM reveal_catalog_free WHERE ${obsolete}`, ...keep).toArray()[0].count;
     const legacy = saved.active_catalog_generation ? this.sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM free_slots').toArray()[0].count : 0;
     let mixed = 0;
     if (operation.batch_version === 3 && operation.phase === 'cancelled') {

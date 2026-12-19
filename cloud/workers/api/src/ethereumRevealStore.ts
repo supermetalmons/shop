@@ -1,5 +1,6 @@
 import { REVEAL_ASSET_FAMILIES } from '../../../../shared/ethereum/revealAssetCatalog.js';
 import { initializeRevealBaseSchemaV1 } from './ethereumRevealSchema/base.js';
+import { initializeRevealHealth, revealHealthCounts } from './ethereumRevealHealth.js';
 import type { EthereumArtworkCategory, EthereumRevealedArtwork, EthereumRevealObservation,
   EthereumRevealTransactionResponse } from '../../../../shared/ethereum/reveal.js';
 import { EthereumRevealRecoveryStore, type RevealDispatchState, type RevealReceiptClaim, type RevealScanClaim, type RevealWorkLane } from './ethereumRevealRecoveryStore.js';
@@ -33,8 +34,9 @@ export type RevealPublicationResult = { job: RevealPublicationJob; status: 'publ
 export type RevealSearchRange = { fromBlock: number; toBlock?: number };
 
 const REVEAL_CRATE_EGG_LIMIT = 6;
-const NORMAL_PUBLICATION = `NOT EXISTS (SELECT 1 FROM reveal_catalog_mappings m JOIN reveal_catalog_generations g ON g.batch_id=m.batch_id
-  WHERE a.category=COALESCE(m.origin_category,'egg') AND a.asset_id=COALESCE(m.origin_asset_id,m.egg_id)
+// Unary + removes column affinity so SQLite can seek both COALESCE keys in the origin index.
+const NORMAL_PUBLICATION = `NOT EXISTS (SELECT 1 FROM reveal_catalog_generations g CROSS JOIN reveal_catalog_mappings m ON g.batch_id=m.batch_id
+  WHERE +a.category=COALESCE(m.origin_category,'egg') AND +a.asset_id=COALESCE(m.origin_asset_id,m.egg_id)
     AND g.activated_at_ms IS NOT NULL AND a.assignment_revision<g.target_revision)`;
 
 function immutableDeployment(deployment: EthereumRevealDeployment): string {
@@ -70,6 +72,7 @@ export class EthereumRevealStore {
       reserve: crates => this.reserve(crates),
       frozen: (ids, options) => this.frozen(ids, options),
     });
+    initializeRevealHealth(sql, runTransaction);
   }
 
   configure(deployment: EthereumRevealDeployment): void {
@@ -413,13 +416,22 @@ export class EthereumRevealStore {
     return times.length ? Math.max(now + 250, Math.min(...times)) : null;
   }
 
+  poolSummary() {
+    const pools = this.pools();
+    return { ready: this.ready(), seeded: pools.reduce((sum, pool) => sum + pool.seeded, 0),
+      available: pools.reduce((sum, pool) => sum + pool.available, 0) };
+  }
+
   summary() {
-    const row = this.sql.exec<{ reserved: number; frozen: number }>(`SELECT
-      COALESCE(SUM(token_id IS NULL),0) AS reserved,COALESCE(SUM(token_id IS NOT NULL),0) AS frozen FROM assignments`).toArray()[0];
-    const publication = this.sql.exec<{ status: string; count: number }>('SELECT status,COUNT(*) AS count FROM publication GROUP BY status').toArray();
-    return { ready: this.ready(), seeded: this.pools().reduce((sum, pool) => sum + pool.seeded, 0),
-      available: this.pools().reduce((sum, pool) => sum + pool.available, 0), ...row,
-      publication: Object.fromEntries(publication.map(value => [value.status, value.count])), recovery: this.recovery.summary(),
-      enrichment: this.enrichment.summary(), ownerEnrichment: this.catalogUpdate.ownerHatching.reader.enrichmentSummary() };
+    const assignments = revealHealthCounts(this.sql, 'assignments', () =>
+      this.sql.exec<{ reserved: number; frozen: number }>(`SELECT COALESCE(SUM(token_id IS NULL),0) AS reserved,
+        COALESCE(SUM(token_id IS NOT NULL),0) AS frozen FROM assignments`).toArray()[0]);
+    const publication = revealHealthCounts(this.sql, 'publication', () => {
+      const rows = this.sql.exec<{ status: string; count: number }>('SELECT status,COUNT(*) AS count FROM publication GROUP BY status').toArray();
+      return Object.fromEntries(rows.map(row => [row.status, row.count]));
+    });
+    return { ...this.poolSummary(), ...assignments, publication, recovery: this.recovery.summary(),
+      enrichment: revealHealthCounts(this.sql, 'enrichment', () => this.enrichment.summary()),
+      ownerEnrichment: revealHealthCounts(this.sql, 'ownerEnrichment', () => this.catalogUpdate.ownerHatching.reader.enrichmentSummary()) };
   }
 }

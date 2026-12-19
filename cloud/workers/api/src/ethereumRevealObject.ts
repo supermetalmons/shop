@@ -385,7 +385,7 @@ export class EthereumRevealObject extends DurableObject<Env> {
         AND template_sha256=? AND retired_at_ms IS NULL`).bind(now, now, deployment.deploymentId, deployment.templateSha256).run();
     }
     if (!this.store.ready()) await this.ctx.storage.setAlarm(Date.now() + 250);
-    const summary = this.store.summary();
+    const summary = this.store.poolSummary();
     return { ready: summary.ready, seeded: summary.seeded };
   }
 

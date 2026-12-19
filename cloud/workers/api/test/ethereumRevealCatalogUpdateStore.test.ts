@@ -550,6 +550,35 @@ test('catalogue verification and eligible inspection read completed pre-owner sc
   assert.deepEqual(f.database.prepare('SELECT name,sql FROM sqlite_schema ORDER BY name').all(), schema);
 });
 
+test('idle catalog pruning skips active and candidate slots and counts only obsolete and legacy rows', t => {
+  const f = fixture(t, deployment, false);
+  f.store.initializeChunk(3);
+  for (const [id, phase] of [['old', 'complete'], ['live', 'complete'], ['abandoned', 'cancelled'], ['next', 'staging']]) {
+    f.database.prepare(`INSERT INTO reveal_catalog_generations(batch_id,batch_sha256,predecessor_json,target_json,
+      target_manifest_json,source_revision,target_revision,mapping_count,mapping_sha256,phase,started_at_ms)
+      VALUES(?,'','{}','{}','{}',0,1,0,'',?,1)`).run(id, phase);
+    f.database.prepare(`INSERT INTO reveal_catalog_pools(generation,category,total,seeded,available)
+      SELECT ?,category,total,seeded,available FROM pools`).run(id);
+    f.database.prepare(`INSERT INTO reveal_catalog_free(generation,category,slot,origin_category,origin_asset_id,asset_id)
+      SELECT ?,category,slot,category,asset_id,asset_id FROM free_slots`).run(id);
+  }
+  f.database.exec("UPDATE settings SET active_catalog_generation='live',candidate_catalog_generation='next'");
+  const prune = () => f.store.catalogUpdate.pruneObsolete(2).remaining;
+  assert.deepEqual([prune(), prune(), prune()], [5, 2, 0]);
+  const idle = f.observe(prune);
+  assert.equal(idle.value, 0);
+  assert.deepEqual(f.database.prepare('SELECT generation FROM reveal_catalog_free ORDER BY generation').all()
+    .map(row => row.generation), ['live', 'live', 'live', 'next', 'next', 'next']);
+  const queries = idle.queries.filter(({ query }) => /^(DELETE|SELECT COUNT\(\*\) AS count) FROM reveal_catalog_free/.test(query));
+  assert.equal(queries.length, 2);
+  for (const { query, bindings } of queries) {
+    const plan = f.database.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...['live', 'next', 2].slice(0, bindings))
+      .map(row => row.detail).join('\n');
+    assert.doesNotMatch(plan, /SCAN reveal_catalog_free/);
+    assert.match(plan, /SEARCH reveal_catalog_free .*\(generation=\?\)/);
+  }
+});
+
 test('online activation maps free, private and frozen units atomically without rewriting original evidence', t => {
   const f = fixture(t);
   const update = batch();

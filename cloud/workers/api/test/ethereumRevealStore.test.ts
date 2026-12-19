@@ -62,7 +62,7 @@ function fixture(t: TestContext, randomInteger: (maximum: number) => number = ()
   if (initialize) while (!store.initializeChunk()) {}
   t.after(() => database.close());
   return { database, store, rows: (query: string) => database.prepare(query).all(),
-    queries: () => [...statements.keys()],
+    queries: () => [...statements.keys()], resetQueries: () => statements.clear(),
     reopen: () => new EthereumRevealStore(sql, transaction, randomInteger) };
 }
 
@@ -455,6 +455,7 @@ test('existing ledgers replace old scheduler indexes without changing rows', t =
     DROP INDEX transactions_active_due;
     DROP INDEX publication_due_numeric;
     DROP INDEX receipt_unresolved_due;
+    DROP INDEX receipt_direct_due;
     CREATE INDEX transactions_due ON transactions(next_check_ms);
     CREATE INDEX publication_due ON publication(status,next_check_ms)`);
   const tables = ['assignments', 'publication', 'transactions', 'receipt_work'];
@@ -466,9 +467,74 @@ test('existing ledgers replace old scheduler indexes without changing rows', t =
     assert.ok(indexes.includes('transactions_active_due'));
     assert.ok(indexes.includes('publication_due_numeric'));
     assert.ok(indexes.includes('receipt_unresolved_due'));
+    assert.ok(indexes.includes('receipt_direct_due'));
     assert.ok(!indexes.includes('transactions_due'));
     assert.ok(!indexes.includes('publication_due'));
   }
+});
+
+test('idle health survives reopening without scanning history or writing rows, while due times stay live', t => {
+  let now = 1_000;
+  t.mock.method(Date, 'now', () => now);
+  const { store, database, rows, queries, resetQueries, reopen } = fixture(t);
+  assert.equal(store.summary().reserved, 0);
+  store.reserve([crateId(0)]);
+  assert.equal(store.summary().reserved, 20);
+  store.freeze(deployment, observation(1), [{ crateTokenId: crateId(0), tokenIds: ids(1) }], now);
+  store.publicationComplete('1');
+  const first = store.summary();
+  assert.equal(first.frozen, 20);
+  assert.equal(first.reserved, 0);
+  assert.deepEqual(first.publication, { pending: 19, published: 1 });
+  assert.deepEqual(first.enrichment, { pending: 1 });
+  assert.deepEqual(first.recovery.crates, { observed: 1 });
+  assert.equal(first.recovery.due.background.receiptJobs, 0);
+  const restored = reopen();
+  const changes = () => rows('SELECT total_changes() AS n')[0].n;
+  const before = changes();
+  resetQueries();
+  assert.deepEqual(restored.summary(), first);
+  now += 16_000;
+  assert.deepEqual(restored.summary().recovery.due.background, { receiptJobs: 1, scanJobs: 0, oldestDueAgeMs: 1_000 });
+  assert.equal(changes(), before);
+  assert.doesNotMatch(queries().join('\n'), /FROM (assignments|publication|reveal_enrichment|owner_hatching_enrichment)\b|GROUP BY mode/i);
+
+  database.exec("BEGIN; UPDATE publication SET status='conflict' WHERE token_id='2'; ROLLBACK");
+  assert.deepEqual(restored.summary().publication, first.publication);
+  database.exec("UPDATE publication SET attempts=attempts+1,status=status WHERE token_id='2'");
+  const afterRetry = changes();
+  assert.deepEqual(restored.summary().publication, first.publication);
+  assert.equal(changes(), afterRetry);
+  restored.publicationFailed('2', now, 1, true);
+  database.exec("UPDATE crate_recovery_jobs SET mode='recovering'");
+  assert.deepEqual(restored.summary().publication, { pending: 18, published: 1, conflict: 1 });
+  assert.deepEqual(restored.summary().recovery.crates, { recovering: 1 });
+});
+
+test('health follows enrichment errors, hatching overrides and newly installed twin exclusions', t => {
+  const { store, database } = fixture(t);
+  store.freeze(deployment, observation(1), [{ crateTokenId: crateId(0), tokenIds: ids(1) }], 1);
+  store.publicationComplete('1');
+  store.publicationComplete('2');
+  assert.deepEqual(store.summary().enrichment, { pending: 2 });
+  database.exec(`UPDATE reveal_enrichment SET last_error='source-unavailable' WHERE token_id='1';
+    INSERT INTO owner_hatching_batches VALUES('batch','source','input',1,0,1,1);
+    INSERT INTO owner_hatching_tokens(token_id,batch_id,egg_id,original_json,status,canonical_json,metadata_revision,hatched_at_ms)
+      VALUES('3','batch',1,'{}','hatched','{}',1,1);
+    INSERT INTO owner_hatching_enrichment(token_id,metadata_revision) VALUES('3',1)`);
+  assert.deepEqual(store.summary().enrichment, { pending: 1, 'source-unavailable': 1 });
+  assert.equal(store.summary().ownerEnrichment.pending, 1);
+  database.exec(`UPDATE owner_hatching_enrichment SET last_error='source-unavailable';
+    INSERT INTO owner_hatching_slot_overrides SELECT category,asset_id,'egg',1,'3' FROM assignments WHERE token_id='1'`);
+  assert.deepEqual(store.summary().enrichment, { pending: 1 });
+  assert.deepEqual(store.summary().ownerEnrichment, { pending: 1, completed: 0, failed: 1, errors: { 'source-unavailable': 1 } });
+  database.exec(`UPDATE owner_hatching_enrichment SET status='complete',last_error=NULL;
+    CREATE TABLE reveal_twin_annotations(token_id TEXT PRIMARY KEY);
+    INSERT INTO reveal_twin_annotations VALUES('2')`);
+  assert.deepEqual(store.summary().enrichment, {});
+  assert.deepEqual(store.summary().ownerEnrichment, { pending: 0, completed: 1, failed: 0, errors: {} });
+  database.exec('DELETE FROM owner_hatching_slot_overrides');
+  assert.deepEqual(store.summary().enrichment, { 'source-unavailable': 1 });
 });
 
 test('publication outbox retries frozen bytes and quarantines conflicts without changing assignments', t => {
@@ -1164,6 +1230,7 @@ test('publication ordering remains numeric and covered by its index', t => {
   assert.ok(query);
   const plan = database.prepare(`EXPLAIN QUERY PLAN ${query}`).all(2, 8).map(row => String(row.detail)).join('\n');
   assert.match(plan, /publication_due_numeric/);
+  assert.match(plan, /SEARCH m .*reveal_catalog_mapping_origin_unit .*batch_id=\? AND <expr>=\? AND <expr>=\?/);
   assert.doesNotMatch(plan, /TEMP B-TREE/);
 });
 
@@ -1588,6 +1655,68 @@ for (const outcome of ['error', 'absent', 'pending', 'reverted', 'not_unpack'] a
   });
 }
 
+test('direct receipts and token interests share one due job per live hash without waking settled watches', t => {
+  const now = 10_000;
+  t.mock.method(Date, 'now', () => now);
+  const { database, store } = fixture(t, undefined, false);
+  database.exec(`INSERT INTO transactions(hash,from_block,created_at_ms,last_requested_at_ms)
+      SELECT value,1,1,1 FROM json_each('["watch","resolved","direct","request","interest","both"]');
+    INSERT INTO receipt_work(hash,created_at_ms,next_check_ms,resolved,opaque,request_pending,active_until_ms)
+      SELECT hash,1,CASE WHEN hash IN ('watch','resolved') THEN 1 ELSE 9000 END,hash='resolved',
+        hash IN ('direct','both'),hash='request',CASE WHEN hash='interest' THEN 20000 ELSE 0 END FROM transactions;
+    INSERT INTO receipt_token_interest(hash,token_id) VALUES('interest','1'),('interest','2'),('both','3'),('resolved','4')`);
+  assert.equal(store.nextWake(1_000), 9_000);
+  const due = store.summary().recovery.due;
+  assert.deepEqual(due.active, { receiptJobs: 1, scanJobs: 0, oldestDueAgeMs: 1_000 });
+  assert.deepEqual(due.background, { receiptJobs: 3, scanJobs: 0, oldestDueAgeMs: 1_000 });
+  assert.equal(store.claimReceipt(now, 'active')?.hash, 'interest');
+  assert.equal(store.claimReceipt(now, 'active'), null);
+  assert.equal(store.claimReceipt(now, 'background', 'request')?.hash, 'request');
+  assert.equal(store.claimReceipt(now, 'background', undefined, ['both'])?.hash, 'direct');
+  assert.equal(store.claimReceipt(now, 'background')?.hash, 'both');
+  assert.equal(store.claimReceipt(now, 'background'), null);
+});
+
+test('existing token interests are indexed once on upgrade, including receipts later reopened', t => {
+  const { database, reopen, rows } = fixture(t, undefined, false);
+  database.exec(`DROP TRIGGER receipt_interest_added;
+    DROP TRIGGER receipt_interest_removed;
+    DROP INDEX receipt_direct_due;
+    DROP INDEX receipt_direct_wake;
+    ALTER TABLE receipt_work DROP COLUMN has_token_interest;
+    INSERT INTO transactions(hash,from_block,created_at_ms,last_requested_at_ms) VALUES('prior',1,1,1);
+    INSERT INTO receipt_work(hash,created_at_ms,next_check_ms,resolved) VALUES('prior',1,9000,1);
+    INSERT INTO receipt_token_interest VALUES('prior','1')`);
+  const restored = reopen();
+  assert.equal(restored.nextWake(5000), null);
+  database.exec("UPDATE receipt_work SET resolved=0 WHERE hash='prior'");
+  assert.equal(restored.nextWake(5000), 9000);
+  const changes = () => rows('SELECT total_changes() AS n')[0].n;
+  const before = changes();
+  assert.equal(reopen().nextWake(5000), 9000);
+  assert.equal(changes(), before);
+});
+
+test('receipts in backoff skip token interests until due and stop after the last interest is removed', t => {
+  const { database, store, queries, reopen } = fixture(t, undefined, false);
+  database.exec(`INSERT INTO transactions(hash,from_block,created_at_ms,last_requested_at_ms) VALUES('waiting',1,1,1);
+    INSERT INTO receipt_work(hash,created_at_ms,next_check_ms) VALUES('waiting',1,9000);
+    INSERT INTO receipt_token_interest VALUES('waiting','1'),('waiting','2')`);
+  assert.equal(store.claimReceipt(5000, 'background'), null);
+  const query = queries().find(sql => sql.startsWith('SELECT w.hash,w.last_checked_ms'));
+  assert.ok(query);
+  const plan = database.prepare(`EXPLAIN QUERY PLAN ${query}`).all(5000, 5000, 5000, 3000).map(row => row.detail).join('\n');
+  assert.doesNotMatch(plan, /SCAN receipt_token_interest/);
+  assert.match(plan, /SEARCH w USING INDEX receipt_direct_due/);
+  database.exec("DELETE FROM receipt_token_interest WHERE token_id='1'");
+  const restored = reopen();
+  assert.equal(restored.nextWake(5000), 9000);
+  assert.equal(restored.claimReceipt(9000, 'background')?.hash, 'waiting');
+  database.exec('DELETE FROM receipt_token_interest');
+  assert.equal(restored.nextWake(10000), null);
+  assert.equal(restored.claimReceipt(50000, 'background'), null);
+});
+
 test('terminal non-unpack input releases opaque capacity without deleting its response history', t => {
   let now = 1_000_000;
   t.mock.method(Date, 'now', () => now);
@@ -1609,16 +1738,24 @@ test('terminal non-unpack input releases opaque capacity without deleting its re
   assert.equal(restored.claimReceipt(now, 'active'), null);
   assert.equal(restored.claimReceipt(now, 'background'), null);
   assert.equal(restored.nextWake(now), null);
+  const preferred = queries().find(query => query.startsWith('SELECT w.hash,w.last_checked_ms') && query.includes('AND w.hash=?'));
+  assert.ok(preferred);
+  const preferredPlan = database.prepare(`EXPLAIN QUERY PLAN ${preferred}`).all(now, now, now, now - 2_000, hash);
+  assert.match(String(preferredPlan.find(row => String(row.detail).startsWith('SEARCH w '))?.detail), /\(hash=\?\)/);
   const receiptQueries = queries().filter(query => query.startsWith('SELECT w.hash,w.last_checked_ms') && !query.includes('AND w.hash=?'));
   assert.equal(receiptQueries.length, 2);
   for (const query of receiptQueries) {
     const plan = database.prepare(`EXPLAIN QUERY PLAN ${query}`).all(now, now, now, now - 2_000);
-    assert.match(plan.map(row => row.detail).join('\n'), /receipt_unresolved_due/);
+    assert.match(plan.map(row => row.detail).join('\n'), /SEARCH w USING INDEX receipt_direct_due/);
   }
   const wakeQuery = queries().find(query => query.startsWith('SELECT MIN(due) AS due FROM'));
   assert.ok(wakeQuery);
   const wakePlan = database.prepare(`EXPLAIN QUERY PLAN ${wakeQuery}`).all();
-  assert.match(wakePlan.map(row => row.detail).join('\n'), /receipt_unresolved_due/);
+  assert.match(wakePlan.map(row => row.detail).join('\n'), /SEARCH receipt_work USING .*receipt_direct_wake/);
+  const scanWake = queries().find(query => query.includes('MIN(MAX(scan_due_ms,scan_lease_until_ms))'));
+  assert.ok(scanWake);
+  const scanPlan = database.prepare(`EXPLAIN QUERY PLAN ${scanWake}`).all().map(row => row.detail).join('\n');
+  assert.match(scanPlan, /USING INDEX crate_scan_due \(scan_due_ms>\?\)/);
   assert.deepEqual(restored.transactionResponse(deployment, hash), response);
   assert.equal(restored.knownTransaction(hash), true);
   assert.equal(restored.admitTransaction(observation(2).transactionHash, 100, now), 'accepted');

@@ -1,6 +1,8 @@
 import type { RevealSql } from '../ethereumRevealStore.js';
 
 export const LIFECYCLE_REPAIR = 'reveal-recovery-lifecycle-v1';
+export const DIRECT_RECEIPT = 'resolved=0 AND (opaque=1 OR request_pending=1 OR has_token_interest=1)';
+export const RECEIPT_WAKE = 'MAX(next_check_ms,lease_until_ms,CASE WHEN attempts>0 THEN last_checked_ms+2000 ELSE 0 END)';
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS reveal_recovery_migration (id INTEGER PRIMARY KEY CHECK(id=1), phase TEXT NOT NULL,
@@ -18,7 +20,7 @@ const SCHEMA = [
     next_check_ms INTEGER NOT NULL DEFAULT 0,last_checked_ms INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,
     claim_id TEXT,lease_until_ms INTEGER NOT NULL DEFAULT 0,claim_active INTEGER NOT NULL DEFAULT 0,
     created_at_ms INTEGER NOT NULL,request_pending INTEGER NOT NULL DEFAULT 0,resolved INTEGER NOT NULL DEFAULT 0,
-    legacy_pending INTEGER NOT NULL DEFAULT 0,result_json TEXT)`,
+    legacy_pending INTEGER NOT NULL DEFAULT 0,result_json TEXT,has_token_interest INTEGER NOT NULL DEFAULT 0)`,
   `CREATE INDEX IF NOT EXISTS receipt_opaque_due ON receipt_work(next_check_ms,last_checked_ms,hash) WHERE opaque=1 AND resolved=0`,
   `CREATE TABLE IF NOT EXISTS reveal_dispatch_control (id INTEGER PRIMARY KEY CHECK(id=1),
     concurrency_limit INTEGER NOT NULL DEFAULT 64 CHECK(concurrency_limit BETWEEN 4 AND 64),
@@ -46,10 +48,25 @@ const SCHEMA = [
 export function initializeRevealRecoverySchemaV1(sql: RevealSql, transaction: <T>(action: () => T) => T): void {
   transaction(() => {
     for (const statement of SCHEMA) sql.exec(statement);
-    if (!sql.exec<{ name: string }>('PRAGMA table_info(receipt_work)').toArray().some(row => row.name === 'request_pending')) {
+    const receiptColumns = new Set(sql.exec<{ name: string }>('PRAGMA table_info(receipt_work)').toArray().map(row => row.name));
+    if (!receiptColumns.has('request_pending')) {
       sql.exec('ALTER TABLE receipt_work ADD COLUMN request_pending INTEGER NOT NULL DEFAULT 0');
     }
-    if (!sql.exec<{ name: string }>('PRAGMA table_info(receipt_work)').toArray().some(row => row.name === 'claim_active')) {
+    if (!receiptColumns.has('has_token_interest')) {
+      sql.exec('ALTER TABLE receipt_work ADD COLUMN has_token_interest INTEGER NOT NULL DEFAULT 0');
+      sql.exec('UPDATE receipt_work SET has_token_interest=1 WHERE hash IN (SELECT hash FROM receipt_token_interest)');
+      sql.exec('DROP INDEX IF EXISTS receipt_direct_due');
+    }
+    sql.exec(`CREATE TRIGGER IF NOT EXISTS receipt_interest_added AFTER INSERT ON receipt_token_interest BEGIN
+      UPDATE receipt_work SET has_token_interest=1 WHERE hash=NEW.hash AND has_token_interest=0;
+    END`);
+    sql.exec(`CREATE TRIGGER IF NOT EXISTS receipt_interest_removed AFTER DELETE ON receipt_token_interest
+      WHEN NOT EXISTS(SELECT 1 FROM receipt_token_interest WHERE hash=OLD.hash) BEGIN
+      UPDATE receipt_work SET has_token_interest=0 WHERE hash=OLD.hash;
+    END`);
+    sql.exec(`CREATE INDEX IF NOT EXISTS receipt_direct_due ON receipt_work(next_check_ms,last_checked_ms,hash) WHERE ${DIRECT_RECEIPT}`);
+    sql.exec(`CREATE INDEX IF NOT EXISTS receipt_direct_wake ON receipt_work(${RECEIPT_WAKE}) WHERE ${DIRECT_RECEIPT}`);
+    if (!receiptColumns.has('claim_active')) {
       sql.exec('ALTER TABLE receipt_work ADD COLUMN claim_active INTEGER NOT NULL DEFAULT 0');
       sql.exec('UPDATE receipt_work SET claim_active=1 WHERE claim_id IS NOT NULL AND active_until_ms>last_checked_ms');
     }
