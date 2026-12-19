@@ -120,6 +120,77 @@ test('StrictMode consumes checkout parameters once and waits for the matching au
   assert.equal(replace.mock.callCount(), 1);
 });
 
+test('a home return waits for its buyer across navigation to DMX and leaves the DMX return intact', async t => {
+  checkout('cs_home', false);
+  checkout('cs_live_dmx', false);
+  const dmxReturn = '/divination_machina_x?stripe_checkout=success&session_id=cs_live_dmx&dmx_checkout=other';
+  dom.window.history.replaceState(null, '', '/?stripe_checkout=success&session_id=cs_home');
+  const completed = t.mock.fn();
+  const initial = options({ onCompleted: completed });
+  initial.auth = { ...initial.auth, sessionWallet: null, authenticated: false, loading: true, sessionResolution: 'resolving' };
+  const { rerender } = mount({ ...initial, auth: { ...initial.auth, authSubject: 'another-subject' } }, true);
+  assert.equal(window.location.search, '');
+  dom.window.history.replaceState(null, '', dmxReturn);
+  const statuses = () => Object.fromEntries(loadStripeCheckoutMarkers().map(marker => [marker.sessionId, marker.status]));
+  assert.deepEqual(statuses(), { cs_home: 'started', cs_live_dmx: 'started' });
+  assert.equal(window.location.href, `https://mons.shop${dmxReturn}`);
+  rerender(initial);
+  await waitFor(() => assert.deepEqual(statuses(), { cs_home: 'completed', cs_live_dmx: 'started' }));
+  assert.equal(window.location.href, `https://mons.shop${dmxReturn}`);
+  const announcements = completed.mock.callCount();
+  assert.ok(announcements > 0);
+
+  dom.window.history.replaceState(null, '', '/');
+  rerender(initial);
+  assert.equal(completed.mock.callCount(), announcements);
+});
+
+test('a direct DMX return stays with the DMX checkout flow', () => {
+  const path = '/divination_machina_x_testnet?stripe_checkout=success&session_id=cs_test_dmx';
+  dom.window.history.replaceState(null, '', path);
+  const completed = mock.fn();
+  mount(options({ onCompleted: completed }), true);
+  assert.equal(window.location.href, `https://mons.shop${path}`);
+  assert.equal(completed.mock.callCount(), 0);
+});
+
+test('successive history returns wait for authentication and complete once without consuming DMX', async t => {
+  checkout('cs_first', false);
+  checkout('cs_second', false);
+  const writes = t.mock.method(dom.window.Storage.prototype, 'setItem');
+  const onCompleted = t.mock.fn();
+  const initial = options({ onCompleted });
+  const { rerender } = mount({ ...initial, auth: { ...initial.auth, authSubject: null,
+    authenticated: false, loading: true, sessionWallet: null, sessionResolution: 'resolving' } }, true);
+  const visit = async (url: string) => {
+    await act(async () => {
+      dom.window.history.replaceState({ retained: true }, '', url);
+      dom.window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+    });
+  };
+  const statuses = () => Object.fromEntries(loadStripeCheckoutMarkers().map(marker => [marker.sessionId, marker.status]));
+  await visit('/?stripe_checkout=success&session_id=cs_first');
+  assert.equal(dom.window.location.search, '');
+  const dmxReturn = '/divination_machina_x?stripe_checkout=success&session_id=cs_live_dmx&dmx_checkout=other';
+  await visit(dmxReturn);
+  assert.equal(dom.window.location.href, `https://mons.shop${dmxReturn}`);
+  await visit('/drop?stripe_checkout=cancel&session_id=cs_second&keep=1');
+  assert.equal(dom.window.location.search, '?keep=1');
+  assert.equal(onCompleted.mock.callCount(), 1);
+  await visit('/drop?stripe_checkout=success&session_id=cs_second&keep=1#inventory');
+  assert.deepEqual(statuses(), { cs_first: 'started', cs_second: 'started' });
+  assert.equal(dom.window.location.href, 'https://mons.shop/drop?keep=1#inventory');
+  assert.deepEqual(dom.window.history.state, { retained: true });
+  rerender(initial);
+  assert.deepEqual(statuses(), { cs_first: 'completed', cs_second: 'completed' });
+  const markerWrites = () => writes.mock.calls.filter(call => call.arguments[1].includes('cs_first')).length;
+  const writeCount = markerWrites();
+  await visit('/drop?keep=1#inventory');
+  rerender({ ...initial, onCompleted: message => onCompleted(message) });
+  assert.equal(onCompleted.mock.callCount(), 2);
+  assert.equal(markerWrites(), writeCount);
+});
+
 test('optimistic supply survives resolved-marker cleanup until authoritative stats catch up', async (t) => {
   rememberStripeCheckoutStarted({
     sessionId: 'cs_return', authSubject: SUBJECT, dropId: DROP,

@@ -16,6 +16,7 @@ const { useShopNotifications } = await import('../src/shop/ui/useShopNotificatio
 const { ShopPurchaseSection } = await import('../src/shop/ui/ShopPurchaseSection.tsx');
 const { NotifySubscription } = await import('../src/components/NotifySubscription.tsx');
 const { DropsPanel } = await import('../src/components/DropsPanel.tsx');
+const { mintPanelPreviewImage, mintPanelPreviewAspectRatio } = await import('../src/lib/dropContent.ts');
 type Props = Extract<Parameters<typeof MintPanel>[0], { mode: 'purchase' }>;
 
 afterEach(cleanup);
@@ -230,6 +231,16 @@ test('announcement pages remain accessible by URL without adding home grid tiles
   assert.equal(view.queryByRole('link', { name: 'Doge Day 2026' }), null);
   assert.equal(view.queryByRole('link', { name: '111k' }), null);
   assert.ok(view.getByRole('link', { name: 'Poncho Drifella' }));
+});
+
+test('the lightweight catalog matches the product images and proportions for single-preview drops', () => {
+  const view = render(createElement(DropsPanel));
+  for (const dropId of ['clear_cards', 'little_swag_boxes', 'poncho_drifella', 'little_swag_hoodies', 'drifella_shirt']) {
+    const tile = view.container.querySelector<HTMLImageElement>(`a[href="/${dropId}"] img`);
+    assert.ok(tile, dropId);
+    assert.equal(tile.getAttribute('src'), mintPanelPreviewImage(dropId));
+    assert.equal(tile.width, Math.round(mintPanelPreviewAspectRatio(dropId) * tile.height));
+  }
 });
 
 test('switching purchase to announcement and back mounts one showcase and resets purchase quantity', () => {

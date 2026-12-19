@@ -70,6 +70,12 @@ test directories. `test:api` also includes top-level tests that import Worker
 source directly or through nested local imports. `test:unit` runs the remaining
 top-level tests so the repository-wide `check` runs each suite once.
 
+`npm run test:shop:history` checks Back and Forward during Stripe returns in
+headless Chromium. It builds the storefront in memory and uses local fixtures
+to delay shop loading, DMX guest authentication and order lookups. Install Chromium with
+`npx --no-install playwright install chromium` or set `SHOP_HEADLESS_CHROMIUM`
+to an existing Chromium executable.
+
 Keep tests that invoke Foundry in `tests/ethereum/`. Routine tests can run without
 Foundry. Both `npm run test:ethereum` and `npm run check:all` run the integration
 suites after the Solidity checks. To run the local deployment, DMX binding, Tarot

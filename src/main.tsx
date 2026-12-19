@@ -16,7 +16,8 @@ import { routeLoader } from './lib/routeLoading';
 import { dmxSaleChainForRoute, loadDmxSaleRoute, loadEthereum111kPage } from './shop/productPages';
 import './styles.css';
 
-const ShopRoute = React.lazy(routeLoader(() => import('./ShopRoute')));
+const loadShopLayout = routeLoader(() => import('./shop/ui/ShopLayout'));
+const loadShopRoute = routeLoader(() => import('./ShopRoute'));
 const DrifRoute = React.lazy(routeLoader(() => import('./DrifRoute')));
 const PasskeyWalletPage = React.lazy(routeLoader(() => import('./passkeys/WalletPage')));
 const DirectPaymentPage = React.lazy(routeLoader(() => import('./ethereum/DirectPaymentPage')));
@@ -44,6 +45,18 @@ function RoutedApp() {
 type RoutedContentProps = {
   route: ResolvedAppRoute;
 };
+
+function RoutedShop({ route }: RoutedContentProps) {
+  const [layout, setLayout] = React.useState<Awaited<ReturnType<typeof loadShopLayout>>>();
+  const [shop, setShop] = React.useState<Awaited<ReturnType<typeof loadShopRoute>>>();
+  const [error, setError] = React.useState<Error>();
+  React.useEffect(() => {
+    void loadShopLayout().then(setLayout, setError);
+    void loadShopRoute().then(setShop, setError);
+  }, []);
+  if (error) throw error;
+  return layout ? <layout.default route={route} ShopRoute={shop?.default} /> : null;
+}
 
 function RoutedContent({ route }: RoutedContentProps) {
   if (route.kind === 'passkey-wallet') {
@@ -80,11 +93,7 @@ function RoutedContent({ route }: RoutedContentProps) {
     );
   }
 
-  return (
-    <LazyRoute key="shop">
-      <ShopRoute route={route} />
-    </LazyRoute>
-  );
+  return <LazyRoute key="shop"><RoutedShop route={route} /></LazyRoute>;
 }
 
 runBrowserBootstrap(canonicalProductionUrl(window.location.href), {

@@ -5,6 +5,7 @@ import { setupFrontendDom } from './helpers/frontendDom.ts';
 
 const { dom } = setupFrontendDom();
 const { act, cleanup, renderHook } = await import('@testing-library/react');
+const { useHomePageScrollRestoration } = await import('../src/hooks/useHomePageScrollRestoration.ts');
 const { useShopDrop } = await import('../src/shop/useShopDrop.ts');
 type ShopRoute = Parameters<typeof useShopDrop>[0];
 
@@ -131,7 +132,10 @@ test('Mi Note devnet uses the registered pack purchase context and logical two-c
 test('WIP routes keep home scroll semantics while their URL points at a preview', (t) => {
   const viewport = controlledViewport(t, 480);
   const home = resolveAppRoute({ pathname: '/' });
-  const { result, rerender } = renderHook((route: ShopRoute) => useShopDrop(route), { initialProps: home });
+  const { result, rerender } = renderHook((route: ShopRoute) => {
+    useHomePageScrollRestoration(route.shopPath);
+    return useShopDrop(route);
+  }, { initialProps: home });
 
   window.history.replaceState(null, '', '/clear_cards/wip');
   rerender(resolveAppRoute({ pathname: '/clear_cards/wip' }));
@@ -151,13 +155,13 @@ test('WIP routes keep home scroll semantics while their URL points at a preview'
 test('resolved shop paths preserve home scroll restoration after visiting a drop', (t) => {
   const viewport = controlledViewport(t, 600);
   const home = resolveAppRoute({ pathname: '/' });
-  const { result, rerender, unmount } = renderHook((route: ShopRoute) => useShopDrop(route), { initialProps: home });
+  const { result, rerender, unmount } = renderHook((route: ShopRoute) => useHomePageScrollRestoration(route.shopPath), { initialProps: home });
   viewport.setScrollY(730);
 
   rerender(resolveAppRoute({ pathname: '/clear_cards' }));
   assert.equal(window.scrollY, 0);
   viewport.setScrollY(130);
-  act(() => result.current.restoreHomeOnNextNavigation());
+  act(() => result.current());
   rerender(home);
   assert.equal(window.scrollY, 730);
   viewport.flushFrame();

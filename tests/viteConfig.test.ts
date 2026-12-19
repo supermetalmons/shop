@@ -3,10 +3,32 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { JSDOM } from 'jsdom';
-import { createServer, normalizePath, resolveConfig } from 'vite';
+import { build, createServer, normalizePath, resolveConfig } from 'vite';
 import { normalizeMonsApiOrigin } from '../src/lib/monsApiOrigin.ts';
 import { createViteConfig, rewriteDependencyPublicRpcFallbacks } from '../vite.config.ts';
+
+test('the production homepage can render its catalog without the wallet or reveal runtime', async () => {
+  const result = await build({
+    ...createViteConfig('production'), configFile: false, logLevel: 'silent', build: { write: false },
+  });
+  assert.ok(!Array.isArray(result) && 'output' in result);
+  const chunks = result.output.filter(item => item.type === 'chunk');
+  const byName = new Map(chunks.map(chunk => [chunk.fileName, chunk]));
+  const catalog = new Set(chunks.filter(chunk => chunk.isEntry || chunk.facadeModuleId?.endsWith('/shop/ui/ShopLayout.tsx')));
+  for (const chunk of catalog) {
+    for (const name of chunk.imports) {
+      const imported = byName.get(name);
+      if (imported) catalog.add(imported);
+    }
+  }
+  const modules = [...catalog].flatMap(chunk => chunk.moduleIds);
+  assert.ok(modules.some(id => id.endsWith('/components/DropsPanel.tsx')));
+  assert.deepEqual(modules.filter(id => id.includes('/@solana/') || id.endsWith('/App.tsx') || id.endsWith('/lib/dropContent.ts')), []);
+  const bytes = [...catalog].reduce((sum, chunk) => sum + gzipSync(chunk.code).length, 0);
+  assert.ok(bytes < 150_000, `Homepage requires ${bytes} bytes of gzipped JavaScript`);
+});
 
 test('private operator files are denied alongside Vite default sensitive files', async t => {
   const root = await mkdtemp(join(tmpdir(), 'mons-vite-private-'));

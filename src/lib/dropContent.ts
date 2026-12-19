@@ -21,7 +21,7 @@ import {
   type DropRevealSoundProfile,
 } from '../config/dropsExtraContent.ts';
 import { cardNft2AssetUrl } from '../../shared/cardNft2Assets.ts';
-import { MI_NOTE_CARDS_CLEAN_IMAGE_BASE_URL } from '../config/dropMediaDefaults.ts';
+import { LITTLE_SWAG_BOXES_PREVIEW_ASPECT_RATIO, MI_NOTE_CARDS_CLEAN_IMAGE_BASE_URL } from '../config/dropMediaDefaults.ts';
 import { getMediaIdForFigureId } from './figureMediaMap.ts';
 import { isKnownCdnUrl, rewriteLegacyDisplayMediaUrl } from './legacyDisplayMediaPaths.ts';
 import { getMediaIdForTokenId } from '../../shared/mediaMap.ts';
@@ -63,7 +63,6 @@ export type ResolvedDropContent = {
   };
 };
 
-const LEGACY_BOX_ASPECT_RATIO = 1440 / 1030;
 const CARD_NFT_2_IMAGE_FILENAME_RE = /^(\d+)\.webp$/i;
 const DEFAULT_DROP_REVEAL_SOUND_PROFILE: DropRevealSoundProfile = {
   clickVolume: 0.42,
@@ -279,11 +278,11 @@ function defaultAnimatedDropContent(drop: FrontendDropConfig, mediaBaseUrl?: str
       previewImageUrl: joinDropAssetUrl(base, 'box/tight.webp'),
       inventoryImageBaseUrl: undefined,
       inventoryImagePathMode: 'file',
-      aspectRatio: LEGACY_BOX_ASPECT_RATIO,
+      aspectRatio: LITTLE_SWAG_BOXES_PREVIEW_ASPECT_RATIO,
     },
     mintPanel: {
       previewImageUrl: joinDropAssetUrl(base, 'box/tight.webp'),
-      aspectRatio: LEGACY_BOX_ASPECT_RATIO,
+      aspectRatio: LITTLE_SWAG_BOXES_PREVIEW_ASPECT_RATIO,
     },
     reveal: {
       mode: 'animated',

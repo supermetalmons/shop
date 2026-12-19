@@ -15,7 +15,6 @@ import {
   listFrontendDrops,
   type FrontendDeploymentConfig
 } from '../config/deployment';
-import { useHomePageScrollRestoration } from '../hooks/useHomePageScrollRestoration';
 import {
   mintPanelPreviewAspectRatio,
   mintPanelPreviewImage,
@@ -43,8 +42,6 @@ export function useShopDrop({
     () => createCardNft2PackInventoryPreviewVideo(cardNft2PackVideoSources),
     [cardNft2PackVideoSources],
   );
-
-  const restoreHomeOnNextNavigation = useHomePageScrollRestoration(normalizedCurrentPath);
 
   const routeStripeOnly = routeDrop?.salesMode === 'stripe_receipt_only';
 
@@ -171,24 +168,13 @@ export function useShopDrop({
   const routeStripePaymentVisible = Boolean(
     routeDrop && routeStripePaymentMode && routeStripePaymentUnitAmountCents != null && routeStripeCheckoutKind,
   );
-  const upcomingDropContent = useMemo(
-    () => (upcomingDropRoute?.previewDropId ? resolveDropContent(upcomingDropRoute.previewDropId) : undefined),
-    [upcomingDropRoute?.previewDropId],
-  );
   const upcomingMintPreviewMedia = resolveMintPreviewMedia(
     {
-      imageSrc:
-        upcomingDropRoute?.previewImageUrl ||
-        upcomingDropContent?.mintPanel.previewImageUrl ||
-        upcomingDropContent?.box.previewImageUrl,
-      aspectRatio:
-        upcomingDropRoute?.previewAspectRatio ||
-        (upcomingDropContent?.mintPanel.previewImageUrl
-          ? upcomingDropContent.mintPanel.aspectRatio
-          : upcomingDropContent?.box.aspectRatio || 1),
+      imageSrc: upcomingDropRoute?.previewImageUrl,
+      aspectRatio: upcomingDropRoute?.previewAspectRatio || 1,
     },
     upcomingDropRoute?.dropFamily === 'card_nft_2',
     cardNft2PackVideoSources,
   );
-  return { routeDrop, routeStripeOnly, upcomingDropRoute, allDrops, adminMenuDevnetDrops, dropById, requireRouteDrop, getDropConfig, requireKnownDropConfig, getDropConnection, getDropContent, boxLabelForDropId, figureLabelForDropId, boxReferenceForDropId, figureReferenceForDropId, openActionLabelForDropId, openActionProgressForDropId, openGerundForDropId, canOpenBoxesForDropId, routeConnection, cardNft2PackVideoSources, cardNft2PackInventoryPreviewVideo, normalizedCurrentPath, restoreHomeOnNextNavigation, mintPreviewMedia, routeStripePaymentMode, routeStripePaymentUnitAmountCents, routeStripePaymentPriceLabel, routeStripeCheckoutKind, routeStripePaymentVisible, upcomingMintPreviewMedia };
+  return { routeDrop, routeStripeOnly, upcomingDropRoute, allDrops, adminMenuDevnetDrops, dropById, requireRouteDrop, getDropConfig, requireKnownDropConfig, getDropConnection, getDropContent, boxLabelForDropId, figureLabelForDropId, boxReferenceForDropId, figureReferenceForDropId, openActionLabelForDropId, openActionProgressForDropId, openGerundForDropId, canOpenBoxesForDropId, routeConnection, cardNft2PackVideoSources, cardNft2PackInventoryPreviewVideo, normalizedCurrentPath, mintPreviewMedia, routeStripePaymentMode, routeStripePaymentUnitAmountCents, routeStripePaymentPriceLabel, routeStripeCheckoutKind, routeStripePaymentVisible, upcomingMintPreviewMedia };
 }

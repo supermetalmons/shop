@@ -112,15 +112,17 @@ function serializeStripeCheckoutMarkers(markers: readonly StripeCheckoutMarker[]
   return JSON.stringify(markers);
 }
 
-function compactStripeCheckoutMarkers(markers: readonly StripeCheckoutMarker[]): StripeCheckoutMarker[] {
+function compactStripeCheckoutMarkers(markers: readonly unknown[]): StripeCheckoutMarker[] {
   const byKey = new Map<string, StripeCheckoutMarker>();
-  markers.forEach((marker) => {
+  for (const value of markers) {
+    const marker = normalizeMarker(value);
+    if (!marker) continue;
     const key = markerIdentity(marker);
     const existing = byKey.get(key);
     if (!existing || markerActivityAt(marker) >= markerActivityAt(existing)) {
       byKey.set(key, marker);
     }
-  });
+  }
   return Array.from(byKey.values())
     .sort((a, b) => markerActivityAt(b) - markerActivityAt(a))
     .slice(0, MAX_STRIPE_CHECKOUT_MARKERS);
@@ -134,29 +136,29 @@ export function parseStripeCheckoutMarkers(raw: string | null | undefined): {
   try {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return { markers: [], needsCleanup: true };
-    const markers = compactStripeCheckoutMarkers(
-      parsed.map(normalizeMarker).filter((entry): entry is StripeCheckoutMarker => Boolean(entry)),
-    );
+    const markers = compactStripeCheckoutMarkers(parsed);
     return { markers, needsCleanup: serializeStripeCheckoutMarkers(markers) !== raw };
   } catch {
     return { markers: [], needsCleanup: true };
   }
 }
 
-function persistStripeCheckoutMarkers(
+export function saveStripeCheckoutMarkers(
   markers: readonly StripeCheckoutMarker[],
   storage: StripeCheckoutMarkerStorage | null = defaultStorage(),
-): StripeCheckoutMarker[] {
+): { markers: StripeCheckoutMarker[]; saved: boolean } {
   const compacted = compactStripeCheckoutMarkers(markers);
-  if (!storage) return compacted;
+  if (!storage) return { markers: compacted, saved: false };
   try {
     if (compacted.length) {
       storage.setItem(STRIPE_CHECKOUT_MARKERS_STORAGE_KEY, serializeStripeCheckoutMarkers(compacted));
     } else {
       storage.removeItem(STRIPE_CHECKOUT_MARKERS_STORAGE_KEY);
     }
-  } catch {}
-  return compacted;
+    return { markers: compacted, saved: true };
+  } catch {
+    return { markers: compacted, saved: false };
+  }
 }
 
 export function loadStripeCheckoutMarkers(
@@ -166,7 +168,7 @@ export function loadStripeCheckoutMarkers(
   try {
     storage.removeItem(LEGACY_STRIPE_CHECKOUT_MARKERS_STORAGE_KEY);
     const parsed = parseStripeCheckoutMarkers(storage.getItem(STRIPE_CHECKOUT_MARKERS_STORAGE_KEY));
-    if (parsed.needsCleanup) persistStripeCheckoutMarkers(parsed.markers, storage);
+    if (parsed.needsCleanup) saveStripeCheckoutMarkers(parsed.markers, storage);
     return parsed.markers;
   } catch {
     return [];
@@ -216,10 +218,15 @@ export function rememberStripeCheckoutStarted(
       ? { variantRemainingBeforeCheckout }
       : {}),
   };
-  return persistStripeCheckoutMarkers(
+  return saveStripeCheckoutMarkers(
     [nextMarker, ...markers.filter((entry) => !isMarkerForSession(entry, sessionId, authSubject))],
     storage,
-  );
+  ).markers;
+}
+
+export function completedStripeCheckoutMarker(marker: StripeCheckoutMarker, completedAt: number): StripeCheckoutMarker {
+  const { cancelledAt: _cancelledAt, ...rest } = marker;
+  return { ...rest, status: 'completed', completedAt };
 }
 
 export function completeStripeCheckoutMarker(
@@ -236,33 +243,9 @@ export function completeStripeCheckoutMarker(
   const nextMarkers = markers.map((marker) => {
     if (!isMarkerForSession(marker, sessionId, authSubject)) return marker;
     completed = true;
-    const completedMarker = {
-      ...marker,
-      status: 'completed' as const,
-      completedAt,
-    };
-    delete completedMarker.cancelledAt;
-    return completedMarker;
+    return completedStripeCheckoutMarker(marker, completedAt);
   });
-  return { markers: completed ? persistStripeCheckoutMarkers(nextMarkers, storage) : markers, completed };
-}
-
-export function cancelStripeCheckoutMarker(
-  args: { operationId: string; authSubject: string; dropId?: string; cancelledAt?: number },
-  storage: StripeCheckoutMarkerStorage | null = defaultStorage(),
-): { markers: StripeCheckoutMarker[]; cancelled: boolean } {
-  const operationId = normalizedString(args.operationId);
-  const authSubject = normalizedString(args.authSubject);
-  const markers = loadStripeCheckoutMarkers(storage);
-  if (!operationId || !authSubject) return { markers, cancelled: false };
-  let cancelled = false;
-  const nextMarkers = markers.map(marker => {
-    if (marker.operationId !== operationId || marker.authSubject !== authSubject ||
-      args.dropId !== undefined && marker.dropId !== args.dropId) return marker;
-    cancelled = true;
-    return { ...marker, cancelledAt: normalizeTimestamp(args.cancelledAt, Date.now()) };
-  });
-  return { markers: cancelled ? persistStripeCheckoutMarkers(nextMarkers, storage) : markers, cancelled };
+  return { markers: completed ? saveStripeCheckoutMarkers(nextMarkers, storage).markers : markers, completed };
 }
 
 export function forgetCompletedStripeCheckoutMarkersForAuthSubject(
@@ -290,7 +273,7 @@ export function forgetCompletedStripeCheckoutMarkersForAuthSubject(
   }
 
   return {
-    markers: persistStripeCheckoutMarkers(nextMarkers, storage),
+    markers: saveStripeCheckoutMarkers(nextMarkers, storage).markers,
     removed: true,
     removedSessionIds,
   };

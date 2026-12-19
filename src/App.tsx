@@ -2,10 +2,12 @@ import { isDmxStripeDropId } from '../shared/ethereum/dmxStripe';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { ShopRouteProps } from './shop/ui/ShopLayout';
 import { LazyRoute } from './components/LazyRoute';
 import { NfcPage } from './components/NfcPage';
 import { NotifySubscription } from './components/NotifySubscription';
-import { ShopHeader } from './components/ShopHeader';
+import { ShopHeaderSpacer, ShopHeaderXLink } from './components/ShopHeader';
 import { ADDRESS_ENCRYPTION_PUBLIC_KEY } from './config/addressEncryption';
 import { EthereumWalletPicker } from './ethereum/EthereumWalletPicker';
 import DmxSaleRoute from './ethereum/DmxSaleRoute';
@@ -19,7 +21,6 @@ import {
   shouldToastAppearAboveModal,
 } from './lib/modalLayers';
 import { navigate } from './navigation';
-import type { ResolvedAppRoute } from './routes';
 import { ADMIN_VIEWER_READ_ONLY_MESSAGE } from './shop/account/display';
 import { useDeliveryRecovery } from './shop/account/useDeliveryRecovery';
 import { useShopAccount, useShopAccountEffects } from './shop/account/useShopAccount';
@@ -66,12 +67,11 @@ import { dmxSaleChainForRoute, loadEthereum111kPage } from './shop/productPages'
 
 const Ethereum111kPage = lazy(loadEthereum111kPage);
 
-type AppProps = {
-  route: ResolvedAppRoute;
+type AppProps = ShopRouteProps & {
   suspended?: boolean;
 };
 
-function App({ route, suspended = false }: AppProps) {
+function App({ route, suspended = false, headerActionsHost }: AppProps) {
   const wallet = useWallet();
   const { visible: walletModalVisible, setVisible } = useWalletModal();
   const { publicKey } = wallet;
@@ -101,6 +101,7 @@ function App({ route, suspended = false }: AppProps) {
   const { showToast, showSuccessHud } = feedback;
   const purchaseState = useShopPurchaseState(drop);
   const stripeRecovery = useStripeCheckoutRecovery({
+    routePath: route.kind === 'claim' ? '/claim' : route.path,
     auth,
     connectedWallet,
     dropId: drop.routeDrop?.dropId,
@@ -411,19 +412,8 @@ function App({ route, suspended = false }: AppProps) {
     drop.routeDrop || drop.upcomingDropRoute || drop.normalizedCurrentPath === '/' ? 'drop-page-frame--active' : '',
     dropsPanelFrameActive ? 'drop-page-frame--drops-panel' : '',
   ].filter(Boolean).join(' ');
-  const shopHeader = (
-    <ShopHeader
-      onNavigateHome={drop.restoreHomeOnNextNavigation}
-      scrollHomeToTop={dropsPanelFrameActive}
-      renderRight={({ interactive, xLink }) => isNfcPage ? xLink : <ShopHeaderActions
-        {...account}
-        interactive={interactive}
-        xLink={xLink}
-        walletControl={walletControl}
-        adminMenuDevnetDrops={drop.adminMenuDevnetDrops}
-      />}
-    />
-  );
+  const xLink = <ShopHeaderXLink interactive />;
+  const headerSpacer = <ShopHeaderSpacer showXLink />;
 
   const shopInventoryProps = {
     ...inventory,
@@ -457,7 +447,7 @@ function App({ route, suspended = false }: AppProps) {
     purchaseActions.stripePaymentLoading || purchaseActions.stripeRedirecting || modals.claimSubmitting;
 
   return (
-    <div className="page">
+    <>
       {!isDmxSalePage && !isEthereum111kPage && !isNfcPage ? (
         <EthereumWalletPicker wallet={ethereumWallet} onClose={ethereumWallet.cancel}
           suspended={suspended || Boolean(activeModalLayer)} />
@@ -472,16 +462,20 @@ function App({ route, suspended = false }: AppProps) {
           suspended={isModalLayerSuspended({ activeLayer: activeModalLayer, appSuspended: suspended, layer: 'notify', open: notifications.notifyOpen })}
         />
       )}
-      {isDmxSalePage ? (
-        <DmxSaleRoute key={dmxChain} recoveryBlocked={routeRecoveryBlocked} chainId={dmxChain} header={shopHeader} wallet={ethereumWallet} inventory={shopInventoryProps}
+      {headerActionsHost && createPortal(isNfcPage ? xLink : (
+        <ShopHeaderActions {...account} interactive xLink={xLink} walletControl={walletControl}
+          adminMenuDevnetDrops={drop.adminMenuDevnetDrops} />
+      ), headerActionsHost)}
+      {route.kind === 'home' ? null : isDmxSalePage ? (
+        <DmxSaleRoute key={dmxChain} recoveryBlocked={routeRecoveryBlocked} chainId={dmxChain} header={headerSpacer} wallet={ethereumWallet} inventory={shopInventoryProps}
           suspended={Boolean(activeModalLayer) || suspended} blocked={walletActionBusy} showToast={showToast}
           onViewCard={reveal.viewItem} openImageViewer={reveal.openImageViewer}
           clearSolanaSelection={selectionState.clearSelection} onModalOpenChange={onEthereumModalOpenChange}
           additionalShipments={shipmentContent} onWalletBusyChange={setEthereumWalletBusy} />
       ) : isEthereum111kPage ? (
-        <LazyRoute fallback={shopHeader} recoveryBlocked={routeRecoveryBlocked}>
+        <LazyRoute fallback={headerSpacer} recoveryBlocked={routeRecoveryBlocked}>
           <Ethereum111kPage
-            header={shopHeader}
+            header={headerSpacer}
             onModalOpenChange={onEthereumModalOpenChange}
             headerWalletConnecting={walletControl.ownsEthereumConnection}
             onWalletBusyChange={setEthereumWalletBusy}
@@ -506,9 +500,9 @@ function App({ route, suspended = false }: AppProps) {
         </LazyRoute>
       ) : (
         <div className={primaryFrameClassName}>
-          {!isNfcPage && shopHeader}
+          {!isNfcPage && headerSpacer}
           {isNfcPage ? (
-            <NfcPage key={route.nfcLink!.key} link={route.nfcLink!} header={shopHeader} wallet={ethereumWallet}
+            <NfcPage key={route.nfcLink!.key} link={route.nfcLink!} header={headerSpacer} wallet={ethereumWallet}
               suspended={suspended} headerWalletOpen={walletControl.open} onModalOpenChange={onEthereumModalOpenChange} />
           ) : (
             <ShopPurchaseSection
@@ -580,7 +574,7 @@ function App({ route, suspended = false }: AppProps) {
           />
         </>
       )}
-    </div>
+    </>
   );
 }
 

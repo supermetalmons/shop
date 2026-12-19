@@ -13,7 +13,10 @@ import {
   CARD_NFT_BINDER_PREVIEW_ASPECT_RATIO,
   CLEAR_CARDS_PACK_CLEAN_IMAGE_URL,
   CLEAR_CARDS_PACK_PREVIEW_ASPECT_RATIO,
+  DRIFELLA_SHIRT_CLEAN_IMAGE_ASPECT_RATIO,
   DRIFELLA_SHIRT_CLEAN_IMAGE_URL,
+  HOODIE_CLEAN_IMAGE_ASPECT_RATIO,
+  LITTLE_SWAG_HOODIE_CLEAN_IMAGE_URL,
 } from '../config/dropMediaDefaults';
 
 function normalizePathname(pathname: string): string {
@@ -31,7 +34,6 @@ export type UpcomingDropRouteConfig = {
   solanaCluster: SolanaCluster;
   label: string;
   title: string;
-  previewDropId?: string;
   previewImageUrl?: string;
   previewAspectRatio?: number;
   boxNamePrefix?: string;
@@ -136,7 +138,8 @@ const UPCOMING_DROP_ROUTES: readonly UpcomingDropRouteConfig[] = [
     solanaCluster: 'mainnet-beta',
     label: 'Little Swag Hoodies',
     title: 'Little Swag Hoodies',
-    previewDropId: 'little_swag_hoodies_devnet',
+    previewImageUrl: LITTLE_SWAG_HOODIE_CLEAN_IMAGE_URL,
+    previewAspectRatio: HOODIE_CLEAN_IMAGE_ASPECT_RATIO,
     boxNamePrefix: 'hoodie',
   },
   {
@@ -156,7 +159,7 @@ const UPCOMING_DROP_ROUTES: readonly UpcomingDropRouteConfig[] = [
     label: 'Drifella Shirt',
     title: 'Drifella Shirt',
     previewImageUrl: DRIFELLA_SHIRT_CLEAN_IMAGE_URL,
-    previewAspectRatio: 1585 / 1242,
+    previewAspectRatio: DRIFELLA_SHIRT_CLEAN_IMAGE_ASPECT_RATIO,
     boxNamePrefix: 'shirt',
   },
 ];

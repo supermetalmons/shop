@@ -451,6 +451,20 @@ test('resizing settles a flying card and an unavailable allocation preserves it'
   assert.ok(ui.getByRole('img', { name: '2 coins remaining' }));
 });
 
+test('a new lookup for the same checkout resets the machine while ordinary polling preserves progress', async () => {
+  const machine = (lookupId: number) => createElement(DmxVendingMachine, {
+    quantity: 1, reveal: { key: 'checkout', lookupId, quantity: 1, cardIds: [], assignmentUncertain: true }, onClose() {},
+  });
+  const view = render(machine(1));
+  fireEvent.click(view.getByRole('button', { name: 'Insert a coin' }));
+  await view.findByText('Turn the knob');
+  view.rerender(machine(1));
+  assert.ok(view.getByRole('img', { name: '0 coins remaining' }));
+  view.rerender(machine(2));
+  assert.ok(within(view.getByRole('dialog')).getByRole('img', { name: '1 coin remaining' }));
+  assert.ok(view.getByRole('button', { name: 'Insert a coin' }));
+});
+
 test('another dialog can take focus without losing the pending reveal or spent coin', async () => {
   const machine = (suspended: boolean) => createElement(DmxVendingMachine, {
     quantity: 1, reveal: {key: 'mint', quantity: 1, cardIds: []}, suspended, onClose() {},

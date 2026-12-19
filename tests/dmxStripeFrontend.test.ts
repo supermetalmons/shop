@@ -95,10 +95,10 @@ async function waitForOrderState(client: QueryClient, state: string, sessionId =
 
 function mountCheckout(client = new QueryClient({defaultOptions: {queries: {retry: false, gcTime: Infinity}}})) {
   clients.add(client);
-  const {result} = renderHook(() => useDmxStripeCheckout(11155111, config, () => {}), {
+  const {result, unmount} = renderHook(() => useDmxStripeCheckout(11155111, config, () => {}), {
     wrapper: ({children}: {children: ReactNode}) => createElement(QueryClientProvider, {client}, children),
   });
-  return {result, client, refresh: (key: string) => act(async () => { await client.invalidateQueries({queryKey: [key]}); })};
+  return {result, client, unmount, refresh: (key: string) => act(async () => { await client.invalidateQueries({queryKey: [key]}); })};
 }
 
 function orderPollDelay(client: QueryClient) {
@@ -655,10 +655,12 @@ test('a guest authentication failure keeps the reveal open and recovers automati
   fireEvent.click(view.getByRole('dialog', {name: 'Divination Machina X vending machine'}));
   assert.ok(view.getByRole('dialog', {name: 'Divination Machina X vending machine'}));
   assert.equal(view.queryByRole('button', {name: 'Return to shop'}), null);
+  assert.equal(loadStripeCheckoutMarkers(markerStorage)[0]?.status, 'started');
   unavailable.mock.restore();
   f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating', provisionalCardIds: [63, 27]}];
   await view.findByText('Processing', undefined, {timeout: 2_500});
   assert.ok(view.getByRole('dialog', {name: 'Divination Machina X vending machine'}));
+  assert.equal(loadStripeCheckoutMarkers(markerStorage)[0]?.status, 'completed');
 });
 
 for (const chainId of [11155111, 1] as const) test(`${chainId} shipments appear only with card IDs and follow reassignment until final delivery`, async () => {
@@ -1157,6 +1159,162 @@ test('an unrelated cancellation cannot hide another checkout', async () => {
   await waitForOrderState(client, 'awaiting_payment');
   assert.equal(view.queryByRole('region', {name: 'Shipments'}), null);
   assert.equal(loadStripeCheckoutMarkers(markerStorage)[0].cancelledAt, undefined);
+});
+
+test('a mounted Sepolia checkout leaves ordinary and mainnet history returns for their own handlers', async () => {
+  const f = fixture();
+  seedSession();
+  const operationId = '123e4567-e89b-42d3-a456-426614174010';
+  seedMarker(SESSION, SUBJECT, {operationId});
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'awaiting_payment'}];
+  const {client, result} = mountCheckout();
+  await waitForOrderState(client, 'awaiting_payment');
+  for (const path of [`/clear_cards?stripe_checkout=success&session_id=${SESSION}`,
+    `/${DMX_MAINNET_STRIPE_DROP_ID}?stripe_checkout=cancel&dmx_checkout=${operationId}`]) {
+    await act(async () => {
+      window.history.pushState(null, '', path);
+      window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+    });
+    assert.equal(window.location.pathname + window.location.search, path);
+    const [marker] = loadStripeCheckoutMarkers(markerStorage);
+    assert.equal(marker.status, 'started');
+    assert.equal(marker.cancelledAt, undefined);
+    assert.equal(result.current.reveal, null);
+  }
+});
+
+async function visitCheckoutReturn(search: string) {
+  await act(async () => {
+    window.history.pushState(null, '', `${ROUTE}?${search}`);
+    window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+  });
+  assert.equal(window.location.search, '');
+}
+
+for (const [first, same] of [['success', false], ['cancel', false], ['cancel', true]] as const) {
+  test(`delayed guest recovery applies ${first} then success for ${same ? 'one operation' : 'separate operations'}`, async t => {
+    const f = fixture();
+    const gate = Promise.withResolvers<void>();
+    f.state.guestWait = gate.promise;
+    const last = same ? SESSION : 'cs_test_later';
+    const operationId = '123e4567-e89b-42d3-a456-426614174010';
+    seedMarker(SESSION, SUBJECT, {operationId});
+    if (!same) seedMarker(last, SUBJECT, {operationId: '123e4567-e89b-42d3-a456-426614174011'});
+    seedMarker('cs_test_foreign', OTHER_SUBJECT, {operationId});
+    seedMarker('cs_live_mainnet', SUBJECT, {operationId, dropId: DMX_MAINNET_STRIPE_DROP_ID});
+    f.state.orders = [...new Set([SESSION, last])].map(sessionId => ({sessionId, quantity: 2, state: 'awaiting_payment'}));
+    const writes = t.mock.method(dom.window.Storage.prototype, 'setItem');
+    const markerWrites = () => writes.mock.calls.filter(call => call.arguments[0].startsWith('dmx:')).length;
+    const {client, result} = mountCheckout();
+    try {
+      await visitCheckoutReturn(first === 'success' ? `stripe_checkout=success&session_id=${SESSION}`
+        : `stripe_checkout=cancel&dmx_checkout=${operationId}`);
+      await visitCheckoutReturn(`stripe_checkout=success&session_id=${last}`);
+      assert.ok(loadStripeCheckoutMarkers(markerStorage).every(row => row.status === 'started' && !row.cancelledAt));
+    } finally { await act(async () => gate.resolve()); }
+    await waitForOrderState(client, 'awaiting_payment', last);
+    const saved = loadStripeCheckoutMarkers(markerStorage);
+    const marker = (id: string) => saved.find(row => row.sessionId === id)!;
+    const cancelled = first === 'cancel' && !same;
+    assert.equal(marker(SESSION).status, cancelled ? 'started' : 'completed');
+    assert.equal(Boolean(marker(SESSION).cancelledAt), cancelled);
+    assert.equal(marker(last).status, 'completed');
+    for (const id of ['cs_test_foreign', 'cs_live_mainnet']) {
+      assert.equal(marker(id).status, 'started');
+      assert.equal(marker(id).cancelledAt, undefined);
+    }
+    assert.equal(result.current.reveal?.key, last);
+    const count = markerWrites();
+    assert.equal(count, 1);
+    await act(async () => {
+      window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+      window.dispatchEvent(new dom.window.Event('focus'));
+    });
+    assert.equal(markerWrites(), count);
+    assert.deepEqual(loadStripeCheckoutMarkers(markerStorage), saved);
+    assert.equal(f.requests.some(request => request.path === '/api/checkout/session'), false);
+  });
+}
+
+test('Back and Forward recover cancellation then success for one mounted DMX checkout', async () => {
+  const f = fixture();
+  seedSession();
+  const operationId = '123e4567-e89b-42d3-a456-426614174010';
+  seedMarker(SESSION, SUBJECT, {operationId});
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'awaiting_payment'}];
+  const {client, result} = mountCheckout();
+  await waitForOrderState(client, 'awaiting_payment');
+  window.history.pushState({step: 1}, '', `${ROUTE}?keep=1&stripe_checkout=cancel&dmx_checkout=${operationId}#cards`);
+  window.history.pushState({step: 2}, '', `${ROUTE}?keep=2&stripe_checkout=success&session_id=${SESSION}&dmx_checkout=${operationId}#cards`);
+  const traverse = (direction: 'back' | 'forward') => act(async () => {
+    const navigated = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), {once: true}));
+    window.history[direction]();
+    await navigated;
+  });
+  await traverse('back');
+  assert.equal(window.location.href, `https://mons.shop${ROUTE}?keep=1#cards`);
+  assert.deepEqual(window.history.state, {step: 1});
+  assert.ok(loadStripeCheckoutMarkers(markerStorage)[0].cancelledAt);
+  assert.equal(orderPollDelay(client), false);
+  await traverse('forward');
+  assert.equal(window.location.href, `https://mons.shop${ROUTE}?keep=2#cards`);
+  assert.deepEqual(window.history.state, {step: 2});
+  assert.equal(result.current.reveal?.key, SESSION);
+  await act(async () => window.dispatchEvent(new dom.window.Event('focus')));
+  const [marker] = loadStripeCheckoutMarkers(markerStorage);
+  assert.equal(marker.status, 'completed');
+  assert.equal(marker.cancelledAt, undefined);
+  assert.equal(orderPollDelay(client), 10_000);
+  await traverse('back');
+  await traverse('forward');
+  assert.deepEqual(loadStripeCheckoutMarkers(markerStorage), [marker]);
+  assert.equal(f.requests.some(request => request.path === '/api/checkout/session'), false);
+});
+
+for (const success of [true, false]) test(`a remount during guest validation picks up a delayed ${success ? 'payment' : 'cancellation'} without focus`, async () => {
+  const f = fixture();
+  const operationId = '123e4567-e89b-42d3-a456-426614174010';
+  const cancel = `stripe_checkout=cancel&dmx_checkout=${operationId}`;
+  seedMarker(SESSION, SUBJECT, {operationId});
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'awaiting_payment'}];
+  if (success) {
+    const previous = mountCheckout();
+    await visitCheckoutReturn(cancel);
+    await waitFor(() => assert.ok(loadStripeCheckoutMarkers(markerStorage)[0].cancelledAt));
+    previous.unmount();
+  }
+  seedSession();
+  const gate = Promise.withResolvers<void>();
+  f.state.guestWait = gate.promise;
+  const first = mountCheckout();
+  await visitCheckoutReturn(success ? `stripe_checkout=success&session_id=${SESSION}` : cancel);
+  first.unmount();
+  const {client, result} = mountCheckout(first.client);
+  await act(async () => gate.resolve());
+  await waitForOrderState(client, 'awaiting_payment');
+  assert.equal(Boolean(loadStripeCheckoutMarkers(markerStorage)[0].cancelledAt), !success);
+  await waitFor(() => assert.equal(result.current.hasSavedOrders, success));
+  assert.equal(orderPollDelay(client), success ? 10_000 : false);
+});
+
+test('a valid payment after a clock correction supersedes an earlier cancellation', async t => {
+  const f = fixture();
+  seedSession();
+  const operationId = '123e4567-e89b-42d3-a456-426614174010';
+  seedMarker(SESSION, SUBJECT, {operationId});
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'awaiting_payment'}];
+  const {client} = mountCheckout();
+  await waitForOrderState(client, 'awaiting_payment');
+  await visitCheckoutReturn(`stripe_checkout=cancel&dmx_checkout=${operationId}`);
+  assert.equal(orderPollDelay(client), false);
+  const corrected = Date.now() - 60_000;
+  t.mock.method(Date, 'now', () => corrected);
+  await visitCheckoutReturn(`stripe_checkout=success&session_id=${SESSION}`);
+  await waitForOrderState(client, 'awaiting_payment');
+  const [marker] = loadStripeCheckoutMarkers(markerStorage);
+  assert.equal(marker.status, 'completed');
+  assert.equal(marker.cancelledAt, undefined);
+  assert.equal(orderPollDelay(client), 10_000);
 });
 
 test('a successful return clears cancellation and resumes payment polling for an already completed marker', async () => {
@@ -1706,6 +1864,122 @@ test('the machine and shipments agree when shipment history conflicts with the c
     assert.deepEqual(result.current.reveal?.cardIds, []);
     assert.deepEqual(result.current.deliveries, []);
   }
+});
+
+for (const prior of ['completed', 'pending', 'future-dated'] as const) test(`a same-page return requires a new assignment lookup with a prior ${prior} read`, async t => {
+  const f = fixture();
+  seedSession();
+  seedMarker();
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating', provisionalCardIds: [17, 18]}];
+  const {client, result} = mountCheckout();
+  await waitFor(() => assert.deepEqual(result.current.orders[0]?.provisionalCardIds, [17, 18]));
+  const inFlight = prior === 'pending';
+  if (prior === 'future-dated') {
+    const corrected = Date.now() - 60_000;
+    t.mock.method(Date, 'now', () => corrected);
+  }
+  const oldRead = Promise.withResolvers<void>();
+  const newRead = Promise.withResolvers<void>();
+  const fetch = globalThis.fetch;
+  let reads = 0;
+  mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (new URL(String(input), window.location.origin).pathname !== ORDER_PATH) return fetch(input, init);
+    const gate = ++reads === 1 && inFlight ? oldRead : newRead;
+    const response = await fetch(input, init);
+    await gate.promise;
+    return response;
+  });
+  try {
+    const priorLookup = inFlight ? client.invalidateQueries({queryKey: ['dmx-stripe-orders']}) : undefined;
+    if (inFlight) await waitFor(() => assert.equal(reads, 1));
+    f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating', provisionalCardIds: [19, 20]}];
+    await visitCheckoutReturn(`stripe_checkout=success&session_id=${SESSION}`);
+    assert.deepEqual(result.current.reveal?.cardIds, []);
+    await waitFor(() => assert.equal(reads, inFlight ? 2 : 1));
+    await act(async () => { oldRead.resolve(); await priorLookup; });
+    assert.equal(result.current.resolvingReturn, true);
+    assert.equal(result.current.orders[0]?.provisionalCardIds, undefined);
+    assert.deepEqual(result.current.reveal?.cardIds, []);
+  } finally {
+    await act(async () => { oldRead.resolve(); newRead.resolve(); });
+  }
+  await waitFor(() => assert.deepEqual(result.current.reveal?.cardIds, [19, 20]));
+  assert.deepEqual(result.current.orders[0].provisionalCardIds, [19, 20]);
+  const previousReads = reads;
+  await act(async () => window.dispatchEvent(new dom.window.PopStateEvent('popstate')));
+  assert.equal(reads, previousReads);
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'expired'}];
+  await visitCheckoutReturn(`stripe_checkout=success&session_id=${SESSION}`);
+  await waitFor(() => assert.ok(result.current.reveal?.error));
+  assert.equal(reads, previousReads + 1);
+  assert.deepEqual(result.current.reveal?.cardIds, []);
+});
+
+test('a same-page return keeps an omitted order out of the reveal while its lookup is pending', async () => {
+  const f = fixture();
+  seedSession();
+  seedMarker();
+  f.state.history = [delivery()];
+  const {result} = mountCheckout();
+  await waitFor(() => {
+    assert.equal(result.current.loading, false);
+    assert.equal(result.current.deliveries.length, 1);
+  });
+  const release = holdOrderReads();
+  try {
+    await visitCheckoutReturn(`stripe_checkout=success&session_id=${SESSION}`);
+    assert.equal(result.current.resolvingReturn, true);
+    assert.deepEqual(result.current.reveal?.cardIds, []);
+    assert.equal(result.current.reveal?.error, undefined);
+    assert.deepEqual(result.current.deliveries, []);
+  } finally { await release(); }
+  await waitFor(() => assert.ok(result.current.reveal?.error));
+  assert.deepEqual(result.current.reveal?.cardIds, []);
+  assert.deepEqual(result.current.deliveries, []);
+});
+
+test('a clean remount cannot reuse an outstanding order read from before the payment return', async () => {
+  const f = fixture();
+  seedSession();
+  seedMarker();
+  const oldRead = Promise.withResolvers<void>();
+  const fetch = globalThis.fetch;
+  let reads = 0;
+  mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await fetch(input, init);
+    if (new URL(String(input), window.location.origin).pathname === ORDER_PATH && ++reads === 1) await oldRead.promise;
+    return response;
+  });
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating', provisionalCardIds: [17, 18]}];
+  const first = mountCheckout();
+  try {
+    await waitFor(() => assert.equal(reads, 1));
+    f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'allocating', provisionalCardIds: [19, 20]}];
+    await visitCheckoutReturn(`stripe_checkout=success&session_id=${SESSION}`);
+    await waitFor(() => assert.deepEqual(first.result.current.reveal?.cardIds, [19, 20]));
+    first.unmount();
+    const {result} = mountCheckout(first.client);
+    await act(async () => oldRead.resolve());
+    await waitFor(() => assert.equal(result.current.loading, false));
+    assert.deepEqual(result.current.orders[0]?.provisionalCardIds, [19, 20]);
+  } finally { oldRead.resolve(); }
+});
+
+test('a clean offline remount retains a confirmed delivery before history catches up', async () => {
+  const f = fixture();
+  seedSession();
+  seedMarker();
+  const shipment = delivery();
+  f.state.orders = [{sessionId: SESSION, quantity: 2, state: 'ready_to_ship', delivery: shipment}];
+  const first = mountReturningCheckout();
+  await waitFor(() => assert.deepEqual(first.result.current.deliveries, [shipment]));
+  first.unmount();
+  onlineManager.setOnline(false);
+  try {
+    const {result} = mountCheckout(first.client);
+    assert.deepEqual(result.current.deliveries, [shipment]);
+    assert.equal(result.current.missingOrder, false);
+  } finally { await act(async () => onlineManager.setOnline(true)); }
 });
 
 test('a remounted return waits for a fresh provisional assignment before showing the cards', async () => {

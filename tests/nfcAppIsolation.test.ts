@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test, { after, afterEach, mock, type TestContext } from 'node:test';
 import { createElement } from 'react';
+import { flushSync } from 'react-dom';
 import { Connection } from '@solana/web3.js';
 import { QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/react-query';
 import { ConnectionContext, WalletContext, type WalletContextState } from '@solana/wallet-adapter-react';
@@ -18,7 +19,8 @@ import { tarotApi, TarotApiError } from '../src/ethereum/tarotApi.ts';
 import { FULFILLMENT_ADMIN_WALLET_ADDRESSES } from '../shared/fulfillmentAccess.ts';
 import { anonymousSessionTestHooks } from '../src/lib/anonymousSession.ts';
 import { dmxGuestSessionTestHooks } from '../src/lib/dmxGuestSession.ts';
-import { completeStripeCheckoutMarker, rememberStripeCheckoutStarted } from '../src/lib/stripeCheckoutMarkers.ts';
+import { completeStripeCheckoutMarker, loadStripeCheckoutMarkers, rememberStripeCheckoutStarted } from '../src/lib/stripeCheckoutMarkers.ts';
+import { consumeStripeCheckoutReturnFromUrl } from '../src/lib/stripeCheckoutReturn.ts';
 import { mintAvailabilityText, setupFrontendDom } from './helpers/frontendDom.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
 
@@ -54,6 +56,7 @@ const imports = registerHooks({
   },
 });
 const { default: App } = await import('../src/App.tsx');
+const { default: ShopLayout } = await import('../src/shop/ui/ShopLayout.tsx');
 startupStorage.mock.restore();
 imports.deregister();
 
@@ -80,12 +83,161 @@ function fixture(t: TestContext, setVisible: (visible: boolean) => void = () => 
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })) {
   t.after(() => queryClient.clear());
   const connection = new Connection('http://127.0.0.1:9999');
-  return (route: ResolvedAppRoute) => createElement(QueryClientProvider, { client: queryClient },
+  return (route: ResolvedAppRoute, loaded = true) => createElement(QueryClientProvider, { client: queryClient },
     createElement(ConnectionContext.Provider, { value: { connection } },
       createElement(WalletContext.Provider, { value: wallet },
         createElement(WalletModalContext.Provider, { value: { visible: false, setVisible } },
-          createElement(BackgroundBlurProvider, null, createElement(App, { route }))))));
+          createElement(BackgroundBlurProvider, null, createElement(ShopLayout, { route, ShopRoute: loaded ? App : undefined }))))));
 }
+
+test('the catalog remains interactive and focused while the shop loads', async t => {
+  const page = fixture(t);
+  const home = resolveAppRoute({ pathname: '/' });
+  const view = render(page(home, false));
+  const tile = view.getByRole('link', { name: 'Mi Note Cards' });
+  const panel = view.container.querySelector('.drops-panel');
+  assert.ok(panel);
+  assert.equal(view.queryByRole('button', { name: 'Wallet' }), null);
+  const header = view.getByRole('banner');
+  tile.focus();
+  await act(async () => view.rerender(page(home)));
+  assert.equal(document.activeElement, tile);
+  assert.equal(view.getByRole('link', { name: 'Mi Note Cards' }), tile);
+  assert.deepEqual([...view.container.querySelectorAll('.drops-panel')], [panel]);
+  assert.equal(view.getByRole('banner'), header);
+  assert.ok(view.getByRole('link', { name: 'mons.shop on X' }));
+  assert.ok(view.getByRole('button', { name: 'Wallet' }));
+  assert.equal(view.container.querySelectorAll('.inventory-section').length, 1);
+});
+
+test('keyboard activation of the home link retains focus when the catalog replaces a product', async t => {
+  window.history.replaceState(null, '', '/tbd');
+  const page = fixture(t);
+  function RoutedApp() { return page(useAppRoute()); }
+  const view = render(createElement(RoutedApp));
+  const home = view.getByRole('link', { name: 'Go to mons.shop home' });
+  home.focus();
+  await act(async () => fireEvent.click(home, { detail: 0 }));
+  assert.equal(window.location.pathname, '/');
+  assert.ok(view.getByRole('link', { name: 'Mi Note Cards' }));
+  assert.ok(document.activeElement === home);
+  assert.ok(view.getByRole('link', { name: 'Go to mons.shop home' }) === home);
+});
+
+function stripeReturnFixture(t: TestContext) {
+  const subject = 'anon:123e4567-e89b-42d3-a456-426614174000';
+  const sessionId = 'cs_test_home_return';
+  const session = { subject, refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000 };
+  activeAuth = { ...auth, error: null, authSubject: subject };
+  window.localStorage.setItem(anonymousSessionTestHooks.storageKey, JSON.stringify(session));
+  rememberStripeCheckoutStarted({ sessionId, authSubject: subject, dropId: 'card_nft_2' });
+  const writes = t.mock.method(dom.window.Storage.prototype, 'setItem');
+  mock.method(globalThis, 'fetch', async (input: unknown) => {
+    const path = new URL(String(input), window.location.origin).pathname;
+    if (path === '/api/auth/anonymous/session') return Response.json(session);
+    if (path === '/api/profile/shipment-presence') return Response.json({ stripeSessionIds: [], deliveries: [] });
+    if (path === '/api/profile/anonymous-stripe-delivery-history') return Response.json({ orders: [], nextCursor: null });
+    assert.fail(`Unexpected request: ${path}`);
+  });
+  const page = fixture(t);
+  function RoutedApp({ loaded }: { loaded: boolean }) { return page(useAppRoute(), loaded); }
+  return { writes, sessionId, RoutedApp };
+}
+
+async function traverseHistory(direction: 'back' | 'forward') {
+  await act(async () => {
+    const popped = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+    window.history[direction]();
+    await popped;
+  });
+}
+
+test('a Stripe return to home stays reloadable and completes once before the first tile click', async t => {
+  const { writes, sessionId, RoutedApp } = stripeReturnFixture(t);
+  window.history.replaceState({ retained: true }, '', `/?keep=1&stripe_checkout=success&session_id=${sessionId}#inventory`);
+  const view = render(createElement(RoutedApp, { loaded: false }), { reactStrictMode: true });
+  assert.equal(new URLSearchParams(window.location.search).get('session_id'), sessionId);
+  assert.equal(view.queryByRole('link', { name: 'Drifella Shirt' }), null);
+  await act(async () => { window.dispatchEvent(new dom.window.PageTransitionEvent('pageshow', { persisted: false })); });
+  assert.ok(view.getByRole('status').textContent?.includes('Loading'));
+  assert.equal(window.location.pathname, '/');
+  assert.equal(new URLSearchParams(window.location.search).get('session_id'), sessionId);
+  await act(async () => view.rerender(createElement(RoutedApp, { loaded: true })));
+  assert.equal(window.location.href, 'https://mons.shop/?keep=1#inventory');
+  assert.equal(loadStripeCheckoutMarkers()[0]?.status, 'completed');
+  await view.findByText('Stripe checkout completed.');
+  await act(async () => fireEvent.click(view.getByRole('link', { name: 'Drifella Shirt' })));
+  assert.equal(window.location.pathname, '/drifella_shirt');
+  assert.equal(window.location.search, '');
+  await traverseHistory('back');
+  assert.equal(window.location.href, 'https://mons.shop/?keep=1#inventory');
+  assert.deepEqual(window.history.state, { retained: true });
+  assert.equal(writes.mock.calls.filter(call => call.arguments[1].includes(sessionId)).length, 1);
+});
+
+for (const path of ['/', '/drifella_shirt']) {
+  test(`Forward restores a Stripe return at ${path} after the shop loaded on a different history entry`, async t => {
+    const { writes, sessionId, RoutedApp } = stripeReturnFixture(t);
+    window.history.replaceState(null, '', '/?previous=1');
+    window.history.pushState({ retained: true }, '', `${path}?keep=1&stripe_checkout=success&session_id=${sessionId}#inventory`);
+    const view = render(createElement(RoutedApp, { loaded: false }), { reactStrictMode: true });
+    await traverseHistory('back');
+    await act(async () => view.rerender(createElement(RoutedApp, { loaded: true })));
+    const home = view.getByRole('link', { name: 'Go to mons.shop home' });
+    assert.ok(view.getByRole('button', { name: 'Wallet' }));
+    assert.equal(loadStripeCheckoutMarkers()[0]?.status, 'started');
+    assert.equal(view.queryByText('Stripe checkout completed.'), null);
+    await traverseHistory('forward');
+    assert.equal(window.location.href, `https://mons.shop${path}?keep=1#inventory`);
+    assert.deepEqual(window.history.state, { retained: true });
+    assert.equal(view.getByRole('link', { name: 'Go to mons.shop home' }), home);
+    assert.equal(loadStripeCheckoutMarkers()[0]?.status, 'completed');
+    await view.findByText('Stripe checkout completed.');
+    await traverseHistory('back');
+    await traverseHistory('forward');
+    assert.equal(writes.mock.calls.filter(call => call.arguments[1].includes(sessionId)).length, 1);
+  });
+}
+
+for (const back of [false, true]) {
+  test(`a cancellation on home waits for checkout recovery ${back ? 'unless Back changes the entry' : 'before enabling links'}`, async t => {
+    const url = '/?stripe_checkout=cancel&keep=yes';
+    window.history.replaceState(null, '', '/?keep=yes');
+    window.history.pushState(null, '', url);
+    const page = fixture(t);
+    function RoutedApp({ loaded }: { loaded: boolean }) { return page(useAppRoute(), loaded); }
+    const view = render(createElement(RoutedApp, { loaded: false }));
+    assert.equal(view.queryByRole('link', { name: 'Go to mons.shop home' }), null);
+    assert.equal(view.queryByRole('link', { name: 'Divination Machina X' }), null);
+    assert.match(view.getByRole('status').textContent ?? '', /loading/i);
+    assert.equal(window.location.pathname + window.location.search, url);
+    if (back) {
+      window.addEventListener('popstate', () => flushSync(() => {}), { once: true });
+      await traverseHistory('back');
+      assert.ok(view.getByRole('link', { name: 'Divination Machina X' }));
+    }
+    await act(async () => view.rerender(createElement(RoutedApp, { loaded: true })));
+    assert.equal(window.location.href, 'https://mons.shop/?keep=yes');
+    assert.ok(view.getByRole('link', { name: 'Divination Machina X' }));
+    assert.equal(view.queryByText('Stripe checkout completed.'), null);
+  });
+}
+
+test('a direct DMX return keeps the home link unavailable until its own checkout handler consumes the URL', async () => {
+  const path = '/divination_machina_x?stripe_checkout=success&session_id=cs_live_pending';
+  window.history.replaceState(null, '', path);
+  const route = resolveAppRoute(window.location);
+  const view = render(createElement(ShopLayout, { route }));
+  assert.equal(view.queryByRole('link', { name: 'Go to mons.shop home' }), null);
+  assert.match(view.getByRole('status').textContent ?? '', /loading/i);
+  view.rerender(createElement(ShopLayout, { route, ShopRoute: () => null }));
+  assert.equal(view.queryByRole('link', { name: 'Go to mons.shop home' }), null);
+  assert.equal(window.location.pathname + window.location.search, path);
+  await act(async () => {
+    assert.deepEqual(consumeStripeCheckoutReturnFromUrl(), { status: 'success', sessionId: 'cs_live_pending' });
+  });
+  assert.ok(view.getByRole('link', { name: 'Go to mons.shop home' }));
+});
 
 test('a scanned card reaches Claim when the browser denies local storage', async t => {
   mock.getter(window, 'localStorage', blockLocalStorage);

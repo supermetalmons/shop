@@ -400,5 +400,5 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
 }
 
 export function renderDmxVendingReveal(props: DmxVendingSessionProps) {
-  return <VendingSession key={props.reveal.key} {...props} />;
+  return <VendingSession key={props.reveal.lookupId ?? props.reveal.key} {...props} />;
 }

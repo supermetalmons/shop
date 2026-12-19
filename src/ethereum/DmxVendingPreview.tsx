@@ -4,6 +4,7 @@ import { DMX_CABINET_IMAGE, DMX_COIN_IMAGE, dmxAssetLoadTimeout, dmxAssetRetryDe
 
 export type DmxVendingReveal = {
   key: string;
+  lookupId?: number;
   quantity: number;
   cardIds: readonly number[];
   assignmentUncertain?: boolean;

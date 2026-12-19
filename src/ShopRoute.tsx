@@ -6,7 +6,8 @@ import { BackgroundBlurPortal } from './components/BackgroundBlurLayer';
 import { ModalFocusScope } from './components/ModalFocusScope';
 import { WalletContextProvider } from './wallet/WalletContext';
 import { navigate } from './navigation';
-import { walletVisibleShopRoute, type ResolvedAppRoute, type ShopWipExperience } from './routes';
+import type { ShopRouteProps } from './shop/ui/ShopLayout';
+import { walletVisibleShopRoute, type ShopWipExperience } from './routes';
 import { readStaffWalletSession, subscribeStaffWalletSession } from './lib/staffWalletSession';
 
 const PackWipApp = React.lazy(() => import('./WipApp'));
@@ -98,13 +99,9 @@ function WipForeground({
   );
 }
 
-type ShopRouteProps = {
-  route: ResolvedAppRoute;
-};
-
 const staffWalletSnapshot = () => readStaffWalletSession()?.wallet ?? null;
 
-function WalletScopedShopRoute({ route: requestedRoute }: ShopRouteProps) {
+function WalletScopedShopRoute({ route: requestedRoute, ...layout }: ShopRouteProps) {
   const wallet = useWallet();
   const staffWallet = React.useSyncExternalStore(subscribeStaffWalletSession, staffWalletSnapshot, staffWalletSnapshot);
   const route = walletVisibleShopRoute(requestedRoute, wallet.connected ? wallet.publicKey?.toBase58() : null, staffWallet);
@@ -127,7 +124,7 @@ function WalletScopedShopRoute({ route: requestedRoute }: ShopRouteProps) {
     };
   }, [isWipRoute]);
 
-  const app = <App route={route} suspended={isWipRoute} />;
+  const app = <App route={route} suspended={isWipRoute} {...layout} />;
   const wip = wipExperience ? (
     <WipRouteErrorBoundary key={wipExperience} experience={wipExperience}>
       <React.Suspense fallback={<WipRouteShell experience={wipExperience} />}>
@@ -154,10 +151,10 @@ function WalletScopedShopRoute({ route: requestedRoute }: ShopRouteProps) {
   );
 }
 
-export default function ShopRoute({ route }: ShopRouteProps) {
+export default function ShopRoute(props: ShopRouteProps) {
   return (
-    <WalletContextProvider cluster={route.walletCluster}>
-      <WalletScopedShopRoute route={route} />
+    <WalletContextProvider cluster={props.route.walletCluster}>
+      <WalletScopedShopRoute {...props} />
     </WalletContextProvider>
   );
 }

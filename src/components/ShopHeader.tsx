@@ -12,7 +12,7 @@ type ShopHeaderProps = {
   showXLink?: boolean;
 };
 
-function ShopHeaderXLink({ interactive }: { interactive: boolean }) {
+export function ShopHeaderXLink({ interactive }: { interactive: boolean }) {
   return (
     <a
       href={interactive ? 'https://x.com/monsdotshop' : undefined}
@@ -73,45 +73,50 @@ function ShopHeaderBrand({
   );
 }
 
-export function ShopHeader({
+function HeaderContent({
+  interactive,
   onNavigateHome,
   renderRight,
   scrollHomeToTop = false,
   variant = 'default',
   hidden = false,
   showXLink = Boolean(renderRight),
-}: ShopHeaderProps) {
-  const renderControls = (interactive: boolean) => {
-    const xLink = showXLink ? <ShopHeaderXLink interactive={interactive} /> : null;
-    return renderRight ? renderRight({ interactive, xLink }) : xLink;
-  };
-  const right = renderControls(true);
-  const spacerRight = renderControls(false);
+  actionsRef,
+}: ShopHeaderProps & { interactive: boolean; actionsRef?: React.Ref<HTMLDivElement> }) {
+  const xLink = showXLink ? <ShopHeaderXLink interactive={interactive} /> : null;
+  const right = renderRight ? renderRight({ interactive, xLink }) : xLink;
   const headerClassName = `top--shop${variant === 'drif' ? ' top--drif' : ''}${showXLink ? ' top--with-x' : ''}`;
 
   return (
+    <header
+      className={`top ${interactive ? 'top--fixed' : 'top--spacer'} ${headerClassName}`}
+      aria-hidden={interactive ? undefined : true}
+      hidden={hidden}
+    >
+      {interactive && <div className="top__backdrop" aria-hidden="true" />}
+      <ShopHeaderBrand interactive={interactive} onNavigateHome={onNavigateHome} scrollHomeToTop={scrollHomeToTop} />
+      {actionsRef || right ? <div className="top__right" ref={actionsRef}>{actionsRef ? null : right}</div> : null}
+    </header>
+  );
+}
+
+export function ShopHeaderBar(props: ShopHeaderProps & { actionsRef?: React.Ref<HTMLDivElement> }) {
+  return (
+    <BackgroundLayerPortal placement="leading">
+      <HeaderContent {...props} interactive />
+    </BackgroundLayerPortal>
+  );
+}
+
+export function ShopHeaderSpacer(props: ShopHeaderProps) {
+  return <HeaderContent {...props} interactive={false} />;
+}
+
+export function ShopHeader(props: ShopHeaderProps) {
+  return (
     <>
-      <BackgroundLayerPortal placement="leading">
-        <header
-          className={`top top--fixed ${headerClassName}`}
-          hidden={hidden}
-        >
-          <div className="top__backdrop" aria-hidden="true" />
-          <ShopHeaderBrand
-            interactive
-            onNavigateHome={onNavigateHome}
-            scrollHomeToTop={scrollHomeToTop}
-          />
-          {right ? <div className="top__right">{right}</div> : null}
-        </header>
-      </BackgroundLayerPortal>
-      <header
-        className={`top top--spacer ${headerClassName}`}
-        aria-hidden="true"
-      >
-        <ShopHeaderBrand interactive={false} scrollHomeToTop={false} />
-        {spacerRight ? <div className="top__right">{spacerRight}</div> : null}
-      </header>
+      <ShopHeaderBar {...props} />
+      <ShopHeaderSpacer {...props} />
     </>
   );
 }

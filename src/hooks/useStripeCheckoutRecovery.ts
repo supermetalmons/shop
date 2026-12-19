@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getAnonymousStripeDeliveryHistory, getShipmentPresence } from '../api/profile';
 import { isRetryableApiError } from '../lib/apiErrors';
@@ -29,7 +29,7 @@ import {
 } from '../lib/stripeCheckoutRecovery';
 import type { MintStats } from '../types';
 import type { useSolanaAuth } from './useSolanaAuth';
-import { consumeStripeCheckoutReturnFromUrl, type StripeCheckoutReturn } from '../lib/stripeCheckoutReturn';
+import { consumeStripeCheckoutReturnFromUrl, useStripeCheckoutPath, type StripeCheckoutReturn } from '../lib/stripeCheckoutReturn';
 import { isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
 
 const STRIPE_CHECKOUT_HISTORY_POLL_WINDOW_MS = 2 * 60_000;
@@ -43,6 +43,7 @@ function anonymousStripeDeliveryHistoryQueryKey(authSubject: string | null, mark
 }
 
 type StripeCheckoutRecoveryOptions = {
+  routePath?: string;
   auth: Pick<
     ReturnType<typeof useSolanaAuth>,
     | 'authSubject'
@@ -63,6 +64,7 @@ type StripeCheckoutRecoveryOptions = {
 };
 
 export function useStripeCheckoutRecovery({
+  routePath,
   auth,
   connectedWallet,
   dropId,
@@ -117,9 +119,10 @@ export function useStripeCheckoutRecovery({
     recoveryKey: string;
     sessionIds: string[];
   } | null>(null);
-  const stripeCheckoutReturnRef = useRef<StripeCheckoutReturn | null | undefined>(undefined);
+  const checkoutPath = useStripeCheckoutPath();
+  const [checkoutReturn, setCheckoutReturn] = useState<StripeCheckoutReturn>();
   const stripeCheckoutOptimisticMintSessionRef = useRef<string | null>(null);
-  const stripeCheckoutCompletionHandledRef = useRef(false);
+  const pendingMarkerSessions = useRef(new Set<string>());
   const stripeCheckoutReturnPollUntilRef = useRef(0);
   const stripeCheckoutRecoveryLoadedKeysRef = useRef<Set<string>>(new Set());
   const walletShipmentPresenceReady = walletShipmentPresence?.authSubject === authSubject &&
@@ -196,42 +199,33 @@ export function useStripeCheckoutRecovery({
     staleTime: 10_000,
   });
 
+  useLayoutEffect(() => {
+    if (!checkoutPath || (routePath && checkoutPath !== routePath) || isDmxStripeDropId(checkoutPath.slice(1))) return;
+    const result = consumeStripeCheckoutReturnFromUrl();
+    if (result && result.status !== 'cancel') setCheckoutReturn(result);
+  }, [checkoutPath, routePath]);
+
+  const announceCompletion = useEffectEvent(() => showSuccessHud('Stripe checkout completed.'));
   useEffect(() => {
-    if (stripeCheckoutReturnRef.current === undefined) {
-      stripeCheckoutReturnRef.current = isDmxStripeDropId(window.location.pathname.replace(/^\/|\/$/g, ''))
-        ? null : consumeStripeCheckoutReturnFromUrl();
-    }
-    const checkoutReturn = stripeCheckoutReturnRef.current;
     if (!checkoutReturn) return;
     if (checkoutReturn.status === 'success') {
-      stripeCheckoutReturnPollUntilRef.current = Math.max(
-        stripeCheckoutReturnPollUntilRef.current,
-        Date.now() + STRIPE_CHECKOUT_HISTORY_POLL_WINDOW_MS,
-      );
+      pendingMarkerSessions.current.add(checkoutReturn.sessionId);
+      stripeCheckoutReturnPollUntilRef.current = Date.now() + STRIPE_CHECKOUT_HISTORY_POLL_WINDOW_MS;
       setStripeCheckoutReturnSessionId(checkoutReturn.sessionId);
-      showSuccessHud('Stripe checkout completed.');
-      return;
     }
-    if (checkoutReturn.status === 'unverified_success') {
-      showSuccessHud('Stripe checkout completed.');
-      return;
-    }
-  }, [showSuccessHud]);
+    announceCompletion();
+  }, [checkoutReturn]);
 
   useEffect(() => {
-    if (stripeCheckoutCompletionHandledRef.current || !authSubject) return;
-    const checkoutReturn = stripeCheckoutReturnRef.current;
-    if (!checkoutReturn || checkoutReturn.status !== 'success') return;
-    const result = completeStripeCheckoutMarker({
-      sessionId: checkoutReturn.sessionId,
-      authSubject,
-      completedAt: Date.now(),
-    });
-    if (result.completed) {
-      stripeCheckoutCompletionHandledRef.current = true;
-      setStripeCheckoutMarkers(result.markers);
+    if (!authSubject) return;
+    for (const sessionId of pendingMarkerSessions.current) {
+      const result = completeStripeCheckoutMarker({ sessionId, authSubject });
+      if (result.completed) setStripeCheckoutMarkers(result.markers);
+      if (result.completed || !result.markers.some(marker => marker.sessionId === sessionId)) {
+        pendingMarkerSessions.current.delete(sessionId);
+      }
     }
-  }, [authSubject]);
+  }, [authSubject, checkoutReturn]);
 
   useEffect(() => {
     const sessionId = stripeCheckoutReturnSessionId;

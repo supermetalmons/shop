@@ -4,8 +4,8 @@ import {setupFrontendDom} from './helpers/frontendDom.ts';
 import {anonymousSessionTestHooks, currentAnonymousSubject, ensureAnonymousSession} from '../src/lib/anonymousSession.ts';
 import {dmxGuestSessionTestHooks, currentDmxGuestSubject} from '../src/lib/dmxGuestSession.ts';
 import {logoutSolanaSessions} from '../src/lib/logoutSolanaSessions.ts';
-import {rememberStripeCheckoutStarted} from '../src/lib/stripeCheckoutMarkers.ts';
-import {dmxStripeMarkerStorage} from '../src/lib/dmxStripeCheckoutMarkers.ts';
+import {completeStripeCheckoutMarker, loadStripeCheckoutMarkers, rememberStripeCheckoutStarted} from '../src/lib/stripeCheckoutMarkers.ts';
+import {createDmxMarkerUpdates, dmxStripeMarkerStorage} from '../src/lib/dmxStripeCheckoutMarkers.ts';
 import {DMX_STRIPE_DROP_ID} from '../shared/ethereum/dmxStripe.ts';
 
 const {dom} = setupFrontendDom();
@@ -25,6 +25,46 @@ function seedLegacyOrder() {
   dom.window.localStorage.setItem(anonymousSessionTestHooks.storageKey, JSON.stringify(session()));
   rememberStripeCheckoutStarted({sessionId: 'cs_test_saved_dmx', dropId: DMX_STRIPE_DROP_ID, authSubject: subject}, dmxStripeMarkerStorage);
 }
+
+test('DMX retries a failed marker batch without changing another guest’s orders', () => {
+  const operationId = '123e4567-e89b-42d3-a456-426614174010';
+  for (const authSubject of [subject, replacement]) {
+    rememberStripeCheckoutStarted({sessionId: 'cs_test_paid', dropId: DMX_STRIPE_DROP_ID, authSubject}, dmxStripeMarkerStorage);
+    rememberStripeCheckoutStarted({sessionId: 'cs_test_cancel', dropId: DMX_STRIPE_DROP_ID, authSubject, operationId}, dmxStripeMarkerStorage);
+  }
+  const read = () => loadStripeCheckoutMarkers(dmxStripeMarkerStorage);
+  const before = read();
+  const updates = createDmxMarkerUpdates(11155111);
+  const receivedAt = Date.now();
+  updates.add({status: 'success', sessionId: 'cs_test_paid', receivedAt});
+  updates.add({status: 'cancel', operationId, receivedAt});
+  const blocked = mock.method(dom.window.Storage.prototype, 'setItem', () => { throw new Error('Storage unavailable'); });
+  updates.apply(subject);
+  blocked.mock.restore();
+  assert.deepEqual(read(), before);
+  assert.equal(updates.hasPending(), true);
+  updates.apply(replacement);
+  assert.deepEqual(read(), before);
+
+  updates.apply(subject);
+  assert.equal(updates.hasPending(), false);
+  const after = read();
+  const mine = after.filter(marker => marker.authSubject === subject);
+  assert.equal(mine.find(marker => marker.sessionId === 'cs_test_paid')?.status, 'completed');
+  assert.equal(mine.find(marker => marker.operationId === operationId)?.cancelledAt, receivedAt);
+  assert.deepEqual(after.filter(marker => marker.authSubject === replacement), before.filter(marker => marker.authSubject === replacement));
+});
+
+test('a delayed cancellation cannot overwrite a later payment completion from another tab', () => {
+  const checkout = {sessionId: 'cs_test_saved', authSubject: subject, dropId: DMX_STRIPE_DROP_ID, operationId: 'op', createdAt: 100};
+  rememberStripeCheckoutStarted(checkout, dmxStripeMarkerStorage);
+  const updates = createDmxMarkerUpdates(11155111);
+  updates.add({status: 'cancel', operationId: checkout.operationId, receivedAt: 200});
+  const {markers} = completeStripeCheckoutMarker({...checkout, completedAt: 300}, dmxStripeMarkerStorage);
+  updates.apply(subject);
+  assert.equal(updates.hasPending(), false);
+  assert.deepEqual(loadStripeCheckoutMarkers(dmxStripeMarkerStorage), markers);
+});
 
 test('failed guest preservation leaves the original anonymous session available for retry', async () => {
   seedLegacyOrder();

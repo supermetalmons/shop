@@ -1,7 +1,12 @@
 import type { CSSProperties, MouseEvent } from 'react';
 import { navigate } from '../navigation';
 import { CARD_NFT_2_PACK_IMAGE_DIMENSIONS_BY_SRC, CARD_NFT_2_PACK_IMAGE_SRCS } from '../lib/cardNft2Packs';
-import { mintPanelPreviewAspectRatio, mintPanelPreviewImage, resolveDropContent } from '../lib/dropContent';
+import {
+  LITTLE_SWAG_BOXES_BOX_PREVIEW_IMAGE_URL,
+  LITTLE_SWAG_BOXES_PREVIEW_ASPECT_RATIO,
+  PONCHO_DRIFELLA_PACK_PREVIEW_ASPECT_RATIO,
+  PONCHO_DRIFELLA_PACK_TIGHT_IMAGE_URL,
+} from '../config/dropMediaDefaults';
 import { dropPath, listUpcomingDropRoutes, resolveUpcomingRouteDrop } from '../lib/dropConfig';
 
 type DropPanelImageDimensions = {
@@ -9,10 +14,6 @@ type DropPanelImageDimensions = {
   height: number;
 };
 
-const lsbImage = mintPanelPreviewImage('little_swag_boxes');
-const lsbImageDimensions = imageDimensionsForAspectRatio(mintPanelPreviewAspectRatio('little_swag_boxes'));
-const ponchoImage = mintPanelPreviewImage('poncho_drifella');
-const ponchoImageDimensions = imageDimensionsForAspectRatio(mintPanelPreviewAspectRatio('poncho_drifella'));
 const upcomingDropRoutes = listUpcomingDropRoutes();
 const CARD_NFT_BINDER_FLAT_IMAGE_URL = 'https://cdn.lil.org/nft/card_nft_binder/flat.webp';
 const CARD_NFT_BINDER_FLAT_IMAGE_DIMENSIONS = { width: 1298, height: 1242 };
@@ -50,18 +51,10 @@ function resolveUpcomingTileSource(dropId: string, fallbackTitle: string) {
   const path = dropPath(dropId);
   const route = upcomingDropRoutes.find((candidate) => candidate.path === path);
   const liveDrop = resolveUpcomingRouteDrop(route);
-  const previewDropId = liveDrop?.dropId || route?.previewDropId || dropId;
-  const dropContent = previewDropId ? resolveDropContent(previewDropId) : undefined;
-  const image = dropContent?.mintPanel.previewImageUrl || dropContent?.box.previewImageUrl || route?.previewImageUrl;
-  const aspectRatio = dropContent?.mintPanel.previewImageUrl
-    ? dropContent.mintPanel.aspectRatio
-    : dropContent?.box.previewImageUrl
-      ? dropContent.box.aspectRatio
-      : route?.previewAspectRatio;
 
   return {
-    image,
-    imageDimensions: imageDimensionsForAspectRatio(aspectRatio || 0),
+    image: route?.previewImageUrl,
+    imageDimensions: imageDimensionsForAspectRatio(route?.previewAspectRatio || 0),
     alt: route?.label || fallbackTitle,
     title: route?.label || fallbackTitle,
     path: liveDrop?.dropId ? dropPath(liveDrop.dropId) : route?.path || path,
@@ -364,8 +357,8 @@ export function DropsPanel() {
     {
       key: 'little_swag_boxes',
       size: 'half',
-      image: lsbImage,
-      imageDimensions: lsbImageDimensions,
+      image: LITTLE_SWAG_BOXES_BOX_PREVIEW_IMAGE_URL,
+      imageDimensions: imageDimensionsForAspectRatio(LITTLE_SWAG_BOXES_PREVIEW_ASPECT_RATIO),
       alt: 'Little Swag Boxes',
       title: 'Little Swag Boxes',
       path: dropPath('little_swag_boxes'),
@@ -382,8 +375,8 @@ export function DropsPanel() {
     {
       key: 'poncho_drifella',
       size: 'half',
-      image: ponchoImage,
-      imageDimensions: ponchoImageDimensions,
+      image: PONCHO_DRIFELLA_PACK_TIGHT_IMAGE_URL,
+      imageDimensions: imageDimensionsForAspectRatio(PONCHO_DRIFELLA_PACK_PREVIEW_ASPECT_RATIO),
       alt: 'Poncho Drifella',
       title: 'Poncho Drifella',
       path: dropPath('poncho_drifella'),

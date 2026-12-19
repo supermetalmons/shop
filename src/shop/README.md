@@ -2,7 +2,13 @@
 
 `App.tsx` composes the shop and coordinates modal priority and shared wallet/owner resets.
 
-`useAppRoute` resolves browser navigation once and passes the route through `ShopRoute` to `App`. Shop hooks consume its drop and upcoming fields instead of interpreting URLs. Use `shopPath` for shop presentation and lifecycle resets: claim links and suspended WIP backgrounds display Home while retaining their original URLs. Keep the shop and wallet provider mounted across shop routes so recovery continues.
+`useAppRoute` resolves browser navigation once. `RoutedShop` starts loading `ShopLayout` and `ShopRoute` in parallel. The layout owns the fixed header, scroll restoration and catalog. Keep tile previews in the route and media configuration so the catalog can load without reveal code. `App` adds the account controls to the fixed header and mounts inventory and recovery when `ShopRoute` loads. Each product frame keeps its own header spacer.
+
+Ordinary visits can open a product while the shop loads. On a Stripe return, the layout waits for the matching checkout handler to read the URL before enabling navigation. Reload keeps the return intact until that point. `useStripeCheckoutPath` also detects returns restored with Back or Forward on the same path. Run `npm run test:shop:history` to exercise these paths in Chromium.
+
+DMX keeps one order cache per network, buyer and session list. A successful return cancels older reads and starts a fresh lookup. Confirmed deliveries remain available while provisional cards wait for that lookup. Guest validation can finish after navigation, so marker updates notify the currently mounted page in the same tab.
+
+Shop hooks consume the resolved drop and upcoming fields. Use `shopPath` for shop presentation and lifecycle resets. Claim links and suspended WIP backgrounds display Home while retaining their original URLs. Keep the shop and wallet provider mounted across shop routes so recovery continues.
 
 - `account`: sign-in, profile viewing, and shipment recovery/readiness.
 - `purchase`: mint queries, discounts, Solana/Stripe purchase actions, and existing Mi Note preorder recovery.

@@ -242,6 +242,13 @@ body.wip-scroll-lock #root {
   min-height: 0;
 }
 
+.shop-loading {
+  margin: auto;
+  color: var(--muted);
+  font-size: 14px;
+  text-align: center;
+}
+
 .app-section {
   width: 100%;
   padding-top: 24px;

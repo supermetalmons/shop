@@ -105,6 +105,7 @@
     "types:api:check": "cd cloud/workers/api && node ../../../scripts/check-worker-types.mjs",
     "typecheck:api": "tsc -p cloud/workers/api/tsconfig.json",
     "test:shop-api": "node --import tsx --test tests/api/shopApiClient.test.ts",
+    "test:shop:history": "node --import tsx --test scripts/test-shop-history.ts",
     "test:card-nft-2-common-ids": "node --import tsx --test tests/api/cardNft2CommonIds.test.ts",
     "test:api": "node scripts/test-shop.ts api",
     "test:api:runtime": "node --import tsx --test cloud/workers/api/runtime-test/*.test.ts",
