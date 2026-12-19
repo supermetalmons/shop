@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createNotificationEmailJobV1 } from '../../../../shared/notificationEmailJob.ts';
 import { createStripeCheckoutFulfillmentJobV1 } from '../../../../shared/stripeCheckoutFulfillmentJob.ts';
-import { DMX_STRIPE_DROP_ID } from '../../../../shared/ethereum/dmxStripe.ts';
+import { DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_DROP_ID } from '../../../../shared/ethereum/dmxStripe.ts';
 import { notificationEmailRetryDelaySeconds } from '../queues.ts';
 import { StripeCheckoutFulfillmentPendingError } from '../src/stripeCheckout/errors.ts';
 import {
@@ -541,7 +541,28 @@ test('Stripe fulfillment queue processing validates jobs and records terminal ou
   );
 });
 
-test('DMX finality waiting defers a fresh job before acknowledging even at the retry limit', async () => {
+test('DMX acknowledges an allocator-scheduled continuation without queue polling even at the retry limit', async () => {
+  const queued = queueMessage(createStripeCheckoutFulfillmentJobV1({ dropId: DMX_MAINNET_STRIPE_DROP_ID,
+    sessionId: 'cs_live_waiting', stripeEventId: 'evt_waiting', stripeEventType: 'checkout.session.async_payment_succeeded' }), 11);
+  const workerEnv = env() as Env;
+  workerEnv.STRIPE_FULFILLMENT_QUEUE = {
+    send: async () => assert.fail('The allocator already scheduled fulfillment'),
+    sendBatch: async () => assert.fail('Unexpected enqueue'),
+    metrics: async () => ({ backlogCount: 0, backlogBytes: 0 }),
+  };
+  const events: string[] = [];
+  await processBackgroundJobBatch(batch('mons-shop-stripe-fulfillment', queued.message), workerEnv, {
+    fulfillment: (message, env) => processStripeFulfillmentMessage(message, env, {
+      process: async () => { throw new StripeCheckoutFulfillmentPendingError(true); },
+      log: entry => events.push(String(entry.event)),
+    }),
+    error: () => assert.fail('Scheduled fulfillment should be acknowledged'),
+  });
+  assert.deepEqual(queued.actions, { acks: 1, retries: [] });
+  assert.deepEqual(events, ['stripe_fulfillment_job_started', 'stripe_fulfillment_job_waiting_for_allocation']);
+});
+
+test('legacy DMX finality waiting defers a fresh job before acknowledging even at the retry limit', async () => {
   const job = createStripeCheckoutFulfillmentJobV1({ dropId: DMX_STRIPE_DROP_ID,
     sessionId: 'cs_test_waiting', stripeEventId: 'evt_waiting', stripeEventType: 'checkout.session.completed', enqueuedAtMs: 1 });
   const queued = queueMessage(job, 11);
@@ -601,9 +622,11 @@ test('Solana jobs do not enter the DMX finality deferral path', async () => {
     sendBatch: async () => assert.fail('Unexpected enqueue'),
     metrics: async () => ({ backlogCount: 0, backlogBytes: 0 }),
   };
-  await assert.rejects(processStripeFulfillmentMessage(queued.message, workerEnv, {
-    process: async () => { throw new StripeCheckoutFulfillmentPendingError(); }, log: () => {},
-  }), StripeCheckoutFulfillmentPendingError);
+  for (const scheduled of [true, false]) {
+    await assert.rejects(processStripeFulfillmentMessage(queued.message, workerEnv, {
+      process: async () => { throw new StripeCheckoutFulfillmentPendingError(scheduled); }, log: () => {},
+    }), StripeCheckoutFulfillmentPendingError);
+  }
 });
 
 test('Stripe fulfillment persists retryable failures on the final Queue attempt', async () => {

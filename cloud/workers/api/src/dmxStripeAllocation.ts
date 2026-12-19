@@ -1,15 +1,16 @@
-import type { DmxStripeChainId, DmxStripeIdentity, DmxStripeAllocation, DmxStripeAllocationResult } from '../../../../shared/ethereum/dmxStripe.js';
+import type { DmxStripeChainId, DmxStripeIdentity, DmxStripeAllocation, DmxStripeAllocationResult as AllocationResult } from '../../../../shared/ethereum/dmxStripe.js';
 import { validateDmxAllocationInput, type DmxStripeAllocationInput } from '../../../../shared/ethereum/dmxStripeAllocation.js';
+import type { StripeCheckoutFulfillmentJobV1 } from '../../../../shared/stripeCheckoutFulfillmentJob.js';
 import { EthereumApiError } from './ethereumError.js';
 
-export type { DmxStripeAllocationResult } from '../../../../shared/ethereum/dmxStripe.js';
+export type DmxStripeAllocationResult = AllocationResult & { fulfillmentScheduled?: true };
 export { dmxAllocationOrderId, validateDmxAllocationInput, type DmxStripeAllocationInput } from '../../../../shared/ethereum/dmxStripeAllocation.js';
 
 export type DmxStripeAllocationProof = Omit<DmxStripeAllocation, keyof DmxStripeIdentity>;
 
 export interface DmxStripeAllocationNamespace {
   getByName(name: string): {
-    allocate(input: DmxStripeAllocationInput): Promise<DmxStripeAllocationResult>;
+    allocate(input: DmxStripeAllocationInput, fulfillment?: StripeCheckoutFulfillmentJobV1): Promise<DmxStripeAllocationResult>;
   };
 }
 
@@ -22,8 +23,9 @@ export function dmxStripeAllocatorName(chainId: DmxStripeChainId): string {
 export async function requestDmxStripeAllocation(
   env: { DMX_STRIPE_ALLOCATOR?: DmxStripeAllocationNamespace },
   input: DmxStripeAllocationInput,
+  fulfillment?: StripeCheckoutFulfillmentJobV1,
 ): Promise<DmxStripeAllocationResult> {
   validateDmxAllocationInput(input);
   if (!env.DMX_STRIPE_ALLOCATOR) throw new EthereumApiError('unavailable', 'DMX allocation is temporarily unavailable.');
-  return env.DMX_STRIPE_ALLOCATOR.getByName(dmxStripeAllocatorName(input.chainId)).allocate(input);
+  return env.DMX_STRIPE_ALLOCATOR.getByName(dmxStripeAllocatorName(input.chainId)).allocate(input, fulfillment);
 }

@@ -73,6 +73,7 @@ import {
 const HELIUS_BATCH_LIMIT = 1000;
 
 const PROVIDER_CONCURRENCY = 3;
+const WALLET_PROBE_MAX_PAGES = 3;
 const PENDING_METADATA_RESPONSE_RESERVE_MS = 100;
 
 const PENDING_OPEN_DISCRIMINATOR_BASE58 = bs58.encode(PENDING_OPEN_BOX_DISCRIMINATOR);
@@ -84,11 +85,20 @@ type ShopInventoryDependencies = ProviderContext['dependencies'] & Pick<WorkerDe
   | 'validatePendingOpenBoxesResponse'
 >;
 
-type GroupedInventoryResult = {
-  scope: ShopInventoryCollectionScope;
-  items: ShopInventoryItem[];
-  needsFallback: boolean;
-};
+function inventoryScan(cluster: SolanaCluster, scopes: readonly ShopInventoryCollectionScope[]) {
+  return {
+    cluster,
+    collections: new Map(scopes.map(scope => [scope.collectionMint, {
+      items: [] as ShopInventoryItem[], probeIds: [] as string[],
+    }])),
+    seenIds: new Set<string>(),
+    seenCursors: new Set<string>(),
+    cursor: undefined as string | undefined,
+    pageLimitIndex: 0,
+  };
+}
+
+type InventoryScan = ReturnType<typeof inventoryScan>;
 
 function utf8ByteLength(value: string): number {
   let bytes = 0;
@@ -150,32 +160,40 @@ function parseSearchAssetsResult(value: unknown): { raw: unknown; items: DasAsse
   return { raw: value, items: heliusSearchAssetsItems<DasAsset>(value) };
 }
 
+function countCandidate(context: ProviderContext, counted: Set<string>, id: string) {
+  if (counted.has(id)) return;
+  if (++context.inventoryCandidates > context.dependencies.inventoryMaxCandidates) throw new ProviderFailure('limit');
+  counted.add(id);
+}
+
+function countProbeCandidates(context: ProviderContext, scan: InventoryScan, counted: Set<string>) {
+  for (const { probeIds } of scan.collections.values()) {
+    for (const id of probeIds) countCandidate(context, counted, id);
+  }
+}
+
 function compactInventoryPage(
   context: ProviderContext,
   assets: DasAsset[],
-  cluster: SolanaCluster,
-  seenIds: Set<string>,
+  scan: InventoryScan,
   owner: string,
-  collections: ReadonlySet<string>,
-): ShopInventoryItem[] {
-  context.inventoryCandidates += assets.length;
-  if (context.inventoryCandidates > context.dependencies.inventoryMaxCandidates) {
-    throw new ProviderFailure('limit');
-  }
-  const items: ShopInventoryItem[] = [];
+  counted?: Set<string>,
+): void {
   for (const asset of assets) {
-    if (typeof asset?.id !== 'string' || !isBase58Bytes(asset.id, 32) || seenIds.has(asset.id)) {
+    if (typeof asset?.id !== 'string' || !isBase58Bytes(asset.id, 32) || scan.seenIds.has(asset.id)) {
       throw new ProviderFailure('unavailable');
     }
-    seenIds.add(asset.id);
+    scan.seenIds.add(asset.id);
     const collection = uniqueAssetGroupingCollectionMint(asset);
-    if (!collection || !collections.has(collection)) continue;
-    const item = transformShopInventoryItem(asset, cluster);
+    const bucket = collection && scan.collections.get(collection);
+    if (!bucket) continue;
+    if (counted) countCandidate(context, counted, asset.id);
+    else bucket.probeIds.push(asset.id);
+    const item = transformShopInventoryItem(asset, scan.cluster);
     if (!item) continue;
     if (item.kind === 'preorder' && asset.ownership?.owner !== owner) continue;
-    items.push(compactInventoryItem(item));
+    bucket.items.push(compactInventoryItem(item));
   }
-  return items;
 }
 
 function decodePendingOpenRecordCandidate(
@@ -217,48 +235,15 @@ function decodePendingOpenRecordCandidate(
   };
 }
 
-async function fetchGroupedInventoryScope(
-  context: ProviderContext,
-  owner: string,
-  scope: ShopInventoryCollectionScope,
-): Promise<GroupedInventoryResult> {
-  const progress = { receivedResult: false };
-  try {
-    const items = await fetchInventoryCursorChain(
-      context,
-      owner,
-      scope.solanaCluster,
-      new Set([scope.collectionMint]),
-      ['collection', scope.collectionMint],
-      progress,
-    );
-    return { scope, items, needsFallback: false };
-  } catch (error) {
-    if (
-      !progress.receivedResult &&
-      !context.signal.aborted &&
-      error instanceof ProviderFailure &&
-      (error.kind === 'unavailable' || error.kind === 'timeout')
-    ) {
-      return { scope, items: [], needsFallback: true };
-    }
-    throw error;
-  }
-}
-
 async function fetchInventoryCursorChain(
   context: ProviderContext,
   owner: string,
-  cluster: SolanaCluster,
-  collections: ReadonlySet<string>,
-  grouping?: ['collection', string],
-  progress?: { receivedResult: boolean },
-): Promise<ShopInventoryItem[]> {
-  const items: ShopInventoryItem[] = [];
-  const seenIds = new Set<string>();
-  const seenCursors = new Set<string>();
-  let cursor: string | undefined;
-  let pageLimitIndex = 0;
+  scan: InventoryScan,
+  mode: 'probe' | 'grouped' | 'fallback',
+  counted: Set<string>,
+): Promise<'complete' | 'large' | ProviderFailure> {
+  const grouping = mode === 'grouped' ? ['collection', scan.collections.keys().next().value] : undefined;
+  if (mode === 'fallback') countProbeCandidates(context, scan, counted);
   let hasPageReservation = false;
   while (true) {
     if (!hasPageReservation) {
@@ -268,63 +253,65 @@ async function fetchInventoryCursorChain(
       context.inventoryCursorPages += 1;
       hasPageReservation = true;
     }
-    const limit = HELIUS_SEARCH_ASSETS_PAGE_LIMITS[pageLimitIndex];
-    let parsed: { raw: unknown; items: DasAsset[] };
+    const limit = HELIUS_SEARCH_ASSETS_PAGE_LIMITS[scan.pageLimitIndex];
+    let result: unknown;
     try {
-      const result = await heliusRpc(
+      result = await heliusRpc(
         context,
-        cluster,
+        scan.cluster,
         'searchAssets',
         {
           ownerAddress: owner,
           ...(grouping ? { grouping } : {}),
           tokenType: 'nonFungible',
           limit,
-          ...(cursor ? { cursor } : {}),
+          ...(scan.cursor ? { cursor: scan.cursor } : {}),
           sortBy: { sortBy: 'id', sortDirection: 'asc' },
           burnt: false,
           options: HELIUS_COLLECTION_GROUPING_OPTIONS,
         },
         { inventoryCall: true, pageOverflowIsRetryable: true },
       );
-      if (progress) progress.receivedResult = true;
-      parsed = parseSearchAssetsResult(result);
     } catch (error) {
+      if (context.signal.aborted) throw context.signal.reason;
+      const canSwitch = mode === 'probe' || (mode === 'grouped' && !scan.cursor);
       if (error instanceof ProviderFailure && error.kind === 'page-too-large') {
-        if (pageLimitIndex + 1 < HELIUS_SEARCH_ASSETS_PAGE_LIMITS.length) {
-          pageLimitIndex += 1;
+        if (scan.pageLimitIndex + 1 < HELIUS_SEARCH_ASSETS_PAGE_LIMITS.length) {
+          scan.pageLimitIndex += 1;
           continue;
         }
+        if (canSwitch) return new ProviderFailure('unavailable');
         throw new ProviderFailure('unavailable');
       }
+      if (canSwitch && error instanceof ProviderFailure &&
+        (error.kind === 'timeout' || (error.kind === 'unavailable' && error.source))) return error;
       throw error;
     }
+    const parsed = parseSearchAssetsResult(result);
     let pageInfo: ReturnType<typeof heliusSearchAssetsCursorPageInfo>;
     try {
       pageInfo = heliusSearchAssetsCursorPageInfo(
         parsed.raw,
         parsed.items.length,
         limit,
-        seenCursors,
+        scan.seenCursors,
       );
     } catch {
       throw new ProviderFailure('unavailable');
     }
-    items.push(...compactInventoryPage(context, parsed.items, cluster, seenIds, owner, collections));
-    if (!pageInfo.hasMore) return items;
-    seenCursors.add(pageInfo.cursor);
-    cursor = pageInfo.cursor;
+    compactInventoryPage(context, parsed.items, scan, owner, mode === 'probe' ? undefined : counted);
+    if (!pageInfo.hasMore) {
+      if (mode === 'probe') countProbeCandidates(context, scan, counted);
+      return 'complete';
+    }
+    scan.seenCursors.add(pageInfo.cursor);
+    scan.cursor = pageInfo.cursor;
+    if (mode === 'probe' && (parsed.items.length === limit || scan.seenCursors.size >= WALLET_PROBE_MAX_PAGES ||
+      scan.seenIds.size > context.dependencies.inventoryMaxCandidates)) {
+      return 'large';
+    }
     hasPageReservation = false;
   }
-}
-
-async function fetchUngroupedInventory(
-  context: ProviderContext,
-  owner: string,
-  cluster: SolanaCluster,
-  collections: ReadonlySet<string>,
-): Promise<ShopInventoryItem[]> {
-  return fetchInventoryCursorChain(context, owner, cluster, collections);
 }
 
 async function fetchInventoryCollections(
@@ -332,21 +319,41 @@ async function fetchInventoryCollections(
   owner: string,
   scopes: readonly ShopInventoryCollectionScope[],
 ): Promise<Map<string, ShopInventoryItem>> {
-  const grouped = await mapWithConcurrency(scopes, PROVIDER_CONCURRENCY, (scope) =>
-    fetchGroupedInventoryScope(context, owner, scope), { signal: context.signal, failureMode: 'fail-fast' });
-  const fallbackClusters = Array.from(new Set(
-    grouped.filter((entry) => entry.needsFallback).map((entry) => entry.scope.solanaCluster),
-  ));
-  const fallbackRows = await mapWithConcurrency(fallbackClusters, PROVIDER_CONCURRENCY, async (cluster) => ({
-    cluster,
-    items: await fetchUngroupedInventory(context, owner, cluster, new Set(scopes.filter((scope) => scope.solanaCluster === cluster).map((scope) => scope.collectionMint))),
-  }), { signal: context.signal, failureMode: 'fail-fast' });
+  const options = { signal: context.signal, failureMode: 'fail-fast' } as const;
+  const clusters = Map.groupBy(scopes, scope => scope.solanaCluster);
+  const wallets = new Map(await mapWithConcurrency([...clusters], PROVIDER_CONCURRENCY, async ([cluster, collections]) => {
+    const scan = inventoryScan(cluster, collections);
+    const counted = new Set<string>();
+    const status = collections.length > 1 ? await fetchInventoryCursorChain(context, owner, scan, 'probe', counted) : 'skipped';
+    return [cluster, { scan, status, counted }] as const;
+  }, options));
+
+  const groupedScopes = scopes.filter(scope => wallets.get(scope.solanaCluster)!.status !== 'complete');
+  const fallbacks = new Set<SolanaCluster>();
+  const grouped = new Map(await mapWithConcurrency(groupedScopes, PROVIDER_CONCURRENCY, async scope => {
+    const wallet = wallets.get(scope.solanaCluster)!;
+    const scan = inventoryScan(scope.solanaCluster, [scope]);
+    const status = await fetchInventoryCursorChain(context, owner, scan, 'grouped', wallet.counted);
+    if (status instanceof ProviderFailure) {
+      if (wallet.status instanceof ProviderFailure) throw wallet.status;
+      fallbacks.add(scope.solanaCluster);
+      return [scope, undefined] as const;
+    }
+    wallet.scan.collections.delete(scope.collectionMint);
+    return [scope, scan.collections.get(scope.collectionMint)!.items] as const;
+  }, options));
+
+  // A failed collection lookup can resume a large wallet at its saved cursor.
+  await mapWithConcurrency([...fallbacks], PROVIDER_CONCURRENCY, cluster => {
+    const { scan, counted } = wallets.get(cluster)!;
+    return fetchInventoryCursorChain(context, owner, scan, 'fallback', counted);
+  }, options);
+
   const itemsById = new Map<string, ShopInventoryItem>();
-  for (const result of grouped) {
-    for (const item of result.items) itemsById.set(item.id, item);
-  }
-  for (const fallback of fallbackRows) {
-    for (const item of fallback.items) itemsById.set(item.id, item);
+  for (const scope of scopes) {
+    const wallet = wallets.get(scope.solanaCluster)!;
+    const items = grouped.get(scope) ?? wallet.scan.collections.get(scope.collectionMint)!.items;
+    for (const item of items) itemsById.set(item.id, item);
   }
   return itemsById;
 }

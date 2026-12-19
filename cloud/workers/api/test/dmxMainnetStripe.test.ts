@@ -42,7 +42,7 @@ const IDS = DMX_MAINNET_CLAIM_FENCE_IDS.slice(0, 2);
 const SECRET = `0x${'01'.repeat(32)}` as Hex;
 const ACCOUNT = privateKeyToAccount(SECRET);
 const HASH = `0x${'88'.repeat(32)}`;
-const PROOF = { cardIds: IDS, orderId: `0x${'66'.repeat(32)}`, transactionHash: `0x${'77'.repeat(32)}`,
+const PROOF = { cardIds: IDS, orderId: dmxAllocationOrderId({ ...DMX, sessionId: SESSION, quantity: IDS.length }), transactionHash: `0x${'77'.repeat(32)}`,
   blockNumber: 50, blockHash: HASH };
 
 function request(path: string, body: unknown) {

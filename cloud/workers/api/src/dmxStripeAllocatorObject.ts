@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import type { StripeCheckoutFulfillmentJobV1 } from '../../../../shared/stripeCheckoutFulfillmentJob.js';
 import { dmxStripeAllocatorName, validateDmxAllocationInput, type DmxStripeAllocationInput } from './dmxStripeAllocation.js';
 import type { DmxStripeChainId } from '../../../../shared/ethereum/dmxStripe.js';
 import { createDmxAllocationChain, DmxAllocationAdmissionError, validateV3Funding, type DmxCheckoutReadiness, type DmxCheckoutReadinessInput } from './dmxStripeAllocationChain.js';
@@ -18,18 +19,19 @@ export class DmxStripeAllocatorObject extends DurableObject<Env> {
     else throw new Error('The allocation account does not match this coordinator.');
     this.store = new DmxStripeAllocationStore(ctx.storage.sql, action => ctx.storage.transactionSync(action));
     this.chain = createDmxAllocationChain(env, { chainId: this.chainId });
-    this.allocator = new DmxStripeAllocator(this.store, this.chain, at => this.schedule(at));
+    this.allocator = new DmxStripeAllocator(this.store, this.chain, at => this.schedule(at), Date.now, undefined,
+      env.STRIPE_FULFILLMENT_QUEUE);
     ctx.blockConcurrencyWhile(async () => {
-      if (this.store.unresolved().length) await this.schedule(Date.now() + 15_000);
+      if (this.store.hasWork()) await this.schedule(Date.now() + 15_000);
     });
   }
 
-  async allocate(input: DmxStripeAllocationInput) {
+  async allocate(input: DmxStripeAllocationInput, fulfillment?: StripeCheckoutFulfillmentJobV1) {
     validateDmxAllocationInput(input);
     if (input.chainId !== this.chainId) {
       throw new Error('The allocation account does not match this coordinator.');
     }
-    return this.allocator.allocate(input);
+    return this.allocator.allocate(input, fulfillment);
   }
 
   async alarm(): Promise<void> {

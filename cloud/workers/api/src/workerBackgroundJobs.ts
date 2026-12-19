@@ -83,6 +83,10 @@ export async function processStripeFulfillmentMessage(
     return { outcome: 'complete' };
   } catch (error) {
     if (!isDmxStripeDropId(job.dropId) || !(error instanceof StripeCheckoutFulfillmentPendingError)) throw error;
+    if (error.fulfillmentScheduled) {
+      log({ event: 'stripe_fulfillment_job_waiting_for_allocation', dropId: job.dropId, sessionId: job.sessionId });
+      return { outcome: 'complete' };
+    }
     await env.STRIPE_FULFILLMENT_QUEUE.send(createStripeCheckoutFulfillmentJobV1({ ...job, enqueuedAtMs: Date.now() }),
       { delaySeconds: STRIPE_FULFILLMENT_RETRY_DELAY_SECONDS });
     log({ event: 'stripe_fulfillment_job_deferred', dropId: job.dropId, sessionId: job.sessionId,

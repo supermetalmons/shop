@@ -19,7 +19,7 @@ export class StripeCheckoutFulfillmentError extends Error {
 }
 
 export class StripeCheckoutFulfillmentPendingError extends StripeCheckoutFulfillmentError {
-  constructor() {
+  constructor(readonly fulfillmentScheduled = false) {
     super('aborted', 'The paid order allocation is still being confirmed.');
     this.name = 'StripeCheckoutFulfillmentPendingError';
   }

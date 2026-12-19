@@ -1,5 +1,7 @@
 import type { SolanaCluster } from '../../../../shared/deploymentCore.js';
+import { isExactShopRpcResponse, isTransientShopRpcError } from '../../../../shared/solanaRpcProxy.js';
 import { raceWithSignal } from './boundedRequest.js';
+import { isRecord } from './dataAccess.js';
 import {
   cancelResponseBody,
   readBoundedResponseJson,
@@ -26,7 +28,7 @@ type InventoryProviderDependencies = Pick<WorkerDependencies,
 >;
 
 export class ProviderFailure extends Error {
-  constructor(readonly kind: ProviderFailureKind) {
+  constructor(readonly kind: ProviderFailureKind, readonly source?: 'http' | 'transport' | 'rpc') {
     super(kind);
     this.name = 'ProviderFailure';
   }
@@ -145,6 +147,7 @@ async function readBoundedJsonResponse(
         failure === 'too-large' && pageOverflowIsRetryable
           ? 'page-too-large'
           : 'unavailable',
+        failure === 'stream-failed' ? 'transport' : undefined,
       ),
       onBytes: (bytes) => {
         context.providerResponseBodyBytes += bytes;
@@ -158,19 +161,6 @@ async function readBoundedJsonResponse(
     if (error instanceof ProviderFailure) throw error;
     throw new ProviderFailure('unavailable');
   }
-}
-
-function isTransientRpcError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const record = error as Record<string, unknown>;
-  if (typeof record.code === 'number' && (record.code === 408 || record.code === 429 || record.code === -32005 || record.code === -32603)) return true;
-  const message = typeof record.message === 'string' ? record.message.toLowerCase() : '';
-  return /timeout|timed out|rate limit|temporar|overload|internal/.test(message);
-}
-
-function isAssetBatchNotFoundRpcError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  return (error as Record<string, unknown>).code === -32004;
 }
 
 function retryDelayMs(dependencies: Pick<WorkerDependencies, 'randomUint32'>, response?: Response): number {
@@ -217,8 +207,14 @@ export async function heliusRpc<T>(
     }
     return false;
   };
+  let backoffMs = 0;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (signal.aborted) throw signal.reason;
+    if (backoffMs > 0) {
+      await context.dependencies.sleep(backoffMs, signal);
+      backoffMs = 0;
+      signal.throwIfAborted();
+    }
     for (;;) {
       const cooldown = (context.rateLimitUntil ?? 0) - performance.now();
       if (cooldown <= 0) break;
@@ -260,12 +256,11 @@ export async function heliusRpc<T>(
         }
         const retryable = TRANSIENT_HTTP_STATUSES.has(response.status);
         const failure = new ProviderFailure(
-          response.status === 408 || response.status === 504 ? 'timeout' : 'unavailable',
+          response.status === 408 || response.status === 504 ? 'timeout' : 'unavailable', 'http',
         );
         await cancelResponseBody(response);
         if (!retryable || attempt + 1 >= maxAttempts) throw failure;
-        if (signal.aborted) throw signal.reason;
-        await context.dependencies.sleep(retryDelayMs(context.dependencies, response), attemptScope.signal);
+        backoffMs = retryDelayMs(context.dependencies, response);
         continue;
       }
       const successfulResponse = response;
@@ -282,28 +277,23 @@ export async function heliusRpc<T>(
         );
       });
       if (attemptScope.signal.aborted) throw attemptScope.signal.reason;
-      if (!payload || typeof payload !== 'object') throw new ProviderFailure('unavailable');
       stage = 'rpc';
-      const rpc = payload as { jsonrpc?: unknown; id?: unknown; result?: unknown; error?: unknown };
-      if (rpc.jsonrpc !== '2.0' || rpc.id !== requestId) throw new ProviderFailure('unavailable');
-      if (rpc.error) {
-        if (typeof rpc.error === 'object' && rpc.error !== null && 'code' in rpc.error &&
-          typeof rpc.error.code === 'number' && Number.isSafeInteger(rpc.error.code)) rpcCode = rpc.error.code;
-        if (rpcCode === 429) {
-          if (rateLimited(attempt, successfulResponse)) continue;
-          throw new ProviderFailure('rate-limit');
-        }
-        if (options.assetBatchNotFoundIsRecoverable && isAssetBatchNotFoundRpcError(rpc.error)) {
-          throw new ProviderFailure('asset-not-found');
-        }
-        if (attempt + 1 < maxAttempts && isTransientRpcError(rpc.error)) {
-          await context.dependencies.sleep(retryDelayMs(context.dependencies), attemptScope.signal);
-          continue;
-        }
+      if (isRecord(payload) && payload.jsonrpc === '2.0' && payload.id === requestId &&
+        Object.hasOwn(payload, 'result') && !Object.hasOwn(payload, 'error')) return payload.result as T;
+      if (!isExactShopRpcResponse(payload, requestId) || !payload.error || !Number.isSafeInteger(payload.error.code)) {
         throw new ProviderFailure('unavailable');
       }
-      if (!Object.hasOwn(rpc, 'result')) throw new ProviderFailure('unavailable');
-      return rpc.result as T;
+      rpcCode = payload.error.code;
+      if (rpcCode === 429) {
+        if (rateLimited(attempt, successfulResponse)) continue;
+        throw new ProviderFailure('rate-limit');
+      }
+      if (options.assetBatchNotFoundIsRecoverable && rpcCode === -32004) throw new ProviderFailure('asset-not-found');
+      if (attempt + 1 < maxAttempts && isTransientShopRpcError(payload.error)) {
+        backoffMs = retryDelayMs(context.dependencies);
+        continue;
+      }
+      throw new ProviderFailure('unavailable', 'rpc');
     } catch (error) {
       if (signal.aborted && error === signal.reason) throw error;
       if (!signal.aborted) context.metrics.inventoryProviderFailure = {
@@ -318,10 +308,10 @@ export async function heliusRpc<T>(
         throw new ProviderFailure('timeout');
       }
       if (attempt + 1 < maxAttempts) {
-        await context.dependencies.sleep(retryDelayMs(context.dependencies), attemptScope.signal);
+        backoffMs = retryDelayMs(context.dependencies);
         continue;
       }
-      throw new ProviderFailure('unavailable');
+      throw new ProviderFailure('unavailable', 'transport');
     } finally {
       attemptScope.dispose();
       context.metrics.providerDurationMs += Math.max(0, performance.now() - startedAt);

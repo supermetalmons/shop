@@ -675,7 +675,7 @@ export async function processStripeCheckoutFulfillmentJob(
   const fulfillment = isDmxStripeDropId(job.dropId) ? await processDmxStripeCheckoutFulfillment({
     commerce, dropId: job.dropId, sessionId: job.sessionId, signal, apiKeys: stripeKeys(env),
     encryptAddress: lazyAddressEncryptor(env.ADDRESS_DECRYPTION_SECRET),
-    requestAllocation: (input) => requestDmxStripeAllocation(env, input),
+    requestAllocation: (input) => requestDmxStripeAllocation(env, input, job),
     isAlreadyExistsError: (error) => error instanceof CommerceWriteConflict && error.code === 'already-exists',
     summarizeError: summary,
     treatRetryableFailureAsTerminal: options.treatRetryableFailureAsTerminal,

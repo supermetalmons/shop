@@ -1,6 +1,7 @@
 import { normalizeStripeCheckoutIdentity } from '../../../../../shared/checkoutIdentity.js';
 import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, dmxStripeChainIdForDropId, dmxStripeNetwork, parseDmxStripeAllocation,
-  type DmxStripeIdentity, type DmxStripeAllocationResult } from '../../../../../shared/ethereum/dmxStripe.js';
+  type DmxStripeIdentity } from '../../../../../shared/ethereum/dmxStripe.js';
+import { dmxAllocationOrderId, type DmxStripeAllocationResult } from '../dmxStripeAllocation.js';
 import { STRIPE_CHECKOUT_BINDER_SHIPPING_COUNTRIES } from '../../../../../shared/stripeCheckoutSession.js';
 import { validateDmxStripeSessionIdentity } from '../../../../../shared/stripeWebhook.js';
 import { commerceKeys } from '../commerceRepository.js';
@@ -84,9 +85,10 @@ export async function processDmxStripeCheckoutFulfillment(args: {
         if (error instanceof StripeCheckoutFulfillmentError) throw error;
         throw new StripeCheckoutFulfillmentError('failed-precondition', error instanceof Error ? error.message : 'Invalid shipping address.');
       }
+      const input = { ...checkout.dmx, sessionId: args.sessionId, quantity: checkout.quantity };
       let allocation: DmxStripeAllocationResult;
       try {
-        allocation = await args.requestAllocation({ ...checkout.dmx, sessionId: args.sessionId, quantity: checkout.quantity });
+        allocation = await args.requestAllocation(input);
       } catch {
         throw new StripeCheckoutFulfillmentError('unavailable', 'The paid allocation is still being reconciled.');
       }
@@ -97,12 +99,13 @@ export async function processDmxStripeCheckoutFulfillment(args: {
         if (!await markDmxStripeAllocationAttention(args.commerce, checkoutKey, processingAttemptId, allocation.reason)) {
           throw new StaleStripeCheckoutProcessingAttemptError();
         }
-        throw new StripeCheckoutFulfillmentPendingError();
       }
-      if (allocation.status === 'pending') throw new StripeCheckoutFulfillmentPendingError();
+      if (allocation.status === 'pending' || allocation.status === 'attention') {
+        throw new StripeCheckoutFulfillmentPendingError(allocation.fulfillmentScheduled === true);
+      }
       if (allocation.status === 'failed') throw new StripeCheckoutFulfillmentError('failed-precondition', allocation.reason);
       const dmx = parseDmxStripeAllocation({ ...checkout.dmx, ...allocation });
-      if (!dmx || dmx.cardIds.length !== checkout.quantity) {
+      if (!dmx || dmx.cardIds.length !== checkout.quantity || dmx.orderId !== dmxAllocationOrderId(input)) {
         throw new StripeCheckoutFulfillmentError('unavailable', 'The paid allocation proof needs reconciliation.');
       }
       const result = await createOrGetStripeOffchainDeliveryOrder({

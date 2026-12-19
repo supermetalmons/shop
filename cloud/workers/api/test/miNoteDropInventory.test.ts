@@ -60,11 +60,11 @@ function provider(failDevnet = false): ProviderFetch {
     if (failDevnet && new URL(String(input)).hostname === 'devnet.helius-rpc.com') return new Response('', { status: 503 });
     if (body.method === 'getAssetBatch') return Response.json({ jsonrpc: '2.0', id: body.id, result: ordinary });
     assert.equal(body.method, 'searchAssets');
-    const collection = body.params.grouping?.[1];
-    const items = body.params.cursor ? [] : collection === drop.collectionMint ? [preserved, ...ordinary]
-      : collection === DEPLOYMENT_DROPS.card_nft_2.collectionMint ? [mainnet] : [];
+    const devnet = new URL(String(input)).hostname === 'devnet.helius-rpc.com';
+    const items = body.params.cursor ? [] : (devnet ? [preserved, ...ordinary] : [mainnet])
+      .filter(asset => !body.params.grouping || asset.grouping[0].group_value === body.params.grouping[1]);
     return Response.json({ jsonrpc: '2.0', id: body.id, result: {
-      limit: body.params.limit, items, ...(items.length ? { cursor: collection } : {}),
+      limit: body.params.limit, items, ...(items.length ? { cursor: 'next' } : {}),
     } });
   };
 }

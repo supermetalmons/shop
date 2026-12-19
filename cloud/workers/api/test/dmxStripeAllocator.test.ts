@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { DMX_CLAIM_FENCE, DMX_CLAIM_FENCE_IDS } from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
+import { DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_DROP_ID } from '../../../../shared/ethereum/dmxStripe.ts';
+import { createStripeCheckoutFulfillmentJobV1, isExactStripeCheckoutFulfillmentJobV1,
+  type StripeCheckoutFulfillmentJobV1 } from '../../../../shared/stripeCheckoutFulfillmentJob.ts';
 import { dmxAllocationOrderId, type DmxStripeAllocationInput, type DmxStripeAllocationProof } from '../src/dmxStripeAllocation.ts';
 import { DmxStripeAllocationStore, type DmxAllocationSql, type DmxAllocationJob } from '../src/dmxStripeAllocationStore.ts';
 import { DmxStripeAllocator, type DmxAllocationChain, type DmxAllocationInspection } from '../src/dmxStripeAllocator.ts';
@@ -30,7 +33,8 @@ function fixture(t: TestContext) {
     try { const value = fn(); db.exec('COMMIT'); return value; }
     catch (error) { db.exec('ROLLBACK'); throw error; }
   };
-  const store = new DmxStripeAllocationStore(sql, atomic);
+  const reopenStore = () => new DmxStripeAllocationStore(sql, atomic);
+  const store = reopenStore();
   let now = 2_000_000_000_000;
   let nonce = '0';
   let broadcastFailure = false;
@@ -64,9 +68,10 @@ function fixture(t: TestContext) {
       activated.push(job);
     },
   };
-  const reopen = () => new DmxStripeAllocator(store, chain, async at => { alarms.push(at); }, () => now, () => {});
+  const reopen = (queue?: ConstructorParameters<typeof DmxStripeAllocator>[5]) =>
+    new DmxStripeAllocator(reopenStore(), chain, async at => { alarms.push(at); }, () => now, () => {}, queue);
   return { store, chain, signed, broadcasts, activated, alarms, receipts, reopen, allocator: reopen(), db,
-    reopenStore: () => new DmxStripeAllocationStore(sql, atomic),
+    reopenStore, now: () => now,
     advance: (ms = 15_000) => { now += ms; },
     setNonce: (value: string) => { nonce = value; },
     failBroadcast: (value: boolean) => { broadcastFailure = value; },
@@ -75,6 +80,196 @@ function fixture(t: TestContext) {
     recover: (value: DmxAllocationInspection | null) => { recovered = value; },
   };
 }
+
+function queuedFixture(t: TestContext) {
+  const f = fixture(t);
+  const request = input();
+  const job = createStripeCheckoutFulfillmentJobV1({ dropId: DMX_STRIPE_DROP_ID, sessionId: request.sessionId,
+    stripeEventId: 'evt_dmx_paid', stripeEventType: 'checkout.session.async_payment_succeeded', enqueuedAtMs: f.now() - 1 });
+  const sent: StripeCheckoutFulfillmentJobV1[] = [];
+  const queue = {
+    async sendBatch(messages: { body: StripeCheckoutFulfillmentJobV1 }[]) {
+      for (const { body } of messages) {
+        assert.ok(isExactStripeCheckoutFulfillmentJobV1(body));
+        assert.deepEqual(body, { ...job, enqueuedAtMs: f.now() });
+        sent.push(body);
+      }
+    },
+  };
+  return { ...f, request, job, orderId: dmxAllocationOrderId(request), sent, queue,
+    allocator: f.reopen(queue), reopen: () => f.reopen(queue) };
+}
+
+test('queued allocation rejects malformed or mismatched fulfillment jobs before admission', async t => {
+  const f = queuedFixture(t);
+  for (const job of [
+    { ...f.job, unexpected: true }, { ...f.job, enqueuedAtMs: 0 },
+    { ...f.job, sessionId: input(2).sessionId }, { ...f.job, dropId: DMX_MAINNET_STRIPE_DROP_ID },
+  ]) {
+    await assert.rejects(f.allocator.allocate(f.request, job));
+    assert.equal(f.store.get(f.orderId), null);
+  }
+  assert.deepEqual(f.alarms, []);
+  assert.deepEqual(f.signed, []);
+  assert.deepEqual(f.sent, []);
+});
+
+test('admission rolls back if the fulfillment job cannot be stored and only confirms after scheduling', async t => {
+  const f = queuedFixture(t);
+  f.db.exec(`CREATE TRIGGER reject_job BEFORE INSERT ON allocation_fulfillment
+    BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END`);
+  await assert.rejects(f.allocator.allocate(f.request, f.job), /outbox unavailable/);
+  assert.equal(f.store.get(f.orderId), null);
+  assert.deepEqual(f.alarms, []);
+  f.db.exec('DROP TRIGGER reject_job');
+  const unavailable = new DmxStripeAllocator(f.store, f.chain, async () => { throw new Error('alarm unavailable'); },
+    f.now, undefined, f.queue);
+  await assert.rejects(unavailable.allocate(f.request, f.job), /alarm unavailable/);
+  assert.equal(f.store.hasWork(), true);
+  const retry = f.reopen();
+  assert.deepEqual(await retry.allocate(f.request, { ...f.job, stripeEventId: 'evt_redelivered' }),
+    { status: 'pending', fulfillmentScheduled: true });
+  assert.equal(f.alarms[0], f.now());
+  f.recover({ status: 'allocated', proof: proof(f.store.get(f.orderId)!) });
+  await retry.tick();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0].stripeEventId, f.job.stripeEventId);
+  assert.equal(f.signed.length, 0);
+});
+
+test('queued allocation defers chain work and wakes fulfillment once after activation across restarts', async t => {
+  const f = queuedFixture(t);
+  const recover = t.mock.method(f.chain, 'recover');
+  const pending = { status: 'pending', fulfillmentScheduled: true };
+  assert.deepEqual(await f.allocator.allocate(f.request, f.job), pending);
+  assert.equal(f.alarms[0], f.now());
+  assert.equal(f.store.get(f.orderId)?.state, 'pending');
+  assert.equal(recover.mock.callCount(), 0);
+  assert.equal(f.signed.length, 0);
+  const resumed = f.reopen();
+  assert.deepEqual(await resumed.allocate(f.request, f.job), pending);
+  await resumed.tick();
+  assert.equal(f.signed.length, 1);
+  assert.equal(f.broadcasts.length, 1);
+  f.receipts.set(f.orderId, { status: 'pending', included: true });
+  f.advance();
+  await resumed.tick();
+  assert.deepEqual(f.sent, []);
+  const result = proof(f.store.get(f.orderId)!);
+  f.receipts.set(f.orderId, { status: 'allocated', proof: result });
+  f.advance();
+  await Promise.all([resumed.tick(), resumed.tick()]);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.activated.length, 1);
+  const alarms = f.alarms.length;
+  const restarted = f.reopen();
+  assert.deepEqual(await restarted.allocate(f.request, f.job), { status: 'ready', ...result });
+  assert.equal(f.alarms.length, alarms);
+  await restarted.tick();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.signed.length, 1);
+  assert.equal(f.activated.length, 1);
+});
+
+test('a failed outbox send survives restart after all allocation work is terminal', async t => {
+  const f = queuedFixture(t);
+  const reason = 'Sold out.';
+  f.failPrepare(new EthereumApiError('failed-precondition', reason));
+  await f.allocator.allocate(f.request, f.job);
+  const send = t.mock.method(f.queue, 'sendBatch');
+  const failure = new Error('Queue unavailable');
+  send.mock.mockImplementationOnce(async () => { throw failure; });
+  f.alarms.length = 0;
+  await assert.rejects(f.allocator.tick(), error => error === failure);
+  assert.equal(f.store.get(f.orderId)?.state, 'failed');
+  assert.deepEqual(f.store.unresolved(), []);
+  assert.equal(f.reopenStore().hasWork(), true);
+  assert.deepEqual(f.sent, []);
+  assert.ok(f.alarms.length > 0);
+  f.advance(f.alarms.at(-1)! - f.now());
+  const resumed = f.reopen();
+  await resumed.tick();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.reopenStore().hasWork(), false);
+  const alarms = f.alarms.length;
+  assert.deepEqual(await resumed.allocate(f.request, f.job), { status: 'failed', reason });
+  assert.equal(f.alarms.length, alarms);
+  await f.reopen().tick();
+  assert.equal(send.mock.callCount(), 2);
+  assert.equal(f.signed.length, 0);
+  assert.equal(f.activated.length, 0);
+});
+
+test('losing the outbox acknowledgement can replay the message without repeating activation', async t => {
+  const f = queuedFixture(t);
+  await f.allocator.allocate(f.request, f.job);
+  await f.allocator.tick();
+  const result = proof(f.store.get(f.orderId)!);
+  f.receipts.set(f.orderId, { status: 'allocated', proof: result });
+  f.db.exec(`CREATE TRIGGER reject_ack BEFORE DELETE ON allocation_fulfillment
+    BEGIN SELECT RAISE(ABORT, 'acknowledgement failed'); END`);
+  f.advance();
+  await assert.rejects(f.allocator.tick(), /acknowledgement failed/);
+  assert.equal(f.sent.length, 1);
+  f.db.exec('DROP TRIGGER reject_ack');
+  f.advance();
+  const resumed = f.reopen();
+  await resumed.tick();
+  assert.equal(f.sent.length, 2);
+  for (const job of f.sent) {
+    assert.deepEqual(await resumed.allocate(f.request, job), { status: 'ready', ...result });
+  }
+  assert.equal(f.store.hasWork(), false);
+  assert.equal(f.signed.length, 1);
+  assert.equal(f.activated.length, 1);
+});
+
+test('allocation attention wakes fulfillment once and a later repair wakes it again without another purchase', async t => {
+  const f = queuedFixture(t);
+  await f.allocator.allocate(f.request, f.job);
+  await f.allocator.tick();
+  const result = proof(f.store.get(f.orderId)!);
+  f.receipts.set(f.orderId, { status: 'allocated', proof: result });
+  const activate = f.chain.activate;
+  f.chain.activate = async () => { throw new EthereumApiError('failed-precondition', 'Repair credentials.'); };
+  f.advance();
+  await f.allocator.tick();
+  assert.equal(f.sent.length, 1);
+  const resumed = f.reopen();
+  const attention = await resumed.allocate(f.request, f.sent[0]);
+  assert.equal(attention.status, 'attention');
+  assert.equal(attention.fulfillmentScheduled, true);
+  f.advance();
+  await resumed.tick();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.store.get(f.orderId)?.needsAttention, true);
+  f.chain.activate = activate;
+  f.advance();
+  await f.reopen().tick();
+  assert.equal(f.sent.length, 2);
+  assert.deepEqual(await resumed.allocate(f.request, f.sent[1]), { status: 'ready', ...result });
+  assert.equal(f.store.get(f.orderId)?.needsAttention, false);
+  assert.equal(f.activated.length, 1);
+  assert.equal(f.signed.length, 1);
+  assert.equal(f.broadcasts.length, 1);
+});
+
+test('a queued retry adopts a legacy pending allocation without changing its signed transaction', async t => {
+  const f = queuedFixture(t);
+  assert.deepEqual(await f.allocator.allocate(f.request), { status: 'pending' });
+  const original = f.store.get(f.orderId)!;
+  assert.ok(original.signed);
+  f.db.exec('DROP TABLE allocation_fulfillment');
+  const upgraded = f.reopen();
+  assert.deepEqual(await upgraded.allocate(f.request, f.job), { status: 'pending', fulfillmentScheduled: true });
+  assert.deepEqual(f.store.get(f.orderId)?.signed, original.signed);
+  f.receipts.set(f.orderId, { status: 'allocated', proof: proof(original) });
+  f.advance();
+  await upgraded.tick();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.signed.length, 1);
+  assert.equal(f.activated.length, 1);
+});
 
 test('repeated paid jobs sign once, stay pending before finality, then activate exactly their allocation', async t => {
   const f = fixture(t);

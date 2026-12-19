@@ -44,6 +44,7 @@ import type { fetchStripeCheckoutLineItems } from '../../cloud/workers/api/src/s
 import { buildStripeCheckoutDocument, buildStripeCheckoutSessionMetadata, createStripeCheckoutIdentity } from '../../shared/stripeCheckoutSession.ts';
 import { resolveStripeWebhookAction } from '../../shared/stripeWebhook.ts';
 import { dmxStripeNetwork, DMX_STRIPE_FULFILLMENT_MODE } from '../../shared/ethereum/dmxStripe.ts';
+import { dmxAllocationOrderId } from '../../shared/ethereum/dmxStripeAllocation.ts';
 import { checkCommerceReadiness } from '../../scripts/ops/checkCommerceReadiness.ts';
 import { DMX_REDEMPTION_AUDIT_QUERIES } from '../../scripts/shared/dmxRedemptionAudit.ts';
 
@@ -272,8 +273,8 @@ for (const chainId of [11155111, 1] as const) test(`full Commerce audit accepts 
       summarizeError: error => error instanceof Error ? { name: error.name, message: error.message } : String(error),
       fetchSession: async () => ({ session: sessions.get(sessionId)!, stripe: {} as Stripe }),
       fetchLineItems: async () => ({ data: [{ quantity: 2, currency: 'usd', price: { unit_amount: unitAmountCents } }], has_more: false } as Awaited<ReturnType<typeof fetchStripeCheckoutLineItems>>),
-      requestAllocation: async () => suffix === 'failed' ? { status: 'failed', reason: 'Allocation sold out.' }
-        : { status: 'ready', cardIds: [17, 23], orderId: `0x${'66'.repeat(32)}`, transactionHash: `0x${'77'.repeat(32)}`,
+      requestAllocation: async input => suffix === 'failed' ? { status: 'failed', reason: 'Allocation sold out.' }
+        : { status: 'ready', cardIds: [17, 23], orderId: dmxAllocationOrderId(input), transactionHash: `0x${'77'.repeat(32)}`,
           blockNumber: 50, blockHash: `0x${'88'.repeat(32)}` },
     });
     assert.equal(result.status, suffix === 'failed' ? 'failed' : 'fulfilled');

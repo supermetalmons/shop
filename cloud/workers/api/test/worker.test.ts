@@ -914,6 +914,14 @@ function unknownAsset(id: string, collection: string) {
   };
 }
 
+function fullWalletPage(body: { id: string; params: { limit: number } }, first?: unknown) {
+  return rpcResult(body.id, {
+    limit: body.params.limit, cursor: 'wallet-next',
+    items: Array.from({ length: body.params.limit }, (_, index) =>
+      index === 0 && first ? first : unknownAsset(`wallet-unrelated-${index}`, OWNER)),
+  });
+}
+
 function assetId(label: string): string {
   try {
     if (bs58.decode(label).length === 32) return label;
@@ -3129,6 +3137,7 @@ test('inventory paginates sequentially, compacts pages, and never exceeds three 
     await new Promise((resolve) => setTimeout(resolve, 2));
     concurrent -= 1;
     const collection = body.params?.grouping?.[1];
+    if (!collection) return fullWalletPage(body);
     const cursor = body.params?.cursor;
     if (collection === CARD_COLLECTION && cursor === undefined) {
       return rpcResult(body.id, {
@@ -3171,7 +3180,8 @@ test('serialized provider body reads do not consume queued attempt time', async 
   context.mock.timers.enable({ apis: ['setTimeout'] });
   let now = 0;
   context.mock.method(performance, 'now', () => now);
-  const expectedCalls = listShopInventoryCollectionScopes(true).length;
+  const scopes = listShopInventoryCollectionScopes(true);
+  const expectedCalls = scopes.length + new Set(scopes.map(scope => scope.solanaCluster)).size;
   const bodyReads = Array.from({ length: expectedCalls }, () => Promise.withResolvers<() => void>());
   let calls = 0;
   let reads = 0;
@@ -3181,7 +3191,7 @@ test('serialized provider body reads do not consume queued attempt time', async 
     assert.ok(calls <= expectedCalls, 'Queued body reads must not trigger a retry');
     const headersAt = now;
     const body = JSON.parse(String(init?.body));
-    const text = JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { items: [] } });
+    const text = await (body.params.grouping ? rpcCursorSearchResult(body, []) : fullWalletPage(body)).text();
     let pulled = false;
     return new Response(new ReadableStream<Uint8Array>({
       start(controller) {
@@ -3229,7 +3239,7 @@ test('inventory downsizes oversized cursor pages and keeps the smaller limit', a
     const providerFetch: ProviderFetch = async (_input, init) => {
       const body = JSON.parse(String(init?.body));
       const collection = body.params?.grouping?.[1];
-      if (collection !== CARD_COLLECTION) return rpcCursorSearchResult(body, []);
+      if (collection) return rpcCursorSearchResult(body, []);
       cardCalls.push({ cursor: body.params.cursor, limit: body.params.limit });
       if (body.params.limit > 64) {
         return new Response('{}', { headers: { 'Content-Length': String(2 * 1024 * 1024 + 1) } });
@@ -3277,7 +3287,7 @@ test('inventory enforces provider-call and serialized output budgets', async (co
       ...quietDependencies(async (_input, init) => {
         calls += 1;
         const body = JSON.parse(String(init?.body));
-        return rpcCursorSearchResult(body, []);
+        return body.params.grouping ? rpcCursorSearchResult(body, []) : fullWalletPage(body);
       }),
       inventoryMaxProviderCalls: 3,
     });
@@ -3291,7 +3301,7 @@ test('inventory enforces provider-call and serialized output budgets', async (co
     asset.content.links.image = '"'.repeat(500);
     const providerFetch: ProviderFetch = async (_input, init) => {
       const body = JSON.parse(String(init?.body));
-      return body.params?.grouping?.[1] === CARD_COLLECTION
+      return !body.params.grouping
         ? rpcCursorSearchResult(body, [asset])
         : rpcCursorSearchResult(body, []);
     };
@@ -3305,7 +3315,7 @@ test('inventory enforces provider-call and serialized output budgets', async (co
   await context.test('final response cap', async () => {
     const providerFetch: ProviderFetch = async (_input, init) => {
       const body = JSON.parse(String(init?.body));
-      return body.params?.grouping?.[1] === CARD_COLLECTION
+      return !body.params.grouping
         ? rpcCursorSearchResult(body, [cardAsset('response-cap-pack', 184)])
         : rpcCursorSearchResult(body, []);
     };
@@ -3326,8 +3336,8 @@ test('inventory enforces cumulative provider bytes and candidate limits', async 
       return Response.json({
         jsonrpc: '2.0',
         id: body.id,
-        result: { page: 1, limit: 1000, total: 0, items: [] },
-        padding: 'x'.repeat(400),
+        result: { limit: body.params.limit, cursor: 'more', items: [unknownAsset('bytes', OWNER)] },
+        padding: 'x'.repeat(128),
       });
     };
     const response = await handleRequest(request('/inventory'), env(), {
@@ -3341,11 +3351,12 @@ test('inventory enforces cumulative provider bytes and candidate limits', async 
 
   await context.test('candidate cap rejects the first page beyond the bound', async () => {
     const requestedCursors: Array<string | undefined> = [];
+    const walletCursors: Array<string | undefined> = [];
     const providerFetch: ProviderFetch = async (_input, init) => {
       const body = JSON.parse(String(init?.body));
       const collection = body.params?.grouping?.[1];
-      if (collection !== CARD_COLLECTION) return rpcCursorSearchResult(body, []);
-      requestedCursors.push(body.params.cursor);
+      if (collection && collection !== CARD_COLLECTION) return rpcCursorSearchResult(body, []);
+      (collection ? requestedCursors : walletCursors).push(body.params.cursor);
       if (body.params.cursor) {
         return rpcResult(body.id, {
           cursor: 'candidate-terminal',
@@ -3368,6 +3379,7 @@ test('inventory enforces cumulative provider bytes and candidate limits', async 
       inventoryMaxCandidates: 2,
     });
     assert.equal(response.status, 502);
+    assert.deepEqual(walletCursors, [undefined, 'candidate-page-2']);
     assert.deepEqual(requestedCursors, [undefined, 'candidate-page-2']);
   });
 });
@@ -3379,7 +3391,7 @@ test('inventory stops cursor pagination at the configured logical-page bound', a
     calls += 1;
     const body = JSON.parse(String(init?.body));
     const collection = body.params?.grouping?.[1];
-    if (collection !== CARD_COLLECTION) return rpcCursorSearchResult(body, []);
+    if (collection) return rpcCursorSearchResult(body, []);
     const cursor = body.params.cursor as string | undefined;
     requestedCursors.push(cursor);
     const page = cursor ? Number(cursor.slice('cursor-'.length)) : 0;
@@ -3401,35 +3413,280 @@ test('inventory stops cursor pagination at the configured logical-page bound', a
   assert.deepEqual(requestedCursors.slice(0, 2), [undefined, 'cursor-1']);
 });
 
-test('successful empty inventory scopes never scan the whole wallet', async () => {
-  const ungroupedClusters: string[] = [];
-  const groupedClusters: string[] = [];
-  const providerFetch: ProviderFetch = async (input, init) => {
-    const hostname = new URL(String(input)).hostname;
-    const body = JSON.parse(String(init?.body));
-    if (body.params?.grouping) {
-      groupedClusters.push(hostname);
+for (const includeDevnet of [false, true]) {
+  test(`empty inventory uses two searches with includeDevnet=${includeDevnet}`, async () => {
+    const searches: string[] = [];
+    const providerFetch: ProviderFetch = async (input, init) => {
+      const { hostname } = new URL(String(input));
+      const body = JSON.parse(String(init?.body));
+      searches.push(hostname);
+      assert.equal(body.method, 'searchAssets');
+      assert.equal(body.params.ownerAddress, OWNER);
+      assert.equal(body.params.tokenType, 'nonFungible');
+      assert.equal(body.params.burnt, false);
+      assert.deepEqual(body.params.options, { showUnverifiedCollections: true });
+      assert.deepEqual(body.params.grouping, !includeDevnet && hostname === 'devnet.helius-rpc.com'
+        ? ['collection', getPreorderConfig('mi_note_cards_devnet')!.collection] : undefined);
       return rpcCursorSearchResult(body, []);
-    }
-    ungroupedClusters.push(hostname);
-    return rpcCursorSearchResult(
-      body,
-      Array.from({ length: 1000 }, (_, index) => unknownAsset(`unrelated-${index}`, OWNER)),
-    );
+    };
+    const response = await handleRequest(request('/inventory', { owner: OWNER, includeDevnet }), env(), quietDependencies(providerFetch));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true, items: [] });
+    assert.deepEqual(searches.sort(), ['devnet.helius-rpc.com', 'mainnet.helius-rpc.com']);
+  });
+}
+
+test('a small wallet uses one complete cursor chain and preserves collection order and filters', async () => {
+  const config = getPreorderConfig('mi_note_cards')!;
+  const preorder = { id: assetId('wallet-preorder'), interface: 'MplCoreAsset', burnt: false,
+    ownership: { owner: OWNER }, grouping: [{ group_key: 'collection', group_value: config.collection }],
+    content: { json_uri: preorderMetadataUri(config, 1) } };
+  const card = cardAsset('wallet-pack', 1);
+  const unrelated = { ...cardAsset('unrelated', 2), grouping: [{ group_key: 'collection', group_value: OWNER }] };
+  const calls: (string | undefined)[] = [];
+  const providerFetch: ProviderFetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    calls.push(body.params.cursor);
+    return rpcCursorSearchResult(body, body.params.grouping ? [] : [
+      preorder, unrelated, card, { ...cardAsset('burnt', 3), burnt: true },
+      { ...cardAsset('ambiguous', 4), grouping: [...card.grouping, ...unrelated.grouping] },
+      { ...preorder, id: assetId('other-owner'), ownership: { owner: CARD_COLLECTION } },
+    ]);
   };
-  const response = await handleRequest(
-    request('/inventory', { owner: OWNER, includeDevnet: true }),
-    env(),
-    quietDependencies(providerFetch),
-  );
+  const response = await handleRequest(request('/inventory'), env(), quietDependencies(providerFetch));
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { ok: true, items: [] });
-  assert.ok(groupedClusters.includes('mainnet.helius-rpc.com'));
-  assert.ok(groupedClusters.includes('devnet.helius-rpc.com'));
-  assert.deepEqual(ungroupedClusters, []);
+  assert.deepEqual(calls, [undefined, 'cursor-wallet', undefined]);
+  assert.deepEqual((await response.json() as { items: { id: string }[] }).items.map(item => item.id), [card.id, preorder.id]);
 });
 
-test('3,001 grouped raw assets are not recounted through empty-scope wallet fallback', async () => {
+test('an unavailable first wallet lookup falls back to collection searches once', async () => {
+  let probes = 0;
+  const grouped = new Set<string>();
+  const providerFetch: ProviderFetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    const collection = body.params.grouping?.[1];
+    if (!collection) {
+      probes++;
+      return new Response(null, { status: 503 });
+    }
+    grouped.add(collection);
+    return rpcCursorSearchResult(body, collection === CARD_COLLECTION ? [cardAsset('grouped', 1)] : []);
+  };
+  const response = await handleRequest(request('/inventory'), env(), quietDependencies(providerFetch));
+  assert.equal(response.status, 200);
+  assert.equal(probes, 2);
+  assert.deepEqual(grouped, new Set(listShopInventoryCollectionScopes().map(scope => scope.collectionMint)));
+  assert.deepEqual((await response.json() as { items: { id: string }[] }).items.map(item => item.id), [assetId('grouped')]);
+});
+
+test('transport backoff can outlast an attempt and still reach healthy collections', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let probes = 0;
+  const providerFetch: ProviderFetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (!body.params.grouping) {
+      probes++;
+      t.mock.timers.tick(45);
+      throw new Error('connection reset');
+    }
+    return rpcCursorSearchResult(body, body.params.grouping[1] === CARD_COLLECTION ? [cardAsset('fresh', 2)] : []);
+  };
+  const response = await handleRequest(request('/inventory'), env(), {
+    ...quietDependencies(providerFetch),
+    providerAttemptTimeoutMs: 50,
+    providerTimeoutMs: 2000,
+    sleep: async (delay, signal) => {
+      t.mock.timers.tick(delay);
+      signal.throwIfAborted();
+    },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(probes, 2);
+  assert.deepEqual((await response.json() as { items: { id: string }[] }).items.map(item => item.id), [assetId('fresh')]);
+});
+
+test('a failed wallet continuation discards partial results and searches the collections', async () => {
+  const requests: (string | undefined)[] = [];
+  const providerFetch: ProviderFetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (body.params.grouping) return rpcCursorSearchResult(body, body.params.grouping[1] === CARD_COLLECTION
+      ? [cardAsset('fresh', 2)] : []);
+    requests.push(body.params.cursor);
+    if (body.params.cursor) return new Response(null, { status: 503 });
+    return rpcCursorSearchResult(body, [cardAsset('partial', 1)]);
+  };
+  const response = await handleRequest(request('/inventory'), env(), quietDependencies(providerFetch));
+  assert.equal(response.status, 200);
+  assert.deepEqual(requests, [undefined, 'cursor-wallet', 'cursor-wallet']);
+  assert.deepEqual((await response.json() as { items: { id: string }[] }).items.map(item => item.id), [assetId('fresh')]);
+});
+
+for (const interruptedPage of ['first', 'continuation']) {
+  test(`a disconnected ${interruptedPage} wallet response falls back to complete collection results`, async () => {
+    const providerFetch: ProviderFetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (body.params.grouping) return rpcCursorSearchResult(body, body.params.grouping[1] === CARD_COLLECTION
+        ? [cardAsset('recovered', 2)] : []);
+      if (interruptedPage === 'continuation' && !body.params.cursor) return rpcCursorSearchResult(body, [cardAsset('partial', 1)]);
+      return new Response(new ReadableStream({
+        start(controller) { controller.error(new Error('connection reset')); },
+      }));
+    };
+    const response = await handleRequest(request('/inventory'), env(), quietDependencies(providerFetch));
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json() as { items: { id: string }[] }).items.map(item => item.id), [assetId('recovered')]);
+  });
+}
+
+test('malformed wallet continuations fail without starting collection lookups', async () => {
+  for (const failure of ['invalid-json', 'invalid-envelope', 'missing-cursor', 'repeated-cursor', 'invalid-id']) {
+    const requests: (string | undefined)[] = [];
+    const providerFetch: ProviderFetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      requests.push(body.params.cursor);
+      if (!body.params.cursor) return rpcCursorSearchResult(body, [cardAsset('partial', 1)]);
+      if (failure === 'invalid-json') return new Response('{"result":');
+      if (failure === 'invalid-envelope') return rpcResult('wrong-id', { items: [] });
+      if (failure === 'invalid-id') return rpcResult(body.id, { items: [{ id: 'bad' }], cursor: 'valid' });
+      return rpcResult(body.id, { items: [cardAsset('late', 2)],
+        ...(failure === 'repeated-cursor' && { cursor: body.params.cursor }) });
+    };
+    const response = await handleRequest(request('/inventory'), env(), quietDependencies(providerFetch));
+    assert.equal(response.status, 502);
+    assert.deepEqual(requests, [undefined, 'cursor-wallet']);
+  }
+});
+
+test('malformed RPC errors never trigger retries or alternative inventory searches', async () => {
+  for (const invalid of [
+    { error: 'invalid' }, { error: {} }, { error: { code: 429 } },
+    { error: { code: -32005, message: 123 } }, { error: { code: 1.5, message: 'timeout' } },
+    { error: { code: -32603, message: 'internal' }, result: { items: [] } },
+    { error: null, result: { items: [] } },
+  ]) {
+    const requests: (string | undefined)[] = [];
+    const providerFetch: ProviderFetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      requests.push(body.params.cursor);
+      if (!body.params.cursor) return rpcCursorSearchResult(body, [cardAsset('partial', 1)]);
+      return Response.json({ jsonrpc: '2.0', id: body.id, ...invalid }, { headers: { 'Retry-After': '0' } });
+    };
+    const response = await handleRequest(request('/inventory'), env(), quietDependencies(providerFetch));
+    assert.equal(response.status, 502);
+    assert.deepEqual(requests, [undefined, 'cursor-wallet']);
+  }
+});
+
+test('a full wallet page switches to collection searches without retaining partial results', async () => {
+  const probes: string[] = [];
+  const grouped: string[] = [];
+  const providerFetch: ProviderFetch = async (input, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (!body.params.grouping) {
+      probes.push(new URL(String(input)).hostname);
+      return fullWalletPage(body, cardAsset('outdated-probe-result', 1));
+    }
+    grouped.push(body.params.grouping[1]);
+    return rpcCursorSearchResult(body, []);
+  };
+  const response = await handleRequest(request('/inventory', { owner: OWNER, includeDevnet: true }), env(), quietDependencies(providerFetch));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, items: [] });
+  assert.deepEqual(probes.sort(), ['devnet.helius-rpc.com', 'mainnet.helius-rpc.com']);
+  assert.deepEqual(grouped.sort(), listShopInventoryCollectionScopes(true).map(scope => scope.collectionMint).sort());
+});
+
+test('resuming the wallet fills only failed collections and preserves empty grouped results', async () => {
+  const config = getPreorderConfig('mi_note_cards')!;
+  const current = { id: assetId('fallback-preorder'), interface: 'MplCoreAsset', burnt: false,
+    ownership: { owner: OWNER }, grouping: [{ group_key: 'collection', group_value: config.collection }],
+    content: { json_uri: preorderMetadataUri(config, 1) } };
+  const cursors: (string | undefined)[] = [];
+  const providerFetch: ProviderFetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (body.params.grouping) {
+      if (body.params.grouping[1] === config.collection) return new Response(null, { status: 503 });
+      return rpcCursorSearchResult(body, []);
+    }
+    cursors.push(body.params.cursor);
+    if (!body.params.cursor) return fullWalletPage(body, cardAsset('stale', 1));
+    if (body.params.cursor === 'wallet-next') return rpcResult(body.id, { items: [current], cursor: 'wallet-end' });
+    return rpcResult(body.id, { items: [] });
+  };
+  const response = await handleRequest(request('/inventory'), env(), quietDependencies(providerFetch));
+  assert.equal(response.status, 200);
+  assert.deepEqual(cursors, [undefined, 'wallet-next', 'wallet-end']);
+  assert.deepEqual((await response.json() as { items: { id: string }[] }).items.map(item => item.id), [current.id]);
+});
+
+test('unrelated assets in a discarded wallet probe leave the collection candidate budget intact', async () => {
+  let calls = 0;
+  const providerFetch: ProviderFetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (!body.params.grouping) {
+      calls++;
+      return fullWalletPage(body);
+    }
+    return rpcCursorSearchResult(body, body.params.grouping[1] === CARD_COLLECTION
+      ? [cardAsset('first', 1), cardAsset('second', 2)] : []);
+  };
+  const response = await handleRequest(request('/inventory'), env(), { ...quietDependencies(providerFetch), inventoryMaxCandidates: 2 });
+  assert.equal(response.status, 200);
+  assert.equal(calls, 1);
+  assert.deepEqual((await response.json() as { items: { id: string }[] }).items.map(item => item.id), [assetId('first'), assetId('second')]);
+});
+
+test('a completed devnet probe charges only shop collections against the shared candidate limit', async () => {
+  const cards = [cardAsset('mainnet-one', 1), cardAsset('mainnet-two', 2)];
+  const devnetCollection = getPreorderConfig('mi_note_cards_devnet')!.collection;
+  for (const collection of [OWNER, devnetCollection]) {
+    const providerFetch: ProviderFetch = async (input, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (new URL(String(input)).hostname === 'devnet.helius-rpc.com') {
+        return rpcCursorSearchResult(body, [unknownAsset('devnet-candidate', collection)]);
+      }
+      if (!body.params.grouping) return fullWalletPage(body);
+      return rpcCursorSearchResult(body, body.params.grouping[1] === CARD_COLLECTION ? cards : []);
+    };
+    const response = await handleRequest(request('/inventory', { owner: OWNER, includeDevnet: true }), env(),
+      { ...quietDependencies(providerFetch), inventoryMaxCandidates: cards.length });
+    assert.equal(response.status, collection === OWNER ? 200 : 502);
+    if (response.ok) {
+      assert.deepEqual((await response.json() as { items: { id: string }[] }).items.map(item => item.id), cards.map(card => card.id));
+    }
+  }
+});
+
+test('resumed devnet searches charge only candidates for failed collections across all pages', async () => {
+  const mainnet = [cardAsset('mainnet-first', 1), cardAsset('mainnet-second', 2)];
+  const config = getPreorderConfig('mi_note_cards_devnet')!;
+  const preorder = (index: number) => ({
+    id: assetId(`resumed-preorder-${index}`), interface: 'MplCoreAsset', burnt: false,
+    ownership: { owner: OWNER }, grouping: [{ group_key: 'collection', group_value: config.collection }],
+    content: { json_uri: preorderMetadataUri(config, index) },
+  });
+  const providerFetch: ProviderFetch = async (input, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (new URL(String(input)).hostname !== 'devnet.helius-rpc.com') return rpcCursorSearchResult(body, mainnet);
+    if (body.params.grouping) return body.params.grouping[1] === config.collection
+      ? new Response(null, { status: 503 }) : rpcCursorSearchResult(body, []);
+    if (!body.params.cursor) return fullWalletPage(body, preorder(1));
+    if (body.params.cursor === 'wallet-next') return rpcResult(body.id, { cursor: 'end',
+      items: [unknownAsset('unrelated', OWNER), unknownAsset('stale', DEPLOYMENT_DROPS.clear_cards_devnet_v3.collectionMint), preorder(2)] });
+    return rpcResult(body.id, { items: [] });
+  };
+  for (const limit of [4, 3]) {
+    const response = await handleRequest(request('/inventory', { owner: OWNER, includeDevnet: true }), env(),
+      { ...quietDependencies(providerFetch), inventoryMaxCandidates: limit });
+    assert.equal(response.status, limit === 4 ? 200 : 502);
+    if (response.ok) {
+      const { items } = await response.json() as { items: { id: string }[] };
+      assert.deepEqual(items.map(item => item.id).sort(), [...mainnet, preorder(1), preorder(2)].map(asset => asset.id).sort());
+    }
+  }
+});
+
+test('the candidate cap counts overlapping wallet and grouped assets once when the wallet resumes', async () => {
   const assets = Array.from(
     { length: 3_001 },
     (_, index) => unknownAsset(`large-grouped-${index}`, CARD_COLLECTION),
@@ -3438,6 +3695,7 @@ test('3,001 grouped raw assets are not recounted through empty-scope wallet fall
   const providerFetch: ProviderFetch = async (_input, init) => {
     const body = JSON.parse(String(init?.body));
     const collection = body.params?.grouping?.[1];
+    if (collection === DEPLOYMENT_DROPS.clear_cards.collectionMint) return new Response(null, { status: 503 });
     if (body.params?.grouping && collection !== CARD_COLLECTION) return rpcCursorSearchResult(body, []);
     if (!body.params?.grouping) ungroupedCalls += 1;
     const cursor = typeof body.params.cursor === 'string' ? body.params.cursor : '';
@@ -3450,13 +3708,13 @@ test('3,001 grouped raw assets are not recounted through empty-scope wallet fall
       items,
     });
   };
-  const response = await handleRequest(request('/inventory'), env(), quietDependencies(providerFetch));
+  const response = await handleRequest(request('/inventory'), env(), { ...quietDependencies(providerFetch), inventoryMaxCandidates: assets.length });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true, items: [] });
-  assert.equal(ungroupedCalls, 0);
+  assert.equal(ungroupedCalls, Math.ceil(assets.length / 250) + 1);
 });
 
-test('expected asset IDs recover partial index lag without scanning the whole wallet', async () => {
+test('expected asset IDs recover partial index lag after one complete wallet search', async () => {
   const indexedId = assetId('expected-indexed-pack');
   const recoveredId = assetId('expected-recovered-pack');
   const logs: Record<string, unknown>[] = [];
@@ -3474,11 +3732,8 @@ test('expected asset IDs recover partial index lag without scanning the whole wa
         { ...cardAsset(recoveredId, 185), ownership: { owner: OWNER } },
       ]);
     }
-    if (!body.params?.grouping) {
-      ungroupedCalls += 1;
-      return rpcCursorSearchResult(body, []);
-    }
-    return body.params.grouping[1] === CARD_COLLECTION
+    if (!body.params.grouping) ungroupedCalls += 1;
+    return !body.params.grouping
       ? rpcCursorSearchResult(body, [cardAsset(indexedId, 184)])
       : rpcCursorSearchResult(body, []);
   };
@@ -3495,7 +3750,7 @@ test('expected asset IDs recover partial index lag without scanning the whole wa
     [indexedId, recoveredId],
   );
   assert.equal(batchCalls, 1);
-  assert.equal(ungroupedCalls, 0);
+  assert.equal(ungroupedCalls, 2);
   assert.equal(logs[0]?.expectedAssetIds, 2);
   assert.equal(logs[0]?.expectedAssetResolved, 1);
   assert.equal(logs[0]?.expectedAssetRecoveryFailures, 0);
@@ -3742,7 +3997,7 @@ test('expected asset recovery is single-attempt, optional, and budget bounded', 
     assert.equal(logs[0]?.expectedAssetResolved, 0);
   });
 
-  await context.test('response capacity preserves the authoritative grouped result', async () => {
+  await context.test('response capacity preserves the authoritative wallet result', async () => {
     const indexedId = assetId('expected-budget-indexed');
     const providerFetch: ProviderFetch = async (_input, init) => {
       const body = JSON.parse(String(init?.body));
@@ -3751,7 +4006,7 @@ test('expected asset recovery is single-attempt, optional, and budget bounded', 
           { ...cardAsset(expectedId, 185), ownership: { owner: OWNER } },
         ]);
       }
-      return body.params.grouping[1] === CARD_COLLECTION
+      return !body.params.grouping
         ? rpcCursorSearchResult(body, [cardAsset(indexedId, 184)])
         : rpcCursorSearchResult(body, []);
     };
@@ -3789,18 +4044,19 @@ test('failed fallbacks and incomplete grouped pagination fail the whole refresh'
     const body = JSON.parse(String(init?.body));
     if (!body.params?.grouping) {
       malformedFallbackCalls += 1;
-      return rpcCursorSearchResult(body, []);
+      return fullWalletPage(body);
     }
     if (body.params.grouping[1] === CARD_COLLECTION) return rpcResult(body.id, { items: 'invalid' });
     return rpcCursorSearchResult(body, []);
   };
   const malformedResponse = await handleRequest(request('/inventory'), env(), quietDependencies(malformedFirstResult));
   assert.equal(malformedResponse.status, 502);
-  assert.equal(malformedFallbackCalls, 0);
+  assert.equal(malformedFallbackCalls, 1);
 
   const laterPageFailure: ProviderFetch = async (_input, init) => {
     const body = JSON.parse(String(init?.body));
     const collection = body.params?.grouping?.[1];
+    if (!collection) return fullWalletPage(body);
     if (collection !== CARD_COLLECTION) return rpcCursorSearchResult(body, [unknownAsset(`sentinel-${collection}`, collection)]);
     if (!body.params.cursor) {
       return rpcResult(body.id, {
@@ -3822,7 +4078,7 @@ test('inventory follows cursors while treating totals as advisory', async (conte
     const providerFetch: ProviderFetch = async (_input, init) => {
       const body = JSON.parse(String(init?.body));
       const collection = body.params?.grouping?.[1];
-      if (collection !== CARD_COLLECTION) return rpcCursorSearchResult(body, [unknownAsset(`sentinel-${collection}`, collection)]);
+      if (collection) return rpcCursorSearchResult(body, [unknownAsset(`sentinel-${collection}`, collection)]);
       requestedCursors.push(body.params.cursor);
       if (!body.params.cursor) {
         return rpcResult(body.id, {
@@ -3853,7 +4109,7 @@ test('inventory follows cursors while treating totals as advisory', async (conte
     const providerFetch: ProviderFetch = async (_input, init) => {
       const body = JSON.parse(String(init?.body));
       const collection = body.params?.grouping?.[1];
-      if (collection !== CARD_COLLECTION) return rpcCursorSearchResult(body, [unknownAsset(`sentinel-${collection}`, collection)]);
+      if (collection) return rpcCursorSearchResult(body, [unknownAsset(`sentinel-${collection}`, collection)]);
       return rpcResult(body.id, {
         limit: body.params.limit,
         items: [cardAsset('missing-total-pack', 184)],
@@ -3869,7 +4125,7 @@ test('inventory follows cursors while treating totals as advisory', async (conte
       const providerFetch: ProviderFetch = async (_input, init) => {
         const body = JSON.parse(String(init?.body));
         const collection = body.params?.grouping?.[1];
-        if (collection !== CARD_COLLECTION) return rpcCursorSearchResult(body, [unknownAsset(`sentinel-${collection}`, collection)]);
+        if (collection) return rpcCursorSearchResult(body, [unknownAsset(`sentinel-${collection}`, collection)]);
         if (!body.params.cursor) {
           return rpcResult(body.id, {
             cursor: 'scenario-page-2',
@@ -3922,6 +4178,12 @@ test('whole-wallet fallback cursor-paginates through more than 1,000 unrelated a
 });
 
 test('initial 408 and 504 failures use one required cluster fallback, but an overall deadline does not', async (context) => {
+  await context.test('timeouts on both search paths preserve the provider timeout response', async () => {
+    const response = await handleRequest(request('/inventory'), env(), quietDependencies(async () =>
+      new Response(null, { status: 504 })));
+    assert.equal(response.status, 504);
+    assert.deepEqual(await response.json(), { ok: false, error: 'provider-timeout' });
+  });
   for (const status of [408, 504]) {
     await context.test(`HTTP ${status}`, async () => {
       let groupedAttempts = 0;
@@ -3935,7 +4197,7 @@ test('initial 408 and 504 failures use one required cluster fallback, but an ove
         }
         if (!body.params?.grouping) {
           fallbackCalls += 1;
-          return rpcCursorSearchResult(body, [cardAsset(`fallback-${status}`, 184)]);
+          return body.params.cursor ? rpcCursorSearchResult(body, []) : fullWalletPage(body, cardAsset(`fallback-${status}`, 184));
         }
         return rpcCursorSearchResult(body, [unknownAsset(`sentinel-${collection}`, collection)]);
       };
@@ -3954,7 +4216,7 @@ test('initial 408 and 504 failures use one required cluster fallback, but an ove
       const collection = body.params?.grouping?.[1];
       if (!body.params?.grouping) {
         fallbackCalls += 1;
-        return rpcCursorSearchResult(body, []);
+        return fullWalletPage(body);
       }
       if (collection === CARD_COLLECTION) {
         return new Promise((_resolve, reject) => {
@@ -3968,7 +4230,7 @@ test('initial 408 and 504 failures use one required cluster fallback, but an ove
       providerTimeoutMs: 5,
     });
     assert.equal(response.status, 504);
-    assert.equal(fallbackCalls, 0);
+    assert.equal(fallbackCalls, 1);
   });
 });
 
@@ -3993,8 +4255,7 @@ test('transient provider errors retry once and provider deadlines return 504', a
     attempts += 1;
     const body = JSON.parse(String(init?.body));
     if (attempts === 1) return new Response('temporarily unavailable', { status: 503 });
-    const collection = body.params?.grouping?.[1];
-    return rpcCursorSearchResult(body, [unknownAsset(`sentinel-${collection}`, collection)]);
+    return rpcCursorSearchResult(body, []);
   };
   const retried = await handleRequest(request('/inventory'), env(), {
     ...quietDependencies(retrying),
@@ -4004,7 +4265,7 @@ test('transient provider errors retry once and provider deadlines return 504', a
     },
   });
   assert.equal(retried.status, 200);
-  assert.ok(attempts > listShopInventoryCollectionScopes(false).length);
+  assert.equal(attempts, 3);
   assert.deepEqual(retryDelays, [117]);
 
   const hanging: ProviderFetch = async (_input, init) => new Promise((_resolve, reject) => {
@@ -4028,6 +4289,7 @@ test('fresh attempt budgets allow multi-wave inventory work beyond one attempt w
     await new Promise((resolve) => setTimeout(resolve, 4));
     const body = JSON.parse(String(init?.body));
     const collection = body.params?.grouping?.[1];
+    if (!collection) return fullWalletPage(body);
     return rpcCursorSearchResult(body, [unknownAsset(`fresh-${collection}`, collection)]);
   };
   let completed = false;
@@ -4581,7 +4843,7 @@ test('devnet failures preserve public mainnet inventory and surface when devnet 
         failedCalls += 1;
         return new Response('', { status: 503 });
       }
-      return rpcCursorSearchResult(body, body.params?.grouping?.[1] === CARD_COLLECTION
+      return rpcCursorSearchResult(body, !body.params.grouping
         ? [cardAsset('mainnet-during-devnet-outage', 1)] : []);
     };
     const response = await handleRequest(request('/inventory', { owner: OWNER, includeDevnet }), env(), quietDependencies(providerFetch));
@@ -4609,7 +4871,7 @@ test('stalled devnet preorder requests are bounded without losing completed main
           }, { once: true });
         });
       }
-      return rpcCursorSearchResult(body, body.params?.grouping?.[1] === CARD_COLLECTION
+      return rpcCursorSearchResult(body, !body.params.grouping
         ? [cardAsset('mainnet-during-devnet-stall', 1)] : []);
     };
     const response = await handleRequest(request('/inventory'), env(), {
@@ -4634,7 +4896,7 @@ test('ordinary devnet drop failures remain fatal when devnet inventory is explic
       (!body.params?.grouping || body.params.grouping[1] === ordinary.collectionMint)) {
       return new Response('', { status: 503 });
     }
-    return rpcCursorSearchResult(body, body.params?.grouping?.[1] === CARD_COLLECTION
+    return rpcCursorSearchResult(body, !body.params.grouping
       ? [cardAsset('mainnet-with-required-devnet', 1)] : []);
   };
   const response = await handleRequest(request('/inventory', { owner: OWNER, includeDevnet: true }), env(), quietDependencies(providerFetch));
@@ -4667,7 +4929,7 @@ test('client cancellation still aborts the optional devnet inventory stage', asy
 
 test('devnet preorder resource limits preserve required inventory', async () => {
   const preorder = getPreorderConfig('mi_note_cards_devnet')!;
-  const requiredScopeCount = listShopInventoryCollectionScopes(false).length - 1;
+  const requiredSearchPages = 2;
   let preorderCalls = 0;
   const providerFetch: ProviderFetch = async (input, init) => {
     const body = JSON.parse(String(init?.body));
@@ -4683,13 +4945,13 @@ test('devnet preorder resource limits preserve required inventory', async () => 
         })),
       });
     }
-    return rpcCursorSearchResult(body, body.params?.grouping?.[1] === CARD_COLLECTION
+    return rpcCursorSearchResult(body, !body.params.grouping
       ? [cardAsset('mainnet-with-preorder-limits', 1)] : []);
   };
   for (const limits of [
     { inventoryMaxCandidates: 1 },
-    { inventoryMaxCursorPages: requiredScopeCount + 1 },
-    { inventoryMaxProviderCalls: requiredScopeCount + 1 },
+    { inventoryMaxCursorPages: requiredSearchPages },
+    { inventoryMaxProviderCalls: requiredSearchPages },
   ]) {
     const response = await handleRequest(request('/inventory'), env(), { ...quietDependencies(providerFetch), ...limits });
     assert.equal(response.status, 200);
@@ -4701,11 +4963,11 @@ test('devnet preorder resource limits preserve required inventory', async () => 
 
 test('preorder queries use independent budgets and cannot overflow the final inventory response', async () => {
   const preorder = getPreorderConfig('mi_note_cards_devnet')!;
-  const requiredScopeCount = listShopInventoryCollectionScopes(false).length - 1;
+  const requiredSearchPages = 2;
   const providerFetch: ProviderFetch = async (_input, init) => {
     const body = JSON.parse(String(init?.body));
     const collection = body.params?.grouping?.[1];
-    const items = collection === CARD_COLLECTION ? [cardAsset('budget-mainnet', 1)] : collection === preorder.collection ? [{
+    const items = !collection ? [cardAsset('budget-mainnet', 1)] : collection === preorder.collection ? [{
       id: assetId('budget-preorder'), interface: 'MplCoreAsset', burnt: false, ownership: { owner: OWNER },
       grouping: [{ group_key: 'collection', group_value: preorder.collection }],
       content: { json_uri: preorderMetadataUri(preorder, 1) },
@@ -4714,8 +4976,8 @@ test('preorder queries use independent budgets and cannot overflow the final inv
   };
   const dependencies = {
     ...quietDependencies(providerFetch),
-    inventoryMaxCursorPages: requiredScopeCount + 1,
-    inventoryMaxProviderCalls: requiredScopeCount + 1,
+    inventoryMaxCursorPages: requiredSearchPages,
+    inventoryMaxProviderCalls: requiredSearchPages,
   };
   const response = await handleRequest(request('/inventory'), env(), dependencies);
   assert.equal(response.status, 200);
@@ -4783,7 +5045,7 @@ test('preorder indexing recovery failure preserves successfully fetched inventor
   });
   const providerFetch: ProviderFetch = async (_input, init) => {
     const body = JSON.parse(String(init?.body));
-    return rpcCursorSearchResult(body, body.params?.grouping?.[1] === CARD_COLLECTION ? [cardAsset('mainnet-kept', 1)] : []);
+    return rpcCursorSearchResult(body, !body.params.grouping ? [cardAsset('mainnet-kept', 1)] : []);
   };
   const response = await handleRequest(request('/inventory'), env({ commerceDb }), quietDependencies(providerFetch));
   assert.equal(response.status, 200);
@@ -4835,7 +5097,7 @@ test('preorder recovery shares recent history across address batches and starts 
         value: selected.map(asset => preorderInventoryAccount(config.preorderId, asset.id)),
       });
     }
-    return rpcCursorSearchResult(body, body.params?.grouping?.[1] === config.collection ? assets.map(asset => ({
+    return rpcCursorSearchResult(body, !body.params.grouping ? assets.map(asset => ({
       id: asset.address, interface: 'MplCoreAsset', burnt: false, ownership: { owner: OWNER },
       grouping: [{ group_key: 'collection', group_value: config.collection }],
       content: { json_uri: preorderMetadataUri(config, asset.id) },
@@ -4879,7 +5141,7 @@ test('completed preorder inventory survives failed or timed-out indexing recover
         const body = JSON.parse(String(init?.body));
         const collection = body.params?.grouping?.[1];
         return rpcCursorSearchResult(body, collection === preorder.collection ? [source]
-          : collection === CARD_COLLECTION ? [cardAsset('mainnet-kept-after-recovery', 1)] : []);
+          : !collection ? [cardAsset('mainnet-kept-after-recovery', 1)] : []);
       };
       const response = await handleRequest(request('/inventory'), env({ commerceDb }), {
         ...quietDependencies(providerFetch),
@@ -4911,7 +5173,7 @@ test('incomplete preorder pagination is discarded when a later page fails', asyn
     const collection = body.params?.grouping?.[1];
     if (collection === preorder.collection && body.params.cursor) return new Response('', { status: 503 });
     return rpcCursorSearchResult(body, collection === preorder.collection ? [source]
-      : collection === CARD_COLLECTION ? [cardAsset('mainnet-kept-after-incomplete-preorder', 1)] : []);
+      : !collection ? [cardAsset('mainnet-kept-after-incomplete-preorder', 1)] : []);
   };
   const response = await handleRequest(request('/inventory'), env({ commerceDb }), quietDependencies(providerFetch));
   assert.equal(recoveryStarted, false);
@@ -4999,7 +5261,7 @@ test('legacy preorder inventory preserves indexed assets without a known mint sl
             return rpcResult(body.id, { context: { slot }, value: [null] });
           }
           if (body.method === 'getAssetBatch') return rpcResult(body.id, [indexed]);
-          return rpcCursorSearchResult(body, body.params?.grouping?.[1] === config.collection ? [indexed] : []);
+          return rpcCursorSearchResult(body, !body.params.grouping ? [indexed] : []);
         };
         const response = await handleRequest(request('/inventory', { owner: OWNER,
           ...(mode !== 'legacy' ? { includePreorderResolutions: true } : {}),
@@ -5032,7 +5294,7 @@ test('legacy preorder ownership recovery remains available without emitting unkn
       if (body.method === 'getMultipleAccounts') return rpcResult(body.id, {
         context: { slot: 250 }, value: [preorderInventoryAccount(config.preorderId, 7)],
       });
-      return rpcCursorSearchResult(body, indexedAlready && body.params?.grouping?.[1] === config.collection ? [indexed] : []);
+      return rpcCursorSearchResult(body, indexedAlready && !body.params.grouping ? [indexed] : []);
     };
     const response = await handleRequest(request('/inventory', {
       owner: OWNER, includePreorderResolutions: true, includePreorderResolutionSlots: true,
@@ -5101,7 +5363,7 @@ test('preorder inventory keeps resolution pending on stale, malformed, or failed
         return rpcResult(body.id, { context: { slot: failure === 'stale' ? 199 : 200 }, value: [failure === 'malformed'
           ? { owner: MPL_CORE_PROGRAM_ADDRESS, executable: false, data: ['AQ==', 'base64'] } : null] });
       }
-      return rpcCursorSearchResult(body, body.params?.grouping?.[1] === config.collection ? [indexed] : []);
+      return rpcCursorSearchResult(body, !body.params.grouping ? [indexed] : []);
     };
     const response = await handleRequest(request('/inventory', { owner: OWNER, includePreorderResolutions: true }), env({ commerceDb }), quietDependencies(providerFetch));
     assert.equal(response.status, 200);
@@ -5160,7 +5422,7 @@ test('slot-aware preorder receipts reject older account snapshots and preserve p
       return rpcResult(body.id, { context: { slot }, value: [owned ? preorderInventoryAccount(config.preorderId, 1) : null] });
     }
     if (body.method === 'getAssetBatch') return rpcResult(body.id, [indexedAsset]);
-    return rpcCursorSearchResult(body, indexed && body.params?.grouping?.[1] === config.collection ? [indexedAsset] : []);
+    return rpcCursorSearchResult(body, indexed && !body.params.grouping ? [indexedAsset] : []);
   };
   const body = { owner: OWNER, includePreorderResolutions: true, includePreorderResolutionSlots: true,
     expectedAssetIds: { 'mainnet-beta': [address] } };
@@ -5252,7 +5514,23 @@ test('inventory failure diagnostics retain safe provider codes without payloads 
   }
 });
 
-test('exhausted inventory throttling does not amplify requests with an ungrouped fallback', async t => {
+test('wallet throttling exhausts retries without starting collection lookups', async t => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  const groupings: unknown[] = [];
+  const response = await handleRequest(request('/inventory'), env(), {
+    ...quietDependencies(async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      groupings.push(body.params.grouping);
+      return new Response(null, { status: 429 });
+    }),
+    sleep: async delay => { now += delay; },
+  });
+  assert.equal(response.status, 502);
+  assert.deepEqual(groupings, [undefined, undefined, undefined, undefined]);
+});
+
+test('exhausted collection throttling does not resume the wallet scan', async t => {
   let now = 1000;
   t.mock.method(performance, 'now', () => now);
   let groupedCalls = 0;
@@ -5261,7 +5539,7 @@ test('exhausted inventory throttling does not amplify requests with an ungrouped
   const response = await handleRequest(request('/inventory'), env(), {
     ...quietDependencies(async (_input, init) => {
       const body = JSON.parse(String(init?.body));
-      if (!body.params?.grouping) ungroupedCalls += 1;
+      if (!body.params.grouping) { ungroupedCalls += 1; return fullWalletPage(body); }
       if (body.params?.grouping?.[1] === CARD_COLLECTION) {
         groupedCalls += 1;
         return new Response(null, { status: 429 });
@@ -5271,7 +5549,7 @@ test('exhausted inventory throttling does not amplify requests with an ungrouped
   });
   assert.equal(response.status, 502);
   assert.equal(groupedCalls, 4);
-  assert.equal(ungroupedCalls, 0);
+  assert.equal(ungroupedCalls, 1);
   assert.equal(logs[0]?.inventoryFailureKind, 'rate-limit');
   assert.equal(logs[0]?.inventoryRateLimitRetries, 3);
 });

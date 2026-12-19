@@ -127,6 +127,11 @@ const providerFetch: ProviderFetch = async (_input, init) => {
     assert.ok((HELIUS_SEARCH_ASSETS_PAGE_LIMITS as readonly number[]).includes(params.limit as number));
     assert.equal(Object.hasOwn(params, 'page'), false);
     const grouping = params.grouping;
+    if (!grouping) {
+      assert.equal(params.cursor, undefined);
+      return responseFor(rpc.id, { limit: params.limit, cursor: 'next',
+        items: assetIds.slice(0, Number(params.limit)).map(id => ({ id })) });
+    }
     assert.ok(Array.isArray(grouping));
     assert.equal(grouping[0], 'collection');
     const collectionMint = grouping[1];
@@ -263,7 +268,7 @@ assert.ok(providerResponseBytes <= HELIUS_SEARCH_ASSETS_MAX_TOTAL_BYTES);
 assert.equal(maxActiveProviderCalls, 3);
 assert.equal(maxActiveProviderBodyReads, 1);
 assert.equal(requestedCursors.size, DATA_PAGE_COUNT + 1);
-assert.equal(providerCalls, DATA_PAGE_COUNT + 1 + scopes.length - 1);
+assert.equal(providerCalls, DATA_PAGE_COUNT + 1 + scopes.length - 1 + new Set(scopes.map(scope => scope.solanaCluster)).size);
 
 process.stdout.write(`${JSON.stringify({
   providerCalls,

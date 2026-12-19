@@ -4,21 +4,28 @@ import type Stripe from 'stripe';
 import { encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
 import { ethereumSignerAddress } from '../../../../shared/ethereum/crypto.ts';
 import { DMX_CLAIM_FENCE } from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
-import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, DMX_STRIPE_PRICE_CHANGED, DMX_STRIPE_QUOTE_HEADER, resolveDmxStripeCheckoutProduct,
-  type DmxStripeAllocationResult } from '../../../../shared/ethereum/dmxStripe.ts';
+import { DMX_STRIPE_DROP_ID, DMX_STRIPE_FULFILLMENT_MODE, DMX_STRIPE_PRICE_CHANGED, DMX_STRIPE_QUOTE_HEADER,
+  resolveDmxStripeCheckoutProduct } from '../../../../shared/ethereum/dmxStripe.ts';
+import { createStripeCheckoutFulfillmentJobV1 } from '../../../../shared/stripeCheckoutFulfillmentJob.ts';
 import { STRIPE_CHECKOUT_BINDER_SHIPPING_COUNTRIES, buildStripeCheckoutDocument, buildStripeCheckoutSessionMetadata,
   createStripeCheckoutIdentity, createStripeCheckoutSessionCore } from '../../../../shared/stripeCheckoutSession.ts';
 import { resolveStripeWebhookAction, stripeWebhookTransition } from '../../../../shared/stripeWebhook.ts';
 import { commerceKeys, D1CommerceRepository } from '../src/commerceRepository.ts';
+import { dmxAllocationOrderId, type DmxStripeAllocationResult } from '../src/dmxStripeAllocation.ts';
 import { mergeAnonymousStripeOwnerBatch } from '../src/profileCommerceStore.ts';
 import { handleStripeCheckoutSession } from '../src/stripeCheckout.ts';
+import { processStripeCheckoutFulfillmentJob } from '../src/stripeCheckoutFulfillment.ts';
+import { reconcileStaleStripeFulfillments, STRIPE_FULFILLMENT_REQUEUE_AFTER_MS } from '../src/stripeCheckoutReconciliation.ts';
 import { processDmxStripeCheckoutFulfillment } from '../src/stripeCheckout/dmxFulfillment.ts';
 import { stripeCheckoutJsonObject } from '../src/stripeCheckout/commerce.ts';
 import { StripeCheckoutFulfillmentError, StripeCheckoutFulfillmentPendingError } from '../src/stripeCheckout/errors.ts';
+import { stripeClientForKey } from '../src/stripeCheckout/provider.ts';
+import { applyStripeCheckoutWebhook } from '../src/stripeCheckout/sessionStore.ts';
 import { fetchStripeCheckoutSession } from '../src/stripeCheckout/service.ts';
 import type { fetchStripeCheckoutLineItems } from '../src/stripeCheckout/service.ts';
 import { stripeCheckoutManualReviewSessionId, stripeCheckoutManualReviewSummary } from '../src/stripeCheckout/readModel.ts';
 import { createCommerceD1Harness, seedCommerceDocument } from './commerceD1Harness.ts';
+import { notificationQueue } from './deliveryStoreTestSupport.ts';
 
 const SESSION_ID = 'cs_test_dmx_order';
 const SUBJECT = 'dmx-buyer';
@@ -26,7 +33,7 @@ const IDENTITY = createStripeCheckoutIdentity(SUBJECT);
 const DMX = { chainId: 11155111 as const, collectionAddress: DMX_CLAIM_FENCE.collection, controllerAddress: `0x${'55'.repeat(20)}` };
 const PRODUCT = resolveDmxStripeCheckoutProduct({ ...DMX, enabled: 'true' })!;
 const KEY = commerceKeys.stripeCheckout(DMX_STRIPE_DROP_ID, SESSION_ID);
-const PROOF = { cardIds: [17, 23], orderId: `0x${'66'.repeat(32)}`, transactionHash: `0x${'77'.repeat(32)}`,
+const PROOF = { cardIds: [17, 23], orderId: dmxAllocationOrderId({ ...DMX, sessionId: SESSION_ID, quantity: 2 }), transactionHash: `0x${'77'.repeat(32)}`,
   blockNumber: 50, blockHash: `0x${'88'.repeat(32)}` };
 
 function document() {
@@ -43,11 +50,11 @@ function session() {
   } as Stripe.Checkout.Session & { metadata: Record<string, string> };
 }
 
-function fixture(context: TestContext) {
+function fixture(context: TestContext, status: 'created' | 'fulfillment_pending' = 'fulfillment_pending') {
   const harness = createCommerceD1Harness();
   context.after(() => harness.database.close());
   const repository = new D1CommerceRepository(harness.db);
-  seedCommerceDocument(harness, { key: KEY, data: stripeCheckoutJsonObject({ ...document(), status: 'fulfillment_pending' }) });
+  seedCommerceDocument(harness, { key: KEY, data: stripeCheckoutJsonObject({ ...document(), status }) });
   const commerce = { repository, nowMs: () => 1000, signal: new AbortController().signal };
   return { harness, repository, commerce };
 }
@@ -235,10 +242,93 @@ test('finalized DMX allocation creates one physical order and outbox without min
   assert.equal(state.allocationCalls(), 1);
 });
 
-test('pending DMX allocation defers without an inline retry even at the normal terminal queue attempt', async context => {
+test('scheduled DMX fulfillment releases its lease, survives a missed event and rechecks Stripe before publishing once', async context => {
+  const { harness, repository, commerce } = fixture(context, 'created');
+  context.mock.method(console, 'log', () => {});
+  const paid = session();
+  const action = resolveStripeWebhookAction({ id: 'evt_dmx_paid', type: 'checkout.session.async_payment_succeeded',
+    data: { object: paid } }, () => PRODUCT);
+  assert.equal(action.kind, 'enqueue');
+  await applyStripeCheckoutWebhook(action, commerce);
+  const job = createStripeCheckoutFulfillmentJobV1({ dropId: action.dropId, sessionId: action.sessionId,
+    stripeEventId: action.eventId, stripeEventType: action.eventType, enqueuedAtMs: 1000 });
+  const apiKey = 'sk_test_dmx_scheduled';
+  const stripe = await stripeClientForKey(apiKey, 'test');
+  const retrieve = context.mock.method(stripe.checkout.sessions, 'retrieve', async () => paid);
+  const items = context.mock.method(stripe.checkout.sessions, 'listLineItems', async () => ({
+    data: [{ quantity: 2, currency: 'usd', price: { unit_amount: 100 } }], has_more: false,
+  }));
+  let allocation: DmxStripeAllocationResult = { status: 'pending', fulfillmentScheduled: true };
+  const allocate = context.mock.fn(async () => allocation);
+  const emails = notificationQueue();
+  const sendEmails = context.mock.method(emails, 'sendBatch');
+  const env = {
+    COMMERCE_DB: harness.db, HELIUS_API_KEY: '', COSIGNER_SECRET: '', NOTIFICATION_EMAIL_QUEUE: emails,
+    ADDRESS_DECRYPTION_SECRET: Buffer.alloc(32, 1).toString('base64'), STRIPE_SECRET_KEY: apiKey,
+    STRIPE_RESTRICTED_KEY: '', STRIPE_SECRET_KEY_LIVE: '', STRIPE_RESTRICTED_KEY_LIVE: '',
+    DMX_STRIPE_ALLOCATOR: { getByName: () => ({ allocate }) },
+  };
+  await assert.rejects(processStripeCheckoutFulfillmentJob(job, env, commerce.signal, { treatRetryableFailureAsTerminal: true }),
+    (error: unknown) => error instanceof StripeCheckoutFulfillmentPendingError && error.fulfillmentScheduled);
+  assert.equal(retrieve.mock.callCount(), 1);
+  assert.equal(items.mock.callCount(), 1);
+  assert.deepEqual(allocate.mock.calls.map(call => call.arguments), [[{ ...DMX, sessionId: SESSION_ID, quantity: 2 }, job]]);
+  const pending = (await repository.get(KEY))!.data;
+  assert.equal(pending.status, 'fulfillment_pending');
+  assert.equal(pending.processingAttemptId, undefined);
+  assert.equal(pending.processingLeaseExpiresAt, undefined);
+  assert.equal(pending.manualRefundReviewRequired, undefined);
+  assert.equal(await repository.notificationOutbox.get(KEY.path, 'stripe_terminal'), null);
+  assert.equal(sendEmails.mock.callCount(), 0);
+  const deliveries = () => harness.database.prepare(
+    "SELECT count(*) AS n FROM commerce_documents WHERE document_kind='delivery_order'").get()!.n;
+  assert.equal(deliveries(), 0);
+
+  const queue = notificationQueue();
+  const send = context.mock.method(queue, 'send');
+  const due = Number(pending.updatedAt) + STRIPE_FULFILLMENT_REQUEUE_AFTER_MS;
+  const recover = (now: number) => reconcileStaleStripeFulfillments({ COMMERCE_DB: harness.db, STRIPE_FULFILLMENT_QUEUE: queue },
+    commerce.signal, { nowMs: () => now, log: () => {} });
+  assert.equal((await recover(due - 1)).completed, 0);
+  assert.equal((await recover(due)).completed, 1);
+  const continuation = { ...job, enqueuedAtMs: due };
+  assert.deepEqual(send.mock.calls.map(call => call.arguments[0]), [continuation]);
+  allocation = { status: 'ready', ...PROOF };
+  assert.equal((await processStripeCheckoutFulfillmentJob(continuation, env, commerce.signal)).fulfillment.status, 'fulfilled');
+  assert.equal((await processStripeCheckoutFulfillmentJob(continuation, env, commerce.signal)).fulfillment.status, 'ignored');
+  assert.equal(retrieve.mock.callCount(), 2);
+  assert.equal(items.mock.callCount(), 2);
+  assert.equal(allocate.mock.callCount(), 2);
+  assert.equal(deliveries(), 1);
+  assert.equal(sendEmails.mock.callCount(), 1);
+});
+
+test('a DMX fulfillment cannot use a finalized proof from a different paid session', async context => {
+  const orderId = dmxAllocationOrderId({ ...DMX, sessionId: 'cs_test_other_order', quantity: 2 });
+  const state = fulfillment(context, { status: 'ready', ...PROOF, orderId });
+  await assert.rejects(processDmxStripeCheckoutFulfillment(state.args), /proof needs reconciliation/);
+  assert.equal((await state.repository.get(KEY))?.data.status, 'fulfillment_pending');
+  assert.equal((await state.repository.get(KEY))?.data.deliveryId, undefined);
+  assert.equal(await state.repository.notificationOutbox.get(KEY.path, 'stripe_terminal'), null);
+});
+
+test('a scheduled DMX continuation stops before publishing if Stripe no longer confirms payment', async context => {
+  const state = fulfillment(context, { status: 'ready', ...PROOF });
+  await assert.rejects(processDmxStripeCheckoutFulfillment({ ...state.args,
+    requestAllocation: async () => ({ status: 'pending', fulfillmentScheduled: true }),
+  }), StripeCheckoutFulfillmentPendingError);
+  state.paid.payment_status = 'unpaid';
+  assert.equal((await processDmxStripeCheckoutFulfillment(state.args)).status, 'failed');
+  assert.equal(state.allocationCalls(), 0);
+  assert.equal((await state.repository.notificationOutbox.get(KEY.path, 'stripe_terminal'))?.outcome, 'manual_review');
+  assert.equal((await state.repository.get(KEY))?.data.deliveryId, undefined);
+});
+
+test('legacy pending DMX allocation defers without an inline retry even at the normal terminal queue attempt', async context => {
   const state = fulfillment(context, { status: 'pending' });
   const lineItems = context.mock.method(state.args, 'fetchLineItems');
-  await assert.rejects(processDmxStripeCheckoutFulfillment({ ...state.args, treatRetryableFailureAsTerminal: true }), StripeCheckoutFulfillmentPendingError);
+  await assert.rejects(processDmxStripeCheckoutFulfillment({ ...state.args, treatRetryableFailureAsTerminal: true }),
+    (error: unknown) => error instanceof StripeCheckoutFulfillmentPendingError && error.fulfillmentScheduled === false);
   assert.equal(lineItems.mock.callCount(), 1);
   assert.equal(state.allocationCalls(), 1);
   const checkout = await state.repository.get(KEY);
@@ -263,9 +353,10 @@ test('a transient DMX failure still retries inline and counts both attempts if t
 });
 
 test('activation attention is visible to staff while retaining retries and clears after repair', async context => {
-  const state = fulfillment(context, { status: 'attention', reason: 'The original card credential needs repair.' });
+  const state = fulfillment(context, { status: 'attention', reason: 'The original card credential needs repair.', fulfillmentScheduled: true });
   for (let retry = 0; retry < 2; retry++) {
-    await assert.rejects(processDmxStripeCheckoutFulfillment(state.args), StripeCheckoutFulfillmentPendingError);
+    await assert.rejects(processDmxStripeCheckoutFulfillment(state.args),
+      (error: unknown) => error instanceof StripeCheckoutFulfillmentPendingError && error.fulfillmentScheduled);
     assert.equal(state.allocationCalls(), retry + 1);
     const checkout = (await state.repository.get(KEY))!;
     assert.equal(checkout.data.status, 'fulfillment_pending');

@@ -47,6 +47,21 @@ The shared five-minute scheduled trigger recovers Stripe fulfillment,
 pack-status projections, and ready-to-ship notification work. Do not disable
 the schedule to control one subsystem.
 
+For paid DMX orders the allocator records the original Stripe fulfillment job
+in its SQLite `allocation_fulfillment` table alongside the allocation. The
+consumer releases the checkout lease and logs
+`stripe_fulfillment_job_waiting_for_allocation` after the allocator schedules
+its alarm. The allocator monitors finality and sends a job when activation
+succeeds, fails permanently, or first requires staff attention. A repair can
+still complete an order after an attention notice. Queue delivery resumes
+the normal payment, identity and shipping checks before publication.
+
+Unsent notices survive restarts. A lost acknowledgement can cause a repeat
+delivery, so fulfillment reuses the checkout and order identities. Checkouts
+pending for fifteen minutes remain eligible for scheduled recovery. During
+rollout, an allocator response without a confirmed handoff retains the
+one-minute delayed continuation and logs `stripe_fulfillment_job_deferred`.
+
 Ready-to-ship fulfillment notifications go to `fulfillment@mons.shop` for every
 drop registered with `solanaCluster: 'mainnet-beta'`, including new drops by
 default. Devnet and unknown drops do not notify fulfillment. Buyer notifications

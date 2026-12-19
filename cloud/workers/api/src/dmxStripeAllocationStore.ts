@@ -1,6 +1,9 @@
 import { dmxAllocationOrderId, type DmxStripeAllocationInput, type DmxStripeAllocationProof } from './dmxStripeAllocation.js';
 import type { DmxDrainSnapshot } from '../../../../shared/ethereum/dmxDrain.js';
-import { parseDmxStripeAllocation } from '../../../../shared/ethereum/dmxStripe.js';
+import { dmxStripeChainIdForDropId, parseDmxStripeAllocation } from '../../../../shared/ethereum/dmxStripe.js';
+import { isExactStripeCheckoutFulfillmentJobV1, type StripeCheckoutFulfillmentJobV1 } from '../../../../shared/stripeCheckoutFulfillmentJob.js';
+
+type FulfillmentNotice = { orderId: string; job: StripeCheckoutFulfillmentJobV1; attention: boolean };
 
 export type DmxAllocationSignedTransaction = {
   rawTransaction: string;
@@ -69,6 +72,9 @@ export class DmxStripeAllocationStore {
       const columns = new Set(sql.exec('PRAGMA table_info(allocation_jobs)').toArray().map(row => row.name));
       if (!columns.has('needs_attention')) sql.exec('ALTER TABLE allocation_jobs ADD COLUMN needs_attention INTEGER NOT NULL DEFAULT 0');
       if (!columns.has('recovery_json')) sql.exec('ALTER TABLE allocation_jobs ADD COLUMN recovery_json TEXT');
+      sql.exec(`CREATE TABLE IF NOT EXISTS allocation_fulfillment (
+        order_id TEXT PRIMARY KEY REFERENCES allocation_jobs(order_id),
+        job_json TEXT NOT NULL, attention_sent INTEGER NOT NULL DEFAULT 0)`);
     });
   }
 
@@ -77,18 +83,53 @@ export class DmxStripeAllocationStore {
     return row ? jobFromRow(row) : null;
   }
 
-  admit(input: DmxStripeAllocationInput, now: number): DmxAllocationJob {
+  admit(input: DmxStripeAllocationInput, now: number, fulfillment?: StripeCheckoutFulfillmentJobV1): DmxAllocationJob {
     const orderId = dmxAllocationOrderId(input);
+    if (fulfillment !== undefined && (!isExactStripeCheckoutFulfillmentJobV1(fulfillment) ||
+      fulfillment.sessionId !== input.sessionId || dmxStripeChainIdForDropId(fulfillment.dropId) !== input.chainId)) {
+      throw new Error('The fulfillment job does not match the DMX allocation.');
+    }
     return this.atomic(() => {
       const existing = this.sql.exec('SELECT * FROM allocation_jobs WHERE session_id=?', input.sessionId).toArray()[0];
-      if (existing) {
-        const job = jobFromRow(existing);
-        if (job.orderId !== orderId || job.quantity !== input.quantity) throw new Error('The payment already identifies another DMX allocation.');
-        return job;
+      if (!existing) {
+        this.sql.exec(`INSERT INTO allocation_jobs(order_id,session_id,input_json,state,created_at,updated_at)
+          VALUES(?,?,?,'pending',?,?)`, orderId, input.sessionId, JSON.stringify(input), now, now);
       }
-      this.sql.exec(`INSERT INTO allocation_jobs(order_id,session_id,input_json,state,created_at,updated_at)
-        VALUES(?,?,?,'pending',?,?)`, orderId, input.sessionId, JSON.stringify(input), now, now);
-      return this.get(orderId)!;
+      const job = existing ? jobFromRow(existing) : this.get(orderId)!;
+      if (job.orderId !== orderId || job.quantity !== input.quantity) throw new Error('The payment already identifies another DMX allocation.');
+      if (fulfillment && (job.state === 'pending' || job.state === 'allocated')) {
+        this.sql.exec(`INSERT INTO allocation_fulfillment(order_id, job_json, attention_sent)
+          VALUES(?,?,?) ON CONFLICT(order_id) DO NOTHING`, orderId, JSON.stringify(fulfillment), Number(job.needsAttention));
+      }
+      return job;
+    });
+  }
+
+  hasWork(): boolean {
+    return this.sql.exec(`SELECT 1 FROM allocation_jobs WHERE state IN ('pending','allocated')
+      UNION ALL SELECT 1 FROM allocation_fulfillment LIMIT 1`).toArray().length !== 0;
+  }
+
+  fulfillmentNotices(): FulfillmentNotice[] {
+    const rows = this.sql.exec(`SELECT f.order_id, f.job_json, a.state, a.session_id
+      FROM allocation_fulfillment f JOIN allocation_jobs a ON a.order_id = f.order_id
+      WHERE a.state IN ('ready','failed') OR (a.needs_attention = 1 AND f.attention_sent = 0)
+      ORDER BY f.rowid LIMIT 64`).toArray();
+    return rows.map(row => {
+      const job: unknown = JSON.parse(String(row.job_json));
+      if (!isExactStripeCheckoutFulfillmentJobV1(job) || job.sessionId !== row.session_id) {
+        throw new Error('Invalid stored DMX fulfillment job.');
+      }
+      return { orderId: String(row.order_id), job, attention: row.state === 'allocated' };
+    });
+  }
+
+  acknowledgeFulfillment(notices: readonly FulfillmentNotice[]): void {
+    this.atomic(() => {
+      for (const notice of notices) {
+        if (notice.attention) this.sql.exec('UPDATE allocation_fulfillment SET attention_sent=1 WHERE order_id=?', notice.orderId);
+        else this.sql.exec('DELETE FROM allocation_fulfillment WHERE order_id=?', notice.orderId);
+      }
     });
   }
 

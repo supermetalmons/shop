@@ -87,7 +87,7 @@ test('eighteen finalized preorders remain visible until collection search catche
         preorderInventoryAccount(config.preorderId, assets.find((asset) => asset.address === address)!.id, owner)) });
     }
     if (body.method === 'getAssetBatch') return rpcResult(body.id, indexed.filter((asset) => body.params.ids.includes(asset.id)));
-    return rpcCursorSearchResult(body, searchCaughtUp && body.params?.grouping?.[1] === config.collection ? indexed : []);
+    return rpcCursorSearchResult(body, searchCaughtUp && !body.params.grouping ? indexed : []);
   };
   const load = () => loadInventoryQuery(owner, { includeDevnet: false, useRecentExpectedAssets: true }, {
     prepare: () => ({ commit() {} }), reconcile() {}, listPreorders: listPreorderRecoveries, resolvePreorders: resolvePreorderInventoryAssets,
@@ -168,7 +168,7 @@ test('older finalized negative proofs reject stale indexing until a new account 
           : preorderInventoryAccount(config.preorderId, assets.find(asset => asset.address === address)!.id, owner)) });
     }
     if (body.method === 'getAssetBatch') return rpcResult(body.id, indexed.filter(asset => body.params.ids.includes(asset.id)));
-    return rpcCursorSearchResult(body, body.params?.grouping?.[1] === config.collection ? indexed : []);
+    return rpcCursorSearchResult(body, !body.params.grouping ? indexed : []);
   };
   let inventory: import('../../src/types.ts').InventoryItem[] = assets.slice(1).map(asset => ({
     id: asset.address, dropId: config.preorderId, name: `Preorder #${asset.id}`, kind: 'preorder', preorderId: asset.id,

@@ -77,7 +77,7 @@ async function fixture(t: TestContext, submitted = false, confirmedSlot: number 
     indexed: [indexed(true, owner, { id: cardId, address }, selectedDrop)], slot: 250,
     unavailable: false, floor: 200, commitment: '', directBatches: [] as string[][],
     accounts: new Map<string, ReturnType<typeof account> | null>() };
-  const providerFetch: ProviderFetch = async (_input, init) => {
+  const providerFetch: ProviderFetch = async (input, init) => {
     const body = JSON.parse(String(init?.body));
     if (body.method === 'getMultipleAccounts') {
       const addresses = body.params[0] as string[];
@@ -92,11 +92,13 @@ async function fixture(t: TestContext, submitted = false, confirmedSlot: number 
     if (body.method === 'getAssetBatch') return Response.json({ jsonrpc: '2.0', id: body.id,
       result: state.indexed.filter(asset => body.params.ids.includes(asset.id)) });
     assert.equal(body.method, 'searchAssets');
-    const collection = body.params.grouping?.[1];
-    const items = body.params.cursor ? [] : collection === config.collection ? state.indexed
-      : collection === DEPLOYMENT_DROPS.card_nft_2.collectionMint ? [mainnet] : [];
+    const cluster = new URL(String(input)).hostname === 'devnet.helius-rpc.com' ? 'devnet' : 'mainnet-beta';
+    const items = body.params.cursor ? [] : [
+      ...(config.cluster === cluster ? state.indexed : []),
+      ...(cluster === 'mainnet-beta' ? [mainnet] : []),
+    ].filter(asset => !body.params.grouping || asset.grouping[0].group_value === body.params.grouping[1]);
     return Response.json({ jsonrpc: '2.0', id: body.id, result: {
-      limit: body.params.limit, items, ...(items.length ? { cursor: collection } : {}),
+      limit: body.params.limit, items, ...(items.length ? { cursor: 'next' } : {}),
     } });
   };
   const load = async (includeDevnet: boolean, capable = true, extra: Record<string, unknown> = {}) => {

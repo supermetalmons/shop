@@ -1,4 +1,5 @@
 import { EthereumApiError } from './ethereumError.js';
+import { createStripeCheckoutFulfillmentJobV1, type StripeCheckoutFulfillmentJobV1 } from '../../../../shared/stripeCheckoutFulfillmentJob.js';
 import type { DmxStripeAllocationInput, DmxStripeAllocationProof, DmxStripeAllocationResult } from './dmxStripeAllocation.js';
 import type { DmxAllocationJob, DmxAllocationRecovery, DmxAllocationSignedTransaction, DmxStripeAllocationStore } from './dmxStripeAllocationStore.js';
 
@@ -40,12 +41,18 @@ export class DmxStripeAllocator {
 
   constructor(private readonly store: DmxStripeAllocationStore, private readonly chain: DmxAllocationChain,
     private readonly schedule: (at: number) => Promise<void>, private readonly now: () => number = Date.now,
-    private readonly report: (event: { event: string; orderId: string; reason: string }) => void = event => console.warn(event)) {}
+    private readonly report: (event: { event: string; orderId: string; reason: string }) => void = event => console.warn(event),
+    private readonly queue?: { sendBatch(messages: { body: StripeCheckoutFulfillmentJobV1 }[]): Promise<unknown> }) {}
 
-  async allocate(input: DmxStripeAllocationInput): Promise<DmxStripeAllocationResult> {
-    await this.schedule(this.now() + POLL_MS);
-    const job = this.store.admit(input, this.now());
+  async allocate(input: DmxStripeAllocationInput, fulfillment?: StripeCheckoutFulfillmentJobV1): Promise<DmxStripeAllocationResult> {
+    if (fulfillment && !this.queue) throw new Error('The DMX fulfillment queue is unavailable.');
+    const job = this.store.admit(input, this.now(), fulfillment);
     if (job.state === 'ready' || job.state === 'failed') return presentation(job);
+    if (fulfillment) {
+      await this.schedule(job.lastCheckedAt === null ? this.now() : Math.max(this.now(), job.lastCheckedAt + POLL_MS));
+      return { ...presentation(job), fulfillmentScheduled: true };
+    }
+    await this.schedule(this.now() + POLL_MS);
     await this.tick();
     return presentation(this.store.get(job.orderId)!);
   }
@@ -109,10 +116,24 @@ export class DmxStripeAllocator {
         }
       }
     } finally {
-      if (this.store.unresolved().length) await this.schedule(this.now() + POLL_MS);
+      try {
+        await this.publishFulfillments();
+      } finally {
+        if (this.store.hasWork()) await this.schedule(this.now() + POLL_MS);
+      }
     }
   }
 
+  private async publishFulfillments(): Promise<void> {
+    const notices = this.store.fulfillmentNotices();
+    if (!notices.length) return;
+    if (!this.queue) throw new Error('The DMX fulfillment queue is unavailable.');
+    const enqueuedAtMs = this.now();
+    await this.queue.sendBatch(notices.map(({ job }) => ({
+      body: createStripeCheckoutFulfillmentJobV1({ ...job, enqueuedAtMs }),
+    })));
+    this.store.acknowledgeFulfillment(notices);
+  }
 
   private observe(job: DmxAllocationJob, inspection: DmxAllocationInspection): void {
     if (inspection.status === 'failed') this.store.error(job.orderId, inspection.reason, this.now(), true);

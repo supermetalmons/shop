@@ -14,8 +14,10 @@ sale closes or its pool sells out. A different quantity for that order reverts.
 `setAllocationOperator(address)` belongs to the owner; zero disables new operator
 calls. The operator has no other administrative authority.
 
-Expected allocation-finality waits enqueue a delayed continuation before the
-current queue message is acknowledged; they do not consume failure retries.
+The allocator stores the original fulfillment job with the paid allocation
+and schedules a Durable Object alarm. Once the processing lease is released,
+the queue can acknowledge the handoff. Activation, terminal failure or a need
+for staff attention wakes fulfillment. See [fulfillment recovery](../docs/fulfillment_operations.md#queues-schedules-and-notifications).
 Missing original receipts are reconciled against the immutable onchain order,
 including fee-replaced transactions. Existing allocations can finish after a
 signer rotation, while new signing remains fenced until old transactions settle.
