@@ -3,13 +3,14 @@ import { readFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  revealCatalogMedia, validateRevealAssetCatalog,
+  isRevealCatalogDescriptor, revealCatalogMedia, validateRevealAssetCatalog,
   type RevealAssetCatalog, type RevealAssetCatalogDescriptor, type RevealAssetCategory, type RevealAssetRatio,
 } from '../../shared/ethereum/revealAssetCatalog.ts';
 import type { EthereumArtworkCategory } from '../../shared/ethereum/reveal.ts';
 import { withMetadataLock } from './lock.ts';
 import { getOwnerHatchingGrail } from '../../shared/ethereum/ownerHatchingCatalog.ts';
 import { ordinaryRevealCatalogSource } from './ownerHatchingCatalog.ts';
+import { buildRevealCatalogHistory } from './revealCatalogHistory.ts';
 import { createRecoverableFileSet, readOptionalFile as readOptional, type FileSetRecoveryEntry } from '../shared/recoverableFileSet.ts';
 
 const ROOT_DIRECTORY = fileURLToPath(new URL('../../', import.meta.url));
@@ -17,11 +18,12 @@ const ARTWORK_TEMPLATE = fileURLToPath(new URL('./templates/artwork.json', impor
 const ASSET_DIRECTORY = 'scripts/ethereum-metadata/reveal-assets/111k_devnet';
 const DESCRIPTOR_PATH = 'shared/ethereum/revealCatalog.json';
 const ANCESTORS_PATH = 'shared/ethereum/revealCatalogAncestors.json';
+const HISTORY_PATH = 'shared/ethereum/revealCatalogHistory.json';
 const ARTWORK_COUNT = 111_111;
 const DEFAULT_AVAILABLE_EGGS = 76_700;
 const REFERENCE_CATEGORIES: EthereumArtworkCategory[] = ['egg', 'painting', 'video', '3d', 'animated'];
 const OUTPUT_PATHS = ['source.json', 'manifest.json', ...REFERENCE_CATEGORIES.map(category => `${category}.template.json`)]
-  .map(name => join(ASSET_DIRECTORY, name)).concat(DESCRIPTOR_PATH, ANCESTORS_PATH);
+  .map(name => join(ASSET_DIRECTORY, name)).concat(DESCRIPTOR_PATH, ANCESTORS_PATH, HISTORY_PATH);
 const MIXED_SUPPORT_PATHS = [join(ASSET_DIRECTORY, 'collection-blocks.source.json'), join(ASSET_DIRECTORY, 'collection-blocks.json'),
   'shared/ethereum/mixedAllocationReleases.json', 'shared/ethereum/ownerHatchingCatalog.json'];
 const IMPORT_STATE_DIRECTORY = '.cache/111k-assets';
@@ -307,18 +309,19 @@ async function runImport(rootDirectory: string, options: RevealAssetImportOption
   const assetDirectory = join(rootDirectory, ASSET_DIRECTORY);
   const manifestPath = join(assetDirectory, 'manifest.json');
   const descriptorPath = join(rootDirectory, DESCRIPTOR_PATH);
-  const [existingManifestBytes, existingDescriptorBytes, inputBytes, templateBytes] = await Promise.all([
+  const ancestorsPath = join(rootDirectory, ANCESTORS_PATH);
+  const historyPath = join(rootDirectory, HISTORY_PATH);
+  const [existingManifestBytes, existingDescriptorBytes, ancestorBytes, historyBytes, inputBytes, templateBytes] = await Promise.all([
     readOptional(manifestPath),
     readOptional(descriptorPath),
+    readOptional(ancestorsPath),
+    readOptional(historyPath),
     readFile(options.sourcePath ? resolve(options.sourcePath) : join(assetDirectory, 'source.json')),
     readFile(options.artworkTemplatePath ? resolve(options.artworkTemplatePath) : ARTWORK_TEMPLATE),
   ]);
   const existingManifest: unknown = existingManifestBytes ? JSON.parse(existingManifestBytes.toString('utf8')) : undefined;
   const existingDescriptor: unknown = existingDescriptorBytes ? JSON.parse(existingDescriptorBytes.toString('utf8')) : undefined;
-  if (existingDescriptor !== undefined && (!record(existingDescriptor) ||
-    Object.keys(existingDescriptor).length !== 2 || typeof existingDescriptor.catalogVersion !== 'string' ||
-    !/^111k-v[1-9][0-9]{0,8}$/.test(existingDescriptor.catalogVersion) || typeof existingDescriptor.manifestSha256 !== 'string' ||
-    !/^[a-f0-9]{64}$/.test(existingDescriptor.manifestSha256))) {
+  if (existingDescriptor !== undefined && !isRevealCatalogDescriptor(existingDescriptor)) {
     throw new Error('Invalid saved reveal catalog descriptor');
   }
   if (existingDescriptor !== undefined && existingManifest !== undefined) {
@@ -327,8 +330,8 @@ async function runImport(rootDirectory: string, options: RevealAssetImportOption
       throw new Error('Saved reveal asset catalog is stale or inconsistent with its descriptor', { cause: error });
     }
   }
-  const priorVersion = record(existingDescriptor) ? existingDescriptor.catalogVersion :
-    record(existingManifest) ? existingManifest.catalogVersion : undefined;
+  const priorVersion = existingDescriptor?.catalogVersion ??
+    (record(existingManifest) ? existingManifest.catalogVersion : undefined);
   const catalogVersion = options.catalogVersion ?? priorVersion;
   const nextRevision = revision(catalogVersion);
   if (priorVersion !== undefined && nextRevision < revision(priorVersion)) {
@@ -359,38 +362,40 @@ async function runImport(rootDirectory: string, options: RevealAssetImportOption
       file.path === descriptorPath ? existingDescriptorBytes : await readOptional(file.path),
   }))))
     .filter(file => !file.previous?.equals(file.bytes));
-  if (priorVersion !== undefined && priorVersion !== catalogVersion) {
-    validateRevealAssetCatalog(existingManifest, existingDescriptor);
-    const path = join(rootDirectory, ANCESTORS_PATH);
-    const previous = await readOptional(path);
-    const ancestors: unknown = previous ? JSON.parse(previous.toString('utf8')) : [];
-    if (!Array.isArray(ancestors)) throw new Error('Invalid supported catalog ancestors.');
-    let retained = false;
-    for (const ancestor of ancestors) {
-      validateRevealAssetCatalog(ancestor);
-      if (ancestor.catalogVersion === priorVersion) {
-        if (JSON.stringify(ancestor) !== JSON.stringify(existingManifest)) throw new Error('Conflicting supported predecessor catalog.');
-        retained = true;
-      }
-      if (ancestor.catalogVersion === catalogVersion) validateRevealAssetCatalog(ancestor, descriptor);
-    }
-    if (!retained) {
-      ancestors.push(existingManifest);
-      outputs.unshift({ path, previous, bytes: Buffer.from(JSON.stringify(ancestors, null, 2) + '\n') });
-    }
-    const { validateCollectionBlockUpgrade } = await import('./collectionBlocks.ts');
-    await validateCollectionBlockUpgrade(rootDirectory, sourceBytes, manifest, ancestors);
-  }
   if (outputs.length > 0 && priorVersion === catalogVersion) {
     throw new Error(`Changed or stale catalog ${catalogVersion} requires a higher catalog version: ${outputs.map(output => relative(rootDirectory, output.path)).join(', ')}`);
+  }
+  if (!ancestorBytes && historyBytes) {
+    const history: unknown = JSON.parse(historyBytes.toString('utf8'));
+    if (!Array.isArray(history) || history.length) throw new Error('Missing supported catalog ancestors for saved history.');
+  }
+  const ancestors: unknown = ancestorBytes ? JSON.parse(ancestorBytes.toString('utf8')) : [];
+  if (!Array.isArray(ancestors)) throw new Error('Invalid supported catalog ancestors.');
+  const upgrading = priorVersion !== undefined && priorVersion !== catalogVersion;
+  if (upgrading) {
+    validateRevealAssetCatalog(existingManifest, existingDescriptor);
+    const retained = ancestors.find(ancestor => record(ancestor) && ancestor.catalogVersion === priorVersion);
+    if (retained && JSON.stringify(retained) !== JSON.stringify(existingManifest)) throw new Error('Conflicting supported predecessor catalog.');
+    if (!retained) {
+      ancestors.push(existingManifest);
+      outputs.unshift({ path: ancestorsPath, previous: ancestorBytes, bytes: Buffer.from(JSON.stringify(ancestors, null, 2) + '\n') });
+    }
+  }
+  const history = buildRevealCatalogHistory(ancestors);
+  if (history.some(entry => entry.catalogVersion === catalogVersion && entry.manifestSha256 !== descriptor.manifestSha256)) {
+    throw new Error('Conflicting supported catalog identity.');
+  }
+  const nextHistoryBytes = Buffer.from(JSON.stringify(history, null, 2) + '\n');
+  if (!historyBytes?.equals(nextHistoryBytes)) outputs.push({ path: historyPath, previous: historyBytes, bytes: nextHistoryBytes });
+  if (upgrading) {
+    const { validateCollectionBlockUpgrade } = await import('./collectionBlocks.ts');
+    await validateCollectionBlockUpgrade(rootDirectory, sourceBytes, manifest, ancestors);
   }
   if (options.mixedSupport) {
     const support = options.mixedSupport;
     if (descriptor.catalogVersion !== support.descriptor.catalogVersion || descriptor.manifestSha256 !== support.descriptor.manifestSha256) {
       throw new Error('Installed catalog differs from reviewed release.');
     }
-    const retained = outputs.find(file => file.path === join(rootDirectory, ANCESTORS_PATH))?.bytes ?? await readOptional(join(rootDirectory, ANCESTORS_PATH));
-    const ancestors = retained ? JSON.parse(retained.toString('utf8')) : [];
     const { previewMixedCollectionBlocks } = await import('./collectionBlocks.ts');
     const checked = await previewMixedCollectionBlocks(rootDirectory, sourceBytes, manifest, ancestors, support.collectionBlocks);
     const entries = [checked.source, Buffer.from(JSON.stringify(checked.artifact, null, 2) + '\n'), Buffer.from(support.registry),

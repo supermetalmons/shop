@@ -9,9 +9,12 @@ import { buildRevealAssetCatalog, importRevealAssets } from '../scripts/ethereum
 import { importRevealCollectionBlocks } from '../scripts/ethereum-metadata/collectionBlocks.ts';
 import { parseAssetCliArgs } from '../scripts/ethereum-metadata/assetCli.ts';
 import { computeRevealCatalogDescriptor, revealCatalogMedia, validateRevealAssetCatalog } from '../shared/ethereum/revealAssetCatalog.ts';
+import { decodeRevealCatalog } from '../shared/ethereum/revealCatalogHistory.ts';
 
 const assetDirectory = 'scripts/ethereum-metadata/reveal-assets/111k_devnet';
 const descriptorPath = 'shared/ethereum/revealCatalog.json';
+const ancestorsPath = 'shared/ethereum/revealCatalogAncestors.json';
+const historyPath = 'shared/ethereum/revealCatalogHistory.json';
 const digest = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 const sample = (): Record<string, unknown> => ({
   '3d/1.png': [2048, 2048],
@@ -173,9 +176,14 @@ test('a fresh import keeps deployed v10 available and excludes owner animations 
   for (const name of ['source.json', 'collection-blocks.source.json']) {
     assert.equal(digest(await readFile(join(rootDirectory, assetDirectory, name))), digest(expected));
   }
-  const ancestry = join(rootDirectory, 'shared/ethereum/revealCatalogAncestors.json');
+  const ancestry = join(rootDirectory, ancestorsPath);
   const retained = JSON.parse(await readFile(ancestry, 'utf8'));
   assert.deepEqual(retained.map(computeRevealCatalogDescriptor), [v10.descriptor]);
+  const history = JSON.parse(await readFile(join(rootDirectory, historyPath), 'utf8'));
+  assert.equal(history.length, 1);
+  const { payload, ...binding } = history[0];
+  assert.deepEqual(binding, v10.descriptor);
+  assert.deepEqual(decodeRevealCatalog(payload, binding), v10.manifest);
   assert.equal((await importRevealAssets({ ...next, check: true })).status, 'checked');
   assert.deepEqual((await importRevealCollectionBlocks({ ...options, check: true })).catalogs, ['111k-v10', '111k-v11']);
   await writeFile(ancestry, '[]');
@@ -287,11 +295,12 @@ test('import writes a complete reproducible bundle and check mode never rewrites
   const f = await fixture(t);
   const result = await importRevealAssets(f.options);
   assert.equal(result.status, 'updated');
-  assert.equal(result.changedFiles.length, 8);
+  assert.equal(result.changedFiles.length, 9);
   const files = await snapshot(f.rootDirectory);
   assert.deepEqual(Object.keys(files).sort(), [
     '3d.template.json', 'animated.template.json', 'egg.template.json', 'manifest.json', 'painting.template.json', 'source.json', 'video.template.json',
-  ].map(name => `${assetDirectory}/${name}`).concat(descriptorPath).sort());
+  ].map(name => `${assetDirectory}/${name}`).concat(descriptorPath, historyPath).sort());
+  assert.equal(await readFile(join(f.rootDirectory, historyPath), 'utf8'), '[]\n');
   assert.equal(await readFile(join(f.rootDirectory, assetDirectory, 'source.json'), 'utf8'), f.bytes);
   assert.deepEqual(JSON.parse(await readFile(join(f.rootDirectory, descriptorPath), 'utf8')), result.descriptor);
   assert.equal(result.descriptor.manifestSha256, digest(JSON.stringify(result.manifest)));
@@ -304,6 +313,67 @@ test('import writes a complete reproducible bundle and check mode never rewrites
   assert.equal(reference.image, 'https://cdn.lil.org/nft/111k/videos/{{assetId}}.webp');
   assert.equal(reference.animation_url, 'https://cdn.lil.org/nft/111k/videos/{{assetId}}.mp4');
   assert.deepEqual(reference.aspectRatio, { width: 427, height: 240 });
+});
+
+test('check detects missing or stale compact history and import repairs only that output at the same revision', async t => {
+  const { rootDirectory, options } = await fixture(t);
+  const first = await importRevealAssets(options);
+  const current = await importRevealAssets({ ...options, catalogVersion: '111k-v6' });
+  const path = join(rootDirectory, historyPath);
+  const expected = await readFile(path, 'utf8');
+  const original = await snapshot(rootDirectory);
+  delete original[historyPath];
+  for (const stale of [null, expected.trim(), expected.replace(first.descriptor.manifestSha256, '0'.repeat(64)), '[]\n']) {
+    if (stale === null) await rm(path);
+    else await writeFile(path, stale);
+    const before = await snapshot(rootDirectory);
+    await assert.rejects(importRevealAssets({ rootDirectory, check: true }), /stale: shared\/ethereum\/revealCatalogHistory.json/);
+    assert.deepEqual(await snapshot(rootDirectory), before);
+    const repaired = await importRevealAssets({ rootDirectory });
+    assert.deepEqual(repaired.descriptor, current.descriptor);
+    assert.deepEqual(repaired.changedFiles, [historyPath]);
+    assert.equal(await readFile(path, 'utf8'), expected);
+    const after = await snapshot(rootDirectory);
+    delete after[historyPath];
+    assert.deepEqual(after, original);
+  }
+  assert.equal((await importRevealAssets({ rootDirectory, check: true })).status, 'checked');
+});
+
+test('compact history generation refuses missing, invalid, duplicate or conflicting ancestors without writing', async t => {
+  const { rootDirectory, options } = await fixture(t);
+  const { manifest } = await importRevealAssets(options);
+  const current = await importRevealAssets({ ...options, catalogVersion: '111k-v6' });
+  const path = join(rootDirectory, ancestorsPath);
+  const conflicting = { ...current.manifest, baseUrl: 'https://other.example/' };
+  for (const ancestors of [null, {}, [{}], [manifest, manifest], [manifest, conflicting]]) {
+    if (ancestors === null) await rm(path);
+    else await writeFile(path, JSON.stringify(ancestors));
+    const before = await snapshot(rootDirectory);
+    for (const check of [true, false]) {
+      await assert.rejects(importRevealAssets({ rootDirectory, check }), /ancestor|invalid reveal asset catalog|conflicting/i);
+    }
+    assert.deepEqual(await snapshot(rootDirectory), before);
+  }
+});
+
+test('interrupted compact history publication rolls back with the manifest and full ancestors', async t => {
+  const { rootDirectory, options } = await fixture(t);
+  const first = await importRevealAssets(options);
+  const next = { ...options, catalogVersion: '111k-v6' };
+  const path = join(rootDirectory, historyPath);
+  interruptImport(next, path);
+  const interrupted = await readFile(path, 'utf8');
+  assert.equal(JSON.parse(interrupted)[0].manifestSha256, first.descriptor.manifestSha256);
+  await assert.rejects(importRevealAssets({ rootDirectory, check: true }), /Interrupted asset import/);
+  const recovered = await importRevealAssets({ rootDirectory });
+  assert.equal(recovered.status, 'unchanged');
+  assert.deepEqual(recovered.descriptor, first.descriptor);
+  assert.equal(await readFile(path, 'utf8'), '[]\n');
+  await assert.rejects(readFile(join(rootDirectory, ancestorsPath)), { code: 'ENOENT' });
+  await importRevealAssets(next);
+  assert.equal(await readFile(path, 'utf8'), interrupted);
+  assert.equal((await importRevealAssets({ rootDirectory, check: true })).status, 'checked');
 });
 
 test('check mode on a fresh destination and malformed source leave all outputs untouched', async t => {

@@ -10,6 +10,7 @@ import { getInstalledMixedAllocation } from '../../shared/ethereum/installedMixe
 import { getRevealCatalog } from '../../shared/ethereum/revealCatalogRegistry.ts';
 import { drawMixedAllocation, mixedAllocationCounts, mixedAllocationHash, validateMixedAllocationDefinition, validateMixedAllocationRelease } from '../../shared/ethereum/revealMixedAllocation.ts';
 import { buildRevealAssetCatalog } from '../../scripts/ethereum-metadata/assetImport.ts';
+import { buildRevealCatalogHistory } from '../../scripts/ethereum-metadata/revealCatalogHistory.ts';
 import { buildRevealCollectionBlocks } from '../../scripts/ethereum-metadata/collectionBlocks.ts';
 import { computeRevealCatalogDescriptor, revealCatalogMedia, revealCatalogAssetId, revealCatalogAssetOrdinal } from '../../shared/ethereum/revealAssetCatalog.ts';
 import { mixedAllocationFixtureSource } from '../helpers/ethereumMixedAllocationSource.ts';
@@ -104,17 +105,28 @@ test('mixed promotion preserves the installed catalog on an owner conflict and r
   await copyFile(join(root, release, 'predecessor-collection-blocks.json'), join(root, assets, 'collection-blocks.json'));
   const ownerPath = join(root, 'shared/ethereum/ownerHatchingCatalog.json');
   const originalOwner = await readFile(join(root, release, 'predecessor-owner-supplement.json'), 'utf8');
+  const ancestorsPath = join(root, 'shared/ethereum/revealCatalogAncestors.json');
+  const historyPath = join(root, 'shared/ethereum/revealCatalogHistory.json');
+  const history = (ancestors: readonly unknown[]) => JSON.stringify(buildRevealCatalogHistory(ancestors), null, 2) + '\n';
+  const writeAncestors = async (ancestors: readonly unknown[]) => {
+    await writeFile(ancestorsPath, JSON.stringify(ancestors, null, 2) + '\n');
+    await writeFile(historyPath, history(ancestors));
+  };
   const v9Ancestors = collectionBlocks.catalogs
     .filter(({ catalogVersion }) => Number(catalogVersion.slice(6)) < Number(predecessor.catalogVersion.slice(6)))
-    .map(({ catalogVersion, manifestSha256 }) => getRevealCatalog(catalogVersion, manifestSha256));
-  await writeFile(join(root, 'shared/ethereum/revealCatalogAncestors.json'), JSON.stringify(v9Ancestors, null, 2) + '\n');
+    .map(({ catalogVersion, manifestSha256 }) => {
+      const catalog = getRevealCatalog(catalogVersion, manifestSha256);
+      assert.ok(catalog, `Missing fixture catalog ${catalogVersion}`);
+      return catalog;
+    });
+  await writeAncestors(v9Ancestors);
   await writeFile(join(root, 'shared/ethereum/mixedAllocationReleases.json'), '[]\n');
   const args = ['--import', 'tsx', 'scripts/ethereum-metadata/promoteMixedRelease.ts', '--source', join(release, 'original-input.json'), '--write'];
   const options = { cwd: root, encoding: 'utf8' as const, timeout: 60_000 };
   const conflictingOwner = JSON.parse(originalOwner);
   conflictingOwner.batches[0].id = 'different-owner-batch';
   await writeFile(ownerPath, JSON.stringify(conflictingOwner));
-  const installedFiles = [descriptor, ownerPath, join(root, 'shared/ethereum/mixedAllocationReleases.json'), join(root, 'shared/ethereum/revealCatalogAncestors.json'),
+  const installedFiles = [descriptor, ownerPath, join(root, 'shared/ethereum/mixedAllocationReleases.json'), ancestorsPath, historyPath,
     ...(await readdir(join(root, assets))).map(name => join(root, assets, name))];
   const snapshot = () => Promise.all(installedFiles.map(async path => sha256(await readFile(path))));
   const before = await snapshot();
@@ -124,33 +136,43 @@ test('mixed promotion preserves the installed catalog on an owner conflict and r
   assert.deepEqual(await snapshot(), before);
   await writeFile(ownerPath, originalOwner);
 
-  const ancestorsPath = join(root, 'shared/ethereum/revealCatalogAncestors.json');
   const blocksPath = join(root, assets, 'collection-blocks.json');
-  const retainedCatalogs = await readFile(ancestorsPath, 'utf8');
   const retainedBlocks = await readFile(blocksPath, 'utf8');
-  const catalogs = JSON.parse(retainedCatalogs);
   const blocks = JSON.parse(retainedBlocks);
   const omitted = blocks.catalogs[0].catalogVersion;
-  await writeFile(ancestorsPath, JSON.stringify(catalogs.filter((row: { catalogVersion: string }) => row.catalogVersion !== omitted)));
+  await writeAncestors(v9Ancestors.filter(row => row.catalogVersion !== omitted));
   await writeFile(blocksPath, JSON.stringify({ ...blocks, catalogs: blocks.catalogs.slice(1) }));
   const shortened = await snapshot();
   const historyRejected = spawnSync(process.execPath, args, options);
   assert.equal(historyRejected.status, 1);
   assert.match(historyRejected.stderr, /collection block history/);
   assert.deepEqual(await snapshot(), shortened);
-  await writeFile(ancestorsPath, retainedCatalogs);
+  await writeAncestors(v9Ancestors);
   await writeFile(blocksPath, retainedBlocks);
 
   const interrupt = join(root, 'interrupt.mjs');
+  const beforeRollback = await snapshot();
   await writeFile(interrupt, `
     import fs from 'node:fs/promises';
     import { syncBuiltinESMExports } from 'node:module';
     const rename = fs.rename;
+    const rollback = process.env.FAIL_HISTORY_WRITE === '1';
+    const target = rollback ? ${JSON.stringify(historyPath)} : ${JSON.stringify(manifest)};
     fs.rename = async (...args) => {
       await rename(...args);
-      if (args[1] === ${JSON.stringify(manifest)}) process.kill(process.pid, 'SIGKILL');
+      if (args[1] !== target) return;
+      fs.rename = rename;
+      syncBuiltinESMExports();
+      if (rollback) throw new Error('Simulated history write failure');
+      process.kill(process.pid, 'SIGKILL');
     };
     syncBuiltinESMExports();`);
+  const rolledBack = spawnSync(process.execPath, ['--import', interrupt, ...args], {
+    ...options, env: { ...process.env, FAIL_HISTORY_WRITE: '1' },
+  });
+  assert.equal(rolledBack.status, 1);
+  assert.match(rolledBack.stderr, /Simulated history write failure/);
+  assert.deepEqual(await snapshot(), beforeRollback);
   const stopped = spawnSync(process.execPath, ['--import', interrupt, ...args], options);
   assert.equal(stopped.signal, 'SIGKILL', stopped.stderr);
   assert.equal(JSON.parse(await readFile(manifest, 'utf8')).catalogVersion, '111k-v10');
@@ -161,6 +183,7 @@ test('mixed promotion preserves the installed catalog on an owner conflict and r
   assert.deepEqual(result.catalog, getInstalledMixedAllocation().definition.target);
   assert.deepEqual(JSON.parse(await readFile(descriptor, 'utf8')), result.catalog);
   assert.equal(await readFile(manifest, 'utf8'), await readFile(join(root, release, 'manifest.json'), 'utf8'));
+  assert.equal(await readFile(historyPath, 'utf8'), history([...v9Ancestors, predecessor]));
   await assert.rejects(readFile(join(root, '.cache/111k-assets/recovery.json')), { code: 'ENOENT' });
 
   const installedOwner = JSON.stringify(JSON.parse(await readFile(ownerPath, 'utf8')));
@@ -225,6 +248,7 @@ test('mixed promotion preserves the installed catalog on an owner conflict and r
     assert.equal(mediaPreflight.mediaObjects, batch === ordinary ? 0 : 2);
     assert.equal(mediaPreflight.traitSources, batch === ordinary ? 0 : 1);
     assert.deepEqual(JSON.parse(await readFile(descriptor, 'utf8')), batch.approved.catalog);
+    assert.equal(await readFile(historyPath, 'utf8'), history(JSON.parse(await readFile(ancestorsPath, 'utf8'))));
   }
   assert.deepEqual(JSON.parse(await readFile(join(root, 'shared/ethereum/mixedAllocationReleases.json'), 'utf8')).map((row: MixedReleasePolicy) => row.batchId),
     [policy.batchId, 'new-head']);

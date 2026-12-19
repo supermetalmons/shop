@@ -12,6 +12,7 @@ const config = {
   ignoreIssues: {
     'src/lib/miNotePackRenderSetup.ts': ['exports', 'types'],
     'shared/ethereum/abi.generated.ts': ['files'],
+    'shared/ethereum/revealCatalogAncestors.json': ['files'],
   },
   workspaces: {
     '.': {

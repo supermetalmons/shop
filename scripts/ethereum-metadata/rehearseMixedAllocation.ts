@@ -18,6 +18,7 @@ import { mixedAllocationScope, type MixedAllocationMaintenanceResult } from '../
 import { getRevealCatalog, getSupportedRevealCatalogVersions } from '../../shared/ethereum/revealCatalogRegistry.ts';
 import artworkTemplate from './templates/artwork.json';
 import { inspectMixedAllocation } from './mixedAllocation.ts';
+import { buildRevealCatalogHistory } from './revealCatalogHistory.ts';
 
 type Release = Awaited<ReturnType<typeof inspectMixedAllocation>>;
 const ownerKey = `0x${'11'.repeat(32)}`;
@@ -28,12 +29,17 @@ type Stage = { metadataStaged: number; generationSeeded: number; phase: string }
 type FixtureRelease = Pick<Release, 'predecessor' | 'targetCatalog' | 'ownerSupplement' | 'collectionBlocks'> & { definition: MixedAllocationDefinition };
 
 async function createMixedFixture(release: FixtureRelease) {
-  const origin = getRevealCatalog('111k-v8');
-  const ancestors = release.definition.version === 1 ? [origin, release.predecessor] :
-    [...getSupportedRevealCatalogVersions().filter(v => v !== release.targetCatalog.catalogVersion && v !== release.predecessor.catalogVersion).map(v => getRevealCatalog(v)), release.predecessor];
+  const versions = new Set(release.definition.version === 1 ? ['111k-v8'] : getSupportedRevealCatalogVersions());
+  versions.add(release.predecessor.catalogVersion);
+  versions.delete(release.targetCatalog.catalogVersion);
+  const ancestors = [...versions].map(version => {
+    const catalog = version === release.predecessor.catalogVersion ? release.predecessor : getRevealCatalog(version);
+    assert.ok(catalog, `Missing rehearsal catalog ${version}`);
+    return catalog;
+  });
   const bindings: Record<string, unknown> = {
     'manifest.json': release.targetCatalog, 'revealCatalog.json': release.definition.target,
-    'revealCatalogAncestors.json': ancestors,
+    'revealCatalogHistory.json': buildRevealCatalogHistory(ancestors),
     'ownerHatchingCatalog.json': release.ownerSupplement, 'collection-blocks.json': release.collectionBlocks
   };
   const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -44,7 +50,7 @@ async function createMixedFixture(release: FixtureRelease) {
     bundle: true, write: false, target: 'es2022', platform: 'neutral', format: 'esm', external: ['cloudflare:workers', 'node:*'],
     plugins: [{
       name: 'local-candidate-catalog', setup(plugin) {
-        plugin.onLoad({ filter: /\/(?:111k_devnet\/manifest|revealCatalog(?:Ancestors)?|ownerHatchingCatalog|collection-blocks)\.json$/ }, args => ({
+        plugin.onLoad({ filter: /\/(?:111k_devnet\/manifest|revealCatalog(?:History)?|ownerHatchingCatalog|collection-blocks)\.json$/ }, args => ({
           loader: 'json', contents: JSON.stringify(bindings[basename(args.path)]),
         }));
       }

@@ -97,6 +97,12 @@ function baseUrl(value: unknown): value is string {
   } catch { return false; }
 }
 
+export function isRevealCatalogDescriptor(value: unknown): value is RevealAssetCatalogDescriptor {
+  return record(value) && keys(value, ['catalogVersion', 'manifestSha256']) &&
+    typeof value.catalogVersion === 'string' && CATALOG_VERSION.test(value.catalogVersion) &&
+    typeof value.manifestSha256 === 'string' && SHA256.test(value.manifestSha256);
+}
+
 export function validateRevealAssetCatalog(value: unknown, descriptor?: unknown): asserts value is RevealAssetCatalog {
   if (!record(value) || !keys(value, ['version', 'catalogVersion', 'dropId', 'baseUrl', 'artworkCount', 'source', 'importSettings', 'categories']) ||
     value.version !== 2 || typeof value.catalogVersion !== 'string' || !CATALOG_VERSION.test(value.catalogVersion) ||
@@ -141,9 +147,7 @@ export function validateRevealAssetCatalog(value: unknown, descriptor?: unknown)
     }
   }
   if (total !== value.artworkCount) invalid('artwork counts must total 111111');
-  if (descriptor !== undefined && (!record(descriptor) || !keys(descriptor, ['catalogVersion', 'manifestSha256']) ||
-    descriptor.catalogVersion !== value.catalogVersion || typeof descriptor.manifestSha256 !== 'string' ||
-    !SHA256.test(descriptor.manifestSha256) ||
+  if (descriptor !== undefined && (!isRevealCatalogDescriptor(descriptor) || descriptor.catalogVersion !== value.catalogVersion ||
     bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(value)))) !== descriptor.manifestSha256)) {
     invalid('catalog descriptor checksum mismatch');
   }

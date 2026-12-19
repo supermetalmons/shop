@@ -1,39 +1,60 @@
 import currentCatalog from '../../scripts/ethereum-metadata/reveal-assets/111k_devnet/manifest.json';
 import currentDescriptor from './revealCatalog.json';
-import ancestors from './revealCatalogAncestors.json';
-import { computeRevealCatalogDescriptor, validateRevealAssetCatalog,
+import history from './revealCatalogHistory.json';
+import { decodeRevealCatalog } from './revealCatalogHistory.ts';
+import { isRevealCatalogDescriptor, validateRevealAssetCatalog,
   type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from './revealAssetCatalog.ts';
 
-const catalogs = new Map<string, { catalog: RevealAssetCatalog; descriptor: RevealAssetCatalogDescriptor }>();
+const HISTORY_CACHE_SIZE = 2;
+const descriptors = new Map<string, RevealAssetCatalogDescriptor>();
+const payloads = new Map<string, string>();
+const cache = new Map<string, RevealAssetCatalog>();
 
 function freeze<T>(value: T): T {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
-    for (const child of Object.values(value)) freeze(child);
+    for (const child of Array.isArray(value) ? value : Object.values(value)) freeze(child);
     Object.freeze(value);
   }
   return value;
 }
 
-for (const value of [...ancestors, currentCatalog]) {
-  validateRevealAssetCatalog(value);
-  const descriptor = computeRevealCatalogDescriptor(value);
-  const existing = catalogs.get(value.catalogVersion);
-  if (existing && existing.descriptor.manifestSha256 !== descriptor.manifestSha256) {
+validateRevealAssetCatalog(currentCatalog, currentDescriptor);
+const current = freeze(currentCatalog);
+descriptors.set(current.catalogVersion, freeze(currentDescriptor));
+for (const { payload, ...descriptor } of history) {
+  if (!isRevealCatalogDescriptor(descriptor) || typeof payload !== 'string' || !payload) {
+    throw new Error('Invalid reveal catalog history entry.');
+  }
+  const version = descriptor.catalogVersion;
+  const existing = descriptors.get(version);
+  if (existing && existing.manifestSha256 !== descriptor.manifestSha256) {
     throw new Error('Conflicting supported reveal catalog identity.');
   }
-  catalogs.set(value.catalogVersion, { catalog: freeze(value), descriptor: freeze(descriptor) });
+  descriptors.set(version, freeze(descriptor));
+  payloads.set(version, payload);
 }
-validateRevealAssetCatalog(currentCatalog, currentDescriptor);
 
 export function getRevealCatalog(version: string, expectedHash?: string): RevealAssetCatalog | undefined {
-  const entry = catalogs.get(version);
-  return entry && (expectedHash === undefined || entry.descriptor.manifestSha256 === expectedHash) ? entry.catalog : undefined;
+  const descriptor = descriptors.get(version);
+  if (!descriptor || expectedHash !== undefined && expectedHash !== descriptor.manifestSha256) return undefined;
+  if (version === current.catalogVersion) return current;
+
+  let catalog = cache.get(version);
+  if (catalog) {
+    cache.delete(version);
+  } else {
+    const oldest = cache.keys().next().value;
+    if (cache.size >= HISTORY_CACHE_SIZE && oldest !== undefined) cache.delete(oldest);
+    catalog = freeze(decodeRevealCatalog(payloads.get(version)!, descriptor));
+  }
+  cache.set(version, catalog);
+  return catalog;
 }
 
 export function getRevealCatalogDescriptor(version: string): RevealAssetCatalogDescriptor | undefined {
-  return catalogs.get(version)?.descriptor;
+  return descriptors.get(version);
 }
 
 export function getSupportedRevealCatalogVersions(): string[] {
-  return [...catalogs.keys()].sort((first, second) => Number(first.slice(6)) - Number(second.slice(6)));
+  return [...descriptors.keys()].sort((first, second) => Number(first.slice(6)) - Number(second.slice(6)));
 }
