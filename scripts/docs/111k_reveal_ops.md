@@ -360,8 +360,10 @@ only after both cutover and retirement verification succeed.
    deletion, or bypass current-deployment and mainnet protections.
    Update the shared metadata default in `shared/ethereum/config.ts` and the
    local fallback in `onchain/ethereum/script/Deploy111K.s.sol` with the API
-   configuration. Finalization refuses to purge a namespace still selected by
-   those supported runtime defaults.
+   configuration. Remove the predecessor from the [fixed container
+   publications](../../shared/ethereum/fixedMetadata.ts) and update its tests.
+   A replacement can read its containers from the CDN until its own publication
+   is verified and added. Finalization rejects live references to the old namespace.
 2. Close the old sale/redemptions and clear its scoped commerce state through the
    guarded cutover procedure while commerce control still targets the old scope.
    Verify the new contract, storefront, commerce control, reveal registration,

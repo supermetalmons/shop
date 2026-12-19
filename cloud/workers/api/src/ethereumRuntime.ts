@@ -1,5 +1,6 @@
 import { resolveEthereum111kConfig } from '../../../../shared/ethereum/config.js';
 import type { Ethereum111kConfig } from '../../../../shared/ethereum/api.js';
+import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
 import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_RELICS, ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
 import { EthereumApiError } from './ethereumError.js';
@@ -62,6 +63,7 @@ export type EthereumRequestContext = Pick<EthereumContext, 'env' | 'nowMs' | 'si
 
 export type EthereumCollectionReadContext = EthereumReadContext & EthereumRequestContext & {
   config: Pick<Ethereum111kConfig, 'chainId' | 'contractAddress' | 'enabled' | 'metadataBaseUri' | 'deploymentBlock'>;
+  publicDeployment?: EthereumRevealDeployment;
 };
 
 export function ethereumConfig(env: EthereumEnvironment): Ethereum111kConfig {

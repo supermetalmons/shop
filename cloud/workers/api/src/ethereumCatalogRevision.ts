@@ -1,4 +1,4 @@
-import { readEthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
+import { readEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { EthereumApiError } from './ethereumError.js';
 import type { EthereumCollectionReadContext } from './ethereumRuntime.js';
 import { raceWithSignal } from './boundedRequest.js';
@@ -11,16 +11,23 @@ export type EthereumRevealCatalogSnapshot = {
   artworks: Array<{ tokenId: string; metadataJson: string; metadataRevision: number }>;
 };
 
+export function hasStablePublicCatalog(deployment: EthereumRevealDeployment): boolean {
+  return deployment.state === 'active' && deployment.catalogUpdateId == null;
+}
+
 export async function ethereumCatalogSnapshot(context: EthereumCollectionReadContext, tokenIds: string[] = []): Promise<EthereumRevealCatalogSnapshot> {
   context.signal.throwIfAborted();
   const address = context.config.contractAddress;
-  const deployment = address ? await raceWithSignal(readEthereumRevealDeployment(context.env.OPS_DB,
-    { chainId: context.config.chainId, contractAddress: address }), context.signal) : null;
+  const deployment = context.publicDeployment ?? (address ? await raceWithSignal(readEthereumRevealDeployment(context.env.OPS_DB,
+    { chainId: context.config.chainId, contractAddress: address }), context.signal) : null);
   if (deployment?.retiredAtMs != null) throw new EthereumApiError('unavailable', 'This artwork collection is retired.');
   if (!deployment) return { deploymentId: null, catalogRevision: 0, artworks: [] };
   if (!context.env.ETHEREUM_REVEAL) {
     if (deployment.catalogRevision || deployment.catalogUpdateId) throw new EthereumApiError('unavailable', 'Artwork metadata is temporarily unavailable.');
     return { deploymentId: deployment.deploymentId, catalogRevision: 0, artworks: [] };
+  }
+  if (!tokenIds.length && context.publicDeployment && hasStablePublicCatalog(deployment)) {
+    return { deploymentId: deployment.deploymentId, catalogRevision: deployment.catalogRevision ?? 0, artworks: [] };
   }
   const object = context.env.ETHEREUM_REVEAL.getByName(`${deployment.chainId}:${deployment.contractAddress}`);
   for (;;) {

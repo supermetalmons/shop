@@ -87,7 +87,13 @@ The owner can call `setBaseURI(string)` to update the prefix. Both construction 
 
 ## Source of truth
 
-The JSON objects on `cdn.mons.shop` are the authoritative runtime metadata. Local development and the deployed shop read those same objects. The editable JSON files in [`scripts/ethereum-metadata/templates`](../ethereum-metadata/templates/) define the next generated publication. They are authoring inputs, not a runtime fallback or local metadata server.
+The JSON objects on `cdn.mons.shop` are the publication source of truth. The editable JSON files in [`scripts/ethereum-metadata/templates`](../ethereum-metadata/templates/) define the next publication. Editing them leaves the current storefront unchanged.
+
+The API and relic picker use a [compact copy of published container metadata](../../shared/ethereum/fixedMetadata.ts) for exact matches on chain, contract, deployment ID and metadata URI. The API still reads artwork from the reveal ledger or CDN and receipts from the CDN. Local chains and unknown publications use the CDN for containers too. Claim availability stays live.
+
+Mainnet has the [updated descriptions](../../releases/111k-mainnet-v1/descriptions-2026-11-14/README.md) and rare final crate. Sepolia v17 has empty descriptions and a standard final crate. Both use the [published relic names](../../releases/111k-relic-names-2026-11-11/README.md) and PNGs. Artwork catalog updates leave these values unchanged.
+
+Before changing published container metadata in place, remove the affected entry from `publications`, update the matching tests to expect CDN reads, and deploy the API and storefront. Verify the new objects through storage, CDN and API before restoring the entry and shipping the updated copy. The [publication tests](../../tests/api/ethereumFixedMetadata.test.ts) pin the SHA-256 of the ordered JSON array of `[tokenId, objectSha256]` pairs for all 6,078 containers per deployment. Use decimal token ID strings in ascending numeric order and hash each published JSON file including its trailing newline. The original test snapshots correspond to the generator at `7ba589da` for Sepolia and `85fe3c65` for mainnet.
 
 The relic-ready generator produces 344984 JSON objects per deployment, including 18 relics and 18 relic receipts. Both networks use the same generated JSON contents; the network determines only the destination prefix. Historical publications retain their original identities and artwork assignments. The `cdn-mons-shop` bucket remains in Eastern North America (`enam`). Historical release manifests describe their own publications and remain unchanged.
 

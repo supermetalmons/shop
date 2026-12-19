@@ -131,7 +131,8 @@ export function useEthereum111k(wallet: EthereumWallet, mintKind: EthereumContai
     ...ethereumReadRetryOptions, staleTime: 0, refetchInterval: query => ethereumReadRefetchInterval(query, 4_000),
     refetchOnWindowFocus: query => ethereumReadCanRefetch(query) ? 'always' : false });
   const relics = { ...relicQuery, data: useMemo(() => relicQuery.data ? reserveRelics(relicQuery.data, operations) : undefined, [relicQuery.data, operations]) };
-  const relicMetadataKey = ['ethereum111k', 'relic-metadata', config.chainId, config.contractAddress, config.metadataBaseUri] as const;
+  const relicMetadataKey = ['ethereum111k', 'relic-metadata', config.chainId, config.contractAddress,
+    config.metadataBaseUri, ...ethereumCatalogKey(config)] as const;
   const relicMetadata = useQuery({ queryKey: relicMetadataKey,
     queryFn: context => runEthereumRead(context, signal => ethereumApi.relicMetadata(config, signal)),
     enabled: relicsEnabled, ...ethereumReadRetryOptions,

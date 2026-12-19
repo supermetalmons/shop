@@ -4,7 +4,7 @@ import { isEthereumCheckoutPartnerOrigin } from '../../../../shared/ethereum/che
 import { ETHEREUM_MAX_MINT_QUANTITY, ETHEREUM_MAX_UNBOX_QUANTITY, normalizeEthereumAddress } from '../../../../shared/ethereum/protocol.js';
 import { readEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { ethereumRequestOrigin } from './ethereumAuth.js';
-import { ethereumCatalogSnapshot } from './ethereumCatalogRevision.js';
+import { ethereumCatalogSnapshot, hasStablePublicCatalog } from './ethereumCatalogRevision.js';
 import { isAllowedEthereumCheckoutStatusOrigin } from './ethereumCheckoutOrigin.js';
 import { EthereumApiError, readEthereumBody } from './ethereumError.js';
 import { ethereumCollectionRead, ethereumCollectionStats, ethereumPublicRead } from './ethereumRead.js';
@@ -52,7 +52,8 @@ async function publicDeployment(context: EthereumRequestContext, scope: Collecti
 }
 
 function collectionContext(context: EthereumRequestContext, deployment: EthereumRevealDeployment): EthereumCollectionReadContext {
-  return { ...context, publicReadCacheScope: ethereumPublicReadCacheScope(deployment), config: { chainId: deployment.chainId, contractAddress: deployment.contractAddress,
+  return { ...context, publicDeployment: deployment, publicReadCacheScope: ethereumPublicReadCacheScope(deployment),
+    config: { chainId: deployment.chainId, contractAddress: deployment.contractAddress,
     metadataBaseUri: deployment.metadataBaseUri, deploymentBlock: deployment.deploymentBlock, enabled: true } };
 }
 
@@ -114,17 +115,21 @@ export async function ethereumPublicRequest(request: Request, context: EthereumR
     const ready = deployment.provisionedAtMs !== null && deployment.state !== 'provisioning';
     if (!ready && path !== ETHEREUM_API_PATHS.config) throw new EthereumApiError('unavailable', 'The Ethereum collection is still provisioning.');
     const selected = collectionContext(context, deployment);
-    const before = ready && readsArtworkMetadata
+    const checkCatalog = readsArtworkMetadata && !hasStablePublicCatalog(deployment);
+    const before = checkCatalog
       ? await ethereumCatalogSnapshot(selected) : { catalogRevision: deployment.catalogRevision ?? 0 };
     const identity = collectionScope(deployment, before.catalogRevision);
     const value = path === ETHEREUM_API_PATHS.config ? await publicConfig(selected, deployment, identity)
       : transactionHash ? await confirmEthereumTransaction(selected, transactionHash) : await ethereumCollectionRead(request, selected, path);
-    const after = ready && (readsArtworkMetadata || deployment.catalogUpdateId != null)
+    const after = ready && (checkCatalog || deployment.catalogUpdateId != null)
       ? await ethereumCatalogSnapshot(selected) : before;
     const current = await publicDeployment(context, scope);
     if (current.deploymentId !== deployment.deploymentId || current.revision !== deployment.revision ||
       current.catalogRevision !== deployment.catalogRevision || current.catalogUpdateId !== deployment.catalogUpdateId ||
       readsArtworkMetadata && after.catalogRevision !== before.catalogRevision) continue;
+    if (readsArtworkMetadata && 'catalogRevision' in value && value.catalogRevision !== after.catalogRevision) {
+      throw new EthereumApiError('unavailable', 'The artwork collection changed. Try again shortly.');
+    }
     if (selected.publicReadCacheExpiresAtMs !== undefined && Date.now() >= selected.publicReadCacheExpiresAtMs) {
       await sleepWithSignal(1, context.signal);
       continue;

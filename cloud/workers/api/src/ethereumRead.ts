@@ -2,6 +2,7 @@ import { encodeCall, decodeReturn } from '../../../../shared/ethereum/abi.js';
 import type { EthereumStats } from '../../../../shared/ethereum/api.js';
 import type { EthereumInventoryItem, EthereumItemKind, EthereumMetadata } from '../../../../shared/ethereum/protocol.js';
 import { isEthereumMetadataImage } from '../../../../shared/ethereum/metadataImage.js';
+import { fixedEthereumMetadata } from '../../../../shared/ethereum/fixedMetadata.js';
 import { ethereumTokenMetadataUri } from '../../../../shared/ethereum/metadataUri.js';
 import {
   ETHEREUM_CRATES_PER_WAREHOUSE, ETHEREUM_FUNCTIONS, ETHEREUM_INVENTORY_EXPECTED_REQUEST_SIZE, ETHEREUM_ITEM_KINDS,
@@ -140,43 +141,42 @@ export async function ethereumInventoryItems(context: EthereumCollectionReadCont
   return (await ethereumInventorySnapshot(context, infos)).items;
 }
 
-async function ethereumInventorySnapshot(context: EthereumCollectionReadContext, infos: EthereumTokenInfo[]) {
+export async function ethereumInventorySnapshot(context: EthereumCollectionReadContext, infos: EthereumTokenInfo[]) {
   const contractAddress = requireEthereumContract(context);
   for (const info of infos) {
     if (ethereumMetadataTokenId(info.kind, info.displayId) !== info.tokenId) {
       throw new EthereumApiError('unavailable', 'Invalid Ethereum token information.');
     }
   }
-  const ids = infos.filter(info => info.kind === 'artwork').map(info => info.tokenId);
+  const ids = [...new Set(infos.filter(info => info.kind === 'artwork').map(info => info.tokenId))];
   let catalog = await ethereumCatalogSnapshot(context, ids);
-  let canonical = new Map(catalog.artworks.map(value => [value.tokenId, value]));
-  const pending = new Map<string, Promise<EthereumMetadata>>();
-  const metadata = await mapWithConcurrency(infos, 8, async (info, _index, signal) => {
-    if (canonical.has(info.tokenId)) return null;
-    let metadata = pending.get(info.tokenId);
-    if (!metadata) {
-      metadata = readMetadata({ ...context, signal }, info.tokenId);
-      pending.set(info.tokenId, metadata);
-    }
-    return metadata;
-  }, { signal: context.signal, failureMode: 'fail-fast' });
-  if (pending.size) {
-    catalog = await ethereumCatalogSnapshot(context, ids);
-    canonical = new Map(catalog.artworks.map(value => [value.tokenId, value]));
+  const metadataScope = { ...context.config, deploymentId: catalog.deploymentId };
+  const canonical = new Set(catalog.artworks.map(value => value.tokenId));
+  const metadata = new Map<string, EthereumMetadata>();
+  const missing = new Set<string>();
+  for (const { tokenId, kind, displayId } of infos) {
+    if (canonical.has(tokenId) || metadata.has(tokenId)) continue;
+    const fixed = fixedEthereumMetadata(metadataScope, kind, displayId);
+    if (fixed) metadata.set(tokenId, fixed);
+    else missing.add(tokenId);
   }
-  const decoded = new Map<string, EthereumMetadata>();
-  const items = infos.map((info, index) => {
-    const assigned = canonical.get(info.tokenId);
-    const fallback = metadata[index];
-    if (!assigned && !fallback) throw new EthereumApiError('unavailable', 'Artwork metadata is temporarily unavailable.');
-    const value: EthereumMetadata = assigned
-      ? decoded.get(info.tokenId) ?? { ...parseMetadata(parseMetadataJson(assigned.metadataJson)), metadataRevision: assigned.metadataRevision }
-      : fallback!;
-    if (assigned) { decoded.set(info.tokenId, value); assigned.metadataJson = ''; }
+  if (missing.size) {
+    await mapWithConcurrency([...missing], 8, async (tokenId, _index, signal) => {
+      metadata.set(tokenId, await readMetadata({ ...context, signal }, tokenId));
+    }, { signal: context.signal, failureMode: 'fail-fast' });
+    catalog = await ethereumCatalogSnapshot(context, ids);
+  }
+  for (const artwork of catalog.artworks) {
+    metadata.set(artwork.tokenId, { ...parseMetadata(parseMetadataJson(artwork.metadataJson)), metadataRevision: artwork.metadataRevision });
+    artwork.metadataJson = '';
+  }
+  const items = infos.map(info => {
+    const value = metadata.get(info.tokenId);
+    if (!value) throw new EthereumApiError('unavailable', 'Artwork metadata is temporarily unavailable.');
     return { ...info, ...value, id: ethereumAssetId(context.config.chainId, contractAddress, info.tokenId),
       chainId: context.config.chainId, contractAddress };
   });
-  await requireEthereumCatalogSnapshot(context, catalog);
+  if (!context.publicDeployment) await requireEthereumCatalogSnapshot(context, catalog);
   return { items, catalogRevision: catalog.catalogRevision, deploymentId: catalog.deploymentId };
 }
 
@@ -308,10 +308,10 @@ export async function ethereumCollectionRead(request: Request, context: Ethereum
       throw new EthereumApiError('invalid-argument', 'Invalid item metadata request.');
     }
     const tokenId = ethereumMetadataTokenId(kind, displayId);
-    const { items } = await ethereumInventorySnapshot(context, [{ tokenId, kind, displayId, owner: ZERO_ADDRESS }]);
+    const { items, catalogRevision } = await ethereumInventorySnapshot(context, [{ tokenId, kind, displayId, owner: ZERO_ADDRESS }]);
     const { owner: _owner, tokenId: _tokenId, kind: _kind, displayId: _displayId, id: _id,
       chainId: _chainId, contractAddress: _contractAddress, ...metadata } = items[0];
-    return metadata;
+    return context.publicDeployment ? { ...metadata, catalogRevision } : metadata;
   }
   const wallet = ethereumAddress(url.searchParams.get('owner'));
   const cursor = url.searchParams.get('cursor');

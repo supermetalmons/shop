@@ -17,6 +17,7 @@ import type { EthereumLog } from '../../shared/ethereum/abi';
 import type { EthereumSubmission } from './state';
 import { matchesEthereumOperationEvent } from './recovery';
 import { ethereumMetadataBaseUri } from '../../shared/ethereum/config';
+import { fixedEthereumMetadata } from '../../shared/ethereum/fixedMetadata';
 import { hasValidEthereumMedia } from './artworkMedia';
 import { isShipmentHistoryCursor, type ShipmentPageRequest } from '../../shared/shipmentHistory';
 import { assertEthereumCatalog, assertSameEthereumCatalog, retainEthereumMetadata, validEthereumCatalogScope, validEthereumMetadataRevision } from './catalogRevision';
@@ -101,7 +102,7 @@ export const ethereumApi = {
     if (sale === null && value.publicRelicsMinted !== 0) return invalid();
     return value as EthereumRelicStatus;
   },
-  async relicMetadata(_config: Ethereum111kConfig, signal?: AbortSignal): Promise<EthereumMetadata[]> {
+  async relicMetadata(config: Ethereum111kConfig, signal?: AbortSignal): Promise<EthereumMetadata[]> {
     const metadata = new Array<EthereumMetadata>(ETHEREUM_MAX_RELICS);
     const cancellation = new AbortController();
     const { signal: combined, dispose } = abortScope(signal ? [signal, cancellation.signal] : [cancellation.signal]);
@@ -112,7 +113,10 @@ export const ethereumApi = {
           while (next < metadata.length) {
             combined.throwIfAborted();
             const index = next++;
-            const value = await request(`${ETHEREUM_API_PATHS.metadata}?${new URLSearchParams({ kind: 'relic', displayId: String(index + 1) })}`, { signal: combined, preserveTraitNumbers: true });
+            const displayId = index + 1;
+            const value = fixedEthereumMetadata(config, 'relic', displayId) ??
+              await request(`${ETHEREUM_API_PATHS.metadata}?${new URLSearchParams({ kind: 'relic', displayId: String(displayId) })}`,
+                { signal: combined, preserveTraitNumbers: true });
             if (!record(value) || typeof value.name !== 'string' || !hasValidEthereumMedia(value)) return invalid();
             metadata[index] = value as EthereumMetadata;
           }

@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { decodeReturn, encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
+import { decodeReturn, encodeAbi, encodeCall, ETHEREUM_EVENT_TOPICS } from '../../../../shared/ethereum/abi.ts';
 import { ETHEREUM_API_PATHS as paths, type EthereumPublicCollectionConfig, type EthereumPublicCollectionScope, type EthereumStats } from '../../../../shared/ethereum/api.ts';
+import { ETHEREUM_CRATES_PER_RELIC, ethereumMetadataTokenId, type EthereumInventoryItem } from '../../../../shared/ethereum/protocol.ts';
 import descriptor from '../../../../shared/ethereum/revealCatalog.json';
 import { parseEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import { ethereumCatalogSnapshot, requireEthereumCatalogSnapshot, type EthereumRevealCatalogSnapshot } from '../src/ethereumCatalogRevision.ts';
 import { ethereumPublicRequest } from '../src/ethereumPublic.ts';
 import { ethereumRpc, type EthereumCollectionReadContext, type EthereumEnvironment, type EthereumRequestContext } from '../src/ethereumRuntime.ts';
-import { ethereumCollectionRead, ethereumCollectionStats } from '../src/ethereumRead.ts';
+import { ethereumCollectionRead, ethereumCollectionStats, ethereumInventoryItems } from '../src/ethereumRead.ts';
 import { EthereumPublicReadCache, ethereumPublicReadCacheKey } from '../src/ethereumPublicReadCache.ts';
 import { EthereumProviderBudgetStore, ProviderBudgetClient, type ProviderBudgetRequest, type ProviderBudgetSql } from '../src/ethereumProviderBudget.ts';
 import { loadCloudflareWorkersModule } from './cloudflareWorkersTestLoader.ts';
@@ -17,6 +18,7 @@ import { d1Database } from './commerceD1Harness.ts';
 
 const { EthereumPublicReadCacheObject } = await loadCloudflareWorkersModule(() => import('../src/ethereumPublicReadCacheObject.ts'));
 const CONTRACT = `0x${'11'.repeat(20)}`;
+const MAINNET_CONTRACT = '0x08cded8258730bda384ff198001e47a1b50f7f9d';
 const BLOCK_HASH = `0x${'ab'.repeat(32)}`;
 const TRANSACTION_HASH = `0x${'cd'.repeat(32)}`;
 type Rpc = { id: number; method: string; params: unknown[] };
@@ -28,7 +30,7 @@ function deferred<T = void>() {
   return { promise, resolve };
 }
 
-function fixture(chainId = 1, state: EthereumRevealDeployment['state'] = 'active') {
+function fixture(chainId = 1, state: EthereumRevealDeployment['state'] = 'active', contract = CONTRACT) {
   const database = new DatabaseSync(':memory:');
   for (const migration of ['0009_ethereum_reveal_deployments', '0011_ethereum_reveal_retirement', '0012_ethereum_reveal_catalog_updates']) {
     database.exec(readFileSync(`cloud/workers/api/ops-migrations/${migration}.sql`, 'utf8'));
@@ -41,7 +43,7 @@ function fixture(chainId = 1, state: EthereumRevealDeployment['state'] = 'active
     (deployment_id,drop_id,chain_id,contract_address,metadata_base_uri,deployment_block,catalog_version,template_json,
       template_sha256,state,revision,created_at_ms,updated_at_ms,provisioned_at_ms,activated_at_ms)
     VALUES(?,?,?,?,?,100,?,?,?, ?,3,1,1,1,1)`)
-    .run(deploymentId, dropId, chainId, CONTRACT, metadataBaseUri, descriptor.catalogVersion,
+    .run(deploymentId, dropId, chainId, contract, metadataBaseUri, descriptor.catalogVersion,
       JSON.stringify({ name: '{{tokenId}}', description: '', image: 'https://cdn.lil.org/nft/111k/placeholder.png', attributes: [] }),
       '0'.repeat(64), state);
   const controller = new AbortController();
@@ -74,7 +76,7 @@ function fixture(chainId = 1, state: EthereumRevealDeployment['state'] = 'active
     get(_target, property) {
       assert.equal(property, 'getByName');
       return (name: string) => {
-        assert.equal(name, `${chainId}:${CONTRACT}`);
+        assert.equal(name, `${chainId}:${contract}`);
         return { catalogSnapshot: async (_deployment: EthereumRevealDeployment, tokenIds: string[]) => {
           counts.snapshots++;
           return snapshot(tokenIds);
@@ -85,7 +87,7 @@ function fixture(chainId = 1, state: EthereumRevealDeployment['state'] = 'active
   const limiter: RateLimit = { limit: async () => ({ success: true }) };
   const env: EthereumEnvironment = {
     OPS_DB: ops, COMMERCE_DB: commerce, ALCHEMY_MI_NOTE_API_KEY: 'public-test-only',
-    ETHEREUM_111K_CHAIN_ID: '11155111', ETHEREUM_111K_CONTRACT_ADDRESS: CONTRACT,
+    ETHEREUM_111K_CHAIN_ID: '11155111', ETHEREUM_111K_CONTRACT_ADDRESS: contract,
     ETHEREUM_111K_METADATA_BASE_URI: 'https://cdn.mons.shop/111k-sepolia/test-sepolia/',
     ETHEREUM_111K_DEPLOYMENT_BLOCK: '100', ETHEREUM_111K_RPC_URL: '',
     STAFF_AUTH_CHALLENGE_RATE_LIMITER: limiter, STAFF_AUTH_SESSION_RATE_LIMITER: limiter,
@@ -105,7 +107,7 @@ function fixture(chainId = 1, state: EthereumRevealDeployment['state'] = 'active
       else {
         assert.equal(method, 'eth_call');
         const call = params[0] as { to: string; data: string };
-        assert.equal(call.to, CONTRACT);
+        assert.equal(call.to, contract);
         if (call.data === encodeCall('MAX_RELICS()', [], [])) result = encodeAbi(['uint256'], [18]);
         else if (call.data === encodeCall('getRelicClaimedMask()', [], [])) result = encodeAbi(['uint256'], [0]);
         else {
@@ -124,9 +126,9 @@ function fixture(chainId = 1, state: EthereumRevealDeployment['state'] = 'active
   };
   const context: EthereumRequestContext = { env, signal: controller.signal, nowMs: 1, fetch: providerFetch };
   const readContext: EthereumCollectionReadContext = { ...context,
-    config: { chainId, contractAddress: CONTRACT, enabled: true, metadataBaseUri, deploymentBlock: 100 } };
+    config: { chainId, contractAddress: contract, enabled: true, metadataBaseUri, deploymentBlock: 100 } };
   const request = (path: string, extra = '') => ethereumPublicRequest(new Request(
-    `https://api.mons.shop${path}?chainId=${chainId}&contractAddress=${CONTRACT}${extra}`,
+    `https://api.mons.shop${path}?chainId=${chainId}&contractAddress=${contract}${extra}`,
     { headers: { Origin: 'https://vvv.so' } }), context, path);
   const readDeployment = () => parseEthereumRevealDeployment(database.prepare('SELECT * FROM ethereum_reveal_deployments WHERE deployment_id=?')
     .get(deploymentId) as Record<string, unknown>);
@@ -138,6 +140,8 @@ function fixture(chainId = 1, state: EthereumRevealDeployment['state'] = 'active
     snapshot: (hook: typeof snapshot) => { snapshot = hook; },
     beginUpdate: () => database.prepare('UPDATE ethereum_reveal_deployments SET catalog_update_id=?,catalog_update_started_at_ms=1,revision=revision+1 WHERE deployment_id=?')
       .run('test-update', deploymentId),
+    finishUpdate: () => database.prepare('UPDATE ethereum_reveal_deployments SET catalog_update_id=NULL,catalog_update_started_at_ms=NULL,revision=revision+1 WHERE deployment_id=?')
+      .run(deploymentId),
     setCatalogRevision: (revision: number) => database.prepare(`UPDATE ethereum_reveal_deployments
       SET effective_catalog_version=?,effective_catalog_sha256=?,catalog_revision=?,revision=revision+1 WHERE deployment_id=?`)
       .run(descriptor.catalogVersion, descriptor.manifestSha256, revision, deploymentId),
@@ -267,7 +271,7 @@ test('cached stats cannot bypass final registry checks or authoritative catalog-
   assert.equal(f.counts.stats, 2);
   const before = f.counts.registry;
   f.beforeRegistry(read => {
-    if (read === before + 3) f.disappear();
+    if (read === before + 2) f.disappear();
   });
   await assert.rejects(f.request(paths.stats), /not registered/);
   assert.equal(f.counts.stats, 2);
@@ -423,7 +427,7 @@ for (const chainId of [1, 11155111]) for (const state of ['ready', 'active', 'pa
     if (catalogRevision) {
       f.beginUpdate();
       f.setCatalogRevision(catalogRevision);
-      f.database.prepare('UPDATE ethereum_reveal_deployments SET catalog_update_id=NULL,catalog_update_started_at_ms=NULL,revision=revision+1 WHERE deployment_id=?').run(f.deploymentId);
+      f.finishUpdate();
     }
     f.snapshot(() => assert.fail('Stable config and stats must not depend on the reveal object'));
     const config = await f.request(paths.config) as EthereumPublicCollectionConfig;
@@ -497,7 +501,7 @@ for (const transition of ['begin', 'finish', 'cancel', 'pause', 'catalog-revisio
       else if (transition === 'pause') f.database.prepare("UPDATE ethereum_reveal_deployments SET state='paused',revision=revision+1 WHERE deployment_id=?").run(f.deploymentId);
       else {
         if (transition === 'finish') f.setCatalogRevision(1);
-        f.database.prepare('UPDATE ethereum_reveal_deployments SET catalog_update_id=NULL,catalog_update_started_at_ms=NULL,revision=revision+1 WHERE deployment_id=?').run(f.deploymentId);
+        f.finishUpdate();
       }
     });
     const result = await f.request(paths.config) as EthereumPublicCollectionConfig;
@@ -526,25 +530,173 @@ for (const change of ['disappear', 'retire'] as const) {
   });
 }
 
-test('metadata-bearing reads keep authoritative snapshots around their result', async t => {
+function canonicalSnapshot(deploymentId: string, tokenIds: string[], catalogRevision = 0): EthereumRevealCatalogSnapshot {
+  return { deploymentId, catalogRevision, artworks: tokenIds.map(tokenId => ({
+    tokenId, metadataRevision: catalogRevision, metadataJson: JSON.stringify({
+      name: `Canonical artwork v${catalogRevision}`, image: 'https://cdn.lil.org/nft/111k/placeholder.png',
+    }),
+  })) };
+}
+
+test('stable scoped metadata reads only actual artwork pages and revalidates the deployment once', async t => {
   const f = fixture();
   t.after(() => f.database.close());
-  f.snapshot(tokenIds => ({ deploymentId: f.deploymentId, catalogRevision: 0, artworks: tokenIds.map(tokenId => ({
-    tokenId, metadataRevision: 0, metadataJson: JSON.stringify({ name: 'Canonical artwork', image: 'https://cdn.lil.org/nft/111k/placeholder.png' }),
-  })) }));
+  f.snapshot(tokenIds => canonicalSnapshot(f.deploymentId, tokenIds));
   const metadata = await f.request(paths.metadata, '&kind=artwork&displayId=1') as { name: string; catalogRevision: number };
-  assert.equal(metadata.name, 'Canonical artwork');
+  assert.equal(metadata.name, 'Canonical artwork v0');
   assert.equal(metadata.catalogRevision, 0);
-  assert.equal(f.counts.snapshots, 3);
+  assert.equal(f.counts.snapshots, 1);
+  assert.equal(f.counts.registry, 2);
   const inventory = await f.request(paths.inventory, `&owner=${CONTRACT}`) as { items: unknown[] };
   assert.deepEqual(inventory.items, []);
-  assert.equal(f.counts.snapshots, 6);
+  assert.equal(f.counts.snapshots, 1);
+  assert.equal(f.counts.registry, 4);
   const pending = await ethereumPublicRequest(new Request(`https://api.mons.shop${paths.transactionsConfirm}`, {
     method: 'POST', headers: { Origin: 'https://vvv.so', 'Content-Type': 'application/json', 'X-Mons-CSRF': '1' },
     body: JSON.stringify({ chainId: f.chainId, contractAddress: CONTRACT, transactionHash: TRANSACTION_HASH }),
   }), f.context, paths.transactionsConfirm) as { status: string };
   assert.equal(pending.status, 'pending');
-  assert.equal(f.counts.snapshots, 8);
+  assert.equal(f.counts.snapshots, 1);
+  assert.equal(f.counts.registry, 6);
+});
+
+test('a full scoped inventory page reads the registry twice and the ledger in two bounded pages', async t => {
+  const f = fixture();
+  t.after(() => f.database.close());
+  const ids = Array.from({ length: 30 }, (_, index) => String(index + 1));
+  const providerFetch = f.context.fetch;
+  f.context.fetch = async (input, init) => {
+    if (String(input).includes('/nft/v3/')) return Response.json({ ownedNfts: ids.map(tokenId => ({ tokenId, contractAddress: CONTRACT })) });
+    const payload = JSON.parse(String(init?.body)) as Rpc | Rpc[];
+    if (!Array.isArray(payload)) return providerFetch(input, init);
+    assert.equal(payload.length, 1);
+    assert.equal(payload[0].method, 'eth_call');
+    assert.deepEqual(payload[0].params[1], { blockHash: BLOCK_HASH, requireCanonical: true });
+    return Response.json([{ jsonrpc: '2.0', id: payload[0].id,
+      result: encodeAbi(['(uint8,uint256,address)[]'], [ids.map(id => [1, BigInt(id), CONTRACT])]) }]);
+  };
+  const pages: string[][] = [];
+  f.snapshot(tokenIds => {
+    pages.push(tokenIds);
+    return canonicalSnapshot(f.deploymentId, tokenIds);
+  });
+  const result = await f.request(paths.inventory, `&owner=${CONTRACT}`) as { items: { tokenId: string }[] };
+  assert.deepEqual(result.items.map(item => item.tokenId), ids);
+  assert.deepEqual(pages, [ids.slice(0, 16), ids.slice(16)]);
+  assert.equal(f.counts.registry, 2);
+});
+
+test('confirming a relic opening validates the chain and returns all crates without CDN or ledger reads', async t => {
+  const f = fixture(1, 'active', MAINNET_CONTRACT);
+  t.after(() => f.database.close());
+  f.beginUpdate();
+  f.setCatalogRevision(1);
+  f.finishUpdate();
+  const ids = Array.from({ length: ETHEREUM_CRATES_PER_RELIC }, (_, index) => ethereumMetadataTokenId('crate', index + 1));
+  const logs = ids.map((id, index) => ({
+    address: MAINNET_CONTRACT, blockNumber: '0x64', blockHash: BLOCK_HASH, transactionHash: TRANSACTION_HASH,
+    logIndex: `0x${index.toString(16)}`, data: '0x',
+    topics: [ETHEREUM_EVENT_TOPICS.Transfer, encodeAbi(['uint256'], [0]), encodeAbi(['address'], [CONTRACT]), encodeAbi(['uint256'], [BigInt(id)])],
+  }));
+  const providerFetch = f.context.fetch;
+  f.context.fetch = async (input, init) => {
+    assert.ok(init?.body, 'Unexpected metadata fetch');
+    const payload = JSON.parse(String(init.body)) as Rpc | Rpc[];
+    if (Array.isArray(payload)) {
+      assert.equal(payload.length, 1);
+      assert.equal(payload[0].method, 'eth_call');
+      assert.deepEqual(payload[0].params[1], { blockHash: BLOCK_HASH, requireCanonical: true });
+      return Response.json([{ jsonrpc: '2.0', id: payload[0].id,
+        result: encodeAbi(['(uint8,uint256,address)[]'], [ids.map((_, index) => [2, index + 1, CONTRACT])]) }]);
+    }
+    if (payload.method === 'eth_getTransactionReceipt') return Response.json({ jsonrpc: '2.0', id: payload.id,
+      result: { transactionHash: TRANSACTION_HASH, blockNumber: '0x64', blockHash: BLOCK_HASH, status: '0x1', from: CONTRACT, logs } });
+    if (payload.method === 'eth_blockNumber') return Response.json({ jsonrpc: '2.0', id: payload.id, result: '0x64' });
+    return providerFetch(input, init);
+  };
+  const result = await ethereumPublicRequest(new Request(`https://api.mons.shop${paths.transactionsConfirm}`, {
+    method: 'POST', headers: { Origin: 'https://vvv.so', 'Content-Type': 'application/json', 'X-Mons-CSRF': '1' },
+    body: JSON.stringify({ chainId: 1, contractAddress: MAINNET_CONTRACT, transactionHash: TRANSACTION_HASH }),
+  }), f.context, paths.transactionsConfirm) as { items: EthereumInventoryItem[]; catalogRevision: number };
+  assert.deepEqual(result.items.map(item => item.tokenId), ids);
+  assert.equal(result.items.at(-1)?.name, 'Crate #111');
+  assert.equal(result.catalogRevision, 1);
+  assert.equal(f.counts.snapshots, 0);
+  assert.equal(f.counts.registry, 2);
+});
+
+test('mixed inventory reads each missing object once and preserves duplicate positions', async t => {
+  const f = fixture(1, 'active', MAINNET_CONTRACT);
+  t.after(() => f.database.close());
+  const requests: string[] = [];
+  f.readContext.fetch = async input => {
+    requests.push(String(input));
+    return Response.json({ name: 'Current receipt', image: 'https://cdn.lil.org/nft/111k/placeholder.png' });
+  };
+  f.snapshot(ids => {
+    assert.deepEqual(ids, ['1']);
+    return canonicalSnapshot(f.deploymentId, ids);
+  });
+  const kinds = ['artwork', 'crate', 'crate_receipt', 'artwork', 'crate_receipt', 'relic', 'warehouse'] as const;
+  const items = await ethereumInventoryItems(f.readContext, kinds.map(kind => ({
+    kind, displayId: 1, tokenId: ethereumMetadataTokenId(kind, 1), owner: CONTRACT,
+  })));
+  assert.deepEqual(requests, [`${f.metadataBaseUri}2000001.json`]);
+  assert.deepEqual(items.map(item => item.name), ['Canonical artwork v0', 'Crate #1', 'Current receipt',
+    'Canonical artwork v0', 'Current receipt', 'back_crucifix', 'Warehouse #1']);
+});
+
+test('scoped artwork is rechecked after a CDN fallback even when the catalog revision is stable', async t => {
+  const f = fixture();
+  t.after(() => f.database.close());
+  let cdnReads = 0;
+  f.context.fetch = async () => {
+    cdnReads++;
+    return Response.json({ name: 'Placeholder', image: 'https://cdn.lil.org/nft/111k/placeholder.png' });
+  };
+  f.snapshot(ids => canonicalSnapshot(f.deploymentId, cdnReads ? ids : []));
+  const metadata = await f.request(paths.metadata, '&kind=artwork&displayId=1') as { name: string };
+  assert.equal(metadata.name, 'Canonical artwork v0');
+  assert.equal(cdnReads, 1);
+  assert.equal(f.counts.snapshots, 2);
+  assert.equal(f.counts.registry, 2);
+});
+
+test('scoped metadata retries with authoritative snapshots if an update begins during the read', async t => {
+  const f = fixture();
+  t.after(() => f.database.close());
+  const pages: string[][] = [];
+  f.snapshot(ids => {
+    pages.push(ids);
+    if (pages.length === 1) f.beginUpdate();
+    return canonicalSnapshot(f.deploymentId, ids, pages.length === 1 ? 0 : 1);
+  });
+  const metadata = await f.request(paths.metadata, '&kind=artwork&displayId=1') as { name: string; catalogRevision: number };
+  assert.equal(metadata.name, 'Canonical artwork v1');
+  assert.equal(metadata.catalogRevision, 1);
+  assert.equal(f.readDeployment().catalogRevision, 0);
+  assert.deepEqual(pages, [['1'], [], ['1'], []]);
+  assert.equal(f.counts.registry, 4);
+});
+
+test('a stable registry cannot relabel artwork from a different catalog revision', async t => {
+  const f = fixture();
+  t.after(() => f.database.close());
+  f.snapshot(ids => canonicalSnapshot(f.deploymentId, ids, 1));
+  await assert.rejects(f.request(paths.metadata, '&kind=artwork&displayId=1'), /collection changed/);
+  assert.equal(f.counts.registry, 2);
+});
+
+test('scoped non-artwork metadata keeps its final deployment check without contacting the ledger', async t => {
+  const f = fixture();
+  t.after(() => f.database.close());
+  f.snapshot(() => assert.fail('No artwork was requested'));
+  f.context.fetch = async () => {
+    f.disappear();
+    return Response.json({ name: 'Crate', image: 'https://cdn.lil.org/nft/111k/crate.webp' });
+  };
+  await assert.rejects(f.request(paths.metadata, '&kind=crate&displayId=1'), /not registered/);
+  assert.equal(f.counts.registry, 2);
 });
 
 async function abortBlockedRead(start: () => Promise<unknown>, entered: Promise<void>, release: () => void, controller: AbortController) {

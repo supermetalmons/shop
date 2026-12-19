@@ -1,6 +1,7 @@
 import { mockMethod } from './helpers/mockMethod.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import relicPublication from '../releases/111k-relic-names-2026-11-11/verification.json' with { type: 'json' };
 import { resolveEthereum111kConfig } from '../shared/ethereum/config.ts';
 import { ethereumAssetId } from '../shared/ethereum/protocol.ts';
 import { encodeAbi, encodeCall, ETHEREUM_EVENT_TOPICS, type EthereumLog } from '../shared/ethereum/abi.ts';
@@ -605,7 +606,24 @@ test('relic availability validates public issuance without consuming reserved al
   assert.equal((await ethereumApi.relics(config, owner)).publicSale?.mintable, 0);
 });
 
-test('relic metadata requests stay bounded and preserve ID order across out-of-order completions', async t => {
+test('Sepolia relic previews use local metadata while availability stays live', async t => {
+  const sepolia = { ...config, ...relicPublication.deployments.find(({ scope }) => scope.chainId === 11155111)!.scope };
+  const requests: string[] = [];
+  mockMethod(t, globalThis, 'fetch', async input => {
+    requests.push(new URL(String(input)).pathname);
+    return Response.json({ chainId: sepolia.chainId, contractAddress: sepolia.contractAddress, owner,
+      observedBlock: 12, blockHash: hash, saleActive: true, relicsAllocated: 18, relicsMinted: 1,
+      remainingRelics: 17, claimedMask: 1, relicLimit: 3, relicsUsed: 1, remainingAllowance: 2 });
+  });
+  const metadata = await ethereumApi.relicMetadata(sepolia);
+  assert.deepEqual(metadata.map(item => item.image), Array.from({ length: 18 }, (_, index) =>
+    `https://cdn.lil.org/nft/111k/relics/${index + 1}.png`));
+  assert.deepEqual(requests, []);
+  assert.equal((await ethereumApi.relics(sepolia, owner)).claimedMask, 1);
+  assert.deepEqual(requests, ['/ethereum/111k/relics']);
+});
+
+test('fallback relic metadata requests stay bounded and preserve ID order across out-of-order completions', async t => {
   let active = 0;
   let maximum = 0;
   const requested: number[] = [];
@@ -621,7 +639,7 @@ test('relic metadata requests stay bounded and preserve ID order across out-of-o
     active--;
     return Response.json({ name: `Relic #${id}`, image: `https://cdn.lil.org/nft/111k/relics/${id}.png` });
   });
-  const metadata = await ethereumApi.relicMetadata(config);
+  const metadata = await ethereumApi.relicMetadata(resolveEthereum111kConfig({ chainId: 31337, contractAddress: contract }));
   assert.equal(maximum, 4);
   assert.deepEqual(requested.sort((a, b) => a - b), Array.from({ length: 18 }, (_, index) => index + 1));
   assert.deepEqual(metadata.map(item => item.name), Array.from({ length: 18 }, (_, index) => `Relic #${index + 1}`));

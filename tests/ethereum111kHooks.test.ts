@@ -367,6 +367,22 @@ test('unmounting stops relic cooldown recovery before another HTTP read', async 
   assert.deepEqual(reads.map(read => read.mock.callCount()), [1, 1]);
 });
 
+test('relic metadata follows the deployment identity and survives catalog revisions', async t => {
+  const reads = mockMethod(t, ethereumApi, 'relicMetadata', async current => [
+    { name: current.deploymentId ?? 'unscoped', image: 'https://cdn.lil.org/nft/111k/relics/1.png' },
+  ]);
+  const view = harness(wallet(null), 'relic');
+  await waitFor(() => assert.equal(view.result.current.relicMetadata.data?.[0].name, 'unscoped'));
+  for (const catalogRevision of [1, 2]) {
+    await act(async () => {
+      view.client.setQueryData(['ethereum111k', 'config'], { ...config, deploymentId: 'test', catalogRevision });
+    });
+    await waitFor(() => assert.equal(view.result.current.config.catalogRevision, catalogRevision));
+    await waitFor(() => assert.equal(view.result.current.relicMetadata.data?.[0].name, 'test'));
+  }
+  assert.equal(reads.mock.callCount(), 2);
+});
+
 test('relic metadata retries transient reads without issuing a wallet transaction', async t => {
   fastReadRetries(t);
   let attempts = 0;
