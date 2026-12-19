@@ -5,15 +5,18 @@ import {
 } from '../../../../shared/assignDudesPicker.js';
 import {
   CommerceWriteConflict,
-  D1CommerceRepository,
+  type CommerceDocumentKey,
+  type CommerceDocumentRecord,
+  type CommerceUnitOfWork,
   commerceFieldValue,
   commerceKeys,
 } from './commerceRepository.js';
 import {
   runCommerceTransaction,
+  type CommerceRepositoryContext,
   type CommerceRetrySleep,
 } from './commerceTransactions.js';
-import type { DropInventoryManifest } from '../../../../shared/dropInventoryManifest.js';
+import type { CommerceInventoryConfig } from './commerceInventorySampling.js';
 
 export type CommerceDudeAssignmentResult = {
   dudeIds: number[];
@@ -62,109 +65,118 @@ export function normalizeCommerceDudeIds(
   return dudeIds;
 }
 
-function poolExhausted(
-  boxAssetId: string,
-  poolLen: number,
-  required: number,
-): CommerceDudeAssignmentError {
-  return new CommerceDudeAssignmentError(
-    'pool-exhausted',
-    'No figures remaining to assign.',
-    {
+type AssignmentOptions = CommerceRepositoryContext & CommerceInventoryConfig & {
+  randomInt: (maxExclusive: number) => number;
+};
+
+function storedDudeIds(args: CommerceInventoryConfig, boxAssetId: string, assignment: CommerceDocumentRecord): number[] {
+  const { dudeIds } = assignment.data;
+  const manifest = args.inventoryManifest;
+  if (manifest && (!Array.isArray(dudeIds) ||
+    dudeIds.some((id) => typeof id !== 'number' || !manifest.cardIds.includes(id)))) {
+    throw new CommerceDudeAssignmentError('invalid-stored-assignment', 'Stored assignment is outside the approved inventory.', {
       boxAssetId,
-      poolLen,
-      required,
-    },
-  );
+    });
+  }
+  return normalizeCommerceDudeIds(dudeIds, args.itemsPerBox, args.maxDudeId, boxAssetId);
 }
 
-export function assignCommerceDudes(args: {
-  boxAssetId: string;
-  dropFamily: string;
-  dropId: string;
-  itemsPerBox: number;
-  maxDudeId: number;
-  inventoryManifest?: DropInventoryManifest;
-  nowMs: number;
-  randomInt: (maxExclusive: number) => number;
-  repository: D1CommerceRepository;
-  signal: AbortSignal;
-  sleep?: CommerceRetrySleep;
-}): Promise<CommerceDudeAssignmentResult> {
-  const assignmentKey = commerceKeys.boxAssignment(args.dropId, args.boxAssetId);
-  const rejectExhausted = async (error: CommerceDudeAssignmentError): Promise<never> => {
-    args.signal.throwIfAborted();
-    const assignment = await args.repository.get(assignmentKey);
-    args.signal.throwIfAborted();
-    if (assignment) throw new CommerceWriteConflict();
-    throw error;
-  };
-  return runCommerceTransaction({
-    nowMs: args.nowMs,
-    repository: args.repository,
-    signal: args.signal,
-  }, async (transaction) => {
-    const existing = await transaction.get(assignmentKey);
-    if (existing) {
-      if (args.inventoryManifest && (!Array.isArray(existing.data.dudeIds) ||
-        existing.data.dudeIds.some((id) => typeof id !== 'number' || !args.inventoryManifest!.cardIds.includes(id)))) {
-        throw new CommerceDudeAssignmentError('invalid-stored-assignment', 'Stored assignment is outside the approved inventory.', {
-          boxAssetId: args.boxAssetId,
+async function pickForBox(args: AssignmentOptions, boxAssetId: string, pool: number[]): Promise<number[]> {
+  if (pool.length < args.itemsPerBox) {
+    throw new CommerceDudeAssignmentError('pool-exhausted', 'No figures remaining to assign.', {
+      boxAssetId, poolLen: pool.length, required: args.itemsPerBox,
+    });
+  }
+  try {
+    const picked = await pickDudeIdsForAssignment({
+      dropFamily: args.dropFamily,
+      itemsPerBox: args.itemsPerBox,
+      maxDudeId: args.maxDudeId,
+      pool,
+      randomInt: args.randomInt,
+      isAssigned: () => false,
+    });
+    return picked.chosen;
+  } catch (error) {
+    if (!(error instanceof DudeAssignmentPoolExhaustedError)) throw error;
+    throw new CommerceDudeAssignmentError('pool-exhausted', error.message, {
+      boxAssetId,
+      bucket: error.bucket,
+      candidatesChecked: error.candidatesChecked,
+      chosen: error.chosen,
+      poolLen: error.poolLen,
+      staleAssigned: error.staleAssigned,
+    });
+  }
+}
+
+export async function planCommerceDudeAssignments(
+  transaction: CommerceUnitOfWork,
+  args: AssignmentOptions,
+  boxAssetIds: readonly string[],
+) {
+  const keys = boxAssetIds.map(id => commerceKeys.boxAssignment(args.dropId, id));
+  const stored = await transaction.getMany(keys, args.signal);
+  const assignments = keys.map((key, index) => {
+    const existing = stored[index];
+    return { key, existing, dudeIds: existing ? storedDudeIds(args, key.documentId, existing) : [] };
+  });
+  const fresh = assignments.filter(assignment => !assignment.existing);
+  const inventory = fresh.length ? await args.repository.getDudeInventory(args, args.signal) : undefined;
+  if (inventory) {
+    try {
+      for (const assignment of fresh) {
+        args.signal.throwIfAborted();
+        assignment.dudeIds = await pickForBox(args, assignment.key.documentId, inventory.pool);
+      }
+    } catch (error) {
+      if (!(error instanceof CommerceDudeAssignmentError) || error.code !== 'pool-exhausted') throw error;
+      args.signal.throwIfAborted();
+      const missing = fresh.map(assignment => assignment.key);
+      const assigned = missing.length === 1
+        ? await args.repository.get(missing[0])
+        : (await args.repository.getMany(missing)).some(Boolean);
+      args.signal.throwIfAborted();
+      if (assigned) throw new CommerceWriteConflict();
+      throw error;
+    }
+  }
+  const figures = fresh.flatMap(({ key, dudeIds }) => dudeIds.map(dudeId => ({
+    key: commerceKeys.dudeAssignment(args.dropId, String(dudeId)), dudeId, boxAssetId: key.documentId,
+  })));
+  return {
+    assignments,
+    async readSelected(extraKeys: readonly CommerceDocumentKey[] = []) {
+      const records = await transaction.getMany([...figures.map(figure => figure.key), ...extraKeys], args.signal);
+      if (records.slice(0, figures.length).some(Boolean)) throw new CommerceWriteConflict();
+      return records.slice(figures.length);
+    },
+    async stage() {
+      args.signal.throwIfAborted();
+      if (!inventory) return;
+      for (const { key, dudeId, boxAssetId } of figures) {
+        await transaction.create(key, {
+          assignedAt: commerceFieldValue.serverTimestamp(),
+          boxAssetId, dudeId, inventoryGeneration: inventory.generation,
         });
       }
-      return {
-        dudeIds: normalizeCommerceDudeIds(
-          existing.data.dudeIds,
-          args.itemsPerBox,
-          args.maxDudeId,
-          args.boxAssetId,
-        ),
-        outcome: 'existing' as const,
-      };
-    }
-    const { generation, pool } = await args.repository.getDudeInventory(args, args.signal);
-    if (pool.length < args.itemsPerBox) {
-      return rejectExhausted(poolExhausted(args.boxAssetId, pool.length, args.itemsPerBox));
-    }
-    let picked;
-    try {
-      picked = await pickDudeIdsForAssignment({
-        dropFamily: args.dropFamily,
-        itemsPerBox: args.itemsPerBox,
-        maxDudeId: args.maxDudeId,
-        pool,
-        randomInt: args.randomInt,
-        isAssigned: () => false,
-      });
-    } catch (error) {
-      if (!(error instanceof DudeAssignmentPoolExhaustedError)) throw error;
-      return rejectExhausted(new CommerceDudeAssignmentError('pool-exhausted', error.message, {
-        boxAssetId: args.boxAssetId,
-        bucket: error.bucket,
-        candidatesChecked: error.candidatesChecked,
-        chosen: error.chosen,
-        poolLen: error.poolLen,
-        staleAssigned: error.staleAssigned,
-      }));
-    }
-    const assignmentKeys = picked.chosen.map((dudeId) =>
-      commerceKeys.dudeAssignment(args.dropId, String(dudeId)));
-    args.signal.throwIfAborted();
-    const assigned = await transaction.getMany(assignmentKeys);
-    args.signal.throwIfAborted();
-    if (assigned.some(Boolean)) throw new CommerceWriteConflict();
-    for (const [index, dudeId] of picked.chosen.entries()) {
-      await transaction.create(assignmentKeys[index], {
-        assignedAt: commerceFieldValue.serverTimestamp(),
-        boxAssetId: args.boxAssetId,
-        dudeId,
-        inventoryGeneration: generation,
-      });
-    }
-    await transaction.create(assignmentKey, {
-      createdAt: commerceFieldValue.serverTimestamp(),
-      dudeIds: picked.chosen,
-    });
-    return { dudeIds: picked.chosen, outcome: 'created' as const };
+      for (const { key, dudeIds } of fresh) {
+        await transaction.create(key, { createdAt: commerceFieldValue.serverTimestamp(), dudeIds });
+      }
+      args.signal.throwIfAborted();
+    },
+  };
+}
+
+export function assignCommerceDudes(args: AssignmentOptions & {
+  boxAssetId: string;
+  sleep?: CommerceRetrySleep;
+}): Promise<CommerceDudeAssignmentResult> {
+  return runCommerceTransaction(args, async transaction => {
+    const plan = await planCommerceDudeAssignments(transaction, args, [args.boxAssetId]);
+    await plan.readSelected();
+    await plan.stage();
+    const [{ dudeIds, existing }] = plan.assignments;
+    return { dudeIds, outcome: existing ? 'existing' : 'created' };
   }, { sleep: args.sleep });
 }

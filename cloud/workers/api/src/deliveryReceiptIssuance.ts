@@ -4,6 +4,7 @@ import {
   createConnection,
   decodeCosigner,
   fetchOnchainConfig,
+  MAX_U32,
   runtimeForDrop,
   transactionErrorMessage,
   type ProviderContext,
@@ -13,22 +14,20 @@ import { dropDeliveryOrderPath } from './dropPaths.js';
 import { deliveryTargetsForOrder } from './deliveryProgramLineage.js';
 import { isNonZeroBase58Bytes } from '../../../../shared/solanaRpcProxy.js';
 import { resolveRequestWallet, type RequestIdentity } from './requestIdentity.js';
-import { assignDudesForBox } from './deliveryDudeAssignments.js';
 import { secureRandomInt } from './deliveryRandom.js';
 import { publishReadyToShipNotifications } from './readyToShipNotificationOutbox.js';
 import { scheduleDeliveryPackStatusProjection } from './deliveryPackStatusOutbox.js';
 import type { DeferredWork } from './deferredWork.js';
 import { deliveryOrderKey, readDeliveryRecovery } from './deliveryOrderStore.js';
 import {
+  assignDeliveryBoxesWithClaimCodes,
   confirmedReceiptTransactions,
-  ensureIrlClaimCodeForBox,
   markDeliveryProcessing,
   markDeliveryReady,
   pendingReceiptSubmission,
   persistPendingReceiptSubmission,
   recordDeliveryClose,
   settlePendingReceiptSubmission,
-  type DeliveryIrlClaim,
 } from './deliveryReceiptStore.js';
 import {
   acquireDeliveryRecoveryLease,
@@ -287,29 +286,14 @@ async function issueVerifiedReceipts(
     }
   }
   const receiptsMinted = alreadyProcessed + totalProcessed;
-  const irlClaims: DeliveryIrlClaim[] = [];
-  if (runtime.itemsPerBox > 0) {
-    const items = parseDeliveryOrderReceiptView(document.data).items;
-    for (const item of items) {
-      if (item.kind !== 'box' || typeof item.assetId !== 'string') continue;
-      const boxId = item.refId;
-      if (!Number.isSafeInteger(boxId) || boxId < 1 || boxId > 0xffff_ffff) continue;
-      const dudeIds = await assignDudesForBox(
-        args.commerce,
-        runtime,
-        item.assetId,
-        args.randomInt,
-      );
-      const code = await ensureIrlClaimCodeForBox(args.commerce, runtime, {
-        ownerWallet: owner.toBase58(),
-        deliveryId,
-        boxAssetId: item.assetId,
-        boxId,
-        dudeIds,
-      }, args.randomInt);
-      irlClaims.push({ code, boxId, boxAssetId: item.assetId, dudeIds });
-    }
-  }
+  const boxes = runtime.itemsPerBox > 0 ? parseDeliveryOrderReceiptView(document.data).items.flatMap(item => {
+    if (item.kind !== 'box' || typeof item.assetId !== 'string') return [];
+    const boxId = item.refId;
+    return Number.isSafeInteger(boxId) && boxId >= 1 && boxId <= MAX_U32 ? [{ boxAssetId: item.assetId, boxId }] : [];
+  }) : [];
+  const irlClaims = boxes.length ? await assignDeliveryBoxesWithClaimCodes(args.commerce, runtime, {
+    ownerWallet: owner.toBase58(), deliveryId, boxes,
+  }, args.randomInt) : [];
   const readyDocument = await markDeliveryReady(args.commerce, document, runtime, {
     ...proof,
     receiptsMinted,

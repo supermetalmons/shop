@@ -62,7 +62,7 @@ import {
 import { D1CommerceRepository, commerceKeys } from './commerceRepository.js';
 import { readCommerceRecord } from './commerceTransactions.js';
 import { isRecord } from './dataAccess.js';
-import { assignDudesForBox } from './deliveryDudeAssignments.js';
+import { assignDudesForBoxes } from './deliveryDudeAssignments.js';
 import { projectPendingDeliveryPackStatus } from './deliveryPackStatusOutbox.js';
 import { secureRandomInt } from './deliveryRandom.js';
 import { decodeCosigner, fetchOnchainConfig as fetchDeliveryOnchainConfig } from './deliveryReceiptOnchain.js';
@@ -377,8 +377,7 @@ export async function prepareAdminIrlRedeemFinalizeWorkflowDraft(
     loaded.request.items,
     receiptTxs,
   );
-  const boxes: AdminIrlRedeemBoxBaseInput[] = [];
-  for (const item of loaded.request.items) {
+  const receipts = loaded.request.items.map(item => {
     const matches = assets.get(item.refId) || [];
     if (matches.length === 0) {
       throw new AdminIrlRedeemFinalizeError('unavailable', 'Admin IRL redeem pack receipt is not indexed yet.');
@@ -387,14 +386,12 @@ export async function prepareAdminIrlRedeemFinalizeWorkflowDraft(
     if (matches.length !== 1 || !receiptAssetId) {
       throw new AdminIrlRedeemFinalizeError('failed-precondition', 'Admin IRL redeem pack receipt indexing is ambiguous.');
     }
-    const dudeIds = await assignDudesForBox(
-      loaded.commerce,
-      runtime,
-      receiptAssetId,
-      secureRandomInt,
-    );
-    boxes.push({ boxId: item.refId, originalAssetId: item.assetId, receiptAssetId, dudeIds });
-  }
+    return { boxId: item.refId, originalAssetId: item.assetId, receiptAssetId };
+  });
+  const assignments = await assignDudesForBoxes(
+    loaded.commerce, runtime, receipts.map(receipt => receipt.receiptAssetId), secureRandomInt,
+  );
+  const boxes: AdminIrlRedeemBoxBaseInput[] = receipts.map((receipt, index) => ({ ...receipt, dudeIds: assignments[index] }));
   const closeDeliveryTx = await closeInternalDelivery(
     connection,
     runtime,

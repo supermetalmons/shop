@@ -4,6 +4,7 @@ import { deliveryRecoveryWriteStatement, parseRecoveryState, recoverySnapshot, r
 import {
   CommerceRepositoryError,
   CommerceWriteConflict,
+  type CommerceWriteConflictCode,
   type CommerceDocumentKey,
   type CommerceDocumentRecord,
   type CommerceDocumentWriteData,
@@ -259,6 +260,7 @@ export class CommerceUnitOfWork {
 
   async getMany(
     keys: readonly CommerceDocumentKey[],
+    signal?: AbortSignal,
   ): Promise<Array<CommerceDocumentRecord | null>> {
     this.assertOpen();
     if (this.writesStarted) throw new CommerceRepositoryError('invalid-argument', 'Commerce reads must precede writes.');
@@ -266,8 +268,10 @@ export class CommerceUnitOfWork {
     const uncachedKeys = Array.from(uniqueKeys.values()).filter((key) =>
       !this.original.has(key.path) || this.expectations.get(key.path)?.pathRevision === undefined);
     for (let offset = 0; offset < uncachedKeys.length; offset += COMMERCE_READ_BATCH_SIZE) {
+      signal?.throwIfAborted();
       await this.loadBatch(uncachedKeys.slice(offset, offset + COMMERCE_READ_BATCH_SIZE));
     }
+    signal?.throwIfAborted();
     return keys.map((key) => {
       const document = this.original.get(key.path);
       if (!document) return null;
@@ -443,13 +447,7 @@ export class CommerceUnitOfWork {
         throw new CommerceRepositoryError('unavailable', 'Commerce is temporarily unavailable for maintenance.');
       }
       if (/transaction conflict|UNIQUE constraint|cannot start a transaction within a transaction/i.test(message)) {
-        for (const path of this.createPaths) {
-          if (await this.documentExists(path)) throw new CommerceWriteConflict('already-exists');
-        }
-        for (const path of this.existingPaths) {
-          if (!(await this.documentExists(path))) throw new CommerceWriteConflict('failed-precondition');
-        }
-        throw new CommerceWriteConflict();
+        throw new CommerceWriteConflict(await this.writeConflictCode());
       }
       throw error;
     }
@@ -527,9 +525,19 @@ export class CommerceUnitOfWork {
     }
   }
 
-  private async documentExists(path: string): Promise<boolean> {
-    return Boolean(await this.db.prepare(`SELECT document_path FROM commerce_documents
-      WHERE document_path = ?`).bind(path).first());
+  private async writeConflictCode(): Promise<CommerceWriteConflictCode> {
+    if (!this.createPaths.size && !this.existingPaths.size) return 'aborted';
+    const result = await this.db.prepare(`SELECT CASE
+      WHEN EXISTS (SELECT 1 FROM json_each(?) AS candidate
+        WHERE EXISTS (SELECT 1 FROM commerce_documents WHERE document_path = candidate.value))
+        THEN 'already-exists'
+      WHEN EXISTS (SELECT 1 FROM json_each(?) AS required
+        WHERE NOT EXISTS (SELECT 1 FROM commerce_documents WHERE document_path = required.value))
+        THEN 'failed-precondition'
+      ELSE 'aborted' END AS code`)
+      .bind(JSON.stringify([...this.createPaths]), JSON.stringify([...this.existingPaths]))
+      .first<{ code: CommerceWriteConflictCode }>();
+    return result?.code ?? 'aborted';
   }
 
   private async load(key: CommerceDocumentKey): Promise<StoredDocument | null> {

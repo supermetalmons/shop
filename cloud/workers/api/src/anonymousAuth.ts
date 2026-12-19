@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { DMX_GUEST_SESSION_PATH } from '../../../../shared/ethereum/dmxGuest.js';
 import { isStorefrontOrigin } from '../../../../shared/storefrontOrigin.js';
-import { cleanupExpiredOpsRecords } from './opsExpiryCleanup.js';
+import { cleanupExpiredOpsRecords, type DueOpsExpiryTables } from './opsExpiryCleanup.js';
 import { isRequestCancellationError, readBoundedRequestJson } from './boundedRequest.js';
 import { jsonResponse as sharedJsonResponse } from './httpResponse.js';
 import { matchesSha256Hex, randomSessionSecret, sha256Hex } from './sessionSecrets.js';
@@ -398,9 +398,10 @@ export async function handleAnonymousAuthRequest(
 export async function cleanupExpiredAnonymousAuthSessions(
   db: D1Database,
   nowMs: number,
+  due?: DueOpsExpiryTables,
 ): Promise<{ deletedCount: number; limitReached: boolean; hasMore: boolean }> {
   const { deletedCounts, limitReached, hasMore } =
-    await cleanupExpiredOpsRecords(db, ['anonymousAuthSessions', 'dmxGuestSessions'], nowMs);
+    await cleanupExpiredOpsRecords(db, ['anonymousAuthSessions', 'dmxGuestSessions'], nowMs, due);
   return { deletedCount: deletedCounts.reduce((sum, count) => sum + count, 0), limitReached, hasMore };
 }
 

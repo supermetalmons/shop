@@ -1,5 +1,7 @@
 import { createD1MaintenanceRunner, type D1MaintenanceQueryBatch } from './d1MaintenanceRunner.ts';
-import { OPS_EXPIRY_CLEANUP_STATEMENTS, type OpsExpiryCleanupKey } from '../../shared/opsExpiryCleanupSql.ts';
+import {
+  OPS_EXPIRY_CLEANUP_KEYS as expiryCleanupKeys, OPS_EXPIRY_CLEANUP_STATEMENTS, type OpsExpiryCleanupKey,
+} from '../../shared/opsExpiryCleanupSql.ts';
 import { sqlSchemaFingerprint } from './sqlSchemaFingerprint.ts';
 import { readDatabaseSchemaManifest } from './databaseSchemaManifest.ts';
 
@@ -26,8 +28,6 @@ function expiryCleanupExplainSql(
   }
   return `EXPLAIN QUERY PLAN ${sql}`;
 }
-
-const expiryCleanupKeys = Object.keys(OPS_EXPIRY_CLEANUP_STATEMENTS) as OpsExpiryCleanupKey[];
 
 function mapExpiryCleanups<T>(value: (key: OpsExpiryCleanupKey) => T): Record<OpsExpiryCleanupKey, T> {
   return Object.fromEntries(expiryCleanupKeys.map((key) => [key, value(key)])) as Record<OpsExpiryCleanupKey, T>;

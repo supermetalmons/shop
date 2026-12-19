@@ -107,6 +107,19 @@ test('OPS expiry cleanup distinguishes full deletion batches from remaining back
   }
 });
 
+test('expiry filtering preserves group positions and checks backlog only for due tables', async () => {
+  const { passkeySessions, passkeyTransfers } = OPS_EXPIRY_CLEANUP_STATEMENTS;
+  const fixture = database([deleted(0), deleted(passkeyTransfers.limit), backlog(1)]);
+  const result = await cleanupExpiredOpsRecords(fixture.db,
+    ['passkeyChallenges', 'passkeySessions', 'passkeyTransfers'], 1_000, new Set(['passkeyTransfers', 'passkeySessions']));
+  assert.deepEqual(result, { deletedCounts: [0, 0, passkeyTransfers.limit], limitReached: true, hasMore: true });
+  const [sessions, transfers, remaining] = fixture.batches[0];
+  assert.equal(sessions.sql, passkeySessions.sql);
+  assert.equal(transfers.sql, passkeyTransfers.sql);
+  assert.doesNotMatch(remaining.sql, /passkey_challenges/);
+  assert.deepEqual(remaining.values, [1_000, 1_000]);
+});
+
 test('OPS expiry cleanup counts metadata without requiring unused DELETE rows or SELECT metadata', async () => {
   for (const value of [0, 1, false, true]) {
     const fixture = database([{ success: true, results: null, meta: { changes: 7 } }, backlog(value)]);

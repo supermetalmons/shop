@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { Keypair } from '@solana/web3.js';
 import {
+  assignDeliveryBoxesWithClaimCodes,
   assignmentClaimCompatible,
   confirmedReceiptTransactions,
   markDeliveryProcessing,
@@ -12,16 +13,20 @@ import {
   settlePendingReceiptSubmission,
   type DeliveryReceiptCompletion,
 } from '../src/deliveryReceiptStore.ts';
+import { assignDudesForBoxes } from '../src/deliveryDudeAssignments.ts';
 import { deliveryOrderKey, readDeliveryOrder, readDeliveryRecovery } from '../src/deliveryOrderStore.ts';
 import { readCommerceRecord, requireCommerceKey } from '../src/commerceTransactions.ts';
 import { DeliveryReceiptError, deriveDeliveryPda, runtimeForDrop } from '../src/deliveryReceiptOnchain.ts';
-import { commerceKeys, type CommerceDocumentData } from '../src/commerceRepository.ts';
+import { D1CommerceRepository, commerceKeys, type CommerceDocumentData } from '../src/commerceRepository.ts';
 import { publishReadyToShipNotifications } from '../src/readyToShipNotificationOutbox.ts';
 import { claimRecoveryLease, readRecoveryDocument } from './deliveryRecoveryTestSupport.ts';
 import { acquireDeliveryRecoveryLease } from '../src/deliveryRecoveryStore.ts';
 
-import { IRL_CLAIM_CODE_NAMESPACE } from '../../../../shared/claimCodes.ts';
-import { seedCommerceDocument, type CommerceD1CallObservation } from './commerceD1Harness.ts';
+import { IRL_CLAIM_CODE_DIGITS, IRL_CLAIM_CODE_NAMESPACE } from '../../../../shared/claimCodes.ts';
+import {
+  availableCommerceDudeIds, createCommerceD1Harness, initializeCommerceInventory,
+  seedCommerceDocument, seedCommerceDocuments, type CommerceD1CallObservation,
+} from './commerceD1Harness.ts';
 import {
   OWNER, SIGNATURE, SECOND_SIGNATURE, READY_NOTIFICATION_NOW_MS,
   nativeDeliveryContext, notificationQueue, readyNotificationOrderFields, deliveryCleanupContext,
@@ -501,6 +506,90 @@ test('receipt retries preserve a competing submission and recovery lease', async
     });
     assert.equal(stored?.data.receiptTxs, undefined);
   }
+});
+
+function boxClaimFixture(t: TestContext, count: number, dropId = 'clear_cards') {
+  const runtime = runtimeForDrop(dropId);
+  const harness = createCommerceD1Harness();
+  t.after(() => harness.database.close());
+  initializeCommerceInventory(harness, { ...runtime, dropFamily: runtime.config.dropFamily,
+    available: Array.from({ length: count * runtime.itemsPerBox }, (_, i) => i + 1) });
+  const repository = new D1CommerceRepository(harness.db);
+  const context = { repository, nowMs: READY_NOTIFICATION_NOW_MS, signal: new AbortController().signal };
+  const boxes = Array.from({ length: count }, (_, i) => ({ boxAssetId: `box-${i + 1}`, boxId: i + 1 }));
+  const key = (index: number) => commerceKeys.boxAssignment(runtime.dropId, boxes[index].boxAssetId);
+  const issue = (randomInt: (max: number) => number) => assignDeliveryBoxesWithClaimCodes(context, runtime,
+    { boxes, deliveryId: 7, ownerWallet: OWNER }, randomInt);
+  return { context, runtime, harness, repository, boxes, key, issue };
+}
+
+test('mixed shipments repair legacy and missing claims, reuse assignments, and skip occupied and repeated codes', async t => {
+  const { context, runtime, harness, repository, boxes, key, issue } = boxClaimFixture(t, 5);
+  const first = '0000000001', second = '0000000002', taken = '0000000003';
+  await assignDudesForBoxes(context, runtime, boxes.slice(0, 3).map(box => box.boxAssetId), () => 0);
+  await repository.run(context.nowMs, async transaction => {
+    await transaction.getMany([key(0), key(1)]);
+    await transaction.update(key(0), { irlClaimCode: first });
+    await transaction.update(key(1), { irlClaimCode: second });
+  });
+  seedCommerceDocuments(harness, [
+    { key: commerceKeys.claimCode(second), data: { ...boxes[1], dropId: runtime.dropId, dude_ids: [2], custom: 'keep' } },
+    { key: commerceKeys.claimCode(taken), data: { custom: 'occupied' } },
+  ]);
+  const draws = [1, 2, 3, 4, 4, 5, 6];
+  const claims = await issue(max => max === 10 ** IRL_CLAIM_CODE_DIGITS ? draws.shift() ?? assert.fail('too many draws') : 0);
+  assert.deepEqual(claims.map(claim => claim.boxAssetId), boxes.map(box => box.boxAssetId));
+  assert.deepEqual(claims.map(claim => claim.dudeIds), [[1], [2], [3], [4], [5]]);
+  assert.deepEqual(claims.map(claim => claim.code).sort(), [first, second, '0000000004', '0000000005', '0000000006']);
+  assert.equal(claims[0].code, first);
+  assert.equal(claims[1].code, second);
+  assert.equal((await repository.get(commerceKeys.claimCode(taken)))?.data.custom, 'occupied');
+  assert.equal((await repository.get(commerceKeys.claimCode(second)))?.data.custom, 'keep');
+  for (const [index, claim] of claims.entries()) {
+    const expected = { ...claim, dropId: runtime.dropId, deliveryId: 7 };
+    const stored = await repository.get(commerceKeys.claimCode(claim.code));
+    const assignment = await repository.get(key(index));
+    assert.ok(stored && assignment);
+    assert.equal(stored.data.version, 2);
+    assert.equal(stored.data.owner, OWNER);
+    assert.equal(stored.data.boxAssetId, claim.boxAssetId);
+    assert.deepEqual(stored.data.dudeIds, claim.dudeIds);
+    assert.equal(assignment.data.irlClaimCode, claim.code);
+    assert.ok(assignmentClaimCompatible(assignment.data.irlClaim as Record<string, unknown>, expected, OWNER));
+  }
+  assert.deepEqual(await issue(() => assert.fail('replay must not redraw')), claims);
+});
+
+test('a conflicting stored claim aborts the batch without consuming other boxes', async t => {
+  const { context, runtime, harness, repository, boxes, key, issue } = boxClaimFixture(t, 2);
+  await assignDudesForBoxes(context, runtime, [boxes[1].boxAssetId], () => 0);
+  const code = '0000000007';
+  await repository.run(context.nowMs, async transaction => transaction.update(key(1), { irlClaimCode: code }));
+  seedCommerceDocument(harness, { key: commerceKeys.claimCode(code),
+    data: { ...boxes[1], dropId: runtime.dropId, dudeIds: [1], deliveryId: 8 } });
+  await assert.rejects(issue(() => 0), (error: unknown) =>
+    error instanceof DeliveryReceiptError && error.code === 'failed-precondition' && /manual review/.test(error.message));
+  assert.deepEqual(availableCommerceDudeIds(harness, runtime.dropId), [2]);
+  assert.equal(await repository.get(key(0)), null);
+  assert.equal((await repository.get(commerceKeys.claimCode(code)))?.data.deliveryId, 8);
+});
+
+test('the last claim failing rolls back all 32 boxes and their inventory', async t => {
+  const { runtime, harness, repository, key, issue } = boxClaimFixture(t, 32, 'little_swag_boxes');
+  const inventory = availableCommerceDudeIds(harness, runtime.dropId);
+  assert.equal(inventory.length, 96);
+  harness.database.exec(`CREATE TRIGGER fail_final_claim BEFORE INSERT ON commerce_documents
+    WHEN NEW.document_kind='claim_code' AND json_extract(NEW.document_json, '$.boxId')=32
+    BEGIN SELECT RAISE(ABORT, 'injected claim failure'); END;`);
+  let code = 0;
+  const randomInt = (max: number) => max === 10 ** IRL_CLAIM_CODE_DIGITS ? ++code : 0;
+  await assert.rejects(issue(randomInt), (error: unknown) => error instanceof DeliveryReceiptError && error.code === 'unavailable');
+  assert.deepEqual(availableCommerceDudeIds(harness, runtime.dropId), inventory);
+  assert.equal(await repository.get(key(0)), null);
+  assert.equal(await repository.get(key(31)), null);
+  assert.equal(await repository.get(commerceKeys.claimCode('0000000001')), null);
+  harness.database.exec('DROP TRIGGER fail_final_claim');
+  assert.deepEqual((await issue(randomInt)).flatMap(claim => claim.dudeIds), inventory);
 });
 
 test('existing assignment claim metadata is idempotently compatible without a box asset field', () => {

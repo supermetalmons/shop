@@ -2,7 +2,7 @@ import bs58 from 'bs58';
 import nacl from 'tweetnacl';
 import { z } from 'zod';
 import { isStaffWalletAddress } from '../../../../shared/fulfillmentAccess.js';
-import { cleanupExpiredOpsRecords } from './opsExpiryCleanup.js';
+import { cleanupExpiredOpsRecords, type DueOpsExpiryTables } from './opsExpiryCleanup.js';
 import {
   WalletLifecycleValidationError,
   canonicalWalletAddress,
@@ -569,6 +569,7 @@ export async function handleStaffAuthRequest(
 export async function cleanupExpiredStaffAuthState(
   db: D1Database,
   nowMs: number,
+  due?: DueOpsExpiryTables,
 ): Promise<{
   challengesDeleted: number;
   sessionsDeleted: number;
@@ -576,6 +577,6 @@ export async function cleanupExpiredStaffAuthState(
   hasMore: boolean;
 }> {
   const { deletedCounts: [sessionsDeleted, challengesDeleted], limitReached, hasMore } =
-    await cleanupExpiredOpsRecords(db, ['staffAuthSessions', 'staffAuthChallenges'], nowMs);
+    await cleanupExpiredOpsRecords(db, ['staffAuthSessions', 'staffAuthChallenges'], nowMs, due);
   return { sessionsDeleted, challengesDeleted, limitReached, hasMore };
 }

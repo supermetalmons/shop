@@ -1,6 +1,6 @@
 import { normalizeDropId } from '../../../../shared/deploymentCore.js';
 import { isNonZeroBase58Bytes } from '../../../../shared/solanaRpcProxy.js';
-import { isSignalCancellationError } from './boundedRequest.js';
+import { runDeliveryAssignments } from './deliveryDudeAssignments.js';
 import {
   IRL_CLAIM_CODE_DIGITS,
   IRL_CLAIM_CODE_NAMESPACE,
@@ -8,12 +8,13 @@ import {
 } from '../../../../shared/claimCodes.js';
 import {
   CommerceWriteConflict,
+  type CommerceDocumentRecord,
+  type CommerceUnitOfWork,
   commerceFieldValue,
   commerceKeys,
 } from './commerceRepository.js';
 import {
   commerceTimestamp,
-  readCommerceRecord as readDocument,
   runCommerceTransaction,
   type CommerceRepositoryContext,
 } from './commerceTransactions.js';
@@ -27,7 +28,7 @@ import {
   type RecoverySnapshot,
 } from './deliveryOrderStore.js';
 import { shouldEnqueueDeliveryPackStatusProjection } from './deliveryPackStatusOutbox.js';
-import { DeliveryReceiptError, mapProviderError } from './deliveryReceiptErrors.js';
+import { DeliveryReceiptError } from './deliveryReceiptErrors.js';
 import type { DeliveryRuntime } from './deliveryReceiptOnchain.js';
 import { createReadyToShipNotificationIntent } from './readyToShipNotifications.js';
 import {
@@ -46,7 +47,6 @@ import type {
   DeliveryReadyFields,
   DeliveryReadyUpdate,
 } from './deliveryReceiptTypes.js';
-export type { DeliveryIrlClaim } from './deliveryReceiptTypes.js';
 
 const DELIVERY_AMBIGUOUS_SUBMISSION_LEASE_MS = 4 * 60_000;
 
@@ -193,93 +193,96 @@ function assignmentClaimFields(expected: ClaimCodeExpected, ownerWallet: string)
   };
 }
 
-export async function ensureIrlClaimCodeForBox(
+function storedClaimCode(assignment: CommerceDocumentRecord | null): string | undefined {
+  const raw = assignment?.data.irlClaimCode;
+  const normalized = typeof raw === 'string' ? normalizeIrlClaimCode(raw) : '';
+  return normalized.length === IRL_CLAIM_CODE_DIGITS ? normalized : undefined;
+}
+
+async function stageDeliveryClaim(
+  transaction: CommerceUnitOfWork,
+  expected: ClaimCodeExpected,
+  ownerWallet: string,
+  assignment: CommerceDocumentRecord | null,
+  claim: CommerceDocumentRecord | null,
+): Promise<void> {
+  const claimKey = commerceKeys.claimCode(expected.code);
+  const assignmentClaim = isRecord(assignment?.data.irlClaim) ? assignment.data.irlClaim : {};
+  if (!claim) {
+    await transaction.create(claimKey, {
+      ...claimCodeFields(expected, ownerWallet),
+      createdAt: commerceFieldValue.serverTimestamp(),
+    } satisfies IrlClaimCodeCreate);
+  } else if (!claimCodeCompatible(claim.data, expected)) {
+    const reason = claimCodeConflictReason(claim.data, expected);
+    if (reason) {
+      throw new DeliveryReceiptError(
+        'failed-precondition',
+        'Existing IRL claim code conflicts with this box assignment; manual review required',
+        { boxAssetId: expected.boxAssetId, boxId: expected.boxId, existingCode: expected.code, conflictReason: reason },
+      );
+    }
+    await transaction.update(claimKey, {
+      ...claimCodeFields(expected, ownerWallet),
+      updatedAt: commerceFieldValue.serverTimestamp(),
+    } satisfies IrlClaimCodeUpdate);
+  } else if (assignmentClaimCompatible(assignmentClaim, expected, ownerWallet)) {
+    return;
+  }
+  await transaction.update(commerceKeys.boxAssignment(expected.dropId, expected.boxAssetId), {
+    ...assignmentClaimFields(expected, ownerWallet),
+    'irlClaim.createdAt': commerceFieldValue.serverTimestamp(),
+  } satisfies AssignmentClaimUpdate);
+}
+
+export async function assignDeliveryBoxesWithClaimCodes(
   context: CommerceRepositoryContext,
   runtime: DeliveryRuntime,
   args: {
     ownerWallet: string;
     deliveryId: number;
-    boxAssetId: string;
-    boxId: number;
-    dudeIds: number[];
+    boxes: readonly { boxAssetId: string; boxId: number }[];
   },
   randomInt: (maxExclusive: number) => number,
-): Promise<string> {
-  const assignmentKey = commerceKeys.boxAssignment(runtime.dropId, args.boxAssetId);
-  try {
-    return await runCommerceTransaction(context, async (transaction) => {
-      const assignment = await readDocument(context, assignmentKey, transaction);
-      if (!assignment) {
-        throw new DeliveryReceiptError('failed-precondition', 'Figure assignment is missing.', {
-          boxAssetId: args.boxAssetId,
-        });
-      }
-      const normalizedExisting = typeof assignment.data.irlClaimCode === 'string'
-        ? normalizeIrlClaimCode(assignment.data.irlClaimCode)
-        : '';
-      const existingCode = normalizedExisting.length === IRL_CLAIM_CODE_DIGITS ? normalizedExisting : '';
-      if (existingCode) {
-        const expected: ClaimCodeExpected = { code: existingCode, dropId: runtime.dropId, ...args };
-        const claimKey = commerceKeys.claimCode(existingCode);
-        const claim = await readDocument(context, claimKey, transaction);
-        let claimChanged = false;
-        if (!claim) {
-          await transaction.create(claimKey, {
-            ...claimCodeFields(expected, args.ownerWallet),
-            createdAt: commerceFieldValue.serverTimestamp(),
-          } satisfies IrlClaimCodeCreate);
-          claimChanged = true;
-        } else if (!claimCodeCompatible(claim.data, expected)) {
-          const reason = claimCodeConflictReason(claim.data, expected);
-          if (reason) {
-            throw new DeliveryReceiptError(
-              'failed-precondition',
-              'Existing IRL claim code conflicts with this box assignment; manual review required',
-              { boxAssetId: args.boxAssetId, boxId: args.boxId, existingCode, conflictReason: reason },
-            );
-          }
-          await transaction.update(claimKey, {
-            ...claimCodeFields(expected, args.ownerWallet),
-            updatedAt: commerceFieldValue.serverTimestamp(),
-          } satisfies IrlClaimCodeUpdate);
-          claimChanged = true;
-        }
-        const assignmentClaim = isRecord(assignment.data.irlClaim) ? assignment.data.irlClaim : {};
-        if (claimChanged || !assignmentClaimCompatible(assignmentClaim, expected, args.ownerWallet)) {
-          const assignmentFields = assignmentClaimFields(expected, args.ownerWallet);
-          await transaction.update(assignmentKey, {
-            ...assignmentFields,
-            'irlClaim.createdAt': commerceFieldValue.serverTimestamp(),
-          } satisfies AssignmentClaimUpdate);
-        }
-        return existingCode;
-      }
-      let expected: ClaimCodeExpected | undefined;
-      for (let claimAttempt = 0; claimAttempt < 40; claimAttempt += 1) {
+): Promise<DeliveryIrlClaim[]> {
+  const boxAssetIds = args.boxes.map(box => box.boxAssetId);
+  return runDeliveryAssignments(context, runtime, boxAssetIds, randomInt, async (transaction, plan, offset) => {
+    const storedCodes = plan.assignments.map(({ existing }) => storedClaimCode(existing));
+    const known = storedCodes.filter(code => code !== undefined);
+    const reserved = new Set(known);
+    if (reserved.size !== known.length) {
+      throw new DeliveryReceiptError('failed-precondition', 'Multiple box assignments share an IRL claim code; manual review required.');
+    }
+    const attempts = plan.assignments.map(() => 0);
+    function drawCode(index: number): string {
+      while (attempts[index]++ < 40) {
         const code = String(randomInt(10 ** IRL_CLAIM_CODE_DIGITS)).padStart(IRL_CLAIM_CODE_DIGITS, '0');
-        if (await readDocument(context, commerceKeys.claimCode(code), transaction)) continue;
-        expected = { code, dropId: runtime.dropId, ...args };
-        break;
+        if (reserved.has(code)) continue;
+        reserved.add(code);
+        return code;
       }
-      if (!expected) {
-        throw new DeliveryReceiptError('unavailable', 'Failed to allocate unique IRL claim code (try again)');
-      }
-      const assignmentFields = assignmentClaimFields(expected, args.ownerWallet);
-      await transaction.create(commerceKeys.claimCode(expected.code), {
-        ...claimCodeFields(expected, args.ownerWallet),
-        createdAt: commerceFieldValue.serverTimestamp(),
-      } satisfies IrlClaimCodeCreate);
-      await transaction.update(assignmentKey, {
-        ...assignmentFields,
-        'irlClaim.createdAt': commerceFieldValue.serverTimestamp(),
-      } satisfies AssignmentClaimUpdate);
-      return expected.code;
-    });
-  } catch (error) {
-    if (isSignalCancellationError(context.signal, error)) throw context.signal.reason;
-    if (error instanceof DeliveryReceiptError) throw error;
-    throw mapProviderError(error, 'IRL claim code is temporarily unavailable.');
-  }
+      throw new DeliveryReceiptError('unavailable', 'Failed to allocate unique IRL claim code (try again)');
+    }
+    const claims = plan.assignments.map(({ key, dudeIds }, index) => ({
+      boxAssetId: key.documentId, boxId: args.boxes[offset + index].boxId, dudeIds, code: storedCodes[index] ?? drawCode(index),
+    }));
+    const records = await plan.readSelected(claims.map(({ code }) => commerceKeys.claimCode(code)));
+    for (;;) {
+      const collisions = records.flatMap((record, index) => record && !storedCodes[index] ? [index] : []);
+      if (!collisions.length) break;
+      const replacements = await transaction.getMany(collisions.map(index => {
+        claims[index].code = drawCode(index);
+        return commerceKeys.claimCode(claims[index].code);
+      }), context.signal);
+      collisions.forEach((index, position) => { records[index] = replacements[position]; });
+    }
+    await plan.stage();
+    for (const [index, claim] of claims.entries()) {
+      await stageDeliveryClaim(transaction, { ...claim, deliveryId: args.deliveryId, dropId: runtime.dropId },
+        args.ownerWallet, plan.assignments[index].existing, records[index]);
+    }
+    return claims;
+  });
 }
 
 function deliveryPdaUpdate(order: DeliveryOrderDocument, deliveryPda: string) {

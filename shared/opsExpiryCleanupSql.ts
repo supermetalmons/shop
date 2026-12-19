@@ -129,3 +129,11 @@ export const OPS_EXPIRY_CLEANUP_STATEMENTS = {
 } as const satisfies Record<string, OpsExpiryCleanupStatement>;
 
 export type OpsExpiryCleanupKey = keyof typeof OPS_EXPIRY_CLEANUP_STATEMENTS;
+
+export const OPS_EXPIRY_CLEANUP_KEYS = Object.freeze(Object.keys(OPS_EXPIRY_CLEANUP_STATEMENTS) as OpsExpiryCleanupKey[]);
+
+export const DUE_OPS_EXPIRY_SQL = `SELECT ${OPS_EXPIRY_CLEANUP_KEYS.map(key => {
+  const { tableName, indexName } = OPS_EXPIRY_CLEANUP_STATEMENTS[key];
+  return `EXISTS(SELECT 1 FROM ${tableName} INDEXED BY ${indexName}
+    WHERE expires_at_ms <= ${key === 'rateLimitBuckets' ? '?2' : '?1'}) AS ${key}`;
+}).join(', ')}`;

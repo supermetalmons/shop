@@ -1,29 +1,47 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { OPS_EXPIRY_CLEANUP_STATEMENTS } from '../../../../shared/opsExpiryCleanupSql.ts';
+import { DUE_OPS_EXPIRY_SQL, OPS_EXPIRY_CLEANUP_STATEMENTS } from '../../../../shared/opsExpiryCleanupSql.ts';
 import { runScheduledReconciliations, type ScheduledReconcilers } from '../src/workerScheduled.ts';
 import { emptyReconciliationResult } from '../src/reconciliationResult.ts';
-import { createCommerceD1Harness, d1Database } from './commerceD1Harness.ts';
+import { createCommerceD1Harness, d1Database, type CommerceD1CallObservation } from './commerceD1Harness.ts';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { reconcileEthereum111k } from '../src/ethereumReconciliation.ts';
 
 type CleanupTable = 'rate_limit_buckets' | 'staff_auth_sessions' | 'anonymous_auth_sessions' | 'mi_note_auth_sessions' | 'passkey_challenges' | 'ethereum_auth_sessions';
 const CLEANUP_TABLES: CleanupTable[] = ['rate_limit_buckets', 'staff_auth_sessions', 'anonymous_auth_sessions', 'mi_note_auth_sessions', 'passkey_challenges', 'ethereum_auth_sessions'];
 
 function cleanupDatabase(options: {
+  probe?: () => unknown;
   onBatch?: (table: CleanupTable) => void | Promise<void>;
   deleted?: Partial<Record<CleanupTable | 'staff_auth_challenges' | 'mi_note_auth_challenges' | 'ethereum_auth_challenges', number>>;
   hasMore?: boolean;
 } = {}) {
   const calls: CleanupTable[] = [];
+  const transferCutoffs: number[] = [];
   let active = 0;
   let maxActive = 0;
   const db = {
     prepare(sql: string) {
-      return { sql, bind() { return this; },
-        async run() { assert.match(sql, /UPDATE passkey_transfer_intents SET authorization = NULL/); return {meta:{changes:0}}; },
-        async all() { assert.match(sql, /FROM passkey_transfer_intents/); return {results:[]}; },
+      let values: unknown[] = [];
+      return {
+        sql,
+        bind(...args: unknown[]) { values = args; return this; },
+        async first() {
+          assert.equal(sql, DUE_OPS_EXPIRY_SQL);
+          if (options.probe) return options.probe();
+          return Object.fromEntries(Object.keys(OPS_EXPIRY_CLEANUP_STATEMENTS).map(key => [key, 1]));
+        },
+        async run() {
+          assert.match(sql, /UPDATE passkey_transfer_intents SET authorization = NULL/);
+          transferCutoffs.push(Number(values[0]));
+          return { meta: { changes: 0 } };
+        },
+        async all() {
+          assert.match(sql, /FROM passkey_transfer_intents/);
+          transferCutoffs.push(Number(values[1]));
+          return { results: [] };
+        },
       };
     },
     async batch(statements: Array<{ sql: string }>) {
@@ -48,7 +66,7 @@ function cleanupDatabase(options: {
       }
     },
   } as unknown as D1Database;
-  return { db, calls, maxActive: () => maxActive };
+  return { db, calls, transferCutoffs, maxActive: () => maxActive };
 }
 
 function commerceReconcilers(calls: string[] = []): Omit<ScheduledReconcilers, 'ops'> {
@@ -243,6 +261,80 @@ test('synchronous OPS failure remains the direct rejection', async (context) => 
   assert.equal(errors.length, 1);
   assert.equal(errors[0].job, 'ops');
   assert.equal(errors[0].outcome, 'failed');
+});
+
+test('OPS cleanup probes expiry once, deletes only due tables and still checks passkey transfers on idle runs', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  const migrations = 'cloud/workers/api/ops-migrations';
+  for (const name of readdirSync(migrations).filter(name => name.endsWith('.sql')).sort()) {
+    sqlite.exec(readFileSync(`${migrations}/${name}`, 'utf8'));
+  }
+  sqlite.exec(`INSERT INTO rate_limit_buckets VALUES ('caller', printf('%064x', 1), 2, NULL, NULL, NULL, 0, 600000, 1, 0);
+    INSERT INTO staff_auth_challenges VALUES (printf('%036x', 1), '11111111111111111111111111111111', 'mons.shop', 0, 719999, NULL);`);
+  const calls: CommerceD1CallObservation[] = [];
+  const db = d1Database(sqlite, undefined, undefined, call => calls.push(call));
+  const logs: Record<string, unknown>[] = [];
+  t.mock.method(console, 'log', (entry: Record<string, unknown>) => { logs.push(entry); });
+  let now = 719_999;
+  t.mock.method(Date, 'now', () => now);
+  const run = async () => {
+    calls.length = 0;
+    logs.length = 0;
+    await runScheduledReconciliations({ OPS_DB: db } as Env, new AbortController().signal, commerceReconcilers());
+    assert.deepEqual(calls.filter(call => call.method === 'first'), [{ method: 'first', sql: DUE_OPS_EXPIRY_SQL }]);
+    assert.equal(calls.filter(call => call.method === 'run' && call.sql.includes('UPDATE passkey_transfer_intents')).length, 1);
+    assert.equal(calls.filter(call => call.method === 'all' && call.sql.includes('FROM passkey_transfer_intents')).length, 2);
+    assert.equal(logs.find(entry => entry.job === 'ops')?.completed, 6);
+    return calls.flatMap(call => call.method === 'batch' ? call.statements.map(statement => statement.sql) : []);
+  };
+  const first = await run();
+  assert.equal(first.length, 2);
+  assert.equal(first[0], OPS_EXPIRY_CLEANUP_STATEMENTS.staffAuthChallenges.sql);
+  assert.deepEqual(logs.find(entry => entry.event === 'staff_auth_cleanup_completed'), {
+    event: 'staff_auth_cleanup_completed', sessionsDeleted: 0, challengesDeleted: 1, limitReached: false, hasMore: false,
+  });
+  now++;
+  const second = await run();
+  assert.equal(second.length, 2);
+  assert.equal(second[0], OPS_EXPIRY_CLEANUP_STATEMENTS.rateLimitBuckets.sql);
+  assert.equal(logs.find(entry => entry.event === 'receipt_transfer_rate_limit_cleanup_completed')?.deletedCount, 1);
+  assert.deepEqual(await run(), []);
+  assert.equal(calls.length, 4);
+});
+
+test('passkey reconciliation includes transfers that became due during expiry cleanup', async t => {
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(console, 'log', () => {});
+  const harness = cleanupDatabase({
+    onBatch(table) {
+      if (table === 'passkey_challenges') now += 20;
+    },
+  });
+  await runScheduledReconciliations({ OPS_DB: harness.db } as Env, new AbortController().signal, commerceReconcilers());
+  assert.deepEqual(harness.transferCutoffs, [1_000_020, 1_000_020, 1_000_020]);
+});
+
+test('failed or incomplete expiry probes fall back to independent cleanup batches', async t => {
+  const errors: unknown[] = [];
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'error', (entry: unknown) => { errors.push(entry); });
+  for (const probe of [() => { throw new Error('private database details'); }, () => ({ rateLimitBuckets: 0 })]) {
+    const harness = cleanupDatabase({ probe });
+    await runScheduledReconciliations({ OPS_DB: harness.db } as Env, new AbortController().signal, commerceReconcilers());
+    assert.deepEqual(harness.calls, CLEANUP_TABLES);
+  }
+  assert.deepEqual(errors, Array(2).fill({ event: 'ops_expiry_probe_failed', error: { name: 'Error' } }));
+});
+
+test('OPS cleanup does not start deletes if cancelled during the expiry probe', async () => {
+  const controller = new AbortController();
+  const reason = new Error('deadline');
+  const harness = cleanupDatabase({ probe() { controller.abort(reason); return null; } });
+  await assert.rejects(runScheduledReconciliations({ OPS_DB: harness.db } as Env, controller.signal, commerceReconcilers()),
+    error => error instanceof AggregateError && error.errors.length === 1 && error.errors[0] === reason);
+  assert.deepEqual(harness.calls, []);
 });
 
 test('OPS cleanup continues sequentially after failures and aggregates all errors', async () => {

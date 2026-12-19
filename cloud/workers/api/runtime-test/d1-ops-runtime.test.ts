@@ -4,7 +4,8 @@ import { resolve } from 'node:path';
 import test from 'node:test';
 import { createCommerceD1 } from '../test/commerceD1Harness.ts';
 import { createTestHarness } from 'wrangler';
-import { OPS_EXPIRY_CLEANUP_STATEMENTS } from '../../../../shared/opsExpiryCleanupSql.ts';
+import { DUE_OPS_EXPIRY_SQL, OPS_EXPIRY_CLEANUP_STATEMENTS } from '../../../../shared/opsExpiryCleanupSql.ts';
+import { dueOpsExpiryTables } from '../src/opsExpiryCleanup.ts';
 import { passkeyNetwork } from '../../../../shared/passkeySafe.ts';
 import { DUE_PASSKEY_TRANSFERS_SQL } from '../src/passkeyTransferQueries.ts';
 import {
@@ -348,7 +349,11 @@ test('ops D1 migrations preserve historical controls and receipt-transfer limits
       assert.match(details, /USING INDEX passkey_transfer_reconciliation \(network=\? AND reconcile_at_ms</);
       assert.doesNotMatch(details, /USE TEMP B-TREE/);
     }
+    const expiryProbe = await env.OPS_DB.prepare(`EXPLAIN QUERY PLAN ${DUE_OPS_EXPIRY_SQL}`)
+      .bind(720_000, 600_000).all<{ detail: string }>();
     for (const query of Object.values(OPS_EXPIRY_CLEANUP_STATEMENTS)) {
+      assert.ok(expiryProbe.results.some(row =>
+        row.detail.includes(`SEARCH ${query.tableName} USING COVERING INDEX ${query.indexName} (expires_at_ms<`)));
       const plan = await env.OPS_DB.prepare(`EXPLAIN QUERY PLAN ${query.sql}`)
         .bind(1_000, query.limit)
         .all<{ detail: string }>();
@@ -379,7 +384,9 @@ test('ops D1 migrations preserve historical controls and receipt-transfer limits
           anonymousExpiry * 2,
         ),
     ]);
-    assert.deepEqual(await cleanupExpiredAnonymousAuthSessions(env.OPS_DB, anonymousExpiry + 1), {
+    const due = await dueOpsExpiryTables(env.OPS_DB, anonymousExpiry, 0);
+    assert.deepEqual([...due], ['anonymousAuthSessions']);
+    assert.deepEqual(await cleanupExpiredAnonymousAuthSessions(env.OPS_DB, anonymousExpiry, due), {
       deletedCount: 1,
       limitReached: false,
       hasMore: false,

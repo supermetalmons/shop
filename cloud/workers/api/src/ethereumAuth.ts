@@ -7,7 +7,7 @@ import { ethereumAddress, ethereumConfig, type EthereumContext, type EthereumReq
 import { verifyEthereumPersonalSignature } from './ethereumPersonalSignature.js';
 import { isAllowedProfileOrigin } from './profileReadSupport.js';
 import { matchesSha256Hex, randomSessionSecret, sha256Hex } from './sessionSecrets.js';
-import { cleanupExpiredOpsRecords } from './opsExpiryCleanup.js';
+import { cleanupExpiredOpsRecords, type DueOpsExpiryTables } from './opsExpiryCleanup.js';
 
 const ETHEREUM_SESSION_HEADER = 'X-Mons-Ethereum-Session';
 const SESSION_TTL_MS = 3_600_000;
@@ -145,10 +145,10 @@ export async function ethereumAuth(request: Request, context: EthereumRequestCon
   return { ok: true };
 }
 
-export async function cleanupEthereumAuth(db: D1Database, nowMs: number): Promise<{
+export async function cleanupEthereumAuth(db: D1Database, nowMs: number, due?: DueOpsExpiryTables): Promise<{
   sessionsDeleted: number; challengesDeleted: number; limitReached: boolean; hasMore: boolean;
 }> {
   const { deletedCounts: [sessionsDeleted, challengesDeleted], limitReached, hasMore } =
-    await cleanupExpiredOpsRecords(db, ['ethereumAuthSessions', 'ethereumAuthChallenges'], nowMs);
+    await cleanupExpiredOpsRecords(db, ['ethereumAuthSessions', 'ethereumAuthChallenges'], nowMs, due);
   return { sessionsDeleted, challengesDeleted, limitReached, hasMore };
 }

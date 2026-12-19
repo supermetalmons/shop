@@ -5,7 +5,7 @@ import {
 } from '../../../../shared/miNoteAuth.js';
 import { normalizeMiNoteAddress } from '../../../../shared/miNoteCards.js';
 import { checksumEthereumAddress, personalMessageHash, recoverEthereumAddress } from '../../../../shared/ethereum/crypto.js';
-import { cleanupExpiredOpsRecords } from './opsExpiryCleanup.js';
+import { cleanupExpiredOpsRecords, type DueOpsExpiryTables } from './opsExpiryCleanup.js';
 import { getPreorderConfig } from '../../../../shared/preorders.js';
 import { isRequestCancellationError, readBoundedRequestJson } from './boundedRequest.js';
 import { apiErrorBody, jsonResponse } from './httpResponse.js';
@@ -217,10 +217,10 @@ export async function handleMiNoteAuthRequest(request: Request, env: MiNoteAuthE
   }
 }
 
-export async function cleanupExpiredMiNoteAuthState(db: D1Database, nowMs: number): Promise<{
+export async function cleanupExpiredMiNoteAuthState(db: D1Database, nowMs: number, due?: DueOpsExpiryTables): Promise<{
   sessionsDeleted: number; challengesDeleted: number; limitReached: boolean; hasMore: boolean;
 }> {
   const { deletedCounts: [sessionsDeleted, challengesDeleted], limitReached, hasMore } =
-    await cleanupExpiredOpsRecords(db, ['miNoteAuthSessions', 'miNoteAuthChallenges'], nowMs);
+    await cleanupExpiredOpsRecords(db, ['miNoteAuthSessions', 'miNoteAuthChallenges'], nowMs, due);
   return { sessionsDeleted, challengesDeleted, limitReached, hasMore };
 }

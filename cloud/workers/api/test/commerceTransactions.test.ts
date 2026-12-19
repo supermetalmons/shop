@@ -184,6 +184,48 @@ test('native create, update and merge retain existence preconditions and atomici
   assert.deepEqual((await repository.get(missing))?.data, { status: 'available' });
 });
 
+test('a cancelled multi-page read stops before loading any further document keys', async t => {
+  const controller = new AbortController();
+  const reason = new Error('cancelled');
+  let reads = 0;
+  const harness = createCommerceD1Harness({ observeBatchAfterCommit: () => {
+    reads++;
+    controller.abort(reason);
+  } });
+  t.after(() => harness.database.close());
+  const repository = new D1CommerceRepository(harness.db);
+  const keys = Array.from({ length: 128 }, (_, i) => commerceKeys.claimCode(`claim-${i}`));
+  await assert.rejects(repository.run(100, tx => tx.getMany(keys, controller.signal)), error => error === reason);
+  assert.equal(reads, 1);
+});
+
+test('large write conflicts classify all preconditions in one read with create collisions taking priority', async t => {
+  for (const change of ['create-and-delete', 'delete', 'update']) {
+    const calls: CommerceD1CallObservation[] = [];
+    const harness = createCommerceD1Harness({ observeCall: call => calls.push(call) });
+    t.after(() => harness.database.close());
+    const repository = new D1CommerceRepository(harness.db);
+    const required = commerceKeys.claimCode('existing');
+    const creates = Array.from({ length: 128 }, (_, i) => commerceKeys.claimCode(`new-${i}`));
+    seedCommerceDocuments(harness, [{ key: required, data: { status: 'original' } }]);
+    const draft = await repository.begin(100);
+    await draft.getMany([...creates, required]);
+    await draft.update(required, { status: 'pending' });
+    for (const key of creates) await draft.create(key, { status: 'new' });
+    await repository.run(101, async winner => {
+      await winner.getMany([required, creates.at(-1)!]);
+      if (change === 'update') await winner.update(required, { status: 'changed' });
+      else await winner.delete(required);
+      if (change === 'create-and-delete') await winner.create(creates.at(-1)!, { status: 'taken' });
+    });
+    calls.length = 0;
+    const expected = change === 'create-and-delete' ? 'already-exists' : change === 'delete' ? 'failed-precondition' : 'aborted';
+    await assert.rejects(draft.commit(), (error: unknown) => error instanceof CommerceWriteConflict && error.code === expected);
+    assert.deepEqual(calls.map(call => call.method), ['batch', 'first']);
+    assert.equal(await repository.get(creates[0]), null);
+  }
+});
+
 test('transactional record read failures retain their cause and unavailable status', async (context) => {
   const harness = createCommerceD1Harness();
   context.after(() => harness.database.close());

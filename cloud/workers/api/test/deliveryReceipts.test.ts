@@ -33,7 +33,7 @@ import {
 import { deliveryOrderKey, readDeliveryRecovery } from '../src/deliveryOrderStore.ts';
 import { claimRecoveryLease, readRecoveryDocument } from './deliveryRecoveryTestSupport.ts';
 import { patchDeliveryRecoveryRecord } from '../src/deliveryRecoveryStore.ts';
-import { assignDudesForBox } from '../src/deliveryDudeAssignments.ts';
+import { assignDudesForBoxes } from '../src/deliveryDudeAssignments.ts';
 import { secureRandomInt } from '../src/deliveryRandom.ts';
 import {
   DELIVERY_RECEIPTS_ISSUE_PATH,
@@ -671,7 +671,7 @@ test('existing assignment revalidates paused authority before returning', async 
     data: { dudeIds: [1] },
   });
   armed = true;
-  const assign = assignDudesForBox;
+  const assign = assignDudesForBoxes;
   const context = {
 
     repository: new D1CommerceRepository(harness.db),
@@ -686,7 +686,7 @@ test('existing assignment revalidates paused authority before returning', async 
     maxDudeId: 2,
   } as Parameters<typeof assign>[1];
   await assert.rejects(
-    assign(context, runtime, 'box', () => 0),
+    assign(context, runtime, ['box'], () => 0),
     (error: unknown) =>
       error instanceof DeliveryReceiptError && error.code === 'unavailable',
   );
@@ -1597,7 +1597,7 @@ test('settled receipt submission cancellation restores the owning recovery lease
 test('native assignment consumes explicitly initialized default inventory', async () => {
   const harness = createCommerceD1Harness();
   const repository = new D1CommerceRepository(harness.db);
-  const assign = assignDudesForBox;
+  const assign = assignDudesForBoxes;
   const context = {
 
     repository,
@@ -1613,14 +1613,14 @@ test('native assignment consumes explicitly initialized default inventory', asyn
   } as Parameters<typeof assign>[1];
   initializeCommerceInventory(harness, { ...runtime, dropFamily: runtime.config.dropFamily });
 
-  assert.deepEqual(await assign(context, runtime, 'box', () => 0), [1]);
+  assert.deepEqual(await assign(context, runtime, ['box'], () => 0), [[1]]);
   assert.deepEqual(availableCommerceDudeIds(harness, 'drop'), [2]);
   assert.equal(await repository.get(commerceKeys.dudePool('drop')), null);
   assert.deepEqual((await repository.get(commerceKeys.boxAssignment('drop', 'box')))?.data.dudeIds, [1]);
 });
 
 test('native assignment preserves exact cancellation reasons', async () => {
-  const assign = assignDudesForBox;
+  const assign = assignDudesForBoxes;
   const controller = new AbortController();
   const reason = new Error('assignment cancelled');
   controller.abort(reason);
@@ -1638,7 +1638,7 @@ test('native assignment preserves exact cancellation reasons', async () => {
   } as Parameters<typeof assign>[1];
 
   await assert.rejects(
-    assign(context, runtime, 'box', () => 0),
+    assign(context, runtime, ['box'], () => 0),
     (error) => error === reason,
   );
 });
@@ -1759,7 +1759,7 @@ function mockDeliveryTransaction(
   context: TestContext,
   runtime: ReturnType<typeof deliveryReceiptTestHooks.runtimeForDrop>,
   signer: Keypair,
-  asset: PublicKey,
+  asset: PublicKey | PublicKey[],
   beforeVerification: () => Promise<'valid' | 'missing'> = async () => 'valid',
 ) {
   const owner = new PublicKey(OWNER);
@@ -1770,7 +1770,8 @@ function mockDeliveryTransaction(
     instructions: [new TransactionInstruction({
       programId: runtime.boxMinterProgramId,
       keys: [runtime.boxMinterConfigPda, signer.publicKey, owner, PublicKey.default,
-        runtime.collectionMint, PublicKey.default, PublicKey.default, PublicKey.default, deliveryPda, asset]
+        runtime.collectionMint, PublicKey.default, PublicKey.default, PublicKey.default, deliveryPda,
+        ...(Array.isArray(asset) ? asset : [asset])]
         .map((pubkey) => ({ pubkey, isSigner: pubkey.equals(owner), isWritable: true })),
       data: Buffer.concat([Buffer.from('fa83de39d3e5d193', 'hex'), u32LE(7), u64LE(10n), Buffer.from([deliveryBump])]),
     })],
@@ -1788,13 +1789,13 @@ function mockDeliveryTransaction(
 function mockVerifiedReceiptProvider(
   context: TestContext,
   signer: Keypair,
-  asset: PublicKey,
+  asset: PublicKey | PublicKey[],
   beforeVerification: () => Promise<'valid' | 'missing'>,
 ) {
   const runtime = deliveryReceiptTestHooks.runtimeForDrop('card_nft_2');
   mockDeliveryTransaction(context, runtime, signer, asset, beforeVerification);
   context.mock.method(Connection.prototype, 'getMultipleAccountsInfo', async (keys: PublicKey[]) => {
-    if (keys.length === 1) return [null];
+    if (!keys[0].equals(runtime.collectionMint)) return keys.map(() => null);
     assert.equal(keys[0].toBase58(), runtime.collectionMint.toBase58());
     return [
       { data: Buffer.concat([Buffer.from([5]), Buffer.alloc(48)]), owner: new PublicKey(MPL_CORE_PROGRAM_ADDRESS), executable: false, lamports: 1, rentEpoch: 0 },
@@ -1824,6 +1825,44 @@ async function legacyReceiptHarness(status: unknown = 'legacy-complete') {
     ),
   };
 }
+
+test('verified receipt issuance publishes claims in shipment order for boxes only', async t => {
+  const runtime = deliveryReceiptTestHooks.runtimeForDrop('card_nft_2');
+  const signer = Keypair.generate();
+  const assets = Array.from({ length: 3 }, () => Keypair.generate().publicKey);
+  const itemIds = assets.map(asset => asset.toBase58());
+  const { context, harness } = await nativeDeliveryContext({
+    deliveryId: 7, owner: OWNER, status: 'prepared', deliveryLamports: 10, itemIds,
+    items: [
+      { kind: 'box', assetId: itemIds[0], refId: 9 },
+      { kind: 'dude', assetId: itemIds[1], refId: 1 },
+      { kind: 'box', assetId: itemIds[2], refId: 3 },
+    ],
+  });
+  t.after(() => harness.database.close());
+  context.nowMs = Date.now();
+  initializeCommerceInventory(harness, { ...runtime, dropFamily: runtime.config.dropFamily, available: [2, 3, 4, 5, 6, 7] });
+  mockVerifiedReceiptProvider(t, signer, assets, async () => 'valid');
+  const deferred = createDeferredWorkCollector();
+  const result = await deliveryReceiptTestHooks.issueReceiptsRequest(
+    { owner: OWNER, deliveryId: 7, signature: SIGNATURE, dropId: runtime.dropId },
+    { kind: 'staff-wallet', wallet: OWNER }, env({ COMMERCE_DB: harness.db, COSIGNER_SECRET: bs58.encode(signer.secretKey) }),
+    context, { apiKey: 'test-key', fetch: context.providerFetch, signal: context.signal }, deferred.defer,
+  );
+  await deferred.drain();
+  assert.equal(result.receiptsMinted, 3);
+  const order = await context.repository.get(commerceKeys.deliveryOrder(runtime.dropId, '7'));
+  assert.equal(order?.data.status, 'ready_to_ship');
+  const stored = order?.data.irlClaims;
+  assert.ok(Array.isArray(stored));
+  const claims = stored.map(claim => {
+    assert.ok(claim && typeof claim === 'object' && !Array.isArray(claim) && Array.isArray(claim.dudeIds));
+    return { boxId: claim.boxId, boxAssetId: claim.boxAssetId, dudeIds: claim.dudeIds };
+  });
+  assert.deepEqual(claims.map(claim => [claim.boxId, claim.boxAssetId]), [[9, itemIds[0]], [3, itemIds[2]]]);
+  assert.deepEqual(claims.flatMap(claim => claim.dudeIds).sort(), [2, 3, 4, 5, 6, 7]);
+  assert.equal(await context.repository.get(commerceKeys.boxAssignment(runtime.dropId, itemIds[1])), null);
+});
 
 test('legacy direct issuance verifies before claiming and rejects stale verification snapshots', async (context) => {
   for (const mutation of ['missing-signature', 'parent', 'recovery'] as const) {

@@ -4,11 +4,11 @@ import { cleanupExpiredAnonymousAuthSessions } from './anonymousAuth.js';
 import { loadCommerceAuthorityControl } from './commerceRepository.js';
 import { reconcilePendingDeliveryPackStatusProjections } from './deliveryPackStatusOutbox.js';
 import { reconcilePendingReadyToShipNotifications } from './readyToShipNotificationReconciliation.js';
-import { cleanupExpiredReceiptTransferRateLimitBuckets } from './receiptTransferRateLimit.js';
+import { cleanupExpiredReceiptTransferRateLimitBuckets, receiptTransferRateLimitCleanupCutoff } from './receiptTransferRateLimit.js';
 import { cleanupExpiredStaffAuthState } from './staffWalletAuth.js';
 import { cleanupExpiredMiNoteAuthState } from './miNoteAuth.js';
 import { reconcilePasskeyMints, reconcilePasskeyTransfers } from './passkeyWallet.js';
-import { cleanupExpiredOpsRecords } from './opsExpiryCleanup.js';
+import { cleanupExpiredOpsRecords, dueOpsExpiryTables, type DueOpsExpiryTables } from './opsExpiryCleanup.js';
 import { cleanupEthereumAuth } from './ethereumAuth.js';
 import { reconcileStaleStripeFulfillments } from './stripeCheckoutReconciliation.js';
 import { reconcilePendingStripeTerminalNotifications } from './stripeCheckout/notificationReconciliation.js';
@@ -20,7 +20,7 @@ import { reconcileDmxRedemptions } from './dmxRedemptionReconciliation.js';
 import { reconcileEthereumReveals } from './ethereumRevealReconciliation.js';
 import {
   emptyReconciliationResult, recordReconciliationOutcome, reportReconciliationFailure,
-  reportReconciliationResult, reconciliationLogger, type ReconciliationOptions, type ReconciliationResult,
+  reportReconciliationResult, reconciliationErrorSummary, reconciliationLogger, type ReconciliationOptions, type ReconciliationResult,
 } from './reconciliationResult.js';
 
 export const SCHEDULED_RECONCILIATION_TIMEOUT_MS = 60_000;
@@ -33,9 +33,11 @@ async function cleanupScheduledOpsState(
   const summary = emptyReconciliationResult();
   const log = reconciliationLogger((entry) => console.log(entry));
   const errorLog = reconciliationLogger((entry) => console.error(entry));
+  const now = Date.now();
+  let due: DueOpsExpiryTables | undefined;
   const cleanups = [
     async function cleanupReceiptTransferRateLimits() {
-      const result = await cleanupExpiredReceiptTransferRateLimitBuckets(env.OPS_DB, Date.now());
+      const result = await cleanupExpiredReceiptTransferRateLimitBuckets(env.OPS_DB, now, due);
       if (result.deletedCount > 0) {
         log({
           event: 'receipt_transfer_rate_limit_cleanup_completed',
@@ -53,7 +55,7 @@ async function cleanupScheduledOpsState(
       return result.limitReached && result.hasMore;
     },
     async function cleanupStaffAuth() {
-      const staffAuthCleanup = await cleanupExpiredStaffAuthState(env.OPS_DB, Date.now());
+      const staffAuthCleanup = await cleanupExpiredStaffAuthState(env.OPS_DB, now, due);
       if (
         staffAuthCleanup.challengesDeleted > 0 ||
         staffAuthCleanup.sessionsDeleted > 0
@@ -69,7 +71,7 @@ async function cleanupScheduledOpsState(
       return staffAuthCleanup.limitReached && staffAuthCleanup.hasMore;
     },
     async function cleanupAnonymousAuth() {
-      const anonymousAuthCleanup = await cleanupExpiredAnonymousAuthSessions(env.OPS_DB, Date.now());
+      const anonymousAuthCleanup = await cleanupExpiredAnonymousAuthSessions(env.OPS_DB, now, due);
       if (anonymousAuthCleanup.deletedCount > 0) {
         log({ event: 'anonymous_auth_cleanup_completed', ...anonymousAuthCleanup });
       }
@@ -79,7 +81,7 @@ async function cleanupScheduledOpsState(
       return anonymousAuthCleanup.limitReached && anonymousAuthCleanup.hasMore;
     },
     async function cleanupMiNoteAuth() {
-      const result = await cleanupExpiredMiNoteAuthState(env.OPS_DB, Date.now());
+      const result = await cleanupExpiredMiNoteAuthState(env.OPS_DB, now, due);
       if (result.challengesDeleted > 0 || result.sessionsDeleted > 0) {
         log({ event: 'mi_note_auth_cleanup_completed', ...result });
       }
@@ -89,13 +91,13 @@ async function cleanupScheduledOpsState(
       return result.limitReached && result.hasMore;
     },
     async function cleanupPasskeyState() {
-      const now = Date.now();
-      const result = await cleanupExpiredOpsRecords(env.OPS_DB, ['passkeyChallenges', 'passkeySessions', 'passkeyTransfers'], now);
-      const backlog = await reconcilePasskeyTransfers(env, now, signal);
+      const result = await cleanupExpiredOpsRecords(env.OPS_DB, ['passkeyChallenges', 'passkeySessions', 'passkeyTransfers'], now, due);
+      signal.throwIfAborted();
+      const backlog = await reconcilePasskeyTransfers(env, Date.now(), signal);
       return backlog || result.limitReached && result.hasMore;
     },
     async function cleanupEthereumAuthState() {
-      const result = await cleanupEthereumAuth(env.OPS_DB, Date.now());
+      const result = await cleanupEthereumAuth(env.OPS_DB, now, due);
       if (result.challengesDeleted > 0 || result.sessionsDeleted > 0) {
         log({ event: 'ethereum_auth_cleanup_completed', ...result });
       }
@@ -106,7 +108,14 @@ async function cleanupScheduledOpsState(
     },
   ];
   try {
-    if (signal.aborted) throw signal.reason;
+    signal.throwIfAborted();
+    try {
+      due = await dueOpsExpiryTables(env.OPS_DB, now, receiptTransferRateLimitCleanupCutoff(now));
+    } catch (error) {
+      signal.throwIfAborted();
+      errorLog({ event: 'ops_expiry_probe_failed', error: reconciliationErrorSummary(error) });
+    }
+    signal.throwIfAborted();
     const failures: unknown[] = [];
     for (const cleanup of cleanups) {
       try {

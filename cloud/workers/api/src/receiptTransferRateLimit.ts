@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { SolanaCluster } from '../../../../shared/deploymentCore.js';
-import { cleanupExpiredOpsRecords } from './opsExpiryCleanup.js';
+import { cleanupExpiredOpsRecords, type DueOpsExpiryTables } from './opsExpiryCleanup.js';
 
 export const RECEIPT_TRANSFER_CALLER_RATE_LIMIT = 60;
 export const RECEIPT_TRANSFER_ASSET_RATE_LIMIT = 20;
@@ -344,13 +344,17 @@ export async function consumeReceiptTransferRateLimit(
   };
 }
 
+export function receiptTransferRateLimitCleanupCutoff(nowMs: number): number {
+  return Math.max(0, normalizedNow(nowMs) - RECEIPT_TRANSFER_RATE_LIMIT_CLEANUP_GRACE_MS);
+}
+
 export async function cleanupExpiredReceiptTransferRateLimitBuckets(
   database: Pick<D1Database, 'prepare' | 'batch'>,
   nowMs: number,
+  due?: DueOpsExpiryTables,
 ): Promise<ReceiptTransferRateLimitCleanupResult> {
-  const normalizedNowMs = normalizedNow(nowMs);
-  const cutoffMs = Math.max(0, normalizedNowMs - RECEIPT_TRANSFER_RATE_LIMIT_CLEANUP_GRACE_MS);
+  const cutoffMs = receiptTransferRateLimitCleanupCutoff(nowMs);
   const { deletedCounts: [deletedCount], limitReached, hasMore } =
-    await cleanupExpiredOpsRecords(database, ['rateLimitBuckets'], cutoffMs);
+    await cleanupExpiredOpsRecords(database, ['rateLimitBuckets'], cutoffMs, due);
   return { deletedCount, limitReached, hasMore };
 }
