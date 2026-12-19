@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { decodeReturn, encodeAbi, encodeCall, ETHEREUM_EVENT_TOPICS } from '../../../../shared/ethereum/abi.ts';
-import { ETHEREUM_API_PATHS as paths, type EthereumPublicCollectionConfig, type EthereumPublicCollectionScope, type EthereumStats } from '../../../../shared/ethereum/api.ts';
+import { ETHEREUM_API_PATHS as paths, type EthereumInventoryResponse, type EthereumPublicCollectionConfig, type EthereumPublicCollectionScope, type EthereumStats } from '../../../../shared/ethereum/api.ts';
 import { ETHEREUM_CRATES_PER_RELIC, ethereumMetadataTokenId, type EthereumInventoryItem } from '../../../../shared/ethereum/protocol.ts';
 import descriptor from '../../../../shared/ethereum/revealCatalog.json';
 import { parseEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
@@ -146,6 +146,12 @@ function fixture(chainId = 1, state: EthereumRevealDeployment['state'] = 'active
       SET effective_catalog_version=?,effective_catalog_sha256=?,catalog_revision=?,revision=revision+1 WHERE deployment_id=?`)
       .run(descriptor.catalogVersion, descriptor.manifestSha256, revision, deploymentId),
   };
+}
+
+function publicCacheBinding(env: EthereumEnvironment) {
+  const id = { equals: () => true };
+  const object = new EthereumPublicReadCacheObject({ id } as unknown as DurableObjectState, env as Env);
+  return { getByName: () => object, idFromName: () => id };
 }
 
 function installPublicCache(f: ReturnType<typeof fixture>) {
@@ -390,10 +396,7 @@ for (const mode of ['legacy', 'scoped', 'prechecked', 'persistent'] as const) {
     };
     if (mode === 'scoped') {
       t.mock.method(globalThis, 'fetch', f.context.fetch);
-      const id = { equals: () => true };
-      const object = new EthereumPublicReadCacheObject({ id } as unknown as DurableObjectState, f.env as Env);
-      const namespace = { getByName: () => object, idFromName: () => id };
-      f.env.ETHEREUM_PUBLIC_READ_CACHE = namespace;
+      f.env.ETHEREUM_PUBLIC_READ_CACHE = publicCacheBinding(f.env);
     }
     const extra = `owner=${wallet}&expectedTokenIds=7`;
     const request = new Request(`https://api.mons.shop${paths.inventory}?${extra}`, { headers: { Origin: 'https://mons.shop' } });
@@ -512,19 +515,24 @@ for (const transition of ['begin', 'finish', 'cancel', 'pause', 'catalog-revisio
   });
 }
 
+function retireDeployment(f: ReturnType<typeof fixture>) {
+  f.database.prepare(`INSERT INTO ethereum_reveal_deployments
+    SELECT 'replacement',drop_id,chain_id,?, 'https://cdn.mons.shop/111k-sepolia/replacement/',deployment_block,
+    catalog_version,template_json,template_sha256,'active',revision,created_at_ms,updated_at_ms,activated_at_ms,
+    provisioned_at_ms,last_error,NULL,NULL,effective_catalog_version,effective_catalog_sha256,catalog_revision,
+    catalog_update_id,catalog_update_started_at_ms FROM ethereum_reveal_deployments WHERE deployment_id=?`)
+    .run(`0x${'22'.repeat(20)}`, f.deploymentId);
+  f.database.prepare(`UPDATE ethereum_reveal_deployments SET retired_at_ms=1,replacement_deployment_id='replacement',
+    revision=revision+1 WHERE deployment_id=?`).run(f.deploymentId);
+}
+
 for (const change of ['disappear', 'retire'] as const) {
   test(`pure reads reject a collection that ${change}s during the onchain read`, async t => {
     const f = fixture(11155111, change === 'retire' ? 'paused' : 'active');
     t.after(() => f.database.close());
-    if (change === 'retire') f.database.prepare(`INSERT INTO ethereum_reveal_deployments
-      SELECT 'replacement',drop_id,chain_id,?, 'https://cdn.mons.shop/111k-sepolia/replacement/',deployment_block,
-      catalog_version,template_json,template_sha256,'active',revision,created_at_ms,updated_at_ms,activated_at_ms,
-      provisioned_at_ms,last_error,NULL,NULL,effective_catalog_version,effective_catalog_sha256,catalog_revision,
-      catalog_update_id,catalog_update_started_at_ms FROM ethereum_reveal_deployments WHERE deployment_id=?`)
-      .run(`0x${'22'.repeat(20)}`, f.deploymentId);
     f.duringStats(() => {
       if (change === 'disappear') f.disappear();
-      else f.database.prepare("UPDATE ethereum_reveal_deployments SET retired_at_ms=1,replacement_deployment_id='replacement',revision=revision+1 WHERE deployment_id=?").run(f.deploymentId);
+      else retireDeployment(f);
     });
     await assert.rejects(f.request(paths.stats), change === 'disappear' ? /not registered/ : /retired/);
   });
@@ -584,6 +592,164 @@ test('a full scoped inventory page reads the registry twice and the ledger in tw
   assert.deepEqual(result.items.map(item => item.tokenId), ids);
   assert.deepEqual(pages, [ids.slice(0, 16), ids.slice(16)]);
   assert.equal(f.counts.registry, 2);
+});
+
+function cachedInventoryFixture(chainId = 1) {
+  const f = fixture(chainId);
+  const cursors: Array<string | null> = [];
+  const pages = new Map([
+    ['a', { ids: ['1', '2'], nextCursor: 'b' }],
+    ['b', { ids: [], nextCursor: 'c' }],
+    ['c', { ids: ['1', '3'], nextCursor: null }],
+  ]);
+  f.env.ETHEREUM_PUBLIC_READ_CACHE = { getByName: () => ({
+    stats: async () => assert.fail('Unexpected stats request'),
+    ownerIds: async (_scope, _wallet, cursor) => {
+      cursors.push(cursor);
+      return { ok: true, value: pages.get(cursor!)! };
+    },
+  }) };
+  const originalFetch = f.context.fetch;
+  f.context.fetch = async (input, init) => {
+    const payload = JSON.parse(String(init?.body)) as Rpc | Rpc[];
+    if (!Array.isArray(payload)) return originalFetch(input, init);
+    const { data } = payload[0].params[0] as { data: string };
+    const [ids] = decodeReturn(['uint256[]'], `0x${data.slice(10)}`) as [bigint[]];
+    return Response.json([{ jsonrpc: '2.0', id: payload[0].id, result: encodeAbi(['(uint8,uint256,address)[]'],
+      [ids.map(id => [1, id, id === 2n ? MAINNET_CONTRACT : CONTRACT])]) }]);
+  };
+  f.snapshot(ids => canonicalSnapshot(f.deploymentId, ids));
+  const read = () => f.request(paths.inventory, `&owner=${CONTRACT}&cursor=a`) as Promise<EthereumInventoryResponse>;
+  return { ...f, pages, cursors, read };
+}
+
+test('cached inventory continuations handle empty pages, duplicates, transfers and cursor cycles', async t => {
+  const f = cachedInventoryFixture();
+  t.after(() => f.database.close());
+  const result = await f.read();
+  assert.deepEqual(result.items.map(item => item.tokenId), ['1', '3']);
+  assert.equal(result.nextCursor, null);
+
+  f.pages.set('b', { ids: [], nextCursor: 'a' });
+  await assert.rejects(f.read(), /Invalid inventory pagination/);
+  f.pages.set('b', { ids: ['3'], nextCursor: null });
+  f.snapshot(ids => canonicalSnapshot(f.deploymentId, ids, ids.includes('3') ? 1 : 0));
+  await assert.rejects(f.read(), /collection changed/);
+});
+
+for (const failure of ['caller', 'ledger']) test(`inventory merging propagates a ${failure} timeout on a later page`, async t => {
+  const f = cachedInventoryFixture();
+  t.after(() => f.database.close());
+  const error = new DOMException('Read timed out', 'TimeoutError');
+  f.snapshot(ids => {
+    if (ids.includes('3')) {
+      if (failure === 'caller') f.controller.abort(error);
+      else throw error;
+    }
+    return canonicalSnapshot(f.deploymentId, ids);
+  });
+  await assert.rejects(f.read(), reason => reason === error);
+});
+
+test('catalog activation between inventory pages retries the original cursor without mixing revisions', async t => {
+  const f = cachedInventoryFixture();
+  t.after(() => f.database.close());
+  f.pages.set('b', { ids: ['3'], nextCursor: null });
+  f.snapshot(ids => {
+    if (f.counts.snapshots === 1) f.beginUpdate();
+    return canonicalSnapshot(f.deploymentId, ids, f.counts.snapshots === 1 ? 0 : 1);
+  });
+  const result = await f.read();
+  assert.deepEqual(f.cursors, ['a', 'b', 'a', 'b']);
+  assert.equal(result.catalogRevision, 1);
+  assert.deepEqual(result.items.map(item => [item.tokenId, item.name]), [['1', 'Canonical artwork v1'], ['3', 'Canonical artwork v1']]);
+  assert.equal(result.nextCursor, null);
+});
+
+function storefrontInventoryFixture() {
+  const f = cachedInventoryFixture(11155111);
+  f.pages.set('b', { ids: ['3'], nextCursor: null });
+  const originalFetch = f.context.fetch;
+  f.context.fetch = async (input, init) => {
+    if (!String(input).includes('/getNFTsForOwner')) return originalFetch(input, init);
+    const cursor = new URL(String(input)).searchParams.get('pageKey')!;
+    f.cursors.push(cursor);
+    const page = f.pages.get(cursor)!;
+    return Response.json({ ownedNfts: page.ids.map(tokenId => ({ tokenId, contractAddress: CONTRACT })), pageKey: page.nextCursor });
+  };
+  const read = (cursor: string) => ethereumPublicRequest(new Request(
+    `https://api.mons.shop${paths.inventory}?owner=${CONTRACT}&cursor=${cursor}`,
+    { headers: { Origin: 'https://mons.shop' } }), f.context, paths.inventory) as Promise<EthereumInventoryResponse>;
+  return { ...f, read };
+}
+
+for (const mode of ['storefront', 'cached']) test(`${mode} inventory only tolerates provider budget denial on optional pages`, async t => {
+  const f = storefrontInventoryFixture();
+  t.after(() => f.database.close());
+  t.mock.method(Date, 'now', () => 1_000_000);
+  t.mock.method(performance, 'now', () => 0);
+  let credits = 200;
+  const grant = async ({ minimum, wanted = minimum }: { minimum: number; wanted?: number }) => {
+    const granted = minimum <= credits ? Math.min(wanted, credits) : 0;
+    credits -= granted;
+    return { granted, issuedAtMs: Date.now(), expiresAtMs: Date.now() + 1_000, retryAfterMs: granted ? 0 : 1_000 };
+  };
+  f.env.ETHEREUM_PROVIDER_CONTROL_ENABLED = 'true';
+  f.env.ETHEREUM_PROVIDER_BUDGET = { getByName: () => ({
+    grant, acquirePublic: grant, async cancelPublic() {}, async reportThrottle() {},
+  }) };
+  if (mode === 'cached') {
+    t.mock.method(globalThis, 'fetch', f.context.fetch);
+    f.env.ETHEREUM_PUBLIC_READ_CACHE = publicCacheBinding(f.env);
+  }
+  const read = (cursor: string) => mode === 'cached'
+    ? f.request(paths.inventory, `&owner=${CONTRACT}&cursor=${cursor}`) as Promise<EthereumInventoryResponse>
+    : f.read(cursor);
+  const result = await read('a');
+  assert.deepEqual(result.items.map(item => item.tokenId), ['1']);
+  assert.equal(result.nextCursor, 'b');
+  assert.deepEqual(f.cursors, ['a']);
+  assert.equal(f.counts.rpc, 3);
+  credits = 100;
+  await assert.rejects(read('b'), /capacity/);
+});
+
+test('unscoped storefront inventory rejects retirement while an optional page times out', async t => {
+  const f = storefrontInventoryFixture();
+  t.after(() => f.database.close());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(performance, 'now', () => 0);
+  f.database.prepare("UPDATE ethereum_reveal_deployments SET state='paused',revision=revision+1 WHERE deployment_id=?").run(f.deploymentId);
+  const started = deferred();
+  const stalled = deferred<EthereumRevealCatalogSnapshot>();
+  f.snapshot(ids => {
+    if (!ids.includes('3')) return canonicalSnapshot(f.deploymentId, ids);
+    started.resolve();
+    return stalled.promise;
+  });
+  const pending = f.read('a');
+  await started.promise;
+  retireDeployment(f);
+  t.mock.timers.tick(5_000);
+  await assert.rejects(pending, /collection changed|retired/);
+});
+
+test('unscoped storefront inventory resumes at the deferred cursor after catalog activation', async t => {
+  const f = storefrontInventoryFixture();
+  t.after(() => f.database.close());
+  f.snapshot(ids => {
+    if (f.counts.snapshots === 1) f.beginUpdate();
+    return canonicalSnapshot(f.deploymentId, ids, f.counts.snapshots === 1 ? 0 : 1);
+  });
+  const first = await f.read('a');
+  assert.equal(first.catalogRevision, 0);
+  assert.deepEqual(first.items.map(item => item.tokenId), ['1']);
+  assert.equal(first.nextCursor, 'b');
+  const next = await f.read(first.nextCursor);
+  assert.equal(next.catalogRevision, 1);
+  assert.deepEqual(next.items.map(item => [item.tokenId, item.name]), [['3', 'Canonical artwork v1']]);
+  assert.equal(next.nextCursor, null);
+  assert.deepEqual(f.cursors, ['a', 'b', 'b']);
 });
 
 test('confirming a relic opening validates the chain and returns all crates without CDN or ledger reads', async t => {

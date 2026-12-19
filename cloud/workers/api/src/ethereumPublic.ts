@@ -7,7 +7,7 @@ import { ethereumRequestOrigin } from './ethereumAuth.js';
 import { ethereumCatalogSnapshot, hasStablePublicCatalog } from './ethereumCatalogRevision.js';
 import { isAllowedEthereumCheckoutStatusOrigin } from './ethereumCheckoutOrigin.js';
 import { EthereumApiError, readEthereumBody } from './ethereumError.js';
-import { ethereumCollectionRead, ethereumCollectionStats, ethereumPublicRead } from './ethereumRead.js';
+import { ethereumCollectionRead, ethereumCollectionStats, ethereumPublicRead, InventoryCatalogChangedError } from './ethereumRead.js';
 import { isSupportedRevealDeployment } from './ethereumRevealCatalog.js';
 import { ethereumConfig, ethereumTransactionHash, localEthereumRpcUrl,
   type EthereumCollectionReadContext, type EthereumRequestContext } from './ethereumRuntime.js';
@@ -120,13 +120,18 @@ export async function ethereumPublicRequest(request: Request, context: EthereumR
       ? await ethereumCatalogSnapshot(selected) : { catalogRevision: deployment.catalogRevision ?? 0 };
     const identity = collectionScope(deployment, before.catalogRevision);
     const value = path === ETHEREUM_API_PATHS.config ? await publicConfig(selected, deployment, identity)
-      : transactionHash ? await confirmEthereumTransaction(selected, transactionHash) : await ethereumCollectionRead(request, selected, path);
+      : transactionHash ? await confirmEthereumTransaction(selected, transactionHash)
+      : await ethereumCollectionRead(request, selected, path).catch(error => {
+        if (error instanceof InventoryCatalogChangedError) return error;
+        throw error;
+      });
     const after = ready && (checkCatalog || deployment.catalogUpdateId != null)
       ? await ethereumCatalogSnapshot(selected) : before;
     const current = await publicDeployment(context, scope);
     if (current.deploymentId !== deployment.deploymentId || current.revision !== deployment.revision ||
       current.catalogRevision !== deployment.catalogRevision || current.catalogUpdateId !== deployment.catalogUpdateId ||
       readsArtworkMetadata && after.catalogRevision !== before.catalogRevision) continue;
+    if (value instanceof InventoryCatalogChangedError) throw value;
     if (readsArtworkMetadata && 'catalogRevision' in value && value.catalogRevision !== after.catalogRevision) {
       throw new EthereumApiError('unavailable', 'The artwork collection changed. Try again shortly.');
     }

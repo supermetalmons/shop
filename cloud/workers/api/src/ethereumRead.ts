@@ -10,7 +10,9 @@ import {
   ethereumItemDisplayIdMaximum, ethereumMetadataTokenId, isPossibleArtworkMintCount, normalizeEthereumTokenId,
 } from '../../../../shared/ethereum/protocol.js';
 import { decode111kStats, minimum111kAllocatedCrates, valid111kDiscountUsage, valid111kRelicSupply } from '../../../../shared/ethereum/stats.js';
+import { createTimedAbortScope, isSignalCancellationError, raceWithSignal } from './boundedRequest.js';
 import { cancelResponseBody, readBoundedResponseJson } from './boundedResponse.js';
+import { isRecord } from './dataAccess.js';
 import { metadataNumber, parseMetadataJson } from './ethereumMetadataJson.js';
 import { EthereumApiError } from './ethereumError.js';
 import { ethereum111kWritesAllowed } from './ethereumControl.js';
@@ -28,6 +30,9 @@ import {
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const PAGE_SIZE = 30;
+const CONTINUATION_PAGES = 3;
+const INVENTORY_MERGE_LIMIT_CHARS = 512 * 1024;
+const INVENTORY_MERGE_WINDOW_MS = 5_000;
 
 export type EthereumTokenInfo = { tokenId: string; kind: EthereumItemKind; displayId: number; owner: string };
 export type EthereumLog = { address: string; topics: string[]; data: string; blockNumber: string; blockHash: string;
@@ -142,6 +147,12 @@ export async function ethereumInventoryItems(context: EthereumCollectionReadCont
 }
 
 export async function ethereumInventorySnapshot(context: EthereumCollectionReadContext, infos: EthereumTokenInfo[]) {
+  const { items, catalog } = await loadInventoryMetadata(context, infos);
+  if (!context.publicDeployment) await requireEthereumCatalogSnapshot(context, catalog);
+  return { items, catalogRevision: catalog.catalogRevision, deploymentId: catalog.deploymentId };
+}
+
+async function loadInventoryMetadata(context: EthereumCollectionReadContext, infos: EthereumTokenInfo[]) {
   const contractAddress = requireEthereumContract(context);
   for (const info of infos) {
     if (ethereumMetadataTokenId(info.kind, info.displayId) !== info.tokenId) {
@@ -176,8 +187,7 @@ export async function ethereumInventorySnapshot(context: EthereumCollectionReadC
     return { ...info, ...value, id: ethereumAssetId(context.config.chainId, contractAddress, info.tokenId),
       chainId: context.config.chainId, contractAddress };
   });
-  if (!context.publicDeployment) await requireEthereumCatalogSnapshot(context, catalog);
-  return { items, catalogRevision: catalog.catalogRevision, deploymentId: catalog.deploymentId };
+  return { items, catalog };
 }
 
 export async function readAlchemyOwnerIds(context: EthereumReadContext, wallet: string, cursor: string | null): Promise<EthereumOwnerIds> {
@@ -313,35 +323,90 @@ export async function ethereumCollectionRead(request: Request, context: Ethereum
       chainId: _chainId, contractAddress: _contractAddress, ...metadata } = items[0];
     return context.publicDeployment ? { ...metadata, catalogRevision } : metadata;
   }
+  return readInventory(context, url);
+}
+
+export class InventoryCatalogChangedError extends EthereumApiError {}
+
+async function readInventory(context: EthereumCollectionReadContext, url: URL) {
   const wallet = ethereumAddress(url.searchParams.get('owner'));
   const cursor = url.searchParams.get('cursor');
   if (cursor && cursor.length > 4096) throw new EthereumApiError('invalid-argument', 'Invalid inventory cursor.');
   const expected = url.searchParams.get('expectedTokenIds');
   const extraIds = expected && !cursor ? expected.split(',').map(normalizeEthereumTokenId) : [];
   if (extraIds.length > ETHEREUM_INVENTORY_EXPECTED_REQUEST_SIZE || extraIds.some((id) => !id)) throw new EthereumApiError('invalid-argument', 'Invalid recent token IDs.');
-  const snapshot = await ethereumBlockSnapshot(context);
-  const blockReference = snapshot.blockHash;
   const recentIds = [...new Set(extraIds.filter((id): id is string => id !== null))];
-  let infos: EthereumTokenInfo[];
-  let nextCursor: string | null;
-  if (context.config.chainId === 31337) {
-    const offset = cursor ? Number(cursor) : 0;
-    if (!Number.isSafeInteger(offset) || offset < 0) throw new EthereumApiError('invalid-argument', 'Invalid inventory cursor.');
-    const owned = await localOwnerInfos(context, wallet, snapshot.blockNumber, blockReference);
-    const ownedIds = new Set(owned.map(info => info.tokenId));
-    const recovered = await ethereumTokenInfos(context, recentIds.filter(id => !ownedIds.has(id)), blockReference);
-    const recent = new Set(recentIds);
-    const page = owned.slice(offset, offset + PAGE_SIZE);
-    infos = [...new Map([...page, ...owned.filter((info) => recent.has(info.tokenId)), ...recovered].map((info) => [info.tokenId, info])).values()];
-    nextCursor = offset + PAGE_SIZE < owned.length ? String(offset + PAGE_SIZE) : null;
-  } else {
-    const page = await (cachedAlchemyOwnerIds(context, wallet, cursor) ?? readAlchemyOwnerIds(context, wallet, cursor));
-    infos = await ethereumTokenInfos(context, [...new Set([...page.ids, ...recentIds])], blockReference);
-    nextCursor = page.nextCursor;
+  const local = context.config.chainId === 31337;
+  if (local && (!Number.isSafeInteger(Number(cursor)) || Number(cursor) < 0)) {
+    throw new EthereumApiError('invalid-argument', 'Invalid inventory cursor.');
   }
-  const inventory = await ethereumInventorySnapshot(context, infos.filter((info) => info.owner === wallet));
+  const mergeUntil = performance.now() + INVENTORY_MERGE_WINDOW_MS;
+  const snapshot = await ethereumBlockSnapshot(context);
+  const holdings = local ? await localOwnerInfos(context, wallet, snapshot.blockNumber, snapshot.blockHash) : null;
+  const seen = new Set<string>();
+  const cursors = new Set<string>();
+  const readPage = async (key: string | null, source = context) => {
+    if (key) cursors.add(key);
+    let infos: EthereumTokenInfo[];
+    let nextCursor: string | null;
+    if (holdings) {
+      const offset = Number(key);
+      infos = holdings.slice(offset, offset + PAGE_SIZE);
+      nextCursor = offset + PAGE_SIZE < holdings.length ? String(offset + PAGE_SIZE) : null;
+      if (recentIds.length) {
+        const ownedIds = new Set(holdings.map(info => info.tokenId));
+        const recent = new Set(recentIds);
+        const recovered = await ethereumTokenInfos(source, recentIds.filter(id => !ownedIds.has(id)), snapshot.blockHash);
+        infos.push(...holdings.filter(info => recent.has(info.tokenId)), ...recovered);
+      }
+    } else {
+      const page = await (cachedAlchemyOwnerIds(source, wallet, key) ?? readAlchemyOwnerIds(source, wallet, key));
+      nextCursor = page.nextCursor;
+      if (nextCursor !== null && (!nextCursor || cursors.has(nextCursor))) throw new EthereumApiError('unavailable', 'Invalid inventory pagination.');
+      const ids = [...new Set([...page.ids, ...recentIds])].filter(id => !seen.has(id));
+      infos = await ethereumTokenInfos(source, ids, snapshot.blockHash);
+    }
+    const owned = infos.filter(info => {
+      if (info.owner !== wallet || seen.has(info.tokenId)) return false;
+      seen.add(info.tokenId);
+      return true;
+    });
+    return { ...await loadInventoryMetadata(source, owned), nextCursor };
+  };
+
+  let pageStarted = performance.now();
+  let page = await readPage(cursor);
+  const { deploymentId, catalogRevision } = page.catalog;
+  const items = [...page.items];
+  let chars = 0;
+  for (let count = 1; cursor && page.nextCursor && count < CONTINUATION_PAGES; count++) {
+    // Stop at a resumable provider cursor when metadata is large or slow.
+    chars += page.items.reduce((size, item) => size + JSON.stringify(item).length, 0);
+    const now = performance.now();
+    const remaining = mergeUntil - now;
+    if (chars >= INVENTORY_MERGE_LIMIT_CHARS || remaining <= now - pageStarted) break;
+    pageStarted = now;
+    const merge = createTimedAbortScope(context.signal, { timeoutMs: remaining, timeoutMessage: 'Inventory merge timed out.' });
+    let next: typeof page;
+    try {
+      next = await raceWithSignal(readPage(page.nextCursor, { ...context, signal: merge.signal }), merge.signal);
+    } catch (error) {
+      context.signal.throwIfAborted();
+      if (merge.timedOut() && isSignalCancellationError(merge.signal, error)) break;
+      if (error instanceof ProviderBudgetUnavailable || (error instanceof EthereumApiError &&
+        error.code === 'unavailable' && isRecord(error.details) && error.details.kind === 'provider-budget')) break;
+      throw error;
+    } finally { merge.dispose(); }
+    if (next.catalog.deploymentId !== deploymentId || next.catalog.catalogRevision !== catalogRevision) {
+      if (!context.publicDeployment && next.catalog.deploymentId === deploymentId) break;
+      throw new InventoryCatalogChangedError('unavailable', 'The artwork collection changed. Try again shortly.');
+    }
+    page = next;
+    items.push(...page.items);
+  }
   await verifyEthereumBlockSnapshot(context, snapshot);
-  return { ...inventory, nextCursor, observedBlock: snapshot.blockNumber };
+  if (!context.publicDeployment) await requireEthereumCatalogSnapshot(context, page.catalog);
+  return { items, catalogRevision, deploymentId, nextCursor: page.nextCursor, observedBlock: snapshot.blockNumber };
 }
 
 export function transferTokenIds(receipt: EthereumReceipt, contract: string): { minted: string[]; burned: string[] } {

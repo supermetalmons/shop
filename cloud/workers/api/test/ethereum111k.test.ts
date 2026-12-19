@@ -4381,7 +4381,7 @@ test('local inventory reuses discovered expected IDs without extra ownership cal
 });
 
 test('local inventory paginates current holdings after burned and transferred tokens, including histories over 150 tokens', async () => {
-  for (const [burned, transferred, owned] of [[30, 0, 10], [151, 5, 35]]) {
+  for (const [burned, transferred, owned] of [[30, 0, 10], [151, 5, 35], [10, 2, 120]]) {
     const f = fixture();
     try {
       f.state.tokens.clear();
@@ -4408,6 +4408,125 @@ test('local inventory paginates current holdings after burned and transferred to
       }
     } finally { f.close(); }
   }
+});
+
+test('Sepolia inventory loads 300 items in four verified responses with unchanged provider cursors', async t => {
+  const f = fixture();
+  t.after(() => f.close());
+  f.env.ETHEREUM_111K_CHAIN_ID = '11155111';
+  const ids = Array.from({ length: 300 }, (_, index) => String(index + 1));
+  for (const id of ids) f.state.tokens.set(id, { kind: 1, displayId: Number(id), owner: WALLET });
+  const keys = Array.from({ length: 10 }, (_, index) => index ? `page+/=${index}` : null);
+  const cursors: Array<string | null> = [];
+  const providerFetch: typeof fetch = async (input, init) => {
+    if (!String(input).includes('/getNFTsForOwner')) return f.providerFetch(input, init);
+    const params = new URL(String(input)).searchParams;
+    assert.equal(params.get('pageSize'), '30');
+    const cursor = params.get('pageKey');
+    cursors.push(cursor);
+    const index = keys.indexOf(cursor);
+    assert.ok(index >= 0);
+    return Response.json({ ownedNfts: ids.slice(index * 30, index * 30 + 30).map(tokenId => ({ tokenId, contractAddress: CONTRACT })),
+      pageKey: keys[index + 1] });
+  };
+  type Page = { items: EthereumInventoryItem[]; nextCursor: string | null; observedBlock: number };
+  const items: string[] = [];
+  let cursor: string | null = null;
+  for (const next of [keys[1], keys[4], keys[7], null]) {
+    const extra: string = cursor ? `&cursor=${encodeURIComponent(cursor)}&expectedTokenIds=1` : '';
+    const result = await f.request<Page>(`${paths.inventory}?owner=${WALLET}${extra}`, undefined, undefined, { fetch: providerFetch });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.body.observedBlock, 102);
+    assert.equal(result.body.nextCursor, next);
+    assert.equal(result.body.items.length, cursor ? 90 : 30);
+    items.push(...result.body.items.map(item => item.tokenId));
+    cursor = result.body.nextCursor;
+  }
+  assert.deepEqual(items, ids);
+  assert.deepEqual(cursors, keys);
+  const reads = f.state.calls.filter(call => call.method === 'eth_call');
+  assert.equal(reads.length, 10);
+  for (const call of reads) assert.deepEqual(call.params[1], { blockHash: blockHash(102), requireCanonical: true });
+  assert.equal(f.state.calls.filter(call => call.method === 'eth_getBlockByNumber').length, 8);
+});
+
+for (const [reason, pageMs] of [
+  ['large metadata', 0], ['an expired budget', 6_000], ['insufficient time for another page', 3_000],
+] as const) test(`inventory keeps its cursor without prefetching given ${reason}`, async t => {
+  const f = fixture();
+  t.after(() => f.close());
+  f.env.ETHEREUM_111K_CHAIN_ID = '11155111';
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const cursors: string[] = [];
+  const providerFetch: typeof fetch = async (input, init) => {
+    if (String(input).startsWith(f.env.ETHEREUM_111K_METADATA_BASE_URI)) now = pageMs;
+    if (!String(input).includes('/getNFTsForOwner')) return f.providerFetch(input, init);
+    const cursor = new URL(String(input)).searchParams.get('pageKey')!;
+    cursors.push(cursor);
+    const ids = cursor === 'a' ? ['1', '2'] : ['3'];
+    return Response.json({ ownedNfts: ids.map(tokenId => ({ tokenId, contractAddress: CONTRACT })),
+      pageKey: cursor === 'a' ? 'b' : null });
+  };
+  for (const id of ['1', '2', '3']) {
+    f.state.tokens.set(id, { kind: 1, displayId: Number(id), owner: WALLET });
+    if (reason === 'large metadata' && id !== '3') f.state.metadataValues.set(`${f.env.ETHEREUM_111K_METADATA_BASE_URI}${id}.json`,
+      { ...SYNTHETIC_METADATA, description: 'a'.repeat(300_000) });
+  }
+  const page = (cursor: string) => f.request<{ items: EthereumInventoryItem[]; nextCursor: string | null }>(
+    `${paths.inventory}?owner=${WALLET}&cursor=${cursor}`, undefined, undefined, { fetch: providerFetch });
+  const first = await page('a');
+  assert.equal(first.response.status, 200);
+  assert.deepEqual(first.body.items.map(item => item.tokenId), ['1', '2']);
+  assert.equal(first.body.nextCursor, 'b');
+  assert.deepEqual(cursors, ['a']);
+  const last = await page('b');
+  assert.deepEqual(last.body.items.map(item => item.tokenId), ['3']);
+  assert.equal(last.body.nextCursor, null);
+  assert.deepEqual(cursors, ['a', 'b']);
+});
+
+test('a stalled inventory page uses only the remaining merge time and keeps its cursor for retry', async t => {
+  const f = fixture();
+  t.after(f.close);
+  f.env.ETHEREUM_111K_CHAIN_ID = '11155111';
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const started = Promise.withResolvers<AbortSignal>();
+  const stalled = Promise.withResolvers<Response>();
+  t.after(() => stalled.resolve(Response.json(SYNTHETIC_METADATA)));
+  f.state.alchemyNfts = [{ tokenId: '7', contractAddress: CONTRACT }];
+  f.state.alchemyCursor = 'b';
+  const metadata = f.metadata.fetch;
+  f.metadata.fetch = async (input, init) => {
+    if (!f.state.alchemyCursor) {
+      started.resolve(init!.signal!);
+      return stalled.promise;
+    }
+    now = 2_000;
+    f.state.alchemyNfts = [{ tokenId: '111112', contractAddress: CONTRACT }];
+    f.state.alchemyCursor = null;
+    return metadata(input, init);
+  };
+  const read = (cursor: string) => f.request<{ items: EthereumInventoryItem[]; nextCursor: string | null }>(
+    `${paths.inventory}?owner=${WALLET}&cursor=${cursor}`);
+  const pending = read('a');
+  const signal = await started.promise;
+  t.mock.timers.tick(2_999);
+  assert.equal(signal.aborted, false);
+  now = 5_000;
+  t.mock.timers.tick(1);
+  assert.equal(signal.aborted, true);
+  const first = await pending;
+  assert.equal(first.response.status, 200);
+  assert.deepEqual(first.body.items.map(item => item.tokenId), ['7']);
+  assert.equal(first.body.nextCursor, 'b');
+  assert.deepEqual(f.state.calls.filter(call => call.method === 'eth_getBlockByNumber').map(call => call.params[0]), ['latest', '0x66']);
+  f.metadata.fetch = metadata;
+  const last = await read('b');
+  assert.deepEqual(last.body.items.map(item => item.tokenId), ['111112']);
+  assert.equal(last.body.nextCursor, null);
 });
 
 test('Sepolia inventory is contract scoped and verifies current ownership, including recent IDs and delayed indexers', async () => {

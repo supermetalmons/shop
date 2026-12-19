@@ -84,6 +84,8 @@ Discount proofs are distributed as a static [mainnet JSON file](../../src/ethere
 
 Inventory returns `items`, `nextCursor`, and `observedBlock`, with collection identity. Each item includes its onchain `tokenId`, `kind`, item `displayId`, `owner`, collection identity, and metadata. An empty inventory does not remove a free-mint or relic-claim allowance.
 
+The first response checks up to 30 indexed items plus any recent IDs. Subsequent responses can include up to 90 indexed items. Large metadata, slow reads or limited provider capacity can shorten a page. Continue until `nextCursor` is `null`, even if a page is short or empty.
+
 Pass the returned opaque `nextCursor` unchanged to fetch another page, retaining the same owner and collection. On the first page, `expectedTokenIds` may contain up to 100 comma-separated onchain token IDs from a recent transaction. These IDs are checked against current onchain ownership to bridge indexer lag; they do not bypass ownership checks and are not used on subsequent cursor pages.
 
 Metadata uses an item kind and its **display ID**:
