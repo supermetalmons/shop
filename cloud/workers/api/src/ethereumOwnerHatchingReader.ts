@@ -1,4 +1,4 @@
-import type { EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.js';
+import type { EthereumArtworkCategory, EthereumRevealedArtwork } from '../../../../shared/ethereum/reveal.js';
 import type { RevealOriginUnit } from './ethereumRevealCatalogTypes.js';
 import type { RevealSlotOverrideTable } from './ethereumRevealSlotOverrides.js';
 import type { RevealSql } from './ethereumRevealStore.js';
@@ -121,7 +121,15 @@ export class EthereumOwnerHatchingReader {
   }
 
   canonicals(tokenIds: readonly string[]): Map<string, OwnerHatchingCanonical> {
-    const values = new Map<string, OwnerHatchingCanonical>();
+    return this.readCanonicals(tokenIds, value => value);
+  }
+
+  canonicalArtworks(tokenIds: readonly string[]): Map<string, EthereumRevealedArtwork> {
+    return this.readCanonicals(tokenIds, value => value.artwork);
+  }
+
+  private readCanonicals<T>(tokenIds: readonly string[], project: (value: OwnerHatchingCanonical) => T): Map<string, T> {
+    const values = new Map<string, T>();
     if (!tokenIds.length || !this.available) return values;
     const unique = [...new Set(tokenIds)];
     for (let offset = 0; offset < unique.length; offset += 100) {
@@ -135,7 +143,7 @@ export class EthereumOwnerHatchingReader {
         const ids = sizes.slice(start, end).map(row => row.token_id);
         const rows = this.sql.exec<Pick<OwnerHatchingTokenRow, 'token_id' | 'canonical_json'>>(
           `SELECT token_id,canonical_json FROM owner_hatching_tokens WHERE token_id IN (${ids.map(() => '?').join(',')})`, ...ids).toArray();
-        for (const row of rows) values.set(row.token_id, parseOwnerCanonical(row.canonical_json));
+        for (const row of rows) values.set(row.token_id, project(parseOwnerCanonical(row.canonical_json)));
         start = end;
       }
     }

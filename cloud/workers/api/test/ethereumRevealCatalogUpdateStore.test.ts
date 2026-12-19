@@ -265,6 +265,14 @@ test('canonical payload reads stay byte bounded across ordinary, enriched, mappe
   assert.deepEqual(readonly.canonicalMetadata(ids), ids.flatMap(id => expected.has(id) ? [expected.get(id)] : []));
   assert.ok(payloads.every(page => page.bytes <= 1024 * 1024 || page.rows === 1), JSON.stringify(payloads));
   assert.ok(payloads.some(page => page.bytes > 1024 * 1024 && page.rows === 1));
+  const artworks = readonly.canonicalArtworks(['12', '13', '999', '9', '12']);
+  assert.deepEqual(artworks.map(artwork => artwork.tokenId), ['12', '13', '9', '12']);
+  assert.deepEqual(artworks[1], owned.artwork);
+  for (const artwork of [artworks[0], artworks[2]]) {
+    assert.equal(artwork.category, 'painting');
+    assert.equal(artwork.metadataRevision, 4);
+    assert.ok(!artwork.attributes?.some(attribute => attribute.trait_type === 'large'));
+  }
   assert.equal(f.database.prepare('SELECT total_changes() AS changes').get()!.changes, changes);
   assert.deepEqual(f.database.prepare('SELECT name,sql FROM sqlite_schema ORDER BY name').all(), schema);
 });
@@ -442,6 +450,9 @@ test('sparse cutoff coexists with live owner hatches and publishes fresh eggs th
   assert.deepEqual(mixed.value, [ordinary, owner.reader.canonical(grailId), owner.reader.canonical(ordinaryId), ordinary, owner.reader.canonical(grailId)]);
   assert.ok(mixed.queries.length <= 12, `mixed owner/ordinary read used ${mixed.queries.length} queries`);
   assert.equal(mixed.queries.filter(entry => /FROM owner_hatching_tokens\s+WHERE token_id IN/.test(entry.query)).length, 2);
+  const mixedArtworks = f.observe(() => reader.canonicalArtworks(requested));
+  assert.deepEqual(mixedArtworks.value, mixed.value.map(value => value.artwork));
+  assert.ok(mixedArtworks.queries.length <= 9);
   conservation(f.store, f.database);
   const row = f.database.prepare("SELECT slot FROM reveal_catalog_free WHERE generation=? AND category='egg' AND asset_id=76700")
     .get(initial.batchId)!;
@@ -468,6 +479,10 @@ test('sparse cutoff coexists with live owner hatches and publishes fresh eggs th
   assert.equal(publication[0].tokenId, '21');
   assert.equal(publication[0].eggId, 76700);
   assert.equal(publication[0].category, 'video');
+  const [mapped, hatched] = reader.canonicalArtworks(['21', ordinaryId]);
+  assert.equal(mapped.image, publication[0].artwork.image);
+  assert.equal(mapped.metadataRevision, 2 * publication[0].assignmentRevision);
+  assert.deepEqual(hatched, owner.reader.canonical(ordinaryId)!.artwork);
   assert.deepEqual(f.database.prepare("SELECT * FROM assignments WHERE token_id='21'").get(), original);
   f.store.catalogUpdate.acknowledgePublication(explicit.batchId, '21', publication[0].metadataRevision, publication[0].targetSha256);
   f.store.catalogUpdate.finalize(explicit.batchId);
@@ -665,8 +680,11 @@ test('500 reveal projections stay compact while canonical inventory metadata kee
   }
   stageGeneration(f.store, update);
   f.store.catalogUpdate.activate(update.batchId, 3000);
-  const items = f.store.frozen(Array.from({ length: 500 }, (_, index) => String(index + 1)));
-  assert.equal(items.length, 500);
+  const ids = Array.from({ length: 500 }, (_, index) => String(500 - index));
+  const { value: items, queries } = f.observe(() => f.store.frozen(ids));
+  assert.deepEqual(items.map(row => row.tokenId), ids);
+  assert.ok(queries.length <= 35, `500 mapped artwork reads used ${queries.length} queries`);
+  assert.ok(queries.every(entry => entry.bindings <= 100 && /^SELECT\b/.test(entry.query) && !entry.query.includes('attributes_json')));
   assert.ok(items.every(row => row.category === 'video' && row.metadataRevision === 2 && row.attributes?.every(attribute => attribute.trait_type !== 'large')));
   assert.ok(Buffer.byteLength(JSON.stringify(items)) < 512 * 1024);
   const full = f.store.catalogUpdate.reader.canonicalMetadata(['1'])[0];

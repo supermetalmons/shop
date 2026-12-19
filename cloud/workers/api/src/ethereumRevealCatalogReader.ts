@@ -39,6 +39,13 @@ const CANONICAL_METADATA_PAGE_BYTES = 1024 * 1024;
 const ALLOCATION_BASE_REVISION = `COALESCE((SELECT target_revision FROM reveal_catalog_generations
   WHERE batch_id=(SELECT allocation_base_generation FROM settings WHERE id=1)),0)`;
 const hash = (json: string) => bytesToHex(sha256(json));
+type UnitMapping = Pick<CanonicalMapping, 'category' | 'asset_id' | 'target_revision'>;
+
+function mappedUnit(unit: RevealOriginUnit, assignmentRevision: number, mapping?: UnitMapping): RevealEffectiveUnit {
+  return mapping ? { category: mapping.category, assetId: mapping.asset_id,
+    assignmentRevision: Math.max(assignmentRevision, mapping.target_revision) } : { ...unit, assignmentRevision };
+}
+
 export const revealCatalogCounts = (catalog: RevealAssetCatalog): Record<EthereumArtworkCategory, number> => ({ egg: catalog.categories.eggs.count,
   painting: catalog.categories.paintings.count, video: catalog.categories.videos.count, '3d': catalog.categories['3d'].count,
   animated: catalog.categories.animated.count });
@@ -256,13 +263,14 @@ export class EthereumRevealCatalogReader {
     return { category, assetId: firstId };
   }
 
-  private canonicalMappings<T extends { egg_id: number }>(units: readonly RevealOriginUnit[], projection: 'bytes' | 'metadata'): Map<number, T> {
+  private canonicalMappings<T extends { egg_id: number }>(units: readonly RevealOriginUnit[], projection: 'bytes' | 'metadata' | 'unit'): Map<number, T> {
     const eggIds = [...new Set(units.filter(unit => unit.category === 'egg').map(unit => unit.assetId))];
     if (!eggIds.length) return new Map();
     const payload = this.mixedAssetsAvailable
       ? `COALESCE(m.attributes_json,(SELECT a.attributes_json FROM reveal_mixed_artworks a
           WHERE a.batch_id=m.batch_id AND a.category=m.category AND a.asset_id=m.asset_id))` : 'm.attributes_json';
-    const fields = projection === 'bytes' ? `m.egg_id,COALESCE(length(CAST(${payload} AS BLOB)),0) AS bytes`
+    const fields = projection === 'unit' ? 'm.egg_id,m.category,m.asset_id'
+      : projection === 'bytes' ? `m.egg_id,COALESCE(length(CAST(${payload} AS BLOB)),0) AS bytes`
       : `m.egg_id,m.category,m.asset_id,${payload} AS attributes_json`;
     const rows = this.sql.exec<T>(`SELECT * FROM (
       SELECT ${fields},g.target_revision,ROW_NUMBER() OVER (PARTITION BY m.egg_id ORDER BY g.target_revision DESC) AS ordinal
@@ -274,12 +282,11 @@ export class EthereumRevealCatalogReader {
 
   resolveUnit(unit: RevealOriginUnit, assignmentRevision = this.settings()?.catalog_revision ?? 0, candidate?: string): RevealEffectiveUnit {
     unit = this.ownerHatching.available ? this.ownerHatching.slotOverride(unit, this.slotOverrideSource) ?? unit : unit;
-    const mapping = unit.category === 'egg' ? this.sql.exec<{ category: EthereumArtworkCategory; asset_id: number; target_revision: number }>(
+    const mapping = unit.category === 'egg' ? this.sql.exec<UnitMapping>(
       `SELECT m.category,m.asset_id,g.target_revision FROM reveal_catalog_mappings m JOIN reveal_catalog_generations g ON g.batch_id=m.batch_id
         WHERE m.egg_id=? AND g.target_revision>${ALLOCATION_BASE_REVISION} AND (g.activated_at_ms IS NOT NULL OR g.batch_id=?) ORDER BY g.target_revision DESC LIMIT 1`,
       unit.assetId, candidate ?? '').toArray()[0] : undefined;
-    return mapping ? { category: mapping.category, assetId: mapping.asset_id,
-      assignmentRevision: Math.max(assignmentRevision, mapping.target_revision) } : { ...unit, assignmentRevision };
+    return mappedUnit(unit, assignmentRevision, mapping);
   }
 
   canonicalArtworks(tokenIds: readonly string[], options?: RevealArtworkReadOptions): EthereumRevealedArtwork[] {
@@ -293,24 +300,30 @@ export class EthereumRevealCatalogReader {
           ? { catalogVersion: saved.effective_catalog_version, manifestSha256: saved.effective_catalog_sha256 } : null) : null;
     let catalog: RevealAssetCatalog | undefined;
     const values = new Map<string, EthereumRevealedArtwork>();
-    for (let offset = 0; offset < tokenIds.length; offset += 100) {
-      const ids = tokenIds.slice(offset, offset + 100);
+    const unique = [...new Set(tokenIds)];
+    for (let offset = 0; offset < unique.length; offset += 100) {
+      const ids = unique.slice(offset, offset + 100);
       const rows = this.sql.exec<Pick<Assignment, 'category' | 'asset_id' | 'assignment_revision' | 'token_id' | 'crate_token_id' | 'artwork_json'>>(
         `SELECT category,asset_id,assignment_revision,token_id,crate_token_id,artwork_json FROM assignments WHERE token_id IN (${ids.map(() => '?').join(',')})`, ...ids).toArray();
-      for (const row of rows) {
-        const owner = this.ownerHatching.canonical(row.token_id);
-        if (owner) {
-          values.set(row.token_id, owner.artwork);
-          continue;
-        }
-        const effective = this.resolveUnit({ category: row.category, assetId: row.asset_id }, row.assignment_revision ?? 0);
+      const owned = this.ownerHatching.canonicalArtworks(rows.map(row => row.token_id));
+      for (const [tokenId, artwork] of owned) values.set(tokenId, artwork);
+      const remaining = rows.filter(row => !owned.has(row.token_id));
+      const origins = remaining.map(row => ({ category: row.category, assetId: row.asset_id }));
+      const overrides = this.ownerHatching.slotOverrides(origins, this.slotOverrideSource);
+      const ownerOverrides = this.slotOverrideSource === 'reveal_effective_slot_overrides' && overrides.some(Boolean)
+        ? this.ownerHatching.slotOverrides(origins) : overrides;
+      const units = origins.map((origin, index) => overrides[index] ?? origin);
+      const mappings = this.canonicalMappings<UnitMapping & { egg_id: number }>(units, 'unit');
+      for (const [index, row] of remaining.entries()) {
+        const unit = units[index];
+        const effective = mappedUnit(unit, row.assignment_revision ?? 0, unit.category === 'egg' ? mappings.get(unit.assetId) : undefined);
         let artwork = JSON.parse(row.artwork_json) as EthereumRevealedArtwork;
         if (effective.category !== row.category || effective.assetId !== row.asset_id) {
           catalog ??= this.activeCatalog();
           const frozen = artwork;
           artwork = buildRevealedArtwork({ templateJson: deployment.templateJson, tokenId: row.token_id, crateTokenId: row.crate_token_id,
             category: effective.category, assetId: effective.assetId, observation: artwork.observation, catalog, allocatedEgg: effective.category === 'egg',
-            ownerHatching: this.ownerHatching.slotOverride({ category: row.category, assetId: row.asset_id }) !== null }).artwork;
+            ownerHatching: ownerOverrides[index] !== null }).artwork;
           if (row.assignment_revision === effective.assignmentRevision && frozen.category === artwork.category && frozen.image === artwork.image &&
             frozen.attributes?.[0]?.trait_type === 'collection block' && frozen.attributes[1]?.trait_type === 'artist') {
             artwork.attributes = frozen.attributes;
