@@ -6,7 +6,7 @@ import {
   checkCommerceD1,
   type CheckCommerceD1Query,
 } from '../../scripts/ops/checkCommerceD1.ts';
-import { commerceD1AuditRows } from '../../scripts/shared/commerceD1Audit.ts';
+import { commerceD1AuditRows, sequentialD1QueryBatch } from '../../scripts/shared/commerceD1Audit.ts';
 import { createD1MaintenanceRunner } from '../../scripts/shared/d1MaintenanceRunner.ts';
 import { inventoryDropConfigs } from '../../scripts/shared/dudeInventoryMaintenance.ts';
 import { createDeliveryRecoveryRecord, deliveryRecoveryRow } from '../../shared/deliveryRecoveryState.ts';
@@ -46,6 +46,7 @@ import { resolveStripeWebhookAction } from '../../shared/stripeWebhook.ts';
 import { dmxStripeNetwork, DMX_STRIPE_FULFILLMENT_MODE } from '../../shared/ethereum/dmxStripe.ts';
 import { dmxAllocationOrderId } from '../../shared/ethereum/dmxStripeAllocation.ts';
 import { checkCommerceReadiness } from '../../scripts/ops/checkCommerceReadiness.ts';
+import { commerceReleaseAction } from '../../scripts/shared/currentCommerceSchema.ts';
 import { DMX_REDEMPTION_AUDIT_QUERIES } from '../../scripts/shared/dmxRedemptionAudit.ts';
 
 const commerceMigrations = readCommerceMigrations();
@@ -279,7 +280,7 @@ for (const chainId of [11155111, 1] as const) test(`full Commerce audit accepts 
     });
     assert.equal(result.status, suffix === 'failed' ? 'failed' : 'fulfilled');
   }
-  const audit = checkCommerceD1(query, { forDeployment: true });
+  const audit = checkCommerceD1(query, { forDeployment: true, recordMigrationAudit: true });
   assert.deepEqual(audit.kindCounts, { delivery_order: 1, offchain_order: 1, stripe_checkout: 3 });
   assert.equal(audit.deliveryRecoveryStateRows, 1);
   assert.equal(audit.notificationOutboxGroups, 2);
@@ -288,6 +289,84 @@ for (const chainId of [11155111, 1] as const) test(`full Commerce audit accepts 
   assert.deepEqual(query('SELECT * FROM commerce_inventory_drops ORDER BY drop_id'), beforeInventory);
   assert.deepEqual(query('SELECT * FROM commerce_available_dudes ORDER BY drop_id,dude_id'), beforeAvailable);
   assert.equal((await checkCommerceReadiness(query)).inventoryDrops, beforeInventory.length);
+});
+
+test('Commerce audits are read-only by default and can record the verified migration for readiness', async context => {
+  const database = currentDatabase(false);
+  context.after(() => database.close());
+  const query = localQuery(database);
+  database.exec('PRAGMA query_only = ON');
+  const report = checkCommerceD1(query);
+  await assert.rejects(checkCommerceReadiness(query), /successful full audit/);
+  database.exec('PRAGMA query_only = OFF');
+
+  assert.deepEqual(checkCommerceD1(query, { recordMigrationAudit: true }), report);
+  assert.deepEqual(query('SELECT migration_name FROM commerce_migration_audit'), [
+    { migration_name: commerceMigrations.at(-1)!.name },
+  ]);
+  assert.equal((await checkCommerceReadiness(query)).schema, 'current');
+});
+
+test('full release starts a new audit before preorder validation and protects a routine retry', async t => {
+  const database = currentDatabase(false);
+  t.after(() => database.close());
+  const query = localQuery(database);
+  const plan = (full: boolean) => commerceReleaseAction(full, sequentialD1QueryBatch(query));
+  const audit = () => checkCommerceD1(query, { recordMigrationAudit: true });
+  audit();
+  const card = query('SELECT MIN(card_id) AS id FROM commerce_preorder_cards')[0].id as number;
+  database.prepare('DELETE FROM commerce_preorder_cards WHERE card_id = ?').run(card);
+  database.exec("INSERT INTO stripe_order_disputes VALUES (1, 'cs_test_history', 'du_history', 'drop', 'ch_history', 'pi_history', 1, 2)");
+  assert.equal(plan(true), 'audit');
+  assert.throws(audit, /preorder catalog is invalid/);
+  database.prepare('INSERT INTO commerce_preorder_cards(card_id) VALUES (?)').run(card);
+  await assert.rejects(checkCommerceReadiness(query), /successful full audit/);
+  assert.equal(plan(false), 'audit');
+  assert.throws(audit, /chargeback history identity is invalid/);
+  assert.equal(plan(false), 'audit');
+});
+
+test('a failed integrity check invalidates a previous success until the same migration history passes again', async context => {
+  const database = currentDatabase(false);
+  context.after(() => database.close());
+  const query = localQuery(database);
+  const audit = () => checkCommerceD1(query, { forDeployment: true, recordMigrationAudit: true });
+  audit();
+  assert.equal((await checkCommerceReadiness(query)).schema, 'current');
+  database.exec(`PRAGMA foreign_keys = OFF;
+    INSERT INTO dmx_redemption_cards VALUES (1, 'fixture', 1, 42);
+    PRAGMA foreign_keys = ON`);
+  assert.throws(audit, /foreign-key check failed/);
+  await assert.rejects(checkCommerceReadiness(query), /successful full audit/);
+  database.exec("DELETE FROM dmx_redemption_cards WHERE contract_address = 'fixture'");
+  await assert.rejects(checkCommerceReadiness(query), /successful full audit/);
+  audit();
+  assert.equal((await checkCommerceReadiness(query)).schema, 'current');
+});
+
+test('interruption before the first integrity read leaves a previous success pending', async context => {
+  const database = currentDatabase(false);
+  context.after(() => database.close());
+  const query = localQuery(database);
+  checkCommerceD1(query, { recordMigrationAudit: true });
+  assert.throws(() => checkCommerceD1(sql => {
+    if (sql === 'PRAGMA quick_check') throw new Error('interrupted');
+    return query(sql);
+  }, { recordMigrationAudit: true }), /interrupted/);
+  await assert.rejects(checkCommerceReadiness(query), /successful full audit/);
+});
+
+test('Commerce audits cannot certify migration history changed after the schema check', context => {
+  const database = currentDatabase(false);
+  context.after(() => database.close());
+  const query = localQuery(database);
+  assert.throws(() => checkCommerceD1(sql => {
+    if (sql.startsWith('UPDATE commerce_migration_audit')) {
+      database.exec('UPDATE d1_migrations SET id = id + 1 WHERE id = (SELECT MAX(id) FROM d1_migrations)');
+    }
+    return query(sql);
+  }, { recordMigrationAudit: true }), /migration history changed during the audit/);
+  assert.equal(query('SELECT pending_attempt IS NOT NULL AS pending FROM commerce_migration_audit')[0].pending, 1);
 });
 
 for (let count = 1; count < commerceMigrations.length; count += 1) {
@@ -782,12 +861,14 @@ test('Commerce D1 checker validates chargeback history independently of commerce
   }
 });
 
-test('Commerce D1 checker rejects chargeback history with mismatched Stripe mode', () => {
+test('Commerce D1 checker rejects mismatched Stripe mode without recording a successful migration audit', () => {
   const database = currentDatabase(false);
   try {
     database.prepare(`INSERT INTO stripe_order_disputes VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(1, 'cs_test_history', 'du_history', 'drop', 'ch_history', 'pi_history', 1, 2);
-    assert.throws(() => checkCommerceD1(localQuery(database)), /chargeback history identity is invalid/);
+    const query = localQuery(database);
+    assert.throws(() => checkCommerceD1(query, { recordMigrationAudit: true }), /chargeback history identity is invalid/);
+    assert.equal(query('SELECT pending_attempt IS NOT NULL AS pending FROM commerce_migration_audit')[0].pending, 1);
   } finally {
     database.close();
   }

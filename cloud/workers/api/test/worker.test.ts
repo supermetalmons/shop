@@ -116,6 +116,7 @@ function env(options: {
         return statement;
       }
       return {
+        bind() { return this; },
         first: async () => ({
           authority_state: options.commerceState || 'd1',
           revision: 1,

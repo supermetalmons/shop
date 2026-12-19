@@ -75,6 +75,12 @@ whether the pass resolved or rejected, so a successful pass may still report a
 terminal item failure. Failure logs identify the affected work without including
 provider messages or notification payloads.
 
+One indexed query checks for stale Stripe fulfillments, ready, shipped and
+Stripe terminal notifications, and pack status retries. A paged job with
+`pages: 0` and `stopReason: drained` had no candidates. If the query fails,
+the scheduler rechecks Commerce authority and uses each job's own query.
+Receipt recovery and the 111k event scanner run independently on active ticks.
+
 Ready-to-ship, Stripe terminal, and shipped email publication state lives in
 `COMMERCE_DB.commerce_notification_outbox`. Publication
 claims and retries update outbox rows without changing order/check-out versions.

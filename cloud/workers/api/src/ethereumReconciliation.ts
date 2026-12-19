@@ -184,7 +184,7 @@ async function reconcileRecentClaims(context: EthereumContext, summary: Reconcil
 async function reconcileCheckoutAttempts(context: EthereumContext, summary: ReconciliationResult, failures: unknown[], budget: QueryBudget): Promise<void> {
   const attempts = await context.env.COMMERCE_DB.prepare(`SELECT attempt.* FROM ethereum_delivery_checkout_attempts AS attempt
     JOIN ethereum_delivery_quotes AS quote ON quote.order_id = attempt.order_id
-    WHERE quote.chain_id = ? AND quote.contract_address = ?
+    WHERE quote.chain_id = ? AND quote.contract_address = ? AND quote.checkout_id IS NOT NULL
       AND (quote.status != 'confirmed' OR quote.published_at_ms IS NULL)
       AND NOT EXISTS (SELECT 1 FROM ethereum_delivery_checkout_attempts AS terminal
         WHERE terminal.checkout_id = attempt.checkout_id AND terminal.status = 'expired')
@@ -336,18 +336,15 @@ export async function reconcileEthereum111k(env: EthereumEnvironment, signal: Ab
       timeoutMs: RECENT_RECONCILIATION_TIMEOUT_MS, timeoutMessage: 'Recent Ethereum reconciliation timed out',
     });
     const recentContext = { ...context, signal: recentScope.signal };
-    const recentBudgets: QueryBudget[] = [
-      { remaining: 100, exhausted: false, limited: false },
-      { remaining: 100, exhausted: false, limited: false },
-      { remaining: 100, exhausted: false, limited: false },
-    ];
+    const recentPhases = [reconcileRecentDeliveries, reconcileRecentClaims, reconcileCheckoutAttempts];
+    const recentBudgets: QueryBudget[] = recentPhases.map(() => ({ remaining: 100, exhausted: false, limited: false }));
     let head: number | undefined;
     let recentTimedOut = false;
     try {
       const headRequest = ethereumRpc(recentContext, 'eth_blockNumber', []).then((value) => { head = rpcInteger(value); });
       const results = await Promise.allSettled([
         headRequest,
-        ...[reconcileRecentDeliveries, reconcileRecentClaims, reconcileCheckoutAttempts].map((reconcile, index) => {
+        ...recentPhases.map((reconcile, index) => {
           const phaseBudget = recentBudgets[index];
           return reconcile({ ...recentContext, env: { ...env, COMMERCE_DB: budgetedDatabase(env.COMMERCE_DB, phaseBudget) } },
             summary, failures, phaseBudget);
@@ -372,6 +369,7 @@ export async function reconcileEthereum111k(env: EthereumEnvironment, signal: Ab
     head ??= rpcInteger(await ethereumRpc(context, 'eth_blockNumber', []));
     const saved = await context.env.COMMERCE_DB.prepare(`SELECT next_block, scan_end_block FROM ethereum_reconciliation_cursor WHERE chain_id = ? AND contract_address = ?`)
       .bind(config.chainId, config.contractAddress).first<{ next_block: number; scan_end_block: number | null }>();
+    signal.throwIfAborted();
     const activeScan = saved?.scan_end_block != null && saved.next_block <= saved.scan_end_block;
     const lastScannedBlock = (saved?.next_block ?? config.deploymentBlock) - 1;
     const start = activeScan ? saved.next_block : Math.max(config.deploymentBlock, lastScannedBlock - REORG_WINDOW_BLOCKS);

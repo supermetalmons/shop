@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DUE_OPS_EXPIRY_SQL, OPS_EXPIRY_CLEANUP_STATEMENTS } from '../../../../shared/opsExpiryCleanupSql.ts';
+import { PASSKEY_TRANSFER_WORK_SQL } from '../src/passkeyTransferQueries.ts';
 import { runScheduledReconciliations, type ScheduledReconcilers } from '../src/workerScheduled.ts';
 import { emptyReconciliationResult } from '../src/reconciliationResult.ts';
 import { createCommerceD1Harness, d1Database, type CommerceD1CallObservation } from './commerceD1Harness.ts';
@@ -28,6 +29,10 @@ function cleanupDatabase(options: {
         sql,
         bind(...args: unknown[]) { values = args; return this; },
         async first() {
+          if (sql === PASSKEY_TRANSFER_WORK_SQL) {
+            transferCutoffs.push(Number(values[0]));
+            return { due: 1 };
+          }
           assert.equal(sql, DUE_OPS_EXPIRY_SQL);
           if (options.probe) return options.probe();
           return Object.fromEntries(Object.keys(OPS_EXPIRY_CLEANUP_STATEMENTS).map(key => [key, 1]));
@@ -282,9 +287,9 @@ test('OPS cleanup probes expiry once, deletes only due tables and still checks p
     calls.length = 0;
     logs.length = 0;
     await runScheduledReconciliations({ OPS_DB: db } as Env, new AbortController().signal, commerceReconcilers());
-    assert.deepEqual(calls.filter(call => call.method === 'first'), [{ method: 'first', sql: DUE_OPS_EXPIRY_SQL }]);
-    assert.equal(calls.filter(call => call.method === 'run' && call.sql.includes('UPDATE passkey_transfer_intents')).length, 1);
-    assert.equal(calls.filter(call => call.method === 'all' && call.sql.includes('FROM passkey_transfer_intents')).length, 2);
+    assert.deepEqual(calls.filter(call => call.method === 'first'), [
+      { method: 'first', sql: DUE_OPS_EXPIRY_SQL }, { method: 'first', sql: PASSKEY_TRANSFER_WORK_SQL },
+    ]);
     assert.equal(logs.find(entry => entry.job === 'ops')?.completed, 6);
     return calls.flatMap(call => call.method === 'batch' ? call.statements.map(statement => statement.sql) : []);
   };
@@ -300,7 +305,7 @@ test('OPS cleanup probes expiry once, deletes only due tables and still checks p
   assert.equal(second[0], OPS_EXPIRY_CLEANUP_STATEMENTS.rateLimitBuckets.sql);
   assert.equal(logs.find(entry => entry.event === 'receipt_transfer_rate_limit_cleanup_completed')?.deletedCount, 1);
   assert.deepEqual(await run(), []);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 2);
 });
 
 test('passkey reconciliation includes transfers that became due during expiry cleanup', async t => {
@@ -313,7 +318,7 @@ test('passkey reconciliation includes transfers that became due during expiry cl
     },
   });
   await runScheduledReconciliations({ OPS_DB: harness.db } as Env, new AbortController().signal, commerceReconcilers());
-  assert.deepEqual(harness.transferCutoffs, [1_000_020, 1_000_020, 1_000_020]);
+  assert.deepEqual(harness.transferCutoffs, [1_000_020, 1_000_020, 1_000_020, 1_000_020]);
 });
 
 test('failed or incomplete expiry probes fall back to independent cleanup batches', async t => {
@@ -425,7 +430,7 @@ test('OPS cleanup runs while commerce authority is pending', async () => {
   const commerceCalls: string[] = [];
   let settled = false;
   const reconciliation = runScheduledReconciliations({
-    COMMERCE_DB: { prepare: () => ({ first: () => authority.promise }) },
+    COMMERCE_DB: { prepare: () => ({ bind() { return this; }, first: () => authority.promise }) },
   } as unknown as Env, new AbortController().signal, {
     ...commerceReconcilers(commerceCalls),
     ops: async () => { opsFinished.resolve(); return emptyReconciliationResult(); },
@@ -448,7 +453,7 @@ test('commerce authority failure waits for independent OPS cleanup and retains b
   const commerceCalls: string[] = [];
   let settled = false;
   const reconciliation = runScheduledReconciliations({
-    COMMERCE_DB: { prepare: () => ({ first: async () => { throw new Error('commerce offline'); } }) },
+    COMMERCE_DB: { prepare: () => ({ bind() { return this; }, first: async () => { throw new Error('commerce offline'); } }) },
   } as unknown as Env, new AbortController().signal, {
     ...commerceReconcilers(commerceCalls),
     ops: async () => {
@@ -528,6 +533,7 @@ test('OPS cleanup preserves completion and backlog logs while commerce is paused
     OPS_DB: harness.db,
     COMMERCE_DB: {
       prepare: () => ({
+        bind() { return this; },
         first: async () => ({ authority_state: 'paused', revision: 1, documents_revision: 0 }),
       }),
     },

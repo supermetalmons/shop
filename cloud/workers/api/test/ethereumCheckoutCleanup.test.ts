@@ -154,6 +154,18 @@ test('scheduled reconciliation cleans drafts only when the configured scope is a
   assert.equal(f.commerce.database.prepare('SELECT 1 FROM ethereum_delivery_checkouts WHERE checkout_id = ?').get(checkoutId), undefined);
 });
 
+test('cancellation during the Ethereum control read prevents cleanup and RPC', async t => {
+  const f = fixture(t);
+  f.seed(1);
+  const controller = new AbortController();
+  const reason = new Error('Cancelled during control read');
+  f.env.COMMERCE_DB = d1Database(f.commerce.database, () => controller.abort(reason));
+  await assert.rejects(reconcileEthereum111k(f.env, controller.signal, { nowMs: () => NOW, fetch: f.providerFetch }),
+    error => error === reason);
+  assert.equal(f.rpcCalls(), 0);
+  assert.equal(f.rows('ethereum_delivery_checkouts').length, 1);
+});
+
 for (const transition of ['pause', 'reset'] as const) test(`a ${transition} immediately before cleanup keeps every draft intact`, async t => {
   const f = fixture(t);
   f.seed(1);
@@ -165,7 +177,8 @@ for (const transition of ['pause', 'reset'] as const) test(`a ${transition} imme
     f.commerce.database.prepare(`UPDATE ethereum_111k_control SET paused = 1, paused_at_ms = ?,
       reset_guard_id = ?, revision = revision + 1`).run(NOW, transition === 'reset' ? id(1000) : null);
   };
-  assert.equal(await cleanupExpiredEthereumCheckouts(f.context()), 0);
+  await reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), { nowMs: () => NOW, fetch: f.providerFetch });
+  assert.equal(f.deletes.length, 1);
   assert.deepEqual(f.rows('ethereum_delivery_checkouts'), before);
 });
 

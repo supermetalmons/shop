@@ -37,6 +37,7 @@ function releaseFixture(t: TestContext, overrides: Record<string, string> = {}) 
     'scripts/shared/d1MigrationReplay.ts', 'cloud/workers/api/resources.ts', 'cloud/workers/api/resources.json']) {
     write(file, readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
   }
+  write('scripts/shared/currentCommerceSchema.ts', "export { commerceReleaseAction } from '../../fixture.mjs';");
   const sql = 'SELECT 1;';
   for (const [role, dir] of [['data', 'migrations'], ['ops', 'ops-migrations'], ['commerce', 'commerce-migrations']]) {
     write(`cloud/workers/api/${dir}/0001_fixture.sql`, sql);
@@ -45,7 +46,7 @@ function releaseFixture(t: TestContext, overrides: Record<string, string> = {}) 
     ] }));
   }
   const scripts = { ...packageJson.scripts };
-  for (const name of ['check:frontend:source', 'check:api:build', 'build', 'db:migrate:api',
+  for (const name of ['check:frontend:source', 'check:api:build', 'build',
     'check:pack-status-d1', 'check:ops-d1', 'check:commerce-ready', 'check:commerce-d1']) {
     scripts[name] = `node fixture.mjs ${name}`;
   }
@@ -62,13 +63,38 @@ const workspace = join(root, 'cloud/workers', target);
 const shared = join(workspace, '.cloudflare/output/v1');
 const file = target === 'frontend' ? 'assets/index.html' : 'bundle/index.js';
 const frozenPath = join(root, 'frozen-path');
+const audit = join(root, 'commerce-audit');
+const inventory = () => JSON.parse(readFileSync(join(workspace, 'resources.json'), 'utf8'));
 function write(path, content) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, content);
 }
 function event(name) {
   appendFileSync(join(root, 'events'), name + '\\n');
-  if (name === process.env.FAIL_EVENT) process.exit(23);
+  if (name === 'check:commerce-d1 --for-deployment') write(audit, 'pending');
+  if (name === process.env.FAIL_EVENT) {
+    if (name === 'commerce preflight') throw new Error('Invalid Commerce history');
+    process.exit(23);
+  }
+  if (name === process.env.APPEND_MIGRATION_AT) {
+    write(join(workspace, 'ops-migrations/0002_concurrent.sql'), 'SELECT 2;');
+    const path = join(root, 'scripts/generated/opsSchemaManifest.json');
+    const schema = JSON.parse(readFileSync(path, 'utf8'));
+    schema.migrations.push({ name: '0002_concurrent.sql', checksum: '${createHash('sha256').update('SELECT 2;').digest('hex')}' });
+    write(path, JSON.stringify(schema));
+  }
+  if (name === process.env.SWITCH_TARGET_AT) {
+    const resources = inventory();
+    resources.databases.ops.id = '11111111-1111-4111-8111-111111111111';
+    write(join(workspace, 'resources.json'), JSON.stringify(resources));
+  }
+  if (name === 'db:migrate:commerce') write(audit, 'pending');
+  if (name === 'check:commerce-d1 --for-deployment') write(audit, 'verified');
+}
+export function commerceReleaseAction(full) {
+  event('commerce preflight');
+  if (process.env.PENDING_COMMERCE) return 'migrate';
+  return full || (existsSync(audit) && readFileSync(audit, 'utf8') === 'pending') ? 'audit' : 'ready';
 }
 export function workerBuild() {
   assert.deepEqual(process.argv.slice(2), ['build', '--config', join(workspace, 'vite.config.ts')]);
@@ -103,6 +129,17 @@ export function scan(args) {
   event('scan ' + target);
 }
 export function cf(args) {
+  if (args[0] === 'd1') {
+    const folder = args[5];
+    const role = basename(folder);
+    const {accountId, databases} = inventory();
+    assert.equal(process.env.CLOUDFLARE_ACCOUNT_ID, accountId);
+    assert.equal(dirname(folder), process.cwd());
+    assert.ok(process.cwd().startsWith(join(workspace, '.cloudflare', 'cli-')));
+    assert.deepEqual(args, ['d1','migrations','apply',databases[role].id,'--dir',folder]);
+    assert.equal(readFileSync(join(folder, '0001_fixture.sql'), 'utf8'), 'SELECT 1;');
+    return event('db:migrate:' + role);
+  }
   assert.equal(process.env.FIXTURE_SCAN_TOKEN, undefined);
   const worker = join(process.cwd(), '.cloudflare/output/v1/workers/default');
   assert.equal(worker, readFileSync(frozenPath, 'utf8'));
@@ -124,6 +161,10 @@ export function cf(args) {
 }
 if (process.argv[1] === join(root, 'fixture.mjs')) {
   assert.equal(process.cwd(), root);
+  if (['check:pack-status-d1','check:ops-d1','check:commerce-ready','check:commerce-d1'].includes(process.argv[2])) {
+    const {accountId, databases} = inventory();
+    assert.deepEqual(JSON.parse(process.env.MONS_API_RELEASE_TARGETS), {accountId, databases});
+  }
   if (process.argv[2] === 'build') write(join(root, 'dist/index.html'), 'storefront');
   event(process.argv.slice(2).join(' '));
 }
@@ -168,18 +209,67 @@ test('frontend checks run in the working tree and releases scan and publish the 
   }
 });
 
-test('API release modes scan and profile the same private bundle before their selected database gates', t => {
+test('both API release modes validate the checkpoint, audit when needed and verify readiness before publishing', t => {
   const run = releaseFixture(t);
   const local = ['worker build', 'scan api', 'profile', 'cf dry-run'];
-  const gates = ['db:migrate:api', 'check:pack-status-d1', 'check:ops-d1'];
-  for (const [name, expected] of [
-    ['dry-run:api', local],
-    ['deploy:api', ['check:api:build', ...local, ...gates, 'check:commerce-ready', 'cf publish']],
-    ['deploy:api:full', ['check:api:build', ...local, ...gates, 'check:commerce-d1 --for-deployment', 'cf publish']],
-  ] as const) {
-    const result = run(name, [], name === 'dry-run:api' ? { CLOUDFLARE_API_KEY: 'unused-by-dry-run' } : {});
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(result.events, expected);
+  const dryRun = run('dry-run:api', [], { CLOUDFLARE_API_KEY: 'unused-by-dry-run' });
+  assert.equal(dryRun.status, 0, dryRun.stderr);
+  assert.deepEqual(dryRun.events, local);
+
+  const gates = ['check:api:build', ...local, 'db:migrate:data', 'db:migrate:ops',
+    'check:pack-status-d1', 'check:ops-d1', 'commerce preflight'];
+  const publish = ['check:commerce-ready', 'cf publish'];
+  for (const name of ['deploy:api', 'deploy:api:full']) {
+    const current = run(name);
+    assert.equal(current.status, 0, current.stderr);
+    const audit = 'check:commerce-d1 --for-deployment';
+    assert.deepEqual(current.events, [...gates, ...(name === 'deploy:api' ? [] : [audit]), ...publish]);
+    const pending = run(name, [], { PENDING_COMMERCE: '1' });
+    assert.equal(pending.status, 0, pending.stderr);
+    assert.deepEqual(pending.events, [...gates, 'db:migrate:commerce', audit, ...publish]);
+    for (const failed of ['commerce preflight', 'db:migrate:commerce', audit]) {
+      const result = run(name, [], { PENDING_COMMERCE: '1', FAIL_EVENT: failed });
+      assert.equal(result.status, failed === 'commerce preflight' ? 1 : 23, result.stderr);
+      assert.equal(result.events.at(-1), failed);
+      if (failed === 'commerce preflight') assert.ok(!result.events.includes('db:migrate:commerce'));
+      assert.ok(!result.events.includes('cf publish'));
+    }
+    const retry = run('deploy:api');
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.deepEqual(retry.events, [...gates, audit, ...publish]);
+  }
+});
+
+test('a routine retry reuses a completed audit only if publication alone failed', t => {
+  const run = releaseFixture(t);
+  const full = 'check:commerce-d1 --for-deployment';
+  const failure = run('deploy:api:full', [], { FAIL_EVENT: full });
+  assert.equal(failure.status, 23, failure.stderr);
+  const audited = run('deploy:api', [], { FAIL_EVENT: 'cf publish' });
+  assert.equal(audited.status, 23, audited.stderr);
+  assert.deepEqual(audited.events.slice(-3), [full, 'check:commerce-ready', 'cf publish']);
+  const retry = run('deploy:api');
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(retry.events.slice(-2), ['check:commerce-ready', 'cf publish']);
+  assert.ok(!retry.events.includes(full));
+});
+
+test('target changes during migrations or checks stop the next database operation and publication', t => {
+  for (const step of ['db:migrate:data', 'check:ops-d1', 'commerce preflight', 'check:commerce-ready', 'check:commerce-d1 --for-deployment']) {
+    const command = step.startsWith('check:commerce-d1') ? 'deploy:api:full' : 'deploy:api';
+    const result = releaseFixture(t)(command, [], { SWITCH_TARGET_AT: step });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.events.at(-1), step);
+    assert.match(result.stderr, /bindings differ/);
+  }
+});
+
+test('a matching migration and manifest added after the release starts cannot change the built release', t => {
+  for (const step of ['check:api:build', 'cf dry-run', 'db:migrate:data']) {
+    const result = releaseFixture(t)('deploy:api', [], { APPEND_MIGRATION_AT: step });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.events.at(-1), step === 'db:migrate:data' ? step : 'cf dry-run');
+    assert.match(result.stderr, /Database inputs changed/);
   }
 });
 
@@ -188,7 +278,7 @@ test('API publication stops before migration when the packaged database binding 
     { EDIT_DATABASE_INPUT: 'ops-migrations/0001_fixture.sql' }]) {
     const result = releaseFixture(t)('deploy:api', [], env);
     assert.notEqual(result.status, 0);
-    assert.ok(!result.events.includes('db:migrate:api'));
+    assert.ok(!result.events.some(event => event.startsWith('db:migrate:')));
     assert.ok(!result.events.includes('cf publish'));
     if (env.EDIT_DATABASE_INPUT) assert.equal(result.events.at(-1), 'cf dry-run');
   }
@@ -202,7 +292,7 @@ test('release commands reject extra flags and stop on the first failed check', t
     assert.notEqual(result.status, 0);
     assert.deepEqual(result.events, []);
   }
-  for (const failed of ['scan api', 'profile', 'cf dry-run', 'check:ops-d1', 'check:commerce-ready', 'cf publish']) {
+  for (const failed of ['scan api', 'profile', 'cf dry-run', 'check:ops-d1', 'cf publish']) {
     const result = run('deploy:api', [], { FAIL_EVENT: failed });
     assert.equal(result.status, 23, result.stderr);
     assert.equal(result.events.at(-1), failed);

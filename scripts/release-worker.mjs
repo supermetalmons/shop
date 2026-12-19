@@ -1,10 +1,12 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempDisposableSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cfBinary, operatorEnvironment } from './shared/cloudflareCli.ts';
-import { verifyApiReleaseDatabase } from './shared/apiReleaseDatabase.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { cfBinary, createOperatorDirectory, operatorEnvironment } from './shared/cloudflareCli.ts';
+import { commerceReleaseAction } from './shared/currentCommerceSchema.ts';
+import { snapshotApiReleaseDatabase, verifyApiReleaseDatabase } from './shared/apiReleaseDatabase.mjs';
 
 const [project, action, ...extra] = process.argv.slice(2);
 if (!['api', 'frontend'].includes(project) || !['dry-run', 'publish', 'publish-full'].includes(action) ||
@@ -23,14 +25,50 @@ function run(file, args, cwd = root, env = process.env) {
   }
 }
 
-function npm(script, ...args) {
-  if (process.env.npm_execpath) run(process.execPath, [process.env.npm_execpath, 'run', script, ...args]);
-  else run('npm', ['run', script, ...args]);
+function npm(script, env = process.env, ...args) {
+  const [file, ...prefix] = process.env.npm_execpath ? [process.execPath, process.env.npm_execpath] : ['npm'];
+  run(file, [...prefix, 'run', script, ...args], root, env);
+}
+
+function prepareDatabases(output, cfEnv, snapshot) {
+  const { accountId, databases, migrations } = snapshot;
+  const full = action === 'publish-full';
+  const env = { ...cfEnv, MONS_API_RELEASE_TARGETS: JSON.stringify({ accountId, databases }) };
+  const verify = () => {
+    if (!isDeepStrictEqual(snapshot, verifyApiReleaseDatabase(root, output))) {
+      throw new Error('Database inputs changed during the API release.');
+    }
+  };
+  function migrate(role) {
+    verify();
+    using directory = createOperatorDirectory();
+    const folder = join(directory.path, role);
+    mkdirSync(folder);
+    for (const { name, sql } of migrations[role]) writeFileSync(join(folder, name), sql, { flag: 'wx' });
+    run(process.execPath, [cfBinary, 'd1', 'migrations', 'apply', databases[role].id, '--dir', folder], directory.path, cfEnv);
+  }
+  function check(script, ...args) {
+    verify();
+    return npm(script, env, ...args);
+  }
+  if (action === 'dry-run') return verify();
+  if (cfEnv.CLOUDFLARE_ACCOUNT_ID !== accountId) throw new Error('API release account changed during the build.');
+  migrate('data');
+  migrate('ops');
+  check('check:pack-status-d1');
+  check('check:ops-d1');
+  verify();
+  const commerce = commerceReleaseAction(full);
+  if (commerce === 'migrate') migrate('commerce');
+  if (commerce !== 'ready') check('check:commerce-d1', '--', '--for-deployment');
+  check('check:commerce-ready');
+  verify();
 }
 
 function release() {
   const api = project === 'api';
   const dryRun = action === 'dry-run';
+  const snapshot = api ? snapshotApiReleaseDatabase(root) : null;
   if (!api) npm('check:frontend:build');
   else if (!dryRun) npm('check:api:build');
 
@@ -50,13 +88,8 @@ function release() {
     mkdirSync(join(root, '.cache'), { recursive: true });
     cf('workers', 'check', '--prebuilt', '--outfile', join(root, '.cache/mons-shop-api-startup.cpuprofile'));
     cf(...deploy, '--dry-run');
-    verifyApiReleaseDatabase(root, output);
+    prepareDatabases(output, cfEnv, snapshot);
     if (dryRun) return;
-    npm('db:migrate:api');
-    npm('check:pack-status-d1');
-    npm('check:ops-d1');
-    if (action === 'publish-full') npm('check:commerce-d1', '--', '--for-deployment');
-    else npm('check:commerce-ready');
   } else {
     run(process.execPath, ['--env-file-if-exists=cloud/workers/frontend/.env.bundle-scan',
       'scripts/validate-browser-bundle.ts', '--require-tarot-manifest', '--assets-dir', join(worker, 'assets')]);

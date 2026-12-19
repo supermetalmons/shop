@@ -6,7 +6,8 @@ import { isPasskeySafeNft, passkeyNetwork, passkeySequenceReviewDigest, passkeyS
 import { EthereumApiError } from './ethereumError.js';
 import { checkPaidFailure, passkeySponsorRpc } from './passkeySponsorRpc.js';
 import { claim as claimTarot } from './tarot.js';
-import { emptyReconciliationResult, recordReconciliationOutcome, reportReconciliationResult, type ReconciliationOptions } from './reconciliationResult.js';
+import { emptyReconciliationResult, reconciliationErrorSummary, reconciliationLogger, recordReconciliationOutcome,
+  reportReconciliationResult, type ReconciliationOptions } from './reconciliationResult.js';
 import { retryableTarotMintError, tarotClaimRelayerName } from './tarotClaimRelayer.js';
 import { requireClaimSigningAllowed, requireTarotCode, requireTarotCodeHash, tarotConfig, tarotFinalizedState, tarotState, type TarotContext } from './tarotClaimSupport.js';
 import {
@@ -14,7 +15,7 @@ import {
   verifyPasskeyAssertion, walletSummary, type PasskeyIdentity,
 } from './passkeyAuth.js';
 import { identityChainId, passkeysEnabled, requirePasskeysEnabled } from './passkeySupport.js';
-import { DUE_PASSKEY_TRANSFERS_SQL, PASSKEY_TRANSFER_BATCH_SIZE } from './passkeyTransferQueries.js';
+import { DUE_PASSKEY_TRANSFERS_SQL, PASSKEY_TRANSFER_BATCH_SIZE, PASSKEY_TRANSFER_WORK_SQL } from './passkeyTransferQueries.js';
 
 type Context = TarotContext & { env: Env };
 type ClaimEntry = { collection: string; token_id: number; request_id: string; finalized: number };
@@ -24,6 +25,7 @@ type Intent = { intent_id: string; collection: string; token_id: number; recipie
 type InventoryPage = { allCollections?: false; cursor?: number } |
   { allCollections: true; cursor?: { collection: string; tokenId: number } };
 const PAGE_SIZE = 16;
+const PASSKEY_CHAINS = [11155111, 1] as const;
 const FAILED_TRANSFER = 'This transfer failed onchain. Choose another recipient, or retry after a different transaction from this wallet succeeds.';
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -395,7 +397,9 @@ export async function reconcilePasskeyMints(env: Env, signal: AbortSignal, optio
   nowMs?: number; fetch?: typeof fetch;
 } = {}) {
   const summary = emptyReconciliationResult();
-  const results = await Promise.allSettled(([11155111, 1] as const).map(chainId => reconcileNetworkMints(env, signal, chainId, summary, options)));
+  signal.throwIfAborted();
+  const results = await Promise.allSettled(PASSKEY_CHAINS.map(chainId => reconcileNetworkMints(env, signal, chainId, summary, options)));
+  signal.throwIfAborted();
   const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
   if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Could not reconcile wallet claims.');
   return summary;
@@ -408,6 +412,7 @@ async function reconcileNetworkMints(env: Env, signal: AbortSignal, chainId: Pas
   const enabled = config.enabled && passkeysEnabled(env, chainId) && sponsorship === 'true';
   const network = passkeyNetwork(chainId);
   const now = options.nowMs ?? Date.now();
+  // The network literal matches the partial index. likely() favors the retry range over a network-wide scan.
   const due = await env.OPS_DB.prepare(`SELECT i.wallet AS address, i.collection, i.token_id, i.request_id, i.pending_code_hash, c.x, c.y,
       r.contract_address IS NOT NULL AS retired, i.retry_at_ms AS due_ms
     FROM passkey_nfc_claims i LEFT JOIN passkey_wallets w ON w.network = i.network AND w.address = i.wallet
@@ -416,8 +421,9 @@ async function reconcileNetworkMints(env: Env, signal: AbortSignal, chainId: Pas
     WHERE i.network = ? AND i.collection IN (SELECT ? UNION ALL SELECT contract_address FROM dmx_retired_sepolia_deployments WHERE chain_id = ?)
       AND (r.contract_address IS NOT NULL OR c.credential_id IS NOT NULL) AND i.pending_code_hash IS NOT NULL AND i.retry_at_ms <= ?
     UNION ALL SELECT wallet,collection,token_id,request_id,pending_code_hash,NULL,NULL,0,retry_at_ms AS due_ms
-      FROM passkey_nfc_claims WHERE network=? AND pending_code_hash IS NULL AND finalized=0 AND retry_at_ms<=?
-    ORDER BY due_ms LIMIT 8`).bind(chainId, network, enabled ? config.contractAddress : null, chainId, now, network, now)
+      FROM passkey_nfc_claims
+      WHERE likely(network='${network}') AND pending_code_hash IS NULL AND finalized=0 AND retry_at_ms<=?
+    ORDER BY due_ms LIMIT 8`).bind(chainId, network, enabled ? config.contractAddress : null, chainId, now, now)
     .all<(QueuedMint | HistoricalMint) & {due_ms: number}>();
   for (const item of due.results) {
     signal.throwIfAborted();
@@ -758,12 +764,22 @@ export async function finishTransfer(context: Context, row: PasskeyIdentity, id:
   return recordTransferStatus(db, intent, status, clock());
 }
 
+const logDiscoveryFailure = reconciliationLogger(entry => console.error(entry));
+
 export async function reconcilePasskeyTransfers(env: TransferEnv, now: number, signal: AbortSignal) {
   const db = env.OPS_DB;
+  signal.throwIfAborted();
+  try {
+    const work = await db.prepare(PASSKEY_TRANSFER_WORK_SQL).bind(now, ...PASSKEY_CHAINS.map(passkeyNetwork)).first<{ due: number }>();
+    if (work?.due === 0) return false;
+  } catch (error) {
+    logDiscoveryFailure({ event: 'passkey_transfer_probe_failed', error: reconciliationErrorSummary(error) });
+  }
+  signal.throwIfAborted();
   const cleared = await db.prepare(`UPDATE passkey_transfer_intents SET authorization = NULL, expires_at_ms = NULL,
     reconcile_at_ms = coalesce(reconcile_at_ms, deadline_ms) WHERE rowid IN
     (SELECT rowid FROM passkey_transfer_intents WHERE authorization IS NOT NULL AND deadline_ms <= ? ORDER BY deadline_ms LIMIT 500)`).bind(now).run();
-  const results = await Promise.allSettled(([11155111, 1] as const).map(chainId => reconcileNetworkTransfers(env, now, signal, chainId)));
+  const results = await Promise.allSettled(PASSKEY_CHAINS.map(chainId => reconcileNetworkTransfers(env, now, signal, chainId)));
   const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
   if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Could not reconcile pending wallet transfers.');
   return cleared.meta.changes === 500 || results.some(result => result.status === 'fulfilled' && result.value);

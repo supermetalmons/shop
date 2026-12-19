@@ -168,8 +168,8 @@ Release evidence describes the recorded verification time, not live service stat
 | Canvas artwork rendering | [Approved A Light renderer](scripts/painting-canvas/README.md) |
 | Completed releases and retired operations | [Release index](releases/README.md) |
 
-API deployment runs checks, applies migrations, verifies remote integrity, and
-publishes the Worker. Use the [Commerce maintenance procedure](scripts/docs/commerce_operations.md#pause-and-resume-maintenance)
+API deployment runs checks, applies migrations, verifies [database readiness](scripts/docs/cloudflare_deployment.md#api-worker),
+and publishes the Worker. Use the [Commerce maintenance procedure](scripts/docs/commerce_operations.md#pause-and-resume-maintenance)
 when a change requires paused consumers. Frontend publication follows the API.
 Production rollout is a separate operation from local validation.
 

@@ -62,6 +62,17 @@ test('empty bootstrap rejects frozen-manifest inventory before any database muta
   assert.equal(query('SELECT COUNT(*) AS count FROM commerce_authority_control_lease')[0].count, 0);
 });
 
+test('bootstrap checks database integrity before acquiring the maintenance lease', async t => {
+  const database = createCurrentCommerceDatabase(t);
+  const query = commerceTestQuery(database);
+  for (const pragma of ['quick_check', 'foreign_key_check']) {
+    await assert.rejects(runBootstrapCommerce(args, { configs: [commerceTestConfig], query: sql => {
+      assert.match(sql, /^(SELECT|PRAGMA)/);
+      return sql === `PRAGMA ${pragma}` ? [{ error: 'corrupt' }] : query(sql);
+    } }), /Commerce D1 (quick|foreign-key) check failed/);
+  }
+});
+
 test('bootstrap rejects stale schema, missing drain and wrong authority revision before writes', async (t) => {
   for (const condition of ['schema', 'drain', 'revision'] as const) {
     const database = createCurrentCommerceDatabase(t, condition !== 'drain');

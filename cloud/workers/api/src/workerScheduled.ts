@@ -1,7 +1,7 @@
 import { scheduledJobGroups, SCHEDULED_JOB_EVENT, type ScheduledJob } from '../../../../shared/scheduledJobs.js';
 import { reconcilePendingShippedNotifications } from './buyerOrderShippedOutbox.js';
 import { cleanupExpiredAnonymousAuthSessions } from './anonymousAuth.js';
-import { loadCommerceAuthorityControl } from './commerceRepository.js';
+import { idleCommerceJobs } from './scheduledCommerce.js';
 import { reconcilePendingDeliveryPackStatusProjections } from './deliveryPackStatusOutbox.js';
 import { reconcilePendingReadyToShipNotifications } from './readyToShipNotificationReconciliation.js';
 import { cleanupExpiredReceiptTransferRateLimitBuckets, receiptTransferRateLimitCleanupCutoff } from './receiptTransferRateLimit.js';
@@ -10,7 +10,7 @@ import { cleanupExpiredMiNoteAuthState } from './miNoteAuth.js';
 import { reconcilePasskeyMints, reconcilePasskeyTransfers } from './passkeyWallet.js';
 import { cleanupExpiredOpsRecords, dueOpsExpiryTables, type DueOpsExpiryTables } from './opsExpiryCleanup.js';
 import { cleanupEthereumAuth } from './ethereumAuth.js';
-import { reconcileStaleStripeFulfillments } from './stripeCheckoutReconciliation.js';
+import { logStripeReconciliationCompletion, reconcileStaleStripeFulfillments } from './stripeCheckoutReconciliation.js';
 import { reconcilePendingStripeTerminalNotifications } from './stripeCheckout/notificationReconciliation.js';
 import { reconcileReceiptClaimWorkflows } from './stripeReceiptClaimWorkflowDispatch.js';
 import { reconcileReceiptClaimFailureNotifications } from './receiptClaimFailureNotifications.js';
@@ -219,10 +219,18 @@ export async function runScheduledReconciliations(
   const reconcilers = { ...defaultScheduledReconcilers, ...overrides };
   const run = (job: ScheduledJob) => runScheduledJob(job, reconcilers, env, signal);
   async function runCommerce(): Promise<unknown[]> {
-    if (env.COMMERCE_DB && (await loadCommerceAuthorityControl(env.COMMERCE_DB)).state === 'paused') {
-      return [];
-    }
-    const results = await Promise.allSettled(commerceJobs.map(run));
+    const startedAt = performance.now();
+    const idle = env.COMMERCE_DB && await idleCommerceJobs(env.COMMERCE_DB, signal, Date.now());
+    if (idle === 'paused') return [];
+    const results = await Promise.allSettled(commerceJobs.map(job => {
+      if (!idle?.has(job) || overrides[job]) return run(job);
+      const result: ReconciliationResult = job === 'packStatus'
+        ? emptyReconciliationResult()
+        : { ...emptyReconciliationResult(), inspected: 0, pages: 0, stopReason: 'drained', hasMore: false, oldestDueAgeMs: null };
+      if (job === 'stripe') logStripeReconciliationCompletion(result);
+      reportScheduledJob(job, startedAt, { outcome: 'succeeded', result });
+      return result;
+    }));
     return results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
   }
   const [commerce, ...independent] = await Promise.allSettled([runCommerce(), ...independentJobs.map(run)]);

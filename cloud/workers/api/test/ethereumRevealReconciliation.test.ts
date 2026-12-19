@@ -5,7 +5,7 @@ import { getSupportedRevealCatalogVersions } from '../../../../shared/ethereum/r
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import type { ReconciliationResult } from '../src/reconciliationResult.ts';
 
-function fixture(count: number, failId?: string) {
+function fixture(count: number, failId?: string, failUpdate?: string) {
   const rows = Array.from({ length: count }, (_, index) => ({
     deployment_id: `test-${index.toString().padStart(3, '0')}`, drop_id: '111k_devnet', chain_id: 11155111,
     contract_address: `0x${(index + 1).toString(16).padStart(40, '0')}`,
@@ -36,11 +36,12 @@ function fixture(count: number, failId?: string) {
                 .sort((a, b) => a.updated_at_ms - b.updated_at_ms).slice(0, 100).map(row => ({ ...row })) as T[] };
             },
             async run() {
-              assert.equal(sql, 'UPDATE ethereum_reveal_deployments SET updated_at_ms=? WHERE deployment_id=? AND retired_at_ms IS NULL');
+              assert.match(sql, /SET updated_at_ms=MAX\(updated_at_ms,\?\)\s+WHERE deployment_id=\? AND retired_at_ms IS NULL/);
               assert.equal(typeof values[0], 'number');
+              if (values[1] === failUpdate) throw new Error('Cannot update this deployment.');
               const row = rows.find(value => value.deployment_id === values[1]);
               assert.ok(row);
-              row.updated_at_ms = Number(values[0]);
+              if (row.retired_at_ms === null) row.updated_at_ms = Math.max(row.updated_at_ms, Number(values[0]));
             },
           };
         },
@@ -134,6 +135,31 @@ test('one failed deployment rotates and does not prevent subsequent watchdog gro
   assert.equal(new Set(visited).size, 105);
 });
 
+test('a failed timestamp update only affects its own deployment', async () => {
+  const { env, visited, rows } = fixture(6, undefined, 'test-001');
+  let summary: ReconciliationResult | undefined;
+  await assert.rejects(reconcileEthereumReveals(env, new AbortController().signal, {
+    onResult: value => { summary = value; },
+  }), /needs retry/);
+  assert.equal(visited.length, 6);
+  assert.equal(rows[1].updated_at_ms, 1);
+  assert.ok(rows.every((row, index) => index === 1 || row.updated_at_ms > 6));
+  assert.deepEqual(summary, { attempted: 6, completed: 5, failed: 1, skipped: 0, deferred: 0 });
+});
+
+test('watchdog rotation skips malformed deployments and preserves concurrent changes', async () => {
+  const { env, rows, visited } = fixture(3);
+  rows[0].template_json = '{}';
+  const running = reconcileEthereumReveals(env, new AbortController().signal);
+  rows[1].retired_at_ms = 100;
+  rows[2].updated_at_ms = Number.MAX_SAFE_INTEGER;
+  await assert.rejects(running, /needs retry/);
+  assert.deepEqual(visited, ['test-001', 'test-002']);
+  assert.equal(rows[0].updated_at_ms, 0);
+  assert.equal(rows[1].updated_at_ms, 1);
+  assert.equal(rows[2].updated_at_ms, Number.MAX_SAFE_INTEGER);
+});
+
 test('watchdog honors cancellation before starting work and reports an empty summary', async () => {
   const { env, visited } = fixture(8);
   const controller = new AbortController();
@@ -142,4 +168,26 @@ test('watchdog honors cancellation before starting work and reports an empty sum
   await assert.rejects(reconcileEthereumReveals(env, controller.signal, { onResult: value => { summary = value; } }), /cancelled/);
   assert.deepEqual(visited, []);
   assert.deepEqual(summary, { attempted: 0, completed: 0, deferred: 0, skipped: 0, failed: 0 });
+});
+
+for (const stalled of [1, 4]) test(`watchdog yields to later deployments when ${stalled} of 4 calls stall`, async () => {
+  const { env, visited } = fixture(5);
+  const controller = new AbortController();
+  const blocked = Promise.withResolvers<void>();
+  let summary: ReconciliationResult | undefined;
+  env.ETHEREUM_REVEAL.getByName = () => ({
+    async watchdog(deployment) {
+      visited.push(deployment.deploymentId);
+      if (visited.length <= stalled) await blocked.promise;
+    },
+  });
+  setImmediate(() => controller.abort(new Error('deadline')));
+  await assert.rejects(reconcileEthereumReveals(env, controller.signal, {
+    onResult: value => { summary = value; },
+  }), /deadline/);
+  blocked.resolve();
+  assert.deepEqual(visited, ['test-000', 'test-001', 'test-002', 'test-003']);
+  assert.deepEqual(summary, { attempted: 4, completed: 4 - stalled, failed: stalled, skipped: 0, deferred: 0 });
+  await reconcileEthereumReveals(env, new AbortController().signal);
+  assert.equal(visited[4], 'test-004');
 });

@@ -145,27 +145,40 @@ Each target uses its own migration directory and the API workspace's local state
 Use `npm run db:migrate:api -- --dry-run` to preview all three commands. Both
 flags also work with the individual database commands.
 
-`db:migrate:api` applies all three D1 migration sets. `deploy:api` runs
-the API checks, applies all pending remote D1 migration sets, checks remote
-pack-status, ops-state, and bounded Commerce readiness, and then publishes the API Worker with
-`cf deploy --prebuilt --no-provision`. Before migration, the release verifies
-all three database bindings against the built Worker and the SQL checksums
-against the generated schema manifests.
+`db:migrate:api` applies all three D1 migration sets. Standalone migrations
+do not publish a Worker or run an audit. After applying Commerce migrations
+this way, run `npm run check:commerce-d1` before publishing.
 
-The routine Commerce gate checks schema compatibility, required storage controls,
-and configured inventory readiness. It does not download and validate every
-business record or inventory assignment.
+Both API release modes pin the database IDs and SQL before building. They
+verify bindings against the packaged Worker, apply private copies of the SQL
+and stop if the bindings, migrations or manifests change during the release.
 
-Use the full audit when the release changes persisted Commerce schemas or row
-semantics; after data migrations, backfills, restores, repairs, inventory
-initialization or manifest changes; or when investigating suspected corruption:
+After applying and checking DATA and OPS, the runner verifies the Commerce
+schema and migration history. An unknown checkpoint stops the release. A
+verified earlier checkpoint triggers migration and one full audit. A missing
+or pending audit also triggers a full audit. Otherwise `deploy:api` skips
+database-wide scans. Both modes check remote readiness immediately before
+publishing with `cf deploy --prebuilt --no-provision`.
+
+Run one database release or maintenance operation at a time. Preflight
+and publication are separate operations. The runner cannot prevent another
+operator from changing the remote database between them.
+
+If an explicit full release stops before the audit starts, retry it with
+`npm run deploy:api:full`. Once the audit starts, a routine retry detects
+unfinished verification. If only publication failed, `npm run deploy:api`
+reuses the completed audit for the same database and migration history.
+
+Select the full audit for changes to persisted Commerce schemas or row
+semantics, after data migrations, backfills, restores, repairs, inventory
+initialization or manifest changes, or when investigating suspected corruption.
 
 ```bash
 npm run deploy:api:full
 ```
 
-This follows the same release sequence but runs the full Commerce audit after
-migrations and before publication. `npm run check:commerce-d1` also remains
+This always runs the full Commerce audit before publication, including when
+the schema is current. `npm run check:commerce-d1` also remains
 available as a standalone full audit. UI, documentation, and unrelated reveal
 allocation changes use the routine gate. Do not repeat a full audit already
 completed for the same unchanged maintenance flow.

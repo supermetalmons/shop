@@ -527,12 +527,20 @@ test('native Ethereum reconciliation reads only eligible rows in oldest-first or
     } });
     const sequence = 'WITH RECURSIVE sequence(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM sequence WHERE n < 525)';
     await db.batch([
+      db.prepare(`${sequence} INSERT INTO ethereum_delivery_checkouts (checkout_id, request_id, origin, drop_id,
+        chain_id, contract_address, token_ids_json, items_json, callback_url, created_block, created_at_ms, expires_at_ms)
+        SELECT 'checkout-' || n, CAST(n AS TEXT), ?, '111k_devnet', 31337, ?, '[]', '[]', ?, 1, 1, 1000 FROM sequence`)
+        .bind(ORIGIN, contract, ORIGIN),
       db.prepare(`${sequence} INSERT INTO ethereum_delivery_quotes (chain_id, contract_address, order_id,
         request_id, wallet, address_id, address_json, token_ids_json, items_json, fee_wei, deadline, status,
-        transaction_hash, block_number, published_at_ms, verified_at_block, created_at_ms, updated_at_ms, config_id)
+        transaction_hash, block_number, published_at_ms, verified_at_block, created_at_ms, updated_at_ms, config_id, checkout_id)
         SELECT 31337, ?, n, CAST(n AS TEXT), ?, 'address', '{}', '[]', '[]', '0', 1000, 'confirmed',
-          'transaction', 100, 1, CASE WHEN n > 500 THEN 163 ELSE 164 END, n, 1000 - n, 1 FROM sequence`)
+          'transaction', 100, 1, CASE WHEN n > 500 THEN 163 ELSE 164 END, n, 1000 - n, 1, 'checkout-' || n FROM sequence`)
         .bind(contract, WALLET),
+      db.prepare(`${sequence} INSERT INTO ethereum_delivery_checkout_attempts (attempt_id, checkout_id, order_id,
+        wallet, status, transaction_hash, quote_deadline, checked_at_ms, created_at_ms, updated_at_ms)
+        SELECT 'attempt-' || n, 'checkout-' || n, n, ?, 'submitted', 'transaction', 1000,
+          CASE WHEN n = 525 THEN 0 ELSE 1 END, n, n FROM sequence ORDER BY n`).bind(WALLET),
       db.prepare(`${sequence} INSERT INTO ethereum_crate_claims (chain_id, contract_address, receipt_id,
         crate_id, order_id, code_hash, code, claim_id, status, transaction_hash, block_number, verified_at_block, updated_at_ms)
         SELECT 31337, ?, CAST(n AS TEXT), n, n, CAST(n AS TEXT), 'code', CAST(n AS TEXT), 'claimed',
@@ -550,5 +558,24 @@ test('native Ethereum reconciliation reads only eligible rows in oldest-first or
       assert.match(details, new RegExp(`SEARCH ${table} USING INDEX ${table}_reconciliation\\b`));
       assert.doesNotMatch(details, /USE TEMP B-TREE|SCAN /i);
     }
+    const attempts = queries.find(query => query.startsWith('SELECT attempt.*'));
+    assert.ok(attempts);
+    const readAttempts = () => db.prepare(attempts).bind(31337, contract).all<{ order_id: number }>();
+    const settled = await readAttempts();
+    assert.deepEqual(settled.results, []);
+    assert.ok(settled.meta.rows_read < 500, `Settled checkouts read ${settled.meta.rows_read} rows`);
+
+    await db.batch([
+      db.prepare('UPDATE ethereum_delivery_quotes SET published_at_ms = NULL WHERE order_id >= 500'),
+      db.prepare(`INSERT INTO ethereum_delivery_checkout_attempts (attempt_id, checkout_id, order_id,
+        wallet, status, quote_deadline, created_at_ms, updated_at_ms)
+        VALUES ('expiry', 'checkout-500', 500, ?, 'expired', 1000, 1001, 1001)`).bind(WALLET),
+      db.prepare(`UPDATE ethereum_delivery_checkout_attempts SET status = 'rejected', transaction_hash = NULL WHERE order_id = 501`),
+      db.prepare(`UPDATE ethereum_delivery_checkout_attempts SET status = 'failed', block_number = 100,
+        verified_at_block = CASE WHEN order_id = 502 THEN 164 ELSE 163 END WHERE order_id IN (502, 503)`),
+    ]);
+    const active = await readAttempts();
+    assert.deepEqual(active.results.map(row => row.order_id), [525, ...Array.from({ length: 19 }, (_, i) => 503 + i)]);
+    assert.ok(active.meta.rows_read < 500, `Active checkouts read ${active.meta.rows_read} rows`);
   } finally { await server.close(); }
 });

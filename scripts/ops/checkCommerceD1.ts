@@ -218,11 +218,11 @@ export type CheckCommerceD1Query = typeof defaultQueryRemoteCommerceD1;
 
 export function checkCommerceD1(
   queryRemoteCommerceD1: CheckCommerceD1Query = defaultQueryRemoteCommerceD1,
-  options: { forDeployment?: boolean; queryBatch?: D1MaintenanceQueryBatch } = {},
+  options: { forDeployment?: boolean; queryBatch?: D1MaintenanceQueryBatch; recordMigrationAudit?: boolean } = {},
 ): Record<string, unknown> {
   const queryBatch = options.queryBatch ?? (queryRemoteCommerceD1 === defaultQueryRemoteCommerceD1
     ? queryRemoteCommerceD1Batch : sequentialD1QueryBatch(queryRemoteCommerceD1));
-  checkCurrentCommerceSchema(queryRemoteCommerceD1, queryBatch);
+  const completeAudit = checkCurrentCommerceSchema(queryRemoteCommerceD1, queryBatch, options.recordMigrationAudit);
   const {
     authorityRows, stripeCheckoutControls, leaseRows, identityState, commitGuardState, deliveryOwnerRevisionState, documentPathRevisionState,
     legacyRecovery, inventory, invalidProcessedTimeRows, notificationControls, recoveryControls, packStatusControls,
@@ -647,7 +647,7 @@ export function checkCommerceD1(
       String(row.document_kind),
       safeInteger(row.count, 'Commerce document-kind count'),
     ]));
-  return {
+  const report = {
     authorityState: authority.authority_state,
     authorityRevision: safeInteger(authority.revision, 'Commerce authority revision'),
     inventoryMode: authority.dude_inventory_mode,
@@ -673,6 +673,8 @@ export function checkCommerceD1(
     documentPathRevisions: safeInteger(documentPathRevisionState[0].count, 'Commerce document-path revision count'),
     kindCounts,
   };
+  completeAudit?.();
+  return report;
 }
 
 async function main(): Promise<void> {
@@ -680,7 +682,9 @@ async function main(): Promise<void> {
   if (args.length > 1 || (args.length === 1 && args[0] !== '--for-deployment')) {
     fail('Usage: npm run check:commerce-d1 -- [--for-deployment]');
   }
-  console.log(JSON.stringify(checkCommerceD1(undefined, { forDeployment: args.length === 1 }), null, 2));
+  console.log(JSON.stringify(checkCommerceD1(undefined, {
+    forDeployment: args.length === 1, recordMigrationAudit: true,
+  }), null, 2));
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {

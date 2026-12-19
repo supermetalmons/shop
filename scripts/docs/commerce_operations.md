@@ -39,9 +39,20 @@ npm run commerce-authority-control -- status
 npm run check:queue-backlogs
 ```
 
-The routine `check:commerce-ready` gate checks the latest schema, initialized
-inventory metadata, and required storage-control states without paging business
-records. It is the Commerce gate used by `deploy:api`.
+`check:commerce-ready` is read-only. It verifies the current schema, migration
+history, preorder catalog, inventory headers, storage controls and migration
+audit record in two batches. The standalone check fails for pending migrations
+or a missing or stale audit. The routine `deploy:api` release applies migrations
+from a verified historical checkpoint and runs a full audit when required.
+
+After validating the schema, the full audit CLI sets `pending_attempt` in
+`commerce_migration_audit` before running integrity and business checks. This
+invalidates any prior success. Only the latest attempt can clear that field,
+and only if the account, database and ordered migration history still match.
+Readiness also checks the migration checksums. A failed or interrupted audit
+stays pending. After fixing the cause, rerun `npm run deploy:api` to resume.
+If the full release stopped before the audit began, retry `npm run deploy:api:full`.
+Other maintenance still requires the checks below.
 
 `npm run check:commerce-d1` is the full integrity audit. Its optional
 `--for-deployment` flag retains the same complete validation. Use this audit for
@@ -51,7 +62,9 @@ repairs, inventory initialization/manifest changes, or suspected corruption.
 The explicit full checks in the maintenance procedures below remain required;
 do not run them twice for the same unchanged maintenance flow.
 
-The full audit additionally validates parent records, indexes, and query plans.
+The full audit runs `PRAGMA quick_check` and `PRAGMA foreign_key_check` and
+validates parent records, indexes, and query plans. Bootstrap retains both
+database-wide integrity checks before initialization.
 Small checks use batched queries; documents,
 outboxes, checkout state, recovery state, and dispute history are validated in
 pages of at most 100 rows. Every shared row parser and integrity check still runs.

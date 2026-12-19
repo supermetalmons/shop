@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
-import { databases } from '../../cloud/workers/api/resources.ts';
+import { accountId, databases } from '../../cloud/workers/api/resources.ts';
 import { createOperatorDirectory, operatorEnvironment, wranglerOperatorArgs } from './cloudflareCli.ts';
 
 type D1MaintenanceRow = Record<string, unknown>;
@@ -41,6 +41,10 @@ export function createD1MaintenanceRunner(
   database: D1MaintenanceDatabase,
   executeFile: ExecuteFile = execFileSync,
 ) {
+  const expected = process.env.MONS_API_RELEASE_TARGETS;
+  if (expected !== undefined && expected !== JSON.stringify({ accountId, databases })) {
+    throw new Error('D1 check targets differ from the API release.');
+  }
   const label = database === 'data' ? 'D1' : database === 'ops' ? 'Ops D1' : 'Commerce D1';
   const commerce = database === 'commerce';
 

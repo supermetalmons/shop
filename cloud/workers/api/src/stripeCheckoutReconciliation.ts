@@ -28,6 +28,16 @@ type ReconciliationDependencies = ReconciliationOptions & {
   nowMs?: () => number;
 };
 
+export function logStripeReconciliationCompletion(
+  summary: ReconciliationResult, log = reconciliationLogger(entry => console.log(entry)),
+): void {
+  log({
+    event: 'stripe_fulfillment_reconciliation_completed',
+    candidates: summary.inspected,
+    enqueued: summary.completed,
+    failed: summary.failed,
+  });
+}
 
 function reconciliationError(error: unknown): { name: string; message?: string } {
   return error instanceof Error
@@ -131,12 +141,7 @@ export async function reconcileStaleStripeFulfillments(
         }
       },
     });
-    log({
-      event: 'stripe_fulfillment_reconciliation_completed',
-      candidates: summary.inspected,
-      enqueued: summary.completed,
-      failed: summary.failed,
-    });
+    logStripeReconciliationCompletion(summary, log);
     if (summary.failed) throw new Error(`Stripe fulfillment reconciliation failed for ${summary.failed} checkout(s)`);
     return summary;
   } finally {

@@ -3,7 +3,10 @@ import {
   queryRemoteCommerceD1, queryRemoteCommerceD1Batch, safeInteger,
 } from '../shared/commerceD1Maintenance.ts';
 import { sequentialD1QueryBatch } from '../shared/commerceD1Audit.ts';
-import { checkCurrentCommerceSchema } from '../shared/currentCommerceSchema.ts';
+import {
+  checkCommerceDeploymentSchema, commercePreorderCardsSql,
+  validateCommercePreorderCards,
+} from '../shared/currentCommerceSchema.ts';
 import {
   COMMERCE_STORAGE_CONTROLS, commerceStorageStateSql, parseCommerceStorageState, type CommerceStorageControl,
 } from '../shared/commerceStateControl.ts';
@@ -19,8 +22,12 @@ export async function checkCommerceReadiness(
 ) {
   const queryBatch = options.queryBatch ?? (query === queryRemoteCommerceD1
     ? queryRemoteCommerceD1Batch : sequentialD1QueryBatch(query));
-  checkCurrentCommerceSchema(query, queryBatch);
+  const target = checkCommerceDeploymentSchema(queryBatch);
+  if (!target) throw new Error('Commerce D1 requires the latest migration.');
+  const configs = inventoryDropConfigs();
   const results = queryBatch({
+    audit: target.statusSql,
+    preorderCards: commercePreorderCardsSql(),
     authority: `SELECT singleton, authority_state, revision, documents_revision, dude_inventory_mode
       FROM commerce_authority_control`,
     ...storageQueries,
@@ -28,8 +35,12 @@ export async function checkCommerceReadiness(
         initialization.manifest_sha256, initialization.eligible_card_ids_json, initialization.completed_at_ms
       FROM commerce_inventory_drops AS inventory
       LEFT JOIN commerce_inventory_initializations AS initialization ON initialization.drop_id = inventory.drop_id
-      ORDER BY inventory.drop_id`,
+      ORDER BY inventory.drop_id LIMIT ${configs.length + 1}`,
   });
+  if (results.audit.length !== 1 || results.audit[0].current_ledger !== 1) {
+    throw new Error('Commerce migration history changed during readiness checks.');
+  }
+  validateCommercePreorderCards(results.preorderCards);
   const { authority: authorityRows, inventory } = results;
   const authority = authorityRows[0];
   if (authorityRows.length !== 1 || authority.singleton !== 1 ||
@@ -46,13 +57,15 @@ export async function checkCommerceReadiness(
     }
     controls[table] = state.mode;
   }
-  const configs = inventoryDropConfigs();
   if (inventory.length !== configs.length) throw new Error('Commerce inventory headers differ from the configured drops.');
   for (const config of configs) {
     const row = inventory.find(value => value.drop_id === config.dropId);
     requireInventoryConfig(row, config);
     if (row.ready !== 1) throw new Error(`Commerce inventory initialization is incomplete for ${config.dropId}.`);
     requireInventoryInitializationHeader(row, config, 'readiness');
+  }
+  if (results.audit[0].audited !== 1) {
+    throw new Error('The current Commerce migrations require a successful full audit.');
   }
   return {
     scope: 'deployment-readiness', schema: 'current', authorityState: authority.authority_state,

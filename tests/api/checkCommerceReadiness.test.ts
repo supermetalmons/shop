@@ -3,7 +3,8 @@ import test, { type TestContext } from 'node:test';
 import { checkCommerceReadiness } from '../../scripts/ops/checkCommerceReadiness.ts';
 import { COMMERCE_STORAGE_CONTROLS } from '../../scripts/shared/commerceStateControl.ts';
 import { inventoryDropConfigs } from '../../scripts/shared/dudeInventoryMaintenance.ts';
-import { readCommerceMigrations } from '../../scripts/shared/commerceMigrationReplay.ts';
+import { readCommerceMigrations, replayCommerceMigrations } from '../../scripts/shared/commerceMigrationReplay.ts';
+import { checkCommerceDeploymentSchema, commerceReleaseAction } from '../../scripts/shared/currentCommerceSchema.ts';
 import { sequentialD1QueryBatch } from '../../scripts/shared/commerceD1Audit.ts';
 import { getPreorderConfig } from '../../shared/preorders.ts';
 import { commerceTestLease, commerceTestNow, commerceTestQuery, createCurrentCommerceDatabase } from '../helpers/commerceDatabase.ts';
@@ -42,6 +43,7 @@ function fixture(t: TestContext) {
   });
   const queries: string[] = [];
   const execute = commerceTestQuery(database);
+  checkCommerceDeploymentSchema(sequentialD1QueryBatch(execute))!.begin(execute)();
   const query = (sql: string) => { queries.push(sql); return execute(sql); };
   return { database, configs, query, queries };
 }
@@ -61,7 +63,12 @@ test('readiness accepts initialized paused and active Commerce without scanning 
     assert.match(`SELECT * FROM ${table}`, pattern);
     for (const sql of queries) assert.doesNotMatch(sql, pattern);
   }
-  assert.ok(queries.length <= 13, `Readiness used ${queries.length} queries`);
+  for (const sql of queries) assert.doesNotMatch(sql, /quick_check|integrity_check|foreign_key_check/i);
+  for (const table of ['d1_migrations', 'commerce_preorder_cards', 'commerce_inventory_drops']) {
+    const sql = queries.find(statement => statement.includes(`FROM ${table}`));
+    assert.match(sql ?? '', /LIMIT \d+$/);
+  }
+  assert.equal(queries.length, 11);
   commerceTestLease(database, () => database.exec(`UPDATE commerce_authority_control SET authority_state='d1',
     revision=revision+1, paused_at_ms=NULL, updated_at_ms=${commerceTestNow}`));
   assert.equal((await checkCommerceReadiness(query)).authorityState, 'd1');
@@ -82,23 +89,105 @@ test('readiness batches the authority, storage controls and inventory after sche
   } });
   assert.deepEqual(actual, expected);
   assert.deepEqual(batches, [
-    ['quick', 'foreignKeys', 'migrations'],
-    ['catalog', 'tables'],
-    ['authority', ...COMMERCE_STORAGE_CONTROLS, 'inventory'],
+    ['migrations', 'catalog', 'tables'],
+    ['audit', 'preorderCards', 'authority', ...COMMERCE_STORAGE_CONTROLS, 'inventory'],
   ]);
-  assert.equal(singles.length, 1);
-  assert.match(singles[0], /FROM commerce_preorder_cards/);
+  assert.deepEqual(singles, []);
 });
 
-test('readiness rejects missing migrations and altered schema before reading controls', async t => {
+test('a missing or stale audit requires verification on every release until the current ledger passes', async t => {
+  const { database, query } = fixture(t);
+  const batch = sequentialD1QueryBatch(query);
+  assert.equal(commerceReleaseAction(false, batch), 'ready');
+  assert.equal(commerceReleaseAction(true, batch), 'audit');
+  database.exec('DELETE FROM commerce_migration_audit');
+  assert.equal(commerceReleaseAction(false, batch), 'audit');
+  for (let i = 0; i < 2; i++) await assert.rejects(checkCommerceReadiness(query), /successful full audit/);
+  assert.equal(database.prepare('SELECT * FROM commerce_migration_audit').get(), undefined);
+  const target = checkCommerceDeploymentSchema(sequentialD1QueryBatch(query))!;
+  target.begin(query)();
+  assert.equal((await checkCommerceReadiness(query)).schema, 'current');
+  database.exec('UPDATE d1_migrations SET id = id + 1 WHERE id = (SELECT MAX(id) FROM d1_migrations)');
+  await assert.rejects(checkCommerceReadiness(query), /successful full audit/);
+  assert.throws(() => target.begin(query), /history changed/);
+  checkCommerceDeploymentSchema(sequentialD1QueryBatch(query))!.begin(query)();
+  assert.equal((await checkCommerceReadiness(query)).schema, 'current');
+});
+
+test('a superseded audit cannot clear a later pending attempt or replace its success', async t => {
+  const { query } = fixture(t);
+  const target = checkCommerceDeploymentSchema(sequentialD1QueryBatch(query))!;
+  const completeFirst = target.begin(query);
+  await assert.rejects(checkCommerceReadiness(query), /successful full audit/);
+  const completeSecond = target.begin(query);
+  assert.throws(completeFirst, /newer audit started/);
+  await assert.rejects(checkCommerceReadiness(query), /successful full audit/);
+  completeSecond();
+  assert.throws(completeFirst, /newer audit started/);
+  assert.equal((await checkCommerceReadiness(query)).schema, 'current');
+});
+
+test('a migration between the two readiness batches blocks publication', async t => {
+  const { database, query } = fixture(t);
+  await assert.rejects(checkCommerceReadiness(query, { queryBatch: statements => {
+    if ('audit' in statements) database.exec("INSERT INTO d1_migrations(name) VALUES ('9999_new.sql')");
+    return sequentialD1QueryBatch(query)(statements);
+  } }), /history changed/);
+});
+
+test('readiness only signals pending migrations for an exact historical checkpoint', async t => {
+  const applied = readCommerceMigrations().slice(0, -1);
+  const database = replayCommerceMigrations(applied);
+  t.after(() => database.close());
+  const query = commerceTestQuery(database);
+  await assert.rejects(checkCommerceReadiness(query), /no such table: d1_migrations/);
+  database.exec('CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)');
+  await assert.rejects(checkCommerceReadiness(query), /schema baseline is invalid/);
+  const insert = database.prepare('INSERT INTO d1_migrations(name) VALUES (?)');
+  for (const migration of applied) insert.run(migration.name);
+  database.exec('CREATE TABLE _cf_metadata (key TEXT PRIMARY KEY, value TEXT)');
+  await assert.rejects(checkCommerceReadiness(query), /requires the latest migration/);
+  database.exec('CREATE UNIQUE INDEX unrecorded_index ON commerce_documents(document_kind)');
+  await assert.rejects(checkCommerceReadiness(query), {
+    message: `Commerce D1 schema unrecorded_index is invalid at ${applied.at(-1)!.name}.`,
+  });
+  database.exec(`DROP INDEX unrecorded_index;
+    CREATE TRIGGER unrecorded_trigger BEFORE INSERT ON commerce_documents BEGIN SELECT 1; END`);
+  await assert.rejects(checkCommerceReadiness(query), /Commerce D1 trigger inventory is invalid/);
+  database.exec('DROP TRIGGER unrecorded_trigger');
+  const batch = sequentialD1QueryBatch(query);
+  for (const full of [false, true]) {
+    assert.equal(commerceReleaseAction(full, batch), 'migrate');
+    let calls = 0;
+    assert.throws(() => commerceReleaseAction(full, statements => {
+      if (++calls === 2) insert.run('9999_unexpected.sql');
+      return batch(statements);
+    }), /history changed/);
+    database.exec("DELETE FROM d1_migrations WHERE name = '9999_unexpected.sql'");
+  }
+  await assert.rejects(checkCommerceReadiness(sql => sql.includes('FROM commerce_preorder_cards')
+    ? query(sql).slice(1) : query(sql)), /preorder catalog is invalid/);
+  database.exec('DELETE FROM d1_migrations WHERE id = 3');
+  await assert.rejects(checkCommerceReadiness(query), /schema baseline is invalid/);
+});
+
+test('readiness rejects migration ledger drift and altered schema before reading controls', async t => {
   const { database, query, queries } = fixture(t);
   const migration = readCommerceMigrations().at(-1)!;
   database.prepare('DELETE FROM d1_migrations WHERE name=?').run(migration.name);
-  await assert.rejects(checkCommerceReadiness(query), /requires the latest migration/);
+  await assert.rejects(checkCommerceReadiness(query), /schema .* invalid/);
   database.prepare('INSERT INTO d1_migrations(name) VALUES (?)').run(migration.name);
   database.exec('DROP INDEX commerce_notification_outbox_family_due');
   await assert.rejects(checkCommerceReadiness(query), /schema .* invalid/);
   for (const sql of queries) assert.doesNotMatch(sql, /FROM commerce_(authority_control|inventory_drops)/);
+});
+
+test('readiness rejects strict table and preorder catalog drift', async t => {
+  const { database, query } = fixture(t);
+  await assert.rejects(checkCommerceReadiness(sql => sql.includes('FROM pragma_table_list')
+    ? query(sql).map(row => ({ ...row, strict: 0 })) : query(sql)), /strict table inventory is invalid/);
+  database.exec('DELETE FROM commerce_preorder_cards WHERE card_id = (SELECT MAX(card_id) FROM commerce_preorder_cards)');
+  await assert.rejects(checkCommerceReadiness(query), /preorder catalog is invalid/);
 });
 
 test('readiness rejects missing or non-ready storage controls', async t => {

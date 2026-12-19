@@ -22,6 +22,22 @@ const databases = [
   { name: 'commerce', label: 'Commerce D1', maxBuffer: 64 * 1024 * 1024 },
 ] as const;
 
+test('a release check refuses a fresh process targeting a different database or account', () => {
+  const previous = process.env;
+  try {
+    const resources = { accountId, databases: configuredDatabases };
+    process.env = { ...previous, MONS_API_RELEASE_TARGETS: JSON.stringify(resources) };
+    assert.doesNotThrow(() => createD1MaintenanceRunner('ops'));
+    for (const changed of [
+      { ...resources, accountId: 'b'.repeat(32) },
+      { ...resources, databases: { ...configuredDatabases, ops: configuredDatabases.data } },
+    ]) {
+      process.env.MONS_API_RELEASE_TARGETS = JSON.stringify(changed);
+      assert.throws(() => createD1MaintenanceRunner('ops'), /targets differ/);
+    }
+  } finally { process.env = previous; }
+});
+
 test('claim audit credentials reach cf without importing unrelated dotenv settings', t => {
   const directory = mkdtempSync(join(tmpdir(), 'd1-credentials-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

@@ -6,6 +6,8 @@ import { LEGACY_NOTIFICATION_FIELDS } from '../../../../scripts/shared/frozenCom
 import { notificationOutboxWriteStatement } from '../src/notificationOutboxRepository.ts';
 import { createNotificationEmailJobV1 } from '../../../../shared/notificationEmailJob.ts';
 import { packStatusOutboxInsertStatement } from '../src/packStatusOutboxRepository.ts';
+import { idleCommerceJobs } from '../src/scheduledCommerce.ts';
+import { STRIPE_FULFILLMENT_REQUEUE_AFTER_MS } from '../src/stripeCheckoutReconciliation.ts';
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -360,6 +362,8 @@ test('commerce repository reads and transaction guards run through the real D1 r
       '0049_dmx_redemptions.sql',
       '0050_dmx_redemption_delivery_lookup.sql',
       '0051_dmx_redemption_state_lookup.sql',
+      '0052_commerce_migration_audit.sql',
+      '0053_ethereum_checkout_reconciliation.sql',
     ]);
     assert.deepEqual(
       await env.COMMERCE_DB.prepare(`SELECT authority_state, revision, documents_revision, paused_at_ms
@@ -536,6 +540,12 @@ test('commerce repository reads and transaction guards run through the real D1 r
       ...[10, 11].map((expiry) => insertOutbox(env.COMMERCE_DB, commerceKeys.deliveryOrder('runtime', `notification-${expiry}`), expiry)),
       insertOutbox(env.COMMERCE_DB, commerceKeys.stripeCheckout('runtime', 'cs_terminal'), 10, 'stripe_terminal'),
     ]);
+    await context.test('the scheduler checks notification and Stripe cutoffs in native D1', async t => {
+      const idleAt = (time: number) => idleCommerceJobs(env.COMMERCE_DB, t.signal, time);
+      assert.deepEqual(await idleAt(9), new Set(['stripe', 'stripeNotifications', 'shippedNotifications', 'packStatus']));
+      assert.deepEqual(await idleAt(10), new Set(['stripe', 'shippedNotifications', 'packStatus']));
+      assert.deepEqual(await idleAt(10 + STRIPE_FULFILLMENT_REQUEUE_AFTER_MS), new Set(['shippedNotifications', 'packStatus']));
+    });
     const commerceBeforeChargeback = (await env.COMMERCE_DB.prepare(`SELECT document_path,
       document_json, version, update_time FROM commerce_documents ORDER BY document_path`).all()).results;
     const authorityBeforeChargeback = await env.COMMERCE_DB.prepare(

@@ -12,6 +12,7 @@ import { handlePasskeyRequest } from '../src/passkeyRoutes.ts';
 import { loginOptions, loginVerify, logout, provisionWallet, registerOptions, registerVerify, sessionIdentity, sessionSummary } from '../src/passkeyAuth.ts';
 import { finishTransfer, inventory, openTransfers, prepareTransfer, readClaimOperation, reconcilePasskeyMints, reconcilePasskeyTransfers, requireExpectedWallet, retryPasskeyApproval } from '../src/passkeyWallet.ts';
 import { tarotConfig } from '../src/tarotClaimSupport.ts';
+import { PASSKEY_TRANSFER_WORK_SQL } from '../src/passkeyTransferQueries.ts';
 
 const address = '0x' + '11'.repeat(20);
 const recipient = '0x' + '22'.repeat(20);
@@ -923,6 +924,74 @@ test('wallet inventory, transfer approvals and recovery stay separated when both
   await reconcilePasskeyTransfers(env,now+400_000,sepolia.signal);
   assert.ok(observed.includes('mainnet'));
   assert.deepEqual(submitted,['mainnet']);
+});
+
+test('the indexed transfer probe includes expired approvals even without a reconciliation deadline', async t => {
+  const { env, db, context } = fixture();
+  t.after(() => db.close());
+  const plan = db.prepare(`EXPLAIN QUERY PLAN ${PASSKEY_TRANSFER_WORK_SQL}`)
+    .all(now, passkeyNetwork(11155111), passkeyNetwork(1)).map(row => row.detail).join('\n');
+  assert.match(plan, /SEARCH .*passkey_transfer_assertion_expiry \(deadline_ms</);
+  assert.match(plan, /SEARCH .*passkey_transfer_reconciliation \(network=\? AND reconcile_at_ms</);
+  const approval = JSON.stringify({ version: 2, assertion: { response: {
+    clientDataJSON: 'data', authenticatorData: 'auth', signature: 'signature',
+  } } });
+  db.prepare('INSERT INTO passkey_accounts VALUES (?, ?)').run('owner', now);
+  db.prepare(`INSERT INTO passkey_transfer_intents
+    (intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,deadline_ms,authorization,digest_version,approval_tracking)
+    VALUES ('test','owner',?,?,6,?,'0',?,?,?,2,2)`)
+    .run(passkeyNetwork(1), collection, recipient, transferHash, now, approval);
+  const status = () => db.prepare("SELECT authorization,reconcile_at_ms FROM passkey_transfer_intents WHERE intent_id='test'").get();
+  await reconcilePasskeyTransfers(env, now - 1, context.signal);
+  assert.deepEqual({ ...status() }, { authorization: approval, reconcile_at_ms: null });
+  await reconcilePasskeyTransfers(env, now, context.signal);
+  assert.deepEqual({ ...status() }, { authorization: null, reconcile_at_ms: now });
+});
+
+test('a failed transfer probe falls back to bounded cleanup and both networks', async t => {
+  const { env, db, context } = fixture();
+  t.after(() => db.close());
+  const errors: unknown[] = [];
+  t.mock.method(console, 'error', (entry: unknown) => { errors.push(entry); });
+  const calls: string[] = [];
+  env.OPS_DB = d1Database(db, undefined, undefined, call => {
+    calls.push(call.method);
+    if (call.method === 'first') throw new Error('Probe unavailable');
+  });
+  assert.equal(await reconcilePasskeyTransfers(env, now, context.signal), false);
+  assert.deepEqual(calls, ['first', 'run', 'all', 'all']);
+  assert.deepEqual(errors, [{ event: 'passkey_transfer_probe_failed', error: { name: 'Error' } }]);
+});
+
+test('mint discovery seeks the pending and historical retry indexes on each network', async t => {
+  const { env, db, context } = fixture();
+  t.after(() => db.close());
+  const plans: string[] = [];
+  env.OPS_DB = d1Database(db, ({ sql }) => {
+    plans.push(db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail).join('\n'));
+  });
+  await reconcilePasskeyMints(env, context.signal, { nowMs: now });
+  assert.equal(plans.length, 2);
+  assert.match(plans[0], /SEARCH passkey_nfc_claims USING INDEX passkey_nfc_legacy_observer_due \(retry_at_ms</);
+  assert.match(plans[1], /SEARCH passkey_nfc_claims USING INDEX passkey_nfc_mainnet_observer_due \(retry_at_ms</);
+  for (const plan of plans) {
+    assert.match(plan, /SEARCH i USING INDEX passkey_nfc_mints_due .*retry_at_ms</);
+    assert.doesNotMatch(plan, /passkey_nfc_claims_wallet_inventory|SCAN passkey_nfc_claims/);
+  }
+});
+
+test('failed mint discovery on Sepolia does not prevent mainnet reconciliation', async t => {
+  const { env, db, context } = fixture();
+  t.after(() => db.close());
+  db.prepare(`INSERT INTO passkey_nfc_claims(network,collection,wallet,token_id,request_id,finalized,retry_at_ms)
+    VALUES (?,?,?,6,'claim',0,0)`).run(passkeyNetwork(1), collection, address);
+  const failure = new Error('Sepolia unavailable');
+  env.OPS_DB = d1Database(db, ({ sql }) => {
+    if (sql.includes(passkeyNetwork(11155111))) throw failure;
+  });
+  await assert.rejects(reconcilePasskeyMints(env, context.signal, { nowMs: now }),
+    error => error instanceof AggregateError && error.errors.length === 1 && error.errors[0] === failure);
+  assert.equal(db.prepare('SELECT retry_at_ms FROM passkey_nfc_claims').get()?.retry_at_ms, null);
 });
 
 test('claim operation lookup uses the selected network and both disabled-network observers continue independently', async t => {
