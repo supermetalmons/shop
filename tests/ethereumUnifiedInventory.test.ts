@@ -12,9 +12,9 @@ import { EthereumCatalogChangedError } from '../src/ethereum/catalogRevision.ts'
 
 let { dom } = setupFrontendDom();
 const { act, cleanup, renderHook, waitFor } = await import('@testing-library/react');
-const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
+const { QueryClient, QueryClientProvider, defaultScheduler, notifyManager } = await import('@tanstack/react-query');
 const { ethereumApi } = await import('../src/ethereum/api.ts');
-const { ethereumInventoryScope, readEthereumExpected, writeEthereumExpected } = await import('../src/ethereum/state.ts');
+const { ethereumInventoryQueryKey, ethereumInventoryScope, readEthereumExpected, writeEthereumExpected } = await import('../src/ethereum/state.ts');
 const { readEthereumConfirmedInventory, rememberEthereumConfirmedInventory } = await import('../src/ethereum/confirmedInventory.ts');
 const { fetchEthereumInventory } = await import('../src/ethereum/inventoryQuery.ts');
 const { useEthereumInventory } = await import('../src/ethereum/useEthereumInventory.ts');
@@ -91,6 +91,34 @@ test('all inventory cursor pages load sequentially, deduplicate tokens and send 
   assert.equal(result.observedBlock, 10);
 });
 
+test('a 300-item wallet previews after one page and grows without rebuilding the grid on every response', async t => {
+  const items = Array.from({ length: 300 }, (_, i) => token(String(i + 1)));
+  const previews: EthereumInventoryItem[][] = [];
+  const request = mockMethod(t, ethereumApi, 'inventory', async (_config, _owner, cursor) => {
+    const start = Number(cursor);
+    const end = start + 30;
+    if (start === 30) assert.deepEqual(previews, [items.slice(0, 30)]);
+    return { items: items.slice(start, end), nextCursor: end < items.length ? String(end) : null, observedBlock: 10 + start };
+  });
+  const result = await fetchEthereumInventory(config, owner, new AbortController().signal, [], page => previews.push(page));
+  assert.equal(request.mock.callCount(), 10);
+  assert.deepEqual(previews.map(page => page.length), [30, 60, 120, 240]);
+  for (const preview of previews) assert.deepEqual(preview, items.slice(0, preview.length));
+  assert.deepEqual(result, { items, nextCursor: null, observedBlock: 10 });
+});
+
+test('empty and receipt-only pages do not delay the first visible preview', async t => {
+  const pages = [[], [token('1', 'crate_receipt')], [token('2')], [token('3')]];
+  let count = 0;
+  const previews: number[] = [];
+  t.mock.method(ethereumApi, 'inventory', async () => ({
+    items: pages[count++], nextCursor: count === pages.length ? null : String(count), observedBlock: 1,
+  }));
+  const result = await fetchEthereumInventory(config, owner, new AbortController().signal, [], () => previews.push(count));
+  assert.deepEqual(previews, [3]);
+  assert.deepEqual(result.items, pages.flat());
+});
+
 test('repeated inventory cursor cycles fail instead of fetching indefinitely', async t => {
   let count = 0;
   t.mock.method(ethereumApi, 'inventory', async () => ({ items: [], observedBlock: 1, nextCursor: ++count === 2 ? 'other' : 'repeated' }));
@@ -112,10 +140,44 @@ for (const stage of ['cursor', 'expected'] as const) test(`catalog changes durin
   t.mock.method(ethereumApi, 'inventory', async () => ({ items: [token(String(++calls))], observedBlock: calls,
     nextCursor: stage === 'cursor' && calls === 1 ? 'more' : null, deploymentId: 'v17', catalogRevision: calls - 1 }));
   const expected = stage === 'expected' ? Array.from({ length: ETHEREUM_MAX_INVENTORY_EXPECTED_IDS + 1 }, (_, index) => String(index + 1)) : [];
-  const result = await fetchEthereumInventory(config, owner, new AbortController().signal, expected);
+  const previews: string[][] = [];
+  const result = await fetchEthereumInventory(config, owner, new AbortController().signal, expected,
+    items => previews.push(items.map(item => item.tokenId)));
+  assert.deepEqual(previews, stage === 'cursor' ? [['1'], []] : [['1'], [], ['3'], []]);
   assert.equal(calls, stage === 'cursor' ? 3 : 4);
   assert.equal(result.catalogRevision, calls - 1);
   assert.equal(result.items[0].tokenId, '3');
+});
+
+test('refreshing an unchanged inventory does not rerender the grid after a preview', async t => {
+  notifyManager.setScheduler(queueMicrotask);
+  t.after(() => notifyManager.setScheduler(defaultScheduler));
+  const first = deferred<void>();
+  const second = deferred<void>();
+  let reads = 0;
+  mockMethod(t, ethereumApi, 'inventory', async (_config, _owner, cursor) => {
+    if (cursor) await (++reads === 1 ? first : second).promise;
+    return { items: [token(cursor ?? '1')], nextCursor: cursor ? null : '2', observedBlock: 10 };
+  });
+  const client = new QueryClient();
+  clients.push(client);
+  const scope = ethereumInventoryScope(config, owner)!;
+  const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children);
+  let renders = 0;
+  const view = renderHook(() => {
+    const { query: { data, error, isPending }, previewItems } = useEthereumInventory(config, owner, scope);
+    renders++;
+    return { data, error, isPending, previewItems };
+  }, { wrapper });
+  await waitFor(() => assert.deepEqual(view.result.current.previewItems, [token('1')]));
+  await act(async () => first.resolve());
+  assert.deepEqual(view.result.current.data?.items, [token('1'), token('2')]);
+  const settled = renders;
+  let refresh!: Promise<void>;
+  await act(async () => { refresh = client.invalidateQueries({ queryKey: ethereumInventoryQueryKey(scope, config) }); });
+  assert.equal(reads, 2);
+  await act(async () => { second.resolve(); await refresh; });
+  assert.equal(renders, settled);
 });
 
 test('a catalog revision refresh keeps visible inventory and lets an in-flight read finish', async t => {
@@ -134,7 +196,7 @@ test('a catalog revision refresh keeps visible inventory and lets an in-flight r
   const client = new QueryClient();
   clients.push(client);
   const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children);
-  const view = renderHook(current => useEthereumInventory(current, owner, ethereumInventoryScope(current, owner)), {
+  const view = renderHook(current => useEthereumInventory(current, owner, ethereumInventoryScope(current, owner)).query, {
     wrapper, initialProps: before,
   });
   await waitFor(() => assert.deepEqual(view.result.current.data?.items, [token('1')]));
@@ -171,7 +233,7 @@ test('an older item revision cannot replace newer metadata in the same inventory
   const client = new QueryClient();
   clients.push(client);
   const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children);
-  const view = renderHook(() => useEthereumInventory(scoped, owner, ethereumInventoryScope(scoped, owner)), { wrapper });
+  const view = renderHook(() => useEthereumInventory(scoped, owner, ethereumInventoryScope(scoped, owner)).query, { wrapper });
   await waitFor(() => assert.equal(view.result.current.data?.items[0].image, painting.image));
   await act(async () => { await view.result.current.refetch(); });
   await waitFor(() => assert.equal(view.result.current.data?.observedBlock, 2));
@@ -179,22 +241,23 @@ test('an older item revision cannot replace newer metadata in the same inventory
   assert.equal(view.result.current.data?.items[0].metadataRevision, 3);
 });
 
-for (const change of ['owner', 'deployment'] as const) test(`inventory ${change} changes abort stale pages and isolate the new collection`, async t => {
+for (const change of ['owner', 'contract', 'deployment'] as const) test(`inventory ${change} changes abort stale pages and isolate the new collection`, async t => {
   const stale = deferred<EthereumInventoryResponse>();
   let staleSignal!: AbortSignal;
   const nextOwner = change === 'owner' ? `0x${'22'.repeat(20)}` : owner;
-  const nextConfig = change === 'deployment' ? resolveEthereum111kConfig({ contractAddress: `0x${'44'.repeat(20)}` }) : config;
+  const nextConfig = change === 'contract' ? resolveEthereum111kConfig({ contractAddress: `0x${'44'.repeat(20)}` })
+    : change === 'deployment' ? { ...config, deploymentId: 'replacement' } : config;
   const nextToken = { ...token('3'), owner: nextOwner, contractAddress: nextConfig.contractAddress!,
     id: ethereumAssetId(nextConfig.chainId, nextConfig.contractAddress!, '3') };
   const expected: string[][] = [];
   mockMethod(t, ethereumApi, 'inventory', async (requestedConfig, requestedOwner, cursor, signal, expectedIds = []) => {
-    if (requestedConfig.contractAddress === config.contractAddress && requestedOwner === owner) {
+    if (requestedConfig === config && requestedOwner === owner) {
       if (cursor === null) return { items: [token('1')], nextCursor: 'more', observedBlock: 1 };
       staleSignal = signal!;
       return stale.promise;
     }
     expected.push(expectedIds);
-    return { items: [nextToken], nextCursor: null, observedBlock: 2 };
+    return { items: [nextToken], nextCursor: null, observedBlock: 2, deploymentId: nextConfig.deploymentId };
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
@@ -205,31 +268,49 @@ for (const change of ['owner', 'deployment'] as const) test(`inventory ${change}
     currentConfig, currentOwner, ethereumInventoryScope(currentConfig, currentOwner)), {
     wrapper, initialProps: { currentConfig: config, currentOwner: owner },
   });
-  await waitFor(() => assert.ok(staleSignal));
+  await waitFor(() => assert.deepEqual(view.result.current.previewItems, [token('1')]));
+  const initial = view.result.current.query;
+  assert.equal(initial.isPending, true);
+  assert.equal(client.getQueryData(ethereumInventoryQueryKey(ethereumInventoryScope(config, owner), config)), undefined);
   view.rerender({ currentConfig: nextConfig, currentOwner: nextOwner });
-  await waitFor(() => assert.equal(view.result.current.data?.items[0]?.id, nextToken.id));
+  assert.equal(view.result.current.previewItems, undefined);
+  await waitFor(() => assert.equal(view.result.current.query.data?.items[0]?.id, nextToken.id));
   assert.equal(staleSignal.aborted, true);
   assert.deepEqual(expected, [['3']]);
   await act(async () => { stale.resolve({ items: [token('2')], nextCursor: 'another', observedBlock: 1 }); });
-  assert.deepEqual(view.result.current.data?.items, [nextToken]);
+  assert.deepEqual(view.result.current.query.data?.items, [nextToken]);
 });
 
-test('a failed later page preserves the last complete inventory snapshot', async t => {
-  let fail = false;
+for (const cached of [false, true]) test(`a failed later page ${cached ? 'preserves the last complete inventory' : 'discards the initial preview'}`, async t => {
+  const last = Promise.withResolvers<EthereumInventoryResponse>();
+  const cursors: Array<string | null> = [];
   mockMethod(t, ethereumApi, 'inventory', async (_config, _owner, cursor) => {
-    if (!fail) return { items: [token('1')], nextCursor: null, observedBlock: 1 };
-    if (cursor) throw new Error('Connection lost');
-    return { items: [token('2')], nextCursor: 'more', observedBlock: 2 };
+    cursors.push(cursor);
+    if (cursor) return last.promise;
+    return cursors.length === 1 ? { items: [token('2')], nextCursor: 'more', observedBlock: 2 }
+      : { items: [token('3')], nextCursor: null, observedBlock: 3 };
   });
   const client = new QueryClient();
   clients.push(client);
+  const scope = ethereumInventoryScope(config, owner)!;
+  const key = ethereumInventoryQueryKey(scope, config);
+  const previous = cached ? { items: [token('1')], nextCursor: null, observedBlock: 1 } : undefined;
+  if (previous) client.setQueryData(key, previous, { updatedAt: 1 });
   const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children);
-  const view = renderHook(() => useEthereumInventory(config, owner, ethereumInventoryScope(config, owner)), { wrapper });
-  await waitFor(() => assert.equal(view.result.current.isSuccess, true));
-  fail = true;
-  await act(async () => { await view.result.current.refetch(); });
-  assert.deepEqual(view.result.current.data?.items.map(item => item.tokenId), ['1']);
-  await waitFor(() => assert.equal(view.result.current.isError, true));
+  const view = renderHook(() => useEthereumInventory(config, owner, scope), { wrapper });
+  await waitFor(() => assert.equal(cursors.length, 2));
+  await waitFor(() => assert.deepEqual(view.result.current.previewItems, cached ? undefined : [token('2')]));
+  assert.equal(view.result.current.query.isError, false);
+  assert.deepEqual(view.result.current.query.data, previous);
+  assert.deepEqual(client.getQueryData(key), previous);
+  await act(async () => last.reject(new Error('Connection lost')));
+  await waitFor(() => assert.equal(view.result.current.query.isError, true));
+  assert.equal(view.result.current.previewItems, undefined);
+  assert.deepEqual(view.result.current.query.data, previous);
+  assert.deepEqual(client.getQueryData(key), previous);
+  await act(async () => { await view.result.current.query.refetch(); });
+  await waitFor(() => assert.deepEqual(view.result.current.query.data?.items, [token('3')]));
+  assert.deepEqual(cursors, [null, 'more', null]);
 });
 
 for (const count of [600, 611]) test(`${count} confirmed unpack outputs survive index lag without restoring transferred tokens`, async t => {
@@ -258,7 +339,7 @@ for (const count of [600, 611]) test(`${count} confirmed unpack outputs survive 
   const client = new QueryClient();
   clients.push(client);
   const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children);
-  const view = renderHook(() => useEthereumInventory(config, owner, scope), { wrapper });
+  const view = renderHook(() => useEthereumInventory(config, owner, scope).query, { wrapper });
   await waitFor(() => assert.equal(view.result.current.data?.items.length, count));
   assert.equal(maximum, 2);
   assert.ok(requested.every(chunk => chunk.length <= 100));
@@ -303,7 +384,7 @@ test('confirmed source burns prune old hints while authoritative ownership can r
   const client = new QueryClient();
   clients.push(client);
   const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children);
-  const view = renderHook(() => useEthereumInventory(config, owner, scope), { wrapper });
+  const view = renderHook(() => useEthereumInventory(config, owner, scope).query, { wrapper });
   await waitFor(() => assert.equal(view.result.current.isSuccess, true));
   assert.deepEqual(new Set(requested.flat()), new Set(['111113', '1', '2']));
   assert.deepEqual(view.result.current.data?.items.map(item => item.tokenId), ['111112']);

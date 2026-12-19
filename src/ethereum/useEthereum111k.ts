@@ -146,7 +146,7 @@ export function useEthereum111k(wallet: EthereumWallet, mintKind: EthereumContai
     if (kind === 'crate' && discountCheckRequired && !discountProof.isSuccess) return null;
     return ethereumMintQuote(kind, quantity, reserveDiscounts(stats.data, operations), discountProof.data != null);
   };
-  const inventory = useEthereumInventory(config, owner, scope);
+  const { query: inventory, previewItems } = useEthereumInventory(config, owner, scope);
   const rawItems = useMemo(() => scope ? inventory.data?.items ?? [] : [], [scope, inventory.data]);
   const onArtworksRevealed = useCallback((hash: string, artworks: EthereumRevealedArtwork[]) => {
     if (!owner || !config.contractAddress) return;
@@ -321,7 +321,7 @@ export function useEthereum111k(wallet: EthereumWallet, mintKind: EthereumContai
   })), [operations, relicMetadata.data]);
   const pendingItemIds = useMemo(() => new Set(operations.flatMap(operation => operation.sourceTokenIds.map(id => ethereumAssetId(config.chainId, config.contractAddress!, id)))), [operations, config.chainId, config.contractAddress]);
   const pendingRelicIds = useMemo(() => new Set(operations.flatMap(operation => operation.relicId ? [operation.relicId] : [])), [operations]);
-  return { config, configQuery, stats, mintSupply, relics, relicMetadata, discountProof, discountCheckRequired, mintQuote, inventory, items, scope, owner, chainId,
+  return { config, configQuery, stats, mintSupply, relics, relicMetadata, discountProof, discountCheckRequired, mintQuote, inventory, previewItems, items, scope, owner, chainId,
     operations, pendingMints, pendingItemIds, pendingRelicIds, busy, error, unpackResults, unpackErrors, applyArtwork,
     clearError: () => setError(null), mint, claimRelic, unbox, refresh };
 }

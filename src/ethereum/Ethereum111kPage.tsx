@@ -80,9 +80,12 @@ export default function Ethereum111kPage({
   }, [selectedRelicId, relicData, model.pendingRelicIds]);
 
   const [quantity, setQuantity] = useState(1);
+  const selectionScope = model.scope && `${model.scope}:${model.config.deploymentId ?? ''}`;
   const [selection, setSelection] = useState<{ scope: string | null; ids: Set<string> }>({ scope: null, ids: new Set() });
-  const selected = useMemo(() => selection.scope === model.scope ? selection.ids : new Set<string>(), [selection, model.scope]);
-  const itemsById = useMemo(() => new Map(model.items.map(item => [item.id, item])), [model.items]);
+  const selected = useMemo(() => selection.scope === selectionScope ? selection.ids : new Set<string>(), [selection, selectionScope]);
+  const { inventory: inventoryQuery, previewItems } = model;
+  const visibleItems = useMemo(() => previewItems?.map(model.applyArtwork) ?? model.items, [previewItems, model.applyArtwork, model.items]);
+  const itemsById = useMemo(() => new Map(visibleItems.map(item => [item.id, item])), [visibleItems]);
   const selectedItems = useMemo(() => [...selected].map(id => itemsById.get(id))
     .filter((item): item is EthereumInventoryItem => Boolean(item)), [selected, itemsById]);
   const walletPickerOpen = wallet.status === 'choosing';
@@ -119,9 +122,9 @@ export default function Ethereum111kPage({
   const relicDisabled = kindDisabled || model.configQuery.data?.enabled === false ||
     relicData?.saleActive === false || relicData?.remainingRelics === 0 || Boolean(model.owner && relicData?.remainingAllowance === 0);
   const actionError = model.error || (relicMode ? relicAction.error : mintAction.error);
-  const inventory = useMemo(() => buildEthereumInventoryItems({ items: model.items, pendingMints: model.pendingMints,
-    solanaItems: solanaInventoryItems, dropId: model.config.dropId }), [model.items, model.pendingMints, model.config.dropId, solanaInventoryItems]);
-  const combinedSelection = selected.size ? selected : solanaSelected;
+  const inventory = useMemo(() => buildEthereumInventoryItems({ items: visibleItems, pendingMints: model.pendingMints,
+    solanaItems: solanaInventoryItems, dropId: model.config.dropId }), [visibleItems, model.pendingMints, model.config.dropId, solanaInventoryItems]);
+  const combinedSelection = selectedItems.length ? selected : solanaSelected;
   const onUnpack = (items: readonly EthereumInventoryItem[]) => {
     mintAction.clearError();
     relicAction.clearError();
@@ -136,9 +139,13 @@ export default function Ethereum111kPage({
   useEffect(() => { if (!relicMode) setQuantity(current => Math.min(current, maxQuantity)); }, [maxQuantity, relicMode]);
 
   const announcedError = useRef<string | null>(null);
+  const hasFullInventory = (inventoryQuery.data?.observedBlock ?? 0) > 0;
+  const inventoryFailed = inventoryQuery.isEnabled && inventoryQuery.isError && !hasFullInventory;
+  const inventoryReady = solanaInventoryReady && (!inventoryQuery.isEnabled || hasFullInventory);
+  const awaitingInventory = !hasFullInventory && !inventoryQuery.isError;
   const visibleError = wallet.error || actionError || mintDataError || (relicMode && relicDataError) ||
     (relicMode && model.relicMetadata.error ? 'Couldn’t load relic images. Please try again.' : null) ||
-    (model.inventory.error ? 'Couldn’t load inventory. Please try again.' : null);
+    (inventoryQuery.isError && hasFullInventory ? 'Couldn’t load inventory. Please try again.' : null);
   useEffect(() => {
     if (!visibleError) announcedError.current = null;
     else if (showToast && announcedError.current !== visibleError) {
@@ -148,13 +155,13 @@ export default function Ethereum111kPage({
   }, [visibleError, showToast]);
   useEffect(() => {
     setSelection(current => {
-      if (current.scope !== model.scope) return { scope: model.scope, ids: new Set() };
-      if (!model.inventory.isSuccess) return current;
+      if (current.scope !== selectionScope) return { scope: selectionScope, ids: new Set() };
+      if (!current.ids.size || awaitingInventory) return current;
       const valid = new Set([...current.ids].filter(id => itemsById.has(id)));
       return valid.size === current.ids.size ? current : { ...current, ids: valid };
     });
-  }, [itemsById, model.scope, model.inventory.isSuccess]);
-  const clear = useCallback(() => setSelection({ scope: model.scope, ids: new Set() }), [model.scope]);
+  }, [itemsById, selectionScope, awaitingInventory]);
+  const clear = useCallback(() => setSelection({ scope: selectionScope, ids: new Set() }), [selectionScope]);
   useEffect(() => {
     if (!selected.size || suspended || walletPickerOpen || presentation.open) return;
     const dismiss = (event: KeyboardEvent) => {
@@ -170,8 +177,8 @@ export default function Ethereum111kPage({
     const item = itemsById.get(id);
     if (item) {
       clearSolanaSelection();
-      setSelection(current => ({ scope: model.scope, ids: toggleEthereumSelection(
-        current.scope === model.scope ? current.ids : new Set(), item) }));
+      setSelection(current => ({ scope: selectionScope, ids: toggleEthereumSelection(
+        current.scope === selectionScope ? current.ids : new Set(), item) }));
     } else if (!externalBusy) { clear(); onSolanaToggle(id); }
   };
   const view = (item: InventoryItem, rect: DOMRect) => {
@@ -187,7 +194,7 @@ export default function Ethereum111kPage({
   const selectedViews = selectedItems.map(item => ethereumInventoryView(item, model.config.dropId));
   const selectedContainer = selectedItems.length === 1 && ['crate', 'warehouse', 'relic'].includes(selectedItems[0].kind) ? selectedItems[0] : null;
   const canOpenSelected = Boolean(selectedContainer);
-  const selectedPending = selectedItems.some(item => model.pendingItemIds.has(item.id));
+  const selectedPending = Boolean(previewItems) || selectedItems.some(item => model.pendingItemIds.has(item.id));
   const mintStatus = model.configQuery.data?.enabled === false ? 'Mint unavailable' : model.stats.data && !model.stats.data.saleActive ? 'Minting is paused' : undefined;
   const relicStatus = model.configQuery.data?.enabled === false || relicDataError ? 'Unavailable' :
     relicData?.saleActive === false ? 'Paused' : relicData?.remainingRelics === 0 ? 'Sold out' :
@@ -210,12 +217,18 @@ export default function Ethereum111kPage({
         onQuantityChange={setQuantity} onMint={() => { model.clearError(); (relicMode ? relicAction.claim : mintAction.mint)(); }} />
     </div>
     <section className="app-section inventory-section" aria-label="Combined inventory">
-      <div className="app-section__head"><div className="app-section__title">Inventory</div></div>
+      <div className="app-section__head">
+        <div className="app-section__title">Inventory</div>
+        {previewItems && <span className="muted small" role="status">Loading more…</span>}
+      </div>
+      {inventoryFailed && <div className="muted small" role="status">
+        Couldn’t load inventory. <button type="button" className="link small" onClick={() => { void inventoryQuery.refetch({ cancelRefetch: false }); }}>Retry</button>
+      </div>}
       <InventoryGrid items={inventory.items} selected={combinedSelection} onToggle={select} busyItemIds={inventory.busyItemIds}
         pendingRevealIds={pendingRevealIds} onReveal={onSolanaReveal}
         canRevealItem={item => !isEthereumInventoryView(item) && canOpenSolanaBoxes(item.dropId)}
         onViewItem={view} revealLoadingId={solanaRevealLoading} revealDisabled={externalBusy || suspended} figureMediaMode="image"
-        emptyStateVisibility={solanaInventoryReady && (!model.owner || !model.config.enabled || model.inventory.isFetched) ? 'visible' : 'hidden'} />
+        emptyStateVisibility={inventoryFailed ? 'none' : inventoryReady ? 'visible' : 'hidden'} />
     </section>
     <ShopSelectionBar selectedCount={selectedItems.length}
       selectedPreview={selectedViews.slice(0, 5).map(item => ({ item, previewImage: item.image }))}

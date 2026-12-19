@@ -13,7 +13,7 @@ import type { HeaderWallet } from '../src/shop/account/useHeaderWallet.ts';
 
 let { dom } = setupFrontendDom();
 Object.defineProperty(dom.window, 'AnimationEvent', { configurable: true, value: dom.window.Event });
-const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render, waitFor, within } = await import('@testing-library/react');
 const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
 const { default: Ethereum111kPage } = await import('../src/ethereum/Ethereum111kPage.tsx');
 const { ShopHeader } = await import('../src/components/ShopHeader.tsx');
@@ -26,7 +26,7 @@ const { checkoutApi } = await import('../src/checkout/api.ts');
 const { checkoutReservesItems, rememberCheckoutReservation } = await import('../src/ethereum/checkoutReservations.ts');
 const { ethereumDiscounts, EMPTY_ETHEREUM_DISCOUNT_ROOT } = await import('../src/ethereum/discounts.ts');
 const { ethereumInventoryScope, writeEthereumStorage } = await import('../src/ethereum/state.ts');
-const { readEthereumDropOperations } = await import('../src/ethereum/dropOperations.ts');
+const { readEthereumDropOperations, writeEthereumDropOperation } = await import('../src/ethereum/dropOperations.ts');
 dom.window.close();
 const clients: InstanceType<typeof QueryClient>[] = [];
 const owner = '0x1111111111111111111111111111111111111111';
@@ -969,21 +969,176 @@ for (const connected of [true, false]) test(`the ${connected ? 'connected' : 'gu
   assert.equal(view.queryByRole('dialog'), null);
 });
 
-test('the combined inventory automatically loads every page and groups Ethereum containers before artworks and Solana', async t => {
+test('the combined inventory previews page one and preserves selection when later containers move ahead of it', async t => {
   const artwork = { ...item('1', 'artwork'), name: 'Artwork #1', revealStatus: 'revealed' as const };
   const warehouse = { ...item('116667', 'warehouse'), name: 'Warehouse #1' };
   const relic = { ...item('117172', 'relic'), name: 'Relic #1' };
+  const nextPage = deferred<void>();
   const cursors: Array<string | null> = [];
   mockMethod(t, ethereumApi, 'inventory', async (_config, _owner, cursor) => {
     cursors.push(cursor);
+    if (cursor) await nextPage.promise;
     return cursor ? { items: [relic, item()], nextCursor: null, observedBlock: 10 }
       : { items: [artwork, item(), warehouse], nextCursor: 'next', observedBlock: 10 };
   });
   const view = page({ solanaInventoryItems: [{ id: 'solana', dropId: 'card_nft_2', kind: 'box', name: 'Solana pack', image }] });
-  await waitFor(() => assert.equal(view.container.querySelectorAll('[data-inventory-id]').length, 5));
-  assert.deepEqual([...view.container.querySelectorAll<HTMLElement>('[data-inventory-id]')].map(node => node.dataset.inventoryId),
-    [warehouse.id, relic.id, item().id, artwork.id, 'solana']);
+  const ids = () => [...view.container.querySelectorAll<HTMLElement>('[data-inventory-id]')].map(node => node.dataset.inventoryId);
+  const crate = () => view.container.querySelector(`[data-inventory-id="${item().id}"]`)!;
+  const open = () => view.queryByRole('button', { name: 'Open' }) as HTMLButtonElement | null;
+  try {
+    await waitFor(() => assert.deepEqual(ids(), [warehouse.id, item().id, artwork.id, 'solana']));
+    assert.ok(view.getByText('Loading more…'));
+    assert.deepEqual(cursors, [null, 'next']);
+    fireEvent.click(crate());
+    assert.equal(crate().getAttribute('aria-pressed'), 'true');
+    const previewOpen = open();
+    assert.ok(!previewOpen || previewOpen.disabled);
+  } finally {
+    await act(async () => nextPage.resolve());
+  }
+  await waitFor(() => assert.deepEqual(ids(), [warehouse.id, relic.id, item().id, artwork.id, 'solana']));
+  assert.equal(view.queryByText('Loading more…'), null);
+  assert.equal(crate().getAttribute('aria-pressed'), 'true');
+  assert.equal(open()?.disabled, false);
   assert.deepEqual(cursors, [null, 'next']);
+});
+
+for (const cause of ['503', 'catalog change', 'permanent error'] as const) {
+  test(`inventory selection during recovery from a second-page ${cause}`, async t => {
+    const nextPage = deferred<void>();
+    const restart = deferred<void>();
+    const cursors: Array<string | null> = [];
+    mockMethod(t, ethereumApi, 'inventory', async (_config, _owner, cursor) => {
+      cursors.push(cursor);
+      if (cursors.length === 1) return { items: [item()], nextCursor: 'more', observedBlock: 10, catalogRevision: 0 };
+      if (cursor) {
+        await nextPage.promise;
+        if (cause !== 'catalog change') throw new EthereumApiError(cause === '503' ? 503 : 400, 'Inventory unavailable');
+        return { items: [], nextCursor: null, observedBlock: 11, catalogRevision: 1 };
+      }
+      await restart.promise;
+      return { items: [item()], nextCursor: null, observedBlock: 12, catalogRevision: 1 };
+    });
+    const view = page();
+    const inventory = within(view.getByRole('region', { name: 'Combined inventory' }));
+    const crate = () => view.container.querySelector(`[data-inventory-id="${item().id}"]`);
+    const open = () => view.queryByRole('button', { name: 'Open' }) as HTMLButtonElement | null;
+    const manual = cause === 'permanent error';
+    try {
+      await waitFor(() => assert.ok(crate()));
+      fireEvent.click(crate()!);
+      assert.equal(crate()?.getAttribute('aria-pressed'), 'true');
+      assert.ok(!open() || open()?.disabled);
+      await act(async () => nextPage.resolve());
+      if (manual) {
+        const retry = await inventory.findByRole('button', { name: 'Retry' });
+        assert.ok(inventory.getByText(/Couldn’t load inventory\./));
+        fireEvent.click(retry);
+      }
+      await waitFor(() => assert.deepEqual(cursors, [null, 'more', null]), { timeout: 3000 });
+      assert.equal(crate(), null);
+      assert.equal(open(), null);
+    } finally {
+      nextPage.resolve();
+      await act(async () => restart.resolve());
+    }
+    await waitFor(() => assert.ok(crate()));
+    assert.equal(crate()?.getAttribute('aria-pressed'), String(!manual));
+    assert.equal(open()?.disabled, manual ? undefined : false);
+    assert.equal(inventory.queryByRole('button', { name: 'Retry' }), null);
+  });
+}
+
+for (const retry of [false, true]) test(retry
+  ? 'a failed inventory read after mint confirmation offers Retry and keeps the minted crate visible'
+  : 'an unrelated mint confirmation preserves a preview selection until the replacement inventory arrives', async t => {
+  const scope = ethereumInventoryScope(config, owner)!;
+  writeEthereumDropOperation(scope, 'mint', { id: 'mint', scope, action: 'mint', kind: 'crate', quantity: 1,
+    sourceTokenIds: [], discountedQuantity: 0, submittedAt: Date.now(), hash: `0x${'ba'.repeat(32)}`,
+    intent: { to: contract, data: encodeCall(ETHEREUM_FUNCTIONS.mintCrates, ['uint256'], [1]), value: '0x0' } });
+  const original = item();
+  const minted = { ...item('111113'), displayId: 2, name: 'Crate #2' };
+  const confirmation = deferred<void>();
+  const replacement = deferred<void>();
+  t.mock.method(ethereumApi, 'confirm', async () => {
+    await confirmation.promise;
+    return { status: 'confirmed', confirmations: 1, items: [minted], burnedTokenIds: [] };
+  });
+  let attempts = 0;
+  mockMethod(t, ethereumApi, 'inventory', async (_config, _owner, cursor, _signal, expected) => {
+    if (!cursor && !expected?.includes(minted.tokenId)) return { items: [original], nextCursor: 'more', observedBlock: 10 };
+    await replacement.promise;
+    if (!cursor && retry && ++attempts === 1) throw new EthereumApiError(400, 'Inventory unavailable');
+    return { items: cursor ? [] : [original, minted], nextCursor: null, observedBlock: 11 };
+  });
+  const view = page();
+  const tile = (id: string) => view.container.querySelector(`[data-inventory-id="${id}"]`);
+  try {
+    await waitFor(() => assert.ok(tile(original.id)));
+    fireEvent.click(tile(original.id)!);
+    assert.equal(tile(original.id)?.getAttribute('aria-pressed'), 'true');
+    await act(async () => confirmation.resolve());
+    await waitFor(() => assert.ok(tile(minted.id)));
+    assert.equal(tile(original.id), null);
+    assert.equal(view.queryByRole('button', { name: 'Open' }), null);
+  } finally {
+    confirmation.resolve();
+    await act(async () => replacement.resolve());
+  }
+  if (retry) {
+    const button = await view.findByRole('button', { name: 'Retry' });
+    assert.ok(tile(minted.id));
+    fireEvent.click(button);
+  }
+  await waitFor(() => assert.ok(tile(original.id)));
+  assert.equal(view.queryByRole('button', { name: 'Retry' }), null);
+  assert.equal(tile(original.id)?.getAttribute('aria-pressed'), String(!retry));
+  if (!retry) assert.equal((view.getByRole('button', { name: 'Open' }) as HTMLButtonElement).disabled, false);
+});
+
+test('a receipt-only first page does not announce an empty inventory before the last page', async t => {
+  const nextPage = deferred<void>();
+  const receipt = item('2000001', 'crate_receipt');
+  const request = mockMethod(t, ethereumApi, 'inventory', async (_config, _owner, cursor) => {
+    if (!cursor) return { items: [receipt], nextCursor: 'next', observedBlock: 10 };
+    await nextPage.promise;
+    return { items: [], nextCursor: null, observedBlock: 10 };
+  });
+  const view = page();
+  try {
+    await waitFor(() => assert.equal(request.mock.callCount(), 2));
+    assert.equal(view.container.querySelector('[data-inventory-id]'), null);
+    assert.equal(view.getByText('No items yet.').getAttribute('aria-hidden'), 'true');
+  } finally {
+    await act(async () => nextPage.resolve());
+  }
+  await waitFor(() => assert.equal(view.getByText('No items yet.').getAttribute('aria-hidden'), 'false'));
+});
+
+test('switching wallets clears a preview selection even if its last page arrives late', async t => {
+  const nextPage = deferred<void>();
+  const replacement = { ...item('111113'), displayId: 2, name: 'Crate #2', owner: `0x${'22'.repeat(20)}` };
+  mockMethod(t, ethereumApi, 'inventory', async (_config, address, cursor) => {
+    if (address === replacement.owner) return { items: [replacement], nextCursor: null, observedBlock: 11 };
+    if (!cursor) return { items: [item()], nextCursor: 'next', observedBlock: 10 };
+    await nextPage.promise;
+    return { items: [item('111114')], nextCursor: null, observedBlock: 10 };
+  });
+  const view = page();
+  const tile = (id: string) => view.container.querySelector(`[data-inventory-id="${id}"]`);
+  try {
+    await waitFor(() => assert.ok(tile(item().id)));
+    fireEvent.click(tile(item().id)!);
+    assert.equal(tile(item().id)?.getAttribute('aria-pressed'), 'true');
+    view.rerenderPage({ wallet: { ...wallet, address: replacement.owner } });
+    assert.equal(tile(item().id), null);
+    await waitFor(() => assert.ok(tile(replacement.id)));
+  } finally {
+    await act(async () => nextPage.resolve());
+  }
+  assert.equal(view.container.querySelectorAll('[data-inventory-id]').length, 1);
+  assert.equal(tile(replacement.id)?.getAttribute('aria-pressed'), 'false');
+  assert.equal(view.queryByRole('button', { name: 'Open' }), null);
 });
 
 test('a pending mint blocks only its placeholders and permits another mint and unrelated selection', async () => {

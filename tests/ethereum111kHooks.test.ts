@@ -1365,29 +1365,40 @@ test('a hashless discounted mint cannot charge public price while chain allowanc
   assert.equal(BigInt(request.value as string), BigInt(statistics.cratePriceWei) * 3n);
 });
 
-test('foreign confirmation replaces an in-flight initial inventory read with confirmed hints', async t => {
+for (const previewing of [false, true]) test(`foreign confirmation replaces an in-flight ${previewing ? 'preview' : 'initial inventory read'} with confirmed hints`, async t => {
   const operation = savedOperation();
   const minted = token();
+  const partial = token('42', owner, 'artwork');
+  const reveals = t.mock.method(ethereumRevealApi, 'tokens');
   writeEthereumDropOperation(scope, operation.id, operation);
   const initial = Promise.withResolvers<{ items: EthereumInventoryItem[]; nextCursor: null; observedBlock: number }>();
   const reads: { signal: AbortSignal | undefined; expected: string[] }[] = [];
   mockMethod(t, ethereumApi, 'inventory', async (_config, _owner, _cursor, signal, expected) => {
     reads.push({ signal, expected: [...expected ?? []] });
-    if (reads.length === 1) return initial.promise;
+    if (previewing && reads.length === 1) return { items: [partial], nextCursor: 'more', observedBlock: 1 };
+    if (reads.length === (previewing ? 2 : 1)) return initial.promise;
     return { items: expected?.includes(minted.tokenId) ? [minted] : [], nextCursor: null, observedBlock: 2 };
   });
   const view = harness();
-  await waitFor(() => assert.equal(reads.length, 1));
+  if (previewing) {
+    await waitFor(() => assert.deepEqual(view.result.current.previewItems, [partial]));
+    assert.deepEqual(view.result.current.items, []);
+    assert.equal(reveals.mock.callCount(), 0);
+  }
+  const count = previewing ? 2 : 1;
+  await waitFor(() => assert.equal(reads.length, count));
   act(() => {
     rememberEthereumConfirmedInventory(scope, operation.id, [minted.tokenId], [], operation.submittedAt);
     writeEthereumDropOperation(scope, operation.id, null);
   });
   await waitFor(() => assert.deepEqual(view.result.current.items.map(item => item.tokenId), [minted.tokenId]));
-  assert.equal(reads[0].signal?.aborted, true);
-  assert.deepEqual(reads[1].expected, [minted.tokenId]);
-  await act(async () => { initial.resolve({ items: [], nextCursor: null, observedBlock: 1 }); });
+  assert.equal(reads[count - 1].signal?.aborted, true);
+  assert.deepEqual(reads[count].expected, [minted.tokenId]);
+  await act(async () => { initial.resolve({ items: [partial], nextCursor: null, observedBlock: 1 }); });
   assert.deepEqual(view.result.current.items.map(item => item.tokenId), [minted.tokenId]);
-  assert.equal(reads.length, 2);
+  assert.equal(view.result.current.previewItems, undefined);
+  assert.equal(reveals.mock.callCount(), 0);
+  assert.equal(reads.length, count + 1);
 });
 
 test('a stale discounted preflight cannot cancel the foreign confirmation inventory refresh', async t => {
