@@ -6,6 +6,16 @@ import { discountProofAssets } from './scripts/shared/discountProofAssets.ts';
 import { privateFilePatterns } from './scripts/shared/viteFileAccess.ts';
 import { normalizeMonsApiOrigin } from './src/lib/monsApiOrigin.ts';
 
+function buildTimeMeta(buildDatetime: string | undefined): Plugin {
+  return {
+    name: 'build-time-meta',
+    transformIndexHtml() {
+      if (!buildDatetime) return;
+      return [{ tag: 'meta', attrs: { name: 'build-time', content: buildDatetime }, injectTo: 'head' }];
+    },
+  };
+}
+
 function inlineNfcScan(): Plugin {
   const placeholder = '<script data-nfc-scan></script>';
   return {
@@ -86,7 +96,13 @@ export function createViteConfig(
   const settings = resolveViteClientSettings(mode, environmentDirectory, buildTimeMilliseconds);
 
   return {
-    plugins: [redirectDependencyPublicRpcFallbacks(settings.apiOrigin), react(), inlineNfcScan(), discountProofAssets()],
+    plugins: [
+      redirectDependencyPublicRpcFallbacks(settings.apiOrigin),
+      react(),
+      inlineNfcScan(),
+      buildTimeMeta(settings.buildDatetime),
+      discountProofAssets(),
+    ],
 
     envDir: settings.envDir,
     envPrefix: settings.envPrefix,
@@ -103,9 +119,6 @@ export function createViteConfig(
     },
     define: {
       global: 'globalThis',
-      ...(settings.buildDatetime === undefined
-        ? {}
-        : { 'import.meta.env.VITE_BUILD_DATETIME': JSON.stringify(settings.buildDatetime) }),
     },
     server: {
       port: 5173,

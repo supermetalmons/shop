@@ -363,7 +363,7 @@ test('API Worker binds separate data, ops, and commerce D1 baselines', () => {
   ]);
 });
 
-test('production Vite builds ignore local client overrides and inject build time', () => {
+test('production Vite builds ignore local client overrides and keep build time out of JS defines', () => {
   const environmentDirectory = mkdtempSync(join(tmpdir(), 'mons-shop-vite-production-'));
   const previousApiOrigin = process.env.VITE_MONS_API_ORIGIN;
   writeFileSync(
@@ -382,7 +382,7 @@ test('production Vite builds ignore local client overrides and inject build time
     assert.equal(settings.buildDatetime, '1700000000');
     assert.equal(config.envDir, false);
     assert.deepEqual(config.envPrefix, []);
-    assert.equal(config.define?.['import.meta.env.VITE_BUILD_DATETIME'], JSON.stringify('1700000000'));
+    assert.equal(config.define?.['import.meta.env.VITE_BUILD_DATETIME'], undefined);
   } finally {
     if (previousApiOrigin === undefined) delete process.env.VITE_MONS_API_ORIGIN;
     else process.env.VITE_MONS_API_ORIGIN = previousApiOrigin;

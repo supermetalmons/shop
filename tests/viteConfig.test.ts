@@ -1,33 +1,61 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { hash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { JSDOM } from 'jsdom';
 import { build, createServer, normalizePath, resolveConfig } from 'vite';
+import { getBuildInfo } from '../src/lib/buildInfo.ts';
 import { normalizeMonsApiOrigin } from '../src/lib/monsApiOrigin.ts';
 import { createViteConfig, rewriteDependencyPublicRpcFallbacks } from '../vite.config.ts';
 
-test('the production homepage can render its catalog without the wallet or reveal runtime', async () => {
+async function buildStorefront(t: TestContext, time: number) {
   const result = await build({
-    ...createViteConfig('production'), configFile: false, logLevel: 'silent', build: { write: false },
+    ...createViteConfig('production', process.cwd(), time),
+    configFile: false, logLevel: 'silent', build: { write: false },
   });
   assert.ok(!Array.isArray(result) && 'output' in result);
+  const html = result.output.find(item => item.fileName === 'index.html');
+  assert.ok(html?.type === 'asset');
+  const { window } = new JSDOM(String(html.source));
+  t.after(() => window.close());
   const chunks = result.output.filter(item => item.type === 'chunk');
-  const byName = new Map(chunks.map(chunk => [chunk.fileName, chunk]));
-  const catalog = new Set(chunks.filter(chunk => chunk.isEntry || chunk.facadeModuleId?.endsWith('/shop/ui/ShopLayout.tsx')));
-  for (const chunk of catalog) {
-    for (const name of chunk.imports) {
-      const imported = byName.get(name);
-      if (imported) catalog.add(imported);
+  return {
+    chunks,
+    label: getBuildInfo(window.document),
+    scripts: new Map(chunks.map(chunk => [chunk.fileName, hash('sha256', chunk.code)])),
+  };
+}
+
+test('production storefront builds', async t => {
+  const time = new Date(2026, 0, 5, 12, 34, 56, 999).getTime();
+  const first = await buildStorefront(t, time);
+
+  await t.test('the homepage can render its catalog without the wallet or reveal runtime', () => {
+    const { chunks } = first;
+    const byName = new Map(chunks.map(chunk => [chunk.fileName, chunk]));
+    const catalog = new Set(chunks.filter(chunk => chunk.isEntry || chunk.facadeModuleId?.endsWith('/shop/ui/ShopLayout.tsx')));
+    for (const chunk of catalog) {
+      for (const name of chunk.imports) {
+        const imported = byName.get(name);
+        if (imported) catalog.add(imported);
+      }
     }
-  }
-  const modules = [...catalog].flatMap(chunk => chunk.moduleIds);
-  assert.ok(modules.some(id => id.endsWith('/components/DropsPanel.tsx')));
-  assert.deepEqual(modules.filter(id => id.includes('/@solana/') || id.endsWith('/App.tsx') || id.endsWith('/lib/dropContent.ts')), []);
-  const bytes = [...catalog].reduce((sum, chunk) => sum + gzipSync(chunk.code).length, 0);
-  assert.ok(bytes < 150_000, `Homepage requires ${bytes} bytes of gzipped JavaScript`);
+    const modules = [...catalog].flatMap(chunk => chunk.moduleIds);
+    assert.ok(modules.some(id => id.endsWith('/components/DropsPanel.tsx')));
+    assert.deepEqual(modules.filter(id => id.includes('/@solana/') || id.endsWith('/App.tsx') || id.endsWith('/lib/dropContent.ts')), []);
+    const bytes = [...catalog].reduce((sum, chunk) => sum + gzipSync(chunk.code).length, 0);
+    assert.ok(bytes < 150_000, `Homepage requires ${bytes} bytes of gzipped JavaScript`);
+  });
+
+  await t.test('changing only the build time updates the HTML label and preserves every JS chunk', async t => {
+    const second = await buildStorefront(t, time + 60_000);
+    assert.equal(first.label, 'build mon 12:34');
+    assert.equal(second.label, 'build mon 12:35');
+    assert.deepEqual(second.scripts, first.scripts);
+  });
 });
 
 test('private operator files are denied alongside Vite default sensitive files', async t => {
@@ -87,6 +115,7 @@ test('the NFC document head saves the scan and scrubs its URL before the app loa
     url: `https://shop.example/nfc?code=${code}&tokenId=10&testnet=true#card`, runScripts: 'dangerously',
   });
   t.after(() => window.close());
+  assert.equal(getBuildInfo(window.document), 'local dev');
   assert.equal(window.location.href, 'https://shop.example/nfc?tokenId=10&testnet=true#card');
   assert.equal(window.localStorage.getItem('mons.shop.tarot.claim:sepolia:10'), code);
 });
