@@ -74,7 +74,9 @@ Treat the three flags separately. A closed sale can have working public reads an
 
 Stats includes `owner`, `saleActive`, `allocatedCrates`, `warehousesMinted`, `artworksMinted`, `relicsAllocated`, `relicsMinted`, `publicRelicsMinted`, `remainingCrates`, `remainingWarehouses`, and `remainingRelics`. Reserved relics already consume crate allocation; wallet allowances are not themselves minted tokens.
 
-With provider controls deployed, config and anonymous stats share an onchain snapshot for up to two seconds; wallet stats use at most one second. Failed or expired reads are not served as successful cached results. Registry readiness remains independently checked, and the contract remains authoritative when submitting a transaction.
+For collection-scoped requests, config and anonymous stats share an onchain snapshot for up to two seconds. Wallet stats use at most one second. Registry readiness remains independently checked.
+
+The configured Sepolia storefront uses a separate two-second snapshot for stats requests that omit both collection selectors and `owner`. Its wallet stats and pre-mint checks stay fresh. The contract remains authoritative when submitting a transaction.
 
 Prices are decimal wei strings: `cratePriceWei`, `warehousePriceWei`, and `discountCratePriceWei`. Discount fields are `discountMerkleRoot`, `discountAllowance`, `discountUsed`, and, on the current mainnet contract, `maxDiscountedMints` and `totalDiscountedMints`. Pass `owner` for wallet-specific usage. The usable discount quantity is limited by both the remaining wallet allowance and the remaining global cap.
 

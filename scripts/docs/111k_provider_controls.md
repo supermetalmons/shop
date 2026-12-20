@@ -20,21 +20,27 @@ Analytics. With the fallback off, expect traffic to Alchemy and no requests to
 
 ## Public reads
 
-`ETHEREUM_PUBLIC_READ_CACHE` owns short-lived fills, independently of the reveal
-coordinator. Anonymous stats and config share a two-second onchain snapshot;
-wallet stats use one second. Inventory candidate IDs and cursors use two seconds,
-but ownership, recent expected IDs and canonical block checks remain fresh.
-Registry/readiness/catalog checks stay outside this cache. No expired results or
-errors are served as successful cached reads.
-These caches apply to collection-scoped public requests; legacy storefront
-requests retain their direct reads.
+`ETHEREUM_PUBLIC_READ_CACHE` owns short-lived fills independently of the reveal
+coordinator. For collection-scoped reads, anonymous stats and config share a
+two-second onchain snapshot. Wallet stats use one second. Inventory candidate
+IDs and cursors use two seconds. Ownership, recent expected IDs and canonical
+block checks remain fresh. Registry, readiness and catalog checks stay outside
+this cache.
+
+The Sepolia storefront uses a separate two-second snapshot for
+`GET /ethereum/111k/stats` without collection selectors or `owner`. The Worker
+and cache object derive the same identity from the configured chain, contract,
+deployment block and metadata base URI. This path needs no D1 reads. Each fill
+uses the request-scoped public provider budget. Storefront config, wallet stats
+(including pre-mint checks), inventory and local-chain reads remain direct.
 
 `ETHEREUM_PUBLIC_READ_CACHE_ENABLED` defaults to enabled. Setting it to `false`
 bypasses only these public-read caches; completed-reveal caching remains active.
 
-Stats carry their expiry through the final registry check. An expired hit is
-refetched within the request deadline; slow fresh fills do not extend the
-stored cache entry's lifetime.
+The Worker checks stats expiry after cache delivery and, for scoped requests,
+after the final registry check. It retries expired hits within the request
+deadline. Slow fills do not extend the stored entry's lifetime. Failures are
+never cached.
 
 Concurrent identical misses share one fill. Each object holds at most 1,024
 results and 64 fills. Wallet keys use sixteen deterministic shards. Capability

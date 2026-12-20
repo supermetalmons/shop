@@ -13,7 +13,7 @@ import { ethereumConfig, ethereumTransactionHash, localEthereumRpcUrl,
   type EthereumCollectionReadContext, type EthereumRequestContext } from './ethereumRuntime.js';
 import { confirmEthereumTransaction } from './ethereumTransactionConfirmation.js';
 import { raceWithSignal, sleepWithSignal } from './boundedRequest.js';
-import { ethereumPublicReadCacheScope } from './ethereumPublicReadCache.js';
+import { cachedEthereumStorefrontStats, ethereumPublicReadCacheScope } from './ethereumPublicReadCache.js';
 
 type CollectionScope = { chainId: number; contractAddress: string };
 const confirmationSchema = z.object({
@@ -106,6 +106,10 @@ export async function ethereumPublicRequest(request: Request, context: EthereumR
   }
   if (!scope) {
     const legacy = { ...context, config: ethereumConfig(context.env) };
+    if (path === ETHEREUM_API_PATHS.stats && !url.searchParams.has('owner')) {
+      const cached = await cachedEthereumStorefrontStats(legacy);
+      if (cached) return cached;
+    }
     return transactionHash ? confirmEthereumTransaction(legacy, transactionHash) : ethereumPublicRead(request, legacy, path);
   }
   const readsArtworkMetadata = path !== ETHEREUM_API_PATHS.config && path !== ETHEREUM_API_PATHS.stats;

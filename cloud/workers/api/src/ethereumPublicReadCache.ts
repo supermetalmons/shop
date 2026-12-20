@@ -1,9 +1,9 @@
-import type { EthereumStats } from '../../../../shared/ethereum/api.js';
+import type { Ethereum111kConfig, EthereumStats } from '../../../../shared/ethereum/api.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import type { ApiErrorCode } from './dataAccess.js';
-import { createTimedAbortScope, raceWithSignal } from './boundedRequest.js';
+import { createTimedAbortScope, raceWithSignal, sleepWithSignal } from './boundedRequest.js';
 import { EthereumApiError } from './ethereumError.js';
-import { ethereumAddress, type EthereumCollectionReadContext } from './ethereumRuntime.js';
+import { ethereumAddress, type EthereumCollectionReadContext, type EthereumContext } from './ethereumRuntime.js';
 
 export type EthereumPublicReadCacheScope = Pick<EthereumRevealDeployment,
   'chainId' | 'contractAddress' | 'deploymentId' | 'revision' | 'metadataBaseUri' | 'deploymentBlock'> & {
@@ -20,6 +20,7 @@ export type EthereumPublicReadCacheResult<T> = { ok: true; value: T } | {
 
 export type EthereumPublicReadCacheBinding = {
   getByName(name: string): {
+    storefrontStats(): Promise<EthereumPublicReadCacheResult<EthereumPublicReadCacheEntry<EthereumStats>>>;
     stats(scope: EthereumPublicReadCacheScope, owner: string | null): Promise<EthereumPublicReadCacheResult<EthereumPublicReadCacheEntry<EthereumStats>>>;
     ownerIds(scope: EthereumPublicReadCacheScope, owner: string, cursor: string | null): Promise<EthereumPublicReadCacheResult<EthereumOwnerIds>>;
   };
@@ -90,6 +91,13 @@ export function ethereumPublicReadCacheScope(deployment: EthereumRevealDeploymen
     metadataBaseUri: deployment.metadataBaseUri, deploymentBlock: deployment.deploymentBlock };
 }
 
+export function ethereumStorefrontStatsScope(config: Ethereum111kConfig) {
+  const { chainId, contractAddress, deploymentBlock, metadataBaseUri } = config;
+  if (!config.enabled || chainId !== 11155111 || !contractAddress) return null;
+  const name = JSON.stringify(['111k-storefront-stats', chainId, contractAddress, deploymentBlock, metadataBaseUri]);
+  return { name, chainId, contractAddress, deploymentBlock, metadataBaseUri };
+}
+
 export function ethereumPublicReadCacheName(scope: EthereumPublicReadCacheScope, owner: string | null): string {
   return `${scope.chainId}:${scope.contractAddress.toLowerCase()}:${scope.deploymentId}:${owner === null ? 'common' : `wallet-${owner.slice(-1).toLowerCase()}`}`;
 }
@@ -115,6 +123,24 @@ export async function readCached<T>(operation: Promise<EthereumPublicReadCacheRe
     signal.throwIfAborted();
     if (error instanceof EthereumApiError) throw error;
     throw new EthereumApiError('unavailable', 'Public Ethereum reads are temporarily unavailable.');
+  }
+}
+
+export async function cachedEthereumStorefrontStats(context: EthereumContext): Promise<EthereumStats | undefined> {
+  const namespace = context.env.ETHEREUM_PUBLIC_READ_CACHE;
+  if (!namespace || context.env.ETHEREUM_PUBLIC_READ_CACHE_ENABLED === 'false') return;
+  const scope = ethereumStorefrontStatsScope(context.config);
+  if (!scope) return;
+  const object = namespace.getByName(scope.name);
+  for (;;) {
+    context.signal.throwIfAborted();
+    const entry = await readCached(object.storefrontStats(), context.signal);
+    if (!Number.isSafeInteger(entry.expiresAtMs) || entry.value.owner !== null ||
+      entry.value.chainId !== scope.chainId || entry.value.contractAddress !== scope.contractAddress) {
+      throw new EthereumApiError('unavailable', 'Invalid storefront statistics cache response.');
+    }
+    if (Date.now() < entry.expiresAtMs) return entry.value;
+    await sleepWithSignal(1, context.signal);
   }
 }
 

@@ -149,15 +149,121 @@ function fixture(chainId = 1, state: EthereumRevealDeployment['state'] = 'active
 }
 
 function publicCacheBinding(env: EthereumEnvironment) {
-  const id = { equals: () => true };
-  const object = new EthereumPublicReadCacheObject({ id } as unknown as DurableObjectState, env as Env);
-  return { getByName: () => object, idFromName: () => id };
+  const objects = new Map<string, InstanceType<typeof EthereumPublicReadCacheObject>>();
+  return {
+    idFromName: (name: string) => name,
+    getByName(name: string) {
+      const id = { equals: (other: string) => other === name };
+      if (!objects.has(name)) objects.set(name, new EthereumPublicReadCacheObject({ id } as unknown as DurableObjectState, env as Env));
+      return objects.get(name)!;
+    },
+  };
 }
+
+function storefrontStats(context: EthereumRequestContext, owner?: string) {
+  const url = new URL(paths.stats, 'https://api.mons.shop');
+  if (owner) url.searchParams.set('owner', owner);
+  return ethereumPublicRequest(new Request(url, { headers: { Origin: 'https://mons.shop' } }), context, paths.stats) as Promise<EthereumStats>;
+}
+
+test('anonymous storefront stats coalesce for two seconds without accessing D1', async t => {
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const f = fixture(11155111);
+  t.after(() => f.database.close());
+  f.env.OPS_DB = new Proxy(f.env.OPS_DB, { get: () => assert.fail('Storefront stats must not access Ops') });
+  const provider = t.mock.method(globalThis, 'fetch', f.context.fetch);
+  f.context.fetch = provider;
+  const grants: number[] = [];
+  f.env.ETHEREUM_PROVIDER_CONTROL_ENABLED = 'true';
+  f.env.ETHEREUM_PROVIDER_BUDGET = { getByName: () => ({
+    async grant({ wanted }) {
+      grants.push(wanted);
+      return { granted: wanted, issuedAtMs: now, expiresAtMs: now + 1_000, retryAfterMs: 0 };
+    },
+    async reportThrottle() { assert.fail('Unexpected provider throttle'); },
+  }) };
+  f.env.ETHEREUM_PUBLIC_READ_CACHE = publicCacheBinding(f.env);
+  const burst = await Promise.all(Array.from({ length: 20 }, () => storefrontStats(f.context)));
+  assert.deepEqual(f.counts, { registry: 0, snapshots: 0, stats: 1, rpc: 4 });
+  assert.equal(provider.mock.callCount(), 2);
+  now += 1_999;
+  assert.deepEqual(await storefrontStats(f.context), burst[0]);
+  assert.equal(provider.mock.callCount(), 2);
+  assert.deepEqual(grants, [100]);
+  now++;
+  await storefrontStats(f.context);
+  assert.equal(f.counts.stats, 2);
+  assert.deepEqual(grants, [100, 100]);
+  f.env.ETHEREUM_PUBLIC_READ_CACHE_ENABLED = 'false';
+  const direct = await storefrontStats(f.context);
+  assert.equal(f.counts.stats, 3);
+  for (const stats of burst) assert.deepEqual(stats, direct);
+});
+
+test('storefront stats retry a cache hit that expires in transit', async t => {
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const f = fixture(11155111);
+  t.after(() => f.database.close());
+  t.mock.method(globalThis, 'fetch', f.context.fetch);
+  const binding = publicCacheBinding(f.env);
+  f.env.ETHEREUM_PUBLIC_READ_CACHE = binding;
+  const lookup = t.mock.method(binding, 'getByName');
+  await storefrontStats(f.context);
+  const object = lookup.mock.calls[0].result!;
+  const read = object.storefrontStats.bind(object);
+  const delayed = t.mock.method(object, 'storefrontStats', async () => {
+    const result = await read();
+    now += 2;
+    return result;
+  });
+  now += 1_999;
+  await storefrontStats(f.context);
+  assert.equal(delayed.mock.callCount(), 2);
+  assert.equal(f.counts.stats, 2);
+});
+
+test('wallet stats and storefront stats without a cache binding stay fresh', async t => {
+  const f = fixture(11155111);
+  t.after(() => f.database.close());
+  assert.equal((await storefrontStats(f.context)).owner, null);
+  const wallet = `0x${'22'.repeat(20)}`;
+  f.env.ETHEREUM_PUBLIC_READ_CACHE = { getByName: () => assert.fail('Wallet stats must bypass the storefront cache') };
+  for (let i = 0; i < 2; i++) assert.equal((await storefrontStats(f.context, wallet)).owner, wallet);
+  assert.equal(f.counts.stats, 3);
+  assert.equal(f.counts.registry, 0);
+});
+
+test('storefront stats isolate scoped requests and reject outdated storefront identities', async t => {
+  t.mock.method(Date, 'now', () => 1_000_000);
+  const f = fixture(11155111);
+  t.after(() => f.database.close());
+  t.mock.method(globalThis, 'fetch', f.context.fetch);
+  f.env.ETHEREUM_PUBLIC_READ_CACHE = publicCacheBinding(f.env);
+  await storefrontStats(f.context);
+  const [config, scoped] = await Promise.all([f.request(paths.config), f.request(paths.stats)]) as [EthereumPublicCollectionConfig, PublicStats];
+  assert.equal(config.deploymentId, f.deploymentId);
+  assert.equal(scoped.deploymentId, f.deploymentId);
+  assert.equal(f.counts.stats, 2);
+  assert.equal(f.counts.registry, 4);
+
+  const previous = { ...f.context, env: { ...f.env } };
+  f.env.ETHEREUM_111K_DEPLOYMENT_BLOCK = '101';
+  await storefrontStats(f.context);
+  f.env.ETHEREUM_111K_METADATA_BASE_URI = 'https://cdn.mons.shop/111k-sepolia/replacement/';
+  await storefrontStats(f.context);
+  assert.equal(f.counts.stats, 4);
+  await assert.rejects(storefrontStats(previous), { code: 'unavailable', message: 'Storefront statistics cache scope changed.' });
+  assert.equal(f.counts.stats, 4);
+  assert.equal(f.counts.registry, 4);
+});
 
 function installPublicCache(f: ReturnType<typeof fixture>) {
   const cache = new EthereumPublicReadCache();
   f.env.ETHEREUM_PUBLIC_READ_CACHE = {
     getByName: () => ({
+      storefrontStats: async () => assert.fail('Unexpected storefront stats request'),
       stats: async (scope, owner) => ({ ok: true, value: await cache.readEntry(ethereumPublicReadCacheKey(scope, 'stats', owner),
         owner === null ? 2_000 : 1_000, signal => ethereumCollectionStats({ ...f.readContext, signal,
           chainCheck: undefined, relicInterfaceCheck: undefined }, owner)) }),
@@ -294,6 +400,7 @@ test('cached inventory candidates still recheck ownership and merge each callers
   let head = 100;
   let crateOwner = wallet;
   f.env.ETHEREUM_PUBLIC_READ_CACHE = { getByName: () => ({
+    storefrontStats: async () => assert.fail('Unexpected storefront stats request'),
     stats: async () => assert.fail('Inventory does not request stats'),
     ownerIds: async (scope, owner, cursor) => ({ ok: true,
       value: await cache.read(ethereumPublicReadCacheKey(scope, 'owner-ids', owner, cursor), 2_000, async () => {
@@ -603,6 +710,7 @@ function cachedInventoryFixture(chainId = 1) {
     ['c', { ids: ['1', '3'], nextCursor: null }],
   ]);
   f.env.ETHEREUM_PUBLIC_READ_CACHE = { getByName: () => ({
+    storefrontStats: async () => assert.fail('Unexpected storefront stats request'),
     stats: async () => assert.fail('Unexpected stats request'),
     ownerIds: async (_scope, _wallet, cursor) => {
       cursors.push(cursor);

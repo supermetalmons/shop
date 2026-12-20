@@ -5,14 +5,16 @@ import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_RELICS } from '../../../../shared/ethe
 import { dmxSaleCacheName, readDmxSaleConfig, saleConfig } from './dmxSaleState.js';
 import type { DmxSaleChainId, DmxSaleConfig } from '../../../../shared/ethereum/dmxSale.js';
 import { EthereumApiError } from './ethereumError.js';
-import { ethereumProviderApiError, ethereumProviderBudget, withEthereumProvider } from './ethereumProvider.js';
+import { ethereumProviderApiError, ethereumProviderBudget } from './ethereumProvider.js';
 import type { ProviderBudgetClient } from './ethereumProviderBudget.js';
 import { ethereumCollectionStatsFromData, readAlchemyOwnerIds } from './ethereumRead.js';
-import { EthereumPublicReadCache, ethereumPublicReadCacheKey, ethereumPublicReadCacheName,
+import { EthereumPublicReadCache, ethereumPublicReadCacheKey, ethereumPublicReadCacheName, ethereumStorefrontStatsScope,
   type EthereumOwnerIds, type EthereumPublicCacheEvent, type EthereumPublicReadCacheEntry,
   type EthereumPublicReadCacheResult, type EthereumPublicReadCacheScope } from './ethereumPublicReadCache.js';
-import { ethereumAddress, ethereumCallBatch, withEthereumReadProvider, type EthereumCollectionReadContext } from './ethereumRuntime.js';
+import { ethereumAddress, ethereumCallBatch, ethereumConfig, withEthereumReadProvider, type EthereumCollectionReadContext } from './ethereumRuntime.js';
 import { sha256Hex } from './sessionSecrets.js';
+
+type CacheCollection = EthereumPublicReadCacheScope | NonNullable<ReturnType<typeof ethereumStorefrontStatsScope>>;
 
 export class EthereumPublicReadCacheObject extends DurableObject<Env> {
   private readonly cache = new EthereumPublicReadCache(Date.now, event => this.observeCache(event));
@@ -35,12 +37,21 @@ export class EthereumPublicReadCacheObject extends DurableObject<Env> {
     });
   }
 
+  storefrontStats(): Promise<EthereumPublicReadCacheResult<EthereumPublicReadCacheEntry<EthereumStats>>> {
+    return this.result(async () => {
+      const scope = ethereumStorefrontStatsScope(ethereumConfig(this.env));
+      if (!scope || !this.ctx.id.equals(this.env.ETHEREUM_PUBLIC_READ_CACHE.idFromName(scope.name))) {
+        throw new EthereumApiError('unavailable', 'Storefront statistics cache scope changed.');
+      }
+      return this.statsEntry(scope, scope.name, null);
+    });
+  }
+
   stats(scope: EthereumPublicReadCacheScope, owner: string | null): Promise<EthereumPublicReadCacheResult<EthereumPublicReadCacheEntry<EthereumStats>>> {
     return this.result(async () => {
       const wallet = owner === null ? null : ethereumAddress(owner);
       const key = this.key(scope, 'stats', wallet);
-      return this.cache.readEntry(key, wallet === null ? 2_000 : 1_000, signal =>
-        this.read(scope, signal, context => this.readStats(scope, context, wallet)));
+      return this.statsEntry(scope, key, wallet);
     });
   }
 
@@ -61,23 +72,24 @@ export class EthereumPublicReadCacheObject extends DurableObject<Env> {
     return key;
   }
 
-  private read<T>(scope: EthereumPublicReadCacheScope, signal: AbortSignal, read: (context: EthereumCollectionReadContext) => Promise<T>): Promise<T> {
-    const context = this.context(scope, signal);
-    return withEthereumProvider(this.env, scope.chainId, signal, attempt => read({ ...context,
-      signal: attempt.signal, providerAttempt: attempt }), { lane: 'public', budgetClient: context.providerBudgetClient });
+  private statsEntry(scope: CacheCollection, key: string, owner: string | null) {
+    const deploymentKey = 'deploymentId' in scope ? scope.deploymentId : scope.name;
+    return this.cache.readEntry(key, owner === null ? 2_000 : 1_000, signal =>
+      withEthereumReadProvider(this.context(scope, signal), context => this.readStats(deploymentKey, context, owner)));
   }
 
-  private context(scope: EthereumPublicReadCacheScope, signal: AbortSignal): EthereumCollectionReadContext {
+  private context(scope: CacheCollection, signal: AbortSignal): EthereumCollectionReadContext {
     return { env: this.env, nowMs: Date.now(),
-      providerBudgetClient: this.providerBudgetClient ??= ethereumProviderBudget(this.env, scope.chainId),
+      providerBudgetClient: 'deploymentId' in scope
+        ? this.providerBudgetClient ??= ethereumProviderBudget(this.env, scope.chainId) : undefined,
       config: { chainId: scope.chainId, contractAddress: scope.contractAddress.toLowerCase(), enabled: true,
         metadataBaseUri: scope.metadataBaseUri, deploymentBlock: scope.deploymentBlock },
       signal, fetch: (input, init) => fetch(input, init) };
   }
 
-  private async readStats(scope: EthereumPublicReadCacheScope, context: EthereumCollectionReadContext, owner: string | null): Promise<EthereumStats> {
+  private async readStats(deploymentKey: string, context: EthereumCollectionReadContext, owner: string | null): Promise<EthereumStats> {
     const now = Date.now();
-    const key = await sha256Hex(JSON.stringify([scope.chainId, scope.contractAddress.toLowerCase(), scope.deploymentId,
+    const key = await sha256Hex(JSON.stringify([context.config.chainId, context.config.contractAddress, deploymentKey,
       context.providerAttempt?.provider, context.providerAttempt?.url]));
     const checkMaximum = (this.maximumRelicsVerified.get(key) ?? 0) <= now;
     const calls = [encodeCall(ETHEREUM_FUNCTIONS.relicClaimedMask, [], []),

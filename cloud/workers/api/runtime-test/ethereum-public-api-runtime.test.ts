@@ -86,6 +86,7 @@ export default {
   await runtime.listen();
   const calls: Array<{ chainId: number; url: string; method: string; params?: unknown[] }> = [];
   const outboundErrors: string[] = [];
+  let rpcRequests = 0;
   let failProvider = false;
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
@@ -111,6 +112,7 @@ export default {
         pageKey: empty || nextPage ? undefined : 'next-public-page' });
       }
       assert.equal(url.pathname, '/v2/public-runtime-only');
+      rpcRequests++;
       const payload = await request.json() as Json | Json[];
       const respond = (rpc: Json) => {
         calls.push({ chainId: scope.chainId, url: request.url, method: rpc.method, params: rpc.params });
@@ -155,6 +157,23 @@ export default {
     }
   });
   const worker = runtime.getWorker<Env>('ethereum-public-api-runtime');
+  await t.test('anonymous Mons stats share one Sepolia fill before D1 is initialized', async () => {
+    for (const origin of ['https://mons.shop', 'https://www.mons.shop']) {
+      const response = await worker.fetch(`https://api.mons.shop${paths.stats}`, {
+        headers: { Origin: origin, 'CF-Connecting-IP': '192.0.2.240' },
+      });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('Access-Control-Allow-Origin'), origin);
+      assert.equal(response.headers.get('Cache-Control'), 'no-store');
+      const stats = await response.json() as Json;
+      assert.equal(stats.chainId, SCOPES[1].chainId);
+      assert.equal(stats.contractAddress, SCOPES[1].contractAddress);
+      assert.equal(stats.owner, null);
+      assert.equal('deploymentId' in stats, false);
+    }
+    assert.equal(rpcRequests, 2);
+    assert.deepEqual(calls.map(call => call.method), ['eth_chainId', 'eth_call', 'eth_call', 'eth_call']);
+  });
   await worker.applyD1Migrations('OPS_DB');
   await worker.applyD1Migrations('COMMERCE_DB');
   const env = await worker.getEnv();
