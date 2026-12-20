@@ -1,15 +1,21 @@
 import {
   type CSSProperties,
   type DependencyList,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
   type RefObject,
   useLayoutEffect,
   useRef,
   useState,
 } from 'react';
 import { canRestoreFocus } from '../lib/focusTrap';
+import { forgetRejectedTap } from '../lib/mobileInteractionGuards';
 
 interface MintPanelActionsProps {
   formId: string;
+  productId?: string;
+  selectionId?: string | number | null;
   showStripePaymentButton: boolean;
   showMintButton: boolean;
   stripePaymentPending: boolean;
@@ -197,8 +203,39 @@ function tighterActionTextFit(a: ActionTextFit, b: ActionTextFit): ActionTextFit
   return a.scale <= b.scale ? a : b;
 }
 
+function usePurchasePress(quote: DependencyList) {
+  const pressed = useRef<HTMLButtonElement | null>(null);
+  const spaceHeld = useRef(false);
+  useLayoutEffect(() => {
+    pressed.current = null;
+    spaceHeld.current = false;
+  }, quote);
+  return {
+    onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+      if (event.key === ' ' && !event.repeat) spaceHeld.current = true;
+    },
+    onKeyUp(event: KeyboardEvent<HTMLButtonElement>) {
+      if (event.key !== ' ') return;
+      if (!spaceHeld.current) event.preventDefault();
+      spaceHeld.current = false;
+    },
+    onPointerDown({ currentTarget }: PointerEvent<HTMLButtonElement>) {
+      pressed.current = currentTarget.disabled ? null : currentTarget;
+    },
+    onPointerCancel() { pressed.current = null; },
+    onClickCapture(event: MouseEvent<HTMLButtonElement>) {
+      const startedHere = pressed.current === event.currentTarget;
+      pressed.current = null;
+      if (event.detail === 0 || startedHere) return;
+      forgetRejectedTap(event.currentTarget);
+      event.preventDefault();
+      event.stopPropagation();
+    },
+  };
+}
+
 export function MintPanelActions({
-  formId, showStripePaymentButton, showMintButton, stripePaymentPending,
+  formId, productId, selectionId, showStripePaymentButton, showMintButton, stripePaymentPending,
   submitBusy, disabled, stripePaymentDisabled = disabled, walletActionBusy = false, useDiscountMint, showQuantitySlider, quantityLabel,
   revealActionBusy = false, cardQuantityLabel,
   stripePaymentDisplayPriceLabel, totalPriceLabel, totalDiscountPriceLabel, currencyLabel = 'SOL', onStripePayment,
@@ -209,6 +246,11 @@ export function MintPanelActions({
   const submitButtonRef = useRef<HTMLButtonElement | null>(null);
   const focusOnDiscount = useRef(false);
   const submitDisabled = disabled || walletActionBusy;
+  const checkoutPress = usePurchasePress([productId, selectionId, quantityLabel, stripePaymentDisabled, stripePaymentDisplayPriceLabel]);
+  const mintPress = usePurchasePress([
+    productId, selectionId, quantityLabel, submitDisabled, actionLabel, currencyLabel, showPrice, totalPriceLabel,
+    useDiscountMint, useDiscountMint ? totalDiscountPriceLabel : undefined,
+  ]);
   useLayoutEffect(() => {
     if (!focusOnDiscount.current) return;
     if (submitDisabled && showMintButton && showPrice && !submitBusy && !stripePaymentPending) return;
@@ -266,6 +308,7 @@ export function MintPanelActions({
       <div className={ctaStackClassName}>
         {showStripePaymentButton ? (
           <button
+            {...checkoutPress}
             ref={stripePaymentButtonRef}
             type="button"
             className={stripePaymentPending ? 'mint-panel__stripe mint-panel__stripe--busy' : 'mint-panel__stripe'}
@@ -306,6 +349,7 @@ export function MintPanelActions({
         ) : null}
         {showMintButton ? (
           <button
+            {...mintPress}
             ref={submitButtonRef}
             type="submit"
             form={formId}

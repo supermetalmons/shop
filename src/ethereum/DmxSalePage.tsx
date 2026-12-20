@@ -15,10 +15,10 @@ import { dmxSaleControls, dmxSaleOffer, type DmxSaleIntent, type DmxSalePageProp
 const DmxSaleRuntime = lazy(loadDmxSaleRoute);
 const cover = resolveUpcomingDropRouteByPath('/divination_machina_x')!;
 const formId = 'dmx-sale-mint';
-const closeIdlePreview = () => {};
+const inactive = () => {};
 
-function DmxSaleShell(props: DmxSalePageProps) {
-  const { chainId, header, wallet, suspended, blocked, onWalletBusyChange } = props;
+function useDmxSaleShell(props: DmxSalePageProps) {
+  const { chainId, wallet, suspended, blocked, onWalletBusyChange } = props;
   const [selectedQuantity, setQuantity] = useState(1);
   const [purchaseAttention, setPurchaseAttention] = useState(0);
   const [presentation, setPresentation] = useState<DmxSalePresentation | null>(null);
@@ -74,21 +74,17 @@ function DmxSaleShell(props: DmxSalePageProps) {
   const config = presentation?.config ?? props.config;
   const configError = presentation?.configError ?? props.configError ?? false;
   const offer = dmxSaleOffer(chainId, config, configError, selectedQuantity);
-  const { max, showControls, quantity, unitPriceWei, status } = offer;
-  const controls = presentation?.controls ?? dmxSaleControls(offer, wallet);
-  const { mintAction, unitAmountCents } = controls;
+  const { quantity, unitPriceWei } = offer;
+  const saleControls = presentation?.controls ?? dmxSaleControls(offer, wallet);
   const returnParams = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search);
   const awaitingReturn = !presentation && returnParams.get('stripe_checkout') === 'success' &&
     isDmxStripeSessionId(returnParams.get('session_id')?.trim(), chainId);
   const interactionBlocked = blocked || suspended || awaitingReturn || Boolean(pendingIntent);
-  const disabled = interactionBlocked || controls.disabled;
-  const actionDisabled = interactionBlocked || controls.actionDisabled;
-  const checkoutDisabled = interactionBlocked || controls.checkoutDisabled;
-  const showPurchaseAttention = !interactionBlocked && controls.showPurchaseAttention;
-  const label = `${quantity} ${quantity === 1 ? 'card' : 'cards'}`;
+  const controls = interactionBlocked
+    ? { ...saleControls, disabled: true, actionDisabled: true, checkoutDisabled: true, showPurchaseAttention: false }
+    : saleControls;
+  const { mintAction, unitAmountCents, actionDisabled, checkoutDisabled } = controls;
   const selection = presentation?.selection?.quantity === quantity ? presentation.selection : undefined;
-  const discount = selection?.discount;
-  const pendingMints = selection?.pending ?? [];
   const start = (kind: DmxSaleIntent['kind'], opener: HTMLElement | null = null) => {
     if (pending.current || (kind === 'mint' ? actionDisabled : checkoutDisabled)) return;
     setPurchaseAttention(0);
@@ -103,56 +99,80 @@ function DmxSaleShell(props: DmxSalePageProps) {
     }
   };
 
+  return {
+    runtime: { selectedQuantity, pendingIntent, onIntentHandled, onPresentation: setPresentation },
+    panel: {
+      offer, controls, presentation, selection, pendingIntent, suspended: suspended || wallet.status === 'choosing',
+      purchaseAttention, setPurchaseAttention, setQuantity, start,
+    },
+  };
+}
+
+function DmxSaleShell(props: DmxSalePageProps) {
+  const { panel, runtime } = useDmxSaleShell(props);
   return <>
     <div className="drop-page-frame drop-page-frame--active">
-      {header}
-      <MintPanelFrame ariaLabel="Divination Machina X mint" quantity={1} quantityLabel="Divination Machina X"
-        previewContent={<DmxVendingPreview quantity={quantity} reveal={presentation?.vending.reveal ?? null}
-          renderReveal={presentation?.vending.renderReveal} suspended={suspended || wallet.status === 'choosing' || presentation?.recovering}
-          onDismissStart={() => setQuantity(1)} onClose={presentation?.vending.onClose ?? closeIdlePreview}
-          onPreviewClick={showPurchaseAttention ? () => setPurchaseAttention(token => token + 1) : undefined} />}
-        boxMedia={{ imageSrc: cover.previewImageUrl, aspectRatio: cover.previewAspectRatio }}>
-        <MintPanelPurchaseFooter hasControls={showControls}
-          info={<>
-            <MintPanelTitle title={cover.title} />
-            {status ? <div className="mint-panel__remaining">{status}</div>
-              : <MintPanelAvailability remaining={config?.remaining} total={DMX_SALE_MAX_REMAINING} showTotal={false} />}
-          </>}
-          controls={<form id={formId} className={showControls ? 'mint-panel__slider' : 'mint-panel__slider mint-panel__slider--hidden'}
-            onSubmit={event => {
-              event.preventDefault();
-              start('mint', (event.nativeEvent as SubmitEvent).submitter ?? null);
-            }}>
-            {showControls && <MintQuantityControl quantity={quantity} max={max} quantityLabel={label} disabled={disabled || max === 1} onChange={setQuantity} />}
-          </form>}
-          actions={<MintPanelActions formId={formId}
-            showStripePaymentButton={controls.showStripePaymentButton}
-            showMintButton stripePaymentPending={pendingIntent?.kind === 'checkout' || Boolean(presentation?.stripeBusy)}
-            stripePaymentDisabled={checkoutDisabled}
-            attentionToken={showPurchaseAttention ? purchaseAttention : 0}
-            onAttentionEnd={token => setPurchaseAttention(current => current === token ? 0 : current)}
-            submitBusy={Boolean(presentation?.actionPending || presentation?.recovering)}
-            busyLabel={presentation?.recovering ? 'Checking…' : undefined} disabled={actionDisabled} useDiscountMint={Boolean(discount)} showQuantitySlider={false}
-            actionLabel={controls.actionLabel}
-            quantityLabel={label} currencyLabel="ETH" totalPriceLabel={formatEtherAmount(BigInt(unitPriceWei) * BigInt(quantity), 18)}
-            totalDiscountPriceLabel={discount ? formatEtherAmount(BigInt(discount.unitPriceWei) * BigInt(quantity), 18) : ''}
-            showPrice={controls.showPrice}
-            stripePaymentDisplayPriceLabel={new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(unitAmountCents * quantity / 100)}
-            onStripePayment={async () => start('checkout')} />}
-        />
-        {presentation?.confirmPreviousMint && <div className="dmx-mint-review" role="alert">
-          <span title={pendingMints.join('\n')}>An earlier mint could still go through. Check your wallet for {pendingMints.map(hash => hash.slice(0, 8) + '…' + hash.slice(-6)).join(', ')}.</span>
-          <button type="button" disabled={disabled} onClick={presentation.confirmPreviousMint}>I checked my wallet</button>
-        </div>}
-      </MintPanelFrame>
+      {props.header}
+      <DmxMintPanel sale={panel} />
     </div>
     <LazyRoute recoveryBlocked={props.recoveryBlocked}>
-      <DmxSaleRuntime {...props} selectedQuantity={selectedQuantity} pendingIntent={pendingIntent}
-        onIntentHandled={onIntentHandled} onPresentation={setPresentation} />
+      <DmxSaleRuntime {...props} {...runtime} />
     </LazyRoute>
   </>;
 }
 
 export default function DmxSalePage(props: DmxSalePageProps) {
   return <DmxSaleShell key={props.chainId} {...props} />;
+}
+
+export function DmxMintPanel({ sale }: { sale?: ReturnType<typeof useDmxSaleShell>['panel'] }) {
+  const {
+    offer = dmxSaleOffer(1, undefined), controls = dmxSaleControls(offer, { ready: false, status: 'disconnected' }),
+    presentation, selection, pendingIntent, suspended, purchaseAttention = 0,
+    setPurchaseAttention = inactive, setQuantity = inactive, start = inactive,
+  } = sale ?? {};
+  const { max, showControls, quantity, unitPriceWei, status, config } = offer;
+  const { disabled, actionDisabled, checkoutDisabled, showPurchaseAttention, unitAmountCents } = controls;
+  const label = `${quantity} ${quantity === 1 ? 'card' : 'cards'}`;
+  const discount = selection?.discount;
+  const pendingMints = selection?.pending ?? [];
+  return <MintPanelFrame ariaLabel="Divination Machina X mint" quantity={1} quantityLabel="Divination Machina X"
+    previewContent={<DmxVendingPreview quantity={quantity} reveal={presentation?.vending.reveal ?? null}
+      renderReveal={presentation?.vending.renderReveal} suspended={suspended || presentation?.recovering}
+      onDismissStart={() => setQuantity(1)} onClose={presentation?.vending.onClose ?? inactive}
+      onPreviewClick={showPurchaseAttention ? () => setPurchaseAttention(token => token + 1) : undefined} />}
+    boxMedia={{ imageSrc: cover.previewImageUrl, aspectRatio: cover.previewAspectRatio }}>
+    <MintPanelPurchaseFooter hasControls={showControls}
+      info={<>
+        <MintPanelTitle title={cover.title} />
+        {status ? <div className="mint-panel__remaining">{status}</div>
+          : <MintPanelAvailability remaining={config?.remaining} total={DMX_SALE_MAX_REMAINING} showTotal={false} />}
+      </>}
+      controls={<form id={formId} className={showControls ? 'mint-panel__slider' : 'mint-panel__slider mint-panel__slider--hidden'}
+        onSubmit={event => {
+          event.preventDefault();
+          start('mint', (event.nativeEvent as SubmitEvent).submitter ?? null);
+        }}>
+        {showControls && <MintQuantityControl quantity={quantity} max={max} quantityLabel={label} disabled={disabled || max === 1} onChange={setQuantity} />}
+      </form>}
+      actions={<MintPanelActions formId={formId}
+        showStripePaymentButton={controls.showStripePaymentButton}
+        showMintButton stripePaymentPending={pendingIntent?.kind === 'checkout' || Boolean(presentation?.stripeBusy)}
+        stripePaymentDisabled={checkoutDisabled}
+        attentionToken={showPurchaseAttention ? purchaseAttention : 0}
+        onAttentionEnd={token => setPurchaseAttention(current => current === token ? 0 : current)}
+        submitBusy={Boolean(presentation?.actionPending || presentation?.recovering)}
+        busyLabel={presentation?.recovering ? 'Checking…' : undefined} disabled={actionDisabled} useDiscountMint={Boolean(discount)} showQuantitySlider={false}
+        actionLabel={controls.actionLabel}
+        quantityLabel={label} currencyLabel="ETH" totalPriceLabel={formatEtherAmount(BigInt(unitPriceWei) * BigInt(quantity), 18)}
+        totalDiscountPriceLabel={discount ? formatEtherAmount(BigInt(discount.unitPriceWei) * BigInt(quantity), 18) : ''}
+        showPrice={controls.showPrice}
+        stripePaymentDisplayPriceLabel={new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(unitAmountCents * quantity / 100)}
+        onStripePayment={async () => start('checkout')} />}
+    />
+    {presentation?.confirmPreviousMint && <div className="dmx-mint-review" role="alert">
+      <span title={pendingMints.join('\n')}>An earlier mint could still go through. Check your wallet for {pendingMints.map(hash => hash.slice(0, 8) + '…' + hash.slice(-6)).join(', ')}.</span>
+      <button type="button" disabled={disabled} onClick={presentation.confirmPreviousMint}>I checked my wallet</button>
+    </div>}
+  </MintPanelFrame>;
 }

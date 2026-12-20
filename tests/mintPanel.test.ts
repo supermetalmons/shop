@@ -301,6 +301,70 @@ test('quantity changes update the mint label, price, and submitted quantity', as
   assert.deepEqual(minted, [3]);
 });
 
+test('a pointer release requires the same active mint button and quote, while keyboard activation still works', async () => {
+  let mints = 0;
+  const props = panelProps({ onMint: () => { mints++; } });
+  const view = render(createElement(MintPanel, props));
+  const mint = view.getByRole('button', { name: /Mint/ });
+  const click = async () => act(async () => { fireEvent.click(mint, { detail: 1 }); });
+  await click();
+  fireEvent.pointerDown(mint);
+  view.rerender(createElement(MintPanel, { ...props, priceSol: 2 }));
+  await click();
+  fireEvent.pointerDown(mint);
+  fireEvent.pointerCancel(mint);
+  await click();
+  assert.equal(mints, 0);
+  fireEvent.pointerDown(mint);
+  await click();
+  assert.equal(mints, 1);
+  await act(async () => { fireEvent.click(mint, { detail: 0 }); });
+  assert.equal(mints, 2);
+});
+
+test('a price change during Space cancels only that checkout activation', async () => {
+  let payments = 0;
+  const props = stripeOnlyProps({ onStripePaymentClick: () => { payments++; } });
+  const view = render(createElement(MintPanel, props));
+  const checkout = view.getByRole('button', { name: /Checkout/ });
+  const space = { key: ' ', code: 'Space' };
+  const release = () => act(async () => {
+    if (fireEvent.keyUp(checkout, space)) fireEvent.click(checkout, { detail: 0 });
+  });
+  checkout.focus();
+  fireEvent.keyDown(checkout, space);
+  view.rerender(createElement(MintPanel, { ...props, stripePaymentUnitAmountCents: 20_000 }));
+  fireEvent.keyDown(checkout, { ...space, repeat: true });
+  await release();
+  assert.equal(payments, 0);
+  await act(async () => { fireEvent.click(checkout, { detail: 0 }); });
+  assert.equal(payments, 1);
+  fireEvent.keyDown(checkout, space);
+  await release();
+  assert.equal(payments, 2);
+});
+
+for (const action of ['Mint', 'Checkout']) {
+  test(`changing size during a ${action} press requires a fresh click`, async () => {
+    const sizes: Array<string | undefined> = [];
+    const submit = (_quantity: number, size?: string) => { sizes.push(size); };
+    const view = render(createElement(MintPanel, sizedPanelProps({
+      onMint: submit, stripePaymentVisible: true, stripePaymentUnitAmountCents: 21_900, onStripePaymentClick: submit,
+    })));
+    fireEvent.click(view.getByRole('radio', { name: 'L' }));
+    const button = view.getByRole('button', { name: new RegExp(action) });
+    fireEvent.pointerDown(button);
+    fireEvent.click(view.getByRole('radio', { name: 'XL' }), { detail: 0 });
+    fireEvent.pointerUp(button);
+    await act(async () => { fireEvent.click(button, { detail: 1 }); });
+    assert.deepEqual(sizes, []);
+    fireEvent.pointerDown(button);
+    fireEvent.pointerUp(button);
+    await act(async () => { fireEvent.click(button, { detail: 1 }); });
+    assert.deepEqual(sizes, ['XL']);
+  });
+}
+
 test('shared mint actions preserve exact ETH price text and currency in discount announcements', () => {
   const props: Parameters<typeof MintPanelActions>[0] = {
     formId: 'ethereum-mint',

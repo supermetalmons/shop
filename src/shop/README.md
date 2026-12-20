@@ -2,9 +2,13 @@
 
 `App.tsx` composes the shop and coordinates modal priority and shared wallet/owner resets.
 
-`useAppRoute` resolves browser navigation once. `RoutedShop` starts loading `ShopLayout` and `ShopRoute` in parallel. The layout owns the fixed header, scroll restoration and catalog. Keep tile previews in the route and media configuration so the catalog can load without reveal code. `App` adds the account controls to the fixed header and mounts inventory and recovery when `ShopRoute` loads. Each product frame keeps its own header spacer.
+`ShopLayout` owns the fixed header, catalog and scroll restoration. Production builds render the header and home catalog into the HTML template in `scripts/shared/storefrontStartup.ts`. React hydrates them in place. Each catalog click saves the scroll position on the new product history entry, including clicks before hydration.
 
-Ordinary visits can open a product while the shop loads. On a Stripe return, the layout waits for the matching checkout handler to read the URL before enabling navigation. Reload keeps the return intact until that point. `useStripeCheckoutPath` also detects returns restored with Back or Forward on the same path. Run `npm run test:shop:history` to exercise these paths in Chromium.
+`RoutedShop` loads wallet and commerce code alongside guest validation. Public drops preload their image and show the mint panel in an inert wrapper. `ShopLayout` cancels touches that began on the preview before they can activate the live controls. Changing the product, selection, quantity or price during a pointer or Space press requires a fresh press.
+
+`NfcPage` keeps the artwork mounted while claim links load `TarotClaimRuntime` and validate the scan. Artwork-only links skip that download. When the active scan exists only in memory, a failed module download retries once in place and automatic reloads stay blocked.
+
+Stripe returns keep navigation unavailable until the matching checkout handler reads the URL. Run `npm run test:shop:history` to check startup, panel appearance, scroll restoration and checkout returns in Chromium.
 
 DMX keeps one order cache per network, buyer and session list. A successful return cancels older reads and starts a fresh lookup. Confirmed deliveries remain available while provisional cards wait for that lookup. Guest validation can finish after navigation, so marker updates notify the currently mounted page in the same tab.
 

@@ -11,6 +11,11 @@ export function useHomePageScrollRestoration(currentPath: string): () => void {
     restoreHomeOnNextNavigationRef.current = true;
   }, []);
 
+  useLayoutEffect(() => {
+    const scroll = window.history.state?.catalogScroll;
+    if (scroll?.href === window.location.href) homeScrollYRef.current = scroll.y;
+  }, []);
+
   useEffect(() => {
     if (currentPath !== '/') return;
 

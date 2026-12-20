@@ -21,6 +21,7 @@ const config = {
         'src/static-render/clearCards.tsx!',
         'scripts/mi-note-video/harness.tsx',
         'scripts/check-worker-types.mjs',
+        'scripts/shared/storefrontStartup.ts',
         'scripts/validate-api-bundle.ts',
         'scripts/mi-note-video/*.mjs',
         'scripts/mi-note-video/tests/*.{test.ts,test.mjs}',

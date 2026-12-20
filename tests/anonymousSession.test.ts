@@ -87,6 +87,32 @@ test('anonymous session marks local renewals without marking external changes or
   }
 });
 
+test('a warmed guest follows cross-tab changes before subscription and after unmount', async () => {
+  const key = anonymousSessionTestHooks.storageKey;
+  const original = { subject: SUBJECT, refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000 };
+  const replacement = { ...original, subject: 'anon:223e4567-e89b-42d3-a456-426614174000' };
+  let calls = 0;
+  globalThis.fetch = async () => Response.json(++calls === 1 ? original : replacement);
+  await ensureAnonymousSession();
+  const newValue = JSON.stringify(replacement);
+  window.localStorage.setItem(key, newValue);
+  window.dispatchEvent(new StorageEvent('storage', { key, newValue }));
+  assert.deepEqual(currentAnonymousSession(), replacement);
+  const seen: Array<string | null> = [];
+  const unsubscribe = subscribeAnonymousSession(subject => seen.push(subject));
+  try {
+    await Promise.all([ensureAnonymousSession(), ensureAnonymousSession()]);
+    assert.equal(calls, 2);
+    assert.deepEqual(seen, [replacement.subject]);
+  } finally {
+    unsubscribe();
+  }
+  window.localStorage.removeItem(key);
+  window.dispatchEvent(new StorageEvent('storage', { key, newValue: null }));
+  assert.equal(currentAnonymousSession(), null);
+  assert.deepEqual(seen, [replacement.subject]);
+});
+
 test('anonymous session validates cached metadata against the HttpOnly cookie', async () => {
   const originalNow = Date.now;
   Date.now = () => NOW_MS;
@@ -132,6 +158,8 @@ test('anonymous session remains usable when metadata storage is unavailable', as
   });
   try {
     assert.equal((await ensureAnonymousSession(true)).subject, SUBJECT);
+    globalThis.fetch = async () => { throw new Error('Unexpected second session request'); };
+    assert.equal((await ensureAnonymousSession()).subject, SUBJECT);
     assert.equal(currentAnonymousSession(nowMs)?.subject, SUBJECT);
   } finally {
     if (originalStorage) Object.defineProperty(dom.window, 'localStorage', originalStorage);

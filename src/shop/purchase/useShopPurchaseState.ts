@@ -3,8 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import type { Connection } from '@solana/web3.js';
 import type { FrontendDeploymentConfig } from '../../config/deployment';
 import { shouldFetchMintProgress, useMintProgress } from '../../hooks/useMintProgress';
-import { getDropPackStatus, packStatusDisplayLabelsForDropId, supportsFrontendPackStatus } from '../../api/shop';
-import { deriveMintSelectionAvailabilityFromConfig } from '../../lib/boxMinter';
+import { getDropPackStatus } from '../../api/shop';
+import { initialMintStats } from '../../lib/mintSelection';
 import { applyOptimisticStripeCheckoutMintProgress, type StripeCheckoutMintProgress } from '../../lib/stripeCheckoutMarkers';
 import { DISCOUNT_USED_STORAGE_PREFIX, discountUsedScope, discountUsedVersion } from '../persistedState';
 import type { MintStats } from '../../types';
@@ -12,9 +12,10 @@ import type { MintStats } from '../../types';
 type PurchaseStateOptions = {
   routeDrop: FrontendDeploymentConfig | null;
   routeConnection: Connection | null;
+  packStatusDropId: string | null;
 };
 
-export function useShopPurchaseState({ routeDrop, routeConnection }: PurchaseStateOptions) {
+export function useShopPurchaseState({ routeDrop, routeConnection, packStatusDropId }: PurchaseStateOptions) {
   const activeDiscountVersion = useMemo(
     () => (routeDrop ? discountUsedVersion(routeDrop) : 'none'),
     [routeDrop],
@@ -25,8 +26,6 @@ export function useShopPurchaseState({ routeDrop, routeConnection }: PurchaseSta
   );
   const shouldFetchMintStats = shouldFetchMintProgress(routeDrop);
   const { data: mintStats, refetch: refetchStats } = useMintProgress(routeConnection, routeDrop, shouldFetchMintStats);
-  const packStatusDropId = routeDrop?.dropId && supportsFrontendPackStatus(routeDrop.dropId) ? routeDrop.dropId : null;
-  const packStatusDisplayLabels = packStatusDisplayLabelsForDropId(packStatusDropId || undefined);
   const { data: packStatusBreakdown } = useQuery({
     queryKey: ['drop-pack-status', packStatusDropId || 'none'],
     enabled: Boolean(packStatusDropId),
@@ -41,7 +40,7 @@ export function useShopPurchaseState({ routeDrop, routeConnection }: PurchaseSta
     activeDiscountVersion, activeDiscountScope, activeDiscountAllowance,
     shouldFetchMintStats, mintStats, refetchStats,
     mintStatsReady: Boolean(routeDrop?.forceSoldOut || mintStats),
-    packStatusDropId, packStatusDisplayLabels, packStatusBreakdown,
+    packStatusBreakdown,
   };
 }
 
@@ -54,55 +53,12 @@ export function useEffectiveMintStats({
   mintStats: MintStats | undefined;
   stripeCheckoutOptimisticMintProgress: StripeCheckoutMintProgress | null;
 }) {
-  const fallbackMintSelectionAvailability = useMemo(
-    () => deriveMintSelectionAvailabilityFromConfig(routeDrop?.mintSelection),
-    [routeDrop?.mintSelection],
-  );
-  const soldOutMintSelectionAvailability = useMemo(
-    () =>
-      fallbackMintSelectionAvailability
-        ? Object.fromEntries(Object.keys(fallbackMintSelectionAvailability).map((key) => [key, 0]))
-        : undefined,
-    [fallbackMintSelectionAvailability],
-  );
-  const forcedSoldOutStats = useMemo(
-    () => {
-      if (!routeDrop) return undefined;
-      return {
-        minted: routeDrop.maxSupply,
-        total: routeDrop.maxSupply,
-        remaining: 0,
-        maxPerTx: routeDrop.maxPerTx,
-        ...(soldOutMintSelectionAvailability ? { mintSelectionAvailability: soldOutMintSelectionAvailability } : {}),
-      };
-    },
-    [routeDrop, soldOutMintSelectionAvailability],
-  );
-  const activeMintStatsFallback = useMemo(
-    () => {
-      if (!routeDrop) return undefined;
-      return {
-        minted: 0,
-        total: routeDrop.maxSupply,
-        remaining: routeDrop.maxSupply,
-        maxPerTx: routeDrop.maxPerTx,
-        ...(fallbackMintSelectionAvailability ? { mintSelectionAvailability: fallbackMintSelectionAvailability } : {}),
-      };
-    },
-    [routeDrop, fallbackMintSelectionAvailability],
-  );
-  const baseEffectiveMintStats = routeDrop
-    ? routeDrop.forceSoldOut
-      ? forcedSoldOutStats
-      : mintStats || activeMintStatsFallback
-    : undefined;
-  const effectiveMintStats =
-    routeDrop?.dropId === stripeCheckoutOptimisticMintProgress?.dropId
-      ? applyOptimisticStripeCheckoutMintProgress(
-        baseEffectiveMintStats,
-        stripeCheckoutOptimisticMintProgress,
-      )
-      : baseEffectiveMintStats;
+  const stats = useMemo(() => {
+    if (!routeDrop) return undefined;
+    return routeDrop.forceSoldOut || !mintStats ? initialMintStats(routeDrop) : mintStats;
+  }, [routeDrop, mintStats]);
 
-  return effectiveMintStats;
+  return routeDrop?.dropId === stripeCheckoutOptimisticMintProgress?.dropId
+    ? applyOptimisticStripeCheckoutMintProgress(stats, stripeCheckoutOptimisticMintProgress)
+    : stats;
 }

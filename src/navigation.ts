@@ -18,12 +18,22 @@ export function withoutNfcScan(state: History['state']) {
   return rest;
 }
 
-export const navigate = (pathname: string, options?: { replace?: boolean }): void => {
+type CatalogScroll = { href: string; y: number };
+
+function nextHistoryState(catalogScroll?: CatalogScroll) {
+  const current = withoutNfcScan(window.history.state);
+  if (catalogScroll) return { ...current, catalogScroll };
+  if (!current?.catalogScroll) return current;
+  const { catalogScroll: _previous, ...rest } = current;
+  return rest;
+}
+
+export const navigate = (pathname: string, options?: { replace?: boolean; catalogScroll?: CatalogScroll }): void => {
   const targetPath = normalizePathname(pathname.startsWith('/') ? pathname : `/${pathname}`);
   if (getNormalizedPathname() === targetPath) return;
 
   const url = buildUrl(targetPath);
-  const state = withoutNfcScan(window.history.state);
+  const state = nextHistoryState(options?.catalogScroll);
   if (options?.replace) {
     window.history.replaceState(state, '', url);
   } else {

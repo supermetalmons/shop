@@ -1022,6 +1022,7 @@ for (const accepted of [true, false]) test(`a conflicting rescan revalidates bef
   const service = mock.method(tarotApi, 'status', (_request: TarotRequest) => first.promise);
   window.history.replaceState(null, '', `/nfc${search().replace(code, candidate)}`);
   render(createElement(RoutedCard, { value: wallet() }));
+  await waitFor(() => assert.equal(service.mock.callCount(), 1));
   assert.equal(service.mock.calls[0].arguments[0].code, candidate);
   window.localStorage.setItem(primary, newer);
   service.mock.mockImplementation(() => second.promise);
@@ -1149,6 +1150,7 @@ test('the header and large artwork appear before validation and remain mounted w
   assert.ok(within(header).getByRole('button', { name: 'Shop header' }));
   const artwork = assertArtworkPage(view).getByRole('img');
   assert.equal(artwork.getAttribute('src'), 'https://cdn.lil.org/nft/dmx/clean/777.webp');
+  await waitFor(() => assert.ok(finish));
   await act(async () => finish(status(777, true)));
   assert.equal(view.getByRole('banner'), header);
   assert.equal(assertArtworkPage(view).getByRole('img'), artwork);
@@ -1328,7 +1330,7 @@ for (const blocker of ['headerWalletOpen', 'walletModalVisible'] as const) {
     const header = view.getByRole('banner');
     const control = view.getByRole('button', { name: 'Shop header' });
     control.focus();
-    assert.equal(service.mock.callCount(), 1);
+    await waitFor(() => assert.equal(service.mock.callCount(), 1));
     await act(async () => validation.resolve(status()));
     assert.equal(assertArtworkPage(view).getByRole('img'), image);
     assert.equal(view.getByRole('banner'), header);
@@ -1369,7 +1371,7 @@ test('changing credentials for the same card resets validation without accepting
   assert.equal(service.mock.callCount(), 0);
   view.rerender(page(search(), value));
   assert.equal(assertArtworkPage(view).getByRole('img').getAttribute('src'), artworkSrc);
-  assert.equal(service.mock.callCount(), 1);
+  await waitFor(() => assert.equal(service.mock.callCount(), 1));
   await act(async () => view.rerender(page(search().replace(code, '00000000-0000-4000-8000-000000000002'), value)));
   assert.equal(firstSignal?.aborted, true);
   await act(async () => first.resolve(status()));
@@ -2638,6 +2640,7 @@ test('route changes discard stale validation results', async () => {
   mock.method(tarotApi, 'status', async (input: TarotRequest) => input.tokenId === 1
     ? new Promise<TarotStatus>(resolve => { finish = resolve; }) : status(777, true));
   const view = render(page(search()));
+  await waitFor(() => assert.ok(finish));
   view.rerender(page(search(777)));
   await waitFor(() => assert.ok(view.queryByRole('main', { name: 'Tarot card' })));
   await act(async () => finish(status(1, false)));

@@ -1,5 +1,6 @@
 import { Buffer } from 'buffer';
 import React from 'react';
+import { flushSync } from 'react-dom';
 import ReactDOM from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useAppRoute } from './hooks/useAppRoute';
@@ -13,10 +14,12 @@ import type { ResolvedAppRoute } from './routes';
 import { BackgroundBlurProvider } from './components/BackgroundBlurLayer';
 import { LazyRoute } from './components/LazyRoute';
 import { routeLoader } from './lib/routeLoading';
-import { dmxSaleChainForRoute, loadDmxSaleRoute, loadEthereum111kPage } from './shop/productPages';
+import { ensureAnonymousSession } from './lib/anonymousSession';
+import { readStaffWalletSession } from './lib/staffWalletSession';
+import ShopLayout from './shop/ui/ShopLayout';
+import { dmxSaleChainForRoute, loadDmxSaleRoute, loadEthereum111kPage, loadTarotClaim } from './shop/productPages';
 import './styles.css';
 
-const loadShopLayout = routeLoader(() => import('./shop/ui/ShopLayout'));
 const loadShopRoute = routeLoader(() => import('./ShopRoute'));
 const DrifRoute = React.lazy(routeLoader(() => import('./DrifRoute')));
 const PasskeyWalletPage = React.lazy(routeLoader(() => import('./passkeys/WalletPage')));
@@ -28,7 +31,8 @@ const WarehouseDevApp = import.meta.env?.DEV ? React.lazy(() => import('./ethere
 
 function RoutedApp() {
   const route = useAppRoute();
-  const loadProduct = route.ethereumDropId === '111k_devnet' ? loadEthereum111kPage
+  const loadProduct = route.nfcLink?.kind === 'tarot' ? loadTarotClaim
+    : route.ethereumDropId === '111k_devnet' ? loadEthereum111kPage
     : dmxSaleChainForRoute(route) !== null ? loadDmxSaleRoute : null;
   React.useEffect(() => {
     void loadProduct?.().catch(() => {});
@@ -47,15 +51,14 @@ type RoutedContentProps = {
 };
 
 function RoutedShop({ route }: RoutedContentProps) {
-  const [layout, setLayout] = React.useState<Awaited<ReturnType<typeof loadShopLayout>>>();
   const [shop, setShop] = React.useState<Awaited<ReturnType<typeof loadShopRoute>>>();
   const [error, setError] = React.useState<Error>();
   React.useEffect(() => {
-    void loadShopLayout().then(setLayout, setError);
     void loadShopRoute().then(setShop, setError);
+    if (!readStaffWalletSession()) void ensureAnonymousSession().catch(() => {});
   }, []);
   if (error) throw error;
-  return layout ? <layout.default route={route} ShopRoute={shop?.default} /> : null;
+  return <ShopLayout route={route} ShopRoute={shop?.default} />;
 }
 
 function RoutedContent({ route }: RoutedContentProps) {
@@ -106,7 +109,8 @@ runBrowserBootstrap(canonicalProductionUrl(window.location.href), {
   },
   mount: () => {
     const queryClient = new QueryClient();
-    ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
+    const root = document.getElementById('root')!;
+    const app = (
       <React.StrictMode>
         <QueryClientProvider client={queryClient}>
           <BackgroundBlurProvider>
@@ -116,7 +120,13 @@ runBrowserBootstrap(canonicalProductionUrl(window.location.href), {
                 ? <React.Suspense fallback={null}><WarehouseDevApp /></React.Suspense> : <RoutedApp />}
           </BackgroundBlurProvider>
         </QueryClientProvider>
-      </React.StrictMode>,
+      </React.StrictMode>
     );
+    root.dispatchEvent(new window.Event('mons:mount'));
+    if (root.hasAttribute('data-catalog')) {
+      flushSync(() => ReactDOM.hydrateRoot(root, app));
+    } else {
+      ReactDOM.createRoot(root).render(app);
+    }
   },
 });

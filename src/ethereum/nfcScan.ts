@@ -126,6 +126,16 @@ export function readScannedCode(browser: ScanWindow, tokenId: number, testnet: b
   return candidate ?? readSavedNfcCode(browser, tokenId, testnet);
 }
 
+export function hasUnsavedNfcScan(browser: ScanWindow): boolean {
+  const codes = browser.nfcUnsavedCodes;
+  if (!codes?.size || normalizePathname(browser.location.pathname) !== '/nfc') return false;
+  const link = resolveNfcLink(browser.location.search, (id, testnet) => readScannedCode(browser, id, testnet));
+  if (link.kind !== 'tarot') return false;
+  const { tokenId, testnet, code } = link.request;
+  const key = storageKey(tokenId, testnet);
+  return sessionCode(codes.get(key) ?? null)?.code === code || codes.get(`${key}:${browser.history.state?.nfcScan}`) === code;
+}
+
 export function settleNfcScan(browser: ScanWindow, request: TarotRequest, accepted: boolean): void {
   const entry = browser.history.state?.nfcScan;
   const key = storageKey(request.tokenId, request.testnet);

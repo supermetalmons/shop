@@ -3,6 +3,7 @@ import { registerHooks } from 'node:module';
 import test, { after, afterEach, type TestContext } from 'node:test';
 import { createElement, lazy, useLayoutEffect } from 'react';
 import type { Connection, VersionedTransaction } from '@solana/web3.js';
+import { captureNfcScan } from '../src/ethereum/nfcScan.ts';
 import { routeLoader } from '../src/lib/routeLoading.ts';
 import { ethereumOperation } from '../src/ethereum/wallet.ts';
 import { useShopActionContinuation } from '../src/shop/account/useShopActionContinuation.ts';
@@ -65,6 +66,36 @@ function mount(route: 'solana' | 'product') {
   const view = render(createElement(Parent, { route }));
   return { view, completion, navigate: (route: 'solana' | 'product') => view.rerender(createElement(Parent, { route })) };
 }
+
+test('a memory-only scan retries once on reconnect and prevents a reload until navigation', async t => {
+  clock(t);
+  const browser: Parameters<typeof captureNfcScan>[0] = window;
+  t.after(() => {
+    delete browser.nfcUnsavedCodes;
+    window.history.replaceState(null, '', '/');
+  });
+  window.history.replaceState(null, '', `/nfc?tokenId=1&code=${crypto.randomUUID()}`);
+  const blocked = t.mock.method(dom.window.Storage.prototype, 'setItem', () => { throw new DOMException('Full', 'QuotaExceededError'); });
+  captureNfcScan(browser);
+  blocked.mock.restore();
+  const load = t.mock.fn(async () => { throw new TypeError('Chunk unavailable'); });
+  const Failed = lazy(routeLoader(load));
+  const page = () => createElement(LazyRoute, { children: createElement(Failed) });
+  Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false });
+  let view!: ReturnType<typeof render>;
+  await act(async () => { view = render(page()); });
+  assert.equal(load.mock.callCount(), 1);
+  Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
+  await act(async () => { window.dispatchEvent(new window.Event('online')); });
+  assert.equal(load.mock.callCount(), 2);
+  await act(async () => { t.mock.timers.tick(60_000); });
+  assert.equal(bridge.reloads, 0);
+  assert.equal(window.sessionStorage.getItem('mons.shop.route-reload-at'), null);
+  window.history.replaceState(null, '', '/nfc?tokenId=2');
+  view.rerender(page());
+  await act(async () => { t.mock.timers.tick(1_000); });
+  assert.equal(bridge.reloads, 1);
+});
 
 test('product recovery waits for a running mutation retained across a route change', async t => {
   clock(t);

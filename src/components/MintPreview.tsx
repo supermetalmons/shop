@@ -472,7 +472,7 @@ export function MintPreview({ boxMedia, dropId, quantity, quantityLabel, renderP
               />
             </div>
           ) : mintBoxImageSrc || renderPreviewPrimary ? (
-            <div key={idx} className="mint-panel__box mint-panel__box-stack">
+            <div key={idx} className={`mint-panel__box mint-panel__box-stack${boxMedia?.videoPosterSrc ? ' mint-panel__box--media' : ''}`}>
               <MediaWithFallback
                 key={previewPrimaryKey}
                 imageSources={mintBoxImageSrc ? [mintBoxImageSrc] : []}

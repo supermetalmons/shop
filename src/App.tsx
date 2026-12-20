@@ -503,7 +503,7 @@ function App({ route, suspended = false, headerActionsHost }: AppProps) {
           {!isNfcPage && headerSpacer}
           {isNfcPage ? (
             <NfcPage key={route.nfcLink!.key} link={route.nfcLink!} header={headerSpacer} wallet={ethereumWallet}
-              suspended={suspended} headerWalletOpen={walletControl.open} onModalOpenChange={onEthereumModalOpenChange} />
+              recoveryBlocked={routeRecoveryBlocked} suspended={suspended} headerWalletOpen={walletControl.open} onModalOpenChange={onEthereumModalOpenChange} />
           ) : (
             <ShopPurchaseSection
               {...drop}

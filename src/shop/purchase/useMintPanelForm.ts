@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { MintStats } from '../../types';
 import type { MintSelectionConfig } from '../../config/deployment';
 import { useAsyncSubmit } from '../../hooks/useAsyncSubmit';
-import { deriveMintSelectionAvailabilityFromConfig } from '../../lib/boxMinter';
+import { deriveMintSelectionAvailabilityFromConfig } from '../../lib/mintSelection';
 import { dropAssetCount } from '../../../shared/dropLabels.ts';
 
 export interface MintPanelFormOptions {

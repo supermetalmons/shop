@@ -10,3 +10,5 @@ export function dmxSaleChainForRoute(route: ResolvedAppRoute) {
 export const loadDmxSaleRoute = routeLoader(() => import('../ethereum/DmxSaleRuntime'));
 
 export const loadEthereum111kPage = routeLoader(() => import('../ethereum/Ethereum111kPage'));
+
+export const loadTarotClaim = routeLoader(() => import('../components/TarotClaimRuntime'));

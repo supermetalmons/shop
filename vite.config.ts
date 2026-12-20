@@ -2,6 +2,7 @@ import { defineConfig, loadEnv, type Plugin, type UserConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
+import { tsImport } from 'tsx/esm/api';
 import { discountProofAssets } from './scripts/shared/discountProofAssets.ts';
 import { privateFilePatterns } from './scripts/shared/viteFileAccess.ts';
 import { normalizeMonsApiOrigin } from './src/lib/monsApiOrigin.ts';
@@ -100,6 +101,15 @@ export function createViteConfig(
       redirectDependencyPublicRpcFallbacks(settings.apiOrigin),
       react(),
       inlineNfcScan(),
+      {
+        name: 'storefront-startup',
+        apply: 'build',
+        async transformIndexHtml(html, context) {
+          const { storefrontStartup } = await tsImport('./scripts/shared/storefrontStartup.ts', import.meta.url) as
+            typeof import('./scripts/shared/storefrontStartup.ts');
+          return storefrontStartup(html, context);
+        },
+      },
       buildTimeMeta(settings.buildDatetime),
       discountProofAssets(),
     ],

@@ -1,10 +1,12 @@
 import { Component, Suspense, useLayoutEffect, type ReactNode } from 'react';
+import { hasUnsavedNfcScan } from '../ethereum/nfcScan';
 import { RouteLoadError, scheduleRouteReload } from '../lib/routeLoading';
 
 function RouteRecovery({ blocked }: { blocked: boolean }) {
+  const preserveScan = hasUnsavedNfcScan(window);
   useLayoutEffect(() => {
-    if (!blocked) return scheduleRouteReload();
-  }, [blocked]);
+    if (!blocked && !preserveScan) return scheduleRouteReload();
+  }, [blocked, preserveScan]);
   return null;
 }
 

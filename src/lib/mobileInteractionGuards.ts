@@ -96,6 +96,12 @@ let installed = false;
 let lastTouchStartTime: number | null = null;
 let lastTouchStartTarget: EventTarget | null = null;
 
+export function forgetRejectedTap(target: EventTarget) {
+  if (lastTouchStartTarget !== target) return;
+  lastTouchStartTarget = null;
+  lastTouchStartTime = null;
+}
+
 function mobileTouchGuardTarget(target: EventTarget | null | undefined): EventTarget | null {
   if (!(target instanceof Element)) return target ?? null;
   return target.closest('a[href], button, [role="button"], summary') ?? target;

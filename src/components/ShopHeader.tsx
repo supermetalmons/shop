@@ -29,10 +29,12 @@ export function ShopHeaderXLink({ interactive }: { interactive: boolean }) {
 
 function ShopHeaderBrand({
   interactive,
+  inert,
   onNavigateHome,
   scrollHomeToTop,
 }: {
   interactive: boolean;
+  inert?: boolean;
   onNavigateHome?: () => void;
   scrollHomeToTop: boolean;
 }) {
@@ -56,6 +58,7 @@ function ShopHeaderBrand({
       <a
         href="/"
         className="brand__home-link"
+        inert={inert}
         aria-label={interactive ? 'Go to mons.shop home' : undefined}
         draggable={false}
         tabIndex={interactive ? undefined : -1}
@@ -73,8 +76,9 @@ function ShopHeaderBrand({
   );
 }
 
-function HeaderContent({
-  interactive,
+export function ShopHeaderBar({
+  interactive = true,
+  homeLinkDisabled,
   onNavigateHome,
   renderRight,
   scrollHomeToTop = false,
@@ -82,7 +86,7 @@ function HeaderContent({
   hidden = false,
   showXLink = Boolean(renderRight),
   actionsRef,
-}: ShopHeaderProps & { interactive: boolean; actionsRef?: React.Ref<HTMLDivElement> }) {
+}: ShopHeaderProps & { interactive?: boolean; homeLinkDisabled?: boolean; actionsRef?: React.Ref<HTMLDivElement> }) {
   const xLink = showXLink ? <ShopHeaderXLink interactive={interactive} /> : null;
   const right = renderRight ? renderRight({ interactive, xLink }) : xLink;
   const headerClassName = `top--shop${variant === 'drif' ? ' top--drif' : ''}${showXLink ? ' top--with-x' : ''}`;
@@ -94,28 +98,22 @@ function HeaderContent({
       hidden={hidden}
     >
       {interactive && <div className="top__backdrop" aria-hidden="true" />}
-      <ShopHeaderBrand interactive={interactive} onNavigateHome={onNavigateHome} scrollHomeToTop={scrollHomeToTop} />
+      <ShopHeaderBrand interactive={interactive} inert={homeLinkDisabled} onNavigateHome={onNavigateHome} scrollHomeToTop={scrollHomeToTop} />
       {actionsRef || right ? <div className="top__right" ref={actionsRef}>{actionsRef ? null : right}</div> : null}
     </header>
   );
 }
 
-export function ShopHeaderBar(props: ShopHeaderProps & { actionsRef?: React.Ref<HTMLDivElement> }) {
-  return (
-    <BackgroundLayerPortal placement="leading">
-      <HeaderContent {...props} interactive />
-    </BackgroundLayerPortal>
-  );
-}
-
 export function ShopHeaderSpacer(props: ShopHeaderProps) {
-  return <HeaderContent {...props} interactive={false} />;
+  return <ShopHeaderBar {...props} interactive={false} />;
 }
 
 export function ShopHeader(props: ShopHeaderProps) {
   return (
     <>
-      <ShopHeaderBar {...props} />
+      <BackgroundLayerPortal placement="leading">
+        <ShopHeaderBar {...props} />
+      </BackgroundLayerPortal>
       <ShopHeaderSpacer {...props} />
     </>
   );

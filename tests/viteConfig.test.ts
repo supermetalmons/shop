@@ -33,21 +33,42 @@ test('production storefront builds', async t => {
   const time = new Date(2026, 0, 5, 12, 34, 56, 999).getTime();
   const first = await buildStorefront(t, time);
 
-  await t.test('the homepage can render its catalog without the wallet or reveal runtime', () => {
+  await t.test('the catalog and public mint previews render independently of wallet and reveal code', () => {
     const { chunks } = first;
     const byName = new Map(chunks.map(chunk => [chunk.fileName, chunk]));
-    const catalog = new Set(chunks.filter(chunk => chunk.isEntry || chunk.facadeModuleId?.endsWith('/shop/ui/ShopLayout.tsx')));
-    for (const chunk of catalog) {
-      for (const name of chunk.imports) {
-        const imported = byName.get(name);
-        if (imported) catalog.add(imported);
+    function graph(entry?: string) {
+      const imports = new Set(chunks.filter(chunk => chunk.isEntry || (entry && chunk.facadeModuleId?.endsWith(entry))));
+      for (const chunk of imports) {
+        for (const name of chunk.imports) {
+          const imported = byName.get(name);
+          if (imported) imports.add(imported);
+        }
       }
+      const modules = [...imports].flatMap(chunk => chunk.moduleIds);
+      const bytes = [...imports].reduce((sum, chunk) => sum + gzipSync(chunk.code).length, 0);
+      return { modules, bytes };
     }
-    const modules = [...catalog].flatMap(chunk => chunk.moduleIds);
-    assert.ok(modules.some(id => id.endsWith('/components/DropsPanel.tsx')));
-    assert.deepEqual(modules.filter(id => id.includes('/@solana/') || id.endsWith('/App.tsx') || id.endsWith('/lib/dropContent.ts')), []);
-    const bytes = [...catalog].reduce((sum, chunk) => sum + gzipSync(chunk.code).length, 0);
-    assert.ok(bytes < 150_000, `Homepage requires ${bytes} bytes of gzipped JavaScript`);
+    const catalog = graph();
+    assert.ok(catalog.modules.some(id => id.endsWith('/components/DropsPanel.tsx')));
+    assert.ok(!catalog.modules.some(id => id.endsWith('/lib/dropContent.ts')));
+    assert.ok(catalog.bytes < 150_000, `Catalog requires ${catalog.bytes} bytes of gzipped JavaScript`);
+    const preview = graph('/shop/ui/PendingMintPanel.tsx');
+    assert.ok(preview.modules.some(id => id.endsWith('/components/MintPanel.tsx')));
+    assert.deepEqual(preview.modules.filter(id => id.includes('/@solana/') || id.endsWith('/App.tsx') ||
+      id.endsWith('/lib/shopApi.ts') || id.includes('/three/')), []);
+    assert.ok(preview.bytes < 200_000, `Preview requires ${preview.bytes} bytes of gzipped JavaScript`);
+    const shop = graph('/src/ShopRoute.tsx');
+    assert.ok(shop.modules.some(id => id.endsWith('/wallet/WalletContext.tsx')));
+    assert.ok(shop.modules.some(id => id.endsWith('/hooks/useStripeCheckoutRecovery.ts')));
+    assert.ok(shop.modules.some(id => id.endsWith('/components/NfcTarotCard.tsx')));
+    assert.deepEqual(shop.modules.filter(id => id.includes('/three/') || id.endsWith('/useTarotClaim.ts') ||
+      /\/(?:TarotClaimRuntime|MiNotePackViewer|ClearCardThreeViewer)\.tsx$/.test(id)), []);
+    assert.ok(shop.bytes < 470_000, `Shop startup requires ${shop.bytes} bytes of gzipped JavaScript`);
+    for (const overlay of ['ShopRevealLayer', 'PonchoRevealOverlay', 'MiNotePackRevealOverlay', 'ClearCardRevealOverlay']) {
+      const module = `/${overlay}.tsx`;
+      assert.ok(shop.modules.some(id => id.endsWith(module)), `${overlay} must open without another import`);
+      assert.ok(!preview.modules.some(id => id.endsWith(module)));
+    }
   });
 
   await t.test('changing only the build time updates the HTML label and preserves every JS chunk', async t => {

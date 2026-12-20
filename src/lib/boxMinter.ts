@@ -1,3 +1,4 @@
+import { isSizeMintSelection, mapMintSelectionAvailability } from './mintSelection.ts';
 import {
   ComputeBudgetProgram,
   Connection,
@@ -159,18 +160,6 @@ function maxMintsPerTx(cfg: BoxMinterConfigAccount, dropConfig: Pick<FrontendDep
   const configured = Number(dropConfig.maxPerTx);
   const limit = Number.isInteger(configured) && configured >= 1 ? configured : 1;
   return Math.min(cfg.maxPerTx || 0, limit, MAX_SAFE_MINTS_PER_TX);
-}
-
-function isSizeMintSelection(selection: MintSelectionConfig | undefined): selection is MintSelectionConfig {
-  return selection?.kind === 'size' && Array.isArray(selection.options) && selection.options.length === MINT_VARIANT_OPTION_COUNT;
-}
-
-function mapMintSelectionAvailability(
-  selection: MintSelectionConfig | undefined,
-  resolveRemaining: (option: MintSelectionConfig['options'][number], index: number) => number,
-): Record<string, number> | undefined {
-  if (!isSizeMintSelection(selection)) return undefined;
-  return Object.fromEntries(selection.options.map((option, index) => [option.key, resolveRemaining(option, index)]));
 }
 
 function assertStandardMintConfig(cfg: BoxMinterConfigAccount): void {
@@ -382,12 +371,6 @@ function resolveMintSelectionAvailability(
     const nextId = cfg.mintVariantNextIds[index];
     return nextId > onchainEnd ? 0 : Math.max(0, onchainEnd - Math.max(nextId, onchainStart) + 1);
   });
-}
-
-export function deriveMintSelectionAvailabilityFromConfig(
-  selection: MintSelectionConfig | undefined,
-): Record<string, number> | undefined {
-  return mapMintSelectionAvailability(selection, (option) => Math.max(0, option.endId - option.startId + 1));
 }
 
 function resolveMintVariantIndex(

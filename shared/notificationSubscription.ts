@@ -1,11 +1,9 @@
-import { z } from 'zod';
+import { regexes } from 'zod/v4/core';
 import { normalizeDropFamily } from './deploymentCore.ts';
 import type {
   SubscribeToNotificationsRequest,
   SubscribeToNotificationsResponse,
 } from './contracts.ts';
-
-const NOTIFICATION_EMAIL_RECIPIENT_SCHEMA = z.string().email().max(254);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -18,7 +16,7 @@ function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): 
 export function validateNotificationEmailRecipient(rawEmail: unknown): string | null {
   if (typeof rawEmail !== 'string') return null;
   const email = rawEmail.trim();
-  if (!email || !NOTIFICATION_EMAIL_RECIPIENT_SCHEMA.safeParse(email).success) return null;
+  if (email.length > 254 || !regexes.email.test(email)) return null;
   return email;
 }
 

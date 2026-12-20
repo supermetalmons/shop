@@ -1,3 +1,5 @@
+import { hasUnsavedNfcScan } from '../ethereum/nfcScan';
+
 export class RouteLoadError extends Error {
   constructor(cause: unknown) {
     super('The page module could not load.', { cause });
@@ -6,7 +8,11 @@ export class RouteLoadError extends Error {
 
 export function routeLoader<T>(load: () => Promise<T>) {
   let pending: Promise<T> | undefined;
-  return () => pending ??= Promise.resolve().then(load).catch(cause => { throw new RouteLoadError(cause); });
+  return () => pending ??= Promise.resolve().then(load).catch(async cause => {
+    if (typeof window === 'undefined' || !hasUnsavedNfcScan(window)) throw cause;
+    if (!window.navigator.onLine) await new Promise(resolve => window.addEventListener('online', resolve, { once: true }));
+    return load();
+  }).catch(cause => { throw new RouteLoadError(cause); });
 }
 
 const reloadKey = 'mons.shop.route-reload-at';

@@ -501,6 +501,8 @@ function PurchaseMintPanel({
           </form>}
           actions={<MintPanelActions
             formId={formId}
+            productId={dropId}
+            selectionId={selectedSize}
             showStripePaymentButton={form.showStripePaymentButton}
             showMintButton={form.showSolanaMintButton}
             stripePaymentPending={form.stripePaymentPending}

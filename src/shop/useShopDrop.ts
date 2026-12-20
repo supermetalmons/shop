@@ -6,20 +6,12 @@ import {
 } from 'react';
 import { isDirectDeliveryItemsPerBox } from '../../shared/shipping.ts';
 import {
-  classifyStripeCheckoutKind,
-  stripeCheckoutModeForDrop
-} from '../../shared/stripeCheckoutCore.ts';
-import {
   getFrontendDrop,
   isDropFamily,
   listFrontendDrops,
   type FrontendDeploymentConfig
 } from '../config/deployment';
-import {
-  mintPanelPreviewAspectRatio,
-  mintPanelPreviewImage,
-  resolveDropContent
-} from '../lib/dropContent';
+import { resolveDropContent } from '../lib/dropContent';
 import {
   dropAssetLabel,
   dropAssetReference,
@@ -29,7 +21,7 @@ import {
 } from '../../shared/dropLabels.ts';
 import { createShopConnection } from '../lib/shopRpc';
 import type { ResolvedAppRoute } from '../routes';
-import { cardNft2PackVideoSourcesForBrowser, createCardNft2PackInventoryPreviewVideo, formatStripeUsdAmountCents, resolveMintPreviewMedia, stripeCheckoutUnitAmountCentsForDrop } from './purchase/media';
+import { cardNft2PackVideoSourcesForBrowser, createCardNft2PackInventoryPreviewVideo, purchaseDisplay } from './purchase/media';
 
 export function useShopDrop({
   shopPath: normalizedCurrentPath,
@@ -42,8 +34,6 @@ export function useShopDrop({
     () => createCardNft2PackInventoryPreviewVideo(cardNft2PackVideoSources),
     [cardNft2PackVideoSources],
   );
-
-  const routeStripeOnly = routeDrop?.salesMode === 'stripe_receipt_only';
 
   const allDrops = useMemo(() => listFrontendDrops(), []);
 
@@ -148,33 +138,12 @@ export function useShopDrop({
     () => (routeDrop ? getDropConnection(routeDrop.dropId) : null),
     [getDropConnection, routeDrop],
   );
-  const mintPreviewMedia = routeDrop
-    ? resolveMintPreviewMedia(
-      {
-        imageSrc: mintPanelPreviewImage(routeDrop.dropId),
-        aspectRatio: mintPanelPreviewAspectRatio(routeDrop.dropId),
-      },
-      isDropFamily(routeDrop, 'card_nft_2'),
-      cardNft2PackVideoSources,
-    )
-    : { aspectRatio: 1 };
-  const routeStripePaymentMode = stripeCheckoutModeForDrop(routeDrop);
-  const routeStripePaymentUnitAmountCents = stripeCheckoutUnitAmountCentsForDrop(routeDrop, routeStripePaymentMode);
-  const routeStripePaymentPriceLabel =
-    routeStripePaymentUnitAmountCents == null
-      ? undefined
-      : formatStripeUsdAmountCents(routeStripePaymentUnitAmountCents);
-  const routeStripeCheckoutKind = classifyStripeCheckoutKind(routeDrop);
-  const routeStripePaymentVisible = Boolean(
-    routeDrop && routeStripePaymentMode && routeStripePaymentUnitAmountCents != null && routeStripeCheckoutKind,
-  );
-  const upcomingMintPreviewMedia = resolveMintPreviewMedia(
-    {
-      imageSrc: upcomingDropRoute?.previewImageUrl,
-      aspectRatio: upcomingDropRoute?.previewAspectRatio || 1,
-    },
-    upcomingDropRoute?.dropFamily === 'card_nft_2',
-    cardNft2PackVideoSources,
-  );
-  return { routeDrop, routeStripeOnly, upcomingDropRoute, allDrops, adminMenuDevnetDrops, dropById, requireRouteDrop, getDropConfig, requireKnownDropConfig, getDropConnection, getDropContent, boxLabelForDropId, figureLabelForDropId, boxReferenceForDropId, figureReferenceForDropId, openActionLabelForDropId, openActionProgressForDropId, openGerundForDropId, canOpenBoxesForDropId, routeConnection, cardNft2PackVideoSources, cardNft2PackInventoryPreviewVideo, normalizedCurrentPath, mintPreviewMedia, routeStripePaymentMode, routeStripePaymentUnitAmountCents, routeStripePaymentPriceLabel, routeStripeCheckoutKind, routeStripePaymentVisible, upcomingMintPreviewMedia };
+  const display = useMemo(() => purchaseDisplay(routeDrop, upcomingDropRoute, cardNft2PackVideoSources),
+    [routeDrop, upcomingDropRoute, cardNft2PackVideoSources]);
+  return {
+    ...display, allDrops, adminMenuDevnetDrops, dropById, requireRouteDrop, getDropConfig, requireKnownDropConfig,
+    getDropConnection, getDropContent, boxLabelForDropId, figureLabelForDropId, boxReferenceForDropId, figureReferenceForDropId,
+    openActionLabelForDropId, openActionProgressForDropId, openGerundForDropId, canOpenBoxesForDropId, routeConnection,
+    cardNft2PackVideoSources, cardNft2PackInventoryPreviewVideo, normalizedCurrentPath,
+  };
 }

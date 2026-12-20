@@ -112,6 +112,8 @@ export function EthereumMintPanel({
       </form>}
       actions={<MintPanelActions
         formId={formId}
+        productId={kind}
+        selectionId={relic ? selectedRelicId : null}
         showStripePaymentButton={false}
         showMintButton
         stripePaymentPending={false}

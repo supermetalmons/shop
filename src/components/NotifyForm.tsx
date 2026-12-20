@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useId, useRef, useState } from 'react';
-import { z } from 'zod';
+import { validateNotificationEmailRecipient } from '../../shared/notificationSubscription';
 import { useAsyncSubmit } from '../hooks/useAsyncSubmit';
 import { subscribeToNotifications } from '../lib/notificationSubscriptions';
 import type { SubscribeToNotificationsRequest } from '../types';
@@ -9,12 +9,6 @@ interface NotifyFormProps {
   onSuccess: () => void;
   onCancel: () => void;
   dropFamily?: SubscribeToNotificationsRequest['dropFamily'];
-}
-
-const NOTIFICATION_EMAIL_SCHEMA = z.string().email().max(254);
-
-function isValidEmail(email: string): boolean {
-  return NOTIFICATION_EMAIL_SCHEMA.safeParse(email).success;
 }
 
 export function NotifyForm({ onSuccess, onCancel, dropFamily }: NotifyFormProps) {
@@ -36,7 +30,7 @@ export function NotifyForm({ onSuccess, onCancel, dropFamily }: NotifyFormProps)
     const normalizedEmail = email.trim();
     setEmail(normalizedEmail);
 
-    if (!isValidEmail(normalizedEmail)) {
+    if (!validateNotificationEmailRecipient(normalizedEmail)) {
       setError('Enter a valid email address.');
       return;
     }

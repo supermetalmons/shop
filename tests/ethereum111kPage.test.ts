@@ -828,6 +828,25 @@ for (const [label, result, canClaim] of [
   }
 });
 
+test('switching relics during a Claim press requires a fresh click', async t => {
+  const view = await delayedMintPage(t);
+  fireEvent.click(view.getByRole('radio', { name: 'Relic' }));
+  fireEvent.click(view.getByRole('radio', { name: 'Relic #2' }));
+  const claim = view.getByRole('button', { name: 'Claim' }) as HTMLButtonElement;
+  fireEvent.pointerDown(claim);
+  fireEvent.click(view.getByRole('radio', { name: 'Relic #3' }), { detail: 0 });
+  fireEvent.pointerUp(claim);
+  fireEvent.click(claim, { detail: 1 });
+  assert.equal(claim.disabled, false);
+  fireEvent.pointerDown(claim);
+  fireEvent.pointerUp(claim);
+  fireEvent.click(claim, { detail: 1 });
+  assert.equal(claim.disabled, true);
+  await act(async () => { view.configuration.resolve(config); view.availability.resolve(stats()); });
+  await waitFor(() => assert.equal(view.transactions.length, 1));
+  assert.equal(view.transactions[0].data, encodeCall(ETHEREUM_FUNCTIONS.claimRelic, ['uint256'], [3]));
+});
+
 test('an early relic selection and Claim survive the first configuration response', async t => {
   const availability = deferred<EthereumRelicStatus>();
   t.mock.method(ethereumApi, 'relics', async () => availability.promise);

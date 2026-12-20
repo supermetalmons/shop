@@ -1,13 +1,11 @@
-import { PublicKey } from '@solana/web3.js';
+import type { PublicKey } from '@solana/web3.js';
 import { DropsPanel } from '../../components/DropsPanel';
-import { MintPanel, type MintPanelBoxMedia } from '../../components/MintPanel';
+import { MintPanel } from '../../components/MintPanel';
 import { MiNotePackShowcasePreview } from '../../components/MiNotePackShowcasePreview';
 import type { PrimaryMediaControls } from '../../components/MediaWithFallback';
-import {
-  isDropFamily,
-  type FrontendDeploymentConfig
-} from '../../config/deployment';
-import type { UpcomingDropRouteConfig } from '../../lib/dropConfig';
+import { isDropFamily } from '../../config/deployment';
+import { initialMintStats } from '../../lib/mintSelection';
+import type { purchaseDisplay } from '../purchase/media';
 import type { MintStats } from '../../types';
 import type { useShopPurchaseActions } from '../purchase/useShopPurchaseActions';
 import type { useShopPurchaseState } from '../purchase/useShopPurchaseState';
@@ -16,7 +14,7 @@ function renderMiNotePackShowcase(media: PrimaryMediaControls) {
   return <MiNotePackShowcasePreview media={media} />;
 }
 
-type ShopPurchaseSectionProps = Pick<ReturnType<typeof useShopPurchaseActions>,
+type PurchaseControls = Pick<ReturnType<typeof useShopPurchaseActions>,
   'minting'
   | 'discountMinting'
   | 'stripePaymentLoading'
@@ -28,16 +26,9 @@ type ShopPurchaseSectionProps = Pick<ReturnType<typeof useShopPurchaseActions>,
   | 'handleStripePayment'
 > & Pick<ReturnType<typeof useShopPurchaseState>,
   'mintStatsReady'
-  | 'packStatusDropId'
   | 'packStatusBreakdown'
-  | 'packStatusDisplayLabels'
 > & {
-  routeDrop: FrontendDeploymentConfig | null;
-  upcomingDropRoute: UpcomingDropRouteConfig | null;
-  upcomingMintPreviewMedia: MintPanelBoxMedia;
-  mintPreviewMedia: MintPanelBoxMedia;
   effectiveMintStats: MintStats | undefined;
-  routeStripeOnly: boolean | undefined;
   connectedWallet: string | undefined;
   publicKey: PublicKey | null;
   walletBusy: boolean;
@@ -47,44 +38,20 @@ type ShopPurchaseSectionProps = Pick<ReturnType<typeof useShopPurchaseActions>,
   revealActionBusy?: boolean;
   showToast: (message: string) => void;
   handleOpenNotify: () => void;
-  routeStripePaymentVisible: boolean;
-  routeStripePaymentPriceLabel: string | undefined;
-  routeStripePaymentUnitAmountCents: number | null;
 };
-export function ShopPurchaseSection({
-  minting,
-  discountMinting,
-  stripePaymentLoading,
-  successfulMintToken,
-  discountAvailable,
-  discountChecking,
-  discountMaxQuantity,
-  handleMint,
-  handleDiscountMint,
-  handleStripePayment,
-  mintStatsReady,
-  packStatusDropId,
-  packStatusBreakdown,
-  packStatusDisplayLabels,
-  routeDrop,
-  upcomingDropRoute,
-  upcomingMintPreviewMedia,
-  mintPreviewMedia,
-  effectiveMintStats,
-  routeStripeOnly,
-  connectedWallet,
-  publicKey,
-  walletBusy,
-  walletActionBusy = false,
-  actionsBlocked = false,
-  revealActionBusy = false,
-  showToast,
-  handleOpenNotify,
-  routeStripePaymentVisible,
-  routeStripePaymentPriceLabel,
-  routeStripePaymentUnitAmountCents,
-}: ShopPurchaseSectionProps) {
-  const showMiNotePackShowcase = upcomingDropRoute?.dropFamily === 'mi_note_cards' || isDropFamily(routeDrop || undefined, 'mi_note_cards');
+
+type ShopPurchaseSectionProps = ReturnType<typeof purchaseDisplay> & (PurchaseControls | { pending: true });
+
+const inactive = () => {};
+
+export function ShopPurchaseSection(props: ShopPurchaseSectionProps) {
+  const {
+    routeDrop, upcomingDropRoute, upcomingMintPreviewMedia, mintPreviewMedia, routeStripeOnly,
+    packStatusDropId, packStatusDisplayLabels,
+    routeStripePaymentVisible, routeStripePaymentUnitAmountCents,
+  } = props;
+  const controls = 'pending' in props ? undefined : props;
+  const showMiNotePackShowcase = controls && (upcomingDropRoute?.dropFamily === 'mi_note_cards' || isDropFamily(routeDrop || undefined, 'mi_note_cards'));
   return (!routeDrop && upcomingDropRoute ? (
     <MintPanel
       mode="announcement"
@@ -98,7 +65,7 @@ export function ShopPurchaseSection({
         statusText: upcomingDropRoute.statusText || 'Soon',
         ...(upcomingDropRoute.externalAction ?? {
           buttonText: 'Notify Me',
-          onClick: handleOpenNotify,
+          onClick: controls?.handleOpenNotify ?? inactive,
         }),
       }}
     />
@@ -107,15 +74,15 @@ export function ShopPurchaseSection({
   ) : (
     <MintPanel
       mode="purchase"
-      stats={effectiveMintStats}
-      statsReady={mintStatsReady}
-      onMint={handleMint}
-      walletActionBusy={walletActionBusy}
-      actionsBlocked={actionsBlocked}
-      revealActionBusy={revealActionBusy}
+      stats={controls ? controls.effectiveMintStats : initialMintStats(routeDrop)}
+      statsReady={controls?.mintStatsReady ?? Boolean(routeDrop.forceSoldOut)}
+      onMint={controls?.handleMint ?? inactive}
+      walletActionBusy={controls?.walletActionBusy}
+      actionsBlocked={controls?.actionsBlocked}
+      revealActionBusy={controls?.revealActionBusy}
       solanaMintVisible={!routeStripeOnly}
-      busy={minting}
-      onError={showToast}
+      busy={controls?.minting ?? false}
+      onError={controls?.showToast}
       title={routeDrop.displayName || routeDrop.collectionName}
       boxMedia={mintPreviewMedia}
       renderPreviewPrimary={showMiNotePackShowcase ? renderMiNotePackShowcase : undefined}
@@ -127,21 +94,20 @@ export function ShopPurchaseSection({
       discountPriceSol={routeDrop.discountPriceSol}
       maxSupply={routeDrop.maxSupply}
       maxPerTx={routeDrop.maxPerTx}
-      discountAvailable={!routeStripeOnly && discountAvailable}
-      discountChecking={discountChecking}
-      discountMaxQuantity={!routeStripeOnly && connectedWallet && publicKey ? discountMaxQuantity : undefined}
-      onDiscountMint={routeStripeOnly ? undefined : handleDiscountMint}
-      discountBusy={discountMinting || minting || walletBusy}
-      onStripePaymentClick={handleStripePayment}
+      discountAvailable={!routeStripeOnly && controls?.discountAvailable}
+      discountChecking={controls?.discountChecking}
+      discountMaxQuantity={!routeStripeOnly && controls?.connectedWallet && controls.publicKey ? controls.discountMaxQuantity : undefined}
+      onDiscountMint={routeStripeOnly ? undefined : controls?.handleDiscountMint}
+      discountBusy={controls && (controls.discountMinting || controls.minting || controls.walletBusy)}
+      onStripePaymentClick={controls?.handleStripePayment ?? inactive}
       stripePaymentVisible={routeStripePaymentVisible}
-      stripePaymentBusy={stripePaymentLoading}
-      stripePaymentPriceLabel={routeStripePaymentPriceLabel}
+      stripePaymentBusy={controls?.stripePaymentLoading}
       stripePaymentUnitAmountCents={routeStripePaymentUnitAmountCents ?? undefined}
       mintSelection={routeDrop.mintSelection}
-      successfulMintToken={successfulMintToken}
-      onNotifyNextDrops={handleOpenNotify}
+      successfulMintToken={controls?.successfulMintToken}
+      onNotifyNextDrops={controls?.handleOpenNotify ?? inactive}
       showPackStatusInfo={Boolean(packStatusDropId)}
-      packStatusBreakdown={packStatusBreakdown ?? undefined}
+      packStatusBreakdown={controls?.packStatusBreakdown ?? undefined}
       packStatusDisplayLabels={packStatusDisplayLabels ?? undefined}
     />
   ));

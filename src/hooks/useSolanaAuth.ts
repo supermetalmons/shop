@@ -577,32 +577,36 @@ export function useSolanaAuthWithRuntime(
     [beginDeliveryRecoveryScheduleUpdate, refreshProfileState, runtime],
   );
 
-  useEffect(() => runtime.subscribeAuthSubject((nextSubject, reason) => {
-    const previousSubject = authSubjectRef.current;
-    const activeSignIn = signInAttemptRef.current;
-    const invalidatesSession = authSubjectChangeInvalidatesSession({
-      previousSubject,
-      nextSubject,
-      signInActive: Boolean(activeSignIn),
-      activeSignInSubject: activeSignIn?.uid ?? null,
+  useEffect(() => {
+    const unsubscribe = runtime.subscribeAuthSubject((nextSubject, reason) => {
+      const previousSubject = authSubjectRef.current;
+      const activeSignIn = signInAttemptRef.current;
+      const invalidatesSession = authSubjectChangeInvalidatesSession({
+        previousSubject,
+        nextSubject,
+        signInActive: Boolean(activeSignIn),
+        activeSignInSubject: activeSignIn?.uid ?? null,
+      });
+      authSubjectRef.current = nextSubject;
+      if (previousSubject !== nextSubject) {
+        clearMismatchSignOutTimer();
+        mismatchSignOutRef.current = null;
+      }
+      if (!invalidatesSession) return;
+      const reset = sessionResetRef.current;
+      const internalReset = reset?.status === 'pending' && (nextSubject === null || nextSubject === reset.anonymousSubject);
+      const internalBootstrap = authBootstrapInFlightRef.current > 0 &&
+        previousSubject === null && nextSubject !== null;
+      if (!internalReset && !internalBootstrap && reason !== 'credential-expired' && reason !== 'session-renewed') invalidateIntentContext();
+      contextGenerationRef.current += 1;
+      invalidateProfileRefresh();
+      deactivateOwner(false);
+      setError(null);
+      setAuthUserRevision((revision) => revision + 1);
     });
-    authSubjectRef.current = nextSubject;
-    if (previousSubject !== nextSubject) {
-      clearMismatchSignOutTimer();
-      mismatchSignOutRef.current = null;
-    }
-    if (!invalidatesSession) return;
-    const reset = sessionResetRef.current;
-    const internalReset = reset?.status === 'pending' && (nextSubject === null || nextSubject === reset.anonymousSubject);
-    const internalBootstrap = authBootstrapInFlightRef.current > 0 &&
-      previousSubject === null && nextSubject !== null;
-    if (!internalReset && !internalBootstrap && reason !== 'credential-expired' && reason !== 'session-renewed') invalidateIntentContext();
-    contextGenerationRef.current += 1;
-    invalidateProfileRefresh();
-    deactivateOwner(false);
-    setError(null);
-    setAuthUserRevision((revision) => revision + 1);
-  }), [clearMismatchSignOutTimer, deactivateOwner, invalidateIntentContext, invalidateProfileRefresh, runtime]);
+    authSubjectRef.current = runtime.currentAuthSubject();
+    return unsubscribe;
+  }, [clearMismatchSignOutTimer, deactivateOwner, invalidateIntentContext, invalidateProfileRefresh, runtime]);
 
   useLayoutEffect(() => {
     const currentAuthSubject = authSubjectRef.current;

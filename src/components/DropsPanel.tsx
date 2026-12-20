@@ -157,7 +157,8 @@ function handleDropPanelClick(evt: MouseEvent<HTMLAnchorElement>) {
   }
 
   evt.preventDefault();
-  navigate(evt.currentTarget.pathname);
+  const { pathname, href } = evt.currentTarget;
+  navigate(pathname, { catalogScroll: { href, y: window.scrollY } });
 }
 
 function MiNoteCardsTile() {
@@ -231,7 +232,7 @@ function DropPanelTile({ item }: { item: DropPanelItem }) {
                     width={dimensions?.width}
                     height={dimensions?.height}
                     draggable={false}
-                    decoding="sync"
+                    decoding="async"
                     onDragStart={(evt) => evt.preventDefault()}
                   />
                 </span>
@@ -250,6 +251,7 @@ function DropPanelTile({ item }: { item: DropPanelItem }) {
               width={item.imageDimensions.width}
               height={item.imageDimensions.height}
               draggable={false}
+              loading={item.key === 'divination_machina_x' ? 'eager' : 'lazy'}
               decoding="async"
               onDragStart={(evt) => evt.preventDefault()}
             />

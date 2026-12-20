@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { JSDOM } from 'jsdom';
-import { captureNfcScan, readSavedNfcCode, readScannedCode, settleNfcScan } from '../src/ethereum/nfcScan.ts';
+import { captureNfcScan, hasUnsavedNfcScan, readSavedNfcCode, readScannedCode, settleNfcScan } from '../src/ethereum/nfcScan.ts';
 import { resolveNfcLink } from '../src/ethereum/tarotLink.ts';
 import { resolveAppRoute, walletVisibleShopRoute } from '../src/routes.ts';
 import { MAINNET_ADMIN_SHIPPER_WALLET_ADDRESSES } from '../shared/fulfillmentAccess.ts';
@@ -107,6 +107,7 @@ test('a first mainnet scan survives local quota failures through network-scoped 
   });
   captureNfcScan(value);
   assert.equal(local.getItem(mainnetKey), null);
+  assert.equal(hasUnsavedNfcScan(value), false);
   assert.equal(readScannedCode(value, 1, false), code);
   assert.equal(readScannedCode(value, 1, true), null);
   const saved = snapshot(value);
@@ -130,6 +131,17 @@ test('in-memory scan fallback keeps the two networks separate when both stores a
   assert.equal(readScannedCode(value, 1, false), codes[0]);
   assert.equal(readScannedCode(value, 1, true), codes[1]);
   assert.equal(value.nfcUnsavedCodes?.size, 2);
+  assert.equal(hasUnsavedNfcScan(value), true);
+});
+
+test('only the active history entry protects an unsaved conflicting rescan', t => {
+  const value = browser(t, `https://mons.shop/nfc?tokenId=1&code=${crypto.randomUUID()}`);
+  value.localStorage.setItem(mainnetKey, crypto.randomUUID());
+  t.mock.method(Object.getPrototypeOf(value.localStorage), 'setItem', () => { throw new DOMException('Full', 'QuotaExceededError'); });
+  captureNfcScan(value);
+  assert.equal(hasUnsavedNfcScan(value), true);
+  value.history.replaceState(null, '');
+  assert.equal(hasUnsavedNfcScan(value), false);
 });
 
 test('mainnet rescans promote or roll back only their own network credentials', t => {

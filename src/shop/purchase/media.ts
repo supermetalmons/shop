@@ -1,12 +1,14 @@
+import type { UpcomingDropRouteConfig } from '../../lib/dropConfig';
+import { mintPanelPreviewAspectRatio, mintPanelPreviewImage } from '../../lib/dropContent';
+import { dropAssetLabel } from '../../../shared/dropLabels';
+import { isPackStatusSupportedDropId, normalizePackStatusAmount } from '../../../shared/packStatus';
 import {
+  classifyStripeCheckoutKind, stripeCheckoutModeForDrop,
   STRIPE_TEST_UNIT_AMOUNT_CENTS_DEFAULT,
   resolveStripeCheckoutUnitAmountCents,
-  type StripeCheckoutMode as StripePaymentMode
 } from '../../../shared/stripeCheckoutCore';
-import { type MintPanelBoxMedia } from '../../components/MintPanel';
-import {
-  type FrontendDeploymentConfig
-} from '../../config/deployment';
+import type { MintPanelBoxMedia } from '../../components/MintPanel';
+import { isDropFamily, type FrontendDeploymentConfig } from '../../config/deployment';
 import {
   CARD_NFT_2_PACK_COMPACT_VIDEO_SCALE,
   CARD_NFT_2_PACK_VIDEO_ASPECT_RATIO,
@@ -15,35 +17,9 @@ import {
   CARD_NFT_2_PACK_VIDEO_SOURCES,
   CARD_NFT_2_PACK_WEBM_FIRST_VIDEO_SOURCES,
 } from '../../lib/cardNft2Packs';
-import {
-  InventoryPreviewVideo,
-  PreviewVideoSource
-} from '../../types';
+import type { InventoryPreviewVideo, PreviewVideoSource } from '../../types';
 
 export type CardNft2PackVideoSources = readonly PreviewVideoSource[];
-
-export function stripeCheckoutUnitAmountCentsForDrop(
-  drop: FrontendDeploymentConfig | null | undefined,
-  mode: StripePaymentMode | null,
-): number | null {
-  if (!drop || !mode) return null;
-  return resolveStripeCheckoutUnitAmountCents({
-    mode,
-    testConfiguredUnitAmountCents:
-      import.meta.env.STRIPE_TEST_UNIT_AMOUNT_CENTS ?? import.meta.env.VITE_STRIPE_TEST_UNIT_AMOUNT_CENTS,
-    testFallbackUnitAmountCents: STRIPE_TEST_UNIT_AMOUNT_CENTS_DEFAULT,
-    liveConfiguredUnitAmountCents: drop.stripeLiveUnitAmountCents,
-  });
-}
-
-export function formatStripeUsdAmountCents(amountCents: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(amountCents / 100);
-}
 
 export function cardNft2PackVideoSourcesForBrowser(): CardNft2PackVideoSources {
   if (typeof document === 'undefined') return CARD_NFT_2_PACK_VIDEO_SOURCES;
@@ -60,7 +36,7 @@ export function createCardNft2PackInventoryPreviewVideo(sources: CardNft2PackVid
   };
 }
 
-export function resolveMintPreviewMedia(
+function resolveMintPreviewMedia(
   media: MintPanelBoxMedia,
   usesCardNft2Video: boolean,
   cardNft2PackVideoSources: CardNft2PackVideoSources,
@@ -75,5 +51,51 @@ export function resolveMintPreviewMedia(
     mediaScale: CARD_NFT_2_PACK_VIDEO_SCALE,
     compactMediaScale: CARD_NFT_2_PACK_COMPACT_VIDEO_SCALE,
     aspectRatio: CARD_NFT_2_PACK_VIDEO_ASPECT_RATIO,
+  };
+}
+
+export function purchaseDisplay(
+  routeDrop: FrontendDeploymentConfig | null,
+  upcomingDropRoute: UpcomingDropRouteConfig | null,
+  cardNft2PackVideoSources: CardNft2PackVideoSources,
+) {
+  const showPackStatus = routeDrop?.solanaCluster === 'mainnet-beta' &&
+    isPackStatusSupportedDropId(routeDrop.dropId) && normalizePackStatusAmount(routeDrop.itemsPerBox) > 0;
+  const packStatusDisplayLabels = showPackStatus ? {
+    itemColumnLabel: dropAssetLabel(routeDrop, 'figure', 2, { capitalize: true }),
+    ariaLabel: `${dropAssetLabel(routeDrop, 'figure', 1, { capitalize: true })} status`,
+  } : null;
+  const routeStripeOnly = routeDrop?.salesMode === 'stripe_receipt_only';
+  const mintPreviewMedia = routeDrop
+    ? resolveMintPreviewMedia(
+      {
+        imageSrc: mintPanelPreviewImage(routeDrop.dropId),
+        aspectRatio: mintPanelPreviewAspectRatio(routeDrop.dropId),
+      },
+      isDropFamily(routeDrop, 'card_nft_2'),
+      cardNft2PackVideoSources,
+    )
+    : { aspectRatio: 1 };
+  const mode = stripeCheckoutModeForDrop(routeDrop);
+  const routeStripePaymentUnitAmountCents = routeDrop && mode ? resolveStripeCheckoutUnitAmountCents({
+    mode,
+    testConfiguredUnitAmountCents:
+      import.meta.env?.STRIPE_TEST_UNIT_AMOUNT_CENTS ?? import.meta.env?.VITE_STRIPE_TEST_UNIT_AMOUNT_CENTS,
+    testFallbackUnitAmountCents: STRIPE_TEST_UNIT_AMOUNT_CENTS_DEFAULT,
+    liveConfiguredUnitAmountCents: routeDrop.stripeLiveUnitAmountCents,
+  }) : null;
+  const routeStripePaymentVisible = routeStripePaymentUnitAmountCents != null && Boolean(classifyStripeCheckoutKind(routeDrop));
+  const upcomingMintPreviewMedia = resolveMintPreviewMedia(
+    {
+      imageSrc: upcomingDropRoute?.previewImageUrl,
+      aspectRatio: upcomingDropRoute?.previewAspectRatio || 1,
+    },
+    upcomingDropRoute?.dropFamily === 'card_nft_2',
+    cardNft2PackVideoSources,
+  );
+  return {
+    routeDrop, upcomingDropRoute, routeStripeOnly, mintPreviewMedia, upcomingMintPreviewMedia,
+    packStatusDropId: showPackStatus ? routeDrop.dropId : null, packStatusDisplayLabels,
+    routeStripePaymentUnitAmountCents, routeStripePaymentVisible,
   };
 }

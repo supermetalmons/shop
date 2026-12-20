@@ -234,6 +234,23 @@ test('the auth subject observes identities created after render', async () => {
   assert.equal(result.current.authSubject, 'auth-replacement');
 });
 
+for (const initialSubject of [null, 'auth-a']) {
+  test(`a guest resolved between render and subscription corrects a ${initialSubject ? 'stale' : 'missing'} subject with one profile request`, async () => {
+    const harness = new RuntimeHarness();
+    harness.uid = initialSubject;
+    const profile = deferred<GetProfileStateResponse>();
+    harness.loadImpl = () => profile.promise;
+    const { result } = renderHook(() => {
+      useLayoutEffect(() => harness.emitAuthSubject('auth-b', 'session-renewed'), []);
+      return useSolanaAuthWithRuntime(walletState(null), harness.runtime);
+    });
+    assert.equal(result.current.authSubject, 'auth-b');
+    await act(async () => profile.resolve(emptyState()));
+    assert.equal(result.current.sessionResolution, 'settled');
+    assert.equal(harness.loadCalls, 1);
+  });
+}
+
 test('a connected-wallet mismatch clears state and signs Auth out once', async () => {
   const harness = new RuntimeHarness();
   const { result } = renderHook(() => useSolanaAuthWithRuntime(walletState(WALLET_B), harness.runtime));

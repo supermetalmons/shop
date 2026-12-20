@@ -257,7 +257,7 @@ test('a scanned card reaches Claim when the browser denies local storage', async
 
 test('Tarot renders the standard header and artwork immediately and preserves both after validation', async t => {
   const validation = Promise.withResolvers<Awaited<ReturnType<typeof tarotApi.status>>>();
-  mock.method(tarotApi, 'status', () => validation.promise);
+  const service = mock.method(tarotApi, 'status', () => validation.promise);
   const setVisible = mock.fn();
   const page = fixture(t, setVisible);
   window.history.replaceState(null, '', '/nfc');
@@ -274,6 +274,7 @@ test('Tarot renders the standard header and artwork immediately and preserves bo
   assert.equal(artwork.getAttribute('src'), 'https://cdn.lil.org/nft/dmx/clean/1.webp');
   assert.equal(view.queryByRole('button', { name: 'Claim' }), null);
   assert.equal(setVisible.mock.callCount(), 0);
+  await waitFor(() => assert.equal(service.mock.callCount(), 1));
   await act(async () => validation.resolve({ config, tokenId: 1, receiptTokenId: 778, claimed: true,
     observedBlock: 10, observedTimestamp: 1, blockHash: `0x${'b'.repeat(64)}` }));
   await waitFor(() => assert.ok(view.queryByRole('main', { name: 'Tarot card' })));

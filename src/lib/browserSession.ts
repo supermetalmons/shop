@@ -59,10 +59,12 @@ export function createBrowserSessionClient(options: { storageKey: string; lockNa
     const inMemory = parseSession(memorySession, nowMs);
     if (inMemory) return inMemory;
     memorySession = sessionFromStoredValue(storedValue(), nowMs);
+    syncStorageListener();
     return memorySession;
   }
 
   function notify(session: BrowserSession | null, reason?: 'session-renewed'): void {
+    syncStorageListener();
     for (const listener of listeners) listener(session?.subject || null, reason);
   }
 
@@ -176,19 +178,25 @@ export function createBrowserSessionClient(options: { storageKey: string; lockNa
     return readSession(nowMs)?.subject || null;
   }
 
+  function onStorage(event: StorageEvent) {
+    if (event.key !== STORAGE_KEY && event.key !== null) return;
+    memorySession = sessionFromStoredValue(event.newValue);
+    validatedSubject = null;
+    notify(memorySession);
+  }
+
+  function syncStorageListener() {
+    if (typeof window === 'undefined') return;
+    if (memorySession || listeners.size) window.addEventListener('storage', onStorage);
+    else window.removeEventListener('storage', onStorage);
+  }
+
   function subscribe(listener: BrowserSessionListener): () => void {
     listeners.add(listener);
-    if (typeof window === 'undefined') return () => listeners.delete(listener);
-    const onStorage = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY) return;
-      memorySession = sessionFromStoredValue(event.newValue);
-      validatedSubject = null;
-      listener(memorySession?.subject || null);
-    };
-    window.addEventListener('storage', onStorage);
+    syncStorageListener();
     return () => {
       listeners.delete(listener);
-      window.removeEventListener('storage', onStorage);
+      syncStorageListener();
     };
   }
 
@@ -239,6 +247,7 @@ export function createBrowserSessionClient(options: { storageKey: string; lockNa
     resetValidation: () => {
       validatedSubject = null;
       memorySession = null;
+      syncStorageListener();
     },
     storageKey: STORAGE_KEY,
   };
