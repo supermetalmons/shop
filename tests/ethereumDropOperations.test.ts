@@ -268,6 +268,45 @@ for (const version of ['legacy', 'v2']) for (const ids of [['111112'], ['111112'
   });
 }
 
+for (const version of ['legacy', 'v2']) test(`migration preserves ${version} crate IDs while closure markers are unreadable`, t => {
+  const pending = legacyUnpack(['111112', '111113']);
+  if (version === 'legacy') writeEthereumStorage(`${scope}:reveals`, [{ transactionHash: hash, submittedAt: pending.submittedAt }]);
+  else rememberEthereumRevealJob(scope, hash, pending.submittedAt);
+  const [original] = readEthereumRevealJobs(scope);
+  writeEthereumStorage(`${scope}:pending`, pending);
+  const getItem = window.Storage.prototype.getItem;
+  const blocked = t.mock.method(window.Storage.prototype, 'getItem', function (this: Storage, key: string) {
+    if (key.startsWith(`ethereum111k:${scope}:reveal-closed:v2:${hash}:`)) throw new Error('Storage unavailable');
+    return getItem.call(this, key);
+  });
+  migrateEthereumDropOperation(scope);
+  assert.equal(readEthereumPending(scope), null);
+  assert.deepEqual(readEthereumRevealJobs(scope), []);
+  blocked.mock.restore();
+  assert.deepEqual(readEthereumRevealJobs(scope), [{ ...original, crateTokenIds: ['111112', '111113'] }]);
+});
+
+test('a failed reveal read cannot overwrite a peer’s migrated transaction hash', t => {
+  const pending = legacyUnpack(['111112']);
+  rememberEthereumRevealJob(scope, hash, pending.submittedAt);
+  writeEthereumStorage(`${scope}:pending`, pending);
+  const getItem = window.Storage.prototype.getItem;
+  let interleaved = false;
+  t.mock.method(window.Storage.prototype, 'getItem', function (this: Storage, key: string) {
+    if (!interleaved && key === `ethereum111k:${scope}:reveal-job:v2:${hash}`) {
+      interleaved = true;
+      migrateEthereumDropOperation(scope);
+      throw new Error('Storage unavailable');
+    }
+    return getItem.call(this, key);
+  });
+  migrateEthereumDropOperation(scope);
+  assert.ok(interleaved);
+  assert.equal(readEthereumPending(scope), null);
+  migrateEthereumDropOperation(scope);
+  assert.deepEqual(readEthereumDropOperations(scope).map(item => item.hash), [hash]);
+});
+
 test('migration preserves the source IDs of an already scoped reveal job', () => {
   const originalIntent = legacyUnpack(['111114'], Date.now() - 2000);
   rememberEthereumRevealJob(scope, hash, originalIntent.submittedAt, originalIntent);

@@ -3,16 +3,18 @@ import { focusManager, useQueries, useQuery, useQueryClient, type QueryClient } 
 import type { Ethereum111kConfig } from '../../shared/ethereum/config';
 import type { EthereumInventoryItem } from '../../shared/ethereum/protocol';
 import { ETHEREUM_REVEAL_MAX_TOKEN_IDS, ETHEREUM_REVEAL_RETRY_MS, type EthereumRevealedArtwork, type EthereumRevealTokensResponse, type EthereumRevealTransactionResponse } from '../../shared/ethereum/reveal';
+import { watchRecovery } from './watchRecovery';
 import { ethereumRevealApi, EthereumRevealApiError } from './revealApi';
 import { ETHEREUM_DROP_OPERATION_TTL } from './dropOperations';
 import { assertEthereumCatalog, assertSameEthereumCatalog, ethereumCatalogKey, EthereumCatalogChangedError, refreshEthereumCatalog } from './catalogRevision';
 import {
-  forgetEthereumRevealJob, isEthereumRevealJobCompleted, readEthereumRevealJobs, subscribeEthereumRevealJobs, type EthereumRevealJob,
+  expireEthereumRevealJobs, forgetEthereumRevealJob, readEthereumRevealJobs, subscribeEthereumRevealJobs, type EthereumRevealJob,
 } from './state';
 
 type ArtworkDisplay = Pick<EthereumInventoryItem,
   'tokenId' | 'name' | 'description' | 'image' | 'animation_url' | 'aspectRatio' | 'category' | 'attributes' | 'metadataRevision'>;
 type ArtworkDisplayCache = Readonly<Record<string, ArtworkDisplay>>;
+type RevealQueue = { scope: string | null; jobs: EthereumRevealJob[]; paused?: Set<string> };
 const emptyArtworks: ArtworkDisplayCache = Object.freeze({});
 const tokenCooldowns = new WeakMap<QueryClient, { until: number; message: string }>();
 const transactionGenerations = new WeakMap<QueryClient, Map<string, string>>();
@@ -86,42 +88,53 @@ export function useEthereumReveals(config: Ethereum111kConfig, scope: string | n
     rememberArtworks(inventory.filter(item => item.kind === 'artwork' && item.revealStatus === 'revealed' &&
       item.chainId === config.chainId && item.contractAddress === config.contractAddress));
   }, [scope, config.enabled, config.chainId, config.contractAddress, inventory, rememberArtworks]);
-  const observedJobs = useRef<{ scope: string | null; jobs: EthereumRevealJob[] }>({ scope: null, jobs: [] });
-  const readJobs = useCallback(() => {
+  const observedJobs = useRef<RevealQueue>({ scope: null, jobs: [] });
+  const readJobs = useCallback((onReadError?: (hash?: string) => void) => {
     if (!scope) return [];
-    const shared = new Map(readEthereumRevealJobs(scope).map(job => [job.transactionHash, job]));
-    if (observedJobs.current.scope === scope) {
-      for (const job of observedJobs.current.jobs) {
-        if (!shared.has(job.transactionHash) && retainLocalJob?.(job) && isEthereumRevealJobCompleted(scope, job)) {
-          shared.set(job.transactionHash, job);
-        }
-      }
-    }
-    return [...shared.values()];
+    return readEthereumRevealJobs(scope, {
+      onReadError,
+      retainCompleted: job => observedJobs.current.scope === scope
+        ? observedJobs.current.jobs.find(previous => sameRevealJob(previous, job) && retainLocalJob?.(previous)) : undefined,
+    });
   }, [scope, retainLocalJob]);
-  const isTracking = useCallback((hash: string) => readJobs().some(job => job.transactionHash === hash &&
-    job.submittedAt + ETHEREUM_DROP_OPERATION_TTL > Date.now()), [readJobs]);
-  const [jobState, setJobState] = useState<{ scope: string | null; jobs: EthereumRevealJob[] }>({ scope: null, jobs: [] });
+  const isTracking = useCallback((hash: string) => {
+    let unavailable = false;
+    const jobs = readJobs(failed => { if (failed === hash) unavailable = true; });
+    return unavailable || jobs.some(job => job.transactionHash === hash && job.submittedAt + ETHEREUM_DROP_OPERATION_TTL > Date.now());
+  }, [readJobs]);
+  const [jobState, setJobState] = useState<RevealQueue>({ scope: null, jobs: [] });
   const jobs = jobState.scope === scope ? jobState.jobs : [];
   const [activeState, setActiveState] = useState<{ scope: string | null; jobs: EthereumRevealJob[] }>({ scope: null, jobs: [] });
   const activeJobs = activeState.scope === scope ? activeState.jobs.filter(job => jobs.some(value => sameRevealJob(value, job))) : [];
   useEffect(() => {
     if (!scope) { observedJobs.current = { scope: null, jobs: [] }; setJobState(observedJobs.current); return; }
-    const update = () => {
-      const jobs = readJobs();
-      observedJobs.current = { scope, jobs: jobs.filter(job => job.submittedAt + ETHEREUM_DROP_OPERATION_TTL > Date.now()) };
+    return watchRecovery(scope, subscribeEthereumRevealJobs, keepPolling => {
+      const failed = new Set<string | undefined>();
+      const jobs = readJobs(hash => { failed.add(hash); keepPolling(); });
+      if (!jobs.length && observedJobs.current.scope === scope && !observedJobs.current.jobs.length) return;
+      const now = Date.now();
+      const live: EthereumRevealJob[] = [];
+      const expired: EthereumRevealJob[] = [];
       for (const job of jobs) {
-        if (job.submittedAt + ETHEREUM_DROP_OPERATION_TTL <= Date.now()) {
-          forgetEthereumRevealJob(scope, job.transactionHash, job.trackingId);
-          onFailed?.(job.transactionHash, 'Your artworks are still being prepared. Check your inventory for updates.');
+        if (job.submittedAt + ETHEREUM_DROP_OPERATION_TTL > now) live.push(job);
+        else expired.push(job);
+      }
+      const paused = new Set<string>();
+      if (failed.size && observedJobs.current.scope === scope) {
+        for (const previous of observedJobs.current.jobs) {
+          const hash = previous.transactionHash;
+          if (!failed.has(hash) && !(previous.trackingId === 'legacy' && failed.has(undefined))) continue;
+          if (previous.submittedAt + ETHEREUM_DROP_OPERATION_TTL <= now || jobs.some(job => job.transactionHash === hash)) continue;
+          live.push(previous);
+          paused.add(hash);
         }
       }
+      observedJobs.current = { scope, jobs: live, paused };
+      expireEthereumRevealJobs(scope, expired);
+      for (const job of expired) onFailed?.(job.transactionHash, 'Your artworks are still being prepared. Check your inventory for updates.');
       setJobState(observedJobs.current);
-    };
-    update();
-    const unsubscribe = subscribeEthereumRevealJobs(scope, update);
-    const timer = setInterval(update, 4_000);
-    return () => { clearInterval(timer); unsubscribe(); };
+      if (observedJobs.current.jobs.length) keepPolling();
+    }).stop;
   }, [scope, onFailed, readJobs]);
   useEffect(() => {
     if (!scope) return;
@@ -153,6 +166,7 @@ export function useEthereumReveals(config: Ethereum111kConfig, scope: string | n
         return Math.max(query.dataUpdatedAt, query.errorUpdatedAt) + retryInterval(query.data?.retryAfterMs, query.error, query.errorUpdateCount);
       };
       const due = jobs.filter(job => {
+        if (jobState.paused?.has(job.transactionHash)) return false;
         const query = state(job.transactionHash);
         const identity = transactionIdentity(job);
         if (query && query.status !== 'pending') attemptedTransactions.current.add(identity);
@@ -170,7 +184,7 @@ export function useEthereumReveals(config: Ethereum111kConfig, scope: string | n
     const timer = setInterval(schedule, 250);
     const unsubscribe = focusManager.subscribe(schedule);
     return () => { clearInterval(timer); unsubscribe(); };
-  }, [scope, config.enabled, transactionKey, jobs, client, transactionIdentity]);
+  }, [scope, config.enabled, transactionKey, jobs, jobState.paused, client, transactionIdentity]);
   const transactions = useQueries({ queries: activeJobs.map(job => ({
     queryKey: transactionKey(job.transactionHash),
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
@@ -252,7 +266,7 @@ export function useEthereumReveals(config: Ethereum111kConfig, scope: string | n
   });
   useEffect(() => {
     if (!scope || !config.enabled) return;
-    const tracked = new Map(readJobs().filter(job => job.submittedAt + ETHEREUM_DROP_OPERATION_TTL > Date.now())
+    const tracked = new Map((activeJobs.length ? readJobs() : []).filter(job => job.submittedAt + ETHEREUM_DROP_OPERATION_TTL > Date.now())
       .map(job => [job.transactionHash, job]));
     const isTracked = (index: number) => tracked.get(activeJobs[index].transactionHash)?.trackingId === activeJobs[index].trackingId;
     const results = [
@@ -265,9 +279,9 @@ export function useEthereumReveals(config: Ethereum111kConfig, scope: string | n
       const hash = activeJobs[index].transactionHash;
       const crates = new Set(tracked.get(hash)?.crateTokenIds);
       const artworks = query.data.artworks.filter(artwork => crates.has(artwork.crateTokenId));
-      observedJobs.current = { scope, jobs: observedJobs.current.jobs.filter(job => !sameRevealJob(job, activeJobs[index])) };
+      observedJobs.current = { ...observedJobs.current, jobs: observedJobs.current.jobs.filter(job => !sameRevealJob(job, activeJobs[index])) };
       setJobState(previous => previous.scope === scope
-        ? { scope, jobs: previous.jobs.filter(job => !sameRevealJob(job, activeJobs[index])) } : previous);
+        ? { ...previous, jobs: previous.jobs.filter(job => !sameRevealJob(job, activeJobs[index])) } : previous);
       if (query.data.status === 'revealed' && artworks.length) onRevealed(hash, artworks, activeJobs[index].submittedAt);
       else if (query.data.status !== 'revealed') onFailed?.(hash, query.data.status === 'reverted' ? 'The opening transaction reverted. You can try again.' : 'This transaction did not open the selected containers.');
       else onFailed?.(hash, 'Couldn’t match the revealed artworks to your containers. Check your inventory.');

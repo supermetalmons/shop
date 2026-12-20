@@ -55,6 +55,14 @@ function setPageVisibility(visibility: DocumentVisibilityState) {
   assert.equal(focusManager.isFocused(), visibility === 'visible');
 }
 
+function blockStorageRead(t: TestContext, key: string) {
+  const getItem = window.Storage.prototype.getItem;
+  return t.mock.method(window.Storage.prototype, 'getItem', function (this: Storage, name: string) {
+    if (name === key) throw new Error('Storage unavailable');
+    return getItem.call(this, name);
+  });
+}
+
 async function waitWithRenders(milliseconds: number) {
   for (let remaining = milliseconds; remaining > 0; remaining -= 100) {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, Math.min(100, remaining))); });
@@ -264,6 +272,68 @@ test('restored unpack jobs keep unpublished artwork out of storage', async t => 
   assert.ok(!saved.includes('wip.lil.org'));
 });
 
+test('idle reveal tracking wakes for a peer job and clears both timers when the peer retires it', async t => {
+  const mocks = mockPending(t);
+  const started = t.mock.method(globalThis, 'setInterval');
+  const stopped = t.mock.method(globalThis, 'clearInterval');
+  const timers = () => started.mock.calls.filter(call => [250, 4_000].includes(Number(call.arguments[1])) &&
+    !stopped.mock.calls.some(clear => clear.arguments[0] === call.result)).map(call => call.arguments[1]).sort();
+  const view = harness();
+  assert.deepEqual(timers(), []);
+  const key = `ethereum111k:${scope}:reveal-job:v2:${hash}`;
+  const job = { transactionHash: hash, trackingId: crypto.randomUUID(), submittedAt: submissionTime };
+  act(() => {
+    window.localStorage.setItem(key, JSON.stringify(job));
+    window.dispatchEvent(new window.StorageEvent('storage', { key }));
+  });
+  await waitFor(() => assert.equal(mocks.transaction.mock.callCount(), 1));
+  assert.deepEqual(timers(), [250, 4_000]);
+  const closedKey = `ethereum111k:${scope}:reveal-closed:v2:${hash}:${job.trackingId}`;
+  act(() => {
+    window.localStorage.setItem(closedKey, 'true');
+    window.dispatchEvent(new window.StorageEvent('storage', { key: closedKey }));
+  });
+  assert.deepEqual(timers(), []);
+  view.unmount();
+});
+
+for (const source of ['startup', 'peer notification'] as const) test(`a saved reveal resumes after storage fails during ${source}`, async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: submissionTime });
+  const mocks = mockPending(t);
+  const key = `ethereum111k:${scope}:reveal-job:v2:${hash}`;
+  const storageArea = window.localStorage;
+  if (source === 'peer notification') harness();
+  storageArea.setItem(key, JSON.stringify({ transactionHash: hash, trackingId: crypto.randomUUID(), submittedAt: submissionTime }));
+  const unavailable = () => { throw new Error('Storage unavailable'); };
+  const blocked = source === 'startup' ? t.mock.method(window.Storage.prototype, 'key', unavailable)
+    : t.mock.getter(window, 'localStorage', unavailable);
+  if (source === 'startup') harness();
+  else act(() => { window.dispatchEvent(new window.StorageEvent('storage', { key, storageArea })); });
+  assert.equal(mocks.transaction.mock.callCount(), 0);
+  blocked.mock.restore();
+  await act(async () => { t.mock.timers.tick(4_000); });
+  assert.equal(mocks.transaction.mock.callCount(), 1);
+});
+
+test('a pending reveal resumes after a failed storage read without waiting for focus', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: submissionTime });
+  const requests = t.mock.method(ethereumRevealApi, 'transaction', async () => ({ ...transactionResponse(), retryAfterMs: 6_000 }));
+  rememberEthereumRevealJob(scope, hash, submissionTime, pending());
+  harness();
+  await act(async () => {});
+  assert.equal(requests.mock.callCount(), 1);
+  const blocked = blockStorageRead(t, `ethereum111k:${scope}:reveal-job:v2:${hash}`);
+  await act(async () => { t.mock.timers.tick(4_000); });
+  assert.equal(requests.mock.callCount(), 1);
+  blocked.mock.restore();
+  await act(async () => { t.mock.timers.tick(4_000); });
+  assert.equal(requests.mock.callCount(), 2);
+  act(() => forgetEthereumRevealJob(scope, hash));
+  const reads = t.mock.method(window.Storage.prototype, 'key');
+  await act(async () => { t.mock.timers.tick(8_000); });
+  assert.equal(reads.mock.callCount(), 0);
+});
+
 test('reveal scheduling runs only with enabled jobs and resumes on storage changes', async t => {
   const mocks = mockPending(t);
   const started = t.mock.method(globalThis, 'setInterval');
@@ -338,6 +408,62 @@ test('a generation adopted from another tab cancels the earlier in-flight reques
   assert.equal(current.transactionHash, hash);
   assert.notEqual(current.trackingId, first.trackingId);
   assert.equal(view.client.getQueryState<EthereumRevealTransactionResponse>(['ethereum111k', 'reveal-transaction', config.chainId, contract, hash])?.data?.status, 'pending');
+});
+
+for (const marker of ['cancellation', 'completion'] as const) test(`focus cannot reopen a reveal with an unreadable ${marker} marker`, async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: submissionTime });
+  const requests = t.mock.method(ethereumRevealApi, 'transaction', async () => transactionResponse('revealed', [artwork()]));
+  rememberEthereumRevealJob(scope, hash, submissionTime, pending());
+  const [job] = readEthereumRevealJobs(scope);
+  const completed = marker === 'completion';
+  forgetEthereumRevealJob(scope, hash, job.trackingId, completed);
+  const shown = t.mock.fn();
+  harness({}, shown);
+  const blocked = blockStorageRead(t, `ethereum111k:${scope}:reveal-closed:v2:${hash}:${job.trackingId}${completed ? ':revealed' : ''}`);
+  await act(async () => { window.dispatchEvent(new window.Event('focus')); });
+  assert.equal(requests.mock.callCount(), 0);
+  blocked.mock.restore();
+  await act(async () => { t.mock.timers.tick(4_000); });
+  assert.equal(requests.mock.callCount(), 0);
+  assert.equal(shown.mock.callCount(), 0);
+});
+
+test('a marker read failure defers only the affected reveal until the next scan', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: submissionTime });
+  const { transaction } = mockPending(t);
+  rememberEthereumRevealJob(scope, hash, submissionTime, pending());
+  const [job] = readEthereumRevealJobs(scope);
+  const other = `0x${'ef'.repeat(32)}`;
+  rememberEthereumRevealJob(scope, other, submissionTime, pending(other));
+  const blocked = blockStorageRead(t, `ethereum111k:${scope}:reveal-closed:v2:${hash}:${job.trackingId}`);
+  harness();
+  await act(async () => {});
+  const requested = () => transaction.mock.calls.map(call => call.arguments[1]);
+  assert.deepEqual(requested(), [other]);
+  act(() => forgetEthereumRevealJob(scope, other));
+  blocked.mock.restore();
+  await act(async () => { t.mock.timers.tick(4_000); });
+  assert.deepEqual(requested(), [other, hash]);
+});
+
+test('an in-flight result waits for a readable cancellation marker before publishing', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: submissionTime });
+  const response = Promise.withResolvers<EthereumRevealTransactionResponse>();
+  const requests = t.mock.method(ethereumRevealApi, 'transaction', () => response.promise);
+  rememberEthereumRevealJob(scope, hash, submissionTime, pending());
+  const [job] = readEthereumRevealJobs(scope);
+  const shown = t.mock.fn();
+  const view = harness({}, shown);
+  assert.equal(requests.mock.callCount(), 1);
+  const blocked = blockStorageRead(t, `ethereum111k:${scope}:reveal-closed:v2:${hash}:${job.trackingId}`);
+  await act(async () => { response.resolve(transactionResponse('revealed', [artwork()])); });
+  view.update({});
+  assert.equal(shown.mock.callCount(), 0);
+  assert.equal(view.result.current.applyArtwork(item()).image, item().image);
+  blocked.mock.restore();
+  await act(async () => { t.mock.timers.tick(4_000); });
+  assert.equal(shown.mock.callCount(), 1);
+  assert.equal(requests.mock.callCount(), 1);
 });
 
 test('explicit cancellation discards a locally retained successful generation', async t => {
@@ -716,7 +842,7 @@ test('garbage collection cannot restart polling while the page remains hidden', 
   await waitFor(() => assert.equal(calls.mock.callCount(), 2), { timeout: 750 });
 });
 
-test('hiding the page preserves an in-flight reveal and processes its confirmed result', async t => {
+for (const readFailure of [false, true]) test(`hiding the page preserves an in-flight reveal${readFailure ? ' during a failed job read' : ''}`, async t => {
   mockPending(t);
   const response = Promise.withResolvers<EthereumRevealTransactionResponse>();
   let signal: AbortSignal | undefined;
@@ -724,15 +850,19 @@ test('hiding the page preserves an in-flight reveal and processes its confirmed 
     signal = requestSignal;
     return response.promise;
   });
-  rememberEthereumRevealJob(scope, hash);
-  const view = harness();
+  rememberEthereumRevealJob(scope, hash, submissionTime, pending());
+  const shown = t.mock.fn();
+  const view = harness({}, shown);
   await waitFor(() => assert.ok(signal));
+  const blocked = readFailure ? blockStorageRead(t, `ethereum111k:${scope}:reveal-job:v2:${hash}`) : undefined;
   act(() => setPageVisibility('hidden'));
+  blocked?.mock.restore();
   await waitWithRenders(500);
   assert.equal(signal?.aborted, false);
   assert.equal(calls.mock.callCount(), 1);
   await act(async () => { response.resolve(transactionResponse('revealed', [artwork()])); });
   await waitFor(() => assert.equal(readEthereumRevealJobs(scope).length, 0));
+  assert.equal(shown.mock.callCount(), 1);
   assert.equal(view.result.current.applyArtwork(item()).image, artwork().image);
   assert.equal(signal?.aborted, false);
 });

@@ -82,6 +82,24 @@ for (const legacy of [false, true]) test(`pending intent enriches a ${legacy ? '
   assert.deepEqual(readEthereumRevealJobs(scope), []);
 });
 
+for (const legacy of [false, true]) test(`failed enrichment cannot bypass a ${legacy ? 'legacy' : 'current'} job's unreadable cancellation marker`, t => {
+  if (legacy) window.localStorage.setItem(legacyKey, JSON.stringify([{ transactionHash: hashA, submittedAt: 1 }]));
+  else rememberEthereumRevealJob(scope, hashA, 1);
+  const [job] = readEthereumRevealJobs(scope);
+  const writes = t.mock.method(window.Storage.prototype, 'setItem', () => { throw new Error('Quota exceeded'); });
+  rememberEthereumRevealJob(scope, hashA, 1, pending());
+  writes.mock.restore();
+  assert.deepEqual(readEthereumRevealJobs(scope)[0].crateTokenIds, ['111112']);
+  const marker = `ethereum111k:${scope}:reveal-closed:v2:${hashA}:${job.trackingId}`;
+  window.localStorage.setItem(marker, 'true');
+  const getItem = window.Storage.prototype.getItem;
+  t.mock.method(window.Storage.prototype, 'getItem', function (this: Storage, key: string) {
+    if (key === marker) throw new Error('Storage unavailable');
+    return getItem.call(this, key);
+  });
+  assert.deepEqual(readEthereumRevealJobs(scope), []);
+});
+
 test('legacy uppercase pending hashes retain the intended crate scope', () => {
   rememberEthereumRevealJob(scope, hashA, 1);
   const operation = { ...pending(), hash: `0x${hashA.slice(2).toUpperCase()}` };

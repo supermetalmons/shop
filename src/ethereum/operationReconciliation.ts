@@ -6,8 +6,9 @@ import { abortScope } from '../lib/abortScope';
 import { ethereumApi, EthereumApiError } from './api';
 import { retainEthereumMetadata } from './catalogRevision';
 import { hasEthereumConfirmedInventory, readEthereumConfirmedInventory, rememberEthereumConfirmedInventory } from './confirmedInventory';
-import { ETHEREUM_DROP_OPERATION_TTL, readEthereumDropOperations, subscribeEthereumDropOperations, writeEthereumDropOperation, type EthereumDropOperation } from './dropOperations';
+import { ETHEREUM_DROP_OPERATION_TTL, migrateEthereumDropOperation, readEthereumDropOperations, subscribeEthereumDropOperations, writeEthereumDropOperation, type EthereumDropOperation } from './dropOperations';
 import { readEthereumSubmittedTransaction, ethereumSubmittedNonceConsumed } from './recovery';
+import { watchRecovery } from './watchRecovery';
 import { ethereumInventoryQueryKey, readEthereumExpected, writeEthereumExpected, forgetEthereumRevealJob, isEthereumCrateUnpack, rememberEthereumRevealJob, type EthereumRevealJob } from './state';
 import type { EthereumWallet } from './useEthereum111k';
 import { ethereumAddress, ethereumChainId, ethereumOperation } from './wallet';
@@ -20,6 +21,7 @@ type ReconciliationContext = {
   currentWallet: () => EthereumWallet | null;
   isCurrent: () => boolean;
   isTrackingReveal: (hash: string) => boolean;
+  publishOperations: (operations: EthereumDropOperation[]) => void;
   publishUnpack: (hash: string, items: EthereumInventoryItem[]) => void;
   publishUnpackError: (hash: string, message: string) => void;
   setError: (message: string) => void;
@@ -41,7 +43,10 @@ export function createEthereumOperationReconciliation() {
   const confirmedUnpacks = new Set<string>();
   const revealedUnpacks = new Set<string>();
   const retiredHere = new Set<string>();
-  let reconcilePending: ((operation: EthereumDropOperation, result: EthereumTransactionConfirmResponse) => Promise<void>) | null = null;
+  let watcher: {
+    reconcile: (operation: EthereumDropOperation, result: EthereumTransactionConfirmResponse) => Promise<void>;
+    refresh: () => void;
+  } | null = null;
 
   const retireOperation = (operation: EthereumDropOperation) => {
     retiredHere.add(operation.id);
@@ -49,8 +54,8 @@ export function createEthereumOperationReconciliation() {
   };
   const forgetLocal = (hash: string) => {
     localOperations.delete(hash);
-    confirmedUnpacks.delete(hash);
     revealedUnpacks.delete(hash);
+    if (confirmedUnpacks.delete(hash)) watcher?.refresh();
   };
   const readPending = (scope: string) => [...new Map([
     ...[...localOperations.values()].filter(operation => operation.scope === scope &&
@@ -59,7 +64,7 @@ export function createEthereumOperationReconciliation() {
   ].map(operation => [operation.id, operation])).values()];
   const revealCompleted = (hash: string) => {
     if (!localOperations.has(hash)) return;
-    if (confirmedUnpacks.delete(hash)) localOperations.delete(hash);
+    if (confirmedUnpacks.has(hash)) forgetLocal(hash);
     else revealedUnpacks.add(hash);
   };
   const revealFailed = (scope: string, hash: string, client: QueryClient) => {
@@ -84,7 +89,7 @@ export function createEthereumOperationReconciliation() {
     if (isEthereumCrateUnpack(operation)) rememberEthereumRevealJob(operation.scope, operation.hash, operation.submittedAt, operation);
   };
 
-  const watch = ({ client, scope, owner, config, currentWallet, isCurrent, isTrackingReveal,
+  const watch = ({ client, scope, owner, config, currentWallet, isCurrent, isTrackingReveal, publishOperations,
     publishUnpack, publishUnpackError, setError, refresh }: ReconciliationContext) => {
     const controller = new AbortController();
     let running = false;
@@ -93,11 +98,13 @@ export function createEthereumOperationReconciliation() {
       (readEthereumDropOperations(scope).some(item => item.id === operation.id && item.hash === operation.hash) ||
         operation.hash !== undefined && localOperations.get(operation.hash)?.id === operation.id);
     const remove = (operation: EthereumDropOperation, message?: string) => {
+      const confirmed = operation.hash && confirmedUnpacks.has(operation.hash);
       if (operation.hash) forgetLocal(operation.hash);
       retireOperation(operation);
       if (operation.hash) forgetEthereumRevealJob(scope, operation.hash);
       if (!message && operation.action === 'unbox' && operation.hash && isCurrent()) {
-        publishUnpackError(operation.hash, 'Couldn’t confirm this opening. Check your inventory or wallet.');
+        publishUnpackError(operation.hash, confirmed ? 'Opening confirmed. Check your inventory for artwork updates.'
+          : 'Couldn’t confirm this opening. Check your inventory or wallet.');
       }
       if (message && isCurrent()) {
         if (operation.action === 'unbox' && operation.hash) publishUnpackError(operation.hash, message);
@@ -119,23 +126,26 @@ export function createEthereumOperationReconciliation() {
           ? { catalogRevision: Math.max(config.catalogRevision ?? 0, previous?.catalogRevision ?? 0) } : {}),
         ...(config.deploymentId !== undefined && { deploymentId: config.deploymentId }),
         observedBlock: previous?.observedBlock ?? 0, items: [...accepted.map(item => retainEthereumMetadata(previous?.items.find(value => value.id === item.id), item)), ...(previous?.items ?? []).filter(item => !burned.has(item.tokenId) && !added.has(item.tokenId))] }));
-      if (operation.action === 'unbox') {
-        if (operation.hash && localOperations.has(operation.hash)) confirmedUnpacks.add(operation.hash);
-        if (!isEthereumCrateUnpack(operation)) publishUnpack(operation.hash!, result.items);
-        else if (operation.hash && revealedUnpacks.delete(operation.hash)) {
-          localOperations.delete(operation.hash);
-          confirmedUnpacks.delete(operation.hash);
-        }
-      } else if (operation.hash) localOperations.delete(operation.hash);
+      const hash = operation.hash;
+      if (hash && isEthereumCrateUnpack(operation)) {
+        if (revealedUnpacks.delete(hash)) localOperations.delete(hash);
+        else if (localOperations.has(hash)) confirmedUnpacks.add(hash);
+      } else if (hash) {
+        localOperations.delete(hash);
+        if (operation.action === 'unbox') publishUnpack(hash, result.items);
+      }
       retireOperation(operation);
       refresh();
     };
-    reconcilePending = reconcile;
     const check = async (operation: EthereumDropOperation) => {
       if (!operation.hash || !exists(operation)) return;
       if (isEthereumCrateUnpack(operation)) {
-        if (!revealedUnpacks.has(operation.hash) && !isTrackingReveal(operation.hash)) rememberEthereumRevealJob(scope, operation.hash, operation.submittedAt, operation);
-        if (confirmedUnpacks.has(operation.hash)) return;
+        const confirmed = confirmedUnpacks.has(operation.hash);
+        if (!revealedUnpacks.has(operation.hash) && !isTrackingReveal(operation.hash)) {
+          const mode = operation.id.startsWith('legacy-') ? 'restore' : 'start';
+          if (rememberEthereumRevealJob(scope, operation.hash, operation.submittedAt, operation, mode) === 'closed') revealCompleted(operation.hash);
+        }
+        if (confirmed) return;
       }
       const { signal, dispose } = abortScope([controller.signal], 10_000);
       try {
@@ -174,10 +184,10 @@ export function createEthereumOperationReconciliation() {
         }
       } finally { dispose(); }
     };
-    const tick = async () => {
+    const tick = async (stored: EthereumDropOperation[]) => {
       if (controller.signal.aborted || sweeping) return;
       const records = [...new Map([...[...localOperations.values()].filter(operation => operation.scope === scope),
-        ...readEthereumDropOperations(scope, Date.now(), true)].map(operation => [operation.id, operation])).values()];
+        ...stored].map(operation => [operation.id, operation])).values()];
       const pending: EthereumDropOperation[] = [];
       sweeping = true;
       try {
@@ -189,16 +199,24 @@ export function createEthereumOperationReconciliation() {
           }
         }
       } finally { sweeping = false; }
-      if (running) return;
+      if (running || !pending.length) return;
       running = true;
       try {
         if (document.visibilityState === 'hidden') return;
         for (let offset = 0; offset < pending.length && !controller.signal.aborted; offset += 4) await Promise.allSettled(pending.slice(offset, offset + 4).map(check));
       } finally { running = false; }
     };
-    let observed = new Set(readEthereumDropOperations(scope, Date.now(), true).map(operation => operation.id));
-    const unsubscribe = subscribeEthereumDropOperations(scope, () => {
-      const next = new Set(readEthereumDropOperations(scope, Date.now(), true).map(operation => operation.id));
+    let observed = new Set<string>();
+    let migrated = false;
+    const polling = watchRecovery(scope, subscribeEthereumDropOperations, keepPolling => {
+      if (!migrated) {
+        migrated = true;
+        migrateEthereumDropOperation(scope, () => { migrated = false; keepPolling(); });
+      }
+      const stored = readEthereumDropOperations(scope, Date.now(), true, keepPolling);
+      publishOperations(stored);
+      if (!config.enabled) return;
+      const next = new Set(stored.map(operation => operation.id));
       let externallyRetired = false;
       for (const id of observed) {
         if (!next.has(id) && !retiredHere.delete(id)) {
@@ -216,18 +234,17 @@ export function createEthereumOperationReconciliation() {
       if (externallyRetired) void client.cancelQueries({ queryKey: ethereumInventoryQueryKey(scope) }).then(() => {
         if (!controller.signal.aborted && isCurrent()) refresh();
       });
-      void tick();
+      if (observed.size || [...localOperations.values()].some(operation => operation.scope === scope)) keepPolling();
+      void tick(stored);
     });
-    void tick();
-    const interval = setInterval(() => { void tick(); }, 4_000);
-    document.addEventListener('visibilitychange', tick);
+    if (config.enabled) watcher = { reconcile, refresh: polling.refresh };
     return () => {
-      controller.abort(); clearInterval(interval); unsubscribe(); document.removeEventListener('visibilitychange', tick);
-      if (reconcilePending === reconcile) reconcilePending = null;
+      controller.abort(); polling.stop();
+      if (watcher?.reconcile === reconcile) watcher = null;
     };
   };
   const reconcile = async (operation: EthereumDropOperation, result: EthereumTransactionConfirmResponse) => {
-    await reconcilePending?.(operation, result);
+    await watcher?.reconcile(operation, result);
   };
   return { reserve, submitted, reject: retireOperation, readPending, revealCompleted, revealFailed, retainReveal, reconcile, watch };
 }

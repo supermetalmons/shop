@@ -106,7 +106,7 @@ function remember(store: Store, key: string, state: Snapshot) {
   else store.snapshots.set(key, state);
 }
 
-function read(browser: Window, key: string, candidates?: string[]): unknown {
+function read(browser: Window, key: string, candidates?: string[], onReadError?: () => void): unknown {
   const store = storeFor(browser);
   const pending = store.pending.get(key);
   try {
@@ -124,6 +124,7 @@ function read(browser: Window, key: string, candidates?: string[]): unknown {
     }
     return pending && !pending.superseded ? pending.value : state.value;
   } catch {
+    onReadError?.();
     return pending && !pending.superseded ? pending.value : store.snapshots.get(key)?.value;
   }
 }
@@ -132,7 +133,7 @@ export function readRecoveryValue(key: string) {
   return read(window, prefix + key);
 }
 
-export function recoveryRecords(start: string): Map<string, unknown> {
+export function recoveryRecords(start: string, onReadError?: () => void): Map<string, unknown> {
   const store = storeFor(window);
   const scoped = prefix + start;
   const groups = new Map<string, string[]>();
@@ -149,8 +150,8 @@ export function recoveryRecords(start: string): Map<string, unknown> {
       if (suffix) candidates.push(physical);
     }
     enumerated = true;
-  } catch {}
-  return new Map([...groups].map(([key, candidates]) => [key.slice(prefix.length), read(window, key, enumerated ? candidates : undefined)]));
+  } catch { onReadError?.(); }
+  return new Map([...groups].map(([key, candidates]) => [key.slice(prefix.length), read(window, key, enumerated ? candidates : undefined, onReadError)]));
 }
 
 function persist(storage: Storage, key: string, raw: string) {
