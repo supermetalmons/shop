@@ -54,6 +54,7 @@ test('native owner enrichment recovers failures and schedules work without block
     import { decodeReturn, encodeAbi, encodeCall } from ${importPath('shared/ethereum/abi.ts')};
     import { ETHEREUM_FUNCTIONS } from ${importPath('shared/ethereum/protocol.ts')};
     import { revealTraitFixtureBlock } from ${importPath('cloud/workers/api/runtime-test/revealTraitFixture.ts')};
+    import { advanceToNextAlarm } from ${importPath('cloud/workers/api/runtime-test/revealAlarmClockFixtureWorker.ts')};
     const constants = { ETHEREUM_111K_CHAIN_ID: '31337', ETHEREUM_111K_CONTRACT_ADDRESS: ${JSON.stringify(contractAddress)},
       ETHEREUM_111K_METADATA_BASE_URI: ${JSON.stringify(metadataBaseUri)}, ETHEREUM_111K_DEPLOYMENT_BLOCK: '100',
       ETHEREUM_111K_RPC_URL: 'http://127.0.0.1:8545', ALCHEMY_MI_NOTE_API_KEY: 'fixture' };
@@ -112,6 +113,7 @@ test('native owner enrichment recovers failures and schedules work without block
     export class NativeCoordinator extends Coordinator {
       constructor(ctx, env) { super(ctx, { ...env, ...constants }); bucket = env.ETHEREUM_REVEAL_METADATA; bootId ??= crypto.randomUUID(); }
       async alarm() { if (globalThis.realAlarms) { alarmCalls++; await super.alarm(); } }
+      async advance() { await advanceToNextAlarm(this.ctx.storage); }
       async openStore() {
         const store = new EthereumRevealStore(this.ctx.storage.sql, action => this.ctx.storage.transactionSync(action), () => 0);
         store.configure(await current(this.env));
@@ -201,6 +203,7 @@ test('native owner enrichment recovers failures and schedules work without block
         if (path === '/seed') return Response.json(await object.seed((await request.json()).count));
         if (path === '/hatch-all') return Response.json(await object.hatchAll());
         if (path === '/snapshot') return Response.json(await object.snapshot());
+        if (path === '/advance') { await object.advance(); return Response.json({ ok: true }); }
         if (path === '/progress') return Response.json(await object.progress((await request.json()).retry ?? false));
         if (path === '/publish') { await object.publish(); return Response.json({ ok: true }); }
         if (path === '/source') {
@@ -367,16 +370,20 @@ test('native owner enrichment recovers failures and schedules work without block
         assert.ok(blocked.alarmAt !== null && blocked.alarmAt <= blocked.ownerEnrichmentWakeAt,
           JSON.stringify({ startedAt: started.alarmAt, alarmAt: blocked.alarmAt, ownerEnrichmentWakeAt: blocked.ownerEnrichmentWakeAt,
             now: blocked.now, alarmCalls: blocked.alarmCalls }));
+        let remainingMs = 5_000;
         if (restart) {
           await runtime.setOptions(options(1, true));
           const restored = await request('/snapshot');
           assert.notEqual(restored.bootId, blocked.bootId);
           assert.deepEqual(restored.jobs, blocked.jobs);
           assert.equal(restored.alarmAt, blocked.alarmAt);
+          remainingMs = 70_000 - Math.max(0, blocked.alarmAt - restored.now);
+          await request('/advance');
         } else await request('/source', { mode: 'valid' });
         const completed = await waitFor(value => value.owner.completed === 6 && value.publication.every(row => row.status === 'published'),
-          restart ? 70_000 : 5_000);
+          remainingMs);
         assert.deepEqual(completed.owner, { pending: 0, failed: 0, completed: 6, errors: {} });
+        assert.ok(completed.alarmCalls >= 1);
         assert.equal(completed.sourceRequests, 6);
         assert.equal(completed.jobs.filter(row => row.attempts === (restart ? 2 : 1)).length, restart ? 4 : 6);
         assert.deepEqual(completed.errors, []);

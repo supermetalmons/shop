@@ -36,6 +36,7 @@ test('native mainnet enrichment retries across restart and preserves large trait
       import { EthereumRevealObject as Coordinator } from ${path('cloud/workers/api/src/ethereumRevealObject.ts')};
       import { EthereumRevealPublisherObject as Publisher } from ${path('cloud/workers/api/src/ethereumRevealPublisherObject.ts')};
       import { revealTraitFixtureBlock } from ${path('cloud/workers/api/runtime-test/revealTraitFixture.ts')};
+      import { advanceToNextAlarm } from ${path('cloud/workers/api/runtime-test/revealAlarmClockFixtureWorker.ts')};
       const deployment = ${JSON.stringify(deployment)};
       const objectName = deployment.chainId + ':' + deployment.contractAddress;
       let bootId;
@@ -67,6 +68,7 @@ test('native mainnet enrichment retries across restart and preserves large trait
       export class NativeCoordinator extends Coordinator {
         constructor(ctx, env) { super(ctx, { ...env, OPS_DB: ops }); bootId ??= crypto.randomUUID(); }
         async alarm() { alarmCalls++; await super.alarm(); }
+        async advance() { await advanceToNextAlarm(this.ctx.storage); }
         async seed() {
           this.configure(deployment);
           while (!this.store.initializeChunk()) {}
@@ -102,6 +104,7 @@ test('native mainnet enrichment retries across restart and preserves large trait
         const endpoint = new URL(request.url).pathname;
         if (endpoint === '/source') { sourceMode = (await request.json()).mode; return Response.json({ ok: true }); }
         const object = env.ETHEREUM_REVEAL.getByName(objectName);
+        if (endpoint === '/advance') { await object.advance(); return Response.json({ ok: true }); }
         return Response.json(endpoint === '/seed' ? await object.seed() : await object.snapshot());
       } };
     `;
@@ -165,8 +168,11 @@ test('native mainnet enrichment retries across restart and preserves large trait
       assert.deepEqual(restarted.enrichment, failed.enrichment);
       assert.equal(restarted.alarmAt, failed.alarmAt);
       assert.deepEqual(restarted.assignment, initial.assignment);
+      assert.ok(restarted.alarmAt !== null && restarted.alarmAt <= restarted.now + 12_000);
+      const remainingMs = 12_000 - Math.max(0, restarted.alarmAt - restarted.now);
       await request('/source', { mode: 'valid' });
-      const recovered = await waitFor(value => value.enrichment.status === 'published');
+      await request('/advance');
+      const recovered = await waitFor(value => value.enrichment.status === 'published', remainingMs);
       assert.equal(recovered.enrichment.attempts, 4);
       assert.equal(recovered.enrichment.last_error, null);
       assert.ok(recovered.alarmCalls >= 1);

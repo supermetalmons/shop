@@ -1,5 +1,4 @@
 import { createDeliveryRecoveryRecord, parseDeliveryRecoveryRow, updateDeliveryRecoveryRecord, deliveryRecoveryRow } from '../../../../shared/deliveryRecoveryState.ts';
-import { readFileSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
 import { readCommerceMigrations } from '../../../../scripts/shared/commerceMigrationReplay.ts';
 import { parseNotificationOutboxRecord, type NotificationOutboxRecord } from '../../../../shared/notificationOutbox.ts';
@@ -203,98 +202,69 @@ export function d1Database(
   } as unknown as D1Database;
 }
 
-export function createCommerceD1Harness(
-  options: Readonly<{
-    observeBatchBeforeBegin?: CommerceD1BatchObserver;
-    observeBatchAfterCommit?: CommerceD1BatchObserver;
-    observeCall?: CommerceD1CallObserver;
-    observeStatement?: CommerceD1StatementObserver;
-    notificationOutboxMode?: 'legacy' | 'table';
-    stripeCheckoutStateMode?: 'legacy' | 'table';
-    packStatusOutboxMode?: 'legacy' | 'table';
-    deliveryRecoveryMode?: 'legacy' | 'table';
-    deliveryRecoveryMetadataCleanupMigration?: boolean;
-    obsoleteIndexesMigration?: boolean;
-    preorderEthereumMigration?: boolean;
-    preorderConfirmationMigration?: boolean;
-    preorderCardRangeMigration?: boolean;
-    preorderCardRange1400Migration?: boolean;
-    preorderExpiryClaimReleaseMigration?: boolean;
-    preorderCardRange1413Migration?: boolean;
-    preorderCardRange1419Migration?: boolean;
-    preorderCatalogMigration?: boolean;
-    ethereumControlMigration?: boolean;
-    preorderAssetLookupMigration?: boolean;
-    frozenCommerceMetadataCleanupMigration?: boolean;
-    ethereumDeliveryRoutingMigration?: boolean;
-    dmxRedemptionDeliveryLookupMigration?: boolean;
-    dmxRedemptionStateLookupMigration?: boolean;
-  }> = {},
-): CommerceD1Harness {
+type CommerceD1Options = Readonly<{
+  observeBatchBeforeBegin?: CommerceD1BatchObserver;
+  observeBatchAfterCommit?: CommerceD1BatchObserver;
+  observeCall?: CommerceD1CallObserver;
+  observeStatement?: CommerceD1StatementObserver;
+  notificationOutboxMode?: 'legacy' | 'table';
+  stripeCheckoutStateMode?: 'legacy' | 'table';
+  packStatusOutboxMode?: 'legacy' | 'table';
+  deliveryRecoveryMode?: 'legacy' | 'table';
+  deliveryRecoveryMetadataCleanupMigration?: boolean;
+  obsoleteIndexesMigration?: boolean;
+  preorderEthereumMigration?: boolean;
+  preorderConfirmationMigration?: boolean;
+  preorderCardRangeMigration?: boolean;
+  preorderCardRange1400Migration?: boolean;
+  preorderExpiryClaimReleaseMigration?: boolean;
+  preorderCardRange1413Migration?: boolean;
+  preorderCardRange1419Migration?: boolean;
+  preorderCatalogMigration?: boolean;
+  ethereumControlMigration?: boolean;
+  preorderAssetLookupMigration?: boolean;
+  frozenCommerceMetadataCleanupMigration?: boolean;
+  ethereumDeliveryRoutingMigration?: boolean;
+  dmxRedemptionDeliveryLookupMigration?: boolean;
+  dmxRedemptionStateLookupMigration?: boolean;
+}>;
+
+const migrationCutoffs = [
+  ['preorderEthereumMigration', 21],
+  ['preorderConfirmationMigration', 22],
+  ['preorderCardRangeMigration', 23],
+  ['preorderCardRange1400Migration', 24],
+  ['preorderExpiryClaimReleaseMigration', 27],
+  ['preorderCardRange1413Migration', 28],
+  ['preorderCardRange1419Migration', 31],
+  ['preorderCatalogMigration', 32],
+  ['deliveryRecoveryMetadataCleanupMigration', 33],
+  ['obsoleteIndexesMigration', 34],
+  ['ethereumControlMigration', 41],
+  ['preorderAssetLookupMigration', 45],
+  ['frozenCommerceMetadataCleanupMigration', 46],
+  ['ethereumDeliveryRoutingMigration', 47],
+  ['dmxRedemptionDeliveryLookupMigration', 50],
+  ['dmxRedemptionStateLookupMigration', 51],
+] as const;
+const schemas = new Map<number, Uint8Array>();
+
+export function createCommerceD1Harness(options: CommerceD1Options = {}): CommerceD1Harness {
   const database = new DatabaseSync(':memory:');
   database.exec('PRAGMA foreign_keys = ON');
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0001_current_schema.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0002_authority_control_lease.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0003_wipe_readiness_guard.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0004_ready_notification_owner_indexes.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0005_delivery_owner_query_revisions.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0006_document_path_revisions.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0007_stripe_terminal_notifications.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0008_admin_irl_redeem_workflow_operation.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0009_ready_notification_due_index.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0010_dude_inventory.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0011_stripe_order_disputes.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0012_stripe_identity_lookup_indexes.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0013_notification_outbox.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0014_drop_legacy_notification_indexes.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0015_manual_review_pagination.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0016_shipment_history_pagination.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0017_receipt_claim_workflow.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0018_preorders.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0019_preorder_buyer_index.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0020_preorder_expiry_index.sql', 'utf8'));
-  if (options.preorderEthereumMigration !== false) {
-    database.exec(readFileSync('cloud/workers/api/commerce-migrations/0021_preorder_ethereum_ownership.sql', 'utf8'));
-    if (options.preorderConfirmationMigration !== false) {
-      database.exec(readFileSync('cloud/workers/api/commerce-migrations/0022_preorder_confirmation.sql', 'utf8'));
-      if (options.preorderCardRangeMigration !== false) {
-        database.exec(readFileSync('cloud/workers/api/commerce-migrations/0023_preorder_card_range.sql', 'utf8'));
-        if (options.preorderCardRange1400Migration !== false) {
-          database.exec(readFileSync('cloud/workers/api/commerce-migrations/0024_preorder_card_range_1400.sql', 'utf8'));
-          database.exec(readFileSync('cloud/workers/api/commerce-migrations/0025_preorder_scoped_expiry.sql', 'utf8'));
-        }
-      }
+  const cutoff = migrationCutoffs.find(([option]) => options[option] === false)?.[1] ?? Infinity;
+  const schema = schemas.get(cutoff);
+  if (schema) {
+    database.deserialize(schema);
+    if (cutoff > 41) database.exec(`UPDATE ethereum_111k_control
+      SET paused_at_ms = unixepoch() * 1000, updated_at_ms = unixepoch() * 1000 WHERE singleton = 1`);
+  } else {
+    for (const [index, migration] of readCommerceMigrations().entries()) {
+      const version = index + 1;
+      // Historical preorder fixtures still need Stripe, pack status and delivery recovery.
+      if (version < cutoff || version === 26 || version === 29 || version === 30) database.exec(migration.sql);
     }
-  }
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0026_stripe_checkout_state.sql', 'utf8'));
-  if (options.preorderEthereumMigration !== false && options.preorderConfirmationMigration !== false &&
-    options.preorderCardRangeMigration !== false && options.preorderCardRange1400Migration !== false &&
-    options.preorderExpiryClaimReleaseMigration !== false) {
-    database.exec(readFileSync('cloud/workers/api/commerce-migrations/0027_preorder_expiry_claim_release.sql', 'utf8'));
-    if (options.preorderCardRange1413Migration !== false) {
-      database.exec(readFileSync('cloud/workers/api/commerce-migrations/0028_preorder_card_range_1413.sql', 'utf8'));
-    }
-  }
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0029_pack_status_outbox.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0030_delivery_recovery.sql', 'utf8'));
-  if (options.preorderEthereumMigration !== false && options.preorderConfirmationMigration !== false &&
-    options.preorderCardRangeMigration !== false && options.preorderCardRange1400Migration !== false &&
-    options.preorderExpiryClaimReleaseMigration !== false && options.preorderCardRange1413Migration !== false &&
-    options.preorderCardRange1419Migration !== false) {
-    database.exec(readFileSync('cloud/workers/api/commerce-migrations/0031_preorder_card_range_1419.sql', 'utf8'));
-    if (options.preorderCatalogMigration !== false) {
-      for (const migration of readCommerceMigrations().slice(31)) {
-        if (options.deliveryRecoveryMetadataCleanupMigration === false && migration.name >= '0033_') break;
-        if (options.obsoleteIndexesMigration === false && migration.name >= '0034_') break;
-        if (options.ethereumControlMigration === false && migration.name >= '0041_') break;
-        if (options.preorderAssetLookupMigration === false && migration.name >= '0045_') break;
-        if (options.frozenCommerceMetadataCleanupMigration === false && migration.name >= '0046_') break;
-        if (options.ethereumDeliveryRoutingMigration === false && migration.name >= '0047_') break;
-        if (options.dmxRedemptionDeliveryLookupMigration === false && migration.name >= '0050_') break;
-        if (options.dmxRedemptionStateLookupMigration === false && migration.name >= '0051_') break;
-        database.exec(migration.sql);
-      }
-    }
+    schemas.set(cutoff, database.serialize());
   }
   resumeFreshCommerce(database, options.notificationOutboxMode ?? 'table', options.stripeCheckoutStateMode ?? 'table', options.packStatusOutboxMode ?? 'table', options.deliveryRecoveryMode ?? 'table');
   return {

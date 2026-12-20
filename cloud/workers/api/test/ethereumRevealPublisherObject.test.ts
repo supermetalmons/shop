@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { attributePublisherName, MAX_REVEAL_METADATA_BYTES } from '../src/ethereumRevealAttributes.ts';
 import type { RevealPublicationJob } from '../src/ethereumRevealStore.ts';
 import type { MetadataWrite } from '../src/ethereumRevealPublisherObject.ts';
@@ -248,35 +249,48 @@ test('publisher accepts the exact UTF-8 metadata size limit and reconciles it id
   assert.equal(f.reads(), reads);
 });
 
-test('publisher returns retry for a stalled read and never writes after its deadline', async () => {
+async function expireBatch(t: TestContext, f: ReturnType<typeof fixture>, jobs = [job()]) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
+  const publication = f.publisher.publishBatch(scope, jobs, Date.now() + 20);
+  await nextTurn();
+  t.mock.timers.tick(19);
+  assert.equal(await Promise.race([publication.then(() => true), nextTurn(false)]), false);
+  assert.equal(f.aborts(), 0);
+  t.mock.timers.tick(1);
+  const outcomes = await Promise.race([publication, nextTurn(null)]);
+  assert.ok(outcomes, 'Stalled publication did not settle at its deadline');
+  return outcomes;
+}
+
+test('publisher returns retry for a stalled read and never writes after its deadline', async t => {
   const f = fixture();
   let release!: (value: R2ObjectBody | null) => void;
   f.bucket.get = () => new Promise(resolve => { release = resolve; });
-  assert.deepEqual(await f.publisher.publishBatch(scope, [job()], Date.now() + 20), [{ tokenId: '1', status: 'retry' }]);
+  assert.deepEqual(await expireBatch(t, f), [{ tokenId: '1', status: 'retry' }]);
   release(null);
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await nextTurn();
   assert.equal(f.writes.length, 0);
   assert.equal(f.aborts(), 1);
 });
 
-test('publisher bounds a stalled object body without starting a later write', async () => {
+test('publisher bounds a stalled object body without starting a later write', async t => {
   const f = fixture();
   let release!: (value: ArrayBuffer) => void;
   f.bucket.get = async () => ({ size: job().placeholder_json.length, etag: 'original',
     arrayBuffer: () => new Promise<ArrayBuffer>(resolve => { release = resolve; }) } as R2ObjectBody);
-  assert.deepEqual(await f.publisher.publishBatch(scope, [job()], Date.now() + 20), [{ tokenId: '1', status: 'retry' }]);
+  assert.deepEqual(await expireBatch(t, f), [{ tokenId: '1', status: 'retry' }]);
   release(new TextEncoder().encode(job().placeholder_json).buffer);
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await nextTurn();
   assert.equal(f.writes.length, 0);
   assert.equal(f.aborts(), 1);
 });
 
-test('publisher bounds a stalled PUT and lets a later read reconcile its immutable bytes', async () => {
+test('publisher bounds a stalled PUT and lets a later read reconcile its immutable bytes', async t => {
   const f = fixture();
   const original = f.bucket.put;
   let finish!: () => Promise<void>;
   f.bucket.put = (...args) => new Promise(resolve => { finish = async () => { resolve(await original(...args)); }; });
-  assert.deepEqual(await f.publisher.publishBatch(scope, [job()], Date.now() + 20), [{ tokenId: '1', status: 'retry' }]);
+  assert.deepEqual(await expireBatch(t, f), [{ tokenId: '1', status: 'retry' }]);
   await finish();
   assert.deepEqual(await f.publisher.publishBatch(scope, [job()]), [{ tokenId: '1', status: 'retry' }]);
   assert.deepEqual(await f.reopen().publishBatch(scope, [job()]), [{ tokenId: '1', status: 'published' }]);
@@ -284,12 +298,12 @@ test('publisher bounds a stalled PUT and lets a later read reconcile its immutab
   assert.equal(f.aborts(), 1);
 });
 
-test('eight abandoned PUTs reset their executor before another batch can add storage work', async () => {
+test('eight abandoned PUTs reset their executor before another batch can add storage work', async t => {
   const f = fixture();
   let started = 0;
   f.bucket.put = () => { started++; return new Promise(() => {}); };
   const items = Array.from({ length: 8 }, (_, index) => job(String(index + 1)));
-  assert.ok((await f.publisher.publishBatch(scope, items, Date.now() + 20)).every(outcome => outcome.status === 'retry'));
+  assert.ok((await expireBatch(t, f, items)).every(outcome => outcome.status === 'retry'));
   assert.equal(started, 8);
   assert.equal(f.aborts(), 1);
   const next = items.map((_, index) => job(String(index + 9)));
@@ -298,11 +312,11 @@ test('eight abandoned PUTs reset their executor before another batch can add sto
   assert.equal(f.reads(), 8);
 });
 
-test('a fresh executor retries the same frozen bytes after an interrupted write', async () => {
+test('a fresh executor retries the same frozen bytes after an interrupted write', async t => {
   const f = fixture();
   const original = f.bucket.put;
   f.bucket.put = () => new Promise(() => {});
-  assert.deepEqual(await f.publisher.publishBatch(scope, [job()], Date.now() + 20), [{ tokenId: '1', status: 'retry' }]);
+  assert.deepEqual(await expireBatch(t, f), [{ tokenId: '1', status: 'retry' }]);
   f.bucket.put = original;
   assert.deepEqual(await f.reopen().publishBatch(scope, [job()]), [{ tokenId: '1', status: 'published' }]);
   assert.equal(f.objects.get(key())?.body, job().metadata_json);
@@ -362,7 +376,7 @@ test('retired publisher fences new batches and drains the actual pending PUT bef
   let completed = false;
   const drain = f.publisher.drainRetired({ deploymentId: scope.deploymentId, expectedRevision: 4 }).then(result => { completed = true; return result; });
   try {
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await nextTurn();
     assert.equal(completed, false);
     assert.deepEqual(await f.publisher.publishBatch(scope, [job('2')]), [{ tokenId: '2', status: 'retry' }]);
     release.resolve();
@@ -384,7 +398,7 @@ test('retirement during a stalled GET prevents its continuation from starting a 
   f.retire();
   const drain = f.publisher.drainRetired({ deploymentId: scope.deploymentId, expectedRevision: 4 });
   try {
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await nextTurn();
     release.resolve();
     assert.deepEqual(await publication, [{ tokenId: '1', status: 'retry' }]);
     assert.deepEqual(await drain, { drained: true });
@@ -410,12 +424,12 @@ test('a same-catalog marker is checked again after a stalled GET even before the
   } finally { release.resolve(); await publication; }
 });
 
-test('a timed-out PUT remains in the retirement drain and a resetting executor never confirms success', async () => {
+test('a timed-out PUT remains in the retirement drain and a resetting executor never confirms success', async t => {
   const f = fixture();
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const put = f.bucket.put;
   f.bucket.put = async (...args) => { entered.resolve(); await release.promise; return put(...args); };
-  const publication = f.publisher.publishBatch(scope, [job()], Date.now() + 20);
+  const publication = expireBatch(t, f);
   await entered.promise;
   assert.deepEqual(await publication, [{ tokenId: '1', status: 'retry' }]);
   f.retire();
@@ -423,7 +437,7 @@ test('a timed-out PUT remains in the retirement drain and a resetting executor n
   const drain = f.publisher.drainRetired({ deploymentId: scope.deploymentId, expectedRevision: 4 });
   const rejection = assert.rejects(drain, /restart/).then(() => { settled = true; });
   try {
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await nextTurn();
     assert.equal(settled, false);
     assert.equal(f.writes.length, 0);
     release.resolve();
@@ -440,11 +454,11 @@ test('native publisher timeout resets its instance and retries frozen work throu
     import { EthereumRevealPublisherObject } from ${JSON.stringify(resolve('cloud/workers/api/src/ethereumRevealPublisherObject.ts'))};
     export class NativePublisher extends EthereumRevealPublisherObject {
       constructor(ctx, env) {
-        const state = { stalled: true, writes: 0 };
+        const state = { stalled: true, writes: 0, initialReads: new Map() };
         super(ctx, { ETHEREUM_REVEAL_PUBLISHER: env.PUBLISHER,
           ETHEREUM_REVEAL: { getByName: () => ({ validatePublication: async () => true }) },
           OPS_DB: { prepare: () => ({ bind: () => ({ first: async () => (${JSON.stringify(registration)}) }) }) }, ETHEREUM_REVEAL_METADATA: {
-          get: key => env.BUCKET.get(key),
+          get: key => state.initialReads.get(key) ?? env.BUCKET.get(key),
           put: (...args) => { state.writes++; return state.stalled ? new Promise(() => {}) : env.BUCKET.put(...args); },
         } });
         this.state = state;
@@ -453,6 +467,13 @@ test('native publisher timeout resets its instance and retries frozen work throu
       identity() { return this.instance; }
       async run(stalled) {
         this.state.stalled = stalled;
+        if (stalled) {
+          // Finish the cold R2 reads before starting the stalled PUT deadline.
+          const keys = ${JSON.stringify(items.map(item => key(item.token_id)))};
+          const reads = this.state.initialReads;
+          for (const key of keys) reads.set(key, this.env.ETHEREUM_REVEAL_METADATA.get(key));
+          await Promise.all(reads.values());
+        }
         const outcomes = await this.publishBatch(${JSON.stringify(scope)}, ${JSON.stringify(items)}, Date.now() + (stalled ? 100 : 5000));
         return { instance: this.instance, outcomes, writes: this.state.writes };
       }
@@ -559,7 +580,7 @@ test('attribute publisher drains header repairs and refuses new writes after ret
   const drain = Promise.all([publisher, f.publisher].map(writer => writer.drainRetired({ deploymentId: scope.deploymentId, expectedRevision: 4 })))
     .then(() => { drained = true; });
   try {
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await nextTurn();
     assert.equal(drained, false);
     assert.equal((await publisher.publishAttributes(scope, item, Date.now() + 5_000)).status, 'retry');
     release.resolve();
@@ -749,16 +770,18 @@ test('relic maintenance leaves ordinary artwork guards intact and rejects attrib
   assert.equal(f.reads(), 0);
 });
 
-test('relic maintenance bounds stalled reads and blocks overlapping operations', async () => {
+test('relic maintenance bounds stalled reads and blocks overlapping operations', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
   const f = fixture();
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<R2ObjectBody | null>();
   f.bucket.get = () => { entered.resolve(); return release.promise; };
   const operation = f.publisher.relicImages(relicRequest(), Date.now() + 20);
   await entered.promise;
   assert.throws(() => f.publisher.relicImages(relicRequest()), /already running maintenance/);
+  t.mock.timers.tick(20);
   await assert.rejects(operation, /timed out/);
   release.resolve(null);
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await nextTurn();
   assert.equal(f.aborts(), 1);
   assert.equal(f.writes.length, 0);
 });
@@ -775,7 +798,7 @@ test('retirement drains an in-flight relic write before confirming storage is qu
   f.retire();
   let drained = false;
   const drain = f.publisher.drainRetired({ deploymentId: scope.deploymentId, expectedRevision: 4 }).then(() => { drained = true; });
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await nextTurn();
   assert.equal(drained, false);
   release.resolve();
   await rejected;

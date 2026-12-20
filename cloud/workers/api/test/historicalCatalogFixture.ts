@@ -16,6 +16,19 @@ import { EthereumRevealStore } from '../src/ethereumRevealStore.ts';
 const hash = (value: string) => bytesToHex(sha256(value));
 
 class HistoricalReader extends EthereumRevealCatalogReader {
+  private cutoffSettings?: ReturnType<EthereumRevealCatalogReader['settings']>;
+
+  override settings() {
+    return this.cutoffSettings ?? super.settings();
+  }
+
+  cutoffOrigins(mappings: readonly RevealCatalogUpdateMapping[]): RevealOriginUnit[] {
+    // The cutoff is checked against a single predecessor inside the staging transaction.
+    this.cutoffSettings = super.settings();
+    try { return mappings.map(row => this.requireCutoffEgg(row.eggId)); }
+    finally { this.cutoffSettings = undefined; }
+  }
+
   private effectiveEggOrigin(eggId: number): RevealOriginUnit | null {
     const override = this.sql.exec<{ origin_category: EthereumArtworkCategory; origin_asset_id: number }>(
       "SELECT origin_category,origin_asset_id FROM owner_hatching_slot_overrides WHERE category='egg' AND asset_id=?", eggId).toArray()[0];
@@ -27,7 +40,7 @@ class HistoricalReader extends EthereumRevealCatalogReader {
     return unit;
   }
 
-  requireCutoffEgg(eggId: number): RevealOriginUnit {
+  private requireCutoffEgg(eggId: number): RevealOriginUnit {
     if (this.ownerHatching.hasProtectedEgg(eggId)) throw new Error('Cutoff egg is protected by owner hatching.');
     const unit = this.effectiveEggOrigin(eggId);
     if (!unit) throw new Error('Cutoff egg is not a live allocation.');
@@ -54,7 +67,7 @@ class HistoricalCatalogFixture extends EthereumRevealCatalogUpdateStore {
       requireOrdinaryCatalogTarget((JSON.parse(saved.deployment_json) as EthereumRevealDeployment).chainId, batch.target.descriptor);
       if (!this.sql.exec('SELECT 1 FROM settings WHERE id=1 AND ready=1').toArray().length) throw new Error('Reveal inventory is not ready.');
       if (this.sql.exec("SELECT 1 FROM reveal_catalog_generations WHERE phase='active' LIMIT 1").toArray().length) throw new Error('Finish the previous catalog operation first.');
-      const origins = batch.mappings.map(mapping => this.reader.requireCutoffEgg(mapping.eggId));
+      const origins = this.reader.cutoffOrigins(batch.mappings);
       this.sql.exec(`INSERT INTO reveal_catalog_generations(batch_id,batch_sha256,predecessor_json,target_json,target_manifest_json,
         source_revision,target_revision,mapping_count,mapping_sha256,phase,started_at_ms,batch_version,egg_cutoff) VALUES(?,?,?,?,?,?,?,?,?,'mapping',?,?,?)`,
         batch.batchId, batch.batchSha256, JSON.stringify(batch.predecessor.descriptor), JSON.stringify(batch.target.descriptor),
@@ -90,7 +103,10 @@ class HistoricalCatalogFixture extends EthereumRevealCatalogUpdateStore {
           mapping.category === ('egg' as string) || !Object.hasOwn(after, mapping.category) || !Number.isSafeInteger(mapping.assetId) ||
           mapping.assetId <= before[mapping.category] || mapping.assetId > after[mapping.category] ||
           getOwnerHatchingGrail(mapping.category, mapping.assetId)) throw new Error('Invalid replacement mapping.');
-        const origin = this.reader.requireCutoffEgg(mapping.eggId);
+      }
+      const origins = this.reader.cutoffOrigins(mappings);
+      for (const [index, mapping] of mappings.entries()) {
+        const origin = origins[index];
         const claim = this.sql.exec<{ origin_category: EthereumArtworkCategory; origin_asset_id: number }>(
           'SELECT origin_category,origin_asset_id FROM reveal_catalog_egg_claims WHERE batch_id=? AND egg_id=?', batchId, mapping.eggId).toArray()[0];
         if (claim && (claim.origin_category !== origin.category || claim.origin_asset_id !== origin.assetId) || operation.batch_version === 2 && !claim) {
@@ -168,15 +184,40 @@ class HistoricalCatalogFixture extends EthereumRevealCatalogUpdateStore {
       if (operation.mode === 'empty-rebuild') throw new Error('Use empty pool rebuild staging.');
       if (operation.phase !== 'staging') throw new Error('Catalog generation is not staging.');
       this.reader.requireValidatedMetadata(batchId);
+      const active = this.reader.settings()!.active_catalog_generation;
+      const source = active ? 'reveal_catalog_free' : 'free_slots';
+      const origin = active ? 'f.origin_category' : 'f.category';
+      const asset = active ? 'f.origin_asset_id' : 'f.asset_id';
       const last = Math.min(TOTAL, operation.seeded + pageSize);
-      for (let index = operation.seeded + 1; index <= last; index++) {
-        const unit = this.reader.unitAt(index);
-        const effective = this.reader.resolveUnit(unit, operation.target_revision, batchId);
-        const free = this.reader.isFree(unit);
-        const assigned = this.sql.exec('SELECT 1 FROM assignments WHERE category=? AND asset_id=?', unit.category, unit.assetId).toArray().length;
-        if (Number(free) + assigned !== 1) throw new Error('Allocation unit is missing or duplicated.');
-        this.sql.exec('UPDATE reveal_catalog_pools SET seeded=seeded+1 WHERE generation=? AND category=?', batchId, effective.category);
-        if (free) this.insertFree(batchId, unit);
+      for (let index = operation.seeded + 1; index <= last;) {
+        const page = this.reader.originPage(index, last - index + 1);
+        const range = [page.category, page.firstId, page.lastId];
+        // Active free slots already carry prior replacements. Apply only the candidate mapping, in origin order.
+        const free = this.sql.exec<{ category: EthereumArtworkCategory; origin_asset_id: number }>(`INSERT INTO reveal_catalog_free
+          (generation,category,slot,origin_category,origin_asset_id,asset_id)
+          SELECT ?,p.category,p.available+ROW_NUMBER() OVER (PARTITION BY p.category ORDER BY ${asset})-1,
+            ${origin},${asset},COALESCE(m.asset_id,f.asset_id)
+          FROM ${source} f LEFT JOIN reveal_catalog_mappings m ON f.category='egg' AND m.batch_id=? AND m.egg_id=f.asset_id
+          JOIN reveal_catalog_pools p ON p.generation=? AND p.category=COALESCE(m.category,f.category)
+          WHERE ${active ? 'f.generation=? AND ' : ''}${origin}=? AND ${asset} BETWEEN ? AND ? RETURNING category,origin_asset_id`,
+        batchId, batchId, batchId, ...(active ? [active] : []), ...range).toArray();
+        const reservations = this.sql.exec<{ asset_id: number }>('SELECT asset_id FROM assignments WHERE category=? AND asset_id BETWEEN ? AND ?',
+          ...range).toArray();
+        if (free.length + reservations.length !== page.count) throw new Error('Allocation unit is missing or duplicated.');
+        const origins = new Set([...free.map(row => row.origin_asset_id), ...reservations.map(row => row.asset_id)]);
+        const dense = page.lastId - page.firstId + 1 === page.count;
+        for (let offset = 0; offset < page.count; offset++) {
+          const expectedId = dense ? page.firstId + offset : this.reader.unitAt(index + offset).assetId;
+          if (!origins.has(expectedId)) throw new Error('Allocation unit is missing or duplicated.');
+        }
+        const assigned = reservations.map(row => this.reader.resolveUnit({ category: page.category, assetId: row.asset_id }, operation.target_revision, batchId));
+        for (const category of CATEGORIES) {
+          const available = free.filter(unit => unit.category === category).length;
+          const seeded = available + assigned.filter(unit => unit.category === category).length;
+          if (seeded) this.sql.exec('UPDATE reveal_catalog_pools SET seeded=seeded+?,available=available+? WHERE generation=? AND category=?',
+            seeded, available, batchId, category);
+        }
+        index += page.count;
       }
       this.sql.exec('UPDATE reveal_catalog_generations SET seeded=? WHERE batch_id=?', last, batchId);
     });

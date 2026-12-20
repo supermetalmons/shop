@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { getRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 import { computeRevealCatalogDescriptor, type RevealAssetCatalog } from '../../../../shared/ethereum/revealAssetCatalog.ts';
 import { revealCatalogAdditions, revealCatalogUpdateHash, type RevealCatalogUpdateBatch, type RevealCatalogUpdateBody } from '../../../../shared/ethereum/revealCatalogUpdate.ts';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
-import type { RevealSql } from '../src/ethereumRevealStore.ts';
-import { HistoricalRevealStore as EthereumRevealStore } from './historicalCatalogFixture.ts';
+import type { HistoricalRevealStore as EthereumRevealStore } from './historicalCatalogFixture.ts';
+import { historicalCatalogDatabase } from './historicalCatalogDatabase.ts';
 import { lookupRevealCollectionBlock, selectRevealCollectionBlocks, validateRevealCollectionBlocks } from '../../../../shared/ethereum/revealCollectionBlocks.ts';
 import { revealCollectionBlocks } from '../src/ethereumRevealCollectionBlocks.ts';
 import { backfillRevealAttributePage } from '../src/ethereumRevealAttributeBackfill.ts';
@@ -38,37 +37,12 @@ function makeBatch(before = predecessor, after = target) {
 const batch = makeBatch();
 
 function fixture(t: TestContext, chainId = 1, catalog = predecessor) {
-  const database = new DatabaseSync(':memory:');
-  database.exec('PRAGMA foreign_keys=ON');
   const templateJson = JSON.stringify({ name: '{{tokenId}}', image: 'https://cdn.lil.org/nft/111k/placeholder.png', attributes: [] });
   const deployment: EthereumRevealDeployment = { deploymentId: 'mainnet-empty-test', dropId: '111k', chainId,
     contractAddress: `0x${'ab'.repeat(20)}`, metadataBaseUri: 'https://cdn.mons.shop/111k/', deploymentBlock: 100,
     catalogVersion: catalog.catalogVersion, templateJson, templateSha256: digest(templateJson), state: 'active', revision: 3,
     createdAtMs: 1, updatedAtMs: 3, provisionedAtMs: 2, activatedAtMs: 3, lastError: null };
-  let failSql: string | undefined;
-  const sql: RevealSql = { exec<T extends Record<string, string | number | null | ArrayBuffer>>(query: string, ...bindings: Array<string | number | null | ArrayBuffer>) {
-    if (failSql && query.includes(failSql)) throw new Error('injected failure');
-    const statement = database.prepare(query);
-    const values = bindings.map(value => value instanceof ArrayBuffer ? new Uint8Array(value) : value);
-    const rows = statement.columns().length ? statement.all(...values) : (statement.run(...values), []);
-    return { toArray: () => rows as T[] };
-  } };
-  const transaction = <T>(action: () => T): T => {
-    database.exec('BEGIN IMMEDIATE');
-    try { const result = action(); database.exec('COMMIT'); return result; }
-    catch (error) { database.exec('ROLLBACK'); throw error; }
-  };
-  const random: number[] = [];
-  const open = () => new EthereumRevealStore(sql, transaction, maximum => {
-    const value = random.shift() ?? 0;
-    assert.ok(value >= 0 && value < maximum);
-    return value;
-  });
-  const store = open();
-  store.configure(deployment);
-  while (!store.initializeChunk()) {}
-  t.after(() => database.close());
-  return { database, sql, store, deployment, random, open, fail: (value?: string) => { failSql = value; } };
+  return historicalCatalogDatabase(t, deployment);
 }
 
 function stage(store: EthereumRevealStore) {
@@ -102,7 +76,7 @@ function stageOnline(store: EthereumRevealStore, update: RevealCatalogUpdateBatc
       return { ...row, attributesJson, sha256: digest(attributesJson) };
     }));
   }
-  while (updates.reader.status(update.batchId)!.generationSeeded < 111111) updates.generationStage(update.batchId);
+  while (updates.generationStage(update.batchId).generationSeeded < 111111) {}
   updates.seal(update.batchId);
 }
 
@@ -272,7 +246,7 @@ test('an existing store refreshes cached allocation counts after another store r
   store.catalogUpdate.sealMappings(update.batchId);
   const attributesJson = JSON.stringify([{ trait_type: 'collection block', value: 'future' }]);
   store.catalogUpdate.metadataStage(update.batchId, [{ category: 'video', assetId: 59, attributesJson, sha256: digest(attributesJson) }]);
-  while (store.catalogUpdate.reader.status(update.batchId)!.generationSeeded < 111111) store.catalogUpdate.generationStage(update.batchId);
+  while (store.catalogUpdate.generationStage(update.batchId).generationSeeded < 111111) {}
   store.catalogUpdate.seal(update.batchId);
   store.catalogUpdate.activate(update.batchId, 5000);
   assert.equal(store.catalogUpdate.reader.verify(update.batchId).targetRevision, 2);

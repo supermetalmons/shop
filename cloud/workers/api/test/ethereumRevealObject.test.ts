@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { decodeReturn, encodeAbi, encodeCall, ETHEREUM_EVENT_TOPICS } from '../../../../shared/ethereum/abi.ts';
 import { ETHEREUM_FUNCTIONS } from '../../../../shared/ethereum/protocol.ts';
 import type { EthereumRevealResult, EthereumRevealTokensResponse, EthereumRevealTransactionResponse } from '../../../../shared/ethereum/reveal.ts';
@@ -96,16 +97,22 @@ async function abortable<T>(work: Promise<T>, signal?: AbortSignal | null): Prom
   } finally { if (abort) signal.removeEventListener('abort', abort); }
 }
 
+let seededDatabase: Uint8Array | undefined;
+
 function fixture(t: TestContext, catalogVersion = deployment.catalogVersion, registered = deployment) {
   const database = new DatabaseSync(':memory:');
   database.exec('PRAGMA foreign_keys=ON');
-  database.exec(readFileSync('cloud/workers/api/ops-migrations/0009_ethereum_reveal_deployments.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/ops-migrations/0011_ethereum_reveal_retirement.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/ops-migrations/0012_ethereum_reveal_catalog_updates.sql', 'utf8'));
-  database.prepare(`INSERT INTO ethereum_reveal_deployments(deployment_id,drop_id,chain_id,contract_address,metadata_base_uri,
-    deployment_block,catalog_version,template_json,template_sha256,state,revision,created_at_ms,updated_at_ms,provisioned_at_ms,activated_at_ms)
-    VALUES(?,?,?,?,?,?,?,?,?,'active',3,1,3,2,3)`).run(registered.deploymentId, registered.dropId, registered.chainId, CONTRACT,
-    registered.metadataBaseUri, registered.deploymentBlock, catalogVersion, templateJson, registered.templateSha256);
+  const standard = registered === deployment && catalogVersion === deployment.catalogVersion;
+  if (standard && seededDatabase) database.deserialize(seededDatabase);
+  else {
+    database.exec(readFileSync('cloud/workers/api/ops-migrations/0009_ethereum_reveal_deployments.sql', 'utf8'));
+    database.exec(readFileSync('cloud/workers/api/ops-migrations/0011_ethereum_reveal_retirement.sql', 'utf8'));
+    database.exec(readFileSync('cloud/workers/api/ops-migrations/0012_ethereum_reveal_catalog_updates.sql', 'utf8'));
+    database.prepare(`INSERT INTO ethereum_reveal_deployments(deployment_id,drop_id,chain_id,contract_address,metadata_base_uri,
+      deployment_block,catalog_version,template_json,template_sha256,state,revision,created_at_ms,updated_at_ms,provisioned_at_ms,activated_at_ms)
+      VALUES(?,?,?,?,?,?,?,?,?,'active',3,1,3,2,3)`).run(registered.deploymentId, registered.dropId, registered.chainId, CONTRACT,
+      registered.metadataBaseUri, registered.deploymentBlock, catalogVersion, templateJson, registered.templateSha256);
+  }
   const sql: RevealSql = { exec(query, ...bindings) {
     const statement = database.prepare(query);
     const parameters = bindings.map(entry => entry instanceof ArrayBuffer ? new Uint8Array(entry) : entry);
@@ -185,6 +192,7 @@ function fixture(t: TestContext, catalogVersion = deployment.catalogVersion, reg
   store.configure(registered);
   while (!store.initializeChunk()) {}
   while (!store.migrationReady()) store.migrateChunk(Date.now(), 128);
+  if (standard) seededDatabase ??= database.serialize();
   const state = { head: 1000, minted: 0, receipts: new Map<string, Receipt | Promise<Receipt | null>>(),
     transactions: new Map<string, Record<string, unknown>>(), failedReceipts: new Set<string>(),
     failedMethods: new Set<string>(), canonicalHashes: new Map<number, string>(), logsUnavailable: false,
@@ -339,27 +347,44 @@ test('an unclaimed mixed release can retry after another release kept the same c
   await assert.rejects(run('begin', 7), /original mixed allocation journal/);
 });
 
-async function completesWithin<T>(work: Promise<T>, milliseconds = 200): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([work, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('Foreground work exceeded its bounded wait.')), milliseconds);
-    })]);
-  } finally { clearTimeout(timer); }
+async function settlesThisTurn<T>(work: Promise<T>): Promise<T> {
+  const pending = Symbol();
+  const result = await Promise.race([work, nextTurn(pending)]);
+  if (result === pending) assert.fail('Expected foreground work to finish before the next turn.');
+  return result;
+}
+
+async function atDeadline<T>(t: TestContext, work: Promise<T>, milliseconds: number): Promise<T> {
+  t.mock.timers.tick(milliseconds - 1);
+  assert.equal(await Promise.race([work.then(() => true), nextTurn(false)]), false);
+  t.mock.timers.tick(1);
+  return settlesThisTurn(work);
 }
 
 async function waitFor(predicate: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt++) {
     if (predicate()) return;
-    await new Promise(resolve => setTimeout(resolve, 2));
+    await nextTurn();
   }
   assert.fail('Expected work did not start.');
 }
 
-function shortInlineWait(t: TestContext): void {
-  const original = globalThis.setTimeout;
-  t.mock.method(globalThis, 'setTimeout', (callback: (...args: unknown[]) => void, milliseconds?: number, ...args: unknown[]) =>
-    original(callback, milliseconds !== undefined && milliseconds > 500 && milliseconds <= 2000 ? 25 : milliseconds, ...args));
+function mockClock(t: TestContext): void {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
+  t.mock.method(performance, 'now', () => Date.now());
+}
+
+async function advanceUntilSettled<T>(t: TestContext, work: Promise<T>, limit: number): Promise<T> {
+  let settled = false;
+  const markSettled = () => { settled = true; };
+  void work.then(markSettled, markSettled);
+  // Let all concurrent requests consume the same simulated millisecond before refilling permits.
+  for (let elapsed = 0; elapsed < limit; elapsed++) {
+    await nextTurn();
+    if (settled) return work;
+    t.mock.timers.tick(1);
+  }
+  return settlesThisTurn(work);
 }
 
 function availableProviderBudget(onGrant: (request: ProviderBudgetRequest) => void = () => {}): ProviderBudgetNamespace {
@@ -483,6 +508,7 @@ for (const remote of [false, true]) test(`${remote ? 'disabled controls' : 'loca
 });
 
 test('a brief mainnet budget shortage retains one receipt claim and does not reduce concurrency', async t => {
+  mockClock(t);
   const mainnet = { ...deployment, deploymentId: 'mainnet-budget-wait', dropId: '111k', chainId: 1,
     metadataBaseUri: 'https://cdn.mons.shop/111k/' };
   const f = fixture(t, mainnet.catalogVersion, mainnet);
@@ -498,7 +524,7 @@ test('a brief mainnet budget shortage retains one receipt claim and does not red
   Object.assign(f.env, { ALCHEMY_MI_NOTE_API_KEY: 'test-only', ETHEREUM_PROVIDER_CONTROL_ENABLED: 'true',
     ETHEREUM_PROVIDER_BUDGET: namespace });
   f.state.receipts.set(hash(1), receipt(hash(1), 1000));
-  const result = value(await f.object.revealTransaction(mainnet, hash(1), true));
+  const result = value(await advanceUntilSettled(t, f.object.revealTransaction(mainnet, hash(1), true), 2_000));
   assert.equal(result.status, 'revealed');
   await f.settle();
   assert.equal(f.state.receiptLookups.length, 1);
@@ -508,6 +534,7 @@ test('a brief mainnet budget shortage retains one receipt claim and does not red
 });
 
 test('one thousand real verifier inspections share bounded coordinator budget retries', { timeout: 30_000 }, async t => {
+  mockClock(t);
   const mainnet = { ...deployment, deploymentId: 'mainnet-budget-burst', dropId: '111k', chainId: 1,
     metadataBaseUri: 'https://cdn.mons.shop/111k/' };
   const f = fixture(t, mainnet.catalogVersion, mainnet);
@@ -527,7 +554,7 @@ test('one thousand real verifier inspections share bounded coordinator budget re
   Object.assign(f.env, { ALCHEMY_MI_NOTE_API_KEY: 'test-only', ETHEREUM_PROVIDER_CONTROL_ENABLED: 'true',
     ETHEREUM_PROVIDER_BUDGET: namespace });
   let cursor = 0;
-  await Promise.all(Array.from({ length: 64 }, async () => {
+  const inspections = Promise.all(Array.from({ length: 64 }, async () => {
     while (cursor < 1000) {
       const transactionHash = hash(++cursor);
       f.state.receipts.set(transactionHash, { ...receipt(transactionHash, 1000), status: '0x0' });
@@ -541,6 +568,7 @@ test('one thousand real verifier inspections share bounded coordinator budget re
       assert.equal(f.store.completeReceipt(mainnet, claim, result.inspection, Date.now()), true);
     }
   }));
+  await advanceUntilSettled(t, inspections, 30_000);
   await f.settle();
   assert.equal(f.state.calls.length, 4000);
   assert.ok(requests.length < 2500, `Unexpected broker amplification: ${requests.length} requests`);
@@ -555,6 +583,7 @@ test('one thousand real verifier inspections share bounded coordinator budget re
 });
 
 for (const active of [true, false]) test(`${active ? 'active' : 'background'} reveal falls back while the Alchemy permit broker is stalled`, async t => {
+  mockClock(t);
   const mainnet = { ...deployment, deploymentId: `mainnet-budget-stall-${active}`, dropId: '111k', chainId: 1,
     metadataBaseUri: 'https://cdn.mons.shop/111k/' };
   const f = fixture(t, mainnet.catalogVersion, mainnet);
@@ -586,7 +615,8 @@ for (const active of [true, false]) test(`${active ? 'active' : 'background'} re
   const claim = f.store.claimReceipt(Date.now(), active ? 'active' : 'background', hash(1));
   assert.ok(claim);
   try {
-    const result = await f.verifier(hash(1)).inspect(mainnet, { kind: 'receipt', claim, providerBudgetProtocol: 1 }, Date.now() + 5000);
+    const inspection = f.verifier(hash(1)).inspect(mainnet, { kind: 'receipt', claim, providerBudgetProtocol: 1 }, Date.now() + 5000);
+    const result = await advanceUntilSettled(t, inspection, 5_000);
     assert.equal(result.kind, 'inspected');
     assert.ok(firstQuicknode < (active ? 900 : 1800), `QuickNode started after ${firstQuicknode}ms`);
     assert.equal(urls.length, 4);
@@ -600,6 +630,7 @@ for (const active of [true, false]) test(`${active ? 'active' : 'background'} re
 });
 
 for (const pending of [false, true]) test(`QuickNode ${pending ? 'pending' : 'confirmed'} inspection progresses one expiring credit at a time`, async t => {
+  mockClock(t);
   const mainnet = { ...deployment, deploymentId: `mainnet-single-credit-${pending}`, dropId: '111k', chainId: 1,
     metadataBaseUri: 'https://cdn.mons.shop/111k/' };
   const f = fixture(t, mainnet.catalogVersion, mainnet);
@@ -623,7 +654,8 @@ for (const pending of [false, true]) test(`QuickNode ${pending ? 'pending' : 'co
   const claim = f.store.claimReceipt(Date.now(), 'active', hash(1));
   assert.ok(claim);
   try {
-    const result = await f.verifier(hash(1)).inspect(mainnet, { kind: 'receipt', claim, providerBudgetProtocol: 1 }, Date.now() + 3000);
+    const inspection = f.verifier(hash(1)).inspect(mainnet, { kind: 'receipt', claim, providerBudgetProtocol: 1 }, Date.now() + 3000);
+    const result = await advanceUntilSettled(t, inspection, 3_000);
     assert.equal(result.kind, 'inspected');
     if (result.kind !== 'inspected') assert.fail();
     assert.equal(result.inspection.status, pending ? 'pending' : 'confirmed');
@@ -726,7 +758,7 @@ test('slow trait reads consume only enrichment slots while later reveals and bas
   try {
     await waitFor(() => started === 4);
     f.freeze(hash(2), 21, '111113');
-    await completesWithin(f.object.runPublications(deployment), 1000);
+    await settlesThisTurn(f.object.runPublications(deployment));
     const response = value(await f.object.revealTokens(deployment, ['21']));
     assert.equal(response.artworks.length, 1);
     assert.equal(f.published.size, 40);
@@ -764,7 +796,7 @@ test('a slow source occupies one slot while its peers keep enriching other token
     assert.equal(started, total());
     f.freeze(hash(2), 21, '111113');
     await f.object.runPublications(deployment);
-    await completesWithin(f.object.runEnrichment(deployment), 1000);
+    await settlesThisTurn(f.object.runEnrichment(deployment));
     assert.equal(published(), total() - 1);
     assert.equal(started, total());
     assert.ok(maximum <= 4);
@@ -871,7 +903,7 @@ test('a source read completed after retirement cannot stage bytes, publish, or a
   });
   const work = f.object.runEnrichment(sepolia);
   try {
-    await completesWithin(entered.promise);
+    await settlesThisTurn(entered.promise);
     const canonical = f.rows('SELECT * FROM ethereum_reveal_deployments')[0];
     t.mock.method(f.env.OPS_DB, 'prepare', () => {
       const statement = { bind: () => statement, first: async () => ({ ...canonical, state: 'paused',
@@ -908,6 +940,7 @@ for (const kind of ['transaction', 'tokens'] as const) {
   });
 
   for (const completion of ['resolve', 'reject'] as const) test(`${kind} initial OPS authorization times out before frozen disclosure or admission and ignores a late ${completion}`, async t => {
+    mockClock(t);
     const f = fixture(t), entered = Promise.withResolvers<void>(), blocked = Promise.withResolvers<Record<string, unknown> | null>();
     f.freeze(hash(1));
     const canonical = f.rows('SELECT * FROM ethereum_reveal_deployments')[0];
@@ -918,15 +951,15 @@ for (const kind of ['transaction', 'tokens'] as const) {
     const requests = [reveal(f, deadline), reveal(f, deadline, false)];
     const rejected = requests.map(request => assert.rejects(request, { code: 'unavailable' }));
     try {
-      await completesWithin(entered.promise);
-      await completesWithin(Promise.all(rejected));
+      await settlesThisTurn(entered.promise);
+      await atDeadline(t, Promise.all(rejected), 30);
       assert.deepEqual(effects(f), before);
       assert.equal(alarmWrites.mock.callCount(), 0);
     } finally {
       if (completion === 'resolve') blocked.resolve(canonical);
       else blocked.reject(new Error('Late OPS query failure'));
       await Promise.allSettled([...requests, ...rejected]);
-      await new Promise(resolve => setImmediate(resolve));
+      await nextTurn();
       await f.settle();
     }
     assert.equal(reads, 2);
@@ -941,20 +974,21 @@ for (const kind of ['transaction', 'tokens'] as const) {
     let now = Date.now(), reads = 0;
     t.mock.method(Date, 'now', () => now);
     const prepare = mockAuthorizationRead(t, f, async () => { reads++; now += 30; return canonical; });
-    await completesWithin(assert.rejects(reveal(f, now), { code: 'unavailable' }));
+    await settlesThisTurn(assert.rejects(reveal(f, now), { code: 'unavailable' }));
     assert.equal(prepare.mock.callCount(), 0);
     assert.equal(reads, 0);
-    await completesWithin(assert.rejects(reveal(f, now + 30), { code: 'unavailable' }));
+    await settlesThisTurn(assert.rejects(reveal(f, now + 30), { code: 'unavailable' }));
     assert.equal(reads, 1);
     assert.deepEqual(effects(f), before);
   });
 
   test(`${kind} initial OPS authorization permits fast frozen reads and rejects failed or retired canonical reads`, async t => {
+    mockClock(t);
     const f = fixture(t);
     f.freeze(hash(1));
     const expected = kind === 'transaction' ? f.store.transactionResponse(deployment, hash(1))
       : f.store.tokensResponse(deployment, ids(1));
-    const fast = await completesWithin(reveal(f, Date.now() + 30));
+    const fast = await settlesThisTurn(reveal(f, Date.now() + 30));
     assert.deepEqual(fast, { kind: 'ready', value: expected });
     const canonical = f.rows('SELECT * FROM ethereum_reveal_deployments')[0], before = effects(f);
     let retired = false, reads = 0;
@@ -963,9 +997,9 @@ for (const kind of ['transaction', 'tokens'] as const) {
       if (!retired) throw new Error('OPS query failure');
       return { ...canonical, state: 'paused', retired_at_ms: Date.now(), replacement_deployment_id: 'replacement' };
     });
-    await completesWithin(assert.rejects(reveal(f, Date.now() + 30), { code: 'unavailable' }));
+    await settlesThisTurn(assert.rejects(reveal(f, Date.now() + 30), { code: 'unavailable' }));
     retired = true;
-    await completesWithin(assert.rejects(reveal(f, Date.now() + 30), { code: 'unavailable' }));
+    await settlesThisTurn(assert.rejects(reveal(f, Date.now() + 30), { code: 'unavailable' }));
     assert.equal(reads, 2);
     assert.deepEqual(effects(f), before);
   });
@@ -1028,13 +1062,14 @@ test('owned pending crates reserve privately and one hundred duplicate hashes sh
 });
 
 test('a blocked receipt yields a bounded pending response with durable continuation and per-hash deduplication', async t => {
-  shortInlineWait(t);
+  mockClock(t);
   const f = fixture(t);
   const blocked = Promise.withResolvers<Receipt | null>();
   f.state.receipts.set(hash(1), blocked.promise);
   const requests = Array.from({ length: 12 }, () => f.object.revealTransaction(deployment, hash(1), true));
   try {
-    const responses = await Promise.all(requests);
+    await nextTurn();
+    const responses = await atDeadline(t, Promise.all(requests), 2_000);
     assert.ok(responses.every(response => value(response).status === 'pending'));
     assert.equal(f.state.receiptLookups.filter(entry => entry === hash(1)).length, 1);
     assert.equal(f.object.receipts.size, 1);
@@ -1046,6 +1081,7 @@ test('a blocked receipt yields a bounded pending response with durable continuat
 });
 
 test('thirty-two simultaneous alarm requests coalesce slow registry checks', async t => {
+  mockClock(t);
   const f = fixture(t);
   f.store.admitTransaction(hash(1), deployment.deploymentBlock, Date.now());
   const canContinue = f.object.canContinue.bind(f.object);
@@ -1057,7 +1093,12 @@ test('thirty-two simultaneous alarm requests coalesce slow registry checks', asy
   });
   const requests = Array.from({ length: 32 }, () => f.object.arm());
   try {
-    await completesWithin(Promise.all(requests), 750);
+    await nextTurn();
+    assert.equal(checks, 1);
+    t.mock.timers.tick(100);
+    await nextTurn();
+    t.mock.timers.tick(100);
+    await settlesThisTurn(Promise.all(requests));
     assert.ok(checks <= 2, `Expected at most two registry checks, received ${checks}.`);
     assert.ok(f.getAlarm() !== null);
     assert.equal(f.object.alarmUpdate, null);
@@ -1080,14 +1121,14 @@ test('a failed alarm pass rejects its callers while the queued pass can retry su
   const first = f.object.arm(), rejected = assert.rejects(first, /Alarm write failed/);
   const requests = [first];
   try {
-    await completesWithin(entered.promise);
+    await settlesThisTurn(entered.promise);
     const retry = f.object.arm();
     requests.push(retry);
     assert.notEqual(retry, first);
     for (let index = 0; index < 31; index++) assert.equal(f.object.arm(), retry);
     assert.equal(f.object.alarmUpdate, retry);
     release.resolve();
-    await completesWithin(Promise.all([rejected, retry]));
+    await settlesThisTurn(Promise.all([rejected, retry]));
     assert.equal(writes, 2);
     assert.ok(f.getAlarm() !== null);
     assert.equal(f.object.alarmUpdate, null);
@@ -1116,10 +1157,10 @@ for (const blockedMethod of ['getAlarm', 'setAlarm'] as const) test(`alarm reque
   });
   const requests = [f.object.arm()];
   try {
-    await completesWithin(entered.promise);
+    await settlesThisTurn(entered.promise);
     requests.push(...Array.from({ length: 31 }, () => f.object.arm()));
     release.resolve();
-    await completesWithin(Promise.all(requests));
+    await settlesThisTurn(Promise.all(requests));
     assert.equal(checks, 2);
     assert.equal(wakes, 2);
     assert.equal(f.getAlarm(), earlier);
@@ -1128,6 +1169,7 @@ for (const blockedMethod of ['getAlarm', 'setAlarm'] as const) test(`alarm reque
 
 for (const kind of ['transaction', 'tokens'] as const) {
   test(`${kind} admission returns and starts background work while new arrivals keep alarm passes queued`, async t => {
+    mockClock(t);
     const f = fixture(t), blockedReceipt = Promise.withResolvers<Receipt | null>(), blockedScan = Promise.withResolvers<void>();
     f.state.minted = 1;
     f.state.receipts.set(hash(1), blockedReceipt.promise);
@@ -1152,20 +1194,20 @@ for (const kind of ['transaction', 'tokens'] as const) {
     };
     const first = request(), requests: Promise<unknown>[] = [first];
     try {
-      await completesWithin(passes[0].entered.promise);
+      await settlesThisTurn(passes[0].entered.promise);
       requests.push(request());
       await waitFor(() => arms >= 2);
       passes[0].release.resolve();
-      await completesWithin(passes[1].entered.promise);
+      await settlesThisTurn(passes[1].entered.promise);
       await waitFor(() => kind === 'transaction' ? f.state.receiptLookups.length > 0 : f.state.scans.length > 0);
       assert.ok(f.getAlarm() !== null);
       requests.push(request());
       await waitFor(() => arms >= 3);
       passes[1].release.resolve();
-      await completesWithin(passes[2].entered.promise);
+      await settlesThisTurn(passes[2].entered.promise);
       requests.push(request());
       await waitFor(() => arms >= 4);
-      const result = await completesWithin<EthereumRevealResult<EthereumRevealTransactionResponse | EthereumRevealTokensResponse>>(first, 1_000);
+      const result = await atDeadline<EthereumRevealResult<EthereumRevealTransactionResponse | EthereumRevealTokensResponse>>(t, first, 500);
       assert.equal(result.kind, 'ready');
       if (result.kind !== 'ready') assert.fail();
       if ('status' in result.value) assert.equal(result.value.status, 'pending');
@@ -1182,6 +1224,7 @@ for (const kind of ['transaction', 'tokens'] as const) {
   });
 
   for (const stage of ['registry', 'getAlarm', 'setAlarm'] as const) test(`${kind} admission times out while ${stage} blocks alarm durability and continues in waitUntil`, async t => {
+    mockClock(t);
     const f = fixture(t), entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     const gate = async () => { entered.resolve(); await release.promise; };
     if (stage === 'registry') {
@@ -1211,8 +1254,8 @@ for (const kind of ['transaction', 'tokens'] as const) {
       : f.object.revealTokens(deployment, ['1'], true, deadline);
     const rejected = assert.rejects(request, { code: 'unavailable' });
     try {
-      await completesWithin(entered.promise);
-      await completesWithin(rejected);
+      await settlesThisTurn(entered.promise);
+      await atDeadline(t, rejected, 30);
       assert.equal(f.getAlarm(), null);
       assert.ok(f.tasks.size > 0);
       assert.deepEqual(f.state.calls, []);
@@ -1222,6 +1265,7 @@ for (const kind of ['transaction', 'tokens'] as const) {
   });
 
   for (const stage of ['registry', 'getAlarm', 'setAlarm'] as const) test(`${kind} admission rejects a ${stage} failure before its durable alarm is armed`, async t => {
+    mockClock(t);
     const f = fixture(t);
     const fail = async () => { throw new Error('Alarm setup failed'); };
     if (stage === 'registry') t.mock.method(f.object, 'canContinue', fail);
@@ -1229,7 +1273,7 @@ for (const kind of ['transaction', 'tokens'] as const) {
     const deadline = Date.now() + 30;
     const request = kind === 'transaction' ? f.object.revealTransaction(deployment, hash(1), true, deadline)
       : f.object.revealTokens(deployment, ['1'], true, deadline);
-    await completesWithin(assert.rejects(request, { code: 'unavailable' }));
+    await settlesThisTurn(assert.rejects(request, { code: 'unavailable' }));
     await f.settle();
     assert.equal(f.getAlarm(), null);
     assert.deepEqual(f.state.calls, []);
@@ -1249,8 +1293,8 @@ for (const kind of ['transaction', 'tokens'] as const) {
     const request = kind === 'transaction' ? f.object.revealTransaction(deployment, hash(1), true, deadline)
       : f.object.revealTokens(deployment, ['1'], true, deadline);
     try {
-      await completesWithin(entered.promise);
-      const result = await completesWithin<EthereumRevealResult<EthereumRevealTransactionResponse | EthereumRevealTokensResponse>>(request);
+      await settlesThisTurn(entered.promise);
+      const result = await settlesThisTurn<EthereumRevealResult<EthereumRevealTransactionResponse | EthereumRevealTokensResponse>>(request);
       assert.equal(result.kind, 'ready');
       if (result.kind !== 'ready') assert.fail();
       if ('status' in result.value) assert.equal(result.value.status, 'pending');
@@ -1264,6 +1308,7 @@ for (const kind of ['transaction', 'tokens'] as const) {
 }
 
 for (const stage of ['registry', 'getAlarm', 'setAlarm', 'kickoff'] as const) test(`retirement fences ${stage} continuation across coordinator purge`, async t => {
+  mockClock(t);
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), draining = Promise.withResolvers<void>();
   const row: Record<string, unknown> = {
     deployment_id: deployment.deploymentId, drop_id: deployment.dropId, chain_id: 11155111, contract_address: CONTRACT,
@@ -1329,24 +1374,24 @@ for (const stage of ['registry', 'getAlarm', 'setAlarm', 'kickoff'] as const) te
   let purge: ReturnType<typeof object.purgeRetired> | undefined;
   let queued: Promise<void> | undefined;
   try {
-    await completesWithin(entered.promise);
+    await settlesThisTurn(entered.promise);
     if (stage !== 'kickoff') {
       queued = object.arm();
       assert.equal(object.alarmUpdate, queued);
     }
     Object.assign(row, { state: 'paused', revision: 4, retired_at_ms: Date.now() - 65_001, replacement_deployment_id: 'replacement' });
     purge = object.purgeRetired(request);
-    await completesWithin(draining.promise);
-    await completesWithin(rejected);
+    await settlesThisTurn(draining.promise);
+    await atDeadline(t, rejected, 30);
     if (stage === 'kickoff') {
-      const result = await completesWithin(purge);
+      const result = await settlesThisTurn(purge);
       assert.equal(result.purged, true);
     } else {
       assert.equal(purged, false);
       assert.ok(object.alarmUpdate);
     }
     release.resolve();
-    const result = await completesWithin(purge);
+    const result = await settlesThisTurn(purge);
     assert.equal(result.storageEmpty, true);
     assert.equal(result.alarmCleared, true);
     await foreground.catch(() => undefined);
@@ -1506,7 +1551,7 @@ test('an initially queued hash returns its revealed artwork within the original 
     await f.object.watchdog(deployment);
     await waitFor(() => f.state.runningReceipts === 64);
     const response = f.object.revealTransaction(deployment, hash(65), true).then(result => { returned = true; return value(result); });
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await nextTurn();
     assert.equal(returned, false);
     holds[0].resolve(null);
     const result = await response;
@@ -1537,22 +1582,28 @@ test('coordinator restart counts delegated inspections still running against its
   assert.ok(f.state.peakReceipts <= 64);
 });
 
+async function assertVerifierTimeout(t: TestContext, f: ReturnType<typeof fixture>) {
+  const request = f.object.revealTransaction(deployment, hash(1), true);
+  await nextTurn();
+  assert.equal(value(await atDeadline(t, request, 2_000)).status, 'pending');
+  t.mock.timers.tick(17_999);
+  await nextTurn();
+  assert.equal(f.object.receipts.size, 1);
+  t.mock.timers.tick(1);
+  await f.settle();
+  assert.equal(f.object.receipts.size, 0);
+}
+
 test('a stalled verifier RPC times out locally and cannot strand or later overwrite its retry', async t => {
-  let now = 1_000_000;
-  t.mock.method(Date, 'now', () => now);
-  const original = globalThis.setTimeout;
-  t.mock.method(globalThis, 'setTimeout', (callback: (...args: unknown[]) => void, milliseconds?: number, ...args: unknown[]) =>
-    original(callback, milliseconds === 20_000 ? 20 : milliseconds, ...args));
+  mockClock(t);
   const f = fixture(t);
   const late = Promise.withResolvers<RevealVerificationResult>();
   const inspect = t.mock.method(f.verifier(hash(1)), 'inspect', () => late.promise);
-  assert.equal(value(await f.object.revealTransaction(deployment, hash(1), true)).status, 'pending');
-  await f.settle();
-  assert.equal(f.object.receipts.size, 0);
-  assert.equal(f.store.dispatchState(now).inFlight, 0);
+  await assertVerifierTimeout(t, f);
+  assert.equal(f.store.dispatchState(Date.now()).inFlight, 0);
   assert.equal(f.store.knownTransaction(hash(1)), true);
   inspect.mock.restore();
-  now += 2_001;
+  t.mock.timers.tick(2_001);
   f.state.receipts.set(hash(1), receipt(hash(1), 1000));
   const result = value(await f.object.revealTransaction(deployment, hash(1)));
   assert.equal(result.status, 'revealed');
@@ -1566,18 +1617,12 @@ test('a stalled verifier RPC times out locally and cannot strand or later overwr
 });
 
 test('a stalled presence callback cannot outlive the verifier deadline or authorize disclosure', async t => {
-  const now = 1_000_000;
-  t.mock.method(Date, 'now', () => now);
-  const original = globalThis.setTimeout;
-  t.mock.method(globalThis, 'setTimeout', (callback: (...args: unknown[]) => void, milliseconds?: number, ...args: unknown[]) =>
-    original(callback, milliseconds === 20_000 ? 20 : milliseconds, ...args));
+  mockClock(t);
   const f = fixture(t);
   f.state.receipts.set(hash(1), receipt(hash(1), 1000));
   const callback = Promise.withResolvers<boolean>();
   t.mock.method(f.object, 'recordReceiptPresence', () => callback.promise);
-  assert.equal(value(await f.object.revealTransaction(deployment, hash(1), true)).status, 'pending');
-  await f.settle();
-  assert.equal(f.object.receipts.size, 0);
+  await assertVerifierTimeout(t, f);
   assert.equal(f.store.summary().frozen, 0);
   assert.equal(f.published.size, 0);
   assert.equal(f.state.calls.includes('eth_blockNumber'), false);
@@ -1759,7 +1804,7 @@ test('token requests partition provider scans and return exact unminted results 
 });
 
 test('partial token healing returns frozen results immediately while durable missing-token work continues', async t => {
-  shortInlineWait(t);
+  mockClock(t);
   const f = fixture(t);
   f.freeze(hash(1));
   f.state.minted = 40;
@@ -1767,7 +1812,7 @@ test('partial token healing returns frozen results immediately while durable mis
   const logs = Promise.withResolvers<void>();
   f.state.logGate = logs.promise;
   try {
-    const response = value(await f.object.revealTokens(deployment, ['1', '21'], true));
+    const response = value(await settlesThisTurn(f.object.revealTokens(deployment, ['1', '21'], true)));
     assert.deepEqual(response.artworks.map(artwork => artwork.tokenId), ['1']);
     assert.deepEqual(response.unresolved, [{ tokenId: '21', status: 'recovering' }]);
     assert.ok(f.getAlarm() !== null);
@@ -1850,7 +1895,7 @@ for (const includeUnknown of [false, true]) test(`concurrent mixed refresh joins
       return value(result);
     });
     if (includeUnknown) await waitFor(() => statsCalls === 2);
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await nextTurn();
     assert.equal(completed, false);
     held.resolve();
     await waitFor(() => completed);
@@ -1891,7 +1936,7 @@ test('queued mixed negative refresh waits for occupied scan slots within its dea
         completed = true;
         return value(result);
       });
-      await new Promise(resolve => setTimeout(resolve, 10));
+      await nextTurn();
       assert.equal(completed, false);
       held.resolve();
       const result = await response;
@@ -1904,14 +1949,14 @@ test('queued mixed negative refresh waits for occupied scan slots within its dea
 });
 
 test('queued mixed negative refresh keeps its original deadline and continues durably', async t => {
-  let now = 1_000_000;
-  t.mock.method(Date, 'now', () => now);
+  mockClock(t);
   const f = fixture(t);
   f.freeze(hash(1));
   f.state.minted = 20;
   await f.object.revealTokens(deployment, ['21'], true);
   await f.settle();
-  now += 2_000;
+  t.mock.timers.tick(2_000);
+  const cutoff = Date.now() + 20;
   const held = Promise.withResolvers<void>();
   const provider = globalThis.fetch;
   let statsCalls = 0;
@@ -1930,10 +1975,12 @@ test('queued mixed negative refresh keeps its original deadline and continues du
       waits.push(deadline);
       return withinBudget(work, deadline);
     });
-    const response = value(await f.object.revealTokens(deployment, ['1', '21'], true, now + 20));
+    const pending = f.object.revealTokens(deployment, ['1', '21'], true, cutoff);
+    await nextTurn();
+    const response = value(await atDeadline(t, pending, 20));
     assert.deepEqual(response.unresolved, [{ tokenId: '21', status: 'recovering' }]);
     assert.equal(response.retryAfterMs, 2_000);
-    assert.ok(waits.length && waits.every(deadline => deadline === now + 20));
+    assert.ok(waits.length && waits.every(deadline => deadline === cutoff));
     assert.ok(f.getAlarm() !== null);
     assert.equal(f.rows("SELECT COUNT(*) AS count FROM token_recovery WHERE token_id='21' AND job_id IS NOT NULL")[0].count, 1);
   } finally { held.resolve(); await Promise.all(unrelated); await f.settle(); }
@@ -1943,14 +1990,14 @@ test('queued mixed negative refresh keeps its original deadline and continues du
 });
 
 test('a slow mixed negative refresh honors its original deadline and continues durably', async t => {
-  let now = 1_000_000;
-  t.mock.method(Date, 'now', () => now);
+  mockClock(t);
   const f = fixture(t);
   f.freeze(hash(1));
   f.state.minted = 20;
   assert.equal(value(await f.object.revealTokens(deployment, ['21'], true)).unresolved[0].status, 'unminted');
   await f.settle();
-  now += 2_000;
+  t.mock.timers.tick(2_000);
+  const cutoff = Date.now() + 20;
   const held = Promise.withResolvers<void>();
   const provider = globalThis.fetch;
   const mock = t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
@@ -1964,10 +2011,12 @@ test('a slow mixed negative refresh honors its original deadline and continues d
     return withinBudget(work, deadline);
   });
   try {
-    const response = value(await f.object.revealTokens(deployment, ['1', '21'], true, now + 20));
+    const pending = f.object.revealTokens(deployment, ['1', '21'], true, cutoff);
+    await nextTurn();
+    const response = value(await atDeadline(t, pending, 20));
     assert.deepEqual(response.artworks.map(artwork => artwork.tokenId), ['1']);
     assert.deepEqual(response.unresolved, [{ tokenId: '21', status: 'recovering' }]);
-    assert.ok(waits.length && waits.every(deadline => deadline === now + 20));
+    assert.ok(waits.length && waits.every(deadline => deadline === cutoff));
     assert.ok(f.getAlarm() !== null);
     assert.equal(f.rows('SELECT COUNT(*) AS count FROM recovery_jobs')[0].count, 1);
   } finally { held.resolve(); mock.mock.restore(); await f.settle(); }
@@ -2588,6 +2637,7 @@ test('paused routes continue an existing unknown watch but refuse a fresh watch 
 });
 
 test('an internal deadline cannot extend the Object inline wait beyond two seconds', async t => {
+  mockClock(t);
   const f = fixture(t);
   const blocked = Promise.withResolvers<Receipt | null>();
   f.state.receipts.set(hash(1), blocked.promise);
@@ -2595,10 +2645,12 @@ test('an internal deadline cannot extend the Object inline wait beyond two secon
   const withinBudget = f.object.withinBudget.bind(f.object);
   t.mock.method(f.object, 'withinBudget', (work: Promise<unknown>, deadline: number) => {
     waits.push(deadline - Date.now());
-    return withinBudget(work, Math.min(deadline, Date.now() + 10));
+    return withinBudget(work, deadline);
   });
   try {
-    const response = value(await f.object.revealTransaction(deployment, hash(1), true, Date.now() + 60_000));
+    const request = f.object.revealTransaction(deployment, hash(1), true, Date.now() + 60_000);
+    await nextTurn();
+    const response = value(await atDeadline(t, request, 2_000));
     assert.equal(response.status, 'pending');
     assert.ok(waits.length > 0);
     assert.ok(waits.every(milliseconds => milliseconds <= 2000));

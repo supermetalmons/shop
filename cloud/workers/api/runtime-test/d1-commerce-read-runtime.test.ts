@@ -1,5 +1,6 @@
 import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
-import { createDeliveryRecoveryRecord } from '../../../../shared/deliveryRecoveryState.ts';
+import { nextPreparedDeliveryRecoveryDelayMs } from '../../../../shared/deliveryRecovery.ts';
+import { createDeliveryRecoveryRecord, parseDeliveryRecoveryRow } from '../../../../shared/deliveryRecoveryState.ts';
 import { deliveryRecoveryWriteStatement } from '../src/deliveryRecoveryPersistence.ts';
 import type { NotificationOutboxFamily } from '../../../../shared/notificationOutbox.ts';
 import { LEGACY_NOTIFICATION_FIELDS } from '../../../../scripts/shared/frozenCommerceMetadata.ts';
@@ -89,6 +90,46 @@ function insertDocument(
     stripeCheckoutStateWriteStatement(db, stripeCheckoutStateFromDocument(key.path, { status: 'created', ...data }, 1)),
     db.prepare('DELETE FROM commerce_commit_guards WHERE guard_id = ?').bind(guardId),
   ];
+}
+
+type LoadDocument = {
+  key: CommerceDocumentKey; data: CommerceDocumentData; seconds?: number | null;
+};
+
+// The query-plan fixtures use one real commit guard per page, including all companion rows.
+function insertLoadPage(db: D1Database, documents: LoadDocument[]) {
+  const deliveries: string[] = [];
+  const checkouts: string[] = [];
+  const rows = documents.map(({ key, data, seconds }) => {
+    assert.ok(key.kind === 'delivery_order' || key.kind === 'stripe_checkout');
+    const checkout = key.kind === 'stripe_checkout';
+    (checkout ? checkouts : deliveries).push(key.path);
+    return { path: key.path, kind: key.kind, drop: key.dropId, id: key.documentId, seconds,
+      metadata: JSON.stringify(checkout ? stripeCheckoutStateMetadata(data) : data),
+      status: checkout ? stripeCheckoutStateFromDocument(key.path, { status: 'created', ...data }, 1).status : undefined,
+      generation: checkout ? undefined : crypto.randomUUID() };
+  });
+  const guard = crypto.randomUUID();
+  const json = JSON.stringify(rows);
+  const statements = [
+    db.prepare(`INSERT INTO commerce_commit_guards (guard_id, expectations_json, created_at_ms,
+        delivery_recovery_paths_json, delivery_recovery_expectations_json, stripe_checkout_paths_json)
+      VALUES (?, '[]', 0, ?, ?, ?)`).bind(guard, JSON.stringify(deliveries),
+        JSON.stringify(deliveries.map(parentPath => ({ parentPath, generation: null, revision: -1 }))), JSON.stringify(checkouts)),
+    db.prepare(`INSERT INTO commerce_documents (document_path, document_kind, drop_id, document_id,
+        document_json, version, create_time, update_time, processed_at_seconds, processed_at_nanos)
+      SELECT value->>'$.path', value->>'$.kind', value->>'$.drop', value->>'$.id', value->>'$.metadata',
+        1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', value->>'$.seconds',
+        CASE WHEN value->>'$.seconds' IS NOT NULL THEN 0 END FROM json_each(?)`).bind(json),
+  ];
+  if (deliveries.length) statements.push(db.prepare(`INSERT INTO commerce_delivery_recovery
+      (parent_path, generation, revision, created_at_ms, updated_at_ms, prepared_delay_ms)
+    SELECT value->>'$.path', value->>'$.generation', 1, 0, 0, ? FROM json_each(?) WHERE value->>'$.kind' = 'delivery_order'`)
+    .bind(nextPreparedDeliveryRecoveryDelayMs(0), json));
+  if (checkouts.length) statements.push(db.prepare(`INSERT INTO commerce_stripe_checkout_state (document_path, document_version, status)
+    SELECT value->>'$.path', 1, value->>'$.status' FROM json_each(?) WHERE value->>'$.kind' = 'stripe_checkout'`).bind(json));
+  statements.push(db.prepare('DELETE FROM commerce_commit_guards WHERE guard_id = ?').bind(guard));
+  return statements;
 }
 
 function insertOutbox(
@@ -1116,9 +1157,9 @@ test('commerce repository reads and transaction guards run through the real D1 r
       const otherKeys = Array.from({ length: 50 }, (_, index) => commerceKeys.deliveryOrder('notification-load', `other-${offset + index}`));
       const ineligibleKeys = Array.from({ length: 50 }, (_, index) => commerceKeys.deliveryOrder('notification-load', `ineligible-${offset + index}`));
       await batchDocuments(env.COMMERCE_DB, [
-        ...completedKeys.map((key) => insertDocument(env.COMMERCE_DB, key, { owner: notificationOwner, status: 'ready_to_ship' })),
-        ...otherKeys.map((key) => insertDocument(env.COMMERCE_DB, key, { owner: 'other-notification-owner', status: 'ready_to_ship' })),
-        ...ineligibleKeys.map((key) => insertDocument(env.COMMERCE_DB, key, { owner: notificationOwner, status: 'processing' })),
+        insertLoadPage(env.COMMERCE_DB, completedKeys.map(key => ({ key, data: { owner: notificationOwner, status: 'ready_to_ship' } }))),
+        insertLoadPage(env.COMMERCE_DB, otherKeys.map(key => ({ key, data: { owner: 'other-notification-owner', status: 'ready_to_ship' } }))),
+        insertLoadPage(env.COMMERCE_DB, ineligibleKeys.map(key => ({ key, data: { owner: notificationOwner, status: 'processing' } }))),
         env.COMMERCE_DB.prepare('UPDATE commerce_authority_control SET documents_revision = documents_revision + 1 WHERE singleton = 1'),
       ]);
       await batchDocuments(env.COMMERCE_DB, [...otherKeys, ...ineligibleKeys].map((key) => insertOutbox(env.COMMERCE_DB, key, 1_000)));
@@ -1176,20 +1217,17 @@ test('commerce repository reads and transaction guards run through the real D1 r
         stripePaymentIntentId: indexedPaymentIntentId,
       }),
     ]);
-    for (let offset = 0; offset < 600; offset += 100) {
-      await batchDocuments(env.COMMERCE_DB, Array.from({ length: 100 }, (_, index) => {
-        const id = offset + index;
+    for (let offset = 0; offset < 600; offset += 50) {
+      const documents = Array.from({ length: 50 }, (_, index): LoadDocument[] => {
+        const session = `cs_live_unrelated_${offset + index}`;
+        const stripePaymentIntentId = `pi_unrelated_${offset + index}`;
         return [
-          insertDocument(env.COMMERCE_DB, commerceKeys.stripeCheckout('stripe-indexes', `cs_live_unrelated_${id}`), {
-            stripePaymentIntentId: `pi_unrelated_${id}`,
-          }),
-          insertDocument(env.COMMERCE_DB, commerceKeys.deliveryOrder('stripe-indexes', `unrelated-${id}`), {
-            source: STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE,
-            stripeCheckoutSessionId: `cs_live_unrelated_${id}`,
-            stripePaymentIntentId: `pi_unrelated_${id}`,
-          }),
+          { key: commerceKeys.stripeCheckout('stripe-indexes', session), data: { stripePaymentIntentId } },
+          { key: commerceKeys.deliveryOrder('stripe-indexes', `unrelated-${offset + index}`),
+            data: { source: STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE, stripeCheckoutSessionId: session, stripePaymentIntentId } },
         ];
-      }).flat());
+      }).flat();
+      await env.COMMERCE_DB.batch(insertLoadPage(env.COMMERCE_DB, documents));
     }
 
     for (const analyze of [false, true]) {
@@ -1226,9 +1264,9 @@ test('commerce repository reads and transaction guards run through the real D1 r
     for (let offset = 0; offset < 1000; offset += 50) {
       const keys = Array.from({ length: 50 }, (_, index) => commerceKeys.stripeCheckout('stripe-due-load', `cs_inactive_${offset + index}`));
       await batchDocuments(env.COMMERCE_DB, [
-        ...keys.map((key, index) => insertDocument(env.COMMERCE_DB, key, {
-          status: index % 2 ? 'processing' : 'fulfillment_pending', manualRefundReviewRequired: true,
-        })),
+        insertLoadPage(env.COMMERCE_DB, keys.map((key, index) => ({
+          key, data: { status: index % 2 ? 'processing' : 'fulfillment_pending', manualRefundReviewRequired: true },
+        }))),
         env.COMMERCE_DB.prepare('UPDATE commerce_authority_control SET documents_revision = documents_revision + 1 WHERE singleton = 1'),
       ]);
       await batchDocuments(env.COMMERCE_DB, keys.map((key) => insertOutbox(env.COMMERCE_DB, key, 0, 'stripe_terminal', 'manual_review')));
@@ -1312,30 +1350,23 @@ test('commerce repository reads and transaction guards run through the real D1 r
         const position = offset + index;
         const seconds = position < 9_900 ? position + 1 : null;
         const id = seconds === null ? `null-${fulfillmentId(position - 9_900)}` : fulfillmentId(seconds);
-        return { id, path: commerceKeys.deliveryOrder(fulfillmentDropId, id).path, seconds, generation: crypto.randomUUID() };
+        return { key: commerceKeys.deliveryOrder(fulfillmentDropId, id), data: { status: 'ready_to_ship' }, seconds };
       });
-      const guardId = crypto.randomUUID();
-      const fixturesJson = JSON.stringify(fixtures);
       await env.COMMERCE_DB.batch([
-        env.COMMERCE_DB.prepare(`INSERT INTO commerce_commit_guards
-          (guard_id, expectations_json, created_at_ms, delivery_recovery_paths_json, delivery_recovery_expectations_json)
-          VALUES (?, '[]', 0, ?, ?)`).bind(guardId, JSON.stringify(fixtures.map(({ path }) => path)),
-            JSON.stringify(fixtures.map(({ path }) => ({ parentPath: path, generation: null, revision: -1 })))),
-        env.COMMERCE_DB.prepare(`INSERT INTO commerce_documents (
-          document_path, document_kind, drop_id, document_id, document_json,
-          version, create_time, update_time, processed_at_seconds, processed_at_nanos
-        ) SELECT json_extract(value, '$.path'), 'delivery_order', ?, json_extract(value, '$.id'),
-          '{"status":"ready_to_ship"}', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
-          json_extract(value, '$.seconds'), CASE WHEN json_extract(value, '$.seconds') IS NULL THEN NULL ELSE 0 END
-          FROM json_each(?)`).bind(fulfillmentDropId, fixturesJson),
-        env.COMMERCE_DB.prepare(`INSERT INTO commerce_delivery_recovery
-          (parent_path, generation, revision, created_at_ms, updated_at_ms)
-          SELECT json_extract(value, '$.path'), json_extract(value, '$.generation'), 1, 0, 0
-          FROM json_each(?)`).bind(fixturesJson),
+        ...insertLoadPage(env.COMMERCE_DB, fixtures),
         env.COMMERCE_DB.prepare('UPDATE commerce_authority_control SET documents_revision = documents_revision + 1 WHERE singleton = 1'),
-        env.COMMERCE_DB.prepare('DELETE FROM commerce_commit_guards WHERE guard_id = ?').bind(guardId),
       ]);
     }
+    await context.test('bulk delivery fixtures produce valid recovery records in native D1', async () => {
+      for (const key of [
+        commerceKeys.deliveryOrder('notification-load', 'completed-0'),
+        commerceKeys.deliveryOrder('stripe-indexes', 'unrelated-0'),
+        commerceKeys.deliveryOrder(fulfillmentDropId, fulfillmentId(1)),
+      ]) {
+        const row = await env.COMMERCE_DB.prepare('SELECT * FROM commerce_delivery_recovery WHERE parent_path = ?').bind(key.path).first();
+        assert.equal(parseDeliveryRecoveryRow(row).parentPath, key.path);
+      }
+    });
     const fulfillmentCursor = (seconds: number) => ({
       processedAt: { seconds, nanos: 0 },
       documentPath: commerceKeys.deliveryOrder(fulfillmentDropId, fulfillmentId(seconds)).path,

@@ -3,7 +3,24 @@ import { globSync, mkdirSync, mkdtempDisposableSync, unlinkSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { shopTestSuites } from '../../scripts/test-shop.ts';
+import { shopTestCommand, shopTestSuites } from '../../scripts/test-shop.ts';
+
+test('API release suites bound parallel files and accept explicit Node test concurrency', () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), 'shop-test-concurrency-'));
+  for (const [suite, directory, limit] of [['api', 'test', 4], ['runtime', 'runtime-test', 3]] as const) {
+    const path = `cloud/workers/api/${directory}`;
+    mkdirSync(join(root.path, path), { recursive: true });
+    const files = ['one.test.ts', 'two.test.ts'].map(file => `${path}/${file}`);
+    for (const file of [...files, `${path}/fixture.ts`]) writeFileSync(join(root.path, file), '');
+    for (const override of [[], ['--test-concurrency=1'], ['--test-concurrency', '2']]) {
+      const { args, count } = shopTestCommand(suite, override, root.path);
+      assert.equal(count, 2);
+      const flags = override.length ? override : [`--test-concurrency=${limit}`];
+      assert.deepEqual(args.slice(0, -2), ['--import', 'tsx', '--test', ...flags]);
+      assert.deepEqual(args.slice(-2).sort(), files);
+    }
+  }
+});
 
 test('API and unit checks run every routine test file once', () => {
   const { api, unit } = shopTestSuites();

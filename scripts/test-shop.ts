@@ -77,12 +77,21 @@ export function shopTestSuites(root = process.cwd()) {
   return { api, unit };
 }
 
+export function shopTestCommand(suite: string, args: string[], root = process.cwd()) {
+  if (suite !== 'api' && suite !== 'unit' && suite !== 'runtime') throw new Error('Expected api, runtime or unit.');
+  const files = suite === 'runtime' ? globSync('cloud/workers/api/runtime-test/*.test.ts', { cwd: root }) : shopTestSuites(root)[suite];
+  if (!files.length) throw new Error(`No ${suite} tests found.`);
+  const flags = [...args];
+  if (suite !== 'unit' && !flags.some(arg => arg === '--test-concurrency' || arg.startsWith('--test-concurrency='))) {
+    flags.push(`--test-concurrency=${suite === 'api' ? 4 : 3}`);
+  }
+  return { args: ['--import', 'tsx', '--test', ...flags, ...files], count: files.length };
+}
+
 if (import.meta.main) {
   const [suite, ...args] = process.argv.slice(2);
-  if (suite !== 'api' && suite !== 'unit') throw new Error('Expected api or unit.');
-  const files = shopTestSuites()[suite];
-  if (!files.length) throw new Error(`No ${suite} tests found.`);
-  runValidationCommand(process.execPath, ['--import', 'tsx', '--test', ...args, ...files], {
-    cwd: process.cwd(), label: `Running ${files.length} ${suite} test files`,
+  const command = shopTestCommand(suite, args);
+  runValidationCommand(process.execPath, command.args, {
+    cwd: process.cwd(), label: `Running ${command.count} ${suite} test files`,
   });
 }

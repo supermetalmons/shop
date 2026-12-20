@@ -182,7 +182,18 @@ function insertDocuments(database: DatabaseSync, documents: FixtureDocument[]): 
   }
 }
 
+const currentFixtures = new Map<string, Uint8Array>();
+
 function currentDatabase(seedDocuments = true): DatabaseSync {
+  const key = JSON.stringify([seedDocuments, inventoryDropConfigs()]);
+  const snapshot = currentFixtures.get(key);
+  if (snapshot) {
+    const database = new DatabaseSync(':memory:');
+    database.deserialize(snapshot);
+    database.exec(`PRAGMA foreign_keys = ON;
+      UPDATE ethereum_111k_control SET paused_at_ms = ${FIXTURE_NOW_SQL}, updated_at_ms = ${FIXTURE_NOW_SQL} WHERE singleton = 1`);
+    return database;
+  }
   const database = rawDatabase();
   seedInventory(database);
   for (const table of CONTROL_TABLES) database.exec(`UPDATE ${table}
@@ -190,7 +201,12 @@ function currentDatabase(seedDocuments = true): DatabaseSync {
     UPDATE ${table} SET preparation_state = 'ready', prepared_at_ms = 1;
     UPDATE ${table} SET storage_mode = 'table'`);
   database.exec('DELETE FROM commerce_authority_control_lease');
-  if (!seedDocuments) return database;
+  if (seedDocuments) seedCurrentDocuments(database);
+  currentFixtures.set(key, database.serialize());
+  return database;
+}
+
+function seedCurrentDocuments(database: DatabaseSync) {
   resumeDatabase(database);
   const documents: FixtureDocument[] = [{ path: 'claimCodes/HEALTHY', kind: 'claim_code', dropId: null,
     id: 'HEALTHY', data: { status: 'unused' } }];
@@ -210,7 +226,6 @@ function currentDatabase(seedDocuments = true): DatabaseSync {
       } });
   }
   insertDocuments(database, documents);
-  return database;
 }
 
 function currentPackStatusDatabase(): DatabaseSync {

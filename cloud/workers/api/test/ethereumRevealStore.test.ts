@@ -36,9 +36,12 @@ const observation = (index: number, blockNumber = 101): EthereumRevealObservatio
   transactionHash: `0x${index.toString(16).padStart(64, '0')}`, blockHash: `0x${blockNumber.toString(16).padStart(64, '0')}`, blockNumber,
 });
 
+let seededInventory: Uint8Array | undefined;
+
 function fixture(t: TestContext, randomInteger: (maximum: number) => number = () => 0, initialize = true,
   selectedDeployment = deployment) {
   const database = new DatabaseSync(':memory:');
+  if (initialize && selectedDeployment === deployment && seededInventory) database.deserialize(seededInventory);
   database.exec('PRAGMA foreign_keys=ON');
   const statements = new Map<string, { statement: StatementSync; returns: boolean }>();
   const sql: RevealSql = { exec<T extends Record<string, string | number | null | ArrayBuffer>>(query: string, ...bindings: Array<string | number | null | ArrayBuffer>) {
@@ -59,7 +62,10 @@ function fixture(t: TestContext, randomInteger: (maximum: number) => number = ()
   };
   const store = new EthereumRevealStore(sql, transaction, randomInteger);
   store.configure(selectedDeployment);
-  if (initialize) while (!store.initializeChunk()) {}
+  if (initialize) {
+    while (!store.initializeChunk()) {}
+    if (selectedDeployment === deployment) seededInventory ??= database.serialize();
+  }
   t.after(() => database.close());
   return { database, store, rows: (query: string) => database.prepare(query).all(),
     queries: () => [...statements.keys()], resetQueries: () => statements.clear(),

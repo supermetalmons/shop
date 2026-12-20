@@ -70,6 +70,11 @@ test directories. `test:api` also includes top-level tests that import Worker
 source directly or through nested local imports. `test:unit` runs the remaining
 top-level tests so the repository-wide `check` runs each suite once.
 
+The API checks run up to four test files in parallel, then up to three Worker
+runtime files. For a local override, use `npm run test:api -- --test-concurrency=2`
+or `npm run test:api:runtime -- --test-concurrency=1`. Run `npm run check:api`
+for release validation including the deployment dry run.
+
 `npm run test:shop:history` checks Back and Forward during Stripe returns in
 headless Chromium. It builds the storefront in memory and uses local fixtures
 to delay shop loading, DMX guest authentication and order lookups. Install Chromium with

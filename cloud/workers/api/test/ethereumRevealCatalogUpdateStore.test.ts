@@ -8,7 +8,8 @@ import { revealCatalogUpdateHash, type RevealCatalogUpdateBatch, type RevealCata
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import { REVEAL_ENRICHMENT_VERSION } from '../../../../shared/ethereum/reveal.ts';
 import type { RevealSql } from '../src/ethereumRevealStore.ts';
-import { HistoricalRevealStore as EthereumRevealStore } from './historicalCatalogFixture.ts';
+import type { HistoricalRevealStore as EthereumRevealStore } from './historicalCatalogFixture.ts';
+import { historicalCatalogDatabase } from './historicalCatalogDatabase.ts';
 import { applyRevealAttributePayload, MAX_REVEAL_METADATA_BYTES } from '../src/ethereumRevealAttributes.ts';
 import { buildNewRevealedArtwork, buildRevealedArtwork } from '../src/ethereumRevealCatalog.ts';
 import { EthereumRevealCatalogReader } from '../src/ethereumRevealCatalogReader.ts';
@@ -41,35 +42,7 @@ function batch(predecessor: RevealAssetCatalog = source, count = 3): RevealCatal
 }
 
 function fixture(t: TestContext, scope = deployment, seedInventory = true) {
-  const database = new DatabaseSync(':memory:');
-  database.exec('PRAGMA foreign_keys=ON');
-  let failSql: string | undefined;
-  let observed: Array<{ query: string; bindings: number }> | undefined;
-  const sql: RevealSql = { exec<T extends Record<string, string | number | null | ArrayBuffer>>(query: string, ...bindings: Array<string | number | null | ArrayBuffer>) {
-    if (failSql && query.includes(failSql)) throw new Error('injected failure');
-    observed?.push({ query, bindings: bindings.length });
-    const statement = database.prepare(query);
-    const parameters = bindings.map(value => value instanceof ArrayBuffer ? new Uint8Array(value) : value);
-    const rows = statement.columns().length ? statement.all(...parameters) : (statement.run(...parameters), []);
-    return { toArray: () => rows as T[] };
-  } };
-  const transaction = <T>(action: () => T): T => {
-    database.exec('BEGIN IMMEDIATE');
-    try { const result = action(); database.exec('COMMIT'); return result; }
-    catch (error) { database.exec('ROLLBACK'); throw error; }
-  };
-  const random: number[] = [];
-  const store = new EthereumRevealStore(sql, transaction, maximum => { const value = random.shift() ?? 0; assert.ok(value < maximum); return value; });
-  store.configure(scope);
-  if (seedInventory) while (!store.initializeChunk()) {}
-  t.after(() => database.close());
-  return { store, database, sql, transaction, random, fail: (fragment?: string) => { failSql = fragment; },
-    observe: <T>(action: () => T) => {
-      const queries: Array<{ query: string; bindings: number }> = [];
-      observed = queries;
-      try { return { value: action(), queries }; } finally { observed = undefined; }
-    },
-    reopen: () => new EthereumRevealStore(sql, transaction, () => 0) };
+  return historicalCatalogDatabase(t, scope, seedInventory);
 }
 
 function reserveEgg(database: DatabaseSync, eggId: number, crateId: string, slot: number) {
@@ -98,8 +71,9 @@ function stageMetadata(store: EthereumRevealStore, update: RevealCatalogUpdateBa
 }
 
 function stageGeneration(store: EthereumRevealStore, update: RevealCatalogUpdateBatch, interleave?: () => void) {
-  while (store.catalogUpdate.reader.status(update.batchId)!.generationSeeded < 111111) {
-    store.catalogUpdate.generationStage(update.batchId);
+  let progress = store.catalogUpdate.reader.status(update.batchId)!;
+  while (progress.generationSeeded < 111111) {
+    progress = store.catalogUpdate.generationStage(update.batchId);
     interleave?.();
   }
   store.catalogUpdate.seal(update.batchId);
@@ -112,6 +86,38 @@ function conservation(store: EthereumRevealStore, database: DatabaseSync) {
   assert.equal(new Set(store.catalogUpdate.reader.canonicalMetadata(['1', '2', '3']).map(row => `${row.category}:${row.assetId}`)).size,
     store.catalogUpdate.reader.canonicalMetadata(['1', '2', '3']).length);
 }
+
+test('historical staging rejects duplicate ownership and rolls back a page with a missing origin', t => {
+  const { database, store } = fixture(t);
+  const update = batch();
+  stageMetadata(store, update);
+  reserveEgg(database, 1, '111112', 0);
+  assert.throws(() => database.exec("UPDATE free_slots SET asset_id=1 WHERE category='egg' AND asset_id=2"), /already assigned/);
+  database.exec("DELETE FROM free_slots WHERE category='egg' AND asset_id=2");
+  assert.throws(() => store.catalogUpdate.generationStage(update.batchId), /missing or duplicated/);
+  assert.equal(store.catalogUpdate.reader.status(update.batchId)!.generationSeeded, 0);
+  assert.equal(database.prepare('SELECT COUNT(*) AS n FROM reveal_catalog_free').get()?.n, 0);
+});
+
+for (const { layout, category, firstId, valid, invalid } of [
+  { layout: 'dense', category: 'egg', firstId: 1, valid: 2, invalid: 1.5 },
+  { layout: 'sparse', category: 'animated', firstId: 421, valid: 721, invalid: 422 },
+] as const) test(`historical staging rejects a count-preserving substitution in a ${layout} origin page`, t => {
+  const catalog = getRevealCatalog('111k-v16')!;
+  const { database, store } = fixture(t, { ...deployment, catalogVersion: catalog.catalogVersion });
+  const update = batch(catalog, 1);
+  stageMetadata(store, update);
+  const { catalogUpdate } = store;
+  const seeded = catalogUpdate.reader.ordinal({ category, assetId: firstId }) - 1;
+  database.prepare('UPDATE reveal_catalog_generations SET seeded=? WHERE batch_id=?').run(seeded, update.batchId);
+  const replace = database.prepare('UPDATE free_slots SET asset_id=? WHERE category=? AND asset_id=?');
+  assert.equal(replace.run(invalid, category, valid).changes, 1);
+  assert.throws(() => catalogUpdate.generationStage(update.batchId, 3), /missing or duplicated/);
+  assert.equal(catalogUpdate.reader.status(update.batchId)!.generationSeeded, seeded);
+  assert.equal(database.prepare('SELECT COUNT(*) AS n FROM reveal_catalog_free').get()?.n, 0);
+  assert.equal(replace.run(valid, category, invalid).changes, 1);
+  assert.equal(catalogUpdate.generationStage(update.batchId, 3).generationSeeded, seeded + 3);
+});
 
 test('catalog inspection is query-only on an uninitialized database', t => {
   const database = new DatabaseSync(':memory:');
@@ -328,14 +334,14 @@ test('legacy metadata validation is query-only before migration and resumes in b
   assert.equal(reader.metadataPreparationPage(update.batchId, 1).length, 1);
   assert.equal(f.database.prepare('SELECT total_changes() AS count').get()!.count, changes);
   f.database.exec('PRAGMA query_only=OFF');
-  let store = f.reopen();
+  let store = f.open();
   assert.equal(reader.status(update.batchId)!.metadataStaged, 0);
   assert.throws(() => store.catalogUpdate.generationStage(update.batchId), /validate its collection block/);
   for (let validated = 1; validated <= 3; validated++) {
     const [row] = store.catalogUpdate.reader.metadataPreparationPage(update.batchId, 1);
     assert.ok('attributesJson' in row);
     store.catalogUpdate.metadataStage(update.batchId, [row]);
-    store = f.reopen();
+    store = f.open();
     assert.equal(reader.status(update.batchId)!.metadataStaged, validated);
   }
   assert.deepEqual(reader.metadataPreparationPage(update.batchId), []);
@@ -357,7 +363,7 @@ test('new and migrated validation markers cannot certify a missing payload', t =
     f.store.catalogUpdate.stageMappings(update.batchId, update.mappings);
     if (legacy) {
       f.database.exec('DROP INDEX reveal_catalog_metadata_validation; ALTER TABLE reveal_catalog_mappings DROP COLUMN collection_block_validated');
-      f.reopen();
+      f.open();
     }
     assert.throws(() => f.database.prepare('UPDATE reveal_catalog_mappings SET collection_block_validated=1 WHERE batch_id=?').run(update.batchId), /CHECK constraint failed/);
   }
@@ -377,7 +383,7 @@ for (const phase of ['staging', 'ready'] as const) test(`legacy ${phase} candida
     f.database.prepare('UPDATE reveal_catalog_mappings SET attributes_json=?,attributes_sha256=? WHERE batch_id=?')
       .run(payload, checksum, update.batchId);
     if (phase === 'ready') f.database.prepare("UPDATE reveal_catalog_generations SET phase='ready',seeded=111111 WHERE batch_id=?").run(update.batchId);
-    const resumed = f.reopen().catalogUpdate;
+    const resumed = f.open().catalogUpdate;
     const [row] = resumed.reader.metadataPreparationPage(update.batchId);
     assert.ok('attributesJson' in row);
     assert.throws(() => resumed.metadataStage(update.batchId, [row]), /collection-block-mismatch|Invalid staged artwork attributes/);
@@ -412,7 +418,7 @@ for (const allocation of ['reserved', 'free'] as const) {
       f.random.push(source.categories['3d'].count + source.categories.animated.count, Number(row.slot));
     }
     f.store.freeze(deployment, observation, [{ crateTokenId: '111112', tokenIds: Array.from({ length: 20 }, (_, index) => String(index + 1)) }], 4000);
-    const canonical = f.reopen().catalogUpdate.reader.canonicalMetadata(['1'])[0];
+    const canonical = f.open().catalogUpdate.reader.canonicalMetadata(['1'])[0];
     assert.equal(canonical.category, 'egg');
     assert.equal(canonical.assetId, eggId);
     assert.equal(canonical.artwork.name, `Egg #${eggId}`);
@@ -445,7 +451,7 @@ test('sparse cutoff coexists with live owner hatches and publishes fresh eggs th
   owner.hatch(ordinaryId, 5000);
   const requested = ['3', grailId, '999', ordinaryId, '3', grailId];
   const ordinary = f.store.catalogUpdate.reader.canonicalMetadata(['3'])[0];
-  const reader = f.reopen().catalogUpdate.reader;
+  const reader = f.open().catalogUpdate.reader;
   const mixed = f.observe(() => reader.canonicalMetadata(requested));
   assert.deepEqual(mixed.value, [ordinary, owner.reader.canonical(grailId), owner.reader.canonical(ordinaryId), ordinary, owner.reader.canonical(grailId)]);
   assert.ok(mixed.queries.length <= 12, `mixed owner/ordinary read used ${mixed.queries.length} queries`);
@@ -488,7 +494,7 @@ test('sparse cutoff coexists with live owner hatches and publishes fresh eggs th
   f.store.catalogUpdate.finalize(explicit.batchId);
   conservation(f.store, f.database);
   assert.equal(f.store.catalogUpdate.reader.pools().find(pool => pool.category === 'animated')!.total, source.categories.animated.count + 1);
-  assert.equal(f.reopen().catalogUpdate.reader.verify(explicit.batchId).published, 1);
+  assert.equal(f.open().catalogUpdate.reader.verify(explicit.batchId).published, 1);
   assert.equal(owner.reader.isRetiredEgg(Number(JSON.parse(String(f.database.prepare('SELECT original_json FROM owner_hatching_tokens WHERE token_id=?').get(ordinaryId)!.original_json)).assetId)), true);
 });
 
@@ -624,7 +630,7 @@ test('online activation maps free, private and frozen units atomically without r
   while (f.store.catalogUpdate.prune(update.batchId).remaining) {}
   assert.equal(f.database.prepare('SELECT COUNT(*) AS count FROM free_slots').get()!.count, 0);
   assert.equal(f.store.catalogUpdate.reader.verify(update.batchId).published, 1);
-  assert.equal(f.reopen().frozen(['1'])[0].category, 'video');
+  assert.equal(f.open().frozen(['1'])[0].category, 'video');
   assert.throws(() => f.database.prepare("UPDATE assignments SET metadata_json='{}' WHERE token_id='1'").run(), /Frozen reveal/);
 });
 

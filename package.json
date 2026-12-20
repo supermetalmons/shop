@@ -108,7 +108,7 @@
     "test:shop:history": "node --import tsx --test scripts/test-shop-history.ts",
     "test:card-nft-2-common-ids": "node --import tsx --test tests/api/cardNft2CommonIds.test.ts",
     "test:api": "node scripts/test-shop.ts api",
-    "test:api:runtime": "node --import tsx --test cloud/workers/api/runtime-test/*.test.ts",
+    "test:api:runtime": "node scripts/test-shop.ts runtime",
     "build:api": "cd cloud/workers/api && cf build",
     "dry-run:api": "node scripts/release-worker.mjs api dry-run",
     "startup:api": "npm run build:api && npm run startup:api:prebuilt",

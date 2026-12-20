@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { executeCommerceD1Batch } from '../src/commerceD1Batch.ts';
-import { d1Database } from './commerceD1Harness.ts';
+import { createCommerceD1Harness, d1Database } from './commerceD1Harness.ts';
 
 const invalidResult = () => new Error('Invalid commerce batch response.');
 const statement = {} as D1PreparedStatement;
@@ -10,6 +10,23 @@ const statement = {} as D1PreparedStatement;
 function batchDatabase(batch: (statements: D1PreparedStatement[]) => unknown): Pick<D1Database, 'batch'> {
   return { batch } as unknown as Pick<D1Database, 'batch'>;
 }
+
+test('Commerce fixtures isolate schema changes and initialize storage modes independently', t => {
+  const first = createCommerceD1Harness().database;
+  t.after(() => first.close());
+  first.exec('CREATE TABLE sentinel (id INTEGER PRIMARY KEY)');
+  const legacy = createCommerceD1Harness({ notificationOutboxMode: 'legacy' }).database;
+  t.after(() => legacy.close());
+  const fresh = createCommerceD1Harness().database;
+  t.after(() => fresh.close());
+  for (const db of [legacy, fresh]) {
+    assert.equal(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys, 1);
+    assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sentinel'").get(), undefined);
+  }
+  const mode = 'SELECT storage_mode FROM commerce_notification_outbox_control';
+  assert.equal(legacy.prepare(mode).get()?.storage_mode, 'legacy');
+  assert.equal(fresh.prepare(mode).get()?.storage_mode, 'table');
+});
 
 test('an empty batch does not call D1 or classify an error', async (t) => {
   const db = batchDatabase(() => assert.fail('Unexpected database call'));

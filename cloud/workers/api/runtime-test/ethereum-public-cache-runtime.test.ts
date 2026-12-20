@@ -25,6 +25,14 @@ test('native public cache coalesces requests without coupling caller cancellatio
     let clockOffset = 0;
     Date.now = () => actualNow() + clockOffset;
     export class EthereumPublicReadCacheObject extends Base {
+      readers = 0;
+      joined = Promise.withResolvers();
+      stats(scope, owner) {
+        const read = super.stats(scope, owner);
+        if (++this.readers === 21) this.joined.resolve();
+        return read;
+      }
+      waitForReaders() { return this.joined.promise; }
       advanceClock(milliseconds) { clockOffset += milliseconds; }
     }
     export default {
@@ -40,17 +48,21 @@ test('native public cache coalesces requests without coupling caller cancellatio
         const context = { env, nowMs: Date.now(), signal: controller.signal, fetch,
           config: { ...scope, enabled: true }, publicReadCacheScope: scope };
         const owner = url.searchParams.get('owner');
-        const timeout = url.searchParams.has('cancel') ? setTimeout(() => controller.abort(new Error('caller cancelled')), 200) : undefined;
         try {
-          const value = url.pathname === '/owner'
-            ? await cachedAlchemyOwnerIds(context, owner, url.searchParams.get('cursor'))
-            : await cachedEthereumCollectionStats(context, owner);
+          const read = url.pathname === '/owner'
+            ? cachedAlchemyOwnerIds(context, owner, url.searchParams.get('cursor'))
+            : cachedEthereumCollectionStats(context, owner);
+          if (url.searchParams.has('cancel')) {
+            await env.ETHEREUM_PUBLIC_READ_CACHE.getByName(ethereumPublicReadCacheName(scope, owner)).waitForReaders();
+            controller.abort(new Error('caller cancelled'));
+          }
+          const value = await read;
           return Response.json(value, { headers: {
             'X-Test-Stats-Expires-At': String(context.publicReadCacheExpiresAtMs ?? ''),
           } });
         } catch (error) {
           return Response.json({ error: error.message }, { status: controller.signal.aborted ? 499 : 503 });
-        } finally { if (timeout !== undefined) clearTimeout(timeout); }
+        }
       }
     };
   `);
@@ -127,18 +139,18 @@ test('native public cache coalesces requests without coupling caller cancellatio
     const worker = runtime.getWorker('ethereum-public-cache-test');
     const first = worker.fetch('https://cache.test/stats?cancel=1');
     await entered.promise;
-    const joined = Promise.all(Array.from({ length: 20 }, () => worker.fetch('https://cache.test/stats')));
+    const joined = Promise.all(Array.from({ length: 20 }, async () => {
+      const response = await worker.fetch('https://cache.test/stats');
+      assert.equal(response.status, 200);
+      return { stats: await response.json() as EthereumStats, expiresAt: Number(response.headers.get('X-Test-Stats-Expires-At')) };
+    }));
     assert.equal((await first).status, 499);
     holdStats = false;
     release.resolve();
-    const results = await joined;
-    assert.ok(results.every(result => result.status === 200));
-    const result = results[0];
-    const stats = await result.json() as EthereumStats;
-    for (const response of results.slice(1)) assert.deepEqual(await response.json(), stats);
+    const [{ stats, expiresAt: freshExpiry }, ...results] = await joined;
+    for (const result of results) assert.deepEqual(result.stats, stats);
     assert.equal(stats.chainId, 1);
     assert.equal(Object.hasOwn(stats, 'expiresAtMs'), false);
-    const freshExpiry = Number(result.headers.get('X-Test-Stats-Expires-At'));
     assert.ok(freshExpiry > Date.now());
     assert.equal(statsCalls, 1);
     assert.deepEqual(envelopes.map(batch => batch.map(call => call.method)), [['eth_chainId'], ['eth_call', 'eth_call', 'eth_call']]);

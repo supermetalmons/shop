@@ -20,18 +20,19 @@ test('the frozen November mixed release exchanges only free eggs under concurren
   assert.ok(result.verificationPasses >= 2);
 });
 
-async function preparedFixture(style: 'mixed' | 'ordinary' | 'future', ordinaryCount: number = 1) {
+const families = ['paintings', 'videos', '3d', 'animated'] as const;
+
+async function fixtureInputs() {
   const source = (path: string) => readFile(new URL('../../../../' + path, import.meta.url), 'utf8');
   const frozen = 'releases/111k-catalog-v10/';
-  const predecessorSource = await source(frozen + 'source.json');
+  const [predecessorSource, supplement, blocks, originalSource] = await Promise.all(
+    ['source', 'owner-supplement', 'collection-blocks', 'original-input'].map(name => source(frozen + name + '.json')));
   const predecessor = getRevealCatalog('111k-v10')!;
-  const ownerSupplement: unknown = JSON.parse(await source(frozen + 'owner-supplement.json'));
-  const collectionBlocks: unknown = JSON.parse(await source(frozen + 'collection-blocks.json'));
+  const ownerSupplement: unknown = JSON.parse(supplement);
+  const collectionBlocks: unknown = JSON.parse(blocks);
   validateOwnerHatchingCatalog(ownerSupplement);
   validateRevealCollectionBlocks(collectionBlocks);
-  const originalSource = await source(frozen + 'original-input.json');
   const entries = readArtworkSource(originalSource);
-  const families = ['paintings','videos','3d','animated'] as const;
   for (const family of families) {
     const largest = family === 'animated' ? Math.max(predecessor.categories.animated.count, ...ownerSupplement.batches.flatMap(batch => batch.artworks.map(art => art.assetId))) :
       predecessor.categories[family].count;
@@ -41,15 +42,20 @@ async function preparedFixture(style: 'mixed' | 'ordinary' | 'future', ordinaryC
       if (family === 'videos') entries[key + '.mp4'] = [320,240,family];
     }
   }
-  const common = { predecessor, predecessorSource, collectionBlocks, ownerSupplement,
-    installedCatalogs: collectionBlocks.catalogs.map(catalog => getRevealCatalog(catalog.catalogVersion, catalog.manifestSha256)!) };
+  return { originalSource, added: JSON.stringify(entries), common: { predecessor, predecessorSource, collectionBlocks, ownerSupplement,
+    installedCatalogs: collectionBlocks.catalogs.map(catalog => getRevealCatalog(catalog.catalogVersion, catalog.manifestSha256)!) } };
+}
+
+let inputs: ReturnType<typeof fixtureInputs> | undefined;
+async function preparedFixture(style: 'mixed' | 'ordinary' | 'future', ordinaryCount: number = 1) {
+  const { originalSource, added, common } = await (inputs ??= fixtureInputs());
+  const { predecessor } = common;
   const policy = {batchId: 'rehearsed-split', deploymentId: 'sepolia-rehearsal', chainId: 11155111,
     contractAddress: '0x' + 'ab'.repeat(20), metadataBaseUri: 'https://cdn.mons.shop/111k-sepolia/rehearsal/',
     deploymentBlock: 77, originCatalogVersion: style === 'ordinary' ? '111k-v5' : predecessor.catalogVersion, predecessor: getRevealCatalogDescriptor(predecessor.catalogVersion)!,
     targetVersion: '111k-v' + (Number(predecessor.catalogVersion.slice(6)) + 1),
     quotas: families.map(family => ({collections:[family],ownerCount:1})),
     ordinaryCount: 1 };
-  const added = JSON.stringify(entries);
   const ordinary = style === 'ordinary', future = style === 'future';
   return prepareMixedRelease({...common, originalSource: ordinary ? originalSource : added,
     policy: {...policy, batchId: 'rehearsed-' + style, quotas: style === 'mixed' ? policy.quotas : [],
