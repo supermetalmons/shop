@@ -1,6 +1,5 @@
 import {
   DudeAssignmentPoolExhaustedError,
-  pickDudeIdsForAssignment,
   type DudeAssignmentBucket,
 } from '../../../../shared/assignDudesPicker.js';
 import {
@@ -81,29 +80,23 @@ function storedDudeIds(args: CommerceInventoryConfig, boxAssetId: string, assign
   return normalizeCommerceDudeIds(dudeIds, args.itemsPerBox, args.maxDudeId, boxAssetId);
 }
 
-async function pickForBox(args: AssignmentOptions, boxAssetId: string, pool: number[]): Promise<number[]> {
-  if (pool.length < args.itemsPerBox) {
+type InventoryDraw = Awaited<ReturnType<AssignmentOptions['repository']['getDudeDraw']>>;
+
+async function pickForBox(args: AssignmentOptions, boxAssetId: string, inventory: InventoryDraw): Promise<number[]> {
+  if (inventory.remaining < args.itemsPerBox) {
     throw new CommerceDudeAssignmentError('pool-exhausted', 'No figures remaining to assign.', {
-      boxAssetId, poolLen: pool.length, required: args.itemsPerBox,
+      boxAssetId, poolLen: inventory.remaining, required: args.itemsPerBox,
     });
   }
   try {
-    const picked = await pickDudeIdsForAssignment({
-      dropFamily: args.dropFamily,
-      itemsPerBox: args.itemsPerBox,
-      maxDudeId: args.maxDudeId,
-      pool,
-      randomInt: args.randomInt,
-      isAssigned: () => false,
-    });
-    return picked.chosen;
+    return await inventory.pick(args.randomInt);
   } catch (error) {
     if (!(error instanceof DudeAssignmentPoolExhaustedError)) throw error;
     throw new CommerceDudeAssignmentError('pool-exhausted', error.message, {
       boxAssetId,
       bucket: error.bucket,
       candidatesChecked: error.candidatesChecked,
-      chosen: error.chosen,
+      chosen: await inventory.resolve(error.chosen),
       poolLen: error.poolLen,
       staleAssigned: error.staleAssigned,
     });
@@ -122,12 +115,17 @@ export async function planCommerceDudeAssignments(
     return { key, existing, dudeIds: existing ? storedDudeIds(args, key.documentId, existing) : [] };
   });
   const fresh = assignments.filter(assignment => !assignment.existing);
-  const inventory = fresh.length ? await args.repository.getDudeInventory(args, args.signal) : undefined;
+  const inventory = fresh.length ? await args.repository.getDudeDraw(args, args.signal) : undefined;
   if (inventory) {
     try {
+      const positions: number[] = [];
       for (const assignment of fresh) {
         args.signal.throwIfAborted();
-        assignment.dudeIds = await pickForBox(args, assignment.key.documentId, inventory.pool);
+        positions.push(...await pickForBox(args, assignment.key.documentId, inventory));
+      }
+      const ids = await inventory.resolve(positions);
+      for (const [index, assignment] of fresh.entries()) {
+        assignment.dudeIds = ids.slice(index * args.itemsPerBox, (index + 1) * args.itemsPerBox);
       }
     } catch (error) {
       if (!(error instanceof CommerceDudeAssignmentError) || error.code !== 'pool-exhausted') throw error;

@@ -20,8 +20,9 @@ import type { D1MaintenanceQueryBatch } from '../shared/d1MaintenanceRunner.ts';
 import { checkCurrentCommerceSchema } from '../shared/currentCommerceSchema.ts';
 import { auditDmxRedemptions, DMX_REDEMPTION_AUDIT_QUERIES } from '../shared/dmxRedemptionAudit.ts';
 import { inventoryConfigMatches, inventoryDropConfigs, requireInventoryInitializationHeader } from '../shared/dudeInventoryMaintenance.ts';
-import { auditManifestInventory } from '../shared/commerceInventoryAudit.ts';
+import { auditManifestInventory, inventoryWordMismatchSql } from '../shared/commerceInventoryAudit.ts';
 import { isCommerceDocumentSegment } from '../../shared/commerceDocumentPath.ts';
+import { inventoryCountsMatch } from '../../shared/dropInventoryManifest.ts';
 import { isStripeChargebackSessionId, isStripeDisputeId } from '../../shared/stripeChargebacks.ts';
 import {
   adminIrlRedeemWorkflowStatusQuery,
@@ -133,8 +134,10 @@ function readCommerceD1Checks(queryBatch: D1MaintenanceQueryBatch) {
         WHERE json_type(preorder.assets_json, '$[' || lookup.asset_ordinal || '].address') IS NOT 'text'
           OR json_extract(preorder.assets_json, '$[' || lookup.asset_ordinal || '].address') IS NOT lookup.asset_address
       ) AS invalid_count`,
-    inventory: `SELECT inventory.*,
+    inventoryWordMismatch: inventoryWordMismatchSql(),
+    inventory: `SELECT inventory.*, sampling.available_count AS sampled_available, sampling.assigned_count AS sampled_assigned,
       (SELECT COUNT(*) FROM commerce_available_dudes WHERE drop_id = inventory.drop_id) AS available_count,
+      (SELECT COUNT(*) FROM commerce_documents WHERE drop_id = inventory.drop_id AND document_kind = 'dude_assignment') AS assigned_count,
       (SELECT COUNT(*) FROM commerce_available_dudes
         WHERE drop_id = inventory.drop_id AND
           (dude_id > inventory.max_dude_id OR pool_position >= inventory.max_dude_id)) AS invalid_available_count,
@@ -151,6 +154,7 @@ function readCommerceD1Checks(queryBatch: D1MaintenanceQueryBatch) {
             AND available.dude_id = expected.value AND available.pool_position = expected.key)
       ) END AS invalid_manifest_available_count
     FROM commerce_inventory_drops AS inventory
+    LEFT JOIN commerce_inventory_sampling AS sampling ON sampling.drop_id = inventory.drop_id
     LEFT JOIN commerce_inventory_initializations AS initialization ON initialization.drop_id = inventory.drop_id
     ORDER BY inventory.drop_id`,
     invalidProcessedTimeRows: `SELECT COUNT(*) AS count
@@ -225,7 +229,7 @@ export function checkCommerceD1(
   const completeAudit = checkCurrentCommerceSchema(queryRemoteCommerceD1, queryBatch, options.recordMigrationAudit);
   const {
     authorityRows, stripeCheckoutControls, leaseRows, identityState, commitGuardState, deliveryOwnerRevisionState, documentPathRevisionState,
-    legacyRecovery, inventory, invalidProcessedTimeRows, notificationControls, recoveryControls, packStatusControls,
+    legacyRecovery, inventory, inventoryWordMismatch, invalidProcessedTimeRows, notificationControls, recoveryControls, packStatusControls,
     missingRecovery, missing, invalidNotificationOwners, invalidStripeDue, preorderAssetLookup,
     dmxReservations, dmxOrphanedShipments, dmxDeliveryIdPlan, dmxReconciliationPlan,
   } = readCommerceD1Checks(queryBatch);
@@ -292,6 +296,7 @@ export function checkCommerceD1(
   }
 
   const inventoryConfigs = new Map(inventoryDropConfigs().map((config) => [config.dropId, config]));
+  const manifestGenerations = new Map<string, string>();
   const readyInventoryDrops = new Set<string>();
   let availableDudes = 0;
   for (const row of inventory) {
@@ -307,6 +312,11 @@ export function checkCommerceD1(
         fail(`Available and assigned cards do not exactly match the inventory manifest for ${config.dropId}.`);
       }
       auditManifestInventory(queryRemoteCommerceD1, config);
+      manifestGenerations.set(config.dropId, String(row.generation));
+    }
+    if (row.ready === 1 && (!inventoryCountsMatch(config, row.sampled_available, row.sampled_assigned) ||
+      row.sampled_available !== row.available_count || row.sampled_assigned !== row.assigned_count)) {
+      fail(`Commerce D1 inventory sampling counts are invalid for ${config.dropId}.`);
     }
     availableDudes += safeInteger(row.available_count, 'Commerce available inventory count');
     if (row.ready === 1) readyInventoryDrops.add(config.dropId);
@@ -314,6 +324,7 @@ export function checkCommerceD1(
   if (authority.dude_inventory_mode === 'rows' && (
     [...inventoryConfigs.keys()].some((dropId) => !readyInventoryDrops.has(dropId))
   )) fail('Commerce D1 inventory initialization is incomplete.');
+  if (inventoryWordMismatch.length) fail('Commerce D1 inventory sampling masks differ from source.');
 
   let authoritativeDocuments = 0;
   for (const row of commerceD1AuditRows(queryRemoteCommerceD1, {
@@ -344,6 +355,10 @@ export function checkCommerceD1(
     }
     if (['dude_pool', 'dude_assignment', 'box_assignment'].includes(String(row.document_kind)) &&
       !readyInventoryDrops.has(String(row.drop_id))) fail('Commerce D1 inventory initialization is incomplete.');
+    if (row.document_kind === 'dude_assignment' && manifestGenerations.has(String(row.drop_id)) &&
+      document.inventoryGeneration !== manifestGenerations.get(String(row.drop_id))) {
+      fail('Commerce D1 assignment generation differs from the initialized manifest.');
+    }
     if (LEGACY_PACK_STATUS_PROJECTION_FIELDS.some((field) => Object.hasOwn(document, field))) {
       fail(`Commerce D1 contains frozen pack-status metadata: ${String(row.document_path)}.`);
     }

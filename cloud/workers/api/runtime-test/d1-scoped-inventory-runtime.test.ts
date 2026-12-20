@@ -7,6 +7,7 @@ import { assignCommerceDudes } from '../src/commerceDudeAssignments.ts';
 import { D1CommerceRepository, commerceKeys } from '../src/commerceRepository.ts';
 import { DEPLOYMENT_DROPS } from '../../../../shared/deploymentRegistry.ts';
 import type { DropInventoryManifest } from '../../../../shared/dropInventoryManifest.ts';
+import { assertSingleInventoryDraw, observeInventoryBatches } from './inventoryBatches.ts';
 
 const LEASE = '00000000-0000-4000-8000-000000000036';
 const GENERATION = '00000000-0000-4000-8000-000000001036';
@@ -65,7 +66,8 @@ test('D1 atomically initializes new sparse inventory while another drop keeps as
       WHEN NEW.drop_id = '${NEW_DROP}' AND NEW.dude_id = 1430
       BEGIN SELECT RAISE(ABORT, 'injected final-card failure'); END`).run();
     await assert.rejects(initialization(db, revision).run(), /injected final-card failure/);
-    for (const table of ['commerce_inventory_initializations', 'commerce_inventory_drops', 'commerce_available_dudes']) {
+    for (const table of ['commerce_inventory_initializations', 'commerce_inventory_drops', 'commerce_available_dudes',
+      'commerce_inventory_sampling', 'commerce_inventory_words']) {
       assert.equal((await db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE drop_id = ?`).bind(NEW_DROP).first<{ count: number }>())!.count, 0);
     }
     await db.prepare('DROP TRIGGER scoped_inventory_test_failure').run();
@@ -123,7 +125,7 @@ test('D1 atomically initializes new sparse inventory while another drop keeps as
   }
 });
 
-test('native D1 validates a full sparse manifest with one read per available or assigned card', async (t) => {
+test('native D1 bounds sparse assignment reads from a full manifest through sellout', async (t) => {
   const server = await runtimeServer();
   try {
     await server.listen();
@@ -157,29 +159,33 @@ test('native D1 validates a full sparse manifest with one read per available or 
             JSON.stringify({ dudeId: id, boxAssetId: `box-${id}`, inventoryGeneration: GENERATION }))));
       }
       assigned = assignedTarget;
-      const batches: { rowsRead: number; bytes: number; rowCounts: number[] }[] = [];
-      const observedDb = new Proxy(db, {
-        get(target, property) {
-          if (property === 'batch') return async (statements: D1PreparedStatement[]) => {
-            const results = await target.batch<Record<string, unknown>>(statements);
-            batches.push({
-              rowsRead: results.reduce((sum, result) => sum + result.meta.rows_read, 0),
-              bytes: new TextEncoder().encode(JSON.stringify(results.map(result => result.results))).length,
-              rowCounts: results.map(result => result.results.length),
-            });
-            return results;
-          };
-          return Reflect.get(target, property, target);
-        },
-      });
-      const snapshot = await new D1CommerceRepository(observedDb).getDudeInventory(config);
+      const diagnostic = observeInventoryBatches(db);
+      const snapshot = await diagnostic.repository.getDudeInventory(config);
       assert.deepEqual(snapshot, { generation: GENERATION, pool: manifest.cardIds.slice(assigned) });
-      assert.equal(batches.length, 1);
-      const [{ rowsRead, bytes, rowCounts }] = batches;
-      assert.deepEqual(rowCounts, [1, 1, manifest.cardIds.length - assigned, 1, assigned]);
-      assert.ok(rowsRead >= manifest.cardIds.length && rowsRead <= manifest.cardIds.length + 5,
-        `${assigned} assigned cards read ${rowsRead} rows for a ${manifest.cardIds.length}-card manifest.`);
-      t.diagnostic(`${assigned} assigned and ${snapshot.pool.length} available cards read ${rowsRead} D1 rows and transferred ${bytes} bytes in one batch.`);
+      assert.equal(diagnostic.stats.batches, 1);
+      assert.equal(diagnostic.stats.cards, manifest.cardIds.length);
+      assert.ok(diagnostic.stats.rowsRead >= manifest.cardIds.length && diagnostic.stats.rowsRead <= manifest.cardIds.length + 5);
+      const { repository, stats } = observeInventoryBatches(db);
+      const bounds: number[] = [];
+      const assignment = assignCommerceDudes({
+        ...config, repository, boxAssetId: `target-${assigned}`, signal: new AbortController().signal,
+        nowMs: 100, randomInt: maximum => { bounds.push(maximum); return 0; },
+      });
+      if (snapshot.pool.length) {
+        assert.deepEqual(await assignment, { dudeIds: snapshot.pool.slice(0, 2), outcome: 'created' });
+        assert.deepEqual(bounds, [snapshot.pool.length, snapshot.pool.length - 1]);
+        assert.equal(stats.batches, 4);
+        assigned += 2;
+      } else {
+        await assert.rejects(assignment, /No figures remaining/);
+        assert.deepEqual(bounds, []);
+        assert.equal(stats.rowsWritten, 0);
+        assert.equal(stats.batches, 3);
+      }
+      t.diagnostic(`${assignedTarget} previously assigned cards ${JSON.stringify(stats)}`);
+      assertSingleInventoryDraw(stats, snapshot.pool.length);
+      assert.equal(stats.cards, 0);
+      assert.ok(stats.rowsRead < 192, `Full assignment read ${stats.rowsRead} rows`);
     }
   } finally {
     await server.close();

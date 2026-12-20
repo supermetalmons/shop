@@ -9,6 +9,7 @@ import { D1CommerceRepository, type CommerceUnitOfWork } from '../src/commerceRe
 import { runtimeForDrop } from '../src/deliveryReceiptOnchain.ts';
 import { assignDeliveryBoxesWithClaimCodes } from '../src/deliveryReceiptStore.ts';
 import type { DeliveryIrlClaim } from '../src/deliveryReceiptTypes.ts';
+import { assertSingleInventoryDraw, observeInventoryBatches } from './inventoryBatches.ts';
 
 const runtime = runtimeForDrop('mi_note_cards');
 const manifest = runtime.config.inventoryManifest!;
@@ -37,27 +38,6 @@ async function initializeInventory(db: D1Database) {
   ]);
 }
 
-function observeBatches(db: D1Database) {
-  const stats = { batches: 0, statements: 0, cards: 0, rowsRead: 0, rowsWritten: 0 };
-  const observed = new Proxy(db, {
-    get(target, property) {
-      if (property !== 'batch') return Reflect.get(target, property, target);
-      return async (statements: D1PreparedStatement[]) => {
-        const results = await target.batch<Record<string, unknown>>(statements);
-        stats.batches++;
-        stats.statements += statements.length;
-        for (const result of results) {
-          stats.rowsRead += result.meta.rows_read;
-          stats.rowsWritten += result.meta.rows_written;
-          stats.cards += result.results.filter(row => 'dude_id' in row).length;
-        }
-        return results;
-      };
-    },
-  });
-  return { repository: new D1CommerceRepository(observed), stats };
-}
-
 test('native D1 batches ten Mi Note boxes, replays without writes and retries overlapping assignments', async t => {
   const config = { ...await readApiHarnessConfig(), main: resolve('cloud/workers/api/src/index.ts'), routes: undefined };
   delete config.secrets;
@@ -74,7 +54,7 @@ test('native D1 batches ten Mi Note boxes, replays without writes and retries ov
   let nextCode = 0;
   const randomInt = (max: number) => max === 10 ** IRL_CLAIM_CODE_DIGITS ? ++nextCode : 0;
   const boxes = Array.from({ length: 10 }, (_, index) => box(index + 1));
-  const first = observeBatches(db);
+  const first = observeInventoryBatches(db);
   const claims = await assignDeliveryBoxesWithClaimCodes({ ...context, repository: first.repository }, runtime,
     { ...delivery, boxes }, randomInt);
   assert.deepEqual(claims, boxes.map((entry, index) => ({
@@ -83,14 +63,17 @@ test('native D1 batches ten Mi Note boxes, replays without writes and retries ov
   })));
   t.diagnostic(`Ten new boxes ${JSON.stringify(first.stats)}`);
   assert.equal(first.stats.batches, 4);
-  assert.equal(first.stats.cards, manifest.cardIds.length);
-  assert.ok(first.stats.rowsRead < 2 * manifest.cardIds.length);
+  assertSingleInventoryDraw(first.stats, manifest.cardIds.length);
+  assert.equal(first.stats.cards, 0);
+  assert.ok(first.stats.rowsRead < manifest.cardIds.length);
 
-  const replay = observeBatches(db);
+  const replay = observeInventoryBatches(db);
   assert.deepEqual(await assignDeliveryBoxesWithClaimCodes({ ...context, repository: replay.repository }, runtime,
     { ...delivery, boxes }, () => assert.fail('Replay must reuse stored cards and codes')), claims);
   t.diagnostic(`Ten replayed boxes ${JSON.stringify(replay.stats)}`);
   assert.equal(replay.stats.batches, 3);
+  assert.equal(replay.stats.inventoryReads.length, 0);
+  assert.equal(replay.stats.lists, 0);
   assert.equal(replay.stats.cards, 0);
   assert.equal(replay.stats.rowsWritten, 0);
 
@@ -117,13 +100,15 @@ test('native D1 batches ten Mi Note boxes, replays without writes and retries ov
     { document_kind: 'dude_assignment', count: 26 },
   ]);
 
-  const full = observeBatches(db);
+  const full = observeInventoryBatches(db);
   const shipment = Array.from({ length: 32 }, (_, index) => box(index + 14));
   const completed = await assignDeliveryBoxesWithClaimCodes({ ...context, repository: full.repository }, runtime,
     { ownerWallet: delivery.ownerWallet, deliveryId: 8, boxes: shipment }, randomInt);
   assert.deepEqual(completed.flatMap(claim => claim.dudeIds), manifest.cardIds.slice(26, 90));
   assert.equal(new Set(completed.map(claim => claim.code)).size, 32);
-  assert.equal(full.stats.cards, manifest.cardIds.length);
+  assertSingleInventoryDraw(full.stats, manifest.cardIds.length);
+  assert.equal(full.stats.cards, 0);
   assert.equal(full.stats.batches, 5);
+  assert.ok(full.stats.rowsRead < 2 * manifest.cardIds.length);
   t.diagnostic(`Full shipment ${JSON.stringify(full.stats)}`);
 });

@@ -56,6 +56,11 @@ type DudeAssignmentStats = {
   staleDudeIds: number[];
 };
 
+type AssignmentPool = {
+  readonly length: number;
+  take(bucket: DudeAssignmentBucket, randomIndex: (count: number) => number): number | null;
+};
+
 function defaultRandomInt(maxExclusive: number): number {
   const maximum = Math.floor(Number(maxExclusive));
   if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 0x1_0000_0000) {
@@ -108,15 +113,14 @@ function indexesForBucket(
 async function takeRandomAvailableDude(args: {
   bucket: DudeAssignmentBucket;
   chosen: number[];
-  maxDudeId: number;
-  pool: number[];
+  pool: AssignmentPool;
   randomInt: (maxExclusive: number) => number;
   isAssigned: (dudeId: number) => boolean | Promise<boolean>;
   stats: DudeAssignmentStats;
 }): Promise<number> {
   while (true) {
-    const candidateIndexes = indexesForBucket(args.pool, args.bucket, args.maxDudeId);
-    if (!candidateIndexes.length) {
+    const candidate = args.pool.take(args.bucket, count => boundedRandomIndex(args.randomInt, count));
+    if (candidate === null) {
       throw new DudeAssignmentPoolExhaustedError({
         bucket: args.bucket,
         chosen: args.chosen,
@@ -126,11 +130,8 @@ async function takeRandomAvailableDude(args: {
       });
     }
 
-    const candidatePoolIndex = candidateIndexes[boundedRandomIndex(args.randomInt, candidateIndexes.length)]!;
-    const [candidate] = args.pool.splice(candidatePoolIndex, 1);
     args.stats.candidatesChecked += 1;
 
-    if (!Number.isFinite(candidate) || candidate < 1 || candidate > args.maxDudeId) continue;
     if (await args.isAssigned(candidate)) {
       args.stats.staleDudeIds.push(candidate);
       continue;
@@ -185,7 +186,7 @@ async function runCardNft2AssignmentRules(args: {
 
 function throwCardNft2FlexibleExtraExhausted(args: {
   chosen: readonly number[];
-  pool: readonly number[];
+  pool: AssignmentPool;
   stats: DudeAssignmentStats;
 }): never {
   throw new DudeAssignmentPoolExhaustedError({
@@ -200,29 +201,34 @@ function throwCardNft2FlexibleExtraExhausted(args: {
 async function takeCardNft2BucketIfAvailable(args: {
   bucket: CardNft2AssignableBucket;
   chosen: number[];
-  maxDudeId: number;
-  pool: number[];
+  pool: AssignmentPool;
   randomInt: (maxExclusive: number) => number;
   isAssigned: (dudeId: number) => boolean | Promise<boolean>;
   stats: DudeAssignmentStats;
 }): Promise<number | null> {
   try {
-    return await takeRandomAvailableDude({
-      bucket: args.bucket,
-      chosen: args.chosen,
-      maxDudeId: args.maxDudeId,
-      pool: args.pool,
-      randomInt: args.randomInt,
-      isAssigned: args.isAssigned,
-      stats: args.stats,
-    });
+    return await takeRandomAvailableDude(args);
   } catch (err) {
     if (err instanceof DudeAssignmentPoolExhaustedError && err.bucket === args.bucket) return null;
     throw err;
   }
 }
 
-export async function pickDudeIdsForAssignment(args: DudeAssignmentPickerArgs): Promise<DudeAssignmentPickResult> {
+function arrayPool(args: DudeAssignmentPickerArgs): AssignmentPool {
+  return {
+    get length() { return args.pool.length; },
+    take(bucket, randomIndex) {
+      const indexes = indexesForBucket(args.pool, bucket, args.maxDudeId);
+      if (!indexes.length) return null;
+      return args.pool.splice(indexes[randomIndex(indexes.length)]!, 1)[0]!;
+    },
+  };
+}
+
+export async function pickDudeIdsForAssignment(
+  args: DudeAssignmentPickerArgs | (Omit<DudeAssignmentPickerArgs, 'maxDudeId' | 'pool'> & { rankedPool: AssignmentPool }),
+): Promise<DudeAssignmentPickResult> {
+  const pool = 'rankedPool' in args ? args.rankedPool : arrayPool(args);
   const randomInt = args.randomInt || defaultRandomInt;
   const chosen: number[] = [];
   const stats: DudeAssignmentStats = { candidatesChecked: 0, staleDudeIds: [] };
@@ -238,15 +244,14 @@ export async function pickDudeIdsForAssignment(args: DudeAssignmentPickerArgs): 
           chosen,
           candidatesChecked: stats.candidatesChecked,
           staleAssigned: stats.staleDudeIds.length,
-          poolLen: args.pool.length,
+          poolLen: pool.length,
         });
       },
       consumeBucketIfAvailable: async (bucket) => {
         const dude = await takeCardNft2BucketIfAvailable({
           bucket,
           chosen,
-          maxDudeId: args.maxDudeId,
-          pool: args.pool,
+          pool,
           randomInt,
           isAssigned: args.isAssigned,
           stats,
@@ -260,8 +265,7 @@ export async function pickDudeIdsForAssignment(args: DudeAssignmentPickerArgs): 
           await takeRandomAvailableDude({
             bucket: 'any',
             chosen,
-            maxDudeId: args.maxDudeId,
-            pool: args.pool,
+            pool,
             randomInt,
             isAssigned: args.isAssigned,
             stats,
@@ -271,7 +275,7 @@ export async function pickDudeIdsForAssignment(args: DudeAssignmentPickerArgs): 
       rejectExtraExhausted: () =>
         throwCardNft2FlexibleExtraExhausted({
           chosen,
-          pool: args.pool,
+          pool,
           stats,
         }),
     });
@@ -281,8 +285,7 @@ export async function pickDudeIdsForAssignment(args: DudeAssignmentPickerArgs): 
         await takeRandomAvailableDude({
           bucket: 'any',
           chosen,
-          maxDudeId: args.maxDudeId,
-          pool: args.pool,
+          pool,
           randomInt,
           isAssigned: args.isAssigned,
           stats,

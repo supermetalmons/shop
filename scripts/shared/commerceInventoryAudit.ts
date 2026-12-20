@@ -1,6 +1,25 @@
 import { commerceD1AuditRows } from './commerceD1Audit.ts';
 import { parseCommerceD1DocumentRow, sqlString, type CommerceD1Document, type CommerceD1Row } from './commerceD1Maintenance.ts';
 import { inventoryOwnershipValidators, type InventoryDropConfig } from './dudeInventoryMaintenance.ts';
+import { CARD_NFT_2_MAX_CARD_ID } from '../../shared/cardNft2AssetCore.ts';
+import { CARD_NFT_2_AS_GOOD_AS_SUPER_RARE_CARD_ID_SET, CARD_NFT_2_COMMON_CARD_ID_SET } from '../../shared/cardNft2RevealIds.ts';
+
+export function inventoryWordMismatchSql(): string {
+  const rarities = Array.from({ length: CARD_NFT_2_MAX_CARD_ID }, (_, i) =>
+    CARD_NFT_2_AS_GOOD_AS_SUPER_RARE_CARD_ID_SET.has(i + 1) ? '1' : CARD_NFT_2_COMMON_CARD_ID_SET.has(i + 1) ? '2' : '0').join('');
+  return `WITH slots AS (
+    SELECT a.drop_id, a.pool_position / 32 AS word, 1 << (a.pool_position % 32) AS bit,
+      a.dude_id <> a.pool_position + 1 AS mapped,
+      CASE WHEN d.drop_family = 'card_nft_2' THEN substr(${sqlString(rarities)}, a.dude_id, 1) ELSE '0' END AS rarity
+    FROM commerce_available_dudes a JOIN commerce_inventory_drops d USING (drop_id) WHERE d.ready = 1
+  ), expected AS (
+    SELECT drop_id, word, SUM(bit) AS available, SUM(bit * mapped) AS mapped,
+      SUM(bit * (rarity = '1')) AS rare, SUM(bit * (rarity = '2')) AS common
+    FROM slots GROUP BY drop_id, word
+  )
+  SELECT 1 FROM expected e FULL OUTER JOIN commerce_inventory_words s USING (drop_id, word)
+  WHERE e.available IS NOT s.available OR e.rare IS NOT s.rare OR e.common IS NOT s.common OR e.mapped IS NOT s.mapped LIMIT 1`;
+}
 
 const DOCUMENT_COLUMNS = [
   'document_path', 'document_kind', 'drop_id', 'document_id', 'document_json',

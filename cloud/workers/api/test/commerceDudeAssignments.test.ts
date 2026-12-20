@@ -65,15 +65,20 @@ test('partial indexes keep figures out of unrelated indexes and preserve box cla
   t.after(() => database.close());
   const repository = new D1CommerceRepository(harness.db);
   const args = assignmentArgs(repository);
-  initializeCommerceInventory(harness, args);
-  await assignCommerceDudes(args);
+  const inventoryGeneration = initializeCommerceInventory(harness, args);
   const box = commerceKeys.boxAssignment(args.dropId, args.boxAssetId);
-  await repository.run(200, async unit => unit.update(box, { irlClaimCode: 'CLAIM' }));
+  const writeBox = (boxAssetId: string, dudeId: number) => repository.run(200, async unit => {
+    await unit.create(commerceKeys.dudeAssignment(args.dropId, String(dudeId)), { boxAssetId, dudeId, inventoryGeneration });
+    await unit.create(commerceKeys.boxAssignment(args.dropId, boxAssetId), {
+      dudeIds: [dudeId], ...(boxAssetId === args.boxAssetId && { irlClaimCode: 'CLAIM' }),
+    });
+  });
+  await writeBox(args.boxAssetId, 1);
   const rows = () => database.prepare('SELECT * FROM commerce_documents ORDER BY document_path').all();
   const before = rows();
   database.exec(readFileSync('cloud/workers/api/commerce-migrations/0054_commerce_document_partial_indexes.sql', 'utf8'));
   assert.deepEqual(rows(), before);
-  await assignCommerceDudes({ ...args, boxAssetId: 'second-box' });
+  await writeBox('second-box', 2);
   database.exec('ANALYZE commerce_documents');
   const indexes = database.prepare(`SELECT idx, CAST(stat AS INTEGER) AS entries FROM sqlite_stat1
     WHERE tbl = 'commerce_documents' AND idx GLOB 'commerce_*' AND entries > 0 ORDER BY idx`).all();
@@ -215,8 +220,8 @@ for (const timing of ['before', 'after'] as const) {
       assert.deepEqual(await assignCommerceDudes({ ...args, repository: competitor }),
         { dudeIds: [1], outcome: 'created' });
     };
-    const load = repository.getDudeInventory.bind(repository);
-    t.mock.method(repository, 'getDudeInventory', async (...parameters: Parameters<typeof load>) => {
+    const load = repository.getDudeDraw.bind(repository);
+    t.mock.method(repository, 'getDudeDraw', async (...parameters: Parameters<typeof load>) => {
       if (++inventoryLoads !== 1) return load(...parameters);
       if (timing === 'before') await compete();
       const inventory = await load(...parameters);
@@ -243,8 +248,8 @@ test('same-box sell-out after the snapshot returns the complete winning assignme
   initializeCommerceInventory(harness, args);
   let inventoryLoads = 0;
   let sleeps = 0;
-  const load = repository.getDudeInventory.bind(repository);
-  t.mock.method(repository, 'getDudeInventory', async (...parameters: Parameters<typeof load>) => {
+  const load = repository.getDudeDraw.bind(repository);
+  t.mock.method(repository, 'getDudeDraw', async (...parameters: Parameters<typeof load>) => {
     const inventory = await load(...parameters);
     if (++inventoryLoads === 1) {
       assert.deepEqual(await assignCommerceDudes({ ...args, repository: competitor }),
@@ -273,8 +278,8 @@ test('another box selling out a snapshot retries once before reporting exhaustio
   initializeCommerceInventory(harness, args);
   let inventoryLoads = 0;
   let sleeps = 0;
-  const load = repository.getDudeInventory.bind(repository);
-  t.mock.method(repository, 'getDudeInventory', async (...parameters: Parameters<typeof load>) => {
+  const load = repository.getDudeDraw.bind(repository);
+  t.mock.method(repository, 'getDudeDraw', async (...parameters: Parameters<typeof load>) => {
     const inventory = await load(...parameters);
     if (++inventoryLoads === 1) {
       assert.deepEqual(await assignCommerceDudes({ ...args, repository: competitor, boxAssetId: 'other-box' }),
@@ -302,8 +307,8 @@ for (const timing of ['before', 'during'] as const) {
     const reason = new Error('assignment recheck cancelled');
     const args = { ...assignmentArgs(repository), signal: controller.signal };
     initializeCommerceInventory(harness, { ...args, available: [] });
-    const load = repository.getDudeInventory.bind(repository);
-    t.mock.method(repository, 'getDudeInventory', async (...parameters: Parameters<typeof load>) => {
+    const load = repository.getDudeDraw.bind(repository);
+    t.mock.method(repository, 'getDudeDraw', async (...parameters: Parameters<typeof load>) => {
       const inventory = await load(...parameters);
       if (timing === 'before') controller.abort(reason);
       return inventory;
@@ -402,7 +407,7 @@ test('compact inventory snapshots preserve array picker results and random calls
     for (const fractions of [[0], [0.999], [0.7, 0.1, 0.6, 0.4]]) {
       let countQueries = 0;
       const harness = createCommerceD1Harness({ observeStatement: ({ sql }) => {
-        if (sql.includes('COUNT(*) AS available_count')) countQueries += 1;
+        if (sql.includes('FROM commerce_inventory_words')) countQueries += 1;
       } });
       t.after(() => harness.database.close());
       const repository = new D1CommerceRepository(harness.db);
@@ -471,8 +476,8 @@ test('multiple disjoint commits after the inventory snapshot do not restart an a
       randomInt: (maximum) => maximum - 1, sleep: async () => { sleeps += 1; } });
     competingAssignments.push(result.dudeIds);
   };
-  const load = repository.getDudeInventory.bind(repository);
-  t.mock.method(repository, 'getDudeInventory', async (...parameters: Parameters<typeof load>) => {
+  const load = repository.getDudeDraw.bind(repository);
+  t.mock.method(repository, 'getDudeDraw', async (...parameters: Parameters<typeof load>) => {
     const inventory = await load(...parameters);
     if (++inventoryLoads === 1) {
       await compete('first-competitor');
@@ -498,8 +503,8 @@ test('a selected snapshot figure consumed by another box retries the assignment'
   let inventoryLoads = 0;
   let sleeps = 0;
   const bounds: number[] = [];
-  const load = repository.getDudeInventory.bind(repository);
-  t.mock.method(repository, 'getDudeInventory', async (...parameters: Parameters<typeof load>) => {
+  const load = repository.getDudeDraw.bind(repository);
+  t.mock.method(repository, 'getDudeDraw', async (...parameters: Parameters<typeof load>) => {
     const inventory = await load(...parameters);
     if (++inventoryLoads === 1) {
       assert.deepEqual(await assignCommerceDudes({ ...args, repository: competitor, boxAssetId: 'highest',
@@ -531,8 +536,8 @@ test('a consumed rare snapshot figure retries and then preserves depleted-bucket
   initializeCommerceInventory(harness, { ...args, available: [rare, ...common, neither] });
   let inventoryLoads = 0;
   let sleeps = 0;
-  const load = repository.getDudeInventory.bind(repository);
-  t.mock.method(repository, 'getDudeInventory', async (...parameters: Parameters<typeof load>) => {
+  const load = repository.getDudeDraw.bind(repository);
+  t.mock.method(repository, 'getDudeDraw', async (...parameters: Parameters<typeof load>) => {
     const inventory = await load(...parameters);
     if (++inventoryLoads === 1) {
       assert.deepEqual(await assignCommerceDudes({ ...args, repository: competitor, boxAssetId: 'last-rare',
@@ -567,8 +572,8 @@ test('cancellation after an inventory snapshot prevents assignment reads and wri
   const repository = new D1CommerceRepository(db);
   const args = assignmentArgs(repository);
   initializeCommerceInventory(harness, args);
-  const load = repository.getDudeInventory.bind(repository);
-  t.mock.method(repository, 'getDudeInventory', async (...parameters: Parameters<typeof load>) => {
+  const load = repository.getDudeDraw.bind(repository);
+  t.mock.method(repository, 'getDudeDraw', async (...parameters: Parameters<typeof load>) => {
     const inventory = await load(...parameters);
     snapshotLoaded = true;
     controller.abort(reason);
@@ -595,8 +600,8 @@ test('a competitor consuming multiple snapshot figures triggers one transaction 
   initializeCommerceInventory(harness, args);
   let inventoryLoads = 0;
   let sleeps = 0;
-  const load = repository.getDudeInventory.bind(repository);
-  t.mock.method(repository, 'getDudeInventory', async (...parameters: Parameters<typeof load>) => {
+  const load = repository.getDudeDraw.bind(repository);
+  t.mock.method(repository, 'getDudeDraw', async (...parameters: Parameters<typeof load>) => {
     const inventory = await load(...parameters);
     if (++inventoryLoads === 1) {
       assert.deepEqual(await assignCommerceDudes({ ...args, repository: competitor, boxAssetId: 'other-box' }),
@@ -626,8 +631,8 @@ test('a changed inventory generation rejects the stale snapshot at commit and re
   const generation = '00000000-0000-4000-8000-000000000777';
   let inventoryLoads = 0;
   let sleeps = 0;
-  const load = repository.getDudeInventory.bind(repository);
-  t.mock.method(repository, 'getDudeInventory', async (...parameters: Parameters<typeof load>) => {
+  const load = repository.getDudeDraw.bind(repository);
+  t.mock.method(repository, 'getDudeDraw', async (...parameters: Parameters<typeof load>) => {
     const inventory = await load(...parameters);
     if (++inventoryLoads === 1) {
       const trigger = harness.database.prepare("SELECT sql FROM sqlite_schema WHERE name = 'commerce_inventory_drop_update_guard'").get()!;
@@ -656,8 +661,8 @@ test('paused authority prevents committing an already loaded inventory snapshot'
   const repository = new D1CommerceRepository(harness.db);
   const args = assignmentArgs(repository);
   initializeCommerceInventory(harness, args);
-  const load = repository.getDudeInventory.bind(repository);
-  t.mock.method(repository, 'getDudeInventory', async (...parameters: Parameters<typeof load>) => {
+  const load = repository.getDudeDraw.bind(repository);
+  t.mock.method(repository, 'getDudeDraw', async (...parameters: Parameters<typeof load>) => {
     const inventory = await load(...parameters);
     const now = "CAST(strftime('%s', 'now') AS INTEGER) * 1000";
     harness.database.exec(`INSERT INTO commerce_authority_control_lease

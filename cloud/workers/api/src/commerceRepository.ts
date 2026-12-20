@@ -1,5 +1,5 @@
 import { buildWalletDeliveryRecoveryState } from '../../../../shared/deliveryRecovery.js';
-import { loadCommerceInventorySnapshot, type CommerceInventoryConfig } from './commerceInventorySampling.js';
+import { loadCommerceInventoryDraw, loadCommerceInventorySnapshot, type CommerceInventoryConfig } from './commerceInventorySampling.js';
 import { executeGuardedCommerceRead } from './commerceGuardedRead.js';
 import type { ReconciliationPage } from './reconciliationPass.js';
 import {
@@ -87,6 +87,10 @@ export class D1CommerceRepository {
 
   getDudeInventory(args: CommerceInventoryConfig, signal?: AbortSignal) {
     return loadCommerceInventorySnapshot(this.db, args, signal);
+  }
+
+  getDudeDraw(args: CommerceInventoryConfig, signal?: AbortSignal) {
+    return loadCommerceInventoryDraw(this.db, args, signal);
   }
 
   async getAdminIrlRedeemRequestForWorkflowStatus(

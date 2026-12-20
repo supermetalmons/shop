@@ -5,6 +5,17 @@ export type DropInventoryManifest = Readonly<{
   cardIds: readonly number[];
 }>;
 
+export function inventoryCountsMatch(
+  config: { maxDudeId: number; inventoryManifest?: DropInventoryManifest },
+  available: unknown,
+  assigned: unknown,
+): boolean {
+  if (typeof available !== 'number' || !Number.isSafeInteger(available) || available < 0 ||
+    typeof assigned !== 'number' || !Number.isSafeInteger(assigned) || assigned < 0) return false;
+  const total = available + assigned;
+  return total <= config.maxDudeId && (!config.inventoryManifest || total === config.inventoryManifest.cardIds.length);
+}
+
 type InventoryDrop = {
   maxSupply: number;
   itemsPerBox: number;

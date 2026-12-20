@@ -35,6 +35,8 @@ function fixture(t: TestContext) {
     } finally {
       for (const trigger of triggers) database.exec(trigger);
     }
+    database.exec(`INSERT INTO commerce_available_dudes (drop_id, dude_id, pool_position)
+      SELECT drop_id, value, key FROM commerce_inventory_initializations, json_each(eligible_card_ids_json)`);
     database.exec("UPDATE commerce_inventory_drops SET ready=1; UPDATE commerce_authority_control SET dude_inventory_mode='rows'");
     for (const table of COMMERCE_STORAGE_CONTROLS) database.exec(`UPDATE ${table}
       SET preparation_state='preparing', source_documents_revision=0;
@@ -55,7 +57,7 @@ test('readiness accepts initialized paused and active Commerce without scanning 
   assert.equal(paused.inventoryDrops, configs.length);
   assert.equal(paused.inventoryMode, 'rows');
   assert.deepEqual(Object.values(paused.controls), Array(4).fill('table'));
-  const businessTables = ['commerce_documents', 'commerce_available_dudes', 'commerce_notification_outbox',
+  const businessTables = ['commerce_documents', 'commerce_available_dudes', 'commerce_inventory_words', 'commerce_notification_outbox',
     'commerce_delivery_recovery', 'commerce_pack_status_outbox', 'commerce_stripe_checkout_state',
     'commerce_receipt_claim_failure_outbox', 'stripe_order_disputes'];
   for (const table of businessTables) {
@@ -175,7 +177,7 @@ test('readiness rejects migration ledger drift and altered schema before reading
   const { database, query, queries } = fixture(t);
   const migration = readCommerceMigrations().at(-1)!;
   database.prepare('DELETE FROM d1_migrations WHERE name=?').run(migration.name);
-  await assert.rejects(checkCommerceReadiness(query), /schema .* invalid/);
+  await assert.rejects(checkCommerceReadiness(query), /schema .* invalid|strict table inventory is invalid/);
   database.prepare('INSERT INTO d1_migrations(name) VALUES (?)').run(migration.name);
   database.exec('DROP INDEX commerce_notification_outbox_family_due');
   await assert.rejects(checkCommerceReadiness(query), /schema .* invalid/);
@@ -204,7 +206,8 @@ test('readiness rejects missing or non-ready storage controls', async t => {
 
 test('readiness rejects uninitialized or mismatched inventory headers and authority mode', async t => {
   const { query } = fixture(t);
-  for (const patch of [null, { ready: 0 }, { generation: 'invalid' }, { items_per_box: 999 }, { initialized_at_ms: -1 }]) {
+  for (const patch of [null, { ready: 0 }, { generation: 'invalid' }, { items_per_box: 999 }, { initialized_at_ms: -1 },
+    { available_count: null }, { assigned_count: 100_000 }]) {
     await assert.rejects(checkCommerceReadiness(sql => {
       const rows = query(sql);
       return sql.includes('FROM commerce_inventory_drops AS inventory') ? patch === null ? rows.slice(1)

@@ -19,12 +19,42 @@ recovery use their dedicated state tables. Parent JSON no longer carries duplica
 notification, checkout lifecycle, or projection metadata.
 Applied migrations and prior schema checkpoints remain unchanged.
 
-Figure allocation reads one ordered snapshot and applies rarity selection locally.
-Dense inventories use a compact ID array. Manifest-backed inventories read available
-and assigned rows once and validate eligibility, positions, generations and complete
-accounting in the Worker. Snapshots support at most 100,000 available IDs; larger
-pools fail closed instead of being truncated. Atomic assignment guards reject stale
-generations and overlapping claims, and retries reuse an existing box assignment.
+Figure allocation reads the drop header and a compact availability index in one
+D1 batch. Each row of `commerce_inventory_words` covers 32 consecutive pool
+positions. Its masks record availability, rare and common cards, and positions
+whose ID differs from the position plus one. D1 returns ordered numeric tuples
+of word number, neither, rare, common and mapped masks. The Worker reconstructs
+availability from the three disjoint rarity masks. It counts eligible bits and
+draws by rank in the original pool order. It uses the same random bounds, rarity
+fallbacks and final shuffle as the array picker. Each draw removes its bit from
+the local snapshot before the next draw, including across boxes in a shipment.
+
+Mi Note resolves positions through the approved manifest after checking the
+authorization, generation, eligible IDs and total available plus assigned count.
+Dense drops resolve ordinary positions directly. Reordered legacy pools require
+one additional batch of indexed lookups for the selected nonstandard positions.
+If a competing request took a selected card, the transaction retries. Disjoint
+claims can commit independently. An existing box reuses its original assignment.
+
+Migration `0055_inventory_sampling.sql` builds the index from the remaining
+inventory of each ready drop, preserving holes and existing assignments.
+Initialization builds it when a new drop becomes ready. Consuming a card clears
+its bit, removes an empty word and updates the counts in `commerce_inventory_sampling`
+in the same transaction as the assignment. The original inventory rows and
+ownership documents remain authoritative. Do not edit the derived tables.
+
+The migration encodes the Card NFT 2 rarity lists by one-based figure ID.
+The digits 0, 1 and 2 mean neither, rare-equivalent and common respectively.
+The migration test compares every ID with `shared/cardNft2RevealIds.ts`.
+Any future rarity change must update the index through a new migration.
+
+Routine readiness checks read the sampling counts. The full audit recomputes
+the masks from inventory rows and the shared rarity lists, checks both counts
+and validates manifest ownership and generations. Run it after any restore,
+repair or direct data change. A draw checks its snapshot and selected cards.
+It cannot detect every unrelated row change made with database guards disabled.
+The explicit `getDudeInventory` diagnostic still checks the full source snapshot.
+Both paths reject more than 100,000 available cards.
 
 ## Inspect current state
 

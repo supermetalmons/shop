@@ -1,4 +1,5 @@
 import { pathToFileURL } from 'node:url';
+import { inventoryCountsMatch } from '../../shared/dropInventoryManifest.ts';
 import {
   queryRemoteCommerceD1, queryRemoteCommerceD1Batch, safeInteger,
 } from '../shared/commerceD1Maintenance.ts';
@@ -31,9 +32,10 @@ export async function checkCommerceReadiness(
     authority: `SELECT singleton, authority_state, revision, documents_revision, dude_inventory_mode
       FROM commerce_authority_control`,
     ...storageQueries,
-    inventory: `SELECT inventory.*, initialization.generation AS initialization_generation,
+    inventory: `SELECT inventory.*, sampling.available_count, sampling.assigned_count, initialization.generation AS initialization_generation,
         initialization.manifest_sha256, initialization.eligible_card_ids_json, initialization.completed_at_ms
       FROM commerce_inventory_drops AS inventory
+      LEFT JOIN commerce_inventory_sampling AS sampling ON sampling.drop_id = inventory.drop_id
       LEFT JOIN commerce_inventory_initializations AS initialization ON initialization.drop_id = inventory.drop_id
       ORDER BY inventory.drop_id LIMIT ${configs.length + 1}`,
   });
@@ -63,6 +65,9 @@ export async function checkCommerceReadiness(
     requireInventoryConfig(row, config);
     if (row.ready !== 1) throw new Error(`Commerce inventory initialization is incomplete for ${config.dropId}.`);
     requireInventoryInitializationHeader(row, config, 'readiness');
+    if (!inventoryCountsMatch(config, row.available_count, row.assigned_count)) {
+      throw new Error(`Commerce inventory counts are invalid for ${config.dropId}.`);
+    }
   }
   if (results.audit[0].audited !== 1) {
     throw new Error('The current Commerce migrations require a successful full audit.');

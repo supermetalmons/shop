@@ -10,8 +10,8 @@ import { bootstrapTestCommerce, commerceTestConfig, commerceTestLease, commerceT
 const args = ['--expected-revision', '2', '--write'];
 
 function snapshot(query: ReturnType<typeof commerceTestQuery>) {
-  return Object.fromEntries(query("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
-    .map((row) => [String(row.name), query(`SELECT * FROM ${row.name} ORDER BY rowid`)]));
+  return Object.fromEntries(query("SELECT name, sql FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+    .map(({ name, sql }) => [String(name), query(`SELECT * FROM ${name} ORDER BY ${/WITHOUT ROWID/i.test(String(sql)) ? '1, 2' : 'rowid'}`)]));
 }
 
 test('bootstrap requires an explicit write and positive expected revision', () => {

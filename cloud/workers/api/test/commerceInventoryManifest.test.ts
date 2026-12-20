@@ -140,8 +140,56 @@ for (const [label, sql] of authorizationCorruptions) {
     const f = await fixture(t);
     corrupt(f.harness, sql);
     await assert.rejects(f.repository.getDudeInventory(f.args), unavailable);
+    await assert.rejects(f.repository.getDudeDraw(f.args), unavailable);
   });
 }
+
+test('draws reject malformed or incomplete availability masks and inconsistent assignment counts', async t => {
+  const f = await fixture(t);
+  const draw = () => f.repository.getDudeDraw(f.args);
+  const snapshot = await draw();
+  assert.equal(snapshot.remaining, 4);
+  assert.deepEqual(await snapshot.resolve(await snapshot.pick(n => n - 1)), [1430, 1401]);
+  assert.deepEqual(await snapshot.resolve(await snapshot.pick(() => 0)), [2, 3]);
+  assert.equal(snapshot.remaining, 0);
+  const batch = f.harness.db.batch.bind(f.harness.db);
+  const invalidPages = [
+    null, '[', '{}', '[]', '[null]', '[[0,15,0,0]]', '[[0,15,0,0,15,0]]',
+    '[[0.5,15,0,0,15]]', '[[1,15,0,0,15]]', '[[0,-1,0,0,15]]', '[[0,"15",0,0,15]]',
+    '[[0,7,0,0,7]]', '[[0,15,0,0,16]]', '[[0,14,1,0,15]]', '[[0,15,1,0,15]]',
+    '[[0,4294967296,0,0,0]]', '[[0,15,0,0,null]]', '[[0,15,0,0,15],[1,0,0,0,0]]',
+    '[[0,7,0,0,7],[0,8,0,0,8]]',
+  ];
+  for (const change of [
+    (header, _rows) => { header.assigned_count = 1; },
+    (header, _rows) => { header.available_count = '4'; },
+    (_header, rows) => { rows.length = 0; },
+    (_header, rows) => { rows.push(rows[0]); },
+    ...invalidPages.map(value => (_header: unknown, rows: Record<string, unknown>[]) => { rows[0].words_json = value; }),
+  ] as Array<(header: Record<string, unknown>, rows: Record<string, unknown>[]) => void>) {
+    t.mock.method(f.harness.db, 'batch', async (statements: D1PreparedStatement[]) => {
+      const results = await batch<Record<string, unknown>>(statements);
+      change(results[1].results[0], results[2].results);
+      return results;
+    }, { times: 1 });
+    await assert.rejects(draw(), unavailable);
+  }
+});
+
+test('large legacy ID ranges preserve word order without one unbounded aggregate', async t => {
+  const harness = createCommerceD1Harness();
+  t.after(() => harness.database.close());
+  const config = { ...dense, maxDudeId: 100_000, itemsPerBox: 3 };
+  const pool = Array.from({ length: 65 }, (_, i) => i + 1);
+  pool[31] = config.maxDudeId;
+  initializeCommerceInventory(harness, { ...config, available: pool });
+  const draw = await new D1CommerceRepository(harness.db).getDudeDraw(config);
+  const ranks = [31, 31, 62];
+  const selected = await draw.pick(() => ranks.shift()!);
+  assert.deepEqual(selected, [31, 32, 64]);
+  assert.deepEqual(await draw.resolve(selected), [config.maxDudeId, 33, 65]);
+  assert.equal(draw.remaining, 62);
+});
 
 for (const [label, sql] of [
   ['excluded available ID', "UPDATE commerce_available_dudes SET dude_id = 1 WHERE drop_id = 'sparse' AND dude_id = 2"],

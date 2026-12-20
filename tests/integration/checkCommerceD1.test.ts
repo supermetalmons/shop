@@ -1083,6 +1083,8 @@ test('Commerce readiness and full audit reject the same inventory header drift',
     const regular = configs.find(config => !config.inventoryManifest)!;
     for (const [dropId, patch, readinessError, auditError = readinessError] of [
       [regular.dropId, { ready: 2 }, /differs from the registry/, /inventory state is invalid/],
+      [regular.dropId, { available_count: 1, sampled_available: 1, assigned_count: regular.maxDudeId, sampled_assigned: regular.maxDudeId },
+        /inventory counts are invalid/, /inventory sampling counts are invalid/],
       [regular.dropId, { manifest_sha256: '0'.repeat(64) }, /unconfigured inventory manifest/],
       [sparse.dropId, { initialized_at_ms: -1 }, /inventory initialization timestamp is invalid/],
       [sparse.dropId, { completed_at_ms: -1 }, /inventory completion timestamp is invalid/],
@@ -1153,8 +1155,48 @@ test('Commerce D1 deployment audit validates committed sparse manifests during c
   }
 });
 
-test('Commerce D1 checker rejects duplicate marker owners that hide an inconsistent box assignment', () => {
+test('Commerce audit rejects stale inventory masks, counts and assignment generations', t => {
   const database = currentDatabase(false);
+  t.after(() => database.close());
+  const query = localQuery(database);
+  const manifest = inventoryDropConfigs().find(config => config.inventoryManifest)!;
+  const id = manifest.inventoryManifest!.cardIds[0];
+  resumeDatabase(database);
+  database.exec('BEGIN');
+  database.prepare(`INSERT INTO commerce_documents (
+    document_path, document_kind, drop_id, document_id, document_json, version, create_time, update_time
+  ) VALUES (?, 'dude_assignment', ?, ?, ?, 1, ?, ?)`).run(
+    `drops/${manifest.dropId}/dudeAssignments/${id}`, manifest.dropId, String(id),
+    JSON.stringify({ dudeId: id, boxAssetId: 'box', inventoryGeneration: FIXTURE_GENERATION }), FIXTURE_TIME, FIXTURE_TIME);
+  database.exec('UPDATE commerce_authority_control SET documents_revision = documents_revision + 1, updated_at_ms = updated_at_ms + 1; COMMIT');
+  checkCommerceD1(query);
+  const corrupt = (triggers: string[], sql: string, expected: RegExp) => {
+    database.exec('SAVEPOINT corrupt');
+    try {
+      const saved = triggers.map(name =>
+        String(database.prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = ?").get(name)!.sql));
+      for (const name of triggers) database.exec(`DROP TRIGGER ${name}`);
+      database.prepare(sql).run(manifest.dropId);
+      database.exec('UPDATE commerce_authority_control SET documents_revision = documents_revision + 1, updated_at_ms = updated_at_ms + 1');
+      for (const trigger of saved) database.exec(trigger);
+      assert.throws(() => checkCommerceD1(query), expected);
+    } finally {
+      database.exec('ROLLBACK TO corrupt; RELEASE corrupt');
+    }
+  };
+  corrupt(['commerce_inventory_word_update_guard'],
+    'UPDATE commerce_inventory_words SET mapped = available - mapped WHERE drop_id = ? AND word = 0', /sampling masks/);
+  corrupt(['commerce_inventory_word_insert_guard'],
+    'INSERT INTO commerce_inventory_words VALUES (?, 999, 0, 0, 0, 0)', /sampling masks/);
+  corrupt(['commerce_inventory_sampling_update_guard'],
+    'UPDATE commerce_inventory_sampling SET assigned_count = 0 WHERE drop_id = ?', /sampling counts/);
+  corrupt(['commerce_dude_assignment_update_guard', 'commerce_inventory_manifest_assignment_update_guard'],
+    `UPDATE commerce_documents SET document_json = json_set(document_json, '$.inventoryGeneration', 'wrong'),
+       version = version + 1 WHERE drop_id = ? AND document_kind = 'dude_assignment'`, /assignment generation/);
+});
+
+test('Commerce D1 checker rejects duplicate marker owners that hide an inconsistent box assignment', () => {
+  const database = currentDatabase(false, 54);
   try {
     resumeDatabase(database);
     const config = inventoryDropConfigs().find((value) => value.inventoryManifest)!;
@@ -1174,6 +1216,7 @@ test('Commerce D1 checker rejects duplicate marker owners that hide an inconsist
       JSON.stringify({ dudeIds: assigned }), FIXTURE_TIME, FIXTURE_TIME);
     database.exec(`UPDATE commerce_authority_control SET documents_revision = documents_revision + 1,
       updated_at_ms = updated_at_ms + 1; COMMIT`);
+    applyMigrations(database, commerceMigrations.slice(54));
     assert.throws(() => checkCommerceD1(localQuery(database)), /invalid figure marker/);
   } finally { database.close(); }
 });
