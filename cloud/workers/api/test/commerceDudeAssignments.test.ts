@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   CARD_NFT_2_AS_GOOD_AS_SUPER_RARE_CARD_IDS,
@@ -11,6 +12,7 @@ import {
   CommerceDudeAssignmentError,
   assignCommerceDudes,
 } from '../src/commerceDudeAssignments.js';
+import { legacyClaimAssignmentsQuery } from '../src/commerceQueries.js';
 import {
   D1CommerceRepository,
   CommerceRepositoryError,
@@ -55,6 +57,36 @@ test('commerce assignment atomically creates and reuses an assignment', async ()
     (await repository.get(commerceKeys.dudeAssignment('drop', '1')))?.data.boxAssetId,
     'box',
   );
+});
+
+test('partial indexes keep figures out of unrelated indexes and preserve box claim lookups', async t => {
+  const harness = createCommerceD1Harness({ documentPartialIndexesMigration: false });
+  const { database } = harness;
+  t.after(() => database.close());
+  const repository = new D1CommerceRepository(harness.db);
+  const args = assignmentArgs(repository);
+  initializeCommerceInventory(harness, args);
+  await assignCommerceDudes(args);
+  const box = commerceKeys.boxAssignment(args.dropId, args.boxAssetId);
+  await repository.run(200, async unit => unit.update(box, { irlClaimCode: 'CLAIM' }));
+  const rows = () => database.prepare('SELECT * FROM commerce_documents ORDER BY document_path').all();
+  const before = rows();
+  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0054_commerce_document_partial_indexes.sql', 'utf8'));
+  assert.deepEqual(rows(), before);
+  await assignCommerceDudes({ ...args, boxAssetId: 'second-box' });
+  database.exec('ANALYZE commerce_documents');
+  const indexes = database.prepare(`SELECT idx, CAST(stat AS INTEGER) AS entries FROM sqlite_stat1
+    WHERE tbl = 'commerce_documents' AND idx GLOB 'commerce_*' AND entries > 0 ORDER BY idx`).all();
+  assert.deepEqual(indexes.map(row => [row.idx, row.entries]), [
+    ['commerce_documents_assignment_claim', 2],
+    ['commerce_documents_claim_code', 4],
+    ['commerce_documents_kind_path', 4],
+  ]);
+  const query = legacyClaimAssignmentsQuery({ code: 'CLAIM' });
+  const plan = database.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...query.bindings).map(row => row.detail).join('\n');
+  assert.match(plan, /SEARCH commerce_documents USING INDEX commerce_documents_assignment_claim/);
+  assert.doesNotMatch(plan, /USE TEMP B-TREE/);
+  assert.deepEqual((await repository.queryLegacyClaimAssignments({ code: 'CLAIM' })).map(row => row.key.path), [box.path]);
 });
 
 test('commerce assignment rejects malformed stored assignments', async () => {

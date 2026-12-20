@@ -405,6 +405,7 @@ test('commerce repository reads and transaction guards run through the real D1 r
       '0051_dmx_redemption_state_lookup.sql',
       '0052_commerce_migration_audit.sql',
       '0053_ethereum_checkout_reconciliation.sql',
+      '0054_commerce_document_partial_indexes.sql',
     ]);
     assert.deepEqual(
       await env.COMMERCE_DB.prepare(`SELECT authority_state, revision, documents_revision, paused_at_ms
@@ -1209,7 +1210,7 @@ test('commerce repository reads and transaction guards run through the real D1 r
     const indexedDeliveryKey = commerceKeys.deliveryOrder('stripe-indexes', 'indexed');
     await batchDocuments(env.COMMERCE_DB, [
       insertDocument(env.COMMERCE_DB, indexedCheckoutKey, {
-        stripePaymentIntentId: indexedPaymentIntentId,
+        stripePaymentIntentId: indexedPaymentIntentId, owner: 'checkout-owner', operationId: 'target',
       }),
       insertDocument(env.COMMERCE_DB, indexedDeliveryKey, {
         source: STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE,
@@ -1222,7 +1223,8 @@ test('commerce repository reads and transaction guards run through the real D1 r
         const session = `cs_live_unrelated_${offset + index}`;
         const stripePaymentIntentId = `pi_unrelated_${offset + index}`;
         return [
-          { key: commerceKeys.stripeCheckout('stripe-indexes', session), data: { stripePaymentIntentId } },
+          { key: commerceKeys.stripeCheckout('stripe-indexes', session),
+            data: { stripePaymentIntentId, owner: 'checkout-owner', operationId: session } },
           { key: commerceKeys.deliveryOrder('stripe-indexes', `unrelated-${offset + index}`),
             data: { source: STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE, stripeCheckoutSessionId: session, stripePaymentIntentId } },
         ];
@@ -1232,6 +1234,24 @@ test('commerce repository reads and transaction guards run through the real D1 r
 
     for (const analyze of [false, true]) {
       if (analyze) await env.COMMERCE_DB.prepare('ANALYZE commerce_documents').run();
+      for (const [owner, operationId, expected] of [
+        ['checkout-owner', 'target', indexedCheckoutKey.path],
+        ['checkout-owner', 'missing', undefined],
+        ['missing-owner', 'target', undefined],
+      ] as const) {
+        observedPreparedSql.length = 0;
+        const checkout = await observedRepository.getStripeCheckoutOperation('stripe-indexes', owner, operationId);
+        assert.equal(checkout?.key.path, expected);
+        const rowsRead = Number(latestObservedBatchResults()?.[1]?.meta.rows_read);
+        assert.ok(rowsRead <= 12, `Stripe operation lookup read ${rowsRead} rows (analyzed: ${analyze})`);
+        const operationSql = observedPreparedSql.find(sql => sql.includes('$.operationId'));
+        assert.ok(operationSql);
+        const operationPlan = await env.COMMERCE_DB.prepare(`EXPLAIN QUERY PLAN ${operationSql}`)
+          .bind(owner, 'stripe-indexes', operationId).all<{ detail: string }>();
+        assert.match(operationPlan.results.map(row => row.detail).join('\n'),
+          /SEARCH commerce_documents USING INDEX commerce_stripe_checkout_operation \(drop_id=\? AND owner=\? AND <expr>=\?\)/);
+      }
+
       for (const missing of [false, true]) {
         const linkedQuery = stripeChargebackLinkedSessionsQuery(missing ? 'pi_missing_indexed' : indexedPaymentIntentId);
         const linkedRows = await env.COMMERCE_DB.prepare(linkedQuery.sql).bind(...linkedQuery.bindings)

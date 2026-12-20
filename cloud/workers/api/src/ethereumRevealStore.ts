@@ -9,7 +9,7 @@ export type { RevealDispatchState, RevealReceiptClaim, RevealScanClaim, RevealWo
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { EthereumRevealEnrichmentStore } from './ethereumRevealEnrichmentStore.js';
 import { EthereumRevealCatalogUpdateStore } from './ethereumRevealCatalogUpdateStore.js';
-import { type RevealArtworkReadOptions } from './ethereumRevealCatalogTypes.js';
+import type { RevealArtworkReadOptions, RevealOriginUnit } from './ethereumRevealCatalogTypes.js';
 import { buildNewRevealedArtwork, REVEAL_ARTWORK_COUNT, REVEAL_CATEGORIES, revealCategoryCounts, revealDeploymentCatalog,
   revealCrateSize, revealRandomInteger } from './ethereumRevealCatalog.js';
 
@@ -17,6 +17,14 @@ type SqlValue = string | number | null | ArrayBuffer;
 export type RevealSql = { exec<T extends Record<string, SqlValue>>(query: string, ...bindings: SqlValue[]): { toArray(): T[] } };
 type PoolRow = { category: EthereumArtworkCategory; available: number; seeded: number; total: number };
 type ReservationRow = { category: EthereumArtworkCategory; asset_id: number; crate_token_id: string; slot: number };
+type ReservedAsset = { origin: RevealOriginUnit; effective: RevealOriginUnit };
+type CrateReservations = {
+  crateTokenId: string;
+  revision: number;
+  slots: Map<number, ReservedAsset>;
+  eggs: number;
+  unbackedOrdinary?: number;
+};
 export type RevealCrate = { crateTokenId: string; tokenIds: string[] };
 export type RevealTransactionJob = {
   hash: string; status: 'pending' | 'revealed' | 'reverted' | 'not_unpack'; crates_json: string;
@@ -121,9 +129,22 @@ export class EthereumRevealStore {
 
   private pools(): PoolRow[] { return this.catalogUpdate.reader.pools(); }
 
-  private privateSlot(crateTokenId: string, slot: number): ReservationRow | undefined {
+  private reservedSlots(crateTokenId: string): ReservationRow[] {
     return this.sql.exec<ReservationRow>(`SELECT category,asset_id,crate_token_id,slot FROM assignments
-      WHERE crate_token_id=? AND slot=? AND token_id IS NULL`, crateTokenId, slot).toArray()[0];
+      WHERE crate_token_id=? AND token_id IS NULL ORDER BY slot`, crateTokenId).toArray();
+  }
+
+  private crateReservations(crateTokenId: string, rows: ReservationRow[], frozenEggs = 0): CrateReservations {
+    const revision = this.catalogUpdate.reader.settings()!.catalog_revision;
+    const slots = new Map<number, ReservedAsset>();
+    let eggs = frozenEggs;
+    for (const row of rows) {
+      const origin = { category: row.category, assetId: row.asset_id };
+      const effective = this.catalogUpdate.reader.resolveUnit(origin, revision);
+      slots.set(row.slot, { origin, effective });
+      if (effective.category === 'egg') eggs++;
+    }
+    return { crateTokenId, revision, slots, eggs };
   }
 
   private freeReservation(reservation: ReservationRow): void {
@@ -131,23 +152,30 @@ export class EthereumRevealStore {
     this.catalogUpdate.releaseFree({ category: reservation.category, assetId: reservation.asset_id });
   }
 
-  private takeAsset(crateTokenId: string, slot: number, reclaim: boolean, frozenEggs = 0): ReservationRow | undefined {
+  private reserveSlot(crate: CrateReservations, slot: number, reclaim: boolean): ReservedAsset | undefined {
+    const reserved = crate.slots.get(slot);
+    if (reserved) return reserved;
     let pools = this.pools().filter(pool => pool.available > 0);
     if (!pools.length && reclaim) {
       const donor = this.sql.exec<ReservationRow>(`SELECT a.category,a.asset_id,a.crate_token_id,a.slot FROM assignments a
         JOIN crates c ON c.crate_token_id=a.crate_token_id WHERE a.token_id IS NULL
         ORDER BY c.sequence DESC,a.crate_token_id DESC,a.slot DESC LIMIT 1`).toArray()[0];
-      if (donor) this.freeReservation(donor);
+      if (donor) {
+        this.freeReservation(donor);
+        if (donor.crate_token_id === crate.crateTokenId) {
+          if (crate.slots.get(donor.slot)?.effective.category === 'egg') crate.eggs--;
+          crate.slots.delete(donor.slot);
+        }
+      }
       pools = this.pools().filter(pool => pool.available > 0);
     }
     if (!pools.length) return undefined;
     const nonEggSlots = pools.reduce((n, pool) => n + (pool.category === 'egg' ? 0 : pool.available), 0);
-    const protect = nonEggSlots > 0 && nonEggSlots <= this.catalogUpdate.reader.ownerHatching.unbackedOrdinaryCount();
+    if (nonEggSlots > 0) crate.unbackedOrdinary ??= this.catalogUpdate.reader.ownerHatching.unbackedOrdinaryCount();
+    const unbacked = crate.unbackedOrdinary ?? 0;
+    const protect = nonEggSlots > 0 && nonEggSlots <= unbacked;
     if (protect && pools.some(pool => pool.category === 'egg')) pools = pools.filter(pool => pool.category === 'egg');
-    const privateEggs = this.sql.exec<ReservationRow>(`SELECT category,asset_id,crate_token_id,slot FROM assignments INDEXED BY assignments_crate
-      WHERE crate_token_id=? AND token_id IS NULL`, crateTokenId).toArray().filter(row =>
-      this.catalogUpdate.reader.resolveUnit({ category: row.category, assetId: row.asset_id }).category === 'egg').length;
-    if (privateEggs + frozenEggs >= REVEAL_CRATE_EGG_LIMIT && pools.some(pool => pool.category !== 'egg')) {
+    if (crate.eggs >= REVEAL_CRATE_EGG_LIMIT && pools.some(pool => pool.category !== 'egg')) {
       pools = pools.filter(pool => pool.category !== 'egg');
     }
     let selection = this.randomInteger(pools.reduce((sum, pool) => sum + pool.total, 0));
@@ -155,13 +183,16 @@ export class EthereumRevealStore {
     const index = this.randomInteger(pool.available);
     const chosen = this.catalogUpdate.takeFree(pool.category, index);
     if (protect && pool.category !== 'egg') {
-      const effective = this.catalogUpdate.reader.resolveUnit(chosen);
+      const effective = this.catalogUpdate.reader.resolveUnit(chosen, crate.revision);
       if (effective.category === 'egg') throw new Error('Ordinary backing inventory is inconsistent.');
       this.catalogUpdate.ownerHatching.protectOrdinaryReward(chosen, { category: effective.category, assetId: effective.assetId,
         attributesJson: this.catalogUpdate.reader.mixedFutureAttributes(effective) });
+      crate.unbackedOrdinary = unbacked - 1;
     }
-    this.sql.exec('INSERT INTO assignments(category,asset_id,crate_token_id,slot) VALUES(?,?,?,?)', chosen.category, chosen.assetId, crateTokenId, slot);
-    return { category: chosen.category, asset_id: chosen.assetId, crate_token_id: crateTokenId, slot };
+    this.sql.exec('INSERT INTO assignments(category,asset_id,crate_token_id,slot) VALUES(?,?,?,?)', chosen.category, chosen.assetId, crate.crateTokenId, slot);
+    const effective = this.catalogUpdate.reader.resolveUnit(chosen, crate.revision);
+    if (effective.category === 'egg') crate.eggs++;
+    return { origin: chosen, effective };
   }
 
   reserve(crateTokenIds: string[]): void {
@@ -170,8 +201,11 @@ export class EthereumRevealStore {
       for (const crateTokenId of new Set(crateTokenIds)) {
         const count = revealCrateSize(crateTokenId);
         this.sql.exec('INSERT OR IGNORE INTO crates(crate_token_id) VALUES(?)', crateTokenId);
+        const rows = this.reservedSlots(crateTokenId);
+        if (rows.length === count && rows.every((row, index) => row.slot === index)) continue;
+        const crate = this.crateReservations(crateTokenId, rows);
         for (let slot = 0; slot < count; slot++) {
-          if (!this.privateSlot(crateTokenId, slot)) this.takeAsset(crateTokenId, slot, false);
+          if (!this.reserveSlot(crate, slot, false)) break;
         }
       }
     });
@@ -195,28 +229,28 @@ export class EthereumRevealStore {
       const existing = new Map(this.frozen(tokens).map(artwork => [artwork.tokenId, artwork]));
       for (const crate of crates) {
         this.sql.exec('INSERT OR IGNORE INTO crates(crate_token_id) VALUES(?)', crate.crateTokenId);
-        for (let slot = 0; slot < crate.tokenIds.length; slot++) {
-          if (!existing.has(crate.tokenIds[slot])) continue;
-          const reservation = this.privateSlot(crate.crateTokenId, slot);
-          if (reservation) this.freeReservation(reservation);
+        if (crate.tokenIds.some(id => existing.has(id))) {
+          for (const row of this.reservedSlots(crate.crateTokenId)) {
+            if (existing.has(crate.tokenIds[row.slot])) this.freeReservation(row);
+          }
         }
       }
       for (const crate of crates) {
-        let frozenEggs = crate.tokenIds.filter(tokenId => existing.get(tokenId)?.category === 'egg').length;
+        const frozenEggs = crate.tokenIds.filter(tokenId => existing.get(tokenId)?.category === 'egg').length;
+        const reservations = this.crateReservations(crate.crateTokenId, this.reservedSlots(crate.crateTokenId), frozenEggs);
         for (let slot = 0; slot < crate.tokenIds.length; slot++) {
           const tokenId = crate.tokenIds[slot];
           if (existing.has(tokenId)) continue;
-          const reservation = this.privateSlot(crate.crateTokenId, slot) || this.takeAsset(crate.crateTokenId, slot, true, frozenEggs);
+          const reservation = this.reserveSlot(reservations, slot, true);
           if (!reservation) throw new Error('Reveal inventory invariant failed.');
-          const effective = this.catalogUpdate.reader.resolveUnit({ category: reservation.category, assetId: reservation.asset_id });
+          const { origin, effective } = reservation;
           const value = buildNewRevealedArtwork({ templateJson: deployment.templateJson, tokenId, crateTokenId: crate.crateTokenId,
             category: effective.category, assetId: effective.assetId, observation, catalog, deployment, allocatedEgg: effective.category === 'egg',
-            ownerHatching: this.catalogUpdate.ownerHatching.reader.slotOverride({ category: reservation.category, assetId: reservation.asset_id }) !== null });
+            ownerHatching: this.catalogUpdate.ownerHatching.reader.slotOverride(origin) !== null });
           this.sql.exec(`UPDATE assignments SET token_id=?,artwork_json=?,metadata_json=?,placeholder_json=?,frozen_at_ms=?,assignment_revision=?
             WHERE category=? AND asset_id=? AND token_id IS NULL`, tokenId, JSON.stringify(value.artwork), value.metadataJson,
-            value.placeholderJson, now, deployment.catalogRevision ?? 0, reservation.category, reservation.asset_id);
+            value.placeholderJson, now, deployment.catalogRevision ?? 0, origin.category, origin.assetId);
           this.sql.exec('INSERT INTO publication(token_id) VALUES(?)', tokenId);
-          if (effective.category === 'egg') frozenEggs++;
         }
         this.sql.exec(`INSERT OR IGNORE INTO observations(transaction_hash,block_hash,crate_token_id,block_number,token_ids_json)
           VALUES(?,?,?,?,?)`, observation.transactionHash, observation.blockHash, crate.crateTokenId, observation.blockNumber, JSON.stringify(crate.tokenIds));

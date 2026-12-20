@@ -28,7 +28,7 @@ import {
   stripeChargebackMatchedDocumentsQuery,
 } from '../../cloud/workers/api/src/commerceQueries.ts';
 import { renderCommerceQuerySql } from '../../scripts/shared/commerceQuerySql.ts';
-import { readCommerceMigrations } from '../../scripts/shared/commerceMigrationReplay.ts';
+import { readCommerceMigrations, type CommerceMigration } from '../../scripts/shared/commerceMigrationReplay.ts';
 import { STRIPE_CHECKOUT_STATE_FIELDS, stripeCheckoutStateFromDocument, stripeCheckoutStateMetadata, stripeCheckoutStateRow } from '../../shared/stripeCheckoutState.ts';
 import { LEGACY_NOTIFICATION_FIELDS } from '../../scripts/shared/frozenCommerceMetadata.ts';
 import { DEPLOYMENT_DROPS } from '../../shared/deploymentRegistry.ts';
@@ -72,13 +72,17 @@ function localQuery(database: DatabaseSync): CheckCommerceD1Query {
   return (sql) => database.prepare(sql).all().map((row) => ({ ...row }));
 }
 
-function rawDatabase(migrationCount = commerceMigrations.length): DatabaseSync {
-  const database = new DatabaseSync(':memory:');
-  database.exec('PRAGMA foreign_keys = ON; CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)');
-  for (const { name, sql } of commerceMigrations.slice(0, migrationCount)) {
+function applyMigrations(database: DatabaseSync, migrations: readonly CommerceMigration[]): void {
+  for (const { name, sql } of migrations) {
     database.exec(sql);
     database.prepare('INSERT INTO d1_migrations (name) VALUES (?)').run(name);
   }
+}
+
+function rawDatabase(migrationCount = commerceMigrations.length): DatabaseSync {
+  const database = new DatabaseSync(':memory:');
+  database.exec('PRAGMA foreign_keys = ON; CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)');
+  applyMigrations(database, commerceMigrations.slice(0, migrationCount));
   return database;
 }
 
@@ -184,8 +188,8 @@ function insertDocuments(database: DatabaseSync, documents: FixtureDocument[]): 
 
 const currentFixtures = new Map<string, Uint8Array>();
 
-function currentDatabase(seedDocuments = true): DatabaseSync {
-  const key = JSON.stringify([seedDocuments, inventoryDropConfigs()]);
+function currentDatabase(seedDocuments = true, migrationCount = commerceMigrations.length): DatabaseSync {
+  const key = JSON.stringify([seedDocuments, migrationCount, inventoryDropConfigs()]);
   const snapshot = currentFixtures.get(key);
   if (snapshot) {
     const database = new DatabaseSync(':memory:');
@@ -194,7 +198,7 @@ function currentDatabase(seedDocuments = true): DatabaseSync {
       UPDATE ethereum_111k_control SET paused_at_ms = ${FIXTURE_NOW_SQL}, updated_at_ms = ${FIXTURE_NOW_SQL} WHERE singleton = 1`);
     return database;
   }
-  const database = rawDatabase();
+  const database = rawDatabase(migrationCount);
   seedInventory(database);
   for (const table of CONTROL_TABLES) database.exec(`UPDATE ${table}
     SET preparation_state = 'preparing', source_documents_revision = 0;
@@ -1407,22 +1411,51 @@ test('Commerce D1 checker rejects missing, malformed, or unique Stripe identity 
   }
 });
 
+for (const [scenario, deliveries, checkouts, linked] of [
+  ['one Stripe checkout', 20, 1, true],
+  ['one delivery order', 1, 20, true],
+  ['no payment intents', 30, 3, false],
+] as const) {
+  test(`Commerce audit after 0054 retains Stripe identity searches with ${scenario}`, context => {
+    const beforePartialIndexes = 53;
+    const database = currentDatabase(false, beforePartialIndexes);
+    context.after(() => database.close());
+    resumeDatabase(database);
+    const documents: FixtureDocument[] = Array.from({ length: 20 }, (_, i) => ({
+      path: `claimCodes/ID${i}`, kind: 'claim_code', dropId: null, id: `ID${i}`, data: { status: 'unused' },
+    }));
+    for (let i = 0; i < deliveries; i++) documents.push({
+      path: `drops/drop/deliveryOrders/${i}`, kind: 'delivery_order', dropId: 'drop', id: String(i),
+      data: { status: 'ready_to_ship', ...(linked && i < checkouts
+        ? { source: 'stripe_offchain', stripeCheckoutSessionId: `cs_live_${i}` } : {}) },
+    });
+    for (let i = 0; i < checkouts; i++) documents.push({
+      path: `drops/drop/stripeCheckouts/cs_live_${i}`, kind: 'stripe_checkout', dropId: 'drop', id: `cs_live_${i}`,
+      data: linked ? { status: 'fulfilled', stripePaymentIntentId: `pi_${i}` } : { status: 'created' },
+    });
+    insertDocuments(database, documents);
+    applyMigrations(database, commerceMigrations.slice(beforePartialIndexes));
+    const audit = checkCommerceD1(localQuery(database), { forDeployment: true, recordMigrationAudit: true });
+    assert.deepEqual(audit.kindCounts, { claim_code: 20, delivery_order: deliveries, stripe_checkout: checkouts });
+  });
+}
+
 test('Commerce D1 checker rejects Stripe identity scans and kind-only searches', () => {
   const database = currentDatabase();
   try {
     const query = localQuery(database);
-    for (const [productionQuery, expectedSearchCount] of [
-      [stripeChargebackLinkedSessionsQuery('pi_check'), 1],
-      [stripeChargebackMatchedDocumentsQuery('cs_live_check'), 2],
+    for (const [productionQuery, expectedSearches] of [
+      [stripeChargebackLinkedSessionsQuery('pi_check'), ['commerce_documents_stripe_payment_intent (<expr>=?)']],
+      [stripeChargebackMatchedDocumentsQuery('cs_live_check'), [
+        'commerce_stripe_checkouts_session_id (document_id=?)',
+        'commerce_stripe_delivery_orders_session_id (source=? AND <expr>=?)',
+      ]],
     ] as const) {
       const sql = `EXPLAIN QUERY PLAN ${renderCommerceQuerySql(productionQuery)}`;
-      assert.doesNotMatch(sql, /INDEXED BY/i);
       const plan = query(sql);
-      const identitySearches = plan.filter((row) =>
-        /SEARCH .*commerce_(?:documents_stripe_payment_intent|stripe_(?:checkouts|delivery_orders)_session_id)/
-          .test(String(row.detail)));
-      assert.equal(identitySearches.length, expectedSearchCount);
-      for (const search of identitySearches) {
+      for (const expected of expectedSearches) {
+        const search = plan.find(row => String(row.detail).startsWith('SEARCH ') && String(row.detail).includes(expected));
+        assert.ok(search, `Missing Stripe identity search for ${expected}`);
         const detail = String(search.detail);
         for (const replacement of [
           'SCAN commerce_documents',

@@ -93,7 +93,7 @@ export function stripeChargebackLinkedSessionsQuery(paymentIntentId: string): Co
     sql: `SELECT DISTINCT
       CASE WHEN document_kind = 'stripe_checkout' THEN document_id
         ELSE json_extract(document_json, '$.stripeCheckoutSessionId') END AS session_id
-      FROM commerce_documents
+      FROM commerce_documents INDEXED BY commerce_documents_stripe_payment_intent
       WHERE document_kind IN ('stripe_checkout', 'delivery_order')
         AND (document_kind = 'stripe_checkout' OR (document_kind = 'delivery_order' AND source = ?))
         AND json_extract(document_json, '$.stripePaymentIntentId') = ?`,
@@ -102,12 +102,16 @@ export function stripeChargebackLinkedSessionsQuery(paymentIntentId: string): Co
 }
 
 export function stripeChargebackMatchedDocumentsQuery(sessionId: string): CommerceSqlQuery {
+  const columns = 'document_path, document_kind, document_id, drop_id, document_json';
   return {
-    sql: `SELECT document_path, document_kind, document_id, drop_id, document_json
-      FROM commerce_documents
-      WHERE (document_kind = 'stripe_checkout' AND document_id = ?)
-        OR (document_kind = 'delivery_order' AND source = ?
-          AND json_extract(document_json, '$.stripeCheckoutSessionId') = ?)`,
+    sql: `SELECT ${columns}
+      FROM commerce_documents INDEXED BY commerce_stripe_checkouts_session_id
+      WHERE document_kind = 'stripe_checkout' AND document_id = ?
+      UNION ALL
+      SELECT ${columns}
+      FROM commerce_documents INDEXED BY commerce_stripe_delivery_orders_session_id
+      WHERE document_kind = 'delivery_order' AND source = ?
+        AND json_extract(document_json, '$.stripeCheckoutSessionId') = ?`,
     bindings: [sessionId, STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE, sessionId],
   };
 }

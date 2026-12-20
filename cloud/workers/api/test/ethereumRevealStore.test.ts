@@ -67,7 +67,7 @@ function fixture(t: TestContext, randomInteger: (maximum: number) => number = ()
     if (selectedDeployment === deployment) seededInventory ??= database.serialize();
   }
   t.after(() => database.close());
-  return { database, store, rows: (query: string) => database.prepare(query).all(),
+  return { database, sql, store, rows: (query: string) => database.prepare(query).all(),
     queries: () => [...statements.keys()], resetQueries: () => statements.clear(),
     reopen: () => new EthereumRevealStore(sql, transaction, randomInteger) };
 }
@@ -284,6 +284,35 @@ test('category selection uses initial weights while asset draws use current rema
     111111, 76642, 111111, 76641, 111111, 30990, 111111, 30989, 111111, 58, 111111, 57]);
 });
 
+for (const crate of [crateId(0), crateId(5554)]) test(`reservation reads private slots once for a ${revealCrateSize(crate)}-slot crate`, t => {
+  const count = revealCrateSize(crate);
+  const random = t.mock.fn(eggFirstRandom());
+  const { database, store, sql } = fixture(t, random);
+  reserveEggSlots(database, crate, [count - 2, count - 1]);
+  const exec = t.mock.method(sql, 'exec');
+  const resolve = t.mock.method(store.catalogUpdate.reader, 'resolveUnit');
+  const unbacked = t.mock.method(store.catalogUpdate.reader.ownerHatching, 'unbackedOrdinaryCount');
+  const assignmentReads = () => exec.mock.calls.filter(call => /FROM assignments\b/i.test(call.arguments[0])).length;
+  store.reserve([crate]);
+  assert.equal(assignmentReads(), 1);
+  assert.ok(resolve.mock.callCount() <= count);
+  assert.equal(unbacked.mock.callCount(), 1);
+  assert.equal(random.mock.callCount(), 2 * (count - 2));
+  const eggs = database.prepare("SELECT slot FROM assignments WHERE category='egg' ORDER BY slot").all();
+  assert.deepEqual(eggs.map(row => row.slot), [0, 1, 2, 3, count - 2, count - 1]);
+
+  exec.mock.resetCalls();
+  resolve.mock.resetCalls();
+  unbacked.mock.resetCalls();
+  random.mock.resetCalls();
+  store.reserve([crate]);
+  assert.equal(assignmentReads(), 1);
+  assert.equal(resolve.mock.callCount(), 0);
+  assert.equal(unbacked.mock.callCount(), 0);
+  assert.equal(random.mock.callCount(), 0);
+  conservation(database, 0);
+});
+
 for (const chainId of [1, 11155111]) for (const reserveFirst of [false, true]) test(`egg cap applies independently to normal and bonus crates on chain ${chainId} with ${reserveFirst ? 'private reservations' : 'direct confirmation'}`, t => {
   const selectedDeployment = chainId === 1 ? { ...deployment, chainId, deploymentId: 'test-mainnet-1', dropId: '111k',
     metadataBaseUri: 'https://cdn.mons.shop/111k/' } : deployment;
@@ -416,6 +445,18 @@ test('egg cap permits exhaustion recovery that moves a later private egg within 
   assert.deepEqual(rows('SELECT * FROM assignments WHERE CAST(token_id AS INTEGER)<=20 ORDER BY token_id'), original);
   assert.equal(store.summary().reserved, 0);
   assert.equal(store.summary().available, 0);
+});
+
+test('freezing a batch at exhaustion reloads slots reclaimed from a later crate', t => {
+  const { database, store } = fixture(t);
+  store.reserve([crateId(0), crateId(1)]);
+  limitFreePools(database, {});
+  store.freeze(deployment, observation(1), [
+    { crateTokenId: crateId(2), tokenIds: ids(1) },
+    { crateTokenId: crateId(1), tokenIds: ids(21) },
+  ], 1);
+  assert.equal(store.frozen(ids(1, 40)).length, 40);
+  assert.equal(store.summary().reserved, 0);
 });
 
 test('all 111111 assets remain unique through depletion, reordering, reused token IDs and reservation reclamation', { timeout: 120_000 }, t => {

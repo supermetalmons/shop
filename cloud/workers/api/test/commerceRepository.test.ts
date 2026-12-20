@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { deliveryOrderOwnersQuery } from '../src/commerceQueries.ts';
 import { parseReadyNotificationCandidate, parseStripeTerminalNotificationCandidate } from '../src/commerceDiscoveryCandidates.ts';
@@ -397,6 +398,40 @@ test('shipment pages filter owner, kind, source, and status across drops', async
   assert.deepEqual((await repository.queryShipmentHistoryPage({ owner: 'owner-b', limit: 1 })).orders
     .map((order) => order.deliveryId), [2]);
   assert.deepEqual(await repository.queryShipmentHistoryPage({ owner: 'missing', limit: 1 }), { orders: [], nextCursor: null });
+});
+
+test('Stripe operation lookups use the full index as a drop grows after migration 0054', async (context) => {
+  const statements: string[] = [];
+  const { database, db } = createCommerceD1Harness({
+    documentPartialIndexesMigration: false,
+    observeStatement: ({ sql }) => statements.push(sql),
+  });
+  context.after(() => database.close());
+  const repository = new D1CommerceRepository(db);
+  await repository.run(100, async (unit) => {
+    for (let i = 0; i < 2; i++) await unit.create(commerceKeys.claimCode(`CODE${i}`), { status: 'unused' });
+    for (let i = 0; i < 8; i++) {
+      await unit.create(commerceKeys.stripeCheckout('drop', `cs_test_old_${i}`), { status: 'created', owner: 'legacy' });
+    }
+  });
+  database.exec('ANALYZE commerce_documents');
+  database.exec(readFileSync('cloud/workers/api/commerce-migrations/0054_commerce_document_partial_indexes.sql', 'utf8'));
+  const operations = Array.from({ length: 20 }, () => crypto.randomUUID());
+  await repository.run(200, async (unit) => {
+    for (const [i, operationId] of operations.entries()) {
+      await unit.create(commerceKeys.stripeCheckout('drop', `cs_test_new_${i}`), {
+        status: 'created', owner: 'buyer', operationId,
+      });
+    }
+  });
+  statements.length = 0;
+  const checkout = await repository.getStripeCheckoutOperation('drop', 'buyer', operations[19]);
+  assert.equal(checkout?.key.documentId, 'cs_test_new_19');
+  const sql = statements.find((statement) => statement.includes('$.operationId'));
+  assert.ok(sql);
+  const plan = database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all('buyer', 'drop', operations[19])
+    .map((row) => row.detail).join('\n');
+  assert.match(plan, /SEARCH commerce_documents USING INDEX commerce_stripe_checkout_operation \(drop_id=\? AND owner=\? AND <expr>=\?\)/);
 });
 
 test('manual review reads select flagged checkouts in the requested drop', async () => {
