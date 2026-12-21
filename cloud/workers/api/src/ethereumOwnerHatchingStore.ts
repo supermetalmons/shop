@@ -1,7 +1,6 @@
 import { initializeOwnerHatchingSchemaV1 } from './ethereumRevealSchema/ownerHatching.js';
 import { applyTwinArtworks, hasTwinAnnotations } from './ethereumRevealTwinAnnotations.js';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256Text as hash } from '../../../../shared/sha256.js';
 import { MAX_REVEAL_METADATA_BYTES } from './ethereumRevealAttributes.js';
 import { parseMetadataJson } from './ethereumMetadataJson.js';
 import { applyRevealArtistArtworks, hasRevealArtistAnnotations, revealArtistPublication, validateRevealArtistEnrichment } from './ethereumRevealArtistAnnotations.js';
@@ -25,7 +24,6 @@ import {
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const CATEGORIES = new Set(['painting', 'video', '3d', 'animated']);
-const hash = (value: string) => bytesToHex(sha256(value));
 
 function integer(value: number, maximum = 111_111): boolean {
   return Number.isSafeInteger(value) && value > 0 && value <= maximum;

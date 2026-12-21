@@ -1214,11 +1214,17 @@ test('local inventory verifies media against its own ledger even when shared CDN
   assert.equal(recovery.mock.callCount(), 1);
 });
 
+function cssAspectRatio(width: number, height: number) {
+  const { style } = document.createElement('div');
+  style.aspectRatio = String(width / height);
+  return style.aspectRatio;
+}
+
 for (const category of ['video', 'animated'] as const) test(`${category} reserves its dimensions before loading and falls back to the poster on failure`, async () => {
   const video = { ...item(), ...artwork('1', category), revealStatus: 'revealed' as const };
   const view = render(createElement(EthereumArtworkMedia, { item: video, viewer: true }));
   const frame = view.container.querySelector<HTMLElement>('.ethereum111k__artwork-media')!;
-  assert.equal(Number.parseFloat(frame.style.aspectRatio), video.aspectRatio.width / video.aspectRatio.height);
+  assert.equal(frame.style.aspectRatio, cssAspectRatio(video.aspectRatio.width, video.aspectRatio.height));
   const image = view.container.querySelector('img')!;
   assert.equal(image.getAttribute('width'), String(video.aspectRatio.width));
   assert.equal(image.getAttribute('height'), String(video.aspectRatio.height));
@@ -1253,7 +1259,7 @@ test('animated tiles load only near the viewport and preserve future per-asset r
   const view = render(createElement(EthereumArtworkMedia, { item: animated }));
   assert.equal(view.container.querySelector('video'), null);
   const frame = view.container.querySelector<HTMLElement>('.ethereum111k__artwork-media')!;
-  assert.equal(Number.parseFloat(frame.style.aspectRatio), 4 / 3);
+  assert.equal(frame.style.aspectRatio, cssAspectRatio(4, 3));
   act(() => intersect(true));
   const media = view.container.querySelector('video')!;
   assert.equal(media.getAttribute('src'), animated.animation_url);
@@ -1292,7 +1298,7 @@ test('reduced aspect-ratio pairs never become pixel-size limits in the artwork v
     const frame = view.container.querySelector<HTMLElement>('.ethereum111k__artwork-media')!;
     assert.doesNotMatch(frame.style.width, /\b\d+px/);
     assert.match(frame.style.width, /svh/);
-    assert.equal(Number.parseFloat(frame.style.aspectRatio), ratio.width / ratio.height);
+    assert.equal(frame.style.aspectRatio, cssAspectRatio(ratio.width, ratio.height));
     view.unmount();
   }
 });

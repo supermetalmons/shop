@@ -4,14 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { encode, decode } from '@metamask/abi-utils';
-import { keccak_256 } from '@noble/hashes/sha3';
+import { keccak_256 } from '@noble/hashes/sha3.js';
 import { expected111kRuntime, load111kVerification, verificationRpc, verify111kDeployment, verificationSourceRequests, sourceVerification } from './111k-verification.mjs';
 
 const address = value => '0x' + value.toString(16).padStart(40, '0');
 const hash = value => '0x' + value.toString(16).padStart(64, '0');
 const hex = value => '0x' + BigInt(value).toString(16);
 const encoded = (types, values) => '0x' + Buffer.from(encode(types, values)).toString('hex');
-const selector = signature => '0x' + Buffer.from(keccak_256(signature)).subarray(0, 4).toString('hex');
+const selector = signature => '0x' + Buffer.from(keccak_256(Buffer.from(signature))).subarray(0, 4).toString('hex');
 const names = ['_cachedDomainSeparator', '_cachedChainId', '_cachedThis', '_hashedName', '_hashedVersion', '_name', '_version'];
 const stages = ['closed', 'reserved', 'open', 'mint-qa', 'unpack-qa'];
 const actions = ['deploy', 'reserve', 'open', 'mint-qa', 'unpack-qa'];
@@ -146,7 +146,7 @@ function fixture(stage, concurrent = false, preopeningPayout = false, options = 
       const entry = journal.actions[actions[index]];
       const blockNumber = hex(index + 1);
       if (method === 'eth_getTransactionReceipt') {
-        const topic = signature => '0x' + Buffer.from(keccak_256(signature)).toString('hex');
+        const topic = signature => '0x' + Buffer.from(keccak_256(Buffer.from(signature))).toString('hex');
         const logs = index === 3 ? [{ address: manifest.contractAddress,
           topics: [topic('CratesPurchased(address,uint256,uint256,uint256)'), hash(99)],
           data: encoded(['uint256', 'uint256', 'uint256'], [crateTokenId, 1, 100000000000000n]) }]
@@ -253,7 +253,7 @@ test('mainnet rejects wrong-chain receipts and evidence of sale activation, allo
   }));
   for (const signature of ['SaleStatusUpdated(bool)', 'RelicsAllocated(uint256,uint256)', 'Transfer(address,address,uint256)']) {
     const changed = fixture('closed', false, false, { chainId: 1, historyEvents: [{ address: address(88), blockNumber: '0x5',
-      topics: ['0x' + Buffer.from(keccak_256(signature)).toString('hex')] }] });
+      topics: ['0x' + Buffer.from(keccak_256(Buffer.from(signature))).toString('hex')] }] });
     await assert.rejects(verify111kDeployment(changed.context, changed.rpc), /changed after deployment/);
   }
 });
@@ -263,7 +263,7 @@ for (const [signature, types, values] of [
   ['PublicRelicFreeMintAllowanceUpdated(address,uint16)', ['uint16'], [1]],
 ]) test(`mainnet detects an unlisted wallet grant through ${signature} while minting remains closed`, async () => {
   const { context, rpc } = fixture('closed', false, false, { chainId: 1, historyEvents: [{
-    address: address(88), blockNumber: '0x5', topics: ['0x' + Buffer.from(keccak_256(signature)).toString('hex'), hash(123)],
+    address: address(88), blockNumber: '0x5', topics: ['0x' + Buffer.from(keccak_256(Buffer.from(signature))).toString('hex'), hash(123)],
     data: encoded(types, values),
   }] });
   assert.deepEqual(context.manifest.freeMintAllocations, []);

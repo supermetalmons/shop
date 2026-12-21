@@ -1,6 +1,5 @@
 import { metadataJsonSpan } from './metadataJsonSpan.ts';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256Text } from '../sha256.ts';
 import { ethereumMetadataBaseUri } from './config.ts';
 import { normalizeEthereumAddress } from './protocol.ts';
 import { ETHEREUM_REVEAL_DEPLOYMENT_ID } from './revealDeployment.ts';
@@ -50,7 +49,7 @@ export function parseRelicImagesScope(value: unknown): RelicImagesScope {
 }
 
 export function relicImageSha256(json: string): string {
-  return bytesToHex(sha256(new TextEncoder().encode(json)));
+  return sha256Text(json);
 }
 
 function relicMetadataJson(tokenId: string, json: string, field: 'image' | 'name'): string {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after, afterEach, type TestContext } from 'node:test';
-import { keccak_256 } from '@noble/hashes/sha3';
-import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
+import { keccak_256 } from '@noble/hashes/sha3.js';
+import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { encodeAbi, ETHEREUM_EVENT_TOPICS } from '../shared/ethereum/abi.ts';
 import { DMX_MAINNET_COLLECTION, DMX_MAINNET_MINT_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
 import { dmxBuy, dmxControllerScope, dmxEnvelopeHash, dmxPurchaseReceipt, dmxPurchaseTransaction, dmxPurchases, readDmxPurchase,

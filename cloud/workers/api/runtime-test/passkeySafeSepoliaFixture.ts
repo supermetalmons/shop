@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { p256 } from '@noble/curves/p256';
+import { p256 } from '@noble/curves/nist.js';
 import { createPublicClient, encodeDeployData, getAddress, hexToBytes, http, padHex, parseAbi,
   toFunctionSelector, toHex, type Abi, type Address, type Hex } from 'viem';
 import { sepolia } from 'viem/chains';
@@ -48,8 +48,8 @@ try {
     assert.ok(result.contractAddress);
     return getAddress(result.contractAddress);
   }
-  const privateKey = p256.utils.randomPrivateKey();
-  const point = p256.ProjectivePoint.fromPrivateKey(privateKey).toAffine();
+  const privateKey = p256.utils.randomSecretKey();
+  const point = p256.Point.fromBytes(p256.getPublicKey(privateKey)).toAffine();
   const key = {x: padHex(toHex(point.x)), y: padHex(toHex(point.y))};
   const signer = await local.readContract({address: PASSKEY_SAFE_CONTRACTS.signerFactory, abi: passkeySafeAbi, functionName: 'getSigner', args: passkeySafeSignerArgs(key)});
   const plan = passkeySafeDeployment(key, signer);
@@ -164,11 +164,11 @@ try {
     const clientData = Buffer.from(JSON.stringify({type:'webauthn.get',challenge:Buffer.from(hexToBytes(hash)).toString('base64url'),
       origin:'https://mons.shop',crossOrigin:false}));
     const signed = Buffer.concat([auth,createHash('sha256').update(clientData).digest()]);
-    const signature = p256.sign(createHash('sha256').update(signed).digest(),privateKey);
-    const canonical = signature.normalizeS();
+    const signature = p256.sign(signed, privateKey, { format: 'der', lowS: true });
+    const canonical = p256.Signature.fromBytes(signature, 'der');
     holderSignatures.push([toHex(canonical.r,{size:32}).slice(2),toHex(canonical.s,{size:32}).slice(2)]);
     return {response:{authenticatorData:auth.toString('base64url'),clientDataJSON:clientData.toString('base64url'),
-      signature:Buffer.from(signature.toDERRawBytes()).toString('base64url')}};
+      signature:Buffer.from(signature).toString('base64url')}};
   }
   const assertion = assertionFor(transfer.hash);
   allowFinality = false;

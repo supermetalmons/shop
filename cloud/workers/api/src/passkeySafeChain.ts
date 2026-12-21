@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { p256 } from '@noble/curves/p256';
+import { p256 } from '@noble/curves/nist.js';
 import { concatHex, createPublicClient, custom, decodeFunctionResult, encodeAbiParameters, encodeFunctionData, getAddress, hexToBytes, keccak256, sha256,
   multicall3Abi, parseAbiItem, parseAbiParameters, toHex, zeroAddress, type Address, type Hex, type TransactionReceipt } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -71,10 +71,11 @@ export function encodePasskeySafeSignature(owner: Address, key: PasskeySafeKey, 
     (authData[32] & 5) !== 5 || clientData.length > 4096 || authData.length > 2048) return invalid('Invalid passkey approval.');
   let signature;
   try {
-    signature = p256.Signature.fromDER(Buffer.from(response.signature, 'base64url')).normalizeS();
+    const parsed = p256.Signature.fromBytes(Buffer.from(response.signature, 'base64url'), 'der');
+    signature = parsed.hasHighS() ? new p256.Signature(parsed.r, p256.Point.Fn.neg(parsed.s)) : parsed;
     const digest = sha256(concatHex([toHex(authData),sha256(toHex(clientData))]));
     const publicKey = concatHex(['0x04',key.x as Hex,key.y as Hex]);
-    if (!p256.verify(signature.toCompactRawBytes(), hexToBytes(digest), hexToBytes(publicKey))) return invalid('Invalid passkey signature.');
+    if (!p256.verify(signature.toBytes(), hexToBytes(digest), hexToBytes(publicKey), { prehash: false })) return invalid('Invalid passkey signature.');
   }
   catch { return invalid('Invalid passkey signature.'); }
   const encoded = encodeAbiParameters(byteSignatures,

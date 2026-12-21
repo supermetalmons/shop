@@ -1,5 +1,4 @@
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256Text } from '../sha256.ts';
 import { REVEAL_ASSET_FAMILIES, revealCatalogAssetId, revealCatalogMedia, validateRevealAssetCatalog,
   type RevealAssetCatalog, type RevealAssetCatalogDescriptor, type RevealAssetVariant } from './revealAssetCatalog.ts';
 import { getOwnerHatchingGrail } from './ownerHatchingCatalog.ts';
@@ -81,9 +80,9 @@ export function revealCatalogAdditions(predecessor: RevealAssetCatalog, target: 
 }
 
 export function revealCatalogUpdateHash(value: RevealCatalogUpdateBody): string {
-  return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify({ version: value.version,
+  return sha256Text(JSON.stringify({ version: value.version,
     nonce: value.nonce, predecessor: value.predecessor, target: value.target, mappings: value.mappings,
-    ...(value.version === 2 ? { eggCutoff: value.eggCutoff } : {}) }))));
+    ...(value.version === 2 ? { eggCutoff: value.eggCutoff } : {}) }));
 }
 
 export function validateRevealCatalogUpdateBatch(value: unknown): asserts value is RevealCatalogUpdateBatch {

@@ -6,7 +6,7 @@ import path from 'node:path';
 import childProcess, { execFileSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { keccak_256 } from '@noble/hashes/sha3';
+import { keccak_256 } from '@noble/hashes/sha3.js';
 import { deploymentConfiguration, deploymentGas, main, matchingRuntime, PRE111K_MAINNET, PRE111K_SEPOLIA,
   validateDeploymentBalance, validateDeploymentConfiguration, validateDeploymentGasPrice, validateSignedDeployment } from './pre111k-deployment.mjs';
 

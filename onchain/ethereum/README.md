@@ -12,6 +12,8 @@ Ownership transfers require the new owner to accept. `renounceOwnership()` is di
 
 The contract dependencies are `erc721a@4.3.0` and `@openzeppelin/contracts@5.6.1`; allowlist tooling uses OpenZeppelin's standard Merkle-tree generator. Foundry and Solidity 0.8.38 must already be installed. Builds and tests use `--offline` and do not download compilers. Historical benchmark reproductions also require Solidity 0.8.30. No Hardhat or forge-std dependency is needed.
 
+`gas:regression`, `gas:delivery` and `gas:delivery:history` install the original root and contract dependencies from the pinned commit's lockfiles in a temporary checkout. They disable npm lifecycle scripts and use the npm cache when available. A cold cache requires registry access.
+
 ## Mainnet ETH splitters
 
 `artistssplit` distributes native ETH and canonical WETH. `111ksplit` distributes native ETH only. Anyone can call `withdraw()` to distribute to all fixed recipients or `release(address)` to retry a single ETH payout. See the [artist splitter source](src/splitters/ArtistsSplitV2.sol), [111k splitter source](src/EthSplitter.sol), and [receiver addresses and shares in basis points](config/eth-splitters.json).

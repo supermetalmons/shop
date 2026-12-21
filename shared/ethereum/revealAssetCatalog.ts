@@ -1,5 +1,4 @@
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256Text } from '../sha256.ts';
 import type { EthereumArtworkCategory } from './reveal.ts';
 
 export type RevealAssetRatio = readonly [number, number];
@@ -148,7 +147,7 @@ export function validateRevealAssetCatalog(value: unknown, descriptor?: unknown)
   }
   if (total !== value.artworkCount) invalid('artwork counts must total 111111');
   if (descriptor !== undefined && (!isRevealCatalogDescriptor(descriptor) || descriptor.catalogVersion !== value.catalogVersion ||
-    bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(value)))) !== descriptor.manifestSha256)) {
+    sha256Text(JSON.stringify(value)) !== descriptor.manifestSha256)) {
     invalid('catalog descriptor checksum mismatch');
   }
 }
@@ -156,7 +155,7 @@ export function validateRevealAssetCatalog(value: unknown, descriptor?: unknown)
 export function computeRevealCatalogDescriptor(catalog: RevealAssetCatalog): RevealAssetCatalogDescriptor {
   validateRevealAssetCatalog(catalog);
   return { catalogVersion: catalog.catalogVersion,
-    manifestSha256: bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(catalog)))) };
+    manifestSha256: sha256Text(JSON.stringify(catalog)) };
 }
 
 export function revealCatalogAssetId(definition: Pick<RevealAssetCategory, 'count' | 'assetIds'>, ordinal: number): number {

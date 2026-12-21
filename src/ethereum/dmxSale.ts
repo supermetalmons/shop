@@ -3,8 +3,8 @@ import { dmxSalePaths, DMX_MAINNET_COLLECTION, DMX_SALE_MAX_REMAINING, DMX_SALE_
 import { DMX_TIER_COUNT, type DmxDiscountQuote } from '../../shared/ethereum/dmxDiscounts';
 import { ethereumHexQuantity, normalizeEthereumAddress } from '../../shared/ethereum/protocol';
 import { isTarotTokenId } from '../../shared/ethereum/tarotCard';
-import { keccak_256 } from '@noble/hashes/sha3';
-import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
+import { keccak_256 } from '@noble/hashes/sha3.js';
+import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
 import { unpadLegacyDmxNonceFloor, validDmxNonce, validDmxSubmissionAnchor, validHash, type DmxSubmissionAnchor } from './dmxSubmissionAnchor';
 import { ethereumTransactionMatchesIntent, readTransaction, type WalletTransaction } from './recovery';

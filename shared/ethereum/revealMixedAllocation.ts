@@ -1,6 +1,5 @@
 import { MIXED_ALLOCATION_GROUPS, MIXED_ALLOCATION_PREDECESSOR, MIXED_OWNER_PREDECESSOR_SHA256 } from './mixedAllocation20261117.ts';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256Text } from '../sha256.ts';
 import { ethereumMetadataBaseUri } from './config.ts';
 import { validateOwnerHatchingCatalog } from './ownerHatchingCatalog.ts';
 import { validateRevealAssetCatalog, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from './revealAssetCatalog.ts';
@@ -32,7 +31,7 @@ const SHA256 = /^[a-f0-9]{64}$/;
 const VERSION = /^111k-v[1-9]\d{0,8}$/;
 
 export function mixedAllocationHash(value: unknown): string {
-  return bytesToHex(sha256(JSON.stringify(value)));
+  return sha256Text(JSON.stringify(value));
 }
 
 function record(value: unknown, fields: readonly string[]): value is Record<string, unknown> {

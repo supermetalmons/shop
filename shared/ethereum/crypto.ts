@@ -1,6 +1,6 @@
-import { secp256k1 } from '@noble/curves/secp256k1';
-import { keccak_256 } from '@noble/hashes/sha3';
-import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
+import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { keccak_256 } from '@noble/hashes/sha3.js';
+import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { encodeAbi } from './abi.ts';
 import { requireEthereumAddress, type Hex } from './protocol.ts';
 
@@ -25,17 +25,19 @@ export function recoverEthereumAddress(digest: string, signature: string): Hex |
     const raw = hexToBytes(signature.slice(2));
     const recovery = raw[64] >= 27 ? raw[64] - 27 : raw[64];
     if (recovery !== 0 && recovery !== 1) return null;
-    const recovered = secp256k1.Signature.fromCompact(raw.subarray(0, 64)).addRecoveryBit(recovery);
+    const recovered = secp256k1.Signature.fromBytes(raw.subarray(0, 64)).addRecoveryBit(recovery);
     if (recovered.hasHighS()) return null;
-    const publicKey = recovered.recoverPublicKey(hexToBytes(digest.slice(2))).toRawBytes(false);
+    const publicKey = recovered.recoverPublicKey(hexToBytes(digest.slice(2))).toBytes(false);
     return `0x${bytesToHex(keccak_256(publicKey.subarray(1)).subarray(12))}`;
   } catch { return null; }
 }
 
 export function signDigest(privateKey: string, digest: string): Hex {
   if (!/^(0x)?[0-9a-fA-F]{64}$/.test(privateKey) || !/^0x[0-9a-fA-F]{64}$/.test(digest)) throw new Error('Invalid Ethereum signing input');
-  const signed = secp256k1.sign(hexToBytes(digest.slice(2)), hexToBytes(privateKey.replace(/^0x/, '')), { lowS: true });
-  return `0x${bytesToHex(signed.toCompactRawBytes())}${(signed.recovery + 27).toString(16)}`;
+  const signed = secp256k1.sign(hexToBytes(digest.slice(2)), hexToBytes(privateKey.replace(/^0x/, '')), {
+    prehash: false, lowS: true, format: 'recovered',
+  });
+  return `0x${bytesToHex(signed.subarray(1))}${(signed[0] + 27).toString(16)}`;
 }
 
 export function ethereumSignerAddress(privateKey: string): Hex {

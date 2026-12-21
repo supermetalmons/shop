@@ -41,6 +41,12 @@ npm install
 npm run dev
 ```
 
+Use `npm run latest:check` to check the storefront and both Worker workspaces.
+`npm run latest` updates them and runs the repository checks. The wallet adapters
+and SPL Token require `@solana/web3.js` 1.x. Its Solana codecs 5.5.1 declare an
+optional TypeScript 5 peer, so the root override also accepts the project's
+TypeScript 6 tooling for that dependency tree.
+
 Development proxies `/api/*` to `https://api.mons.shop`. Set `VITE_MONS_API_ORIGIN`
 in the shell or an uncommitted `.env` to use another API. Production release
 commands ignore local dotenv overrides. Server secrets must never use `VITE_*`.

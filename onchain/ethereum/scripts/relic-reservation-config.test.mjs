@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { encode } from '@metamask/abi-utils';
-import { keccak_256 } from '@noble/hashes/sha3';
+import { keccak_256 } from '@noble/hashes/sha3.js';
 import { parseRelicReservation, relicReservation, validateRelicReservationSkip, verifyRelicReservationSkip } from './relic-reservation-config.mjs';
 
 const manifest = { chainId: 11155111, contractAddress: `0x${'ab'.repeat(20)}`, relicReservation: { quantity: 0, valueWei: '0' } };

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { keccak_256 } from '@noble/hashes/sha3';
+import { keccak_256 } from '@noble/hashes/sha3.js';
 import { encodeAbi } from '../../shared/ethereum/abi.ts';
 import { normalizeEthereumAddress } from '../../shared/ethereum/protocol.ts';
 import { writeJsonOnce } from '../shared/durableJsonJournal.ts';

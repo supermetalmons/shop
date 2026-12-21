@@ -49,7 +49,7 @@ test('Stripe credential failures are classified without copying sensitive error 
 test('fulfillment Stripe clients retain their cache and explicitly use the existing API version', async () => {
   const client = await stripeClientForKey(' sk_test_config_test ', 'test');
   assert.equal(client.getApiField('version'), STRIPE_API_VERSION);
-  assert.equal(STRIPE_API_VERSION, '2026-07-29.dahlia');
+  assert.equal(STRIPE_API_VERSION, '2026-12-16.endive');
   assert.equal(await stripeClientForKey('sk_test_config_test', 'test'), client);
   await assert.rejects(stripeClientForKey('sk_test_config_test', 'live'), /Stripe live key is not configured/);
 });

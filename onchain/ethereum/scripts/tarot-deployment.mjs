@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { keccak_256 } from '@noble/hashes/sha3';
+import { keccak_256 } from '@noble/hashes/sha3.js';
 import { deploymentJson as json, freezeDeploymentInput, writeDeploymentFile } from './deployment-files.mjs';
 import { withMetadataLock } from '../../../scripts/ethereum-metadata/lock.ts';
 import { dmxMetadataBody, dmxMetadataManifestSha256, loadDmxMetadataManifest, validateDmxMetadataManifest,

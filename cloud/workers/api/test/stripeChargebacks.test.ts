@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { commerceKeys } from '../src/commerceRepository.ts';
+import { STRIPE_API_VERSION } from '../src/stripeProviderConfig.ts';
 import {
   loadStripeChargebackSessionIds,
   recordStripeChargeback,
@@ -134,7 +135,7 @@ test('disputes match retired fulfilled checkouts and shipped orders without muta
   const options = serviceOptions(provider((url, init) => {
     calls.push(url.pathname);
     assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer sk_live_secret');
-    assert.equal(new Headers(init?.headers).get('Stripe-Version'), '2026-07-29.dahlia');
+    assert.equal(new Headers(init?.headers).get('Stripe-Version'), STRIPE_API_VERSION);
     assert.equal(url.searchParams.get('payment_intent'), 'pi_history');
     return list([session()]);
   }));

@@ -23,6 +23,7 @@ test('attaching the reveal runtime preserves the visible preview and recovered m
   fireEvent.error(cabinet);
   fireEvent.error(coin);
   await act(async () => t.mock.timers.tick(1_000));
+  t.mock.timers.reset();
   const sources = [cabinet.src, coin.src];
   fireEvent.load(cabinet);
   fireEvent.load(coin);

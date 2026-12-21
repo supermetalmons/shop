@@ -430,7 +430,7 @@ async function createStripeProviderSession(
         const retryDmx = dmxStripeChainIdForDropId(request.metadata.dropId) === 1 &&
           isRetryableStripeCheckoutFulfillmentError({statusCode: settledProviderStatus});
         if (retryDmx || settledProviderStatus === 500 || stripeSuccessBodyUncertain(error, settledProviderStatus) ||
-          error instanceof Stripe.errors.StripeConnectionError) {
+          (!settledProviderFailure && error instanceof Stripe.errors.StripeConnectionError)) {
           throw new StripeCheckoutOperationUncertainError('Stripe checkout is temporarily unavailable.', error);
         }
         throw new StripeCheckoutSessionError('unavailable', 'Stripe checkout is temporarily unavailable.');

@@ -1,5 +1,4 @@
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256Text as hash } from '../../../../shared/sha256.js';
 import type { EthereumArtworkAttribute, EthereumArtworkCategory, EthereumRevealedArtwork } from '../../../../shared/ethereum/reveal.js';
 import { parseMetadataJson } from './ethereumMetadataJson.js';
 import { revealMetadataFits } from './ethereumRevealAttributes.js';
@@ -22,7 +21,6 @@ export type RevealArtistAnnotation = {
 };
 
 const revisionOffset = 2;
-const hash = (body: string) => bytesToHex(sha256(body));
 
 export function initializeRevealArtistAnnotations(sql: RevealSql): void {
   sql.exec(`CREATE TABLE IF NOT EXISTS reveal_artist_annotations (

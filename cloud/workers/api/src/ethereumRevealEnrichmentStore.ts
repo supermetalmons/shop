@@ -1,8 +1,7 @@
 import { excludeTwinAnnotations } from './ethereumRevealTwinAnnotations.js';
 import { revealSlotOverrideTable, type RevealSlotOverrideTable } from './ethereumRevealSlotOverrides.js';
 import { initializeRevealEnrichmentSchemaV1 } from './ethereumRevealSchema/enrichment.js';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256Text } from '../../../../shared/sha256.js';
 import { REVEAL_ENRICHMENT_VERSION, type EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.js';
 import type { RevealSql } from './ethereumRevealStore.js';
 
@@ -19,7 +18,7 @@ export type RevealEnrichmentClaim = {
 export type RevealEnrichmentOutcome = 'published' | 'invalid' | 'conflict' | 'source-unavailable' | 'publication-unavailable';
 
 export function matchesEnrichmentChecksum(json: string | null, expected: string | null, acknowledged: string | null | undefined): boolean {
-  return typeof json === 'string' && json.length > 0 && (acknowledged == null || acknowledged === expected) && bytesToHex(sha256(json)) === expected;
+  return typeof json === 'string' && json.length > 0 && (acknowledged == null || acknowledged === expected) && sha256Text(json) === expected;
 }
 
 export function acknowledgedEnrichmentHash(sql: RevealSql, tokenId: string, version: string, assignmentRevision?: number): string | undefined {

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import test, { after, afterEach, beforeEach, mock } from 'node:test';
 import { resolveTarotConfig, tarotReceiptTokenId, type TarotBackendClaim, type TarotClaimRequest,
   type TarotRequest, type TarotStatus, type TarotStatusRequest } from '../shared/ethereum/tarot.ts';
@@ -30,7 +31,11 @@ const wallet = (): EthereumWallet => ({
   cancel: mock.fn(), disconnect: mock.fn(),
 });
 
-beforeEach(() => { dom.window.close(); ({ dom } = setupFrontendDom()); });
+beforeEach(async () => {
+  dom.window.close();
+  ({ dom } = setupFrontendDom());
+  await once(window, 'pageshow');
+});
 afterEach(() => { cleanup(); mock.restoreAll(); });
 after(() => dom.window.close());
 

@@ -117,8 +117,7 @@ test('native mainnet reveal shares expiring budget permits and preserves provide
     durable_objects: { bindings: classes.map((class_name, index) => ({ name: bindings[index], class_name })) },
     migrations: [{ tag: 'test-provider-reveal-v1', new_sqlite_classes: classes }],
     r2_buckets: [{ binding: 'ETHEREUM_REVEAL_METADATA', bucket_name: 'provider-test-metadata', remote: false }],
-    d1_databases: production.d1_databases.filter((db: { binding: string }) => db.binding === 'OPS_DB')
-      .map((db: { migrations_dir: string }) => ({ ...db, remote: false, migrations_dir: resolve('cloud/workers/api', db.migrations_dir) })),
+    d1_databases: production.d1_databases.filter(db => db.binding === 'OPS_DB'),
     vars: { ETHEREUM_111K_CHAIN_ID: '1', ETHEREUM_111K_CONTRACT_ADDRESS: CONTRACT,
       ETHEREUM_111K_METADATA_BASE_URI: BASE_URI, ETHEREUM_111K_DEPLOYMENT_BLOCK: '100',
       ALCHEMY_MI_NOTE_API_KEY: 'native-reveal-test-only', ETHEREUM_PROVIDER_CONTROL_ENABLED: 'true',

@@ -7,7 +7,7 @@ export type StripeProviderEnv = Partial<Record<
   'STRIPE_SECRET_KEY' | 'STRIPE_RESTRICTED_KEY' | 'STRIPE_SECRET_KEY_LIVE' | 'STRIPE_RESTRICTED_KEY_LIVE', string
 >>;
 
-export const STRIPE_API_VERSION = '2026-07-29.dahlia' satisfies Stripe.LatestApiVersion;
+export const STRIPE_API_VERSION = '2026-12-16.endive' satisfies Stripe.LatestApiVersion;
 export const STRIPE_API_BASE_URL = 'https://api.stripe.com/v1';
 
 export function isStripeApiKeyForMode(key: string, mode: StripeApiMode): boolean {

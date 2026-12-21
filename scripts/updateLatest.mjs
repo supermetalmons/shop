@@ -139,7 +139,7 @@ async function runNcu(packageFile, update) {
         },
       },
       cwd: dirname(packagePath),
-      target: 'latest',
+      target: (name) => name === '@solana/web3.js' ? 'semver' : 'latest',
       enginesNode: true,
       reject: NCU_EXCLUDED_PACKAGES,
       loglevel: 'silent',
@@ -181,6 +181,9 @@ function verifyInstallScripts(cwd, label) {
 
 verifyToolchain();
 await runNcu('package.json', !checkOnly);
+for (const workspace of readJson('package.json', 'root manifest').workspaces) {
+  await runNcu(`${workspace}/package.json`, !checkOnly);
+}
 const latestCompatibilityVersions = getLatestCompatibilityVersions();
 syncCompatibilityLanes('package.json', 'root', latestCompatibilityVersions, !checkOnly);
 

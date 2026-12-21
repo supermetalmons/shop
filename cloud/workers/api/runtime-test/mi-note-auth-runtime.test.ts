@@ -2,9 +2,7 @@ import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import test from 'node:test';
-import { secp256k1 } from '@noble/curves/secp256k1';
-import { keccak_256 } from '@noble/hashes/sha3';
-import { bytesToHex, concatBytes, utf8ToBytes } from '@noble/hashes/utils';
+import { privateKeyToAccount } from 'viem/accounts';
 import { createTestHarness } from 'wrangler';
 import {
   MI_NOTE_AUTH_CHALLENGE_PATH, MI_NOTE_AUTH_LOGOUT_PATH, MI_NOTE_AUTH_VERIFY_PATH, MI_NOTE_SESSION_HEADER,
@@ -24,8 +22,8 @@ test('Mi Note verification signs, consumes, scopes, and revokes proofs in worker
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
     await worker.applyD1Migrations('OPS_DB');
-    const key = new Uint8Array(32).fill(17);
-    const address = `0x${bytesToHex(keccak_256(secp256k1.getPublicKey(key, false).subarray(1)).subarray(12))}`;
+    const account = privateKeyToAccount(`0x${'11'.repeat(32)}`);
+    const address = account.address.toLowerCase();
     const headers = { Origin: 'https://mons.shop', 'X-Mons-CSRF': '1', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.2' };
     const post = (path: string, body: unknown, token?: string) => worker.fetch(`https://mons.shop${path}`, {
       method: 'POST', headers: { ...headers, ...(token ? { [MI_NOTE_SESSION_HEADER]: token } : {}) }, body: JSON.stringify(body),
@@ -34,10 +32,7 @@ test('Mi Note verification signs, consumes, scopes, and revokes proofs in worker
     assert.equal(challengeResponse.status, 200);
     assert.equal(challengeResponse.headers.get('Cache-Control'), 'no-store');
     const challenge = await challengeResponse.json() as MiNoteEthereumChallenge;
-    const message = utf8ToBytes(challenge.message);
-    const digest = keccak_256(concatBytes(utf8ToBytes(`\x19Ethereum Signed Message:\n${message.length}`), message));
-    const signed = secp256k1.sign(digest, key);
-    const proof = { challengeId: challenge.challengeId, signature: `0x${bytesToHex(signed.toCompactRawBytes())}${(signed.recovery + 27).toString(16)}` };
+    const proof = { challengeId: challenge.challengeId, signature: await account.signMessage({ message: challenge.message }) };
     const results = await Promise.all([post(MI_NOTE_AUTH_VERIFY_PATH, proof), post(MI_NOTE_AUTH_VERIFY_PATH, proof)]);
     assert.deepEqual(results.map((response) => response.status).sort(), [200, 409]);
     const session = await results.find((response) => response.ok)!.json() as MiNoteEthereumSession;

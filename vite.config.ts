@@ -7,6 +7,8 @@ import { discountProofAssets } from './scripts/shared/discountProofAssets.ts';
 import { privateFilePatterns } from './scripts/shared/viteFileAccess.ts';
 import { normalizeMonsApiOrigin } from './src/lib/monsApiOrigin.ts';
 
+const compactTweetNacl = 'tweetnacl/nacl.js';
+
 function buildTimeMeta(buildDatetime: string | undefined): Plugin {
   return {
     name: 'build-time-meta',
@@ -30,7 +32,7 @@ function inlineNfcScan(): Plugin {
             contents: "import { captureNfcScan } from './src/ethereum/nfcScan'; captureNfcScan(window);",
             resolveDir: fileURLToPath(new URL('.', import.meta.url)),
           },
-          alias: { tweetnacl: 'tweetnacl/nacl.js' },
+          alias: { tweetnacl: compactTweetNacl },
           bundle: true, write: false, minify: true, format: 'iife', target: 'es2022',
         });
         return html.replace(placeholder, () => `<script>${result.outputFiles[0].text}</script>`);
@@ -125,6 +127,7 @@ export function createViteConfig(
     resolve: {
       alias: {
         buffer: 'buffer/',
+        tweetnacl: compactTweetNacl,
       },
     },
     define: {

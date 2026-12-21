@@ -52,6 +52,27 @@ export function setupFrontendDom() {
 
   return {
     dom,
+    captureNavigation(redirects: string[], reload?: () => void) {
+      const location = {
+        get href() { return dom.window.location.href; },
+        get origin() { return dom.window.location.origin; },
+        get pathname() { return dom.window.location.pathname; },
+        get search() { return dom.window.location.search; },
+        get hash() { return dom.window.location.hash; },
+        assign: (url: string | URL) => redirects.push(String(url)),
+        reload,
+      };
+      const window = new Proxy(dom.window, {
+        get(target, property) {
+          if (property === 'location') return location;
+          if (property === 'addEventListener' || property === 'removeEventListener' || property === 'dispatchEvent') {
+            return target[property].bind(target);
+          }
+          return Reflect.get(target, property, target);
+        },
+      });
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: window });
+    },
     setMediaQueryMatches(query: string, matches: boolean) {
       dom.window.matchMedia(query);
       mediaQueries.get(query)!.setMatches(matches);

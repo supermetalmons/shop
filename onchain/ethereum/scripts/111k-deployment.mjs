@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decode, encode } from '@metamask/abi-utils';
-import { keccak_256 } from '@noble/hashes/sha3';
+import { keccak_256 } from '@noble/hashes/sha3.js';
 import { deploymentJson as json, writeDeploymentFile } from './deployment-files.mjs';
 import { parseInitialDeliveryReceiver, parseProceedsConfig } from './proceeds-config.mjs';
 import { parseFreeMintConfigJson } from './free-mint-config.mjs';

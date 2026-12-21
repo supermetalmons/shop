@@ -6,6 +6,8 @@ PDF in USD. It has no connection to checkout, shipping, email or a scheduler.
 ## Setup
 
 Use macOS with Helvetica Neue, Avenir Next and Menlo in `/System/Library/Fonts`.
+Use Python 3.11 or newer for the latest ReportLab and Pillow. The requirements
+file also pins compatible releases for Python 3.9 and 3.10.
 Set up the local Python environment once per checkout, or after clearing it.
 
 ```sh

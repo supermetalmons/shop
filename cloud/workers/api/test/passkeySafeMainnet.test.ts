@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import test from 'node:test';
-import { p256 } from '@noble/curves/p256';
+import { p256 } from '@noble/curves/nist.js';
 import { getAddress, keccak256, padHex, parseTransaction, toHex, TransactionReceiptNotFoundError, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { passkeyApprovalDigest, passkeyContracts, passkeyProfile, passkeySafeDeployment, passkeySafeTransfer, passkeySequenceReviewDigest,
@@ -17,7 +17,7 @@ import { d1Database } from './commerceD1Harness.js';
 import { createOpsTestDatabase } from './opsTestDatabase.js';
 import { loadCloudflareWorkersModule } from './cloudflareWorkersTestLoader.js';
 
-const point = p256.ProjectivePoint.BASE.toAffine();
+const point = p256.Point.BASE.toAffine();
 const key = {x:padHex(toHex(point.x)),y:padHex(toHex(point.y))};
 const signer = getAddress('0x8d36e6ff7e49e1b665c0b83b5394606beed804a9');
 const plan = passkeySafeDeployment(key,signer,1);
@@ -30,7 +30,7 @@ function assertionFor(hash: Hex) {
   auth[32] = 5;
   const client = Buffer.from(JSON.stringify({type:'webauthn.get',challenge:Buffer.from(hash.slice(2),'hex').toString('base64url'),origin:'https://mons.shop',crossOrigin:false}));
   const digest = createHash('sha256').update(auth).update(createHash('sha256').update(client).digest()).digest();
-  return {response:{authenticatorData:auth.toString('base64url'),clientDataJSON:client.toString('base64url'),signature:Buffer.from(p256.sign(digest,1n).toDERRawBytes()).toString('base64url')}};
+  return {response:{authenticatorData:auth.toString('base64url'),clientDataJSON:client.toString('base64url'),signature:Buffer.from(p256.sign(digest, p256.Point.Fn.toBytes(1n), { prehash: false, format: 'der' })).toString('base64url')}};
 }
 
 function database(chainId:PasskeyChainId, budget = SAFE_DAY_BUDGET) {
@@ -164,7 +164,7 @@ async function fixture({loseResponse = false, refuseBeforeSigning = false} = {})
 function queueDeployments(journal:PasskeySafeJournal, {count=5,includeTargetWallet=true}={}) {
   return Array.from({length:count},(_,index)=>{
     const tokenId=index+1;
-    const point=p256.ProjectivePoint.BASE.multiply(BigInt(tokenId+1)).toAffine();
+    const point=p256.Point.BASE.multiply(BigInt(tokenId+1)).toAffine();
     const wallet=includeTargetWallet && tokenId===5 ? key : {x:padHex(toHex(point.x)),y:padHex(toHex(point.y))};
     const owner=includeTargetWallet && tokenId===5 ? signer : getAddress(padHex(toHex(tokenId),{size:20}));
     const deployment=passkeySafeDeployment(wallet,owner,1);

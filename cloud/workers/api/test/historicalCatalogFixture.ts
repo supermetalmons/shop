@@ -1,5 +1,5 @@
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { getOwnerHatchingGrail, requireOrdinaryCatalogTarget } from '../../../../shared/ethereum/ownerHatchingCatalog.ts';
 import type { EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.ts';
 import type { RevealAssetCatalog, RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.ts';
@@ -13,7 +13,7 @@ import { EthereumRevealCatalogUpdateStore } from '../src/ethereumRevealCatalogUp
 import type { RevealCatalogMappingRow as Mapping, RevealCatalogMetadataStage, RevealCatalogUpdateStatus, RevealOriginUnit } from '../src/ethereumRevealCatalogTypes.ts';
 import { EthereumRevealStore } from '../src/ethereumRevealStore.ts';
 
-const hash = (value: string) => bytesToHex(sha256(value));
+const hash = (value: string) => bytesToHex(sha256(utf8ToBytes(value)));
 
 class HistoricalReader extends EthereumRevealCatalogReader {
   private cutoffSettings?: ReturnType<EthereumRevealCatalogReader['settings']>;
@@ -126,18 +126,18 @@ class HistoricalCatalogFixture extends EthereumRevealCatalogUpdateStore {
     const operation = this.reader.operation(batchId);
     if (operation.phase !== 'mapping') return this.reader.status(batchId)!;
     const digest = sha256.create();
-    digest.update('[');
+    digest.update(utf8ToBytes('['));
     let count = 0, after = 0;
     for (;;) {
       const rows = this.sql.exec<Mapping>('SELECT egg_id,category,asset_id FROM reveal_catalog_mappings WHERE batch_id=? AND egg_id>? ORDER BY egg_id LIMIT 256', batchId, after).toArray();
       for (const row of rows) {
-        if (count++) digest.update(',');
-        digest.update(JSON.stringify({ eggId: row.egg_id, category: row.category, assetId: row.asset_id }));
+        if (count++) digest.update(utf8ToBytes(','));
+        digest.update(utf8ToBytes(JSON.stringify({ eggId: row.egg_id, category: row.category, assetId: row.asset_id })));
         after = row.egg_id;
       }
       if (rows.length < 256) break;
     }
-    digest.update(']');
+    digest.update(utf8ToBytes(']'));
     if (count !== operation.mapping_count || bytesToHex(digest.digest()) !== operation.mapping_sha256) throw new Error('Catalog mapping checksum does not match.');
     this.sql.exec("UPDATE reveal_catalog_generations SET phase='staging' WHERE batch_id=? AND phase='mapping'", batchId);
     return this.reader.status(batchId)!;

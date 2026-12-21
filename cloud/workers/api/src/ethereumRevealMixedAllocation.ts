@@ -1,6 +1,5 @@
 import { checkRevealMedia } from '../../../../shared/ethereum/revealMediaPreflight.js';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256Text as hash } from '../../../../shared/sha256.js';
 import collectionBlocks from '../../../../scripts/ethereum-metadata/reveal-assets/111k_devnet/collection-blocks.json';
 import supplement from '../../../../shared/ethereum/ownerHatchingCatalog.json';
 import { isMainnet111kArtistDeployment, requireMainnet111kArtistCoverage } from '../../../../shared/ethereum/mainnet111kArtists.js';
@@ -17,7 +16,6 @@ import type { RevealCatalogMetadataStage, RevealCatalogUpdateStatus } from './et
 import type { EthereumOwnerHatchingStore } from './ethereumOwnerHatchingStore.js';
 import type { RevealSql } from './ethereumRevealStore.js';
 
-const hash = (data: string) => bytesToHex(sha256(data));
 const schema = [
   `CREATE TABLE IF NOT EXISTS reveal_mixed_operations (batch_id TEXT PRIMARY KEY REFERENCES reveal_catalog_generations(batch_id),
     definition_json TEXT NOT NULL,ready_count INTEGER NOT NULL,owner_candidates_sha256 TEXT)`,

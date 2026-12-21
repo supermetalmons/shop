@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { decode } from '@metamask/abi-utils';
-import { hexToBytes } from '@noble/hashes/utils';
+import { hexToBytes } from '@noble/hashes/utils.js';
 import { parseFreeMintConfig, parseFreeMintConfigJson, freeMintOwnerCalls } from './free-mint-config.mjs';
 
 const address = value => `0x${value.toString(16).padStart(40, '0')}`;

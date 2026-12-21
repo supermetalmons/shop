@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import test, { after, afterEach, beforeEach, mock, type TestContext } from 'node:test';
 import { createElement } from 'react';
 import { encodeTarotClaim, resolveTarotConfig, tarotReceiptTokenId, type TarotBackendClaim, type TarotClaimRequest, type TarotConfirmRequest, type TarotConfirmResponse, type TarotPrepareResponse, type TarotRequest, type TarotStatus, type TarotStatusRequest } from '../shared/ethereum/tarot.ts';
@@ -153,7 +154,11 @@ function pendingClaimFixture(t: TestContext, method = 'eth_sendTransaction') {
     },
   };
 }
-beforeEach(() => { dom.window.close(); ({ dom, setMediaQueryMatches } = setupFrontendDom()); });
+beforeEach(async () => {
+  dom.window.close();
+  ({ dom, setMediaQueryMatches } = setupFrontendDom());
+  await once(window, 'pageshow');
+});
 afterEach(() => { cleanup(); mock.restoreAll(); window.sessionStorage.clear(); window.localStorage.clear(); });
 after(() => dom.window.close());
 

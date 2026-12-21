@@ -1,5 +1,4 @@
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256Text } from '../sha256.ts';
 import overrides from './mainnet111kArtistOverrides.json';
 import source from './mainnet111kArtists.json';
 import { getOwnerHatchingGrails } from './ownerHatchingCatalog.ts';
@@ -29,7 +28,7 @@ for (const [block, entries] of Object.entries(overrides)) {
   }));
 }
 
-export const MAINNET_111K_ARTISTS_SHA256 = bytesToHex(sha256(JSON.stringify({ source, overrides })));
+export const MAINNET_111K_ARTISTS_SHA256 = sha256Text(JSON.stringify({ source, overrides }));
 
 export function isMainnet111kArtistDeployment(deployment: { chainId: number; dropId: string }): boolean {
   return deployment.chainId === 1 && deployment.dropId === '111k';

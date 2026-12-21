@@ -1,5 +1,5 @@
-import { bytesToHex } from '@noble/hashes/utils';
-import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { MAX_REVEAL_METADATA_BYTES, REVEAL_ENRICHMENT_VERSION, type EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.js';
 import { REVEAL_ASSET_FAMILIES, revealCatalogAssetOrdinal } from '../../../../shared/ethereum/revealAssetCatalog.js';
 import { cancelResponseBody, readBoundedResponseBytes, readBoundedResponseJson, type ResponseBodyFailure } from './boundedResponse.js';

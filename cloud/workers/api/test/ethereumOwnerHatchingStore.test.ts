@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { EthereumOwnerHatchingStore } from '../src/ethereumOwnerHatchingStore.ts';
 import { EthereumOwnerHatchingReader } from '../src/ethereumOwnerHatchingReader.ts';
 import type { OwnerHatchingBatchInput, OwnerHatchingCanonical,
@@ -13,7 +13,7 @@ import { EthereumRevealCatalogReader } from '../src/ethereumRevealCatalogReader.
 import { MAX_REVEAL_METADATA_BYTES } from '../src/ethereumRevealAttributes.ts';
 import { initializeRevealArtistAnnotations, revealArtistPublication, stageRevealArtistAnnotation } from '../src/ethereumRevealArtistAnnotations.ts';
 
-const digest = (value: string) => bytesToHex(sha256(value));
+const digest = (value: string) => bytesToHex(sha256(utf8ToBytes(value)));
 const observation = { transactionHash: `0x${'1'.repeat(64)}`, blockHash: `0x${'2'.repeat(64)}`, blockNumber: 123 };
 
 function canonical(tokenId: string, eggId: number): OwnerHatchingCanonical {

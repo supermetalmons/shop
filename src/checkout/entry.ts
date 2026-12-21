@@ -1,12 +1,11 @@
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { sha256Text } from '../../shared/sha256';
 import { ETHEREUM_CHECKOUT_ID, type EthereumCheckoutCreateRequest } from '../../shared/ethereum/checkout';
 
 const requests = new Map<string, string>();
 type Entry = Omit<EthereumCheckoutCreateRequest, 'requestId'>;
 
 function key(entry: Entry): string {
-  return `mons.shop.checkout-entry:${bytesToHex(sha256(utf8ToBytes(JSON.stringify(entry))))}`;
+  return `mons.shop.checkout-entry:${sha256Text(JSON.stringify(entry))}`;
 }
 
 export function checkoutEntryRequestId(entry: Entry): string {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test, { after, afterEach, mock } from 'node:test';
+import test, { after, afterEach, mock, type TestContext } from 'node:test';
 import { createElement, type ReactNode } from 'react';
 import { environmentManager, onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { DMX_MAINNET_COLLECTION, DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
@@ -16,7 +16,7 @@ import { completeStripeCheckoutMarker, loadStripeCheckoutMarkers, rememberStripe
 import { createBrowserLockManager } from './helpers/browserLocks.ts';
 import { mintAvailabilityText, setupFrontendDom } from './helpers/frontendDom.ts';
 
-const { dom } = setupFrontendDom();
+const { dom, captureNavigation } = setupFrontendDom();
 Object.defineProperty(navigator, 'locks', {configurable: true, value: createBrowserLockManager()});
 const { act, cleanup, fireEvent, render, renderHook, waitFor, within } = await import('@testing-library/react');
 const { default: DmxSalePage } = await import('./helpers/dmxSalePage.tsx');
@@ -40,20 +40,6 @@ const markerStorage: StripeCheckoutMarkerStorage = {
   setItem: (key, value) => dom.window.localStorage.setItem(`dmx:${key}`, value),
   removeItem: key => dom.window.localStorage.removeItem(`dmx:${key}`),
 };
-
-function installNavigationCapture() {
-  const location = {
-    get href() { return dom.window.location.href; },
-    get origin() { return dom.window.location.origin; },
-    get pathname() { return dom.window.location.pathname; },
-    get search() { return dom.window.location.search; },
-    get hash() { return dom.window.location.hash; },
-    assign: (url: string | URL) => redirects.push(String(url)),
-  };
-  Object.defineProperty(globalThis, 'window', {configurable: true, value: new Proxy(dom.window, {
-    get(target, property) { return property === 'location' ? location : Reflect.get(target, property, target); },
-  })});
-}
 
 afterEach(async () => {
   cleanup();
@@ -106,8 +92,10 @@ function orderPollDelay(client: QueryClient) {
   return (query.options as {refetchInterval: (query: unknown) => number | false}).refetchInterval(query);
 }
 
-function accelerateRecoveryPolling() {
-  mock.method(environmentManager, 'isServer', () => false);
+function accelerateRecoveryPolling(t: TestContext) {
+  const wasServer = environmentManager.isServer();
+  environmentManager.setIsServer(() => false);
+  t.after(() => environmentManager.setIsServer(() => wasServer));
   const setInterval = globalThis.setInterval;
   mock.method(globalThis, 'setInterval', (...[callback, delay, ...args]: Parameters<typeof setInterval>) =>
     setInterval(callback, delay === 60_000 ? 25 : delay, ...args));
@@ -121,7 +109,7 @@ function delivery(overrides: Partial<DeliveryOrderSummary> = {}): DeliveryOrderS
 
 function fixture(walletOverrides: Partial<EthereumWallet> = {}) {
   dom.reconfigure({url: `https://mons.shop${ROUTE}`});
-  installNavigationCapture();
+  captureNavigation(redirects);
   const requests: Array<{path: string; body: Record<string, unknown>; headers: Headers; credentials?: RequestCredentials}> = [];
   const state = {config: {...config}, configWait: null as Promise<void> | null, mainnetConfigWait: null as Promise<void> | null, mainnetConfig: {...config, chainId: 1, collectionAddress: DMX_MAINNET_COLLECTION,
     priceWei: '130000000000000000', saleOpen: false, storefrontVisible: true, stripeCheckout: {enabled: false, unitAmountCents: 19900}} as DmxSaleConfig, subject: SUBJECT, orders: [] as unknown[], history: [] as DeliveryOrderSummary[],
@@ -1341,14 +1329,14 @@ test('a successful return clears cancellation and resumes payment polling for an
 });
 
 for (const chainId of [11155111, 1] as const) for (const state of ['awaiting_payment', 'unavailable', 'manual_review']) {
-  test(`${chainId} silently recovers an old ${state} checkout through automatic polling`, async () => {
+  test(`${chainId} silently recovers an old ${state} checkout through automatic polling`, async t => {
     const f = fixture();
     seedSession();
     const dropId = chainId === 1 ? DMX_MAINNET_STRIPE_DROP_ID : DMX_STRIPE_DROP_ID;
     const sessionId = chainId === 1 ? 'cs_live_background_recovery' : SESSION;
     seedMarker(sessionId, SUBJECT, {dropId, createdAt: Date.now() - 24 * 60 * 60_000});
     f.state.orders = [{sessionId, quantity: 2, state}];
-    accelerateRecoveryPolling();
+    accelerateRecoveryPolling(t);
     const {view, client} = f.mount(chainId);
     await waitForOrderState(client, state, sessionId);
     assert.equal(orderPollDelay(client), 60_000);
@@ -1388,11 +1376,11 @@ for (const state of ['awaiting_payment', 'unavailable', 'manual_review', 'missin
   });
 }
 
-test('an omitted saved checkout automatically recovers after the fast polling window', async () => {
+test('an omitted saved checkout automatically recovers after the fast polling window', async t => {
   const f = fixture();
   seedSession();
   seedMarker(SESSION, SUBJECT, {createdAt: Date.now() - 130_000});
-  accelerateRecoveryPolling();
+  accelerateRecoveryPolling(t);
   const {result, client} = mountCheckout();
   await waitFor(() => assert.ok(result.current.missingOrder && !result.current.loading));
   assert.equal(orderPollDelay(client), 60_000);

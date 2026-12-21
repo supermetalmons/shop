@@ -72,10 +72,11 @@ test('receipt transfer signing requires a signTransaction function', () => {
   assert.equal(canSignReceiptTransferTransaction(true, new Set(['legacy', 0])), false);
 });
 
-test('receipt transfer signing rejects legacy-only and unspecified transaction versions', () => {
+test('receipt transfer signing rejects wallets without v0 transaction support', () => {
   const signTransaction = async () => undefined;
 
   assert.equal(canSignReceiptTransferTransaction(signTransaction, new Set(['legacy'])), false);
+  assert.equal(canSignReceiptTransferTransaction(signTransaction, new Set([1])), false);
   assert.equal(canSignReceiptTransferTransaction(signTransaction, null), false);
   assert.equal(canSignReceiptTransferTransaction(signTransaction, undefined), false);
 });
@@ -85,6 +86,7 @@ test('receipt transfer signing accepts a signer with v0 transaction support', ()
 
   assert.equal(canSignReceiptTransferTransaction(signTransaction, new Set(['legacy', 0])), true);
   assert.equal(canSignReceiptTransferTransaction(signTransaction, new Set([0])), true);
+  assert.equal(canSignReceiptTransferTransaction(signTransaction, new Set([0, 1])), true);
 });
 
 test('receipt reconciliation maps confirmed, definitive failure, and unknown separately', () => {

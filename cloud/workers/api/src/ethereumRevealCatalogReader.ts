@@ -1,6 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256Text as hash } from '../../../../shared/sha256.js';
 import { getOwnerHatchingGrail } from '../../../../shared/ethereum/ownerHatchingCatalog.js';
 import { isMainnet111kArtistDeployment } from '../../../../shared/ethereum/mainnet111kArtists.js';
 import type { EthereumArtworkCategory, EthereumRevealedArtwork } from '../../../../shared/ethereum/reveal.js';
@@ -41,7 +40,6 @@ const CANONICAL_METADATA_PAGE_BYTES = 1024 * 1024;
 const SNAPSHOT_METADATA_BYTES = DECODED_METADATA_BATCH_SIZE * MAX_REVEAL_METADATA_BYTES;
 const ALLOCATION_BASE_REVISION = `COALESCE((SELECT target_revision FROM reveal_catalog_generations
   WHERE batch_id=(SELECT allocation_base_generation FROM settings WHERE id=1)),0)`;
-const hash = (json: string) => bytesToHex(sha256(json));
 type UnitMapping = Pick<CanonicalMapping, 'category' | 'asset_id' | 'target_revision'>;
 
 function mappedUnit(unit: RevealOriginUnit, assignmentRevision: number, mapping?: UnitMapping): RevealEffectiveUnit {

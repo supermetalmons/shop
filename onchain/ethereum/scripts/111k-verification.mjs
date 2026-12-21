@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { encode, decode } from '@metamask/abi-utils';
-import { keccak_256 } from '@noble/hashes/sha3';
+import { keccak_256 } from '@noble/hashes/sha3.js';
 import { relicReservation, verifyRelicReservationSkip } from './relic-reservation-config.mjs';
 
 const ZERO = '0x' + '0'.repeat(40);
@@ -17,7 +17,7 @@ const CONSTRUCTOR_TYPES = ['address', 'address', 'address', 'string', 'bytes32',
 const STATS_TYPES = ['uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'bool', 'bytes32', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256'];
 const json = value => JSON.stringify(value, (_, entry) => typeof entry === 'bigint' ? entry.toString() : entry, 2) + '\n';
 const sha256 = value => createHash('sha256').update(value).digest('hex');
-const hash = value => '0x' + Buffer.from(keccak_256(value)).toString('hex');
+const hash = value => '0x' + Buffer.from(keccak_256(Buffer.from(value))).toString('hex');
 const bytes = value => Buffer.from(value.slice(2), 'hex');
 const address = value => {
   assert.ok(typeof value === 'string' && /^0x[0-9a-f]{40}$/i.test(value), 'Invalid verification address');

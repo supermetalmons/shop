@@ -1,5 +1,4 @@
 const productionExportBaseline = [
-  ["cloud/workers/api/cloudflare.config.ts","exports","default","platform","cloud/workers/api/cloudflare.config.ts"],
   ["cloud/workers/api/src/adminIrlCardReceipt.ts","exports","DIRECT_CARD_RECEIPT_CLAIM_ABSENCE_PROOF_MAX_AGE_MS","test","tests/api/adminIrlCardReceiptSafety.test.ts"],
   ["cloud/workers/api/src/adminIrlRedeem.ts","exports","ADMIN_IRL_REDEEM_MARKER_VERSION","test","tests/api/adminIrlCardRedeem.test.ts"],
   ["cloud/workers/api/src/adminIrlRedeemFinalizeOnchainReads.ts","exports","scanAssetsByOwner","test","cloud/workers/api/test/adminIrlRedeemFinalize.test.ts"],
@@ -86,7 +85,6 @@ const productionExportBaseline = [
   ["cloud/workers/api/src/stripeReceiptClaimWorkflow.ts","nsExports","entrypoint.StripeReceiptClaimWorkflowV1","platform","cloud/workers/api/cloudflare.config.ts"],
   ["cloud/workers/api/src/stripeReceiptClaimWorkflowDispatch.ts","exports","inspectReceiptClaimWorkflow","test","cloud/workers/api/test/stripeReceiptClaimWorkflowDispatch.test.ts"],
   ["cloud/workers/api/src/tarotClaimRelayerObject.ts","nsExports","entrypoint.TarotClaimRelayerObject","platform","cloud/workers/api/cloudflare.config.ts"],
-  ["cloud/workers/frontend/cloudflare.config.ts","exports","default","platform","cloud/workers/frontend/cloudflare.config.ts"],
   ["cloud/workers/frontend/src/index.ts","exports","entrypoint.apiServiceRequest","test","cloud/workers/frontend/test/worker.test.ts"],
   ["cloud/workers/frontend/src/index.ts","exports","entrypoint.default","platform","cloud/workers/frontend/cloudflare.config.ts"],
   ["cloud/workers/frontend/src/index.ts","exports","entrypoint.handleFrontendRequest","test","cloud/workers/frontend/test/worker.test.ts"],

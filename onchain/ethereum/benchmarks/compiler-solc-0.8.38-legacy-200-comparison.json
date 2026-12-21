@@ -1256,7 +1256,7 @@
       "test/NFT111KGas.t.sol": "58fcf06685b05e30848c95e2b79569e9a36edd3ef50cf66a654f9ed46dadf85e",
       "test/TestSupport.sol": "e38caf9478e823205a1260c275d2c5d9365c5c20b4b71f7057005834cb1e2184",
       "foundry.toml": "84373c775539089a6e33d3936a420943318097d175b4394eff9ab42ec2da0f7b",
-      "package-lock.json": "b9c694342923fa2bc860a63561f6fcb0237a7a41abe930b010f25563dcb2fa1b",
+      "package-lock.json": "949461481ba507925933787875ddef76e36d5aa2badcefec725b45161fd90a11",
       "scripts/benchmark-compiler.mjs": "04c3d9b6f577fcd001ebb769f9373b8997f6bd22984c1b4eb7a448da5bb6f0b3",
       "scripts/compiler-gate.mjs": "9374d76236693eb9266742d2995e927bb17dc93c78b2728be025d74e3d99c06c",
       "snapshots/NFT111KGasTest.json": "0482b6eb351796e337e8d63d72ca41b955c2b97a83d752862c7c5e84ccc0eeba"
@@ -1266,7 +1266,7 @@
       "test/NFT111KGas.t.sol": "58fcf06685b05e30848c95e2b79569e9a36edd3ef50cf66a654f9ed46dadf85e",
       "test/TestSupport.sol": "e38caf9478e823205a1260c275d2c5d9365c5c20b4b71f7057005834cb1e2184",
       "foundry.toml": "84373c775539089a6e33d3936a420943318097d175b4394eff9ab42ec2da0f7b",
-      "package-lock.json": "b9c694342923fa2bc860a63561f6fcb0237a7a41abe930b010f25563dcb2fa1b",
+      "package-lock.json": "949461481ba507925933787875ddef76e36d5aa2badcefec725b45161fd90a11",
       "scripts/benchmark-compiler.mjs": "04c3d9b6f577fcd001ebb769f9373b8997f6bd22984c1b4eb7a448da5bb6f0b3",
       "scripts/compiler-gate.mjs": "9374d76236693eb9266742d2995e927bb17dc93c78b2728be025d74e3d99c06c",
       "snapshots/NFT111KGasTest.json": "0482b6eb351796e337e8d63d72ca41b955c2b97a83d752862c7c5e84ccc0eeba"
@@ -1275,8 +1275,8 @@
   },
   "comparison": {
     "schemaVersion": 2,
-    "measuredAt": "2026-12-14T11:43:16.106Z",
-    "sourceCommit": "87f00c15305fb422a168fa398d29fcd9db1e7a40",
+    "measuredAt": "2026-12-21T21:02:55.356Z",
+    "sourceCommit": "21059eabf11a7422429e1c59e3c712a5eb9340ac",
     "sourceSha256": {
       "DMXOffchainRenderer.sol": "45b7d4bbda4c05fc7b61a8d5e78ac81c96f985aa2579c57b97a1d5486b1fa7ba",
       "DMXSaleController.sol": "be6dd697812a7292527b8a6a96c383fb16a2fe8c582e7c412e7586116ef8ba4d",
@@ -1292,7 +1292,7 @@
     "baselineReference": {
       "path": "benchmarks/compiler-solc-0.8.38-legacy-200-baseline.json",
       "updated": true,
-      "sha256": "f1ed2302b47e9489177b1182b97bda4c8d2d6b1af46a854efe3d76f0775d8b3e"
+      "sha256": "ac0b6b19da2f8042ae84cb221660b645f519385115210cd5b457a5188f39a802"
     },
     "benchmarkCount": 173,
     "writeBenchmarkCount": 150,
@@ -1301,13 +1301,13 @@
       "anvil": "anvil Version: 1.10.1\nCommit SHA: 7c15a1dd0ca75f2b4d6d7961ac55aacbe5cf6378\nBuild Timestamp: 2026-11-26T19:03:37.081103000Z (1795719817)\nBuild Profile: build",
       "node": "v26.14.0",
       "dependencies": {
-        "@metamask/abi-utils": "2.0.4",
-        "@noble/hashes": "1.8.0",
+        "@metamask/abi-utils": "3.0.0",
+        "@noble/hashes": "2.5.1",
         "@openzeppelin/contracts": "5.6.1",
         "@openzeppelin/merkle-tree": "1.0.8",
         "erc721a": "4.3.0"
       },
-      "packageLockSha256": "b9c694342923fa2bc860a63561f6fcb0237a7a41abe930b010f25563dcb2fa1b"
+      "packageLockSha256": "949461481ba507925933787875ddef76e36d5aa2badcefec725b45161fd90a11"
     },
     "reproduction": {
       "command": "node scripts/benchmark-compiler.mjs <output.json> [legacy|ir|all] [runs...] [--update-baseline]",

@@ -1,5 +1,4 @@
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256Text } from '../../../../shared/sha256.js';
 
 export const REVEAL_JSON_HTTP_METADATA = { contentType: 'application/json; charset=utf-8', cacheControl: 'no-store' } as const;
 
@@ -10,6 +9,6 @@ export function putRevealMetadataConditionally(bucket: Pick<R2Bucket, 'put'>, ke
     httpMetadata: REVEAL_JSON_HTTP_METADATA,
     customMetadata: { ...previous?.customMetadata, revealDeployment: identity.deploymentId, revealToken: identity.tokenId,
       revealMetadataRevision: String(metadataRevision),
-      ...(previous?.customMetadata?.sha256 === undefined ? {} : { sha256: bytesToHex(sha256(metadataJson)) }) },
+      ...(previous?.customMetadata?.sha256 === undefined ? {} : { sha256: sha256Text(metadataJson) }) },
   });
 }

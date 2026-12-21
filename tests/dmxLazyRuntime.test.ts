@@ -14,7 +14,7 @@ import { RouteLoadError } from '../src/lib/routeLoading.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
 import { mintAvailabilityText, setupFrontendDom } from './helpers/frontendDom.ts';
 
-const { dom } = setupFrontendDom();
+const { dom, captureNavigation } = setupFrontendDom();
 const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
 const runtimeUrl = new URL('../src/ethereum/DmxSaleRuntime.tsx', import.meta.url).href;
 const shellUrl = new URL('../src/ethereum/DmxSalePage.tsx', import.meta.url).href;
@@ -74,18 +74,7 @@ async function fixture(t: TestContext, search = '') {
     redirects: [] as string[],
     notices: [] as string[],
   };
-  const location = {
-    get href() { return dom.window.location.href; },
-    get origin() { return dom.window.location.origin; },
-    get pathname() { return dom.window.location.pathname; },
-    get search() { return dom.window.location.search; },
-    get hash() { return dom.window.location.hash; },
-    assign: (url: string | URL) => state.redirects.push(String(url)),
-    reload: () => { state.reloads++; },
-  };
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: new Proxy(dom.window, {
-    get(target, property) { return property === 'location' ? location : Reflect.get(target, property, target); },
-  }) });
+  captureNavigation(state.redirects, () => { state.reloads++; });
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(input), dom.window.location.origin).pathname;
     if (path === dmxSalePaths(1).config) { state.configReads++; return Response.json(state.config); }

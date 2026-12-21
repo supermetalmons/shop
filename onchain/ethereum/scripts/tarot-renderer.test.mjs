@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { keccak_256 } from '@noble/hashes/sha3';
+import { keccak_256 } from '@noble/hashes/sha3.js';
 import { encodeAbi, encodeCall } from '../../../shared/ethereum/abi.ts';
 import { withMetadataLock } from '../../../scripts/ethereum-metadata/lock.ts';
 import { COLLECTION_IMAGE, main, parseArguments, readState, runActivation, validateTransaction, verifyControllerHandoff, verifyEvents } from './tarot-renderer.mjs';

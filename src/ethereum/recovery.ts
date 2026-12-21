@@ -2,8 +2,8 @@ import type { Ethereum111kConfig, EthereumPreparedTransaction } from '../../shar
 import { decodeEventLogs, decodeReturn, encodeCall, type EthereumLog } from '../../shared/ethereum/abi';
 import { ethereumReceiptIdsHash, ethereumTokenIdsHash } from '../../shared/ethereum/crypto';
 import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_UNBOX_QUANTITY, ethereumItemDisplayIdMaximum, parseEthereumCrateBatch } from '../../shared/ethereum/protocol';
-import { keccak_256 } from '@noble/hashes/sha3';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { keccak_256 } from '@noble/hashes/sha3.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
 import { ethereumAddress, ethereumChainId } from './wallet';
 import type { EthereumPendingTransaction, EthereumSubmission } from './state';

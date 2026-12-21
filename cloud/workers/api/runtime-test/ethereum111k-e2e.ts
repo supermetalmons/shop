@@ -4,9 +4,9 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { secp256k1 } from '@noble/curves/secp256k1';
-import { keccak_256 } from '@noble/hashes/sha3';
-import { bytesToHex } from '@noble/hashes/utils';
+import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { keccak_256 } from '@noble/hashes/sha3.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { decodeEventLogs, decodeReturn, encodeAbi, encodeCall, type EthereumLog } from '../../../../shared/ethereum/abi.ts';
 import { checksumEthereumAddress, crateClaimDigest, deliveryDigest, ethereumReceiptIdsHash, ethereumTokenIdsHash, ethereumSignerAddress, signDigest } from '../../../../shared/ethereum/crypto.ts';
 import { physicalCrateArtworkIds, ethereumHexQuantity, ethereumReceiptTokenId, ethereumItemKind, ethereumMetadataTokenId, type EthereumMetadata, ETHEREUM_FUNCTIONS, ETHEREUM_MAX_UNBOX_QUANTITY, ETHEREUM_MAX_TOKEN_INFO_BATCH_SIZE, ETHEREUM_INVENTORY_EXPECTED_REQUEST_SIZE } from '../../../../shared/ethereum/protocol.ts';
@@ -136,7 +136,7 @@ const { rpcUrl, rpc, stop } = await startAnvil({ chainId: 31337, hardfork: 'prag
 try {
   const accounts = await rpc<string[]>('eth_accounts');
   const [admin, buyer, secondBuyer] = accounts;
-  const key = bytesToHex(secp256k1.utils.randomPrivateKey());
+  const key = bytesToHex(secp256k1.utils.randomSecretKey());
   const signer = ethereumSignerAddress(key);
   const discounts = JSON.parse(await readFile(resolve(root, 'src/ethereum/discounts/111k.json'), 'utf8')) as {
     root: string; proofs: Record<string, string[]>;

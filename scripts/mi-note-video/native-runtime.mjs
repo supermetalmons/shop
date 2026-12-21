@@ -15,7 +15,7 @@ const preservedHashes = Object.freeze({
   runtimeReceipt: '245e4a945f28034b830e722a59bf12af47915b99f046bf4b24cf6fb0f2429893',
   node: '533bd644c5ae0e0ea3a80e433aad16b817447ccba1e1eea701875eac80cb75d4',
   srgb: '2b3aa1645779a9e634744faf9b01e9102b0c9b88fd6deced7934df86b949af7e',
-  packageLock: '40be85f58de4f60c82d0e00a889c194d3e18252a075667df55874c18c8eee8c5',
+  packageLock: 'a7abc0bab043b8711b93b347702333be395eba4f4e0c534ed08d160a08c7fe73',
 });
 const nativeAppHashes = Object.freeze({
   app: 'e270a1def8c960e482401b12926dbbd1a857a2c559623cfeb5196468e8973b62',

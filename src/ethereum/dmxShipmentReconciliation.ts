@@ -1,5 +1,4 @@
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { sha256Text } from '../../shared/sha256';
 import type { DeliveryOrderSummary } from '../../shared/contracts';
 import type { DmxStripeDropId } from '../../shared/ethereum/dmxStripe';
 import type { DmxStripeOrderSummary } from '../../shared/ethereum/dmxStripeOrders';
@@ -20,7 +19,7 @@ type ShipmentInput = {
 };
 
 function dmxAssignmentFingerprint(sessionId: string, cardIds: readonly number[]) {
-  return bytesToHex(sha256(utf8ToBytes(JSON.stringify([sessionId, cardIds]))));
+  return sha256Text(JSON.stringify([sessionId, cardIds]));
 }
 
 function orderFingerprint(order: DmxStripeOrderSummary) {

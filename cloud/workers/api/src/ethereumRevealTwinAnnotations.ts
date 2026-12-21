@@ -1,5 +1,4 @@
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256Text } from '../../../../shared/sha256.js';
 import type { EthereumRevealedArtwork } from '../../../../shared/ethereum/reveal.js';
 import { appendTwinTrait, type TwinRole } from '../../../../shared/ethereum/twinMetadataTrait.js';
 import type { RevealCanonicalMetadata } from './ethereumRevealCatalogTypes.js';
@@ -44,7 +43,7 @@ export function applyTwinMetadata(sql: RevealSql, values: Map<string, RevealCano
     if (twin.painting_id !== previous.assetId || twin.predecessor_sha256 !== previous.targetSha256 ||
       twin.metadata_revision !== previous.metadataRevision + 1) throw new Error('Twin annotation metadata predecessor changed.');
     const metadataJson = appendTwinTrait(previous.metadataJson, twin.role);
-    if (bytesToHex(sha256(metadataJson)) !== twin.target_sha256) throw new Error('Twin annotation metadata checksum changed.');
+    if (sha256Text(metadataJson) !== twin.target_sha256) throw new Error('Twin annotation metadata checksum changed.');
     values.set(twin.token_id, { ...previous, artwork: annotatedArtwork(previous.artwork, twin), metadataJson,
       metadataRevision: twin.metadata_revision, targetSha256: twin.target_sha256, expectedJsons: [previous.metadataJson], allowMissing: false, migration: true });
   }

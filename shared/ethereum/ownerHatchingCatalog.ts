@@ -1,5 +1,4 @@
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256Text } from '../sha256.ts';
 import supplement from './ownerHatchingCatalog.json';
 import type { EthereumArtworkCategory } from './reveal.ts';
 import type { RevealAssetCatalogDescriptor } from './revealAssetCatalog.ts';
@@ -99,7 +98,7 @@ const grails: readonly OwnerHatchingGrail[] = Object.freeze(supplement.batches.f
 }))));
 const byId = new Map(grails.map(grail => [grail.assetId, grail]));
 
-export const ownerHatchingCatalogSha256 = bytesToHex(sha256(JSON.stringify(supplement)));
+export const ownerHatchingCatalogSha256 = sha256Text(JSON.stringify(supplement));
 
 export function getOwnerHatchingGrails(): readonly OwnerHatchingGrail[] {
   return grails;

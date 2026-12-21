@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "measuredAt": "2026-12-14T11:42:58.259Z",
-  "sourceCommit": "87f00c15305fb422a168fa398d29fcd9db1e7a40",
+  "measuredAt": "2026-12-21T21:02:04.159Z",
+  "sourceCommit": "21059eabf11a7422429e1c59e3c712a5eb9340ac",
   "provenance": {
     "sourceSha256": {
       "DMXOffchainRenderer.sol": "45b7d4bbda4c05fc7b61a8d5e78ac81c96f985aa2579c57b97a1d5486b1fa7ba",
@@ -18,11 +18,11 @@
     "gasTestSha256": "58fcf06685b05e30848c95e2b79569e9a36edd3ef50cf66a654f9ed46dadf85e",
     "harnessSha256": "6bfc11195fe3c98b988a6c78d0e3d1a04961ec4eb9be1f01571a260f19a7a16e",
     "testSupportSha256": "e38caf9478e823205a1260c275d2c5d9365c5c20b4b71f7057005834cb1e2184",
-    "packageLockSha256": "b9c694342923fa2bc860a63561f6fcb0237a7a41abe930b010f25563dcb2fa1b",
+    "packageLockSha256": "949461481ba507925933787875ddef76e36d5aa2badcefec725b45161fd90a11",
     "discountProofSha256": "92d4c940f6c0783f27889915f44d7048007b10960542887fff1379d486eb21ee",
     "dependencies": {
-      "@metamask/abi-utils": "2.0.4",
-      "@noble/hashes": "1.8.0",
+      "@metamask/abi-utils": "3.0.0",
+      "@noble/hashes": "2.5.1",
       "@openzeppelin/contracts": "5.6.1",
       "@openzeppelin/merkle-tree": "1.0.8",
       "erc721a": "4.3.0"

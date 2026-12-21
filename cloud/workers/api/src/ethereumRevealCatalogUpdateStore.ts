@@ -1,7 +1,6 @@
 import { emptyPoolRelease } from '../../../../shared/ethereum/installedMixedAllocation.js';
 import type { EmptyPoolBatch } from '../../../../shared/ethereum/revealMaintenance.js';
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { sha256Text as hash } from '../../../../shared/sha256.js';
 import { getOwnerHatchingGrail, requireOrdinaryCatalogTarget } from '../../../../shared/ethereum/ownerHatchingCatalog.js';
 import { isMainnet111kArtistDeployment, requireMainnet111kArtistCoverage } from '../../../../shared/ethereum/mainnet111kArtists.js';
 import type { EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.js';
@@ -29,7 +28,6 @@ import { revealCollectionBlocks } from './ethereumRevealCollectionBlocks.js';
 import { initializeRevealCatalogSchemaV1 } from './ethereumRevealSchema/catalog.js';
 import type { RevealSql } from './ethereumRevealStore.js';
 
-const hash = (json: string) => bytesToHex(sha256(json));
 
 export class EthereumRevealCatalogUpdateStore {
   readonly ownerHatching: EthereumOwnerHatchingStore;

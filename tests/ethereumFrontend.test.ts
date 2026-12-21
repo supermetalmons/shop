@@ -5,8 +5,8 @@ import relicPublication from '../releases/111k-relic-names-2026-11-11/verificati
 import { resolveEthereum111kConfig } from '../shared/ethereum/config.ts';
 import { ethereumAssetId } from '../shared/ethereum/protocol.ts';
 import { encodeAbi, encodeCall, ETHEREUM_EVENT_TOPICS, type EthereumLog } from '../shared/ethereum/abi.ts';
-import { keccak_256 } from '@noble/hashes/sha3';
-import { bytesToHex } from '@noble/hashes/utils';
+import { keccak_256 } from '@noble/hashes/sha3.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { ethereumReceiptIdsHash, ethereumTokenIdsHash } from '../shared/ethereum/crypto.ts';
 import { ethereumApi, EthereumApiError } from '../src/ethereum/api.ts';
 import { ethereumInventoryQueryKey, ethereumInventoryScope, ethereumInventoryView, toggleEthereumSelection } from '../src/ethereum/state.ts';

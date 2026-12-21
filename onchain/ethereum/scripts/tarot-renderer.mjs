@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { keccak_256 } from '@noble/hashes/sha3';
+import { keccak_256 } from '@noble/hashes/sha3.js';
 import { decodeReturn, encodeAbi, encodeCall } from '../../../shared/ethereum/abi.ts';
 import sepoliaSale from '../../../releases/dmx-sale-sepolia-v1/deployment.json' with { type: 'json' };
 import { withMetadataLock } from '../../../scripts/ethereum-metadata/lock.ts';

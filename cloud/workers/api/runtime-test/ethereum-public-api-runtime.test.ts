@@ -89,9 +89,7 @@ export default {
     name: 'ethereum-public-api-runtime', main: fixturePath,
     compatibility_date: production.compatibility_date, compatibility_flags: production.compatibility_flags,
     ...localEthereumRevealBindings(),
-    d1_databases: production.d1_databases.filter((db: Json) => ['OPS_DB', 'COMMERCE_DB'].includes(db.binding)).map((db: Json) => ({
-      ...db, remote: false, migrations_dir: resolve('cloud/workers/api', db.migrations_dir),
-    })),
+    d1_databases: production.d1_databases.filter(db => ['OPS_DB', 'COMMERCE_DB'].includes(db.binding)),
     vars: { ETHEREUM_111K_CHAIN_ID: '11155111', ETHEREUM_111K_CONTRACT_ADDRESS: SCOPES[1].contractAddress,
       ETHEREUM_111K_METADATA_BASE_URI: SCOPES[1].metadataBaseUri, ETHEREUM_111K_DEPLOYMENT_BLOCK: '100',
       ETHEREUM_111K_RPC_URL: '', ALCHEMY_MI_NOTE_API_KEY: 'public-runtime-only',

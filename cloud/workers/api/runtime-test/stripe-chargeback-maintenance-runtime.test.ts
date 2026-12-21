@@ -7,6 +7,7 @@ import test from 'node:test';
 import { createTestHarness } from 'wrangler';
 import { withStripeChargebackMaintenance } from '../../../../scripts/shared/stripeChargebackMaintenance.ts';
 import type { StripeChargebackMaintenance } from '../src/stripeChargebackMaintenance.ts';
+import { STRIPE_API_VERSION } from '../src/stripeProviderConfig.ts';
 
 type CallerEnv = { CHARGEBACKS: Service<StripeChargebackMaintenance> };
 
@@ -95,7 +96,7 @@ export default {
       observed: {
         redirect: 'manual',
         authorization: 'Bearer sk_test_runtime',
-        version: '2026-07-29.dahlia',
+        version: STRIPE_API_VERSION,
         url: 'https://api.stripe.com/v1/disputes?limit=10',
       },
     });

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { encode } from '@metamask/abi-utils';
-import { keccak_256 } from '@noble/hashes/sha3';
+import { keccak_256 } from '@noble/hashes/sha3.js';
 import { writeDeploymentFile } from './deployment-files.mjs';
 import { compileFrozen, frozenCompilerInput } from './111k-deployment.mjs';
 import { load111kVerification, verify111kDeployment } from './111k-verification.mjs';

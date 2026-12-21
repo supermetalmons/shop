@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { decode } from '@metamask/abi-utils';
-import { keccak_256 } from '@noble/hashes/sha3';
+import { keccak_256 } from '@noble/hashes/sha3.js';
 
 const legacyReservation = Object.freeze({ quantity: 18, valueWei: '18000000000000000' });
 

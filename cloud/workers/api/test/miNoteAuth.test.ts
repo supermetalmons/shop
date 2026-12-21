@@ -2,9 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { secp256k1 } from '@noble/curves/secp256k1';
-import { keccak_256 } from '@noble/hashes/sha3';
-import { bytesToHex, concatBytes, utf8ToBytes } from '@noble/hashes/utils';
+import { ethereumSignerAddress, personalMessageHash, signDigest } from '../../../../shared/ethereum/crypto.ts';
 import {
   MI_NOTE_AUTH_CHALLENGE_PATH, MI_NOTE_AUTH_LOGOUT_PATH, MI_NOTE_AUTH_VERIFY_PATH, MI_NOTE_SESSION_HEADER,
   type MiNoteEthereumChallenge, type MiNoteEthereumSession,
@@ -15,14 +13,11 @@ import { d1Database } from './commerceD1Harness.ts';
 const NOW = Date.parse('2026-09-26T12:00:00Z');
 const ORIGIN = 'https://mons.shop';
 const PREORDER = 'mi_note_cards_devnet';
-const KEY = new Uint8Array(32).fill(17);
-const ADDRESS = `0x${bytesToHex(keccak_256(secp256k1.getPublicKey(KEY, false).subarray(1)).subarray(12))}`;
+const KEY = '11'.repeat(32);
+const ADDRESS = ethereumSignerAddress(KEY);
 
 function sign(message: string, key = KEY): string {
-  const body = utf8ToBytes(message);
-  const hash = keccak_256(concatBytes(utf8ToBytes(`\x19Ethereum Signed Message:\n${body.length}`), body));
-  const signature = secp256k1.sign(hash, key);
-  return `0x${bytesToHex(signature.toCompactRawBytes())}${(signature.recovery + 27).toString(16)}`;
+  return signDigest(key, personalMessageHash(message));
 }
 
 function request(path: string, data: unknown = {}, token?: string, origin = ORIGIN): Request {
@@ -89,7 +84,7 @@ test('challenge signatures reject wrong signer, wrong message, expiry, malformed
     const verify = (signature: string, now = NOW + 1000) => handleMiNoteAuthRequest(request(MI_NOTE_AUTH_VERIFY_PATH, {
       challengeId: challenge.challengeId, signature,
     }), f.env, MI_NOTE_AUTH_VERIFY_PATH, now);
-    assert.equal((await verify(sign(challenge.message, new Uint8Array(32).fill(18)))).status, 401);
+    assert.equal((await verify(sign(challenge.message, '12'.repeat(32)))).status, 401);
     assert.equal((await verify(sign(challenge.message + ' tampered'))).status, 401);
     assert.equal((await verify('0x' + '00'.repeat(65))).status, 401);
     assert.equal((await verify('0x1234')).status, 400);

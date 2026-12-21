@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { p256 } from '@noble/curves/p256';
+import { p256 } from '@noble/curves/nist.js';
 import { decodeFunctionData, getAddress, padHex, toHex, type Address, type Hex } from 'viem';
 import { PASSKEY_SAFE_PROFILE, PASSKEY_SAFE_CONTRACTS, isPasskeySafeNft, passkeySafeAbi, passkeySafeDeployment, passkeySafeTransfer, passkeyApprovalDigest, passkeySequenceReviewDigest } from '../../../../shared/passkeySafe.js';
 import { encodePasskeySafeSignature, passkeySponsorFees, SAFE_MAXIMUM_FEE } from '../src/passkeySafeChain.js';
 import { PasskeySafeJournal, transferOp, type SafeIntent } from '../src/passkeySafeJournal.js';
 
-const point = p256.ProjectivePoint.BASE.toAffine();
+const point = p256.Point.BASE.toAffine();
 const key = {x: padHex(toHex(point.x)), y: padHex(toHex(point.y))};
 const signer = getAddress('0x8d36e6ff7e49e1b665c0b83b5394606beed804a9');
 const plan = passkeySafeDeployment(key, signer);
@@ -25,7 +25,7 @@ function assertionFor(hash: Hex) {
   const client = Buffer.from(JSON.stringify({type:'webauthn.get',challenge:Buffer.from(hash.slice(2),'hex').toString('base64url'),
     origin:'https://mons.shop',crossOrigin:false}));
   const digest = createHash('sha256').update(auth).update(createHash('sha256').update(client).digest()).digest();
-  const signature = p256.sign(digest,1n).toDERRawBytes();
+  const signature = p256.sign(digest, p256.Point.Fn.toBytes(1n), { prehash: false, format: 'der' });
   return {response:{authenticatorData:auth.toString('base64url'),clientDataJSON:client.toString('base64url'),signature:Buffer.from(signature).toString('base64url')}};
 }
 
@@ -60,8 +60,14 @@ test('NFT transfer approval binds the receiving address, collection, token, Safe
   assert.throws(() => passkeySafeTransfer(plan.address,collection,6,plan.address,'0'));
   assert.throws(() => encodePasskeySafeSignature(signer,key,expected,{response:{clientDataJSON:'e30',signature:'',authenticatorData:''}}));
   const signed = assertionFor(expected);
-  assert.doesNotThrow(() => encodePasskeySafeSignature(signer,key,expected,signed));
-  const other = p256.ProjectivePoint.BASE.multiply(2n).toAffine();
+  const encoded = encodePasskeySafeSignature(signer,key,expected,signed);
+  const signature = p256.Signature.fromBytes(Buffer.from(signed.response.signature, 'base64url'), 'der');
+  const highS = new p256.Signature(signature.r, p256.Point.Fn.neg(signature.s));
+  assert.ok(highS.hasHighS());
+  assert.equal(encodePasskeySafeSignature(signer, key, expected, {
+    response: { ...signed.response, signature: Buffer.from(highS.toBytes('der')).toString('base64url') },
+  }), encoded);
+  const other = p256.Point.BASE.multiply(2n).toAffine();
   assert.throws(() => encodePasskeySafeSignature(signer,{x:padHex(toHex(other.x)),y:padHex(toHex(other.y))},expected,signed),/Invalid passkey signature/);
 });
 

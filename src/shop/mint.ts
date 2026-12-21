@@ -1,4 +1,4 @@
-import { bytesToHex } from '@noble/hashes/utils';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { LAMPORTS_PER_SOL } from '@solana/web3.js';
 import type { FrontendDeploymentConfig } from '../config/deployment';
 import type { BoxMinterConfigAccount, buildMintBoxesTxWithAccounts } from '../lib/boxMinter';

@@ -27,7 +27,7 @@
     "test:dmx-gas-check": "node --test scripts/check-dmx-gas-snapshots.test.mjs",
     "gas:regression": "node --import tsx scripts/compare-gas.mjs",
     "gas:delivery": "node --import tsx scripts/benchmark-delivery-configs.mjs",
-    "gas:delivery:history": "node --import tsx scripts/benchmark-registered-delivery.mjs",
+    "gas:delivery:history": "node --import tsx scripts/benchmark-delivery-configs.mjs --history",
     "gas:compiler-gate": "node scripts/check-registered-compiler.mjs",
     "test:gas-check": "node --test scripts/check-gas-snapshots.test.mjs",
     "test:gas-comparison": "node --test scripts/gas-comparison.test.mjs",
@@ -48,8 +48,8 @@
     "public-relics:calldata": "node scripts/public-relics.mjs calldata"
   },
   "devDependencies": {
-    "@metamask/abi-utils": "2.0.4",
-    "@noble/hashes": "1.8.0",
+    "@metamask/abi-utils": "3.0.0",
+    "@noble/hashes": "2.5.1",
     "@openzeppelin/contracts": "5.6.1",
     "@openzeppelin/merkle-tree": "1.0.8",
     "erc721a": "4.3.0"

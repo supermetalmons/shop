@@ -96,12 +96,14 @@ test('historical delivery reproduction refuses to overwrite original reports', (
   for (const name of ['v10-registered-delivery.json', 'registered-delivery.json']) {
     const path = join(root, 'benchmarks', name);
     const before = read(path);
-    const result = spawnSync(process.execPath, ['scripts/benchmark-delivery-configs.mjs', path],
-      { cwd: root, encoding: 'utf8' });
-    assert.ifError(result.error);
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /Historical delivery reports are protected/);
-    assert.equal(read(path), before);
+    for (const args of [[], ['--history']]) {
+      const result = spawnSync(process.execPath, ['scripts/benchmark-delivery-configs.mjs', ...args, path],
+        { cwd: root, encoding: 'utf8' });
+      assert.ifError(result.error);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /Historical delivery reports are protected/);
+      assert.equal(read(path), before);
+    }
   }
 });
 
@@ -114,6 +116,7 @@ test('historical delivery output protection recognizes filesystem aliases', t =>
   mkdirSync(join(contractRoot, 'benchmarks'));
   const script = join(contractRoot, 'scripts/benchmark-delivery-configs.mjs');
   cpSync(join(root, 'scripts/benchmark-delivery-configs.mjs'), script);
+  cpSync(join(root, 'scripts/historical-benchmark.mjs'), join(contractRoot, 'scripts/historical-benchmark.mjs'));
   const historicalReport = join(contractRoot, 'benchmarks/v10-registered-delivery.json');
   const defaultOutput = join(contractRoot, 'benchmarks/v10-registered-delivery-reproduction.json');
   writeFileSync(historicalReport, 'historical evidence');

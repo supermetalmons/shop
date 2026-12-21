@@ -38,6 +38,10 @@ test('concurrent first rescan entries can recover after both tabs created a wrap
   const firstTab = {
     crypto,
     localStorage: new Proxy(secondTab.localStorage, {
+      get(storage, property) {
+        if (property === 'getItem' || property === 'setItem') return storage[property].bind(storage);
+        return Reflect.get(storage, property, storage);
+      },
       ownKeys(storage) {
         const keys = Reflect.ownKeys(storage);
         secondEntry = sealNfcHistoryCode(secondTab, 10, secondCode, false);

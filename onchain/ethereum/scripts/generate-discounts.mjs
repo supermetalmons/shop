@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { decode, encode } from '@metamask/abi-utils';
-import { keccak_256 } from '@noble/hashes/sha3';
+import { keccak_256 } from '@noble/hashes/sha3.js';
 import { StandardMerkleTree } from '@openzeppelin/merkle-tree';
 
 const fixtures = new URL('../fixtures/discounts/', import.meta.url);
@@ -15,7 +15,7 @@ const browserPath = new URL('../../../src/ethereum/discounts/111k.json', import.
 const ownershipChunkSize = 100;
 
 function encodeCall(signature, types, args) {
-  const selector = Buffer.from(keccak_256(signature)).subarray(0, 4).toString('hex');
+  const selector = Buffer.from(keccak_256(Buffer.from(signature))).subarray(0, 4).toString('hex');
   return `0x${selector}${Buffer.from(encode(types, args)).toString('hex')}`;
 }
 

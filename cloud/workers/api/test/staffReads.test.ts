@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import nacl from 'tweetnacl';
+import { STRIPE_API_VERSION } from '../src/stripeProviderConfig.ts';
 import { createCommerceD1, createCommerceD1Harness, seedCommerceDocument, seedCommerceDocuments } from './commerceD1Harness.ts';
 import {
   ADMIN_PROFILE_PATH,
@@ -573,7 +574,7 @@ test('admin and fulfillment read routes preserve access, pagination, masking, an
     fixtureStaffDependencies(async (input, init) => {
       const url = String(input);
       if (url.includes('api.stripe.com')) {
-        assert.equal(new Headers(init?.headers).get('stripe-version'), '2026-07-29.dahlia');
+        assert.equal(new Headers(init?.headers).get('stripe-version'), STRIPE_API_VERSION);
         return Response.json({ error: 'temporary' }, { status: 503 });
       }
       return Response.json([{ document: {

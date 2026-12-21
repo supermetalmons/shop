@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { keccak_256 } from '@noble/hashes/sha3';
+import { keccak_256 } from '@noble/hashes/sha3.js';
 import { deploymentJson as json, writeDeploymentFile } from './deployment-files.mjs';
 
 export const SEPOLIA_DEPLOYMENT_FEE_CEILING_WEI = '5000000000000000';

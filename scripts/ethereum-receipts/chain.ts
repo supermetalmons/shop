@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomInt } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { keccak_256 } from '@noble/hashes/sha3';
+import { keccak_256 } from '@noble/hashes/sha3.js';
 import { encodeCall, decodeReturn, decodeEventLogs } from '../../shared/ethereum/abi.ts';
 import { deliveryDigest, ethereumReceiptIdsHash, recoverEthereumAddress } from '../../shared/ethereum/crypto.ts';
 import { RECEIPT_COLLECTION, RECEIPT_CONFIRMATIONS, ZERO_ADDRESS, receiptSha256, validateReceiptProof,

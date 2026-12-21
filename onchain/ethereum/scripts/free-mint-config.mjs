@@ -1,6 +1,6 @@
 import { encode } from '@metamask/abi-utils';
-import { keccak_256 } from '@noble/hashes/sha3';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { keccak_256 } from '@noble/hashes/sha3.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 
 export const MAX_FREE_MINT_WALLETS = 32;
 const limits = { crates: 5555, warehouses: 505, relics: 18 };

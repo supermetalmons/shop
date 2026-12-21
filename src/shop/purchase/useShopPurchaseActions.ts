@@ -7,7 +7,6 @@ import {
   fetchBoxMinterConfig,
   fetchDiscountMintRecordUsedCount,
 } from '../../lib/boxMinter';
-import { getDiscountProof, isDiscountListed } from '../../lib/discounts';
 import { registerRecentExpectedInventoryAssets } from '../../lib/recentExpectedInventoryAssets';
 import {
   useShopPurchaseActionsWithRuntime,
@@ -23,12 +22,12 @@ const DEFAULT_RUNTIME = {
   buildMintVariantBoxTxWithAccounts,
   fetchBoxMinterConfig,
   fetchDiscountMintRecordUsedCount,
-  getDiscountProof,
-  isDiscountListed,
+  getDiscountProof: async (dropId, address) => (await import('../../lib/discounts')).getDiscountProof(dropId, address),
+  isDiscountListed: async (dropId, address) => (await import('../../lib/discounts')).isDiscountListed(dropId, address),
   registerRecentExpectedInventoryAssets,
   redirect: (url: string) => window.location.assign(url),
-};
+} satisfies ShopPurchaseRuntime;
 
 export function useShopPurchaseActions(options: ShopPurchaseActionsOptions) {
-  return useShopPurchaseActionsWithRuntime(options, DEFAULT_RUNTIME satisfies ShopPurchaseRuntime);
+  return useShopPurchaseActionsWithRuntime(options, DEFAULT_RUNTIME);
 }

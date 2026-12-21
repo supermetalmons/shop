@@ -1,5 +1,5 @@
-import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
+import { sha256Text } from '../../shared/sha256';
+import { hexToBytes } from '@noble/hashes/utils.js';
 import checksums from 'virtual:discount-proof-checksums';
 import { discountProofFiles, discountProofRoot, isDiscountProof } from '../../shared/discountProofs';
 import { raceWithSignal } from '../../shared/raceWithSignal';
@@ -17,7 +17,7 @@ async function fetchProofs(path: string, root: string, bucket: number): Promise<
     const response = await raceWithSignal(fetch('/' + path, { credentials: 'omit', cache: 'no-cache', signal }), signal);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const body = await raceWithSignal(response.text(), signal);
-    if (bytesToHex(sha256(body)) !== checksums[root]?.[bucket]) {
+    if (sha256Text(body) !== checksums[root]?.[bucket]) {
       throw new Error('Discount proof checksum mismatch');
     }
     const data = JSON.parse(body);

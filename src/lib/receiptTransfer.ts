@@ -1,3 +1,4 @@
+import type { SupportedTransactionVersions } from '@solana/wallet-adapter-base';
 import { PublicKey } from '@solana/web3.js';
 import type { InventoryItem } from '../types';
 import type { SubmittedTransactionReconciliationResult } from './solana';
@@ -42,7 +43,7 @@ const SYSTEM_PROGRAM_ADDRESS = PublicKey.default.toBase58();
 
 export function canSignReceiptTransferTransaction(
   signTransaction: unknown,
-  supportedTransactionVersions?: ReadonlySet<'legacy' | 0> | null,
+  supportedTransactionVersions?: SupportedTransactionVersions,
 ): boolean {
   return typeof signTransaction === 'function' && supportedTransactionVersions?.has(0) === true;
 }
