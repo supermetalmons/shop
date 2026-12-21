@@ -122,6 +122,15 @@ function readCommerceD1Checks(queryBatch: D1MaintenanceQueryBatch) {
         WHERE path_revision.document_path IS NULL) AS missing_live_count`,
     legacyRecovery: `SELECT COUNT(*) AS count FROM commerce_documents
       WHERE document_kind = 'delivery_order' AND json_type(document_json, '$.receiptRecovery') IS NOT NULL`,
+    checkoutExpiryMismatch: `SELECT 1 FROM ethereum_delivery_checkouts AS checkout
+      LEFT JOIN ethereum_checkout_expiry AS draft USING (checkout_id)
+      WHERE (draft.checkout_id IS NOT NULL) <> (
+        NOT EXISTS (SELECT 1 FROM ethereum_delivery_quotes WHERE checkout_id = checkout.checkout_id)
+        AND NOT EXISTS (SELECT 1 FROM ethereum_delivery_checkout_attempts WHERE checkout_id = checkout.checkout_id)
+      ) OR (draft.checkout_id IS NOT NULL AND (
+        draft.chain_id <> checkout.chain_id OR draft.contract_address <> checkout.contract_address
+        OR draft.expires_at_ms <> checkout.expires_at_ms
+      )) LIMIT 1`,
     preorderAssetLookup: `SELECT
       (SELECT COUNT(*) FROM commerce_preorder_orders AS preorder, json_each(preorder.assets_json) AS asset
         WHERE json_type(preorder.assets_json, '$[' || asset.key || '].address') = 'text'
@@ -230,10 +239,11 @@ export function checkCommerceD1(
   const {
     authorityRows, stripeCheckoutControls, leaseRows, identityState, commitGuardState, deliveryOwnerRevisionState, documentPathRevisionState,
     legacyRecovery, inventory, inventoryWordMismatch, invalidProcessedTimeRows, notificationControls, recoveryControls, packStatusControls,
-    missingRecovery, missing, invalidNotificationOwners, invalidStripeDue, preorderAssetLookup,
+    missingRecovery, missing, invalidNotificationOwners, invalidStripeDue, preorderAssetLookup, checkoutExpiryMismatch,
     dmxReservations, dmxOrphanedShipments, dmxDeliveryIdPlan, dmxReconciliationPlan,
   } = readCommerceD1Checks(queryBatch);
   auditDmxRedemptions(queryRemoteCommerceD1, { dmxReservations, dmxOrphanedShipments, dmxDeliveryIdPlan, dmxReconciliationPlan });
+  if (checkoutExpiryMismatch.length) fail('Commerce D1 Ethereum checkout expiry queue differs from source.');
 
   if (preorderAssetLookup.length !== 1 ||
     safeInteger(preorderAssetLookup[0].missing_count, 'Missing preorder asset lookup count') !== 0 ||

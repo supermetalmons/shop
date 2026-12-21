@@ -1,9 +1,11 @@
+import { Buffer } from 'node:buffer';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { getOwnerHatchingGrail } from '../../../../shared/ethereum/ownerHatchingCatalog.js';
 import { isMainnet111kArtistDeployment } from '../../../../shared/ethereum/mainnet111kArtists.js';
 import type { EthereumArtworkCategory, EthereumRevealedArtwork } from '../../../../shared/ethereum/reveal.js';
-import { REVEAL_ENRICHMENT_VERSION } from '../../../../shared/ethereum/reveal.js';
+import { MAX_REVEAL_METADATA_BYTES, REVEAL_ENRICHMENT_VERSION } from '../../../../shared/ethereum/reveal.js';
+import type { EthereumRevealCatalogPage } from './ethereumCatalogRevision.js';
 import { REVEAL_ASSET_FAMILIES, revealCatalogAssetId, revealCatalogAssetOrdinal, type RevealAssetCatalog, type RevealAssetCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.js';
 import { getRevealCatalog, getRevealCatalogDescriptor } from '../../../../shared/ethereum/revealCatalogRegistry.js';
 import { lookupRevealCollectionBlock } from '../../../../shared/ethereum/revealCollectionBlocks.js';
@@ -36,6 +38,7 @@ const REPEATED_MAINNET_EGG_IMAGES = { first: 62_511, last: 76_700 } as const;
 export const DECODED_METADATA_BATCH_SIZE = 16;
 const CANONICAL_METADATA_PAGE_SIZE = 99;
 const CANONICAL_METADATA_PAGE_BYTES = 1024 * 1024;
+const SNAPSHOT_METADATA_BYTES = DECODED_METADATA_BATCH_SIZE * MAX_REVEAL_METADATA_BYTES;
 const ALLOCATION_BASE_REVISION = `COALESCE((SELECT target_revision FROM reveal_catalog_generations
   WHERE batch_id=(SELECT allocation_base_generation FROM settings WHERE id=1)),0)`;
 const hash = (json: string) => bytesToHex(sha256(json));
@@ -437,6 +440,24 @@ export class EthereumRevealCatalogReader {
       WHERE batch_id=? AND ${this.unvalidatedMetadataCondition()} ORDER BY egg_id LIMIT ?`, batchId, pageSize)
       .toArray().map(row => ({ category: row.category, assetId: row.asset_id,
         ...(row.attributes_json !== null ? { attributesJson: row.attributes_json, sha256: row.attributes_sha256! } : {}) }));
+  }
+
+  snapshotPage(tokenIds: readonly string[]): Pick<EthereumRevealCatalogPage, 'artworks' | 'nextOffset'> {
+    const artworks: EthereumRevealCatalogPage['artworks'] = [];
+    let bytes = 0;
+    let offset = 0;
+    while (offset < tokenIds.length) {
+      const capacity = Math.floor((SNAPSHOT_METADATA_BYTES - bytes) / MAX_REVEAL_METADATA_BYTES);
+      if (capacity < 1) return { artworks, nextOffset: offset };
+      const group = tokenIds.slice(offset, offset + capacity);
+      for (const { tokenId, metadataJson, metadataRevision } of this.canonicalMetadata(group)) {
+        bytes += Buffer.byteLength(metadataJson);
+        if (bytes > SNAPSHOT_METADATA_BYTES) throw new Error('Catalog snapshot exceeds its metadata limit.');
+        artworks.push({ tokenId, metadataJson, metadataRevision });
+      }
+      offset += group.length;
+    }
+    return { artworks };
   }
 
   canonicalMetadata(tokenIds: readonly string[]): RevealCanonicalMetadata[] {

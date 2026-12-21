@@ -3,13 +3,18 @@ import {
   isExactShopInventoryResponse,
   isExactShopPackStatusResponse,
   isExactShopPendingOpenBoxesResponse,
+  MAX_INVENTORY_RESPONSE_BODY_BYTES,
+  SHOP_INVENTORY_STREAM_TYPE,
   type ShopExpectedAssetIds,
   type ShopInventoryRequest,
   type ShopInventoryItem,
+  type ShopInventoryResponse,
   type ShopPendingOpenBoxesRequest,
   type ShopPreorderAssetResolution,
 } from '../../shared/shopApi.ts';
+import { getPreorderConfig } from '../../shared/preorders.ts';
 import type { PackStatusBreakdown } from '../../shared/contracts.ts';
+import { getFrontendDrop } from '../config/deployment.ts';
 import type { InventoryItem, PendingOpenBox } from '../types';
 import {
   normalizeBoxDisplayImage,
@@ -27,6 +32,8 @@ export type DropFetchOptions = {
 
 export type InventoryFetchOptions = DropFetchOptions & {
   expectedAssetIds?: ShopExpectedAssetIds;
+  onMainnetInventory?: (items: InventoryItem[], proofs: readonly ShopPreorderAssetResolution[]) => Promise<void> | void;
+  onIncompleteInventory?: () => void;
   onResolvedPreorderAssetIds?: (assetIds: readonly string[]) => void;
   onPreorderAssetResolutions?: (proofs: readonly ShopPreorderAssetResolution[]) => void;
   preorderMinContextSlots?: Record<string, number>;
@@ -38,11 +45,14 @@ class ShopApiResponseError extends Error {
   }
 }
 
-async function requestShopApi(
-  pathname: string,
-  init: RequestInit,
-  signal?: AbortSignal,
-): Promise<unknown> {
+type ShopApiRequest<T> = {
+  body?: ShopInventoryRequest | ShopPendingOpenBoxesRequest;
+  signal?: AbortSignal;
+  parseJson: (payload: unknown) => T;
+  readInventory?: (response: Response, signal: AbortSignal) => Promise<T>;
+};
+
+async function requestShopApi<T>(pathname: string, { body, signal, parseJson, readInventory }: ShopApiRequest<T>): Promise<T> {
   const controller = new AbortController();
   const abort = () => controller.abort(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
   const timeout = setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), CLIENT_TIMEOUT_MS);
@@ -50,10 +60,17 @@ async function requestShopApi(
   if (signal?.aborted) abort();
   try {
     const response = await fetch(`${monsApiOrigin()}${pathname}`, {
-      ...init,
+      method: body ? 'POST' : 'GET',
+      ...(body && {
+        headers: { 'Content-Type': 'application/json', ...(readInventory ? { Accept: SHOP_INVENTORY_STREAM_TYPE } : {}) },
+        body: JSON.stringify(body),
+      }),
       cache: 'no-store',
       signal: controller.signal,
     });
+    if (response.ok && readInventory && response.headers.get('Content-Type')?.split(';')[0] === SHOP_INVENTORY_STREAM_TYPE) {
+      return await readInventory(response, controller.signal);
+    }
     let payload: unknown;
     try {
       payload = await response.json();
@@ -65,23 +82,11 @@ async function requestShopApi(
       const code = isExactShopApiErrorResponse(payload) ? payload.error : `http-${response.status}`;
       throw new ShopApiResponseError(response.status, code);
     }
-    return payload;
+    return parseJson(payload);
   } finally {
     clearTimeout(timeout);
     signal?.removeEventListener('abort', abort);
   }
-}
-
-async function postShopApi(
-  pathname: '/inventory' | '/pending-open-boxes',
-  requestBody: ShopInventoryRequest | ShopPendingOpenBoxesRequest,
-  signal?: AbortSignal,
-): Promise<unknown> {
-  return requestShopApi(pathname, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(requestBody),
-  }, signal);
 }
 
 function normalizeInventoryItem(item: ShopInventoryItem): InventoryItem {
@@ -107,6 +112,91 @@ function normalizeInventoryItem(item: ShopInventoryItem): InventoryItem {
   };
 }
 
+async function readInventoryStream(
+  response: Response,
+  signal: AbortSignal,
+  request: ShopInventoryRequest,
+  onMainnet: (page: ShopInventoryResponse) => Promise<void> | void,
+  onIncomplete?: () => void,
+): Promise<ShopInventoryResponse> {
+  if (!response.body) throw new Error('Missing inventory stream');
+  const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const primaryIds = new Set<string>();
+  let mainnet: ShopInventoryResponse | undefined;
+  let size = 0;
+  let line = '';
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const { value, done } = await reader.read();
+      signal.throwIfAborted();
+      if (done) throw new Error('Incomplete inventory stream');
+      let offset = 0;
+      while (offset < value.length) {
+        const newline = value.indexOf(10, offset);
+        const end = newline < 0 ? value.length : newline + 1;
+        size += end - offset;
+        if (size > MAX_INVENTORY_RESPONSE_BODY_BYTES) throw new Error('Inventory stream too large');
+        line += decoder.decode(value.subarray(offset, end), { stream: newline < 0 });
+        if (newline < 0) break;
+        offset = end;
+        const frame: unknown = JSON.parse(line);
+        line = '';
+        const partial = mainnet && frame !== null && typeof frame === 'object' &&
+          'partial' in frame && Object.keys(frame).length === 1;
+        const page = partial ? frame.partial : frame;
+        if (!isExactShopInventoryResponse(page, request)) throw new Error('Invalid inventory stream');
+        if (!mainnet) {
+          for (const item of page.items) {
+            const cluster = item.kind === 'preorder'
+              ? getPreorderConfig(item.dropId)?.cluster
+              : getFrontendDrop(item.dropId)?.solanaCluster;
+            if (cluster === 'devnet') throw new Error('Invalid mainnet inventory');
+            primaryIds.add(item.id);
+          }
+          for (const id of page.resolvedPreorderAssetIds ?? []) {
+            if (request.expectedAssetIds?.devnet?.includes(id)) throw new Error('Invalid mainnet inventory');
+            primaryIds.add(id);
+          }
+          if (page.preorderAssetResolutions?.some(proof => proof.owned && proof.visible === false)) {
+            throw new Error('Invalid mainnet inventory');
+          }
+          await onMainnet(page);
+          mainnet = page;
+          continue;
+        }
+        if (page.items.some(item => item.kind !== 'preorder' || getPreorderConfig(item.dropId)?.cluster !== 'devnet' ||
+          primaryIds.has(item.id)) ||
+          page.resolvedPreorderAssetIds?.some(id => primaryIds.has(id) || request.expectedAssetIds?.['mainnet-beta']?.includes(id))) {
+          throw new Error('Invalid devnet inventory');
+        }
+        const combined = {
+          ...mainnet,
+          items: [...mainnet.items, ...page.items],
+          resolvedPreorderAssetIds: [...(mainnet.resolvedPreorderAssetIds ?? []), ...(page.resolvedPreorderAssetIds ?? [])],
+          ...(request.includePreorderResolutionSlots && {
+            preorderAssetResolutions: [...(mainnet.preorderAssetResolutions ?? []), ...(page.preorderAssetResolutions ?? [])],
+          }),
+        };
+        if (!isExactShopInventoryResponse(combined, request)) throw new Error('Invalid combined inventory');
+        if (partial) onIncomplete?.();
+        return combined;
+      }
+    }
+  } catch (error) {
+    if (!mainnet) throw error;
+    onIncomplete?.();
+    return mainnet;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    cancel();
+    reader.releaseLock();
+  }
+}
+
 export async function fetchInventory(owner: string, options: InventoryFetchOptions = {}): Promise<InventoryItem[]> {
   const expectedAssetIds = options.expectedAssetIds;
   const hasExpectedAssetIds = Boolean(
@@ -121,16 +211,25 @@ export async function fetchInventory(owner: string, options: InventoryFetchOptio
       ...(options.preorderMinContextSlots && Object.keys(options.preorderMinContextSlots).length ? { preorderMinContextSlots: options.preorderMinContextSlots } : {}),
     } : {}),
   };
-  const payload = await postShopApi(
-    '/inventory',
-    requestBody,
-    options.signal,
-  );
-  if (!isExactShopInventoryResponse(payload, requestBody)) throw new Error('Shop API returned an invalid inventory response');
+  const onMainnetInventory = !options.includeDevnet && options.onMainnetInventory;
+  let mainnet: InventoryItem[] = [];
+  const payload = await requestShopApi('/inventory', {
+    body: requestBody,
+    signal: options.signal,
+    parseJson(value) {
+      if (!isExactShopInventoryResponse(value, requestBody)) throw new Error('Shop API returned an invalid inventory response');
+      return value;
+    },
+    readInventory: onMainnetInventory ? (response, signal) => readInventoryStream(response, signal, requestBody, page => {
+      mainnet = page.items.map(normalizeInventoryItem);
+      return onMainnetInventory(mainnet, page.preorderAssetResolutions ?? []);
+    }, options.onIncompleteInventory) : undefined,
+  });
   options.signal?.throwIfAborted();
   if (payload.resolvedPreorderAssetIds) options.onResolvedPreorderAssetIds?.(payload.resolvedPreorderAssetIds);
   if (payload.preorderAssetResolutions) options.onPreorderAssetResolutions?.(payload.preorderAssetResolutions);
-  return payload.items.map(normalizeInventoryItem);
+  return mainnet.length ? mainnet.concat(payload.items.slice(mainnet.length).map(normalizeInventoryItem))
+    : payload.items.map(normalizeInventoryItem);
 }
 
 export async function fetchPendingOpenBoxes(owner: string, options: DropFetchOptions = {}): Promise<PendingOpenBox[]> {
@@ -138,14 +237,18 @@ export async function fetchPendingOpenBoxes(owner: string, options: DropFetchOpt
     owner,
     ...(options.includeDevnet === true ? { includeDevnet: true } : {}),
   };
-  let payload: unknown;
-  try {
-    payload = await postShopApi('/pending-open-boxes', { ...requestBody, includeBoxMetadata: true }, options.signal);
-  } catch (error) {
+  const request = (body: ShopPendingOpenBoxesRequest) => requestShopApi('/pending-open-boxes', {
+    body,
+    signal: options.signal,
+    parseJson(payload) {
+      if (!isExactShopPendingOpenBoxesResponse(payload)) throw new Error('Shop API returned an invalid pending-open response');
+      return payload;
+    },
+  });
+  const payload = await request({ ...requestBody, includeBoxMetadata: true }).catch(error => {
     if (!(error instanceof ShopApiResponseError) || error.status !== 400 || error.code !== 'invalid-request') throw error;
-    payload = await postShopApi('/pending-open-boxes', requestBody, options.signal);
-  }
-  if (!isExactShopPendingOpenBoxesResponse(payload)) throw new Error('Shop API returned an invalid pending-open response');
+    return request(requestBody);
+  });
   return payload.items.map(({ rawImage, ...item }) => ({
     ...item,
     ...(item.boxId || rawImage ? {
@@ -155,9 +258,13 @@ export async function fetchPendingOpenBoxes(owner: string, options: DropFetchOpt
 }
 
 export async function fetchPackStatus(dropId: string, signal?: AbortSignal): Promise<PackStatusBreakdown | null> {
-  const payload = await requestShopApi(`/pack-status/${encodeURIComponent(dropId)}`, { method: 'GET' }, signal);
-  if (!isExactShopPackStatusResponse(payload) || (payload.packStatus !== null && payload.packStatus.dropId !== dropId)) {
-    throw new Error('Shop API returned an invalid pack-status response');
-  }
-  return payload.packStatus;
+  return requestShopApi(`/pack-status/${encodeURIComponent(dropId)}`, {
+    signal,
+    parseJson(payload) {
+      if (!isExactShopPackStatusResponse(payload) || (payload.packStatus !== null && payload.packStatus.dropId !== dropId)) {
+        throw new Error('Shop API returned an invalid pack-status response');
+      }
+      return payload.packStatus;
+    },
+  });
 }

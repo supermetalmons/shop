@@ -1,7 +1,9 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { getPreorderConfig } from '../../shared/preorders';
 import { SHOP_EXPECTED_ASSET_IDS_MAX, type ShopExpectedAssetIds, type ShopPreorderAssetResolution } from '../../shared/shopApi';
 import type { InventoryItem } from '../types';
 import { fetchInventory } from './shopApi';
+import { invalidateWalletQuery } from './walletInventoryPolling';
 import { listPreorderRecoveries, resolvePreorderInventoryAssets } from './preorderRecovery';
 import { revokedPreorderInventoryAssetIds, unresolvedPreorderInventoryAssets } from './preorderInventory';
 import {
@@ -16,7 +18,9 @@ export type InventoryQueryLoadOptions = {
   usePreorderRecovery?: boolean;
   acknowledgedPreorderAssetIds?: ReadonlySet<string>;
   acknowledgedConvertedAssetIds?: ReadonlySet<string>;
+  previousInventory?: readonly InventoryItem[];
   commitInventory?: (items: InventoryItem[]) => void;
+  onMainnetReady?: () => void;
 };
 
 type InventoryQueryDependencies = {
@@ -36,6 +40,8 @@ const defaultDependencies: InventoryQueryDependencies = {
 };
 
 const preorderExpectedCursors = new Map<string, number>();
+
+export class IncompleteDevnetInventoryError extends Error {}
 
 function preorderExpectedAssets(owner: string, records: ReturnType<typeof listPreorderRecoveries>, recent?: ShopExpectedAssetIds,
   acknowledgedAssetIds?: ReadonlySet<string>, scope: Pick<InventoryQueryLoadOptions, 'includeDevnet' | 'acknowledgedConvertedAssetIds'> = { includeDevnet: true }) {
@@ -64,18 +70,19 @@ function preorderExpectedAssets(owner: string, records: ReturnType<typeof listPr
 export async function revokePreorderInventoryAssets(queryClient: QueryClient, owner: string, assetIds: readonly string[]): Promise<void> {
   const ids = new Set(assetIds);
   const queryKey = ['inventory', owner] as const;
-  await queryClient.cancelQueries({ queryKey });
+  void queryClient.cancelQueries({ queryKey });
   queryClient.setQueriesData<InventoryItem[]>({ queryKey }, (items) => items?.filter((item) => !ids.has(item.id)));
   reconcileRecentExpectedInventoryAssets(owner, ids);
-  await queryClient.invalidateQueries({ queryKey });
+  await invalidateWalletQuery(queryClient, queryKey);
 }
 
-export async function refetchInventoryWithLatestExpectedAssets<T>(
+export function refetchInventoryWithLatestExpectedAssets<T>(
   queryClient: Pick<QueryClient, 'cancelQueries'>,
   queryKey: readonly unknown[],
   refetch: () => Promise<T>,
 ): Promise<T> {
-  await queryClient.cancelQueries({ queryKey, exact: true });
+  // Start the replacement before observers of the cancelled read resume.
+  void queryClient.cancelQueries({ queryKey, exact: true });
   return refetch();
 }
 
@@ -99,10 +106,36 @@ export async function loadInventoryQuery(
     return selectedIds.has(address) && slot !== undefined ? [[address, slot]] : [];
   })));
   let preorderProofs: readonly ShopPreorderAssetResolution[] = [];
+  let incomplete = false;
+  const withoutRevoked = (items: InventoryItem[]) => {
+    const revoked = revokedPreorderInventoryAssetIds(recoverPreorders ? dependencies.listPreorders?.(owner) ?? [] : []);
+    return revoked.size ? items.filter(item => !revoked.has(item.id)) : items;
+  };
+  let installedProofs = 0;
+  const install = async (items: InventoryItem[], proofs: readonly ShopPreorderAssetResolution[], partial = false) => {
+    options.signal?.throwIfAborted();
+    if (partial && options.previousInventory?.length) {
+      const seen = new Set([...items.map(item => item.id), ...proofs.map(proof => proof.id)]);
+      const retained = options.previousInventory.filter(item => item.kind === 'preorder' &&
+        getPreorderConfig(item.dropId)?.cluster === 'devnet' && !seen.has(item.id));
+      if (retained.length) items = withoutRevoked([...items, ...retained]);
+    }
+    if (!partial || items.length || options.previousInventory !== undefined) options.commitInventory?.(items);
+    if (!recoverPreorders || !proofs.length) return;
+    await dependencies.resolvePreorders?.(owner, proofs.map(proof => proof.id), items.map(item => item.id), preorders, options.signal, proofs);
+    options.signal?.throwIfAborted();
+    installedProofs += proofs.length;
+  };
   const items = await dependencies.fetchInventory(owner, {
     includeDevnet: options.includeDevnet,
     expectedAssetIds: expected.expectedAssetIds,
     signal: options.signal,
+    onIncompleteInventory: () => { incomplete = true; },
+    onMainnetInventory: options.commitInventory && !options.includeDevnet ? async (mainnet, proofs) => {
+      await install(withoutRevoked(mainnet), proofs, true);
+      options.signal?.throwIfAborted();
+      options.onMainnetReady?.();
+    } : undefined,
     ...(recoverPreorders && dependencies.resolvePreorders ? {
       ...(Object.keys(preorderMinContextSlots).length ? { preorderMinContextSlots } : {}),
       onPreorderAssetResolutions: (proofs: readonly ShopPreorderAssetResolution[]) => { preorderProofs = proofs; },
@@ -111,15 +144,12 @@ export async function loadInventoryQuery(
   options.signal?.throwIfAborted();
   selection?.commit();
   expected.commit();
-  const revoked = revokedPreorderInventoryAssetIds(recoverPreorders ? dependencies.listPreorders?.(owner) ?? [] : []);
-  let inventory = revoked.size ? items.filter((item) => !revoked.has(item.id)) : items;
+  const inventory = withoutRevoked(items);
   if (options.useRecentExpectedAssets) dependencies.reconcile(owner, inventory.map((item) => item.id));
-  if (recoverPreorders && preorderProofs.length) {
-    options.commitInventory?.(inventory);
-    await dependencies.resolvePreorders?.(owner, preorderProofs.map(proof => proof.id), inventory.map((item) => item.id), preorders, options.signal, preorderProofs);
-    options.signal?.throwIfAborted();
-    const latestRevoked = revokedPreorderInventoryAssetIds(dependencies.listPreorders?.(owner) ?? []);
-    if (latestRevoked.size) inventory = inventory.filter(item => !latestRevoked.has(item.id));
+  if (incomplete || (recoverPreorders && preorderProofs.length > installedProofs)) {
+    await install(inventory, preorderProofs.slice(installedProofs), incomplete);
+    if (incomplete) throw new IncompleteDevnetInventoryError('Devnet preorder inventory is incomplete.');
+    return withoutRevoked(inventory);
   }
   return inventory;
 }

@@ -5,7 +5,8 @@ import test from 'node:test';
 import type { DeliveryOrderSummary } from '../../../../shared/contracts.ts';
 import { encodeAbi, decodeReturn, ETHEREUM_EVENT_TOPICS, encodeCall } from '../../../../shared/ethereum/abi.ts';
 import { ETHEREUM_API_PATHS as paths, ETHEREUM_SESSION_HEADER, type EthereumAuthChallenge,
-  type EthereumSession, type EthereumDeliveryPrepareResponse, type EthereumClaimPrepareResponse, type EthereumStats, type EthereumRelicStatus } from '../../../../shared/ethereum/api.ts';
+  type EthereumSession, type EthereumDeliveryPrepareResponse, type EthereumClaimPrepareResponse, type EthereumStats, type EthereumRelicStatus,
+  type EthereumInventoryResponse } from '../../../../shared/ethereum/api.ts';
 import { deliveryDigest, crateClaimDigest, ethereumReceiptIdsHash, ethereumSignerAddress, personalMessageHash, recoverEthereumAddress, signDigest } from '../../../../shared/ethereum/crypto.ts';
 import { physicalCrateArtworkIds, ethereumHexQuantity, ethereumItemKind, ethereumMetadataTokenId, type EthereumInventoryItem, type EthereumMetadata } from '../../../../shared/ethereum/protocol.ts';
 import { saveEthereumProfileAddress } from '../src/ethereumProfileStore.ts';
@@ -88,7 +89,7 @@ function fixture(controlActive = true) {
     const queries = operation.method === 'batch' ? operation.statements.map((statement) => statement.sql) : [operation.sql];
     databaseCalls.claimReads += queries.filter((sql) => /SELECT \* FROM ethereum_crate_claims/.test(sql)).length;
     databaseCalls.claimInserts += queries.filter((sql) => /INSERT OR IGNORE INTO ethereum_crate_claims/.test(sql)).length;
-    if (failures.quoteWrite && operation.method === 'run' && operation.sql.includes('INSERT OR IGNORE INTO ethereum_delivery_quotes')) {
+    if (failures.quoteWrite && queries.some(sql => sql.includes('INSERT OR IGNORE INTO ethereum_delivery_quotes'))) {
       throw new Error('Injected quote persistence failure');
     }
     if (failures.publishWrite && operation.method === 'batch' && operation.statements.some(statement => statement.sql.includes('INSERT INTO commerce_documents'))) {
@@ -4410,10 +4411,14 @@ test('local inventory paginates current holdings after burned and transferred to
   }
 });
 
-test('Sepolia inventory loads 300 items in four verified responses with unchanged provider cursors', async t => {
+for (const binding of ['with', 'without'])
+test(`unregistered Sepolia inventory loads 300 items in four verified responses ${binding} a reveal binding`, async t => {
   const f = fixture();
   t.after(() => f.close());
   f.env.ETHEREUM_111K_CHAIN_ID = '11155111';
+  if (binding === 'with') f.env.ETHEREUM_REVEAL = {
+    getByName: () => assert.fail('Unregistered storefronts use CDN metadata'),
+  } as unknown as EthereumEnvironment['ETHEREUM_REVEAL'];
   const ids = Array.from({ length: 300 }, (_, index) => String(index + 1));
   for (const id of ids) f.state.tokens.set(id, { kind: 1, displayId: Number(id), owner: WALLET });
   const keys = Array.from({ length: 10 }, (_, index) => index ? `page+/=${index}` : null);
@@ -4429,14 +4434,15 @@ test('Sepolia inventory loads 300 items in four verified responses with unchange
     return Response.json({ ownedNfts: ids.slice(index * 30, index * 30 + 30).map(tokenId => ({ tokenId, contractAddress: CONTRACT })),
       pageKey: keys[index + 1] });
   };
-  type Page = { items: EthereumInventoryItem[]; nextCursor: string | null; observedBlock: number };
   const items: string[] = [];
   let cursor: string | null = null;
   for (const next of [keys[1], keys[4], keys[7], null]) {
     const extra: string = cursor ? `&cursor=${encodeURIComponent(cursor)}&expectedTokenIds=1` : '';
-    const result = await f.request<Page>(`${paths.inventory}?owner=${WALLET}${extra}`, undefined, undefined, { fetch: providerFetch });
+    const result = await f.request<EthereumInventoryResponse>(`${paths.inventory}?owner=${WALLET}${extra}`, undefined, undefined, { fetch: providerFetch });
     assert.equal(result.response.status, 200);
     assert.equal(result.body.observedBlock, 102);
+    assert.equal(result.body.deploymentId, null);
+    assert.equal(result.body.catalogRevision, 0);
     assert.equal(result.body.nextCursor, next);
     assert.equal(result.body.items.length, cursor ? 90 : 30);
     items.push(...result.body.items.map(item => item.tokenId));

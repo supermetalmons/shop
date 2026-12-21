@@ -19,11 +19,11 @@ const SIGNER_KEY = `0x${'0'.repeat(59)}a11ce`;
 const ADDRESS_ID = 'ABCDEFGHIJKLMNOPQRST';
 const id = (value: number) => `00000000-0000-4000-8000-${value.toString(16).padStart(12, '0')}`;
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, ethereumCheckoutExpiryMigration = true) {
   const hooks = { beforeDelete: null as (() => void) | null, beforeBlock: null as (() => Promise<void>) | null };
   const deletes: string[] = [];
-  const commerce = createCommerceD1Harness({ observeCall: operation => {
-    if (operation.method !== 'run' || !operation.sql.startsWith('DELETE FROM ethereum_delivery_checkouts')) return;
+  const commerce = createCommerceD1Harness({ ethereumCheckoutExpiryMigration, observeCall: operation => {
+    if (operation.method !== 'all' || !operation.sql.startsWith('DELETE FROM ethereum_delivery_checkouts')) return;
     deletes.push(operation.sql);
     const callback = hooks.beforeDelete;
     hooks.beforeDelete = null;
@@ -134,8 +134,45 @@ test('checkout cleanup deletes bounded expired drafts with an indexed scope and 
   assert.deepEqual(f.rows('ethereum_delivery_checkouts').map(row => row.checkout_id), [fresh, otherContract, otherChain, prepared, attempted, expired]);
   for (const [table, rows] of preserved) assert.deepEqual(f.rows(table), rows, table);
   const plan = f.commerce.database.prepare(`EXPLAIN QUERY PLAN ${f.deletes[0]}`).all(31337, CONTRACT, NOW);
-  assert.ok(plan.some(row => String(row.detail).includes('USING COVERING INDEX ethereum_delivery_checkouts_expiry')));
+  assert.ok(plan.some(row => String(row.detail).includes('SEARCH draft USING COVERING INDEX ethereum_checkout_expiry_due')));
+  assert.ok(!plan.some(row => String(row.detail).includes('USE TEMP B-TREE')));
   assert.equal(f.rpcCalls(), 0);
+});
+
+test('expiry migration backfills only drafts and tracks quote creation, rollback, removal and checkout deletion', async t => {
+  const f = fixture(t, false);
+  const db = f.commerce.database;
+  const draft = f.seed(1);
+  const prepared = f.seed(2);
+  f.quote(2);
+  const other = f.seed(3, NOW, 31337, OTHER_CONTRACT);
+  db.exec(readFileSync('cloud/workers/api/commerce-migrations/0056_ethereum_checkout_expiry_and_claims.sql', 'utf8'));
+  const queued = () => db.prepare('SELECT checkout_id FROM ethereum_checkout_expiry ORDER BY checkout_id').all()
+    .map(row => row.checkout_id);
+  assert.deepEqual(queued(), [draft, other]);
+  db.exec('BEGIN');
+  f.quote(1);
+  assert.deepEqual(queued(), [other]);
+  db.exec('ROLLBACK');
+  assert.deepEqual(queued(), [draft, other]);
+  db.exec('DELETE FROM ethereum_delivery_quotes WHERE order_id = 2');
+  assert.deepEqual(queued(), [draft, prepared, other]);
+  assert.equal(await cleanupExpiredEthereumCheckouts(f.context()), 2);
+  assert.deepEqual(queued(), [other]);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('stale expiry entries cannot delete a fresh, out-of-scope or prepared checkout', async t => {
+  const f = fixture(t);
+  f.seed(1, NOW + 1);
+  f.seed(2, NOW, 31337, OTHER_CONTRACT);
+  f.seed(3);
+  f.quote(3);
+  const db = f.commerce.database;
+  db.prepare('UPDATE ethereum_checkout_expiry SET expires_at_ms = ?, contract_address = ?').run(NOW, CONTRACT);
+  db.prepare('INSERT INTO ethereum_checkout_expiry VALUES (?, 31337, ?, ?)').run(id(3), CONTRACT, NOW);
+  assert.equal(await cleanupExpiredEthereumCheckouts(f.context()), 0);
+  assert.equal(f.rows('ethereum_delivery_checkouts').length, 3);
 });
 
 test('scheduled reconciliation cleans drafts only when the configured scope is active', async t => {

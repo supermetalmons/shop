@@ -244,6 +244,7 @@ test('reset snapshots and deletes checkout attempts before their quote while pre
   assert.deepEqual(after.attempts, []);
   assert.deepEqual(after.quotes, []);
   assert.equal(query(h)(`SELECT * FROM ethereum_delivery_checkouts WHERE contract_address = '${NEXT.contractAddress}'`).length, 1);
+  assert.deepEqual(query(h)('SELECT contract_address FROM ethereum_checkout_expiry').map(row => row.contract_address), [NEXT.contractAddress]);
 });
 
 for (const count of [200, 1200]) test(`reset handles ${count} anonymous drafts in bounded atomic assertions`, async context => {

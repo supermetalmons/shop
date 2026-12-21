@@ -99,12 +99,77 @@ test('snapshot RPC pages stay bounded and restart internally when activation cro
       metadataRevision: catalogRevision ? 3 : 0, metadataJson: JSON.stringify({ name: catalogRevision ? 'New artwork' : 'Old egg' }) })) };
   } }) } as unknown as NonNullable<EthereumEnvironment['ETHEREUM_REVEAL']>;
   const snapshot = await ethereumCatalogSnapshot(f.context, tokenIds);
-  assert.deepEqual(requests.map(ids => ids.length), [16, 16, 16, 16, 1]);
+  assert.deepEqual(requests.map(ids => ids.length), [90, 90, 90, 90, 1]);
   assert.deepEqual(requests[0], requests[2]);
   assert.equal(snapshot.catalogRevision, 1);
   assert.deepEqual(snapshot.artworks.map(artwork => artwork.tokenId), tokenIds);
   assert.equal(snapshot.artworks.every(artwork => artwork.metadataRevision === 3 && JSON.parse(artwork.metadataJson).name === 'New artwork'), true);
   assert.equal(f.database.prepare('SELECT state FROM ethereum_reveal_deployments').get()!.state, 'active');
+});
+
+test('byte-limited snapshots resume after missing assignments and restart on a new revision', async t => {
+  const f = fixture(t);
+  f.register();
+  const requests: string[][] = [];
+  f.context.env.ETHEREUM_REVEAL = { getByName: () => ({ async catalogSnapshot(_deployment: unknown, ids: string[]) {
+    requests.push(ids);
+    const catalogRevision = Number(requests.length > 1);
+    const artworks = ids.slice(0, 2).filter(id => id !== '2').map(tokenId => ({ tokenId, metadataRevision: catalogRevision, metadataJson: '{}' }));
+    return { deploymentId: 'catalog-test', catalogRevision, artworks, ...(ids.length > 2 && { nextOffset: 2 }) };
+  } }) } as unknown as NonNullable<EthereumEnvironment['ETHEREUM_REVEAL']>;
+  const ids = ['1', '2', '3', '4'];
+  const snapshot = await ethereumCatalogSnapshot(f.context, ids);
+  assert.deepEqual(requests, [ids, ['3', '4'], ids, ['3', '4']]);
+  assert.equal('nextOffset' in snapshot, false);
+  assert.deepEqual(snapshot.artworks.map(value => [value.tokenId, value.metadataRevision]), [['1', 1], ['3', 1], ['4', 1]]);
+});
+
+test('invalid catalog snapshot offsets cannot skip or replay input IDs', async t => {
+  const f = fixture(t);
+  f.register();
+  for (const nextOffset of [0, -1, 0.5, 2, 3]) {
+    f.context.env.ETHEREUM_REVEAL = { getByName: () => ({ async catalogSnapshot() {
+      return { deploymentId: 'catalog-test', catalogRevision: 0, artworks: [], nextOffset };
+    } }) } as unknown as NonNullable<EthereumEnvironment['ETHEREUM_REVEAL']>;
+    await assert.rejects(ethereumCatalogSnapshot(f.context, ['1', '2']), unavailable);
+  }
+});
+
+test('a rolling deployment can still read from the coordinator with a 16-ID limit', async t => {
+  const f = fixture(t);
+  f.register();
+  const sizes: number[] = [];
+  f.context.env.ETHEREUM_REVEAL = { getByName: () => ({ async catalogSnapshot(_deployment: unknown, ids: string[]) {
+    sizes.push(ids.length);
+    if (ids.length > 16) throw new Error('Invalid catalog snapshot token IDs.');
+    return { deploymentId: 'catalog-test', catalogRevision: 0,
+      artworks: ids.map(tokenId => ({ tokenId, metadataRevision: 0, metadataJson: '{}' })) };
+  } }) } as unknown as NonNullable<EthereumEnvironment['ETHEREUM_REVEAL']>;
+  const ids = Array.from({ length: 30 }, (_, i) => String(i + 1));
+  const snapshot = await ethereumCatalogSnapshot(f.context, ids);
+  assert.deepEqual(snapshot.artworks.map(value => value.tokenId), ids);
+  assert.deepEqual(sizes, [30, 16, 14]);
+});
+
+test('legacy snapshots stop at the required artwork count even after a revision restart', async t => {
+  const f = fixture(t);
+  f.register();
+  const requests: string[][] = [];
+  f.context.env.ETHEREUM_REVEAL = { getByName: () => ({ async catalogSnapshot(_deployment: unknown, ids: string[]) {
+    requests.push(ids);
+    if (ids.length > 16) throw new Error('Invalid catalog snapshot token IDs.');
+    const catalogRevision = Number(requests.length > 2);
+    return { deploymentId: 'catalog-test', catalogRevision,
+      artworks: ids.map(tokenId => ({ tokenId, metadataRevision: catalogRevision, metadataJson: '{}' })) };
+  } }) } as unknown as NonNullable<EthereumEnvironment['ETHEREUM_REVEAL']>;
+  const ids = Array.from({ length: 30 }, (_, i) => String(i + 1));
+  const snapshot = await ethereumCatalogSnapshot(f.context, ids);
+  const required = [ids.slice(0, 16), ids.slice(16)];
+  assert.deepEqual(requests, [ids, ...required, ...required]);
+  assert.equal('nextOffset' in snapshot, false);
+  assert.equal(snapshot.catalogRevision, 1);
+  assert.deepEqual(snapshot.artworks.map(value => value.tokenId), ids);
+  assert.ok(snapshot.artworks.every(value => value.metadataRevision === 1));
 });
 
 test('an online operation cannot fall back to stale registry metadata when the coordinator binding is missing', async t => {

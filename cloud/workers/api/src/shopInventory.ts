@@ -15,6 +15,7 @@ import {
   isExactShopPendingOpenBoxesRequest,
   SHOP_API_MAX_RESPONSE_ITEMS,
   SHOP_EXPECTED_ASSET_IDS_MAX,
+  SHOP_INVENTORY_STREAM_TYPE,
   type ShopExpectedAssetIds,
   type ShopInventoryRequest,
   type ShopInventoryItem,
@@ -358,14 +359,21 @@ async function fetchInventoryCollections(
   return itemsById;
 }
 
+type RecentPreorders = ReturnType<typeof listRecentPreorderInventoryAssets>;
+type InventoryStreamPart = { cluster: 'mainnet-beta' | 'devnet'; recent: RecentPreorders; proofLimit: number };
+type InventoryContents = { items: Map<string, ShopInventoryItem>; resolved: ShopPreorderAssetResolution[] };
+
 async function fetchInventory(
   context: ProviderContext,
   requestBody: ShopInventoryRequest,
   commerceDb: D1Database,
-): Promise<ShopInventoryResponse> {
-  const expectedGroups = expectedAssetGroups(requestBody.expectedAssetIds);
-  context.metrics.expectedAssetIds = expectedGroups.reduce((total, group) => total + group.ids.length, 0);
-  const scopes = listShopInventoryCollectionScopes(requestBody.includeDevnet === true);
+  part?: InventoryStreamPart,
+): Promise<InventoryContents & { scanned: boolean }> {
+  const expectedGroups = expectedAssetGroups(requestBody.expectedAssetIds)
+    .filter(group => !part || group.cluster === part.cluster);
+  context.metrics.expectedAssetIds += expectedGroups.reduce((total, group) => total + group.ids.length, 0);
+  const scopes = listShopInventoryCollectionScopes(requestBody.includeDevnet === true)
+    .filter(scope => !part || scope.solanaCluster === part.cluster);
   const optionalScopes = scopes.filter((scope) => scope.solanaCluster === 'devnet' &&
     (requestBody.includeDevnet !== true || !Object.values(DEPLOYMENT_DROPS).some((drop) =>
       drop.solanaCluster === scope.solanaCluster && drop.collectionMint === scope.collectionMint)));
@@ -375,23 +383,40 @@ async function fetchInventory(
   await mergeExpectedInventoryItems(context, requestBody.owner, expectedGroups.filter((group) =>
     requiredScopes.some((scope) => scope.solanaCluster === group.cluster)), itemsById, scopes);
 
-  const optionalScope = createAttemptScope(context.signal, context.dependencies.expectedAssetRecoveryTimeoutMs);
-  const optionalContext: ProviderContext = {
-    ...context,
-    signal: optionalScope.signal,
-    providerResponseBodyBytes: 0,
-    inventoryCandidates: 0,
-    inventoryCursorPages: 0,
-    inventoryProviderCalls: 0,
-    providerReadGate: new ProviderReadGate(),
+  const scanned = !optionalScopes.length || await mergeOptionalCollections(context, requestBody, itemsById, indexedAssets,
+    optionalScopes, expectedGroups.filter(group => !requiredScopes.some(scope => scope.solanaCluster === group.cluster)),
+    part?.cluster === 'devnet');
+  const resolved = scanned || requestBody.includePreorderResolutions === true
+    ? await mergeRecentPreorderItems(inventoryProviderContext(context), requestBody, commerceDb, itemsById, scopes,
+      indexedAssets, expectedGroups.flatMap(group => group.ids), part)
+    : [];
+  return { items: itemsById, resolved, scanned };
+}
+
+function inventoryProviderContext(context: ProviderContext, signal = context.signal): ProviderContext {
+  return {
+    ...context, signal, providerResponseBodyBytes: 0, inventoryCandidates: 0, inventoryCursorPages: 0,
+    inventoryProviderCalls: 0, providerReadGate: new ProviderReadGate(),
   };
+}
+
+async function mergeOptionalCollections(
+  context: ProviderContext,
+  requestBody: ShopInventoryRequest,
+  itemsById: Map<string, ShopInventoryItem>,
+  indexedAssets: Set<string>,
+  optionalScopes: ShopInventoryCollectionScope[],
+  expectedGroups: ExpectedAssetGroup[],
+  streamedDevnet: boolean,
+): Promise<boolean> {
+  const optionalScope = createAttemptScope(context.signal, context.dependencies.expectedAssetRecoveryTimeoutMs);
+  const optionalContext = inventoryProviderContext(context, optionalScope.signal);
   let optionalItems: Map<string, ShopInventoryItem> | undefined;
   let optionalIndexedAssets: string[] = [];
   try {
     optionalItems = await fetchInventoryCollections(optionalContext, requestBody.owner, optionalScopes);
     optionalIndexedAssets = [...optionalItems.keys()];
     await mergeExpectedInventoryItems(optionalContext, requestBody.owner, expectedGroups.filter((group) =>
-      !requiredScopes.some((scope) => scope.solanaCluster === group.cluster) &&
       optionalScopes.some((scope) => scope.solanaCluster === group.cluster)), optionalItems, optionalScopes);
   } catch {
     context.metrics.expectedAssetRecoveryFailures += 1;
@@ -404,36 +429,27 @@ async function fetchInventory(
         if (item.kind !== 'preorder') optionalItems.delete(id);
       }
     }
-    const combined = new Map([...itemsById, ...optionalItems]);
-    if (combined.size <= SHOP_API_MAX_RESPONSE_ITEMS &&
-      utf8ByteLength(JSON.stringify(inventoryResponse(requestBody, combined, []))) <= context.dependencies.inventoryMaxResponseBodyBytes) {
+    if (streamedDevnet || inventoryFits(context, requestBody, { items: new Map([...itemsById, ...optionalItems]), resolved: [] })) {
       for (const [id, item] of optionalItems) itemsById.set(id, item);
       for (const id of optionalIndexedAssets) indexedAssets.add(id);
     } else {
       context.metrics.expectedAssetRecoveryFailures += 1;
     }
   }
-  const recoveryContext: ProviderContext = {
-    ...context,
-    providerResponseBodyBytes: 0,
-    inventoryCandidates: 0,
-    inventoryCursorPages: 0,
-    inventoryProviderCalls: 0,
-    providerReadGate: new ProviderReadGate(),
-  };
-  const resolved = optionalItems || requestBody.includePreorderResolutions === true
-    ? await mergeRecentPreorderItems(recoveryContext, requestBody, commerceDb, itemsById, scopes, indexedAssets)
-    : [];
-  return inventoryResponse(requestBody, itemsById, resolved);
+  return optionalItems !== undefined;
 }
 
-function inventoryResponse(request: ShopInventoryRequest, items: Map<string, ShopInventoryItem>,
-  resolved: ShopPreorderAssetResolution[]): ShopInventoryResponse {
+function inventoryResponse(request: ShopInventoryRequest, { items, resolved }: InventoryContents): ShopInventoryResponse {
   return {
     ok: true, items: Array.from(items.values()),
     ...(request.includePreorderResolutions === true && resolved.length ? { resolvedPreorderAssetIds: resolved.map(proof => proof.id) } : {}),
     ...(request.includePreorderResolutionSlots === true ? { preorderAssetResolutions: resolved } : {}),
   };
+}
+
+function inventoryFits(context: ProviderContext, request: ShopInventoryRequest, contents: InventoryContents): boolean {
+  return contents.items.size <= SHOP_API_MAX_RESPONSE_ITEMS &&
+    utf8ByteLength(JSON.stringify(inventoryResponse(request, contents))) <= context.dependencies.inventoryMaxResponseBodyBytes;
 }
 
 function preorderAccountItem(
@@ -475,14 +491,22 @@ async function mergeRecentPreorderItems(
   items: Map<string, ShopInventoryItem>,
   scopes: readonly ShopInventoryCollectionScope[],
   indexedAssets: ReadonlySet<string>,
+  expectedIds: string[],
+  part?: InventoryStreamPart,
 ): Promise<ShopPreorderAssetResolution[]> {
   const recoveryScope = createAttemptScope(context.signal, context.dependencies.expectedAssetRecoveryTimeoutMs);
-  const resolved: ShopPreorderAssetResolution[] = [];
+  let recentAssets = part?.recent;
+  const proofLimit = part?.proofLimit ?? SHOP_EXPECTED_ASSET_IDS_MAX;
+  const requested = new Set(part ? expectedIds : []);
+  const prioritizeProofs = (proofs: ShopPreorderAssetResolution[], visible: ReadonlyMap<string, ShopInventoryItem>) =>
+    proofs.sort((a, b) => Number(requested.has(b.id)) - Number(requested.has(a.id)) ||
+      Number(visible.has(a.id)) - Number(visible.has(b.id)));
+  const streamedDevnet = part?.cluster === 'devnet';
+  let resolved: ShopPreorderAssetResolution[] = [];
   try {
-    const expected = [...new Set([...expectedAssetGroups(request.expectedAssetIds).flatMap((group) => group.ids),
+    const expected = [...new Set([...expectedIds,
       ...[...items.values()].filter(item => item.kind === 'preorder').map(item => item.id)])];
     const checked = new Set<string>();
-    let recentAssets: ReturnType<typeof listRecentPreorderInventoryAssets> | undefined;
     for (let offset = 0; offset < Math.max(1, expected.length); offset += SHOP_EXPECTED_ASSET_IDS_MAX) {
       recoveryScope.signal.throwIfAborted();
       const addresses = expected.slice(offset, offset + SHOP_EXPECTED_ASSET_IDS_MAX);
@@ -512,8 +536,8 @@ async function mergeRecentPreorderItems(
           );
           if (!Number.isSafeInteger(result?.context?.slot) || result.context.slot < minContextSlot ||
             !Array.isArray(result?.value) || result.value.length !== assets.length) throw new ProviderFailure('unavailable');
-          const recovered = new Map(items);
-          const batchResolved: ShopPreorderAssetResolution[] = [];
+          const recovered = streamedDevnet ? items : new Map(items);
+          const nextResolved = streamedDevnet ? resolved : [...resolved];
           result.value.forEach((account, index) => {
             const asset = assets[index];
             const outcome = preorderAccountItem(account, asset, request.owner);
@@ -524,25 +548,28 @@ async function mergeRecentPreorderItems(
             const visible = owned && (!converted || cluster !== 'devnet' || request.includeDevnet === true);
             if (visible && item) recovered.set(asset.address, item);
             else recovered.delete(asset.address);
-            if (commitment === 'finalized' && (converted || asset.confirmedSlot != null) &&
-              resolved.length + batchResolved.length < SHOP_EXPECTED_ASSET_IDS_MAX) {
+            if (commitment === 'finalized' && (converted || asset.confirmedSlot != null)) {
               if (converted) {
                 if (request.supportsConvertedPreorders === true) {
-                  batchResolved.push({ id: asset.address, slot: result.context.slot, owned, kind: 'dude', visible });
+                  nextResolved.push({ id: asset.address, slot: result.context.slot, owned, kind: 'dude', visible });
                 }
               } else if (!owned || indexedAssets.has(asset.address)) {
-                batchResolved.push({ id: asset.address, slot: result.context.slot, owned });
+                nextResolved.push({ id: asset.address, slot: result.context.slot, owned });
               }
             }
           });
-          const nextResponse = inventoryResponse(request, recovered, [...resolved, ...batchResolved]);
-          if (recovered.size > SHOP_API_MAX_RESPONSE_ITEMS || utf8ByteLength(JSON.stringify(nextResponse)) > context.dependencies.inventoryMaxResponseBodyBytes) {
+          if (streamedDevnet) continue;
+          if (nextResolved.length > proofLimit) {
+            if (part) prioritizeProofs(nextResolved, recovered);
+            nextResolved.length = proofLimit;
+          }
+          if (!inventoryFits(context, request, { items: recovered, resolved: nextResolved })) {
             context.metrics.expectedAssetRecoveryFailures += 1;
             continue;
           }
           items.clear();
           for (const [id, item] of recovered) items.set(id, item);
-          resolved.push(...batchResolved);
+          resolved = nextResolved;
         }
       }
     }
@@ -551,6 +578,7 @@ async function mergeRecentPreorderItems(
   } finally {
     recoveryScope.dispose();
   }
+  if (streamedDevnet && request.includePreorderResolutions) prioritizeProofs(resolved, items);
   return resolved;
 }
 
@@ -787,6 +815,119 @@ async function fetchPendingOpenBoxes(
   return { ok: true, items };
 }
 
+function inventoryFrame(response: ShopInventoryResponse, scanned: boolean): string {
+  return JSON.stringify(scanned ? response : { partial: response }) + '\n';
+}
+
+function partialDevnetInventory(
+  request: ShopInventoryRequest,
+  { items, resolved }: InventoryContents,
+  remainingItems: number,
+  remainingProofs: number,
+  remainingBytes: number,
+): ShopInventoryResponse {
+  const partial: InventoryContents = { items: new Map(), resolved: [] };
+  const size = () => utf8ByteLength(inventoryFrame(inventoryResponse(request, partial), false));
+  let bytes = size();
+  if (request.includePreorderResolutions) {
+    for (const proof of resolved) {
+      if (partial.resolved.length === remainingProofs) break;
+      const item = items.get(proof.id);
+      if (item && partial.items.size === remainingItems) continue;
+      if (item) partial.items.set(item.id, item);
+      partial.resolved.push(proof);
+      const nextBytes = size();
+      if (nextBytes <= remainingBytes) {
+        bytes = nextBytes;
+      } else {
+        partial.resolved.pop();
+        partial.items.delete(proof.id);
+      }
+    }
+  }
+  const response = inventoryResponse(request, partial);
+  for (const item of items.values()) {
+    if (response.items.length === remainingItems) break;
+    if (partial.items.has(item.id)) continue;
+    const cost = utf8ByteLength(JSON.stringify(item)) + Number(response.items.length > 0);
+    if (bytes + cost > remainingBytes) continue;
+    response.items.push(item);
+    bytes += cost;
+  }
+  return response;
+}
+
+async function streamInventory(
+  context: ProviderContext,
+  body: ShopInventoryRequest,
+  db: D1Database,
+  dependencies: ShopInventoryDependencies,
+  requestSignal: AbortSignal,
+  abort: AbortController,
+  dispose: () => void,
+): Promise<Response> {
+  const recent = listRecentPreorderInventoryAssets(db, body.owner).catch(() => {
+    context.metrics.expectedAssetRecoveryFailures++;
+    return [];
+  });
+  const encode = (response: ShopInventoryResponse, scanned = true) => {
+    if (!dependencies.validateInventoryResponse(response, body)) throw new ProviderFailure('unavailable');
+    return new TextEncoder().encode(inventoryFrame(response, scanned));
+  };
+  const proofLimit = SHOP_EXPECTED_ASSET_IDS_MAX - (body.expectedAssetIds?.devnet?.length ?? 0);
+  const mainnet = inventoryResponse(body, await fetchInventory(context, body, db, { cluster: 'mainnet-beta', recent, proofLimit }));
+  requestSignal.throwIfAborted();
+  const first = encode(mainnet);
+  const remainingBytes = dependencies.inventoryMaxResponseBodyBytes - first.byteLength;
+  const remainingItems = SHOP_API_MAX_RESPONSE_ITEMS - mainnet.items.length;
+  const remainingProofs = SHOP_EXPECTED_ASSET_IDS_MAX - (mainnet.resolvedPreorderAssetIds?.length ?? 0);
+  if (remainingBytes < 0) throw new ProviderFailure('limit');
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(first); },
+    async pull(controller) {
+      if (context.signal.aborted) {
+        controller.close();
+        dispose();
+        return;
+      }
+      const startedAt = performance.now();
+      const previousCalls = context.metrics.upstreamCalls;
+      const failures = context.metrics.expectedAssetRecoveryFailures;
+      try {
+        const extra = await fetchInventory(inventoryProviderContext(context), body, db, {
+          cluster: 'devnet', recent, proofLimit: remainingProofs,
+        });
+        if (cancelled || requestSignal.aborted) return;
+        const second = extra.items.size <= remainingItems ? encode(inventoryResponse(body, {
+          items: extra.items, resolved: extra.resolved.slice(0, remainingProofs),
+        }), extra.scanned) : undefined;
+        if (second && second.byteLength <= remainingBytes) {
+          controller.enqueue(second);
+          return;
+        }
+        context.metrics.expectedAssetRecoveryFailures++;
+        const partial = encode(partialDevnetInventory(body, extra, remainingItems, remainingProofs, remainingBytes), false);
+        if (partial.byteLength <= remainingBytes) controller.enqueue(partial);
+      } catch {
+        context.metrics.expectedAssetRecoveryFailures++;
+      } finally {
+        dispose();
+        if (!cancelled) controller.close();
+        dependencies.log({ event: 'inventory_devnet_preorders', durationMs: Math.round(performance.now() - startedAt),
+          upstreamCalls: context.metrics.upstreamCalls - previousCalls,
+          recoveryFailures: context.metrics.expectedAssetRecoveryFailures - failures, cancelled });
+      }
+    },
+    cancel() {
+      cancelled = true;
+      abort.abort();
+      dispose();
+    },
+  });
+  return new Response(stream, { headers: { ...BASE_HEADERS, 'Content-Type': SHOP_INVENTORY_STREAM_TYPE } });
+}
+
 export async function handlePost(
   request: Request,
   env: Pick<Env, 'HELIUS_API_KEY' | 'COMMERCE_DB' | 'PUBLIC_SHOP_RATE_LIMITER'>,
@@ -845,9 +986,17 @@ export async function handlePost(
     inventoryProviderCalls: 0,
     providerReadGate: new ProviderReadGate(),
   };
+  let streaming = false;
   try {
+    if (parsedRequest.kind === 'inventory' && !parsedRequest.body.includeDevnet &&
+      request.headers.get('Accept') === SHOP_INVENTORY_STREAM_TYPE) {
+      const response = await streamInventory(context, parsedRequest.body, env.COMMERCE_DB, dependencies,
+        request.signal, controller, deadline.dispose);
+      streaming = true;
+      return result(response, false);
+    }
     const body = parsedRequest.kind === 'inventory'
-      ? await fetchInventory(context, parsedRequest.body, env.COMMERCE_DB)
+      ? inventoryResponse(parsedRequest.body, await fetchInventory(context, parsedRequest.body, env.COMMERCE_DB))
       : await fetchPendingOpenBoxes(context, parsedRequest.body, deadlineAt);
     request.signal.throwIfAborted();
     const valid = parsedRequest.kind === 'inventory'
@@ -877,6 +1026,6 @@ export async function handlePost(
       requestBody.includeDevnet === true,
     );
   } finally {
-    deadline.dispose();
+    if (!streaming) deadline.dispose();
   }
 }

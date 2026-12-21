@@ -621,7 +621,7 @@ async function readSnapshot(release: ReplacementRelease): Promise<ReplacementSna
   if (rows.length !== 2 || !old || !current || old.dropId !== '111k_devnet' || current.dropId !== '111k_devnet') throw new Error('Both frozen replacement scopes must have canonical reveal registrations.');
   const scope = `chain_id = ${CHAIN} AND contract_address = ${sqlString(old.contractAddress)}`;
   const queries: Record<string, string> = { control: ETHEREUM_111K_CONTROL_SQL };
-  for (const table of ['ethereum_delivery_quotes', 'ethereum_delivery_checkouts', 'ethereum_crate_claims', 'ethereum_reconciliation_cursor']) {
+  for (const table of ['ethereum_delivery_quotes', 'ethereum_delivery_checkouts', 'ethereum_checkout_expiry', 'ethereum_crate_claims', 'ethereum_reconciliation_cursor']) {
     queries[table] = `SELECT COUNT(*) AS count FROM ${table} WHERE ${scope}`;
   }
   queries.attempts = `SELECT COUNT(*) AS count FROM ethereum_delivery_checkout_attempts a JOIN ethereum_delivery_checkouts c USING(checkout_id)

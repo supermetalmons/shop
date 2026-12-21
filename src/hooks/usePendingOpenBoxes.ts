@@ -1,7 +1,7 @@
-import { useQuery } from '@tanstack/react-query';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { fetchPendingOpenBoxes, type DropFetchOptions } from '../lib/shopApi';
 import type { PendingOpenBox } from '../types';
+import { useWalletInventoryQuery } from './useWalletInventoryQuery';
 
 export function pendingOpenBoxesQueryKeyPrefix(owner?: string) {
   return ['pendingOpenBoxes', owner] as const;
@@ -12,10 +12,11 @@ export function usePendingOpenBoxes(ownerOverride?: string, options?: DropFetchO
   const owner = ownerOverride || publicKey?.toBase58();
   const includeDevnet = options?.includeDevnet === true;
 
-  return useQuery<PendingOpenBox[]>({
+  const { query, refetch } = useWalletInventoryQuery<PendingOpenBox[]>({
     queryKey: [...pendingOpenBoxesQueryKeyPrefix(owner), includeDevnet],
-    enabled: Boolean(owner),
     queryFn: ({ signal }) => fetchPendingOpenBoxes(owner!, { includeDevnet, signal }),
-    refetchInterval: 20_000,
+    activeIntervalMs: 20_000,
+    hasPending: boxes => boxes.length > 0,
   });
+  return { data: query.data, isSuccess: query.isSuccess, refetch };
 }

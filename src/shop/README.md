@@ -23,7 +23,13 @@ Shop hooks consume the resolved drop and upcoming fields. Use `shopPath` for sho
 
 Compose purchase queries before Stripe recovery, then resolve the account owner before subscribing to inventory. Keep each query single-instance. Subscribe to the shared figure metadata snapshot once per app root. Inventory, shipment, reveal, and fulfillment targets retain their metadata requests while needed; the shared service owns request deduplication and the single retry timer. Release targets on cleanup, and preserve the public metadata cache across wallet changes.
 
-Keep `useShopPreorderRecovery` mounted across shop routes so both mainnet and devnet orders can recover for the connected or authenticated owner. Status suspension gates failure notifications without blocking recovery or inventory rollback.
+Keep `useShopPreorderRecovery` mounted across shop routes so both mainnet and devnet orders can recover for the connected or authenticated owner. Each update groups newly failed and expired orders by wallet, removes their assets from both inventory caches and refreshes once per wallet. Status suspension gates failure notifications without blocking recovery or inventory rollback.
+
+Visible Solana wallets refresh idle inventory and pending boxes every five minutes and immediately on focus. Actions, invalidations and changes to completed results restore the 45-second inventory or 20-second pending-box cadence for two minutes. Each wallet and query type retains its own deadline across mainnet and devnet routes. The two routes keep separate inventory caches. Preorder rollback restarts fast inventory polling even after a failed read. Unresolved mint hints, pending boxes and failed reads keep their respective fast cadence. Mint, reveal and preorder recovery also retain their three-second checks.
+
+Reconnecting a restored owner immediately retries outstanding mint hints. A confirmed mainnet mint waits for fresh, validated mainnet inventory while the same request continues loading optional devnet preorders. If Stripe recovery or preorder rollback replaces that request, the mint waits for the replacement's mainnet preview. Explicit devnet requests and legacy JSON responses wait for the complete inventory.
+
+Stripe recovery cancels earlier reads and shares requests started when the wallet mounts. Recovery ends when the wallet's active inventory fetch succeeds, including a validated mainnet result with incomplete optional devnet data. Cache writes, previews and cancellations leave recovery pending. A failed read retries after five seconds unless a new read starts first. Each recovery starts two minutes of fast polling for inventory and pending boxes.
 
 Inventory source state precedes reveal; inventory presentation consumes reveal's frozen views afterward. Viewer commands take explicit items. Mint actions capture the displayed inventory snapshot, while receipt ownership checks and claim recovery use raw inventory.
 

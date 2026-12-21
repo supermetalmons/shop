@@ -227,7 +227,11 @@ Public reads are under `/ethereum/111k/config`, `/stats`, `/inventory` and `/met
 
 Configuration advertises `maxUnboxQuantity: 15`. Select 2–15 crates to use **Open N crates**. A batch is never silently truncated or split into multiple wallet transactions. Its final aggregate event proves the exact ordered selection during confirmation and recovery.
 
-Inventory and transaction confirmation use contract batches of up to 150 token-info entries and 30 metadata entries. At most four calls share an RPC envelope, with two envelopes in flight and a 3 MiB response limit. Each response pins reads to one exact block hash and verifies it remains canonical before returning. A failed chunk or changed snapshot produces a retryable error instead of a partial inventory. A normal 30-item inventory page uses two contract calls instead of 60, excluding chain and snapshot checks and larger local ownership scans.
+Inventory and transaction confirmation use contract batches of up to 150 token-info entries. At most four calls share an RPC envelope, with two envelopes in flight and a 3 MiB response limit. Each response pins reads to one exact block hash and verifies it remains canonical before returning. A changed block produces a retryable error.
+
+The first inventory page checks up to 30 indexed items plus recent IDs. For a continuation starting with a full page containing artworks, the reveal coordinator authorizes the read once. It returns the first page and a five-second continuation for up to two more reads of 30 artwork IDs each. Each read checks the current catalog revision, decodes groups of at most 16 artworks and returns up to 8 MiB of metadata per call. An older coordinator can serve the first page in groups of up to 16.
+
+The Worker checks the accumulated metadata size and remaining time before starting the next ownership lookup. Unregistered storefronts reading metadata from the CDN can merge up to three provider pages even when the reveal binding is present. Large metadata, limited provider capacity or the five-second merge deadline can shorten a response. A provider error during an admitted lookup still propagates. Resume a shortened response with its returned provider cursor.
 
 Sessions are scoped to wallet, chain, drop and browser origin. EOA and deployed ERC-1271 wallets are supported. Private routes use `X-Mons-Ethereum-Session`; POST requests also require `X-Mons-CSRF: 1`. Shipping addresses and secret codes stay offchain. The signer authorizes actions without paying gas or sending transactions.
 

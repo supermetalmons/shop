@@ -1,17 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  beginKeyedInventoryRecovery,
   cappedDeadlineStep,
-  getOrStartKeyedInventoryRefresh,
   invalidateWalletScopedSerialRun,
-  keyedInventoryRecoveryPendingForOwner,
-  observeKeyedInventoryRefresh,
   profileSectionReadiness,
   retainMatchingOwnerRecoveryKey,
   retainedProfileShipmentsError,
   runWalletScopedSerial,
-  settleKeyedInventoryRecovery,
   stripeInventoryRecoveryTargetForResolvedSessions,
   walletDeliveryRecoveryNextCheckAt,
   type WalletScopedSerialRun,
@@ -206,74 +201,6 @@ test('wallet recovery schedule decoding requires the wallet-global response', ()
   assert.equal(walletDeliveryRecoveryNextCheckAt(null), undefined);
 });
 
-test('a new Stripe recovery key retriggers refresh and stale settlement cannot finish it', async () => {
-  const key1 = { owner: 'wallet-a', key: 'checkout-1' };
-  const key2 = { owner: 'wallet-a', key: 'checkout-2' };
-  const key1Refresh = deferred();
-  const key2Refresh = deferred();
-  const refreshRef = { current: null };
-  let starts = 0;
-  let recoveryState = beginKeyedInventoryRecovery(null, key1, 10);
-  const first = getOrStartKeyedInventoryRefresh({
-    runRef: refreshRef,
-    target: key1,
-    start: () => {
-      starts += 1;
-      return { inventoryPromise: key1Refresh.promise, completionPromise: key1Refresh.promise };
-    },
-  });
-  const duplicateFirst = getOrStartKeyedInventoryRefresh({
-    runRef: refreshRef,
-    target: key1,
-    start: () => {
-      throw new Error('matching recovery must reuse its active refresh');
-    },
-  });
-  const observeFirst = observeKeyedInventoryRefresh({
-    run: first.run,
-    isCancelled: () => false,
-    reportError: () => {},
-    settle: (target) => {
-      recoveryState = settleKeyedInventoryRecovery(recoveryState, target)!;
-    },
-  });
-
-  recoveryState = beginKeyedInventoryRecovery(recoveryState, key2, 20);
-  const second = getOrStartKeyedInventoryRefresh({
-    runRef: refreshRef,
-    target: key2,
-    start: () => {
-      starts += 1;
-      return { inventoryPromise: key2Refresh.promise, completionPromise: key2Refresh.promise };
-    },
-  });
-  const observeSecond = observeKeyedInventoryRefresh({
-    run: second.run,
-    isCancelled: () => false,
-    reportError: () => {},
-    settle: (target) => {
-      recoveryState = settleKeyedInventoryRecovery(recoveryState, target)!;
-    },
-  });
-
-  assert.equal(starts, 2);
-  assert.equal(first.started, true);
-  assert.equal(duplicateFirst.started, false);
-  assert.equal(duplicateFirst.run, first.run);
-  assert.equal(second.started, true);
-  key1Refresh.resolve();
-  await observeFirst;
-  assert.deepEqual(recoveryState, { ...key2, phase: 'pending', baselineUpdatedAt: 20 });
-  assert.equal(refreshRef.current, second.run);
-  key2Refresh.resolve();
-  await observeSecond;
-  assert.deepEqual(recoveryState, {
-    ...key2,
-    phase: 'complete',
-    baselineUpdatedAt: 20,
-  });
-});
-
 test('authoritative Stripe subsets publish one stable inventory refresh target per resolved subset', () => {
   const firstResolved = stripeInventoryRecoveryTargetForResolvedSessions({
     owner: ' wallet-a ',
@@ -346,58 +273,7 @@ test('capped deadline steps rearm until the deadline and never report due early'
   assert.deepEqual(cappedDeadlineStep(deadlineAt, deadlineAt + 1, maximumDelay), { kind: 'due' });
 });
 
-test('a rejected inventory refresh keeps its matching key pending for retry', async () => {
-  const recovered = { owner: 'wallet-a', key: 'checkout-2' };
-  const failure = new Error('refresh failed');
-  const inventoryPromise = Promise.reject(failure);
-  const refreshRef = { current: null };
-  let recoveryState = beginKeyedInventoryRecovery(null, recovered, 20);
-  let reportedError: unknown = null;
-  const { run } = getOrStartKeyedInventoryRefresh({
-    runRef: refreshRef,
-    target: recovered,
-    start: () => ({
-      inventoryPromise,
-      completionPromise: Promise.allSettled([inventoryPromise]),
-    }),
-  });
-
-  const succeeded = await observeKeyedInventoryRefresh({
-    run,
-    isCancelled: () => false,
-    reportError: (error) => {
-      reportedError = error;
-    },
-    settle: (target) => {
-      recoveryState = settleKeyedInventoryRecovery(recoveryState, target)!;
-    },
-  });
-
-  assert.equal(succeeded, false);
-  assert.equal(reportedError, failure);
-  assert.equal(recoveryState.phase, 'pending');
-  assert.equal(
-    keyedInventoryRecoveryPendingForOwner({
-      owner: recovered.owner,
-      recovered,
-      inventoryRecovery: recoveryState,
-    }),
-    true,
-  );
-  assert.equal(refreshRef.current, null);
-});
-
 test('shipment content waits for the initial inventory response', () => {
-  const recovered = { owner: 'wallet-a', key: 'checkout-2' };
-  const inventoryRecovery = beginKeyedInventoryRecovery(null, recovered, 20);
-  assert.equal(
-    keyedInventoryRecoveryPendingForOwner({
-      owner: recovered.owner,
-      recovered,
-      inventoryRecovery,
-    }),
-    true,
-  );
   assert.deepEqual(
     profileSectionReadiness({
       shipmentCount: 1,

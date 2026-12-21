@@ -72,6 +72,9 @@ test('native canonical scans preserve complete large mapped and enriched records
         }
         return {hashes};
       }
+      snapshot(ids) {
+        return this.store.snapshotPage(ids);
+      }
       read(singleton) {
         if(globalThis.gc)globalThis.gc();
         const ids=Array.from({length:100},(_,i)=>String(100-i));
@@ -86,6 +89,23 @@ test('native canonical scans preserve complete large mapped and enriched records
       const input=await request.json();
       const object=env.PROBE.getByName((input.scan?'scan-':'')+(input.enriched?'enriched':input.unicode?'unicode':'quotes'));
       if(input.start)return Response.json(await object.seed(input.start,input.unicode,input.enriched,input.scan));
+      if(input.snapshot) {
+        const ids=Array.from({length:90},(_,i)=>String(i+1));
+        const hashes=[],sizes=[];
+        while(ids.length) {
+          const page=await object.snapshot(ids);
+          if(!page.artworks.length || page.artworks.length!==(page.nextOffset??ids.length))throw new Error('Invalid snapshot progress');
+          let bytes=0;
+          for(const artwork of page.artworks) {
+            if(artwork.tokenId!==ids.shift())throw new Error('Invalid snapshot identity');
+            const value=new TextEncoder().encode(artwork.metadataJson);
+            bytes+=value.length;
+            hashes.push(createHash('sha256').update(value).digest('hex'));
+          }
+          sizes.push(bytes);
+        }
+        return Response.json({hashes,sizes});
+      }
       return Response.json(input.scan?await object.scan(input.enriched):await object.read(input.singleton));
     }};
   `;
@@ -99,7 +119,7 @@ test('native canonical scans preserve complete large mapped and enriched records
     exports: { Probe: { type: 'durable-object', storage: 'sqlite' } },
   } }] });
   try {
-    const request = async (input: { unicode: boolean; enriched: boolean; start?: number; singleton?: boolean; scan?: boolean }) => {
+    const request = async (input: { unicode: boolean; enriched: boolean; start?: number; singleton?: boolean; scan?: boolean; snapshot?: boolean }) => {
       const response = await runtime.dispatchFetch('https://test/', { method: 'POST', body: JSON.stringify(input), signal: AbortSignal.timeout(30_000) });
       const body = await response.text();
       assert.equal(response.status, 200, body);
@@ -125,6 +145,10 @@ test('native canonical scans preserve complete large mapped and enriched records
       const scanned = await request(variant);
       assert.equal(expected.length, 100);
       assert.deepEqual(scanned.hashes, expected);
+      const snapshot = await request({ ...variant, snapshot: true });
+      assert.deepEqual(snapshot.hashes, expected.slice(0, 90));
+      assert.ok(snapshot.sizes.length >= 6);
+      assert.ok(snapshot.sizes.every((size: number) => size <= 8 * 1024 * 1024));
       t.diagnostic(JSON.stringify({ ...variant, count: expected.length }));
     }
   } finally {

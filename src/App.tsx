@@ -122,9 +122,6 @@ function App({ route, suspended = false, headerActionsHost }: AppProps) {
   const stripeCheckoutInventoryRefreshPending = useStripeCheckoutInventoryRecovery({
     recoveredProfile: stripeRecovery.recoveredProfile,
     owner,
-    inventoryDataUpdatedAt: queries.inventoryDataUpdatedAt,
-    inventoryFetched: queries.inventoryFetched,
-    inventoryFetching: queries.inventoryFetching,
   });
   const effectiveMintStats = useEffectiveMintStats({
     routeDrop: drop.routeDrop,

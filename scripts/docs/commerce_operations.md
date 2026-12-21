@@ -95,6 +95,14 @@ do not run them twice for the same unchanged maintenance flow.
 The full audit runs `PRAGMA quick_check` and `PRAGMA foreign_key_check` and
 validates parent records, indexes, and query plans. Bootstrap retains both
 database-wide integrity checks before initialization.
+
+Migration `0056_ethereum_checkout_expiry_and_claims.sql` indexes crate claims by
+order and backfills `ethereum_checkout_expiry` from unquoted drafts. Checkout
+and quote triggers maintain the queue in the same transaction. Deleting a
+checkout cascades to its queue entry. Scheduled cleanup rechecks the source
+scope, expiry, quote and attempt before deleting up to 100 drafts. The full
+audit checks queue membership and deadlines against the source records.
+
 Small checks use batched queries; documents,
 outboxes, checkout state, recovery state, and dispute history are validated in
 pages of at most 100 rows. Every shared row parser and integrity check still runs.

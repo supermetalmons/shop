@@ -77,6 +77,21 @@ Preorder configuration lives in `shared/preorders.ts`; the catalog's
 cards. Unconverted assets retain preorder metadata and their existing visibility
 rules. Inventory previews use the hosted catalog assets.
 
+The storefront requests `application/x-ndjson` from `POST /inventory` for
+mainnet views. The first line contains mainnet inventory and its slot proofs.
+The second line contains devnet preorders and proofs, including hidden
+conversions. A completed scan survives a later indexing recovery timeout.
+A successful scan always sends this line, even if empty. If the scan fails
+or exceeds the remaining response capacity, the Worker wraps results in
+`{"partial": ...}`. Proofs for requested assets get priority. Within each
+group, absence proofs come first. Visible ownership proofs travel with their
+matching items.
+An incomplete or interrupted stream keeps mainnet and any cached devnet
+preorders that newer proofs have not ruled out. The storefront retries after
+45 seconds while visible. Both lines share one recent-order lookup and the
+total inventory response limits. Explicit devnet views and clients without
+this Accept header receive a single JSON response.
+
 Optimistic inventory entries use the actual asset addresses and remain separate
 from cached inventory. Owned assets stay visible and recoverable until both a
 finalized account read and the collection index confirm them. Finalized reads can

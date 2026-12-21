@@ -20,10 +20,10 @@ import {
 } from '../../../../shared/shopDomain.ts';
 import { PENDING_OPEN_BOX_DISCRIMINATOR } from '../../../../shared/pendingOpenCodec.ts';
 import { BOX_MINTER_MAX_ITEMS_PER_BOX, BOX_MINTER_MIN_OPENABLE_ITEMS_PER_BOX } from '../../../../shared/boxMinterProtocol.ts';
-import { SHOP_EXPECTED_ASSET_IDS_MAX, type ShopPendingOpenBox } from '../../../../shared/shopApi.ts';
+import { SHOP_API_MAX_RESPONSE_ITEMS, SHOP_EXPECTED_ASSET_IDS_MAX, SHOP_INVENTORY_STREAM_TYPE, type ShopInventoryResponse, type ShopPendingOpenBox } from '../../../../shared/shopApi.ts';
 import { DEPLOYMENT_DROPS } from '../../../../shared/deploymentRegistry.ts';
 import { dropPathsFromBase } from '../../../../shared/deploymentCore.ts';
-import { getPreorderConfig, preorderMetadataUri } from '../../../../shared/preorders.ts';
+import { getPreorderConfig, preorderImageUrl, preorderMetadataUri } from '../../../../shared/preorders.ts';
 import { MPL_CORE_PROGRAM_ADDRESS } from '../../../../shared/solanaProgramAddresses.ts';
 import { isExactShopRpcRequest } from '../../../../shared/solanaRpcProxy.ts';
 import { createNotificationEmailJobV1 } from '../../../../shared/notificationEmailJob.ts';
@@ -4311,7 +4311,11 @@ test('fresh attempt budgets allow multi-wave inventory work beyond one attempt w
 });
 
 test('provider deadlines while reading streamed inventory and pending bodies return 504', async () => {
-  for (const pathname of ['/inventory', '/pending-open-boxes'] as const) {
+  for (const incoming of [
+    request('/inventory'),
+    request('/inventory', { owner: OWNER }, { Accept: SHOP_INVENTORY_STREAM_TYPE }),
+    request('/pending-open-boxes'),
+  ]) {
     const hangingBody: ProviderFetch = async (_input, init) => new Response(new ReadableStream({
       start(controller) {
         init?.signal?.addEventListener(
@@ -4321,7 +4325,7 @@ test('provider deadlines while reading streamed inventory and pending bodies ret
         );
       },
     }));
-    const response = await handleRequest(request(pathname), env(), {
+    const response = await handleRequest(incoming, env(), {
       ...quietDependencies(hangingBody),
       providerTimeoutMs: 5,
     });
@@ -5157,6 +5161,82 @@ test('completed preorder inventory survives failed or timed-out indexing recover
   }
 });
 
+test('streamed inventory preserves mainnet on an indexing deadline but honors client cancellation', async () => {
+  const preorder = getPreorderConfig('mi_note_cards')!;
+  const source = {
+    id: assetId('streamed-mainnet-preorder'), interface: 'MplCoreAsset', burnt: false,
+    ownership: { owner: OWNER }, grouping: [{ group_key: 'collection', group_value: preorder.collection }],
+    content: { json_uri: preorderMetadataUri(preorder, 167) },
+  };
+  for (const cancel of [false, true]) {
+    const controller = new AbortController();
+    let recoveryStarted = false;
+    const commerceDb = d1Database(sql => {
+      const statement = {} as D1PreparedStatement;
+      statement.bind = () => statement;
+      statement.all = async () => {
+        if (sql.includes('json_each(?) AS expected')) {
+          recoveryStarted = true;
+          if (cancel) controller.abort();
+        }
+        return new Promise(() => undefined);
+      };
+      return statement;
+    });
+    const providerFetch: ProviderFetch = async (_input, init) =>
+      rpcCursorSearchResult(JSON.parse(String(init?.body)), [source]);
+    const incoming = request('/inventory', { owner: OWNER }, { Accept: SHOP_INVENTORY_STREAM_TYPE });
+    const response = await handleRequest(new Request(incoming, { signal: controller.signal }), env({ commerceDb }), {
+      ...quietDependencies(providerFetch), providerTimeoutMs: 100, expectedAssetRecoveryTimeoutMs: 1000,
+    });
+    assert.equal(recoveryStarted, true);
+    assert.equal(response.status, cancel ? 499 : 200);
+    if (cancel) continue;
+    assert.equal(response.headers.get('Content-Type'), SHOP_INVENTORY_STREAM_TYPE);
+    const mainnet = JSON.parse((await response.text()).split('\n')[0]) as ShopInventoryResponse;
+    assert.deepEqual(mainnet.items.map(item => item.id), [source.id]);
+  }
+});
+
+test('streamed inventory preserves completed devnet on an indexing deadline but honors cancellation', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const preorder = indexedPreorder('mi_note_cards_devnet', 1);
+  const providerFetch: ProviderFetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    return rpcCursorSearchResult(body, body.params.grouping ? [preorder] : []);
+  };
+  for (const stop of ['deadline', 'client', 'stream']) {
+    const controller = new AbortController();
+    const recovery = Promise.withResolvers<void>();
+    const commerceDb = preorderInventoryRecoveryDb([]);
+    const prepare = commerceDb.prepare;
+    commerceDb.prepare = sql => {
+      const statement = prepare(sql);
+      if (sql.includes('json_each(?) AS expected')) statement.all = async () => {
+        recovery.resolve();
+        return new Promise(() => undefined);
+      };
+      return statement;
+    };
+    const incoming = request('/inventory', { owner: OWNER }, { Accept: SHOP_INVENTORY_STREAM_TYPE });
+    const response = await handleRequest(new Request(incoming, { signal: controller.signal }), env({ commerceDb }), {
+      ...quietDependencies(providerFetch), providerTimeoutMs: 100, expectedAssetRecoveryTimeoutMs: 1000,
+    });
+    const reader = response.body!.getReader();
+    assert.equal((await reader.read()).done, false);
+    await recovery.promise;
+    if (stop === 'client') controller.abort();
+    if (stop === 'stream') await reader.cancel();
+    context.mock.timers.tick(100);
+    const second = await reader.read();
+    assert.equal(second.done, stop !== 'deadline');
+    if (stop === 'deadline') {
+      const extra = JSON.parse(new TextDecoder().decode(second.value)) as ShopInventoryResponse;
+      assert.deepEqual(extra.items.map(item => item.id), [preorder.id]);
+    }
+  }
+});
+
 test('incomplete preorder pagination is discarded when a later page fails', async () => {
   const preorder = getPreorderConfig('mi_note_cards_devnet')!;
   const source = {
@@ -5232,6 +5312,172 @@ function preorderInventoryAccount(preorderId: string, id: number, owner = OWNER)
     new PublicKey(config.collection).toBuffer(), string(`Preorder #${id}`), string(preorderMetadataUri(config, id)), Buffer.from([0])]);
   return { owner: MPL_CORE_PROGRAM_ADDRESS, executable: false, data: [data.toString('base64'), 'base64'] };
 }
+
+function indexedPreorder(preorderId: string, id: number) {
+  const config = getPreorderConfig(preorderId)!;
+  return {
+    id: assetId(`${preorderId}-indexed-${id}`), interface: 'MplCoreAsset', burnt: false,
+    ownership: { owner: OWNER }, grouping: [{ group_key: 'collection', group_value: config.collection }],
+    content: { json_uri: preorderMetadataUri(config, id) },
+  };
+}
+
+function mainnetCardPage(body: { id: string; params: { cursor?: string; limit: number } }, cardCount: number) {
+  const offset = Number(body.params.cursor ?? 0);
+  const count = Math.min(body.params.limit, cardCount - offset);
+  return rpcResult(body.id, {
+    limit: body.params.limit, ...(count ? { cursor: String(offset + count) } : {}),
+    items: Array.from({ length: count }, (_, index) => cardAsset(`full-mainnet-${offset + index}`, 1)),
+  });
+}
+
+for (const stream of [false, true]) test(stream
+  ? 'a full mainnet inventory retains devnet absence proofs beyond the first recovery batch'
+  : 'legacy inventory checks transferred mainnet preorders after a completed devnet scan overflows',
+  async () => {
+    const mainnet = indexedPreorder('mi_note_cards', 1);
+    const cardCount = stream ? SHOP_API_MAX_RESPONSE_ITEMS : SHOP_API_MAX_RESPONSE_ITEMS - 1;
+    const devnet = Array.from({ length: SHOP_EXPECTED_ASSET_IDS_MAX + 1 }, (_, index) =>
+      indexedPreorder('mi_note_cards_devnet', index + 1));
+    const absent = devnet.at(-1)!.id;
+    const commerceDb = preorderInventoryRecoveryDb((stream ? devnet : [mainnet]).map((item, index) => ({
+      preorder_id: stream ? 'mi_note_cards_devnet' : 'mi_note_cards', status: 'succeeded', confirmed_slot: 200,
+      assets_json: JSON.stringify([{ address: item.id, id: index + 1 }]),
+    })));
+    const providerFetch: ProviderFetch = async (input, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (body.method === 'getMultipleAccounts') return rpcResult(body.id, {
+        context: { slot: 250 }, value: body.params[0].map((address: string) => {
+          if (address === mainnet.id) return preorderInventoryAccount('mi_note_cards', 1, CARD_COLLECTION);
+          return address === absent ? null : preorderInventoryAccount('mi_note_cards_devnet', devnet.findIndex(item => item.id === address) + 1);
+        }),
+      });
+      if (new URL(String(input)).hostname === 'devnet.helius-rpc.com') return rpcCursorSearchResult(body, devnet);
+      if (!body.params.grouping) return fullWalletPage(body);
+      if (body.params.grouping[1] !== CARD_COLLECTION) {
+        return rpcCursorSearchResult(body, !stream && body.params.grouping[1] === mainnet.grouping[0].group_value ? [mainnet] : []);
+      }
+      return mainnetCardPage(body, cardCount);
+    };
+    const response = await handleRequest(request('/inventory', stream ? {
+      owner: OWNER, includePreorderResolutions: true, includePreorderResolutionSlots: true,
+    } : { owner: OWNER }, stream ? { Accept: SHOP_INVENTORY_STREAM_TYPE } : {}), env({ commerceDb }), quietDependencies(providerFetch));
+    assert.equal(response.status, 200);
+    const lines = (await response.text()).trim().split('\n');
+    const first = JSON.parse(lines[0]) as ShopInventoryResponse;
+    assert.equal(first.items.length, cardCount);
+    assert.ok(!first.items.some(item => item.id === mainnet.id));
+    assert.equal(lines.length, stream ? 2 : 1);
+    if (stream) assert.deepEqual(JSON.parse(lines[1]), { partial: {
+      ok: true, items: [], resolvedPreorderAssetIds: [absent], preorderAssetResolutions: [{ id: absent, slot: 250, owned: false }],
+    } });
+  });
+
+for (const cluster of ['mainnet-beta', 'devnet']) test(`streamed ${cluster} prioritizes absences when only the proof limit is exceeded`, async () => {
+  const devnet = cluster === 'devnet';
+  const preorderId = devnet ? 'mi_note_cards_devnet' : 'mi_note_cards';
+  const [owned, transferred] = [1, 2].map(id => indexedPreorder(preorderId, id));
+  const requested = Array.from({ length: SHOP_EXPECTED_ASSET_IDS_MAX - 1 }, (_, index) => assetId(`requested-absence-${index}`));
+  const commerceDb = preorderInventoryRecoveryDb([
+    { preorder_id: preorderId, status: 'succeeded', confirmed_slot: 200,
+      assets_json: JSON.stringify([{ address: owned.id, id: 1 }, { address: transferred.id, id: 2 }]) },
+    { preorder_id: devnet ? 'mi_note_cards' : 'mi_note_cards_devnet', status: 'succeeded', confirmed_slot: 200,
+      assets_json: JSON.stringify(requested.map((address, index) => ({ address, id: index + 1 }))) },
+  ]);
+  const providerFetch: ProviderFetch = async (input, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (body.method === 'getAssetBatch') return rpcResult(body.id, []);
+    if (body.method === 'getMultipleAccounts') return rpcResult(body.id, {
+      context: { slot: 250 }, value: body.params[0].map((address: string) => {
+        if (address === owned.id) return preorderInventoryAccount(preorderId, 1);
+        return address === transferred.id ? preorderInventoryAccount(preorderId, 2, CARD_COLLECTION) : null;
+      }),
+    });
+    const isDevnet = new URL(String(input)).hostname === 'devnet.helius-rpc.com';
+    return rpcCursorSearchResult(body, isDevnet === devnet ? [owned, transferred] : []);
+  };
+  const response = await handleRequest(request('/inventory', {
+    owner: OWNER, includePreorderResolutions: true, includePreorderResolutionSlots: true,
+    expectedAssetIds: devnet ? { 'mainnet-beta': requested } : { devnet: requested },
+  }, { Accept: SHOP_INVENTORY_STREAM_TYPE }), env({ commerceDb }), quietDependencies(providerFetch));
+  assert.equal(response.status, 200);
+  const parts = (await response.text()).trim().split('\n').map(line => JSON.parse(line) as ShopInventoryResponse);
+  assert.deepEqual(parts[devnet ? 0 : 1].resolvedPreorderAssetIds, requested);
+  const limited = parts[devnet ? 1 : 0];
+  assert.deepEqual(limited.items.map(item => item.id), [owned.id]);
+  assert.deepEqual(limited.resolvedPreorderAssetIds, [transferred.id]);
+  assert.deepEqual(limited.preorderAssetResolutions, [{ id: transferred.id, slot: 250, owned: false }]);
+});
+
+test('streamed devnet overflow keeps a requested ownership proof ahead of an unrelated absence', async () => {
+  const cardCount = SHOP_API_MAX_RESPONSE_ITEMS - 1;
+  const mainnet = Array.from({ length: SHOP_EXPECTED_ASSET_IDS_MAX - 1 }, (_, index) => assetId(`mainnet-absence-${index}`));
+  const devnet = [1, 2, 3].map(id => indexedPreorder('mi_note_cards_devnet', id));
+  const [requested, stale] = devnet;
+  const commerceDb = preorderInventoryRecoveryDb([
+    { preorder_id: 'mi_note_cards', status: 'succeeded', confirmed_slot: 200,
+      assets_json: JSON.stringify(mainnet.map((address, index) => ({ address, id: index + 1 }))) },
+    { preorder_id: 'mi_note_cards_devnet', status: 'succeeded', confirmed_slot: 200,
+      assets_json: JSON.stringify(devnet.map((item, index) => ({ address: item.id, id: index + 1 }))) },
+  ]);
+  const providerFetch: ProviderFetch = async (input, init) => {
+    const body = JSON.parse(String(init?.body));
+    const isDevnet = new URL(String(input)).hostname === 'devnet.helius-rpc.com';
+    if (body.method === 'getAssetBatch') return rpcResult(body.id, []);
+    if (body.method === 'getMultipleAccounts') return rpcResult(body.id, {
+      context: { slot: 250 }, value: body.params[0].map((address: string) =>
+        !isDevnet || address === stale.id ? null : preorderInventoryAccount('mi_note_cards_devnet', address === requested.id ? 1 : 3)),
+    });
+    if (isDevnet) return rpcCursorSearchResult(body, devnet);
+    if (!body.params.grouping) return fullWalletPage(body);
+    return body.params.grouping[1] === CARD_COLLECTION ? mainnetCardPage(body, cardCount) : rpcCursorSearchResult(body, []);
+  };
+  const response = await handleRequest(request('/inventory', {
+    owner: OWNER, includePreorderResolutions: true, includePreorderResolutionSlots: true,
+    expectedAssetIds: { 'mainnet-beta': mainnet, devnet: [requested.id] }, preorderMinContextSlots: { [requested.id]: 249 },
+  }, { Accept: SHOP_INVENTORY_STREAM_TYPE }), env({ commerceDb }), quietDependencies(providerFetch));
+  assert.equal(response.status, 200);
+  const [first, second] = (await response.text()).trim().split('\n');
+  const primary = JSON.parse(first) as ShopInventoryResponse;
+  assert.equal(primary.items.length, cardCount);
+  assert.deepEqual(primary.resolvedPreorderAssetIds, mainnet);
+  const { partial } = JSON.parse(second) as { partial: ShopInventoryResponse };
+  assert.deepEqual(partial.items.map(item => item.id), [requested.id]);
+  assert.deepEqual(partial.resolvedPreorderAssetIds, [requested.id]);
+  assert.deepEqual(partial.preorderAssetResolutions, [{ id: requested.id, slot: 250, owned: true }]);
+});
+
+test('streamed devnet overflow fits absence proofs within the remaining bytes without detaching owned items', async () => {
+  const config = getPreorderConfig('mi_note_cards_devnet')!;
+  const items = [1, 2, 3].map(id => indexedPreorder(config.preorderId, id));
+  const owned = { id: items[0].id, dropId: config.preorderId, name: 'Preorder #1', kind: 'preorder',
+    preorderId: 1, rawImage: preorderImageUrl(config, 1) };
+  const absent = items[1].id;
+  const commerceDb = preorderInventoryRecoveryDb([{
+    preorder_id: config.preorderId, status: 'succeeded', confirmed_slot: 200,
+    assets_json: JSON.stringify(items.map((item, index) => ({ address: item.id, id: index + 1 }))),
+  }]);
+  const providerFetch: ProviderFetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (body.method === 'getMultipleAccounts') return rpcResult(body.id, {
+      context: { slot: 250 }, value: [preorderInventoryAccount(config.preorderId, 1), null, preorderInventoryAccount(config.preorderId, 3)],
+    });
+    return rpcCursorSearchResult(body, body.params.grouping ? items : []);
+  };
+  for (const slots of [false, true]) for (const fitsItem of [false, true]) {
+    const mainnet = { ok: true, items: [], ...(slots && { preorderAssetResolutions: [] }) };
+    const ids = fitsItem ? [absent, owned.id] : [absent];
+    const partial = { ok: true, items: fitsItem ? [owned] : [], resolvedPreorderAssetIds: ids,
+      ...(slots && { preorderAssetResolutions: ids.map(id => ({ id, slot: 250, owned: id === owned.id })) }) };
+    const expected = JSON.stringify(mainnet) + '\n' + JSON.stringify({ partial }) + '\n';
+    const response = await handleRequest(request('/inventory', {
+      owner: OWNER, includePreorderResolutions: true, ...(slots && { includePreorderResolutionSlots: true }),
+    }, { Accept: SHOP_INVENTORY_STREAM_TYPE }), env({ commerceDb }), {
+      ...quietDependencies(providerFetch), inventoryMaxResponseBodyBytes: Buffer.byteLength(expected),
+    });
+    assert.equal(await response.text(), expected);
+  }
+});
 
 test('legacy preorder inventory preserves indexed assets without a known mint slot even with client slot floors', async context => {
   const config = getPreorderConfig('mi_note_cards')!;
@@ -5463,6 +5709,63 @@ test('slot-aware preorder receipts reject older account snapshots and preserve p
   const legacyBody = await legacy.json() as import('../../../../shared/shopApi.ts').ShopInventoryResponse;
   assert.deepEqual(legacyBody.resolvedPreorderAssetIds, [address]);
   assert.equal(Object.hasOwn(legacyBody, 'preorderAssetResolutions'), false);
+});
+
+test('streamed inventory keeps requested absence proofs ahead of stale indexed preorders on both clusters', async context => {
+  const commerce = createCommerceD1Harness();
+  context.after(() => commerce.database.close());
+  const store = new PreorderStore(commerce.db);
+  const clusters = [
+    { config: getPreorderConfig('mi_note_cards')!, stale: assetId('stale-mainnet'), slot: 250,
+      requested: [assetId('requested-mainnet')] },
+    { config: getPreorderConfig('mi_note_cards_devnet')!, stale: assetId('stale-devnet'), slot: 350,
+      requested: Array.from({ length: SHOP_EXPECTED_ASSET_IDS_MAX - 1 }, (_, index) => assetId(`requested-devnet-${index}`)) },
+  ];
+  for (const { config, stale, requested } of clusters) {
+    for (const [index, address] of [stale, ...requested].entries()) {
+      const orderId = `${config.cluster}-${index}`;
+      const id = index + 1;
+      const order = await store.reserve({
+        orderId, requestId: orderId, preorderId: config.preorderId, cluster: config.cluster, collection: config.collection,
+        buyer: OWNER, ethereumAddress: '0x0000000000000000000000000000000000000001',
+        status: 'prepared', cardIds: [id], assets: [{ id, address }],
+        signature: null, signedTransaction: null, preparedTransaction: 'prepared', blockhash: address,
+        blockhashContextSlot: 100, lastValidBlockHeight: 200, expiresAtMs: 121000, createdAtMs: 1000, revision: 1,
+      });
+      const submitted = await store.submit(order, { signature: orderId, transactionBase64: 'signed' }, 2000);
+      await store.finish(submitted, 'succeeded', 3000, 200);
+    }
+  }
+  const providerFetch: ProviderFetch = async (input, init) => {
+    const body = JSON.parse(String(init?.body));
+    const { config, stale, slot } = clusters[new URL(String(input)).hostname === 'devnet.helius-rpc.com' ? 1 : 0];
+    if (body.method === 'getAssetBatch') return rpcResult(body.id, []);
+    if (body.method === 'getMultipleAccounts') return rpcResult(body.id, {
+      context: { slot }, value: body.params[0].map(() => null),
+    });
+    return rpcCursorSearchResult(body, [{
+      id: stale, interface: 'MplCoreAsset', burnt: false, ownership: { owner: OWNER },
+      grouping: [{ group_key: 'collection', group_value: config.collection }],
+      content: { json_uri: preorderMetadataUri(config, 1) },
+    }]);
+  };
+  for (const slots of [true, false]) {
+    const response = await handleRequest(request('/inventory', {
+      owner: OWNER, includePreorderResolutions: true,
+      expectedAssetIds: { 'mainnet-beta': clusters[0].requested, devnet: clusters[1].requested },
+      ...(slots ? { includePreorderResolutionSlots: true } : {}),
+    }, { Accept: SHOP_INVENTORY_STREAM_TYPE }), env({ commerceDb: commerce.db }), quietDependencies(providerFetch));
+    assert.equal(response.headers.get('Content-Type'), SHOP_INVENTORY_STREAM_TYPE);
+    const parts = (await response.text()).trim().split('\n').map(line => JSON.parse(line) as ShopInventoryResponse);
+    assert.equal(parts.length, 2);
+    for (const [index, part] of parts.entries()) {
+      const { requested, slot } = clusters[index];
+      assert.deepEqual(part.items, []);
+      assert.deepEqual(new Set(part.resolvedPreorderAssetIds), new Set(requested));
+      assert.deepEqual(part.preorderAssetResolutions, slots
+        ? part.resolvedPreorderAssetIds!.map(id => ({ id, slot, owned: false })) : undefined);
+    }
+  }
 });
 
 test('slot-floor inventory requests allow bounded 2 KiB bodies while legacy requests retain the 1 KiB limit', async () => {

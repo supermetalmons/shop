@@ -38,12 +38,18 @@ export function useShopPreorderRecovery({
   const notifiedPreorderFailures = useRef(new Set<string>());
 
   useEffect(() => {
+    const revokedByBuyer = new Map<string, string[]>();
     for (const { order } of preorderRecoveries) {
       if (order.status !== 'failed' && order.status !== 'expired') continue;
       const key = `${order.buyer}:${order.preorderId}:${order.orderId}`;
       if (revokedPreorders.current.has(key)) continue;
       revokedPreorders.current.add(key);
-      void revokePreorderInventoryAssets(inventoryQueryClient, order.buyer, order.assets.map(asset => asset.address));
+      const assetIds = revokedByBuyer.get(order.buyer) ?? [];
+      for (const asset of order.assets) assetIds.push(asset.address);
+      revokedByBuyer.set(order.buyer, assetIds);
+    }
+    for (const [buyer, assetIds] of revokedByBuyer) {
+      void revokePreorderInventoryAssets(inventoryQueryClient, buyer, assetIds);
     }
   }, [inventoryQueryClient, preorderRecoveries]);
 

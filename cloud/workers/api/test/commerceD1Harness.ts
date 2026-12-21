@@ -228,6 +228,7 @@ type CommerceD1Options = Readonly<{
   dmxRedemptionDeliveryLookupMigration?: boolean;
   dmxRedemptionStateLookupMigration?: boolean;
   documentPartialIndexesMigration?: boolean;
+  ethereumCheckoutExpiryMigration?: boolean;
 }>;
 
 const migrationCutoffs = [
@@ -248,6 +249,7 @@ const migrationCutoffs = [
   ['dmxRedemptionDeliveryLookupMigration', 50],
   ['dmxRedemptionStateLookupMigration', 51],
   ['documentPartialIndexesMigration', 54],
+  ['ethereumCheckoutExpiryMigration', 56],
 ] as const;
 const schemas = new Map<number, Uint8Array>();
 

@@ -9,6 +9,7 @@ import {
   SHOP_INVENTORY_BOX_ID_MAX_UTF8_BYTES,
   SHOP_INVENTORY_NAME_MAX_UTF8_BYTES,
   SHOP_INVENTORY_RAW_IMAGE_MAX_UTF8_BYTES,
+  SHOP_INVENTORY_STREAM_TYPE,
   SHOP_PENDING_OPEN_MAX_DUDE_ASSET_IDS,
   isExactShopInventoryResponse,
   isExactShopPendingOpenBoxesResponse,
@@ -447,4 +448,142 @@ test('client propagates aborts and React Query preserves last-good inventory aft
   queryClient.setQueryData(key, lastGood);
   await assert.rejects(queryClient.fetchQuery({ queryKey: key, queryFn: async () => { throw new Error('refresh failed'); } }));
   assert.deepEqual(queryClient.getQueryData(key), lastGood);
+});
+
+test('a streaming request still validates a legacy JSON response before applying proofs', async () => {
+  await withFetch(async (_input, init) => {
+    assert.equal(new Headers(init?.headers).get('Accept'), SHOP_INVENTORY_STREAM_TYPE);
+    return Response.json({ ok: true, items: [], resolvedPreorderAssetIds: [OWNER],
+      preorderAssetResolutions: [{ id: OWNER, slot: 700, owned: true }] });
+  }, async () => {
+    await assert.rejects(fetchInventory(OWNER, {
+      onMainnetInventory: () => assert.fail('JSON must not trigger a preview'),
+      onPreorderAssetResolutions: () => assert.fail('Ownership requires the matching item'),
+    }), /invalid inventory response/);
+  });
+});
+
+test('devnet items, devnet receipts and hidden owned conversions in the first stream frame fail before any callback', async () => {
+  const pack = { id: 'pack', dropId: 'card_nft_2', name: 'Pack', kind: 'box' };
+  const preorder = { id: OWNER, dropId: 'mi_note_cards_devnet', name: 'Preorder #1', kind: 'preorder', preorderId: 1 };
+  const devnetPack = { ...pack, id: 'devnet-pack', dropId: 'clear_cards_devnet_v3' };
+  const devnetId = '11111111111111111111111111111111';
+  const hidden = { id: OWNER, slot: 700, owned: true, kind: 'dude', visible: false };
+  const unexpected = () => assert.fail('Invalid first frame reached an inventory callback');
+  const headers = { 'Content-Type': SHOP_INVENTORY_STREAM_TYPE };
+  for (const first of [
+    { ok: true, items: [preorder], resolvedPreorderAssetIds: [OWNER], preorderAssetResolutions: [{ id: OWNER, slot: 700, owned: true }] },
+    { ok: true, items: [pack, devnetPack] },
+    { ok: true, items: [], resolvedPreorderAssetIds: [devnetId] },
+    { ok: true, items: [], resolvedPreorderAssetIds: [devnetId], preorderAssetResolutions: [{ id: devnetId, slot: 700, owned: false }] },
+    { ok: true, items: [], resolvedPreorderAssetIds: [hidden.id], preorderAssetResolutions: [hidden] },
+  ]) {
+    const stream = [JSON.stringify(first), JSON.stringify({ ok: true, items: [pack] }), ''].join('\n');
+    await withFetch(async () => new Response(stream, { headers }), async () => {
+      await assert.rejects(fetchInventory(OWNER, {
+        expectedAssetIds: { devnet: [devnetId] },
+        onMainnetInventory: unexpected, onIncompleteInventory: unexpected,
+        onResolvedPreorderAssetIds: unexpected, onPreorderAssetResolutions: unexpected,
+      }), /Invalid mainnet inventory/);
+    });
+  }
+  await withFetch(async () => Response.json({ ok: true, items: [pack, preorder] }), async () => {
+    const items = await fetchInventory(OWNER, { onMainnetInventory: unexpected });
+    assert.deepEqual(items.map(item => item.id), [pack.id, preorder.id]);
+  });
+});
+
+test('a devnet frame resolving a requested mainnet ID preserves only the mainnet proofs and marks inventory incomplete', async () => {
+  const mainnetId = '11111111111111111111111111111111';
+  const absent = { id: OWNER, slot: 700, owned: false, kind: 'dude', visible: false };
+  const first = { ok: true, items: [], resolvedPreorderAssetIds: [OWNER], preorderAssetResolutions: [absent] };
+  const headers = { 'Content-Type': SHOP_INVENTORY_STREAM_TYPE };
+  for (const proof of [
+    { id: mainnetId, slot: 900, owned: false },
+    { id: mainnetId, slot: 900, owned: true, kind: 'dude', visible: false },
+  ]) {
+    const second = { ok: true, items: [], resolvedPreorderAssetIds: [mainnetId], preorderAssetResolutions: [proof] };
+    const stream = [JSON.stringify(first), JSON.stringify(second), ''].join('\n');
+    const events: unknown[] = [];
+    await withFetch(async () => new Response(stream, { headers }), async () => {
+      const items = await fetchInventory(OWNER, {
+        expectedAssetIds: { 'mainnet-beta': [mainnetId] },
+        onMainnetInventory: (_, proofs) => { events.push(proofs); },
+        onIncompleteInventory: () => events.push('incomplete'),
+        onResolvedPreorderAssetIds: ids => events.push(ids),
+        onPreorderAssetResolutions: proofs => events.push(proofs),
+      });
+      assert.deepEqual(items, []);
+      assert.deepEqual(events, [[absent], 'incomplete', [OWNER], [absent]]);
+    });
+  }
+});
+
+test('valid stream frames must still fit the combined inventory limit', async () => {
+  const items = Array.from({ length: SHOP_API_MAX_RESPONSE_ITEMS }, (_, index) => ({
+    id: String(index), dropId: 'mi_note_cards', name: 'Pack', kind: 'box',
+  }));
+  const extra = [{ id: OWNER, dropId: 'mi_note_cards_devnet', name: 'Preorder #1', kind: 'preorder', preorderId: 1 }];
+  const stream = [items, extra].map(items => JSON.stringify({ ok: true, items }) + '\n').join('');
+  await withFetch(async () => new Response(stream, { headers: { 'Content-Type': SHOP_INVENTORY_STREAM_TYPE } }), async () => {
+    let incomplete = false;
+    const inventory = await fetchInventory(OWNER, {
+      onMainnetInventory() {}, onIncompleteInventory() { incomplete = true; },
+    });
+    assert.equal(incomplete, true);
+    assert.equal(inventory.length, SHOP_API_MAX_RESPONSE_ITEMS);
+  });
+});
+
+test('streamed inventory preserves slot proofs across split UTF-8 chunks and hidden devnet conversions', async () => {
+  const mainnetId = '11111111111111111111111111111111';
+  const item = { id: mainnetId, dropId: 'mi_note_cards', name: 'Preorder №1', kind: 'preorder', preorderId: 1 };
+  const proof = { id: item.id, slot: 700, owned: true };
+  const converted = { id: OWNER, slot: 900, owned: true, kind: 'dude', visible: false };
+  const page = { ok: true, items: [item], resolvedPreorderAssetIds: [item.id], preorderAssetResolutions: [proof] };
+  const extra = { ok: true, items: [], resolvedPreorderAssetIds: [OWNER], preorderAssetResolutions: [converted] };
+  const bytes = new TextEncoder().encode([JSON.stringify(page), JSON.stringify(extra), ''].join('\n'));
+  const boundary = bytes.indexOf(0xe2) + 1;
+  assert.ok(boundary > 0);
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes.slice(0, boundary));
+      controller.enqueue(bytes.slice(boundary));
+      controller.close();
+    },
+  });
+  const events: string[] = [];
+  await withFetch(async () => new Response(stream, { headers: { 'Content-Type': 'application/x-ndjson' } }), async () => {
+    const items = await fetchInventory(OWNER, {
+      onMainnetInventory: (mainnet, proofs) => {
+        assert.equal(mainnet[0].name, item.name);
+        assert.deepEqual(proofs, [proof]);
+        events.push('mainnet');
+      },
+      onPreorderAssetResolutions: proofs => {
+        assert.deepEqual(proofs, [proof, converted]);
+        events.push('complete');
+      },
+    });
+    assert.deepEqual(items.map(value => value.id), [item.id]);
+  });
+  assert.deepEqual(events, ['mainnet', 'complete']);
+});
+
+test('invalid optional inventory cannot replace a validated mainnet response', async () => {
+  const item = { id: OWNER, dropId: 'mi_note_cards', name: 'Pack #1', kind: 'box', boxId: '1' };
+  const primary = JSON.stringify({ ok: true, items: [item] });
+  const headers = { 'Content-Type': 'application/x-ndjson' };
+  const options = { onMainnetInventory() {} };
+  for (const optional of ['{', primary, JSON.stringify({ ok: true, items: [
+    { id: OWNER, dropId: 'mi_note_cards_devnet', name: 'Preorder #1', kind: 'preorder', preorderId: 1 },
+  ] })]) {
+    await withFetch(async () => new Response(primary + '\n' + optional + '\n', { headers }), async () => {
+      const items = await fetchInventory(OWNER, options);
+      assert.deepEqual(items.map(value => value.kind), ['box']);
+    });
+  }
+  await withFetch(async () => new Response('{"ok":false}\n', { headers }), async () => {
+    await assert.rejects(fetchInventory(OWNER, options), /Invalid inventory stream/);
+  });
 });

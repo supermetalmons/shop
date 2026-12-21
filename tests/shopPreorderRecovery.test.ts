@@ -5,13 +5,14 @@ import bs58 from 'bs58';
 import { getPreorderConfig, type PreorderOrder } from '../shared/preorders.ts';
 import { anonymousSessionTestHooks } from '../src/lib/anonymousSession.ts';
 import { listPreorderRecoveries, upsertPreorderRecovery } from '../src/lib/preorderRecovery.ts';
+import { prepareRecentExpectedInventoryAssets, registerRecentExpectedInventoryAssets } from '../src/lib/recentExpectedInventoryAssets.ts';
 import type { InventoryItem } from '../src/types.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
 
 const { dom } = setupFrontendDom();
 const { act, cleanup, renderHook, waitFor } = await import('@testing-library/react');
-const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
+const { QueryClient, QueryClientProvider, QueryObserver } = await import('@tanstack/react-query');
 const { useShopPreorderRecovery } = await import('../src/shop/purchase/useShopPreorderRecovery.ts');
 type Options = Parameters<typeof useShopPreorderRecovery>[0];
 const clients: InstanceType<typeof QueryClient>[] = [];
@@ -110,27 +111,43 @@ test('both collections recover off-page for an authenticated disconnected owner 
   assert.equal(calls.statusChecks.length, checks);
 });
 
-test('failed and expired recovery removes only the owner assets from both inventory cache variants once', async t => {
+for (const cached of [false, true]) test(`restoring failed and expired orders restarts a ${cached ? 'cached' : 'first'} inventory read once`, async t => {
   server(t);
   const failures = [order(3, mainnet.preorderId, 'failed'), order(4, devnet.preorderId, 'expired')];
   for (const value of failures) await upsertPreorderRecovery(value);
   const items: InventoryItem[] = [3, 4, 5].map(id => ({ id: address(id), dropId: mainnet.preorderId, kind: 'preorder', name: `Card ${id}` }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
-  for (const owner of [buyer, otherBuyer]) for (const includeDevnet of [false, true]) {
-    client.setQueryData(['inventory', owner, includeDevnet], items);
-  }
-  const cancel = t.mock.method(client, 'cancelQueries');
-  const view = harness({ statusUiSuspended: true }, client);
-  await waitFor(() => {
-    for (const includeDevnet of [false, true]) {
-      assert.deepEqual(client.getQueryData(['inventory', buyer, includeDevnet]), [items[2]]);
-      assert.deepEqual(client.getQueryData(['inventory', otherBuyer, includeDevnet]), items);
-    }
+  const queryKey = ['inventory', buyer, false];
+  if (cached) client.setQueryData(queryKey, items);
+  client.setQueryData(['inventory', buyer, true], items);
+  for (const includeDevnet of [false, true]) client.setQueryData(['inventory', otherBuyer, includeDevnet], items);
+  registerRecentExpectedInventoryAssets(buyer, 'mainnet-beta', [address(3), address(5)]);
+  registerRecentExpectedInventoryAssets(buyer, 'devnet', [address(4)]);
+  const reads: AbortSignal[] = [];
+  const response = Promise.withResolvers<InventoryItem[]>();
+  const observer = new QueryObserver(client, {
+    queryKey,
+    queryFn: ({ signal }) => {
+      reads.push(signal);
+      return response.promise;
+    },
   });
-  assert.equal(cancel.mock.callCount(), 2);
+  t.after(observer.subscribe(() => {}));
+  assert.equal(reads.length, 1);
+  const view = harness({ statusUiSuspended: true }, client);
+  assert.deepEqual(reads.map(signal => signal.aborted), [true, false]);
+  assert.deepEqual(client.getQueryData(queryKey), cached ? [items[2]] : undefined);
+  assert.deepEqual(client.getQueryData(['inventory', buyer, true]), [items[2]]);
+  assert.deepEqual(prepareRecentExpectedInventoryAssets(buyer, true).expectedAssetIds, { 'mainnet-beta': [address(5)] });
+  for (const includeDevnet of [false, true]) {
+    assert.deepEqual(client.getQueryData(['inventory', otherBuyer, includeDevnet]), items);
+  }
+  response.resolve([items[2]]);
+  await observer.getCurrentQuery().promise;
+  assert.deepEqual(client.getQueryData(queryKey), [items[2]]);
   await act(async () => { await upsertPreorderRecovery(order(5, mainnet.preorderId, 'succeeded')); });
   view.rerender({ ...view.options });
-  assert.equal(cancel.mock.callCount(), 2);
+  assert.equal(reads.length, 2);
   assert.deepEqual(view.toasts, []);
   assert.ok(listPreorderRecoveries(buyer).every(record => !record.failureNotified));
 });

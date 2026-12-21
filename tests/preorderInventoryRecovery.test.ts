@@ -7,7 +7,7 @@ import bs58 from 'bs58';
 import { QueryClient } from '@tanstack/react-query';
 import { getPreorderConfig, type PreorderOrder } from '../shared/preorders.ts';
 import { isExactShopInventoryRequest, isExactShopInventoryResponse, type ShopPreorderAssetResolution } from '../shared/shopApi.ts';
-import { loadInventoryQuery, revokePreorderInventoryAssets } from '../src/lib/inventoryQuery.ts';
+import { IncompleteDevnetInventoryError, loadInventoryQuery, revokePreorderInventoryAssets } from '../src/lib/inventoryQuery.ts';
 import { mergePreorderInventory, unresolvedPreorderInventoryAssets } from '../src/lib/preorderInventory.ts';
 import type { PreorderRecoveryRecord } from '../src/lib/preorderRecovery.ts';
 import { listPreorderRecoveries, resolvePreorderInventoryAssets, upsertPreorderRecovery } from '../src/lib/preorderRecovery.ts';
@@ -26,6 +26,50 @@ function record(id: number, status: PreorderOrder['status'] = 'submitted', preor
 }
 const item = (id: number): InventoryItem => ({ id: address(id), kind: 'preorder', preorderId: id, dropId: config.preorderId, name: `Preorder #${id}` });
 const proof = (id: number, owned: boolean, slot = 250) => ({ id: address(id), slot, owned });
+
+test('an empty first frame settles absence before readiness without showing an empty wallet or replaying proofs', async () => {
+  const events: string[] = [];
+  const devnet = { ...item(2), dropId: 'mi_note_cards_devnet' };
+  const items = await loadInventoryQuery(owner, {
+    includeDevnet: false, useRecentExpectedAssets: false, usePreorderRecovery: true,
+    commitInventory: inventory => { assert.deepEqual(inventory, [devnet]); events.push('inventory'); },
+    onMainnetReady: () => events.push('ready'),
+  }, {
+    prepare: () => ({ commit() {} }), reconcile() {},
+    listPreorders: () => [record(1, 'succeeded'), record(2, 'succeeded', devnet.dropId)],
+    resolvePreorders: async (_buyer, ids) => { await Promise.resolve(); events.push(...ids); },
+    fetchInventory: async (_buyer, options) => {
+      await options?.onMainnetInventory?.([], [proof(1, false)]);
+      assert.deepEqual(events, [address(1), 'ready']);
+      options?.onPreorderAssetResolutions?.([proof(1, false), proof(2, true)]);
+      return [devnet];
+    },
+  });
+  assert.deepEqual(items, [devnet]);
+  assert.deepEqual(events, [address(1), 'ready', 'inventory', address(2)]);
+});
+
+test('partial devnet recovery applies fresh proofs while keeping unrelated cached preorders', async () => {
+  const devnet = (id: number) => ({ ...item(id), dropId: 'mi_note_cards_devnet' });
+  const snapshots: string[][] = [];
+  const resolutions: string[] = [];
+  await assert.rejects(loadInventoryQuery(owner, {
+    includeDevnet: false, useRecentExpectedAssets: false, usePreorderRecovery: true,
+    previousInventory: [devnet(2), devnet(3)],
+    commitInventory: items => snapshots.push(items.map(value => value.id)),
+  }, {
+    prepare: () => ({ commit() {} }), reconcile() {},
+    listPreorders: () => [], resolvePreorders: (_buyer, ids) => { resolutions.push(...ids); },
+    fetchInventory: async (_buyer, options) => {
+      await options?.onMainnetInventory?.([item(1)], [proof(1, true)]);
+      options?.onIncompleteInventory?.();
+      options?.onPreorderAssetResolutions?.([proof(1, true), proof(2, false), proof(4, true)]);
+      return [item(1), devnet(4)];
+    },
+  }), IncompleteDevnetInventoryError);
+  assert.deepEqual(snapshots, [[address(1), address(2), address(3)], [address(1), address(4), address(3)]]);
+  assert.deepEqual(resolutions, [address(1), address(2), address(4)]);
+});
 
 test('preorder overlays survive old expiry times and ordinary empty or stale inventory responses', () => {
   const pending = record(1);

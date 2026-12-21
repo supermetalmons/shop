@@ -34,7 +34,10 @@ import { validateRevealArtistEnrichment } from './ethereumRevealArtistAnnotation
 import { EthereumRevealCatalogUpdateStore } from './ethereumRevealCatalogUpdateStore.js';
 import type { PublicationScope, MetadataWrite } from './ethereumRevealPublisherObject.js';
 import type { EthereumRevealCatalogUpdateResult } from '../../../../shared/ethereum/revealMaintenance.js';
-import { ETHEREUM_CATALOG_SNAPSHOT_PAGE_SIZE, type EthereumRevealCatalogSnapshot } from './ethereumCatalogRevision.js';
+import {
+  ETHEREUM_CATALOG_SNAPSHOT_PAGE_SIZE, INVENTORY_PAGE_SIZE, INVENTORY_CONTINUATION_PAGES, INVENTORY_MERGE_WINDOW_MS,
+  type EthereumCatalogRead, type EthereumRevealCatalogPage,
+} from './ethereumCatalogRevision.js';
 import { EthereumRevealEmptyPool, parseEmptyPoolRequest } from './ethereumRevealEmptyPool.js';
 import { EthereumRevealEmptyPoolFence } from './ethereumRevealEmptyPoolFence.js';
 import type { EthereumRevealEmptyPoolResult } from '../../../../shared/ethereum/revealMaintenance.js';
@@ -50,6 +53,12 @@ import { EthereumMixedAllocationOperation, requireMixedDeployment } from './ethe
 import type { MixedAllocationInput } from './ethereumRevealMixedAllocation.js';
 
 function unavailable(): EthereumApiError { return new EthereumApiError('unavailable', 'Artwork reveal is temporarily unavailable.'); }
+
+function validateSnapshotIds(tokenIds: string[], limit: number) {
+  if (!Array.isArray(tokenIds) || tokenIds.length > limit || tokenIds.some(id => !/^[1-9]\d*$/.test(id) || BigInt(id) > 111111n)) {
+    throw new Error('Invalid catalog snapshot token IDs.');
+  }
+}
 
 export class EthereumRevealObject extends DurableObject<Env> {
   private configuredStore: EthereumRevealStore | null = null;
@@ -302,14 +311,23 @@ export class EthereumRevealObject extends DurableObject<Env> {
     return this.store.catalogUpdate.reader.validateMetadataWrite(job);
   }
 
-  async catalogSnapshot(deployment: EthereumRevealDeployment, tokenIds: string[] = []): Promise<EthereumRevealCatalogSnapshot> {
-    if (!Array.isArray(tokenIds) || tokenIds.length > ETHEREUM_CATALOG_SNAPSHOT_PAGE_SIZE || tokenIds.some(tokenId => !/^[1-9]\d*$/.test(tokenId) || BigInt(tokenId) > 111111n)) {
-      throw new Error('Invalid catalog snapshot token IDs.');
-    }
-    deployment = await this.authorize(deployment);
-    return { deploymentId: deployment.deploymentId, catalogRevision: this.store.catalogUpdate.reader.effectiveCatalog()?.catalogRevision ?? 0,
-      artworks: this.store.catalogUpdate.reader.canonicalMetadata(tokenIds).map(value => ({ tokenId: value.tokenId,
-        metadataJson: value.metadataJson, metadataRevision: value.metadataRevision })) };
+  async catalogSnapshot(deployment: EthereumRevealDeployment, tokenIds: string[] = [], open = false): Promise<EthereumCatalogRead> {
+    validateSnapshotIds(tokenIds, ETHEREUM_CATALOG_SNAPSHOT_PAGE_SIZE);
+    const { deploymentId } = await this.authorize(deployment);
+    const reader = this.store.catalogUpdate.reader;
+    const read = (ids: string[]): EthereumRevealCatalogPage => ({
+      deploymentId, catalogRevision: reader.effectiveCatalog()?.catalogRevision ?? 0, ...reader.snapshotPage(ids),
+    });
+    const first = read(tokenIds);
+    if (!open || first.nextOffset !== undefined || tokenIds.length > INVENTORY_PAGE_SIZE) return first;
+    let remaining = INVENTORY_CONTINUATION_PAGES - 1;
+    const expiresAt = Date.now() + INVENTORY_MERGE_WINDOW_MS;
+    return { ...first, readNext: async ids => {
+      if (this.retiring || this.rebuildFence.status() || Date.now() >= expiresAt || remaining === 0) throw unavailable();
+      validateSnapshotIds(ids, INVENTORY_PAGE_SIZE);
+      remaining--;
+      return read(ids);
+    } };
   }
 
   private configure(deployment: EthereumRevealDeployment): void {

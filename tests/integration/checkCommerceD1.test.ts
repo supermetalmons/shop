@@ -345,6 +345,39 @@ test('full release starts a new audit before preorder validation and protects a 
   assert.equal(plan(false), 'audit');
 });
 
+test('Commerce audit checks checkout expiry after upgrading a populated database', t => {
+  const database = currentDatabase(false, 55);
+  t.after(() => database.close());
+  const query = localQuery(database);
+  const contract = `0x${'12'.repeat(20)}`;
+  database.prepare(`UPDATE ethereum_111k_control SET paused = 0, paused_at_ms = NULL, chain_id = 31337,
+    contract_address = ?, revision = revision + 1`).run(contract);
+  for (const id of ['draft', 'prepared']) {
+    database.prepare(`INSERT INTO ethereum_delivery_checkouts (checkout_id, request_id, origin, drop_id,
+      chain_id, contract_address, token_ids_json, items_json, callback_url, created_block, created_at_ms, expires_at_ms)
+      VALUES (?, ?, 'https://mons.shop', '111k_devnet', 31337, ?, '[]', '[]', 'https://mons.shop', 1, 1, 1000)`)
+      .run(id, id, contract);
+  }
+  database.prepare(`INSERT INTO ethereum_delivery_quotes (chain_id, contract_address, order_id, request_id,
+    wallet, address_id, address_json, token_ids_json, items_json, fee_wei, deadline, status, created_at_ms,
+    updated_at_ms, checkout_id, config_id)
+    VALUES (31337, ?, 1, 'prepared', 'wallet', 'address', '{}', '[]', '[]', '0', 1000, 'prepared', 1, 1, 'prepared', 1)`)
+    .run(contract);
+  applyMigrations(database, commerceMigrations.slice(55));
+  const audit = () => checkCommerceD1(query, { recordMigrationAudit: true });
+  audit();
+  for (const change of [
+    'DELETE FROM ethereum_checkout_expiry',
+    'UPDATE ethereum_checkout_expiry SET expires_at_ms = 0',
+    'UPDATE ethereum_checkout_expiry SET chain_id = 1',
+    `INSERT INTO ethereum_checkout_expiry SELECT 'prepared', chain_id, contract_address, expires_at_ms FROM ethereum_checkout_expiry`,
+  ]) {
+    database.exec(`SAVEPOINT drift; ${change}`);
+    assert.throws(audit, /checkout expiry queue differs from source/);
+    database.exec('ROLLBACK TO drift; RELEASE drift');
+  }
+});
+
 test('a failed integrity check invalidates a previous success until the same migration history passes again', async context => {
   const database = currentDatabase(false);
   context.after(() => database.close());

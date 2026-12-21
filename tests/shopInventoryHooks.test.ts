@@ -176,8 +176,6 @@ function sourceOptions(overrides: Partial<SourceOptions> = {}): SourceOptions {
     inventory,
     pendingOpenBoxes,
     inventoryFetched: true,
-    inventoryFetching: false,
-    inventoryDataUpdatedAt: 1,
     pendingOpenBoxesSuccess: true,
     refetchInventory: async () => ({ data: inventory } as Awaited<ReturnType<SourceOptions['refetchInventory']>>),
     refetchPendingOpenBoxes: async () => ({ data: pendingOpenBoxes } as Awaited<ReturnType<SourceOptions['refetchPendingOpenBoxes']>>),
@@ -863,7 +861,7 @@ test('inventory query composition keeps owner and devnet caches separate without
   assert.equal(result.current.inventory, viewed);
   rerender(initial);
   assert.equal(result.current.inventory, mainnet);
-  await waitFor(() => assert.equal(result.current.inventoryFetching, false));
+  await waitFor(() => assert.equal(client.getQueryState(['inventory', owner, false])?.fetchStatus, 'idle'));
   assert.equal(network.mock.callCount(), 0);
 });
 
@@ -909,7 +907,7 @@ test('confirmed preorder overlay survives reloads outside the cache and never cr
   const hook = ({ owner, isViewerMode }: { owner: string; isViewerMode: boolean }) => useShopInventoryQueries(owner, false, isViewerMode);
   const first = renderHook(hook, { initialProps: { owner, isViewerMode: false }, wrapper });
   assert.deepEqual(first.result.current.inventory.map(item => item.id), [assetAddress]);
-  await waitFor(() => assert.equal(first.result.current.inventoryFetching, false));
+  await waitFor(() => assert.equal(client.getQueryState(['inventory', owner, false])?.fetchStatus, 'idle'));
   assert.deepEqual(client.getQueryData(['inventory', owner, false]), []);
   const beforeHidden = fetchMock.mock.callCount();
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
@@ -974,7 +972,7 @@ test('a restored disconnected owner retires finalized absence without consuming 
   });
   await act(async () => { response.resolve(Response.json({ ok: true, items: [], resolvedPreorderAssetIds: [assetAddress],
     preorderAssetResolutions: [{ id: assetAddress, slot: 250, owned: false }] })); });
-  await waitFor(() => assert.equal(result.current.inventoryFetching, false));
+  await waitFor(() => assert.equal(client.getQueryState(['inventory', owner, false])?.fetchStatus, 'idle'));
   assert.equal(result.current.inventory.length, 0);
   const recovery = listPreorderRecoveries(owner)[0];
   assert.deepEqual(recovery.resolvedAssetIds, [assetAddress]);
@@ -1021,7 +1019,7 @@ test('preorder proofs follow restored owners while ordinary hints require their 
   const { result, rerender } = renderHook(({ owner, isViewerMode }: typeof initial) =>
     useShopInventoryQueries(owner, false, isViewerMode), { initialProps: initial, wrapper });
   await waitFor(() => assert.equal(bodies.length, 1));
-  await waitFor(() => assert.equal(result.current.inventoryFetching, false));
+  await waitFor(() => assert.equal(client.getQueryState(['inventory', initial.owner, false])?.fetchStatus, 'idle'));
   assert.deepEqual(bodies.at(-1)?.expectedAssetIds, { 'mainnet-beta': [preorders[0]] });
   assert.equal(bodies.at(-1)?.includePreorderResolutionSlots, true);
   connectedKey = keys[0];
@@ -1083,7 +1081,7 @@ test('finalized inventory handoff preserves the selected preorder in every rende
     snapshots.push({ inventory: queries.inventory.map((item) => item.id), selected: selection.selectedCount });
     return { queries, state, selection };
   }, { wrapper });
-  await waitFor(() => assert.equal(result.current.queries.inventoryFetching, true));
+  await waitFor(() => assert.equal(client.getQueryState(['inventory', owner, false])?.fetchStatus, 'fetching'));
   act(() => result.current.state.replaceSelection([assetAddress]));
   const selectedAt = snapshots.length;
   response.resolve(Response.json({ ok: true,
@@ -1091,7 +1089,7 @@ test('finalized inventory handoff preserves the selected preorder in every rende
     resolvedPreorderAssetIds: [assetAddress],
     preorderAssetResolutions: [{ id: assetAddress, slot: 250, owned: true }],
   }));
-  await waitFor(() => assert.equal(result.current.queries.inventoryFetching, false));
+  await waitFor(() => assert.equal(client.getQueryState(['inventory', owner, false])?.fetchStatus, 'idle'));
   assert.equal(result.current.selection.selectedCount, 1);
   assert.ok(snapshots.slice(selectedAt).every((snapshot) => snapshot.inventory.includes(assetAddress) && snapshot.selected === 1));
   assert.deepEqual(listPreorderRecoveries(owner)[0].resolvedAssetIds, [assetAddress]);

@@ -16,7 +16,10 @@ import { isRecord } from './dataAccess.js';
 import { metadataNumber, parseMetadataJson } from './ethereumMetadataJson.js';
 import { EthereumApiError } from './ethereumError.js';
 import { ethereum111kWritesAllowed } from './ethereumControl.js';
-import { ethereumCatalogSnapshot, requireEthereumCatalogSnapshot } from './ethereumCatalogRevision.js';
+import {
+  ethereumCatalogSnapshot, requireEthereumCatalogSnapshot, InventoryCatalogSession, INVENTORY_MERGE_WINDOW_MS,
+  INVENTORY_PAGE_SIZE as PAGE_SIZE, INVENTORY_CONTINUATION_PAGES as CONTINUATION_PAGES,
+} from './ethereumCatalogRevision.js';
 import { mapWithConcurrency } from './mapWithConcurrency.js';
 import { cachedAlchemyOwnerIds, cachedEthereumCollectionStats, type EthereumOwnerIds } from './ethereumPublicReadCache.js';
 import { fetchAlchemyNft, RpcProviderError } from './ethereumProvider.js';
@@ -29,10 +32,7 @@ import {
 
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
-const PAGE_SIZE = 30;
-const CONTINUATION_PAGES = 3;
 const INVENTORY_MERGE_LIMIT_CHARS = 512 * 1024;
-const INVENTORY_MERGE_WINDOW_MS = 5_000;
 
 export type EthereumTokenInfo = { tokenId: string; kind: EthereumItemKind; displayId: number; owner: string };
 export type EthereumLog = { address: string; topics: string[]; data: string; blockNumber: string; blockHash: string;
@@ -152,7 +152,8 @@ export async function ethereumInventorySnapshot(context: EthereumCollectionReadC
   return { items, catalogRevision: catalog.catalogRevision, deploymentId: catalog.deploymentId };
 }
 
-async function loadInventoryMetadata(context: EthereumCollectionReadContext, infos: EthereumTokenInfo[]) {
+async function loadInventoryMetadata(context: EthereumCollectionReadContext, infos: EthereumTokenInfo[],
+  session?: InventoryCatalogSession) {
   const contractAddress = requireEthereumContract(context);
   for (const info of infos) {
     if (ethereumMetadataTokenId(info.kind, info.displayId) !== info.tokenId) {
@@ -160,7 +161,7 @@ async function loadInventoryMetadata(context: EthereumCollectionReadContext, inf
     }
   }
   const ids = [...new Set(infos.filter(info => info.kind === 'artwork').map(info => info.tokenId))];
-  let catalog = await ethereumCatalogSnapshot(context, ids);
+  let catalog = await ethereumCatalogSnapshot(context, ids, session);
   const metadataScope = { ...context.config, deploymentId: catalog.deploymentId };
   const canonical = new Set(catalog.artworks.map(value => value.tokenId));
   const metadata = new Map<string, EthereumMetadata>();
@@ -328,6 +329,23 @@ export async function ethereumCollectionRead(request: Request, context: Ethereum
 
 export class InventoryCatalogChangedError extends EthereumApiError {}
 
+async function optionalInventoryRead<T>(context: EthereumCollectionReadContext, mergeUntil: number,
+  read: (source: EthereumCollectionReadContext) => Promise<T>): Promise<T | undefined> {
+  context.signal.throwIfAborted();
+  const remaining = mergeUntil - performance.now();
+  if (remaining <= 0) return;
+  const merge = createTimedAbortScope(context.signal, { timeoutMs: remaining, timeoutMessage: 'Inventory merge timed out.' });
+  try {
+    return await raceWithSignal(read({ ...context, signal: merge.signal }), merge.signal);
+  } catch (error) {
+    context.signal.throwIfAborted();
+    if (merge.timedOut() && isSignalCancellationError(merge.signal, error)) return;
+    if (error instanceof ProviderBudgetUnavailable || (error instanceof EthereumApiError &&
+      error.code === 'unavailable' && isRecord(error.details) && error.details.kind === 'provider-budget')) return;
+    throw error;
+  } finally { merge.dispose(); }
+}
+
 async function readInventory(context: EthereumCollectionReadContext, url: URL) {
   const wallet = ethereumAddress(url.searchParams.get('owner'));
   const cursor = url.searchParams.get('cursor');
@@ -345,7 +363,7 @@ async function readInventory(context: EthereumCollectionReadContext, url: URL) {
   const holdings = local ? await localOwnerInfos(context, wallet, snapshot.blockNumber, snapshot.blockHash) : null;
   const seen = new Set<string>();
   const cursors = new Set<string>();
-  const readPage = async (key: string | null, source = context) => {
+  const readOwners = async (key: string | null, source = context) => {
     if (key) cursors.add(key);
     let infos: EthereumTokenInfo[];
     let nextCursor: string | null;
@@ -371,11 +389,17 @@ async function readInventory(context: EthereumCollectionReadContext, url: URL) {
       seen.add(info.tokenId);
       return true;
     });
-    return { ...await loadInventoryMetadata(source, owned), nextCursor };
+    return { owned, nextCursor };
   };
 
   let pageStarted = performance.now();
-  let page = await readPage(cursor);
+  const first = await readOwners(cursor);
+  using session = cursor && first.nextCursor && context.env.ETHEREUM_REVEAL && first.owned.length === PAGE_SIZE &&
+    first.owned.some(info => info.kind === 'artwork') ? new InventoryCatalogSession() : undefined;
+  const readPage = async (source: EthereumCollectionReadContext, page: typeof first) => ({
+    ...await loadInventoryMetadata(source, page.owned, session), nextCursor: page.nextCursor,
+  });
+  let page = await readPage(context, first);
   const { deploymentId, catalogRevision } = page.catalog;
   const items = [...page.items];
   let chars = 0;
@@ -384,19 +408,12 @@ async function readInventory(context: EthereumCollectionReadContext, url: URL) {
     chars += page.items.reduce((size, item) => size + JSON.stringify(item).length, 0);
     const now = performance.now();
     const remaining = mergeUntil - now;
-    if (chars >= INVENTORY_MERGE_LIMIT_CHARS || remaining <= now - pageStarted) break;
+    if (chars >= INVENTORY_MERGE_LIMIT_CHARS || remaining <= now - pageStarted ||
+      (deploymentId !== null && session && !session.continuation)) break;
     pageStarted = now;
-    const merge = createTimedAbortScope(context.signal, { timeoutMs: remaining, timeoutMessage: 'Inventory merge timed out.' });
-    let next: typeof page;
-    try {
-      next = await raceWithSignal(readPage(page.nextCursor, { ...context, signal: merge.signal }), merge.signal);
-    } catch (error) {
-      context.signal.throwIfAborted();
-      if (merge.timedOut() && isSignalCancellationError(merge.signal, error)) break;
-      if (error instanceof ProviderBudgetUnavailable || (error instanceof EthereumApiError &&
-        error.code === 'unavailable' && isRecord(error.details) && error.details.kind === 'provider-budget')) break;
-      throw error;
-    } finally { merge.dispose(); }
+    const next = await optionalInventoryRead(context, mergeUntil, async source =>
+      readPage(source, await readOwners(page.nextCursor, source)));
+    if (!next) break;
     if (next.catalog.deploymentId !== deploymentId || next.catalog.catalogRevision !== catalogRevision) {
       if (!context.publicDeployment && next.catalog.deploymentId === deploymentId) break;
       throw new InventoryCatalogChangedError('unavailable', 'The artwork collection changed. Try again shortly.');

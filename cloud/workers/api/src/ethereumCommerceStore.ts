@@ -70,11 +70,11 @@ export async function insertEthereumDeliveryQuote(db: D1Database, row: DeliveryQ
   const result = await db.prepare(`INSERT OR IGNORE INTO ethereum_delivery_quotes
     (chain_id, contract_address, order_id, request_id, wallet, address_id, address_json, token_ids_json, items_json,
      fee_wei, deadline, status, created_at_ms, updated_at_ms, checkout_id, config_id)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ? WHERE ${guard.sql}`)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?, ? WHERE ${guard.sql} RETURNING order_id`)
     .bind(row.chain_id, row.contract_address, row.order_id, row.request_id, row.wallet, row.address_id,
       row.address_json, row.token_ids_json, row.items_json, row.fee_wei, row.deadline, row.created_at_ms,
-      row.updated_at_ms, row.checkout_id ?? null, row.config_id, ...guard.values).run();
-  return result.meta.changes === 1;
+      row.updated_at_ms, row.checkout_id ?? null, row.config_id, ...guard.values).first();
+  return result !== null;
 }
 
 export async function renewEthereumDeliveryQuote(db: D1Database, row: EthereumDeliveryRow,

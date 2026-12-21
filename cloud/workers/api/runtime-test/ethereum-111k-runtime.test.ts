@@ -14,6 +14,7 @@ import { ethereumSignerAddress, personalMessageHash, signDigest } from '../../..
 import { encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
 import { CommerceWriteConflict, D1CommerceRepository, commerceKeys } from '../src/commerceRepository.ts';
 import { reconcileEthereum111k } from '../src/ethereumReconciliation.ts';
+import { findEthereumDelivery, findEthereumOrderClaims, insertEthereumDeliveryQuote } from '../src/ethereumCommerceStore.ts';
 import { ETHEREUM_CHECKOUT_PATHS as checkoutPaths } from '../../../../shared/ethereum/checkout.ts';
 import { buildEthereumRevealRegistration } from '../../../../scripts/ops/ethereumRevealControl.ts';
 
@@ -577,5 +578,42 @@ test('native Ethereum reconciliation reads only eligible rows in oldest-first or
     const active = await readAttempts();
     assert.deepEqual(active.results.map(row => row.order_id), [525, ...Array.from({ length: 19 }, (_, i) => 503 + i)]);
     assert.ok(active.meta.rows_read < 500, `Active checkouts read ${active.meta.rows_read} rows`);
+
+    const delivery = await findEthereumDelivery(db, 31337, contract, 500);
+    assert.ok(delivery);
+    const claims = await findEthereumOrderClaims(observedDb, delivery);
+    assert.deepEqual(claims.map(claim => claim.order_id), [500]);
+    const orderSql = queries.at(-1)!;
+    const cleanupSql = queries.find(query => query.startsWith('DELETE FROM ethereum_delivery_checkouts'));
+    assert.ok(cleanupSql);
+    const cleanup = () => db.prepare(cleanupSql).bind(31337, contract, 1000).all<{ deleted: number }>();
+    for (const analyze of [false, true]) {
+      if (analyze) await db.prepare('ANALYZE').run();
+      for (const orderId of [500, 999]) {
+        const result = await db.prepare(orderSql).bind(31337, contract, orderId).all();
+        assert.equal(result.results.length, orderId === 500 ? 1 : 0);
+        assert.ok(result.meta.rows_read <= 4, `Order claims read ${result.meta.rows_read} rows`);
+      }
+      const plan = await db.prepare(`EXPLAIN QUERY PLAN ${orderSql}`).bind(31337, contract, 500).all<{ detail: string }>();
+      const details = plan.results.map(row => row.detail).join('\n');
+      assert.match(details, /SEARCH ethereum_crate_claims USING INDEX ethereum_crate_claims_order/);
+      assert.doesNotMatch(details, /USE TEMP B-TREE/);
+      const idle = await cleanup();
+      assert.equal(idle.results.length, 0);
+      assert.ok(idle.meta.rows_read <= 8, `Idle checkout expiry read ${idle.meta.rows_read} rows`);
+    }
+    await db.prepare(`INSERT INTO ethereum_delivery_checkouts (checkout_id, request_id, origin, drop_id,
+      chain_id, contract_address, token_ids_json, items_json, callback_url, created_block, created_at_ms, expires_at_ms)
+      SELECT 'new-' || checkout_id, 'new-' || request_id, origin, drop_id, chain_id, contract_address,
+        token_ids_json, items_json, callback_url, created_block, created_at_ms, expires_at_ms
+      FROM ethereum_delivery_checkouts WHERE checkout_id IN ('checkout-1', 'checkout-2')`).run();
+    const quote = { ...delivery, order_id: 526, checkout_id: 'new-checkout-1', request_id: 'new-1' };
+    const guard = { sql: '1', values: [] };
+    assert.equal(await insertEthereumDeliveryQuote(db, quote, guard), true);
+    assert.equal(await insertEthereumDeliveryQuote(db, quote, guard), false);
+    const expired = await cleanup();
+    assert.equal(expired.results.length, 1);
+    assert.ok(expired.meta.rows_read <= 24, `Single draft expiry read ${expired.meta.rows_read} rows`);
+    assert.equal(await db.prepare('SELECT COUNT(*) AS count FROM ethereum_checkout_expiry').first('count'), 0);
   } finally { await server.close(); }
 });

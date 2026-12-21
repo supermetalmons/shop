@@ -119,11 +119,6 @@ export function stripeInventoryRecoveryTargetForResolvedSessions(args: {
   return owner && key ? { owner, key } : null;
 }
 
-export type KeyedInventoryRecovery = OwnerRecoveryKey & {
-  phase: 'pending' | 'complete';
-  baselineUpdatedAt: number;
-};
-
 function ownerRecoveryKeyMatches(
   value: OwnerRecoveryKey | null | undefined,
   target: OwnerRecoveryKey,
@@ -154,81 +149,6 @@ export function cappedDeadlineStep(
     ? maximumDelay
     : 0x7fffffff;
   return { kind: 'wait', delayMs: Math.min(deadlineAt - now, delayCap) };
-}
-
-export function beginKeyedInventoryRecovery(
-  current: KeyedInventoryRecovery | null,
-  target: OwnerRecoveryKey,
-  baselineUpdatedAt: number,
-): KeyedInventoryRecovery {
-  if (ownerRecoveryKeyMatches(current, target) && current?.phase === 'complete') return current;
-  return { ...target, phase: 'pending', baselineUpdatedAt };
-}
-
-export function settleKeyedInventoryRecovery(
-  current: KeyedInventoryRecovery | null,
-  target: OwnerRecoveryKey,
-): KeyedInventoryRecovery | null {
-  if (!current || !ownerRecoveryKeyMatches(current, target) || current.phase === 'complete') return current;
-  return { ...current, phase: 'complete' };
-}
-
-export type KeyedInventoryRefreshRun = OwnerRecoveryKey & {
-  inventoryPromise: Promise<void>;
-  completionPromise: Promise<unknown>;
-};
-
-export type KeyedInventoryRefreshRunRef = {
-  current: KeyedInventoryRefreshRun | null;
-};
-
-export function getOrStartKeyedInventoryRefresh(args: {
-  runRef: KeyedInventoryRefreshRunRef;
-  target: OwnerRecoveryKey;
-  start: () => Pick<KeyedInventoryRefreshRun, 'inventoryPromise' | 'completionPromise'>;
-}): { run: KeyedInventoryRefreshRun; started: boolean } {
-  const current = args.runRef.current;
-  if (current && ownerRecoveryKeyMatches(current, args.target)) {
-    return { run: current, started: false };
-  }
-  const started = args.start();
-  const run = { ...args.target, ...started };
-  args.runRef.current = run;
-  const clear = () => {
-    if (args.runRef.current === run) args.runRef.current = null;
-  };
-  void run.completionPromise.then(clear, clear);
-  return { run, started: true };
-}
-
-export async function observeKeyedInventoryRefresh(args: {
-  run: KeyedInventoryRefreshRun;
-  isCancelled: () => boolean;
-  settle: (target: OwnerRecoveryKey) => void;
-  reportError: (error: unknown) => void;
-}): Promise<boolean> {
-  try {
-    await args.run.inventoryPromise;
-  } catch (error) {
-    if (!args.isCancelled()) args.reportError(error);
-    await args.run.completionPromise.catch(() => undefined);
-    return false;
-  }
-  if (args.isCancelled()) return false;
-  args.settle(args.run);
-  return true;
-}
-
-export function keyedInventoryRecoveryPendingForOwner(args: {
-  owner: string | null | undefined;
-  recovered: OwnerRecoveryKey | null;
-  inventoryRecovery: KeyedInventoryRecovery | null;
-}): boolean {
-  if (!args.owner || args.recovered?.owner !== args.owner) return false;
-  return (
-    !ownerRecoveryKeyMatches(args.inventoryRecovery, args.recovered) ||
-    args.inventoryRecovery?.phase === 'pending'
-  );
 }
 
 export function profileSectionReadiness(args: {

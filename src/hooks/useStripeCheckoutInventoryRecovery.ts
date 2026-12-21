@@ -1,15 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import {
-  beginKeyedInventoryRecovery,
-  getOrStartKeyedInventoryRefresh,
-  keyedInventoryRecoveryPendingForOwner,
-  observeKeyedInventoryRefresh,
-  settleKeyedInventoryRecovery,
-  type KeyedInventoryRecovery,
-  type KeyedInventoryRefreshRun,
-  type OwnerRecoveryKey,
-} from '../lib/profileClientLifecycle';
+import { IncompleteDevnetInventoryError } from '../lib/inventoryQuery';
+import type { OwnerRecoveryKey } from '../lib/profileClientLifecycle';
+import { invalidateWalletQuery } from '../lib/walletInventoryPolling';
 import { inventoryQueryKeyPrefix } from './useInventory';
 import { pendingOpenBoxesQueryKeyPrefix } from './usePendingOpenBoxes';
 
@@ -18,104 +11,58 @@ const STRIPE_CHECKOUT_INVENTORY_RETRY_MS = 5_000;
 type StripeCheckoutInventoryRecoveryOptions = {
   recoveredProfile: OwnerRecoveryKey | null;
   owner: string | undefined;
-  inventoryDataUpdatedAt: number;
-  inventoryFetched: boolean;
-  inventoryFetching: boolean;
 };
 
-export function useStripeCheckoutInventoryRecovery({
-  recoveredProfile: stripeCheckoutRecoveredProfile,
-  owner,
-  inventoryDataUpdatedAt,
-  inventoryFetched,
-  inventoryFetching,
-}: StripeCheckoutInventoryRecoveryOptions) {
-  const queryClient = useQueryClient();
-  const [stripeCheckoutInventoryRecovery, setStripeCheckoutInventoryRecovery] =
-    useState<KeyedInventoryRecovery | null>(null);
-  const stripeCheckoutInventoryRecoveryPromiseRef = useRef<KeyedInventoryRefreshRun | null>(null);
+export function useStripeCheckoutInventoryRecovery({ recoveredProfile, owner }: StripeCheckoutInventoryRecoveryOptions) {
+  const client = useQueryClient();
+  const [completed, setCompleted] = useState<OwnerRecoveryKey | null>(null);
+  const buyer = recoveredProfile?.owner;
+  const key = recoveredProfile?.key;
+  const pending = !!buyer && (completed?.owner !== buyer || completed.key !== key);
 
-  useEffect(() => {
-    const recoveredProfile = stripeCheckoutRecoveredProfile;
-    if (!recoveredProfile) return;
-    const { owner: recoveredOwner } = recoveredProfile;
+  useLayoutEffect(() => {
+    if (!pending || !buyer || key === undefined) return;
+    const cache = client.getQueryCache();
+    const keys = [inventoryQueryKeyPrefix(buyer), pendingOpenBoxesQueryKeyPrefix(buyer)];
+    const stale = new Set(keys.flatMap(queryKey => cache.findAll({ queryKey }))
+      .filter(query => query.state.fetchStatus !== 'idle').map(query => query.promise));
+    let stopped = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe: (() => void) | undefined;
 
-    let cancelled = false;
-    let retryTimeout: ReturnType<typeof setTimeout> | null = null;
-    setStripeCheckoutInventoryRecovery((current) =>
-      beginKeyedInventoryRecovery(current, recoveredProfile, inventoryDataUpdatedAt),
-    );
-
-    const refreshInventory = () => {
-      if (cancelled) return;
-      const { run: recovery } = getOrStartKeyedInventoryRefresh({
-        runRef: stripeCheckoutInventoryRecoveryPromiseRef,
-        target: recoveredProfile,
-        start: () => {
-          const inventoryPromise = queryClient.invalidateQueries(
-            { queryKey: inventoryQueryKeyPrefix(recoveredOwner) },
-            { throwOnError: true },
-          );
-          const pendingOpenBoxesPromise = queryClient.invalidateQueries(
-            { queryKey: pendingOpenBoxesQueryKeyPrefix(recoveredOwner) },
-            { throwOnError: true },
-          );
-          return {
-            inventoryPromise,
-            completionPromise: Promise.allSettled([inventoryPromise, pendingOpenBoxesPromise]),
-          };
-        },
-      });
-      void observeKeyedInventoryRefresh({
-        run: recovery,
-        isCancelled: () => cancelled,
-        reportError: (err) => {
-          console.warn('[mons] failed to refresh inventory after Stripe checkout', err);
-        },
-        settle: (target) => {
-          setStripeCheckoutInventoryRecovery((current) => settleKeyedInventoryRecovery(current, target));
-        },
-      }).then((succeeded) => {
-        if (cancelled || succeeded) return;
-        retryTimeout = setTimeout(refreshInventory, STRIPE_CHECKOUT_INVENTORY_RETRY_MS);
-      });
-    };
-    refreshInventory();
-
-    return () => {
-      cancelled = true;
-      if (retryTimeout) clearTimeout(retryTimeout);
-    };
-  }, [queryClient, stripeCheckoutRecoveredProfile]);
-
-  useEffect(() => {
-    if (
-      !owner ||
-      stripeCheckoutInventoryRecovery?.owner !== owner ||
-      stripeCheckoutInventoryRecovery.phase !== 'pending' ||
-      inventoryFetching ||
-      !inventoryFetched ||
-      inventoryDataUpdatedAt <= stripeCheckoutInventoryRecovery.baselineUpdatedAt
-    ) {
-      return;
+    function stop() {
+      stopped = true;
+      clearTimeout(retry);
+      unsubscribe?.();
     }
-    setStripeCheckoutInventoryRecovery((current) =>
-      settleKeyedInventoryRecovery(current, {
-        owner,
-        key: stripeCheckoutInventoryRecovery.key,
-      }),
-    );
-  }, [
-    inventoryDataUpdatedAt,
-    inventoryFetched,
-    inventoryFetching,
-    owner,
-    stripeCheckoutInventoryRecovery,
-  ]);
+    function refresh() {
+      for (const queryKey of keys) void invalidateWalletQuery(client, queryKey);
+    }
 
-  return keyedInventoryRecoveryPendingForOwner({
-    owner,
-    recovered: stripeCheckoutRecoveredProfile,
-    inventoryRecovery: stripeCheckoutInventoryRecovery,
-  });
+    // Snapshot old reads before wallet subscriptions mount, then share the new reads after StrictMode replay.
+    queueMicrotask(() => {
+      if (stopped) return;
+      if (stale.size) void client.cancelQueries({ predicate: query => !!query.promise && stale.has(query.promise) });
+      unsubscribe = cache.subscribe(event => {
+        if (event.type !== 'updated') return;
+        const { query, action } = event;
+        if (query.queryKey[0] !== 'inventory' || query.queryKey[1] !== buyer || !query.isActive()) return;
+
+        if (action.type === 'fetch') clearTimeout(retry);
+        const mainnetOnly = action.type === 'error' && action.error instanceof IncompleteDevnetInventoryError;
+        if (mainnetOnly || (action.type === 'success' && !action.manual)) {
+          stop();
+          setCompleted({ owner: buyer, key });
+        } else if (action.type === 'error') {
+          console.warn('[mons] failed to refresh inventory after Stripe checkout', action.error);
+          clearTimeout(retry);
+          retry = setTimeout(refresh, STRIPE_CHECKOUT_INVENTORY_RETRY_MS);
+        }
+      });
+      refresh();
+    });
+    return stop;
+  }, [client, buyer, key, pending]);
+
+  return pending && owner === buyer;
 }

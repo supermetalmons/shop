@@ -78,7 +78,7 @@ function inventoryConsumer(client: InstanceType<typeof QueryClient>, includeDevn
     snapshots.push({ ids: queries.inventory.map(item => item.id), selected: selection.selectedCount });
     return { queries, state, selection };
   }, { wrapper });
-  return { ...hook, snapshots };
+  return { ...hook, snapshots, idle: () => client.getQueryState(['inventory', owner, includeDevnet])?.fetchStatus === 'idle' };
 }
 
 function assertSelectedInventory(consumer: ReturnType<typeof inventoryConsumer>, since: number) {
@@ -117,7 +117,7 @@ for (const owned of [false, true]) test(`finalized ${owned ? 'ownership' : 'abse
   await waitFor(() => assert.equal(inventoryCalls, 1));
   await act(async () => { response.resolve(Response.json({ ok: true, items: owned ? [canonical] : [],
     resolvedPreorderAssetIds: [assetAddress], preorderAssetResolutions: [{ id: assetAddress, slot: 250, owned }] })); });
-  await waitFor(() => assert.equal(result.current.inventoryFetching, false));
+  await waitFor(() => assert.equal(client.getQueryState(['inventory', owner, false])?.fetchStatus, 'idle'));
   const receipt = listPreorderRecoveries(owner)[0];
   assert.equal(receipt.order.status, 'submitted');
   assert.equal(receipt.inventoryResolutionSlots?.[assetAddress], 250);
@@ -155,7 +155,7 @@ test('one inventory receipt preserves the selected overlay in other clients and 
   const selectedAt = consumers.map(consumer => consumer.snapshots.length);
   await act(async () => { responses[0].resolve(Response.json({ ok: true, items: [canonical], resolvedPreorderAssetIds: [assetAddress],
     preorderAssetResolutions: [{ id: assetAddress, slot: 250, owned: true }] })); });
-  await waitFor(() => assert.equal(first.result.current.queries.inventoryFetching, false));
+  await waitFor(() => assert.ok(first.idle()));
   assert.deepEqual(listPreorderRecoveries(owner)[0].ownedResolvedAssetIds, [assetAddress]);
   assert.deepEqual(firstClient.getQueryData(['inventory', owner, true]), []);
   assert.deepEqual(secondClient.getQueryData(['inventory', owner, false]), []);
@@ -164,7 +164,7 @@ test('one inventory receipt preserves the selected overlay in other clients and 
     responses[1].resolve(Response.json({ ok: true, items: [] }));
     responses[2].resolve(Response.json({ ok: true, items: [] }));
   });
-  await waitFor(() => assert.ok(consumers.every(consumer => !consumer.result.current.queries.inventoryFetching)));
+  await waitFor(() => assert.ok(consumers.every(consumer => consumer.idle())));
   consumers.forEach((consumer, index) => assertSelectedInventory(consumer, selectedAt[index]));
   let refresh!: ReturnType<typeof first.result.current.queries.refetchInventory>;
   await act(async () => { refresh = first.result.current.queries.refetchInventory(); });
@@ -202,7 +202,7 @@ test('storage receipts preserve selection and cache acknowledgements do not surv
   assertSelectedInventory(first, selectedAt);
   await act(async () => { responses[0].resolve(Response.json({ ok: true, items: [canonical], resolvedPreorderAssetIds: [assetAddress],
     preorderAssetResolutions: [{ id: assetAddress, slot: 250, owned: true }] })); });
-  await waitFor(() => assert.equal(first.result.current.queries.inventoryFetching, false));
+  await waitFor(() => assert.ok(first.idle()));
   assertSelectedInventory(first, selectedAt);
   first.unmount();
   client.removeQueries({ queryKey: ['inventory', owner, false], exact: true });
@@ -222,7 +222,7 @@ test('storage receipts preserve selection and cache acknowledgements do not surv
     responses[1].resolve(Response.json({ ok: true, items: [] }));
     responses[2].resolve(Response.json({ ok: true, items: [] }));
   });
-  await waitFor(() => assert.ok(!recreated.result.current.queries.inventoryFetching && !freshClient.result.current.queries.inventoryFetching));
+  await waitFor(() => assert.ok(recreated.idle() && freshClient.idle()));
   assertSelectedInventory(recreated, recreatedAt);
   assertSelectedInventory(freshClient, freshAt);
 });

@@ -1,24 +1,17 @@
-import { useQueryClient } from '@tanstack/react-query';
-import {
-  useCallback, useEffect, useMemo
-} from 'react';
-import { inventoryQueryKeyPrefix, useInventory } from '../../hooks/useInventory';
+import { useEffect, useMemo } from 'react';
+import { useInventory } from '../../hooks/useInventory';
 import { usePendingOpenBoxes } from '../../hooks/usePendingOpenBoxes';
-import { refetchInventoryWithLatestExpectedAssets } from '../../lib/inventoryQuery';
 import { EMPTY_INVENTORY, EMPTY_PENDING_OPEN } from './stateSupport';
 import { usePreorderRecoveryRecords } from '../../hooks/usePreorderRecoveryRecords';
 import { mergePreorderInventory, unresolvedPreorderInventoryAssets } from '../../lib/preorderInventory';
 import { startPostActionInventoryPolling } from '../postActionPolling';
-import { subscribeBrowserRefreshEvents } from '../../lib/browserRefreshEvents';
 
 export function useShopInventoryQueries(owner: string | undefined, includeDevnetInventory: boolean, isViewerMode: boolean) {
-  const queryClient = useQueryClient();
   const {
     data: inventoryData,
     refetch: refetchInventory,
+    refreshInventoryAfterMint,
     isFetched: inventoryFetched,
-    isFetching: inventoryFetching,
-    dataUpdatedAt: inventoryDataUpdatedAt,
     acknowledgedPreorderAssetIds,
     acknowledgedConvertedAssetIds,
   } = useInventory(owner, {
@@ -26,14 +19,6 @@ export function useShopInventoryQueries(owner: string | undefined, includeDevnet
     useRecentExpectedAssets: !isViewerMode,
     usePreorderRecovery: Boolean(owner) && !isViewerMode,
   });
-  const refreshInventoryAfterMint = useCallback(
-    () => refetchInventoryWithLatestExpectedAssets(
-      queryClient,
-      [...inventoryQueryKeyPrefix(owner), includeDevnetInventory],
-      () => refetchInventory(),
-    ),
-    [includeDevnetInventory, owner, queryClient, refetchInventory],
-  );
   const {
     data: pendingOpenBoxesData,
     refetch: refetchPendingOpenBoxes,
@@ -50,17 +35,12 @@ export function useShopInventoryQueries(owner: string | undefined, includeDevnet
     const refresh = () => {
       if (document.visibilityState !== 'hidden') void refetchInventory({ cancelRefetch: false });
     };
-    const stop = startPostActionInventoryPolling(refresh, {
+    return startPostActionInventoryPolling(refresh, {
       setInterval: (run, delayMs) => window.setInterval(run, delayMs),
       clearInterval: (timer) => window.clearInterval(timer as number),
     });
-    const unsubscribeRefreshEvents = subscribeBrowserRefreshEvents(refresh);
-    return () => {
-      stop();
-      unsubscribeRefreshEvents();
-    };
   }, [preorderRecoveryPending, refetchInventory]);
   const pendingOpenBoxes = pendingOpenBoxesData ?? EMPTY_PENDING_OPEN;
-  return { inventory, pendingOpenBoxes, refetchInventory, inventoryFetched, inventoryFetching, inventoryDataUpdatedAt, refreshInventoryAfterMint, refetchPendingOpenBoxes, pendingOpenBoxesSuccess };
+  return { inventory, pendingOpenBoxes, refetchInventory, inventoryFetched, refreshInventoryAfterMint, refetchPendingOpenBoxes, pendingOpenBoxesSuccess };
 }
 export type ShopInventoryQueries = ReturnType<typeof useShopInventoryQueries>;

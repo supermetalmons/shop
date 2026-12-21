@@ -224,6 +224,13 @@ export function registerRecentExpectedInventoryAssets(
   writeState(normalizedOwner, storage, state);
 }
 
+export function hasRecentExpectedInventoryAssets(owner: string, includeDevnet: boolean): boolean {
+  const storage = browserSessionStorage();
+  return Boolean(storage && readState(owner, storage, Date.now()).entries.some(
+    entry => includeDevnet || entry.cluster === 'mainnet-beta',
+  ));
+}
+
 export function prepareRecentExpectedInventoryAssets(
   owner: string,
   includeDevnet: boolean,

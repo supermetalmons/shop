@@ -59,10 +59,25 @@ test('native public Ethereum APIs isolate mainnet and Sepolia without enabling C
   const fixturePath = join(directory, 'worker.ts');
   await writeFile(fixturePath, `
 import { handleRequest } from ${JSON.stringify(resolve('cloud/workers/api/src/index.ts'))};
+import { ethereumCatalogSnapshot, InventoryCatalogSession } from ${JSON.stringify(resolve('cloud/workers/api/src/ethereumCatalogRevision.ts'))};
 export { EthereumRevealObject, EthereumRevealVerifierObject, EthereumRevealPublisherObject, EthereumProviderBudgetObject,
   EthereumPublicReadCacheObject } from ${JSON.stringify(resolve('cloud/workers/api/src/index.ts'))};
 export default {
-  fetch(request, env, ctx) {
+  async fetch(request, env, ctx) {
+    if (new URL(request.url).pathname === '/test-catalog-session') {
+      using session = new InventoryCatalogSession();
+      const context = { env, signal: request.signal, config: ${JSON.stringify(SCOPES[1])} };
+      const pages = [];
+      for (let index = 0; index < 3; index++) {
+        const ids = Array.from({ length: 30 }, (_, i) => String(index * 30 + i + 1));
+        const page = await ethereumCatalogSnapshot(context, ids, session);
+        if (!session.continuation || 'readNext' in page) throw new Error('Invalid catalog continuation');
+        pages.push(page.deploymentId);
+      }
+      try { await session.continuation.readNext(['91']); }
+      catch { return Response.json(pages); }
+      throw new Error('Unexpected fourth catalog page');
+    }
     const limiter = { limit: async () => ({ success: !request.headers.has('X-Test-Rate-Limited') }) };
     return handleRequest(request, { ...env, PUBLIC_SHOP_RATE_LIMITER: limiter,
       ETHEREUM_REVEAL_READ_RATE_LIMITER: limiter, ETHEREUM_REVEAL_ADMISSION_RATE_LIMITER: limiter,
@@ -207,10 +222,15 @@ export default {
   await env.OPS_DB.prepare('UPDATE ethereum_reveal_deployments SET retired_at_ms = ?, replacement_deployment_id = ?, revision = revision + 1 WHERE deployment_id = ?')
     .bind(Date.now(), SCOPES[1].deploymentId, retiredScope.deploymentId).run();
   const protectedTables = ['ethereum_111k_control', 'ethereum_delivery_quotes', 'ethereum_crate_claims', 'ethereum_reconciliation_cursor',
-    'ethereum_delivery_checkouts', 'ethereum_delivery_checkout_attempts', 'ethereum_111k_retirements'];
+    'ethereum_delivery_checkouts', 'ethereum_checkout_expiry', 'ethereum_delivery_checkout_attempts', 'ethereum_111k_retirements'];
   const commerceSnapshot = () => Promise.all(protectedTables.map(async table => ({ table,
     rows: (await env.COMMERCE_DB.prepare(`SELECT * FROM ${table}`).all()).results })));
   const before = await commerceSnapshot();
+  await t.test('a native catalog continuation serves exactly two more pages', async () => {
+    const response = await worker.fetch('https://api.mons.shop/test-catalog-session');
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), Array(3).fill(SCOPES[1].deploymentId));
+  });
   const request = async (path: string, options: { origin?: string; body?: Json; headers?: Record<string, string>; method?: string } = {}) => {
     const response = await worker.fetch(`https://api.mons.shop${path}`, {
       method: options.method ?? (options.body ? 'POST' : 'GET'),

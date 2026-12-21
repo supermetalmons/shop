@@ -77,9 +77,10 @@ function fixture(chainId = 1, state: EthereumRevealDeployment['state'] = 'active
       assert.equal(property, 'getByName');
       return (name: string) => {
         assert.equal(name, `${chainId}:${contract}`);
-        return { catalogSnapshot: async (_deployment: EthereumRevealDeployment, tokenIds: string[]) => {
+        return { catalogSnapshot: async (_deployment: EthereumRevealDeployment, tokenIds: string[], open?: boolean) => {
           counts.snapshots++;
-          return snapshot(tokenIds);
+          const first = await snapshot(tokenIds);
+          return open && !('nextOffset' in first) ? { ...first, readNext: snapshot } : first;
         } };
       };
     },
@@ -645,10 +646,10 @@ for (const change of ['disappear', 'retire'] as const) {
   });
 }
 
-function canonicalSnapshot(deploymentId: string, tokenIds: string[], catalogRevision = 0): EthereumRevealCatalogSnapshot {
+function canonicalSnapshot(deploymentId: string, tokenIds: string[], catalogRevision = 0, description?: string): EthereumRevealCatalogSnapshot {
   return { deploymentId, catalogRevision, artworks: tokenIds.map(tokenId => ({
     tokenId, metadataRevision: catalogRevision, metadataJson: JSON.stringify({
-      name: `Canonical artwork v${catalogRevision}`, image: 'https://cdn.lil.org/nft/111k/placeholder.png',
+      name: `Canonical artwork v${catalogRevision}`, image: 'https://cdn.lil.org/nft/111k/placeholder.png', description,
     }),
   })) };
 }
@@ -675,7 +676,7 @@ test('stable scoped metadata reads only actual artwork pages and revalidates the
   assert.equal(f.counts.registry, 6);
 });
 
-test('a full scoped inventory page reads the registry twice and the ledger in two bounded pages', async t => {
+test('a full scoped inventory page reads the registry twice and the ledger once', async t => {
   const f = fixture();
   t.after(() => f.database.close());
   const ids = Array.from({ length: 30 }, (_, index) => String(index + 1));
@@ -697,7 +698,7 @@ test('a full scoped inventory page reads the registry twice and the ledger in tw
   });
   const result = await f.request(paths.inventory, `&owner=${CONTRACT}`) as { items: { tokenId: string }[] };
   assert.deepEqual(result.items.map(item => item.tokenId), ids);
-  assert.deepEqual(pages, [ids.slice(0, 16), ids.slice(16)]);
+  assert.deepEqual(pages, [ids]);
   assert.equal(f.counts.registry, 2);
 });
 
@@ -790,6 +791,204 @@ function storefrontInventoryFixture() {
     { headers: { Origin: 'https://mons.shop' } }), f.context, paths.inventory) as Promise<EthereumInventoryResponse>;
   return { ...f, read };
 }
+
+function fullArtworkPages(pages: ReturnType<typeof cachedInventoryFixture>['pages']) {
+  const ids = Array.from({ length: 90 }, (_, i) => String(i + 101));
+  pages.set('a', { ids: ids.slice(0, 30), nextCursor: 'b' });
+  pages.set('b', { ids: ids.slice(30, 60), nextCursor: 'c' });
+  pages.set('c', { ids: ids.slice(60), nextCursor: 'd' });
+  return ids;
+}
+
+for (const scope of ['public', 'storefront']) test(`${scope} inventory reads 90 canonical artworks with one authorization`, async t => {
+  const f = scope === 'public' ? cachedInventoryFixture() : storefrontInventoryFixture();
+  t.after(() => f.database.close());
+  const expected = fullArtworkPages(f.pages);
+  const pages: string[][] = [];
+  f.snapshot(ids => {
+    pages.push(ids);
+    assert.equal(f.cursors.length, pages.length);
+    return canonicalSnapshot(f.deploymentId, ids);
+  });
+  const result = await f.read('a');
+  assert.deepEqual(pages, [expected.slice(0, 30), expected.slice(30, 60), expected.slice(60)]);
+  assert.deepEqual(result.items.map(item => item.tokenId), expected);
+  assert.equal(result.nextCursor, 'd');
+  assert.deepEqual(f.cursors, ['a', 'b', 'c']);
+  assert.equal(f.counts.snapshots, 1);
+  assert.equal(f.counts.registry, 2);
+  assert.equal(f.counts.rpc, 3);
+});
+
+for (const [mode, cursor, count] of [
+  ['storefront', 'b', 30], ['storefront', 'c', 60], ['cached', 'b', 30], ['cached', 'c', 60],
+] as const) test(`${mode} inventory checks its size before a throttled cursor ${cursor}`, async t => {
+  const f = storefrontInventoryFixture();
+  t.after(() => f.database.close());
+  const ids = fullArtworkPages(f.pages);
+  const original = f.context.fetch;
+  let throttles = 0;
+  let reports = 0;
+  f.env.ETHEREUM_PROVIDER_CONTROL_ENABLED = 'true';
+  f.env.ETHEREUM_PROVIDER_BUDGET = { getByName: () => ({
+    async grant({ wanted }) {
+      const now = Date.now();
+      return { granted: wanted, issuedAtMs: now, expiresAtMs: now + 1_000, retryAfterMs: 0 };
+    },
+    async reportThrottle({ retryAfterMs }) {
+      assert.equal(retryAfterMs, 60_000);
+      reports++;
+    },
+  }) };
+  const deadline = setTimeout(() => f.controller.abort(new Error('Blocked by speculative throttle')), 2_000);
+  t.after(() => clearTimeout(deadline));
+  f.context.fetch = async (input, init) => {
+    if (new URL(String(input)).searchParams.get('pageKey') !== cursor) return original(input, init);
+    throttles++;
+    return new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
+  };
+  if (mode === 'cached') {
+    t.mock.method(globalThis, 'fetch', f.context.fetch);
+    f.env.ETHEREUM_PUBLIC_READ_CACHE = publicCacheBinding(f.env);
+  }
+  const read = (key: string) => mode === 'cached'
+    ? f.request(paths.inventory, `&owner=${CONTRACT}&cursor=${key}`) as Promise<EthereumInventoryResponse>
+    : f.read(key);
+  f.snapshot(requested => canonicalSnapshot(f.deploymentId, requested, 0, 'x'.repeat(600_000 / count)));
+  const result = await read('a');
+  assert.equal(throttles, 0);
+  assert.equal(reports, 0);
+  assert.deepEqual(result.items.map(item => item.tokenId), ids.slice(0, count));
+  assert.equal(result.nextCursor, cursor);
+  assert.equal(f.counts.rpc, 3);
+  f.snapshot(requested => canonicalSnapshot(f.deploymentId, requested));
+  await assert.rejects(read('a'), /throttled/);
+  assert.equal(throttles, 1);
+  assert.equal(reports, 1);
+  if (mode === 'storefront') await assert.rejects(read(cursor), /throttled/);
+});
+
+for (const [latency, status] of [[2_400, 429], [3_000, 429], [3_000, 503]] as const)
+test(`an eligible inventory lookup still reports HTTP ${status} after ${latency}ms`, async t => {
+  const f = storefrontInventoryFixture();
+  t.after(() => f.database.close());
+  fullArtworkPages(f.pages);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const original = f.context.fetch;
+  f.context.fetch = async (input, init) => {
+    if (new URL(String(input)).searchParams.get('pageKey') !== 'b') return original(input, init);
+    now += latency;
+    return new Response(null, { status });
+  };
+  await assert.rejects(f.read('a'), status === 429 ? /throttled/ : /inventory is unavailable/);
+});
+
+test('an inventory continuation rejects a reorg after the last catalog read', async t => {
+  const f = storefrontInventoryFixture();
+  t.after(() => f.database.close());
+  fullArtworkPages(f.pages);
+  const original = f.context.fetch;
+  let pages = 0;
+  f.snapshot(requested => {
+    pages++;
+    return canonicalSnapshot(f.deploymentId, requested);
+  });
+  f.context.fetch = async (input, init) => {
+    const rpc = init?.body && JSON.parse(String(init.body));
+    if (rpc?.method === 'eth_getBlockByNumber' && rpc.params[0] !== 'latest') {
+      assert.equal(pages, 3);
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { number: '0x64', hash: TRANSACTION_HASH } });
+    }
+    return original(input, init);
+  };
+  await assert.rejects(f.read('a'), /Ethereum changed/);
+  assert.equal(f.counts.snapshots, 1);
+});
+
+test('a registered storefront stops at the provider cursor when a legacy coordinator omits readNext', async t => {
+  const f = storefrontInventoryFixture();
+  t.after(() => f.database.close());
+  const ids = fullArtworkPages(f.pages);
+  f.env.ETHEREUM_REVEAL = { getByName: () => ({
+    catalogSnapshot: async (_deployment: EthereumRevealDeployment, requested: string[]) => canonicalSnapshot(f.deploymentId, requested),
+  }) } as unknown as EthereumEnvironment['ETHEREUM_REVEAL'];
+  const result = await f.read('a');
+  assert.deepEqual(result.items.map(item => item.tokenId), ids.slice(0, 30));
+  assert.equal(result.nextCursor, 'b');
+  assert.deepEqual(f.cursors, ['a']);
+});
+
+test('a large artwork snapshot finishes only the required provider page and resumes at its cursor', async t => {
+  const f = storefrontInventoryFixture();
+  t.after(() => f.database.close());
+  const ids = fullArtworkPages(f.pages);
+  const requests: string[][] = [];
+  f.snapshot(requested => {
+    requests.push(requested);
+    return requested.length > 16 && requested[0] === ids[0]
+      ? { ...canonicalSnapshot(f.deploymentId, requested.slice(0, 16), 0, 'x'.repeat(40_000)), nextOffset: 16 }
+      : canonicalSnapshot(f.deploymentId, requested);
+  });
+  const result = await f.read('a');
+  assert.deepEqual(requests, [ids.slice(0, 30), ids.slice(16, 30)]);
+  assert.deepEqual(f.cursors, ['a']);
+  assert.deepEqual(result.items.map(item => item.tokenId), ids.slice(0, 30));
+  assert.equal(result.nextCursor, 'b');
+  assert.equal(f.counts.registry, 2);
+  f.pages.get('b')!.nextCursor = null;
+  const next = await f.read(result.nextCursor);
+  assert.deepEqual(next.items.map(item => item.tokenId), ids.slice(30, 60));
+});
+
+test('a CDN miss in a batched continuation rechecks its page and defers a changed revision', async t => {
+  const f = storefrontInventoryFixture();
+  t.after(() => f.database.close());
+  const ids = fullArtworkPages(f.pages);
+  const requests: string[][] = [];
+  const original = f.context.fetch;
+  let cdn = 0;
+  f.context.fetch = async (input, init) => {
+    if (!String(input).startsWith(f.metadataBaseUri)) return original(input, init);
+    cdn++;
+    return Response.json({ name: 'Placeholder', image: 'https://cdn.lil.org/nft/111k/placeholder.png' });
+  };
+  f.snapshot(requested => {
+    requests.push(requested);
+    return cdn ? canonicalSnapshot(f.deploymentId, requested, 1)
+      : canonicalSnapshot(f.deploymentId, requested.filter(id => id !== ids[30]));
+  });
+  const result = await f.read('a');
+  assert.equal(cdn, 1);
+  assert.deepEqual(requests, [ids.slice(0, 30), ids.slice(30, 60), ids.slice(30, 60)]);
+  assert.deepEqual(f.cursors, ['a', 'b']);
+  assert.equal(result.catalogRevision, 0);
+  assert.deepEqual(result.items.map(item => item.tokenId), ids.slice(0, 30));
+  assert.equal(result.nextCursor, 'b');
+});
+
+test('a timed-out catalog continuation keeps the required page and its next cursor', async t => {
+  const f = storefrontInventoryFixture();
+  t.after(() => f.database.close());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(performance, 'now', () => 0);
+  const ids = fullArtworkPages(f.pages);
+  const started = deferred();
+  const stalled = deferred<EthereumRevealCatalogSnapshot>();
+  f.snapshot(requested => {
+    if (requested[0] === ids[0]) return canonicalSnapshot(f.deploymentId, requested);
+    started.resolve();
+    return stalled.promise;
+  });
+  const pending = f.read('a');
+  await started.promise;
+  t.mock.timers.tick(5_000);
+  const result = await pending;
+  assert.deepEqual(result.items.map(item => item.tokenId), ids.slice(0, 30));
+  assert.equal(result.nextCursor, 'b');
+  assert.equal(f.counts.snapshots, 1);
+  assert.deepEqual(f.cursors, ['a', 'b']);
+});
 
 for (const mode of ['storefront', 'cached']) test(`${mode} inventory only tolerates provider budget denial on optional pages`, async t => {
   const f = storefrontInventoryFixture();
