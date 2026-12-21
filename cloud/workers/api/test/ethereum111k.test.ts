@@ -505,6 +505,19 @@ test('checkout draft writes use the narrow creation limiter without blocking pub
   } finally { f.close(); }
 });
 
+test('checkout status reads the quote and latest attempt in one D1 batch', async t => {
+  const f = fixture();
+  t.after(f.close);
+  const { checkout, prepared, attemptId } = await startedCheckout(f);
+  f.databaseCalls.requests = f.databaseCalls.statements = 0;
+  const { body } = await f.request<EthereumCheckoutStatusResponse>(`${checkoutPaths.status}?checkoutId=${checkout.checkoutId}`);
+  assert.equal(body.orderId, prepared.orderId);
+  assert.equal(body.attempt?.attemptId, attemptId);
+  assert.equal(body.status, 'submitting');
+  assert.equal(f.databaseCalls.requests, 2);
+  assert.equal(f.databaseCalls.statements, 3);
+});
+
 test('checkout status exposes no private data to either VVV origin and does not open any mutation', async () => {
   const f = fixture();
   try {

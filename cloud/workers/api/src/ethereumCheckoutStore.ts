@@ -1,5 +1,6 @@
 import type { ETHEREUM_111K_DROP_ID } from '../../../../shared/ethereum/protocol.js';
-import type { EthereumDeliveryRow } from './ethereumCommerceStore.js';
+import { executeCommerceD1Batch } from './commerceD1Batch.js';
+import { ethereumCheckoutQuoteStatement, type EthereumDeliveryRow } from './ethereumCommerceStore.js';
 
 export type EthereumCheckoutRow = {
   checkout_id: string; request_id: string; origin: string; drop_id: typeof ETHEREUM_111K_DROP_ID;
@@ -30,11 +31,25 @@ export function findEthereumCheckoutRequest(db: D1Database, requestId: string): 
     .bind(requestId).first<EthereumCheckoutRow>();
 }
 
-export function findLatestEthereumCheckoutAttempt(db: D1Database, checkoutId: string): Promise<EthereumCheckoutAttemptRow | null> {
+function latestAttemptStatement(db: D1Database, checkoutId: string) {
   return db.prepare(`SELECT * FROM ethereum_delivery_checkout_attempts
     WHERE checkout_id = ? ORDER BY CASE WHEN status = 'expired' THEN 0
       WHEN status IN ('started', 'submitted') THEN 1 ELSE 2 END, rowid DESC LIMIT 1`)
-    .bind(checkoutId).first<EthereumCheckoutAttemptRow>();
+    .bind(checkoutId);
+}
+
+export function findLatestEthereumCheckoutAttempt(db: D1Database, checkoutId: string): Promise<EthereumCheckoutAttemptRow | null> {
+  return latestAttemptStatement(db, checkoutId).first<EthereumCheckoutAttemptRow>();
+}
+
+export async function readCheckoutStatusRows(db: D1Database, checkoutId: string) {
+  const [quotes, attempts] = await executeCommerceD1Batch(db, [
+    ethereumCheckoutQuoteStatement(db, checkoutId), latestAttemptStatement(db, checkoutId),
+  ], { invalidResult: () => new Error('Invalid checkout status batch.') });
+  return {
+    quote: (quotes.results[0] as EthereumDeliveryRow | undefined) ?? null,
+    latest: (attempts.results[0] as EthereumCheckoutAttemptRow | undefined) ?? null,
+  };
 }
 
 export function findEthereumCheckoutAttempt(db: D1Database, attemptId: string): Promise<EthereumCheckoutAttemptRow | null> {

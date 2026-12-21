@@ -503,6 +503,8 @@ test('existing ledgers replace old scheduler indexes without changing rows', t =
     DROP INDEX publication_due_numeric;
     DROP INDEX receipt_unresolved_due;
     DROP INDEX receipt_direct_due;
+    DROP INDEX crate_scan_wake;
+    DROP INDEX token_scan_wake;
     CREATE INDEX transactions_due ON transactions(next_check_ms);
     CREATE INDEX publication_due ON publication(status,next_check_ms)`);
   const tables = ['assignments', 'publication', 'transactions', 'receipt_work'];
@@ -515,6 +517,8 @@ test('existing ledgers replace old scheduler indexes without changing rows', t =
     assert.ok(indexes.includes('publication_due_numeric'));
     assert.ok(indexes.includes('receipt_unresolved_due'));
     assert.ok(indexes.includes('receipt_direct_due'));
+    assert.ok(indexes.includes('crate_scan_wake'));
+    assert.ok(indexes.includes('token_scan_wake'));
     assert.ok(!indexes.includes('transactions_due'));
     assert.ok(!indexes.includes('publication_due'));
   }
@@ -1086,6 +1090,19 @@ test('active and background claims remain separate and honor caller exclusions',
   assert.equal(store.claimReceipt(now, 'background')?.hash, quiet);
 });
 
+test('scan alarms use the earliest effective deadline across both kinds of leases', t => {
+  const { store, database, reopen } = fixture(t, undefined, false);
+  database.exec(`INSERT INTO crate_recovery_jobs(crate_token_id,from_block,scan_due_ms,scan_lease_until_ms)
+      VALUES('1',1,1,9000),('2',1,8000,0),('3',1,NULL,2);
+    INSERT INTO recovery_jobs(id,token_ids_json,ranges_json,next_check_ms,lease_until_ms)
+      VALUES('a','[]','[]',1,7000),('b','[]','[]',7500,0)`);
+  assert.equal(store.nextWake(1000), 7000);
+  database.exec('DELETE FROM recovery_jobs');
+  assert.equal(reopen().nextWake(1000), 8000);
+  database.exec('UPDATE crate_recovery_jobs SET scan_due_ms=NULL');
+  assert.equal(store.nextWake(1000), null);
+});
+
 for (const resultKind of ['pending', 'confirmed'] as const) test(`new scan evidence survives an older ${resultKind} receipt completion`, t => {
   let now = 1_000_000;
   t.mock.method(Date, 'now', () => now);
@@ -1309,7 +1326,8 @@ function prepareLegacyLedger(t: TestContext, prototype: boolean) {
   database.prepare(`INSERT INTO provenance(token_id,transaction_hash,block_number,block_hash) VALUES('4001',?,500,?)`)
     .run(observation(4_001).transactionHash, observation(4_001, 500).blockHash);
   if (prototype) database.prepare('INSERT INTO crate_recovery_trackers(crate_token_id,transaction_hash) VALUES(?,?)').run(crateId(1), original);
-  database.exec(`DROP TABLE receipt_claim_crates;
+  database.exec(`DROP INDEX token_scan_wake;
+    DROP TABLE receipt_claim_crates;
     DROP TABLE receipt_claim_tokens;
     DROP TABLE receipt_token_interest;
     DROP TABLE crate_candidates;
@@ -1802,7 +1820,8 @@ test('terminal non-unpack input releases opaque capacity without deleting its re
   const scanWake = queries().find(query => query.includes('MIN(MAX(scan_due_ms,scan_lease_until_ms))'));
   assert.ok(scanWake);
   const scanPlan = database.prepare(`EXPLAIN QUERY PLAN ${scanWake}`).all().map(row => row.detail).join('\n');
-  assert.match(scanPlan, /USING INDEX crate_scan_due \(scan_due_ms>\?\)/);
+  assert.match(scanPlan, /SEARCH crate_recovery_jobs USING .*crate_scan_wake/);
+  assert.match(scanPlan, /SEARCH recovery_jobs USING .*token_scan_wake/);
   assert.deepEqual(restored.transactionResponse(deployment, hash), response);
   assert.equal(restored.knownTransaction(hash), true);
   assert.equal(restored.admitTransaction(observation(2).transactionHash, 100, now), 'accepted');

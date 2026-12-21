@@ -18,7 +18,7 @@ import { findEthereumCheckoutQuote, matchesPublishedEthereumDelivery, type Ether
 import {
   expireEthereumCheckoutAttempt, findEthereumCheckout, findEthereumCheckoutAttempt, findEthereumCheckoutRequest,
   findLatestEthereumCheckoutAttempt, hasExpiredEthereumCheckout, insertEthereumCheckout, insertEthereumCheckoutAttempt,
-  matchesEthereumCheckoutFailure, recordEthereumCheckoutFailure, rejectEthereumCheckoutAttempt,
+  matchesEthereumCheckoutFailure, readCheckoutStatusRows, recordEthereumCheckoutFailure, rejectEthereumCheckoutAttempt,
   replaceEthereumCheckoutAttempt, reportEthereumCheckoutAttempt, restoreSubmittedEthereumCheckoutAttempt,
   saveEthereumCheckoutProof, type EthereumCheckoutAttemptRow, type EthereumCheckoutRow,
 } from './ethereumCheckoutStore.js';
@@ -43,8 +43,9 @@ async function loadCheckout(context: EthereumContext, checkoutId: string): Promi
   return checkout;
 }
 
-async function latestCheckoutAttempt(context: EthereumContext, checkoutId: string): Promise<EthereumCheckoutAttemptRow | null> {
-  const latest = await findLatestEthereumCheckoutAttempt(context.env.COMMERCE_DB, checkoutId);
+async function latestCheckoutAttempt(context: EthereumContext, checkoutId: string,
+  latest?: EthereumCheckoutAttemptRow | null): Promise<EthereumCheckoutAttemptRow | null> {
+  if (latest === undefined) latest = await findLatestEthereumCheckoutAttempt(context.env.COMMERCE_DB, checkoutId);
   if (!latest || ['expired', 'started', 'submitted'].includes(latest.status)) return latest;
   return (await inspectEthereumCheckoutFailures(context, { checkoutId })).unresolved ?? latest;
 }
@@ -59,9 +60,8 @@ function checkoutError(error: unknown): never {
 
 async function checkoutStatus(context: EthereumContext, checkout: EthereumCheckoutRow, includeReturn: boolean,
   readOwnership = true, readReceipt: CheckoutReceiptReader = hash => ethereumReceipt(context, hash, true)): Promise<EthereumCheckoutStatusResponse> {
-  const [quote, attempt] = await Promise.all([
-    findEthereumCheckoutQuote(context.env.COMMERCE_DB, checkout.checkout_id), latestCheckoutAttempt(context, checkout.checkout_id),
-  ]);
+  const { quote, latest } = await readCheckoutStatusRows(context.env.COMMERCE_DB, checkout.checkout_id);
+  const attempt = await latestCheckoutAttempt(context, checkout.checkout_id, latest);
   const transactionHash = quote?.transaction_hash ?? attempt?.transaction_hash ?? null;
   let confirmations = 0;
   let failureCanonical = false;

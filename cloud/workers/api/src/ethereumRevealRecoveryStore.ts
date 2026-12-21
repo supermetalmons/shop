@@ -1,5 +1,5 @@
 import { isEthereumCrateTokenId } from '../../../../shared/ethereum/protocol.js';
-import { DIRECT_RECEIPT, initializeRevealRecoverySchemaV1, LIFECYCLE_REPAIR, RECEIPT_WAKE } from './ethereumRevealSchema/recovery.js';
+import { CRATE_SCAN_WAKE, DIRECT_RECEIPT, initializeRevealRecoverySchemaV1, LIFECYCLE_REPAIR, RECEIPT_WAKE, TOKEN_SCAN_WAKE } from './ethereumRevealSchema/recovery.js';
 import { revealHealthCounts } from './ethereumRevealHealth.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import type { RevealArtworkReadOptions } from './ethereumRevealCatalogTypes.js';
@@ -739,8 +739,8 @@ export class EthereumRevealRecoveryStore {
       SELECT MIN(${RECEIPT_WAKE}) AS due FROM receipt_work INDEXED BY receipt_direct_wake WHERE ${DIRECT_RECEIPT}
       UNION ALL SELECT MIN(receipt_due_ms) FROM crate_recovery_jobs WHERE receipt_due_ms<9007199254740991)`).toArray()[0]?.due;
     const scan = this.sql.exec<{ due: number | null }>(`SELECT MIN(due) AS due FROM (
-      SELECT MIN(MAX(scan_due_ms,scan_lease_until_ms)) AS due FROM crate_recovery_jobs INDEXED BY crate_scan_due WHERE scan_due_ms IS NOT NULL
-      UNION ALL SELECT MIN(MAX(next_check_ms,lease_until_ms)) FROM recovery_jobs)`).toArray()[0];
+      SELECT MIN(${CRATE_SCAN_WAKE}) AS due FROM crate_recovery_jobs INDEXED BY crate_scan_wake WHERE scan_due_ms IS NOT NULL
+      UNION ALL SELECT MIN(${TOKEN_SCAN_WAKE}) FROM recovery_jobs INDEXED BY token_scan_wake)`).toArray()[0];
     const overflow = this.sql.exec<{ due: number | null }>('SELECT MIN(lease_until_ms) AS due FROM reveal_overflow_claims').toArray()[0]?.due;
     const times: number[] = [];
     if (receipt != null) {

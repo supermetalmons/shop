@@ -32,9 +32,12 @@ export function findEthereumDelivery(db: D1Database, chainId: number, contractAd
     .bind(chainId, contractAddress, orderId).first<EthereumDeliveryRow>();
 }
 
+export function ethereumCheckoutQuoteStatement(db: D1Database, checkoutId: string) {
+  return db.prepare('SELECT * FROM ethereum_delivery_quotes WHERE checkout_id = ?').bind(checkoutId);
+}
+
 export function findEthereumCheckoutQuote(db: D1Database, checkoutId: string): Promise<EthereumDeliveryRow | null> {
-  return db.prepare('SELECT * FROM ethereum_delivery_quotes WHERE checkout_id = ?')
-    .bind(checkoutId).first<EthereumDeliveryRow>();
+  return ethereumCheckoutQuoteStatement(db, checkoutId).first<EthereumDeliveryRow>();
 }
 
 export function findEthereumDeliveryRequest(db: D1Database, chainId: number, contractAddress: string,

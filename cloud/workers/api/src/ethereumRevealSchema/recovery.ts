@@ -3,6 +3,8 @@ import type { RevealSql } from '../ethereumRevealStore.js';
 export const LIFECYCLE_REPAIR = 'reveal-recovery-lifecycle-v1';
 export const DIRECT_RECEIPT = 'resolved=0 AND (opaque=1 OR request_pending=1 OR has_token_interest=1)';
 export const RECEIPT_WAKE = 'MAX(next_check_ms,lease_until_ms,CASE WHEN attempts>0 THEN last_checked_ms+2000 ELSE 0 END)';
+export const CRATE_SCAN_WAKE = 'MAX(scan_due_ms,scan_lease_until_ms)';
+export const TOKEN_SCAN_WAKE = 'MAX(next_check_ms,lease_until_ms)';
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS reveal_recovery_migration (id INTEGER PRIMARY KEY CHECK(id=1), phase TEXT NOT NULL,
@@ -15,6 +17,7 @@ const SCHEMA = [
     scan_claim_generation INTEGER NOT NULL DEFAULT 0,updated_at_ms INTEGER NOT NULL DEFAULT 0)`,
   `CREATE INDEX IF NOT EXISTS crate_receipt_due ON crate_recovery_jobs(receipt_due_ms,receipt_served_ms,crate_token_id)`,
   `CREATE INDEX IF NOT EXISTS crate_scan_due ON crate_recovery_jobs(scan_due_ms,scan_served_ms,crate_token_id)`,
+  `CREATE INDEX IF NOT EXISTS crate_scan_wake ON crate_recovery_jobs(${CRATE_SCAN_WAKE}) WHERE scan_due_ms IS NOT NULL`,
   `CREATE TABLE IF NOT EXISTS receipt_work (hash TEXT PRIMARY KEY REFERENCES transactions(hash),requested_all INTEGER NOT NULL DEFAULT 0,
     observed INTEGER NOT NULL DEFAULT 0,opaque INTEGER NOT NULL DEFAULT 0,active_until_ms INTEGER NOT NULL DEFAULT 0,
     next_check_ms INTEGER NOT NULL DEFAULT 0,last_checked_ms INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,
@@ -81,6 +84,7 @@ export function initializeRevealRecoverySchemaV1(sql: RevealSql, transaction: <T
       ['claimed_generation', 'INTEGER NOT NULL DEFAULT 0'], ['served_ms', 'INTEGER NOT NULL DEFAULT 0']]) {
       if (!columns.has(name)) sql.exec(`ALTER TABLE recovery_jobs ADD COLUMN ${name} ${definition}`);
     }
+    sql.exec(`CREATE INDEX IF NOT EXISTS token_scan_wake ON recovery_jobs(${TOKEN_SCAN_WAKE})`);
     if (!sql.exec('SELECT id FROM reveal_recovery_migration WHERE id=1').toArray().length) {
       const legacy = sql.exec(`SELECT 1 AS found WHERE EXISTS(SELECT 1 FROM transactions) OR EXISTS(SELECT 1 FROM crates)
           OR EXISTS(SELECT 1 FROM recovery_jobs) OR EXISTS(SELECT 1 FROM replacement_candidates) OR EXISTS(SELECT 1 FROM observations)`).toArray().length;
