@@ -8,8 +8,9 @@ import test from 'node:test';
 import { PublicKey } from '@solana/web3.js';
 import { buildRepoPlan } from '../scripts/ops/wipeDrop.ts';
 import { readDeploymentDropRegistry } from '../scripts/shared/deploymentRegistry.ts';
-import { DEPLOYMENT_DROPS, type DeploymentRegistryDrop } from '../shared/deploymentRegistry.ts';
+import { DEPLOYMENT_DROPS, RECEIPT_POOL_DEPLOYMENTS, type DeploymentRegistryDrop } from '../shared/deploymentRegistry.ts';
 import { getPreorderConfig } from '../shared/preorders.ts';
+import { deploymentRegistryFixture } from './helpers/deploymentRegistryFixture.ts';
 import { miNoteDropFixture } from './helpers/miNoteDropFixture.ts';
 
 for (const cluster of ['devnet', 'mainnet-beta'] as const) {
@@ -47,11 +48,11 @@ for (const cluster of ['devnet', 'mainnet-beta'] as const) {
           deliveryPaymentReceiver: treasury!,
         },
       } : base;
-      const registryPath = path.join(root, 'shared/deploymentRegistry.ts');
+      const registryPath = path.join(root, 'shared/deployments.json');
       mkdirSync(path.dirname(registryPath), { recursive: true });
-      const original = `export const DEPLOYMENT_DROPS = ${JSON.stringify({
+      const original = deploymentRegistryFixture({
         [dropId]: drop, card_nft_2: DEPLOYMENT_DROPS.card_nft_2,
-      }, null, 2)};\nexport const BOX_MINTER_CONFIG_TOMBSTONES = {};\n`;
+      }, RECEIPT_POOL_DEPLOYMENTS);
       writeFileSync(registryPath, original);
       for (const args of [['init', '--quiet'], ['add', '.']]) {
         const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
@@ -67,6 +68,7 @@ for (const cluster of ['devnet', 'mainnet-beta'] as const) {
       const after = await readDeploymentDropRegistry(registryPath);
       assert.deepEqual(Object.keys(after.drops), ['card_nft_2']);
       assert.deepEqual(after.drops.card_nft_2, before.drops.card_nft_2);
+      assert.deepEqual(after.receiptPools, before.receiptPools);
       assert.deepEqual(Object.keys(after.tombstones).sort(), [dropId, operationsId].sort());
       for (const id of [dropId, operationsId]) {
         assert.deepEqual(after.tombstones[id], {

@@ -492,7 +492,7 @@ async function prepareMiNoteSmokePreflight(args: {
   step('cluster');
   if (await args.connection.getGenesisHash() !== SOLANA_GENESIS_HASHES.devnet) throw new Error('Smoke refuses non-devnet RPC.');
   step('registry-and-manifest');
-  const registry = await modules.registry.readDeploymentDropRegistry(path.join(ROOT, 'shared/deploymentRegistry.ts'));
+  const registry = await modules.registry.readDeploymentDropRegistry(path.join(ROOT, modules.registry.DEPLOYMENT_MANIFEST_PATH));
   const drop = registry.drops[DROP_ID];
   if (!drop) throw new Error('Deploy Mi Note devnet before running the smoke tool.');
   const manifest = modules.manifest.parseMiNoteDropManifest(JSON.parse(readFileSync(args.manifestPath ?? path.join(ROOT, 'releases/mi-note-cards-devnet/inventory.json'), 'utf8')));

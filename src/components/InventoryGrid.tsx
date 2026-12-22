@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import type { InventoryItem, InventoryPreviewVideo } from '../types';
 import { isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
-import { getFrontendDrop, isDropFamily } from '../config/deployment';
+import { getFrontendDrop } from '../config/deployment';
+import { dropPolicy } from '../config/dropsExtraContent';
 import { dropAssetCount, dropMintSelectionLabel } from '../../shared/dropLabels.ts';
 import { getInventoryRevealRect } from '../lib/inventoryMediaRect';
 import { playMutedAutoplayVideo } from '../lib/autoplayVideo';
@@ -583,9 +584,8 @@ export function InventoryGrid({
         } = interaction;
         const hasFooter = Boolean(item.assignedDudes?.length);
         const isBusy = busyItemIds?.has(item.id) ?? false;
-        const isInteractiveCardFigure = item.kind === 'dude' && isDropFamily(item.dropId, 'card_nft_2');
-        const isDrifellaShirtReceipt =
-          isReceipt && isDropFamily(item.dropId, 'drifella_shirt');
+        const media = item.kind === 'dude' ? dropPolicy(item.dropId).figures
+          : isReceipt ? dropPolicy(item.dropId).certificates : undefined;
         const sizeLabel = isSelected
           ? dropMintSelectionLabel(getFrontendDrop(item.dropId), item.boxId ?? item.dudeId)
           : '';
@@ -628,8 +628,7 @@ export function InventoryGrid({
               isPendingReveal ? 'inventory__item--pending' : '',
               isBusy ? 'inventory__item--busy' : '',
               isReceipt ? 'inventory__item--receipt' : '',
-              isDrifellaShirtReceipt ? 'inventory__item--receipt-drifella-shirt' : '',
-              isInteractiveCardFigure ? 'inventory__item--interactive-card-figure' : '',
+              media?.inventoryClass,
               itemClassName || '',
             ]
               .filter(Boolean)

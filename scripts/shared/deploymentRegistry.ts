@@ -17,7 +17,6 @@ export {
 } from '../../shared/deploymentRegistry.ts';
 export type {
   DropFamily,
-  DropSalesMode,
   MetadataPathFormat,
 } from '../../shared/deploymentCore.ts';
 export type {
@@ -38,15 +37,12 @@ export {
   requireDropFamily,
   resolveDropAssetUrl,
 } from './deploymentRegistryValidation.ts';
-export {
-  renderDeploymentRegistryFileFromSource,
-  renderReceiptPoolDeploymentsFileFromSource,
-} from './deploymentRegistrySource.ts';
+export const DEPLOYMENT_MANIFEST_PATH = 'shared/deployments.json';
+export { renderDeploymentRegistryFile } from './deploymentRegistrySource.ts';
 export {
   acquireDeploymentRegistryMutationLock,
   DeploymentRegistryPostCommitVerificationError,
   isDeploymentRegistryPostCommitVerificationError,
   readDeploymentDropRegistry,
-  renderDeploymentRegistryFile,
   writeDeploymentRegistryFile,
 } from './deploymentRegistryStorage.ts';

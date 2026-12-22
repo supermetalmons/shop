@@ -10,7 +10,7 @@ import { recoverWorkerSignedUpgrade, runWorkerSignedUpgrade } from './shared/upg
 import { captureWorkerUpgradeGateState } from './shared/upgradeWorkerGate.ts';
 import { createScriptSolanaRpcFetch } from './shared/solanaRpcTransport.ts';
 import { parsePrivateKeyInput, promptMaskedInput, promptYConfirmation } from './shared/interactive.ts';
-import { acquireDeploymentRegistryMutationLock, readDeploymentDropRegistry, type DeploymentDropConfigSerialized, type DeploymentDropRegistry } from './shared/deploymentRegistry.ts';
+import { acquireDeploymentRegistryMutationLock, DEPLOYMENT_MANIFEST_PATH, readDeploymentDropRegistry, type DeploymentDropConfigSerialized, type DeploymentDropRegistry } from './shared/deploymentRegistry.ts';
 import {
   type ToolEnv,
   type UpgradeSignal,
@@ -1321,11 +1321,7 @@ async function main(): Promise<void> {
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
   const root = path.resolve(scriptDir, '..');
   const onchainDir = path.join(root, 'onchain');
-  const registryPath = path.join(
-    root,
-    'shared',
-    'deploymentRegistry.ts',
-  );
+  const registryPath = path.join(root, DEPLOYMENT_MANIFEST_PATH);
   const registry: DeploymentDropRegistry =
     await readDeploymentDropRegistry(registryPath);
   const drop = registry.drops[opts.dropId];

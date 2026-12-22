@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { isDropFamily, type FrontendDropConfig } from '../../config/deployment';
+import type { FrontendDropConfig } from '../../config/deployment';
 import { useSoundReadiness } from '../../hooks/useSoundReadiness';
 import {
+  dropPolicy,
   usesAssetGatedRevealFlow,
   usesClearCard3dRevealFlow,
   usesInteractiveCardPackRevealFlow,
@@ -137,7 +138,7 @@ export function useRevealAssets({ getDropConfig, getDropContent }: Pick<RevealDr
       if (!usesInteractiveCardPackRevealForDropId(dropId)) return;
       const dropConfig = getDropConfig(dropId);
       const sequencePackMediaId = normalizeInteractiveCardPackMediaId(packMediaId);
-      if (isDropFamily(dropConfig, 'card_nft_2') && sequencePackMediaId === undefined) return;
+      if (sequencePackMediaId === undefined && dropPolicy(dropConfig ?? dropId).reveal?.packFrames === 'by_media_id') return;
       const preloadKey = `${dropConfig?.dropId || dropId || 'current'}:${sequencePackMediaId ?? 'default'}`;
       if (preloadedInteractivePackKeysRef.current.has(preloadKey)) return;
       preloadedInteractivePackKeysRef.current.add(preloadKey);

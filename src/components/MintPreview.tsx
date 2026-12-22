@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { PreviewVideoSource } from '../types';
-import { isDropFamily } from '../config/deployment';
+import { dropPolicy } from '../config/dropsExtraContent';
 import { MediaWithFallback, type PrimaryMediaControls } from './MediaWithFallback';
 import {
   playMutedAutoplayVideo as playAutoplayVideo,
@@ -42,9 +42,8 @@ export function mintPanelPreviewQuantity(
   quantity: number,
   hasVideoSources: boolean,
 ): number {
-  if (isDropFamily(dropId, 'clear_cards')) return 1;
-  if (hasVideoSources && isDropFamily(dropId, 'card_nft_2')) return 1;
-  return quantity;
+  const preview = dropPolicy(dropId).mintPanel?.preview;
+  return preview === 'single' || (preview === 'pack_video' && hasVideoSources) ? 1 : quantity;
 }
 
 function clampNumber(value: number, min: number, max: number): number {
@@ -424,7 +423,7 @@ export function MintPreview({ boxMedia, dropId, quantity, quantityLabel, renderP
   return (
     <div
       ref={previewRef}
-      className={`mint-panel__preview${isDropFamily(dropId, 'doge_day_2026') ? ' mint-panel__preview--doge-day-2026' : ''}${isDropFamily(dropId, 'mi_note_cards') ? ' mint-panel__preview--mi-note-cards' : ''}`}
+      className={['mint-panel__preview', dropPolicy(dropId).mintPanel?.previewClass].filter(Boolean).join(' ')}
     >
       <div
         className="mint-panel__boxes"

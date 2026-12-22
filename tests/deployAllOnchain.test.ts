@@ -1,6 +1,8 @@
+import { deploymentRegistryFixture } from './helpers/deploymentRegistryFixture.ts';
 import { mockMethod } from './helpers/mockMethod.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,12 +18,15 @@ import {
   assertReceiptPoolCapacity,
   assertReceiptMetadataRange,
   commitDeploymentRegistry,
+  commitFundedDeployment,
   formatFreshProgramKeypairNotice,
+  prepareDeploymentRegistry,
   prepareStripeCheckoutConfig,
   revalidateReusableProgramResolution,
 } from '../scripts/deploy-all-onchain.ts';
 import {
   assertExistingConfigMatchesResume,
+  boxMinterConfigPda,
   buildInitializeIx,
   buildInitializeSplitPaymentsV1Ix,
   buildSplitPaymentsV1CapabilityIx,
@@ -65,6 +70,7 @@ import {
 import {
   DeploymentRegistryPostCommitVerificationError,
   isDeploymentRegistryPostCommitVerificationError,
+  readDeploymentDropRegistry,
   type DeploymentDropConfigSerialized,
 } from '../scripts/shared/deploymentRegistry.ts';
 import { loadNewDropConfigById } from '../scripts/shared/newDropLoader.ts';
@@ -611,6 +617,9 @@ function deploymentRegistryTestDrop(args: {
     figureNamePrefix: 'figure',
     symbol: 'mons',
     boxMinterProgramId: args.programId,
+    boxMinterConfigPda: boxMinterConfigPda(
+      new PublicKey(args.programId), createHash('sha256').update(args.dropId).digest(),
+    ).toBase58(),
     collectionMint: pubkey(11).toBase58(),
     receiptsMerkleTree: pubkey(12).toBase58(),
     deliveryLookupTable: pubkey(13).toBase58(),
@@ -621,28 +630,11 @@ function makeDeploymentRegistryFixture(
   drops: DeploymentRegistryTestDrop[],
 ) {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'mons-shop-deploy-registry-'));
-  const registryPath = path.join(
-    rootDir,
-    'shared',
-    'deploymentRegistry.ts',
-  );
+  const registryPath = path.join(rootDir, 'shared', 'deployments.json');
   mkdirSync(path.dirname(registryPath), { recursive: true });
-  const writeDrops = (nextDrops: DeploymentRegistryTestDrop[]) => {
-    const serialized = JSON.stringify(
-      Object.fromEntries(nextDrops.map((drop) => [drop.dropId, drop])),
-    );
-    writeFileSync(
-      registryPath,
-      [
-        `export const DEPLOYMENT_DROPS = ${serialized};`,
-        'export const BOX_MINTER_CONFIG_TOMBSTONES = {};',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
-  };
-  writeDrops(drops);
-  return { rootDir, registryPath, writeDrops };
+  const rows = Object.fromEntries(drops.map((drop) => [drop.dropId, drop]));
+  writeFileSync(registryPath, deploymentRegistryFixture(rows));
+  return { rootDir, registryPath };
 }
 
 async function captureRejection(action: () => Promise<unknown>): Promise<unknown> {
@@ -1094,9 +1086,9 @@ test('discount Merkle finalization rejects a conflicting pre-existing proof befo
 test('canonical registry commit keeps durable bytes when verification reading fails', async (t) => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'mons-shop-registry-commit-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  const registryPath = path.join(rootDir, 'deploymentRegistry.ts');
-  const before = 'export const DEPLOYMENT_DROPS = { before: true };\n';
-  const written = 'export const DEPLOYMENT_DROPS = { after: true };\n';
+  const registryPath = path.join(rootDir, 'deployments.json');
+  const before = deploymentRegistryFixture({ before: true });
+  const written = deploymentRegistryFixture({ after: true });
   writeFileSync(registryPath, before, 'utf8');
   const verificationError = new Error('verification read failed');
   let snapshotCalls = 0;
@@ -1140,10 +1132,10 @@ test('canonical registry commit keeps durable bytes when verification reading fa
 test('canonical registry verification preserves a concurrent post-write change', async (t) => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'mons-shop-registry-commit-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  const registryPath = path.join(rootDir, 'deploymentRegistry.ts');
-  const before = 'export const DEPLOYMENT_DROPS = { before: true };\n';
-  const written = 'export const DEPLOYMENT_DROPS = { after: true };\n';
-  const concurrent = 'export const DEPLOYMENT_DROPS = { concurrent: true };\n';
+  const registryPath = path.join(rootDir, 'deployments.json');
+  const before = deploymentRegistryFixture({ before: true });
+  const written = deploymentRegistryFixture({ after: true });
+  const concurrent = deploymentRegistryFixture({ concurrent: true });
   writeFileSync(registryPath, before, 'utf8');
   let snapshotCalls = 0;
 
@@ -1187,9 +1179,9 @@ test('canonical registry verification preserves a concurrent post-write change',
 test('canonical registry commit rejects source drift before mutation', async (t) => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'mons-shop-registry-commit-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  const registryPath = path.join(rootDir, 'deploymentRegistry.ts');
-  const prepared = 'export const DEPLOYMENT_DROPS = { prepared: true };\n';
-  const changed = 'export const DEPLOYMENT_DROPS = { changed: true };\n';
+  const registryPath = path.join(rootDir, 'deployments.json');
+  const prepared = deploymentRegistryFixture({ prepared: true });
+  const changed = deploymentRegistryFixture({ changed: true });
   writeFileSync(registryPath, changed, 'utf8');
 
   const rejected = await captureRejection(() =>
@@ -1198,7 +1190,7 @@ test('canonical registry commit rejects source drift before mutation', async (t)
       expectedSnapshot: { exists: true, content: prepared },
       expectedWrittenSnapshot: {
         exists: true,
-        content: 'export const DEPLOYMENT_DROPS = { after: true };\n',
+        content: deploymentRegistryFixture({ after: true }),
       },
     }),
   );
@@ -1354,6 +1346,131 @@ test('formatFreshProgramKeypairNotice warns to back up non-git fresh shared prog
   assert.match(notice, /Previous keypair backup: .*onchain\/target\/deploy\/box_minter-keypair\.bak\.json/);
 });
 
+test('registry preflight rejects invalid candidates before a delivery lookup table exists', () => {
+  const registry = { drops: {}, tombstones: {}, receiptPools: RECEIPT_POOL_DEPLOYMENTS, sourceContent: '' };
+  const drop = { ...DEPLOYMENT_DROPS.card_nft_binder_devnet, deliveryLookupTable: '' };
+  const missingName = { ...drop };
+  delete missingName.displayName;
+  assert.throws(() => prepareDeploymentRegistry(registry, missingName), /displayName/);
+  assert.throws(() => prepareDeploymentRegistry(registry, { ...drop, namePrefix: ' item' }), /namePrefix/);
+  assert.throws(() => prepareDeploymentRegistry(registry, { ...drop, receiptsMerkleTree: pubkey(91).toBase58() }),
+    /does not match receipt pool/);
+  const written = JSON.parse(prepareDeploymentRegistry(registry, drop).content);
+  assert.deepEqual(written.drops[drop.dropId], drop);
+  assert.deepEqual(written.receiptPools, registry.receiptPools);
+  assert.deepEqual(registry.drops, {});
+  assert.equal(drop.deliveryLookupTable, '');
+});
+
+test('new drop preflight checks initializer limits without rejecting historical rows', () => {
+  const programId = pubkey(75).toBase58();
+  const candidate = deploymentRegistryTestDrop({ dropId: 'candidate', programId });
+  const previous = deploymentRegistryTestDrop({ dropId: 'previous', programId });
+  previous.maxPerTx = 16;
+  const registry = { drops: { previous }, tombstones: {}, receiptPools: {}, sourceContent: '' };
+  assert.doesNotThrow(() => prepareDeploymentRegistry(registry, candidate));
+  for (const [change, error] of [
+    [{ maxPerTx: 16 }, /maxPerTx/],
+    [{ priceSol: 0, discountPriceSol: 0 }, /priceSol/],
+    [{ namePrefix: '123456789' }, /namePrefix/],
+  ] as const) {
+    assert.throws(() => prepareDeploymentRegistry(registry, { ...candidate, ...change }), error);
+  }
+});
+
+test('funded deployment preserves unrelated edits and writes the confirmed lookup table', async t => {
+  const programId = pubkey(75).toBase58();
+  const sibling = deploymentRegistryTestDrop({ dropId: 'sibling', programId });
+  const { rootDir: root, registryPath } = makeDeploymentRegistryFixture([sibling]);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const lockedRegistry = await readDeploymentDropRegistry(registryPath);
+  const drop = { ...deploymentRegistryTestDrop({ dropId: 'funded', programId }), deliveryLookupTable: '' };
+  prepareDeploymentRegistry(lockedRegistry, drop);
+
+  const edited = { ...sibling, forceSoldOut: true };
+  const other = deploymentRegistryTestDrop({ dropId: 'other', programId: pubkey(74).toBase58() });
+  writeFileSync(registryPath, deploymentRegistryFixture({ sibling: edited, other }));
+  const lookupTable = pubkey(92);
+  const args = { root, lockedRegistry, drop, lookupTable, reuse: { referenceDropId: sibling.dropId } };
+  assert.equal(await commitFundedDeployment(args), registryPath);
+  const written = readFileSync(registryPath, 'utf8');
+  assert.deepEqual(JSON.parse(written).drops, {
+    sibling: edited, other, funded: { ...drop, deliveryLookupTable: lookupTable.toBase58() },
+  });
+  await assert.rejects(commitFundedDeployment(args), /already contains funded/);
+  assert.equal(readFileSync(registryPath, 'utf8'), written);
+});
+
+test('funded deployment refuses changed program, discount, and config identities', async t => {
+  const programId = pubkey(75).toBase58();
+  const sibling = deploymentRegistryTestDrop({ dropId: 'sibling', programId });
+  const { rootDir: root, registryPath } = makeDeploymentRegistryFixture([sibling]);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const lockedRegistry = await readDeploymentDropRegistry(registryPath);
+  const drop = deploymentRegistryTestDrop({ dropId: 'funded', programId });
+  const args = { root, lockedRegistry, drop, lookupTable: pubkey(92), reuse: { referenceDropId: sibling.dropId } };
+  for (const [change, error] of [
+    [{ boxMinterProgramId: pubkey(74).toBase58() }, /Reusable program changed/],
+    [{ metadataPathFormat: 'legacy' }, /different layout/],
+    [{ discountMerkleRoot: '22'.repeat(32) }, /conflicting roots/],
+    [{ boxMinterConfigPda: drop.boxMinterConfigPda }, /config PDA collision/],
+  ] as const) {
+    const edited = deploymentRegistryFixture({ sibling: { ...sibling, ...change } });
+    writeFileSync(registryPath, edited);
+    await assert.rejects(commitFundedDeployment(args), error);
+    assert.equal(readFileSync(registryPath, 'utf8'), edited);
+  }
+});
+
+test('funded deployment rejects changed receipt pool identity or reservations', async t => {
+  const { rootDir: root, registryPath } = makeDeploymentRegistryFixture([]);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const drop = DEPLOYMENT_DROPS.card_nft_binder_devnet;
+  const key = `devnet:${drop.receiptPoolId}`;
+  const pool = RECEIPT_POOL_DEPLOYMENTS[key];
+  writeFileSync(registryPath, deploymentRegistryFixture({}, { [key]: pool }));
+  const lockedRegistry = await readDeploymentDropRegistry(registryPath);
+  const args = { root, lockedRegistry, drop, lookupTable: pubkey(92), reuse: null };
+  const other = { ...drop, dropId: 'other', metadataBase: 'https://example.com/other', boxMinterConfigPda: pubkey(82).toBase58() };
+  for (const edited of [
+    deploymentRegistryFixture({}, { [key]: { ...pool, authority: pubkey(83).toBase58() } }),
+    deploymentRegistryFixture({ other }, { [key]: pool }),
+  ]) {
+    writeFileSync(registryPath, edited);
+    await assert.rejects(commitFundedDeployment(args), /reservations changed/);
+    assert.equal(readFileSync(registryPath, 'utf8'), edited);
+  }
+});
+
+test('pooled deployments reserve replacement receipts and recheck tree usage at registration', async t => {
+  const { rootDir: root, registryPath } = makeDeploymentRegistryFixture([]);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const binder = DEPLOYMENT_DROPS.card_nft_binder;
+  const drop = { ...binder, dropId: 'another_binder', metadataBase: 'https://example.com/new',
+    boxMinterConfigPda: pubkey(83).toBase58(), deliveryLookupTable: '' };
+  delete drop.receiptMaxId;
+  const writeBinder = (receiptMaxId: number) => {
+    const data = deploymentRegistryFixture({ [binder.dropId]: { ...binder, receiptMaxId } }, RECEIPT_POOL_DEPLOYMENTS);
+    writeFileSync(registryPath, data);
+    return data;
+  };
+  const original = writeBinder(22);
+  const lockedRegistry = await readDeploymentDropRegistry(registryPath);
+  const args = { root, lockedRegistry, drop, lookupTable: pubkey(92), reuse: null };
+  await assert.rejects(commitFundedDeployment(args), /minted leaf count/);
+  await assert.rejects(commitFundedDeployment({ ...args, readPoolMinted: async () => 23 }), /only 22 registered leaves/);
+  assert.equal(readFileSync(registryPath, 'utf8'), original);
+  const edited = writeBinder(23);
+  await assert.rejects(commitFundedDeployment({ ...args, readPoolMinted: async () => 22 }), /reservations changed/);
+  assert.equal(readFileSync(registryPath, 'utf8'), edited);
+  writeBinder(22);
+  await commitFundedDeployment({ ...args, readPoolMinted: async () => 22 });
+  const result = await readDeploymentDropRegistry(registryPath);
+  assert.equal(result.drops[binder.dropId].maxSupply, 15);
+  assert.equal(result.drops[binder.dropId].receiptMaxId, 22);
+  assert.equal(result.drops[drop.dropId].deliveryLookupTable, args.lookupTable.toBase58());
+});
+
 test('deployed drops retain their recorded Stripe prices', () => {
   assert.equal(DEPLOYMENT_DROPS.card_nft_2.stripeLiveUnitAmountCents, 4400);
   assert.equal(DEPLOYMENT_DROPS.little_swag_hoodies.stripeLiveUnitAmountCents, 21_900);
@@ -1485,7 +1602,7 @@ test('receipt pool deployment locks the pool through recovery and preserves conf
   const spec = requireReceiptPoolSpec(MONS_SHOP_RECEIPTS_POOL_ID);
   const key = `devnet:${spec.receiptPoolId}`;
   const deployment = RECEIPT_POOL_DEPLOYMENTS[key];
-  writeFileSync(registryPath, `export const RECEIPT_POOL_DEPLOYMENTS = ${JSON.stringify({ [key]: deployment })};\n`, { flag: 'a' });
+  writeFileSync(registryPath, deploymentRegistryFixture({}, { [key]: deployment }));
   const directory = path.join(rootDir, '.cache', 'receipt-pool-deployments');
   mkdirSync(directory, { recursive: true });
   const journalPath = path.join(directory, `devnet-${spec.receiptPoolId}.json`);
@@ -1522,6 +1639,15 @@ test('receipt pool deployment locks the pool through recovery and preserves conf
   assert.equal(readFileSync(journalPath, 'utf8'), source);
 });
 
+function receiptPoolRegistryFixtures() {
+  const key = `devnet:${MONS_SHOP_RECEIPTS_POOL_ID}`;
+  const pool = RECEIPT_POOL_DEPLOYMENTS[key];
+  return [
+    ['shared/deployments.json', deploymentRegistryFixture({}, { [key]: pool })],
+    ['shared/deploymentRegistry.ts', `export const RECEIPT_POOL_DEPLOYMENTS = { '${key}': ${JSON.stringify(pool)} };`],
+  ] as const;
+}
+
 test('receipt pool deployments require the primary checkout and preserve linked checkout recovery state', async t => {
   const { rootDir: primary } = makeDeploymentRegistryFixture([]);
   const linked = mkdtempSync(path.join(tmpdir(), 'receipt-pool linked-'));
@@ -1552,14 +1678,14 @@ test('receipt pool deployments require the primary checkout and preserve linked 
     assert.equal(readFileSync(oldPath, 'utf8'), 'existing operation');
     rmSync(oldPath);
   }
-  const linkedRegistry = path.join(linked, 'shared', 'deploymentRegistry.ts');
-  mkdirSync(path.dirname(linkedRegistry));
-  const key = `devnet:${MONS_SHOP_RECEIPTS_POOL_ID}`;
-  const registrySource = `export const RECEIPT_POOL_DEPLOYMENTS = { '${key}': ${JSON.stringify(RECEIPT_POOL_DEPLOYMENTS[key])} };`;
-  writeFileSync(linkedRegistry, registrySource);
-  await assert.rejects(run(primary), /Linked checkout registry references/);
-  assert.equal(readFileSync(linkedRegistry, 'utf8'), registrySource);
-  rmSync(linkedRegistry);
+  mkdirSync(path.join(linked, 'shared'));
+  for (const [registryFile, source] of receiptPoolRegistryFixtures()) {
+    const linkedRegistry = path.join(linked, registryFile);
+    writeFileSync(linkedRegistry, source);
+    await assert.rejects(run(primary), /Linked checkout registry references/);
+    assert.equal(readFileSync(linkedRegistry, 'utf8'), source);
+    rmSync(linkedRegistry);
+  }
   assert.equal(genesis.mock.callCount(), 0);
   writeFileSync(path.join(oldDir, `mainnet-beta-${MONS_SHOP_RECEIPTS_POOL_ID}.json`), 'another pool');
   await assert.rejects(run(primary), /reached RPC/);
@@ -1572,35 +1698,34 @@ test('receipt pool deployments require the primary checkout and preserve linked 
   assert.equal(fixtureGit(caller, 'diff', '--cached', '--name-only'), 'staged.txt\n');
 });
 
-test('an unmaterialized registry in a linked index or released branch prevents funding a duplicate pool', async t => {
-  const { rootDir: primary, registryPath } = makeDeploymentRegistryFixture([]);
-  const linked = mkdtempSync(path.join(tmpdir(), 'receipt-pool-history-'));
-  t.after(() => rmSync(primary, { recursive: true, force: true }));
-  t.after(() => rmSync(linked, { recursive: true, force: true }));
-  fixtureGit(primary, 'init', '-q');
-  fixtureGit(primary, 'config', 'user.name', 'Test');
-  fixtureGit(primary, 'config', 'user.email', 'test@example.com');
-  const registryFile = 'shared/deploymentRegistry.ts';
-  fixtureGit(primary, 'add', registryFile);
-  fixtureGit(primary, 'commit', '-qm', 'fixture');
-  fixtureGit(primary, 'worktree', 'add', '-q', '-b', 'released', linked);
-  const key = `devnet:${MONS_SHOP_RECEIPTS_POOL_ID}`;
-  const registry = path.join(linked, registryFile);
-  writeFileSync(registry, readFileSync(registryPath, 'utf8') +
-    `export const RECEIPT_POOL_DEPLOYMENTS = ${JSON.stringify({ [key]: RECEIPT_POOL_DEPLOYMENTS[key] })};\n`);
-  fixtureGit(linked, 'add', registryFile);
-  rmSync(registry);
-  const genesis = mockMethod(t, Connection.prototype, 'getGenesisHash', async () => { throw new Error('unexpected RPC'); });
-  const run = () => runReceiptPoolDeployment(primary, MONS_SHOP_RECEIPTS_POOL_ID, 'devnet');
-  await assert.rejects(run, /Git index references/);
-  fixtureGit(linked, 'commit', '-qm', 'completed deployment');
-  fixtureGit(linked, 'sparse-checkout', 'set', '--cone', 'scripts');
-  assert.equal(existsSync(registry), false);
-  await assert.rejects(run, /Git history references/);
-  fixtureGit(primary, 'worktree', 'remove', '--force', linked);
-  await assert.rejects(run, /Git history references/);
-  assert.equal(genesis.mock.callCount(), 0);
-});
+for (const [registryFile, source] of receiptPoolRegistryFixtures()) {
+  test(`an unmaterialized ${registryFile} in a linked index or released branch prevents funding a duplicate pool`, async t => {
+    const { rootDir: primary } = makeDeploymentRegistryFixture([]);
+    const linked = mkdtempSync(path.join(tmpdir(), 'receipt-pool-history-'));
+    t.after(() => rmSync(primary, { recursive: true, force: true }));
+    t.after(() => rmSync(linked, { recursive: true, force: true }));
+    fixtureGit(primary, 'init', '-q');
+    fixtureGit(primary, 'config', 'user.name', 'Test');
+    fixtureGit(primary, 'config', 'user.email', 'test@example.com');
+    fixtureGit(primary, 'add', 'shared/deployments.json');
+    fixtureGit(primary, 'commit', '-qm', 'fixture');
+    fixtureGit(primary, 'worktree', 'add', '-q', '-b', 'released', linked);
+    const registry = path.join(linked, registryFile);
+    writeFileSync(registry, source);
+    fixtureGit(linked, 'add', registryFile);
+    rmSync(registry);
+    const genesis = mockMethod(t, Connection.prototype, 'getGenesisHash', async () => { throw new Error('unexpected RPC'); });
+    const run = () => runReceiptPoolDeployment(primary, MONS_SHOP_RECEIPTS_POOL_ID, 'devnet');
+    await assert.rejects(run, /Git index references/);
+    fixtureGit(linked, 'commit', '-qm', 'completed deployment');
+    fixtureGit(linked, 'sparse-checkout', 'set', '--cone', 'scripts');
+    assert.equal(existsSync(registry), false);
+    await assert.rejects(run, /Git history references/);
+    fixtureGit(primary, 'worktree', 'remove', '--force', linked);
+    await assert.rejects(run, /Git history references/);
+    assert.equal(genesis.mock.callCount(), 0);
+  });
+}
 
 test('receipt pool completion survives branch changes and preserves a conflicting journal', async t => {
   const { rootDir: root } = makeDeploymentRegistryFixture([]);

@@ -1,8 +1,4 @@
-import { isDropFamily } from '../config/deployment.ts';
-import {
-  CLEAR_CARDS_CARD_CLEAN_BASE_URL,
-  CLEAR_CARDS_CARD_CLEAN_DARK_BASE_URL,
-} from '../config/dropMediaDefaults.ts';
+import { dropPolicy } from '../config/dropsExtraContent.ts';
 
 export type ColorSchemeImageSources = {
   lightSrc: string;
@@ -18,15 +14,16 @@ export function resolveColorSchemeImageSources(
   dropId: string,
   src: string,
 ): ColorSchemeImageSources {
-  if (!isDropFamily(dropId, 'clear_cards')) return { lightSrc: src };
+  const { inventoryImageBaseUrl: lightBase, darkImageBaseUrl: darkBase } = dropPolicy(dropId).figures ?? {};
+  if (!lightBase || !darkBase) return { lightSrc: src };
 
-  const lightPath = pathAfterBase(src, CLEAR_CARDS_CARD_CLEAN_BASE_URL);
-  const darkPath = pathAfterBase(src, CLEAR_CARDS_CARD_CLEAN_DARK_BASE_URL);
+  const lightPath = pathAfterBase(src, lightBase);
+  const darkPath = pathAfterBase(src, darkBase);
   const cardPath = lightPath ?? darkPath;
   if (cardPath === undefined) return { lightSrc: src };
 
   return {
-    lightSrc: `${CLEAR_CARDS_CARD_CLEAN_BASE_URL}/${cardPath}`,
-    darkSrc: `${CLEAR_CARDS_CARD_CLEAN_DARK_BASE_URL}/${cardPath}`,
+    lightSrc: `${lightBase}/${cardPath}`,
+    darkSrc: `${darkBase}/${cardPath}`,
   };
 }

@@ -1,19 +1,16 @@
 import {
   type FrontendDropConfig,
   getFrontendDrop,
-  isDropFamily,
-  normalizeDropId,
   resolveDropAssetUrl,
 } from '../config/deployment.ts';
 import {
-  getDropExtraContentOverride,
-  usesInteractiveCardPackRevealFlow,
+  dropPolicy,
+  mintPanelPreview,
   type DropBoxInventoryImagePathMode,
   type DropCertificateBoxInventoryImagePathMode,
-  type DropExtraContentOverride,
+  type DropFamilyPolicy,
   type DropFigureFulfillmentPreviewMode,
   type DropFigureRevealPresentation,
-  type DropRevealFrameSequence,
   type DropRevealFrameSourceSequence,
   type DropRevealFrameTiming,
   type DropRevealMode,
@@ -21,7 +18,10 @@ import {
   type DropRevealSoundProfile,
 } from '../config/dropsExtraContent.ts';
 import { cardNft2AssetUrl } from '../../shared/cardNft2Assets.ts';
-import { LITTLE_SWAG_BOXES_PREVIEW_ASPECT_RATIO, MI_NOTE_CARDS_CLEAN_IMAGE_BASE_URL } from '../config/dropMediaDefaults.ts';
+import { MI_NOTE_CARDS_CLEAN_IMAGE_BASE_URL } from '../config/dropMediaDefaults.ts';
+import { INTERACTIVE_CARD_PACK_REVEAL_TIMING } from './interactiveCardPackReveal.ts';
+import { isMiNoteCardId } from './miNoteCards.ts';
+import { PONCHO_DRIFELLA_REVEAL_FRAME_SEQUENCE } from './ponchoDrifellaReveal.ts';
 import { getMediaIdForFigureId } from './figureMediaMap.ts';
 import { isKnownCdnUrl, rewriteLegacyDisplayMediaUrl } from './legacyDisplayMediaPaths.ts';
 import { getMediaIdForTokenId } from '../../shared/mediaMap.ts';
@@ -64,25 +64,11 @@ export type ResolvedDropContent = {
 };
 
 const CARD_NFT_2_IMAGE_FILENAME_RE = /^(\d+)\.webp$/i;
-const DEFAULT_DROP_REVEAL_SOUND_PROFILE: DropRevealSoundProfile = {
-  clickVolume: 0.42,
-  revealVolume: 0.42,
-};
-const resolvedContentByDropId = new Map<string, ResolvedDropContent>();
-
-function asPositiveNumber(value: unknown, fallback: number): number {
-  const numeric = Number(value);
-  return Number.isFinite(numeric) && numeric > 0 ? numeric : fallback;
-}
+const resolvedContent = new Map<DropFamilyPolicy, ResolvedDropContent>();
 
 function asPositiveInteger(value: unknown): number | undefined {
   const numeric = Math.floor(Number(value));
   return Number.isFinite(numeric) && numeric > 0 ? numeric : undefined;
-}
-
-function asNonNegativeNumber(value: unknown, fallback: number): number {
-  const numeric = Number(value);
-  return Number.isFinite(numeric) && numeric >= 0 ? numeric : fallback;
 }
 
 function asOptionalString(value: unknown): string | undefined {
@@ -200,245 +186,55 @@ function resolveCertificateMediaImageUrl(args: {
   return !hasFigureCertificateId || hasBoxCertificateId ? boxImage : undefined;
 }
 
-function mergeFrameSequence(
-  base: DropRevealFrameSequence | undefined,
-  override: Partial<DropRevealFrameSequence> | undefined,
-  timingOverride: Partial<DropRevealFrameTiming> | undefined,
-): DropRevealFrameSequence | undefined {
-  if (!base && !override && !timingOverride) return undefined;
-  const merged = {
-    ...(base || {}),
-    ...(override || {}),
-    ...(timingOverride || {}),
-  } as Partial<DropRevealFrameSequence>;
-  const frames = Array.isArray(merged.frames)
-    ? merged.frames.map((frame) => asOptionalString(frame)).filter((frame): frame is string => Boolean(frame))
-    : undefined;
-  const baseUrl = asOptionalString(merged.baseUrl);
-  const ext = asOptionalString(merged.ext);
-  const hasExplicitFrames = Boolean(frames?.length);
-  const hasSequentialFrames = Boolean(baseUrl && ext);
-  const hasTimingMetadata = Boolean(
-    !hasExplicitFrames &&
-      !hasSequentialFrames &&
-      (merged.frameCount !== undefined ||
-        merged.clickMax !== undefined ||
-        merged.autoplayStart !== undefined ||
-        merged.mediaStart !== undefined),
-  );
-  if (!hasExplicitFrames && !hasSequentialFrames && !hasTimingMetadata) return undefined;
-  const frameCountFallback = frames?.length || 1;
-  const frameCount = hasExplicitFrames
-    ? frames!.length
-    : Math.max(1, Math.floor(asPositiveNumber(merged.frameCount, frameCountFallback)));
-  const clickMax = Math.min(frameCount, Math.max(1, Math.floor(asPositiveNumber(merged.clickMax, 1))));
-  const autoplayStartMin = Math.min(frameCount, clickMax + 1);
-  const autoplayStart = Math.min(
-    frameCount,
-    Math.max(autoplayStartMin, Math.floor(asPositiveNumber(merged.autoplayStart, autoplayStartMin))),
-  );
-  const mediaStart = Math.min(
-    frameCount,
-    Math.max(autoplayStart, Math.floor(asPositiveNumber(merged.mediaStart, autoplayStart))),
-  );
-  return {
-    frameCount,
-    clickMax,
-    autoplayStart,
-    mediaStart,
-    ...(hasExplicitFrames ? { frames } : hasSequentialFrames ? { baseUrl, ext } : {}),
-  };
-}
-
-function pickFrameTiming(frameSequence: DropRevealFrameSequence): DropRevealFrameTiming {
-  return {
-    frameCount: frameSequence.frameCount,
-    clickMax: frameSequence.clickMax,
-    autoplayStart: frameSequence.autoplayStart,
-    mediaStart: frameSequence.mediaStart,
-  };
-}
-
-function hasFrameSources(frameSequence: DropRevealFrameSequence | undefined): frameSequence is DropRevealFrameSourceSequence {
-  return Boolean(frameSequence?.frames?.length || (frameSequence?.baseUrl && frameSequence.ext));
-}
-
-function defaultAnimatedDropContent(drop: FrontendDropConfig, mediaBaseUrl?: string): ResolvedDropContent {
-  const base = resolveDisplayMediaUrl(mediaBaseUrl) || drop.paths.base;
-  const frameSequence = {
-    baseUrl: joinDropAssetUrl(base, 'box/'),
-    ext: 'webp',
-    frameCount: 21,
-    clickMax: 8,
-    autoplayStart: 9,
-    mediaStart: 10,
-  };
-  return {
-    box: {
-      previewImageUrl: joinDropAssetUrl(base, 'box/tight.webp'),
-      inventoryImageBaseUrl: undefined,
-      inventoryImagePathMode: 'file',
-      aspectRatio: LITTLE_SWAG_BOXES_PREVIEW_ASPECT_RATIO,
-    },
-    mintPanel: {
-      previewImageUrl: joinDropAssetUrl(base, 'box/tight.webp'),
-      aspectRatio: LITTLE_SWAG_BOXES_PREVIEW_ASPECT_RATIO,
-    },
-    reveal: {
-      mode: 'animated',
-      renderer: 'default',
-      frameTiming: pickFrameTiming(frameSequence),
-      ...(hasFrameSources(frameSequence) ? { frameSequence } : {}),
-      sound: DEFAULT_DROP_REVEAL_SOUND_PROFILE,
-    },
-    figures: {
-      inventoryImageBaseUrl: undefined,
-      inventoryImageUrl: undefined,
-      revealPresentation: 'videos',
-      fulfillmentPreviewMode: 'media_map_folder',
-      fulfillmentAspectRatio: 1,
-      revealVideoBaseUrl: joinDropAssetUrl(base, 'figures/small-rotating/'),
-      fulfillmentMediaBaseUrl: joinDropAssetUrl(base, 'figures/clean'),
-    },
-    certificates: {
-      inventoryImageBaseUrl: undefined,
-      inventoryImageUrl: undefined,
-      boxInventoryImageBaseUrl: undefined,
-      boxInventoryImagePathMode: undefined,
-      boxInventoryImageUrl: undefined,
-      boxInventoryMedia: undefined,
-    },
-  };
-}
-
-function defaultStaticDropContent(): ResolvedDropContent {
-  return {
-    box: {
-      previewImageUrl: undefined,
-      inventoryImageBaseUrl: undefined,
-      inventoryImagePathMode: 'file',
-      aspectRatio: 1,
-    },
-    mintPanel: {
-      previewImageUrl: undefined,
-      aspectRatio: 1,
-    },
-    reveal: {
-      mode: 'static',
-      renderer: 'default',
-      frameSequence: undefined,
-      sound: DEFAULT_DROP_REVEAL_SOUND_PROFILE,
-    },
-    figures: {
-      inventoryImageBaseUrl: undefined,
-      inventoryImageUrl: undefined,
-      revealPresentation: 'metadata_stills',
-      fulfillmentPreviewMode: 'metadata_stills',
-      fulfillmentAspectRatio: 1,
-      revealVideoBaseUrl: undefined,
-      fulfillmentMediaBaseUrl: undefined,
-    },
-    certificates: {
-      inventoryImageBaseUrl: undefined,
-      inventoryImageUrl: undefined,
-      boxInventoryImageBaseUrl: undefined,
-      boxInventoryImagePathMode: undefined,
-      boxInventoryImageUrl: undefined,
-      boxInventoryMedia: undefined,
-    },
-  };
-}
-
-function applyDropExtraContentOverride(
-  base: ResolvedDropContent,
-  override: DropExtraContentOverride | undefined,
-): ResolvedDropContent {
-  if (!override) return base;
-  const nextMode = override.reveal?.mode || base.reveal.mode;
-  const nextRenderer = override.reveal?.renderer || base.reveal.renderer;
-  const frameSequenceBase = usesInteractiveCardPackRevealFlow(nextRenderer)
-    ? undefined
-    : base.reveal.frameSequence;
-  const nextFrameTimingAndSources = mergeFrameSequence(
-    frameSequenceBase,
-    override.reveal?.frameSequence,
-    override.reveal?.frameTiming,
-  );
-  const nextFrameSequence = hasFrameSources(nextFrameTimingAndSources) ? nextFrameTimingAndSources : undefined;
-  return {
-    box: {
-      previewImageUrl: resolveDisplayMediaUrl(override.box?.previewImageUrl) ?? base.box.previewImageUrl,
-      inventoryImageBaseUrl: resolveDisplayMediaUrl(override.box?.inventoryImageBaseUrl) ?? base.box.inventoryImageBaseUrl,
-      inventoryImagePathMode: override.box?.inventoryImagePathMode || base.box.inventoryImagePathMode,
-      aspectRatio: asPositiveNumber(override.box?.aspectRatio, base.box.aspectRatio),
-    },
-    mintPanel: {
-      previewImageUrl: resolveDisplayMediaUrl(override.mintPanel?.previewImageUrl) ?? base.mintPanel.previewImageUrl,
-      aspectRatio: asPositiveNumber(override.mintPanel?.aspectRatio, base.mintPanel.aspectRatio),
-    },
-    reveal: {
-      mode: nextMode,
-      renderer: nextRenderer,
-      sound: {
-        clickVolume: asNonNegativeNumber(override.reveal?.sound?.clickVolume, base.reveal.sound.clickVolume),
-        revealVolume: asNonNegativeNumber(override.reveal?.sound?.revealVolume, base.reveal.sound.revealVolume),
-      },
-      ...(nextMode === 'animated' && nextFrameTimingAndSources
-        ? { frameTiming: pickFrameTiming(nextFrameTimingAndSources) }
-        : {}),
-      ...(nextMode === 'animated' && nextFrameSequence ? { frameSequence: nextFrameSequence } : {}),
-    },
-    figures: {
-      inventoryImageBaseUrl:
-        resolveDisplayMediaUrl(override.figures?.inventoryImageBaseUrl) ?? base.figures.inventoryImageBaseUrl,
-      inventoryImageUrl: resolveDisplayMediaUrl(override.figures?.inventoryImageUrl) ?? base.figures.inventoryImageUrl,
-      revealPresentation: override.figures?.revealPresentation || base.figures.revealPresentation,
-      fulfillmentPreviewMode: override.figures?.fulfillmentPreviewMode || base.figures.fulfillmentPreviewMode,
-      fulfillmentAspectRatio: asPositiveNumber(override.figures?.fulfillmentAspectRatio, base.figures.fulfillmentAspectRatio),
-      revealVideoBaseUrl: resolveDisplayMediaUrl(override.figures?.revealVideoBaseUrl) ?? base.figures.revealVideoBaseUrl,
-      fulfillmentMediaBaseUrl:
-        resolveDisplayMediaUrl(override.figures?.fulfillmentMediaBaseUrl) ?? base.figures.fulfillmentMediaBaseUrl,
-    },
-    certificates: {
-      inventoryImageBaseUrl:
-        resolveDisplayMediaUrl(override.certificates?.inventoryImageBaseUrl) ?? base.certificates.inventoryImageBaseUrl,
-      inventoryImageUrl:
-        resolveDisplayMediaUrl(override.certificates?.inventoryImageUrl) ?? base.certificates.inventoryImageUrl,
-      boxInventoryImageBaseUrl:
-        resolveDisplayMediaUrl(override.certificates?.boxInventoryImageBaseUrl) ??
-        base.certificates.boxInventoryImageBaseUrl,
-      boxInventoryImagePathMode:
-        override.certificates?.boxInventoryImagePathMode || base.certificates.boxInventoryImagePathMode,
-      boxInventoryImageUrl:
-        resolveDisplayMediaUrl(override.certificates?.boxInventoryImageUrl) ?? base.certificates.boxInventoryImageUrl,
-      boxInventoryMedia: override.certificates?.boxInventoryMedia || base.certificates.boxInventoryMedia,
-    },
-  };
+function frameTiming({ frameCount, clickMax, autoplayStart, mediaStart }: DropRevealFrameTiming): DropRevealFrameTiming {
+  return { frameCount, clickMax, autoplayStart, mediaStart };
 }
 
 export function resolveDropContent(dropOrId?: FrontendDropConfig | string): ResolvedDropContent {
-  const drop =
-    typeof dropOrId === 'string'
-      ? getFrontendDrop(dropOrId)
-      : dropOrId && typeof dropOrId === 'object'
-        ? dropOrId
-        : undefined;
-  const normalizedDropId = normalizeDropId(drop?.dropId || (typeof dropOrId === 'string' ? dropOrId : ''));
-  const cached = resolvedContentByDropId.get(normalizedDropId);
+  const policy = dropPolicy(dropOrId);
+  const cached = resolvedContent.get(policy);
   if (cached) return cached;
 
-  const override = getDropExtraContentOverride(normalizedDropId);
-  const base = drop
-    ? isDropFamily(drop, 'little_swag_boxes')
-      ? defaultAnimatedDropContent(drop, override?.mediaBaseUrl)
-      : defaultStaticDropContent()
-    : defaultStaticDropContent();
-
-  const resolved = applyDropExtraContentOverride(base, override);
-  if (normalizedDropId) {
-    resolvedContentByDropId.set(normalizedDropId, resolved);
-  }
-  return resolved;
+  const { box, reveal, figures, certificates } = policy;
+  const sequence = reveal?.packFrames === 'shared'
+    ? PONCHO_DRIFELLA_REVEAL_FRAME_SEQUENCE
+    : reveal?.frameSequence;
+  const timing = sequence ? frameTiming(sequence) : reveal?.packFrames ? INTERACTIVE_CARD_PACK_REVEAL_TIMING : undefined;
+  const content: ResolvedDropContent = {
+    box: {
+      previewImageUrl: box?.previewImageUrl,
+      inventoryImageBaseUrl: box?.inventoryImageBaseUrl,
+      inventoryImagePathMode: box?.inventoryImagePathMode ?? 'file',
+      aspectRatio: box?.aspectRatio ?? 1,
+    },
+    mintPanel: mintPanelPreview(policy),
+    reveal: {
+      mode: reveal ? 'animated' : 'static',
+      renderer: reveal?.renderer ?? 'default',
+      sound: { clickVolume: 0.42, revealVolume: 0.42, ...reveal?.sound },
+      ...(timing && { frameTiming: timing }),
+      ...(sequence && { frameSequence: sequence }),
+    },
+    figures: {
+      inventoryImageBaseUrl: figures?.inventoryImageBaseUrl,
+      inventoryImageUrl: figures?.inventoryImageUrl,
+      revealPresentation: figures?.revealPresentation ?? 'metadata_stills',
+      fulfillmentPreviewMode: figures?.fulfillmentPreviewMode ?? 'metadata_stills',
+      fulfillmentAspectRatio: figures?.fulfillmentAspectRatio ?? 1,
+      revealVideoBaseUrl: figures?.revealVideoBaseUrl,
+      fulfillmentMediaBaseUrl: figures?.fulfillmentMediaBaseUrl,
+    },
+    certificates: {
+      inventoryImageBaseUrl: certificates?.inventoryImageBaseUrl,
+      inventoryImageUrl: certificates?.inventoryImageUrl,
+      boxInventoryImageBaseUrl: certificates?.boxInventoryImageBaseUrl,
+      boxInventoryImagePathMode: certificates?.boxInventoryImagePathMode,
+      boxInventoryImageUrl: certificates?.boxInventoryImageUrl,
+      boxInventoryMedia: certificates?.boxInventoryMedia,
+    },
+  };
+  resolvedContent.set(policy, content);
+  return content;
 }
 
 export type BoxDisplayImageInput = {
@@ -486,21 +282,12 @@ export function normalizeBoxDisplayImage({ dropId, imageRaw, boxId }: BoxDisplay
   return content.box.previewImageUrl || resolveDisplayMediaUrl(imageRaw) || undefined;
 }
 
-export function mintPanelPreviewImage(dropId: string): string | undefined {
-  const content = resolveDropContent(dropId);
-  return content.mintPanel.previewImageUrl || content.box.previewImageUrl;
-}
-
-export function mintPanelPreviewAspectRatio(dropId: string): number {
-  const content = resolveDropContent(dropId);
-  return content.mintPanel.previewImageUrl ? content.mintPanel.aspectRatio : content.box.aspectRatio;
-}
-
 export function normalizeFigureDisplayImage(dropId: string, imageRaw?: string, figureId?: number): string | undefined {
-  if (isDropFamily(dropId, 'card_nft_2')) {
+  const source = dropPolicy(dropId).figures?.directImage;
+  if (source === 'card_nft_2') {
     return cardNft2AssetUrl('img', figureId) || cardNft2ImageUrlFromRawDisplayMediaUrl(imageRaw);
   }
-  if (isDropFamily(dropId, 'mi_note_cards') && Number.isSafeInteger(figureId) && Number(figureId) >= 1 && Number(figureId) <= 1430) {
+  if (source === 'mi_note' && isMiNoteCardId(figureId)) {
     return joinDropAssetUrl(MI_NOTE_CARDS_CLEAN_IMAGE_BASE_URL, `${figureId}.webp`);
   }
 
@@ -524,7 +311,7 @@ export function normalizeCertificateDisplayImage({
   figureId,
   boxId,
 }: CertificateDisplayImageInput): string | undefined {
-  const cardNft2Receipt = isDropFamily(dropId, 'card_nft_2')
+  const cardNft2Receipt = dropPolicy(dropId).figures?.directImage === 'card_nft_2'
     ? cardNft2AssetUrl('receipt', figureId)
     : undefined;
   if (cardNft2Receipt) return cardNft2Receipt;

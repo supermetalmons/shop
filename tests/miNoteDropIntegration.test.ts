@@ -10,7 +10,7 @@ const { listShopPendingOpenProgramScopes, resolvePendingOpenDropId, transformSho
 const { resolveAppRoute } = await import('../src/routes.ts');
 const { FRONTEND_DROPS } = await import('../src/config/deployment.ts');
 const { normalizeBoxDisplayImage, normalizeCertificateDisplayImage, normalizeFigureDisplayImage,
-  mintPanelPreviewImage, resolveDropContent } = await import('../src/lib/dropContent.ts');
+  resolveDropContent } = await import('../src/lib/dropContent.ts');
 const preorder = getPreorderConfig(drop.dropId)!;
 
 function asset(uri: string) {
@@ -106,8 +106,8 @@ for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
       assert.equal(normalizeBoxDisplayImage({ dropId, boxId, imageRaw: 'https://legacy.example/pack.webp' }),
         'https://cdn.lil.org/nft/mi_note_cards/packs/clean/placeholder.webp');
     }
-    assert.equal(mintPanelPreviewImage(dropId), 'https://cdn.lil.org/nft/mi_note_cards/packs/clean/1.webp');
     const content = resolveDropContent(dropId);
+    assert.equal(content.mintPanel.previewImageUrl, 'https://cdn.lil.org/nft/mi_note_cards/packs/clean/1.webp');
     assert.equal(content.reveal.mode, 'animated');
     assert.equal(content.reveal.renderer, 'mi_note_pack_3d');
     assert.equal(content.figures.revealPresentation, 'metadata_stills');

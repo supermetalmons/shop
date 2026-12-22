@@ -23,7 +23,7 @@ Both PDAs remain approved collection UpdateDelegates alongside the existing
 admin. Mainnet uses the existing `card_nft_2` program and splits mint proceeds
 50/50 between the preorder recipients. Delivery/redemption fees go to the configured
 delivery receiver. Prices, payment addresses, and metadata are authoritative in
-`shared/deploymentRegistry.ts`.
+[`shared/deployments.json`](../../shared/deployments.json).
 
 | Reference | Source |
 | --- | --- |

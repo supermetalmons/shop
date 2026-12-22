@@ -131,6 +131,21 @@ test('pooled receipt template retains Stripe-only sentinel pricing without dedic
   assert.equal(drop.onchain.receiptsTree, undefined);
 });
 
+test('invalid deployment names fail while loading the recipe', () => {
+  const missingName = structuredClone(RECEIPTS_INPUT);
+  Reflect.deleteProperty(missingName.onchain, 'displayName');
+  assert.throws(() => defineNewDropConfig(missingName), /displayName/);
+  assert.throws(() => defineNewDropConfig({
+    ...RECEIPTS_INPUT, onchain: { ...RECEIPTS_INPUT.onchain, displayName: '   ' },
+  }), /displayName/);
+  const input = customizedPackInput();
+  input.onchain.namePrefix = ' pack';
+  assert.throws(() => defineNewDropConfig(input), /namePrefix/);
+  input.onchain.namePrefix = 'pack';
+  input.onchain.figureNamePrefix = '';
+  assert.throws(() => defineNewDropConfig(input), /figureNamePrefix/);
+});
+
 test('new-drop discovery excludes templates and reads only explicitly created drop configs', async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'mons-shop-template-discovery-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

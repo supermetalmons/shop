@@ -5,6 +5,8 @@ import {
   LITTLE_SWAG_BOXES_FIGURE_CLEAN_BASE_URL,
 } from '../src/config/dropMediaDefaults.ts';
 import { cardNft2AssetUrl } from '../shared/cardNft2Assets.ts';
+import { getInteractiveCardPackCardByFigureId } from '../src/lib/interactiveCardPackReveal.ts';
+import { MI_NOTE_CARD_COUNT } from '../src/lib/miNoteCards.ts';
 import { getCachedFigureMetadata, loadFigureMetadata } from '../src/lib/figureMetadata.ts';
 
 for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
@@ -12,7 +14,7 @@ for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
     const fetchMock = t.mock.method(globalThis, 'fetch', async () => {
       throw new Error('unexpected metadata fetch');
     });
-    for (const figureId of [1, 9, 1401, 1430]) {
+    for (const figureId of [1, 9, 1401, MI_NOTE_CARD_COUNT]) {
       const record = await loadFigureMetadata(dropId, figureId);
       assert.deepEqual(record, {
         id: figureId,
@@ -22,6 +24,16 @@ for (const dropId of ['mi_note_cards', 'mi_note_cards_devnet']) {
       assert.deepEqual(getCachedFigureMetadata(dropId, figureId), record);
     }
     assert.equal(fetchMock.mock.callCount(), 0);
+  });
+
+  test(`${dropId} media and the viewer share the Mi Note catalog boundary`, async t => {
+    const image = 'https://images.example.com/metadata.webp';
+    const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json({ image }));
+    const outside = MI_NOTE_CARD_COUNT + 1;
+    assert.ok(getInteractiveCardPackCardByFigureId(dropId, MI_NOTE_CARD_COUNT));
+    assert.equal(getInteractiveCardPackCardByFigureId(dropId, outside), undefined);
+    assert.equal((await loadFigureMetadata(dropId, outside))?.image, image);
+    assert.equal(fetchMock.mock.callCount(), 1);
   });
 }
 

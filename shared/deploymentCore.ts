@@ -5,21 +5,24 @@ import {
 
 export type SolanaCluster = 'devnet' | 'testnet' | 'mainnet-beta';
 
-export type DropFamily =
-  | 'default'
-  | '111k'
-  | 'divination_machina_x'
-  | 'little_swag_boxes'
-  | 'poncho_drifella'
-  | 'doge_day_2026'
-  | 'drifella_binder'
-  | 'card_nft_binder'
-  | 'drifella_shirt'
-  | 'little_swag_hoodies'
-  | 'card_nft_2'
-  | 'clear_cards'
-  | 'mi_note_cards'
-  | 'tbd';
+export const DROP_FAMILIES = [
+  'default',
+  '111k',
+  'divination_machina_x',
+  'little_swag_boxes',
+  'poncho_drifella',
+  'doge_day_2026',
+  'drifella_binder',
+  'card_nft_binder',
+  'drifella_shirt',
+  'little_swag_hoodies',
+  'card_nft_2',
+  'clear_cards',
+  'mi_note_cards',
+  'tbd',
+] as const;
+
+export type DropFamily = typeof DROP_FAMILIES[number];
 
 export type DropSalesMode = 'standard' | 'stripe_receipt_only';
 
@@ -266,6 +269,16 @@ export function normalizeDropId(dropId: string): string {
   return String(dropId || '').trim().toLowerCase();
 }
 
+const TENSOR_COLLECTION_BY_DROP_ID = new Map([
+  ['drifella_shirt', 'BKcqopLrCYefribMaHhKL46jzsTGkzKpem4pAEWac8dE'],
+  ['mi_note_cards', '22af56d5-8cba-498c-8624-f42dd7677126'],
+]);
+
+export function defaultSecondaryMarketHref(dropId: string): string {
+  const id = normalizeDropId(dropId);
+  return `https://www.tensor.trade/trade/${TENSOR_COLLECTION_BY_DROP_ID.get(id) ?? id}`;
+}
+
 const DROP_FAMILY_BY_DROP_ID: Record<string, Exclude<DropFamily, 'default'>> = {
   '111k': '111k',
   '111k_devnet': '111k',
@@ -296,23 +309,5 @@ export function defaultDropFamilyForDropId(dropId: string): DropFamily {
 
 export function normalizeDropFamily(value: unknown, dropId?: string): DropFamily {
   const normalized = String(value ?? '').trim().toLowerCase();
-  if (
-    normalized === '111k' ||
-    normalized === 'divination_machina_x' ||
-    normalized === 'little_swag_boxes' ||
-    normalized === 'little_swag_hoodies' ||
-    normalized === 'poncho_drifella' ||
-    normalized === 'doge_day_2026' ||
-    normalized === 'drifella_binder' ||
-    normalized === 'card_nft_binder' ||
-    normalized === 'drifella_shirt' ||
-    normalized === 'card_nft_2' ||
-    normalized === 'clear_cards' ||
-    normalized === 'mi_note_cards' ||
-    normalized === 'tbd' ||
-    normalized === 'default'
-  ) {
-    return normalized as DropFamily;
-  }
-  return defaultDropFamilyForDropId(dropId || '');
+  return DROP_FAMILIES.find(family => family === normalized) ?? defaultDropFamilyForDropId(dropId || '');
 }

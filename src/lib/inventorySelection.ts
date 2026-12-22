@@ -1,4 +1,4 @@
-import { isDropFamily } from '../config/deployment';
+import { dropPolicy } from '../config/dropsExtraContent';
 import type { InventoryItem } from '../types';
 
 type SelectionItem = Pick<InventoryItem, 'id' | 'dropId' | 'kind'>;
@@ -10,8 +10,8 @@ type ToggleInventorySelectionArgs = {
   maxSelected: number;
 };
 
-function isClearCardsPack(item: SelectionItem | undefined): boolean {
-  return Boolean(item?.kind === 'box' && isDropFamily(item.dropId, 'clear_cards'));
+function isExclusivePack(item: SelectionItem | undefined): boolean {
+  return Boolean(item?.kind === 'box' && dropPolicy(item.dropId).box?.selection === 'exclusive');
 }
 
 export function toggleInventorySelection({
@@ -33,8 +33,8 @@ export function toggleInventorySelection({
     .map((id) => inventoryIndex.get(id))
     .filter((item): item is SelectionItem => Boolean(item));
   if (
-    isDropFamily(nextItem.dropId, 'clear_cards') &&
-    (nextItem.kind === 'box' || selectedItems.some(isClearCardsPack))
+    dropPolicy(nextItem.dropId).box?.selection === 'exclusive' &&
+    (nextItem.kind === 'box' || selectedItems.some(isExclusivePack))
   ) {
     return new Set([itemId]);
   }

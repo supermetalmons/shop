@@ -1,10 +1,3 @@
-/**
- * API Worker projection of the canonical deployment registry.
- *
- * Deployment rows live in shared/deploymentRegistry.ts so the frontend and
- * API Worker cannot drift.
- */
-
 import {
   DEPLOYMENT_DROPS,
   type DeploymentRegistryDrop,

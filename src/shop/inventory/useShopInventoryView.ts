@@ -1,8 +1,6 @@
 import { useMemo } from 'react';
-import {
-  isDropFamily,
-  type FrontendDeploymentConfig
-} from '../../config/deployment';
+import type { FrontendDeploymentConfig } from '../../config/deployment';
+import { dropPolicy } from '../../config/dropsExtraContent';
 import {
   normalizeBoxDisplayImage
 } from '../../lib/dropContent';
@@ -11,8 +9,8 @@ import {
   parseFigureMetadataCacheKey
 } from '../../lib/figureMetadata';
 import {
-  isCardNft2LocalMintedBox,
-  withoutLocallyMintedUnresolvedCardNft2Boxes
+  matchesMintByAsset,
+  withoutPendingMintDuplicates
 } from '../../lib/localMintedBoxes';
 import {
   shortAddress
@@ -21,11 +19,7 @@ import {
   InventoryItem,
   InventoryPreviewVideo
 } from '../../types';
-import {
-  boxDisplayImageForInventoryItem,
-  moveLittleSwagBoxesFamilyToEnd,
-  prioritizeMiNoteCardsFamily,
-} from './media';
+import { boxDisplayImageForInventoryItem, orderInventoryGroups } from './media';
 import { EMPTY_INVENTORY, EMPTY_LOCAL_MINTED_BOXES } from './stateSupport';
 import type { ShopInventorySource, ShopInventoryViews } from './useShopInventorySource';
 
@@ -98,9 +92,9 @@ export function useShopInventoryView({
     return out;
   }, [inventoryView, localRevealedDudeKeys, figureMetadataByKey, figureReferenceForDropId, isViewerMode]);
 
-  const pendingCardNft2LocalMintedBoxes = useMemo(() => {
+  const pendingAssetMints = useMemo(() => {
     if (isViewerMode || !localMintedBoxes.length) return EMPTY_LOCAL_MINTED_BOXES;
-    const entries = localMintedBoxes.filter(isCardNft2LocalMintedBox);
+    const entries = localMintedBoxes.filter(matchesMintByAsset);
     return entries.length ? entries : EMPTY_LOCAL_MINTED_BOXES;
   }, [localMintedBoxes, isViewerMode]);
 
@@ -112,7 +106,7 @@ export function useShopInventoryView({
           !hiddenAssets.has(item.id) &&
           !receiptOperationHiddenAssets.has(item.id)
         ));
-    const base = withoutLocallyMintedUnresolvedCardNft2Boxes(baseRaw, pendingCardNft2LocalMintedBoxes);
+    const base = withoutPendingMintDuplicates(baseRaw, pendingAssetMints);
     const enriched = base.map((item) => {
       if (item.kind === 'box') {
         const image = boxDisplayImageForInventoryItem(item);
@@ -136,7 +130,7 @@ export function useShopInventoryView({
     inventoryView,
     hiddenAssets,
     receiptOperationHiddenAssets,
-    pendingCardNft2LocalMintedBoxes,
+    pendingAssetMints,
     localRevealedDudes,
     figureMetadataByKey,
     isViewerMode,
@@ -145,24 +139,15 @@ export function useShopInventoryView({
   const localMintedItems = useMemo<InventoryItem[]>(() => {
     if (isViewerMode) return EMPTY_INVENTORY;
     if (!localMintedBoxes.length) return EMPTY_INVENTORY;
-    return moveLittleSwagBoxesFamilyToEnd(
-      localMintedBoxes.map((entry) => {
-        const isCardNft2 = isDropFamily(entry.dropId, 'card_nft_2');
-        return {
-          id: entry.id,
-          dropId: entry.dropId,
-          name: `Pending ${boxLabelForDropId(entry.dropId)}`,
-          kind: 'box' as const,
-          image: boxImageForDropId(entry.dropId),
-          ...(isCardNft2
-            ? {
-              previewVideo: cardNft2PackInventoryPreviewVideo,
-            }
-            : {}),
-          status: 'pending' as const,
-        };
-      }),
-    );
+    return localMintedBoxes.map((entry) => ({
+      id: entry.id,
+      dropId: entry.dropId,
+      name: `Pending ${boxLabelForDropId(entry.dropId)}`,
+      kind: 'box' as const,
+      image: boxImageForDropId(entry.dropId),
+      ...(dropPolicy(entry.dropId).mintPanel?.preview === 'pack_video' && { previewVideo: cardNft2PackInventoryPreviewVideo }),
+      status: 'pending' as const,
+    }));
   }, [localMintedBoxes, boxImageForDropId, boxLabelForDropId, cardNft2PackInventoryPreviewVideo, isViewerMode]);
 
   const recentRevealedSet = useMemo(
@@ -244,7 +229,7 @@ export function useShopInventoryView({
         }),
       });
     });
-    return moveLittleSwagBoxesFamilyToEnd(pendingItems);
+    return pendingItems;
   }, [pendingOpenBoxesFiltered, localPendingFiltered, optimisticPendingRevealIds, inventoryView, routeDrop?.dropId, boxReferenceForDropId]);
 
   const inventoryItems = useMemo(() => {
@@ -257,21 +242,13 @@ export function useShopInventoryView({
       else if (item.kind === 'dude') dudes.push(item);
       else if (item.kind === 'preorder') preorders.push(item);
     });
-    return prioritizeMiNoteCardsFamily([
-      ...pendingRevealItems,
-      ...localMintedItems,
-      ...moveLittleSwagBoxesFamilyToEnd(boxes),
-      ...moveLittleSwagBoxesFamilyToEnd(dudes),
-      ...preorders,
-    ]);
+    return orderInventoryGroups(pendingRevealItems, localMintedItems, boxes, dudes, preorders);
   }, [visibleInventory, pendingRevealIds, pendingRevealItems, localMintedItems]);
 
   const inventoryIndex = useMemo(() => new Map(inventoryItems.map((item) => [item.id, item])), [inventoryItems]);
 
   const receiptItems = useMemo(
-    () => prioritizeMiNoteCardsFamily(
-      moveLittleSwagBoxesFamilyToEnd(visibleInventory.filter((item) => item.kind === 'certificate')),
-    ),
+    () => orderInventoryGroups(visibleInventory.filter((item) => item.kind === 'certificate')),
     [visibleInventory],
   );
 

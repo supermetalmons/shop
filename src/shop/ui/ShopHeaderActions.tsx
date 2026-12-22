@@ -2,18 +2,15 @@ import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { FaTableCellsLarge } from 'react-icons/fa6';
 import {
   getFrontendDrop,
-  isDropFamily,
   type FrontendDeploymentConfig
 } from '../../config/deployment';
+import { dropPolicy, mintPanelPreview } from '../../config/dropsExtraContent';
 import {
   CARD_NFT_2_PACK_VIDEO_POSTER_URL
 } from '../../lib/cardNft2Packs';
 import {
   dropPath
 } from '../../lib/dropConfig';
-import {
-  mintPanelPreviewImage
-} from '../../lib/dropContent';
 import { navigate } from '../../navigation';
 import { ethereum111k } from '../products';
 import { WIP_ROUTES } from '../../routes';
@@ -97,11 +94,11 @@ export function ShopHeaderActions({
   const adminMenuLabel = (value: string) => value.replace(/^\/+/, '');
   const adminMenuSectionLabel = (value: string, expanded: boolean) => `${value} ${expanded ? '▾' : '▸'}`;
   const adminMenuIcon = (dropId?: string) => {
-    const src = !dropId
-      ? undefined
-      : isDropFamily(dropId, 'card_nft_2')
-        ? CARD_NFT_2_PACK_VIDEO_POSTER_URL
-        : mintPanelPreviewImage(dropId);
+    if (!dropId) return null;
+    const policy = dropPolicy(dropId);
+    const src = policy.mintPanel?.preview === 'pack_video'
+      ? CARD_NFT_2_PACK_VIDEO_POSTER_URL
+      : mintPanelPreview(policy).previewImageUrl;
     if (!src) return null;
     return (
       <img

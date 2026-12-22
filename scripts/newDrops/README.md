@@ -1,6 +1,6 @@
 # New drop configuration
 
-This directory holds configurations for new deployments. Existing deployments are recorded in `shared/deploymentRegistry.ts`; their original creation recipes are available in Git history.
+This directory holds configurations for new deployments. Existing deployments are recorded in [`shared/deployments.json`](../../shared/deployments.json). Their original creation recipes are available in Git history.
 
 Choose an input template from `scripts/templates/newDrops`:
 
@@ -26,6 +26,6 @@ Keep one canonical proof file per family in `src/drops/discountMerkles/`. Vite a
 
 For size variants, use exactly three contiguous ID ranges covering `1..maxSupply` and retain `itemsPerBox: 0`. For split proceeds, use distinct valid recipient addresses with positive percentages totaling 100 and a valid delivery receiver.
 
-For pooled receipts, choose a pool from `scripts/shared/receiptPoolConfig.ts` with a deployment on the target cluster. Keep `salesMode: 'stripe_receipt_only'`, Stripe enabled, `itemsPerBox: 0`, `maxPerTx: 1`, and both SOL sentinel prices at `1_000_000`. Set the Stripe amount and tax code for the new product. Symbol, royalties, collection, and tree come from the pool; do not add dedicated collection/tree fields.
+For pooled receipts, choose a pool from `scripts/shared/receiptPoolConfig.ts` with a deployment on the target cluster. Keep `salesMode: 'stripe_receipt_only'`, Stripe enabled, `itemsPerBox: 0`, `maxPerTx: 1`, and both SOL sentinel prices at `1_000_000`. Set a nonempty `displayName`, Stripe amount and tax code for the new product. The pool supplies the symbol, royalties, collection and tree. Omit dedicated collection and tree fields.
 
 After deployment, the canonical registry remains the source for runtime configuration and existing-drop operations. Retire the creation recipe from this directory when its deployment work is complete.

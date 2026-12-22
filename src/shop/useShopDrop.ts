@@ -7,10 +7,10 @@ import {
 import { isDirectDeliveryItemsPerBox } from '../../shared/shipping.ts';
 import {
   getFrontendDrop,
-  isDropFamily,
   listFrontendDrops,
   type FrontendDeploymentConfig
 } from '../config/deployment';
+import { dropPolicy } from '../config/dropsExtraContent';
 import { resolveDropContent } from '../lib/dropContent';
 import {
   dropAssetLabel,
@@ -129,7 +129,7 @@ export function useShopDrop({
   const canOpenBoxesForDropId = useCallback(
     (dropId?: string) => {
       const dropConfig = getDropConfig(dropId);
-      if (isDropFamily(dropConfig, 'little_swag_hoodies')) return false;
+      if (dropPolicy(dropConfig).box?.openable === false) return false;
       return !isDirectDeliveryItemsPerBox(dropConfig?.itemsPerBox);
     },
     [getDropConfig],

@@ -1,4 +1,4 @@
-import { isDropFamily } from '../config/deployment';
+import { dropFamilyForDrop, type DropFamily } from '../config/deployment';
 
 type DropSizeGuideRow = {
   size: string;
@@ -33,8 +33,11 @@ const DRIFELLA_SHIRT_SIZE_GUIDE: DropSizeGuide = {
   ],
 };
 
+const guides: Partial<Record<DropFamily, DropSizeGuide>> = {
+  little_swag_hoodies: LITTLE_SWAG_HOODIES_SIZE_GUIDE,
+  drifella_shirt: DRIFELLA_SHIRT_SIZE_GUIDE,
+};
+
 export function resolveDropSizeGuide(dropId: string | undefined): DropSizeGuide | null {
-  if (isDropFamily(dropId, 'little_swag_hoodies')) return LITTLE_SWAG_HOODIES_SIZE_GUIDE;
-  if (isDropFamily(dropId, 'drifella_shirt')) return DRIFELLA_SHIRT_SIZE_GUIDE;
-  return null;
+  return guides[dropFamilyForDrop(dropId)] ?? null;
 }

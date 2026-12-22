@@ -8,6 +8,7 @@ import { parsePrivateKeyInput, promptMaskedInput, promptYConfirmation } from './
 import {
   normalizeDropBase,
   normalizeAndValidateDropId,
+  DEPLOYMENT_MANIFEST_PATH,
   readDeploymentDropRegistry,
   acquireDeploymentRegistryMutationLock,
 } from './shared/deploymentRegistry.ts';
@@ -81,11 +82,7 @@ export async function resolveDeploymentConfig(args: {
     args.requestedDropId,
     'requested dropId',
   );
-  const canonicalPath = path.join(
-    args.root,
-    'shared',
-    'deploymentRegistry.ts',
-  );
+  const canonicalPath = path.join(args.root, DEPLOYMENT_MANIFEST_PATH);
   const registry = await readDeploymentDropRegistry(canonicalPath);
   if (Object.values(registry.drops).some((drop) => drop.operationsConfig?.configId === requestedDropId)) {
     throw new Error('Operations configuration B must remain unstarted; activate its logical mint drop only.');

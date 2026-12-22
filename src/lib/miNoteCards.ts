@@ -3,6 +3,10 @@ import { MI_NOTE_CARDS_DEFAULT } from './miNoteCardEffects.ts';
 
 export const MI_NOTE_CARD_COUNT = 1430;
 
+export function isMiNoteCardId(id: number | undefined): id is number {
+  return id !== undefined && Number.isSafeInteger(id) && id >= 1 && id <= MI_NOTE_CARD_COUNT;
+}
+
 export function sampleMiNoteIndex(count: number, random: () => number): number {
   const value = random();
   return Number.isFinite(value) ? Math.max(0, Math.min(count - 1, Math.floor(value * count))) : 0;

@@ -11,30 +11,13 @@ import {
   TransactionInstruction,
 } from '@solana/web3.js';
 import { parsePrivateKeyInput, promptMaskedInput, promptYConfirmation } from './shared/interactive.ts';
-import {
-  DEPLOYMENT_DROPS,
-  getDeploymentDrop,
-  type DeploymentRegistryDrop,
-} from '../shared/deploymentRegistry.ts';
-import {
-  normalizeDropId,
-  type SolanaCluster,
-} from '../shared/deploymentCore.ts';
+import { getDeploymentDrop } from '../shared/deploymentRegistry.ts';
+import { DEPLOYMENT_MANIFEST_PATH, normalizeDropId, readDeploymentDropRegistry } from './shared/deploymentRegistry.ts';
 import {
   BOX_MINTER_CONFIG_ACCOUNT_SIZE_ITEMS,
   BoxMinterConfigCodecError,
   decodeBoxMinterConfigData,
 } from '../shared/boxMinterConfigCodec.ts';
-
-type DeploymentDropConfig = Pick<
-  DeploymentRegistryDrop,
-  | 'solanaCluster'
-  | 'dropId'
-  | 'priceSol'
-  | 'discountPriceSol'
-  | 'boxMinterProgramId'
-  | 'boxMinterConfigPda'
->;
 
 const IX_SET_MINT_PRICES = createHash('sha256').update('global:set_mint_prices').digest().subarray(0, 8);
 
@@ -42,53 +25,17 @@ function usage(): string {
   return `Run:\n  npm run set-mint-prices -- <dropId>\n  npm run set-mint-prices -- <dropId> --dry-run\n`;
 }
 
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function assertSolanaCluster(value: unknown, label: string): SolanaCluster {
-  if (value === 'devnet' || value === 'testnet' || value === 'mainnet-beta') return value;
-  throw new Error(`Invalid ${label}: ${String(value)}`);
-}
-
-function requireString(value: unknown, label: string): string {
-  const parsed = typeof value === 'string' ? value.trim() : '';
-  if (parsed) return parsed;
-  throw new Error(`Missing ${label}.`);
-}
-
-function requireNumber(value: unknown, label: string): number {
-  const parsed = Number(value);
-  if (Number.isFinite(parsed)) return parsed;
-  throw new Error(`Invalid ${label}: ${String(value)}`);
-}
-
-function readDropConfig(value: unknown, label: string): DeploymentDropConfig {
-  if (!isObjectRecord(value)) throw new Error(`Missing ${label}.`);
-  return {
-    solanaCluster: assertSolanaCluster(value.solanaCluster, `${label}.solanaCluster`),
-    dropId: requireString(value.dropId, `${label}.dropId`),
-    priceSol: requireNumber(value.priceSol, `${label}.priceSol`),
-    discountPriceSol: requireNumber(value.discountPriceSol, `${label}.discountPriceSol`),
-    boxMinterProgramId: requireString(value.boxMinterProgramId, `${label}.boxMinterProgramId`),
-    ...(typeof value.boxMinterConfigPda === 'string' && value.boxMinterConfigPda.trim()
-      ? { boxMinterConfigPda: value.boxMinterConfigPda.trim() }
-      : {}),
-  };
-}
-
-function loadDropFromRegistry(dropId: string): DeploymentDropConfig {
-  const entry = getDeploymentDrop(dropId);
+async function loadDropFromRegistry(dropId: string) {
+  const { drops } = await readDeploymentDropRegistry(path.resolve(import.meta.dirname, '..', DEPLOYMENT_MANIFEST_PATH));
+  const entry = getDeploymentDrop(dropId, drops);
   if (!entry) {
-    const knownDropIds = Object.keys(DEPLOYMENT_DROPS).sort((a, b) =>
-      a.localeCompare(b),
-    );
+    const knownDropIds = Object.keys(drops).sort();
     throw new Error(
-      `Drop ${dropId} is not present in shared/deploymentRegistry.ts.\n` +
+      `Drop ${dropId} is not present in ${DEPLOYMENT_MANIFEST_PATH}.\n` +
         `Known drops: ${knownDropIds.length ? knownDropIds.join(', ') : '(none)'}`,
     );
   }
-  return readDropConfig(entry, `deployment registry.${dropId}`);
+  return entry;
 }
 
 function solToLamports(value: number, label: string): bigint {
@@ -194,19 +141,20 @@ async function main() {
     throw new Error(`Missing dropId.\n${usage()}`);
   }
 
-  const frontendDrop = loadDropFromRegistry(requestedDropId);
+  const drop = await loadDropFromRegistry(requestedDropId);
 
-  const targetPriceLamports = solToLamports(frontendDrop.priceSol, 'priceSol');
-  const targetDiscountPriceLamports = solToLamports(frontendDrop.discountPriceSol, 'discountPriceSol');
+  const targetPriceLamports = solToLamports(drop.priceSol, 'priceSol');
+  const targetDiscountPriceLamports = solToLamports(drop.discountPriceSol, 'discountPriceSol');
   validatePricePair(targetPriceLamports, targetDiscountPriceLamports);
 
-  const rpcUrl = (process.env.SOLANA_RPC_URL || '').trim() || clusterApiUrl(frontendDrop.solanaCluster);
+  const rpcUrl = (process.env.SOLANA_RPC_URL || '').trim() || clusterApiUrl(drop.solanaCluster);
   const connection = new Connection(rpcUrl, { commitment: 'confirmed' });
-  const programId = new PublicKey(frontendDrop.boxMinterProgramId);
-  const configPda = new PublicKey(requireString(frontendDrop.boxMinterConfigPda, 'boxMinterConfigPda'));
+  const programId = new PublicKey(drop.boxMinterProgramId);
+  if (!drop.boxMinterConfigPda) throw new Error('Missing boxMinterConfigPda.');
+  const configPda = new PublicKey(drop.boxMinterConfigPda);
 
   const info = await connection.getAccountInfo(configPda, { commitment: 'confirmed' });
-  if (!info) throw new Error(`Missing config PDA on ${frontendDrop.solanaCluster}: ${configPda.toBase58()}`);
+  if (!info) throw new Error(`Missing config PDA on ${drop.solanaCluster}: ${configPda.toBase58()}`);
   if (!info.owner.equals(programId)) {
     throw new Error(
       `Config PDA owner mismatch.\n` +
@@ -219,9 +167,9 @@ async function main() {
   );
 
   console.log('--- set mint prices (box_minter) ---');
-  console.log('cluster:', frontendDrop.solanaCluster);
+  console.log('cluster:', drop.solanaCluster);
   console.log('rpc    :', rpcUrl);
-  console.log('drop   :', frontendDrop.dropId);
+  console.log('drop   :', drop.dropId);
   console.log('program:', programId.toBase58());
   console.log('config :', configPda.toBase58());
   console.log('admin  :', onchainConfig.admin.toBase58());
@@ -281,7 +229,7 @@ async function main() {
 
   console.log('\nTransaction summary:');
   console.log('  instruction : set_mint_prices');
-  console.log('  cluster     :', frontendDrop.solanaCluster);
+  console.log('  cluster     :', drop.solanaCluster);
   console.log('  fee payer   :', admin.publicKey.toBase58());
   console.log('  program     :', programId.toBase58());
   console.log('  config PDA  :', configPda.toBase58());

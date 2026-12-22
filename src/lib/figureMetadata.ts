@@ -1,5 +1,7 @@
 import { raceWithSignal } from '../../shared/raceWithSignal';
 import { getFrontendDrop, normalizeDropId, resolveDropAssetUrl } from '../config/deployment';
+import { dropPolicy } from '../config/dropsExtraContent';
+import { isMiNoteCardId } from './miNoteCards';
 import { normalizeFigureDisplayImage } from './dropContent';
 
 type FigureMetadataAttributes = { trait_type: string; value: string };
@@ -176,9 +178,10 @@ function canResolveFigureMetadataImageDirectly(
   drop: NonNullable<ReturnType<typeof getFrontendDrop>>,
   figureId: number,
 ): boolean {
-  if (drop.dropFamily === 'card_nft_2') return true;
-  if (drop.dropFamily === 'mi_note_cards') return figureId <= 1430;
-  if (drop.dropFamily !== 'little_swag_boxes' && drop.dropFamily !== 'clear_cards') return false;
+  const source = dropPolicy(drop).figures?.directImage;
+  if (source === 'card_nft_2') return true;
+  if (source === 'mi_note') return isMiNoteCardId(figureId);
+  if (source !== 'supply') return false;
 
   const maxFigureId = Math.floor(Number(drop.maxSupply)) * Math.floor(Number(drop.itemsPerBox));
   return Number.isFinite(maxFigureId) && maxFigureId > 0 && figureId <= maxFigureId;

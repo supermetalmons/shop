@@ -1,8 +1,9 @@
-import { isDropFamily, normalizeDropId } from '../config/deployment';
+import { normalizeDropId } from '../config/deployment';
+import { dropPolicy } from '../config/dropsExtraContent';
 import type { InventoryItem } from '../types';
 
-const CARD_NFT_2_UNRESOLVED_LOCAL_MINT_GRACE_MS = 120_000;
-const CARD_NFT_2_LOCAL_MINT_MAX_PENDING_MS = 10 * 60 * 1000;
+const UNRESOLVED_LOCAL_MINT_GRACE_MS = 120_000;
+const LOCAL_MINT_MAX_PENDING_MS = 10 * 60 * 1000;
 
 export type LocalMintedBoxMatch =
   | {
@@ -44,12 +45,12 @@ function addToArrayMap<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   map.set(key, [value]);
 }
 
-export function isUnresolvedCardNft2Box(item: Pick<InventoryItem, 'kind' | 'dropId' | 'boxId'>): boolean {
-  return item.kind === 'box' && isDropFamily(item.dropId, 'card_nft_2') && !item.boxId;
+export function isUnresolvedMintedBox(item: Pick<InventoryItem, 'kind' | 'dropId' | 'boxId'>): boolean {
+  return item.kind === 'box' && !item.boxId && matchesMintByAsset(item);
 }
 
-export function isCardNft2LocalMintedBox(entry: LocalMintedBox): boolean {
-  return isDropFamily(entry.dropId, 'card_nft_2');
+export function matchesMintByAsset({ dropId }: Pick<LocalMintedBox, 'dropId'>): boolean {
+  return dropPolicy(dropId).box?.mintMatch === 'asset';
 }
 
 function baselineAssetIdSetForLocalMint(
@@ -70,7 +71,7 @@ function localMintedBoxCanMatchUnresolvedItem(
   baselineAssetIdSets: WeakMap<readonly string[], ReadonlySet<string>>,
 ): boolean {
   if (entry.dropId !== normalizeDropId(item.dropId)) return false;
-  if (!isCardNft2LocalMintedBox(entry)) return false;
+  if (!matchesMintByAsset(entry)) return false;
   if (entry.match.kind === 'asset') return entry.match.expectedAssetId === item.id;
   const baselineIds = baselineAssetIdSetForLocalMint(entry, baselineAssetIdSets);
   return !baselineIds || !baselineIds.has(item.id);
@@ -93,18 +94,18 @@ function findLocalMintedBoxMatchIndexForUnresolvedItem(
   return fallbackIndex;
 }
 
-export function withoutLocallyMintedUnresolvedCardNft2Boxes(
+export function withoutPendingMintDuplicates(
   items: readonly InventoryItem[],
-  pendingCardNft2Boxes: readonly LocalMintedBox[],
+  pendingBoxes: readonly LocalMintedBox[],
 ): readonly InventoryItem[] {
-  if (!pendingCardNft2Boxes.length) return items;
+  if (!pendingBoxes.length) return items;
 
   const usedPendingIndexes = new Set<number>();
   const baselineAssetIdSets = new WeakMap<readonly string[], ReadonlySet<string>>();
   return items.filter((item) => {
-    if (!isUnresolvedCardNft2Box(item)) return true;
+    if (!isUnresolvedMintedBox(item)) return true;
     const matchIndex = findLocalMintedBoxMatchIndexForUnresolvedItem(
-      pendingCardNft2Boxes,
+      pendingBoxes,
       usedPendingIndexes,
       item,
       baselineAssetIdSets,
@@ -115,13 +116,12 @@ export function withoutLocallyMintedUnresolvedCardNft2Boxes(
   });
 }
 
-function claimCardNft2MatchForLocalMint(
+function claimAssetMatchForLocalMint(
   entry: LocalMintedBox,
   currentBoxIdsByDrop: ReadonlyMap<string, ReadonlySet<string>>,
   usedBoxIdsByDrop: Map<string, Set<string>>,
   baselineAssetIdSets: WeakMap<readonly string[], ReadonlySet<string>>,
 ): string | null {
-  if (!isCardNft2LocalMintedBox(entry)) return null;
   const currentBoxIds = currentBoxIdsByDrop.get(entry.dropId);
   if (!currentBoxIds?.size) return null;
   const usedIds = usedBoxIdsByDrop.get(entry.dropId);
@@ -141,12 +141,12 @@ function claimCardNft2MatchForLocalMint(
 }
 
 export function localMintedBoxExpiresAt(entry: LocalMintedBox): number | null {
-  if (!isCardNft2LocalMintedBox(entry)) return null;
+  if (!matchesMintByAsset(entry)) return null;
   if (entry.unresolvedMatchedAt != null) {
-    return entry.unresolvedMatchedAt + CARD_NFT_2_UNRESOLVED_LOCAL_MINT_GRACE_MS;
+    return entry.unresolvedMatchedAt + UNRESOLVED_LOCAL_MINT_GRACE_MS;
   }
   if (entry.match.kind === 'count') return null;
-  return entry.createdAt + CARD_NFT_2_LOCAL_MINT_MAX_PENDING_MS;
+  return entry.createdAt + LOCAL_MINT_MAX_PENDING_MS;
 }
 
 function isPastLocalMintedBoxExpiry(entry: LocalMintedBox, now: number): boolean {
@@ -177,7 +177,7 @@ export function buildCurrentBoxIdIndexes(items: readonly InventoryItem[]): Curre
     const dropId = normalizeDropId(item.dropId);
     if (!dropId) return;
     addToSetMap(allByDrop, dropId, item.id);
-    if (isUnresolvedCardNft2Box(item)) {
+    if (isUnresolvedMintedBox(item)) {
       addToSetMap(unresolvedByDrop, dropId, item.id);
       return;
     }
@@ -227,14 +227,13 @@ export function reconcileLocalMintedBoxes(
       return;
     }
 
-    const isCardNft2LocalMint = isCardNft2LocalMintedBox(entry);
-    if (claimCardNft2MatchForLocalMint(entry, currentBoxIds.resolvedByDrop, usedResolvedBoxIdsByDrop, baselineAssetIdSets)) {
-      removeIndexes.add(index);
-      return;
-    }
+    if (matchesMintByAsset(entry)) {
+      if (claimAssetMatchForLocalMint(entry, currentBoxIds.resolvedByDrop, usedResolvedBoxIdsByDrop, baselineAssetIdSets)) {
+        removeIndexes.add(index);
+        return;
+      }
 
-    if (isCardNft2LocalMint) {
-      const unresolvedMatch = claimCardNft2MatchForLocalMint(
+      const unresolvedMatch = claimAssetMatchForLocalMint(
         entry,
         currentBoxIds.unresolvedByDrop,
         usedUnresolvedBoxIdsByDrop,
@@ -242,7 +241,7 @@ export function reconcileLocalMintedBoxes(
       );
       if (unresolvedMatch) {
         const unresolvedMatchedAt = entry.unresolvedMatchedAt ?? now;
-        if (now - unresolvedMatchedAt >= CARD_NFT_2_UNRESOLVED_LOCAL_MINT_GRACE_MS) {
+        if (now - unresolvedMatchedAt >= UNRESOLVED_LOCAL_MINT_GRACE_MS) {
           removeIndexes.add(index);
           return;
         }

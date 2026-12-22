@@ -3,7 +3,7 @@ import { DropsPanel } from '../../components/DropsPanel';
 import { MintPanel } from '../../components/MintPanel';
 import { MiNotePackShowcasePreview } from '../../components/MiNotePackShowcasePreview';
 import type { PrimaryMediaControls } from '../../components/MediaWithFallback';
-import { isDropFamily } from '../../config/deployment';
+import { dropPolicy } from '../../config/dropsExtraContent';
 import { initialMintStats } from '../../lib/mintSelection';
 import type { purchaseDisplay } from '../purchase/media';
 import type { MintStats } from '../../types';
@@ -52,7 +52,7 @@ export function ShopPurchaseSection(props: ShopPurchaseSectionProps) {
     routeStripePaymentVisible, routeStripePaymentUnitAmountCents,
   } = props;
   const controls = 'pending' in props ? undefined : props;
-  const showMiNotePackShowcase = controls && (upcomingDropRoute?.dropFamily === 'mi_note_cards' || isDropFamily(routeDrop || undefined, 'mi_note_cards'));
+  const showMiNotePackShowcase = controls && dropPolicy(routeDrop ?? upcomingDropRoute).mintPanel?.preview === 'mi_note_showcase';
   return (!routeDrop && upcomingDropRoute ? (
     <MintPanel
       mode="announcement"

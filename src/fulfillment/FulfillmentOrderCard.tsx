@@ -6,7 +6,8 @@ import {
   resolveFulfillmentTrackingHref,
   shouldDisplayFulfillmentTrackingCode,
 } from '../../shared/fulfillmentTracking';
-import { isDropFamily, type FrontendDeploymentConfig } from '../config/deployment';
+import type { FrontendDeploymentConfig } from '../config/deployment';
+import { dropPolicy } from '../config/dropsExtraContent';
 import { CARD_NFT_2_PACK_IMAGES } from '../lib/cardNft2Packs';
 import { normalizeBoxDisplayImage, resolveBoxMediaIdForDrop, resolveDropContent } from '../lib/dropContent';
 import { dropAssetLabel } from '../../shared/dropLabels.ts';
@@ -151,7 +152,7 @@ function FulfillmentPackSecretImage(args: {
   boxId: number;
 }) {
   const { dropId, boxId } = args;
-  const cardNft2PackMediaId = isDropFamily(dropId, 'card_nft_2') ? resolveBoxMediaIdForDrop(dropId, boxId) : null;
+  const cardNft2PackMediaId = dropPolicy(dropId).box?.fulfillmentPreview === 'style' ? resolveBoxMediaIdForDrop(dropId, boxId) : null;
   const imageSrc =
     (cardNft2PackMediaId ? CARD_NFT_2_PACK_IMAGES[cardNft2PackMediaId - 1]?.src : undefined) ||
     normalizeBoxDisplayImage({ dropId, boxId });
@@ -206,8 +207,7 @@ export function FulfillmentOrderCard({
   const orderDropContent = orderDrop ? resolveDropContent(orderDrop) : null;
   const orderFigureMediaBase = orderDropContent?.figures.fulfillmentMediaBaseUrl;
   const orderIsDirectDeliveryDrop = isDirectDeliveryItemsPerBox(orderDrop?.itemsPerBox);
-  const orderIsMiNoteCards = orderDrop ? isDropFamily(orderDrop, 'mi_note_cards') : false;
-  const orderShowsFulfillmentPackPreview = orderDrop ? isDropFamily(orderDrop, 'card_nft_2') || orderIsMiNoteCards : false;
+  const packPreview = dropPolicy(orderDrop).box?.fulfillmentPreview;
   const cardClaims = order.cardClaims;
   const looseDudes = fulfillmentLooseFigureIdsExcludingCardClaims(order);
   const canEditOrderAddress = canEditFulfillmentOrderAddress(order, {
@@ -354,7 +354,7 @@ export function FulfillmentOrderCard({
               {order.boxes.map((box, boxIndex) => {
                 const secretCode = fulfillmentBoxSecretCode(box);
                 const hideSecretCodeDownload = isUsedReceiptClaimStatus(box.receiptClaimStatus);
-                const packSecretImage = orderShowsFulfillmentPackPreview ? (
+                const packSecretImage = packPreview ? (
                   <FulfillmentPackSecretImage
                     dropId={orderDrop.dropId}
                     boxId={box.boxId}
@@ -381,7 +381,7 @@ export function FulfillmentOrderCard({
                             }
                           />
                         </span>
-                      ) : orderIsMiNoteCards ? (
+                      ) : packPreview === 'always' ? (
                         <span className="fulfillment-pack-secret">
                           {packSecretImage}
                           {fulfillmentBoxContentsLabel(orderDrop, box.boxId, '')}

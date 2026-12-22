@@ -1,5 +1,5 @@
 import {
-  isDropFamily,
+  dropFamilyForDrop,
   listFrontendDrops,
   type DropFamily,
   type FrontendDropConfig,
@@ -16,6 +16,8 @@ import {
   DRIFELLA_SHIRT_CLEAN_IMAGE_URL,
   HOODIE_CLEAN_IMAGE_ASPECT_RATIO,
   LITTLE_SWAG_HOODIE_CLEAN_IMAGE_URL,
+  MI_NOTE_CARDS_PACK_PREVIEW_ASPECT_RATIO,
+  MI_NOTE_CARDS_PACK_PREVIEW_IMAGE_URL,
 } from '../config/dropMediaDefaults';
 
 export function dropPath(dropId: string): string {
@@ -67,8 +69,8 @@ const UPCOMING_DROP_ROUTES: readonly UpcomingDropRouteConfig[] = [
     dropFamily: 'mi_note_cards',
     solanaCluster: 'mainnet-beta',
     title: 'Mi Note Cards',
-    previewImageUrl: 'https://cdn.lil.org/nft/mi_note_cards/packs/clean/1.webp',
-    previewAspectRatio: 1050 / 1400,
+    previewImageUrl: MI_NOTE_CARDS_PACK_PREVIEW_IMAGE_URL,
+    previewAspectRatio: MI_NOTE_CARDS_PACK_PREVIEW_ASPECT_RATIO,
     boxNamePrefix: 'pack',
   },
   {
@@ -76,8 +78,8 @@ const UPCOMING_DROP_ROUTES: readonly UpcomingDropRouteConfig[] = [
     dropFamily: 'mi_note_cards',
     solanaCluster: 'devnet',
     title: 'Mi Note Cards',
-    previewImageUrl: 'https://cdn.lil.org/nft/mi_note_cards/packs/clean/1.webp',
-    previewAspectRatio: 1050 / 1400,
+    previewImageUrl: MI_NOTE_CARDS_PACK_PREVIEW_IMAGE_URL,
+    previewAspectRatio: MI_NOTE_CARDS_PACK_PREVIEW_ASPECT_RATIO,
     boxNamePrefix: 'pack',
   },
   {
@@ -155,5 +157,5 @@ export function resolveFrontendDropByPath(
   if (exact) return exact;
   const route = resolveUpcomingDropRouteByPath(path);
   if (!route?.solanaCluster) return null;
-  return drops.find(drop => drop.solanaCluster === route.solanaCluster && isDropFamily(drop, route.dropFamily)) ?? null;
+  return drops.find(drop => drop.solanaCluster === route.solanaCluster && dropFamilyForDrop(drop) === route.dropFamily) ?? null;
 }

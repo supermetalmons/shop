@@ -1,7 +1,6 @@
 import { useCallback, useEffect } from 'react';
 import { isDmxStripeDropId } from '../../../shared/ethereum/dmxStripe';
 import { DMX_CARD_ASPECT_RATIO } from '../../../shared/fulfillmentProducts';
-import { isDropFamily } from '../../config/deployment';
 import { usesClearCard3dRevealFlow } from '../../config/dropsExtraContent';
 import { normalizeBoxDisplayImage } from '../../lib/dropContent';
 import { fetchMiNotePackId } from '../../lib/miNotePackIdentity';
@@ -43,7 +42,7 @@ export function useShopReveal(options: ShopRevealOptions) {
   const assets = useRevealAssets(options);
   const {
     revealFrameCountForDropId, revealRendererForDropId, boxAspectRatioForDropId,
-    resolveInteractiveCardPackMediaIdForBox,
+    resolveInteractiveCardPackMediaIdForBox, usesMiNotePack3dRevealForDropId,
     preloadRevealAssetsForPackMedia, prepareRevealResult,
     playClickSoundForDropId, playRevealSoundForDropId, playCardMotionSoundForDropId,
   } = assets;
@@ -58,7 +57,7 @@ export function useShopReveal(options: ShopRevealOptions) {
   useEffect(() => {
     if (!revealOverlay || revealOverlayClosing || options.suspended || revealOverlay.packMediaId ||
       (revealOverlay.viewerMode && revealOverlay.viewerMode !== 'mi-note-pack') ||
-      !isDropFamily(revealOverlay.dropId, 'mi_note_cards')) return;
+      !usesMiNotePack3dRevealForDropId(revealOverlay.dropId)) return;
     const { id, dropId } = revealOverlay;
     let cancelled = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -80,7 +79,7 @@ export function useShopReveal(options: ShopRevealOptions) {
     void resolveIdentity();
     return () => { cancelled = true; clearTimeout(retry); };
   }, [inventory, revealOverlay, revealOverlayClosing, options.suspended, getDropConnection, requireKnownDropConfig,
-    resolveInteractiveCardPackMediaIdForBox, resolvePackIdentity]);
+    resolveInteractiveCardPackMediaIdForBox, resolvePackIdentity, usesMiNotePack3dRevealForDropId]);
 
   const findInventoryElement = (id: string) => {
     if (typeof document === 'undefined') return null;
@@ -433,12 +432,12 @@ export function useShopReveal(options: ShopRevealOptions) {
         sourceElement,
       });
     }
-    if (item.kind === 'box' && isDropFamily(item.dropId, 'mi_note_cards')) {
+    if (item.kind === 'box' && usesMiNotePack3dRevealForDropId(item.dropId)) {
       openMiNotePackViewer(item, originRect, sourceElement);
       return;
     }
     openItemViewer(item, { source: 'inventory', originRect, sourceElement });
-  }, [findInventoryElement, openImageViewer, openItemViewer, openMiNotePackViewer]);
+  }, [findInventoryElement, openImageViewer, openItemViewer, openMiNotePackViewer, usesMiNotePack3dRevealForDropId]);
 
   const handlePonchoOverlayRequestReveal = () => {
     const overlay = getCurrentOverlay();

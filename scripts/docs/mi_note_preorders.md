@@ -3,7 +3,7 @@
 Mainnet `/mi_note_cards` minting and unpacking are live. The mainnet drop has
 627 two-card packs at 0.5 SOL; devnet has 704 two-card packs at 0.25 SOL. Stripe
 is disabled for both. The separate `/wip` routes remain available. The canonical
-configuration is `shared/deploymentRegistry.ts`.
+configuration is [`shared/deployments.json`](../../shared/deployments.json).
 
 Preorder checkout is closed on both networks. Completed preorder conversions
 retain their original card IDs, asset addresses, ownership, and permanent public

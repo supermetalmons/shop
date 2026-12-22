@@ -1,6 +1,6 @@
 import { PublicKey } from '@solana/web3.js';
 import { revealDudes, revealDudesSubmissionUnknownDetails } from '../../api/commerce';
-import { isDropFamily } from '../../config/deployment';
+import { dropPolicy, usesClearCard3dRevealFlow, usesMiNotePack3dRevealFlow } from '../../config/dropsExtraContent';
 import { buildStartOpenBoxTxWithPending, fetchBoxMinterConfig } from '../../lib/boxMinter';
 import { reconcileSubmittedTransaction, recoverAlreadyProcessedAccounts } from '../../lib/solana';
 import { prepareTransaction } from '../../lib/solanaTransaction';
@@ -22,7 +22,8 @@ export async function submitBoxOpening(
   const connection = options.getDropConnection(drop.dropId);
   const config = await fetchBoxMinterConfig(connection, drop, 'operations');
   assertCurrent();
-  const early = isDropFamily(drop, 'clear_cards') || isDropFamily(drop, 'mi_note_cards');
+  const renderer = dropPolicy(drop).reveal?.renderer;
+  const early = usesClearCard3dRevealFlow(renderer) || usesMiNotePack3dRevealFlow(renderer);
   const sendOnce = async () => {
     assertCurrent();
     const { tx, pendingPda } = await prepareTransaction(() => buildStartOpenBoxTxWithPending(

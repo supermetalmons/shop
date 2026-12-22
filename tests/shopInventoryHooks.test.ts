@@ -591,6 +591,30 @@ test('pending pack metadata replaces a saved placeholder and uses the authoritat
   assert.equal(loadPendingReveals('wallet-a')[0].boxId, '704');
 });
 
+test('family ordering keeps Mi Note packs and cards first and moves Little Swag to the end of each group', () => {
+  const inventory: InventoryItem[] = [
+    box('swag-box', 'little_swag_boxes'),
+    box('other-box'),
+    { ...box('swag-figure', 'little_swag_boxes'), kind: 'dude' },
+    { ...box('mi-card', 'mi_note_cards'), kind: 'dude' },
+    box('mi-pack', 'mi_note_cards_devnet'),
+    { ...box('other-card'), kind: 'dude' },
+    { ...box('mi-preorder', 'mi_note_cards'), kind: 'preorder' },
+    { ...box('swag-receipt', 'little_swag_boxes'), kind: 'certificate' },
+    { ...box('other-receipt'), kind: 'certificate' },
+    { ...box('mi-receipt', 'mi_note_cards'), kind: 'certificate' },
+  ];
+  const options = sourceOptions({ inventory, pendingOpenBoxes: [
+    { dropId: 'little_swag_boxes', boxAssetId: 'pending-swag', pendingPda: 'a', dudeAssetIds: [] },
+    { dropId: 'card_nft_2', boxAssetId: 'pending-other', pendingPda: 'b', dudeAssetIds: [] },
+  ] });
+  const { result } = renderHook(useInventoryHarness, { initialProps: { options } });
+  assert.deepEqual(result.current.view.inventoryItems.map(item => item.id), [
+    'mi-pack', 'mi-card', 'pending-other', 'pending-swag', 'other-box', 'swag-box', 'other-card', 'swag-figure', 'mi-preorder',
+  ]);
+  assert.deepEqual(result.current.view.receiptItems.map(item => item.id), ['mi-receipt', 'other-receipt', 'swag-receipt']);
+});
+
 test('selection excludes pending delivery/reveal items, follows drop rules and prunes vanished assets', () => {
   const items: InventoryItem[] = [
     box('other-pack-1', 'card_nft_2', '1'), box('other-pack-2', 'card_nft_2', '2'),

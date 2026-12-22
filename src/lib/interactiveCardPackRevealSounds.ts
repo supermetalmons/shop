@@ -1,4 +1,4 @@
-import { isDropFamily } from '../config/deployment.ts';
+import { dropPolicy, usesClearCard3dRevealFlow } from '../config/dropsExtraContent.ts';
 import {
   CARD_NFT_2_CDN_BASE_URL,
   CLEAR_CARDS_BREAK_SOUND_URL,
@@ -34,13 +34,14 @@ export type InteractiveCardPackRevealSoundUrls = {
 };
 
 export function interactiveCardPackRevealSoundUrlsForDropId(dropId?: string): InteractiveCardPackRevealSoundUrls {
-  if (isDropFamily(dropId, 'clear_cards')) {
+  const reveal = dropPolicy(dropId).reveal;
+  if (usesClearCard3dRevealFlow(reveal?.renderer)) {
     return {
       click: CLEAR_CARDS_HIT_SOUND_URLS,
       reveal: CLEAR_CARDS_BREAK_SOUND_URL,
     };
   }
-  if (isDropFamily(dropId, 'card_nft_2')) {
+  if (reveal?.cards === 'stack') {
     return {
       click: CARD_NFT_2_BOX_SOUND_CLICK_URLS,
       reveal: CARD_NFT_2_BOX_SOUND_REVEAL_URL,

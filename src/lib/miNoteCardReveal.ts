@@ -1,4 +1,4 @@
-import { MI_NOTE_CARD_COUNT, sampleMiNoteCardId, sampleMiNoteIndex } from './miNoteCards.ts';
+import { isMiNoteCardId, MI_NOTE_CARD_COUNT, sampleMiNoteCardId, sampleMiNoteIndex } from './miNoteCards.ts';
 
 export const MI_NOTE_OPEN_TAPS = 4;
 export const MI_NOTE_INVENTORY_OPEN_TAPS = 3;
@@ -70,7 +70,7 @@ export function reduceMiNoteInventoryReveal(state: MiNoteRevealState, event: MiN
 
 export function miNoteRevealCardIds(ids: readonly number[] | undefined): readonly [number, number] | undefined {
   if (ids?.length !== 2 || ids[0] === ids[1]) return undefined;
-  if (ids.some(id => !Number.isSafeInteger(id) || id < 1 || id > MI_NOTE_CARD_COUNT)) return undefined;
+  if (!ids.every(isMiNoteCardId)) return undefined;
   return [ids[0], ids[1]];
 }
 

@@ -10,6 +10,8 @@ import {
 } from '../../shared/boxMinterProtocol.ts';
 import {
   canonicalizeDropAssetUrl,
+  defaultSecondaryMarketHref,
+  DROP_FAMILIES,
   metadataBasesForDrop,
   normalizeDiscountMintsPerWallet,
   normalizeDropBase,
@@ -95,13 +97,6 @@ function asSolanaCluster(value: unknown): SolanaCluster {
   return String(value || '').trim() as SolanaCluster;
 }
 
-export function defaultSecondaryMarketHref(dropId: string): string | undefined {
-  const normalizedDropId = normalizeDropId(dropId);
-  return normalizedDropId
-    ? `https://www.tensor.trade/trade/${normalizedDropId}`
-    : undefined;
-}
-
 export function defaultFrontendFigureMediaForDropFamily(
   dropFamily: DropFamily,
 ): FigureMediaConfigSerialized | undefined {
@@ -119,27 +114,9 @@ export function requireDropFamily(
   label: string,
 ): DropFamily {
   const normalized = String(value ?? '').trim().toLowerCase();
-  if (
-    normalized === 'default' ||
-    normalized === '111k' ||
-    normalized === 'divination_machina_x' ||
-    normalized === 'little_swag_boxes' ||
-    normalized === 'little_swag_hoodies' ||
-    normalized === 'poncho_drifella' ||
-    normalized === 'doge_day_2026' ||
-    normalized === 'drifella_binder' ||
-    normalized === 'card_nft_binder' ||
-    normalized === 'drifella_shirt' ||
-    normalized === 'card_nft_2' ||
-    normalized === 'clear_cards' ||
-    normalized === 'mi_note_cards' ||
-    normalized === 'tbd'
-  ) {
-    return normalized;
-  }
-  throw new Error(
-    `Invalid ${label}: ${value} (expected default, 111k, divination_machina_x, little_swag_boxes, little_swag_hoodies, poncho_drifella, doge_day_2026, drifella_binder, card_nft_binder, drifella_shirt, card_nft_2, clear_cards, mi_note_cards, or tbd)`,
-  );
+  const family = DROP_FAMILIES.find(entry => entry === normalized);
+  if (!family) throw new Error(`Invalid ${label}: ${value} (expected ${DROP_FAMILIES.join(', ')})`);
+  return family;
 }
 
 export function normalizeAndValidateMetadataBaseInput(base: string): string {
@@ -960,14 +937,18 @@ export function normalizeBoxMinterConfigTombstone(args: {
     return value as string;
   };
 
-  let dropId: string;
+  const dropId = requireTrimmedString('dropId');
+  if (dropId !== args.registryKey) {
+    invalid('registry key must equal dropId');
+  }
+  let normalizedDropId: string;
   try {
-    dropId = normalizeAndValidateDropId(requireTrimmedString('dropId'));
+    normalizedDropId = normalizeAndValidateDropId(dropId);
   } catch (error) {
     invalid(error instanceof Error ? error.message : String(error));
   }
-  if (dropId !== args.registryKey) {
-    invalid('registry key must equal dropId');
+  if (normalizedDropId !== dropId) {
+    invalid('dropId must be normalized');
   }
   const solanaClusterValue = requireTrimmedString('solanaCluster');
   if (

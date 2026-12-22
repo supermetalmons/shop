@@ -1,5 +1,5 @@
-import { isDropFamily, type FrontendDeploymentConfig } from '../config/deployment';
-import type { DropFigureFulfillmentPreviewMode } from '../config/dropsExtraContent';
+import type { FrontendDeploymentConfig } from '../config/deployment';
+import { dropPolicy, type DropFigureFulfillmentPreviewMode } from '../config/dropsExtraContent';
 import type {
   FulfillmentOrder,
   FulfillmentOrderAddress,
@@ -187,7 +187,7 @@ function boxExportItem(args: {
   const isDirectDelivery = isDirectDeliveryItemsPerBox(args.drop?.itemsPerBox);
   const boxId = normalizePositiveInteger(args.box.boxId);
   const style =
-    boxId && isDropFamily(args.drop?.dropId || args.dropId, 'card_nft_2')
+    boxId && dropPolicy(args.drop?.dropId || args.dropId).box?.fulfillmentPreview === 'style'
       ? cardNft2PackStyleName(resolveBoxMediaIdForDrop(args.dropId, boxId))
       : undefined;
   const variant = isDirectDelivery && boxId ? resolveFulfillmentDirectDeliveryBoxLabel(args.drop, boxId).sizeLabel : undefined;

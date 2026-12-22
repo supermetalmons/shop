@@ -27,9 +27,10 @@ import {
   bubblegumTreeConfigPda, buildCreateBubblegumTreeConfigV2Ix, decodeReceiptTreeState, getConcurrentMerkleTreeAccountSize,
 } from './shared/receiptTree.ts';
 import { registerDeploymentCleanup } from './shared/deploymentCleanup.ts';
+import { validateBoxMinterInitInputs } from './shared/deploymentInputValidation.ts';
 import {
-  acquireDeploymentRegistryMutationLock, normalizeAndValidateDropId, normalizeDeploymentDropForRegistry, readDeploymentDropRegistry,
-  renderDeploymentRegistryFileFromSource, writeDeploymentRegistryFile, type DeploymentDropConfigSerialized,
+  acquireDeploymentRegistryMutationLock, DEPLOYMENT_MANIFEST_PATH, normalizeAndValidateDropId, normalizeDeploymentDropForRegistry,
+  readDeploymentDropRegistry, renderDeploymentRegistryFile, writeDeploymentRegistryFile, type DeploymentDropConfigSerialized,
 } from './shared/deploymentRegistry.ts';
 import { loadNewDropConfigById } from './shared/newDropLoader.ts';
 import { prepareOperationPath, resolveOperationPath } from './shared/operationLocations.ts';
@@ -219,6 +220,7 @@ type DeploymentContext = {
   plan: TwoConfigDeploymentPlan;
   collectionConfig: PreparedPreorderCollectionConfig;
   discountRoot: Buffer;
+  prices: ReturnType<typeof validateBoxMinterInitInputs>;
 };
 
 function initializeArguments(context: DeploymentContext, step: 'mint-config' | 'operations-config') {
@@ -228,8 +230,7 @@ function initializeArguments(context: DeploymentContext, step: 'mint-config' | '
   return {
     programId: new PublicKey(plan.programId), admin: new PublicKey(plan.authority),
     treasury: new PublicKey(drop.paymentRouting!.deliveryPaymentReceiver), coreCollection: new PublicKey(plan.collection),
-    priceLamports: BigInt(Math.round(drop.priceSol * 1_000_000_000)),
-    discountPriceLamports: BigInt(Math.round(drop.discountPriceSol * 1_000_000_000)),
+    ...context.prices,
     discountMintsPerWallet: drop.discountMintsPerWallet, discountMerkleRoot: discountRoot,
     maxSupply: role.maxSupply, itemsPerBox: role.itemsPerBox, maxPerTx: drop.maxPerTx,
     namePrefix: drop.namePrefix, figureNamePrefix: drop.figureNamePrefix, symbol: drop.symbol!, metadataBase: drop.metadataBase,
@@ -480,9 +481,11 @@ export async function runTwoConfigDropDeployment(args: TwoConfigDeploymentArgs &
     throw new Error('Mainnet writes require both --write and --allow-mainnet. No transaction was signed or sent.');
   }
   const discount = buildDiscountMerkleData(resolveDeploymentDiscountAddresses({ root, config: config.onchain }));
-  const registryPath = path.join(root, 'shared/deploymentRegistry.ts');
+  const registryPath = path.join(root, DEPLOYMENT_MANIFEST_PATH);
   let registry = await deps.readRegistry(registryPath);
   const plan = await createTwoConfigDeploymentPlan({ config, manifest, source: registry.drops[config.deploy.reuseProgramIdFromDropId || ''] });
+  if (!config.onchain.symbol) throw new Error('Missing box minter symbol.');
+  const prices = validateBoxMinterInitInputs({ ...config.onchain, symbol: config.onchain.symbol });
   const { config: collectionConfig } = await deps.loadCollectionConfig({ root, collectionId: manifest.sourcePreorder.preorderId });
   if (collectionConfig.authority !== plan.authority || collectionConfig.solanaCluster !== plan.cluster) throw new Error('Preorder collection recipe has a different authority or cluster.');
   const savedCollection = JSON.parse(readFileSync(path.join(root, 'scripts/preorderCollectionDeployments', plan.cluster, `${collectionConfig.collectionId}.json`), 'utf8'));
@@ -495,7 +498,7 @@ export async function runTwoConfigDropDeployment(args: TwoConfigDeploymentArgs &
   const gate = await deps.verifyGate({ cluster: plan.cluster, rpcUrl });
   if (gate.target.programs.find(program => program.name === 'box_minter')?.programId !== plan.programId) throw new Error('Source program differs from the locally tested shared program.');
   const discountDataset = await validateDiscountMerkleDatasetForDeploy({ root, dropId: plan.dropId, dropFamily: 'mi_note_cards', merkleRoot: discount.root, proofs: discount.proofs });
-  const context: DeploymentContext = { config, plan, collectionConfig, discountRoot: discount.root };
+  const context: DeploymentContext = { config, plan, collectionConfig, discountRoot: discount.root, prices };
   const relativeJournal = `two-config-deployments/${plan.cluster}/${plan.dropId}.json`;
   const journalPath = resolveOperationPath(root, relativeJournal);
   const recordPath = path.join(root, 'releases', plan.dropId.replaceAll('_', '-'), 'deployment.json');
@@ -525,8 +528,7 @@ export async function runTwoConfigDropDeployment(args: TwoConfigDeploymentArgs &
   const validationRow = buildDeploymentRow(context, manifest, journal.lookupTable?.address || '');
   const registered = registry.drops[plan.dropId];
   if (registered && !isDeepStrictEqual(registered, validationRow)) throw new Error('An existing logical registry row conflicts with the deployment journal and recipe.');
-  renderDeploymentRegistryFileFromSource({ filePath: registryPath, existingContent: registry.sourceContent,
-    drops: { ...registry.drops, [plan.dropId]: validationRow }, tombstones: registry.tombstones });
+  renderDeploymentRegistryFile({ ...registry, drops: { ...registry.drops, [plan.dropId]: validationRow } });
   deps.log(JSON.stringify({ mode: args.write ? 'write' : 'read-only', ...plan, states,
     rpcHost: scriptSolanaRpcHost(rpcUrl),
     priceSol: config.onchain.priceSol, paymentRouting: config.onchain.paymentRouting,
@@ -673,8 +675,7 @@ export async function runTwoConfigDropDeployment(args: TwoConfigDeploymentArgs &
     }
     registry = await deps.readRegistry(registryPath);
     if (registry.drops[plan.dropId] && !isDeepStrictEqual(registry.drops[plan.dropId], row)) throw new Error('An existing registry row conflicts with the finalized deployment.');
-    const nextContent = renderDeploymentRegistryFileFromSource({ filePath: registryPath, existingContent: registry.sourceContent,
-      drops: { ...registry.drops, [plan.dropId]: row }, tombstones: registry.tombstones });
+    const nextContent = renderDeploymentRegistryFile({ ...registry, drops: { ...registry.drops, [plan.dropId]: row } });
     await finalizeDiscountMerkleAndDeploymentRegistry({
       root: discount.root, proofs: discount.proofs, filePath: discountDataset.filePath,
       commitRegistryChanges: async () => writeDeploymentRegistryFile({ filePath: registryPath, expectedContent: registry.sourceContent, nextContent }),

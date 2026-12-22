@@ -3,9 +3,10 @@ import {
   CARD_NFT_2_PACK_BASE_URL,
   PONCHO_DRIFELLA_PACK_BASE_URL,
 } from '../config/dropMediaDefaults.ts';
-import { isDropFamily, normalizeDropId, type FrontendDropConfig } from '../config/deployment.ts';
+import { dropPolicy } from '../config/dropsExtraContent.ts';
+import { normalizeDropId, type FrontendDropConfig } from '../config/deployment.ts';
 import { cardNft2AssetUrl, isCardNft2CommonCardId, normalizeCardNft2CardId } from '../../shared/cardNft2Assets.ts';
-import { createMiNoteCard, MI_NOTE_CARD_COUNT } from './miNoteCards.ts';
+import { createMiNoteCard, isMiNoteCardId } from './miNoteCards.ts';
 
 const INTERACTIVE_CARD_PACK_PUNCH_VARIANT_COUNT = 3;
 const INTERACTIVE_CARD_PACK_PUNCH_FRAME_COUNT = 3;
@@ -152,7 +153,7 @@ export function getInteractiveCardPackRevealSequenceForDropId(
   dropId?: string,
   packMediaId?: number,
 ): InteractiveCardPackRevealSequence {
-  if (isDropFamily(dropId, 'card_nft_2')) {
+  if (dropPolicy(dropId).reveal?.packFrames === 'by_media_id') {
     const normalizedPackMediaId = normalizeInteractiveCardPackMediaId(packMediaId) ?? 1;
     const cacheKey = `${normalizeDropId(dropId || 'card_nft_2')}:${normalizedPackMediaId}`;
     let sequence = cardNft2RevealSequenceByDropAndPackMediaId.get(cacheKey);
@@ -184,7 +185,7 @@ export function selectInteractiveCardPackRevealCardIdForDrop(
   revealedIds: readonly number[] | undefined,
   random: () => number = Math.random,
 ): number | undefined {
-  if (usesInteractiveCardPackStackReveal(dropOrId)) return undefined;
+  if (dropPolicy(dropOrId).reveal?.cards === 'stack') return undefined;
   return selectInteractiveCardPackRevealCardId(revealedIds, random);
 }
 
@@ -195,7 +196,7 @@ export function getInteractiveCardPackRevealFigureIds(
 ): number[] {
   const normalizedIds = normalizeInteractiveCardPackRevealIds(revealedIds);
   if (!normalizedIds.length) return [];
-  if (usesInteractiveCardPackStackReveal(dropOrId)) return normalizedIds;
+  if (dropPolicy(dropOrId).reveal?.cards === 'stack') return normalizedIds;
   const normalizedSelectedCardId = normalizePositiveInteger(selectedCardId);
   const revealCardId = normalizedSelectedCardId ?? (normalizedIds.length === 1 ? normalizedIds[0] : undefined);
   return revealCardId ? [revealCardId] : [];
@@ -250,12 +251,9 @@ export function getInteractiveCardPackCardByFigureId(
   dropId: string | undefined,
   figureId: number,
 ): DrifCardConfig | undefined {
-  if (isDropFamily(dropId, 'mi_note_cards')) {
-    return Number.isSafeInteger(figureId) && figureId >= 1 && figureId <= MI_NOTE_CARD_COUNT
-      ? createMiNoteCard(figureId)
-      : undefined;
-  }
-  if (isDropFamily(dropId, 'card_nft_2')) {
+  const source = dropPolicy(dropId).figures?.directImage;
+  if (source === 'mi_note') return isMiNoteCardId(figureId) ? createMiNoteCard(figureId) : undefined;
+  if (source === 'card_nft_2') {
     return getCardNft2CardByFigureId(figureId);
   }
   return getDrifCardByFigureId(figureId);
@@ -271,8 +269,4 @@ export function getInteractiveCardPackCardsByFigureIds(
     if (card) cards.push(card);
   });
   return cards;
-}
-
-function usesInteractiveCardPackStackReveal(dropOrId?: FrontendDropConfig | string) {
-  return isDropFamily(dropOrId, 'card_nft_2');
 }

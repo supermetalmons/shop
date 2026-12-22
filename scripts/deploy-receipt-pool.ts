@@ -32,9 +32,9 @@ import {
 } from '../shared/deploymentRegistry.ts';
 import {
   acquireDeploymentRegistryMutationLock,
-  assertReceiptPoolDropRelations,
+  DEPLOYMENT_MANIFEST_PATH,
   readDeploymentDropRegistry,
-  renderReceiptPoolDeploymentsFileFromSource,
+  renderDeploymentRegistryFile,
   writeDeploymentRegistryFile,
 } from './shared/deploymentRegistry.ts';
 import {
@@ -209,11 +209,7 @@ async function commitPoolDeployment(args: {
   root: string;
   deployment: ReceiptPoolDeployment;
 }): Promise<void> {
-  const registryPath = path.join(
-    args.root,
-    'shared',
-    'deploymentRegistry.ts',
-  );
+  const registryPath = path.join(args.root, DEPLOYMENT_MANIFEST_PATH);
   const release = acquireDeploymentRegistryMutationLock({
     root: args.root,
     operation: `deploy receipt pool ${args.deployment.receiptPoolId}`,
@@ -235,15 +231,7 @@ async function commitPoolDeployment(args: {
       ...registry.receiptPools,
       [key]: args.deployment,
     };
-    assertReceiptPoolDropRelations({
-      drops: registry.drops,
-      receiptPools: nextReceiptPools,
-    });
-    const nextContent = renderReceiptPoolDeploymentsFileFromSource({
-      filePath: registryPath,
-      existingContent: registry.sourceContent,
-      receiptPools: nextReceiptPools,
-    });
+    const nextContent = renderDeploymentRegistryFile({ ...registry, receiptPools: nextReceiptPools });
     writeDeploymentRegistryFile({
       filePath: registryPath,
       expectedContent: registry.sourceContent,
@@ -315,8 +303,8 @@ export async function runReceiptPoolDeployment(
   const release = acquireDeploymentLock(path.join(primary, relative + '.lock'), 'receipt pool deployment');
   try {
     const key = receiptPoolDeploymentKey(solanaCluster, spec.receiptPoolId);
-    const registryFile = path.join('shared', 'deploymentRegistry.ts');
-    const registry = await readDeploymentDropRegistry(path.join(primary, registryFile));
+    const registryFiles = [DEPLOYMENT_MANIFEST_PATH, 'shared/deploymentRegistry.ts'];
+    const registry = await readDeploymentDropRegistry(path.join(primary, DEPLOYMENT_MANIFEST_PATH));
     const existing = registry.receiptPools[key];
     const completion = completionPath(primary, solanaCluster, spec.receiptPoolId);
     if (existsSync(completion) && (!existing || !isDeepStrictEqual(JSON.parse(readFileSync(completion, 'utf8')), completionRecord(existing)))) {
@@ -335,9 +323,11 @@ export async function runReceiptPoolDeployment(
           throw new Error(`Linked checkout contains receipt pool recovery state. Reconcile it before deploying: ${pathname}`);
         }
       }
-      const otherRegistry = path.join(worktree, registryFile);
       if (available) indexRoots.push(worktree);
-      if (!existing && lstatSync(otherRegistry, { throwIfNoEntry: false })) {
+      if (existing) continue;
+      for (const registryFile of registryFiles) {
+        const otherRegistry = path.join(worktree, registryFile);
+        if (!lstatSync(otherRegistry, { throwIfNoEntry: false })) continue;
         const source = readFileSync(otherRegistry, 'utf8');
         if (source.includes(`'${key}'`) || source.includes(JSON.stringify(key))) {
           throw new Error(`Linked checkout registry references ${key}. Reconcile its deployment in the primary checkout: ${otherRegistry}`);
@@ -347,12 +337,12 @@ export async function runReceiptPoolDeployment(
     if (!existing) {
       const search = `-G["']${key}["']`;
       for (const worktree of indexRoots) {
-        if (runCheckoutGit(worktree, ['diff', '--cached', '--name-only', '--no-ext-diff', '--no-textconv', search, '--', registryFile]).trim()) {
+        if (runCheckoutGit(worktree, ['diff', '--cached', '--name-only', '--no-ext-diff', '--no-textconv', search, '--', ...registryFiles]).trim()) {
           throw new Error(`Git index references ${key}. Reconcile the receipt pool registry in ${worktree} before deploying.`);
         }
       }
       const revision = runCheckoutGit(primary, ['log', '--all', '--reflog', '--full-history', '-m', '--root', '--no-renames',
-        '--no-ext-diff', '--no-textconv', '--format=%H', '-n1', search, '--', registryFile]).trim();
+        '--no-ext-diff', '--no-textconv', '--format=%H', '-n1', search, '--', ...registryFiles]).trim();
       if (revision) throw new Error(`Git history references ${key} at ${revision}. Reconcile its deployment in the primary registry.`);
     }
     await deployReceiptPool(primary, spec, solanaCluster, journalPath, existing);

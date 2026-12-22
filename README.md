@@ -16,8 +16,8 @@ collection has its own wallet session, ERC721A crates, artwork, and receipt clai
 - `mons-shop-commerce` owns orders, assignments, claim codes, checkout state,
   notification outboxes, and delivery recovery journals.
 - [`shared/`](shared/README.md) is the runtime-neutral domain core.
-  `shared/deploymentRegistry.ts` is the canonical public drop registry;
-  `src/config/deployment.ts` and the API's `dropConfig.ts` project it for each runtime.
+  [`shared/deployments.json`](shared/deployments.json) holds the public Solana drops, retired config identities and receipt pools.
+  `shared/deploymentRegistry.ts` exposes typed records for the storefront and API projections.
 - [`src/shop/`](src/shop/README.md) contains storefront orchestration.
   `scripts/ops/` contains operational utilities.
 

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { assertReceiptPoolCapacity } from '../../scripts/deploy-all-onchain.ts';
 import { DEPLOYMENT_DROPS, RECEIPT_POOL_DEPLOYMENTS, receiptPoolDeploymentKey } from '../../shared/deploymentRegistry.ts';
 import { FRONTEND_DROPS } from '../../src/config/deployment.ts';
 import { API_DROPS } from '../../cloud/workers/api/src/dropConfig.ts';
@@ -84,7 +85,16 @@ test('mons shop receipts pool owns the reusable collection and tree policy', () 
       canopyDepth: 8,
     },
   });
-  assert.equal(2 ** pool.receiptsTree.maxDepth - 15, 16_369);
+  const request = {
+    solanaCluster: 'mainnet-beta' as const, receiptPoolId: pool.receiptPoolId,
+    metadataBase: 'https://example.com/another-drop', treeMaxDepth: pool.receiptsTree.maxDepth,
+    existingDrops: { card_nft_binder: DEPLOYMENT_DROPS.card_nft_binder, card_nft_binder_devnet: DEPLOYMENT_DROPS.card_nft_binder_devnet },
+  };
+  for (const onchainNumMinted of [15, 22]) {
+    assert.deepEqual(assertReceiptPoolCapacity({ ...request, maxSupply: 16_362, onchainNumMinted }),
+      { reservedLeaves: 16_384, capacity: 16_384 });
+  }
+  assert.throws(() => assertReceiptPoolCapacity({ ...request, maxSupply: 16_363 }), /capacity exceeded/);
 });
 
 test('binder discount sentinel is derived from the System Program address', () => {

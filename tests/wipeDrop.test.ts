@@ -22,6 +22,8 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { PublicKey } from '@solana/web3.js';
+import { deploymentRegistryFixture } from './helpers/deploymentRegistryFixture.ts';
+import { boxMinterConfigPda } from '../scripts/shared/boxMinterDeployment.ts';
 
 import {
   abortPreparedRepoWipe,
@@ -58,7 +60,7 @@ test('Commerce document IDs remain exact while stored dropId fields normalize pe
 
 function makeRepoPlanFixture() {
   const root = mkdtempSync(path.join(os.tmpdir(), 'mons-shop-wipe-recovery-'));
-  const registryPath = path.join(root, 'deploymentRegistry.ts');
+  const registryPath = path.join(root, 'deployments.json');
   const firstCanonicalPath = path.join(root, 'first.json');
   const secondCanonicalPath = path.join(root, 'second.json');
   const original = {
@@ -2602,6 +2604,7 @@ function completeRegistryDrop(
   dropFamily: 'default' | 'poncho_drifella',
   discountMerkleRoot: string,
 ) {
+  const program = new PublicKey(Buffer.alloc(32, 1));
   return {
     solanaCluster: 'devnet',
     dropId,
@@ -2620,7 +2623,8 @@ function completeRegistryDrop(
     namePrefix: 'box',
     figureNamePrefix: 'figure',
     symbol: 'mons',
-    boxMinterProgramId: 'Program1111111111111111111111111111111111',
+    boxMinterProgramId: program.toBase58(),
+    boxMinterConfigPda: boxMinterConfigPda(program, createHash('sha256').update(dropId).digest()).toBase58(),
     collectionMint: 'Collection11111111111111111111111111111111',
     receiptsMerkleTree: 'Tree111111111111111111111111111111111111',
     deliveryLookupTable: 'Lookup1111111111111111111111111111111111',
@@ -2675,31 +2679,19 @@ test('wipe atomically replaces current-generation active rows with config tombst
             },
           };
     if (row.treasury === undefined) delete row.treasury;
-  const registryPath = path.join(
-    root,
-    'shared',
-    'deploymentRegistry.ts',
-  );
+    const registryPath = path.join(root, 'shared', 'deployments.json');
     mkdirSync(path.dirname(registryPath), { recursive: true });
-    writeFileSync(
-      registryPath,
-      `export const DEPLOYMENT_DROPS = ${JSON.stringify(
-        {
-          [dropId]: row,
-          sibling: completeRegistryDrop('sibling', 'default', ROOT_A),
-        },
-        null,
-        2,
-      )};\nexport const BOX_MINTER_CONFIG_TOMBSTONES = {};\n`,
-      'utf8',
-    );
+    writeFileSync(registryPath, deploymentRegistryFixture({
+      [dropId]: row,
+      sibling: completeRegistryDrop('sibling', 'default', ROOT_A),
+    }));
     for (const args of [['init'], ['add', '.']]) {
       const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
       assert.equal(result.status, 0, result.stderr);
     }
 
     const plan = await buildRepoPlan({ root, dropId });
-    assert.match(plan.registryNextContent, /BOX_MINTER_CONFIG_TOMBSTONES/);
+    assert.ok(Object.hasOwn(JSON.parse(plan.registryNextContent), 'tombstones'));
     writeFileSync(registryPath, plan.registryNextContent, 'utf8');
     const registry = await readDeploymentDropRegistry(registryPath);
     assert.equal(dropId in registry.drops, false);
@@ -2737,7 +2729,7 @@ test('untracked legacy Merkle cleanup requires exact journal provenance', async 
   const registryPath = path.join(
     root,
     'shared',
-    'deploymentRegistry.ts',
+    'deployments.json',
   );
   const legacyRelativePath =
     `src/drops/discountMerkles/${targetDropId}.json`;
@@ -2756,15 +2748,7 @@ test('untracked legacy Merkle cleanup requires exact journal provenance', async 
   };
   mkdirSync(path.dirname(registryPath), { recursive: true });
   mkdirSync(path.dirname(legacyMerklePath), { recursive: true });
-  writeFileSync(
-    registryPath,
-    [
-      `export const DEPLOYMENT_DROPS = ${JSON.stringify(rows, null, 2)};`,
-      'export const BOX_MINTER_CONFIG_TOMBSTONES = {};',
-      '',
-    ].join('\n'),
-    'utf8',
-  );
+  writeFileSync(registryPath, deploymentRegistryFixture(rows));
   writeFileSync(
     legacyMerklePath,
     `${JSON.stringify({ root: targetRoot, claims: [] }, null, 2)}\n`,
@@ -2961,7 +2945,7 @@ test('row-absent retry rejects an untracked canonical Merkle replacement without
   const registryPath = path.join(
     root,
     'shared',
-    'deploymentRegistry.ts',
+    'deployments.json',
   );
   const canonicalRelativePath =
     'src/drops/discountMerkles/poncho_drifella.json';
@@ -2994,15 +2978,7 @@ test('row-absent retry rejects an untracked canonical Merkle replacement without
   mkdirSync(path.dirname(registryPath), { recursive: true });
   mkdirSync(path.dirname(canonicalMerklePath), { recursive: true });
   mkdirSync(path.dirname(newDropConfigPath), { recursive: true });
-  writeFileSync(
-    registryPath,
-    [
-      `export const DEPLOYMENT_DROPS = ${JSON.stringify(rows, null, 2)};`,
-      'export const BOX_MINTER_CONFIG_TOMBSTONES = {};',
-      '',
-    ].join('\n'),
-    'utf8',
-  );
+  writeFileSync(registryPath, deploymentRegistryFixture(rows));
   writeFileSync(
     canonicalMerklePath,
     `${JSON.stringify({ root: targetRoot, claims: [] }, null, 2)}\n`,
@@ -3131,7 +3107,7 @@ test('row-absent planning uses exact recovery provenance for legacy Merkle clean
   const registryPath = path.join(
     root,
     'shared',
-    'deploymentRegistry.ts',
+    'deployments.json',
   );
   const canonicalMerklePath = path.join(
     root,
@@ -3170,15 +3146,7 @@ test('row-absent planning uses exact recovery provenance for legacy Merkle clean
   mkdirSync(path.dirname(registryPath), { recursive: true });
   mkdirSync(path.dirname(canonicalMerklePath), { recursive: true });
   mkdirSync(path.dirname(newDropConfigPath), { recursive: true });
-  writeFileSync(
-    registryPath,
-    [
-      `export const DEPLOYMENT_DROPS = ${JSON.stringify(rows, null, 2)};`,
-      'export const BOX_MINTER_CONFIG_TOMBSTONES = {};',
-      '',
-    ].join('\n'),
-    'utf8',
-  );
+  writeFileSync(registryPath, deploymentRegistryFixture(rows));
   writeFileSync(
     canonicalMerklePath,
     `${JSON.stringify({ root: targetRoot, claims: [] }, null, 2)}\n`,
@@ -3355,7 +3323,7 @@ test('row-absent recovery restores rather than deletes a family Merkle quarantin
   const registryPath = path.join(
     root,
     'shared',
-    'deploymentRegistry.ts',
+    'deployments.json',
   );
   const canonicalMerklePath = path.join(
     root,
@@ -3380,21 +3348,12 @@ test('row-absent recovery restores rather than deletes a family Merkle quarantin
     'newDrops',
     `${targetDropId}.ts`,
   );
-  const registrySource = (
-    rows: Record<string, ReturnType<typeof completeRegistryDrop>>,
-  ) =>
-    [
-      `export const DEPLOYMENT_DROPS = ${JSON.stringify(rows, null, 2)};`,
-      'export const BOX_MINTER_CONFIG_TOMBSTONES = {};',
-      '',
-    ].join('\n');
-
   mkdirSync(path.dirname(registryPath), { recursive: true });
   mkdirSync(path.dirname(canonicalMerklePath), { recursive: true });
   mkdirSync(path.dirname(newDropConfigPath), { recursive: true });
   writeFileSync(
     registryPath,
-    registrySource({
+    deploymentRegistryFixture({
       [targetDropId]: completeRegistryDrop(
         targetDropId,
         'poncho_drifella',
@@ -3480,7 +3439,7 @@ test('row-absent recovery restores rather than deletes a family Merkle quarantin
   });
   renameSync(canonicalMerklePath, familyTarget.quarantinePath);
 
-  const sharedRegistryContent = registrySource({
+  const sharedRegistryContent = deploymentRegistryFixture({
     sibling: completeRegistryDrop(
       'sibling',
       'poncho_drifella',

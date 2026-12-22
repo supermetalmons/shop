@@ -1,23 +1,16 @@
-/**
- * Frontend projection of the canonical deployment registry.
- *
- * Deployment rows live in shared/deploymentRegistry.ts so the frontend and
- * API Worker cannot drift.
- */
-
 import {
   defaultBoxMediaConfigForDropFamily,
   defaultFigureMediaConfigForDropFamily,
 } from '../../shared/dropMediaDefaults.js';
 import {
   DEPLOYMENT_DROPS,
-} from '../../shared/deploymentRegistry.js';
-import type {
-  DeploymentMediaMapConfig,
-  DeploymentRegistryDrop,
+  type DeploymentMediaMapConfig,
+  type DeploymentRegistryDrop,
 } from '../../shared/deploymentRegistry.js';
 import {
   canonicalizeDropAssetUrl as canonicalizeSharedDropAssetUrl,
+  defaultDropFamilyForDropId,
+  defaultSecondaryMarketHref,
   dropPathsFromBase,
   normalizeDropBase as normalizeSharedDropBase,
   normalizeDropFamily,
@@ -81,14 +74,6 @@ const MAGIC_EDEN_MARKETPLACE_HREF_OVERRIDES: Record<string, string> = {
   poncho_drifella: 'https://magiceden.io/marketplace/poncho_drifella',
 };
 
-const TENSOR_MARKETPLACE_HREF_OVERRIDES: Record<string, string> = {
-  card_nft_2: 'https://www.tensor.trade/trade/card_nft_2',
-  drifella_shirt: 'https://www.tensor.trade/trade/BKcqopLrCYefribMaHhKL46jzsTGkzKpem4pAEWac8dE',
-  little_swag_boxes: 'https://www.tensor.trade/trade/little_swag_boxes',
-  mi_note_cards: 'https://www.tensor.trade/trade/22af56d5-8cba-498c-8624-f42dd7677126',
-  poncho_drifella: 'https://www.tensor.trade/trade/poncho_drifella',
-};
-
 const OPENSEA_MARKETPLACE_HREF_OVERRIDES: Record<string, string> = {
   card_nft_2: 'https://opensea.io/collection/cardnft2',
 };
@@ -130,12 +115,7 @@ export function secondaryMarketplaceLinksForDropId(dropId: string): SecondaryMar
     {
       key: 'tensor',
       label: 'Tensor',
-      href:
-        configuredSecondaryMarketHref ||
-        ownMarketplaceOverride(
-          TENSOR_MARKETPLACE_HREF_OVERRIDES,
-          normalizedDropId,
-        ) || `https://www.tensor.trade/trade/${normalizedDropId}`,
+      href: configuredSecondaryMarketHref || defaultSecondaryMarketHref(normalizedDropId),
     },
     ...(openSeaHref
       ? [{ key: 'opensea' as const, label: 'OpenSea', href: openSeaHref }]
@@ -159,9 +139,7 @@ function projectFrontendDrop(config: DeploymentRegistryDrop): FrontendDropConfig
   const forceSoldOut = config.forceSoldOut === true;
   const secondaryMarketHref =
     normalizeOptionalString(config.secondaryMarketHref) ||
-    secondaryMarketplaceLinksForDropId(core.dropId).find(
-      (link) => link.key === 'tensor',
-    )?.href;
+    defaultSecondaryMarketHref(core.dropId);
 
   return {
     ...core,
@@ -187,25 +165,11 @@ export function getFrontendDrop(dropId: string): FrontendDropConfig | undefined 
     : undefined;
 }
 
-function dropFamilyForDrop(
-  dropOrId?: FrontendDropConfig | string,
-): DropFamily {
-  const drop =
-    typeof dropOrId === 'string'
-      ? getFrontendDrop(dropOrId)
-      : dropOrId && typeof dropOrId === 'object'
-        ? dropOrId
-        : undefined;
-  const fallbackDropId =
-    typeof dropOrId === 'string' ? dropOrId : drop?.dropId;
-  return normalizeDropFamily(drop?.dropFamily, fallbackDropId);
-}
+export type DropReference = { dropFamily: DropFamily; dropId?: string } | string | null;
 
-export function isDropFamily(
-  dropOrId: FrontendDropConfig | string | undefined,
-  dropFamily: DropFamily,
-): boolean {
-  return dropFamilyForDrop(dropOrId) === dropFamily;
+export function dropFamilyForDrop(dropOrId?: DropReference): DropFamily {
+  if (typeof dropOrId === 'string') return getFrontendDrop(dropOrId)?.dropFamily ?? defaultDropFamilyForDropId(dropOrId);
+  return normalizeDropFamily(dropOrId?.dropFamily, dropOrId?.dropId);
 }
 
 export function listFrontendDrops(): FrontendDropConfig[] {

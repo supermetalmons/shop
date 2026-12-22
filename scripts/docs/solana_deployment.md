@@ -95,12 +95,31 @@ Create a new drop configuration by following the
 npm run deploy-all-onchain -- <dropId>
 ```
 
-The deploy tool refuses already-registered drop IDs and updates only
-`shared/deploymentRegistry.ts`. Historical launch recipes remain in Git; current
-deployment records and compatibility tests use the canonical registry. The tool
-accepts HTTPS,
-`ipfs://`, or raw CID metadata bases and normalizes raw CIDs to canonical
-`ipfs://CID` values.
+The deploy tool rejects already-registered IDs and records the new drop in
+[`shared/deployments.json`](../../shared/deployments.json). This public manifest contains
+`drops`, `tombstones` and `receiptPools`. Keep secrets and operator evidence out of it.
+The deploy tool validates the planned drop against all three maps before sending
+transactions. Once the delivery lookup table is confirmed, it rereads the manifest
+and validates the funded drop against the latest records. Unrelated edits survive.
+Conflicting drop identities, program selection, receipt pool reservations and
+discount roots stop registration. The conditional write also stops if the file
+changes after the final read. Reconcile the funded addresses before retrying.
+Historical launch recipes remain in Git.
+
+New drops must allow 1–15 mints per transaction. Both prices must round to
+positive whole lamports, with the discount no higher than the regular price.
+The initializer allows 8 UTF-8 bytes for the name prefix, 12 for the figure
+prefix, 10 for the symbol and 96 for the normalized metadata base.
+
+Each pooled drop reserves `receiptMaxId` leaves when configured, otherwise
+`maxSupply`. Replacement receipts consume tree space without increasing sale
+supply. The deploy tool checks the tree's minted count against existing
+reservations before funding and again before registering the new drop.
+
+Run `node --import tsx --test tests/integration/deploymentRegistry.test.ts`
+to check the manifest, its serialization and the storefront and API projections.
+The tool accepts HTTPS, `ipfs://`, or raw CID metadata bases and normalizes raw
+CIDs to canonical `ipfs://CID` values.
 
 Metadata URI history is part of live on-chain compatibility:
 

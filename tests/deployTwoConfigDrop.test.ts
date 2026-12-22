@@ -17,6 +17,7 @@ import { preparePreorderCollectionConfig } from '../scripts/shared/preorderColle
 import { parseMiNoteDropManifest, MI_NOTE_CLUSTER_GENESIS } from '../scripts/shared/miNoteDropManifest.ts';
 import { resolveMiNoteCollectionDelegates } from '../scripts/shared/miNoteMintResources.ts';
 import { readDeploymentDropRegistry } from '../scripts/shared/deploymentRegistry.ts';
+import { deploymentRegistryFixture } from './helpers/deploymentRegistryFixture.ts';
 import { mockMethod } from './helpers/mockMethod.ts';
 import { NEW_PREORDER_COLLECTION } from '../scripts/newPreorderCollections/mi_note_cards.ts';
 import { NEW_PREORDER_COLLECTION as DEVNET_COLLECTION } from '../scripts/newPreorderCollections/mi_note_cards_devnet.ts';
@@ -150,9 +151,9 @@ async function fixture(t: TestContext, mainnet = false) {
   t.after(() => Object.assign(preorder, { authority: originalAuthority }));
   const config = recipe(mainnet);
   const plan = await createTwoConfigDeploymentPlan({ config, manifest: selectedManifest, source: selectedSource });
-  const registryPath = path.join(root, 'shared/deploymentRegistry.ts');
+  const registryPath = path.join(root, 'shared/deployments.json');
   mkdirSync(path.dirname(registryPath), { recursive: true });
-  writeFileSync(registryPath, `export const DEPLOYMENT_DROPS = ${JSON.stringify({ [selectedSource.dropId]: selectedSource })};\nexport const BOX_MINTER_CONFIG_TOMBSTONES = {};\n`);
+  writeFileSync(registryPath, deploymentRegistryFixture({ [selectedSource.dropId]: selectedSource }));
   const manifestPath = path.join(root, 'inventory.json');
   writeFileSync(manifestPath, JSON.stringify(selectedManifest));
   const whitelistPath = path.join(root, config.onchain.discountWhitelistCsvRelativePath!);
@@ -286,6 +287,16 @@ test('plan preserves logical inventory while deriving distinct reused-program ro
   const delegates = Array.from({ length: instruction.data.readUInt32LE(2) }, (_, index) =>
     new PublicKey(instruction.data.subarray(6 + index * 32, 38 + index * 32)).toBase58());
   assert.deepEqual(delegates, [...existing, plan.operationsConfig.boxMinterConfigPda]);
+});
+
+test('invalid mint limits stop both roles before signing or creating deployment resources', async t => {
+  const f = await fixture(t);
+  f.config.onchain.maxPerTx = 16;
+  await assert.rejects(f.run(), /maxPerTx/);
+  assert.equal(f.state.prompts, 0);
+  assert.equal(f.state.simulations, 0);
+  assert.equal(f.state.sends.length, 0);
+  assert.equal(existsSync(f.journalPath), false);
 });
 
 test('read-only deployment checks never prompt, simulate, write journals, or send transactions', async t => {

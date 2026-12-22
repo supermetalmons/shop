@@ -40,8 +40,6 @@ import {
   normalizeDropBase,
   readDeploymentDropRegistry,
   renderDeploymentRegistryFile,
-  renderDeploymentRegistryFileFromSource,
-  renderReceiptPoolDeploymentsFileFromSource,
   resolveDropAssetUrl,
   writeDeploymentRegistryFile,
   type DeploymentDropConfigSerialized,
@@ -49,11 +47,13 @@ import {
 } from '../../scripts/shared/deploymentRegistry.ts';
 import { defineNewDropConfig } from '../../scripts/shared/newDropConfig.ts';
 import { resolveDeploymentConfig } from '../../scripts/startMint.ts';
+import { deploymentRegistryFixture } from '../helpers/deploymentRegistryFixture.ts';
 import { miNoteDropFixture } from '../helpers/miNoteDropFixture.ts';
 import { decodeBoxMinterConfigForPriceUpdate } from '../../scripts/setMintPrices.ts';
 import {
   BOX_MINTER_CONFIG_TOMBSTONES,
   DEPLOYMENT_DROPS,
+  RECEIPT_POOL_DEPLOYMENTS,
   DEPLOYMENT_REGISTRY_DROP_FIELDS,
   deploymentTreasuryAlias,
   getDeploymentDrop,
@@ -61,7 +61,10 @@ import {
   type DeploymentRegistryDrop,
   type PaymentRoutingConfig,
 } from '../../shared/deploymentRegistry.ts';
-import type { DeploymentDropProjectionCore } from '../../shared/deploymentProjection.ts';
+import {
+  projectDeploymentDropCore,
+  type DeploymentDropProjectionCore,
+} from '../../shared/deploymentProjection.ts';
 import {
   API_DROPS,
   getApiDrop,
@@ -90,18 +93,7 @@ const VALID_PAYMENT_ROUTING = {
   ],
   deliveryPaymentReceiver: ROUTING_ADDRESS_B,
 } satisfies PaymentRoutingConfig;
-const CANONICAL_SOURCE_URL = new URL(
-  '../../shared/deploymentRegistry.ts',
-  import.meta.url,
-);
-const DEPLOYMENT_CORE_SOURCE_URL = new URL(
-  '../../shared/deploymentCore.ts',
-  import.meta.url,
-);
-const STRIPE_CHECKOUT_CORE_SOURCE_URL = new URL(
-  '../../shared/stripeCheckoutCore.ts',
-  import.meta.url,
-);
+const CANONICAL_SOURCE_URL = new URL('../../shared/deployments.json', import.meta.url);
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const COMMON_PROJECTION_FIELDS = [
   'solanaCluster',
@@ -282,53 +274,13 @@ async function withTempCanonical(
   const root = await mkdtemp(
     path.join(os.tmpdir(), 'deployment-registry-test-'),
   );
-  const sharedDir = path.join(root, 'shared');
-  const filePath = path.join(sharedDir, 'deploymentRegistry.ts');
+  const filePath = path.join(root, 'deployments.json');
   try {
-    await mkdir(sharedDir, { recursive: true });
-    await Promise.all([
-      writeFile(filePath, source, 'utf8'),
-      writeFile(
-        path.join(sharedDir, 'deploymentCore.ts'),
-        await readFile(DEPLOYMENT_CORE_SOURCE_URL, 'utf8'),
-        'utf8',
-      ),
-      writeFile(
-        path.join(sharedDir, 'stripeCheckoutCore.ts'),
-        await readFile(STRIPE_CHECKOUT_CORE_SOURCE_URL, 'utf8'),
-        'utf8',
-      ),
-    ]);
+    await writeFile(filePath, source, 'utf8');
     await run(filePath);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-}
-
-function registrySource(declaration: string): string {
-  return [
-    'const preservedHeader = true;',
-    declaration,
-    'export const BOX_MINTER_CONFIG_TOMBSTONES = {};',
-    'void preservedHeader;',
-    '',
-  ].join('\n');
-}
-
-function deploymentDropsDeclarationSource(source: string): string {
-  const start = source.indexOf('export const DEPLOYMENT_DROPS');
-  const tombstonesDeclaration = source.indexOf(
-    '\nexport const BOX_MINTER_CONFIG_TOMBSTONES',
-    start,
-  );
-  const nextDeclaration =
-    tombstonesDeclaration === -1
-      ? source.indexOf('\nfunction assertRegistryKeysMatchDropIds', start)
-      : tombstonesDeclaration;
-  return source.slice(
-    start,
-    nextDeclaration === -1 ? source.length : nextDeclaration,
-  );
 }
 
 test('deployment registry mutation lock excludes overlapping operations and releases idempotently', async (t) => {
@@ -488,48 +440,41 @@ test('historical BoxMinter configs remain tombstoned and never project as drops'
 
 test('canonical registry rejects active and tombstoned config identity collisions', async () => {
   const base = DEPLOYMENT_DROPS.clear_cards_devnet_v2;
-  const templatePath = fileURLToPath(CANONICAL_SOURCE_URL);
-  const template = await readFile(templatePath, 'utf8');
-  const dropIdCollision = renderDeploymentRegistryFileFromSource({
-    filePath: templatePath,
-    existingContent: template,
-    drops: {
-      clear_cards_devnet: {
-        ...base,
-        dropId: 'clear_cards_devnet',
-      },
-    },
-  });
-  await withTempCanonical(dropIdCollision, async (filePath) => {
-    await assert.rejects(
-      readDeploymentDropRegistry(filePath),
-      /cannot also be.*tombstone/i,
-    );
-  });
+  for (const [dropId, boxMinterConfigPda, message] of [
+    ['clear_cards_devnet', base.boxMinterConfigPda, /cannot also be.*tombstone/i],
+    ['collision_drop', BOX_MINTER_CONFIG_TOMBSTONES.clear_cards_devnet.boxMinterConfigPda, /config PDA collision.*tombstone/i],
+  ] as const) {
+    const data = {
+      drops: { [dropId]: { ...base, dropId, boxMinterConfigPda } },
+      tombstones: BOX_MINTER_CONFIG_TOMBSTONES,
+      receiptPools: {},
+    };
+    assert.throws(() => renderDeploymentRegistryFile(data), message);
+    await withTempCanonical(JSON.stringify(data), async filePath => {
+      await assert.rejects(readDeploymentDropRegistry(filePath), message);
+    });
+  }
+});
 
-  const pdaCollision = renderDeploymentRegistryFileFromSource({
-    filePath: templatePath,
-    existingContent: template,
-    drops: {
-      collision_drop: {
-        ...base,
-        dropId: 'collision_drop',
-        boxMinterConfigPda:
-          BOX_MINTER_CONFIG_TOMBSTONES.clear_cards_devnet.boxMinterConfigPda,
-      },
+test('canonical tombstones require an exact key and embedded dropId match before normalization', async () => {
+  const tombstone = BOX_MINTER_CONFIG_TOMBSTONES.clear_cards_devnet;
+  const data = {
+    drops: {},
+    tombstones: {
+      [tombstone.dropId]: { ...tombstone, dropId: tombstone.dropId.toUpperCase() },
     },
-  });
-  await withTempCanonical(pdaCollision, async (filePath) => {
-    await assert.rejects(
-      readDeploymentDropRegistry(filePath),
-      /config PDA collision.*tombstone/i,
-    );
+    receiptPools: {},
+  };
+  const message = /registry key must equal dropId/;
+  assert.throws(() => renderDeploymentRegistryFile(data), message);
+  await withTempCanonical(JSON.stringify(data), async filePath => {
+    await assert.rejects(readDeploymentDropRegistry(filePath), message);
   });
 });
 
 test('canonical tombstones validate their drop seed and config PDA derivation', async () => {
   const source = renderDeploymentRegistryFile({
-    drops: {},
+    drops: {}, receiptPools: {},
     tombstones: BOX_MINTER_CONFIG_TOMBSTONES,
   });
   await withTempCanonical(
@@ -777,6 +722,13 @@ test('drifella shirt secondary marketplaces use the mainnet collection address',
   );
 });
 
+test('mi note cards Tensor marketplace uses its Tensor collection ID', () => {
+  assert.equal(
+    secondaryMarketplaceLinksForDropId(' MI_NOTE_CARDS ').find(({ key }) => key === 'tensor')?.href,
+    'https://www.tensor.trade/trade/22af56d5-8cba-498c-8624-f42dd7677126',
+  );
+});
+
 test('card NFT 2 secondary marketplaces include OpenSea after Magic Eden and Tensor', () => {
   assert.deepEqual(
     secondaryMarketplaceLinksForDropId('card_nft_2').map(
@@ -816,7 +768,7 @@ test('canonical registry reader requires an existing file', async (t) => {
     path.join(os.tmpdir(), 'missing-deployment-registry-test-'),
   );
   t.after(() => rm(root, { recursive: true, force: true }));
-  const filePath = path.join(root, 'deploymentRegistry.ts');
+  const filePath = path.join(root, 'deployments.json');
 
   await assert.rejects(
     readDeploymentDropRegistry(filePath),
@@ -824,91 +776,39 @@ test('canonical registry reader requires an existing file', async (t) => {
   );
 });
 
-test('canonical registry reader requires its own object-valued DEPLOYMENT_DROPS export', async () => {
-  const invalidSources = [
-    registrySource('export const DEPLOYMENT_DROPS = [];'),
-    registrySource('export const DEPLOYMENT_DROPS = null;'),
-  ];
-
-  for (const source of invalidSources) {
-    await withTempCanonical(source, async (filePath) => {
-      await assert.rejects(
-        readDeploymentDropRegistry(filePath),
-        /must export DEPLOYMENT_DROPS as an object/,
-      );
+test('canonical registry requires exactly three object-valued maps', async () => {
+  const valid = { drops: {}, tombstones: {}, receiptPools: {} };
+  const invalid: unknown[] = [null, [], {}, { ...valid, typo: {} }];
+  for (const key of Object.keys(valid)) {
+    for (const value of [undefined, null, [], 1]) invalid.push({ ...valid, [key]: value });
+  }
+  for (const data of invalid) {
+    await withTempCanonical(JSON.stringify(data), async filePath => {
+      await assert.rejects(readDeploymentDropRegistry(filePath), /Expected exactly three deployment maps/);
     });
   }
 });
 
-test('canonical registry requires one object-valued tombstone export', async () => {
-  await withTempCanonical(
-    'export const DEPLOYMENT_DROPS = {};\n',
-    async (filePath) => {
-      await assert.rejects(
-        readDeploymentDropRegistry(filePath),
-        /exactly one top-level exported const BOX_MINTER_CONFIG_TOMBSTONES declaration/,
-      );
-    },
-  );
-  await withTempCanonical(
-    [
-      'export const DEPLOYMENT_DROPS = {};',
-      'export const BOX_MINTER_CONFIG_TOMBSTONES = [];',
-      '',
-    ].join('\n'),
-    async (filePath) => {
-      await assert.rejects(
-        readDeploymentDropRegistry(filePath),
-        /must export BOX_MINTER_CONFIG_TOMBSTONES as an object/,
-      );
-    },
-  );
+test('canonical registry rejects duplicate JSON keys, including nested and escaped duplicates', async () => {
+  for (const source of [
+    '{"drops":{},"drops":{},"tombstones":{},"receiptPools":{}}',
+    String.raw`{"drops":{"alpha":{"id":1,"\u0069d":2}},"tombstones":{},"receiptPools":{}}`,
+  ]) {
+    await withTempCanonical(source, async filePath => {
+      await assert.rejects(readDeploymentDropRegistry(filePath), /Duplicate deployment registry key/);
+    });
+  }
 });
 
 test('canonical registry reader rejects invalid rows and exact key/dropId mismatches', async () => {
-  const invalidRows = [
-    {
-      source: registrySource(
-        'export const DEPLOYMENT_DROPS = { invalid: null };',
-      ),
-      message: /Invalid canonical deployment registry row invalid/,
-    },
-    {
-      source: registrySource(
-        `export const DEPLOYMENT_DROPS = { alpha: ${JSON.stringify(
-          registryDrop('alpha', { maxSupply: 0 }),
-        )} };`,
-      ),
-      message: /Invalid canonical deployment registry row alpha: maxSupply/,
-    },
-    {
-      source: registrySource(
-        `export const DEPLOYMENT_DROPS = {
-  alpha: { dropId: 'alpha' },
-};`,
-      ),
-      message: /Invalid canonical deployment registry row alpha: solanaCluster/,
-    },
-    {
-      source: registrySource(
-        `export const DEPLOYMENT_DROPS = { alpha: ${JSON.stringify(
-          registryDrop('beta'),
-        )} };`,
-      ),
-      message: /key alpha does not match embedded dropId beta/,
-    },
-    {
-      source: registrySource(
-        `export const DEPLOYMENT_DROPS = { alpha: ${JSON.stringify(
-          registryDrop('alpha', { dropId: ' alpha ' }),
-        )} };`,
-      ),
-      message: /key alpha does not match embedded dropId  alpha /,
-    },
-  ];
-
-  for (const { source, message } of invalidRows) {
-    await withTempCanonical(source, async (filePath) => {
+  for (const [drops, message] of [
+    [{ invalid: null }, /Invalid canonical deployment registry row invalid/],
+    [{ alpha: registryDrop('alpha', { maxSupply: 0 }) }, /Invalid canonical deployment registry row alpha: maxSupply/],
+    [{ alpha: { dropId: 'alpha' } }, /Invalid canonical deployment registry row alpha: solanaCluster/],
+    [{ alpha: registryDrop('beta') }, /key alpha does not match embedded dropId beta/],
+    [{ alpha: registryDrop('alpha', { dropId: ' alpha ' }) }, /key alpha does not match embedded dropId  alpha /],
+  ] as const) {
+    await withTempCanonical(deploymentRegistryFixture(drops), async filePath => {
       await assert.rejects(readDeploymentDropRegistry(filePath), message);
     });
   }
@@ -925,9 +825,7 @@ test('receiptMaxId is pooled-only and cannot be lower than maxSupply', async () 
 
   for (const row of invalidRows) {
     await withTempCanonical(
-      registrySource(
-        `export const DEPLOYMENT_DROPS = { alpha: ${JSON.stringify(row)} };`,
-      ),
+      deploymentRegistryFixture({ alpha: row }),
       async (filePath) => {
         await assert.rejects(
           readDeploymentDropRegistry(filePath),
@@ -947,10 +845,9 @@ test('canonical renderer round-trips a pooled receiptMaxId override', async () =
     receiptMaxId: 20,
   };
   const source = renderDeploymentRegistryFile({
-    drops: { [drop.dropId]: drop },
+    drops: { [drop.dropId]: drop }, tombstones: {}, receiptPools: RECEIPT_POOL_DEPLOYMENTS,
   });
-
-  assert.match(source, /maxSupply: 15,\n    receiptMaxId: 20,/);
+  assert.deepEqual(JSON.parse(source).drops[drop.dropId], drop);
   await withTempCanonical(source, async (filePath) => {
     const registry = await readDeploymentDropRegistry(filePath);
     assert.equal(registry.drops[drop.dropId].receiptMaxId, 20);
@@ -958,96 +855,17 @@ test('canonical renderer round-trips a pooled receiptMaxId override', async () =
   });
 });
 
-test('canonical registry requires one top-level exported const DEPLOYMENT_DROPS declaration', async () => {
-  const invalidSources = [
-    'const DEPLOYMENT_DROPS = {};\n',
-    'export let DEPLOYMENT_DROPS = {};\n',
-    'const rows = {};\nexport { rows as DEPLOYMENT_DROPS };\n',
-    'export const DEPLOYMENT_DROPS = {}, other = {};\n',
-    'export const DEPLOYMENT_DROPS = {};\nexport const DEPLOYMENT_DROPS = {};\n',
-  ];
-
-  for (const source of invalidSources) {
-    await withTempCanonical(source, async (filePath) => {
-      await assert.rejects(
-        readDeploymentDropRegistry(filePath),
-        /exactly one top-level exported const DEPLOYMENT_DROPS declaration/,
-      );
-      assert.throws(
-        () =>
-          renderDeploymentRegistryFileFromSource({
-            filePath,
-            existingContent: source,
-            drops: {},
-          }),
-        /exactly one top-level exported const DEPLOYMENT_DROPS declaration/,
-      );
-    });
-  }
-});
-
-test('canonical registry ignores DEPLOYMENT_DROPS declaration text in comments and templates', async () => {
-  const falsePositiveSources = [
-    [
-      'const DEPLOYMENT_DROPS = {};',
-      'export { DEPLOYMENT_DROPS };',
-      '/*',
-      'export const DEPLOYMENT_DROPS = {};',
-      '*/',
-      '',
-    ].join('\n'),
-    [
-      'const DEPLOYMENT_DROPS = {};',
-      'export { DEPLOYMENT_DROPS };',
-      'const example = `',
-      'export const DEPLOYMENT_DROPS = {};',
-      '`;',
-      '',
-    ].join('\n'),
-  ];
-
-  for (const source of falsePositiveSources) {
-    await withTempCanonical(source, async (filePath) => {
-      await assert.rejects(
-        readDeploymentDropRegistry(filePath),
-        /exactly one top-level exported const DEPLOYMENT_DROPS declaration/,
-      );
-      assert.throws(
-        () =>
-          renderDeploymentRegistryFileFromSource({
-            filePath,
-            existingContent: source,
-            drops: {},
-          }),
-        /exactly one top-level exported const DEPLOYMENT_DROPS declaration/,
-      );
-    });
-  }
-});
-
-test('canonical registry reader rejects source mutation during module import', async () => {
-  const source = [
-    "import { appendFileSync } from 'node:fs';",
-    "import { fileURLToPath } from 'node:url';",
-    'export const DEPLOYMENT_DROPS = {};',
-    'export const BOX_MINTER_CONFIG_TOMBSTONES = {};',
-    "appendFileSync(fileURLToPath(import.meta.url), '\\nvoid 0;\\n');",
-    '',
-  ].join('\n');
-
-  await withTempCanonical(source, async (filePath) => {
-    await assert.rejects(
-      readDeploymentDropRegistry(filePath),
-      /changed while it was being loaded/,
-    );
+test('canonical registry rejects executable source without importing it', async () => {
+  const source = "import { appendFileSync } from 'node:fs'; appendFileSync(import.meta.filename, 'executed');";
+  await withTempCanonical(source, async filePath => {
+    await assert.rejects(readDeploymentDropRegistry(filePath), /Invalid deployment registry JSON/);
+    assert.equal(await readFile(filePath, 'utf8'), source);
   });
 });
 
 test('canonical registry reader returns the exact source bytes it validated', async () => {
-  const source = registrySource(
-    'export const DEPLOYMENT_DROPS = {};',
-  );
-  await withTempCanonical(source, async (filePath) => {
+  const source = '  ' + deploymentRegistryFixture({}) + '\n';
+  await withTempCanonical(source, async filePath => {
     const registry = await readDeploymentDropRegistry(filePath);
     assert.deepEqual(registry.drops, {});
     assert.equal(registry.sourceContent, source);
@@ -1061,10 +879,30 @@ test('canonical renderer is stable for the checked-in registry', async () => {
     readDeploymentDropRegistry(filePath),
   ]);
   assert.equal(registry.sourceContent, source);
-  assert.equal(
-    renderDeploymentRegistryFile(registry),
-    source,
-  );
+  assert.deepEqual(JSON.parse(source), {
+    drops: DEPLOYMENT_DROPS, tombstones: BOX_MINTER_CONFIG_TOMBSTONES, receiptPools: RECEIPT_POOL_DEPLOYMENTS,
+  });
+  for (const [dropId, drop] of Object.entries(registry.drops)) {
+    assert.equal(drop.secondaryMarketHref, FRONTEND_DROPS[dropId].secondaryMarketHref, dropId);
+  }
+  assert.equal(renderDeploymentRegistryFile(registry), source);
+});
+
+test('receipt pool writes preserve explicit Tensor slug URLs for drops with custom defaults', async () => {
+  const drops = Object.fromEntries(['mi_note_cards', 'drifella_shirt'].map(dropId => [
+    dropId,
+    { ...DEPLOYMENT_DROPS[dropId], secondaryMarketHref: `https://www.tensor.trade/trade/${dropId}` },
+  ]));
+  await withTempCanonical(deploymentRegistryFixture(drops), async filePath => {
+    const registry = await readDeploymentDropRegistry(filePath);
+    const receiptPools = { 'devnet:mons_shop_receipts': receiptPoolFixture() };
+    const nextContent = renderDeploymentRegistryFile({ ...registry, receiptPools });
+    writeDeploymentRegistryFile({ filePath, expectedContent: registry.sourceContent, nextContent });
+    const written = await readDeploymentDropRegistry(filePath);
+    assert.deepEqual(JSON.parse(written.sourceContent).drops, drops);
+    assert.deepEqual(written.drops, registry.drops);
+    assert.deepEqual(written.receiptPools, receiptPools);
+  });
 });
 
 test('canonical renderer round-trips every optional deployment field', async () => {
@@ -1073,18 +911,15 @@ test('canonical renderer round-trips every optional deployment field', async () 
     ALL_OPTIONAL_DEPLOYMENT_FIELD_VALUES,
   );
   const source = renderDeploymentRegistryFile({
+    tombstones: {}, receiptPools: {},
     drops: { [drop.dropId]: drop },
   });
 
-  assert.match(source, /forceSoldOut: true,/);
+  assert.equal(JSON.parse(source).drops[drop.dropId].forceSoldOut, true);
   await withTempCanonical(source, async (filePath) => {
     const registry = await readDeploymentDropRegistry(filePath);
     assert.deepEqual(registry.drops[drop.dropId], drop);
-    assert.equal(renderDeploymentRegistryFileFromSource({
-      filePath,
-      existingContent: registry.sourceContent,
-      drops: registry.drops,
-    }), source);
+    assert.equal(renderDeploymentRegistryFile(registry), source);
   });
 });
 
@@ -1098,12 +933,12 @@ test('canonical renderer round-trips payment routing without a treasury field', 
   delete routedRecord.treasury;
   const routed = routedRecord as DeploymentDropConfigSerialized;
   const source = renderDeploymentRegistryFile({
+    tombstones: {}, receiptPools: {},
     drops: { [routed.dropId]: routed },
   });
 
-  assert.match(source, /paymentRouting: \{/);
-  assert.match(source, /percentage: 70/);
-  assert.doesNotMatch(deploymentDropsDeclarationSource(source), /\n    treasury:/);
+  assert.deepEqual(JSON.parse(source).drops[routed.dropId].paymentRouting, VALID_PAYMENT_ROUTING);
+  assert.equal(Object.hasOwn(JSON.parse(source).drops[routed.dropId], 'treasury'), false);
   await withTempCanonical(source, async (filePath) => {
     const registry = await readDeploymentDropRegistry(filePath);
     assert.deepEqual(registry.drops[routed.dropId], routed);
@@ -1121,9 +956,7 @@ test('canonical registry rejects treasury and paymentRouting together', async ()
     paymentRouting: VALID_PAYMENT_ROUTING,
   };
   await withTempCanonical(
-    registrySource(
-      `export const DEPLOYMENT_DROPS = { ambiguous_payments: ${JSON.stringify(invalid)} };`,
-    ),
+    deploymentRegistryFixture({ ambiguous_payments: invalid }),
     async (filePath) => {
       await assert.rejects(
         readDeploymentDropRegistry(filePath),
@@ -1240,10 +1073,8 @@ function receiptPoolFixture(): ReceiptPoolDeployment {
 
 test('receipt pool rendering rejects invalid scalar fields and preserves numeric boundaries', () => {
   const pool = receiptPoolFixture();
-  const baseSource = renderDeploymentRegistryFile({ drops: {} });
-  const render = (value: Record<string, unknown>) => renderReceiptPoolDeploymentsFileFromSource({
-    filePath: fileURLToPath(CANONICAL_SOURCE_URL),
-    existingContent: baseSource,
+  const render = (value: Record<string, unknown>) => renderDeploymentRegistryFile({
+    drops: {}, tombstones: {},
     receiptPools: { 'devnet:mons_shop_receipts': value as ReceiptPoolDeployment },
   });
   assert.throws(() => render({ ...pool, unexpected: true }), /unknown field unexpected/);
@@ -1281,41 +1112,13 @@ test('receipt pool rendering rejects invalid scalar fields and preserves numeric
 
 test('canonical receipt pool renderer round-trips cluster-scoped rows', async () => {
   const pool = receiptPoolFixture();
-  const baseSource = renderDeploymentRegistryFile({ drops: {} });
-  const source = renderReceiptPoolDeploymentsFileFromSource({
-    filePath: fileURLToPath(CANONICAL_SOURCE_URL),
-    existingContent: baseSource,
-    receiptPools: { 'devnet:mons_shop_receipts': pool },
-  });
-  assert.ok(source.includes(`  'devnet:mons_shop_receipts': {
-    solanaCluster: 'devnet',
-    receiptPoolId: 'mons_shop_receipts',
-    collectionMint: 'Collection33333333333333333333333333333333',
-    receiptsMerkleTree: 'Tree333333333333333333333333333333333333',
-    authority: 'Authority333333333333333333333333333333333',
-    collectionMetadataUri: 'https://assets.example.com/receipts/collection.json',
-    collectionName: 'mons shop receipts',
-    collectionSymbol: 'receipts',
-    royaltiesBasisPoints: 500,
-    royaltiesRecipient: 'Treasury33333333333333333333333333333333',
-    receiptsTreeMaxDepth: 14,
-    receiptsTreeMaxBufferSize: 64,
-    receiptsTreeCanopyDepth: 8,
-  },`));
-  await withTempCanonical(source, async (filePath) => {
+  const receiptPools = { 'devnet:mons_shop_receipts': pool };
+  const source = renderDeploymentRegistryFile({ drops: {}, tombstones: {}, receiptPools });
+  assert.deepEqual(JSON.parse(source).receiptPools, receiptPools);
+  await withTempCanonical(source, async filePath => {
     const registry = await readDeploymentDropRegistry(filePath);
-    assert.deepEqual(
-      registry.receiptPools['devnet:mons_shop_receipts'],
-      pool,
-    );
-    assert.equal(
-      renderReceiptPoolDeploymentsFileFromSource({
-        filePath,
-        existingContent: registry.sourceContent,
-        receiptPools: registry.receiptPools,
-      }),
-      source,
-    );
+    assert.deepEqual(registry.receiptPools, receiptPools);
+    assert.equal(renderDeploymentRegistryFile(registry), source);
   });
 });
 
@@ -1324,10 +1127,10 @@ test('canonical reads and rendering do not infer sold-out state from a drop ID',
     dropFamily: 'card_nft_2',
   });
   const source = renderDeploymentRegistryFile({
+    tombstones: {}, receiptPools: {},
     drops: { [drop.dropId]: drop },
   });
-  const registrySection = deploymentDropsDeclarationSource(source);
-  assert.doesNotMatch(registrySection, /forceSoldOut/);
+  assert.equal(Object.hasOwn(JSON.parse(source).drops.card_nft_2, 'forceSoldOut'), false);
 
   await withTempCanonical(source, async (filePath) => {
     const registry = await readDeploymentDropRegistry(filePath);
@@ -1354,22 +1157,16 @@ test('canonical renderer and writer round-trip a superset row without duplicatin
     boxMedia: customMedia,
   });
   const source = renderDeploymentRegistryFile({
+    tombstones: {}, receiptPools: {},
     drops: {
       [drop.dropId]: drop,
       [customMediaDrop.dropId]: customMediaDrop,
     },
   });
-  const registrySection = deploymentDropsDeclarationSource(source);
-  const defaultCardEntry = registrySection.slice(
-    registrySection.indexOf('future_card_drop: {'),
-  );
-  assert.match(source, /future_card_drop: \{/);
-  assert.doesNotMatch(registrySection, /createFrontendDrop|createApiDrop/);
-  assert.doesNotMatch(defaultCardEntry, /\n    boxMedia: \{/);
-  assert.doesNotMatch(defaultCardEntry, /stripeProductTaxCode/);
-  assert.match(registrySection, /custom_media_drop: \{/);
-  assert.match(registrySection, /count: 4/);
-  assert.match(registrySection, /10: 2/);
+  const { future_card_drop, custom_media_drop } = JSON.parse(source).drops;
+  assert.equal(Object.hasOwn(future_card_drop, 'boxMedia'), false);
+  assert.equal(Object.hasOwn(future_card_drop, 'stripeProductTaxCode'), false);
+  assert.deepEqual(custom_media_drop.boxMedia, customMedia);
 
   await withTempCanonical(source, async (filePath) => {
     const registry = await readDeploymentDropRegistry(filePath);
@@ -1387,11 +1184,7 @@ test('canonical renderer and writer round-trip a superset row without duplicatin
     registry.drops.future_card_drop.priceSol = 2;
     await chmod(filePath, 0o666);
     const before = await stat(filePath);
-    const nextContent = renderDeploymentRegistryFileFromSource({
-      filePath,
-      existingContent: registry.sourceContent,
-      drops: registry.drops,
-    });
+    const nextContent = renderDeploymentRegistryFile(registry);
     writeDeploymentRegistryFile({
       filePath,
       expectedContent: registry.sourceContent,
@@ -1399,7 +1192,7 @@ test('canonical renderer and writer round-trip a superset row without duplicatin
     });
     const after = await stat(filePath);
     assert.equal(await readFile(filePath, 'utf8'), nextContent);
-    assert.match(nextContent, /priceSol: 2,/);
+    assert.equal(JSON.parse(nextContent).drops.future_card_drop.priceSol, 2);
     assert.equal(after.dev, before.dev);
     assert.equal(after.ino, before.ino);
     assert.equal(after.mode & 0o777, 0o666);
@@ -1420,27 +1213,16 @@ test('canonical renderer round-trips default Stripe tax codes according to effec
     boxMinterProgramId: 'Program2222222222222222222222222222222222',
   });
   const source = renderDeploymentRegistryFile({
+    tombstones: {}, receiptPools: {},
     drops: {
       [disabled.dropId]: disabled,
       [enabled.dropId]: enabled,
     },
   });
-  const generatedSection = deploymentDropsDeclarationSource(source);
-  const disabledSection = generatedSection.slice(
-    generatedSection.indexOf('disabled_card_checkout: {'),
-    generatedSection.indexOf('enabled_card_checkout: {'),
-  );
-  const enabledSection = generatedSection.slice(
-    generatedSection.indexOf('enabled_card_checkout: {'),
-  );
-  assert.match(disabledSection, /stripeCheckoutEnabled: false/);
-  assert.match(
-    disabledSection,
-    new RegExp(
-      `stripeProductTaxCode: '${CARD_NFT_2_STRIPE_PRODUCT_TAX_CODE}'`,
-    ),
-  );
-  assert.doesNotMatch(enabledSection, /stripeProductTaxCode/);
+  const { disabled_card_checkout, enabled_card_checkout } = JSON.parse(source).drops;
+  assert.equal(disabled_card_checkout.stripeCheckoutEnabled, false);
+  assert.equal(disabled_card_checkout.stripeProductTaxCode, CARD_NFT_2_STRIPE_PRODUCT_TAX_CODE);
+  assert.equal(Object.hasOwn(enabled_card_checkout, 'stripeProductTaxCode'), false);
 
   await withTempCanonical(source, async (filePath) => {
     const firstRead = await readDeploymentDropRegistry(filePath);
@@ -1452,11 +1234,7 @@ test('canonical renderer round-trips default Stripe tax codes according to effec
       firstRead.drops.enabled_card_checkout.stripeProductTaxCode,
       CARD_NFT_2_STRIPE_PRODUCT_TAX_CODE,
     );
-    const renderedAgain = renderDeploymentRegistryFileFromSource({
-      filePath,
-      existingContent: firstRead.sourceContent,
-      drops: firstRead.drops,
-    });
+    const renderedAgain = renderDeploymentRegistryFile(firstRead);
     assert.equal(renderedAgain, source);
     writeDeploymentRegistryFile({
       filePath,
@@ -1474,7 +1252,7 @@ test('canonical registry writer requires an existing target', async (t) => {
     path.join(os.tmpdir(), 'deployment-registry-missing-writer-test-'),
   );
   t.after(() => rm(root, { recursive: true, force: true }));
-  const filePath = path.join(root, 'deploymentRegistry.ts');
+  const filePath = path.join(root, 'deployments.json');
 
   assert.throws(
     () =>
@@ -1495,7 +1273,7 @@ test('canonical registry writer rejects stale preparation without overwriting co
     path.join(os.tmpdir(), 'deployment-registry-conflict-test-'),
   );
   t.after(() => rm(root, { recursive: true, force: true }));
-  const filePath = path.join(root, 'deploymentRegistry.ts');
+  const filePath = path.join(root, 'deployments.json');
   const concurrent = 'concurrent\n';
   await writeFile(filePath, concurrent, 'utf8');
 
@@ -1516,7 +1294,7 @@ test('canonical registry writer leaves inode and mutation timestamps untouched o
     path.join(os.tmpdir(), 'deployment-registry-noop-test-'),
   );
   t.after(() => rm(root, { recursive: true, force: true }));
-  const filePath = path.join(root, 'deploymentRegistry.ts');
+  const filePath = path.join(root, 'deployments.json');
   const content = 'unchanged\n';
   await writeFile(filePath, content, 'utf8');
   await utimes(filePath, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
@@ -1542,8 +1320,8 @@ test('canonical registry writer preserves hard-link identity and updates every l
     path.join(os.tmpdir(), 'deployment-registry-hardlink-test-'),
   );
   t.after(() => rm(root, { recursive: true, force: true }));
-  const filePath = path.join(root, 'deploymentRegistry.ts');
-  const hardLinkPath = path.join(root, 'deploymentRegistry-hardlink.ts');
+  const filePath = path.join(root, 'deployments.json');
+  const hardLinkPath = path.join(root, 'deployments-hardlink.json');
   await writeFile(filePath, 'before\n', 'utf8');
   await link(filePath, hardLinkPath);
   const before = await stat(filePath);
@@ -1572,8 +1350,8 @@ test('canonical registry writer follows a symlink without replacing it', async (
     path.join(os.tmpdir(), 'deployment-registry-symlink-test-'),
   );
   t.after(() => rm(root, { recursive: true, force: true }));
-  const targetPath = path.join(root, 'deploymentRegistry-target.ts');
-  const symlinkPath = path.join(root, 'deploymentRegistry.ts');
+  const targetPath = path.join(root, 'deployments-target.json');
+  const symlinkPath = path.join(root, 'deployments.json');
   await writeFile(targetPath, 'before\n', 'utf8');
   await symlink(targetPath, symlinkPath);
   const before = await stat(targetPath);
@@ -1599,7 +1377,7 @@ test('canonical registry writer refuses a read-only target without changing it',
     path.join(os.tmpdir(), 'deployment-registry-readonly-test-'),
   );
   t.after(() => rm(root, { recursive: true, force: true }));
-  const filePath = path.join(root, 'deploymentRegistry.ts');
+  const filePath = path.join(root, 'deployments.json');
   await writeFile(filePath, 'before\n', 'utf8');
   await chmod(filePath, 0o444);
 
@@ -1628,7 +1406,7 @@ test('canonical registry writer restores prepared bytes through the same inode a
     path.join(os.tmpdir(), 'deployment-registry-write-failure-test-'),
   );
   t.after(() => rm(root, { recursive: true, force: true }));
-  const filePath = path.join(root, 'deploymentRegistry.ts');
+  const filePath = path.join(root, 'deployments.json');
   const beforeContent = 'prepared registry bytes\n';
   const nextContent = 'new registry bytes that are longer\n';
   await writeFile(filePath, beforeContent, 'utf8');
@@ -1675,7 +1453,7 @@ test('canonical registry writer does not report a close failure after a durable 
     path.join(os.tmpdir(), 'deployment-registry-close-failure-test-'),
   );
   t.after(() => rm(root, { recursive: true, force: true }));
-  const filePath = path.join(root, 'deploymentRegistry.ts');
+  const filePath = path.join(root, 'deployments.json');
   await writeFile(filePath, 'before\n', 'utf8');
 
   assert.doesNotThrow(() =>
@@ -1701,8 +1479,8 @@ test('canonical registry writer never rolls back durable bytes after post-write 
     path.join(os.tmpdir(), 'deployment-registry-post-write-replacement-test-'),
   );
   t.after(() => rm(root, { recursive: true, force: true }));
-  const filePath = path.join(root, 'deploymentRegistry.ts');
-  const detachedPath = path.join(root, 'deploymentRegistry-detached.ts');
+  const filePath = path.join(root, 'deployments.json');
+  const detachedPath = path.join(root, 'deployments-detached.json');
   const beforeContent = 'before\n';
   const nextContent = 'after durable write\n';
   const editorContent = 'editor replacement\n';
@@ -1761,20 +1539,14 @@ test('canonical registry writer never rolls back durable bytes after post-write 
   );
 });
 
-test('canonical generated registry rejects shared-program drops without explicit config PDAs', async () => {
-  const source = renderDeploymentRegistryFile({
-    drops: {
-      alpha: registryDrop('alpha'),
-      beta: registryDrop('beta', {
-        collectionMint: 'Collection22222222222222222222222222222222',
-      }),
-    },
-  });
-  await withTempCanonical(source, async (filePath) => {
-    await assert.rejects(
-      import(`${pathToFileURL(filePath).href}?t=${Date.now()}`),
-      /must set boxMinterConfigPda/,
-    );
+test('registry reads and writes reject shared-program drops without explicit config PDAs', async () => {
+  const drops = {
+    alpha: registryDrop('alpha'),
+    beta: registryDrop('beta', { collectionMint: 'Collection22222222222222222222222222222222' }),
+  };
+  assert.throws(() => renderDeploymentRegistryFile({ drops, tombstones: {}, receiptPools: {} }), /must set boxMinterConfigPda/);
+  await withTempCanonical(deploymentRegistryFixture(drops), async filePath => {
+    await assert.rejects(readDeploymentDropRegistry(filePath), /must set boxMinterConfigPda/);
   });
 });
 
@@ -2079,14 +1851,12 @@ async function writeStartMintCanonical(
   const canonicalPath = path.join(
     root,
     'shared',
-    'deploymentRegistry.ts',
+    'deployments.json',
   );
   await mkdir(path.dirname(canonicalPath), { recursive: true });
   await writeFile(
     canonicalPath,
-    registrySource(
-      `export const DEPLOYMENT_DROPS = ${JSON.stringify(drops)};`,
-    ),
+    deploymentRegistryFixture(drops),
     'utf8',
   );
   return canonicalPath;
@@ -2122,7 +1892,7 @@ test('start-mint rejects a malformed canonical registry', async (t) => {
   const canonicalPath = path.join(
     root,
     'shared',
-    'deploymentRegistry.ts',
+    'deployments.json',
   );
   await mkdir(path.dirname(canonicalPath), { recursive: true });
   await writeFile(canonicalPath, 'export const SOMETHING_ELSE = {};\n', 'utf8');
@@ -2132,7 +1902,7 @@ test('start-mint rejects a malformed canonical registry', async (t) => {
       root,
       requestedDropId: 'missing_drop',
     }),
-    /exactly one top-level exported const DEPLOYMENT_DROPS declaration/,
+    /Invalid deployment registry JSON/,
   );
 });
 
@@ -2144,10 +1914,10 @@ test('start-mint rejects a dangling canonical registry symlink', async (t) => {
   const canonicalPath = path.join(
     root,
     'shared',
-    'deploymentRegistry.ts',
+    'deployments.json',
   );
   await mkdir(path.dirname(canonicalPath), { recursive: true });
-  await symlink('missing-deployment-registry.ts', canonicalPath);
+  await symlink('missing-deployments.json', canonicalPath);
 
   await assert.rejects(
     resolveDeploymentConfig({
@@ -2238,26 +2008,41 @@ test('set-mint-prices preserves its historical schema and discriminator errors',
 });
 
 
+test('registry reads, writes and runtime projections reject unexpected inventory manifest fields', async () => {
+  const drop = {
+    ...miNoteDropFixture(),
+    maxSupply: 1,
+    inventoryManifest: { sha256: 'a'.repeat(64), cardIds: [3, 13], extra: true },
+  };
+  const drops = { [drop.dropId]: drop };
+  const error = /Invalid drop inventory manifest/;
+  await withTempCanonical(deploymentRegistryFixture(drops), async filePath => {
+    await assert.rejects(readDeploymentDropRegistry(filePath), error);
+  });
+  assert.throws(() => renderDeploymentRegistryFile({ drops, tombstones: {}, receiptPools: {} }), error);
+  assert.throws(() => projectDeploymentDropCore(drop), error);
+  const invalidHash = { ...drop, inventoryManifest: { sha256: ['a'.repeat(64)], cardIds: [3, 13] } };
+  await withTempCanonical(deploymentRegistryFixture({ [drop.dropId]: invalidHash }), async filePath => {
+    await assert.rejects(readDeploymentDropRegistry(filePath), error);
+  });
+});
+
 test('two-config registry survives read-render-read with its immutable inventory', async () => {
   const drop = { ...miNoteDropFixture(), maxSupply: 2,
     inventoryManifest: { sha256: 'a'.repeat(64), cardIds: [3, 13, 1409, 1430] } };
-  const source = registrySource(`export const DEPLOYMENT_DROPS = ${JSON.stringify({ [drop.dropId]: drop })};`);
+  const source = deploymentRegistryFixture({ [drop.dropId]: drop });
   await withTempCanonical(source, async (filePath) => {
     const first = await readDeploymentDropRegistry(filePath);
     assert.deepEqual(first.drops[drop.dropId].operationsConfig, drop.operationsConfig);
     assert.deepEqual(first.drops[drop.dropId].inventoryManifest, drop.inventoryManifest);
-    const rendered = renderDeploymentRegistryFileFromSource({
-      filePath, existingContent: first.sourceContent, drops: first.drops, tombstones: first.tombstones,
-    });
+    const rendered = renderDeploymentRegistryFile(first);
     await writeFile(filePath, rendered);
     const second = await readDeploymentDropRegistry(filePath);
     assert.deepEqual(second.drops[drop.dropId], first.drops[drop.dropId]);
     assert.deepEqual(second.drops[drop.dropId].inventoryManifest!.cardIds, [3, 13, 1409, 1430]);
     const collision = { ...drop, dropId: drop.operationsConfig!.configId,
       boxMinterConfigPda: drop.operationsConfig!.boxMinterConfigPda, operationsConfig: undefined, inventoryManifest: undefined };
-    await writeFile(filePath, registrySource(`export const DEPLOYMENT_DROPS = ${JSON.stringify({
-      [drop.dropId]: drop, [collision.dropId]: collision,
-    })};`));
+    await writeFile(filePath, deploymentRegistryFixture({ [drop.dropId]: drop, [collision.dropId]: collision }));
     await assert.rejects(readDeploymentDropRegistry(filePath), /config identity collision/);
   });
 });

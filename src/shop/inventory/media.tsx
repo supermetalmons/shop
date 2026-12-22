@@ -1,55 +1,27 @@
 import { useFigureImage } from '../../hooks/useFigureImage';
 import { ColorSchemeImage } from '../../components/ColorSchemeImage';
-import {
-  isDropFamily
-} from '../../config/deployment';
-import {
-  normalizeBoxDisplayImage
-} from '../../lib/dropContent';
-import {
-  InventoryItem
-} from '../../types';
+import { dropPolicy } from '../../config/dropsExtraContent';
+import { normalizeBoxDisplayImage } from '../../lib/dropContent';
+import type { InventoryItem } from '../../types';
 
-export function moveLittleSwagBoxesFamilyToEnd<T extends { dropId?: string; }>(items: readonly T[]): T[] {
-  const leading: T[] = [];
-  const trailing: T[] = [];
-  const littleSwagFamilyByDropId = new Map<string, boolean>();
-  items.forEach((item) => {
-    const dropId = item.dropId || '';
-    let isLittleSwagFamily = littleSwagFamilyByDropId.get(dropId);
-    if (typeof isLittleSwagFamily !== 'boolean') {
-      isLittleSwagFamily = isDropFamily(dropId, 'little_swag_boxes');
-      littleSwagFamilyByDropId.set(dropId, isLittleSwagFamily);
+export function orderInventoryGroups(...groups: (readonly InventoryItem[])[]): InventoryItem[] {
+  const packs: InventoryItem[] = [];
+  const figures: InventoryItem[] = [];
+  const receipts: InventoryItem[] = [];
+  const remaining: InventoryItem[] = [];
+  for (const group of groups) {
+    const trailing: InventoryItem[] = [];
+    for (const item of group) {
+      const order = dropPolicy(item.dropId).inventoryOrder;
+      if (order === 'packs_first' && item.kind === 'box') packs.push(item);
+      else if (order === 'packs_first' && item.kind === 'dude') figures.push(item);
+      else if (order === 'packs_first' && item.kind === 'certificate') receipts.push(item);
+      else if (order === 'last' && item.kind !== 'preorder') trailing.push(item);
+      else remaining.push(item);
     }
-    if (isLittleSwagFamily) trailing.push(item);
-    else leading.push(item);
-  });
-  return trailing.length ? [...leading, ...trailing] : [...leading];
-}
-
-export function prioritizeMiNoteCardsFamily<T extends Pick<InventoryItem, 'dropId' | 'kind'>>(items: readonly T[]): T[] {
-  const packs: T[] = [];
-  const cards: T[] = [];
-  const receipts: T[] = [];
-  const remaining: T[] = [];
-  items.forEach((item) => {
-    if (isDropFamily(item.dropId, 'mi_note_cards')) {
-      if (item.kind === 'box') {
-        packs.push(item);
-        return;
-      }
-      if (item.kind === 'dude') {
-        cards.push(item);
-        return;
-      }
-      if (item.kind === 'certificate') {
-        receipts.push(item);
-        return;
-      }
-    }
-    remaining.push(item);
-  });
-  return [...packs, ...cards, ...receipts, ...remaining];
+    for (const item of trailing) remaining.push(item);
+  }
+  return packs.concat(figures, receipts, remaining);
 }
 
 export function FigureTileImage(props: {

@@ -1,5 +1,4 @@
 import { useEffect } from 'react';
-import { isDropFamily } from '../../config/deployment';
 import { preloadDrifCardVisualAssets } from '../../lib/drifCardVisualAssets';
 import type { InventoryItem } from '../../types';
 import { resolveItemViewer } from './itemViewer';
@@ -22,9 +21,7 @@ export function useShopRevealPreloading(
   useEffect(() => {
     if (!routeDrop || !shouldPreloadBoxFramesInitial || typeof window === 'undefined') return;
     const { dropId } = routeDrop;
-    if (!isDropFamily(routeDrop, 'card_nft_2')) {
-      preloadInteractiveCardPackRevealPackAssetsForDropId(dropId);
-    }
+    preloadInteractiveCardPackRevealPackAssetsForDropId(dropId);
     if (!dropRevealIsAnimated(dropId)) return;
     preloadBoxFrames(1, revealClickMaxForDropId(dropId), dropId);
     const preloadAutoplay = () => preloadBoxFrames(revealAutoplayStartForDropId(dropId), revealFrameCountForDropId(dropId), dropId);

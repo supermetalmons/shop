@@ -1,6 +1,7 @@
 import {
   writeDiscountMerkleJson,
   prepareInitDropInputs,
+  validateDeploymentDiscountRoots,
   validateDiscountMerkleDatasetForDeploy,
   finalizeDiscountMerkleAndDeploymentRegistry,
 } from './shared/deploymentDiscounts.ts';
@@ -22,11 +23,12 @@ import {
   validateReceiptPoolDeployment,
 } from './shared/receiptPoolDeployment.ts';
 import { retryRpcRead } from './shared/solanaRpcRead.ts';
-import { requireIntegerInRange, requireDiscountMintsPerWallet } from './shared/deploymentInputValidation.ts';
+import { requireIntegerInRange, requireDiscountMintsPerWallet, validateBoxMinterInitInputs } from './shared/deploymentInputValidation.ts';
 import { registerDeploymentCleanup } from './shared/deploymentCleanup.ts';
 import { createSolanaBuildWorkspace } from './shared/solanaBuild.ts';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { createHash } from 'crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { tmpdir } from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -51,13 +53,13 @@ import {
 
 import {
   acquireDeploymentRegistryMutationLock,
-  assertReceiptPoolDropRelations,
   DeploymentRegistryPostCommitVerificationError,
   normalizeDropBase,
   normalizeDropSalesMode,
   normalizeAndValidateDropId,
+  DEPLOYMENT_MANIFEST_PATH,
   readDeploymentDropRegistry,
-  renderDeploymentRegistryFileFromSource,
+  renderDeploymentRegistryFile,
   resolveDropAssetUrl,
   resolveStripeCheckoutEnabledForDropFamily,
   resolveStripeProductTaxCodeForDropFamily,
@@ -65,10 +67,9 @@ import {
   writeDeploymentRegistryFile,
   type DeploymentDropConfigSerialized,
   type DropFamily,
-  type DropSalesMode,
+  type DeploymentDropRegistry,
   type MetadataPathFormat,
   type MintSelectionConfigSerialized,
-  type PaymentRoutingConfig,
 } from './shared/deploymentRegistry.ts';
 import {
   requireReceiptPoolSpec,
@@ -99,7 +100,6 @@ import {
   Connection,
   ComputeBudgetProgram,
   Keypair,
-  LAMPORTS_PER_SOL,
   PublicKey,
   SystemProgram,
   Transaction,
@@ -447,11 +447,16 @@ function assertReceiptsTreeCapacityForMaxSupply(args: {
   }
 }
 
+function reservedReceiptLeaves(drop: { maxSupply: number; receiptMaxId?: number }) {
+  return drop.receiptMaxId ?? drop.maxSupply;
+}
+
 export function assertReceiptPoolCapacity(args: {
   solanaCluster: SolanaCluster;
   receiptPoolId: string;
   metadataBase: string;
   maxSupply: number;
+  receiptMaxId?: number;
   treeMaxDepth: number;
   existingDrops: Record<string, DeploymentDropConfigSerialized>;
   onchainNumMinted?: number;
@@ -473,7 +478,7 @@ export function assertReceiptPoolCapacity(args: {
     );
   }
   const existingReservation = members.reduce(
-    (sum, drop) => sum + drop.maxSupply,
+    (sum, drop) => sum + reservedReceiptLeaves(drop),
     0,
   );
   const maxSupply = requireIntegerInRange({
@@ -482,7 +487,12 @@ export function assertReceiptPoolCapacity(args: {
     min: 1,
     max: 0xffff_ffff,
   });
-  const reservedLeaves = existingReservation + maxSupply;
+  const reservedLeaves = existingReservation + requireIntegerInRange({
+    value: reservedReceiptLeaves(args),
+    label: 'receipt pool reservation',
+    min: maxSupply,
+    max: 0xffff_ffff,
+  });
   const capacity = 2 ** args.treeMaxDepth;
   if (reservedLeaves > capacity) {
     throw new Error(
@@ -998,6 +1008,7 @@ async function assertDropIdNotConfiguredInDeploymentRegistry(args: {
     expectedContent: registry.sourceContent,
     nextContent: registry.sourceContent,
   });
+  return registry;
 }
 
 function throwFreshDeployOnlyForExistingConfig(args: {
@@ -1020,172 +1031,91 @@ function throwFreshDeployOnlyForExistingConfig(args: {
   );
 }
 
-async function prepareDeploymentRegistry(args: {
+export function prepareDeploymentRegistry(registry: DeploymentDropRegistry, drop: DeploymentDropConfigSerialized) {
+  const { dropId } = drop;
+  if (Object.hasOwn(registry.drops, dropId) || Object.hasOwn(registry.tombstones, dropId)) {
+    throw new Error(`Deployment registry already contains ${dropId}. Choose a new drop ID.`);
+  }
+  const drops = { ...registry.drops, [dropId]: drop };
+  validateDeploymentDiscountRoots(drops);
+  const prices = validateBoxMinterInitInputs(drop);
+  const content = renderDeploymentRegistryFile({ ...registry, drops });
+  return { ...prices, content };
+}
+
+function assertReceiptPoolUnchanged(
+  before: DeploymentDropRegistry,
+  current: DeploymentDropRegistry,
+  drop: DeploymentDropConfigSerialized,
+) {
+  if (!drop.receiptPoolId) return;
+  const key = `${drop.solanaCluster}:${drop.receiptPoolId}`;
+  const reservations = (registry: DeploymentDropRegistry) => new Map(Object.values(registry.drops)
+    .filter(row => row.solanaCluster === drop.solanaCluster && row.receiptPoolId === drop.receiptPoolId)
+    .map(row => [row.dropId, [row.maxSupply, reservedReceiptLeaves(row)]]));
+  if (!isDeepStrictEqual(before.receiptPools[key], current.receiptPools[key]) ||
+      !isDeepStrictEqual(reservations(before), reservations(current))) {
+    throw new Error(`Receipt pool ${key} or its reservations changed during deployment.`);
+  }
+}
+
+export async function commitFundedDeployment(args: {
   root: string;
-  solanaCluster: SolanaCluster;
-  dropId: string;
-  dropFamily: DropFamily;
-  collectionName: string;
-  displayName?: string;
-  salesMode?: DropSalesMode;
-  receiptPoolId?: string;
-  metadataBase: string;
-  metadataPathFormat: MetadataPathFormat;
-  mintSelection?: MintSelectionConfigSerialized;
-  treasury?: string;
-  paymentRouting?: PaymentRoutingConfig;
-  priceSol: number;
-  discountPriceSol: number;
-  stripeCheckoutEnabled?: boolean;
-  stripeLiveUnitAmountCents?: number;
-  discountMintsPerWallet: number;
-  discountMerkleRoot: string;
-  maxSupply: number;
-  itemsPerBox: number;
-  maxPerTx: number;
-  namePrefix: string;
-  figureNamePrefix: string;
-  symbol: string;
-  boxMinterProgramId: string;
-  boxMinterConfigPda?: string;
-  collectionMint: string;
-  receiptsMerkleTree: string;
-  receiptsTreeMaxDepth?: number;
-  receiptsTreeCanopyDepth?: number;
-  deliveryLookupTable: string;
-  stripeProductTaxCode?: string;
-}): Promise<{
-  filePath: string;
-  drops: Record<string, DeploymentDropConfigSerialized>;
-  sourceSnapshot: ExistingTextFileSnapshot;
-  expectedWrittenSnapshot: ExistingTextFileSnapshot;
-}> {
-  const filePath = path.join(
-    args.root,
-    'shared',
-    'deploymentRegistry.ts',
-  );
-  const normalizedDropId = normalizeAndValidateDropId(
-    args.dropId,
-    'deployment registry dropId',
-  );
-  const existing = await readDeploymentDropRegistry(filePath);
-  const sourceSnapshot: ExistingTextFileSnapshot = {
-    exists: true,
-    content: existing.sourceContent,
-  };
-  if (
-    Object.prototype.hasOwnProperty.call(
-      existing.drops,
-      normalizedDropId,
-    )
-  ) {
-    throw new Error(
-      `Drop ${normalizedDropId} already exists in ${filePath}. Append-only deploy refuses duplicates.`,
-    );
+  lockedRegistry: DeploymentDropRegistry;
+  drop: DeploymentDropConfigSerialized;
+  lookupTable: PublicKey;
+  reuse: { referenceDropId?: string } | null;
+  readPoolMinted?: () => Promise<number>;
+}) {
+  const { root, lockedRegistry, lookupTable, reuse } = args;
+  const registryPath = path.join(root, DEPLOYMENT_MANIFEST_PATH);
+  const drop = { ...args.drop, deliveryLookupTable: lookupTable.toBase58() };
+  const onchainNumMinted = drop.receiptPoolId ? await args.readPoolMinted?.() : undefined;
+  const current = await readDeploymentDropRegistry(registryPath);
+  const { content: nextContent } = prepareDeploymentRegistry(current, drop);
+  if (current.sourceContent !== lockedRegistry.sourceContent) {
+    assertReceiptPoolUnchanged(lockedRegistry, current, drop);
+    const selection = {
+      registry: current,
+      solanaCluster: drop.solanaCluster,
+      dropId: drop.dropId,
+      desiredMetadataPathFormat: drop.metadataPathFormat,
+    };
+    if (reuse) {
+      const selected = resolveReusableProgramId({ ...selection, referenceDropId: reuse.referenceDropId });
+      if (selected.programId !== drop.boxMinterProgramId) {
+        throw new Error(`Reusable program changed during deployment of ${drop.dropId}.`);
+      }
+    }
+    assertProgramReuseMatchesMetadataPathFormat({ ...selection, programId: drop.boxMinterProgramId });
   }
-  if (
-    Object.prototype.hasOwnProperty.call(
-      existing.tombstones,
-      normalizedDropId,
-    )
-  ) {
-    throw new Error(
-      `Drop ${normalizedDropId} has a tombstoned BoxMinter config in ${filePath}. Append-only deploy refuses reuse.`,
-    );
+  if (drop.receiptPoolId) {
+    if (onchainNumMinted === undefined || !Number.isSafeInteger(onchainNumMinted) || onchainNumMinted < 0) {
+      throw new Error('A current minted leaf count is required to register a pooled drop.');
+    }
+    const pool = current.receiptPools[`${drop.solanaCluster}:${drop.receiptPoolId}`];
+    assertReceiptPoolCapacity({
+      solanaCluster: drop.solanaCluster,
+      receiptPoolId: drop.receiptPoolId,
+      metadataBase: drop.metadataBase,
+      maxSupply: drop.maxSupply,
+      receiptMaxId: drop.receiptMaxId,
+      treeMaxDepth: pool.receiptsTreeMaxDepth,
+      existingDrops: current.drops,
+      onchainNumMinted,
+    });
   }
-  const nextDrops = { ...existing.drops };
-  const collectionName =
-    String(args.collectionName ?? '').trim() || normalizedDropId;
-  const dropFamily = requireDropFamily(args.dropFamily, 'dropFamily');
-  const stripeCheckout = resolveStripeCheckoutEnabledForDropFamily(args.stripeCheckoutEnabled, dropFamily);
-  const stripeLiveUnitAmountCents =
-    args.stripeLiveUnitAmountCents == null
-      ? undefined
-      : requireStripeLiveUnitAmountCents(args.stripeLiveUnitAmountCents, 'stripeLiveUnitAmountCents');
-  assertStripeLivePriceConfigured({
-    dropId: normalizedDropId,
-    solanaCluster: args.solanaCluster,
-    stripeCheckoutEnabled: stripeCheckout.enabled,
-    stripeLiveUnitAmountCents,
+  return commitDeploymentRegistry({
+    registryPath,
+    expectedSnapshot: { exists: true, content: current.sourceContent },
+    expectedWrittenSnapshot: { exists: true, content: nextContent },
   });
-  const stripeProductTaxCode = resolveStripeProductTaxCodeForDropFamily(
-    args.stripeProductTaxCode,
-    dropFamily,
-    stripeCheckout.enabled,
-  );
-  nextDrops[normalizedDropId] = {
-    solanaCluster: args.solanaCluster,
-    dropId: normalizedDropId,
-    dropFamily,
-    collectionName,
-    ...(trimToUndefined(args.displayName)
-      ? { displayName: trimToUndefined(args.displayName) }
-      : {}),
-    ...(args.salesMode && args.salesMode !== 'standard'
-      ? { salesMode: args.salesMode }
-      : {}),
-    ...(trimToUndefined(args.receiptPoolId)
-      ? { receiptPoolId: trimToUndefined(args.receiptPoolId) }
-      : {}),
-    metadataBase: normalizeDropBase(args.metadataBase),
-    metadataPathFormat: args.metadataPathFormat,
-    ...(args.mintSelection ? { mintSelection: args.mintSelection } : {}),
-    ...(args.paymentRouting
-      ? { paymentRouting: args.paymentRouting }
-      : { treasury: requireNonEmptyString(args.treasury, 'treasury') }),
-    priceSol: Number(args.priceSol),
-    discountPriceSol: Number(args.discountPriceSol),
-    ...(stripeCheckout.enabled ? { stripeCheckoutEnabled: true } : stripeCheckout.disabledOverride ? { stripeCheckoutEnabled: false } : {}),
-    ...(stripeLiveUnitAmountCents != null ? { stripeLiveUnitAmountCents } : {}),
-    ...(stripeProductTaxCode ? { stripeProductTaxCode } : {}),
-    discountMintsPerWallet: requireDiscountMintsPerWallet(args.discountMintsPerWallet, 'discountMintsPerWallet'),
-    discountMerkleRoot: args.discountMerkleRoot,
-    maxSupply: Math.floor(Number(args.maxSupply)),
-    itemsPerBox: Math.floor(Number(args.itemsPerBox)),
-    maxPerTx: Math.floor(Number(args.maxPerTx)),
-    namePrefix: args.namePrefix,
-    figureNamePrefix: args.figureNamePrefix,
-    symbol: args.symbol,
-    boxMinterProgramId: args.boxMinterProgramId,
-    ...(trimToUndefined(args.boxMinterConfigPda) ? { boxMinterConfigPda: trimToUndefined(args.boxMinterConfigPda) } : {}),
-    collectionMint: args.collectionMint,
-    receiptsMerkleTree: args.receiptsMerkleTree,
-    ...(args.receiptsTreeMaxDepth != null
-      ? {
-          receiptsTreeMaxDepth: Math.floor(
-            Number(args.receiptsTreeMaxDepth),
-          ),
-        }
-      : {}),
-    ...(args.receiptsTreeCanopyDepth != null
-      ? {
-          receiptsTreeCanopyDepth: Math.floor(
-            Number(args.receiptsTreeCanopyDepth),
-          ),
-        }
-      : {}),
-    deliveryLookupTable: args.deliveryLookupTable,
-  };
-  assertReceiptPoolDropRelations({
-    drops: nextDrops,
-    receiptPools: existing.receiptPools,
-  });
-  const expectedWrittenContent = renderDeploymentRegistryFileFromSource({
-    filePath,
-    existingContent: sourceSnapshot.content,
-    drops: nextDrops,
-    tombstones: existing.tombstones,
-  });
-  return {
-    filePath,
-    drops: nextDrops,
-    sourceSnapshot,
-    expectedWrittenSnapshot: {
-      exists: true,
-      content: expectedWrittenContent,
-    },
-  };
+}
+
+function planDeploymentAccount(existing?: PublicKey) {
+  if (existing) return { publicKey: existing, signer: null };
+  const signer = Keypair.generate();
+  return { publicKey: signer.publicKey, signer };
 }
 
 async function upsertMplCoreCollectionRoyalties(args: {
@@ -1364,63 +1294,21 @@ async function assertLegacySingletonConfigAbsentForSharedProgramReuse(args: {
   );
 }
 
-async function assertProgramReuseMatchesMetadataPathFormat(args: {
-  root: string;
-  solanaCluster: string;
+function assertProgramReuseMatchesMetadataPathFormat(args: {
+  registry: DeploymentDropRegistry;
+  solanaCluster: SolanaCluster;
   dropId: string;
   programId: string;
   desiredMetadataPathFormat: MetadataPathFormat;
-}): Promise<void> {
-  const registryPath = path.join(
-    args.root,
-    'shared',
-    'deploymentRegistry.ts',
-  );
-  const registry = await readDeploymentDropRegistry(registryPath);
-  const matches = Object.values(registry.drops).map((drop) => ({
-    source: 'canonical',
-    filePath: registryPath,
-    drop,
-  })).filter(
-    ({ drop }) =>
-      drop.dropId !== args.dropId &&
-      drop.solanaCluster === args.solanaCluster &&
-      drop.boxMinterProgramId === args.programId,
-  );
-
-  if (!matches.length) return;
-
-  const formatsByDropId = new Map<string, Set<MetadataPathFormat>>();
-  matches.forEach(({ drop }) => {
-    const next = formatsByDropId.get(drop.dropId) || new Set<MetadataPathFormat>();
-    next.add(drop.metadataPathFormat);
-    formatsByDropId.set(drop.dropId, next);
-  });
-
-  const inconsistentDrops = Array.from(formatsByDropId.entries()).filter(([, formats]) => formats.size > 1);
-  if (inconsistentDrops.length) {
-    throw new Error(
-      `Deployment registry metadata path formats are inconsistent for program ${args.programId} on ${args.solanaCluster}.\n` +
-        inconsistentDrops.map(([dropId, formats]) => `- ${dropId}: ${Array.from(formats).sort().join(', ')}`).join('\n') +
-        `\n` +
-        `Fix shared/deploymentRegistry.ts before reusing this program id.`,
-    );
-  }
-
-  const mismatches = matches.filter(({ drop }) => drop.metadataPathFormat !== args.desiredMetadataPathFormat);
+}) {
+  const mismatches = Object.values(args.registry.drops).filter(drop =>
+    drop.dropId !== args.dropId && drop.solanaCluster === args.solanaCluster &&
+    drop.boxMinterProgramId === args.programId && drop.metadataPathFormat !== args.desiredMetadataPathFormat);
   if (!mismatches.length) return;
-
   throw new Error(
     `Cannot reuse program id ${args.programId} for ${args.dropId} on ${args.solanaCluster}.\n` +
       `This deploy would write the ${args.desiredMetadataPathFormat} metadata layout, but the registry already maps that program id to a different layout:\n` +
-      mismatches
-        .map(
-          ({ drop, source, filePath }) =>
-            `- ${drop.dropId}: ${drop.metadataPathFormat} (${source}: ${path.relative(args.root, filePath)})`,
-        )
-        .join('\n') +
-      `\n` +
-      `Fix: set NEW_DROP.deploy.reuseProgramId=false in ${getActiveNewDropConfigPath()} to start a fresh compact-format lineage.`,
+      mismatches.map(drop => `- ${drop.dropId}: ${drop.metadataPathFormat} (${DEPLOYMENT_MANIFEST_PATH})`).join('\n'),
   );
 }
 
@@ -1512,70 +1400,37 @@ function deployedProgramMatchesBinary(args: {
   }
 }
 
-function uniqueStrings(values: string[]) {
-  return Array.from(new Set(values.map((value) => String(value || '').trim()).filter(Boolean)));
-}
-
 type ReusableProgramResolution = {
   programId: string;
   source: string;
 };
 
-async function resolveReusableProgramId(args: {
-  root: string;
+function resolveReusableProgramId(args: {
+  registry: DeploymentDropRegistry;
   solanaCluster: SolanaCluster;
   dropId: string;
   desiredMetadataPathFormat: MetadataPathFormat;
   referenceDropId?: string;
-}): Promise<ReusableProgramResolution> {
+}): ReusableProgramResolution {
   const dropId = normalizeAndValidateDropId(args.dropId);
   const rawReferenceDropId = trimToUndefined(args.referenceDropId);
-  const referenceDropId = rawReferenceDropId
-    ? normalizeAndValidateDropId(
-        rawReferenceDropId,
-        'NEW_DROP.deploy.reuseProgramIdFromDropId',
-      )
-    : undefined;
-  const registryPath = path.join(
-    args.root,
-    'shared',
-    'deploymentRegistry.ts',
-  );
-  const registry = await readDeploymentDropRegistry(registryPath);
-  const entries = Object.values(registry.drops).map((drop) => ({
-    source: path.relative(args.root, registryPath),
-    drop,
-  }));
-
-  if (referenceDropId) {
-    const matches = entries.filter(({ drop }) => drop.dropId === referenceDropId && drop.solanaCluster === args.solanaCluster);
-    if (!matches.length) {
+  if (rawReferenceDropId) {
+    const referenceDropId = normalizeAndValidateDropId(rawReferenceDropId, 'NEW_DROP.deploy.reuseProgramIdFromDropId');
+    const reference = args.registry.drops[referenceDropId];
+    if (!reference || reference.solanaCluster !== args.solanaCluster) {
       throw new Error(
         `NEW_DROP.deploy.reuseProgramIdFromDropId=${referenceDropId} did not match any ${args.solanaCluster} deployment registry entry.\n` +
           `Fix ${getActiveNewDropConfigPath()} or deploy that reference drop first.`,
       );
     }
-    const programIds = uniqueStrings(matches.map(({ drop }) => drop.boxMinterProgramId));
-    if (programIds.length !== 1) {
-      throw new Error(
-        `Reference drop ${referenceDropId} has inconsistent program ids on ${args.solanaCluster}: ${programIds.join(', ') || '(none)'}.`,
-      );
-    }
-    new PublicKey(programIds[0]);
-    return {
-      programId: programIds[0],
-      source: `${referenceDropId} (${uniqueStrings(matches.map((match) => match.source)).join(', ')})`,
-    };
+    new PublicKey(reference.boxMinterProgramId);
+    return { programId: reference.boxMinterProgramId, source: `${referenceDropId} (${DEPLOYMENT_MANIFEST_PATH})` };
   }
 
-  const candidates = entries.filter(
-    ({ drop }) =>
-      drop.dropId !== dropId &&
-      drop.solanaCluster === args.solanaCluster &&
-      drop.metadataPathFormat === args.desiredMetadataPathFormat &&
-      String(drop.boxMinterProgramId || '').trim(),
-  );
-  const programIds = uniqueStrings(candidates.map(({ drop }) => drop.boxMinterProgramId));
+  const candidates = Object.values(args.registry.drops).filter(drop =>
+    drop.dropId !== dropId && drop.solanaCluster === args.solanaCluster &&
+    drop.metadataPathFormat === args.desiredMetadataPathFormat);
+  const programIds = [...new Set(candidates.map(drop => drop.boxMinterProgramId))];
   if (programIds.length === 1) {
     new PublicKey(programIds[0]);
     return {
@@ -1602,8 +1457,10 @@ export async function revalidateReusableProgramResolution(args: {
   desiredMetadataPathFormat: MetadataPathFormat;
   referenceDropId?: string;
   expected: ReusableProgramResolution;
+  registry?: DeploymentDropRegistry;
 }): Promise<ReusableProgramResolution> {
-  const current = await resolveReusableProgramId(args);
+  const registry = args.registry ?? await readDeploymentDropRegistry(path.join(args.root, DEPLOYMENT_MANIFEST_PATH));
+  const current = resolveReusableProgramId({ ...args, registry });
   const expectedProgramId = new PublicKey(args.expected.programId);
   const currentProgramId = new PublicKey(current.programId);
   if (!currentProgramId.equals(expectedProgramId)) {
@@ -1614,8 +1471,8 @@ export async function revalidateReusableProgramResolution(args: {
         `No deployment mutation was started. Rerun to review and validate the current program lineage.`,
     );
   }
-  await assertProgramReuseMatchesMetadataPathFormat({
-    root: args.root,
+  assertProgramReuseMatchesMetadataPathFormat({
+    registry,
     solanaCluster: args.solanaCluster,
     dropId: args.dropId,
     programId: current.programId,
@@ -1696,9 +1553,9 @@ async function createReceiptsMerkleTree(args: {
   connection: Connection;
   payer: Keypair;
   tree: PreparedReceiptsTreeConfig;
-}): Promise<PublicKey> {
-  const { connection, payer, tree } = args;
-  const merkleTree = Keypair.generate();
+  merkleTree: Keypair;
+}): Promise<void> {
+  const { connection, payer, tree, merkleTree } = args;
   const space = getConcurrentMerkleTreeAccountSize(tree.maxDepth, tree.maxBufferSize, tree.canopyDepth);
   const lamports = await retryRpcRead('getMinimumBalanceForRentExemption(create receipts Merkle tree)', () =>
     connection.getMinimumBalanceForRentExemption(space, 'confirmed'),
@@ -1732,7 +1589,6 @@ async function createReceiptsMerkleTree(args: {
   });
   console.log('✅ Receipt cNFT Merkle tree created:', sig);
   console.log('  RECEIPTS_MERKLE_TREE:', merkleTree.publicKey.toBase58());
-  return merkleTree.publicKey;
 }
 
 function writeFreshProgramKeypair(programKeypairPath: string, kp: Keypair): { backupPath?: string } {
@@ -1832,11 +1688,7 @@ async function main() {
   const __dirname = path.dirname(__filename);
   const root = path.resolve(__dirname, '..');
   const onchainDir = path.join(root, 'onchain');
-  const deploymentRegistryPath = path.join(
-    root,
-    'shared',
-    'deploymentRegistry.ts',
-  );
+  const deploymentRegistryPath = path.join(root, DEPLOYMENT_MANIFEST_PATH);
   const { config: newDropConfig, configPath } = await loadNewDropConfigById({
     root,
     dropId: requestedDropId,
@@ -1874,7 +1726,7 @@ async function main() {
     ? requireReceiptPoolSpec(receiptPoolId)
     : null;
   const dropSeed = deriveDropSeed(dropId);
-  await assertDropIdNotConfiguredInDeploymentRegistry({
+  const preflightRegistry = await assertDropIdNotConfiguredInDeploymentRegistry({
     dropId,
     registryPath: deploymentRegistryPath,
   });
@@ -1906,9 +1758,6 @@ async function main() {
         `These values must match before deploying.`,
     );
   }
-  const preflightRegistry = await readDeploymentDropRegistry(
-    deploymentRegistryPath,
-  );
   let receiptMetadataTreeCapacity: number | null = null;
   const receiptPoolDeployment = receiptPoolSpec
     ? preflightRegistry.receiptPools[
@@ -2002,85 +1851,89 @@ async function main() {
   // Fail fast if the target cluster/RPC does not have the Metaplex programs we depend on.
   const connection = new Connection(rpcUrlForApps, { commitment: 'confirmed' });
   await assertExternalProgramsDeployed(connection, cluster);
-  if (receiptPoolSpec && receiptPoolDeployment) {
-    const treeState = await validateReceiptPoolDeployment({
-      connection,
-      deployment: receiptPoolDeployment,
-      spec: receiptPoolSpec,
-      solanaCluster: cluster,
-    });
+  const readPoolMinted = receiptPoolSpec && receiptPoolDeployment
+    ? async () => (await validateReceiptPoolDeployment({
+        connection, deployment: receiptPoolDeployment, spec: receiptPoolSpec, solanaCluster: cluster,
+      })).numMinted
+    : undefined;
+  async function checkLivePool(registry: DeploymentDropRegistry) {
+    if (!receiptPoolSpec || !readPoolMinted) return;
+    const key = `${cluster}:${receiptPoolSpec.receiptPoolId}`;
+    if (!isDeepStrictEqual(registry.receiptPools[key], receiptPoolDeployment)) {
+      throw new Error(`Receipt pool ${key} changed while awaiting credentials`);
+    }
     assertReceiptPoolCapacity({
       solanaCluster: cluster,
       receiptPoolId: receiptPoolSpec.receiptPoolId,
       metadataBase: dropMetadataBase,
       maxSupply: dropCfg.maxSupply,
       treeMaxDepth: receiptPoolSpec.receiptsTree.maxDepth,
-      existingDrops: preflightRegistry.drops,
-      onchainNumMinted: treeState.numMinted,
+      existingDrops: registry.drops,
+      onchainNumMinted: await readPoolMinted(),
     });
   }
+  await checkLivePool(preflightRegistry);
 
   const reuseProgramId = deployCfg.reuseProgramId;
-  let expectedProgramId: string | undefined;
+  let programId: string;
   let reusableProgram: ReusableProgramResolution | null = null;
   let freshProgramKeypair: Keypair | null = null;
   if (reuseProgramId) {
-    reusableProgram = await resolveReusableProgramId({
-      root,
+    reusableProgram = resolveReusableProgramId({
+      registry: preflightRegistry,
       solanaCluster: cluster,
       dropId,
       desiredMetadataPathFormat: metadataPathFormat,
       referenceDropId: deployCfg.reuseProgramIdFromDropId,
     });
-    expectedProgramId = reusableProgram.programId;
-    console.log('Reusing deployed program id:', expectedProgramId);
+    programId = reusableProgram.programId;
+    console.log('Reusing deployed program id:', programId);
     console.log('  source:', reusableProgram.source);
   } else {
     freshProgramKeypair = Keypair.generate();
-    expectedProgramId = freshProgramKeypair.publicKey.toBase58();
+    programId = freshProgramKeypair.publicKey.toBase58();
   }
 
   // Safety preflight: validate target drop/admin and required NEW_DROP init fields before any build/deploy side effects.
-  const preflightProgramId = expectedProgramId!;
-  const preflightProgramPk = new PublicKey(preflightProgramId);
+  const programPk = new PublicKey(programId);
   if (reuseProgramId) {
     await assertReusedProgramDeployed({
       connection,
       cluster,
-      programId: preflightProgramPk,
+      programId: programPk,
     });
     await assertLegacySingletonConfigAbsentForSharedProgramReuse({
       connection,
-      programId: preflightProgramPk,
-      programIdString: preflightProgramId,
+      programId: programPk,
+      programIdString: programId,
     });
-    await assertProgramReuseMatchesMetadataPathFormat({
-      root,
+    assertProgramReuseMatchesMetadataPathFormat({
+      registry: preflightRegistry,
       solanaCluster: cluster,
       dropId,
-      programId: preflightProgramId,
+      programId,
       desiredMetadataPathFormat: metadataPathFormat,
     });
   }
-  const preflightConfigPda = boxMinterConfigPda(preflightProgramPk, dropSeed);
-  const preflightCfgInfo = await retryRpcRead(`getAccountInfo(preflight config ${preflightConfigPda.toBase58()})`, () =>
-    connection.getAccountInfo(preflightConfigPda, { commitment: 'confirmed' }),
+  const configPda = boxMinterConfigPda(programPk, dropSeed);
+  const preflightCfgInfo = await retryRpcRead(`getAccountInfo(preflight config ${configPda.toBase58()})`, () =>
+    connection.getAccountInfo(configPda, { commitment: 'confirmed' }),
   );
+  let existingCollection: PublicKey | undefined;
   if (preflightCfgInfo) {
-    const decoded = decodeBoxMinterConfigForDeployPreflight(
-      preflightCfgInfo.data,
-    );
+    const decoded = decodeBoxMinterConfigForDeployPreflight(preflightCfgInfo.data);
+    existingCollection = decoded.coreCollection;
     if (decoded.started || decoded.minted !== 0) {
       throwFreshDeployOnlyForExistingConfig({
         stage: 'preflight',
         dropId,
-        programId: preflightProgramId,
-        configPda: preflightConfigPda,
+        programId,
+        configPda,
         configData: preflightCfgInfo.data,
       });
     }
     console.log(
-      `Resumable unstarted config found: ${preflightConfigPda.toBase58()}`,
+      `Resumable unstarted config found: ${configPda.toBase58()}`,
     );
   }
   assertReceiptsTreeCapacityForMaxSupply({
@@ -2130,47 +1983,15 @@ async function main() {
   try {
   // The first check happened before the private-key prompt. Recheck under the
   // repository lock so another completed deployment cannot slip through.
-  await assertDropIdNotConfiguredInDeploymentRegistry({
+  const lockedRegistry = await assertDropIdNotConfiguredInDeploymentRegistry({
     dropId,
     registryPath: deploymentRegistryPath,
   });
-  if (receiptPoolSpec && receiptPoolDeployment) {
-    const lockedRegistry = await readDeploymentDropRegistry(
-      deploymentRegistryPath,
-    );
-    const lockedPool =
-      lockedRegistry.receiptPools[
-        `${cluster}:${receiptPoolSpec.receiptPoolId}`
-      ];
-    if (
-      !lockedPool ||
-      lockedPool.collectionMint !== receiptPoolDeployment.collectionMint ||
-      lockedPool.receiptsMerkleTree !==
-        receiptPoolDeployment.receiptsMerkleTree
-    ) {
-      throw new Error(
-        `Receipt pool ${cluster}:${receiptPoolSpec.receiptPoolId} changed while awaiting credentials`,
-      );
-    }
-    const treeState = await validateReceiptPoolDeployment({
-      connection,
-      deployment: lockedPool,
-      spec: receiptPoolSpec,
-      solanaCluster: cluster,
-    });
-    assertReceiptPoolCapacity({
-      solanaCluster: cluster,
-      receiptPoolId: receiptPoolSpec.receiptPoolId,
-      metadataBase: dropMetadataBase,
-      maxSupply: dropCfg.maxSupply,
-      treeMaxDepth: receiptPoolSpec.receiptsTree.maxDepth,
-      existingDrops: lockedRegistry.drops,
-      onchainNumMinted: treeState.numMinted,
-    });
-  }
+  await checkLivePool(lockedRegistry);
   if (reusableProgram) {
     await revalidateReusableProgramResolution({
       root,
+      registry: lockedRegistry,
       solanaCluster: cluster,
       dropId,
       desiredMetadataPathFormat: metadataPathFormat,
@@ -2187,6 +2008,62 @@ async function main() {
     proofs: initDropInputs.discountMerkle.proofs,
   });
 
+  const { requiredDropMetadataBase, discountMerkle } = initDropInputs;
+  const discountMerkleRoot = discountMerkle.root;
+  const collectionAddress = receiptPoolDeployment?.collectionMint ?? deployCfg.coreCollectionPubkey;
+  const { publicKey: resolvedCoreCollection, signer: freshCollection } = planDeploymentAccount(
+    collectionAddress ? new PublicKey(collectionAddress) : existingCollection,
+  );
+  const { publicKey: receiptsTree, signer: freshTree } = planDeploymentAccount(
+    receiptPoolDeployment ? new PublicKey(receiptPoolDeployment.receiptsMerkleTree) : undefined,
+  );
+  const treasury = new PublicKey(dropCfg.paymentRouting?.deliveryPaymentReceiver || dropCfg.treasury || payer.publicKey);
+  const mintSelection = prepareMintSelectionConfig(dropCfg);
+  const displayName = trimToUndefined(dropCfg.displayName);
+  const stripeProductTaxCode = resolveStripeProductTaxCodeForDropFamily(
+    dropCfg.stripeProductTaxCode, dropFamily, stripeCheckoutConfig.stripeCheckoutEnabled === true,
+  );
+  const maxSupply = Number(dropCfg.maxSupply);
+  const itemsPerBox = requireItemsPerBox(dropCfg.itemsPerBox, 'NEW_DROP.onchain.itemsPerBox');
+  const maxPerTx = Number(dropCfg.maxPerTx);
+  const boxMinterConfig: DeploymentDropConfigSerialized = {
+    solanaCluster: cluster,
+    dropId,
+    dropFamily,
+    collectionName: collectionMetadata.name,
+    ...(displayName ? { displayName } : {}),
+    ...(salesMode !== 'standard' ? { salesMode } : {}),
+    ...(receiptPoolId ? { receiptPoolId } : {}),
+    metadataBase: requiredDropMetadataBase,
+    metadataPathFormat,
+    ...(mintSelection ? { mintSelection } : {}),
+    ...(dropCfg.paymentRouting ? { paymentRouting: dropCfg.paymentRouting } : { treasury: treasury.toBase58() }),
+    priceSol: Number(dropCfg.priceSol),
+    discountPriceSol: Number(dropCfg.discountPriceSol),
+    ...stripeCheckoutConfig,
+    ...(stripeProductTaxCode ? { stripeProductTaxCode } : {}),
+    discountMintsPerWallet: requireDiscountMintsPerWallet(dropCfg.discountMintsPerWallet, 'NEW_DROP.onchain.discountMintsPerWallet'),
+    discountMerkleRoot: discountMerkleRoot.toString('hex'),
+    maxSupply,
+    itemsPerBox,
+    maxPerTx,
+    namePrefix: dropCfg.namePrefix,
+    figureNamePrefix: dropCfg.figureNamePrefix,
+    symbol: effectiveDropSymbol,
+    boxMinterProgramId: programId,
+    boxMinterConfigPda: configPda.toBase58(),
+    collectionMint: resolvedCoreCollection.toBase58(),
+    receiptsMerkleTree: receiptsTree.toBase58(),
+    receiptsTreeMaxDepth: receiptsTreeConfig.maxDepth,
+    receiptsTreeCanopyDepth: receiptsTreeConfig.canopyDepth,
+    deliveryLookupTable: '',
+  };
+  const { priceLamports, discountPriceLamports } = prepareDeploymentRegistry(lockedRegistry, boxMinterConfig);
+  const mintProceeds = boxMinterConfig.paymentRouting?.mintProceeds.map(recipient => ({
+    address: new PublicKey(recipient.address),
+    percentage: recipient.percentage,
+  }));
+
   const tempKeypairPath = writeTempKeypairFile(payer);
   deploymentCleanup.setTempKeypairPath(tempKeypairPath);
   const toolEnv = {
@@ -2200,7 +2077,7 @@ async function main() {
     const { backupPath } = writeFreshProgramKeypair(programKeypair, freshProgramKeypair);
     console.log(
       formatFreshProgramKeypairNotice({
-        programId: expectedProgramId!,
+        programId,
         programKeypairPath: programKeypair,
         backupPath,
       }),
@@ -2209,7 +2086,6 @@ async function main() {
 
   // 1) Build + deploy the program only for fresh shared-program lineages.
   // Reused drops intentionally skip program build/deploy; program upgrades must use upgrade-onchain.
-  let programId = preflightProgramId;
   if (reuseProgramId) {
     console.log('\nReusing deployed program; skipping program build/deploy.');
     console.log('Program deployed:', programId);
@@ -2264,8 +2140,6 @@ async function main() {
 
   // 2) Deploy on-chain prerequisites + initialize config PDA.
   // ---------------------------------------------------------------------------
-  const programPk = new PublicKey(programId);
-  const configPda = boxMinterConfigPda(programPk, dropSeed);
   const existingCfg = await retryRpcRead(`getAccountInfo(post-deploy config ${configPda.toBase58()})`, () =>
     connection.getAccountInfo(configPda, { commitment: 'confirmed' }),
   );
@@ -2274,72 +2148,9 @@ async function main() {
       `Existing config PDA has unexpected owner ${existingCfg.owner.toBase58()}`,
     );
   }
-  const requiredDropMetadataBase = initDropInputs.requiredDropMetadataBase;
-  const discountMerkle = initDropInputs.discountMerkle;
-
-  const boxMinterConfig = {
-    // Payment + mint caps
-    // Payments: SOL from box mints + delivery fees go here.
-    // Custody/vault: boxes and delivered assets still transfer to the deployer/admin key (config.admin).
-    // Set to `undefined` to default payments to the deployer/admin key.
-    treasury: dropCfg.treasury,
-    paymentRouting: dropCfg.paymentRouting,
-    priceSol: dropCfg.priceSol,
-    discountPriceSol: dropCfg.discountPriceSol,
-    stripeCheckoutEnabled: stripeCheckoutConfig.stripeCheckoutEnabled,
-    stripeLiveUnitAmountCents: stripeCheckoutConfig.stripeLiveUnitAmountCents,
-    stripeProductTaxCode: dropCfg.stripeProductTaxCode,
-    discountMintsPerWallet: requireDiscountMintsPerWallet(
-      dropCfg.discountMintsPerWallet,
-      'NEW_DROP.onchain.discountMintsPerWallet',
-    ),
-    discountMerkleRoot: discountMerkle.root,
-    maxSupply: dropCfg.maxSupply,
-    itemsPerBox: requireItemsPerBox(dropCfg.itemsPerBox, 'NEW_DROP.onchain.itemsPerBox'),
-    maxPerTx: dropCfg.maxPerTx,
-
-    // Box metadata (stored on-chain)
-    namePrefix: dropCfg.namePrefix,
-    figureNamePrefix: dropCfg.figureNamePrefix,
-    symbol: effectiveDropSymbol,
-    // Canonical drop base. The on-chain program derives:
-    // - boxes   : `${metadataBase}/b{id}.json`
-    // - figures : `${metadataBase}/f{id}.json`
-    // - receipts: `${metadataBase}/rb{id}.json` and `${metadataBase}/rf{id}.json`
-    // Existing legacy drops stay on their current shared-program lineage.
-    metadataBase: requiredDropMetadataBase,
-    mintSelection: prepareMintSelectionConfig(dropCfg),
-  };
-
-  const mintProceeds = boxMinterConfig.paymentRouting?.mintProceeds.map(
-    (recipient) => ({
-      address: new PublicKey(recipient.address),
-      percentage: recipient.percentage,
-    }),
-  );
-  const treasury = new PublicKey(
-    boxMinterConfig.paymentRouting?.deliveryPaymentReceiver ||
-      boxMinterConfig.treasury ||
-      payer.publicKey.toBase58(),
-  );
-  const priceLamports = BigInt(Math.round(Number(boxMinterConfig.priceSol) * LAMPORTS_PER_SOL));
-  const discountPriceLamports = BigInt(Math.round(Number(boxMinterConfig.discountPriceSol) * LAMPORTS_PER_SOL));
-  const discountMerkleRoot = boxMinterConfig.discountMerkleRoot;
-  const maxSupply = Number(boxMinterConfig.maxSupply);
-  const itemsPerBox = Number(boxMinterConfig.itemsPerBox);
-  const maxPerTx = Number(boxMinterConfig.maxPerTx);
-  // 2) Create or reuse an MPL-Core collection (uncompressed).
-  // IMPORTANT: root collection update authority stays with the deployer/admin wallet for marketplace
-  // verification. The program config PDA must be an UpdateDelegate so the on-chain program can mint
-  // and update collection assets through PDA-signed MPL-Core CPIs.
-  const decodedExistingConfig = existingCfg
-    ? decodeBoxMinterConfigForDeployPreflight(existingCfg.data)
-    : null;
-  const coreCollection = receiptPoolDeployment
-    ? new PublicKey(receiptPoolDeployment.collectionMint)
-    : deployCfg.coreCollectionPubkey
-      ? new PublicKey(deployCfg.coreCollectionPubkey)
-      : decodedExistingConfig?.coreCollection;
+  if (Boolean(existingCfg) !== Boolean(preflightCfgInfo)) {
+    throw new Error('Config availability changed after preflight. Rerun to check the deployment.');
+  }
   const collectionUpdateAuthority = payer.publicKey;
   const requiredCollectionUpdateDelegates = uniquePubkeys([configPda, payer.publicKey]);
 
@@ -2348,15 +2159,10 @@ async function main() {
     uri: `${requiredDropMetadataBase}/collection.json`,
   };
 
-  let resolvedCoreCollection: PublicKey;
   if (receiptPoolDeployment) {
-    resolvedCoreCollection = new PublicKey(
-      receiptPoolDeployment.collectionMint,
-    );
     console.log('\n[2/3] Using shared receipt pool collection…');
     console.log('  core collection:', resolvedCoreCollection.toBase58());
-  } else if (coreCollection) {
-    resolvedCoreCollection = coreCollection;
+  } else if (!freshCollection) {
     await assertMplCoreCollection(connection, resolvedCoreCollection);
     const updateAuthority = await getMplCoreCollectionUpdateAuthority(connection, resolvedCoreCollection);
     if (!updateAuthority.equals(collectionUpdateAuthority)) {
@@ -2383,9 +2189,8 @@ async function main() {
     );
   } else {
     console.log('\n[2/3] Creating MPL-Core collection (uncompressed)…');
-    const collection = Keypair.generate();
     const createCollectionIx = buildCreateMplCoreCollectionV2Ix({
-      collection: collection.publicKey,
+      collection: resolvedCoreCollection,
       updateAuthority: collectionUpdateAuthority,
       updateDelegates: requiredCollectionUpdateDelegates,
       payer: payer.publicKey,
@@ -2400,22 +2205,21 @@ async function main() {
     createCollectionTx.recentBlockhash = (await retryRpcRead('getLatestBlockhash(create MPL-Core collection)', () =>
       connection.getLatestBlockhash('confirmed'),
     )).blockhash;
-    createCollectionTx.partialSign(collection);
+    createCollectionTx.partialSign(freshCollection);
     const sig = await sendAndConfirmTx({
       connection,
       tx: createCollectionTx,
-      signers: [payer, collection],
+      signers: [payer, freshCollection],
       label: 'create MPL-Core collection',
       commitment: 'confirmed',
     });
     console.log('✅ Collection created:', sig);
-    console.log('  Collection:', collection.publicKey.toBase58());
+    console.log('  Collection:', resolvedCoreCollection.toBase58());
     console.log('  Collection update authority (deployer/admin):', collectionUpdateAuthority.toBase58());
     console.log(
       '  UpdateDelegate entries:',
       requiredCollectionUpdateDelegates.map((delegate) => delegate.toBase58()).join(', '),
     );
-    resolvedCoreCollection = collection.publicKey;
     await assertMplCoreCollection(connection, resolvedCoreCollection);
     const updateAuthority = await getMplCoreCollectionUpdateAuthority(connection, resolvedCoreCollection);
     if (!updateAuthority.equals(collectionUpdateAuthority)) {
@@ -2460,7 +2264,7 @@ async function main() {
 
   // If we are using a pre-existing collection (NEW_DROP.deploy.coreCollectionPubkey), enforce royalties here.
   // For freshly created collections, royalties are already set in `create_collection_v2`.
-  if (coreCollection && !receiptPoolDeployment) {
+  if (!freshCollection && !receiptPoolDeployment) {
     await ensureMplCoreCollectionRoyalties({
       connection,
       payer,
@@ -2469,7 +2273,7 @@ async function main() {
       royaltiesBps: coreCollectionRoyaltiesBps,
     });
   }
-  if (!coreCollection && !receiptPoolDeployment) {
+  if (freshCollection) {
     // Read-only check: newly-created collections should already contain the expected royalties plugin.
     await assertMplCoreCollectionRoyalties({
       connection,
@@ -2553,20 +2357,14 @@ async function main() {
   console.log('  Discount mints per wallet:', boxMinterConfig.discountMintsPerWallet);
   console.log('');
 
-  let receiptsTree: PublicKey;
-  if (receiptPoolDeployment) {
-    receiptsTree = new PublicKey(
-      receiptPoolDeployment.receiptsMerkleTree,
-    );
-    console.log(`RECEIPTS_MERKLE_TREE=${receiptsTree.toBase58()}`);
-  } else {
+  if (freshTree) {
     try {
-      receiptsTree = await createReceiptsMerkleTree({
+      await createReceiptsMerkleTree({
         connection,
         payer,
         tree: receiptsTreeConfig,
+        merkleTree: freshTree,
       });
-      console.log(`RECEIPTS_MERKLE_TREE=${receiptsTree.toBase58()}`);
     } catch (err) {
       throw new Error(
         `Failed to create receipts Merkle tree for a fresh deployment.\n` +
@@ -2579,7 +2377,9 @@ async function main() {
     }
   }
 
-  let deliveryLut: PublicKey | null = null;
+  console.log(`RECEIPTS_MERKLE_TREE=${receiptsTree.toBase58()}`);
+
+  let deliveryLut: PublicKey;
   try {
     deliveryLut = await ensureDeliveryLookupTable({
       connection,
@@ -2597,60 +2397,18 @@ async function main() {
     );
   }
 
-  const receiptsTreeStr = receiptsTree.toBase58();
-  // For fresh deployments, never reuse a previous drop's LUT: use the newly created LUT or leave empty.
-  if (!deliveryLut) {
-    throw new Error('Delivery ALT is required before registry commit');
-  }
-  const deliveryLutStr = deliveryLut.toBase58();
-
-  const preparedRegistry = await prepareDeploymentRegistry({
-    root,
-    solanaCluster: cluster,
-    dropId,
-    dropFamily,
-    collectionName: collectionMetadata.name,
-    displayName: dropCfg.displayName,
-    salesMode,
-    receiptPoolId,
-    metadataBase: requiredDropMetadataBase,
-    metadataPathFormat,
-    mintSelection: boxMinterConfig.mintSelection,
-    ...(boxMinterConfig.paymentRouting
-      ? { paymentRouting: boxMinterConfig.paymentRouting }
-      : { treasury: treasury.toBase58() }),
-    priceSol: Number(boxMinterConfig.priceSol),
-    discountPriceSol: Number(boxMinterConfig.discountPriceSol),
-    stripeCheckoutEnabled: boxMinterConfig.stripeCheckoutEnabled,
-    stripeLiveUnitAmountCents: boxMinterConfig.stripeLiveUnitAmountCents,
-    stripeProductTaxCode: boxMinterConfig.stripeProductTaxCode,
-    discountMintsPerWallet: Number(boxMinterConfig.discountMintsPerWallet),
-    discountMerkleRoot: discountMerkleRoot.toString('hex'),
-    maxSupply: Number(boxMinterConfig.maxSupply),
-    itemsPerBox: Number(boxMinterConfig.itemsPerBox),
-    maxPerTx: Number(boxMinterConfig.maxPerTx),
-    namePrefix: boxMinterConfig.namePrefix,
-    figureNamePrefix: boxMinterConfig.figureNamePrefix,
-    symbol: boxMinterConfig.symbol,
-    boxMinterProgramId: programPk.toBase58(),
-    boxMinterConfigPda: configPda.toBase58(),
-    collectionMint: resolvedCoreCollection.toBase58(),
-    receiptsMerkleTree: receiptsTreeStr,
-    receiptsTreeMaxDepth: receiptsTreeConfig.maxDepth,
-    receiptsTreeCanopyDepth: receiptsTreeConfig.canopyDepth,
-    deliveryLookupTable: deliveryLutStr,
-  });
   const registryWrittenPath = await finalizeDiscountMerkleAndDeploymentRegistry({
     root: discountMerkleRoot,
     proofs: discountMerkle.proofs,
     filePath: discountMerkleDataset.filePath,
-    commitRegistryChanges: async () => {
-      return commitDeploymentRegistry({
-        registryPath: preparedRegistry.filePath,
-        expectedSnapshot: preparedRegistry.sourceSnapshot,
-        expectedWrittenSnapshot: preparedRegistry.expectedWrittenSnapshot,
-      });
-    },
+    commitRegistryChanges: () => commitFundedDeployment({
+      root,
+      lockedRegistry,
+      drop: boxMinterConfig,
+      lookupTable: deliveryLut,
+      readPoolMinted,
+      reuse: reusableProgram ? { referenceDropId: deployCfg.reuseProgramIdFromDropId } : null,
+    }),
   });
 
   console.log('');

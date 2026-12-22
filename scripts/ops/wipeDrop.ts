@@ -34,8 +34,9 @@ import {
   defaultDropFamilyForDropId,
   normalizeDropId,
   normalizeAndValidateDropId,
+  DEPLOYMENT_MANIFEST_PATH,
   readDeploymentDropRegistry,
-  renderDeploymentRegistryFileFromSource,
+  renderDeploymentRegistryFile,
   type BoxMinterConfigTombstone,
 } from '../shared/deploymentRegistry.ts';
 
@@ -749,11 +750,7 @@ export async function buildRepoPlan(args: {
   dropId: string;
 }): Promise<RepoPlan> {
   const dropId = validateDropId(args.dropId, 'drop id');
-  const registryPath = path.join(
-    args.root,
-    'shared',
-    'deploymentRegistry.ts',
-  );
+  const registryPath = path.join(args.root, DEPLOYMENT_MANIFEST_PATH);
   const registry = await readDeploymentDropRegistry(registryPath);
   const recoveryManifestPath = wipeRecoveryManifestPath(args.root, dropId);
   const parsedRecoveryManifest = parseWipeRecoveryManifest({
@@ -824,12 +821,7 @@ export async function buildRepoPlan(args: {
     }
   }
   const registryNextContent = registryWillChange
-    ? renderDeploymentRegistryFileFromSource({
-        filePath: registryPath,
-        existingContent: registry.sourceContent,
-        drops: dropsNext,
-        tombstones: tombstonesNext,
-      })
+    ? renderDeploymentRegistryFile({ ...registry, drops: dropsNext, tombstones: tombstonesNext })
     : registry.sourceContent;
   const preservedDropFamily = registryDrop
     ? undefined
@@ -1328,9 +1320,9 @@ function printPlan(args: {
 
   console.log('codebase');
   if (repoPlan.registryWillChange) {
-    console.log(`- update shared/deploymentRegistry.ts`);
+    console.log(`- update ${DEPLOYMENT_MANIFEST_PATH}`);
   } else {
-    console.log('- shared/deploymentRegistry.ts: no changes');
+    console.log(`- ${DEPLOYMENT_MANIFEST_PATH}: no changes`);
   }
   if (repoPlan.canonicalDeleteTargets.length) {
     repoPlan.canonicalDeleteTargets.forEach((target) => {

@@ -1,6 +1,5 @@
 import type { FrontendDeploymentConfig } from '../config/deployment';
-import { isDropFamily } from '../config/deployment';
-import type { DropFigureFulfillmentPreviewMode } from '../config/dropsExtraContent';
+import { dropPolicy, type DropFigureFulfillmentPreviewMode } from '../config/dropsExtraContent';
 import { getMediaIdForFigureId } from './figureMediaMap';
 import { figureMetadataCacheKey, figureMetadataHasImage, getCachedFigureMetadata, type FigureMetadataRecord } from './figureMetadata';
 import { resolveFigureMediaImageUrlForMediaId } from './dropContent';
@@ -47,12 +46,9 @@ export function resolveFulfillmentFigureLabel(args: {
   const fallbackName = metadata?.name || dropAssetReference(labelSource, 'figure', args.figureId);
   const mediaId =
     args.previewMode === 'media_map_folder' ? getMediaIdForFigureId(args.figureId, args.drop?.figureMedia) : null;
-  const defaultLabel =
-    args.drop?.dropFamily === 'card_nft_2' || isDropFamily(args.drop?.dropId || args.dropId, 'card_nft_2')
-      ? String(args.figureId)
-      : mediaId
-        ? String(mediaId)
-        : String(args.figureId);
+  const preferFigureId = dropPolicy(args.drop?.dropId || args.dropId).figures?.fulfillmentLabel === 'figure_id' ||
+    (args.drop?.dropFamily && dropPolicy({ dropFamily: args.drop.dropFamily }).figures?.fulfillmentLabel === 'figure_id');
+  const defaultLabel = String(preferFigureId ? args.figureId : mediaId ?? args.figureId);
   const overrideArgs = {
     figureId: args.figureId,
     index: args.index ?? 0,

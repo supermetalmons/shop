@@ -7,7 +7,6 @@ import {
   useState
 } from 'react';
 import {
-  isDropFamily,
   normalizeDropId,
   type FrontendDeploymentConfig
 } from '../../config/deployment';
@@ -23,7 +22,8 @@ import {
 import { useFigureMetadataSnapshot, useFigureMetadataTargets } from '../../hooks/useFigureMetadata';
 import {
   buildCurrentBoxIdIndexes,
-  isUnresolvedCardNft2Box,
+  isUnresolvedMintedBox,
+  matchesMintByAsset,
   localMintedBoxExpiresAt,
   pruneExpiredLocalMintedBoxes,
   reconcileLocalMintedBoxes,
@@ -177,12 +177,12 @@ export function useShopInventorySource(options: InventorySourceOptions) {
       const knownBoxItems = inventoryFetched
         ? inventoryView.filter((item) => item.kind === 'box' && normalizeDropId(item.dropId) === normalizedDropId)
         : undefined;
-      const isCardNft2Drop = isDropFamily(normalizedDropId, 'card_nft_2');
-      const knownInventoryCount = knownBoxItems?.filter((item) => !isUnresolvedCardNft2Box(item)).length;
-      const baselineAssetIds = knownBoxItems && isCardNft2Drop ? knownBoxItems.map((item) => item.id) : undefined;
+      const matchByAsset = matchesMintByAsset({ dropId: normalizedDropId });
+      const knownInventoryCount = knownBoxItems?.filter((item) => !isUnresolvedMintedBox(item)).length;
+      const baselineAssetIds = knownBoxItems && matchByAsset ? knownBoxItems.map((item) => item.id) : undefined;
       const pendingForDrop = prev.filter((entry) => entry.dropId === normalizedDropId).length;
       for (let i = 0;i < Math.floor(quantity);i += 1) {
-        const expectedAssetId = isCardNft2Drop ? assetIds[i] : undefined;
+        const expectedAssetId = matchByAsset ? assetIds[i] : undefined;
         const match: LocalMintedBoxMatch = expectedAssetId
           ? { kind: 'asset', expectedAssetId }
           : baselineAssetIds

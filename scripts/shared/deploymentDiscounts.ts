@@ -5,7 +5,7 @@ import {
   validateDiscountMerkleFamilyRootInvariant,
   type DiscountMerkleDatasetReference,
 } from './discountMerkleDataset.ts';
-import { readDeploymentDropRegistry, type DropFamily } from './deploymentRegistry.ts';
+import { DEPLOYMENT_MANIFEST_PATH, readDeploymentDropRegistry, type DropFamily } from './deploymentRegistry.ts';
 import type { NewDropOnchainConfig } from './newDropConfig.ts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -149,17 +149,17 @@ function assertExistingDiscountMerkleJsonMatches(args: {
   }
 }
 
-function discountMerkleRegistryReferences(
-  root: string,
-  registryPath: string,
+export function validateDeploymentDiscountRoots(
   drops: Record<string, { dropId: string; dropFamily: string; discountMerkleRoot: string }>,
-): DiscountMerkleDatasetReference[] {
-  const registryLabel = path.relative(root, registryPath);
-  return Object.values(drops).map((drop) => ({
+  candidate?: DiscountMerkleDatasetReference,
+): void {
+  const references: DiscountMerkleDatasetReference[] = Object.values(drops).map((drop) => ({
     dropFamily: drop.dropFamily,
     rootHex: drop.discountMerkleRoot,
-    source: `${registryLabel}:${drop.dropId}`,
+    source: `${DEPLOYMENT_MANIFEST_PATH}:${drop.dropId}`,
   }));
+  if (candidate) references.push(candidate);
+  validateDiscountMerkleFamilyRootInvariant(references);
 }
 
 export async function validateDiscountMerkleDatasetForDeploy(args: {
@@ -176,29 +176,15 @@ export async function validateDiscountMerkleDatasetForDeploy(args: {
   relativePath: string;
   filePath: string;
 }> {
-  const desired = requireDiscountMerkleDatasetIdentity({
+  const candidate = {
     dropFamily: args.dropFamily,
     rootHex: args.merkleRoot.toString('hex'),
     source: `${args.configPath ?? 'scripts/newDrops/<dropId>.ts'}:${args.dropId}`,
-  });
-  const registryPath = path.join(
-    args.root,
-    'shared',
-    'deploymentRegistry.ts',
-  );
+  };
+  const desired = requireDiscountMerkleDatasetIdentity(candidate);
+  const registryPath = path.join(args.root, DEPLOYMENT_MANIFEST_PATH);
   const registry = await readDeploymentDropRegistry(registryPath);
-  validateDiscountMerkleFamilyRootInvariant([
-    ...discountMerkleRegistryReferences(
-      args.root,
-      registryPath,
-      registry.drops,
-    ),
-    {
-      dropFamily: desired.dropFamily,
-      rootHex: desired.rootHex,
-      source: `${args.configPath ?? 'scripts/newDrops/<dropId>.ts'}:${args.dropId}`,
-    },
-  ]);
+  validateDeploymentDiscountRoots(registry.drops, candidate);
 
   const filePath = path.join(args.root, desired.relativePath);
   if (existsSync(filePath)) {

@@ -56,7 +56,8 @@ test('production storefront builds', async t => {
     const preview = graph('/shop/ui/PendingMintPanel.tsx');
     assert.ok(preview.modules.some(id => id.endsWith('/components/MintPanel.tsx')));
     assert.deepEqual(preview.modules.filter(id => id.includes('/@solana/') || id.endsWith('/App.tsx') ||
-      id.endsWith('/lib/shopApi.ts') || id.includes('/three/')), []);
+      id.endsWith('/lib/shopApi.ts') || id.includes('/three/') ||
+      /\/lib\/(?:dropContent|interactiveCardPackReveal|ponchoDrifellaReveal)\.ts$/.test(id)), []);
     assert.ok(preview.bytes < 200_000, `Preview requires ${preview.bytes} bytes of gzipped JavaScript`);
     const shop = graph('/src/ShopRoute.tsx');
     assert.ok(shop.modules.some(id => id.endsWith('/wallet/WalletContext.tsx')));

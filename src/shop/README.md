@@ -11,6 +11,8 @@
 
 [`products.ts`](products.ts) builds the storefront from Solana deployments, announcement metadata and Ethereum products. Each product supplies the route, network visibility and catalog presentation. The Ethereum page selects its lazy loader and chain independently of the background Solana wallet. Keep the registry lightweight so the catalog can render before wallet startup. The HTML preload and pending panel both use `publicMintPreview`.
 
+[`dropPolicy`](../config/dropsExtraContent.ts) resolves a deployment ID, deployment or announcement to its family’s media, selection, inventory ordering, reveal and fulfillment settings. Keep this table data-only. [`mintPanelPreview`](../config/dropsExtraContent.ts) serves the pending panel directly, before reveal code loads. [`resolveDropContent`](../lib/dropContent.ts) supplies presentation defaults and attaches frame sequences. [`isMiNoteCardId`](../lib/miNoteCards.ts) defines the shared catalog boundary for direct images and reveal cards.
+
 `ShopLayout` owns the fixed header, catalog and scroll restoration. Production builds render the header and home catalog into the HTML template in `scripts/shared/storefrontStartup.ts`. React hydrates them in place. Each catalog click saves the scroll position on the new product history entry, including clicks before hydration.
 
 `RoutedShop` loads wallet and commerce code alongside guest validation. Public drops preload their image and show the mint panel in an inert wrapper. `ShopLayout` cancels touches that began on the preview before they can activate the live controls. Changing the product, selection, quantity or price during a pointer or Space press requires a fresh press.

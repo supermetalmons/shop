@@ -90,12 +90,12 @@ import {
 } from '../shared/deploymentRegistry.ts';
 import {
   readDeploymentDropRegistry,
-  renderDeploymentRegistryFileFromSource,
+  renderDeploymentRegistryFile,
 } from '../scripts/shared/deploymentRegistry.ts';
 
 const REGISTRY_PATH = path.join(
   process.cwd(),
-  'shared/deploymentRegistry.ts',
+  'shared/deployments.json',
 );
 const DEVNET_PROGRAM_ID = new PublicKey(
   UPGRADE_PROGRAM_TARGETS.devnet.programId,
@@ -1511,16 +1511,14 @@ test('config audit accepts and exactly compares a 488-byte split route', async (
   };
   const splitFixture = activeFixture(splitDrop);
   const tempRegistryPath = path.join(
-    path.dirname(REGISTRY_PATH),
-    `.deploymentRegistry-upgrade-${process.pid}-${Date.now()}.ts`,
+    tmpdir(),
+    `deployments-upgrade-${process.pid}-${Date.now()}.json`,
   );
   writeFileSync(
     tempRegistryPath,
-    renderDeploymentRegistryFileFromSource({
-      filePath: REGISTRY_PATH,
-      existingContent: registry.sourceContent,
+    renderDeploymentRegistryFile({
+      ...registry,
       drops: { ...registry.drops, [splitDropId]: splitDrop },
-      tombstones: registry.tombstones,
     }),
     { encoding: 'utf8', mode: 0o600, flag: 'wx' },
   );
@@ -1723,7 +1721,7 @@ function upgradePreflightFixture(
     target: UPGRADE_PROGRAM_TARGETS.devnet,
     root,
     onchainDir: path.join(root, 'onchain'),
-    registryPath: path.join(root, 'deploymentRegistry.ts'),
+    registryPath: path.join(root, 'deployments.json'),
     solanaUrl: 'http://127.0.0.1:1',
     toolEnv: {},
   };
@@ -1898,7 +1896,7 @@ test('upgrade dry run preserves gate ordering while building and testing an isol
           ...(scenario === 'resume-hash-mismatch' ? { resumeElfSha256: '0'.repeat(64) } : {}) },
         drop: DEPLOYMENT_DROPS.little_swag_hoodies_devnet,
         target: UPGRADE_PROGRAM_TARGETS.devnet,
-        root, onchainDir, registryPath: path.join(root, 'registry.ts'), solanaUrl: 'http://127.0.0.1:1', toolEnv: {},
+        root, onchainDir, registryPath: path.join(root, 'deployments.json'), solanaUrl: 'http://127.0.0.1:1', toolEnv: {},
       }, effects);
       if (scenario === 'complete') await execution;
       else await assert.rejects(execution, scenario === 'cancelled' ? /interrupted by SIGTERM/
@@ -2061,7 +2059,7 @@ test('Worker upgrade retains canonical gates and cleans up when initial readines
         },
         recoverWorkerUpgrade: async () => { cleaned++; return { mode: 'recovered', cleanupComplete: true }; },
       };
-      const execute = executeUpgrade({ opts: parseArgs(['card_nft_2', '--worker-signer', '--expected-elf-sha256', expected, scenario.startsWith('dry-run') ? '--dry-run' : '--yes']), drop: DEPLOYMENT_DROPS.card_nft_2, target: UPGRADE_PROGRAM_TARGETS['mainnet-beta'], root, onchainDir, registryPath: path.join(root, 'registry.ts'), solanaUrl: 'http://127.0.0.1:1', toolEnv: {} }, effects);
+      const execute = executeUpgrade({ opts: parseArgs(['card_nft_2', '--worker-signer', '--expected-elf-sha256', expected, scenario.startsWith('dry-run') ? '--dry-run' : '--yes']), drop: DEPLOYMENT_DROPS.card_nft_2, target: UPGRADE_PROGRAM_TARGETS['mainnet-beta'], root, onchainDir, registryPath: path.join(root, 'deployments.json'), solanaUrl: 'http://127.0.0.1:1', toolEnv: {} }, effects);
       if (scenario === 'pending') {
         await assert.rejects(execute, WorkerSubmissionPending);
         assert.equal(calls, 1);

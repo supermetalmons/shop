@@ -16,7 +16,7 @@ const { useShopNotifications } = await import('../src/shop/ui/useShopNotificatio
 const { ShopPurchaseSection } = await import('../src/shop/ui/ShopPurchaseSection.tsx');
 const { NotifySubscription } = await import('../src/components/NotifySubscription.tsx');
 const { DropsPanel } = await import('../src/components/DropsPanel.tsx');
-const { mintPanelPreviewImage, mintPanelPreviewAspectRatio } = await import('../src/lib/dropContent.ts');
+const { dropPolicy, mintPanelPreview } = await import('../src/config/dropsExtraContent.ts');
 type Props = Extract<Parameters<typeof MintPanel>[0], { mode: 'purchase' }>;
 
 afterEach(cleanup);
@@ -238,8 +238,9 @@ test('the lightweight catalog matches the product images and proportions for sin
   for (const dropId of ['clear_cards', 'little_swag_boxes', 'poncho_drifella', 'little_swag_hoodies', 'drifella_shirt']) {
     const tile = view.container.querySelector<HTMLImageElement>(`a[href="/${dropId}"] img`);
     assert.ok(tile, dropId);
-    assert.equal(tile.getAttribute('src'), mintPanelPreviewImage(dropId));
-    assert.equal(tile.width, Math.round(mintPanelPreviewAspectRatio(dropId) * tile.height));
+    const preview = mintPanelPreview(dropPolicy(dropId));
+    assert.equal(tile.getAttribute('src'), preview.previewImageUrl);
+    assert.equal(tile.width, Math.round(preview.aspectRatio * tile.height));
   }
 });
 

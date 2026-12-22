@@ -135,6 +135,7 @@ type PooledNewDropConfigInput = NewDropConfigInputBase & {
   };
   onchain: NewDropConfigInputBase['onchain'] & {
     receiptPoolId: string;
+    displayName: string;
     collectionMetadata?: never;
     receiptsTree?: never;
   };
@@ -179,6 +180,14 @@ export const defineNewDropConfig = (config: NewDropConfigInput): NewDropConfig =
   const receiptPoolId = String(onchain.receiptPoolId || '')
     .trim()
     .toLowerCase();
+  const displayName = onchain.displayName?.trim();
+  if (receiptPoolId && !displayName) throw new Error('Pooled drops require a non-empty displayName.');
+  for (const field of ['namePrefix', 'figureNamePrefix'] as const) {
+    const value = onchain[field];
+    if (typeof value !== 'string' || !value || value !== value.trim()) {
+      throw new Error(`${field} must be a non-empty trimmed string.`);
+    }
+  }
   let dedicatedResources: Pick<
     NewDropOnchainConfig,
     'collectionMetadata' | 'coreCollectionRoyaltiesBps' | 'receiptsTree'
@@ -229,9 +238,7 @@ export const defineNewDropConfig = (config: NewDropConfigInput): NewDropConfig =
     },
     onchain: {
       ...onchain,
-      ...(String(onchain.displayName || '').trim()
-        ? { displayName: String(onchain.displayName).trim() }
-        : {}),
+      ...(displayName ? { displayName } : {}),
       ...(normalizeDropSalesMode(onchain.salesMode) !== 'standard'
         ? { salesMode: normalizeDropSalesMode(onchain.salesMode) }
         : {}),

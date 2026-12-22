@@ -1,6 +1,5 @@
 import type { StorefrontProduct } from '../products';
 import type { UpcomingDropRouteConfig } from '../../lib/dropConfig';
-import { mintPanelPreviewAspectRatio, mintPanelPreviewImage } from '../../lib/dropContent';
 import { dropAssetLabel } from '../../../shared/dropLabels';
 import { isPackStatusSupportedDropId, normalizePackStatusAmount } from '../../../shared/packStatus';
 import {
@@ -9,7 +8,8 @@ import {
   resolveStripeCheckoutUnitAmountCents,
 } from '../../../shared/stripeCheckoutCore';
 import type { MintPanelBoxMedia } from '../../components/MintPanel';
-import { isDropFamily, type FrontendDeploymentConfig } from '../../config/deployment';
+import type { FrontendDeploymentConfig } from '../../config/deployment';
+import { dropPolicy, mintPanelPreview } from '../../config/dropsExtraContent';
 import {
   CARD_NFT_2_PACK_COMPACT_VIDEO_SCALE,
   CARD_NFT_2_PACK_VIDEO_ASPECT_RATIO,
@@ -67,13 +67,12 @@ export function purchaseDisplay(
     ariaLabel: `${dropAssetLabel(routeDrop, 'figure', 1, { capitalize: true })} status`,
   } : null;
   const routeStripeOnly = routeDrop?.salesMode === 'stripe_receipt_only';
+  const policy = dropPolicy(routeDrop);
+  const { previewImageUrl, aspectRatio } = mintPanelPreview(policy);
   const mintPreviewMedia = routeDrop
     ? resolveMintPreviewMedia(
-      {
-        imageSrc: mintPanelPreviewImage(routeDrop.dropId),
-        aspectRatio: mintPanelPreviewAspectRatio(routeDrop.dropId),
-      },
-      isDropFamily(routeDrop, 'card_nft_2'),
+      { imageSrc: previewImageUrl, aspectRatio },
+      policy.mintPanel?.preview === 'pack_video',
       cardNft2PackVideoSources,
     )
     : { aspectRatio: 1 };
@@ -91,7 +90,7 @@ export function purchaseDisplay(
       imageSrc: upcomingDropRoute?.previewImageUrl,
       aspectRatio: upcomingDropRoute?.previewAspectRatio || 1,
     },
-    upcomingDropRoute?.dropFamily === 'card_nft_2',
+    dropPolicy(upcomingDropRoute).mintPanel?.preview === 'pack_video',
     cardNft2PackVideoSources,
   );
   return {

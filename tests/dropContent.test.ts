@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { dropPolicy, mintPanelPreview } from '../src/config/dropsExtraContent.ts';
 import { DROP_METADATA_IPFS_GATEWAY, FRONTEND_DROPS } from '../src/config/deployment.ts';
 import {
   CARD_NFT_2_BOX_MEDIA,
@@ -41,8 +42,6 @@ import {
   CARD_NFT_2_PACK_IMAGES,
 } from '../src/lib/cardNft2Packs.ts';
 import {
-  mintPanelPreviewAspectRatio,
-  mintPanelPreviewImage,
   normalizeBoxDisplayImage,
   normalizeCertificateDisplayImage,
   normalizeFigureDisplayImage,
@@ -94,6 +93,14 @@ const PONCHO_DRIFELLA_SOUND_CDN_BASE_URL = `${PONCHO_DRIFELLA_CDN_BASE_URL}/soun
 const PONCHO_DRIFELLA_RECEIPTS_VIDEO_CDN_BASE_URL = `${PONCHO_DRIFELLA_CDN_BASE_URL}/receipts_videos`;
 const PONCHO_DRIFELLA_VIDEO_CDN_BASE_URL = `${PONCHO_DRIFELLA_CDN_BASE_URL}/videos`;
 const LITTLE_SWAG_HOODIE_RECEIPT_CDN_BASE_URL = LITTLE_SWAG_HOODIE_RECEIPT_IMAGE_BASE_URL;
+
+test('the declared family determines preview and reveal behavior even on a new deployment', () => {
+  const deployment = { ...FRONTEND_DROPS.mi_note_cards, dropId: 'new-preview' };
+  assert.equal(resolveDropContent(deployment.dropId).reveal.mode, 'static');
+  assert.deepEqual(resolveDropContent(deployment), resolveDropContent('mi_note_cards_devnet'));
+  assert.equal(resolveDropContent('  CLEAR_CARDS_DEVNET_V2 ').reveal.renderer, 'clear_card_3d');
+  assert.equal(resolveDropContent(deployment.dropId).reveal.mode, 'static');
+});
 
 test('media map helper cycles ids and honors overrides', () => {
   const cyclic = { strategy: 'cyclic' as const, count: 4 };
@@ -225,8 +232,7 @@ test('drifella shirt display media uses the clean item and direct receipt ids', 
   assert.equal(content.mintPanel.aspectRatio, 1585 / 1242);
   assert.equal(content.certificates.boxInventoryImageBaseUrl, DRIFELLA_SHIRT_RECEIPT_IMAGE_BASE_URL);
   assert.deepEqual(content.certificates.boxInventoryMedia, { strategy: 'direct' });
-  assert.equal(mintPanelPreviewImage('drifella_shirt_devnet'), DRIFELLA_SHIRT_CLEAN_IMAGE_URL);
-  assert.equal(mintPanelPreviewAspectRatio('drifella_shirt_devnet'), 1585 / 1242);
+  assert.deepEqual(mintPanelPreview(dropPolicy('drifella_shirt_devnet')), content.mintPanel);
 
   assert.equal(
     normalizeBoxDisplayImage({
@@ -264,8 +270,7 @@ test('card NFT binder uses its clean preview and shared receipt display image', 
   assert.equal(content.mintPanel.previewImageUrl, CARD_NFT_BINDER_CLEAN_IMAGE_URL);
   assert.equal(content.mintPanel.aspectRatio, CARD_NFT_BINDER_PREVIEW_ASPECT_RATIO);
   assert.equal(content.certificates.inventoryImageUrl, CARD_NFT_BINDER_RECEIPT_IMAGE_URL);
-  assert.equal(mintPanelPreviewImage('card_nft_binder_devnet'), CARD_NFT_BINDER_CLEAN_IMAGE_URL);
-  assert.equal(mintPanelPreviewAspectRatio('card_nft_binder_devnet'), CARD_NFT_BINDER_PREVIEW_ASPECT_RATIO);
+  assert.deepEqual(mintPanelPreview(dropPolicy('card_nft_binder_devnet')), content.mintPanel);
   assert.equal(
     normalizeCertificateDisplayImage({
       dropId: 'card_nft_binder_devnet',
@@ -296,7 +301,7 @@ test('clear cards use the clean pack and direct card and receipt assets', () => 
   assert.equal(content.figures.inventoryImageBaseUrl, CLEAR_CARDS_CARD_CLEAN_BASE_URL);
   assert.equal(content.figures.fulfillmentMediaBaseUrl, CLEAR_CARDS_CARD_CLEAN_BASE_URL);
   assert.equal(content.certificates.inventoryImageBaseUrl, CLEAR_CARDS_RECEIPT_IMAGE_BASE_URL);
-  assert.equal(mintPanelPreviewImage('clear_cards_devnet_v2'), CLEAR_CARDS_PACK_CLEAN_IMAGE_URL);
+  assert.deepEqual(mintPanelPreview(dropPolicy('clear_cards_devnet_v2')), content.mintPanel);
 
   for (const id of [1, 192]) {
     assert.equal(

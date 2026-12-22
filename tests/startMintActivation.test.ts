@@ -15,6 +15,7 @@ import type { DeploymentRegistryDrop } from '../shared/deploymentRegistry.ts';
 import { resolveDropConfigRole } from '../shared/dropConfigRoles.ts';
 import { parseMiNoteDropManifest, MI_NOTE_CLUSTER_GENESIS } from '../scripts/shared/miNoteDropManifest.ts';
 import { validateNewMiNoteDropConfigs } from '../scripts/shared/miNoteInventoryPreflight.ts';
+import { deploymentRegistryFixture } from './helpers/deploymentRegistryFixture.ts';
 import { miNoteDropFixture } from './helpers/miNoteDropFixture.ts';
 import { mockMethod } from './helpers/mockMethod.ts';
 import { verifyMiNoteMintResources } from '../scripts/shared/miNoteMintResources.ts';
@@ -77,9 +78,9 @@ async function fixture(t: TestContext, dual = true) {
     maxSupply: 10, itemsPerBox: 1, treasury: payer.publicKey.toBase58() };
   if (dual) Object.assign(drop, { receiptsTreeMaxDepth: 14, receiptsTreeCanopyDepth: 0,
     deliveryLookupTable: new PublicKey(new Uint8Array(32).fill(92)).toBase58() });
-  const registryPath = path.join(root, 'shared/deploymentRegistry.ts');
+  const registryPath = path.join(root, 'shared/deployments.json');
   mkdirSync(path.dirname(registryPath), { recursive: true });
-  writeFileSync(registryPath, `export const DEPLOYMENT_DROPS = ${JSON.stringify({ [drop.dropId]: drop })};\nexport const BOX_MINTER_CONFIG_TOMBSTONES = {};\n`);
+  writeFileSync(registryPath, deploymentRegistryFixture({ [drop.dropId]: drop }));
   const manifestPath = path.join(root, 'inventory.json');
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
   const activationPath = path.join(root, 'releases', drop.dropId.replaceAll('_', '-'), 'activation.json');

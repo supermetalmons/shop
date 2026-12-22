@@ -28,7 +28,8 @@ export function resolveDropInventoryManifest(drop: InventoryDrop): DropInventory
   if (manifest === undefined) return undefined;
   const count = drop.maxSupply * drop.itemsPerBox;
   const maximum = resolveDropMaxFigureId(drop);
-  if (!manifest || !/^[0-9a-f]{64}$/.test(manifest.sha256) || !Array.isArray(manifest.cardIds) ||
+  if (!manifest || Object.keys(manifest).some(key => key !== 'sha256' && key !== 'cardIds') ||
+    typeof manifest.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(manifest.sha256) || !Array.isArray(manifest.cardIds) ||
     !Number.isSafeInteger(count) || count < 1 || manifest.cardIds.length !== count ||
     manifest.cardIds.some((id, index) => !Number.isSafeInteger(id) || id < 1 || id > maximum ||
       index > 0 && id <= manifest.cardIds[index - 1])) {
