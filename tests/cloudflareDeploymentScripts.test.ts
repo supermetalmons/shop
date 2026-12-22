@@ -46,7 +46,7 @@ function releaseFixture(t: TestContext, overrides: Record<string, string> = {}) 
     ] }));
   }
   const scripts = { ...packageJson.scripts };
-  for (const name of ['check:frontend:source', 'check:api:build', 'build',
+  for (const name of ['check:frontend:source', 'test:shop:history', 'check:api:build', 'build',
     'check:pack-status-d1', 'check:ops-d1', 'check:commerce-ready', 'check:commerce-d1']) {
     scripts[name] = `node fixture.mjs ${name}`;
   }
@@ -205,7 +205,7 @@ test('frontend checks run in the working tree and releases scan and publish the 
     ['deploy', ['worker build', 'scan frontend', 'cf publish']]] as const) {
     const result = run(name, [], name === 'dry-run:frontend' ? { CLOUDFLARE_API_KEY: 'unused-by-dry-run' } : {});
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(result.events, ['check:frontend:source', 'build', 'postbuild', ...final]);
+    assert.deepEqual(result.events, ['check:frontend:source', 'test:shop:history', 'build', 'postbuild', ...final]);
   }
 });
 
@@ -292,6 +292,9 @@ test('release commands reject extra flags and stop on the first failed check', t
     assert.notEqual(result.status, 0);
     assert.deepEqual(result.events, []);
   }
+  const browserFailure = run('deploy', [], { FAIL_EVENT: 'test:shop:history' });
+  assert.equal(browserFailure.status, 23, browserFailure.stderr);
+  assert.deepEqual(browserFailure.events, ['check:frontend:source', 'test:shop:history']);
   for (const failed of ['scan api', 'profile', 'cf dry-run', 'check:ops-d1', 'cf publish']) {
     const result = run('deploy:api', [], { FAIL_EVENT: failed });
     assert.equal(result.status, 23, result.stderr);
@@ -302,7 +305,7 @@ test('release commands reject extra flags and stop on the first failed check', t
 test('release gates retain required validation without fixing command formatting or patch versions', () => {
   assert.match(packageJson.devDependencies.cf, /^\d+\.\d+\.\d+$/);
   requiredChecks('check:frontend', ['check:frontend:build']);
-  requiredChecks('check:frontend:build', ['check:frontend:source', 'build']);
+  requiredChecks('check:frontend:build', ['check:frontend:source', 'test:shop:history', 'build']);
   requiredChecks('check:frontend:source', [
     'check:db-generated', 'check:ethereum-assets', 'types:frontend-worker:check', 'typecheck:frontend-worker',
     'test:frontend-worker', 'typecheck', 'test',
@@ -313,7 +316,7 @@ test('release gates retain required validation without fixing command formatting
   requiredChecks('check', [
     'types:frontend-worker:check', 'typecheck:frontend-worker', 'test:frontend-worker',
     'typecheck', 'check:api', 'typecheck:tools', 'typecheck:tests', 'check:dead-code', 'test:renderers', 'test:unit', 'test:onchain',
-    'build', 'validate:browser-bundle',
+    'test:shop:history', 'build', 'validate:browser-bundle',
   ]);
   const stages = commandStages('check');
   const build = stages.indexOf('npm run build');
@@ -324,6 +327,7 @@ test('release gates retain required validation without fixing command formatting
   }
   for (const [name, testFiles] of [
     ['test:shop-api', ['tests/api/shopApiClient.test.ts']],
+    ['test:shop:history', ['scripts/test-shop-history.ts']],
     ['test:card-nft-2-common-ids', ['tests/api/cardNft2CommonIds.test.ts']],
     ['test', ['tests/*.test.ts', 'tests/api/*.test.ts', 'tests/integration/*.test.ts']],
     ['test:ethereum', ['tests/ethereum*.test.ts', 'tests/integration/ethereum*.test.ts', 'tests/ethereum/*.test.ts']],

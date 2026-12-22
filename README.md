@@ -42,10 +42,14 @@ npm run dev
 ```
 
 Use `npm run latest:check` to check the storefront and both Worker workspaces.
-`npm run latest` updates them and runs the repository checks. The wallet adapters
-and SPL Token require `@solana/web3.js` 1.x. Its Solana codecs 5.5.1 declare an
-optional TypeScript 5 peer, so the root override also accepts the project's
-TypeScript 6 tooling for that dependency tree.
+`npm run latest` updates them, installs Playwright’s matching Chromium headless
+shell if missing, and runs the repository checks. Set `SHOP_HEADLESS_CHROMIUM`
+to use an existing executable or `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` to rely
+on a preinstalled browser cache. Both options still run the browser tests.
+
+The wallet adapters and SPL Token require `@solana/web3.js` 1.x. Its Solana
+codecs 5.5.1 declare an optional TypeScript 5 peer, so the root override also
+accepts the project's TypeScript 6 tooling for that dependency tree.
 
 Development proxies `/api/*` to `https://api.mons.shop`. Set `VITE_MONS_API_ORIGIN`
 in the shell or an uncommitted `.env` to use another API. Production release
@@ -81,9 +85,10 @@ runtime files. For a local override, use `npm run test:api -- --test-concurrency
 or `npm run test:api:runtime -- --test-concurrency=1`. Run `npm run check:api`
 for release validation including the deployment dry run.
 
-`npm run test:shop:history` checks Back and Forward during Stripe returns in
-headless Chromium. It builds the storefront in memory and uses local fixtures
-to delay shop loading, DMX guest authentication and order lookups. Install Chromium with
+`check`, `check:frontend`, `dry-run:frontend` and `deploy` run `npm run test:shop:history`
+before building the storefront for release. This suite checks startup, navigation
+and Stripe returns in headless Chromium. It builds the storefront in memory and uses
+local fixtures to delay shop loading, DMX guest authentication and order lookups. Install Chromium with
 `npx --no-install playwright install chromium` or set `SHOP_HEADLESS_CHROMIUM`
 to an existing Chromium executable.
 

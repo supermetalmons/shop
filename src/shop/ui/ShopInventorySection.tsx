@@ -1,7 +1,5 @@
 import { InventoryGrid } from '../../components/InventoryGrid';
-import {
-  InventoryItem
-} from '../../types';
+import type { InventoryItem } from '../../types';
 
 type ShopInventorySectionProps = {
   inventoryItems: InventoryItem[];
@@ -15,6 +13,9 @@ type ShopInventorySectionProps = {
   revealDisabled: boolean;
   inventoryEmptyStateVisibility: 'visible' | 'hidden';
 };
+
+export type ShopProductInventory = ShopInventorySectionProps & { inventoryInitialResponseReady: boolean };
+
 export function ShopInventorySection({
   inventoryItems,
   displayOnlyIds,

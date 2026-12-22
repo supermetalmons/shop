@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test, { after, afterEach, mock, type TestContext } from 'node:test';
-import { createElement } from 'react';
+import { createElement, type ComponentProps } from 'react';
 import { flushSync } from 'react-dom';
 import { Connection } from '@solana/web3.js';
 import { QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/react-query';
@@ -83,11 +83,14 @@ function fixture(t: TestContext, setVisible: (visible: boolean) => void = () => 
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })) {
   t.after(() => queryClient.clear());
   const connection = new Connection('http://127.0.0.1:9999');
+  function ShopRoute(props: ComponentProps<typeof App>) {
+    return createElement(App, { ...props, suspended: props.route.kind === 'wip' });
+  }
   return (route: ResolvedAppRoute, loaded = true) => createElement(QueryClientProvider, { client: queryClient },
     createElement(ConnectionContext.Provider, { value: { connection } },
       createElement(WalletContext.Provider, { value: wallet },
         createElement(WalletModalContext.Provider, { value: { visible: false, setVisible } },
-          createElement(BackgroundBlurProvider, null, createElement(ShopLayout, { route, ShopRoute: loaded ? App : undefined }))))));
+          createElement(BackgroundBlurProvider, null, createElement(ShopLayout, { route, ShopRoute: loaded ? ShopRoute : undefined }))))));
 }
 
 test('the catalog remains interactive and focused while the shop loads', async t => {
@@ -151,6 +154,40 @@ async function traverseHistory(direction: 'back' | 'forward') {
     await popped;
   });
 }
+
+test('Back closes a claim link and Forward reopens it with the original code', async t => {
+  window.history.replaceState(null, '', '/');
+  window.history.pushState(null, '', '/claim?code=123456');
+  const page = fixture(t);
+  function RoutedApp() { return page(useAppRoute()); }
+  const view = render(createElement(RoutedApp));
+  const code = view.getByDisplayValue('123456');
+  fireEvent.change(code, { target: { value: 'edited' } });
+  await traverseHistory('back');
+  assert.equal(view.queryByRole('dialog', { name: 'Secret Code' }), null);
+  assert.ok(view.getByRole('link', { name: 'Mi Note Cards' }));
+  await traverseHistory('forward');
+  assert.ok(within(view.getByRole('dialog', { name: 'Secret Code' })).getByDisplayValue('123456'));
+  await act(async () => fireEvent.keyDown(document, { key: 'Escape' }));
+  assert.equal(window.location.href, 'https://mons.shop/');
+  assert.equal(view.queryByRole('dialog', { name: 'Secret Code' }), null);
+});
+
+test('a WIP preview suspends a manually opened claim and preserves its draft on return', async t => {
+  const page = fixture(t);
+  const home = resolveAppRoute({ pathname: '/' });
+  const view = render(page(home));
+  fireEvent.click(view.getByRole('button', { name: 'Enter code' }));
+  const dialog = view.getByRole('dialog', { name: 'Secret Code' });
+  fireEvent.change(within(dialog).getByPlaceholderText('Code'), { target: { value: 'draft' } });
+  await act(async () => view.rerender(page(resolveAppRoute({ pathname: '/mi_note_cards/wip' }))));
+  assert.ok(dialog.hasAttribute('inert'));
+  fireEvent.keyDown(document, { key: 'Escape' });
+  await act(async () => view.rerender(page(home)));
+  assert.equal(view.getByRole('dialog', { name: 'Secret Code' }), dialog);
+  assert.ok(!dialog.hasAttribute('inert'));
+  assert.ok(within(dialog).getByDisplayValue('draft'));
+});
 
 test('a Stripe return to home stays reloadable and completes once before the first tile click', async t => {
   const { writes, sessionId, RoutedApp } = stripeReturnFixture(t);

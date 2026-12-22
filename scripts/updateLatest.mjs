@@ -194,5 +194,11 @@ if (checkOnly) {
 
 run('Installing root dependencies', npmCommand, ['install']);
 verifyInstallScripts(process.cwd(), 'root');
+const skipDownload = process.env.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD;
+if (!process.env.SHOP_HEADLESS_CHROMIUM && (!skipDownload || skipDownload === '0' || skipDownload === 'false')) {
+  run('Ensuring Chromium for storefront tests', process.execPath, [
+    resolve('node_modules/playwright/cli.js'), 'install', '--only-shell', '--no-remove', 'chromium',
+  ]);
+}
 run('Running the full project check', npmCommand, ['run', 'check']);
 console.log('\nAll dependencies and checks are current.');

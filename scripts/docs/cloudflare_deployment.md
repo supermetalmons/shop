@@ -68,6 +68,11 @@ even while mainnet claims are disabled. The default manifest is
 `.operations/dmx-mainnet-v1/claim-links.private.json`; override its location with
 `ETHEREUM_DMX_MAINNET_PRIVATE_MANIFEST`. Missing or mismatched inputs block release.
 
+Each command below runs the storefront history tests in headless Chromium.
+Install it with `npx --no-install playwright install chromium` or set
+`SHOP_HEADLESS_CHROMIUM` to an existing Chromium executable. A failed test
+stops the release before Worker packaging.
+
 ```bash
 npm run check:frontend
 npm run dry-run:frontend

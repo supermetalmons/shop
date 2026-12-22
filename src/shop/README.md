@@ -1,6 +1,13 @@
 # Shop features
 
-`App.tsx` composes the shop and coordinates modal priority and shared wallet/owner resets.
+[`App.tsx`](../App.tsx) mounts the shop once. Its hooks run in order across product changes, claims and WIP previews.
+
+1. [`useShopSession`](useShopSession.ts) restores checkout and account state, resolves the inventory owner and keeps wallet and transaction recovery active.
+2. [`useShopInventory`](useShopInventory.ts) builds the displayed inventory and selection from the current reveal snapshot.
+3. [`useShopCommerce`](useShopCommerce.ts) connects purchase, delivery, claim and receipt actions to sign-in and recovery. It resets dialogs when the wallet or owner changes.
+4. [`useShopHeader`](useShopHeader.ts) coordinates the wallet menu with product actions. [`ShopProductPage`](ui/ShopProductPage.tsx) switches the visible route and shares the same inventory controls across products.
+
+[`interaction.ts`](interaction.ts) defines which actions and dialogs block each other. Keep logout and route reload conditions separate. A queued DMX checkout blocks logout while the page can still recover a failed runtime download.
 
 [`products.ts`](products.ts) builds the storefront from Solana deployments, announcement metadata and Ethereum products. Each product supplies the route, network visibility and catalog presentation. The Ethereum page selects its lazy loader and chain independently of the background Solana wallet. Keep the registry lightweight so the catalog can render before wallet startup. The HTML preload and pending panel both use `publicMintPreview`.
 

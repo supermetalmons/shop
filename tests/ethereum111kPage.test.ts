@@ -10,6 +10,7 @@ import type { EthereumInventoryItem, EthereumRelicStatus, EthereumStats } from '
 import type { EthereumRevealedArtwork } from '../shared/ethereum/reveal.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
 import type { HeaderWallet } from '../src/shop/account/useHeaderWallet.ts';
+import type { ShopProductInventory } from '../src/shop/ui/ShopInventorySection.tsx';
 
 let { dom } = setupFrontendDom();
 Object.defineProperty(dom.window, 'AnimationEvent', { configurable: true, value: dom.window.Event });
@@ -79,16 +80,23 @@ beforeEach(context => {
     unresolved: tokenIds.map(tokenId => ({ tokenId, status: 'recovering' as const })) }));
 });
 afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.clear()); dom.window.close(); });
+
+function solanaInventory(overrides: Partial<ShopProductInventory> = {}): ShopProductInventory {
+  return {
+    inventoryItems: [], selected: new Set(), pendingRevealIds: new Set(),
+    toggleSelected() {}, onReveal() {}, canOpenBoxesForDropId: () => true,
+    revealLoading: null, revealDisabled: false, inventoryInitialResponseReady: true,
+    inventoryEmptyStateVisibility: 'visible', ...overrides,
+  };
+}
+
 function page(overrides: Partial<Parameters<typeof Ethereum111kPage>[0]> = {}, initialize?: (client: InstanceType<typeof QueryClient>) => void,
   Page = Ethereum111kPage) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   clients.push(client);
   initialize?.(client);
   const props: Parameters<typeof Ethereum111kPage>[0] = {
-    wallet, solanaInventoryItems: [], solanaSelected: new Set<string>(),
-    onSolanaToggle() {}, clearSolanaSelection() {}, pendingRevealIds: new Set<string>(), onSolanaReveal() {}, onSolanaView() {},
-    canOpenSolanaBoxes: () => true, solanaRevealLoading: null, solanaInventoryReady: true,
-    ...overrides,
+    wallet, inventory: solanaInventory(), clearSolanaSelection() {}, onSolanaView() {}, ...overrides,
   };
   const tree = () => createElement(QueryClientProvider, { client }, createElement(BackgroundBlurProvider, { children: createElement(Page, props) }));
   const view = render(tree());
@@ -575,8 +583,11 @@ test('Ethereum and Solana appear in one inventory while selection dispatch stays
   let cleared = 0;
   const toggled: string[] = [];
   const view = page({
-    solanaInventoryItems: [{ id: 'solana-item', dropId: 'card_nft_2', kind: 'box', name: 'Solana pack', image }],
-    clearSolanaSelection() { cleared++; }, onSolanaToggle(id) { toggled.push(id); },
+    inventory: solanaInventory({
+      inventoryItems: [{ id: 'solana-item', dropId: 'card_nft_2', kind: 'box', name: 'Solana pack', image }],
+      toggleSelected(id) { toggled.push(id); },
+    }),
+    clearSolanaSelection() { cleared++; },
   });
   await waitFor(() => assert.equal(view.container.querySelectorAll('[data-inventory-id]').length, 2));
   const ethereumTile = view.container.querySelector(`[data-inventory-id="${item().id}"]`)!;
@@ -1000,7 +1011,9 @@ test('the combined inventory previews page one and preserves selection when late
     return cursor ? { items: [relic, item()], nextCursor: null, observedBlock: 10 }
       : { items: [artwork, item(), warehouse], nextCursor: 'next', observedBlock: 10 };
   });
-  const view = page({ solanaInventoryItems: [{ id: 'solana', dropId: 'card_nft_2', kind: 'box', name: 'Solana pack', image }] });
+  const view = page({ inventory: solanaInventory({
+    inventoryItems: [{ id: 'solana', dropId: 'card_nft_2', kind: 'box', name: 'Solana pack', image }],
+  }) });
   const ids = () => [...view.container.querySelectorAll<HTMLElement>('[data-inventory-id]')].map(node => node.dataset.inventoryId);
   const crate = () => view.container.querySelector(`[data-inventory-id="${item().id}"]`)!;
   const open = () => view.queryByRole('button', { name: 'Open' }) as HTMLButtonElement | null;
@@ -1171,8 +1184,10 @@ test('a pending mint blocks only its placeholders and permits another mint and u
     return [owner];
   } } };
   const toggled: string[] = [];
-  const view = page({ wallet: connected, solanaInventoryItems: [{ id: 'solana', dropId: 'card_nft_2', kind: 'box', name: 'Solana pack', image }],
-    onSolanaToggle: id => toggled.push(id) });
+  const view = page({ wallet: connected, inventory: solanaInventory({
+    inventoryItems: [{ id: 'solana', dropId: 'card_nft_2', kind: 'box', name: 'Solana pack', image }],
+    toggleSelected: id => toggled.push(id),
+  }) });
   await waitFor(() => assert.ok(view.container.querySelector(`[data-inventory-id="${item().id}"]`)));
   const mint = () => view.getByRole('button', { name: /Mint\s*1 crate/ }) as HTMLButtonElement;
   await act(async () => fireEvent.click(mint()));
@@ -1465,7 +1480,7 @@ for (const source of ['reveal', 'confirmation'] as const) test(`an active ${sour
   assert.match(toasts[0], /reverted/);
   assert.equal(trigger.getAttribute('aria-busy'), 'false');
   assert.equal(trigger.getAttribute('aria-disabled'), 'false');
-  view.rerenderPage({ solanaInventoryItems: [] });
+  view.rerenderPage({ inventory: solanaInventory() });
   assert.equal(toasts.length, 1);
 });
 

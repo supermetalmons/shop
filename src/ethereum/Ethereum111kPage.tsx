@@ -3,6 +3,7 @@ import { ethereumItemDisplayIdMaximum, formatEtherAmount, type EthereumContainer
 import type { EthereumInventoryItem } from '../../shared/ethereum/api';
 import { InventoryGrid } from '../components/InventoryGrid';
 import { getInventoryRevealRect } from '../lib/inventoryMediaRect';
+import type { ShopProductInventory } from '../shop/ui/ShopInventorySection';
 import { ShopSelectionBar } from '../shop/ui/ShopSelectionBar';
 import { EthereumWalletPicker } from './EthereumWalletPicker';
 import type { InventoryItem } from '../types';
@@ -19,16 +20,9 @@ import { useEthereumInventoryPresentation } from './useEthereumInventoryPresenta
 export type Ethereum111kPageProps = {
   header?: ReactNode;
   wallet: EthereumWallet;
-  solanaInventoryItems: InventoryItem[];
-  solanaSelected: Set<string>;
-  onSolanaToggle: (id: string) => void;
+  inventory: ShopProductInventory;
   clearSolanaSelection: () => void;
-  pendingRevealIds: Set<string>;
-  onSolanaReveal: (id: string, rect: DOMRect) => void;
   onSolanaView: (item: InventoryItem, rect: DOMRect) => void;
-  canOpenSolanaBoxes: (dropId?: string) => boolean;
-  solanaRevealLoading: string | null;
-  solanaInventoryReady: boolean;
   externalBusy?: boolean;
   suspended?: boolean;
   onModalOpenChange?: (open: boolean) => void;
@@ -38,9 +32,8 @@ export type Ethereum111kPageProps = {
 };
 
 export default function Ethereum111kPage({
-  header, wallet, solanaInventoryItems, solanaSelected, onSolanaToggle, clearSolanaSelection,
-  pendingRevealIds, onSolanaReveal, onSolanaView, canOpenSolanaBoxes, solanaRevealLoading,
-  solanaInventoryReady, externalBusy = false, suspended = false, onModalOpenChange,
+  header, wallet, inventory: solana, clearSolanaSelection, onSolanaView,
+  externalBusy = false, suspended = false, onModalOpenChange,
   headerWalletConnecting = false, onWalletBusyChange, showToast,
 }: Ethereum111kPageProps) {
   const [kind, setKind] = useState<EthereumContainerKind>('crate');
@@ -123,8 +116,8 @@ export default function Ethereum111kPage({
     relicData?.saleActive === false || relicData?.remainingRelics === 0 || Boolean(model.owner && relicData?.remainingAllowance === 0);
   const actionError = model.error || (relicMode ? relicAction.error : mintAction.error);
   const inventory = useMemo(() => buildEthereumInventoryItems({ items: visibleItems, pendingMints: model.pendingMints,
-    solanaItems: solanaInventoryItems, dropId: model.config.dropId }), [visibleItems, model.pendingMints, model.config.dropId, solanaInventoryItems]);
-  const combinedSelection = selectedItems.length ? selected : solanaSelected;
+    solanaItems: solana.inventoryItems, dropId: model.config.dropId }), [visibleItems, model.pendingMints, model.config.dropId, solana.inventoryItems]);
+  const combinedSelection = selectedItems.length ? selected : solana.selected;
   const onUnpack = (items: readonly EthereumInventoryItem[]) => {
     mintAction.clearError();
     relicAction.clearError();
@@ -141,7 +134,7 @@ export default function Ethereum111kPage({
   const announcedError = useRef<string | null>(null);
   const hasFullInventory = (inventoryQuery.data?.observedBlock ?? 0) > 0;
   const inventoryFailed = inventoryQuery.isEnabled && inventoryQuery.isError && !hasFullInventory;
-  const inventoryReady = solanaInventoryReady && (!inventoryQuery.isEnabled || hasFullInventory);
+  const inventoryReady = solana.inventoryInitialResponseReady && (!inventoryQuery.isEnabled || hasFullInventory);
   const awaitingInventory = !hasFullInventory && !inventoryQuery.isError;
   const visibleError = wallet.error || actionError || mintDataError || (relicMode && relicDataError) ||
     (relicMode && model.relicMetadata.error ? 'Couldn’t load relic images. Please try again.' : null) ||
@@ -179,7 +172,7 @@ export default function Ethereum111kPage({
       clearSolanaSelection();
       setSelection(current => ({ scope: selectionScope, ids: toggleEthereumSelection(
         current.scope === selectionScope ? current.ids : new Set(), item) }));
-    } else if (!externalBusy) { clear(); onSolanaToggle(id); }
+    } else if (!externalBusy) { clear(); solana.toggleSelected(id); }
   };
   const view = (item: InventoryItem, rect: DOMRect) => {
     if (suspended || inventory.busyItemIds.has(item.id)) return;
@@ -225,9 +218,9 @@ export default function Ethereum111kPage({
         Couldn’t load inventory. <button type="button" className="link small" onClick={() => { void inventoryQuery.refetch({ cancelRefetch: false }); }}>Retry</button>
       </div>}
       <InventoryGrid items={inventory.items} selected={combinedSelection} onToggle={select} busyItemIds={inventory.busyItemIds}
-        pendingRevealIds={pendingRevealIds} onReveal={onSolanaReveal}
-        canRevealItem={item => !isEthereumInventoryView(item) && canOpenSolanaBoxes(item.dropId)}
-        onViewItem={view} revealLoadingId={solanaRevealLoading} revealDisabled={externalBusy || suspended} figureMediaMode="image"
+        pendingRevealIds={solana.pendingRevealIds} onReveal={solana.onReveal}
+        canRevealItem={item => !isEthereumInventoryView(item) && solana.canOpenBoxesForDropId(item.dropId)}
+        onViewItem={view} revealLoadingId={solana.revealLoading} revealDisabled={externalBusy || suspended} figureMediaMode="image"
         emptyStateVisibility={inventoryFailed ? 'none' : inventoryReady ? 'visible' : 'hidden'} />
     </section>
     <ShopSelectionBar selectedCount={selectedItems.length}
