@@ -4,9 +4,39 @@ import test from 'node:test';
 import { build } from 'esbuild';
 import { computeRevealCatalogDescriptor } from '../shared/ethereum/revealAssetCatalog.ts';
 import { decodeRevealCatalog } from '../shared/ethereum/revealCatalogHistory.ts';
-import { getRevealCatalog, getRevealCatalogDescriptor, getSupportedRevealCatalogVersions } from '../shared/ethereum/revealCatalogRegistry.ts';
+import { getCurrentRevealCatalog, getRevealCatalog, getRevealCatalogDescriptor, getSupportedRevealCatalogVersions } from '../shared/ethereum/revealCatalogRegistry.ts';
 import current from '../shared/ethereum/revealCatalog.json';
+import currentEntry from '../shared/ethereum/revealCatalogCurrent.json';
 import history from '../shared/ethereum/revealCatalogHistory.json';
+
+test('the compact current catalog reproduces the reviewed manifest and stays frozen', async () => {
+  const manifest = JSON.parse(await readFile('scripts/ethereum-metadata/reveal-assets/111k_devnet/manifest.json', 'utf8'));
+  const catalog = getCurrentRevealCatalog();
+  assert.deepEqual(catalog, manifest);
+  assert.deepEqual(computeRevealCatalogDescriptor(catalog), current);
+  assert.equal(getRevealCatalog(current.catalogVersion, current.manifestSha256), catalog);
+  assert.ok(Object.isFrozen(catalog) && Object.isFrozen(catalog.categories.paintings.aspectRatioIndexById));
+  assert.ok(JSON.stringify(currentEntry).length < JSON.stringify(manifest).length);
+});
+
+test('version lookups skip decoding while the first current read verifies the payload', async () => {
+  const altered = JSON.parse(currentEntry.payload);
+  altered.source.sha256 = '0'.repeat(64);
+  const { outputFiles } = await build({
+    entryPoints: ['shared/ethereum/revealCatalogRegistry.ts'], bundle: true, write: false, platform: 'neutral', format: 'esm',
+    plugins: [{ name: 'invalid-current-catalog', setup(plugin) {
+      plugin.onLoad({ filter: /\/revealCatalogCurrent\.json$/ }, () => ({
+        loader: 'json', contents: JSON.stringify({ ...currentEntry, payload: JSON.stringify(altered) }),
+      }));
+    } }],
+  });
+  const registry = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
+  assert.deepEqual(registry.getRevealCatalogDescriptor(current.catalogVersion), current);
+  assert.equal(registry.getRevealCatalog(current.catalogVersion, '0'.repeat(64)), undefined);
+  assert.ok(registry.getRevealCatalog(history[0].catalogVersion));
+  assert.throws(() => registry.getCurrentRevealCatalog(), /descriptor checksum mismatch/);
+  assert.throws(() => registry.getRevealCatalog(current.catalogVersion), /descriptor checksum mismatch/);
+});
 
 test('every historical catalog reproduces its exact manifest and descriptor', async () => {
   const ancestors = JSON.parse(await readFile('shared/ethereum/revealCatalogAncestors.json', 'utf8'));
@@ -56,11 +86,4 @@ test('invalid ranges, truncated runs and altered payloads cannot produce a catal
     const encoded = JSON.stringify({ aspectRatioIndexById: { runs } });
     assert.throws(() => decodeRevealCatalog(encoded, descriptor), /Invalid catalog aspect ratio run/);
   }
-});
-
-test('the runtime registry bundles compact history and excludes full ancestor manifests', async () => {
-  const { metafile } = await build({ entryPoints: ['shared/ethereum/revealCatalogRegistry.ts'],
-    bundle: true, write: false, metafile: true, platform: 'neutral', format: 'esm' });
-  assert.ok('shared/ethereum/revealCatalogHistory.json' in metafile.inputs);
-  assert.ok(!('shared/ethereum/revealCatalogAncestors.json' in metafile.inputs));
 });

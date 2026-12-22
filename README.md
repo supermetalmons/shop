@@ -85,10 +85,12 @@ runtime files. For a local override, use `npm run test:api -- --test-concurrency
 or `npm run test:api:runtime -- --test-concurrency=1`. Run `npm run check:api`
 for release validation including the deployment dry run.
 
-`check`, `check:frontend`, `dry-run:frontend` and `deploy` run `npm run test:shop:history`
-before building the storefront for release. This suite checks startup, navigation
-and Stripe returns in headless Chromium. It builds the storefront in memory and uses
-local fixtures to delay shop loading, DMX guest authentication and order lookups. Install Chromium with
+`check` and `check:frontend` run `npm run build:shop:tested` to build the storefront
+and run the Chromium history suite against `dist/`. For `dry-run:frontend` and
+`deploy`, Chromium and the release scanner both read the packaged Worker assets.
+The standalone `npm run test:shop:history` builds in memory and leaves `dist/` alone.
+The suite checks startup, navigation and Stripe returns using local fixtures to
+delay shop loading, DMX guest authentication and order lookups. Install Chromium with
 `npx --no-install playwright install chromium` or set `SHOP_HEADLESS_CHROMIUM`
 to an existing Chromium executable.
 

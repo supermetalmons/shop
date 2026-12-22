@@ -13,6 +13,7 @@ import { decodeRevealCatalog } from '../shared/ethereum/revealCatalogHistory.ts'
 
 const assetDirectory = 'scripts/ethereum-metadata/reveal-assets/111k_devnet';
 const descriptorPath = 'shared/ethereum/revealCatalog.json';
+const currentPath = 'shared/ethereum/revealCatalogCurrent.json';
 const ancestorsPath = 'shared/ethereum/revealCatalogAncestors.json';
 const historyPath = 'shared/ethereum/revealCatalogHistory.json';
 const digest = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
@@ -295,11 +296,14 @@ test('import writes a complete reproducible bundle and check mode never rewrites
   const f = await fixture(t);
   const result = await importRevealAssets(f.options);
   assert.equal(result.status, 'updated');
-  assert.equal(result.changedFiles.length, 9);
+  assert.equal(result.changedFiles.length, 10);
   const files = await snapshot(f.rootDirectory);
   assert.deepEqual(Object.keys(files).sort(), [
     '3d.template.json', 'animated.template.json', 'egg.template.json', 'manifest.json', 'painting.template.json', 'source.json', 'video.template.json',
-  ].map(name => `${assetDirectory}/${name}`).concat(descriptorPath, historyPath).sort());
+  ].map(name => `${assetDirectory}/${name}`).concat(descriptorPath, currentPath, historyPath).sort());
+  const { payload, ...binding } = JSON.parse(await readFile(join(f.rootDirectory, currentPath), 'utf8'));
+  assert.deepEqual(binding, result.descriptor);
+  assert.deepEqual(decodeRevealCatalog(payload, binding), result.manifest);
   assert.equal(await readFile(join(f.rootDirectory, historyPath), 'utf8'), '[]\n');
   assert.equal(await readFile(join(f.rootDirectory, assetDirectory, 'source.json'), 'utf8'), f.bytes);
   assert.deepEqual(JSON.parse(await readFile(join(f.rootDirectory, descriptorPath), 'utf8')), result.descriptor);
@@ -315,26 +319,27 @@ test('import writes a complete reproducible bundle and check mode never rewrites
   assert.deepEqual(reference.aspectRatio, { width: 427, height: 240 });
 });
 
-test('check detects missing or stale compact history and import repairs only that output at the same revision', async t => {
+for (const output of [currentPath, historyPath]) test(`check detects missing or stale ${output} and import repairs only that output at the same revision`, async t => {
   const { rootDirectory, options } = await fixture(t);
   const first = await importRevealAssets(options);
   const current = await importRevealAssets({ ...options, catalogVersion: '111k-v6' });
-  const path = join(rootDirectory, historyPath);
+  const path = join(rootDirectory, output);
   const expected = await readFile(path, 'utf8');
   const original = await snapshot(rootDirectory);
-  delete original[historyPath];
-  for (const stale of [null, expected.trim(), expected.replace(first.descriptor.manifestSha256, '0'.repeat(64)), '[]\n']) {
+  delete original[output];
+  const descriptor = output === currentPath ? current.descriptor : first.descriptor;
+  for (const stale of [null, expected.trim(), expected.replace(descriptor.manifestSha256, '0'.repeat(64)), '[]\n']) {
     if (stale === null) await rm(path);
     else await writeFile(path, stale);
     const before = await snapshot(rootDirectory);
-    await assert.rejects(importRevealAssets({ rootDirectory, check: true }), /stale: shared\/ethereum\/revealCatalogHistory.json/);
+    await assert.rejects(importRevealAssets({ rootDirectory, check: true }), { message: `Reveal asset outputs are stale: ${output}` });
     assert.deepEqual(await snapshot(rootDirectory), before);
     const repaired = await importRevealAssets({ rootDirectory });
     assert.deepEqual(repaired.descriptor, current.descriptor);
-    assert.deepEqual(repaired.changedFiles, [historyPath]);
+    assert.deepEqual(repaired.changedFiles, [output]);
     assert.equal(await readFile(path, 'utf8'), expected);
     const after = await snapshot(rootDirectory);
-    delete after[historyPath];
+    delete after[output];
     assert.deepEqual(after, original);
   }
   assert.equal((await importRevealAssets({ rootDirectory, check: true })).status, 'checked');

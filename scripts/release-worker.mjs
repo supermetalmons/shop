@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempDisposableSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,9 +9,9 @@ import { commerceReleaseAction } from './shared/currentCommerceSchema.ts';
 import { snapshotApiReleaseDatabase, verifyApiReleaseDatabase } from './shared/apiReleaseDatabase.mjs';
 
 const [project, action, ...extra] = process.argv.slice(2);
-if (!['api', 'frontend'].includes(project) || !['dry-run', 'publish', 'publish-full'].includes(action) ||
-    extra.length || (action === 'publish-full' && project !== 'api')) {
-  throw new Error('Expected a Worker (api or frontend) and a single release action (dry-run, publish, or API publish-full).');
+const actions = { api: ['dry-run', 'publish', 'publish-full'], frontend: ['build', 'dry-run', 'publish'] };
+if (!Object.hasOwn(actions, project) || !actions[project].includes(action) || extra.length) {
+  throw new Error('Expected a Worker and a single supported build or release action.');
 }
 const root = fileURLToPath(new URL('../', import.meta.url));
 const workspace = join(root, 'cloud/workers', project);
@@ -69,12 +69,23 @@ function release() {
   const api = project === 'api';
   const dryRun = action === 'dry-run';
   const snapshot = api ? snapshotApiReleaseDatabase(root) : null;
-  if (!api) npm('check:frontend:build');
-  else if (!dryRun) npm('check:api:build');
+  if (!api && action !== 'build') npm('check:frontend:source');
+  if (api && !dryRun) npm('check:api:build');
 
   const generated = join(workspace, '.cloudflare');
   mkdirSync(generated, { recursive: true });
   using artifact = mkdtempDisposableSync(join(generated, 'release-'));
+  const historyManifest = join(artifact.path, 'storefront-manifest.json');
+  function testStorefront(assets) {
+    if (existsSync(join(assets, '.vite/manifest.json'))) throw new Error('Vite manifest found in public storefront assets.');
+    npm('test:shop:history', { ...process.env, SHOP_HISTORY_ASSETS: assets, SHOP_HISTORY_MANIFEST: historyManifest });
+  }
+  if (!api) {
+    npm('build', process.env, '--', '--manifest');
+    const dist = join(root, 'dist');
+    renameSync(join(dist, '.vite/manifest.json'), historyManifest);
+    if (action === 'build') return testStorefront(dist);
+  }
   symlinkSync(join(workspace, 'cloudflare.config.ts'), join(artifact.path, 'cloudflare.config.ts'));
   run(process.execPath, [join(root, 'node_modules/vite/bin/vite.js'), 'build', '--config', join(workspace, 'vite.config.ts')], artifact.path);
   const output = join(artifact.path, '.cloudflare/output/v1');
@@ -91,8 +102,10 @@ function release() {
     prepareDatabases(output, cfEnv, snapshot);
     if (dryRun) return;
   } else {
+    const assets = join(worker, 'assets');
+    testStorefront(assets);
     run(process.execPath, ['--env-file-if-exists=cloud/workers/frontend/.env.bundle-scan',
-      'scripts/validate-browser-bundle.ts', '--require-tarot-manifest', '--assets-dir', join(worker, 'assets')]);
+      'scripts/validate-browser-bundle.ts', '--require-tarot-manifest', '--assets-dir', assets]);
     if (dryRun) deploy.push('--dry-run');
   }
   cf(...deploy);

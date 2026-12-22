@@ -71,7 +71,7 @@ even while mainnet claims are disabled. The default manifest is
 Each command below runs the storefront history tests in headless Chromium.
 Install it with `npx --no-install playwright install chromium` or set
 `SHOP_HEADLESS_CHROMIUM` to an existing Chromium executable. A failed test
-stops the release before Worker packaging.
+stops the release before the bundle scan and publication.
 
 ```bash
 npm run check:frontend
@@ -81,8 +81,11 @@ npm run deploy
 
 `check:frontend` scans the Vite build in `dist/`. To check that build against
 the release manifests, run `npm run build && npm run validate:browser-bundle:release`.
-Release commands build the storefront, package it with the frontend Worker using
-the Cloudflare Vite plugin, and scan the packaged assets. `dry-run:frontend` then runs
+Release commands build the storefront in `dist/` and move Vite's chunk manifest
+into the private release directory before packaging the frontend Worker.
+Chromium uses the manifest to identify the chunks to delay. It reads the HTML,
+JavaScript and CSS from the same packaged assets that the release scanner checks.
+`dry-run:frontend` then runs
 `cf deploy --prebuilt --dry-run`. `deploy` publishes the scanned artifact with
 `cf deploy --prebuilt`.
 Run these commands in the [POSIX validation environment](../../README.md#validation).

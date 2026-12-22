@@ -18,7 +18,7 @@ import { mixedAllocationScope, type MixedAllocationMaintenanceResult } from '../
 import { getRevealCatalog, getSupportedRevealCatalogVersions } from '../../shared/ethereum/revealCatalogRegistry.ts';
 import artworkTemplate from './templates/artwork.json';
 import { inspectMixedAllocation } from './mixedAllocation.ts';
-import { buildRevealCatalogHistory } from './revealCatalogHistory.ts';
+import { buildRevealCatalogHistory, encodeRevealCatalog } from './revealCatalogHistory.ts';
 
 type Release = Awaited<ReturnType<typeof inspectMixedAllocation>>;
 const ownerKey = `0x${'11'.repeat(32)}`;
@@ -38,7 +38,8 @@ async function createMixedFixture(release: FixtureRelease) {
     return catalog;
   });
   const bindings: Record<string, unknown> = {
-    'manifest.json': release.targetCatalog, 'revealCatalog.json': release.definition.target,
+    'revealCatalog.json': release.definition.target,
+    'revealCatalogCurrent.json': encodeRevealCatalog(release.targetCatalog, release.definition.target),
     'revealCatalogHistory.json': buildRevealCatalogHistory(ancestors),
     'ownerHatchingCatalog.json': release.ownerSupplement, 'collection-blocks.json': release.collectionBlocks
   };
@@ -50,7 +51,7 @@ async function createMixedFixture(release: FixtureRelease) {
     bundle: true, write: false, target: 'es2022', platform: 'neutral', format: 'esm', external: ['cloudflare:workers', 'node:*'],
     plugins: [{
       name: 'local-candidate-catalog', setup(plugin) {
-        plugin.onLoad({ filter: /\/(?:111k_devnet\/manifest|revealCatalog(?:History)?|ownerHatchingCatalog|collection-blocks)\.json$/ }, args => ({
+        plugin.onLoad({ filter: /\/(?:revealCatalog(?:Current|History)?|ownerHatchingCatalog|collection-blocks)\.json$/ }, args => ({
           loader: 'json', contents: JSON.stringify(bindings[basename(args.path)]),
         }));
       }

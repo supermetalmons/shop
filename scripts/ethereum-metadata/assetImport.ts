@@ -10,20 +10,21 @@ import type { EthereumArtworkCategory } from '../../shared/ethereum/reveal.ts';
 import { withMetadataLock } from './lock.ts';
 import { getOwnerHatchingGrail } from '../../shared/ethereum/ownerHatchingCatalog.ts';
 import { ordinaryRevealCatalogSource } from './ownerHatchingCatalog.ts';
-import { buildRevealCatalogHistory } from './revealCatalogHistory.ts';
+import { buildRevealCatalogHistory, encodeRevealCatalog } from './revealCatalogHistory.ts';
 import { createRecoverableFileSet, readOptionalFile as readOptional, type FileSetRecoveryEntry } from '../shared/recoverableFileSet.ts';
 
 const ROOT_DIRECTORY = fileURLToPath(new URL('../../', import.meta.url));
 const ARTWORK_TEMPLATE = fileURLToPath(new URL('./templates/artwork.json', import.meta.url));
 const ASSET_DIRECTORY = 'scripts/ethereum-metadata/reveal-assets/111k_devnet';
 const DESCRIPTOR_PATH = 'shared/ethereum/revealCatalog.json';
+const CURRENT_PATH = 'shared/ethereum/revealCatalogCurrent.json';
 const ANCESTORS_PATH = 'shared/ethereum/revealCatalogAncestors.json';
 const HISTORY_PATH = 'shared/ethereum/revealCatalogHistory.json';
 const ARTWORK_COUNT = 111_111;
 const DEFAULT_AVAILABLE_EGGS = 76_700;
 const REFERENCE_CATEGORIES: EthereumArtworkCategory[] = ['egg', 'painting', 'video', '3d', 'animated'];
 const OUTPUT_PATHS = ['source.json', 'manifest.json', ...REFERENCE_CATEGORIES.map(category => `${category}.template.json`)]
-  .map(name => join(ASSET_DIRECTORY, name)).concat(DESCRIPTOR_PATH, ANCESTORS_PATH, HISTORY_PATH);
+  .map(name => join(ASSET_DIRECTORY, name)).concat(DESCRIPTOR_PATH, CURRENT_PATH, ANCESTORS_PATH, HISTORY_PATH);
 const MIXED_SUPPORT_PATHS = [join(ASSET_DIRECTORY, 'collection-blocks.source.json'), join(ASSET_DIRECTORY, 'collection-blocks.json'),
   'shared/ethereum/mixedAllocationReleases.json', 'shared/ethereum/ownerHatchingCatalog.json'];
 const IMPORT_STATE_DIRECTORY = '.cache/111k-assets';
@@ -309,11 +310,13 @@ async function runImport(rootDirectory: string, options: RevealAssetImportOption
   const assetDirectory = join(rootDirectory, ASSET_DIRECTORY);
   const manifestPath = join(assetDirectory, 'manifest.json');
   const descriptorPath = join(rootDirectory, DESCRIPTOR_PATH);
+  const currentPath = join(rootDirectory, CURRENT_PATH);
   const ancestorsPath = join(rootDirectory, ANCESTORS_PATH);
   const historyPath = join(rootDirectory, HISTORY_PATH);
-  const [existingManifestBytes, existingDescriptorBytes, ancestorBytes, historyBytes, inputBytes, templateBytes] = await Promise.all([
+  const [existingManifestBytes, existingDescriptorBytes, currentBytes, ancestorBytes, historyBytes, inputBytes, templateBytes] = await Promise.all([
     readOptional(manifestPath),
     readOptional(descriptorPath),
+    readOptional(currentPath),
     readOptional(ancestorsPath),
     readOptional(historyPath),
     readFile(options.sourcePath ? resolve(options.sourcePath) : join(assetDirectory, 'source.json')),
@@ -385,6 +388,8 @@ async function runImport(rootDirectory: string, options: RevealAssetImportOption
   if (history.some(entry => entry.catalogVersion === catalogVersion && entry.manifestSha256 !== descriptor.manifestSha256)) {
     throw new Error('Conflicting supported catalog identity.');
   }
+  const nextCurrentBytes = Buffer.from(JSON.stringify(encodeRevealCatalog(manifest, descriptor), null, 2) + '\n');
+  if (!currentBytes?.equals(nextCurrentBytes)) outputs.push({ path: currentPath, previous: currentBytes, bytes: nextCurrentBytes });
   const nextHistoryBytes = Buffer.from(JSON.stringify(history, null, 2) + '\n');
   if (!historyBytes?.equals(nextHistoryBytes)) outputs.push({ path: historyPath, previous: historyBytes, bytes: nextHistoryBytes });
   if (upgrading) {

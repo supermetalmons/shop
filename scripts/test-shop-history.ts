@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { globSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { after, before, test, type TestContext } from 'node:test';
 import { chromium, devices, type Browser, type Locator, type Page } from 'playwright';
-import { build } from 'vite';
+import type { Manifest } from 'vite';
 import { STRIPE_CHECKOUT_OPERATION_HEADER, type StripeCheckoutSessionRequest } from '../shared/contracts.ts';
 import { LITTLE_SWAG_HOODIE_CLEAN_IMAGE_URL } from '../shared/dropMediaDefaults.ts';
 import { DMX_MAINNET_COLLECTION, DMX_MAINNET_MINT_PRICE_WEI } from '../shared/ethereum/dmxSale.ts';
@@ -22,23 +24,42 @@ let claimChunk: string;
 let entryChunk: string;
 let browser: Browser;
 
-before(async () => {
-  const result = await build({ logLevel: 'error', build: { write: false } });
+async function loadStorefront(): Promise<Manifest> {
+  const { SHOP_HISTORY_ASSETS: directory, SHOP_HISTORY_MANIFEST: manifest } = process.env;
+  if (directory !== undefined || manifest !== undefined) {
+    assert.ok(directory && manifest, 'Expected both the storefront assets and their Vite manifest');
+    for (const file of globSync(['index.html', 'assets/**/*.{js,css}'], { cwd: directory })) {
+      assets.set('/' + file, readFileSync(join(directory, file), 'utf8'));
+    }
+    return JSON.parse(readFileSync(manifest, 'utf8'));
+  }
+  const { build } = await import('vite');
+  const result = await build({ logLevel: 'error', build: { write: false, manifest: true } });
   assert.ok(!Array.isArray(result) && 'output' in result);
   for (const item of result.output) {
-    if (item.type === 'chunk' && item.facadeModuleId?.endsWith('/src/ShopRoute.tsx')) shopChunk = '/' + item.fileName;
-    if (item.type === 'chunk' && item.facadeModuleId?.endsWith('/ethereum/DmxSaleRuntime.tsx')) dmxChunk = '/' + item.fileName;
-    if (item.type === 'chunk' && item.facadeModuleId?.endsWith('/components/MiNotePackShowcase.tsx')) miNoteShowcaseChunk = '/' + item.fileName;
-    if (item.type === 'chunk' && item.facadeModuleId?.endsWith('/src/MiNoteCardsWipApp.tsx')) miNoteWipChunk = '/' + item.fileName;
-    if (item.type === 'chunk' && item.facadeModuleId?.endsWith('/components/TarotClaimRuntime.tsx')) claimChunk = '/' + item.fileName;
-    if (item.type === 'chunk' && item.isEntry) entryChunk = '/' + item.fileName;
     if (/\.(html|js|css)$/.test(item.fileName)) {
       assets.set('/' + item.fileName, item.type === 'chunk' ? item.code : String(item.source));
     }
   }
-  assert.ok(shopChunk);
-  assert.ok(dmxChunk);
-  assert.ok(entryChunk);
+  const output = result.output.find(item => item.fileName === '.vite/manifest.json');
+  assert.ok(output?.type === 'asset');
+  return JSON.parse(String(output.source));
+}
+
+before(async () => {
+  const manifest = await loadStorefront();
+  function chunk(source: string) {
+    const file = '/' + manifest[source]?.file;
+    assert.ok(assets.has(file), `Missing storefront chunk for ${source}`);
+    return file;
+  }
+  entryChunk = chunk('index.html');
+  assert.ok(assets.get('/index.html')?.includes(entryChunk), 'Storefront HTML does not match its manifest');
+  shopChunk = chunk('src/ShopRoute.tsx');
+  dmxChunk = chunk('src/ethereum/DmxSaleRuntime.tsx');
+  miNoteShowcaseChunk = chunk('src/components/MiNotePackShowcase.tsx');
+  miNoteWipChunk = chunk('src/MiNoteCardsWipApp.tsx');
+  claimChunk = chunk('src/components/TarotClaimRuntime.tsx');
   browser = await chromium.launch({ headless: true, executablePath: process.env.SHOP_HEADLESS_CHROMIUM });
 });
 after(async () => browser?.close());

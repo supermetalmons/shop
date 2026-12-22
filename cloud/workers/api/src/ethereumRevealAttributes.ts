@@ -1,11 +1,10 @@
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { MAX_REVEAL_METADATA_BYTES, REVEAL_ENRICHMENT_VERSION, type EthereumArtworkCategory } from '../../../../shared/ethereum/reveal.js';
-import { REVEAL_ASSET_FAMILIES, revealCatalogAssetOrdinal } from '../../../../shared/ethereum/revealAssetCatalog.js';
+import { REVEAL_ASSET_FAMILIES, revealCatalogAssetOrdinal, type RevealAssetCatalog } from '../../../../shared/ethereum/revealAssetCatalog.js';
+import { getCurrentRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.js';
 import { cancelResponseBody, readBoundedResponseBytes, readBoundedResponseJson, type ResponseBodyFailure } from './boundedResponse.js';
 import { metadataNumber, parseMetadataJson } from './ethereumMetadataJson.js';
-import defaultCatalog from '../../../../scripts/ethereum-metadata/reveal-assets/111k_devnet/manifest.json';
-import type { RevealAssetCatalog } from '../../../../shared/ethereum/revealAssetCatalog.js';
 import { getOwnerHatchingGrail } from '../../../../shared/ethereum/ownerHatchingCatalog.js';
 
 export { MAX_REVEAL_METADATA_BYTES };
@@ -51,7 +50,7 @@ export async function fetchRevealAttributePayload(category: EthereumArtworkCateg
   signal: AbortSignal, fetchSource: typeof fetch = fetch, catalog?: RevealAssetCatalog, ownerHatching = false): Promise<string> {
   if (category === 'egg' || !Object.hasOwn(REVEAL_ASSET_FAMILIES, category) ||
     !Number.isSafeInteger(assetId) || assetId < 1 ||
-    !revealCatalogAssetOrdinal((catalog ?? defaultCatalog).categories[REVEAL_ASSET_FAMILIES[category]], assetId) &&
+    !revealCatalogAssetOrdinal((catalog ?? getCurrentRevealCatalog()).categories[REVEAL_ASSET_FAMILIES[category]], assetId) &&
       !(ownerHatching && getOwnerHatchingGrail(category, assetId))) {
     throw new InvalidRevealAttributes('Invalid trait source identity.');
   }

@@ -110,16 +110,25 @@ export function workerBuild() {
   write(join(worker, 'worker.config.json'), JSON.stringify({ name: target === 'api' ? '${apiWorker.name}' : 'fixture-frontend',
     env: target === 'api' ? env : {}, compatibilityDate:'2026-08-08', manifest:{type:'partial',mainModule:'index.js',modules:{}} }));
   write(join(worker, 'bundle/index.js'), 'export default {};');
-  if (target === 'frontend') write(join(worker, file), readFileSync(join(root, 'dist/index.html')));
+  if (target === 'frontend') {
+    assert.ok(!existsSync(join(root, 'dist/.vite/manifest.json')));
+    write(join(worker, file), readFileSync(join(root, 'dist/index.html')));
+    if (process.env.EXTRA_MANIFEST) write(join(worker, 'assets/.vite/manifest.json'), 'concurrent chunk map');
+    write(join(root, 'dist/index.html'), 'concurrent storefront build');
+  }
   event('worker build');
 }
 export function scan(args) {
   const frontend = target === 'frontend';
   if (frontend) {
     assert.equal(process.env.FIXTURE_SCAN_TOKEN, 'scanner-only');
-    if (!args.includes('--require-tarot-manifest')) return event('scan local');
+    if (!args.includes('--require-tarot-manifest')) {
+      assert.equal(readFileSync(join(root, 'tested-assets'), 'utf8'), join(root, 'dist'));
+      return event('scan local');
+    }
   }
   const folder = frontend ? args[args.indexOf('--assets-dir') + 1] : args[0];
+  if (frontend) assert.equal(folder, readFileSync(join(root, 'tested-assets'), 'utf8'));
   const worker = dirname(folder);
   assert.ok(worker.startsWith(join(workspace, '.cloudflare') + '/'));
   assert.notEqual(worker, join(shared, 'workers/default'));
@@ -165,8 +174,21 @@ if (process.argv[1] === join(root, 'fixture.mjs')) {
     const {accountId, databases} = inventory();
     assert.deepEqual(JSON.parse(process.env.MONS_API_RELEASE_TARGETS), {accountId, databases});
   }
-  if (process.argv[2] === 'build') write(join(root, 'dist/index.html'), 'storefront');
-  event(process.argv.slice(2).join(' '));
+  if (process.argv[2] === 'build') {
+    assert.deepEqual(process.argv.slice(3), ['--manifest']);
+    write(join(root, 'dist/index.html'), 'storefront');
+    write(join(root, 'dist/.vite/manifest.json'), 'chunk map');
+    event('build');
+  } else if (process.argv[2] === 'test:shop:history') {
+    const { SHOP_HISTORY_ASSETS: assets, SHOP_HISTORY_MANIFEST: manifest } = process.env;
+    assert.equal(process.env.FIXTURE_SCAN_TOKEN, undefined);
+    assert.equal(dirname(dirname(manifest)), join(workspace, '.cloudflare'));
+    assert.equal(readFileSync(manifest, 'utf8'), 'chunk map');
+    assert.equal(readFileSync(join(assets, 'index.html'), 'utf8'), 'storefront');
+    assert.ok(!existsSync(join(assets, '.vite/manifest.json')));
+    write(join(root, 'tested-assets'), assets);
+    event('test:shop:history');
+  } else event(process.argv.slice(2).join(' '));
 }
 `);
   for (const target of ['frontend', 'api']) {
@@ -199,13 +221,14 @@ if (process.argv[1] === join(root, 'fixture.mjs')) {
   };
 }
 
-test('frontend checks run in the working tree and releases scan and publish the same private output', t => {
+test('frontend checks build once and releases test, scan and publish the same private output', t => {
   const run = releaseFixture(t, { postbuild: 'node fixture.mjs postbuild' });
-  for (const [name, final] of [['check:frontend', ['scan local']], ['dry-run:frontend', ['worker build', 'scan frontend', 'cf dry-run']],
-    ['deploy', ['worker build', 'scan frontend', 'cf publish']]] as const) {
+  for (const [name, final] of [['check:frontend', ['test:shop:history', 'scan local']],
+    ['dry-run:frontend', ['worker build', 'test:shop:history', 'scan frontend', 'cf dry-run']],
+    ['deploy', ['worker build', 'test:shop:history', 'scan frontend', 'cf publish']]] as const) {
     const result = run(name, [], name === 'dry-run:frontend' ? { CLOUDFLARE_API_KEY: 'unused-by-dry-run' } : {});
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(result.events, ['check:frontend:source', 'test:shop:history', 'build', 'postbuild', ...final]);
+    assert.deepEqual(result.events, ['check:frontend:source', 'build', 'postbuild', ...final]);
   }
 });
 
@@ -294,7 +317,11 @@ test('release commands reject extra flags and stop on the first failed check', t
   }
   const browserFailure = run('deploy', [], { FAIL_EVENT: 'test:shop:history' });
   assert.equal(browserFailure.status, 23, browserFailure.stderr);
-  assert.deepEqual(browserFailure.events, ['check:frontend:source', 'test:shop:history']);
+  assert.deepEqual(browserFailure.events, ['check:frontend:source', 'build', 'worker build', 'test:shop:history']);
+  const manifest = run('deploy', [], { EXTRA_MANIFEST: '1' });
+  assert.equal(manifest.status, 1);
+  assert.match(manifest.stderr, /Vite manifest found/);
+  assert.deepEqual(manifest.events, ['check:frontend:source', 'build', 'worker build']);
   for (const failed of ['scan api', 'profile', 'cf dry-run', 'check:ops-d1', 'cf publish']) {
     const result = run('deploy:api', [], { FAIL_EVENT: failed });
     assert.equal(result.status, 23, result.stderr);
@@ -305,7 +332,7 @@ test('release commands reject extra flags and stop on the first failed check', t
 test('release gates retain required validation without fixing command formatting or patch versions', () => {
   assert.match(packageJson.devDependencies.cf, /^\d+\.\d+\.\d+$/);
   requiredChecks('check:frontend', ['check:frontend:build']);
-  requiredChecks('check:frontend:build', ['check:frontend:source', 'test:shop:history', 'build']);
+  requiredChecks('check:frontend:build', ['check:frontend:source', 'build:shop:tested']);
   requiredChecks('check:frontend:source', [
     'check:db-generated', 'check:ethereum-assets', 'types:frontend-worker:check', 'typecheck:frontend-worker',
     'test:frontend-worker', 'typecheck', 'test',
@@ -316,10 +343,10 @@ test('release gates retain required validation without fixing command formatting
   requiredChecks('check', [
     'types:frontend-worker:check', 'typecheck:frontend-worker', 'test:frontend-worker',
     'typecheck', 'check:api', 'typecheck:tools', 'typecheck:tests', 'check:dead-code', 'test:renderers', 'test:unit', 'test:onchain',
-    'test:shop:history', 'build', 'validate:browser-bundle',
+    'build:shop:tested', 'validate:browser-bundle',
   ]);
   const stages = commandStages('check');
-  const build = stages.indexOf('npm run build');
+  const build = stages.indexOf('npm run build:shop:tested');
   assert.ok(build >= 0 && stages.indexOf('npm run validate:browser-bundle') > build,
     'check must build before validating its browser bundle');
   for (const suite of ['api', 'unit']) {

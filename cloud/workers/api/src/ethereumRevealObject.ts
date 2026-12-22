@@ -13,7 +13,7 @@ import { readEthereumRevealDeployment,
   type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { EthereumApiError } from './ethereumError.js';
 import { EthereumRevealThrottleError, recoverRevealTokens, recoverRevealCrates, verifyRevealDeployment, type RevealPresenceBudget } from './ethereumRevealChain.js';
-import { validateRevealCatalog, isSupportedRevealDeployment } from './ethereumRevealCatalog.js';
+import { isSupportedRevealDeployment } from './ethereumRevealCatalog.js';
 import { EthereumRevealStore, type RevealReceiptClaim, type RevealScanClaim, type RevealPublicationJob,
   type RevealPublicationResult } from './ethereumRevealStore.js';
 import { retryRevealProviderBudget, type RevealPermitRequest, type RevealProviderPermit, type RevealWorkAuthorization,
@@ -334,7 +334,6 @@ export class EthereumRevealObject extends DurableObject<Env> {
     if (this.retiring || this.rebuildFence.status() || deployment.retiredAtMs != null || !isSupportedRevealDeployment(deployment) ||
       deployment.chainId === 31337 && this.env.ETHEREUM_111K_CHAIN_ID !== '31337') throw unavailable();
     requireRevealObjectIdentity(this.ctx.id, this.env.ETHEREUM_REVEAL, deployment);
-    validateRevealCatalog();
     this.configuredStore ??= new EthereumRevealStore(this.ctx.storage.sql, action => this.transaction(action));
     this.store.configure(deployment);
   }

@@ -5,7 +5,7 @@ import test, { type TestContext } from 'node:test';
 import { MAX_REVEAL_METADATA_BYTES } from '../src/ethereumRevealAttributes.ts';
 import { EthereumRevealStore, type RevealSql } from '../src/ethereumRevealStore.ts';
 import { buildRevealedArtwork, REVEAL_ARTWORK_COUNT, revealCategoryCounts,
-  revealCrateSize, revealRandomInteger, validateRevealCatalog } from '../src/ethereumRevealCatalog.ts';
+  revealCrateSize, revealRandomInteger } from '../src/ethereumRevealCatalog.ts';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import type { EthereumRevealObservation } from '../../../../shared/ethereum/reveal.ts';
 import collectionBlocks from '../../../../scripts/ethereum-metadata/reveal-assets/111k_devnet/collection-blocks.json';
@@ -14,8 +14,7 @@ import { lookupRevealCollectionBlock, selectRevealCollectionBlocks, validateReve
 import { revealCatalogAdditions } from '../../../../shared/ethereum/revealCatalogUpdate.ts';
 import { mixedReleaseBlockHash, type MixedAllocationDefinition, type MixedAllocationGroup } from '../../../../shared/ethereum/revealMixedAllocation.ts';
 import { computeRevealCatalogDescriptor, revealCatalogMedia, validateRevealAssetCatalog } from '../../../../shared/ethereum/revealAssetCatalog.ts';
-import catalog from '../../../../scripts/ethereum-metadata/reveal-assets/111k_devnet/manifest.json';
-import { getRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
+import { getCurrentRevealCatalog, getRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 import { getMainnet111kArtists } from '../../../../shared/ethereum/mainnet111kArtists.ts';
 
 const v10Catalog = getRevealCatalog('111k-v10')!;
@@ -109,7 +108,6 @@ function reserveEggSlots(database: DatabaseSync, crateTokenId: string, slots: nu
 }
 
 test('v10 catalog preserves all category counts, exact ratios, posters, and immutable template fields', () => {
-  validateRevealCatalog();
   assert.deepEqual(REVEAL_CATEGORY_COUNTS, { '3d': 3000, animated: 421, egg: 32190, painting: 75442, video: 58 });
   assert.equal(Object.values(REVEAL_CATEGORY_COUNTS).reduce<number>((sum, value) => sum + value, 0), REVEAL_ARTWORK_COUNT);
   const imageUrls = new Set<string>();
@@ -199,7 +197,7 @@ test('v10 catalog preserves all category counts, exact ratios, posters, and immu
 });
 
 test('allocated egg rendering permits sparse identities while preserving asset and grail bounds', () => {
-  const selected = getRevealCatalog(catalog.catalogVersion)!;
+  const selected = getCurrentRevealCatalog();
   const input = { templateJson, tokenId: '1', crateTokenId: crateId(0), category: 'egg' as const,
     assetId: selected.categories.eggs.count + 1, observation: observation(1), catalog: selected };
   assert.throws(() => buildRevealedArtwork(input), /Invalid reveal asset/);

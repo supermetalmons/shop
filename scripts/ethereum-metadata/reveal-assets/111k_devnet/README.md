@@ -98,28 +98,29 @@ finishes. Check mode reports pending recovery without changing files.
 npm run ethereum:assets -- import --check
 ```
 
-Check mode regenerates in memory and compares the source, manifest, compact
-shared descriptor, catalog history and five reference JSONs without writing files.
+Check mode regenerates in memory and compares the source, manifest, shared
+descriptor, compact catalogs and five reference JSONs without writing files.
 The API and frontend check commands include this verification. Imports validate supported
 paths, positive safe-integer dimensions, primary IDs with the historical
 animation gaps, alternate IDs, media pairs and supply before writing outputs.
 
-## Historical catalogs in the Worker
+## Compact catalogs in the Worker
 
 The importer keeps the full prior manifests in
 [`revealCatalogAncestors.json`](../../../../shared/ethereum/revealCatalogAncestors.json).
-It also generates [`revealCatalogHistory.json`](../../../../shared/ethereum/revealCatalogHistory.json)
-in the same recoverable write. This compact file stores consecutive asset IDs
-as ranges and repeated aspect ratio indexes as runs. Both import and check
-mode decode each entry and verify its original manifest hash.
+The same recoverable write generates [`revealCatalogCurrent.json`](../../../../shared/ethereum/revealCatalogCurrent.json)
+from the current manifest and [`revealCatalogHistory.json`](../../../../shared/ethereum/revealCatalogHistory.json)
+from the prior manifests. Both files store consecutive asset IDs as ranges
+and repeated aspect ratio indexes as runs. Import and check mode decode each
+entry and verify its original manifest hash.
 
-The Worker loads the current manifest and the list of supported versions at
-startup. It decodes and verifies an older catalog on first use and caches the
-two most recently used historical catalogs. Eviction leaves the release files
-and supported versions intact.
+The Worker bundles the compact files and reads the list of supported versions
+at startup. It decodes, verifies and freezes each catalog on first use. The
+current catalog stays cached alongside the two most recently used historical
+catalogs. Eviction leaves the release files and supported versions intact.
 
 Run `npm run ethereum:assets -- import` with no additional arguments to
-rebuild missing or stale compact history from the saved manifests. This keeps
+rebuild missing or stale compact files from the saved manifests. This keeps
 the current catalog version. Run `npm run check:ethereum-assets` to verify it.
 
 ## Collection blocks in reveal responses
