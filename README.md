@@ -143,6 +143,12 @@ After catalog or schema changes, run `npm run generate:db` and
 immutable. Knip discovers supported commands from `package.json`; dynamic
 configuration entry points are declared in `knip.ts`.
 
+After [verifying a 111K mainnet release](scripts/docs/111k_reveal_ops.md#mixed-allocation),
+run `npm run generate:release-index`. It updates the mainnet catalog row in
+[`releases/README.md`](releases/README.md) using completed `verification.json` summaries
+and preserves historical captions. `npm run check:release-index` checks for index
+drift as part of `npm run check`. The release workflow owns verification.
+
 Production export exceptions in `scripts/lib/productionExportsBaseline.mjs` record
 their reason and a current test, tool, Worker configuration, or compatibility guide.
 The check verifies that evidence still exists and references the export where
