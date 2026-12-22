@@ -161,7 +161,7 @@ for (const { path, family, title, image } of [
           ...drop,
           minting: false,
           discountMinting: false,
-          stripePaymentLoading: false,
+          stripePaymentBusy: false,
           successfulMintToken: 0,
           discountAvailable: false,
           discountMaxQuantity: 0,
@@ -809,6 +809,49 @@ test('Stripe checkout disappears when refreshed mint progress reaches zero remai
   assert.ok(view.getByText('Minted Out'));
   assert.ok(view.getByRole('link', { name: 'Open @bis__cut on X' }));
   assert.equal(view.queryByRole('button', { name: /Checkout/ }), null);
+});
+
+for (const soldOut of [false, true]) {
+  test(`switching directly to ${soldOut ? 'a sold-out' : 'an active'} drop clears the previous checkout`, async () => {
+    const payment = Promise.withResolvers<void>();
+    const view = render(createElement(MintPanel, stripeOnlyProps({ onStripePaymentClick: () => payment.promise })));
+    fireEvent.click(view.getByRole('button', { name: /Checkout/ }));
+    assert.ok(view.getByRole('button', { name: 'Opening Stripe…' }));
+
+    view.rerender(createElement(MintPanel, panelProps({
+      dropId: 'card_nft_2',
+      stats: { minted: soldOut ? 15 : 0, total: 15, remaining: soldOut ? 0 : 15, maxPerTx: 5 },
+    })));
+    assert.equal(view.queryAllByRole('button', { name: /Stripe|Checkout/ }).length, 0);
+    if (soldOut) {
+      assert.ok(view.getByText('Minted Out'));
+      assert.ok(view.getByRole('link', { name: 'Magic Eden' }));
+    } else {
+      assert.equal(view.getByRole('button', { name: /Mint/ }).hasAttribute('disabled'), false);
+    }
+    await act(async () => payment.resolve());
+  });
+}
+
+test('a stalled Stripe redirect can still be stopped after the last item sells out', () => {
+  let stops = 0;
+  const pending = stripeOnlyProps({
+    stats: { minted: 14, total: 15, remaining: 1, maxPerTx: 1 },
+    stripePaymentBusy: true,
+    stopStripeRedirect: () => { stops += 1; },
+  });
+  const view = render(createElement(MintPanel, pending));
+  assert.ok(view.getByRole('button', { name: 'Stop waiting' }));
+
+  const soldOut = { ...pending, stats: { minted: 15, total: 15, remaining: 0, maxPerTx: 1 } };
+  view.rerender(createElement(MintPanel, soldOut));
+  fireEvent.click(view.getByRole('button', { name: 'Stop waiting' }));
+  assert.equal(stops, 1);
+
+  view.rerender(createElement(MintPanel, { ...soldOut, stripePaymentBusy: false, stopStripeRedirect: undefined }));
+  assert.equal(view.queryByRole('button', { name: /Stop waiting|Checkout/ }), null);
+  assert.ok(view.getByText('Minted Out'));
+  assert.ok(view.getByRole('link', { name: 'Magic Eden' }));
 });
 
 test('sold-out shared receipt-pool drops offer next-drop notifications', () => {

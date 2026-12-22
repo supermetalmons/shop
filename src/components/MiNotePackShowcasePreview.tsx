@@ -1,7 +1,8 @@
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
+import { routeLoader } from '../lib/routeLoading';
 import type { PrimaryMediaControls } from './MediaWithFallback';
 
-const MiNotePackShowcase = lazy(() => import('./MiNotePackShowcase'));
+const MiNotePackShowcase = lazy(routeLoader(() => import('./MiNotePackShowcase')));
 
 class ShowcaseErrorBoundary extends Component<{ children: ReactNode; onError: () => void }, { failed: boolean }> {
   state = { failed: false };

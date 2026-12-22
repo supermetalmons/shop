@@ -24,7 +24,7 @@ for (const path of ['/111k/relics', '/111k/relics_devnet']) {
       assert.equal(view.result.current.kind, 'direct-payment');
       assert.equal(view.result.current.path, path);
       assert.equal(view.result.current.drop, null);
-      assert.equal(view.result.current.ethereumDropId, undefined);
+      assert.equal(view.result.current.ethereum, undefined);
       assert.equal(view.result.current.replacementHref, null);
       assert.equal(window.location.href, href);
       assert.deepEqual(window.history.state, { retained: true });
@@ -116,6 +116,7 @@ for (const wallet of MAINNET_ADMIN_SHIPPER_WALLET_ADDRESSES) {
     const paths = [
       ...listFrontendDrops().filter((drop) => drop.solanaCluster === 'devnet').map((drop) => `/${drop.dropId}`),
       '/111k_devnet',
+      '/divination_machina_x_testnet',
       '/mi_note_cards_devnet/wip',
     ];
     for (const pathname of paths) {
@@ -129,7 +130,7 @@ for (const wallet of MAINNET_ADMIN_SHIPPER_WALLET_ADDRESSES) {
       assert.equal(walletVisibleShopRoute(route, existingAdmin, existingAdmin), route);
       assert.equal(walletVisibleShopRoute(route, null, null), route);
     }
-    for (const pathname of ['/', '/mi_note_cards', '/card_nft_2', '/mi_note_cards/wip', '/fulfillment', '/claim', '/nfc']) {
+    for (const pathname of ['/', '/divination_machina_x', '/mi_note_cards', '/card_nft_2', '/mi_note_cards/wip', '/fulfillment', '/claim', '/nfc']) {
       const route = resolveAppRoute({ pathname });
       assert.equal(walletVisibleShopRoute(route, wallet, wallet), route, pathname);
     }
@@ -291,7 +292,7 @@ test('unmount removes each navigation listener', t => {
   const add = t.mock.method(window, 'addEventListener');
   const remove = t.mock.method(window, 'removeEventListener');
   const view = renderHook(useAppRoute);
-  const navigationEvents = new Set(['popstate', 'pageshow', 'mons:navigate']);
+  const navigationEvents = new Set(['popstate', 'pageshow', 'mons:navigate', 'mons:stripe-return-consumed']);
   const subscriptions = add.mock.calls.filter(call => navigationEvents.has(call.arguments[0]));
   assert.equal(subscriptions.length, navigationEvents.size);
 

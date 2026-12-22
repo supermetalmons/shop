@@ -25,6 +25,12 @@ export function useAsyncSubmit(options: AsyncSubmitOptions) {
   }, []);
 
   const isPending = useCallback(() => pendingRunRef.current !== null, []);
+  const release = useCallback(() => {
+    if (!pendingRunRef.current) return;
+    pendingRunRef.current = null;
+    setPending(false);
+    optionsRef.current.onPendingChange?.(false);
+  }, []);
   const run = useCallback(async <T,>(task: () => T | Promise<T>, onSuccess?: (result: T) => void): Promise<void> => {
     if (!mountedRef.current || pendingRunRef.current) return;
     const submission = {};
@@ -43,13 +49,9 @@ export function useAsyncSubmit(options: AsyncSubmitOptions) {
         optionsRef.current.onError?.(message);
       }
     } finally {
-      if (isCurrent()) {
-        pendingRunRef.current = null;
-        setPending(false);
-        optionsRef.current.onPendingChange?.(false);
-      }
+      if (isCurrent()) release();
     }
-  }, []);
+  }, [release]);
 
-  return { pending, error, setError, isPending, run };
+  return { pending, error, setError, isPending, run, release };
 }

@@ -1,24 +1,30 @@
-import { lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { DMX_SALE_MAX_REMAINING } from '../../shared/ethereum/dmxSale';
 import { isDmxStripeSessionId } from '../../shared/ethereum/dmxStripe';
 import { formatEtherAmount } from '../../shared/ethereum/protocol';
 import { LazyRoute } from '../components/LazyRoute';
 import { MintPanelAvailability, MintPanelFrame, MintPanelPurchaseFooter, MintPanelTitle, MintQuantityControl } from '../components/MintPanel';
 import { MintPanelActions } from '../components/MintPanelActions';
-import { resolveUpcomingDropRouteByPath } from '../lib/dropConfig';
+import { dmxCover as cover } from '../shop/products';
 import { currentDmxGuestSubject } from '../lib/dmxGuestSession';
 import { canRestoreFocus } from '../lib/focusTrap';
+import { watchPurchaseDeparture } from '../navigation';
 import { loadDmxSaleRoute } from '../shop/productPages';
+import { formatStripeUsdAmountCents } from '../shop/purchase/useMintPanelForm';
 import { DmxVendingPreview } from './DmxVendingPreview';
 import { dmxSaleControls, dmxSaleOffer, type DmxSaleIntent, type DmxSalePageProps, type DmxSalePresentation } from './dmxSalePresentation';
 
 const DmxSaleRuntime = lazy(loadDmxSaleRoute);
-const cover = resolveUpcomingDropRouteByPath('/divination_machina_x')!;
 const formId = 'dmx-sale-mint';
 const inactive = () => {};
 
+function useReportBusy(notify: ((busy: boolean) => void) | undefined, busy: boolean) {
+  useLayoutEffect(() => { notify?.(busy); }, [notify, busy]);
+  useLayoutEffect(() => () => { notify?.(false); }, [notify]);
+}
+
 function useDmxSaleShell(props: DmxSalePageProps) {
-  const { chainId, wallet, suspended, blocked, onWalletBusyChange } = props;
+  const { chainId, wallet, suspended, blocked, onWalletBusyChange, onStripeBusyChange } = props;
   const [selectedQuantity, setQuantity] = useState(1);
   const [purchaseAttention, setPurchaseAttention] = useState(0);
   const [presentation, setPresentation] = useState<DmxSalePresentation | null>(null);
@@ -41,13 +47,10 @@ function useDmxSaleShell(props: DmxSalePageProps) {
     setPendingIntent(null);
     return true;
   }, []);
-  useEffect(() => {
-    const cancel = () => {
-      if (pending.current) onIntentHandled(pending.current);
-    };
-    window.addEventListener('pagehide', cancel);
-    return () => window.removeEventListener('pagehide', cancel);
-  }, [onIntentHandled]);
+  useLayoutEffect(() => {
+    if (!pendingIntent) return;
+    return watchPurchaseDeparture(() => onIntentHandled(pendingIntent)).dispose;
+  }, [pendingIntent, onIntentHandled]);
   useLayoutEffect(() => {
     if (!pendingIntent || pending.current !== pendingIntent) return;
     if (pendingIntent.kind === 'mint' && (wallet.status === 'connecting' || wallet.status === 'choosing')) {
@@ -67,9 +70,9 @@ function useDmxSaleShell(props: DmxSalePageProps) {
       setPendingIntent(boundIntent);
     }
   }, [blocked, suspended, wallet.address, wallet.provider, wallet.status, wallet.error, pendingIntent, onIntentHandled, props.showToast]);
-  const walletMutationPending = presentation?.walletMutationPending ?? false;
-  useLayoutEffect(() => { onWalletBusyChange?.(walletMutationPending); }, [onWalletBusyChange, walletMutationPending]);
-  useLayoutEffect(() => () => { onWalletBusyChange?.(false); }, [onWalletBusyChange]);
+  const stripeBusy = pendingIntent?.kind === 'checkout' || Boolean(presentation?.stripeBusy);
+  useReportBusy(onWalletBusyChange, presentation?.walletMutationPending ?? false);
+  useReportBusy(onStripeBusyChange, stripeBusy);
 
   const config = presentation?.config ?? props.config;
   const configError = presentation?.configError ?? props.configError ?? false;
@@ -102,7 +105,7 @@ function useDmxSaleShell(props: DmxSalePageProps) {
   return {
     runtime: { selectedQuantity, pendingIntent, onIntentHandled, onPresentation: setPresentation },
     panel: {
-      offer, controls, presentation, selection, pendingIntent, suspended: suspended || wallet.status === 'choosing',
+      offer, controls, presentation, selection, stripeBusy, suspended: suspended || wallet.status === 'choosing',
       purchaseAttention, setPurchaseAttention, setQuantity, start,
     },
   };
@@ -128,7 +131,7 @@ export default function DmxSalePage(props: DmxSalePageProps) {
 export function DmxMintPanel({ sale }: { sale?: ReturnType<typeof useDmxSaleShell>['panel'] }) {
   const {
     offer = dmxSaleOffer(1, undefined), controls = dmxSaleControls(offer, { ready: false, status: 'disconnected' }),
-    presentation, selection, pendingIntent, suspended, purchaseAttention = 0,
+    presentation, selection, stripeBusy = false, suspended, purchaseAttention = 0,
     setPurchaseAttention = inactive, setQuantity = inactive, start = inactive,
   } = sale ?? {};
   const { max, showControls, quantity, unitPriceWei, status, config } = offer;
@@ -136,7 +139,7 @@ export function DmxMintPanel({ sale }: { sale?: ReturnType<typeof useDmxSaleShel
   const label = `${quantity} ${quantity === 1 ? 'card' : 'cards'}`;
   const discount = selection?.discount;
   const pendingMints = selection?.pending ?? [];
-  return <MintPanelFrame ariaLabel="Divination Machina X mint" quantity={1} quantityLabel="Divination Machina X"
+  return <MintPanelFrame ariaLabel={`${cover.title} mint`} quantity={1} quantityLabel={cover.title}
     previewContent={<DmxVendingPreview quantity={quantity} reveal={presentation?.vending.reveal ?? null}
       renderReveal={presentation?.vending.renderReveal} suspended={suspended || presentation?.recovering}
       onDismissStart={() => setQuantity(1)} onClose={presentation?.vending.onClose ?? inactive}
@@ -157,7 +160,8 @@ export function DmxMintPanel({ sale }: { sale?: ReturnType<typeof useDmxSaleShel
       </form>}
       actions={<MintPanelActions formId={formId}
         showStripePaymentButton={controls.showStripePaymentButton}
-        showMintButton stripePaymentPending={pendingIntent?.kind === 'checkout' || Boolean(presentation?.stripeBusy)}
+        showMintButton stripePaymentPending={stripeBusy}
+        stopStripeRedirect={presentation?.stopStripeRedirect}
         stripePaymentDisabled={checkoutDisabled}
         attentionToken={showPurchaseAttention ? purchaseAttention : 0}
         onAttentionEnd={token => setPurchaseAttention(current => current === token ? 0 : current)}
@@ -167,7 +171,7 @@ export function DmxMintPanel({ sale }: { sale?: ReturnType<typeof useDmxSaleShel
         quantityLabel={label} currencyLabel="ETH" totalPriceLabel={formatEtherAmount(BigInt(unitPriceWei) * BigInt(quantity), 18)}
         totalDiscountPriceLabel={discount ? formatEtherAmount(BigInt(discount.unitPriceWei) * BigInt(quantity), 18) : ''}
         showPrice={controls.showPrice}
-        stripePaymentDisplayPriceLabel={new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(unitAmountCents * quantity / 100)}
+        stripePaymentDisplayPriceLabel={formatStripeUsdAmountCents(unitAmountCents * quantity)}
         onStripePayment={async () => start('checkout')} />}
     />
     {presentation?.confirmPreviousMint && <div className="dmx-mint-review" role="alert">

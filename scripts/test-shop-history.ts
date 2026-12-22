@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { after, before, test, type TestContext } from 'node:test';
-import { chromium, devices, type Browser, type Locator } from 'playwright';
+import { chromium, devices, type Browser, type Locator, type Page } from 'playwright';
 import { build } from 'vite';
+import { STRIPE_CHECKOUT_OPERATION_HEADER, type StripeCheckoutSessionRequest } from '../shared/contracts.ts';
+import { LITTLE_SWAG_HOODIE_CLEAN_IMAGE_URL } from '../shared/dropMediaDefaults.ts';
 import { DMX_MAINNET_COLLECTION, DMX_MAINNET_MINT_PRICE_WEI } from '../shared/ethereum/dmxSale.ts';
 import { DMX_STRIPE_QUOTE_HEADER, dmxStripeNetwork } from '../shared/ethereum/dmxStripe.ts';
 import { resolveTarotConfig, tarotReceiptTokenId, TAROT_API_PATHS } from '../shared/ethereum/tarot.ts';
@@ -13,6 +15,9 @@ const markerKey = 'monsStripeCheckoutMarkers:v2';
 const returnSuffix = '?keep=1&stripe_checkout=success&session_id=cs_return#inventory';
 const assets = new Map<string, string>();
 let shopChunk: string;
+let dmxChunk: string;
+let miNoteShowcaseChunk: string;
+let miNoteWipChunk: string;
 let claimChunk: string;
 let entryChunk: string;
 let browser: Browser;
@@ -22,6 +27,9 @@ before(async () => {
   assert.ok(!Array.isArray(result) && 'output' in result);
   for (const item of result.output) {
     if (item.type === 'chunk' && item.facadeModuleId?.endsWith('/src/ShopRoute.tsx')) shopChunk = '/' + item.fileName;
+    if (item.type === 'chunk' && item.facadeModuleId?.endsWith('/ethereum/DmxSaleRuntime.tsx')) dmxChunk = '/' + item.fileName;
+    if (item.type === 'chunk' && item.facadeModuleId?.endsWith('/components/MiNotePackShowcase.tsx')) miNoteShowcaseChunk = '/' + item.fileName;
+    if (item.type === 'chunk' && item.facadeModuleId?.endsWith('/src/MiNoteCardsWipApp.tsx')) miNoteWipChunk = '/' + item.fileName;
     if (item.type === 'chunk' && item.facadeModuleId?.endsWith('/components/TarotClaimRuntime.tsx')) claimChunk = '/' + item.fileName;
     if (item.type === 'chunk' && item.isEntry) entryChunk = '/' + item.fileName;
     if (/\.(html|js|css)$/.test(item.fileName)) {
@@ -29,6 +37,7 @@ before(async () => {
     }
   }
   assert.ok(shopChunk);
+  assert.ok(dmxChunk);
   assert.ok(entryChunk);
   browser = await chromium.launch({ headless: true, executablePath: process.env.SHOP_HEADLESS_CHROMIUM });
 });
@@ -71,10 +80,10 @@ async function shopPage(t: TestContext, mobile = false) {
     const contentType = file.endsWith('.js') ? 'application/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html';
     return route.fulfill({ body, contentType });
   });
-  const hold = async (chunk: string) => {
+  const hold = async (path: string) => {
     const gate = Promise.withResolvers<void>();
     t.after(() => gate.resolve());
-    await page.route(origin + chunk, async route => {
+    await page.route(new URL(path, origin).href, async route => {
       await gate.promise;
       await route.fallback();
     });
@@ -409,19 +418,24 @@ test('a touch that begins on a preview cannot select a size when the live panel 
   assert.equal(await size.getAttribute('aria-checked'), 'true');
 });
 
+const mainnetDmx = dmxStripeNetwork(1);
+function dmxSaleConfig(unitAmountCents = mainnetDmx.unitAmountCentsDefault) {
+  return {
+    chainId: 1, storefrontVisible: true, collectionAddress: DMX_MAINNET_COLLECTION,
+    controllerAddress: '0x' + '2'.repeat(40), priceWei: DMX_MAINNET_MINT_PRICE_WEI,
+    maxQuantity: 15, remaining: 100, saleOpen: true, stripeCheckout: { enabled: true, unitAmountCents },
+  };
+}
+
 for (const [input, phase] of [['touch', 'preview'], ['touch', 'price update'], ['Space', 'price update']] as const) {
   test(`holding ${input} across a DMX ${phase} requires a fresh press to start checkout`, async t => {
     const { page, hold } = await shopPage(t, input === 'touch');
     const gate = Promise.withResolvers<void>();
     const release = phase === 'preview' ? await hold(shopChunk) : gate.resolve;
-    const unitAmountCents = phase === 'preview' ? dmxStripeNetwork(1).unitAmountCentsDefault : 29_900;
+    const unitAmountCents = phase === 'preview' ? mainnetDmx.unitAmountCentsDefault : 29_900;
     await page.route('**/ethereum/dmx-sale/mainnet/config', async route => {
       if (phase === 'price update') await gate.promise;
-      await route.fulfill({ json: {
-        chainId: 1, storefrontVisible: true, collectionAddress: DMX_MAINNET_COLLECTION,
-        controllerAddress: '0x' + '2'.repeat(40), priceWei: DMX_MAINNET_MINT_PRICE_WEI,
-        maxQuantity: 15, remaining: 100, saleOpen: true, stripeCheckout: { enabled: true, unitAmountCents },
-      } });
+      await route.fulfill({ json: dmxSaleConfig(unitAmountCents) });
     });
     await page.goto(origin + '/divination_machina_x', { waitUntil: 'domcontentloaded' });
     const checkout = page.locator('.mint-panel__stripe');
@@ -448,6 +462,620 @@ for (const [input, phase] of [['touch', 'preview'], ['touch', 'price update'], [
     else await checkout.press('Space');
     assert.equal(await (await request).headerValue(DMX_STRIPE_QUOTE_HEADER), String(unitAmountCents));
   });
+}
+
+const stripe = 'https://checkout.invalid/';
+const hoodiePreview = '.mint-panel img.mint-panel__box';
+
+async function waitForCheckoutImage(page: Page, selector: string) {
+  await page.waitForFunction(selector => {
+    const img = document.querySelector<HTMLImageElement>(selector);
+    return img && !img.hidden && img.naturalWidth > 0;
+  }, selector);
+}
+
+async function checkoutPage(t: TestContext, dropId: string, {
+  withoutNavigation, previous, delayAsset,
+}: { withoutNavigation?: boolean; previous?: string; delayAsset?: string } = {}) {
+  const { page, hold } = await shopPage(t);
+  const releaseAsset = delayAsset ? await hold(delayAsset) : undefined;
+  if (withoutNavigation) {
+    await page.clock.install();
+    await page.addInitScript(() => Object.defineProperty(window, 'navigation', { value: undefined }));
+  }
+  const attempts: { operationId: string | null; body: StripeCheckoutSessionRequest }[] = [];
+  await page.route('**/ethereum/dmx-sale/mainnet/config', route => route.fulfill({ json: dmxSaleConfig() }));
+  await page.route(orderUrl, route => route.fulfill({ json: { orders: [] } }));
+  await page.route(origin + '/api/checkout/session', async route => {
+    const operationId = await route.request().headerValue(STRIPE_CHECKOUT_OPERATION_HEADER);
+    attempts.push({ operationId, body: route.request().postDataJSON() });
+    const id = 'cs_live_' + attempts.findIndex(attempt => attempt.operationId === operationId);
+    await route.fulfill({ json: { id, url: stripe + id, livemode: true } });
+  });
+  await page.route(stripe + '*', route => route.fulfill({ contentType: 'text/html', body: 'Checkout' }));
+  if (previous) {
+    await page.route(previous, route => route.fulfill({
+      contentType: 'text/html', body: 'Previous page', headers: { 'Cache-Control': 'no-store' },
+    }));
+    await page.goto(previous);
+  }
+  const script = delayAsset?.endsWith('.js') ? page.waitForRequest(origin + delayAsset) : undefined;
+  await page.goto(origin + '/' + dropId, { waitUntil: 'domcontentloaded' });
+  await script;
+  if (dropId.endsWith('/wip')) await page.locator('.wip-close-btn').waitFor();
+  else if (dropId.includes('stripe_checkout=')) await page.getByRole('button', { name: /Checkout/ }).waitFor();
+  else await page.getByRole('button', { name: 'Wallet' }).waitFor();
+  const selectSize = async () => {
+    if (dropId === 'little_swag_hoodies') await page.locator('.mint-panel__size').first().click();
+  };
+  await selectSize();
+  return { page, hold, attempts, selectSize, releaseAsset, checkout: page.locator('.mint-panel__stripe') };
+}
+
+async function startHoodieRedirect(shop: Awaited<ReturnType<typeof checkoutPage>>, chunk: string) {
+  const { page, hold, attempts, checkout } = shop;
+  await page.locator('.drops-panel__tile[href="/little_swag_hoodies"]').click();
+  await page.locator('.mint-panel__size').first().click();
+  const bounds = await page.getByRole('link', { name: 'Go to mons.shop home' }).boundingBox();
+  assert.ok(bounds);
+  const url = stripe + 'cs_live_' + attempts.length;
+  const releaseRedirect = await hold(url);
+  const leaving = page.waitForRequest(url);
+  await checkout.click({ noWaitAfter: true });
+  const redirect = await leaving;
+  const interrupted = page.waitForEvent('requestfailed', request => request.url() === origin + chunk);
+  return { redirect, releaseRedirect, bounds, interrupted };
+}
+
+async function interruptHoodieRedirect(shop: Awaited<ReturnType<typeof checkoutPage>>, chunk: string) {
+  const { page } = shop;
+  const { redirect, releaseRedirect, bounds, interrupted } = await startHoodieRedirect(shop, chunk);
+  const retry = page.waitForRequest(origin + chunk);
+  await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  const [, retried] = await Promise.all([interrupted, retry]);
+  releaseRedirect();
+  assert.equal(await redirect.response(), null);
+  assert.equal(page.url(), origin + '/');
+  return retried;
+}
+
+for (const withoutNavigation of [false, true]) {
+  const action = withoutNavigation
+    ? 'Browser Stop during a hoodie redirect without the Navigation API'
+    : 'Home during two hoodie redirects';
+  test(`${action} recovers the interrupted DMX runtime without losing the next checkout`, async t => {
+    const shop = await checkoutPage(t, mainnetDmx.dropId, { delayAsset: dmxChunk, withoutNavigation });
+    const { page, attempts, checkout, releaseAsset } = shop;
+    const documents: string[] = [];
+    page.on('request', request => { if (request.resourceType() === 'document') documents.push(request.url()); });
+    const home = page.getByRole('link', { name: 'Go to mons.shop home' });
+    await home.click();
+    if (withoutNavigation) {
+      const { redirect, releaseRedirect, interrupted } = await startHoodieRedirect(shop, dmxChunk);
+      const browserPage = await page.context().newCDPSession(page);
+      await browserPage.send('Page.stopLoading');
+      await interrupted;
+      releaseRedirect();
+      assert.equal(await redirect.response(), null);
+      await page.clock.fastForward(10_000);
+      await page.getByRole('button', { name: 'Stop waiting' }).click();
+      await home.click();
+    } else {
+      await interruptHoodieRedirect(shop, dmxChunk);
+      await interruptHoodieRedirect(shop, dmxChunk);
+    }
+    await page.locator(`.drops-panel__tile[href="/${mainnetDmx.dropId}"]`).click();
+    await checkout.click();
+    assert.equal(await checkout.isDisabled(), true);
+    releaseAsset!();
+    const drops = withoutNavigation
+      ? ['little_swag_hoodies', mainnetDmx.dropId]
+      : ['little_swag_hoodies', 'little_swag_hoodies', mainnetDmx.dropId];
+    const redirects = drops.map((_, i) => stripe + 'cs_live_' + i);
+    await page.waitForURL(redirects.at(-1)!);
+    assert.deepEqual(attempts.map(attempt => attempt.body.dropId), drops);
+    assert.deepEqual(documents, redirects);
+  });
+}
+
+for (const wip of [false, true]) {
+  test(`Home during a hoodie redirect recovers the interrupted Mi Note ${wip ? 'WIP preview' : 'showcase'}`, async t => {
+    const path = wip ? 'mi_note_cards/wip' : 'mi_note_cards';
+    const chunk = wip ? miNoteWipChunk : miNoteShowcaseChunk;
+    assert.ok(chunk);
+    const shop = await checkoutPage(t, path, { delayAsset: chunk });
+    const { page, releaseAsset } = shop;
+    if (wip) await page.locator('.wip-close-btn').click();
+    else await page.getByRole('link', { name: 'Go to mons.shop home' }).click();
+    const retry = await interruptHoodieRedirect(shop, chunk);
+    const loaded = page.waitForEvent('requestfinished', request => request === retry);
+    releaseAsset!();
+    if (wip) {
+      for (let i = 0; i < 3; i++) await page.goBack();
+      await page.getByRole('button', { name: 'Close Mi Note Cards preview' }).waitFor();
+    } else {
+      await page.locator('.drops-panel__tile[href="/mi_note_cards"]').click();
+    }
+    await loaded;
+    assert.ok((await retry.response())?.ok());
+    assert.equal(page.url(), origin + '/' + path);
+  });
+}
+
+async function revisitProduct(t: TestContext, dropId: string, delayAsset?: string) {
+  const shop = await checkoutPage(t, dropId + '?utm_source=link', { delayAsset });
+  const { page } = shop;
+  const browserPage = await page.context().newCDPSession(page);
+  const { entries, currentIndex } = await browserPage.send('Page.getNavigationHistory');
+  const original = entries[currentIndex];
+  await page.getByRole('link', { name: 'Go to mons.shop home' }).click();
+  await page.locator(`.drops-panel__tile[href="/${dropId}"]`).click();
+  if (dropId === 'little_swag_hoodies') await page.locator('.mint-panel__size').first().click();
+  assert.equal(page.url(), origin + '/' + dropId);
+  const redirects: string[] = [];
+  page.on('request', request => { if (request.url().startsWith(stripe)) redirects.push(request.url()); });
+  const backToQuery = async () => {
+    await browserPage.send('Page.navigateToHistoryEntry', { entryId: original.id });
+    await page.waitForURL(original.url, { waitUntil: 'commit' });
+  };
+  return { ...shop, backToQuery, redirects };
+}
+
+test('a fresh DMX checkout survives cleanup of the cancellation URL it started on', async t => {
+  const { dropId } = mainnetDmx;
+  const operationId = '123e4567-e89b-42d3-a456-426614174010';
+  const path = dropId + '?keep=1&stripe_checkout=cancel&dmx_checkout=' + operationId + '#cards';
+  const { page, checkout, hold, attempts, releaseAsset } = await checkoutPage(t, path, { delayAsset: dmxChunk });
+  await page.evaluate(({ key, subject, dropId, operationId }) => {
+    localStorage.setItem(key, JSON.stringify([{
+      sessionId: 'cs_live_cancelled', authSubject: subject, dropId, operationId, createdAt: Date.now(), status: 'started',
+    }]));
+  }, { key: dmxMarkerKey, subject, dropId, operationId });
+  const session = origin + '/api/checkout/session';
+  const release = await hold(session);
+  const creating = page.waitForRequest(session);
+  await checkout.click();
+  assert.equal(await checkout.isDisabled(), true);
+  releaseAsset!();
+  await creating;
+  await page.waitForFunction(key => JSON.parse(localStorage.getItem(key)!)[0]?.cancelledAt, dmxMarkerKey);
+  assert.equal(page.url(), origin + '/' + dropId + '?keep=1#cards');
+  release();
+  await page.waitForURL(stripe + 'cs_live_0');
+  assert.equal(attempts.length, 1);
+  assert.ok(attempts[0].operationId);
+  assert.notEqual(attempts[0].operationId, operationId);
+});
+
+test('Back to an earlier query discards a queued DMX checkout before the runtime loads', async t => {
+  const { page, checkout, releaseAsset, attempts, backToQuery, redirects } = await revisitProduct(t, mainnetDmx.dropId, dmxChunk);
+  await checkout.click();
+  assert.equal(await checkout.isDisabled(), true);
+  await backToQuery();
+  releaseAsset!();
+  await page.waitForFunction(origin => location.origin !== origin ||
+    document.querySelector('.mint-panel__availability')?.textContent?.includes('100 left'), origin);
+  assert.deepEqual(redirects, []);
+  assert.deepEqual(attempts, []);
+  assert.equal(await checkout.isEnabled(), true);
+  assert.equal(await page.locator('.mint-panel__submit').isEnabled(), true);
+  await checkout.click();
+  await page.waitForURL(stripe + 'cs_live_0');
+  assert.equal(attempts.length, 1);
+});
+
+for (const dropId of [mainnetDmx.dropId, 'little_swag_hoodies']) {
+  test(`Forward to a prior ${dropId} Stripe return during session creation prevents a late redirect`, async t => {
+    const { page, hold, checkout } = await checkoutPage(t, dropId);
+    const key = dropId === mainnetDmx.dropId ? dmxMarkerKey : markerKey;
+    await page.evaluate(({ key, subject, dropId }) => {
+      localStorage.setItem(key, JSON.stringify([{
+        sessionId: 'cs_live_prev', authSubject: subject, dropId, createdAt: Date.now(), status: 'started',
+      }]));
+      history.pushState({}, '', '?stripe_checkout=success&session_id=cs_live_prev');
+      history.back();
+    }, { key, subject, dropId });
+    await page.waitForURL(origin + '/' + dropId);
+
+    const session = origin + '/api/checkout/session';
+    const release = await hold(session);
+    const redirects: string[] = [];
+    page.on('request', request => { if (request.url().startsWith(stripe)) redirects.push(request.url()); });
+    const creating = page.waitForRequest(session);
+    await checkout.click();
+    assert.equal((await creating).method(), 'POST');
+    await page.evaluate(() => history.forward());
+    await page.waitForFunction(key => JSON.parse(localStorage.getItem(key)!)[0].status === 'completed', key);
+    assert.equal(page.url(), origin + '/' + dropId);
+    release();
+    await page.waitForFunction(({ origin, key }) => location.origin !== origin ||
+      JSON.parse(localStorage.getItem(key)!)[0].sessionId === 'cs_live_0', { origin, key });
+    assert.deepEqual(redirects, []);
+    assert.equal(page.url(), origin + '/' + dropId);
+  });
+
+  test(`Back to an earlier query during ${dropId} session creation lets a new checkout take over`, async t => {
+    const { page, checkout, attempts, hold, backToQuery, redirects } = await revisitProduct(t, dropId);
+    const session = origin + '/api/checkout/session';
+    const releaseFirst = await hold(session);
+    const first = page.waitForRequest(session);
+    await checkout.click();
+    assert.equal((await first).method(), 'POST');
+    assert.equal(await checkout.isDisabled(), true);
+    await backToQuery();
+    await page.locator('.mint-panel__stripe:enabled').waitFor();
+    const control = page.locator(dropId === mainnetDmx.dropId ? '.mint-panel__submit' : '.mint-panel__size').first();
+    assert.equal(await control.isEnabled(), true);
+
+    const releaseSecond = await hold(session);
+    const second = page.waitForRequest(session);
+    await checkout.click();
+    await second;
+    releaseFirst();
+    await page.waitForFunction(key => JSON.parse(localStorage.getItem(key) ?? '[]')[0]?.sessionId === 'cs_live_0',
+      dropId === mainnetDmx.dropId ? dmxMarkerKey : markerKey);
+    assert.deepEqual(redirects, []);
+    assert.equal(await checkout.isDisabled(), true);
+    assert.equal(await control.isDisabled(), true);
+    releaseSecond();
+    await page.waitForURL(stripe + 'cs_live_1');
+    assert.deepEqual(redirects, [stripe + 'cs_live_1']);
+    assert.equal(attempts.length, 2);
+    assert.notEqual(attempts[0].operationId, attempts[1].operationId);
+  });
+
+  test(`Back during the ${dropId} Stripe redirect keeps the catalog open and loads every image`, async t => {
+    const { page, hold, checkout, selectSize } = await checkoutPage(t, dropId);
+    await page.getByRole('link', { name: 'Go to mons.shop home' }).click();
+    await page.locator(`.drops-panel__tile[href="/${dropId}"]`).click();
+    await selectSize();
+    const browserPage = await page.context().newCDPSession(page);
+    const { entries, currentIndex } = await browserPage.send('Page.getNavigationHistory');
+    const release = await hold(stripe + 'cs_live_0');
+    const leaving = page.waitForRequest(stripe + '*');
+    await checkout.click({ noWaitAfter: true });
+    const redirect = await leaving;
+    await browserPage.send('Page.navigateToHistoryEntry', { entryId: entries[currentIndex - 1].id });
+    await page.waitForURL(origin + '/', { waitUntil: 'commit' });
+    release();
+    assert.equal(await redirect.response(), null);
+    const images = page.locator('.drops-panel__tile img');
+    await images.first().waitFor({ state: 'attached' });
+    for (const image of await images.all()) await image.scrollIntoViewIfNeeded();
+    await page.waitForFunction(() => Array.from(document.querySelectorAll<HTMLImageElement>('.drops-panel__tile img'))
+      .every(image => image.complete && image.naturalWidth > 0));
+    await images.evaluateAll(elements => Promise.all(elements.map(image => (image as HTMLImageElement).decode())));
+    assert.equal(page.url(), origin + '/');
+  });
+
+  test(`changing the fragment during ${dropId} session creation still opens the original checkout`, async t => {
+    const { page, hold, checkout, attempts } = await checkoutPage(t, dropId);
+    const session = origin + '/api/checkout/session';
+    const release = await hold(session);
+    const creating = page.waitForRequest(session);
+    await checkout.click();
+    await creating;
+    await page.evaluate(() => { location.hash = 'inventory'; });
+    assert.equal(await checkout.isDisabled(), true);
+    release();
+    await page.waitForURL(stripe + 'cs_live_0');
+    assert.equal(attempts.length, 1);
+  });
+}
+
+for (const [dropId, interruption] of [
+  [mainnetDmx.dropId, 'browser stop'], ['little_swag_hoodies', 'browser stop'],
+  [mainnetDmx.dropId, 'silent abort'], ['little_swag_hoodies', 'silent abort'],
+  ['little_swag_hoodies', 'browser stop without the Navigation API'],
+  ['little_swag_hoodies', 'browser stop after a hash change'],
+] as const) {
+  test(`${dropId} locks checkout during a slow redirect and reuses the session after a ${interruption}`, async t => {
+    const changeHash = interruption === 'browser stop after a hash change';
+    const { page, attempts, checkout, releaseAsset: releaseImage } = await checkoutPage(t, dropId, {
+      withoutNavigation: interruption === 'silent abort' || interruption === 'browser stop without the Navigation API',
+      delayAsset: dropId === 'little_swag_hoodies' ? LITTLE_SWAG_HOODIE_CLEAN_IMAGE_URL : undefined,
+    });
+    if (changeHash) await page.clock.install();
+    await page.route(stripe + '*', route => {
+      if (interruption === 'silent abort') return route.abort('aborted');
+    }, { times: 1 });
+    await checkout.evaluate((button, changeHash) => {
+      window.addEventListener('beforeunload', () => {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (changeHash) location.hash = 'inventory';
+          (button as HTMLButtonElement).click();
+          console.debug('checkout disabled: ' + button.matches(':disabled'));
+        }));
+      }, { once: true });
+    }, changeHash);
+    const checked = page.waitForEvent('console', message => message.text().startsWith('checkout disabled: '));
+    const leaving = page.waitForRequest(stripe + '*');
+    await checkout.click({ noWaitAfter: true });
+    const [result, first] = await Promise.all([checked, leaving]);
+    assert.equal(result.text(), 'checkout disabled: true');
+    assert.equal(attempts.length, 1);
+    assert.ok(attempts[0].operationId);
+    assert.equal(attempts[0].body.dropId, dropId);
+
+    if (interruption !== 'silent abort') {
+      const browserPage = await page.context().newCDPSession(page);
+      await browserPage.send('Page.stopLoading');
+    }
+    if (interruption !== 'browser stop') {
+      await page.clock.fastForward(10_000);
+      const stop = page.getByRole('button', {name: 'Stop waiting'});
+      await stop.waitFor();
+      assert.equal(await page.locator('.mint-panel__submit').isDisabled(), true);
+      await stop.click();
+    }
+    await page.locator('.mint-panel__stripe:enabled').filter({hasText: 'Checkout'}).waitFor();
+    if (releaseImage) {
+      releaseImage();
+      await waitForCheckoutImage(page, hoodiePreview);
+    }
+    assert.equal(attempts.length, 1);
+    assert.equal(page.url(), origin + '/' + dropId + (changeHash ? '#inventory' : ''));
+    await checkout.click();
+    await page.waitForURL(stripe + '*');
+    assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+    assert.equal(page.url(), first.url());
+  });
+}
+
+for (const [dropId, change, withoutNavigation = false] of [
+  ['little_swag_hoodies', 'replaceState'], ['little_swag_hoodies', 'hash'],
+  ['little_swag_hoodies', 'hash', true], ['little_swag_hoodies', 'hash then Back', true],
+  ['little_swag_hoodies', 'hash then Back'], [mainnetDmx.dropId, 'hash then Back'],
+] as const) {
+  const fallback = withoutNavigation ? ' without the Navigation API' : '';
+  test(`${dropId} keeps the same Stripe checkout through ${change}${fallback}`, async t => {
+    const { page, hold, checkout, attempts } = await checkoutPage(t, dropId, { withoutNavigation });
+    const release = await hold(stripe + 'cs_live_0');
+    await checkout.evaluate((button, change) => {
+      window.addEventListener('beforeunload', () => {
+        setTimeout(() => {
+          if (change === 'replaceState') history.replaceState(history.state, '');
+          else location.hash = 'inventory';
+          setTimeout(() => requestAnimationFrame(() => {
+            console.debug('checkout disabled: ' + button.matches(':disabled'));
+          }), 0);
+        }, 0);
+      }, { once: true });
+    }, change);
+    const checked = page.waitForEvent('console', message => message.text().startsWith('checkout disabled: '));
+    const leaving = page.waitForRequest(stripe + '*');
+    await checkout.click({ noWaitAfter: true });
+    const [result, redirect] = await Promise.all([checked, leaving]);
+    assert.equal(result.text(), 'checkout disabled: true');
+    assert.equal(attempts.length, 1);
+    if (change === 'hash then Back') {
+      const browserPage = await page.context().newCDPSession(page);
+      const { entries, currentIndex } = await browserPage.send('Page.getNavigationHistory');
+      await browserPage.send('Page.navigateToHistoryEntry', { entryId: entries[currentIndex - 1].id });
+      await page.waitForURL(origin + '/' + dropId, { waitUntil: 'commit' });
+      release();
+      assert.equal(await redirect.response(), null);
+      if (withoutNavigation) {
+        assert.equal(await checkout.isDisabled(), true);
+        await page.clock.fastForward(10_000);
+        await page.getByRole('button', { name: 'Stop waiting' }).click();
+      }
+      await checkout.click();
+      await page.waitForURL(stripe + '*');
+      assert.equal(page.url(), redirect.url());
+      assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+    } else {
+      release();
+      await page.waitForURL(redirect.url());
+      assert.equal(attempts.length, 1);
+    }
+  });
+}
+
+test('a revalidated buyer cannot take over a stopped hoodie checkout', async t => {
+  const { page, checkout, attempts } = await checkoutPage(t, 'little_swag_hoodies', { withoutNavigation: true });
+  await page.route(stripe + '*', route => route.abort('aborted'), { times: 1 });
+  const interrupted = page.waitForEvent('requestfailed', request => request.url().startsWith(stripe));
+  await checkout.click({ noWaitAfter: true });
+  await interrupted;
+  await page.clock.fastForward(10_000);
+  await page.getByRole('button', { name: 'Stop waiting' }).click();
+
+  const replacement = await page.evaluate(() => {
+    const key = 'monsAnonymousSession:v1';
+    const session = JSON.parse(localStorage.getItem(key)!);
+    session.refreshedAt++;
+    const newValue = JSON.stringify(session);
+    localStorage.setItem(key, newValue);
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue }));
+    return { ...session, subject: 'anon:123e4567-e89b-42d3-a456-426614174001' };
+  });
+  await page.route(origin + '/api/auth/anonymous/session', route => route.fulfill({ json: replacement }));
+  await checkout.click();
+  await page.waitForFunction(() => location.origin === 'https://checkout.invalid' || !!document.querySelector('.toast'));
+  assert.equal(attempts.length, 1);
+  await page.getByText('Your checkout session changed. Choose Checkout again.').waitFor();
+
+  await checkout.click();
+  await page.waitForURL(stripe + 'cs_live_1');
+  assert.equal(attempts.length, 2);
+  assert.notEqual(attempts[1].operationId, attempts[0].operationId);
+});
+
+for (const [dropId, phase] of [
+  [mainnetDmx.dropId, 'redirect'], ['little_swag_hoodies', 'redirect'], ['little_swag_hoodies', 'session request'],
+] as const) {
+  test(`Home during the ${dropId} Stripe ${phase} prevents a late redirect and ends the operation`, async t => {
+    const { page, hold, attempts, selectSize, checkout } = await checkoutPage(t, dropId);
+    const url = phase === 'redirect' ? stripe + 'cs_live_0' : origin + '/api/checkout/session';
+    const release = await hold(url);
+    const home = await page.getByRole('link', { name: 'Go to mons.shop home' }).boundingBox();
+    assert.ok(home);
+    const pending = page.waitForRequest(url);
+    await checkout.click({ noWaitAfter: true });
+    const first = await pending;
+    await page.mouse.click(home.x + home.width / 2, home.y + home.height / 2);
+    await page.waitForURL(origin + '/', { waitUntil: 'commit' });
+    release();
+    if (phase === 'redirect') {
+      assert.ok(!(await first.response()), 'The previous Stripe navigation was still live after Home');
+    } else {
+      await page.waitForFunction(({ origin, markerKey }) => location.origin !== origin ||
+        JSON.parse(localStorage.getItem(markerKey) ?? '[]')[0]?.sessionId === 'cs_live_0', { origin, markerKey });
+    }
+    assert.equal(page.url(), origin + '/');
+    await page.locator(`.drops-panel__tile[href="/${dropId}"]`).click();
+    await selectSize();
+    await checkout.click();
+    await page.waitForURL(stripe + '*');
+    assert.equal(attempts.length, 2);
+    for (const { body, operationId } of attempts) {
+      assert.ok(operationId);
+      assert.equal(body.dropId, dropId);
+      assert.equal(body.quantity, 1);
+      assert.equal(body.variantKey, attempts[0].body.variantKey);
+    }
+    assert.notEqual(attempts[1].operationId, attempts[0].operationId);
+    assert.equal(page.url(), stripe + 'cs_live_1');
+  });
+}
+
+for (const [nextDrop, outcome, delayImage] of [
+  ['little_swag_hoodies', 'Home during redirect', 'https://cdn.lil.org/mons/shop/favicon/logo.webp'],
+  ['little_swag_hoodies', 'Stop waiting during redirect', LITTLE_SWAG_HOODIE_CLEAN_IMAGE_URL],
+  [mainnetDmx.dropId, 'Stop waiting'],
+  ['little_swag_hoodies', 'buyer change'],
+] as const) {
+  const recovery = delayImage ? ' and recover the delayed image' : '';
+  test(`overlapping checkouts on ${nextDrop} preserve both sessions${recovery} after ${outcome}`, async t => {
+    const stopRedirect = outcome === 'Stop waiting during redirect';
+    const { page, checkout, attempts, selectSize, hold, releaseAsset: releaseImage } = await checkoutPage(t, 'little_swag_hoodies', {
+      withoutNavigation: outcome === 'Stop waiting' || stopRedirect, delayAsset: delayImage,
+    });
+    const url = origin + '/api/checkout/session';
+    const first = Promise.withResolvers<void>();
+    t.after(() => first.resolve());
+    await page.route(url, async route => {
+      await first.promise;
+      await route.fallback();
+    }, { times: 1 });
+    const redirects: string[] = [];
+    const releaseRedirect = await hold(stripe + 'cs_live_0');
+    page.on('request', request => { if (request.url().startsWith(stripe)) redirects.push(request.url()); });
+    const pending = page.waitForRequest(url);
+    await checkout.click();
+    const original = await pending;
+    const home = page.getByRole('link', { name: 'Go to mons.shop home' });
+    await home.click();
+    await page.locator(`.drops-panel__tile[href="/${nextDrop}"]`).click();
+    if (nextDrop === 'little_swag_hoodies') await selectSize();
+    await checkout.click({ noWaitAfter: true });
+    await page.waitForFunction(key => JSON.parse(localStorage.getItem(key) ?? '[]')[0]?.sessionId === 'cs_live_0',
+      nextDrop === mainnetDmx.dropId ? dmxMarkerKey : markerKey);
+    assert.deepEqual(redirects, []);
+    if (outcome === 'Stop waiting') {
+      await page.clock.fastForward(10_000);
+      await page.getByRole('button', { name: 'Stop waiting' }).click();
+      await page.locator('.mint-panel__stripe:enabled').filter({ hasText: 'Checkout' }).waitFor();
+      first.resolve();
+    } else if (outcome === 'buyer change') {
+      const key = 'monsAnonymousSession:v1';
+      const session = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), key);
+      const replacement = { ...session, subject: 'anon:123e4567-e89b-42d3-a456-426614174001' };
+      await page.route(origin + '/api/auth/anonymous/session', route => route.fulfill({ json: replacement }));
+      await page.evaluate(({ key, newValue }) => {
+        localStorage.setItem(key, newValue);
+        window.dispatchEvent(new StorageEvent('storage', { key, newValue }));
+      }, { key, newValue: JSON.stringify(replacement) });
+      first.resolve();
+      await page.getByText('Your checkout session changed. Choose Checkout again.').waitFor();
+    } else {
+      assert.ok(releaseImage);
+      const image = stopRedirect ? hoodiePreview : '.top--fixed .brand-icon';
+      assert.equal(await page.locator(image).evaluate(el => (el as HTMLImageElement).complete), false);
+      if (stopRedirect) await page.clock.fastForward(10_000);
+      const action = stopRedirect ? page.getByRole('button', { name: 'Stop waiting' }) : home;
+      const bounds = await action.boundingBox();
+      assert.ok(bounds);
+      const leaving = page.waitForRequest(stripe + '*');
+      first.resolve();
+      const redirect = await leaving;
+      await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+      releaseRedirect();
+      releaseImage();
+      assert.equal(await redirect.response(), null);
+      await waitForCheckoutImage(page, image);
+      assert.equal(page.url(), origin + (stopRedirect ? '/' + nextDrop : '/'));
+    }
+    assert.ok((await original.response())?.ok());
+    await page.waitForFunction(key => JSON.parse(localStorage.getItem(key) ?? '[]')
+      .some((item: { sessionId: string }) => item.sessionId === 'cs_live_1'), markerKey);
+    assert.deepEqual(redirects, delayImage ? [stripe + 'cs_live_0'] : []);
+    assert.equal(attempts.length, 2);
+    const saved = await page.evaluate(keys => keys.flatMap(key => JSON.parse(localStorage.getItem(key) ?? '[]'))
+      .map(item => item.sessionId).sort(), [markerKey, dmxMarkerKey]);
+    assert.deepEqual(saved, ['cs_live_0', 'cs_live_1']);
+  });
+}
+
+for (const previous of [origin + '/previous', 'https://referrer.invalid/previous']) {
+  test(`Back to ${previous} discards a queued DMX checkout before the runtime loads`, async t => {
+    const { page, hold, checkout, attempts, releaseAsset } = await checkoutPage(t, mainnetDmx.dropId, { previous, delayAsset: dmxChunk });
+    const releaseDocument = await hold(previous);
+    await checkout.click();
+    assert.equal(await checkout.isDisabled(), true);
+    await checkout.evaluate(button => {
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('.mint-panel__availability')?.textContent?.includes('100 left')) return;
+        observer.disconnect();
+        console.debug('DMX loaded, checkout enabled: ' + button.matches(':enabled'));
+      });
+      observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    const loaded = page.waitForEvent('console', message => message.text().startsWith('DMX loaded')).then(message => {
+      releaseDocument();
+      return message.text();
+    });
+    const backRequest = page.waitForRequest(previous).then(() => releaseAsset!());
+    const [response, status] = await Promise.all([page.goBack(), loaded, backRequest]);
+    assert.equal(status, 'DMX loaded, checkout enabled: true');
+    assert.equal(response?.url(), previous);
+    assert.deepEqual(attempts, []);
+  });
+
+  for (const dropId of [mainnetDmx.dropId, 'little_swag_hoodies']) {
+    test(`Back to ${previous} during ${dropId} session creation saves the session without opening Stripe`, async t => {
+      const { page, hold, checkout } = await checkoutPage(t, dropId, { previous });
+      const sessionUrl = origin + '/api/checkout/session';
+      const releaseSession = await hold(sessionUrl);
+      const releaseDocument = await hold(previous);
+      const redirects: string[] = [];
+      page.on('request', request => {
+        if (request.url().startsWith(stripe)) redirects.push(request.url());
+      });
+      const request = page.waitForRequest(sessionUrl);
+      await checkout.click();
+      assert.equal((await request).method(), 'POST');
+
+      const browserPage = await page.context().newCDPSession(page);
+      await browserPage.send('DOMStorage.enable');
+      const expectedKey = dropId === mainnetDmx.dropId ? dmxMarkerKey : markerKey;
+      let saved = '';
+      browserPage.on('DOMStorage.domStorageItemAdded', ({ storageId, key, newValue }) => {
+        if (!storageId.isLocalStorage || key !== expectedKey) return;
+        saved = newValue;
+        releaseDocument();
+      });
+      const backRequest = page.waitForRequest(previous).then(() => releaseSession());
+      const [response] = await Promise.all([page.goBack(), backRequest]);
+      assert.deepEqual(redirects, []);
+      assert.equal(response?.url(), previous);
+      assert.equal(page.url(), previous);
+      const [marker] = JSON.parse(saved);
+      assert.equal(marker.sessionId, 'cs_live_0');
+      assert.equal(marker.dropId, dropId);
+    });
+  }
 }
 
 async function pendingReturn(t: TestContext, path: string, from = '/') {

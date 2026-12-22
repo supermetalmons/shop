@@ -43,6 +43,7 @@ type MintPanelPresentationProps = {
 
 type PurchaseMintPanelProps = MintPanelPresentationProps & MintPanelFormOptions & {
   mode: 'purchase';
+  stopStripeRedirect?: () => void;
   discountChecking?: boolean;
   walletActionBusy?: boolean;
   revealActionBusy?: boolean;
@@ -330,7 +331,7 @@ function MintPanelTerminalFooter({
 function PurchaseMintPanel({
   title, boxMedia, renderPreviewPrimary, previewPrimaryKey, dropId, receiptPoolId, onNotifyNextDrops,
   showPackStatusInfo, packStatusBreakdown, walletActionBusy = false, packStatusDisplayLabels,
-  revealActionBusy = false, discountChecking: checking = false,
+  revealActionBusy = false, discountChecking: checking = false, stopStripeRedirect,
   ...formOptions
 }: PurchaseMintPanelProps) {
   const form = useMintPanelForm(formOptions);
@@ -367,7 +368,7 @@ function PurchaseMintPanel({
     }));
   }, [dropId]);
   const isSharedReceiptPoolSoldOut = soldOut && receiptPoolId === MONS_SHOP_RECEIPTS_POOL_ID;
-  const terminalAction = soldOut
+  const terminalAction = soldOut && !form.stripePaymentPending
     ? isSharedReceiptPoolSoldOut
       ? { statusText: 'Sold Out', buttonText: 'Notify me', onClick: onNotifyNextDrops }
       : { statusText: 'Minted Out', buttons: soldOutButtons }
@@ -503,9 +504,10 @@ function PurchaseMintPanel({
             formId={formId}
             productId={dropId}
             selectionId={selectedSize}
-            showStripePaymentButton={form.showStripePaymentButton}
+            showStripePaymentButton={form.showStripePaymentButton || form.stripePaymentPending}
             showMintButton={form.showSolanaMintButton}
             stripePaymentPending={form.stripePaymentPending}
+            stopStripeRedirect={stopStripeRedirect}
             submitBusy={form.submitBusy}
             disabled={form.actionsDisabled || discountChecking}
             stripePaymentDisabled={form.actionsDisabled}
@@ -543,5 +545,5 @@ function AnnouncementMintPanel(props: AnnouncementMintPanelProps) {
 }
 
 export function MintPanel(props: MintPanelProps) {
-  return props.mode === 'announcement' ? <AnnouncementMintPanel {...props} /> : <PurchaseMintPanel {...props} />;
+  return props.mode === 'announcement' ? <AnnouncementMintPanel {...props} /> : <PurchaseMintPanel key={props.dropId} {...props} />;
 }

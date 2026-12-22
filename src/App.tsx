@@ -63,7 +63,7 @@ import { ShopStatus } from './shop/ui/ShopStatus';
 import { useShopFeedback } from './shop/ui/useShopFeedback';
 import { useShopNotifications } from './shop/ui/useShopNotifications';
 import { useShopDrop } from './shop/useShopDrop';
-import { dmxSaleChainForRoute, loadEthereum111kPage } from './shop/productPages';
+import { loadEthereum111kPage } from './shop/productPages';
 
 const Ethereum111kPage = lazy(loadEthereum111kPage);
 
@@ -81,14 +81,15 @@ function App({ route, suspended = false, headerActionsHost }: AppProps) {
   const [walletDisconnecting, setWalletDisconnecting] = useState(false);
   const [ethereumModalOpen, setEthereumModalOpen] = useState(false);
   const [ethereumWalletBusy, setEthereumWalletBusy] = useState(false);
+  const [dmxStripeBusy, setDmxStripeBusy] = useState(false);
   const statusUiSuspended = suspended || walletModalVisible;
   const auth = useSolanaAuth();
   const drop = useShopDrop(route);
-  const notificationDropFamily = drop.upcomingDropRoute?.dropFamily ?? drop.routeDrop?.dropFamily;
+  const notificationDropFamily = route.dropFamily;
   const isNfcPage = route.kind === 'nfc';
   const commerceUiSuspended = suspended || isNfcPage;
-  const isEthereum111kPage = route.ethereumDropId === '111k_devnet';
-  const dmxChain = dmxSaleChainForRoute(route);
+  const isEthereum111kPage = route.ethereum?.page === '111k';
+  const dmxChain = route.ethereum?.page === 'dmx' ? route.ethereum.chainId : null;
   const isDmxSalePage = dmxChain !== null;
   const ethereumWallet = useMiNoteEthereumWallet((!isNfcPage || route.nfcLink?.kind === 'tarot') && !suspended);
   const ethereumRoute = useRef(drop.normalizedCurrentPath);
@@ -383,7 +384,7 @@ function App({ route, suspended = false, headerActionsHost }: AppProps) {
     signInPending: awaitingActionSignIn,
     ethereumWallet,
     ethereumMutationPending: ethereumWalletBusy,
-    mutationPending: pendingAction?.phase === 'running' || purchaseActions.stripePaymentLoading,
+    mutationPending: pendingAction?.phase === 'running' || purchaseActions.stripePaymentBusy || dmxStripeBusy,
     onDisconnectingChange: setWalletDisconnecting,
     suspended: suspended || ethereumModalOpen ||
       Boolean(modals.receiptTransferTarget) || (reveal.revealOverlayOpen && !reveal.revealOverlayClosing) ||
@@ -441,7 +442,7 @@ function App({ route, suspended = false, headerActionsHost }: AppProps) {
   />;
 
   const routeRecoveryBlocked = walletActionBusy || walletBusy || ethereumWalletBusy ||
-    purchaseActions.stripePaymentLoading || purchaseActions.stripeRedirecting || modals.claimSubmitting;
+    purchaseActions.stripePaymentBusy || modals.claimSubmitting;
 
   return (
     <>
@@ -468,7 +469,7 @@ function App({ route, suspended = false, headerActionsHost }: AppProps) {
           suspended={Boolean(activeModalLayer) || suspended} blocked={walletActionBusy} showToast={showToast}
           onViewCard={reveal.viewItem} openImageViewer={reveal.openImageViewer}
           clearSolanaSelection={selectionState.clearSelection} onModalOpenChange={onEthereumModalOpenChange}
-          additionalShipments={shipmentContent} onWalletBusyChange={setEthereumWalletBusy} />
+          additionalShipments={shipmentContent} onWalletBusyChange={setEthereumWalletBusy} onStripeBusyChange={setDmxStripeBusy} />
       ) : isEthereum111kPage ? (
         <LazyRoute fallback={headerSpacer} recoveryBlocked={routeRecoveryBlocked}>
           <Ethereum111kPage

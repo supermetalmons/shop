@@ -11,19 +11,18 @@ export type ShopRouteProps = {
 };
 
 function PendingProduct({ route, checkout }: { route: ResolvedAppRoute; checkout: boolean }) {
-  const title = route.drop?.solanaCluster === 'mainnet-beta' ? route.drop.displayName || route.drop.collectionName
-    : route.upcoming?.solanaCluster === 'mainnet-beta' ? route.upcoming.title : undefined;
+  const product = route.testnet === false ? route : null;
   const [preview, setPreview] = useState<typeof import('./PendingMintPanel')>();
-  const previewTitle = checkout ? undefined : title;
+  const showPreview = !!product && !checkout;
   useEffect(() => {
-    if (previewTitle) void import('./PendingMintPanel').then(setPreview, () => {});
-  }, [previewTitle]);
+    if (showPreview) void import('./PendingMintPanel').then(setPreview, () => {});
+  }, [showPreview]);
   const Panel = preview?.default;
-  if (Panel && previewTitle) return <Panel route={route} title={previewTitle} />;
+  if (Panel && showPreview) return <Panel product={product} />;
   return (
     <div className="drop-page-frame drop-page-frame--active">
       <ShopHeaderSpacer showXLink />
-      <div className="shop-loading" role="status">{title ? `Loading ${title}…` : 'Loading…'}</div>
+      <div className="shop-loading" role="status">{product ? `Loading ${product.title}…` : 'Loading…'}</div>
     </div>
   );
 }

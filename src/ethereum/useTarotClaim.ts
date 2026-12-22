@@ -4,10 +4,9 @@ import type { TarotConfig, TarotFinalizedState, TarotRequest, TarotStatus } from
 import { tarotChainId } from '../../shared/ethereum/tarot';
 import type { EthereumWallet } from './useEthereum111k';
 import { captureEthereumWalletActionConfig, ethereumWalletActionChanged, useEthereumWalletAction } from './useEthereumWalletAction';
-import { ethereumAddress, ethereumOperation, ethereumWalletError } from './wallet';
+import { abortableEthereumOperation, ethereumAddress, ethereumOperation, ethereumWalletError } from './wallet';
 import { TarotApiError, tarotApi } from './tarotApi';
 import { readSavedNfcCode, settleNfcScan } from './nfcScan';
-import { abortableEthereumOperation } from './operationReconciliation';
 import { definiteEthereumSubmissionRejection } from './dropOperations';
 import { useTarotBackendClaim } from './useTarotBackendClaim';
 

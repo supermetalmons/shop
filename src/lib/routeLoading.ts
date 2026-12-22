@@ -6,13 +6,38 @@ export class RouteLoadError extends Error {
   }
 }
 
+let interruptions = 0;
+let activeRedirect: symbol | undefined;
+
+export function trackDocumentRedirect() {
+  const redirect = Symbol();
+  activeRedirect = redirect;
+  return () => { if (activeRedirect === redirect) activeRedirect = undefined; };
+}
+
+export function markRouteLoadsInterrupted() {
+  interruptions++;
+}
+
 export function routeLoader<T>(load: () => Promise<T>) {
   let pending: Promise<T> | undefined;
-  return () => pending ??= Promise.resolve().then(load).catch(async cause => {
-    if (typeof window === 'undefined' || !hasUnsavedNfcScan(window)) throw cause;
-    if (!window.navigator.onLine) await new Promise(resolve => window.addEventListener('online', resolve, { once: true }));
-    return load();
-  }).catch(cause => { throw new RouteLoadError(cause); });
+  const loadWithRetry = async () => {
+    let retriedDuring: symbol | undefined;
+    for (let attempt = 0; ; attempt++) {
+      const interruptionsAtStart = interruptions;
+      try {
+        return await load();
+      } catch (cause) {
+        if (typeof window === 'undefined') throw cause;
+        // Browser Stop can abort the import without signaling that the redirect was canceled.
+        const interrupted = interruptionsAtStart !== interruptions || (activeRedirect && retriedDuring !== activeRedirect);
+        if (!interrupted && (attempt > 0 || !hasUnsavedNfcScan(window))) throw cause;
+        retriedDuring = activeRedirect;
+        if (!window.navigator.onLine) await new Promise(resolve => window.addEventListener('online', resolve, { once: true }));
+      }
+    }
+  };
+  return () => pending ??= Promise.resolve().then(loadWithRetry).catch(cause => { throw new RouteLoadError(cause); });
 }
 
 const reloadKey = 'mons.shop.route-reload-at';

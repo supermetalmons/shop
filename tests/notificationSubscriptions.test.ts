@@ -2,8 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { isExactSubscribeToNotificationsRequest } from '../shared/notificationSubscription.ts';
-import { listFrontendDrops } from '../src/config/deployment.ts';
-import { listUpcomingDropRoutes } from '../src/lib/dropConfig.ts';
+import { storefrontProducts } from '../src/shop/products.ts';
 import { subscribeToNotifications } from '../src/lib/notificationSubscriptions.ts';
 
 test('every storefront notification family has its own configured Resend segment', () => {
@@ -12,10 +11,7 @@ test('every storefront notification family has its own configured Resend segment
   )) as { RESEND_DROP_SEGMENT_IDS?: Record<string, string> };
   const segments = vars.RESEND_DROP_SEGMENT_IDS;
   assert.ok(segments, 'API Worker must configure drop notification segments');
-  const families = new Set([
-    ...listFrontendDrops(),
-    ...listUpcomingDropRoutes(),
-  ].map(drop => drop.dropFamily).filter(family => family !== 'default'));
+  const families = new Set([...storefrontProducts.values()].map(product => product.dropFamily).filter(family => family !== 'default'));
   const assignedIds = new Set<string>();
   for (const family of families) {
     const id: string = segments[family];

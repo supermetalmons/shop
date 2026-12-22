@@ -3,6 +3,7 @@ import { registerHooks } from 'node:module';
 import test, { after, afterEach, beforeEach } from 'node:test';
 import { createElement, useEffect } from 'react';
 import type { PrimaryMediaControls } from '../src/components/MediaWithFallback.tsx';
+import { markRouteLoadsInterrupted } from '../src/lib/routeLoading.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 
 const { dom } = setupFrontendDom();
@@ -28,7 +29,7 @@ Object.defineProperty(window, 'clearTimeout', { configurable: true, value: (id: 
 let resolveModule!: () => void;
 const bridge = {
   moduleReady: new Promise<void>(resolve => { resolveModule = resolve; }),
-  loads: 0,
+  attempts: 0,
   mounts: 0,
   media: null as PrimaryMediaControls | null,
   Showcase({ media }: { media: PrimaryMediaControls }) {
@@ -44,6 +45,10 @@ Object.defineProperty(globalThis, bridgeKey, { configurable: true, value: bridge
 const imports = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (context.parentURL?.endsWith('/components/MiNotePackShowcasePreview.tsx') && specifier === './MiNotePackShowcase') {
+      if (++bridge.attempts === 1) {
+        markRouteLoadsInterrupted();
+        throw new TypeError('Showcase download interrupted');
+      }
       return { url: 'test:mi-note-showcase-preview', shortCircuit: true };
     }
     return nextResolve(specifier, context);
@@ -51,7 +56,7 @@ const imports = registerHooks({
   load(url, context, nextLoad) {
     if (url === 'test:mi-note-showcase-preview') return {
       format: 'module', shortCircuit: true,
-      source: `const bridge = globalThis.${bridgeKey}; bridge.loads += 1; await bridge.moduleReady; export default bridge.Showcase;`,
+      source: `const bridge = globalThis.${bridgeKey}; await bridge.moduleReady; export default bridge.Showcase;`,
     };
     return nextLoad(url, context);
   },
@@ -120,15 +125,15 @@ async function advanceTask() {
   });
 }
 
-test('cold and cached navigation show the destination before the showcase is ready', async () => {
+test('the destination renders before the showcase retries its interrupted import and caches the result', async () => {
   const { view, image } = openDrop();
   await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
-  assert.equal(bridge.loads, 0);
+  assert.equal(bridge.attempts, 0);
   advanceFrame();
   assert.equal(bridge.mounts, 0);
-  assert.equal(bridge.loads, 0);
+  assert.equal(bridge.attempts, 0);
   await advanceTask();
-  assert.equal(bridge.loads, 1);
+  assert.equal(bridge.attempts, 2);
   assert.equal(bridge.mounts, 0);
   assert.equal(image.hidden, false);
   assert.equal(view.container.querySelector('canvas'), null);
@@ -153,7 +158,7 @@ test('cold and cached navigation show the destination before the showcase is rea
   await advanceTask();
   assert.equal(bridge.mounts, 2);
   assert.ok(view.container.querySelector('canvas'));
-  assert.equal(bridge.loads, 1);
+  assert.equal(bridge.attempts, 2);
 });
 
 test('leaving before the animation frame or its task cancels showcase initialization', async t => {

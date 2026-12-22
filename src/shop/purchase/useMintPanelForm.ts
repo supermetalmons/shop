@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import type { MintStats } from '../../types';
 import type { MintSelectionConfig } from '../../config/deployment';
 import { useAsyncSubmit } from '../../hooks/useAsyncSubmit';
@@ -31,43 +31,26 @@ export interface MintPanelFormOptions {
   successfulMintToken?: number;
 }
 
-const REMAINING_OVERRIDE: number | null = null;
-
 const LAMPORTS_PER_SOL_UI = 1_000_000_000;
-const STRIPE_USD_PRICE_FORMATTER = new Intl.NumberFormat('en-US', {
-  style: 'currency',
-  currency: 'USD',
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
+const STRIPE_USD_PRICE_FORMATTER = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 
-function normalizeSolAmount(value: number | undefined, fallback: number): number {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric) || numeric < 0) return fallback;
-  return numeric;
-}
-
-function solAmountToLamports(value: number | undefined, fallback: number): number {
-  return Math.round(normalizeSolAmount(value, fallback) * LAMPORTS_PER_SOL_UI);
-}
-
-function formatSolAmount(value: number): string {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric) || numeric < 0) return '0';
-  return numeric.toLocaleString('en-US', {
+function formatSolTotal(priceSol: number, quantity: number): string {
+  const unitLamports = Math.round(priceSol * LAMPORTS_PER_SOL_UI);
+  const total = unitLamports * quantity / LAMPORTS_PER_SOL_UI;
+  if (!Number.isFinite(total) || total < 0) return '0';
+  return total.toLocaleString('en-US', {
     minimumFractionDigits: 0,
     maximumFractionDigits: 9,
     useGrouping: false,
   });
 }
 
-function normalizeStripePaymentUnitAmountCents(value: number | undefined): number | null {
+function nonnegativeInteger(value: number | undefined): number | undefined {
   const parsed = Math.floor(Number(value));
-  if (!Number.isFinite(parsed) || parsed < 0) return null;
-  return parsed;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
-function formatStripeUsdAmountCents(value: number): string {
+export function formatStripeUsdAmountCents(value: number): string {
   return STRIPE_USD_PRICE_FORMATTER.format(value / 100);
 }
 
@@ -81,9 +64,7 @@ export function useMintPanelForm({
 }: MintPanelFormOptions) {
   const minted = stats?.minted ?? 0;
   const total = stats?.total ?? maxSupply;
-  const computedRemaining = stats?.remaining ?? Math.max(0, total - minted);
-  const remaining = REMAINING_OVERRIDE === null ? computedRemaining : Math.max(0, Math.floor(REMAINING_OVERRIDE));
-  const remainingReady = REMAINING_OVERRIDE !== null || statsReady;
+  const remaining = stats?.remaining ?? Math.max(0, total - minted);
   const maxSelectablePerTx = stats?.maxPerTx ?? maxPerTx;
   const sizeSelection = mintSelection?.kind === 'size' ? mintSelection : undefined;
   const sizeOptions = sizeSelection?.options ?? [];
@@ -109,13 +90,13 @@ export function useMintPanelForm({
     formatError: (error) => error instanceof Error ? error.message : 'Failed to start Stripe payment',
     onError,
   });
+  useLayoutEffect(() => {
+    if (stripePaymentBusy === false) stripeSubmit.release();
+  }, [stripePaymentBusy, stripeSubmit.release]);
   const stripePaymentPending = Boolean(stripePaymentBusy) || stripeSubmit.pending;
   useEffect(() => {
     if (showSizeSelector) setQuantity(1);
-  }, [showSizeSelector]);
-
-  useEffect(() => {
-    if (!showSizeSelector) setSelectedSize(null);
+    else setSelectedSize(null);
   }, [showSizeSelector]);
 
   useEffect(() => {
@@ -150,33 +131,21 @@ export function useMintPanelForm({
 
   const soldOut = remaining <= 0;
   const quantityLabel = dropAssetCount({ namePrefix: boxNamePrefix, figureNamePrefix: undefined }, 'box', quantity);
-  const unitPriceLamports = solAmountToLamports(priceSol, priceSol);
-  const unitDiscountPriceLamports = solAmountToLamports(discountPriceSol, discountPriceSol);
-  const totalPriceLabel = formatSolAmount((unitPriceLamports * quantity) / LAMPORTS_PER_SOL_UI);
-  const totalDiscountPriceLabel = formatSolAmount((unitDiscountPriceLamports * quantity) / LAMPORTS_PER_SOL_UI);
-  const stripePaymentUnitPriceLabel = stripePaymentPriceLabel?.trim();
-  const normalizedStripePaymentUnitAmountCents = normalizeStripePaymentUnitAmountCents(stripePaymentUnitAmountCents);
-  const stripePaymentTotalPriceLabel =
-    normalizedStripePaymentUnitAmountCents == null
-      ? undefined
-      : formatStripeUsdAmountCents(normalizedStripePaymentUnitAmountCents * quantity);
-  const stripePaymentFallbackPriceLabel =
-    stripePaymentUnitPriceLabel && quantity > 1
-      ? `${stripePaymentUnitPriceLabel} x ${quantity}`
-      : stripePaymentUnitPriceLabel;
-  const stripePaymentDisplayPriceLabel = stripePaymentTotalPriceLabel || stripePaymentFallbackPriceLabel;
-  const normalizedDiscountMaxQuantity =
-    Number.isFinite(Number(discountMaxQuantity)) && Number(discountMaxQuantity) >= 0
-      ? Math.max(0, Math.floor(Number(discountMaxQuantity)))
-      : undefined;
-  const exceedsDiscountAllowance = normalizedDiscountMaxQuantity !== undefined && quantity > normalizedDiscountMaxQuantity;
-  const hasDiscountAllowance = normalizedDiscountMaxQuantity === undefined || normalizedDiscountMaxQuantity > 0;
+  const totalPriceLabel = formatSolTotal(priceSol, quantity);
+  const totalDiscountPriceLabel = formatSolTotal(discountPriceSol, quantity);
+  const unitCents = nonnegativeInteger(stripePaymentUnitAmountCents);
+  const unitLabel = stripePaymentPriceLabel?.trim();
+  const stripePaymentDisplayPriceLabel = unitCents !== undefined
+    ? formatStripeUsdAmountCents(unitCents * quantity)
+    : unitLabel && quantity > 1 ? `${unitLabel} x ${quantity}` : unitLabel;
+  const allowance = nonnegativeInteger(discountMaxQuantity);
+  const exceedsDiscountAllowance = allowance !== undefined && quantity > allowance;
   const showSolanaMintButton = solanaMintVisible;
   const useDiscountMint =
     showSolanaMintButton &&
     Boolean(discountAvailable && onDiscountMint) &&
     !soldOut &&
-    hasDiscountAllowance &&
+    allowance !== 0 &&
     !exceedsDiscountAllowance;
   const showStripePaymentButton = Boolean(stripePaymentVisible && onStripePaymentClick && stripePaymentDisplayPriceLabel) && !soldOut;
   const submitBusy = busy || discountSubmit.pending || (useDiscountMint && Boolean(discountBusy));
@@ -212,7 +181,7 @@ export function useMintPanelForm({
   };
 
   return {
-    total, remaining, remainingReady, soldOut,
+    total, remaining, remainingReady: statsReady, soldOut,
     quantity, setQuantity, quantityLabel, maxSelectable,
     sizeOptions, sizeAvailability, selectedSize, toggleSize, sizeBlinkToken, isBlinking,
     showSizeSelector, showQuantitySlider, showFormControls,

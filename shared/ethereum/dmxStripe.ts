@@ -3,12 +3,13 @@ import { normalizeEthereumAddress } from './protocol.ts';
 import { isTarotTokenId } from './tarotCard.ts';
 import { DMX_CLAIM_FENCE } from './dmxSepoliaClaimFence.ts';
 import { DMX_MAINNET_COLLECTION, type DmxSaleChainId } from './dmxSale.ts';
+import { DMX_PRODUCTS, DMX_MAINNET_DROP_ID, DMX_SEPOLIA_DROP_ID, dmxProduct } from './dmxProducts.ts';
 
-export const DMX_STRIPE_DROP_ID = 'divination_machina_x_testnet';
+export const DMX_STRIPE_DROP_ID = DMX_SEPOLIA_DROP_ID;
 export const DMX_STRIPE_QUOTE_HEADER = 'X-Mons-DMX-Unit-Amount-Cents';
 export const DMX_CHECKOUT_GUEST_HEADER = 'X-Mons-DMX-Guest-Subject';
 export const DMX_STRIPE_PRICE_CHANGED = 'The checkout price changed. Review the updated price and choose Checkout again.';
-export const DMX_MAINNET_STRIPE_DROP_ID = 'divination_machina_x';
+export const DMX_MAINNET_STRIPE_DROP_ID = DMX_MAINNET_DROP_ID;
 export const DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS = 19_900;
 export const DMX_STRIPE_FULFILLMENT_MODE = 'dmx_physical';
 export type DmxStripeChainId = DmxSaleChainId;
@@ -18,15 +19,17 @@ export function dmxStripeNetwork(chainId: DmxStripeChainId): {
   chainId: DmxStripeChainId; dropId: DmxStripeDropId; livemode: boolean; stripeMode: 'live' | 'test';
   collectionAddress: string; unitAmountCentsDefault: number;
 } {
-  return chainId === 1
-    ? { chainId, dropId: DMX_MAINNET_STRIPE_DROP_ID, livemode: true, stripeMode: 'live' as const,
+  const product = dmxProduct(chainId);
+  return product.chainId === 1
+    ? { ...product, livemode: true, stripeMode: 'live' as const,
       collectionAddress: DMX_MAINNET_COLLECTION, unitAmountCentsDefault: DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS }
-    : { chainId, dropId: DMX_STRIPE_DROP_ID, livemode: false, stripeMode: 'test' as const,
+    : { ...product, livemode: false, stripeMode: 'test' as const,
       collectionAddress: DMX_CLAIM_FENCE.collection, unitAmountCentsDefault: STRIPE_TEST_UNIT_AMOUNT_CENTS_DEFAULT };
 }
 
 export function dmxStripeChainIdForDropId(dropId: unknown): DmxStripeChainId | null {
-  return dropId === DMX_MAINNET_STRIPE_DROP_ID ? 1 : dropId === DMX_STRIPE_DROP_ID ? 11155111 : null;
+  return dropId === DMX_MAINNET_STRIPE_DROP_ID ? DMX_PRODUCTS.mainnet.chainId
+    : dropId === DMX_STRIPE_DROP_ID ? DMX_PRODUCTS.sepolia.chainId : null;
 }
 
 export function isDmxStripeDropId(dropId: unknown): dropId is DmxStripeDropId {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { after, afterEach, type TestContext } from 'node:test';
-import { RouteLoadError, routeLoader, scheduleRouteReload } from '../src/lib/routeLoading.ts';
+import { markRouteLoadsInterrupted, RouteLoadError, routeLoader, scheduleRouteReload, trackDocumentRedirect } from '../src/lib/routeLoading.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 
 const { dom } = setupFrontendDom();
@@ -15,10 +15,95 @@ function clock(t: TestContext) {
   Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
 }
 
-test('prefetch and render share a load, including failures requiring a fresh document', async () => {
+test('prefetch and render share one retry when the browser stops a pending import', async () => {
+  const first = Promise.withResolvers<object>();
+  const module = { default: () => null };
+  let calls = 0;
+  const load = routeLoader(async () => ++calls === 1 ? first.promise : module);
+  const prefetched = load();
+  await Promise.resolve();
+  assert.equal(calls, 1);
+  markRouteLoadsInterrupted();
+  first.reject(new TypeError('Module download interrupted'));
+  assert.equal(load(), prefetched);
+  assert.equal(await prefetched, module);
+  assert.equal(load(), prefetched);
+  assert.equal(calls, 2);
+});
+
+test('a second stop during a retry restarts the same pending import', async () => {
+  const module = { default: () => null };
+  let calls = 0;
+  const load = routeLoader(async () => {
+    if (++calls <= 2) {
+      markRouteLoadsInterrupted();
+      throw new TypeError('Module download interrupted');
+    }
+    return module;
+  });
+  const prefetched = load();
+  assert.equal(await prefetched, module);
+  assert.equal(load(), prefetched);
+  assert.equal(calls, 3);
+});
+
+test('an import can recover once per redirect even when the browser never signals Stop', async t => {
+  let finish = trackDocumentRedirect();
+  t.after(() => finish());
+  const second = Promise.withResolvers<void>();
+  const retrying = Promise.withResolvers<void>();
+  let calls = 0;
+  const load = routeLoader(async () => {
+    if (++calls === 1) throw new TypeError('First interruption');
+    if (calls === 2) {
+      retrying.resolve();
+      await second.promise;
+    }
+    return 'loaded';
+  });
+  const pending = load();
+  await retrying.promise;
+  finish();
+  finish = trackDocumentRedirect();
+  second.reject(new TypeError('Second interruption'));
+  assert.equal(await pending, 'loaded');
+  assert.equal(load(), pending);
+  assert.equal(calls, 3);
+});
+
+test('an active redirect allows only one fallback retry and leaves no retry after disposal', async t => {
+  const finish = trackDocumentRedirect();
+  t.after(finish);
+  const failed = t.mock.fn(async () => { throw new TypeError('Missing module'); });
+  await assert.rejects(routeLoader(failed)(), RouteLoadError);
+  assert.equal(failed.mock.callCount(), 2);
+  finish();
+  await assert.rejects(routeLoader(failed)(), RouteLoadError);
+  assert.equal(failed.mock.callCount(), 3);
+});
+
+test('multiple stop notifications during one attempt do not retry a subsequent genuine failure', async () => {
+  const cause = new TypeError('Module still unavailable');
+  let calls = 0;
+  const load = routeLoader(async () => {
+    if (++calls === 1) {
+      markRouteLoadsInterrupted();
+      markRouteLoadsInterrupted();
+      throw new TypeError('Module download interrupted');
+    }
+    throw cause;
+  });
+  const prefetched = load();
+  await assert.rejects(prefetched, error => error instanceof RouteLoadError && error.cause === cause);
+  assert.equal(load(), prefetched);
+  assert.equal(calls, 2);
+});
+
+test('prefetch and render share a failure without retrying a load started after a stop', async () => {
   const cause = new TypeError('Unable to preload CSS');
   let calls = 0;
   const load = routeLoader(async () => { calls++; throw cause; });
+  markRouteLoadsInterrupted();
   const prefetched = load();
   assert.equal(load(), prefetched);
   await assert.rejects(prefetched, error => error instanceof RouteLoadError && error.cause === cause);

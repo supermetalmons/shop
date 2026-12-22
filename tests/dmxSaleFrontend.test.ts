@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { dmxSalePaths, DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
+import { dmxStripeNetwork } from '../shared/ethereum/dmxStripe.ts';
 import { ETHEREUM_EVENT_TOPICS, encodeAbi, encodeCall, type EthereumLog } from '../shared/ethereum/abi.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
 import type { EthereumProviderListener } from '../src/wallet/injectedEthereumProviders.ts';
@@ -12,6 +13,7 @@ import { dmxBuy, dmxPurchaseGas, dmxPurchaseReceipt, dmxPurchases, dmxReceiptGro
 import { submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
 import { recoverDmxPurchase, dmxRecoveryRequest } from '../src/ethereum/dmxPurchaseRecovery.ts';
 import { resolveAppRoute } from '../src/routes.ts';
+import { publicMintPreview } from '../src/shop/purchase/media.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 import { createBrowserLockManager, installBrowserLocks } from './helpers/browserLocks.ts';
 
@@ -44,10 +46,29 @@ const client = () => new QueryClient({ defaultOptions: { queries: { retry: false
 afterEach(() => { cleanup(); window.localStorage.clear(); mock.restoreAll(); });
 after(() => dom.window.close());
 
-test('only the exact Sepolia purchase route activates the sale; quantity-only calldata uses the exact price', () => {
-  assert.equal(resolveAppRoute({ pathname: '/divination_machina_x_testnet' }).ethereumDropId, 'divination_machina_x_testnet');
-  assert.equal(resolveAppRoute({ pathname: '/divination_machina_x' }).kind, 'upcoming');
+test('DMX routes select their Stripe network independently of the background Solana wallet', () => {
+  for (const [dropId, chainId] of [['divination_machina_x', 1], ['divination_machina_x_testnet', 11155111]] as const) {
+    const path = '/' + dropId;
+    assert.equal(dmxStripeNetwork(chainId).dropId, dropId);
+    const route = resolveAppRoute({ pathname: path + '/', search: '?stripe_checkout=cancel&checkout_id=other' });
+    assert.equal(route.kind, 'ethereum-drop');
+    assert.equal(route.ethereum.page, 'dmx');
+    assert.equal(route.ethereum.dropId, dropId);
+    assert.equal(route.ethereum.chainId, chainId);
+    assert.equal(route.walletCluster, 'mainnet-beta');
+    assert.equal(route.testnet, chainId !== 1);
+    assert.equal(route.ethereumCheckoutReturnId, undefined);
+    assert.equal(route.drop, null);
+    assert.equal(route.upcoming, null);
+    assert.equal(route.cover?.previewImageUrl, 'https://cdn.lil.org/nft/dmx/vending.webp');
+    assert.deepEqual(publicMintPreview(route), chainId === 1 ? { kind: 'dmx', image: '/dmx/vending.webp' } : null);
+    assert.equal(resolveAppRoute({ pathname: path + '/unknown' }).kind, 'home');
+    assert.equal(resolveAppRoute({ pathname: path.toUpperCase() }).kind, 'home');
+  }
   assert.equal(resolveAppRoute({ pathname: '/nfc' }).kind, 'nfc');
+});
+
+test('quantity-only calldata uses the exact price', () => {
   const tx = dmxBuy(config, 15);
   assert.equal(tx.data, encodeCall('buy(uint256)', ['uint256'], [15]));
   assert.equal(BigInt(tx.value), BigInt(config.priceWei) * 15n);

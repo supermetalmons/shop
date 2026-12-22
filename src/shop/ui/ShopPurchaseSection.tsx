@@ -17,7 +17,7 @@ function renderMiNotePackShowcase(media: PrimaryMediaControls) {
 type PurchaseControls = Pick<ReturnType<typeof useShopPurchaseActions>,
   'minting'
   | 'discountMinting'
-  | 'stripePaymentLoading'
+  | 'stripePaymentBusy'
   | 'successfulMintToken'
   | 'discountAvailable'
   | 'discountMaxQuantity'
@@ -32,6 +32,7 @@ type PurchaseControls = Pick<ReturnType<typeof useShopPurchaseActions>,
   connectedWallet: string | undefined;
   publicKey: PublicKey | null;
   walletBusy: boolean;
+  stopStripeRedirect?: () => void;
   discountChecking?: boolean;
   walletActionBusy?: boolean;
   actionsBlocked?: boolean;
@@ -101,7 +102,8 @@ export function ShopPurchaseSection(props: ShopPurchaseSectionProps) {
       discountBusy={controls && (controls.discountMinting || controls.minting || controls.walletBusy)}
       onStripePaymentClick={controls?.handleStripePayment ?? inactive}
       stripePaymentVisible={routeStripePaymentVisible}
-      stripePaymentBusy={controls?.stripePaymentLoading}
+      stripePaymentBusy={controls?.stripePaymentBusy}
+      stopStripeRedirect={controls?.stopStripeRedirect}
       stripePaymentUnitAmountCents={routeStripePaymentUnitAmountCents ?? undefined}
       mintSelection={routeDrop.mintSelection}
       successfulMintToken={controls?.successfulMintToken}

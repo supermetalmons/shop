@@ -3,6 +3,7 @@ import { BodyPortal, useBackgroundBlur } from '../../components/BackgroundBlurLa
 import { ModalFocusScope } from '../../components/ModalFocusScope';
 import { useStaticToModelHandoff } from '../../hooks/useStaticToModelHandoff';
 import { createMiNoteCardInput, type PackPointerEvent } from '../../lib/miNoteCardInput';
+import { routeLoader } from '../../lib/routeLoading';
 import { ETHEREUM_CONTAINER_MEDIA } from '../containerMedia';
 import { ethereumRevealTiles } from '../revealLayout';
 import type { EthereumInventoryPresentation } from '../useEthereumInventoryPresentation';
@@ -12,8 +13,8 @@ import { loadCratePreviewAssets, type CratePreview, type CratePreviewAssets } fr
 import { CRATE_MINIMUM_HITS, createCrateFlow, hitCrateFlow, pauseCrateFlow, readyCrateFlow } from './crateFlow';
 import { playCrateHitSound, playCrateOpenSound, preloadCrateSounds } from './crateSounds';
 
-const WarehouseScene = lazy(() => import('../warehouse/WarehouseScene'));
-const CrateScene = lazy(() => import('./CrateScene'));
+const WarehouseScene = lazy(routeLoader(() => import('../warehouse/WarehouseScene')));
+const CrateScene = lazy(routeLoader(() => import('./CrateScene')));
 
 class SceneBoundary extends Component<{ children: ReactNode; onError: (error: Error) => void }, { failed: boolean }> {
   state = { failed: false };

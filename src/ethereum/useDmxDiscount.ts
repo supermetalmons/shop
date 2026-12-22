@@ -5,6 +5,7 @@ import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { dmxPurchaseKey, dmxPurchases, dmxReceiptConflictsWithQuote, type DmxDiscount } from './dmxSale';
 import { requestEthereumJson } from './request';
 import { subscribeEthereumStorage } from './state';
+import { abortableEthereumOperation } from './wallet';
 
 export type DmxMintSelection = {
   wallet: string;
@@ -99,11 +100,14 @@ export function useDmxDiscount(config: DmxSaleConfig | undefined, wallet: string
   }
 
   async function recheck(expected: DmxMintSelection | undefined,
-    refreshReceipts: (keys: string[], quote: DmxDiscountQuote) => Promise<{missing: string[]; check: () => void}>) {
+    refreshReceipts: (keys: string[], quote: DmxDiscountQuote) => Promise<{missing: string[]; check: () => void}>,
+    signal: AbortSignal) {
     if (!config?.v3) return;
-    const result = await query.refetch();
+    const result = await abortableEthereumOperation(query.refetch(), signal);
     if (!result.isSuccess) throw new Error(unavailable);
-    const receipts = expected?.pending.length ? await refreshReceipts(expected.pending, result.data) : undefined;
+    const receipts = expected?.pending.length
+      ? await abortableEthereumOperation(refreshReceipts(expected.pending, result.data), signal) : undefined;
+    signal.throwIfAborted();
     check(expected);
     if (!receipts) return;
     const {missing} = receipts;

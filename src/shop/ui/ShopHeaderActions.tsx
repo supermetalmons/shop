@@ -15,6 +15,7 @@ import {
   mintPanelPreviewImage
 } from '../../lib/dropContent';
 import { navigate } from '../../navigation';
+import { ethereum111k } from '../products';
 import { WIP_ROUTES } from '../../routes';
 import type { ShopAccount } from '../account/useShopAccount';
 import type { HeaderWallet } from '../account/useHeaderWallet';
@@ -198,7 +199,7 @@ export function ShopHeaderActions({
               className="link small top__submenu-nav"
               onClick={() => {
                 setSettingsOpen(false);
-                navigate('/111k_devnet');
+                navigate(dropPath(ethereum111k.dropId));
               }}
             >
               111K testnet

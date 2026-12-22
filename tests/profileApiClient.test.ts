@@ -158,6 +158,17 @@ test('Stripe checkout operation ids survive one retry and rotate when inputs cha
   assert.notEqual(changedIdentity.operationId, distinct.operationId);
 });
 
+test('Stripe retries retain the original return fragment but a changed query starts a new checkout', () => {
+  const request = { dropId: 'card_nft_2', quantity: 1, returnUrl: 'https://mons.shop/drop?item=1#art' };
+  const first = stripeCheckoutOperationState(null, request, 'buyer');
+  const retry = stripeCheckoutOperationState(first, { ...request, returnUrl: 'https://mons.shop/drop?item=1#inventory' }, 'buyer');
+  const next = stripeCheckoutOperationState(retry, { ...request, returnUrl: 'https://mons.shop/drop?item=2#inventory' }, 'buyer');
+  assert.equal(retry.operationId, first.operationId);
+  assert.deepEqual(retry.request, request);
+  assert.notEqual(next.operationId, first.operationId);
+  assert.equal(next.request.returnUrl, 'https://mons.shop/drop?item=2#inventory');
+});
+
 test('Stripe checkout operation ids adopt an initially unresolved identity only once', () => {
   const ids = [
     STRIPE_CHECKOUT_OPERATION_ID,
@@ -200,6 +211,9 @@ test('Stripe checkout operations retain the credential that actually sent the re
 
   assert.equal(sentByAuthOne.operationId, unresolved.operationId);
   assert.equal(sentByAuthOne.authSubject, 'auth-one');
+  assert.deepEqual(stripeCheckoutOperationWithCredential(sentByAuthOne, 'auth-one'), sentByAuthOne);
+  assert.throws(() => stripeCheckoutOperationWithCredential(sentByAuthOne, 'auth-two'), (error: unknown) =>
+    error instanceof ProfileApiError && error.code === 'auth-subject-changed' && !error.retrySameOperation);
   assert.notEqual(retryAsAuthTwo.operationId, sentByAuthOne.operationId);
 });
 
@@ -222,7 +236,7 @@ test('Stripe checkout observes the credential before a failed request returns', 
 });
 
 test('Stripe checkout operation ids survive only uncertain failures', () => {
-  const current = { authSubject: null, key: 'checkout', operationId: STRIPE_CHECKOUT_OPERATION_ID };
+  const current = stripeCheckoutOperationState(null, { dropId: 'card_nft_2' }, null);
   const uncertain = new ProfileApiError({
     code: 'unavailable',
     message: 'Temporarily unavailable.',

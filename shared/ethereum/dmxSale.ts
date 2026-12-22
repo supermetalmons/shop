@@ -1,6 +1,7 @@
 import mainnetBinding from '../../releases/dmx-mainnet-v1/credential-binding.json' with {type: 'json'};
+import type { DmxProduct } from './dmxProducts.ts';
 
-export type DmxSaleChainId = 1 | 11155111;
+export type DmxSaleChainId = DmxProduct['chainId'];
 export const DMX_MAINNET_COLLECTION = mainnetBinding.contractAddress;
 export const DMX_MAINNET_MINT_PRICE_WEI = '130000000000000000';
 export const DMX_MAINNET_SALE_STATE_PATH = '/ethereum/dmx-sale/mainnet/state';

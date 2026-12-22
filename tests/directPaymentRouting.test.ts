@@ -275,9 +275,8 @@ test('relic and checkout routes discard abandoned wallet and return requests', a
     await act(async () => navigate('/111k_devnet'));
     await waitFor(() => assert.deepEqual(productLoads, ['DmxSaleRuntime', 'Ethereum111kPage']));
     await act(async () => navigate('/divination_machina_x_testnet'));
-    const { dmxSaleChainForRoute } = await import('../src/shop/productPages.ts');
     const { resolveAppRoute } = await import('../src/routes.ts');
-    assert.equal(dmxSaleChainForRoute(resolveAppRoute(window.location)), 11155111);
+    assert.equal(resolveAppRoute(window.location).ethereum?.chainId, 11155111);
     assert.deepEqual(productLoads, ['DmxSaleRuntime', 'Ethereum111kPage']);
     assert.equal(bridge.recoveries, 0);
   });

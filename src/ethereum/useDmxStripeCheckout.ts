@@ -3,19 +3,18 @@ import { onlineManager, useQuery, useQueryClient, type QueryClient } from '@tans
 import { DMX_CHECKOUT_GUEST_HEADER, DMX_STRIPE_PRICE_CHANGED, dmxStripeNetwork, isDmxStripeSessionId } from '../../shared/ethereum/dmxStripe';
 import { DMX_STRIPE_ORDERS_PATH, parseDmxStripeOrders, type DmxStripeOrderSummary } from '../../shared/ethereum/dmxStripeOrders';
 import { DMX_SALE_MAX_QUANTITY, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
-import { createStripeCheckoutSession, stripeCheckoutOperationAfterFailure, stripeCheckoutOperationState,
-  stripeCheckoutOperationWithCredential, type StripeCheckoutOperationState } from '../api/commerce';
+import { createStripeCheckoutSession } from '../api/commerce';
 import { getDmxStripeDeliveryHistory } from '../api/profile';
 import { callProfileApi, ProfileApiError } from '../api/transport';
 import { useShipmentHistory, type ShipmentHistoryIdentity } from '../hooks/useShipmentHistory';
+import { useStripeCheckoutLaunch } from '../hooks/useStripeCheckoutLaunch';
 import { currentDmxGuestSubject, subscribeDmxGuestSession, ensureDmxGuestSession } from '../lib/dmxGuestSession';
 import { dmxStripeMarkerStorage as markerStorage } from '../lib/dmxStripeCheckoutMarkers';
 import { rememberStripeCheckoutStarted } from '../lib/stripeCheckoutMarkers';
 import { useDmxCheckoutReturns } from './useDmxCheckoutReturns';
-import { blockRouteReload } from '../lib/routeLoading';
 import { dmxSaleConfigKey } from './dmxSale';
 import { dmxSaleConfigQuery } from './useDmxSaleConfig';
-import { abortableEthereumOperation } from './operationReconciliation';
+import { abortableEthereumOperation } from './wallet';
 import type { ShipmentPageRequest } from '../../shared/shipmentHistory';
 import type { DmxVendingReveal } from './DmxVendingPreview';
 import { checkoutFailure, reconcileDmxShipments } from './dmxShipmentReconciliation';
@@ -80,18 +79,7 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
   const [observed, setObserved] = useState<OrderSnapshot>({ chainId, authSubject: null, orders: [], requested: [], updatedAt: 0 });
   const sameBuyer = observed.chainId === chainId && observed.authSubject === authSubject;
   const knownOrders = sameBuyer ? observed.orders : [];
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
-  const operation = useRef<StripeCheckoutOperationState | null>(null);
-  const checkoutScope = useRef({ chainId, active: true });
-  useLayoutEffect(() => {
-    const scope = { chainId, active: true };
-    checkoutScope.current = scope;
-    busyRef.current = false;
-    operation.current = null;
-    setBusy(false);
-    return () => { scope.active = false; };
-  }, [chainId]);
+  const { launch, busy, stopWaiting } = useStripeCheckoutLaunch(dropId);
   const [sessionError, setSessionError] = useState<Error | null>();
   useEffect(() => {
     let cancelled = false;
@@ -239,83 +227,77 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
   const resolvingReturn = Boolean(revealSession && (sessionError === undefined ||
     !sessionError && authSubject && !freshLookup && (query.isPending || query.isFetching || query.isPaused)));
   const start = useCallback(async (quantity: number, quote?: { config?: DmxSaleConfig; unitAmountCents: number }) => {
-    if (resolvingReturn || busyRef.current || unitAmountCents === undefined) return;
+    if (resolvingReturn || unitAmountCents === undefined) return;
     const expectedUnitAmountCents = quote?.unitAmountCents ?? unitAmountCents;
     const expectedConfig = quote ? quote.config : config;
-    dismissReveal();
-    const scope = checkoutScope.current;
-    busyRef.current = true;
-    setBusy(true);
+    const quoteError = (sale: DmxSaleConfig | null | undefined, expected: DmxSaleConfig | null | undefined) => {
+      if (!sale?.saleOpen || !sale.stripeCheckout?.enabled || chainId === 1 && sale.storefrontVisible !== true) {
+        return 'Card checkout is unavailable.';
+      }
+      if (expected && (sale.controllerAddress !== expected.controllerAddress || sale.collectionAddress !== expected.collectionAddress)) {
+        return 'This sale changed. Please try again.';
+      }
+      if (sale.remaining < quantity) return 'That quantity is no longer available.';
+      if (sale.stripeCheckout.unitAmountCents !== expectedUnitAmountCents) return DMX_STRIPE_PRICE_CHANGED;
+    };
+    let invalidQuote: string | undefined;
     let stopWatchingSale: (() => void) | undefined;
-    const releaseReload = blockRouteReload();
     try {
-      const latest = await checkSale(client, chainId);
-      if (!scope.active || checkoutScope.current !== scope) return;
-      const quoteError = (sale: DmxSaleConfig | null | undefined, expected: DmxSaleConfig | null | undefined) => {
-        if (!sale?.saleOpen || !sale.stripeCheckout?.enabled || chainId === 1 && sale.storefrontVisible !== true) {
-          return 'Card checkout is unavailable.';
-        }
-        if (expected && (sale.controllerAddress !== expected.controllerAddress || sale.collectionAddress !== expected.collectionAddress)) {
-          return 'This sale changed. Please try again.';
-        }
-        if (sale.remaining < quantity) return 'That quantity is no longer available.';
-        if (sale.stripeCheckout.unitAmountCents !== expectedUnitAmountCents) return DMX_STRIPE_PRICE_CHANGED;
-      };
-      let invalidQuote = quoteError(latest, expectedConfig);
-      if (invalidQuote) throw new Error(invalidQuote);
-      if (chainId === 1) {
-        const key = dmxSaleConfigKey(chainId);
-        const cache = client.getQueryCache();
-        const saleQuery = cache.find({queryKey: key, exact: true});
-        const recheck = () => {
-          invalidQuote ??= quoteError(client.getQueryData<DmxSaleConfig | null>(key), latest);
-        };
-        recheck();
-        stopWatchingSale = cache.subscribe(event => {
-          if (event.query === saleQuery) recheck();
-        });
-      }
-      const request = { dropId, quantity, returnUrl: `${window.location.origin}/${dropId}`, expectedUnitAmountCents };
-      const selected = stripeCheckoutOperationState(operation.current, request, authSubject);
-      operation.current = selected;
-      const returnUrl = new URL(request.returnUrl);
-      returnUrl.searchParams.set('dmx_checkout', selected.operationId);
-      const checkout = await createStripeCheckoutSession({ ...request, returnUrl: returnUrl.toString() }, selected.operationId, subject => {
-        if (!scope.active || authSubject && authSubject !== subject) throw new Error('Your checkout session changed. Choose Checkout again.');
-        if (invalidQuote) throw new Error(invalidQuote);
-        if (operation.current?.operationId === selected.operationId) operation.current = stripeCheckoutOperationWithCredential(operation.current, subject);
+      const returnUrl = new URL('/' + dropId, window.location.origin);
+      await launch({
+        authSubject,
+        request: { dropId, quantity, returnUrl: returnUrl.toString(), expectedUnitAmountCents },
+        async prepare() {
+          dismissReveal();
+          const latest = await checkSale(client, chainId);
+          invalidQuote = quoteError(latest, expectedConfig);
+          if (invalidQuote) throw new Error(invalidQuote);
+          const key = dmxSaleConfigKey(chainId);
+          const cache = client.getQueryCache();
+          const saleQuery = cache.find({queryKey: key, exact: true});
+          const recheck = () => {
+            invalidQuote ??= quoteError(client.getQueryData<DmxSaleConfig | null>(key), latest);
+          };
+          recheck();
+          stopWatchingSale = cache.subscribe(event => {
+            if (event.query === saleQuery) recheck();
+          });
+        },
+        createSession(request, operationId, onCredential) {
+          returnUrl.searchParams.set('dmx_checkout', operationId);
+          return createStripeCheckoutSession({ ...request, returnUrl: returnUrl.toString() }, operationId, subject => {
+            if (invalidQuote) throw new Error(invalidQuote);
+            onCredential?.(subject);
+          });
+        },
+        remember(checkout, operationId, active) {
+          if (checkout.livemode !== network.livemode || !isDmxStripeSessionId(checkout.id, chainId)) {
+            throw new Error('This checkout returned an unexpected payment mode.');
+          }
+          const saved = rememberStripeCheckoutStarted({ sessionId: checkout.id, dropId,
+            authSubject: checkout.authSubject, createdAt: Date.now(), quantity, operationId }, markerStorage);
+          if (active) setMarkers(saved);
+        },
+        redirect(checkout) {
+          if (currentDmxGuestSubject() !== checkout.authSubject) throw new Error('Your checkout session changed. Choose Checkout again.');
+          if (invalidQuote) throw new Error(invalidQuote);
+          window.location.assign(checkout.url);
+        },
       });
-      if (checkout.livemode !== network.livemode || !isDmxStripeSessionId(checkout.id, chainId)) {
-        throw new Error('This checkout returned an unexpected payment mode.');
-      }
-      const saved = rememberStripeCheckoutStarted({ sessionId: checkout.id, dropId,
-        authSubject: checkout.authSubject, createdAt: Date.now(), quantity, operationId: selected.operationId }, markerStorage);
-      if (scope.active && checkoutScope.current === scope) {
-        setMarkers(saved);
-        if (currentDmxGuestSubject() !== checkout.authSubject) throw new Error('Your checkout session changed. Choose Checkout again.');
-        if (invalidQuote) throw new Error(invalidQuote);
-        window.location.assign(checkout.url);
-        operation.current = null;
-      }
     } catch (error) {
-      if (scope.active && checkoutScope.current === scope) {
-        operation.current = stripeCheckoutOperationAfterFailure(operation.current, error);
-        if (error instanceof ProfileApiError && error.message === DMX_STRIPE_PRICE_CHANGED) {
-          void client.invalidateQueries({ queryKey: dmxSaleConfigKey(chainId) });
-        }
-        showToast(error instanceof Error ? error.message : 'Could not open card checkout.');
+      if (error instanceof ProfileApiError && error.message === DMX_STRIPE_PRICE_CHANGED) {
+        void client.invalidateQueries({ queryKey: dmxSaleConfigKey(chainId) });
       }
+      showToast(error instanceof Error ? error.message : 'Could not open card checkout.');
     } finally {
-      releaseReload();
       stopWatchingSale?.();
-      if (scope.active && checkoutScope.current === scope) { busyRef.current = false; setBusy(false); }
     }
-  }, [authSubject, client, config, showToast, chainId, dropId, network.livemode, unitAmountCents, resolvingReturn, dismissReveal]);
+  }, [launch, authSubject, client, config, showToast, chainId, dropId, network.livemode, unitAmountCents, resolvingReturn, dismissReveal]);
   const hasSavedOrders = orders.length > 0 || sessions.some(sessionId =>
     !markersBySession.get(sessionId)?.cancelledAt && !knownOrders.some(order => order.sessionId === sessionId && order.state === 'expired'));
   const missingOrder = Boolean(omittedReturn || ambiguous.size || hasSavedOrders && !orders.length && !deliveries.length);
   const visibleOrders = ambiguous.size ? orders.map(order => ambiguous.has(order.sessionId) ? withoutProvisionalCards(order) : order) : orders;
-  return { busy, start, unitAmountCents, orders: visibleOrders, deliveries, history, reveal, dismissReveal, resolvingReturn, missingOrder,
+  return { busy, start, stopWaiting, unitAmountCents, orders: visibleOrders, deliveries, history, reveal, dismissReveal, resolvingReturn, missingOrder,
     hasSavedOrders, loading: query.isFetching || (resolvingReturn && !query.isPaused), error: sessionError || query.error || historyPage.error,
     refresh };
 }

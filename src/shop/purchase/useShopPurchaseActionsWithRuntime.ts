@@ -1,21 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { Connection, PublicKey, VersionedTransaction } from '@solana/web3.js';
 import type { FrontendDeploymentConfig } from '../../config/deployment';
 import type { MintStats } from '../../types';
 import type { useStripeCheckoutRecovery } from '../../hooks/useStripeCheckoutRecovery';
-import {
-  stripeCheckoutOperationAfterFailure,
-  stripeCheckoutOperationState,
-  stripeCheckoutOperationWithCredential,
-  type StripeCheckoutOperationState,
-} from '../../api/commerce';
+import { useStripeCheckoutLaunch } from '../../hooks/useStripeCheckoutLaunch';
 import { recoverAlreadyProcessedAccounts } from '../../lib/solana';
 import { mintStatsFromConfig } from '../../lib/boxMinter';
 import { classifyStripeCheckoutKind, stripeCheckoutModeForDrop } from '../../../shared/stripeCheckoutCore';
 import { runMintWorkflow, type MintMode } from '../mint';
 import { useMintDiscount } from './useMintDiscount';
-import { subscribeToNavigation } from '../../navigation';
-import { blockRouteReload } from '../../lib/routeLoading';
 
 export type ShopPurchaseRuntime = {
   createStripeCheckoutSession: typeof import('../../api/commerce')['createStripeCheckoutSession'];
@@ -28,7 +21,7 @@ export type ShopPurchaseRuntime = {
   getDiscountProof: typeof import('../../lib/discounts')['getDiscountProof'];
   isDiscountListed: typeof import('../../lib/discounts')['isDiscountListed'];
   registerRecentExpectedInventoryAssets: typeof import('../../lib/recentExpectedInventoryAssets')['registerRecentExpectedInventoryAssets'];
-  redirect: (url: string) => void;
+  redirect: (url: string, authSubject: string) => void;
 };
 
 export type ShopPurchaseActionsOptions = {
@@ -77,14 +70,11 @@ export function useShopPurchaseActionsWithRuntime({
   } = runtime;
   const [minting, setMinting] = useState(false);
   const [discountMinting, setDiscountMinting] = useState(false);
-  const [stripePaymentLoading, setStripePaymentLoading] = useState(false);
-  const [stripeRedirecting, setStripeRedirecting] = useState(false);
+  const { launch, busy: stripePaymentBusy, stopWaiting: stopStripeRedirect } = useStripeCheckoutLaunch();
   const [successfulMintToken, setSuccessfulMintToken] = useState(0);
   const mintActionLockRef = useRef<MintMode | null>(null);
-  const stripeCheckoutOperationRef = useRef<StripeCheckoutOperationState | null>(null);
   const actionsBlockedRef = useRef(actionsBlocked);
   actionsBlockedRef.current = actionsBlocked;
-  useEffect(() => subscribeToNavigation(() => setStripeRedirecting(false)), []);
   const mintedOut = useMemo(() => {
     return !effectiveMintStats || effectiveMintStats.remaining <= 0;
   }, [effectiveMintStats]);
@@ -186,70 +176,38 @@ export function useShopPurchaseActionsWithRuntime({
       showToast('Stripe payment is not available for this drop');
       return;
     }
-    if (stripePaymentLoading) return;
-
-    setStripePaymentLoading(true);
-    const unblockReload = blockRouteReload();
-    let unsubscribeRedirect: (() => void) | undefined;
-    const releaseReload = () => { unsubscribeRedirect?.(); unblockReload(); };
+    const checkoutQuantity = stripeCheckoutKind === 'size_variant' ? 1 : quantity;
     try {
-      const returnUrl = typeof window !== 'undefined' ? window.location.href : undefined;
-      const checkoutQuantity = stripeCheckoutKind === 'size_variant' ? 1 : quantity;
-      const checkoutRequest = {
-        dropId: mintDrop.dropId,
-        quantity: checkoutQuantity,
-        variantKey,
-        returnUrl,
-      };
-      const operation = stripeCheckoutOperationState(
-        stripeCheckoutOperationRef.current,
-        checkoutRequest,
+      await launch({
         authSubject,
-      );
-      stripeCheckoutOperationRef.current = operation;
-      const { id, url, authSubject: checkoutAuthSubject } = await createStripeCheckoutSession(
-        checkoutRequest,
-        operation.operationId,
-        (credentialSubject) => {
-          const current = stripeCheckoutOperationRef.current;
-          if (current?.operationId !== operation.operationId) return;
-          stripeCheckoutOperationRef.current = stripeCheckoutOperationWithCredential(
-            current,
-            credentialSubject,
-          );
+        request: {
+          dropId: mintDrop.dropId,
+          quantity: checkoutQuantity,
+          variantKey,
+          returnUrl: typeof window !== 'undefined' ? window.location.href : undefined,
         },
-      );
-      rememberCheckoutStarted({
-        sessionId: id,
-        dropId: mintDrop.dropId,
-        authSubject: checkoutAuthSubject,
-        createdAt: Date.now(),
-        quantity: checkoutQuantity,
-        remainingBeforeCheckout: effectiveMintStats?.remaining,
-        variantKey,
-        variantRemainingBeforeCheckout: variantKey
-          ? effectiveMintStats?.mintSelectionAvailability?.[variantKey]
-          : undefined,
+        createSession: createStripeCheckoutSession,
+        remember: session => rememberCheckoutStarted({
+          sessionId: session.id,
+          dropId: mintDrop.dropId,
+          authSubject: session.authSubject,
+          createdAt: Date.now(),
+          quantity: checkoutQuantity,
+          remainingBeforeCheckout: effectiveMintStats?.remaining,
+          variantKey,
+          variantRemainingBeforeCheckout: variantKey
+            ? effectiveMintStats?.mintSelectionAvailability?.[variantKey]
+            : undefined,
+        }),
+        redirect: session => runtime.redirect(session.url, session.authSubject),
       });
-      setStripeRedirecting(true);
-      unsubscribeRedirect = subscribeToNavigation(releaseReload);
-      runtime.redirect(url);
-      stripeCheckoutOperationRef.current = null;
     } catch (err) {
-      releaseReload();
-      setStripeRedirecting(false);
-      stripeCheckoutOperationRef.current = stripeCheckoutOperationAfterFailure(
-        stripeCheckoutOperationRef.current,
-        err,
-      );
       showToast(err instanceof Error ? err.message : 'Failed to start Stripe payment');
-    } finally {
-      setStripePaymentLoading(false);
     }
   };
 
   return {
-    minting, discountMinting, stripePaymentLoading, stripeRedirecting, successfulMintToken,
+    minting, discountMinting, stripePaymentBusy, stopStripeRedirect, successfulMintToken,
     discountEligible, discountRemainingCount, discountMaxQuantity, discountChecking, discountAvailable, retryDiscount, mintedOut,
     handleMint, handleDiscountMint, handleStripePayment,
   };

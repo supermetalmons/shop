@@ -44,15 +44,6 @@ export const CARD_NFT_2_PACK_VIDEO_ASPECT_RATIO = 1;
 export const CARD_NFT_2_PACK_VIDEO_SCALE = 1.18;
 export const CARD_NFT_2_PACK_COMPACT_VIDEO_SCALE = 1.24;
 
-export const CARD_NFT_2_PACK_IMAGE_SRCS = CARD_NFT_2_PACK_IMAGES.map((image) => image.src);
-
-export const CARD_NFT_2_PACK_IMAGE_DIMENSIONS_BY_SRC = CARD_NFT_2_PACK_IMAGES.reduce<
-  Record<string, CardNft2PackImage>
->((dimensionsBySrc, image) => {
-  dimensionsBySrc[image.src] = image;
-  return dimensionsBySrc;
-}, {});
-
 const CARD_NFT_2_PACK_PREVIEW_IMAGE = CARD_NFT_2_PACK_IMAGES[0];
 export const CARD_NFT_2_PACK_PREVIEW_IMAGE_URL = CARD_NFT_2_PACK_PREVIEW_IMAGE.src;
 export const CARD_NFT_2_PACK_PREVIEW_ASPECT_RATIO =

@@ -3,27 +3,16 @@ import { renderToString } from 'react-dom/server';
 import type { IndexHtmlTransformContext } from 'vite';
 import { BackgroundBlurProvider } from '../../src/components/BackgroundBlurLayer';
 import { LazyRoute } from '../../src/components/LazyRoute';
-import { listFrontendDrops } from '../../src/config/deployment';
-import { DMX_CABINET_IMAGE } from '../../src/ethereum/dmxVendingMedia';
-import { listUpcomingDropRoutes } from '../../src/lib/dropConfig';
+import { storefrontProducts } from '../../src/shop/products';
 import { resolveAppRoute } from '../../src/routes';
-import { dmxSaleChainForRoute } from '../../src/shop/productPages';
-import { purchaseDisplay } from '../../src/shop/purchase/media';
+import { publicMintPreview } from '../../src/shop/purchase/media';
 import ShopLayout from '../../src/shop/ui/ShopLayout';
 
 function publicPreviews() {
-  const paths = new Set([
-    ...listFrontendDrops().map(drop => '/' + drop.dropId),
-    ...listUpcomingDropRoutes().map(route => route.path),
-  ]);
   const previews: Record<string, string> = {};
-  for (const pathname of paths) {
-    const route = resolveAppRoute({ pathname });
-    if ((route.drop ?? route.upcoming)?.solanaCluster !== 'mainnet-beta') continue;
-    const display = purchaseDisplay(route.drop, route.upcoming, []);
-    const media = route.drop ? display.mintPreviewMedia : display.upcomingMintPreviewMedia;
-    const image = dmxSaleChainForRoute(route) === 1 ? DMX_CABINET_IMAGE : media.imageSrc;
-    if (image) previews[pathname] = image;
+  for (const product of storefrontProducts.values()) {
+    const image = publicMintPreview(product)?.image;
+    if (image) previews[product.path] = image;
   }
   return previews;
 }

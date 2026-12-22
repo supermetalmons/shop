@@ -183,12 +183,12 @@ function item(tokenId: string, kind: EthereumInventoryItem['kind'] = 'artwork'):
 test('111k routes independently of Solana deployments and preserves its URL', () => {
   const route = resolveAppRoute({ pathname: '/111k_devnet' });
   assert.equal(route.kind, 'ethereum-drop');
-  assert.equal(route.ethereumDropId, '111k_devnet');
+  assert.equal(route.ethereum?.dropId, '111k_devnet');
   assert.equal(route.path, '/111k_devnet');
   assert.equal(route.drop, null);
   assert.equal('preorderId' in route, false);
   assert.equal(route.replacementHref, null);
-  assert.equal(resolveAppRoute({ pathname: '/' }).ethereumDropId, undefined);
+  assert.equal(resolveAppRoute({ pathname: '/' }).ethereum, undefined);
 });
 
 test('Ethereum transactions switch network, recheck identity, and use the captured provider', async () => {

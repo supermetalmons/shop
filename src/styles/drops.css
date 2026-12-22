@@ -78,6 +78,81 @@
   grid-column: 1 / -1;
 }
 
+.drops-panel__tile--card_nft_2,
+.drops-panel__tile--little_swag_boxes,
+.drops-panel__tile--little_swag_hoodies,
+.drops-panel__tile--drifella_shirt {
+  --drops-panel-image-gap: clamp(28px, 3.3cqw, 38px);
+  --drops-panel-compact-image-gap: clamp(12px, 3.8cqw, 18px);
+  --drops-panel-image-bottom-space: clamp(28px, 3.4cqw, 38px);
+  --drops-panel-compact-image-bottom-space: clamp(14px, 4cqw, 20px);
+}
+
+.drops-panel__tile--card_nft_2 {
+  --drops-panel-image-max-width: 62%;
+  --drops-panel-image-max-height: clamp(160px, 23.5cqw, 236px);
+  --drops-panel-compact-image-max-height: clamp(124px, 28cqw, 156px);
+  --drops-panel-image-scale: 0.98;
+}
+
+.drops-panel__tile--little_swag_boxes,
+.drops-panel__tile--drifella_shirt {
+  --drops-panel-image-max-width: 88%;
+  --drops-panel-image-max-height: clamp(140px, 23.5cqw, 230px);
+  --drops-panel-compact-image-max-height: clamp(120px, 28cqw, 150px);
+  --drops-panel-image-scale: 1.03;
+  --drops-panel-compact-image-scale: 1;
+}
+
+.drops-panel__tile--little_swag_hoodies {
+  --drops-panel-image-max-width: 82%;
+  --drops-panel-image-max-height: clamp(150px, 24cqw, 240px);
+  --drops-panel-compact-image-max-height: clamp(150px, 32cqw, 180px);
+  --drops-panel-image-scale: 1.04;
+  --drops-panel-compact-image-scale: 1;
+}
+
+.drops-panel__tile--tbd,
+.drops-panel__tile--clear_cards,
+.drops-panel__tile--poncho_drifella,
+.drops-panel__tile--card_nft_binder {
+  --drops-panel-image-max-width: 78%;
+  --drops-panel-image-max-height: clamp(160px, 25cqw, 245px);
+  --drops-panel-compact-image-max-height: clamp(145px, 30cqw, 170px);
+  --drops-panel-image-gap: clamp(26px, 3cqw, 34px);
+  --drops-panel-compact-image-gap: clamp(10px, 3cqw, 16px);
+  --drops-panel-image-bottom-space: clamp(24px, 3cqw, 34px);
+  --drops-panel-compact-image-bottom-space: clamp(14px, 4cqw, 20px);
+}
+
+.drops-panel__tile--poncho_drifella {
+  --drops-panel-image-scale: 0.92;
+  --drops-panel-compact-image-scale: 0.88;
+}
+
+.drops-panel__tile--card_nft_binder {
+  --drops-panel-compact-image-max-width: 88%;
+  --drops-panel-compact-image-max-height: clamp(120px, 28cqw, 150px);
+  --drops-panel-image-scale: 0.92;
+  --drops-panel-compact-image-scale: 0.78;
+  --drops-panel-compact-image-bottom-space: clamp(4px, 1.4cqw, 7px);
+}
+
+.drops-panel__tile--divination_machina_x,
+.drops-panel__tile--clear_cards.drops-panel__tile--full {
+  --drops-panel-image-max-height: clamp(247px, 32.7cqw, 327px);
+  --drops-panel-compact-image-max-height: clamp(184px, 54.5cqw, 260px);
+  --drops-panel-image-gap: clamp(24px, 3cqw, 34px);
+  --drops-panel-compact-image-gap: clamp(10px, 3cqw, 16px);
+  --drops-panel-image-bottom-space: clamp(24px, 3cqw, 34px);
+  --drops-panel-compact-image-bottom-space: clamp(12px, 3.4cqw, 18px);
+}
+
+.drops-panel__tile--clear_cards.drops-panel__tile--full {
+  --drops-panel-image-max-width: 72%;
+  --drops-panel-compact-image-max-width: 74%;
+}
+
 .drops-panel__tile:visited {
   color: var(--drops-panel-title-color);
 }
@@ -144,7 +219,6 @@
 .drops-panel__pack-frame {
   flex: 0 0 auto;
   height: var(--drops-panel-active-image-max-height);
-  aspect-ratio: var(--drops-panel-pack-aspect-ratio, 837 / 1400);
 }
 
 .drops-panel__image-frame {
@@ -153,7 +227,6 @@
   flex: 0 1 auto;
   width: var(--drops-panel-active-image-max-width);
   max-height: var(--drops-panel-active-image-max-height);
-  aspect-ratio: var(--drops-panel-image-aspect-ratio);
 }
 
 .drops-panel__grid--without-tba .drops-panel__tile--clear_cards .drops-panel__image-frame {
@@ -197,7 +270,7 @@
   border: 1px dashed rgba(134, 134, 139, 0.45);
 }
 
-.drops-panel__tile--mi-note-cards:focus-visible {
+.drops-panel__tile--mi_note_cards:focus-visible {
   box-shadow: inset 0 0 0 3px var(--accent);
 }
 
@@ -214,7 +287,6 @@
   display: block;
   align-self: center;
   width: 100%;
-  aspect-ratio: var(--drops-panel-image-aspect-ratio);
 }
 
 .drops-panel__mi-note-frame img {

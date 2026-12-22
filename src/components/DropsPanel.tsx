@@ -1,38 +1,31 @@
-import type { CSSProperties, MouseEvent } from 'react';
+import type { MouseEvent } from 'react';
 import { navigate } from '../navigation';
-import { CARD_NFT_2_PACK_IMAGE_DIMENSIONS_BY_SRC, CARD_NFT_2_PACK_IMAGE_SRCS } from '../lib/cardNft2Packs';
-import {
-  LITTLE_SWAG_BOXES_BOX_PREVIEW_IMAGE_URL,
-  LITTLE_SWAG_BOXES_PREVIEW_ASPECT_RATIO,
-  PONCHO_DRIFELLA_PACK_PREVIEW_ASPECT_RATIO,
-  PONCHO_DRIFELLA_PACK_TIGHT_IMAGE_URL,
-} from '../config/dropMediaDefaults';
-import { dropPath, listUpcomingDropRoutes, resolveUpcomingRouteDrop } from '../lib/dropConfig';
+import { CARD_NFT_2_PACK_IMAGES, type CardNft2PackImage } from '../lib/cardNft2Packs';
+import type { DropFamily } from '../config/deployment';
+import { dropPath } from '../lib/dropConfig';
+import { storefrontProducts, type StorefrontProduct } from '../shop/products';
 
 type DropPanelImageDimensions = {
   width: number;
   height: number;
 };
 
-const upcomingDropRoutes = listUpcomingDropRoutes();
 const CARD_NFT_BINDER_FLAT_IMAGE_URL = 'https://cdn.lil.org/nft/card_nft_binder/flat.webp';
 const CARD_NFT_BINDER_FLAT_IMAGE_DIMENSIONS = { width: 1298, height: 1242 };
 const showsTbaOnMain = false;
+const miNoteDimensions = { width: 1050, height: 1400 };
 const miNotePreviews = [
   {
     name: 'Cobalt Blue with Blush Star',
     image: 'https://cdn.lil.org/nft/mi_note_cards/packs/clean/1.webp',
-    imageDimensions: { width: 1050, height: 1400 },
   },
   {
     name: 'Emerald with Supermetal Star',
     image: 'https://cdn.lil.org/nft/mi_note_cards/packs/clean/9.webp',
-    imageDimensions: { width: 1050, height: 1400 },
   },
   {
     name: 'Marigold with Zombie Star',
     image: 'https://cdn.lil.org/nft/mi_note_cards/packs/clean/5.webp',
-    imageDimensions: { width: 1050, height: 1400 },
   },
 ];
 
@@ -45,110 +38,18 @@ function imageDimensionsForAspectRatio(aspectRatio: number, height = 1000): Drop
   };
 }
 
-const cardNft2PackImages = CARD_NFT_2_PACK_IMAGE_SRCS.slice();
-
-function resolveUpcomingTileSource(dropId: string, fallbackTitle: string) {
-  const path = dropPath(dropId);
-  const route = upcomingDropRoutes.find((candidate) => candidate.path === path);
-  const liveDrop = resolveUpcomingRouteDrop(route);
-
-  return {
-    image: route?.previewImageUrl,
-    imageDimensions: imageDimensionsForAspectRatio(route?.previewAspectRatio || 0),
-    alt: route?.label || fallbackTitle,
-    title: route?.label || fallbackTitle,
-    path: liveDrop?.dropId ? dropPath(liveDrop.dropId) : route?.path || path,
-  };
-}
-
 type DropPanelTileSize = 'full' | 'half';
 
 type DropPanelItem = {
-  key: string;
+  key: DropFamily;
   size: DropPanelTileSize;
   image?: string;
   imageDimensions?: DropPanelImageDimensions;
-  images?: string[];
-  imageDimensionsBySrc?: Record<string, DropPanelImageDimensions>;
-  alt: string;
-  title: string;
-  path: string;
-  background?: string;
-  titleColor?: string;
-  imageMaxWidth?: string;
-  compactImageMaxWidth?: string;
-  imageMaxHeight?: string;
-  compactImageMaxHeight?: string;
-  imageOffsetX?: string;
-  imageOffsetY?: string;
-  imageScale?: number;
-  compactImageScale?: number;
-  imageGap?: string;
-  compactImageGap?: string;
-  imageBottomSpace?: string;
-  compactImageBottomSpace?: string;
+  images?: readonly CardNft2PackImage[];
 };
 
-type DropPanelTileStyle = CSSProperties & {
-  '--drops-panel-tile-bg'?: string;
-  '--drops-panel-title-color'?: string;
-  '--drops-panel-image-max-width'?: string;
-  '--drops-panel-compact-image-max-width'?: string;
-  '--drops-panel-image-max-height'?: string;
-  '--drops-panel-compact-image-max-height'?: string;
-  '--drops-panel-image-x'?: string;
-  '--drops-panel-image-y'?: string;
-  '--drops-panel-image-scale'?: string;
-  '--drops-panel-compact-image-scale'?: string;
-  '--drops-panel-image-gap'?: string;
-  '--drops-panel-compact-image-gap'?: string;
-  '--drops-panel-image-bottom-space'?: string;
-  '--drops-panel-compact-image-bottom-space'?: string;
-};
-
-type DropPanelPackFrameStyle = CSSProperties & {
-  '--drops-panel-pack-aspect-ratio'?: string;
-};
-
-type DropPanelImageFrameStyle = CSSProperties & {
-  '--drops-panel-image-aspect-ratio'?: string;
-};
-
-function imageAspectRatio(dimensions: DropPanelImageDimensions | undefined): string | undefined {
-  if (!dimensions || dimensions.width <= 0 || dimensions.height <= 0) return undefined;
-
-  return `${dimensions.width} / ${dimensions.height}`;
-}
-
-function dropPanelTileStyle(item: DropPanelItem): DropPanelTileStyle {
-  return {
-    '--drops-panel-tile-bg': item.background,
-    '--drops-panel-title-color': item.titleColor,
-    '--drops-panel-image-max-width': item.imageMaxWidth,
-    '--drops-panel-compact-image-max-width': item.compactImageMaxWidth,
-    '--drops-panel-image-max-height': item.imageMaxHeight,
-    '--drops-panel-compact-image-max-height': item.compactImageMaxHeight,
-    '--drops-panel-image-x': item.imageOffsetX,
-    '--drops-panel-image-y': item.imageOffsetY,
-    '--drops-panel-image-scale': item.imageScale ? String(item.imageScale) : undefined,
-    '--drops-panel-compact-image-scale': item.compactImageScale ? String(item.compactImageScale) : undefined,
-    '--drops-panel-image-gap': item.imageGap,
-    '--drops-panel-compact-image-gap': item.compactImageGap,
-    '--drops-panel-image-bottom-space': item.imageBottomSpace,
-    '--drops-panel-compact-image-bottom-space': item.compactImageBottomSpace,
-  };
-}
-
-function dropPanelPackFrameStyle(dimensions: DropPanelImageDimensions | undefined): DropPanelPackFrameStyle {
-  return {
-    '--drops-panel-pack-aspect-ratio': imageAspectRatio(dimensions),
-  };
-}
-
-function dropPanelImageFrameStyle(dimensions: DropPanelImageDimensions | undefined): DropPanelImageFrameStyle {
-  return {
-    '--drops-panel-image-aspect-ratio': imageAspectRatio(dimensions),
-  };
+function frameStyle({ width, height }: DropPanelImageDimensions) {
+  return { aspectRatio: `${width} / ${height}` };
 }
 
 function handleDropPanelClick(evt: MouseEvent<HTMLAnchorElement>) {
@@ -161,301 +62,99 @@ function handleDropPanelClick(evt: MouseEvent<HTMLAnchorElement>) {
   navigate(pathname, { catalogScroll: { href, y: window.scrollY } });
 }
 
-function MiNoteCardsTile() {
-  return (
-    <a
-      className="drops-panel__tile drops-panel__tile--full drops-panel__tile--mi-note-cards"
-      href="/mi_note_cards"
-      aria-label="Mi Note Cards"
-      draggable={false}
-      onClick={handleDropPanelClick}
-      onDragStart={(evt) => evt.preventDefault()}
-    >
-      <span className="drops-panel__title">Mi Note Cards</span>
+function TileMedia({ item, product }: { item: DropPanelItem; product: StorefrontProduct }) {
+  if (item.key === 'mi_note_cards') {
+    return (
       <span className="drops-panel__mi-note-images">
-        {miNotePreviews.map((preview) => (
-          <span key={preview.image} className="drops-panel__mi-note-frame" style={dropPanelImageFrameStyle(preview.imageDimensions)}>
+        {miNotePreviews.map(preview => (
+          <span key={preview.image} className="drops-panel__mi-note-frame" style={frameStyle(miNoteDimensions)}>
             <img
+              {...miNoteDimensions}
               src={preview.image}
-              alt={`${preview.name}, Mi Note Cards pack`}
-              width={preview.imageDimensions.width}
-              height={preview.imageDimensions.height}
+              alt={`${preview.name}, ${product.title} pack`}
               decoding="async"
               draggable={false}
             />
           </span>
         ))}
       </span>
-    </a>
+    );
+  }
+
+  const src = item.image ?? product.cover?.previewImageUrl;
+  const dimensions = item.imageDimensions ?? imageDimensionsForAspectRatio(product.cover?.previewAspectRatio ?? 0);
+  const cover = src && (
+    <img
+      {...dimensions}
+      className="drops-panel__image"
+      src={src}
+      alt={product.title}
+      draggable={false}
+      loading={item.key === 'divination_machina_x' ? 'eager' : 'lazy'}
+      decoding="async"
+    />
+  );
+  return (
+    <span className="drops-panel__image-stage">
+      {item.images ? (
+        <span className="drops-panel__image-pack" aria-hidden="true">
+          {item.images.map(image => (
+            <span key={image.src} className="drops-panel__pack-frame" style={frameStyle(image)}>
+              <img {...image} className="drops-panel__image drops-panel__image--pack" alt="" draggable={false} decoding="async" />
+            </span>
+          ))}
+        </span>
+      ) : !cover ? (
+        <span className="drops-panel__image-placeholder" aria-hidden="true" />
+      ) : dimensions ? (
+        <span className="drops-panel__image-frame" style={frameStyle(dimensions)}>{cover}</span>
+      ) : cover}
+    </span>
   );
 }
 
 function DropPanelTile({ item }: { item: DropPanelItem }) {
-  const packImages = item.images || [];
-  const hasImagePack = packImages.length > 0;
-  const tileClassName = [
-    'drops-panel__tile',
-    `drops-panel__tile--${item.size}`,
-    `drops-panel__tile--${item.key}`,
-    hasImagePack ? 'drops-panel__tile--pack' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-
+  const product = storefrontProducts.get(dropPath(item.key));
+  if (!product || product.testnet) return null;
   return (
     <a
-      className={tileClassName}
-      href={item.path}
-      aria-label={item.title}
+      className={`drops-panel__tile drops-panel__tile--${item.size} drops-panel__tile--${item.key}`}
+      href={product.drop ? dropPath(product.drop.dropId) : product.path}
+      aria-label={product.title}
       draggable={false}
-      style={dropPanelTileStyle(item)}
       onClick={handleDropPanelClick}
-      onDragStart={(evt) => evt.preventDefault()}
+      onDragStart={evt => evt.preventDefault()}
     >
-      <span className="drops-panel__title">{item.title}</span>
-      <span className="drops-panel__image-stage">
-        {hasImagePack ? (
-          <span className="drops-panel__image-pack" aria-hidden="true">
-            {packImages.map((image) => {
-              const dimensions = item.imageDimensionsBySrc?.[image];
-
-              return (
-                <span
-                  key={image}
-                  className="drops-panel__pack-frame"
-                  style={dropPanelPackFrameStyle(dimensions)}
-                >
-                  <img
-                    className="drops-panel__image drops-panel__image--pack"
-                    src={image}
-                    alt=""
-                    width={dimensions?.width}
-                    height={dimensions?.height}
-                    draggable={false}
-                    decoding="async"
-                    onDragStart={(evt) => evt.preventDefault()}
-                  />
-                </span>
-              );
-            })}
-          </span>
-        ) : item.image && item.imageDimensions ? (
-          <span
-            className="drops-panel__image-frame"
-            style={dropPanelImageFrameStyle(item.imageDimensions)}
-          >
-            <img
-              className="drops-panel__image"
-              src={item.image}
-              alt={item.alt}
-              width={item.imageDimensions.width}
-              height={item.imageDimensions.height}
-              draggable={false}
-              loading={item.key === 'divination_machina_x' ? 'eager' : 'lazy'}
-              decoding="async"
-              onDragStart={(evt) => evt.preventDefault()}
-            />
-          </span>
-        ) : item.image ? (
-          <img
-            className="drops-panel__image"
-            src={item.image}
-            alt={item.alt}
-            draggable={false}
-            decoding="async"
-            onDragStart={(evt) => evt.preventDefault()}
-          />
-        ) : (
-          <span className="drops-panel__image-placeholder" aria-hidden="true" />
-        )}
-      </span>
+      <span className="drops-panel__title">{product.title}</span>
+      <TileMedia item={item} product={product} />
     </a>
   );
 }
 
+const items: DropPanelItem[] = [
+  { key: 'divination_machina_x', size: 'full' },
+  { key: 'mi_note_cards', size: 'full' },
+  { key: 'card_nft_2', size: 'full', images: CARD_NFT_2_PACK_IMAGES },
+  ...(showsTbaOnMain ? [{ key: 'tbd', size: 'half' } as const] : []),
+  { key: 'clear_cards', size: showsTbaOnMain ? 'half' : 'full' },
+  { key: 'little_swag_boxes', size: 'half' },
+  { key: 'poncho_drifella', size: 'half' },
+  { key: 'little_swag_hoodies', size: 'full' },
+  {
+    key: 'card_nft_binder',
+    size: 'half',
+    image: CARD_NFT_BINDER_FLAT_IMAGE_URL,
+    imageDimensions: CARD_NFT_BINDER_FLAT_IMAGE_DIMENSIONS,
+  },
+  { key: 'drifella_shirt', size: 'half' },
+];
+
 export function DropsPanel() {
-  const divinationMachinaX: DropPanelItem = {
-    key: 'divination_machina_x',
-    size: 'full',
-    ...resolveUpcomingTileSource('divination_machina_x', 'Divination Machina X'),
-    imageMaxHeight: 'clamp(247px, 32.7cqw, 327px)',
-    compactImageMaxHeight: 'clamp(184px, 54.5cqw, 260px)',
-    imageGap: 'clamp(24px, 3cqw, 34px)',
-    compactImageGap: 'clamp(10px, 3cqw, 16px)',
-    imageBottomSpace: 'clamp(24px, 3cqw, 34px)',
-    compactImageBottomSpace: 'clamp(12px, 3.4cqw, 18px)',
-  };
-  const clearCards = resolveUpcomingTileSource('clear_cards', 'Clear Cards');
-  const tbd = resolveUpcomingTileSource('tbd', 'TBD');
-  const littleSwagHoodies = resolveUpcomingTileSource('little_swag_hoodies', 'Little Swag Hoodies');
-  const cardNft2 = resolveUpcomingTileSource('card_nft_2', 'Card NFT 2');
-  const drifellaShirt = resolveUpcomingTileSource('drifella_shirt', 'Drifella Shirt');
-  const cardNftBinder = resolveUpcomingTileSource('card_nft_binder', 'Card NFT Binder');
-
-  const items: DropPanelItem[] = [
-    {
-      key: 'card_nft_2',
-      size: 'full',
-      image: cardNft2.image,
-      images: cardNft2PackImages,
-      imageDimensionsBySrc: CARD_NFT_2_PACK_IMAGE_DIMENSIONS_BY_SRC,
-      alt: cardNft2.alt,
-      title: cardNft2.title,
-      path: cardNft2.path,
-      imageMaxWidth: '62%',
-      imageMaxHeight: 'clamp(160px, 23.5cqw, 236px)',
-      compactImageMaxHeight: 'clamp(124px, 28cqw, 156px)',
-      imageScale: 0.98,
-      imageGap: 'clamp(28px, 3.3cqw, 38px)',
-      compactImageGap: 'clamp(12px, 3.8cqw, 18px)',
-      imageBottomSpace: 'clamp(28px, 3.4cqw, 38px)',
-      compactImageBottomSpace: 'clamp(14px, 4cqw, 20px)',
-    },
-    ...(showsTbaOnMain
-      ? [
-          {
-            key: 'tbd',
-            size: 'half' as const,
-            image: tbd.image,
-            imageDimensions: tbd.imageDimensions,
-            alt: tbd.alt,
-            title: tbd.title,
-            path: tbd.path,
-            imageMaxWidth: '78%',
-            imageMaxHeight: 'clamp(160px, 25cqw, 245px)',
-            compactImageMaxHeight: 'clamp(145px, 30cqw, 170px)',
-            imageScale: 1,
-            compactImageScale: 1,
-            imageGap: 'clamp(26px, 3cqw, 34px)',
-            compactImageGap: 'clamp(10px, 3cqw, 16px)',
-            imageBottomSpace: 'clamp(24px, 3cqw, 34px)',
-            compactImageBottomSpace: 'clamp(14px, 4cqw, 20px)',
-          },
-        ]
-      : []),
-    {
-      key: 'clear_cards',
-      size: showsTbaOnMain ? 'half' : 'full',
-      image: clearCards.image,
-      imageDimensions: clearCards.imageDimensions,
-      alt: clearCards.alt,
-      title: clearCards.title,
-      path: clearCards.path,
-      imageMaxWidth: showsTbaOnMain ? '78%' : '72%',
-      compactImageMaxWidth: showsTbaOnMain ? undefined : '74%',
-      imageMaxHeight: showsTbaOnMain ? 'clamp(160px, 25cqw, 245px)' : 'clamp(247px, 32.7cqw, 327px)',
-      compactImageMaxHeight: showsTbaOnMain
-        ? 'clamp(145px, 30cqw, 170px)'
-        : 'clamp(184px, 54.5cqw, 260px)',
-      imageScale: 1,
-      compactImageScale: 1,
-      imageGap: showsTbaOnMain ? 'clamp(26px, 3cqw, 34px)' : 'clamp(24px, 3cqw, 34px)',
-      compactImageGap: 'clamp(10px, 3cqw, 16px)',
-      imageBottomSpace: 'clamp(24px, 3cqw, 34px)',
-      compactImageBottomSpace: showsTbaOnMain
-        ? 'clamp(14px, 4cqw, 20px)'
-        : 'clamp(12px, 3.4cqw, 18px)',
-    },
-    {
-      key: 'little_swag_boxes',
-      size: 'half',
-      image: LITTLE_SWAG_BOXES_BOX_PREVIEW_IMAGE_URL,
-      imageDimensions: imageDimensionsForAspectRatio(LITTLE_SWAG_BOXES_PREVIEW_ASPECT_RATIO),
-      alt: 'Little Swag Boxes',
-      title: 'Little Swag Boxes',
-      path: dropPath('little_swag_boxes'),
-      imageMaxWidth: '88%',
-      imageMaxHeight: 'clamp(140px, 23.5cqw, 230px)',
-      compactImageMaxHeight: 'clamp(120px, 28cqw, 150px)',
-      imageScale: 1.03,
-      compactImageScale: 1,
-      imageGap: 'clamp(28px, 3.3cqw, 38px)',
-      compactImageGap: 'clamp(12px, 3.8cqw, 18px)',
-      imageBottomSpace: 'clamp(28px, 3.4cqw, 38px)',
-      compactImageBottomSpace: 'clamp(14px, 4cqw, 20px)',
-    },
-    {
-      key: 'poncho_drifella',
-      size: 'half',
-      image: PONCHO_DRIFELLA_PACK_TIGHT_IMAGE_URL,
-      imageDimensions: imageDimensionsForAspectRatio(PONCHO_DRIFELLA_PACK_PREVIEW_ASPECT_RATIO),
-      alt: 'Poncho Drifella',
-      title: 'Poncho Drifella',
-      path: dropPath('poncho_drifella'),
-      imageMaxWidth: '78%',
-      imageMaxHeight: 'clamp(160px, 25cqw, 245px)',
-      compactImageMaxHeight: 'clamp(145px, 30cqw, 170px)',
-      imageScale: 0.92,
-      compactImageScale: 0.88,
-      imageGap: 'clamp(26px, 3cqw, 34px)',
-      compactImageGap: 'clamp(10px, 3cqw, 16px)',
-      imageBottomSpace: 'clamp(24px, 3cqw, 34px)',
-      compactImageBottomSpace: 'clamp(14px, 4cqw, 20px)',
-    },
-    {
-      key: 'little_swag_hoodies',
-      size: 'full',
-      image: littleSwagHoodies.image,
-      imageDimensions: littleSwagHoodies.imageDimensions,
-      alt: littleSwagHoodies.alt,
-      title: littleSwagHoodies.title,
-      path: littleSwagHoodies.path,
-      imageMaxWidth: '82%',
-      imageMaxHeight: 'clamp(150px, 24cqw, 240px)',
-      compactImageMaxHeight: 'clamp(150px, 32cqw, 180px)',
-      imageScale: 1.04,
-      compactImageScale: 1,
-      imageGap: 'clamp(28px, 3.3cqw, 38px)',
-      compactImageGap: 'clamp(12px, 3.8cqw, 18px)',
-      imageBottomSpace: 'clamp(28px, 3.4cqw, 38px)',
-      compactImageBottomSpace: 'clamp(14px, 4cqw, 20px)',
-    },
-    {
-      key: 'card_nft_binder',
-      size: 'half',
-      image: CARD_NFT_BINDER_FLAT_IMAGE_URL,
-      imageDimensions: CARD_NFT_BINDER_FLAT_IMAGE_DIMENSIONS,
-      alt: cardNftBinder.alt,
-      title: cardNftBinder.title,
-      path: cardNftBinder.path,
-      imageMaxWidth: '78%',
-      compactImageMaxWidth: '88%',
-      imageMaxHeight: 'clamp(160px, 25cqw, 245px)',
-      compactImageMaxHeight: 'clamp(120px, 28cqw, 150px)',
-      imageScale: 0.92,
-      compactImageScale: 0.78,
-      imageGap: 'clamp(26px, 3cqw, 34px)',
-      compactImageGap: 'clamp(10px, 3cqw, 16px)',
-      imageBottomSpace: 'clamp(24px, 3cqw, 34px)',
-      compactImageBottomSpace: 'clamp(4px, 1.4cqw, 7px)',
-    },
-    {
-      key: 'drifella_shirt',
-      size: 'half',
-      image: drifellaShirt.image,
-      imageDimensions: drifellaShirt.imageDimensions,
-      alt: drifellaShirt.alt,
-      title: drifellaShirt.title,
-      path: drifellaShirt.path,
-      imageMaxWidth: '88%',
-      imageMaxHeight: 'clamp(140px, 23.5cqw, 230px)',
-      compactImageMaxHeight: 'clamp(120px, 28cqw, 150px)',
-      imageScale: 1.03,
-      compactImageScale: 1,
-      imageGap: 'clamp(28px, 3.3cqw, 38px)',
-      compactImageGap: 'clamp(12px, 3.8cqw, 18px)',
-      imageBottomSpace: 'clamp(28px, 3.4cqw, 38px)',
-      compactImageBottomSpace: 'clamp(14px, 4cqw, 20px)',
-    },
-  ];
-
   return (
     <section className="drops-panel">
       <div
         className={`drops-panel__grid drops-panel__grid--with-drifella-items${showsTbaOnMain ? '' : ' drops-panel__grid--without-tba'}`}
       >
-        <DropPanelTile item={divinationMachinaX} />
-        <MiNoteCardsTile />
         {items.map((item) => (
           <DropPanelTile key={item.key} item={item} />
         ))}

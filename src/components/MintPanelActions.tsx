@@ -19,6 +19,7 @@ interface MintPanelActionsProps {
   showStripePaymentButton: boolean;
   showMintButton: boolean;
   stripePaymentPending: boolean;
+  stopStripeRedirect?: () => void;
   submitBusy: boolean;
   disabled: boolean;
   stripePaymentDisabled?: boolean;
@@ -235,7 +236,7 @@ function usePurchasePress(quote: DependencyList) {
 }
 
 export function MintPanelActions({
-  formId, productId, selectionId, showStripePaymentButton, showMintButton, stripePaymentPending,
+  formId, productId, selectionId, showStripePaymentButton, showMintButton, stripePaymentPending, stopStripeRedirect,
   submitBusy, disabled, stripePaymentDisabled = disabled, walletActionBusy = false, useDiscountMint, showQuantitySlider, quantityLabel,
   revealActionBusy = false, cardQuantityLabel,
   stripePaymentDisplayPriceLabel, totalPriceLabel, totalDiscountPriceLabel, currencyLabel = 'SOL', onStripePayment,
@@ -246,7 +247,7 @@ export function MintPanelActions({
   const submitButtonRef = useRef<HTMLButtonElement | null>(null);
   const focusOnDiscount = useRef(false);
   const submitDisabled = disabled || walletActionBusy;
-  const checkoutPress = usePurchasePress([productId, selectionId, quantityLabel, stripePaymentDisabled, stripePaymentDisplayPriceLabel]);
+  const checkoutPress = usePurchasePress([productId, selectionId, quantityLabel, stripePaymentDisabled, stripePaymentDisplayPriceLabel, stopStripeRedirect]);
   const mintPress = usePurchasePress([
     productId, selectionId, quantityLabel, submitDisabled, actionLabel, currencyLabel, showPrice, totalPriceLabel,
     useDiscountMint, useDiscountMint ? totalDiscountPriceLabel : undefined,
@@ -277,6 +278,7 @@ export function MintPanelActions({
     showStripePaymentButton,
     showMintButton,
     stripePaymentPending,
+    stopStripeRedirect,
     stripePaymentDisplayPriceLabel,
   ]);
   const submitActionTextFit = useActionTextFit(submitButtonRef, [
@@ -306,7 +308,12 @@ export function MintPanelActions({
   return (
     <div className="mint-panel__cta">
       <div className={ctaStackClassName}>
-        {showStripePaymentButton ? (
+        {stopStripeRedirect ? (
+          <button {...checkoutPress} key="stop-stripe" ref={stripePaymentButtonRef} type="button"
+            className="mint-panel__stripe" style={stripeActionTextFitStyle} onClick={stopStripeRedirect}>
+            <span className="mint-panel__stripe-text" data-mint-action-fit="label">Stop waiting</span>
+          </button>
+        ) : showStripePaymentButton ? (
           <button
             {...checkoutPress}
             ref={stripePaymentButtonRef}

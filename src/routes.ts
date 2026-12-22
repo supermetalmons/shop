@@ -1,10 +1,6 @@
-import type { FrontendDropConfig, SolanaCluster } from './config/deployment';
-import {
-  LEGACY_DROP_ROUTE_ALIASES,
-  resolveFrontendDropByPath,
-  resolveUpcomingDropRouteByPath,
-  type UpcomingDropRouteConfig,
-} from './lib/dropConfig';
+import type { SolanaCluster } from './config/deployment';
+import { LEGACY_DROP_ROUTE_ALIASES } from './lib/dropConfig';
+import { storefrontProducts, type StorefrontProduct } from './shop/products';
 import { normalizePathname } from './navigation';
 import { isMainnetOnlyStaffWallet } from '../shared/fulfillmentAccess';
 import { resolveNfcLink, type NfcLink } from './ethereum/tarotLink';
@@ -51,12 +47,9 @@ const APP_ROUTE_ALIASES: Readonly<Record<string, RouteAlias>> = {
   ...LEGACY_DROP_ROUTE_ALIASES,
 };
 
-type AppRouteKind =
+type StandaloneRouteKind =
   | 'home'
-  | 'drop'
-  | 'ethereum-drop'
   | 'checkout'
-  | 'upcoming'
   | 'claim'
   | 'nfc'
   | 'passkey-wallet'
@@ -65,18 +58,13 @@ type AppRouteKind =
   | 'direct-payment'
   | 'wip';
 
-export type ResolvedAppRoute = {
-  kind: AppRouteKind;
-  path: string;
+type RouteState = {
   shopPath: string;
   replacementHref: string | null;
   claimDeepLinkCode: string | null;
   nfcLink: NfcLink | null;
-  drop: FrontendDropConfig | null;
-  upcoming: UpcomingDropRouteConfig | null;
   wipExperience: ShopWipExperience | null;
   walletCluster: SolanaCluster;
-  ethereumDropId?: '111k_devnet' | 'divination_machina_x_testnet';
   ethereumClaimReceiptId?: string;
   ethereumClaimCode?: string;
   checkoutId?: string;
@@ -86,6 +74,19 @@ export type ResolvedAppRoute = {
   ethereumCheckoutReturnId?: string;
 };
 
+type StandaloneRoute = {
+  kind: StandaloneRouteKind;
+  path: string;
+  drop: null;
+  upcoming: null;
+  ethereum?: never;
+  testnet?: never;
+  title?: never;
+  dropFamily?: never;
+};
+
+export type ResolvedAppRoute = RouteState & (StorefrontProduct | StandaloneRoute);
+
 type AppRouteLocation = {
   pathname: string;
   search?: string;
@@ -94,24 +95,35 @@ type AppRouteLocation = {
 
 const WIP_ROUTE_BY_PATH = new Map(WIP_ROUTES.map((route) => [route.path, route]));
 
-function createRoute(
-  kind: AppRouteKind,
-  path: string,
-  replacementHref: string | null,
-  overrides: Partial<ResolvedAppRoute> = {},
-): ResolvedAppRoute {
+function routeState(path: string, replacementHref: string | null): RouteState {
   return {
-    kind,
-    path,
     shopPath: path,
     replacementHref,
     claimDeepLinkCode: null,
     nfcLink: null,
-    drop: null,
-    upcoming: null,
     wipExperience: null,
     walletCluster: NEUTRAL_WALLET_CLUSTER,
-    ...overrides,
+  };
+}
+
+function createRoute(
+  kind: StandaloneRouteKind,
+  path: string,
+  replacementHref: string | null,
+  overrides: Partial<RouteState> = {},
+): ResolvedAppRoute {
+  return { ...routeState(path, replacementHref), kind, path, drop: null, upcoming: null, ...overrides };
+}
+
+function ethereumReturnParams(search: string) {
+  const params = new URLSearchParams(search);
+  const receiptId = params.get('receiptId') ?? '';
+  const claimCode = params.get('claim') ?? '';
+  const validClaim = /^200[0-9]{4}$/.test(receiptId) && Number(receiptId) > 2_000_000 &&
+    Number(receiptId) <= 2_005_555 && /^[0-9a-fA-F]{12}$/.test(claimCode);
+  return {
+    ethereumCheckoutReturnId: params.get('checkout_id') ?? undefined,
+    ...(validClaim ? { ethereumClaimReceiptId: receiptId, ethereumClaimCode: claimCode.toUpperCase() } : {}),
   };
 }
 
@@ -159,21 +171,6 @@ export function resolveAppRoute(location: AppRouteLocation, savedNfcCode?: (toke
       checkoutSearch: search,
     });
   }
-  if (path === '/divination_machina_x_testnet') {
-    return createRoute('ethereum-drop', path, replacementHref, { ethereumDropId: 'divination_machina_x_testnet' });
-  }
-  if (path === '/111k_devnet') {
-    const params = new URLSearchParams(search);
-    const receiptId = params.get('receiptId') ?? '';
-    const claimCode = params.get('claim') ?? '';
-    const validClaim = /^200[0-9]{4}$/.test(receiptId) && Number(receiptId) > 2_000_000 && Number(receiptId) <= 2_005_555 && /^[0-9a-fA-F]{12}$/.test(claimCode);
-    return createRoute('ethereum-drop', path, replacementHref, {
-      ethereumDropId: '111k_devnet',
-      ethereumCheckoutReturnId: params.get('checkout_id') ?? undefined,
-      ...(validClaim ? { ethereumClaimReceiptId: receiptId, ethereumClaimCode: claimCode.toUpperCase() } : {}),
-    });
-  }
-
   const wipRoute = WIP_ROUTE_BY_PATH.get(path);
   if (wipRoute) {
     return createRoute('wip', path, replacementHref, {
@@ -182,20 +179,14 @@ export function resolveAppRoute(location: AppRouteLocation, savedNfcCode?: (toke
     });
   }
 
-  const upcoming = resolveUpcomingDropRouteByPath(path);
-  const drop = resolveFrontendDropByPath(path);
-  if (drop && (path === `/${drop.dropId}` || upcoming !== null)) {
-    return createRoute('drop', path, replacementHref, {
-      drop,
-      walletCluster: drop.solanaCluster,
-    });
-  }
-
-  if (upcoming) {
-    return createRoute('upcoming', path, replacementHref, {
-      upcoming,
-      walletCluster: upcoming.solanaCluster,
-    });
+  const product = storefrontProducts.get(path);
+  if (product) {
+    return {
+      ...routeState(path, replacementHref),
+      ...product,
+      walletCluster: product.drop?.solanaCluster ?? product.upcoming?.solanaCluster ?? NEUTRAL_WALLET_CLUSTER,
+      ...(product.ethereum?.page === '111k' ? ethereumReturnParams(search) : {}),
+    };
   }
 
   return createRoute('home', '/', `/${search}${hash}`);
@@ -208,8 +199,7 @@ export function walletVisibleShopRoute(
 ): ResolvedAppRoute {
   if (
     (isMainnetOnlyStaffWallet(connectedWallet) || isMainnetOnlyStaffWallet(staffWallet)) &&
-    (route.drop?.solanaCluster === 'devnet' || route.upcoming?.solanaCluster === 'devnet' ||
-      route.kind === 'ethereum-drop' || route.nfcLink?.kind === 'tarot' && route.nfcLink.request.testnet ||
+    (route.testnet || route.nfcLink?.kind === 'tarot' && route.nfcLink.request.testnet ||
       route.wipExperience === 'mi_note_cards_demo')
   ) return resolveAppRoute({ pathname: '/' });
   return route;

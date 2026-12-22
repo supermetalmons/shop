@@ -9,6 +9,8 @@ const ambiguous = 'Your wallet did not confirm whether it submitted this purchas
 export function submitDmxPurchase(request: DmxWalletRequest & {
   quantity: number;
   discount?: DmxDiscount;
+  signal?: AbortSignal;
+  onDispatch?: () => void;
   recheck?: (stage: 'prepare' | 'dispatch') => Promise<void>;
   onSubmitted?: (hash: string) => void;
 }): Promise<boolean> {
@@ -33,6 +35,7 @@ export function submitDmxPurchase(request: DmxWalletRequest & {
         });
       }, dmxPurchaseGas, () => {
         check();
+        request.onDispatch?.();
         dispatched = true;
       });
     } catch (error) {
@@ -53,5 +56,5 @@ export function submitDmxPurchase(request: DmxWalletRequest & {
     });
     onSubmitted?.(hash);
     return true;
-  });
+  }, { signal: request.signal });
 }

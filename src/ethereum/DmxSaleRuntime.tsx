@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ethereumAssetId } from '../../shared/ethereum/protocol';
+import { dmxProduct } from '../../shared/ethereum/dmxProducts';
 import { type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { ShopInventorySection } from '../shop/ui/ShopInventorySection';
 import type { InventoryItem } from '../types';
@@ -15,7 +16,7 @@ import { hasDmxIntent, subscribeDmxIntent } from './dmxPurchaseJournal';
 import { submitDmxPurchase } from './dmxSubmission';
 import { dmxRecoveryRequest, recoverDmxPurchase, type DmxRecoveryAction, type DmxRecoveryConfirmation, type DmxRecoveryOutcome } from './dmxPurchaseRecovery';
 import { DmxRecoveryForm } from './DmxRecoveryForm';
-import { ethereumWalletError } from './wallet';
+import { abortableEthereumOperation, ethereumWalletError } from './wallet';
 import { useDmxStripeCheckout } from './useDmxStripeCheckout';
 import { DmxStripeShipments } from './DmxStripeShipments';
 import { renderDmxVendingReveal } from './DmxVendingMachine';
@@ -29,6 +30,7 @@ import { useDmxRedemption } from './useDmxRedemption';
 import { DmxRedemptionShipments } from './DmxRedemptionShipments';
 import { dmxSaleControls, dmxSaleOffer, type DmxSaleIntent, type DmxSaleRuntimeProps } from './dmxSalePresentation';
 import { currentDmxGuestSubject } from '../lib/dmxGuestSession';
+import { watchPurchaseDeparture } from '../navigation';
 
 const saleChanged = 'This sale changed. Please try again.';
 const recoveryMessages: Record<DmxRecoveryOutcome, string> = {
@@ -171,9 +173,14 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
     const {config: sale, quantity} = quote;
     const {scope: walletScope, wallet: submittingWallet} = current.current;
     if (!walletScope || !sale) return false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const departure = watchPurchaseDeparture(() => controller.abort());
+    const refreshSale = () => abortableEthereumOperation(client.fetchQuery({...dmxSaleConfigQuery(chainId), retry: false}), signal);
     try {
       let checkReceipts: (() => void) | undefined;
       const checkQuote = () => {
+        signal.throwIfAborted();
         const latest = client.getQueryData<DmxSaleConfig | null>(configKey);
         if (current.current.wallet.provider !== submittingWallet.provider || current.current.wallet.address !== submittingWallet.address) {
           throw new Error('Your Ethereum wallet changed. Try again.');
@@ -186,13 +193,14 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
         checkReceipts?.();
       };
       checkQuote();
-      await client.fetchQuery({...dmxSaleConfigQuery(chainId), retry: false});
+      await refreshSale();
       checkQuote();
       return await submitDmxPurchase({ scope: walletScope, config: sale, quantity, wallet: () => current.current.wallet,
+        signal, onDispatch: departure.dispose,
         discount: quote.selection?.discount,
         recheck: async stage => {
-          if (stage === 'dispatch' && sale.v3 && !quote.selection?.discount) await client.fetchQuery({...dmxSaleConfigQuery(chainId), retry: false});
-          checkReceipts = await offers.recheck(quote.selection, refreshReceipts);
+          if (stage === 'dispatch' && sale.v3 && !quote.selection?.discount) await refreshSale();
+          checkReceipts = await offers.recheck(quote.selection, refreshReceipts, signal);
         },
         check: checkQuote,
         onSubmitted: hash => {
@@ -202,9 +210,10 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
         },
       });
     } catch (error) {
-      if (current.current.scope === walletScope) current.current.showToast(ethereumWalletError(error));
+      if (!signal.aborted && current.current.scope === walletScope) current.current.showToast(ethereumWalletError(error));
       return false;
     } finally {
+      departure.dispose();
       void client.invalidateQueries({ queryKey: dmxReceiptsKey(walletScope) });
     }
   }
@@ -268,12 +277,15 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
     submit: (quote, options) => options.submit(quote),
     connectionError: 'Couldn’t connect your Ethereum wallet.',
   });
+  useLayoutEffect(() => {
+    if (action.connecting) return watchPurchaseDeparture(action.cancel).dispose;
+  }, [action.connecting, action.cancel]);
   const walletMutationPending = action.pending || stripe.busy || stripe.resolvingReturn || recovering || redemption.busy;
   const error = action.error || wallet.error || (configError && !config ? saleLoadError : null)
     || (owned.isError && !owned.data ? 'Couldn’t load your cards.' : null);
   useEffect(() => { if (error) showToast(error); }, [error, showToast]);
   const cards = useMemo<InventoryItem[]>(() => config ? (owned.data ?? []).filter(tokenId => !redemption.hiddenIds.has(String(tokenId))).map(tokenId => ({
-    id: ethereumAssetId(config.chainId, config.collectionAddress, String(tokenId)), dropId: config.chainId === 1 ? 'divination_machina_x' : 'divination_machina_x_testnet', kind: 'dude',
+    id: ethereumAssetId(config.chainId, config.collectionAddress, String(tokenId)), dropId: dmxProduct(config.chainId).dropId, kind: 'dude',
     name: `Card #${tokenId}`, image: dmxFulfillmentCardImage(tokenId)!, dudeId: tokenId,
   })) : [], [config, owned.data, redemption.hiddenIds]);
   const [selection, setSelection] = useState<{ scope: string | null; ids: Set<string> }>({ scope: null, ids: new Set() });
@@ -370,7 +382,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
     onPresentation({
       config, configError, controls, selection: offers.selection, confirmPreviousMint: offers.confirmPreviousMint,
       actionPending: action.pending && !action.connecting,
-      recovering, stripeBusy: stripe.busy,
+      recovering, stripeBusy: stripe.busy, stopStripeRedirect: stripe.stopWaiting,
       walletMutationPending, vending: { reveal, onClose: closeReveal, renderReveal: renderDmxVendingReveal }, start,
     });
   });

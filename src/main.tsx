@@ -17,7 +17,7 @@ import { routeLoader } from './lib/routeLoading';
 import { ensureAnonymousSession } from './lib/anonymousSession';
 import { readStaffWalletSession } from './lib/staffWalletSession';
 import ShopLayout from './shop/ui/ShopLayout';
-import { dmxSaleChainForRoute, loadDmxSaleRoute, loadEthereum111kPage, loadTarotClaim } from './shop/productPages';
+import { ethereumProductLoaders, loadTarotClaim } from './shop/productPages';
 import './styles.css';
 
 const loadShopRoute = routeLoader(() => import('./ShopRoute'));
@@ -32,8 +32,7 @@ const WarehouseDevApp = import.meta.env?.DEV ? React.lazy(() => import('./ethere
 function RoutedApp() {
   const route = useAppRoute();
   const loadProduct = route.nfcLink?.kind === 'tarot' ? loadTarotClaim
-    : route.ethereumDropId === '111k_devnet' ? loadEthereum111kPage
-    : dmxSaleChainForRoute(route) !== null ? loadDmxSaleRoute : null;
+    : route.ethereum ? ethereumProductLoaders[route.ethereum.page] : null;
   React.useEffect(() => {
     void loadProduct?.().catch(() => {});
   }, [loadProduct]);

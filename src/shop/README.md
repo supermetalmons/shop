@@ -2,13 +2,25 @@
 
 `App.tsx` composes the shop and coordinates modal priority and shared wallet/owner resets.
 
+[`products.ts`](products.ts) builds the storefront from Solana deployments, announcement metadata and Ethereum products. Each product supplies the route, network visibility and catalog presentation. The Ethereum page selects its lazy loader and chain independently of the background Solana wallet. Keep the registry lightweight so the catalog can render before wallet startup. The HTML preload and pending panel both use `publicMintPreview`.
+
 `ShopLayout` owns the fixed header, catalog and scroll restoration. Production builds render the header and home catalog into the HTML template in `scripts/shared/storefrontStartup.ts`. React hydrates them in place. Each catalog click saves the scroll position on the new product history entry, including clicks before hydration.
 
 `RoutedShop` loads wallet and commerce code alongside guest validation. Public drops preload their image and show the mint panel in an inert wrapper. `ShopLayout` cancels touches that began on the preview before they can activate the live controls. Changing the product, selection, quantity or price during a pointer or Space press requires a fresh press.
 
 `NfcPage` keeps the artwork mounted while claim links load `TarotClaimRuntime` and validate the scan. Artwork-only links skip that download. When the active scan exists only in memory, a failed module download retries once in place and automatic reloads stay blocked.
 
-Stripe returns keep navigation unavailable until the matching checkout handler reads the URL. Run `npm run test:shop:history` to check startup, panel appearance, scroll restoration and checkout returns in Chromium.
+Stripe returns keep navigation unavailable until the matching checkout handler reads the URL. Cleaning up a cancellation URL preserves a fresh Mint or Checkout click made on that page while DMX loads. Navigating to a different return cancels the pending action even if cleanup produces the same product URL. Run `npm run test:shop:history` to check startup, panel appearance, scroll restoration and checkout returns in Chromium.
+
+`useStripeCheckoutLaunch` records the session before redirecting and blocks repeat submissions while navigation is pending. The purchase form resets when the drop changes. Navigating to a different product or query ends the attempt and releases the controls immediately. A session that arrives later is saved for order recovery without redirecting or changing a newer checkout.
+
+DMX discards queued Mint and Checkout clicks when the product or query changes or the browser starts leaving the document. Mint cancellation covers runtime loading, wallet connection, price checks and gas estimation. Once DMX sends the transaction request to the wallet, it keeps the purchase record and processes the wallet reply even after navigation. Solana logout and DMX checkout block each other from the time the buyer starts either action.
+
+Overlapping checkout requests in the same tab can finish in either order. The newest checkout waits for the other session requests to settle before navigating, so stopping navigation cannot cancel an earlier session request. Stopping the wait leaves those requests running. Both flows recheck the buyer before redirecting, and DMX also checks the quote.
+
+Stopping a redirect on the same page keeps the operation ID and original return URL for a retry by the same buyer with the same order. Editing the fragment leaves checkout pending. With the Navigation API, Back or Forward across a fragment unlocks checkout when it interrupts the redirect. Without that API, a fragment edit and a history traversal can look identical, so checkout stays locked. After ten seconds, “Stop waiting” lets the buyer interrupt the redirect manually, even if inventory sells out. The timer alone never starts a retry or unlocks checkout.
+
+The browser can stop unrelated downloads while canceling a redirect. Each interruption allows one retry of affected routes, showcase modules, reveal scenes and WIP viewers. Because browser Stop can go undetected, a failed module also gets one retry per active redirect if no interruption was reported. Further failures follow normal error recovery. Checkout tracks pending images from the start of the redirect so “Stop waiting” can also restore previews interrupted earlier by the browser.
 
 DMX keeps one order cache per network, buyer and session list. A successful return cancels older reads and starts a fresh lookup. Confirmed deliveries remain available while provisional cards wait for that lookup. Guest validation can finish after navigation, so marker updates notify the currently mounted page in the same tab.
 

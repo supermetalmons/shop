@@ -11,7 +11,7 @@ import { readEthereumSubmittedTransaction, ethereumSubmittedNonceConsumed } from
 import { watchRecovery } from './watchRecovery';
 import { ethereumInventoryQueryKey, readEthereumExpected, writeEthereumExpected, forgetEthereumRevealJob, isEthereumCrateUnpack, rememberEthereumRevealJob, type EthereumRevealJob } from './state';
 import type { EthereumWallet } from './useEthereum111k';
-import { ethereumAddress, ethereumChainId, ethereumOperation } from './wallet';
+import { abortableEthereumOperation, ethereumAddress, ethereumChainId, ethereumOperation } from './wallet';
 
 type ReconciliationContext = {
   client: QueryClient;
@@ -27,15 +27,6 @@ type ReconciliationContext = {
   setError: (message: string) => void;
   refresh: () => void;
 };
-
-export function abortableEthereumOperation<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const abort = () => { signal.removeEventListener('abort', abort); reject(signal.reason); };
-    signal.addEventListener('abort', abort, { once: true });
-    promise.then(value => { signal.removeEventListener('abort', abort); resolve(value); }, error => { signal.removeEventListener('abort', abort); reject(error); });
-    if (signal.aborted) abort();
-  });
-}
 
 export function createEthereumOperationReconciliation() {
   const initiated = new Set<string>();

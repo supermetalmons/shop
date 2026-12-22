@@ -38,7 +38,7 @@ import {
   PONCHO_DRIFELLA_RECEIPT_BASE_URL,
 } from '../src/config/dropMediaDefaults.ts';
 import {
-  CARD_NFT_2_PACK_IMAGE_SRCS,
+  CARD_NFT_2_PACK_IMAGES,
 } from '../src/lib/cardNft2Packs.ts';
 import {
   mintPanelPreviewAspectRatio,
@@ -135,10 +135,10 @@ test('shared drop labels preserve pluralization, actions, and mint selection ran
 
 test('card_nft_2 box inventory images resolve from token id', () => {
   assert.equal(
-    CARD_NFT_2_PACK_IMAGE_SRCS[0],
+    CARD_NFT_2_PACK_IMAGES[0].src,
     `${CARD_NFT_2_PACK_BASE_URL}/1/tight.webp?v=b60db42ea73570ce877f7f47ea037132`,
   );
-  assert.ok(CARD_NFT_2_PACK_IMAGE_SRCS.every((src) => /\/tight\.webp\?v=[a-f0-9]{32}$/.test(src)));
+  assert.ok(CARD_NFT_2_PACK_IMAGES.every(({ src }) => /\/tight\.webp\?v=[a-f0-9]{32}$/.test(src)));
   for (let mediaId = 1; mediaId <= CARD_NFT_2_PACK_INITIAL_COUNT; mediaId += 1) {
     assert.equal(
       normalizeBoxDisplayImage({ dropId: 'card_nft_2', boxId: mediaId }),

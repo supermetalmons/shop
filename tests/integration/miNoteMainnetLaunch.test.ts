@@ -102,7 +102,7 @@ for (const [label, wallet] of [
       ...drop,
       minting: false,
       discountMinting: false,
-      stripePaymentLoading: false,
+      stripePaymentBusy: false,
       successfulMintToken: 0,
       discountAvailable: false,
       discountMaxQuantity: 0,

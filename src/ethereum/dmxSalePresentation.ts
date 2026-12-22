@@ -24,6 +24,7 @@ export type DmxSalePageProps = {
   clearSolanaSelection?: () => void;
   onModalOpenChange?: (open: boolean) => void;
   onWalletBusyChange?: (busy: boolean) => void;
+  onStripeBusyChange?: (busy: boolean) => void;
   additionalShipments?: ReactNode;
 };
 
@@ -49,6 +50,7 @@ export type DmxSalePresentation = {
   actionPending: boolean;
   recovering: boolean;
   stripeBusy: boolean;
+  stopStripeRedirect?: () => void;
   walletMutationPending: boolean;
   vending: Pick<ComponentProps<typeof DmxVendingPreview>, 'reveal' | 'renderReveal' | 'onClose'>;
   start: (intent: DmxSaleIntent) => void;

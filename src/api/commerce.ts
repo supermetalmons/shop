@@ -156,6 +156,7 @@ export type StripeCheckoutOperationState = {
   authSubject: string | null;
   key: string;
   operationId: string;
+  request: CheckoutIntent;
 };
 
 export function stripeCheckoutOperationState(
@@ -170,7 +171,7 @@ export function stripeCheckoutOperationState(
     payload.dropId,
     payload.variantKey ?? null,
     payload.quantity ?? null,
-    payload.returnUrl ?? null,
+    payload.returnUrl?.split('#', 1)[0] ?? null,
     ...(args.expectedUnitAmountCents === undefined ? [] : [args.expectedUnitAmountCents]),
   ]);
   if (current?.key === key) {
@@ -179,7 +180,7 @@ export function stripeCheckoutOperationState(
       return { ...current, authSubject: normalizedAuthSubject };
     }
   }
-  return { authSubject: normalizedAuthSubject, key, operationId: createOperationId() };
+  return { authSubject: normalizedAuthSubject, key, operationId: createOperationId(), request: { ...args } };
 }
 
 export function stripeCheckoutOperationAfterFailure(
@@ -194,7 +195,14 @@ export function stripeCheckoutOperationWithCredential(
   current: StripeCheckoutOperationState,
   authSubject: string,
 ): StripeCheckoutOperationState {
-  return { ...current, authSubject: authSubject.trim() || null };
+  const subject = authSubject.trim();
+  if (!subject || (current.authSubject !== null && current.authSubject !== subject)) {
+    throw new ProfileApiError({
+      code: 'auth-subject-changed',
+      message: 'Your checkout session changed. Choose Checkout again.',
+    });
+  }
+  return { ...current, authSubject: subject };
 }
 
 export function parseStripeCheckoutSessionResponse(value: unknown): StripeCheckoutSessionResponse | null {

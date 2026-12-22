@@ -8,13 +8,14 @@ import { WalletContextProvider } from './wallet/WalletContext';
 import { navigate } from './navigation';
 import type { ShopRouteProps } from './shop/ui/ShopLayout';
 import { walletVisibleShopRoute, type ShopWipExperience } from './routes';
+import { routeLoader } from './lib/routeLoading';
 import { readStaffWalletSession, subscribeStaffWalletSession } from './lib/staffWalletSession';
 
-const PackWipApp = React.lazy(() => import('./WipApp'));
-const DogeDay2026WipApp = React.lazy(() => import('./dogeDay2026/DogeDay2026WipApp'));
-const ClearCardWipApp = React.lazy(() => import('./ClearCardWipApp'));
-const MiNoteCardsWipApp = React.lazy(() => import('./MiNoteCardsWipApp'));
-const MiNoteCardsDemoWipApp = React.lazy(() => import('./MiNoteCardsDemoWipApp'));
+const PackWipApp = React.lazy(routeLoader(() => import('./WipApp')));
+const DogeDay2026WipApp = React.lazy(routeLoader(() => import('./dogeDay2026/DogeDay2026WipApp')));
+const ClearCardWipApp = React.lazy(routeLoader(() => import('./ClearCardWipApp')));
+const MiNoteCardsWipApp = React.lazy(routeLoader(() => import('./MiNoteCardsWipApp')));
+const MiNoteCardsDemoWipApp = React.lazy(routeLoader(() => import('./MiNoteCardsDemoWipApp')));
 
 type WipRouteShellProps = {
   experience: ShopWipExperience;

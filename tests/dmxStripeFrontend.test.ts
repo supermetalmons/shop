@@ -43,6 +43,7 @@ const markerStorage: StripeCheckoutMarkerStorage = {
 
 afterEach(async () => {
   cleanup();
+  window.dispatchEvent(new dom.window.PageTransitionEvent('pageshow', {persisted: true}));
   for (const client of clients) client.clear();
   clients.clear();
   await clearStaffWalletSession();
@@ -1591,6 +1592,37 @@ for (const pending of ['guest credentials', 'session response'] as const) {
   });
 }
 
+for (const chainId of [11155111, 1] as const) {
+  test(`DMX ${chainId} cancels a waiting redirect if the sale pauses while an earlier checkout settles`, async t => {
+    const f = chainId === 1 ? mainnetFixture() : fixture();
+    const first = Promise.withResolvers<void>();
+    t.after(() => first.resolve());
+    f.state.checkoutWait = first.promise;
+    const earlier = f.mount(chainId);
+    await earlier.view.findByText(mintAvailabilityText('499 left'));
+    fireEvent.click(earlier.view.getByRole('button', { name: /Checkout/ }));
+    await waitFor(() => assert.ok(f.requests.some(request => request.path === '/api/checkout/session')));
+    earlier.view.unmount();
+
+    f.state.checkoutWait = null;
+    const { view, client } = f.mount(chainId);
+    await view.findByText(mintAvailabilityText('499 left'));
+    fireEvent.click(view.getByRole('button', { name: /Checkout/ }));
+    await waitFor(() => assert.equal(loadStripeCheckoutMarkers(markerStorage).length, 1));
+    assert.deepEqual(redirects, []);
+
+    const sale = chainId === 1 ? f.state.mainnetConfig : f.state.config;
+    sale.saleOpen = false;
+    await act(async () => { await client.refetchQueries({ queryKey: ['dmx-sale', 'config', chainId] }); });
+    await view.findByText('Minting is paused');
+    f.state.checkout = { ...f.state.checkout, id: f.state.checkout.id + '_earlier', url: f.state.checkout.url + '_earlier' };
+    await act(async () => first.resolve());
+    await waitFor(() => assert.equal(loadStripeCheckoutMarkers(markerStorage).length, 2));
+    assert.deepEqual(redirects, []);
+    assert.ok(f.toasts.includes('Card checkout is unavailable.'));
+  });
+}
+
 test('a mainnet pause before redirect preserves the created checkout on retry', async () => {
   const f = mainnetFixture();
   const gate = Promise.withResolvers<void>();
@@ -1695,6 +1727,24 @@ test('mainnet cancellation does not hide a Sepolia attempt with the same operati
   assert.equal(loadStripeCheckoutMarkers(markerStorage).find(marker => marker.sessionId === SESSION)?.cancelledAt, undefined);
 });
 
+test('a fragment change during DMX checkout keeps the pending session and redirects once', async () => {
+  const f = fixture();
+  const response = Promise.withResolvers<void>();
+  f.state.checkoutWait = response.promise;
+  const {view} = f.mount();
+  const button = await view.findByRole('button', {name: /Checkout.*\$1\.25/});
+  fireEvent.click(button);
+  await waitFor(() => assert.equal(f.requests.filter(request => request.path === '/api/checkout/session').length, 1));
+  act(() => {
+    window.history.pushState(null, '', '#inventory');
+    window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+  });
+  const busy = button.hasAttribute('disabled');
+  await act(async () => response.resolve());
+  assert.equal(busy, true);
+  await waitFor(() => assert.deepEqual(redirects, [CHECKOUT_URL]));
+});
+
 test('leaving mainnet while checkout is pending saves its result without a late live-payment redirect', async () => {
   const f = mainnetFixture();
   let release!: () => void;
@@ -1710,6 +1760,52 @@ test('leaving mainnet while checkout is pending saves its result without a late 
 });
 
 let checkoutRecoveryTime = 1_800_000_000_000;
+for (const chainId of [1, 11155111] as const) {
+  test(`DMX ${chainId} blocks a second checkout and automatic reload during slow Stripe navigation`, async t => {
+    const f = chainId === 1 ? mainnetFixture() : fixture();
+    const {view} = f.mount(chainId);
+    const button = await view.findByRole('button', {name: chainId === 1 ? /Checkout.*\$199/ : /Checkout.*\$1\.25/});
+    fireEvent.click(button);
+    await waitFor(() => assert.deepEqual(redirects, [f.state.checkout.url]));
+    act(() => window.dispatchEvent(new dom.window.PageTransitionEvent('pageshow', {persisted: false})));
+    assert.ok(button.hasAttribute('disabled'));
+    await act(async () => { fireEvent.click(button); });
+    assert.equal(f.requests.filter(request => request.path === '/api/checkout/session').length, 1);
+    t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: checkoutRecoveryTime += 120_000});
+    let reloads = 0;
+    const cancelRecovery = scheduleRouteReload(() => { reloads++; });
+    try {
+      t.mock.timers.tick(30_000);
+      assert.equal(reloads, 0);
+      act(() => window.dispatchEvent(chainId === 1
+        ? new dom.window.PageTransitionEvent('pageshow', {persisted: true})
+        : new dom.window.Event('popstate')));
+      assert.equal(button.hasAttribute('disabled'), false);
+      t.mock.timers.tick(1_000);
+      assert.equal(reloads, 1);
+    } finally {
+      cancelRecovery();
+    }
+  });
+}
+
+test('DMX retries a failed Stripe navigation with the original checkout operation', async () => {
+  const f = mainnetFixture();
+  const redirect = mock.method(window.location, 'assign', () => { throw new Error('Navigation blocked'); });
+  const {view} = f.mount(1);
+  const button = await view.findByRole('button', {name: /Checkout.*\$199/});
+  fireEvent.click(button);
+  await waitFor(() => assert.deepEqual(f.toasts, ['Navigation blocked']));
+  assert.equal(loadStripeCheckoutMarkers(markerStorage).length, 1);
+  assert.equal(button.hasAttribute('disabled'), false);
+  redirect.mock.restore();
+  fireEvent.click(button);
+  await waitFor(() => assert.deepEqual(redirects, [f.state.checkout.url]));
+  const calls = f.requests.filter(request => request.path === '/api/checkout/session');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].headers.get(STRIPE_CHECKOUT_OPERATION_HEADER), calls[0].headers.get(STRIPE_CHECKOUT_OPERATION_HEADER));
+});
+
 for (const outcome of ['saved', 'invalid'] as const) {
   test(`root recovery waits for an unmounted DMX checkout result to be ${outcome}`, async t => {
     const f = mainnetFixture();

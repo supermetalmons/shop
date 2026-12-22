@@ -111,6 +111,37 @@ for (const mode of ['regular', 'discount', 'stripe'] as const) {
   });
 }
 
+test('canceling a controlled checkout unlocks the form before the abandoned request settles', async () => {
+  const first = deferred();
+  const second = deferred();
+  let calls = 0;
+  const base = options({
+    onStripePaymentClick: () => ++calls === 1 ? first.promise : second.promise,
+    onMint: () => assert.fail('Mint must stay blocked while submitting'),
+    onError: () => assert.fail('An abandoned request must not report errors'),
+  });
+  const { result, rerender } = renderHook(useMintPanelForm, { initialProps: { ...base, stripePaymentBusy: false } });
+  const submit = () => {
+    act(() => {
+      void result.current.handleStripePaymentClick();
+      void result.current.handleStripePaymentClick();
+      void result.current.handleMint();
+    });
+    rerender({ ...base, stripePaymentBusy: true });
+  };
+  submit();
+  assert.equal(calls, 1);
+  rerender({ ...base, stripePaymentBusy: false });
+  assert.equal(result.current.controlsBusy, false);
+  submit();
+  assert.equal(calls, 2);
+  await act(async () => first.reject(new Error('Abandoned')));
+  assert.equal(result.current.controlsBusy, true);
+  await act(async () => second.resolve());
+  rerender({ ...base, stripePaymentBusy: false });
+  assert.equal(result.current.controlsBusy, false);
+});
+
 test('external busy states guard both handlers even when invoked directly', async () => {
   const onSubmit = () => assert.fail('Busy forms must not submit');
   const base = options({ onMint: onSubmit, onDiscountMint: onSubmit, onStripePaymentClick: onSubmit });

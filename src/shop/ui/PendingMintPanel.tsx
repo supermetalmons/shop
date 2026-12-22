@@ -1,18 +1,19 @@
 import { ShopHeaderSpacer } from '../../components/ShopHeader';
 import { DmxMintPanel } from '../../ethereum/DmxSalePage';
-import type { ResolvedAppRoute } from '../../routes';
-import { dmxSaleChainForRoute } from '../productPages';
-import { purchaseDisplay } from '../purchase/media';
+import type { StorefrontProduct } from '../products';
+import { publicMintPreview } from '../purchase/media';
 import { ShopPurchaseSection } from './ShopPurchaseSection';
 
-export default function PendingMintPanel({ route, title }: { route: ResolvedAppRoute; title: string }) {
+export default function PendingMintPanel({ product }: { product: StorefrontProduct }) {
+  const preview = publicMintPreview(product);
+  if (!preview) return null;
   return <>
-    <span role="status" className="shop-loading-label">Loading {title}…</span>
+    <span role="status" className="shop-loading-label">Loading {product.title}…</span>
     <div className="drop-page-frame drop-page-frame--active" inert aria-hidden="true">
       <ShopHeaderSpacer showXLink />
-      {dmxSaleChainForRoute(route) === 1
+      {preview.kind === 'dmx'
         ? <DmxMintPanel />
-        : <ShopPurchaseSection pending {...purchaseDisplay(route.drop, route.upcoming, [])} />}
+        : <ShopPurchaseSection pending {...preview.display} />}
     </div>
   </>;
 }

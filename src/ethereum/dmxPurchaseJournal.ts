@@ -5,8 +5,7 @@ import { dmxControllerScope, dmxOwnsPayment, dmxPurchases, dmxSavedUnitPrice, pe
   type DmxPurchase, type DmxPurchaseQuote, type DmxPaymentIdentity } from './dmxSale';
 import { readEthereumStorage, runEthereumOperation, subscribeEthereumStorage, withDmxJournalLock, writeEthereumStorage } from './state';
 import { unpadLegacyDmxNonceFloor, validDmxSubmissionAnchor, validHash, type DmxSubmissionAnchor } from './dmxSubmissionAnchor';
-import { abortableEthereumOperation } from './operationReconciliation';
-import { ethereumOperation, type EthereumWalletSnapshot } from './wallet';
+import { abortableEthereumOperation, ethereumOperation, type EthereumWalletSnapshot } from './wallet';
 
 export type WalletIntent = DmxSubmissionAnchor & DmxPurchaseQuote & {
   id: string; submittedAt: number; nonceFloor: string;
@@ -80,10 +79,7 @@ export function withDmxWallet<T>({scope, config, wallet, check}: DmxWalletReques
   options: { signal?: AbortSignal; allowSwitch?: boolean } = {}): Promise<T> {
   return runEthereumOperation(scope, 'DMX purchase', async () => {
     check();
-    const operation = ethereumOperation(() => {
-      options.signal?.throwIfAborted();
-      return wallet();
-    }, resolveTarotConfig({testnet: config.chainId === 11155111}));
+    const operation = ethereumOperation(wallet, resolveTarotConfig({testnet: config.chainId === 11155111}), options.signal);
     const cancellation = options.signal && abortScope([operation.signal, options.signal]);
     const signal = cancellation?.signal ?? operation.signal;
     try {

@@ -1,3 +1,4 @@
+import type { StorefrontProduct } from '../products';
 import type { UpcomingDropRouteConfig } from '../../lib/dropConfig';
 import { mintPanelPreviewAspectRatio, mintPanelPreviewImage } from '../../lib/dropContent';
 import { dropAssetLabel } from '../../../shared/dropLabels';
@@ -98,4 +99,15 @@ export function purchaseDisplay(
     packStatusDropId: showPackStatus ? routeDrop.dropId : null, packStatusDisplayLabels,
     routeStripePaymentUnitAmountCents, routeStripePaymentVisible,
   };
+}
+
+export function publicMintPreview(product: StorefrontProduct) {
+  if (product.testnet) return null;
+  if (product.ethereum) {
+    if (product.ethereum.page !== 'dmx') return null;
+    return { kind: 'dmx' as const, image: product.ethereum.previewImageUrl };
+  }
+  const display = purchaseDisplay(product.drop, product.upcoming, []);
+  const media = product.drop ? display.mintPreviewMedia : display.upcomingMintPreviewMedia;
+  return { kind: 'shop' as const, image: media.imageSrc, display };
 }

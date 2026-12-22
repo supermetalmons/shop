@@ -18,7 +18,6 @@ import {
   listUpcomingDropRoutes,
   resolveFrontendDropByPath,
   resolveUpcomingDropRouteByPath,
-  resolveUpcomingRouteDrop,
 } from '../../src/lib/dropConfig.ts';
 import { resolveAppRoute, WIP_ROUTES } from '../../src/routes.ts';
 
@@ -47,7 +46,6 @@ const UPCOMING_ROUTES = [
     path: '/clear_cards',
     dropFamily: 'clear_cards',
     solanaCluster: 'mainnet-beta',
-    label: 'Clear Cards',
     title: 'Clear Cards',
     previewImageUrl: 'https://cdn.lil.org/nft/clear_cards/pack_clean.webp',
     previewAspectRatio: 1362 / 1400,
@@ -57,7 +55,6 @@ const UPCOMING_ROUTES = [
     path: '/tbd',
     dropFamily: 'tbd',
     solanaCluster: 'mainnet-beta',
-    label: 'TBD',
     title: 'TBD',
     previewImageUrl: 'https://wip.lil.org/tbd_3.webp',
     previewAspectRatio: 1122 / 1266,
@@ -68,7 +65,6 @@ const UPCOMING_ROUTES = [
     path: '/card_nft_binder',
     dropFamily: 'card_nft_binder',
     solanaCluster: 'mainnet-beta',
-    label: 'Card NFT Binder',
     title: 'Card NFT Binder',
     previewImageUrl: 'https://cdn.lil.org/nft/card_nft_binder/clean.webp',
     previewAspectRatio: 1034 / 1400,
@@ -78,7 +74,6 @@ const UPCOMING_ROUTES = [
     path: '/drifella_shirt',
     dropFamily: 'drifella_shirt',
     solanaCluster: 'mainnet-beta',
-    label: 'Drifella Shirt',
     title: 'Drifella Shirt',
     previewImageUrl: 'https://cdn.lil.org/nft/drifella_shirt/images/clean.webp',
     previewAspectRatio: 1585 / 1242,
@@ -88,7 +83,6 @@ const UPCOMING_ROUTES = [
     path: '/mi_note_cards',
     dropFamily: 'mi_note_cards',
     solanaCluster: 'mainnet-beta',
-    label: 'Mi Note Cards',
     title: 'Mi Note Cards',
     previewImageUrl: 'https://cdn.lil.org/nft/mi_note_cards/packs/clean/1.webp',
     previewAspectRatio: 1050 / 1400,
@@ -98,7 +92,6 @@ const UPCOMING_ROUTES = [
     path: '/mi_note_cards_devnet',
     dropFamily: 'mi_note_cards',
     solanaCluster: 'devnet',
-    label: 'Mi Note Cards',
     title: 'Mi Note Cards',
     previewImageUrl: 'https://cdn.lil.org/nft/mi_note_cards/packs/clean/1.webp',
     previewAspectRatio: 1050 / 1400,
@@ -108,7 +101,6 @@ const UPCOMING_ROUTES = [
     path: '/doge_day_2026',
     dropFamily: 'doge_day_2026',
     solanaCluster: 'mainnet-beta',
-    label: 'Doge Day 2026',
     title: 'Doge Day 2026',
     previewImageUrl: '/drops/doge_day_2026/cover.jpg',
     previewAspectRatio: 914 / 1280,
@@ -117,8 +109,6 @@ const UPCOMING_ROUTES = [
   {
     path: '/111k',
     dropFamily: '111k',
-    solanaCluster: 'mainnet-beta',
-    label: '111k',
     title: '111k',
     previewImageUrl: 'https://cdn.lil.org/nft/111k/placeholder.png',
     previewAspectRatio: 932 / 1006,
@@ -145,7 +135,7 @@ test('111k announcement and relic payment routes stay separate from the Ethereum
     assert.equal(upcoming.upcoming?.dropFamily, '111k');
     assert.equal(upcoming.walletCluster, 'mainnet-beta');
     assert.equal(upcoming.drop, null);
-    assert.equal(upcoming.ethereumDropId, undefined);
+    assert.equal(upcoming.ethereum, undefined);
     assert.equal(upcoming.replacementHref, null);
 
     for (const path of ['/111k/relics', '/111k/relics_devnet']) {
@@ -155,7 +145,7 @@ test('111k announcement and relic payment routes stay separate from the Ethereum
       assert.equal(relics.shopPath, path);
       assert.equal(relics.upcoming, null);
       assert.equal(relics.drop, null);
-      assert.equal(relics.ethereumDropId, undefined);
+      assert.equal(relics.ethereum, undefined);
       assert.equal(relics.replacementHref, null);
       assert.equal(resolveUpcomingDropRouteByPath(`${path}${suffix}`), null);
     }
@@ -163,7 +153,7 @@ test('111k announcement and relic payment routes stay separate from the Ethereum
 
     const devnet = resolveAppRoute({ pathname: `/111k_devnet${suffix}` });
     assert.equal(devnet.kind, 'ethereum-drop');
-    assert.equal(devnet.ethereumDropId, '111k_devnet');
+    assert.equal(devnet.ethereum?.dropId, '111k_devnet');
   }
 });
 
@@ -440,7 +430,7 @@ test('upcoming routes resolve with trailing slashes and reflect deployment state
     const route = resolveUpcomingDropRouteByPath(`${expected.path}/`);
 
     assert.deepEqual(route, expected);
-    assert.equal(resolveUpcomingRouteDrop(route, []), null);
+    assert.equal(resolveFrontendDropByPath(expected.path, { drops: [] }), null);
   }
 
   assert.equal(
@@ -450,11 +440,11 @@ test('upcoming routes resolve with trailing slashes and reflect deployment state
   assert.equal(FRONTEND_DROPS.drifella_shirt?.dropId, 'drifella_shirt');
   assert.equal(API_DROPS.drifella_shirt?.dropId, 'drifella_shirt');
   assert.equal(
-    resolveUpcomingRouteDrop(resolveUpcomingDropRouteByPath('/card_nft_binder/'))?.dropId,
+    resolveFrontendDropByPath('/card_nft_binder/')?.dropId,
     FRONTEND_DROPS.card_nft_binder?.dropId,
   );
   assert.equal(
-    resolveUpcomingRouteDrop(resolveUpcomingDropRouteByPath('/drifella_shirt/'))?.dropId,
+    resolveFrontendDropByPath('/drifella_shirt/')?.dropId,
     'drifella_shirt',
   );
 });

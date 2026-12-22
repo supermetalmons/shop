@@ -24,7 +24,7 @@ import { consumeStripeCheckoutReturnFromUrl } from '../src/lib/stripeCheckoutRet
 import { mintAvailabilityText, setupFrontendDom } from './helpers/frontendDom.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
 
-const { dom } = setupFrontendDom();
+const { dom, captureNavigation } = setupFrontendDom();
 function blockLocalStorage(): never { throw new DOMException('Storage unavailable', 'SecurityError'); }
 const startupStorage = mock.getter(window, 'localStorage', blockLocalStorage);
 Object.defineProperty(globalThis, 'Event', { configurable: true, value: dom.window.Event });
@@ -386,9 +386,12 @@ function saleFixture(t: TestContext) {
     const path = new URL(String(input), window.location.origin).pathname;
     state.paths.push(path);
     if (path === dmxSalePaths(1).config) return state.mainnet();
-    if (path === '/api/auth/dmx/session') return Response.json({subject: 'anon:123e4567-e89b-42d3-a456-426614174000',
+    if (path === '/api/auth/dmx/session' || path === '/api/auth/anonymous/session') return Response.json({subject: 'anon:123e4567-e89b-42d3-a456-426614174000',
       refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000});
+    if (path === '/api/preorders/status') return Response.json({order: null, recoveries: [], nextRecoveryCursor: null});
     if (path === '/api/checkout/dmx/history') return Response.json({orders: [], nextCursor: null});
+    if (path === '/api/checkout/session') return Response.json({id: 'cs_live_dmx', url: 'https://checkout.stripe.com/c/pay/cs_live_dmx', livemode: true});
+    if (path === '/api/checkout/dmx/orders') return Response.json({orders: []});
     if (path === dmxSalePaths(11155111).config) return Response.json(sepoliaSale);
     if (path === dmxSalePaths(1).inventory) return Response.json({items: [{tokenId: 17}], nextCursor: null, observedBlock: 30,
       observedBlockHash: '0x' + '4'.repeat(64)});
@@ -718,6 +721,40 @@ test('closed mainnet V2 keeps purchases unavailable with USD 200 Stripe config a
   assert.equal(new URL(window.location.href).searchParams.get('stripe_checkout'), null);
 });
 
+
+test('DMX checkout and Solana logout cannot interrupt each other', async t => {
+  installBrowserLocks(t);
+  mock.method(Connection.prototype, 'getAccountInfo', async () => null);
+  const logout = Promise.withResolvers<void>();
+  const signOut = mock.fn(() => logout.promise);
+  activeAuth = { ...auth, authenticated: true, sessionWallet: '11111111111111111111111111111111', error: null, signOut };
+  const redirects: string[] = [];
+  captureNavigation(redirects);
+  t.after(() => { Object.defineProperty(globalThis, 'window', { configurable: true, value: dom.window }); });
+  window.history.replaceState(null, '', '/divination_machina_x');
+  const { page, state } = saleFixture(t);
+  state.mainnet = async () => Response.json({ ...mainnetSale, stripeCheckout: { enabled: true, unitAmountCents: 19900 } });
+  function RoutedApp() { return page(useAppRoute()); }
+  const view = render(createElement(RoutedApp));
+  await view.findByText(mintAvailabilityText('499 left'));
+  fireEvent.click(view.getByRole('button', { name: /Checkout/ }));
+  await waitFor(() => assert.equal(redirects.length, 1));
+  const disconnect = () => {
+    fireEvent.click(view.getByRole('button', { name: 'Wallet' }));
+    return view.getByRole('button', { name: 'Disconnect Solana' });
+  };
+  const blocked = disconnect();
+  assert.ok(blocked.hasAttribute('disabled'));
+  fireEvent.click(blocked);
+  assert.equal(signOut.mock.callCount(), 0);
+  fireEvent.click(view.getByRole('link', { name: 'Go to mons.shop home' }));
+  fireEvent.click(disconnect());
+  assert.equal(signOut.mock.callCount(), 1);
+  fireEvent.click(view.getByRole('link', { name: 'Divination Machina X' }));
+  assert.ok(view.getByRole('button', { name: /Checkout/ }).hasAttribute('disabled'));
+  await act(async () => logout.resolve());
+  assert.equal(view.getByRole('button', { name: /Checkout/ }).hasAttribute('disabled'), false);
+});
 
 test('the header connects an Ethereum-only holder during an open DMX sale without signing into Solana or buying', async t => {
   const requests = installBuyerWallet(t);

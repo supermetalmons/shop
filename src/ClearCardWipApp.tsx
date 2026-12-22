@@ -8,6 +8,7 @@ import {
   type ChangeEvent,
 } from 'react';
 import { navigate } from './navigation';
+import { routeLoader } from './lib/routeLoading';
 import { soundPlayer } from './lib/SoundPlayer';
 import {
   CLEAR_CARD_MODEL_COUNT,
@@ -31,8 +32,8 @@ import { isKeyboardShortcutTarget } from './lib/focusTrap';
 import { useDarkColorScheme } from './hooks/useDarkColorScheme';
 import './clearCardWip.css';
 
-const ClearCardThreeViewer = lazy(() => import('./ClearCardThreeViewer'));
-const ClearCardLightingPanel = import.meta.env?.DEV ? lazy(() => import('./components/ClearCardLightingPanel')) : null;
+const ClearCardThreeViewer = lazy(routeLoader(() => import('./ClearCardThreeViewer')));
+const ClearCardLightingPanel = import.meta.env?.DEV ? lazy(routeLoader(() => import('./components/ClearCardLightingPanel'))) : null;
 
 const HIT_SOUND_VOLUME = 0.42;
 const BREAK_SOUND_VOLUME = 0.42;

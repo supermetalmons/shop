@@ -41,7 +41,17 @@ export function ethereumWalletError(error: unknown): string {
   return typeof code === 'number' && Number.isSafeInteger(code) ? `Your Ethereum wallet returned error ${code}.` : 'The Ethereum request failed. Please try again.';
 }
 
-export function ethereumOperation(getWallet: () => EthereumWalletSnapshot, network: EthereumNetwork) {
+export function abortableEthereumOperation<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => { signal.removeEventListener('abort', abort); reject(signal.reason); };
+    signal.addEventListener('abort', abort, { once: true });
+    promise.then(value => { signal.removeEventListener('abort', abort); resolve(value); }, error => { signal.removeEventListener('abort', abort); reject(error); });
+    if (signal.aborted) abort();
+  });
+}
+
+export function ethereumOperation(getWallet: () => EthereumWalletSnapshot, network: EthereumNetwork, preparationSignal?: AbortSignal) {
+  preparationSignal?.throwIfAborted();
   const initial = getWallet();
   const provider = initial.provider;
   const address = ethereumAddress(initial.address);
@@ -66,6 +76,7 @@ export function ethereumOperation(getWallet: () => EthereumWalletSnapshot, netwo
   provider.on?.('chainChanged', chainChanged);
   provider.on?.('disconnect', cancel);
   const assertCurrent = () => {
+    preparationSignal?.throwIfAborted();
     abortController.signal.throwIfAborted();
     const current = getWallet();
     if (current.provider !== provider || ethereumAddress(current.address) !== address) {
@@ -73,25 +84,30 @@ export function ethereumOperation(getWallet: () => EthereumWalletSnapshot, netwo
       abortController.signal.throwIfAborted();
     }
   };
+  const prepare = (args: Parameters<EIP1193Provider['request']>[0]) => {
+    preparationSignal?.throwIfAborted();
+    const reply = provider.request(args);
+    return preparationSignal ? abortableEthereumOperation(reply, preparationSignal) : reply;
+  };
   const verifyAccount = async () => {
     assertCurrent();
-    const accounts = await provider.request({ method: 'eth_accounts' });
+    const accounts = await prepare({ method: 'eth_accounts' });
     assertCurrent();
     if (!Array.isArray(accounts) || ethereumAddress(accounts[0]) !== address) throw new Error('Your Ethereum account changed. Connect it again.');
   };
   const ensureNetwork = async (allowSwitch = true) => {
     await verifyAccount();
-    const chain = await provider.request({ method: 'eth_chainId' });
+    const chain = await prepare({ method: 'eth_chainId' });
     assertCurrent();
     if (ethereumChainId(chain) !== network.chainId) {
       if (!allowSwitch) throw new Error('Your wallet network changed. Review the request again.');
       try {
-        await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: `0x${network.chainId.toString(16)}` }] });
+        await prepare({ method: 'wallet_switchEthereumChain', params: [{ chainId: `0x${network.chainId.toString(16)}` }] });
       } catch (error) {
         const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
         if (code !== 4902) throw error;
         assertCurrent();
-        await provider.request({ method: 'wallet_addEthereumChain', params: [{
+        await prepare({ method: 'wallet_addEthereumChain', params: [{
           chainId: `0x${network.chainId.toString(16)}`,
           chainName: network.chainName,
           nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
@@ -99,11 +115,11 @@ export function ethereumOperation(getWallet: () => EthereumWalletSnapshot, netwo
           ...(network.explorerUrl ? { blockExplorerUrls: [network.explorerUrl] } : {}),
         }] });
         assertCurrent();
-        await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: `0x${network.chainId.toString(16)}` }] });
+        await prepare({ method: 'wallet_switchEthereumChain', params: [{ chainId: `0x${network.chainId.toString(16)}` }] });
       }
     }
     await verifyAccount();
-    if (ethereumChainId(await provider.request({ method: 'eth_chainId' })) !== network.chainId) {
+    if (ethereumChainId(await prepare({ method: 'eth_chainId' })) !== network.chainId) {
       throw new Error(`Switch your wallet to ${network.chainName}.`);
     }
     assertCurrent();
@@ -120,7 +136,7 @@ export function ethereumOperation(getWallet: () => EthereumWalletSnapshot, netwo
         chainId: `0x${network.chainId.toString(16)}` };
       let gas: string | undefined;
       if (gasLimit) {
-        const estimate = await provider.request({ method: 'eth_estimateGas', params: [params] });
+        const estimate = await prepare({ method: 'eth_estimateGas', params: [params] });
         if (typeof estimate !== 'string' || !/^0x[0-9a-f]+$/i.test(estimate) || BigInt(estimate) <= 0n) {
           throw new Error('Your wallet could not estimate gas. Please try again.');
         }
