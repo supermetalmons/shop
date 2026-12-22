@@ -70,8 +70,9 @@ export async function recoverConnectionSendError(
   targetConnection: Connection,
   err: unknown,
   options?: SendViaConnectionOptions,
+  source: 'wallet-send' | 'broadcast' = 'broadcast',
 ): Promise<string | null> {
-  const failure = classifySignedTransactionSendError(tx, err);
+  const failure = classifySignedTransactionSendError(tx, err, source);
   const submission = unresolvedSubmission(failure);
   if (!submission?.alreadyProcessed) throw failure;
   if (submission.signature) {

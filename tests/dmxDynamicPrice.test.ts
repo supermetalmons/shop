@@ -14,9 +14,9 @@ import { installBrowserLocks } from './helpers/browserLocks.ts';
 import { mintAvailabilityText, setupFrontendDom } from './helpers/frontendDom.ts';
 
 const {dom} = setupFrontendDom();
-const {act, cleanup, fireEvent, render, waitFor} = await import('@testing-library/react');
+const {act, cleanup, fireEvent, render, waitFor, within} = await import('@testing-library/react');
 const {QueryClient, QueryClientProvider} = await import('@tanstack/react-query');
-const {default: DmxSalePage} = await import('./helpers/dmxSalePage.tsx');
+const {SalePageWithFeedback, visibleToast, watchToastTimer} = await import('./helpers/dmxSalePage.tsx');
 afterEach(() => {cleanup(); window.localStorage.clear();});
 after(() => dom.window.close());
 
@@ -49,7 +49,7 @@ function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleCha
   v3?: { quote: () => unknown; paused?: boolean; tx?: unknown; receipt?: unknown; missingBlock?: string; inventory?: (expected: number[]) => number[] }) {
   installBrowserLocks(t);
   const state = {walletChain: '0xaa36a7', switches: [] as string[], priceWei: initialPrice, storefrontVisible: true, configReads: 0, estimates: 0, sent: [] as Array<{to: string; value: string; data: string; chainId: string}>,
-    estimate: async () => '0x18000', send: async () => '0x' + '5'.repeat(64)};
+    estimate: async () => '0x18000', send: async () => '0x' + '5'.repeat(64), receipt: null as unknown, blockHash: '0x' + '4'.repeat(64)};
   t.mock.method(globalThis, 'fetch', async (input: string) => {
     const url = new URL(input);
     if (v3 && url.pathname === DMX_DISCOUNT_PATH) {
@@ -80,13 +80,13 @@ function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleCha
           state.switches.push(state.walletChain); return null;
         case 'eth_getBlockByNumber':
           if (v3?.missingBlock && Array.isArray(params) && params[0] === v3.missingBlock) return null;
-          return {number: '0x1e', hash: '0x' + '4'.repeat(64)};
+          return {number: '0x1e', hash: state.blockHash};
         case 'eth_getTransactionCount': return '0x1';
         case 'eth_estimateGas': state.estimates++; return state.estimate();
         case 'eth_sendTransaction':
           assert.ok(Array.isArray(params)); state.sent.push(params[0] as {to: string; value: string; data: string; chainId: string}); return state.send();
         case 'eth_getTransactionByHash': return typeof v3?.tx === 'function' && Array.isArray(params) ? v3.tx(params[0]) : v3?.tx ?? null;
-        case 'eth_getTransactionReceipt': return typeof v3?.receipt === 'function' && Array.isArray(params) ? v3.receipt(params[0]) : v3?.receipt ?? null;
+        case 'eth_getTransactionReceipt': return typeof v3?.receipt === 'function' && Array.isArray(params) ? v3.receipt(params[0]) : v3?.receipt ?? state.receipt;
         default: throw new Error('Unexpected wallet request ' + method);
       }
     }}};
@@ -94,8 +94,9 @@ function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleCha
     canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false, inventoryEmptyStateVisibility: 'visible' as const};
   const client = new QueryClient({defaultOptions: {queries: {retry: false, gcTime: Infinity}}});
   const notices: string[] = [];
-  const page = (chainId: DmxSaleChainId) => createElement(QueryClientProvider, {client}, createElement(DmxSalePage,
-    {chainId, header: null, wallet, inventory, suspended: false, blocked: false, showToast: message => notices.push(message)}));
+  const page = (chainId: DmxSaleChainId, account?: EthereumWallet) => createElement(QueryClientProvider, {client}, createElement(SalePageWithFeedback,
+    {chainId, header: null, wallet: account ?? wallet, inventory, suspended: false, blocked: false,
+      showToast: account ? undefined : message => notices.push(message)}));
   const view = render(page(chainId));
   t.after(() => {view.unmount(); client.clear();});
   const mint = () => {
@@ -103,7 +104,8 @@ function mountCheckout(t: TestContext, initialPrice: string, chainId: DmxSaleCha
     assert.ok(button); return button;
   };
   const price = async (amount: string) => waitFor(() => assert.ok(mint().textContent?.includes(amount + ' ETH'), mint().textContent));
-  return {state, client, view, mint, price, notices, changeChain: (chain: DmxSaleChainId) => view.rerender(page(chain))};
+  const setWallet = (changes: Partial<EthereumWallet> = {}) => view.rerender(page(chainId, {...wallet, ...changes}));
+  return {state, client, view, mint, price, notices, setWallet, changeChain: (chain: DmxSaleChainId) => view.rerender(page(chain))};
 }
 
 test('the purchase button displays every wei for both one card and a batch', async t => {
@@ -199,6 +201,123 @@ test('a mainnet wallet receives the vending reveal for its exact submitted purch
   assert.equal(view.queryByRole('dialog', {name: 'Divination Machina X vending machine'}), null);
 });
 
+async function openPendingMint(t: TestContext) {
+  t.mock.method(document, 'hasFocus', () => true);
+  const {state, view, mint, price, notices, client} = mountCheckout(t, config.priceWei);
+  await price('0.001');
+  fireEvent.click(mint());
+  const overlay = await view.findByRole('dialog', {name: 'Divination Machina X vending machine'});
+  const scope = `${dmxControllerScope(config)}:${buyer}`;
+  const [purchase] = dmxPurchases(scope);
+  const refresh = () => act(async () => { await client.refetchQueries({queryKey: ['dmx-sale', 'receipts', scope], exact: true}); });
+  return {state, view, notices, scope, purchase, overlay, refresh};
+}
+
+test('the first receipt check can report a revert immediately in a newly opened vending machine', async t => {
+  t.mock.method(document, 'hasFocus', () => true);
+  const {state, view, mint, price} = mountCheckout(t, config.priceWei);
+  const transactionHash = '0x' + '7'.repeat(64);
+  state.send = async () => transactionHash;
+  state.receipt = {transactionHash, blockHash: '0x' + '4'.repeat(64), blockNumber: '0x20', logs: [], status: '0x0'};
+  await price('0.001');
+  fireEvent.click(mint());
+  assert.ok(await view.findByText('This mint did not deliver any cards.'));
+  assert.equal(visibleToast(), undefined);
+});
+
+test('an unavailable mint record is explained inline without queuing a guest checkout error', async t => {
+  const {view, scope, purchase, notices} = await openPendingMint(t);
+  act(() => saveDmxPurchase(scope, purchase.hash, null));
+  assert.ok(view.getByText('Card delivery could not be verified. Check your wallet.').closest('.dmx-vending-error'));
+  fireEvent.click(view.getByRole('button', {name: 'Close vending machine'}));
+  assert.equal(visibleToast(), undefined);
+  assert.deepEqual(notices, []);
+});
+
+test('the vending machine ignores a provisional failure from storage until a receipt verifies the same record', async t => {
+  const {state, view, notices, scope, purchase, overlay, refresh} = await openPendingMint(t);
+  const blockHash = '0x' + '4'.repeat(64);
+  const failure = {...purchase, failed: true, blockNumber: 32, blockHash};
+  act(() => saveDmxPurchase(scope, purchase.hash, failure));
+  await refresh();
+  assert.equal(view.queryByText('This mint did not deliver any cards.'), null);
+  assert.equal(view.queryByRole('button', {name: 'Close vending machine'}), null);
+  fireEvent.keyDown(overlay, {key: 'Escape'});
+  assert.ok(overlay.isConnected);
+  state.receipt = {transactionHash: purchase.hash, blockHash, blockNumber: '0x20', logs: [], status: '0x0'};
+  await refresh();
+  assert.ok(view.getByText('This mint did not deliver any cards.'));
+  assert.equal(visibleToast(), undefined);
+  act(() => { window.dispatchEvent(new window.Event('focus')); });
+  assert.equal(view.queryByText('This mint did not deliver any cards.'), null);
+  await refresh();
+  assert.ok(view.getByText('This mint did not deliver any cards.'));
+  fireEvent.click(view.getByRole('button', {name: 'Close vending machine'}));
+  assert.ok(!overlay.isConnected);
+  assert.deepEqual(notices, []);
+  assert.equal(visibleToast(), undefined);
+  await refresh();
+  assert.equal(visibleToast(), 'The purchase did not deliver any cards.');
+});
+
+for (const outcome of ['pending', 'delivered']) {
+  test(`the vending machine retracts a revert while the journal is busy after a reorg (${outcome})`, async t => {
+    t.mock.timers.enable({apis: ['setInterval']});
+    const {state, view, notices, scope, purchase, overlay, refresh} = await openPendingMint(t);
+    const transactionHash = purchase.hash;
+    const blockNumber = '0x20';
+    state.receipt = {transactionHash, blockNumber, blockHash: state.blockHash, status: '0x0', logs: []};
+    await refresh();
+    const close = () => view.queryByRole('button', {name: 'Close vending machine'});
+    assert.ok(close());
+    const previous = dmxPurchases(scope)[0];
+    assert.partialDeepStrictEqual(previous, {failed: true, settled: false});
+    const images = t.mock.setter(dom.window.HTMLImageElement.prototype, 'src');
+    const requestedCard = () => images.mock.calls.some(call => call.arguments[0].endsWith('/cards/12.webp'));
+    const wallet = encodeAbi(['address'], [buyer]);
+    state.blockHash = '0x' + '6'.repeat(64);
+    state.receipt = outcome === 'pending' ? null : {transactionHash, blockNumber, blockHash: state.blockHash, status: '0x1', logs: [
+      {address: config.collectionAddress, topics: [ETHEREUM_EVENT_TOPICS.Transfer, encodeAbi(['address'], [controller]), wallet,
+        encodeAbi(['uint256'], [12])], data: '0x'},
+      {address: controller, topics: ['0x' + bytesToHex(keccak_256(utf8ToBytes('CardsPurchased(address,uint256[])'))), wallet],
+        data: encodeAbi(['uint256[]'], [[12]])},
+    ]};
+    await navigator.locks.request('dmx-journal:' + scope, async () => {
+      await refresh();
+      assert.deepEqual(dmxPurchases(scope)[0], previous);
+      assert.ok(!view.queryByText('This mint did not deliver any cards.'));
+      assert.ok(!close());
+      assert.equal(requestedCard(), false);
+      fireEvent.keyDown(overlay, {key: 'Escape'});
+      assert.ok(overlay.isConnected);
+    });
+    await act(async () => { t.mock.timers.tick(1_000); });
+    await waitFor(() => assert.equal(dmxPurchases(scope)[0].failed, false));
+    assert.deepEqual(dmxPurchases(scope)[0].cardIds, outcome === 'delivered' ? [12] : []);
+    assert.equal(requestedCard(), outcome === 'delivered');
+    assert.ok(overlay.isConnected);
+    assert.equal(visibleToast(), undefined);
+    assert.deepEqual(notices, []);
+  });
+}
+
+test('a settled failure waits for another mint’s vending machine to close and reports only once', async t => {
+  const {notices, scope, purchase, overlay} = await openPendingMint(t);
+  const earlier = {...purchase, hash: '0x' + '6'.repeat(64), requestId: 'earlier'};
+  act(() => saveDmxPurchase(scope, earlier.hash, earlier));
+  act(() => saveDmxPurchase(scope, earlier.hash, {...earlier, failed: true, settled: true}));
+  assert.equal(visibleToast(), undefined);
+  fireEvent.error(overlay.querySelector('img.dmx-mechanism__machine')!);
+  const fadeToast = watchToastTimer(t);
+  fireEvent.keyDown(overlay, {key: 'Escape'});
+  assert.ok(!overlay.isConnected);
+  assert.equal(visibleToast(), 'The purchase did not deliver any cards.');
+  fadeToast();
+  act(() => { window.dispatchEvent(new window.Event('focus')); });
+  assert.equal(visibleToast(), undefined);
+  assert.deepEqual(notices, []);
+});
+
 test('a stale mainnet mint button checks visibility again before sending', async t => {
   const {state, view, mint, notices} = mountCheckout(t, DMX_MAINNET_MINT_PRICE_WEI, 1);
   await view.findByText(mintAvailabilityText('499 left'));
@@ -256,6 +375,47 @@ test('a pending first-paint Sepolia mint cannot follow a route change to mainnet
   assert.deepEqual(state.switches, []);
   assert.equal(state.estimates, 0);
   assert.deepEqual(state.sent, []);
+});
+
+test('connecting from the header and switching accounts do not replay a cancelled Mint connection', async t => {
+  const {mint, view, setWallet} = mountCheckout(t, config.priceWei);
+  const disconnected = {address: null, provider: null, status: 'disconnected'} as const;
+  setWallet({...disconnected, connect: () => setWallet({...disconnected, status: 'connecting'})});
+  await view.findByText(mintAvailabilityText('499 left'));
+  const fade = watchToastTimer(t);
+  fireEvent.click(mint());
+  setWallet({...disconnected, error: 'Wallet connection was cancelled.'});
+  assert.equal(visibleToast(), 'Wallet connection was cancelled.');
+  fade();
+  setWallet();
+  assert.equal(visibleToast(), undefined);
+  setWallet({address: '0x' + '4'.repeat(40)});
+  assert.equal(visibleToast(), undefined);
+});
+
+test('a successful mint retry clears the old price warning after the reveal closes', async t => {
+  const {state, view, mint, price, setWallet} = mountCheckout(t, config.priceWei);
+  setWallet();
+  await view.findByText(mintAvailabilityText('499 left'));
+  state.priceWei = newPrice;
+  fireEvent.click(mint());
+  await price('0.001000000000000001');
+  assert.match(visibleToast()!, /mint price changed/i);
+  fireEvent.click(mint());
+  const overlay = await view.findByRole('dialog');
+  const scope = `${dmxControllerScope(config)}:${buyer}`;
+  const [purchase] = dmxPurchases(scope);
+  t.mock.getter(dom.window.HTMLImageElement.prototype, 'complete', () => true);
+  t.mock.getter(dom.window.HTMLImageElement.prototype, 'naturalWidth', () => 128);
+  await act(async () => saveDmxPurchase(scope, purchase.hash, {...purchase, settled: true, cardIds: [12]}));
+  const knob = within(overlay).getByRole('button', {name: 'Insert a coin'});
+  fireEvent.click(knob);
+  await within(overlay).findByText('Turn the knob');
+  for (let i = 0; i < 3; i++) fireEvent.click(knob);
+  await within(overlay).findByRole('img', {name: 'Card #12'});
+  fireEvent.click(overlay);
+  await waitFor(() => assert.ok(!overlay.isConnected));
+  assert.equal(visibleToast(), undefined);
 });
 
 test('a fresh changed quote requires a separate click and sends the newly displayed exact total', async t => {

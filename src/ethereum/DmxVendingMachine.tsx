@@ -359,6 +359,7 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
     }
   };
 
+  const showError = terminalError && !inspecting && !closing;
   const announcement = inspecting ? (stackTop === undefined ? 'Tap the card or outside to return it to the stack'
     : 'Tap the stack to see the next card, or tap the enlarged card or outside to return it to the stack')
     : reveal.error ?? (reveal.retryOrder ? 'Checking your card order.'
@@ -375,7 +376,7 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
   return createPortal(<ModalFocusScope ariaLabel="Divination Machina X vending machine"
     className="reveal-overlay dmx-vending-overlay" style={style} data-closing={closing || undefined}
     data-overlay-scroll-allow={(window.visualViewport?.scale ?? 1) > 1 || undefined}
-    focusTarget="scope" focusKey={inspectedCard ?? (closing ? 'closing' : 'machine')} onEscape={() => dismiss(true)}
+    focusTarget="scope" focusKey={inspectedCard ?? (closing ? 'closing' : showError ? 'error' : 'machine')} onEscape={() => dismiss(true)}
     onAnimationEnd={event => { if (closing && event.animationName === 'dmx-pile-drop') completeDismissal(); }}
     onKeyDown={event => { if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault(); }}
     onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
@@ -392,7 +393,13 @@ function VendingSession({ anchor, reveal, cabinet, onCabinetStatus, coinSrc, onC
       </button>
       <CoinRow quantity={reveal.quantity} spent={spent} nextCoin={nextCoin} src={coinSrc} onStatus={onCoinStatus} />
     </div>
-    <span className="dmx-vending-status" role="status">{announcement}</span>
+    <div className={showError ? 'dmx-vending-error' : 'dmx-vending-status'}>
+      <span role="status">{announcement}</span>
+      {showError && (
+        <button type="button" className="secondary-light dmx-vending-close" aria-label="Close vending machine"
+          onClick={() => dismiss(true)}>Close</button>
+      )}
+    </div>
     <div className="dmx-closeup-backdrop" data-visible={inspecting && !closing || undefined} aria-hidden="true" />
     <CardPile cards={cards} order={pileOrder} faces={art.faces} target={pile} inspectedCard={inspectedCard} cardMotion={cardMotion} stackTop={stackTop}
       closing={closing} onStackClick={inspectStack} onCloseupClick={returnToStack} />

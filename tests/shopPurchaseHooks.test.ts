@@ -228,6 +228,48 @@ test('hidden submission warnings get a full display interval and ordinary toasts
   assert.equal(result.current.toast, null);
 });
 
+for (const timing of ['before', 'during'] as const) {
+  test(`switching tabs ${timing} a submission warning preserves a full visible interval`, t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let visible = timing === 'during';
+    t.mock.getter(document, 'visibilityState', () => visible ? 'visible' : 'hidden');
+    const switchTab = (active: boolean) => act(() => {
+      visible = active;
+      document.dispatchEvent(new window.Event('visibilitychange'));
+    });
+    const { result } = renderHook(() => useShopFeedback(false, 'buyer'));
+    act(() => result.current.showSubmissionWarning('Check wallet'));
+    if (visible) {
+      assert.equal(result.current.toastVisible, true);
+      act(() => t.mock.timers.tick(TOAST_VISIBLE_MS - 1));
+      switchTab(false);
+    }
+    act(() => t.mock.timers.tick(60_000));
+    assert.equal(result.current.toast, null);
+    switchTab(true);
+    assert.equal(result.current.toast, 'Check wallet');
+    act(() => t.mock.timers.tick(TOAST_VISIBLE_MS - 1));
+    assert.equal(result.current.toastVisible, true);
+    act(() => t.mock.timers.tick(1));
+    assert.equal(result.current.toastVisible, false);
+    act(() => t.mock.timers.tick(TOAST_FADE_MS));
+    assert.equal(result.current.toast, null);
+  });
+}
+
+test('a submission warning from the background is discarded when the wallet changes', t => {
+  let visible = false;
+  t.mock.getter(document, 'visibilityState', () => visible ? 'visible' : 'hidden');
+  const { result, rerender } = renderHook((wallet: string) => useShopFeedback(false, wallet), { initialProps: 'buyer' });
+  act(() => result.current.showSubmissionWarning('Check wallet'));
+  assert.equal(result.current.toast, null);
+  rerender('other');
+  rerender('buyer');
+  visible = true;
+  act(() => { document.dispatchEvent(new window.Event('visibilitychange')); });
+  assert.equal(result.current.toast, null);
+});
+
 test('a wallet change clears visible warnings and invalidates callbacks from the old session', () => {
   const { result, rerender } = renderHook((wallet: string) => useShopFeedback(false, wallet), { initialProps: 'buyer' });
   const report = result.current.showSubmissionWarning;

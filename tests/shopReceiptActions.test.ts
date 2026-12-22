@@ -175,7 +175,7 @@ function receiptHarness(mode: Mode, initialWallet = walletContext(owner)) {
   };
 }
 
-async function runReceiptSubmission(mode: Mode, wallet: WalletContextState) {
+async function runReceiptSubmission(mode: Mode, wallet: WalletContextState, expectedPreparations = 1) {
   const rig = receiptHarness(mode, wallet);
   const events: string[] = [];
   const connection = {
@@ -198,7 +198,7 @@ async function runReceiptSubmission(mode: Mode, wallet: WalletContextState) {
     if (mode === 'direct') await assert.rejects(rig.run());
     else await rig.run();
   });
-  assert.equal(rig.calls.prepared, 1);
+  assert.equal(rig.calls.prepared, expectedPreparations);
   assert.equal(rig.calls.reconciled, 0);
   assert.equal(rig.operation(), undefined);
   assert.deepEqual(rig.pendingRecords(), []);
@@ -357,6 +357,81 @@ for (const [source, error] of [
     assert.equal(sendTransaction.mock.callCount(), 1);
   });
 }
+
+test('admin pack does not record or finalize a conflicting wallet response', async t => {
+  t.mock.method(console, 'error', () => undefined);
+  const wallet = walletContext(owner);
+  wallet.signTransaction = undefined;
+  wallet.sendTransaction = async tx => {
+    assert.ok(tx instanceof VersionedTransaction);
+    tx.signatures[0] = bs58.decode(signature);
+    return otherTimeout.signature;
+  };
+  const notices = await assertNoReceiptSubmission('admin pack', wallet);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /conflicting transaction signatures/i);
+});
+
+for (const [source, failure] of [
+  ['SDK', new SendTransactionError({
+    action: 'simulate', signature: '', transactionMessage: 'Transaction simulation failed: Blockhash not found', logs: [],
+  })],
+  ['RPC', { code: -32002, message: 'Blockhash expired', data: { err: 'BlockhashNotFound' } }],
+] as const) {
+  test(`admin pack retries a definitive ${source} preflight expiry without recording the in-place signature`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const wallet = walletContext(owner);
+    wallet.signTransaction = undefined;
+    let attempts = 0;
+    wallet.sendTransaction = async tx => {
+      assert.ok(tx instanceof VersionedTransaction);
+      if (++attempts === 1) {
+        tx.signatures[0] = bs58.decode(otherTimeout.signature);
+        throw new WalletSendTransactionError(failure.message, failure);
+      }
+      tx.signatures[0] = bs58.decode(signature);
+      return signature;
+    };
+    const { calls, events } = await runReceiptSubmission('admin pack', wallet, 2);
+    assert.equal(attempts, 2);
+    assert.deepEqual(events, [`submitted:${signature}`, `poll:${signature}`]);
+    assert.deepEqual(calls.finalized, [{ dropId: drop.dropId, requestId: 'request-2', transferSignature: signature }]);
+  });
+}
+
+test('admin pack does not record or retry a signed wallet transaction rejected by preflight for another reason', async t => {
+  t.mock.method(console, 'error', () => undefined);
+  const wallet = walletContext(owner);
+  wallet.signTransaction = undefined;
+  wallet.sendTransaction = async tx => {
+    assert.ok(tx instanceof VersionedTransaction);
+    tx.signatures[0] = bs58.decode(signature);
+    throw new WalletSendTransactionError('Blockhash expired', { code: -32002, data: { DuplicateInstruction: 0 } });
+  };
+  await assertNoReceiptSubmission('admin pack', wallet);
+});
+
+test('admin pack retains an in-place signature for ambiguous wallet sends without retrying', async () => {
+  for (const failure of [
+    new TypeError('Failed to fetch'),
+    new WalletSendTransactionError('Failed to fetch', new SendTransactionError({
+      action: 'simulate', signature: '', transactionMessage: 'BlockhashNotFound',
+    })),
+    new WalletSendTransactionError('Blockhash expired', { signature }),
+    new WalletSendTransactionError('Transaction was rejected', { code: -32002, data: { err: 'AlreadyProcessed' } }),
+    new WalletSendTransactionError('Transaction was rejected', new TransactionExpiredTimeoutError(signature, 30)),
+  ]) {
+    const wallet = walletContext(owner);
+    wallet.signTransaction = undefined;
+    wallet.sendTransaction = async tx => {
+      assert.ok(tx instanceof VersionedTransaction);
+      tx.signatures[0] = bs58.decode(signature);
+      throw failure;
+    };
+    const { events } = await runReceiptSubmission('admin pack', wallet);
+    assert.deepEqual(events, [`submitted:${signature}`, `poll:${signature}`]);
+  }
+});
 
 for (const transactionMessage of ['Provider timeout', 'This transaction has already been processed']) {
   test(`admin pack recovers the wallet signature independently of the SDK message "${transactionMessage}"`, async t => {

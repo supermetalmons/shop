@@ -64,9 +64,11 @@ Leaving a product or changing wallets cancels mint preparation and retries. Dism
 
 Admin redemptions check the wallet, adapter and session before every preparation and approval. After submission, recovery warnings and confirmed pack removals follow the connected wallet even when its adapter changes or the admin views another inventory. A timeout keeps the support record and refreshes the original inventory if it is still on screen. Closing or replacing Shipment protects the new selection and dialog.
 
-Mints and pack openings share a warning for unresolved submissions. It includes the signature when available or directs the buyer to check wallet activity. If a preview, NFC page or wallet picker hides the status UI, the warning waits for the shop to return. Switching wallets clears it.
+Mints and pack openings share a warning for unresolved submissions. It includes the signature when available or directs the buyer to check wallet activity. A hidden tab, preview, NFC page, wallet picker or DMX vending reveal pauses the warning. It gets a full display interval when the buyer returns. Switching wallets clears that wallet's warnings. Submission warnings and Stripe checkout errors wait their turn before recovery notices appear.
 
-The shop remembers watched DMX purchases for the current Ethereum wallet session. Only a fresh receipt check can report a provisional failure. If the buyer cannot see it then, the next check can report it if it still holds. Finalized DMX failures and failed preorders can wait for a free notification slot. The shop marks a notice as delivered only when it appears.
+The shop remembers watched DMX purchases for the current Ethereum wallet session. The vending machine shows verified failures beside Close. A newer receipt that contradicts a provisional failure clears the error immediately, even when another tab holds the journal lock. The machine waits for the saved receipt before revealing cards.
+
+Wallet purchase notices and failed preorders wait until the vending reveal closes and the notification slot is free. A provisional failure needs a fresh receipt check after dismissal. Finalized DMX failures are acknowledged after a full visible interval. Only the latest retry message waits behind payment warnings. Opening a reveal clears retry instructions.
 
 | Stage | Rule |
 | --- | --- |
@@ -75,7 +77,7 @@ The shop remembers watched DMX purchases for the current Ethereum wallet session
 | Already processed | Check the known signature or expected accounts. If neither confirms the operation, stop and warn without another approval. |
 | Submitted | Record the signature before polling. Keep it for recovery on timeout or a recording failure. Only confirmed status or verified account changes can establish success. |
 
-After signed broadcast, keep the local payer signature for recovery unless the failure is definitive. A send-only wallet must supply one unambiguous structured signature for polling. Nested text can reveal conflicting expiry evidence even when browser serialization removes the SDK fields. Text alone never supplies a signature to poll. Unresolved or conflicting results never start another approval.
+After signed broadcast, keep the local payer signature for recovery unless the failure is definitive. A send-only wallet must supply one unambiguous structured signature for polling. If it signs the transaction in place, that signature must agree with any signature in its response or error. In-place signing alone cannot establish submission or prevent a retry after a definitive preflight expiry. A conflicting RPC code or simulation error prevents an expiry retry. Nested text can reveal conflicting expiry evidence even when browser serialization removes the SDK fields. Text alone never supplies a signature to poll. Unresolved or conflicting results never start another approval.
 
 [`revealSession.ts`](reveal/revealSession.ts) owns requests and deferred work for a single mounted shop. [`overlayState.ts`](reveal/overlayState.ts) tracks entrance, active display and closing separately from pack progress. Both inventory snapshots stay frozen until dismissal finishes. [`useRevealSession`](reveal/useRevealSession.ts) schedules frames and timers, handles scroll and restores the source element. Callbacks keep the presentation they started with, even when the next overlay shows the same item.
 

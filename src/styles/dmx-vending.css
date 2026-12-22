@@ -135,7 +135,7 @@
   pointer-events: auto;
 }
 
-.dmx-vending-overlay button:hover:not(:disabled) { background: transparent; }
+.dmx-vending-overlay button:not(.dmx-vending-close):hover:not(:disabled) { background: transparent; }
 
 .dmx-vending-overlay button:focus-visible {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg) 65%, transparent);
@@ -150,6 +150,31 @@
   overflow: hidden;
   white-space: nowrap;
 }
+
+.dmx-vending-error {
+  position: absolute;
+  top: max(16px, env(safe-area-inset-top));
+  right: max(16px, env(safe-area-inset-right));
+  left: max(16px, env(safe-area-inset-left));
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: fit-content;
+  max-width: min(440px, 100% - 32px);
+  margin: auto;
+  padding: 8px 8px 8px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  box-shadow: 0 12px 24px rgb(0 0 0 / 12%);
+  font-size: 14px;
+  line-height: 1.4;
+  text-wrap: balance;
+  cursor: default;
+}
+
+.dmx-vending-close { min-height: 44px; }
 
 .dmx-closeup-backdrop {
   position: absolute;

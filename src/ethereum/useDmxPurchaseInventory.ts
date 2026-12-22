@@ -9,7 +9,7 @@ import v2 from '../../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 
 import {
   dmxControllerScope, dmxInventoryKey, dmxPurchaseKey, dmxPurchaseReceipt, dmxPurchases, dmxReceiptsKey, dmxSaleConfigKey,
   dmxReceiptConflictsWithQuote, dmxTrackingLifetime, fetchDmxInventory, persistDmxReceipt, readDmxOwned, readDmxPurchase,
-  reconcileDmxOwnership,
+  reconcileDmxOwnership, type DmxPurchase,
 } from './dmxSale';
 import { readBlock, validDmxNonce } from './dmxSubmissionAnchor';
 import { subscribeEthereumStorage, withDmxJournalLock, writeEthereumStorage } from './state';
@@ -17,7 +17,11 @@ import type { EthereumWallet } from './useEthereum111k';
 import { ethereumAddress } from './wallet';
 
 type ReceiptCheck = 'recovery' | 'scheduled';
-type PurchaseFeedback = Pick<DmxSaleRuntimeProps, 'purchaseNotices' | 'suspended'>;
+type ProvisionalRevert = { snapshot: string; status: 'verified' | 'superseded' };
+type PurchaseFeedback = Pick<DmxSaleRuntimeProps, 'purchaseNotices' | 'suspended'> & {
+  vending: boolean;
+  updateMint: (scope: string, key: string, purchase: DmxPurchase | undefined, failed: boolean) => void;
+};
 const unverifiedMint = 'Couldn’t verify your previous mint. Please try again.';
 
 export function useDmxPurchaseInventory(chainId: DmxSaleChainId, config: DmxSaleConfig | undefined,
@@ -80,18 +84,29 @@ export function useDmxPurchaseInventory(chainId: DmxSaleChainId, config: DmxSale
   return { scope, owner, owned, legacy, legacyScope, refreshReceipts };
 }
 
-function usePurchaseFailures(scope: string | null, { purchaseNotices: notices, suspended }: PurchaseFeedback) {
-  const onRevert = useRef<((scope: string, key: string, snapshot: string) => void) | null>(null);
+function usePurchaseUpdates(scope: string | null, { purchaseNotices: notices, suspended, vending, updateMint }: PurchaseFeedback,
+  mintHash?: string) {
+  const onRevert = useRef<((scope: string, key: string, revert: ProvisionalRevert) => void) | null>(null);
+  const visibleScope = useRef<string | null>(null);
+  const byScope = notices?.byScope;
+  const show = vending ? null : notices?.show;
   useLayoutEffect(() => {
-    if (!scope || !notices) return;
-    let watched = notices.byScope.get(scope);
+    if (!scope || (!byScope && !mintHash)) return;
+    visibleScope.current = suspended || vending ? null : scope;
+    let watched = byScope?.get(scope);
     if (!watched) {
       watched = new Map();
-      notices.byScope.set(scope, watched);
+      byScope?.set(scope, watched);
     }
+    const foreground = () => document.visibilityState === 'visible' && document.hasFocus();
+    const canNotify = () => visibleScope.current === scope && foreground();
     const prefix = `${scope}:purchase:`;
-    const observe = (key: string, freshReceipt?: string) => {
+    const observe = (key: string, revert?: ProvisionalRevert) => {
       const row = readDmxPurchase(scope, key);
+      if (revert && revert.snapshot !== JSON.stringify(row)) return;
+      const failed = Boolean(row?.failed && (row.settled || revert?.status === 'verified' && !suspended && foreground()));
+      if (key === mintHash) updateMint(scope, key, row, failed);
+      if (!byScope) return;
       if (!row || (row.settled && !row.failed)) { watched.delete(key); return; }
       const identity = row.manualPaymentFor ?? row.requestId ?? '';
       const entry = watched.get(key);
@@ -100,24 +115,35 @@ function usePurchaseFailures(scope: string | null, { purchaseNotices: notices, s
         else watched.set(key, { identity, notified: false });
         return;
       }
-      if (!row.failed || entry.notified || suspended || document.visibilityState !== 'visible' || !document.hasFocus()) return;
-      if (!row.settled && freshReceipt !== JSON.stringify(row)) return;
-      notices.show?.('The purchase did not deliver any cards.', () => { entry.notified = true; });
+      if (entry.notified) return;
+      if (revert?.status === 'superseded') {
+        // Replacing the entry invalidates a queued notice even while the journal still contains the revert.
+        watched.set(key, {identity, notified: false});
+        return;
+      }
+      if (!failed || !canNotify() || !show) return;
+      const snapshot = revert?.snapshot ?? JSON.stringify(row);
+      show('The purchase did not deliver any cards.', () => { entry.notified = true; }, {
+        afterInterval: row.settled,
+        isCurrent: () => canNotify() && watched.get(key) === entry && JSON.stringify(readDmxPurchase(scope, key)) === snapshot,
+      });
     };
     const refresh = () => {
       const keys = new Set([...watched.keys(), ...dmxPurchases(scope).map(dmxPurchaseKey)]);
+      if (mintHash) keys.add(mintHash);
       for (const key of keys) observe(key);
     };
-    onRevert.current = (source, key, snapshot) => { if (source === scope) observe(key, snapshot); };
+    onRevert.current = (source, key, revert) => { if (source === scope) observe(key, revert); };
     const unsubscribe = subscribeEthereumStorage('', key => key ? observe(key.slice(prefix.length)) : refresh(), [prefix]);
     const stopRefresh = subscribeBrowserRefreshEvents(refresh);
     refresh();
     return () => {
+      visibleScope.current = null;
       onRevert.current = null;
       unsubscribe();
       stopRefresh();
     };
-  }, [scope, notices, suspended]);
+  }, [scope, byScope, show, suspended, vending, mintHash, updateMint]);
   return onRevert;
 }
 
@@ -128,7 +154,7 @@ function useDmxReceipts(chainId: DmxSaleChainId, config: DmxSaleConfig | undefin
   const receiptKey = useMemo(() => dmxReceiptsKey(scope), [scope]);
   const scheduledReceiptKey = useMemo(() => [...receiptKey, 'scheduled'] as const, [receiptKey]);
   const busyReceipts = useMemo(() => new Set<string>(), [scope]);
-  const onRevert = usePurchaseFailures(scope, feedback);
+  const onRevert = usePurchaseUpdates(scope, feedback, mintHash);
   const lastRecovery = useRef<{signal: AbortSignal; verified: Map<string, string>} | null>(null);
   const writingPollResult = useRef(false);
   function receiptsToCheck(mode: ReceiptCheck, now: number) {
@@ -170,10 +196,17 @@ function useDmxReceipts(chainId: DmxSaleChainId, config: DmxSaleConfig | undefin
           finally { writingPollResult.current = false; }
           return true;
         }, {signal, allowUnlocked: true, onBusy: () => { busy.add(key); return false; }});
-        if (!saved) continue;
+        if (!saved) {
+          if (!signal.aborted && purchase.failed && !result.failed) {
+            onRevert.current?.(scope!, key, {snapshot, status: 'superseded'});
+          }
+          continue;
+        }
       }
       verified.set(key, nextSnapshot);
-      if (result.failed && !result.settled && !signal.aborted) onRevert.current?.(scope!, key, nextSnapshot);
+      if (result.failed && !result.settled && !signal.aborted) {
+        onRevert.current?.(scope!, key, {snapshot: nextSnapshot, status: 'verified'});
+      }
       if (!changed && result.settled === purchase.settled) continue;
       if (changed && scope === activeScope) {
         await client.cancelQueries({ queryKey: inventoryKey });

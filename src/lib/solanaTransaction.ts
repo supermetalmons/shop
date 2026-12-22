@@ -1,10 +1,10 @@
 import bs58 from 'bs58';
-import { SIGNATURE_LENGTH_IN_BYTES, type VersionedTransaction } from '@solana/web3.js';
+import { SIGNATURE_LENGTH_IN_BYTES, SolanaJSONRPCErrorCode, type VersionedTransaction } from '@solana/web3.js';
 import { isNonZeroBase58Bytes } from '../../shared/solanaRpcProxy.ts';
 
 type TransactionStage =
   | { stage: 'preflight' | 'signing' }
-  | { stage: 'wallet-send' }
+  | { stage: 'wallet-send'; signature?: string | null }
   | { stage: 'broadcast' | 'submitted'; signature: string };
 
 export class TransactionFailure extends Error {
@@ -110,6 +110,7 @@ type Submission = PotentiallySubmittedTransactionError | SubmittedTransactionFai
 type Failure = TransactionFailure | Submission;
 
 const EXPIRY = /^(?:transaction simulation failed:\s*)?(?:blockhash[\s_-]*not[\s_-]*found|blockhash expired|expired blockhash)\.?$/i;
+const PREFLIGHT_FAILURE = SolanaJSONRPCErrorCode.JSON_RPC_SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE;
 const DUPLICATE = /already (?:been )?processed|AlreadyProcessed/i;
 const USER_REFUSAL = /user (?:rejected|denied|declined)|^cancell?ed$/i;
 const GENERIC_REJECTION = /rejected the (?:request|transaction)|(?:request|transaction) was rejected/i;
@@ -118,6 +119,16 @@ const SDK_STATUS = /\bStatus:\s*\(\s*\{\s*"err"\s*:/i;
 const SIGNATURE_CONFLICT = 'The wallet reported conflicting transaction signatures. Check your wallet activity before trying again.';
 const ALREADY_PROCESSED = 'This transaction has already been processed. Check your wallet activity before trying again.';
 const UNRESOLVED = 'Transaction status is uncertain. Check your wallet activity before trying again.';
+
+export function walletSendSignature(tx: VersionedTransaction, reported: string): string {
+  const inPlace = payerSignature(tx);
+  if (!validSignature(reported)) {
+    if (inPlace) return inPlace;
+    throw new TransactionFailure('unresolved', 'Wallet did not return a valid signature. Check your wallet activity.', undefined);
+  }
+  if (inPlace && inPlace !== reported) throw new TransactionFailure('unresolved', SIGNATURE_CONFLICT, undefined);
+  return reported;
+}
 
 function refusal(value: Record<string, unknown> | undefined, message: string) {
   const code = value?.code;
@@ -150,7 +161,7 @@ function walletErrorParts(error: unknown) {
 }
 
 export function walletRejected(error: unknown): boolean {
-  return readWalletError(error, 'wallet-send')?.rejected ?? false;
+  return readWalletError(error, { stage: 'wallet-send' })?.rejected ?? false;
 }
 
 // web3.js prefixes even provider timeouts with "Simulation failed" when preflight is enabled.
@@ -160,9 +171,21 @@ function rpcReason(value: Record<string, unknown> | undefined, message: string) 
   return sdkMessage?.[1] ?? (value?.cause || value?.error ? '' : message);
 }
 
-function readWalletError(error: unknown, stage: TransactionStage['stage']) {
+function conflictsWithExpiry(value: Record<string, unknown> | undefined) {
+  if (!value) return false;
+  if (value.DuplicateInstruction != null || value.InstructionError != null ||
+      value.InsufficientFundsForRent != null || value.ProgramExecutionTemporarilyRestricted != null) return true;
+  if (value.code != null && value.code !== PREFLIGHT_FAILURE) return true;
+  for (const detail of [value.err, value.transactionMessage, value.transactionError]) {
+    if (detail != null && !EXPIRY.test(messageOf(detail).trim())) return true;
+  }
+  return false;
+}
+
+function readWalletError(error: unknown, step: TransactionStage) {
   const parts = walletErrorParts(error);
   if (!parts) return null;
+  const { stage } = step;
   const reported = new Set<string>();
   const mentioned = new Set<string>();
   let expiry: 'nested' | 'direct' | undefined;
@@ -176,8 +199,11 @@ function readWalletError(error: unknown, stage: TransactionStage['stage']) {
     const message = withoutTransactionLogs(messageOf(item));
     const signature = signatureOf(value?.signature);
     const confirmed = CONFIRMATION.test(message) || SDK_STATUS.test(message) || /^TransactionExpired/.test(String(value?.name ?? ''));
-    unsafeToRetry ||= Boolean(signature || confirmed);
-    if (parts.simulation.has(item)) continue;
+    unsafeToRetry ||= Boolean(signature || confirmed) || conflictsWithExpiry(value);
+    if (parts.simulation.has(item)) {
+      unsafeToRetry ||= !EXPIRY.test(rpcReason(value, message).trim() || messageOf(value?.err));
+      continue;
+    }
     if (isPotentiallySubmittedTransactionError(item) || isSubmittedTransactionFailureError(item)) {
       submission ??= item;
       reported.add(item.signature);
@@ -186,7 +212,7 @@ function readWalletError(error: unknown, stage: TransactionStage['stage']) {
     explicitRefusal ||= refusal(value, confirmed ? '' : message);
     genericRejection ||= !confirmed && GENERIC_REJECTION.test(message);
     if (value?.name === 'WalletSignTransactionError') signing ??= message;
-    duplicate ||= DUPLICATE.test(message);
+    duplicate ||= value?.err === 'AlreadyProcessed' || DUPLICATE.test(message);
     if (confirmed && (!warning || signature)) warning = item;
 
     let reason = rpcReason(value, message).trim();
@@ -201,7 +227,7 @@ function readWalletError(error: unknown, stage: TransactionStage['stage']) {
     }
     const simulationMessage = !confirmed && /simulation failed|preflight fail/i.test(message) && !value?.cause && !value?.error;
     providerFailure ||= value?.code === -32098 || value?.code === -32099 || /provider (timeout|unavailable)/i.test(reason || message);
-    refusedByRpc ||= value?.simulationError != null || value?.code === 4100 ||
+    refusedByRpc ||= value?.simulationError != null || value?.code === PREFLIGHT_FAILURE || value?.code === 4100 ||
       (typeof value?.code === 'number' && [-32005, -32096, -32097].includes(value.code)) ||
       /"code"\s*:\s*(-32005|-32096|-32097)(?=\s*[,}])/.test(message) ||
       /^(rate limit exceeded|origin not allowed|rate limit unavailable)$/i.test(reason.trim()) ||
@@ -211,17 +237,19 @@ function readWalletError(error: unknown, stage: TransactionStage['stage']) {
     if (simulationMessage) continue;
     for (const reference of references(message)) mentioned.add(reference);
   }
-  const [signature] = reported;
-  const signatureCount = new Set([...reported, ...mentioned]).size;
+  const [reportedSignature] = reported;
+  const inPlace = step.stage === 'wallet-send' ? step.signature : null;
+  const signatures = new Set([...reported, ...mentioned]);
+  if (inPlace) signatures.add(inPlace);
   const sendAttempted = signing === undefined && (stage === 'wallet-send' || stage === 'broadcast');
-  const submissionEvidence = Boolean(warning || duplicate || signatureCount);
-  const ambiguousSend = sendAttempted && (submissionEvidence || providerFailure || (stage === 'broadcast' && !refusedByRpc));
+  const submissionEvidence = Boolean(warning || duplicate || reported.size || mentioned.size);
+  const ambiguousSend = sendAttempted && (submissionEvidence || providerFailure || ((stage === 'broadcast' || inPlace) && !refusedByRpc));
   const mixedExpiry = expiry !== undefined && otherReason;
   return {
-    signing, duplicate, warning, submission, signature, conflict: signatureCount > 1,
+    signing, duplicate, warning, submission, signature: reportedSignature ?? inPlace, conflict: signatures.size > 1,
     rejected: explicitRefusal || (genericRejection && !ambiguousSend),
     expired: expiry === 'direct' && !otherReason && !providerFailure && !unsafeToRetry && !submissionEvidence,
-    refusedByRpc: refusedByRpc && !providerFailure && !(mixedExpiry && !signature),
+    refusedByRpc: refusedByRpc && !providerFailure && !(mixedExpiry && !reportedSignature),
   };
 }
 
@@ -244,7 +272,7 @@ export function transactionFailure(step: TransactionStage, cause: unknown): Fail
     return beforeSend && cause.kind === 'unresolved' ? new TransactionFailure('failed', cause.message, cause) : cause;
   }
   const local = step.stage === 'broadcast' ? step.signature : null;
-  const facts = readWalletError(cause, step.stage);
+  const facts = readWalletError(cause, step);
   const message = transactionMessage(cause);
   if (!facts) return local ? new PotentiallySubmittedTransactionError(local, cause, '')
     : new TransactionFailure(beforeSend ? 'failed' : 'unresolved', UNRESOLVED, cause);

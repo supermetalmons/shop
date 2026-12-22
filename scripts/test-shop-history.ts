@@ -1201,6 +1201,31 @@ const dmxMarkerKey = 'dmx:' + markerKey;
 const orderUrl = origin + '/api/checkout/dmx/orders';
 const guestUrl = origin + '/api/auth/dmx/session';
 
+test('a touch buyer can dismiss a failed vending reveal and read the checkout notice', async t => {
+  const { page } = await shopPage(t, true);
+  const { dropId, stripeMode } = dmxStripeNetwork(11155111);
+  const sessionId = 'cs_' + stripeMode + '_expired';
+  await page.addInitScript(({ dmxMarkerKey, dropId, sessionId, subject }) => {
+    localStorage.setItem(dmxMarkerKey, JSON.stringify([{
+      dropId, sessionId, authSubject: subject, createdAt: Date.now(), status: 'started', quantity: 2,
+    }]));
+  }, { dmxMarkerKey, dropId, sessionId, subject });
+  await page.route(orderUrl, route => route.fulfill({ json: { orders: [{ sessionId, quantity: 2, state: 'expired' }] } }));
+  await page.goto(origin + '/' + dropId + '?stripe_checkout=success&session_id=' + sessionId);
+  const dialog = page.getByRole('dialog', { name: 'Divination Machina X vending machine' });
+  const message = 'This checkout expired before payment.';
+  const error = dialog.getByRole('status').filter({ hasText: message });
+  await error.waitFor();
+  assert.ok(await error.evaluate(element => {
+    const { left, top, right, bottom, width, height } = element.getBoundingClientRect();
+    return width > 1 && height > 1 && left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight &&
+      document.elementFromPoint(left + width / 2, top + height / 2) === element;
+  }));
+  await dialog.getByRole('button', { name: 'Close vending machine' }).tap();
+  await dialog.waitFor({ state: 'detached' });
+  await page.locator('.toast:not(.toast--hidden)').filter({ hasText: message }).waitFor();
+});
+
 for (const chainId of [1, 11155111] as const) {
   const { dropId, stripeMode } = dmxStripeNetwork(chainId);
   const payment = 'cs_' + stripeMode + '_paid';

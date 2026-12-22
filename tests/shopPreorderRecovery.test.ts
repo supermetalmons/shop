@@ -195,6 +195,37 @@ test('failure notices wait for an eligible visible wallet, acknowledge once, and
   assert.equal(listPreorderRecoveries(buyer).find(record => record.order.orderId === 'order-7')?.failureNotified, false);
 });
 
+test('vending pauses an active wallet warning and defers preorder acknowledgement until both warnings finish', async t => {
+  server(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const view = harness({ isSignedInWallet: true, authenticatedWallet: buyer });
+  const { setVendingOpen, showCheckoutError } = view.result.current.dmxPurchaseNotices;
+  act(() => view.result.current.showSubmissionWarning('Check wallet'));
+  act(() => t.mock.timers.tick(TOAST_VISIBLE_MS - 1));
+  act(() => setVendingOpen(true));
+  await act(async () => { await upsertPreorderRecovery(order(10, mainnet.preorderId, 'failed')); });
+  act(() => t.mock.timers.tick(60_000));
+  assert.equal(view.result.current.toast, null);
+  assert.equal(listPreorderRecoveries(buyer)[0].failureNotified, false);
+  act(() => {
+    showCheckoutError('Checkout expired');
+    setVendingOpen(false);
+  });
+  assert.equal(view.result.current.toast, 'Check wallet');
+  act(() => t.mock.timers.tick(TOAST_VISIBLE_MS - 1));
+  assert.equal(view.result.current.toastVisible, true);
+  assert.equal(view.result.current.toast, 'Check wallet');
+  act(() => t.mock.timers.tick(1));
+  assert.equal(view.result.current.toast, 'Checkout expired');
+  assert.equal(listPreorderRecoveries(buyer)[0].failureNotified, false);
+  await act(async () => t.mock.timers.tick(TOAST_VISIBLE_MS));
+  assert.equal(view.result.current.toast, 'A preorder transaction did not finalize.');
+  assert.equal(listPreorderRecoveries(buyer)[0].failureNotified, true);
+  act(() => t.mock.timers.tick(TOAST_VISIBLE_MS));
+  act(() => t.mock.timers.tick(TOAST_FADE_MS));
+  assert.equal(view.result.current.toast, null);
+});
+
 test('a deferred mint warning displays before the failed preorder is shown and acknowledged', async t => {
   server(t);
   await upsertPreorderRecovery(order(8, mainnet.preorderId, 'failed'));

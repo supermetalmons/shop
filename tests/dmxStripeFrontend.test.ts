@@ -7,6 +7,7 @@ import { DMX_CHECKOUT_GUEST_HEADER, DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_DROP_
 import { STRIPE_CHECKOUT_OPERATION_HEADER } from '../shared/contracts.ts';
 import type { DeliveryOrderSummary } from '../shared/contracts.ts';
 import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
+import { dmxControllerScope, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
 import { anonymousSessionTestHooks, currentAnonymousSubject, ensureAnonymousSession } from '../src/lib/anonymousSession.ts';
 import { dmxGuestSessionTestHooks, currentDmxGuestSubject, ensureDmxGuestSession } from '../src/lib/dmxGuestSession.ts';
 import { logoutSolanaSessions } from '../src/lib/logoutSolanaSessions.ts';
@@ -19,7 +20,7 @@ import { mintAvailabilityText, setupFrontendDom } from './helpers/frontendDom.ts
 const { dom, captureNavigation } = setupFrontendDom();
 Object.defineProperty(navigator, 'locks', {configurable: true, value: createBrowserLockManager()});
 const { act, cleanup, fireEvent, render, renderHook, waitFor, within } = await import('@testing-library/react');
-const { default: DmxSalePage } = await import('./helpers/dmxSalePage.tsx');
+const { default: DmxSalePage, SalePageWithFeedback, visibleToast, watchToastTimer } = await import('./helpers/dmxSalePage.tsx');
 const { useDmxStripeCheckout } = await import('../src/ethereum/useDmxStripeCheckout.ts');
 
 const SUBJECT = 'anon:123e4567-e89b-42d3-a456-426614174000';
@@ -165,7 +166,7 @@ function fixture(walletOverrides: Partial<EthereumWallet> = {}) {
       view.rerender(page(chainId));
     }};
   };
-  return {requests, state, connections, toasts, mount};
+  return {requests, state, connections, toasts, mount, wallet, inventory};
 }
 
 for (const outcome of ['open', 'price changed', 'low stock', 'sold out', 'paused', 'checkout disabled'] as const) {
@@ -625,6 +626,107 @@ test('a returning unavailable order keeps polling and an expired order can be cl
   fireEvent.keyDown(view.getByRole('dialog'), {key: 'Escape'});
   assert.equal(view.queryByRole('dialog', {name: 'Divination Machina X vending machine'}), null);
   assert.equal(f.toasts.at(-1), 'This checkout expired before payment.');
+});
+
+async function openExpiredCheckout({solanaWallet, buyer, provider = null}: {
+  solanaWallet?: string; buyer?: string; provider?: EthereumWallet['provider'];
+}) {
+  const {wallet, inventory, state} = fixture(buyer
+    ? {address: buyer, provider, status: 'connected', providerAvailability: 'available'} : {});
+  seedSession();
+  seedMarker();
+  state.orders = [{sessionId: SESSION, quantity: 2, state: 'expired'}];
+  dom.reconfigure({url: `https://mons.shop${ROUTE}?stripe_checkout=success&session_id=${SESSION}`});
+  const client = new QueryClient({defaultOptions: {queries: {retry: false, gcTime: Infinity}}});
+  clients.add(client);
+  let warn!: (message: string) => void;
+  const view = render(createElement(QueryClientProvider, {client}, createElement(SalePageWithFeedback, {
+    wallet, inventory, header: null, blocked: false, suspended: false, solanaWallet,
+    onFeedback: feedback => { warn = feedback.showSubmissionWarning; },
+  })));
+  const dialog = await view.findByRole('dialog', {name: 'Divination Machina X vending machine'});
+  await within(dialog).findByText('This checkout expired before payment.');
+  return {state, view, warn, close: () => fireEvent.click(within(dialog).getByRole('button', {name: 'Close vending machine'}))};
+}
+
+test('an uncertain wallet mint after closing an expired checkout keeps its warning', async t => {
+  const buyer = '0x' + '33'.repeat(20);
+  const {view, close} = await openExpiredCheckout({buyer, provider: {request: async ({method}) => {
+    if (method === 'eth_accounts') return [buyer];
+    if (method === 'eth_chainId') return '0xaa36a7';
+    if (method === 'eth_getBlockByNumber') return {number: '0x1e', hash: '0x' + '4'.repeat(64)};
+    if (method === 'eth_getTransactionCount') return '0x1';
+    if (method === 'eth_estimateGas') return '0x18000';
+    if (method === 'eth_sendTransaction') throw new Error('Response unavailable');
+    assert.fail(method);
+  }}});
+  const fadeToast = watchToastTimer(t);
+  close();
+  fireEvent.click(view.getByRole('button', {name: /^Mint/}));
+  await waitFor(() => assert.ok(!view.getByRole('button', {name: /Check previous mint/}).hasAttribute('disabled')));
+  assert.equal(visibleToast(), 'This checkout expired before payment.');
+  fadeToast();
+  assert.match(visibleToast()!, /check your wallet activity before minting again/i);
+});
+
+test('checkout retries keep only the latest error behind an expiry notice', async t => {
+  const {state, view, close} = await openExpiredCheckout({});
+  const fadeToast = watchToastTimer(t);
+  close();
+  const checkout = view.getByRole('button', {name: /Checkout/});
+  const offline = t.mock.getter(navigator, 'onLine', () => false);
+  for (let i = 0; i < 2; i++) await act(async () => { fireEvent.click(checkout); });
+  assert.ok(offline.mock.callCount() >= 2);
+  offline.mock.restore();
+  state.config.stripeCheckout = {enabled: true, unitAmountCents: 150};
+  fireEvent.click(checkout);
+  await waitFor(() => {
+    assert.match(checkout.textContent!, /1\.50/);
+    assert.ok(!checkout.hasAttribute('disabled'));
+  });
+  assert.equal(visibleToast(), 'This checkout expired before payment.');
+  fadeToast();
+  assert.equal(visibleToast(), DMX_STRIPE_PRICE_CHANGED);
+});
+
+test('a background Solana warning waits for guest vending dismissal and preserves the checkout error', async t => {
+  let visible = true;
+  t.mock.getter(document, 'visibilityState', () => visible ? 'visible' : 'hidden');
+  const switchTab = (active: boolean) => act(() => {
+    visible = active;
+    document.dispatchEvent(new window.Event('visibilitychange'));
+  });
+  const {warn, close} = await openExpiredCheckout({solanaWallet: 'solana-buyer'});
+  const fadeToast = watchToastTimer(t);
+  switchTab(false);
+  act(() => warn('Check your wallet activity.'));
+  switchTab(true);
+  assert.equal(visibleToast(), undefined);
+  close();
+  assert.equal(visibleToast(), 'Check your wallet activity.');
+  fadeToast();
+  assert.equal(visibleToast(), 'This checkout expired before payment.');
+  fadeToast();
+  assert.equal(visibleToast(), undefined);
+});
+
+test('a wallet purchase failure waits for the Stripe vending reveal and its checkout notice to finish', async t => {
+  t.mock.method(document, 'hasFocus', () => true);
+  const buyer = '0x' + '33'.repeat(20);
+  const {close} = await openExpiredCheckout({buyer});
+  const scope = `${dmxControllerScope(config)}:${buyer}`;
+  const purchase = {hash: '0x' + '44'.repeat(32), quantity: 1, submittedAt: Date.now(), cardIds: [], settled: false};
+  const fadeToast = watchToastTimer(t);
+  act(() => saveDmxPurchase(scope, purchase.hash, purchase));
+  act(() => saveDmxPurchase(scope, purchase.hash, {...purchase, failed: true, settled: true}));
+  assert.equal(visibleToast(), undefined);
+  close();
+  assert.equal(visibleToast(), 'This checkout expired before payment.');
+  fadeToast();
+  assert.equal(visibleToast(), 'The purchase did not deliver any cards.');
+  fadeToast();
+  act(() => { window.dispatchEvent(new window.Event('focus')); });
+  assert.equal(visibleToast(), undefined);
 });
 
 test('a guest authentication failure keeps the reveal open and recovers automatically', async () => {

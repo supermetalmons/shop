@@ -6,11 +6,10 @@ import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { ShopInventorySection } from '../shop/ui/ShopInventorySection';
 import type { InventoryItem } from '../types';
 import { EthereumWalletPicker } from './EthereumWalletPicker';
-import { dmxControllerScope, dmxInventoryKey, dmxReceiptsKey, dmxSaleConfigKey, readDmxPurchase } from './dmxSale';
+import { dmxControllerScope, dmxInventoryKey, dmxReceiptsKey, dmxSaleConfigKey, type DmxPurchase } from './dmxSale';
 import { useDmxPurchaseInventory } from './useDmxPurchaseInventory';
 import { useDmxDiscount } from './useDmxDiscount';
 import { dmxSaleConfigQuery, useDmxSaleConfig } from './useDmxSaleConfig';
-import { subscribeEthereumStorage } from './state';
 import { ethereumWalletActionChanged, useEthereumWalletAction } from './useEthereumWalletAction';
 import { hasDmxIntent, subscribeDmxIntent } from './dmxPurchaseJournal';
 import { submitDmxPurchase } from './dmxSubmission';
@@ -60,7 +59,9 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
   const config = suppliedConfigError !== undefined ? suppliedConfig : queried.config;
   const configError = suppliedConfigError ?? queried.configError;
   const client = useQueryClient();
-  const stripe = useDmxStripeCheckout(chainId, config, showToast);
+  const showCheckoutError = purchaseNotices?.showCheckoutError ?? showToast;
+  const showPurchaseError = purchaseNotices?.showPurchaseError ?? showToast;
+  const stripe = useDmxStripeCheckout(chainId, config, showPurchaseError);
   const hasStripeShipments = stripe.deliveries.length > 0 || stripe.orders.some(order => order.provisionalCardIds?.length);
   const showStripeRecovery = !stripe.reveal && !stripe.loading && Boolean(stripe.missingOrder || stripe.error && !stripe.history.error);
   const hasStripeContent = hasStripeShipments || stripe.history.hasMore || Boolean(stripe.history.error) || showStripeRecovery;
@@ -71,33 +72,35 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
   const [mintReveal, setMintReveal] = useState<(DmxVendingReveal & { scope: string }) | null>(null);
   const mintOpener = useRef<HTMLElement | null>(null);
   const mintHash = mintReveal?.key;
-  const { scope, owner, owned, legacy, legacyScope, refreshReceipts } =
-    useDmxPurchaseInventory(chainId, config, wallet, mintHash, { purchaseNotices, suspended });
   const mintScope = mintReveal?.scope;
+  const updateMint = useCallback((scope: string, key: string, purchase: DmxPurchase | undefined, failed: boolean) => {
+    const error = failed ? 'This mint did not deliver any cards.'
+      : !purchase || purchase.settled && !purchase.cardIds.length ? 'Card delivery could not be verified. Check your wallet.' : undefined;
+    setMintReveal(current => current?.key === key && current.scope === scope
+      ? { ...current, cardIds: purchase?.cardIds ?? [], error } : current);
+  }, []);
+  const vending = Boolean(mintReveal || stripe.reveal);
+  const setVendingOpen = purchaseNotices?.setVendingOpen;
+  useLayoutEffect(() => {
+    if (!setVendingOpen || !vending) return;
+    setVendingOpen(true);
+    return () => setVendingOpen(false);
+  }, [vending, setVendingOpen]);
+  const { scope, owner, owned, legacy, legacyScope, refreshReceipts } = useDmxPurchaseInventory(chainId, config, wallet, mintHash, {
+    purchaseNotices, suspended: suspended || wallet.status === 'choosing', vending, updateMint,
+  });
   useEffect(() => {
     if (!mintHash) return;
-    if (!scope || scope !== mintScope) {
-      setMintReveal(null);
-      return;
-    }
-    const refresh = () => {
-      const purchase = readDmxPurchase(scope, mintHash);
-      const error = purchase?.failed ? 'This mint did not deliver any cards.'
-        : !purchase || purchase.settled && !purchase.cardIds.length ? 'Card delivery could not be verified. Check your wallet.' : undefined;
-      setMintReveal(current => current?.key === mintHash && current.scope === scope
-        ? { ...current, cardIds: purchase?.cardIds ?? [], error } : current);
-    };
-    const unsubscribe = subscribeEthereumStorage(`${scope}:purchase:${mintHash}`, refresh);
-    refresh();
-    return unsubscribe;
-  }, [scope, mintScope, mintHash]);
+    if (mintScope !== scope) setMintReveal(null);
+    else void client.invalidateQueries({queryKey: dmxReceiptsKey(scope)});
+  }, [client, scope, mintHash, mintScope]);
   const reveal = mintReveal?.scope === scope ? mintReveal : stripe.reveal;
   const revealError = reveal?.error;
   const closeReveal = useCallback(() => {
-    if (mintHash && mintScope === scope) setMintReveal(null);
-    else stripe.dismissReveal();
-    if (revealError) showToast(revealError);
-  }, [mintHash, mintScope, scope, stripe.dismissReveal, revealError, showToast]);
+    if (mintHash && mintScope === scope) return setMintReveal(null);
+    stripe.dismissReveal();
+    if (revealError) showCheckoutError(revealError);
+  }, [mintHash, mintScope, scope, stripe.dismissReveal, revealError, showCheckoutError]);
   const [recovery, setRecovery] = useState<{
     scope: string; provider: typeof wallet.provider; request: ReturnType<typeof dmxRecoveryRequest>; config: DmxSaleConfig;
   } | null>(null);
@@ -140,6 +143,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
     const { signal } = controller;
     const departure = watchPurchaseDeparture(() => controller.abort());
     const refreshSale = () => abortableEthereumOperation(client.fetchQuery({...dmxSaleConfigQuery(chainId), retry: false}), signal);
+    let openingReveal = false;
     try {
       let checkReceipts: (() => void) | undefined;
       const checkQuote = () => {
@@ -168,16 +172,19 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
         check: checkQuote,
         onSubmitted: hash => {
           if (current.current.scope === walletScope) {
+            openingReveal = true;
             setMintReveal({ key: hash, scope: walletScope, quantity, cardIds: [], opener: mintOpener.current });
           }
         },
       });
     } catch (error) {
-      if (!signal.aborted && current.current.scope === walletScope) current.current.showToast(ethereumWalletError(error));
+      if (!signal.aborted && current.current.scope === walletScope) {
+        showPurchaseError(ethereumWalletError(error), hasDmxIntent(walletScope));
+      }
       return false;
     } finally {
       departure.dispose();
-      void client.invalidateQueries({ queryKey: dmxReceiptsKey(walletScope) });
+      if (!openingReveal) void client.invalidateQueries({ queryKey: dmxReceiptsKey(walletScope) });
     }
   }
   async function verifyRecovery(action: DmxRecoveryAction, confirmation: DmxRecoveryConfirmation | undefined, controller: AbortController) {
@@ -245,9 +252,15 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
     if (action.connecting) return watchPurchaseDeparture(action.cancel).dispose;
   }, [action.connecting, action.cancel]);
   const walletMutationPending = action.pending || stripe.busy || stripe.resolvingReturn || recovering || redemption.busy;
-  const error = action.error || wallet.error || (configError && !config ? saleLoadError : null)
+  const { error: actionError, clearError } = action;
+  const purchaseError = actionError || wallet.error;
+  const error = purchaseError || (configError && !config ? saleLoadError : null)
     || (owned.isError && !owned.data ? 'Couldn’t load your cards.' : null);
-  useEffect(() => { if (error) showToast(error); }, [error, showToast]);
+  const reportError = purchaseError ? showPurchaseError : showToast;
+  useEffect(() => {
+    if (error) reportError(error);
+    if (actionError) clearError();
+  }, [error, reportError, actionError, clearError]);
   const cards = useMemo<InventoryItem[]>(() => config ? (owned.data ?? []).filter(tokenId => !redemption.hiddenIds.has(String(tokenId))).map(tokenId => ({
     id: ethereumAssetId(config.chainId, config.collectionAddress, String(tokenId)), dropId: dmxProduct(config.chainId).dropId, kind: 'dude',
     name: `Card #${tokenId}`, image: dmxFulfillmentCardImage(tokenId)!, dudeId: tokenId,
@@ -300,7 +313,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
     if (actionBusy) return;
     if (intent.kind === 'checkout') {
       if (intent.authSubject && intent.authSubject !== currentDmxGuestSubject()) {
-        showToast('Your checkout session changed. Choose Checkout again.');
+        showPurchaseError('Your checkout session changed. Choose Checkout again.');
         return;
       }
       void stripe.start(intent.quantity, { config: intent.config, unitAmountCents: intent.unitAmountCents });
@@ -308,7 +321,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
     }
     const walletError = dmxMintWalletError(intent.wallet, wallet);
     if (walletError) {
-      showToast(walletError);
+      showPurchaseError(walletError);
       return;
     }
     if (intent.mintAction === 'connect') {
@@ -318,7 +331,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
       if (recoveryScope && issuingSale && owner) {
         try {
           setRecovery({scope: recoveryScope, config: issuingSale, provider: wallet.provider, request: dmxRecoveryRequest(recoveryScope, owner)});
-        } catch (error) { showToast(ethereumWalletError(error)); }
+        } catch (error) { showPurchaseError(ethereumWalletError(error)); }
       }
     } else {
       mintOpener.current = intent.opener;

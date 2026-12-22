@@ -224,6 +224,29 @@ test('a refusal anywhere in the wallet error prevents another approval', async (
   }
 });
 
+test('a conflicting RPC or simulation failure vetoes an expiry retry even without a second message', async () => {
+  for (const detail of [
+    { code: 4100 },
+    { code: -32097 },
+    { data: { err: 'AlreadyProcessed' } },
+    { data: { DuplicateInstruction: 0 } },
+    { data: { InstructionError: [0, { Custom: 42 }] } },
+    { data: { InsufficientFundsForRent: { account_index: 0 } } },
+    { data: { ProgramExecutionTemporarilyRestricted: { account_index: 0 } } },
+    { transactionError: { InstructionError: [0, { Custom: 42 }] } },
+    { transactionMessage: 'Insufficient funds' },
+    { simulationError: 'AlreadyProcessed' },
+    { simulationError: { InstructionError: [0, { Custom: 42 }] } },
+    { simulationError: { code: 4001, message: 'User rejected the transaction' } },
+    { simulationError: new Error('Transaction simulation failed: insufficient funds') },
+  ]) {
+    const { pending, attempts, toasts } = sendWithRetry(new WalletSendTransactionError('Blockhash expired', detail));
+    await assert.rejects(pending, error => !isRetryableBlockhashExpiry(error) && !unresolvedSubmission(error)?.signature);
+    assert.equal(attempts(), 1);
+    assert.deepEqual(toasts, []);
+  }
+});
+
 test('signing failure wins over an unrelated expiry regardless of adapter field order', async () => {
   const signing = new WalletSignTransactionError('Signing failed');
   const expiry = new TransactionExpiredTimeoutError(signature, 30);
@@ -321,6 +344,18 @@ test('a wallet warning that names another transaction cannot endorse either sign
   const warning = openingFailureMessage(classifySignedTransactionSendError(buildTransaction(), failure), 'Failed to open')!;
   assert.match(warning, /conflicting/i);
   assert.ok(!warning.includes(signature) && !warning.includes(other));
+});
+
+test('a structured duplicate checks expected accounts only for a send failure', async t => {
+  const rpc = { code: -32002, data: { err: 'AlreadyProcessed' } };
+  const check = t.mock.fn(async () => true);
+  const recover = (error: unknown) => recoverConnectionSendError(buildTransaction(), {} as Connection, error, {
+    onAlreadyProcessedWithoutSignature: check,
+  }, 'wallet-send');
+  assert.equal(await recover(new WalletSendTransactionError('Wallet failed', rpc)), null);
+  assert.equal(check.mock.callCount(), 1);
+  await assert.rejects(recover(new WalletSendTransactionError('Wallet failed', { simulationError: rpc })));
+  assert.equal(check.mock.callCount(), 1);
 });
 
 test('simulation-only duplicate details cannot trigger account or signature recovery', async () => {
@@ -514,6 +549,50 @@ test('untimed signed sends confirm the signature that was broadcast even if the 
   assert.deepEqual(polled, [signature, signature]);
 });
 
+test('a send-only wallet cannot contradict an in-place signature on return or in an error', async t => {
+  for (const response of [
+    otherSignature,
+    new WalletSendTransactionError('Already processed', { signature: otherSignature }),
+    new WalletSendTransactionError('Blockhash expired', structuredClone(new TransactionExpiredTimeoutError(otherSignature, 30))),
+  ]) {
+    const sendTransaction = t.mock.fn(async (tx: VersionedTransaction) => {
+      tx.signatures[0] = bs58.decode(signature);
+      if (typeof response === 'string') return response;
+      throw response;
+    });
+    const getSignatureStatus = t.mock.fn(async () => ({
+      context: { slot: 1 }, value: { slot: 1, confirmations: 1, err: null, confirmationStatus: 'confirmed' },
+    }));
+    const checkAccounts = t.mock.fn(async () => true);
+    const wallet = { sendTransaction } as unknown as WalletContextState;
+    const { result } = renderHook(() => useWalletTransactions(wallet, assert.fail));
+    const send = () => result.current.sendAndConfirmViaConnection(buildTransaction(), { getSignatureStatus } as unknown as Connection, {
+      onAlreadyProcessedWithoutSignature: checkAccounts,
+    });
+    await assert.rejects(result.current.retryAfterBlockhashExpiry(send, 'Approve again', () => true), error => {
+      const warning = unresolvedSubmission(error);
+      assert.equal(warning?.signature, null);
+      assert.match(warning.message, /conflicting/i);
+      assert.ok(!warning.message.includes(signature) && !warning.message.includes(otherSignature));
+      return true;
+    });
+    assert.equal(sendTransaction.mock.callCount(), 1);
+    assert.equal(getSignatureStatus.mock.callCount(), 0);
+    assert.equal(checkAccounts.mock.callCount(), 0);
+  }
+});
+
+test('a send-only wallet can supply the same signature in place and in its response', async () => {
+  const wallet = {
+    async sendTransaction(tx: VersionedTransaction) {
+      tx.signatures[0] = bs58.decode(signature);
+      return signature;
+    },
+  } as unknown as WalletContextState;
+  const { result } = renderHook(() => useWalletTransactions(wallet, assert.fail));
+  assert.equal(await result.current.signAndSendViaConnection(buildTransaction(), {} as Connection), signature);
+});
+
 test('an empty wallet response never counts as account recovery', async () => {
   const wallet = { sendTransaction: async () => '' } as unknown as WalletContextState;
   const { result } = renderHook(() => useWalletTransactions(wallet, () => {}));
@@ -546,7 +625,9 @@ test('a wallet reporting an expired blockhash before submission prompts once mor
   const preflight = new SendTransactionError({
     action: 'simulate', signature: '', transactionMessage: 'BlockhashNotFound', logs: [],
   });
-  for (const expired of [new Error('Blockhash expired'), preflight, structuredClone(preflight)]) {
+  const simulation = Object.assign(new Error('Blockhash expired'), { simulationError: 'BlockhashNotFound' });
+  const rpc = Object.assign(new Error('Blockhash expired'), { code: -32002, data: { err: 'BlockhashNotFound' } });
+  for (const expired of [new Error('Blockhash expired'), preflight, structuredClone(preflight), simulation, rpc]) {
     const { pending, toasts, attempts } = sendWithRetry(new WalletSendTransactionError(expired.message, expired));
     assert.equal(await pending, signature);
     assert.equal(attempts(), 2);

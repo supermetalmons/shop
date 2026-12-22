@@ -6,7 +6,7 @@ import {
   isSubmittedTransactionFailureError,
   sendSignedTransactionViaConnection,
 } from '../../lib/solana';
-import { payerSignature, TransactionFailure, transactionFailure, validSignature } from '../../lib/solanaTransaction';
+import { payerSignature, transactionFailure, walletSendSignature } from '../../lib/solanaTransaction';
 import { isRetryableBlockhashExpiry, recoverConnectionSendError, type SendViaConnectionOptions } from './transactionSupport';
 
 export function useWalletTransactions(wallet: WalletContextState, showToast: (message: string) => void) {
@@ -53,13 +53,9 @@ export function useWalletTransactions(wallet: WalletContextState, showToast: (me
       try {
         reported = await sendTransaction(tx, targetConnection, { skipPreflight: false });
       } catch (err) {
-        return recoverConnectionSendError(tx, targetConnection, err, options);
+        return recoverConnectionSendError(tx, targetConnection, err, options, 'wallet-send');
       }
-      const signature = payerSignature(tx) ?? reported;
-      if (!validSignature(signature)) {
-        throw new TransactionFailure('unresolved', 'Wallet did not return a valid signature. Check your wallet activity.', undefined);
-      }
-      return signature;
+      return walletSendSignature(tx, reported);
     },
     [sendTransaction, wallet],
   );

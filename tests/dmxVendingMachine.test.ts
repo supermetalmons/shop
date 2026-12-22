@@ -304,6 +304,30 @@ test('a slow mint stays open without extra controls and resumes when its card ar
   assert.equal(onClose.mock.callCount(), 1);
 });
 
+test('a verified failure appears beside Close and clears if the mint recovers', async () => {
+  const machine = (error?: string) => createElement(DmxVendingMachine, {
+    quantity: 1, reveal: { key: 'mint', quantity: 1, cardIds: error ? [] : [63], error }, onClose() {},
+  });
+  const message = 'This mint did not deliver any cards.';
+  const view = render(machine(message));
+  const dialog = within(view.getByRole('dialog'));
+  const status = dialog.getByRole('status');
+  const close = { name: 'Close vending machine' };
+  const closeButton = dialog.getByRole('button', close);
+  assert.equal(dialog.getByText(message), status);
+  assert.ok(status.closest('.dmx-vending-error')?.contains(closeButton));
+  assert.equal(dialog.getByRole('button', { name: 'Insert a coin' }).getAttribute('aria-disabled'), 'true');
+  closeButton.focus();
+  assert.ok(document.activeElement === closeButton);
+  await act(async () => view.rerender(machine()));
+  assert.ok(document.activeElement === view.getByRole('dialog'));
+  assert.equal(dialog.getByRole('status'), status);
+  assert.equal(status.closest('.dmx-vending-error'), null);
+  assert.equal(dialog.queryByText(message), null);
+  assert.equal(dialog.queryByRole('button', close), null);
+  assert.equal(dialog.getByRole('button', { name: 'Insert a coin' }).getAttribute('aria-disabled'), 'false');
+});
+
 test('a retryable order failure keeps retrying silently until it recovers', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const onClose = t.mock.fn();

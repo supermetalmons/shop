@@ -24,7 +24,8 @@ function useReportBusy(notify: ((busy: boolean) => void) | undefined, busy: bool
   useLayoutEffect(() => () => { notify?.(false); }, [notify]);
 }
 
-function useDmxSaleQueue({ wallet, blocked, suspended, showToast }: DmxSalePageProps) {
+function useDmxSaleQueue({ wallet, blocked, suspended, showToast, purchaseNotices }: DmxSalePageProps) {
+  const showPurchaseError = purchaseNotices?.showPurchaseError ?? showToast;
   const [queue, setQueue] = useState<DmxSaleQueue>(idleDmxQueue);
   const current = useRef(queue);
   const replace = useCallback((expected: DmxSaleQueue, next: DmxSaleQueue) => {
@@ -42,8 +43,8 @@ function useDmxSaleQueue({ wallet, blocked, suspended, showToast }: DmxSalePageP
   useLayoutEffect(() => {
     if (!pendingIntent) return;
     const { next, error } = advanceDmxSaleQueue(pendingIntent, wallet, blocked || suspended);
-    if (replace(pendingIntent, next) && error) showToast(error);
-  }, [pendingIntent, wallet.address, wallet.provider, wallet.status, wallet.error, blocked, suspended, replace, showToast]);
+    if (replace(pendingIntent, next) && error) showPurchaseError(error);
+  }, [pendingIntent, wallet.address, wallet.provider, wallet.status, wallet.error, blocked, suspended, replace, showPurchaseError]);
   return { pendingIntent, takeQueuedIntent, enqueue: (intent: DmxSaleIntent) => replace(idleDmxQueue, intent) };
 }
 

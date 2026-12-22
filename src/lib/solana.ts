@@ -201,9 +201,15 @@ async function waitForCondition(check: () => Promise<boolean>, opts: AttemptPoll
   return false;
 }
 
-export function classifySignedTransactionSendError(tx: VersionedTransaction | null, error: unknown) {
+export function classifySignedTransactionSendError(
+  tx: VersionedTransaction | null,
+  error: unknown,
+  source: 'wallet-send' | 'broadcast' = 'broadcast',
+) {
   const signature = tx && payerSignature(tx);
-  const failure = transactionFailure(signature ? { stage: 'broadcast', signature } : { stage: 'wallet-send' }, error);
+  const failure = transactionFailure(source === 'broadcast' && signature
+    ? { stage: 'broadcast', signature }
+    : { stage: 'wallet-send', signature }, error);
   if (failure instanceof TransactionFailure && failure.kind === 'failed' &&
       failure.message === transactionMessage(error)) return error;
   return failure;
