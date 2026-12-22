@@ -82,9 +82,9 @@ export function useShopActionHandlers(options: ActionHandlersOptions) {
         if (retryDiscount) throw new Error('Couldn’t verify the mint price. Please try again.');
         return !discountChecking;
       },
-      execute: () => mode === 'mint'
-        ? latest.current.purchase.handleMint(quantity, variantKey)
-        : latest.current.purchase.handleDiscountMint(quantity, variantKey),
+      execute: signal => mode === 'mint'
+        ? latest.current.purchase.handleMint(quantity, variantKey, signal)
+        : latest.current.purchase.handleDiscountMint(quantity, variantKey, signal),
     }).catch(report);
   };
   const handleClaim: ActionHandlersOptions['claim']['handleClaim'] = (payload) => {
@@ -144,12 +144,11 @@ export function useShopActionHandlers(options: ActionHandlersOptions) {
   const handleAdminIrlRedeem: ActionHandlersOptions['receipts']['handleAdminIrlRedeem'] = (target) => {
     if (options.blockViewerModeAction()) return Promise.resolve();
     const intent = inventoryIntent(target ? [target] : options.selection.deliverableItems, !target);
-    const overlayGeneration = options.reveal.getSessionGeneration();
     const deliveryGeneration = options.modals.deliveryIntentGenerationRef.current;
     return continuation.run({
       ...intent, key: 'admin-redeem', requirement: 'sign-in', cancelled: undefined,
       isCurrent: () => target
-        ? latest.current.reveal.getSessionGeneration() === overlayGeneration && !latest.current.reveal.isClosing()
+        ? options.reveal.isCurrentPresentation()
         : latest.current.modals.deliveryOpen && latest.current.modals.deliveryIntentGenerationRef.current === deliveryGeneration,
       execute: () => {
         const currentTarget = target ? findItem(latest.current, target.id) : undefined;
@@ -168,10 +167,9 @@ export function useShopActionHandlers(options: ActionHandlersOptions) {
     });
   };
   const continueReveal = <T,>(execute: () => T | Promise<T>, cancelled: T) => {
-    const generation = options.reveal.getSessionGeneration();
     return continuation.run({
       key: 'reveal', requirement: 'sign-in', expectedWallet: options.owner, cancelled,
-      isCurrent: () => latest.current.reveal.getSessionGeneration() === generation && !latest.current.reveal.isClosing(),
+      isCurrent: options.reveal.isCurrentPresentation,
       execute,
     }).catch((error) => { report(error); return cancelled; });
   };
@@ -190,6 +188,7 @@ export function useShopActionHandlers(options: ActionHandlersOptions) {
     openSelectedBox: (item: InventoryItem) => openBox(item),
     openPendingReveal: (item: InventoryItem, rect: DOMRect) => openBox(item, rect),
     handleRevealOverlayClick: () => {
+      if (!options.reveal.isCurrentPresentation()) return;
       const overlay = latest.current.reveal.getCurrentOverlay();
       if (overlay?.hasRevealAttempted || overlay?.revealedIds?.length) {
         return latest.current.reveal.handleRevealOverlayClick();
@@ -197,9 +196,10 @@ export function useShopActionHandlers(options: ActionHandlersOptions) {
       return continueReveal(() => latest.current.reveal.handleRevealOverlayClick(), undefined);
     },
     handlePonchoOverlayRequestReveal: () => {
+      if (!options.reveal.isCurrentPresentation()) return 'retry' as const;
       const operation = opening.current;
       const overlay = latest.current.reveal.getCurrentOverlay();
-      if (operation && overlay?.id === operation.id && overlay.dropId === operation.dropId && !latest.current.reveal.isClosing()) {
+      if (operation && overlay?.id === operation.id && overlay.dropId === operation.dropId) {
         operation.reveal ??= Promise.resolve(latest.current.reveal.handlePonchoOverlayRequestReveal());
         return operation.reveal;
       }

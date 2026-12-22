@@ -58,16 +58,6 @@ export type ViewerOverlayInput = Pick<RevealOverlayState,
   viewerMode: NonNullable<RevealOverlayState['viewerMode']>;
 };
 
-export type EarlyPackRevealGate = {
-  boxAssetId: string;
-  dropId: string;
-  owner: string | undefined;
-  revealSession: number;
-  wallet: string;
-  confirmation: Promise<boolean>;
-  settleConfirmation: (confirmed: boolean) => void;
-};
-
 export type ReceiptImageViewerOverlayProps = {
   dropId: string;
   overlayStyle?: CSSProperties;

@@ -23,12 +23,13 @@ type ShopActionRequest<T> = {
   ready?: () => boolean;
   readinessTimeoutMs?: number;
   readinessError?: string;
-  execute: () => Promise<T> | T;
+  execute: (signal: AbortSignal) => Promise<T> | T;
   cancelled: T;
 };
 
 type PendingAction = { key: string; phase: 'authenticating' | 'running' };
 type ActionOperation = {
+  key: string;
   controller: AbortController;
   scopeKey: string;
   wallet: string | undefined;
@@ -40,7 +41,7 @@ type ActionOperation = {
   prepare: (() => boolean | void) | undefined;
   readinessError: string | undefined;
   ready: () => boolean;
-  execute: () => Promise<unknown> | unknown;
+  execute: ShopActionRequest<unknown>['execute'];
   resolve: (value: unknown) => void;
   reject: (error: unknown) => void;
   cancel: () => void;
@@ -80,6 +81,11 @@ export function useShopActionContinuation(options: ShopActionContinuationOptions
     operation.removeCancellationListener();
     if (operation.stage !== 'running') release(operation);
   }, [release]);
+
+  const cancelSelectionAction = useCallback(() => {
+    const key = active.current?.key;
+    if (key === 'open-box' || key === 'open-ship') cancel();
+  }, [cancel]);
 
   const ensureActionSignedIn = useCallback(async (): Promise<boolean> => {
     const operation = active.current;
@@ -164,7 +170,8 @@ export function useShopActionContinuation(options: ShopActionContinuationOptions
         clearTimeoutFor(operation);
         setPendingAction((pending) => pending ? { ...pending, phase: 'running' } : pending);
         operation.releaseReload = blockRouteReload();
-        Promise.resolve(operation.execute()).then(operation.resolve, operation.reject).finally(() => release(operation));
+        Promise.resolve(operation.execute(operation.controller.signal))
+          .then(operation.resolve, operation.reject).finally(() => release(operation));
       } catch (error) {
         if (operation.stage === 'running') {
           operation.reject(error);
@@ -189,6 +196,7 @@ export function useShopActionContinuation(options: ShopActionContinuationOptions
     let settled = false;
     const result = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
     const operation: ActionOperation = {
+      key: request.key,
       controller,
       scopeKey: latest.current.scopeKey,
       wallet: latest.current.connectedWallet,
@@ -264,5 +272,5 @@ export function useShopActionContinuation(options: ShopActionContinuationOptions
     return result;
   }, [cancel, release]);
 
-  return { pendingAction, run, cancel, ensureActionSignedIn };
+  return { pendingAction, run, cancel, cancelSelectionAction, ensureActionSignedIn };
 }

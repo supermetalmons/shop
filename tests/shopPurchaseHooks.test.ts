@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import test, { after, afterEach, mock } from 'node:test';
 import { createElement, useState, type PropsWithChildren } from 'react';
 import { hexToBytes } from '@noble/hashes/utils.js';
-import { Connection, PublicKey, TransactionMessage, VersionedTransaction } from '@solana/web3.js';
+import bs58 from 'bs58';
+import { Connection, PublicKey, TransactionExpiredTimeoutError, TransactionMessage, VersionedTransaction } from '@solana/web3.js';
+import { WalletSendTransactionError } from '@solana/wallet-adapter-base';
+import type { WalletContextState } from '@solana/wallet-adapter-react';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 import { getFrontendDrop } from '../src/config/deployment.ts';
 import * as boxMinter from '../src/lib/boxMinter.ts';
 import { navigate } from '../src/navigation.ts';
 import { scheduleRouteReload } from '../src/lib/routeLoading.ts';
+import { TOAST_FADE_MS, TOAST_VISIBLE_MS } from '../src/shop/ui/feedback.ts';
 
 const { dom } = setupFrontendDom();
 const { act, cleanup, renderHook, waitFor } = await import('@testing-library/react');
@@ -15,6 +19,8 @@ const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query
 const { useHeaderWallet } = await import('../src/shop/account/useHeaderWallet.ts');
 const { useShopActionContinuation } = await import('../src/shop/account/useShopActionContinuation.ts');
 const { useShopActionHandlers } = await import('../src/shop/useShopActionHandlers.ts');
+const { useWalletTransactions } = await import('../src/shop/commerce/useWalletTransactions.ts');
+const { useShopFeedback } = await import('../src/shop/ui/useShopFeedback.ts');
 const { useMintPanelForm } = await import('../src/shop/purchase/useMintPanelForm.ts');
 const { useShopPurchaseActionsWithRuntime: useShopPurchaseActions } = await import('../src/shop/purchase/useShopPurchaseActionsWithRuntime.ts');
 const { useEffectiveMintStats } = await import('../src/shop/purchase/useShopPurchaseState.ts');
@@ -76,6 +82,7 @@ function harness(discountMintsPerWallet = 2) {
     requireRouteDrop: () => drop,
     setVisible: () => { events.push('wallet-modal'); },
     showToast: (message) => { events.push(`toast:${message}`); },
+    showSubmissionWarning: (message) => { events.push(`toast:${message}`); },
     isUserRejectedError: () => false,
     rememberCheckoutStarted: () => { events.push('remember-checkout'); },
     sendAndConfirmMintViaConnection: async (tx, connection) => {
@@ -178,6 +185,180 @@ test('a failed lookup cannot authorize full price when the live allowance covers
   assert.equal(result.current.minting, false);
 });
 
+function useMintActions(props: Options, runtime: Runtime) {
+  const purchase = useShopPurchaseActions(props, runtime);
+  const continuation = useShopActionContinuation({
+    connectedWallet: props.connectedWallet, scopeKey: props.routeDrop?.dropId ?? '/', showToast: props.showToast,
+    ensureWalletConnected: async () => props.connectedWallet ?? null,
+    ensureSignedIn: async () => assert.fail('Mint does not need a sign-in'),
+  });
+  const handlers = useShopActionHandlers({
+    continuation, purchase, routeDropId: props.routeDrop?.dropId,
+    blockViewerModeAction: props.blockViewerModeAction, showToast: props.showToast,
+  } as Parameters<typeof useShopActionHandlers>[0]);
+  return { purchase, handlers, pending: continuation.pendingAction };
+}
+
+function renderWalletMint(options: Options, runtime: Runtime, wallet: WalletContextState) {
+  return renderHook(({ suspended, buyer }) => {
+    const feedback = useShopFeedback(suspended, buyer.connectedWallet);
+    const { sendAndConfirmMintViaConnection } = useWalletTransactions(wallet, feedback.showToast);
+    const actions = useMintActions({ ...buyer, ...feedback, sendAndConfirmMintViaConnection }, runtime);
+    return { ...actions, feedback };
+  }, { initialProps: { suspended: false, buyer: options } });
+}
+
+test('hidden submission warnings get a full display interval and ordinary toasts never replay', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { result, rerender } = renderHook((hidden: boolean) => useShopFeedback(hidden, 'buyer'), { initialProps: true });
+  act(() => result.current.showSubmissionWarning('Check wallet'));
+  act(() => t.mock.timers.tick(60_000));
+  assert.equal(result.current.toast, null);
+  rerender(false);
+  act(() => result.current.showToast('Unrelated notice'));
+  assert.equal(result.current.toast, 'Check wallet');
+  assert.equal(result.current.toastVisible, true);
+  act(() => t.mock.timers.tick(TOAST_VISIBLE_MS));
+  assert.equal(result.current.toastVisible, false);
+  act(() => t.mock.timers.tick(TOAST_FADE_MS));
+  assert.equal(result.current.toast, null);
+  rerender(true);
+  act(() => result.current.showToast('Hidden notice'));
+  rerender(false);
+  assert.equal(result.current.toast, null);
+});
+
+test('a wallet change clears visible warnings and invalidates callbacks from the old session', () => {
+  const { result, rerender } = renderHook((wallet: string) => useShopFeedback(false, wallet), { initialProps: 'buyer' });
+  const report = result.current.showSubmissionWarning;
+  act(() => report('Original warning'));
+  rerender('other');
+  assert.equal(result.current.toast, null);
+  rerender('buyer');
+  act(() => report('Stale warning'));
+  assert.equal(result.current.toast, null);
+});
+
+for (const mode of ['mint', 'discount'] as const) {
+  for (const destination of ['product', 'preview', 'other wallet'] as const) {
+    test(`${mode} keeps an unresolved wallet warning scoped to the buyer on ${destination}`, async () => {
+      const { options, runtime, events } = mode === 'mint' ? harness() : discountHarness();
+      const reply = deferred<void>();
+      const wallet = {
+        async sendTransaction() {
+          events.push('wallet send');
+          await reply.promise;
+          throw new WalletSendTransactionError('Failed to fetch', new TypeError('Failed to fetch'));
+        },
+      } as unknown as WalletContextState;
+      const { result, rerender } = renderWalletMint(options, runtime, wallet);
+      await waitFor(() => assert.equal(result.current.purchase.discountChecking, false));
+      await act(async () => {
+        const { handlers } = result.current;
+        void (mode === 'mint' ? handlers.handleMint(2) : handlers.handleDiscountMint(1));
+      });
+      assert.deepEqual(events, ['build', 'wallet send']);
+      if (destination !== 'product') rerender({ suspended: true, buyer: { ...options, routeDrop: null, routeConnection: null } });
+      await act(async () => reply.resolve());
+      await waitFor(() => assert.equal(result.current.pending, null));
+      if (destination !== 'product') {
+        assert.equal(result.current.feedback.toast, null);
+        act(() => result.current.feedback.showToast('ordinary notice'));
+        if (destination === 'other wallet') {
+          const publicKey = new PublicKey(new Uint8Array(32).fill(3));
+          await act(async () => rerender({ suspended: true, buyer: { ...options, connectedWallet: publicKey.toBase58(), publicKey } }));
+        }
+        await act(async () => rerender({ suspended: false, buyer: options }));
+      }
+      if (destination === 'other wallet') assert.equal(result.current.feedback.toast, null);
+      else assert.match(result.current.feedback.toast!, /check your wallet activity/i);
+      assert.deepEqual(events, ['build', 'wallet send']);
+    });
+  }
+}
+
+for (const mode of ['mint', 'discount'] as const) {
+  for (const [phase, change, started] of [
+    ['build', 'route', ['build']],
+    ['signing', 'wallet', ['build', 'sign']],
+    ['expiry', 'route', ['build', 'sign', 'send']],
+    ['expiry', 'wallet', ['build', 'sign', 'send']],
+    ['lost response', 'route', ['build', 'sign', 'send']],
+    ['lost response', 'wallet', ['build', 'sign', 'send']],
+    ['wallet timeout', 'route', ['build', 'wallet send']],
+    ['wallet timeout', 'wallet', ['build', 'wallet send']],
+    ['broadcast', 'route', ['build', 'sign', 'send']],
+    ['wallet send', 'wallet', ['build', 'wallet send']],
+  ] as const) {
+    test(`${mode} handles a ${change} change during ${phase}`, async () => {
+      const { options, runtime, events } = mode === 'mint' ? harness() : discountHarness();
+      const gate = deferred<void>();
+      const build = runtime.buildMintBoxesTxWithAccounts;
+      runtime.buildMintBoxesTxWithAccounts = async (...args) => {
+        const mint = await build(...args);
+        if (phase === 'build') await gate.promise;
+        return mint;
+      };
+      const signature = bs58.encode(new Uint8Array(64).fill(7));
+      const timeout = phase === 'wallet timeout' ? structuredClone(new TransactionExpiredTimeoutError(signature, 30)) : null;
+      const wallet = {
+        signTransaction: phase === 'wallet send' || timeout ? undefined : async (tx: VersionedTransaction) => {
+          events.push('sign');
+          if (phase === 'signing') await gate.promise;
+          tx.signatures[0].fill(7);
+          return tx;
+        },
+        async sendTransaction() {
+          events.push('wallet send');
+          await gate.promise;
+          if (timeout) throw new WalletSendTransactionError(timeout.message, timeout);
+          return signature;
+        },
+      } as unknown as WalletContextState;
+      options.routeConnection = {
+        async sendRawTransaction() {
+          events.push('send');
+          await gate.promise;
+          if (phase === 'expiry') throw new Error('Transaction simulation failed: Blockhash not found');
+          if (phase === 'lost response') throw new TypeError('Failed to fetch');
+          return signature;
+        },
+        async getSignatureStatus(polled: string) {
+          events.push('poll');
+          assert.equal(polled, signature);
+          return { context: { slot: 1 }, value: { slot: 1, confirmations: 1, err: null, confirmationStatus: 'confirmed' } };
+        },
+      } as unknown as Connection;
+      const { result, rerender } = renderWalletMint(options, runtime, wallet);
+      await waitFor(() => assert.equal(result.current.purchase.discountChecking, false));
+      await act(async () => {
+        const { handlers } = result.current;
+        void (mode === 'mint' ? handlers.handleMint(2) : handlers.handleDiscountMint(1));
+      });
+      assert.deepEqual(events, started);
+      const publicKey = new PublicKey(new Uint8Array(32).fill(3));
+      const buyer = change === 'route' ? { ...options, routeDrop: null, routeConnection: null }
+        : { ...options, publicKey, connectedWallet: publicKey.toBase58() };
+      rerender({ suspended: false, buyer });
+      assert.equal(result.current.pending?.phase, 'running');
+      await act(async () => gate.resolve());
+      await waitFor(() => assert.equal(result.current.pending, null));
+      const { toast } = result.current.feedback;
+      assert.deepEqual(events.slice(started.length), phase === 'broadcast' || phase === 'wallet send'
+        ? ['poll', 'expected-assets', 'local-boxes', 'stats', 'inventory-after-mint'] : []);
+      if (timeout && change === 'route') {
+        assert.equal('signature' in timeout, false);
+        assert.equal(toast, timeout.message);
+      } else if (phase === 'lost response' && change === 'route') {
+        assert.match(toast!, /^Transaction may have been submitted/);
+        assert.ok(toast?.includes(signature));
+      } else {
+        assert.equal(toast, null);
+      }
+    });
+  }
+}
+
 function renderMintRetry(options: Options, runtime: Runtime) {
   const lookup = Promise.withResolvers<boolean>();
   let attempts = 0;
@@ -186,23 +367,14 @@ function renderMintRetry(options: Options, runtime: Runtime) {
     return lookup.promise;
   };
   const view = renderHook((props: Options) => {
-    const purchase = useShopPurchaseActions(props, runtime);
-    const continuation = useShopActionContinuation({
-      connectedWallet: props.connectedWallet, scopeKey: props.activeDiscountScope, showToast: props.showToast,
-      ensureWalletConnected: async () => props.connectedWallet ?? null,
-      ensureSignedIn: async () => assert.fail('Mint does not need a sign-in'),
-    });
-    const handlers = useShopActionHandlers({
-      continuation, purchase, routeDropId: props.routeDrop?.dropId,
-      blockViewerModeAction: props.blockViewerModeAction, showToast: props.showToast,
-    } as Parameters<typeof useShopActionHandlers>[0]);
+    const { purchase, handlers, pending } = useMintActions(props, runtime);
     const form = useMintPanelForm({
       ...props.routeDrop!, stats: props.effectiveMintStats,
       onMint: handlers.handleMint, onDiscountMint: handlers.handleDiscountMint,
-      busy: purchase.minting, actionsBlocked: Boolean(continuation.pendingAction),
+      busy: purchase.minting, actionsBlocked: Boolean(pending),
       discountAvailable: purchase.discountAvailable, discountMaxQuantity: purchase.discountMaxQuantity,
     });
-    return { purchase, handlers, form, pending: continuation.pendingAction };
+    return { purchase, handlers, form, pending };
   }, { initialProps: options });
   return { ...view, lookup, attempts: () => attempts };
 }

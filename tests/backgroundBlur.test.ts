@@ -432,12 +432,12 @@ test('toast elevation covers transfers, viewers, and fulfillment dialogs', () =>
   const elevation = (
     activeLayer: ModalLayer | null,
     receiptTransferOpen = false,
-    receiptViewerOpen = false,
+    viewerOpen = false,
   ) =>
     shouldToastAppearAboveModal({
       activeLayer,
       receiptTransferOpen,
-      receiptViewerOpen,
+      viewerOpen,
     });
 
   assert.equal(elevation(null), false);
@@ -628,6 +628,24 @@ test('global foreground layers have deterministic stacking', () => {
     styles.indexOf('.modal-overlay.receipt-transfer-modal-overlay.modal-overlay--suspended') >
       styles.indexOf('.modal-overlay.receipt-transfer-modal-overlay {'),
   );
+});
+
+test('toasts appear above the 111k artwork viewer and stay below unpacking', () => {
+  const view = render(createElement(BackgroundBlurPortal, {
+    open: true,
+    active: true,
+    children: createElement(Fragment, null,
+      createElement('style', null, source('../src/styles/reveal.css') + source('../src/styles/modals.css')),
+      createElement('div', { className: 'reveal-overlay ethereum-artwork-viewer', role: 'dialog' }),
+      createElement('div', { className: 'toast', role: 'status' }),
+    ),
+  }));
+  const overlay = view.getByRole('dialog');
+  const toast = view.getByRole('status');
+  const zIndex = (element: Element) => Number(getComputedStyle(element).zIndex);
+  assert.ok(zIndex(toast) > zIndex(overlay));
+  overlay.className = 'reveal-overlay reveal-overlay--dense-results';
+  assert.ok(zIndex(toast) < zIndex(overlay));
 });
 
 test('suspended blur filtering stays scoped to static viewers', () => {

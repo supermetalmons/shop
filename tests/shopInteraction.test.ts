@@ -21,7 +21,7 @@ test('sign-in belongs only to the waiting action and ends before the mutation fi
 
 const closed = {
   wallet: false, transfer: false, reveal: false, claim: false, shipment: false, notify: false,
-  suspended: false, ethereumModalOpen: false, receiptViewerOpen: false, revealClosing: false,
+  suspended: false, ethereumModalOpen: false, viewerMode: undefined, revealClosing: false,
 };
 
 test('the wallet picker can belong to the header while still covering product controls and other dialogs', () => {
@@ -40,6 +40,16 @@ test('the wallet picker can belong to the header while still covering product co
   assert.equal(ethereum.productSuspended, false);
 });
 
+test('toasts stay above card, pack and image viewers without changing unboxing', () => {
+  const reveal = { ...closed, reveal: true };
+  assert.equal(shopModalState(reveal).toastAboveModal, false);
+  for (const viewerMode of ['poncho-card', 'clear-card', 'clear-pack', 'mi-note-pack', 'receipt-image'] as const) {
+    const viewer = { ...reveal, viewerMode };
+    assert.equal(shopModalState(viewer).toastAboveModal, true, viewerMode);
+    assert.equal(shopModalState({ ...viewer, revealClosing: true }).toastAboveModal, true, viewerMode);
+  }
+});
+
 test('a closing reveal yields to lower dialogs but remains suspended beneath a transfer', () => {
   const closing = { ...closed, reveal: true, revealClosing: true };
   assert.deepEqual(shopModalState(closing), shopModalState(closed));
@@ -48,7 +58,7 @@ test('a closing reveal yields to lower dialogs but remains suspended beneath a t
   assert.equal(next.activeLayer, 'claim');
   assert.equal(next.notifySuspended, true);
   assert.equal(next.revealSuspended, false);
-  const suspended = shopModalState({ ...closed, reveal: true, suspended: true, receiptViewerOpen: true });
+  const suspended = shopModalState({ ...closed, reveal: true, suspended: true, viewerMode: 'receipt-image' });
   assert.equal(suspended.toastAboveModal, true);
   assert.equal(suspended.revealSuspended, false);
   assert.equal(suspended.notifySuspended, true);

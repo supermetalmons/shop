@@ -82,7 +82,7 @@ function rig() {
     } as unknown as DeliveryOptions);
     const receipts = useReceiptActions({
       wallet, modals, receiptState, connectedWallet: owner, connectedWalletRef,
-      publicKey, owner, ensureSignedIn: continuation.ensureActionSignedIn,
+      publicKey, owner, ownerRef, ensureSignedIn: continuation.ensureActionSignedIn,
       blockViewerModeAction: () => false, isSignedInWallet: sessionValid,
       getDropConfig: () => drop, requireKnownDropConfig: () => drop,
       getDropConnection: () => ({} as Connection), selectedDropId: drop.dropId,
@@ -90,9 +90,9 @@ function rig() {
         selectedCount: 1, selectedDropIds: [drop.dropId], selectedItems: [pack],
         deliverableItems: [pack], selectionOwner: owner, selectedDropFamily: drop.dropFamily,
       },
-      deliverableItems: [pack], clearSelection: () => {},
+      deliverableItems: [pack], removeSelected: () => {},
       getCurrentOverlay: () => null, closeRevealOverlay: () => {},
-      setVisible: () => {}, showToast, markAssetsHidden: () => {},
+      setVisible: () => {}, showToast, showSubmissionWarning: showToast, markAssetsHidden: () => {},
       refetchInventory: async () => ({ data: [] }),
       signAndSendPreparedViaConnection: async () => { throw new Error('Unexpected real submission'); },
     }, {
@@ -119,7 +119,7 @@ function rig() {
         inventory: [pack],
       },
       modals, delivery, receipts,
-      reveal: { getSessionGeneration: () => 1, isClosing: () => false },
+      reveal: { isCurrentPresentation: () => true },
     } as unknown as HandlerOptions);
     return { handlers, continuation, modals };
   }, { initialProps: initial });
@@ -146,6 +146,31 @@ test('navigation cancels a shipment opening that needed sign-in again after inve
   await waitFor(() => assert.equal(context.result.current.continuation.pendingAction, null));
   assert.equal(context.result.current.modals.deliveryOpen, false);
   assert.deepEqual(context.messages, []);
+});
+
+test('dismissing the selection during a second sign-in prevents Send from opening Shipment', async () => {
+  const context = rig();
+  let completion!: Promise<void>;
+  await act(async () => { completion = context.result.current.handlers.handleOpenShip(); });
+  await context.expireWhileWaitingForInventory();
+  act(() => context.result.current.continuation.cancelSelectionAction());
+  await act(async () => { context.approve(); await completion; });
+  await waitFor(() => assert.equal(context.result.current.continuation.pendingAction, null));
+  assert.equal(context.result.current.modals.deliveryOpen, false);
+  assert.deepEqual(context.messages, []);
+});
+
+test('reopening Shipment after an automatic close starts a new delivery intent', async () => {
+  const context = rig();
+  context.rerender({ ...context.initial, inventoryFetched: true });
+  act(() => context.result.current.modals.openDelivery());
+  const previous = context.result.current.modals.deliveryIntentGenerationRef.current;
+  act(() => context.result.current.modals.setDeliveryOpen(false));
+  let completion!: Promise<void>;
+  await act(async () => { completion = context.result.current.handlers.handleOpenShip(); });
+  await completion;
+  assert.equal(context.result.current.modals.deliveryOpen, true);
+  assert.notEqual(context.result.current.modals.deliveryIntentGenerationRef.current, previous);
 });
 
 test('closing Shipment cancels Admin IRL Redeem while its second sign-in is waiting', async () => {

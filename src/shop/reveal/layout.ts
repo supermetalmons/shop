@@ -10,10 +10,20 @@ import {
   getRevealOverlayViewport as getOverlayViewport,
   INTERACTIVE_CARD_CLOSEUP_MAX_HEIGHT_RATIO,
   INTERACTIVE_CARD_CLOSEUP_MAX_WIDTH_RATIO,
+  sameRevealOverlayRect,
   offsetRevealOverlayRectForViewport
 } from '../../lib/revealOverlayLayout';
-import { ImageViewerSize, OverlayRect } from './types';
-import { getInventoryMediaImage } from '../../lib/inventoryMediaRect';
+import type { ImageViewerSize, OverlayRect, RevealOverlayState, RevealOverlayCloseMode } from './types';
+import { getInventoryMediaImage, getInventoryRevealRect } from '../../lib/inventoryMediaRect';
+
+export function closeModeForOverlay(overlay: RevealOverlayState): RevealOverlayCloseMode {
+  const { viewerMode, sourceElement, originSourceRect, originViewport, originRect, targetRect } = overlay;
+  if (!viewerMode || !sourceElement?.isConnected || !originSourceRect || sameRevealOverlayRect(originRect, targetRect)) return 'fade';
+  if (originViewport && !sameRevealOverlayRect(originViewport, getOverlayViewport())) return 'fade';
+  const current = getInventoryRevealRect(sourceElement);
+  return (['left', 'top', 'width', 'height'] as const).every(key => Math.abs(originSourceRect[key] - current[key]) <= 1)
+    ? 'return' : 'fade';
+}
 
 export function calcInteractiveCardViewerTargetRectInViewport(
   viewport = getOverlayViewport(),

@@ -6,7 +6,7 @@ import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { ShopInventorySection } from '../shop/ui/ShopInventorySection';
 import type { InventoryItem } from '../types';
 import { EthereumWalletPicker } from './EthereumWalletPicker';
-import { dmxControllerScope, dmxInventoryKey, dmxPurchaseKey, dmxPurchases, dmxReceiptsKey, dmxSaleConfigKey, readDmxPurchase } from './dmxSale';
+import { dmxControllerScope, dmxInventoryKey, dmxReceiptsKey, dmxSaleConfigKey, readDmxPurchase } from './dmxSale';
 import { useDmxPurchaseInventory } from './useDmxPurchaseInventory';
 import { useDmxDiscount } from './useDmxDiscount';
 import { dmxSaleConfigQuery, useDmxSaleConfig } from './useDmxSaleConfig';
@@ -53,42 +53,8 @@ function mintQuoteError(quote: DmxMintQuote, sale: DmxSaleConfig): string | null
   return null;
 }
 
-function usePurchaseFailures(scope: string | null, suspended: boolean, showToast: DmxSaleRuntimeProps['showToast']) {
-  const failures = useRef<{scope: string; watched: Map<string, string>; notified: Set<string>} | null>(null);
-  useLayoutEffect(() => {
-    if (!scope) { failures.current = null; return; }
-    const tracker = failures.current?.scope === scope ? failures.current : {scope, watched: new Map<string, string>(), notified: new Set<string>()};
-    failures.current = tracker;
-    const prefix = `${scope}:purchase:`;
-    const observe = (key: string) => {
-      const row = readDmxPurchase(scope, key);
-      if (!row) { tracker.watched.delete(key); return; }
-      const identity = row.manualPaymentFor ?? row.requestId ?? '';
-      if (!row.failed && !row.settled) tracker.watched.set(key, identity);
-      if (row.failed && tracker.watched.get(key) === identity && !tracker.notified.has(key) &&
-        !suspended && document.visibilityState === 'visible' && document.hasFocus()) {
-        tracker.notified.add(key);
-        showToast('The purchase did not deliver any cards.');
-      }
-    };
-    const refresh = () => {
-      const keys = new Set([...tracker.watched.keys(), ...dmxPurchases(scope).map(dmxPurchaseKey)]);
-      keys.forEach(observe);
-    };
-    const unsubscribe = subscribeEthereumStorage('', key => key ? observe(key.slice(prefix.length)) : refresh(), [prefix]);
-    refresh();
-    document.addEventListener('visibilitychange', refresh);
-    window.addEventListener('focus', refresh);
-    return () => {
-      unsubscribe();
-      document.removeEventListener('visibilitychange', refresh);
-      window.removeEventListener('focus', refresh);
-    };
-  }, [scope, showToast, suspended]);
-}
-
 export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, configError: suppliedConfigError, wallet, inventory, suspended, blocked: walletBlocked, showToast,
-  onViewCard, openImageViewer, clearSolanaSelection, onModalOpenChange, additionalShipments,
+  purchaseNotices, onViewCard, openImageViewer, clearSolanaSelection, onModalOpenChange, additionalShipments,
   selectedQuantity, pendingIntent, takeQueuedIntent, onPresentation }: DmxSaleRuntimeProps) {
   const queried = useDmxSaleConfig(suppliedConfigError !== undefined ? null : chainId);
   const config = suppliedConfigError !== undefined ? suppliedConfig : queried.config;
@@ -105,7 +71,8 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
   const [mintReveal, setMintReveal] = useState<(DmxVendingReveal & { scope: string }) | null>(null);
   const mintOpener = useRef<HTMLElement | null>(null);
   const mintHash = mintReveal?.key;
-  const { scope, owner, owned, legacy, legacyScope, refreshReceipts } = useDmxPurchaseInventory(chainId, config, wallet, mintHash);
+  const { scope, owner, owned, legacy, legacyScope, refreshReceipts } =
+    useDmxPurchaseInventory(chainId, config, wallet, mintHash, { purchaseNotices, suspended });
   const mintScope = mintReveal?.scope;
   useEffect(() => {
     if (!mintHash) return;
@@ -144,9 +111,6 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
     if (recovery && !recovering) setRecovery(null);
     return () => { current.current.scope = null; };
   }, [wallet, scope, showToast, recovery, recovering, recoverySuspended]);
-
-  usePurchaseFailures(scope, suspended, showToast);
-  usePurchaseFailures(legacyScope, suspended, showToast);
 
   const offer = dmxSaleOffer(chainId, config, configError, selectedQuantity);
   const { openingQuote, quantity, saleAvailable } = offer;

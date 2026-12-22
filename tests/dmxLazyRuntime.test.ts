@@ -119,7 +119,7 @@ async function fixture(t: TestContext, search = '') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   const props: ComponentProps<typeof DmxSalePage> = { chainId: 1, wallet, inventory, header: createElement('header', null, 'Header'),
     blocked: false, suspended: false, onWalletBusyChange: busy => { state.walletBusy = busy; },
-    showToast: message => state.notices.push(message) };
+    purchaseNotices: null, showToast: message => state.notices.push(message) };
   const page = () => createElement(StrictMode, null, createElement(QueryClientProvider, { client },
     createElement(Page, props), createElement('section', { 'aria-label': 'Receipts' }, 'Existing receipts')));
   const view = render(page());

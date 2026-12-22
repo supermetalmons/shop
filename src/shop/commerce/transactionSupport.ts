@@ -1,16 +1,16 @@
-import { Connection, type VersionedTransaction } from '@solana/web3.js';
-import {
-  type PendingSubmittedTransaction
-} from '../../lib/pendingPreparedTransactions';
-import {
-  type ReceiptOperation
-} from '../../lib/receiptTransfer';
+import type { Connection, VersionedTransaction } from '@solana/web3.js';
+import type { PendingSubmittedTransaction } from '../../lib/pendingPreparedTransactions';
+import type { ReceiptOperation } from '../../lib/receiptTransfer';
 import {
   classifySignedTransactionSendError,
-  isPotentiallySubmittedTransactionError,
+  isBlockhashExpiredError,
+  isSubmittedTransactionFailureError,
+  PotentiallySubmittedTransactionError,
   reconcileSubmittedTransaction,
-  recoverAlreadyProcessedSignature
+  recoverAlreadyProcessedSignature,
+  SubmittedTransactionFailureError,
 } from '../../lib/solana';
+import { TransactionFailure, transactionMessage, unresolvedSubmission, walletRejected } from '../../lib/solanaTransaction';
 
 export const PREPARED_TRANSACTION_SIGNED_SEND_TIMEOUT_MS = 10_000;
 
@@ -42,45 +42,23 @@ export const RECEIPT_TRANSFER_WALLET_UNSUPPORTED_MESSAGE =
 export const RECEIPT_TRANSFER_WALLET_CHANGED_MESSAGE =
   'The connected wallet changed. Start the receipt transfer again.';
 
-function errorMessage(err: unknown): string {
-  if (!err) return '';
-  if (typeof err === 'string') return err;
-  if (err instanceof Error && err.message) return err.message;
-  const anyErr = err as { message?: unknown; error?: unknown; };
-  if (typeof anyErr.message === 'string') return anyErr.message;
-  if (typeof anyErr.error === 'string') return anyErr.error;
-  if (typeof (anyErr.error as { message?: unknown; })?.message === 'string') {
-    return (anyErr.error as { message: string; }).message;
-  }
-  return '';
+export const isRetryableBlockhashExpiry = isBlockhashExpiredError;
+
+export function isUserRejectedError(error: unknown): boolean {
+  if (error instanceof TransactionFailure) return error.kind === 'rejected';
+  if (error instanceof PotentiallySubmittedTransactionError || error instanceof SubmittedTransactionFailureError) return false;
+  return walletRejected(error);
 }
 
-export function isUserRejectedError(err: unknown): boolean {
-  if (!err) return false;
-  const anyErr = err as { code?: unknown; name?: unknown; cause?: unknown; };
-  if (anyErr.cause && isUserRejectedError(anyErr.cause)) return true;
-  const code = anyErr.code;
-  if (code === 4001 || code === 'ACTION_REJECTED' || code === 'USER_REJECTED' || code === 'Rejected') {
-    return true;
-  }
-  const name = typeof anyErr.name === 'string' ? anyErr.name : '';
-  if (/wallet.*rejected/i.test(name)) return true;
-  const message = errorMessage(err).toLowerCase();
-  if (!message) return false;
-  return (
-    message.includes('user rejected') ||
-    message.includes('rejected the request') ||
-    message.includes('rejected the transaction') ||
-    message.includes('user denied') ||
-    message === 'canceled' ||
-    message === 'cancelled' ||
-    message.includes('request was rejected') ||
-    message.includes('transaction was rejected')
-  );
+export function openingFailureMessage(error: unknown, fallback: string): string | null {
+  if (isUserRejectedError(error)) return null;
+  const message = transactionMessage(error, fallback);
+  return isSubmittedTransactionFailureError(error) && !message.includes(error.signature)
+    ? `${message} (${error.signature})` : message;
 }
 
 export type SendViaConnectionOptions = {
-  onAlreadyProcessedWithoutSignature?: (err: unknown) => Promise<boolean>;
+  onAlreadyProcessedWithoutSignature?: () => Promise<boolean>;
   surfaceSignedSubmissionImmediately?: boolean;
   assertWalletCurrent?: () => void;
   signedSendTimeoutMs?: number;
@@ -93,18 +71,13 @@ export async function recoverConnectionSendError(
   err: unknown,
   options?: SendViaConnectionOptions,
 ): Promise<string | null> {
-  const immediateClassification =
-    tx && options?.surfaceSignedSubmissionImmediately
-      ? classifySignedTransactionSendError(tx, err)
-      : null;
-  if (isPotentiallySubmittedTransactionError(immediateClassification)) {
-    throw immediateClassification;
+  const failure = classifySignedTransactionSendError(tx, err);
+  const submission = unresolvedSubmission(failure);
+  if (!submission?.alreadyProcessed) throw failure;
+  if (submission.signature) {
+    if (options?.surfaceSignedSubmissionImmediately) throw failure;
+    if (await recoverAlreadyProcessedSignature(targetConnection, submission.signature)) return submission.signature;
   }
-  const recoveredSignature = await recoverAlreadyProcessedSignature(tx, targetConnection, err);
-  if (recoveredSignature) return recoveredSignature;
-  if (options?.onAlreadyProcessedWithoutSignature) {
-    const recovered = await options.onAlreadyProcessedWithoutSignature(err);
-    if (recovered) return null;
-  }
-  throw immediateClassification ?? (tx ? classifySignedTransactionSendError(tx, err) : err);
+  if (await options?.onAlreadyProcessedWithoutSignature?.()) return null;
+  throw failure;
 }

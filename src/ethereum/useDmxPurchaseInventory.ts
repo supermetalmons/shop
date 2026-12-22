@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { DmxDiscountQuote } from '../../shared/ethereum/dmxDiscounts';
 import type { DmxSaleChainId, DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { ethereumHexQuantity } from '../../shared/ethereum/protocol';
+import { subscribeBrowserRefreshEvents } from '../lib/browserRefreshEvents';
+import type { DmxSaleRuntimeProps } from './dmxSalePresentation';
 import v2 from '../../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 'json'};
 import {
   dmxControllerScope, dmxInventoryKey, dmxPurchaseKey, dmxPurchaseReceipt, dmxPurchases, dmxReceiptsKey, dmxSaleConfigKey,
@@ -15,17 +17,18 @@ import type { EthereumWallet } from './useEthereum111k';
 import { ethereumAddress } from './wallet';
 
 type ReceiptCheck = 'recovery' | 'scheduled';
+type PurchaseFeedback = Pick<DmxSaleRuntimeProps, 'purchaseNotices' | 'suspended'>;
 const unverifiedMint = 'Couldn’t verify your previous mint. Please try again.';
 
 export function useDmxPurchaseInventory(chainId: DmxSaleChainId, config: DmxSaleConfig | undefined,
-  wallet: EthereumWallet, mintHash: string | undefined) {
+  wallet: EthereumWallet, mintHash: string | undefined, feedback: PurchaseFeedback) {
   const owner = ethereumAddress(wallet.address);
   const scope = owner && config?.controllerAddress ? `${dmxControllerScope(config)}:${owner}` : null;
   const legacy = config?.v3 && config.chainId === 1 && config.collectionAddress === v2.collection && config.controllerAddress !== v2.controller
     ? {...config, controllerAddress: v2.controller, v3: undefined, saleOpen: false} : undefined;
   const legacyScope = owner && legacy ? `${dmxControllerScope(legacy)}:${owner}` : null;
-  const refreshReceipts = useDmxReceipts(chainId, config, wallet, owner, scope, scope, mintHash);
-  useDmxReceipts(chainId, legacy, wallet, owner, legacyScope, scope);
+  const refreshReceipts = useDmxReceipts(chainId, config, wallet, owner, scope, scope, feedback, mintHash);
+  useDmxReceipts(chainId, legacy, wallet, owner, legacyScope, scope, feedback);
   const inventoryKey = useMemo(() => dmxInventoryKey(scope), [scope]);
   const reconciled = useRef<{scope: string; receipts: Map<string, string | undefined>} | null>(null);
 
@@ -77,13 +80,55 @@ export function useDmxPurchaseInventory(chainId: DmxSaleChainId, config: DmxSale
   return { scope, owner, owned, legacy, legacyScope, refreshReceipts };
 }
 
+function usePurchaseFailures(scope: string | null, { purchaseNotices: notices, suspended }: PurchaseFeedback) {
+  const onRevert = useRef<((scope: string, key: string, snapshot: string) => void) | null>(null);
+  useLayoutEffect(() => {
+    if (!scope || !notices) return;
+    let watched = notices.byScope.get(scope);
+    if (!watched) {
+      watched = new Map();
+      notices.byScope.set(scope, watched);
+    }
+    const prefix = `${scope}:purchase:`;
+    const observe = (key: string, freshReceipt?: string) => {
+      const row = readDmxPurchase(scope, key);
+      if (!row || (row.settled && !row.failed)) { watched.delete(key); return; }
+      const identity = row.manualPaymentFor ?? row.requestId ?? '';
+      const entry = watched.get(key);
+      if (entry?.identity !== identity) {
+        if (row.failed) watched.delete(key);
+        else watched.set(key, { identity, notified: false });
+        return;
+      }
+      if (!row.failed || entry.notified || suspended || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      if (!row.settled && freshReceipt !== JSON.stringify(row)) return;
+      notices.show?.('The purchase did not deliver any cards.', () => { entry.notified = true; });
+    };
+    const refresh = () => {
+      const keys = new Set([...watched.keys(), ...dmxPurchases(scope).map(dmxPurchaseKey)]);
+      for (const key of keys) observe(key);
+    };
+    onRevert.current = (source, key, snapshot) => { if (source === scope) observe(key, snapshot); };
+    const unsubscribe = subscribeEthereumStorage('', key => key ? observe(key.slice(prefix.length)) : refresh(), [prefix]);
+    const stopRefresh = subscribeBrowserRefreshEvents(refresh);
+    refresh();
+    return () => {
+      onRevert.current = null;
+      unsubscribe();
+      stopRefresh();
+    };
+  }, [scope, notices, suspended]);
+  return onRevert;
+}
+
 function useDmxReceipts(chainId: DmxSaleChainId, config: DmxSaleConfig | undefined, wallet: EthereumWallet,
-  owner: string | null, scope: string | null, activeScope: string | null, mintHash?: string) {
+  owner: string | null, scope: string | null, activeScope: string | null, feedback: PurchaseFeedback, mintHash?: string) {
   const client = useQueryClient();
   const inventoryKey = useMemo(() => dmxInventoryKey(activeScope), [activeScope]);
   const receiptKey = useMemo(() => dmxReceiptsKey(scope), [scope]);
   const scheduledReceiptKey = useMemo(() => [...receiptKey, 'scheduled'] as const, [receiptKey]);
   const busyReceipts = useMemo(() => new Set<string>(), [scope]);
+  const onRevert = usePurchaseFailures(scope, feedback);
   const lastRecovery = useRef<{signal: AbortSignal; verified: Map<string, string>} | null>(null);
   const writingPollResult = useRef(false);
   function receiptsToCheck(mode: ReceiptCheck, now: number) {
@@ -117,19 +162,18 @@ function useDmxReceipts(chainId: DmxSaleChainId, config: DmxSaleConfig | undefin
       const nextPurchase = { ...purchase, ...result };
       const snapshot = JSON.stringify(purchase);
       const nextSnapshot = JSON.stringify(nextPurchase);
-      if (nextSnapshot === snapshot) {
-        verified.set(key, snapshot);
-        continue;
+      if (nextSnapshot !== snapshot) {
+        const saved = await withDmxJournalLock(scope!, () => {
+          if (JSON.stringify(readDmxPurchase(scope!, key)) !== snapshot) return false;
+          writingPollResult.current = true;
+          try { persistDmxReceipt(scope!, purchase, nextPurchase); }
+          finally { writingPollResult.current = false; }
+          return true;
+        }, {signal, allowUnlocked: true, onBusy: () => { busy.add(key); return false; }});
+        if (!saved) continue;
       }
-      const saved = await withDmxJournalLock(scope!, () => {
-        if (JSON.stringify(readDmxPurchase(scope!, key)) !== snapshot) return false;
-        writingPollResult.current = true;
-        try { persistDmxReceipt(scope!, purchase, nextPurchase); }
-        finally { writingPollResult.current = false; }
-        return true;
-      }, {signal, allowUnlocked: true, onBusy: () => { busy.add(key); return false; }});
-      if (!saved) continue;
       verified.set(key, nextSnapshot);
+      if (result.failed && !result.settled && !signal.aborted) onRevert.current?.(scope!, key, nextSnapshot);
       if (!changed && result.settled === purchase.settled) continue;
       if (changed && scope === activeScope) {
         await client.cancelQueries({ queryKey: inventoryKey });

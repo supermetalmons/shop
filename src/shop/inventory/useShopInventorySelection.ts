@@ -230,6 +230,10 @@ export function useShopInventorySelection({
   }, [selectedCount, selectedItems, revealRendererForDropId]);
 
   const canViewSelected = Boolean(selectedViewableItem);
+  const dismissSelection = useCallback(() => {
+    onDismissSelection?.();
+    clearSelection();
+  }, [onDismissSelection, clearSelection]);
   useEffect(() => {
     if (!selected.size) return;
     const validIds = new Set(
@@ -242,12 +246,11 @@ export function useShopInventorySelection({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       event.preventDefault();
-      onDismissSelection?.();
-      clearSelection();
+      dismissSelection();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedCount, dismissalBlocked, clearSelection, onDismissSelection]);
+  }, [selectedCount, dismissalBlocked, dismissSelection]);
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     const media = window.matchMedia('(max-width: 720px)');
@@ -268,7 +271,7 @@ export function useShopInventorySelection({
     selected, selectedItems, selectedCount, hasPreorderSelected, deliverableItems, selectedDropIds, selectedDropId, selectedDropConfig,
     adminIrlRedeemSelection, canShowAdminIrlRedeem, selectionSummary, deliveryCtaLabel,
     selectedPreview, selectedOverflow, canOpenSelected, selectedBox, canShipSelected, selectedViewableItem, canViewSelected,
-    toggleSelected,
+    toggleSelected, dismissSelection,
   };
 }
 export type ShopInventorySelection = ReturnType<typeof useShopInventorySelection>;

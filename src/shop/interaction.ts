@@ -1,5 +1,6 @@
 import { isModalLayerSuspended, resolveActiveModalLayer, shouldToastAppearAboveModal, type ModalLayerState } from '../lib/modalLayers';
 import type { useShopActionContinuation } from './account/useShopActionContinuation';
+import type { RevealOverlayState } from './reveal/types';
 
 type PendingAction = ReturnType<typeof useShopActionContinuation>['pendingAction'];
 
@@ -20,12 +21,12 @@ export function shopActionState(pendingAction: PendingAction, walletDisconnectin
 type ShopModals = ModalLayerState & {
   suspended: boolean;
   ethereumModalOpen: boolean;
-  receiptViewerOpen: boolean;
+  viewerMode: RevealOverlayState['viewerMode'];
   revealClosing: boolean;
 };
 
 export function shopModalState(state: ShopModals) {
-  const { suspended, ethereumModalOpen, receiptViewerOpen, transfer, reveal, claim, shipment, notify } = state;
+  const { suspended, ethereumModalOpen, transfer, reveal, claim, shipment, notify } = state;
   const dialogs = { transfer, reveal: reveal && !state.revealClosing, claim, shipment, notify };
   const activeLayer = resolveActiveModalLayer({ wallet: state.wallet, ...dialogs });
   return {
@@ -34,7 +35,7 @@ export function shopModalState(state: ShopModals) {
     headerSuspended: suspended || ethereumModalOpen || Object.values(dialogs).some(Boolean),
     revealSuspended: isModalLayerSuspended({ activeLayer, layer: 'reveal', open: reveal }),
     notifySuspended: isModalLayerSuspended({ activeLayer, appSuspended: suspended, layer: 'notify', open: notify }),
-    toastAboveModal: shouldToastAppearAboveModal({ activeLayer, receiptTransferOpen: transfer, receiptViewerOpen }),
+    toastAboveModal: shouldToastAppearAboveModal({ activeLayer, receiptTransferOpen: transfer, viewerOpen: Boolean(state.viewerMode) }),
   };
 }
 

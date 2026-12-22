@@ -363,7 +363,7 @@ test('DMX cards use the existing multi-select, Shipment form and shipment rows w
     canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false, inventoryEmptyStateVisibility: 'visible' as const };
   const view = render(createElement(QueryClientProvider, { client: f.client }, createElement(DmxSalePage,
     { config: f.config, configError: false, chainId: 11155111, wallet: f.wallet, header: null, inventory, suspended: false, blocked: false,
-      openImageViewer: (...args) => { previews.push(args); return true; },
+      purchaseNotices: null, openImageViewer: (...args) => { previews.push(args); return true; },
       clearSolanaSelection: () => { cleared++; }, showToast: message => f.state.notices.push(message) })));
   await waitFor(() => assert.equal(view.container.querySelectorAll('.inventory__item').length, 25));
   for (const card of view.container.querySelectorAll('.inventory__item')) fireEvent.click(card);
@@ -556,7 +556,7 @@ for (const returnToOriginalWallet of [false, true]) {
     const inventory = { inventoryItems: [], selected: new Set<string>(), toggleSelected() {}, pendingRevealIds: new Set<string>(),
       canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false, inventoryEmptyStateVisibility: 'visible' as const };
     const props = { config: f.config, configError: false, chainId: 11155111 as const, header: null, inventory,
-      suspended: false, blocked: false, showToast: (message: string) => f.state.notices.push(message) };
+      suspended: false, blocked: false, purchaseNotices: null, showToast: (message: string) => f.state.notices.push(message) };
     const page = (wallet: EthereumWallet) => createElement(QueryClientProvider, { client: f.client },
       createElement(DmxSalePage, { ...props, wallet }));
     const view = render(page(f.wallet));
@@ -750,7 +750,7 @@ for (const authenticated of [false, true]) for (const failure of ['shape', 'json
       canOpenBoxesForDropId: () => false, onReveal() {}, revealLoading: null, revealDisabled: false, inventoryEmptyStateVisibility: 'visible' as const };
     const view = render(createElement(QueryClientProvider, { client: f.client }, createElement(DmxSalePage,
       { config: f.config, configError: false, chainId: 11155111, wallet: f.wallet, header: null, inventory, suspended: false, blocked: false,
-        clearSolanaSelection() {}, showToast: message => f.state.notices.push(message) })));
+        purchaseNotices: null, clearSolanaSelection() {}, showToast: message => f.state.notices.push(message) })));
     await waitFor(() => assert.equal(view.container.querySelectorAll('.inventory__item').length, 1));
     const message = view.getByText('Your saved shipment could not be read. Check your wallet activity before continuing.');
     assert.equal(message.getAttribute('role'), 'status');

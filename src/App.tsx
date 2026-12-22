@@ -85,7 +85,8 @@ export default function App({ route, suspended = false, headerActionsHost }: App
     <ShopProductPage
       {...productWallet} route={route} inventory={productInventory} reveal={reveal}
       suspended={isNfcPage ? suspended : layers.productSuspended} statusUiSuspended={statusUiSuspended}
-      blocked={walletActionBusy} showToast={showToast} additionalShipments={shipmentContent}
+      blocked={walletActionBusy} showToast={showToast} purchaseNotices={feedback.dmxPurchaseNotices}
+      additionalShipments={shipmentContent}
       clearSolanaSelection={selectionState.clearSelection}
     >
       <ShopPurchaseSection
@@ -123,7 +124,7 @@ export default function App({ route, suspended = false, headerActionsHost }: App
       )}
       <ShopSelectionBar
         {...selection}
-        clearSelection={() => { session.continuation.cancel(); selectionState.clearSelection(); }}
+        clearSelection={selection.dismissSelection}
         handleViewSelectedItem={() => { if (selection.selectedViewableItem) reveal.viewItem(selection.selectedViewableItem); }}
         handleOpenSelectedBox={() => { if (selection.selectedBox) void handlers.openSelectedBox(selection.selectedBox); }}
         handleOpenShip={handlers.handleOpenShip}

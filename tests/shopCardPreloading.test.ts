@@ -41,7 +41,7 @@ function fixture(): ShopRevealOptions {
     addLocalRevealedDudes: forbidden, markAssetsHidden: forbidden, refetchInventory: forbidden,
     refetchPendingOpenBoxes: forbidden, ensureSignedIn: forbidden, openWalletModal: forbidden,
     blockViewerModeAction: forbidden, sendAndConfirmViaConnection: forbidden, retryAfterBlockhashExpiry: forbidden,
-    clearSelection: forbidden, showToast: forbidden,
+    clearSelection: forbidden, showToast: forbidden, showSubmissionWarning: forbidden,
   };
 }
 

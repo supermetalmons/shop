@@ -41,11 +41,12 @@ export type ShopRevealOptions = RevealDropContext & {
   ensureSignedIn: () => Promise<boolean>;
   openWalletModal: () => void;
   showToast: (message: string) => void;
+  showSubmissionWarning: (message: string) => void;
   blockViewerModeAction: () => boolean;
   sendAndConfirmViaConnection: (
     tx: VersionedTransaction,
     connection: Connection,
     options?: SendViaConnectionOptions,
   ) => Promise<string | null>;
-  retryAfterBlockhashExpiry: <T>(sendOnce: () => Promise<T>, expiredMessage: string) => Promise<T>;
+  retryAfterBlockhashExpiry: <T>(sendOnce: () => Promise<T>, expiredMessage: string, canRetry: () => boolean) => Promise<T>;
 };

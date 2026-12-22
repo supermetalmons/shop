@@ -1,58 +1,78 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState
-} from 'react';
+import { type Dispatch, type SetStateAction, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSuccessHud } from '../../components/SuccessHud';
 import { TOAST_FADE_MS, TOAST_VISIBLE_MS } from './feedback';
 
-export function useShopFeedback(statusUiSuspended: boolean) {
-  const statusUiSuspendedRef = useRef(statusUiSuspended);
-  statusUiSuspendedRef.current = statusUiSuspended;
-  const [toast, setToast] = useState<string | null>(null);
+type Notice = { message: string; fading?: boolean } & (
+  | { kind: 'toast' }
+  | { kind: 'submission'; wallet: symbol }
+  | { kind: 'recovery'; wallet: symbol; onDisplayed: () => void }
+);
 
-  const [toastVisible, setToastVisible] = useState(false);
+export type RecoveryToast = ((message: string, onDisplayed: () => void) => void) | null;
 
-  const toastFadeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+export type DmxPurchaseNotices = {
+  byScope: Map<string, Map<string, { identity: string; notified: boolean }>>;
+  show: RecoveryToast;
+};
 
-  const toastClearTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const cancelToastTimers = useCallback(() => {
-    if (toastFadeTimeoutRef.current !== null) {
-      clearTimeout(toastFadeTimeoutRef.current);
-      toastFadeTimeoutRef.current = null;
-    }
-    if (toastClearTimeoutRef.current !== null) {
-      clearTimeout(toastClearTimeoutRef.current);
-      toastClearTimeoutRef.current = null;
-    }
+function useWalletSession(address?: string | null) {
+  return useMemo(() => address ? Symbol(address) : null, [address]);
+}
+
+function useRecoveryToast(wallet: symbol | null, setNotice: Dispatch<SetStateAction<Notice | null>>): RecoveryToast {
+  return useMemo<RecoveryToast>(() => wallet && ((message, onDisplayed) => {
+    setNotice(previous => previous && !previous.fading ? previous : { kind: 'recovery', message, wallet, onDisplayed });
+  }), [wallet, setNotice]);
+}
+
+export function useShopFeedback(statusUiSuspended: boolean, connectedWallet?: string, ethereumAddress?: string | null) {
+  const wallet = useWalletSession(connectedWallet);
+  const ethereum = useWalletSession(ethereumAddress);
+  const current = useRef({ wallet, suspended: statusUiSuspended });
+  const [notice, setNotice] = useState<Notice | null>(null);
+
+  useLayoutEffect(() => {
+    current.current = { wallet, suspended: statusUiSuspended };
+    return () => { current.current = { wallet: null, suspended: true }; };
+  }, [wallet, statusUiSuspended]);
+
+  const showToast = useCallback((message: string) => {
+    if (current.current.suspended) return;
+    setNotice(previous => previous?.kind === 'submission' && !previous.fading ? previous : { kind: 'toast', message });
   }, []);
-  const clearToast = useCallback(() => {
-    cancelToastTimers();
-    setToastVisible(false);
-    setToast(null);
-  }, [cancelToastTimers]);
-  const showToast = useCallback(
-    (message: string) => {
-      if (statusUiSuspendedRef.current) return;
-      cancelToastTimers();
-      setToast(message);
-      setToastVisible(true);
-      toastFadeTimeoutRef.current = setTimeout(() => {
-        toastFadeTimeoutRef.current = null;
-        setToastVisible(false);
-      }, TOAST_VISIBLE_MS);
-      toastClearTimeoutRef.current = setTimeout(() => {
-        toastClearTimeoutRef.current = null;
-        setToast(null);
-      }, TOAST_VISIBLE_MS + TOAST_FADE_MS);
-    },
-    [cancelToastTimers],
-  );
-  useEffect(() => {
-    if (statusUiSuspended) clearToast();
-  }, [clearToast, statusUiSuspended]);
-  useEffect(() => cancelToastTimers, [cancelToastTimers]);
+
+  const showSubmissionWarning = useCallback((message: string) => {
+    if (wallet && current.current.wallet === wallet) setNotice({ kind: 'submission', message, wallet });
+  }, [wallet]);
+
+  const stale = notice && notice.kind !== 'toast' && notice.wallet !== wallet && notice.wallet !== ethereum;
+  useLayoutEffect(() => {
+    if (!notice) return;
+    if (stale) {
+      setNotice(null);
+      return;
+    }
+    if (statusUiSuspended) {
+      if (notice.kind !== 'submission' || notice.fading) setNotice(null);
+      return;
+    }
+    if (notice.kind === 'recovery' && !notice.fading) notice.onDisplayed();
+    const timer = setTimeout(() => {
+      setNotice(previous => previous !== notice ? previous : notice.fading ? null : { ...notice, fading: true });
+    }, notice.fading ? TOAST_FADE_MS : TOAST_VISIBLE_MS);
+    return () => clearTimeout(timer);
+  }, [notice, statusUiSuspended, stale]);
+
+  const toast = statusUiSuspended || stale ? null : notice?.message ?? null;
+  const toastVisible = Boolean(toast && !notice?.fading);
+  const available = !statusUiSuspended && (!notice || notice.fading);
+  const showRecoveryToast = useRecoveryToast(available ? wallet : null, setNotice);
+  const byScope = useMemo<DmxPurchaseNotices['byScope']>(() => new Map(), [ethereum]);
+  const show = useRecoveryToast(available ? ethereum : null, setNotice);
+  const dmxPurchaseNotices = useMemo(() => ethereum && { byScope, show }, [ethereum, byScope, show]);
   const { phase: successHudPhase, announcement: successAnnouncement, show: showSuccessHud } = useSuccessHud(statusUiSuspended);
-  return { toast, toastVisible, showToast, showSuccessHud, successHudPhase, successAnnouncement };
+  return {
+    toast, toastVisible, showToast, showSubmissionWarning, showRecoveryToast, dmxPurchaseNotices,
+    showSuccessHud, successHudPhase, successAnnouncement,
+  };
 }

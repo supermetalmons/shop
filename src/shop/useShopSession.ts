@@ -52,11 +52,11 @@ export function useShopSession(route: ResolvedAppRoute, suspended: boolean) {
   const [ethereumModalOpen, setEthereumModalOpen] = useState(false);
   const [ethereumWalletBusy, setEthereumWalletBusy] = useState(false);
   const [dmxStripeBusy, setDmxStripeBusy] = useState(false);
-  const statusUiSuspended = suspended || walletModalVisible;
   const auth = useSolanaAuth();
   const drop = useShopDrop(route);
   const isNfcPage = route.kind === 'nfc';
   const commerceUiSuspended = suspended || isNfcPage;
+  const statusUiSuspended = commerceUiSuspended || walletModalVisible;
   const ethereumWallet = useMiNoteEthereumWallet((!isNfcPage || route.nfcLink?.kind === 'tarot') && !suspended);
   const ethereumRoute = useRef(drop.normalizedCurrentPath);
   useEffect(() => {
@@ -65,7 +65,7 @@ export function useShopSession(route: ResolvedAppRoute, suspended: boolean) {
     ethereumWallet.cancel({ interactiveOnly: true });
   }, [drop.normalizedCurrentPath, ethereumWallet.cancel]);
 
-  const feedback = useShopFeedback(statusUiSuspended);
+  const feedback = useShopFeedback(statusUiSuspended, connectedWallet, ethereumWallet.address);
   const { showToast, showSuccessHud } = feedback;
   const purchaseState = useShopPurchaseState(drop);
   const stripeRecovery = useStripeCheckoutRecovery({
@@ -142,7 +142,7 @@ export function useShopSession(route: ResolvedAppRoute, suspended: boolean) {
     isViewerMode,
     statusUiSuspended,
     refreshInventoryAfterMint: queries.refreshInventoryAfterMint,
-    showToast,
+    showRecoveryToast: feedback.showRecoveryToast,
   });
   const transactions = useWalletTransactions(wallet, showToast);
   const runDeliveryRecovery = useDeliveryRecovery({

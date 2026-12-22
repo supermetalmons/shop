@@ -263,6 +263,7 @@
   z-index: 1100;
 }
 
+body:has(> .ethereum-artwork-viewer) > .toast,
 .toast.toast--above-modal {
   z-index: 1210;
 }

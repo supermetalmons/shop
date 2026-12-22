@@ -172,6 +172,7 @@ export function useShopInventorySource(options: InventorySourceOptions) {
     if (!normalizedDropId) return;
     const now = Date.now();
     setLocalMintedBoxes((prev) => {
+      if (localAccountWalletRef.current !== (localAccountWallet || null)) return prev;
       const entries: LocalMintedBox[] = [];
       const knownBoxItems = inventoryFetched
         ? inventoryView.filter((item) => item.kind === 'box' && normalizeDropId(item.dropId) === normalizedDropId)
@@ -266,13 +267,15 @@ export function useShopInventorySource(options: InventorySourceOptions) {
   function reconcilePendingReveals({ inventoryView, pendingOpenBoxesView, revealOverlay }: ShopInventoryViews) {
     if (!owner || isViewerMode) return;
     if (revealOverlay) return;
+    const commit = (next: LocalPendingReveal[]) => {
+      if (pendingRevealListEqual(next, localPendingReveals)) return;
+      // A deferred opening can land in this same render. Reconcile its newer list on the next pass.
+      setLocalPendingReveals(current => current === localPendingReveals ? next : current);
+    };
     const recentSet = new Set(recentRevealedBoxes);
     const now = Date.now();
     if (!pendingOpenBoxesSuccess) {
-      const next = localPendingReveals.filter((entry) => !recentSet.has(entry.id));
-      if (!pendingRevealListEqual(next, localPendingReveals)) {
-        setLocalPendingReveals(next);
-      }
+      commit(localPendingReveals.filter((entry) => !recentSet.has(entry.id)));
       return;
     }
     const onchainIds = new Set(pendingOpenBoxesView.map((entry) => entry.boxAssetId).filter(Boolean));
@@ -299,10 +302,7 @@ export function useShopInventorySource(options: InventorySourceOptions) {
       if (now - entry.createdAt > LOCAL_PENDING_GRACE_MS) return;
       nextMap.set(entry.id, entry);
     });
-    const next = Array.from(nextMap.values()).sort((a, b) => b.createdAt - a.createdAt);
-    if (!pendingRevealListEqual(next, localPendingReveals)) {
-      setLocalPendingReveals(next);
-    }
+    commit(Array.from(nextMap.values()).sort((a, b) => b.createdAt - a.createdAt));
   }
 
   function reconcileMintedBoxes({ inventoryView, revealOverlay }: ShopInventoryViews) {

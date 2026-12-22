@@ -22,6 +22,7 @@ export function useShopInventory(session: ShopSession) {
     inventory: queries.inventory, pendingOpenBoxes: queries.pendingOpenBoxes, figureMetadataByKey: source.figureMetadataByKey,
     refetchInventory: queries.refetchInventory, refetchPendingOpenBoxes: queries.refetchPendingOpenBoxes,
     openWalletModal: () => setVisible(true), showToast: session.feedback.showToast,
+    showSubmissionWarning: session.feedback.showSubmissionWarning,
     sendAndConfirmViaConnection: transactions.sendAndConfirmViaConnection,
     retryAfterBlockhashExpiry: transactions.retryAfterBlockhashExpiry,
   });
@@ -31,7 +32,7 @@ export function useShopInventory(session: ShopSession) {
     reveal: reveal.revealOverlayOpen, revealClosing: reveal.revealOverlayClosing,
     claim: modals.claimOpen, shipment: modals.deliveryOpen, notify: notifications.notifyOpen,
     suspended: session.suspended, ethereumModalOpen: session.ethereum.modalOpen,
-    receiptViewerOpen: reveal.presentation.revealOverlayUsesReceiptImage,
+    viewerMode: reveal.revealOverlay?.viewerMode,
   });
 
   useShopInventoryMaintenance(source, reveal);
@@ -56,7 +57,7 @@ export function useShopInventory(session: ShopSession) {
     owner, connectedWallet, isSignedInWallet,
     deliveryCountryCode: modals.deliveryCountryCode,
     dismissalBlocked: Boolean(layers.activeLayer) || commerceUiSuspended,
-    onDismissSelection: continuation.cancel,
+    onDismissSelection: continuation.cancelSelectionAction,
     getDropConfig: drop.getDropConfig,
     canOpenBoxesForDropId: drop.canOpenBoxesForDropId,
     revealRendererForDropId: reveal.assets.revealRendererForDropId,

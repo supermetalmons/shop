@@ -34,15 +34,15 @@ export function isModalLayerSuspended({
 export function shouldToastAppearAboveModal({
   activeLayer,
   receiptTransferOpen,
-  receiptViewerOpen,
+  viewerOpen,
 }: {
   activeLayer: ActiveModalLayer;
   receiptTransferOpen: boolean;
-  receiptViewerOpen: boolean;
+  viewerOpen: boolean;
 }): boolean {
   return (
     receiptTransferOpen ||
-    receiptViewerOpen ||
+    viewerOpen ||
     activeLayer === 'claim' ||
     activeLayer === 'shipment' ||
     activeLayer === 'notify'

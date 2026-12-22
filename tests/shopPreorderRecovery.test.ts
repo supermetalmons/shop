@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test, { after, afterEach, beforeEach, type TestContext } from 'node:test';
-import { createElement, type PropsWithChildren } from 'react';
+import { createElement, useEffect, type PropsWithChildren } from 'react';
 import bs58 from 'bs58';
 import { getPreorderConfig, type PreorderOrder } from '../shared/preorders.ts';
 import { anonymousSessionTestHooks } from '../src/lib/anonymousSession.ts';
 import { listPreorderRecoveries, upsertPreorderRecovery } from '../src/lib/preorderRecovery.ts';
 import { prepareRecentExpectedInventoryAssets, registerRecentExpectedInventoryAssets } from '../src/lib/recentExpectedInventoryAssets.ts';
+import { TOAST_FADE_MS, TOAST_VISIBLE_MS } from '../src/shop/ui/feedback.ts';
 import type { InventoryItem } from '../src/types.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
@@ -14,7 +15,8 @@ const { dom } = setupFrontendDom();
 const { act, cleanup, renderHook, waitFor } = await import('@testing-library/react');
 const { QueryClient, QueryClientProvider, QueryObserver } = await import('@tanstack/react-query');
 const { useShopPreorderRecovery } = await import('../src/shop/purchase/useShopPreorderRecovery.ts');
-type Options = Parameters<typeof useShopPreorderRecovery>[0];
+const { useShopFeedback } = await import('../src/shop/ui/useShopFeedback.ts');
+type Options = Omit<Parameters<typeof useShopPreorderRecovery>[0], 'showRecoveryToast'>;
 const clients: InstanceType<typeof QueryClient>[] = [];
 const address = (value: number) => bs58.encode(new Uint8Array(32).fill(value));
 const buyer = address(31);
@@ -74,11 +76,17 @@ function harness(overrides: Partial<Options> = {}, client = new QueryClient({
     connectedWallet: buyer, authenticatedWallet: undefined,
     isSignedInWallet: false, isViewerMode: false, statusUiSuspended: false,
     refreshInventoryAfterMint: async () => { refreshes++; },
-    showToast: message => { toasts.push(message); },
     ...overrides,
   };
   const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children);
-  const view = renderHook(useShopPreorderRecovery, { wrapper, initialProps: options });
+  const view = renderHook((props: Options) => {
+    const feedback = useShopFeedback(props.statusUiSuspended, props.connectedWallet);
+    useShopPreorderRecovery({ ...props, showRecoveryToast: feedback.showRecoveryToast });
+    useEffect(() => {
+      if (feedback.toastVisible && feedback.toast) toasts.push(feedback.toast);
+    }, [feedback.toastVisible, feedback.toast]);
+    return feedback;
+  }, { wrapper, initialProps: options });
   return { ...view, options, client, toasts, get refreshes() { return refreshes; } };
 }
 
@@ -185,4 +193,52 @@ test('failure notices wait for an eligible visible wallet, acknowledge once, and
   document.dispatchEvent(new dom.window.Event('visibilitychange'));
   assert.equal(view.toasts.length, 1);
   assert.equal(listPreorderRecoveries(buyer).find(record => record.order.orderId === 'order-7')?.failureNotified, false);
+});
+
+test('a deferred mint warning displays before the failed preorder is shown and acknowledged', async t => {
+  server(t);
+  await upsertPreorderRecovery(order(8, mainnet.preorderId, 'failed'));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const view = harness({ isSignedInWallet: true, authenticatedWallet: buyer, statusUiSuspended: true });
+  act(() => view.result.current.showSubmissionWarning('Check wallet'));
+  view.rerender({ ...view.options, statusUiSuspended: false });
+  await act(async () => {
+    window.dispatchEvent(new dom.window.Event('focus'));
+    document.dispatchEvent(new dom.window.Event('visibilitychange'));
+  });
+  assert.deepEqual(view.toasts, ['Check wallet']);
+  assert.equal(listPreorderRecoveries(buyer)[0].failureNotified, false);
+  await act(async () => t.mock.timers.tick(TOAST_VISIBLE_MS));
+  await act(async () => t.mock.timers.tick(TOAST_FADE_MS));
+  assert.equal(view.result.current.toastVisible, true);
+  assert.deepEqual(view.toasts, ['Check wallet', 'A preorder transaction did not finalize.']);
+  assert.equal(listPreorderRecoveries(buyer)[0].failureNotified, true);
+  act(() => t.mock.timers.tick(TOAST_VISIBLE_MS));
+  act(() => t.mock.timers.tick(TOAST_FADE_MS));
+  await act(async () => { window.dispatchEvent(new dom.window.Event('focus')); });
+  assert.equal(view.result.current.toast, null);
+  assert.equal(view.toasts.length, 2);
+});
+
+for (const timing of ['before', 'after'] as const) test(`a mint warning immediately ${timing} focus keeps the preorder pending for its buyer`, async t => {
+  server(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await upsertPreorderRecovery(order(9, devnet.preorderId, 'expired'));
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+  const view = harness({ isSignedInWallet: true, authenticatedWallet: buyer });
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+  await act(async () => {
+    if (timing === 'before') view.result.current.showSubmissionWarning('Check wallet');
+    window.dispatchEvent(new dom.window.Event('focus'));
+    if (timing === 'after') view.result.current.showSubmissionWarning('Check wallet');
+  });
+  assert.deepEqual(view.toasts, ['Check wallet']);
+  assert.equal(listPreorderRecoveries(buyer)[0].failureNotified, false);
+  view.rerender({ ...view.options, connectedWallet: otherBuyer, authenticatedWallet: otherBuyer });
+  await act(async () => t.mock.timers.tick(TOAST_VISIBLE_MS + TOAST_FADE_MS));
+  assert.equal(view.result.current.toast, null);
+  assert.equal(listPreorderRecoveries(buyer)[0].failureNotified, false);
+  await act(async () => { view.rerender(view.options); });
+  assert.deepEqual(view.toasts, ['Check wallet', 'A preorder transaction did not finalize.']);
+  assert.equal(listPreorderRecoveries(buyer)[0].failureNotified, true);
 });

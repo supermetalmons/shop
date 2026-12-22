@@ -16,7 +16,7 @@ import { PREPARED_TRANSACTION_SIGNED_SEND_TIMEOUT_MS, createPendingPreparedOpera
 type DeliveryActionOptions = Omit<CommerceWalletContext, 'owner'> & {
   requireKnownDropConfig: (dropId: string | undefined, context: string) => FrontendDeploymentConfig;
   prepared: ReturnType<typeof usePreparedTransactionState>;
-  modals: Pick<ReturnType<typeof useCommerceModals>, 'deliveryOpen' | 'setDeliveryOpen' | 'deliveryActionGenerationRef'>;
+  modals: Pick<ReturnType<typeof useCommerceModals>, 'deliveryOpen' | 'openDelivery' | 'setDeliveryOpen' | 'deliveryActionGenerationRef'>;
   recovery: ReturnType<typeof usePreparedTransactionRecovery>;
   selected: Set<string>;
   replaceSelection: (ids: Iterable<string>) => void;
@@ -85,8 +85,7 @@ export function useDeliveryActions({
     if (!canShipSelected) return;
     const signedIn = await ensureSignedIn();
     if (!signedIn) return;
-    deliveryActionGenerationRef.current += 1;
-    setDeliveryOpen(true);
+    modals.openDelivery();
   };
 
   const handleShip = async ({

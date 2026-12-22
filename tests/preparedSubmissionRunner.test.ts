@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { transactionFailure } from '../src/lib/solanaTransaction.ts';
 import bs58 from 'bs58';
 import {
   forgetPendingPreparedTransaction,
@@ -8,7 +9,7 @@ import {
   replacePendingPreparedTransaction,
   type PendingPreparingTransaction,
 } from '../src/lib/pendingPreparedTransactions.ts';
-import { PotentiallySubmittedTransactionError } from '../src/lib/solana.ts';
+import { PotentiallySubmittedTransactionError, SubmittedTransactionFailureError } from '../src/lib/solana.ts';
 import {
   createPreparedTransactionCoordinator,
   runPreparedSubmission,
@@ -161,7 +162,7 @@ for (const kind of ['delivery', 'claim'] as const) {
     const harness = setup(kind);
     harness.state.sendBehavior = async (context) => {
       harness.coordinator.recordSubmitted(signature, transaction);
-      if (context.attempt === 0) throw new Error('Blockhash not found');
+      if (context.attempt === 0) throw transactionFailure({ stage: 'preflight' }, new Error('Blockhash not found'));
       return signature;
     };
     const result = await harness.run();
@@ -179,7 +180,7 @@ for (const kind of ['delivery', 'claim'] as const) {
 
   test(`${kind} runner stops after the second expired send`, async () => {
     const harness = setup(kind);
-    const failure = new Error('Blockhash expired');
+    const failure = transactionFailure({ stage: 'preflight' }, new Error('Blockhash expired'));
     harness.state.sendBehavior = async () => { throw failure; };
     await assert.rejects(harness.run(), (error) => error === failure);
     assert.deepEqual(harness.state.attempts, [0, 1]);
@@ -201,6 +202,20 @@ for (const kind of ['delivery', 'claim'] as const) {
     assert.equal(harness.state.pending, 1);
     assert.equal(harness.state.retries, 0);
     assert.equal(harness.state.forgets, 0);
+    harness.assertReleased();
+  });
+
+  test(`${kind} runner never retries a submitted failure that mentions expiry`, async () => {
+    const harness = setup(kind);
+    const failure = new SubmittedTransactionFailureError(signature, 'BlockhashNotFound');
+    harness.state.sendBehavior = async () => {
+      harness.coordinator.recordSubmitted(signature, transaction);
+      throw failure;
+    };
+    await assert.rejects(harness.run(), error => error === failure);
+    assert.deepEqual(harness.state.attempts, [0]);
+    assert.equal(harness.state.retries, 0);
+    assert.equal(harness.stored(), null);
     harness.assertReleased();
   });
 
@@ -244,7 +259,7 @@ test('stale claim retry defers while delivery retains its wallet assertion failu
     const harness = setup(kind);
     harness.state.sendBehavior = async () => {
       harness.state.current = false;
-      throw new Error('Blockhash expired');
+      throw transactionFailure({ stage: 'preflight' }, new Error('Blockhash expired'));
     };
     const submission = harness.run({ beforeRetry: () => kind === 'delivery' || harness.state.current });
     if (kind === 'claim') assert.deepEqual(await submission, { status: 'deferred' });
@@ -317,7 +332,7 @@ test('runner clears a preparing record when recording the submission fails', asy
 test('runner stops retrying if the failed reservation cannot be cleared', async () => {
   const harness = setup('delivery');
   harness.state.removable = false;
-  harness.state.sendBehavior = async () => { throw new Error('Blockhash expired'); };
+  harness.state.sendBehavior = async () => { throw transactionFailure({ stage: 'preflight' }, new Error('Blockhash expired')); };
   await assert.rejects(harness.run(), /Unable to clear shipment reservation/);
   assert.equal(harness.state.sent.length, 1);
   assert.equal(harness.state.retries, 0);
@@ -381,7 +396,7 @@ for (const callback of ['onConfirmed', 'onPending', 'forgetSubmission'] as const
 test('runner propagates retry callback failure without another preparation', async () => {
   const harness = setup('claim');
   const failure = new Error('Blockhash expired in retry callback');
-  harness.state.sendBehavior = async () => { throw new Error('Blockhash expired'); };
+  harness.state.sendBehavior = async () => { throw transactionFailure({ stage: 'preflight' }, new Error('Blockhash expired')); };
   await assert.rejects(harness.run({ beforeRetry: () => { throw failure; } }), (error) => error === failure);
   assert.deepEqual(harness.state.attempts, [0]);
   assert.equal(harness.state.sent.length, 1);

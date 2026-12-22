@@ -2,16 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  Connection,
   Keypair,
   SendTransactionError,
+  TransactionExpiredBlockheightExceededError,
+  TransactionExpiredTimeoutError,
   TransactionMessage,
   VersionedTransaction,
-  type Connection,
   type SimulateTransactionConfig,
 } from '@solana/web3.js';
-import { WalletSendTransactionError } from '@solana/wallet-adapter-base';
+import { WalletSendTransactionError, WalletSignTransactionError } from '@solana/wallet-adapter-base';
 import bs58 from 'bs58';
 
+import { rpcEndpointForCluster } from '../src/lib/shopRpc';
 import {
   classifySignedTransactionSendError,
   isBlockhashExpiredError,
@@ -359,6 +362,63 @@ test('sendSignedTransactionViaConnection preserves deterministic RPC rejection e
   );
 });
 
+for (const [reason, expired] of [
+  ['Error processing Instruction 0: custom program error: 0x1771', false],
+  ['BlockhashNotFound', true],
+] as const) {
+  test(`sendPreparedTransaction keeps SDK diagnostics out of the preflight message for ${reason}`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const payer = Keypair.generate();
+    const failure = new SendTransactionError({
+      action: 'simulate',
+      signature: '',
+      transactionMessage: `Transaction simulation failed: ${reason}`,
+      logs: ['Program log: diagnostic detail'],
+    });
+    const onSubmitted = t.mock.fn();
+    const getSignatureStatus = t.mock.fn(async () => ({
+      context: { slot: 1 }, value: { slot: 1, confirmations: 1, err: null, confirmationStatus: 'confirmed' },
+    }));
+    const connection = {
+      async sendRawTransaction() { throw failure; },
+      getSignatureStatus,
+    } as unknown as Connection;
+
+    const encoded = buildEncodedPreparedTransaction(payer.publicKey);
+    await assert.rejects(sendPreparedTransaction(encoded, connection, async tx => {
+      tx.sign([payer]);
+      return sendSignedTransactionViaConnection(tx, connection);
+    }, { onSubmitted }), error => {
+      assert.ok(error instanceof Error);
+      assert.ok(error.message.includes(reason));
+      assert.doesNotMatch(error.message, /Logs:|Program log:|SendTransactionError|getLogs/);
+      assert.equal(error.cause, failure);
+      assert.equal(isBlockhashExpiredError(error), expired);
+      return true;
+    });
+    assert.equal(onSubmitted.mock.callCount(), 0);
+    assert.equal(getSignatureStatus.mock.callCount(), 0);
+  });
+}
+
+test('a wallet that copies SDK diagnostics keeps them out of the prepared transaction warning', async t => {
+  t.mock.method(console, 'error', () => undefined);
+  const failure = new SendTransactionError({
+    action: 'simulate', signature: '', transactionMessage: 'Transaction simulation failed: Insufficient funds',
+    logs: ['Program log: diagnostic detail'],
+  });
+  const adapter = new WalletSendTransactionError(failure.message, structuredClone(failure));
+  await assert.rejects(sendPreparedTransaction(buildEncodedPreparedTransaction(), {} as Connection, async tx => {
+    throw classifySignedTransactionSendError(tx, adapter);
+  }), error => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /Insufficient funds/);
+    assert.doesNotMatch(error.message, /Logs:|Program log:|SendTransactionError|getLogs/);
+    assert.equal(error.cause, adapter);
+    return true;
+  });
+});
+
 test(
   'sendPreparedTransaction preserves canonical BlockhashNotFound simulation errors for retry classification',
   async (t) => {
@@ -395,6 +455,90 @@ test(
     assert.equal(signerCalls, 0);
   },
 );
+
+for (const phase of ['simulation', 'signing', 'recording'] as const) {
+  test(`a ${phase} error cannot confirm a prepared transaction with an unrelated signature`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const unrelated = new TransactionExpiredBlockheightExceededError(SIGNATURE);
+    const failure = new WalletSignTransactionError('This transaction has already been processed', unrelated);
+    const events: string[] = [];
+    const connection = {
+      async simulateTransaction() {
+        events.push('simulate');
+        throw failure;
+      },
+      async getSignatureStatus() {
+        events.push('poll');
+        return { context: { slot: 1 }, value: { slot: 1, confirmations: 1, err: null, confirmationStatus: 'confirmed' } };
+      },
+    } as unknown as Connection;
+    await assert.rejects(sendPreparedTransaction(buildEncodedPreparedTransaction(), connection, async () => {
+      events.push('sign');
+      if (phase === 'signing') throw failure;
+      return bs58.encode(new Uint8Array(64).fill(8));
+    }, {
+      simulateBeforeSigning: phase === 'simulation',
+      onSubmitted: () => { events.push('record'); throw failure; },
+    }));
+    assert.deepEqual(events, phase === 'simulation' ? ['simulate'] : phase === 'signing' ? ['sign'] : ['sign', 'record']);
+  });
+}
+
+test('a wallet confirmation expiry recovers the original prepared transaction without signing again', async () => {
+  const expired = new TransactionExpiredBlockheightExceededError(SIGNATURE);
+  for (const error of [
+    new WalletSendTransactionError(expired.message, expired),
+    new WalletSendTransactionError('Transaction was rejected', new TransactionExpiredTimeoutError(SIGNATURE, 30)),
+  ]) {
+    const events: string[] = [];
+    const connection = {
+      async getSignatureStatus(signature: string) {
+        events.push(`check ${signature}`);
+        return {
+          context: { slot: 1 },
+          value: { slot: 1, confirmations: 1, err: null, confirmationStatus: 'confirmed' },
+        };
+      },
+    } as unknown as Connection;
+    const result = await sendPreparedTransaction(buildEncodedPreparedTransaction(), connection, async tx => {
+      events.push('sign');
+      throw classifySignedTransactionSendError(tx, error);
+    }, { onSubmitted: signature => { events.push(`record ${signature}`); } });
+    assert.equal(result, SIGNATURE);
+    assert.deepEqual(events, ['sign', `record ${SIGNATURE}`, `check ${SIGNATURE}`]);
+  }
+});
+
+test('an ambiguous SDK rejection after broadcast confirms the local signature without signing again', async t => {
+  const payer = Keypair.generate();
+  const events: string[] = [];
+  const rpc = t.mock.method(globalThis, 'fetch', async (_input: unknown, init?: RequestInit) => {
+    const { id, method, params } = JSON.parse(String(init?.body));
+    if (method === 'sendTransaction') {
+      events.push(method);
+      return Response.json({ jsonrpc: '2.0', id, error: { code: -32603, message: 'Request was rejected' } });
+    }
+    events.push(`${method} ${params[0][0]}`);
+    return Response.json({
+      jsonrpc: '2.0', id,
+      result: {
+        context: { slot: 1 },
+        value: [{ slot: 1, confirmations: 1, err: null, confirmationStatus: 'confirmed' }],
+      },
+    });
+  });
+  const connection = new Connection(rpcEndpointForCluster('devnet'), { fetch: rpc });
+  let localSignature = '';
+  const result = await sendPreparedTransaction(buildEncodedPreparedTransaction(payer.publicKey), connection, async tx => {
+    events.push('sign');
+    tx.sign([payer]);
+    localSignature = bs58.encode(tx.signatures[0]);
+    return sendSignedTransactionViaConnection(tx, connection);
+  }, { onSubmitted: signature => { events.push(`record ${signature}`); } });
+
+  assert.equal(result, localSignature);
+  assert.deepEqual(events, ['sign', 'sendTransaction', `record ${localSignature}`, `getSignatureStatuses ${localSignature}`]);
+});
 
 test('sendPreparedTransaction resolves an ambiguous signed send when its signature confirms', async () => {
   const payer = Keypair.generate();
@@ -1092,6 +1236,16 @@ test('classifySignedTransactionSendError does not mark deterministic preflight f
 
   assert.equal(classifySignedTransactionSendError(tx, preflightError), preflightError);
   assert.equal(isPotentiallySubmittedTransactionError(classifySignedTransactionSendError(tx, preflightError)), false);
+  const wrapped = Object.assign(new Error('Wallet failed'), {
+    simulationError: new TransactionExpiredBlockheightExceededError(SIGNATURE),
+  });
+  assert.equal(classifySignedTransactionSendError(tx, wrapped), wrapped);
+  for (const rejection of [
+    new SendTransactionError({ action: 'simulate', signature: '', transactionMessage: 'User rejected the transaction' }),
+    Object.assign(new SendTransactionError({ action: 'simulate', signature: '', transactionMessage: 'Wallet failed' }), { code: 4001 }),
+  ]) {
+    assert.equal(isPotentiallySubmittedTransactionError(classifySignedTransactionSendError(tx, rejection)), false);
+  }
 });
 
 test('classifySignedTransactionSendError treats an internal JSON-RPC failure as ambiguous', () => {
@@ -1210,6 +1364,23 @@ test('classifySignedTransactionSendError preserves a signature returned inside a
   assert.equal(classified.cause, transportError);
 });
 
+test('a conflicting confirmation error cannot replace the signature recorded before broadcast', async () => {
+  const payer = Keypair.generate();
+  const tx = VersionedTransaction.deserialize(Buffer.from(buildEncodedPreparedTransaction(payer.publicKey), 'base64'));
+  tx.sign([payer]);
+  const localSignature = bs58.encode(tx.signatures[0]);
+  const connection = {
+    async sendRawTransaction() { throw new TransactionExpiredBlockheightExceededError(SIGNATURE); },
+  } as unknown as Connection;
+  await assert.rejects(sendSignedTransactionViaConnection(tx, connection), error => {
+    assert.ok(isPotentiallySubmittedTransactionError(error));
+    assert.equal(error.signature, localSignature);
+    assert.equal(error.message.split(localSignature).length, 2);
+    assert.ok(!error.message.includes(SIGNATURE));
+    return true;
+  });
+});
+
 test('classifySignedTransactionSendError rejects zero and wrong-length signature candidates', () => {
   const tx = VersionedTransaction.deserialize(Buffer.from(buildEncodedPreparedTransaction(), 'base64'));
   const invalidSignatures: unknown[] = [
@@ -1223,8 +1394,11 @@ test('classifySignedTransactionSendError rejects zero and wrong-length signature
 
   invalidSignatures.forEach((signature) => {
     const transportError = Object.assign(new Error('Wallet transport failed'), { signature });
-    assert.equal(classifySignedTransactionSendError(tx, transportError), transportError);
-    assert.equal(isPotentiallySubmittedTransactionError(classifySignedTransactionSendError(tx, transportError)), false);
+    const classified = classifySignedTransactionSendError(tx, transportError);
+    assert.ok(classified instanceof Error);
+    assert.equal(classified.cause, transportError);
+    assert.equal('signature' in classified, false);
+    assert.equal(isPotentiallySubmittedTransactionError(classified), false);
   });
 });
 

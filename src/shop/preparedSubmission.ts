@@ -5,7 +5,8 @@ import {
   type PendingPreparingTransaction,
   type PendingSubmittedTransaction,
 } from '../lib/pendingPreparedTransactions';
-import { isBlockhashExpiredError, isPotentiallySubmittedTransactionError } from '../lib/solana';
+import { isPotentiallySubmittedTransactionError } from '../lib/solana';
+import { isRetryableBlockhashExpiry } from './commerce/transactionSupport';
 
 export type BrowserLockManager = {
   request: <T>(
@@ -183,7 +184,7 @@ export function runPreparedSubmission<Kind extends PreparedTransactionKind, Cont
               return { status: 'pending', context, submission };
             }
             coordinator.clearReservation();
-            if (attempt > 0 || !isBlockhashExpiredError(error)) throw error;
+            if (attempt > 0 || !isRetryableBlockhashExpiry(error)) throw error;
             if (!beforeRetry()) return { status: 'deferred' };
             continue;
           }

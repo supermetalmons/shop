@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { isDropFamily } from '../../config/deployment';
+import { isDropFamily, type FrontendDropConfig } from '../../config/deployment';
 import { useSoundReadiness } from '../../hooks/useSoundReadiness';
 import {
   usesAssetGatedRevealFlow,
@@ -8,6 +8,8 @@ import {
   usesMiNotePack3dRevealFlow,
 } from '../../config/dropsExtraContent';
 import { joinDropAssetUrl, resolveBoxMediaIdForDrop } from '../../lib/dropContent';
+import { getMediaIdForFigureId } from '../../lib/figureMediaMap';
+import { clearCardModelIdFromRevealResult } from '../../lib/clearCardModels';
 import { soundPlayer } from '../../lib/SoundPlayer';
 import { preloadMiNotePackSounds } from '../../lib/miNotePackSounds';
 import {
@@ -18,13 +20,16 @@ import {
 } from '../../lib/ponchoDrifellaReveal';
 import {
   getInteractiveCardPackCardsByFigureIds,
+  getInteractiveCardPackRevealFigureIds,
   getInteractiveCardPackRevealSequenceForDropId,
   normalizeInteractiveCardPackMediaId,
+  selectInteractiveCardPackRevealCardIdForDrop,
 } from '../../lib/interactiveCardPackReveal';
 import { interactiveCardPackRevealSoundUrlsForDropId } from '../../lib/interactiveCardPackRevealSounds';
 import { preloadRevealFrames } from '../../lib/revealFrameSequence';
 import { DEFAULT_BOX_SOUND_CLICK_URL, DEFAULT_BOX_SOUND_REVEAL_URL, pickRandomSoundUrl } from './sounds';
 import type { RevealDropContext } from './contracts';
+import type { RevealResult } from './overlayState';
 
 function releasePreloadVideos(root: HTMLDivElement): void {
   root.querySelectorAll('video').forEach(video => {
@@ -126,16 +131,6 @@ export function useRevealAssets({ getDropConfig, getDropContent }: Pick<RevealDr
       };
     },
     [getDropContent, usesClearCard3dRevealForDropId, usesInteractiveCardPackRevealForDropId],
-  );
-  const preloadInteractiveCardPackRevealCardAssetsForDropId = useCallback(
-    (dropId?: string, figureIds?: readonly number[]) => {
-      if (!usesInteractiveCardPackRevealForDropId(dropId)) return;
-      if (!figureIds?.length) return;
-      getInteractiveCardPackCardsByFigureIds(dropId, figureIds).forEach((card) => {
-        preloadPonchoDrifellaCardAssets(card, ponchoImageCacheRef.current, { mode: 'warm', priority: 'low' });
-      });
-    },
-    [usesInteractiveCardPackRevealForDropId],
   );
   const preloadInteractiveCardPackRevealPackAssetsForDropId = useCallback(
     (dropId?: string, packMediaId?: number) => {
@@ -249,6 +244,27 @@ export function useRevealAssets({ getDropConfig, getDropContent }: Pick<RevealDr
     },
     [ensureVideoPreloadRoot, revealMediaBaseForDropId],
   );
+
+  function prepareRevealResult(drop: FrontendDropConfig, revealedIds: number[]): RevealResult | null {
+    const { reveal, figures } = getDropContent(drop.dropId);
+    if (usesClearCard3dRevealFlow(reveal.renderer) && clearCardModelIdFromRevealResult(revealedIds) === undefined) return null;
+    const usesInteractiveCardPackFlow = usesInteractiveCardPackRevealFlow(reveal.renderer);
+    let interactiveRevealCardId: number | undefined;
+    if (usesInteractiveCardPackFlow) {
+      interactiveRevealCardId = selectInteractiveCardPackRevealCardIdForDrop(drop, revealedIds);
+      const ids = getInteractiveCardPackRevealFigureIds(drop, revealedIds, interactiveRevealCardId);
+      for (const card of getInteractiveCardPackCardsByFigureIds(drop.dropId, ids)) {
+        preloadPonchoDrifellaCardAssets(card, ponchoImageCacheRef.current, { mode: 'warm', priority: 'low' });
+      }
+    } else if (figures.revealPresentation === 'videos') {
+      const ids = revealedIds.map(id => getMediaIdForFigureId(id, drop.figureMedia)).filter((id): id is number => Boolean(id));
+      if (ids.length) preloadRevealVideos(ids, drop.dropId);
+    }
+    return {
+      revealedIds, revealMode: reveal.mode, usesAssetGatedFlow: usesAssetGatedRevealFlow(reveal.renderer),
+      usesInteractiveCardPackFlow, interactiveRevealCardId,
+    };
+  }
 
   const preloadRevealSounds = useCallback((dropId?: string) => {
     if (usesMiNotePack3dRevealForDropId(dropId)) {
@@ -424,7 +440,7 @@ export function useRevealAssets({ getDropConfig, getDropContent }: Pick<RevealDr
     revealMediaBaseForDropId,
     preloadBoxFrames,
     preloadRevealVideos,
-    preloadInteractiveCardPackRevealCardAssetsForDropId,
+    prepareRevealResult,
     preloadInteractiveCardPackRevealPackAssetsForDropId,
     preloadRevealAssetsForPackMedia,
     ensureSoundReady,

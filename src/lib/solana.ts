@@ -1,8 +1,7 @@
-import bs58 from 'bs58';
 import {
   Connection,
   PublicKey,
-  SIGNATURE_LENGTH_IN_BYTES,
+  SendTransactionError,
   VersionedTransaction,
   type SendOptions,
 } from '@solana/web3.js';
@@ -18,17 +17,27 @@ import {
   type ShopRpcRequest,
 } from '../../shared/solanaRpcProxy.ts';
 import { monsApiOrigin } from './monsApiOrigin';
+import {
+  isPotentiallySubmittedTransactionError,
+  isSubmittedTransactionFailureError,
+  payerSignature,
+  PotentiallySubmittedTransactionError,
+  statusMessage,
+  SubmittedTransactionFailureError,
+  TransactionFailure,
+  transactionFailure,
+  transactionMessage,
+  validSignature,
+  validSignatureBytes,
+  withoutTransactionLogs,
+} from './solanaTransaction';
 
-function unwrapTxErrorMessage(err: unknown): string {
-  if (!err) return 'Unexpected error';
-  if (typeof err === 'string') return err;
-  if (err instanceof Error && err.message) return err.message;
-  const anyErr = err as any;
-  if (typeof anyErr?.message === 'string' && anyErr.message) return anyErr.message;
-  if (typeof anyErr?.error?.message === 'string' && anyErr.error.message) return anyErr.error.message;
-  if (typeof anyErr?.error === 'string' && anyErr.error) return anyErr.error;
-  return 'Unexpected error';
-}
+export {
+  isPotentiallySubmittedTransactionError,
+  isSubmittedTransactionFailureError,
+  PotentiallySubmittedTransactionError,
+  SubmittedTransactionFailureError,
+};
 
 function sleep(ms: number, signal?: AbortSignal) {
   if (!signal) return new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -53,50 +62,12 @@ function sleep(ms: number, signal?: AbortSignal) {
   });
 }
 
-const ALREADY_PROCESSED_ERROR_RE = /this transaction has already been processed|already been processed/i;
-const BLOCKHASH_EXPIRED_ERROR_RE =
-  /blockhash[\s_-]*not[\s_-]*found|blockhash expired|transaction expired|expired blockhash|signature has expired|block height exceeded|TransactionExpiredBlockheightExceededError/i;
-const DETERMINISTIC_SHOP_RPC_ERROR_CODES = new Set([-32005, -32096, -32097]);
-const DETERMINISTIC_SHOP_RPC_MESSAGE_RE = /^(?:rate limit exceeded|origin not allowed|rate limit unavailable)$/i;
-const DETERMINISTIC_SHOP_RPC_CODE_IN_JSON_RE = /"code"\s*:\s*(-32005|-32096|-32097)(?=\s*[,}])/;
-
-export function isBlockhashExpiredError(err: unknown, seen = new Set<unknown>(), depth = 0): boolean {
-  if (!err || depth > 6) return false;
-  if (typeof err === 'object') {
-    if (seen.has(err)) return false;
-    seen.add(err);
-  }
-  const anyErr = err as any;
-  const msg = unwrapTxErrorMessage(err);
-  if (BLOCKHASH_EXPIRED_ERROR_RE.test(msg)) return true;
-  if (anyErr?.simulationError && isBlockhashExpiredError(anyErr.simulationError, seen, depth + 1)) return true;
-  if (anyErr?.cause && isBlockhashExpiredError(anyErr.cause, seen, depth + 1)) return true;
-  return false;
-}
-
-function isAlreadyProcessedError(err: unknown): boolean {
-  if (!err) return false;
-  const anyErr = err as any;
-  const msg = unwrapTxErrorMessage(err);
-  if (ALREADY_PROCESSED_ERROR_RE.test(msg)) return true;
-  if (anyErr?.cause) return isAlreadyProcessedError(anyErr.cause);
-  return false;
-}
-
-function isValidTransactionSignatureBytes(value: unknown): value is Uint8Array {
-  if (!(value instanceof Uint8Array) || value.length !== SIGNATURE_LENGTH_IN_BYTES) return false;
-  for (let i = 0; i < value.length; i += 1) {
-    if (value[i] !== 0) return true;
-  }
-  return false;
-}
-
-function isLikelyBase58Signature(value: string): boolean {
-  return isNonZeroBase58Bytes(value, SIGNATURE_LENGTH_IN_BYTES);
+export function isBlockhashExpiredError(error: unknown): boolean {
+  return error instanceof TransactionFailure && error.kind === 'expired';
 }
 
 function requireValidTransactionSignature(value: unknown): string {
-  if (typeof value === 'string' && isLikelyBase58Signature(value)) return value;
+  if (validSignature(value)) return value;
   throw new Error('Wallet returned an invalid transaction signature');
 }
 
@@ -230,193 +201,12 @@ async function waitForCondition(check: () => Promise<boolean>, opts: AttemptPoll
   return false;
 }
 
-async function extractSendTransactionLogs(err: unknown): Promise<string[] | undefined> {
-  if (!err) return undefined;
-  const anyErr = err as any;
-
-  const directLogs = anyErr?.logs;
-  if (Array.isArray(directLogs) && directLogs.every((l: any) => typeof l === 'string')) {
-    return directLogs as string[];
-  }
-
-  const getLogs = anyErr?.getLogs;
-  if (typeof getLogs === 'function') {
-    try {
-      const result = await getLogs.call(anyErr);
-      if (Array.isArray(result) && result.every((l: any) => typeof l === 'string')) {
-        return result as string[];
-      }
-    } catch {
-      // Ignore getLogs failures; we'll fall back to message-only errors.
-    }
-  }
-
-  // Some adapters wrap the underlying SendTransactionError under `cause`.
-  if (anyErr?.cause) return extractSendTransactionLogs(anyErr.cause);
-  return undefined;
-}
-
-function extractTransactionSignature(tx: VersionedTransaction): string | null {
-  const signature = tx.signatures[0];
-  if (!isValidTransactionSignatureBytes(signature)) return null;
-  return bs58.encode(signature);
-}
-
-function extractSignatureCandidate(value: unknown, seen = new Set<unknown>(), depth = 0): string | null {
-  if (!value || depth > 4) return null;
-  if (typeof value !== 'object') return null;
-  if (seen.has(value)) return null;
-  seen.add(value);
-
-  const anyValue = value as any;
-  const directSignature = anyValue?.signature;
-  if (typeof directSignature === 'string' && isLikelyBase58Signature(directSignature)) {
-    return directSignature;
-  }
-  if (isValidTransactionSignatureBytes(directSignature)) {
-    return bs58.encode(directSignature);
-  }
-
-  const candidateKeys = ['cause', 'error', 'transactionError', 'data'];
-  for (const key of candidateKeys) {
-    const nested = anyValue?.[key];
-    const nestedSignature = extractSignatureCandidate(nested, seen, depth + 1);
-    if (nestedSignature) return nestedSignature;
-  }
-
-  return null;
-}
-
-function describeSignatureStatusError(err: unknown): string {
-  if (!err) return 'Unknown transaction error';
-  if (typeof err === 'string') return err;
-  try {
-    return JSON.stringify(err);
-  } catch {
-    return String(err);
-  }
-}
-
-class PreparedTransactionSimulationError extends Error {
-  readonly simulationError: unknown;
-  readonly logs: string[];
-
-  constructor(simulationError: unknown, logs: string[] | null) {
-    super(`Transaction simulation failed: ${describeSignatureStatusError(simulationError)}`);
-    this.name = 'PreparedTransactionSimulationError';
-    this.simulationError = simulationError;
-    this.logs = logs ?? [];
-  }
-}
-
-export class PotentiallySubmittedTransactionError extends Error {
-  readonly signature: string;
-  readonly cause: unknown;
-
-  constructor(signature: string, cause: unknown) {
-    const detail = unwrapTxErrorMessage(cause);
-    super(
-      `Transaction may have been submitted, but its status is uncertain (${signature})${
-        detail && detail !== 'Unexpected error' ? `: ${detail}` : ''
-      }`,
-    );
-    this.name = 'PotentiallySubmittedTransactionError';
-    this.signature = signature;
-    this.cause = cause;
-  }
-}
-
-export function isPotentiallySubmittedTransactionError(err: unknown): err is PotentiallySubmittedTransactionError {
-  const anyErr = err as any;
-  return (
-    (err instanceof PotentiallySubmittedTransactionError || anyErr?.name === 'PotentiallySubmittedTransactionError') &&
-    typeof anyErr?.signature === 'string' &&
-    isLikelyBase58Signature(anyErr.signature)
-  );
-}
-
-export class SubmittedTransactionFailureError extends Error {
-  readonly signature: string;
-  readonly transactionError: unknown;
-
-  constructor(signature: string, transactionError: unknown) {
-    super(`Transaction failed: ${describeSignatureStatusError(transactionError)}`);
-    this.name = 'SubmittedTransactionFailureError';
-    this.signature = signature;
-    this.transactionError = transactionError;
-  }
-}
-
-export function isSubmittedTransactionFailureError(err: unknown): err is SubmittedTransactionFailureError {
-  const anyErr = err as any;
-  return (
-    (err instanceof SubmittedTransactionFailureError || anyErr?.name === 'SubmittedTransactionFailureError') &&
-    typeof anyErr?.signature === 'string' &&
-    isLikelyBase58Signature(anyErr.signature)
-  );
-}
-
-function isDeterministicSignedTransactionSendError(err: unknown, seen = new Set<unknown>(), depth = 0): boolean {
-  if (!err || depth > 4) return false;
-  if (typeof err !== 'object') {
-    const message = unwrapTxErrorMessage(err);
-    return (
-      isBlockhashExpiredError(err) ||
-      DETERMINISTIC_SHOP_RPC_MESSAGE_RE.test(message.trim()) ||
-      DETERMINISTIC_SHOP_RPC_CODE_IN_JSON_RE.test(message) ||
-      /simulation failed|transaction simulation failed|preflight failure|signature verification failure|user rejected|user declined/i.test(
-        message,
-      )
-    );
-  }
-  if (seen.has(err)) return false;
-  seen.add(err);
-
-  if (isBlockhashExpiredError(err) || isSubmittedTransactionFailureError(err)) return true;
-  const anyErr = err as any;
-  if (anyErr?.name === 'PreparedTransactionSimulationError') return true;
-  if (anyErr?.code === 4001 || anyErr?.code === 4100) return true;
-  if (DETERMINISTIC_SHOP_RPC_ERROR_CODES.has(anyErr?.code)) return true;
-  if (Array.isArray(anyErr?.logs) && anyErr.logs.length > 0) return true;
-
-  const message = unwrapTxErrorMessage(err);
-  const nestedErrors = [anyErr?.cause, anyErr?.error].filter(Boolean);
-  const transactionMessage = typeof anyErr?.transactionMessage === 'string'
-    ? anyErr.transactionMessage
-    : nestedErrors.length === 0
-      ? message
-      : '';
-  if (
-    DETERMINISTIC_SHOP_RPC_MESSAGE_RE.test(transactionMessage.trim()) ||
-    DETERMINISTIC_SHOP_RPC_CODE_IN_JSON_RE.test(message)
-  ) {
-    return true;
-  }
-  if (
-    /simulation failed|transaction simulation failed|preflight failure|signature verification failure|invalid params|invalid request|method not found|parse error|unsupported transaction version|user rejected|user declined/i.test(
-      transactionMessage,
-    )
-  ) {
-    return true;
-  }
-  return nestedErrors.some((nestedError) => (
-    isDeterministicSignedTransactionSendError(nestedError, seen, depth + 1)
-  ));
-}
-
-/**
- * Classify an error thrown after a signed transaction was handed to an RPC send call.
- * Callers should invoke this only at that boundary: signing or wallet-approval errors
- * happen before submission is possible and must remain ordinary failures.
- */
-export function classifySignedTransactionSendError(tx: VersionedTransaction, err: unknown): unknown {
-  if (isPotentiallySubmittedTransactionError(err)) return err;
-  const signature = extractTransactionSignature(tx) || extractSignatureCandidate(err);
-  if (isAlreadyProcessedError(err)) {
-    return signature ? new PotentiallySubmittedTransactionError(signature, err) : err;
-  }
-  if (isDeterministicSignedTransactionSendError(err)) return err;
-  return signature ? new PotentiallySubmittedTransactionError(signature, err) : err;
+export function classifySignedTransactionSendError(tx: VersionedTransaction | null, error: unknown) {
+  const signature = tx && payerSignature(tx);
+  const failure = transactionFailure(signature ? { stage: 'broadcast', signature } : { stage: 'wallet-send' }, error);
+  if (failure instanceof TransactionFailure && failure.kind === 'failed' &&
+      failure.message === transactionMessage(error)) return error;
+  return failure;
 }
 
 export type SendSignedTransactionViaConnectionOptions = {
@@ -436,7 +226,7 @@ export async function sendSignedTransactionViaConnection(
   options: SendSignedTransactionViaConnectionOptions = {},
 ): Promise<string> {
   const raw = tx.serialize();
-  const signature = extractTransactionSignature(tx);
+  const signature = payerSignature(tx);
   if (!signature) {
     throw new Error('Signed transaction is missing the fee payer signature');
   }
@@ -865,20 +655,12 @@ export async function confirmSubmittedTransactionByPolling(
   options: SignatureWaitOptions = {},
 ): Promise<void> {
   const signature = requireValidTransactionSignature(signatureValue);
-  const confirmed = await waitForSuccessfulSignature(
-    connection,
-    signature,
-    {
-      ...TRANSACTION_CONFIRMATION_WAIT,
-      ...options,
-    },
-    true,
-  );
-  if (!confirmed) {
-    throw new PotentiallySubmittedTransactionError(
-      signature,
-      new Error('Transaction confirmation timed out'),
-    );
+  try {
+    const confirmed = await waitForSuccessfulSignature(connection, signature, { ...TRANSACTION_CONFIRMATION_WAIT, ...options }, true);
+    if (!confirmed) throw new Error('Transaction confirmation timed out');
+  } catch (error) {
+    if (options.signal?.aborted) throw options.signal.reason;
+    throw transactionFailure({ stage: 'submitted', signature }, error);
   }
 }
 
@@ -1106,20 +888,10 @@ export async function reconcileSubmittedTransaction(
 }
 
 export async function recoverAlreadyProcessedSignature(
-  tx: VersionedTransaction | null,
   connection: Connection,
-  err: unknown,
-): Promise<string | null> {
-  if (!isAlreadyProcessedError(err)) return null;
-  const signature = (tx ? extractTransactionSignature(tx) : null) || extractSignatureCandidate(err);
-  if (!signature) return null;
-  const confirmed = await waitForSuccessfulSignature(connection, signature, ALREADY_PROCESSED_RECOVERY_WAIT);
-  if (!confirmed) return null;
-  console.warn('[mons/solana] transaction was already processed; treating existing signature as success', {
-    signature,
-    error: unwrapTxErrorMessage(err),
-  });
-  return signature;
+  signature: string,
+): Promise<boolean> {
+  return waitForSuccessfulSignature(connection, signature, ALREADY_PROCESSED_RECOVERY_WAIT);
 }
 
 async function waitForAccounts(
@@ -1136,17 +908,8 @@ async function waitForAccounts(
 export async function recoverAlreadyProcessedAccounts(
   connection: Connection,
   accounts: readonly PublicKey[],
-  err: unknown,
 ): Promise<boolean> {
-  if (!isAlreadyProcessedError(err)) return false;
-  if (!accounts.length) return false;
-  const confirmed = await waitForAccounts(connection, accounts, ALREADY_PROCESSED_RECOVERY_WAIT);
-  if (!confirmed) return false;
-  console.warn('[mons/solana] transaction was already processed; treating confirmed account changes as success', {
-    accounts: accounts.map((account) => account.toBase58()),
-    error: unwrapTxErrorMessage(err),
-  });
-  return true;
+  return accounts.length > 0 && waitForAccounts(connection, accounts, ALREADY_PROCESSED_RECOVERY_WAIT);
 }
 
 function describeRequiredSigners(tx: VersionedTransaction): { required: string[]; missingNonPayer: string[] } | null {
@@ -1159,7 +922,7 @@ function describeRequiredSigners(tx: VersionedTransaction): { required: string[]
   const required = staticKeys.slice(0, num).map((k: any) => (typeof k?.toBase58 === 'function' ? k.toBase58() : String(k)));
   const missingNonPayer: string[] = [];
   for (let i = 1; i < Math.min(required.length, tx.signatures.length); i += 1) {
-    if (!isValidTransactionSignatureBytes(tx.signatures[i])) missingNonPayer.push(required[i]);
+    if (!validSignatureBytes(tx.signatures[i])) missingNonPayer.push(required[i]);
   }
   return { required, missingNonPayer };
 }
@@ -1170,17 +933,30 @@ type SendPreparedTransactionOptions = {
   simulationTimeoutMs?: number;
 };
 
+function preparedTransactionError(error: unknown): unknown {
+  if (!(error instanceof Error) || isSubmittedTransactionFailureError(error)) return error;
+  const cause = error instanceof TransactionFailure ? error.cause : error;
+  const message = cause instanceof SendTransactionError && cause.message === error.message
+    ? cause.transactionError.message
+    : withoutTransactionLogs(error.message);
+  if (message === error.message) return error;
+  console.error('[mons/solana] transaction failed', cause);
+  return error instanceof TransactionFailure
+    ? new TransactionFailure(error.kind, message || 'Transaction failed', cause, error.alreadyProcessed)
+    : new Error(message || 'Transaction failed', { cause });
+}
+
 export async function sendPreparedTransaction(
   encodedTx: string,
   connection: Connection,
-  signer: (tx: VersionedTransaction) => Promise<string>,
+  signAndSend: (tx: VersionedTransaction) => Promise<string>,
   options: SendPreparedTransactionOptions = {},
 ): Promise<string> {
   let tx: VersionedTransaction;
   try {
     tx = VersionedTransaction.deserialize(Buffer.from(encodedTx, 'base64'));
   } catch (err) {
-    throw new Error(`Invalid transaction payload (decode failed): ${unwrapTxErrorMessage(err)}`);
+    throw new Error(`Invalid transaction payload (decode failed): ${transactionMessage(err)}`);
   }
 
   // If the backend forgot to include a required non-wallet signature, preflight will fail with
@@ -1190,82 +966,43 @@ export async function sendPreparedTransaction(
     console.error('[mons/solana] prepared transaction is missing required server signatures', signerInfo);
   }
 
-  let submittedNotified = false;
-  const notifySubmitted = async (signature: string) => {
-    if (submittedNotified) return;
-    submittedNotified = true;
-    await options.onSubmitted?.(signature, tx);
-  };
-
-  let submissionStatusPolled = false;
-  try {
-    if (options.simulateBeforeSigning) {
-      const simulationTimeoutMs = normalizeIntegerOption(
-        options.simulationTimeoutMs,
-        DEFAULT_PREPARED_TRANSACTION_SIMULATION_TIMEOUT_MS,
-        1,
-      );
+  if (options.simulateBeforeSigning) {
+    try {
       const simulation = await withRequestTimeout(
-        connection.simulateTransaction(tx, {
-          sigVerify: false,
-          commitment: 'confirmed',
-        }),
-        simulationTimeoutMs,
+        connection.simulateTransaction(tx, { sigVerify: false, commitment: 'confirmed' }),
+        normalizeIntegerOption(options.simulationTimeoutMs, DEFAULT_PREPARED_TRANSACTION_SIMULATION_TIMEOUT_MS, 1),
       );
-      if (simulation.value.err) {
-        throw new PreparedTransactionSimulationError(simulation.value.err, simulation.value.logs);
+      const { err, logs } = simulation.value;
+      if (err) {
+        const message = `Transaction simulation failed: ${statusMessage(err)}`;
+        console.error('[mons/solana] transaction failed', { message, logs, signerInfo });
+        throw Object.assign(new Error(message), { simulationError: err });
       }
+    } catch (error) {
+      throw preparedTransactionError(transactionFailure({ stage: 'preflight' }, error));
     }
+  }
 
-    const signature = requireValidTransactionSignature(await signer(tx));
-    await notifySubmitted(signature);
-    submissionStatusPolled = true;
-    const submitted = await waitForSuccessfulSignature(connection, signature, SUBMITTED_SIGNATURE_WAIT);
-    if (!submitted) {
-      throw new PotentiallySubmittedTransactionError(
-        signature,
-        new Error('Transaction confirmation timed out; it may still complete. Wait a moment before retrying.'),
-      );
-    }
-    return signature;
-  } catch (err) {
-    if (isPotentiallySubmittedTransactionError(err)) {
-      await notifySubmitted(err.signature);
-      if (submissionStatusPolled) throw err;
-      const submitted = await waitForSuccessfulSignature(connection, err.signature, SUBMITTED_SIGNATURE_WAIT);
-      if (submitted) return err.signature;
-      throw err;
-    }
-    const recoveredSignature = await recoverAlreadyProcessedSignature(tx, connection, err);
-    if (recoveredSignature) {
-      await notifySubmitted(recoveredSignature);
-      return recoveredSignature;
-    }
-    if (isSubmittedTransactionFailureError(err)) {
-      console.error('[mons/solana] transaction failed', {
-        signature: err.signature,
-        error: err.transactionError,
-        ...(signerInfo ? { signerInfo } : {}),
-      });
-      throw err;
-    }
-    const logs = await extractSendTransactionLogs(err);
-    let msg = unwrapTxErrorMessage(err);
-    if (logs?.length) {
-      const idx = msg.indexOf('Logs:');
-      if (idx !== -1) msg = msg.slice(0, idx).trim();
-    }
-    if (logs?.length) {
-      // Keep this noisy output limited to failures; these logs are essential for diagnosing on-chain issues.
-      console.error('[mons/solana] transaction failed', { message: msg, logs, ...(signerInfo ? { signerInfo } : {}) });
-    } else {
-      console.error('[mons/solana] transaction failed', { error: err, ...(signerInfo ? { signerInfo } : {}) });
-    }
-    const hint = isBlockhashExpiredError(err)
-      ? ' (try again; also ensure your wallet network matches the app cluster)'
-      : '';
-    const logHint = logs?.length ? ' (see console for full program logs)' : '';
-    throw new Error(`${msg || 'Transaction failed'}${hint}${logHint}`);
+  let signature: string;
+  let uncertain: PotentiallySubmittedTransactionError | undefined;
+  try {
+    signature = requireValidTransactionSignature(await signAndSend(tx));
+  } catch (error) {
+    if (!isPotentiallySubmittedTransactionError(error)) throw preparedTransactionError(error);
+    uncertain = error;
+    signature = error.signature;
+  }
+
+  try {
+    await options.onSubmitted?.(signature, tx);
+  } catch (error) {
+    throw new PotentiallySubmittedTransactionError(signature, error);
+  }
+  try {
+    if (await waitForSuccessfulSignature(connection, signature, SUBMITTED_SIGNATURE_WAIT)) return signature;
+    throw uncertain ?? new Error('Transaction confirmation timed out; it may still complete. Wait a moment before retrying.');
+  } catch (error) {
+    throw transactionFailure({ stage: 'submitted', signature }, error);
   }
 }
 

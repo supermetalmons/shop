@@ -1,16 +1,29 @@
 import assert from 'node:assert/strict';
 import test, { after, afterEach } from 'node:test';
+import { transactionFailure } from '../src/lib/solanaTransaction.ts';
 import { useRef } from 'react';
 import bs58 from 'bs58';
-import { PublicKey, TransactionMessage, VersionedTransaction, type Connection } from '@solana/web3.js';
+import {
+  PublicKey,
+  sendAndConfirmRawTransaction,
+  SendTransactionError,
+  TransactionExpiredBlockheightExceededError,
+  TransactionExpiredTimeoutError,
+  TransactionMessage,
+  VersionedTransaction,
+  type Connection,
+} from '@solana/web3.js';
+import { WalletSendTransactionError, WalletSignTransactionError } from '@solana/wallet-adapter-base';
 import type { WalletContextState } from '@solana/wallet-adapter-react';
 import { FULFILLMENT_ADMIN_WALLET_ADDRESSES } from '../shared/fulfillmentAccess.ts';
 import { getFrontendDrop } from '../src/config/deployment.ts';
 import { PotentiallySubmittedTransactionError, SubmittedTransactionFailureError } from '../src/lib/solana.ts';
 import { receiptOperationKey } from '../src/lib/receiptTransfer.ts';
+import { sendReceiptSubmission } from '../src/shop/commerce/receiptSubmission.ts';
 import { useCommerceModals } from '../src/shop/commerce/useCommerceModals.ts';
 import { useReceiptActions } from '../src/shop/commerce/useReceiptActions.ts';
 import { useReceiptOperationState } from '../src/shop/commerce/useReceiptOperationState.ts';
+import { useWalletTransactions } from '../src/shop/commerce/useWalletTransactions.ts';
 import type { RevealOverlayState } from '../src/shop/reveal/types.ts';
 import type { InventoryItem } from '../src/types.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
@@ -54,8 +67,8 @@ function walletContext(account: string): WalletContextState {
 }
 
 function recordBroadcast(options: SendOptions) {
-  options.receiptWallet?.assertCurrent();
-  options.receiptWallet?.onBroadcastAttempt(signature, transaction);
+  options.assertWalletCurrent();
+  options.onBroadcastAttempt?.(signature, transaction);
 }
 
 function recordSubmission(options: SendOptions) {
@@ -64,9 +77,12 @@ function recordSubmission(options: SendOptions) {
   return signature;
 }
 
-function receiptHarness(mode: Mode) {
-  const calls = { prepared: 0, sent: [] as SendOptions[], finalized: [] as unknown[], reconciled: 0, refreshed: 0, cleared: 0, closed: 0 };
+function receiptHarness(mode: Mode, initialWallet = walletContext(owner)) {
+  const calls = { prepared: 0, sent: [] as SendOptions[], finalized: [] as unknown[], reconciled: 0, refreshed: 0, cleared: 0, closed: 0, hidden: 0 };
+  const selected = new Set([pack.id]);
   const toasts: string[] = [];
+  const warnings: string[] = [];
+  const showToast = (message: string) => { toasts.push(message); };
   const behavior: {
     prepare?: () => Promise<void>;
     send?: (options: SendOptions, attempt: number) => Promise<string>;
@@ -109,8 +125,14 @@ function receiptHarness(mode: Mode) {
       return 'unknown';
     },
   };
-  const view = renderHook(({ connectedWallet, wallet }) => {
+  const initialProps: { connectedWallet: string; wallet: WalletContextState; viewedOwner?: string } = {
+    connectedWallet: owner, wallet: initialWallet,
+  };
+  const view = renderHook(({ connectedWallet, wallet, viewedOwner = connectedWallet }) => {
     const connectedWalletRef = useRef<string | null>(connectedWallet);
+    const ownerRef = useRef(viewedOwner);
+    ownerRef.current = viewedOwner;
+    const { signAndSendPreparedViaConnection } = useWalletTransactions(wallet, showToast);
     const receiptState = useReceiptOperationState(connectedWallet);
     const modals = useCommerceModals({
       wallet, connectedWallet, connectedWalletRef,
@@ -119,27 +141,32 @@ function receiptHarness(mode: Mode) {
     });
     const actions = useReceiptActions({
       wallet, modals, receiptState, connectedWallet, connectedWalletRef,
-      publicKey: wallet.publicKey, owner: connectedWallet,
-      ensureSignedIn: async () => true, blockViewerModeAction: () => false, isSignedInWallet: true,
+      publicKey: wallet.publicKey, owner: viewedOwner, ownerRef,
+      ensureSignedIn: async () => true, blockViewerModeAction: () => viewedOwner !== connectedWallet, isSignedInWallet: true,
       getDropConfig: () => drop, requireKnownDropConfig: () => drop,
       getDropConnection: () => ({} as Connection), selectedDropId: drop.dropId,
       adminIrlRedeemSelection: {
         selectedCount: 1, selectedDropIds: [drop.dropId], selectedItems: [pack],
-        deliverableItems: [pack], selectionOwner: connectedWallet, selectedDropFamily: drop.dropFamily,
+        deliverableItems: [pack], selectionOwner: viewedOwner, selectedDropFamily: drop.dropFamily,
       },
-      deliverableItems: [pack], clearSelection: () => { calls.cleared += 1; },
+      deliverableItems: [pack], removeSelected: ids => {
+        calls.cleared += 1;
+        for (const id of ids) selected.delete(id);
+      },
       getCurrentOverlay: () => overlay,
       closeRevealOverlay: () => { calls.closed += 1; overlay = null; },
-      setVisible: () => undefined, showToast: (message) => { toasts.push(message); },
-      markAssetsHidden: () => undefined,
+      setVisible: () => undefined, showToast,
+      showSubmissionWarning: message => { warnings.push(message); showToast(message); },
+      markAssetsHidden: () => { calls.hidden += 1; },
       refetchInventory: async () => { calls.refreshed += 1; return { data: [] }; },
-      signAndSendPreparedViaConnection: async () => { throw new Error('Unexpected real submission'); },
+      signAndSendPreparedViaConnection,
     }, runtime);
     return { actions, receiptState, modals };
-  }, { initialProps: { connectedWallet: owner, wallet: walletContext(owner) } });
+  }, { initialProps });
   if (mode === 'direct') act(() => view.result.current.modals.setReceiptTransferTarget(receipt));
+  if (mode === 'admin pack') act(() => view.result.current.modals.openDelivery());
   return {
-    ...view, calls, toasts, behavior,
+    ...view, calls, toasts, warnings, behavior, selected,
     run: () => mode === 'direct'
       ? view.result.current.actions.handleReceiptTransfer(destination)
       : view.result.current.actions.handleAdminIrlRedeem(mode === 'admin receipt' ? receipt : undefined),
@@ -148,14 +175,62 @@ function receiptHarness(mode: Mode) {
   };
 }
 
+async function runReceiptSubmission(mode: Mode, wallet: WalletContextState) {
+  const rig = receiptHarness(mode, wallet);
+  const events: string[] = [];
+  const connection = {
+    async simulateTransaction() { return { value: { err: null } }; },
+    async sendRawTransaction() { events.push('send'); return signature; },
+    async getSignatureStatus(polled: string) {
+      events.push(`poll:${polled}`);
+      return { context: { slot: 1 }, value: { slot: 1, confirmations: 1, err: null, confirmationStatus: 'confirmed' } };
+    },
+  } as unknown as Connection;
+  rig.behavior.send = options => {
+    const { onBroadcastAttempt, onSubmitted } = options;
+    return sendReceiptSubmission({
+      ...options, connection,
+      onBroadcastAttempt: onBroadcastAttempt && ((...args) => { events.push('broadcast'); onBroadcastAttempt(...args); }),
+      onSubmitted(...args) { events.push(`submitted:${args[0]}`); onSubmitted(...args); },
+    });
+  };
+  await act(async () => {
+    if (mode === 'direct') await assert.rejects(rig.run());
+    else await rig.run();
+  });
+  assert.equal(rig.calls.prepared, 1);
+  assert.equal(rig.calls.reconciled, 0);
+  assert.equal(rig.operation(), undefined);
+  assert.deepEqual(rig.pendingRecords(), []);
+  return { calls: rig.calls, events, toasts: rig.toasts };
+}
+
+async function assertNoReceiptSubmission(mode: Mode, wallet: WalletContextState) {
+  const { calls, events, toasts } = await runReceiptSubmission(mode, wallet);
+  assert.deepEqual(events, []);
+  assert.equal(calls.finalized.length, 0);
+  assert.equal(calls.hidden, 0);
+  assert.equal(calls.cleared, 0);
+  return toasts;
+}
+
 for (const mode of ['direct', 'admin receipt', 'admin pack'] as const) {
+  test(`${mode} ignores a confirmed signature from an unrelated signing error`, async (t) => {
+    t.mock.method(console, 'error', () => undefined);
+    const unrelatedSignature = bs58.encode(new Uint8Array(64).fill(7));
+    const timeout = new TransactionExpiredTimeoutError(unrelatedSignature, 30);
+    const signTransaction = t.mock.fn(async () => { throw new WalletSignTransactionError('Wallet failed', timeout); });
+    await assertNoReceiptSubmission(mode, { ...walletContext(owner), signTransaction });
+    assert.equal(signTransaction.mock.callCount(), 1);
+  });
+
   test(`${mode} action preserves submission policy and success cleanup`, async () => {
     const rig = receiptHarness(mode);
     await act(async () => { await rig.run(); });
     assert.equal(rig.calls.prepared, 1);
     assert.equal(rig.calls.sent.length, 1);
     assert.equal(rig.calls.sent[0].simulateBeforeSigning, mode === 'direct' ? true : undefined);
-    assert.equal(Boolean(rig.calls.sent[0].receiptWallet), mode !== 'admin pack');
+    assert.equal(Boolean(rig.calls.sent[0].onBroadcastAttempt), mode !== 'admin pack');
     assert.equal(rig.calls.finalized.length, mode === 'direct' ? 0 : 1);
     assert.equal(rig.calls.reconciled, 0);
     assert.equal(rig.calls.refreshed, 1);
@@ -172,7 +247,7 @@ for (const mode of ['direct', 'admin receipt', 'admin pack'] as const) {
     rig.behavior.send = async (options, attempt) => {
       if (attempt === 1) {
         recordBroadcast(options);
-        throw new Error('Blockhash expired');
+        throw transactionFailure({ stage: 'preflight' }, new Error('Blockhash expired'));
       }
       assert.deepEqual(rig.pendingRecords(), []);
       assert.equal(rig.operation()?.signature, undefined);
@@ -190,7 +265,7 @@ for (const mode of ['direct', 'admin receipt', 'admin pack'] as const) {
   test(`${mode} action stops after the second expiry`, async (t) => {
     t.mock.method(console, 'error', () => undefined);
     const rig = receiptHarness(mode);
-    rig.behavior.send = async () => { throw new Error('Blockhash expired'); };
+    rig.behavior.send = async () => { throw transactionFailure({ stage: 'preflight' }, new Error('Blockhash expired')); };
     await act(async () => {
       if (mode === 'direct') await assert.rejects(rig.run(), /Blockhash expired/);
       else await rig.run();
@@ -237,6 +312,175 @@ for (const mode of ['direct', 'admin receipt', 'admin pack'] as const) {
   });
 }
 
+const rejected = new WalletSignTransactionError(
+  'User rejected the transaction', new TransactionExpiredTimeoutError(signature, 30),
+);
+const expiry = new TransactionExpiredBlockheightExceededError(signature);
+const signing = new WalletSignTransactionError('User rejected the transaction', expiry);
+const timeout = new TransactionExpiredTimeoutError(signature, 30);
+const otherTimeout = new TransactionExpiredTimeoutError(bs58.encode(new Uint8Array(64).fill(8)), 30);
+const duplicateSimulation = new SendTransactionError({
+  action: 'simulate', signature, transactionMessage: 'This transaction has already been processed',
+});
+const conflictingSignatures = { signature, data: { signature: otherTimeout.signature } };
+for (const [source, error] of [
+  ['a signing rejection', rejected],
+  ['a wrapped signing rejection', new WalletSendTransactionError('Wallet failed', rejected)],
+  ['a shared expiry in .error and a signing rejection in .cause',
+    Object.assign(new WalletSendTransactionError('Wallet failed', expiry), { cause: signing })],
+  ['a signing rejection in .error and a shared expiry in .cause',
+    Object.assign(new WalletSendTransactionError('Wallet failed', signing), { cause: expiry })],
+  ['a signature on the outer send error', Object.assign(
+    new WalletSendTransactionError('Wallet failed', new WalletSignTransactionError('Blockhash expired')),
+    { data: { signature } },
+  )],
+  ['a cloned expiry', new Error('Wallet failed', { cause: structuredClone(expiry) })],
+  ['a timeout conflicting with the outer signature',
+    Object.assign(new WalletSendTransactionError('Wallet failed', otherTimeout), { signature })],
+  ['conflicting wallet signatures on a copied SDK duplicate message',
+    Object.assign(new WalletSendTransactionError(duplicateSimulation.message), conflictingSignatures)],
+  ['conflicting provider signatures inside the wallet adapter error',
+    new WalletSendTransactionError(duplicateSimulation.message, Object.assign(new Error(duplicateSimulation.message), conflictingSignatures))],
+  ['a timeout conflicting with the signature in the wallet message',
+    new WalletSendTransactionError(`Transaction expired. Check signature ${signature}`, otherTimeout)],
+  ['conflicting timeouts in .error and .cause',
+    Object.assign(new WalletSendTransactionError('Wallet failed', timeout), { cause: otherTimeout })],
+  ['conflicting timeouts in reverse order',
+    Object.assign(new WalletSendTransactionError('Wallet failed', otherTimeout), { cause: timeout })],
+  ['an already-processed error with no signature and a nested blockhash expiry',
+    new Error('This transaction has already been processed', { cause: new Error('Blockhash expired') })],
+] as const) {
+  test(`admin pack does not retry or poll a send-only wallet after ${source}`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const sendTransaction = t.mock.fn(async () => { throw error; });
+    await assertNoReceiptSubmission('admin pack', { ...walletContext(owner), signTransaction: undefined, sendTransaction });
+    assert.equal(sendTransaction.mock.callCount(), 1);
+  });
+}
+
+for (const transactionMessage of ['Provider timeout', 'This transaction has already been processed']) {
+  test(`admin pack recovers the wallet signature independently of the SDK message "${transactionMessage}"`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const failure = new SendTransactionError({ action: 'simulate', signature: '', transactionMessage });
+    const nested = { data: { signature } };
+    for (const error of [
+      Object.assign(new WalletSendTransactionError(failure.message, failure), nested),
+      Object.assign(new WalletSendTransactionError('Wallet failed', structuredClone(failure)), nested),
+      Object.assign(new WalletSendTransactionError(failure.message), nested),
+      Object.assign(new WalletSendTransactionError(failure.message), { signature }),
+      new WalletSendTransactionError(failure.message, Object.assign(new Error(failure.message), { signature })),
+    ]) {
+      const sendTransaction = t.mock.fn(async () => { throw error; });
+      const { calls, events } = await runReceiptSubmission('admin pack', {
+        ...walletContext(owner), signTransaction: undefined, sendTransaction,
+      });
+      assert.equal(sendTransaction.mock.callCount(), 1);
+      assert.deepEqual(events, [`submitted:${signature}`, `poll:${signature}`]);
+      assert.deepEqual(calls.finalized, [{ dropId: drop.dropId, requestId: 'request-1', transferSignature: signature }]);
+      assert.equal(calls.hidden, 1);
+    }
+  });
+}
+
+test('a sign-only wallet cannot claim a broadcast by throwing a send error', async t => {
+  t.mock.method(console, 'error', () => undefined);
+  const failure = new WalletSendTransactionError('Wallet failed', new TransactionExpiredTimeoutError(signature, 30));
+  await assertNoReceiptSubmission('direct', { ...walletContext(owner), signTransaction: async () => { throw failure; } });
+});
+
+test('direct transfer does not prompt again when a user rejection wraps an expired blockhash', async t => {
+  t.mock.method(console, 'error', () => undefined);
+  const failure = Object.assign(new Error('User rejected the transaction', {
+    cause: new Error('Blockhash expired'),
+  }), { code: 4001 });
+  const signTransaction = t.mock.fn(async () => { throw failure; });
+  await assertNoReceiptSubmission('direct', { ...walletContext(owner), signTransaction });
+  assert.equal(signTransaction.mock.callCount(), 1);
+});
+
+for (const [source, failure] of [
+  ['simulation details', Object.assign(new Error('Blockhash expired'), { simulationError: { signature } })],
+  ['a simulation timeout', Object.assign(new Error('Blockhash expired'), {
+    simulationError: new TransactionExpiredTimeoutError(signature, 30),
+  })],
+  ['an SDK simulation error', new SendTransactionError({
+    action: 'simulate', signature, transactionMessage: 'BlockhashNotFound', logs: [],
+  })],
+  ['an SDK duplicate simulation', duplicateSimulation],
+] as const) {
+  test(`admin pack does not retry or poll a send-only wallet signature from ${source}`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const sendTransaction = t.mock.fn(async () => { throw new WalletSendTransactionError(failure.message, failure); });
+    await assertNoReceiptSubmission('admin pack', { ...walletContext(owner), signTransaction: undefined, sendTransaction });
+    assert.equal(sendTransaction.mock.callCount(), 1);
+  });
+}
+
+test('admin pack does not retry or poll a cloned SDK confirmation failure from a send-only wallet', async t => {
+  t.mock.method(console, 'error', () => undefined);
+  const connection = {
+    async sendRawTransaction() { return signature; },
+    async confirmTransaction() { return { value: { err: 'BlockhashNotFound' } }; },
+  } as unknown as Connection;
+  const sdkStatusError = await sendAndConfirmRawTransaction(connection, Buffer.from(transaction.serialize()), {
+    signature, blockhash: transaction.message.recentBlockhash, lastValidBlockHeight: 100,
+  }, { skipPreflight: false }).catch(error => error);
+  assert.ok(sdkStatusError instanceof SendTransactionError);
+  const cause = structuredClone(sdkStatusError);
+  const sendTransaction = t.mock.fn(async () => { throw new Error('Wallet failed', { cause }); });
+  const notices = await assertNoReceiptSubmission('admin pack', { ...walletContext(owner), signTransaction: undefined, sendTransaction });
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /check your wallet activity/i);
+  assert.doesNotMatch(notices[0], /simulation failed|SendTransactionError|getLogs|Status:/i);
+  assert.equal(sendTransaction.mock.callCount(), 1);
+});
+
+test('admin pack does not retry a submitted expiry reported by a send-only wallet before onSubmitted', async (t) => {
+  t.mock.method(console, 'error', () => undefined);
+  const failure = new SubmittedTransactionFailureError(signature, 'BlockhashNotFound');
+  const sendTransaction = t.mock.fn(async () => { throw new WalletSendTransactionError('Wallet failed', failure); });
+  const rig = receiptHarness('admin pack', { ...walletContext(owner), signTransaction: undefined, sendTransaction });
+  rig.behavior.send = (options) => sendReceiptSubmission(options);
+  await act(async () => { await rig.run(); });
+  assert.equal(rig.calls.prepared, 1);
+  assert.equal(sendTransaction.mock.callCount(), 1);
+  assert.equal(rig.calls.finalized.length, 0);
+  assert.deepEqual(rig.pendingRecords(), []);
+  assert.deepEqual(rig.toasts, [failure.message]);
+});
+
+for (const mode of ['direct', 'admin receipt'] as const) {
+  test(`${mode} still requires receipt signing support before preparation`, async () => {
+    const rig = receiptHarness(mode, { ...walletContext(owner), signTransaction: undefined });
+    await act(async () => {
+      if (mode === 'direct') await assert.rejects(rig.run(), /cannot safely sign receipt transfers/);
+      else await rig.run();
+    });
+    if (mode === 'admin receipt') assert.match(rig.toasts[0], /cannot safely sign receipt transfers/);
+    assert.equal(rig.calls.prepared, 0);
+  });
+
+  test(`${mode} does not retry a submitted failure reported between broadcast and onSubmitted`, async (t) => {
+    t.mock.method(console, 'error', () => undefined);
+    const rig = receiptHarness(mode);
+    const failure = new SubmittedTransactionFailureError(signature, 'BlockhashNotFound');
+    rig.behavior.send = async (options) => {
+      recordBroadcast(options);
+      throw failure;
+    };
+    await act(async () => {
+      if (mode === 'direct') await assert.rejects(rig.run(), error => error === failure);
+      else await rig.run();
+    });
+    assert.equal(rig.calls.prepared, 1);
+    assert.equal(rig.calls.sent.length, 1);
+    assert.equal(rig.calls.finalized.length, 0);
+    assert.equal(rig.operation(), undefined);
+    assert.deepEqual(rig.pendingRecords(), []);
+    assert.deepEqual(rig.toasts, mode === 'direct' ? [] : [failure.message]);
+  });
+}
+
 for (const mode of ['admin receipt', 'admin pack'] as const) {
   test(`${mode} finalization failure preserves recovery records after confirmation`, async (t) => {
     t.mock.method(console, 'error', () => undefined);
@@ -265,6 +509,252 @@ test('direct action reconciles a possible broadcast even when the submitted call
   assert.equal(rig.calls.reconciled, 1);
   assert.equal(rig.operation()?.phase, 'unverified');
 });
+
+test('admin pack does not prepare when the live adapter has already changed accounts', async () => {
+  const rig = receiptHarness('admin pack', { ...walletContext(owner), wallet: walletContext(destination).wallet });
+  await act(async () => { await rig.run(); });
+  assert.equal(rig.calls.prepared, 0);
+  assert.equal(rig.calls.sent.length, 0);
+});
+
+for (const switchBack of [false, true]) {
+  test(`admin pack does not retry an expired approval after switching wallets${switchBack ? ' and back' : ''}`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const started = deferred<void>();
+    const release = deferred<void>();
+    const sendTransaction = t.mock.fn(async () => {
+      started.resolve();
+      await release.promise;
+      throw new Error('Blockhash expired');
+    });
+    const wallet = { ...walletContext(owner), signTransaction: undefined, sendTransaction };
+    const rig = receiptHarness('admin pack', wallet);
+    rig.behavior.send = options => sendReceiptSubmission(options);
+    let completion!: Promise<void>;
+    await act(async () => { completion = rig.run(); await started.promise; });
+    rig.rerender({ connectedWallet: destination, wallet: walletContext(destination) });
+    if (switchBack) rig.rerender({ connectedWallet: owner, wallet });
+    await act(async () => { release.resolve(); await completion; });
+    assert.equal(rig.calls.prepared, 1);
+    assert.equal(sendTransaction.mock.callCount(), 1);
+    assert.equal(rig.calls.finalized.length, 0);
+    assert.deepEqual(rig.pendingRecords(), []);
+    assert.deepEqual(rig.toasts, []);
+  });
+}
+
+test('admin pack checks the adapter again after preparing a retry for the same account', async t => {
+  t.mock.method(console, 'error', () => undefined);
+  const started = deferred<void>();
+  const release = deferred<void>();
+  const sendTransaction = t.mock.fn(async () => { throw new Error('Blockhash expired'); });
+  const wallet = { ...walletContext(owner), signTransaction: undefined, sendTransaction };
+  const rig = receiptHarness('admin pack', wallet);
+  rig.behavior.prepare = async () => {
+    if (rig.calls.prepared === 2) {
+      started.resolve();
+      await release.promise;
+    }
+  };
+  rig.behavior.send = options => sendReceiptSubmission(options);
+  let completion!: Promise<void>;
+  await act(async () => { completion = rig.run(); await started.promise; });
+  rig.rerender({ connectedWallet: owner, wallet: { ...wallet, wallet: walletContext(owner).wallet } });
+  await act(async () => { release.resolve(); await completion; });
+  assert.equal(rig.calls.prepared, 2);
+  assert.equal(sendTransaction.mock.callCount(), 1);
+  assert.equal(rig.calls.finalized.length, 0);
+  assert.deepEqual(rig.pendingRecords(), []);
+});
+
+test('admin pack checks the live adapter account between signing and broadcast', async t => {
+  t.mock.method(console, 'error', () => undefined);
+  const wallet = walletContext(owner);
+  wallet.signTransaction = async tx => {
+    Object.assign(wallet.wallet!.adapter, { publicKey: new PublicKey(destination) });
+    return tx;
+  };
+  await assertNoReceiptSubmission('admin pack', wallet);
+});
+
+async function finishAdminPackAfterWalletChange(change: (wallet: WalletContextState) => WalletContextState) {
+  const started = deferred<void>();
+  const release = deferred<string>();
+  const wallet = {
+    ...walletContext(owner), signTransaction: undefined,
+    sendTransaction: async () => { started.resolve(); return release.promise; },
+  };
+  const rig = receiptHarness('admin pack', wallet);
+  const polled: string[] = [];
+  rig.behavior.send = options => sendReceiptSubmission({
+    ...options,
+    connection: {
+      async getSignatureStatus(value: string) {
+        polled.push(value);
+        return { context: { slot: 1 }, value: { slot: 1, confirmations: 1, err: null, confirmationStatus: 'confirmed' } };
+      },
+    } as unknown as Connection,
+  });
+  let pendingAtFinalize: ReturnType<typeof rig.pendingRecords> = [];
+  rig.behavior.finalize = async () => { pendingAtFinalize = rig.pendingRecords(); };
+  let completion!: Promise<void>;
+  await act(async () => { completion = rig.run(); await started.promise; });
+  const next = change(wallet);
+  rig.rerender({ connectedWallet: next.publicKey!.toBase58(), wallet: next });
+  await act(async () => { release.resolve(signature); await completion; });
+  assert.equal(rig.calls.sent.length, 1);
+  assert.deepEqual(polled, [signature]);
+  assert.deepEqual(rig.calls.finalized, [{ dropId: drop.dropId, requestId: 'request-1', transferSignature: signature }]);
+  assert.equal(pendingAtFinalize?.[0]?.transferSignature, signature);
+  assert.deepEqual(rig.pendingRecords(), []);
+  return rig;
+}
+
+test('admin pack records, polls and finalizes an already sent transfer for the original wallet', async () => {
+  const rig = await finishAdminPackAfterWalletChange(() => walletContext(destination));
+  assert.equal(rig.calls.hidden, 0);
+  assert.equal(rig.calls.cleared, 0);
+  assert.equal(rig.calls.refreshed, 0);
+  assert.equal(rig.result.current.modals.deliveryOpen, true);
+  assert.deepEqual(rig.toasts, []);
+});
+
+for (const change of ['adapter', 'signing support'] as const) {
+  test(`admin pack reconciles after the same wallet changes ${change} during send`, async () => {
+    const rig = await finishAdminPackAfterWalletChange(wallet => change === 'adapter'
+      ? { ...wallet, wallet: walletContext(owner).wallet }
+      : { ...wallet, signTransaction: walletContext(owner).signTransaction });
+    assert.equal(rig.calls.hidden, 1);
+    assert.equal(rig.selected.size, 0);
+    assert.equal(rig.calls.refreshed, 1);
+    assert.equal(rig.result.current.modals.deliveryOpen, false);
+  });
+}
+
+for (const sameAccount of [true, false]) {
+  test(`admin pack confirmation times out after switching ${sameAccount ? 'adapters' : 'accounts'}`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    t.mock.method(console, 'warn', () => undefined);
+    const rig = receiptHarness('admin pack');
+    const submitted = deferred<void>();
+    const release = deferred<void>();
+    rig.behavior.send = async options => {
+      recordSubmission(options);
+      submitted.resolve();
+      await release.promise;
+      throw transactionFailure({ stage: 'submitted', signature }, timeout);
+    };
+    let completion!: Promise<void>;
+    await act(async () => { completion = rig.run(); await submitted.promise; });
+    const pending = rig.pendingRecords();
+    assert.equal(pending.length, 1);
+    assert.partialDeepStrictEqual(pending[0], {
+      wallet: owner, requestId: 'request-1', transferSignature: signature, itemIds: [pack.id],
+    });
+    const otherPack = address(8);
+    rig.selected.add(otherPack);
+    const connectedWallet = sameAccount ? owner : destination;
+    rig.rerender({ connectedWallet, wallet: walletContext(connectedWallet) });
+    await act(async () => { release.resolve(); await completion; });
+    assert.equal(rig.calls.prepared, 1);
+    assert.equal(rig.calls.sent.length, 1);
+    assert.equal(rig.calls.finalized.length, 0);
+    assert.equal(rig.calls.hidden, 0);
+    assert.deepEqual(rig.pendingRecords(), pending);
+    assert.deepEqual([...rig.selected], sameAccount ? [otherPack] : [pack.id, otherPack]);
+    assert.equal(rig.result.current.modals.deliveryOpen, !sameAccount);
+    assert.equal(rig.calls.refreshed, sameAccount ? 1 : 0);
+    assert.equal(rig.toasts.length, sameAccount ? 1 : 0);
+    if (sameAccount) assert.match(rig.toasts[0], /finalization details saved locally/);
+  });
+}
+
+test('admin pack only removes the redeemed IDs from a changed selection', async () => {
+  const rig = receiptHarness('admin pack');
+  const otherPack = address(8);
+  rig.behavior.send = async options => {
+    const sent = recordSubmission(options);
+    rig.selected.add(otherPack);
+    return sent;
+  };
+  await act(async () => { await rig.run(); });
+  assert.deepEqual([...rig.selected], [otherPack]);
+});
+
+for (const [outcome, override] of [
+  ['timeout', false], ['timeout', true],
+  ['finalization failure', false], ['finalization failure', true],
+  ['success', true],
+] as const) {
+  test(`admin pack ${outcome} after closing Shipment${override ? ' and viewing another inventory' : ''}`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    t.mock.method(console, 'warn', () => undefined);
+    const wallet = walletContext(owner);
+    const rig = receiptHarness('admin pack', wallet);
+    const submitted = deferred<void>();
+    const resume = deferred<void>();
+    rig.behavior.send = async options => {
+      recordSubmission(options);
+      submitted.resolve();
+      await resume.promise;
+      if (outcome === 'timeout') throw transactionFailure({ stage: 'submitted', signature }, timeout);
+      return signature;
+    };
+    if (outcome === 'finalization failure') {
+      rig.behavior.finalize = async () => { throw new Error('Finalization unavailable'); };
+    }
+    let completion!: Promise<void>;
+    await act(async () => { completion = rig.run(); await submitted.promise; });
+    act(() => rig.result.current.modals.closeDelivery());
+    if (override) rig.rerender({ connectedWallet: owner, wallet, viewedOwner: destination });
+    await act(async () => { resume.resolve(); await completion; });
+    assert.equal(rig.calls.sent.length, 1);
+    assert.equal(rig.calls.hidden, outcome === 'timeout' ? 0 : 1);
+    assert.equal(rig.calls.refreshed, override ? 0 : 1);
+    assert.equal(rig.calls.cleared, 0);
+    assert.equal(rig.result.current.modals.deliveryOpen, false);
+    if (outcome === 'success') {
+      assert.deepEqual(rig.pendingRecords(), []);
+      assert.deepEqual(rig.warnings, []);
+    } else {
+      assert.equal(rig.pendingRecords()[0]?.transferSignature, signature);
+      assert.equal(rig.warnings.length, 1);
+      assert.match(rig.warnings[0], /finalization details saved locally/);
+    }
+    assert.deepEqual(rig.toasts, rig.warnings);
+  });
+}
+
+for (const fail of [false, true]) {
+  test(`late admin pack finalization ${fail ? 'failure' : 'success'} preserves a replacement shipment dialog`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    t.mock.method(console, 'warn', () => undefined);
+    const rig = receiptHarness('admin pack');
+    const finalizing = deferred<void>();
+    const finish = deferred<void>();
+    rig.behavior.finalize = async () => {
+      finalizing.resolve();
+      await finish.promise;
+      if (fail) throw new Error('Finalization unavailable');
+    };
+    let completion!: Promise<void>;
+    await act(async () => { completion = rig.run(); await finalizing.promise; });
+    act(() => {
+      rig.result.current.modals.closeDelivery();
+      rig.selected.add(address(8));
+      rig.result.current.modals.openDelivery();
+    });
+    await act(async () => { finish.resolve(); await completion; });
+    assert.equal(rig.calls.hidden, 1);
+    assert.equal(rig.calls.refreshed, 1);
+    assert.equal(rig.pendingRecords().length, fail ? 1 : 0);
+    assert.deepEqual([...rig.selected], [address(8)]);
+    assert.equal(rig.result.current.modals.deliveryOpen, true);
+    assert.equal(rig.toasts.length, fail ? 2 : 1);
+    assert.equal(rig.warnings.length, fail ? 1 : 0);
+    if (fail) assert.match(rig.warnings[0], /finalization details saved locally/);
+  });
+}
 
 test('wallet changes after preparation prevent receipt broadcast', async () => {
   const rig = receiptHarness('direct');

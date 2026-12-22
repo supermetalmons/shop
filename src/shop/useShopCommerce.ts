@@ -20,7 +20,7 @@ export function useShopCommerce(session: ShopSession, { inventory, selection, re
   const { purchaseState, stripeRecovery, effectiveMintStats } = session.purchase;
   const { connectedWallet, owner, blockViewerModeAction } = access;
   const { isViewerMode, isSignedInWallet } = account;
-  const { showToast } = session.feedback;
+  const { showToast, showSubmissionWarning } = session.feedback;
   const { getDropConnection, requireKnownDropConfig, getDropConfig } = drop;
   const { refetchInventory } = queries;
   const preserveDelivery = action.signingIn === 'ship';
@@ -30,7 +30,7 @@ export function useShopCommerce(session: ShopSession, { inventory, selection, re
     actionsBlocked: session.walletDisconnecting, walletBusy: session.walletBusy, authSubject: auth.authSubject,
     effectiveMintStats, refetchInventory, refreshInventoryAfterMint: queries.refreshInventoryAfterMint,
     addLocalMintedBoxes: (quantity, dropId, ids) => source.actions.addLocalMintedBoxes(quantity, dropId, ids, reveal.inventoryView),
-    blockViewerModeAction, setVisible: session.setVisible, showToast, isUserRejectedError,
+    blockViewerModeAction, setVisible: session.setVisible, showToast, showSubmissionWarning, isUserRejectedError,
     rememberCheckoutStarted: stripeRecovery.rememberCheckoutStarted,
     sendAndConfirmMintViaConnection: transactions.sendAndConfirmMintViaConnection,
   });
@@ -66,9 +66,9 @@ export function useShopCommerce(session: ShopSession, { inventory, selection, re
     inventory: queries.inventory, unhideAssetsForWallet: source.actions.unhideAssetsForWallet,
   });
   const receipts = useReceiptActions({
-    ...submission, wallet: session.wallet, receiptState, isSignedInWallet, getDropConfig, setVisible: session.setVisible,
+    ...submission, wallet: session.wallet, receiptState, isSignedInWallet, getDropConfig, setVisible: session.setVisible, showSubmissionWarning,
     selectedDropId: selection.selectedDropId, adminIrlRedeemSelection: selection.adminIrlRedeemSelection,
-    deliverableItems: selection.deliverableItems, clearSelection: selectionState.clearSelection,
+    deliverableItems: selection.deliverableItems, removeSelected: selectionState.removeSelected,
     getCurrentOverlay: reveal.getCurrentOverlay, closeRevealOverlay: reveal.closeRevealOverlay,
     markAssetsHidden: source.actions.markAssetsHidden,
   });

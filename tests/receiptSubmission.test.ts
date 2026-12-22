@@ -68,14 +68,12 @@ for (const mode of ['direct', 'admin receipt'] as const) {
         assert.equal(options?.signedSendTimeoutMs, PREPARED_TRANSACTION_SIGNED_SEND_TIMEOUT_MS);
         return result.current.signAndSendPreparedViaConnection(transaction, targetConnection, options);
       },
-      receiptWallet: {
-        assertCurrent: () => { events.push('guard'); },
-        onBroadcastAttempt: (attemptSignature, transaction) => {
-          assert.equal(transaction.message.recentBlockhash, blockhash);
-          assert.equal(attemptSignature, bs58.encode(transaction.signatures[0]));
-          events.push('record-in-flight');
-          if (mode === 'admin receipt') events.push('persist-attempt');
-        },
+      assertWalletCurrent: () => { events.push('guard'); },
+      onBroadcastAttempt: (attemptSignature, transaction) => {
+        assert.equal(transaction.message.recentBlockhash, blockhash);
+        assert.equal(attemptSignature, bs58.encode(transaction.signatures[0]));
+        events.push('record-in-flight');
+        if (mode === 'admin receipt') events.push('persist-attempt');
       },
       ...(mode === 'direct' ? { simulateBeforeSigning: true } : {}),
       onSubmitted: (sentSignature, transaction) => {
@@ -126,10 +124,8 @@ test('a wallet change during signing prevents receipt broadcast and submission c
     encodedTx,
     connection,
     signAndSendPreparedViaConnection: result.current.signAndSendPreparedViaConnection,
-    receiptWallet: {
-      assertCurrent: () => { if (!current) throw new Error('wallet changed'); },
-      onBroadcastAttempt: () => { callbacks += 1; },
-    },
+    assertWalletCurrent: () => { if (!current) throw new Error('wallet changed'); },
+    onBroadcastAttempt: () => { callbacks += 1; },
     onSubmitted: () => { callbacks += 1; },
   });
   const transaction = await signingStarted;
@@ -146,27 +142,27 @@ test('a stale receipt wallet stops submission before preparation or signing', ()
     encodedTx: 'not a transaction',
     connection: {} as Connection,
     signAndSendPreparedViaConnection: async () => assert.fail('Cannot sign for a stale wallet'),
-    receiptWallet: {
-      assertCurrent: () => { throw staleWallet; },
-      onBroadcastAttempt: () => assert.fail('Cannot broadcast for a stale wallet'),
-    },
+    assertWalletCurrent: () => { throw staleWallet; },
+    onBroadcastAttempt: () => assert.fail('Cannot broadcast for a stale wallet'),
     onSubmitted: () => assert.fail('Cannot submit for a stale wallet'),
   }), (error) => error === staleWallet);
 });
 
-test('admin pack submission keeps simulation disabled and supplies no receipt sender options', async () => {
+test('admin pack skips simulation and passes only the wallet check to the sender', async () => {
   const { encodedTx } = preparedTransaction();
   let submitted = 0;
   const connection = {
     simulateTransaction: async () => assert.fail('Admin packs do not opt into simulation'),
     getSignatureStatus: async () => confirmedStatus(),
   } as unknown as Connection;
+  const assertWalletCurrent = () => undefined;
   const sent = await sendReceiptSubmission({
     encodedTx,
     connection,
+    assertWalletCurrent,
     signAndSendPreparedViaConnection: async (_transaction, targetConnection, options) => {
       assert.equal(targetConnection, connection);
-      assert.equal(options, undefined);
+      assert.deepEqual(options, { assertWalletCurrent });
       return signature;
     },
     onSubmitted: () => { submitted += 1; },
@@ -185,6 +181,7 @@ test('receipt submission preserves errors from the existing transaction sender w
     await assert.rejects(sendReceiptSubmission({
       encodedTx: 'prepared transaction',
       connection: {} as Connection,
+      assertWalletCurrent: () => undefined,
       signAndSendPreparedViaConnection: async () => signature,
       onSubmitted: () => undefined,
     }, {

@@ -43,6 +43,7 @@ function fixture() {
     refetchPendingOpenBoxes: forbidden, ensureSignedIn: forbidden, openWalletModal: forbidden,
     blockViewerModeAction: forbidden, sendAndConfirmViaConnection: forbidden, retryAfterBlockhashExpiry: forbidden,
     clearSelection: () => { calls.cleared += 1; }, showToast: (message) => calls.toasts.push(message),
+    showSubmissionWarning: (message) => calls.toasts.push(message),
   };
   return { options, calls };
 }

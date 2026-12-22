@@ -3,11 +3,11 @@ import type { WalletContextState } from '@solana/wallet-adapter-react';
 import type { Connection, VersionedTransaction } from '@solana/web3.js';
 import {
   confirmSubmittedTransactionByPolling,
-  isBlockhashExpiredError,
   isSubmittedTransactionFailureError,
   sendSignedTransactionViaConnection,
 } from '../../lib/solana';
-import { recoverConnectionSendError, type SendViaConnectionOptions } from './transactionSupport';
+import { payerSignature, TransactionFailure, transactionFailure, validSignature } from '../../lib/solanaTransaction';
+import { isRetryableBlockhashExpiry, recoverConnectionSendError, type SendViaConnectionOptions } from './transactionSupport';
 
 export function useWalletTransactions(wallet: WalletContextState, showToast: (message: string) => void) {
   const { sendTransaction } = wallet;
@@ -19,28 +19,28 @@ export function useWalletTransactions(wallet: WalletContextState, showToast: (me
     ): Promise<string | null> => {
       if (wallet.signTransaction) {
         options?.assertWalletCurrent?.();
-        const signed = await wallet.signTransaction(tx);
+        let signed: VersionedTransaction;
+        try {
+          signed = await wallet.signTransaction(tx);
+        } catch (error) {
+          throw transactionFailure({ stage: 'signing' }, error);
+        }
         options?.assertWalletCurrent?.();
-        if (options?.signedSendTimeoutMs) {
+        const sendOptions = { skipPreflight: false, preflightCommitment: 'confirmed', maxRetries: 3 } as const;
+        if (options?.signedSendTimeoutMs || options?.onBroadcastAttempt) {
           return sendSignedTransactionViaConnection(signed, targetConnection, {
             timeoutMs: options.signedSendTimeoutMs,
-            sendOptions: {
-              skipPreflight: false,
-              preflightCommitment: 'confirmed',
-              maxRetries: 3,
-            },
+            sendOptions,
             onBroadcastAttempt: (signature) => {
               options.onBroadcastAttempt?.(signature, signed);
             },
           });
         }
         const raw = signed.serialize();
+        const signature = payerSignature(signed);
         try {
-          return await targetConnection.sendRawTransaction(raw, {
-            skipPreflight: false,
-            preflightCommitment: 'confirmed',
-            maxRetries: 3,
-          });
+          const reported = await targetConnection.sendRawTransaction(raw, sendOptions);
+          return signature ?? reported;
         } catch (err) {
           return recoverConnectionSendError(signed, targetConnection, err, options);
         }
@@ -49,11 +49,17 @@ export function useWalletTransactions(wallet: WalletContextState, showToast: (me
         throw new Error('This wallet cannot safely track the transaction before broadcast. Use a wallet with transaction signing support.');
       }
       options?.assertWalletCurrent?.();
+      let reported: string;
       try {
-        return await sendTransaction(tx, targetConnection, { skipPreflight: false });
+        reported = await sendTransaction(tx, targetConnection, { skipPreflight: false });
       } catch (err) {
         return recoverConnectionSendError(tx, targetConnection, err, options);
       }
+      const signature = payerSignature(tx) ?? reported;
+      if (!validSignature(signature)) {
+        throw new TransactionFailure('unresolved', 'Wallet did not return a valid signature. Check your wallet activity.', undefined);
+      }
+      return signature;
     },
     [sendTransaction, wallet],
   );
@@ -64,7 +70,7 @@ export function useWalletTransactions(wallet: WalletContextState, showToast: (me
     options?: SendViaConnectionOptions,
   ): Promise<string | null> {
     const signature = await signAndSendViaConnection(tx, targetConnection, options);
-    if (signature) {
+    if (signature !== null) {
       await confirmSubmittedTransactionByPolling(targetConnection, signature);
     }
     return signature;
@@ -76,7 +82,7 @@ export function useWalletTransactions(wallet: WalletContextState, showToast: (me
     options?: SendViaConnectionOptions,
   ): Promise<boolean> {
     const signature = await signAndSendViaConnection(tx, targetConnection, options);
-    if (!signature) return false;
+    if (signature === null) return false;
     try {
       await confirmSubmittedTransactionByPolling(targetConnection, signature);
       return false;
@@ -107,11 +113,11 @@ export function useWalletTransactions(wallet: WalletContextState, showToast: (me
     [signAndSendViaConnection],
   );
 
-  async function retryAfterBlockhashExpiry<T>(sendOnce: () => Promise<T>, expiredMessage: string): Promise<T> {
+  async function retryAfterBlockhashExpiry<T>(sendOnce: () => Promise<T>, expiredMessage: string, canRetry: () => boolean): Promise<T> {
     try {
       return await sendOnce();
     } catch (err) {
-      if (!isBlockhashExpiredError(err)) throw err;
+      if (!canRetry() || !isRetryableBlockhashExpiry(err)) throw err;
       showToast(expiredMessage);
       return sendOnce();
     }

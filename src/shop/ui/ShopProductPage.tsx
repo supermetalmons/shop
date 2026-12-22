@@ -8,6 +8,7 @@ import type { ResolvedAppRoute } from '../../routes';
 import { loadEthereum111kPage } from '../productPages';
 import type { ShopRevealController } from '../reveal/useShopReveal';
 import { ShopInventorySection, type ShopProductInventory } from './ShopInventorySection';
+import type { DmxPurchaseNotices } from './useShopFeedback';
 
 const Ethereum111kPage = lazy(loadEthereum111kPage);
 
@@ -27,6 +28,7 @@ type ProductProps = {
   suspended: boolean;
   statusUiSuspended: boolean;
   showToast: (message: string) => void;
+  purchaseNotices: DmxPurchaseNotices | null;
   additionalShipments: ReactNode;
   children: ReactNode;
 };
@@ -49,7 +51,7 @@ export function ShopProductPage(props: ProductProps) {
     };
     if (route.ethereum.page === 'dmx') {
       return <DmxSaleRoute {...common} key={route.ethereum.chainId} chainId={route.ethereum.chainId}
-        recoveryBlocked={recoveryBlocked} blocked={blocked} showToast={showToast}
+        recoveryBlocked={recoveryBlocked} blocked={blocked} showToast={showToast} purchaseNotices={props.purchaseNotices}
         onViewCard={reveal.viewItem} openImageViewer={reveal.openImageViewer}
         additionalShipments={props.additionalShipments} onStripeBusyChange={props.onStripeBusyChange} />;
     }

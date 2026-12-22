@@ -38,6 +38,7 @@ function fixture(inventoryItem = item) {
     refetchPendingOpenBoxes: forbidden, ensureSignedIn: forbidden, openWalletModal: forbidden,
     blockViewerModeAction: forbidden, sendAndConfirmViaConnection: forbidden, retryAfterBlockhashExpiry: forbidden,
     clearSelection: () => { calls.cleared += 1; }, showToast: (message) => calls.toasts.push(message),
+    showSubmissionWarning: forbidden,
   };
   return { options, calls };
 }

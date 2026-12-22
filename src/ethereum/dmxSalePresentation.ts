@@ -2,6 +2,7 @@ import type { ComponentProps, ReactNode } from 'react';
 import { DMX_MAINNET_MINT_PRICE_WEI, DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { dmxStripeNetwork } from '../../shared/ethereum/dmxStripe';
 import type { ShopInventorySection } from '../shop/ui/ShopInventorySection';
+import type { DmxPurchaseNotices } from '../shop/ui/useShopFeedback';
 import type { ShopRevealController } from '../shop/reveal/useShopReveal';
 import type { InventoryItem } from '../types';
 import type { DmxVendingPreview } from './DmxVendingPreview';
@@ -20,6 +21,7 @@ export type DmxSalePageProps = {
   blocked: boolean;
   recoveryBlocked?: boolean;
   showToast: (message: string) => void;
+  purchaseNotices: DmxPurchaseNotices | null;
   onViewCard?: (item: InventoryItem) => boolean | void;
   openImageViewer?: ShopRevealController['openImageViewer'];
   clearSolanaSelection?: () => void;

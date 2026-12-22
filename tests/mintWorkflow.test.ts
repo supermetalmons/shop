@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PublicKey, TransactionMessage, VersionedTransaction } from '@solana/web3.js';
+import { transactionFailure } from '../src/lib/solanaTransaction.ts';
+import { WalletSendTransactionError } from '@solana/wallet-adapter-base';
+import { type Connection, PublicKey, SendTransactionError, TransactionExpiredBlockheightExceededError, TransactionExpiredTimeoutError, TransactionMessage, VersionedTransaction } from '@solana/web3.js';
+import bs58 from 'bs58';
+import { PotentiallySubmittedTransactionError, SubmittedTransactionFailureError } from '../src/lib/solana.ts';
+import { recoverConnectionSendError } from '../src/shop/commerce/transactionSupport.ts';
 import { runMintWorkflow, type MintMode } from '../src/shop/mint.ts';
 
 type Options = Parameters<typeof runMintWorkflow>[0];
@@ -111,6 +116,7 @@ function harness(mode: MintMode = 'mint') {
     },
     isUserRejectedError: (error) => error === rejected,
     showToast: (message) => { toasts.push(message); },
+    showSubmissionWarning: (message) => { toasts.push(message); },
     warn: (message, error) => { warnings.push({ message, error }); },
   };
   return { options, operations, config, proof, rejected, events, busy, confirmed, discounts, toasts, warnings, built, sent, refreshed };
@@ -267,11 +273,109 @@ test('cleanup does not clear a lock belonging to the other mint mode', async () 
   assert.deepEqual(h.busy, [true, false]);
 });
 
+for (const mode of ['mint', 'discount'] as const) {
+  for (const [reason, cause, duplicate] of [
+    ['a dropped connection', new TypeError('Failed to fetch'), false],
+    ['a provider timeout', new SendTransactionError({ action: 'simulate', signature: '', transactionMessage: 'Provider timeout' }), false],
+    ['inconclusive duplicate recovery', new Error('This transaction has already been processed'), true],
+  ] as const) {
+    test(`${mode} warns after navigation on ${reason} without a signature`, async () => {
+      const h = harness(mode);
+      const controller = new AbortController();
+      h.options.signal = controller.signal;
+      let checks = 0;
+      h.operations.sendAndConfirm = async mint => {
+        h.sent.push(mint);
+        if (!duplicate) controller.abort();
+        await recoverConnectionSendError(mint.tx, {} as Connection, new WalletSendTransactionError(cause.message, cause), {
+          onAlreadyProcessedWithoutSignature: async () => {
+            checks++;
+            controller.abort();
+            return false;
+          },
+        });
+        return false;
+      };
+      await runMintWorkflow(h.options, h.operations);
+      assert.equal(h.toasts.length, 1);
+      assert.match(h.toasts[0], /check your wallet activity/i);
+      assert.equal(checks, duplicate ? 1 : 0);
+      assert.equal(h.sent.length, 1);
+      assert.deepEqual(h.confirmed, []);
+      assert.deepEqual(h.discounts, []);
+      assert.deepEqual(h.refreshed, []);
+      assert.equal(h.options.lock.current, null);
+    });
+  }
+
+  test(`${mode} reports the wallet's original timeout even when its adapter replaces the message`, async () => {
+    const h = harness(mode);
+    const signature = bs58.encode(new Uint8Array(64).fill(7));
+    const timeout = structuredClone(new TransactionExpiredTimeoutError(signature, 30));
+    h.operations.sendAndConfirm = async mint => {
+      h.sent.push(mint);
+      await recoverConnectionSendError(mint.tx, {} as Connection, new WalletSendTransactionError('Blockhash expired', timeout));
+      return false;
+    };
+    await runMintWorkflow(h.options, h.operations);
+    assert.deepEqual(h.toasts, [timeout.message]);
+    assert.equal(h.sent.length, 1);
+    assert.deepEqual(h.confirmed, []);
+    assert.deepEqual(h.discounts, []);
+  });
+
+  test(`${mode} never rebuilds on expiry if the wallet may have submitted the transaction`, async () => {
+    const signature = bs58.encode(new Uint8Array(64).fill(7));
+    const uncertain = new PotentiallySubmittedTransactionError(signature, new Error('Blockhash expired'));
+    const expired = new TransactionExpiredBlockheightExceededError(signature);
+    for (const error of [
+      expired,
+      new WalletSendTransactionError(expired.message, expired),
+      new WalletSendTransactionError(expired.message, structuredClone(expired)),
+      uncertain,
+      new WalletSendTransactionError('Blockhash expired', uncertain),
+      new SubmittedTransactionFailureError(signature, 'BlockhashNotFound'),
+    ]) {
+      const h = harness(mode);
+      h.operations.sendAndConfirm = async mint => {
+        h.sent.push(mint);
+        throw error;
+      };
+      const run = runMintWorkflow(h.options, h.operations);
+      const handledHere = mode === 'discount' || error === uncertain;
+      if (handledHere) await run;
+      else await assert.rejects(run, failure => failure === error);
+      assert.equal(h.built.length, 1);
+      assert.deepEqual(h.sent, h.built);
+      assert.deepEqual(h.toasts, handledHere ? [error.message] : []);
+      assert.deepEqual(h.confirmed, []);
+      assert.deepEqual(h.discounts, []);
+      assert.deepEqual(h.refreshed, []);
+      assert.equal(h.options.lock.current, null);
+      assert.deepEqual(h.busy, [true, false]);
+    }
+  });
+}
+
+test('a blockhash expiry while building retries before the first approval', async () => {
+  const h = harness();
+  const build = h.operations.buildTransaction;
+  let attempts = 0;
+  h.operations.buildTransaction = async (...args) => {
+    if (++attempts === 1) throw new Error('Blockhash not found');
+    return build(...args);
+  };
+  await runMintWorkflow(h.options, h.operations);
+  assert.equal(attempts, 2);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.confirmed.length, 1);
+});
+
 test('blockhash expiry rebuilds once and confirms only the final attempt asset IDs', async () => {
   const h = harness('discount');
   h.operations.sendAndConfirm = async (mint) => {
     h.sent.push(mint);
-    if (h.sent.length === 1) throw new Error('Blockhash not found');
+    if (h.sent.length === 1) throw transactionFailure({ stage: 'preflight' }, new Error('Blockhash not found'));
     return false;
   };
   await runMintWorkflow(h.options, h.operations);
@@ -292,7 +396,7 @@ test('a price change after blockhash expiry prevents a second wallet request', a
   h.operations.sendAndConfirm = async mint => {
     h.sent.push(mint);
     h.operations.fetchConfig = async () => ({ ...h.config, discountPriceLamports: 2_750_000_000n });
-    throw new Error('Blockhash not found');
+    throw transactionFailure({ stage: 'preflight' }, new Error('Blockhash not found'));
   };
   await runMintWorkflow(h.options, h.operations);
   assert.equal(h.built.length, 1);
@@ -306,7 +410,7 @@ test('a retry stops if another mint consumed the discount allowance', async () =
   h.operations.sendAndConfirm = async mint => {
     h.sent.push(mint);
     h.operations.fetchDiscountUsedCount = async () => 4;
-    throw new Error('Blockhash not found');
+    throw transactionFailure({ stage: 'preflight' }, new Error('Blockhash not found'));
   };
   await runMintWorkflow(h.options, h.operations);
   assert.equal(h.built.length, 1);
@@ -318,7 +422,7 @@ test('a retry stops if another mint consumed the discount allowance', async () =
 test('a second blockhash expiry stops rather than starting a third attempt', async () => {
   for (const mode of ['mint', 'discount'] as const) {
     const h = harness(mode);
-    const error = new Error('Blockhash not found');
+    const error = transactionFailure({ stage: 'preflight' }, new Error('Blockhash not found'));
     h.operations.sendAndConfirm = async () => { throw error; };
     const run = runMintWorkflow(h.options, h.operations);
     if (mode === 'mint') await assert.rejects(run, (failure) => failure === error);

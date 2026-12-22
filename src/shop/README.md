@@ -54,6 +54,31 @@ Stripe recovery cancels earlier reads and shares requests started when the walle
 
 Inventory source state precedes reveal; inventory presentation consumes reveal's frozen views afterward. Viewer commands take explicit items. Mint actions capture the displayed inventory snapshot, while receipt ownership checks and claim recovery use raw inventory.
 
+[`transactions.ts`](reveal/transactions.ts) submits box openings and reconciles uncertain reveal submissions. Check that the opening still belongs to the current wallet and presentation before signing, after signing and before a retry. An early tap on a Clear Card or Mi Note pack waits for opening confirmation and only reveals in the original presentation.
+
+Dismissing a pack releases the preview controls while the opening remains locked until settlement. An admin viewing a different inventory receives the original wallet’s updates and warnings on return. Changing the connected wallet discards its pending work.
+
+[Solana transaction stages](../lib/solanaTransaction.ts) apply to mints, pack openings, claims, deliveries, receipt transfers and admin redemptions. Wallet and RPC adapters interpret failures at the call that failed. Retry and display code consume the resulting outcome.
+
+Leaving a product or changing wallets cancels mint preparation and retries. Dismissing an inventory selection cancels only its Open or Send action. When the wallet signs separately, the shop checks cancellation again before broadcasting.
+
+Admin redemptions check the wallet, adapter and session before every preparation and approval. After submission, recovery warnings and confirmed pack removals follow the connected wallet even when its adapter changes or the admin views another inventory. A timeout keeps the support record and refreshes the original inventory if it is still on screen. Closing or replacing Shipment protects the new selection and dialog.
+
+Mints and pack openings share a warning for unresolved submissions. It includes the signature when available or directs the buyer to check wallet activity. If a preview, NFC page or wallet picker hides the status UI, the warning waits for the shop to return. Switching wallets clears it.
+
+The shop remembers watched DMX purchases for the current Ethereum wallet session. Only a fresh receipt check can report a provisional failure. If the buyer cannot see it then, the next check can report it if it still holds. Finalized DMX failures and failed preorders can wait for a free notification slot. The shop marks a notice as delivered only when it appears.
+
+| Stage | Rule |
+| --- | --- |
+| Preparation and signing | A refusal stops the request without retry or recovery. Claim and receipt transfer forms show the refusal inline. |
+| Wallet send or signed broadcast | Only an unambiguous preflight blockhash expiry permits one retry after revalidation. Conflicting errors block retry. A generic rejection message cannot override evidence of submission. |
+| Already processed | Check the known signature or expected accounts. If neither confirms the operation, stop and warn without another approval. |
+| Submitted | Record the signature before polling. Keep it for recovery on timeout or a recording failure. Only confirmed status or verified account changes can establish success. |
+
+After signed broadcast, keep the local payer signature for recovery unless the failure is definitive. A send-only wallet must supply one unambiguous structured signature for polling. Nested text can reveal conflicting expiry evidence even when browser serialization removes the SDK fields. Text alone never supplies a signature to poll. Unresolved or conflicting results never start another approval.
+
+[`revealSession.ts`](reveal/revealSession.ts) owns requests and deferred work for a single mounted shop. [`overlayState.ts`](reveal/overlayState.ts) tracks entrance, active display and closing separately from pack progress. Both inventory snapshots stay frozen until dismissal finishes. [`useRevealSession`](reveal/useRevealSession.ts) schedules frames and timers, handles scroll and restores the source element. Callbacks keep the presentation they started with, even when the next overlay shows the same item.
+
 Delivery and numeric claims share the prepared-transaction ledger. Receipt transfers and admin redemption share a separate receipt-operation ledger. Preserve wallet generations, persistence keys, and pending-submission recovery when changing those boundaries.
 
 Full Ethereum drops adapt their items into the shared inventory, selection bar, reveal shell, and fullscreen media viewer. Their operation records are local hints scoped to owner and deployment; each expires thirty minutes after submission and only a wallet request or its consumed items are locked. Confirmation and reveal reconciliation update inventory independently of the ephemeral presentation session. Restored records must never open an overlay. Checkout reservations, status requests, and request locks do not participate in full-drop minting or unpacking. Keep the direct-payment relic pages and Solana history separate from this composition.

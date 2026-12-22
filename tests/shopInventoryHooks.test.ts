@@ -27,6 +27,7 @@ const { dom, setMediaQueryMatches } = setupFrontendDom();
 const { act, cleanup, fireEvent, render, renderHook, waitFor } = await import('@testing-library/react');
 const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
 const { WalletContext } = await import('@solana/wallet-adapter-react');
+const { useShopActionContinuation } = await import('../src/shop/account/useShopActionContinuation.ts');
 const { useShopInventoryQueries } = await import('../src/shop/inventory/useShopInventoryQueries.ts');
 const { useShopInventorySource, useShopInventoryMaintenance } = await import('../src/shop/inventory/useShopInventorySource.ts');
 const { useShopInventoryView } = await import('../src/shop/inventory/useShopInventoryView.ts');
@@ -495,6 +496,15 @@ test('an opening started in this session keeps its pending tile while the chain 
   assert.deepEqual(loadPendingReveals('wallet-a'), []);
 });
 
+test('late mint confirmation cannot add a placeholder to the next wallet', () => {
+  const options = sourceOptions();
+  const { result, rerender } = renderHook(useInventoryHarness, { initialProps: { options } });
+  const { addLocalMintedBoxes } = result.current.source.actions;
+  rerender({ options: { ...options, owner: 'wallet-b', connectedWallet: 'wallet-b', localAccountWallet: 'wallet-b' } });
+  act(() => addLocalMintedBoxes(1, 'card_nft_2', ['minted']));
+  assert.deepEqual(result.current.source.localMintedBoxes, []);
+});
+
 test('an unresolved minted pack stays represented once until its authoritative box ID arrives', () => {
   const baseline = [box('existing', 'card_nft_2', '1')];
   const options = sourceOptions({ inventory: baseline });
@@ -718,7 +728,7 @@ test('selection Escape handling respects blocked and already-handled events and 
   assert.equal(pressEscape().defaultPrevented, false);
 });
 
-test('selection cancellation runs only for an explicit unblocked Escape', () => {
+test('automatic selection changes and blocked Escape leave actions alone', () => {
   let dismissed = 0;
   const options = sourceOptions({ inventory: [box('pack-a'), box('pack-b')] });
   const selectionOptions = { onDismissSelection: () => { dismissed += 1; } };
@@ -752,6 +762,45 @@ test('selection cancellation runs only for an explicit unblocked Escape', () => 
   assert.equal(result.current.selection.selectedCount, 0);
   act(() => dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', cancelable: true })));
   assert.equal(dismissed, 1);
+});
+
+test('selection dismissal cancels waiting Open and Send actions and leaves an unrelated reveal or mint alone', async () => {
+  const options = sourceOptions({ inventory: [box('pack-a')] });
+  const { result } = renderHook(() => {
+    const continuation = useShopActionContinuation({
+      connectedWallet: options.connectedWallet, scopeKey: '/shop',
+      ensureSignedIn: async () => true, ensureWalletConnected: async () => 'wallet-a', showToast: assert.fail,
+    });
+    const { selection } = useInventoryHarness({ options, selectionOptions: { onDismissSelection: continuation.cancelSelectionAction } });
+    return { selection, ...continuation };
+  });
+  for (const key of ['open-box', 'open-ship', 'pending-reveal']) {
+    act(() => result.current.selection.toggleSelected('pack-a'));
+    let action!: Promise<boolean>;
+    await act(async () => {
+      action = result.current.run({ key, requirement: 'sign-in', execute: () => true, cancelled: false });
+      dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    });
+    assert.equal(result.current.selection.selectedCount, 0);
+    assert.equal(await action, key === 'pending-reveal');
+  }
+
+  act(() => result.current.selection.toggleSelected('pack-a'));
+  const mint = Promise.withResolvers<boolean>();
+  let completion!: Promise<boolean>;
+  await act(async () => {
+    completion = result.current.run({ key: 'mint', requirement: 'wallet', execute: () => mint.promise, cancelled: false });
+  });
+  assert.equal(result.current.pendingAction?.phase, 'running');
+  const panel = render(createElement(ShopSelectionBar, {
+    ...result.current.selection, clearSelection: result.current.selection.dismissSelection, walletActionBusy: true,
+    handleViewSelectedItem: () => {}, handleOpenSelectedBox: () => {}, handleOpenShip: () => {},
+    startOpenLoading: null, openActionProgressForDropId: () => 'Opening', openActionLabelForDropId: () => 'Open',
+  }));
+  fireEvent.click(panel.getByRole('button', { name: 'Cancel' }));
+  assert.equal(result.current.selection.selectedCount, 0);
+  await act(async () => { mint.resolve(true); });
+  assert.equal(await completion, true);
 });
 
 test('selection preserves shipment limits and action eligibility with country-specific pricing', () => {

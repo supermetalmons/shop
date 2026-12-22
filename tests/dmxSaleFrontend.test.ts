@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import test, { after, afterEach, mock } from 'node:test';
-import { createElement } from 'react';
+import test, { after, afterEach, mock, type TestContext } from 'node:test';
+import { createElement, useEffect } from 'react';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { dmxSalePaths, DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
@@ -14,15 +14,17 @@ import { submitDmxPurchase } from '../src/ethereum/dmxSubmission.ts';
 import { recoverDmxPurchase, dmxRecoveryRequest } from '../src/ethereum/dmxPurchaseRecovery.ts';
 import { resolveAppRoute } from '../src/routes.ts';
 import { publicMintPreview } from '../src/shop/purchase/media.ts';
+import { TOAST_VISIBLE_MS } from '../src/shop/ui/feedback.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 import { createBrowserLockManager, installBrowserLocks } from './helpers/browserLocks.ts';
 
 const { dom } = setupFrontendDom();
 Object.defineProperty(navigator, 'locks', { configurable: true, value: createBrowserLockManager() });
 Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => true });
-const { cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
 const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
 const { default: DmxSalePage } = await import('./helpers/dmxSalePage.tsx');
+const { useShopFeedback } = await import('../src/shop/ui/useShopFeedback.ts');
 const sepoliaPaths = dmxSalePaths(11155111);
 const collection = '0x' + '1'.repeat(40);
 const controller = '0x' + '2'.repeat(40);
@@ -572,6 +574,7 @@ test('the first canonical revert is reported before finality and a reorg can res
   const queryClient = client();
   const view = render(createElement(QueryClientProvider, { client: queryClient }, createElement(DmxSalePage, {
     header: null, wallet, inventory, suspended: false, blocked: false, showToast: message => notices.push(message),
+    purchaseNotices: { byScope: new Map(), show: (message, onDisplayed) => { notices.push(message); onDisplayed(); } },
   })));
   const { act } = await import('@testing-library/react');
   const refresh = () => act(async () => { await queryClient.refetchQueries({ queryKey: ['dmx-sale', 'receipts', scope] }); });
@@ -606,13 +609,14 @@ const receiptKey = ['dmx-sale', 'receipts', scope];
 
 function mountReceiptPoll(readReceipt: (hash: string) => Promise<unknown>,
   fetchInventory?: (url: URL, signal?: AbortSignal | null) => Promise<Response>,
-  readCanonicalBlock: () => {hash: string} | null = () => ({hash: blockHash})) {
+  readCanonicalBlock: () => {hash: string} | null = () => ({hash: blockHash}),
+  finalizedHeight = () => '0x30') {
   const provider = { request: async ({ method, params }: { method: string; params?: unknown[] | Record<string, unknown> }) => {
     if (method === 'eth_chainId') return '0xaa36a7';
     if (method === 'eth_getTransactionReceipt' && Array.isArray(params)) return readReceipt(String(params[0]));
     if (method === 'eth_getTransactionByHash') return null;
     if (method === 'eth_getBlockByNumber') {
-      if (Array.isArray(params) && params[0] === 'finalized') return { number: '0x30' };
+      if (Array.isArray(params) && params[0] === 'finalized') return { number: finalizedHeight() };
       return readCanonicalBlock();
     }
     throw new Error('Unexpected poll RPC ' + method);
@@ -625,12 +629,31 @@ function mountReceiptPoll(readReceipt: (hash: string) => Promise<unknown>,
     Response.json(config) : fetchInventory ? fetchInventory(new URL(input), init?.signal) : Response.json({ items: [], nextCursor: null, observedBlock: 30 }));
   const notices: string[] = [];
   const queryClient = client();
-  const page = (wallet: EthereumWallet) => createElement(QueryClientProvider, { client: queryClient }, createElement(DmxSalePage, {
-    header: null, wallet, inventory, suspended: false, blocked: false, showToast: message => notices.push(message),
-  }));
-  const view = render(page(wallet));
+  let feedback: ReturnType<typeof useShopFeedback>;
+  type PageProps = { wallet: EthereumWallet; suspended?: boolean; solana?: string; home?: boolean };
+  function Page({ wallet, suspended = false, solana, home }: PageProps) {
+    const status = useShopFeedback(suspended, solana, wallet.address);
+    useEffect(() => { feedback = status; });
+    useEffect(() => {
+      if (status.toastVisible && status.toast) notices.push(status.toast);
+    }, [status.toastVisible, status.toast]);
+    if (home) return null;
+    return createElement(DmxSalePage, {
+      header: null, wallet, inventory, suspended, blocked: false, showToast: status.showToast,
+      purchaseNotices: status.dmxPurchaseNotices,
+    });
+  }
+  const page = (props: Partial<PageProps> = {}) =>
+    createElement(QueryClientProvider, { client: queryClient }, createElement(Page, { wallet, ...props }));
+  const view = render(page());
   return { notices, queryClient, view, provider,
-    changeProvider: (provider: EthereumWallet['provider']) => view.rerender(page({ ...wallet, provider })),
+    setPickerOpen: (suspended: boolean, solana?: string) => view.rerender(page({ suspended, solana })),
+    goHome: () => view.rerender(page({ home: true })),
+    disconnect: () => view.rerender(page({ home: true, wallet: { ...wallet, address: null, provider: null, status: 'disconnected' } })),
+    returnToSale: () => view.rerender(page()),
+    toast: (message: string) => feedback.showToast(message),
+    warn: () => feedback.showSubmissionWarning('Check wallet'),
+    changeProvider: (provider: EthereumWallet['provider']) => view.rerender(page({ wallet: { ...wallet, provider } })),
     close: () => { view.unmount(); queryClient.clear(); } };
 }
 
@@ -853,6 +876,141 @@ test('a journal-blocked receipt retries after an RPC error and a missing canonic
     await act(async () => { t.mock.timers.tick(30_000); });
     assert.equal(reads, 4);
   } finally { release.resolve(); await journal; poll.close(); }
+});
+
+for (const blocker of ['wallet picker', 'wallet picker and pending warning', 'simultaneous warning'] as const) {
+  test(`a DMX purchase failure is displayed once after a ${blocker}`, async t => {
+    const { act } = await import('@testing-library/react');
+    saveDmxPurchase(scope, hash, purchase);
+    const poll = mountReceiptPoll(async () => null);
+    const picker = blocker !== 'simultaneous warning';
+    const warning = blocker !== 'wallet picker';
+    const solana = warning ? 'solana-buyer' : undefined;
+    try {
+      await waitFor(() => assert.equal(poll.queryClient.getQueryState(receiptKey)?.status, 'success'));
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      poll.setPickerOpen(picker, solana);
+      act(() => {
+        saveDmxPurchase(scope, hash, { ...purchase, failed: true, settled: true, blockNumber: 32, blockHash });
+        if (warning) poll.warn();
+      });
+      if (picker) {
+        assert.deepEqual(poll.notices, []);
+        poll.setPickerOpen(false, solana);
+      }
+      if (warning) {
+        assert.deepEqual(poll.notices, ['Check wallet']);
+        act(() => t.mock.timers.tick(TOAST_VISIBLE_MS));
+      }
+      const expected = [...(warning ? ['Check wallet'] : []), 'The purchase did not deliver any cards.'];
+      assert.deepEqual(poll.notices, expected);
+      act(() => t.mock.timers.tick(TOAST_VISIBLE_MS));
+      act(() => { window.dispatchEvent(new window.Event('focus')); });
+      assert.deepEqual(poll.notices, expected);
+    } finally { t.mock.timers.reset(); poll.close(); }
+  });
+}
+
+function watchToastTimer(t: TestContext) {
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  return () => {
+    const timer = timers.mock.calls.findLast(call => call.arguments[1] === TOAST_VISIBLE_MS);
+    assert.ok(timer);
+    act(() => { timer.arguments[0](); });
+  };
+}
+
+for (const outcome of ['still failed', 'recovered', 'wallet reconnected'] as const) {
+  test(`a deferred DMX failure is rechecked after leaving the sale and returning (${outcome})`, async t => {
+    saveDmxPurchase(scope, hash, purchase);
+    const poll = mountReceiptPoll(async () => null);
+    try {
+      await waitFor(() => assert.equal(poll.queryClient.getQueryState(receiptKey)?.status, 'success'));
+      const fadeToast = watchToastTimer(t);
+      act(() => poll.toast('Existing notice'));
+      act(() => saveDmxPurchase(scope, hash, { ...purchase, failed: true, settled: true, blockNumber: 32, blockHash }));
+      assert.deepEqual(poll.notices, ['Existing notice']);
+      poll.goHome();
+      if (outcome === 'wallet reconnected') poll.disconnect();
+      if (outcome === 'recovered') saveDmxPurchase(scope, hash, { ...purchase, cardIds, settled: true, blockNumber: 32, blockHash });
+      fadeToast();
+      await act(async () => poll.returnToSale());
+      if (outcome === 'still failed') fadeToast();
+      act(() => { window.dispatchEvent(new window.Event('focus')); });
+      assert.deepEqual(poll.notices, outcome === 'still failed'
+        ? ['Existing notice', 'The purchase did not deliver any cards.'] : ['Existing notice']);
+    } finally { poll.close(); }
+  });
+}
+
+async function deferDmxRevert(t: TestContext) {
+  saveDmxPurchase(scope, hash, purchase);
+  const reverted = { ...receipt, logs: [], status: '0x0' };
+  const recovery = Promise.withResolvers<unknown>();
+  let current: unknown = null;
+  let canonical = blockHash;
+  const poll = mountReceiptPoll(async () => current, undefined, () => ({hash: canonical}),
+    () => canonical === blockHash ? '0x12' : '0x30');
+  t.after(() => { recovery.resolve(null); poll.close(); });
+  const refresh = () => act(async () => { await poll.queryClient.refetchQueries({ queryKey: receiptKey, exact: true }); });
+  await waitFor(() => assert.equal(poll.queryClient.getQueryState(receiptKey)?.status, 'success'));
+  const fadeToast = watchToastTimer(t);
+  act(() => poll.toast('Existing notice'));
+  current = reverted;
+  await refresh();
+  assert.partialDeepStrictEqual(dmxPurchases(scope)[0], { failed: true, settled: false });
+  current = recovery.promise;
+  const resolveReceipt = (reorg: boolean) => {
+    if (reorg) canonical = '0x' + '8'.repeat(64);
+    recovery.resolve(reorg ? { ...receipt, blockHash: canonical } : reverted);
+  };
+  return { ...poll, fadeToast, refresh, resolveReceipt };
+}
+
+for (const departure of ['sale', 'tab']) for (const reorg of [false, true]) {
+  test(`a deferred DMX revert waits for a fresh receipt on returning to the ${departure} (${reorg ? 'reorg' : 'unchanged'})`, async t => {
+    const poll = await deferDmxRevert(t);
+    let visible = true;
+    t.mock.getter(document, 'visibilityState', () => visible ? 'visible' : 'hidden');
+    t.mock.method(document, 'hasFocus', () => visible);
+    const switchTab = (active: boolean) => {
+      visible = active;
+      document.dispatchEvent(new window.Event('visibilitychange', { bubbles: true }));
+      window.dispatchEvent(new window.Event(active ? 'focus' : 'blur'));
+    };
+    if (departure === 'tab') act(() => switchTab(false));
+    else poll.goHome();
+    poll.fadeToast();
+    await act(async () => departure === 'tab' ? switchTab(true) : poll.returnToSale());
+    await waitFor(() => assert.equal(poll.queryClient.getQueryState(receiptKey)?.fetchStatus, 'fetching'));
+    assert.deepEqual(poll.notices, ['Existing notice']);
+    await act(async () => poll.resolveReceipt(reorg));
+    await waitFor(() => assert.equal(poll.queryClient.getQueryState(receiptKey)?.fetchStatus, 'idle'));
+    if (reorg) {
+      assert.partialDeepStrictEqual(dmxPurchases(scope)[0], { failed: false, settled: true, cardIds });
+    } else {
+      await waitFor(() => assert.equal(poll.notices.length, 2));
+      poll.fadeToast();
+      act(() => { window.dispatchEvent(new window.Event('focus')); });
+    }
+    assert.deepEqual(poll.notices, reorg ? ['Existing notice'] : ['Existing notice', 'The purchase did not deliver any cards.']);
+  });
+}
+
+test('a busy DMX journal cannot revive a provisional failure after a successful receipt check', async t => {
+  const locks = installBrowserLocks(t);
+  const poll = await deferDmxRevert(t);
+  await locks.request('dmx-journal:' + scope, async () => {
+    poll.resolveReceipt(true);
+    await poll.refresh();
+    assert.equal(poll.queryClient.getQueryData(receiptKey), true);
+    assert.partialDeepStrictEqual(dmxPurchases(scope)[0], { failed: true, settled: false });
+    poll.fadeToast();
+    assert.deepEqual(poll.notices, ['Existing notice']);
+  });
+  await poll.refresh();
+  assert.partialDeepStrictEqual(dmxPurchases(scope)[0], { failed: false, settled: true, cardIds });
+  assert.deepEqual(poll.notices, ['Existing notice']);
 });
 
 test('an interested foreground tab reports a peer failure once, and drops an orphaned hidden failure', async t => {

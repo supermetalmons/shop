@@ -238,7 +238,7 @@ test('the generic reveal click cannot play after the shop unmounts during initia
     refetchPendingOpenBoxes: forbidden, ensureSignedIn: async () => ++signIns === 1,
     openWalletModal: forbidden, blockViewerModeAction: () => false,
     sendAndConfirmViaConnection: forbidden, retryAfterBlockhashExpiry: forbidden,
-    clearSelection: forbidden, showToast: forbidden,
+    clearSelection: forbidden, showToast: forbidden, showSubmissionWarning: forbidden,
   };
   const view = renderHook(() => useShopReveal(options));
   await act(async () => { await view.result.current.openPendingReveal(item, new dom.window.DOMRect(0, 0, 100, 140)); });

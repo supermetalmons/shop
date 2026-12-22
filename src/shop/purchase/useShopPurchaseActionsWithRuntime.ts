@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import type { Connection, PublicKey, VersionedTransaction } from '@solana/web3.js';
+import type { Connection, PublicKey } from '@solana/web3.js';
 import type { FrontendDeploymentConfig } from '../../config/deployment';
 import type { MintStats } from '../../types';
 import type { useStripeCheckoutRecovery } from '../../hooks/useStripeCheckoutRecovery';
@@ -8,6 +8,7 @@ import { recoverAlreadyProcessedAccounts } from '../../lib/solana';
 import { mintStatsFromConfig } from '../../lib/boxMinter';
 import { classifyStripeCheckoutKind, stripeCheckoutModeForDrop } from '../../../shared/stripeCheckoutCore';
 import { runMintWorkflow, type MintMode } from '../mint';
+import type { useWalletTransactions } from '../commerce/useWalletTransactions';
 import { useMintDiscount } from './useMintDiscount';
 
 export type ShopPurchaseRuntime = {
@@ -45,20 +46,17 @@ export type ShopPurchaseActionsOptions = {
   requireRouteDrop: (context: string) => FrontendDeploymentConfig;
   setVisible: (visible: boolean) => void;
   showToast: (message: string) => void;
+  showSubmissionWarning: (message: string) => void;
   isUserRejectedError: (error: unknown) => boolean;
   rememberCheckoutStarted: ReturnType<typeof useStripeCheckoutRecovery>['rememberCheckoutStarted'];
-  sendAndConfirmMintViaConnection: (
-    transaction: VersionedTransaction,
-    connection: Connection,
-    options?: { onAlreadyProcessedWithoutSignature?: (error: unknown) => Promise<boolean> },
-  ) => Promise<boolean>;
+  sendAndConfirmMintViaConnection: ReturnType<typeof useWalletTransactions>['sendAndConfirmMintViaConnection'];
 };
 
 export function useShopPurchaseActionsWithRuntime({
   routeDrop, routeConnection, connectedWallet, publicKey, walletBusy, actionsBlocked = false, authSubject,
   effectiveMintStats, activeDiscountAllowance, activeDiscountScope, activeDiscountVersion,
   shouldFetchMintStats, refetchStats, refetchInventory, refreshInventoryAfterMint,
-  addLocalMintedBoxes, blockViewerModeAction, requireRouteDrop, setVisible, showToast,
+  addLocalMintedBoxes, blockViewerModeAction, requireRouteDrop, setVisible, showToast, showSubmissionWarning,
   isUserRejectedError, rememberCheckoutStarted, sendAndConfirmMintViaConnection,
 }: ShopPurchaseActionsOptions, runtime: ShopPurchaseRuntime) {
   const {
@@ -86,7 +84,7 @@ export function useShopPurchaseActionsWithRuntime({
     activeDiscountAllowance, activeDiscountScope, activeDiscountVersion,
   }, runtime);
   const discountMaxQuantity = discountChecking || retryDiscount ? activeDiscountAllowance : discountRemainingCount;
-  const handleSolanaMint = async (mode: MintMode, quantity: number, variantKey?: string) => {
+  const handleSolanaMint = async (mode: MintMode, quantity: number, variantKey?: string, signal?: AbortSignal) => {
     if (actionsBlockedRef.current) return;
     if (blockViewerModeAction()) return;
     const action = mode === 'discount' ? 'discount mint' : 'mint';
@@ -120,6 +118,7 @@ export function useShopPurchaseActionsWithRuntime({
     await runMintWorkflow({
       mode,
       quantity,
+      signal,
       drop: mintDrop,
       activeDiscountAllowance,
       discountRemainingCount,
@@ -141,7 +140,8 @@ export function useShopPurchaseActionsWithRuntime({
           : buildMintBoxesTxWithAccounts(routeConnection, config, publicKey, quantity, mintDrop);
       },
       sendAndConfirm: ({ tx, boxAccounts }) => sendAndConfirmMintViaConnection(tx, routeConnection, {
-        onAlreadyProcessedWithoutSignature: (error) => recoverAlreadyProcessedAccounts(routeConnection, boxAccounts, error),
+        assertWalletCurrent: () => signal?.throwIfAborted(),
+        onAlreadyProcessedWithoutSignature: () => recoverAlreadyProcessedAccounts(routeConnection, boxAccounts),
       }),
       onConfirmed: (mintedQuantity, assetIds) => {
         registerRecentExpectedInventoryAssets(publicKey.toBase58(), mintDrop.solanaCluster, assetIds);
@@ -155,12 +155,13 @@ export function useShopPurchaseActionsWithRuntime({
       ]),
       isUserRejectedError,
       showToast,
+      showSubmissionWarning,
       warn: (message, error) => console.warn(message, error),
     });
   };
 
-  const handleMint = (quantity: number, variantKey?: string) => handleSolanaMint('mint', quantity, variantKey);
-  const handleDiscountMint = (quantity: number, variantKey?: string) => handleSolanaMint('discount', quantity, variantKey);
+  const handleMint = (quantity: number, variantKey?: string, signal?: AbortSignal) => handleSolanaMint('mint', quantity, variantKey, signal);
+  const handleDiscountMint = (quantity: number, variantKey?: string, signal?: AbortSignal) => handleSolanaMint('discount', quantity, variantKey, signal);
 
   const handleStripePayment = async (quantity: number, variantKey?: string) => {
     if (actionsBlockedRef.current) return;

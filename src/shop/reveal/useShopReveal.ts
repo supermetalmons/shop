@@ -1,27 +1,13 @@
-import { useCallback, useEffect, type TransitionEvent } from 'react';
-import { PublicKey } from '@solana/web3.js';
+import { useCallback, useEffect } from 'react';
 import { isDmxStripeDropId } from '../../../shared/ethereum/dmxStripe';
 import { DMX_CARD_ASPECT_RATIO } from '../../../shared/fulfillmentProducts';
 import { isDropFamily } from '../../config/deployment';
-import {
-  usesAssetGatedRevealFlow,
-  usesClearCard3dRevealFlow,
-  usesInteractiveCardPackRevealFlow,
-} from '../../config/dropsExtraContent';
-import { revealDudes, revealDudesSubmissionUnknownDetails } from '../../api/commerce';
-import { buildStartOpenBoxTxWithPending, fetchBoxMinterConfig } from '../../lib/boxMinter';
-import { getMediaIdForFigureId } from '../../lib/figureMediaMap';
+import { usesClearCard3dRevealFlow } from '../../config/dropsExtraContent';
 import { normalizeBoxDisplayImage } from '../../lib/dropContent';
 import { fetchMiNotePackId } from '../../lib/miNotePackIdentity';
-import type { PonchoDrifellaRevealRequestStatus } from '../../lib/ponchoDrifellaReveal';
 import { preloadDrifCardVisualAssets } from '../../lib/drifCardVisualAssets';
-import {
-  getInteractiveCardPackRevealFigureIds,
-  selectInteractiveCardPackRevealCardIdForDrop,
-} from '../../lib/interactiveCardPackReveal';
-import { clearCardModelIdFromRevealResult } from '../../lib/clearCardModels';
-import { reconcileSubmittedTransaction, recoverAlreadyProcessedAccounts } from '../../lib/solana';
 import { getInventoryRevealRect } from '../../lib/inventoryMediaRect';
+import { unresolvedSubmission } from '../../lib/solanaTransaction';
 import {
   calcAspectLockedRevealOriginRect,
   calcContainedMediaRevealOriginRect,
@@ -30,12 +16,13 @@ import {
   offsetRevealOverlayRectForViewport,
   toRevealOverlayRect,
 } from '../../lib/revealOverlayLayout';
-import { requestRevealWithSubmissionRecovery, type RevealOverlayPhase } from '../reveal';
-import { isUserRejectedError } from '../commerce/transactionSupport';
+import type { RevealOverlayPhase, RevealRequestStatus } from '../reveal';
+import { requestBoxReveal, submitBoxOpening } from './transactions';
+import { isUserRejectedError, openingFailureMessage } from '../commerce/transactionSupport';
 import { persistCompletedReveal } from '../persistedState';
 import type { InventoryItem } from '../../types';
 import { calcInteractiveCardViewerTargetRectInViewport, calcReceiptViewerTargetRectInViewport, calcRevealTargetRectForRendererInViewport, getRenderedImagePreview } from './layout';
-import type { ImageViewerSize, OverlayRect, ReceiptViewerImage, ReceiptViewerSource, RevealOverlayState } from './types';
+import type { ImageViewerSize, OverlayRect, ReceiptViewerImage, ReceiptViewerSource } from './types';
 import type { ShopRevealOptions } from './contracts';
 import { resolveItemViewer, type CardViewer } from './itemViewer';
 import { useRevealAssets } from './useRevealAssets';
@@ -44,11 +31,11 @@ import { useRevealPresentation } from './useRevealPresentation';
 
 export function useShopReveal(options: ShopRevealOptions) {
   const {
-    connectedWallet, publicKey, owner, inventory, routeDrop,
+    connectedWallet, publicKey, inventory, routeDrop,
     getDropContent, getDropConnection, requireKnownDropConfig,
     boxLabelForDropId, figureLabelForDropId, openGerundForDropId,
     canOpenBoxesForDropId, showToast, blockViewerModeAction,
-    ensureSignedIn, sendAndConfirmViaConnection, retryAfterBlockhashExpiry,
+    ensureSignedIn,
     addLocalPendingReveal, removeLocalPendingReveal, rememberRecentReveal,
     addLocalRevealedDudes, markAssetsHidden, refetchInventory, refetchPendingOpenBoxes,
     clearSelection: clearInventorySelection, openWalletModal,
@@ -57,18 +44,16 @@ export function useShopReveal(options: ShopRevealOptions) {
   const {
     revealFrameCountForDropId, revealRendererForDropId, boxAspectRatioForDropId,
     resolveInteractiveCardPackMediaIdForBox,
-    preloadRevealAssetsForPackMedia, preloadInteractiveCardPackRevealCardAssetsForDropId,
-    preloadRevealVideos,
+    preloadRevealAssetsForPackMedia, prepareRevealResult,
     playClickSoundForDropId, playRevealSoundForDropId, playCardMotionSoundForDropId,
   } = assets;
   const session = useRevealSession({ ...options, assets });
   const {
     startOpenLoading, revealLoading, revealOverlay, revealOverlayClosing, revealOverlayCloseMode,
-    beginBoxOpening, beginRevealRequest, beginSelectedBox, finishSelectedBox,
-    revealAfterOpeningConfirmation, resolvePackIdentity, lockRevealDismissal, resolveReveal, beginRevealAttempt,
-    getCurrentOverlay, isClosing, isPresentationLoading, isRevealRequestPending,
-    queueOverlayAction, finalizeRevealOverlayDismissal,
-    closeRevealOverlay, dismissRevealOverlay, prepareRevealOverlay, presentRevealOverlay, presentViewerOverlay,
+    beginBoxOpening, beginRevealRequest, beginRevealAttempt, revealAfterOpeningConfirmation,
+    getCurrentOverlay, getSessionGeneration, isCurrent, isPresentationLoading, openingBox,
+    queueOverlayAction, resolvePackIdentity, lockRevealDismissal, resolveReveal,
+    closeRevealOverlay, dismissRevealOverlay, presentRevealOverlay, presentViewerOverlay,
   } = session;
   useEffect(() => {
     if (!revealOverlay || revealOverlayClosing || options.suspended || revealOverlay.packMediaId ||
@@ -97,52 +82,6 @@ export function useShopReveal(options: ShopRevealOptions) {
   }, [inventory, revealOverlay, revealOverlayClosing, options.suspended, getDropConnection, requireKnownDropConfig,
     resolveInteractiveCardPackMediaIdForBox, resolvePackIdentity]);
 
-  const openRevealOverlay = (
-    item: InventoryItem,
-    rect: DOMRect,
-    phase: RevealOverlayPhase = 'ready',
-  ) => {
-    const id = item.id;
-    if (getCurrentOverlay() || revealLoading) return;
-    if (startOpenLoading && startOpenLoading !== id) return;
-    if (typeof window === 'undefined') return;
-    const overlayDropId = item.dropId || routeDrop?.dropId;
-    if (!overlayDropId) return;
-    prepareRevealOverlay();
-    const packMediaId = resolveInteractiveCardPackMediaIdForBox(overlayDropId, item.boxId);
-    preloadRevealAssetsForPackMedia(overlayDropId, packMediaId);
-    const inventoryOriginRect = toRevealOverlayRect(rect);
-    const revealRenderer = revealRendererForDropId(overlayDropId);
-    const boxAspectRatio = boxAspectRatioForDropId(overlayDropId);
-    const targetRect = calcRevealTargetRectForRendererInViewport(
-      revealRenderer,
-      boxAspectRatio,
-    );
-    const originRect = usesClearCard3dRevealFlow(revealRenderer)
-      ? calcContainedMediaRevealOriginRect(inventoryOriginRect, targetRect, boxAspectRatio)
-      : inventoryOriginRect;
-    const nextOverlay: RevealOverlayState = {
-      id,
-      dropId: overlayDropId,
-      name: item.name,
-      image: normalizeBoxDisplayImage({ dropId: overlayDropId, imageRaw: item.image, boxId: item.boxId }),
-      originRect,
-      targetRect,
-      phase,
-      frame: 1,
-      advanceClicks: 0,
-      revealedIds: undefined,
-      packMediaId,
-      interactiveRevealCardId: undefined,
-      viewerMode: undefined,
-      viewerFigureId: undefined,
-      hasRevealAttempted: false,
-      autoOpening: false,
-      autoMode: undefined,
-    };
-    presentRevealOverlay(nextOverlay);
-  };
-
   const findInventoryElement = (id: string) => {
     if (typeof document === 'undefined') return null;
     const safeId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(id) : id.replace(/"/g, '\\"');
@@ -154,72 +93,73 @@ export function useShopReveal(options: ShopRevealOptions) {
     return el ? getInventoryRevealRect(el) : null;
   };
 
-  const handleStartOpenBox = async (item: InventoryItem) => {
-    if (blockViewerModeAction()) return;
-    if (!canOpenBoxesForDropId(item.dropId)) {
-      showToast(`${boxLabelForDropId(item.dropId)} does not support opening.`);
+  function openRevealOverlay(item: InventoryItem, phase: RevealOverlayPhase, fallback?: DOMRect) {
+    if (!publicKey || !session.canOpenFor(publicKey.toBase58(), options.owner)) return false;
+    if (getCurrentOverlay() || isPresentationLoading() || typeof window === 'undefined') return false;
+    const dropId = item.dropId || routeDrop?.dropId;
+    if (!dropId || !canOpenBoxesForDropId(dropId)) return false;
+    const packMediaId = resolveInteractiveCardPackMediaIdForBox(dropId, item.boxId);
+    preloadRevealAssetsForPackMedia(dropId, packMediaId);
+    const renderer = revealRendererForDropId(dropId);
+    const ratio = boxAspectRatioForDropId(dropId);
+    const targetRect = calcRevealTargetRectForRendererInViewport(renderer, ratio);
+    const rect = findInventoryRect(item.id) ?? fallback;
+    const origin = rect ? toRevealOverlayRect(rect) : targetRect;
+    return presentRevealOverlay({
+      id: item.id, dropId, name: item.name, packMediaId,
+      image: normalizeBoxDisplayImage({ dropId, imageRaw: item.image, boxId: item.boxId }),
+      originRect: usesClearCard3dRevealFlow(renderer) ? calcContainedMediaRevealOriginRect(origin, targetRect, ratio) : origin,
+      targetRect, phase, frame: 1, advanceClicks: 0, hasRevealAttempted: false, autoOpening: false,
+    });
+  }
+
+  const refreshInventory = () => { void Promise.all([refetchInventory(), refetchPendingOpenBoxes()]); };
+
+  async function openSelectedBox(item: InventoryItem) {
+    if (blockViewerModeAction() || !item || !canOpenBoxesForDropId(item.dropId)) return;
+    if (!connectedWallet || !publicKey) return openWalletModal();
+    const pending = openingBox();
+    if (pending) {
+      if (pending !== item.id) showToast(`Check your wallet to finish the current ${openGerundForDropId(item.dropId)}`);
       return;
     }
-    if (!connectedWallet || !publicKey) {
-      throw new Error(`Sign in to open a ${boxLabelForDropId(item.dropId)}.`);
-    }
-    console.info('[mons] sending inventory asset to the vault', {
-      assetId: item.id,
-      dropId: item.dropId,
-    });
+    if (!openRevealOverlay(item, 'preparing')) return;
     const opening = beginBoxOpening(item.id);
     try {
-      const targetDrop = requireKnownDropConfig(item.dropId, `inventory item ${item.id}`);
-      const targetConnection = getDropConnection(targetDrop.dropId);
-      const cfg = await fetchBoxMinterConfig(targetConnection, targetDrop, 'operations');
-      const enablesEarlyPackInteraction = isDropFamily(targetDrop, 'clear_cards') || isDropFamily(targetDrop, 'mi_note_cards');
-      if (enablesEarlyPackInteraction) {
-        opening.enableEarlyReveal(targetDrop.dropId, owner, connectedWallet);
-      }
-      const sendOnce = async () => {
-        const { tx, pendingPda } = await buildStartOpenBoxTxWithPending(
-          targetConnection,
-          cfg,
-          publicKey,
-          new PublicKey(item.id),
-          targetDrop,
-        );
-        if (enablesEarlyPackInteraction) {
-          opening.allowEarlyInteraction();
-        }
-        return sendAndConfirmViaConnection(tx, targetConnection, {
-          onAlreadyProcessedWithoutSignature: (err) =>
-            recoverAlreadyProcessedAccounts(targetConnection, [pendingPda], err),
-        });
-      };
-      await retryAfterBlockhashExpiry(sendOnce, 'Transaction expired before you approved it. Please approve again…');
-      opening.confirm();
-      console.info('[mons] inventory asset sent to the vault', {
-        assetId: item.id,
-        dropId: item.dropId,
+      const signedIn = await ensureSignedIn();
+      if (!opening.isCurrent()) return;
+      if (!signedIn) return closeRevealOverlay();
+      clearInventorySelection();
+      await submitBoxOpening(options, item, opening);
+      opening.confirm(() => {
+        addLocalPendingReveal(item);
+        markAssetsHidden([item.id]);
+        refreshInventory();
       });
-      queueOverlayAction(() => addLocalPendingReveal(item));
-      opening.presentConfirmedOpening();
-      queueOverlayAction(() => markAssetsHidden([item.id]));
-      queueOverlayAction(() => {
-        void Promise.all([refetchInventory(), refetchPendingOpenBoxes()]);
+    } catch (error) {
+      opening.reportError(error, () => {
+        const submission = unresolvedSubmission(error);
+        if (submission) return options.showSubmissionWarning(submission.message);
+        const message = openingFailureMessage(error, `Failed to open ${boxLabelForDropId(item.dropId)}`);
+        if (message) showToast(message);
       });
-    } catch (err) {
-      opening.cancel();
-      console.error(err);
-      if (!isUserRejectedError(err)) {
-        showToast(err instanceof Error ? err.message : `Failed to open ${boxLabelForDropId(item.dropId)}`);
-      }
-      dismissRevealOverlay();
+      if (opening.isCurrent()) dismissRevealOverlay();
     } finally {
       opening.finish();
     }
-  };
+  }
 
-  const handleRevealDudes = async (boxAssetId: string, dropId: string): Promise<PonchoDrifellaRevealRequestStatus> => {
+  async function openPendingReveal(item: InventoryItem, rect: DOMRect) {
+    if (blockViewerModeAction()) return;
+    if (!connectedWallet || !publicKey) return openWalletModal();
+    if (!openRevealOverlay(item, 'ready', rect)) return;
+    const generation = getSessionGeneration();
+    if (!await ensureSignedIn() && isCurrent(generation)) closeRevealOverlay();
+  }
+
+  const handleRevealDudes = async (boxAssetId: string, dropId: string): Promise<RevealRequestStatus> => {
     if (blockViewerModeAction()) return 'retry';
     if (!canOpenBoxesForDropId(dropId)) return 'resolved';
-    if (isRevealRequestPending()) return 'resolved';
     if (!connectedWallet || !publicKey) return 'retry';
     const walletAddress = publicKey.toBase58();
     const request = beginRevealRequest(boxAssetId, walletAddress);
@@ -227,72 +167,23 @@ export function useShopReveal(options: ShopRevealOptions) {
     try {
       const signedIn = await ensureSignedIn();
       if (!signedIn) return 'retry';
-      const revealDrop = requireKnownDropConfig(dropId, `reveal request for ${boxAssetId}`);
-      const revealContent = getDropContent(revealDrop.dropId);
-      const usesInteractiveCardPackFlow = usesInteractiveCardPackRevealFlow(revealContent.reveal.renderer);
-      const usesClearCard3dFlow = usesClearCard3dRevealFlow(revealContent.reveal.renderer);
-      const usesAssetGatedFlow = usesAssetGatedRevealFlow(revealContent.reveal.renderer);
       if (!request.isCurrent()) return 'resolved';
-      const revealResult = await requestRevealWithSubmissionRecovery({
-        request: () => revealDudes(walletAddress, boxAssetId, revealDrop.dropId),
-        recoveryDetails: (error) => revealDudesSubmissionUnknownDetails(error, revealDrop.dropId),
-        reconcile: (submission, options) =>
-          reconcileSubmittedTransaction(
-            getDropConnection(revealDrop.dropId),
-            submission,
-            options,
-          ),
-        isCurrent: request.isCurrent,
-        signal: request.signal,
-      });
-      if (revealResult.status === 'stale') return 'resolved';
-      const resp = revealResult.response;
+      const revealDrop = requireKnownDropConfig(dropId, `reveal request for ${boxAssetId}`);
+      const resp = await requestBoxReveal(options, boxAssetId, revealDrop.dropId, request);
+      if (!resp || !request.isCurrent()) return 'resolved';
       persistCompletedReveal(walletAddress, boxAssetId);
-      const clearCardId = usesClearCard3dFlow
-        ? clearCardModelIdFromRevealResult(resp?.dudeIds)
-        : undefined;
-      const revealed = usesClearCard3dFlow
-        ? (clearCardId === undefined ? [] : [clearCardId])
-        : (resp?.dudeIds || []).map((n) => Number(n)).filter((n) => Number.isFinite(n));
-      if (
-        usesClearCard3dFlow &&
-        clearCardId === undefined
-      ) {
+      const result = prepareRevealResult(revealDrop, resp.dudeIds);
+      if (!result) {
         showToast('The revealed Clear Card is unavailable. Tap the pack to retry.');
         return 'retry';
       }
-      const selectedInteractiveRevealCardId = usesInteractiveCardPackFlow
-        ? selectInteractiveCardPackRevealCardIdForDrop(revealDrop, revealed)
-        : undefined;
-      const interactiveRevealFigureIds = usesInteractiveCardPackFlow
-        ? getInteractiveCardPackRevealFigureIds(revealDrop, revealed, selectedInteractiveRevealCardId)
-        : [];
-      preloadInteractiveCardPackRevealCardAssetsForDropId(revealDrop.dropId, interactiveRevealFigureIds);
-      if (revealed.length) lockRevealDismissal();
-      if (!usesInteractiveCardPackFlow && revealed.length && revealContent.figures.revealPresentation === 'videos') {
-        const mediaIds = Array.from(
-          new Set(
-            revealed
-              .map((figureId) => getMediaIdForFigureId(figureId, revealDrop.figureMedia))
-              .filter((mediaId): mediaId is number => Boolean(mediaId)),
-          ),
-        );
-        if (mediaIds.length) {
-          preloadRevealVideos(mediaIds, revealDrop.dropId);
-        }
-      }
-      resolveReveal(boxAssetId, {
-        revealedIds: revealed,
-        revealMode: revealContent.reveal.mode,
-        usesAssetGatedFlow,
-        usesInteractiveCardPackFlow,
-        interactiveRevealCardId: selectedInteractiveRevealCardId,
-      });
-      queueOverlayAction(() => removeLocalPendingReveal(boxAssetId));
-      queueOverlayAction(() => rememberRecentReveal(boxAssetId));
-      queueOverlayAction(() => addLocalRevealedDudes(revealed, revealDrop.dropId));
+      if (result.revealedIds.length) lockRevealDismissal();
+      resolveReveal(boxAssetId, result);
       queueOverlayAction(() => {
-        void Promise.all([refetchInventory(), refetchPendingOpenBoxes()]);
+        removeLocalPendingReveal(boxAssetId);
+        rememberRecentReveal(boxAssetId);
+        addLocalRevealedDudes(result.revealedIds, revealDrop.dropId);
+        refreshInventory();
       });
       return 'resolved';
     } catch (err) {
@@ -318,7 +209,8 @@ export function useShopReveal(options: ShopRevealOptions) {
   }, [blockViewerModeAction, connectedWallet, publicKey, showToast]);
 
   const handleRevealOverlayClick = () => {
-    if (!revealOverlay || revealOverlayClosing) return;
+    const revealOverlay = getCurrentOverlay();
+    if (!revealOverlay || revealOverlay.viewerMode || !session.isCurrentPresentation()) return;
     if (!canOpenBoxesForDropId(revealOverlay.dropId)) return;
     if (revealOverlay.phase !== 'ready') return;
     if (revealOverlay.autoOpening) return;
@@ -332,96 +224,7 @@ export function useShopReveal(options: ShopRevealOptions) {
     const shouldSendReveal = !revealOverlay.hasRevealAttempted && !revealOverlay.revealedIds?.length;
     const attempt = beginRevealAttempt(revealOverlay.id, revealOverlay.dropId, revealContent.reveal.mode);
 
-    if (shouldSendReveal) {
-      const boxAssetId = revealOverlay.id;
-      const dropId = revealOverlay.dropId;
-      return (async () => {
-        const status = await handleRevealDudes(boxAssetId, dropId);
-        attempt.finish(status);
-      })();
-    }
-  };
-
-  const handleRevealOverlayTransitionEnd = useCallback(
-    (evt: TransitionEvent<HTMLDivElement>) => {
-      if (!revealOverlayClosing) return;
-      const returningReceipt = revealOverlay?.viewerMode === 'receipt-image' &&
-        revealOverlay.imageViewerSize === 'receipt' && revealOverlayCloseMode === 'return';
-      const outlineImage = returningReceipt
-        ? evt.currentTarget.querySelector<HTMLImageElement>('img.receipt-viewer-overlay__image:not([hidden])')
-        : null;
-      if (outlineImage) {
-        if (evt.propertyName !== 'box-shadow' || evt.target !== outlineImage) return;
-      } else {
-        if (evt.target !== evt.currentTarget) return;
-        const closingProperty = revealOverlay?.viewerMode && revealOverlayCloseMode === 'return' ? 'transform' : 'opacity';
-        if (evt.propertyName !== closingProperty) return;
-      }
-      finalizeRevealOverlayDismissal();
-    },
-    [finalizeRevealOverlayDismissal, revealOverlay?.viewerMode, revealOverlay?.imageViewerSize, revealOverlayCloseMode, revealOverlayClosing],
-  );
-
-  const openPreparingOverlayForBox = useCallback(
-    (box: InventoryItem) => {
-      if (!canOpenBoxesForDropId(box.dropId)) return;
-      if (typeof window === 'undefined') return;
-      const originRect = findInventoryRect(box.id);
-      const fallbackTarget = calcRevealTargetRectForRendererInViewport(
-        revealRendererForDropId(box.dropId),
-        boxAspectRatioForDropId(box.dropId),
-      );
-      const fallbackRect = new DOMRect(
-        fallbackTarget.left,
-        fallbackTarget.top,
-        fallbackTarget.width,
-        fallbackTarget.height,
-      );
-      openRevealOverlay(box, originRect || fallbackRect, 'preparing');
-    },
-    [
-      canOpenBoxesForDropId,
-      boxAspectRatioForDropId,
-      openRevealOverlay,
-      revealRendererForDropId,
-    ],
-  );
-
-  const openSelectedBox = async (selectedBox: InventoryItem) => {
-    if (blockViewerModeAction()) return;
-    if (!selectedBox) return;
-    if (!canOpenBoxesForDropId(selectedBox.dropId)) return;
-    if (!connectedWallet || !publicKey) {
-      openWalletModal();
-      return;
-    }
-    const selection = beginSelectedBox(selectedBox.id);
-    if (selection === 'busy') {
-      showToast(`Check your wallet to finish the current ${openGerundForDropId(selectedBox.dropId)}`);
-      return;
-    }
-    if (selection === 'resume') {
-      if (getCurrentOverlay()?.id === selectedBox.id) return;
-      if (getCurrentOverlay() || isClosing()) {
-        queueOverlayAction(() => openPreparingOverlayForBox(selectedBox), 'presentation');
-        return;
-      }
-      openPreparingOverlayForBox(selectedBox);
-      return;
-    }
-    try {
-      openPreparingOverlayForBox(selectedBox);
-      const signedIn = await ensureSignedIn();
-      if (!signedIn) {
-        if (getCurrentOverlay()?.id === selectedBox.id) closeRevealOverlay();
-        return;
-      }
-      if (getCurrentOverlay()?.id !== selectedBox.id || isClosing()) return;
-      clearInventorySelection();
-      await handleStartOpenBox(selectedBox);
-    } finally {
-      finishSelectedBox(selectedBox.id);
-    }
+    if (shouldSendReveal) return handleRevealDudes(revealOverlay.id, revealOverlay.dropId).then(attempt.finish);
   };
 
   const openCardViewer = useCallback(({
@@ -434,7 +237,7 @@ export function useShopReveal(options: ShopRevealOptions) {
     originRect?: DOMRect | null;
     sourceElement?: HTMLElement | null;
   }) => {
-    if (getCurrentOverlay() || revealLoading || startOpenLoading || typeof window === 'undefined') return false;
+    if (getCurrentOverlay() || isPresentationLoading() || typeof window === 'undefined') return false;
     let targetRect: OverlayRect;
     let origin: OverlayRect;
     if (viewer.mode === 'poncho-card') {
@@ -462,10 +265,10 @@ export function useShopReveal(options: ShopRevealOptions) {
       revealedIds: viewer.mode === 'clear-card' ? [viewer.figureId] : undefined,
       sourceElement,
     });
-  }, [boxAspectRatioForDropId, getCurrentOverlay, presentViewerOverlay, revealLoading, startOpenLoading]);
+  }, [boxAspectRatioForDropId, getCurrentOverlay, presentViewerOverlay, isPresentationLoading]);
 
   const openMiNotePackViewer = useCallback((item: InventoryItem, originRect?: DOMRect | null, sourceElement?: HTMLElement | null) => {
-    if (getCurrentOverlay() || revealLoading || startOpenLoading || typeof window === 'undefined') return false;
+    if (getCurrentOverlay() || isPresentationLoading() || typeof window === 'undefined') return false;
     const targetRect = calcRevealTargetRectForRendererInViewport(
       revealRendererForDropId(item.dropId), boxAspectRatioForDropId(item.dropId),
     );
@@ -482,8 +285,8 @@ export function useShopReveal(options: ShopRevealOptions) {
     });
     if (opened) clearInventorySelection();
     return opened;
-  }, [boxAspectRatioForDropId, clearInventorySelection, getCurrentOverlay, presentViewerOverlay, revealLoading,
-    revealRendererForDropId, resolveInteractiveCardPackMediaIdForBox, startOpenLoading]);
+  }, [boxAspectRatioForDropId, clearInventorySelection, getCurrentOverlay, presentViewerOverlay, isPresentationLoading,
+    revealRendererForDropId, resolveInteractiveCardPackMediaIdForBox]);
 
   const openImageViewer = useCallback((
     item: ReceiptViewerSource,
@@ -637,11 +440,12 @@ export function useShopReveal(options: ShopRevealOptions) {
     openItemViewer(item, { source: 'inventory', originRect, sourceElement });
   }, [findInventoryElement, openImageViewer, openItemViewer, openMiNotePackViewer]);
 
-  const handlePonchoOverlayRequestReveal = useCallback(() => {
-    if (!revealOverlay) return 'retry' as const;
-    const reveal = () => handleRevealDudes(revealOverlay.id, revealOverlay.dropId);
-    return revealAfterOpeningConfirmation(revealOverlay.id, revealOverlay.dropId, reveal) ?? reveal();
-  }, [handleRevealDudes, revealOverlay?.dropId, revealOverlay?.id, revealAfterOpeningConfirmation]);
+  const handlePonchoOverlayRequestReveal = () => {
+    const overlay = getCurrentOverlay();
+    if (!overlay || overlay.viewerMode || !session.isCurrentPresentation()) return 'retry' as const;
+    if (overlay.revealedIds?.length) return 'resolved' as const;
+    return revealAfterOpeningConfirmation(() => handleRevealDudes(overlay.id, overlay.dropId));
+  };
   const handlePonchoOverlayPlayClick = useCallback(() => {
     if (!revealOverlay) return;
     playClickSoundForDropId(revealOverlay.dropId);
@@ -659,23 +463,6 @@ export function useShopReveal(options: ShopRevealOptions) {
     playCardMotionSoundForDropId(revealOverlay.dropId, 'cardSpread');
   }, [playCardMotionSoundForDropId, revealOverlay?.dropId]);
 
-  const openPendingReveal = async (item: InventoryItem, rect: DOMRect) => {
-    if (blockViewerModeAction()) return;
-    if (!connectedWallet || !publicKey) {
-      openWalletModal();
-      return;
-    }
-    const revealDropId = item.dropId || routeDrop?.dropId;
-    if (!revealDropId) return;
-    if (!canOpenBoxesForDropId(revealDropId)) return;
-    const refreshedRect = findInventoryRect(item.id);
-    openRevealOverlay(item, refreshedRect || rect);
-    const signedIn = await ensureSignedIn();
-    if (!signedIn && getCurrentOverlay()?.id === item.id) {
-      closeRevealOverlay();
-    }
-  };
-
   const presentation = useRevealPresentation({ options, assets, revealOverlay, revealOverlayCloseMode });
 
   return {
@@ -690,6 +477,7 @@ export function useShopReveal(options: ShopRevealOptions) {
     pendingOpenBoxesView: session.pendingOpenBoxesView,
     getCurrentOverlay: session.getCurrentOverlay,
     getSessionGeneration: session.getSessionGeneration,
+    isCurrentPresentation: session.isCurrentPresentation,
     isClosing: session.isClosing,
     queueOverlayAction,
     closeRevealOverlay,
@@ -708,7 +496,7 @@ export function useShopReveal(options: ShopRevealOptions) {
     suspended: options.suspended,
     handleRevealOverlayClick,
     handleRevealOverlayDismiss: session.dismissRevealWhenReady,
-    handleRevealOverlayTransitionEnd,
+    handleRevealOverlayTransitionEnd: session.handleRevealOverlayTransitionEnd,
     handlePonchoOverlayRequestReveal,
     handlePonchoOverlayPlayClick,
     handlePonchoOverlayPlayReveal,

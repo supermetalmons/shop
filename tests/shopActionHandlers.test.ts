@@ -35,6 +35,7 @@ type RigProps = {
   scopeKey: string;
   overlay: { id: string; dropId: string; hasRevealAttempted?: boolean; revealedIds?: number[] } | null;
   revealClosing: boolean;
+  generation: number;
 };
 type RigRuntime = {
   openBox?: () => Promise<void>;
@@ -58,10 +59,12 @@ function rig(overrides: Partial<RigProps> = {}, runtime: RigRuntime = {}) {
   const messages: string[] = [];
   const initial: RigProps = {
     connectedWallet: undefined, owner, fetched: true, inventory: [pack], receipts: [receipt],
-    routeDropId: 'card_nft_2', scopeKey: '/shop', overlay: null, revealClosing: false,
+    routeDropId: 'card_nft_2', scopeKey: '/shop', overlay: null, revealClosing: false, generation: 1,
     ...overrides,
   };
   const view = renderHook((props: RigProps) => {
+    const current = useRef(props);
+    current.current = props;
     const connectedWalletRef = useRef<string | null>(props.connectedWallet ?? null);
     const wallet = useMemo(() => {
       const publicKey = props.connectedWallet ? new PublicKey(props.connectedWallet) : null;
@@ -114,8 +117,7 @@ function rig(overrides: Partial<RigProps> = {}, runtime: RigRuntime = {}) {
         handleReceiptTransfer: async (destination: string) => { record('transfer', destination); },
       },
       reveal: {
-        getSessionGeneration: () => 1,
-        isClosing: () => props.revealClosing,
+        isCurrentPresentation: () => current.current.generation === props.generation && !current.current.revealClosing,
         getCurrentOverlay: () => props.overlay,
         openSelectedBox: async (item: InventoryItem) => { record('open-box', item); await runtime.openBox?.(); },
         handleRevealOverlayClick: () => { record('reveal'); return runtime.reveal?.(); },
@@ -258,9 +260,23 @@ test('an explicit receipt disappearing after preparation never falls back to red
   act(() => { completion = context.result.current.handlers.handleAdminIrlRedeem(receipt); });
   assert.equal(staged.prepare?.(), true);
   context.rerender({ ...context.initial, receipts: [] });
-  assert.throws(() => staged.execute(), /This item is no longer available/);
+  assert.throws(() => staged.execute(new AbortController().signal), /This item is no longer available/);
   assert.deepEqual(context.calls, []);
   await act(async () => { waiting.resolve(undefined); await completion; });
+});
+
+test('a retained reveal handler cannot start sign-in or advance a reopened pack with the same ID', async () => {
+  const context = rig({ connectedWallet: owner, overlay: { id: pack.id, dropId: pack.dropId } });
+  const old = context.result.current.handlers;
+  context.rerender({ ...context.initial, generation: 2, overlay: { ...context.initial.overlay!, hasRevealAttempted: true } });
+  await act(async () => {
+    await old.handleRevealOverlayClick();
+    assert.equal(await old.handlePonchoOverlayRequestReveal(), 'retry');
+  });
+  assert.deepEqual(context.signInRequests, []);
+  assert.equal(context.calls.length, 0);
+  act(() => { context.result.current.handlers.handleRevealOverlayClick(); });
+  assert.equal(context.calls[0].action, 'reveal');
 });
 
 test('visual-only default reveal taps stay synchronous and do not request authentication', () => {
