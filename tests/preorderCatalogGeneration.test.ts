@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import miNoteCatalog from '../mi_note_cards.json';
 import { generatePreorderCatalog } from '../scripts/shared/preorderCatalog.ts';
 import {
@@ -59,6 +60,23 @@ test('catalog bootstrap is deterministic and leaves every existing migration unc
   const expected = options.catalog.ethereumCollections.flatMap(({ tokens }) => tokens.map(({ clean_card_id }) => clean_card_id)).sort((a, b) => a - b);
   assert.deepEqual(database.prepare('SELECT card_id FROM commerce_preorder_cards ORDER BY card_id').all().map(({ card_id }) => card_id), expected);
   assert.deepEqual(database.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('compact generated IDs preserve gaps, short runs and singletons in one frozen array', async (context) => {
+  const options = fixture(context);
+  const additions = [1500, 1501, 1504, ...Array.from({ length: 24 }, (_, index) => index + 1900), Number.MAX_SAFE_INTEGER];
+  const tokens = options.catalog.ethereumCollections[0].tokens;
+  for (const id of additions.toReversed()) {
+    tokens.push({ ...tokens[0], id: String(100000 + tokens.length), clean_card_id: id });
+  }
+  options.saveCatalog();
+  generatePreorderCatalog({ ...options, write: true });
+  const url = pathToFileURL(options.generatedPath).href;
+  const { PREORDER_CARD_IDS } = await import(url);
+  assert.deepEqual(PREORDER_CARD_IDS, [...BOOTSTRAP_CARD_IDS, ...additions]);
+  assert.ok(readFileSync(options.generatedPath).length < PREORDER_CARD_IDS.join(',').length);
+  assert.ok(Object.isFrozen(PREORDER_CARD_IDS));
+  assert.equal((await import(url)).PREORDER_CARD_IDS, PREORDER_CARD_IDS);
 });
 
 test('later additions generate only inserts and freshness uses the full migration chain', (context) => {

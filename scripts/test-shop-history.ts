@@ -666,7 +666,9 @@ test('Back to an earlier query discards a queued DMX checkout before the runtime
 
 for (const dropId of [mainnetDmx.dropId, 'little_swag_hoodies']) {
   test(`Forward to a prior ${dropId} Stripe return during session creation prevents a late redirect`, async t => {
-    const { page, hold, checkout } = await checkoutPage(t, dropId);
+    const { page, hold, checkout, releaseAsset } = await checkoutPage(t, dropId, {
+      delayAsset: dropId === mainnetDmx.dropId ? dmxChunk : undefined,
+    });
     const key = dropId === mainnetDmx.dropId ? dmxMarkerKey : markerKey;
     await page.evaluate(({ key, subject, dropId }) => {
       localStorage.setItem(key, JSON.stringify([{
@@ -676,6 +678,7 @@ for (const dropId of [mainnetDmx.dropId, 'little_swag_hoodies']) {
       history.back();
     }, { key, subject, dropId });
     await page.waitForURL(origin + '/' + dropId);
+    releaseAsset?.();
 
     const session = origin + '/api/checkout/session';
     const release = await hold(session);
@@ -684,6 +687,7 @@ for (const dropId of [mainnetDmx.dropId, 'little_swag_hoodies']) {
     const creating = page.waitForRequest(session);
     await checkout.click();
     assert.equal((await creating).method(), 'POST');
+    assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!)[0].status, key), 'started');
     await page.evaluate(() => history.forward());
     await page.waitForFunction(key => JSON.parse(localStorage.getItem(key)!)[0].status === 'completed', key);
     assert.equal(page.url(), origin + '/' + dropId);

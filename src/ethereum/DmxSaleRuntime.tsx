@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useStat
 import { useQueryClient } from '@tanstack/react-query';
 import { ethereumAssetId } from '../../shared/ethereum/protocol';
 import { dmxProduct } from '../../shared/ethereum/dmxProducts';
-import { type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
+import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { ShopInventorySection } from '../shop/ui/ShopInventorySection';
 import type { InventoryItem } from '../types';
 import { EthereumWalletPicker } from './EthereumWalletPicker';
@@ -24,11 +24,12 @@ import type { DmxVendingReveal } from './DmxVendingPreview';
 import { dmxFulfillmentCardImage } from '../../shared/fulfillmentProducts';
 import { DMX_REDEMPTION_MAX_ITEMS } from '../../shared/ethereum/dmxRedemption';
 import { Modal } from '../components/Modal';
-import { DeliveryForm } from '../components/DeliveryForm';
+import { ShipmentForm } from '../components/ShipmentForm';
 import { ShopSelectionBar } from '../shop/ui/ShopSelectionBar';
 import { useDmxRedemption } from './useDmxRedemption';
 import { DmxRedemptionShipments } from './DmxRedemptionShipments';
-import { dmxSaleControls, dmxSaleOffer, type DmxSaleIntent, type DmxSaleRuntimeProps } from './dmxSalePresentation';
+import { dmxMintWalletError, type DmxMintQuote, type DmxSaleIntent } from './dmxSaleIntent';
+import { dmxSaleControls, dmxSaleOffer, type DmxSaleRuntimeProps } from './dmxSalePresentation';
 import { currentDmxGuestSubject } from '../lib/dmxGuestSession';
 import { watchPurchaseDeparture } from '../navigation';
 
@@ -43,9 +44,7 @@ const recoveryMessages: Record<DmxRecoveryOutcome, string> = {
 };
 const saleLoadError = 'Couldn’t load this card sale.';
 
-type MintQuote = { chainId: DmxSaleChainId } & Pick<DmxSaleIntent, 'config' | 'quantity' | 'priceWei' | 'selection'>;
-
-function mintQuoteError(quote: MintQuote, sale: DmxSaleConfig): string | null {
+function mintQuoteError(quote: DmxMintQuote, sale: DmxSaleConfig): string | null {
   if (sale.chainId !== quote.chainId || !quote.config || dmxControllerScope(sale) !== dmxControllerScope(quote.config) ||
     quote.config.v3 !== sale.v3) return saleChanged;
   if (!sale.saleOpen || sale.remaining === 0 || (sale.chainId === 1 && sale.storefrontVisible !== true)) return 'Minting is unavailable.';
@@ -90,7 +89,7 @@ function usePurchaseFailures(scope: string | null, suspended: boolean, showToast
 
 export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, configError: suppliedConfigError, wallet, inventory, suspended, blocked: walletBlocked, showToast,
   onViewCard, openImageViewer, clearSolanaSelection, onModalOpenChange, additionalShipments,
-  selectedQuantity, pendingIntent, onIntentHandled, onPresentation }: DmxSaleRuntimeProps) {
+  selectedQuantity, pendingIntent, takeQueuedIntent, onPresentation }: DmxSaleRuntimeProps) {
   const queried = useDmxSaleConfig(suppliedConfigError !== undefined ? null : chainId);
   const config = suppliedConfigError !== undefined ? suppliedConfig : queried.config;
   const configError = suppliedConfigError ?? queried.configError;
@@ -150,7 +149,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
   usePurchaseFailures(legacyScope, suspended, showToast);
 
   const offer = dmxSaleOffer(chainId, config, configError, selectedQuantity);
-  const { openingQuote, quantity, unitPriceWei, saleAvailable } = offer;
+  const { openingQuote, quantity, saleAvailable } = offer;
   const closeRecovery = useCallback(() => {
     verification.current?.abort();
     setRecovery(null);
@@ -169,7 +168,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
   }, [scope, legacyScope, closeRecovery]), () => hasDmxIntent(legacyScope) ? legacyScope : hasDmxIntent(scope) ? scope : null, () => null);
   const recoveryNeeded = Boolean(recoveryScope);
   const offers = useDmxDiscount(config, owner, scope, quantity, saleAvailable && !recoveryNeeded);
-  async function submit(quote: MintQuote) {
+  async function submit(quote: DmxMintQuote) {
     const {config: sale, quantity} = quote;
     const {scope: walletScope, wallet: submittingWallet} = current.current;
     if (!walletScope || !sale) return false;
@@ -253,17 +252,18 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
       void client.invalidateQueries({ queryKey: dmxReceiptsKey(recovery.scope) });
     }
   }
-  const requestedQuote = useRef<MintQuote | null>(null);
+  const requestedQuote = useRef<DmxMintQuote | null>(null);
   const options = {
     wallet, blocked, suspended, config: config && { chainId: config.chainId, contractAddress: config.controllerAddress, enabled: config.saleOpen },
-    sale: config, openingQuote, unitPriceWei, quantity, submit, recoveryNeeded, configError,
+    sale: config, submit, recoveryNeeded, configError,
   };
-  const action = useEthereumWalletAction<typeof options, MintQuote>(options, {
-    capture: options => requestedQuote.current ? { data: requestedQuote.current } : options.openingQuote || options.sale?.controllerAddress && options.sale.saleOpen && options.sale.remaining > 0 ?
-      { data: { chainId, config: options.sale, quantity: options.quantity, priceWei: options.unitPriceWei } } : { error: 'Minting is unavailable.' },
+  const action = useEthereumWalletAction<typeof options, DmxMintQuote>(options, {
+    capture: () => requestedQuote.current ? { data: { ...requestedQuote.current } } : { error: 'Minting is unavailable.' },
     isCurrent: quote => quote.chainId === chainId && (quote.selection !== undefined || !offers.selection?.discount),
     validate: (attempt, options) => {
       if (ethereumWalletActionChanged(attempt, options.wallet)) return 'Your Ethereum wallet changed. Try again.';
+      const walletError = dmxMintWalletError(attempt.data.wallet, options.wallet);
+      if (walletError) return walletError;
       if (!options.sale) return options.configError && (chainId === 1 || client.getQueryState(configKey)?.status === 'error') ? saleLoadError : null;
       if (options.recoveryNeeded) return 'Choose Check previous mint to review your wallet request.';
       attempt.data.config ??= options.sale;
@@ -342,8 +342,9 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
       void stripe.start(intent.quantity, { config: intent.config, unitAmountCents: intent.unitAmountCents });
       return;
     }
-    if (intent.wallet.address && (wallet.address !== intent.wallet.address || wallet.provider !== intent.wallet.provider)) {
-      showToast('Your Ethereum wallet changed. Try again.');
+    const walletError = dmxMintWalletError(intent.wallet, wallet);
+    if (walletError) {
+      showToast(walletError);
       return;
     }
     if (intent.mintAction === 'connect') {
@@ -360,24 +361,21 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
       if (openingQuote && configError) void client.refetchQueries({queryKey: configKey, exact: true});
       if (!intent.selection) offers.retry();
       stripe.dismissReveal();
-      requestedQuote.current = { chainId, config: intent.config, quantity: intent.quantity, priceWei: intent.priceWei, selection: intent.selection };
+      requestedQuote.current = intent;
       action.start();
       requestedQuote.current = null;
     }
   };
-  const handledIntent = useRef<DmxSaleIntent | null>(null);
   const startIntent = useRef(start);
   useLayoutEffect(() => { startIntent.current = start; });
   useEffect(() => {
     if (!pendingIntent) return;
     let cancelled = false;
     queueMicrotask(() => {
-      if (cancelled || handledIntent.current === pendingIntent || !onIntentHandled(pendingIntent)) return;
-      handledIntent.current = pendingIntent;
-      startIntent.current(pendingIntent);
+      if (!cancelled && takeQueuedIntent(pendingIntent)) startIntent.current(pendingIntent);
     });
     return () => { cancelled = true; };
-  }, [pendingIntent, onIntentHandled]);
+  }, [pendingIntent, takeQueuedIntent]);
   useLayoutEffect(() => {
     onPresentation({
       config, configError, controls, selection: offers.selection, confirmPreviousMint: offers.confirmPreviousMint,
@@ -425,7 +423,7 @@ export default memo(function DmxSaleRuntime({ chainId, config: suppliedConfig, c
         </div></div></div>
         <div className="muted small">Cards: {selectedCards.map(card => `#${card.dudeId}`).join(', ')}</div>
         <div className="muted small">Sending permanently burns these card NFTs and gives you a receipt NFT for each card.</div>
-        <DeliveryForm mode="modal" defaultEmail={redemption.defaultEmail} shippingNote="Free shipping" submitLabel="Send"
+        <ShipmentForm mode="modal" defaultEmail={redemption.defaultEmail} shippingNote="Free shipping" submitLabel="Send"
           submitDisabled={redemptionBlocked || selectedCards.length === 0} shipmentPending={redemption.busy}
           onSubmit={async address => {
             const submittedIds = new Set(selectedCards.map(card => card.id));

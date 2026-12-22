@@ -78,7 +78,17 @@ function lines(values: readonly string[], perLine = 16): string {
 }
 
 function renderIds(ids: readonly number[]): string {
-  return `export const PREORDER_CARD_IDS: readonly number[] = Object.freeze([\n${lines(ids.map(String))},\n]);\n`;
+  const runs: string[] = [];
+  let start = 0;
+  while (start < ids.length) {
+    let end = start + 1;
+    while (end < ids.length && ids[end] === ids[end - 1] + 1) end++;
+    const literal = ids.slice(start, end).join(', ');
+    const range = `...Array.from({ length: ${end - start} }, (_, index) => index + ${ids[start]})`;
+    runs.push(range.length < literal.length ? range : literal);
+    start = end;
+  }
+  return `export const PREORDER_CARD_IDS: readonly number[] = Object.freeze([\n${lines(runs, 1)},\n]);\n`;
 }
 
 function insertCards(ids: readonly number[]): string {

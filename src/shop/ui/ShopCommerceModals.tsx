@@ -1,7 +1,7 @@
 import { PublicKey } from '@solana/web3.js';
 import { FaBoxOpen, FaReceipt } from 'react-icons/fa6';
 import { ClaimForm } from '../../components/ClaimForm';
-import { DeliveryForm } from '../../components/DeliveryForm';
+import { ShipmentForm } from '../../components/ShipmentForm';
 import { Modal } from '../../components/Modal';
 import { ReceiptTransferForm } from '../../components/ReceiptTransferForm';
 import {
@@ -149,7 +149,7 @@ export function ShopCommerceModals({
         </div>
 
         {!connectedWallet || !publicKey ? <div className="muted small">Sign in to ship items.</div> : null}
-        <DeliveryForm
+        <ShipmentForm
           mode="modal"
           onSubmit={handleShip}
           defaultEmail={viewedProfile?.email || ''}

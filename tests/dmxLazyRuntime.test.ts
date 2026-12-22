@@ -287,6 +287,35 @@ test('disconnecting the first restored wallet cancels a queued Mint without reco
   assert.equal(f.mint().disabled, false);
 });
 
+test('a queued Mint keeps its original wallet while the runtime takes over an open wallet picker', async t => {
+  const f = await fixture(t);
+  const connected = f.props.wallet;
+  fireEvent.click(f.mint());
+  f.props.wallet = { ...connected, status: 'choosing' };
+  f.rerender();
+  await f.release();
+  await waitFor(() => assert.equal(f.state.walletBusy, true));
+  f.props.wallet = { ...connected, provider: { request: connected.provider!.request } };
+  f.rerender();
+  await waitFor(() => assert.ok(f.state.notices.includes('Your Ethereum wallet changed. Try again.')));
+  await assertMintRequiresNewClick(f);
+});
+
+for (const reason of ['blocked', 'suspended'] as const) test(`a ${reason} queue accepts only the new action after resuming`, async t => {
+  const f = await fixture(t);
+  fireEvent.click(f.mint());
+  f.props[reason] = true;
+  f.rerender();
+  f.props[reason] = false;
+  f.rerender();
+  fireEvent.change(f.slider(), { target: { value: '4' } });
+  fireEvent.click(f.checkout());
+  await f.release();
+  await waitFor(() => assert.deepEqual(f.state.redirects, [checkoutUrl]));
+  assert.deepEqual(f.state.checkouts.map(row => row.quantity), [4]);
+  assert.deepEqual(f.state.sent, []);
+});
+
 test('a Stripe success return blocks purchases through runtime and guest loading without consuming its URL early', async t => {
   const sessionId = 'cs_live_returning_buyer';
   const search = `?keep=1&stripe_checkout=success&session_id=${sessionId}&dmx_checkout=returning-operation#cards`;

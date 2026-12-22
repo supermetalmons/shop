@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv, type Plugin, type UserConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { build } from 'esbuild';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { tsImport } from 'tsx/esm/api';
 import { discountProofAssets } from './scripts/shared/discountProofAssets.ts';
@@ -8,6 +9,27 @@ import { privateFilePatterns } from './scripts/shared/viteFileAccess.ts';
 import { normalizeMonsApiOrigin } from './src/lib/monsApiOrigin.ts';
 
 const compactTweetNacl = 'tweetnacl/nacl.js';
+
+function compactCommonCardIds(): Plugin {
+  const source = fileURLToPath(new URL('./shared/cardNft2CommonIds.json', import.meta.url));
+  const moduleId = '\0card-nft-2-common-ids';
+  return {
+    name: 'compact-common-card-ids',
+    apply: 'build',
+    enforce: 'pre',
+    resolveId(id, importer) {
+      if (id === './cardNft2CommonIds.json' && importer?.endsWith('/shared/cardNft2CommonIds.ts')) return moduleId;
+    },
+    load(id) {
+      if (id !== moduleId) return;
+      this.addWatchFile(source);
+      const ids: unknown = JSON.parse(readFileSync(source, 'utf8'));
+      if (!Array.isArray(ids) || !ids.every(Number.isSafeInteger)) throw new Error('Invalid common card IDs');
+      const deltas = ids.map((value, index) => value - (ids[index - 1] ?? 0));
+      return `let id = 0; export default ${JSON.stringify(deltas)}.map(delta => id += delta);`;
+    },
+  };
+}
 
 function buildTimeMeta(buildDatetime: string | undefined): Plugin {
   return {
@@ -100,6 +122,7 @@ export function createViteConfig(
 
   return {
     plugins: [
+      compactCommonCardIds(),
       redirectDependencyPublicRpcFallbacks(settings.apiOrigin),
       react(),
       inlineNfcScan(),

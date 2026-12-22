@@ -12,7 +12,8 @@ import { watchPurchaseDeparture } from '../navigation';
 import { loadDmxSaleRoute } from '../shop/productPages';
 import { formatStripeUsdAmountCents } from '../shop/purchase/useMintPanelForm';
 import { DmxVendingPreview } from './DmxVendingPreview';
-import { dmxSaleControls, dmxSaleOffer, type DmxSaleIntent, type DmxSalePageProps, type DmxSalePresentation } from './dmxSalePresentation';
+import { advanceDmxSaleQueue, captureDmxMintWallet, idleDmxQueue, type DmxSaleIntent, type DmxSaleQueue } from './dmxSaleIntent';
+import { dmxSaleControls, dmxSaleOffer, type DmxSalePageProps, type DmxSalePresentation } from './dmxSalePresentation';
 
 const DmxSaleRuntime = lazy(loadDmxSaleRoute);
 const formId = 'dmx-sale-mint';
@@ -23,14 +24,35 @@ function useReportBusy(notify: ((busy: boolean) => void) | undefined, busy: bool
   useLayoutEffect(() => () => { notify?.(false); }, [notify]);
 }
 
+function useDmxSaleQueue({ wallet, blocked, suspended, showToast }: DmxSalePageProps) {
+  const [queue, setQueue] = useState<DmxSaleQueue>(idleDmxQueue);
+  const current = useRef(queue);
+  const replace = useCallback((expected: DmxSaleQueue, next: DmxSaleQueue) => {
+    if (current.current !== expected || next === expected) return false;
+    current.current = next;
+    setQueue(next);
+    return true;
+  }, []);
+  const takeQueuedIntent = useCallback((intent: DmxSaleIntent) => replace(intent, idleDmxQueue), [replace]);
+  const pendingIntent = queue.kind === 'idle' ? null : queue;
+  useLayoutEffect(() => {
+    if (!pendingIntent) return;
+    return watchPurchaseDeparture(() => takeQueuedIntent(pendingIntent)).dispose;
+  }, [pendingIntent, takeQueuedIntent]);
+  useLayoutEffect(() => {
+    if (!pendingIntent) return;
+    const { next, error } = advanceDmxSaleQueue(pendingIntent, wallet, blocked || suspended);
+    if (replace(pendingIntent, next) && error) showToast(error);
+  }, [pendingIntent, wallet.address, wallet.provider, wallet.status, wallet.error, blocked, suspended, replace, showToast]);
+  return { pendingIntent, takeQueuedIntent, enqueue: (intent: DmxSaleIntent) => replace(idleDmxQueue, intent) };
+}
+
 function useDmxSaleShell(props: DmxSalePageProps) {
   const { chainId, wallet, suspended, blocked, onWalletBusyChange, onStripeBusyChange } = props;
   const [selectedQuantity, setQuantity] = useState(1);
   const [purchaseAttention, setPurchaseAttention] = useState(0);
   const [presentation, setPresentation] = useState<DmxSalePresentation | null>(null);
-  const [pendingIntent, setPendingIntent] = useState<DmxSaleIntent | null>(null);
-  const pending = useRef<DmxSaleIntent | null>(null);
-  const pendingConnectionStarted = useRef(false);
+  const { pendingIntent, takeQueuedIntent, enqueue } = useDmxSaleQueue(props);
   const recoveryOpener = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (presentation?.recovering) return;
@@ -40,36 +62,6 @@ function useDmxSaleShell(props: DmxSalePageProps) {
       opener.focus({preventScroll: true});
     }
   }, [presentation?.recovering]);
-  const onIntentHandled = useCallback((intent: DmxSaleIntent) => {
-    if (pending.current !== intent) return false;
-    pending.current = null;
-    pendingConnectionStarted.current = false;
-    setPendingIntent(null);
-    return true;
-  }, []);
-  useLayoutEffect(() => {
-    if (!pendingIntent) return;
-    return watchPurchaseDeparture(() => onIntentHandled(pendingIntent)).dispose;
-  }, [pendingIntent, onIntentHandled]);
-  useLayoutEffect(() => {
-    if (!pendingIntent || pending.current !== pendingIntent) return;
-    if (pendingIntent.kind === 'mint' && (wallet.status === 'connecting' || wallet.status === 'choosing')) {
-      pendingConnectionStarted.current = true;
-    }
-    const connectionCancelled = pendingIntent.kind === 'mint' && pendingConnectionStarted.current && wallet.status === 'disconnected';
-    const walletChanged = pendingIntent.kind === 'mint' && pendingIntent.wallet.address &&
-      (wallet.address !== pendingIntent.wallet.address || wallet.provider !== pendingIntent.wallet.provider);
-    if (blocked || suspended || walletChanged || connectionCancelled) {
-      onIntentHandled(pendingIntent);
-      if (walletChanged) props.showToast('Your Ethereum wallet changed. Try again.');
-      else if (connectionCancelled) props.showToast(wallet.error ?? 'Wallet connection was cancelled. Try again when you’re ready.');
-    } else if (pendingIntent.kind === 'mint' && !pendingIntent.wallet.address &&
-      wallet.status === 'connected' && wallet.address && wallet.provider) {
-      const boundIntent = { ...pendingIntent, wallet: { address: wallet.address, provider: wallet.provider } };
-      pending.current = boundIntent;
-      setPendingIntent(boundIntent);
-    }
-  }, [blocked, suspended, wallet.address, wallet.provider, wallet.status, wallet.error, pendingIntent, onIntentHandled, props.showToast]);
   const stripeBusy = pendingIntent?.kind === 'checkout' || Boolean(presentation?.stripeBusy);
   useReportBusy(onWalletBusyChange, presentation?.walletMutationPending ?? false);
   useReportBusy(onStripeBusyChange, stripeBusy);
@@ -89,21 +81,18 @@ function useDmxSaleShell(props: DmxSalePageProps) {
   const { mintAction, unitAmountCents, actionDisabled, checkoutDisabled } = controls;
   const selection = presentation?.selection?.quantity === quantity ? presentation.selection : undefined;
   const start = (kind: DmxSaleIntent['kind'], opener: HTMLElement | null = null) => {
-    if (pending.current || (kind === 'mint' ? actionDisabled : checkoutDisabled)) return;
+    if (kind === 'mint' ? actionDisabled : checkoutDisabled) return;
     setPurchaseAttention(0);
-    const intent: DmxSaleIntent = { kind, mintAction, quantity, priceWei: unitPriceWei, selection, unitAmountCents, config,
-      wallet: { address: wallet.address, provider: wallet.provider }, authSubject: currentDmxGuestSubject(), opener };
-    if (kind === 'mint' && intent.mintAction === 'recover') recoveryOpener.current = opener;
+    const intent: DmxSaleIntent = kind === 'mint'
+      ? { kind, mintAction, chainId, quantity, priceWei: unitPriceWei, selection, config, wallet: captureDmxMintWallet(wallet), opener }
+      : { kind, quantity, unitAmountCents, config, authSubject: currentDmxGuestSubject() };
+    if (kind === 'mint' && mintAction === 'recover') recoveryOpener.current = opener;
     if (presentation) presentation.start(intent);
-    else {
-      pending.current = intent;
-      pendingConnectionStarted.current = kind === 'mint' && (wallet.status === 'connecting' || wallet.status === 'choosing');
-      setPendingIntent(intent);
-    }
+    else enqueue(intent);
   };
 
   return {
-    runtime: { selectedQuantity, pendingIntent, onIntentHandled, onPresentation: setPresentation },
+    runtime: { selectedQuantity, pendingIntent, takeQueuedIntent, onPresentation: setPresentation },
     panel: {
       offer, controls, presentation, selection, stripeBusy, suspended: suspended || wallet.status === 'choosing',
       purchaseAttention, setPurchaseAttention, setQuantity, start,

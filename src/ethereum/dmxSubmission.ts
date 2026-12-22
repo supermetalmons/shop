@@ -22,8 +22,7 @@ export function submitDmxPurchase(request: DmxWalletRequest & {
     const anchor = await captureDmxSubmissionAnchor(operation.provider, operation.address);
     const intent: WalletIntent = {id: crypto.randomUUID(), quantity, unitPriceWei: discount?.unitPriceWei ?? config.priceWei,
       ...(discount && {discount}), submittedAt: Date.now(), ...anchor, transaction: tx};
-    let saved = false;
-    let dispatched = false;
+    const submission: { stage: 'preparing' | 'intent-recorded' | 'dispatched' } = { stage: 'preparing' };
     let hash: string;
     try {
       hash = await operation.send(tx, async () => {
@@ -31,19 +30,19 @@ export function submitDmxPurchase(request: DmxWalletRequest & {
         await commit(() => {
           if (readDmxIntent(scope)) throw new Error('Another purchase is waiting for wallet confirmation.');
           writeEthereumStorage(intentKey(scope), intent, true);
-          saved = true;
+          submission.stage = 'intent-recorded';
         });
       }, dmxPurchaseGas, () => {
         check();
         request.onDispatch?.();
-        dispatched = true;
+        submission.stage = 'dispatched';
       });
     } catch (error) {
-      if (saved) {
-        if (!dispatched || definiteEthereumSubmissionRejection(error)) {
-          await withDmxJournalLock(scope, () => clearIntent(scope, intent.id));
-        } else throw new Error(ambiguous, { cause: error });
+      if (submission.stage === 'preparing') throw error;
+      if (submission.stage === 'dispatched' && !definiteEthereumSubmissionRejection(error)) {
+        throw new Error(ambiguous, { cause: error });
       }
+      await withDmxJournalLock(scope, () => clearIntent(scope, intent.id));
       throw error;
     }
     await withDmxJournalLock(scope, () => {

@@ -371,7 +371,7 @@ test('DMX cards use the existing multi-select, Shipment form and shipment rows w
   assert.equal(cleared, 25);
   fireEvent.click(view.getByRole('button', { name: /^Send$/ }));
   const dialog = await view.findByRole('dialog', { name: 'Shipment' });
-  assert.ok(within(dialog).getByText('Free shipping'));
+  assert.ok(await within(dialog).findByText('Free shipping'));
   assert.ok(within(dialog).getByText('Sending permanently burns these card NFTs and gives you a receipt NFT for each card.'));
   assert.ok(within(dialog).getByText('Cards: ' + Array.from({ length: 24 }, (_, index) => `#${index + 1}`).join(', ')));
   for (const [label, value] of [['Full name', 'Buyer'], ['Address line 1', '1 Main Street'], ['City', 'New York'], ['State / Region', 'NY'], ['Postal code', '10001']]) {
@@ -564,6 +564,7 @@ for (const returnToOriginalWallet of [false, true]) {
     fireEvent.click(view.container.querySelector('img[alt="Card #7"]')!.closest('.inventory__item')!);
     fireEvent.click(view.getByRole('button', { name: /^Send$/ }));
     const dialog = await view.findByRole('dialog', { name: 'Shipment' });
+    await within(dialog).findByLabelText('Full name');
     for (const [label, value] of [['Full name', 'Buyer'], ['Address line 1', '1 Main Street'], ['City', 'New York'], ['State / Region', 'NY'], ['Postal code', '10001']]) {
       fireEvent.change(within(dialog).getByLabelText(label), { target: { value } });
     }

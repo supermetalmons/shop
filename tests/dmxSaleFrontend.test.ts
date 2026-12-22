@@ -465,6 +465,28 @@ test('manual recovery requires exact canonical delivery for a wallet executor an
   assert.deepEqual((await dmxPurchaseReceipt(provider, config, buyer, recovered))?.cardIds, cardIds);
 });
 
+test('a failed final dispatch check leaves a replacement intent untouched', async () => {
+  const peer = { id: 'peer', quantity: 1, submittedAt: 1000, firstBlock: 15, nonceFloor: '0x0' };
+  const provider = { request: async ({ method }: { method: string }) => {
+    if (method === 'eth_accounts') return [buyer];
+    if (method === 'eth_chainId') return '0xaa36a7';
+    if (method === 'eth_getBlockByNumber') return { number: '0x10', hash: blockHash };
+    if (method === 'eth_getTransactionCount') return '0x0';
+    if (method === 'eth_estimateGas') return '0x10000';
+    assert.fail(method);
+  } };
+  await assert.rejects(submitDmxPurchase({ scope, config, quantity: 2, wallet: () => ({ address: buyer, provider }),
+    check() {
+      if (!readDmxIntent(scope)) return;
+      assert.equal(readDmxIntent(scope).quantity, 2);
+      window.localStorage.setItem('ethereum111k:' + scope + ':purchase:wallet-intent', JSON.stringify(peer));
+      throw new Error('Sale changed before dispatch');
+    },
+  }), /Sale changed before dispatch/);
+  assert.deepEqual(readDmxIntent(scope), peer);
+  assert.deepEqual(dmxPurchases(scope), []);
+});
+
 test('definite rejection clears the guard, ambiguous retry requires a separate decision and fresh mint', async () => {
   let dispatched = 0;
   const provider = { request: async ({ method }: { method: string }) => {

@@ -12,7 +12,11 @@ let activeRedirect: symbol | undefined;
 export function trackDocumentRedirect() {
   const redirect = Symbol();
   activeRedirect = redirect;
-  return () => { if (activeRedirect === redirect) activeRedirect = undefined; };
+  const unblock = blockRouteReload();
+  return () => {
+    unblock();
+    if (activeRedirect === redirect) activeRedirect = undefined;
+  };
 }
 
 export function markRouteLoadsInterrupted() {

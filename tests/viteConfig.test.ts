@@ -9,6 +9,7 @@ import { JSDOM } from 'jsdom';
 import { build, createServer, normalizePath, resolveConfig } from 'vite';
 import { getBuildInfo } from '../src/lib/buildInfo.ts';
 import { normalizeMonsApiOrigin } from '../src/lib/monsApiOrigin.ts';
+import { CARD_NFT_2_COMMON_CARD_ID_VALUES } from '../shared/cardNft2CommonIds.ts';
 import { createViteConfig, rewriteDependencyPublicRpcFallbacks } from '../vite.config.ts';
 
 async function buildStorefront(t: TestContext, time: number) {
@@ -63,7 +64,11 @@ test('production storefront builds', async t => {
     assert.ok(shop.modules.some(id => id.endsWith('/components/NfcTarotCard.tsx')));
     assert.deepEqual(shop.modules.filter(id => id.includes('/three/') || id.endsWith('/useTarotClaim.ts') ||
       /\/(?:TarotClaimRuntime|MiNotePackViewer|ClearCardThreeViewer)\.tsx$/.test(id)), []);
-    assert.ok(shop.bytes < 470_000, `Shop startup requires ${shop.bytes} bytes of gzipped JavaScript`);
+    assert.ok(!shop.modules.some(id => id.endsWith('/components/DeliveryForm.tsx')));
+    assert.ok(!graph('/ethereum/DmxSaleRuntime.tsx').modules.some(id => id.endsWith('/components/DeliveryForm.tsx')));
+    assert.ok(!shop.modules.some(id => id.endsWith('/shared/cardNft2CommonIds.json')));
+    const headroom = 470_000 - shop.bytes;
+    assert.ok(headroom >= 10 * 1024, `Shop startup requires ${shop.bytes} gzip bytes, leaving ${headroom} bytes`);
     for (const overlay of ['ShopRevealLayer', 'PonchoRevealOverlay', 'MiNotePackRevealOverlay', 'ClearCardRevealOverlay']) {
       const module = `/${overlay}.tsx`;
       assert.ok(shop.modules.some(id => id.endsWith(module)), `${overlay} must open without another import`);
@@ -77,6 +82,21 @@ test('production storefront builds', async t => {
     assert.equal(second.label, 'build mon 12:35');
     assert.deepEqual(second.scripts, first.scripts);
   });
+});
+
+test('production card data preserves every common ID in the original order', async () => {
+  const result = await build({
+    ...createViteConfig('production'),
+    configFile: false, logLevel: 'silent',
+    build: { write: false, lib: { entry: join(process.cwd(), 'shared/cardNft2CommonIds.ts'), formats: ['es'] } },
+  });
+  const output = Array.isArray(result) ? result[0] : result;
+  assert.ok('output' in output);
+  const entry = output.output.find(chunk => chunk.type === 'chunk' && chunk.isEntry);
+  assert.ok(entry?.type === 'chunk');
+  const bundled = await import('data:text/javascript;base64,' + Buffer.from(entry.code).toString('base64'));
+  assert.deepEqual(bundled.CARD_NFT_2_COMMON_CARD_ID_VALUES, CARD_NFT_2_COMMON_CARD_ID_VALUES);
+  assert.ok(Object.isFrozen(bundled.CARD_NFT_2_COMMON_CARD_ID_VALUES));
 });
 
 test('private operator files are denied alongside Vite default sensitive files', async t => {

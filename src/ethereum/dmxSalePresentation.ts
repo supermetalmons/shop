@@ -5,6 +5,7 @@ import type { ShopInventorySection } from '../shop/ui/ShopInventorySection';
 import type { ShopRevealController } from '../shop/reveal/useShopReveal';
 import type { InventoryItem } from '../types';
 import type { DmxVendingPreview } from './DmxVendingPreview';
+import type { DmxMintAction, DmxSaleIntent } from './dmxSaleIntent';
 import type { EthereumWallet } from './useEthereum111k';
 import type { DmxMintSelection } from './useDmxDiscount';
 
@@ -28,19 +29,6 @@ export type DmxSalePageProps = {
   additionalShipments?: ReactNode;
 };
 
-export type DmxSaleIntent = {
-  kind: 'mint' | 'checkout';
-  mintAction: 'mint' | 'connect' | 'recover';
-  quantity: number;
-  priceWei: string;
-  selection?: DmxMintSelection;
-  unitAmountCents: number;
-  config?: DmxSaleConfig;
-  wallet: Pick<EthereumWallet, 'address' | 'provider'>;
-  authSubject: string | null;
-  opener: HTMLElement | null;
-};
-
 export type DmxSalePresentation = {
   selection?: DmxMintSelection;
   confirmPreviousMint?: () => void;
@@ -59,7 +47,7 @@ export type DmxSalePresentation = {
 export type DmxSaleRuntimeProps = DmxSalePageProps & {
   selectedQuantity: number;
   pendingIntent: DmxSaleIntent | null;
-  onIntentHandled: (intent: DmxSaleIntent) => boolean;
+  takeQueuedIntent: (intent: DmxSaleIntent) => boolean;
   onPresentation: (presentation: DmxSalePresentation | null) => void;
 };
 
@@ -94,7 +82,7 @@ export function dmxSaleControls(offer: ReturnType<typeof dmxSaleOffer>, wallet: 
   const busy = runtime?.busy ?? false;
   const disconnected = Boolean(runtime && !runtime.owner);
   const connectForInventory = disconnected && storefrontVisible && Boolean(config?.controllerAddress && (!config.saleOpen || config.remaining === 0));
-  const mintAction: DmxSaleIntent['mintAction'] = connectForInventory ? 'connect' : runtime?.recoveryNeeded ? 'recover' : 'mint';
+  const mintAction: DmxMintAction = connectForInventory ? 'connect' : runtime?.recoveryNeeded ? 'recover' : 'mint';
   const disabled = busy || !saleAvailable;
   const actionDisabled = busy || (mintAction === 'connect' ? !wallet.ready || wallet.status !== 'disconnected'
     : mintAction === 'mint' && (!saleAvailable || !!runtime?.reviewRequired));
