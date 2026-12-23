@@ -1,5 +1,6 @@
 import { normalizeFulfillmentStatus } from '../../../../shared/fulfillmentStatus.js';
-import { resolveFulfillmentTrackingHref } from '../../../../shared/fulfillmentTracking.js';
+import { isMismatchedShipmentTracking, resolveFulfillmentTrackingHref } from '../../../../shared/fulfillmentTracking.js';
+import { parseDeliveryOrderShipStation } from './deliveryOrderReadModel.js';
 import {
   normalizeNotificationEmailRecipient,
   validateNotificationEmailRecipient,
@@ -71,14 +72,22 @@ export function shouldNotifyShippersForDeliveryReadyToShipWrite(args: {
   return args.after?.status === 'ready_to_ship' && args.before?.status !== 'ready_to_ship';
 }
 
+type ShipmentTracking = { fulfillmentTrackingCode?: unknown; shipstation?: unknown };
+
+export function buyerNotificationTrackingUrl(order?: ShipmentTracking | null): string | undefined {
+  const url = resolveFulfillmentTrackingHref(order?.fulfillmentTrackingCode);
+  if (!url || !order?.shipstation) return url;
+  const { shipmentId, label } = parseDeliveryOrderShipStation(order);
+  return isMismatchedShipmentTracking(url, shipmentId, label) ? undefined : url;
+}
+
 export function shouldNotifyBuyerForDeliveryShippedWrite(args: {
   before?: {
     fulfillmentStatus?: unknown;
     fulfillmentTrackingCode?: unknown;
   } | null;
-  after?: {
+  after?: ShipmentTracking & {
     fulfillmentStatus?: unknown;
-    fulfillmentTrackingCode?: unknown;
     source?: unknown;
   } | null;
   ignoredSources?: readonly string[];
@@ -88,5 +97,5 @@ export function shouldNotifyBuyerForDeliveryShippedWrite(args: {
 
   return normalizeFulfillmentStatus(args.before?.fulfillmentStatus) !== 'Shipped' &&
     normalizeFulfillmentStatus(args.after?.fulfillmentStatus) === 'Shipped' &&
-    Boolean(resolveFulfillmentTrackingHref(args.after?.fulfillmentTrackingCode));
+    Boolean(buyerNotificationTrackingUrl(args.after));
 }

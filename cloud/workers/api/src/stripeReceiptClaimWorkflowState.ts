@@ -1,7 +1,9 @@
 import type { StripeReceiptClaimResult } from '../../../../shared/contracts.js';
+import { stripeAssignedIrlClaimForBox } from '../../../../shared/stripeReceiptClaims.js';
 import type { ApiErrorCode } from './dataAccess.js';
 import type { StartedClaim } from './stripeReceiptClaimStore.js';
 import { StripeReceiptClaimError } from './stripeReceiptClaimErrors.js';
+import { dropDeliveryOrderPath } from './dropPaths.js';
 
 export const RECEIPT_CLAIM_WORKFLOW_FIELD = 'receiptClaimWorkflowV1';
 export const RECEIPT_CLAIM_WORKFLOW_WINDOW_MS = 15 * 60_000;
@@ -43,12 +45,120 @@ export type ReceiptClaimWorkflowState = {
   claim: StartedClaim;
   submission?: ReceiptClaimWorkflowSubmission;
   submissionHistory: ReceiptClaimWorkflowSubmission[];
-  result?: StripeReceiptClaimResult;
+  result?: Omit<StripeReceiptClaimResult, 'receiptTxs'> & { receiptTxs?: string[] };
   error?: ReceiptClaimWorkflowError;
 };
 
 export type ReceiptClaimWorkflowSnapshot = { code: string; started: StartedClaim; operation: ReceiptClaimWorkflowState };
 export type ReceiptClaimWorkflowPayload = { version: 1; operationId: string; generation: number };
+
+export function receiptClaimSignatures({ started, operation }: ReceiptClaimWorkflowSnapshot, signature?: string): string[] {
+  const rejected = new Set([
+    ...operation.submissionHistory.filter((entry) => entry.status === 'not_landed').map((entry) => entry.signature),
+    ...started.receiptTxSubmissions.filter((entry) => entry.status === 'not_landed').map((entry) => entry.signature),
+  ]);
+  return Array.from(new Set([...started.receiptTxs, ...(signature ? [signature] : [])])).filter((entry) => !rejected.has(entry));
+}
+
+function sameReceiptIds(actual: unknown, expected: number[]): boolean {
+  return Array.isArray(actual) && actual.length === expected.length &&
+    actual.every((id, index) => (typeof id === 'number' || typeof id === 'string') && Number(id) === expected[index]);
+}
+
+export class StripeReceiptClaimTargetError extends StripeReceiptClaimError {
+  constructor() {
+    super('failed-precondition', 'Receipt claim target is inconsistent.');
+  }
+}
+
+function inconsistentTarget(): never {
+  throw new StripeReceiptClaimTargetError();
+}
+
+export function receiptClaimTarget(started: StartedClaim) {
+  const direct = started.directFigureReceipt;
+  if (direct) {
+    if (direct.figureId !== started.boxId) inconsistentTarget();
+    return { flow: 'direct_figure', assetId: direct.receiptAssetId, figureIds: [direct.figureId] };
+  }
+  let assetId = started.legacyBoxAssetId;
+  for (const entry of started.orderIrlClaims) {
+    if (!record(entry) || Number(entry.boxId) !== started.boxId) continue;
+    if (Array.isArray(entry.dudeIds) && entry.dudeIds.length) {
+      try {
+        const assignment = stripeAssignedIrlClaimForBox({ irlClaims: started.orderIrlClaims }, started.boxId, {
+          itemsPerBox: entry.dudeIds.length, maxDudeId: Number.MAX_SAFE_INTEGER,
+        });
+        if (assignment) return { flow: 'openable_pack', assetId: assignment.boxAssetId, figureIds: assignment.dudeIds };
+      } catch {
+        inconsistentTarget();
+      }
+    }
+    if (typeof entry.boxAssetId !== 'string') continue;
+    const stored = entry.boxAssetId.trim();
+    if (assetId !== undefined && assetId !== stored) inconsistentTarget();
+    assetId = stored;
+  }
+  return { flow: 'legacy_pack', assetId, figureIds: [] };
+}
+
+export function requireReceiptClaimTarget(
+  { claim: started, submission, result }: ReceiptClaimWorkflowState,
+  fields: Record<string, unknown> = {},
+  order?: Record<string, unknown>,
+): string | undefined {
+  if (started.orderPath !== dropDeliveryOrderPath(started.dropId, started.deliveryId)) inconsistentTarget();
+  const { flow, assetId, figureIds } = receiptClaimTarget(started);
+  const receiptKind = flow === 'legacy_pack' ? 'box' : 'figure';
+  const target = submission?.target;
+  let receiptAssetId = assetId ?? target?.receiptAssetId;
+  const direct = started.directFigureReceipt;
+  const matchAsset = (value: unknown) => {
+    if (value == null) return;
+    if (typeof value !== 'string' || !value.trim() ||
+      (receiptAssetId !== undefined && value.trim() !== receiptAssetId)) inconsistentTarget();
+    receiptAssetId = value.trim();
+  };
+  matchAsset(fields.boxAssetId);
+  if (!direct && Array.isArray(order?.items)) {
+    for (const item of order.items) {
+      if (record(item) && item.kind === 'box' && Number(item.refId) === started.boxId) matchAsset(item.assetId);
+    }
+  }
+  if (order && direct) {
+    const claim = order.stripeReceiptClaim;
+    if (!record(claim) || claim.receiptKind !== 'figure' ||
+      claim.receiptAssetId !== direct.receiptAssetId || Number(claim.figureId) !== direct.figureId) inconsistentTarget();
+  } else if (order) {
+    const current = receiptClaimTarget({ ...started, orderIrlClaims: Array.isArray(order.irlClaims) ? order.irlClaims : [] });
+    if (current.assetId !== assetId || !sameReceiptIds(current.figureIds, figureIds)) inconsistentTarget();
+  }
+  if ((fields.receiptKind != null && fields.receiptKind !== receiptKind) ||
+    (fields.receiptAssetId != null && (typeof fields.receiptAssetId !== 'string' || fields.receiptAssetId.trim() !== direct?.receiptAssetId)) ||
+    (direct && fields.figureId != null && Number(fields.figureId) !== direct.figureId) ||
+    (!direct && fields.dudeIds != null && !sameReceiptIds(fields.dudeIds, figureIds)) ||
+    (fields.figureIds != null && !sameReceiptIds(fields.figureIds, figureIds))) inconsistentTarget();
+  if (target && (target.dropId !== started.dropId || target.flow !== flow ||
+    target.receiptAssetId !== receiptAssetId || !sameReceiptIds(target.figureIds, figureIds))) inconsistentTarget();
+  if (result && (result.dropId !== started.dropId || result.deliveryId !== started.deliveryId ||
+    result.receiptKind !== receiptKind || result.receiptsTransferred !== (figureIds.length || 1) ||
+    (result.figureIds && !sameReceiptIds(result.figureIds, figureIds)) ||
+    (result.receiptAssetIds && (flow === 'openable_pack' ? result.receiptAssetIds.length > 0 :
+      result.receiptAssetIds.length !== 1 || result.receiptAssetIds[0] !== receiptAssetId)))) inconsistentTarget();
+  return flow === 'legacy_pack' ? receiptAssetId : undefined;
+}
+
+export function completedReceiptClaimResult(snapshot: ReceiptClaimWorkflowSnapshot): StripeReceiptClaimResult | null {
+  const { phase, result, submission } = snapshot.operation;
+  if (phase !== 'complete' || !result) return null;
+  requireReceiptClaimTarget({ ...snapshot.operation, claim: snapshot.started });
+  let receiptTxs = result.receiptTxs;
+  if (receiptTxs === undefined) {
+    receiptTxs = receiptClaimSignatures(snapshot, submission?.status === 'confirmed' ? submission.signature : undefined);
+    if (submission?.status === 'not_landed') receiptTxs = receiptTxs.filter((entry) => entry !== submission.signature);
+  }
+  return { ...result, receiptTxs };
+}
 
 export function isReceiptClaimWorkflowOperationId(value: unknown): value is string {
   return typeof value === 'string' && /^src-v1-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
@@ -84,6 +194,7 @@ function validClaim(value: unknown): boolean {
     !time(value.deliveryId) || !value.deliveryId || !time(value.boxId) || !value.boxId ||
     typeof value.orderPath !== 'string' || !value.orderPath || typeof value.attemptId !== 'string' || !value.attemptId ||
     !Array.isArray(value.orderIrlClaims) || !strings(value.receiptTxs) || !Array.isArray(value.receiptTxSubmissions) ||
+    (value.legacyBoxAssetId !== undefined && (typeof value.legacyBoxAssetId !== 'string' || !value.legacyBoxAssetId.trim())) ||
     ['resumingPreviousProcessingClaim', 'hasPreviousClaimFailure', 'updatePluralOrderClaim', 'updateSingularOrderClaim']
       .some((key) => typeof value[key] !== 'boolean')) return false;
   if (value.directFigureReceipt !== undefined && (!record(value.directFigureReceipt) ||

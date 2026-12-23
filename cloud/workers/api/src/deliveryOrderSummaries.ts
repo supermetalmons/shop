@@ -1,5 +1,5 @@
 import { parseDeliveryOrderSummary } from '../../../../shared/deliveryOrderSummary.js';
-import { fulfillmentTrackingForShipment } from '../../../../shared/fulfillmentTracking.js';
+import { fulfillmentTrackingForShipment, isMismatchedShipmentTracking } from '../../../../shared/fulfillmentTracking.js';
 import { parseCanonicalPositiveInteger, parsePositiveSafeInteger } from '../../../../shared/positiveInteger.js';
 import type { DeliveryOrderSummary } from '../../../../shared/contracts.js';
 import type { CommerceDocumentRecord } from './commerceRepository.js';
@@ -52,10 +52,13 @@ export function resolveDeliveryOrderDropId(order: unknown, path: string): string
 
 export function buyerShipmentSummary(fields: Record<string, unknown>): DeliveryOrderSummary | null {
   const summary = parseDeliveryOrderSummary(fields);
-  if (summary?.fulfillmentStatus === 'Shipped' && summary.fulfillmentTrackingCode) {
-    summary.fulfillmentTrackingCode = fulfillmentTrackingForShipment(
-      summary.fulfillmentTrackingCode, parseDeliveryOrderShipStation(fields).label, summary.fulfillmentStatus,
-    );
+  if (summary?.fulfillmentTrackingCode) {
+    const { shipmentId, label } = parseDeliveryOrderShipStation(fields);
+    if (isMismatchedShipmentTracking(summary.fulfillmentTrackingCode, shipmentId, label)) {
+      delete summary.fulfillmentTrackingCode;
+    } else if (summary.fulfillmentStatus === 'Shipped') {
+      summary.fulfillmentTrackingCode = fulfillmentTrackingForShipment(summary.fulfillmentTrackingCode, label, summary.fulfillmentStatus);
+    }
   }
   return summary;
 }

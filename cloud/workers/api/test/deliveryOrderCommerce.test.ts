@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { D1CommerceRepository, commerceKeys } from '../src/commerceRepository.ts';
 import { setDeliveryOrderFulfillment } from '../src/deliveryOrderCommerce.ts';
+import { persistFulfillmentShipStationLabel } from '../src/shipstation/labelStore.ts';
+import { persistFulfillmentShipStationShipment, retireObsoleteShipStationLabel } from '../src/shipstation/shipmentStore.ts';
 import { publishBuyerOrderShippedNotification, publishBuyerOrderShippedNotificationDetailed, reconcilePendingShippedNotifications } from '../src/buyerOrderShippedOutbox.ts';
 import { createCommerceD1Harness, seedCommerceDocument } from './commerceD1Harness.ts';
 import type { NotificationEmailJobV1 } from '../../../../shared/notificationEmailJob.ts';
@@ -171,6 +173,88 @@ test('scheduled shipment recovery reuses the exact saved email after an uncertai
   assert.deepEqual(retried, reconciliationResult(1));
   assert.deepEqual(jobs[1], jobs[0]);
 });
+
+for (const frozen of [false, true]) {
+  test(`shipment recovery cancels a conflicting ${frozen ? 'saved' : 'current'} tracking link`, async context => {
+    const { harness, repository, update } = fixture(context);
+    const trackingCode = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=TRACK1';
+    await update({ trackingCode });
+    if (frozen) {
+      await assert.rejects(publishBuyerOrderShippedNotification({
+        repository, parentPath: key.path, signal: new AbortController().signal, nowMs: () => NOW_MS,
+        queue: queue(async () => { throw new Error('uncertain queue result'); }),
+      }), /uncertain queue result/);
+      const saved = await repository.notificationOutbox.get(key.path, 'shipped');
+      assert.ok(saved?.entries[0].payload?.text.includes(trackingCode));
+      await update({ trackingCode: TRACKING_URL });
+    }
+    await repository.run(NOW_MS, unit => unit.update(key, {
+      shipstation: {
+        shipmentId: 'shipment-2',
+        label: { shipmentId: 'shipment-1', labelId: 'label-1', status: 'completed', carrierCode: 'stamps_com', trackingNumber: 'TRACK1' },
+      },
+    }));
+    const result = await reconcilePendingShippedNotifications({
+      COMMERCE_DB: harness.db,
+      NOTIFICATION_EMAIL_QUEUE: queue(async () => assert.fail('conflicting link must not be sent')) as Queue,
+    }, new AbortController().signal, { nowMs: () => NOW_MS + 10 * 60_000 });
+    assert.deepEqual(result, reconciliationResult(1, { completed: 0, skipped: 1 }));
+    const record = await repository.notificationOutbox.get(key.path, 'shipped');
+    assert.equal(record?.state, 'cancelled');
+    assert.equal(record?.entries[0].payload, undefined);
+  });
+}
+
+for (const mode of ['existing shipment', 'new shipment', 'replacement label', 'manual link', 'queued email']) {
+  test(`retiring a conflicting label cancels only its saved pending email (${mode})`, async context => {
+    const { harness, repository, update } = fixture(context);
+    const trackingCode = mode === 'manual link' ? 'https://tracking.example/manual'
+      : 'https://tools.usps.com/go/TrackConfirmAction?tLabels=TRACK1';
+    await update({ trackingCode });
+    const signal = new AbortController().signal;
+    const publication = publishBuyerOrderShippedNotification({
+      repository, parentPath: key.path, signal, nowMs: () => NOW_MS,
+      queue: queue(async () => {
+        if (mode !== 'queued email') throw new Error('uncertain queue result');
+      }),
+    });
+    if (mode === 'queued email') await publication;
+    else await assert.rejects(publication, /uncertain queue result/);
+    const outbox = () => repository.notificationOutbox.get(key.path, 'shipped');
+    const saved = await outbox();
+    assert.equal(saved?.state, mode === 'queued email' ? 'queued' : 'pending');
+    if (mode !== 'queued email') assert.ok(saved.entries[0].payload?.text.includes(trackingCode));
+    await update({ trackingCode: TRACKING_URL });
+    const label = { shipmentId: 'previous', labelId: 'old', status: 'voided', carrierCode: 'stamps_com', trackingNumber: 'TRACK1' };
+    const shipmentId = 'current';
+    const claim = { claimId: 'claim', claimedBy: 'staff' };
+    await repository.run(NOW_MS, unit => unit.update(key, {
+      shipstation: { label, ...(mode === 'new shipment' ? claim : { shipmentId }) },
+    }));
+    const args = { common: { repository, nowMs: NOW_MS, signal }, dropId: DROP_ID, deliveryId: 7, wallet: 'staff', shipmentId };
+    if (mode === 'new shipment') {
+      await persistFulfillmentShipStationShipment({ ...args, claimId: claim.claimId, externalShipmentId: 'external', packageCount: 1 });
+    } else if (mode === 'replacement label') {
+      await persistFulfillmentShipStationLabel({ ...args, result: { label: { labelId: 'new', shipmentId, status: 'completed' } } });
+    } else {
+      await retireObsoleteShipStationLabel({ ...args, labelId: label.labelId });
+    }
+    assert.equal((await repository.get(key))?.data.fulfillmentTrackingCode, TRACKING_URL);
+    if (mode === 'manual link' || mode === 'queued email') {
+      assert.deepEqual(await outbox(), saved);
+    } else {
+      const cancelled = await outbox();
+      assert.equal(cancelled?.state, 'cancelled');
+      assert.equal(cancelled.entries[0].payload, undefined);
+    }
+    const jobs: NotificationEmailJobV1[] = [];
+    await reconcilePendingShippedNotifications({
+      COMMERCE_DB: harness.db,
+      NOTIFICATION_EMAIL_QUEUE: queue(async batch => { jobs.push(...batch); }) as Queue,
+    }, signal, { nowMs: () => NOW_MS + 10 * 60_000 });
+    assert.deepEqual(jobs, mode === 'manual link' ? [saved.entries[0].payload] : []);
+  });
+}
 
 test('shipment recovery pages through thirty-two candidates including ineligible orders', async (context) => {
   const ids = Array.from({ length: 36 }, (_, index) => 100 + index);

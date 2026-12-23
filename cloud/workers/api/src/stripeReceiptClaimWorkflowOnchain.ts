@@ -3,7 +3,7 @@ import { ComputeBudgetProgram, PublicKey, VersionedTransaction } from '@solana/w
 import type { StripeReceiptClaimResult } from '../../../../shared/contracts.js';
 import type { DasAsset } from '../../../../shared/dasAsset.js';
 import type { ProfileProviderFetch } from './boundedResponse.js';
-import { D1CommerceRepository, loadCommerceAuthorityControl } from './commerceRepository.js';
+import { commerceKeys, D1CommerceRepository } from './commerceRepository.js';
 import type { CommerceRepositoryContext } from './commerceTransactions.js';
 import { decodeCosigner, fetchOnchainConfig, hasConfirmedSignatureCommitment, mintReceiptsInstruction } from './deliveryReceiptOnchain.js';
 import { StripeReceiptClaimError } from './stripeReceiptClaimErrors.js';
@@ -15,10 +15,16 @@ import {
   signedTransactionSignature, transferInstruction,
 } from './stripeReceiptClaimOnchain.js';
 import { responseForClaim } from './stripeReceiptClaimResult.js';
+import { receiptClaimWorkflowSnapshot } from './stripeReceiptClaimStore.js';
 import { bubblegumReceiptAssetIds, matchingReceiptTransferCount, transactionAccountKeys } from './receiptTransferVerification.js';
-import type { ReceiptClaimWorkflowSnapshot, ReceiptClaimWorkflowSubmission } from './stripeReceiptClaimWorkflowState.js';
 import {
-  loadReceiptClaimWorkflow,
+  completedReceiptClaimResult,
+  receiptClaimSignatures,
+  receiptClaimTarget,
+  type ReceiptClaimWorkflowSnapshot,
+  type ReceiptClaimWorkflowSubmission,
+} from './stripeReceiptClaimWorkflowState.js';
+import {
   settleReceiptClaimWorkflowLegacySubmissions,
   settleReceiptClaimWorkflowSubmission,
 } from './stripeReceiptClaimWorkflowStore.js';
@@ -40,17 +46,21 @@ function context(args: ReceiptClaimWorkflowOnchainArgs): CommerceRepositoryConte
 
 async function freshSnapshot(args: ReceiptClaimWorkflowOnchainArgs): Promise<ReceiptClaimWorkflowSnapshot> {
   args.signal.throwIfAborted();
-  const snapshot = await loadReceiptClaimWorkflow(context(args), args.snapshot.operation.operationId);
-  if (!snapshot || snapshot.operation.generation !== args.snapshot.operation.generation ||
+  const { code, started } = args.snapshot;
+  const [claim, order] = await context(args).repository.getMany([
+    commerceKeys.claimCode(code), commerceKeys.deliveryOrder(started.dropId, String(started.deliveryId)),
+  ]);
+  args.signal.throwIfAborted();
+  const snapshot = claim && receiptClaimWorkflowSnapshot(claim, order?.data);
+  if (!snapshot || snapshot.operation.operationId !== args.snapshot.operation.operationId ||
+    snapshot.started.orderPath !== args.snapshot.started.orderPath || snapshot.operation.generation !== args.snapshot.operation.generation ||
     snapshot.operation.recipient !== args.snapshot.operation.recipient) {
     throw new StripeReceiptClaimError('aborted', 'Receipt claim execution changed.');
   }
   if (snapshot.operation.phase !== 'pending' && snapshot.operation.phase !== 'complete') {
     throw new StripeReceiptClaimError('aborted', 'Receipt claim execution is no longer active.');
   }
-  if (snapshot.operation.phase === 'pending' && (await loadCommerceAuthorityControl(args.env.COMMERCE_DB)).state === 'paused') {
-    throw new StripeReceiptClaimError('unavailable', 'Receipt claiming is paused for maintenance.');
-  }
+  if (!order && snapshot.operation.phase === 'pending') throw new StripeReceiptClaimError('not-found', 'Receipt claim order not found.');
   if (snapshot.operation.phase === 'pending' && snapshot.operation.deadlineAtMs <= Date.now()) {
     throw new StripeReceiptClaimError('deadline-exceeded', 'Receipt claim confirmation needs another retry.');
   }
@@ -84,21 +94,17 @@ function resources(args: ReceiptClaimWorkflowOnchainArgs, snapshot: ReceiptClaim
 }
 
 function completion(snapshot: ReceiptClaimWorkflowSnapshot, target?: ReceiptClaimWorkflowSubmission['target'], signature?: string): StripeReceiptClaimResult {
-  const { started, operation } = snapshot;
+  const { started } = snapshot;
   const runtime = runtimeForDrop(started.dropId);
   const flow = target?.flow ?? claimFlowFor(started.directFigureReceipt, runtime.itemsPerBox);
   const figureIds = target?.figureIds ?? (started.directFigureReceipt ? [started.directFigureReceipt.figureId]
     : flow === 'openable_pack' ? requireOpenableAssignment(started.orderIrlClaims, runtime, started.boxId).dudeIds : []);
-  const rejected = new Set([
-    ...operation.submissionHistory.filter((entry) => entry.status === 'not_landed').map((entry) => entry.signature),
-    ...started.receiptTxSubmissions.filter((entry) => entry.status === 'not_landed').map((entry) => entry.signature),
-  ]);
   return responseForClaim({
     dropId: started.dropId,
     deliveryId: started.deliveryId,
     receiptKind: flow === 'legacy_pack' ? 'box' : 'figure',
     receiptsTransferred: figureIds.length || 1,
-    receiptTxs: Array.from(new Set([...started.receiptTxs, ...(signature ? [signature] : [])])).filter((entry) => !rejected.has(entry)),
+    receiptTxs: receiptClaimSignatures(snapshot, signature),
     ...(figureIds.length ? { figureIds } : {}),
     ...(flow === 'direct_figure' ? { receiptAssetIds: [target?.receiptAssetId ?? started.directFigureReceipt!.receiptAssetId] } : {}),
   });
@@ -114,7 +120,7 @@ async function ownedReceipt(
     return findFigureReceiptById(data.provider, owner, data.runtime,
       started.directFigureReceipt.figureId, started.directFigureReceipt.receiptAssetId);
   }
-  const assetId = operation.submission?.target.receiptAssetId ?? data.assignment?.boxAssetId;
+  const assetId = operation.submission?.target.receiptAssetId ?? receiptClaimTarget(started).assetId;
   return assetId
     ? findPackReceiptById(data.provider, owner, data.runtime, started.boxId, assetId)
     : findPackReceipt(data.provider, owner, data.runtime, started.boxId);
@@ -148,9 +154,10 @@ async function verifiesLegacyDelivery(data: ReturnType<typeof resources>, snapsh
     collection: onchain.coreCollection, merkleTree: data.runtime.receiptsMerkleTree,
   }) !== 1) return false;
   const assetIds = bubblegumReceiptAssetIds(transaction);
-  if (assetIds.length !== 1) return false;
+  const expectedAssetId = snapshot.operation.submission?.target.receiptAssetId ?? receiptClaimTarget(snapshot.started).assetId;
+  if (assetIds.length !== 1 || (expectedAssetId && assetIds[0] !== expectedAssetId)) return false;
   const asset = await fetchAsset(data.provider, data.runtime, assetIds[0]);
-  return proofMatches(data.provider, data.runtime, asset, { kind: 'box', id: snapshot.started.boxId });
+  return asset.id === assetIds[0] && proofMatches(data.provider, data.runtime, asset, { kind: 'box', id: snapshot.started.boxId });
 }
 
 async function inspectLegacyDelivery(data: ReturnType<typeof resources>, snapshot: ReceiptClaimWorkflowSnapshot, signatures: string[]) {
@@ -167,7 +174,8 @@ async function inspectLegacyDelivery(data: ReturnType<typeof resources>, snapsho
 
 export async function reconcileReceiptClaimWorkflowOnchain(args: ReceiptClaimWorkflowOnchainArgs): Promise<ReceiptClaimWorkflowReconciliation> {
   let snapshot = await freshSnapshot(args);
-  if (snapshot.operation.phase === 'complete' && snapshot.operation.result) return { status: 'complete', result: snapshot.operation.result };
+  const completed = completedReceiptClaimResult(snapshot);
+  if (completed) return { status: 'complete', result: completed };
   const data = resources(args, snapshot);
   const submission = snapshot.operation.submission;
   const historical = new Set(snapshot.operation.submissionHistory.map((entry) => entry.signature));
@@ -217,7 +225,8 @@ export async function reconcileReceiptClaimWorkflowOnchain(args: ReceiptClaimWor
     });
     if (inspected.terminalSubmissions.length) {
       snapshot = await settleReceiptClaimWorkflowLegacySubmissions(context(args), snapshot, inspected.terminalSubmissions);
-      if (snapshot.operation.phase === 'complete' && snapshot.operation.result) return { status: 'complete', result: snapshot.operation.result };
+      const settled = completedReceiptClaimResult(snapshot);
+      if (settled) return { status: 'complete', result: settled };
     }
     if (inspected.evidence === 'verified' || await recipientHasReceipts(data, snapshot)) {
       return { status: 'complete', result: completion(snapshot, undefined, inspected.signature ?? undefined) };

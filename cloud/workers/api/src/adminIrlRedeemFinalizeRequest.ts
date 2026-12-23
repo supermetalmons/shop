@@ -1,3 +1,4 @@
+import { commerceRoutes } from '../../../../shared/api/commerce.js';
 import { PublicKey } from '@solana/web3.js';
 import { z } from 'zod';
 import { ADMIN_IRL_REDEEM_WALLET_ADDRESSES, walletHasAdminIrlRedeemAccess } from '../../../../shared/fulfillmentAccess.js';
@@ -14,7 +15,7 @@ import { requireCommerceKey } from './commerceTransactions.js';
 import { dropAdminIrlRedeemRequestPath } from './dropPaths.js';
 import { isStaffRequestIdentity, type RequestIdentity } from './requestIdentity.js';
 
-export const ADMIN_IRL_REDEEM_FINALIZE_PATH = '/admin/irl-redeem/finalize';
+export const ADMIN_IRL_REDEEM_FINALIZE_PATH = commerceRoutes.adminFinalize.path;
 
 const REQUEST_MAX_BYTES = 4096;
 

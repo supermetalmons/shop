@@ -793,28 +793,26 @@ test('an existing ShipStation label is adopted without invoking the purchase req
 });
 
 test('tracking follows active labels and is removed when its source label becomes inactive', () => {
-  const currentLabel = { labelId: 'se-old', status: 'completed' as const, trackingNumber: 'OLD123' };
+  const currentLabel = { labelId: 'se-old', shipmentId: 'se-shipment', status: 'completed' as const, trackingNumber: 'OLD123' };
   assert.equal(
     shipStationTrackingCodeUpdate('OLD123', currentLabel, {
+      ...currentLabel,
       labelId: 'se-new',
-      status: 'completed',
       trackingNumber: 'NEW456',
     }),
     'NEW456',
   );
   assert.equal(
     shipStationTrackingCodeUpdate('OLD123', currentLabel, {
-      labelId: 'se-old',
+      ...currentLabel,
       status: 'voided',
-      trackingNumber: 'OLD123',
     }),
     null,
   );
   assert.equal(
     shipStationTrackingCodeUpdate('MANUAL', currentLabel, {
-      labelId: 'se-old',
+      ...currentLabel,
       status: 'voided',
-      trackingNumber: 'OLD123',
     }),
     undefined,
   );

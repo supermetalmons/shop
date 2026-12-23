@@ -4,6 +4,7 @@ import { DeliveryReceiptError, summarizeDeliveryReceiptError as summarizeError }
 import { dropDeliveryOrderPath } from './dropPaths.js';
 import type {
   RecoverDeliveryOrdersItemResult,
+  RecoverDeliveryOrdersRequest,
   RecoverDeliveryOrdersResult,
 } from '../../../../shared/contracts.js';
 import { resolveRequestWallet, type RequestIdentity } from './requestIdentity.js';
@@ -45,7 +46,7 @@ function isDeliveryRecoveryCancellation(error: unknown, signal: AbortSignal): bo
   return isSignalCancellationError(signal, error);
 }
 
-export function validateRecoveryRequestMode(body: RecoverRequest): void {
+export function validateRecoveryRequestMode(body: RecoverRequest): asserts body is RecoverDeliveryOrdersRequest {
   if (body.deliveryId !== undefined) {
     if (body.dropId === undefined || body.cursor !== undefined) {
       throw new DeliveryReceiptError('invalid-argument', 'Targeted delivery recovery requires dropId and does not accept a cursor.');

@@ -77,6 +77,18 @@ function Harness({ suspended = false, api: client, initialOrder }: {
   );
 }
 
+for (const flag of ['shipstationPurchaseUnknown', 'shipstationUnlinkedLabelError'] as const) {
+  test(`${flag} blocks purchases and status requests without a shipment`, () => {
+    const view = render(createElement(Harness, {
+      initialOrder: { ...order(), shipstationShipmentId: undefined, [flag]: true },
+      api: api(),
+    }));
+    fireEvent.click(view.getByRole('button', { name: 'Print order label' }));
+    assert.match(view.getByRole('status').textContent!, /no linked shipment/);
+    assert.equal(view.queryByRole('button', { name: /add to shipstation|rates|purchase|download|void/i }), null);
+  });
+}
+
 test('an errored label shows shipment details and requires checking status before fresh rates', async t => {
   const label = { labelId: 'se-123', shipmentId: 'se-42', trackingNumber: 'TRACK-42', status: 'error' } as const;
   const getLabel = t.mock.fn<Api['getFulfillmentShipStationLabel']>(async () => ({

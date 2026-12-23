@@ -1,9 +1,10 @@
+import type { AdminIrlRedeemFinalizeRequest } from '../../../../shared/api/commerce.js';
 import { PublicKey } from '@solana/web3.js';
 import {
   getAdminIrlRedeemTargetEligibility,
   type AdminIrlRedeemTargetKind,
 } from '../../../../shared/adminIrlEligibility.js';
-import { isAdminIrlRedeemFinalizeOperationId } from '../../../../shared/contracts.js';
+import { isAdminIrlRedeemFinalizeOperationId, type AdminIrlRedeemFinalizeResult } from '../../../../shared/contracts.js';
 import {
   normalizeStripeReceiptClaimCode,
   requireStripeReceiptClaimCode,
@@ -30,7 +31,7 @@ export const MAX_DELIVERY_ALLOCATION_ATTEMPTS = 16;
 export const WORKFLOW_DRAFT_FIELD = 'workflowPublicationDraftV1';
 
 type Runtime = ReturnType<typeof buildAdminIrlRedeemRuntime>;
-export type FinalizeRequest = { requestId: string; dropId: string; transferSignature: string };
+export type FinalizeRequest = AdminIrlRedeemFinalizeRequest;
 export type RequestItem = {
   assetId: string;
   kind: 'box' | 'card_receipt';
@@ -127,16 +128,7 @@ export type InternalDelivery = {
   deliveryTx: string | null;
 };
 
-export type AdminIrlRedeemFinalizeResponse = {
-  processed: true;
-  dropId: string;
-  requestId: string;
-  deliveryId?: number;
-  receiptTxs: string[];
-  claimCodes: string[];
-  boxes: Array<{ boxId: number; receiptAssetId?: string; claimCode?: string; dudeIds?: number[] }>;
-  cards: Array<{ figureId: number; receiptAssetId: string; claimCode?: string }>;
-};
+export type AdminIrlRedeemFinalizeResponse = AdminIrlRedeemFinalizeResult;
 
 export function normalizeReceiptTxs(value: unknown): string[] {
   return Array.isArray(value)

@@ -1,3 +1,4 @@
+import { commerceRoutes } from '../shared/api/commerce.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
@@ -53,10 +54,10 @@ import {
   saveProfileAddressRequest,
 } from '../src/api/profile.ts';
 import {
-  profileApiTimeoutMs,
   ProfileApiError,
   requestProfileApi,
   type AuthenticatedApiCall,
+  type ProfileApiClientDependencies,
 } from '../src/api/transport.ts';
 
 const OWNER = 'kPG2L5zuxqNkvWvJNptbkqnPhk4nGjnGp7jwDFZPQgx';
@@ -261,7 +262,7 @@ test('domain clients select authenticated routes through injected transport', as
     replaySafe?: boolean;
   }> = [];
   const stop = new Error('stop after request capture');
-  const call: AuthenticatedApiCall = async (pathname, data, _credential, options) => {
+  const call: AuthenticatedApiCall = async ({ path: pathname }, data, _credential, options) => {
     calls.push({ pathname, data, headers: options?.headers, replaySafe: options?.replaySafe });
     throw stop;
   };
@@ -441,7 +442,7 @@ test('domain client factories apply successful response contracts', async () => 
     nextCursor: null,
   };
   const profile = createProfileApiClient({
-    callProfileApi: async (pathname, data) => {
+    callProfileApi: async ({ path: pathname }, data) => {
       assert.equal(pathname, '/profile/state');
       assert.deepEqual(data, { shipmentsPage: { limit: 50 } });
       return profileState;
@@ -456,7 +457,7 @@ test('domain client factories apply successful response contracts', async () => 
     livemode: false,
   };
   let checkoutCredential = '';
-  const commerce = createCommerceApiClient(async (pathname, data, credentialCapture, options) => {
+  const commerce = createCommerceApiClient(async ({ path: pathname }, data, credentialCapture, options) => {
     assert.equal(pathname, '/checkout/session');
     assert.deepEqual(data, {
       dropId: 'card_nft_2',
@@ -482,7 +483,7 @@ test('domain client factories apply successful response contracts', async () => 
     fulfillmentStatus: 'Shipped' as const,
     fulfillmentTrackingCode: 'tracking-17',
   };
-  const fulfillment = createFulfillmentApiClient(async (pathname, data, _credential, options) => {
+  const fulfillment = createFulfillmentApiClient(async ({ path: pathname }, data, _credential, options) => {
     assert.equal(pathname, '/fulfillment/order-status');
     assert.deepEqual(options?.headers, { 'X-Mons-Expected-Status': 'Shipped' });
     assert.deepEqual(data, {
@@ -600,7 +601,7 @@ test('profile API client uses cookie credentials without exposing an anonymous b
 test('profile API client caps timeout overrides and returns a stable deadline error', async () => {
   let fetchCalled = false;
   await assert.rejects(
-    requestProfileApi('/fulfillment/shipstation-rates', {}, {
+    requestProfileApi('/fulfillment/shipstation-rates', { deliveryId: 7, dropId: 'card_nft_2' }, {
       fetch: async () => {
         fetchCalled = true;
         return Response.json({});
@@ -868,7 +869,7 @@ test('saved address retries reuse the exact client-generated id and payload', as
   const calls: unknown[] = [];
   const response = await saveProfileAddressRequest(
     request,
-    async (pathname, payload) => {
+    async ({ path: pathname }, payload) => {
       assert.equal(pathname, '/profile/addresses');
       calls.push(structuredClone(payload));
       if (calls.length === 1) {
@@ -879,6 +880,20 @@ test('saved address retries reuse the exact client-generated id and payload', as
   );
   assert.deepEqual(response, request);
   assert.deepEqual(calls, [request, request]);
+});
+
+test('a saved address must match its client ID and ciphertext before delivery preparation', async () => {
+  const address = { id: 'AbCdEfGhIjKlMnOpQrSt', encrypted: 'ciphertext', country: 'United States', hint: '100…01' };
+  const saved = { ...address, countryCode: 'US' };
+  const client = (response: typeof saved) => createProfileApiClient({
+    createProfileAddressId: () => address.id,
+    callProfileApi: async () => response,
+  }).saveEncryptedAddress(address.encrypted, address.country, address.hint);
+  assert.deepEqual(await client(saved), saved);
+  await assert.rejects(client({ ...saved, id: 'Z'.repeat(20) }), /Invalid saved address response/);
+  await assert.rejects(client({ ...saved, encrypted: 'other-address' }), /Invalid saved address response/);
+  const { id: _id, ...withoutId } = address;
+  assert.deepEqual(await saveProfileAddressRequest(withoutId, async () => saved), saved);
 });
 
 test('Stripe checkout uses the authenticated Cloudflare route with an exact response contract', async () => {
@@ -913,7 +928,7 @@ test('Stripe checkout uses the authenticated Cloudflare route with an exact resp
   assert.deepEqual(parseStripeCheckoutSessionResponse(payload), payload);
   assert.equal(parseStripeCheckoutSessionResponse({ ...payload as object, extra: true }), null);
   assert.equal(parseStripeCheckoutSessionResponse({ ...payload as object, livemode: 'false' }), null);
-  assert.equal(profileApiTimeoutMs('/checkout/session'), 35_000);
+  assert.equal(commerceRoutes.checkout.timeoutMs, 35_000);
 
 });
 
@@ -948,7 +963,7 @@ test('IRL claim preparation uses the authenticated Cloudflare route with an exac
   assert.equal(parseIrlClaimPrepareResponse({ ...response, certificates: [1, 2] }), null);
   assert.equal(parseIrlClaimPrepareResponse({ ...response, certificateId: 'invalid' }), null);
   assert.equal(parseIrlClaimPrepareResponse({ ...response, dropId: 'unknown_drop' }), null);
-  assert.equal(profileApiTimeoutMs('/claims/irl/prepare'), 65_000);
+  assert.equal(commerceRoutes.claimPrepare.timeoutMs, 65_000);
 
 });
 
@@ -984,7 +999,7 @@ test('Stripe receipt claiming uses the authenticated Cloudflare route with an ex
   assert.equal(parseStripeReceiptClaimResponse({ ...response, extra: true }), null);
   assert.equal(parseStripeReceiptClaimResponse({ ...response, deliveryId: 0 }), null);
   assert.equal(parseStripeReceiptClaimResponse({ ...response, receiptTxs: ['invalid'] }), null);
-  assert.equal(profileApiTimeoutMs('/receipts/stripe/claim/start'), 20_000);
+  assert.equal(commerceRoutes.stripeClaim.timeoutMs, 20_000);
 
 });
 
@@ -1017,7 +1032,7 @@ test('Admin IRL preparation uses the authenticated Cloudflare route with an exac
   assert.equal(parseAdminIrlRedeemPrepareResponse({ ...response, requestId: 'invalid' }), null);
   assert.equal(parseAdminIrlRedeemPrepareResponse({ ...response, itemCount: 0 }), null);
   assert.equal(parseAdminIrlRedeemPrepareResponse({ ...response, targetKind: 'card_receipt', itemCount: 2 }), null);
-  assert.equal(profileApiTimeoutMs('/admin/irl-redeem/prepare'), 65_000);
+  assert.equal(commerceRoutes.adminPrepare.timeoutMs, 65_000);
 
 });
 
@@ -1050,14 +1065,14 @@ test('Admin IRL finalization uses the authenticated Cloudflare route with an exa
   assert.equal(parseAdminIrlRedeemFinalizeResult({ ...response, extra: true }), null);
   assert.equal(parseAdminIrlRedeemFinalizeResult({ ...response, processed: false }), null);
   assert.equal(parseAdminIrlRedeemFinalizeResult({ ...response, claimCodes: ['invalid'] }), null);
-  assert.equal(profileApiTimeoutMs('/admin/irl-redeem/finalize'), ADMIN_IRL_REDEEM_FINALIZE_HTTP_TIMEOUT_MS);
-  assert.equal(profileApiTimeoutMs(ADMIN_IRL_REDEEM_FINALIZE_STATUS_PATH), ADMIN_IRL_REDEEM_FINALIZE_HTTP_TIMEOUT_MS);
+  assert.equal(commerceRoutes.adminFinalize.timeoutMs, ADMIN_IRL_REDEEM_FINALIZE_HTTP_TIMEOUT_MS);
+  assert.equal(commerceRoutes.adminFinalizeStatus.timeoutMs, ADMIN_IRL_REDEEM_FINALIZE_HTTP_TIMEOUT_MS);
 
 });
 
 test('Admin IRL finalization accepts legacy success without polling', async () => {
   const calls: Array<{ pathname: string; timeoutMs: number | undefined }> = [];
-  const commerce = createCommerceApiClient(async (pathname, _data, _credential, options) => {
+  const commerce = createCommerceApiClient(async ({ path: pathname }, _data, _credential, options) => {
     options?.onCredential?.(OWNER);
     options?.onResponseStatus?.(200);
     calls.push({ pathname, timeoutMs: options?.timeoutMs });
@@ -1080,7 +1095,7 @@ test('Admin IRL finalization requires HTTP 200 for success and 202 for pending',
     { status: 202, payload: ADMIN_IRL_REDEEM_FINALIZE_RESPONSE },
   ]) {
     let requests = 0;
-    const call: AuthenticatedApiCall = (pathname, data, credentialCapture, options) => requestProfileApi(
+    const call: AuthenticatedApiCall = ({ path: pathname }, data, credentialCapture, options) => requestProfileApi(
       pathname,
       data,
       {
@@ -1113,7 +1128,7 @@ test('Admin IRL finalization polls exact pending responses with one stable opera
     { status: 202, value: adminIrlRedeemPending() },
     { status: 200, value: ADMIN_IRL_REDEEM_FINALIZE_RESPONSE },
   ];
-  const commerce = createCommerceApiClient(async (pathname, data, _credential, options) => {
+  const commerce = createCommerceApiClient(async ({ path: pathname }, data, _credential, options) => {
     options?.onCredential?.(OWNER);
     calls.push({ pathname, data, timeoutMs: options?.timeoutMs });
     const response = responses.shift() || assert.fail('Unexpected Admin IRL finalization request');
@@ -1209,7 +1224,7 @@ test('Admin IRL finalization retries raw transport failures', async () => {
   const sleeps: number[] = [];
   const paths: string[] = [];
   let call = 0;
-  const commerce = createCommerceApiClient(async (pathname, _data, _credential, options) => {
+  const commerce = createCommerceApiClient(async ({ path: pathname }, _data, _credential, options) => {
     options?.onCredential?.(OWNER);
     paths.push(pathname);
     call += 1;
@@ -1257,7 +1272,7 @@ test('Admin IRL finalization retries plain staff-auth outages on start and statu
   const sleeps: number[] = [];
   const paths: string[] = [];
   let call = 0;
-  const commerce = createCommerceApiClient(async (pathname, _data, _credential, options) => {
+  const commerce = createCommerceApiClient(async ({ path: pathname }, _data, _credential, options) => {
     paths.push(pathname);
     call += 1;
     if (call === 1 || call === 3) {
@@ -1300,7 +1315,7 @@ test('Admin IRL finalization retries plain staff-auth outages on start and statu
 test('Admin IRL finalization does not retry malformed or mismatched 4xx start failures', async () => {
   for (const status of [401, 403, 409]) {
     let requests = 0;
-    const call: AuthenticatedApiCall = (pathname, data, credentialCapture, options) => requestProfileApi(
+    const call: AuthenticatedApiCall = ({ path: pathname }, data, credentialCapture, options) => requestProfileApi(
       pathname,
       data,
       {
@@ -1350,7 +1365,7 @@ test('Admin IRL finalization does not retry malformed or mismatched 4xx start fa
 
 test('Admin IRL finalization does not retry a stalled 4xx response body', async () => {
   let requests = 0;
-  const call: AuthenticatedApiCall = (pathname, data, credentialCapture, options) => requestProfileApi(
+  const call: AuthenticatedApiCall = ({ path: pathname }, data, credentialCapture, options) => requestProfileApi(
     pathname,
     data,
     {
@@ -1410,7 +1425,7 @@ test('Admin IRL finalization replays malformed 2xx, 5xx, and 499 responses on st
       const paths: string[] = [];
       let requests = 0;
       let now = 0;
-      const call: AuthenticatedApiCall = (pathname, data, credentialCapture, options) => requestProfileApi(
+      const call: AuthenticatedApiCall = ({ path: pathname }, data, credentialCapture, options) => requestProfileApi(
         pathname,
         data,
         {
@@ -1472,7 +1487,7 @@ test('Admin IRL finalization replays commerce maintenance with a bounded Retry-A
     const paths: string[] = [];
     const sleeps: number[] = [];
     let now = 0;
-    const call: AuthenticatedApiCall = (pathname, data, credentialCapture, options) => requestProfileApi(
+    const call: AuthenticatedApiCall = ({ path: pathname }, data, credentialCapture, options) => requestProfileApi(
       pathname,
       data,
       {
@@ -1526,7 +1541,7 @@ test('Admin IRL finalization honors Retry-After on malformed or stalled replay-s
     ];
     const sleeps: number[] = [];
     let now = 0;
-    const call: AuthenticatedApiCall = (pathname, data, credentialCapture, options) => requestProfileApi(
+    const call: AuthenticatedApiCall = ({ path: pathname }, data, credentialCapture, options) => requestProfileApi(
       pathname,
       data,
       {
@@ -1565,7 +1580,7 @@ test('Admin IRL finalization routes typed recovery through start', async () => {
       recovery: ADMIN_IRL_REDEEM_FINALIZE_RECOVERY,
       status: 500,
     });
-    const commerce = createCommerceApiClient(async (pathname, data, _credential, options) => {
+    const commerce = createCommerceApiClient(async ({ path: pathname }, data, _credential, options) => {
       call += 1;
       calls.push({ pathname, data: structuredClone(data), replaySafe: options?.replaySafe });
       options?.onCredential?.(OWNER);
@@ -1718,7 +1733,7 @@ test('box reveal uses the authenticated Cloudflare route with an exact response 
   assert.equal(parseRevealDudesResponse({ ...response, dudeIds: [1, 2] }, 'clear_cards_devnet_v2'), null);
   assert.equal(parseRevealDudesResponse({ ...response, dudeIds: [1, 1, 3] }, 'card_nft_2'), null);
   assert.equal(parseRevealDudesResponse(response, 'unknown_drop'), null);
-  assert.equal(profileApiTimeoutMs('/boxes/reveal'), 65_000);
+  assert.equal(commerceRoutes.reveal.timeoutMs, 65_000);
 
 });
 
@@ -1815,8 +1830,22 @@ test('receipt transfer preparation uses the authenticated Cloudflare route with 
   assert.equal(parseReceiptTransferPrepareResponse({ ...response, encodedTx: '' }), null);
   assert.equal(parseReceiptTransferPrepareResponse({ ...response, certificateId: 'invalid' }), null);
   assert.equal(parseReceiptTransferPrepareResponse({ ...response, dropId: 'unknown_drop' }), null);
-  assert.equal(profileApiTimeoutMs('/receipts/transfer/prepare'), 65_000);
+  assert.equal(commerceRoutes.transferPrepare.timeoutMs, 65_000);
 
+});
+
+test('receipt transfer preparation must match the requested receipt and normalized drop', async () => {
+  const request = {
+    owner: OWNER, destination: DESTINATION, dropId: ' CARD_NFT_2 ', receiptAssetId: ` ${RECENT_BLOCKHASH} `,
+  };
+  const prepared = { encodedTx: 'AQ==', dropId: 'card_nft_2', certificateId: RECENT_BLOCKHASH };
+  const client = (response: typeof prepared) => createCommerceApiClient(async () => response);
+  assert.deepEqual(await client(prepared).prepareReceiptTransferTx(request), prepared);
+  for (const mismatch of [{ certificateId: OWNER }, { dropId: 'clear_cards_devnet_v2' }]) {
+    const response = { ...prepared, ...mismatch };
+    assert.ok(parseReceiptTransferPrepareResponse(response));
+    await assert.rejects(client(response).prepareReceiptTransferTx(request), /Invalid receipt transfer transaction response/);
+  }
 });
 
 test('delivery preparation uses the authenticated Cloudflare route with an exact response contract', async () => {
@@ -1850,7 +1879,7 @@ test('delivery preparation uses the authenticated Cloudflare route with an exact
   assert.equal(parseDeliveryPrepareResponse({ ...response, encodedTx: '' }), null);
   assert.equal(parseDeliveryPrepareResponse({ ...response, deliveryLamports: -1 }), null);
   assert.equal(parseDeliveryPrepareResponse({ ...response, deliveryId: 0 }), null);
-  assert.equal(profileApiTimeoutMs('/delivery/prepare'), 65_000);
+  assert.equal(commerceRoutes.deliveryPrepare.timeoutMs, 65_000);
 
 });
 
@@ -1924,31 +1953,31 @@ test('receipt issuance and recovery use authenticated Cloudflare routes with exa
     ...recoveryResponse,
     results: [{ ...recoveryResponse.results[0], deliveryId: 0x1_0000_0000 }],
   }), null);
-  assert.equal(profileApiTimeoutMs('/delivery/receipts/issue'), 65_000);
-  assert.equal(profileApiTimeoutMs('/delivery/receipts/recover'), 65_000);
+  assert.equal(commerceRoutes.issue.timeoutMs, 65_000);
+  assert.equal(commerceRoutes.recover.timeoutMs, 65_000);
 
 });
 
 test('wallet lifecycle clients use the authenticated Cloudflare routes', async () => {
-  for (const [pathname, body] of [
-    ['/auth/solana', { wallet: OWNER, message: 'signed-message', signature: Array(64).fill(1) }],
-    ['/profile/reconcile', { mergeStripeDeliveryOrders: true }],
-  ] as const) {
-    const payload = await requestProfileApi(pathname, body, {
+  function dependencies(pathname: string, body: unknown, response: unknown): ProfileApiClientDependencies {
+    return {
       fetch: async (input, init) => {
         assert.equal(String(input), `https://api.mons.shop${pathname}`);
         assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer token');
         assert.deepEqual(JSON.parse(String(init?.body)), body);
-        return Response.json(pathname === '/auth/solana'
-          ? { wallet: OWNER }
-          : { mergedStripeDeliveryOrders: 1 });
+        return Response.json(response);
       },
       getCredential: async () => ({ authSubject: OWNER, token: 'token' }),
       origin: () => 'https://api.mons.shop',
       timeoutMs: 1000,
-    });
-    assert.ok(payload);
+    };
   }
+  const login = { wallet: OWNER, message: 'signed-message', signature: Array(64).fill(1) };
+  const reconcile = { mergeStripeDeliveryOrders: true };
+  const auth = dependencies('/auth/solana', login, { wallet: OWNER });
+  const profile = dependencies('/profile/reconcile', reconcile, { mergedStripeDeliveryOrders: 1 });
+  assert.deepEqual(await requestProfileApi('/auth/solana', login, auth), { wallet: OWNER });
+  assert.deepEqual(await requestProfileApi('/profile/reconcile', reconcile, profile), { mergedStripeDeliveryOrders: 1 });
 });
 
 test('API write response validators accept only exact public contracts', () => {

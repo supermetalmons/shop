@@ -13,7 +13,7 @@ import {
   DMX_REDEMPTION_DELIVERY_ORDER_SOURCE,
   STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE,
 } from './fulfillmentSources.ts';
-import { fulfillmentTrackingForShipment, normalizeOptionalFulfillmentTrackingCode } from './fulfillmentTracking.ts';
+import { fulfillmentTrackingForShipment, isShipStationPurchaseUnresolved, normalizeOptionalFulfillmentTrackingCode } from './fulfillmentTracking.ts';
 import { storedFulfillmentShipStationLabel } from './shipstationLabels.ts';
 import { parseShipStationPackage } from './shipstationPackage.ts';
 import { normalizeStripeCheckoutIdentity } from './checkoutIdentity.ts';
@@ -241,7 +241,7 @@ export function fulfillmentOrderFromRecord(
     ...(shipstationPackage ? { shipstationPackage } : {}),
     ...(shipstationPackageCount !== undefined ? { shipstationPackageCount } : {}),
     ...(shipstationLabel ? { shipstationLabel } : {}),
-    ...(shipstation.labelPurchase && ['unknown', 'purchasing'].includes(String(record(shipstation.labelPurchase)?.status))
+    ...(isShipStationPurchaseUnresolved(record(shipstation.labelPurchase)?.status)
       ? { shipstationPurchaseUnknown: true }
       : {}),
     address,

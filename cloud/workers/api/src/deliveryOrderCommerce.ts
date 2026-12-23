@@ -1,13 +1,12 @@
 import { shippedNotificationState } from '../../../../shared/notificationOutbox.js';
 import { NOTIFICATION_PUBLICATION_RETRY_WINDOW_MS } from './notificationOutboxPublication.js';
 import type { FulfillmentStatus } from '../../../../shared/fulfillmentStatus.js';
+import type { DeliveryOrderFulfillmentResponse } from '../../../../shared/api/fulfillment.js';
 import {
-  fulfillmentTrackingForShipment, sanitizeFulfillmentTrackingCode, shipStationTrackingHref,
+  fulfillmentTrackingForShipment, isShipStationLabelTrackingCode, sanitizeFulfillmentTrackingCode, shipStationTrackingHref,
 } from '../../../../shared/fulfillmentTracking.js';
 import { parseDeliveryOrderShipStation } from './deliveryOrderReadModel.js';
 import {
-  BUYER_ORDER_SHIPPED_EMAIL_PENDING,
-  BUYER_ORDER_SHIPPED_EMAIL_QUEUED,
   decideBuyerOrderShippedNotification,
   isBuyerOrderShippedNotificationEligible,
   type BuyerOrderShippedDecision,
@@ -28,15 +27,6 @@ import {
   type DeliveryOrderFulfillmentDocument,
 } from './deliveryOrderStore.js';
 import type { DeliveryOrderFulfillmentUpdates } from './deliveryOrderUpdates.js';
-
-type ShippedEmailState = typeof BUYER_ORDER_SHIPPED_EMAIL_PENDING | typeof BUYER_ORDER_SHIPPED_EMAIL_QUEUED;
-
-export type DeliveryOrderFulfillmentResponse = {
-  buyerOrderShippedEmailState?: ShippedEmailState;
-  deliveryId: number;
-  fulfillmentStatus: FulfillmentStatus | '';
-  fulfillmentTrackingCode?: string;
-};
 
 type DeliveryOrderFulfillmentMutation = {
   decision: BuyerOrderShippedDecision;
@@ -91,16 +81,26 @@ export function setDeliveryOrderFulfillment(args: {
       existingOutbox.entries[0]?.state === 'pending' &&
       existingOutbox.entries[0].idempotencyKey === `${args.dropId}:${args.deliveryId}:order_shipped`;
     const nextStatus = args.status || '';
+    const { shipmentId, label } = parseDeliveryOrderShipStation(document.data);
+    const unlinked = label && label.shipmentId !== shipmentId;
     let nextTrackingCode = document.fulfillment.fulfillmentTrackingCode;
-    if (nextStatus === 'Shipped') {
-      const label = parseDeliveryOrderShipStation(document.data).label;
+    const preserveLegacyTracking = !shipmentId && label && nextTrackingCode &&
+      args.trackingCode === undefined && !args.useCarrierTracking;
+    if (preserveLegacyTracking) {
+      nextTrackingCode = fulfillmentTrackingForShipment(nextTrackingCode, label, document.fulfillment.fulfillmentStatus);
+    } else if (nextStatus === 'Shipped') {
+      if (args.trackingCode !== undefined) nextTrackingCode = sanitizeFulfillmentTrackingCode(args.trackingCode);
+      if (unlinked && (args.useCarrierTracking || isShipStationLabelTrackingCode(nextTrackingCode, label))) {
+        throw new ProfileReadError('failed-precondition', 409, 'Check the label in ShipStation. It does not match the order shipment.');
+      }
       if (args.useCarrierTracking) {
         nextTrackingCode = shipStationTrackingHref(label);
         if (!nextTrackingCode) throw new ProfileReadError('aborted', 409, 'Carrier tracking is unavailable. Refresh the order.');
-      } else {
-        const code = args.trackingCode === undefined ? nextTrackingCode : sanitizeFulfillmentTrackingCode(args.trackingCode);
-        nextTrackingCode = fulfillmentTrackingForShipment(code, label, document.fulfillment.fulfillmentStatus);
+      } else if (!unlinked) {
+        nextTrackingCode = fulfillmentTrackingForShipment(nextTrackingCode, label, document.fulfillment.fulfillmentStatus);
       }
+    } else if (unlinked && isShipStationLabelTrackingCode(nextTrackingCode, label)) {
+      nextTrackingCode = undefined;
     }
     const order: CommerceDocumentData = {
       ...document.data,

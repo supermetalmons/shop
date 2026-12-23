@@ -1,4 +1,5 @@
 import { parseDeliveryOrderShipStation, type DeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
+import { fulfillmentRoutes } from '../../../../../shared/api/fulfillment.js';
 import { isActiveShipStationLabel } from '../../../../../shared/fulfillmentTracking.js';
 import {
   type ShipStationRateMutationExpectation,
@@ -64,7 +65,6 @@ import {
 } from '../profileWriteOperation.js';
 import { reconcileFulfillmentShipStationLabel } from './labels.js';
 
-const FULFILLMENT_SHIPSTATION_RATES_PATH = '/fulfillment/shipstation-rates';
 const SHIPSTATION_RATES_OPERATION_TIMEOUT_MS = 55_000;
 const MAX_SHIPSTATION_RATES_REQUEST_BYTES = 2048;
 const SHIPSTATION_RATE_REQUEST_TTL_MS = 10 * 60_000;
@@ -501,7 +501,7 @@ async function getFulfillmentShipStationRates(
 
 export const shipStationRateOperations = [
   defineProfileWriteOperation({
-    path: FULFILLMENT_SHIPSTATION_RATES_PATH,
+    path: fulfillmentRoutes.rates.path,
     schema: shipStationRatesSchema,
     maxBytes: MAX_SHIPSTATION_RATES_REQUEST_BYTES,
     timeoutMs: SHIPSTATION_RATES_OPERATION_TIMEOUT_MS,

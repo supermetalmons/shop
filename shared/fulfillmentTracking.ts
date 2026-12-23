@@ -1,35 +1,28 @@
-import type { FulfillmentShipStationLabel } from './contracts.ts';
+import type { FulfillmentOrder, FulfillmentShipStationLabel } from './contracts.ts';
 import type { FulfillmentStatus } from './fulfillmentStatus.ts';
 import { shipStationRateCarrier } from './shipstationCarriers.ts';
+import { normalizeOptionalFulfillmentTrackingCode } from './trackingLinks.ts';
+
+export {
+  normalizeOptionalFulfillmentTrackingCode,
+  resolveFulfillmentTrackingHref,
+  sanitizeFulfillmentTrackingCode,
+  shouldDisplayFulfillmentTrackingCode,
+} from './trackingLinks.ts';
 
 export const FULFILLMENT_TRACKING_HEADER = 'X-Mons-Tracking';
 export const FULFILLMENT_EXPECTED_STATUS_HEADER = 'X-Mons-Expected-Status';
 
-export function sanitizeFulfillmentTrackingCode(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
+export function isShipStationPurchaseUnresolved(status: unknown): boolean {
+  return status === 'purchasing' || status === 'unknown';
 }
 
-export function normalizeOptionalFulfillmentTrackingCode(value: unknown): string | undefined {
-  const normalized = sanitizeFulfillmentTrackingCode(value);
-  return normalized || undefined;
-}
-
-export function resolveFulfillmentTrackingHref(value: unknown): string | undefined {
-  const normalized = normalizeOptionalFulfillmentTrackingCode(value);
-  if (!normalized || !/^https:\/\//i.test(normalized)) return undefined;
-  try {
-    const url = new URL(normalized);
-    return url.protocol === 'https:' && url.hostname ? normalized : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function shouldDisplayFulfillmentTrackingCode(
-  status: unknown,
-  trackingCode: unknown,
-): boolean {
-  return status === 'Shipped' && Boolean(normalizeOptionalFulfillmentTrackingCode(trackingCode));
+export function canAddShipStationShipment(order: Pick<FulfillmentOrder,
+  'fulfillmentStatus' | 'shipstationShipmentId' | 'shipstationLabel' | 'shipstationUnlinkedLabelError' | 'shipstationPurchaseUnknown'
+>): boolean {
+  return order.fulfillmentStatus !== 'Shipped' && !order.shipstationShipmentId &&
+    !order.shipstationPurchaseUnknown && !order.shipstationUnlinkedLabelError &&
+    (!order.shipstationLabel || order.shipstationLabel.status === 'voided');
 }
 
 export function isActiveShipStationLabel(
@@ -39,10 +32,13 @@ export function isActiveShipStationLabel(
 }
 
 type TrackingLabel = Pick<FulfillmentShipStationLabel, 'status' | 'trackingNumber' | 'carrierCode' | 'serviceCode' | 'trackable'>;
-type IdentifiedLabel = TrackingLabel & Pick<FulfillmentShipStationLabel, 'labelId'>;
 
 export function shipStationTrackingHref(label: TrackingLabel | undefined): string | undefined {
   if (!label || !isActiveShipStationLabel(label) || label.trackable === false) return undefined;
+  return carrierTrackingHref(label);
+}
+
+function carrierTrackingHref(label: TrackingLabel): string | undefined {
   const number = normalizeOptionalFulfillmentTrackingCode(label.trackingNumber);
   if (!number) return undefined;
   const carrier = shipStationRateCarrier(label.carrierCode);
@@ -61,6 +57,19 @@ export function shipStationTrackingHref(label: TrackingLabel | undefined): strin
   return undefined;
 }
 
+export function isShipStationLabelTrackingCode(code: string | undefined, label: TrackingLabel | undefined): boolean {
+  const normalized = normalizeOptionalFulfillmentTrackingCode(code);
+  return Boolean(normalized && label && (normalized === label.trackingNumber?.trim() || normalized === carrierTrackingHref(label)));
+}
+
+export function isMismatchedShipmentTracking(
+  code: string | undefined,
+  shipmentId: string | undefined,
+  label: FulfillmentShipStationLabel | undefined,
+): boolean {
+  return Boolean(shipmentId && label && shipmentId !== label.shipmentId && isShipStationLabelTrackingCode(code, label));
+}
+
 export function fulfillmentTrackingForShipment(
   trackingCode: string | undefined,
   label: TrackingLabel | undefined,
@@ -74,8 +83,8 @@ export function fulfillmentTrackingForShipment(
 
 export function shipStationTrackingCodeUpdate(
   currentTrackingCode: string | undefined,
-  currentLabel: IdentifiedLabel | undefined,
-  nextLabel: IdentifiedLabel | undefined,
+  currentLabel: FulfillmentShipStationLabel | undefined,
+  nextLabel: FulfillmentShipStationLabel | undefined,
   currentStatus?: FulfillmentStatus,
 ): string | null | undefined {
   if (!nextLabel) return undefined;
@@ -83,7 +92,8 @@ export function shipStationTrackingCodeUpdate(
   const cleared = !currentTrackingCode && currentStatus === 'Shipped' && sameLabel &&
     currentLabel.trackingNumber && isActiveShipStationLabel(currentLabel);
   const manual = currentTrackingCode && currentTrackingCode !== currentLabel?.trackingNumber &&
-    currentTrackingCode !== shipStationTrackingHref(currentLabel);
+    currentTrackingCode !== shipStationTrackingHref(currentLabel) &&
+    !isMismatchedShipmentTracking(currentTrackingCode, nextLabel.shipmentId, currentLabel);
   if (cleared || manual) return undefined;
   const active = isActiveShipStationLabel(nextLabel);
   if (active && nextLabel.trackingNumber) {

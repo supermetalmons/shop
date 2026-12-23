@@ -15,7 +15,7 @@ function client(callProfileApi: AuthenticatedApiCall) {
 
 test('shipment API clients always request pages and validate continuation owners', async () => {
   const calls: unknown[] = [];
-  const api = client(async (path, body) => {
+  const api = client(async ({ path }, body) => {
     calls.push({ path, body });
     if (path === '/admin/profile') return { profile: { wallet: OWNER, orders: [ORDER] }, nextCursor: CURSOR };
     if (path === '/profile/anonymous-stripe-delivery-history') return { orders: [ORDER], nextCursor: null };
@@ -43,7 +43,7 @@ test('shipment API clients always request pages and validate continuation owners
 
 test('admin and anonymous shipment clients require valid cursors on every page', async () => {
   for (const cursorFields of [{}, { nextCursor: undefined }, { nextCursor: {} }]) {
-    const api = client(async (path) => path === '/admin/profile'
+    const api = client(async ({ path }) => path === '/admin/profile'
       ? { profile: { wallet: OWNER, orders: [ORDER] }, ...cursorFields }
       : { orders: [ORDER], ...cursorFields });
     await assert.rejects(api.getAdminProfileView(OWNER), /Invalid shipment history/);
@@ -83,7 +83,7 @@ test('profile state requires a cursor for ready shipments and omits it for faile
 
 test('presence batches independent selectors and only accepts requested matches', async () => {
   const calls: ShipmentPresenceRequest[] = [];
-  const api = client(async (path, body) => {
+  const api = client(async ({ path }, body) => {
     assert.equal(path, '/profile/shipment-presence');
     const request = body as ShipmentPresenceRequest;
     calls.push(request);

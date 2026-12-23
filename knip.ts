@@ -29,6 +29,7 @@ const config = {
         'scripts/newPreorderCollections/*.ts',
         'tests/api/*.test.ts',
         'tests/integration/*.test.ts',
+        'tests/types/*.ts',
         'tests/ethereum/*.test.ts',
         'tests/*.test.ts',
       ],

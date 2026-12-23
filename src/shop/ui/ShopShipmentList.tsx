@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { DeliveryOrderSummary } from '../../types';
 import { fulfillmentProductForDrop } from '../../../shared/fulfillmentProducts';
-import { normalizeOptionalFulfillmentTrackingCode, resolveFulfillmentTrackingHref } from '../../../shared/fulfillmentTracking';
+import { normalizeOptionalFulfillmentTrackingCode, resolveFulfillmentTrackingHref } from '../../../shared/trackingLinks';
 import { displayOrderStatus, formatOrderDate, shouldShowDeliveryTrackingCode } from '../account/display';
 
 type Props = {

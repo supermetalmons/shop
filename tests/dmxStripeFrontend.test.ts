@@ -1959,6 +1959,41 @@ function holdOrderReads() {
   return () => act(async () => gate.resolve());
 }
 
+test('a same-network order outside the lookup invalidates the batch and a partial retry recovers', async () => {
+  const f = fixture();
+  seedSession();
+  seedMarker();
+  seedMarker('cs_test_pending');
+  const other = 'cs_test_other_buyer';
+  seedMarker(other, OTHER_SUBJECT);
+  f.state.history = [delivery({deliveryId: 41, stripeCheckoutSessionId: 'cs_test_previous'})];
+  f.state.orders = [
+    {sessionId: SESSION, quantity: 2, state: 'allocating', provisionalCardIds: [15, 23]},
+    {sessionId: other, quantity: 2, state: 'ready_to_ship', delivery: delivery({stripeCheckoutSessionId: other})},
+  ];
+  const fetch = globalThis.fetch;
+  const mixed = mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await fetch(input, init);
+    return String(input).endsWith(ORDER_PATH) ? Response.json({orders: f.state.orders}) : response;
+  });
+  const client = new QueryClient({defaultOptions: {queries: {retryDelay: 0, gcTime: Infinity}}});
+  const {result} = mountReturningCheckout(client);
+  await waitFor(() => assert.ok(result.current.reveal?.retryOrder));
+  const reads = f.requests.filter(request => request.path === ORDER_PATH);
+  assert.equal(reads.length, 2);
+  for (const read of reads) assert.deepEqual(read.body, {sessionIds: [SESSION, 'cs_test_pending']});
+  assert.equal(result.current.orders.length, 0);
+  assert.deepEqual(result.current.reveal?.cardIds, []);
+  assert.deepEqual(result.current.deliveries.map(row => row.deliveryId), [41]);
+
+  mixed.mock.restore();
+  act(() => result.current.reveal?.retryOrder?.());
+  await waitFor(() => assert.deepEqual(result.current.reveal?.cardIds, [15, 23]));
+  assert.deepEqual(result.current.orders.map(order => order.sessionId), [SESSION]);
+  assert.deepEqual(result.current.deliveries.map(row => row.deliveryId), [41]);
+  assert.equal(f.requests.some(request => request.path === '/api/checkout/session'), false);
+});
+
 test('a missing preview pauses dispensing and an omitted checkout revokes its cards even with cached shipment history', async () => {
   const f = fixture();
   seedSession();

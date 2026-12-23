@@ -1,11 +1,13 @@
 import { z } from 'zod';
+import type { ApiRequest, ApiResult } from '../../../../shared/api/contracts.js';
+import { preorderRoutes } from '../../../../shared/api/preorders.js';
 import { drainReconciliationCandidates } from './reconciliationPass.js';
 import {
   reportReconciliationFailure, reconciliationLogger, type ReconciliationOptions, type ReconciliationResult,
 } from './reconciliationResult.js';
 import {
   getPreorderConfig, isPreorderCardId, PREORDER_RESERVATION_TTL_MS,
-  type PreorderConfig, type PreorderPrepareResponse,
+  type PreorderConfig, type PreorderRecoveryResponse,
 } from '../../../../shared/preorders.js';
 import { canonicalWalletAddress } from '../../../../shared/walletLifecycle.js';
 import { resolveD1AuthWalletBinding } from './authWalletBindingD1.js';
@@ -25,7 +27,6 @@ import {
 } from './preorderTransaction.js';
 import { RequestIdentityError, requestIdentitySubject, resolveRequestWallet, verifyRequestIdentity, type RequestAuthContext } from './requestIdentity.js';
 
-export const PREORDER_PATHS = ['/preorders/availability', '/preorders/prepare', '/preorders/submit', '/preorders/cancel', '/preorders/status'] as const;
 const idSchema = z.string().min(1).max(80);
 const orderSchema = z.object({ preorderId: idSchema, orderId: z.string().uuid() }).strict();
 const prepareSchema = z.object({
@@ -33,12 +34,23 @@ const prepareSchema = z.object({
   requestId: z.string().uuid(), cardIds: z.array(z.number().refine(isPreorderCardId)).min(1).max(3),
 }).strict();
 const submitSchema = orderSchema.extend({ transactionBase64: z.string().min(1).max(2000) });
-const statusSchema = z.object({
-  preorderId: idSchema, orderId: z.string().uuid().optional(), includeRecoveries: z.literal(true).optional(),
-  recoveryCursor: z.string().min(1).max(256).optional(),
-}).strict().refine((input) => (!input.includeRecoveries || !input.orderId) &&
-  (input.recoveryCursor === undefined || input.includeRecoveries === true));
-const availabilitySchema = z.object({ preorderId: idSchema }).strict();
+type PreorderPath = (typeof preorderRoutes)[keyof typeof preorderRoutes]['path'];
+const requestSchemas = {
+  [preorderRoutes.availability.path]: z.object({ preorderId: idSchema }).strict(),
+  [preorderRoutes.prepare.path]: prepareSchema,
+  [preorderRoutes.submit.path]: submitSchema,
+  [preorderRoutes.cancel.path]: orderSchema,
+  [preorderRoutes.status.path]: z.union([
+    orderSchema.partial({ orderId: true }),
+    z.object({
+      preorderId: idSchema, includeRecoveries: z.literal(true), recoveryCursor: z.string().min(1).max(256).optional(),
+    }).strict(),
+  ]),
+} satisfies { [P in PreorderPath]: z.ZodType<ApiRequest<P>> };
+
+function isPreorderPath(path: string): path is PreorderPath {
+  return Object.hasOwn(requestSchemas, path);
+}
 
 type PreorderDependencies = {
   nowMs: () => number;
@@ -155,7 +167,7 @@ function assertRequestMatches(order: StoredPreorder, ids: number[], ethereumAddr
   }
 }
 
-function preparedResponse(order: StoredPreorder): PreorderPrepareResponse {
+function preparedResponse(order: StoredPreorder): ApiResult<typeof preorderRoutes.prepare.path> {
   return { order: publicPreorder(order), transactionBase64: order.status === 'prepared' ? order.preparedTransaction : null };
 }
 
@@ -183,7 +195,7 @@ export async function handlePreorderRequest(
 ) {
   const dependencies = { ...defaults, ...overrides };
   const path = new URL(request.url).pathname;
-  const availabilityRequest = path === '/preorders/availability';
+  const availabilityRequest = path === preorderRoutes.availability.path;
   const expectedMethods = availabilityRequest ? ['GET', 'POST'] : ['POST'];
   if (!expectedMethods.includes(request.method)) {
     await request.body?.cancel().catch(() => undefined);
@@ -199,14 +211,12 @@ export async function handlePreorderRequest(
       const raw = request.method === 'GET' ? Object.fromEntries(new URL(request.url).searchParams)
         : await readBoundedRequestJson(request, { maxBytes: 4096, signal: deadline.signal,
           createError: () => new ProfileReadError('invalid-argument', 400, 'Invalid preorder request.') });
-      const schema = availabilityRequest ? availabilitySchema : path.endsWith('/prepare') ? prepareSchema : path.endsWith('/submit') ? submitSchema
-        : path.endsWith('/cancel') ? orderSchema : statusSchema;
-      const parsed = schema.safeParse(raw);
-      if (!parsed.success) throw new ProfileReadError('invalid-argument', 400, 'Invalid preorder request.');
+      const parsed = isPreorderPath(path) && requestSchemas[path].safeParse(raw);
+      if (!parsed || !parsed.success) throw new ProfileReadError('invalid-argument', 400, 'Invalid preorder request.');
       const body = parsed.data;
-      const includeRecoveries = path === '/preorders/status' && 'includeRecoveries' in body && body.includeRecoveries === true;
-      const config = path === '/preorders/availability' ? collectionConfig(body.preorderId) : enabledConfig(body.preorderId);
-      if (path === '/preorders/prepare') assertCheckoutEnabled(config);
+      const includeRecoveries = path === preorderRoutes.status.path && 'includeRecoveries' in body && body.includeRecoveries === true;
+      const config = availabilityRequest ? collectionConfig(body.preorderId) : enabledConfig(body.preorderId);
+      if (path === preorderRoutes.prepare.path) assertCheckoutEnabled(config);
       const store = new PreorderStore(env.COMMERCE_DB);
       const checkCommerce = async () => {
         if ((await loadCommerceAuthorityControl(env.COMMERCE_DB)).state !== 'd1') {
@@ -221,7 +231,7 @@ export async function handlePreorderRequest(
         dependencies: { providerFetch: dependencies.providerFetch, cache: deps.cache, log: deps.log, now: deps.nowMs },
         defer: defer ?? ((work) => deferred.push(work)),
       });
-      if (path === '/preorders/availability') {
+      if (availabilityRequest) {
         deadline.signal.throwIfAborted();
         const reads = new AbortController();
         const readSignal = AbortSignal.any([deadline.signal, reads.signal]);
@@ -266,7 +276,7 @@ export async function handlePreorderRequest(
               const claim = claims.get(id);
               if (claim && claim.buyer !== optionalBuyer) return [];
               return [{ id, status: claim?.status ?? 'available' }];
-            }) }, 200),
+            }) } satisfies ApiResult<typeof preorderRoutes.availability.path>, 200),
             metrics, authOutcome: 'accepted' as const };
         } finally {
           reads.abort();
@@ -280,7 +290,7 @@ export async function handlePreorderRequest(
         return resolution.wallet;
       });
       authenticated = true;
-      if (path === '/preorders/prepare') {
+      if (path === preorderRoutes.prepare.path) {
         const input = prepareSchema.parse(body);
         if (canonicalWalletAddress(input.buyer) !== buyer) throw new ProfileReadError('permission-denied', 403, 'Wallet session does not match the buyer.');
         const ids = [...input.cardIds].sort((left, right) => left - right);
@@ -321,7 +331,7 @@ export async function handlePreorderRequest(
         const cursor = 'recoveryCursor' in body && typeof body.recoveryCursor === 'string' ? body.recoveryCursor : undefined;
         const page = await store.recoveries(config.preorderId, buyer, cursor);
         return { response: jsonResponse({ order: page.foreground,
-          recoveries: page.orders, nextRecoveryCursor: page.nextCursor }, 200),
+          recoveries: page.orders, nextRecoveryCursor: page.nextCursor } satisfies PreorderRecoveryResponse, 200),
           metrics, authOutcome: 'accepted' as const };
       }
       const orderId = 'orderId' in body && typeof body.orderId === 'string' ? body.orderId : undefined;
@@ -330,10 +340,10 @@ export async function handlePreorderRequest(
       if (order && (order.buyer !== buyer || order.preorderId !== config.preorderId)) {
         throw new ProfileReadError('permission-denied', 403, 'This preorder belongs to another wallet or collection.');
       }
-      if (!order && path !== '/preorders/status') throw new ProfileReadError('not-found', 404, 'Preorder not found.');
-      if (order && path === '/preorders/cancel' && order.status === 'prepared') {
+      if (!order && path !== preorderRoutes.status.path) throw new ProfileReadError('not-found', 404, 'Preorder not found.');
+      if (order && path === preorderRoutes.cancel.path && order.status === 'prepared') {
         order = await store.finish(order, 'cancelled', deps.nowMs());
-      } else if (order && path === '/preorders/submit' && order.status === 'prepared') {
+      } else if (order && path === preorderRoutes.submit.path && order.status === 'prepared') {
         assertCheckoutEnabled(config);
         order = await reconcileOrder(order, store, env, deps, deadline.signal, { checkPreparedBlockhash: true });
         if (order.status === 'prepared') {
@@ -357,17 +367,18 @@ export async function handlePreorderRequest(
       }
       if (order && order.status === 'submitted') {
         try { order = await reconcileOrder(order, store, env, deps, deadline.signal, {
-          rebroadcast: !broadcastAttempted && (path === '/preorders/submit' || path === '/preorders/status'),
+          rebroadcast: !broadcastAttempted && (path === preorderRoutes.submit.path || path === preorderRoutes.status.path),
         }); }
         catch (error) {
           reconciliationLogger((entry) => console.warn(entry))({ event: 'preorder_submission_uncertain', orderId: order.orderId,
             error: error instanceof Error ? error.name : 'UnknownError' });
           order = (await store.get(order.orderId))!;
         }
-      } else if (order && path === '/preorders/status') {
+      } else if (order && path === preorderRoutes.status.path) {
         order = await reconcileOrder(order, store, env, deps, deadline.signal, { checkPreparedBlockhash: true });
       }
-      return { response: jsonResponse({ order: order ? publicPreorder(order) : null }, 200), metrics, authOutcome: 'accepted' as const };
+      const result = { order: order ? publicPreorder(order) : null } satisfies ApiResult<typeof preorderRoutes.submit.path>;
+      return { response: jsonResponse(result, 200), metrics, authOutcome: 'accepted' as const };
     } catch (error) {
       const failure = classifyAuthenticatedRequestError(error, { authenticated, timedOut: deadline.timedOut(),
         timeoutPrecedence: 'after-known-errors', timeoutMessage: 'Preorder request timed out.',

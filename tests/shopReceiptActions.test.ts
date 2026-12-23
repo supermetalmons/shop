@@ -118,7 +118,8 @@ function receiptHarness(mode: Mode, initialWallet = walletContext(owner)) {
     finalizeAdminIrlRedeem: async (request) => {
       calls.finalized.push(request);
       await behavior.finalize?.();
-      return { processed: true, deliveryId: 7, claimCodes: ['code'] };
+      return { processed: true, dropId: request.dropId, requestId: request.requestId,
+        deliveryId: 7, claimCodes: ['code'], receiptTxs: [], boxes: [], cards: [] };
     },
     reconcileSubmittedTransaction: async () => {
       calls.reconciled += 1;

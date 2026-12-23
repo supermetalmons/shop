@@ -2,6 +2,8 @@ import type { PreorderCancelRequest, PreorderOrder, PreorderRecoveryResponse, Pr
 import { getPreorderConfig, isPreorderCardId } from '../../shared/preorders.ts';
 import { normalizeMiNoteAddress } from '../../shared/miNoteCards';
 import { isBase58Bytes } from '../../shared/solanaRpcProxy.ts';
+import { preorderRoutes } from '../../shared/api/preorders.ts';
+import { endpoint } from '../api/endpoint';
 import { callProfileApi, type AuthenticatedApiCall } from '../api/transport';
 
 type ApiDependencies = { authenticatedCall: AuthenticatedApiCall };
@@ -36,38 +38,49 @@ export function parsePreorderOrder(value: unknown, preorderId: string): Preorder
   return value as unknown as PreorderOrder;
 }
 
-export function createPreorderApi(overrides: Partial<ApiDependencies> = {}) {
-  const authenticatedCall = overrides.authenticatedCall ?? callProfileApi;
-  const request = (path: '/preorders/status' | '/preorders/cancel', body: unknown) =>
-    authenticatedCall(path, body, undefined, { replaySafe: true });
-  function orderResult(payload: unknown, preorderId: string, orderId?: string, allowNull = true): PreorderStatusResponse {
-    if (!record(payload) || !Object.hasOwn(payload, 'order')) throw invalidResponse();
-    if (payload.order === null) {
-      if (!allowNull) throw invalidResponse();
-      return { order: null };
-    }
-    const order = parsePreorderOrder(payload.order, preorderId);
-    if (orderId && order.orderId !== orderId) throw invalidResponse();
-    return { order };
+function orderResult(payload: unknown, preorderId: string, orderId?: string, allowNull = true): PreorderStatusResponse {
+  if (!record(payload) || !Object.hasOwn(payload, 'order')) throw invalidResponse();
+  if (payload.order === null) {
+    if (!allowNull) throw invalidResponse();
+    return { order: null };
   }
-  const api = {
-    async cancel(input: PreorderCancelRequest): Promise<PreorderStatusResponse> {
-      return orderResult(await request('/preorders/cancel', input), input.preorderId, input.orderId, false);
+  const order = parsePreorderOrder(payload.order, preorderId);
+  if (orderId && order.orderId !== orderId) throw invalidResponse();
+  return { order };
+}
+
+const cancelOrder = endpoint(preorderRoutes.cancel, (payload, request) =>
+  orderResult(payload, request.preorderId, request.orderId, false));
+
+const readStatus = endpoint(preorderRoutes.status, (payload, request) => {
+  const { preorderId, orderId } = request;
+  const result = orderResult(payload, preorderId, orderId);
+  if (!request.includeRecoveries) return result;
+  if (!record(payload) || !Array.isArray(payload.recoveries) || payload.recoveries.length > 20 ||
+    !(payload.nextRecoveryCursor === null || typeof payload.nextRecoveryCursor === 'string' && payload.nextRecoveryCursor.length > 0 && payload.nextRecoveryCursor.length <= 1024)) throw invalidResponse();
+  const recoveries = payload.recoveries.map(value => parsePreorderOrder(value, preorderId));
+  if (recoveries.some(order => order.status !== 'submitted' || order.confirmedSlot == null) ||
+    new Set(recoveries.map(order => order.orderId)).size !== recoveries.length ||
+    result.order && (result.order.status !== 'prepared' && result.order.status !== 'submitted' || result.order.confirmedSlot != null)) throw invalidResponse();
+  return { ...result, recoveries, nextRecoveryCursor: payload.nextRecoveryCursor };
+});
+
+export function createPreorderApi(overrides: Partial<ApiDependencies> = {}) {
+  const call = overrides.authenticatedCall ?? callProfileApi;
+  const options = { replaySafe: true };
+  return {
+    cancel(input: PreorderCancelRequest): Promise<PreorderStatusResponse> {
+      return cancelOrder(call, input, undefined, options);
     },
-    async status(preorderId: string, orderId?: string): Promise<PreorderStatusResponse> {
-      return orderResult(await request('/preorders/status', { preorderId, ...(orderId ? { orderId } : {}) }), preorderId, orderId);
+    status(preorderId: string, orderId?: string): Promise<PreorderStatusResponse> {
+      return readStatus(call, { preorderId, ...(orderId ? { orderId } : {}) }, undefined, options);
     },
     async recoveries(preorderId: string, recoveryCursor?: string): Promise<PreorderRecoveryResponse> {
-      const payload = await request('/preorders/status', { preorderId, includeRecoveries: true, ...(recoveryCursor ? { recoveryCursor } : {}) });
-      const result = orderResult(payload, preorderId);
-      if (!record(payload) || !Array.isArray(payload.recoveries) || payload.recoveries.length > 20 ||
-        !(payload.nextRecoveryCursor === null || typeof payload.nextRecoveryCursor === 'string' && payload.nextRecoveryCursor.length > 0 && payload.nextRecoveryCursor.length <= 1024)) throw invalidResponse();
-      const recoveries = payload.recoveries.map(value => parsePreorderOrder(value, preorderId));
-      if (recoveries.some(order => order.status !== 'submitted' || order.confirmedSlot == null) ||
-        new Set(recoveries.map(order => order.orderId)).size !== recoveries.length ||
-        result.order && (result.order.status !== 'prepared' && result.order.status !== 'submitted' || result.order.confirmedSlot != null)) throw invalidResponse();
-      return { ...result, recoveries, nextRecoveryCursor: payload.nextRecoveryCursor as string | null };
+      const result = await readStatus(call, {
+        preorderId, includeRecoveries: true, ...(recoveryCursor ? { recoveryCursor } : {}),
+      }, undefined, options);
+      if (!('recoveries' in result)) throw invalidResponse();
+      return result;
     },
   };
-  return api;
 }

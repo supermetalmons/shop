@@ -1,3 +1,4 @@
+import { commerceRoutes } from '../../../../shared/api/commerce.js';
 import { matchesCommittedDropConfig } from './committedDropConfig.js';
 import { z } from 'zod';
 import {
@@ -103,7 +104,7 @@ import {
   type PreparedDeliveryCleanupToken,
 } from './deliveryPreparationStore.js';
 
-export const DELIVERY_PREPARE_PATH = '/delivery/prepare';
+export const DELIVERY_PREPARE_PATH = commerceRoutes.deliveryPrepare.path;
 
 const REQUEST_MAX_BYTES = 4096;
 const HANDLER_TIMEOUT_MS = 55_000;

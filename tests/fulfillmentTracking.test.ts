@@ -54,7 +54,7 @@ test('fulfillment tracking code display requires Shipped status and a non-empty 
   assert.equal(shouldDisplayFulfillmentTrackingCode('Shipped', '   '), false);
 });
 
-const label = { labelId: 'label-1', status: 'completed' as const, carrierCode: 'stamps_com', trackingNumber: 'AB123' };
+const label = { labelId: 'label-1', shipmentId: 'shipment-1', status: 'completed' as const, carrierCode: 'stamps_com', trackingNumber: 'AB123' };
 const usps = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=AB123';
 
 test('ShipStation tracking uses the carrier code and routes GlobalPost services separately', () => {
@@ -93,6 +93,17 @@ test('unsupported and untrackable labels keep the number, inactive labels clear 
     assert.equal(shipStationTrackingHref(next), undefined);
     assert.equal(shipStationTrackingCodeUpdate(usps, label, next), null);
     assert.equal(shipStationTrackingCodeUpdate('https://manual.example/one', label, next), undefined);
+  }
+});
+
+test('a carrier URL unavailable on the previous label is manual unless the shipment conflicts', () => {
+  const replacement = { ...label, labelId: 'label-2', trackingNumber: 'NEW' };
+  for (const previous of [{ ...label, trackable: false }, { ...label, status: 'error' }, { ...label, status: 'voided' }] as const) {
+    assert.equal(shipStationTrackingCodeUpdate(usps, previous, previous, 'Shipped'), undefined);
+    assert.equal(shipStationTrackingCodeUpdate(usps, previous, replacement, 'Shipped'), undefined);
+    const conflicting = { ...previous, shipmentId: 'another-shipment' };
+    assert.equal(shipStationTrackingCodeUpdate(usps, conflicting, replacement, 'Shipped'), shipStationTrackingHref(replacement));
+    assert.equal(shipStationTrackingCodeUpdate('https://tracking.example/manual', conflicting, replacement, 'Shipped'), undefined);
   }
 });
 

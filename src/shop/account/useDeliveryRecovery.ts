@@ -69,8 +69,8 @@ export function useDeliveryRecovery(
               const result = await recoverOrders(paginated ? { ...activeRequest, cursor } : activeRequest);
               if (!isCurrentRun() || !hasAuthenticatedWalletSession(recoveryWallet)) return;
               refreshInventory ||= result.attempted > 0 || result.recovered > 0;
-              const nextCursor = paginated ? result.nextCursor : null;
-              if (typeof nextCursor === 'string') {
+              const nextCursor = result.nextCursor;
+              if (paginated && typeof nextCursor === 'string') {
                 if (decodeDeliveryRecoveryCursor(nextCursor)?.owner !== recoveryWallet || nextCursor === cursor) {
                   throw new Error('Invalid delivery recovery continuation');
                 }

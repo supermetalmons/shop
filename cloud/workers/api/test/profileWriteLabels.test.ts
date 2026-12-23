@@ -70,6 +70,25 @@ test('ShipStation label route refreshes and conditionally persists an active sto
   assert.equal(order.read().operatorNote, 'keep the concurrent update');
 });
 
+test('checking an already-linked shipment retires only a different shipment’s voided label', async t => {
+  const old = { ...storedLabel, shipmentId: 'previous', status: 'voided', carrierCode: 'usps', trackingNumber: 'OLD' };
+  const manual = 'https://tracking.example/manual';
+  for (const code of ['https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD', manual]) {
+    const order = labelOrder(t, { label: old, voidedLabelIds: ['earlier'] }, { fulfillmentTrackingCode: code });
+    const { response } = await lookup(order, async input => {
+      const url = new URL(String(input));
+      assert.equal(url.pathname, '/v2/labels');
+      assert.equal(url.searchParams.get('shipment_id'), 'shipment-1');
+      return Response.json({ labels: [] });
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { deliveryId: lookupBody.deliveryId, shipmentId: 'shipment-1' });
+    assert.equal(order.station().label, undefined);
+    assert.deepEqual(order.station().voidedLabelIds, ['earlier', old.labelId]);
+    assert.equal(order.read().fulfillmentTrackingCode, code === manual ? manual : undefined);
+  }
+});
+
 test('ShipStation refresh and void update automatic tracking links and preserve manual overrides', async t => {
   const dhlUrl = (trackingNumber: string) => `https://www.dhl.com/us-en/home/tracking.html?tracking-id=${trackingNumber}&submit=1`;
   const label = { ...storedLabel, carrierCode: 'dhl_express', trackingNumber: '1234567890' };
@@ -117,6 +136,30 @@ test('refreshing, adopting or reprinting a label adds tracking to a shipped orde
     assert.equal(order.read().fulfillmentTrackingCode, 'https://tools.usps.com/go/TrackConfirmAction?tLabels=12345', mode);
     assert.equal(await order.repository.notificationOutbox.get(order.key.path, 'shipped'), null, mode);
   }
+});
+
+test('reprinting an untrackable label preserves the manual carrier link and pending shipment email', async t => {
+  const label = { ...storedLabel, carrierCode: 'stamps_com', trackingNumber: 'AB123', trackable: false };
+  const trackingCode = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=AB123';
+  const order = labelOrder(t, { label }, { fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' } });
+  const outbox = () => order.repository.notificationOutbox.get(order.key.path, 'shipped');
+  const req = request(FULFILLMENT_ORDER_STATUS_PATH, { ...lookupBody, status: 'Shipped', trackingCode });
+  req.headers.set('X-Mons-Expected-Status', 'Preparing');
+  const shipped = await handleProfileWriteRequest(
+    req, order.env, FULFILLMENT_ORDER_STATUS_PATH, {}, d1Dependencies(async () => assert.fail('Unexpected provider call')),
+  );
+  assert.equal(shipped.response.status, 200);
+  const pending = await outbox();
+  assert.equal(pending?.state, 'pending');
+  assert.equal(order.read().fulfillmentTrackingCode, trackingCode);
+
+  const refreshed = await lookup(order, async () => Response.json({
+    ...providerLabel, carrier_code: label.carrierCode, tracking_number: label.trackingNumber, trackable: false,
+    label_download: { pdf: 'https://labels.example/label-1.pdf' },
+  }));
+  assert.equal(refreshed.response.status, 200);
+  assert.equal(order.read().fulfillmentTrackingCode, trackingCode);
+  assert.deepEqual(await outbox(), pending);
 });
 
 test('voiding a label cancels a pending email from marking the order shipped with automatic tracking', async t => {

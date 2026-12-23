@@ -1,17 +1,11 @@
 import { summarizePayloadShape } from '../../shared/logSummaries.ts';
 import {
-  ADMIN_IRL_REDEEM_FINALIZE_HTTP_TIMEOUT_MS,
   ADMIN_IRL_REDEEM_FINALIZE_RECOVERY,
-  ADMIN_IRL_REDEEM_FINALIZE_STATUS_PATH,
   STRIPE_CHECKOUT_RETRY_HEADER,
   STRIPE_CHECKOUT_RETRY_SAME_OPERATION,
   type AdminIrlRedeemFinalizeRecovery,
 } from '../../shared/contracts.ts';
-import {
-  STRIPE_RECEIPT_CLAIM_HTTP_TIMEOUT_MS,
-  STRIPE_RECEIPT_CLAIM_START_PATH,
-  STRIPE_RECEIPT_CLAIM_STATUS_PATH,
-} from '../../shared/stripeReceiptClaimWorkflow.ts';
+import type { ApiRequest, AuthenticatedApiPath, AuthenticatedRoute, SingleApiPath } from '../../shared/api/contracts.ts';
 import { ensureAnonymousSession } from '../lib/anonymousSession';
 import { ensureDmxGuestSession } from '../lib/dmxGuestSession';
 import { AUTHENTICATED_API_ORIGIN } from '../lib/authenticatedApiOrigin';
@@ -159,48 +153,9 @@ export type ProfileApiClientDependencies = {
   timeoutMs: number;
 };
 
-export type AuthenticatedApiPath =
-  | '/auth/solana'
-  | '/admin/irl-redeem/finalize'
-  | typeof ADMIN_IRL_REDEEM_FINALIZE_STATUS_PATH
-  | '/admin/irl-redeem/prepare'
-  | '/boxes/reveal'
-  | '/preorders/prepare'
-  | '/preorders/availability'
-  | '/preorders/submit'
-  | '/preorders/cancel'
-  | '/preorders/status'
-  | '/checkout/session'
-  | '/checkout/dmx/orders'
-  | '/checkout/dmx/history'
-  | '/claims/irl/prepare'
-  | typeof STRIPE_RECEIPT_CLAIM_START_PATH
-  | typeof STRIPE_RECEIPT_CLAIM_STATUS_PATH
-  | '/delivery/prepare'
-  | '/delivery/receipts/issue'
-  | '/delivery/receipts/recover'
-  | '/receipts/transfer/prepare'
-  | '/profile/reconcile'
-  | '/profile/state'
-  | '/profile/shipments'
-  | '/profile/shipment-presence'
-  | '/profile/anonymous-stripe-delivery-history'
-  | '/profile/addresses'
-  | '/admin/profile'
-  | '/admin/delivery-order-owners'
-  | '/fulfillment/orders'
-  | '/fulfillment/order-address'
-  | '/fulfillment/order-status'
-  | '/fulfillment/manual-review-checkouts'
-  | '/fulfillment/shipstation-label'
-  | '/fulfillment/shipstation-label-purchase'
-  | '/fulfillment/shipstation-label-void'
-  | '/fulfillment/shipstation-rates'
-  | '/fulfillment/shipstation-shipment';
-
-export type AuthenticatedApiCall = <Req>(
-  pathname: AuthenticatedApiPath,
-  data: Req,
+export type AuthenticatedApiCall = <P extends AuthenticatedApiPath>(
+  route: AuthenticatedRoute<P>,
+  data: NoInfer<ApiRequest<P>>,
   credentialCapture?: { authSubject?: string },
   options?: AuthenticatedApiCallOptions,
 ) => Promise<unknown>;
@@ -211,60 +166,17 @@ export type AuthenticatedApiCallOptions = {
   credentialSubjectHeader?: string;
   expectedAuthSubject?: string | null;
   onCredential?: (authSubject: string) => void;
+  onDispatch?: () => void;
   onResponseStatus?: (status: number) => void;
   replaySafe?: boolean;
   timeoutMs?: number;
 };
 
-const defaultProfileApiDependencies: ProfileApiClientDependencies = {
+const defaultProfileApiDependencies: Omit<ProfileApiClientDependencies, 'timeoutMs'> = {
   fetch: (input, init) => fetch(input, init),
   getCredential: authenticatedUserCredential,
   origin: () => AUTHENTICATED_API_ORIGIN,
-  timeoutMs: 20_000,
 };
-
-const STRIPE_CHECKOUT_SESSION_API_TIMEOUT_MS = 35_000;
-const PROFILE_RECONCILE_API_TIMEOUT_MS = 65_000;
-const IRL_CLAIM_PREPARE_API_TIMEOUT_MS = 65_000;
-const ADMIN_IRL_REDEEM_PREPARE_API_TIMEOUT_MS = 65_000;
-const REVEAL_DUDES_API_TIMEOUT_MS = 65_000;
-const DELIVERY_PREPARE_API_TIMEOUT_MS = 65_000;
-const DELIVERY_RECEIPTS_API_TIMEOUT_MS = 65_000;
-const RECEIPT_TRANSFER_PREPARE_API_TIMEOUT_MS = 65_000;
-const PROFILE_D1_WRITE_API_TIMEOUT_MS = 80_000;
-const SHIPSTATION_LABEL_API_TIMEOUT_MS = 50_000;
-const SHIPSTATION_LABEL_PURCHASE_API_TIMEOUT_MS = 65_000;
-const SHIPSTATION_LABEL_VOID_API_TIMEOUT_MS = 65_000;
-const SHIPSTATION_RATES_API_TIMEOUT_MS = 65_000;
-const SHIPSTATION_SHIPMENT_API_TIMEOUT_MS = 65_000;
-
-export function profileApiTimeoutMs(pathname: AuthenticatedApiPath): number {
-  if (pathname.startsWith('/preorders/')) return 65_000;
-  if (pathname === '/auth/solana' || pathname === '/profile/addresses') return PROFILE_D1_WRITE_API_TIMEOUT_MS;
-  if (pathname === '/profile/reconcile') return PROFILE_RECONCILE_API_TIMEOUT_MS;
-  if (pathname === '/claims/irl/prepare') return IRL_CLAIM_PREPARE_API_TIMEOUT_MS;
-  if (pathname === '/admin/irl-redeem/prepare') return ADMIN_IRL_REDEEM_PREPARE_API_TIMEOUT_MS;
-  if (
-    pathname === '/admin/irl-redeem/finalize' ||
-    pathname === ADMIN_IRL_REDEEM_FINALIZE_STATUS_PATH
-  ) return ADMIN_IRL_REDEEM_FINALIZE_HTTP_TIMEOUT_MS;
-  if (pathname === '/boxes/reveal') return REVEAL_DUDES_API_TIMEOUT_MS;
-  if (pathname === '/delivery/prepare') return DELIVERY_PREPARE_API_TIMEOUT_MS;
-  if (pathname === '/delivery/receipts/issue' || pathname === '/delivery/receipts/recover') {
-    return DELIVERY_RECEIPTS_API_TIMEOUT_MS;
-  }
-  if (pathname === '/receipts/transfer/prepare') return RECEIPT_TRANSFER_PREPARE_API_TIMEOUT_MS;
-  if (pathname === STRIPE_RECEIPT_CLAIM_START_PATH || pathname === STRIPE_RECEIPT_CLAIM_STATUS_PATH) {
-    return STRIPE_RECEIPT_CLAIM_HTTP_TIMEOUT_MS;
-  }
-  if (pathname === '/checkout/session') return STRIPE_CHECKOUT_SESSION_API_TIMEOUT_MS;
-  if (pathname === '/fulfillment/shipstation-label') return SHIPSTATION_LABEL_API_TIMEOUT_MS;
-  if (pathname === '/fulfillment/shipstation-label-purchase') return SHIPSTATION_LABEL_PURCHASE_API_TIMEOUT_MS;
-  if (pathname === '/fulfillment/shipstation-label-void') return SHIPSTATION_LABEL_VOID_API_TIMEOUT_MS;
-  if (pathname === '/fulfillment/shipstation-rates') return SHIPSTATION_RATES_API_TIMEOUT_MS;
-  if (pathname === '/fulfillment/shipstation-shipment') return SHIPSTATION_SHIPMENT_API_TIMEOUT_MS;
-  return defaultProfileApiDependencies.timeoutMs;
-}
 
 function profileApiDeadlineError(
   retrySameOperation = true,
@@ -299,9 +211,9 @@ async function waitForProfileApiValue<T>(promise: Promise<T>, signal: AbortSigna
   });
 }
 
-export async function requestProfileApi<Req>(
-  pathname: AuthenticatedApiPath,
-  data: Req,
+export async function requestProfileApi<P extends AuthenticatedApiPath>(
+  pathname: SingleApiPath<P>,
+  data: NoInfer<ApiRequest<P>>,
   dependencies: ProfileApiClientDependencies,
   credentialCapture?: { authSubject?: string },
   options?: AuthenticatedApiCallOptions,
@@ -340,7 +252,8 @@ export async function requestProfileApi<Req>(
         if (DEBUG_API) {
           console.info(`[mons/api] → ${pathname}`, { callId, payload: summarizePayloadShape(data) });
         }
-        const response = await dependencies.fetch(`${dependencies.origin()}${pathname}`, {
+        const url = `${dependencies.origin()}${pathname}`;
+        const init: RequestInit = {
           method: 'POST',
           headers: {
             ...options?.headers,
@@ -353,7 +266,9 @@ export async function requestProfileApi<Req>(
           cache: 'no-store',
           credentials: 'same-origin',
           signal: controller.signal,
-        });
+        };
+        options?.onDispatch?.();
+        const response = await dependencies.fetch(url, init);
         options?.onResponseStatus?.(response.status);
         deadlineRetryAfterMs = responseRetryAfterMs(response);
         deadlineRetrySameOperation = (replaySafe && response.ok) ||
@@ -406,17 +321,11 @@ export async function requestProfileApi<Req>(
   }
 }
 
-export async function callProfileApi<Req>(
-  pathname: AuthenticatedApiPath,
-  data: Req,
-  credentialCapture?: { authSubject?: string },
-  options?: AuthenticatedApiCallOptions,
-): Promise<unknown> {
-  return requestProfileApi(pathname, data, {
+export const callProfileApi: AuthenticatedApiCall = (route, data, credentialCapture, options) =>
+  requestProfileApi(route.path, data, {
     ...defaultProfileApiDependencies,
     ...(options?.dmxGuestIdentity ? { getCredential: async (forceRefresh: boolean) => ({
       authSubject: (await ensureDmxGuestSession(forceRefresh)).subject,
     }) } : {}),
-    timeoutMs: profileApiTimeoutMs(pathname),
+    timeoutMs: route.timeoutMs,
   }, credentialCapture, options);
-}

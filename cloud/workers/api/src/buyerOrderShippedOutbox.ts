@@ -45,10 +45,11 @@ export async function publishBuyerOrderShippedNotificationDetailed(args: {
   args.signal.throwIfAborted();
   const document = await args.repository.get(key);
   if (!document) return { outcome: 'skipped', published: false };
-  if (!isBuyerOrderShippedNotificationEligible(document.data)) {
-    const record = await args.repository.notificationOutbox.get(key.path, 'shipped');
-    if (record?.state === 'queued') return { outcome: 'completed', published: true };
-    if (record?.state === 'pending') {
+  const record = await args.repository.notificationOutbox.get(key.path, 'shipped');
+  if (!record) return { outcome: 'skipped', published: false };
+  if (!isBuyerOrderShippedNotificationEligible(document.data, record.entries[0]?.payload)) {
+    if (record.state === 'queued') return { outcome: 'completed', published: true };
+    if (record.state === 'pending') {
       const cancelled = await args.repository.notificationOutbox.compareAndSet({
         expected: record,
         changes: cancelledNotification(record),
@@ -63,6 +64,7 @@ export async function publishBuyerOrderShippedNotificationDetailed(args: {
     repository: args.repository,
     parentPath: key.path,
     family: 'shipped',
+    initialRecord: record,
     nowMs,
     signal: args.signal,
     parentVersion: document.version,
@@ -85,7 +87,7 @@ export async function publishBuyerOrderShippedNotificationDetailed(args: {
     queue: args.queue,
     prepareAndPersist: async () => {
       const latest = await args.repository.get(key);
-      if (!latest || !isBuyerOrderShippedNotificationEligible(latest.data)) {
+      if (!latest || !isBuyerOrderShippedNotificationEligible(latest.data, claim.entries[0].payload)) {
         if (latest) {
           const cancelled = await updateClaimedNotificationOutbox({
             ...claimArgs,
@@ -110,7 +112,7 @@ export async function publishBuyerOrderShippedNotificationDetailed(args: {
       }
       claimArgs.claim = stored;
       const beforeSend = await args.repository.get(key);
-      if (!beforeSend || !isBuyerOrderShippedNotificationEligible(beforeSend.data)) {
+      if (!beforeSend || !isBuyerOrderShippedNotificationEligible(beforeSend.data, job)) {
         if (beforeSend) {
           const cancelled = await updateClaimedNotificationOutbox({
             ...claimArgs, parentVersion: beforeSend.version, update: cancelledNotification,

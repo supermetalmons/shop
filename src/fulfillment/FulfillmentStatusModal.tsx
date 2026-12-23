@@ -95,7 +95,7 @@ export function FulfillmentStatusModal({
         order.deliveryId, nextStatus, order.dropId, expectedStatus, nextStatus === 'Shipped' ? tracking : undefined,
       );
       if (!requestIsCurrent()) return;
-      const normalized = normalizeFulfillmentStatus(response.fulfillmentStatus || nextStatus);
+      const normalized = normalizeFulfillmentStatus(response.fulfillmentStatus);
       const responseTrackingCode = normalizeOptionalFulfillmentTrackingCode(response.fulfillmentTrackingCode);
       onOrderUpdated(key, (current) => ({
         ...current,

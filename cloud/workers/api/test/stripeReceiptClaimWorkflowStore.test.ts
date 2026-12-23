@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { WorkflowStep } from 'cloudflare:workers';
+import type { StripeReceiptClaimResult } from '../../../../shared/contracts.js';
 import { D1CommerceRepository, commerceKeys } from '../src/commerceRepository.js';
+import { reconcileReceiptClaimWorkflows } from '../src/stripeReceiptClaimWorkflowDispatch.js';
+import { loadCloudflareWorkersModule } from './cloudflareWorkersTestLoader.ts';
 import { createCommerceD1Harness, seedCommerceDocument } from './commerceD1Harness.ts';
 import {
   advanceReceiptClaimWorkflowGeneration,
@@ -10,6 +14,7 @@ import {
   loadReceiptClaimWorkflow,
   persistReceiptClaimWorkflowSubmission,
   queryDueReceiptClaimWorkflows,
+  recoverReceiptClaimWorkflow,
   reserveReceiptClaimWorkflow,
   settleReceiptClaimWorkflowLegacySubmissions,
   settleReceiptClaimWorkflowSubmission,
@@ -300,6 +305,21 @@ test('receipt recovery excludes overflowing JSON timestamps without excluding fi
   assert.deepEqual(await queryDueReceiptClaimWorkflows(fixture.db, NOW, 1, finite.at(-1)), []);
 });
 
+const pack = { boxId: 16, boxAssetId: 'pack-asset', dudeIds: [46, 47, 48] };
+const packResult: StripeReceiptClaimResult = {
+  processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'figure', receiptsTransferred: 3,
+  figureIds: pack.dudeIds, receiptTxs: ['signature'],
+};
+
+test('equivalent numeric claim and order assignments stay readable after completion', async (t) => {
+  const fixture = setup({}, { ...pack, dudeIds: ['46', '47', '48'] }, { irlClaims: [pack] });
+  t.after(() => fixture.database.close());
+  const reserved = await reserveReceiptClaimWorkflow(fixture.context, CODE, RECIPIENT, NOW);
+  if (reserved.status !== 'pending') return assert.fail();
+  await completeReceiptClaimWorkflow(fixture.context, reserved.snapshot, packResult);
+  assert.deepEqual(await reserveReceiptClaimWorkflow(fixture.context, CODE, RECIPIENT, NOW), { status: 'complete', result: packResult });
+});
+
 test('receipt claim reservations reject missing and inconsistent records without writing', async (t) => {
   const cases = [
     { name: 'missing claim', remove: commerceKeys.claimCode(CODE), error: /Invalid receipt claim code/ },
@@ -307,6 +327,10 @@ test('receipt claim reservations reject missing and inconsistent records without
     { name: 'inconsistent claim code', claim: { code: 'ZZZZZZ-1234567890' }, error: /inconsistent/ },
     { name: 'wrong claim namespace', claim: { namespace: 'other' }, error: /Invalid receipt claim code/ },
     { name: 'wrong order source', order: { source: 'other' }, error: /not for a receipt claim order/ },
+    { name: 'conflicting pack asset', claim: { boxAssetId: 'other-asset' }, order: { irlClaims: [pack] }, error: /target is inconsistent/ },
+    { name: 'conflicting legacy asset', claim: { boxAssetId: 'other-asset' },
+      order: { items: [{ kind: 'box', refId: 16, assetId: 'assigned' }] }, error: /target is inconsistent/ },
+    { name: 'conflicting pack ids', claim: { dudeIds: ['48', '47', '46'] }, order: { irlClaims: [pack] }, error: /target is inconsistent/ },
     { name: 'mismatched order claim', order: { stripeReceiptClaimsByBoxId: {
       box_16: { namespace: 'stripe_receipt_v1', code: 'ZZZZZZ-1234567890', boxId: 16, status: 'unclaimed' },
     } }, error: /mismatch/ },
@@ -321,6 +345,68 @@ test('receipt claim reservations reject missing and inconsistent records without
       assert.deepEqual(await fixture.context.repository.get(commerceKeys.claimCode(CODE)), before);
     });
   }
+});
+
+test('pending claims reject a conflicting assignment before dispatch or completion', async (t) => {
+  const fixture = setup({}, pack, { irlClaims: [pack] });
+  t.after(() => fixture.database.close());
+  const reserved = await reserveReceiptClaimWorkflow(fixture.context, CODE, RECIPIENT, NOW);
+  if (reserved.status !== 'pending') return assert.fail();
+  const { operationId, generation } = reserved.snapshot.operation;
+  await fixture.context.repository.run(NOW, (unit) => unit.update(commerceKeys.claimCode(CODE), { dudeIds: [46, 47, 49] }));
+  await assert.rejects(claimReceiptClaimWorkflowDispatch(fixture.context, { operationId, generation, nowMs: NOW }), /target is inconsistent/);
+  await assert.rejects(completeReceiptClaimWorkflow(fixture.context, reserved.snapshot, packResult), /target is inconsistent/);
+});
+
+test('completion checks the pack result and current assignment before writing either document', async (t) => {
+  const fixture = setup({}, pack, { irlClaims: [pack] });
+  t.after(() => fixture.database.close());
+  const reserved = await reserveReceiptClaimWorkflow(fixture.context, CODE, RECIPIENT, NOW);
+  if (reserved.status !== 'pending') return assert.fail();
+  const keys = [commerceKeys.claimCode(CODE), commerceKeys.deliveryOrder(DROP, '7')];
+  const before = await fixture.context.repository.getMany(keys);
+  await assert.rejects(completeReceiptClaimWorkflow(fixture.context, reserved.snapshot, {
+    ...packResult, figureIds: [46, 47, 49],
+  }), /target is inconsistent/);
+  assert.deepEqual(await fixture.context.repository.getMany(keys), before);
+  await fixture.context.repository.run(NOW, (unit) => unit.update(keys[1], {
+    irlClaims: [{ ...pack, boxAssetId: 'other-asset' }],
+  }));
+  const changed = await fixture.context.repository.getMany(keys);
+  await assert.rejects(completeReceiptClaimWorkflow(fixture.context, reserved.snapshot, packResult), /target is inconsistent/);
+  assert.deepEqual(await fixture.context.repository.getMany(keys), changed);
+});
+
+test('completion refuses to overwrite either reserved order claim after reassignment', async t => {
+  for (const path of ['stripeReceiptClaimsByBoxId.box_16', 'stripeReceiptClaim']) {
+    const fixture = setup({}, {}, { stripeReceiptClaimsByBoxId: {
+      box_16: { namespace: 'stripe_receipt_v1', code: CODE, boxId: 16, status: 'unclaimed' },
+    } });
+    t.after(() => fixture.database.close());
+    const { context } = fixture;
+    const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+    if (reserved.status !== 'pending') return assert.fail();
+    const keys = [commerceKeys.claimCode(CODE), commerceKeys.deliveryOrder(DROP, '7')];
+    await context.repository.run(NOW, unit => unit.update(keys[1], { [`${path}.code`]: 'ABCDEF-0000000001' }));
+    const before = await context.repository.getMany(keys);
+    await assert.rejects(completeReceiptClaimWorkflow(context, reserved.snapshot, {
+      processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'box', receiptsTransferred: 1, receiptTxs: [],
+    }), { code: 'failed-precondition' });
+    assert.deepEqual(await context.repository.getMany(keys), before);
+  }
+});
+
+test('completion rejects a reassigned direct receipt without writing either document', async (t) => {
+  const { context, snapshot, database } = await legacyDirectFixture();
+  t.after(() => database.close());
+  const keys = [commerceKeys.claimCode(CODE), commerceKeys.deliveryOrder(DROP, '7')];
+  await context.repository.run(NOW, unit => unit.update(keys[1], { 'stripeReceiptClaim.receiptAssetId': 'another-asset' }));
+  const before = await context.repository.getMany(keys);
+  await assert.rejects(completeReceiptClaimWorkflow(context, snapshot, {
+    processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'figure', receiptsTransferred: 1,
+    receiptAssetIds: ['receipt-asset'], figureIds: [16], receiptTxs: [],
+  }), { code: 'failed-precondition' });
+  assert.deepEqual(await context.repository.getMany(keys), before);
 });
 
 test('receipt claim reservations and completion retry conflicts and update singular and plural mirrors', async (t) => {
@@ -415,7 +501,7 @@ test('receipt claim journal fences replaced generations and preserves settled ev
   assert.equal(next?.operation.generation, 2);
   await assert.rejects(persistReceiptClaimWorkflowSubmission(fixture.context, current, submission('stale')), /execution changed/);
   await assert.rejects(completeReceiptClaimWorkflow(fixture.context, current, {
-    processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'box', receiptsTransferred: 1,
+    processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'box', receiptsTransferred: 1, receiptTxs: [],
   }), /execution changed/);
 });
 
@@ -447,6 +533,21 @@ test('journal deadline races remain retryable without persisting an expired tran
   }
 });
 
+test('a conflicting legacy pack submission leaves the journal readable and retryable', async (t) => {
+  const fixture = setup({}, {}, { irlClaims: [{ boxId: 16, boxAssetId: 'asset' }] });
+  t.after(() => fixture.database.close());
+  const { context } = fixture;
+  const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+  if (reserved.status !== 'pending') return assert.fail();
+  const { snapshot } = reserved;
+  const wrong = submission();
+  wrong.target.receiptAssetId = 'other-asset';
+  await assert.rejects(persistReceiptClaimWorkflowSubmission(context, snapshot, wrong), { code: 'failed-precondition' });
+  assert.deepEqual(await loadReceiptClaimWorkflow(context, snapshot.operation.operationId), snapshot);
+  await persistReceiptClaimWorkflowSubmission(context, snapshot, submission());
+  assert.deepEqual((await loadReceiptClaimWorkflow(context, snapshot.operation.operationId))?.operation.submission, submission());
+});
+
 test('journal target mismatches retain a nonretryable failure', async (t) => {
   const fixture = setup();
   t.after(() => fixture.database.close());
@@ -472,7 +573,7 @@ test('receipt claim completion atomically stores its durable result and order mi
   t.after(() => fixture.database.close());
   const reserved = await reserveReceiptClaimWorkflow(fixture.context, CODE, RECIPIENT, NOW);
   if (reserved.status !== 'pending') return assert.fail();
-  const result = { processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'box' as const, receiptsTransferred: 1, receiptTxs: ['signature'] };
+  const result: StripeReceiptClaimResult = { processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'box', receiptsTransferred: 1, receiptTxs: ['signature'] };
   loseNextCommit = true;
   await completeReceiptClaimWorkflow(fixture.context, reserved.snapshot, result);
   await completeReceiptClaimWorkflow(fixture.context, reserved.snapshot, result);
@@ -521,7 +622,7 @@ test('completed receipt claim results remain readable while commerce is paused',
   t.after(() => fixture.database.close());
   const reserved = await reserveReceiptClaimWorkflow(fixture.context, CODE, RECIPIENT, NOW);
   if (reserved.status !== 'pending') return assert.fail();
-  const result = { processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'box' as const, receiptsTransferred: 1, receiptTxs: [] };
+  const result: StripeReceiptClaimResult = { processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'box', receiptsTransferred: 1, receiptTxs: [] };
   await completeReceiptClaimWorkflow(fixture.context, reserved.snapshot, result);
   seedCommerceDocument(fixture, { key: commerceKeys.claimCode('ABCDEF-0000000001'), data: {
     receiptClaimWorkflowV1: { phase: 'pending', operationId: 'src-v1-123e4567-e89b-42d3-a456-426614174000', nextAttemptAtMs: NOW },
@@ -656,4 +757,115 @@ test('stored Workflow validation rejects malformed recovery state', async (t) =>
   if (reserved.status !== 'pending') return assert.fail();
   assert.throws(() => parseReceiptClaimWorkflowState({ ...reserved.snapshot.operation, claim: { ...reserved.snapshot.started, receiptTxs: [1] } }), /invalid/);
   assert.throws(() => parseReceiptClaimWorkflowState({ ...reserved.snapshot.operation, error: { code: 'internal', message: 'oops', retryable: 'yes' } }), /invalid/);
+});
+
+for (const source of ['scheduled', 'workflow claim', 'workflow order']) {
+  test(`${source} recovery removes an inconsistent receipt assignment from the due queue`, async (t) => {
+    t.mock.method(console, 'error', () => {});
+    t.mock.method(console, 'log', () => {});
+    const { context, db, database } = setup({}, pack, { irlClaims: [pack] });
+    t.after(() => database.close());
+    const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+    if (reserved.status !== 'pending') return assert.fail();
+    const { operationId, generation } = reserved.snapshot.operation;
+    const leased = await claimReceiptClaimWorkflowDispatch(context, { operationId, generation, nowMs: NOW });
+    assert.ok(leased?.operation.dispatchLeaseUntilMs);
+    const now = leased.operation.dispatchLeaseUntilMs;
+    const orderKey = commerceKeys.deliveryOrder(DROP, '7');
+    const changed = { ...pack, dudeIds: [46, 47, 49] };
+    await context.repository.run(now, (unit) => source === 'workflow order'
+      ? unit.update(orderKey, { irlClaims: [changed] })
+      : unit.update(commerceKeys.claimCode(CODE), changed));
+    const order = await context.repository.get(orderKey);
+    assert.equal((await queryDueReceiptClaimWorkflows(db, now)).length, 1);
+    const env = { COMMERCE_DB: db } as Env;
+    if (source === 'scheduled') {
+      const result = await reconcileReceiptClaimWorkflows(env, context.signal, {
+        nowMs: () => now, ensure: async () => assert.fail('Invalid claims must not dispatch'),
+      });
+      assert.equal(result.failed, 1);
+      assert.equal(result.hasMore, false);
+    } else {
+      const { runStripeReceiptClaimWorkflow } = await loadCloudflareWorkersModule(() => import('../src/stripeReceiptClaimWorkflow.ts'));
+      const steps = {
+        do: async (_name: string, _config: unknown, run: (ctx: { attempt: number }) => Promise<unknown>) => run({ attempt: 1 }),
+        sleep: async () => assert.fail('Invalid claims must not continue'),
+      } as unknown as Pick<WorkflowStep, 'do' | 'sleep'>;
+      const result = await runStripeReceiptClaimWorkflow(env, {
+        instanceId: leased.started.attemptId, timestamp: new Date(now), workflowName: 'receipt',
+        payload: { version: 1, operationId, generation },
+      }, steps, {
+        nowMs: () => now,
+        reconcile: async () => ({ status: 'complete', result: packResult }),
+        broadcast: async () => assert.fail('Invalid claims must not broadcast'),
+      });
+      assert.equal(result.status, 'failed');
+    }
+    const current = await loadReceiptClaimWorkflow(context, operationId);
+    assert.deepEqual(current?.operation, {
+      ...leased.operation, phase: 'manual_review', nextAttemptAtMs: null, dispatchLeaseUntilMs: null,
+      error: { code: 'failed-precondition', message: 'Receipt claim target is inconsistent.', retryable: false },
+    });
+    assert.deepEqual(await queryDueReceiptClaimWorkflows(db, now + 1_000_000), []);
+    assert.deepEqual(await context.repository.get(orderKey), order);
+  });
+}
+
+test('recovery rechecks the assignment, generation and phase after a stale receipt lookup', async (t) => {
+  for (const winner of ['repair', 'advance', 'complete']) {
+    const { context, database } = setup({}, pack, { irlClaims: [pack] });
+    t.after(() => database.close());
+    const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+    if (reserved.status !== 'pending') return assert.fail();
+    const { operationId, generation } = reserved.snapshot.operation;
+    const key = commerceKeys.claimCode(CODE);
+    const original = await context.repository.get(key);
+    assert.ok(original);
+    if (winner === 'advance') {
+      await advanceReceiptClaimWorkflowGeneration(context, reserved.snapshot, NOW);
+      await context.repository.run(NOW, (unit) => unit.update(key, { dudeIds: [46, 47, 49] }));
+      assert.equal(await recoverReceiptClaimWorkflow(context, operationId, generation), null);
+    } else if (winner === 'complete') {
+      await completeReceiptClaimWorkflow(context, reserved.snapshot, packResult);
+    }
+    const before = await context.repository.get(key);
+    t.mock.method(context.repository, 'getReceiptClaimWorkflowOperation', async () => ({
+      ...original, data: { ...original.data, dudeIds: [46, 47, 49] },
+    }));
+    const recovered = await recoverReceiptClaimWorkflow(context, operationId);
+    assert.equal(recovered?.operation.phase, winner === 'advance' ? undefined : winner === 'complete' ? 'complete' : 'pending');
+    assert.deepEqual(await context.repository.get(key), before);
+  }
+});
+
+test('receipt recovery preserves identity failures even when an assignment changed', async (t) => {
+  const { context, database } = setup({}, pack, { irlClaims: [pack] });
+  t.after(() => database.close());
+  const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+  if (reserved.status !== 'pending') return assert.fail();
+  const { operationId, generation } = reserved.snapshot.operation;
+  const key = commerceKeys.claimCode(CODE);
+  await context.repository.run(NOW, (unit) => unit.update(key, { processingAttemptId: 'other', dudeIds: [46, 47, 49] }));
+  const before = await context.repository.get(key);
+  await assert.rejects(recoverReceiptClaimWorkflow(context, operationId), /identity is inconsistent/);
+  await assert.rejects(recoverReceiptClaimWorkflow(context, operationId, generation), /identity is inconsistent/);
+  assert.deepEqual(await context.repository.get(key), before);
+});
+
+test('manual review write failures leave the inconsistent claim due for recovery', async (t) => {
+  const { context, db, database } = setup({}, pack, { irlClaims: [pack] });
+  t.after(() => database.close());
+  const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+  if (reserved.status !== 'pending') return assert.fail();
+  const { operationId } = reserved.snapshot.operation;
+  const key = commerceKeys.claimCode(CODE);
+  await context.repository.run(NOW, (unit) => unit.update(key, { dudeIds: [46, 47, 49] }));
+  const before = await context.repository.get(key);
+  const failure = new Error('D1 unavailable');
+  t.mock.method(context.repository, 'run', async () => { throw failure; }, { times: 1 });
+  await assert.rejects(recoverReceiptClaimWorkflow(context, operationId), (error) => error === failure);
+  assert.deepEqual(await context.repository.get(key), before);
+  assert.equal((await queryDueReceiptClaimWorkflows(db, NOW))[0].operationId, operationId);
+  assert.equal((await recoverReceiptClaimWorkflow(context, operationId))?.operation.phase, 'manual_review');
+  assert.deepEqual(await queryDueReceiptClaimWorkflows(db, NOW), []);
 });

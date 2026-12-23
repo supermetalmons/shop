@@ -1,3 +1,4 @@
+import { preorderRoutes } from '../../../../../shared/api/preorders.js';
 import { handleStripeCheckoutSession, STRIPE_CHECKOUT_SESSION_PATH } from '../stripeCheckout.js';
 import { handleDmxStripeOrders, DMX_STRIPE_ORDERS_PATH } from '../dmxStripeOrders.js';
 import { handleDmxStripeHistory, DMX_STRIPE_HISTORY_PATH } from '../dmxStripeHistory.js';
@@ -19,7 +20,7 @@ import {
   handleDeliveryReceiptRequest,
 } from '../deliveryReceipts.js';
 import { REVEAL_DUDES_PATH, handleRevealDudes } from '../revealDudes.js';
-import { handlePreorderRequest, PREORDER_PATHS } from '../preorders.js';
+import { handlePreorderRequest } from '../preorders.js';
 import {
   type WorkerRouteContext,
   type WorkerRouteResult,
@@ -170,8 +171,8 @@ async function dispatchReveal(context: WorkerRouteContext): Promise<WorkerRouteR
 }
 
 export const commerceRoutes: readonly ExactWorkerRoute[] = [
-  ...PREORDER_PATHS.map((path) => exactRoute(path, Object.freeze({
-    commerceMutation: path !== '/preorders/availability', cors: 'mi-note', profileOriginGate: true,
+  ...Object.values(preorderRoutes).map(({ path }) => exactRoute(path, Object.freeze({
+    commerceMutation: path !== preorderRoutes.availability.path, cors: 'mi-note', profileOriginGate: true,
     staff: 'optional', unexpectedError: 'profile',
   }), async (context) => {
     const result = await handlePreorderRequest(context.request, context.env, context.authContext, {

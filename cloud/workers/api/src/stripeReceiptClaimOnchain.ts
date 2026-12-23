@@ -196,7 +196,7 @@ export async function findPackReceiptById(
     if (normalizedError(error, '').code === 'not-found') return null;
     throw error;
   }
-  if (looksBurntOrClosed(asset) || assetOwner(asset) !== owner) return null;
+  if (asset.id !== assetId || looksBurntOrClosed(asset) || assetOwner(asset) !== owner) return null;
   if (!assetMatchesReceiptMetadataIdentity(asset, receiptIdentity(runtime), { kind: 'box', id: boxId })) {
     throw new StripeReceiptClaimError('failed-precondition', 'Receipt claim is not ready yet; assigned pack receipt belongs to a different drop.');
   }
@@ -220,7 +220,7 @@ export async function findFigureReceiptById(
     if (normalizedError(error, '').code === 'not-found') return null;
     throw error;
   }
-  if (looksBurntOrClosed(asset) || assetOwner(asset) !== owner) return null;
+  if (asset.id !== assetId || looksBurntOrClosed(asset) || assetOwner(asset) !== owner) return null;
   if (!assetMatchesReceiptMetadataIdentity(asset, receiptIdentity(runtime), { kind: 'figure', id: figureId })) {
     throw new StripeReceiptClaimError('failed-precondition', 'Direct card receipt claim target belongs to a different drop.');
   }

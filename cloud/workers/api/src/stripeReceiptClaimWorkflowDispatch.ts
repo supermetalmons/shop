@@ -10,6 +10,7 @@ import {
   loadReceiptClaimWorkflow,
   markReceiptClaimWorkflowDispatched,
   queryDueReceiptClaimWorkflows,
+  recoverReceiptClaimWorkflow,
   type ReceiptClaimWorkflowDueCandidate,
 } from './stripeReceiptClaimWorkflowStore.js';
 import {
@@ -190,9 +191,11 @@ export async function reconcileReceiptClaimWorkflows(
       if (!isReceiptClaimWorkflowOperationId(operationId)) {
         throw new StripeReceiptClaimError('failed-precondition', 'Receipt claim recovery operation ID is invalid.');
       }
-      const snapshot = await (overrides.load || loadReceiptClaimWorkflow)(receiptClaimWorkflowContext(env, signal, nowMs()), operationId);
+      const snapshot = await (overrides.load || recoverReceiptClaimWorkflow)(receiptClaimWorkflowContext(env, signal, nowMs()), operationId);
       if (!snapshot) return 'skipped';
-      const current = await (overrides.ensure || ensureReceiptClaimWorkflowRunning)(env, snapshot, signal);
+      const current = snapshot.operation.phase === 'pending'
+        ? await (overrides.ensure || ensureReceiptClaimWorkflowRunning)(env, snapshot, signal)
+        : snapshot;
       const outcome = current.operation.phase === 'complete' ? 'completed'
         : current.operation.phase === 'pending' ? 'deferred' : 'failed';
       if (outcome === 'failed') {

@@ -14,22 +14,18 @@ type FulfillmentOrdersState = {
   generation: number;
   orders: FulfillmentOrder[];
   orderPageKeys: string[][];
-  cursorsByDropId: CursorsByDropId;
+  cursorsByDropId: CursorsByDropId | null;
   loading: boolean;
   loadingMore: boolean;
   hasMore: boolean;
+  ordersLoadError: string | null;
   ordersError: string | null;
 };
 
 type FulfillmentOrdersAction =
   | { type: 'reset'; generation: number; enabled: boolean }
-  | {
-      type: 'initialLoaded';
-      orders: FulfillmentOrder[];
-      cursorsByDropId: CursorsByDropId;
-    }
-  | { type: 'moreStarted' }
-  | { type: 'moreLoaded'; orders: FulfillmentOrder[]; cursorsByDropId: CursorsByDropId }
+  | { type: 'started' }
+  | { type: 'loaded'; orders: FulfillmentOrder[]; cursorsByDropId: CursorsByDropId }
   | { type: 'failed'; error: string }
   | { type: 'updateOrder'; key: string; update: OrderUpdater }
   | { type: 'setError'; error: string | null };
@@ -39,10 +35,11 @@ function createFulfillmentOrdersState(generation = 0, enabled = false): Fulfillm
     generation,
     orders: [],
     orderPageKeys: [],
-    cursorsByDropId: {},
+    cursorsByDropId: null,
     loading: enabled,
     loadingMore: false,
     hasMore: enabled,
+    ordersLoadError: null,
     ordersError: null,
   };
 }
@@ -51,30 +48,29 @@ function fulfillmentOrdersReducer(state: FulfillmentOrdersState, action: Fulfill
   switch (action.type) {
     case 'reset':
       return createFulfillmentOrdersState(action.generation, action.enabled);
-    case 'initialLoaded':
+    case 'started':
       return {
         ...state,
-        orders: action.orders,
-        orderPageKeys: action.orders.length ? [action.orders.map(fulfillmentOrderKey)] : [],
-        cursorsByDropId: action.cursorsByDropId,
-        hasMore: Object.values(action.cursorsByDropId).some(Boolean),
-        loading: false,
+        loading: state.cursorsByDropId === null,
+        loadingMore: state.cursorsByDropId !== null,
+        ordersLoadError: null,
       };
-    case 'moreStarted':
-      return { ...state, loadingMore: true, ordersError: null };
-    case 'moreLoaded':
+    case 'loaded': {
+      const orders = sortFulfillmentOrders(dedupeOrdersByKey(action.orders, new Set(state.orders.map(fulfillmentOrderKey))));
       return {
         ...state,
-        orders: state.orders.concat(action.orders),
-        orderPageKeys: action.orders.length
-          ? state.orderPageKeys.concat([action.orders.map(fulfillmentOrderKey)])
+        orders: state.orders.concat(orders),
+        orderPageKeys: orders.length
+          ? state.orderPageKeys.concat([orders.map(fulfillmentOrderKey)])
           : state.orderPageKeys,
         cursorsByDropId: action.cursorsByDropId,
         hasMore: Object.values(action.cursorsByDropId).some(Boolean),
+        loading: false,
         loadingMore: false,
       };
+    }
     case 'failed':
-      return { ...state, ordersError: action.error, loading: false, loadingMore: false };
+      return { ...state, ordersLoadError: action.error, loading: false, loadingMore: false };
     case 'updateOrder':
       return {
         ...state,
@@ -112,78 +108,48 @@ export function useFulfillmentOrders(
   );
 
   useLayoutEffect(() => {
-    if (!state.loadingMore) paginationPendingRef.current = false;
+    if (!state.loading && !state.loadingMore) paginationPendingRef.current = false;
   }, [state]);
+
+  const loadPage = useCallback(async (generation: number, cursors: CursorsByDropId | null) => {
+    paginationPendingRef.current = true;
+    const dropIds = selectedDropIds.filter((dropId) => !cursors || cursors[dropId]);
+    try {
+      const responses = await Promise.all(dropIds.map(async (dropId) => {
+        const { orders, nextCursor } = await api.listFulfillmentOrders({
+          limit: FULFILLMENT_ORDER_REQUEST_LIMIT, cursor: cursors?.[dropId] ?? null, dropId,
+        });
+        return { dropId, orders, nextCursor };
+      }));
+      if (generationRef.current !== generation) return;
+      const cursorsByDropId = { ...cursors };
+      for (const response of responses) cursorsByDropId[response.dropId] = response.nextCursor ?? null;
+      dispatch({ type: 'loaded', orders: responses.flatMap((response) => response.orders), cursorsByDropId });
+    } catch (error) {
+      if (generationRef.current !== generation) return;
+      console.error(error);
+      const fallback = cursors ? 'Failed to load more orders' : 'Failed to load orders';
+      dispatch({ type: 'failed', error: error instanceof Error && error.message ? error.message : fallback });
+    }
+  }, [api, selectedDropIds]);
 
   useLayoutEffect(() => {
     const generation = ++generationRef.current;
-    const isCurrent = () => generationRef.current === generation;
     paginationPendingRef.current = false;
     dispatch({ type: 'reset', generation, enabled: canLoad });
     onReset();
-
-    const loadInitial = async () => {
-      try {
-        const responses = await Promise.all(selectedDropIds.map(async (dropId) => {
-          const ordersResponse = await api.listFulfillmentOrders({ limit: FULFILLMENT_ORDER_REQUEST_LIMIT, cursor: null, dropId });
-          return {
-            dropId,
-            orders: Array.isArray(ordersResponse.orders) ? ordersResponse.orders : [],
-            nextCursor: ordersResponse.nextCursor || null,
-          };
-        }));
-        if (!isCurrent()) return;
-        const orders = sortFulfillmentOrders(dedupeOrdersByKey(responses.flatMap((response) => response.orders)));
-        const cursorsByDropId = Object.fromEntries(responses.map((response) => [response.dropId, response.nextCursor]));
-        dispatch({ type: 'initialLoaded', orders, cursorsByDropId });
-      } catch (error) {
-        if (!isCurrent()) return;
-        console.error(error);
-        dispatch({ type: 'failed', error: error instanceof Error ? error.message : 'Failed to load orders' });
-      }
-    };
-
-    if (canLoad) void loadInitial();
+    if (canLoad) void loadPage(generation, null);
     return () => {
       generationRef.current += 1;
       paginationPendingRef.current = false;
     };
-  }, [api, canLoad, enabled, onReset, selectedDropIds, walletAddress]);
+  }, [canLoad, enabled, loadPage, onReset, walletAddress]);
 
   const loadMore = useCallback(async () => {
     if (!isCurrentScope() || paginationPendingRef.current || state.loading || state.loadingMore || !state.hasMore) return;
-    const dropIdsWithMore = selectedDropIds.filter((dropId) => state.cursorsByDropId[dropId]);
-    if (!dropIdsWithMore.length) {
-      dispatch({ type: 'moreLoaded', orders: [], cursorsByDropId: state.cursorsByDropId });
-      return;
-    }
-    paginationPendingRef.current = true;
-    dispatch({ type: 'moreStarted' });
-    const existingOrderKeys = new Set(state.orders.map(fulfillmentOrderKey));
-    try {
-      const responses = await Promise.all(dropIdsWithMore.map(async (dropId) => {
-        const response = await api.listFulfillmentOrders({
-          limit: FULFILLMENT_ORDER_REQUEST_LIMIT,
-          cursor: state.cursorsByDropId[dropId],
-          dropId,
-        });
-        return {
-          dropId,
-          orders: Array.isArray(response.orders) ? response.orders : [],
-          nextCursor: response.nextCursor || null,
-        };
-      }));
-      if (!isCurrentScope()) return;
-      const cursorsByDropId = { ...state.cursorsByDropId };
-      responses.forEach((response) => { cursorsByDropId[response.dropId] = response.nextCursor; });
-      const orders = sortFulfillmentOrders(dedupeOrdersByKey(responses.flatMap((response) => response.orders), existingOrderKeys));
-      dispatch({ type: 'moreLoaded', orders, cursorsByDropId });
-    } catch (error) {
-      if (!isCurrentScope()) return;
-      console.error(error);
-      dispatch({ type: 'failed', error: error instanceof Error ? error.message : 'Failed to load more orders' });
-    }
-  }, [api, isCurrentScope, selectedDropIds, state]);
+    dispatch({ type: 'started' });
+    await loadPage(state.generation, state.cursorsByDropId);
+  }, [isCurrentScope, loadPage, state.cursorsByDropId, state.generation, state.hasMore, state.loading, state.loadingMore]);
 
   const updateOrder = useCallback((key: string, update: OrderUpdater) => {
     if (isCurrentScope()) dispatch({ type: 'updateOrder', key, update });
@@ -200,6 +166,7 @@ export function useFulfillmentOrders(
     loading: state.loading,
     loadingMore: state.loadingMore,
     hasMore: state.hasMore,
+    ordersLoadError: state.ordersLoadError,
     ordersError: state.ordersError,
     loadMore,
     updateOrder,

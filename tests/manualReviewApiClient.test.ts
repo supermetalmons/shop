@@ -10,7 +10,7 @@ const cursor = manualReviewDocumentCursor(DROP, {
 });
 
 test('manual-review client serializes pagination and validates its next cursor', async () => {
-  const api = createFulfillmentApiClient(async (path, body) => {
+  const api = createFulfillmentApiClient(async ({ path }, body) => {
     assert.equal(path, '/fulfillment/manual-review-checkouts');
     assert.deepEqual(body, { dropId: DROP, limit: 25, cursor: null });
     return { checkouts: [], nextCursor: cursor };

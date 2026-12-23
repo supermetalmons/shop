@@ -195,7 +195,7 @@ export default function FulfillmentApp({
   const walletConnectingSeenRef = useRef(false);
   const [walletReady, setWalletReady] = useState(() => !walletAdapter.wallet || !autoConnectPossible);
   const authReady = sessionResolution === 'settled';
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null);
   const manualReviewMenuRef = useRef<HTMLDivElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -256,6 +256,8 @@ export default function FulfillmentApp({
     loadMoreManualReview,
     loading,
     loadingMore,
+    hasMore,
+    ordersLoadError,
     ordersError,
     loadMore,
     setOrdersError,
@@ -376,19 +378,22 @@ export default function FulfillmentApp({
   useFigureMetadataTargets(fulfillmentFigureMetadataTargets);
 
   useEffect(() => {
-    const node = sentinelRef.current;
-    if (!node || !hasFulfillmentAccess || !signedIn || !selectedDropIds.length) return;
+    if (!sentinel || !hasMore || loading || loadingMore || ordersLoadError) return;
+    let active = true;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
+        if (active && entries.some((entry) => entry.isIntersecting)) {
           void loadMore();
         }
       },
       { rootMargin: '240px' },
     );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [hasFulfillmentAccess, signedIn, selectedDropIds, loadMore]);
+    observer.observe(sentinel);
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [sentinel, hasMore, loading, loadingMore, ordersLoadError, loadMore]);
 
   const activeUpdateOrder = useMemo(
     () => orders.find((order) => fulfillmentOrderKey(order) === activeUpdateOrderKey) ?? null,
@@ -699,7 +704,7 @@ export default function FulfillmentApp({
                   </div>
                 ))}
               </div>
-            ) : selectedDropIds.length && loading ? null : selectedDropIds.length ? (
+            ) : selectedDropIds.length && !loading && !ordersLoadError ? (
               <div className="muted small">
                 {orderVisibilityFilter === 'all'
                   ? 'No orders.'
@@ -712,7 +717,15 @@ export default function FulfillmentApp({
             ) : null}
 
             {selectedDropIds.length && loadingMore ? <div className="muted small">Loading more…</div> : null}
-            <div ref={sentinelRef} />
+            {selectedDropIds.length && ordersLoadError ? (
+              <div className="row">
+                <span className="error" role="alert">{ordersLoadError}</span>
+                <button type="button" className="secondary-light" onClick={() => void loadMore()}>
+                  Retry loading orders
+                </button>
+              </div>
+            ) : null}
+            <div ref={setSentinel} />
           </section>
         )
       ) : null}

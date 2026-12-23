@@ -1340,9 +1340,16 @@ test('ShipStation shipment route returns an existing Commerce shipment without c
 });
 
 test('ShipStation shipment route never cleans up a claim it did not acquire', async (t) => {
+  const label = { labelId: 'old-label', shipmentId: 'old-shipment', status: 'completed' };
   for (const [orderFields, expectedCode] of [
     [{ shipstation: { claimedAt: NOW_MS - 1_000, claimedBy: OTHER } }, 'aborted'],
     [{ shipstation: {}, source: 'admin_irl_redeem' }, 'failed-precondition'],
+    [{ shipstation: {}, fulfillmentStatus: 'Shipped' }, 'failed-precondition'],
+    [{ shipstation: { label } }, 'failed-precondition'],
+    [{ shipstation: { label: { ...label, status: 'processing' } } }, 'failed-precondition'],
+    [{ shipstation: { labelPurchase: { status: 'unknown' } } }, 'failed-precondition'],
+    [{ shipstation: { labelPurchase: { status: 'purchasing' } } }, 'failed-precondition'],
+    [{ shipstation: { label: { ...label, status: 'voided' }, labelPurchase: { status: 'unknown' } } }, 'failed-precondition'],
   ] as const) {
     const fixture = orderFixture(t, orderFields);
     let writes = 0;
@@ -1944,7 +1951,8 @@ test('ShipStation shipment route retains its claim when final persistence confli
 });
 
 test('ShipStation shipment route adopts an external-id match without creating a duplicate', async (t) => {
-  const fixture = orderFixture(t, { shipstation: { claimedAt: NOW_MS - 120_001, claimedBy: OTHER } });
+  const label = { labelId: 'voided-label', shipmentId: 'shipment-adopted', status: 'voided' };
+  const fixture = orderFixture(t, { shipstation: { label, claimedAt: NOW_MS - 120_001, claimedBy: OTHER } });
   let mutationCalls = 0;
   const providerFetch: typeof fetch = async (input, init) => {
     assert.equal(new URL(String(input)).pathname, '/v2/shipments/external_shipment_id/mons-card_nft_2-7');
@@ -1980,6 +1988,7 @@ test('ShipStation shipment route adopts an external-id match without creating a 
     shipstationAddedAt: NOW_MS,
   });
   assert.equal(mutationCalls, 0);
+  assert.deepEqual(fixture.station().label, label);
 });
 
 test('ShipStation shipment route retains only its own claim after an ambiguous create failure', async (t) => {

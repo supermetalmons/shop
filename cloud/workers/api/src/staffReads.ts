@@ -1,3 +1,5 @@
+import { fulfillmentRoutes } from '../../../../shared/api/fulfillment.js';
+import { profileRoutes, type DeliveryOrderOwnersRequest, type DeliveryOrderOwnersResponse } from '../../../../shared/api/profile.js';
 import type { NotificationOutboxRecord } from '../../../../shared/notificationOutbox.js';
 import type { ShipmentPageRequest } from '../../../../shared/shipmentHistory.js';
 import {
@@ -22,6 +24,7 @@ import {
   isFulfillmentManualReviewCursor,
   manualReviewDocumentCursor,
 } from '../../../../shared/fulfillmentManualReviewPagination.js';
+import { isFulfillmentOrdersCursor } from '../../../../shared/fulfillmentOrdersPagination.js';
 import { normalizeDropId } from '../../../../shared/deploymentCore.js';
 import { DEPLOYMENT_DROPS } from '../../../../shared/deploymentRegistry.js';
 import { dmxStripeChainIdForDropId, dmxStripeNetwork } from '../../../../shared/ethereum/dmxStripe.js';
@@ -64,10 +67,10 @@ import {
   type ReadRequestResult,
 } from './profileReadSupport.js';
 
-export const ADMIN_PROFILE_PATH = '/admin/profile';
-export const ADMIN_DELIVERY_ORDER_OWNERS_PATH = '/admin/delivery-order-owners';
-export const FULFILLMENT_ORDERS_PATH = '/fulfillment/orders';
-export const FULFILLMENT_MANUAL_REVIEW_PATH = '/fulfillment/manual-review-checkouts';
+export const ADMIN_PROFILE_PATH = profileRoutes.adminProfile.path;
+export const ADMIN_DELIVERY_ORDER_OWNERS_PATH = profileRoutes.deliveryOrderOwners.path;
+export const FULFILLMENT_ORDERS_PATH = fulfillmentRoutes.orders.path;
+export const FULFILLMENT_MANUAL_REVIEW_PATH = fulfillmentRoutes.manualReview.path;
 
 export type StaffReadPath =
   | typeof ADMIN_PROFILE_PATH
@@ -124,7 +127,7 @@ const defaultDependencies: StaffReadDependencies = {
 
 type ParsedStaffReadRequest =
   | { path: typeof ADMIN_PROFILE_PATH; ownerWallet: string; shipmentsPage: ShipmentPageRequest }
-  | { path: typeof ADMIN_DELIVERY_ORDER_OWNERS_PATH; cursor?: string; pageSize?: number }
+  | ({ path: typeof ADMIN_DELIVERY_ORDER_OWNERS_PATH } & DeliveryOrderOwnersRequest)
   | { path: typeof FULFILLMENT_ORDERS_PATH; dropId: string; limit: number; cursor: FulfillmentOrdersCursor | null }
   | { path: typeof FULFILLMENT_MANUAL_REVIEW_PATH; dropId: string; limit: number; cursor?: FulfillmentManualReviewCursor | null };
 
@@ -141,22 +144,8 @@ function supportedDropId(value: unknown): string {
 
 function fulfillmentCursor(value: unknown): FulfillmentOrdersCursor | null {
   if (value === undefined || value === null) return null;
-  if (!isRecord(value) || !exactKeys(value, ['processedAt', 'id'])) {
-    throw new ProfileReadError('invalid-argument', 400, 'Invalid cursor.');
-  }
-  const processedAt = value.processedAt;
-  if (!isRecord(processedAt) || !exactKeys(processedAt, ['seconds', 'nanos'])) {
-    throw new ProfileReadError('invalid-argument', 400, 'Invalid cursor.');
-  }
-  if (
-    !Number.isSafeInteger(processedAt.seconds) || Number(processedAt.seconds) < 0 ||
-    !Number.isInteger(processedAt.nanos) || Number(processedAt.nanos) < 0 || Number(processedAt.nanos) > 999_999_999 ||
-    typeof value.id !== 'string' || !value.id || value.id.length > 128
-  ) throw new ProfileReadError('invalid-argument', 400, 'Invalid cursor.');
-  return {
-    processedAt: { seconds: Number(processedAt.seconds), nanos: Number(processedAt.nanos) },
-    id: value.id,
-  };
+  if (!isFulfillmentOrdersCursor(value)) throw new ProfileReadError('invalid-argument', 400, 'Invalid cursor.');
+  return value;
 }
 
 async function parseStaffReadRequest(
@@ -256,12 +245,10 @@ function decodeOwnersCursor(value: unknown): string | null {
   }
 }
 
-async function loadDeliveryOrderOwners(args: {
-  cursor?: string;
-  pageSize?: number;
+async function loadDeliveryOrderOwners(args: DeliveryOrderOwnersRequest & {
   repository: Pick<D1CommerceRepository, 'queryDeliveryOrderOwners'>;
   signal: AbortSignal;
-}): Promise<{ owners: string[]; nextCursor: string | null; hasMore: boolean }> {
+}): Promise<DeliveryOrderOwnersResponse> {
   const pageSize = args.pageSize ?? DELIVERY_ORDER_OWNER_PAGE_SIZE;
   const targetCount = pageSize + 1;
   const candidateLimit = Math.max(

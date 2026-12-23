@@ -227,9 +227,11 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
               </div>
             ) : null}
 
-            {activeShipstationPurchaseUnknown ? (
+            {activeShipstationPurchaseUnknown || activeShipstationOrder.shipstationUnlinkedLabelError ? (
               <div className="shipstation-notice" role="status">
-                ShipStation may already have charged for this label. Check its status before taking any other action.
+                {activeShipstationOrder.shipstationShipmentId
+                  ? 'ShipStation may already have charged for this label. Check its status before taking any other action.'
+                  : 'This order has no linked shipment. Check the label in ShipStation before continuing.'}
               </div>
             ) : null}
 
@@ -477,7 +479,8 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
                 {shipstationVoiding ? 'Voiding…' : 'Confirm void'}
               </button>
             </>
-          ) : activeShipstationPurchaseUnknown || activeShipstationLabel?.status === 'processing' ||
+          ) : activeShipstationPurchaseUnknown && !activeShipstationOrder?.shipstationShipmentId ? null
+          : activeShipstationPurchaseUnknown || activeShipstationLabel?.status === 'processing' ||
             (labelError && !activeShipstationErrorCheck?.canRetry) ? (
             <button type="button" onClick={() => void refreshShipstationLabel(false)} disabled={activeShipstationBusy}>
               {shipstationLabelLoading ? 'Checking…' : labelError ? 'Check label status' : 'Check purchase status'}

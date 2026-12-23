@@ -1,4 +1,5 @@
 import { parseDeliveryAddressSnapshot } from '../deliveryOrderReadModel.js';
+import { fulfillmentRoutes } from '../../../../../shared/api/fulfillment.js';
 import {
   claimFulfillmentShipStationShipment,
   transitionFulfillmentShipStationShipmentClaim,
@@ -55,7 +56,6 @@ import {
   defineProfileWriteOperation,
 } from '../profileWriteOperation.js';
 
-const FULFILLMENT_SHIPSTATION_SHIPMENT_PATH = '/fulfillment/shipstation-shipment';
 const SHIPSTATION_SHIPMENT_OPERATION_TIMEOUT_MS = 55_000;
 const MAX_SHIPSTATION_SHIPMENT_REQUEST_BYTES = 2048;
 const shipStationAddressPatchSchema = z.object({
@@ -176,6 +176,7 @@ async function addFulfillmentOrderToShipStation(
         deliveryId: body.deliveryId,
         shipmentId: claim.shipmentId,
         alreadyAdded: true,
+        fulfillmentTrackingCode: claim.fulfillmentTrackingCode,
         ...(claim.addedAt ? { shipstationAddedAt: claim.addedAt } : {}),
       };
     }
@@ -258,7 +259,7 @@ async function addFulfillmentOrderToShipStation(
     if (!shipmentId) throw new ShipStationRatesProviderError('internal', 'ShipStation did not return a shipment id');
     const packageDetails = shipStationPackageDetails(shipment);
     const storedPackage = appliedPackage ?? packageDetails.package;
-    await persistFulfillmentShipStationShipment({
+    const fulfillmentTrackingCode = await persistFulfillmentShipStationShipment({
       claimId,
       common,
       deliveryId: body.deliveryId,
@@ -273,6 +274,7 @@ async function addFulfillmentOrderToShipStation(
       deliveryId: body.deliveryId,
       shipmentId,
       alreadyAdded: Boolean(existing),
+      fulfillmentTrackingCode,
       shipstationAddedAt: common.nowMs,
     };
   } catch (error) {
@@ -313,7 +315,7 @@ async function addFulfillmentOrderToShipStation(
 
 export const shipStationShipmentOperations = [
   defineProfileWriteOperation({
-    path: FULFILLMENT_SHIPSTATION_SHIPMENT_PATH,
+    path: fulfillmentRoutes.shipment.path,
     schema: shipStationShipmentSchema,
     maxBytes: MAX_SHIPSTATION_SHIPMENT_REQUEST_BYTES,
     timeoutMs: SHIPSTATION_SHIPMENT_OPERATION_TIMEOUT_MS,

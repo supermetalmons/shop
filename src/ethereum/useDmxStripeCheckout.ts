@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { onlineManager, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { DMX_CHECKOUT_GUEST_HEADER, DMX_STRIPE_PRICE_CHANGED, dmxStripeNetwork, isDmxStripeSessionId } from '../../shared/ethereum/dmxStripe';
-import { DMX_STRIPE_ORDERS_PATH, parseDmxStripeOrders, type DmxStripeOrderSummary } from '../../shared/ethereum/dmxStripeOrders';
+import { parseDmxStripeOrders, type DmxStripeOrderSummary } from '../../shared/ethereum/dmxStripeOrders';
+import { commerceRoutes } from '../../shared/api/commerce';
+import { endpoint } from '../api/endpoint';
 import { DMX_SALE_MAX_QUANTITY, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { createStripeCheckoutSession } from '../api/commerce';
 import { getDmxStripeDeliveryHistory } from '../api/profile';
@@ -20,6 +22,10 @@ import type { DmxVendingReveal } from './DmxVendingPreview';
 import { checkoutFailure, reconcileDmxShipments } from './dmxShipmentReconciliation';
 import { useDmxShipmentDisputes } from './useDmxShipmentDisputes';
 
+const readDmxOrders = endpoint(commerceRoutes.dmxOrders, (value, request) => {
+  const orders = parseDmxStripeOrders(value, request.chainId);
+  return orders.every(order => request.sessionIds.includes(order.sessionId)) ? {orders} : null;
+}, 'Invalid DMX order response.');
 const subscribeSubject = (listener: () => void) => subscribeDmxGuestSession(listener);
 const PAYMENT_POLL_WINDOW_MS = 2 * 60_000;
 const PAYMENT_RECOVERY_WINDOW_MS = 30 * 60_000;
@@ -111,11 +117,13 @@ export function useDmxStripeCheckout(chainId: DmxSaleChainId, config: DmxSaleCon
     queryKey: orderKey,
     enabled: !pending && Boolean(authSubject) && sessions.length > 0,
     queryFn: async () => {
-      const result = parseDmxStripeOrders(await callProfileApi(DMX_STRIPE_ORDERS_PATH, { sessionIds: sessions,
-        ...(chainId === 1 ? { chainId } : {}) }, undefined,
-      { dmxGuestIdentity: true, credentialSubjectHeader: DMX_CHECKOUT_GUEST_HEADER, expectedAuthSubject: authSubject }), chainId);
+      const { orders } = await readDmxOrders(callProfileApi, {
+        sessionIds: sessions, ...(chainId === 1 ? { chainId } : {}),
+      }, undefined, {
+        dmxGuestIdentity: true, credentialSubjectHeader: DMX_CHECKOUT_GUEST_HEADER, expectedAuthSubject: authSubject,
+      });
       if (currentDmxGuestSubject() !== authSubject) throw new Error('Your checkout session changed.');
-      return result;
+      return orders;
     },
     refetchInterval: query => {
       const bySession = new Map((sameBuyer ? knownOrders : query.state.data ?? []).map(order => [order.sessionId, order]));

@@ -2,6 +2,7 @@ import { CommerceWriteConflict, isCommerceDeleteField } from './commerceReposito
 import { isBuyerOrderShippedNotificationEligible } from './buyerOrderShipped.js';
 import { runCommerceTransaction } from './commerceTransactions.js';
 import { ProfileReadError } from './dataAccess.js';
+import { parseDeliveryOrderShipStation } from './deliveryOrderReadModel.js';
 import { loadDeliveryOrderDocument, updateDeliveryOrder, type DeliveryOrderDocument } from './deliveryOrderStore.js';
 import type { FulfillmentDeliveryOrderUpdates } from './fulfillmentDeliveryOrderUpdates.js';
 import type { FulfillmentStoreContext } from './profileWriteCommerce.js';
@@ -25,10 +26,17 @@ export async function mutateDeliveryOrder<T>(args: {
       const mutation = args.build(record);
       if (mutation.updates) {
         const tracking = mutation.updates.fulfillmentTrackingCode;
-        if (tracking !== undefined && !isBuyerOrderShippedNotificationEligible({
+        const previous = mutation.updates['shipstation.label'] && parseDeliveryOrderShipStation(record.data);
+        const shipmentId = mutation.updates['shipstation.shipmentId'] ?? previous?.shipmentId;
+        const label = previous?.label;
+        const removesConflict = shipmentId && label && label.shipmentId !== shipmentId;
+        const outbox = removesConflict ? await unit.getNotificationOutbox(record.key.path, 'shipped') : null;
+        const saved = outbox?.state === 'pending' ? outbox.entries[0].payload : undefined;
+        if ((tracking !== undefined || saved) && !isBuyerOrderShippedNotificationEligible({
           ...record.data,
-          fulfillmentTrackingCode: isCommerceDeleteField(tracking) ? undefined : tracking,
-        })) {
+          fulfillmentTrackingCode: isCommerceDeleteField(tracking) ? undefined : tracking ?? record.data.fulfillmentTrackingCode,
+          ...(removesConflict ? { shipstation: { shipmentId, label } } : {}),
+        }, saved)) {
           await unit.cancelNotificationOutbox(record.key.path, 'shipped', 'order-no-longer-eligible');
         }
         await updateDeliveryOrder(unit, record.key, mutation.updates);

@@ -218,7 +218,7 @@ export function FulfillmentOrderCard({
     !isDmxTestnet &&
     !isInternalReceiptDeliveryOrderSource(order.source) &&
     (Boolean(order.shipstationShipmentId) || normalizeFulfillmentStatus(order.fulfillmentStatus) !== 'Shipped');
-  const labelError = order.shipstationLabel?.status === 'error';
+  const labelError = order.shipstationUnlinkedLabelError || order.shipstationLabel?.status === 'error';
   const showOrderEmailLine =
     showContactInfo && ((order.address.full !== '***' && Boolean(order.address.email)) || canEditOrderAddress);
   return (

@@ -91,3 +91,51 @@ test('recovery client always paginates broad requests and rejects missing or mis
   assert.deepEqual(await api.recoverMyDeliveryOrders({ dropId: 'card_nft_2', deliveryId: 7 }), result);
   assert.deepEqual(requests.at(-1), { dropId: 'card_nft_2', deliveryId: 7 });
 });
+
+test('delivery recovery rejects results outside the requested drop, delivery or pagination mode', async () => {
+  const target = { dropId: 'card_nft_2', deliveryId: 7 };
+  const item = { ...target, statusBefore: 'missing', outcome: 'not_found', verification: 'delivery_pda' };
+  const otherDrop = { ...item, dropId: 'clear_cards_devnet_v2' };
+  const single = { ...result, results: [item] };
+  const page = { ...result, results: [item, otherDrop], nextCursor: null };
+  const client = (response: unknown) => createCommerceApiClient(async () => response);
+  assert.deepEqual(await client(single).recoverMyDeliveryOrders(target), single);
+  assert.deepEqual(await client(page).recoverMyDeliveryOrders(), page);
+  await assert.rejects(client(page).recoverMyDeliveryOrders({ dropId: target.dropId }), /Invalid delivery recovery response/);
+  for (const response of [
+    { ...result, results: [otherDrop] },
+    { ...result, results: [{ ...item, deliveryId: 8 }] },
+    { ...result, results: [item, item] },
+    { ...single, nextCursor: null },
+    { ...single, nextCursor: encodeDeliveryRecoveryCursor(cursor) },
+  ]) {
+    assert.ok(parseRecoverDeliveryOrdersResult(response));
+    await assert.rejects(client(response).recoverMyDeliveryOrders(target), /Invalid delivery recovery response/);
+  }
+});
+
+test('invalid targeted recovery never falls back to a broad request', async () => {
+  const api = createCommerceApiClient(async () => assert.fail('Unexpected recovery request'));
+  for (const request of [
+    { deliveryId: 7 },
+    { deliveryId: 7, dropId: '   ' },
+    { deliveryId: 7, dropId: 'card_nft_2', cursor: null },
+    { deliveryId: Number.NaN, dropId: 'card_nft_2' },
+  ]) {
+    await assert.rejects(Reflect.apply(api.recoverMyDeliveryOrders, api, [request]), /Invalid targeted delivery recovery request/);
+  }
+});
+
+test('forced recovery sends only exact positive uint32 delivery IDs', async () => {
+  const requests: unknown[] = [];
+  const api = createCommerceApiClient(async (_route, body) => { requests.push(body); return result; });
+  const target = { dropId: 'card_nft_2', force: true };
+  for (const deliveryId of [7.9, 0, -1, 0x1_0000_0000, Infinity]) {
+    await assert.rejects(api.recoverMyDeliveryOrders({ ...target, deliveryId }), /Invalid targeted delivery recovery request/);
+  }
+  assert.deepEqual(requests, []);
+  for (const deliveryId of [1, 0xffff_ffff]) {
+    await api.recoverMyDeliveryOrders({ ...target, deliveryId });
+    assert.deepEqual(requests.at(-1), { ...target, deliveryId });
+  }
+});

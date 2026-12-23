@@ -11,6 +11,7 @@ import {
   failReceiptClaimWorkflow,
   loadReceiptClaimWorkflow,
   persistReceiptClaimWorkflowSubmission,
+  recoverReceiptClaimWorkflow,
 } from './stripeReceiptClaimWorkflowStore.js';
 import {
   isReceiptClaimWorkflowOperationId,
@@ -151,7 +152,7 @@ export async function runStripeReceiptClaimWorkflow(
   }
   return step.do('persist receipt claim failure', CLEANUP_CONFIG, async () => {
     const signal = AbortSignal.timeout(25_000);
-    const snapshot = await dependencies.load(context(signal), payload.operationId);
+    const snapshot = await (overrides.load || recoverReceiptClaimWorkflow)(context(signal), payload.operationId, payload.generation);
     if (snapshot?.operation.phase === 'complete') {
       return { version: 1, operationId: payload.operationId, status: 'complete' } as const;
     }

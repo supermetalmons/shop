@@ -1,5 +1,6 @@
 import type { FulfillmentOrder } from '../../../../shared/contracts.js';
 import { fulfillmentOrderFromRecord } from '../../../../shared/fulfillmentReadModel.js';
+import { isMismatchedShipmentTracking, normalizeOptionalFulfillmentTrackingCode } from '../../../../shared/fulfillmentTracking.js';
 import { STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE } from '../../../../shared/fulfillmentSources.js';
 import { shippedNotificationState, type NotificationOutboxRecord } from '../../../../shared/notificationOutbox.js';
 import { isStripeChargebackSessionId } from '../../../../shared/stripeChargebacks.js';
@@ -39,10 +40,21 @@ export function fulfillmentOrderSummaryFromDocument(
   const shippedState = shippedNotificationState(options.shippedOutbox);
   if (shippedState) fields.buyerOrderShippedEmailState = shippedState;
   const sessionId = fulfillmentStripeSessionId(document, options.dropId);
-  return fulfillmentOrderFromRecord(document.key.documentId, fields, {
+  const order = fulfillmentOrderFromRecord(document.key.documentId, fields, {
     canViewSensitiveAddress: options.canViewSensitiveAddress,
     decryptAddress: options.decryptAddress,
     dropId: options.dropId,
     stripeChargeback: sessionId !== null && options.chargebackSessionIds.has(sessionId),
   });
+  const label = order?.shipstationLabel;
+  if (order && label && label.shipmentId !== order.shipstationShipmentId) {
+    if (!normalizeOptionalFulfillmentTrackingCode(fields.fulfillmentTrackingCode) ||
+      isMismatchedShipmentTracking(order.fulfillmentTrackingCode, order.shipstationShipmentId, label)) {
+      delete order.fulfillmentTrackingCode;
+    }
+    delete order.shipstationLabel;
+    if (!order.shipstationShipmentId && label.status === 'error') order.shipstationUnlinkedLabelError = true;
+    else if (order.shipstationShipmentId || label.status !== 'voided') order.shipstationPurchaseUnknown = true;
+  }
+  return order;
 }

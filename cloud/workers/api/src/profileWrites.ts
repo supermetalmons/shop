@@ -1,3 +1,5 @@
+import { fulfillmentRoutes, type DeliveryOrderFulfillmentResponse } from '../../../../shared/api/fulfillment.js';
+import { profileRoutes } from '../../../../shared/api/profile.js';
 import { setFulfillmentAddress } from './fulfillmentAddressStore.js';
 import { z } from 'zod';
 import { normalizeCountryCode } from '../../../../shared/countryNormalization.js';
@@ -53,10 +55,7 @@ import {
   BUYER_ORDER_SHIPPED_EMAIL_QUEUED,
 } from './buyerOrderShipped.js';
 import { publishBuyerOrderShippedNotification } from './buyerOrderShippedOutbox.js';
-import {
-  setDeliveryOrderFulfillment,
-  type DeliveryOrderFulfillmentResponse,
-} from './deliveryOrderCommerce.js';
+import { setDeliveryOrderFulfillment } from './deliveryOrderCommerce.js';
 import {
   type ProfileWriteDependencies,
   type ProfileWriteEnv,
@@ -79,9 +78,9 @@ import { requireEthereum111kWrites } from './ethereumControl.js';
 import { EthereumApiError } from './ethereumError.js';
 import { isEthereum111kFenceError } from '../../../../shared/ethereum/control.js';
 
-export const PROFILE_ADDRESSES_PATH = '/profile/addresses';
-const FULFILLMENT_ORDER_STATUS_PATH = '/fulfillment/order-status';
-const FULFILLMENT_ORDER_ADDRESS_PATH = '/fulfillment/order-address';
+export const PROFILE_ADDRESSES_PATH = profileRoutes.addresses.path;
+const FULFILLMENT_ORDER_STATUS_PATH = fulfillmentRoutes.orderStatus.path;
+const FULFILLMENT_ORDER_ADDRESS_PATH = fulfillmentRoutes.orderAddress.path;
 
 type ProfileWriteMetrics = {
   upstreamCalls: number;
@@ -388,9 +387,10 @@ export async function handleProfileWriteRequest(
         deadline,
         defer: dependencies.defer,
       });
-      // Older fulfillment tabs reject unknown fields on a purchased label.
-      if (isRecord(payload) && isRecord(payload.label) && request.headers.get(FULFILLMENT_TRACKING_HEADER) !== 'label') {
-        delete payload.label.trackable;
+      // Older fulfillment tabs reject unknown tracking fields.
+      if (isRecord(payload) && request.headers.get(FULFILLMENT_TRACKING_HEADER) !== 'label') {
+        if (isRecord(payload.label)) delete payload.label.trackable;
+        if (path === fulfillmentRoutes.shipment.path) delete payload.fulfillmentTrackingCode;
       }
       return { response: jsonResponse(payload, 200), metrics, authOutcome: 'accepted' };
     } catch (error) {

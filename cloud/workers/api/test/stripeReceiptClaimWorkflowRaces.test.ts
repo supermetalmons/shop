@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { StripeReceiptClaimResult } from '../../../../shared/contracts.js';
 import { D1CommerceRepository, commerceKeys } from '../src/commerceRepository.js';
 import { ensureReceiptClaimWorkflowRunning } from '../src/stripeReceiptClaimWorkflowDispatch.js';
 import { handleStripeReceiptClaimWorkflowStart } from '../src/stripeReceiptClaimWorkflowRoutes.js';
@@ -73,7 +74,7 @@ test('start returns completion committed before active Workflow deferral', async
   const fixture = setup();
   t.after(() => fixture.database.close());
   const reserved = await fixture.reserve();
-  const completion = { processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'box' as const, receiptsTransferred: 1, receiptTxs: [] };
+  const completion: StripeReceiptClaimResult = { processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'box', receiptsTransferred: 1, receiptTxs: [] };
   const response = await handleStripeReceiptClaimWorkflowStart(new Request('https://api.mons.shop/receipts/stripe/claim/start', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mons-Receipt-Claim-Request': crypto.randomUUID() },
     body: JSON.stringify({ code: CODE, recipient: RECIPIENT }),
@@ -116,7 +117,7 @@ for (const complete of [false, true]) {
     const reserved = await fixture.reserve();
     const nowMs = reserved.operation.deadlineAtMs + 1;
     const context = { ...fixture.context, nowMs };
-    const completion = { processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'box' as const, receiptsTransferred: 1, receiptTxs: [] };
+    const completion: StripeReceiptClaimResult = { processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'box', receiptsTransferred: 1, receiptTxs: [] };
     const response = await handleStripeReceiptClaimWorkflowStart(new Request('https://api.mons.shop/receipts/stripe/claim/start', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mons-Receipt-Claim-Request': crypto.randomUUID() },
       body: JSON.stringify({ code: CODE, recipient: RECIPIENT }),

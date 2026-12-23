@@ -3,29 +3,33 @@ import type {
   AddFulfillmentOrderToShipStationResponse,
   FulfillmentManualReviewCheckout,
   FulfillmentManualReviewCursor,
-  FulfillmentManualReviewPage,
   FulfillmentOrder,
-  FulfillmentOrdersCursor,
   FulfillmentShipStationAddressCorrectionDetails,
   FulfillmentStatus,
-  GetFulfillmentShipStationLabelRequest,
   GetFulfillmentShipStationLabelResponse,
-  GetFulfillmentShipStationRatesRequest,
   GetFulfillmentShipStationRatesResponse,
   PurchaseFulfillmentShipStationLabelRequest,
   PurchaseFulfillmentShipStationLabelResponse,
   ShipStationAddressPatch,
   ShipStationEditableAddressField,
   ShipStationPackageInput,
-  UpdateFulfillmentAddressRequest,
   UpdateFulfillmentAddressResponse,
   VoidFulfillmentShipStationLabelRequest,
   VoidFulfillmentShipStationLabelResponse,
 } from '../types';
 import { SHIPSTATION_EDITABLE_ADDRESS_FIELDS } from '../types';
+import {
+  fulfillmentRoutes,
+  type DeliveryOrderFulfillmentResponse,
+  type FulfillmentManualReviewRequest,
+  type FulfillmentOrdersRequest,
+} from '../../shared/api/fulfillment.ts';
+import { endpoint } from './endpoint';
+import { normalizeDropId } from '../../shared/deploymentCore.ts';
 import { parseShipStationPackage } from '../../shared/shipstationPackage.ts';
 import { FULFILLMENT_EXPECTED_STATUS_HEADER, FULFILLMENT_TRACKING_HEADER } from '../../shared/fulfillmentTracking.ts';
 import { isFulfillmentManualReviewCursor } from '../../shared/fulfillmentManualReviewPagination.ts';
+import { isFulfillmentOrdersCursor } from '../../shared/fulfillmentOrdersPagination.ts';
 import {
   callProfileApi as defaultCallProfileApi,
   ProfileApiError,
@@ -58,12 +62,8 @@ export function fulfillmentShipStationAddressCorrectionDetails(
   if (!(error instanceof ProfileApiError) || error.code !== 'failed-precondition') return null;
   return parseFulfillmentShipStationAddressCorrectionDetails(error.details);
 }
-export function parseFulfillmentStatusUpdate(value: unknown): {
-  buyerOrderShippedEmailState?: 'pending' | 'queued';
-  deliveryId: number;
-  fulfillmentStatus: FulfillmentStatus | '';
-  fulfillmentTrackingCode?: string;
-} | null {
+
+export function parseFulfillmentStatusUpdate(value: unknown): DeliveryOrderFulfillmentResponse | null {
   if (!isRecord(value)) return null;
   if (!hasExactRequiredAndOptionalKeys(
     value,
@@ -202,13 +202,13 @@ export function parseAddFulfillmentOrderToShipStation(
 ): AddFulfillmentOrderToShipStationResponse | null {
   if (!isRecord(value)) return null;
   const required = ['deliveryId', 'shipmentId', 'alreadyAdded'] as const;
-  const allowed = new Set<string>([...required, 'shipstationAddedAt']);
-  if (!required.every((key) => Object.hasOwn(value, key))) return null;
-  if (!Object.keys(value).every((key) => allowed.has(key))) return null;
+  if (!hasExactRequiredAndOptionalKeys(value, required, ['shipstationAddedAt', 'fulfillmentTrackingCode'])) return null;
+  const tracking = value.fulfillmentTrackingCode;
   if (
     !Number.isSafeInteger(value.deliveryId) || Number(value.deliveryId) <= 0 ||
     typeof value.shipmentId !== 'string' || !value.shipmentId ||
     typeof value.alreadyAdded !== 'boolean' ||
+    (tracking != null && (typeof tracking !== 'string' || !tracking || tracking.trim() !== tracking)) ||
     (value.shipstationAddedAt !== undefined && (
       typeof value.shipstationAddedAt !== 'number' ||
       !Number.isFinite(value.shipstationAddedAt) ||
@@ -219,6 +219,7 @@ export function parseAddFulfillmentOrderToShipStation(
     deliveryId: Number(value.deliveryId),
     shipmentId: value.shipmentId,
     alreadyAdded: value.alreadyAdded,
+    ...(tracking !== undefined ? { fulfillmentTrackingCode: tracking } : {}),
     ...(typeof value.shipstationAddedAt === 'number'
       ? { shipstationAddedAt: value.shipstationAddedAt }
       : {}),
@@ -506,124 +507,157 @@ function validDmxFulfillmentOrder(order: Record<string, unknown>): boolean {
       order.ethereumTransaction.chainId === evidence.proof.chainId && order.ethereumTransaction.hash === evidence.proof.transactionHash);
 }
 
+function validListedShipment(order: Record<string, unknown>): boolean {
+  const shipmentId = order.shipstationShipmentId;
+  if (order.shipstationUnlinkedLabelError !== undefined) {
+    return order.shipstationUnlinkedLabelError === true && shipmentId === undefined && order.shipstationLabel === undefined;
+  }
+  if (shipmentId !== undefined && (typeof shipmentId !== 'string' || !shipmentId.trim())) return false;
+  if (order.shipstationLabel === undefined) return true;
+  const label = parseFulfillmentShipStationLabel(order.shipstationLabel);
+  return label !== null && label.shipmentId === shipmentId;
+}
+
+const getOrders = endpoint(fulfillmentRoutes.orders, (response, args) => {
+  const dropId = normalizeDropId(args.dropId);
+  if (!dropId || !isRecord(response) || !Array.isArray(response.orders)) return null;
+  const orders = response.orders.filter((order): order is FulfillmentOrder =>
+    isRecord(order) &&
+    order.dropId === dropId &&
+    Number.isSafeInteger(order.deliveryId) && Number(order.deliveryId) > 0 &&
+    typeof order.owner === 'string' &&
+    typeof order.status === 'string' &&
+    validDmxFulfillmentOrder(order) &&
+    validListedShipment(order) &&
+    (order.ethereumTransaction === undefined ||
+      (order.source === 'ethereum' || order.source === DMX_REDEMPTION_DELIVERY_ORDER_SOURCE) && isRecord(order.ethereumTransaction) &&
+      hasExactKeys(order.ethereumTransaction, ['chainId', 'hash']) &&
+      (order.ethereumTransaction.chainId === 11155111 || order.ethereumTransaction.chainId === 31337 ||
+        order.source === DMX_REDEMPTION_DELIVERY_ORDER_SOURCE && order.ethereumTransaction.chainId === 1) &&
+      typeof order.ethereumTransaction.hash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(order.ethereumTransaction.hash)) &&
+    (order.buyerOrderShippedEmailState === undefined ||
+      order.buyerOrderShippedEmailState === 'pending' ||
+      order.buyerOrderShippedEmailState === 'queued') &&
+    isRecord(order.address) &&
+    Array.isArray(order.boxes) &&
+    Array.isArray(order.looseDudes) &&
+    (order.relics === undefined || Array.isArray(order.relics) &&
+      order.relics.every((id) => Number.isSafeInteger(id) && Number(id) > 0)) &&
+    Array.isArray(order.cardClaims) &&
+    order.cardClaims.every((claim) =>
+      isRecord(claim) &&
+      hasExactRequiredAndOptionalKeys(claim, ['figureId'], ['assetId', 'receiptClaimCode', 'receiptClaimStatus']) &&
+      Number.isSafeInteger(claim.figureId) && Number(claim.figureId) > 0 &&
+      ['assetId', 'receiptClaimCode', 'receiptClaimStatus'].every((key) =>
+        claim[key] === undefined || typeof claim[key] === 'string')));
+  if (orders.length !== response.orders.length) return null;
+  const cursor = response.nextCursor;
+  if (cursor !== undefined && cursor !== null && !isFulfillmentOrdersCursor(cursor, args.cursor)) return null;
+  return {
+    orders: orders.map((order) => ({
+      ...order,
+      relics: order.relics ?? [],
+    })),
+    nextCursor: cursor,
+  };
+}, 'Invalid fulfillment orders response');
+
+const getManualReview = endpoint(fulfillmentRoutes.manualReview, (response, args) => {
+  const dropId = normalizeDropId(args.dropId);
+  if (!dropId || !isRecord(response) || !Array.isArray(response.checkouts)) return null;
+  const checkouts = response.checkouts.filter((checkout): checkout is FulfillmentManualReviewCheckout =>
+    isRecord(checkout) &&
+    checkout.dropId === dropId &&
+    typeof checkout.sessionId === 'string' &&
+    typeof checkout.owner === 'string' &&
+    isRecord(checkout.address));
+  if (checkouts.length !== response.checkouts.length) return null;
+  let nextCursor: FulfillmentManualReviewCursor | null = null;
+  if (response.nextCursor !== null) {
+    if (!isFulfillmentManualReviewCursor(response.nextCursor, dropId)) return null;
+    nextCursor = response.nextCursor;
+  }
+  if (nextCursor && args.cursor && nextCursor.sortAtMs === args.cursor.sortAtMs &&
+    nextCursor.sessionId === args.cursor.sessionId && nextCursor.documentPath === args.cursor.documentPath) {
+    return null;
+  }
+  return { nextCursor, checkouts };
+}, 'Invalid fulfillment manual-review response');
+
+function forDelivery<T extends { deliveryId: number }>(parse: (value: unknown) => T | null) {
+  return (value: unknown, request: { deliveryId: number }) => {
+    const result = parse(value);
+    return result?.deliveryId === request.deliveryId ? result : null;
+  };
+}
+
+const statusForDelivery = forDelivery(parseFulfillmentStatusUpdate);
+const updateStatus = endpoint(fulfillmentRoutes.orderStatus, (value, request) => {
+  const result = statusForDelivery(value, request);
+  return result?.fulfillmentStatus === (request.status ?? '') ? result : null;
+}, 'Invalid fulfillment status response');
+
+const addressForDelivery = forDelivery(parseUpdateFulfillmentAddress);
+const updateAddress = endpoint(fulfillmentRoutes.orderAddress, (value, request) => {
+  const result = addressForDelivery(value, request);
+  return result?.address.full === request.full.trim() ? result : null;
+}, 'Invalid fulfillment address response');
+
+const addShipment = endpoint(fulfillmentRoutes.shipment, forDelivery(parseAddFulfillmentOrderToShipStation),
+  'Invalid fulfillment ShipStation shipment response');
+const getRates = endpoint(fulfillmentRoutes.rates, forDelivery(parseGetFulfillmentShipStationRates),
+  'Invalid fulfillment ShipStation rates response');
+const getLabel = endpoint(fulfillmentRoutes.label, forDelivery(parseGetFulfillmentShipStationLabel),
+  'Invalid fulfillment ShipStation label response');
+const purchaseLabel = endpoint(fulfillmentRoutes.labelPurchase, forDelivery(parsePurchaseFulfillmentShipStationLabel),
+  'Invalid fulfillment ShipStation label purchase response. Check purchase status before retrying.');
+const voidedLabelForDelivery = forDelivery(parseVoidFulfillmentShipStationLabel);
+const voidLabel = endpoint(fulfillmentRoutes.labelVoid, (value, request) => {
+  const result = voidedLabelForDelivery(value, request);
+  if (result && result.label.labelId !== request.labelId.trim()) {
+    throw new Error('ShipStation returned a different label. Check its status again.');
+  }
+  return result;
+}, 'Invalid fulfillment ShipStation label void response');
+
 const labelOptions = { headers: { [FULFILLMENT_TRACKING_HEADER]: 'label' } };
+
+export class ShipStationPurchaseUnknownError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : 'Check purchase status before retrying.', { cause });
+    this.name = 'ShipStationPurchaseUnknownError';
+  }
+}
 
 export function createFulfillmentApiClient(
   callProfileApi: AuthenticatedApiCall = defaultCallProfileApi,
 ) {
-  async function listFulfillmentOrders(args: {
-    limit?: number;
-    cursor?: FulfillmentOrdersCursor | null;
-    dropId: string;
-  }): Promise<{ orders: FulfillmentOrder[]; nextCursor?: FulfillmentOrdersCursor | null }> {
-    const response = await callProfileApi('/fulfillment/orders', {
+  function listFulfillmentOrders(args: FulfillmentOrdersRequest) {
+    return getOrders(callProfileApi, {
       limit: args.limit,
       cursor: args.cursor || undefined,
       dropId: args.dropId,
     });
-    if (!isRecord(response) || !Array.isArray(response.orders)) throw new Error('Invalid fulfillment orders response');
-    const orders = response.orders.filter((order): order is FulfillmentOrder =>
-      isRecord(order) &&
-      typeof order.dropId === 'string' &&
-      Number.isSafeInteger(order.deliveryId) && Number(order.deliveryId) > 0 &&
-      typeof order.owner === 'string' &&
-      typeof order.status === 'string' &&
-      validDmxFulfillmentOrder(order) &&
-      (order.ethereumTransaction === undefined ||
-        (order.source === 'ethereum' || order.source === DMX_REDEMPTION_DELIVERY_ORDER_SOURCE) && isRecord(order.ethereumTransaction) &&
-        hasExactKeys(order.ethereumTransaction, ['chainId', 'hash']) &&
-        (order.ethereumTransaction.chainId === 11155111 || order.ethereumTransaction.chainId === 31337 ||
-          order.source === DMX_REDEMPTION_DELIVERY_ORDER_SOURCE && order.ethereumTransaction.chainId === 1) &&
-        typeof order.ethereumTransaction.hash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(order.ethereumTransaction.hash)) &&
-      (order.buyerOrderShippedEmailState === undefined ||
-        order.buyerOrderShippedEmailState === 'pending' ||
-        order.buyerOrderShippedEmailState === 'queued') &&
-      isRecord(order.address) &&
-      Array.isArray(order.boxes) &&
-      Array.isArray(order.looseDudes) &&
-      (order.relics === undefined || Array.isArray(order.relics) &&
-        order.relics.every((id) => Number.isSafeInteger(id) && Number(id) > 0)) &&
-      Array.isArray(order.cardClaims) &&
-      order.cardClaims.every((claim) =>
-        isRecord(claim) &&
-        hasExactRequiredAndOptionalKeys(claim, ['figureId'], ['assetId', 'receiptClaimCode', 'receiptClaimStatus']) &&
-        Number.isSafeInteger(claim.figureId) && Number(claim.figureId) > 0 &&
-        ['assetId', 'receiptClaimCode', 'receiptClaimStatus'].every((key) =>
-          claim[key] === undefined || typeof claim[key] === 'string')));
-    if (orders.length !== response.orders.length) throw new Error('Invalid fulfillment orders response');
-    const cursor = response.nextCursor;
-    if (cursor !== undefined && cursor !== null && (
-      !isRecord(cursor) || !isRecord(cursor.processedAt) ||
-      !Number.isSafeInteger(cursor.processedAt.seconds) ||
-      !Number.isInteger(cursor.processedAt.nanos) ||
-      typeof cursor.id !== 'string'
-    )) throw new Error('Invalid fulfillment orders response');
-    return {
-      orders: orders.map((order) => ({
-        ...order,
-        dropId: order.dropId || args.dropId,
-        relics: order.relics ?? [],
-      })),
-      nextCursor: cursor as FulfillmentOrdersCursor | null | undefined,
-    };
   }
 
-  async function listFulfillmentManualReviewCheckouts(args: {
-    dropId: string;
-    limit?: number;
-    cursor?: FulfillmentManualReviewCursor | null;
-  }): Promise<FulfillmentManualReviewPage> {
-    const response = await callProfileApi('/fulfillment/manual-review-checkouts', {
+  function listFulfillmentManualReviewCheckouts(args: FulfillmentManualReviewRequest) {
+    return getManualReview(callProfileApi, {
       dropId: args.dropId,
       ...(args.limit === undefined ? {} : { limit: args.limit }),
       ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
     });
-    if (!isRecord(response) || !Array.isArray(response.checkouts)) {
-      throw new Error('Invalid fulfillment manual-review response');
-    }
-    const checkouts = response.checkouts.filter((checkout): checkout is FulfillmentManualReviewCheckout =>
-      isRecord(checkout) &&
-      typeof checkout.dropId === 'string' &&
-      typeof checkout.sessionId === 'string' &&
-      typeof checkout.owner === 'string' &&
-      isRecord(checkout.address));
-    if (checkouts.length !== response.checkouts.length) throw new Error('Invalid fulfillment manual-review response');
-    let nextCursor: FulfillmentManualReviewCursor | null = null;
-    if (response.nextCursor !== null) {
-      if (!isFulfillmentManualReviewCursor(response.nextCursor, args.dropId)) {
-        throw new Error('Invalid fulfillment manual-review response');
-      }
-      nextCursor = response.nextCursor;
-    }
-    if (nextCursor && args.cursor && nextCursor.sortAtMs === args.cursor.sortAtMs &&
-      nextCursor.sessionId === args.cursor.sessionId && nextCursor.documentPath === args.cursor.documentPath) {
-      throw new Error('Invalid fulfillment manual-review response');
-    }
-    return {
-      nextCursor,
-      checkouts: checkouts.map((checkout) => ({
-        ...checkout,
-        dropId: checkout.dropId || args.dropId,
-        address: checkout.address || {},
-      })),
-    };
   }
 
-  async function updateFulfillmentStatus(
+  function updateFulfillmentStatus(
     deliveryId: number,
     status: FulfillmentStatus | '' | null,
     dropId: string,
     expectedStatus: FulfillmentStatus | '',
     tracking?: string | { mode: 'preserve' | 'carrier'; value: string },
-  ): Promise<{
-    buyerOrderShippedEmailState?: 'pending' | 'queued';
-    deliveryId: number;
-    fulfillmentStatus: FulfillmentStatus | '';
-    fulfillmentTrackingCode?: string;
-  }> {
+  ) {
     // Older Workers use the displayed value and interpret an omitted field as a clear.
     const trackingCode = typeof tracking === 'object' ? tracking.value : tracking;
-    const response = await callProfileApi('/fulfillment/order-status', {
+    return updateStatus(callProfileApi, {
       deliveryId,
       status,
       dropId,
@@ -632,95 +666,55 @@ export function createFulfillmentApiClient(
       [FULFILLMENT_EXPECTED_STATUS_HEADER]: expectedStatus || 'unset',
       ...(typeof tracking === 'object' ? { [FULFILLMENT_TRACKING_HEADER]: tracking.mode } : {}),
     } });
-    const result = parseFulfillmentStatusUpdate(response);
-    if (!result) throw new Error('Invalid fulfillment status response');
-    return result;
   }
 
-  async function updateFulfillmentAddress(
-    deliveryId: number,
-    full: string,
-    dropId: string,
-  ): Promise<UpdateFulfillmentAddressResponse> {
-    const response = await callProfileApi<UpdateFulfillmentAddressRequest>(
-      '/fulfillment/order-address',
-      { deliveryId, full, dropId },
-    );
-    const result = parseUpdateFulfillmentAddress(response);
-    if (!result) throw new Error('Invalid fulfillment address response');
-    return result;
+  function updateFulfillmentAddress(deliveryId: number, full: string, dropId: string) {
+    return updateAddress(callProfileApi, { deliveryId, full, dropId });
   }
 
-  async function addFulfillmentOrderToShipStation(
+  function addFulfillmentOrderToShipStation(
     deliveryId: number,
     dropId: string,
     packageInput?: ShipStationPackageInput,
     addressPatch?: ShipStationAddressPatch,
-  ): Promise<AddFulfillmentOrderToShipStationResponse> {
-    const response = await callProfileApi<AddFulfillmentOrderToShipStationRequest>(
-      '/fulfillment/shipstation-shipment',
-      addFulfillmentOrderToShipStationRequestPayload(deliveryId, dropId, packageInput, addressPatch),
-    );
-    const result = parseAddFulfillmentOrderToShipStation(response);
-    if (!result) throw new Error('Invalid fulfillment ShipStation shipment response');
-    return result;
+  ) {
+    return addShipment(callProfileApi,
+      addFulfillmentOrderToShipStationRequestPayload(deliveryId, dropId, packageInput, addressPatch), undefined, labelOptions);
   }
 
-  async function getFulfillmentShipStationRates(
-    deliveryId: number,
-    dropId: string,
-    packageInput?: ShipStationPackageInput,
-  ): Promise<GetFulfillmentShipStationRatesResponse> {
-    const response = await callProfileApi<GetFulfillmentShipStationRatesRequest>(
-      '/fulfillment/shipstation-rates',
-      { deliveryId, dropId, ...(packageInput ? { package: packageInput } : {}) },
-      undefined, labelOptions,
-    );
-    const result = parseGetFulfillmentShipStationRates(response);
-    if (!result) throw new Error('Invalid fulfillment ShipStation rates response');
-    return result;
+  function getFulfillmentShipStationRates(deliveryId: number, dropId: string, packageInput?: ShipStationPackageInput) {
+    return getRates(callProfileApi, { deliveryId, dropId, ...(packageInput ? { package: packageInput } : {}) },
+      undefined, labelOptions);
   }
 
-  async function purchaseFulfillmentShipStationLabel(
-    args: PurchaseFulfillmentShipStationLabelRequest,
-  ): Promise<PurchaseFulfillmentShipStationLabelResponse> {
-    const response = await callProfileApi<PurchaseFulfillmentShipStationLabelRequest>(
-      '/fulfillment/shipstation-label-purchase',
-      args,
-      undefined, labelOptions,
-    );
-    const result = parsePurchaseFulfillmentShipStationLabel(response);
-    if (!result) throw new Error('Invalid fulfillment ShipStation label purchase response');
-    return result;
+  async function purchaseFulfillmentShipStationLabel(args: PurchaseFulfillmentShipStationLabelRequest) {
+    let purchaseMayHaveSucceeded = false;
+    try {
+      return await purchaseLabel(callProfileApi, args, undefined, {
+        ...labelOptions,
+        onDispatch: () => { purchaseMayHaveSucceeded = true; },
+        onResponseStatus: status => {
+          purchaseMayHaveSucceeded = (status >= 200 && status < 300) || status === 408 ||
+            status === 409 || status === 499 || status >= 500;
+        },
+      });
+    } catch (error) {
+      if (!purchaseMayHaveSucceeded) throw error;
+      if (error instanceof ProfileApiError) {
+        if (error.code === 'commerce-maintenance') throw error;
+        if (error.status === 409 && error.code !== 'unavailable' && error.code !== 'http-409') throw error;
+      }
+      throw new ShipStationPurchaseUnknownError(error);
+    }
   }
 
-  async function getFulfillmentShipStationLabel(
-    deliveryId: number,
-    dropId: string,
-  ): Promise<GetFulfillmentShipStationLabelResponse> {
-    const response = await callProfileApi<GetFulfillmentShipStationLabelRequest>(
-      '/fulfillment/shipstation-label',
-      { deliveryId, dropId },
-      undefined, labelOptions,
-    );
-    const result = parseGetFulfillmentShipStationLabel(response);
-    if (!result) throw new Error('Invalid fulfillment ShipStation label response');
-    return result;
+  function getFulfillmentShipStationLabel(deliveryId: number, dropId: string) {
+    return getLabel(callProfileApi, { deliveryId, dropId }, undefined, labelOptions);
   }
 
-  async function voidFulfillmentShipStationLabel(
-    args: VoidFulfillmentShipStationLabelRequest,
-  ): Promise<VoidFulfillmentShipStationLabelResponse> {
-    const response = await callProfileApi<VoidFulfillmentShipStationLabelRequest>(
-      '/fulfillment/shipstation-label-void',
-      args,
-      undefined, labelOptions,
-    );
-    const result = parseVoidFulfillmentShipStationLabel(response);
-    if (!result) throw new Error('Invalid fulfillment ShipStation label void response');
-    return result;
+  function voidFulfillmentShipStationLabel(args: VoidFulfillmentShipStationLabelRequest) {
+    return voidLabel(callProfileApi, args, undefined, labelOptions);
   }
-
 
   return {
     addFulfillmentOrderToShipStation,

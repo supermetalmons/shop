@@ -104,9 +104,9 @@ function rig() {
         };
       },
       sendReceiptSubmission: async () => { calls.send += 1; return 'signature'; },
-      finalizeAdminIrlRedeem: async () => {
+      finalizeAdminIrlRedeem: async ({ dropId, requestId }) => {
         calls.finalize += 1;
-        return { processed: true, deliveryId: 7, claimCodes: ['code'] };
+        return { processed: true, dropId, requestId, deliveryId: 7, claimCodes: ['code'], receiptTxs: [], boxes: [], cards: [] };
       },
     });
     const handlers = useShopActionHandlers({

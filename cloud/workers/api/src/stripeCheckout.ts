@@ -1,3 +1,4 @@
+import { commerceRoutes } from '../../../../shared/api/commerce.js';
 import bs58 from 'bs58';
 import { decodeSolanaSigner } from './solanaSigner.js';
 import Stripe from 'stripe';
@@ -87,7 +88,7 @@ import {
   type SolanaRetryPolicy,
 } from './solanaProvider.js';
 
-export const STRIPE_CHECKOUT_SESSION_PATH = '/checkout/session';
+export const STRIPE_CHECKOUT_SESSION_PATH = commerceRoutes.checkout.path;
 
 const CHECKOUT_REQUEST_MAX_BYTES = 4 * 1024;
 const CHECKOUT_PROVIDER_MAX_BYTES = 256 * 1024;

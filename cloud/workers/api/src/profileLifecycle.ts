@@ -1,6 +1,7 @@
 import bs58 from 'bs58';
 import nacl from 'tweetnacl';
 import { z } from 'zod';
+import { profileRoutes } from '../../../../shared/api/profile.js';
 import { WALLET_SESSION_SUPERSEDED_ERROR_REASON } from '../../../../shared/apiErrorCode.js';
 import { isStaffWalletAddress } from '../../../../shared/fulfillmentAccess.js';
 import type {
@@ -50,8 +51,8 @@ import {
   resolveD1AuthWalletBinding,
 } from './authWalletBindingD1.js';
 
-export const SOLANA_AUTH_PATH = '/auth/solana';
-export const PROFILE_RECONCILE_PATH = '/profile/reconcile';
+export const SOLANA_AUTH_PATH = profileRoutes.solanaAuth.path;
+export const PROFILE_RECONCILE_PATH = profileRoutes.reconcile.path;
 export const PROFILE_LIFECYCLE_PATHS = new Set([SOLANA_AUTH_PATH, PROFILE_RECONCILE_PATH]);
 
 export type ProfileLifecyclePath = typeof SOLANA_AUTH_PATH | typeof PROFILE_RECONCILE_PATH;

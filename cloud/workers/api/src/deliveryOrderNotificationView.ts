@@ -1,6 +1,5 @@
-import { resolveFulfillmentTrackingHref } from '../../../../shared/fulfillmentTracking.js';
 import { validateNotificationEmailRecipient } from '../../../../shared/notificationSubscription.js';
-import { resolveNotificationDeliveryId, shouldNotifyBuyerForDeliveryShippedWrite } from './notifications.js';
+import { buyerNotificationTrackingUrl, resolveNotificationDeliveryId, shouldNotifyBuyerForDeliveryShippedWrite } from './notifications.js';
 import { parseDeliveryAddressSnapshot, parseDeliveryOrderOwnership, parseDeliveryOrderStatus } from './deliveryOrderReadModel.js';
 import { buildBuyerVisibleOrderEmailItems, buildShipperVisibleOrderEmailItems } from './orderEmailItems.js';
 import { summarizeShipperReadyOrderItems } from './notificationEmails.js';
@@ -17,7 +16,7 @@ export function parseDeliveryOrderNotificationView(order: Record<string, unknown
       return validateNotificationEmailRecipient(parseDeliveryAddressSnapshot(order).email);
     },
     get trackingUrl() {
-      return resolveFulfillmentTrackingHref(order.fulfillmentTrackingCode);
+      return buyerNotificationTrackingUrl(order);
     },
     get shippedWithTracking() {
       return shouldNotifyBuyerForDeliveryShippedWrite({ after: order });

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
 import { normalizeCountryCode } from '../../shared/countryNormalization.ts';
-import { isActiveShipStationLabel } from '../../shared/fulfillmentTracking.ts';
+import { canAddShipStationShipment, isActiveShipStationLabel } from '../../shared/fulfillmentTracking.ts';
 import {
   addFulfillmentOrderToShipStation,
   fulfillmentShipStationAddressCorrectionDetails,
   getFulfillmentShipStationLabel,
   getFulfillmentShipStationRates,
   purchaseFulfillmentShipStationLabel,
+  ShipStationPurchaseUnknownError,
   voidFulfillmentShipStationLabel,
 } from '../api/fulfillment';
 import type { FulfillmentOrder, ShipStationEditableAddressField, ShipStationPackageInput } from '../types';
@@ -18,7 +19,6 @@ import {
   fulfillmentShipStationAddressPatch,
 } from '../lib/fulfillmentShipStationAddress';
 import { groupFulfillmentShipStationRates, prepareFulfillmentShipStationRates } from '../lib/fulfillmentShipStationRates';
-import { normalizeFulfillmentStatus } from '../lib/fulfillmentStatus';
 import { normalizeShipStationPackage, SHIPSTATION_PACKAGE_RANGE_MESSAGE } from '../../shared/shipstationPackage.js';
 import { fulfillmentOrderKey } from './orders';
 import {
@@ -40,6 +40,12 @@ const defaultShipStationApi = {
   purchaseFulfillmentShipStationLabel,
   voidFulfillmentShipStationLabel,
 };
+
+function requireMatchingShipment(order: FulfillmentOrder, response: { shipmentId: string }) {
+  if (response.shipmentId !== order.shipstationShipmentId) {
+    throw new Error('ShipStation returned a different shipment. Check its status again.');
+  }
+}
 
 export type ShipStationWorkflowOptions = {
   order: FulfillmentOrder | null;
@@ -133,12 +139,8 @@ export function useShipStationWorkflow(
   const visibleShipstationInvalidRates = state.rates.length
     ? state.invalidRates.filter((rate) => rate.responseIssue)
     : state.invalidRates;
-  const activeShipstationCanAdd = Boolean(
-    activeShipstationOrder &&
-      !hasLabelError &&
-      !activeShipstationOrder.shipstationShipmentId &&
-      normalizeFulfillmentStatus(activeShipstationOrder.fulfillmentStatus) !== 'Shipped',
-  );
+  const activeShipstationCanAdd = Boolean(activeShipstationOrder && !state.purchaseUnknown &&
+    canAddShipStationShipment(activeShipstationOrder));
   const activeShipstationAddressPatch = state.addressCorrection
     ? fulfillmentShipStationAddressPatch(state.addressCorrection, activeShipstationAddressTargetBaseline)
     : {};
@@ -159,7 +161,7 @@ export function useShipStationWorkflow(
 
   const handleAddToShipStation = async () => {
     if (
-      !activeShipstationOrder || !canManage || operationPendingRef.current ||
+      !activeShipstationOrder || !activeShipstationCanAdd || !canManage || operationPendingRef.current ||
       (Boolean(state.addressCorrection?.visibleFields.length) && !activeShipstationAddressCorrectionValid)
     ) return;
     const key = fulfillmentOrderKey(activeShipstationOrder);
@@ -184,6 +186,8 @@ export function useShipStationWorkflow(
         ...order,
         shipstationShipmentId: response.shipmentId,
         shipstationAddedAt: response.shipstationAddedAt ?? order.shipstationAddedAt ?? Date.now(),
+        ...(response.fulfillmentTrackingCode !== undefined && order.fulfillmentTrackingCode === activeShipstationOrder.fulfillmentTrackingCode
+          ? { fulfillmentTrackingCode: response.fulfillmentTrackingCode ?? undefined } : {}),
         ...(!response.alreadyAdded ? { shipstationPackage: parcel, shipstationPackageCount: 1 } : {}),
       }));
       dispatch({
@@ -240,6 +244,7 @@ export function useShipStationWorkflow(
         activeShipstationOrder.deliveryId, activeShipstationOrder.dropId, parcel,
       );
       if (!isCurrent()) return;
+      requireMatchingShipment(activeShipstationOrder, response);
       const packageCountUnknown = response.packageCount === 0 &&
         (response.purchaseUnknown || (response.label && response.label.status !== 'voided' && !response.canRetryLabel));
       onOrderUpdated(key, (order) => ({
@@ -280,6 +285,7 @@ export function useShipStationWorkflow(
         requestId,
       });
       if (!isCurrent()) return;
+      requireMatchingShipment(activeShipstationOrder, response);
       onOrderUpdated(key, (order) => ({
         ...order, ...shipStationLabelOrderUpdate(order, response.label), shipstationPurchaseUnknown: false,
       }));
@@ -291,7 +297,8 @@ export function useShipStationWorkflow(
       if (!isCurrent()) return;
       console.error(err);
       const message = err instanceof Error ? err.message : 'Failed to purchase the ShipStation label';
-      const reason = /check (?:purchase|its) status|may already|did not confirm|\binvalid_status\b/i.test(message)
+      const reason = err instanceof ShipStationPurchaseUnknownError ||
+        /check (?:purchase|its) status|may already|did not confirm|\binvalid_status\b/i.test(message)
         ? 'unknown'
         : /rate.*changed|refresh rates|no longer valid/i.test(message) ? 'expired' : 'other';
       dispatch({ type: 'purchase-failed', message, reason });
@@ -315,6 +322,7 @@ export function useShipStationWorkflow(
         dropId: activeShipstationOrder.dropId, deliveryId: activeShipstationOrder.deliveryId, labelId,
       });
       if (!isCurrent()) return;
+      requireMatchingShipment(activeShipstationOrder, response);
       if (response.label.labelId !== labelId) {
         throw new Error('ShipStation returned a different label. Check its status again.');
       }
@@ -342,6 +350,7 @@ export function useShipStationWorkflow(
         activeShipstationOrder.deliveryId, activeShipstationOrder.dropId,
       );
       if (!isCurrent()) return;
+      requireMatchingShipment(activeShipstationOrder, response);
       onOrderUpdated(key, (order) => ({
         ...order,
         ...shipStationLabelOrderUpdate(order, response.label),

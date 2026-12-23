@@ -1,3 +1,4 @@
+import { commerceRoutes } from '../shared/api/commerce.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import bs58 from 'bs58';
@@ -5,7 +6,6 @@ import { createCommerceApiClient } from '../src/api/commerce.ts';
 import { anonymousSessionTestHooks, ensureAnonymousSession } from '../src/lib/anonymousSession.ts';
 import {
   ProfileApiError,
-  profileApiTimeoutMs,
   requestProfileApi,
   type AuthenticatedApiCall,
   type AuthenticatedApiCallOptions,
@@ -49,7 +49,7 @@ function client(outcomes: Outcome[], overallTimeoutMs = STRIPE_RECEIPT_CLAIM_OVE
   let now = 0;
   const calls: Call[] = [];
   const sleeps: number[] = [];
-  const api = createCommerceApiClient(async (pathname, data, _credential, options) => {
+  const api = createCommerceApiClient(async ({ path: pathname }, data, _credential, options) => {
     calls.push({ pathname, data, options });
     const outcome = outcomes.shift() || assert.fail('Unexpected request');
     if (outcome instanceof Error) throw outcome;
@@ -81,8 +81,8 @@ test('receipt claim pending contract validates an opaque UUID and exact fields',
 });
 
 test('receipt claim start and status use short HTTP deadlines', () => {
-  assert.equal(profileApiTimeoutMs(STRIPE_RECEIPT_CLAIM_START_PATH), 20_000);
-  assert.equal(profileApiTimeoutMs(STRIPE_RECEIPT_CLAIM_STATUS_PATH), 20_000);
+  assert.equal(commerceRoutes.stripeClaim.timeoutMs, 20_000);
+  assert.equal(commerceRoutes.stripeClaimStatus.timeoutMs, 20_000);
 });
 
 test('receipt claim returns an already complete result without polling', async () => {
@@ -262,7 +262,7 @@ test('receipt claim status remains readable when the anonymous session changes b
   let now = 0;
   let credentials = 0;
   let requests = 0;
-  const call: AuthenticatedApiCall = (pathname, data, capture, options) => requestProfileApi(pathname, data, {
+  const call: AuthenticatedApiCall = ({ path: pathname }, data, capture, options) => requestProfileApi(pathname, data, {
     fetch: async (_input, init) => {
       requests += 1;
       assert.equal(new Headers(init?.headers).has('Authorization'), false);
@@ -309,7 +309,7 @@ for (const phase of ['start', 'status']) {
         ? { error: { code: 'unauthenticated', message: 'Session expired.' } }
         : status === 202 ? PENDING : RESULT, { status });
     });
-    const call: AuthenticatedApiCall = (pathname, data, capture, options) => requestProfileApi(pathname, data, {
+    const call: AuthenticatedApiCall = ({ path: pathname }, data, capture, options) => requestProfileApi(pathname, data, {
       fetch: (input, init) => globalThis.fetch(input, init),
       getCredential: async (forceRefresh) => ({ authSubject: (await ensureAnonymousSession(forceRefresh)).subject }),
       origin: () => 'https://api.mons.shop',
@@ -379,7 +379,7 @@ for (const scenario of [
         ? Response.json({ error: { code: 'unauthenticated', message: 'Session expired.' } }, { status })
         : Response.json(RESULT);
     });
-    const call: AuthenticatedApiCall = (pathname, data, capture, options) => requestProfileApi(pathname, data, {
+    const call: AuthenticatedApiCall = ({ path: pathname }, data, capture, options) => requestProfileApi(pathname, data, {
       fetch: (input, init) => globalThis.fetch(input, init),
       getCredential: async (forceRefresh) => ({ authSubject: (await ensureAnonymousSession(forceRefresh)).subject }),
       origin: () => 'https://api.mons.shop',
@@ -441,7 +441,7 @@ test('a new anonymous claimant survives a prolonged authentication outage withou
     claimRequests += 1;
     return Response.json(RESULT);
   });
-  const call: AuthenticatedApiCall = (pathname, data, capture, options) => {
+  const call: AuthenticatedApiCall = ({ path: pathname }, data, capture, options) => {
     calls.push({ pathname, data, options });
     return requestProfileApi(pathname, data, {
       fetch: (input, init) => globalThis.fetch(input, init),
@@ -464,7 +464,7 @@ test('a new anonymous claimant survives a prolonged authentication outage withou
 test('receipt claim retries malformed transport JSON without allocating a different start request', async () => {
   let now = 0;
   const bodies: unknown[] = [];
-  const call: AuthenticatedApiCall = (pathname, data, capture, options) => requestProfileApi(pathname, data, {
+  const call: AuthenticatedApiCall = ({ path: pathname }, data, capture, options) => requestProfileApi(pathname, data, {
     fetch: async (_input, init) => {
       bodies.push(JSON.parse(String(init?.body)));
       return bodies.length === 1

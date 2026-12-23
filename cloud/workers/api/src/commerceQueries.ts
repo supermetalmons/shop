@@ -53,7 +53,8 @@ const SHIPMENT_FIELDS = [
 const SHIPMENT_LABEL_FIELDS = ['labelId', 'shipmentId', 'status', 'carrierCode', 'serviceCode', 'trackingNumber', 'trackable'] as const;
 const SHIPMENT_COLUMNS = DOCUMENT_COLUMN_NAMES.map((name) => name === 'document_json'
   ? `json_object(${SHIPMENT_FIELDS.map((field) => `'${field}', document_json -> '$.${field}'`).join(', ')},
-      'shipstation', json_object('label', json_object(${SHIPMENT_LABEL_FIELDS.map((field) =>
+      'shipstation', json_object('shipmentId', document_json -> '$.shipstation.shipmentId',
+        'label', json_object(${SHIPMENT_LABEL_FIELDS.map((field) =>
         `'${field}', document_json -> '$.shipstation.label.${field}'`).join(', ')}))) AS document_json`
   : name).join(', ');
 const SHIPMENT_PREDICATE = `document_kind = 'delivery_order'

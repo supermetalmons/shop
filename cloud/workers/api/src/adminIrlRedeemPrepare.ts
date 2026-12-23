@@ -1,3 +1,4 @@
+import { commerceRoutes } from '../../../../shared/api/commerce.js';
 import {
   type AddressLookupTableAccount,
   ComputeBudgetProgram,
@@ -98,7 +99,7 @@ import {
   SOLANA_MAX_RAW_TX_BYTES,
 } from './solanaTransaction.js';
 
-export const ADMIN_IRL_REDEEM_PREPARE_PATH = '/admin/irl-redeem/prepare';
+export const ADMIN_IRL_REDEEM_PREPARE_PATH = commerceRoutes.adminPrepare.path;
 
 const REQUEST_MAX_BYTES = 4096;
 const HANDLER_TIMEOUT_MS = 55_000;

@@ -295,6 +295,12 @@ test('a ShipStation label error replaces printing with a warning and a review ac
   assert.deepEqual(onPrintLabel.mock.calls[0].arguments, ['card_nft_2:42']);
 
   view.rerender(createElement(FulfillmentOrderCard, props({
+    order: order({ shipstationUnlinkedLabelError: true }),
+  })));
+  assert.ok(view.getByRole('button', { name: 'Edit address for order 42' }));
+  assert.ok(view.getByRole('button', { name: 'Review label' }));
+
+  view.rerender(createElement(FulfillmentOrderCard, props({
     order: order({ shipstationShipmentId: label.shipmentId, shipstationLabel: { ...label, status: 'voided' } }),
   })));
   assert.equal(view.queryByText('ShipStation label error'), null);

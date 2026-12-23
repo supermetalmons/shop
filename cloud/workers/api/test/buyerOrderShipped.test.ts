@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  BUYER_ORDER_SHIPPED_EMAIL_PENDING,
   BUYER_ORDER_SHIPPED_EMAIL_QUEUED,
   createBuyerOrderShippedNotificationJob,
   decideBuyerOrderShippedNotification,
+  isBuyerOrderShippedNotificationEligible,
 } from '../src/buyerOrderShipped.ts';
 import { ADMIN_IRL_REDEEM_DELIVERY_ORDER_SOURCE } from '../../../../shared/fulfillmentSources.ts';
 
@@ -12,6 +12,10 @@ const JOB_ID = '123e4567-e89b-42d3-a456-426614174000';
 const DELIVERY_ID = 456;
 const DROP_ID = 'little_swag_hoodies';
 const TRACKING_URL = 'https://carrier.example/track?id=AB123';
+const LABEL = {
+  labelId: 'label-1', shipmentId: 'shipment-1', carrierCode: 'stamps_com', trackingNumber: 'TRACK1', status: 'completed',
+};
+const LABEL_URL = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=TRACK1';
 
 function order(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -62,9 +66,42 @@ test('planner creates the first shipped notification and exact Queue job', async
 test('same-status edits leave pending delivery to the existing job', () => {
   const decision = decideBuyerOrderShippedNotification({
     before: order(), after: order(), deliveryDocId: DELIVERY_ID, dropId: DROP_ID,
-    emailState: BUYER_ORDER_SHIPPED_EMAIL_PENDING,
+    emailState: 'pending',
   });
   assert.deepEqual(decision, { kind: 'skip', clearPending: false, reason: 'already-pending' });
+});
+
+test('a conflicting label cannot supply tracking to a new or pending email', async () => {
+  for (const patch of [{}, { status: 'voided' }, { status: 'error' }, { trackable: false }]) {
+    const after = order({
+      fulfillmentTrackingCode: `  ${LABEL_URL}  `,
+      shipstation: { shipmentId: 'shipment-2', label: { ...LABEL, ...patch } },
+    });
+    const args = { before: {}, after, deliveryDocId: DELIVERY_ID, dropId: DROP_ID };
+    assert.equal(isBuyerOrderShippedNotificationEligible(after), false);
+    assert.equal(decideBuyerOrderShippedNotification(args).kind, 'skip');
+    assert.deepEqual(decideBuyerOrderShippedNotification({ ...args, emailState: 'pending' }),
+      { kind: 'skip', clearPending: true, reason: 'pending-no-longer-shipped' });
+    await assert.rejects(createBuyerOrderShippedNotificationJob({
+      order: after, deliveryId: DELIVERY_ID, dropId: DROP_ID, jobId: JOB_ID,
+      idempotencyKey: `${DROP_ID}:${DELIVERY_ID}:order_shipped`,
+    }), /requires a valid tracking URL/);
+  }
+});
+
+test('shipment emails retain matching, legacy and independent manual tracking links', async () => {
+  for (const [shipmentId, tracking] of [
+    [LABEL.shipmentId, LABEL_URL], [undefined, LABEL_URL], ['shipment-2', TRACKING_URL],
+  ] as const) {
+    const after = order({ fulfillmentTrackingCode: tracking, shipstation: { shipmentId, label: LABEL } });
+    assert.equal(isBuyerOrderShippedNotificationEligible(after), true);
+    const job = await createBuyerOrderShippedNotificationJob({
+      order: after, deliveryId: DELIVERY_ID, dropId: DROP_ID, jobId: JOB_ID,
+      idempotencyKey: `${DROP_ID}:${DELIVERY_ID}:order_shipped`,
+    });
+    assert.ok(job.text.includes(`Tracking: ${tracking}`));
+    assert.equal(isBuyerOrderShippedNotificationEligible(after, job), true);
+  }
 });
 
 test('planner skips non-qualifying and already queued orders', () => {
@@ -94,7 +131,7 @@ test('planner skips non-qualifying and already queued orders', () => {
       after: order({ fulfillmentTrackingCode: 'http://carrier.example/track' }),
       deliveryDocId: DELIVERY_ID,
       dropId: DROP_ID,
-      emailState: BUYER_ORDER_SHIPPED_EMAIL_PENDING,
+      emailState: 'pending',
     }),
     { kind: 'skip', clearPending: true, reason: 'pending-no-longer-shipped' },
   );

@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { commerceRoutes } from '../../../../shared/api/commerce.ts';
+import { fulfillmentRoutes } from '../../../../shared/api/fulfillment.ts';
+import { preorderRoutes } from '../../../../shared/api/preorders.ts';
+import { profileRoutes } from '../../../../shared/api/profile.ts';
 import {
   applyWorkerRouteCors,
   unexpectedWorkerRouteResponse,
@@ -149,6 +153,19 @@ function routeContract(pathname: string) {
     unexpectedError: route.unexpectedError,
   };
 }
+
+test('every authenticated client contract resolves to one exact Worker route', () => {
+  const routes = [
+    ...Object.values(commerceRoutes), ...Object.values(fulfillmentRoutes),
+    ...Object.values(preorderRoutes), ...Object.values(profileRoutes),
+  ];
+  assert.equal(routes.length, 37);
+  assert.equal(new Set(routes.map(route => route.path)).size, routes.length);
+  for (const { path, timeoutMs } of routes) {
+    assert.ok(workerRouteRegistry.exactPaths.includes(path), path);
+    assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0, path);
+  }
+});
 
 test('exact Worker routes are unique, complete, policy-stable, and dispatchable', () => {
   const expectedPaths = EXPECTED_EXACT_ROUTES.map(([pathname]) => pathname);

@@ -131,7 +131,9 @@ test('shipment history links matching legacy numbers without exposing label data
   };
   const fields = { fulfillmentStatus: 'Shipped', fulfillmentTrackingCode: label.trackingNumber, shipstation: { label } };
   const standalone = { ...label, carrierCode: 'globalpost', serviceCode: 'globalpost_standard_single_piece' };
+  const globalPostUrl = 'https://www.goglobalpost.com/track-detail/?t=GP123';
   seed(harness, [
+    { id: 7, data: { ...fields, shipstation: { shipmentId: label.shipmentId, label } } },
     { id: 6, data: { ...fields, fulfillmentTrackingCode: '' } },
     { id: 5, data: { ...fields, fulfillmentTrackingCode: '  GP123\n', shipstation: { label: standalone } } },
     { id: 4, data: fields },
@@ -141,14 +143,44 @@ test('shipment history links matching legacy numbers without exposing label data
   ]);
   const repository = new D1CommerceRepository(harness.db);
   const { orders } = await repository.queryShipmentHistoryPage({ owner: OWNER, limit: 50 });
-  const globalPostUrl = 'https://www.goglobalpost.com/track-detail/?t=GP123';
   assert.deepEqual(orders.map(order => order.fulfillmentTrackingCode), [
-    undefined, globalPostUrl, globalPostUrl, 'https://tracking.example/manual', 'GP123', 'MANUAL',
+    globalPostUrl, undefined, globalPostUrl, globalPostUrl, 'https://tracking.example/manual', 'GP123', 'MANUAL',
   ]);
   assert.doesNotMatch(JSON.stringify(orders), /private|shipstation|carrierCode|trackingNumber/);
   const key = commerceKeys.deliveryOrder('card_nft_2', '4');
   assert.equal((await repository.get(key))?.data.fulfillmentTrackingCode, label.trackingNumber);
   assert.equal(await repository.notificationOutbox.get(key.path, 'shipped'), null);
+});
+
+test('shipment history removes numbers and saved carrier links from conflicting labels only', async context => {
+  const harness = createCommerceD1Harness();
+  context.after(() => harness.database.close());
+  const label = {
+    labelId: 'private-label', shipmentId: 'private-shipment', status: 'completed', trackingNumber: 'GP123',
+    carrierCode: 'stamps_com', serviceCode: 'gp_plus',
+  };
+  const url = 'https://www.goglobalpost.com/track-detail/?t=GP123';
+  const manual = 'https://tracking.example/manual';
+  const scenarios = [
+    ['Shipped', label, '  GP123\n'],
+    ['Shipped', label, url],
+    ['Shipped', { ...label, status: 'voided' }, url],
+    ['Shipped', { ...label, status: 'error' }, url],
+    ['Shipped', { ...label, trackable: false }, url],
+    ['Preparing', label, url],
+    ['Shipped', label, manual],
+  ] as const;
+  seed(harness, scenarios.map(([fulfillmentStatus, storedLabel, fulfillmentTrackingCode], index) => ({
+    id: index + 1,
+    data: { fulfillmentStatus, fulfillmentTrackingCode, shipstation: { shipmentId: 'other-private-shipment', label: storedLabel } },
+  })));
+  const { orders } = await new D1CommerceRepository(harness.db).queryShipmentHistoryPage({ owner: OWNER, limit: 50 });
+  assert.equal(orders.length, scenarios.length);
+  for (const order of orders) {
+    const storedCode = scenarios[order.deliveryId - 1][2];
+    assert.equal(order.fulfillmentTrackingCode, storedCode === manual ? manual : undefined);
+  }
+  assert.doesNotMatch(JSON.stringify(orders), /private|shipstation|GP123/);
 });
 
 test('shipment pages preserve zero, resolve ties, and advance through invalid summary rows', async (context) => {

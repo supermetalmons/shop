@@ -1,6 +1,6 @@
 import {
   shouldDisplayFulfillmentTrackingCode
-} from '../../../shared/fulfillmentTracking';
+} from '../../../shared/trackingLinks';
 import {
   DeliveryOrderSummary
 } from '../../types';

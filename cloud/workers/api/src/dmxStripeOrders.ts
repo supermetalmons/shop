@@ -1,5 +1,7 @@
+import type { ApiResult } from '../../../../shared/api/contracts.js';
+import { commerceRoutes } from '../../../../shared/api/commerce.js';
 import { dmxStripeNetwork, isDmxStripeSessionId, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeIdentity } from '../../../../shared/ethereum/dmxStripe.js';
-import { DMX_STRIPE_ORDERS_PATH, type DmxStripeOrderSummary } from '../../../../shared/ethereum/dmxStripeOrders.js';
+import type { DmxStripeOrderSummary } from '../../../../shared/ethereum/dmxStripeOrders.js';
 import { normalizeStripeCheckoutIdentity } from '../../../../shared/checkoutIdentity.js';
 import { validateDmxStripeSessionIdentity, validateStripeCheckoutDocumentData, type StripeCheckoutDocumentData } from '../../../../shared/stripeWebhook.js';
 import { buyerShipmentSummary } from './deliveryOrderSummaries.js';
@@ -19,7 +21,7 @@ import { readDmxStripeAllocationPreview } from './dmxStripeAllocationPreview.js'
 import type { DmxStripeAllocationInput } from './dmxStripeAllocation.js';
 import type { EthereumProviderEnvironment } from './ethereumProvider.js';
 
-export { DMX_STRIPE_ORDERS_PATH };
+export const DMX_STRIPE_ORDERS_PATH = commerceRoutes.dmxOrders.path;
 
 type Dependencies = {
   createRepository: (db: D1Database) => Pick<D1CommerceRepository, 'getMany'>;
@@ -201,7 +203,7 @@ export async function handleDmxStripeOrders(request: Request, env: Pick<Env, 'CO
         } catch (error) {
           if (request.signal.aborted || !previewScope.signal.aborted) throw error;
         } finally { previewScope.dispose(); }
-        return { response: jsonResponse({ orders }, 200), metrics, authOutcome: 'accepted' };
+        return { response: jsonResponse({ orders } satisfies ApiResult<typeof DMX_STRIPE_ORDERS_PATH>, 200), metrics, authOutcome: 'accepted' };
       } catch (error) { return profileReadFailure(error, request, identity, deadline, metrics); }
     });
 }

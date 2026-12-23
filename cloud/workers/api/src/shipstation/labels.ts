@@ -1,4 +1,6 @@
 import { parseDeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
+import { retireObsoleteShipStationLabel } from './shipmentStore.js';
+import { fulfillmentRoutes } from '../../../../../shared/api/fulfillment.js';
 import { isActiveShipStationLabel } from '../../../../../shared/fulfillmentTracking.js';
 import {
   SHIPSTATION_CLAIM_TTL_MS,
@@ -55,9 +57,6 @@ import {
   defineProfileWriteOperation,
 } from '../profileWriteOperation.js';
 
-const FULFILLMENT_SHIPSTATION_LABEL_PATH = '/fulfillment/shipstation-label';
-const FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH = '/fulfillment/shipstation-label-purchase';
-const FULFILLMENT_SHIPSTATION_LABEL_VOID_PATH = '/fulfillment/shipstation-label-void';
 const SHIPSTATION_LABEL_OPERATION_TIMEOUT_MS = 45_000;
 const SHIPSTATION_LABEL_PURCHASE_OPERATION_TIMEOUT_MS = 55_000;
 const SHIPSTATION_LABEL_PURCHASE_CLEANUP_TIMEOUT_MS = 5_000;
@@ -161,7 +160,11 @@ export async function reconcileFulfillmentShipStationLabel(args: {
   shipmentId: string;
   wallet: string;
 }): Promise<ReconciledShipStationLabel> {
-  const { label: storedLabel, voidedLabelIds } = parseDeliveryOrderShipStation(args.order);
+  let { label: storedLabel, voidedLabelIds } = parseDeliveryOrderShipStation(args.order);
+  if (storedLabel?.status === 'voided' && storedLabel.shipmentId !== args.shipmentId) {
+    voidedLabelIds = await retireObsoleteShipStationLabel({ ...args, labelId: storedLabel.labelId });
+    storedLabel = undefined;
+  }
   const options = { fetch: args.common.providerFetch, signal: args.common.signal };
   const persist = (result: ShipStationLabelResult, previous?: FulfillmentShipStationLabel) =>
     persistFulfillmentShipStationLabel({
@@ -253,7 +256,7 @@ async function getFulfillmentShipStationLabel(
   const { labelPurchase: purchase, label: storedLabel } = parseDeliveryOrderShipStation(order);
   if (purchase.status === 'purchasing' && purchase.claimedAt !== undefined &&
     common.nowMs - purchase.claimedAt < SHIPSTATION_CLAIM_TTL_MS) {
-    return { deliveryId: body.deliveryId, shipmentId, label: storedLabel, purchaseUnknown: true };
+    return { deliveryId: body.deliveryId, shipmentId, label: storedLabel?.shipmentId === shipmentId ? storedLabel : undefined, purchaseUnknown: true };
   }
   const reconciled = await reconcileFulfillmentShipStationLabel({
     apiKey,
@@ -865,7 +868,7 @@ async function purchaseFulfillmentShipStationLabel(
 
 export const shipStationLabelOperations = [
   defineProfileWriteOperation({
-    path: FULFILLMENT_SHIPSTATION_LABEL_PATH,
+    path: fulfillmentRoutes.label.path,
     schema: shipStationLabelSchema,
     maxBytes: MAX_SHIPSTATION_LABEL_REQUEST_BYTES,
     timeoutMs: SHIPSTATION_LABEL_OPERATION_TIMEOUT_MS,
@@ -875,7 +878,7 @@ export const shipStationLabelOperations = [
     ),
   }),
   defineProfileWriteOperation({
-    path: FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH,
+    path: fulfillmentRoutes.labelPurchase.path,
     schema: shipStationLabelPurchaseSchema,
     maxBytes: MAX_SHIPSTATION_LABEL_PURCHASE_REQUEST_BYTES,
     timeoutMs: SHIPSTATION_LABEL_PURCHASE_OPERATION_TIMEOUT_MS,
@@ -886,7 +889,7 @@ export const shipStationLabelOperations = [
     ),
   }),
   defineProfileWriteOperation({
-    path: FULFILLMENT_SHIPSTATION_LABEL_VOID_PATH,
+    path: fulfillmentRoutes.labelVoid.path,
     schema: shipStationLabelVoidSchema,
     maxBytes: MAX_SHIPSTATION_LABEL_VOID_REQUEST_BYTES,
     timeoutMs: SHIPSTATION_LABEL_VOID_OPERATION_TIMEOUT_MS,

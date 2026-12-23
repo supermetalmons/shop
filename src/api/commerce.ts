@@ -1,3 +1,4 @@
+import { commerceRoutes, type AdminIrlRedeemFinalizeRequest } from '../../shared/api/commerce.ts';
 import { resolveDropMaxFigureId } from '../../shared/dropFigureIds';
 import { DMX_CHECKOUT_GUEST_HEADER, DMX_STRIPE_QUOTE_HEADER, isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
 import type {
@@ -5,13 +6,10 @@ import type {
   AdminIrlRedeemPreparedTxResponse,
   DeliverySelection,
   IssueReceiptsResult,
-  PrepareDeliveryRequest,
   PrepareDeliveryResponse,
-  PrepareIrlClaimRequest,
   PrepareIrlClaimResponse,
   PrepareReceiptTransferRequest,
   PrepareReceiptTransferResponse,
-  PreparedTxResponse,
   RecoverDeliveryOrdersArgs,
   RecoverDeliveryOrdersResult,
   RevealDudesResponse,
@@ -26,27 +24,23 @@ import {
 } from '../config/deployment';
 import { isStripeReceiptClaimCode, requireStripeReceiptClaimCode } from '../../shared/stripeReceiptClaims.ts';
 import {
-  STRIPE_RECEIPT_CLAIM_HTTP_TIMEOUT_MS,
   STRIPE_RECEIPT_CLAIM_OVERALL_TIMEOUT_MS,
   STRIPE_RECEIPT_CLAIM_POLL_INTERVAL_MS,
   STRIPE_RECEIPT_CLAIM_REQUEST_HEADER,
-  STRIPE_RECEIPT_CLAIM_START_PATH,
-  STRIPE_RECEIPT_CLAIM_STATUS_PATH,
   parseStripeReceiptClaimPendingResponse,
   type StripeReceiptClaimOperationId,
-  type StripeReceiptClaimStatusRequest,
 } from '../../shared/stripeReceiptClaimWorkflow.ts';
 import {
-  ADMIN_IRL_REDEEM_FINALIZE_HTTP_TIMEOUT_MS,
   ADMIN_IRL_REDEEM_FINALIZE_OVERALL_TIMEOUT_MS,
   ADMIN_IRL_REDEEM_FINALIZE_POLL_INTERVAL_MS,
   ADMIN_IRL_REDEEM_FINALIZE_RECOVERY,
-  ADMIN_IRL_REDEEM_FINALIZE_STATUS_PATH,
   createAdminIrlRedeemFinalizeOperationId,
   parseAdminIrlRedeemFinalizePendingResponse,
   STRIPE_CHECKOUT_OPERATION_HEADER,
   type AdminIrlRedeemFinalizeOperationId,
   type AdminIrlRedeemFinalizeStatusRequest,
+  type AdminIrlRedeemPrepareRequest,
+  type StripeReceiptClaimRequest,
 } from '../../shared/contracts.ts';
 import { canonicalWalletAddress } from '../../shared/walletLifecycle.ts';
 import { decodeDeliveryRecoveryCursor } from '../../shared/deliveryRecoveryPagination.ts';
@@ -54,10 +48,12 @@ import {
   isBase58Bytes,
   isNonZeroBase58Bytes,
 } from '../../shared/solanaRpcProxy.ts';
+import { endpoint } from './endpoint';
 import {
   callProfileApi as defaultCallProfileApi,
   ProfileApiError,
   type AuthenticatedApiCall,
+  type AuthenticatedApiCallOptions,
 } from './transport';
 import {
   hasExactKeys,
@@ -300,14 +296,16 @@ export function parseAdminIrlRedeemPrepareResponse(value: unknown): AdminIrlRede
   };
 }
 
+function isDeliveryId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 0xffff_ffff;
+}
+
 export function parseIssueReceiptsResult(value: unknown): IssueReceiptsResult | null {
   if (
     !isRecord(value) ||
     !hasExactKeys(value, ['processed', 'deliveryId', 'receiptsMinted', 'receiptTxs', 'closeDeliveryTx']) ||
     value.processed !== true ||
-    !Number.isSafeInteger(value.deliveryId) ||
-    Number(value.deliveryId) < 1 ||
-    Number(value.deliveryId) > 0xffff_ffff ||
+    !isDeliveryId(value.deliveryId) ||
     !Number.isSafeInteger(value.receiptsMinted) ||
     Number(value.receiptsMinted) < 0 ||
     !Array.isArray(value.receiptTxs) ||
@@ -319,7 +317,7 @@ export function parseIssueReceiptsResult(value: unknown): IssueReceiptsResult | 
   ) return null;
   return {
     processed: true,
-    deliveryId: Number(value.deliveryId),
+    deliveryId: value.deliveryId,
     receiptsMinted: Number(value.receiptsMinted),
     receiptTxs: value.receiptTxs as string[],
     closeDeliveryTx: value.closeDeliveryTx as string | null,
@@ -370,8 +368,7 @@ export function parseRecoverDeliveryOrdersResult(value: unknown): RecoverDeliver
       ) ||
       typeof result.dropId !== 'string' || normalizeDropId(result.dropId) !== result.dropId ||
       !FRONTEND_DROPS[result.dropId] ||
-      !Number.isSafeInteger(result.deliveryId) || Number(result.deliveryId) < 1 ||
-      Number(result.deliveryId) > 0xffff_ffff ||
+      !isDeliveryId(result.deliveryId) ||
       typeof result.statusBefore !== 'string' || !result.statusBefore || result.statusBefore.length > 64 ||
       typeof result.outcome !== 'string' || !DELIVERY_RECOVERY_OUTCOMES.has(result.outcome) ||
       result.verification !== 'delivery_pda' ||
@@ -528,6 +525,60 @@ export function parseStripeReceiptClaimResponse(value: unknown): StripeReceiptCl
   };
 }
 
+const reveal = endpoint(commerceRoutes.reveal, (value, request) =>
+  parseRevealDudesResponse(value, request.dropId), 'Invalid reveal response');
+const checkout = endpoint(commerceRoutes.checkout, parseStripeCheckoutSessionResponse, 'Invalid Stripe checkout session response');
+const deliveryPrepare = endpoint(commerceRoutes.deliveryPrepare, parseDeliveryPrepareResponse, 'Invalid delivery preparation response');
+const transferPrepare = endpoint(commerceRoutes.transferPrepare, (value, request) => {
+  const result = parseReceiptTransferPrepareResponse(value);
+  return result && result.dropId === normalizeDropId(request.dropId) &&
+    result.certificateId === request.receiptAssetId.trim() ? result : null;
+}, 'Invalid receipt transfer transaction response');
+const claimPrepare = endpoint(commerceRoutes.claimPrepare, parseIrlClaimPrepareResponse, 'Invalid IRL claim transaction response');
+
+const adminPrepare = endpoint(commerceRoutes.adminPrepare, (value, request) => {
+  const result = parseAdminIrlRedeemPrepareResponse(value);
+  return result && result.dropId === request.dropId && result.itemCount === request.itemIds.length ? result : null;
+}, 'Invalid Admin IRL redeem preparation response');
+
+const issue = endpoint(commerceRoutes.issue, (value, request) => {
+  const result = parseIssueReceiptsResult(value);
+  return result?.deliveryId === request.deliveryId ? result : null;
+}, 'Invalid receipt issuance response');
+
+const recover = endpoint(commerceRoutes.recover, (value, request) => {
+  const result = parseRecoverDeliveryOrdersResult(value);
+  if (!result) return null;
+  if (request.dropId && result.results.some(item => item.dropId !== request.dropId)) return null;
+  if (request.deliveryId !== undefined) {
+    if (result.nextCursor !== undefined || result.results.length > 1) return null;
+    const [item] = result.results;
+    return !item || item.deliveryId === request.deliveryId ? result : null;
+  }
+  if (result.nextCursor === undefined) return null;
+  if (typeof result.nextCursor === 'string') {
+    const cursor = decodeDeliveryRecoveryCursor(result.nextCursor);
+    if (!cursor || cursor.dropId !== (request.dropId ?? null) || cursor.force !== (request.force === true)) return null;
+  }
+  return result;
+}, 'Invalid delivery recovery response');
+
+class InvalidFinalizeResponse extends Error {}
+
+function parseAdminFinalize(value: unknown) {
+  const response = parseAdminIrlRedeemFinalizeResult(value) ?? parseAdminIrlRedeemFinalizePendingResponse(value);
+  if (!response) throw new InvalidFinalizeResponse('Invalid Admin IRL redeem finalization response');
+  return response;
+}
+
+function parseStripeClaim(value: unknown) {
+  return parseStripeReceiptClaimResponse(value) ?? parseStripeReceiptClaimPendingResponse(value);
+}
+
+const adminFinalize = endpoint(commerceRoutes.adminFinalize, parseAdminFinalize);
+const adminFinalizeStatus = endpoint(commerceRoutes.adminFinalizeStatus, parseAdminFinalize);
+const stripeClaim = endpoint(commerceRoutes.stripeClaim, parseStripeClaim, 'Invalid Stripe receipt claim response');
+const stripeClaimStatus = endpoint(commerceRoutes.stripeClaimStatus, parseStripeClaim, 'Invalid Stripe receipt claim response');
 
 type WorkflowPollingDependencies = {
   now: () => number;
@@ -624,15 +675,7 @@ export function createCommerceApiClient(
     boxAssetId: string,
     dropId: string,
   ): Promise<RevealDudesResponse> {
-    const normalizedDropId = normalizeDropId(dropId);
-    const response = await callProfileApi('/boxes/reveal', {
-      owner,
-      boxAssetId,
-      dropId: normalizedDropId,
-    });
-    const parsed = parseRevealDudesResponse(response, normalizedDropId);
-    if (!parsed) throw new Error('Invalid reveal response');
-    return parsed;
+    return reveal(callProfileApi, { owner, boxAssetId, dropId: normalizeDropId(dropId) });
   }
   async function createStripeCheckoutSession(
     args: CheckoutIntent,
@@ -640,8 +683,8 @@ export function createCommerceApiClient(
     onCredential?: (authSubject: string) => void,
   ): Promise<StripeCheckoutSessionResponse & { authSubject: string }> {
     const credential: { authSubject?: string } = {};
-    const response = await callProfileApi(
-      '/checkout/session',
+    const session = await checkout(
+      callProfileApi,
       stripeCheckoutSessionPayload(args),
       credential,
       {
@@ -652,8 +695,7 @@ export function createCommerceApiClient(
         replaySafe: true,
       },
     );
-    const session = parseStripeCheckoutSessionResponse(response);
-    if (!session || !credential.authSubject) throw new Error('Invalid Stripe checkout session response');
+    if (!credential.authSubject) throw new Error('Invalid Stripe checkout session response');
     return { ...session, authSubject: credential.authSubject };
   }
   async function requestDeliveryTx(
@@ -661,54 +703,27 @@ export function createCommerceApiClient(
     selection: DeliverySelection,
     dropId: string,
   ): Promise<PrepareDeliveryResponse> {
-    const response = await callProfileApi<PrepareDeliveryRequest>('/delivery/prepare', {
+    return deliveryPrepare(callProfileApi, {
       owner,
       dropId,
       itemIds: selection.itemIds,
       addressId: selection.addressId,
     });
-    const parsed = parseDeliveryPrepareResponse(response);
-    if (!parsed) throw new Error('Invalid delivery preparation response');
-    return parsed;
   }
 
-  async function prepareReceiptTransferTx(args: {
-    owner: string;
-    dropId: string;
-    receiptAssetId: string;
-    destination: string;
-  }): Promise<PreparedTxResponse> {
-    const response = await callProfileApi<PrepareReceiptTransferRequest>('/receipts/transfer/prepare', args);
-    const parsed = parseReceiptTransferPrepareResponse(response);
-    if (!parsed) throw new Error('Invalid receipt transfer transaction response');
-    return parsed;
+  async function prepareReceiptTransferTx(args: PrepareReceiptTransferRequest): Promise<PrepareReceiptTransferResponse> {
+    return transferPrepare(callProfileApi, { ...args });
   }
 
-  async function prepareAdminIrlRedeemTx(args: {
-    owner: string;
-    dropId: string;
-    itemIds: string[];
-  }): Promise<AdminIrlRedeemPreparedTxResponse> {
-    const dropId = normalizeDropId(args.dropId);
-    const response = await callProfileApi('/admin/irl-redeem/prepare', { ...args, dropId });
-    const parsed = parseAdminIrlRedeemPrepareResponse(response);
-    if (!parsed || parsed.dropId !== dropId || parsed.itemCount !== args.itemIds.length) {
-      throw new Error('Invalid Admin IRL redeem preparation response');
-    }
-    return parsed;
+  async function prepareAdminIrlRedeemTx(args: AdminIrlRedeemPrepareRequest): Promise<AdminIrlRedeemPreparedTxResponse> {
+    return adminPrepare(callProfileApi, { ...args, dropId: normalizeDropId(args.dropId) });
   }
 
-  async function finalizeAdminIrlRedeem(args: {
-    requestId: string;
-    dropId: string;
-    transferSignature: string;
-  }): Promise<AdminIrlRedeemFinalizeResult> {
+  async function finalizeAdminIrlRedeem(args: AdminIrlRedeemFinalizeRequest): Promise<AdminIrlRedeemFinalizeResult> {
     const startRequest = { ...args };
     const deadlineAt = adminIrlRedeemFinalizePolling.now() + adminIrlRedeemFinalizePolling.overallTimeoutMs;
     let operationId: AdminIrlRedeemFinalizeOperationId | undefined;
-    let pathname: '/admin/irl-redeem/finalize' | typeof ADMIN_IRL_REDEEM_FINALIZE_STATUS_PATH =
-      '/admin/irl-redeem/finalize';
-    let request: typeof startRequest | AdminIrlRedeemFinalizeStatusRequest = startRequest;
+    let statusRequest: AdminIrlRedeemFinalizeStatusRequest | undefined;
     let authSubject: string | undefined;
     const onCredential = (nextAuthSubject: string) => {
       if (authSubject === undefined) {
@@ -722,25 +737,29 @@ export function createCommerceApiClient(
     };
 
     for (;;) {
-      let response: unknown;
+      let response: Awaited<ReturnType<typeof adminFinalize>>;
       let responseStatus: number | undefined;
       try {
-        response = await callProfileApi(pathname, request, undefined, {
+        const options: AuthenticatedApiCallOptions = {
           onCredential,
           onResponseStatus: (status) => { responseStatus = status; },
           replaySafe: true,
           timeoutMs: Math.min(
-            ADMIN_IRL_REDEEM_FINALIZE_HTTP_TIMEOUT_MS,
+            commerceRoutes.adminFinalize.timeoutMs,
             adminIrlRedeemFinalizeRemainingMs(deadlineAt, adminIrlRedeemFinalizePolling),
           ),
-        });
+        };
+        response = statusRequest
+          ? await adminFinalizeStatus(callProfileApi, statusRequest, undefined, options)
+          : await adminFinalize(callProfileApi, startRequest, undefined, options);
       } catch (error) {
+        if (error instanceof InvalidFinalizeResponse && (responseStatus === 200 || responseStatus === 202)) {
+          await waitForAdminIrlRedeemFinalizePoll(deadlineAt, adminIrlRedeemFinalizePolling);
+          continue;
+        }
         const retryTarget = adminIrlRedeemFinalizeRetryTarget(error);
         if (!retryTarget) throw error;
-        if (retryTarget === 'start-request') {
-          pathname = '/admin/irl-redeem/finalize';
-          request = startRequest;
-        }
+        if (retryTarget === 'start-request') statusRequest = undefined;
         await waitForAdminIrlRedeemFinalizePoll(
           deadlineAt,
           adminIrlRedeemFinalizePolling,
@@ -749,26 +768,17 @@ export function createCommerceApiClient(
         continue;
       }
 
-      const result = parseAdminIrlRedeemFinalizeResult(response);
-      if (result) {
+      if ('processed' in response) {
         if (
           responseStatus !== 200 ||
-          result.dropId !== startRequest.dropId ||
-          result.requestId !== startRequest.requestId
+          response.dropId !== startRequest.dropId ||
+          response.requestId !== startRequest.requestId
         ) {
           throw new Error('Invalid Admin IRL redeem finalization response');
         }
-        return result;
+        return response;
       }
 
-      const pending = parseAdminIrlRedeemFinalizePendingResponse(response);
-      if (!pending) {
-        if (responseStatus === 200 || responseStatus === 202) {
-          await waitForAdminIrlRedeemFinalizePoll(deadlineAt, adminIrlRedeemFinalizePolling);
-          continue;
-        }
-        throw new Error('Invalid Admin IRL redeem finalization response');
-      }
       if (responseStatus !== 202) {
         throw new Error('Invalid Admin IRL redeem finalization response');
       }
@@ -782,15 +792,14 @@ export function createCommerceApiClient(
               staffWallet,
             ])
           : undefined;
-        if (pending.operationId !== expectedOperationId) {
+        if (response.operationId !== expectedOperationId) {
           throw new Error('Invalid Admin IRL redeem finalization response');
         }
-      } else if (operationId !== pending.operationId) {
+      } else if (operationId !== response.operationId) {
         throw new Error('Invalid Admin IRL redeem finalization response');
       }
-      operationId = pending.operationId;
-      pathname = ADMIN_IRL_REDEEM_FINALIZE_STATUS_PATH;
-      request = { operationId };
+      operationId = response.operationId;
+      statusRequest = { operationId };
       await waitForAdminIrlRedeemFinalizePoll(deadlineAt, adminIrlRedeemFinalizePolling);
     }
   }
@@ -801,58 +810,29 @@ export function createCommerceApiClient(
     signature: string,
     dropId: string,
   ): Promise<IssueReceiptsResult> {
-    const response = await callProfileApi('/delivery/receipts/issue', {
-      owner,
-      deliveryId,
-      signature,
-      dropId,
-    });
-    const parsed = parseIssueReceiptsResult(response);
-    if (!parsed || parsed.deliveryId !== deliveryId) throw new Error('Invalid receipt issuance response');
-    return parsed;
+    return issue(callProfileApi, { owner, deliveryId, signature, dropId });
   }
 
-  async function recoverMyDeliveryOrders(args?: RecoverDeliveryOrdersArgs): Promise<RecoverDeliveryOrdersResult> {
-    const payload: RecoverDeliveryOrdersArgs = {};
-    if (typeof args?.dropId === 'string' && args.dropId.trim()) {
-      payload.dropId = args.dropId.trim().toLowerCase();
-    }
-    if (typeof args?.deliveryId === 'number' && Number.isFinite(args.deliveryId)) {
-      payload.deliveryId = Math.floor(args.deliveryId);
-    }
-    if (args?.force === true) {
-      payload.force = true;
-    }
-    if (args?.cursor !== undefined) {
-      payload.cursor = args.cursor;
-    } else if (payload.deliveryId === undefined) {
-      payload.cursor = null;
-    }
-    const response = await callProfileApi('/delivery/receipts/recover', payload);
-    const parsed = parseRecoverDeliveryOrdersResult(response);
-    if (!parsed || (payload.cursor !== undefined && parsed.nextCursor === undefined)) {
-      throw new Error('Invalid delivery recovery response');
-    }
-    if (typeof parsed.nextCursor === 'string') {
-      const nextCursor = decodeDeliveryRecoveryCursor(parsed.nextCursor);
-      if (!nextCursor || nextCursor.dropId !== (payload.dropId ?? null) || nextCursor.force !== (payload.force === true)) {
-        throw new Error('Invalid delivery recovery response');
+  async function recoverMyDeliveryOrders(args: RecoverDeliveryOrdersArgs = {}): Promise<RecoverDeliveryOrdersResult> {
+    const dropId = args.dropId?.trim().toLowerCase();
+    const force = args.force === true ? { force: true } : {};
+    if (args.deliveryId !== undefined) {
+      if (!dropId || args.cursor !== undefined || !isDeliveryId(args.deliveryId)) {
+        throw new Error('Invalid targeted delivery recovery request');
       }
+      return recover(callProfileApi, { dropId, deliveryId: args.deliveryId, ...force });
     }
-    return parsed;
+    return recover(callProfileApi, { ...(dropId ? { dropId } : {}), ...force, cursor: args.cursor ?? null });
   }
 
   async function requestClaimTx(
     owner: string,
     code: string,
   ): Promise<PrepareIrlClaimResponse> {
-    const response = await callProfileApi<PrepareIrlClaimRequest>('/claims/irl/prepare', { owner, code });
-    const parsed = parseIrlClaimPrepareResponse(response);
-    if (!parsed) throw new Error('Invalid IRL claim transaction response');
-    return parsed;
+    return claimPrepare(callProfileApi, { owner, code });
   }
 
-  async function claimStripeReceipt(args: { code: string; recipient: string }): Promise<StripeReceiptClaimResult> {
+  async function claimStripeReceipt(args: StripeReceiptClaimRequest): Promise<StripeReceiptClaimResult> {
     const recipient = canonicalWalletAddress(args.recipient.trim());
     if (!recipient) throw new Error('Invalid receiver address');
     const startRequest = Object.freeze({ code: requireStripeReceiptClaimCode(args.code), recipient });
@@ -880,21 +860,18 @@ export function createCommerceApiClient(
     };
 
     for (;;) {
-      let response: unknown;
+      let response: Awaited<ReturnType<typeof stripeClaim>>;
       let responseStatus: number | undefined;
-      const timeoutMs = Math.min(STRIPE_RECEIPT_CLAIM_HTTP_TIMEOUT_MS, remainingMs());
+      const timeoutMs = Math.min(commerceRoutes.stripeClaim.timeoutMs, remainingMs());
       try {
-        response = await callProfileApi(
-          operationId ? STRIPE_RECEIPT_CLAIM_STATUS_PATH : STRIPE_RECEIPT_CLAIM_START_PATH,
-          operationId ? { ...startRequest, operationId } satisfies StripeReceiptClaimStatusRequest : startRequest,
-          undefined,
-          {
-            ...(operationId ? {} : { headers: startHeaders }),
-            onResponseStatus: (status) => { responseStatus = status; },
-            replaySafe: true,
-            timeoutMs,
-          },
-        );
+        const options: AuthenticatedApiCallOptions = {
+          onResponseStatus: (status) => { responseStatus = status; },
+          replaySafe: true,
+          timeoutMs,
+        };
+        response = operationId
+          ? await stripeClaimStatus(callProfileApi, { ...startRequest, operationId }, undefined, options)
+          : await stripeClaim(callProfileApi, startRequest, undefined, { ...options, headers: startHeaders });
       } catch (error) {
         const credentialError = error instanceof Error && !(error instanceof ProfileApiError)
           ? error as Error & { code?: string; retryAfterMs?: number } : undefined;
@@ -911,17 +888,15 @@ export function createCommerceApiClient(
         continue;
       }
       credentialRetryDelayMs = STRIPE_RECEIPT_CLAIM_POLL_INTERVAL_MS;
-      const result = parseStripeReceiptClaimResponse(response);
-      if (result) {
+      if ('processed' in response) {
         if (responseStatus !== 200) throw new Error('Invalid Stripe receipt claim response');
-        return result;
+        return response;
       }
-      const pending = parseStripeReceiptClaimPendingResponse(response);
-      if (!pending || responseStatus !== 202 || (operationId !== undefined && pending.operationId !== operationId)) {
+      if (responseStatus !== 202 || (operationId !== undefined && response.operationId !== operationId)) {
         throw new Error('Invalid Stripe receipt claim response');
       }
-      operationId = pending.operationId;
-      await waitForPoll(pending.retryAfterMs);
+      operationId = response.operationId;
+      await waitForPoll(response.retryAfterMs);
     }
   }
 

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
+import bs58 from 'bs58';
 import { STRIPE_CHECKOUT_RETRY_HEADER } from '../../../../shared/contracts.ts';
 import { STRIPE_RECEIPT_CLAIM_REQUEST_HEADER } from '../../../../shared/stripeReceiptClaimWorkflow.ts';
 import { RequestIdentityError } from '../src/requestIdentity.ts';
-import { commerceKeys, D1CommerceRepository } from '../src/commerceRepository.ts';
+import { commerceKeys, D1CommerceRepository, type CommerceDocumentData } from '../src/commerceRepository.ts';
 import { runtimeForDrop } from '../src/stripeReceiptClaimOnchain.ts';
 import {
   handleStripeReceiptClaimWorkflowStart,
@@ -12,7 +13,9 @@ import {
 import { reserveReceiptClaimWorkflow } from '../src/stripeReceiptClaimWorkflowStore.ts';
 import { ReceiptClaimWorkflowRecoveryPending } from '../src/stripeReceiptClaimWorkflowDispatch.ts';
 import { createCommerceD1Harness, seedCommerceDocument } from './commerceD1Harness.ts';
-import { RECEIPT_OPERATION_ID, RECEIPT_REQUEST_ID, RECEIPT_RECIPIENT, RECEIPT_RESULT, receiptWorkflowSnapshot } from './stripeReceiptClaimWorkflowFixtures.ts';
+import {
+  RECEIPT_OPERATION_ID, RECEIPT_REQUEST_ID, RECEIPT_RECIPIENT, RECEIPT_RESULT, receiptWorkflowSnapshot, receiptWorkflowSubmission,
+} from './stripeReceiptClaimWorkflowFixtures.ts';
 
 function request(body: unknown, options: { requestId?: string; signal?: AbortSignal } = {}) {
   return new Request('https://api.mons.shop/receipts/stripe/claim/start', {
@@ -84,6 +87,169 @@ test('status is read-only and remains available while new admissions are disable
   assert.deepEqual(await complete.response.json(), RECEIPT_RESULT);
   assert.equal(fixture.ensured(), 0);
   assert.deepEqual(fixture.reservations, []);
+});
+
+async function replayCompletedClaim(
+  t: TestContext, fields: CommerceDocumentData, result: CommerceDocumentData, submission?: CommerceDocumentData,
+  claim: CommerceDocumentData = {},
+) {
+  const fixture = createCommerceD1Harness();
+  t.after(() => fixture.database.close());
+  const key = commerceKeys.claimCode(body.code);
+  const { operation } = receiptWorkflowSnapshot();
+  seedCommerceDocument(fixture, { key, data: {
+    namespace: 'stripe_receipt_v1', dropId: operation.claim.dropId, deliveryId: operation.claim.deliveryId,
+    boxId: operation.claim.boxId, status: 'claimed', recipient: operation.recipient, ...fields,
+    receiptClaimWorkflowV1: {
+      ...operation, claim: { ...operation.claim, orderIrlClaims: [], ...claim }, phase: 'complete', result,
+      ...(submission ? { submission } : {}),
+    },
+  } });
+  const repository = new D1CommerceRepository(fixture.db);
+  const stored = await repository.get(key);
+  const bindings = { ...env, COMMERCE_DB: fixture.db };
+  const overrides = { verifyIdentity: async () => ({ kind: 'anonymous' as const, authSubject: 'anon' }) };
+  const start = await handleStripeReceiptClaimWorkflowStart(request(body, { requestId: RECEIPT_REQUEST_ID }), bindings, {}, overrides);
+  const status = await handleStripeReceiptClaimWorkflowStatus(request({ ...body, operationId: operation.operationId }), bindings, {}, overrides);
+  assert.deepEqual(await repository.get(key), stored);
+  return [start.response, status.response];
+}
+
+async function assertRejectedReplay(responses: Response[]) {
+  for (const response of responses) {
+    assert.equal(response.status, 409);
+    assert.partialDeepStrictEqual(await response.json(), { ok: false, error: { code: 'failed-precondition' } });
+  }
+}
+
+const legacyResult = { processed: true, dropId: 'card_nft_2', deliveryId: 1, receiptKind: 'box', receiptsTransferred: 1 };
+
+test('start and status recover only missing legacy receipt signatures without rewriting the claim', async (t) => {
+  const previous = bs58.encode(new Uint8Array(64).fill(1));
+  const rejected = bs58.encode(new Uint8Array(64).fill(2));
+  const current = bs58.encode(new Uint8Array(64).fill(3));
+  for (const { receiptTxs, submissionStatus, saved, expected } of [
+    { receiptTxs: [], expected: [] },
+    { receiptTxs: [previous, rejected], expected: [previous] },
+    { receiptTxs: [previous], submissionStatus: 'confirmed', expected: [previous, current] },
+    { receiptTxs: [current], submissionStatus: 'confirmed', expected: [current] },
+    { receiptTxs: [previous, current], submissionStatus: 'not_landed', expected: [previous] },
+    { receiptTxs: [], submissionStatus: 'prepared', expected: [] },
+    { receiptTxs: [previous], submissionStatus: 'confirmed', saved: [], expected: [] },
+    { receiptTxs: [], submissionStatus: 'confirmed', saved: [previous], expected: [previous] },
+  ]) {
+    const result = { ...legacyResult, ...(saved ? { receiptTxs: saved } : {}) };
+    const responses = await replayCompletedClaim(t, {
+      receiptTxs,
+      receiptTxSubmissions: [{ signature: rejected, status: 'not_landed', submittedAtMs: 1, lastValidBlockHeight: 1 }],
+    }, result, submissionStatus ? { ...receiptWorkflowSubmission(), signature: current, status: submissionStatus } : undefined);
+    for (const response of responses) {
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { ...result, receiptTxs: expected });
+    }
+  }
+});
+
+test('start and status reject inconsistent claim identities with or without saved receipt signatures', async (t) => {
+  const receiptTxs = [bs58.encode(new Uint8Array(64).fill(1))];
+  const submission = receiptWorkflowSubmission();
+  for (const [name, fields, result, attempt] of [
+    ['claim code', { code: 'ZZZZZZ-1234567890' }, legacyResult],
+    ['invalid claim code', { code: 123 }, legacyResult],
+    ['saved claim code', { code: 'ZZZZZZ-1234567890' }, { ...legacyResult, receiptTxs }],
+    ['claim delivery', { deliveryId: 2 }, legacyResult],
+    ['claim drop', { dropId: 'clear_cards_devnet_v2' }, legacyResult],
+    ['claim box', { boxId: 2 }, legacyResult],
+    ['claim recipient', { recipient: 'So11111111111111111111111111111111111111112' }, legacyResult],
+    ['result delivery', {}, { ...legacyResult, deliveryId: 2 }],
+    ['result drop', {}, { ...legacyResult, dropId: 'clear_cards_devnet_v2' }],
+    ['saved result delivery', {}, { ...legacyResult, deliveryId: 2, receiptTxs }],
+    ['saved result drop', {}, { ...legacyResult, dropId: 'clear_cards_devnet_v2', receiptTxs }],
+    ['confirmed submission drop', {}, legacyResult, {
+      ...submission, status: 'confirmed', target: { ...submission.target, dropId: 'clear_cards_devnet_v2' },
+    }],
+  ] as const) {
+    await t.test(name, async (t) => {
+      const responses = await replayCompletedClaim(t, { receiptTxs, ...fields }, result, attempt);
+      await assertRejectedReplay(responses);
+    });
+  }
+});
+
+test('start and status only recover signatures for the saved receipt target', async (t) => {
+  const signature = bs58.encode(new Uint8Array(64).fill(1));
+  const submission = { ...receiptWorkflowSubmission(), signature, status: 'confirmed' };
+  const receiptAssetId = bs58.encode(new Uint8Array(32).fill(2));
+  const otherAsset = bs58.encode(new Uint8Array(32).fill(3));
+  const direct = { receiptAssetId, figureId: 1 };
+  const directClaim = { directFigureReceipt: direct };
+  const directTarget = { ...submission.target, flow: 'direct_figure', receiptAssetId, figureIds: [1] };
+  const directResult = { ...legacyResult, receiptKind: 'figure' };
+  const legacyClaim = { orderIrlClaims: [{ boxId: 1, boxAssetId: receiptAssetId }] };
+  const legacyTarget = { ...submission.target, receiptAssetId };
+  const legacyAssetResult = { ...legacyResult, receiptAssetIds: [receiptAssetId] };
+  const packClaim = { orderIrlClaims: [
+    { boxId: 2, boxAssetId: otherAsset, dudeIds: [4, 5, 6] },
+    { boxId: 1, boxAssetId: receiptAssetId, dudeIds: [1, 2, 3] },
+  ] };
+  const packTarget = { ...submission.target, flow: 'openable_pack', receiptAssetId, figureIds: [1, 2, 3] };
+  const packResult = { ...directResult, receiptsTransferred: 3 };
+  const assignedResult = { ...packResult, figureIds: packTarget.figureIds };
+  const fields = { code: ` ${body.code.toLowerCase()} ` };
+  const previous = { receiptTxs: [signature] };
+  for (const [claim, result, target, record] of [
+    [directClaim, directResult, directTarget, {}],
+    [directClaim, directResult, directTarget, { receiptKind: 'figure', receiptAssetId }],
+    [directClaim, directResult, directTarget, { ...direct, receiptKind: 'figure' }],
+    [legacyClaim, legacyResult, legacyTarget, {}],
+    [legacyClaim, legacyAssetResult, legacyTarget, {}],
+    [legacyClaim, legacyAssetResult, undefined, previous],
+    [packClaim, packResult, packTarget, { boxAssetId: receiptAssetId, dudeIds: packTarget.figureIds, figureIds: packTarget.figureIds }],
+    [packClaim, assignedResult, undefined, { ...previous, boxAssetId: receiptAssetId, dudeIds: packTarget.figureIds }],
+  ] as const) {
+    const responses = await replayCompletedClaim(t, { ...fields, ...record }, result, target && { ...submission, target }, claim);
+    for (const response of responses) {
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { ...result, receiptTxs: [signature] });
+    }
+  }
+  const invalid: Array<[string, CommerceDocumentData, CommerceDocumentData, CommerceDocumentData | undefined, CommerceDocumentData?]> = [
+    ['direct asset', directClaim, directResult, { ...directTarget, receiptAssetId: otherAsset }],
+    ['direct figure', directClaim, directResult, { ...directTarget, figureIds: [2] }],
+    ['direct flow', directClaim, directResult, { ...directTarget, flow: 'openable_pack' }],
+    ['direct result', directClaim, { ...directResult, receiptAssetIds: [otherAsset] }, directTarget],
+    ['claim asset', directClaim, directResult, directTarget, { receiptKind: 'figure', figureId: 1, receiptAssetId: otherAsset }],
+    ['claim kind', directClaim, directResult, directTarget, { receiptKind: 'box' }],
+    ['claim asset without kind', directClaim, directResult, directTarget, { receiptAssetId: otherAsset }],
+    ['claim figure', directClaim, directResult, directTarget, { receiptKind: 'figure', figureId: 2, receiptAssetId }],
+    ['legacy pack asset', legacyClaim, legacyResult, { ...legacyTarget, receiptAssetId: otherAsset }],
+    ['legacy pack result', legacyClaim, { ...legacyResult, receiptAssetIds: [otherAsset] }, legacyTarget],
+    ['legacy pack result without submission', legacyClaim, { ...legacyResult, receiptAssetIds: [otherAsset] }, undefined],
+    ['missing pack assignment', { orderIrlClaims: [] }, packResult, packTarget],
+    ['redirected order path', { orderPath: 'drops/card_nft_2/deliveryOrders/2' }, legacyResult, legacyTarget],
+    ['pack asset', packClaim, packResult, { ...packTarget, receiptAssetId: otherAsset }],
+    ['claim pack asset', packClaim, packResult, packTarget, { boxAssetId: otherAsset }],
+    ['claim pack assignment', packClaim, packResult, packTarget, { dudeIds: [4, 5, 6] }],
+    ['claim pack figures', packClaim, packResult, packTarget, { figureIds: [4, 5, 6] }],
+    ['pack figures', packClaim, packResult, { ...packTarget, figureIds: [4, 5, 6] }],
+    ['pack result', packClaim, { ...packResult, figureIds: [4, 5, 6] }, packTarget],
+    ['pack result assets', packClaim, { ...assignedResult, receiptAssetIds: [otherAsset] }, packTarget],
+    ['pack result assets with saved signatures', packClaim, { ...assignedResult, ...previous, receiptAssetIds: [otherAsset] }, packTarget],
+    ['pack result assets without submission', packClaim, { ...assignedResult, receiptAssetIds: [otherAsset] }, undefined],
+    ['pack result figures without submission', packClaim, { ...packResult, figureIds: [4, 5, 6] }, undefined],
+    ['pack result count without submission', packClaim, { ...packResult, receiptsTransferred: 2 }, undefined],
+    ['assigned pack returned as a box without submission', packClaim, legacyAssetResult, undefined],
+    ['claim pack asset without submission', packClaim, packResult, undefined, { boxAssetId: otherAsset }],
+    ['claim pack assignment without submission', packClaim, packResult, undefined, { dudeIds: [4, 5, 6] }],
+    ['claim pack figures without submission', packClaim, packResult, undefined, { figureIds: [4, 5, 6] }],
+    ['pack flow', packClaim, packResult, { ...packTarget, flow: 'direct_figure' }],
+  ];
+  for (const [name, claim, result, target, record] of invalid) {
+    await t.test(name, async (t) => {
+      const responses = await replayCompletedClaim(t, { ...fields, ...record }, result, target && { ...submission, target }, claim);
+      await assertRejectedReplay(responses);
+    });
+  }
 });
 
 test('terminal retryable failures stop polling, infrastructure failures retry the same operation', async () => {

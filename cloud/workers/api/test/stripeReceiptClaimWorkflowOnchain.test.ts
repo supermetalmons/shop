@@ -4,7 +4,7 @@ import bs58 from 'bs58';
 import { Connection, Keypair, PublicKey, TransactionInstruction, TransactionMessage, VersionedTransaction } from '@solana/web3.js';
 import { BOX_MINTER_CONFIG_ACCOUNT_SIZE_DROP_SEED, BOX_MINTER_CONFIG_DISCRIMINATOR } from '../../../../shared/boxMinterConfigCodec.ts';
 import { MPL_CORE_PROGRAM_ADDRESS, MPL_NOOP_PROGRAM_ADDRESS } from '../../../../shared/solanaProgramAddresses.ts';
-import { commerceKeys, D1CommerceRepository, type CommerceDocumentData } from '../src/commerceRepository.ts';
+import { commerceKeys, D1CommerceRepository, type CommerceDocumentData, type CommerceDocumentKey } from '../src/commerceRepository.ts';
 import { findPackReceipt, runtimeForDrop } from '../src/stripeReceiptClaimOnchain.ts';
 import {
   broadcastReceiptClaimWorkflowTransaction, prepareReceiptClaimWorkflowTransaction,
@@ -54,9 +54,9 @@ function configAccounts(runtime: ReturnType<typeof runtimeForDrop>, signer: Keyp
   ];
 }
 
-async function fixture(t: TestContext, flow: Flow, legacyProcessing = false, receiptTxs: string[] = []) {
+async function fixture(t: TestContext, flow: Flow | 'binder', legacyProcessing = false, receiptTxs: string[] = []) {
   const signer = Keypair.generate();
-  const dropId = flow === 'legacy_pack' ? 'drifella_shirt' : 'card_nft_2';
+  const dropId = flow === 'binder' ? 'card_nft_binder' : flow === 'legacy_pack' ? 'drifella_shirt' : 'card_nft_2';
   const runtime = runtimeForDrop(dropId);
   const harness = createCommerceD1Harness();
   const target: CommerceDocumentData = flow === 'direct_figure' ? { receiptKind: 'figure', receiptAssetId: ASSET, figureId: 7 } : {};
@@ -64,13 +64,18 @@ async function fixture(t: TestContext, flow: Flow, legacyProcessing = false, rec
     namespace: 'stripe_receipt_v1', code: CODE, dropId, deliveryId: 3, boxId: 7,
     status: legacyProcessing ? 'processing' : 'unclaimed',
     receiptTxs,
+    ...(flow === 'binder' ? { boxAssetId: ASSET } : {}),
     ...(legacyProcessing ? { recipient: RECIPIENT, processingStartedAt: Date.now() - 600_000, processingLeaseExpiresAt: Date.now() - 500_000 } : {}),
     ...target,
   };
   seedCommerceDocument(harness, { key: commerceKeys.claimCode(CODE), data: claim });
   seedCommerceDocument(harness, {
     key: commerceKeys.deliveryOrder(dropId, '3'),
-    data: { dropId, deliveryId: 3, source: 'stripe_offchain', stripeReceiptClaim: claim,
+    data: flow === 'binder' ? {
+      dropId, deliveryId: 3, source: 'admin_receipt_issuance',
+      stripeReceiptClaimsByBoxId: { box_7: { namespace: claim.namespace, code: CODE, boxId: 7, status: claim.status } },
+      items: [{ kind: 'box', refId: 7, assetId: ASSET }],
+    } : { dropId, deliveryId: 3, source: 'stripe_offchain', stripeReceiptClaim: claim,
       irlClaims: flow === 'openable_pack' ? [{ boxId: 7, boxAssetId: ASSET, dudeIds: [19, 20, 21] }] : [] },
   });
   const context = { repository: new D1CommerceRepository(harness.db), nowMs: Date.now(), signal: AbortSignal.timeout(30_000) };
@@ -736,6 +741,24 @@ test('an adopted openable pack without a journal waits when its assigned receipt
   assert.equal((await state.reload()).snapshot.operation.submission, undefined);
 });
 
+test('binder recovery requires the assigned asset even when another receipt has the same box number', async t => {
+  const state = await fixture(t, 'binder', true);
+  t.after(() => state.harness.database.close());
+  assert.equal((await state.reload()).snapshot.operation.claim.legacyBoxAssetId, ASSET);
+  state.asset.ownership.owner = RECIPIENT;
+  state.asset.id = Keypair.generate().publicKey.toBase58();
+  const providerFetch: typeof fetch = async (input, init) => {
+    const request = JSON.parse(String(init?.body));
+    assert.notEqual(request.method, 'searchAssets');
+    if (request.method === 'getAsset') assert.equal(request.params.id, ASSET);
+    return state.args.providerFetch(input, init);
+  };
+  const args = { ...state.args, providerFetch };
+  assert.equal((await reconcileReceiptClaimWorkflowOnchain(args)).status, 'pending');
+  state.asset.id = ASSET;
+  assert.equal((await reconcileReceiptClaimWorkflowOnchain(args)).status, 'complete');
+});
+
 test('legacy pack adoption still waits when its broadcast journal is absent', async (t) => {
   const state = await fixture(t, 'legacy_pack', true);
   t.after(() => state.harness.database.close());
@@ -817,6 +840,64 @@ test('generation changes fence both preparation and broadcasting', async (t) => 
   await assert.rejects(broadcastReceiptClaimWorkflowTransaction(stale), /execution changed/);
   assert.equal(broadcasts, 0);
 });
+
+test('the final order read also fences a superseded claim generation', async (t) => {
+  const state = await fixture(t, 'openable_pack');
+  t.after(() => state.harness.database.close());
+  const submission = await prepareReceiptClaimWorkflowTransaction(state.args);
+  await persistReceiptClaimWorkflowSubmission(state.context, state.args.snapshot, submission);
+  const stale = await state.reload();
+  const send = t.mock.method(Connection.prototype, 'sendRawTransaction', async () => submission.signature);
+  const { getMany } = D1CommerceRepository.prototype;
+  let duringBroadcast = false;
+  const providerFetch: typeof fetch = async (input, init) => {
+    if (JSON.parse(String(init?.body)).method === 'getBlockHeight') duringBroadcast = true;
+    return state.args.providerFetch(input, init);
+  };
+  t.mock.method(D1CommerceRepository.prototype, 'getMany', async (keys: readonly CommerceDocumentKey[]) => {
+    if (!duringBroadcast) return getMany.call(state.context.repository, keys);
+    assert.deepEqual(keys.map(key => key.kind).sort(), ['claim_code', 'delivery_order']);
+    const advanced = await advanceReceiptClaimWorkflowGeneration(state.context, stale.snapshot, Date.now());
+    assert.equal(advanced?.operation.generation, 2);
+    return getMany.call(state.context.repository, keys);
+  });
+  await assert.rejects(broadcastReceiptClaimWorkflowTransaction({ ...stale, providerFetch }), { code: 'aborted' });
+  assert.equal(send.mock.callCount(), 0);
+});
+
+const orderChanges: [Flow, string, CommerceDocumentData | null][] = [
+  ['openable_pack', 'a pack order reassigned', { irlClaims: [{ boxId: 7, boxAssetId: ASSET, dudeIds: [19, 20, 22] }] }],
+  ['openable_pack', 'a pack order deleted', null],
+  ['openable_pack', 'a claim code replaced', { 'stripeReceiptClaim.code': 'ABCDEF-9876543210' }],
+  ['openable_pack', 'a recipient changed', { 'stripeReceiptClaim.recipient': Keypair.generate().publicKey.toBase58() }],
+  ['openable_pack', 'a claim reset', { 'stripeReceiptClaim.status': 'unclaimed' }],
+  ['direct_figure', 'a direct receipt asset reassigned', { 'stripeReceiptClaim.receiptAssetId': Keypair.generate().publicKey.toBase58() }],
+  ['direct_figure', 'a direct figure reassigned', { 'stripeReceiptClaim.figureId': 8 }],
+];
+
+for (const [flow, change, updates] of orderChanges) {
+  test(`${change} during the block height check prevents broadcast`, async (t) => {
+    const state = await fixture(t, flow);
+    t.after(() => state.harness.database.close());
+    const submission = await prepareReceiptClaimWorkflowTransaction(state.args);
+    await persistReceiptClaimWorkflowSubmission(state.context, state.args.snapshot, submission);
+    const providerFetch: typeof fetch = async (input, init) => {
+      assert.equal(JSON.parse(String(init?.body)).method, 'getBlockHeight');
+      const key = commerceKeys.deliveryOrder('card_nft_2', '3');
+      await state.context.repository.run(Date.now(), async (unit) => {
+        if (!updates) return unit.delete(key);
+        await unit.get(key);
+        await unit.update(key, updates);
+      });
+      return state.args.providerFetch(input, init);
+    };
+    const send = t.mock.method(Connection.prototype, 'sendRawTransaction', async () => submission.signature);
+    await assert.rejects(broadcastReceiptClaimWorkflowTransaction({ ...await state.reload(), providerFetch }), {
+      code: updates ? 'failed-precondition' : 'not-found',
+    });
+    assert.equal(send.mock.callCount(), 0);
+  });
+}
 
 test('a processed-only failure cannot unlock a replacement transaction', async (t) => {
   const state = await fixture(t, 'direct_figure');

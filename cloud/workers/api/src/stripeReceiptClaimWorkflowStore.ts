@@ -1,20 +1,24 @@
 import type { StripeReceiptClaimResult } from '../../../../shared/contracts.js';
 import { normalizeStripeReceiptClaimCode } from '../../../../shared/stripeReceiptClaims.js';
-import { commerceFieldValue, commerceKeyFromPath, commerceKeys, type CommerceDocumentData, type CommerceDocumentRecord } from './commerceRepository.js';
+import { commerceFieldValue, commerceKeyFromPath, commerceKeys, type CommerceDocumentData } from './commerceRepository.js';
 import { readCommerceRecord, runCommerceTransaction, type CommerceRepositoryContext } from './commerceTransactions.js';
 import { StripeReceiptClaimError } from './stripeReceiptClaimErrors.js';
 import { activeDirectCardReceiptClaimSignatures, type DirectCardReceiptClaimSubmission } from './adminIrlCardReceipt.js';
 import type { ProviderContext } from './adminIrlRedeemOnchain.js';
 import { responseForAlreadyClaimed } from './stripeReceiptClaimResult.js';
-import { finalizeClaim, normalizeReceiptTxs, normalizeSubmissions, startClaim } from './stripeReceiptClaimStore.js';
+import { finalizeClaim, receiptClaimWorkflowIdentity, receiptClaimWorkflowSnapshot, startClaim } from './stripeReceiptClaimStore.js';
+import { receiptClaimWorkflowFailure } from './stripeReceiptClaimWorkflowSupport.js';
 import {
   RECEIPT_CLAIM_WORKFLOW_DISPATCH_LEASE_MS,
   RECEIPT_CLAIM_WORKFLOW_FIELD,
   RECEIPT_CLAIM_WORKFLOW_WINDOW_MS,
+  StripeReceiptClaimTargetError,
+  completedReceiptClaimResult,
   isReceiptClaimWorkflowOperationId,
   parseReceiptClaimWorkflowState,
   parseReceiptClaimWorkflowSubmission,
   receiptClaimWorkflowAttemptId,
+  requireReceiptClaimTarget,
   type ReceiptClaimWorkflowError,
   type ReceiptClaimWorkflowSnapshot,
   type ReceiptClaimWorkflowState,
@@ -23,28 +27,6 @@ import {
 
 function data(value: unknown): CommerceDocumentData {
   return JSON.parse(JSON.stringify(value)) as CommerceDocumentData;
-}
-
-function snapshot(document: CommerceDocumentRecord): ReceiptClaimWorkflowSnapshot | null {
-  const operation = parseReceiptClaimWorkflowState(document.data[RECEIPT_CLAIM_WORKFLOW_FIELD]);
-  if (!operation) return null;
-  if (document.key.kind !== 'claim_code' || document.data.namespace !== 'stripe_receipt_v1' ||
-    document.data.recipient !== operation.recipient || document.data.dropId !== operation.claim.dropId ||
-    document.data.deliveryId !== operation.claim.deliveryId || document.data.boxId !== operation.claim.boxId ||
-    document.data.status !== (operation.phase === 'complete' ? 'claimed' : 'processing') ||
-    (operation.phase === 'pending' && document.data.processingAttemptId !== receiptClaimWorkflowAttemptId(operation))) {
-    throw new StripeReceiptClaimError('failed-precondition', 'Receipt claim Workflow identity is inconsistent.');
-  }
-  return {
-    code: document.key.documentId,
-    operation,
-    started: {
-      ...operation.claim,
-      attemptId: receiptClaimWorkflowAttemptId(operation),
-      receiptTxs: normalizeReceiptTxs(document.data.receiptTxs),
-      receiptTxSubmissions: normalizeSubmissions(document.data.receiptTxSubmissions),
-    },
-  };
 }
 
 export async function reserveReceiptClaimWorkflow(
@@ -64,15 +46,38 @@ export async function reserveReceiptClaimWorkflow(
     return { status: 'complete', result: await responseForAlreadyClaimed(context, claim, recipient, options.provider) };
   }
   if (!claim.workflow) throw new StripeReceiptClaimError('internal', 'Receipt claim Workflow was not reserved.');
-  if (claim.workflow.phase === 'complete' && claim.workflow.result) return { status: 'complete', result: claim.workflow.result };
   const { workflow, ...started } = claim;
-  return { status: 'pending', snapshot: { code: normalizedCode, started, operation: workflow } };
+  const snapshot = { code: normalizedCode, started, operation: workflow };
+  const result = completedReceiptClaimResult(snapshot);
+  return result ? { status: 'complete', result } : { status: 'pending', snapshot };
+}
+
+async function receiptClaimWorkflowDocument(context: CommerceRepositoryContext, operationId: string) {
+  if (!isReceiptClaimWorkflowOperationId(operationId)) return null;
+  return context.repository.getReceiptClaimWorkflowOperation(operationId);
 }
 
 export async function loadReceiptClaimWorkflow(context: CommerceRepositoryContext, operationId: string): Promise<ReceiptClaimWorkflowSnapshot | null> {
-  if (!isReceiptClaimWorkflowOperationId(operationId)) return null;
-  const document = await context.repository.getReceiptClaimWorkflowOperation(operationId);
-  return document ? snapshot(document) : null;
+  const document = await receiptClaimWorkflowDocument(context, operationId);
+  return document ? receiptClaimWorkflowSnapshot(document) : null;
+}
+
+export async function recoverReceiptClaimWorkflow(
+  context: CommerceRepositoryContext,
+  operationId: string,
+  generation?: number,
+): Promise<ReceiptClaimWorkflowSnapshot | null> {
+  const document = await receiptClaimWorkflowDocument(context, operationId);
+  if (!document) return null;
+  try {
+    return receiptClaimWorkflowSnapshot(document);
+  } catch (error) {
+    if (!(error instanceof StripeReceiptClaimTargetError)) throw error;
+  }
+  const expected = receiptClaimWorkflowIdentity(document);
+  if (!expected || expected.operation.phase !== 'pending') return receiptClaimWorkflowSnapshot(document);
+  if (expected.operation.operationId !== operationId || (generation !== undefined && expected.operation.generation !== generation)) return null;
+  return mutate(context, expected, 'check-target');
 }
 
 type ReceiptClaimWorkflowDueCursor = Readonly<{ documentPath: string; nextAttemptAtMs: number }>;
@@ -117,23 +122,50 @@ export async function queryDueReceiptClaimWorkflows(
   });
 }
 
+function failedOperation(current: ReceiptClaimWorkflowSnapshot, error: ReceiptClaimWorkflowError, manualReview: boolean): ReceiptClaimWorkflowState {
+  const uncertain = current.operation.submission?.status === 'prepared' || current.started.receiptTxs.length > 0;
+  return { ...current.operation, phase: manualReview || uncertain ? 'manual_review' : 'failed', error,
+    nextAttemptAtMs: null, dispatchLeaseUntilMs: null };
+}
+
 async function mutate(
   context: CommerceRepositoryContext,
   expected: ReceiptClaimWorkflowSnapshot,
-  update: (current: ReceiptClaimWorkflowSnapshot) => ReceiptClaimWorkflowState | null,
+  update: 'check-target' | { error: ReceiptClaimWorkflowError; manualReview: boolean } |
+    ((current: ReceiptClaimWorkflowSnapshot) => ReceiptClaimWorkflowState | null),
 ): Promise<ReceiptClaimWorkflowSnapshot | null> {
+  const checkingTarget = typeof update !== 'function';
   let applied: ReceiptClaimWorkflowState | null = null;
   try {
     return await runCommerceTransaction(context, async (transaction) => {
       applied = null;
       const key = commerceKeys.claimCode(expected.code);
-      const document = await readCommerceRecord(context, key, transaction);
-      const current = document ? snapshot(document) : null;
+      const [document, order] = checkingTarget
+        ? await transaction.getMany([key, commerceKeys.deliveryOrder(expected.started.dropId, String(expected.started.deliveryId))])
+        : [await readCommerceRecord(context, key, transaction)];
+      if (!document) return null;
+      const current = checkingTarget ? receiptClaimWorkflowIdentity(document) : receiptClaimWorkflowSnapshot(document);
       if (!current || current.operation.operationId !== expected.operation.operationId ||
         current.operation.generation !== expected.operation.generation) return null;
-      const next = update(current);
-      if (!next) return null;
-      if (JSON.stringify(next) === JSON.stringify(current.operation)) return current;
+      let next: ReceiptClaimWorkflowState | null;
+      if (checkingTarget) {
+        if (current.operation.phase !== 'pending') return receiptClaimWorkflowSnapshot(document);
+        if (current.operation.recipient !== expected.operation.recipient || current.started.dropId !== expected.started.dropId ||
+          current.started.deliveryId !== expected.started.deliveryId || current.started.boxId !== expected.started.boxId) return null;
+        try {
+          const verified = receiptClaimWorkflowSnapshot(document, order?.data);
+          if (update === 'check-target') return verified;
+          next = failedOperation(current, update.error, update.manualReview);
+        } catch (error) {
+          if (!(error instanceof StripeReceiptClaimTargetError)) throw error;
+          next = failedOperation(current, receiptClaimWorkflowFailure(error), true);
+        }
+      } else {
+        next = update(current);
+        if (!next) return null;
+        if (JSON.stringify(next) === JSON.stringify(current.operation)) return current;
+        requireReceiptClaimTarget(next, document.data);
+      }
       applied = parseReceiptClaimWorkflowState(next);
       await transaction.update(key, {
         [RECEIPT_CLAIM_WORKFLOW_FIELD]: data(applied),
@@ -147,7 +179,7 @@ async function mutate(
       try {
         const cleanup = { ...context, signal: AbortSignal.timeout(5_000), nowMs: Date.now() };
         const document = await readCommerceRecord(cleanup, commerceKeys.claimCode(expected.code));
-        const current = document ? snapshot(document) : null;
+        const current = document ? receiptClaimWorkflowSnapshot(document) : null;
         if (current && JSON.stringify(current.operation) === JSON.stringify(applied)) return current;
       } catch {}
     }
@@ -199,7 +231,7 @@ export async function joinReceiptClaimWorkflowGeneration(context: CommerceReposi
     return await runCommerceTransaction(context, async (transaction) => {
       const key = commerceKeys.claimCode(expected.code);
       const document = await readCommerceRecord(context, key, transaction);
-      const current = document ? snapshot(document) : null;
+      const current = document ? receiptClaimWorkflowSnapshot(document) : null;
       if (!current || current.operation.operationId !== expected.operation.operationId || current.operation.generation < expected.operation.generation) {
         throw new StripeReceiptClaimError('aborted', 'Receipt claim Workflow execution changed.');
       }
@@ -226,12 +258,7 @@ export async function deferReceiptClaimWorkflow(context: CommerceRepositoryConte
 }
 
 export async function failReceiptClaimWorkflow(context: CommerceRepositoryContext, expected: ReceiptClaimWorkflowSnapshot, error: ReceiptClaimWorkflowError, manualReview: boolean): Promise<void> {
-  requireMutation(await mutate(context, expected, (current) => {
-    if (current.operation.phase !== 'pending') return current.operation;
-    const uncertain = current.operation.submission?.status === 'prepared' || current.started.receiptTxs.length > 0;
-    return { ...current.operation, phase: manualReview || uncertain ? 'manual_review' : 'failed', error,
-      nextAttemptAtMs: null, dispatchLeaseUntilMs: null };
-  }));
+  requireMutation(await mutate(context, expected, { error, manualReview }));
 }
 
 export async function persistReceiptClaimWorkflowSubmission(context: CommerceRepositoryContext, expected: ReceiptClaimWorkflowSnapshot, submission: ReceiptClaimWorkflowSubmission): Promise<void> {
@@ -282,7 +309,7 @@ export async function settleReceiptClaimWorkflowLegacySubmissions(
     return await runCommerceTransaction(context, async (transaction) => {
       const key = commerceKeys.claimCode(expected.code);
       const document = await readCommerceRecord(context, key, transaction);
-      const current = document ? snapshot(document) : null;
+      const current = document ? receiptClaimWorkflowSnapshot(document) : null;
       if (!current || current.operation.operationId !== expected.operation.operationId || current.operation.generation !== expected.operation.generation) {
         throw new StripeReceiptClaimError('aborted', 'Receipt claim Workflow execution changed.');
       }

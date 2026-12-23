@@ -65,6 +65,8 @@ test('production storefront builds', async t => {
     assert.ok(shop.modules.some(id => id.endsWith('/components/NfcTarotCard.tsx')));
     assert.deepEqual(shop.modules.filter(id => id.includes('/three/') || id.endsWith('/useTarotClaim.ts') ||
       /\/(?:TarotClaimRuntime|MiNotePackViewer|ClearCardThreeViewer)\.tsx$/.test(id)), []);
+    assert.deepEqual(shop.modules.filter(id => id.endsWith('/api/fulfillment.ts') ||
+      id.endsWith('/shared/shipstationPackage.ts') || id.endsWith('/shared/shipstationCarriers.ts')), []);
     assert.ok(!shop.modules.some(id => id.endsWith('/components/DeliveryForm.tsx')));
     assert.ok(!graph('/ethereum/DmxSaleRuntime.tsx').modules.some(id => id.endsWith('/components/DeliveryForm.tsx')));
     assert.ok(!shop.modules.some(id => id.endsWith('/shared/cardNft2CommonIds.json')));

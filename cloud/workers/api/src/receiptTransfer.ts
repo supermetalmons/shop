@@ -1,3 +1,4 @@
+import { commerceRoutes } from '../../../../shared/api/commerce.js';
 import { matchesCommittedDropConfig } from './committedDropConfig.js';
 import { z } from 'zod';
 import {
@@ -82,7 +83,7 @@ import { readLatestBlockhash, readSolanaLookupTable } from './solanaRpcReads.js'
 import { buildSizedTransaction, SOLANA_MAX_RAW_TX_BYTES } from './solanaTransaction.js';
 import { buildReceiptDropRuntime } from './solanaDropRuntime.js';
 
-export const RECEIPT_TRANSFER_PREPARE_PATH = '/receipts/transfer/prepare';
+export const RECEIPT_TRANSFER_PREPARE_PATH = commerceRoutes.transferPrepare.path;
 
 const REQUEST_MAX_BYTES = 1024;
 const HANDLER_TIMEOUT_MS = 55_000;

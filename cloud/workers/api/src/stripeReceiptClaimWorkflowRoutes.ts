@@ -18,7 +18,7 @@ import { canonicalRecipient, normalizedCode, readRequestBody } from './stripeRec
 import { StripeReceiptClaimError } from './stripeReceiptClaimErrors.js';
 import { ensureReceiptClaimWorkflowRunning, ReceiptClaimWorkflowRecoveryPending } from './stripeReceiptClaimWorkflowDispatch.js';
 import { loadReceiptClaimWorkflow, reserveReceiptClaimWorkflow } from './stripeReceiptClaimWorkflowStore.js';
-import type { ReceiptClaimWorkflowSnapshot } from './stripeReceiptClaimWorkflowState.js';
+import { completedReceiptClaimResult, type ReceiptClaimWorkflowSnapshot } from './stripeReceiptClaimWorkflowState.js';
 import { receiptClaimWorkflowContext, receiptClaimWorkflowFailure } from './stripeReceiptClaimWorkflowSupport.js';
 
 type RouteResult = {
@@ -63,7 +63,8 @@ function project(snapshot: ReceiptClaimWorkflowSnapshot): RouteResult {
   const operationId = snapshot.operation.operationId;
   if (!isStripeReceiptClaimOperationId(operationId)) throw new StripeReceiptClaimError('internal', 'Invalid receipt claim operation.');
   const context = { operationId, dropId: snapshot.started.dropId, deliveryId: snapshot.started.deliveryId };
-  if (snapshot.operation.phase === 'complete' && snapshot.operation.result) return completedResponse(snapshot.operation.result, operationId);
+  const completed = completedReceiptClaimResult(snapshot);
+  if (completed) return completedResponse(completed, operationId);
   if (snapshot.operation.phase !== 'pending') {
     const error = snapshot.operation.error || receiptClaimWorkflowFailure(undefined);
     return result(failureResponse(error), error.code, context);

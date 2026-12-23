@@ -48,7 +48,7 @@ export type FulfillmentDeliveryOrderUpdates = {
   'shipstation.ratesClaimFenceId'?: string | DeletedField;
   'shipstation.ratesUpdatedBy'?: string;
   'shipstation.ratesUpdatedAt'?: TimestampUpdate;
-  'shipstation.label'?: StoredShipStationLabel;
+  'shipstation.label'?: StoredShipStationLabel | DeletedField;
   'shipstation.voidedLabelIds'?: string[];
   'shipstation.labelPurchase'?: DeletedField;
   'shipstation.labelPurchase.status'?: 'purchasing' | 'unknown' | 'failed';

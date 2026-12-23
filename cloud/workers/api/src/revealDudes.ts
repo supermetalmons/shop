@@ -1,3 +1,4 @@
+import { commerceRoutes } from '../../../../shared/api/commerce.js';
 import bs58 from 'bs58';
 import { decodeSolanaSigner } from './solanaSigner.js';
 import {
@@ -71,7 +72,7 @@ import {
   enqueueRevealBackgroundJob,
 } from './revealDudesBackground.js';
 
-export const REVEAL_DUDES_PATH = '/boxes/reveal';
+export const REVEAL_DUDES_PATH = commerceRoutes.reveal.path;
 
 const REQUEST_MAX_BYTES = 4096;
 

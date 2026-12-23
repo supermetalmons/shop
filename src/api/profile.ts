@@ -1,9 +1,8 @@
+import { profileRoutes, type DeliveryOrderOwnersRequest, type DeliveryOrderOwnersResponse } from '../../shared/api/profile.ts';
 import type { DmxSaleChainId } from '../../shared/ethereum/dmxSale';
-import { DMX_STRIPE_HISTORY_PATH } from '../../shared/ethereum/dmxGuest';
 import { DMX_CHECKOUT_GUEST_HEADER } from '../../shared/ethereum/dmxStripe';
 import type {
   DeliveryOrderSummary,
-  GetAdminProfileViewRequest,
   GetAdminProfileViewResponse,
   GetProfileStateResponse,
   ProfileAddress,
@@ -28,11 +27,11 @@ import {
 } from '../../shared/shipmentHistory.ts';
 import { ensureAnonymousSession } from '../lib/anonymousSession';
 import { ensureStaffWalletSession } from '../lib/staffWalletSession';
+import { endpoint } from './endpoint';
 import {
   callProfileApi as defaultCallProfileApi,
   ProfileApiError,
   type AuthenticatedApiCall,
-  type AuthenticatedApiPath,
 } from './transport';
 import {
   hasExactKeys,
@@ -81,13 +80,9 @@ function exactProfileOrders(value: unknown): DeliveryOrderSummary[] | null {
 }
 
 export function parseProfileAddress(value: unknown): ProfileAddress | null {
-  if (!isRecord(value)) return null;
-  const required = ['id', 'country', 'hint', 'encrypted'] as const;
-  const optional = ['countryCode', 'email'] as const;
-  const allowed = new Set<string>([...required, ...optional]);
-  if (!required.every((key) => Object.hasOwn(value, key))) return null;
-  if (!Object.keys(value).every((key) => allowed.has(key))) return null;
   if (
+    !isRecord(value) ||
+    !hasExactRequiredAndOptionalKeys(value, ['id', 'country', 'hint', 'encrypted'], ['countryCode', 'email']) ||
     typeof value.id !== 'string' || !/^[A-Za-z0-9]{20}$/.test(value.id) ||
     typeof value.country !== 'string' || value.country.length > 64 ||
     typeof value.hint !== 'string' || value.hint.length > 256 ||
@@ -201,7 +196,75 @@ function shipmentPage(value: unknown, ordersValue: unknown, owner?: string): Shi
   return { orders, nextCursor: value.nextCursor as ShipmentHistoryCursor | null };
 }
 
-type ProfileApiCaller = (pathname: AuthenticatedApiPath, data: unknown) => Promise<unknown>;
+const loadState = endpoint(profileRoutes.state, parseProfileState, 'Invalid profile state response');
+const saveAddress = endpoint(profileRoutes.addresses, (value, request) => {
+  const address = parseProfileAddress(value);
+  if (!address || address.encrypted !== request.encrypted || (request.id !== undefined && address.id !== request.id)) return null;
+  return address;
+}, 'Invalid saved address response');
+
+const authenticate = endpoint(profileRoutes.solanaAuth, (value) => {
+  if (!isRecord(value) || !hasExactKeys(value, ['wallet']) || !isBase58Bytes(value.wallet, 32)) return null;
+  return { wallet: value.wallet };
+}, 'Invalid wallet session response');
+
+const reconcile = endpoint(profileRoutes.reconcile, (value) => {
+  if (!isRecord(value) || !hasExactRequiredAndOptionalKeys(value, ['mergedStripeDeliveryOrders'], ['deliveryRecovery']) ||
+    !Number.isSafeInteger(value.mergedStripeDeliveryOrders) || Number(value.mergedStripeDeliveryOrders) < 0) return null;
+  const recovery = value.deliveryRecovery;
+  const mergedStripeDeliveryOrders = Number(value.mergedStripeDeliveryOrders);
+  if (recovery === undefined) return { mergedStripeDeliveryOrders };
+  if (!isRecord(recovery) || !hasExactKeys(recovery, ['nextCheckAt']) ||
+    typeof recovery.nextCheckAt !== 'number' || !Number.isFinite(recovery.nextCheckAt)) return null;
+  return { mergedStripeDeliveryOrders, deliveryRecovery: { nextCheckAt: recovery.nextCheckAt } };
+}, 'Invalid profile reconciliation response');
+
+const adminProfile = endpoint(profileRoutes.adminProfile, (value, { ownerWallet }) => {
+  if (!isRecord(value) || !isRecord(value.profile)) return null;
+  const { wallet, email } = value.profile;
+  const orders = profileOrders(value.profile.orders);
+  if (wallet !== ownerWallet || (email !== undefined && typeof email !== 'string') || !orders) return null;
+  return {
+    profile: { wallet, ...(email ? { email } : {}), orders },
+    nextCursor: shipmentPage(value, orders, ownerWallet).nextCursor,
+  };
+}, 'Invalid admin profile response');
+
+function parseGuestHistory(value: unknown): ShipmentHistoryPage | null {
+  if (!isRecord(value)) return null;
+  const orders = profileOrders(value.orders);
+  return orders ? shipmentPage(value, orders) : null;
+}
+
+const anonymousHistory = endpoint(profileRoutes.anonymousHistory, parseGuestHistory, 'Invalid anonymous Stripe delivery history response');
+const dmxHistory = endpoint(profileRoutes.dmxHistory, parseGuestHistory, 'Invalid card shipment history response');
+
+const shipments = endpoint(profileRoutes.shipments, (value, { ownerWallet }) => {
+  if (!isRecord(value) || value.responseMode !== 'shipments' || value.wallet !== ownerWallet) return null;
+  return { responseMode: 'shipments', wallet: ownerWallet, ...shipmentPage(value, value.orders, ownerWallet) };
+}, 'Invalid shipment history response');
+
+const shipmentPresence = endpoint(profileRoutes.shipmentPresence, (value, { stripeSessionIds = [], deliveries = [] }) => {
+  if (!isRecord(value) || !hasExactKeys(value, ['stripeSessionIds', 'deliveries']) ||
+    !Array.isArray(value.stripeSessionIds) || !value.stripeSessionIds.every(id => typeof id === 'string' && stripeSessionIds.includes(id)) ||
+    !Array.isArray(value.deliveries) || !value.deliveries.every(entry =>
+      isRecord(entry) && hasExactKeys(entry, ['dropId', 'deliveryId']) &&
+      deliveries.some(delivery => delivery.dropId === entry.dropId && delivery.deliveryId === entry.deliveryId))) return null;
+  const matchedDeliveries = value.deliveries;
+  return {
+    stripeSessionIds: [...new Set<string>(value.stripeSessionIds)],
+    deliveries: deliveries.filter(delivery => matchedDeliveries.some(entry =>
+      entry.dropId === delivery.dropId && entry.deliveryId === delivery.deliveryId)),
+  };
+}, 'Invalid shipment presence response');
+
+const deliveryOrderOwners = endpoint(profileRoutes.deliveryOrderOwners, (value) => {
+  if (!isRecord(value) || !Array.isArray(value.owners) ||
+    !value.owners.every(owner => isBase58Bytes(owner, 32)) ||
+    (value.nextCursor !== null && typeof value.nextCursor !== 'string') ||
+    typeof value.hasMore !== 'boolean') return null;
+  return { owners: value.owners, nextCursor: value.nextCursor, hasMore: value.hasMore };
+}, 'Invalid delivery order owners response');
 
 function retryableProfileAddressError(error: unknown): boolean {
   if (error instanceof TypeError) return true;
@@ -212,11 +275,11 @@ function retryableProfileAddressError(error: unknown): boolean {
 
 export async function saveProfileAddressRequest(
   request: SaveProfileAddressRequest,
-  call: ProfileApiCaller,
-): Promise<unknown> {
+  call: AuthenticatedApiCall,
+): Promise<ProfileAddress> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      return await call('/profile/addresses', request);
+      return await saveAddress(call, request);
     } catch (error) {
       if (attempt > 0 || !retryableProfileAddressError(error)) throw error;
     }
@@ -253,10 +316,7 @@ export function createProfileApiClient(
       hint,
       email,
     };
-    const response = await saveProfileAddressRequest(request, (pathname, data) => callProfileApi(pathname, data));
-    const address = parseProfileAddress(response);
-    if (!address) throw new Error('Invalid saved address response');
-    return address;
+    return saveProfileAddressRequest(request, callProfileApi);
   }
 
   async function solanaAuth(
@@ -264,15 +324,7 @@ export function createProfileApiClient(
     message: string,
     signature: Uint8Array,
   ): Promise<{ wallet: string }> {
-    const response = await callProfileApi('/auth/solana', {
-      wallet,
-      message,
-      signature: Array.from(signature),
-    });
-    if (!isRecord(response) || !hasExactKeys(response, ['wallet']) || !isBase58Bytes(response.wallet, 32)) {
-      throw new Error('Invalid wallet session response');
-    }
-    return { wallet: String(response.wallet) };
+    return authenticate(callProfileApi, { wallet, message, signature: Array.from(signature) });
   }
 
   async function reconcileProfileState(
@@ -285,89 +337,30 @@ export function createProfileApiClient(
     if (typeof options?.includeDeliveryRecovery === 'boolean') {
       payload.includeDeliveryRecovery = options.includeDeliveryRecovery;
     }
-    const response = await callProfileApi('/profile/reconcile', payload);
-    if (!isRecord(response) || !hasExactRequiredAndOptionalKeys(
-      response,
-      ['mergedStripeDeliveryOrders'],
-      ['deliveryRecovery'],
-    )) {
-      throw new Error('Invalid profile reconciliation response');
-    }
-    if (
-      !Number.isSafeInteger(response.mergedStripeDeliveryOrders) ||
-      Number(response.mergedStripeDeliveryOrders) < 0
-    ) {
-      throw new Error('Invalid profile reconciliation response');
-    }
-    let deliveryRecovery: ReconcileProfileStateResponse['deliveryRecovery'];
-    if (response.deliveryRecovery !== undefined) {
-      if (
-        !isRecord(response.deliveryRecovery) ||
-        !hasExactKeys(response.deliveryRecovery, ['nextCheckAt']) ||
-        typeof response.deliveryRecovery.nextCheckAt !== 'number' ||
-        !Number.isFinite(response.deliveryRecovery.nextCheckAt)
-      ) {
-        throw new Error('Invalid profile reconciliation response');
-      }
-      deliveryRecovery = { nextCheckAt: response.deliveryRecovery.nextCheckAt };
-    }
-    return {
-      mergedStripeDeliveryOrders: Number(response.mergedStripeDeliveryOrders),
-      ...(deliveryRecovery ? { deliveryRecovery } : {}),
-    };
+    return reconcile(callProfileApi, payload);
   }
 
   async function loadProfileStateFromServer(): Promise<GetProfileStateResponse> {
-    const response = await callProfileApi('/profile/state', { shipmentsPage: { limit: DEFAULT_SHIPMENT_PAGE_LIMIT } });
-    const state = parseProfileState(response);
-    if (!state) throw new Error('Invalid profile state response');
-    return state;
+    return loadState(callProfileApi, { shipmentsPage: { limit: DEFAULT_SHIPMENT_PAGE_LIMIT } });
   }
 
   async function getAdminProfileView(ownerWallet: string, shipmentsPage: ShipmentPageRequest = {}): Promise<GetAdminProfileViewResponse> {
-    const response = await callProfileApi<GetAdminProfileViewRequest>('/admin/profile', { ownerWallet, shipmentsPage });
-    if (!response || typeof response !== 'object' || Array.isArray(response)) throw new Error('Invalid admin profile response');
-    const profile = (response as Record<string, unknown>).profile;
-    if (!profile || typeof profile !== 'object' || Array.isArray(profile)) throw new Error('Invalid admin profile response');
-    const wallet = (profile as Record<string, unknown>).wallet;
-    const email = (profile as Record<string, unknown>).email;
-    const orders = profileOrders((profile as Record<string, unknown>).orders);
-    if (wallet !== ownerWallet || (email !== undefined && typeof email !== 'string') || !orders) {
-      throw new Error('Invalid admin profile response');
-    }
-    const normalizedEmail = typeof email === 'string' && email ? email : undefined;
-    return {
-      profile: { wallet, ...(normalizedEmail ? { email: normalizedEmail } : {}), orders },
-      nextCursor: shipmentPage(response, orders, ownerWallet).nextCursor,
-    };
+    return adminProfile(callProfileApi, { ownerWallet, shipmentsPage });
   }
 
   async function getAnonymousStripeDeliveryHistory(shipmentsPage: ShipmentPageRequest = {}): Promise<ShipmentHistoryPage> {
-    const response: unknown = await callProfileApi('/profile/anonymous-stripe-delivery-history', { shipmentsPage });
-    if (!response || typeof response !== 'object' || Array.isArray(response)) {
-      throw new Error('Invalid anonymous Stripe delivery history response');
-    }
-    const orders = profileOrders((response as Record<string, unknown>).orders);
-    if (!orders) throw new Error('Invalid anonymous Stripe delivery history response');
-    return shipmentPage(response, orders);
+    return anonymousHistory(callProfileApi, { shipmentsPage });
   }
 
   async function getDmxStripeDeliveryHistory(shipmentsPage: ShipmentPageRequest = {}, chainId: DmxSaleChainId = 11155111,
     expectedAuthSubject?: string | null): Promise<ShipmentHistoryPage> {
-    const response = await callProfileApi(DMX_STRIPE_HISTORY_PATH, { shipmentsPage, ...(chainId === 1 ? { chainId } : {}) },
+    return dmxHistory(callProfileApi, { shipmentsPage, ...(chainId === 1 ? { chainId } : {}) },
       undefined, { dmxGuestIdentity: true, credentialSubjectHeader: DMX_CHECKOUT_GUEST_HEADER, expectedAuthSubject });
-    if (!isRecord(response)) throw new Error('Invalid card shipment history response');
-    const orders = profileOrders(response.orders);
-    if (!orders) throw new Error('Invalid card shipment history response');
-    return shipmentPage(response, orders);
   }
 
   async function getProfileShipments(ownerWallet: string, page: ShipmentPageRequest = {}): Promise<ShipmentHistoryPage> {
-    const response = await callProfileApi('/profile/shipments', { ownerWallet, shipmentsPage: page });
-    if (!isRecord(response) || response.responseMode !== 'shipments' || response.wallet !== ownerWallet) {
-      throw new Error('Invalid shipment history response');
-    }
-    return shipmentPage(response, response.orders, ownerWallet);
+    const { orders, nextCursor } = await shipments(callProfileApi, { ownerWallet, shipmentsPage: page });
+    return { orders, nextCursor };
   }
 
   async function getShipmentPresence(request: ShipmentPresenceRequest): Promise<ShipmentPresenceResponse> {
@@ -385,9 +378,10 @@ export function createProfileApiClient(
       const batch = selectors.slice(offset, offset + MAX_SHIPMENT_PRESENCE_SELECTORS);
       const stripeSessionIds = batch.flatMap((entry) => 'session' in entry ? [entry.session] : []);
       const deliveryRefs = batch.flatMap((entry) => 'delivery' in entry ? [entry.delivery] : []);
-      const response = await callProfileApi('/profile/shipment-presence', {
-        scope: request.scope,
-        ...(request.scope === 'wallet' ? { expectedWallet: request.expectedWallet } : {}),
+      const response = await shipmentPresence(callProfileApi, {
+        ...(request.scope === 'wallet'
+          ? { scope: request.scope, expectedWallet: request.expectedWallet }
+          : { scope: request.scope }),
         stripeSessionIds, deliveries: deliveryRefs,
       }, undefined, {
         onCredential: (subject) => {
@@ -397,46 +391,22 @@ export function createProfileApiClient(
           authSubject = subject;
         },
       });
-      if (!isRecord(response) || !hasExactKeys(response, ['stripeSessionIds', 'deliveries']) ||
-        !Array.isArray(response.stripeSessionIds) || !response.stripeSessionIds.every((id) => typeof id === 'string' && stripeSessionIds.includes(id)) ||
-        !Array.isArray(response.deliveries) || !response.deliveries.every((entry) =>
-          isRecord(entry) && hasExactKeys(entry, ['dropId', 'deliveryId']) &&
-          deliveryRefs.some((delivery) => delivery.dropId === entry.dropId && delivery.deliveryId === entry.deliveryId))) {
-        throw new Error('Invalid shipment presence response');
-      }
-      result.stripeSessionIds.push(...new Set<string>(response.stripeSessionIds));
-      const matchedDeliveries = response.deliveries;
-      result.deliveries.push(...deliveryRefs.filter((delivery) => matchedDeliveries.some((entry: Record<string, unknown>) =>
-        entry.dropId === delivery.dropId && entry.deliveryId === delivery.deliveryId)));
+      result.stripeSessionIds.push(...response.stripeSessionIds);
+      result.deliveries.push(...response.deliveries);
     }
     return result;
   }
 
-  async function listDeliveryOrderOwners(
-    options?: { cursor?: string; pageSize?: number },
-  ): Promise<{ owners: string[]; nextCursor: string | null; hasMore: boolean }> {
-    const payload: { cursor?: string; pageSize?: number } = {};
+  async function listDeliveryOrderOwners(options?: DeliveryOrderOwnersRequest): Promise<DeliveryOrderOwnersResponse> {
+    const payload: DeliveryOrderOwnersRequest = {};
     if (typeof options?.cursor === 'string' && options.cursor) {
       payload.cursor = options.cursor;
     }
     if (typeof options?.pageSize === 'number' && Number.isFinite(options.pageSize)) {
       payload.pageSize = options.pageSize;
     }
-    const response = await callProfileApi('/admin/delivery-order-owners', payload);
-    if (
-      !isRecord(response) ||
-      !Array.isArray(response.owners) ||
-      !response.owners.every((owner) => typeof owner === 'string' && isBase58Bytes(owner, 32)) ||
-      (response.nextCursor !== null && typeof response.nextCursor !== 'string') ||
-      typeof response.hasMore !== 'boolean'
-    ) throw new Error('Invalid delivery order owners response');
-    return {
-      owners: response.owners as string[],
-      nextCursor: response.nextCursor as string | null,
-      hasMore: response.hasMore,
-    };
+    return deliveryOrderOwners(callProfileApi, payload);
   }
-
 
   return {
     getAdminProfileView,

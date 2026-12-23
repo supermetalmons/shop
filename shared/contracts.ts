@@ -160,11 +160,11 @@ export type GetAdminProfileViewResponse = {
 };
 
 export type IssueReceiptsResult = {
-  processed: boolean;
+  processed: true;
   deliveryId: number;
-  receiptsMinted?: number;
-  receiptTxs?: string[];
-  closeDeliveryTx?: string | null;
+  receiptsMinted: number;
+  receiptTxs: string[];
+  closeDeliveryTx: string | null;
 };
 
 export type DeliveryRecoveryOutcome =
@@ -177,12 +177,22 @@ export type DeliveryRecoveryOutcome =
   | 'not_found'
   | 'skipped_status';
 
-export type RecoverDeliveryOrdersArgs = {
-  dropId?: string;
-  deliveryId?: number;
+type TargetedDeliveryRecovery = {
+  dropId: string;
+  deliveryId: number;
   force?: boolean;
-  cursor?: string | null;
+  cursor?: never;
 };
+
+type DeliveryRecoveryPage = {
+  dropId?: string;
+  deliveryId?: never;
+  force?: boolean;
+  cursor: string | null;
+};
+
+export type RecoverDeliveryOrdersArgs = TargetedDeliveryRecovery | Partial<DeliveryRecoveryPage>;
+export type RecoverDeliveryOrdersRequest = TargetedDeliveryRecovery | DeliveryRecoveryPage;
 
 export type RecoverDeliveryOrdersItemResult = {
   dropId: string;
@@ -316,6 +326,7 @@ export type FulfillmentOrder = {
   shipstationPackage?: ShipStationPackageInput;
   shipstationPackageCount?: number;
   shipstationLabel?: FulfillmentShipStationLabel;
+  shipstationUnlinkedLabelError?: true;
   shipstationPurchaseUnknown?: boolean;
   address: FulfillmentOrderAddress;
   boxes: FulfillmentOrderBox[];
@@ -408,6 +419,7 @@ export type AddFulfillmentOrderToShipStationResponse = {
   /** True when the order was already in ShipStation and no new shipment was created. */
   alreadyAdded: boolean;
   shipstationAddedAt?: number;
+  fulfillmentTrackingCode?: string | null;
 };
 
 export type GetFulfillmentShipStationRatesRequest = {
@@ -550,19 +562,19 @@ export type AdminIrlRedeemPreparedTxResponse = PreparedTxResponse & {
 };
 
 export type AdminIrlRedeemFinalizeResult = {
-  processed: boolean;
-  dropId?: string;
-  requestId?: string;
+  processed: true;
+  dropId: string;
+  requestId: string;
   deliveryId?: number;
-  receiptTxs?: string[];
-  claimCodes?: string[];
-  boxes?: Array<{
+  receiptTxs: string[];
+  claimCodes: string[];
+  boxes: Array<{
     boxId: number;
     receiptAssetId?: string;
     claimCode?: string;
     dudeIds?: number[];
   }>;
-  cards?: Array<{
+  cards: Array<{
     figureId: number;
     receiptAssetId: string;
     claimCode?: string;
@@ -643,11 +655,11 @@ export function parseAdminIrlRedeemFinalizePendingResponse(
 }
 
 export type StripeReceiptClaimResult = {
-  processed: boolean;
-  dropId?: string;
-  deliveryId?: number;
-  receiptsTransferred?: number;
-  receiptTxs?: string[];
+  processed: true;
+  dropId: string;
+  deliveryId: number;
+  receiptsTransferred: number;
+  receiptTxs: string[];
   receiptKind?: 'box' | 'figure';
   figureIds?: number[];
   receiptAssetIds?: string[];

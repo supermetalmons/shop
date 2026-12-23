@@ -1,3 +1,4 @@
+import { profileRoutes } from '../../../../shared/api/profile.js';
 import {
   MAX_SHIPMENT_PRESENCE_SELECTORS, isShipmentHistoryCursor,
   type ShipmentPageRequest, type ShipmentPresenceRequest, type ShipmentDeliveryReference,
@@ -26,10 +27,10 @@ import {
   type ReadRequestDependencies, type ReadRequestResult,
 } from './profileReadSupport.js';
 
-export const PROFILE_SHIPMENTS_PATH = '/profile/shipments';
-export const PROFILE_STATE_PATH = '/profile/state';
-export const SHIPMENT_PRESENCE_PATH = '/profile/shipment-presence';
-export const ANONYMOUS_STRIPE_DELIVERY_HISTORY_PATH = '/profile/anonymous-stripe-delivery-history';
+export const PROFILE_SHIPMENTS_PATH = profileRoutes.shipments.path;
+export const PROFILE_STATE_PATH = profileRoutes.state.path;
+export const SHIPMENT_PRESENCE_PATH = profileRoutes.shipmentPresence.path;
+export const ANONYMOUS_STRIPE_DELIVERY_HISTORY_PATH = profileRoutes.anonymousHistory.path;
 export type ProfileReadPath =
   | typeof PROFILE_SHIPMENTS_PATH
   | typeof PROFILE_STATE_PATH

@@ -3,7 +3,6 @@ import { parseDeliveryOrderSummary } from '../deliveryOrderSummary.ts';
 import { dmxStripeNetwork, isDmxStripeSessionId, type DmxStripeChainId } from './dmxStripe.ts';
 import { isTarotTokenId } from './tarotCard.ts';
 
-export const DMX_STRIPE_ORDERS_PATH = '/checkout/dmx/orders';
 export const DMX_STRIPE_ORDER_STATES = ['awaiting_payment', 'allocating', 'ready_to_ship', 'manual_review', 'expired', 'unavailable'] as const;
 export type DmxStripeOrderState = typeof DMX_STRIPE_ORDER_STATES[number];
 export type DmxStripeOrderSummary = {

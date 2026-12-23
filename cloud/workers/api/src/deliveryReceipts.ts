@@ -1,6 +1,7 @@
+import { commerceRoutes } from '../../../../shared/api/commerce.js';
 import { runtimeForDrop, type ProviderContext } from './deliveryReceiptOnchain.js';
 import { DeliveryReceiptError, summarizeDeliveryReceiptError as summarizeError } from './deliveryReceiptErrors.js';
-import type { IssueReceiptsResult, RecoverDeliveryOrdersResult } from '../../../../shared/contracts.js';
+import type { IssueReceiptsResult, RecoverDeliveryOrdersRequest, RecoverDeliveryOrdersResult } from '../../../../shared/contracts.js';
 import { normalizeDropId } from '../../../../shared/deploymentCore.js';
 import {
   type RequestAuthContext,
@@ -20,11 +21,10 @@ import {
   type IssueRequest,
   type DeliveryReceiptsEnv,
   type CommerceContext,
-  type RecoverRequest,
   readRequestBody,
   loadBoundWallet,
 } from './deliveryReceiptRequest.js';
-import { type ReceiptIssueResult, issueReceiptsRequest } from './deliveryReceiptIssuance.js';
+import { issueReceiptsRequest } from './deliveryReceiptIssuance.js';
 import { recoverReceiptsRequest, validateRecoveryRequestMode } from './deliveryReceiptRecovery.js';
 import {
   assertDeliveryPayers,
@@ -41,9 +41,9 @@ import {
   shouldShrinkReceiptBatch,
 } from './deliveryReceiptSubmission.js';
 
-export const DELIVERY_RECEIPTS_ISSUE_PATH = '/delivery/receipts/issue';
+export const DELIVERY_RECEIPTS_ISSUE_PATH = commerceRoutes.issue.path;
 
-export const DELIVERY_RECEIPTS_RECOVER_PATH = '/delivery/receipts/recover';
+export const DELIVERY_RECEIPTS_RECOVER_PATH = commerceRoutes.recover.path;
 
 const HANDLER_TIMEOUT_MS = 55_000;
 
@@ -72,11 +72,11 @@ type DeliveryReceiptDependencies = {
     commerce: CommerceContext,
     provider: ProviderContext,
     waitUntil: DeferredWork,
-  ) => Promise<ReceiptIssueResult>;
+  ) => Promise<IssueReceiptsResult>;
   nowMs: () => number;
   providerFetch: ProfileProviderFetch;
   recover: (
-    body: RecoverRequest,
+    body: RecoverDeliveryOrdersRequest,
     identity: RequestIdentity,
     env: DeliveryReceiptsEnv,
     commerce: CommerceContext,
@@ -139,15 +139,14 @@ export async function handleDeliveryReceiptRequest(
     try {
       const verifiedIdentity = await authenticate();
       identity = verifiedIdentity;
-      const rawBody = await readRequestBody(
+      const body = await readRequestBody(
         request,
         deadline.signal,
         path === DELIVERY_RECEIPTS_ISSUE_PATH ? 'issue' : 'recover',
       );
-      if (path === DELIVERY_RECEIPTS_RECOVER_PATH) {
-        const recoveryBody = rawBody as RecoverRequest;
-        recoveryMode = recoveryBody.deliveryId !== undefined ? 'targeted' : recoveryBody.cursor !== undefined ? 'page' : 'legacy-rejected';
-        validateRecoveryRequestMode(recoveryBody);
+      if (!('signature' in body)) {
+        recoveryMode = body.deliveryId !== undefined ? 'targeted' : body.cursor !== undefined ? 'page' : 'legacy-rejected';
+        validateRecoveryRequestMode(body);
       }
       const apiKey = String(env.HELIUS_API_KEY || '').trim();
       const cosignerSecret = String(env.COSIGNER_SECRET || '').trim();
@@ -162,8 +161,7 @@ export async function handleDeliveryReceiptRequest(
         dataDb: env.DATA_DB,
       };
       const provider: ProviderContext = { apiKey, fetch: trackedFetch, signal: deadline.signal };
-      if (path === DELIVERY_RECEIPTS_ISSUE_PATH) {
-        const body = rawBody as IssueRequest;
+      if ('signature' in body) {
         dropId = normalizeDropId(body.dropId);
         deliveryId = body.deliveryId;
         const result: IssueReceiptsResult = await runCriticalRequestOperation(
@@ -188,7 +186,6 @@ export async function handleDeliveryReceiptRequest(
           verification: 'signature',
         };
       }
-      const body = rawBody as RecoverRequest;
       dropId = body.dropId ? normalizeDropId(body.dropId) : undefined;
       deliveryId = body.deliveryId;
       const result = await runCriticalRequestOperation(

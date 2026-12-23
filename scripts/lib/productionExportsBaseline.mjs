@@ -198,7 +198,6 @@ const productionExportBaseline = [
   ["src/api/profile.ts","exports","profileOrders","test","tests/profileApiClient.test.ts"],
   ["src/api/profile.ts","exports","saveProfileAddressRequest","test","tests/profileApiClient.test.ts"],
   ["src/api/shop.ts","exports","createShopApiClient","test","tests/api/shopApiClient.test.ts"],
-  ["src/api/transport.ts","exports","profileApiTimeoutMs","test","tests/profileApiClient.test.ts"],
   ["src/api/transport.ts","exports","requestProfileApi","test","tests/profileApiClient.test.ts"],
   ["src/components/MintPreview.tsx","exports","mintPanelPreviewQuantity","test","tests/mintPanel.test.ts"],
   ["src/components/ModalFocusScope.tsx","exports","shouldMoveFocusIntoModalScope","test","tests/backgroundBlur.test.ts"],

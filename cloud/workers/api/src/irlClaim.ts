@@ -1,3 +1,4 @@
+import { commerceRoutes } from '../../../../shared/api/commerce.js';
 import { resolveDropConfigRole } from '../../../../shared/dropConfigRoles.js';
 import { resolveDropMaxFigureId } from '../../../../shared/dropFigureIds.js';
 import { matchesCommittedDropConfig } from './committedDropConfig.js';
@@ -91,7 +92,7 @@ import { bubblegumBurnV2Ix } from './bubblegum.js';
 import { buildMintReceiptsInstruction } from './receiptInstructions.js';
 import { decodeSolanaSigner } from './solanaSigner.js';
 
-export const IRL_CLAIM_PREPARE_PATH = '/claims/irl/prepare';
+export const IRL_CLAIM_PREPARE_PATH = commerceRoutes.claimPrepare.path;
 
 const REQUEST_MAX_BYTES = 1024;
 const HANDLER_TIMEOUT_MS = 55_000;

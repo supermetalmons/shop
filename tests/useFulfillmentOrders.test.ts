@@ -104,6 +104,7 @@ test('manual-review pages are independent, bounded, deduplicated, and retry only
     reviewCalls[1].pending.reject(new Error('Review unavailable'));
   });
   assert.equal(result.current.manualReviewError, 'Review unavailable');
+  assert.equal(result.current.ordersLoadError, null);
   assert.equal(result.current.ordersError, null);
   let page!: Promise<void>;
   act(() => { page = result.current.loadMoreManualReview(); void result.current.loadMoreManualReview(); });
@@ -201,6 +202,7 @@ test('initial load sorts and deduplicates every drop while manual-review failure
     'drop-a:same-session', 'drop-b:same-session', 'drop-a:old',
   ]);
   assert.equal(result.current.ordersError, null);
+  assert.equal(result.current.ordersLoadError, null);
   assert.equal(result.current.loading, false);
   assert.equal(result.current.hasMore, false);
   assert.equal(warning.mock.callCount(), 1);
@@ -284,12 +286,15 @@ test('a failed pagination batch retains all rows and cursors for retry', async (
   });
   assert.equal(result.current.orders, originalOrders);
   assert.equal(result.current.orderPageKeys, originalPages);
-  assert.equal(result.current.ordersError, 'Orders unavailable');
+  assert.equal(result.current.ordersLoadError, 'Orders unavailable');
   assert.equal(result.current.loadingMore, false);
   assert.equal(result.current.hasMore, true);
+  act(() => result.current.setOrdersError('Export failed'));
+  assert.equal(result.current.ordersLoadError, 'Orders unavailable');
 
   act(() => { page = result.current.loadMore(); });
-  assert.equal(result.current.ordersError, null);
+  assert.equal(result.current.ordersLoadError, null);
+  assert.equal(result.current.ordersError, 'Export failed');
   assert.deepEqual(orderCalls.slice(4).map(({ args }) => [args.dropId, args.cursor]), [
     ['drop-a', cursor('a-next')], ['drop-b', cursor('b-next')],
   ]);
@@ -300,7 +305,8 @@ test('a failed pagination batch retains all rows and cursors for retry', async (
   });
   assert.equal(result.current.orders.length, 4);
   assert.equal(result.current.hasMore, false);
-  assert.equal(result.current.ordersError, null);
+  assert.equal(result.current.ordersLoadError, null);
+  assert.equal(result.current.ordersError, 'Export failed');
 });
 
 for (const scope of ['wallet', 'drop', 'access'] as const) {
@@ -327,6 +333,7 @@ for (const scope of ['wallet', 'drop', 'access'] as const) {
       });
       assert.deepEqual(result.current.orders, []);
       assert.deepEqual(result.current.orderPageKeys, []);
+      assert.equal(result.current.ordersLoadError, null);
       assert.equal(result.current.ordersError, null);
       assert.equal(result.current.loading, scope !== 'access');
       if (scope === 'access') {
@@ -361,6 +368,7 @@ test('old pagination cannot change a new scope or release its active pagination 
     await oldPage;
   });
   assert.equal(result.current.loadingMore, true);
+  assert.equal(result.current.ordersLoadError, null);
   assert.equal(result.current.ordersError, null);
   assert.deepEqual(keys(result.current.orders), ['drop-a:2']);
   act(() => { void result.current.loadMore(); });
@@ -434,6 +442,7 @@ test('StrictMode cleanup invalidates its first request while the replacement sta
   assert.equal(orderCalls.length, 2);
   await act(async () => { orderCalls[0].pending.reject(new Error('Discarded StrictMode request')); });
   assert.equal(result.current.loading, true);
+  assert.equal(result.current.ordersLoadError, null);
   assert.equal(result.current.ordersError, null);
   assert.equal(result.current.isCurrentScope(), true);
   await act(async () => { orderCalls[1].pending.resolve({ orders: [order('drop-a', 1)] }); });

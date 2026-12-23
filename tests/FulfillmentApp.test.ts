@@ -82,22 +82,24 @@ async function installSession(wallet: string) {
   });
 }
 
-function AppHarness({ wallet, initialDropId = '', onDisconnect }: {
+function AppHarness({ wallet, connecting = false, initialDropId = '', onDisconnect }: {
   wallet: string;
+  connecting?: boolean;
   initialDropId?: string;
   onDisconnect?: () => void;
 }) {
   const [selectedDropId, setSelectedDropId] = useState(initialDropId);
   const [disconnectedWallet, setDisconnectedWallet] = useState<string | null>(null);
   const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }));
+  const connected = !connecting && disconnectedWallet !== wallet;
   const walletState = useMemo<WalletContextState>(() => ({
-    autoConnect: false, wallets: [], wallet: null, publicKey: disconnectedWallet === wallet ? null : new PublicKey(wallet),
-    connecting: false, connected: disconnectedWallet !== wallet, disconnecting: false,
+    autoConnect: false, wallets: [], wallet: null, publicKey: connected ? new PublicKey(wallet) : null,
+    connecting, connected, disconnecting: false,
     select: () => undefined, connect: async () => undefined,
     disconnect: async () => { onDisconnect?.(); setDisconnectedWallet(wallet); },
     sendTransaction: async () => '', signTransaction: undefined, signAllTransactions: undefined,
     signMessage: undefined, signIn: undefined,
-  }), [disconnectedWallet, onDisconnect, wallet]);
+  }), [connected, connecting, onDisconnect, wallet]);
   return createElement(QueryClientProvider, { client: queryClient },
     createElement(WalletContext.Provider, { value: walletState },
     createElement(WalletModalContext.Provider, { value: { visible: false, setVisible: () => undefined } },
@@ -110,6 +112,7 @@ function AppHarness({ wallet, initialDropId = '', onDisconnect }: {
 }
 
 function interceptRequests(options: {
+  ordersPage?: (cursor: unknown) => Response;
   pendingEthereumOrders?: Promise<Response>;
   pendingEthereumReview?: Promise<Response>;
   pendingStatusUpdate?: Promise<Response>;
@@ -119,7 +122,7 @@ function interceptRequests(options: {
   const requests: Array<{ path: string; dropId?: string }> = [];
   mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(input), window.location.origin).pathname;
-    const body = JSON.parse(String(init?.body || '{}')) as { dropId?: string };
+    const body = JSON.parse(String(init?.body || '{}')) as { dropId?: string; cursor?: unknown };
     requests.push({ path, dropId: body.dropId });
     if (path === '/api/auth/anonymous/session') return Response.json({
       subject: 'anon:123e4567-e89b-42d3-a456-426614174000',
@@ -138,6 +141,7 @@ function interceptRequests(options: {
     if (path === '/api/profile/reconcile') return Response.json({ mergedStripeDeliveryOrders: 0 });
     if (path === '/api/fulfillment/order-status' && options.pendingStatusUpdate) return options.pendingStatusUpdate;
     if (path === ORDERS_PATH) {
+      if (options.ordersPage) return options.ordersPage(body.cursor);
       if (body.dropId === ETHEREUM_DROP && options.pendingEthereumOrders) return options.pendingEthereumOrders;
       return Response.json({
         orders: body.dropId === 'card_nft_2' || body.dropId === ETHEREUM_DROP || isDmxStripeDropId(body.dropId) && options.withDmxOrder
@@ -160,6 +164,65 @@ function interceptRequests(options: {
   });
   return requests;
 }
+
+test('orders keep paginating when a saved session loads the first page before the wallet connects', async () => {
+  await installSession(ADMIN);
+  const cursor = { id: '7', processedAt: { seconds: 100, nanos: 0 } };
+  const requested: unknown[] = [];
+  interceptRequests({
+    ordersPage(previous) {
+      requested.push(previous);
+      return previous
+        ? Response.json({ orders: [{ ...order(), deliveryId: 6 }], nextCursor: null })
+        : Response.json({ orders: [order()], nextCursor: cursor });
+    },
+  });
+  const props = { wallet: ADMIN, initialDropId: 'card_nft_2' };
+  const view = render(createElement(AppHarness, { ...props, connecting: true }));
+  await waitFor(() => assert.deepEqual(requested, [undefined]));
+  assert.equal(view.queryByText('Order 7'), null);
+
+  view.rerender(createElement(AppHarness, props));
+  assert.ok(view.getByText('Order 7'));
+  await view.findByText('Order 6');
+  assert.deepEqual(requested, [undefined, cursor]);
+});
+
+test('broken order pagination waits for a manual retry and resumes from the last valid cursor', async t => {
+  t.mock.method(console, 'error', () => undefined);
+  await installSession(ADMIN);
+  const cursor = { id: '7', processedAt: { seconds: 100, nanos: 0 } };
+  const next = { ...cursor, id: '6' };
+  const requested: unknown[] = [];
+  interceptRequests({
+    ordersPage(previous) {
+      requested.push(previous);
+      switch (requested.length) {
+        case 1: return Response.json({ orders: [], nextCursor: { ...cursor, id: '' } });
+        case 2: return Response.json({ orders: [order()], nextCursor: cursor });
+        case 3: return Response.json({ orders: [{ ...order(), deliveryId: 6 }], nextCursor: cursor });
+        case 4: return Response.json({ orders: [{ ...order(), deliveryId: 6 }], nextCursor: next });
+        default: return Response.json({ orders: [{ ...order(), deliveryId: 5 }], nextCursor: null });
+      }
+    },
+  });
+  const view = render(createElement(AppHarness, { wallet: ADMIN, initialDropId: 'card_nft_2' }));
+  const retry = { name: 'Retry loading orders' };
+  const firstRetry = await view.findByRole('button', retry);
+  assert.equal(view.queryByText('No orders.'), null);
+  assert.deepEqual(requested, [undefined]);
+  fireEvent.click(firstRetry);
+  await view.findByText('Order 7');
+  const secondRetry = await view.findByRole('button', retry);
+  assert.equal(view.queryByText('Order 6'), null);
+  assert.deepEqual(requested, [undefined, undefined, cursor]);
+  fireEvent.click(secondRetry);
+  await view.findByText('Order 5');
+  assert.ok(view.getByText('Order 7'));
+  assert.ok(view.getByText('Order 6'));
+  assert.equal(view.queryByRole('button', retry), null);
+  assert.deepEqual(requested, [undefined, undefined, cursor, cursor, next]);
+});
 
 function assertOrdinaryRequests(requests: ReturnType<typeof interceptRequests>, wallet: string) {
   const expected = listAllowedFulfillmentDropIds(wallet, [...listFrontendDrops().map(({ dropId }) => dropId), DMX_DROP, DMX_MAINNET_STRIPE_DROP_ID])

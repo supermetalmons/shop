@@ -39,10 +39,10 @@ function client(payload: unknown, status = 200) {
       return Response.json(payload, { status });
   };
   const api = createPreorderApi({
-    authenticatedCall: (path, data, capture, options) => requestProfileApi(path, data, {
+    authenticatedCall: ({ path, timeoutMs }, data, capture, options) => requestProfileApi(path, data, {
       fetch: fetchResponse,
       getCredential: async () => { credentialCalls += 1; return { authSubject: buyer, token: 'test' }; },
-      origin: () => '/api', timeoutMs: 65_000,
+      origin: () => '/api', timeoutMs,
     }, capture, options),
   });
   return { api, calls, get credentialCalls() { return credentialCalls; } };

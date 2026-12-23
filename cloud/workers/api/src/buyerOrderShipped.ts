@@ -1,4 +1,6 @@
 import { parseDeliveryOrderNotificationView, type DeliveryOrderNotificationView } from './deliveryOrderNotificationView.js';
+import { parseDeliveryOrderShipStation } from './deliveryOrderReadModel.js';
+import { isMismatchedShipmentTracking } from '../../../../shared/fulfillmentTracking.js';
 import { buildBuyerOrderShippedEmailContent } from './notificationEmails.js';
 import { shouldNotifyBuyerForDeliveryShippedWrite } from './notifications.js';
 import { isInternalReceiptDeliveryOrderSource } from '../../../../shared/fulfillmentSources.js';
@@ -10,7 +12,7 @@ import {
 } from '../../../../shared/notificationEmailJob.js';
 import { fulfillmentProductForDrop } from '../../../../shared/fulfillmentProducts.js';
 
-export const BUYER_ORDER_SHIPPED_EMAIL_PENDING = 'pending' as const;
+const BUYER_ORDER_SHIPPED_EMAIL_PENDING = 'pending' as const;
 export const BUYER_ORDER_SHIPPED_EMAIL_QUEUED = 'queued' as const;
 
 export type BuyerOrderShippedDecision =
@@ -45,9 +47,14 @@ function shippedWithTracking(order: DeliveryOrderNotificationView): boolean {
   return !isIgnoredSource(order) && order.shippedWithTracking;
 }
 
-export function isBuyerOrderShippedNotificationEligible(order: DeliveryOrder): boolean {
+export function isBuyerOrderShippedNotificationEligible(order: DeliveryOrder, job?: NotificationEmailJobV1): boolean {
   const notification = parseDeliveryOrderNotificationView(order);
-  return shippedWithTracking(notification) && Boolean(notification.buyerRecipient);
+  if (!shippedWithTracking(notification) || !notification.buyerRecipient) return false;
+  if (!job || !order.shipstation) return true;
+  const { shipmentId, label } = parseDeliveryOrderShipStation(order);
+  if (!shipmentId || !label || shipmentId === label.shipmentId) return true;
+  const savedUrl = /^Tracking: (.+)$/m.exec(job.text)?.[1];
+  return Boolean(savedUrl && !isMismatchedShipmentTracking(savedUrl, shipmentId, label));
 }
 
 export function decideBuyerOrderShippedNotification(args: {

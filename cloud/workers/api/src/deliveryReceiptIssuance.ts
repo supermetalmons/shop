@@ -1,3 +1,4 @@
+import type { IssueReceiptsResult } from '../../../../shared/contracts.js';
 import { parseDeliveryOrderReceiptView } from './deliveryOrderReceiptView.js';
 import { parseDeliveryOrderStatus } from './deliveryOrderReadModel.js';
 import {
@@ -66,14 +67,6 @@ type RetryIssueReceiptsArgs = {
   dropId: string;
 } & ({ verification: 'signature'; signature: string } | { verification: 'delivery_pda' });
 
-export type ReceiptIssueResult = {
-  processed: true;
-  deliveryId: number;
-  receiptsMinted: number;
-  receiptTxs: string[];
-  closeDeliveryTx: string | null;
-};
-
 type ReceiptIssuanceAccess =
   | { kind: 'leased'; lease: DeliveryRecoveryLease }
   | { kind: 'verify-and-lease' }
@@ -139,7 +132,7 @@ type VerifiedReceiptIssuance = Extract<PreparedReceiptIssuance, { kind: 'verifie
 async function resumeReadyOrder(
   args: ReceiptIssuanceArguments,
   prepared: PreparedReceiptIssuance,
-): Promise<ReceiptIssueResult> {
+): Promise<IssueReceiptsResult> {
   const { runtime, deliveryId, document, receipt, connection, signer } = prepared;
   scheduleDeliveryPackStatusProjection({
     context: args.commerce,
@@ -194,7 +187,7 @@ async function issueVerifiedReceipts(
   args: ReceiptIssuanceArguments,
   prepared: VerifiedReceiptIssuance,
   lease: DeliveryRecoveryLease,
-): Promise<ReceiptIssueResult> {
+): Promise<IssueReceiptsResult> {
   const { owner, deliveryId, runtime, snapshot, connection, onchain, signer, verified } = prepared;
   let document = snapshot.order;
   const path = document.key.path;
@@ -340,7 +333,7 @@ async function issueVerifiedReceipts(
   return { processed: true, deliveryId, receiptsMinted, receiptTxs, closeDeliveryTx };
 }
 
-export async function retryIssueReceipts(args: ReceiptIssuanceArguments): Promise<ReceiptIssueResult> {
+export async function retryIssueReceipts(args: ReceiptIssuanceArguments): Promise<IssueReceiptsResult> {
   const prepared = await prepareReceiptIssuance(args);
   if (prepared.kind === 'ready') return resumeReadyOrder(args, prepared);
   if (args.access.kind === 'leased') return issueVerifiedReceipts(args, prepared, args.access.lease);
@@ -364,7 +357,7 @@ export async function issueReceiptsRequest(
   provider: ProviderContext,
   waitUntil: DeferredWork,
   overrides: Partial<{ retryIssueReceipts: typeof retryIssueReceipts }> = {},
-): Promise<ReceiptIssueResult> {
+): Promise<IssueReceiptsResult> {
   const wallet = await resolveRequestWallet(identity, (uid) => loadBoundWallet(commerce, env.OPS_DB, uid));
   const ownerWallet = canonicalPublicKey(body.owner, 'wallet address').toBase58();
   if (wallet !== ownerWallet) throw new DeliveryReceiptError('permission-denied', 'Owners only.');
