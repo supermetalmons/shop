@@ -928,7 +928,7 @@ test('staff commerce read routes use D1 without Commerce in d1 mode', async () =
   assert.equal(commerceCalls, 0);
 });
 
-test('D1 staff reads preserve cursor ordering and terminate pages ending in null timestamps', async (context) => {
+test('D1 staff reads keep legacy pagination and opt into continuation through undated orders', async (context) => {
   const harness = createCommerceD1Harness();
   context.after(() => harness.database.close());
   const seedOrder = (args: {
@@ -968,11 +968,11 @@ test('D1 staff reads preserve cursor ordering and terminate pages ending in null
   };
   type Page = {
     orders: Array<{ deliveryId: number }>;
-    nextCursor: { processedAt: { seconds: number; nanos: number }; id: string } | null;
+    nextCursor: { processedAt: { seconds: number; nanos: number } | null; id: string } | null;
   };
-  const page = async (limit: number, cursor: Page['nextCursor']): Promise<Page> => {
+  const page = async (limit: number, cursor: Page['nextCursor'], includeUndated?: boolean): Promise<Page> => {
     const result = await handleStaffReadRequest(
-      tokenRequest(FULFILLMENT_ORDERS_PATH, { dropId: 'card_nft_2', limit, cursor }),
+      tokenRequest(FULFILLMENT_ORDERS_PATH, { dropId: 'card_nft_2', limit, cursor, includeUndated }),
       fulfillmentEnv,
       FULFILLMENT_ORDERS_PATH,
       {},
@@ -1006,6 +1006,16 @@ test('D1 staff reads preserve cursor ordering and terminate pages ending in null
   const nullTail = await page(5, oldestCursor);
   assert.deepEqual(nullTail.orders.map((order) => order.deliveryId), [9, 8, 7]);
   assert.equal(nullTail.nextCursor, null);
+
+  const mixed = await page(2, { processedAt: { seconds: 100, nanos: 2 }, id: '2' }, true);
+  assert.deepEqual(mixed.orders.map(order => order.deliveryId), [1, 9]);
+  assert.deepEqual(mixed.nextCursor, { processedAt: null, id: '9' });
+  const undated = await page(1, mixed.nextCursor, true);
+  assert.deepEqual(undated.orders.map(order => order.deliveryId), [8]);
+  assert.deepEqual(undated.nextCursor, { processedAt: null, id: '8' });
+  const last = await page(1, undated.nextCursor, true);
+  assert.deepEqual(last.orders.map(order => order.deliveryId), [7]);
+  assert.equal(last.nextCursor, null);
 });
 
 test('staff reads withhold the entire page if the repository repeats the requested cursor', async () => {
@@ -1053,6 +1063,9 @@ test('fulfillment routes reject invalid pagination before accessing data', async
   for (const pagination of [
     ...invalidCursors.map((value) => ({ cursor: value })),
     ...[0, -1, 1.5, 1001].map((limit) => ({ limit })),
+    { includeUndated: 'true' },
+    { includeUndated: false, cursor: { id: '1', processedAt: null } },
+    { includeUndated: true, cursor: { id: '', processedAt: null } },
   ]) {
     const result = await handleStaffReadRequest(
       tokenRequest(FULFILLMENT_ORDERS_PATH, { dropId: 'card_nft_2', ...pagination }),

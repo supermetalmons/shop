@@ -112,9 +112,10 @@ function AppHarness({ wallet, connecting = false, initialDropId = '', onDisconne
 }
 
 function interceptRequests(options: {
-  ordersPage?: (cursor: unknown) => Response;
+  ordersPage?: (cursor: unknown, includeUndated?: boolean, signal?: AbortSignal | null) => Response | Promise<Response>;
   pendingEthereumOrders?: Promise<Response>;
   pendingEthereumReview?: Promise<Response>;
+  ethereumPreview?: () => Response | undefined;
   pendingStatusUpdate?: Promise<Response>;
   withManualReview?: boolean;
   withDmxOrder?: boolean;
@@ -122,7 +123,7 @@ function interceptRequests(options: {
   const requests: Array<{ path: string; dropId?: string }> = [];
   mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(input), window.location.origin).pathname;
-    const body = JSON.parse(String(init?.body || '{}')) as { dropId?: string; cursor?: unknown };
+    const body = JSON.parse(String(init?.body || '{}')) as { dropId?: string; cursor?: unknown; includeUndated?: boolean };
     requests.push({ path, dropId: body.dropId });
     if (path === '/api/auth/anonymous/session') return Response.json({
       subject: 'anon:123e4567-e89b-42d3-a456-426614174000',
@@ -141,7 +142,7 @@ function interceptRequests(options: {
     if (path === '/api/profile/reconcile') return Response.json({ mergedStripeDeliveryOrders: 0 });
     if (path === '/api/fulfillment/order-status' && options.pendingStatusUpdate) return options.pendingStatusUpdate;
     if (path === ORDERS_PATH) {
-      if (options.ordersPage) return options.ordersPage(body.cursor);
+      if (options.ordersPage) return options.ordersPage(body.cursor, body.includeUndated, init?.signal);
       if (body.dropId === ETHEREUM_DROP && options.pendingEthereumOrders) return options.pendingEthereumOrders;
       return Response.json({
         orders: body.dropId === 'card_nft_2' || body.dropId === ETHEREUM_DROP || isDmxStripeDropId(body.dropId) && options.withDmxOrder
@@ -158,7 +159,7 @@ function interceptRequests(options: {
       return Response.json({ checkouts: [], nextCursor: null });
     }
     if (path === '/ethereum/111k/metadata') {
-      return Response.json({ image: 'data:image/svg+xml;base64,PHN2Zy8+' });
+      return options.ethereumPreview?.() ?? Response.json({ image: 'data:image/svg+xml;base64,PHN2Zy8+' });
     }
     assert.fail(`Unexpected request: ${path}`);
   });
@@ -273,8 +274,9 @@ async function assertOrdinaryExports(view: ReturnType<typeof render>) {
   mock.method(dom.window.HTMLAnchorElement.prototype, 'click', () => undefined);
   for (const name of ['Download Orders', 'Download Addresses [SENSITIVE]']) {
     fireEvent.click(view.getByRole('button', { name: 'Fulfillment export menu' }));
+    fireEvent.click(view.getByRole('menuitemradio', { name: 'Loaded (1)' }));
     assert.equal(view.getByRole('menuitem', { name: 'Download Secret Codes ZIP' }).hasAttribute('disabled'), true);
-    fireEvent.click(view.getByRole('menuitem', { name }));
+    await act(async () => { fireEvent.click(view.getByRole('menuitem', { name })); });
   }
   assert.equal(blobs.length, 2);
   const [orders, addresses] = await Promise.all(blobs.map(async (blob) => JSON.parse(await blob.text())));
@@ -391,7 +393,7 @@ test('fulfillment exposes mainnet wallet balance and disconnect removes its auth
 });
 
 for (const outcome of ['succeeds', 'fails']) {
-  test(`Disconnect and the pending order's label action wait until the dismissed status save ${outcome}`, async t => {
+  test(`Disconnect, exports and the pending order's label action wait until the dismissed status save ${outcome}`, async t => {
     if (outcome === 'fails') t.mock.method(console, 'error', () => undefined);
     await installSession(ADMIN);
     const pending = deferred<Response>();
@@ -414,6 +416,11 @@ for (const outcome of ['succeeds', 'fails']) {
     assert.ok(requests.some(({ path }) => path === '/api/fulfillment/order-status'));
     fireEvent.click(view.getByRole('button', { name: 'Cancel' }));
     const printLabel = () => view.getByRole('button', { name: 'Print Label' }) as HTMLButtonElement;
+    const exportButton = view.getByRole('button', { name: 'Fulfillment export menu' }) as HTMLButtonElement;
+    assert.equal(exportButton.disabled, true);
+    fireEvent.click(exportButton);
+    assert.equal(view.queryByRole('menu', { name: 'Fulfillment exports' }), null);
+    assert.equal(requests.filter(r => r.path === ORDERS_PATH).length, 1);
     assert.equal(printLabel().disabled, true);
     assert.equal((view.getByRole('button', { name: 'Review label' }) as HTMLButtonElement).disabled, false);
     fireEvent.click(view.getByRole('button', { name: 'Wallet' }));
@@ -425,6 +432,17 @@ for (const outcome of ['succeeds', 'fails']) {
     });
     assert.equal((view.getByRole('button', { name: 'Disconnect' }) as HTMLButtonElement).disabled, false);
     assert.equal(printLabel().disabled, false);
+    assert.equal(exportButton.disabled, false);
+    if (outcome === 'fails') {
+      const failure = view.getByRole('alert').textContent;
+      assert.ok(failure);
+      t.mock.method(URL, 'createObjectURL', () => 'blob:orders');
+      t.mock.method(dom.window.HTMLAnchorElement.prototype, 'click', () => undefined);
+      fireEvent.click(exportButton);
+      fireEvent.click(view.getByRole('menuitem', { name: 'Download Orders' }));
+      await view.findByText('Exported 2 matching orders.');
+      assert.equal(view.getByRole('alert').textContent, failure);
+    }
   });
 }
 
@@ -488,4 +506,119 @@ test('switching from the admin to another operator ignores pending Ethereum orde
   assert.equal(view.queryByRole('button', { name: /Needs manual review/ }), null);
   await assertOrdinaryExports(view);
   assertOrdinaryRequests(requests, ADDRESS_OPERATOR);
+});
+
+test('All matching reads fresh pages, refuses a partial download and restarts from the beginning', async t => {
+  await installSession(ADMIN);
+  const blobs: Blob[] = [];
+  t.mock.method(URL, 'createObjectURL', (blob: Blob) => {
+    blobs.push(blob);
+    return 'blob:download';
+  });
+  t.mock.method(dom.window.HTMLAnchorElement.prototype, 'click', () => undefined);
+  const cursor = { id: '7', processedAt: null };
+  const pages: unknown[] = [];
+  const lastPage = deferred<Response>();
+  interceptRequests({
+    ordersPage(previous, includeUndated) {
+      if (!includeUndated) return Response.json({ orders: [order()], nextCursor: null });
+      pages.push(previous);
+      if (!previous) return Response.json({ orders: [order()], nextCursor: cursor });
+      if (pages.length === 2) return Response.json({ orders: [] });
+      return lastPage.promise;
+    },
+  });
+  const view = render(createElement(AppHarness, { wallet: ADMIN, initialDropId: 'card_nft_2' }));
+  await view.findByText('Order 7');
+  const opener = view.getByRole('button', { name: 'Fulfillment export menu' });
+  const start = () => {
+    fireEvent.click(opener);
+    assert.ok(view.getByRole('menuitemradio', { name: 'All matching', checked: true }));
+    assert.ok(view.getByRole('menuitemradio', { name: 'Loaded (1)', checked: false }));
+    assert.equal(view.getByRole('menuitem', { name: 'Download Secret Codes ZIP' }).hasAttribute('disabled'), false);
+    fireEvent.click(view.getByRole('menuitem', { name: 'Download Addresses [SENSITIVE]' }));
+  };
+  start();
+  await view.findByRole('alert');
+  assert.equal(document.activeElement, opener);
+  assert.deepEqual(pages, [undefined, cursor]);
+  assert.equal(blobs.length, 0);
+  start();
+  await view.findByText('1 found');
+  assert.ok(view.getByRole('button', { name: 'Cancel export' }));
+  assert.equal(blobs.length, 0);
+  lastPage.resolve(Response.json({ orders: [{ ...order(), deliveryId: 6 }], nextCursor: null }));
+  await view.findByText('Exported 2 matching orders.');
+  assert.equal(document.activeElement, opener);
+  assert.deepEqual(pages, [undefined, cursor, undefined, cursor]);
+  assert.equal(blobs.length, 1);
+  assert.deepEqual(Object.keys(JSON.parse(await blobs[0].text())), ['card_nft_2:7', 'card_nft_2:6']);
+  assert.equal(view.queryByText('Order 6'), null);
+});
+
+test('cancelling a throttled 111K code PNG restores focus and unlocks other exports', async () => {
+  await installSession(ADMIN);
+  let previews = 0;
+  interceptRequests({
+    ethereumPreview: () => ++previews === 1 ? undefined : new Response(null, { status: 429 }),
+  });
+  const view = render(createElement(AppHarness, { wallet: ADMIN, initialDropId: ETHEREUM_DROP }));
+  await view.findByRole('img', { name: /crate receipt/ });
+  const png = view.getByRole('button', { name: 'Download code PNG' });
+  png.focus();
+  fireEvent.click(png);
+  await waitFor(() => assert.equal(previews, 2));
+  const dialog = view.getByRole('dialog', { name: 'Export progress' });
+  assert.ok(dialog.contains(view.getByText('Preparing secret code PNG…')));
+  const cancel = view.getByRole('button', { name: 'Cancel export' });
+  assert.equal(document.activeElement, cancel);
+  await act(async () => { fireEvent.click(cancel, { detail: 1 }); });
+  assert.equal(view.queryByRole('dialog', { name: 'Export progress' }), null);
+  assert.equal(document.activeElement, png);
+  fireEvent.click(view.getByRole('button', { name: 'Fulfillment export menu' }));
+  assert.equal(view.getByRole('menuitem', { name: 'Download Orders' }).hasAttribute('disabled'), false);
+});
+
+test('the progress dialog keeps focus, Escape cancels pending reads and returns focus to the export button', async t => {
+  await installSession(ADMIN);
+  const download = t.mock.method(dom.window.HTMLAnchorElement.prototype, 'click', () => undefined);
+  const signals: AbortSignal[] = [];
+  interceptRequests({
+    ordersPage(_cursor, includeUndated, signal) {
+      if (!includeUndated) return Response.json({ orders: [order()], nextCursor: null });
+      assert.ok(signal);
+      signals.push(signal);
+      return new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    },
+  });
+  const view = render(createElement(AppHarness, { wallet: ADMIN, initialDropId: 'card_nft_2' }));
+  await view.findByText('Order 7');
+  const opener = view.getByRole('button', { name: 'Fulfillment export menu' });
+  fireEvent.click(opener);
+  fireEvent.click(view.getByRole('menuitem', { name: 'Download Orders' }));
+  const cancel = await view.findByRole('button', { name: 'Cancel export' });
+  await waitFor(() => assert.equal(signals.length, 1));
+  assert.equal(document.activeElement, cancel);
+  const dialog = view.getByRole('dialog', { name: 'Export progress' });
+  fireEvent.click(dialog.parentElement!, { detail: 2 });
+  assert.equal(signals[0].aborted, false);
+  fireEvent.click(cancel, { detail: 2 });
+  assert.equal(signals[0].aborted, false);
+  assert.equal(fireEvent.keyDown(cancel, { key: 'Enter', repeat: true }), false);
+  assert.equal(fireEvent.keyDown(cancel, { key: 'Enter' }), true);
+  assert.equal(document.activeElement, cancel);
+  for (const shiftKey of [true, false]) {
+    assert.equal(fireEvent.keyDown(cancel, { key: 'Tab', shiftKey }), false);
+    assert.equal(document.activeElement, cancel);
+  }
+  act(() => view.getByRole('link', { name: 'Go to mons.shop home' }).focus());
+  assert.equal(document.activeElement, cancel);
+  await act(async () => { fireEvent.keyDown(cancel, { key: 'Escape' }); });
+  assert.equal(view.queryByRole('dialog', { name: 'Export progress' }), null);
+  assert.equal(signals[0].aborted, true);
+  assert.equal(document.activeElement, opener);
+  assert.equal(download.mock.callCount(), 0);
+  assert.equal(view.queryByRole('alert'), null);
 });

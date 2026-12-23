@@ -161,6 +161,7 @@ export type AuthenticatedApiCall = <P extends AuthenticatedApiPath>(
 ) => Promise<unknown>;
 
 export type AuthenticatedApiCallOptions = {
+  signal?: AbortSignal;
   dmxGuestIdentity?: boolean;
   headers?: Readonly<Record<string, string>>;
   credentialSubjectHeader?: string;
@@ -221,6 +222,10 @@ export async function requestProfileApi<P extends AuthenticatedApiPath>(
   const startedAt = Date.now();
   const callId = DEBUG_API ? makeCallId() : undefined;
   const controller = new AbortController();
+  const signal = options?.signal;
+  signal?.throwIfAborted();
+  const cancel = () => controller.abort(signal?.reason);
+  signal?.addEventListener('abort', cancel, { once: true });
   const requestedTimeoutMs = options?.timeoutMs;
   const replaySafe = options?.replaySafe === true;
   const timeoutMs = typeof requestedTimeoutMs === 'number' && Number.isFinite(requestedTimeoutMs)
@@ -238,7 +243,9 @@ export async function requestProfileApi<P extends AuthenticatedApiPath>(
       deadlineRetryAfterMs = undefined;
       deadlineRetrySameOperation = replaySafe;
       try {
+        signal?.throwIfAborted();
         const credential = await waitForProfileApiValue(dependencies.getCredential(attempt > 0), controller.signal);
+        signal?.throwIfAborted();
         const token = credential.token;
         if (initialAuthSubject === undefined) initialAuthSubject = credential.authSubject;
         else if (credential.authSubject !== initialAuthSubject) {
@@ -269,6 +276,7 @@ export async function requestProfileApi<P extends AuthenticatedApiPath>(
         };
         options?.onDispatch?.();
         const response = await dependencies.fetch(url, init);
+        signal?.throwIfAborted();
         options?.onResponseStatus?.(response.status);
         deadlineRetryAfterMs = responseRetryAfterMs(response);
         deadlineRetrySameOperation = (replaySafe && response.ok) ||
@@ -301,6 +309,7 @@ export async function requestProfileApi<P extends AuthenticatedApiPath>(
         }
         return payload;
       } catch (error) {
+        signal?.throwIfAborted();
         const normalizedError = controller.signal.aborted
           ? profileApiDeadlineError(deadlineRetrySameOperation, deadlineRetryAfterMs)
           : error;
@@ -317,6 +326,7 @@ export async function requestProfileApi<P extends AuthenticatedApiPath>(
     }
     throw new ProfileApiError({ code: 'unauthenticated', message: 'Authentication is required.' });
   } finally {
+    signal?.removeEventListener('abort', cancel);
     clearTimeout(timeout);
   }
 }

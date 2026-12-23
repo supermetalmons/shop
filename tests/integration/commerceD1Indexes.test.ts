@@ -1426,6 +1426,10 @@ test('fulfillment pagination seeks timestamp and null rows without temporary sor
       dropId: 'drop', limit: 20,
       startAfter: { processedAt: { seconds: 100, nanos: 0 }, documentPath: 'drops/drop/deliveryOrders/100' },
     });
+    const undated = fulfillmentOrdersQuery({
+      dropId: 'drop', limit: 20, includeUndated: true,
+      startAfter: { processedAt: null, documentPath: 'drops/drop/deliveryOrders/475' },
+    });
     for (const analyze of [false, true]) {
       if (analyze) db.exec('ANALYZE');
       const initialPlan = planDetails(db, first);
@@ -1434,11 +1438,15 @@ test('fulfillment pagination seeks timestamp and null rows without temporary sor
       assert.match(cursorPlan, /MERGE \(UNION ALL\)/);
       assert.match(cursorPlan, /\(processed_at_seconds,processed_at_nanos,document_path\)<\(\?,\?,\?\)/);
       assert.match(cursorPlan, /SEARCH commerce_documents USING INDEX commerce_documents_drop_processed_cursor \(document_kind=\? AND drop_id=\? AND status=\? AND processed_at_seconds=\?\)/);
-      assert.doesNotMatch(initialPlan + cursorPlan, /SCAN commerce_documents|USE TEMP B-TREE/);
+      const undatedPlan = planDetails(db, undated);
+      assert.match(undatedPlan, /commerce_documents_drop_processed_cursor .*processed_at_seconds=\? AND processed_at_nanos=\? AND document_path<\?/);
+      assert.doesNotMatch(initialPlan + cursorPlan + undatedPlan, /SCAN commerce_documents|USE TEMP B-TREE/);
       assert.deepEqual(db.prepare(first.sql).all(...first.bindings).map((row) => row.document_id),
         Array.from({ length: 20 }, (_, index) => String(449 - index)));
       assert.deepEqual(db.prepare(next.sql).all(...next.bindings).map((row) => row.document_id),
         Array.from({ length: 20 }, (_, index) => String(99 - index)));
+      assert.deepEqual(db.prepare(undated.sql).all(...undated.bindings).map((row) => row.document_id),
+        Array.from({ length: 20 }, (_, index) => String(474 - index)));
     }
   } finally {
     db.close();

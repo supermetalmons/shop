@@ -53,9 +53,16 @@ operations and publication. Results are never reused across invocations.
 
 The paired runner copies the current source into a disposable workspace in
 `cloud/workers/api/.cache/`. The copy includes uncommitted changes, nonignored
-new files and public assets, excluding Finder's `.DS_Store` files. Both builds,
-their tests and the D1 checks use that copy. The storefront build leaves the
-checkout's `dist/` untouched. The runner checks for interrupted 111k imports
+new files and public assets, excluding Finder's `.DS_Store` files. Under
+`releases/`, it copies only the [declared build and test inputs](../shared/workerReleaseSource.mjs)
+and release index inputs. Add any new release files needed by a build or
+test to `releaseInputs`. The runner includes the release index and numbered
+111K catalog READMEs and verification summaries automatically. Other historical
+evidence stays in the checkout and changes to it do not invalidate the build.
+Adding undeclared evidence to the build copy fails verification.
+
+Both builds, their tests and the D1 checks use that copy. The storefront
+build leaves the checkout's `dist/` untouched. The runner checks for interrupted 111k imports
 in the checkout without copying recovery journals. Only the browser scanner
 reads the original private scan configuration and manifests.
 

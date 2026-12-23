@@ -25,7 +25,7 @@ import {
   isFulfillmentManualReviewCursor,
   manualReviewDocumentCursor,
 } from '../../../../shared/fulfillmentManualReviewPagination.js';
-import { isFulfillmentOrdersCursor } from '../../../../shared/fulfillmentOrdersPagination.js';
+import { FULFILLMENT_ORDER_LIMIT, isFulfillmentOrdersCursor } from '../../../../shared/fulfillmentOrdersPagination.js';
 import { normalizeDropId } from '../../../../shared/deploymentCore.js';
 import { DEPLOYMENT_DROPS } from '../../../../shared/deploymentRegistry.js';
 import { dmxStripeChainIdForDropId, dmxStripeNetwork } from '../../../../shared/ethereum/dmxStripe.js';
@@ -90,7 +90,6 @@ const ADMIN_WALLETS = new Set(FULFILLMENT_ADMIN_WALLET_ADDRESSES);
 const SHIPPER_DROP_IDS_BY_WALLET = new Map(
   SHIPPER_FULFILLMENT_ACCESS.map(({ wallet, dropIds }) => [wallet, new Set(dropIds)]),
 );
-const FULFILLMENT_ORDER_LIMIT = 1000;
 const DELIVERY_ORDER_OWNER_PAGE_SIZE = 200;
 const MAX_DELIVERY_ORDER_OWNER_PAGE_SIZE = 500;
 const DELIVERY_ORDER_OWNER_SCAN_BATCH_LIMIT = 4;
@@ -129,7 +128,7 @@ const defaultDependencies: StaffReadDependencies = {
 type ParsedStaffReadRequest =
   | { path: typeof ADMIN_PROFILE_PATH; ownerWallet: string; shipmentsPage: ShipmentPageRequest }
   | ({ path: typeof ADMIN_DELIVERY_ORDER_OWNERS_PATH } & DeliveryOrderOwnersRequest)
-  | { path: typeof FULFILLMENT_ORDERS_PATH; dropId: string; limit: number; cursor: FulfillmentOrdersCursor | null }
+  | { path: typeof FULFILLMENT_ORDERS_PATH; dropId: string; limit: number; cursor: FulfillmentOrdersCursor | null; includeUndated: boolean }
   | { path: typeof FULFILLMENT_MANUAL_REVIEW_PATH; dropId: string; limit: number; cursor?: FulfillmentManualReviewCursor | null };
 
 function supportedDropId(value: unknown): string {
@@ -143,9 +142,9 @@ function supportedDropId(value: unknown): string {
   return dropId;
 }
 
-function fulfillmentCursor(value: unknown): FulfillmentOrdersCursor | null {
+function fulfillmentCursor(value: unknown, includeUndated: boolean): FulfillmentOrdersCursor | null {
   if (value === undefined || value === null) return null;
-  if (!isFulfillmentOrdersCursor(value)) throw new ProfileReadError('invalid-argument', 400, 'Invalid cursor.');
+  if (!isFulfillmentOrdersCursor(value, null, includeUndated)) throw new ProfileReadError('invalid-argument', 400, 'Invalid cursor.');
   return value;
 }
 
@@ -169,7 +168,11 @@ async function parseStaffReadRequest(
     return { path, ...(typeof cursor === 'string' ? { cursor } : {}), ...(pageSize === undefined ? {} : { pageSize: Number(pageSize) }) };
   }
   if (path === FULFILLMENT_ORDERS_PATH) {
-    if (!exactKeys(parsed, ['dropId', 'limit', 'cursor'])) throw new ProfileReadError('invalid-argument', 400, 'Invalid request.');
+    if (!exactKeys(parsed, ['dropId', 'limit', 'cursor', 'includeUndated']) ||
+      (parsed.includeUndated !== undefined && typeof parsed.includeUndated !== 'boolean')) {
+      throw new ProfileReadError('invalid-argument', 400, 'Invalid request.');
+    }
+    const includeUndated = parsed.includeUndated === true;
     const limit = parsed.limit;
     if (limit !== undefined && (!Number.isInteger(limit) || Number(limit) < 1 || Number(limit) > FULFILLMENT_ORDER_LIMIT)) {
       throw new ProfileReadError('invalid-argument', 400, 'Invalid limit.');
@@ -178,7 +181,8 @@ async function parseStaffReadRequest(
       path,
       dropId: supportedDropId(parsed.dropId),
       limit: limit === undefined ? FULFILLMENT_ORDER_LIMIT : Number(limit),
-      cursor: fulfillmentCursor(parsed.cursor),
+      cursor: fulfillmentCursor(parsed.cursor, includeUndated),
+      includeUndated,
     };
   }
   if (path === FULFILLMENT_MANUAL_REVIEW_PATH) {
@@ -326,12 +330,6 @@ function addressDecryptor(secretValue: string): (payload: string) => string | nu
   };
 }
 
-function timestampCursor(document: CommerceDocumentRecord): FulfillmentOrdersCursor | null {
-  return document.processedAt
-    ? { processedAt: document.processedAt, id: document.key.documentId }
-    : null;
-}
-
 function fulfillmentOrdersFromDocuments(args: {
   addressSecret: string;
   versionedTracking: boolean;
@@ -339,6 +337,7 @@ function fulfillmentOrdersFromDocuments(args: {
   documents: readonly CommerceDocumentRecord[];
   dropId: string;
   limit: number;
+  includeUndated: boolean;
   chargebackSessionIds: ReadonlySet<string>;
   shippedOutboxes: ReadonlyMap<string, NotificationOutboxRecord>;
 }): { orders: FulfillmentOrder[]; nextCursor: FulfillmentOrdersCursor | null } {
@@ -356,7 +355,10 @@ function fulfillmentOrdersFromDocuments(args: {
     if (order && args.versionedTracking) order.fulfillmentTrackingVersion = document.version;
     return order ? [order] : [];
   });
-  return { orders, nextCursor: hasMore && page.length ? timestampCursor(page[page.length - 1]) : null };
+  const last = hasMore ? page.at(-1) : undefined;
+  const nextCursor = last && (last.processedAt || args.includeUndated)
+    ? { processedAt: last.processedAt, id: last.key.documentId } : null;
+  return { orders, nextCursor };
 }
 
 async function loadFulfillmentOrders(args: {
@@ -366,6 +368,7 @@ async function loadFulfillmentOrders(args: {
   cursor: FulfillmentOrdersCursor | null;
   dropId: string;
   limit: number;
+  includeUndated: boolean;
   repository: Pick<D1CommerceRepository, 'queryFulfillmentOrders' | 'notificationOutbox'>;
   db: D1Database;
   loadStripeChargebackSessionIds: typeof loadStripeChargebackSessionIds;
@@ -374,6 +377,7 @@ async function loadFulfillmentOrders(args: {
   const documents = await args.repository.queryFulfillmentOrders({
     dropId: args.dropId,
     limit: args.limit + 1,
+    includeUndated: args.includeUndated,
     ...(args.cursor ? {
       startAfter: {
         processedAt: args.cursor.processedAt,
@@ -547,6 +551,7 @@ export async function handleStaffReadRequest(
           cursor: requestBody.cursor,
           dropId: requestBody.dropId,
           limit: requestBody.limit,
+          includeUndated: requestBody.includeUndated,
         }));
         const result = fulfillmentRoutes.orders.decode(page, requestBody);
         if (!result) throw new ProfileReadError('internal', 500, 'Invalid fulfillment orders response.');

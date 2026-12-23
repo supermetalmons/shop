@@ -240,6 +240,59 @@ test('releasing queued targets keeps only jobs needed by another registration, b
   assert.equal(fetch.mock.callCount(), 10);
 });
 
+test('cancelling an export aborts its active metadata fetches and drops the rest of its queue', async t => {
+  const figures = Array.from({ length: 12 }, (_, i) => target(93300 + i));
+  const pending = deferredResponse();
+  const signals: AbortSignal[] = [];
+  const fetch = t.mock.method(globalThis, 'fetch', (_input: RequestInfo | URL, init?: RequestInit) => {
+    signals.push(init!.signal!);
+    return pending.promise;
+  });
+  const controller = new AbortController();
+  const batch = loadFigureMetadataBatch(figures, controller.signal);
+  assert.equal(signals.length, 6);
+  controller.abort();
+  assert.ok(signals.every(signal => signal.aborted));
+  fetch.mock.mockImplementation(async () => response('Fresh'));
+  const retry = loadFigureMetadataBatch([figures[0], figures[11]]);
+  await assert.rejects(batch, { name: 'AbortError' });
+  assert.deepEqual((await retry).map(record => record.name), ['Fresh', 'Fresh']);
+  pending.resolve(response('Late'));
+  await flushRequests();
+  assert.equal(getCachedFigureMetadata(figures[0].dropId, figures[0].figureId)?.name, 'Fresh');
+  assert.equal(getCachedFigureMetadata(figures[1].dropId, figures[1].figureId), undefined);
+  await assert.rejects(loadFigureMetadataBatch(figures, controller.signal), { name: 'AbortError' });
+  assert.equal(fetch.mock.callCount(), 8);
+});
+
+test('cancelling a batch preserves active and queued loads shared with the display or another caller', async t => {
+  const figures = Array.from({ length: 10 }, (_, i) => target(93400 + i));
+  const gate = Promise.withResolvers<void>();
+  const requests = new Map<number, AbortSignal>();
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const id = Number(String(input).match(/(\d+)\.json$/)?.[1]);
+    requests.set(id, init!.signal!);
+    await gate.promise;
+    return response();
+  });
+  const controller = new AbortController();
+  const batch = loadFigureMetadataBatch(figures, controller.signal);
+  t.after(retainFigureMetadataTargets([figures[0], figures[6]]));
+  const individual = loadFigureMetadata(figures[1].dropId, figures[1].figureId);
+  const other = loadFigureMetadataBatch([figures[2], figures[7]], new AbortController().signal);
+  const ordinary = loadFigureMetadataBatch([figures[8]]);
+  controller.abort();
+  await assert.rejects(batch, { name: 'AbortError' });
+  await flushRequests();
+  assert.deepEqual([...requests].filter(([, signal]) => !signal.aborted).map(([id]) => id),
+    [93400, 93401, 93402, 93406, 93407, 93408]);
+  gate.resolve();
+  assert.equal((await individual)?.id, 93401);
+  assert.deepEqual((await other).map(record => record.id), [93402, 93407]);
+  assert.equal((await ordinary)[0].id, 93408);
+  assert.equal(getCachedFigureMetadata(figures[6].dropId, figures[6].figureId)?.id, 93406);
+});
+
 test('one deadline covers headers and JSON, frees slots, ignores late results and retries only retained jobs', async (t) => {
   const timers = trackRetryTimers(t);
   const figures = Array.from({ length: 7 }, (_, i) => target(93200 + i));

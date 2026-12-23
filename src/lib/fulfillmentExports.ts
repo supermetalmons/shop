@@ -288,12 +288,12 @@ export function countFulfillmentSecretCodeExportEntries(orders: FulfillmentOrder
   );
 }
 
-function exportableBoxSecretCode(box: FulfillmentOrderBox): string {
+export function exportableBoxSecretCode(box: FulfillmentOrderBox): string {
   if (isUsedReceiptClaimStatus(box.receiptClaimStatus)) return '';
   return fulfillmentBoxSecretCode(box);
 }
 
-function exportableCardClaimSecretCode(claim: FulfillmentOrderCardClaim): string {
+export function exportableCardClaimSecretCode(claim: FulfillmentOrderCardClaim): string {
   if (isUsedReceiptClaimStatus(claim.receiptClaimStatus)) return '';
   return fulfillmentCardClaimSecretCode(claim);
 }
@@ -620,6 +620,7 @@ export function buildFulfillmentExportFilename(args: {
   kind: FulfillmentExportFilenameKind;
   selectedDropId: string;
   orderVisibilityFilter: string;
+  scope?: 'all' | 'loaded';
   now?: Date;
 }): string {
   const exportKind = {
@@ -630,5 +631,6 @@ export function buildFulfillmentExportFilename(args: {
   const dropSegment = sanitizeFilenameSegment(args.selectedDropId, 'all-drops');
   const statusSegment = sanitizeFilenameSegment(args.orderVisibilityFilter, 'all');
   const dateSegment = formatDateStamp(args.now || new Date());
-  return `${exportKind.prefix}-${dropSegment}-${statusSegment}-${dateSegment}.${exportKind.extension}`;
+  const scope = args.scope === 'loaded' ? '-loaded' : '';
+  return `${exportKind.prefix}-${dropSegment}-${statusSegment}${scope}-${dateSegment}.${exportKind.extension}`;
 }

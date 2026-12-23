@@ -60,6 +60,13 @@ function figureMetadata(...ids: number[]): Props['figureMetadataByKey'] {
   ]));
 }
 
+function assertPngButtonIgnoresKeyRepeats(button: HTMLElement) {
+  for (const key of ['Enter', ' ']) {
+    assert.equal(fireEvent.keyDown(button, { key }), true);
+    assert.equal(fireEvent.keyDown(button, { key, repeat: true }), false);
+  }
+}
+
 test('an unknown drop renders no order or actions', () => {
   const view = render(createElement(FulfillmentOrderCard, props({ drop: undefined })));
   assert.equal(view.container.childElementCount, 0);
@@ -170,8 +177,11 @@ test('Ethereum test orders display their 31 artwork contents and keep external s
   fireEvent.click(view.getByRole('button', { name: 'Show contents' }));
   assert.ok(view.getByText('Artwork #111111'));
   fireEvent.click(view.getByRole('button', { name: 'Edit status' }));
-  fireEvent.click(view.getByRole('button', { name: 'Download code PNG' }));
+  const png = view.getByRole('button', { name: 'Download code PNG' });
+  assertPngButtonIgnoresKeyRepeats(png);
+  fireEvent.click(png);
   assert.deepEqual(onEditStatus.mock.calls[0].arguments, ['111k_devnet:42']);
+  assert.equal(onDownloadSecretCode.mock.callCount(), 1);
   assert.deepEqual(onDownloadSecretCode.mock.calls[0].arguments, [ethereumOrder, { kind: 'box', index: 0 }]);
   view.rerender(createElement(FulfillmentOrderCard, props({ order: { ...ethereumOrder,
     address: { full: '***', email: 'private@example.com' },
@@ -333,7 +343,10 @@ test('packing replacement receipts expose downloadable codes without shipment ac
   assert.ok(view.getByText('Packing replacements'));
   assert.equal(view.queryByRole('button', { name: 'Print Label' }), null);
   assert.equal(view.queryByRole('button', { name: 'Edit address for order 42' }), null);
-  fireEvent.click(view.getByRole('button', { name: 'Download PNG for secret code ABCDEF-1234567890' }));
+  const png = view.getByRole('button', { name: 'Download PNG for secret code ABCDEF-1234567890' });
+  assertPngButtonIgnoresKeyRepeats(png);
+  fireEvent.click(png);
+  assert.equal(onDownloadSecretCode.mock.callCount(), 1);
   assert.deepEqual(onDownloadSecretCode.mock.calls[0].arguments, [replacementOrder, { kind: 'box', index: 0 }]);
 });
 

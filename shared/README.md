@@ -43,6 +43,14 @@ client reject the entire page if any item fails validation. Older order
 responses may omit `nextCursor` and `relics`. Missing relics default to an
 empty list.
 
+Full fulfillment downloads send `includeUndated: true` on every order request.
+The Worker can then return a cursor with `processedAt: null` and the last
+document ID to continue through orders without a processing timestamp.
+Only an explicit `nextCursor: null` finishes that drop. The client rejects
+missing or non-advancing cursors. Older Workers reject the new request field,
+so publish the API first. Ordinary scrolling retains the original cursor
+contract.
+
 Exercise new endpoints with a local Worker response in
 [`tests/integration/`](../tests/integration/). Both release checks run these
 tests. The preorder availability, preparation and submission routes remain

@@ -154,7 +154,8 @@ export function parseFulfillmentOrdersResponse(value: unknown, request: Fulfillm
   const page = ordersPage.safeParse(value).data;
   if (!dropId || !page) return null;
   const { nextCursor } = page;
-  if (nextCursor != null && !isFulfillmentOrdersCursor(nextCursor, request.cursor)) return null;
+  if (request.includeUndated && nextCursor === undefined) return null;
+  if (nextCursor != null && !isFulfillmentOrdersCursor(nextCursor, request.cursor, request.includeUndated)) return null;
   const orders: FulfillmentOrder[] = [];
   for (const entry of page.orders) {
     const parsed = checkedOrder(entry, dropId);

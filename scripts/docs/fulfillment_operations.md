@@ -244,12 +244,43 @@ cursor means the end only when `failures` is empty. Unrelated Stripe payments
 are counted without adding labels; an unresolved app order is a failure that
 must be investigated.
 
+## Fulfillment downloads
+
+Choose a drop and order filter, then open the export menu. **All matching**
+is the default each time. It reads fresh pages for the selected drops until
+each drop reaches its last page. Orders, sensitive addresses and secret code
+ZIPs use the same filter as the list. The result shows how many orders matched
+and, for a ZIP, the number of PNGs. Exports wait for status saves in this
+tab to finish, even if you close the editor. Changes by another operator
+while pages are loading can still affect the result.
+
+**Loaded (N)** exports only the matching orders already in the list. The
+filename includes `-loaded-` so a partial selection is easy to identify.
+Individual PNG downloads still use the selected order.
+
+Use Left and Right to switch scope and Up and Down to move through the
+menu. Escape closes the menu and returns focus to the export button.
+
+Secret code exports with up to 64 MiB of PNG data download as one ZIP.
+For larger exports, download each numbered part when prompted. The dialog
+shows the range of PNGs in that part. Each ZIP opens independently. If you
+cancel or a later part fails, earlier downloads remain on disk. Restarting
+an export starts from the beginning, so keep files from different runs separate.
+
+If 111K preview requests hit a rate limit, the export waits for the server's
+retry interval (default 60 seconds) and retries the affected preview up to
+twice. You can cancel during the wait.
+
+Use **Cancel export** or press Escape to stop a download. Changing wallet,
+drop or filter also cancels it. A failed or cancelled export saves no
+partial file. Keep downloads private and outside the repository.
+
 ## Packing replacement receipts
 
 The completed binder issuance remains a normal Fulfillment packing order labeled
 **Packing replacements**. Select the binder drop and download each available code
-as a PNG, or use **Download Secret Codes ZIP** for displayed orders. These existing
-exports use the stored claim codes and suppress used codes; they do not issue
+as a PNG, or use **Download Secret Codes ZIP** for the selected scope. These
+exports use stored claim codes and suppress used codes. They never issue
 receipts or reset claims. Packing orders have no customer shipment, shipping-label
 actions, or customer notifications.
 

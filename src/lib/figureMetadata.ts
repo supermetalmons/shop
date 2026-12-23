@@ -28,13 +28,21 @@ type FigureMetadataResponse = {
   };
 };
 
+type MetadataConsumer = 'display' | 'explicit' | AbortSignal;
+type PendingMetadata = {
+  promise: Promise<FigureMetadataRecord | null>;
+  controller: AbortController;
+  explicit: boolean;
+  batches: Set<AbortSignal>;
+};
+
 const FIGURE_METADATA_RETRY_MS = 3000;
 const FIGURE_METADATA_CONCURRENCY = 6;
 const FIGURE_METADATA_TIMEOUT_MS = 10_000;
 let metadataByKey: Record<string, FigureMetadataRecord> = {};
 let pendingMetadataUpdates: Record<string, FigureMetadataRecord> | null = null;
-const pendingMetadataByKey = new Map<string, Promise<FigureMetadataRecord | null>>();
-const queuedMetadata = new Map<string, { retainedOnly: boolean; start: () => void; cancel: () => void }>();
+const pendingMetadataByKey = new Map<string, PendingMetadata>();
+const queuedMetadata = new Map<string, { start: () => void; cancel: () => void }>();
 let activeMetadataRequests = 0;
 const metadataListeners = new Set<() => void>();
 const retainedMetadataTargets = new Map<string, { target: FigureMetadataTarget; count: number; retryAt: number | null }>();
@@ -95,7 +103,7 @@ function publishFigureMetadata(cacheKey: string, record: FigureMetadataRecord) {
 
 function loadRetainedFigureMetadata(cacheKey: string, target: FigureMetadataTarget) {
   if (figureMetadataHasImage(getCachedFigureMetadata(target.dropId, target.figureId)) || pendingMetadataByKey.has(cacheKey)) return;
-  void requestFigureMetadata(target.dropId, target.figureId, true).catch((error) => {
+  void requestFigureMetadata(target.dropId, target.figureId, 'display').catch((error) => {
     console.warn('[mons] failed to load figure metadata', { ...target, error });
   });
 }
@@ -156,16 +164,26 @@ export function retainFigureMetadataTargets(targets: readonly FigureMetadataTarg
       const entry = retainedMetadataTargets.get(key);
       if (!entry || --entry.count > 0) continue;
       retainedMetadataTargets.delete(key);
-      const queued = queuedMetadata.get(key);
-      if (queued?.retainedOnly) {
-        queuedMetadata.delete(key);
-        pendingMetadataByKey.delete(key);
-        queued.cancel();
-      }
+      releaseMetadataRequest(key);
     }
     keys.clear();
     scheduleMetadataRetry();
   };
+}
+
+function releaseMetadataRequest(key: string, batch?: AbortSignal) {
+  const pending = pendingMetadataByKey.get(key);
+  if (!pending || (batch && !pending.batches.delete(batch))) return;
+  if (pending.explicit || pending.batches.size || retainedMetadataTargets.has(key)) return;
+  const queued = queuedMetadata.get(key);
+  if (!queued && !batch) return;
+  pendingMetadataByKey.delete(key);
+  if (queued) {
+    queuedMetadata.delete(key);
+    queued.cancel();
+  } else {
+    pending.controller.abort();
+  }
 }
 
 export function figureMetadataHasImage(
@@ -196,31 +214,39 @@ function startQueuedMetadata() {
   }
 }
 
-function enqueueMetadata(cacheKey: string, retainedOnly: boolean, load: () => Promise<FigureMetadataRecord>) {
+function enqueueMetadata(
+  cacheKey: string, consumer: MetadataConsumer,
+  load: (controller: AbortController) => Promise<FigureMetadataRecord>,
+) {
   const run = async () => {
     try {
-      return await load();
+      return await load(pending.controller);
     } catch (error) {
+      if (pendingMetadataByKey.get(cacheKey) !== pending) return null;
       const retained = retainedMetadataTargets.get(cacheKey);
       if (retained) retained.retryAt = Date.now() + FIGURE_METADATA_RETRY_MS;
       throw error;
     } finally {
-      pendingMetadataByKey.delete(cacheKey);
+      if (pendingMetadataByKey.get(cacheKey) === pending) pendingMetadataByKey.delete(cacheKey);
       activeMetadataRequests--;
       startQueuedMetadata();
       scheduleMetadataRetry();
     }
   };
-  const pending = new Promise<FigureMetadataRecord | null>((resolve) => {
-    queuedMetadata.set(cacheKey, { retainedOnly, start: () => resolve(run()), cancel: () => resolve(null) });
-  });
+  const pending: PendingMetadata = {
+    controller: new AbortController(),
+    explicit: consumer === 'explicit',
+    batches: new Set(typeof consumer === 'string' ? [] : [consumer]),
+    promise: new Promise((resolve) => {
+      queuedMetadata.set(cacheKey, { start: () => resolve(run()), cancel: () => resolve(null) });
+    }),
+  };
   pendingMetadataByKey.set(cacheKey, pending);
   startQueuedMetadata();
-  return pending;
+  return pending.promise;
 }
 
-async function fetchFigureMetadata(url: string): Promise<FigureMetadataResponse | null> {
-  const controller = new AbortController();
+async function fetchFigureMetadata(url: string, controller: AbortController): Promise<FigureMetadataResponse | null> {
   const { signal } = controller;
   const timer = setTimeout(() => controller.abort(), FIGURE_METADATA_TIMEOUT_MS);
   try {
@@ -238,10 +264,13 @@ async function fetchFigureMetadata(url: string): Promise<FigureMetadataResponse 
 }
 
 export function loadFigureMetadata(dropId: string, figureId: number): Promise<FigureMetadataRecord | null> {
-  return requestFigureMetadata(dropId, figureId, false);
+  return requestFigureMetadata(dropId, figureId, 'explicit');
 }
 
-async function requestFigureMetadata(dropId: string, figureId: number, retainedOnly: boolean): Promise<FigureMetadataRecord | null> {
+async function requestFigureMetadata(
+  dropId: string, figureId: number, consumer: MetadataConsumer,
+): Promise<FigureMetadataRecord | null> {
+  if (typeof consumer !== 'string') consumer.throwIfAborted();
   const normalizedDropId = normalizeDropId(dropId);
   const normalizedFigureId = normalizePositiveInteger(figureId);
   if (!normalizedDropId || !normalizedFigureId) return null;
@@ -252,9 +281,9 @@ async function requestFigureMetadata(dropId: string, figureId: number, retainedO
 
   const pending = pendingMetadataByKey.get(cacheKey);
   if (pending) {
-    const queued = queuedMetadata.get(cacheKey);
-    if (queued && !retainedOnly) queued.retainedOnly = false;
-    return pending;
+    if (typeof consumer !== 'string') pending.batches.add(consumer);
+    else if (consumer === 'explicit') pending.explicit = true;
+    return pending.promise;
   }
 
   const drop = getFrontendDrop(normalizedDropId);
@@ -273,16 +302,17 @@ async function requestFigureMetadata(dropId: string, figureId: number, retainedO
     }
   }
 
-  return enqueueMetadata(cacheKey, retainedOnly, async () => {
+  return enqueueMetadata(cacheKey, consumer, async controller => {
     const metadataUrl = resolveDropAssetUrl(`${drop.paths.figuresJsonBase}${normalizedFigureId}.json`);
     if (!metadataUrl) {
       throw new Error(`metadata url missing for ${normalizedDropId}:${normalizedFigureId}`);
     }
 
-    const data = await fetchFigureMetadata(metadataUrl);
+    const data = await fetchFigureMetadata(metadataUrl, controller);
     if (!data) {
       throw new Error(`metadata fetch failed for ${normalizedDropId}:${normalizedFigureId}`);
     }
+    controller.signal.throwIfAborted();
     const rawImage =
       (typeof data.image === 'string' ? data.image : undefined) ||
       (typeof data.properties?.files?.[0]?.uri === 'string' ? data.properties?.files?.[0]?.uri : undefined) ||
@@ -303,7 +333,10 @@ async function requestFigureMetadata(dropId: string, figureId: number, retainedO
   });
 }
 
-export async function loadFigureMetadataBatch(targets: readonly FigureMetadataTarget[]): Promise<FigureMetadataRecord[]> {
+export async function loadFigureMetadataBatch(
+  targets: readonly FigureMetadataTarget[], signal?: AbortSignal,
+): Promise<FigureMetadataRecord[]> {
+  signal?.throwIfAborted();
   const uniqueTargets = Array.from(
     new Map(
       targets
@@ -317,7 +350,15 @@ export async function loadFigureMetadataBatch(targets: readonly FigureMetadataTa
     ).values(),
   );
 
-  const settled = await Promise.allSettled(uniqueTargets.map((target) => loadFigureMetadata(target.dropId, target.figureId)));
+  const cancel = () => {
+    for (const { dropId, figureId } of uniqueTargets) releaseMetadataRequest(figureMetadataCacheKey(dropId, figureId), signal);
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
+  const loading = Promise.allSettled(uniqueTargets.map(target =>
+    requestFigureMetadata(target.dropId, target.figureId, signal ?? 'explicit')));
+  const settled = signal
+    ? await raceWithSignal(loading, signal).finally(() => signal.removeEventListener('abort', cancel))
+    : await loading;
   const records: FigureMetadataRecord[] = [];
   const failedKeys: string[] = [];
   settled.forEach((result, index) => {

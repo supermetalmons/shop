@@ -14,6 +14,7 @@ interface ModalProps {
   overlayClassName?: string;
   showCloseButton?: boolean;
   closeOnEscape?: boolean;
+  closeOnBackdropClick?: boolean;
   blurBackground?: boolean;
   focusTarget?: 'first-control' | 'scope';
   suspended?: boolean;
@@ -31,6 +32,7 @@ export function Modal({
   overlayClassName,
   showCloseButton = true,
   closeOnEscape = true,
+  closeOnBackdropClick = true,
   blurBackground = false,
   focusTarget = 'first-control',
   suspended = false,
@@ -115,7 +117,7 @@ export function Modal({
         role="presentation"
         inert={suspended || undefined}
         onClick={(evt) => {
-          if (!suspended && evt.target === evt.currentTarget) onClose();
+          if (closeOnBackdropClick && !suspended && evt.target === evt.currentTarget) onClose();
         }}
       >
         <div

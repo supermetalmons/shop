@@ -20,6 +20,11 @@ afterEach(() => {
   dom.reconfigure({ url: 'https://mons.shop/' });
 });
 
+function zipPercent(progress: ReturnType<typeof useFulfillmentExports>['progress']) {
+  assert.equal(progress?.stage, 'zip');
+  return progress.percent;
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
@@ -49,17 +54,21 @@ function options() {
   return {
     displayedOrders: [order()],
     selectedDropId: cardDrop.dropId,
+    selectedDropIds: [cardDrop.dropId],
+    scopeVersion: 1,
+    isCurrentScope: () => true,
     orderVisibilityFilter: 'all' as const,
     dropById: new Map([[cardDrop.dropId, cardDrop]]),
     figureMetadataByKey: {} as Options['figureMetadataByKey'],
     fulfillmentFigureMetadataTargets: [101, 102].map((figureId) => ({ dropId: cardDrop.dropId, figureId })),
-    setOrdersError: mock.fn<Options['setOrdersError']>(),
+    statusPending: false,
     onMenuClose: mock.fn<Options['onMenuClose']>(),
   } satisfies Options;
 }
 
 function dependencies() {
   return {
+    loadAllFulfillmentOrders: mock.fn<Dependencies['loadAllFulfillmentOrders']>(async () => [order()]),
     loadFigureMetadataBatch: mock.fn<Dependencies['loadFigureMetadataBatch']>(async (targets) =>
       targets.map(({ figureId }) => metadata(figureId))),
     buildSecretCodePngBlob: mock.fn<Dependencies['buildSecretCodePngBlob']>(async () => new Blob(['png'])),
@@ -80,13 +89,13 @@ test('Ethereum PNG and ZIP claim links stay on the local app origin', async () =
   const files = dependencies();
   const { result } = renderHook(() => useFulfillmentExports(inputs, files));
   await act(async () => { await result.current.downloadSecretCodePng(inputs.displayedOrders[0], { kind: 'box', index: 0 }); });
-  await act(async () => { await result.current.downloadDisplayedSecretCodes(); });
+  await act(async () => { await result.current.download('secret-codes', 'loaded'); });
   const claimUrl = 'http://localhost:5173/111k_devnet?receiptId=2005555&claim=ABCDEF123456';
   assert.equal(files.buildSecretCodePngBlob.mock.calls[0].arguments[0].claimUrl, claimUrl);
   assert.equal(files.buildSecretCodesZipBlob.mock.calls[0].arguments[0][0].claimUrl, claimUrl);
   assert.deepEqual(files.buildSecretCodePngBlob.mock.calls[0].arguments[0].previewImages, [{ src: image }]);
   assert.deepEqual(files.buildSecretCodesZipBlob.mock.calls[0].arguments[0][0].previewImages, [{ src: image }]);
-  assert.equal(inputs.setOrdersError.mock.calls.at(-1)?.arguments[0], null);
+  assert.equal(result.current.error, null);
 });
 
 test('Ethereum ZIP previews load four at a time and preparation progress continues into ZIP generation', async () => {
@@ -113,14 +122,14 @@ test('Ethereum ZIP previews load four at a time and preparation progress continu
   });
   const { result } = renderHook(() => useFulfillmentExports(inputs, files));
   let download!: Promise<void>;
-  await act(async () => { download = result.current.downloadDisplayedSecretCodes(); });
+  await act(async () => { download = result.current.download('secret-codes', 'loaded'); });
   assert.equal(fetchPreview.mock.callCount(), 4);
   assert.equal(active, 4);
   assert.equal(files.buildSecretCodesZipBlob.mock.callCount(), 0);
 
   await act(async () => { previews[2].resolve(Response.json({ image: image(ids[2]) })); });
-  assert.ok(result.current.secretCodesExportPercent > 0);
-  assert.equal(result.current.secretCodeDownloadDisabled, true);
+  assert.ok(zipPercent(result.current.progress) > 0);
+  assert.equal(result.current.busy, true);
   await act(async () => {
     for (const index of [0, 1, 3]) previews[index].resolve(Response.json({ image: image(ids[index]) }));
   });
@@ -130,15 +139,46 @@ test('Ethereum ZIP previews load four at a time and preparation progress continu
   await act(async () => {
     for (const index of [4, 5]) previews[index].resolve(Response.json({ image: image(ids[index]) }));
   });
-  assert.equal(result.current.secretCodesExportPercent, 20);
+  assert.equal(zipPercent(result.current.progress), 20);
   assert.deepEqual(files.buildSecretCodesZipBlob.mock.calls[0].arguments[0].map((entry) => entry.previewImages),
     ids.map((id) => [{ src: image(id) }]));
   act(() => { files.buildSecretCodesZipBlob.mock.calls[0].arguments[1]?.(50); });
-  assert.equal(result.current.secretCodesExportPercent, 60);
+  assert.equal(zipPercent(result.current.progress), 60);
   await act(async () => { zip.resolve(new Blob(['zip'])); await download; });
   assert.equal(files.downloadBlobFile.mock.callCount(), 1);
-  assert.equal(result.current.secretCodesExporting, false);
-  assert.equal(result.current.secretCodesExportPercent, 0);
+  assert.equal(result.current.progress, null);
+});
+
+test('a throttled 111K export resumes at the affected crate without restarting earlier previews', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const files = dependencies();
+  const inputs = { ...options(), selectedDropId: '111k_devnet', selectedDropIds: ['111k_devnet'] };
+  files.loadAllFulfillmentOrders.mock.mockImplementation(async () => Array.from({ length: 601 }, (_, i) => ({
+    ...order(), dropId: '111k_devnet', deliveryId: i + 1, source: 'ethereum', cardClaims: [],
+    boxes: [{ boxId: i + 1, claimCode: 'ABCDEF123456', dudeIds: [111081] }],
+  })));
+  const reads: number[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
+    reads.push(Number(new URL(String(url)).searchParams.get('displayId')));
+    if (reads.length === 601) return new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
+    return Response.json({ image: 'https://cdn.example/preview.webp' });
+  });
+  const { result } = renderHook(() => useFulfillmentExports(inputs, files));
+  let download!: Promise<void>;
+  await act(async () => {
+    download = result.current.download('secret-codes', 'all');
+    await new Promise<void>(resolve => setImmediate(resolve));
+  });
+  assert.equal(result.current.busy, true);
+  assert.equal(files.downloadBlobFile.mock.callCount(), 0);
+  t.mock.timers.tick(59_999);
+  assert.equal(reads.length, 601);
+  await act(async () => { t.mock.timers.tick(1); await download; });
+  assert.equal(reads.length, 602);
+  assert.deepEqual(reads.slice(-2), [601, 601]);
+  assert.equal(files.buildSecretCodesZipBlob.mock.calls[0].arguments[0].length, 601);
+  assert.equal(files.downloadBlobFile.mock.callCount(), 1);
+  assert.equal(result.current.error, null);
 });
 
 test('failed Ethereum previews finish their batch before unlocking exports and skip later batches', async () => {
@@ -153,9 +193,9 @@ test('failed Ethereum previews finish their batch before unlocking exports and s
   const files = dependencies();
   const { result } = renderHook(() => useFulfillmentExports(inputs, files));
   let download!: Promise<void>;
-  await act(async () => { download = result.current.downloadDisplayedSecretCodes(); });
+  await act(async () => { download = result.current.download('secret-codes', 'loaded'); });
   await act(async () => { previews[0].reject(new Error('Preview unavailable')); });
-  assert.equal(result.current.secretCodesExporting, true);
+  assert.equal(result.current.progress?.stage, 'zip');
   assert.equal(fetchPreview.mock.callCount(), 4);
   await act(async () => {
     for (const preview of previews.slice(1)) preview.resolve(Response.json({ image: 'data:image/svg+xml;base64,PHN2Zy8+' }));
@@ -164,14 +204,13 @@ test('failed Ethereum previews finish their batch before unlocking exports and s
   assert.equal(fetchPreview.mock.callCount(), 4);
   assert.equal(files.buildSecretCodesZipBlob.mock.callCount(), 0);
   assert.equal(files.downloadBlobFile.mock.callCount(), 0);
-  assert.equal(result.current.secretCodeDownloadDisabled, false);
-  assert.equal(result.current.secretCodesExportPercent, 0);
-  assert.equal(inputs.setOrdersError.mock.calls.at(-1)?.arguments[0], 'Preview unavailable');
+  assert.equal(result.current.busy, false);
+  assert.equal(result.current.error, 'Preview unavailable');
 
   fetchPreview.mock.mockImplementation(async () => Response.json({ image: 'data:image/svg+xml;base64,PHN2Zy8+' }));
-  await act(async () => { await result.current.downloadDisplayedSecretCodes(); });
+  await act(async () => { await result.current.download('secret-codes', 'loaded'); });
   assert.equal(files.downloadBlobFile.mock.callCount(), 1);
-  assert.equal(inputs.setOrdersError.mock.calls.at(-1)?.arguments[0], null);
+  assert.equal(result.current.error, null);
 });
 
 test('ZIP uses refreshed metadata, reports progress, and blocks PNG downloads until completion', async () => {
@@ -187,12 +226,12 @@ test('ZIP uses refreshed metadata, reports progress, and blocks PNG downloads un
   });
   const { result } = renderHook(() => useFulfillmentExports(inputs, files));
   let download!: Promise<void>;
-  await act(async () => { download = result.current.downloadDisplayedSecretCodes(); });
+  await act(async () => { download = result.current.download('secret-codes', 'loaded'); });
 
   assert.equal(inputs.onMenuClose.mock.callCount(), 1);
-  assert.equal(result.current.secretCodesExporting, true);
-  assert.equal(result.current.secretCodeDownloadDisabled, true);
-  assert.equal(result.current.secretCodesExportPercent, 38);
+  assert.equal(result.current.progress?.stage, 'zip');
+  assert.equal(result.current.busy, true);
+  assert.equal(zipPercent(result.current.progress), 38);
   assert.deepEqual(files.loadFigureMetadataBatch.mock.calls[0].arguments[0], inputs.fulfillmentFigureMetadataTargets);
   assert.deepEqual(files.buildSecretCodesZipBlob.mock.calls[0].arguments[0].map((entry) => entry.previewImages), [
     [{ src: metadata(101).image }], [{ src: metadata(102).image }],
@@ -202,9 +241,8 @@ test('ZIP uses refreshed metadata, reports progress, and blocks PNG downloads un
 
   const zip = new Blob(['finished zip']);
   await act(async () => { pending.resolve(zip); await download; });
-  assert.equal(result.current.secretCodesExporting, false);
-  assert.equal(result.current.secretCodeDownloadDisabled, false);
-  assert.equal(result.current.secretCodesExportPercent, 0);
+  assert.equal(result.current.progress, null);
+  assert.equal(result.current.busy, false);
   assert.match(files.downloadBlobFile.mock.calls[0].arguments[0], /^secret-codes-card-nft-2-all-.*\.zip$/);
   assert.equal(files.downloadBlobFile.mock.calls[0].arguments[1], zip);
 });
@@ -220,19 +258,18 @@ test('failed ZIP downloads clear progress and allow a successful retry', async (
   mock.method(console, 'error', () => undefined);
   const { result } = renderHook(() => useFulfillmentExports(inputs, files));
   let download!: Promise<void>;
-  await act(async () => { download = result.current.downloadDisplayedSecretCodes(); });
+  await act(async () => { download = result.current.download('secret-codes', 'loaded'); });
   await act(async () => { pending.reject(new Error('Image unavailable')); await download; });
 
-  assert.equal(result.current.secretCodesExporting, false);
-  assert.equal(result.current.secretCodeDownloadDisabled, false);
-  assert.equal(result.current.secretCodesExportPercent, 0);
-  assert.deepEqual(inputs.setOrdersError.mock.calls.map((call) => call.arguments[0]), [null, 'Image unavailable']);
+  assert.equal(result.current.progress, null);
+  assert.equal(result.current.busy, false);
+  assert.equal(result.current.error, 'Image unavailable');
   assert.equal(files.downloadBlobFile.mock.callCount(), 0);
 
   files.buildSecretCodesZipBlob.mock.mockImplementation(async () => new Blob(['retry']));
-  await act(async () => { await result.current.downloadDisplayedSecretCodes(); });
+  await act(async () => { await result.current.download('secret-codes', 'loaded'); });
   assert.equal(files.downloadBlobFile.mock.callCount(), 1);
-  assert.equal(inputs.setOrdersError.mock.calls.at(-1)?.arguments[0], null);
+  assert.equal(result.current.error, null);
 });
 
 test('individual PNGs hydrate only the selected box or card and block ZIP downloads while pending', async () => {
@@ -245,16 +282,16 @@ test('individual PNGs hydrate only the selected box or card and block ZIP downlo
   await act(async () => {
     download = result.current.downloadSecretCodePng(inputs.displayedOrders[0], { kind: 'box', index: 0 });
   });
-  assert.equal(result.current.secretCodeDownloadDisabled, true);
-  assert.equal(result.current.secretCodesExporting, false);
+  assert.equal(result.current.busy, true);
+  assert.equal(result.current.progress?.stage, 'png');
   assert.equal(inputs.onMenuClose.mock.callCount(), 0);
   assert.deepEqual(files.loadFigureMetadataBatch.mock.calls[0].arguments[0], [{ dropId: cardDrop.dropId, figureId: 101 }]);
   assert.deepEqual(files.buildSecretCodePngBlob.mock.calls[0].arguments[0].previewImages, [{ src: metadata(101).image }]);
-  await act(async () => { await result.current.downloadDisplayedSecretCodes(); });
+  await act(async () => { await result.current.download('secret-codes', 'loaded'); });
   assert.equal(files.buildSecretCodesZipBlob.mock.callCount(), 0);
   assert.equal(inputs.onMenuClose.mock.callCount(), 1);
   await act(async () => { pending.resolve(new Blob(['box'])); await download; });
-  assert.equal(result.current.secretCodeDownloadDisabled, false);
+  assert.equal(result.current.busy, false);
 
   files.buildSecretCodePngBlob.mock.mockImplementation(async () => new Blob(['card']));
   await act(async () => {
@@ -280,13 +317,13 @@ test('missing codes, missing targets, and used card receipts do not start PNG do
     for (const index of [0, 1]) await result.current.downloadSecretCodePng(invalidOrder, { kind: 'box', index });
     for (const index of [0, 1, 2, 3]) await result.current.downloadSecretCodePng(invalidOrder, { kind: 'card-claim', index });
   });
-  assert.equal(result.current.secretCodeDownloadDisabled, false);
+  assert.equal(result.current.busy, false);
   assert.equal(files.loadFigureMetadataBatch.mock.callCount(), 0);
   assert.equal(files.buildSecretCodePngBlob.mock.callCount(), 0);
-  assert.equal(inputs.setOrdersError.mock.callCount(), 0);
+  assert.equal(result.current.error, null);
 });
 
-test('JSON downloads use displayed orders and figure IDs before closing the menu', () => {
+test('loaded JSON downloads keep the displayed orders and figure IDs without reading more pages', async () => {
   const inputs = options();
   const metadataDrop = FRONTEND_DROPS.little_swag_hoodies;
   inputs.dropById.set(metadataDrop.dropId, metadataDrop);
@@ -295,16 +332,12 @@ test('JSON downloads use displayed orders and figure IDs before closing the menu
     dropId: metadataDrop.dropId, id: 101, name: '321',
   };
   const files = dependencies();
-  const events: string[] = [];
-  files.downloadJsonFile.mock.mockImplementation(() => { events.push('download'); });
-  inputs.onMenuClose.mock.mockImplementation(() => { events.push('close'); });
   const { result } = renderHook(() => useFulfillmentExports(inputs, files));
-  act(() => {
-    result.current.downloadDisplayedOrders();
-    result.current.downloadDisplayedAddresses();
-  });
-
-  assert.deepEqual(events, ['download', 'close', 'download', 'close']);
+  await act(async () => { await result.current.download('orders', 'loaded'); });
+  await act(async () => { await result.current.download('addresses-sensitive', 'loaded'); });
+  assert.equal(inputs.onMenuClose.mock.callCount(), 2);
+  assert.equal(files.loadAllFulfillmentOrders.mock.callCount(), 0);
+  for (const call of files.downloadJsonFile.mock.calls) assert.match(call.arguments[0], /-loaded-/);
   assert.deepEqual(files.downloadJsonFile.mock.calls[0].arguments[1], [
     { orderId: 'little_swag_hoodies:7', country: 'United States', looseFigures: [101] },
   ]);
@@ -318,10 +351,186 @@ test('an empty ZIP selection closes the menu without starting an export', async 
   const inputs = { ...options(), displayedOrders: [] };
   const files = dependencies();
   const { result } = renderHook(() => useFulfillmentExports(inputs, files));
-  await act(async () => { await result.current.downloadDisplayedSecretCodes(); });
+  await act(async () => { await result.current.download('secret-codes', 'loaded'); });
   assert.equal(result.current.displayedSecretCodeCount, 0);
-  assert.equal(result.current.secretCodeDownloadDisabled, false);
+  assert.equal(result.current.busy, false);
   assert.equal(inputs.onMenuClose.mock.callCount(), 1);
   assert.equal(files.loadFigureMetadataBatch.mock.callCount(), 0);
   assert.equal(files.buildSecretCodesZipBlob.mock.callCount(), 0);
 });
+
+test('all matching ZIP uses fresh orders, including offscreen previews, and suppresses used codes', async () => {
+  const inputs = { ...options(), displayedOrders: [], fulfillmentFigureMetadataTargets: [] };
+  const files = dependencies();
+  const fresh = { ...order(), deliveryId: 9 };
+  fresh.boxes[0].receiptClaimStatus = 'claimed';
+  fresh.cardClaims[0].figureId = 501;
+  files.loadAllFulfillmentOrders.mock.mockImplementation(async () => [fresh]);
+  const { result } = renderHook(() => useFulfillmentExports(inputs, files));
+  await act(async () => { await result.current.download('secret-codes', 'all'); });
+  assert.deepEqual(files.loadFigureMetadataBatch.mock.calls[0].arguments[0], [{ dropId: cardDrop.dropId, figureId: 501 }]);
+  const entries = files.buildSecretCodesZipBlob.mock.calls[0].arguments[0];
+  assert.deepEqual(entries.map(entry => entry.secretCode), ['CARD-SECRET']);
+  assert.deepEqual(entries[0].previewImages, [{ src: metadata(501).image }]);
+  assert.equal(result.current.notice, 'Exported 1 PNG from 1 matching order.');
+  assert.equal(files.downloadBlobFile.mock.callCount(), 1);
+});
+
+test('empty full exports explain the result without saving an empty JSON or ZIP', async () => {
+  const files = dependencies();
+  const inputs = options();
+  const { result } = renderHook(() => useFulfillmentExports(inputs, files));
+  files.loadAllFulfillmentOrders.mock.mockImplementation(async () => []);
+  await act(async () => { await result.current.download('orders', 'all'); });
+  assert.match(result.current.notice, /No orders match/);
+  files.loadAllFulfillmentOrders.mock.mockImplementation(async () => [{ ...order(), boxes: [], cardClaims: [] }]);
+  await act(async () => { await result.current.download('secret-codes', 'all'); });
+  assert.match(result.current.notice, /No available secret codes/);
+  assert.equal(files.downloadJsonFile.mock.callCount(), 0);
+  assert.equal(files.buildSecretCodesZipBlob.mock.callCount(), 0);
+  assert.equal(files.downloadBlobFile.mock.callCount(), 0);
+});
+
+test('cancelled reads cannot save or unlock a later download', async () => {
+  const inputs = options();
+  const files = dependencies();
+  const first = deferred<FulfillmentOrder[]>();
+  const second = deferred<FulfillmentOrder[]>();
+  files.loadAllFulfillmentOrders.mock.mockImplementationOnce(() => first.promise);
+  files.loadAllFulfillmentOrders.mock.mockImplementationOnce(() => second.promise, 1);
+  const { result } = renderHook(() => useFulfillmentExports(inputs, files));
+  await act(async () => {
+    void result.current.download('addresses-sensitive', 'all');
+    void result.current.download('orders', 'all');
+  });
+  assert.equal(files.loadAllFulfillmentOrders.mock.callCount(), 1);
+  const previous = files.loadAllFulfillmentOrders.mock.calls[0].arguments[0];
+  act(() => result.current.cancelExport());
+  assert.equal(previous.isCurrentScope(), false);
+  assert.equal(previous.signal?.aborted, true);
+  await act(async () => { void result.current.download('orders', 'all'); });
+  await act(async () => { previous.onProgress?.(99); first.resolve([order()]); });
+  assert.deepEqual(result.current.progress, { stage: 'reading', count: 0 });
+  assert.equal(files.downloadJsonFile.mock.callCount(), 0);
+  await act(async () => { second.resolve([order()]); });
+  assert.equal(files.downloadJsonFile.mock.callCount(), 1);
+  assert.match(files.downloadJsonFile.mock.calls[0].arguments[0], /^orders-/);
+});
+
+for (const change of ['wallet', 'filter', 'unmount'] as const) {
+  test(`ZIP generation discards the download on ${change} transition`, async () => {
+    const inputs: Options = options();
+    const files = dependencies();
+    const zip = deferred<Blob>();
+    files.buildSecretCodesZipBlob.mock.mockImplementation(() => zip.promise);
+    const { result, rerender, unmount } = renderHook((props: Options) => useFulfillmentExports(props, files), { initialProps: inputs });
+    await act(async () => { void result.current.download('secret-codes', 'all'); });
+    assert.equal(result.current.progress?.stage, 'zip');
+    if (change === 'unmount') unmount();
+    else rerender(change === 'wallet' ? { ...inputs, scopeVersion: 2 } : { ...inputs, orderVisibilityFilter: 'shipped' });
+    assert.equal(files.buildSecretCodesZipBlob.mock.calls[0].arguments[2]?.aborted, true);
+    await act(async () => { zip.resolve(new Blob(['old'])); });
+    assert.equal(files.downloadBlobFile.mock.callCount(), 0);
+    if (change !== 'unmount') assert.equal(result.current.busy, false);
+  });
+}
+
+test('status saves block every export until the order update settles', async () => {
+  const inputs: Options = { ...options(), statusPending: true };
+  const files = dependencies();
+  const { result, rerender } = renderHook((props: Options) => useFulfillmentExports(props, files), { initialProps: inputs });
+  assert.equal(result.current.busy, true);
+  await act(async () => {
+    await result.current.download('orders', 'loaded');
+    await result.current.download('addresses-sensitive', 'all');
+    await result.current.download('secret-codes', 'loaded');
+    await result.current.downloadSecretCodePng(inputs.displayedOrders[0], { kind: 'box', index: 0 });
+  });
+  assert.equal(files.loadAllFulfillmentOrders.mock.callCount(), 0);
+  assert.equal(files.downloadJsonFile.mock.callCount(), 0);
+  assert.equal(files.downloadBlobFile.mock.callCount(), 0);
+  rerender({ ...inputs, statusPending: false });
+  assert.equal(result.current.busy, false);
+  await act(async () => { await result.current.download('orders', 'all'); });
+  assert.equal(files.downloadJsonFile.mock.callCount(), 1);
+});
+
+test('cancelling ZIP preparation stops the metadata batch without starting PNG generation', async () => {
+  const inputs = options();
+  const files = dependencies();
+  const pending = deferred<FigureMetadataRecord[]>();
+  files.loadFigureMetadataBatch.mock.mockImplementation(() => pending.promise);
+  const { result } = renderHook(() => useFulfillmentExports(inputs, files));
+  let download!: Promise<void>;
+  await act(async () => { download = result.current.download('secret-codes', 'all'); });
+  const signal = files.loadFigureMetadataBatch.mock.calls[0].arguments[1];
+  assert.equal(signal?.aborted, false);
+  act(() => result.current.cancelExport());
+  assert.equal(signal?.aborted, true);
+  await act(async () => { pending.resolve([]); await download; });
+  assert.equal(files.buildSecretCodesZipBlob.mock.callCount(), 0);
+  assert.equal(result.current.error, null);
+});
+
+test('ZIP progress only redraws when the displayed percentage changes', async () => {
+  const inputs = options();
+  const files = dependencies();
+  const zip = deferred<Blob>();
+  files.buildSecretCodesZipBlob.mock.mockImplementation(() => zip.promise);
+  let renders = 0;
+  const { result } = renderHook(() => {
+    renders++;
+    return useFulfillmentExports(inputs, files);
+  });
+  let download!: Promise<void>;
+  await act(async () => { download = result.current.download('secret-codes', 'all'); });
+  const report = files.buildSecretCodesZipBlob.mock.calls[0].arguments[1]!;
+  const before = renders;
+  for (const percent of [0, 0.1, 0.4, 0.5, 1, 1.3, 1.5, 2, 2.1]) act(() => report(percent));
+  assert.equal(renders - before, 2);
+  assert.equal(zipPercent(result.current.progress), 2);
+  await act(async () => { zip.resolve(new Blob()); await download; });
+  assert.doesNotMatch(files.downloadBlobFile.mock.calls[0].arguments[0], /-part-/);
+});
+
+for (const cancel of [false, true]) {
+  test(`multipart ZIP waits for each download and ${cancel ? 'discards a cancelled part' : 'numbers the final part'}`, async () => {
+    const inputs = options();
+    const files = dependencies();
+    const firstZip = new Blob(['first']);
+    const lastZip = new Blob(['last']);
+    files.buildSecretCodesZipBlob.mock.mockImplementation(async (_entries, _report, _signal, options) => {
+      await options!.onPart!(firstZip, 1);
+      return lastZip;
+    });
+    const { result } = renderHook(() => useFulfillmentExports(inputs, files));
+    let download!: Promise<void>;
+    await act(async () => { download = result.current.download('secret-codes', 'all'); });
+    const partReady = (number: number) => {
+      const progress = result.current.progress;
+      assert.equal(progress?.stage, 'part');
+      assert.deepEqual([progress.part, progress.first, progress.last, progress.count], [number, number, number, 2]);
+      return progress.save;
+    };
+    assert.equal(files.downloadBlobFile.mock.callCount(), 0);
+    const saveFirst = partReady(1);
+    await act(async () => { saveFirst(); saveFirst(); });
+    assert.equal(files.downloadBlobFile.mock.callCount(), 1);
+    const [name, blob] = files.downloadBlobFile.mock.calls[0].arguments;
+    assert.match(name, /-part-001\.zip$/);
+    assert.equal(blob, firstZip);
+    const saveLast = partReady(2);
+    if (cancel) {
+      await act(async () => { result.current.cancelExport(); await download; saveLast(); });
+      assert.equal(files.downloadBlobFile.mock.callCount(), 1);
+      assert.equal(result.current.notice, 'Exported 1 of 2 PNGs.');
+    } else {
+      await act(async () => { saveLast(); await download; });
+      assert.equal(files.downloadBlobFile.mock.callCount(), 2);
+      assert.deepEqual(files.downloadBlobFile.mock.calls[1].arguments, [name.replace('001.zip', '002.zip'), lastZip]);
+      assert.equal(result.current.notice, 'Exported 2 PNGs from 1 matching order.');
+    }
+    assert.equal(result.current.error, null);
+    assert.equal(result.current.busy, false);
+  });
+}

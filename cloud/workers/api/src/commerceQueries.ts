@@ -18,8 +18,9 @@ export type CommerceSqlQuery = {
 export type FulfillmentOrdersQueryArgs = Readonly<{
   dropId: string;
   limit: number;
+  includeUndated?: boolean;
   startAfter?: Readonly<{
-    processedAt: CommerceTimestamp;
+    processedAt: CommerceTimestamp | null;
     documentPath: string;
   }>;
 }>;
@@ -162,20 +163,23 @@ export function fulfillmentOrdersQuery(args: FulfillmentOrdersQueryArgs): Commer
   const select = `SELECT ${DOCUMENT_COLUMNS}
       FROM commerce_documents INDEXED BY commerce_documents_drop_processed_cursor
       WHERE document_kind = 'delivery_order' AND drop_id = ? AND status = 'ready_to_ship'`;
-  return {
-    sql: `${select}${cursor === undefined ? '' : `
-        AND (processed_at_seconds, processed_at_nanos, document_path) < (?, ?, ?)
+  const bindings: CommerceSqlQuery['bindings'] = [args.dropId];
+  let seek = '';
+  if (cursor?.processedAt === null) {
+    seek = 'AND processed_at_seconds IS NULL AND processed_at_nanos IS NULL AND document_path < ?';
+    bindings.push(cursor.documentPath);
+  } else if (cursor) {
+    seek = `AND (processed_at_seconds, processed_at_nanos, document_path) < (?, ?, ?)
       UNION ALL
-      ${select} AND processed_at_seconds IS NULL`}
+      ${select} AND processed_at_seconds IS NULL`;
+    bindings.push(cursor.processedAt.seconds, cursor.processedAt.nanos, cursor.documentPath, args.dropId);
+  }
+  return {
+    sql: `${select} ${seek}
       ORDER BY processed_at_seconds DESC, processed_at_nanos DESC, document_path DESC
       LIMIT CASE WHEN EXISTS (SELECT 1 FROM commerce_authority_control
         WHERE singleton = 1 AND authority_state = 'd1') THEN ? ELSE 0 END`,
-    bindings: [args.dropId, ...(cursor === undefined ? [] : [
-      cursor.processedAt.seconds,
-      cursor.processedAt.nanos,
-      cursor.documentPath,
-      args.dropId,
-    ]), args.limit],
+    bindings: [...bindings, args.limit],
   };
 }
 

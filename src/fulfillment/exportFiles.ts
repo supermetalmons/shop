@@ -1,3 +1,6 @@
+import type JSZip from 'jszip';
+import type { KeyboardEvent } from 'react';
+import { raceWithSignal } from '../../shared/raceWithSignal';
 import type { FulfillmentSecretCodeExportEntry } from '../lib/fulfillmentExports';
 
 const SECRET_CODE_PNG_WIDTH = 2000;
@@ -11,6 +14,8 @@ const SECRET_CODE_PREVIEW_TILE_SIZE = 420;
 const SECRET_CODE_PREVIEW_SINGLE_TILE_SIZE = 570;
 const SECRET_CODE_PREVIEW_MIN_TILE_SIZE = 240;
 const SECRET_CODE_PREVIEW_TILE_GAP = 90;
+const SECRET_CODE_PREVIEW_CACHE_LIMIT = 32;
+const SECRET_CODE_ZIP_PNG_BYTES = 64 * 1024 * 1024;
 const SECRET_CODE_PREVIEW_IMAGE_TIMEOUT_MS = 12_000;
 const SECRET_CODE_PREVIEW_IMAGE_MAX_ATTEMPTS = 5;
 const SECRET_CODE_PREVIEW_IMAGE_RETRY_BASE_DELAY_MS = 400;
@@ -21,6 +26,10 @@ const SECRET_CODE_TEXT_MIN_FONT_SIZE = 12;
 type QRCodeModule = typeof import('qrcode');
 type SecretCodesZipProgressHandler = (percent: number) => void;
 type SecretCodePreviewImageCache = Map<string, Promise<HTMLImageElement>>;
+
+export function preventRepeatedActivation(event: KeyboardEvent<HTMLButtonElement>) {
+  if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+}
 
 export function downloadBlobFile(filename: string, blob: Blob) {
   if (typeof document === 'undefined' || typeof URL === 'undefined') return;
@@ -73,28 +82,39 @@ function fitSecretCodeText(ctx: CanvasRenderingContext2D, secretCode: string): v
   ctx.font = `700 ${fittedSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
 }
 
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, ms);
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      window.clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', abort, { once: true });
   });
 }
 
-function loadSecretCodePreviewImageOnce(src: string): Promise<HTMLImageElement> {
+function loadSecretCodePreviewImageOnce(src: string, signal?: AbortSignal): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
     const image = new Image();
     let settled = false;
+    const abort = () => finish();
     const timeout = window.setTimeout(() => {
       finish(new Error(`Timed out loading secret code preview image: ${src}`));
     }, SECRET_CODE_PREVIEW_IMAGE_TIMEOUT_MS);
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener('abort', abort);
       window.clearTimeout(timeout);
       image.onload = null;
       image.onerror = null;
-      if (error) {
+      if (error || signal?.aborted) {
         image.src = '';
-        reject(error);
+        reject(signal?.aborted ? signal.reason : error);
         return;
       }
       resolve(image);
@@ -110,6 +130,7 @@ function loadSecretCodePreviewImageOnce(src: string): Promise<HTMLImageElement> 
       }
     };
     image.onerror = () => finish(new Error(`Failed to load secret code preview image: ${src}`));
+    signal?.addEventListener('abort', abort, { once: true });
     image.src = src;
     if (image.complete && image.naturalWidth > 0 && image.naturalHeight > 0) {
       finish();
@@ -131,16 +152,17 @@ function secretCodePreviewImageExportSrc(src: string): string {
   }
 }
 
-async function loadSecretCodePreviewImageWithRetry(src: string): Promise<HTMLImageElement> {
+async function loadSecretCodePreviewImageWithRetry(src: string, signal?: AbortSignal): Promise<HTMLImageElement> {
   const exportSrc = secretCodePreviewImageExportSrc(src);
   let lastError: unknown;
   for (let attempt = 1; attempt <= SECRET_CODE_PREVIEW_IMAGE_MAX_ATTEMPTS; attempt += 1) {
     try {
-      return await loadSecretCodePreviewImageOnce(exportSrc);
+      return await loadSecretCodePreviewImageOnce(exportSrc, signal);
     } catch (err) {
+      signal?.throwIfAborted();
       lastError = err;
       if (attempt === SECRET_CODE_PREVIEW_IMAGE_MAX_ATTEMPTS) break;
-      await wait(SECRET_CODE_PREVIEW_IMAGE_RETRY_BASE_DELAY_MS * attempt);
+      await wait(SECRET_CODE_PREVIEW_IMAGE_RETRY_BASE_DELAY_MS * attempt, signal);
     }
   }
   const detail = lastError instanceof Error ? lastError.message : 'Unknown image load error';
@@ -149,11 +171,11 @@ async function loadSecretCodePreviewImageWithRetry(src: string): Promise<HTMLIma
   );
 }
 
-function loadSecretCodePreviewImage(src: string, cache: SecretCodePreviewImageCache): Promise<HTMLImageElement> {
+function loadSecretCodePreviewImage(src: string, cache: SecretCodePreviewImageCache, signal?: AbortSignal): Promise<HTMLImageElement> {
   const cached = cache.get(src);
   if (cached) return cached;
 
-  const promise = loadSecretCodePreviewImageWithRetry(src).catch((err) => {
+  const promise = loadSecretCodePreviewImageWithRetry(src, signal).catch((err) => {
     cache.delete(src);
     throw err;
   });
@@ -164,9 +186,10 @@ function loadSecretCodePreviewImage(src: string, cache: SecretCodePreviewImageCa
 async function loadSecretCodePreviewImages(
   previews: FulfillmentSecretCodeExportEntry['previewImages'],
   cache: SecretCodePreviewImageCache,
+  signal?: AbortSignal,
 ): Promise<HTMLImageElement[]> {
   if (!previews?.length) return [];
-  return Promise.all(previews.map((preview) => loadSecretCodePreviewImage(preview.src, cache)));
+  return Promise.all(previews.map((preview) => loadSecretCodePreviewImage(preview.src, cache, signal)));
 }
 
 function drawContainedPreviewImage(
@@ -217,7 +240,9 @@ async function renderSecretCodePngBlob(
   qrCode: QRCodeModule,
   entry: FulfillmentSecretCodeExportEntry,
   previewImageCache: SecretCodePreviewImageCache,
+  signal?: AbortSignal,
 ): Promise<Blob> {
+  signal?.throwIfAborted();
   if (typeof document === 'undefined') throw new Error('Secret code PNG export requires a browser document');
 
   const canvas = document.createElement('canvas');
@@ -244,7 +269,8 @@ async function renderSecretCodePngBlob(
   const qrLeft = Math.floor((SECRET_CODE_PNG_WIDTH - SECRET_CODE_QR_SIZE) / 2);
   ctx.drawImage(qrCanvas, qrLeft, SECRET_CODE_QR_TOP, SECRET_CODE_QR_SIZE, SECRET_CODE_QR_SIZE);
 
-  const previewImages = await loadSecretCodePreviewImages(entry.previewImages, previewImageCache);
+  const previewImages = await loadSecretCodePreviewImages(entry.previewImages, previewImageCache, signal);
+  signal?.throwIfAborted();
   drawSecretCodePreviewImages(ctx, previewImages);
 
   ctx.fillStyle = '#000000';
@@ -253,7 +279,8 @@ async function renderSecretCodePngBlob(
   fitSecretCodeText(ctx, entry.secretCode);
   ctx.fillText(entry.secretCode, SECRET_CODE_PNG_WIDTH / 2, SECRET_CODE_TEXT_Y);
 
-  return canvasToPngBlob(canvas);
+  const png = canvasToPngBlob(canvas);
+  return signal ? raceWithSignal(png, signal) : png;
 }
 
 async function loadQRCodeModule(): Promise<QRCodeModule> {
@@ -263,31 +290,69 @@ async function loadQRCodeModule(): Promise<QRCodeModule> {
 
 export async function buildSecretCodePngBlob(
   entry: FulfillmentSecretCodeExportEntry,
-  previewImageCache?: SecretCodePreviewImageCache,
-  qrCode?: QRCodeModule,
+  signal?: AbortSignal,
 ): Promise<Blob> {
-  const resolvedQrCode = qrCode || (await loadQRCodeModule());
-  return renderSecretCodePngBlob(resolvedQrCode, entry, previewImageCache || new Map());
+  signal?.throwIfAborted();
+  return renderSecretCodePngBlob(await loadQRCodeModule(), entry, new Map(), signal);
 }
 
 export async function buildSecretCodesZipBlob(
   entries: FulfillmentSecretCodeExportEntry[],
   onProgress?: SecretCodesZipProgressHandler,
+  signal?: AbortSignal,
+  { onPart, maxPngBytes = SECRET_CODE_ZIP_PNG_BYTES }: {
+    onPart?: (blob: Blob, completed: number) => Promise<void>;
+    maxPngBytes?: number;
+  } = {},
 ): Promise<Blob> {
+  signal?.throwIfAborted();
+  if (!Number.isSafeInteger(maxPngBytes) || maxPngBytes <= 0) throw new Error('Invalid PNG byte limit.');
   const [{ default: JSZip }, qrCode] = await Promise.all([import('jszip'), loadQRCodeModule()]);
-  const zip = new JSZip();
+  signal?.throwIfAborted();
+  let zip = new JSZip();
+  let bytes = 0;
   const totalEntries = entries.length;
   const previewImageCache: SecretCodePreviewImageCache = new Map();
 
   onProgress?.(0);
 
   for (const [index, entry] of entries.entries()) {
-    const pngBlob = await buildSecretCodePngBlob(entry, previewImageCache, qrCode);
+    const pngBlob = await renderSecretCodePngBlob(qrCode, entry, previewImageCache, signal);
+    signal?.throwIfAborted();
+    if (pngBlob.size > maxPngBytes) throw new Error('A single PNG exceeds the ZIP size limit.');
+    if (bytes + pngBlob.size > maxPngBytes) {
+      if (!onPart) throw new Error('The export exceeds the size limit for a single ZIP.');
+      const part = await finishZip(zip, signal);
+      zip = new JSZip();
+      bytes = 0;
+      signal?.throwIfAborted();
+      const saved = onPart(part, index);
+      await (signal ? raceWithSignal(saved, signal) : saved);
+      signal?.throwIfAborted();
+    }
     zip.file(entry.filename, pngBlob);
+    bytes += pngBlob.size;
+    if (previewImageCache.size > SECRET_CODE_PREVIEW_CACHE_LIMIT) previewImageCache.clear();
     onProgress?.(Math.min(95, Math.round(((index + 1) / Math.max(1, totalEntries)) * 95)));
   }
 
-  return zip.generateAsync({ type: 'blob', compression: 'STORE' }, (metadata) => {
+  return finishZip(zip, signal, onProgress);
+}
+
+async function finishZip(zip: JSZip, signal?: AbortSignal, onProgress?: SecretCodesZipProgressHandler): Promise<Blob> {
+  signal?.throwIfAborted();
+  const stream = zip.generateInternalStream({ type: 'blob', compression: 'STORE' });
+  const archive = stream.accumulate((metadata) => {
+    if (signal?.aborted) {
+      stream.pause();
+      return;
+    }
     onProgress?.(Math.min(100, 95 + Math.round((metadata.percent || 0) / 20)));
   });
+  if (!signal) return archive;
+  try {
+    return await raceWithSignal(archive, signal);
+  } finally {
+    if (signal.aborted) stream.pause();
+  }
 }

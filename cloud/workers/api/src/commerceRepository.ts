@@ -220,7 +220,8 @@ export class D1CommerceRepository {
   async queryFulfillmentOrders(args: FulfillmentOrdersQueryArgs): Promise<CommerceDocumentRecord[]> {
     const limit = positiveQueryLimit(args.limit);
     if (args.startAfter !== undefined && (
-      !isObject(args.startAfter) || !isTimestampLike(args.startAfter.processedAt) ||
+      !isObject(args.startAfter) ||
+      (args.startAfter.processedAt === null ? args.includeUndated !== true : !isTimestampLike(args.startAfter.processedAt)) ||
       typeof args.startAfter.documentPath !== 'string'
     )) throw new CommerceRepositoryError('invalid-argument', 'Invalid commerce query cursor.');
     return this.readDocuments(fulfillmentOrdersQuery({ ...args, limit }), 'fulfillment-orders', 'delivery_order');

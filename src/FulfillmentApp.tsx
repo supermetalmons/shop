@@ -8,7 +8,7 @@ import {
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { WalletReadyState } from '@solana/wallet-adapter-base';
 import { useWallet } from '@solana/wallet-adapter-react';
-import { FiAlertTriangle, FiDownload, FiMoreHorizontal } from 'react-icons/fi';
+import { FiAlertTriangle, FiMoreHorizontal } from 'react-icons/fi';
 import type { FulfillmentOrder } from './types';
 import { useSolanaAuth } from './hooks/useSolanaAuth';
 import { useDismissibleLayer } from './hooks/useDismissibleLayer';
@@ -24,6 +24,8 @@ import { FulfillmentStatusModal } from './fulfillment/FulfillmentStatusModal';
 import { FulfillmentAddressModal } from './fulfillment/FulfillmentAddressModal';
 import { FulfillmentShipStationModal } from './fulfillment/FulfillmentShipStationModal';
 import { useFulfillmentOrders } from './fulfillment/useFulfillmentOrders';
+import { FulfillmentExportMenu } from './fulfillment/FulfillmentExportMenu';
+import { preventRepeatedActivation } from './fulfillment/exportFiles';
 import { useFulfillmentExports } from './fulfillment/useFulfillmentExports';
 import { ShopHeader } from './components/ShopHeader';
 import { useHeaderWallet } from './shop/account/useHeaderWallet';
@@ -32,7 +34,7 @@ import { isUserRejectedError } from './shop/commerce/transactionSupport';
 import { ShopWalletControl } from './shop/ui/ShopWalletControl';
 import { ShopStatus } from './shop/ui/ShopStatus';
 import { useShopFeedback } from './shop/ui/useShopFeedback';
-import { BodyPortal } from './components/BackgroundBlurLayer';
+import { Modal } from './components/Modal';
 import {
   DEFAULT_FULFILLMENT_ORDER_VISIBILITY_FILTER,
   FULFILLMENT_ORDER_VISIBILITY_OPTIONS,
@@ -190,6 +192,7 @@ export default function FulfillmentApp({
   const figureMetadataByKey = useFigureMetadataSnapshot();
   const [pendingStatusUpdates, setPendingStatusUpdates] = useState<{ orderKey: string }[]>([]);
   const pendingStatusKeys = useMemo(() => new Set(pendingStatusUpdates.map(({ orderKey }) => orderKey)), [pendingStatusUpdates]);
+  const statusPending = pendingStatusKeys.size > 0;
   const [activeUpdateOrderKey, setActiveUpdateOrderKey] = useState<string | null>(null);
   const [activeAddressOrderKey, setActiveAddressOrderKey] = useState<string | null>(null);
   const [activeShipstationOrderKey, setActiveShipstationOrderKey] = useState<string | null>(null);
@@ -199,6 +202,8 @@ export default function FulfillmentApp({
   const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null);
   const manualReviewMenuRef = useRef<HTMLDivElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const exportButtonRef = useRef<HTMLButtonElement | null>(null);
+  const cancelExportRef = useRef<HTMLButtonElement | null>(null);
 
   useDismissibleLayer({
     open: manualReviewMenuOpen, rootRef: manualReviewMenuRef, setOpen: setManualReviewMenuOpen,
@@ -240,6 +245,7 @@ export default function FulfillmentApp({
   }, [onSelectedDropIdChange, selectedDropId, visibleDrops, walletAddress, hasEthereumDropAccess, ethereumProducts]);
 
   const resetOrderUi = useCallback(() => {
+    setExportMenuOpen(false);
     setManualReviewMenuOpen(false);
     setActiveUpdateOrderKey(null);
     setActiveAddressOrderKey(null);
@@ -445,27 +451,23 @@ export default function FulfillmentApp({
   const hasVisibleOrderCards = duplicateFigures.length > 0 || groupedOrders.length > 0;
   const showManualReviewDropId = selectedDropIds.length > 1;
 
-  const {
-    displayedSecretCodeCount,
-    secretCodesExporting,
-    secretCodesExportPercent,
-    secretCodeDownloadDisabled,
-    downloadDisplayedOrders,
-    downloadDisplayedAddresses,
-    downloadDisplayedSecretCodes,
-    downloadSecretCodePng,
-  } = useFulfillmentExports({
+  const orderExports = useFulfillmentExports({
     displayedOrders,
     selectedDropId,
+    selectedDropIds,
+    scopeVersion,
+    isCurrentScope,
     orderVisibilityFilter,
     dropById,
     figureMetadataByKey,
     fulfillmentFigureMetadataTargets,
-    setOrdersError,
+    statusPending,
     onMenuClose: closeExportMenu,
   });
 
-  const fulfillmentSuspended = Boolean(activeUpdateOrder || activeAddressOrder || activeShipstationOrder) || secretCodesExporting;
+  const exportProgress = orderExports.progress;
+  const exportingPng = exportProgress?.stage === 'png';
+  const fulfillmentSuspended = Boolean(activeUpdateOrder || activeAddressOrder || activeShipstationOrder || exportProgress);
   const headerSuspended = walletModalVisible || fulfillmentSuspended;
   const feedback = useShopFeedback(headerSuspended);
   const signIn = useShopSignIn({
@@ -487,7 +489,7 @@ export default function FulfillmentApp({
     wallet: walletAdapter,
     signIn: signIn.ensureSignedIn,
     joinPendingSignIn: signIn.joinPendingSignIn,
-    mutationPending: pendingStatusKeys.size > 0,
+    mutationPending: statusPending,
     suspended: fulfillmentSuspended,
     walletModalVisible,
     scopeKey: `fulfillment:${selectedDropId}`,
@@ -499,39 +501,6 @@ export default function FulfillmentApp({
     showToast: feedback.showToast,
   });
   const handleSolanaSignIn = () => { void walletControl.activate(); };
-
-  const renderExportMenu = () => (
-    <div className="fulfillment-export-menu" role="menu" aria-label="Fulfillment exports">
-      <button
-        type="button"
-        className="fulfillment-export-menu__item"
-        role="menuitem"
-        onClick={downloadDisplayedOrders}
-      >
-        <FiDownload aria-hidden="true" />
-        <span>Download Orders</span>
-      </button>
-      {!isDmxStripeDropId(selectedDropId) ? <button
-        type="button"
-        className="fulfillment-export-menu__item"
-        role="menuitem"
-        onClick={downloadDisplayedSecretCodes}
-        disabled={secretCodeDownloadDisabled || !displayedSecretCodeCount}
-      >
-        <FiDownload aria-hidden="true" />
-        <span>{secretCodesExporting ? 'Preparing Secret Codes ZIP…' : 'Download Secret Codes ZIP'}</span>
-      </button> : null}
-      <button
-        type="button"
-        className="fulfillment-export-menu__item"
-        role="menuitem"
-        onClick={downloadDisplayedAddresses}
-      >
-        <FiDownload aria-hidden="true" />
-        <span>Download Addresses [SENSITIVE]</span>
-      </button>
-    </div>
-  );
 
   return (
     <div className="page fulfillment-page">
@@ -561,7 +530,7 @@ export default function FulfillmentApp({
             </button>
           </section>
         ) : (
-          <section className="orders">
+          <section className="orders" inert={Boolean(exportProgress)}>
             <div className="row fulfillment-orders-toolbar">
               <select
                 id="fulfillment-drop-picker"
@@ -635,12 +604,15 @@ export default function FulfillmentApp({
                   ) : null}
                   <div className="fulfillment-export-menu-wrap" ref={exportMenuRef}>
                     <button
+                      ref={exportButtonRef}
                       type="button"
+                      onKeyDown={preventRepeatedActivation}
                       className={`fulfillment-more-button${exportMenuOpen ? ' fulfillment-more-button--active' : ''}`}
                       aria-label="Fulfillment export menu"
                       aria-haspopup="menu"
                       aria-expanded={exportMenuOpen}
-                      title="More"
+                      disabled={statusPending}
+                      title={statusPending ? 'Waiting for order status changes to save' : 'More'}
                       onClick={() => {
                         setManualReviewMenuOpen(false);
                         setExportMenuOpen((open) => !open);
@@ -648,13 +620,21 @@ export default function FulfillmentApp({
                     >
                       <FiMoreHorizontal aria-hidden="true" />
                     </button>
-                    {exportMenuOpen ? renderExportMenu() : null}
+                    {exportMenuOpen ? <FulfillmentExportMenu
+                      model={orderExports}
+                      returnFocusRef={exportButtonRef}
+                      onClose={closeExportMenu}
+                      loadedCount={displayedOrders.length}
+                      showCodes={!isDmxStripeDropId(selectedDropId)}
+                    /> : null}
                   </div>
                 </div>
               ) : null}
             </div>
             {selectedDropIds.length && loading && !hasVisibleOrderCards ? <div className="muted small">Loading orders…</div> : null}
-            {selectedDropIds.length && ordersError ? <div className="error">{ordersError}</div> : null}
+            {selectedDropIds.length && ordersError ? <div className="error" role="alert">{ordersError}</div> : null}
+            {orderExports.error ? <div className="error" role="alert">{orderExports.error}</div> : null}
+            {orderExports.notice ? <div className="muted small" role="status">{orderExports.notice}</div> : null}
             {selectedDropIds.length && hasVisibleOrderCards ? (
               <div className="order-list">
                 {duplicateDrop && duplicateDropContent && duplicateFigures.length ? (
@@ -697,12 +677,12 @@ export default function FulfillmentApp({
                         showContactInfo={!group.collapseSharedContact || index === 0}
                         showFullAddress={!group.collapseSharedContact || index === 0}
                         canAdminEditFulfillmentAddress={canAdminEditFulfillmentAddress}
-                        secretCodeDownloadDisabled={secretCodeDownloadDisabled}
+                        secretCodeDownloadDisabled={orderExports.busy}
                         statusSaving={pendingStatusKeys.has(fulfillmentOrderKey(order))}
                         onEditAddress={handleOpenAddressModal}
                         onEditStatus={handleOpenUpdateModal}
                         onPrintLabel={handleOpenShipstationModal}
-                        onDownloadSecretCode={downloadSecretCodePng}
+                        onDownloadSecretCode={orderExports.downloadSecretCodePng}
                       />
                     ))}
                   </div>
@@ -734,19 +714,50 @@ export default function FulfillmentApp({
         )
       ) : null}
 
-      {secretCodesExporting ? (
-        <BodyPortal>
-          <div className="fulfillment-export-progress" role="status" aria-live="polite" aria-busy="true">
-            <div className="fulfillment-export-progress__panel">
-              <div className="fulfillment-export-progress__title">Exporting Secret Codes ZIP</div>
-              <div className="fulfillment-export-progress__percent">{secretCodesExportPercent}%</div>
-              <div className="muted small">
-                {displayedSecretCodeCount} {displayedSecretCodeCount === 1 ? 'PNG' : 'PNGs'}
+      <Modal
+        open={Boolean(exportProgress)}
+        title={exportingPng ? 'Preparing secret code PNG…'
+          : exportProgress?.stage === 'reading' ? 'Loading all matching orders…' : 'Exporting Secret Codes ZIP'}
+        ariaLabel="Export progress"
+        className="fulfillment-export-progress__panel"
+        overlayClassName="fulfillment-export-progress"
+        showCloseButton={false}
+        closeOnBackdropClick={false}
+        suspended={walletModalVisible}
+        returnFocusRef={exportProgress && !exportingPng ? exportButtonRef : undefined}
+        onClose={orderExports.cancelExport}
+      >
+        {exportProgress && !exportingPng ? (
+          <div role="status">
+            {exportProgress.stage === 'reading' ? (
+              <div className="muted small">{exportProgress.count} found</div>
+            ) : exportProgress.stage === 'part' ? (
+              <div className="small">
+                {exportProgress.first === exportProgress.last
+                  ? `PNG ${exportProgress.last}`
+                  : `PNGs ${exportProgress.first}–${exportProgress.last}`} of {exportProgress.count}
               </div>
-            </div>
+            ) : <>
+              <div className="fulfillment-export-progress__percent">{exportProgress.percent}%</div>
+              <div className="muted small">{exportProgress.count} {exportProgress.count === 1 ? 'PNG' : 'PNGs'}</div>
+            </>}
           </div>
-        </BodyPortal>
-      ) : null}
+        ) : null}
+        {exportProgress?.stage === 'part' ? (
+          <button type="button" key={exportProgress.part} autoFocus onKeyDown={preventRepeatedActivation} onClick={() => {
+            cancelExportRef.current?.focus({ preventScroll: true });
+            exportProgress.save();
+          }}>
+            Download {exportProgress.last === exportProgress.count ? 'final ' : ''}part {exportProgress.part}
+          </button>
+        ) : null}
+        <button ref={cancelExportRef} type="button" className="secondary-light"
+          onKeyDown={preventRepeatedActivation} onClick={event => {
+            if (event.detail <= 1) orderExports.cancelExport();
+          }}>
+          Cancel export
+        </button>
+      </Modal>
 
       <FulfillmentAddressModal
         key={`address:${scopeVersion}`}

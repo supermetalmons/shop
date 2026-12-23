@@ -27,6 +27,7 @@ import { normalizeFulfillmentStatus } from '../lib/fulfillmentStatus';
 import type { FulfillmentOrder } from '../types';
 import { FulfillmentFigureTiles, FulfillmentImage } from './FulfillmentMedia';
 import { FulfillmentOrderTitle } from './FulfillmentOrderTitle';
+import { preventRepeatedActivation } from './exportFiles';
 import { formatOrderDate } from './manualReview';
 import { fulfillmentOrderKey } from './orders';
 import type { FulfillmentSecretCodeDownloadTarget } from './useFulfillmentExports';
@@ -58,6 +59,7 @@ function SecretCodeDownloadButton(props: {
       aria-label={`Download PNG for secret code ${props.secretCode}`}
       title="Download PNG"
       disabled={props.disabled}
+      onKeyDown={preventRepeatedActivation}
       onClick={(evt) => {
         evt.stopPropagation();
         props.onClick?.();

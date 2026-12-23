@@ -499,12 +499,13 @@ export class ShipStationPurchaseUnknownError extends Error {
 export function createFulfillmentApiClient(
   callProfileApi: AuthenticatedApiCall = defaultCallProfileApi,
 ) {
-  function listFulfillmentOrders(args: FulfillmentOrdersRequest) {
+  function listFulfillmentOrders(args: FulfillmentOrdersRequest, signal?: AbortSignal) {
     return getOrders(callProfileApi, {
       limit: args.limit,
       cursor: args.cursor || undefined,
       dropId: args.dropId,
-    }, undefined, { headers: versionedTrackingHeaders });
+      ...(args.includeUndated && { includeUndated: true }),
+    }, undefined, { headers: versionedTrackingHeaders, ...(signal && { signal }) });
   }
 
   function listFulfillmentManualReviewCheckouts(args: FulfillmentManualReviewRequest) {

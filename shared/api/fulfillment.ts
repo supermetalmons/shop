@@ -22,7 +22,7 @@ import { route } from './route.ts';
 import { validatedRoute } from './validatedRoute.ts';
 
 type PageRequest<Cursor> = { dropId: string; limit?: number; cursor?: Cursor | null };
-export type FulfillmentOrdersRequest = PageRequest<FulfillmentOrdersCursor>;
+export type FulfillmentOrdersRequest = PageRequest<FulfillmentOrdersCursor> & { includeUndated?: boolean };
 export type FulfillmentManualReviewRequest = PageRequest<FulfillmentManualReviewCursor>;
 
 type UpdateFulfillmentStatusRequest = {

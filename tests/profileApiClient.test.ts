@@ -654,6 +654,26 @@ test('domain client factories apply successful response contracts', async () => 
   );
 });
 
+test('cancelling an export before dispatch stops the order read without a timeout or retry', async () => {
+  const controller = new AbortController();
+  const waiting = Promise.withResolvers<{ authSubject: string }>();
+  let attempts = 0;
+  let reads = 0;
+  const read = () => requestProfileApi('/fulfillment/orders', { dropId: 'card_nft_2' }, {
+    fetch: async () => { reads++; return Response.json({ orders: [], nextCursor: null }); },
+    getCredential: () => { attempts++; return waiting.promise; },
+    origin: () => '/api',
+    timeoutMs: 1000,
+  }, undefined, { signal: controller.signal });
+  const pending = read();
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  waiting.resolve({ authSubject: 'staff' });
+  await assert.rejects(read(), { name: 'AbortError' });
+  assert.equal(attempts, 1);
+  assert.equal(reads, 0);
+});
+
 test('profile API client sends bearer JSON without caching and refreshes once after 401', async () => {
   const refreshes: boolean[] = [];
   const authorizations: string[] = [];

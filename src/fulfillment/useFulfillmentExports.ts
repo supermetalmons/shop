@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FrontendDeploymentConfig } from '../config/deployment';
 import type { FulfillmentOrder } from '../types';
 import {
@@ -7,11 +7,6 @@ import {
   type FigureMetadataTarget,
 } from '../lib/figureMetadata';
 import {
-  fulfillmentBoxSecretCode,
-  fulfillmentCardClaimSecretCode,
-  isUsedReceiptClaimStatus,
-} from '../lib/fulfillmentCodes';
-import {
   buildFulfillmentAddressExport,
   buildFulfillmentCardClaimSecretCodeExportEntry,
   buildFulfillmentExportFilename,
@@ -19,6 +14,9 @@ import {
   buildFulfillmentSecretCodeExportEntry,
   buildFulfillmentSecretCodeExportEntries,
   countFulfillmentSecretCodeExportEntries,
+  exportableBoxSecretCode,
+  exportableCardClaimSecretCode,
+  type FulfillmentExportFilenameKind,
 } from '../lib/fulfillmentExports';
 import type { FulfillmentOrderVisibilityFilter } from '../lib/fulfillmentOrderVisibility';
 import {
@@ -28,11 +26,14 @@ import {
   downloadJsonFile,
 } from './exportFiles';
 import { collectFulfillmentFigureMetadataTargets, mergeFigureMetadataRecords } from './figureMetadata';
+import { loadAllFulfillmentOrders } from './orderPages';
 import { fulfillmentOrderKey } from './orders';
 import { loadEthereumFulfillmentPreview } from './EthereumFulfillmentCard';
 import { isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
+import { raceWithSignal } from '../../shared/raceWithSignal';
 
 const defaultFulfillmentExportDependencies = {
+  loadAllFulfillmentOrders,
   loadFigureMetadataBatch,
   buildSecretCodePngBlob,
   buildSecretCodesZipBlob,
@@ -47,202 +48,244 @@ export type FulfillmentSecretCodeDownloadTarget =
 type FulfillmentExportsOptions = {
   displayedOrders: FulfillmentOrder[];
   selectedDropId: string;
+  selectedDropIds: readonly string[];
+  scopeVersion: number;
+  isCurrentScope: () => boolean;
   orderVisibilityFilter: FulfillmentOrderVisibilityFilter;
   dropById: ReadonlyMap<string, FrontendDeploymentConfig>;
   figureMetadataByKey: Record<string, FigureMetadataRecord>;
   fulfillmentFigureMetadataTargets: FigureMetadataTarget[];
-  setOrdersError: (error: string | null) => void;
+  statusPending: boolean;
   onMenuClose: () => void;
 };
+
+type ExportProgress =
+  | { stage: 'png' }
+  | { stage: 'reading'; count: number }
+  | { stage: 'zip'; count: number; percent: number }
+  | { stage: 'part'; count: number; part: number; first: number; last: number; save: () => void };
+
+function ethereumPreviewScope(order: FulfillmentOrder) {
+  const transaction = order.ethereumTransaction;
+  return transaction ? `${transaction.chainId}:${transaction.hash}` : fulfillmentOrderKey(order);
+}
 
 export function useFulfillmentExports({
   displayedOrders,
   selectedDropId,
+  selectedDropIds,
+  scopeVersion,
+  isCurrentScope,
   orderVisibilityFilter,
   dropById,
   figureMetadataByKey,
   fulfillmentFigureMetadataTargets,
-  setOrdersError,
+  statusPending,
   onMenuClose,
 }: FulfillmentExportsOptions, dependencies = defaultFulfillmentExportDependencies) {
-  const [secretCodesExporting, setSecretCodesExporting] = useState(false);
-  const [secretCodesExportProgress, setSecretCodesExportProgress] = useState(0);
-  const [secretCodePngExportingKey, setSecretCodePngExportingKey] = useState<string | null>(null);
+  const active = useRef<AbortController | null>(null);
+  const [progress, setProgress] = useState<ExportProgress | null>(null);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState<string | null>(null);
   const displayedSecretCodeCount = useMemo(
-    () => countFulfillmentSecretCodeExportEntries(displayedOrders),
-    [displayedOrders],
+    () => countFulfillmentSecretCodeExportEntries(displayedOrders), [displayedOrders],
   );
 
-  const downloadDisplayedOrders = useCallback(() => {
-    const filename = buildFulfillmentExportFilename({
-      kind: 'orders',
-      selectedDropId,
-      orderVisibilityFilter,
-    });
-    const payload = buildFulfillmentOrdersExport(displayedOrders, { dropById, figureMetadataByKey });
-    dependencies.downloadJsonFile(filename, payload);
-    onMenuClose();
-  }, [dependencies, displayedOrders, dropById, figureMetadataByKey, onMenuClose, orderVisibilityFilter, selectedDropId]);
+  function cancelExport() {
+    active.current?.abort();
+    active.current = null;
+    setProgress(null);
+  }
 
-  const downloadDisplayedAddresses = useCallback(() => {
-    const filename = buildFulfillmentExportFilename({
-      kind: 'addresses-sensitive',
-      selectedDropId,
-      orderVisibilityFilter,
-    });
-    const payload = buildFulfillmentAddressExport(displayedOrders);
-    dependencies.downloadJsonFile(filename, payload);
-    onMenuClose();
-  }, [dependencies, displayedOrders, onMenuClose, orderVisibilityFilter, selectedDropId]);
+  useLayoutEffect(() => {
+    setProgress(null);
+    setNotice('');
+    setError(null);
+    return () => {
+      active.current?.abort();
+      active.current = null;
+    };
+  }, [scopeVersion, selectedDropId, orderVisibilityFilter]);
 
-  const loadFulfillmentExportFigureMetadata = useCallback(async (targets = fulfillmentFigureMetadataTargets) => {
-    let exportFigureMetadataByKey = figureMetadataByKey;
-    if (targets.length) {
-      const records = await dependencies.loadFigureMetadataBatch(targets);
-      if (records.length) {
-        exportFigureMetadataByKey = mergeFigureMetadataRecords(exportFigureMetadataByKey, records);
+  async function runExport(initial: ExportProgress, run: (signal: AbortSignal) => Promise<void>) {
+    if (statusPending || active.current || !isCurrentScope()) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setProgress(initial);
+    setNotice('');
+    setError(null);
+    try {
+      await run(controller.signal);
+    } catch (cause) {
+      if (!controller.signal.aborted && isCurrentScope()) {
+        setError(cause instanceof Error ? cause.message : 'Export failed. Please try again.');
+      }
+      controller.abort();
+    } finally {
+      if (active.current === controller) {
+        active.current = null;
+        setProgress(null);
       }
     }
-    return exportFigureMetadataByKey;
-  }, [dependencies, figureMetadataByKey, fulfillmentFigureMetadataTargets]);
+  }
 
-  const downloadSecretCodePng = useCallback(
-    async (order: FulfillmentOrder, target: FulfillmentSecretCodeDownloadTarget) => {
-      if (isDmxStripeDropId(order.dropId)) return;
-      if (secretCodesExporting || secretCodePngExportingKey) return;
+  async function codeOptions(targets: FigureMetadataTarget[], signal: AbortSignal) {
+    const records = targets.length ? await dependencies.loadFigureMetadataBatch(targets, signal) : [];
+    return {
+      dropById,
+      figureMetadataByKey: mergeFigureMetadataRecords(figureMetadataByKey, records),
+      ethereumClaimOrigin: window.location.origin,
+    };
+  }
 
-      let figureIds: number[];
-      if (target.kind === 'box') {
-        const box = order.boxes[target.index];
-        if (!box || !fulfillmentBoxSecretCode(box)) return;
-        figureIds = box.dudeIds;
-      } else {
-        const claim = order.cardClaims[target.index];
-        const secretCode = claim ? fulfillmentCardClaimSecretCode(claim) : '';
-        if (!claim || !secretCode || isUsedReceiptClaimStatus(claim.receiptClaimStatus)) return;
-        figureIds = [claim.figureId];
+  async function downloadSecretCodePng(order: FulfillmentOrder, target: FulfillmentSecretCodeDownloadTarget) {
+    if (isDmxStripeDropId(order.dropId)) return;
+    let figureIds: number[];
+    if (target.kind === 'box') {
+      const box = order.boxes[target.index];
+      if (!box || !exportableBoxSecretCode(box)) return;
+      figureIds = box.dudeIds;
+    } else {
+      const claim = order.cardClaims[target.index];
+      if (!claim || !exportableCardClaimSecretCode(claim)) return;
+      figureIds = [claim.figureId];
+    }
+
+    await runExport({ stage: 'png' }, async (signal) => {
+      const drop = dropById.get(order.dropId);
+      const options = await codeOptions(drop
+        ? collectFulfillmentFigureMetadataTargets({ entries: [{ drop, figureIds }], figureMetadataByKey })
+        : [], signal);
+      if (signal.aborted || !isCurrentScope()) return;
+      const entry = target.kind === 'box'
+        ? buildFulfillmentSecretCodeExportEntry({ order, boxIndex: target.index, options })
+        : buildFulfillmentCardClaimSecretCodeExportEntry({ order, cardClaimIndex: target.index, options });
+      if (!entry) throw new Error('Secret code unavailable');
+      if (order.dropId === '111k_devnet' && entry.boxId) {
+        const src = await loadEthereumFulfillmentPreview('crate_receipt', entry.boxId, ethereumPreviewScope(order), signal);
+        if (signal.aborted || !isCurrentScope()) return;
+        entry.previewImages = [{ src }];
       }
+      const png = await dependencies.buildSecretCodePngBlob(entry, signal);
+      if (!signal.aborted && isCurrentScope()) dependencies.downloadBlobFile(entry.filename, png);
+    });
+  }
 
-      const exportKey = `${fulfillmentOrderKey(order)}:${
-        target.kind === 'box' ? target.index : `card:${target.index}`
-      }`;
-      setSecretCodePngExportingKey(exportKey);
-      setOrdersError(null);
-      try {
-        const orderDrop = dropById.get(order.dropId);
-        const exportFigureMetadataByKey = await loadFulfillmentExportFigureMetadata(
-          orderDrop
-            ? collectFulfillmentFigureMetadataTargets({
-                entries: [{ drop: orderDrop, figureIds }],
-                figureMetadataByKey,
-              })
-            : [],
-        );
-        const options = { dropById, figureMetadataByKey: exportFigureMetadataByKey, ethereumClaimOrigin: window.location.origin };
-        const entry =
-          target.kind === 'box'
-            ? buildFulfillmentSecretCodeExportEntry({ order, boxIndex: target.index, options })
-            : buildFulfillmentCardClaimSecretCodeExportEntry({
-                order,
-                cardClaimIndex: target.index,
-                options,
-              });
-        if (!entry) throw new Error('Secret code unavailable');
-        if (order.dropId === '111k_devnet' && entry.boxId) {
-          entry.previewImages = [{ src: await loadEthereumFulfillmentPreview('crate_receipt', entry.boxId,
-            order.ethereumTransaction ? `${order.ethereumTransaction.chainId}:${order.ethereumTransaction.hash}` : fulfillmentOrderKey(order)) }];
-        }
+  function codeTargets(orders: FulfillmentOrder[]) {
+    const entries = orders.flatMap(order => {
+      const drop = dropById.get(order.dropId);
+      if (!drop) return [];
+      const figureIds = [
+        ...order.boxes.flatMap(box => exportableBoxSecretCode(box) ? box.dudeIds : []),
+        ...order.cardClaims.filter(exportableCardClaimSecretCode).map(claim => claim.figureId),
+      ];
+      return [{ drop, figureIds }];
+    });
+    return collectFulfillmentFigureMetadataTargets({ entries, figureMetadataByKey });
+  }
 
-        const pngBlob = await dependencies.buildSecretCodePngBlob(entry);
-        dependencies.downloadBlobFile(entry.filename, pngBlob);
-      } catch (err) {
-        const fallbackMessage =
-          target.kind === 'card-claim'
-            ? 'Failed to export fulfillment card secret code PNG'
-            : 'Failed to export fulfillment secret code PNG';
-        console.error(
-          target.kind === 'card-claim'
-            ? '[mons] failed to export fulfillment card secret code PNG'
-            : '[mons] failed to export fulfillment secret code PNG',
-          err,
-        );
-        setOrdersError(err instanceof Error ? err.message : fallbackMessage);
-      } finally {
-        setSecretCodePngExportingKey((current) => (current === exportKey ? null : current));
-      }
-    },
-    [dependencies, dropById, figureMetadataByKey, loadFulfillmentExportFigureMetadata, secretCodePngExportingKey, secretCodesExporting, setOrdersError],
-  );
-
-  const downloadDisplayedSecretCodes = useCallback(async () => {
-    onMenuClose();
-    if (secretCodesExporting || secretCodePngExportingKey || !displayedSecretCodeCount) return;
-
-    setSecretCodesExporting(true);
-    setSecretCodesExportProgress(0);
-    setOrdersError(null);
-    try {
-      const filename = buildFulfillmentExportFilename({
-        kind: 'secret-codes',
-        selectedDropId,
-        orderVisibilityFilter,
-      });
-      const exportFigureMetadataByKey = await loadFulfillmentExportFigureMetadata();
-      const exportEntries = buildFulfillmentSecretCodeExportEntries(displayedOrders, {
-        dropById,
-        figureMetadataByKey: exportFigureMetadataByKey,
-        ethereumClaimOrigin: window.location.origin,
-      });
-      const ethereumEntries = exportEntries.filter((entry) => entry.orderId.startsWith('111k_devnet:') && entry.boxId);
-      const ethereumScopes = new Map(displayedOrders.map(order => [fulfillmentOrderKey(order), order.ethereumTransaction
-        ? `${order.ethereumTransaction.chainId}:${order.ethereumTransaction.hash}` : fulfillmentOrderKey(order)]));
-      const preparationPercent = ethereumEntries.length ? 20 : 0;
-      let previewsLoaded = 0;
+  async function downloadZip(orders: FulfillmentOrder[], targets: FigureMetadataTarget[], count: number, filename: string, signal: AbortSignal) {
+    let percent = -1;
+    const report = (value: number) => {
+      const rounded = Math.max(0, Math.min(100, Math.round(value)));
+      if (rounded === percent || signal.aborted || !isCurrentScope()) return;
+      percent = rounded;
+      setProgress({ stage: 'zip', count, percent });
+    };
+    report(0);
+    const options = await codeOptions(targets, signal);
+    signal.throwIfAborted();
+    const entries = buildFulfillmentSecretCodeExportEntries(orders, options);
+    const ethereumEntries = entries.filter(entry => entry.orderId.startsWith('111k_devnet:') && entry.boxId);
+    const preparationPercent = ethereumEntries.length ? 20 : 0;
+    if (ethereumEntries.length) {
+      const scopes = new Map(orders.map(order => [fulfillmentOrderKey(order), ethereumPreviewScope(order)]));
+      let loaded = 0;
       for (let index = 0; index < ethereumEntries.length; index += 4) {
-        const results = await Promise.allSettled(ethereumEntries.slice(index, index + 4).map(async (entry) => {
-          entry.previewImages = [{ src: await loadEthereumFulfillmentPreview('crate_receipt', entry.boxId!, ethereumScopes.get(entry.orderId)) }];
-          setSecretCodesExportProgress(++previewsLoaded / ethereumEntries.length * preparationPercent);
+        const results = await Promise.allSettled(ethereumEntries.slice(index, index + 4).map(async entry => {
+          const src = await loadEthereumFulfillmentPreview('crate_receipt', entry.boxId!, scopes.get(entry.orderId), signal);
+          entry.previewImages = [{ src }];
+          report(++loaded / ethereumEntries.length * preparationPercent);
         }));
-        const failure = results.find((result) => result.status === 'rejected');
+        signal.throwIfAborted();
+        const failure = results.find(result => result.status === 'rejected');
         if (failure) throw failure.reason;
       }
-      const zipBlob = await dependencies.buildSecretCodesZipBlob(exportEntries, (percent) => {
-        setSecretCodesExportProgress(preparationPercent + percent / 100 * (100 - preparationPercent));
-      });
-      setSecretCodesExportProgress(100);
-      dependencies.downloadBlobFile(filename, zipBlob);
-    } catch (err) {
-      console.error('[mons] failed to export fulfillment secret code PNGs', err);
-      setOrdersError(err instanceof Error ? err.message : 'Failed to export fulfillment secret code PNGs');
-    } finally {
-      setSecretCodesExporting(false);
-      setSecretCodesExportProgress(0);
     }
-  }, [
-    dependencies,
-    displayedSecretCodeCount,
-    displayedOrders,
-    dropById,
-    loadFulfillmentExportFigureMetadata,
-    onMenuClose,
-    orderVisibilityFilter,
-    secretCodePngExportingKey,
-    secretCodesExporting,
-    selectedDropId,
-    setOrdersError,
-  ]);
+    let part = 0;
+    let saved = 0;
+    const onPart = async (blob: Blob, last: number) => {
+      signal.throwIfAborted();
+      part++;
+      const ready = new Promise<void>(resolve => {
+        setProgress({ stage: 'part', count, part, first: saved + 1, last, save: () => resolve() });
+      });
+      await raceWithSignal(ready, signal);
+      signal.throwIfAborted();
+      if (!isCurrentScope()) return;
+      dependencies.downloadBlobFile(filename.replace(/\.zip$/, `-part-${String(part).padStart(3, '0')}.zip`), blob);
+      saved = last;
+      if (saved < count) {
+        setNotice(`Exported ${saved} of ${count} PNGs.`);
+        setProgress({ stage: 'zip', count, percent });
+      }
+    };
+    const zip = await dependencies.buildSecretCodesZipBlob(entries, value => {
+      report(preparationPercent + value / 100 * (100 - preparationPercent));
+    }, signal, { onPart });
+    if (signal.aborted || !isCurrentScope()) return;
+    if (part) await onPart(zip, count);
+    else dependencies.downloadBlobFile(filename, zip);
+  }
 
-  const secretCodesExportPercent = Math.max(0, Math.min(100, Math.round(secretCodesExportProgress)));
-  const secretCodeDownloadDisabled = secretCodesExporting || Boolean(secretCodePngExportingKey);
+  async function download(kind: FulfillmentExportFilenameKind, scope: 'all' | 'loaded') {
+    onMenuClose();
+    if (scope === 'loaded' && (!displayedOrders.length || (kind === 'secret-codes' && !displayedSecretCodeCount))) return;
+    await runExport({ stage: 'reading', count: 0 }, async (signal) => {
+      const current = () => !signal.aborted && isCurrentScope();
+      const orders = scope === 'loaded' ? displayedOrders : await dependencies.loadAllFulfillmentOrders({
+        dropIds: selectedDropIds,
+        orderVisibilityFilter,
+        isCurrentScope: current,
+        signal,
+        onProgress: count => { if (current()) setProgress({ stage: 'reading', count }); },
+      });
+      if (!current()) return;
+      if (!orders.length) {
+        setNotice('No orders match this filter.');
+        return;
+      }
+      const filename = buildFulfillmentExportFilename({ kind, selectedDropId, orderVisibilityFilter, scope });
+      const selection = scope === 'loaded' ? 'loaded' : 'matching';
+      const summary = `${orders.length} ${selection} ${orders.length === 1 ? 'order' : 'orders'}`;
+      if (kind === 'secret-codes') {
+        const count = countFulfillmentSecretCodeExportEntries(orders);
+        if (!count) {
+          setNotice(`No available secret codes in ${summary}.`);
+          return;
+        }
+        const targets = scope === 'loaded' ? fulfillmentFigureMetadataTargets : codeTargets(orders);
+        await downloadZip(orders, targets, count, filename, signal);
+        if (!current()) return;
+        setNotice(`Exported ${count} ${count === 1 ? 'PNG' : 'PNGs'} from ${summary}.`);
+      } else {
+        const payload = kind === 'orders'
+          ? buildFulfillmentOrdersExport(orders, { dropById, figureMetadataByKey })
+          : buildFulfillmentAddressExport(orders);
+        dependencies.downloadJsonFile(filename, payload);
+        setNotice(`Exported ${summary}.`);
+      }
+    });
+  }
 
   return {
     displayedSecretCodeCount,
-    secretCodesExporting,
-    secretCodesExportPercent,
-    secretCodeDownloadDisabled,
-    downloadDisplayedOrders,
-    downloadDisplayedAddresses,
-    downloadDisplayedSecretCodes,
+    busy: statusPending || progress !== null,
+    progress,
+    error,
+    notice,
+    cancelExport,
+    download,
     downloadSecretCodePng,
   };
 }

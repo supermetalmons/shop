@@ -13,6 +13,8 @@ const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.me
   devDependencies: Record<string, string>;
 };
 const apiWorker = await readApiWorkerConfig();
+const saleDeployment = 'releases/dmx-sale-mainnet-v2/deployment.json';
+const unrelatedCatalog = 'releases/111k-catalog-v999/source.json';
 
 function commandStages(name: string): string[] {
   return packageJson.scripts[name].split(/\s*&&\s*/);
@@ -188,6 +190,11 @@ if (basename(process.argv[1]) === 'fixture.mjs') {
     assert.equal(existsSync(join(source, 'cloud/workers/frontend/.env.bundle-scan')), false);
     assert.equal(existsSync(join(source, '.operations')), false);
     assert.equal(readFileSync(join(source, 'shared/source.ts'), 'utf8'), 'uncommitted');
+    if (process.argv[2] === 'test:unit') {
+      assert.equal(readFileSync(join(source, '${saleDeployment}'), 'utf8'), 'deployment fixture');
+      assert.equal(existsSync(join(root, '${unrelatedCatalog}')), true);
+      assert.equal(existsSync(join(source, '${unrelatedCatalog}')), false);
+    }
   }
   if (['check:pack-status-d1','check:ops-d1','check:commerce-ready','check:commerce-d1'].includes(process.argv[2])) {
     const {accountId, databases} = inventory();
@@ -237,8 +244,10 @@ if (basename(process.argv[1]) === 'fixture.mjs') {
   write('public/frozen.ignored', 'original');
   write('scripts/ops/checkPackStatusD1.ts', 'export {};');
   write('shared/source.ts', 'initial');
+  write(saleDeployment, 'deployment fixture');
+  write(unrelatedCatalog, 'historical evidence');
   execFileSync('git', ['init', '-q'], { cwd: root });
-  execFileSync('git', ['add', 'shared/source.ts'], { cwd: root });
+  execFileSync('git', ['add', 'shared/source.ts', saleDeployment, unrelatedCatalog], { cwd: root });
   write('shared/source.ts', 'uncommitted');
   return (name: string, args: string[] = [], environment: NodeJS.ProcessEnv = {}) => {
     write('events', '');
@@ -319,6 +328,19 @@ test('paired builds use frozen public assets and ignore Finder metadata changes'
   });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.events.at(-1), 'cf dry-run frontend');
+});
+
+test('paired builds exclude unrelated release history and reject changes to the selected inputs or build copy', t => {
+  const run = releaseFixture(t);
+  const edit = { EDIT_SOURCE_AT: 'scan frontend', EDIT_SOURCE: unrelatedCatalog };
+  const history = run('dry-run:both', [], edit);
+  assert.equal(history.status, 0, history.stderr);
+  for (const change of [{ EDIT_COPY: 'yes' }, { EDIT_SOURCE: saleDeployment }]) {
+    const result = run('deploy:both', [], { ...edit, ...change });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Source changed during paired Worker validation/);
+    assert.ok(!result.events.some(event => event.startsWith('db:migrate:') || event.startsWith('cf publish')));
+  }
 });
 
 test('paired validation still blocks interrupted 111k imports in the checkout', t => {

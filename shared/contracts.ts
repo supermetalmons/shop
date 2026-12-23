@@ -402,7 +402,7 @@ export type FulfillmentOrdersCursor = {
   processedAt: {
     seconds: number;
     nanos: number;
-  };
+  } | null;
   id: string;
 };
 

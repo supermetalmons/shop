@@ -43,3 +43,20 @@ test('orders advance by descending seconds, nanoseconds and document ID, includi
     assert.deepEqual((await page(valid, cursor)).nextCursor, valid);
   }
 });
+
+test('complete order reads require explicit completion and advance through undated orders by ID', async () => {
+  const undated = { id: '8', processedAt: null };
+  const read = (nextCursor: unknown, previous?: FulfillmentOrdersCursor) =>
+    createFulfillmentApiClient(async (_route, body) => {
+      assert.deepEqual(body, { dropId, limit: 20, cursor: previous, includeUndated: true });
+      return { orders: [], nextCursor };
+    }).listFulfillmentOrders({ dropId, cursor: previous, includeUndated: true, limit: 20 });
+
+  assert.deepEqual((await read(undated)).nextCursor, undated);
+  assert.deepEqual((await read(undated, cursor)).nextCursor, undated);
+  assert.deepEqual((await read({ ...undated, id: '10' }, undated)).nextCursor, { ...undated, id: '10' });
+  assert.equal((await read(null, undated)).nextCursor, null);
+  for (const invalid of [undefined, cursor, undated, { ...undated, id: '9' }]) {
+    await assert.rejects(read(invalid, undated), /Invalid fulfillment orders response/);
+  }
+});

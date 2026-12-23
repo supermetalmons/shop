@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
+import { commerceKeys } from '../../cloud/workers/api/src/commerceRepository.ts';
 import { handleProfileWriteRequest } from '../../cloud/workers/api/src/profileWrites.ts';
 import { handleStaffReadRequest } from '../../cloud/workers/api/src/staffReads.ts';
 import {
@@ -10,6 +11,7 @@ import { fulfillmentRoutes } from '../../shared/api/fulfillment.ts';
 import type { FulfillmentTrackingResponse } from '../../shared/contracts.ts';
 import { canAddShipStationShipment } from '../../shared/fulfillmentTracking.ts';
 import { createFulfillmentApiClient } from '../../src/api/fulfillment.ts';
+import { loadAllFulfillmentOrders } from '../../src/fulfillment/orderPages.ts';
 import { statusTracking } from '../../src/fulfillment/orderTracking.ts';
 import { canEditFulfillmentOrderAddress } from '../../src/lib/fulfillmentOrderVisibility.ts';
 import { workerApiCall } from '../helpers/workerApiCall.ts';
@@ -61,6 +63,24 @@ test('fulfillment clients read and update the same order through the Worker', as
   assert.equal(orders[0].fulfillmentTrackingVersion, updated.fulfillmentTrackingVersion);
   assert.equal(orders[0].address.full, full);
   assert.deepEqual(await client.listFulfillmentManualReviewCheckouts({ dropId }), { checkouts: [], nextCursor: null });
+});
+
+test('complete fulfillment reads reach matches beyond a full page of filtered undated orders', async t => {
+  const client = fulfillmentClient(t, async () => assert.fail('Unexpected provider call'));
+  await client.fixture.repository.run(NOW_MS, async unit => {
+    for (const id of [8, 9]) {
+      await unit.create(commerceKeys.deliveryOrder(dropId, String(id)), {
+        ...client.fixture.read(), deliveryId: id, fulfillmentStatus: 'Shipped',
+      });
+    }
+  });
+  const progress: number[] = [];
+  const orders = await loadAllFulfillmentOrders({
+    dropIds: [dropId], orderVisibilityFilter: 'not_shipped', isCurrentScope: () => true,
+    onProgress: count => progress.push(count),
+  }, request => client.listFulfillmentOrders({ ...request, limit: 2 }));
+  assert.deepEqual(progress, [0, 1]);
+  assert.deepEqual(orders.map(order => order.deliveryId), [deliveryId]);
 });
 
 test('an expired purchase requires staff confirmation against the latest order before exposing the paid label', async t => {

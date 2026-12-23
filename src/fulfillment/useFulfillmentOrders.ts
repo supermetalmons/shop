@@ -1,13 +1,12 @@
 import { useCallback, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
 import { listFulfillmentManualReviewCheckouts, listFulfillmentOrders } from '../api/fulfillment';
-import type { FulfillmentOrder, FulfillmentOrdersCursor } from '../types';
+import type { FulfillmentOrder } from '../types';
 import { useFulfillmentManualReview } from './useFulfillmentManualReview';
-import { dedupeOrdersByKey, fulfillmentOrderKey, sortFulfillmentOrders } from './orders';
+import { fetchFulfillmentOrderPage, type CursorsByDropId } from './orderPages';
+import { fulfillmentOrderKey } from './orders';
 
-const FULFILLMENT_ORDER_REQUEST_LIMIT = 1000;
 const defaultFulfillmentApi = { listFulfillmentOrders, listFulfillmentManualReviewCheckouts };
 
-type CursorsByDropId = Record<string, FulfillmentOrdersCursor | null>;
 type OrderUpdater = (order: FulfillmentOrder) => FulfillmentOrder;
 
 type FulfillmentOrdersState = {
@@ -56,7 +55,8 @@ function fulfillmentOrdersReducer(state: FulfillmentOrdersState, action: Fulfill
         ordersLoadError: null,
       };
     case 'loaded': {
-      const orders = sortFulfillmentOrders(dedupeOrdersByKey(action.orders, new Set(state.orders.map(fulfillmentOrderKey))));
+      const seen = new Set(state.orders.map(fulfillmentOrderKey));
+      const orders = action.orders.filter(order => !seen.has(fulfillmentOrderKey(order)));
       return {
         ...state,
         orders: state.orders.concat(orders),
@@ -113,18 +113,10 @@ export function useFulfillmentOrders(
 
   const loadPage = useCallback(async (generation: number, cursors: CursorsByDropId | null) => {
     paginationPendingRef.current = true;
-    const dropIds = selectedDropIds.filter((dropId) => !cursors || cursors[dropId]);
     try {
-      const responses = await Promise.all(dropIds.map(async (dropId) => {
-        const { orders, nextCursor } = await api.listFulfillmentOrders({
-          limit: FULFILLMENT_ORDER_REQUEST_LIMIT, cursor: cursors?.[dropId] ?? null, dropId,
-        });
-        return { dropId, orders, nextCursor };
-      }));
+      const page = await fetchFulfillmentOrderPage(selectedDropIds, cursors, api.listFulfillmentOrders);
       if (generationRef.current !== generation) return;
-      const cursorsByDropId = { ...cursors };
-      for (const response of responses) cursorsByDropId[response.dropId] = response.nextCursor ?? null;
-      dispatch({ type: 'loaded', orders: responses.flatMap((response) => response.orders), cursorsByDropId });
+      dispatch({ type: 'loaded', ...page });
     } catch (error) {
       if (generationRef.current !== generation) return;
       console.error(error);

@@ -7,6 +7,7 @@ setupFrontendDom();
 
 const { act, cleanup, renderHook } = await import('@testing-library/react');
 const { useFulfillmentOrders } = await import('../src/fulfillment/useFulfillmentOrders.ts');
+const { loadAllFulfillmentOrders } = await import('../src/fulfillment/orderPages.ts');
 
 type Options = Parameters<typeof useFulfillmentOrders>[0];
 type Api = NonNullable<Parameters<typeof useFulfillmentOrders>[1]>;
@@ -175,6 +176,67 @@ function mount(initialProps: Options, api: Api, strict = false) {
     reactStrictMode: strict,
   });
 }
+
+test('complete exports traverse all drops independently of scrolling, filtering after deduplication', async () => {
+  const calls: [string, string | null][] = [];
+  const progress: number[] = [];
+  const rows = await loadAllFulfillmentOrders({
+    dropIds: ['drop-b', 'drop-a'], orderVisibilityFilter: 'not_shipped', isCurrentScope: () => true,
+    onProgress: count => progress.push(count),
+  }, async ({ dropId, cursor: after, includeUndated, limit }) => {
+    calls.push([dropId, after?.id ?? null]);
+    assert.equal(includeUndated, true);
+    assert.equal(limit, 1000);
+    if (dropId === 'drop-b') return { orders: [order(dropId, 1)], nextCursor: null };
+    if (!after) return {
+      orders: [
+        order(dropId, 1), order(dropId, 1, 999),
+        { ...order(dropId, 2), fulfillmentStatus: 'Shipped' },
+        { ...order(dropId, 3), source: 'admin_irl_redeem' },
+      ],
+      nextCursor: cursor('a'),
+    };
+    if (after.id === 'a') return { orders: [], nextCursor: { id: '9', processedAt: null } };
+    return { orders: [order(dropId, 2), order(dropId, 4, 100)], nextCursor: null };
+  });
+  assert.deepEqual(calls, [['drop-b', null], ['drop-a', null], ['drop-a', 'a'], ['drop-a', '9']]);
+  assert.deepEqual(keys(rows), ['drop-a:1', 'drop-b:1', 'drop-a:4']);
+  assert.equal(rows[0].createdAt, 1);
+  assert.deepEqual(progress, [2, 2, 3]);
+});
+
+test('complete exports reject failed, incomplete or repeating pages without returning partial orders', async () => {
+  const options = { dropIds: ['drop-a'], orderVisibilityFilter: 'all' as const, isCurrentScope: () => true };
+  for (const failure of ['request', 'missing', 'repeated']) {
+    let calls = 0;
+    const result = loadAllFulfillmentOrders(options, async ({ dropId }) => {
+      if (++calls === 1) return { orders: [order(dropId, 1)], nextCursor: cursor('a') };
+      if (failure === 'request') throw new Error('Page unavailable');
+      if (failure === 'missing') return { orders: [] };
+      if (calls === 2) return { orders: [], nextCursor: cursor('a') };
+      return { orders: [], nextCursor: null };
+    });
+    await assert.rejects(result, /Page unavailable|last page|cursor/);
+    assert.equal(calls, 2);
+  }
+});
+
+test('complete exports stop before accepting pages from a previous fulfillment scope', async () => {
+  const { api, orderCalls } = createApi();
+  const original = options();
+  const { result, rerender } = mount(original, api);
+  const staleOptions = {
+    dropIds: original.dropIds, orderVisibilityFilter: 'all' as const, isCurrentScope: result.current.isCurrentScope,
+    onProgress: () => assert.fail('stale export updated progress'),
+  };
+  const pending = loadAllFulfillmentOrders(staleOptions, api.listFulfillmentOrders);
+  assert.equal(orderCalls.length, 2);
+  rerender({ ...original, enabled: false });
+  orderCalls[1].pending.resolve({ orders: [order('drop-a', 1)], nextCursor: cursor('a') });
+  await assert.rejects(pending, { name: 'AbortError' });
+  await assert.rejects(loadAllFulfillmentOrders(staleOptions, api.listFulfillmentOrders), { name: 'AbortError' });
+  assert.equal(orderCalls.length, 2);
+});
 
 test('initial load sorts and deduplicates every drop while manual-review failure stays optional', async (t) => {
   const { api, orderCalls, reviewCalls } = createApi(true);
