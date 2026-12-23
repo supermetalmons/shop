@@ -12,13 +12,16 @@ import {
   ADMIN_IRL_REDEEM_DELIVERY_ORDER_SOURCE,
   ADMIN_RECEIPT_ISSUANCE_DELIVERY_ORDER_SOURCE,
   DMX_REDEMPTION_DELIVERY_ORDER_SOURCE,
+  isReceiptClaimDeliveryOrderSource,
   STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE,
 } from './fulfillmentSources.ts';
 import { fulfillmentTrackingForShipment, isShipStationPurchaseUnresolved, normalizeOptionalFulfillmentTrackingCode } from './fulfillmentTracking.ts';
 import { storedFulfillmentShipStationLabel } from './shipstationLabels.ts';
 import { parseShipStationPackage } from './shipstationPackage.ts';
 import { normalizeStripeCheckoutIdentity } from './checkoutIdentity.ts';
-import { orderStripeReceiptClaimsByBoxId, stripeReceiptClaimCodeMaybe } from './stripeReceiptClaims.ts';
+import { createStripeReceiptOrderResolver, isStripeReceiptClaimCode } from './stripeReceiptClaims.ts';
+import { IRL_CLAIM_CODE_DIGITS, normalizeIrlClaimCode } from './claimCodes.ts';
+import { normalizeDropId } from './deploymentCore.ts';
 import { formatAddressLocality } from './addressFormatting.ts';
 import { isDmxStripeDropId, DMX_STRIPE_FULFILLMENT_MODE } from './ethereum/dmxStripe.ts';
 import { parseDmxFulfillmentProof } from './ethereum/dmxFulfillment.ts';
@@ -37,16 +40,6 @@ function optionalString(value: unknown): string | undefined {
 
 function optionalMillis(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
-type ReceiptClaimSummary = { code?: string; status?: string };
-
-function receiptClaimSummary(value: unknown): ReceiptClaimSummary {
-  const raw = record(value);
-  if (!raw) return {};
-  const code = stripeReceiptClaimCodeMaybe(raw);
-  const status = optionalString(raw.status);
-  return { ...(code ? { code } : {}), ...(status ? { status } : {}) };
 }
 
 export function fulfillmentOrderFromRecord(
@@ -153,23 +146,42 @@ export function fulfillmentOrderFromRecord(
       });
     }
   }
-  const directClaim = isAdminIrlRedeem && record(order.adminIrlRedeem)?.targetKind === 'card_receipt'
-    ? record(order.stripeReceiptClaim) : null;
+
+  const keyedClaims = record(order.stripeReceiptClaimsByBoxId);
+  const listedClaims = order.stripeReceiptClaims;
+  const hasMirrors = order.stripeReceiptClaim !== undefined ||
+    (order.stripeReceiptClaimsByBoxId !== undefined && (!keyedClaims || Object.keys(keyedClaims).length > 0)) ||
+    (listedClaims !== undefined && (!Array.isArray(listedClaims) || listedClaims.length > 0));
+  const receiptOrder = isReceiptClaimDeliveryOrderSource(order.source);
+  const isDirectCardOrder = isAdminIrlRedeem && record(order.adminIrlRedeem)?.targetKind === 'card_receipt';
+  const directClaim = isDirectCardOrder ? record(order.stripeReceiptClaim) : null;
   const figureId = directClaim?.receiptKind === 'figure' ? parsePositiveDecimalInteger(directClaim.figureId) : null;
   const receiptAssetId = optionalString(directClaim?.receiptAssetId);
   const directCard = figureId && receiptAssetId &&
     (directClaim?.boxId === undefined || parsePositiveDecimalInteger(directClaim.boxId) === figureId)
     ? { figureId, receiptAssetId } : undefined;
-  const receipts = orderStripeReceiptClaimsByBoxId(order, { includeSingularFallback: true, directCard });
+  const resolve = receiptOrder && deliveryId <= 0xffff_ffff && documentId === String(deliveryId) &&
+    (order.deliveryId === undefined || parsePositiveDecimalInteger(order.deliveryId) === deliveryId) &&
+    (order.dropId == null || (typeof order.dropId === 'string' && normalizeDropId(order.dropId) === options.dropId))
+    ? createStripeReceiptOrderResolver(order, directCard) : undefined;
+  const receipt = (id: number, legacy?: string) => {
+    if (!receiptOrder) return !hasMirrors && legacy ? { claimCode: legacy } : undefined;
+    const selection = resolve?.(id);
+    if (!selection || typeof selection === 'string') return;
+    if (!hasMirrors && legacy && normalizeIrlClaimCode(legacy).length === IRL_CLAIM_CODE_DIGITS) {
+      return { claimCode: legacy };
+    }
+    if (!isStripeReceiptClaimCode(selection.code)) return;
+    return { receiptClaimCode: selection.code, ...(selection.status ? { receiptClaimStatus: selection.status } : {}) };
+  };
   const boxes: FulfillmentOrderBox[] = boxItems.map((item) => {
     const claim = claimsByBox.get(item.boxId);
-    const receipt = receiptClaimSummary(receipts.get(item.boxId));
+    const summary = isDirectCardOrder ? undefined : receipt(item.boxId, claim?.code);
     return {
       boxId: item.boxId,
       assetId: item.assetId || claim?.boxAssetId,
-      claimCode: claim?.code,
-      ...(receipt?.code ? { receiptClaimCode: receipt.code } : {}),
-      ...(receipt?.status || claim?.status ? { receiptClaimStatus: receipt?.status || claim?.status } : {}),
+      ...(claim?.status ? { receiptClaimStatus: claim.status } : {}),
+      ...summary,
       dudeIds: claim?.dudeIds || [],
     };
   }).sort((left, right) => left.boxId - right.boxId);
@@ -177,12 +189,11 @@ export function fulfillmentOrderFromRecord(
   const cardClaims: FulfillmentOrderCardClaim[] = [];
   if (directCard && looseItems.some(item => item.figureId === directCard.figureId &&
     (!item.assetId || item.assetId === directCard.receiptAssetId))) {
-    const summary = receiptClaimSummary(receipts.get(directCard.figureId));
+    const summary = receipt(directCard.figureId);
     cardClaims.push({
       figureId: directCard.figureId,
       assetId: directCard.receiptAssetId,
-      ...(summary.code ? { receiptClaimCode: summary.code } : {}),
-      ...(summary.status ? { receiptClaimStatus: summary.status } : {}),
+      ...summary,
     });
   }
 

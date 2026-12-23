@@ -34,7 +34,13 @@ Older Stripe orders without item lists can use their recorded assignments.
 A single decimal reference such as `"016"` or `" 16.0 "` identifies box 16.
 Duplicate items or assignments for the same box are ambiguous. A missing
 singular box ID follows the matching code in keyed records or legacy arrays.
-If neither identifies the code, the first item supplies the legacy fallback.
+For a direct card, the claim's figure ID identifies the target regardless
+of item order. For a legacy box without a matching code or explicit ID,
+the first listed item must itself be the unique matching box. A keyed
+or listed record with only a status cannot identify the code's target.
+A missing reference or a different item kind blocks this fallback even
+if a later item is a valid box. Orders without an item list can still
+use a recorded assignment.
 A malformed ID blocks reservation. A code cannot identify two boxes, and a
 box cannot have competing codes. The Worker checks keyed records, legacy
 arrays and the single claim, including mirrors added after reservation.
@@ -43,17 +49,31 @@ requested or reserved wallet. A stale unclaimed entry without a recipient
 is compatible. Other boxes can have different recipients. The Worker updates
 only the selected canonical and singular records.
 
-Fulfillment prefers the canonical `box_16` code for boxes and the single
-claim's code for Admin IRL cards. If that record has no code, the other
-records for the same target must agree on one code to supply it. A record
-with a different code cannot change the selected code's status.
+Fulfillment and new reservations use the same
+[order resolver](../../shared/stripeReceiptClaims.ts). Once an order has
+keyed or array claims, each printable code needs a matching entry there.
+A singular claim alone can identify a box only on orders without plural
+entries. Conflicting codes, duplicate assignments, ambiguous item references
+and inconsistent card assets suppress export for the affected target.
+Other valid boxes remain available.
+When a record already names a recipient, fulfillment also withholds an
+apparently unclaimed code. The named recipient can still resume a valid
+reservation.
 
-Fulfillment checks matching codes and status-only records for the same
-target. A single claim without a code or ID needs a single order item to
-identify its target. Card records must agree with the original figure and
-receipt asset when they specify them. After trimming whitespace, `claimed`,
-`processing` and `pending` take precedence over `unclaimed`, in that order.
-All three suppress the code in order JSON and individual and bulk QR exports.
+The resolver combines matching codes and status-only records. After
+trimming whitespace, `claimed`, `processing` and `pending` take precedence
+over `unclaimed`, in that order. All three suppress the code in order JSON
+and individual and bulk QR exports. A numeric code in `irlClaims` remains
+independent of the Stripe code and cannot substitute for a missing or
+ambiguous Stripe assignment. Orders without Stripe records retain their
+legacy code flow. Empty keyed maps and empty claim arrays count as no
+records. Malformed collections still block export.
+
+Packing and ShipStation package weights use the same legacy reference
+parser for boxes and loose figures. An item such as a box with reference
+`"1.6e1"` still counts as box 16 for packing. That reference blocks
+receipt reservation and code export for box 16, even if another item
+lists the same box with a valid decimal reference.
 
 The Worker compares drop IDs on claims and orders after trimming whitespace
 and converting to lowercase. Workflow writes store the canonical drop ID and

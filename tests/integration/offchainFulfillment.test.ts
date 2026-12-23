@@ -46,7 +46,7 @@ import {
   generateStripeReceiptClaimCode,
   normalizeStripeReceiptClaimCode,
   requireStripeReceiptClaimCode,
-  orderStripeReceiptClaimsByBoxId,
+  createStripeReceiptOrderResolver,
   stripeAssignedIrlClaimForBox,
 } from '../../shared/stripeReceiptClaims.ts';
 import {
@@ -94,8 +94,11 @@ import {
   bubblegumTransferV2Ix,
 } from '../../cloud/workers/api/src/bubblegum.ts';
 import { COUNTRIES } from '../../src/lib/countries.ts';
-import { isManualReviewCheckout, manualReviewCheckoutFromRecord } from '../../shared/fulfillmentReadModel.ts';
+import { fulfillmentShipmentUnitCount } from '../../cloud/workers/api/src/shipstation/common.ts';
+import { defaultShipStationPackageDraft } from '../../src/fulfillment/shipStationWorkflow.ts';
+import { fulfillmentOrderFromRecord, isManualReviewCheckout, manualReviewCheckoutFromRecord } from '../../shared/fulfillmentReadModel.ts';
 import { parseShipStationShipTo } from '../../shared/shipstationAddress.ts';
+import { defaultShipStationPackage } from '../../shared/shipstationPackage.ts';
 
 function pubkey(seed: number): PublicKey {
   return new PublicKey(Uint8Array.from({ length: 32 }, (_, index) => (seed + index) & 0xff));
@@ -261,26 +264,38 @@ test('Stripe receipt claim codes use canonical letters-dash-digits format', () =
   assert.throws(() => requireStripeReceiptClaimCode('ABCDEF0123456789'), /Invalid Stripe receipt claim code/);
 });
 
-test('Stripe receipt claim lookup can fall back from invalid plural data to a singular claim', () => {
+test('invalid plural data prevents a singular receipt code from resolving the same target', () => {
   const order = {
     items: [{ kind: 'box', refId: 16 }],
-    stripeReceiptClaimsByBoxId: {
-      box_16: { code: 'bad-code', boxId: 16 },
-    },
-    stripeReceiptClaim: {
-      code: 'ABCDEF-0123456789',
-      status: 'unclaimed',
-    },
+    stripeReceiptClaimsByBoxId: { box_16: { code: 'bad-code', boxId: 16 } },
+    stripeReceiptClaim: { code: 'ABCDEF-0123456789', status: 'unclaimed' },
   };
+  const resolve = createStripeReceiptOrderResolver(order);
+  assert.equal(resolve(16), 'mismatch');
+  assert.equal(resolve(16, { code: order.stripeReceiptClaim.code }), 'mismatch');
+});
 
-  assert.equal(orderStripeReceiptClaimsByBoxId(order).get(16)?.code, 'bad-code');
-  assert.equal(
-    orderStripeReceiptClaimsByBoxId(order, {
-      includeSingularFallback: true,
-      acceptClaim: (claim) => /^[A-Z]{6}-\d{10}$/.test(String(claim?.code || '')),
-    }).get(16)?.code,
-    'ABCDEF-0123456789',
-  );
+test('staff and Worker include legacy items in package weight even when receipt codes are withheld', () => {
+  const claim = { code: 'ABCDEF-0123456789', status: 'unclaimed' };
+  for (const [kind, refId] of [['box', '1.6e1'], ['box', [16]], ['dude', 16.5]] as const) {
+    const raw = {
+      source: 'stripe_offchain', addressSnapshot: { countryCode: 'US' },
+      items: [{ kind, refId }, { kind: 'box', refId: 17 }, { kind: 'box', refId: 1e20 }, { kind, refId: { toString: null } }],
+      irlClaims: [{ boxId: '1.7e1', boxAssetId: 'pack-17', dudeIds: [51, 52] }],
+      stripeReceiptClaimsByBoxId: { box_16: claim, box_17: { ...claim, code: 'ZYXWVU-0123456789' } },
+    };
+    const order = fulfillmentOrderFromRecord('7', raw, {
+      dropId: 'card_nft_2', canViewSensitiveAddress: false, decryptAddress: () => null,
+    });
+    assert.ok(order);
+    assert.deepEqual(order.boxes.map(box => box.boxId), kind === 'box' ? [16, 17] : [17]);
+    assert.deepEqual(order.looseDudes, kind === 'dude' ? [16] : []);
+    assert.deepEqual(order.boxes.at(-1), { boxId: 17, assetId: 'pack-17', dudeIds: [51, 52] });
+    assert.ok(order.boxes.every(box => !box.receiptClaimCode && !box.claimCode));
+    const units = fulfillmentShipmentUnitCount(raw);
+    assert.equal(units, 2);
+    assert.equal(defaultShipStationPackageDraft(order).weight, String(defaultShipStationPackage(units).weight));
+  }
 });
 
 test('IRL claim code normalization rejects Stripe-formatted alphabetic codes', () => {

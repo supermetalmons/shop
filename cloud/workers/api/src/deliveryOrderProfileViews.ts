@@ -8,7 +8,7 @@ import type { CommerceDocumentRecord } from './commerceRepositoryTypes.js';
 import { parseFulfillmentTrackingOwnership } from './deliveryOrderReadModel.js';
 
 const FULFILLMENT_ORDER_FIELDS = [
-  'deliveryId', 'owner', 'source', 'status', 'createdAt', 'processedAt', 'fulfillmentStatus',
+  'dropId', 'deliveryId', 'owner', 'source', 'status', 'createdAt', 'processedAt', 'fulfillmentStatus',
   'chainId', 'deliverySignature', 'dmx', 'dmxRedemption', 'fulfillmentMode',
   'fulfillmentTrackingCode', 'fulfillmentUpdatedAt', 'fulfillmentInternalStatus', 'shipstation',
   'addressSnapshot', 'items', 'irlClaims', 'stripeReceiptClaimsByBoxId', 'stripeReceiptClaims',

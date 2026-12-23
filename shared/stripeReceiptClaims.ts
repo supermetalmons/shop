@@ -1,4 +1,5 @@
-import { parsePositiveDecimalInteger } from './positiveInteger.ts';
+import { isAdminIrlRedeemDeliveryOrderSource, isInternalReceiptDeliveryOrderSource } from './fulfillmentSources.ts';
+import { parseLegacyPositiveInteger, parsePositiveDecimalInteger } from './positiveInteger.ts';
 
 const STRIPE_RECEIPT_CLAIM_CODE_PATTERN = /^[A-Z]{6}-\d{10}$/;
 const STRIPE_RECEIPT_CLAIM_CODE_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -96,7 +97,7 @@ function mirrorReference({ key, claim }: ClaimMirror) {
   return key ?? (plainObject(claim) ? claim.boxId : undefined);
 }
 
-export function stripeReceiptClaimMirrors(order: Record<string, unknown>) {
+function stripeReceiptClaimMirrors(order: Record<string, unknown>, direct?: DirectCard) {
   const canonical: ClaimMirror[] = [];
   const legacy: ClaimMirror[] = [];
   const keyed = order.stripeReceiptClaimsByBoxId;
@@ -112,6 +113,7 @@ export function stripeReceiptClaimMirrors(order: Record<string, unknown>) {
   const plural = canonical.concat(legacy);
   const singular = plainObject(order.stripeReceiptClaim) ? order.stripeReceiptClaim : undefined;
   let singularRef = singular?.boxId;
+  if (singularRef === undefined && direct) singularRef = direct.figureId;
   if (singularRef === undefined) {
     const code = stripeReceiptClaimCodeMaybe(singular);
     const linked = code && plural.find(row => stripeReceiptClaimCodeMaybe(row.claim) === code);
@@ -128,60 +130,6 @@ export function normalizeStripeReceiptClaimStatus(value: unknown): string {
 function receiptStatusPriority(value: unknown) {
   const status = normalizeStripeReceiptClaimStatus(value);
   return status === 'claimed' ? 3 : status === 'processing' ? 2 : status === 'pending' ? 1 : 0;
-}
-
-function combinedReceiptClaim(claims: Record<string, unknown>[]) {
-  const preferred = claims[0];
-  if (claims.length === 1) return preferred;
-  const preferredCode = stripeReceiptClaimCodeMaybe(preferred);
-  const codes = new Set(claims.map(stripeReceiptClaimCodeMaybe).filter(Boolean));
-  const code = preferredCode || (codes.size === 1 ? [...codes][0] : '');
-  let status = preferred.status;
-  for (const claim of claims) {
-    const candidate = stripeReceiptClaimCodeMaybe(claim);
-    if (candidate && candidate !== code) continue;
-    if (!normalizeStripeReceiptClaimStatus(status) || receiptStatusPriority(claim.status) > receiptStatusPriority(status)) {
-      status = claim.status;
-    }
-  }
-  return { ...preferred, ...(!preferredCode && code ? { code } : {}), status };
-}
-
-export function orderStripeReceiptClaimsByBoxId(
-  order: Record<string, unknown>,
-  options: {
-    includeSingularFallback?: boolean;
-    acceptClaim?: (claim: Record<string, unknown>) => boolean;
-    directCard?: { figureId: number; receiptAssetId: string };
-  } = {},
-) {
-  const { plural, singular, singularRef } = stripeReceiptClaimMirrors(order);
-  const grouped = new Map<number, Record<string, unknown>[]>();
-  const { directCard } = options;
-  const add = (ref: unknown, claim: unknown) => {
-    const id = parsePositiveDecimalInteger(ref);
-    if (!id || !plainObject(claim) || (claim.boxId !== undefined && parsePositiveDecimalInteger(claim.boxId) !== id) ||
-      (options.acceptClaim && !options.acceptClaim(claim))) return;
-    if (directCard && id === directCard.figureId) {
-      if (claim.receiptKind !== undefined && claim.receiptKind !== 'figure') return;
-      if (claim.figureId !== undefined && parsePositiveDecimalInteger(claim.figureId) !== id) return;
-      if (claim.receiptAssetId !== undefined && (typeof claim.receiptAssetId !== 'string' ||
-        claim.receiptAssetId.trim() !== directCard.receiptAssetId)) return;
-    }
-    const claims = grouped.get(id);
-    if (claims) claims.push(claim);
-    else grouped.set(id, [claim]);
-  };
-  if (directCard) add(directCard.figureId, singular);
-  for (const row of plural) add(mirrorReference(row), row.claim);
-  if (options.includeSingularFallback && singular && !directCard) {
-    const hasTarget = singular.boxId !== undefined || stripeReceiptClaimCodeMaybe(singular) ||
-      (Array.isArray(order.items) && order.items.length === 1);
-    if (hasTarget) add(singularRef, singular);
-  }
-  const selected = new Map<number, Record<string, unknown>>();
-  for (const [id, claims] of grouped) selected.set(id, combinedReceiptClaim(claims));
-  return selected;
 }
 
 export function stripeAssignedIrlClaimForBox(
@@ -215,4 +163,159 @@ export function stripeAssignedIrlClaimForBox(
   const boxAssetId = typeof claim.boxAssetId === 'string' ? claim.boxAssetId.trim() : '';
   if (!boxAssetId) throw new Error('Stripe IRL claim is missing assigned pack receipt asset id');
   return { boxId: normalizedBoxId, boxAssetId, dudeIds };
+}
+
+type Data = Record<string, unknown>;
+type DirectCard = { figureId: number; receiptAssetId: string };
+
+function uniqueReferences(rows: unknown, field: 'refId' | 'boxId', kind?: 'dude' | 'box') {
+  const byId = new Map<number, Data | null>();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!plainObject(row) || (kind && row.kind !== kind)) continue;
+    const exact = parsePositiveDecimalInteger(row[field]);
+    const id = exact ?? parseLegacyPositiveInteger(row[field]);
+    if (id !== null) byId.set(id, exact !== null && !byId.has(id) ? row : null);
+  }
+  return byId;
+}
+
+function receiptPack(entry: Data | null | undefined, boxId: number) {
+  if (entry === null) return null;
+  if (!Array.isArray(entry?.dudeIds) || !entry.dudeIds.length) {
+    const assetId = entry?.boxAssetId;
+    if (assetId != null && (typeof assetId !== 'string' || !assetId.trim())) return null;
+    return { flow: 'legacy_pack' as const, assetId: assetId?.trim(), figureIds: [] };
+  }
+  try {
+    const pack = stripeAssignedIrlClaimForBox({ irlClaims: [entry] }, boxId, {
+      itemsPerBox: entry.dudeIds.length, maxDudeId: Number.MAX_SAFE_INTEGER,
+    });
+    return pack && { flow: 'openable_pack' as const, assetId: pack.boxAssetId, figureIds: pack.dudeIds };
+  } catch {
+    return null;
+  }
+}
+
+export function stripeReceiptPackAssignment(claims: unknown, boxId: number) {
+  return receiptPack(uniqueReferences(claims, 'boxId').get(boxId), boxId);
+}
+
+function indexMirrors(order: Data, direct?: DirectCard) {
+  const { stripeReceiptClaimsByBoxId: keyed, stripeReceiptClaims: listed, stripeReceiptClaim: single } = order;
+  if ((keyed !== undefined && !plainObject(keyed)) || (listed !== undefined && !Array.isArray(listed)) ||
+    (single !== undefined && !plainObject(single))) return null;
+  const { plural, singular, singularRef } = stripeReceiptClaimMirrors(order, direct);
+  const rows = new Map<number, Data[]>();
+  const listedIds = new Set<number>();
+  const invalid = new Set<number>();
+  const codeOwners = new Map<string, number | null>();
+  const identify = (raw: unknown) => {
+    const id = parsePositiveDecimalInteger(raw);
+    if (!id) {
+      const alias = parseLegacyPositiveInteger(raw);
+      if (alias) invalid.add(alias);
+    }
+    return id;
+  };
+  for (const { key, claim } of plural) {
+    const nested = plainObject(claim) ? identify(claim.boxId) : null;
+    const id = key === undefined ? nested : identify(key);
+    const code = stripeReceiptClaimCodeMaybe(claim);
+    if (code) {
+      const previous = codeOwners.get(code);
+      codeOwners.set(code, previous === undefined || previous === id ? id : null);
+    }
+    if (!id || !plainObject(claim) || (claim.boxId !== undefined && nested !== id)) {
+      if (id) invalid.add(id);
+      if (nested) invalid.add(nested);
+      continue;
+    }
+    if (key === undefined) {
+      if (listedIds.has(id)) invalid.add(id);
+      listedIds.add(id);
+    }
+    const claims = rows.get(id);
+    if (claims) claims.push(claim);
+    else rows.set(id, [claim]);
+  }
+  const singularId = singular ? identify(singularRef) : parsePositiveDecimalInteger(singularRef);
+  if (direct && singularId !== direct.figureId) return null;
+  const singularCode = stripeReceiptClaimCodeMaybe(singular);
+  if (!singularCode && singular?.boxId !== undefined && !singularId) return null;
+  return { rows, invalid, codeOwners, hasPlural: plural.length > 0, singular, singularCode, singularId, singularRef };
+}
+
+type ReceiptOrderSelection = {
+  code?: string;
+  recipient?: string;
+  reserved?: boolean;
+  requireItem?: boolean;
+  requireAsset?: boolean;
+  assignedAsset?: unknown;
+};
+
+export function createStripeReceiptOrderResolver(order: Data, direct?: DirectCard) {
+  const index = indexMirrors(order, direct);
+  const items = uniqueReferences(order.items, 'refId', direct ? 'dude' : 'box');
+  const assignments = uniqueReferences(order.irlClaims, 'boxId');
+  return (boxId: number, options: ReceiptOrderSelection = {}) => {
+    if (!index || index.invalid.has(boxId) || boxId > 0xffff_ffff) return 'inconsistent' as const;
+    const { singular, singularCode, singularId, singularRef, hasPlural, codeOwners } = index;
+    const plural = index.rows.get(boxId);
+    const sameBox = singularId === boxId;
+    const explicitBox = singular?.boxId !== undefined && sameBox;
+    const claims = [...(plural ?? [])];
+    if (singular && (sameBox || singularCode === options.code || !plural)) claims.push(singular);
+
+    let code = options.code ?? '';
+    let recipient: unknown = options.recipient;
+    let status = '';
+    for (const claim of claims) {
+      if (direct && ((claim.receiptKind !== undefined && claim.receiptKind !== 'figure') ||
+        (claim.figureId !== undefined && parsePositiveDecimalInteger(claim.figureId) !== direct.figureId) ||
+        (claim.receiptAssetId !== undefined && (typeof claim.receiptAssetId !== 'string' ||
+          claim.receiptAssetId.trim() !== direct.receiptAssetId)))) return 'inconsistent' as const;
+      if (claim.code != null && typeof claim.code !== 'string') return 'inconsistent' as const;
+      const candidate = stripeReceiptClaimCodeMaybe(claim);
+      if (candidate && code && candidate !== code) return 'mismatch' as const;
+      code ||= candidate;
+      if (claim.recipient != null && recipient != null && claim.recipient !== recipient) return 'inconsistent' as const;
+      recipient ??= claim.recipient;
+      if (!status || receiptStatusPriority(claim.status) > receiptStatusPriority(status)) {
+        status = normalizeStripeReceiptClaimStatus(claim.status);
+      }
+    }
+    const linkedBox = codeOwners.get(code);
+    if (linkedBox !== undefined && linkedBox !== boxId) return 'inconsistent' as const;
+    if (singular && singularCode === code && singularRef !== undefined && !sameBox) return 'inconsistent' as const;
+    const item = items.get(boxId);
+    if (!options.reserved) {
+      if (!plural && hasPlural) return 'mismatch' as const;
+      if (!plural && (singular || options.code) && singularRef !== undefined && !sameBox) return 'inconsistent' as const;
+      const needsFirstBox = code !== '' && !direct && !explicitBox && linkedBox === undefined;
+      if (needsFirstBox && Array.isArray(order.items) && order.items[0] !== item) return 'inconsistent' as const;
+    }
+    if (options.recipient == null && recipient != null && !receiptStatusPriority(status)) return 'recipient-required' as const;
+
+    const assignment = assignments.get(boxId);
+    const pack = direct ? { flow: 'direct_figure' as const, assetId: direct.receiptAssetId, figureIds: [direct.figureId] }
+      : receiptPack(assignment, boxId);
+    if (!pack) return 'inconsistent' as const;
+    const assetId = pack.assetId ?? (typeof options.assignedAsset === 'string' ? options.assignedAsset.trim() : options.assignedAsset);
+    const requiresAsset = options.requireAsset || isAdminIrlRedeemDeliveryOrderSource(order.source) ||
+      (isInternalReceiptDeliveryOrderSource(order.source) && assetId != null);
+    if (!item && (order.items !== undefined || options.requireItem || requiresAsset)) return 'inconsistent' as const;
+    if (requiresAsset && item?.assetId == null) return 'inconsistent' as const;
+    if (item?.assetId != null && (typeof item.assetId !== 'string' || !item.assetId.trim() ||
+      (assetId != null && item.assetId.trim() !== assetId))) return 'inconsistent' as const;
+    if (direct && (direct.figureId !== boxId || singular?.receiptKind !== 'figure' ||
+      singular.receiptAssetId !== direct.receiptAssetId || parsePositiveDecimalInteger(singular.figureId) !== direct.figureId)) {
+      return 'inconsistent' as const;
+    }
+    return {
+      code, status, item, pack,
+      updatePluralOrderClaim: Boolean(plural),
+      updateSingularOrderClaim: !!direct || !plural || singularCode === code || explicitBox,
+    };
+  };
 }

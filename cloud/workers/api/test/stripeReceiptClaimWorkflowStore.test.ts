@@ -637,6 +637,74 @@ test('an implicit singular claim follows its keyed assignment regardless of item
   }
 });
 
+test('an implicit box claim needs a valid first box only when an item list supplies the reference', async t => {
+  const implicit = { stripeReceiptClaim: { code: CODE }, stripeReceiptClaims: [], stripeReceiptClaimsByBoxId: {} };
+  const boxes = [{ kind: 'box', refId: 16 }, { kind: 'box', refId: 17 }];
+  const keys = [commerceKeys.claimCode(CODE), commerceKeys.deliveryOrder(DROP, '7')];
+  for (const first of [null, { kind: 'box' }, { kind: 'box', refId: null }, { kind: 'dude', refId: 16 }]) {
+    for (const boxId of [16, 17]) {
+      const statusOnly = { status: 'unclaimed' };
+      for (const mirrors of [
+        {}, { stripeReceiptClaimsByBoxId: { [`box_${boxId}`]: statusOnly } },
+        { stripeReceiptClaims: [{ boxId: `0${boxId}.0`, ...statusOnly }] },
+      ]) {
+        const { context, database } = setup({}, { boxId }, { ...implicit, ...mirrors, items: [first, ...boxes] });
+        t.after(() => database.close());
+        const before = await context.repository.getMany(keys);
+        await assert.rejects(reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW), /target is inconsistent/);
+        assert.deepEqual(await context.repository.getMany(keys), before);
+      }
+    }
+  }
+  for (const shape of [
+    {}, { items: boxes },
+    { items: boxes, stripeReceiptClaimsByBoxId: { box_16: { status: 'unclaimed' } } },
+    { items: boxes, stripeReceiptClaims: [{ boxId: 16, status: 'unclaimed' }] },
+    { items: [null, ...boxes], stripeReceiptClaim: { code: CODE, boxId: 16 } },
+    { items: [null, ...boxes], stripeReceiptClaim: { code: CODE, boxId: 16 }, stripeReceiptClaims: [{ boxId: 16, status: 'unclaimed' }] },
+    { items: [null, ...boxes], stripeReceiptClaimsByBoxId: { box_16: { code: CODE } } },
+    { items: [null, ...boxes], stripeReceiptClaims: [{ boxId: 16, code: CODE }] },
+  ]) {
+    const { context, database } = setup({}, {}, { ...implicit, ...shape });
+    t.after(() => database.close());
+    const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+    if (reserved.status !== 'pending') return assert.fail();
+    assert.equal(reserved.snapshot.started.boxId, 16);
+    assert.equal(reserved.snapshot.started.updateSingularOrderClaim, true);
+    assert.equal((await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW)).status, 'pending');
+  }
+});
+
+test('fulfillment exposes only the same eligible receipt assignments as new reservations', async t => {
+  const keyed = { code: CODE, boxId: 16, status: 'unclaimed' };
+  const other = { code: 'UVWXYZ-0123456789', boxId: 17, status: 'unclaimed' };
+  const items = [{ kind: 'box', refId: 16 }, { kind: 'box', refId: 17 }];
+  const cases: Array<[boolean, CommerceDocumentData]> = [
+    [false, { stripeReceiptClaim: { code: CODE }, stripeReceiptClaimsByBoxId: { box_17: other } }],
+    [false, { stripeReceiptClaim: keyed, stripeReceiptClaims: [other] }],
+    [false, { stripeReceiptClaimsByBoxId: { box_16: keyed, 16: { ...keyed, code: other.code } } }],
+    [false, { stripeReceiptClaimsByBoxId: { box_16: keyed }, items: [{ kind: 'box', refId: 16.5 }] }],
+    [false, { stripeReceiptClaimsByBoxId: { box_16: keyed }, items: [...items, { kind: 'box', refId: '016.0' }] }],
+    [true, { stripeReceiptClaim: { code: CODE }, stripeReceiptClaimsByBoxId: { box_16: keyed, box_17: other } }],
+    [true, { stripeReceiptClaim: other, stripeReceiptClaims: [keyed] }],
+    [true, { stripeReceiptClaimsByBoxId: { box_16: keyed }, items: [{ kind: 'box', refId: '016.0' }] }],
+  ];
+  for (const [eligible, shape] of cases) {
+    const order = {
+      deliveryId: 7, source: 'stripe_offchain', items, irlClaims: [{ boxId: 16, code: '1234567890' }], ...shape,
+    };
+    const { context, database } = setupDocuments({
+      namespace: 'stripe_receipt_v1', code: CODE, dropId: DROP, deliveryId: 7, boxId: 16, status: 'unclaimed',
+    }, order);
+    t.after(() => database.close());
+    const summary = fulfillmentOrderFromRecord('7', order, { dropId: DROP, canViewSensitiveAddress: false, decryptAddress: () => null });
+    const box = summary?.boxes.find(item => item.boxId === 16);
+    assert.equal(box?.receiptClaimCode ?? box?.claimCode, eligible ? CODE : undefined);
+    if (eligible) assert.equal((await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW)).status, 'pending');
+    else await assert.rejects(reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW), /mismatch|inconsistent/);
+  }
+});
+
 test('a later unclaimed mirror cannot make the reserved code available again', async t => {
   const { context, database } = setup({}, pack, { items: [{ kind: 'box', refId: 16 }], irlClaims: [pack] });
   t.after(() => database.close());
@@ -930,6 +998,51 @@ test('older Admin IRL reservations still require the original order source, item
       await completeReceiptClaimWorkflow(context, active, result);
     });
   }
+});
+
+test('a direct card recipient is bound by the figure ID even when a different card comes first', async t => {
+  const direct = { receiptKind: 'figure', receiptAssetId: 'receipt-asset', figureId: 16 };
+  const item = { kind: 'dude', refId: 16, assetId: direct.receiptAssetId };
+  const sibling = { kind: 'dude', refId: 17, assetId: 'another-asset' };
+  for (const items of [[sibling, item], [item, sibling]]) {
+    const fixture = setup({}, direct, {
+      items, source: 'admin_irl_redeem', adminIrlRedeem: { targetKind: 'card_receipt' },
+      stripeReceiptClaim: { ...direct, status: 'unclaimed', recipient: RECIPIENT },
+      stripeReceiptClaimsByBoxId: { box_16: { code: CODE, boxId: 16, status: 'unclaimed' } },
+    });
+    t.after(() => fixture.database.close());
+    await assert.rejects(reserveReceiptClaimWorkflow(fixture.context, CODE, OTHER_RECIPIENT, NOW), /target is inconsistent/);
+    const reserved = await reserveReceiptClaimWorkflow(fixture.context, CODE, RECIPIENT, NOW);
+    if (reserved.status !== 'pending') return assert.fail();
+    assert.equal(reserved.snapshot.operation.claim.updateSingularOrderClaim, true);
+    assert.equal(reserved.snapshot.operation.claim.updatePluralOrderClaim, true);
+  }
+});
+
+test('pending direct card retries tolerate whitespace around matching plural receipt assets', async t => {
+  const direct = { receiptKind: 'figure', receiptAssetId: 'card-16', figureId: 16, boxId: 16, code: CODE };
+  const { context, database } = setup({}, direct, {
+    source: 'admin_irl_redeem', adminIrlRedeem: { targetKind: 'card_receipt' },
+    items: [{ kind: 'dude', refId: 16, assetId: direct.receiptAssetId }],
+    stripeReceiptClaim: direct, stripeReceiptClaimsByBoxId: { box_16: direct },
+  });
+  t.after(() => database.close());
+  const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+  if (reserved.status !== 'pending') return assert.fail();
+  const key = commerceKeys.deliveryOrder(DROP, '7');
+  const retry = () => reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW, { requestId: reserved.snapshot.operation.requestId });
+  const setMirrors = (receiptAssetId: string | string[]) => context.repository.run(NOW, unit => unit.update(key, {
+    'stripeReceiptClaimsByBoxId.box_16.receiptAssetId': ' card-16 ',
+    stripeReceiptClaims: [{ ...direct, receiptAssetId }],
+  }));
+  for (const invalid of ['other', [direct.receiptAssetId]]) {
+    await setMirrors(invalid);
+    await assert.rejects(retry(), /target is inconsistent/);
+  }
+  await setMirrors(' card-16 ');
+  const replay = await retry();
+  if (replay.status !== 'pending') return assert.fail();
+  assert.equal(replay.snapshot.operation.operationId, reserved.snapshot.operation.operationId);
 });
 
 test('a direct card order must retain the item matching its receipt claim', async t => {

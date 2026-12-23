@@ -327,12 +327,141 @@ test('buildFulfillmentAddressExport maps unique order ids to sensitive address c
 });
 
 function readReceiptOrder(record: Record<string, unknown>) {
-  const order = fulfillmentOrderFromRecord('7', record, {
+  const order = fulfillmentOrderFromRecord('7', { source: 'stripe_offchain', ...record }, {
     dropId: cardDrop.dropId, canViewSensitiveAddress: false, decryptAddress: () => null,
   });
   assert.ok(order);
   return order;
 }
+
+function assertExportedBoxes(record: Record<string, unknown>, expected: string[]) {
+  const order = readReceiptOrder(record);
+  assert.equal(countFulfillmentSecretCodeExportEntries([order]), expected.length);
+  assert.deepEqual(buildFulfillmentSecretCodeExportEntries([order]).map(entry => entry.secretCode), expected);
+  const singles = order.boxes.map((_, boxIndex) => buildFulfillmentSecretCodeExportEntry({ order, boxIndex })?.secretCode);
+  assert.deepEqual(singles.filter(Boolean), expected);
+  const [json] = buildFulfillmentOrdersExport([order], { dropById });
+  assert.deepEqual(json.boxes?.map(box => box.secretCode).filter(Boolean) ?? [], expected);
+  return order;
+}
+
+test('ambiguous receipt assignments suppress both fallback codes and receipt codes in every export', () => {
+  const available = { boxId: 16, code: 'ABCDEF-1234567890', status: 'unclaimed' };
+  const used = { boxId: '016.0', code: 'ABCDEF-0987654321', status: 'claimed' };
+  const other = { boxId: 17, code: 'UVWXYZ-2222222222', status: 'unclaimed' };
+  for (const listed of [[available, used], [used, available], [available, { ...available }]]) {
+    for (const canonical of [undefined, { status: 'unclaimed' }, available]) {
+      for (const code of [used.code, '1234567890']) {
+        const order = assertExportedBoxes({
+          items: [{ kind: 'box', refId: 16 }, { kind: 'box', refId: 17 }],
+          stripeReceiptClaimsByBoxId: { box_17: other, ...(canonical && { box_16: canonical }) },
+          stripeReceiptClaims: listed,
+          irlClaims: [{ boxId: 16, code }],
+        }, [other.code]);
+        assert.equal(order.boxes[0].receiptClaimCode, undefined);
+        assert.equal(order.boxes[0].claimCode, undefined);
+      }
+    }
+  }
+});
+
+test('a receipt reserved for a recipient cannot print as unclaimed', () => {
+  const first = { boxId: 16, code: 'ABCDEF-1234567890', status: 'unclaimed' };
+  const other = { boxId: 17, code: 'UVWXYZ-2222222222', status: 'unclaimed' };
+  const items = [{ kind: 'box', refId: 16 }, { kind: 'box', refId: 17 }];
+  for (const recipient of [42, '', 'nb', 'So11111111111111111111111111111111111111112']) {
+    assertExportedBoxes({
+      items, stripeReceiptClaimsByBoxId: { box_16: first, box_17: other },
+      stripeReceiptClaim: { ...first, recipient },
+      irlClaims: [{ boxId: 16, code: '1234567890' }],
+    }, [other.code]);
+  }
+});
+
+test('a singular-only assignment is valid until the order has plural receipt records', () => {
+  const first = { code: 'ABCDEF-1234567890', status: 'unclaimed' };
+  const other = { code: 'UVWXYZ-2222222222', boxId: 17, status: 'unclaimed' };
+  for (const singular of [first, { ...first, boxId: 16 }]) {
+    const base = {
+      items: [{ kind: 'box', refId: 16 }, { kind: 'box', refId: 17 }],
+      stripeReceiptClaim: singular, irlClaims: [{ boxId: 16, code: '1234567890' }],
+    };
+    assertExportedBoxes(base, [first.code]);
+    assertExportedBoxes({ ...base, stripeReceiptClaimsByBoxId: { box_17: other } }, [other.code]);
+    assertExportedBoxes({ ...base, stripeReceiptClaims: [other] }, [other.code]);
+    assertExportedBoxes({ ...base, stripeReceiptClaimsByBoxId: { box_16: first, box_17: other } }, [first.code, other.code]);
+  }
+});
+
+test('a missing or non-box first item cannot assign a singular receipt to later boxes', () => {
+  const singular = { code: 'ABCDEF-1234567890', status: 'unclaimed' };
+  const other = { code: 'UVWXYZ-2222222222', boxId: 17, status: 'unclaimed' };
+  for (const first of [null, { kind: 'box' }, { kind: 'box', refId: null }, { kind: 'dude', refId: 16 }]) {
+    const base = {
+      items: [first, { kind: 'box', refId: 16 }, { kind: 'box', refId: 17 }],
+      stripeReceiptClaim: singular, irlClaims: [{ boxId: 16, code: '1234567890' }],
+    };
+    const order = assertExportedBoxes(base, []);
+    assert.deepEqual(order.boxes.map(box => box.receiptClaimCode ?? box.claimCode), [undefined, undefined]);
+    assertExportedBoxes({ ...base, stripeReceiptClaim: { ...singular, boxId: 16 } }, [singular.code]);
+    assertExportedBoxes({ ...base, stripeReceiptClaims: [other] }, [other.code]);
+    const statusOnly = { status: 'unclaimed' };
+    assertExportedBoxes({ ...base, stripeReceiptClaimsByBoxId: { box_16: statusOnly, box_17: other } }, [other.code]);
+    assertExportedBoxes({ ...base, stripeReceiptClaims: [{ boxId: '016.0', ...statusOnly }, other] }, [other.code]);
+    assertExportedBoxes({ ...base, stripeReceiptClaimsByBoxId: { box_16: singular, box_17: other } }, [singular.code, other.code]);
+  }
+});
+
+test('receipt exports require a unique exact item and assignment for each box', () => {
+  const first = { code: 'ABCDEF-1234567890', status: 'unclaimed' };
+  const other = { code: 'UVWXYZ-2222222222', status: 'unclaimed' };
+  const box = (refId: unknown) => ({ kind: 'box', refId });
+  const base = {
+    items: [box('016.0'), box(17)], stripeReceiptClaimsByBoxId: { box_16: first, box_17: other },
+    irlClaims: [{ boxId: 16, code: '1234567890' }],
+  };
+  assertExportedBoxes(base, [first.code, other.code]);
+  for (const refs of [[16.5], ['16.5'], ['1.6e1'], [[16]], [16, '016.0'], [16, 16.5]]) {
+    const items = [...refs.map(box), box(17)];
+    const order = assertExportedBoxes({ ...base, items }, [other.code]);
+    assert.deepEqual(order.boxes.map(item => item.boxId), [...refs.map(() => 16), 17]);
+    assertExportedBoxes({ items, irlClaims: base.irlClaims }, []);
+  }
+  for (const boxId of [16, '016.0', 16.5]) {
+    assertExportedBoxes({ ...base, irlClaims: [...base.irlClaims, { boxId }] }, [other.code]);
+  }
+  assertExportedBoxes({ ...base, stripeReceiptClaimsByBoxId: { ...base.stripeReceiptClaimsByBoxId, '16.5': first } }, [other.code]);
+  assertExportedBoxes({ ...base, stripeReceiptClaimsByBoxId: { box_16: first, box_17: first } }, []);
+  assertExportedBoxes({ ...base, stripeReceiptClaimsByBoxId: { box_16: { ...first, boxId: 17 }, box_17: other } }, []);
+  assertExportedBoxes({ ...base, stripeReceiptClaimsByBoxId: { box_16: { ...first, code: 'bad-code' }, box_17: other } }, [other.code]);
+  assertExportedBoxes({ ...base, deliveryId: '7.5' }, []);
+  assertExportedBoxes({ ...base, dropId: 'unrelated' }, []);
+  assertExportedBoxes({ ...base, dropId: ' CARD_NFT_2 ' }, [first.code, other.code]);
+});
+
+test('receipt rules preserve unrelated legacy codes and numeric-only packing orders', () => {
+  const base = { items: [{ kind: 'box', refId: 16 }], irlClaims: [{ boxId: 16, code: '1234567890' }] };
+  assertExportedBoxes(base, ['1234567890']);
+  for (const empty of [{ stripeReceiptClaims: [] }, { stripeReceiptClaimsByBoxId: {} },
+    { stripeReceiptClaims: [], stripeReceiptClaimsByBoxId: {} }]) {
+    assertExportedBoxes({ ...base, ...empty }, ['1234567890']);
+    assertExportedBoxes({ ...base, ...empty, source: 'legacy' }, ['1234567890']);
+    assertExportedBoxes({ ...base, ...empty, stripeReceiptClaim: { recipient: 'reserved' } }, []);
+    assertExportedBoxes({ ...base, ...empty, irlClaims: [...base.irlClaims, ...base.irlClaims] }, []);
+  }
+  for (const invalid of [{ stripeReceiptClaims: {} }, { stripeReceiptClaimsByBoxId: [] }, { stripeReceiptClaims: [null] }]) {
+    assertExportedBoxes({ ...base, ...invalid }, []);
+    assertExportedBoxes({ ...base, ...invalid, source: 'legacy' }, []);
+  }
+  assertExportedBoxes({ ...base, items: [...base.items, { kind: 'box', refId: '016' }] }, []);
+  assertExportedBoxes({ ...base, irlClaims: [...base.irlClaims, ...base.irlClaims] }, []);
+  assertExportedBoxes({
+    items: [...base.items, { kind: 'box', refId: 17 }],
+    irlClaims: [...base.irlClaims, { boxId: 17, code: '1234567891' }],
+  }, ['1234567890', '1234567891']);
+  assertExportedBoxes({ ...base, source: 'legacy' }, ['1234567890']);
+  assertExportedBoxes({ ...base, source: 'legacy', irlClaims: [{ boxId: 16, code: 'legacy-code' }] }, ['legacy-code']);
+});
 
 test('box exports combine status-only and coded records in either order without suppressing another box', () => {
   const code = 'ABCDEF-1234567890';
@@ -356,7 +485,7 @@ test('box exports combine status-only and coded records in either order without 
   }
 });
 
-test('box exports consider only compatible statuses and never guess between two fallback codes', () => {
+test('box exports reject competing codes even when one is canonical', () => {
   const code = 'ABCDEF-1234567890';
   const other = 'FEDCBA-0987654321';
   const order = readReceiptOrder({
@@ -368,7 +497,22 @@ test('box exports consider only compatible statuses and never guess between two 
     stripeReceiptClaims: [{ boxId: 17, code: 'UVWXYZ-2222222222' }],
     stripeReceiptClaim: { status: 'processing' },
   });
-  assert.deepEqual(buildFulfillmentSecretCodeExportEntries([order]).map(entry => entry.secretCode), [code]);
+  assert.deepEqual(buildFulfillmentSecretCodeExportEntries([order]), []);
+});
+
+test('a malformed direct IRL card claim cannot supply a box code', () => {
+  const claim = { code: 'ABCDEF-1234567890', boxId: 17, receiptKind: 'figure', figureId: 16, receiptAssetId: 'card-16' };
+  for (const stripeReceiptClaim of [claim, { ...claim, figureId: 17, receiptAssetId: '' }, undefined]) {
+    const order = assertExportedBoxes({
+      source: ADMIN_IRL_REDEEM_DELIVERY_ORDER_SOURCE,
+      adminIrlRedeem: { targetKind: 'card_receipt' },
+      items: [{ kind: 'dude', refId: 16, assetId: 'card-16' }, { kind: 'box', refId: 17, assetId: 'pack-17' }],
+      stripeReceiptClaim,
+      irlClaims: [{ boxId: 17, code: '1234567890' }],
+    }, []);
+    assert.deepEqual(order.boxes, [{ boxId: 17, assetId: 'pack-17', dudeIds: [] }]);
+    assert.deepEqual(order.looseDudes, [16]);
+  }
 });
 
 test('direct IRL card exports use the strongest compatible status while retaining the singular identity', () => {
@@ -392,12 +536,37 @@ test('direct IRL card exports use the strongest compatible status while retainin
     assert.deepEqual(buildFulfillmentSecretCodeExportEntries([order]), []);
     assert.equal(countFulfillmentSecretCodeExportEntries([order]), 0);
   }
-  const available = readReceiptOrder({
+  const conflicting = readReceiptOrder({
     ...direct,
     stripeReceiptClaimsByBoxId: { box_16: { code: 'FEDCBA-0987654321', status: 'claimed' } },
     stripeReceiptClaims: [{ boxId: 16, receiptAssetId: 'different-asset', status: 'processing' }],
   });
-  assert.deepEqual(buildFulfillmentSecretCodeExportEntries([available]).map(entry => entry.secretCode), [code]);
+  assert.deepEqual(buildFulfillmentSecretCodeExportEntries([conflicting]), []);
+  const sibling = { kind: 'dude', refId: 17, assetId: 'receipt-17' };
+  for (const items of [[sibling, ...direct.items], [...direct.items, sibling]]) {
+    const claimed = readReceiptOrder({
+      ...direct, items,
+      stripeReceiptClaim: { ...direct.stripeReceiptClaim, code: undefined, status: 'claimed' },
+      stripeReceiptClaimsByBoxId: { box_16: { code, status: 'unclaimed' } },
+    });
+    assert.equal(claimed.cardClaims[0].receiptClaimStatus, 'claimed');
+    assert.deepEqual(buildFulfillmentSecretCodeExportEntries([claimed]), []);
+  }
+  assert.deepEqual(buildFulfillmentSecretCodeExportEntries([readReceiptOrder(direct)]).map(entry => entry.secretCode), [code]);
+  const padded = readReceiptOrder({
+    ...direct, stripeReceiptClaims: [{ boxId: 16, receiptAssetId: ' receipt-16 ' }],
+  });
+  assert.equal(buildFulfillmentCardClaimSecretCodeExportEntry({ order: padded, cardClaimIndex: 0 })?.secretCode, code);
+  for (const items of [
+    [...direct.items, { ...direct.items[0], refId: '016.0' }],
+    [{ kind: 'dude', refId: 16 }], [{ ...direct.items[0], refId: 16.5 }],
+    [{ ...direct.items[0], assetId: 'different-asset' }],
+  ]) {
+    const invalid = readReceiptOrder({ ...direct, items });
+    assert.deepEqual(invalid.looseDudes, items.map(() => 16));
+    assert.deepEqual(buildFulfillmentSecretCodeExportEntries([invalid]), []);
+    assert.equal(buildFulfillmentCardClaimSecretCodeExportEntry({ order: invalid, cardClaimIndex: 0 }), null);
+  }
   const used = readReceiptOrder({
     ...direct,
     stripeReceiptClaim: { ...direct.stripeReceiptClaim, boxId: 16, code: '', status: 'pending' },

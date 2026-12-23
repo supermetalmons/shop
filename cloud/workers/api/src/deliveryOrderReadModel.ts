@@ -3,6 +3,7 @@ import { normalizeFulfillmentStatus, type FulfillmentStatus } from '../../../../
 import { isActiveShipStationLabel, normalizeOptionalFulfillmentTrackingCode } from '../../../../shared/fulfillmentTracking.js';
 import { storedFulfillmentShipStationLabel } from '../../../../shared/shipstationLabels.js';
 import { parseShipStationPackage } from '../../../../shared/shipstationPackage.js';
+import { parseLegacyPositiveInteger } from '../../../../shared/positiveInteger.js';
 import type { FulfillmentShipStationLabel } from '../../../../shared/contracts.js';
 import type { ShipStationPackageInput } from '../../../../shared/shipstationPackage.js';
 import type { CommerceDocumentData, CommerceJsonValue } from './commerceRepositoryTypes.js';
@@ -266,8 +267,7 @@ export function parseDeliveryShipmentItemCounts(order: Record<string, unknown>):
   let looseItemCount = 0;
   for (const item of items) {
     if (!isRecord(item) || (item.kind !== 'box' && item.kind !== 'dude')) continue;
-    const refId = Math.floor(Number(item.refId));
-    if (!Number.isFinite(refId) || refId <= 0) continue;
+    if (parseLegacyPositiveInteger(item.refId) === null) continue;
     if (item.kind === 'box') boxCount += 1;
     else looseItemCount += 1;
   }
