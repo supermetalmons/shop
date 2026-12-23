@@ -1,0 +1,80 @@
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, mkdtempDisposableSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { runCheckoutGit } from './checkoutGit.ts';
+
+const dependencies = ['node_modules', 'cloud/workers/api/node_modules', 'cloud/workers/frontend/node_modules',
+  'onchain/ethereum/node_modules'];
+
+function releaseFiles(root) {
+  for (const operation of ['111k-assets', '111k-collection-blocks']) {
+    if (lstatSync(join(root, '.cache', operation, 'recovery.json'), { throwIfNoEntry: false })) {
+      throw new Error(`Resume the interrupted ${operation} import before releasing the Workers.`);
+    }
+  }
+  const files = (...args) => runCheckoutGit(root, ['ls-files', '-z', '--exclude-standard', ...args]).split('\0').filter(Boolean);
+  const names = new Set([...files('--cached', '--others'), ...files('--others', '--ignored', '--', 'public')]);
+  for (const name of names) {
+    if (basename(name) === '.DS_Store' || name.split('/').includes('node_modules') ||
+      name.startsWith('.operations/') || name === 'cloud/workers/frontend/.env.bundle-scan') names.delete(name);
+  }
+  return names;
+}
+
+function copySource(root, destination) {
+  const inputs = new Map();
+  for (const name of releaseFiles(root)) {
+    const file = join(root, name);
+    const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!stat) continue;
+    if (!stat.isFile()) throw new Error(`Expected a regular release input: ${name}`);
+    const bytes = readFileSync(file);
+    const target = join(destination, name);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, bytes, { flag: 'wx', mode: Number(stat.mode & 0o777n) });
+    inputs.set(name, {
+      original: stat.ctimeNs, copy: lstatSync(target, { bigint: true }).ctimeNs,
+      digest: createHash('sha256').update(bytes).digest('hex'),
+    });
+  }
+  return inputs;
+}
+
+function verifySource(root, inputs, tree) {
+  const names = releaseFiles(root);
+  for (const name of new Set([...names, ...inputs.keys()])) {
+    const expected = inputs.get(name);
+    const file = join(root, name);
+    const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!expected && !stat) continue;
+    if (!expected || !stat?.isFile() || (tree === 'original' && !names.has(name)) ||
+      stat.ctimeNs !== expected[tree] || createHash('sha256').update(readFileSync(file)).digest('hex') !== expected.digest) {
+      throw new Error(`Source changed during paired Worker validation: ${name}. Restart the release.`);
+    }
+  }
+}
+
+export function snapshotReleaseSource(root) {
+  const cache = join(root, 'cloud/workers/api/.cache');
+  mkdirSync(cache, { recursive: true });
+  const directory = mkdtempDisposableSync(join(cache, 'worker-release-'));
+  try {
+    const inputs = copySource(root, directory.path);
+    runCheckoutGit(directory.path, ['init', '--quiet']);
+    for (const name of dependencies) {
+      const installed = join(root, name);
+      if (existsSync(installed)) symlinkSync(installed, join(directory.path, name), 'dir');
+    }
+    return {
+      path: directory.path,
+      verify() {
+        verifySource(root, inputs, 'original');
+        verifySource(directory.path, inputs, 'copy');
+      },
+      [Symbol.dispose]() { directory.remove(); },
+    };
+  } catch (error) {
+    directory.remove();
+    throw error;
+  }
+}

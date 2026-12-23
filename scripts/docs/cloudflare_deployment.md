@@ -39,6 +39,39 @@ Operators migrating from a global API key can set a scoped `CLOUDFLARE_API_TOKEN
 or remove `CLOUDFLARE_API_KEY` and `CF_API_KEY` from the environment and private
 dotenv files before using `npm run cf:api -- login`.
 
+## Paired Worker releases
+
+Use `npm run deploy:both` when releasing the API and storefront together.
+It runs generated data and Ethereum asset checks once, checks both Workers'
+types and tests, and splits the shop tests between `test:api` and `test:unit`.
+Each invocation validates both private packages, including API startup,
+Chromium history, the [frontend release scan](#frontend-worker) and both
+Cloudflare dry runs, before starting any database changes.
+
+For local validation alone, run `npm run dry-run:both`. It skips remote D1
+operations and publication. Results are never reused across invocations.
+
+The paired runner copies the current source into a disposable workspace in
+`cloud/workers/api/.cache/`. The copy includes uncommitted changes, nonignored
+new files and public assets, excluding Finder's `.DS_Store` files. Both builds,
+their tests and the D1 checks use that copy. The storefront build leaves the
+checkout's `dist/` untouched. The runner checks for interrupted 111k imports
+in the checkout without copying recovery journals. Only the browser scanner
+reads the original private scan configuration and manifests.
+
+Keep the checkout and installed dependencies stable. The runner links the
+installed dependencies and checks both source trees after the source tests,
+before each migration, database check and Commerce preflight, and immediately
+before API publication. If the source changes, the runner stops at the next
+check. Any migrations that have already run remain applied.
+
+The [API rollout rules](#api-worker) apply unchanged. Use `npm run deploy:both:full`
+when the release requires a full Commerce audit. Both publish commands
+deploy the API first. If API publication fails, the frontend stays untouched.
+If only frontend publication fails, verify the deployed versions and retry
+the frontend from the same source with `npm run deploy`. Publication of the
+two Workers is sequential and there is no automatic rollback.
+
 ## Frontend Worker
 
 Bundle validation requires `ETHEREUM_PRE111K_ACCESS_CODES` as the same JSON array

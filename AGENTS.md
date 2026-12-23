@@ -6,6 +6,10 @@ Use `npm run deploy:api` for routine API releases. It runs bounded Commerce
 schema, control-state, and inventory-readiness checks without paging business
 records. Do not run the full Commerce audit merely because code is being deployed.
 
+When deploying both Workers together, use `npm run deploy:both` to run shared
+checks once and publish the API first. The same Commerce audit rules apply
+to `npm run deploy:both:full` as to `npm run deploy:api:full`.
+
 Use `npm run deploy:api:full`, or explicitly run `npm run check:commerce-d1`,
 when changes affect persisted Commerce schemas or row semantics, after data
 migrations, backfills, restores, repairs, or inventory initialization/manifest
