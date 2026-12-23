@@ -3,12 +3,14 @@ import test, { type TestContext } from 'node:test';
 import { handleProfileWriteRequest } from '../../cloud/workers/api/src/profileWrites.ts';
 import { handleStaffReadRequest } from '../../cloud/workers/api/src/staffReads.ts';
 import {
-  LABEL_PURCHASE_BODY, LABEL_VOID_BODY, OWNER, SHIP_FROM, SHIPSTATION_RATE, d1Dependencies, orderFixture,
+  LABEL_PURCHASE_BODY, LABEL_VOID_BODY, NOW_MS, OWNER, SHIP_FROM, SHIPSTATION_RATE, d1Dependencies, orderFixture,
 } from '../../cloud/workers/api/test/profileWriteTestSupport.ts';
 import { d1StaffDependencies } from '../../cloud/workers/api/test/readTestFixtures.ts';
 import { fulfillmentRoutes } from '../../shared/api/fulfillment.ts';
 import type { FulfillmentTrackingResponse } from '../../shared/contracts.ts';
+import { canAddShipStationShipment } from '../../shared/fulfillmentTracking.ts';
 import { createFulfillmentApiClient } from '../../src/api/fulfillment.ts';
+import { statusTracking } from '../../src/fulfillment/orderTracking.ts';
 import { canEditFulfillmentOrderAddress } from '../../src/lib/fulfillmentOrderVisibility.ts';
 import { workerApiCall } from '../helpers/workerApiCall.ts';
 
@@ -123,6 +125,82 @@ for (const labelStatus of ['voided', 'error']) {
   });
 }
 
+for (const status of ['completed', 'processing', 'error']) {
+  test(`retired unlinked ${status} label hides tracking and keeps staff controls consistent with writes`, async t => {
+    const label = { labelId: 'old', shipmentId: 'shipment-1', status, carrierCode: 'usps', trackingNumber: 'OLD' };
+    const client = fulfillmentClient(t, async () => assert.fail('Unexpected provider call'), {
+      shipstation: { label, voidedLabelIds: [label.labelId] },
+      fulfillmentTrackingCode: 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD',
+    });
+    const { orders: [order] } = await client.listFulfillmentOrders({ dropId });
+    assert.equal(order.fulfillmentTrackingCode, undefined);
+    assert.equal(order.shipstationLabel, undefined);
+    assert.equal(canAddShipStationShipment(order), false);
+    await assert.rejects(client.addFulfillmentOrderToShipStation(deliveryId, dropId), /check the label/i);
+    assert.equal(canEditFulfillmentOrderAddress(order, { showFullAddress: true, hasAddressAccess: true }), status === 'error');
+    const edit = client.updateFulfillmentAddress(deliveryId, full, dropId);
+    if (status === 'error') assert.equal((await edit).address.full, full);
+    else await assert.rejects(edit, /void it before changing/i);
+  });
+}
+
+test('adopting the shipment of an unlinked voided label returns the same visible tracking as retry and reload', async t => {
+  const label = { labelId: 'old', shipmentId: 'shipment-1', status: 'voided', carrierCode: 'usps', trackingNumber: 'OLD' };
+  const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  const other = 'https://tracking.example/manual';
+  for (const [code, manual, expected] of [[url, false, null], ['OLD', false, null], [url, true, url], [other, false, other]] as const) {
+    const calls: string[] = [];
+    const client = fulfillmentClient(t, async input => {
+      calls.push(new URL(String(input)).pathname);
+      return Response.json({ shipment: { shipment_id: label.shipmentId, shipment_status: 'pending', packages: [] } });
+    }, {
+      shipstation: { label }, fulfillmentTrackingCode: code,
+      ...(manual ? { fulfillmentTrackingOwnership: { mode: 'manual', code, status: null, numberedLabelId: null } } : {}),
+    });
+    const adopted = await client.addFulfillmentOrderToShipStation(deliveryId, dropId);
+    const retry = await client.addFulfillmentOrderToShipStation(deliveryId, dropId);
+    const { orders: [order] } = await client.listFulfillmentOrders({ dropId });
+    assert.deepEqual(calls, ['/v2/shipments/external_shipment_id/mons-card_nft_2-7']);
+    assert.equal(adopted.alreadyAdded, true);
+    assert.equal(adopted.fulfillmentTrackingVersion, (await client.storedTracking()).fulfillmentTrackingVersion);
+    assert.equal(adopted.fulfillmentTrackingCode, expected);
+    assert.deepEqual(tracking(retry), tracking(adopted));
+    assert.equal(order.fulfillmentTrackingVersion, adopted.fulfillmentTrackingVersion);
+    assert.equal(order.fulfillmentTrackingCode, expected ?? undefined);
+    assert.equal(client.fixture.read().fulfillmentTrackingCode, code);
+  }
+});
+
+test('active label tracking agrees across shipment lookup, status saves and staff reloads', async t => {
+  const label = { labelId: 'label-1', shipmentId: 'shipment-1', status: 'completed', carrierCode: 'usps', trackingNumber: 'OLD' };
+  const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  for (const [status, code, manual, expected] of [
+    ['Preparing', 'OLD', false, url],
+    ['Preparing', undefined, false, url],
+    ['Preparing', 'OLD', true, 'OLD'],
+    ['Shipped', 'OLD', false, url],
+    ['Shipped', undefined, false, null],
+  ] as const) {
+    const client = fulfillmentClient(t, async () => assert.fail('Unexpected provider call'), {
+      fulfillmentStatus: status, shipstation: { shipmentId: label.shipmentId, label },
+      ...(code ? { fulfillmentTrackingCode: code } : {}),
+      ...(manual ? { fulfillmentTrackingOwnership: { mode: 'manual', code, status, numberedLabelId: label.labelId } } : {}),
+    });
+    const check = async (visible: string | null) => {
+      const { orders: [order] } = await client.listFulfillmentOrders({ dropId });
+      const shipment = await client.addFulfillmentOrderToShipStation(deliveryId, dropId);
+      assert.equal(order.fulfillmentTrackingCode, visible ?? undefined);
+      assert.deepEqual(tracking(shipment), { fulfillmentTrackingCode: visible, fulfillmentTrackingVersion: order.fulfillmentTrackingVersion });
+      return tracking(shipment);
+    };
+    await check(expected);
+    assert.equal(client.fixture.read().fulfillmentTrackingCode, code);
+    const saved = await client.updateFulfillmentStatus(deliveryId, status === 'Shipped' ? 'Preparing' : '', dropId, status);
+    assert.deepEqual(tracking(saved), await check(manual ? 'OLD' : url));
+    if (!code) assert.equal(client.fixture.read().fulfillmentTrackingCode, undefined);
+  }
+});
+
 test('legacy tracking survives status changes and reloads and stays editable without reactivating the label', async t => {
   const label = {
     labelId: 'label-1', shipmentId: 'shipment-1', status: 'completed', carrierCode: 'stamps_com', trackingNumber: 'TRACK1',
@@ -152,7 +230,8 @@ test('legacy tracking survives status changes and reloads and stays editable wit
     }
     await client.updateFulfillmentStatus(deliveryId, 'Shipped', dropId, 'Shipped', '');
     assert.equal((await read()).fulfillmentTrackingCode, undefined);
-    await client.updateFulfillmentStatus(deliveryId, 'Preparing', dropId, 'Shipped');
+    const preparing = await client.updateFulfillmentStatus(deliveryId, 'Preparing', dropId, 'Shipped');
+    assert.equal(preparing.fulfillmentTrackingCode, null);
     assert.equal((await read()).fulfillmentTrackingCode, undefined);
     await assert.rejects(client.updateFulfillmentStatus(deliveryId, 'Shipped', dropId, 'Preparing', url), /shipment/i);
     await client.updateFulfillmentStatus(deliveryId, 'Shipped', dropId, 'Preparing', { mode: 'preserve', value: url });
@@ -179,6 +258,9 @@ test('conflicting stored labels cannot supply staff tracking or mark another shi
     assert.equal(orders[0].shipstationLabel, undefined);
     assert.equal(orders[0].fulfillmentTrackingCode, undefined);
     assert.equal(orders[0].shipstationPurchaseUnknown, true);
+    const existing = await client.addFulfillmentOrderToShipStation(deliveryId, dropId);
+    assert.equal(existing.fulfillmentTrackingCode, null);
+    assert.equal(existing.fulfillmentTrackingVersion, orders[0].fulfillmentTrackingVersion);
     await assert.rejects(client.updateFulfillmentStatus(deliveryId, 'Shipped', dropId, '', {
       mode: 'carrier', value: 'TRACK2',
     }), /shipment/i);
@@ -190,6 +272,46 @@ test('conflicting stored labels cannot supply staff tracking or mark another shi
     const updated = await client.updateFulfillmentStatus(deliveryId, 'Shipped', dropId, '', manual);
     assert.equal(updated.fulfillmentTrackingCode, manual);
     assert.equal((await client.listFulfillmentOrders({ dropId })).orders[0].fulfillmentTrackingCode, manual);
+  }
+});
+
+test('terminal label IDs suppress automatic tracking on reads and status saves while preserving explicit manual links', async t => {
+  const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  for (const status of ['completed', 'error', 'voided']) {
+    const label = { labelId: 'old', shipmentId: 'shipment-1', status, carrierCode: 'usps', trackingNumber: 'OLD' };
+    for (const manual of [false, true]) {
+      const client = fulfillmentClient(t, async () => assert.fail('Unexpected provider call'), {
+        fulfillmentStatus: 'Shipped', fulfillmentTrackingCode: url,
+        ...(manual ? { fulfillmentTrackingOwnership: { mode: 'manual', code: url, status: 'Shipped', numberedLabelId: null } } : {}),
+        shipstation: {
+          shipmentId: label.shipmentId, label, voidedLabelIds: status === 'voided' ? [] : [label.labelId],
+          labelPurchase: { status: 'purchasing', claimedAt: NOW_MS },
+        },
+      });
+      const expected = manual ? url : undefined;
+      const { orders: [order] } = await client.listFulfillmentOrders({ dropId });
+      assert.equal(order.shipstationLabel?.status, 'voided');
+      assert.equal(order.fulfillmentTrackingCode, expected);
+      assert.equal(statusTracking(order).canSelectCarrier, false);
+      assert.equal(statusTracking(order).input, expected ?? '');
+      const history = await client.fixture.repository.queryShipmentHistoryPage({ owner: OWNER, limit: 1 });
+      assert.equal(history.orders[0].fulfillmentTrackingCode, undefined);
+      for (const response of [
+        await client.getFulfillmentShipStationLabel(deliveryId, dropId),
+        await client.getFulfillmentShipStationRates(deliveryId, dropId),
+      ]) {
+        assert.equal(response.label?.status, 'voided');
+        assert.equal(response.fulfillmentTrackingCode, expected ?? null);
+      }
+      assert.equal(client.fixture.read().fulfillmentTrackingCode, url);
+      if (!manual) await assert.rejects(client.updateFulfillmentStatus(deliveryId, 'Shipped', dropId, 'Shipped', url), /voided/i);
+      const saved = await client.updateFulfillmentStatus(deliveryId, 'Shipped', dropId, 'Shipped', manual ? ` ${url} ` : undefined);
+      assert.equal(saved.fulfillmentTrackingCode, expected ?? null);
+      assert.deepEqual(tracking(saved), await client.storedTracking());
+      assert.deepEqual(client.fixture.read().fulfillmentTrackingOwnership, {
+        mode: manual ? 'manual' : 'automatic', status: 'Shipped', numberedLabelId: null, code: expected ?? null,
+      });
+    }
   }
 });
 

@@ -15,6 +15,8 @@ export type LabelSearch = Readonly<{
 export type DiscoveredLabel = ShipStationLabelResult & {
   source: 'list' | 'lookup';
   errorPeers?: ShipStationErrorPeer[];
+  emailReviewId?: string;
+  trackingEvidence?: readonly Label[];
 };
 
 type StoredDecision =
@@ -89,27 +91,64 @@ const ambiguousErrors = {
 
 export type ScanPhase = 'initial' | 'retry' | 'recheck' | 'replacement-only' | 'missing';
 
-function errorOrder(a: Label, b: Label) {
+function newestFirst(a: Label, b: Label) {
   return (b.purchasedAt ?? 0) - (a.purchasedAt ?? 0) || (a.labelId < b.labelId ? -1 : a.labelId > b.labelId ? 1 : 0);
+}
+
+function resolveListing(
+  { inactive, voidedLabelIds }: LabelSearch,
+  listed: readonly Label[],
+  verified: ReadonlyMap<string, ShipStationLabelResult>,
+) {
+  const resolved: Label[] = [];
+  for (const [id, group] of Map.groupBy(listed, row => row.labelId)) {
+    if (group.length === 1) {
+      resolved.push(group[0]);
+      continue;
+    }
+    const stored = inactive?.labelId === id ? inactive : undefined;
+    if (voidedLabelIds.has(id) && stored?.status !== 'voided') continue;
+    const direct = verified.get(id)?.label;
+    if (!direct) {
+      const active = group.find(isActiveShipStationLabel);
+      if (active) resolved.push(active);
+    }
+    const rows = direct?.status === 'error' ? group : group.filter(row => row.status === (stored?.status ?? 'error'));
+    if (!rows.length) continue;
+    let selected = rows[0];
+    let trackingNumber: string | undefined;
+    for (const row of rows) {
+      const date = compareErrorDates(row.purchasedAt, selected.purchasedAt);
+      if (date.conflict) return;
+      if (date.time !== selected.purchasedAt) selected = row;
+      if (row.status !== 'error' || !row.trackingNumber) continue;
+      if (trackingNumber && trackingNumber !== row.trackingNumber) return;
+      trackingNumber = row.trackingNumber;
+    }
+    if (direct && trackingNumber && direct.trackingNumber !== trackingNumber) return;
+    resolved.push(trackingNumber && !selected.trackingNumber ? { ...selected, trackingNumber } : selected);
+  }
+  return resolved;
 }
 
 export function decideLabelScan(
   search: LabelSearch,
-  listed: readonly Label[],
+  rows: readonly Label[],
   verified: ReadonlyMap<string, ShipStationLabelResult>,
   phase: ScanPhase,
 ): ScanDecision {
   const { inactive, voidedLabelIds, latestVoidedLabelCreatedAt: voidDate } = search;
-  for (const result of verified.values()) {
-    if (isActiveShipStationLabel(result.label) && !voidedLabelIds.has(result.label.labelId)) {
-      return { kind: 'adopt', result: { ...result, source: 'lookup' } };
-    }
-  }
+  const active = [...verified.values()]
+    .filter(({ label }) => isActiveShipStationLabel(label) && !voidedLabelIds.has(label.labelId))
+    .sort((a, b) => newestFirst(a.label, b.label))[0];
+  if (active) return { kind: 'adopt', result: { ...active, source: 'lookup' } };
   if (phase === 'replacement-only') {
     return { kind: 'review', reason: 'Check the conflicting label in ShipStation before continuing.' };
   }
   if (phase === 'missing') return { kind: 'hold' };
 
+  const listed = resolveListing(search, rows, verified);
+  if (!listed) return { kind: 'review', reason: 'ShipStation returned conflicting dates or tracking numbers for the same label.' };
   const current = inactive?.status === 'error' ? inactive : undefined;
   const listedDate = inactive && listed.find(row => row.labelId === inactive.labelId && row.status === inactive.status)?.purchasedAt;
   const previousDate = search.errorCreatedAt ?? (search.errorPeers.length ? current?.purchasedAt : undefined);
@@ -123,7 +162,7 @@ export function decideLabelScan(
   }
 
   let conflict: Label | undefined;
-  const errors = new Map<string, Label>();
+  const candidates: Label[] = [];
   for (const row of listed) {
     if (voidedLabelIds.has(row.labelId)) continue;
     if (inactive?.labelId === row.labelId) {
@@ -152,9 +191,9 @@ export function decideLabelScan(
     }
     if (peer && label.purchasedAt === inactiveDate &&
       (!label.trackingNumber || known.get(label.labelId) === label.trackingNumber)) continue;
-    errors.set(label.labelId, label);
+    candidates.push(label);
   }
-  const candidates = [...errors.values()].sort(errorOrder);
+  candidates.sort(newestFirst);
   const first = candidates[0];
   if (!first) {
     if (conflict) return { kind: 'adopt', result: { source: 'list', label: conflict } };

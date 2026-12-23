@@ -35,6 +35,14 @@ export function isActiveShipStationLabel(
 
 type TrackingLabel = Pick<FulfillmentShipStationLabel, 'status' | 'trackingNumber' | 'carrierCode' | 'serviceCode' | 'trackable'>;
 
+export function shipStationLabelForTracking(
+  label: FulfillmentShipStationLabel | undefined,
+  voidedLabelIds: unknown,
+): FulfillmentShipStationLabel | undefined {
+  return label && label.status !== 'voided' && Array.isArray(voidedLabelIds) && voidedLabelIds.includes(label.labelId)
+    ? { ...label, status: 'voided' } : label;
+}
+
 export function shipStationTrackingHref(label: TrackingLabel | undefined): string | undefined {
   if (!label || !isActiveShipStationLabel(label) || label.trackable === false) return undefined;
   return carrierTrackingHref(label);
@@ -65,6 +73,7 @@ export function isShipStationLabelTrackingCode(code: string | undefined, label: 
 }
 
 export function isAutomaticShipStationTracking(code: string | undefined, label: TrackingLabel | undefined): boolean {
+  if (label?.status === 'voided') return isShipStationLabelTrackingCode(code, label);
   return Boolean(code && label && (code === label.trackingNumber || code === shipStationTrackingHref(label)));
 }
 
@@ -81,6 +90,7 @@ export function fulfillmentTrackingForShipment(
   label: TrackingLabel | undefined,
   currentStatus: FulfillmentStatus | '' | undefined,
 ): string | undefined {
+  if (label?.status === 'voided' && isShipStationLabelTrackingCode(trackingCode, label)) return undefined;
   const useLabel = trackingCode === undefined
     ? currentStatus !== 'Shipped'
     : trackingCode !== '' && trackingCode.trim() === label?.trackingNumber;

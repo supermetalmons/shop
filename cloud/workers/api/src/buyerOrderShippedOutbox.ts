@@ -3,6 +3,7 @@ import type { NotificationOutboxRecord } from '../../../../shared/notificationOu
 import {
   createBuyerOrderShippedNotificationJob,
   isBuyerOrderShippedNotificationEligible,
+  shipmentEmailHeld,
 } from './buyerOrderShipped.js';
 import { D1CommerceRepository, commerceKeyFromPath } from './commerceRepository.js';
 import type { NotificationOutboxCandidate } from './commerceDiscoveryCandidates.js';
@@ -47,7 +48,10 @@ export async function publishBuyerOrderShippedNotificationDetailed(args: {
   if (!document) return { outcome: 'skipped', published: false };
   const record = await args.repository.notificationOutbox.get(key.path, 'shipped');
   if (!record) return { outcome: 'skipped', published: false };
-  if (!isBuyerOrderShippedNotificationEligible(document.data, record.entries[0]?.payload)) {
+  if (record.state === 'pending' && shipmentEmailHeld(document.data, record.entries[0], nowMs())) {
+    return { outcome: 'deferred', published: false };
+  }
+  if (!isBuyerOrderShippedNotificationEligible(document.data, record.entries[0])) {
     if (record.state === 'queued') return { outcome: 'completed', published: true };
     if (record.state === 'pending') {
       const cancelled = await args.repository.notificationOutbox.compareAndSet({
@@ -87,7 +91,9 @@ export async function publishBuyerOrderShippedNotificationDetailed(args: {
     queue: args.queue,
     prepareAndPersist: async () => {
       const latest = await args.repository.get(key);
-      if (!latest || !isBuyerOrderShippedNotificationEligible(latest.data, claim.entries[0].payload)) {
+      const entry = claim.entries[0];
+      if (latest && shipmentEmailHeld(latest.data, entry, nowMs())) return [];
+      if (!latest || !isBuyerOrderShippedNotificationEligible(latest.data, entry)) {
         if (latest) {
           const cancelled = await updateClaimedNotificationOutbox({
             ...claimArgs,
@@ -98,7 +104,6 @@ export async function publishBuyerOrderShippedNotificationDetailed(args: {
         }
         throw new Error('Shipped notification order is no longer eligible.');
       }
-      const entry = claim.entries[0];
       const job = entry.payload || await createBuyerOrderShippedNotificationJob({
         deliveryId: Number(key.documentId),
         dropId: key.dropId!,
@@ -107,12 +112,11 @@ export async function publishBuyerOrderShippedNotificationDetailed(args: {
         order: latest.data,
       });
       const stored = await persistClaimedNotificationJobs({ ...claimArgs, jobs: [job], parentVersion: latest.version });
-      if (!stored) {
-        throw new Error('Shipped notification claim changed.');
-      }
+      if (!stored) return [];
       claimArgs.claim = stored;
       const beforeSend = await args.repository.get(key);
-      if (!beforeSend || !isBuyerOrderShippedNotificationEligible(beforeSend.data, job)) {
+      if (beforeSend && shipmentEmailHeld(beforeSend.data, stored.entries[0], nowMs())) return [];
+      if (!beforeSend || !isBuyerOrderShippedNotificationEligible(beforeSend.data, stored.entries[0])) {
         if (beforeSend) {
           const cancelled = await updateClaimedNotificationOutbox({
             ...claimArgs, parentVersion: beforeSend.version, update: cancelledNotification,
@@ -122,13 +126,15 @@ export async function publishBuyerOrderShippedNotificationDetailed(args: {
         throw new Error('Shipped notification order changed before publication.');
       }
       const checked = await updateClaimedNotificationOutbox({ ...claimArgs, parentVersion: beforeSend.version, update: () => ({}) });
-      if (!checked) {
-        throw new Error('Shipped notification claim changed before publication.');
-      }
+      if (!checked) return [];
       claimArgs.claim = checked;
       return [job];
     },
     finalize: async (jobs) => {
+      if (!jobs.length) {
+        await releaseNotificationOutboxClaim(claimArgs);
+        return { outcome: 'deferred' as const, published: false };
+      }
       const updated = await markClaimedNotificationQueued({ ...claimArgs, jobs: [...jobs] });
       if (!updated) {
         throw new Error('Shipped notification finalization lost its claim.');

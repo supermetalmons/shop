@@ -1,6 +1,9 @@
 import { parseDeliveryOrderNotificationView, type DeliveryOrderNotificationView } from './deliveryOrderNotificationView.js';
-import { parseDeliveryOrderShipStation } from './deliveryOrderReadModel.js';
-import { isShipStationLabelTrackingCode } from '../../../../shared/fulfillmentTracking.js';
+import { parseDeliveryOrderShipStation, parseFulfillmentTrackingOwnership } from './deliveryOrderReadModel.js';
+import { isShipStationLabelTrackingCode, shipStationTrackingHref } from '../../../../shared/fulfillmentTracking.js';
+import type { NotificationOutboxEntry } from '../../../../shared/notificationOutbox.js';
+import { isRecord } from './dataAccess.js';
+import { isRetiredShipStationTracking } from './shipstation/tracking.js';
 import { buildBuyerOrderShippedEmailContent } from './notificationEmails.js';
 import { shouldNotifyBuyerForDeliveryShippedWrite } from './notifications.js';
 import { isInternalReceiptDeliveryOrderSource } from '../../../../shared/fulfillmentSources.js';
@@ -47,20 +50,35 @@ function shippedWithTracking(order: DeliveryOrderNotificationView): boolean {
   return !isIgnoredSource(order) && order.shippedWithTracking;
 }
 
+type ShipmentEmail = Pick<NotificationOutboxEntry, 'jobId' | 'payload'>;
+
+export function shipmentEmailUrl(order: DeliveryOrder, entry?: ShipmentEmail) {
+  return entry?.payload ? /^Tracking: (.+)$/m.exec(entry.payload.text)?.[1] : parseDeliveryOrderNotificationView(order).trackingUrl;
+}
+
+export function shipmentEmailHeld(order: DeliveryOrder, entry: ShipmentEmail, nowMs: number) {
+  const saved = order.fulfillmentShippedLabel;
+  return isRecord(saved) && saved.jobId === entry.jobId && typeof saved.reviewUntilMs === 'number' &&
+    saved.reviewUntilMs > nowMs;
+}
+
 export function isBuyerOrderShippedNotificationEligible(
   order: DeliveryOrder,
-  job?: NotificationEmailJobV1,
+  entry?: ShipmentEmail,
   matchesRetiredTracking?: (code: string) => boolean,
 ): boolean {
   const notification = parseDeliveryOrderNotificationView(order);
   if (!shippedWithTracking(notification) || !notification.buyerRecipient) return false;
-  if (!job) return true;
-  const { shipmentId, label, voidedLabelIds } = parseDeliveryOrderShipStation(order);
-  const retired = label && (label.status === 'voided' || voidedLabelIds.includes(label.labelId) ||
-    (shipmentId && shipmentId !== label.shipmentId));
-  if (!retired && !matchesRetiredTracking) return true;
-  const savedUrl = /^Tracking: (.+)$/m.exec(job.text)?.[1];
-  return Boolean(savedUrl && !(retired && isShipStationLabelTrackingCode(savedUrl, label)) && !matchesRetiredTracking?.(savedUrl));
+  const saved = order.fulfillmentShippedLabel;
+  const retiredUrl = entry && isRecord(saved) && saved.jobId === entry.jobId && typeof saved.trackingUrl === 'string'
+    ? saved.trackingUrl : undefined;
+  const url = !entry?.payload && retiredUrl && parseFulfillmentTrackingOwnership(order)?.mode !== 'manual'
+    ? retiredUrl : shipmentEmailUrl(order, entry);
+  if (!url) return false;
+  const { shipmentId, trackingLabel: label } = parseDeliveryOrderShipStation(order);
+  if (label && label.shipmentId === shipmentId && shipStationTrackingHref(label) === url) return true;
+  if (retiredUrl === url || isRetiredShipStationTracking(order, url) || matchesRetiredTracking?.(url)) return false;
+  return !(label && shipmentId && shipmentId !== label.shipmentId && isShipStationLabelTrackingCode(url, label));
 }
 
 export function decideBuyerOrderShippedNotification(args: {

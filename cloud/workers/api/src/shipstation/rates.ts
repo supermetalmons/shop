@@ -6,7 +6,6 @@ import {
   captureShipStationTracking,
   hasUnidentifiedPurchase,
   isLiveShipStationPurchase,
-  rejectIrlShipStationOrder,
   requireShipStationShipmentId,
   shipStationExpectation,
   shipStationLabelIdentity,
@@ -67,6 +66,7 @@ import {
   defineProfileWriteOperation,
 } from '../profileWriteOperation.js';
 import { reconcileFulfillmentShipStationLabel } from './labelReconciliation.js';
+import { loadOrderForLabelAction } from './labelStore.js';
 
 const SHIPSTATION_RATES_OPERATION_TIMEOUT_MS = 55_000;
 const MAX_SHIPSTATION_RATES_REQUEST_BYTES = 2048;
@@ -261,14 +261,13 @@ async function getFulfillmentShipStationRates(
   let rateRequestCompleted = false;
   try {
     const shipFrom = parseShipStationShipFrom(shipFromSecret);
-    const initial = await loadDeliveryOrderDocument(common, dropId, body.deliveryId);
+    const initial = await loadOrderForLabelAction(common, dropId, body.deliveryId);
     let order = initial.data;
-    rejectIrlShipStationOrder(order);
     shipmentId = requireShipStationShipmentId(order);
     const before = parseDeliveryOrderShipStation(order);
     if (isLiveShipStationPurchase(before.labelPurchase, common.nowMs) || hasUnidentifiedPurchase(before)) {
       captureShipStationTracking(common, initial);
-      const label = before.label;
+      const label = before.trackingLabel;
       return {
         deliveryId: body.deliveryId, shipmentId, purchaseUnknown: true,
         label: label?.shipmentId === shipmentId ? label : undefined,

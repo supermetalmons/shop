@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import type { GetFulfillmentShipStationLabelRequest } from '../../../../shared/contracts.ts';
-import type { CommerceDocumentData } from '../src/commerceRepository.ts';
+import { commerceFieldValue, type CommerceDocumentData } from '../src/commerceRepository.ts';
 import { ProfileReadError } from '../src/dataAccess.ts';
 import { handleProfileWriteRequest } from '../src/profileWrites.ts';
 import {
@@ -26,10 +26,15 @@ function purchaseState(order: ReturnType<typeof purchaseOrder>) {
 }
 
 function assertPurchaseCommits(commits: CommerceDocumentData[], quotedRates: CommerceDocumentData[string], labelId: string) {
-  assert.equal(commits.length, 2);
-  const [claimed, purchased] = commits;
+  assert.equal(commits.length, 3);
+  const [claimed, submitting, purchased] = commits;
   assert.partialDeepStrictEqual(claimed.labelPurchase, {
-    status: 'purchasing', requestId: LABEL_PURCHASE_BODY.requestId, claimedBy: OWNER, claimedAt: NOW_MS,
+    status: 'purchasing', phase: 'preparing', requestId: LABEL_PURCHASE_BODY.requestId, claimedBy: OWNER, claimedAt: NOW_MS,
+  });
+  const { attemptId } = claimed.labelPurchase as CommerceDocumentData;
+  assert.ok(attemptId);
+  assert.partialDeepStrictEqual(submitting.labelPurchase, {
+    status: 'purchasing', phase: 'submitting', attemptId, requestId: LABEL_PURCHASE_BODY.requestId,
   });
   assert.deepEqual(claimed.rateQuotes, quotedRates);
   assert.equal(claimed.label, undefined);
@@ -181,12 +186,17 @@ test('a paid label keeps purchase details through an error and a sparse completi
 
 test('ShipStation checks the origin day before rate lookup and immediately before charging an open quote', async t => {
   for (const mode of [
-    'same-day', 'stale-quote', 'stale-provider', 'stale-shipment', 'stale-shipment-undated-rate', 'midnight', 'carrier-next-day',
+    'same-day', 'stale-quote', 'stale-provider', 'stale-shipment', 'stale-shipment-undated-rate', 'midnight', 'midnight-at-commit', 'carrier-next-day',
   ]) {
     const order = purchaseOrder(t);
     let now = Date.parse('2026-12-16T04:59:59Z');
     const ratesUpdatedAt = now - (mode === 'stale-quote' ? 86_400_000 : 60_000);
     await order.patch({ shipstation: { ...order.station(), ratesUpdatedAt } });
+    if (mode === 'midnight-at-commit') {
+      order.afterWrite = () => {
+        if ((order.station().labelPurchase as CommerceDocumentData)?.phase === 'submitting') now += 1000;
+      };
+    }
     let rateLookups = 0;
     let charges = 0;
     const providerFetch: typeof fetch = async input => {
@@ -316,6 +326,35 @@ test('ShipStation stops purchases on current label errors and ignores earlier er
     assert.equal(charged, retry || mode === 'purchase-error' ? 1 : 0, mode);
     assert.equal(order.station().labelPurchase, undefined);
     assert.equal(order.station().rateQuotes, undefined);
+  }
+});
+
+test('conflicting duplicate dates block postage in either listing order on both purchase scans', async t => {
+  const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+  const failed = (ms: number) => ({
+    label_id: 'failed', shipment_id: 'shipment-1', status: 'error', created_at: new Date(NOW_MS - 1000 + ms).toISOString(),
+  });
+  const other = { ...failed(500), label_id: 'other', tracking_number: 'NEW' };
+  for (const scan of [1, 2]) for (const rows of [[failed(800), failed(200), other], [other, failed(200), failed(800)]]) {
+    const order = purchaseOrder(t);
+    await order.patch({ 'shipstation.label': { labelId: 'failed', shipmentId: 'shipment-1', status: 'error' } });
+    let lists = 0;
+    let charges = 0;
+    const { response } = await handleProfileWriteRequest(request(path, LABEL_PURCHASE_BODY), order.env, path, {},
+      d1Dependencies(async input => {
+        const { pathname } = new URL(String(input));
+        if (pathname === '/v2/labels/failed') return Response.json(failed(800));
+        if (pathname === '/v2/labels') return Response.json({ labels: ++lists === scan ? rows : [failed(800)] });
+        if (pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
+        if (pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
+        assert.equal(pathname, '/v2/labels/rates/rate-1');
+        charges++;
+        return Response.json({ label_id: 'paid', shipment_id: 'shipment-1', status: 'completed' });
+      }));
+    assert.equal(charges, 0);
+    assert.equal(response.status, 409);
+    assert.equal(lists, scan);
+    assert.equal(purchaseState(order)?.status, scan === 1 ? undefined : 'failed');
   }
 });
 
@@ -991,7 +1030,7 @@ test('ShipStation label purchase stays unknown after a successful charge and rep
   assert.match(payload.error.message, /Check purchase status or open ShipStation/);
   assert.equal(purchaseCalls, 1);
   assert.ok(persistenceConflicts > 1);
-  assert.deepEqual(committedStatuses, ['purchasing', 'unknown']);
+  assert.deepEqual(committedStatuses, ['purchasing', 'purchasing', 'unknown']);
 });
 
 test('ShipStation label purchase timeout uses a fresh cleanup signal and stores unknown', async t => {
@@ -1388,9 +1427,10 @@ test('ShipStation label purchase never adopts a listed label after a lost purcha
   assert.equal(result.response.status, 409);
   assert.equal(labelListCalls, 2);
   assert.equal(chargeAttempts, 1);
-  assert.equal(commits.length, 2);
-  assert.partialDeepStrictEqual(commits[0].labelPurchase, { status: 'purchasing' });
-  assert.partialDeepStrictEqual(commits[1].labelPurchase, { status: 'unknown', requestId: LABEL_PURCHASE_BODY.requestId });
+  assert.equal(commits.length, 3);
+  assert.partialDeepStrictEqual(commits[0].labelPurchase, { status: 'purchasing', phase: 'preparing' });
+  assert.partialDeepStrictEqual(commits[1].labelPurchase, { status: 'purchasing', phase: 'submitting' });
+  assert.partialDeepStrictEqual(commits[2].labelPurchase, { status: 'unknown', requestId: LABEL_PURCHASE_BODY.requestId });
   assert.equal(order.station().label, undefined);
   assert.equal(order.read().fulfillmentTrackingCode, undefined);
 });
@@ -1451,4 +1491,294 @@ test('ShipStation label purchase route never charges after its Commerce claim is
   assert.equal(purchaseCalls, 0);
   assert.equal(writeAfterReplacement.mock.callCount(), 0);
   assert.deepEqual(order.station().labelPurchase, replacement);
+});
+
+function purchaseDispatch(t: TestContext) {
+  const order = purchaseOrder(t);
+  const snapshot = () => order.station().labelPurchase as CommerceDocumentData | undefined;
+  const calls: string[] = [];
+  const charges: CommerceDocumentData[] = [];
+  const purchase = async (options: { nowMs?: number; requestId?: string; atRate?: () => Promise<void> } = {}) => {
+    const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+    const body = { ...LABEL_PURCHASE_BODY, requestId: options.requestId ?? LABEL_PURCHASE_BODY.requestId };
+    const { response } = await handleProfileWriteRequest(request(path, body), order.env, path, {},
+      d1Dependencies(async (input, init) => {
+        const { pathname } = new URL(String(input));
+        calls.push(`${init?.method} ${pathname}`);
+        if (pathname === '/v2/labels') return Response.json({ labels: [] });
+        if (pathname === '/v2/rates/rate-1') {
+          await options.atRate?.();
+          return Response.json(SHIPSTATION_RATE);
+        }
+        if (pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
+        assert.equal(pathname, '/v2/labels/rates/rate-1');
+        assert.equal(init?.method, 'POST');
+        charges.push(snapshot()!);
+        return Response.json({ label_id: 'paid', shipment_id: 'shipment-1', status: 'completed' });
+      }, { nowMs: () => options.nowMs ?? NOW_MS, timeoutMs: 2_000 }));
+    return response;
+  };
+  const loseAcknowledgement = (phase: 'preparing' | 'submitting', blockCleanup: boolean) => {
+    order.afterWrite = () => {
+      if (phase === 'submitting' && snapshot()?.phase !== phase) return;
+      order.afterWrite = undefined;
+      if (blockCleanup) order.beforeWrite = () => { throw new Error('D1 cleanup unavailable'); };
+      throw new Error('D1 acknowledgement lost');
+    };
+  };
+  return { order, snapshot, purchase, loseAcknowledgement, calls, charges };
+}
+
+test('a lost purchase acknowledgement before dispatch releases only the unsubmitted attempt', async t => {
+  for (const phase of ['preparing', 'submitting'] as const) {
+    const { purchase, snapshot, loseAcknowledgement, calls, charges } = purchaseDispatch(t);
+    loseAcknowledgement(phase, false);
+    assert.equal((await purchase()).ok, false);
+    assert.equal(snapshot()?.status, 'failed');
+    if (phase === 'preparing') assert.deepEqual(calls, ['GET /v2/labels']);
+    assert.equal(charges.length, 0);
+    assert.equal((await purchase({ requestId: crypto.randomUUID() })).status, 200);
+    assert.equal(charges.length, 1);
+    assert.equal(snapshot(), undefined);
+  }
+});
+
+test('only an expired undispatched reservation can be reclaimed after cleanup fails', async t => {
+  for (const phase of ['preparing', 'submitting', 'legacy'] as const) {
+    const { order, purchase, snapshot, loseAcknowledgement, charges } = purchaseDispatch(t);
+    if (phase === 'legacy') {
+      await order.patch({ 'shipstation.labelPurchase': {
+        status: 'purchasing', requestId: LABEL_PURCHASE_BODY.requestId, rateId: LABEL_PURCHASE_BODY.rateId, claimedAt: NOW_MS,
+      } });
+    } else {
+      loseAcknowledgement(phase, true);
+      assert.equal((await purchase()).ok, false);
+      order.beforeWrite = undefined;
+      assert.equal(snapshot()?.phase, phase);
+    }
+    const original = snapshot();
+    assert.equal((await purchase({ nowMs: NOW_MS + 1_000 })).status, 409);
+    assert.deepEqual(snapshot(), original);
+    assert.equal(charges.length, 0);
+    const retry = await purchase({ nowMs: NOW_MS + 120_001 });
+    if (phase === 'preparing') {
+      assert.equal(retry.status, 200);
+      assert.equal(charges.length, 1);
+      assert.equal(charges[0].phase, 'submitting');
+      assert.notEqual(charges[0].attemptId, original?.attemptId);
+      assert.equal(snapshot(), undefined);
+    } else {
+      assert.equal(retry.status, 409);
+      assert.equal((await purchase({ nowMs: NOW_MS + 120_002, requestId: crypto.randomUUID() })).status, 409);
+      assert.equal(charges.length, 0);
+      assert.equal(snapshot()?.requestId, original?.requestId);
+    }
+  }
+});
+
+test('an expired owner cannot submit or release its successor when both use the same client request ID', async t => {
+  const { purchase, snapshot, charges } = purchaseDispatch(t);
+  const paused = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const first = purchase({ atRate: async () => {
+    paused.resolve();
+    await resume.promise;
+  } }).finally(paused.resolve);
+  await paused.promise;
+  const original = snapshot();
+  let replacement: CommerceDocumentData | undefined;
+  let afterCleanup: CommerceDocumentData | undefined;
+  const second = await purchase({ nowMs: NOW_MS + 120_001, atRate: async () => {
+    replacement = snapshot();
+    resume.resolve();
+    await first;
+    afterCleanup = snapshot();
+  } }).finally(resume.resolve);
+  assert.equal((await first).status, 409);
+  assert.equal(second.status, 200);
+  assert.ok(original?.attemptId && replacement?.attemptId);
+  assert.equal(replacement.requestId, original.requestId);
+  assert.notEqual(replacement.attemptId, original.attemptId);
+  assert.deepEqual(afterCleanup, replacement);
+  assert.equal(charges.length, 1);
+  assert.equal(charges[0].attemptId, replacement.attemptId);
+  assert.equal(snapshot(), undefined);
+});
+
+test('status and rates release an expired preparation but never take over an active lease or an uncertain charge', async t => {
+  for (const path of [FULFILLMENT_SHIPSTATION_LABEL_PATH, FULFILLMENT_SHIPSTATION_RATES_PATH] as const) {
+    for (const phase of ['preparing', 'submitting'] as const) {
+      const { order, loseAcknowledgement, purchase, snapshot, charges } = purchaseDispatch(t);
+      loseAcknowledgement(phase, true);
+      assert.equal((await purchase()).ok, false);
+      order.beforeWrite = undefined;
+      let scans = 0;
+      const check = async (elapsed: number) => {
+        const req = request(path, { deliveryId: 7, dropId: 'card_nft_2' });
+        req.headers.set('X-Mons-Order-Tracking', '2');
+        const { response } = await handleProfileWriteRequest(req, order.env, path, {}, d1Dependencies(async input => {
+          const { pathname } = new URL(String(input));
+          if (pathname === '/v2/labels') {
+            scans++;
+            assert.equal(snapshot(), undefined);
+            return Response.json({ labels: [] });
+          }
+          assert.equal(pathname, '/v2/shipments/shipment-1');
+          return Response.json({ ...pendingShipment, packages: [{}, {}] });
+        }, { nowMs: () => NOW_MS + elapsed }));
+        assert.equal(response.status, 200);
+        return await response.json() as CommerceDocumentData;
+      };
+      const live = await check(119_999);
+      assert.equal(live.purchaseUnknown, true);
+      assert.equal(live.canConfirmLabel, undefined);
+      assert.equal(scans, 0);
+      const expired = await check(120_001);
+      const released = phase === 'preparing';
+      assert.equal(scans, released ? 1 : 0);
+      assert.equal(expired.purchaseUnknown, released ? undefined : true);
+      assert.equal(expired.canConfirmLabel, !released && path === FULFILLMENT_SHIPSTATION_LABEL_PATH ? true : undefined);
+      assert.equal(snapshot() === undefined, released);
+      assert.equal(charges.length, 0);
+    }
+  }
+});
+
+test('preparation cleanup cannot erase a submission committed after it read the order', async t => {
+  const { order, loseAcknowledgement, purchase, snapshot, charges } = purchaseDispatch(t);
+  loseAcknowledgement('preparing', true);
+  assert.equal((await purchase()).ok, false);
+  order.beforeWrite = undefined;
+  order.afterRead = async () => {
+    order.afterRead = undefined;
+    await order.patch({ 'shipstation.labelPurchase.phase': 'submitting' });
+  };
+  assert.equal((await purchase({ nowMs: NOW_MS + 120_001 })).status, 409);
+  assert.equal(snapshot()?.phase, 'submitting');
+  assert.equal(charges.length, 0);
+});
+
+async function previousWorkerStatusCheck(order: ReturnType<typeof purchaseOrder>) {
+  await order.repository.run(NOW_MS + 120_000, unit => unit.update(order.key, {
+    'shipstation.labelPurchase.status': 'unknown',
+    'shipstation.labelPurchase.checkedBy': OWNER,
+    'shipstation.labelPurchase.checkedAt': commerceFieldValue.serverTimestamp(),
+    'shipstation.rateQuotes': commerceFieldValue.delete(),
+  }));
+  return (await order.repository.get(order.key))!.version;
+}
+
+async function checkedPreparation(t: TestContext) {
+  const fixture = purchaseDispatch(t);
+  const { order, purchase, loseAcknowledgement, snapshot } = fixture;
+  loseAcknowledgement('preparing', true);
+  assert.equal((await purchase()).ok, false);
+  order.beforeWrite = undefined;
+  const orderVersion = await previousWorkerStatusCheck(order);
+  const original = snapshot()!;
+  assert.partialDeepStrictEqual(original, { status: 'unknown', phase: 'preparing', checkedAt: NOW_MS + 120_000 });
+  const nowMs = NOW_MS + 120_001;
+  const lookup = async (confirm = false) => {
+    const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+    const confirmLabel = confirm ? { labelId: 'other', shipmentId: 'shipment-1', orderVersion } : undefined;
+    const req = request(path, { dropId: 'card_nft_2', deliveryId: 7, confirmLabel });
+    req.headers.set('X-Mons-Order-Tracking', '2');
+    const { response } = await handleProfileWriteRequest(req, order.env, path, {}, d1Dependencies(async input => {
+      assert.equal(new URL(String(input)).pathname, '/v2/labels');
+      return Response.json({ labels: [] });
+    }, { nowMs: () => nowMs }));
+    return response;
+  };
+  return { ...fixture, lookup, original, nowMs };
+}
+
+test('a preparation checked by the previous Worker can refresh quotes and retry only after release', async t => {
+  for (const first of ['lookup', 'rates', 'purchase']) {
+    const { order, purchase, lookup, nowMs, snapshot, original, charges } = await checkedPreparation(t);
+    assert.equal((await lookup(true)).status, 409);
+    assert.deepEqual(snapshot(), original);
+    if (first === 'lookup') {
+      const response = await lookup();
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), {
+        deliveryId: 7, shipmentId: 'shipment-1', fulfillmentTrackingCode: null,
+        fulfillmentTrackingVersion: (await order.repository.get(order.key))!.version,
+      });
+    } else if (first === 'purchase') {
+      const response = await purchase({ nowMs });
+      assert.equal(response.status, 409);
+      assert.match(await response.text(), /Refresh rates/);
+    }
+    const path = FULFILLMENT_SHIPSTATION_RATES_PATH;
+    const req = request(path, { dropId: 'card_nft_2', deliveryId: 7, package: { length: 12, width: 9, height: 2, weight: 4 } });
+    const { response } = await handleProfileWriteRequest(req, order.env, path, {}, d1Dependencies(async input => {
+      const { pathname } = new URL(String(input));
+      assert.equal(snapshot(), undefined);
+      if (pathname === '/v2/labels') return Response.json({ labels: [] });
+      if (pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
+      if (pathname === '/v2/carriers') return Response.json({ carriers: [{ carrier_id: 'carrier-1', carrier_code: 'stamps_com' }] });
+      assert.equal(pathname, '/v2/rates');
+      return Response.json({ shipment_id: 'shipment-1', rate_request_id: 'fresh', status: 'completed', rates: [SHIPSTATION_RATE] });
+    }, { nowMs: () => nowMs }));
+    assert.equal(response.status, 200);
+    assert.partialDeepStrictEqual(await response.json(), { rates: [{ rateId: 'rate-1' }] });
+    assert.equal(snapshot(), undefined);
+    assert.equal((await lookup(true)).status, 409);
+    assert.equal(charges.length, 0);
+    assert.equal((await purchase({ nowMs })).status, 200);
+    assert.equal(charges.length, 1);
+    assert.notEqual(charges[0].attemptId, original.attemptId);
+  }
+});
+
+test('an older status check never releases a submitted purchase or enables another charge', async t => {
+  const { order, state, invoke } = await lostPurchase(t, []);
+  const orderVersion = await previousWorkerStatusCheck(order);
+  state.nowMs += 120_001;
+  const original = purchaseState(order);
+  assert.partialDeepStrictEqual(original, { status: 'unknown', phase: 'submitting' });
+  const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+  assert.partialDeepStrictEqual(await (await invoke(path)).response.json(), { purchaseUnknown: true, canConfirmLabel: true });
+  assert.partialDeepStrictEqual(await (await invoke(FULFILLMENT_SHIPSTATION_RATES_PATH)).response.json(), { purchaseUnknown: true, rates: [] });
+  assert.equal((await invoke(FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH)).response.status, 409);
+  assert.deepEqual(purchaseState(order), original);
+  assert.equal((await invoke(path, { shipmentId: 'shipment-1', labelId: 'paid', orderVersion })).response.status, 200);
+  assert.equal(state.charges, 1);
+});
+
+test('unknown purchases require the complete previous Worker check before preparation cleanup', async t => {
+  const { order, original, snapshot, nowMs, purchase, charges } = await checkedPreparation(t);
+  const legacy = { ...original };
+  delete legacy.phase;
+  delete legacy.attemptId;
+  for (const change of [
+    legacy, { ...original, attemptId: 'invalid' }, { ...original, checkedAt: NOW_MS + 119_999 },
+    { ...original, checkedBy: '' }, { ...original, checkedAt: nowMs + 1 }, { ...original, lastError: 'uncertain' },
+    { ...original, acceptedLabel: null }, { ...original, requestId: 'invalid' },
+  ]) {
+    await order.patch({ 'shipstation.labelPurchase': change });
+    assert.equal((await purchase({ nowMs })).status, 409);
+    assert.deepEqual(snapshot(), change);
+  }
+  await order.patch({ 'shipstation.labelPurchase': original, 'shipstation.rateQuotes': [
+    { rateId: 'rate-1', shipmentId: 'shipment-1', totalAmount: LABEL_PURCHASE_BODY.expectedTotal },
+  ] });
+  assert.equal((await purchase({ nowMs })).status, 409);
+  assert.deepEqual(snapshot(), original);
+  assert.equal(charges.length, 0);
+});
+
+test('a concurrent confirmation by an older Worker wins over stale preparation cleanup', async t => {
+  const { order, lookup, snapshot, charges } = await checkedPreparation(t);
+  const label = { shipmentId: 'shipment-1', labelId: 'confirmed', status: 'completed' };
+  order.beforeWrite = async () => {
+    order.beforeWrite = undefined;
+    await order.repository.run(NOW_MS + 120_001, unit => unit.update(order.key, {
+      'shipstation.label': label, 'shipstation.labelPurchase': commerceFieldValue.delete(),
+    }));
+  };
+  assert.equal((await lookup()).status, 409);
+  assert.equal(snapshot(), undefined);
+  assert.deepEqual(order.station().label, label);
+  assert.equal(charges.length, 0);
 });

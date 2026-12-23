@@ -8,7 +8,7 @@ import {
   OWNER, d1Dependencies, orderFixture, request,
 } from './profileWriteTestSupport.ts';
 import { shipStationExpectation } from '../src/shipstation/state.ts';
-import { persistFulfillmentShipStationLabel } from '../src/shipstation/labelStore.ts';
+import { persistFulfillmentShipStationLabel, recordInactiveLabel } from '../src/shipstation/labelStore.ts';
 import { persistFulfillmentShipStationShipment, retireObsoleteShipStationLabel } from '../src/shipstation/shipmentStore.ts';
 import { publishBuyerOrderShippedNotification, publishBuyerOrderShippedNotificationDetailed, reconcilePendingShippedNotifications } from '../src/buyerOrderShippedOutbox.ts';
 import { createCommerceD1Harness, seedCommerceDocument } from './commerceD1Harness.ts';
@@ -425,6 +425,415 @@ for (const mode of ['approved void', 'previously stored void', 'replacement afte
   });
 }
 
+test('a saved shipment email follows its verified label through a numberless error and void', async t => {
+  const old = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  const label = { labelId: 'original', shipmentId: 'current', status: 'completed', carrierCode: 'usps', trackingNumber: 'OLD' };
+  for (const mode of ['void', 'replaced', 'scheduler', 'unrelated', 'same active link']) {
+    const order = orderFixture(t, {
+      fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' },
+      shipstation: { shipmentId: label.shipmentId, label },
+    });
+    const { freeze, update, outbox, retry } = shipmentEmail(order);
+    const unrelated = mode === 'unrelated';
+    const saved = await freeze(unrelated ? 'https://other.example/independent' : old);
+    await update(TRACKING_URL);
+    const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+    const check = async (status: 'error' | 'voided') => {
+      const { response } = await handleProfileWriteRequest(request(path, { dropId: DROP_ID, deliveryId: 7 }),
+        order.env, path, {}, d1Dependencies(async input => new URL(String(input)).pathname === '/v2/labels'
+          ? Response.json({ labels: [] })
+          : Response.json({ label_id: label.labelId, shipment_id: label.shipmentId, status })));
+      assert.equal(response.status, 200);
+      assert.doesNotMatch(await response.text(), /OLD|fulfillmentShippedLabel/);
+    };
+    await check('error');
+    assert.deepEqual(await outbox(), saved);
+    if (mode === 'replaced' || mode === 'same active link') {
+      const args = {
+        common: { repository: order.repository, nowMs: NOW_MS, signal: new AbortController().signal },
+        dropId: DROP_ID, deliveryId: 7, wallet: 'staff',
+      };
+      const expected = () => shipStationExpectation(order.read(), label.shipmentId);
+      await persistFulfillmentShipStationLabel({
+        ...args, expected: expected(), operation: 'observation',
+        result: { source: 'lookup', label: { ...label, labelId: 'replacement', status: 'completed',
+          trackingNumber: mode === 'same active link' ? 'OLD' : 'NEW' } },
+      });
+      await recordInactiveLabel(args, expected(), { labelId: label.labelId, shipmentId: label.shipmentId, status: 'voided' });
+    } else if (mode === 'scheduler') {
+      await order.patch({ 'shipstation.label.status': 'voided' });
+    } else await check('voided');
+    const keep = unrelated || mode === 'same active link';
+    if (mode !== 'scheduler') assert.equal((await outbox())?.state, keep ? 'pending' : 'cancelled', mode);
+    assert.deepEqual(await retry(), keep ? [saved.entries[0].payload] : [], mode);
+    assert.equal(order.read().fulfillmentTrackingCode, TRACKING_URL);
+  }
+});
+
+test('an email saved during the label error write is checked against the subsequent void', async t => {
+  const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  const label = { labelId: 'old', shipmentId: 'current', status: 'completed', carrierCode: 'usps' };
+  const order = orderFixture(t, {
+    fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' },
+    shipstation: { shipmentId: label.shipmentId, label },
+  });
+  const { update, outbox, retry } = shipmentEmail(order);
+  await update(url);
+  await order.patch({ 'shipstation.label.trackingNumber': 'OLD' });
+  order.beforeWrite = async () => {
+    order.beforeWrite = undefined;
+    await assert.rejects(publishBuyerOrderShippedNotification({
+      repository: order.repository, parentPath: key.path, signal: new AbortController().signal, nowMs: () => NOW_MS,
+      queue: queue(async () => { throw new Error('queue offline'); }),
+    }), /queue offline/);
+  };
+  const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+  for (const status of ['error', 'voided']) {
+    const { response } = await handleProfileWriteRequest(request(path, { dropId: DROP_ID, deliveryId: 7 }),
+      order.env, path, {}, d1Dependencies(async input => new URL(String(input)).pathname === '/v2/labels'
+        ? Response.json({ labels: [] })
+        : Response.json({ label_id: label.labelId, shipment_id: label.shipmentId, status })));
+    assert.equal(response.status, 200);
+    if (status === 'error') {
+      assert.ok((await outbox())?.entries[0].payload?.text.includes(url));
+      await update(TRACKING_URL);
+    }
+  }
+  assert.equal((await outbox())?.state, 'cancelled');
+  assert.deepEqual(await retry(), []);
+  assert.equal(order.read().fulfillmentTrackingCode, TRACKING_URL);
+});
+
+test('a shipment email prepared after a label error retains only its matching tracking association', async t => {
+  const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  for (const editBeforeFreeze of [true, false]) {
+    const order = orderFixture(t, {
+      fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' },
+      shipstation: { shipmentId: 'current', label: { labelId: 'old', shipmentId: 'current', status: 'processing', carrierCode: 'usps' } },
+    });
+    const { update, outbox, retry } = shipmentEmail(order);
+    await update(url);
+    const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+    const check = async (status: string, tracking_number?: string) => {
+      const { response } = await handleProfileWriteRequest(request(path, { dropId: DROP_ID, deliveryId: 7 }),
+        order.env, path, {}, d1Dependencies(async input => new URL(String(input)).pathname === '/v2/labels'
+          ? Response.json({ labels: [] })
+          : Response.json({ label_id: 'old', shipment_id: 'current', carrier_code: 'usps', status, tracking_number })));
+      assert.equal(response.status, 200);
+    };
+    await check('completed', 'OLD');
+    await check('error');
+    assert.equal((await outbox())?.entries[0].payload, undefined);
+    if (editBeforeFreeze) await update(TRACKING_URL);
+    await assert.rejects(publishBuyerOrderShippedNotification({
+      repository: order.repository, parentPath: key.path, signal: new AbortController().signal, nowMs: () => NOW_MS,
+      queue: queue(async () => { throw new Error('queue offline'); }),
+    }), /queue offline/);
+    const saved = (await outbox())?.entries[0].payload;
+    assert.ok(saved?.text.includes(editBeforeFreeze ? TRACKING_URL : url));
+    if (!editBeforeFreeze) await update(TRACKING_URL);
+    await check('voided');
+    assert.equal((await outbox())?.state, editBeforeFreeze ? 'pending' : 'cancelled');
+    assert.deepEqual(await retry(), editBeforeFreeze ? [saved] : []);
+    assert.equal(order.read().fulfillmentTrackingCode, TRACKING_URL);
+  }
+});
+
+test('discovery checks pending and saved emails for a void even without a stored label', async t => {
+  for (const [matching, frozen] of [[true, true], [false, true], [true, false], [false, false]]) {
+    const order = orderFixture(t, {
+      fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' }, shipstation: { shipmentId: 'current' },
+    });
+    const { freeze, update, outbox, retry } = shipmentEmail(order);
+    const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+    if (frozen) {
+      await freeze(url);
+      await update(TRACKING_URL);
+    } else await update(url);
+    const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+    const listed = { label_id: 'discovered', shipment_id: 'current', status: 'completed' };
+    const { response } = await handleProfileWriteRequest(request(path, { dropId: DROP_ID, deliveryId: 7 }),
+      order.env, path, {}, d1Dependencies(async input => new URL(String(input)).pathname === '/v2/labels'
+        ? Response.json({ labels: [listed] })
+        : Response.json({ ...listed, status: 'voided', carrier_code: 'usps', tracking_number: matching ? 'OLD' : 'OTHER' })));
+    assert.equal(response.status, 200);
+    assert.equal((await outbox())?.state, matching ? 'cancelled' : 'pending');
+    const sent = await retry();
+    assert.equal(sent.length, matching ? 0 : 1);
+    if (!matching) assert.ok(sent[0].text.includes(url));
+    assert.equal(order.read().fulfillmentTrackingCode, frozen ? TRACKING_URL : url);
+  }
+});
+
+for (const stored of [false, true]) {
+  const source = stored ? 'a stored carrier before a label error' : 'an unselected active label';
+  test(`a later void cancels saved mail using tracking from ${source}`, async t => {
+    const label = { labelId: 'old', shipmentId: 'current', status: 'completed', carrierCode: 'usps' };
+    const order = orderFixture(t, {
+      fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' },
+      shipstation: { shipmentId: 'current', ...(stored && { label }) },
+    });
+    const { freeze, update, outbox, retry } = shipmentEmail(order);
+    const saved = await freeze('https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD');
+    await update(TRACKING_URL);
+    const old = { label_id: 'old', shipment_id: 'current', status: 'completed' };
+    const replacement = { ...old, label_id: 'new', carrier_code: 'usps', tracking_number: 'NEW', created_at: '2026-01-02T00:00:00Z' };
+    const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+    const check = async (voided: boolean) => {
+      const { response } = await handleProfileWriteRequest(request(path, { dropId: DROP_ID, deliveryId: 7 }),
+        order.env, path, {}, d1Dependencies(async input => {
+          const { pathname } = new URL(String(input));
+          if (pathname === '/v2/labels') {
+            if (voided) return Response.json({ labels: [{ ...old, status: 'voided' }] });
+            return Response.json({ labels: stored ? [replacement] : [replacement, old] });
+          }
+          if (pathname === '/v2/labels/new') return Response.json({ ...replacement, voided });
+          assert.equal(pathname, '/v2/labels/old');
+          if (voided) return Response.json({ ...old, status: 'voided', ...(stored && { tracking_number: 'OLD' }) });
+          return Response.json(stored ? { ...old, status: 'error' }
+            : { ...old, carrier_code: 'usps', tracking_number: 'OLD', created_at: '2026-01-01T00:00:00Z' });
+        }));
+      assert.equal(response.status, 200);
+    };
+    await check(false);
+    assert.partialDeepStrictEqual(order.station().label, { labelId: 'new', status: 'completed' });
+    assert.deepEqual(await outbox(), saved);
+    await check(true);
+    assert.deepEqual(order.station().voidedLabelIds, ['old']);
+    assert.equal((await outbox())?.state, 'cancelled');
+    assert.deepEqual(await retry(), []);
+    assert.equal(order.read().fulfillmentTrackingCode, TRACKING_URL);
+  });
+}
+
+test('shipment mail follows the usable replacement link in either listing order', async t => {
+  const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  const active = { label_id: 'new', shipment_id: 'current', status: 'completed', carrier_code: 'usps', tracking_number: 'OLD' };
+  const stale = { ...active, label_id: 'retired' };
+  for (const frozen of [true, false]) {
+    for (const activeFirst of [true, false]) {
+      for (const mode of ['same-link', 'different-link', 'listed-void', 'untrackable', 'lookup-failed', 'wrong-shipment']) {
+        const detail = JSON.stringify({ mode, activeFirst, frozen });
+        const order = orderFixture(t, {
+          fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' }, shipstation: { shipmentId: 'current' },
+        });
+        const { update, outbox, freeze } = shipmentEmail(order);
+        if (frozen) {
+          await freeze(url);
+          await update(TRACKING_URL);
+        } else await update(url);
+        const now = NOW_MS + 600_000;
+        const jobs: NotificationEmailJobV1[] = [];
+        const publish = () => publishBuyerOrderShippedNotificationDetailed({
+          repository: order.repository, parentPath: key.path, nowMs: () => now, signal: new AbortController().signal,
+          queue: queue(async batch => { jobs.push(...batch); }),
+        });
+        const lookedUp: string[] = [];
+        const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+        const { response } = await handleProfileWriteRequest(request(path, { dropId: DROP_ID, deliveryId: 7 }),
+          order.env, path, {}, d1Dependencies(async input => {
+            const { pathname } = new URL(String(input));
+            if (pathname === '/v2/labels') {
+              const old = mode === 'listed-void' ? { ...stale, status: 'voided' } : stale;
+              const rows = activeFirst ? [active, old, active] : [old, active, old];
+              return Response.json({ labels: rows });
+            }
+            assert.equal((await publish()).outcome, 'deferred', detail);
+            assert.equal((await outbox())?.state, 'pending', detail);
+            assert.equal(jobs.length, 0);
+            if (lookedUp.includes('/v2/labels/retired')) assert.deepEqual(order.station().voidedLabelIds, ['retired']);
+            lookedUp.push(pathname);
+            if (pathname === '/v2/labels/retired') return Response.json({ ...stale, voided: true });
+            assert.equal(pathname, '/v2/labels/new');
+            if (mode === 'lookup-failed') return Response.json({}, { status: 503 });
+            if (mode === 'wrong-shipment') return Response.json({ ...active, shipment_id: 'elsewhere' });
+            return Response.json({ ...active, trackable: mode !== 'untrackable',
+              tracking_number: mode === 'different-link' || mode === 'listed-void' ? 'NEW' : 'OLD' });
+          }, { nowMs: () => now, timeoutMs: 3000 }));
+        assert.equal(response.status, mode === 'lookup-failed' ? 502 : mode === 'wrong-shipment' ? 409 : 200, detail);
+        assert.deepEqual(lookedUp.sort(), ['/v2/labels/new', '/v2/labels/retired'], detail);
+        assert.deepEqual(order.station().voidedLabelIds, ['retired']);
+        const send = mode === 'same-link';
+        assert.equal((await outbox())?.state, send ? 'pending' : 'cancelled', detail);
+        assert.equal((await publish()).published, send, detail);
+        assert.equal(jobs.length, send ? 1 : 0);
+        if (send) assert.ok(jobs[0].text.includes(url));
+      }
+    }
+  }
+});
+
+test('all stored label retirements defer pending and saved mail until the replacement is verified', async t => {
+  const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  for (const mode of ['verified', 'stale-active', 'retired', 'previous', 'replacement-only', 'retired-active', 'error']) {
+    for (const frozen of [false, true]) {
+      const label = { labelId: 'old', shipmentId: 'current', status: 'completed', carrierCode: 'usps', trackingNumber: 'OLD' };
+      const order = orderFixture(t, {
+        fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' },
+        shipstation: { shipmentId: 'current', label },
+      });
+      const { update, outbox, freeze, retry } = shipmentEmail(order);
+      if (frozen) await freeze(url);
+      else await update(url);
+      if (mode === 'previous' || mode === 'replacement-only') await order.patch({ 'shipstation.label.shipmentId': 'previous' });
+      if (mode === 'retired' || mode === 'retired-active') await order.patch({ 'shipstation.voidedLabelIds': ['old'] });
+      if (mode === 'stale-active' || mode === 'retired') await order.patch({ 'shipstation.label.status': 'voided' });
+      const active = { label_id: 'new', shipment_id: 'current', status: 'completed', carrier_code: 'usps', tracking_number: 'OLD' };
+      const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+      const { response } = await handleProfileWriteRequest(request(path, { dropId: DROP_ID, deliveryId: 7 }),
+        order.env, path, {}, d1Dependencies(async input => {
+          const { pathname } = new URL(String(input));
+          if (pathname === '/v2/labels/old') return Response.json({ ...active, label_id: 'old',
+            shipment_id: mode === 'previous' ? 'previous' : 'current',
+            status: mode === 'error' ? 'error' : mode === 'stale-active' ? 'completed' : 'voided' });
+          const publication = await publishBuyerOrderShippedNotificationDetailed({
+            repository: order.repository, parentPath: key.path, nowMs: () => NOW_MS + 600_000, signal: new AbortController().signal,
+            queue: queue(async () => assert.fail('The old link must wait for discovery')),
+          });
+          assert.equal(publication.outcome, 'deferred', mode);
+          assert.equal((await outbox())?.state, 'pending');
+          return Response.json(pathname === '/v2/labels' ? { labels: [active] } : active);
+        }, { nowMs: () => NOW_MS + 600_000, timeoutMs: 3000 }));
+      assert.equal(response.status, 200, mode);
+      assert.equal((await outbox())?.state, 'pending', mode);
+      const sent = await retry();
+      assert.equal(sent.length, 1, mode);
+      assert.ok(sent[0].text.includes(url));
+    }
+  }
+});
+
+test('another scan cannot release the pending email while the first is still checking a competing label', async t => {
+  const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  const order = orderFixture(t, {
+    fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' }, shipstation: { shipmentId: 'current' },
+  });
+  const { freeze, update, outbox, retry } = shipmentEmail(order);
+  await freeze(url);
+  await update(TRACKING_URL);
+  const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+  const active = { label_id: 'new', shipment_id: 'current', status: 'completed', carrier_code: 'usps', tracking_number: 'NEW' };
+  const old = { ...active, label_id: 'old', tracking_number: 'OLD' };
+  const lookup = (competing: boolean): ReturnType<typeof handleProfileWriteRequest> => handleProfileWriteRequest(
+    request(path, { dropId: DROP_ID, deliveryId: 7 }),
+    order.env, path, {}, d1Dependencies(async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels') return Response.json({ labels: competing ? [active] : [active, old] });
+      if (pathname === '/v2/labels/old') return Response.json({ ...old, voided: true });
+      if (!competing) {
+        assert.equal((await lookup(true)).response.status, 409);
+        assert.deepEqual(await retry(), []);
+        assert.equal((await outbox())?.state, 'pending');
+      }
+      return Response.json(active);
+    }, { nowMs: () => NOW_MS + 600_000, timeoutMs: 3000 }));
+  assert.equal((await lookup(false)).response.status, 200);
+  assert.equal((await outbox())?.state, 'cancelled');
+  assert.deepEqual(await retry(), []);
+});
+
+test('temporarily clearing carrier tracking during discovery preserves a different saved manual email', async t => {
+  const label = { shipmentId: 'current', labelId: 'old', status: 'completed', carrierCode: 'usps', trackingNumber: 'OLD' };
+  const order = orderFixture(t, {
+    fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' },
+    shipstation: { shipmentId: 'current', label },
+  });
+  const { freeze, update, outbox, retry } = shipmentEmail(order);
+  const saved = await freeze(TRACKING_URL);
+  await update('https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD');
+  const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+  const active = { label_id: 'new', shipment_id: 'current', status: 'completed', carrier_code: 'usps', tracking_number: 'NEW' };
+  const { response } = await handleProfileWriteRequest(request(path, { dropId: DROP_ID, deliveryId: 7 }),
+    order.env, path, {}, d1Dependencies(async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels/old') return Response.json({ ...active, label_id: 'old', tracking_number: 'OLD', voided: true });
+      if (pathname === '/v2/labels') {
+        assert.equal(order.read().fulfillmentTrackingCode, undefined);
+        assert.deepEqual(await outbox(), saved);
+        return Response.json({ labels: [active] });
+      }
+      return Response.json(active);
+    }, { nowMs: () => NOW_MS }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await retry(), [saved.entries[0].payload]);
+});
+
+test('a stale lookup reporting the same void cannot cancel the email held for a replacement', async t => {
+  const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  const label = { shipmentId: 'current', labelId: 'old', status: 'completed', carrierCode: 'usps', trackingNumber: 'OLD' };
+  const order = orderFixture(t, {
+    fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' },
+    shipstation: { shipmentId: 'current', label },
+  });
+  const { freeze, update, outbox, retry } = shipmentEmail(order);
+  const saved = await freeze(url);
+  await update(TRACKING_URL);
+  const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+  const old = { label_id: 'old', shipment_id: 'current', status: 'voided', carrier_code: 'usps', tracking_number: 'OLD' };
+  const replacement = { ...old, label_id: 'new', status: 'completed' };
+  const waiting = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const lookup = (fetch: typeof globalThis.fetch) => handleProfileWriteRequest(request(path, { dropId: DROP_ID, deliveryId: 7 }),
+    order.env, path, {}, d1Dependencies(fetch, { nowMs: () => NOW_MS, timeoutMs: 3000 }));
+  const stale = lookup(async () => {
+    waiting.resolve();
+    await resume.promise;
+    return Response.json(old);
+  }).finally(waiting.resolve);
+  await waiting.promise;
+  const current = await lookup(async input => {
+    const { pathname } = new URL(String(input));
+    if (pathname === '/v2/labels/old') return Response.json(old);
+    if (pathname === '/v2/labels') {
+      resume.resolve();
+      assert.equal((await stale).response.status, 409);
+      assert.deepEqual(await outbox(), saved);
+      return Response.json({ labels: [replacement] });
+    }
+    assert.equal(pathname, '/v2/labels/new');
+    return Response.json(replacement);
+  }).finally(resume.resolve);
+  assert.equal(current.response.status, 200);
+  assert.deepEqual(await retry(), [saved.entries[0].payload]);
+});
+
+test('a discovery hold defers an in-flight publisher without consuming a retry and expires safely after interruption', async t => {
+  for (const when of ['claimed', 'saving', 'saved', 'checking']) {
+    const order = orderFixture(t, {
+      fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' }, shipstation: { shipmentId: 'current' },
+    });
+    const { update, outbox, retry } = shipmentEmail(order);
+    await update('https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD');
+    const { repository } = order;
+    const signal = new AbortController().signal;
+    const original = repository.notificationOutbox.compareAndSet.bind(repository.notificationOutbox);
+    let paused = false;
+    t.mock.method(repository.notificationOutbox, 'compareAndSet', async (args: Parameters<typeof original>[0]) => {
+      const atWrite = when === 'saving' ? args.changes.entries !== undefined :
+        when === 'checking' && Object.keys(args.changes).length === 0;
+      const record = atWrite ? null : await original(args);
+      if (!paused && (atWrite || (record?.claimId && (when === 'claimed' || (when === 'saved' && record.entries[0].payload))))) {
+        paused = true;
+        await recordInactiveLabel({
+          common: { repository, nowMs: NOW_MS, signal }, deliveryId: 7, dropId: DROP_ID, wallet: OWNER, emailReview: {},
+        }, shipStationExpectation(order.read(), 'current'), {
+          shipmentId: 'current', labelId: 'retired', status: 'voided', carrierCode: 'usps', trackingNumber: 'OLD',
+        });
+      }
+      return atWrite ? original(args) : record;
+    });
+    const result = await publishBuyerOrderShippedNotificationDetailed({
+      repository, parentPath: key.path, signal, nowMs: () => NOW_MS,
+      queue: queue(async () => assert.fail('A publisher must wait for label discovery')),
+    });
+    assert.equal(paused, true);
+    assert.deepEqual(result, { outcome: 'deferred', published: false });
+    assert.partialDeepStrictEqual(await outbox(), { state: 'pending', claimId: null, attemptCount: 0 });
+    assert.deepEqual(await retry(), []);
+    assert.equal((await outbox())?.state, 'cancelled');
+  }
+});
+
 test('a confirmed void retires newly identified tracking despite a concurrent rate claim', async t => {
   const label = { labelId: 'label-1', shipmentId: 'previous', status: 'processing', carrierCode: 'usps' };
   const order = orderFixture(t, {
@@ -685,7 +1094,8 @@ test('a verified external void clears tracking from both label records and cance
           return Response.json({ labels: [replacement] });
         }));
       assert.equal(response.status, 200);
-      assert.equal(outboxBeforeDiscovery, 'cancelled');
+      assert.equal(outboxBeforeDiscovery, 'pending');
+      assert.equal((await repository.notificationOutbox.get(key.path, 'shipped'))?.state, 'cancelled');
       assert.equal(order.read().fulfillmentTrackingCode, frozen ? TRACKING_URL : 'https://tools.usps.com/go/TrackConfirmAction?tLabels=NEW');
       const jobs: NotificationEmailJobV1[] = [];
       await reconcilePendingShippedNotifications({

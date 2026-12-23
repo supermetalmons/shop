@@ -161,6 +161,45 @@ test('incompatible creation dates require review when they disagree about the or
   }
 });
 
+test('duplicate errors resolve before comparing the current label, historical errors or tied peers', () => {
+  const current = error('current', 1800);
+  const checked = {
+    ...base, inactive: current, errorPeers: [{ labelId: 'peer', trackingNumber: 'KNOWN' }], errorCreatedAt: 1800,
+  };
+  const active = { ...error('active'), status: 'completed' as const };
+  for (const phase of ['retry', 'recheck'] as const) {
+    for (const id of ['current', 'older', 'peer']) {
+      for (const conflicting of [
+        [error(id, 1200), error(id, 1800)],
+        ['KNOWN', 'CHANGED'].map(trackingNumber => ({ ...error(id, id === 'older' ? 1200 : 1800), trackingNumber })),
+      ]) {
+        for (const rows of permutations([...conflicting, error('middle', 1500)])) {
+          assert.equal(decideLabelScan(checked, rows, new Map(), phase).kind, 'review');
+          const verified = new Map([[active.labelId, { label: active }]]);
+          assert.deepEqual(decideLabelScan(checked, [...rows, active], verified, phase), {
+            kind: 'adopt', result: { label: active, source: 'lookup' },
+          });
+        }
+      }
+    }
+    for (const rows of permutations([error('current', 1000), current, error('middle', 1500)])) {
+      assert.deepEqual(decideLabelScan({ ...base, inactive: current }, rows, new Map(), phase), {
+        kind: phase === 'retry' ? 'check-pending' : 'clear', inactiveDate: 1800,
+      });
+    }
+  }
+});
+
+test('compatible duplicate errors preserve precise dates and diagnostic numbers on different rows', () => {
+  const dated = error('new', 1800);
+  const tracked = { ...error('new', 1000), trackingNumber: 'NUMBER' };
+  for (const listed of permutations([dated, tracked, error('new')])) {
+    assert.deepEqual(decideLabelScan(base, listed, new Map(), 'initial'), {
+      kind: 'adopt', result: { source: 'list', label: { ...dated, trackingNumber: 'NUMBER' } },
+    });
+  }
+});
+
 test('conflicting numbers for the checked error stop switching between tied labels', () => {
   const inactive = { ...error('current', 1000), trackingNumber: 'DIRECT' };
   const listed = { ...inactive, trackingNumber: 'STALE' };
@@ -196,6 +235,27 @@ test('only a confirmed void can establish that a listed error is historical', ()
         else if (time < 1800) assert.equal(checked.kind, 'clear');
         else assert.deepEqual(checked, decision);
       }
+    }
+  }
+});
+
+test('active adoption is independent of both listing and verification order', () => {
+  const active = (labelId: string, purchasedAt?: number): Label => ({
+    labelId, shipmentId: 'shipment', status: 'completed', purchasedAt, trackingNumber: labelId,
+  });
+  for (const [a, b, expected] of [
+    [active('a', 1000), active('b', 2000), 'b'],
+    [active('a'), active('b', 1000), 'b'],
+    [active('a', 1000), active('b', 1000), 'a'],
+    [active('a'), active('b'), 'a'],
+  ] as const) {
+    const orders = permutations([a, b, active('retired', 3000)]);
+    for (const rows of orders) for (const checks of orders) {
+      const verified = new Map(checks.map(label => [label.labelId, { label, downloadUrl: label.labelId + '.pdf' }]));
+      const result = decideLabelScan(base, rows, verified, 'initial');
+      assert.partialDeepStrictEqual(result, {
+        kind: 'adopt', result: { source: 'lookup', label: { labelId: expected, trackingNumber: expected }, downloadUrl: expected + '.pdf' },
+      });
     }
   }
 });

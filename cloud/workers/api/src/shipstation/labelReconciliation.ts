@@ -6,8 +6,9 @@ import {
 import { getShipStationShipmentById, ShipStationRatesProviderError } from '../../../../../shared/shipstationRates.js';
 import type { CommerceDocumentData } from '../commerceRepository.js';
 import { ProfileReadError } from '../dataAccess.js';
-import { parseDeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
+import { parseDeliveryFulfillmentState, parseDeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
 import { loadDeliveryOrderDocument } from '../deliveryOrderStore.js';
+import { finishShipmentEmailReview, mutateDeliveryOrder, type ShipmentEmailReview } from '../fulfillmentStorePersistence.js';
 import type { CommerceWriteCommon } from '../profileWriteCommerce.js';
 import { profileErrorForShipStation } from './common.js';
 import {
@@ -36,10 +37,10 @@ export type AcceptedPurchase = { label: Label; expected: ShipStationExpectation 
 type Reconciliation = LabelContext & { order: CommerceDocumentData } & (
   | { purpose: 'lookup' | 'quote' | 'purchase' }
   | { purpose: 'after-update'; expected: ShipStationExpectation; inactiveDate?: number }
-  | { purpose: 'recovery'; requestId: string; accepted: AcceptedPurchase }
+  | { purpose: 'recovery'; accepted: AcceptedPurchase }
 );
 
-type LabelReview = LabelSearch & { expected: ShipStationExpectation };
+type LabelReview = LabelSearch & { expected: ShipStationExpectation; shipped: boolean };
 
 type ReconciledLabel =
   | { blocking: Label; downloadUrl?: string; inactive?: never; inactiveDate?: never }
@@ -69,28 +70,78 @@ type ScanOutcome =
   | { kind: 'hold' }
   | { kind: 'clear'; review: LabelReview };
 
-async function scan(args: LabelContext, review: LabelReview, phase: ScanPhase): Promise<ScanOutcome> {
+async function scan(args: LabelContext, review: LabelReview, phase: ScanPhase, emailReview: ShipmentEmailReview = {}): Promise<ScanOutcome> {
+  let outcome: ScanOutcome | undefined;
+  try {
+    outcome = await scanCandidates(args, review, phase, emailReview);
+    return outcome;
+  } finally {
+    if (outcome?.kind !== 'adopt' || !isActiveShipStationLabel(outcome.result.label)) {
+      await finishShipmentEmailReview(args, emailReview);
+    }
+  }
+}
+
+async function scanCandidates(
+  args: LabelContext, review: LabelReview, phase: ScanPhase, emailReview: ShipmentEmailReview,
+): Promise<ScanOutcome> {
+  const holdPendingEmail = () => mutateDeliveryOrder({
+    ...args,
+    build: ({ data }) => {
+      requireShipStationState(data, review.expected);
+      return { value: undefined, emailReview };
+    },
+  });
+  if (review.shipped && phase === 'replacement-only' && !emailReview.id) await holdPendingEmail();
   const rows = await listShipStationLabelsForShipment(args.apiKey, args.shipmentId, options(args));
   const verified = new Map<string, ShipStationLabelResult>();
   const listed = rows.map(row => row.label);
   let search = review;
-  for (const label of listed) {
-    const id = label.labelId;
-    if (!isActiveShipStationLabel(label) || search.inactive?.labelId === id ||
-      search.voidedLabelIds.has(id) || verified.has(id)) continue;
-    const direct = await getShipStationLabelById(args.apiKey, id, options(args));
+  const remaining = listed.filter(label => label.labelId !== review.inactive?.labelId && !review.voidedLabelIds.has(label.labelId));
+  if (review.shipped && phase !== 'replacement-only' && !emailReview.id && remaining.length) await holdPendingEmail();
+  const candidates = new Set(remaining.filter(label => isActiveShipStationLabel(label) ||
+    (emailReview.id && label.status === 'voided')).map(label => label.labelId));
+  let failure: ShipStationLabelProviderError | ProfileReadError | undefined;
+  for (const id of [...candidates].sort()) {
+    let direct: ShipStationLabelResult;
+    try {
+      direct = await getShipStationLabelById(args.apiKey, id, options(args));
+    } catch (error) {
+      if (!(error instanceof ShipStationLabelProviderError) || args.common.signal.aborted ||
+        [401, 403, 429].includes(error.diagnostics?.status ?? 0)) throw error;
+      // A failed lookup blocks adoption and charging. Other IDs can still confirm a terminal void.
+      failure ??= error;
+      continue;
+    }
     if (direct.label.shipmentId !== args.shipmentId) {
-      throw new ProfileReadError('aborted', 409, 'The ShipStation shipment changed. Refresh the order and try again.');
+      failure ??= new ProfileReadError('aborted', 409, 'The ShipStation shipment changed. Refresh the order and try again.');
+      continue;
     }
     verified.set(id, direct);
-    if (isActiveShipStationLabel(direct.label)) break;
     if (direct.label.status === 'voided') {
-      const { ids, latestVoidedLabelCreatedAt } = await recordInactiveLabel(args, review.expected, direct.label);
+      const { ids, latestVoidedLabelCreatedAt } = await recordInactiveLabel({ ...args, emailReview }, review.expected, direct.label);
       search = { ...search, voidedLabelIds: ids, latestVoidedLabelCreatedAt };
     }
   }
+  const active = [...verified.values()].map(({ label }) => label).filter(isActiveShipStationLabel);
+  if (failure) {
+    if (active.length) await mutateDeliveryOrder({
+      ...args,
+      build: ({ data }) => {
+        requireShipStationState(data, review.expected);
+        return { value: undefined, trackingEvidence: active };
+      },
+    });
+    throw failure;
+  }
   const decision = decideLabelScan(search, listed, verified, phase);
   if (decision.kind === 'review') throw new ProfileReadError('aborted', 409, decision.reason);
+  if (decision.kind === 'adopt' && isActiveShipStationLabel(decision.result.label)) {
+    return { kind: 'adopt', result: {
+      ...decision.result, emailReviewId: emailReview.id,
+      trackingEvidence: active.filter(label => label.labelId !== decision.result.label.labelId),
+    } };
+  }
   if (decision.kind === 'adopt' || decision.kind === 'hold') return decision;
   if (decision.kind === 'check-pending') {
     const shipment = await getShipStationShipmentById(args.apiKey, args.shipmentId, options(args));
@@ -116,19 +167,20 @@ async function reconcile(args: Reconciliation): Promise<ReconciledLabel> {
   const lookup = args.purpose === 'lookup';
   const unidentified = args.purpose !== 'recovery' && hasUnidentifiedPurchase(initial);
   if (args.purpose === 'recovery') {
-    expected.purchase = { requestId: args.requestId };
+    expected.purchase = args.accepted.expected.purchase;
     requireShipStationState(args.order, expected);
   } else if (unidentified && !lookup) {
     throw new ProfileReadError('aborted', 409, 'Check purchase status and confirm the label before retrying.');
   }
   let review: LabelReview = {
     expected, ...initial.labelErrorHistory,
+    shipped: parseDeliveryFulfillmentState(args.order).fulfillmentStatus === 'Shipped',
     voidedLabelIds: new Set(initial.voidedLabelIds),
     latestVoidedLabelCreatedAt: initial.latestVoidedLabelCreatedAt, inactive: stored,
     inactiveDate: args.purpose === 'after-update' ? args.inactiveDate : undefined,
   };
-  const save = (result: DiscoveredLabel, displaced?: Label) => persistFulfillmentShipStationLabel({
-    ...args, expected: review.expected, result, displaced,
+  const save = (result: DiscoveredLabel, displaced?: Label, emailReview?: ShipmentEmailReview) => persistFulfillmentShipStationLabel({
+    ...args, expected: review.expected, result, displaced, emailReview,
     operation: args.purpose === 'after-update' ? 'rate-recheck' : 'observation',
   });
   const adopt = async (result: DiscoveredLabel, displaced?: Label) => ({
@@ -155,14 +207,19 @@ async function reconcile(args: Reconciliation): Promise<ReconciledLabel> {
     if (direct.label.shipmentId !== accepted.shipmentId) {
       throw new ProfileReadError('aborted', 409, 'The purchased label belongs to a different shipment.');
     }
-    if (direct.label.status === 'voided') await recordInactiveLabel(args, expected, direct.label);
+    if (direct.label.status === 'voided') await recordInactiveLabel({ ...args, paidLabel: accepted }, expected, direct.label);
     if (!isActiveShipStationLabel(direct.label)) {
       throw new ProfileReadError('aborted', 409, 'The purchased label is inactive. Check its status in ShipStation.');
     }
-    return adopt({ ...direct, source: 'lookup', label: { ...accepted, ...direct.label } });
+    // A saved purchase may have passed through an error while the database was unavailable.
+    const { trackingNumber: _tracking, ...purchase } = accepted;
+    const details = args.purpose === 'recovery' ? accepted : purchase;
+    return adopt({ ...direct, source: 'lookup', label: { ...details, ...direct.label }, trackingEvidence: [accepted] });
   }
 
   let directError: DiscoveredLabel | undefined;
+  const emailReview: ShipmentEmailReview = {};
+  const observing = unidentified ? args : { ...args, emailReview };
   if (stored) {
     const retired = review.voidedLabelIds.has(stored.labelId) || (unidentified && stored.status === 'voided');
     const observation = await observeStored(args, stored, retired);
@@ -170,7 +227,7 @@ async function reconcile(args: Reconciliation): Promise<ReconciledLabel> {
       case 'wrong-shipment':
         throw new ProfileReadError('aborted', 409, 'The ShipStation shipment changed. Refresh the order and try again.');
       case 'retire': {
-        const ids = await retireObsoleteShipStationLabel({ ...args, expectedLabel: stored, observedLabel: observation.observed });
+        const ids = await retireObsoleteShipStationLabel({ ...observing, expectedLabel: stored, observedLabel: observation.observed });
         review = { ...review, voidedLabelIds: new Set(ids), inactive: undefined, expected: { ...expected, labelIdentity: '' } };
         break;
       }
@@ -178,11 +235,11 @@ async function reconcile(args: Reconciliation): Promise<ReconciledLabel> {
       case 'replacement-only': {
         const displaced = observation.kind === 'replacement-only' ? observation.observed : undefined;
         if (displaced) {
-          const { ids } = await recordInactiveLabel(args, expected, displaced);
+          const { ids } = await recordInactiveLabel(observing, expected, displaced);
           review = { ...review, voidedLabelIds: ids };
         }
         if (unidentified) return finish();
-        const replacement = await scan(args, review, observation.kind);
+        const replacement = await scan(args, review, observation.kind, emailReview);
         return replacement.kind === 'adopt' ? adopt(replacement.result, displaced) : finish(stored);
       }
       case 'verified': {
@@ -192,14 +249,14 @@ async function reconcile(args: Reconciliation): Promise<ReconciledLabel> {
         if (!lookup && hasNewErrorTracking(stored, label)) return adopt(result);
         let inactive: Label;
         if (label.status === 'voided') {
-          const recorded = await recordInactiveLabel(args, expected, label);
+          const recorded = await recordInactiveLabel(observing, expected, label);
           if (!recorded.label) throw new ProfileReadError('aborted', 409, 'The ShipStation label changed.');
           review = { ...review, voidedLabelIds: recorded.ids, latestVoidedLabelCreatedAt: recorded.latestVoidedLabelCreatedAt };
           inactive = recorded.label;
         } else {
           directError = result;
           if (lookup || stored.status !== label.status) {
-            inactive = await save(result);
+            inactive = await save(result, undefined, unidentified ? undefined : emailReview);
             const errorCreatedAt = compareErrorDates(label.purchasedAt, review.errorCreatedAt).time;
             review = { ...review, errorCreatedAt, errorPeers: errorCreatedAt === review.errorCreatedAt ? review.errorPeers : [] };
           } else inactive = stored;
@@ -209,7 +266,7 @@ async function reconcile(args: Reconciliation): Promise<ReconciledLabel> {
         break;
       }
       case 'unchanged':
-        await reconcileStoredVoidTracking(args, expected, args.order, stored);
+        await reconcileStoredVoidTracking(observing, expected, args.order, stored);
         break;
     }
   }
@@ -217,7 +274,7 @@ async function reconcile(args: Reconciliation): Promise<ReconciledLabel> {
   if (unidentified) return finish();
   const retry = directError && stored?.status === 'error' && args.purpose !== 'recovery';
   const phase = args.purpose === 'after-update' ? 'recheck' : retry ? 'retry' : 'initial';
-  const outcome = await scan(args, review, phase);
+  const outcome = await scan(args, review, phase, emailReview);
   if (outcome.kind === 'adopt') {
     if (lookup && review.inactive && shipStationLabelIdentity(outcome.result.label) === shipStationLabelIdentity(review.inactive)) {
       return finish(review.inactive);

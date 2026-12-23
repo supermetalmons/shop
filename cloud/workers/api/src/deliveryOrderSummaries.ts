@@ -7,6 +7,7 @@ import { normalizeDropId } from '../../../../shared/deploymentCore.js';
 import { isInternalReceiptDeliveryOrderSource } from '../../../../shared/fulfillmentSources.js';
 import { parseDropDeliveryOrderPath, type DropDeliveryOrderPathIdentity } from './dropPaths.js';
 import { parseDeliveryOrderShipStation, parseFulfillmentTrackingOwnership } from './deliveryOrderReadModel.js';
+import { isRetiredShipStationTracking } from './shipstation/tracking.js';
 
 function normalizeDropIdMaybe(value: unknown): string | null {
   if (typeof value !== 'string' || !value.trim()) return null;
@@ -53,10 +54,12 @@ export function resolveDeliveryOrderDropId(order: unknown, path: string): string
 export function buyerShipmentSummary(fields: Record<string, unknown>): DeliveryOrderSummary | null {
   const summary = parseDeliveryOrderSummary(fields);
   if (summary?.fulfillmentTrackingCode) {
-    const { shipmentId, label } = parseDeliveryOrderShipStation(fields);
-    if (isMismatchedShipmentTracking(summary.fulfillmentTrackingCode, shipmentId, label)) {
+    const { shipmentId, trackingLabel: label } = parseDeliveryOrderShipStation(fields);
+    const manual = parseFulfillmentTrackingOwnership(fields)?.mode === 'manual';
+    if (isMismatchedShipmentTracking(summary.fulfillmentTrackingCode, shipmentId, label) ||
+      isRetiredShipStationTracking(fields, summary.fulfillmentTrackingCode)) {
       delete summary.fulfillmentTrackingCode;
-    } else if (summary.fulfillmentStatus === 'Shipped' && parseFulfillmentTrackingOwnership(fields)?.mode !== 'manual') {
+    } else if (summary.fulfillmentStatus === 'Shipped' && !manual) {
       summary.fulfillmentTrackingCode = fulfillmentTrackingForShipment(summary.fulfillmentTrackingCode, label, summary.fulfillmentStatus);
     }
   }

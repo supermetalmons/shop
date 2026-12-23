@@ -49,6 +49,11 @@ The order list omits an empty code. The client compares versions within one
 order and applies the newest tracking value independently of the returned
 status or label.
 
+Shipment adoption, retries and status updates return the same visible
+tracking as a staff reload at that order version. If an unlinked order
+still has a conflicting label, staff controls follow the stored label's
+eligibility rules, even when a terminal ID already hides its tracking.
+
 Older tabs retain their existing response shapes. During a rollout a response
 without a version may represent a later write. The UI waits for a status save
 to settle before enabling label operations on that order, even if the editor
@@ -65,6 +70,21 @@ the ID of the label that received a number. If an older Worker changes the
 tracking code, the next update infers ownership from the current order.
 An unchanged manual code stays manual across label and status changes.
 Undoing an edit or changing only whitespace preserves that choice.
+Both a voided status and an entry in `shipstation.voidedLabelIds` retire
+the label. Staff can still see an existing manual choice, but buyer
+history and emails suppress retired tracking regardless of ownership.
+On orders without ownership metadata, a matching carrier URL is treated
+as automatic. A new edit that selects a retired number or URL returns
+HTTP 409 so staff can choose another link.
+
+When verified tracking changes, the Worker keeps the label ID, number
+and carrier details needed to recognize the previous link in the private
+`fulfillmentLabelTracking` field. This includes the original purchase
+response, other verified active candidates, and carrier details received
+before a number arrives. A confirmed void retires those values even
+after a replacement is adopted. A current label can establish its
+own number and usable tracking URL again. Historical IDs without any
+surviving tracking details cannot identify a previous link on their own.
 
 | Mode | When the provider changes tracking |
 | --- | --- |
@@ -87,8 +107,13 @@ The [label store](../cloud/workers/api/src/shipstation/labelStore.ts) checks
 the shipment, label and claims again in the transaction that applies the
 decision and updates tracking.
 
-A listing can block a purchase on an error. Only a direct response for the
-correct shipment can supply a replacement label, tracking number and PDF.
+A listing can block a purchase on an error. Discovery checks each distinct
+active candidate by ID, including candidates listed after a valid label.
+While a shipment email is pending, it also verifies newly listed voids.
+Only a direct response for the correct shipment can supply a replacement
+label, tracking number and PDF. Among verified active candidates the newest
+provider creation date wins. Label ID breaks ties and orders undated
+candidates consistently. A failed check prevents adoption or purchase.
 Reprinting an active label can reuse its previously verified tracking.
 During an error on the same label and shipment, the private
 `retainedVerifiedDetails` flag marks preserved purchase and carrier details.
@@ -120,6 +145,8 @@ as `errorCreatedAt` for later partial listings. If one endpoint reports a
 whole second and another supplies milliseconds within that second for the
 same label, the Worker keeps the finer timestamp. Both purchase scans do
 this for every competing error before deciding which errors are older.
+Before ordering errors, the Worker combines duplicate observations of each
+label. Conflicting timestamps or tracking numbers require staff review.
 When a listed active label resolves to an error, only its timestamp can
 refine the direct lookup. The lookup supplies the status and tracking.
 Local observation times never establish error order. A void seen only in a
@@ -141,27 +168,56 @@ The Worker combines stored and verified label details to identify obsolete
 tracking and cancel stale email retries. A shipment correction that keeps
 the same carrier link preserves manual ownership and pending mail. A change
 of carrier can retire an old link even when the number stays the same.
-On a void the Worker also checks the tracking in the saved email, even if
-staff have already replaced the link on the order. An ordinary tracking
-edit keeps the original email payload for retries. Reconfirming an unchanged
-void preserves fresh rate quotes.
+Before the first email is prepared, the Worker checks the current tracking
+URL. Once the email is saved, retries use its original URL, even after a
+staff edit. Discovery records confirmed voids immediately. It pauses
+pending mail while it verifies replacements, keeping the job ID, review
+ID, expiry and any affected URL privately in `fulfillmentShippedLabel`.
+A concurrent lookup cannot release another review's hold.
+
+The final decision uses the verified shipment state. Only a linked,
+active replacement with the same usable carrier URL can authorize an
+email with a retired link. A matching number on an untrackable label
+cannot do so. If discovery is interrupted, the hold expires after two
+minutes and the scheduler checks the recorded voids before sending.
+A publisher that pauses before sending releases its unused attempt.
+Reconfirming an unchanged void preserves fresh quotes.
 
 Only the request holding a live purchase claim can resolve it. For up to
 two minutes, concurrent lookups and rate refreshes return the saved state
 with `purchaseUnknown` and skip provider calls. Other purchase and void
 requests receive HTTP 409.
 
-The purchase path checks for a label again after claiming the quote and
-immediately before requesting postage. Before submission, a failed check
-can release the claim. After submission, an ambiguous response requires
-reconciliation.
+Each purchase attempt has a server-generated `attemptId` in addition to
+the client's request ID. The Worker saves the claim in the `preparing`
+phase, verifies the rate and searches again for a label. Immediately
+before requesting postage, it rechecks ownership, shipment, lease, quote
+and dates in the transaction that changes the phase to `submitting`.
+Only a successful commit allows the request to leave the Worker.
+
+An attempt that knows it has yet to send the request can release its own
+claim even if a database acknowledgment was lost. If cleanup also fails,
+the next status check, rate refresh or purchase can release an expired
+`preparing` claim with the original attempt ID. A superseded attempt
+cannot submit or release its replacement, even with the same client
+request ID. Expired `submitting` claims and older claims without a
+phase remain subject to purchase reconciliation.
+
+During a rollout the previous Worker can change an expired `preparing`
+claim to `unknown` and remove its quotes. The new Worker releases this
+specific case only if the original attempt, rate, amount and staff details
+are intact, the older status check happened after expiry, and there is no
+accepted label or conflicting purchase evidence. Staff must refresh rates
+before trying again. A stale manual confirmation cannot override the check.
 
 If the first write after a successful purchase fails, recovery looks up
 the purchased ID directly and verifies its shipment before returning the
 label. If verification fails, the Worker tries to save the purchase details without
 the PDF in the private `shipstation.labelPurchase.acceptedLabel` field.
 Lookups, rate requests and purchase retries keep checking that ID. A
-verified active result restores the purchase.
+verified active result restores the purchase. When recovering a saved
+purchase, only a fresh lookup can supply tracking. A number in the saved
+purchase may have become obsolete during a provider error.
 
 If ShipStation never returned an ID or every write failed after charging,
 the order stays blocked even after the two-minute claim expires. The Worker

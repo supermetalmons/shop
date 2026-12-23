@@ -100,7 +100,7 @@ test('shipment emails retain matching, legacy and independent manual tracking li
       idempotencyKey: `${DROP_ID}:${DELIVERY_ID}:order_shipped`,
     });
     assert.ok(job.text.includes(`Tracking: ${tracking}`));
-    assert.equal(isBuyerOrderShippedNotificationEligible(after, job), true);
+    assert.equal(isBuyerOrderShippedNotificationEligible(after, { jobId: job.jobId, payload: job }), true);
   }
 });
 

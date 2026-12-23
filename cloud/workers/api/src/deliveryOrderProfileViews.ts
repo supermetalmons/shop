@@ -5,7 +5,8 @@ import { STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE } from '../../../../shared/fulfil
 import { shippedNotificationState, type NotificationOutboxRecord } from '../../../../shared/notificationOutbox.js';
 import { isStripeChargebackSessionId } from '../../../../shared/stripeChargebacks.js';
 import type { CommerceDocumentRecord } from './commerceRepositoryTypes.js';
-import { parseFulfillmentTrackingOwnership } from './deliveryOrderReadModel.js';
+import { parseDeliveryOrderShipStation, parseFulfillmentTrackingOwnership } from './deliveryOrderReadModel.js';
+import { isRetiredShipStationTracking } from './shipstation/tracking.js';
 
 const FULFILLMENT_ORDER_FIELDS = [
   'dropId', 'deliveryId', 'owner', 'source', 'status', 'createdAt', 'processedAt', 'fulfillmentStatus',
@@ -41,13 +42,17 @@ export function fulfillmentOrderSummaryFromDocument(
   const shippedState = shippedNotificationState(options.shippedOutbox);
   if (shippedState) fields.buyerOrderShippedEmailState = shippedState;
   const sessionId = fulfillmentStripeSessionId(document, options.dropId);
+  const manualTracking = parseFulfillmentTrackingOwnership(document.data)?.mode === 'manual';
   const order = fulfillmentOrderFromRecord(document.key.documentId, fields, {
     canViewSensitiveAddress: options.canViewSensitiveAddress,
     decryptAddress: options.decryptAddress,
     dropId: options.dropId,
-    manualTracking: parseFulfillmentTrackingOwnership(document.data)?.mode === 'manual',
+    manualTracking,
     stripeChargeback: sessionId !== null && options.chargebackSessionIds.has(sessionId),
   });
+  if (order && !manualTracking && isRetiredShipStationTracking(document.data, order.fulfillmentTrackingCode)) {
+    delete order.fulfillmentTrackingCode;
+  }
   const label = order?.shipstationLabel;
   if (order && label && label.shipmentId !== order.shipstationShipmentId) {
     if (!normalizeOptionalFulfillmentTrackingCode(fields.fulfillmentTrackingCode) ||
@@ -55,8 +60,9 @@ export function fulfillmentOrderSummaryFromDocument(
       delete order.fulfillmentTrackingCode;
     }
     delete order.shipstationLabel;
-    if (!order.shipstationShipmentId && label.status === 'error') order.shipstationUnlinkedLabelError = true;
-    else if (order.shipstationShipmentId || label.status !== 'voided') order.shipstationPurchaseUnknown = true;
+    const storedStatus = parseDeliveryOrderShipStation(document.data).label?.status;
+    if (!order.shipstationShipmentId && storedStatus === 'error') order.shipstationUnlinkedLabelError = true;
+    else if (order.shipstationShipmentId || storedStatus !== 'voided') order.shipstationPurchaseUnknown = true;
   }
   return order;
 }

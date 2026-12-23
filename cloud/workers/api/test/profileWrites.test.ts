@@ -782,6 +782,16 @@ for (const queueFails of [false, true]) {
   });
 }
 
+test('legacy status saves omit a carrier suggestion when no tracking value was saved', async t => {
+  const label = { labelId: 'old', shipmentId: 'shipment-1', status: 'completed', carrierCode: 'usps', trackingNumber: 'OLD' };
+  const order = orderFixture(t, { shipstation: { shipmentId: label.shipmentId, label } });
+  const { response } = await writeOrder(order, FULFILLMENT_ORDER_STATUS_PATH, undefined, {
+    dropId: 'card_nft_2', deliveryId: 7, status: 'Preparing',
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { deliveryId: 7, fulfillmentStatus: 'Preparing' });
+});
+
 test('marking an order shipped uses the stored ShipStation number unless staff override or clear it', async t => {
   const label = {
     labelId: 'label-1', shipmentId: 'shipment-1', status: 'completed', carrierCode: 'dhl_express', trackingNumber: '1234567890',
@@ -1127,6 +1137,7 @@ function assertFulfillmentStoreInputTypes(common: FulfillmentStoreContext): void
     build: () => ({ updates: { owner: OTHER } }),
   });
   void transitionFulfillmentShipStationLabelPurchase({
+    attemptId: 'attempt',
     common,
     dropId: 'card_nft_binder',
     shipmentId: 'shipment',
@@ -1337,6 +1348,24 @@ test('ShipStation shipment route returns an existing Commerce shipment without c
     alreadyAdded: true,
     shipstationAddedAt: NOW_MS - 5_000,
   });
+});
+
+test('ShipStation shipment adoption and retry respect legacy tracking response shapes', async t => {
+  const path = FULFILLMENT_SHIPSTATION_SHIPMENT_PATH;
+  const label = { labelId: 'old', shipmentId: 'shipment-1', status: 'voided', trackingNumber: 'OLD' };
+  for (const code of ['OLD', 'manual']) {
+    const fixture = orderFixture(t, { shipstation: { label }, fulfillmentTrackingCode: code });
+    const dependencies = d1Dependencies(async () => Response.json({ shipment: { shipment_id: label.shipmentId } }));
+    for (const includeTracking of [true, false, true]) {
+      const req = request(path, { dropId: 'card_nft_2', deliveryId: 7 });
+      if (includeTracking) req.headers.set('X-Mons-Tracking', 'label');
+      const { response } = await handleProfileWriteRequest(req, fixture.env, path, {}, dependencies);
+      assert.equal(response.status, 200);
+      const result = await response.json() as Record<string, unknown>;
+      assert.equal(Object.hasOwn(result, 'fulfillmentTrackingVersion'), false);
+      assert.equal(result.fulfillmentTrackingCode, includeTracking ? (code === 'OLD' ? null : code) : undefined);
+    }
+  }
 });
 
 test('ShipStation shipment route never cleans up a claim it did not acquire', async (t) => {

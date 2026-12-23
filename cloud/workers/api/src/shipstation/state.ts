@@ -1,10 +1,12 @@
+import { z } from 'zod';
 import { isInternalReceiptDeliveryOrderSource } from '../../../../../shared/fulfillmentSources.js';
-import { isActiveShipStationLabel, isMismatchedShipmentTracking, isShipStationPurchaseUnresolved } from '../../../../../shared/fulfillmentTracking.js';
+import { isActiveShipStationLabel, isShipStationPurchaseUnresolved } from '../../../../../shared/fulfillmentTracking.js';
 import { shouldTransitionShipStationPurchaseState, storedFulfillmentShipStationLabel } from '../../../../../shared/shipstationLabels.js';
 import { ProfileReadError } from '../dataAccess.js';
 import {
-  parseDeliveryFulfillmentState, parseDeliveryOrderShipStation, parseDeliveryOrderStatus, type DeliveryOrderShipStation,
+  parseDeliveryOrderShipStation, parseDeliveryOrderStatus, type DeliveryOrderShipStation,
 } from '../deliveryOrderReadModel.js';
+import { visibleShipStationTrackingCode } from './tracking.js';
 import type { FulfillmentStoreContext } from '../profileWriteCommerce.js';
 import type { DeliveryOrderDocument } from '../deliveryOrderStore.js';
 
@@ -77,20 +79,54 @@ export function purchaseFailureAction(phase: PurchasePhase, rejectionStatus?: nu
 
 export function captureShipStationTracking(common: FulfillmentStoreContext, order: DeliveryOrderDocument) {
   if (!common.orderTracking) return;
-  const { shipmentId, label } = parseDeliveryOrderShipStation(order.data);
-  const { fulfillmentTrackingCode } = parseDeliveryFulfillmentState(order.data);
   common.orderTracking.snapshot = {
-    fulfillmentTrackingCode: isMismatchedShipmentTracking(fulfillmentTrackingCode, shipmentId, label)
-      ? null : fulfillmentTrackingCode ?? null,
+    fulfillmentTrackingCode: visibleShipStationTrackingCode(order.data),
     fulfillmentTrackingVersion: order.version,
   };
+}
+
+type PurchaseAttempt = {
+  requestId: string;
+  attemptId: string;
+};
+
+export function ownsPurchase(purchase: DeliveryOrderShipStation['labelPurchase'], attempt: PurchaseAttempt) {
+  return purchase.attemptId === attempt.attemptId &&
+    shouldTransitionShipStationPurchaseState(purchase.raw, attempt.requestId, false);
+}
+
+const attemptIdSchema = z.uuidv4();
+const checkedPreparationSchema = z.strictObject({
+  status: z.literal('unknown'),
+  phase: z.literal('preparing'),
+  attemptId: attemptIdSchema,
+  requestId: z.uuid(),
+  rateId: z.string().min(1).max(64),
+  expectedTotal: z.strictObject({ currency: z.string().regex(/^[a-z]{3}$/), amount: z.number().nonnegative() }),
+  claimedBy: z.string().regex(/^\S+$/),
+  claimedAt: z.number().int().positive(),
+  checkedBy: z.string().regex(/^\S+$/),
+  checkedAt: z.number().int().positive(),
+});
+
+export function canReleasePreparation(station: DeliveryOrderShipStation, nowMs: number) {
+  const purchase = station.labelPurchase;
+  const { claimedAt } = purchase;
+  if (purchase.phase !== 'preparing' || purchase.acceptedLabel !== undefined || !purchase.rateId ||
+    claimedAt === undefined || !Number.isSafeInteger(claimedAt) || claimedAt <= 0 ||
+    !Number.isSafeInteger(nowMs) || nowMs - claimedAt < SHIPSTATION_CLAIM_TTL_MS) return false;
+  if (purchase.exactStatus === 'purchasing') return !!purchase.requestId && attemptIdSchema.safeParse(purchase.attemptId).success;
+  // The previous Worker marked expired claims unknown and deleted quotes without touching the phase.
+  if (purchase.exactStatus !== 'unknown' || !station.shipmentId || station.hasStoredRateQuotes) return false;
+  const checked = checkedPreparationSchema.safeParse(purchase.raw);
+  return checked.success && checked.data.checkedAt <= nowMs && checked.data.checkedAt - claimedAt >= SHIPSTATION_CLAIM_TTL_MS;
 }
 
 export type ShipStationExpectation = {
   claimId: string | null;
   claimedBy: string | null;
   labelIdentity: string;
-  purchase: string | { requestId: string };
+  purchase: string | (PurchaseAttempt & { phase: 'preparing' | 'submitting' });
   shipmentId: string;
 };
 
@@ -101,7 +137,8 @@ export function shipStationLabelIdentity(value: unknown): string {
 
 function shipStationPurchaseIdentity(shipstation: DeliveryOrderShipStation): string {
   const purchase = shipstation.labelPurchase;
-  return JSON.stringify([purchase.exactStatus, purchase.exactRequestId, purchase.claimedAt, purchase.rateId, purchase.acceptedLabel]);
+  return JSON.stringify([purchase.exactStatus, purchase.exactRequestId, purchase.claimedAt, purchase.rateId,
+    purchase.attemptId, purchase.phase, purchase.acceptedLabel]);
 }
 
 export function shipStationExpectation(
@@ -131,7 +168,7 @@ export function shipStationConflict(
   }
   const samePurchase = typeof expected.purchase === 'string'
     ? shipStationPurchaseIdentity(shipstation) === expected.purchase
-    : shouldTransitionShipStationPurchaseState(shipstation.labelPurchase.raw, expected.purchase.requestId, false);
+    : ownsPurchase(shipstation.labelPurchase, expected.purchase) && shipstation.labelPurchase.phase === expected.purchase.phase;
   if (!samePurchase) return 'The ShipStation label purchase changed. Check its status again.';
   if ((shipstation.ratesClaimId ?? null) !== expected.claimId || (shipstation.ratesClaimedBy ?? null) !== expected.claimedBy) {
     return 'The ShipStation rate refresh claim changed. Try again.';

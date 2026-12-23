@@ -3,25 +3,26 @@ import { checkBeforeCharge, reconcileFulfillmentShipStationLabel, type AcceptedP
 import { fulfillmentRoutes } from '../../../../../shared/api/fulfillment.js';
 import { isActiveShipStationLabel, isShipStationPurchaseUnresolved } from '../../../../../shared/fulfillmentTracking.js';
 import {
+  canReleasePreparation,
   captureShipStationTracking,
   hasUnidentifiedPurchase,
   isLiveShipStationPurchase,
   rejectLiveShipStationPurchase,
   rejectIrlShipStationOrder,
   requireShipStationShipmentId,
-  requireShipStationState,
   shipStationExpectation,
   purchaseFailureAction, type PurchasePhase,
 } from './state.js';
 import {
   commitLabelObservation,
+  beginPostageSubmission,
+  loadOrderForLabelAction,
   markExpiredPurchaseUnknown,
   persistFulfillmentShipStationLabel,
   purchasedLabelDetails,
   reconcileStoredVoidTracking,
   recordInactiveLabel,
   claimFulfillmentShipStationLabelPurchase,
-  requireShipStationQuote,
   transitionFulfillmentShipStationLabelPurchase,
 } from './labelStore.js';
 import { z } from 'zod';
@@ -110,7 +111,9 @@ async function getFulfillmentShipStationLabel(
   if (!apiKey) {
     throw new ShipStationProfileError('failed-precondition', 409, 'ShipStation API key is not configured');
   }
-  const initial = await loadDeliveryOrderDocument(common, dropId, body.deliveryId);
+  const initial = body.confirmLabel
+    ? await loadDeliveryOrderDocument(common, dropId, body.deliveryId)
+    : await loadOrderForLabelAction(common, dropId, body.deliveryId);
   const order = initial.data;
   rejectIrlShipStationOrder(order);
   const shipmentId = requireShipStationShipmentId(order);
@@ -120,7 +123,7 @@ async function getFulfillmentShipStationLabel(
   if (confirmLabel) {
     const { labelId, orderVersion } = confirmLabel;
     if (orderVersion !== initial.version || confirmLabel.shipmentId !== shipmentId ||
-      purchase.exactStatus !== 'unknown' || !hasUnidentifiedPurchase(station) ||
+      purchase.exactStatus !== 'unknown' || !hasUnidentifiedPurchase(station) || canReleasePreparation(station, common.nowMs) ||
       station.voidedLabelIds.includes(labelId) || (storedLabel?.labelId === labelId && storedLabel.status === 'voided')) {
       throw new ProfileReadError('aborted', 409, 'This label cannot be confirmed. Check purchase status again.');
     }
@@ -149,7 +152,8 @@ async function getFulfillmentShipStationLabel(
   }
   if (isLiveShipStationPurchase(purchase, common.nowMs)) {
     captureShipStationTracking(common, initial);
-    return { deliveryId: body.deliveryId, shipmentId, label: storedLabel?.shipmentId === shipmentId ? storedLabel : undefined, purchaseUnknown: true };
+    const label = station.trackingLabel;
+    return { deliveryId, shipmentId, label: label?.shipmentId === shipmentId ? label : undefined, purchaseUnknown: true };
   }
   if (hasUnidentifiedPurchase(station)) {
     let reviewed = initial;
@@ -399,6 +403,7 @@ function shipStationDiagnosticId(value: string): string | undefined {
 }
 
 async function failFulfillmentShipStationLabelPurchase(args: {
+  attemptId: string;
   body: z.infer<typeof shipStationLabelPurchaseSchema>;
   common: CommerceWriteCommon;
   dropId: string;
@@ -423,6 +428,7 @@ async function failFulfillmentShipStationLabelPurchase(args: {
 
 async function recoverAmbiguousFulfillmentShipStationLabelPurchase(args: {
   apiKey: string;
+  attemptId: string;
   body: z.infer<typeof shipStationLabelPurchaseSchema>;
   common: CommerceWriteCommon;
   dropId: string;
@@ -457,7 +463,6 @@ async function recoverAmbiguousFulfillmentShipStationLabelPurchase(args: {
           common,
           deliveryId: args.body.deliveryId,
           dropId: args.dropId,
-          requestId: args.body.requestId,
           order: current.data,
           purpose: 'recovery',
           accepted: args.accepted,
@@ -485,6 +490,7 @@ async function recoverAmbiguousFulfillmentShipStationLabelPurchase(args: {
     }
     try {
       const remember = (signal: AbortSignal) => transitionFulfillmentShipStationLabelPurchase({
+        attemptId: args.attemptId,
         body: args.body,
         common: { ...common, signal },
         acceptedLabel: args.accepted?.label,
@@ -533,11 +539,11 @@ async function purchaseFulfillmentShipStationLabel(
   if (!apiKey) {
     throw new ShipStationProfileError('failed-precondition', 409, 'ShipStation API key is not configured');
   }
-  const initial = await loadDeliveryOrderDocument(common, dropId, body.deliveryId);
-  rejectIrlShipStationOrder(initial.data);
+  const initial = await loadOrderForLabelAction(common, dropId, body.deliveryId);
   const shipmentId = requireShipStationShipmentId(initial.data);
   const station = parseDeliveryOrderShipStation(initial.data);
   rejectLiveShipStationPurchase(station, common.nowMs);
+  const attemptId = crypto.randomUUID();
   const purchase: { phase: PurchasePhase; accepted?: AcceptedPurchase } = { phase: 'checking' };
   try {
     const reconciled = await reconcileFulfillmentShipStationLabel({
@@ -563,10 +569,10 @@ async function purchaseFulfillmentShipStationLabel(
         alreadyPurchased: isActiveShipStationLabel(reconciled.blocking),
       };
     }
-    const expected = await claimFulfillmentShipStationLabelPurchase({
-      body, common, dropId, expected: reconciled.expected, wallet,
+    let expected = await claimFulfillmentShipStationLabelPurchase({
+      attemptId, body, common, dropId, expected: reconciled.expected, wallet,
+      onWriteAttempt: () => { purchase.phase = 'claimed'; },
     });
-    purchase.phase = 'claimed';
     const selectedRate = await getShipStationRateById(apiKey, body.rateId, shipmentId, {
       fetch: common.providerFetch,
       signal: common.signal,
@@ -592,12 +598,13 @@ async function purchaseFulfillmentShipStationLabel(
         if (shipment.shipment_status !== 'pending') {
           throw new ProfileReadError('failed-precondition', 409, 'The shipment is no longer pending. Check purchase status before retrying.');
         }
-        const current = await loadDeliveryOrderDocument(common, dropId, body.deliveryId);
-        const currentShipstation = requireShipStationState(current.data, expected);
-        const today = shipStationOriginDay(nowMs());
-        requireShipStationQuote(currentShipstation, body, today);
-        requireCurrentShipDate(today, shipment.ship_date);
-        requireCurrentShipDate(today, selectedRate.shipDate);
+        const submission = await beginPostageSubmission({
+          common, body, dropId, expected, nowMs,
+          shipmentShipDate: shipment.ship_date, rateShipDate: selectedRate.shipDate,
+        });
+        common.signal.throwIfAborted();
+        requireCurrentShipDate(shipStationOriginDay(nowMs()), submission.originDay);
+        expected = submission.expected;
         purchase.phase = 'submitted';
         const result = await createShipStationLabelFromRate(apiKey, body.rateId, {
           fetch: common.providerFetch,
@@ -655,6 +662,7 @@ async function purchaseFulfillmentShipStationLabel(
     if (action === 'reconcile') {
       const recovered = await recoverAmbiguousFulfillmentShipStationLabelPurchase({
         apiKey,
+        attemptId,
         body,
         common,
         accepted: purchase.accepted,
@@ -674,6 +682,7 @@ async function purchaseFulfillmentShipStationLabel(
     let failureState: Awaited<ReturnType<typeof failFulfillmentShipStationLabelPurchase>>;
     try {
       failureState = await failFulfillmentShipStationLabelPurchase({
+        attemptId,
         body,
         common,
         dropId,

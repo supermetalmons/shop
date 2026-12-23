@@ -76,6 +76,7 @@ import {
 } from './shipstation/common.js';
 import { shipStationLabelOperations } from './shipstation/labels.js';
 import { shipStationShipmentOperations } from './shipstation/shipments.js';
+import { visibleShipStationTrackingCode } from './shipstation/tracking.js';
 import { ETHEREUM_111K_DROP_ID, normalizeEthereumAddress } from '../../../../shared/ethereum/protocol.js';
 import { requireEthereum111kWrites } from './ethereumControl.js';
 import { EthereumApiError } from './ethereumError.js';
@@ -229,7 +230,7 @@ async function updateFulfillmentStatus(
   });
   if (common.orderTracking) {
     common.orderTracking.snapshot = {
-      fulfillmentTrackingCode: mutation.response.fulfillmentTrackingCode ?? null,
+      fulfillmentTrackingCode: visibleShipStationTrackingCode(mutation.order),
       fulfillmentTrackingVersion: mutation.version,
     };
   }
@@ -377,12 +378,13 @@ export async function handleProfileWriteRequest(
       }
       const protocol = request.headers.get(FULFILLMENT_ORDER_TRACKING_HEADER);
       const versioned = protocol === FULFILLMENT_ORDER_TRACKING_VERSIONED;
+      const labelTracking = request.headers.get(FULFILLMENT_TRACKING_HEADER) === 'label';
       const labelOperation = path === fulfillmentRoutes.label.path || path === fulfillmentRoutes.rates.path ||
         path === fulfillmentRoutes.labelPurchase.path;
       const includeTracking = versioned
         ? labelOperation || path === fulfillmentRoutes.labelVoid.path || path === fulfillmentRoutes.shipment.path ||
           path === fulfillmentRoutes.orderStatus.path
-        : protocol === '1' && labelOperation;
+        : (protocol === '1' && labelOperation) || (labelTracking && path === fulfillmentRoutes.shipment.path);
       const orderTracking: CommerceWriteCommon['orderTracking'] = includeTracking ? {} : undefined;
       const common = {
         orderTracking,
@@ -408,14 +410,9 @@ export async function handleProfileWriteRequest(
       });
       // Older fulfillment tabs reject unknown tracking fields.
       if (!versioned && path === fulfillmentRoutes.label.path && isRecord(payload)) delete payload.canConfirmLabel;
-      if (isRecord(payload) && request.headers.get(FULFILLMENT_TRACKING_HEADER) !== 'label') {
-        if (isRecord(payload.label)) delete payload.label.trackable;
-        if (!versioned && path === fulfillmentRoutes.shipment.path) delete payload.fulfillmentTrackingCode;
-      }
+      if (!labelTracking && isRecord(payload) && isRecord(payload.label)) delete payload.label.trackable;
       if (orderTracking?.snapshot && isRecord(payload)) {
-        if (path !== fulfillmentRoutes.shipment.path) {
-          payload.fulfillmentTrackingCode = orderTracking.snapshot.fulfillmentTrackingCode;
-        }
+        payload.fulfillmentTrackingCode = orderTracking.snapshot.fulfillmentTrackingCode;
         if (versioned) payload.fulfillmentTrackingVersion = orderTracking.snapshot.fulfillmentTrackingVersion;
       }
       return { response: jsonResponse(payload, 200), metrics, authOutcome: 'accepted' };

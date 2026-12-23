@@ -3,6 +3,7 @@ import test, { type TestContext } from 'node:test';
 import { type ProfileProviderFetch } from '../src/boundedResponse.ts';
 import { commerceFieldValue, type CommerceDocumentData } from '../src/commerceRepository.ts';
 import { handleProfileWriteRequest } from '../src/profileWrites.ts';
+import { fulfillmentOrderSummaryFromDocument } from '../src/deliveryOrderProfileViews.ts';
 import {
   FULFILLMENT_ORDER_STATUS_PATH,
   FULFILLMENT_SHIPSTATION_LABEL_PATH, FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, FULFILLMENT_SHIPSTATION_LABEL_VOID_PATH,
@@ -120,6 +121,56 @@ test('a paid ID that resolves to a return label cannot resolve a purchase', asyn
   assert.equal(response.status, 502);
   assert.deepEqual(order.station(), { shipmentId: 'shipment-1', labelPurchase: purchase });
   assert.equal(order.read().fulfillmentTrackingCode, undefined);
+});
+
+test('a delayed purchase recovery requires fresh tracking after immediate and subsequent provider errors', async t => {
+  for (const when of ['immediate', 'subsequent']) {
+    const order = labelOrder(t, { rateQuotes }, { fulfillmentStatus: 'Shipped' });
+    const provider = pendingShipmentProvider([]);
+    let charges = 0;
+    let direct = () => Response.json({ ...providerLabel, status: 'error', tracking_number: 'DIAGNOSTIC' });
+    const fetch: ProfileProviderFetch = async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels/rates/rate-1') {
+        charges++;
+        order.beforeWrite = () => {
+          order.beforeWrite = undefined;
+          throw new Error('D1 unavailable');
+        };
+        return Response.json({ ...providerLabel, carrier_code: 'usps', tracking_number: 'OLD' });
+      }
+      if (pathname === '/v2/labels/label-1') return direct();
+      return provider(input, init);
+    };
+    const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+    const failed = direct;
+    if (when === 'subsequent') direct = () => Response.json({}, { status: 503 });
+    const first = await handleProfileWriteRequest(request(path, LABEL_PURCHASE_BODY), order.env, path, {}, d1Dependencies(fetch));
+    assert.equal(first.response.status, 409);
+    if (when === 'subsequent') {
+      direct = failed;
+      assert.equal((await lookup(order, fetch)).response.status, 409);
+    }
+    assert.equal(order.station().label, undefined);
+    assert.equal(order.read().fulfillmentTrackingCode, undefined);
+    direct = () => Response.json(providerLabel);
+    const recovered = await lookupWithTracking(order, fetch);
+    assert.equal(recovered.response.status, 200);
+    const body = await recovered.response.json() as CommerceDocumentData;
+    assert.partialDeepStrictEqual(body, {
+      fulfillmentTrackingCode: null, label: { labelId: 'label-1', status: 'completed', rateId: 'rate-1', purchasedBy: OWNER },
+    });
+    assert.doesNotMatch(JSON.stringify(body), /DIAGNOSTIC|OLD/);
+    assert.equal(order.read().fulfillmentTrackingCode, undefined);
+    assert.equal(order.station().labelPurchase, undefined);
+    direct = () => Response.json({ ...providerLabel, tracking_number: 'FRESH' });
+    const refreshed = await lookupWithTracking(order, fetch);
+    assert.partialDeepStrictEqual(await refreshed.response.json(), {
+      fulfillmentTrackingCode: 'https://tools.usps.com/go/TrackConfirmAction?tLabels=FRESH',
+      label: { trackingNumber: 'FRESH' },
+    });
+    assert.equal(charges, 1);
+  }
 });
 
 test('tracking from a listed error cannot become buyer tracking when an active lookup omits details', async t => {
@@ -1759,7 +1810,7 @@ test('ShipStation label adoption replaces stale metadata from the previous label
 test('confirming an unchanged void clears only automatic tracking once and preserves fresh quotes', async t => {
   const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
   for (const [code, mode, clear] of [
-    ['OLD', undefined, true], [url, 'automatic', true], ['OLD', 'manual', false], [url, 'manual', false],
+    ['OLD', undefined, true], [url, undefined, true], [url, 'automatic', true], ['OLD', 'manual', false], [url, 'manual', false],
     ['https://tracking.example/manual', undefined, false], [undefined, undefined, false],
   ] as const) {
     const label = {
@@ -1790,6 +1841,283 @@ test('confirming an unchanged void clears only automatic tracking once and prese
       if (!clear) assert.deepEqual(order.read(), before);
       else assert.equal(order.read().fulfillmentTrackingCode, undefined);
     }
+  }
+});
+
+test('a fresh void retires a legacy URL even when only the provider has the tracking number', async t => {
+  const code = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  const label = { ...storedLabel, status: 'processing', carrierCode: 'usps' };
+  for (const manual of [false, true]) {
+    const order = labelOrder(t, { label }, {
+      fulfillmentStatus: 'Shipped', fulfillmentTrackingCode: code,
+      ...(manual ? { fulfillmentTrackingOwnership: { status: 'Shipped', mode: 'manual', numberedLabelId: null, code } } : {}),
+    });
+    const { response } = await lookupWithTracking(order, async input => new URL(String(input)).pathname === '/v2/labels'
+      ? Response.json({ labels: [] })
+      : Response.json({ ...providerLabel, status: 'voided', tracking_number: 'OLD' }));
+    assert.equal(response.status, 200);
+    assert.partialDeepStrictEqual(await response.json(), { fulfillmentTrackingCode: manual ? code : null });
+    assert.equal(order.read().fulfillmentTrackingCode, manual ? code : undefined);
+  }
+});
+
+test('a fresh void clears legacy tracking from a previous number on the same label', async t => {
+  const label = { ...storedLabel, carrierCode: 'usps', trackingNumber: 'NEW' };
+  const order = labelOrder(t, { label }, {
+    fulfillmentStatus: 'Shipped', fulfillmentTrackingCode: 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD',
+    fulfillmentLabelTracking: [{ labelId: label.labelId, trackingNumber: 'OLD', carrierCode: 'usps' }],
+  });
+  const { response } = await lookupWithTracking(order, async input => new URL(String(input)).pathname === '/v2/labels'
+    ? Response.json({ labels: [] }) : Response.json({ ...providerLabel, status: 'voided' }));
+  assert.equal(response.status, 200);
+  assert.partialDeepStrictEqual(await response.json(), { fulfillmentTrackingCode: null });
+  assert.partialDeepStrictEqual(order.read().fulfillmentTrackingOwnership, { mode: 'automatic', code: null });
+  const { orders } = await order.repository.queryShipmentHistoryPage({ owner: OWNER, limit: 1 });
+  assert.equal(orders[0].fulfillmentTrackingCode, undefined);
+});
+
+test('new tracking cannot reuse a voided label through manual edits or carrier selection', async t => {
+  const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  const path = FULFILLMENT_ORDER_STATUS_PATH;
+  for (const status of ['voided', 'completed', 'error']) {
+    const label = { ...storedLabel, status, trackingNumber: 'OLD', carrierCode: 'usps' };
+    const order = labelOrder(t, { label, voidedLabelIds: status === 'voided' ? [] : [label.labelId] }, {
+      fulfillmentStatus: 'Preparing', fulfillmentTrackingCode: 'https://tracking.example/manual',
+      addressSnapshot: { email: 'buyer@example.com' },
+    });
+    const before = order.read();
+    for (const [trackingCode, carrier] of [[url, false], [' OLD ', false], [url, true]] as const) {
+      const req = request(path, { ...lookupBody, status: 'Shipped', trackingCode });
+      req.headers.set('X-Mons-Expected-Status', 'Preparing');
+      if (carrier) req.headers.set('X-Mons-Tracking', 'carrier');
+      const { response } = await handleProfileWriteRequest(req, order.env, path, {},
+        d1Dependencies(async () => assert.fail('Unexpected provider call')));
+      assert.equal(response.status, 409);
+      assert.match(await response.text(), /voided/i);
+      assert.deepEqual(order.read(), before);
+      assert.equal(await order.repository.notificationOutbox.get(order.key.path, 'shipped'), null);
+    }
+  }
+});
+
+async function editTracking(order: Order, trackingCode: string) {
+  const path = FULFILLMENT_ORDER_STATUS_PATH;
+  const req = request(path, { ...lookupBody, status: 'Shipped', trackingCode });
+  req.headers.set('X-Mons-Expected-Status', 'Preparing');
+  const { response } = await handleProfileWriteRequest(req, order.env, path, {},
+    d1Dependencies(async () => assert.fail('Unexpected provider call')));
+  return response;
+}
+
+test('replacement labels cannot make an earlier voided number or carrier link editable again', async t => {
+  const old = { ...storedLabel, trackingNumber: 'OLD', carrierCode: 'usps' };
+  const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  const replacement = { ...providerLabel, label_id: 'new', carrier_code: 'usps', tracking_number: 'NEW' };
+  for (const mode of ['reported', 'legacy', 'error', 'moved', 'discovered', 'accepted']) {
+    const station: CommerceDocumentData = mode === 'discovered' ? {} : mode === 'accepted'
+      ? { labelPurchase: { status: 'unknown', acceptedLabel: old } }
+      : { label: { ...old, ...(mode === 'legacy' && { status: 'voided' }), ...(mode === 'moved' && { shipmentId: 'previous' }) } };
+    const order = labelOrder(t, station, { fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' } });
+    if (mode === 'error') {
+      const result = await lookup(order, async input => new URL(String(input)).pathname === '/v2/labels'
+        ? Response.json({ labels: [] }) : Response.json({ ...providerLabel, status: 'error' }));
+      assert.equal(result.response.status, 200);
+    }
+    const provider: ProfileProviderFetch = async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels') return Response.json({ labels: [providerLabel, replacement] });
+      if (pathname === '/v2/labels/new') return Response.json(replacement);
+      assert.equal(pathname, '/v2/labels/label-1');
+      return Response.json({ ...providerLabel, status: 'voided',
+        ...(mode === 'discovered' && { tracking_number: 'OLD', carrier_code: 'usps' }),
+        ...(mode === 'moved' && { shipment_id: 'previous' }) });
+    };
+    if (mode === 'accepted') assert.equal((await lookup(order, provider)).response.status, 409);
+    const result = await lookupWithTracking(order, provider);
+    assert.equal(result.response.status, 200, mode);
+    assert.doesNotMatch(await result.response.text(), /OLD|fulfillmentLabelTracking/);
+    const before = order.read();
+    assert.partialDeepStrictEqual(order.station().label, { labelId: 'new', trackingNumber: 'NEW' });
+    assert.deepEqual(before.fulfillmentLabelTracking, [{ labelId: old.labelId, trackingNumber: 'OLD', carrierCode: 'usps' }], mode);
+    for (const trackingCode of [url, '  OLD  ']) {
+      const response = await editTracking(order, trackingCode);
+      assert.equal(response.status, 409, mode);
+      assert.match(await response.text(), /voided/i);
+      assert.deepEqual(order.read(), before);
+      assert.equal(await order.repository.notificationOutbox.get(order.key.path, 'shipped'), null);
+    }
+  }
+});
+
+async function recoverAfterFailedLabelWrite(order: Order, observed: CommerceDocumentData) {
+  const rest = pendingShipmentProvider([]);
+  let charges = 0;
+  const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+  const { response } = await handleProfileWriteRequest(request(path, LABEL_PURCHASE_BODY), order.env, path, {},
+    d1Dependencies(async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels/rates/rate-1') {
+        charges++;
+        order.beforeWrite = () => {
+          order.beforeWrite = undefined;
+          throw new Error('D1 unavailable');
+        };
+        return Response.json({ ...providerLabel, carrier_code: 'usps', tracking_number: 'OLD' });
+      }
+      if (pathname === '/v2/labels/label-1') return Response.json({ ...providerLabel, ...observed });
+      return rest(input, init);
+    }));
+  assert.equal(charges, 1);
+  return response;
+}
+
+test('an incomplete scan keeps verified tracking privately without adopting a label', async t => {
+  const order = labelOrder(t, {}, { fulfillmentStatus: 'Preparing' });
+  const other = { ...providerLabel, label_id: 'other' };
+  const first = await lookupWithTracking(order, async input => {
+    const { pathname } = new URL(String(input));
+    if (pathname === '/v2/labels') return Response.json({ labels: [other, providerLabel] });
+    if (pathname === '/v2/labels/other') return Response.json({}, { status: 503 });
+    return Response.json({ ...providerLabel, tracking_number: 'OLD', carrier_code: 'usps' });
+  });
+  assert.equal(first.response.status, 502);
+  assert.equal(order.station().label, undefined);
+  assert.equal(order.read().fulfillmentTrackingCode, undefined);
+  const second = await lookupWithTracking(order, async input => new URL(String(input)).pathname === '/v2/labels'
+    ? Response.json({ labels: [providerLabel] }) : Response.json({ ...providerLabel, status: 'voided' }));
+  assert.equal(second.response.status, 200);
+  assert.doesNotMatch(await second.response.text(), /OLD|fulfillmentLabelTracking/);
+  assert.equal((await editTracking(order, 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD')).status, 409);
+});
+
+test('a later void retires the paid number even when immediate recovery supplied another number', async t => {
+  const order = labelOrder(t, { rateQuotes }, { fulfillmentStatus: 'Preparing' });
+  const purchase = await recoverAfterFailedLabelWrite(order, { tracking_number: 'NEW' });
+  assert.equal(purchase.status, 200);
+  assert.partialDeepStrictEqual(await purchase.json(), { label: { trackingNumber: 'NEW' } });
+  const { response } = await lookup(order, async input => new URL(String(input)).pathname === '/v2/labels'
+    ? Response.json({ labels: [] }) : Response.json({ ...providerLabel, status: 'voided' }));
+  assert.equal(response.status, 200);
+  for (const code of ['https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD', 'OLD', 'NEW']) {
+    const edit = await editTracking(order, code);
+    assert.equal(edit.status, 409, code);
+    assert.match(await edit.text(), /voided/i);
+  }
+});
+
+test('recovery retires both paid and void tracking even if the purchase never reached storage', async t => {
+  const usps = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  for (const [voidDetails, additionalCodes] of [
+    [{}, []],
+    [{ tracking_number: 'SECOND' }, ['SECOND', 'https://tools.usps.com/go/TrackConfirmAction?tLabels=SECOND']],
+    [{ carrier_code: 'dhl_express' }, ['https://www.dhl.com/us-en/home/tracking.html?tracking-id=OLD&submit=1']],
+    [{ carrier_code: 'dhl_express', tracking_number: 'SECOND' },
+      ['SECOND', 'https://www.dhl.com/us-en/home/tracking.html?tracking-id=SECOND&submit=1']],
+  ] as const) {
+    const order = labelOrder(t, { rateQuotes }, { fulfillmentStatus: 'Preparing' });
+    const purchase = await recoverAfterFailedLabelWrite(order, { status: 'voided', ...voidDetails });
+    assert.equal(purchase.status, 409);
+    assert.doesNotMatch(await purchase.text(), /OLD|SECOND/);
+    assert.equal(order.station().label, undefined);
+    assert.equal(order.read().fulfillmentTrackingCode, undefined);
+    assert.deepEqual(order.station().voidedLabelIds, [storedLabel.labelId]);
+    assert.partialDeepStrictEqual(order.read().fulfillmentLabelTracking, [
+      { labelId: storedLabel.labelId, trackingNumber: 'OLD', carrierCode: 'usps' },
+    ]);
+    const next = { ...providerLabel, label_id: 'replacement', carrier_code: 'usps', tracking_number: 'NEW' };
+    const result = await lookupWithTracking(order, async input => new URL(String(input)).pathname === '/v2/labels'
+      ? Response.json({ labels: [next] }) : Response.json(next));
+    assert.equal(result.response.status, 200);
+    assert.doesNotMatch(await result.response.text(), /OLD|SECOND|fulfillmentLabelTracking/);
+    for (const code of ['OLD', usps, ...additionalCodes]) {
+      assert.equal((await editTracking(order, code)).status, 409, code);
+    }
+    assert.equal(order.read().fulfillmentTrackingCode, 'https://tools.usps.com/go/TrackConfirmAction?tLabels=NEW');
+  }
+});
+
+test('verified carrier and number can arrive on opposite sides of a label error', async t => {
+  for (const [prior, observed] of [
+    [{ trackingNumber: 'OLD' }, { carrier_code: 'usps' }],
+    [{ carrierCode: 'usps' }, { tracking_number: 'OLD' }],
+  ]) {
+    const order = labelOrder(t, { label: { ...storedLabel, ...prior } }, { fulfillmentStatus: 'Preparing' });
+    const replacement = { ...providerLabel, label_id: 'new', tracking_number: 'NEW', carrier_code: 'usps' };
+    for (const status of ['error', 'voided']) {
+      const result = await lookupWithTracking(order, async input => {
+        const { pathname } = new URL(String(input));
+        if (pathname === '/v2/labels') return Response.json({ labels: status === 'error' ? [] : [replacement] });
+        if (pathname === '/v2/labels/new') return Response.json(replacement);
+        return Response.json({ ...providerLabel, status, ...(status === 'voided' && observed) });
+      });
+      assert.equal(result.response.status, 200);
+    }
+    const response = await editTracking(order, 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD');
+    assert.equal(response.status, 409);
+  }
+});
+
+test('retired carrier URLs require a usable matching replacement while raw tracking numbers can be reused', async t => {
+  const usps = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  const unrelated = 'https://tracking.example/manual';
+  for (const [carrierCode, trackable, trackingCode, allowed] of [
+    ['usps', true, usps, true], ['usps', false, usps, false], ['dhl_express', true, usps, false],
+    ['dhl_express', true, 'OLD', true], ['usps', true, unrelated, true],
+  ] as const) {
+    const label = { ...storedLabel, labelId: 'new', trackingNumber: 'OLD', carrierCode, trackable };
+    const order = labelOrder(t, { label, voidedLabelIds: ['old'] }, {
+      fulfillmentStatus: 'Preparing',
+      fulfillmentLabelTracking: [{ labelId: 'old', trackingNumber: 'OLD', carrierCode: 'usps' }],
+    });
+    const response = await editTracking(order, trackingCode);
+    assert.equal(response.status, allowed ? 200 : 409);
+  }
+});
+
+test('retired history stays private and only staff see an explicitly saved retired link', async t => {
+  const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  for (const mode of ['legacy', 'automatic', 'manual']) {
+    const label = { ...storedLabel, labelId: 'new', trackingNumber: 'NEW', carrierCode: 'usps' };
+    const order = labelOrder(t, { label, voidedLabelIds: ['old'] }, {
+      fulfillmentStatus: 'Shipped', fulfillmentTrackingCode: url,
+      fulfillmentLabelTracking: [{ labelId: 'old', trackingNumber: 'OLD', carrierCode: 'usps' }],
+      ...(mode !== 'legacy' && { fulfillmentTrackingOwnership: { mode, code: url, status: 'Shipped', numberedLabelId: 'new' } }),
+    });
+    const document = await order.repository.get(order.key);
+    assert.ok(document);
+    const staff = fulfillmentOrderSummaryFromDocument(document, {
+      dropId: lookupBody.dropId, canViewSensitiveAddress: false, decryptAddress: () => null,
+      chargebackSessionIds: new Set(), shippedOutbox: undefined,
+    });
+    const { orders } = await order.repository.queryShipmentHistoryPage({ owner: OWNER, limit: 1 });
+    assert.ok(staff);
+    assert.equal(staff.fulfillmentTrackingCode, mode === 'manual' ? url : undefined);
+    assert.equal(orders[0].fulfillmentTrackingCode, undefined);
+    for (const view of [staff, orders[0]]) assert.equal(Object.hasOwn(view, 'fulfillmentLabelTracking'), false);
+  }
+});
+
+test('a replacement retires a legacy voided carrier URL and keeps explicit manual ownership', async t => {
+  const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  const label = { ...storedLabel, status: 'voided', trackingNumber: 'OLD', carrierCode: 'usps' };
+  const next = { ...providerLabel, label_id: 'replacement', carrier_code: 'usps', tracking_number: 'NEW' };
+  for (const [code, explicit] of [[url, false], [url, true], ['https://tracking.example/unrelated', false]] as const) {
+    const order = labelOrder(t, { label }, {
+      fulfillmentTrackingCode: code, fulfillmentStatus: 'Shipped',
+      ...(explicit ? { fulfillmentTrackingOwnership: { status: 'Shipped', mode: 'manual', numberedLabelId: null, code } } : {}),
+    });
+    const { response } = await lookupWithTracking(order, async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels/label-1') return Response.json({ ...providerLabel, status: 'voided' });
+      return Response.json(pathname === '/v2/labels' ? { labels: [next] } : next);
+    });
+    const automatic = code === url && !explicit;
+    const expected = automatic ? 'https://tools.usps.com/go/TrackConfirmAction?tLabels=NEW' : code;
+    assert.equal(response.status, 200);
+    assert.partialDeepStrictEqual(await response.json(), { fulfillmentTrackingCode: expected, label: { labelId: 'replacement' } });
+    assert.partialDeepStrictEqual(order.read().fulfillmentTrackingOwnership, { mode: automatic ? 'automatic' : 'manual', code: expected });
+    const { orders } = await order.repository.queryShipmentHistoryPage({ owner: OWNER, limit: 1 });
+    assert.equal(orders[0].fulfillmentTrackingCode, expected === url ? undefined : expected);
   }
 });
 

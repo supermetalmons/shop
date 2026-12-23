@@ -1,6 +1,8 @@
 import { preparedDeliveryRecoveryNextCheckMs, processingDeliveryRecoveryNextCheckMs } from '../../../../shared/deliveryRecovery.js';
 import { normalizeFulfillmentStatus, type FulfillmentStatus } from '../../../../shared/fulfillmentStatus.js';
-import { isActiveShipStationLabel, normalizeOptionalFulfillmentTrackingCode } from '../../../../shared/fulfillmentTracking.js';
+import {
+  isActiveShipStationLabel, normalizeOptionalFulfillmentTrackingCode, shipStationLabelForTracking,
+} from '../../../../shared/fulfillmentTracking.js';
 import { storedFulfillmentShipStationLabel } from '../../../../shared/shipstationLabels.js';
 import { parseShipStationPackage } from '../../../../shared/shipstationPackage.js';
 import { parseLegacyPositiveInteger } from '../../../../shared/positiveInteger.js';
@@ -42,7 +44,7 @@ export function parseFulfillmentTrackingOwnership(order: Record<string, unknown>
   const code = fulfillmentTrackingCode ?? null;
   const status = fulfillmentStatus ?? null;
   if (code !== ownership.code) return;
-  const currentLabelId = numberedShipStationLabelId(parseDeliveryOrderShipStation(order).label, numberedLabelId);
+  const currentLabelId = numberedShipStationLabelId(parseDeliveryOrderShipStation(order).trackingLabel, numberedLabelId);
   if (mode === 'manual' && code) return { mode, status, code, numberedLabelId: currentLabelId };
   if (status !== ownership.status || numberedLabelId !== currentLabelId) return;
   if (mode === 'automatic') return { mode, status, code, numberedLabelId };
@@ -76,6 +78,23 @@ export function parseDeliveryAddressSnapshot(order: Record<string, unknown>): De
 
 export type ShipStationErrorPeer = { labelId: string; trackingNumber: string | null };
 
+export type FulfillmentLabelTracking = {
+  labelId: string;
+  trackingNumber?: string;
+  carrierCode?: string;
+  serviceCode?: string;
+};
+
+export function parseFulfillmentLabelTracking(order: Record<string, unknown>): FulfillmentLabelTracking[] {
+  if (!Array.isArray(order.fulfillmentLabelTracking)) return [];
+  return order.fulfillmentLabelTracking.filter((row): row is FulfillmentLabelTracking =>
+    isRecord(row) && typeof row.labelId === 'string' && !!row.labelId &&
+    (row.trackingNumber === undefined || typeof row.trackingNumber === 'string') &&
+    (row.carrierCode === undefined || typeof row.carrierCode === 'string') &&
+    !!(row.trackingNumber || row.carrierCode) &&
+    (row.serviceCode === undefined || typeof row.serviceCode === 'string'));
+}
+
 export type DeliveryOrderShipStation = {
   shipmentId: string | undefined;
   claimId: string | undefined;
@@ -90,6 +109,8 @@ export type DeliveryOrderShipStation = {
   ratesUpdatedAt: number | undefined;
   labelPurchase: {
     raw: unknown;
+    attemptId?: string;
+    phase?: 'preparing' | 'submitting';
     acceptedLabel?: FulfillmentShipStationLabel | null;
     rateId?: string;
     claimedAt: number | undefined;
@@ -99,6 +120,7 @@ export type DeliveryOrderShipStation = {
     exactRequestId: string | undefined;
   };
   readonly label: FulfillmentShipStationLabel | undefined;
+  readonly trackingLabel: FulfillmentShipStationLabel | undefined;
   readonly labelProviderCreatedAt: number | undefined;
   readonly labelErrorHistory: { errorCreatedAt?: number; errorPeers: ShipStationErrorPeer[] };
   readonly retainedVerifiedDetails: boolean;
@@ -107,6 +129,7 @@ export type DeliveryOrderShipStation = {
   readonly latestVoidedLabelCreatedAt: number | undefined;
   readonly package: ShipStationPackageInput | undefined;
   readonly packageCount: number;
+  readonly hasStoredRateQuotes: boolean;
   readonly rateQuotes: ReturnType<typeof storedShipStationRateQuotes>;
   readonly rateRequest: {
     requestId: string | undefined;
@@ -139,6 +162,8 @@ export function parseDeliveryOrderShipStation(order: Record<string, unknown>): D
     ratesUpdatedAt: numberValue(state.ratesUpdatedAt),
     labelPurchase: {
       raw: state.labelPurchase,
+      ...(typeof purchase.attemptId === 'string' ? { attemptId: purchase.attemptId } : {}),
+      ...(purchase.phase === 'preparing' || purchase.phase === 'submitting' ? { phase: purchase.phase } : {}),
       ...(purchase.rateId !== undefined ? { rateId: optionalString(purchase.rateId) } : {}),
       ...(purchase.acceptedLabel !== undefined
         ? { acceptedLabel: storedFulfillmentShipStationLabel(purchase.acceptedLabel) ?? null } : {}),
@@ -151,6 +176,9 @@ export function parseDeliveryOrderShipStation(order: Record<string, unknown>): D
     // Unrelated legacy fields must not trigger coercive validation during other operations.
     get label() {
       return storedFulfillmentShipStationLabel(state.label);
+    },
+    get trackingLabel() {
+      return shipStationLabelForTracking(this.label, state.voidedLabelIds);
     },
     get labelProviderCreatedAt() {
       if (!isRecord(state.label)) return;
@@ -187,6 +215,9 @@ export function parseDeliveryOrderShipStation(order: Record<string, unknown>): D
     },
     get packageCount() {
       return Math.max(0, Math.floor(Number(state.packageCount) || 0));
+    },
+    get hasStoredRateQuotes() {
+      return state.rateQuotes !== undefined;
     },
     get rateQuotes() {
       return storedShipStationRateQuotes(state.rateQuotes);

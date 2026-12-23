@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   automaticShipStationTrackingUpdate,
+  fulfillmentTrackingForShipment,
   normalizeOptionalFulfillmentTrackingCode,
   resolveFulfillmentTrackingHref,
   sanitizeFulfillmentTrackingCode,
+  shipStationLabelForTracking,
   shipStationTrackingCodeUpdate,
   shipStationTrackingHref,
   shouldDisplayFulfillmentTrackingCode,
@@ -97,15 +99,32 @@ test('unsupported and untrackable labels keep the number, inactive labels clear 
   }
 });
 
-test('a carrier URL unavailable on the previous label is manual unless the shipment conflicts', () => {
+test('an unavailable carrier URL stays manual unless its label is voided or the shipment conflicts', () => {
   const replacement = { ...label, labelId: 'label-2', trackingNumber: 'NEW' };
   for (const previous of [{ ...label, trackable: false }, { ...label, status: 'error' }, { ...label, status: 'voided' }] as const) {
-    assert.equal(shipStationTrackingCodeUpdate(usps, previous, previous, 'Shipped'), undefined);
-    assert.equal(shipStationTrackingCodeUpdate(usps, previous, replacement, 'Shipped'), undefined);
+    const voided = previous.status === 'voided';
+    assert.equal(shipStationTrackingCodeUpdate(usps, previous, previous, 'Shipped'), voided ? null : undefined);
+    assert.equal(shipStationTrackingCodeUpdate(usps, previous, replacement, 'Shipped'), voided ? shipStationTrackingHref(replacement) : undefined);
     const conflicting = { ...previous, shipmentId: 'another-shipment' };
     assert.equal(shipStationTrackingCodeUpdate(usps, conflicting, replacement, 'Shipped'), shipStationTrackingHref(replacement));
     assert.equal(shipStationTrackingCodeUpdate('https://tracking.example/manual', conflicting, replacement, 'Shipped'), undefined);
   }
+});
+
+test('a confirmed void overrides stale label status for carrier links and saved automatic tracking', () => {
+  for (const status of ['completed', 'processing', 'error', 'voided'] as const) {
+    const stored = { ...label, status };
+    const retired = shipStationLabelForTracking(stored, [label.labelId]);
+    assert.equal(retired?.status, 'voided');
+    assert.equal(stored.status, status);
+    assert.equal(shipStationTrackingHref(retired), undefined);
+    for (const code of [undefined, label.trackingNumber, usps]) {
+      assert.equal(fulfillmentTrackingForShipment(code, retired, 'Preparing'), undefined);
+      assert.equal(fulfillmentTrackingForShipment(code, retired, 'Shipped'), undefined);
+    }
+    assert.equal(fulfillmentTrackingForShipment('MANUAL', retired, 'Shipped'), 'MANUAL');
+  }
+  assert.equal(shipStationTrackingHref(shipStationLabelForTracking(label, ['unrelated'])), usps);
 });
 
 test('a replacement label updates legacy numbers and automatic links without clobbering manual values', () => {

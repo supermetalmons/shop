@@ -1,12 +1,12 @@
 import { parseDeliveryFulfillmentState, parseDeliveryOrderShipStation, type DeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
 import type { FulfillmentShipStationLabel } from '../../../../../shared/contracts.js';
 import {
-  canAddShipStationShipment, isMismatchedShipmentTracking, isShipStationPurchaseUnresolved,
+  canAddShipStationShipment, isShipStationPurchaseUnresolved,
 } from '../../../../../shared/fulfillmentTracking.js';
 import type { ShipStationPackageInput } from '../../../../../shared/shipstationPackage.js';
 import { ProfileReadError } from '../dataAccess.js';
 import { commerceFieldValue, type CommerceDocumentData } from '../commerceRepository.js';
-import { mutateDeliveryOrder } from '../fulfillmentStorePersistence.js';
+import { mutateDeliveryOrder, type ShipmentEmailReview } from '../fulfillmentStorePersistence.js';
 import type { FulfillmentDeliveryOrderUpdates } from '../fulfillmentDeliveryOrderUpdates.js';
 import type { FulfillmentStoreContext } from '../profileWriteCommerce.js';
 import { commercePackage } from '../profileWriteRates.js';
@@ -15,7 +15,7 @@ import { retiredTrackingMatcher, shipStationLabelTrackingUpdates } from './track
 import { rejectIrlShipStationOrder, SHIPSTATION_CLAIM_TTL_MS, shipStationLabelIdentity } from './state.js';
 
 type ShipStationShipmentClaim =
-  | { alreadyAdded: true; shipmentId: string; addedAt?: number; fulfillmentTrackingCode: string | null }
+  | { alreadyAdded: true; shipmentId: string; addedAt?: number }
   | { alreadyAdded: false; claimId: string; order: CommerceDocumentData };
 
 export async function claimFulfillmentShipStationShipment(args: {
@@ -34,17 +34,11 @@ export async function claimFulfillmentShipStationShipment(args: {
       rejectIrlShipStationOrder(order);
       const shipstation = parseDeliveryOrderShipStation(order);
       const shipmentId = shipstation.shipmentId;
-      const { fulfillmentStatus, fulfillmentTrackingCode } = parseDeliveryFulfillmentState(order);
       if (shipmentId) {
-        const addedAt = shipstation.createdAt;
-        return { value: {
-          alreadyAdded: true, shipmentId, addedAt,
-          fulfillmentTrackingCode: isMismatchedShipmentTracking(fulfillmentTrackingCode, shipmentId, shipstation.label)
-            ? null : fulfillmentTrackingCode ?? null,
-        } };
+        return { value: { alreadyAdded: true, shipmentId, addedAt: shipstation.createdAt } };
       }
       if (!canAddShipStationShipment({
-        fulfillmentStatus,
+        fulfillmentStatus: parseDeliveryFulfillmentState(order).fulfillmentStatus,
         shipstationLabel: shipstation.label,
         shipstationPurchaseUnknown: isShipStationPurchaseUnresolved(shipstation.labelPurchase.status),
       })) {
@@ -135,7 +129,7 @@ function obsoleteLabelUpdates(
     'shipstation.voidedLabelIds': [...new Set([...station.voidedLabelIds, label.labelId])],
     ...shipStationLabelTrackingUpdates(order, undefined, matchesRetiredTracking),
   } satisfies FulfillmentDeliveryOrderUpdates;
-  return { updates, matchesRetiredTracking };
+  return { updates, matchesRetiredTracking, observedVoid: verified };
 }
 
 export function retireObsoleteShipStationLabel(args: {
@@ -145,6 +139,7 @@ export function retireObsoleteShipStationLabel(args: {
   shipmentId: string;
   expectedLabel: FulfillmentShipStationLabel;
   observedLabel?: FulfillmentShipStationLabel;
+  emailReview?: ShipmentEmailReview;
 }): Promise<string[]> {
   let attempted = false;
   const commit = (signal: AbortSignal) => mutateDeliveryOrder({
@@ -160,7 +155,7 @@ export function retireObsoleteShipStationLabel(args: {
         throw new ProfileReadError('aborted', 409, 'The ShipStation label changed. Check its status again.');
       }
       attempted = true;
-      return { value: retired.updates['shipstation.voidedLabelIds'], ...retired };
+      return { value: retired.updates['shipstation.voidedLabelIds'], emailReview: args.emailReview, ...retired };
     },
   });
   return args.observedLabel ? commitLabelObservation(args.observedLabel, commit) : commit(args.common.signal);
@@ -176,8 +171,8 @@ export async function persistFulfillmentShipStationShipment(args: {
   shipmentId: string;
   storedPackage?: ShipStationPackageInput;
   wallet: string;
-}): Promise<string | null> {
-  return mutateDeliveryOrder({
+}): Promise<void> {
+  return mutateDeliveryOrder<void>({
     common: args.common,
     deliveryId: args.deliveryId,
     dropId: args.dropId,
@@ -195,8 +190,9 @@ export async function persistFulfillmentShipStationShipment(args: {
       }
       const retired = obsoleteLabelUpdates(order, shipstation, args.shipmentId);
       return {
-        value: retired?.updates.fulfillmentTrackingCode ? null : parseDeliveryFulfillmentState(order).fulfillmentTrackingCode ?? null,
+        value: undefined,
         matchesRetiredTracking: retired?.matchesRetiredTracking,
+        observedVoid: retired?.observedVoid,
         updates: {
           dropId: args.dropId,
           ...retired?.updates,

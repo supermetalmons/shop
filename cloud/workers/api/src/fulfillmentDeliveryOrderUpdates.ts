@@ -3,7 +3,7 @@ import type {
   FulfillmentShipStationRate,
   ShipStationMoney,
 } from '../../../../shared/contracts.js';
-import type { FulfillmentTrackingOwnership, ShipStationErrorPeer } from './deliveryOrderReadModel.js';
+import type { FulfillmentLabelTracking, FulfillmentTrackingOwnership, ShipStationErrorPeer } from './deliveryOrderReadModel.js';
 import type { ShipStationPackageInput } from '../../../../shared/shipstationPackage.js';
 import type { commerceFieldValue } from './commerceRepository.js';
 
@@ -27,6 +27,13 @@ export type FulfillmentDeliveryOrderUpdates = {
   fulfillmentAddressUpdatedAt?: TimestampUpdate;
   fulfillmentTrackingCode?: string | DeletedField;
   fulfillmentTrackingOwnership?: FulfillmentTrackingOwnership;
+  fulfillmentLabelTracking?: FulfillmentLabelTracking[];
+  fulfillmentShippedLabel?: {
+    jobId: string;
+    trackingUrl?: string;
+    reviewId: string;
+    reviewUntilMs: number;
+  } | DeletedField;
   'shipstation.shipmentId'?: string;
   'shipstation.externalShipmentId'?: string;
   'shipstation.shipmentNumber'?: string;
@@ -62,6 +69,8 @@ export type FulfillmentDeliveryOrderUpdates = {
   'shipstation.labelPurchase'?: DeletedField;
   'shipstation.labelPurchase.acceptedLabel'?: FulfillmentShipStationLabel | DeletedField;
   'shipstation.labelPurchase.status'?: 'purchasing' | 'unknown' | 'failed';
+  'shipstation.labelPurchase.attemptId'?: string | DeletedField;
+  'shipstation.labelPurchase.phase'?: 'preparing' | 'submitting' | DeletedField;
   'shipstation.labelPurchase.requestId'?: string;
   'shipstation.labelPurchase.rateId'?: string;
   'shipstation.labelPurchase.expectedTotal'?: ShipStationMoney;

@@ -176,7 +176,6 @@ async function addFulfillmentOrderToShipStation(
         deliveryId: body.deliveryId,
         shipmentId: claim.shipmentId,
         alreadyAdded: true,
-        fulfillmentTrackingCode: claim.fulfillmentTrackingCode,
         ...(claim.addedAt ? { shipstationAddedAt: claim.addedAt } : {}),
       };
     }
@@ -259,7 +258,7 @@ async function addFulfillmentOrderToShipStation(
     if (!shipmentId) throw new ShipStationRatesProviderError('internal', 'ShipStation did not return a shipment id');
     const packageDetails = shipStationPackageDetails(shipment);
     const storedPackage = appliedPackage ?? packageDetails.package;
-    const fulfillmentTrackingCode = await persistFulfillmentShipStationShipment({
+    await persistFulfillmentShipStationShipment({
       claimId,
       common,
       deliveryId: body.deliveryId,
@@ -274,7 +273,6 @@ async function addFulfillmentOrderToShipStation(
       deliveryId: body.deliveryId,
       shipmentId,
       alreadyAdded: Boolean(existing),
-      fulfillmentTrackingCode,
       shipstationAddedAt: common.nowMs,
     };
   } catch (error) {

@@ -1,16 +1,16 @@
 import { parseDeliveryFulfillmentState, parseDeliveryOrderShipStation, type DeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
 import { isActiveShipStationLabel, isShipStationLabelTrackingCode, isShipStationPurchaseUnresolved } from '../../../../../shared/fulfillmentTracking.js';
 import {
-  shouldClearShipStationPurchaseState, shouldTransitionShipStationPurchaseState,
+  shouldClearShipStationPurchaseState,
   storedFulfillmentShipStationLabel, type ShipStationLabelResult,
 } from '../../../../../shared/shipstationLabels.js';
 import { shipStationMoneyMatches } from '../../../../../shared/shipstationRates.js';
 import type { FulfillmentShipStationLabel, FulfillmentShipStationRate } from '../../../../../shared/contracts.js';
 import { ProfileReadError } from '../dataAccess.js';
-import type { DeliveryOrderDocument } from '../deliveryOrderStore.js';
+import { loadDeliveryOrderDocument, type DeliveryOrderDocument } from '../deliveryOrderStore.js';
 import { commerceFieldValue, type CommerceDocumentData } from '../commerceRepository.js';
 import { displacedTrackingMatcher, retiredTrackingMatcher, shipStationLabelTrackingUpdates } from './tracking.js';
-import { mutateDeliveryOrder } from '../fulfillmentStorePersistence.js';
+import { mutateDeliveryOrder, type ShipmentEmailReview } from '../fulfillmentStorePersistence.js';
 import type { FulfillmentDeliveryOrderUpdates } from '../fulfillmentDeliveryOrderUpdates.js';
 import type { FulfillmentStoreContext } from '../profileWriteCommerce.js';
 import { commerceMoney } from '../profileWriteRates.js';
@@ -18,6 +18,9 @@ import { requireCurrentShipDate, shipStationOriginDay } from './common.js';
 import { compareErrorDates, type DiscoveredLabel } from './labelDiscovery.js';
 import {
   type ShipStationExpectation,
+  canReleasePreparation,
+  isLiveShipStationPurchase,
+  ownsPurchase,
   hasUnidentifiedPurchase,
   isHistoricalLabelError,
   outstandingPurchaseLabel,
@@ -62,14 +65,18 @@ function purchaseClaimFields(body: ShipStationLabelPurchaseInput, wallet: string
 }
 
 function voidedPurchaseUpdates(
-  purchase: DeliveryOrderShipStation['labelPurchase'], body: ShipStationLabelPurchaseInput, wallet: string, matchesLabel: boolean,
+  purchase: DeliveryOrderShipStation['labelPurchase'], body: ShipStationLabelPurchaseInput,
+  expected: ShipStationExpectation, wallet: string, matchesLabel: boolean,
 ): FulfillmentDeliveryOrderUpdates {
-  const owned = shouldTransitionShipStationPurchaseState(purchase.raw, body.requestId, false);
+  const owned = typeof expected.purchase !== 'string' && ownsPurchase(purchase, expected.purchase) &&
+    expected.purchase.requestId === body.requestId && purchase.phase === 'submitting';
   // An older Worker may have adopted this very label and removed the in-flight claim.
   if (!owned && (!matchesLabel || purchase.raw != null)) return {};
   return {
     ...purchaseClaimFields(body, wallet),
     'shipstation.labelPurchase.status': 'unknown',
+    'shipstation.labelPurchase.attemptId': commerceFieldValue.delete(),
+    'shipstation.labelPurchase.phase': commerceFieldValue.delete(),
     'shipstation.labelPurchase.lastError': 'ShipStation returned a voided label for this purchase.',
     'shipstation.labelPurchase.lastErrorAt': commerceFieldValue.serverTimestamp(),
     'shipstation.labelPurchase.lastErrorBy': wallet,
@@ -78,13 +85,14 @@ function voidedPurchaseUpdates(
 }
 
 export async function reconcileStoredVoidTracking(
-  args: Pick<LabelOrder, 'common' | 'deliveryId' | 'dropId'>,
+  args: Pick<LabelOrder, 'common' | 'deliveryId' | 'dropId'> & { emailReview?: ShipmentEmailReview },
   expected: ShipStationExpectation,
   order: CommerceDocumentData,
   label: FulfillmentShipStationLabel,
 ): Promise<void> {
-  if (label.status !== 'voided' || label.shipmentId !== expected.shipmentId ||
-    shipStationLabelTrackingUpdates(order, label).fulfillmentTrackingCode === undefined) return;
+  if (label.status !== 'voided' || label.shipmentId !== expected.shipmentId) return;
+  const pending = args.emailReview && parseDeliveryFulfillmentState(order).fulfillmentStatus === 'Shipped';
+  if (!pending && shipStationLabelTrackingUpdates(order, label).fulfillmentTrackingCode === undefined) return;
   await mutateDeliveryOrder({
     common: args.common,
     deliveryId: args.deliveryId,
@@ -92,7 +100,10 @@ export async function reconcileStoredVoidTracking(
     build: ({ data }) => {
       const current = requireShipStationState(data, expected);
       const tracking = shipStationLabelTrackingUpdates(data, current.label);
-      return { value: undefined, updates: tracking.fulfillmentTrackingCode === undefined ? undefined : tracking };
+      return {
+        value: undefined, updates: tracking.fulfillmentTrackingCode === undefined ? undefined : tracking,
+        observedVoid: label, emailReview: args.emailReview, matchesRetiredTracking: retiredTrackingMatcher(label),
+      };
     },
   });
 }
@@ -111,7 +122,7 @@ export async function commitLabelObservation<T>(
 }
 
 export async function recordInactiveLabel(
-  args: LabelOrder,
+  args: LabelOrder & { emailReview?: ShipmentEmailReview; paidLabel?: FulfillmentShipStationLabel },
   expected: ShipStationExpectation,
   observed: FulfillmentShipStationLabel,
   voidedPurchase?: ShipStationLabelPurchaseInput,
@@ -137,7 +148,7 @@ export async function recordInactiveLabel(
         ? { ...current, ...observed, status: 'voided' as const }
         : undefined;
       const updates: FulfillmentDeliveryOrderUpdates = voided && voidedPurchase
-        ? voidedPurchaseUpdates(station.labelPurchase, voidedPurchase, args.wallet, !!label) : {};
+        ? voidedPurchaseUpdates(station.labelPurchase, voidedPurchase, expected, args.wallet, !!label) : {};
       const accepted = station.labelPurchase.acceptedLabel;
       if (voided && (updates['shipstation.labelPurchase.status'] === 'unknown' ||
         (accepted?.labelId === observed.labelId && accepted.shipmentId === observed.shipmentId && accepted.status !== 'voided'))) {
@@ -155,7 +166,9 @@ export async function recordInactiveLabel(
         ids.add(observed.labelId);
         updates['shipstation.voidedLabelIds'] = [...ids];
       }
-      let matchesRetiredTracking: ((code: string) => boolean) | undefined;
+      const original = accepted ?? args.paidLabel;
+      const paid = original?.labelId === observed.labelId && original.shipmentId === observed.shipmentId ? original : undefined;
+      let matchesRetiredTracking = voided ? retiredTrackingMatcher(observed, paid) : undefined;
       if (label && current) {
         matchesRetiredTracking = retiredTrackingMatcher(current, observed);
         const changed = shipStationLabelIdentity(current) !== shipStationLabelIdentity(label);
@@ -178,6 +191,9 @@ export async function recordInactiveLabel(
       return {
         value: { ids, label, conflict, latestVoidedLabelCreatedAt },
         matchesRetiredTracking,
+        observedVoid: voided ? observed : undefined,
+        trackingEvidence: voided && paid ? [paid] : undefined,
+        emailReview: !conflict ? args.emailReview : undefined,
         updates: Object.keys(updates).length ? updates : undefined,
       };
     },
@@ -188,7 +204,7 @@ export async function recordInactiveLabel(
   return result;
 }
 
-type LabelWrite = LabelOrder & { expected: ShipStationExpectation } & (
+type LabelWrite = LabelOrder & { expected: ShipStationExpectation; emailReview?: ShipmentEmailReview } & (
   | { operation: 'observation' | 'rate-recheck' | 'before-charge'; result: DiscoveredLabel; displaced?: FulfillmentShipStationLabel }
   | { operation: 'confirmation'; result: DiscoveredLabel; orderVersion: number; displaced?: never }
   | { operation: 'purchase'; result: ShipStationLabelResult }
@@ -251,14 +267,15 @@ function planLabelWrite(order: CommerceDocumentData, args: LabelWrite) {
     throw new ProfileReadError('aborted', 409, 'A newer ShipStation void was confirmed. Check the label again.');
   }
   const purchasing = args.operation === 'before-charge' || args.operation === 'purchase';
-  if (purchasing && typeof args.expected.purchase === 'string') {
+  if (purchasing && (typeof args.expected.purchase === 'string' ||
+    args.expected.purchase.phase !== (args.operation === 'purchase' ? 'submitting' : 'preparing'))) {
     throw new ProfileReadError('aborted', 409, 'The ShipStation purchase claim changed.');
   }
   const active = isActiveShipStationLabel(observed);
   if (active && args.operation !== 'purchase' && args.result.source === 'list') {
     throw new ProfileReadError('aborted', 409, 'Check the label in ShipStation before continuing.');
   }
-  const previous = same && args.operation !== 'purchase' ? current : undefined;
+  const previous = same && args.operation !== 'purchase' && !accepted ? current : undefined;
   const verified = !!previous && (isActiveShipStationLabel(previous) || station.retainedVerifiedDetails);
   const details = mergeLabelDetails(args, previous, verified);
   const history = previous && station.labelErrorHistory;
@@ -300,6 +317,9 @@ function planLabelWrite(order: CommerceDocumentData, args: LabelWrite) {
   const previousVoid = current && (current.status === 'voided' || voided.includes(current.labelId));
   return {
     value: label, updates,
+    emailReview: args.emailReview,
+    trackingEvidence: args.operation !== 'purchase' ? args.result.trackingEvidence : undefined,
+    completedReviewId: args.operation !== 'purchase' ? args.result.emailReviewId : undefined,
     matchesRetiredTracking: displaced ?? (previousVoid ? retiredTrackingMatcher(current) : undefined),
   };
 }
@@ -337,7 +357,7 @@ export async function rememberErrorDate(
   });
 }
 
-export function requireShipStationQuote(station: DeliveryOrderShipStation, body: ShipStationLabelPurchaseInput, today: string): void {
+function requireShipStationQuote(station: DeliveryOrderShipStation, body: ShipStationLabelPurchaseInput, today: string): void {
   if (station.ratesUpdatedAt !== undefined) {
     requireCurrentShipDate(today, shipStationOriginDay(station.ratesUpdatedAt));
   }
@@ -351,6 +371,8 @@ export function requireShipStationQuote(station: DeliveryOrderShipStation, body:
 }
 
 export async function claimFulfillmentShipStationLabelPurchase(args: {
+  attemptId: string;
+  onWriteAttempt: () => void;
   body: ShipStationLabelPurchaseInput;
   common: FulfillmentStoreContext;
   dropId: string;
@@ -373,10 +395,13 @@ export async function claimFulfillmentShipStationLabelPurchase(args: {
           'This label purchase request was already handled. Review the purchase again.',
         );
       }
+      args.onWriteAttempt();
       return {
-        value: { ...args.expected, purchase: { requestId: args.body.requestId } },
+        value: { ...args.expected, purchase: { requestId: args.body.requestId, attemptId: args.attemptId, phase: 'preparing' as const } },
         updates: {
           'shipstation.labelPurchase.status': 'purchasing',
+          'shipstation.labelPurchase.attemptId': args.attemptId,
+          'shipstation.labelPurchase.phase': 'preparing',
           'shipstation.labelPurchase.acceptedLabel': commerceFieldValue.delete(),
           ...purchaseClaimFields(args.body, args.wallet),
           'shipstation.labelPurchase.lastError': commerceFieldValue.delete(),
@@ -389,6 +414,67 @@ export async function claimFulfillmentShipStationLabelPurchase(args: {
       };
     },
   });
+}
+
+export function beginPostageSubmission(args: {
+  common: FulfillmentStoreContext;
+  body: ShipStationLabelPurchaseInput;
+  dropId: string;
+  expected: ShipStationExpectation;
+  nowMs: () => number;
+  rateShipDate?: string;
+  shipmentShipDate?: string;
+}): Promise<{ expected: ShipStationExpectation; originDay: string }> {
+  return mutateDeliveryOrder({
+    common: args.common,
+    deliveryId: args.body.deliveryId,
+    dropId: args.dropId,
+    build: ({ data }) => {
+      const station = requireShipStationState(data, args.expected);
+      const { purchase } = args.expected;
+      const now = args.nowMs();
+      if (typeof purchase === 'string' || purchase.phase !== 'preparing' || purchase.requestId !== args.body.requestId ||
+        station.labelPurchase.acceptedLabel !== undefined || station.labelPurchase.rateId !== args.body.rateId ||
+        !isLiveShipStationPurchase(station.labelPurchase, now)) {
+        throw new ProfileReadError('aborted', 409, 'The label reservation changed or expired. Check purchase status again.');
+      }
+      const today = shipStationOriginDay(now);
+      requireShipStationQuote(station, args.body, today);
+      requireCurrentShipDate(today, args.shipmentShipDate);
+      requireCurrentShipDate(today, args.rateShipDate);
+      return {
+        value: {
+          expected: { ...args.expected, purchase: { ...purchase, phase: 'submitting' as const } },
+          originDay: today,
+        },
+        updates: {
+          'shipstation.labelPurchase.phase': 'submitting',
+          'shipstation.labelPurchase.claimedAt': commerceFieldValue.serverTimestamp(),
+        } satisfies FulfillmentDeliveryOrderUpdates,
+      };
+    },
+  });
+}
+
+export async function loadOrderForLabelAction(common: FulfillmentStoreContext, dropId: string, deliveryId: number) {
+  const initial = await loadDeliveryOrderDocument(common, dropId, deliveryId);
+  rejectIrlShipStationOrder(initial.data);
+  const station = parseDeliveryOrderShipStation(initial.data);
+  if (!canReleasePreparation(station, common.nowMs)) return initial;
+  await mutateDeliveryOrder({
+    common, deliveryId, dropId,
+    build: ({ data, version }) => {
+      const current = parseDeliveryOrderShipStation(data);
+      if (version !== initial.version || current.labelPurchase.attemptId !== station.labelPurchase.attemptId ||
+        !canReleasePreparation(current, common.nowMs)) {
+        throw new ProfileReadError('aborted', 409, 'The order changed. Check purchase status again.');
+      }
+      return { value: undefined, updates: { 'shipstation.labelPurchase': commerceFieldValue.delete() } };
+    },
+  });
+  const refreshed = await loadDeliveryOrderDocument(common, dropId, deliveryId);
+  rejectIrlShipStationOrder(refreshed.data);
+  return refreshed;
 }
 
 export function markExpiredPurchaseUnknown(args: LabelOrder, initial: DeliveryOrderDocument) {
@@ -404,6 +490,8 @@ export function markExpiredPurchaseUnknown(args: LabelOrder, initial: DeliveryOr
         value: undefined,
         updates: {
           'shipstation.labelPurchase.status': 'unknown',
+          'shipstation.labelPurchase.attemptId': commerceFieldValue.delete(),
+          'shipstation.labelPurchase.phase': commerceFieldValue.delete(),
           'shipstation.labelPurchase.checkedBy': args.wallet,
           'shipstation.labelPurchase.checkedAt': commerceFieldValue.serverTimestamp(),
           'shipstation.rateQuotes': commerceFieldValue.delete(),
@@ -414,6 +502,7 @@ export function markExpiredPurchaseUnknown(args: LabelOrder, initial: DeliveryOr
 }
 
 type PurchaseTransition = Omit<LabelOrder, 'deliveryId'> & {
+  attemptId: string;
   shipmentId: string;
   nextStatus: 'unknown' | 'failed';
   body: ShipStationLabelPurchaseInput;
@@ -437,11 +526,13 @@ export function transitionFulfillmentShipStationLabelPurchase(args: PurchaseTran
       if (label && isActiveShipStationLabel(label) && label.shipmentId === args.shipmentId &&
         (accepted ? accepted.labelId === label.labelId : args.nextStatus === 'failed' && !isShipStationPurchaseUnresolved(purchase.status)) &&
         !station.voidedLabelIds.includes(label.labelId)) return { value: { label, purchaseUnknown: false } };
-      if (!shouldTransitionShipStationPurchaseState(purchase.raw, requestId, false)) {
+      if (!ownsPurchase(purchase, { requestId, attemptId: args.attemptId })) {
         return { value: { purchaseUnknown: isShipStationPurchaseUnresolved(purchase.exactStatus) } };
       }
       const updates: FulfillmentDeliveryOrderUpdates = {
         'shipstation.labelPurchase.status': args.nextStatus,
+        'shipstation.labelPurchase.attemptId': commerceFieldValue.delete(),
+        'shipstation.labelPurchase.phase': commerceFieldValue.delete(),
         'shipstation.labelPurchase.lastError': args.message.slice(0, 500),
         'shipstation.labelPurchase.lastErrorBy': args.wallet,
         'shipstation.labelPurchase.lastErrorAt': commerceFieldValue.serverTimestamp(),
