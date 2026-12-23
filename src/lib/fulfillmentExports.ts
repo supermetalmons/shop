@@ -183,7 +183,7 @@ function boxExportItem(args: {
   box: FulfillmentOrderBox;
   figureMetadataByKey?: Record<string, FigureMetadataRecord>;
 }): FulfillmentExportBox {
-  const secretCode = fulfillmentBoxSecretCode(args.box);
+  const secretCode = exportableBoxSecretCode(args.box);
   const isDirectDelivery = isDirectDeliveryItemsPerBox(args.drop?.itemsPerBox);
   const boxId = normalizePositiveInteger(args.box.boxId);
   const style =

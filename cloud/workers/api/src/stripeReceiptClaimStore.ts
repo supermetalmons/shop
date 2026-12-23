@@ -10,6 +10,8 @@ import {
   commerceFieldValue,
   commerceKeys,
   type CommerceDocumentRecord,
+  type CommerceDocumentData,
+  type CommerceUnitOfWork,
 } from './commerceRepository.js';
 import { deliveryOrderKey, readDeliveryOrder, updateDeliveryOrder } from './deliveryOrderStore.js';
 import type {
@@ -23,27 +25,24 @@ import {
   type CommerceRepositoryContext,
 } from './commerceTransactions.js';
 import { StripeReceiptClaimError } from './stripeReceiptClaimErrors.js';
+import { resolveReceiptClaimTarget } from './stripeReceiptClaimTarget.js';
 import {
   parseReceiptClaimWorkflowState,
   RECEIPT_CLAIM_WORKFLOW_FIELD,
   RECEIPT_CLAIM_WORKFLOW_WINDOW_MS,
   receiptClaimWorkflowAttemptId,
-  requireReceiptClaimTarget,
-  StripeReceiptClaimTargetError,
   type ReceiptClaimWorkflowSnapshot,
   type ReceiptClaimWorkflowState,
 } from './stripeReceiptClaimWorkflowState.js';
 import { normalizeDropId } from '../../../../shared/deploymentCore.js';
+import { parsePositiveDecimalInteger } from '../../../../shared/positiveInteger.js';
 import { isBase58Bytes } from '../../../../shared/solanaRpcProxy.js';
-import { isReceiptClaimDeliveryOrderSource } from '../../../../shared/fulfillmentSources.js';
 import {
   STRIPE_RECEIPT_CLAIM_CODE_NAMESPACE,
-  hasPluralStripeReceiptClaims,
   normalizeStripeReceiptClaimCode,
-  orderStripeReceiptClaimByBoxId,
+  normalizeStripeReceiptClaimStatus,
   stripeAssignedIrlClaimForBox,
   stripeReceiptClaimBoxMapKey,
-  stripeReceiptClaimCodeMaybe,
   type StripeAssignedIrlClaim,
 } from '../../../../shared/stripeReceiptClaims.js';
 
@@ -64,6 +63,7 @@ export type StartedClaim = {
   attemptId: string;
   orderPath: string;
   orderIrlClaims: unknown[];
+  orderItemBinding?: 'reference' | 'asset';
   legacyBoxAssetId?: string;
   resumingPreviousProcessingClaim: boolean;
   hasPreviousClaimFailure: boolean;
@@ -76,8 +76,8 @@ export type StartedClaim = {
 type ClaimStart = (StartedClaim & { workflow: ReceiptClaimWorkflowState }) | ({ status: 'already_claimed'; dropId: string; deliveryId: number; boxId: number; receiptTxs: string[] } & StoredResult);
 
 function positiveInteger(value: unknown, label: string): number {
-  const normalized = Math.floor(Number(value));
-  if (!Number.isSafeInteger(normalized) || normalized < 1 || normalized > 0xffff_ffff) {
+  const normalized = parsePositiveDecimalInteger(value);
+  if (normalized === null || normalized > 0xffff_ffff) {
     throw new StripeReceiptClaimError('failed-precondition', `Claim code is missing a valid ${label}.`);
   }
   return normalized;
@@ -118,8 +118,10 @@ export function receiptClaimWorkflowIdentity(document: CommerceDocumentRecord): 
   const operation = parseReceiptClaimWorkflowState(document.data[RECEIPT_CLAIM_WORKFLOW_FIELD]);
   if (!operation) return null;
   if (document.key.kind !== 'claim_code' || document.data.namespace !== STRIPE_RECEIPT_CLAIM_CODE_NAMESPACE ||
-    document.data.recipient !== operation.recipient || document.data.dropId !== operation.claim.dropId ||
-    document.data.deliveryId !== operation.claim.deliveryId || document.data.boxId !== operation.claim.boxId ||
+    document.data.recipient !== operation.recipient || typeof document.data.dropId !== 'string' ||
+    normalizeDropId(document.data.dropId) !== operation.claim.dropId ||
+    parsePositiveDecimalInteger(document.data.deliveryId) !== operation.claim.deliveryId ||
+    parsePositiveDecimalInteger(document.data.boxId) !== operation.claim.boxId ||
     document.data.status !== (operation.phase === 'complete' ? 'claimed' : 'processing') ||
     (operation.phase === 'pending' && document.data.processingAttemptId !== receiptClaimWorkflowAttemptId(operation))) {
     throw new StripeReceiptClaimError('failed-precondition', 'Receipt claim Workflow identity is inconsistent.');
@@ -142,30 +144,29 @@ export function receiptClaimWorkflowSnapshot(
 ): ReceiptClaimWorkflowSnapshot | null {
   const snapshot = receiptClaimWorkflowIdentity(document);
   if (!snapshot || snapshot.operation.phase === 'manual_review') return snapshot;
-  const legacyBoxAssetId = requireReceiptClaimTarget(snapshot.operation, document.data, order);
-  if (legacyBoxAssetId) snapshot.started.legacyBoxAssetId = legacyBoxAssetId;
-  if (order && snapshot.operation.phase === 'pending') requireReservedReceiptOrder(snapshot, order);
-  return snapshot;
+  const { operation, code } = snapshot;
+  const { claim } = resolveReceiptClaimTarget({ ...operation, claim: snapshot.started }, document.data,
+    order && operation.phase === 'pending' ? { order, code } : undefined);
+  return { ...snapshot, started: claim };
 }
 
-function requireReservedReceiptOrder(
-  { started, code, operation }: ReceiptClaimWorkflowSnapshot,
-  order: Record<string, unknown>,
-): void {
-  const claims: unknown[] = [];
-  if (started.updatePluralOrderClaim) {
-    const byBox = order.stripeReceiptClaimsByBoxId;
-    claims.push(isRecord(byBox) ? byBox[stripeReceiptClaimBoxMapKey(started.boxId)] : undefined);
-  }
-  if (started.updateSingularOrderClaim) claims.push(order.stripeReceiptClaim);
-  if (!isReceiptClaimDeliveryOrderSource(order.source) ||
-    (order.dropId != null && order.dropId !== started.dropId) ||
-    (order.deliveryId != null && Number(order.deliveryId) !== started.deliveryId) ||
-    !claims.length || claims.some(claim => !isRecord(claim) ||
-      stripeReceiptClaimCodeMaybe(claim) !== code || Number(claim.boxId) !== started.boxId ||
-      claim.status !== 'processing' || claim.recipient !== operation.recipient)) {
-    throw new StripeReceiptClaimTargetError();
-  }
+export async function validateReceiptClaimRetry(
+  transaction: CommerceUnitOfWork, document: CommerceDocumentRecord, operation: ReceiptClaimWorkflowState,
+) {
+  const { dropId, deliveryId } = operation.claim;
+  const order = await transaction.get(commerceKeys.deliveryOrder(dropId, String(deliveryId)));
+  if (!order) throw new StripeReceiptClaimError('not-found', 'Receipt claim order not found.');
+  resolveReceiptClaimTarget(operation, document.data, { order: order.data, code: document.key.documentId });
+}
+
+export function receiptClaimWorkflowFields(operation: ReceiptClaimWorkflowState) {
+  return {
+    dropId: operation.claim.dropId,
+    deliveryId: operation.claim.deliveryId,
+    boxId: operation.claim.boxId,
+    [RECEIPT_CLAIM_WORKFLOW_FIELD]: JSON.parse(JSON.stringify(operation)) as CommerceDocumentData,
+    updatedAt: commerceFieldValue.serverTimestamp(),
+  };
 }
 
 function normalizePositiveIntegerArray(value: unknown): number[] {
@@ -190,41 +191,6 @@ function normalizeStoredResult(value: Record<string, unknown>): StoredResult {
 function positiveStoredInteger(value: unknown): number | undefined {
   const normalized = Math.floor(Number(value));
   return Number.isSafeInteger(normalized) && normalized > 0 ? normalized : undefined;
-}
-
-function orderTarget(order: Record<string, unknown>, code: string, boxId: number): {
-  updatePluralOrderClaim: boolean;
-  updateSingularOrderClaim: boolean;
-} {
-  const pluralClaim = orderStripeReceiptClaimByBoxId(order, boxId);
-  if (pluralClaim) {
-    const pluralCode = stripeReceiptClaimCodeMaybe(pluralClaim);
-    if (pluralCode && pluralCode !== code) {
-      throw new StripeReceiptClaimError('failed-precondition', 'Receipt order claim code mismatch.');
-    }
-    const singularClaim = isRecord(order.stripeReceiptClaim) ? order.stripeReceiptClaim : {};
-    const singularCode = stripeReceiptClaimCodeMaybe(singularClaim);
-    const singularBoxId = Math.floor(Number(singularClaim.boxId));
-    return {
-      updatePluralOrderClaim: true,
-      updateSingularOrderClaim: singularCode === code || (!singularCode && Number.isSafeInteger(singularBoxId) && singularBoxId === boxId),
-    };
-  }
-  if (hasPluralStripeReceiptClaims(order)) {
-    throw new StripeReceiptClaimError('failed-precondition', 'Receipt order claim code mismatch.');
-  }
-  const singularClaim = isRecord(order.stripeReceiptClaim) ? order.stripeReceiptClaim : {};
-  const singularCode = stripeReceiptClaimCodeMaybe(singularClaim);
-  if (singularCode && singularCode !== code) {
-    throw new StripeReceiptClaimError('failed-precondition', 'Receipt order claim code mismatch.');
-  }
-  const items = Array.isArray(order.items) ? order.items : [];
-  const firstItem = isRecord(items[0]) ? items[0] : {};
-  const orderBoxId = Math.floor(Number(singularClaim.boxId ?? firstItem.refId));
-  if (Number.isSafeInteger(orderBoxId) && orderBoxId > 0 && orderBoxId !== boxId) {
-    throw new StripeReceiptClaimError('failed-precondition', 'Receipt order box id mismatch.');
-  }
-  return { updatePluralOrderClaim: false, updateSingularOrderClaim: true };
 }
 
 function orderClaimValues(args: {
@@ -279,14 +245,14 @@ export async function startClaim(
       const boxId = positiveInteger(claim.boxId, 'box id');
       const directAssetId = directReceiptAssetId(claim);
       const completedDirect = existing?.operation.phase === 'complete' ? existing.started.directFigureReceipt : undefined;
-      const directFigureId = Math.floor(Number(claim.figureId ?? completedDirect?.figureId));
-      const directFigureReceipt = directAssetId ? { receiptAssetId: directAssetId, figureId: directFigureId } : undefined;
-      if (directFigureReceipt && (!Number.isSafeInteger(directFigureId) || directFigureId < 1 || directFigureId !== boxId)) {
+      if (directAssetId && parsePositiveDecimalInteger(claim.figureId ?? completedDirect?.figureId) !== boxId) {
         throw new StripeReceiptClaimError('failed-precondition', 'Direct card receipt claim target is invalid.');
       }
-      const status = typeof claim.status === 'string' ? claim.status : 'unclaimed';
+      const directFigureReceipt = directAssetId ? { receiptAssetId: directAssetId, figureId: boxId } : undefined;
+      const status = normalizeStripeReceiptClaimStatus(claim.status) || 'unclaimed';
+      const inProgress = status === 'processing' || status === 'pending';
       const claimedRecipient = typeof claim.recipient === 'string' ? claim.recipient : '';
-      if (status === 'processing' && !isBase58Bytes(claimedRecipient, 32)) {
+      if (inProgress && !isBase58Bytes(claimedRecipient, 32)) {
         throw new StripeReceiptClaimError('failed-precondition', 'Previous receipt claim receiver is invalid. Contact support.');
       }
       if (existing) {
@@ -294,12 +260,15 @@ export async function startClaim(
         if (existingWorkflow.recipient !== recipientWallet) {
           throw new StripeReceiptClaimError('failed-precondition', 'This receipt claim is locked to its original receiver.');
         }
-        if (existingWorkflow.phase === 'pending' && !existingWorkflow.requestIds.includes(workflow.requestId)) {
-          if (existingWorkflow.requestIds.length >= 64) throw new StripeReceiptClaimError('resource-exhausted', 'Too many receipt claim attempts. Contact support.');
+        const replay = existingWorkflow.requestIds.includes(workflow.requestId);
+        const retry = existingWorkflow.phase !== 'complete' && !replay && existingWorkflow.error?.retryable;
+        if (existingWorkflow.phase === 'pending' || retry) {
+          if (!replay && existingWorkflow.requestIds.length >= 64) throw new StripeReceiptClaimError('resource-exhausted', 'Too many receipt claim attempts. Contact support.');
+          await validateReceiptClaimRetry(transaction, claimDocument, existingWorkflow);
+          if (replay || existingWorkflow.phase !== 'pending') return { ...existing.started, workflow: existingWorkflow };
           existingWorkflow = { ...existingWorkflow, requestIds: [...existingWorkflow.requestIds, workflow.requestId] };
           parseReceiptClaimWorkflowState(existingWorkflow);
-          await transaction.update(claimKey, { [RECEIPT_CLAIM_WORKFLOW_FIELD]: JSON.parse(JSON.stringify(existingWorkflow)),
-            updatedAt: commerceFieldValue.serverTimestamp() });
+          await transaction.update(claimKey, receiptClaimWorkflowFields(existingWorkflow));
         }
         return { ...existing.started, workflow: existingWorkflow };
       }
@@ -313,7 +282,7 @@ export async function startClaim(
         hasRecipient: Boolean(claimedRecipient),
         receiptTxCount: receiptTxs.length,
       }));
-      const recipientLock = status === 'processing' || directRecipientLock;
+      const recipientLock = inProgress || directRecipientLock;
       if (status === 'claimed') {
         if (claimedRecipient === recipientWallet) {
           return { status: 'already_claimed' as const, dropId, deliveryId, boxId, receiptTxs, ...storedResult };
@@ -324,10 +293,10 @@ export async function startClaim(
         throw new StripeReceiptClaimError('unavailable', 'New receipt claims are temporarily paused.');
       }
       const leaseExpiresAt = Number(claim.processingLeaseExpiresAt || 0);
-      if (status === 'processing' && Math.max(leaseExpiresAt, Number(claim.processingStartedAt || 0) + 180_000) > nowMs) {
+      if (inProgress && Math.max(leaseExpiresAt, Number(claim.processingStartedAt || 0) + 180_000) > nowMs) {
         throw new StripeReceiptClaimError('aborted', 'The previous receipt claim request is still finishing. Retry shortly.');
       }
-      if (status === 'processing' && Number.isFinite(leaseExpiresAt) && leaseExpiresAt > nowMs) {
+      if (inProgress && Number.isFinite(leaseExpiresAt) && leaseExpiresAt > nowMs) {
         throw new StripeReceiptClaimError('aborted', 'This receipt claim code is already being processed.');
       }
       if (recipientLock && claimedRecipient && claimedRecipient !== recipientWallet) {
@@ -340,25 +309,7 @@ export async function startClaim(
       const orderDocument = await readDeliveryOrder(context, orderKey, transaction);
       if (!orderDocument) throw new StripeReceiptClaimError('not-found', 'Receipt claim order not found.');
       const order = orderDocument.data;
-      if (!isReceiptClaimDeliveryOrderSource(order.source)) {
-        throw new StripeReceiptClaimError('failed-precondition', 'Claim code is not for a receipt claim order.');
-      }
-      const target = orderTarget(order, code, boxId);
-      const orderValues = {
-        dropId,
-        ...orderClaimValues({
-          code,
-          boxId,
-          status: 'processing',
-          values: {
-            recipient: recipientWallet,
-            processingLeaseExpiresAt: commerceFieldValue.delete(),
-            processingStartedAt: commerceFieldValue.serverTimestamp(),
-          },
-          ...target,
-        }),
-      };
-      attemptedStart = {
+      attemptedStart = resolveReceiptClaimTarget({ code, order, recipient: recipientWallet, claim: {
         status: 'started',
         dropId,
         deliveryId,
@@ -371,16 +322,13 @@ export async function startClaim(
         resumingPreviousProcessingClaim: recipientLock && claimedRecipient === recipientWallet,
         hasPreviousClaimFailure: Boolean(claim.lastClaimError || claim.lastClaimErrorAt),
         ...(directFigureReceipt ? { directFigureReceipt } : {}),
-        ...target,
-      };
+      } }, claim).claim;
       const reservedWorkflow: ReceiptClaimWorkflowState = {
         version: 1, operationId: workflow.operationId, requestId: workflow.requestId, requestIds: [workflow.requestId], generation: 1, recipient: recipientWallet,
         phase: 'pending', createdAtMs: nowMs, deadlineAtMs: nowMs + RECEIPT_CLAIM_WORKFLOW_WINDOW_MS,
         nextAttemptAtMs: nowMs, dispatchLeaseUntilMs: null, claim: attemptedStart, submissionHistory: [],
       };
       parseReceiptClaimWorkflowState(reservedWorkflow);
-      const legacyBoxAssetId = requireReceiptClaimTarget(reservedWorkflow, claim, order);
-      if (legacyBoxAssetId) attemptedStart.legacyBoxAssetId = legacyBoxAssetId;
       await transaction.getMany([claimKey, orderKey]);
       await transaction.update(claimKey, {
         status: 'processing',
@@ -388,10 +336,19 @@ export async function startClaim(
         processingAttemptId: attemptId,
         processingLeaseExpiresAt: commerceFieldValue.delete(),
         processingStartedAt: commerceFieldValue.serverTimestamp(),
-        updatedAt: commerceFieldValue.serverTimestamp(),
-        [RECEIPT_CLAIM_WORKFLOW_FIELD]: JSON.parse(JSON.stringify(reservedWorkflow)),
+        ...receiptClaimWorkflowFields(reservedWorkflow),
       });
-      await updateDeliveryOrder(transaction, orderKey, orderValues);
+      await updateDeliveryOrder(transaction, orderKey, {
+        dropId,
+        ...orderClaimValues({
+          ...attemptedStart, code, status: 'processing',
+          values: {
+            recipient: recipientWallet,
+            processingLeaseExpiresAt: commerceFieldValue.delete(),
+            processingStartedAt: commerceFieldValue.serverTimestamp(),
+          },
+        }),
+      });
       return { ...attemptedStart, workflow: reservedWorkflow };
     });
   } catch (error) {
@@ -483,7 +440,7 @@ export async function finalizeClaim(
       nextAttemptAtMs: null, dispatchLeaseUntilMs: null,
     };
     parseReceiptClaimWorkflowState(completed);
-    requireReceiptClaimTarget(completed, claim.data);
+    resolveReceiptClaimTarget(completed, claim.data);
     await transaction.update(claimKey, {
       status: 'claimed',
       recipient: recipientWallet,
@@ -495,8 +452,7 @@ export async function finalizeClaim(
       processingStartedAt: commerceFieldValue.delete(),
       processingLeaseExpiresAt: commerceFieldValue.delete(),
       claimedAt: commerceFieldValue.serverTimestamp(),
-      updatedAt: commerceFieldValue.serverTimestamp(),
-      [RECEIPT_CLAIM_WORKFLOW_FIELD]: JSON.parse(JSON.stringify(completed)),
+      ...receiptClaimWorkflowFields(completed),
     });
     await updateDeliveryOrder(transaction, orderKey, orderValues);
     return receiptTxs;

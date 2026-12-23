@@ -1,3 +1,5 @@
+import { parsePositiveDecimalInteger } from './positiveInteger.ts';
+
 const STRIPE_RECEIPT_CLAIM_CODE_PATTERN = /^[A-Z]{6}-\d{10}$/;
 const STRIPE_RECEIPT_CLAIM_CODE_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const STRIPE_RECEIPT_CLAIM_DIGIT_MAX = 10 ** 10;
@@ -88,43 +90,98 @@ function plainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function positiveBoxIdOrNull(value: unknown): number | null {
-  const boxId = Math.floor(Number(value));
-  return Number.isFinite(boxId) && boxId > 0 ? boxId : null;
+type ClaimMirror = { key?: string; claim: unknown };
+
+function mirrorReference({ key, claim }: ClaimMirror) {
+  return key ?? (plainObject(claim) ? claim.boxId : undefined);
 }
 
-export function orderStripeReceiptClaimByBoxId(
-  order: unknown,
-  boxId: number,
-  options: { includeSingularFallback?: boolean; acceptClaim?: (claim: Record<string, unknown>) => boolean } = {},
-): Record<string, unknown> | null {
-  if (!plainObject(order)) return null;
-  const normalizedBoxId = positiveBoxIdOrNull(boxId);
-  if (!normalizedBoxId) return null;
-  const acceptClaim = options.acceptClaim || (() => true);
-  const byBoxId = order.stripeReceiptClaimsByBoxId;
-  if (plainObject(byBoxId)) {
-    const claim = byBoxId[stripeReceiptClaimBoxMapKey(normalizedBoxId)] || byBoxId[String(normalizedBoxId)];
-    if (plainObject(claim) && acceptClaim(claim)) return claim;
+export function stripeReceiptClaimMirrors(order: Record<string, unknown>) {
+  const canonical: ClaimMirror[] = [];
+  const legacy: ClaimMirror[] = [];
+  const keyed = order.stripeReceiptClaimsByBoxId;
+  if (plainObject(keyed)) {
+    for (const [key, claim] of Object.entries(keyed)) {
+      const list = /^box_[1-9]\d*$/.test(key) ? canonical : legacy;
+      list.push({ key: key.replace(/^box_/, ''), claim });
+    }
   }
-  const claims = Array.isArray(order.stripeReceiptClaims) ? order.stripeReceiptClaims : [];
-  const pluralClaim = claims.find((claim) =>
-    plainObject(claim) && positiveBoxIdOrNull(claim.boxId) === normalizedBoxId && acceptClaim(claim));
-  if (plainObject(pluralClaim)) return pluralClaim;
-  if (!options.includeSingularFallback || !plainObject(order.stripeReceiptClaim)) return null;
-  const items = Array.isArray(order.items) ? order.items : [];
-  const firstItem = plainObject(items[0]) ? items[0] : {};
-  const singularBoxId = positiveBoxIdOrNull(order.stripeReceiptClaim.boxId) || positiveBoxIdOrNull(firstItem.refId);
-  return singularBoxId === normalizedBoxId && acceptClaim(order.stripeReceiptClaim)
-    ? order.stripeReceiptClaim
-    : null;
+  if (Array.isArray(order.stripeReceiptClaims)) {
+    for (const claim of order.stripeReceiptClaims) legacy.push({ claim });
+  }
+  const plural = canonical.concat(legacy);
+  const singular = plainObject(order.stripeReceiptClaim) ? order.stripeReceiptClaim : undefined;
+  let singularRef = singular?.boxId;
+  if (singularRef === undefined) {
+    const code = stripeReceiptClaimCodeMaybe(singular);
+    const linked = code && plural.find(row => stripeReceiptClaimCodeMaybe(row.claim) === code);
+    const first = Array.isArray(order.items) && order.items[0];
+    singularRef = linked ? mirrorReference(linked) : plainObject(first) ? first.refId : undefined;
+  }
+  return { plural, singular, singularRef };
 }
 
-export function hasPluralStripeReceiptClaims(order: unknown): boolean {
-  if (!plainObject(order)) return false;
-  const byBoxId = order.stripeReceiptClaimsByBoxId;
-  if (plainObject(byBoxId) && Object.keys(byBoxId).length > 0) return true;
-  return Array.isArray(order.stripeReceiptClaims) && order.stripeReceiptClaims.length > 0;
+export function normalizeStripeReceiptClaimStatus(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function receiptStatusPriority(value: unknown) {
+  const status = normalizeStripeReceiptClaimStatus(value);
+  return status === 'claimed' ? 3 : status === 'processing' ? 2 : status === 'pending' ? 1 : 0;
+}
+
+function combinedReceiptClaim(claims: Record<string, unknown>[]) {
+  const preferred = claims[0];
+  if (claims.length === 1) return preferred;
+  const preferredCode = stripeReceiptClaimCodeMaybe(preferred);
+  const codes = new Set(claims.map(stripeReceiptClaimCodeMaybe).filter(Boolean));
+  const code = preferredCode || (codes.size === 1 ? [...codes][0] : '');
+  let status = preferred.status;
+  for (const claim of claims) {
+    const candidate = stripeReceiptClaimCodeMaybe(claim);
+    if (candidate && candidate !== code) continue;
+    if (!normalizeStripeReceiptClaimStatus(status) || receiptStatusPriority(claim.status) > receiptStatusPriority(status)) {
+      status = claim.status;
+    }
+  }
+  return { ...preferred, ...(!preferredCode && code ? { code } : {}), status };
+}
+
+export function orderStripeReceiptClaimsByBoxId(
+  order: Record<string, unknown>,
+  options: {
+    includeSingularFallback?: boolean;
+    acceptClaim?: (claim: Record<string, unknown>) => boolean;
+    directCard?: { figureId: number; receiptAssetId: string };
+  } = {},
+) {
+  const { plural, singular, singularRef } = stripeReceiptClaimMirrors(order);
+  const grouped = new Map<number, Record<string, unknown>[]>();
+  const { directCard } = options;
+  const add = (ref: unknown, claim: unknown) => {
+    const id = parsePositiveDecimalInteger(ref);
+    if (!id || !plainObject(claim) || (claim.boxId !== undefined && parsePositiveDecimalInteger(claim.boxId) !== id) ||
+      (options.acceptClaim && !options.acceptClaim(claim))) return;
+    if (directCard && id === directCard.figureId) {
+      if (claim.receiptKind !== undefined && claim.receiptKind !== 'figure') return;
+      if (claim.figureId !== undefined && parsePositiveDecimalInteger(claim.figureId) !== id) return;
+      if (claim.receiptAssetId !== undefined && (typeof claim.receiptAssetId !== 'string' ||
+        claim.receiptAssetId.trim() !== directCard.receiptAssetId)) return;
+    }
+    const claims = grouped.get(id);
+    if (claims) claims.push(claim);
+    else grouped.set(id, [claim]);
+  };
+  if (directCard) add(directCard.figureId, singular);
+  for (const row of plural) add(mirrorReference(row), row.claim);
+  if (options.includeSingularFallback && singular && !directCard) {
+    const hasTarget = singular.boxId !== undefined || stripeReceiptClaimCodeMaybe(singular) ||
+      (Array.isArray(order.items) && order.items.length === 1);
+    if (hasTarget) add(singularRef, singular);
+  }
+  const selected = new Map<number, Record<string, unknown>>();
+  for (const [id, claims] of grouped) selected.set(id, combinedReceiptClaim(claims));
+  return selected;
 }
 
 export function stripeAssignedIrlClaimForBox(
@@ -133,19 +190,19 @@ export function stripeAssignedIrlClaimForBox(
   options: { itemsPerBox: number; maxDudeId: number },
 ): StripeAssignedIrlClaim | null {
   if (!plainObject(order)) return null;
-  const normalizedBoxId = positiveBoxIdOrNull(boxId);
+  const normalizedBoxId = parsePositiveDecimalInteger(boxId);
   if (!normalizedBoxId) throw new Error('Stripe IRL claim box id is invalid');
   const expectedCount = Math.floor(Number(options.itemsPerBox));
   if (!Number.isFinite(expectedCount) || expectedCount < 1) throw new Error('Stripe IRL claim itemsPerBox is invalid');
   const maxDudeId = Math.floor(Number(options.maxDudeId));
   if (!Number.isFinite(maxDudeId) || maxDudeId < 1) throw new Error('Stripe IRL claim maxDudeId is invalid');
   const claims = Array.isArray(order.irlClaims) ? order.irlClaims : [];
-  const matchingClaims = claims.filter((entry) => plainObject(entry) && positiveBoxIdOrNull(entry.boxId) === normalizedBoxId);
+  const matchingClaims = claims.filter((entry) => plainObject(entry) && parsePositiveDecimalInteger(entry.boxId) === normalizedBoxId);
   if (matchingClaims.length > 1) throw new Error('Stripe IRL claim has duplicate assigned box entries');
   const claim = matchingClaims[0];
   if (!plainObject(claim)) return null;
   if (!Array.isArray(claim.dudeIds)) throw new Error('Stripe IRL claim is missing assigned receipt ids');
-  const dudeIds = claim.dudeIds.map(Number);
+  const dudeIds = claim.dudeIds.map(id => parsePositiveDecimalInteger(id) ?? 0);
   if (dudeIds.length !== expectedCount) {
     throw new Error(`Stripe IRL claim has invalid assigned receipt count (expected ${expectedCount})`);
   }

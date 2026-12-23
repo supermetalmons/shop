@@ -46,7 +46,7 @@ import {
   generateStripeReceiptClaimCode,
   normalizeStripeReceiptClaimCode,
   requireStripeReceiptClaimCode,
-  orderStripeReceiptClaimByBoxId,
+  orderStripeReceiptClaimsByBoxId,
   stripeAssignedIrlClaimForBox,
 } from '../../shared/stripeReceiptClaims.ts';
 import {
@@ -273,12 +273,12 @@ test('Stripe receipt claim lookup can fall back from invalid plural data to a si
     },
   };
 
-  assert.equal(orderStripeReceiptClaimByBoxId(order, 16)?.code, 'bad-code');
+  assert.equal(orderStripeReceiptClaimsByBoxId(order).get(16)?.code, 'bad-code');
   assert.equal(
-    orderStripeReceiptClaimByBoxId(order, 16, {
+    orderStripeReceiptClaimsByBoxId(order, {
       includeSingularFallback: true,
       acceptClaim: (claim) => /^[A-Z]{6}-\d{10}$/.test(String(claim?.code || '')),
-    })?.code,
+    }).get(16)?.code,
     'ABCDEF-0123456789',
   );
 });

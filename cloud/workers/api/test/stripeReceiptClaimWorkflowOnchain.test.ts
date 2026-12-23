@@ -90,10 +90,11 @@ async function fixture(t: TestContext, flow: Flow | 'binder', legacyProcessing =
     compression: { leaf_id: 4, data_hash: HASH, creator_hash: HASH },
   };
   const chain = { height: 100 };
+  const proof = Array.from({ length: runtime.receiptsTreeMaxDepth ?? 0 }, (_, i) => bs58.encode(Buffer.alloc(32, i + 1)));
   const providerFetch: typeof fetch = async (_input, init) => {
     const request = JSON.parse(String(init?.body)) as { id: string; method: string; params: { cursor?: string } };
     const result = request.method === 'getBlockHeight' ? chain.height : request.method === 'getAsset' ? asset
-      : request.method === 'getAssetProof' ? { tree_id: runtime.receiptsMerkleTree.toBase58(), root: HASH, proof: [] }
+      : request.method === 'getAssetProof' ? { tree_id: runtime.receiptsMerkleTree.toBase58(), root: HASH, proof }
         : request.method === 'searchAssets' ? request.params.cursor ? { items: [] } : { cursor: 'next', items: [asset] }
           : undefined;
     assert.ok(result, `Unexpected RPC ${request.method}`);
@@ -865,11 +866,17 @@ test('the final order read also fences a superseded claim generation', async (t)
   assert.equal(send.mock.callCount(), 0);
 });
 
-const orderChanges: [Flow, string, CommerceDocumentData | null][] = [
+const orderChanges: [Flow | 'binder', string, CommerceDocumentData | null][] = [
+  ['binder', 'a reserved box removed', { items: [] }],
+  ['binder', 'a reserved box renumbered', { items: [{ kind: 'box', refId: 8, assetId: ASSET }] }],
+  ['binder', 'a reserved box asset removed', { items: [{ kind: 'box', refId: 7 }] }],
   ['openable_pack', 'a pack order reassigned', { irlClaims: [{ boxId: 7, boxAssetId: ASSET, dudeIds: [19, 20, 22] }] }],
   ['openable_pack', 'a pack order deleted', null],
   ['openable_pack', 'a claim code replaced', { 'stripeReceiptClaim.code': 'ABCDEF-9876543210' }],
   ['openable_pack', 'a recipient changed', { 'stripeReceiptClaim.recipient': Keypair.generate().publicKey.toBase58() }],
+  ['direct_figure', 'a conflicting legacy recipient added', {
+    'stripeReceiptClaimsByBoxId.box_007': { code: CODE, recipient: Keypair.generate().publicKey.toBase58(), status: 'claimed' },
+  }],
   ['openable_pack', 'a claim reset', { 'stripeReceiptClaim.status': 'unclaimed' }],
   ['direct_figure', 'a direct receipt asset reassigned', { 'stripeReceiptClaim.receiptAssetId': Keypair.generate().publicKey.toBase58() }],
   ['direct_figure', 'a direct figure reassigned', { 'stripeReceiptClaim.figureId': 8 }],
@@ -883,7 +890,7 @@ for (const [flow, change, updates] of orderChanges) {
     await persistReceiptClaimWorkflowSubmission(state.context, state.args.snapshot, submission);
     const providerFetch: typeof fetch = async (input, init) => {
       assert.equal(JSON.parse(String(init?.body)).method, 'getBlockHeight');
-      const key = commerceKeys.deliveryOrder('card_nft_2', '3');
+      const key = commerceKeys.deliveryOrder(state.runtime.dropId, '3');
       await state.context.repository.run(Date.now(), async (unit) => {
         if (!updates) return unit.delete(key);
         await unit.get(key);

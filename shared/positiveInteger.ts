@@ -12,3 +12,19 @@ export function parsePositiveSafeInteger(value: unknown): number | null {
   if (isPositiveSafeInteger(value)) return value;
   return parseCanonicalPositiveInteger(value);
 }
+
+export function parsePositiveDecimalInteger(value: unknown): number | null {
+  if (isPositiveSafeInteger(value)) return value;
+  if (typeof value !== 'string' || !/^\d+(?:\.0+)?$/.test(value.trim())) return null;
+  const parsed = Number(value);
+  return isPositiveSafeInteger(parsed) ? parsed : null;
+}
+
+export function parseLegacyPositiveInteger(value: unknown): number | null {
+  try {
+    const parsed = Math.floor(Number(value));
+    return isPositiveSafeInteger(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}

@@ -11,16 +11,16 @@ import {
   buildTransaction, buildWithOptionalLookupTable, burnInstruction, claimFlowFor,
   createConnection, fetchAsset, fetchAssetProof, findFigureReceiptById, findPackReceipt,
   findPackReceiptById, inspectPersistedTransfers, ownsAllFigureReceipts,
-  proofForAsset, proofMatches, requireOpenableAssignment, runtimeForDrop,
+  proofForAsset, proofMatches, runtimeForDrop,
   signedTransactionSignature, transferInstruction,
 } from './stripeReceiptClaimOnchain.js';
 import { responseForClaim } from './stripeReceiptClaimResult.js';
 import { receiptClaimWorkflowSnapshot } from './stripeReceiptClaimStore.js';
+import { resolveReceiptClaimTarget } from './stripeReceiptClaimTarget.js';
 import { bubblegumReceiptAssetIds, matchingReceiptTransferCount, transactionAccountKeys } from './receiptTransferVerification.js';
 import {
   completedReceiptClaimResult,
   receiptClaimSignatures,
-  receiptClaimTarget,
   type ReceiptClaimWorkflowSnapshot,
   type ReceiptClaimWorkflowSubmission,
 } from './stripeReceiptClaimWorkflowState.js';
@@ -76,29 +76,22 @@ function resources(args: ReceiptClaimWorkflowOnchainArgs, snapshot: ReceiptClaim
   const signal = AbortSignal.any([args.signal, AbortSignal.timeout(Math.max(1, snapshot.operation.deadlineAtMs - Date.now()))]);
   const provider = { apiKey, providerFetch: args.providerFetch ?? ((input, init) => fetch(input, init)), signal };
   const connection = createConnection(provider, runtime);
-  const flow = claimFlowFor(snapshot.started.directFigureReceipt, runtime.itemsPerBox);
-  const assignment = flow === 'openable_pack'
-    ? requireOpenableAssignment(snapshot.started.orderIrlClaims, runtime, snapshot.started.boxId)
-    : null;
+  const { flow, assetId, figureIds } = resolveReceiptClaimTarget({ ...snapshot.operation, claim: snapshot.started });
+  if (flow !== claimFlowFor(snapshot.started.directFigureReceipt, runtime.itemsPerBox) ||
+    (flow === 'openable_pack' && (figureIds.length !== runtime.itemsPerBox || figureIds.some(id => id > runtime.maxDudeId)))) {
+    throw new StripeReceiptClaimError('failed-precondition', 'Receipt claim assignment does not match the drop.');
+  }
   const target = snapshot.operation.submission?.target;
-  if (target && (target.flow !== flow || target.dropId !== runtime.dropId || target.network !== runtime.cluster ||
-    target.programId !== runtime.boxMinterProgramId.toBase58() ||
-    target.collectionMint !== runtime.collectionMint.toBase58() ||
-    target.receiptsMerkleTree !== runtime.receiptsMerkleTree.toBase58() ||
-    (assignment && (target.receiptAssetId !== assignment.boxAssetId || JSON.stringify(target.figureIds) !== JSON.stringify(assignment.dudeIds))) ||
-    (snapshot.started.directFigureReceipt && (target.receiptAssetId !== snapshot.started.directFigureReceipt.receiptAssetId ||
-      target.figureIds.length !== 1 || target.figureIds[0] !== snapshot.started.directFigureReceipt.figureId)))) {
+  if (target && (target.network !== runtime.cluster || target.programId !== runtime.boxMinterProgramId.toBase58() ||
+    target.collectionMint !== runtime.collectionMint.toBase58() || target.receiptsMerkleTree !== runtime.receiptsMerkleTree.toBase58())) {
     throw new StripeReceiptClaimError('failed-precondition', 'Receipt claim configuration changed.');
   }
-  return { runtime, network, provider, connection, flow, assignment };
+  return { runtime, network, provider, connection, flow, assetId, figureIds };
 }
 
-function completion(snapshot: ReceiptClaimWorkflowSnapshot, target?: ReceiptClaimWorkflowSubmission['target'], signature?: string): StripeReceiptClaimResult {
+function completion(snapshot: ReceiptClaimWorkflowSnapshot, data: ReturnType<typeof resources>, signature?: string): StripeReceiptClaimResult {
   const { started } = snapshot;
-  const runtime = runtimeForDrop(started.dropId);
-  const flow = target?.flow ?? claimFlowFor(started.directFigureReceipt, runtime.itemsPerBox);
-  const figureIds = target?.figureIds ?? (started.directFigureReceipt ? [started.directFigureReceipt.figureId]
-    : flow === 'openable_pack' ? requireOpenableAssignment(started.orderIrlClaims, runtime, started.boxId).dudeIds : []);
+  const { flow, assetId, figureIds } = data;
   return responseForClaim({
     dropId: started.dropId,
     deliveryId: started.deliveryId,
@@ -106,7 +99,7 @@ function completion(snapshot: ReceiptClaimWorkflowSnapshot, target?: ReceiptClai
     receiptsTransferred: figureIds.length || 1,
     receiptTxs: receiptClaimSignatures(snapshot, signature),
     ...(figureIds.length ? { figureIds } : {}),
-    ...(flow === 'direct_figure' ? { receiptAssetIds: [target?.receiptAssetId ?? started.directFigureReceipt!.receiptAssetId] } : {}),
+    ...(flow === 'direct_figure' && assetId ? { receiptAssetIds: [assetId] } : {}),
   });
 }
 
@@ -115,20 +108,20 @@ async function ownedReceipt(
   snapshot: ReceiptClaimWorkflowSnapshot,
   owner: string,
 ): Promise<DasAsset | null> {
-  const { started, operation } = snapshot;
+  const { started } = snapshot;
   if (started.directFigureReceipt) {
     return findFigureReceiptById(data.provider, owner, data.runtime,
       started.directFigureReceipt.figureId, started.directFigureReceipt.receiptAssetId);
   }
-  const assetId = operation.submission?.target.receiptAssetId ?? receiptClaimTarget(started).assetId;
+  const { assetId } = data;
   return assetId
     ? findPackReceiptById(data.provider, owner, data.runtime, started.boxId, assetId)
     : findPackReceipt(data.provider, owner, data.runtime, started.boxId);
 }
 
 async function recipientHasReceipts(data: ReturnType<typeof resources>, snapshot: ReceiptClaimWorkflowSnapshot): Promise<boolean> {
-  return data.assignment
-    ? ownsAllFigureReceipts(data.provider, snapshot.operation.recipient, data.runtime, data.assignment.dudeIds)
+  return data.flow === 'openable_pack'
+    ? ownsAllFigureReceipts(data.provider, snapshot.operation.recipient, data.runtime, data.figureIds)
     : Boolean(await ownedReceipt(data, snapshot, snapshot.operation.recipient));
 }
 
@@ -138,10 +131,10 @@ async function verifiesLegacyDelivery(data: ReturnType<typeof resources>, snapsh
   const onchain = await fetchOnchainConfig(data.connection, data.runtime);
   const keys = transactionAccountKeys(transaction);
   if (!keys[0]?.equals(onchain.admin)) return false;
-  if (data.assignment) {
+  if (data.flow === 'openable_pack') {
     const expected = mintReceiptsInstruction({
       runtime: data.runtime, signer: onchain.admin, recipient: new PublicKey(snapshot.operation.recipient),
-      coreCollection: onchain.coreCollection, boxIds: [], dudeIds: data.assignment.dudeIds,
+      coreCollection: onchain.coreCollection, boxIds: [], dudeIds: data.figureIds,
     });
     return transaction.transaction.message.compiledInstructions.some((instruction) =>
       keys[instruction.programIdIndex]?.equals(expected.programId) &&
@@ -154,7 +147,7 @@ async function verifiesLegacyDelivery(data: ReturnType<typeof resources>, snapsh
     collection: onchain.coreCollection, merkleTree: data.runtime.receiptsMerkleTree,
   }) !== 1) return false;
   const assetIds = bubblegumReceiptAssetIds(transaction);
-  const expectedAssetId = snapshot.operation.submission?.target.receiptAssetId ?? receiptClaimTarget(snapshot.started).assetId;
+  const expectedAssetId = data.assetId;
   if (assetIds.length !== 1 || (expectedAssetId && assetIds[0] !== expectedAssetId)) return false;
   const asset = await fetchAsset(data.provider, data.runtime, assetIds[0]);
   return asset.id === assetIds[0] && proofMatches(data.provider, data.runtime, asset, { kind: 'box', id: snapshot.started.boxId });
@@ -180,13 +173,13 @@ export async function reconcileReceiptClaimWorkflowOnchain(args: ReceiptClaimWor
   const submission = snapshot.operation.submission;
   const historical = new Set(snapshot.operation.submissionHistory.map((entry) => entry.signature));
   const legacySignatures = snapshot.started.receiptTxs.filter((signature) => !historical.has(signature));
-  if (submission?.status === 'confirmed') return { status: 'complete', result: completion(snapshot, submission.target, submission.signature) };
+  if (submission?.status === 'confirmed') return { status: 'complete', result: completion(snapshot, data, submission.signature) };
   if (submission?.status === 'prepared') {
     const statuses = await data.connection.getSignatureStatuses([submission.signature], { searchTransactionHistory: true });
     const status = statuses.value[0];
     if (status && !status.err && hasConfirmedSignatureCommitment(status)) {
       await settleReceiptClaimWorkflowSubmission(context(args), snapshot, 'confirmed');
-      return { status: 'complete', result: completion(snapshot, submission.target, submission.signature) };
+      return { status: 'complete', result: completion(snapshot, data, submission.signature) };
     }
     if (status?.err && hasConfirmedSignatureCommitment(status)) {
       await settleReceiptClaimWorkflowSubmission(context(args), snapshot, 'not_landed');
@@ -195,11 +188,11 @@ export async function reconcileReceiptClaimWorkflowOnchain(args: ReceiptClaimWor
     if (status) return { status: 'pending' };
     const height = await data.connection.getBlockHeight('finalized');
     if (height <= submission.lastValidBlockHeight) return { status: 'broadcast' };
-    if (data.assignment && legacySignatures.length) {
+    if (data.flow === 'openable_pack' && legacySignatures.length) {
       const { signature } = await inspectLegacyDelivery(data, snapshot, legacySignatures);
-      if (signature) return { status: 'complete', result: completion(snapshot, undefined, signature) };
+      if (signature) return { status: 'complete', result: completion(snapshot, data, signature) };
     }
-    if (await recipientHasReceipts(data, snapshot)) return { status: 'complete', result: completion(snapshot, submission.target, submission.signature) };
+    if (await recipientHasReceipts(data, snapshot)) return { status: 'complete', result: completion(snapshot, data, submission.signature) };
     if (!await ownedReceipt(data, snapshot, submission.target.adminWallet)) return { status: 'pending' };
     await settleReceiptClaimWorkflowSubmission(context(args), snapshot, 'not_landed');
     return { status: 'prepare' };
@@ -213,7 +206,7 @@ export async function reconcileReceiptClaimWorkflowOnchain(args: ReceiptClaimWor
     }
   }
   if (!(snapshot.started.directFigureReceipt && legacySignatures.length) && await recipientHasReceipts(data, snapshot)) {
-    return { status: 'complete', result: completion(snapshot) };
+    return { status: 'complete', result: completion(snapshot, data) };
   }
   if (snapshot.started.directFigureReceipt && legacySignatures.length) {
     const onchain = await fetchOnchainConfig(data.connection, data.runtime);
@@ -229,21 +222,21 @@ export async function reconcileReceiptClaimWorkflowOnchain(args: ReceiptClaimWor
       if (settled) return { status: 'complete', result: settled };
     }
     if (inspected.evidence === 'verified' || await recipientHasReceipts(data, snapshot)) {
-      return { status: 'complete', result: completion(snapshot, undefined, inspected.signature ?? undefined) };
+      return { status: 'complete', result: completion(snapshot, data, inspected.signature ?? undefined) };
     }
     if (inspected.evidence === 'unresolved') return { status: 'pending' };
   } else if (legacySignatures.length) {
     const { statuses, signature } = await inspectLegacyDelivery(data, snapshot, legacySignatures);
-    if (signature) return { status: 'complete', result: completion(snapshot, undefined, signature) };
+    if (signature) return { status: 'complete', result: completion(snapshot, data, signature) };
     if (statuses.some((status) => status && (!status.err || !hasConfirmedSignatureCommitment(status)))) return { status: 'pending' };
     if (statuses.some((status) => !status)) {
-      if (!data.assignment) return { status: 'pending' };
+      if (data.flow !== 'openable_pack') return { status: 'pending' };
       const onchain = await fetchOnchainConfig(data.connection, data.runtime);
       const receipt = await ownedReceipt(data, snapshot, onchain.admin.toBase58());
-      if (receipt?.id !== data.assignment.boxAssetId) return { status: 'pending' };
+      if (receipt?.id !== data.assetId) return { status: 'pending' };
     }
   } else if (snapshot.started.resumingPreviousProcessingClaim && !submission && snapshot.operation.submissionHistory.length === 0) {
-    if ((!snapshot.started.directFigureReceipt && !data.assignment) ||
+    if (data.flow === 'legacy_pack' ||
       snapshot.started.receiptTxSubmissions.some((entry) => entry.status !== 'not_landed')) {
       return { status: 'pending' };
     }
@@ -270,7 +263,7 @@ export async function prepareReceiptClaimWorkflowTransaction(args: ReceiptClaimW
   if (!receipt || typeof receipt.id !== 'string') throw new StripeReceiptClaimError('unavailable', 'Receipt ownership is still resolving.');
   const proof = proofForAsset(receipt, await fetchAssetProof(data.provider, data.runtime, receipt.id), data.runtime, adminWallet);
   const recipient = new PublicKey(snapshot.operation.recipient);
-  const figureIds = snapshot.started.directFigureReceipt ? [snapshot.started.directFigureReceipt.figureId] : data.assignment?.dudeIds ?? [];
+  const { figureIds } = data;
   const instructions = data.flow === 'openable_pack'
     ? [
       ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),

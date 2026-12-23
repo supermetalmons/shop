@@ -37,7 +37,6 @@ import {
   MPL_CORE_PROGRAM_ADDRESS,
   MPL_NOOP_PROGRAM_ADDRESS,
 } from '../../../../shared/solanaProgramAddresses.js';
-import { stripeAssignedIrlClaimForBox, type StripeAssignedIrlClaim } from '../../../../shared/stripeReceiptClaims.js';
 import { isRecord } from './dataAccess.js';
 import { normalizeReceiptTxs, type StartedClaim } from './stripeReceiptClaimStore.js';
 import { StripeReceiptClaimError, normalizeStripeReceiptClaimError as normalizedError } from './stripeReceiptClaimErrors.js';
@@ -497,28 +496,6 @@ export function proofForAsset(
 ): ReturnType<typeof parseAdminIrlRedeemProof> {
   try { return parseAdminIrlRedeemProof(asset, proof, runtime, owner); }
   catch (error) { throw normalizedError(error, 'Receipt proof is invalid.'); }
-}
-
-export function requireOpenableAssignment(claims: unknown[], runtime: Runtime, boxId: number): StripeAssignedIrlClaim {
-  try {
-    const assignment = stripeAssignedIrlClaimForBox({ irlClaims: claims }, boxId, {
-      itemsPerBox: runtime.itemsPerBox,
-      maxDudeId: runtime.maxDudeId,
-    });
-    if (assignment) return assignment;
-  } catch (error) {
-    throw new StripeReceiptClaimError(
-      'failed-precondition',
-      error instanceof Error
-        ? error.message.replace(/^Stripe (?:receipt|IRL) claim/, 'Receipt claim')
-        : 'Receipt claim is not ready yet; assigned receipts are invalid.',
-      { dropId: runtime.dropId, boxId },
-    );
-  }
-  throw new StripeReceiptClaimError('failed-precondition', 'Receipt claim is not ready yet; assigned card receipts are missing.', {
-    dropId: runtime.dropId,
-    boxId,
-  });
 }
 
 export function claimFlowFor(directFigureReceipt: StartedClaim['directFigureReceipt'], itemsPerBox: number): ClaimFlow {

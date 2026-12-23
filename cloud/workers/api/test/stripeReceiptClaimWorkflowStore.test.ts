@@ -2,7 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { WorkflowStep } from 'cloudflare:workers';
 import type { StripeReceiptClaimResult } from '../../../../shared/contracts.js';
-import { D1CommerceRepository, commerceKeys } from '../src/commerceRepository.js';
+import { fulfillmentOrderFromRecord } from '../../../../shared/fulfillmentReadModel.js';
+import { ReceiptClaimFailureOutboxStore } from '../src/receiptClaimFailureOutboxStore.js';
+import {
+  buildAdminIrlRedeemCardClaimCodeDocument, buildAdminIrlRedeemCardDeliveryOrderDocument,
+  buildAdminIrlRedeemClaimCodeDocument, buildAdminIrlRedeemDeliveryOrderDocument,
+} from '../src/adminIrlRedeem.js';
+import {
+  D1CommerceRepository, commerceFieldValue, commerceKeys, type CommerceDocumentData, type CommerceUpdateValue,
+} from '../src/commerceRepository.js';
 import { reconcileReceiptClaimWorkflows } from '../src/stripeReceiptClaimWorkflowDispatch.js';
 import { loadCloudflareWorkersModule } from './cloudflareWorkersTestLoader.ts';
 import { createCommerceD1Harness, seedCommerceDocument } from './commerceD1Harness.ts';
@@ -26,20 +34,25 @@ import { runtimeForDrop } from '../src/stripeReceiptClaimOnchain.js';
 const CODE = 'ABCDEF-1234567890';
 const DROP = 'card_nft_2';
 const RECIPIENT = '11111111111111111111111111111111';
+const OTHER_RECIPIENT = 'So11111111111111111111111111111111111111112';
 const NOW = 1_800_000_000_000;
 
-function setup(options: Parameters<typeof createCommerceD1Harness>[0] = {}, claimFields = {}, orderFields = {}) {
+function setupDocuments(claim: CommerceDocumentData, order: CommerceDocumentData, options: Parameters<typeof createCommerceD1Harness>[0] = {}) {
   const harness = createCommerceD1Harness(options);
-  seedCommerceDocument(harness, { key: commerceKeys.claimCode(CODE), data: {
+  seedCommerceDocument(harness, { key: commerceKeys.claimCode(CODE), data: claim });
+  seedCommerceDocument(harness, { key: commerceKeys.deliveryOrder(DROP, '7'), data: order });
+  const context = { repository: new D1CommerceRepository(harness.db), signal: new AbortController().signal, nowMs: NOW };
+  return { ...harness, context };
+}
+
+function setup(options: Parameters<typeof createCommerceD1Harness>[0] = {}, claimFields = {}, orderFields = {}) {
+  return setupDocuments({
     namespace: 'stripe_receipt_v1', code: CODE, dropId: DROP, deliveryId: 7, boxId: 16, status: 'unclaimed', ...claimFields,
-  } });
-  seedCommerceDocument(harness, { key: commerceKeys.deliveryOrder(DROP, '7'), data: {
+  }, {
     dropId: DROP, deliveryId: 7, source: 'stripe_offchain', irlClaims: [],
     stripeReceiptClaim: { namespace: 'stripe_receipt_v1', code: CODE, boxId: 16, status: 'unclaimed' },
     ...orderFields,
-  } });
-  const context = { repository: new D1CommerceRepository(harness.db), signal: new AbortController().signal, nowMs: NOW };
-  return { ...harness, context };
+  }, options);
 }
 
 function legacyClaimedPack(claimFields = {}) {
@@ -320,17 +333,452 @@ test('equivalent numeric claim and order assignments stay readable after complet
   assert.deepEqual(await reserveReceiptClaimWorkflow(fixture.context, CODE, RECIPIENT, NOW), { status: 'complete', result: packResult });
 });
 
+test('legacy decimal identifiers survive reservation, a pending workflow reload and completion', async t => {
+  for (const refId of ['016', '16 ', '16.0', ' 0016.000 ']) {
+    const fixture = setup({}, { boxId: refId, deliveryId: '007' }, {
+      items: [{ kind: 'box', refId, assetId: pack.boxAssetId }, { kind: 'box', refId: '17.5' }],
+      irlClaims: [{ ...pack, boxId: refId }],
+      stripeReceiptClaim: { code: CODE },
+    });
+    t.after(() => fixture.database.close());
+    const { context } = fixture;
+    const active = await reserveBeforeItemBinding(context);
+    await completeReceiptClaimWorkflow(context, active, packResult);
+    assert.deepEqual(await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW), { status: 'complete', result: packResult });
+  }
+});
+
+test('equivalent order drop IDs work at reservation, retry, recovery and completion', async t => {
+  const { context, database } = setup({}, { ...pack, dropId: ' CARD_NFT_2 ' }, {
+    dropId: ' Card_NFT_2 ', irlClaims: [pack],
+  });
+  t.after(() => database.close());
+  const key = commerceKeys.deliveryOrder(DROP, '7');
+  const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+  if (reserved.status !== 'pending') return assert.fail();
+  assert.equal((await context.repository.get(key))?.data.dropId, DROP);
+  await context.repository.run(NOW, unit => unit.update(key, { dropId: 'CARD_NFT_2 ' }));
+  const next = await advanceReceiptClaimWorkflowGeneration(context, reserved.snapshot, NOW + 1);
+  assert.ok(next);
+  const recovered = await recoverReceiptClaimWorkflow(context, next.operation.operationId);
+  assert.equal(recovered?.operation.phase, 'pending');
+  await completeReceiptClaimWorkflow(context, next, packResult);
+  assert.equal((await context.repository.get(key))?.data.dropId, DROP);
+});
+
+test('decimal IDs support overdue discovery and atomic failure capture before and after an upgrade', async t => {
+  const ids = { deliveryId: '007', boxId: ' 016.00 ', dropId: ' CARD_NFT_2 ' };
+  for (const mode of ['new', 'recovery', 'failure', 'join']) {
+    const { context, db, database } = setup({}, ids, { items: [{ kind: 'box', refId: 16 }] });
+    t.after(() => database.close());
+    const claimKey = commerceKeys.claimCode(CODE);
+    const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+    if (reserved.status !== 'pending') return assert.fail();
+    const { operation } = reserved.snapshot;
+    if (mode !== 'new') await context.repository.run(NOW, unit => unit.update(claimKey, ids));
+    if (mode === 'recovery') {
+      const recovered = await recoverReceiptClaimWorkflow(context, operation.operationId);
+      assert.deepEqual(recovered?.operation, operation);
+    }
+    if (mode === 'join') await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+    const outbox = new ReceiptClaimFailureOutboxStore(db);
+    if (mode !== 'failure') {
+      const overdue = await outbox.loadDiscovery('overdue', operation.deadlineAtMs, 8);
+      assert.equal(overdue.length, 1, mode);
+      assert.partialDeepStrictEqual(JSON.parse(overdue[0].snapshot_json), { deliveryId: 7, boxId: 16 });
+    }
+    const manual = mode !== 'join';
+    if (manual) await context.repository.run(NOW, unit => unit.update(commerceKeys.deliveryOrder(DROP, '7'), { items: [] }));
+    await failReceiptClaimWorkflow(context, reserved.snapshot, { code: 'unavailable', message: 'Retry', retryable: true }, false);
+    const phase = manual ? 'manual_review' : 'failed';
+    assert.partialDeepStrictEqual((await context.repository.get(claimKey))?.data, {
+      deliveryId: 7, boxId: 16, dropId: DROP, receiptClaimWorkflowV1: { phase },
+    });
+    const alerts = database.prepare('SELECT snapshot_json FROM commerce_receipt_claim_failure_outbox').all();
+    assert.equal(alerts.length, 1, mode);
+    assert.partialDeepStrictEqual(JSON.parse(String(alerts[0].snapshot_json)), { deliveryId: 7, boxId: 16, phase });
+    assert.deepEqual(await queryDueReceiptClaimWorkflows(db, NOW), []);
+  }
+});
+
+test('retryable terminal generations recheck their order before recording a fresh request', async t => {
+  for (const manual of [true, false]) {
+    const { context, database } = setup({}, pack, { irlClaims: [pack], items: [{ kind: 'box', refId: 16 }] });
+    t.after(() => database.close());
+    const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+    if (reserved.status !== 'pending') return assert.fail();
+    await failReceiptClaimWorkflow(context, reserved.snapshot, { code: 'unavailable', message: 'Retry', retryable: true }, manual);
+    const failed = await loadReceiptClaimWorkflow(context, reserved.snapshot.operation.operationId);
+    assert.ok(failed);
+    const requestId = crypto.randomUUID();
+    const restart = () => advanceReceiptClaimWorkflowGeneration(context, failed, NOW + 1, { resetRetryWindow: true, requestId });
+    const keys = [commerceKeys.claimCode(CODE), commerceKeys.deliveryOrder(DROP, '7')];
+    const items = [{ kind: 'box', refId: '016' }];
+    const alias = { code: CODE, boxId: 16, status: 'processing' };
+    const changes: CommerceDocumentData[] = [
+      { items: [] },
+      { items, stripeReceiptClaims: [{ ...alias, recipient: OTHER_RECIPIENT }] },
+    ];
+    for (const change of changes) {
+      await context.repository.run(NOW, unit => unit.update(keys[1], change));
+      const before = await context.repository.getMany(keys);
+      await assert.rejects(reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW, { requestId }), /target is inconsistent/);
+      await assert.rejects(restart(), /target is inconsistent/);
+      assert.deepEqual(await context.repository.getMany(keys), before);
+    }
+    await context.repository.run(NOW, unit => unit.update(keys[1], { stripeReceiptClaims: [{ ...alias, recipient: RECIPIENT }] }));
+    assert.equal((await restart())?.operation.generation, 2);
+  }
+});
+
+test('older reservations reject malformed mirror IDs and accept equivalent decimal values', async t => {
+  const fixture = setup({}, pack, {
+    irlClaims: [pack], items: [{ kind: 'box', refId: 16 }],
+    stripeReceiptClaimsByBoxId: { box_16: { code: CODE } },
+  });
+  t.after(() => fixture.database.close());
+  const { context } = fixture;
+  const active = await reserveBeforeItemBinding(context);
+  const keys = [commerceKeys.claimCode(CODE), commerceKeys.deliveryOrder(DROP, '7')];
+  for (const path of ['stripeReceiptClaim.boxId', 'stripeReceiptClaimsByBoxId.box_16.boxId']) {
+    for (const value of [[16], '16.0000000000000001', { toString: null }]) {
+      await context.repository.run(NOW, unit => unit.update(keys[1], { [path]: value }));
+      const before = await context.repository.getMany(keys);
+      await assert.rejects(reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW), /target is inconsistent/);
+      await assert.rejects(completeReceiptClaimWorkflow(context, active, packResult), /target is inconsistent/);
+      assert.deepEqual(await context.repository.getMany(keys), before);
+    }
+    await context.repository.run(NOW, unit => unit.update(keys[1], { [path]: ' 016.00 ' }));
+  }
+  await completeReceiptClaimWorkflow(context, active, packResult);
+});
+
+test('invalid receipt identifiers never overwrite claim or order records', async () => {
+  const keys = [commerceKeys.claimCode(CODE), commerceKeys.deliveryOrder(DROP, '7')];
+  const invalid = [{ toString: null }, [16], true, 16.5, '16.0000000000000001', '1.6e1', '+16', '0x10', null];
+  for (const id of invalid) {
+    const mirror = { code: CODE, boxId: id };
+    const cases = [
+      { claim: { boxId: id } },
+      { order: { items: [{ kind: 'box', refId: id }] } },
+      { order: { stripeReceiptClaim: mirror, items: [{ kind: 'box', refId: 16 }] } },
+      { order: { stripeReceiptClaim: mirror, stripeReceiptClaimsByBoxId: { box_16: { code: CODE, boxId: 16 } } } },
+      { order: { stripeReceiptClaimsByBoxId: { box_16: mirror } } },
+      { order: { stripeReceiptClaims: [mirror] } },
+    ];
+    for (const scenario of cases) {
+      const fixture = setup({}, scenario.claim, scenario.order);
+      const { context } = fixture;
+      try {
+        const before = await context.repository.getMany(keys);
+        await assert.rejects(reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW), { code: 'failed-precondition' }, JSON.stringify(scenario));
+        assert.deepEqual(await context.repository.getMany(keys), before);
+      } finally {
+        fixture.database.close();
+      }
+    }
+  }
+});
+
+test('a valid receipt mirror cannot hide a malformed or conflicting box for the same code', async () => {
+  const keys = [commerceKeys.claimCode(CODE), commerceKeys.deliveryOrder(DROP, '7')];
+  const valid = { code: CODE, boxId: 16 };
+  for (const boxId of [{ toString: null }, null, 'invalid', '017']) {
+    const conflict = { code: ` ${CODE.toLowerCase()} `, boxId };
+    const cases = [
+      { stripeReceiptClaims: [conflict, valid] },
+      { stripeReceiptClaims: [valid, conflict] },
+      { stripeReceiptClaimsByBoxId: { box_16: valid }, stripeReceiptClaims: [valid, conflict] },
+      { stripeReceiptClaimsByBoxId: { box_16: valid }, stripeReceiptClaims: [conflict] },
+      { stripeReceiptClaimsByBoxId: { box_16: valid, box_17: conflict } },
+    ];
+    for (const order of cases) {
+      const fixture = setup({}, {}, order);
+      const { context } = fixture;
+      try {
+        const before = await context.repository.getMany(keys);
+        await assert.rejects(reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW), { code: 'failed-precondition' }, JSON.stringify(order));
+        assert.deepEqual(await context.repository.getMany(keys), before);
+      } finally {
+        fixture.database.close();
+      }
+    }
+  }
+});
+
+test('a recipient on any matching order claim prevents reservation by another wallet', async t => {
+  const claim = { code: CODE, namespace: 'stripe_receipt_v1', dropId: DROP, deliveryId: 7, status: 'unclaimed', ...pack };
+  const order = { dropId: DROP, deliveryId: 7, source: 'stripe_offchain', irlClaims: [pack], items: [{ kind: 'box', refId: 16 }] };
+  const conflict = { code: CODE.toLowerCase(), status: ' claimed ', recipient: OTHER_RECIPIENT };
+  const cases: CommerceDocumentData[] = [
+    { stripeReceiptClaimsByBoxId: { box_016: conflict } },
+    { stripeReceiptClaimsByBoxId: { box_16: { ...conflict, status: 'processing' } } },
+    { stripeReceiptClaimsByBoxId: { box_16: { code: CODE }, 16: { ...conflict, status: 'pending' } } },
+    { stripeReceiptClaims: [{ ...conflict, boxId: '016.00' }] },
+    { stripeReceiptClaim: conflict },
+    { stripeReceiptClaim: { recipient: OTHER_RECIPIENT, status: 'processing' } },
+    { stripeReceiptClaimsByBoxId: { box_16: { code: CODE } }, stripeReceiptClaim: conflict },
+  ];
+  const keys = [commerceKeys.claimCode(CODE), commerceKeys.deliveryOrder(DROP, '7')];
+  for (const mirrors of cases) {
+    const { context, database } = setupDocuments(claim, { ...order, ...mirrors });
+    t.after(() => database.close());
+    const before = await context.repository.getMany(keys);
+    await assert.rejects(reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW), /target is inconsistent/);
+    assert.deepEqual(await context.repository.getMany(keys), before);
+  }
+});
+
+test('a competing recipient added after reservation blocks replay, retries, and completion', async t => {
+  const conflict = { code: CODE, recipient: OTHER_RECIPIENT, status: ' processing ' };
+  const updates: CommerceDocumentData[] = [
+    { stripeReceiptClaim: conflict },
+    { 'stripeReceiptClaimsByBoxId.box_016': { ...conflict, status: 'claimed' } },
+    { stripeReceiptClaims: [{ ...conflict, boxId: 16 }] },
+  ];
+  for (const update of updates) {
+    const { context, database } = setup({}, pack, {
+      irlClaims: [pack], stripeReceiptClaimsByBoxId: { box_16: { code: CODE } },
+      stripeReceiptClaim: { ...conflict, code: 'ABCDEF-0987654321', boxId: 17 },
+    });
+    t.after(() => database.close());
+    const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+    if (reserved.status !== 'pending') return assert.fail();
+    const { snapshot } = reserved;
+    const keys = [commerceKeys.claimCode(CODE), commerceKeys.deliveryOrder(DROP, '7')];
+    await context.repository.run(NOW, unit => unit.update(keys[1], update));
+    const before = await context.repository.getMany(keys);
+    for (const requestId of [snapshot.operation.requestId, crypto.randomUUID()]) {
+      await assert.rejects(reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW, { requestId }), /target is inconsistent/);
+    }
+    await assert.rejects(advanceReceiptClaimWorkflowGeneration(context, snapshot, NOW + 1), /target is inconsistent/);
+    await assert.rejects(completeReceiptClaimWorkflow(context, snapshot, packResult), /target is inconsistent/);
+    assert.deepEqual(await context.repository.getMany(keys), before);
+    const recovered = await recoverReceiptClaimWorkflow(context, snapshot.operation.operationId);
+    assert.equal(recovered?.operation.phase, 'manual_review');
+    assert.equal(recovered?.operation.error?.retryable, false);
+  }
+});
+
+test('a conflicting mirror added during processing blocks retries and completion', async t => {
+  const fixture = setup({}, pack, { irlClaims: [pack], stripeReceiptClaimsByBoxId: { box_16: { code: CODE } } });
+  t.after(() => fixture.database.close());
+  const { context } = fixture;
+  const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+  if (reserved.status !== 'pending') return assert.fail();
+  const keys = [commerceKeys.claimCode(CODE), commerceKeys.deliveryOrder(DROP, '7')];
+  for (const conflict of [{ code: CODE, boxId: null }, { code: CODE, boxId: 17 }, { code: 'ABCDEF-0987654321', boxId: 16 }]) {
+    await context.repository.run(NOW, unit => unit.update(keys[1], { stripeReceiptClaims: [conflict] }));
+    const before = await context.repository.getMany(keys);
+    await assert.rejects(reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW), /target is inconsistent/);
+    await assert.rejects(completeReceiptClaimWorkflow(context, reserved.snapshot, packResult), /target is inconsistent/);
+    assert.deepEqual(await context.repository.getMany(keys), before);
+  }
+});
+
+test('a keyed-only reservation rechecks a later singular mirror without taking it over', async t => {
+  const fixture = setupDocuments({
+    namespace: 'stripe_receipt_v1', code: CODE, dropId: DROP, deliveryId: 7, status: 'unclaimed', ...pack,
+  }, {
+    dropId: DROP, deliveryId: 7, source: 'stripe_offchain', irlClaims: [pack],
+    items: [{ kind: 'box', refId: 16 }, { kind: 'box', refId: 17 }],
+    stripeReceiptClaimsByBoxId: { box_16: { code: CODE }, box_17: { code: 'ABCDEF-0987654321' } },
+  });
+  t.after(() => fixture.database.close());
+  const { context } = fixture;
+  const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+  if (reserved.status !== 'pending') return assert.fail();
+  const { snapshot } = reserved;
+  assert.equal(snapshot.started.updateSingularOrderClaim, false);
+  const keys = [commerceKeys.claimCode(CODE), commerceKeys.deliveryOrder(DROP, '7')];
+  const replay = () => reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW, {
+    requestId: snapshot.operation.requestId,
+  });
+  const code = ` ${CODE.toLowerCase()} `;
+  for (const boxId of [17, '017.0', null, [16], { toString: null }]) {
+    await context.repository.run(NOW, unit => unit.update(keys[1], { stripeReceiptClaim: { code, boxId } }));
+    const before = await context.repository.getMany(keys);
+    await assert.rejects(reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW), /target is inconsistent/);
+    await assert.rejects(replay(), /target is inconsistent/);
+    await assert.rejects(completeReceiptClaimWorkflow(context, snapshot, packResult), /target is inconsistent/);
+    assert.deepEqual(await context.repository.getMany(keys), before);
+  }
+  const equivalent = { code, boxId: ' 016.00 ' };
+  const compatible: CommerceDocumentData[] = [{ code: 'ABCDEF-0987654321', boxId: 17 }, { code }, equivalent];
+  for (const mirror of compatible) {
+    await context.repository.run(NOW, unit => unit.update(keys[1], { stripeReceiptClaim: mirror }));
+    const before = await context.repository.getMany(keys);
+    assert.equal((await replay()).status, 'pending');
+    assert.deepEqual(await context.repository.getMany(keys), before);
+    assert.equal((await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW)).status, 'pending');
+    assert.deepEqual((await context.repository.get(keys[1]))?.data.stripeReceiptClaim, mirror);
+  }
+  await completeReceiptClaimWorkflow(context, snapshot, packResult);
+  assert.deepEqual((await context.repository.get(keys[1]))?.data.stripeReceiptClaim, equivalent);
+});
+
+test('an implicit singular claim follows its keyed assignment regardless of item order', async t => {
+  for (const refs of [[16, 17], [17, 16]]) {
+    const { context, database } = setup({}, pack, {
+      items: refs.map(refId => ({ kind: 'box', refId })), irlClaims: [pack],
+      stripeReceiptClaim: { code: CODE }, stripeReceiptClaimsByBoxId: { box_16: { code: CODE } },
+    });
+    t.after(() => database.close());
+    const read = async () => {
+      const doc = await context.repository.get(commerceKeys.deliveryOrder(DROP, '7'));
+      const order = fulfillmentOrderFromRecord('7', doc?.data, { dropId: DROP, canViewSensitiveAddress: false, decryptAddress: () => null });
+      return order?.boxes.map(box => box.receiptClaimCode);
+    };
+    assert.deepEqual(await read(), [CODE, undefined]);
+    const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+    if (reserved.status !== 'pending') return assert.fail();
+    await completeReceiptClaimWorkflow(context, reserved.snapshot, packResult);
+    assert.deepEqual(await read(), [CODE, undefined]);
+  }
+});
+
+test('a later unclaimed mirror cannot make the reserved code available again', async t => {
+  const { context, database } = setup({}, pack, { items: [{ kind: 'box', refId: 16 }], irlClaims: [pack] });
+  t.after(() => database.close());
+  const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+  if (reserved.status !== 'pending') return assert.fail();
+  const key = commerceKeys.deliveryOrder(DROP, '7');
+  const mirror = { box_16: { code: CODE, boxId: 16, status: 'unclaimed' } };
+  await context.repository.run(NOW, unit => unit.update(key, { stripeReceiptClaimsByBoxId: mirror }));
+  for (const status of ['processing', 'claimed']) {
+    if (status === 'claimed') await completeReceiptClaimWorkflow(context, reserved.snapshot, packResult);
+    const order = (await context.repository.get(key))?.data;
+    const summary = fulfillmentOrderFromRecord('7', order, { dropId: DROP, canViewSensitiveAddress: false, decryptAddress: () => null });
+    assert.equal(summary?.boxes[0].receiptClaimStatus, status);
+    assert.deepEqual(order?.stripeReceiptClaimsByBoxId, mirror);
+  }
+});
+
+test('padded used statuses outrank stale unclaimed mirrors in fulfillment', async t => {
+  const { context, database } = setup({}, pack, { items: [{ kind: 'box', refId: 16 }] });
+  t.after(() => database.close());
+  const key = commerceKeys.deliveryOrder(DROP, '7');
+  for (const status of ['pending', 'processing', 'claimed']) {
+    await context.repository.run(NOW, unit => unit.update(key, {
+      stripeReceiptClaimsByBoxId: {
+        16: { code: CODE, boxId: 16, status: ` ${status} ` },
+        box_16: { code: CODE, boxId: 16, status: 'unclaimed' },
+      },
+    }));
+    const order = await context.repository.get(key);
+    const summary = fulfillmentOrderFromRecord('7', order?.data, {
+      dropId: DROP, canViewSensitiveAddress: false, decryptAddress: () => null,
+    });
+    assert.equal(summary?.boxes[0].receiptClaimStatus, status);
+  }
+});
+
+test('canonical status wins over decimal aliases and legacy arrays without changing unrelated claims', async t => {
+  const valid = { code: CODE, boxId: ' 016.00 ', status: 'unclaimed' };
+  const other = { code: 'ABCDEF-0987654321', boxId: { toString: null } };
+  for (const key of ['', '16', '016', 'box_016', 'box_16']) {
+    const { context, database } = setup({}, pack, {
+      items: [{ kind: 'box', refId: 16 }], irlClaims: [pack], stripeReceiptClaims: [other, valid],
+      stripeReceiptClaimsByBoxId: { box_17: other, ...(key ? { [key]: valid } : {}) },
+    });
+    t.after(() => database.close());
+    const check = async (status: string) => {
+      const order = await context.repository.get(commerceKeys.deliveryOrder(DROP, '7'));
+      const summary = fulfillmentOrderFromRecord('7', order?.data, {
+        dropId: DROP, canViewSensitiveAddress: false, decryptAddress: () => null,
+      });
+      assert.equal(summary?.boxes[0].receiptClaimCode, CODE);
+      assert.equal(summary?.boxes[0].receiptClaimStatus, status, key);
+    };
+    await check('unclaimed');
+    const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+    if (reserved.status !== 'pending') return assert.fail();
+    await check('processing');
+    await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+    await completeReceiptClaimWorkflow(context, reserved.snapshot, packResult);
+    await check('claimed');
+    const order = await context.repository.get(commerceKeys.deliveryOrder(DROP, '7'));
+    assert.deepEqual(order?.data.stripeReceiptClaims, [other, valid]);
+    assert.deepEqual((order?.data.stripeReceiptClaimsByBoxId as CommerceDocumentData).box_17, other);
+  }
+});
+
+test('a competing code cannot claim the reserved box through another key or a later singular mirror', async t => {
+  const other = { code: 'ABCDEF-0987654321', boxId: ' 016.0 ' };
+  const keys = [commerceKeys.claimCode(CODE), commerceKeys.deliveryOrder(DROP, '7')];
+  for (const key of ['singular', '17', 'box_17', 'box_016', '16.5']) {
+    const { context, database } = setupDocuments({
+      namespace: 'stripe_receipt_v1', code: CODE, dropId: DROP, deliveryId: 7, status: 'unclaimed', ...pack,
+    }, {
+      dropId: DROP, deliveryId: 7, source: 'stripe_offchain', irlClaims: [pack],
+      stripeReceiptClaimsByBoxId: { box_16: { code: CODE } },
+    });
+    t.after(() => database.close());
+    const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+    if (reserved.status !== 'pending') return assert.fail();
+    const base = (await context.repository.get(keys[1]))?.data.stripeReceiptClaimsByBoxId as CommerceDocumentData;
+    const mirror = key === 'box_016' || key === '16.5' ? { code: other.code } : other;
+    await context.repository.run(NOW, unit => unit.update(keys[1], key === 'singular'
+      ? { stripeReceiptClaim: mirror }
+      : { stripeReceiptClaimsByBoxId: { ...base, [key]: mirror } }));
+    const before = await context.repository.getMany(keys);
+    await assert.rejects(reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW), /target is inconsistent/);
+    await assert.rejects(completeReceiptClaimWorkflow(context, reserved.snapshot, packResult), /target is inconsistent/);
+    assert.deepEqual(await context.repository.getMany(keys), before);
+  }
+});
+
 test('receipt claim reservations reject missing and inconsistent records without writing', async (t) => {
   const cases = [
     { name: 'missing claim', remove: commerceKeys.claimCode(CODE), error: /Invalid receipt claim code/ },
     { name: 'missing order', remove: commerceKeys.deliveryOrder(DROP, '7'), error: /order not found/ },
     { name: 'inconsistent claim code', claim: { code: 'ZZZZZZ-1234567890' }, error: /inconsistent/ },
     { name: 'wrong claim namespace', claim: { namespace: 'other' }, error: /Invalid receipt claim code/ },
+    { name: 'padded claimed status', claim: { status: ' claimed ', recipient: OTHER_RECIPIENT }, error: /already been used/ },
+    { name: 'padded processing status', claim: { status: ' processing ', recipient: OTHER_RECIPIENT }, error: /locked/ },
+    { name: 'padded pending status', claim: { status: ' pending ', recipient: OTHER_RECIPIENT }, error: /locked/ },
     { name: 'wrong order source', order: { source: 'other' }, error: /not for a receipt claim order/ },
+    { name: 'wrong order drop', order: { dropId: 'other' }, error: /target is inconsistent/ },
+    { name: 'non-string order drop', order: { dropId: [DROP] }, error: /target is inconsistent/ },
+    { name: 'different singular code for the same box', order: {
+      stripeReceiptClaim: { code: 'ABCDEF-0987654321', boxId: '016' }, stripeReceiptClaimsByBoxId: { box_16: { code: CODE } },
+    }, error: /mismatch/ },
+    { name: 'implicit conflicting singular box', order: {
+      stripeReceiptClaim: { code: 'ABCDEF-0987654321' }, items: [{ kind: 'box', refId: 16 }],
+      stripeReceiptClaimsByBoxId: { box_16: { code: CODE } },
+    }, error: /mismatch/ },
+    { name: 'Admin IRL claim on a Stripe order', claim: { source: 'admin_irl_redeem' }, error: /target is inconsistent/ },
+    { name: 'Stripe claim on an internal order', claim: { source: 'stripe_offchain' },
+      order: { source: 'admin_receipt_issuance', items: [{ kind: 'box', refId: 16, assetId: 'assigned' }] },
+      error: /target is inconsistent/ },
     { name: 'conflicting pack asset', claim: { boxAssetId: 'other-asset' }, order: { irlClaims: [pack] }, error: /target is inconsistent/ },
     { name: 'conflicting legacy asset', claim: { boxAssetId: 'other-asset' },
       order: { items: [{ kind: 'box', refId: 16, assetId: 'assigned' }] }, error: /target is inconsistent/ },
+    { name: 'empty item list', order: { items: [] }, error: /target is inconsistent/ },
+    { name: 'malformed legacy item reference', order: {
+      stripeReceiptClaim: { code: CODE }, items: [{ kind: 'box', refId: { toString: null } }],
+    }, error: /target is inconsistent/ },
+    { name: 'missing box', order: { items: [{ kind: 'box', refId: 17 }] }, error: /target is inconsistent/ },
+    { name: 'wrong kind', order: { items: [{ kind: 'dude', refId: 16 }] }, error: /target is inconsistent/ },
+    { name: 'duplicate box', order: { items: [{ kind: 'box', refId: 16 }, { kind: 'box', refId: '16' }] },
+      error: /target is inconsistent/ },
+    { name: 'duplicate legacy assignment', order: { irlClaims: [
+      { boxId: 16, boxAssetId: 'assigned' }, { boxId: '016', boxAssetId: 'assigned' },
+    ] }, error: /target is inconsistent/ },
+    { name: 'conflicting box alias', order: { items: [
+      { kind: 'box', refId: 16, assetId: 'assigned' }, { kind: 'box', refId: '016', assetId: 'other' },
+    ] }, error: /target is inconsistent/ },
     { name: 'conflicting pack ids', claim: { dudeIds: ['48', '47', '46'] }, order: { irlClaims: [pack] }, error: /target is inconsistent/ },
+    { name: 'wrong box in keyed mirror', order: {
+      stripeReceiptClaimsByBoxId: { box_16: { code: CODE, boxId: 17 } },
+    }, error: /inconsistent|mismatch/ },
+    { name: 'duplicate legacy claim beside keyed mirror', order: {
+      stripeReceiptClaimsByBoxId: { box_16: { code: CODE } },
+      stripeReceiptClaims: [{ code: CODE, boxId: '016.00' }, { code: CODE, boxId: 16 }],
+    }, error: /target is inconsistent/ },
+    { name: 'wrong box in matching singular mirror', order: {
+      stripeReceiptClaim: { code: CODE, boxId: 17 }, stripeReceiptClaimsByBoxId: { box_16: { code: CODE, boxId: 16 } },
+    }, error: /inconsistent|mismatch/ },
     { name: 'mismatched order claim', order: { stripeReceiptClaimsByBoxId: {
       box_16: { namespace: 'stripe_receipt_v1', code: 'ZZZZZZ-1234567890', boxId: 16, status: 'unclaimed' },
     } }, error: /mismatch/ },
@@ -345,6 +793,164 @@ test('receipt claim reservations reject missing and inconsistent records without
       assert.deepEqual(await fixture.context.repository.get(commerceKeys.claimCode(CODE)), before);
     });
   }
+});
+
+test('completion requires the reserved order item and its original asset when present', async t => {
+  const box = { kind: 'box', refId: 16, assetId: 'asset' };
+  const reference = { kind: 'box', refId: 16 };
+  const legacyResult: StripeReceiptClaimResult = {
+    processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'box', receiptsTransferred: 1, receiptTxs: [],
+  };
+  const changes: [string, typeof reference, CommerceUpdateValue][] = [
+    ['lost item list', box, commerceFieldValue.delete()],
+    ['lost reference list', reference, commerceFieldValue.delete()],
+    ['removed reference', reference, []],
+    ['renumbered box', box, [{ ...box, refId: 17 }]],
+    ['removed asset', box, [reference]],
+    ['changed asset', box, [{ ...box, assetId: 'replacement' }]],
+    ['duplicated asset', box, [box, box]],
+  ];
+  for (const [name, item, items] of changes) {
+    await t.test(name, async t => {
+      const fixture = setup({}, {}, { items: [item] });
+      t.after(() => fixture.database.close());
+      const { context } = fixture;
+      const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+      if (reserved.status !== 'pending') return assert.fail();
+      const keys = [commerceKeys.claimCode(CODE), commerceKeys.deliveryOrder(DROP, '7')];
+      await context.repository.run(NOW, unit => unit.update(keys[1], { items }));
+      const before = await context.repository.getMany(keys);
+      await assert.rejects(completeReceiptClaimWorkflow(context, reserved.snapshot, legacyResult), /target is inconsistent/);
+      assert.deepEqual(await context.repository.getMany(keys), before);
+      await failReceiptClaimWorkflow(context, reserved.snapshot, { code: 'unavailable', message: 'Retry', retryable: true }, true);
+      const failed = await loadReceiptClaimWorkflow(context, reserved.snapshot.operation.operationId);
+      assert.equal(failed?.operation.phase, 'manual_review');
+      assert.equal(failed?.operation.error?.retryable, false);
+      assert.deepEqual(await queryDueReceiptClaimWorkflows(fixture.db, NOW), []);
+    });
+  }
+});
+
+test('an openable pack can move within the order but cannot lose its item asset', async t => {
+  const item = { kind: 'box', refId: 16, assetId: pack.boxAssetId };
+  const other = { kind: 'box', refId: 17 };
+  const fixture = setup({}, pack, { items: [item, other], irlClaims: [pack] });
+  t.after(() => fixture.database.close());
+  const { context } = fixture;
+  const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+  if (reserved.status !== 'pending') return assert.fail();
+  const key = commerceKeys.deliveryOrder(DROP, '7');
+  await context.repository.run(NOW, unit => unit.update(key, { items: [{ kind: 'box', refId: 16 }] }));
+  await assert.rejects(completeReceiptClaimWorkflow(context, reserved.snapshot, packResult), /target is inconsistent/);
+  await context.repository.run(NOW, unit => unit.update(key, { items: [other, { ...item, refId: '16' }] }));
+  await completeReceiptClaimWorkflow(context, reserved.snapshot, packResult);
+  await context.repository.run(NOW, unit => unit.update(key, { items: [] }));
+  assert.deepEqual(await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW), { status: 'complete', result: packResult });
+});
+
+async function reserveBeforeItemBinding(context: ReturnType<typeof setup>['context']) {
+  const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+  if (reserved.status !== 'pending') return assert.fail();
+  await context.repository.run(NOW, unit => unit.update(commerceKeys.claimCode(CODE), {
+    'receiptClaimWorkflowV1.claim.orderItemBinding': commerceFieldValue.delete(),
+  }));
+  const active = await loadReceiptClaimWorkflow(context, reserved.snapshot.operation.operationId);
+  assert.ok(active);
+  return active;
+}
+
+test('older reservations retain the source of their assigned pack asset', async t => {
+  const item = { kind: 'box', refId: 16, assetId: 'asset' };
+  const assignment = { boxId: 16, boxAssetId: item.assetId };
+  const orderKey = commerceKeys.deliveryOrder(DROP, '7');
+  const sources: [string, CommerceDocumentData, CommerceDocumentData, string][] = [
+    ['item only', {}, { items: [item] }, 'items'],
+    ['binder', assignment, { source: 'admin_receipt_issuance', items: [item] }, 'items'],
+    ['IRL assignment only', {}, { irlClaims: [assignment] }, 'irlClaims'],
+    ['explicit Stripe source', { source: 'stripe_offchain' }, { irlClaims: [assignment] }, 'irlClaims'],
+  ];
+  for (const [name, claim, order, removed] of sources) {
+    await t.test(name, async t => {
+      const fixture = setup({}, claim, order);
+      t.after(() => fixture.database.close());
+      const { context } = fixture;
+      const active = await reserveBeforeItemBinding(context);
+      assert.equal(active.started.legacyBoxAssetId, item.assetId);
+      const result: StripeReceiptClaimResult = {
+        processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'box', receiptsTransferred: 1, receiptTxs: [],
+      };
+      await context.repository.run(NOW, unit => unit.update(orderKey, { [removed]: commerceFieldValue.delete() }));
+      await assert.rejects(completeReceiptClaimWorkflow(context, active, result), /target is inconsistent/);
+      await context.repository.run(NOW, unit => unit.update(orderKey, order));
+      await completeReceiptClaimWorkflow(context, active, result);
+    });
+  }
+});
+
+test('older Admin IRL reservations still require the original order source, item and asset', async t => {
+  const input = {
+    dropId: DROP, deliveryId: 7, owner: RECIPIENT, receiptOwner: RECIPIENT, requestId: 'request', transferSignature: 'transfer',
+  };
+  const card = { figureId: 16, receiptClaimCode: CODE, receiptAssetId: 'card-asset' };
+  const box = {
+    boxId: pack.boxId, receiptClaimCode: CODE, receiptAssetId: pack.boxAssetId, originalAssetId: 'original', dudeIds: pack.dudeIds,
+  };
+  const cases = [
+    {
+      name: 'card', claim: buildAdminIrlRedeemCardClaimCodeDocument({ ...input, card }),
+      order: buildAdminIrlRedeemCardDeliveryOrderDocument({ ...input, card }),
+      result: { ...packResult, receiptsTransferred: 1, figureIds: [card.figureId], receiptAssetIds: [card.receiptAssetId] },
+    },
+    {
+      name: 'pack', claim: buildAdminIrlRedeemClaimCodeDocument({ ...input, box }),
+      order: buildAdminIrlRedeemDeliveryOrderDocument({ ...input, boxes: [box], receiptTxs: ['mint'] }),
+      result: packResult,
+    },
+  ];
+  for (const { name, claim, order, result } of cases) {
+    await t.test(name, async t => {
+      const fixture = setupDocuments(claim, order);
+      t.after(() => fixture.database.close());
+      const { context } = fixture;
+      const orderKey = commerceKeys.deliveryOrder(DROP, '7');
+      const active = await reserveBeforeItemBinding(context);
+      const { kind, refId } = order.items[0];
+      const conflicts = ['016', '16 ', '16.0', 16.5, [16]].map(alias => [{ kind, refId: alias, assetId: 'other' }, ...order.items]);
+      const changes = [
+        { source: 'stripe_offchain', items: commerceFieldValue.delete() },
+        { source: 'stripe_offchain', items: order.items },
+        { source: 'admin_receipt_issuance', items: order.items },
+        ...[commerceFieldValue.delete(), [{ kind, refId }], ...conflicts].map(items => ({ source: order.source, items })),
+      ];
+      for (const change of changes) {
+        await context.repository.run(NOW, unit => unit.update(orderKey, change));
+        await assert.rejects(completeReceiptClaimWorkflow(context, active, result), /target is inconsistent/);
+      }
+      await context.repository.run(NOW, unit => unit.update(orderKey, { source: order.source, items: order.items }));
+      await completeReceiptClaimWorkflow(context, active, result);
+    });
+  }
+});
+
+test('a direct card order must retain the item matching its receipt claim', async t => {
+  const direct = { receiptKind: 'figure', receiptAssetId: 'receipt-asset', figureId: 16 };
+  const item = { kind: 'dude', refId: 16, assetId: direct.receiptAssetId };
+  const fixture = setup({}, direct, { items: [item], stripeReceiptClaim: { ...direct, code: CODE, boxId: 16 } });
+  t.after(() => fixture.database.close());
+  const { context } = fixture;
+  const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
+  if (reserved.status !== 'pending') return assert.fail();
+  const key = commerceKeys.deliveryOrder(DROP, '7');
+  const result: StripeReceiptClaimResult = {
+    processed: true, dropId: DROP, deliveryId: 7, receiptKind: 'figure', receiptsTransferred: 1,
+    receiptAssetIds: [item.assetId], figureIds: [item.refId], receiptTxs: [],
+  };
+  for (const items of [[], [{ ...item, kind: 'box' }], [{ ...item, assetId: 'other' }]]) {
+    await context.repository.run(NOW, unit => unit.update(key, { items }));
+    await assert.rejects(completeReceiptClaimWorkflow(context, reserved.snapshot, result), /target is inconsistent/);
+  }
+  await context.repository.run(NOW, unit => unit.update(key, { items: [item] }));
+  await completeReceiptClaimWorkflow(context, reserved.snapshot, result);
 });
 
 test('pending claims reject a conflicting assignment before dispatch or completion', async (t) => {
@@ -756,14 +1362,20 @@ test('stored Workflow validation rejects malformed recovery state', async (t) =>
   const reserved = await reserveReceiptClaimWorkflow(fixture.context, CODE, RECIPIENT, NOW);
   if (reserved.status !== 'pending') return assert.fail();
   assert.throws(() => parseReceiptClaimWorkflowState({ ...reserved.snapshot.operation, claim: { ...reserved.snapshot.started, receiptTxs: [1] } }), /invalid/);
+  assert.throws(() => parseReceiptClaimWorkflowState({ ...reserved.snapshot.operation, claim: { ...reserved.snapshot.started, orderItemBinding: 'other' } }), /invalid/);
   assert.throws(() => parseReceiptClaimWorkflowState({ ...reserved.snapshot.operation, error: { code: 'internal', message: 'oops', retryable: 'yes' } }), /invalid/);
 });
 
-for (const source of ['scheduled', 'workflow claim', 'workflow order']) {
+for (const source of ['scheduled', 'scheduled order', 'workflow claim', 'workflow order', 'malformed card reference']) {
   test(`${source} recovery removes an inconsistent receipt assignment from the due queue`, async (t) => {
     t.mock.method(console, 'error', () => {});
     t.mock.method(console, 'log', () => {});
-    const { context, db, database } = setup({}, pack, { irlClaims: [pack] });
+    const direct = source === 'malformed card reference';
+    const card = { receiptKind: 'figure', receiptAssetId: 'receipt-asset', figureId: 16 };
+    const item = { kind: 'dude', refId: card.figureId, assetId: card.receiptAssetId };
+    const { context, db, database } = direct
+      ? setup({}, card, { items: [item], stripeReceiptClaim: { ...card, code: CODE, boxId: card.figureId } })
+      : setup({}, pack, { irlClaims: [pack] });
     t.after(() => database.close());
     const reserved = await reserveReceiptClaimWorkflow(context, CODE, RECIPIENT, NOW);
     if (reserved.status !== 'pending') return assert.fail();
@@ -773,13 +1385,15 @@ for (const source of ['scheduled', 'workflow claim', 'workflow order']) {
     const now = leased.operation.dispatchLeaseUntilMs;
     const orderKey = commerceKeys.deliveryOrder(DROP, '7');
     const changed = { ...pack, dudeIds: [46, 47, 49] };
-    await context.repository.run(now, (unit) => source === 'workflow order'
-      ? unit.update(orderKey, { irlClaims: [changed] })
-      : unit.update(commerceKeys.claimCode(CODE), changed));
+    await context.repository.run(now, (unit) => {
+      if (direct) return unit.update(orderKey, { items: [{ ...item, refId: { toString: null } }] });
+      if (source.endsWith(' order')) return unit.update(orderKey, { irlClaims: [changed] });
+      return unit.update(commerceKeys.claimCode(CODE), changed);
+    });
     const order = await context.repository.get(orderKey);
     assert.equal((await queryDueReceiptClaimWorkflows(db, now)).length, 1);
     const env = { COMMERCE_DB: db } as Env;
-    if (source === 'scheduled') {
+    if (source.startsWith('scheduled')) {
       const result = await reconcileReceiptClaimWorkflows(env, context.signal, {
         nowMs: () => now, ensure: async () => assert.fail('Invalid claims must not dispatch'),
       });
@@ -796,7 +1410,7 @@ for (const source of ['scheduled', 'workflow claim', 'workflow order']) {
         payload: { version: 1, operationId, generation },
       }, steps, {
         nowMs: () => now,
-        reconcile: async () => ({ status: 'complete', result: packResult }),
+        ...(!direct && { reconcile: async () => ({ status: 'complete' as const, result: packResult }) }),
         broadcast: async () => assert.fail('Invalid claims must not broadcast'),
       });
       assert.equal(result.status, 'failed');

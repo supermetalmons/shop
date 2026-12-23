@@ -18,6 +18,52 @@ Operations retain a 15-minute automatic confirmation window. A terminal retryabl
 
 Existing processing claims retain their original receiver and known submissions when adopted by a Workflow. Existing claimed results remain readable. Signed transaction bytes are stored in D1 and are not returned by Workflow steps or API responses.
 
+The [receipt target resolver](../../cloud/workers/api/src/stripeReceiptClaimTarget.ts)
+checks the order when reserving, retrying, preparing, broadcasting and completing
+a claim. A recorded source must match the order. A claim without a source uses
+the order's source. Before advancing a retryable generation the Worker checks
+the current order again inside the write transaction. A changed assignment
+blocks the retry without consuming the new request ID.
+
+When an order lists items, the reservation records whether its matching item
+had an asset ID. Exactly one item must retain the same kind and reference, and
+any original asset ID must match. Items may move within the list. Admin IRL card
+and pack claims require the item and asset ID even for older reservations.
+Older Stripe orders without item lists can use their recorded assignments.
+
+A single decimal reference such as `"016"` or `" 16.0 "` identifies box 16.
+Duplicate items or assignments for the same box are ambiguous. A missing
+singular box ID follows the matching code in keyed records or legacy arrays.
+If neither identifies the code, the first item supplies the legacy fallback.
+A malformed ID blocks reservation. A code cannot identify two boxes, and a
+box cannot have competing codes. The Worker checks keyed records, legacy
+arrays and the single claim, including mirrors added after reservation.
+Any recipient recorded on a matching order entry must agree with the
+requested or reserved wallet. A stale unclaimed entry without a recipient
+is compatible. Other boxes can have different recipients. The Worker updates
+only the selected canonical and singular records.
+
+Fulfillment prefers the canonical `box_16` code for boxes and the single
+claim's code for Admin IRL cards. If that record has no code, the other
+records for the same target must agree on one code to supply it. A record
+with a different code cannot change the selected code's status.
+
+Fulfillment checks matching codes and status-only records for the same
+target. A single claim without a code or ID needs a single order item to
+identify its target. Card records must agree with the original figure and
+receipt asset when they specify them. After trimming whitespace, `claimed`,
+`processing` and `pending` take precedence over `unclaimed`, in that order.
+All three suppress the code in order JSON and individual and bulk QR exports.
+
+The Worker compares drop IDs on claims and orders after trimming whitespace
+and converting to lowercase. Workflow writes store the canonical drop ID and
+numeric delivery and box IDs on the claim document. Recovery also normalizes
+matching identifiers on older pending workflows without extending their
+deadlines. D1 can capture failures and discover overdue claims once those
+identifiers are normalized. A conflicting assignment during processing
+requires manual review. Compare the order, claim and submission journal
+before taking action.
+
 Stripe receipt claims and admin IRL finalization scan Helius assets in ascending
 ID order. Each grouped or ungrouped scan allows 64 pages of up to 1,000 assets.
 An exhaustive scan needs an empty final page, so it can verify at most 63,000
