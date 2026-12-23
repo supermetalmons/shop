@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { normalizeMiNoteAddress } from '../../shared/miNoteCards.ts';
+import { normalizeEthereumAddress } from '../../shared/ethereum/protocol';
 import {
   getLegacyInjectedProvider,
   getInjectedEthereumProviderAvailability,
@@ -7,21 +7,33 @@ import {
   primeInjectedEthereumProviderDiscovery,
   subscribeInjectedEthereumProviders,
   type EIP6963ProviderDetail,
+  type EthereumProviderAvailability,
   type EthereumProviderListener,
   type EIP1193Provider,
 } from '../wallet/injectedEthereumProviders';
+import type { EthereumWalletSnapshot } from './wallet';
 
 const WALLET_STORAGE_KEY = 'mons.shop.mi-note.ethereum-wallet';
 
 type RememberedWallet = { type: 'announced'; rdns: string } | { type: 'legacy' };
-export type MiNoteEthereumWalletStatus = 'disconnected' | 'restoring' | 'connecting' | 'choosing' | 'connected';
-type WalletState = {
-  address: string | null;
-  provider: EIP1193Provider | null;
-  status: MiNoteEthereumWalletStatus;
+export type EthereumWalletStatus = 'disconnected' | 'restoring' | 'connecting' | 'choosing' | 'connected';
+type WalletState = EthereumWalletSnapshot & {
+  status: EthereumWalletStatus;
   wallets: EIP6963ProviderDetail[];
   error: string | null;
 };
+export type EthereumWallet = WalletState & {
+  ready: boolean;
+  providerAvailability: EthereumProviderAvailability;
+  connect: () => void;
+  chooseWallet: () => void;
+  changeAccount: () => void;
+  checkAccount: () => void;
+  selectWallet: (wallet: EIP6963ProviderDetail) => void;
+  cancel: (options?: { interactiveOnly: boolean }) => void;
+  disconnect: () => void;
+};
+
 type WalletSession = {
   remembered: RememberedWallet | null;
   established: boolean;
@@ -52,7 +64,7 @@ function rememberWallet(wallet: RememberedWallet | null): void {
 }
 
 function firstAccount(accounts: unknown): string | null {
-  return Array.isArray(accounts) ? normalizeMiNoteAddress(accounts[0]) : null;
+  return Array.isArray(accounts) ? normalizeEthereumAddress(accounts[0]) : null;
 }
 
 function connectionError(error: unknown): string {
@@ -77,7 +89,7 @@ function legacyWallet(): EIP6963ProviderDetail | null {
   return provider ? { info: { uuid: 'legacy', name: 'Ethereum wallet', icon: '', rdns: '' }, provider } : null;
 }
 
-export function useMiNoteEthereumWallet(active: boolean) {
+export function useEthereumWallet(active: boolean): EthereumWallet {
   const providerAvailability = useSyncExternalStore(subscribeInjectedEthereumProviders,
     getInjectedEthereumProviderAvailability, () => 'unknown' as const);
   const activationScope = useMemo(() => ({ active }), [active]);

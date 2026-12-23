@@ -69,7 +69,10 @@ test('production storefront builds', async t => {
       id.endsWith('/shared/fulfillmentOrders.ts') || id.endsWith('/shared/addressRequirements.ts') ||
       id.endsWith('/shared/shipstationPackage.ts') || id.endsWith('/shared/shipstationCarriers.ts')), []);
     assert.ok(!shop.modules.some(id => id.endsWith('/components/DeliveryForm.tsx')));
-    assert.ok(!graph('/ethereum/DmxSaleRuntime.tsx').modules.some(id => id.endsWith('/components/DeliveryForm.tsx')));
+    const dmx = graph('/ethereum/DmxSaleRuntime.tsx');
+    assert.ok(dmx.modules.some(id => id.endsWith('/ethereum/dmxPurchaseJournal.ts')));
+    assert.deepEqual(dmx.modules.filter(id => id.endsWith('/components/DeliveryForm.tsx') ||
+      id.endsWith('/shared/ethereum/tarot.ts') || id.endsWith('/ethereum/useEthereum111k.ts')), []);
     assert.ok(!shop.modules.some(id => id.endsWith('/shared/cardNft2CommonIds.json')));
     const headroom = 470_000 - shop.bytes;
     assert.ok(headroom >= 10 * 1024, `Shop startup requires ${shop.bytes} gzip bytes, leaving ${headroom} bytes`);

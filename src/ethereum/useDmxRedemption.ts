@@ -4,8 +4,8 @@ import type { EthereumSession } from '../../shared/ethereum/api';
 import type { DmxRedemptionStatus } from '../../shared/ethereum/dmxRedemption';
 import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { dmxStripeNetwork } from '../../shared/ethereum/dmxStripe';
+import { ethereumNetwork } from '../../shared/ethereum/network';
 import { ethereumAssetId } from '../../shared/ethereum/protocol';
-import { resolveTarotConfig } from '../../shared/ethereum/tarot';
 import type { ShipmentPageRequest } from '../../shared/shipmentHistory';
 import { parseDeliveryOrderSummary } from '../../shared/deliveryOrderSummary';
 import { ADDRESS_ENCRYPTION_PUBLIC_KEY } from '../config/addressEncryption';
@@ -20,7 +20,7 @@ import { definiteEthereumSubmissionRejection } from './dropOperations';
 import { ethereumPollInterval, rememberEthereumCooldown, runEthereumRead } from './readRetry';
 import { clearEthereumSession, readEthereumSession, runEthereumOperation, subscribeEthereumStorage,
   withDmxJournalLock } from './state';
-import type { EthereumWallet } from './useEthereum111k';
+import type { EthereumWallet } from './useEthereumWallet';
 import { ethereumAddress, ethereumOperation, ethereumWalletError } from './wallet';
 
 type DeliveryAddress = { formatted: string; country: string; countryCode: string; email: string };
@@ -139,11 +139,14 @@ export function useDmxRedemption(config: DmxSaleConfig | undefined, wallet: Ethe
     retry: false,
   });
 
+  const walletOperation = (capturedScope: string, chainId: DmxSaleConfig['chainId']) =>
+    ethereumOperation(() => current.current.mounted && current.current.scope === capturedScope
+      ? current.current.wallet : { address: null, provider: null }, ethereumNetwork(chainId));
+
   const authenticate = async () => {
     if (!scope || !config || !owner || !authScope) throw new Error('Connect your Ethereum wallet first.');
     const capturedScope = scope;
-    const operation = ethereumOperation(() => current.current.mounted && current.current.scope === capturedScope
-      ? current.current.wallet : { address: null, provider: null }, resolveTarotConfig({ testnet: config.chainId !== 1, contractAddress: config.collectionAddress }));
+    const operation = walletOperation(capturedScope, config.chainId);
     try {
       const authenticated = await authenticateEthereumWallet(operation, authScope, capturedScope);
       operation.assertCurrent();
@@ -178,8 +181,7 @@ export function useDmxRedemption(config: DmxSaleConfig | undefined, wallet: Ethe
     try {
       return await runEthereumOperation(`${dmxControllerScope(config)}:${owner}`, 'Confirm shipment in your wallet…', () =>
         runEthereumOperation(capturedScope, 'Confirm shipment in your wallet…', async () => {
-          const operation = ethereumOperation(() => current.current.mounted && current.current.scope === capturedScope
-            ? current.current.wallet : { address: null, provider: null }, resolveTarotConfig({ testnet: config.chainId !== 1, contractAddress: config.collectionAddress }));
+          const operation = walletOperation(capturedScope, config.chainId);
           try {
             authenticated = await authenticateEthereumWallet(operation, authScope, capturedScope);
             setAuthentication({ scope: capturedScope, session: authenticated });

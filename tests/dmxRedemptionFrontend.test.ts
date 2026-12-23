@@ -7,7 +7,7 @@ import type { DmxRedemptionPrepareRequest, DmxRedemptionPrepareResponse, DmxRede
 import { DMX_MAINNET_COLLECTION, dmxSalePaths, type DmxSaleChainId, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
 import { dmxStripeNetwork } from '../shared/ethereum/dmxStripe.ts';
 import { ethereumAssetId } from '../shared/ethereum/protocol.ts';
-import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
+import type { EthereumWallet } from '../src/ethereum/useEthereumWallet.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 import { mockMethod } from './helpers/mockMethod.ts';

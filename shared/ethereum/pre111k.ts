@@ -1,5 +1,6 @@
 import { encodeCall } from './abi.ts';
 import type { EthereumPreparedTransaction } from './api.ts';
+import { ethereumNetwork, type EthereumNetwork } from './network.ts';
 import { normalizeEthereumAddress } from './protocol.ts';
 
 export const PRE111K_API_PATHS = {
@@ -14,12 +15,13 @@ export const PRE111K_TREASURY = '0x72d0c5623a05033f9ee4495d408bc6c05df8367d';
 export const PRE111K_MAX_RELICS = 17;
 export const PRE111K_AUTHORIZATION_TTL_SECONDS = 600;
 
-export type Pre111kNetwork = 'mainnet' | 'devnet';
+export const PRE111K_CHAIN_IDS = { mainnet: 1, devnet: 11155111 } as const;
+export type Pre111kNetwork = keyof typeof PRE111K_CHAIN_IDS;
 export type Pre111kAccessResponse = { ok: true };
-export type Pre111kDeployment = {
-  network: Pre111kNetwork; chainId: number; chainName: string; contractAddress: string | null;
+export type Pre111kDeployment = EthereumNetwork & {
+  network: Pre111kNetwork; contractAddress: string | null;
   deploymentBlock: number; enabled: boolean; treasury: string;
-  explorerUrl: string; walletRpcUrl: string; confirmationBlocks: number; maxRelics: number;
+  confirmationBlocks: number; maxRelics: number;
 };
 export type Pre111kConfig = Pre111kDeployment & { priceWei: string };
 export type Pre111kStatus = {
@@ -48,13 +50,10 @@ export function resolvePre111kDeployment(network: Pre111kNetwork, input: Deploym
   }
   const deploymentBlock = Number(input.deploymentBlock || 0);
   if (!Number.isSafeInteger(deploymentBlock) || deploymentBlock < 0) throw new Error('Invalid relic preorder deployment block');
-  const mainnet = network === 'mainnet';
   return {
-    network, chainId: mainnet ? 1 : 11155111, chainName: mainnet ? 'Ethereum' : 'Sepolia',
+    network, ...ethereumNetwork(PRE111K_CHAIN_IDS[network]),
     contractAddress, deploymentBlock, enabled: !!contractAddress && input.enabled === true,
     treasury: PRE111K_TREASURY,
-    explorerUrl: mainnet ? 'https://etherscan.io' : 'https://sepolia.etherscan.io',
-    walletRpcUrl: mainnet ? 'https://ethereum-rpc.publicnode.com' : 'https://ethereum-sepolia-rpc.publicnode.com',
     confirmationBlocks: 3, maxRelics: PRE111K_MAX_RELICS,
   };
 }

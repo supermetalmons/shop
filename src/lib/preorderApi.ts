@@ -1,6 +1,6 @@
 import type { PreorderCancelRequest, PreorderOrder, PreorderRecoveryResponse, PreorderStatusResponse } from '../../shared/preorders.ts';
 import { getPreorderConfig, isPreorderCardId } from '../../shared/preorders.ts';
-import { normalizeMiNoteAddress } from '../../shared/miNoteCards';
+import { normalizeEthereumAddress } from '../../shared/ethereum/protocol';
 import { isBase58Bytes } from '../../shared/solanaRpcProxy.ts';
 import { preorderRoutes } from '../../shared/api/preorders.ts';
 import { endpoint } from '../api/endpoint';
@@ -20,7 +20,7 @@ export function parsePreorderOrder(value: unknown, preorderId: string): Preorder
   const config = getPreorderConfig(preorderId);
   if (!config || !record(value) || value.preorderId !== preorderId ||
     typeof value.orderId !== 'string' || !value.orderId || value.orderId.length > 128 ||
-    (value.ethereumAddress !== null && normalizeMiNoteAddress(value.ethereumAddress) !== value.ethereumAddress) ||
+    (value.ethereumAddress !== null && normalizeEthereumAddress(value.ethereumAddress) !== value.ethereumAddress) ||
     typeof value.buyer !== 'string' || !isBase58Bytes(value.buyer, 32) ||
     !Array.isArray(value.cardIds) || value.cardIds.length < 1 || value.cardIds.length > config.maxItems ||
     !value.cardIds.every(isPreorderCardId) || new Set(value.cardIds).size !== value.cardIds.length ||

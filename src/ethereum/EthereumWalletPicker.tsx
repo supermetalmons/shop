@@ -1,6 +1,6 @@
 import { Modal } from '../components/Modal';
 import { getInjectedWalletIconSrc } from '../wallet/injectedEthereumProviders';
-import type { EthereumWallet } from './useEthereum111k';
+import type { EthereumWallet } from './useEthereumWallet';
 
 export function EthereumWalletPicker({ wallet, onClose, suspended = false }: {
   wallet: EthereumWallet; onClose: () => void; suspended?: boolean;

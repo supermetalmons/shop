@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { formatEtherAmount } from '../../shared/ethereum/protocol';
-import { ethereumExplorerTransaction } from '../../shared/ethereum/config';
+import { ethereumExplorerTransaction } from '../../shared/ethereum/network';
 import { isEthereumCheckoutPartnerOrigin } from '../../shared/ethereum/checkout';
 import { DeliveryForm } from '../components/DeliveryForm';
 import { ShopHeader } from '../components/ShopHeader';
 import { getInjectedWalletIconSrc } from '../wallet/injectedEthereumProviders';
-import type { EthereumWallet } from '../ethereum/useEthereum111k';
+import type { EthereumWallet } from '../ethereum/useEthereumWallet';
 import { useEthereumCheckout, type CheckoutLocation } from './useEthereumCheckout';
 
 function shortAddress(address: string): string { return `${address.slice(0, 6)}…${address.slice(-4)}`; }

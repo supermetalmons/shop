@@ -5,7 +5,7 @@ import { DEFAULT_ETHEREUM_111K_CONFIG, type Ethereum111kConfig } from '../../sha
 import { encodeCall } from '../../shared/ethereum/abi';
 import { ETHEREUM_FUNCTIONS, ETHEREUM_MINT_KINDS, ETHEREUM_MAX_RELICS, ethereumAssetId, ethereumHexQuantity, type EthereumContainerKind, type EthereumMintKind } from '../../shared/ethereum/protocol';
 import type { EthereumRevealedArtwork } from '../../shared/ethereum/reveal';
-import type { useMiNoteEthereumWallet } from '../hooks/useMiNoteEthereumWallet';
+import type { EthereumWallet } from './useEthereumWallet';
 import { abortScope } from '../lib/abortScope';
 import { ethereumApi } from './api';
 import { ethereumMintRemaining } from './mint';
@@ -20,8 +20,6 @@ import { definiteEthereumSubmissionRejection, readEthereumDropBusy, readEthereum
 import { ethereumCatalogKey, retainEthereumCatalogConfig, retainEthereumMetadata } from './catalogRevision';
 import { ethereumReadCanRefetch, ethereumReadRefetchInterval, ethereumReadRetryOptions, runEthereumRead } from './readRetry';
 import { ethereumRelicsQuery, ethereumStatsQuery } from './dropQueries';
-
-export type EthereumWallet = ReturnType<typeof useMiNoteEthereumWallet>;
 
 function subscribeVisibility(listener: () => void): () => void {
   document.addEventListener('visibilitychange', listener);

@@ -2,7 +2,7 @@ import { lazy, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import type { TarotRequest } from '../../shared/ethereum/tarot';
 import type { NfcLink } from '../ethereum/tarotLink';
-import type { EthereumWallet } from '../ethereum/useEthereum111k';
+import type { EthereumWallet } from '../ethereum/useEthereumWallet';
 import { useTarotCardTransition } from '../hooks/useTarotCardTransition';
 import { loadTarotClaim } from '../shop/productPages';
 import { LazyRoute } from './LazyRoute';

@@ -10,7 +10,7 @@ import { ETHEREUM_DROP_OPERATION_TTL, migrateEthereumDropOperation, readEthereum
 import { readEthereumSubmittedTransaction, ethereumSubmittedNonceConsumed } from './recovery';
 import { watchRecovery } from './watchRecovery';
 import { ethereumInventoryQueryKey, readEthereumExpected, writeEthereumExpected, forgetEthereumRevealJob, isEthereumCrateUnpack, rememberEthereumRevealJob, type EthereumRevealJob } from './state';
-import type { EthereumWallet } from './useEthereum111k';
+import type { EthereumWallet } from './useEthereumWallet';
 import { abortableEthereumOperation, ethereumAddress, ethereumChainId, ethereumOperation } from './wallet';
 
 type ReconciliationContext = {

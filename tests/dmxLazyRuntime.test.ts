@@ -7,7 +7,7 @@ import { DMX_MAINNET_COLLECTION, DMX_MAINNET_MINT_PRICE_WEI, dmxSalePaths, type 
 import { DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS } from '../shared/ethereum/dmxStripe.ts';
 import { encodeCall } from '../shared/ethereum/abi.ts';
 import type DmxSalePage from '../src/ethereum/DmxSalePage.tsx';
-import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
+import type { EthereumWallet } from '../src/ethereum/useEthereumWallet.ts';
 import { dmxGuestSessionTestHooks } from '../src/lib/dmxGuestSession.ts';
 import { anonymousSessionTestHooks } from '../src/lib/anonymousSession.ts';
 import { RouteLoadError } from '../src/lib/routeLoading.ts';

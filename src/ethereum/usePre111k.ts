@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Pre111kNetwork } from '../../shared/ethereum/pre111k';
-import { useMiNoteEthereumWallet } from '../hooks/useMiNoteEthereumWallet';
+import { useEthereumWallet } from './useEthereumWallet';
 import { checkedPre111kReservation, pre111kApi, Pre111kPriceChanged } from './pre111kApi';
 import { ethereumOperation, ethereumWalletError } from './wallet';
 import { EthereumApiError } from './api';
@@ -15,7 +15,7 @@ type Attempt = {
 };
 
 export function usePre111k(network: Pre111kNetwork, accessCode: string | null, onAccessRejected: (code: string) => void) {
-  const wallet = useMiNoteEthereumWallet(true);
+  const wallet = useEthereumWallet(true);
   const latestWallet = useRef(wallet);
   latestWallet.current = wallet;
   const latestAccess = useRef({ code: accessCode, reject: onAccessRejected });

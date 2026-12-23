@@ -1,5 +1,5 @@
 import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
-import { resolveTarotConfig } from '../../shared/ethereum/tarot';
+import { ethereumNetwork } from '../../shared/ethereum/network';
 import { abortScope } from '../lib/abortScope';
 import { dmxControllerScope, dmxOwnsPayment, dmxPurchases, dmxSavedUnitPrice, persistDmxReceipt, validDmxJournalEntry,
   type DmxPurchase, type DmxPurchaseQuote, type DmxPaymentIdentity } from './dmxSale';
@@ -79,7 +79,7 @@ export function withDmxWallet<T>({scope, config, wallet, check}: DmxWalletReques
   options: { signal?: AbortSignal; allowSwitch?: boolean } = {}): Promise<T> {
   return runEthereumOperation(scope, 'DMX purchase', async () => {
     check();
-    const operation = ethereumOperation(wallet, resolveTarotConfig({testnet: config.chainId === 11155111}), options.signal);
+    const operation = ethereumOperation(wallet, ethereumNetwork(config.chainId), options.signal);
     const cancellation = options.signal && abortScope([operation.signal, options.signal]);
     const signal = cancellation?.signal ?? operation.signal;
     try {

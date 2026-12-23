@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { WalletContextState } from '@solana/wallet-adapter-react';
-import type { useMiNoteEthereumWallet } from '../../hooks/useMiNoteEthereumWallet';
+import type { EthereumWallet, EthereumWalletStatus } from '../../ethereum/useEthereumWallet';
 import type { useSolanaAuth } from '../../hooks/useSolanaAuth';
 import { readStaffWalletSession, subscribeStaffWalletSession } from '../../lib/staffWalletSession';
 import { useMainnetSolBalance } from './useMainnetSolBalance';
@@ -15,7 +15,7 @@ type HeaderWalletOptions = {
   joinPendingSignIn?: (request?: { signal?: AbortSignal }) => Promise<boolean> | null;
   signInPending?: boolean;
   mutationPending?: boolean;
-  ethereumWallet?: ReturnType<typeof useMiNoteEthereumWallet>;
+  ethereumWallet?: EthereumWallet;
   ethereumMutationPending?: boolean;
   suspended?: boolean;
   walletModalVisible?: boolean;
@@ -35,7 +35,7 @@ export type HeaderWallet = {
   needsSignIn?: boolean;
   ethereum?: {
     address: string | null;
-    status: ReturnType<typeof useMiNoteEthereumWallet>['status'];
+    status: EthereumWalletStatus;
     error: string | null;
     connectDisabled: boolean;
     disconnectDisabled: boolean;

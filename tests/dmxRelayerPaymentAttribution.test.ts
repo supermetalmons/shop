@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after, afterEach } from 'node:test';
 import { createElement } from 'react';
-import type { EthereumWallet } from '../src/ethereum/useEthereum111k';
+import type { EthereumWallet } from '../src/ethereum/useEthereumWallet';
 import { encodeAbi, ETHEREUM_EVENT_TOPICS } from '../shared/ethereum/abi.ts';
 import { DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
 import { dmxBuy, dmxEnvelopeHash, dmxOwnsPayment, dmxPurchaseReceipt, dmxPurchases, saveDmxPurchase, type DmxPurchase } from '../src/ethereum/dmxSale.ts';

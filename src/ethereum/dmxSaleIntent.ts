@@ -1,6 +1,6 @@
 import type { DmxSaleChainId, DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import type { DmxMintSelection } from './useDmxDiscount';
-import type { EthereumWallet } from './useEthereum111k';
+import type { EthereumWallet } from './useEthereumWallet';
 
 type Wallet = Pick<EthereumWallet, 'address' | 'provider' | 'status' | 'error'>;
 type MintWallet =

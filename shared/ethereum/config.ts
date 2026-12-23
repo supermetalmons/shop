@@ -1,16 +1,13 @@
+import { ethereumNetwork, type EthereumNetwork } from './network.ts';
 import { ETHEREUM_111K_DROP_ID, ETHEREUM_MAX_DELIVERY_ITEMS, ETHEREUM_MAX_MINT_QUANTITY, ETHEREUM_MAX_UNBOX_QUANTITY, normalizeEthereumAddress } from './protocol.ts';
 
-export type Ethereum111kConfig = {
+export type Ethereum111kConfig = EthereumNetwork & {
   dropId: typeof ETHEREUM_111K_DROP_ID;
-  chainId: number;
-  chainName: string;
   contractAddress: string | null;
   metadataBaseUri: string;
   deploymentBlock: number;
   deploymentId?: string | null;
   catalogRevision?: number;
-  explorerUrl: string;
-  walletRpcUrl: string;
   enabled: boolean;
   testnet: true;
   cratePriceWei: string;
@@ -35,12 +32,11 @@ export function resolveEthereum111kConfig(input: {
   if (!Number.isSafeInteger(deploymentBlock) || deploymentBlock < 0) throw new Error('Invalid Ethereum deployment block');
   const contractAddress = normalizeEthereumAddress(input.contractAddress);
   const metadataBaseUri = ethereumMetadataBaseUri(input.metadataBaseUri || 'https://cdn.mons.shop/111k-sepolia/v17/', chainId);
+  const network = ethereumNetwork(chainId);
   return {
-    dropId: ETHEREUM_111K_DROP_ID, chainId,
-    chainName: chainId === 31337 ? 'Local Ethereum' : 'Sepolia',
+    dropId: ETHEREUM_111K_DROP_ID, ...network,
     contractAddress, metadataBaseUri, deploymentBlock,
-    explorerUrl: chainId === 31337 ? '' : 'https://sepolia.etherscan.io',
-    walletRpcUrl: input.walletRpcUrl || (chainId === 31337 ? 'http://127.0.0.1:8545' : 'https://ethereum-sepolia-rpc.publicnode.com'),
+    walletRpcUrl: input.walletRpcUrl || network.walletRpcUrl,
     enabled: contractAddress !== null, testnet: true,
     cratePriceWei: '100000000000000', warehousePriceWei: '1100000000000000',
     deliveryFeeWei: '100000000000000', confirmationBlocks: 3,
@@ -61,7 +57,3 @@ export function ethereumMetadataBaseUri(value: string, chainId: number): string 
 }
 
 export const DEFAULT_ETHEREUM_111K_CONFIG = Object.freeze(resolveEthereum111kConfig());
-
-export function ethereumExplorerTransaction(config: Pick<Ethereum111kConfig, 'explorerUrl'>, hash: string): string | null {
-  return config.explorerUrl && /^0x[0-9a-fA-F]{64}$/.test(hash) ? `${config.explorerUrl}/tx/${hash}` : null;
-}

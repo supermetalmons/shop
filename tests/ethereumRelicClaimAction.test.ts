@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { afterEach, beforeEach } from 'node:test';
 import { useState } from 'react';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
-import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
+import type { EthereumWallet } from '../src/ethereum/useEthereumWallet.ts';
 import type { EthereumRelicStatus } from '../shared/ethereum/api.ts';
 
 let { dom } = setupFrontendDom();

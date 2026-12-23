@@ -1,8 +1,8 @@
 import { abortScope } from '../lib/abortScope';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { TarotConfig, TarotFinalizedState, TarotRequest, TarotStatus } from '../../shared/ethereum/tarot';
-import { tarotChainId } from '../../shared/ethereum/tarot';
-import type { EthereumWallet } from './useEthereum111k';
+import { ethereumExplorerTransaction } from '../../shared/ethereum/network';
+import { tarotChainId, type TarotConfig, type TarotFinalizedState, type TarotRequest, type TarotStatus } from '../../shared/ethereum/tarot';
+import type { EthereumWallet } from './useEthereumWallet';
 import { captureEthereumWalletActionConfig, ethereumWalletActionChanged, useEthereumWalletAction } from './useEthereumWalletAction';
 import { abortableEthereumOperation, ethereumAddress, ethereumOperation, ethereumWalletError } from './wallet';
 import { TarotApiError, tarotApi } from './tarotApi';
@@ -508,6 +508,6 @@ export function useTarotClaim(request: TarotRequest, wallet: EthereumWallet, sus
     recipientForm: backend.formVisible, closeRecipient: backend.closeRecipient, recipient: backend.recipient, setRecipient: backend.setRecipient,
     recipientValid: backend.recipientValid, submitRecipient: backend.submitRecipient, recipientError: backend.error,
     submitPasskey: backend.submitPasskey, resumePasskey: backend.resumePasskey, reauthenticationWallet: backend.reauthenticationWallet, walletProgress: backend.walletProgress, passkeyAvailable: backend.passkeyAvailable, claimedPasskeyWallet: backend.claimedPasskeyWallet, backendPending: backend.pending,
-    transactionUrl: backend.transactionHash && currentStatus ? `${currentStatus.config.explorerUrl}/tx/${backend.transactionHash}` : null,
+    transactionUrl: backend.transactionHash && currentStatus ? ethereumExplorerTransaction(currentStatus.config, backend.transactionHash) : null,
     refresh };
 }

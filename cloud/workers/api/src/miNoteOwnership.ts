@@ -1,9 +1,9 @@
 import miNoteCatalog from '../../../../mi_note_cards.json';
+import { normalizeEthereumAddress } from '../../../../shared/ethereum/protocol.js';
 import {
   MI_NOTE_CONTRACT_ADDRESS,
   MI_NOTE_MODERN_CONTRACT_ADDRESSES,
   MAX_MI_NOTE_TOKEN_IDS,
-  normalizeMiNoteAddress,
   type MiNoteContractAddress,
 } from '../../../../shared/miNoteCards.js';
 import { raceWithSignal } from './boundedRequest.js';
@@ -119,7 +119,7 @@ export async function fetchAlchemyMiNotes(
     if (!isRecord(body) || !Array.isArray(body.ownedNfts) || body.ownedNfts.length > PAGE_SIZE) throw miNoteProviderFailure();
     for (const nft of body.ownedNfts) {
       if (!isRecord(nft)) throw miNoteProviderFailure();
-      const contract = normalizeMiNoteAddress(nft.contractAddress);
+      const contract = normalizeEthereumAddress(nft.contractAddress);
       const ids = contract ? tokenIds.get(contract as MiNoteContractAddress) : undefined;
       if (!ids) throw miNoteProviderFailure();
       const id = uint256(nft.tokenId).toString();
@@ -154,7 +154,7 @@ export async function fetchOpenSeaMiNotes(
     }, context);
     if (!isRecord(body) || !Array.isArray(body.nfts) || body.nfts.length > PAGE_SIZE) throw miNoteProviderFailure();
     for (const nft of body.nfts) {
-      if (!isRecord(nft) || normalizeMiNoteAddress(nft.contract) !== MI_NOTE_CONTRACT_ADDRESS || nft.collection !== slug || nft.token_standard !== 'erc1155') {
+      if (!isRecord(nft) || normalizeEthereumAddress(nft.contract) !== MI_NOTE_CONTRACT_ADDRESS || nft.collection !== slug || nft.token_standard !== 'erc1155') {
         throw miNoteProviderFailure();
       }
       const id = uint256(nft.identifier).toString();

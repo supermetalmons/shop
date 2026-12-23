@@ -1,5 +1,6 @@
 import { decodeReturn, encodeCall } from './abi.ts';
 import type { EthereumPreparedTransaction } from './api.ts';
+import { ethereumNetwork, type EthereumNetwork } from './network.ts';
 import { normalizeEthereumAddress } from './protocol.ts';
 import { DMX_RECEIPT_OFFSET } from './dmx.ts';
 import { isTarotClaimCode, isTarotTokenId, TAROT_MAX_CARDS } from './tarotCard.ts';
@@ -17,9 +18,9 @@ export const TAROT_AUTHORIZATION_TTL_SECONDS = 600;
 export const TAROT_CHAIN_ID = 11155111;
 const TAROT_CLAIM_FUNCTION = 'claim(uint256,uint256,bytes)';
 
-export type TarotConfig = {
-  testnet: boolean; chainId: number; chainName: string; contractAddress: string | null;
-  deploymentBlock: number; enabled: boolean; explorerUrl: string; walletRpcUrl: string;
+export type TarotConfig = EthereumNetwork & {
+  testnet: boolean; contractAddress: string | null;
+  deploymentBlock: number; enabled: boolean;
   confirmationBlocks: number; maxCards: number;
 };
 export type TarotRequest = { tokenId: number; testnet: boolean; code: string };
@@ -96,10 +97,8 @@ export function resolveTarotConfig(input: {
   const deploymentBlock = Number(input.deploymentBlock || 0);
   if (!Number.isSafeInteger(deploymentBlock) || deploymentBlock < 0) throw new Error('Invalid Tarot deployment block');
   return {
-    testnet, chainId: tarotChainId(testnet), chainName: testnet ? 'Sepolia' : 'Ethereum', contractAddress, deploymentBlock,
+    testnet, ...ethereumNetwork(tarotChainId(testnet)), contractAddress, deploymentBlock,
     enabled: !!contractAddress && input.enabled === true,
-    explorerUrl: testnet ? 'https://sepolia.etherscan.io' : 'https://etherscan.io',
-    walletRpcUrl: testnet ? 'https://ethereum-sepolia-rpc.publicnode.com' : 'https://ethereum-rpc.publicnode.com',
     confirmationBlocks: 1, maxCards: TAROT_MAX_CARDS,
   };
 }

@@ -6,7 +6,7 @@ import type { EIP1193Provider, EIP6963ProviderDetail, EthereumProviderListener }
 let { dom } = setupFrontendDom();
 const { act, cleanup, renderHook, waitFor } = await import('@testing-library/react');
 const { createElement, Profiler } = await import('react');
-const { useMiNoteEthereumWallet } = await import('../src/hooks/useMiNoteEthereumWallet.ts');
+const { useEthereumWallet } = await import('../src/ethereum/useEthereumWallet.ts');
 const { getInjectedWalletIconSrc, listInjectedEthereumProviders } = await import('../src/wallet/injectedEthereumProviders.ts');
 dom.window.close();
 
@@ -62,7 +62,7 @@ function renderWallet(active = true, reactStrictMode = false) {
   const commits: Snapshot[] = [];
   let snapshot: Snapshot;
   const view = renderHook(({ active }) => {
-    const wallet = useMiNoteEthereumWallet(active);
+    const wallet = useEthereumWallet(active);
     snapshot = { active, ready: wallet.ready, status: wallet.status, address: wallet.address };
     return wallet;
   }, {
@@ -158,13 +158,13 @@ test('returning after an earlier resolved activation is unresolved from its firs
   assert.equal(result.current.address, ADDRESS.toLowerCase());
 });
 
-test('inactive Mi Notes never discover providers or request accounts', () => {
+test('an inactive wallet never discovers providers or requests accounts', () => {
   const wallet = makeWallet();
   wallet.install();
   let discoveries = 0;
   window.addEventListener('eip6963:requestProvider', () => { discoveries += 1; });
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ type: 'announced', rdns: wallet.wallet.info.rdns }));
-  const { result } = renderHook(() => useMiNoteEthereumWallet(false));
+  const { result } = renderHook(() => useEthereumWallet(false));
   act(() => result.current.connect());
   assert.equal(result.current.status, 'disconnected');
   assert.equal(discoveries, 0);
@@ -172,7 +172,7 @@ test('inactive Mi Notes never discover providers or request accounts', () => {
 });
 
 test('no installed provider shows an actionable error and allows discovery on retry', async () => {
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitFor(() => assert.match(result.current.error ?? '', /No Ethereum wallet found/));
   const wallet = makeWallet();
@@ -187,7 +187,7 @@ test('no installed provider shows an actionable error and allows discovery on re
 test('one announced wallet connects explicitly, normalizes its account, remembers rdns, and ignores double clicks', async () => {
   const wallet = makeWallet();
   wallet.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   assert.equal(wallet.requests.length, 0);
   act(() => {
     result.current.connect();
@@ -208,7 +208,7 @@ test('wallets sharing an rdns remain separate choices and only the selected wall
   const second = makeWallet('second');
   first.install();
   second.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitFor(() => assert.equal(result.current.status, 'choosing'));
   assert.deepEqual(result.current.wallets.map((wallet) => wallet.info.uuid), ['first', 'second']);
@@ -229,7 +229,7 @@ test('picker discovers late announcements, deduplicates UUIDs, and cancels witho
   const second = makeWallet('second', 'org.second');
   first.install();
   second.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitFor(() => assert.equal(result.current.status, 'choosing'));
   const late = makeWallet('late', 'org.late');
@@ -247,7 +247,7 @@ test('picker discovers late announcements, deduplicates UUIDs, and cancels witho
 test('legacy fallback requests accounts only when no announced wallet is found', async () => {
   const legacy = makeWallet();
   setLegacy(legacy);
-  const { result, unmount } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result, unmount } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitForRequests(legacy);
   await settle(legacy);
@@ -256,7 +256,7 @@ test('legacy fallback requests accounts only when no announced wallet is found',
   unmount();
   const announced = makeWallet('announced');
   announced.install();
-  const next = renderHook(() => useMiNoteEthereumWallet(true));
+  const next = renderHook(() => useEthereumWallet(true));
   act(() => next.result.current.connect());
   await waitForRequests(announced);
   assert.equal(legacy.requests.length, 1);
@@ -265,7 +265,7 @@ test('legacy fallback requests accounts only when no announced wallet is found',
 test('cancel during discovery never opens a wallet prompt', async () => {
   const wallet = makeWallet();
   wallet.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => {
     result.current.connect();
     result.current.cancel();
@@ -278,7 +278,7 @@ test('cancel during discovery never opens a wallet prompt', async () => {
 test('cancel and tab switching detach pending sessions and ignore stale account responses', async () => {
   const wallet = makeWallet();
   wallet.install();
-  const { result, rerender } = renderHook(({ active }) => useMiNoteEthereumWallet(active), { initialProps: { active: true } });
+  const { result, rerender } = renderHook(({ active }) => useEthereumWallet(active), { initialProps: { active: true } });
   act(() => result.current.connect());
   await waitForRequests(wallet);
   assert.equal(wallet.listenerCount(), 3);
@@ -317,7 +317,7 @@ test('switching tabs retains an established wallet and continues to reflect its 
 test('rejected requests release listeners and permit a successful retry', async () => {
   const wallet = makeWallet();
   wallet.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitForRequests(wallet);
   await act(async () => { wallet.requests[0].reject({ code: 4001 }); });
@@ -333,7 +333,7 @@ test('rejected requests release listeners and permit a successful retry', async 
 test('invalid account responses never connect or save a wallet', async () => {
   const wallet = makeWallet();
   wallet.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitForRequests(wallet);
   await settle(wallet, 0, ['invalid', ADDRESS]);
@@ -370,7 +370,7 @@ for (const scenario of ['missing', 'ambiguous', 'legacy-with-announcement'] as c
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(scenario === 'legacy-with-announcement'
       ? { type: 'legacy' }
       : { type: 'announced', rdns: scenario === 'missing' ? 'org.missing' : first.wallet.info.rdns }));
-    const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+    const { result } = renderHook(() => useEthereumWallet(true));
     assert.equal(result.current.ready, false);
     await waitFor(() => assert.equal(result.current.status, 'disconnected'));
     assert.equal(result.current.ready, true);
@@ -383,7 +383,7 @@ test('legacy remembered wallet restores quietly, and disconnect removes the reme
   const wallet = makeWallet();
   setLegacy(wallet);
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ type: 'legacy' }));
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   await waitForRequests(wallet);
   assert.equal(wallet.requests[0].method, 'eth_accounts');
   await settle(wallet);
@@ -398,7 +398,7 @@ for (const scenario of ['unavailable', 'rejected'] as const) {
     const wallet = makeWallet();
     wallet.install();
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ type: 'announced', rdns: wallet.wallet.info.rdns }));
-    const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+    const { result } = renderHook(() => useEthereumWallet(true));
     await waitForRequests(wallet);
     assert.equal(result.current.ready, false);
     await act(async () => {
@@ -417,7 +417,7 @@ test('blocked local storage never prevents explicit connection or disconnect', a
   const wallet = makeWallet();
   wallet.install();
   Object.defineProperty(window, 'localStorage', { configurable: true, get() { throw new Error('Storage blocked'); } });
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitForRequests(wallet);
   await settle(wallet);
@@ -434,7 +434,7 @@ test('malformed saved choices and blocked storage writes do not prevent connecti
   const originalSetItem = storagePrototype.setItem;
   storagePrototype.setItem = () => { throw new Error('Storage full'); };
   try {
-    const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+    const { result } = renderHook(() => useEthereumWallet(true));
     assert.equal(result.current.status, 'disconnected');
     act(() => result.current.connect());
     await waitForRequests(wallet);
@@ -468,7 +468,7 @@ test('leaving Your during restoration discards that account read even after a fr
 test('account events supersede initial account reads, including clearing an account before a stale success', async () => {
   const wallet = makeWallet();
   wallet.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitForRequests(wallet);
   act(() => wallet.emit('accountsChanged', [OTHER_ADDRESS]));
@@ -487,7 +487,7 @@ test('account events supersede initial account reads, including clearing an acco
 test('chain changes during a permission request preserve the pending approval, then re-read accounts once connected', async () => {
   const wallet = makeWallet();
   wallet.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitForRequests(wallet);
   act(() => wallet.emit('chainChanged', '0x1'));
@@ -506,7 +506,7 @@ test('chain changes during quiet restoration re-read accounts and supersede the 
   const wallet = makeWallet();
   wallet.install();
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ type: 'announced', rdns: wallet.wallet.info.rdns }));
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   await waitForRequests(wallet);
   act(() => wallet.emit('chainChanged', '0xa'));
   assert.deepEqual(wallet.requests.map(({ method }) => method), ['eth_accounts', 'eth_accounts']);
@@ -519,7 +519,7 @@ test('chain changes during quiet restoration re-read accounts and supersede the 
 test('chain changes re-read accounts and ignore reads superseded by newer account events or chain changes', async () => {
   const wallet = makeWallet();
   wallet.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitForRequests(wallet);
   await settle(wallet);
@@ -543,7 +543,7 @@ test('chain changes re-read accounts and ignore reads superseded by newer accoun
 test('unmount detaches a pending wallet and never remembers its later response', async () => {
   const wallet = makeWallet();
   wallet.install();
-  const { result, unmount } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result, unmount } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitForRequests(wallet);
   const connect = result.current.connect;
@@ -599,7 +599,7 @@ test('repeated discovery allows newly installed wallets time to announce alongsi
 test('explicit wallet selection shows even one provider and cancel preserves the connected account', async () => {
   const wallet = makeWallet();
   wallet.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitForRequests(wallet);
   await settle(wallet);
@@ -622,7 +622,7 @@ test('explicit wallet selection shows even one provider and cancel preserves the
 test('explicit selection of a single legacy wallet remembers the legacy provider', async () => {
   const wallet = makeWallet();
   setLegacy(wallet);
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.chooseWallet());
   await waitFor(() => assert.equal(result.current.wallets.length, 1));
   assert.equal(wallet.requests.length, 0);
@@ -638,7 +638,7 @@ test('explicit selection of a single legacy wallet remembers the legacy provider
 test('choosing another provider promotes it only after connection and ignores the old provider afterward', async () => {
   const first = makeWallet();
   first.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitForRequests(first);
   await settle(first);
@@ -664,7 +664,7 @@ for (const scenario of ['cancel', 'reject'] as const) {
   test(`${scenario} during another provider connection preserves the latest established account`, async () => {
     const first = makeWallet();
     first.install();
-    const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+    const { result } = renderHook(() => useEthereumWallet(true));
     act(() => result.current.connect());
     await waitForRequests(first);
     await settle(first);
@@ -692,7 +692,7 @@ for (const loss of ['refresh failure', 'disconnect', 'empty accounts'] as const)
     test(`replacement ${outcome} remains recoverable after the previous wallet reports ${loss}`, async () => {
       const first = makeWallet();
       first.install();
-      const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+      const { result } = renderHook(() => useEthereumWallet(true));
       act(() => result.current.connect());
       await waitForRequests(first);
       await settle(first);
@@ -741,7 +741,7 @@ for (const loss of ['refresh failure', 'disconnect', 'empty accounts'] as const)
 for (const event of ['disconnect', 'accountsChanged'] as const) test(`${event} cancels a pending reconnection to the same provider`, async () => {
   const wallet = makeWallet();
   wallet.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitForRequests(wallet);
   await settle(wallet);
@@ -759,7 +759,7 @@ for (const event of ['disconnect', 'accountsChanged'] as const) test(`${event} c
 test('account change asks for permissions once and derives the account from a fresh eth_accounts response', async () => {
   const wallet = makeWallet();
   wallet.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitForRequests(wallet);
   await settle(wallet);
@@ -784,7 +784,7 @@ for (const code of [4001, 4200, -32601, -32002]) {
   test(`account permission error ${code} keeps the existing connection and provides a useful fallback`, async () => {
     const wallet = makeWallet();
     wallet.install();
-    const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+    const { result } = renderHook(() => useEthereumWallet(true));
     act(() => result.current.connect());
     await waitForRequests(wallet);
     await settle(wallet);
@@ -807,7 +807,7 @@ for (const code of [4001, 4200, -32601, -32002]) {
 test('unchanged accounts after permission or manual checks explain how to switch in the wallet', async () => {
   const wallet = makeWallet();
   wallet.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitForRequests(wallet);
   await settle(wallet);
@@ -824,7 +824,7 @@ test('unchanged accounts after permission or manual checks explain how to switch
 test('account and chain events supersede stale account-change reads', async () => {
   const wallet = makeWallet();
   wallet.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitForRequests(wallet);
   await settle(wallet);
@@ -845,7 +845,7 @@ for (const scenario of ['cancel', 'disconnect', 'deactivate', 'unmount'] as cons
   test(`${scenario} prevents an old account permission response from continuing`, async () => {
     const wallet = makeWallet();
     wallet.install();
-    const { result, rerender, unmount } = renderHook(({ active }) => useMiNoteEthereumWallet(active), { initialProps: { active: true } });
+    const { result, rerender, unmount } = renderHook(({ active }) => useEthereumWallet(active), { initialProps: { active: true } });
     act(() => result.current.connect());
     await waitForRequests(wallet);
     await settle(wallet);
@@ -866,7 +866,7 @@ for (const scenario of ['cancel', 'disconnect', 'deactivate', 'unmount'] as cons
 test('a newer provider connection is not affected by a pending account permission response', async () => {
   const first = makeWallet();
   first.install();
-  const { result } = renderHook(() => useMiNoteEthereumWallet(true));
+  const { result } = renderHook(() => useEthereumWallet(true));
   act(() => result.current.connect());
   await waitForRequests(first);
   await settle(first);

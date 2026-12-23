@@ -3,7 +3,7 @@ import { LazyRoute } from '../../components/LazyRoute';
 import { NfcPage } from '../../components/NfcPage';
 import { ShopHeaderSpacer } from '../../components/ShopHeader';
 import DmxSaleRoute from '../../ethereum/DmxSaleRoute';
-import type { EthereumWallet } from '../../ethereum/useEthereum111k';
+import type { EthereumWallet } from '../../ethereum/useEthereumWallet';
 import type { ResolvedAppRoute } from '../../routes';
 import { loadEthereum111kPage } from '../productPages';
 import type { ShopRevealController } from '../reveal/useShopReveal';

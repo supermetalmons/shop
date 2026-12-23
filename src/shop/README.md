@@ -9,6 +9,8 @@
 
 [`interaction.ts`](interaction.ts) defines which actions and dialogs block each other. Keep logout and route reload conditions separate. A queued DMX checkout blocks logout while the page can still recover a failed runtime download.
 
+[`useEthereumWallet`](../ethereum/useEthereumWallet.ts) owns provider discovery, account selection and restoration. All products share the original `mons.shop.mi-note.ethereum-wallet` preference. Products select their supported chain IDs and use [shared network settings](../../shared/ethereum/network.ts) for wallet prompts and explorer links. The [wallet operation](../ethereum/wallet.ts) checks the account and network before sending.
+
 [`products.ts`](products.ts) builds the storefront from Solana deployments, announcement metadata and Ethereum products. Each product supplies the route, network visibility and catalog presentation. The Ethereum page selects its lazy loader and chain independently of the background Solana wallet. Keep the registry lightweight so the catalog can render before wallet startup. The HTML preload and pending panel both use `publicMintPreview`.
 
 [`dropPolicy`](../config/dropsExtraContent.ts) resolves a deployment ID, deployment or announcement to its family’s media, selection, inventory ordering, reveal and fulfillment settings. Keep this table data-only. [`mintPanelPreview`](../config/dropsExtraContent.ts) serves the pending panel directly, before reveal code loads. [`resolveDropContent`](../lib/dropContent.ts) supplies presentation defaults and attaches frame sequences. [`isMiNoteCardId`](../lib/miNoteCards.ts) defines the shared catalog boundary for direct images and reveal cards.

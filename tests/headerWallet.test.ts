@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { after, afterEach, mock } from 'node:test';
 import { createElement, useRef, useState, type PropsWithChildren } from 'react';
 import { Connection, PublicKey } from '@solana/web3.js';
-import type { MiNoteEthereumWalletStatus } from '../src/hooks/useMiNoteEthereumWallet.ts';
+import type { EthereumWalletStatus } from '../src/ethereum/useEthereumWallet.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 
 const { dom } = setupFrontendDom();
@@ -59,7 +59,7 @@ function headerRig({ session = walletA.toBase58(), connected = true, dual = fals
   };
   const view = renderHook((props: typeof initial) => {
     const [account, setAccount] = useState(session);
-    const [ethereumStatus, setEthereumStatus] = useState<MiNoteEthereumWalletStatus>(ethereumConnected ? 'connected' : 'disconnected');
+    const [ethereumStatus, setEthereumStatus] = useState<EthereumWalletStatus>(ethereumConnected ? 'connected' : 'disconnected');
     const [connectedKey, setConnectedKey] = useState<PublicKey | null>(connected ? new PublicKey(session ?? walletA) : null);
     const controller = useRef(new AbortController());
     const [signal, setSignal] = useState(controller.current.signal);

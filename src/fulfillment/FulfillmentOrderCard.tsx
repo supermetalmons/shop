@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import { FiAlertTriangle, FiDownload, FiEdit2 } from 'react-icons/fi';
+import { ethereumExplorerTransaction } from '../../shared/ethereum/network';
 import { isDirectDeliveryItemsPerBox } from '../../shared/shipping';
 import {
   normalizeOptionalFulfillmentTrackingCode,
@@ -204,6 +205,9 @@ export function FulfillmentOrderCard({
   }} />;
   const isDmx = isDmxStripeDropId(order.dropId);
   const isDmxTestnet = order.dropId === DMX_STRIPE_DROP_ID;
+  const transactionLink = isDmx && order.ethereumTransaction
+    ? ethereumExplorerTransaction(order.ethereumTransaction.chainId, order.ethereumTransaction.hash)
+    : null;
   if (!orderDrop && !isDmx) return null;
   const orderKey = fulfillmentOrderKey(order);
   const orderDropContent = orderDrop ? resolveDropContent(orderDrop) : null;
@@ -229,8 +233,7 @@ export function FulfillmentOrderCard({
         <div>
           <FulfillmentOrderTitle order={order} />
           {isDmx ? <div className="muted small">Divination Machina X · Ethereum {isDmxTestnet ? 'testnet' : 'mainnet'}</div> : null}
-          {isDmx && order.ethereumTransaction ? <a className="muted small"
-            href={`https://${order.ethereumTransaction.chainId === 1 ? '' : 'sepolia.'}etherscan.io/tx/${order.ethereumTransaction.hash}`}
+          {transactionLink ? <a className="muted small" href={transactionLink}
             target="_blank" rel="noopener noreferrer">View delivery transaction</a> : null}
           <div className="muted fulfillment-order-date small">{formatOrderDate(order.processedAt || order.createdAt)}</div>
           {showOrderEmailLine ? (

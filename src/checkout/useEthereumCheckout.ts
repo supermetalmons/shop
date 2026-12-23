@@ -10,7 +10,7 @@ import { checkedEthereumDelivery } from '../ethereum/prepared';
 import { clearEthereumSession, ethereumInventoryScope, readEthereumPending, readEthereumSubmission, runEthereumOperation } from '../ethereum/state';
 import { ethereumAddress, ethereumChainId, ethereumOperation, ethereumWalletError } from '../ethereum/wallet';
 import type { EthereumProviderListener } from '../wallet/injectedEthereumProviders';
-import type { EthereumWallet } from '../ethereum/useEthereum111k';
+import type { EthereumWallet } from '../ethereum/useEthereumWallet';
 import { encryptAddressPayload } from '../lib/solana';
 import { navigate } from '../navigation';
 import { checkoutApi, CheckoutApiError } from './api';

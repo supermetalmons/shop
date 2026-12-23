@@ -1,4 +1,5 @@
 import { type MouseEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { ethereumExplorerTransaction } from '../../shared/ethereum/network';
 import { ETHEREUM_MAX_RELICS, formatEtherAmount } from '../../shared/ethereum/protocol';
 import type { Pre111kNetwork } from '../../shared/ethereum/pre111k';
 import { MintPanelFrame, MintPanelPurchaseFooter, MintPanelTitle } from '../components/MintPanel';
@@ -102,7 +103,7 @@ function RelicReservationPage({ network }: { network: 'devnet' }) {
   const price = `${formatEtherAmount(currentPrice ?? prices[network], 18)} ETH`;
   const action = approved ? 'Reserve' : 'Reserve Relic';
   const actionLabel = `${action} · ${price}`;
-  const explorerLink = model.transactionHash && status?.config.explorerUrl ? `${status.config.explorerUrl}/tx/${model.transactionHash}` : null;
+  const explorerLink = model.transactionHash && status ? ethereumExplorerTransaction(status.config, model.transactionHash) : null;
   const hasFeedback = Boolean(model.statusQuery.isError || status && !status.config.enabled || model.error || explorerLink);
 
   useEffect(() => {

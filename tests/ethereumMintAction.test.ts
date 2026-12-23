@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { afterEach, beforeEach } from 'node:test';
 import { useState } from 'react';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
-import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
+import type { EthereumWallet } from '../src/ethereum/useEthereumWallet.ts';
 
 let { dom } = setupFrontendDom();
 const { act, cleanup, renderHook } = await import('@testing-library/react');

@@ -2,7 +2,7 @@ import { useWallet } from '@solana/wallet-adapter-react';
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { useEffect, useRef, useState } from 'react';
 import { useSolanaAuth } from '../hooks/useSolanaAuth';
-import { useMiNoteEthereumWallet } from '../hooks/useMiNoteEthereumWallet';
+import { useEthereumWallet } from '../ethereum/useEthereumWallet';
 import { useStripeCheckoutInventoryRecovery } from '../hooks/useStripeCheckoutInventoryRecovery';
 import { useStripeCheckoutRecovery } from '../hooks/useStripeCheckoutRecovery';
 import { navigate } from '../navigation';
@@ -57,7 +57,7 @@ export function useShopSession(route: ResolvedAppRoute, suspended: boolean) {
   const isNfcPage = route.kind === 'nfc';
   const commerceUiSuspended = suspended || isNfcPage;
   const statusUiSuspended = commerceUiSuspended || walletModalVisible;
-  const ethereumWallet = useMiNoteEthereumWallet((!isNfcPage || route.nfcLink?.kind === 'tarot') && !suspended);
+  const ethereumWallet = useEthereumWallet((!isNfcPage || route.nfcLink?.kind === 'tarot') && !suspended);
   const ethereumRoute = useRef(drop.normalizedCurrentPath);
   useEffect(() => {
     if (ethereumRoute.current === drop.normalizedCurrentPath) return;

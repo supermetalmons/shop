@@ -1,3 +1,5 @@
+import { normalizeEthereumAddress } from './ethereum/protocol.ts';
+
 export const MI_NOTE_2_CONTRACT_ADDRESS = '0x8ffc6bfbce284b508f0e53b8599f8f03ffeb452f';
 export const MI_NOTE_3_CONTRACT_ADDRESS = '0xc22bd85e6d6c058226f46a693f0df4054496db5b';
 export const MI_NOTE_CONTRACT_ADDRESS = '0x495f947276749ce646f68ac8c248420045cb7b5e';
@@ -23,17 +25,11 @@ export type MiNoteCardsResponse = {
   resultsByContract: Record<MiNoteContractAddress, MiNoteCardsResult>;
 };
 
-export function normalizeMiNoteAddress(value: unknown): string | null {
-  return typeof value === 'string' && value.length === 42 && /^0x[0-9a-fA-F]{40}$/.test(value)
-    ? value.toLowerCase()
-    : null;
-}
-
 export function miNoteAddressFromSearch(search: string): { present: boolean; address: string | null } {
   const addresses = new URLSearchParams(search).getAll('address');
   return {
     present: addresses.length > 0,
-    address: addresses.length === 1 ? normalizeMiNoteAddress(addresses[0]) : null,
+    address: addresses.length === 1 ? normalizeEthereumAddress(addresses[0]) : null,
   };
 }
 

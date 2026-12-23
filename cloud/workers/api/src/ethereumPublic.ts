@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ETHEREUM_API_PATHS, type EthereumPublicCollectionConfig, type EthereumPublicCollectionScope } from '../../../../shared/ethereum/api.js';
 import { isEthereumCheckoutPartnerOrigin } from '../../../../shared/ethereum/checkout.js';
+import { ethereumNetwork } from '../../../../shared/ethereum/network.js';
 import { ETHEREUM_MAX_MINT_QUANTITY, ETHEREUM_MAX_UNBOX_QUANTITY, normalizeEthereumAddress } from '../../../../shared/ethereum/protocol.js';
 import { readEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { ethereumRequestOrigin } from './ethereumAuth.js';
@@ -65,15 +66,12 @@ function collectionScope(deployment: EthereumRevealDeployment, catalogRevision: 
 async function publicConfig(context: EthereumCollectionReadContext, deployment: EthereumRevealDeployment,
   scope: EthereumPublicCollectionScope): Promise<EthereumPublicCollectionConfig> {
   const stats = await ethereumCollectionStats(context, null);
-  const local = deployment.chainId === 31337;
-  const mainnet = deployment.chainId === 1;
+  const network = ethereumNetwork(deployment.chainId);
   const enabled = deployment.provisionedAtMs !== null && deployment.state !== 'provisioning';
-  return { ...scope, chainName: local ? 'Local Ethereum' : mainnet ? 'Ethereum' : 'Sepolia',
+  return { ...scope, ...network,
     metadataBaseUri: deployment.metadataBaseUri, deploymentBlock: deployment.deploymentBlock,
-    explorerUrl: local ? '' : mainnet ? 'https://etherscan.io' : 'https://sepolia.etherscan.io',
-    walletRpcUrl: local ? localEthereumRpcUrl(context.env.ETHEREUM_111K_RPC_URL || '') :
-      mainnet ? 'https://ethereum-rpc.publicnode.com' : 'https://ethereum-sepolia-rpc.publicnode.com',
-    testnet: !mainnet, enabled, revealEnabled: enabled && deployment.state === 'active', saleActive: stats.saleActive,
+    walletRpcUrl: network.chainId === 31337 ? localEthereumRpcUrl(context.env.ETHEREUM_111K_RPC_URL || '') : network.walletRpcUrl,
+    testnet: network.chainId !== 1, enabled, revealEnabled: enabled && deployment.state === 'active', saleActive: stats.saleActive,
     cratePriceWei: stats.cratePriceWei, warehousePriceWei: stats.warehousePriceWei,
     confirmationBlocks: 3, maxMintQuantity: ETHEREUM_MAX_MINT_QUANTITY, maxUnboxQuantity: ETHEREUM_MAX_UNBOX_QUANTITY };
 }

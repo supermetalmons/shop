@@ -9,7 +9,7 @@ import v2 from '../releases/dmx-sale-mainnet-v2/deployment.json' with {type: 'js
 import { dmxSalePaths, DMX_MAINNET_COLLECTION, DMX_MAINNET_MINT_PRICE_WEI, type DmxSaleChainId, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
 import { dmxBuy, dmxControllerScope, dmxEnvelopeHash, dmxPurchaseReceipt, dmxPurchases, fetchDmxSaleConfig, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
 import { hasDmxIntent } from '../src/ethereum/dmxPurchaseJournal.ts';
-import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
+import type { EthereumWallet } from '../src/ethereum/useEthereumWallet.ts';
 import { installBrowserLocks } from './helpers/browserLocks.ts';
 import { mintAvailabilityText, setupFrontendDom } from './helpers/frontendDom.ts';
 

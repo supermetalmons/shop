@@ -1,17 +1,10 @@
-import type { Ethereum111kConfig } from '../../shared/ethereum/config';
 import type { EthereumRelicStatus } from '../../shared/ethereum/api';
-import type { EthereumWallet } from './useEthereum111k';
-import { captureEthereumWalletActionConfig, ethereumWalletActionChanged, useEthereumWalletAction } from './useEthereumWalletAction';
+import { captureEthereumWalletActionConfig, ethereumWalletActionChanged, useEthereumWalletAction, type WalletActionOptions } from './useEthereumWalletAction';
 
-type Options = {
-  wallet: EthereumWallet;
-  config?: Pick<Ethereum111kConfig, 'enabled' | 'chainId' | 'contractAddress'>;
+type Options = WalletActionOptions & {
   active: boolean;
   selectedId: number | null;
   status?: EthereumRelicStatus;
-  loadError?: string | null;
-  blocked: boolean;
-  suspended: boolean;
   onClaim: (id: number) => Promise<boolean>;
 };
 

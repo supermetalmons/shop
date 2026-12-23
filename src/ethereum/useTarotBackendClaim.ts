@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { TarotBackendClaim, TarotRequest, TarotStatus } from '../../shared/ethereum/tarot';
-import type { EthereumWallet } from './useEthereum111k';
+import type { EthereumWallet } from './useEthereumWallet';
 import { ethereumAddress } from './wallet';
 import { TarotApiError, tarotApi } from './tarotApi';
 import { getInjectedEthereumProviderAvailability, listInjectedEthereumProviders } from '../wallet/injectedEthereumProviders';

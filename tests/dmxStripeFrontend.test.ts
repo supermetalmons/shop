@@ -6,7 +6,7 @@ import { DMX_MAINNET_COLLECTION, DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '
 import { DMX_CHECKOUT_GUEST_HEADER, DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_DROP_ID, DMX_STRIPE_PRICE_CHANGED, DMX_STRIPE_QUOTE_HEADER } from '../shared/ethereum/dmxStripe.ts';
 import { STRIPE_CHECKOUT_OPERATION_HEADER } from '../shared/contracts.ts';
 import type { DeliveryOrderSummary } from '../shared/contracts.ts';
-import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
+import type { EthereumWallet } from '../src/ethereum/useEthereumWallet.ts';
 import { dmxControllerScope, saveDmxPurchase } from '../src/ethereum/dmxSale.ts';
 import { anonymousSessionTestHooks, currentAnonymousSubject, ensureAnonymousSession } from '../src/lib/anonymousSession.ts';
 import { dmxGuestSessionTestHooks, currentDmxGuestSubject, ensureDmxGuestSession } from '../src/lib/dmxGuestSession.ts';

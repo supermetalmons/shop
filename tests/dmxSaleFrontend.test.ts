@@ -6,7 +6,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { dmxSalePaths, DMX_SALE_PRICE_WEI, type DmxSaleConfig } from '../shared/ethereum/dmxSale.ts';
 import { dmxStripeNetwork } from '../shared/ethereum/dmxStripe.ts';
 import { ETHEREUM_EVENT_TOPICS, encodeAbi, encodeCall, type EthereumLog } from '../shared/ethereum/abi.ts';
-import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
+import type { EthereumWallet } from '../src/ethereum/useEthereumWallet.ts';
 import type { EthereumProviderListener } from '../src/wallet/injectedEthereumProviders.ts';
 import { dmxBuy, dmxPurchaseGas, dmxPurchaseReceipt, dmxPurchases, dmxReceiptGroups, fetchDmxInventory, persistDmxReceipt,
   readDmxOwned, reconcileDmxOwnership, saveDmxPurchase, verifyDmxPurchaseReceipt, type DmxPurchase } from '../src/ethereum/dmxSale.ts';

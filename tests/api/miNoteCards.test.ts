@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { normalizeEthereumAddress } from '../../shared/ethereum/protocol.ts';
 import {
   isCanonicalMiNoteTokenIds,
   isExactMiNoteCardsResponse,
@@ -9,7 +10,6 @@ import {
   MI_NOTE_CONTRACT_ADDRESSES,
   MI_NOTE_MODERN_CONTRACT_ADDRESSES,
   miNoteAddressFromSearch,
-  normalizeMiNoteAddress,
 } from '../../shared/miNoteCards.ts';
 
 const ADDRESS = '0x000533f50ddd7f2fc4EfD06137b0c1A12CfB7Bb9';
@@ -54,7 +54,7 @@ test('Mi Note address queries distinguish random mode from invalid owner mode', 
     null, undefined, 123, ADDRESS.slice(1), `${ADDRESS}a`, ` ${ADDRESS}`,
     `${ADDRESS}\n`, `${ADDRESS}\r`, ADDRESS.replace('0x', '0X'),
   ]) {
-    assert.equal(normalizeMiNoteAddress(address), null);
+    assert.equal(normalizeEthereumAddress(address), null);
   }
 });
 

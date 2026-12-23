@@ -1,3 +1,4 @@
+import type { EthereumNetwork } from '../../shared/ethereum/network';
 import { normalizeEthereumAddress as ethereumAddress } from '../../shared/ethereum/protocol';
 import type { EIP1193Provider, EthereumProviderListener } from '../wallet/injectedEthereumProviders';
 import { blockRouteReload } from '../lib/routeLoading';
@@ -5,7 +6,6 @@ import { blockRouteReload } from '../lib/routeLoading';
 export { ethereumAddress };
 
 export type EthereumWalletSnapshot = { address: string | null; provider: EIP1193Provider | null };
-export type EthereumNetwork = { chainId: number; chainName: string; walletRpcUrl: string; explorerUrl: string };
 export type EthereumTransaction = { to: string; data: string; value: string; chainId: number };
 
 export function ethereumChainId(value: unknown): number | null {

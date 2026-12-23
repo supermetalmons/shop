@@ -8,7 +8,7 @@ import { ETHEREUM_FUNCTIONS, ethereumAssetId } from '../shared/ethereum/protocol
 import { encodeCall } from '../shared/ethereum/abi.ts';
 import type { EthereumInventoryItem, EthereumRelicStatus, EthereumStats } from '../shared/ethereum/api.ts';
 import type { EthereumRevealedArtwork } from '../shared/ethereum/reveal.ts';
-import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
+import type { EthereumWallet } from '../src/ethereum/useEthereumWallet.ts';
 import type { HeaderWallet } from '../src/shop/account/useHeaderWallet.ts';
 import type { ShopProductInventory } from '../src/shop/ui/ShopInventorySection.tsx';
 

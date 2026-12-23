@@ -7,7 +7,7 @@ import type { ShopRevealController } from '../shop/reveal/useShopReveal';
 import type { InventoryItem } from '../types';
 import type { DmxVendingPreview } from './DmxVendingPreview';
 import type { DmxMintAction, DmxSaleIntent } from './dmxSaleIntent';
-import type { EthereumWallet } from './useEthereum111k';
+import type { EthereumWallet } from './useEthereumWallet';
 import type { DmxMintSelection } from './useDmxDiscount';
 
 export type DmxSalePageProps = {

@@ -13,7 +13,7 @@ import {
 } from './dmxSale';
 import { readBlock, validDmxNonce } from './dmxSubmissionAnchor';
 import { subscribeEthereumStorage, withDmxJournalLock, writeEthereumStorage } from './state';
-import type { EthereumWallet } from './useEthereum111k';
+import type { EthereumWallet } from './useEthereumWallet';
 import { ethereumAddress } from './wallet';
 
 type ReceiptCheck = 'recovery' | 'scheduled';

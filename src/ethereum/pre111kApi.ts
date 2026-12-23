@@ -1,8 +1,7 @@
-import { encodePre111kReservation, isPre111kPriceWei, PRE111K_API_PATHS, PRE111K_MAX_RELICS, PRE111K_TREASURY, type Pre111kAccessResponse, type Pre111kConfig, type Pre111kConfirmResponse, type Pre111kNetwork, type Pre111kPrepareResponse, type Pre111kStatus } from '../../shared/ethereum/pre111k';
+import { ethereumNetwork } from '../../shared/ethereum/network';
+import { encodePre111kReservation, isPre111kPriceWei, PRE111K_API_PATHS, PRE111K_CHAIN_IDS, PRE111K_MAX_RELICS, PRE111K_TREASURY, type Pre111kAccessResponse, type Pre111kConfig, type Pre111kConfirmResponse, type Pre111kNetwork, type Pre111kPrepareResponse, type Pre111kStatus } from '../../shared/ethereum/pre111k';
 import { ethereumAddress } from './wallet';
 import { requestEthereumApi } from './request';
-
-const CHAINS = { mainnet: 1, devnet: 11155111 };
 
 function record(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
@@ -16,12 +15,12 @@ function request(path: string, body?: unknown, signal?: AbortSignal) {
 }
 
 function config(value: unknown, network: Pre111kNetwork): Pre111kConfig {
-  if (!record(value) || value.network !== network || value.chainId !== CHAINS[network] || typeof value.chainName !== 'string' ||
+  const expected = ethereumNetwork(PRE111K_CHAIN_IDS[network]);
+  if (!record(value) || value.network !== network || value.chainId !== expected.chainId || typeof value.chainName !== 'string' ||
     typeof value.enabled !== 'boolean' || !isPre111kPriceWei(value.priceWei) || value.maxRelics !== PRE111K_MAX_RELICS || value.confirmationBlocks !== 3 ||
     !Number.isSafeInteger(value.deploymentBlock) || Number(value.deploymentBlock) < 0 ||
     ethereumAddress(value.treasury) !== PRE111K_TREASURY ||
-    typeof value.walletRpcUrl !== 'string' || typeof value.explorerUrl !== 'string' ||
-    value.explorerUrl !== (network === 'mainnet' ? 'https://etherscan.io' : 'https://sepolia.etherscan.io') ||
+    typeof value.walletRpcUrl !== 'string' || value.explorerUrl !== expected.explorerUrl ||
     value.contractAddress !== null && (!ethereumAddress(value.contractAddress) || /^0x0{40}$/i.test(String(value.contractAddress))) ||
     value.enabled && value.contractAddress === null) return invalid();
   const rpc = new URL(value.walletRpcUrl);

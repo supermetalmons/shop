@@ -3,7 +3,7 @@ import {
   MI_NOTE_AUTH_CHALLENGE_PATH, MI_NOTE_AUTH_LOGOUT_PATH, MI_NOTE_AUTH_VERIFY_PATH,
   MI_NOTE_SESSION_HEADER, type MiNoteEthereumChallenge, type MiNoteEthereumSession,
 } from '../../../../shared/miNoteAuth.js';
-import { normalizeMiNoteAddress } from '../../../../shared/miNoteCards.js';
+import { normalizeEthereumAddress } from '../../../../shared/ethereum/protocol.js';
 import { checksumEthereumAddress, personalMessageHash, recoverEthereumAddress } from '../../../../shared/ethereum/crypto.js';
 import { cleanupExpiredOpsRecords, type DueOpsExpiryTables } from './opsExpiryCleanup.js';
 import { getPreorderConfig } from '../../../../shared/preorders.js';
@@ -176,7 +176,7 @@ async function readSession(request: Request, db: D1Database | undefined, nowMs: 
     row = await db.prepare('SELECT * FROM mi_note_auth_sessions WHERE session_id = ?').bind(match[1]).first<SessionRow>();
   } catch { throw unavailable(); }
   if (!row || row.origin !== origin || !Number.isSafeInteger(row.expires_at_ms) || row.expires_at_ms <= nowMs ||
-    row.expires_at_ms !== row.created_at_ms + SESSION_TTL_MS || !normalizeMiNoteAddress(row.address) ||
+    row.expires_at_ms !== row.created_at_ms + SESSION_TTL_MS || !normalizeEthereumAddress(row.address) ||
     !getPreorderConfig(row.preorder_id) || !await matchesSha256Hex(match[2], row.secret_hash)) throw invalidSession();
   return {
     sessionId: row.session_id, address: row.address, preorderId: row.preorder_id, origin: row.origin,

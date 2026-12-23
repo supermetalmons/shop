@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import test, { after, afterEach, beforeEach, mock } from 'node:test';
 import { resolveTarotConfig, tarotReceiptTokenId, type TarotBackendClaim, type TarotClaimRequest,
   type TarotRequest, type TarotStatus, type TarotStatusRequest } from '../shared/ethereum/tarot.ts';
-import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
+import type { EthereumWallet } from '../src/ethereum/useEthereumWallet.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 
 let { dom } = setupFrontendDom();

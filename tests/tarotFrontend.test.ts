@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import test, { after, afterEach, beforeEach, mock, type TestContext } from 'node:test';
 import { createElement } from 'react';
 import { encodeTarotClaim, resolveTarotConfig, tarotReceiptTokenId, type TarotBackendClaim, type TarotClaimRequest, type TarotConfirmRequest, type TarotConfirmResponse, type TarotPrepareResponse, type TarotRequest, type TarotStatus, type TarotStatusRequest } from '../shared/ethereum/tarot.ts';
-import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
+import type { EthereumWallet } from '../src/ethereum/useEthereumWallet.ts';
 import type { EthereumProviderListener } from '../src/wallet/injectedEthereumProviders.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 
@@ -16,7 +16,7 @@ const { passkeyApi: walletApi } = await import('../src/passkeys/client.ts');
 const { tarotApi, TarotApiError } = await import('../src/ethereum/tarotApi.ts');
 const { useAppRoute } = await import('../src/hooks/useAppRoute.ts');
 const { useTarotClaim } = await import('../src/ethereum/useTarotClaim.ts');
-const { useMiNoteEthereumWallet } = await import('../src/hooks/useMiNoteEthereumWallet.ts');
+const { useEthereumWallet } = await import('../src/ethereum/useEthereumWallet.ts');
 const { renderHook } = await import('@testing-library/react');
 const code = '00000000-0000-4000-8000-000000000001';
 const owner = '0x1111111111111111111111111111111111111111';
@@ -2279,7 +2279,7 @@ test('late legacy initialization closes the recipient form without connecting', 
   mockService();
   const claim = mock.method(tarotApi, 'claim', async () => { throw new Error('Must not sponsor'); });
   const provider = { request: mock.fn(async () => []) };
-  function WalletPage() { return page(search(), useMiNoteEthereumWallet(true)); }
+  function WalletPage() { return page(search(), useEthereumWallet(true)); }
   const view = render(createElement(WalletPage));
   fireEvent.click(await view.findByRole('button', { name: 'Claim' }));
   await view.findByRole('textbox');

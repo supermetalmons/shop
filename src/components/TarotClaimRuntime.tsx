@@ -1,6 +1,6 @@
 import { lazy, Suspense, useLayoutEffect, useState } from 'react';
 import type { TarotRequest } from '../../shared/ethereum/tarot';
-import type { EthereumWallet } from '../ethereum/useEthereum111k';
+import type { EthereumWallet } from '../ethereum/useEthereumWallet';
 import { useTarotClaim } from '../ethereum/useTarotClaim';
 import { EthereumWalletPicker } from '../ethereum/EthereumWalletPicker';
 import { supportsPasskeys } from '../passkeys/support';

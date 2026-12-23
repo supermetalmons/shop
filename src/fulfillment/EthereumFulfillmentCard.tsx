@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { EthereumItemKind } from '../../shared/ethereum/protocol';
 import { isEthereumMetadataImage } from '../../shared/ethereum/metadataImage';
-import { ethereumExplorerTransaction, resolveEthereum111kConfig } from '../../shared/ethereum/config';
+import { ethereumExplorerTransaction } from '../../shared/ethereum/network';
 import type { FulfillmentOrder } from '../types';
 import { monsApiOrigin } from '../lib/monsApiOrigin';
 import { fulfillmentOrderKey } from './orders';
@@ -64,7 +64,7 @@ export function EthereumFulfillmentCard({ order, showContactInfo, showFullAddres
   const transaction = order.ethereumTransaction;
   const previewScope = transaction ? `${transaction.chainId}:${transaction.hash}` : fulfillmentOrderKey(order);
   const transactionLink = transaction?.chainId === 11155111
-    ? ethereumExplorerTransaction(resolveEthereum111kConfig({ chainId: transaction.chainId }), transaction.hash)
+    ? ethereumExplorerTransaction(transaction.chainId, transaction.hash)
     : null;
   return <div className="fulfillment-order-section">
     <div className="card__head">

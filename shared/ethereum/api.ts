@@ -1,6 +1,7 @@
 import type { ProfileAddress, SaveProfileAddressRequest } from '../contracts.ts';
 import type { ShipmentHistoryPage } from '../shipmentHistory.ts';
 import type { Ethereum111kConfig } from './config.ts';
+import type { EthereumNetwork } from './network.ts';
 import type { EthereumDeliveryQuote, EthereumInventoryItem } from './protocol.ts';
 
 export const ETHEREUM_SESSION_HEADER = 'X-Mons-Ethereum-Session';
@@ -35,8 +36,8 @@ export type EthereumStats = {
 export type EthereumPublicCollectionScope = {
   deploymentId: string; dropId: string; chainId: number; contractAddress: string; catalogRevision: number;
 };
-export type EthereumPublicCollectionConfig = EthereumPublicCollectionScope & {
-  chainName: string; metadataBaseUri: string; deploymentBlock: number; explorerUrl: string; walletRpcUrl: string;
+export type EthereumPublicCollectionConfig = EthereumPublicCollectionScope & EthereumNetwork & {
+  metadataBaseUri: string; deploymentBlock: number;
   testnet: boolean; enabled: boolean; revealEnabled: boolean; saleActive: boolean;
   cratePriceWei: string; warehousePriceWei: string; confirmationBlocks: number;
   maxMintQuantity: number; maxUnboxQuantity: number;

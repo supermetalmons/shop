@@ -8,7 +8,7 @@ import { checkoutReturnUrl, type EthereumCheckoutStatusResponse, type EthereumCh
 import { encodeCall } from '../shared/ethereum/abi.ts';
 import { ethereumReceiptIdsHash } from '../shared/ethereum/crypto.ts';
 import { ETHEREUM_FUNCTIONS, ethereumAssetId } from '../shared/ethereum/protocol.ts';
-import type { EthereumWallet } from '../src/ethereum/useEthereum111k.ts';
+import type { EthereumWallet } from '../src/ethereum/useEthereumWallet.ts';
 
 let { dom } = setupFrontendDom();
 const { act, cleanup, fireEvent, render, renderHook, waitFor } = await import('@testing-library/react');

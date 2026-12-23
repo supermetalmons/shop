@@ -1,20 +1,13 @@
-import type { Ethereum111kConfig } from '../../shared/ethereum/config';
 import type { EthereumMintKind } from '../../shared/ethereum/protocol';
 import { ETHEREUM_CONTAINER_MEDIA } from './containerMedia';
-import type { EthereumWallet } from './useEthereum111k';
 import type { EthereumMintQuote } from './discounts';
-import { captureEthereumWalletActionConfig, ethereumWalletActionChanged, useEthereumWalletAction } from './useEthereumWalletAction';
+import { captureEthereumWalletActionConfig, ethereumWalletActionChanged, useEthereumWalletAction, type WalletActionOptions } from './useEthereumWalletAction';
 
-type EthereumMintActionOptions = {
-  wallet: EthereumWallet;
-  config?: Pick<Ethereum111kConfig, 'enabled' | 'chainId' | 'contractAddress'>;
+type EthereumMintActionOptions = WalletActionOptions & {
   kind: EthereumMintKind;
   quantity: number;
   remaining: number | undefined;
   saleActive: boolean | undefined;
-  loadError?: string | null;
-  blocked: boolean;
-  suspended: boolean;
   priceKey?: string;
   mintQuote?: (kind: EthereumMintKind, quantity: number) => EthereumMintQuote | null;
   onMint: (kind: EthereumMintKind, quantity: number, quote?: EthereumMintQuote) => Promise<boolean>;

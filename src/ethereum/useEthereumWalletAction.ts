@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Ethereum111kConfig } from '../../shared/ethereum/config';
-import type { EthereumWallet } from './useEthereum111k';
+import type { EthereumWallet } from './useEthereumWallet';
 
-type WalletActionOptions = {
+export type WalletActionOptions = {
   wallet: EthereumWallet;
-  config?: Pick<Ethereum111kConfig, 'enabled' | 'chainId' | 'contractAddress'>;
+  config?: { enabled: boolean; chainId: number; contractAddress: string | null };
   loadError?: string | null;
   blocked: boolean;
   suspended: boolean;

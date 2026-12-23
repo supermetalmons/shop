@@ -201,11 +201,14 @@ test('a transfer requiring sponsor intervention remains trackable', async t => {
   t.mock.method(passkeyApi, 'session', async () => session);
   t.mock.method(passkeyApi, 'inventory', async () => ({ collection, assets: [card] }));
   const error = 'The sponsor transaction needs attention.';
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ operationId: challengeId, state: 'recovery-required', error, transactionHash: hash }));
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    operationId: challengeId, state: 'recovery-required', error, transactionHash: hash.replace('0x', '0X'),
+  }));
   const view = render(createElement(WalletPage));
   await view.findByText(error);
   assert.ok(window.localStorage.getItem(key));
-  assert.ok(view.getByRole('link', { name: 'View transaction' }));
+  const link = view.getByRole('link', { name: 'View transaction' });
+  assert.equal(link.getAttribute('href'), 'https://sepolia.etherscan.io/tx/' + hash);
   assert.ok(!view.queryByRole('button', { name: 'Retry submission' }));
 });
 
