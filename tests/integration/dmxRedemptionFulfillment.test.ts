@@ -69,7 +69,7 @@ for (const chainId of [1, 11155111] as const) {
       deliveryDocId: 42, dropId, createJobId: () => JOB });
     assert.equal(decision.kind, 'send');
     if (decision.kind !== 'send') return;
-    const job = await createBuyerOrderShippedNotificationJob({ ...decision, dropId, order: shipped });
+    const { payload: job } = await createBuyerOrderShippedNotificationJob({ ...decision, dropId, order: shipped });
     assert.equal(job.subject, 'Order shipped - Divination Machina X');
     assert.ok(job.html.includes('https://cdn.lil.org/nft/dmx/cards/777.webp'));
   });

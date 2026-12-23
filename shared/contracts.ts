@@ -1,3 +1,8 @@
+import type {
+  FulfillmentManualReviewCheckout,
+  FulfillmentShipStationLabel,
+  ShipStationMoney,
+} from './fulfillmentOrders.ts';
 import type { FulfillmentStatus } from './fulfillmentStatus.ts';
 import type { ShipStationPackageInput } from './shipstationPackage.ts';
 import type { ShipmentHistoryCursor, ShipmentPageRequest } from './shipmentHistory.ts';
@@ -214,37 +219,17 @@ export type RecoverDeliveryOrdersResult = {
   nextCursor?: string | null;
 };
 
-export type FulfillmentOrderAddress = {
-  label?: string;
-  email?: string;
-  phone?: string;
-  country?: string;
-  countryCode?: string;
-  hint?: string;
-  encrypted?: string;
-  full?: string | null;
-};
-
-export type FulfillmentOrderBox = {
-  boxId: number;
-  assetId?: string;
-  claimCode?: string;
-  receiptClaimCode?: string;
-  receiptClaimStatus?: string;
-  dudeIds: number[];
-};
-
-export type FulfillmentOrderCardClaim = {
-  figureId: number;
-  assetId?: string;
-  receiptClaimCode?: string;
-  receiptClaimStatus?: string;
-};
-
-export type ShipStationMoney = {
-  currency: string;
-  amount: number;
-};
+export type {
+  FulfillmentManualReviewCheckout,
+  FulfillmentManualReviewPage,
+  FulfillmentOrder,
+  FulfillmentOrderAddress,
+  FulfillmentOrderBox,
+  FulfillmentOrderCardClaim,
+  FulfillmentShipStationLabel,
+  ShipStationMoney,
+  UpdateFulfillmentAddressResponse,
+} from './fulfillmentOrders.ts';
 
 export type FulfillmentShipStationRate = {
   rateId: string;
@@ -284,58 +269,6 @@ export type FulfillmentShipStationInvalidRate = {
   responseIssue?: true;
 };
 
-export type FulfillmentShipStationLabel = {
-  labelId: string;
-  shipmentId: string;
-  status: 'processing' | 'completed' | 'error' | 'voided';
-  rateId?: string;
-  trackingNumber?: string;
-  trackable?: boolean;
-  carrierId?: string;
-  carrierCode?: string;
-  carrierName?: string;
-  serviceCode?: string;
-  serviceName?: string;
-  shipmentCost?: ShipStationMoney;
-  insuranceCost?: ShipStationMoney;
-  totalCost?: ShipStationMoney;
-  purchasedAt?: number;
-  purchasedBy?: string;
-};
-
-export type FulfillmentOrder = {
-  dmx?: import('./ethereum/dmxStripe.ts').DmxStripeAllocation;
-  dmxRedemption?: import('./ethereum/dmxRedemption.ts').DmxRedemptionProof;
-  fulfillmentMode?: string;
-  dropId: string;
-  deliveryId: number;
-  owner: string;
-  source?: string;
-  ethereumTransaction?: { chainId: 1 | 11155111 | 31337; hash: string };
-  stripeChargeback?: boolean;
-  status: string;
-  createdAt?: number;
-  processedAt?: number;
-  fulfillmentStatus?: FulfillmentStatus;
-  fulfillmentTrackingCode?: string;
-  fulfillmentTrackingVersion?: number;
-  fulfillmentUpdatedAt?: number;
-  buyerOrderShippedEmailState?: 'pending' | 'queued';
-  fulfillmentInternalStatus?: string;
-  shipstationShipmentId?: string;
-  shipstationAddedAt?: number;
-  shipstationPackage?: ShipStationPackageInput;
-  shipstationPackageCount?: number;
-  shipstationLabel?: FulfillmentShipStationLabel;
-  shipstationUnlinkedLabelError?: true;
-  shipstationPurchaseUnknown?: boolean;
-  address: FulfillmentOrderAddress;
-  boxes: FulfillmentOrderBox[];
-  looseDudes: number[];
-  relics: number[];
-  cardClaims: FulfillmentOrderCardClaim[];
-};
-
 export type StripeCheckoutManualReviewAddress = {
   email?: string;
   country?: string;
@@ -343,23 +276,8 @@ export type StripeCheckoutManualReviewAddress = {
   full?: string | null;
 };
 
-export type StripeCheckoutManualReviewSummary = {
-  dropId: string;
-  sessionId: string;
-  owner: string;
-  authSubject?: string;
-  quantity?: number;
-  amountTotal?: number;
-  currency?: string;
-  createdAt?: number;
-  failedAt?: number;
-  manualRefundReviewReason?: string;
-  errorMessage?: string;
+export type StripeCheckoutManualReviewSummary = Omit<FulfillmentManualReviewCheckout, 'address'> & {
   address: StripeCheckoutManualReviewAddress;
-};
-
-export type FulfillmentManualReviewCheckout = Omit<StripeCheckoutManualReviewSummary, 'address'> & {
-  address: FulfillmentOrderAddress;
 };
 
 export type FulfillmentManualReviewCursor = {
@@ -370,20 +288,10 @@ export type FulfillmentManualReviewCursor = {
   documentPath: string;
 };
 
-export type FulfillmentManualReviewPage = {
-  checkouts: FulfillmentManualReviewCheckout[];
-  nextCursor: FulfillmentManualReviewCursor | null;
-};
-
 export type UpdateFulfillmentAddressRequest = {
   dropId: string;
   deliveryId: number;
   full: string;
-};
-
-export type UpdateFulfillmentAddressResponse = {
-  deliveryId: number;
-  address: FulfillmentOrderAddress;
 };
 
 export const SHIPSTATION_EDITABLE_ADDRESS_FIELDS = [

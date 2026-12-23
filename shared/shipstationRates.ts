@@ -3,7 +3,8 @@ import type { ShipStationAddress } from './shipstationAddress.ts';
 import { shipStationRateCarrier } from './shipstationCarriers.ts';
 import { createShipStationTransport, type ShipStationClientOptions, type ShipStationProviderErrorCode } from './shipstationTransport.ts';
 
-import { countryRequiresPostalCode, normalizeCountryCode } from './countryNormalization.ts';
+import { countryRequiresPostalCode } from './addressRequirements.ts';
+import { normalizeCountryCode } from './countryNormalization.ts';
 import { SHIPSTATION_EDITABLE_ADDRESS_FIELDS } from './contracts.ts';
 import type {
   FulfillmentShipStationInvalidRate,

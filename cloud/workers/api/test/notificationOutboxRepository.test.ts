@@ -87,6 +87,51 @@ test('outbox creation commits with its parent and preserves raw parent reads', a
   assert.equal(harness.database.prepare('SELECT COUNT(*) AS count FROM commerce_notification_outbox').get()?.count, 1);
 });
 
+test('only pending shipment payloads can carry a frozen HTTPS tracking URL', async (context) => {
+  const { repository } = fixture(context);
+  const original = await repository.run(100, (unit) => unit.enqueueNotificationOutbox(input()));
+  const entry = original.entries[0];
+  const trackingUrl = 'https://carrier.example/track/1';
+  const payload = createNotificationEmailJobV1({
+    jobId: entry.jobId, kind: entry.kind, idempotencyKey: entry.idempotencyKey,
+    recipients: ['buyer@example.com'], subject: 'Shipped', text: 'On the way', html: '<p>On the way</p>',
+    context: { dropId: original.dropId, deliveryId: 1 },
+  });
+  const snapshot = { ...entry, payload, trackingUrl };
+  for (const invalid of [null, 42, '', 'http://carrier.example/track/1', 'https://', ' ' + trackingUrl]) {
+    assert.throws(() => parseNotificationOutboxRecord({ ...original, entries: [{ ...snapshot, trackingUrl: invalid }] }));
+  }
+  assert.throws(() => parseNotificationOutboxRecord({ ...original, entries: [{ ...entry, trackingUrl }] }));
+  const kind = 'buyer_order_received';
+  assert.throws(() => parseNotificationOutboxRecord({
+    ...original, family: 'ready', entries: [{ ...snapshot, kind, payload: { ...payload, kind } }],
+  }));
+  const saved = await repository.notificationOutbox.compareAndSet({
+    expected: original, changes: { entries: [snapshot] }, nowMs: 200,
+  });
+  assert.ok(saved);
+  for (const replacement of [undefined, 'https://carrier.example/track/2']) {
+    await assert.rejects(repository.notificationOutbox.compareAndSet({
+      expected: saved, changes: { entries: [{ ...snapshot, trackingUrl: replacement }] }, nowMs: 300,
+    }), /tracking is immutable/);
+    const edited = structuredClone(saved);
+    edited.entries[0].trackingUrl = replacement;
+    await assert.rejects(repository.notificationOutbox.compareAndSet({
+      expected: edited, changes: {}, nowMs: 300,
+    }), /tracking is immutable/);
+    assert.deepEqual(await repository.notificationOutbox.get(key.path, 'shipped'), saved);
+  }
+  const cancelled = await repository.run(400, unit => unit.cancelNotificationOutbox(key.path, 'shipped'));
+  assert.ok(cancelled);
+  assert.deepEqual(cancelled.entries, [entry]);
+  await assert.rejects(repository.notificationOutbox.compareAndSet({
+    expected: cancelled, nowMs: 500, changes: {
+      state: 'pending', nextAttemptAtMs: 500, entries: [{ ...snapshot, trackingUrl: 'https://carrier.example/track/2' }],
+    },
+  }), /cancelled shipment requires a new generation/);
+  assert.deepEqual(await repository.notificationOutbox.get(key.path, 'shipped'), cancelled);
+});
+
 test('outbox conflict rolls back the complete business transaction', async (context) => {
   const { repository } = fixture(context);
   const original = await repository.run(100, (unit) => unit.enqueueNotificationOutbox(input()));
@@ -124,7 +169,7 @@ test('two competing claims have one winner without revising parent or maintenanc
 });
 
 test('replacement and cancellation invalidate old publishers and keep a tombstone', async (context) => {
-  const { repository } = fixture(context);
+  const { harness, repository } = fixture(context);
   const original = await repository.run(100, (unit) => unit.enqueueNotificationOutbox(input()));
   const replaced = await repository.run(200, (unit) => unit.replaceNotificationOutbox(input()));
   assert.equal(replaced.revision, 2);
@@ -132,8 +177,15 @@ test('replacement and cancellation invalidate old publishers and keep a tombston
   const cancelled = await repository.run(300, (unit) => unit.cancelNotificationOutbox(key.path, 'shipped'));
   assert.equal(cancelled?.state, 'cancelled');
   assert.equal(shippedNotificationState(cancelled), undefined);
+  assert.throws(() => harness.database.prepare(`UPDATE commerce_notification_outbox
+    SET state = 'pending', next_attempt_at_ms = 400, revision = revision + 1
+    WHERE parent_path = ? AND family = 'shipped'`).run(key.path), /cancelled shipment requires a new generation/);
   assert.equal((await repository.run(400, (unit) => unit.enqueueNotificationOutbox(input()))).state, 'cancelled');
   assert.deepEqual(await repository.notificationOutbox.queryDue({ dueAtMs: 10_000, limit: 10 }), []);
+  const fresh = input();
+  const replacement = await repository.run(500, unit => unit.replaceNotificationOutbox(fresh));
+  assert.equal(replacement.state, 'pending');
+  assert.equal(replacement.generation, fresh.generation);
 });
 
 test('saved publication snapshots cannot change while terminal transitions can remove payloads', async (context) => {
@@ -149,6 +201,11 @@ test('saved publication snapshots cannot change while terminal transitions can r
     expected: original, nowMs: 200, changes: { entries: [{ ...entry, payload }] },
   });
   assert.ok(persisted);
+  const edited = structuredClone(persisted);
+  edited.entries[0].trackingUrl = 'https://carrier.example/track/1';
+  await assert.rejects(repository.notificationOutbox.compareAndSet({
+    expected: edited, changes: {}, nowMs: 300,
+  }), /tracking is immutable/);
   await assert.rejects(repository.notificationOutbox.compareAndSet({
     expected: persisted, nowMs: 300, changes: { entries: [{ ...entry, payload: { ...payload, text: 'Changed' } }] },
   }), /immutable/);

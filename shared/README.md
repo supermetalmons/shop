@@ -34,6 +34,15 @@ original request so it can check identities and cursors. A decoder can throw
 or return `null` with a caller-supplied error message. Keep workflow retries
 and HTTP status transitions in the feature client.
 
+When both the Worker and client validate the same response, use
+[`validatedRoute`](api/validatedRoute.ts) and bind its `decode` method with
+[`endpoint`](../src/api/endpoint.ts). The decoder defines the
+request and response types for the route. The [fulfillment decoders](fulfillmentOrders.ts)
+check each order, its nested items and the page cursor. The Worker and
+client reject the entire page if any item fails validation. Older order
+responses may omit `nextCursor` and `relics`. Missing relics default to an
+empty list.
+
 Exercise new endpoints with a local Worker response in
 [`tests/integration/`](../tests/integration/). Both release checks run these
 tests. The preorder availability, preparation and submission routes remain
@@ -195,6 +204,11 @@ Only a manual transition to Shipped can authorize mail. The publisher
 checks committed tracking and the order version before handing the job
 to the queue. A provider lookup in progress cannot prevent a new email
 from being queued before its result is recorded.
+
+The shipped outbox entry freezes `trackingUrl` alongside the rendered
+payload. Retries use the original URL even after a staff edit. Only older
+payloads without that field require the original `Tracking:` line. The URL
+stays out of the queue's log context and is removed with the saved payload.
 
 The final decision uses the verified shipment state. Only a linked,
 active replacement with the same usable carrier URL can authorize an

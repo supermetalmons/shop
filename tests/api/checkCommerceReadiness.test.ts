@@ -177,7 +177,7 @@ test('readiness rejects migration ledger drift and altered schema before reading
   const { database, query, queries } = fixture(t);
   const migration = readCommerceMigrations().at(-1)!;
   database.prepare('DELETE FROM d1_migrations WHERE name=?').run(migration.name);
-  await assert.rejects(checkCommerceReadiness(query), /schema .* invalid|strict table inventory is invalid/);
+  await assert.rejects(checkCommerceReadiness(query), /schema .* invalid|(?:strict table|trigger) inventory is invalid/);
   database.prepare('INSERT INTO d1_migrations(name) VALUES (?)').run(migration.name);
   database.exec('DROP INDEX commerce_notification_outbox_family_due');
   await assert.rejects(checkCommerceReadiness(query), /schema .* invalid/);

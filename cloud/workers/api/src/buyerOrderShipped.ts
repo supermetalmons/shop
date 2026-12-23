@@ -1,6 +1,7 @@
 import { parseDeliveryOrderNotificationView, type DeliveryOrderNotificationView } from './deliveryOrderNotificationView.js';
 import { parseFulfillmentTrackingOwnership } from './deliveryOrderReadModel.js';
 import type { NotificationOutboxEntry } from '../../../../shared/notificationOutbox.js';
+import { resolveFulfillmentTrackingHref } from '../../../../shared/trackingLinks.js';
 import { isRecord } from './dataAccess.js';
 import { isBuyerTrackingEligible } from './shipstation/tracking.js';
 import { buildBuyerOrderShippedEmailContent } from './notificationEmails.js';
@@ -49,10 +50,14 @@ function shippedWithTracking(order: DeliveryOrderNotificationView): boolean {
   return !isIgnoredSource(order) && order.shippedWithTracking;
 }
 
-type ShipmentEmail = Pick<NotificationOutboxEntry, 'jobId' | 'payload'>;
+type ShipmentEmail = Pick<NotificationOutboxEntry, 'jobId' | 'payload' | 'trackingUrl'>;
+
+function legacyShipmentEmailUrl(payload: NotificationEmailJobV1) {
+  return resolveFulfillmentTrackingHref(/^Tracking: (.+)$/m.exec(payload.text)?.[1]);
+}
 
 export function shipmentEmailUrl(order: DeliveryOrder, entry?: ShipmentEmail) {
-  if (entry?.payload) return /^Tracking: (.+)$/m.exec(entry.payload.text)?.[1];
+  if (entry?.payload) return entry.trackingUrl ?? legacyShipmentEmailUrl(entry.payload);
   const url = parseDeliveryOrderNotificationView(order).trackingUrl;
   return url && isBuyerTrackingEligible(order, url) ? url : undefined;
 }
@@ -132,7 +137,7 @@ export async function createBuyerOrderShippedNotificationJob(args: {
   idempotencyKey: string;
   jobId: string;
   order: DeliveryOrder;
-}): Promise<NotificationEmailJobV1> {
+}): Promise<{ payload: NotificationEmailJobV1; trackingUrl: string }> {
   const order = parseDeliveryOrderNotificationView(args.order);
   const trackingUrl = shipmentEmailUrl(args.order);
   if (!trackingUrl) throw new Error('Buyer order shipped notification requires a valid tracking URL');
@@ -150,7 +155,7 @@ export async function createBuyerOrderShippedNotificationJob(args: {
     trackingUrl,
   };
   const email = buildBuyerOrderShippedEmailContent(message);
-  return createNotificationEmailJobV1({
+  const payload = createNotificationEmailJobV1({
     jobId: args.jobId,
     kind: 'buyer_order_shipped',
     idempotencyKey: message.idempotencyKey,
@@ -160,4 +165,5 @@ export async function createBuyerOrderShippedNotificationJob(args: {
     html: email.html,
     context: { dropId: args.dropId, deliveryId: args.deliveryId },
   });
+  return { payload, trackingUrl };
 }

@@ -408,6 +408,8 @@ test('commerce repository reads and transaction guards run through the real D1 r
       '0054_commerce_document_partial_indexes.sql',
       '0055_inventory_sampling.sql',
       '0056_ethereum_checkout_expiry_and_claims.sql',
+      '0057_shipped_notification_tracking.sql',
+      '0058_shipped_notification_cancellation.sql',
     ]);
     assert.deepEqual(
       await env.COMMERCE_DB.prepare(`SELECT authority_state, revision, documents_revision, paused_at_ms
@@ -1346,7 +1348,8 @@ test('commerce repository reads and transaction guards run through the real D1 r
       outcome: null, state: 'pending', revision: 1, attemptCount: 0, nextAttemptAtMs: 0,
       claimId: null, claimExpiresAtMs: null, retryUntilMs: 100, createdAtMs: 0, updatedAtMs: 0,
       lastErrorCode: null, entries: [{ kind: shippedPayload.kind, jobId: shippedPayload.jobId,
-        idempotencyKey: shippedPayload.idempotencyKey, state: 'pending', payload: shippedPayload }],
+        idempotencyKey: shippedPayload.idempotencyKey, state: 'pending', payload: shippedPayload,
+        trackingUrl: 'https://carrier.example/track/1' }],
     }).run();
     observedPreparedSql.length = 0;
     assert.deepEqual(await observedRepository.notificationOutbox.queryDue({ family: 'shipped', dueAtMs: 0, limit: 8 }),
@@ -1359,7 +1362,24 @@ test('commerce repository reads and transaction guards run through the real D1 r
     const shippedDuePlanDetails = shippedDuePlan.results.map((row) => row.detail).join('\n');
     assert.match(shippedDuePlanDetails, /SEARCH outbox USING (?:COVERING )?INDEX commerce_notification_outbox_family_due/);
     assert.doesNotMatch(shippedDuePlanDetails, /SCAN .*outbox|USE TEMP B-TREE/i);
-    assert.deepEqual((await repository.notificationOutbox.get(deliveryKey.path, 'shipped'))?.entries[0].payload, shippedPayload);
+    const shipped = await repository.notificationOutbox.get(deliveryKey.path, 'shipped');
+    assert.ok(shipped);
+    assert.deepEqual(shipped.entries[0].payload, shippedPayload);
+    const edited = structuredClone(shipped);
+    edited.entries[0].trackingUrl = 'https://carrier.example/track/2';
+    await assert.rejects(repository.notificationOutbox.compareAndSet({
+      expected: edited, changes: {}, nowMs: 1,
+    }), /tracking is immutable/);
+    await assert.rejects(notificationOutboxWriteStatement(env.COMMERCE_DB, {
+      ...edited, revision: shipped.revision + 1,
+    }).run(), /tracking is immutable/);
+    assert.deepEqual(await repository.notificationOutbox.get(deliveryKey.path, 'shipped'), shipped);
+    const cancelledShipment = await repository.run(2, unit => unit.cancelNotificationOutbox(deliveryKey.path, 'shipped'));
+    assert.equal(cancelledShipment?.state, 'cancelled');
+    await assert.rejects(notificationOutboxWriteStatement(env.COMMERCE_DB, {
+      ...edited, revision: cancelledShipment.revision + 1, updatedAtMs: 3,
+    }).run(), /cancelled shipment requires a new generation/);
+    assert.deepEqual(await repository.notificationOutbox.get(deliveryKey.path, 'shipped'), cancelledShipment);
     assert.deepEqual((await observedRepository.queryDueStripeTerminalNotifications(0, 20)).candidates.map((record) => record.key.path), [suspendedKey.path]);
     await repository.run(Date.now(), (unit) => unit.update(suspendedKey, { manualRefundReviewRequired: false }));
     assert.deepEqual(await observedRepository.queryDueStripeTerminalNotifications(0, 20), { candidates: [], hasMore: false });

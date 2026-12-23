@@ -1,4 +1,5 @@
-import { countryRequiresPostalCode, countryRequiresState, countryUsesPostalCode, normalizeCountryCode } from './countryNormalization.ts';
+import { countryRequiresPostalCode, countryRequiresState, countryUsesPostalCode } from './addressRequirements.ts';
+import { normalizeCountryCode } from './countryNormalization.ts';
 import { SHIPSTATION_EDITABLE_ADDRESS_FIELDS, type ShipStationEditableAddressField } from './contracts.ts';
 
 export type ShipStationAddress = {

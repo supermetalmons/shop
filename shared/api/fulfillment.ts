@@ -2,7 +2,6 @@ import type {
   AddFulfillmentOrderToShipStationRequest,
   AddFulfillmentOrderToShipStationResponse,
   FulfillmentManualReviewCursor,
-  FulfillmentManualReviewPage,
   FulfillmentOrder,
   FulfillmentOrdersCursor,
   FulfillmentTrackingResponse,
@@ -17,13 +16,14 @@ import type {
   VoidFulfillmentShipStationLabelRequest,
   VoidFulfillmentShipStationLabelResponse,
 } from '../contracts.ts';
+import { parseFulfillmentManualReviewResponse, parseFulfillmentOrdersResponse } from '../fulfillmentOrders.ts';
 import type { FulfillmentStatus } from '../fulfillmentStatus.ts';
 import { route } from './route.ts';
+import { validatedRoute } from './validatedRoute.ts';
 
 type PageRequest<Cursor> = { dropId: string; limit?: number; cursor?: Cursor | null };
 export type FulfillmentOrdersRequest = PageRequest<FulfillmentOrdersCursor>;
 export type FulfillmentManualReviewRequest = PageRequest<FulfillmentManualReviewCursor>;
-type FulfillmentOrdersResponse = { orders: FulfillmentOrder[]; nextCursor?: FulfillmentOrdersCursor | null };
 
 type UpdateFulfillmentStatusRequest = {
   deliveryId: number;
@@ -39,8 +39,8 @@ export type DeliveryOrderFulfillmentResponse = FulfillmentTrackingResponse & {
 };
 
 export const fulfillmentRoutes = {
-  orders: route<FulfillmentOrdersRequest, FulfillmentOrdersResponse>()('/fulfillment/orders'),
-  manualReview: route<FulfillmentManualReviewRequest, FulfillmentManualReviewPage>()('/fulfillment/manual-review-checkouts'),
+  orders: validatedRoute('/fulfillment/orders', parseFulfillmentOrdersResponse),
+  manualReview: validatedRoute('/fulfillment/manual-review-checkouts', parseFulfillmentManualReviewResponse),
   orderStatus: route<UpdateFulfillmentStatusRequest, DeliveryOrderFulfillmentResponse>()('/fulfillment/order-status'),
   orderAddress: route<UpdateFulfillmentAddressRequest, UpdateFulfillmentAddressResponse>()('/fulfillment/order-address'),
   shipment: route<AddFulfillmentOrderToShipStationRequest, AddFulfillmentOrderToShipStationResponse>()(

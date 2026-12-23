@@ -5,6 +5,7 @@ import {
   type NotificationEmailJobV1,
   type NotificationEmailKind,
 } from './notificationEmailJob.ts';
+import { resolveFulfillmentTrackingHref } from './trackingLinks.ts';
 
 export type NotificationOutboxFamily = 'ready' | 'stripe_terminal' | 'shipped';
 export type NotificationOutboxState = 'pending' | 'queued' | 'failed' | 'cancelled';
@@ -14,6 +15,7 @@ export type NotificationOutboxEntry = {
   idempotencyKey: string;
   state: 'pending' | 'queued' | 'failed';
   payload?: NotificationEmailJobV1;
+  trackingUrl?: string;
   queuedAtMs?: number;
   errorCode?: string;
 };
@@ -55,6 +57,10 @@ const nullableTime = (value: unknown): value is number | null => value === null 
 const errorCode = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 256;
 
+export function withoutNotificationPayload({ payload: _payload, trackingUrl: _trackingUrl, ...entry }: NotificationOutboxEntry) {
+  return entry;
+}
+
 export function notificationOutboxState(entries: readonly NotificationOutboxEntry[]): Exclude<NotificationOutboxState, 'cancelled'> {
   if (entries.some((entry) => entry.state === 'pending')) return 'pending';
   return entries.some((entry) => entry.state === 'failed') ? 'failed' : 'queued';
@@ -89,11 +95,13 @@ export function parseNotificationOutboxRecord(value: unknown): NotificationOutbo
   const seen = new Set<string>();
   for (const entry of value.entries) {
     if (!record(entry) || !allowed.includes(String(entry.kind)) || seen.has(String(entry.kind)) ||
-      !Object.keys(entry).every((key) => ['kind', 'jobId', 'idempotencyKey', 'state', 'payload', 'queuedAtMs', 'errorCode'].includes(key)) ||
+      !Object.keys(entry).every((key) => ['kind', 'jobId', 'idempotencyKey', 'state', 'payload', 'trackingUrl', 'queuedAtMs', 'errorCode'].includes(key)) ||
       !isNotificationEmailJobId(entry.jobId) || !isNotificationEmailIdempotencyKey(entry.idempotencyKey) ||
       !['pending', 'queued', 'failed'].includes(String(entry.state)) ||
       (entry.queuedAtMs !== undefined && !time(entry.queuedAtMs)) ||
       (entry.errorCode !== undefined && !errorCode(entry.errorCode)) ||
+      (entry.trackingUrl !== undefined && (entry.kind !== 'buyer_order_shipped' || entry.state !== 'pending' ||
+        !entry.payload || resolveFulfillmentTrackingHref(entry.trackingUrl) !== entry.trackingUrl)) ||
       (entry.payload !== undefined && (!isNotificationEmailJobV1(entry.payload) ||
         entry.payload.jobId !== entry.jobId || entry.payload.kind !== entry.kind ||
         entry.payload.idempotencyKey !== entry.idempotencyKey || entry.payload.context.dropId !== value.dropId)) ||

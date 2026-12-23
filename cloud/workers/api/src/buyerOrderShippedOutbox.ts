@@ -1,5 +1,5 @@
 import type { NotificationEmailJobV1 } from '../../../../shared/notificationEmailJob.js';
-import type { NotificationOutboxRecord } from '../../../../shared/notificationOutbox.js';
+import { withoutNotificationPayload, type NotificationOutboxRecord } from '../../../../shared/notificationOutbox.js';
 import {
   createBuyerOrderShippedNotificationJob,
   isBuyerOrderShippedNotificationEligible,
@@ -25,7 +25,7 @@ type ShippedRepository = Pick<D1CommerceRepository, 'get' | 'notificationOutbox'
 function cancelledNotification(record: NotificationOutboxRecord) {
   return {
     state: 'cancelled' as const,
-    entries: record.entries.map(({ payload: _payload, ...entry }) => entry),
+    entries: record.entries.map(withoutNotificationPayload),
     nextAttemptAtMs: null,
     claimId: null,
     claimExpiresAtMs: null,
@@ -104,14 +104,15 @@ export async function publishBuyerOrderShippedNotificationDetailed(args: {
         }
         throw new Error('Shipped notification order is no longer eligible.');
       }
-      const job = entry.payload || await createBuyerOrderShippedNotificationJob({
-        deliveryId: Number(key.documentId),
-        dropId: key.dropId!,
-        jobId: entry.jobId,
-        idempotencyKey: entry.idempotencyKey,
-        order: latest.data,
-      });
-      const stored = await persistClaimedNotificationJobs({ ...claimArgs, jobs: [job], parentVersion: latest.version });
+      const { payload: job, trackingUrl } = entry.payload ? { payload: entry.payload, trackingUrl: entry.trackingUrl } :
+        await createBuyerOrderShippedNotificationJob({
+          deliveryId: Number(key.documentId),
+          dropId: key.dropId!,
+          jobId: entry.jobId,
+          idempotencyKey: entry.idempotencyKey,
+          order: latest.data,
+        });
+      const stored = await persistClaimedNotificationJobs({ ...claimArgs, jobs: [job], trackingUrl, parentVersion: latest.version });
       if (!stored) return [];
       claimArgs.claim = stored;
       const beforeSend = await args.repository.get(key);

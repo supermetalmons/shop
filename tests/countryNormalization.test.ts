@@ -5,8 +5,8 @@ import {
   countryRequiresPostalCode,
   countryRequiresState,
   countryUsesPostalCode,
-  normalizeCountryCode,
-} from '../shared/countryNormalization.ts';
+} from '../shared/addressRequirements.ts';
+import { normalizeCountryCode } from '../shared/countryNormalization.ts';
 import { calculateDeliveryLamports } from '../shared/shipping.ts';
 import { COUNTRIES, findCountryByCode } from '../src/lib/countries.ts';
 

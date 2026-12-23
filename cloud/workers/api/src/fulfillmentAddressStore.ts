@@ -1,5 +1,5 @@
 import { isActiveShipStationLabel } from '../../../../shared/fulfillmentTracking.js';
-import type { FulfillmentOrderAddress, UpdateFulfillmentAddressResponse } from '../../../../shared/contracts.js';
+import type { UpdateFulfillmentAddressResponse } from '../../../../shared/contracts.js';
 import { ProfileReadError } from './dataAccess.js';
 import { commerceFieldValue } from './commerceRepository.js';
 import { mutateDeliveryOrder } from './fulfillmentStorePersistence.js';
@@ -62,7 +62,7 @@ export async function setFulfillmentAddress(args: {
           'ShipStation rates are being refreshed. Try editing the address again in a moment.',
         );
       }
-      const address: FulfillmentOrderAddress = {
+      const address = {
         ...parseDeliveryAddressSnapshot(order),
         full: args.full,
         encrypted: args.encrypted,

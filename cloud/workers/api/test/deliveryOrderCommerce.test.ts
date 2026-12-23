@@ -10,10 +10,11 @@ import {
 import { shipStationExpectation } from '../src/shipstation/state.ts';
 import { persistFulfillmentShipStationLabel, recordInactiveLabel } from '../src/shipstation/labelStore.ts';
 import { persistFulfillmentShipStationShipment, retireObsoleteShipStationLabel } from '../src/shipstation/shipmentStore.ts';
+import { createBuyerOrderShippedNotificationJob } from '../src/buyerOrderShipped.ts';
 import { publishBuyerOrderShippedNotification, publishBuyerOrderShippedNotificationDetailed, reconcilePendingShippedNotifications } from '../src/buyerOrderShippedOutbox.ts';
 import { createCommerceD1Harness, seedCommerceDocument } from './commerceD1Harness.ts';
 import type { NotificationEmailJobV1 } from '../../../../shared/notificationEmailJob.ts';
-import { claimNotificationOutbox, markClaimedNotificationQueued } from '../src/notificationOutboxStore.ts';
+import { claimNotificationOutbox, markClaimedNotificationQueued, persistClaimedNotificationJobs } from '../src/notificationOutboxStore.ts';
 import type { ReconciliationResult } from '../src/reconciliationResult.ts';
 
 const DROP_ID = 'card_nft_2';
@@ -171,6 +172,7 @@ test('scheduled shipment recovery reuses the exact saved email after an uncertai
     repository, parentPath: key.path, signal: new AbortController().signal, nowMs: () => NOW_MS,
     queue: queue(async (batch) => { jobs.push(...batch); throw new Error('uncertain queue result'); }),
   }));
+  assert.equal((await repository.notificationOutbox.get(key.path, 'shipped'))?.entries[0].trackingUrl, TRACKING_URL);
   await update({ trackingCode: 'https://carrier.example/updated' });
   const retried = await reconcilePendingShippedNotifications({
     COMMERCE_DB: harness.db,
@@ -320,6 +322,62 @@ function shipmentEmail(order: ReturnType<typeof orderFixture>) {
     return jobs;
   };
   return { update, outbox, freeze, retry };
+}
+
+test('a shipment snapshot keeps the original link until its retry window expires', async t => {
+  const order = orderFixture(t, { fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' } });
+  const { freeze, outbox } = shipmentEmail(order);
+  const claim = await freeze(TRACKING_URL);
+  const { payload } = claim.entries[0];
+  assert.ok(payload);
+  for (const trackingUrl of [undefined, 'https://carrier.example/replacement']) {
+    await assert.rejects(persistClaimedNotificationJobs({
+      repository: order.repository, claim, jobs: [payload], trackingUrl, nowMs: () => NOW_MS,
+    }), /notification_publication_payload_changed/);
+  }
+  assert.deepEqual(await outbox(), claim);
+  const result = await claimNotificationOutbox({
+    repository: order.repository, family: 'shipped', parentPath: key.path, nowMs: () => claim.retryUntilMs,
+  });
+  assert.equal(result.outcome, 'failed');
+  const final = await outbox();
+  assert.equal(final?.state, 'failed');
+  assert.equal(final.entries[0].trackingUrl, undefined);
+  assert.equal(final.entries[0].payload, undefined);
+});
+
+for (const mode of ['rewritten email', 'voided link', 'legacy job']) {
+  test(`shipment retry respects the original tracking link (${mode})`, async t => {
+    const order = orderFixture(t, { fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' } });
+    const { update, outbox, retry } = shipmentEmail(order);
+    const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+    await update(url);
+    const pending = await outbox();
+    assert.ok(pending);
+    const entry = pending.entries[0];
+    const snapshot = await createBuyerOrderShippedNotificationJob({
+      ...entry, order: order.read(), deliveryId: 7, dropId: DROP_ID,
+    });
+    const voided = mode === 'voided link';
+    const text = mode === 'rewritten email' ? `Track your order: ${url}` : `Tracking: ${voided ? TRACKING_URL : url}`;
+    const payload = { ...snapshot.payload, text };
+    const saved = mode === 'legacy job' ? { ...entry, payload } : { ...entry, ...snapshot, payload };
+    assert.ok(await order.repository.notificationOutbox.compareAndSet({
+      expected: pending, changes: { entries: [saved] }, nowMs: NOW_MS,
+    }));
+    await update(TRACKING_URL);
+    if (voided) {
+      await order.patch({ shipstation: {
+        shipmentId: 'shipment',
+        label: { shipmentId: 'shipment', labelId: 'label', status: 'voided', carrierCode: 'usps', trackingNumber: 'OLD' },
+      } });
+    }
+    assert.deepEqual(await retry(), voided ? [] : [payload]);
+    const final = await outbox();
+    assert.equal(final?.state, voided ? 'cancelled' : 'queued');
+    assert.equal(final.entries[0].payload, undefined);
+    assert.equal(final.entries[0].trackingUrl, undefined);
+  });
 }
 
 test('a failed confirmation keeps the version retryable and a rejected adoption retains only verified tracking', async t => {

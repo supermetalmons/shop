@@ -45,7 +45,7 @@ test('planner creates the first shipped notification and exact Queue job', async
   });
   if (decision.kind !== 'send') return;
 
-  const job = await createBuyerOrderShippedNotificationJob({
+  const { payload: job, trackingUrl } = await createBuyerOrderShippedNotificationJob({
     deliveryId: decision.deliveryId,
     dropId: DROP_ID,
     idempotencyKey: decision.idempotencyKey,
@@ -57,10 +57,26 @@ test('planner creates the first shipped notification and exact Queue job', async
   assert.equal(job.idempotencyKey, `${DROP_ID}:${DELIVERY_ID}:order_shipped`);
   assert.deepEqual(job.recipients, ['buyer@example.com']);
   assert.deepEqual(job.context, { dropId: DROP_ID, deliveryId: DELIVERY_ID });
+  assert.equal(trackingUrl, TRACKING_URL);
+  assert.equal(Object.hasOwn(job, 'trackingUrl'), false);
   assert.equal(job.subject, 'Order shipped - Little Swag Hoodies');
   assert.match(job.text, /Your order shipped\./);
   assert.match(job.text, new RegExp(`Tracking: ${TRACKING_URL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
   assert.match(job.html, /Track package/);
+});
+
+test('legacy shipment emails require their original tracking line even after staff change the link', async () => {
+  const { payload: legacy } = await createBuyerOrderShippedNotificationJob({
+    order: order({ fulfillmentTrackingCode: LABEL_URL }), deliveryId: DELIVERY_ID, dropId: DROP_ID,
+    jobId: JOB_ID, idempotencyKey: `${DROP_ID}:${DELIVERY_ID}:order_shipped`,
+  });
+  const entry = { jobId: JOB_ID, payload: { ...legacy, text: `Your order shipped.\nTracking: ${LABEL_URL}\n` } };
+  assert.equal(isBuyerOrderShippedNotificationEligible(order(), entry), true);
+  const voided = order({ shipstation: { shipmentId: LABEL.shipmentId, label: { ...LABEL, status: 'voided' } } });
+  assert.equal(isBuyerOrderShippedNotificationEligible(voided, entry), false);
+  assert.equal(isBuyerOrderShippedNotificationEligible(order(), {
+    jobId: JOB_ID, payload: { ...legacy, text: 'Your order shipped.' },
+  }), false);
 });
 
 test('same-status edits leave pending delivery to the existing job', () => {
@@ -91,7 +107,7 @@ test('a conflicting label cannot supply tracking to a new or pending email', asy
 
 test('a void blocks new mail but leaves a saved independent tracking link eligible', async () => {
   const job = { deliveryId: DELIVERY_ID, dropId: DROP_ID, jobId: JOB_ID, idempotencyKey: `${DROP_ID}:${DELIVERY_ID}:order_shipped` };
-  const payload = await createBuyerOrderShippedNotificationJob({ ...job, order: order() });
+  const snapshot = await createBuyerOrderShippedNotificationJob({ ...job, order: order() });
   const after = order({
     fulfillmentTrackingCode: LABEL_URL,
     shipstation: { shipmentId: LABEL.shipmentId, label: { ...LABEL, status: 'voided' } },
@@ -99,7 +115,7 @@ test('a void blocks new mail but leaves a saved independent tracking link eligib
   assert.equal(decideBuyerOrderShippedNotification({ ...job, after, before: {}, deliveryDocId: DELIVERY_ID }).kind, 'skip');
   assert.equal(isBuyerOrderShippedNotificationEligible(after), false);
   await assert.rejects(createBuyerOrderShippedNotificationJob({ ...job, order: after }), /requires a valid tracking URL/);
-  assert.equal(isBuyerOrderShippedNotificationEligible(after, { jobId: JOB_ID, payload }), true);
+  assert.equal(isBuyerOrderShippedNotificationEligible(after, { jobId: JOB_ID, ...snapshot }), true);
 });
 
 test('shipment emails retain matching, legacy and independent manual tracking links', async () => {
@@ -108,12 +124,13 @@ test('shipment emails retain matching, legacy and independent manual tracking li
   ] as const) {
     const after = order({ fulfillmentTrackingCode: tracking, shipstation: { shipmentId, label: LABEL } });
     assert.equal(isBuyerOrderShippedNotificationEligible(after), true);
-    const job = await createBuyerOrderShippedNotificationJob({
+    const snapshot = await createBuyerOrderShippedNotificationJob({
       order: after, deliveryId: DELIVERY_ID, dropId: DROP_ID, jobId: JOB_ID,
       idempotencyKey: `${DROP_ID}:${DELIVERY_ID}:order_shipped`,
     });
-    assert.ok(job.text.includes(`Tracking: ${tracking}`));
-    assert.equal(isBuyerOrderShippedNotificationEligible(after, { jobId: job.jobId, payload: job }), true);
+    assert.equal(snapshot.trackingUrl, tracking);
+    assert.ok(snapshot.payload.text.includes(`Tracking: ${tracking}`));
+    assert.equal(isBuyerOrderShippedNotificationEligible(after, { jobId: JOB_ID, ...snapshot }), true);
   }
 });
 

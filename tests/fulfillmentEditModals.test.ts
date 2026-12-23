@@ -58,6 +58,10 @@ function statusProps(overrides: Partial<StatusProps> = {}): StatusProps {
   };
 }
 
+function addressResponse(deliveryId: number, full: string, countryCode?: string): AddressResponse {
+  return { deliveryId, address: { full, encrypted: 'ciphertext', hint: 'hint', ...(countryCode && { countryCode }) } };
+}
+
 function addressProps(overrides: Partial<AddressProps> = {}): AddressProps {
   return {
     order: order(),
@@ -571,8 +575,9 @@ test('address saves trim input, block duplicate submits and dismissal, and prese
   fireEvent.keyDown(document, { key: 'Escape' });
   fireEvent.click(view.getByRole('dialog').parentElement!);
   assert.equal(onClose.mock.callCount(), 0);
-  await act(async () => request.resolve({ deliveryId: 42, address: { full: '99 New Street\nNew City', countryCode: 'CA' } }));
-  assert.deepEqual(current.address, { full: '99 New Street\nNew City', countryCode: 'CA', email: 'recipient@example.com' });
+  const saved = addressResponse(42, '99 New Street\nNew City', 'CA');
+  await act(async () => request.resolve(saved));
+  assert.deepEqual(current.address, { ...saved.address, email: 'recipient@example.com' });
   assert.equal(onClose.mock.callCount(), 1);
 });
 
@@ -583,7 +588,7 @@ test('address validation and save errors retain the draft and allow retry', asyn
   const onClose = t.mock.fn();
   const view = render(createElement(FulfillmentAddressModal, addressProps({
     onClose,
-    api: { updateFulfillmentAddress: () => ++attempts === 1 ? first.promise : Promise.resolve({ deliveryId: 42, address: { full: 'New address' } }) },
+    api: { updateFulfillmentAddress: () => ++attempts === 1 ? first.promise : Promise.resolve(addressResponse(42, 'New address')) },
   })));
   const input = view.getByRole('textbox', { name: 'Delivery address' }) as HTMLTextAreaElement;
   fireEvent.change(input, { target: { value: '   ' } });
@@ -603,7 +608,7 @@ test('address validation and save errors retain the draft and allow retry', asyn
 });
 
 test('address edits never submit without access or for an IRL-redeemed order', (t) => {
-  const update = t.mock.fn(async () => ({ deliveryId: 42, address: { full: 'New address' } }));
+  const update = t.mock.fn(async () => addressResponse(42, 'New address'));
   const props = addressProps({ order: { ...order(), address: { full: '***' } }, canManage: false, api: { updateFulfillmentAddress: update } });
   const view = render(createElement(FulfillmentAddressModal, props));
   let input = view.getByRole('textbox', { name: 'Delivery address' }) as HTMLTextAreaElement;
@@ -636,12 +641,12 @@ test('an old address request cannot close a different order, change its draft, o
   assert.equal(input.value, '43 Main Street');
   fireEvent.change(input, { target: { value: 'Second new address' } });
   fireEvent.submit(input.form!);
-  await act(async () => first.resolve({ deliveryId: 42, address: { full: 'First new address' } }));
+  await act(async () => first.resolve(addressResponse(42, 'First new address')));
   assert.equal(onOrderUpdated.mock.calls[0].arguments[0], 'card_nft_2:42');
   assert.equal(onClose.mock.callCount(), 0);
   assert.equal(input.value, 'Second new address');
   assert.equal(input.disabled, true);
-  await act(async () => second.resolve({ deliveryId: 43, address: { full: 'Second new address' } }));
+  await act(async () => second.resolve(addressResponse(43, 'Second new address')));
   assert.equal(onClose.mock.callCount(), 1);
 });
 
@@ -710,7 +715,7 @@ for (const kind of ['status', 'address'] as const) {
     assert.equal((view.getByRole('button', { name: kind === 'status' ? 'Save' : 'Saving…' }) as HTMLButtonElement).disabled, true);
     await act(async () => {
       if (kind === 'status') newStatus.resolve({ deliveryId: 42, fulfillmentStatus: 'Shipped' });
-      else newAddress.resolve({ deliveryId: 42, address: { full: 'New address' } });
+      else newAddress.resolve(addressResponse(42, 'New address'));
     });
     assert.equal(onOrderUpdated.mock.callCount(), 1);
     assert.equal(onClose.mock.callCount(), 1);
@@ -777,7 +782,7 @@ for (const kind of ['status', 'address'] as const) {
         await act(async () => {
           if (outcome === 'failure') (kind === 'status' ? statusRequest : addressRequest).reject(new Error('Stale failure'));
           else if (kind === 'status') statusRequest.resolve({ deliveryId: 42, fulfillmentStatus: 'Shipped' });
-          else addressRequest.resolve({ deliveryId: 42, address: { full: 'New address' } });
+          else addressRequest.resolve(addressResponse(42, 'New address'));
         });
         assert.equal(onClose.mock.callCount(), 0);
         assert.equal(onOrderUpdated.mock.callCount(), 0);

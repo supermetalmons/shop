@@ -101,7 +101,7 @@ test('DMX reuses buyer order emails with exact card previews and no production s
     deliveryDocId: 42, dropId: DMX_STRIPE_DROP_ID, createJobId: () => JOB});
   assert.equal(decision.kind, 'send');
   if (decision.kind !== 'send') return;
-  const shipped = await createBuyerOrderShippedNotificationJob({...decision, dropId: DMX_STRIPE_DROP_ID, order: after});
+  const { payload: shipped } = await createBuyerOrderShippedNotificationJob({...decision, dropId: DMX_STRIPE_DROP_ID, order: after});
   assert.equal(shipped.subject, 'Order shipped - Divination Machina X');
   assert.ok(shipped.html.includes('https://cdn.lil.org/nft/dmx/cards/777.webp'));
   assert.doesNotMatch(JSON.stringify(shipped), /DO-NOT-EXPOSE/);

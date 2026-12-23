@@ -483,6 +483,68 @@ test('listed fulfillment orders preserve valid tracking versions even when the c
   await assert.rejects(list({ fulfillmentTrackingCode: null }), /Invalid fulfillment orders response/);
 });
 
+test('111K fulfillment rejects a page with an incomplete crate or malformed artwork IDs', async () => {
+  const order = {
+    dropId: '111k_devnet', deliveryId: 7, owner: `0x${'12'.repeat(20)}`, source: 'ethereum', status: 'ready_to_ship',
+    address: { full: null }, boxes: [{ boxId: 1, dudeIds: [3, 4] }], looseDudes: [5], relics: [2], cardClaims: [],
+  };
+  const first = { ...order, deliveryId: 8, boxes: [], looseDudes: [6], relics: [] };
+  const list = (fields: object) => createFulfillmentApiClient(async () => ({
+    orders: [first, { ...order, ...fields }],
+  })).listFulfillmentOrders({ dropId: order.dropId });
+  assert.deepEqual((await list({})).orders, [first, order]);
+  for (const fields of [
+    { boxes: [{ boxId: 1 }] }, { boxes: [null] }, { boxes: [{ boxId: 1, dudeIds: null }] },
+    ...['1', 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1].flatMap(id => [
+      { boxes: [{ boxId: id, dudeIds: [] }] },
+      { boxes: [{ boxId: 1, dudeIds: [3, id] }] },
+      { looseDudes: [5, id] },
+    ]),
+  ]) await assert.rejects(list(fields), /Invalid fulfillment orders response/, JSON.stringify(fields));
+});
+
+test('fulfillment preserves legacy boxes and validates receipt, address and shipping fields', async () => {
+  const legacy = {
+    dropId: 'card_nft_2', deliveryId: 7, owner: OWNER, status: 'ready_to_ship',
+    address: { full: '***' }, boxes: [{ boxId: 1, claimCode: '1234567890', dudeIds: [] }], looseDudes: [], cardClaims: [],
+  };
+  const box = { boxId: 2, assetId: DESTINATION, receiptClaimCode: 'ABCDEF-1234567890', receiptClaimStatus: 'pending', dudeIds: [42] };
+  const label = { shipmentId: 'shipment-1', labelId: 'label-1', status: 'completed', totalCost: { currency: 'usd', amount: 5 } };
+  const current = {
+    ...legacy, deliveryId: 8, boxes: [box], relics: [], fulfillmentStatus: 'Preparing', fulfillmentTrackingVersion: 3,
+    address: { email: 'buyer@example.com', full: null }, shipstationPackage: { length: 12, width: 9, height: 2, weight: 4 },
+    shipstationShipmentId: label.shipmentId, shipstationLabel: label,
+  };
+  const list = (fields: object) => createFulfillmentApiClient(async () => ({
+    orders: [legacy, { ...current, ...fields }], nextCursor: null,
+  })).listFulfillmentOrders({ dropId: legacy.dropId });
+  assert.deepEqual(await list({}), { orders: [{ ...legacy, relics: [] }, current], nextCursor: null });
+  for (const fields of [
+    ...['assetId', 'claimCode', 'receiptClaimCode', 'receiptClaimStatus'].map(key => ({ boxes: [{ ...box, [key]: 42 }] })),
+    { boxes: [{ ...box, unexpected: true }] }, { address: { ...current.address, unexpected: true } },
+    { address: { full: {} } }, { address: { email: false } }, { address: { phone: 42 } }, { address: { countryCode: 1 } },
+    { fulfillmentStatus: 'unknown' }, { processedAt: 'yesterday' }, { stripeChargeback: 'false' },
+    { shipstationPackage: { ...current.shipstationPackage, weight: '4' } }, { shipstationPackageCount: -1 },
+    { shipstationLabel: { ...label, totalCost: { currency: 'usd', amount: '5' } } },
+    { shipstationLabel: { ...label, unexpected: true } },
+  ]) await assert.rejects(list(fields), /Invalid fulfillment orders response/, JSON.stringify(fields));
+});
+
+test('manual review validates checkout totals and nested address fields', async () => {
+  const checkout = {
+    dropId: 'card_nft_2', sessionId: 'cs_test_review', owner: OWNER, quantity: 1, amountTotal: 0, currency: 'usd',
+    address: { full: null, country: 'US', countryCode: 'US', email: 'buyer@example.com' },
+  };
+  const list = (fields: object) => createFulfillmentApiClient(async () => ({
+    checkouts: [{ ...checkout, ...fields }], nextCursor: null,
+  })).listFulfillmentManualReviewCheckouts({ dropId: checkout.dropId });
+  assert.deepEqual(await list({}), { checkouts: [checkout], nextCursor: null });
+  for (const fields of [
+    { address: { full: [] } }, { address: { email: 42 } }, { address: { country: false } },
+    { quantity: 0 }, { amountTotal: -1 }, { errorMessage: {} },
+  ]) await assert.rejects(list(fields), /Invalid fulfillment manual-review response/, JSON.stringify(fields));
+});
+
 test('fulfillment orders require a valid card-claims array at the API boundary', async () => {
   const order = {
     dropId: 'card_nft_2', deliveryId: 7, owner: OWNER, status: 'ready_to_ship',

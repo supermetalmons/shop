@@ -1,6 +1,7 @@
 import {
   notificationOutboxState,
   parseNotificationOutboxRecord,
+  withoutNotificationPayload,
   type NotificationOutboxCreate,
   type NotificationOutboxFamily,
   type NotificationOutboxRecord,
@@ -99,7 +100,7 @@ export class CommerceOutboxStaging {
     const next = parseNotificationOutboxRecord({
       ...current, state: 'cancelled',
       revision: (this.originalRecords.get(key)?.revision ?? 0) + 1,
-      entries: current.entries.map(({ payload: _payload, ...entry }) => entry),
+      entries: current.entries.map(withoutNotificationPayload),
       nextAttemptAtMs: null, claimId: null, claimExpiresAtMs: null, lastErrorCode: reason,
       updatedAtMs: Math.max(current.updatedAtMs, commitTimestampMs),
     });

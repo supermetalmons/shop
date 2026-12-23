@@ -103,6 +103,17 @@ checkout cascades to its queue entry. Scheduled cleanup rechecks the source
 scope, expiry, quote and attempt before deleting up to 100 drafts. The full
 audit checks queue membership and deadlines against the source records.
 
+Migration `0057_shipped_notification_tracking.sql` freezes the tracking URL
+for each saved shipment email. D1 compares the stored and proposed URLs on
+both updates and upserts. Legacy emails without a saved URL keep using their
+original tracking line. Terminal transitions can remove the payload and URL
+together, and a new notification generation can save its own link.
+
+Migration `0058_shipped_notification_cancellation.sql` makes cancellation
+final for a shipment notification generation. If staff authorize a new
+email after cancelling an unattempted one, the Worker creates a fresh
+generation and keeps the order's existing idempotency key.
+
 Small checks use batched queries; documents,
 outboxes, checkout state, recovery state, and dispute history are validated in
 pages of at most 100 rows. Every shared row parser and integrity check still runs.

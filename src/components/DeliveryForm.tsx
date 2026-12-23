@@ -4,7 +4,8 @@ import { useAsyncSubmit } from '../hooks/useAsyncSubmit';
 import { FormError } from './FormError';
 import { COUNTRIES, countryLabel, findCountryByCode } from '../lib/countries';
 import { dropAssetLabel } from '../../shared/dropLabels.ts';
-import { countryRequiresPostalCode, countryRequiresState, normalizeCountryCode } from '../../shared/countryNormalization.ts';
+import { countryRequiresPostalCode, countryRequiresState } from '../../shared/addressRequirements.ts';
+import { normalizeCountryCode } from '../../shared/countryNormalization.ts';
 import { formatAddressLocality } from '../../shared/addressFormatting.ts';
 import {
   isDirectDeliveryItemsPerBox,

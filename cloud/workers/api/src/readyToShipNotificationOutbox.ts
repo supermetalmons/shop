@@ -5,7 +5,7 @@ import {
 import { type CommerceRepositoryContext } from './commerceTransactions.js';
 import { DeliveryReceiptError } from './deliveryReceiptErrors.js';
 import type { NotificationEmailJobV1 } from '../../../../shared/notificationEmailJob.js';
-import { notificationOutboxState, type NotificationOutboxRecord } from '../../../../shared/notificationOutbox.js';
+import { notificationOutboxState, withoutNotificationPayload, type NotificationOutboxRecord } from '../../../../shared/notificationOutbox.js';
 import { publishClaimedNotificationBatch } from './notificationOutboxPublication.js';
 import {
   claimNotificationOutbox, markClaimedNotificationQueued, persistClaimedNotificationJobs,
@@ -54,8 +54,7 @@ export async function markPendingReadyToShipNotificationsFailed(
         ? BUYER_ORDER_RECEIVED_EMAIL_STATE_FIELD : SHIPPER_READY_TO_SHIP_EMAIL_STATE_FIELD;
       if (entry.state !== 'pending' || (targetStateFields && !targetStateFields.includes(stateField))) return entry;
       changed.push(stateField);
-      const { payload: _payload, ...identity } = entry;
-      return { ...identity, state: 'failed' as const, errorCode };
+      return { ...withoutNotificationPayload(entry), state: 'failed' as const, errorCode };
     });
     if (!changed.length) return [];
     const state = notificationOutboxState(entries);
@@ -101,8 +100,7 @@ async function publishReadyNotifications(args: {
       const valid = entry.idempotencyKey === `${args.dropId}:${args.deliveryId}:${suffix}` &&
         (!entry.payload || (entry.payload.context.dropId === args.dropId && entry.payload.context.deliveryId === args.deliveryId));
       if (valid) return entry;
-      const { payload: _payload, ...identity } = entry;
-      return { ...identity, state: 'failed' as const, errorCode: 'invalid-notification-data' };
+      return { ...withoutNotificationPayload(entry), state: 'failed' as const, errorCode: 'invalid-notification-data' };
     });
     if (entries.every((entry, index) => entry === record.entries[index])) {
       initialRecord = record;

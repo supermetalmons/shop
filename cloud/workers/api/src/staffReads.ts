@@ -537,21 +537,20 @@ export async function handleStaffReadRequest(
       if (requestBody.path === FULFILLMENT_ORDERS_PATH) {
         const access = fulfillmentAccess(wallet, requestBody.dropId);
         const addressSecret = typeof env.ADDRESS_DECRYPTION_SECRET === 'string' ? env.ADDRESS_DECRYPTION_SECRET : '';
-        return {
-          response: jsonResponse(await boundedRead(loadFulfillmentOrders({
-            ...common,
-            versionedTracking: request.headers.get(FULFILLMENT_ORDER_TRACKING_HEADER) === FULFILLMENT_ORDER_TRACKING_VERSIONED,
-            db: env.COMMERCE_DB,
-            loadStripeChargebackSessionIds: dependencies.loadStripeChargebackSessionIds,
-            addressSecret,
-            canViewSensitiveAddress: access.canViewSensitiveAddress,
-            cursor: requestBody.cursor,
-            dropId: requestBody.dropId,
-            limit: requestBody.limit,
-          })), 200),
-          metrics,
-          authOutcome: 'accepted',
-        };
+        const page = await boundedRead(loadFulfillmentOrders({
+          ...common,
+          versionedTracking: request.headers.get(FULFILLMENT_ORDER_TRACKING_HEADER) === FULFILLMENT_ORDER_TRACKING_VERSIONED,
+          db: env.COMMERCE_DB,
+          loadStripeChargebackSessionIds: dependencies.loadStripeChargebackSessionIds,
+          addressSecret,
+          canViewSensitiveAddress: access.canViewSensitiveAddress,
+          cursor: requestBody.cursor,
+          dropId: requestBody.dropId,
+          limit: requestBody.limit,
+        }));
+        const result = fulfillmentRoutes.orders.decode(page, requestBody);
+        if (!result) throw new ProfileReadError('internal', 500, 'Invalid fulfillment orders response.');
+        return { response: jsonResponse(result, 200), metrics, authOutcome: 'accepted' };
       }
       if (requestBody.path === FULFILLMENT_MANUAL_REVIEW_PATH) {
         const { dropId, limit, cursor } = requestBody;
@@ -560,7 +559,7 @@ export async function handleStaffReadRequest(
           ...common, dropId, limit, cursor,
         }));
         const page = documents.slice(0, limit);
-        const result = await manualReviewFromDocuments({
+        const review = await manualReviewFromDocuments({
           canViewSensitiveAddress: access.canViewSensitiveAddress,
           documents: page,
           nextCursor: documents.length > limit ? manualReviewDocumentCursor(dropId, page[page.length - 1]) : null,
@@ -570,11 +569,9 @@ export async function handleStaffReadRequest(
           request,
           signal: deadline.signal,
         });
-        return {
-          response: jsonResponse(result, 200),
-          metrics,
-          authOutcome: 'accepted',
-        };
+        const result = fulfillmentRoutes.manualReview.decode(review, requestBody);
+        if (!result) throw new ProfileReadError('internal', 500, 'Invalid fulfillment manual-review response.');
+        return { response: jsonResponse(result, 200), metrics, authOutcome: 'accepted' };
       }
       if (!walletHasAdminAccess(wallet, ADMIN_WALLETS)) {
         throw new ProfileReadError('permission-denied', 403, 'Admin access denied.');

@@ -1,5 +1,7 @@
 import { isNotificationEmailJobV1, type NotificationEmailJobV1 } from '../../../../shared/notificationEmailJob.js';
-import type { NotificationOutboxFamily, NotificationOutboxRecord, NotificationOutboxMutation } from '../../../../shared/notificationOutbox.js';
+import {
+  withoutNotificationPayload, type NotificationOutboxFamily, type NotificationOutboxRecord, type NotificationOutboxMutation,
+} from '../../../../shared/notificationOutbox.js';
 import type { D1CommerceRepository } from './commerceRepository.js';
 import { planNotificationPublicationClaim } from './notificationOutboxPublication.js';
 
@@ -47,9 +49,8 @@ export async function claimNotificationOutbox(args: {
           lastErrorCode: 'manual-review-required',
           entries: record.entries.map((entry) => {
             if (entry.state !== 'pending') return entry;
-            const { payload, ...identity } = entry;
-            return { ...identity, state: 'failed' as const, errorCode: 'manual-review-required',
-              ...(record.family === 'stripe_terminal' && payload ? { payload } : {}) };
+            const failed = record.family === 'stripe_terminal' ? entry : withoutNotificationPayload(entry);
+            return { ...failed, state: 'failed' as const, errorCode: 'manual-review-required' };
           }),
         }
       : {
@@ -103,6 +104,7 @@ export async function updateClaimedNotificationOutbox(args: ClaimedOutboxOptions
 
 export function persistClaimedNotificationJobs(args: ClaimedOutboxOptions & {
   jobs: readonly NotificationEmailJobV1[];
+  trackingUrl?: string;
   completeMissing?: boolean;
 }): Promise<NotificationOutboxRecord | null> {
   return updateClaimedNotificationOutbox({
@@ -114,17 +116,25 @@ export function persistClaimedNotificationJobs(args: ClaimedOutboxOptions & {
       }
       if (new Set(args.jobs.map((job) => job.jobId)).size !== args.jobs.length) throw new Error('notification_publication_duplicate_job');
       for (const job of args.jobs) {
-        if (!isNotificationEmailJobV1(job) || !record.entries.some((entry) => entry.state === 'pending' &&
-          entry.kind === job.kind && entry.jobId === job.jobId && entry.idempotencyKey === job.idempotencyKey)) {
+        const saved = record.entries.find((entry) => entry.jobId === job.jobId);
+        if (!isNotificationEmailJobV1(job) || saved?.state !== 'pending' ||
+          saved.kind !== job.kind || saved.idempotencyKey !== job.idempotencyKey) {
           throw new Error('notification_publication_job_identity_invalid');
         }
-        const saved = record.entries.find((entry) => entry.jobId === job.jobId)?.payload;
-        if (saved && JSON.stringify(saved) !== JSON.stringify(job)) throw new Error('notification_publication_payload_changed');
+        if (saved.payload && (JSON.stringify(saved.payload) !== JSON.stringify(job) || saved.trackingUrl !== args.trackingUrl)) {
+          throw new Error('notification_publication_payload_changed');
+        }
+        if (!saved.payload && job.kind === 'buyer_order_shipped' && !args.trackingUrl) {
+          throw new Error('notification_publication_tracking_missing');
+        }
       }
       const entries = record.entries.map((entry) => {
         if (entry.state !== 'pending') return entry;
         const job = args.jobs.find((candidate) => candidate.jobId === entry.jobId);
-        if (job) return { ...entry, payload: entry.payload ?? job };
+        if (job) {
+          if (entry.payload) return entry;
+          return { ...entry, payload: job, ...(args.trackingUrl && { trackingUrl: args.trackingUrl }) };
+        }
         if (!args.completeMissing) return entry;
         if (entry.payload) throw new Error('notification_publication_payload_omitted');
         return { ...entry, state: 'queued' as const, queuedAtMs: nowMs };
@@ -152,8 +162,7 @@ export function markClaimedNotificationQueued(args: ClaimedOutboxOptions & {
       const entries = record.entries.map((entry) => {
         if (entry.state !== 'pending' || !args.jobs.some((job) =>
           job.jobId === entry.jobId && job.idempotencyKey === entry.idempotencyKey)) return entry;
-        const { payload: _payload, ...identity } = entry;
-        return { ...identity, state: 'queued' as const, queuedAtMs: args.nowMs() };
+        return { ...withoutNotificationPayload(entry), state: 'queued' as const, queuedAtMs: args.nowMs() };
       });
       const pending = entries.some((entry) => entry.state === 'pending');
       return {

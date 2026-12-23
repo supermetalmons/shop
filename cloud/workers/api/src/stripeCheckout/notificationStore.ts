@@ -1,5 +1,5 @@
 import type { NotificationEmailJobV1 } from '../../../../../shared/notificationEmailJob.js';
-import type { NotificationOutboxRecord } from '../../../../../shared/notificationOutbox.js';
+import { withoutNotificationPayload, type NotificationOutboxRecord } from '../../../../../shared/notificationOutbox.js';
 import { commerceKeys } from '../commerceRepository.js';
 import { runCommerceTransaction } from '../commerceTransactions.js';
 import {
@@ -54,7 +54,7 @@ export async function claimStripeTerminalNotifications(args: StripeTerminalNotif
     await args.commerce.repository.notificationOutbox.compareAndSet({
       expected: record, parentVersion: document.version, nowMs: (args.nowMs || args.commerce.nowMs)(),
       changes: { state: 'cancelled', claimId: null, claimExpiresAtMs: null, nextAttemptAtMs: null,
-        lastErrorCode: 'checkout-not-terminal', entries: record.entries.map(({ payload: _payload, ...entry }) => entry) },
+        lastErrorCode: 'checkout-not-terminal', entries: record.entries.map(withoutNotificationPayload) },
     });
   }
   if (!record && args.initializeMissing) {

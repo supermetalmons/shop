@@ -1008,6 +1008,34 @@ test('D1 staff reads preserve cursor ordering and terminate pages ending in null
   assert.equal(nullTail.nextCursor, null);
 });
 
+test('staff reads withhold the entire page if the repository repeats the requested cursor', async () => {
+  const dropId = 'card_nft_2';
+  const order = {
+    name: 'projects/mons-shop/databases/(default)/documents/drops/card_nft_2/deliveryOrders/7',
+    fields: {
+      processedAt: { timestampValue: '1970-01-01T00:01:40Z' }, deliveryId: integerValue(7),
+      owner: stringValue(OWNER), status: stringValue('ready_to_ship'),
+    },
+  };
+  const sessionId = 'cs_test_review';
+  const cases = [
+    { path: FULFILLMENT_ORDERS_PATH, document: order, cursor: { processedAt: { seconds: 100, nanos: 0 }, id: '7' } },
+    { path: FULFILLMENT_MANUAL_REVIEW_PATH, document: manualReviewDocument(), cursor: {
+      version: 1, dropId, sortAtMs: 0, sessionId, documentPath: commerceKeys.stripeCheckout(dropId, sessionId).path,
+    } },
+  ] as const;
+  for (const { path, document, cursor } of cases) {
+    const result = await handleStaffReadRequest(
+      tokenRequest(path, { dropId, cursor, limit: 1 }), { COMMERCE_DB: {} as D1Database }, path, {},
+      fixtureStaffDependencies(async () => Response.json([{ document }, { document }])),
+    );
+    assert.equal(result.response.status, 500, path);
+    const response = await result.response.text();
+    assert.equal(JSON.parse(response).error.code, 'internal');
+    assert.ok(!response.includes(OWNER) && !response.includes(sessionId));
+  }
+});
+
 test('fulfillment routes reject invalid pagination before accessing data', async () => {
   const cursor = { processedAt: { seconds: 100, nanos: 1 }, id: '1' };
   const invalidCursors = [
