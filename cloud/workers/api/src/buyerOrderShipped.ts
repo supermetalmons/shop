@@ -1,9 +1,8 @@
 import { parseDeliveryOrderNotificationView, type DeliveryOrderNotificationView } from './deliveryOrderNotificationView.js';
-import { parseDeliveryOrderShipStation, parseFulfillmentTrackingOwnership } from './deliveryOrderReadModel.js';
-import { isShipStationLabelTrackingCode, shipStationTrackingHref } from '../../../../shared/fulfillmentTracking.js';
+import { parseFulfillmentTrackingOwnership } from './deliveryOrderReadModel.js';
 import type { NotificationOutboxEntry } from '../../../../shared/notificationOutbox.js';
 import { isRecord } from './dataAccess.js';
-import { isRetiredShipStationTracking } from './shipstation/tracking.js';
+import { isBuyerTrackingEligible } from './shipstation/tracking.js';
 import { buildBuyerOrderShippedEmailContent } from './notificationEmails.js';
 import { shouldNotifyBuyerForDeliveryShippedWrite } from './notifications.js';
 import { isInternalReceiptDeliveryOrderSource } from '../../../../shared/fulfillmentSources.js';
@@ -53,7 +52,15 @@ function shippedWithTracking(order: DeliveryOrderNotificationView): boolean {
 type ShipmentEmail = Pick<NotificationOutboxEntry, 'jobId' | 'payload'>;
 
 export function shipmentEmailUrl(order: DeliveryOrder, entry?: ShipmentEmail) {
-  return entry?.payload ? /^Tracking: (.+)$/m.exec(entry.payload.text)?.[1] : parseDeliveryOrderNotificationView(order).trackingUrl;
+  if (entry?.payload) return /^Tracking: (.+)$/m.exec(entry.payload.text)?.[1];
+  const url = parseDeliveryOrderNotificationView(order).trackingUrl;
+  return url && isBuyerTrackingEligible(order, url) ? url : undefined;
+}
+
+export function retiredShipmentEmailUrl(order: DeliveryOrder, entry?: ShipmentEmail) {
+  const saved = order.fulfillmentShippedLabel;
+  return entry && isRecord(saved) && saved.jobId === entry.jobId && typeof saved.trackingUrl === 'string'
+    ? saved.trackingUrl : undefined;
 }
 
 export function shipmentEmailHeld(order: DeliveryOrder, entry: ShipmentEmail, nowMs: number) {
@@ -69,16 +76,11 @@ export function isBuyerOrderShippedNotificationEligible(
 ): boolean {
   const notification = parseDeliveryOrderNotificationView(order);
   if (!shippedWithTracking(notification) || !notification.buyerRecipient) return false;
-  const saved = order.fulfillmentShippedLabel;
-  const retiredUrl = entry && isRecord(saved) && saved.jobId === entry.jobId && typeof saved.trackingUrl === 'string'
-    ? saved.trackingUrl : undefined;
+  const retiredUrl = retiredShipmentEmailUrl(order, entry);
   const url = !entry?.payload && retiredUrl && parseFulfillmentTrackingOwnership(order)?.mode !== 'manual'
     ? retiredUrl : shipmentEmailUrl(order, entry);
   if (!url) return false;
-  const { shipmentId, trackingLabel: label } = parseDeliveryOrderShipStation(order);
-  if (label && label.shipmentId === shipmentId && shipStationTrackingHref(label) === url) return true;
-  if (retiredUrl === url || isRetiredShipStationTracking(order, url) || matchesRetiredTracking?.(url)) return false;
-  return !(label && shipmentId && shipmentId !== label.shipmentId && isShipStationLabelTrackingCode(url, label));
+  return isBuyerTrackingEligible(order, url, retiredUrl === url || matchesRetiredTracking?.(url));
 }
 
 export function decideBuyerOrderShippedNotification(args: {
@@ -104,7 +106,7 @@ export function decideBuyerOrderShippedNotification(args: {
   if (pending && !after.shippedWithTracking) {
     return { kind: 'skip', clearPending: true, reason: 'pending-no-longer-shipped' };
   }
-  if (!pending && !shouldNotifyBuyerForDeliveryShippedWrite(args)) {
+  if (!pending && (!shouldNotifyBuyerForDeliveryShippedWrite(args) || !shipmentEmailUrl(args.after))) {
     return { kind: 'skip', clearPending: false, reason: 'not-first-shipped-with-tracking' };
   }
 
@@ -132,7 +134,7 @@ export async function createBuyerOrderShippedNotificationJob(args: {
   order: DeliveryOrder;
 }): Promise<NotificationEmailJobV1> {
   const order = parseDeliveryOrderNotificationView(args.order);
-  const trackingUrl = order.trackingUrl;
+  const trackingUrl = shipmentEmailUrl(args.order);
   if (!trackingUrl) throw new Error('Buyer order shipped notification requires a valid tracking URL');
   const recipient = order.buyerRecipient;
   if (!recipient) throw new Error('Buyer order shipped notification requires a valid recipient');

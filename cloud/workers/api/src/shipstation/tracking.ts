@@ -23,6 +23,27 @@ import {
   type FulfillmentTrackingOwnership,
 } from '../deliveryOrderReadModel.js';
 
+function normalizedCode(code?: string) {
+  return code?.trim().toLowerCase();
+}
+
+function compatibleService(a: FulfillmentLabelTracking, b: FulfillmentLabelTracking) {
+  return a.labelId === b.labelId &&
+    (!a.serviceCode || !b.serviceCode || normalizedCode(a.serviceCode) === normalizedCode(b.serviceCode));
+}
+
+export function verifiedLabelUpdate(
+  previous: FulfillmentShipStationLabel, observed: FulfillmentShipStationLabel, retained = false,
+) {
+  if (previous.status === 'error' && !retained) return observed;
+  const { trackingNumber: _number, ...details } = previous;
+  if (!compatibleService(previous, observed)) {
+    const { carrierCode: _carrier, serviceCode: _service, ...purchase } = details;
+    return { ...purchase, ...observed };
+  }
+  return { ...(previous.status === 'error' ? details : previous), ...observed };
+}
+
 export function retainShipStationTracking(
   order: Record<string, unknown>,
   updates: FulfillmentDeliveryOrderUpdates,
@@ -32,7 +53,7 @@ export function retainShipStationTracking(
   const change = updates['shipstation.label'];
   if (!change && !observedVoid && !trackingEvidence.length) return;
   const station = parseDeliveryOrderShipStation(order);
-  const current = station.trackingLabel;
+  const current = station.label;
   const accepted = station.labelPurchase.acceptedLabel;
   if (!change && !accepted && !trackingEvidence.length && current?.status === 'voided' && current.trackingNumber &&
     current.labelId === observedVoid?.labelId && current.shipmentId === observedVoid.shipmentId) return;
@@ -40,13 +61,11 @@ export function retainShipStationTracking(
   const history = parseFulfillmentLabelTracking(order);
   const previousCount = history.length;
   const identity = ({ labelId, trackingNumber, carrierCode, serviceCode }: FulfillmentLabelTracking) =>
-    JSON.stringify([labelId, trackingNumber, carrierCode, serviceCode]);
+    JSON.stringify([labelId, trackingNumber, normalizedCode(carrierCode), normalizedCode(serviceCode)]);
   const seen = new Set(history.map(identity));
   const remember = (source: FulfillmentLabelTracking) => {
     const { labelId, trackingNumber, carrierCode, serviceCode } = source;
     if (!trackingNumber && !carrierCode) return;
-    if (!trackingNumber && history.some(row =>
-      row.labelId === labelId && row.carrierCode === carrierCode && row.serviceCode === serviceCode)) return;
     const key = identity(source);
     if (seen.has(key)) return;
     seen.add(key);
@@ -55,23 +74,27 @@ export function retainShipStationTracking(
       ...(carrierCode ? { carrierCode } : {}), ...(serviceCode ? { serviceCode } : {}),
     });
   };
-  for (const prior of [current, accepted, ...trackingEvidence]) {
+  const sources = [current, accepted, ...trackingEvidence];
+  for (const prior of sources) {
     if (!prior || prior.status === 'error') continue;
-    if (observedVoid && prior.labelId === observedVoid.labelId) {
-      remember(prior);
-      remember({ ...prior, ...observedVoid });
-      remember({ ...observedVoid, ...prior });
-    } else if (!next || !isActiveShipStationLabel(next) || identity(prior) !== identity(next)) {
-      remember(prior);
-    }
+    if (prior.status === 'voided' && !prior.trackingNumber) continue;
+    if (!next || !isActiveShipStationLabel(next) || identity(prior) !== identity(next)) remember(prior);
   }
   if (observedVoid) {
-    remember(observedVoid);
-    for (const prior of history.slice(0, previousCount)) {
-      if (prior.labelId !== observedVoid.labelId) continue;
-      remember({ ...observedVoid, ...prior });
-      remember({ ...prior, ...observedVoid });
+    const prior = sources.find(row => row?.labelId === observedVoid.labelId && row.status !== 'error');
+    const direct = prior ? verifiedLabelUpdate(prior, observedVoid) : observedVoid;
+    remember(direct);
+    const matches = new Map<string, FulfillmentLabelTracking>();
+    for (const row of history) {
+      if (!compatibleService(row, direct)) continue;
+      if (direct.trackingNumber) {
+        if (row.trackingNumber || !row.carrierCode) continue;
+        if (direct.carrierCode && normalizedCode(row.carrierCode) !== normalizedCode(direct.carrierCode)) continue;
+      } else if (!direct.carrierCode || row.carrierCode || !row.trackingNumber) continue;
+      const merged = { ...row, ...direct };
+      matches.set(identity(merged), merged);
     }
+    if (matches.size === 1) matches.forEach(remember);
   }
   if (history.length > previousCount) updates.fulfillmentLabelTracking = history;
 }
@@ -94,9 +117,17 @@ export function isRetiredShipStationTracking(
     retired.has(row.labelId) && isShipStationLabelTrackingCode(value, { ...row, status: 'voided' }));
 }
 
+export function isBuyerTrackingEligible(order: Record<string, unknown>, code: string, previouslyRetired = false) {
+  const { shipmentId, trackingLabel: label } = parseDeliveryOrderShipStation(order);
+  if (isMismatchedShipmentTracking(code, shipmentId, label)) return false;
+  if (previouslyRetired) return !!label && label.shipmentId === shipmentId && shipStationTrackingHref(label) === code;
+  return !isRetiredShipStationTracking(order, code);
+}
+
 export function retiredTrackingMatcher(stored: FulfillmentShipStationLabel, observed?: FulfillmentShipStationLabel) {
-  const sources = observed ? [stored, observed, { ...stored, ...observed }, { ...observed, ...stored }] : [stored];
-  return (code: string) => sources.some(source => isShipStationLabelTrackingCode(code, source));
+  const direct = observed && verifiedLabelUpdate(stored, observed);
+  return (code: string) => isShipStationLabelTrackingCode(code, direct) ||
+    (stored.status !== 'error' && isShipStationLabelTrackingCode(code, stored));
 }
 
 export function displacedTrackingMatcher(
@@ -177,7 +208,7 @@ export function fulfillmentStatusTracking(order: CommerceDocumentData, edit: {
     throw new ProfileReadError('failed-precondition', 409, 'Check the label in ShipStation. It does not match the order shipment.');
   }
   if ((label?.status === 'voided' && edit.useCarrierTracking) ||
-    (!preserve && !edit.useCarrierTracking && isRetiredShipStationTracking(order, requested))) {
+    (!preserve && !edit.useCarrierTracking && requested && !isBuyerTrackingEligible(order, requested))) {
     throw new ProfileReadError('failed-precondition', 409, 'This label was voided. Enter different tracking or refresh the order.');
   }
   if (edit.useCarrierTracking) {
@@ -209,7 +240,8 @@ export function shipStationLabelTrackingUpdates(
   if (ownership.mode === 'cleared' && numberedLabelId === ownership.numberedLabelId) {
     return { fulfillmentTrackingOwnership: ownership };
   }
-  const value = automaticShipStationTrackingUpdate(code, label, nextLabel);
+  const previous = label && nextLabel && compatibleService(label, nextLabel) ? label : undefined;
+  const value = automaticShipStationTrackingUpdate(code, previous, nextLabel);
   return {
     fulfillmentTrackingOwnership: {
       mode: 'automatic', status: ownership.status, numberedLabelId, code: value === undefined ? ownership.code : value,

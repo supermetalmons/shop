@@ -1,5 +1,5 @@
 import { commerceFieldValue, CommerceWriteConflict, isCommerceDeleteField, type CommerceUnitOfWork } from './commerceRepository.js';
-import { isBuyerOrderShippedNotificationEligible, shipmentEmailHeld, shipmentEmailUrl } from './buyerOrderShipped.js';
+import { isBuyerOrderShippedNotificationEligible, retiredShipmentEmailUrl, shipmentEmailHeld, shipmentEmailUrl } from './buyerOrderShipped.js';
 import { resolveFulfillmentTrackingHref } from '../../../../shared/fulfillmentTracking.js';
 import type { FulfillmentShipStationLabel } from '../../../../shared/contracts.js';
 import { runCommerceTransaction } from './commerceTransactions.js';
@@ -84,13 +84,14 @@ async function reconcileShipmentEmail(
   }
   if (emailReview && entry) {
     const url = entry.payload ? shipmentEmailUrl(record.data, entry) : resolveFulfillmentTrackingHref(fulfillment.fulfillmentTrackingCode);
-    const retired = url && (matchesRetiredTracking?.(url) || isRetiredShipStationTracking(after, url));
-    if (!held || (retired && reviewing && saved.trackingUrl !== url)) {
+    const previous = retiredShipmentEmailUrl(record.data, entry);
+    const retired = url && (matchesRetiredTracking?.(url) || isRetiredShipStationTracking(after, url)) ? url : previous;
+    if (!held || retired !== previous) {
       const reviewId = emailReview.id ??= crypto.randomUUID();
       mutation.updates = updates;
       updates.fulfillmentShippedLabel = {
         jobId: entry.jobId, reviewId, reviewUntilMs: nowMs + SHIPMENT_EMAIL_REVIEW_MS,
-        ...(retired ? { trackingUrl: url } : {}),
+        ...(retired ? { trackingUrl: retired } : {}),
       };
     }
     return after;

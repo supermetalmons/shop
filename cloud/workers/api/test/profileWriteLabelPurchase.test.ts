@@ -329,21 +329,30 @@ test('ShipStation stops purchases on current label errors and ignores earlier er
   }
 });
 
-test('conflicting duplicate dates block postage in either listing order on both purchase scans', async t => {
+test('conflicting dates for a checked or competing label block postage on both purchase scans', async t => {
   const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
   const failed = (ms: number) => ({
     label_id: 'failed', shipment_id: 'shipment-1', status: 'error', created_at: new Date(NOW_MS - 1000 + ms).toISOString(),
   });
   const other = { ...failed(500), label_id: 'other', tracking_number: 'NEW' };
-  for (const scan of [1, 2]) for (const rows of [[failed(800), failed(200), other], [other, failed(200), failed(800)]]) {
+  const competing = { ...failed(200), label_id: 'competing', status: 'processing' };
+  for (const scan of [1, 2]) for (const rows of [
+    [failed(800), failed(200), other], [other, failed(200), failed(800)], [failed(200)], [competing],
+  ]) {
     const order = purchaseOrder(t);
-    await order.patch({ 'shipstation.label': { labelId: 'failed', shipmentId: 'shipment-1', status: 'error' } });
+    const quotes = order.station().rateQuotes;
+    await order.patch({
+      'shipstation.label': { labelId: 'failed', shipmentId: 'shipment-1', status: 'error' },
+      'shipstation.latestVoidedLabel': { shipmentId: 'shipment-1', createdAt: NOW_MS - 600 },
+      'shipstation.voidedLabelIds': ['old'],
+    });
     let lists = 0;
     let charges = 0;
     const { response } = await handleProfileWriteRequest(request(path, LABEL_PURCHASE_BODY), order.env, path, {},
       d1Dependencies(async input => {
         const { pathname } = new URL(String(input));
         if (pathname === '/v2/labels/failed') return Response.json(failed(800));
+        if (pathname === '/v2/labels/competing') return Response.json({ ...failed(500), label_id: 'competing' });
         if (pathname === '/v2/labels') return Response.json({ labels: ++lists === scan ? rows : [failed(800)] });
         if (pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
         if (pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
@@ -354,8 +363,43 @@ test('conflicting duplicate dates block postage in either listing order on both 
     assert.equal(charges, 0);
     assert.equal(response.status, 409);
     assert.equal(lists, scan);
+    assert.deepEqual(order.station().rateQuotes, quotes);
     assert.equal(purchaseState(order)?.status, scan === 1 ? undefined : 'failed');
   }
+});
+
+test('checking a label cannot erase a saved date conflict and unlock postage', async t => {
+  const order = purchaseOrder(t);
+  const saved = NOW_MS - 400;
+  await order.patch({ 'shipstation.label': {
+    labelId: 'failed', shipmentId: 'shipment-1', status: 'error', purchasedAt: saved, errorCreatedAt: saved,
+  } });
+  const before = order.station();
+  const failed = { label_id: 'failed', shipment_id: 'shipment-1', status: 'error', created_at: new Date(saved + 200).toISOString() };
+  const other = { ...failed, label_id: 'other', created_at: new Date(saved + 100).toISOString() };
+  const active = { ...other, status: 'completed' };
+  let replacement = false;
+  const dependencies = d1Dependencies(async input => {
+    const { pathname } = new URL(String(input));
+    if (pathname === '/v2/labels/failed') return Response.json(failed);
+    if (pathname === '/v2/labels') return Response.json({ labels: [replacement ? active : other] });
+    if (pathname === '/v2/labels/other') return Response.json(active);
+    if (pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
+    assert.fail(`Unexpected request to ${pathname}`);
+  });
+  const purchase = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+  const check = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+  const lookup = { deliveryId: 7, dropId: 'card_nft_2' };
+  for (const path of [purchase, check, FULFILLMENT_SHIPSTATION_RATES_PATH, purchase] as const) {
+    const { response } = await handleProfileWriteRequest(request(path, path === purchase ? LABEL_PURCHASE_BODY : lookup),
+      order.env, path, {}, dependencies);
+    assert.equal(response.status, 409, path);
+    assert.deepEqual(order.station(), before);
+  }
+  replacement = true;
+  const { response } = await handleProfileWriteRequest(request(check, lookup), order.env, check, {}, dependencies);
+  assert.equal(response.status, 200);
+  assert.partialDeepStrictEqual(order.station().label, { labelId: 'other', status: 'completed' });
 });
 
 test('new tracking on an errored label stops the purchase until staff check it again', async t => {

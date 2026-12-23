@@ -89,6 +89,19 @@ test('a conflicting label cannot supply tracking to a new or pending email', asy
   }
 });
 
+test('a void blocks new mail but leaves a saved independent tracking link eligible', async () => {
+  const job = { deliveryId: DELIVERY_ID, dropId: DROP_ID, jobId: JOB_ID, idempotencyKey: `${DROP_ID}:${DELIVERY_ID}:order_shipped` };
+  const payload = await createBuyerOrderShippedNotificationJob({ ...job, order: order() });
+  const after = order({
+    fulfillmentTrackingCode: LABEL_URL,
+    shipstation: { shipmentId: LABEL.shipmentId, label: { ...LABEL, status: 'voided' } },
+  });
+  assert.equal(decideBuyerOrderShippedNotification({ ...job, after, before: {}, deliveryDocId: DELIVERY_ID }).kind, 'skip');
+  assert.equal(isBuyerOrderShippedNotificationEligible(after), false);
+  await assert.rejects(createBuyerOrderShippedNotificationJob({ ...job, order: after }), /requires a valid tracking URL/);
+  assert.equal(isBuyerOrderShippedNotificationEligible(after, { jobId: JOB_ID, payload }), true);
+});
+
 test('shipment emails retain matching, legacy and independent manual tracking links', async () => {
   for (const [shipmentId, tracking] of [
     [LABEL.shipmentId, LABEL_URL], [undefined, LABEL_URL], ['shipment-2', TRACKING_URL],

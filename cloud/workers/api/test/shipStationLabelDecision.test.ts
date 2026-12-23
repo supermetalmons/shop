@@ -150,13 +150,31 @@ test('ambiguous precision cannot establish that a competing error predates the c
   }
 });
 
-test('incompatible creation dates require review when they disagree about the order of errors', () => {
+test('incompatible creation dates for the same error require review regardless of other labels', () => {
   for (const [direct, listed] of [[1000, 2000], [1400, 1800], [1800, 1400]]) {
     const current = error('current', direct);
     const checked = { ...base, inactive: current, inactiveDate: direct };
     for (const phase of ['retry', 'recheck'] as const) {
-      const rows = [error('current', listed), error('competing', 1600)];
-      assert.equal(decideLabelScan(checked, rows, new Map(), phase).kind, 'review');
+      const disputed = error('current', listed);
+      for (const rows of [[disputed], [disputed, error('competing', 1600)], [{ ...disputed, status: 'voided' as const }]]) {
+        assert.equal(decideLabelScan(checked, rows, new Map(), phase).kind, 'review');
+      }
+      const saved = { ...checked, errorCreatedAt: listed };
+      assert.equal(decideLabelScan(saved, [], new Map(), phase).kind, 'review');
+    }
+  }
+});
+
+test('a competing error cannot hide a date conflict or a whole-second ambiguity across a void', () => {
+  const search = { ...base, latestVoidedLabelCreatedAt: 1800 };
+  const other = error('other', 1850);
+  for (const phase of ['initial', 'recheck'] as const) {
+    for (const [listed, direct] of [[1900, 1200], [1200, 1800], [2200, 1200], [2200, 1000], [1000, 1000]]) {
+      const row = { ...error('candidate', listed), status: 'processing' as const };
+      const verified = new Map([[row.labelId, { label: error(row.labelId, direct) }]]);
+      for (const rows of [[row], [row, other], [other, row], [row, error(row.labelId, listed)]]) {
+        assert.equal(decideLabelScan(search, rows, verified, phase).kind, 'review');
+      }
     }
   }
 });

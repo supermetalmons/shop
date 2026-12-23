@@ -83,8 +83,13 @@ and carrier details needed to recognize the previous link in the private
 response, other verified active candidates, and carrier details received
 before a number arrives. A confirmed void retires those values even
 after a replacement is adopted. A current label can establish its
-own number and usable tracking URL again. Historical IDs without any
-surviving tracking details cannot identify a previous link on their own.
+own number and usable tracking URL again. A void can use a prior partial
+observation for that label if there is one distinct compatible result.
+Carrier and service codes are compared case-insensitively. The service
+can distinguish a GlobalPost link from a USPS link even when the carrier
+and number are known. Buyer history, edits and
+email use the same eligibility rule. They never guess links by pairing
+old fragments with one another.
 
 | Mode | When the provider changes tracking |
 | --- | --- |
@@ -92,7 +97,8 @@ surviving tracking details cannot identify a previous link on their own.
 | `manual` | Preserve the staff value even if a later number happens to match it. **Use carrier link** and **Save** restore automatic updates even when the URL stays the same. |
 | `cleared` | Keep tracking empty for the same numbered label while Shipped, including temporary gaps in provider data. |
 
-A first number or replacement label can populate empty tracking. Leaving
+A first number or replacement label can populate empty tracking. A service
+change without a fresh number clears automatic tracking. Leaving
 Shipped resets a clear. A known conflict between the shipment and label
 prevents publishing that label's tracking to a buyer.
 
@@ -109,11 +115,17 @@ decision and updates tracking.
 
 A listing can block a purchase on an error. Discovery checks each distinct
 active candidate by ID, including candidates listed after a valid label.
-While a shipment email is pending, it also verifies newly listed voids.
+All scans verify newly listed voids for labels in tracking history.
+A staff label lookup also checks other listed voids for a pending shipment
+email. Rate and purchase scans select candidates independently of buyer
+email and outbox state.
 Only a direct response for the correct shipment can supply a replacement
 label, tracking number and PDF. Among verified active candidates the newest
 provider creation date wins. Label ID breaks ties and orders undated
 candidates consistently. A failed check prevents adoption or purchase.
+If a scan or adoption fails, the Worker tries to keep directly verified
+tracking for the same shipment. This private history write leaves the
+current label, quote and purchase claims untouched.
 Reprinting an active label can reuse its previously verified tracking.
 During an error on the same label and shipment, the private
 `retainedVerifiedDetails` flag marks preserved purchase and carrier details.
@@ -146,7 +158,9 @@ whole second and another supplies milliseconds within that second for the
 same label, the Worker keeps the finer timestamp. Both purchase scans do
 this for every competing error before deciding which errors are older.
 Before ordering errors, the Worker combines duplicate observations of each
-label. Conflicting timestamps or tracking numbers require staff review.
+label. Incompatible provider dates for a checked or competing error
+require staff review before either scan can clear a purchase. Checking
+the label again preserves the saved date while the conflict persists.
 When a listed active label resolves to an error, only its timestamp can
 refine the direct lookup. The lookup supplies the status and tracking.
 Local observation times never establish error order. A void seen only in a
@@ -173,7 +187,14 @@ URL. Once the email is saved, retries use its original URL, even after a
 staff edit. Discovery records confirmed voids immediately. It pauses
 pending mail while it verifies replacements, keeping the job ID, review
 ID, expiry and any affected URL privately in `fulfillmentShippedLabel`.
-A concurrent lookup cannot release another review's hold.
+A concurrent lookup cannot release another review's hold. Renewing the
+hold for the same job preserves the retired URL. An explicit void saves
+the void and reconciles the pending job in one transaction.
+
+Only a manual transition to Shipped can authorize mail. The publisher
+checks committed tracking and the order version before handing the job
+to the queue. A provider lookup in progress cannot prevent a new email
+from being queued before its result is recorded.
 
 The final decision uses the verified shipment state. Only a linked,
 active replacement with the same usable carrier URL can authorize an

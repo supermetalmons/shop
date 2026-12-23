@@ -6,7 +6,7 @@ import {
 import { getShipStationShipmentById, ShipStationRatesProviderError } from '../../../../../shared/shipstationRates.js';
 import type { CommerceDocumentData } from '../commerceRepository.js';
 import { ProfileReadError } from '../dataAccess.js';
-import { parseDeliveryFulfillmentState, parseDeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
+import { parseDeliveryOrderShipStation, parseFulfillmentLabelTracking } from '../deliveryOrderReadModel.js';
 import { loadDeliveryOrderDocument } from '../deliveryOrderStore.js';
 import { finishShipmentEmailReview, mutateDeliveryOrder, type ShipmentEmailReview } from '../fulfillmentStorePersistence.js';
 import type { CommerceWriteCommon } from '../profileWriteCommerce.js';
@@ -15,7 +15,9 @@ import {
   compareErrorDates, decideLabelScan, decideStoredLabel, hasNewErrorTracking, storedLabelWithoutLookup,
   type DiscoveredLabel, type LabelSearch, type ScanPhase,
 } from './labelDiscovery.js';
-import { persistFulfillmentShipStationLabel, reconcileStoredVoidTracking, recordInactiveLabel, rememberErrorDate } from './labelStore.js';
+import {
+  persistFulfillmentShipStationLabel, reconcileStoredVoidTracking, recordInactiveLabel, rememberErrorDate, retainVerifiedTracking,
+} from './labelStore.js';
 import { retireObsoleteShipStationLabel } from './shipmentStore.js';
 import {
   captureShipStationTracking, hasUnidentifiedPurchase, outstandingPurchaseLabel,
@@ -40,7 +42,11 @@ type Reconciliation = LabelContext & { order: CommerceDocumentData } & (
   | { purpose: 'recovery'; accepted: AcceptedPurchase }
 );
 
-type LabelReview = LabelSearch & { expected: ShipStationExpectation; shipped: boolean };
+type LabelReview = LabelSearch & {
+  expected: ShipStationExpectation;
+  lookup: boolean;
+  trackedIds: ReadonlySet<string>;
+};
 
 type ReconciledLabel =
   | { blocking: Label; downloadUrl?: string; inactive?: never; inactiveDate?: never }
@@ -71,10 +77,14 @@ type ScanOutcome =
   | { kind: 'clear'; review: LabelReview };
 
 async function scan(args: LabelContext, review: LabelReview, phase: ScanPhase, emailReview: ShipmentEmailReview = {}): Promise<ScanOutcome> {
+  const active: Label[] = [];
   let outcome: ScanOutcome | undefined;
   try {
-    outcome = await scanCandidates(args, review, phase, emailReview);
+    outcome = await scanCandidates(args, review, phase, emailReview, active);
     return outcome;
+  } catch (error) {
+    await retainVerifiedTracking(args, active);
+    throw error;
   } finally {
     if (outcome?.kind !== 'adopt' || !isActiveShipStationLabel(outcome.result.label)) {
       await finishShipmentEmailReview(args, emailReview);
@@ -83,7 +93,7 @@ async function scan(args: LabelContext, review: LabelReview, phase: ScanPhase, e
 }
 
 async function scanCandidates(
-  args: LabelContext, review: LabelReview, phase: ScanPhase, emailReview: ShipmentEmailReview,
+  args: LabelContext, review: LabelReview, phase: ScanPhase, emailReview: ShipmentEmailReview, active: Label[],
 ): Promise<ScanOutcome> {
   const holdPendingEmail = () => mutateDeliveryOrder({
     ...args,
@@ -92,15 +102,17 @@ async function scanCandidates(
       return { value: undefined, emailReview };
     },
   });
-  if (review.shipped && phase === 'replacement-only' && !emailReview.id) await holdPendingEmail();
+  if (phase === 'replacement-only' && !emailReview.id) await holdPendingEmail();
   const rows = await listShipStationLabelsForShipment(args.apiKey, args.shipmentId, options(args));
   const verified = new Map<string, ShipStationLabelResult>();
   const listed = rows.map(row => row.label);
   let search = review;
   const remaining = listed.filter(label => label.labelId !== review.inactive?.labelId && !review.voidedLabelIds.has(label.labelId));
-  if (review.shipped && phase !== 'replacement-only' && !emailReview.id && remaining.length) await holdPendingEmail();
   const candidates = new Set(remaining.filter(label => isActiveShipStationLabel(label) ||
-    (emailReview.id && label.status === 'voided')).map(label => label.labelId));
+    (label.status === 'voided' && review.trackedIds.has(label.labelId))).map(label => label.labelId));
+  const listedVoids = review.lookup ? remaining.filter(label => label.status === 'voided') : [];
+  if (!emailReview.id && (candidates.size || listedVoids.length)) await holdPendingEmail();
+  if (emailReview.id) for (const label of listedVoids) candidates.add(label.labelId);
   let failure: ShipStationLabelProviderError | ProfileReadError | undefined;
   for (const id of [...candidates].sort()) {
     let direct: ShipStationLabelResult;
@@ -118,22 +130,13 @@ async function scanCandidates(
       continue;
     }
     verified.set(id, direct);
+    if (isActiveShipStationLabel(direct.label)) active.push(direct.label);
     if (direct.label.status === 'voided') {
       const { ids, latestVoidedLabelCreatedAt } = await recordInactiveLabel({ ...args, emailReview }, review.expected, direct.label);
       search = { ...search, voidedLabelIds: ids, latestVoidedLabelCreatedAt };
     }
   }
-  const active = [...verified.values()].map(({ label }) => label).filter(isActiveShipStationLabel);
-  if (failure) {
-    if (active.length) await mutateDeliveryOrder({
-      ...args,
-      build: ({ data }) => {
-        requireShipStationState(data, review.expected);
-        return { value: undefined, trackingEvidence: active };
-      },
-    });
-    throw failure;
-  }
+  if (failure) throw failure;
   const decision = decideLabelScan(search, listed, verified, phase);
   if (decision.kind === 'review') throw new ProfileReadError('aborted', 409, decision.reason);
   if (decision.kind === 'adopt' && isActiveShipStationLabel(decision.result.label)) {
@@ -173,8 +176,8 @@ async function reconcile(args: Reconciliation): Promise<ReconciledLabel> {
     throw new ProfileReadError('aborted', 409, 'Check purchase status and confirm the label before retrying.');
   }
   let review: LabelReview = {
-    expected, ...initial.labelErrorHistory,
-    shipped: parseDeliveryFulfillmentState(args.order).fulfillmentStatus === 'Shipped',
+    expected, lookup, ...initial.labelErrorHistory,
+    trackedIds: new Set(parseFulfillmentLabelTracking(args.order).map(row => row.labelId)),
     voidedLabelIds: new Set(initial.voidedLabelIds),
     latestVoidedLabelCreatedAt: initial.latestVoidedLabelCreatedAt, inactive: stored,
     inactiveDate: args.purpose === 'after-update' ? args.inactiveDate : undefined,
@@ -255,9 +258,9 @@ async function reconcile(args: Reconciliation): Promise<ReconciledLabel> {
           inactive = recorded.label;
         } else {
           directError = result;
-          if (lookup || stored.status !== label.status) {
+          const { time: errorCreatedAt, conflict } = compareErrorDates(review.errorCreatedAt, label.purchasedAt);
+          if (!conflict && (lookup || stored.status !== label.status)) {
             inactive = await save(result, undefined, unidentified ? undefined : emailReview);
-            const errorCreatedAt = compareErrorDates(label.purchasedAt, review.errorCreatedAt).time;
             review = { ...review, errorCreatedAt, errorPeers: errorCreatedAt === review.errorCreatedAt ? review.errorPeers : [] };
           } else inactive = stored;
         }

@@ -9,7 +9,7 @@ import type { FulfillmentShipStationLabel, FulfillmentShipStationRate } from '..
 import { ProfileReadError } from '../dataAccess.js';
 import { loadDeliveryOrderDocument, type DeliveryOrderDocument } from '../deliveryOrderStore.js';
 import { commerceFieldValue, type CommerceDocumentData } from '../commerceRepository.js';
-import { displacedTrackingMatcher, retiredTrackingMatcher, shipStationLabelTrackingUpdates } from './tracking.js';
+import { displacedTrackingMatcher, retiredTrackingMatcher, shipStationLabelTrackingUpdates, verifiedLabelUpdate } from './tracking.js';
 import { mutateDeliveryOrder, type ShipmentEmailReview } from '../fulfillmentStorePersistence.js';
 import type { FulfillmentDeliveryOrderUpdates } from '../fulfillmentDeliveryOrderUpdates.js';
 import type { FulfillmentStoreContext } from '../profileWriteCommerce.js';
@@ -121,6 +121,23 @@ export async function commitLabelObservation<T>(
   }
 }
 
+export async function retainVerifiedTracking(args: LabelOrder, labels: readonly FulfillmentShipStationLabel[]) {
+  const active = labels.filter(label => isActiveShipStationLabel(label) && (label.trackingNumber || label.carrierCode));
+  if (!active.length) return;
+  try {
+    await commitLabelObservation(active[0], signal => mutateDeliveryOrder({
+      ...args, common: { ...args.common, signal },
+      build: ({ data }) => {
+        rejectIrlShipStationOrder(data);
+        const { shipmentId } = parseDeliveryOrderShipStation(data);
+        return { value: undefined, trackingEvidence: active.filter(label => label.shipmentId === shipmentId) };
+      },
+    }));
+  } catch {
+    console.error({ event: 'shipstation_tracking_history_write_failed', dropId: args.dropId, deliveryId: args.deliveryId });
+  }
+}
+
 export async function recordInactiveLabel(
   args: LabelOrder & { emailReview?: ShipmentEmailReview; paidLabel?: FulfillmentShipStationLabel },
   expected: ShipStationExpectation,
@@ -145,7 +162,7 @@ export async function recordInactiveLabel(
       const current = station.label;
       const ids = new Set(station.voidedLabelIds);
       const label = voided && current?.labelId === observed.labelId && current.shipmentId === observed.shipmentId
-        ? { ...current, ...observed, status: 'voided' as const }
+        ? { ...verifiedLabelUpdate(current, observed, station.retainedVerifiedDetails), status: 'voided' as const }
         : undefined;
       const updates: FulfillmentDeliveryOrderUpdates = voided && voidedPurchase
         ? voidedPurchaseUpdates(station.labelPurchase, voidedPurchase, expected, args.wallet, !!label) : {};
@@ -168,9 +185,9 @@ export async function recordInactiveLabel(
       }
       const original = accepted ?? args.paidLabel;
       const paid = original?.labelId === observed.labelId && original.shipmentId === observed.shipmentId ? original : undefined;
-      let matchesRetiredTracking = voided ? retiredTrackingMatcher(observed, paid) : undefined;
+      let matchesRetiredTracking = voided ? retiredTrackingMatcher(paid ?? observed, observed) : undefined;
       if (label && current) {
-        matchesRetiredTracking = retiredTrackingMatcher(current, observed);
+        matchesRetiredTracking = retiredTrackingMatcher(current, label);
         const changed = shipStationLabelIdentity(current) !== shipStationLabelIdentity(label);
         if (changed) {
           label.purchasedAt ||= current.purchasedAt || args.common.nowMs;
@@ -223,13 +240,11 @@ export function purchasedLabelDetails(label: FulfillmentShipStationLabel, rate: 
 function mergeLabelDetails(args: LabelWrite, previous: FulfillmentShipStationLabel | undefined, verified: boolean) {
   const observed = args.result.label;
   if (!previous) return observed;
-  if (!verified) return observed.status === 'error' ? { ...previous, ...observed } : observed;
+  if (observed.status !== 'error') return verifiedLabelUpdate(previous, observed, verified);
+  if (!verified) return { ...previous, ...observed };
   const { trackingNumber, ...details } = previous;
-  if (observed.status === 'error') {
-    const diagnostic = observed.trackingNumber ?? (previous.status === 'error' ? trackingNumber : undefined);
-    return { ...details, status: observed.status, ...(diagnostic ? { trackingNumber: diagnostic } : {}) };
-  }
-  return { ...(previous.status === 'error' ? details : previous), ...observed };
+  const diagnostic = observed.trackingNumber ?? (previous.status === 'error' ? trackingNumber : undefined);
+  return { ...details, status: observed.status, ...(diagnostic ? { trackingNumber: diagnostic } : {}) };
 }
 
 function planLabelWrite(order: CommerceDocumentData, args: LabelWrite) {
@@ -281,7 +296,7 @@ function planLabelWrite(order: CommerceDocumentData, args: LabelWrite) {
   const history = previous && station.labelErrorHistory;
   // A listing conflict for the current ID may echo its local purchasedAt fallback.
   const echoed = previous && args.operation !== 'purchase' && args.result.source === 'list';
-  const errorCreatedAt = active ? undefined : compareErrorDates(echoed ? undefined : observed.purchasedAt, history?.errorCreatedAt).time;
+  const errorCreatedAt = active ? undefined : compareErrorDates(history?.errorCreatedAt, echoed ? undefined : observed.purchasedAt).time;
   const purchasedAt = verified ? details.purchasedAt : errorCreatedAt ?? details.purchasedAt;
   const label = { ...details, purchasedAt: purchasedAt || args.common.nowMs };
   const retainedVerifiedDetails = !active && (args.operation === 'purchase' || verified);
@@ -324,13 +339,20 @@ function planLabelWrite(order: CommerceDocumentData, args: LabelWrite) {
   };
 }
 
-export function persistFulfillmentShipStationLabel(args: LabelWrite): Promise<FulfillmentShipStationLabel> {
-  return mutateDeliveryOrder({ ...args, build: ({ data, version }) => {
-    if (args.operation === 'confirmation' && version !== args.orderVersion) {
-      throw new ProfileReadError('aborted', 409, 'The order changed. Check purchase status again.');
+export async function persistFulfillmentShipStationLabel(args: LabelWrite): Promise<FulfillmentShipStationLabel> {
+  try {
+    return await mutateDeliveryOrder({ ...args, build: ({ data, version }) => {
+      if (args.operation === 'confirmation' && version !== args.orderVersion) {
+        throw new ProfileReadError('aborted', 409, 'The order changed. Check purchase status again.');
+      }
+      return planLabelWrite(data, args);
+    } });
+  } catch (error) {
+    if (args.operation !== 'purchase' && args.result.source === 'lookup') {
+      await retainVerifiedTracking(args, [args.result.label, ...args.result.trackingEvidence ?? []]);
     }
-    return planLabelWrite(data, args);
-  } });
+    throw error;
+  }
 }
 
 export async function rememberErrorDate(

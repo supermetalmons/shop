@@ -63,20 +63,14 @@ function couldBeTruncated(earlier: number, later: number) {
 }
 
 // Only refine timestamps for the same error. Distinct labels retain millisecond ordering.
-export function compareErrorDates(primary: number | undefined, fallback: number | undefined) {
-  if (primary === undefined || fallback === undefined || primary === fallback) {
-    return { time: primary ?? fallback, conflict: false };
+export function compareErrorDates(...dates: (number | undefined)[]) {
+  let time: number | undefined;
+  for (const date of dates) {
+    if (date === undefined || date === time) continue;
+    if (time === undefined || couldBeTruncated(time, date)) time = date;
+    else if (!couldBeTruncated(date, time)) return { time, conflict: true };
   }
-  const earlier = Math.min(primary, fallback);
-  const later = Math.max(primary, fallback);
-  if (couldBeTruncated(earlier, later)) return { time: later, conflict: false };
-  return { time: primary, conflict: true };
-}
-
-function errorTiming(direct: number | undefined, listed: number | undefined, saved: number | undefined) {
-  const observed = compareErrorDates(direct, listed);
-  const history = compareErrorDates(observed.time, saved);
-  return { time: history.time, conflict: observed.conflict, historyConflict: history.conflict };
+  return { time, conflict: false };
 }
 
 type ScanDecision =
@@ -86,7 +80,7 @@ type ScanDecision =
   | { kind: 'check-pending' | 'clear'; inactiveDate?: number };
 
 const ambiguousErrors = {
-  kind: 'review', reason: 'Multiple ShipStation label errors cannot be ordered. Check the labels in ShipStation before retrying.',
+  kind: 'review', reason: 'The order of label events is unclear. Check the labels in ShipStation before retrying.',
 } as const;
 
 export type ScanPhase = 'initial' | 'retry' | 'recheck' | 'replacement-only' | 'missing';
@@ -152,12 +146,15 @@ export function decideLabelScan(
   const current = inactive?.status === 'error' ? inactive : undefined;
   const listedDate = inactive && listed.find(row => row.labelId === inactive.labelId && row.status === inactive.status)?.purchasedAt;
   const previousDate = search.errorCreatedAt ?? (search.errorPeers.length ? current?.purchasedAt : undefined);
-  const observed = errorTiming(search.inactiveDate, listedDate, previousDate);
-  const conflictingDates = current && observed.conflict;
+  const observed = compareErrorDates(search.inactiveDate, listedDate, previousDate);
+  if (current) {
+    const stale = rows.filter(row => row.labelId === current.labelId && row.status !== 'error');
+    if (observed.conflict || compareErrorDates(observed.time, ...stale.map(row => row.purchasedAt)).conflict) return ambiguousErrors;
+  }
   const inactiveDate = current ? observed.time : search.inactiveDate ?? listedDate;
-  const cutoff = current ? Math.max(conflictingDates ? 0 : inactiveDate ?? 0, voidDate ?? 0) : voidDate ?? inactiveDate;
+  const cutoff = current ? Math.max(inactiveDate ?? 0, voidDate ?? 0) : voidDate ?? inactiveDate;
   const known = new Map<string, string | null>();
-  if (current && !conflictingDates && inactiveDate !== undefined && inactiveDate === previousDate) {
+  if (current && inactiveDate !== undefined && inactiveDate === previousDate) {
     for (const peer of search.errorPeers) known.set(peer.labelId, peer.trackingNumber);
   }
 
@@ -180,13 +177,12 @@ export function decideLabelScan(
     if (candidate.status !== 'error') continue;
 
     const peer = known.has(candidate.labelId);
-    const timing = errorTiming(candidate.purchasedAt, row.purchasedAt, peer ? previousDate : undefined);
+    const timing = compareErrorDates(candidate.purchasedAt, row.purchasedAt, peer ? previousDate : undefined);
+    if (timing.conflict) return ambiguousErrors;
     const label = candidate.purchasedAt !== undefined && timing.time !== candidate.purchasedAt
       ? { ...candidate, purchasedAt: timing.time } : candidate;
-    if (timing.historyConflict) return ambiguousErrors;
     if (cutoff !== undefined && label.purchasedAt !== undefined && label.purchasedAt < cutoff) {
       if (couldBeTruncated(label.purchasedAt, cutoff)) return ambiguousErrors;
-      if (current && timing.conflict && row.purchasedAt !== undefined && row.purchasedAt >= cutoff) return ambiguousErrors;
       continue;
     }
     if (peer && label.purchasedAt === inactiveDate &&
@@ -201,8 +197,7 @@ export function decideLabelScan(
     if (current && phase !== 'recheck') return { kind: 'hold' };
     return { kind: 'clear', inactiveDate };
   }
-  if (conflictingDates || (phase !== 'recheck' && current &&
-    (inactiveDate === undefined || candidates.some(row => row.purchasedAt === undefined)))) {
+  if (phase !== 'recheck' && current && (inactiveDate === undefined || candidates.some(row => row.purchasedAt === undefined))) {
     return ambiguousErrors;
   }
 
