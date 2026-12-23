@@ -375,7 +375,11 @@ test('domain clients select authenticated routes through injected transport', as
   assert.equal(calls[7]?.replaySafe, true);
   assert.equal(calls[12]?.replaySafe, true);
   assert.equal(calls[19]?.headers?.['X-Mons-Expected-Status'], 'unset');
-  for (const call of calls.slice(-4)) assert.equal(call.headers?.['X-Mons-Tracking'], 'label');
+  assert.equal(calls[19]?.headers?.['X-Mons-Order-Tracking'], '2');
+  for (const call of calls.slice(-5)) {
+    assert.equal(call.headers?.['X-Mons-Tracking'], 'label');
+    assert.equal(call.headers?.['X-Mons-Order-Tracking'], '2');
+  }
 });
 
 test('automatic saves carry a compatible URL for older Workers', async () => {
@@ -384,11 +388,99 @@ test('automatic saves carry a compatible URL for older Workers', async () => {
     const api = createFulfillmentApiClient(async (_path, data, _credential, options) => {
       assert.deepEqual(data, { deliveryId: 17, status: 'Shipped', dropId: 'card_nft_2', trackingCode: value });
       assert.equal(options?.headers?.['X-Mons-Tracking'], mode);
+      assert.equal(options?.headers?.['X-Mons-Order-Tracking'], '2');
       assert.equal(options?.headers?.['X-Mons-Expected-Status'], 'Preparing');
       return { deliveryId: 17, fulfillmentStatus: 'Shipped', fulfillmentTrackingCode: value };
     });
     await api.updateFulfillmentStatus(17, 'Shipped', 'card_nft_2', 'Preparing', { mode, value });
   }
+});
+
+test('versioned fulfillment responses require a positive version and an explicit tracking code or clear', () => {
+  const shipment = { deliveryId: 7, shipmentId: 'shipment-1' };
+  const label = { shipmentId: shipment.shipmentId, labelId: 'label-1', status: 'completed' };
+  const status = { deliveryId: 7, fulfillmentStatus: 'Shipped' };
+  const voided = { ...shipment, label: { ...label, status: 'voided' } };
+  assert.equal(parseFulfillmentStatusUpdate({ ...status, fulfillmentTrackingCode: null }), null);
+  for (const fulfillmentTrackingCode of [null, 'TRACK-1']) {
+    assert.equal(parseVoidFulfillmentShipStationLabel({ ...voided, fulfillmentTrackingCode }), null);
+  }
+  for (const [parse, response] of [
+    [parseFulfillmentStatusUpdate, status],
+    [parseAddFulfillmentOrderToShipStation, { ...shipment, alreadyAdded: true }],
+    [parseGetFulfillmentShipStationLabel, { ...shipment, label }],
+    [parsePurchaseFulfillmentShipStationLabel, { ...shipment, label, alreadyPurchased: false }],
+    [parseGetFulfillmentShipStationRates, { ...shipment, packageCount: 1, rates: [], invalidRates: [] }],
+    [parseVoidFulfillmentShipStationLabel, voided],
+  ] as const) {
+    const versioned = { ...response, fulfillmentTrackingVersion: 42 };
+    assert.equal(parse(versioned), null);
+    for (const fulfillmentTrackingCode of [null, 'TRACK-1', 'https://tracking.example/7']) {
+      const tracked = { ...versioned, fulfillmentTrackingCode };
+      assert.deepEqual(parse(tracked), tracked);
+    }
+    for (const fulfillmentTrackingCode of [undefined, '', ' TRACK-1', 'TRACK-1 ', false, 1]) {
+      assert.equal(parse({ ...versioned, fulfillmentTrackingCode }), null);
+    }
+    for (const fulfillmentTrackingVersion of [undefined, null, '1', 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      assert.equal(parse({ ...response, fulfillmentTrackingVersion, fulfillmentTrackingCode: 'TRACK-1' }), null);
+    }
+  }
+});
+
+test('only a versioned unknown purchase without an active label or PDF can offer label confirmation', () => {
+  const offer = {
+    deliveryId: 7, shipmentId: 'shipment-1', purchaseUnknown: true, canConfirmLabel: true,
+    fulfillmentTrackingCode: null, fulfillmentTrackingVersion: 8,
+  };
+  assert.deepEqual(parseGetFulfillmentShipStationLabel(offer), offer);
+  for (const invalid of [
+    { canConfirmLabel: false }, { canConfirmLabel: 'true' }, { purchaseUnknown: false },
+    { fulfillmentTrackingVersion: 0 }, { labelDownloadUrl: 'https://example.com/label.pdf' },
+    { label: { labelId: 'label-1', shipmentId: offer.shipmentId, status: 'completed' } },
+  ]) assert.equal(parseGetFulfillmentShipStationLabel({ ...offer, ...invalid }), null);
+  assert.equal(parseGetFulfillmentShipStationLabel({
+    deliveryId: 7, shipmentId: 'shipment-1', purchaseUnknown: true, canConfirmLabel: true,
+  }), null);
+});
+
+test('label confirmation requires the exact active label, shipment and a newer order version', async () => {
+  const shipmentId = 'shipment-1';
+  const confirmLabel = { labelId: 'label-1', shipmentId, orderVersion: 8 };
+  const label = { labelId: 'label-1', shipmentId, status: 'completed' };
+  const result = { deliveryId: 7, shipmentId, label, fulfillmentTrackingCode: null, fulfillmentTrackingVersion: 9 };
+  const confirm = (patch: object) => createFulfillmentApiClient(async ({ path }, body, _, options) => {
+    assert.equal(path, '/fulfillment/shipstation-label');
+    assert.equal(options?.headers?.['X-Mons-Order-Tracking'], '2');
+    assert.deepEqual(body, { deliveryId: 7, dropId: 'card_nft_2', confirmLabel });
+    return { ...result, ...patch };
+  }).getFulfillmentShipStationLabel(7, 'card_nft_2', confirmLabel);
+  assert.deepEqual(await confirm({}), result);
+  assert.equal((await confirm({ label: { ...label, status: 'processing' } })).label?.status, 'processing');
+  for (const invalid of [
+    { purchaseUnknown: true }, { fulfillmentTrackingVersion: 8 }, { deliveryId: 8 },
+    { shipmentId: 'other', label: { ...label, shipmentId: 'other' } },
+    { label: { ...label, labelId: 'other' } }, { label: { ...label, status: 'voided' } },
+    { label: { ...label, status: 'error' } }, { label: undefined },
+  ]) await assert.rejects(confirm(invalid), /Invalid fulfillment ShipStation label response/);
+});
+
+test('listed fulfillment orders preserve valid tracking versions even when the code is absent', async () => {
+  const order = {
+    dropId: 'card_nft_2', deliveryId: 7, owner: OWNER, status: 'ready_to_ship',
+    address: {}, boxes: [], looseDudes: [], cardClaims: [], relics: [],
+  };
+  const list = (fields: object) => createFulfillmentApiClient(async () => ({
+    orders: [{ ...order, ...fields }],
+  })).listFulfillmentOrders({ dropId: order.dropId });
+  for (const fields of [
+    { fulfillmentTrackingVersion: 1 },
+    { fulfillmentTrackingVersion: Number.MAX_SAFE_INTEGER, fulfillmentTrackingCode: 'TRACK-1' },
+  ]) assert.deepEqual((await list(fields)).orders, [{ ...order, ...fields }]);
+  for (const fulfillmentTrackingVersion of [null, '1', 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(list({ fulfillmentTrackingVersion }), /Invalid fulfillment orders response/);
+  }
+  await assert.rejects(list({ fulfillmentTrackingCode: null }), /Invalid fulfillment orders response/);
 });
 
 test('fulfillment orders require a valid card-claims array at the API boundary', async () => {
@@ -485,7 +577,7 @@ test('domain client factories apply successful response contracts', async () => 
   };
   const fulfillment = createFulfillmentApiClient(async ({ path: pathname }, data, _credential, options) => {
     assert.equal(pathname, '/fulfillment/order-status');
-    assert.deepEqual(options?.headers, { 'X-Mons-Expected-Status': 'Shipped' });
+    assert.deepEqual(options?.headers, { 'X-Mons-Expected-Status': 'Shipped', 'X-Mons-Order-Tracking': '2' });
     assert.deepEqual(data, {
       deliveryId: 17,
       status: 'Shipped',
@@ -2163,6 +2255,20 @@ test('API write response validators accept only exact public contracts', () => {
     invalidRates: [],
   };
   assert.deepEqual(parseGetFulfillmentShipStationRates(shipStationRates), shipStationRates);
+  for (const [parse, response] of [
+    [parseAddFulfillmentOrderToShipStation, shipment],
+    [parseGetFulfillmentShipStationLabel, shipStationLabel],
+    [parsePurchaseFulfillmentShipStationLabel, shipStationLabelPurchase],
+    [parseGetFulfillmentShipStationRates, shipStationRates],
+  ] as const) {
+    for (const fulfillmentTrackingCode of [null, 'TRACK-1', 'https://tracking.example/7']) {
+      const tracked = { ...response, fulfillmentTrackingCode };
+      assert.deepEqual(parse(tracked), tracked);
+    }
+    for (const fulfillmentTrackingCode of ['', ' TRACK-1', 'TRACK-1 ', false, 1]) {
+      assert.equal(parse({ ...response, fulfillmentTrackingCode }), null);
+    }
+  }
   const retryableRates = { ...shipStationRates, ...retryable };
   assert.deepEqual(parseGetFulfillmentShipStationRates(retryableRates), retryableRates);
   assert.equal(parseGetFulfillmentShipStationRates({ ...retryableRates, canRetryLabel: 'true' }), null);

@@ -8,7 +8,10 @@ import {
   walletHasFulfillmentAddressAdminAccess,
 } from '../../../../shared/fulfillmentAccess.js';
 import { FULFILLMENT_STATUS_OPTIONS } from '../../../../shared/fulfillmentStatus.js';
-import { FULFILLMENT_EXPECTED_STATUS_HEADER, FULFILLMENT_TRACKING_HEADER } from '../../../../shared/fulfillmentTracking.js';
+import {
+  FULFILLMENT_EXPECTED_STATUS_HEADER, FULFILLMENT_ORDER_TRACKING_HEADER, FULFILLMENT_ORDER_TRACKING_VERSIONED,
+  FULFILLMENT_TRACKING_HEADER,
+} from '../../../../shared/fulfillmentTracking.js';
 import {
   createProfileAddressId,
   PROFILE_ADDRESS_ID_PATTERN,
@@ -224,6 +227,12 @@ async function updateFulfillmentStatus(
     useCarrierTracking: trackingMode === 'carrier',
     wallet,
   });
+  if (common.orderTracking) {
+    common.orderTracking.snapshot = {
+      fulfillmentTrackingCode: mutation.response.fulfillmentTrackingCode ?? null,
+      fulfillmentTrackingVersion: mutation.version,
+    };
+  }
   if (mutation.decision.kind === 'skip') {
     dependencies.log({
       event: 'buyer_order_shipped_notification_skipped',
@@ -366,7 +375,17 @@ export async function handleProfileWriteRequest(
       if (isStaffOnlyApiPath(path) && !isStaffRequestIdentity(identity)) {
         throw new ProfileReadError('unauthenticated', 401, 'Staff wallet authentication is required.');
       }
+      const protocol = request.headers.get(FULFILLMENT_ORDER_TRACKING_HEADER);
+      const versioned = protocol === FULFILLMENT_ORDER_TRACKING_VERSIONED;
+      const labelOperation = path === fulfillmentRoutes.label.path || path === fulfillmentRoutes.rates.path ||
+        path === fulfillmentRoutes.labelPurchase.path;
+      const includeTracking = versioned
+        ? labelOperation || path === fulfillmentRoutes.labelVoid.path || path === fulfillmentRoutes.shipment.path ||
+          path === fulfillmentRoutes.orderStatus.path
+        : protocol === '1' && labelOperation;
+      const orderTracking: CommerceWriteCommon['orderTracking'] = includeTracking ? {} : undefined;
       const common = {
+        orderTracking,
         nowMs: dependencies.nowMs(),
         pauseForRatePoll: dependencies.pauseForRatePoll,
         providerFetch: trackedFetch,
@@ -388,9 +407,16 @@ export async function handleProfileWriteRequest(
         defer: dependencies.defer,
       });
       // Older fulfillment tabs reject unknown tracking fields.
+      if (!versioned && path === fulfillmentRoutes.label.path && isRecord(payload)) delete payload.canConfirmLabel;
       if (isRecord(payload) && request.headers.get(FULFILLMENT_TRACKING_HEADER) !== 'label') {
         if (isRecord(payload.label)) delete payload.label.trackable;
-        if (path === fulfillmentRoutes.shipment.path) delete payload.fulfillmentTrackingCode;
+        if (!versioned && path === fulfillmentRoutes.shipment.path) delete payload.fulfillmentTrackingCode;
+      }
+      if (orderTracking?.snapshot && isRecord(payload)) {
+        if (path !== fulfillmentRoutes.shipment.path) {
+          payload.fulfillmentTrackingCode = orderTracking.snapshot.fulfillmentTrackingCode;
+        }
+        if (versioned) payload.fulfillmentTrackingVersion = orderTracking.snapshot.fulfillmentTrackingVersion;
       }
       return { response: jsonResponse(payload, 200), metrics, authOutcome: 'accepted' };
     } catch (error) {

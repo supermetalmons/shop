@@ -11,6 +11,8 @@ export {
 } from './trackingLinks.ts';
 
 export const FULFILLMENT_TRACKING_HEADER = 'X-Mons-Tracking';
+export const FULFILLMENT_ORDER_TRACKING_HEADER = 'X-Mons-Order-Tracking';
+export const FULFILLMENT_ORDER_TRACKING_VERSIONED = '2';
 export const FULFILLMENT_EXPECTED_STATUS_HEADER = 'X-Mons-Expected-Status';
 
 export function isShipStationPurchaseUnresolved(status: unknown): boolean {
@@ -62,6 +64,10 @@ export function isShipStationLabelTrackingCode(code: string | undefined, label: 
   return Boolean(normalized && label && (normalized === label.trackingNumber?.trim() || normalized === carrierTrackingHref(label)));
 }
 
+export function isAutomaticShipStationTracking(code: string | undefined, label: TrackingLabel | undefined): boolean {
+  return Boolean(code && label && (code === label.trackingNumber || code === shipStationTrackingHref(label)));
+}
+
 export function isMismatchedShipmentTracking(
   code: string | undefined,
   shipmentId: string | undefined,
@@ -81,6 +87,18 @@ export function fulfillmentTrackingForShipment(
   return useLabel ? shipStationTrackingHref(label) ?? trackingCode : trackingCode;
 }
 
+export function automaticShipStationTrackingUpdate(
+  currentTrackingCode: string | undefined,
+  currentLabel: FulfillmentShipStationLabel | undefined,
+  nextLabel: FulfillmentShipStationLabel | undefined,
+): string | null | undefined {
+  if (nextLabel && isActiveShipStationLabel(nextLabel)) {
+    if (nextLabel.trackingNumber) return shipStationTrackingHref(nextLabel) ?? nextLabel.trackingNumber;
+    if (currentLabel?.labelId === nextLabel.labelId && currentLabel.shipmentId === nextLabel.shipmentId) return undefined;
+  }
+  return currentTrackingCode ? null : undefined;
+}
+
 export function shipStationTrackingCodeUpdate(
   currentTrackingCode: string | undefined,
   currentLabel: FulfillmentShipStationLabel | undefined,
@@ -88,17 +106,10 @@ export function shipStationTrackingCodeUpdate(
   currentStatus?: FulfillmentStatus,
 ): string | null | undefined {
   if (!nextLabel) return undefined;
-  const sameLabel = currentLabel?.labelId === nextLabel.labelId;
-  const cleared = !currentTrackingCode && currentStatus === 'Shipped' && sameLabel &&
+  const cleared = !currentTrackingCode && currentStatus === 'Shipped' && currentLabel?.labelId === nextLabel.labelId &&
     currentLabel.trackingNumber && isActiveShipStationLabel(currentLabel);
-  const manual = currentTrackingCode && currentTrackingCode !== currentLabel?.trackingNumber &&
-    currentTrackingCode !== shipStationTrackingHref(currentLabel) &&
+  const manual = currentTrackingCode && !isAutomaticShipStationTracking(currentTrackingCode, currentLabel) &&
     !isMismatchedShipmentTracking(currentTrackingCode, nextLabel.shipmentId, currentLabel);
   if (cleared || manual) return undefined;
-  const active = isActiveShipStationLabel(nextLabel);
-  if (active && nextLabel.trackingNumber) {
-    return shipStationTrackingHref(nextLabel) ?? nextLabel.trackingNumber;
-  }
-  if (currentTrackingCode && (!sameLabel || !active)) return null;
-  return undefined;
+  return automaticShipStationTrackingUpdate(currentTrackingCode, currentLabel, nextLabel);
 }

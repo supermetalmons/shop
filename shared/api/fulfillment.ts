@@ -5,6 +5,7 @@ import type {
   FulfillmentManualReviewPage,
   FulfillmentOrder,
   FulfillmentOrdersCursor,
+  FulfillmentTrackingResponse,
   GetFulfillmentShipStationLabelRequest,
   GetFulfillmentShipStationLabelResponse,
   GetFulfillmentShipStationRatesRequest,
@@ -31,10 +32,9 @@ type UpdateFulfillmentStatusRequest = {
   trackingCode?: string;
 };
 
-export type DeliveryOrderFulfillmentResponse = {
+export type DeliveryOrderFulfillmentResponse = FulfillmentTrackingResponse & {
   deliveryId: number;
   fulfillmentStatus: FulfillmentStatus | '';
-  fulfillmentTrackingCode?: string;
   buyerOrderShippedEmailState?: FulfillmentOrder['buyerOrderShippedEmailState'];
 };
 

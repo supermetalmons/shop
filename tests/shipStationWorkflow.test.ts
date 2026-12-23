@@ -134,7 +134,7 @@ function mount(initialOrders: FulfillmentOrder[] = [order()], overrides: Partial
       onClose,
       isCurrentScope,
     }, api);
-    return { workflow, orders, selectedKey, openOrder: setSelectedKey };
+    return { workflow, orders, selectedKey, openOrder: setSelectedKey, onOrderUpdated };
   }, { initialProps: { canManage: true } });
   return { ...view, api, updates, invalidateScope: () => { scopeCurrent = false; } };
 }
@@ -153,6 +153,31 @@ test('adding a shipment requires an unshipped order without a live label or pend
   assert.equal(add.mock.callCount(), 0);
   const view = mount([order({ shipstationShipmentId: undefined, shipstationLabel: label('voided') })]);
   assert.equal(view.result.current.workflow.activeShipstationCanAdd, true);
+});
+
+test('label confirmation cannot carry over to a different order, shipment, version or access level', async t => {
+  const initial = order({ shipstationPurchaseUnknown: true });
+  const key = fulfillmentOrderKey(initial);
+  const getLabel = t.mock.fn<Api['getFulfillmentShipStationLabel']>(async () => ({
+    deliveryId: 1, shipmentId: 'shipment-1', purchaseUnknown: true, canConfirmLabel: true,
+    fulfillmentTrackingCode: null, fulfillmentTrackingVersion: 2,
+  }));
+  for (const change of ['order', 'shipment', 'version', 'access']) {
+    const other = { ...initial, deliveryId: 2, fulfillmentTrackingVersion: 2 };
+    const view = mount([initial, other], { getFulfillmentShipStationLabel: getLabel });
+    await act(async () => { await view.result.current.workflow.refreshShipstationLabel(false); });
+    act(() => view.result.current.workflow.editConfirmationLabelId('se-123'));
+    assert.equal(view.result.current.workflow.canConfirmLabel, true);
+    if (change === 'order') act(() => view.result.current.openOrder(fulfillmentOrderKey(other)));
+    else if (change === 'access') view.rerender({ canManage: false });
+    else act(() => view.result.current.onOrderUpdated(key, current => ({
+      ...current, ...(change === 'shipment' ? { shipstationShipmentId: 'other' } : { fulfillmentTrackingVersion: 3 }),
+    })));
+    assert.equal(view.result.current.workflow.labelConfirmation, undefined);
+    await act(async () => { await view.result.current.workflow.confirmExistingLabel(); });
+    view.unmount();
+  }
+  assert.equal(getLabel.mock.callCount(), 4);
 });
 
 test('package drafts remain isolated by order across closing and reopening, while quotes reset', async () => {
@@ -242,6 +267,95 @@ test('a replacement shipment clears obsolete tracking before the new label arriv
   act(() => view.result.current.workflow.handleReviewShipstationPurchase());
   await act(async () => { await view.result.current.workflow.handleConfirmShipstationPurchase(); });
   assert.equal(current().fulfillmentTrackingCode, 'https://tools.usps.com/go/TrackConfirmAction?tLabels=NEW');
+});
+
+test('checking a hidden conflicting label clears or replaces its old tracking link without a reload', async () => {
+  const initial = order({
+    shipstationPurchaseUnknown: true,
+    fulfillmentTrackingCode: 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD',
+  });
+  for (const fulfillmentTrackingCode of [null, 'https://tools.usps.com/go/TrackConfirmAction?tLabels=TRACK-1']) {
+    const replacement = fulfillmentTrackingCode ? { ...label(), carrierCode: 'usps' } : undefined;
+    const view = mount([initial], {
+      getFulfillmentShipStationLabel: async () => ({
+        deliveryId: 1, shipmentId: 'shipment-1', label: replacement, fulfillmentTrackingCode,
+      }),
+    });
+    await act(async () => { await view.result.current.workflow.refreshShipstationLabel(false); });
+    const updated = view.result.current.orders[fulfillmentOrderKey(initial)];
+    assert.equal(updated.fulfillmentTrackingCode, fulfillmentTrackingCode ?? undefined);
+    assert.equal(updated.shipstationLabel, replacement);
+    assert.equal(updated.shipstationPurchaseUnknown, false);
+    view.unmount();
+  }
+});
+
+test('rates and purchases use the saved order tracking even when the label suggests a different value', async () => {
+  const initial = order({ fulfillmentTrackingCode: 'OLD' });
+  const view = mount([initial], {
+    getFulfillmentShipStationRates: async () => ratesResponse({ fulfillmentTrackingCode: null }),
+    purchaseFulfillmentShipStationLabel: async () => ({
+      deliveryId: 1, shipmentId: 'shipment-1', label: label(), alreadyPurchased: false, fulfillmentTrackingCode: 'MANUAL',
+    }),
+  });
+  const current = () => view.result.current.orders[fulfillmentOrderKey(initial)];
+  await act(async () => { await view.result.current.workflow.handleGetShipstationRates(); });
+  assert.equal(current().fulfillmentTrackingCode, undefined);
+  act(() => view.result.current.workflow.handleReviewShipstationPurchase());
+  await act(async () => { await view.result.current.workflow.handleConfirmShipstationPurchase(); });
+  assert.equal(current().fulfillmentTrackingCode, 'MANUAL');
+});
+
+test('ShipStation actions apply the newest tracking snapshot independently of the label', async () => {
+  const initial = order({ shipstationShipmentId: undefined, fulfillmentTrackingCode: 'OLD', fulfillmentTrackingVersion: 1 });
+  const shipment = { deliveryId: 1, shipmentId: 'shipment-1' };
+  const cleared = { fulfillmentTrackingCode: null, fulfillmentTrackingVersion: 2 };
+  const manual = { fulfillmentTrackingCode: 'TRACK-1', fulfillmentTrackingVersion: 3 };
+  const view = mount([initial], {
+    addFulfillmentOrderToShipStation: async () => ({ ...shipment, alreadyAdded: false, ...cleared }),
+    getFulfillmentShipStationRates: async () => ratesResponse({ fulfillmentTrackingCode: 'OLD', fulfillmentTrackingVersion: 1 }),
+    purchaseFulfillmentShipStationLabel: async () => ({ ...shipment, alreadyPurchased: false, label: label(), ...manual }),
+    getFulfillmentShipStationLabel: async () => labelResponse({ label: { ...label(), trackingNumber: 'TRACK-2' }, ...cleared }),
+    voidFulfillmentShipStationLabel: async () => ({
+      ...shipment, label: { ...label(), status: 'voided' }, ...manual, fulfillmentTrackingVersion: 4,
+    }),
+  });
+  const current = () => view.result.current.orders[fulfillmentOrderKey(initial)];
+  await act(async () => { await view.result.current.workflow.handleAddToShipStation(); });
+  assert.equal(current().fulfillmentTrackingCode, undefined);
+  assert.equal(current().fulfillmentTrackingVersion, 2);
+  await act(async () => { await view.result.current.workflow.handleGetShipstationRates(); });
+  assert.equal(current().fulfillmentTrackingCode, undefined);
+  act(() => view.result.current.workflow.handleReviewShipstationPurchase());
+  await act(async () => { await view.result.current.workflow.handleConfirmShipstationPurchase(); });
+  assert.equal(current().fulfillmentTrackingVersion, 3);
+  await act(async () => { await view.result.current.workflow.refreshShipstationLabel(false); });
+  assert.equal(current().shipstationLabel?.trackingNumber, 'TRACK-2');
+  assert.equal(current().fulfillmentTrackingCode, 'TRACK-1');
+  act(() => view.result.current.workflow.reviewVoid());
+  await act(async () => { await view.result.current.workflow.handleConfirmShipstationVoid(); });
+  assert.equal(current().shipstationLabel?.status, 'voided');
+  assert.equal(current().fulfillmentTrackingCode, 'TRACK-1');
+  assert.equal(current().fulfillmentTrackingVersion, 4);
+});
+
+test('a label check preserves tracking edited or cleared while the request was pending', async () => {
+  for (const fulfillmentTrackingCode of ['MANUAL', undefined]) {
+    const initial = order({ fulfillmentTrackingCode: 'OLD' });
+    const key = fulfillmentOrderKey(initial);
+    const pending = deferred<GetFulfillmentShipStationLabelResponse>();
+    const view = mount([initial], { getFulfillmentShipStationLabel: () => pending.promise });
+    let request!: Promise<void>;
+    act(() => { request = view.result.current.workflow.refreshShipstationLabel(false); });
+    act(() => view.result.current.onOrderUpdated(key, current => ({ ...current, fulfillmentTrackingCode })));
+    await act(async () => {
+      pending.resolve(labelResponse({ fulfillmentTrackingCode: 'TRACK-1' }));
+      await request;
+    });
+    assert.equal(view.result.current.orders[key].fulfillmentTrackingCode, fulfillmentTrackingCode);
+    assert.deepEqual(view.result.current.orders[key].shipstationLabel, label());
+    view.unmount();
+  }
 });
 
 test('an already-added shipment does not claim package edits were applied', async () => {
@@ -554,7 +668,10 @@ function purchaseThroughTransport(dependencies: {
   }, capture, options)).purchaseFulfillmentShipStationLabel;
 }
 
-for (const failure of ['truncated HTTP 200 response', 'truncated HTTP 409 response', 'lost connection', 'timeout', 'gateway failure'] as const) {
+for (const failure of [
+  'truncated HTTP 200 response', 'truncated HTTP 409 response', 'lost connection', 'timeout', 'gateway failure',
+  'charge missing confirmation', 'previous purchase awaiting confirmation',
+] as const) {
   test(`a label purchase with a ${failure} requires a status check before retrying`, async t => {
     t.mock.method(console, 'error', () => undefined);
     const requestIds: string[] = [];
@@ -562,6 +679,12 @@ for (const failure of ['truncated HTTP 200 response', 'truncated HTTP 409 respon
       timeoutMs: 50,
       fetch: async (_url, init) => {
         requestIds.push(JSON.parse(String(init?.body)).requestId);
+        if (failure === 'charge missing confirmation' || failure === 'previous purchase awaiting confirmation') {
+          const message = failure === 'charge missing confirmation'
+            ? 'ShipStation did not confirm the label purchase. Check purchase status or open ShipStation before retrying.'
+            : 'Check purchase status and confirm the label before retrying.';
+          return Response.json({ error: { code: 'aborted', message } }, { status: 409 });
+        }
         if (failure === 'lost connection') throw new TypeError('Failed to fetch');
         if (failure === 'gateway failure') return new Response('Bad Gateway', { status: 502 });
         if (failure === 'timeout') {

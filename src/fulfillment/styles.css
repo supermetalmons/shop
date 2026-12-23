@@ -949,6 +949,20 @@ button.shipstation-void-confirm:hover:not(:disabled) {
   gap: 9px;
 }
 
+.shipstation-review__label-id {
+  display: grid;
+  gap: 4px;
+}
+
+.shipstation-review__label-id input {
+  min-width: 0;
+  border: 1px solid var(--border);
+}
+
+.shipstation-review__label-id input:focus {
+  border-color: var(--fg);
+}
+
 .shipstation-review__row {
   display: flex;
   justify-content: space-between;

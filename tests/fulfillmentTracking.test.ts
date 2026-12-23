@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  automaticShipStationTrackingUpdate,
   normalizeOptionalFulfillmentTrackingCode,
   resolveFulfillmentTrackingHref,
   sanitizeFulfillmentTrackingCode,
@@ -124,4 +125,32 @@ test('a shipped order distinguishes a newly assigned number from tracking cleare
   assert.equal(shipStationTrackingCodeUpdate(undefined, pending, label, 'Shipped'), usps);
   assert.equal(shipStationTrackingCodeUpdate(undefined, { ...label, status: 'error' }, label, 'Shipped'), usps);
   assert.equal(shipStationTrackingCodeUpdate(undefined, label, label, 'Shipped'), undefined);
+});
+
+test('correcting a label shipment preserves a staff clear but allows a first number or a new label', () => {
+  const previous = { ...label, shipmentId: 'previous', trackingNumber: 'OLD' };
+  for (const status of ['completed', 'processing'] as const) {
+    const active = { ...previous, status };
+    assert.equal(shipStationTrackingCodeUpdate(undefined, active, label, 'Shipped'), undefined);
+    assert.equal(shipStationTrackingCodeUpdate(undefined, active, label, 'Preparing'), usps);
+    assert.equal(shipStationTrackingCodeUpdate(undefined, { ...active, trackingNumber: undefined }, label, 'Shipped'), usps);
+    assert.equal(shipStationTrackingCodeUpdate(undefined, active, { ...label, labelId: 'replacement' }, 'Shipped'), usps);
+  }
+});
+
+test('correcting a label shipment without a number removes only the previous shipment tracking', () => {
+  const corrected = { ...label, shipmentId: 'current', trackingNumber: undefined };
+  for (const code of [label.trackingNumber, usps]) {
+    assert.equal(shipStationTrackingCodeUpdate(code, label, corrected, 'Shipped'), null);
+  }
+  assert.equal(shipStationTrackingCodeUpdate('MANUAL', label, corrected, 'Shipped'), undefined);
+});
+
+test('automatic tracking survives a brief number gap only on the same shipment and label', () => {
+  const pending = { ...label, status: 'processing' as const, trackingNumber: undefined };
+  assert.equal(automaticShipStationTrackingUpdate(usps, label, pending), undefined);
+  assert.equal(automaticShipStationTrackingUpdate(usps, label, { ...pending, labelId: 'next' }), null);
+  assert.equal(automaticShipStationTrackingUpdate(usps, label, { ...pending, shipmentId: 'next' }), null);
+  assert.equal(automaticShipStationTrackingUpdate(usps, label, undefined), null);
+  assert.equal(automaticShipStationTrackingUpdate(undefined, pending, label), usps);
 });

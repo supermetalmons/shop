@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
+import type { GetFulfillmentShipStationLabelRequest } from '../../../../shared/contracts.ts';
 import type { CommerceDocumentData } from '../src/commerceRepository.ts';
 import { ProfileReadError } from '../src/dataAccess.ts';
 import { handleProfileWriteRequest } from '../src/profileWrites.ts';
 import {
-  FULFILLMENT_SHIPSTATION_LABEL_PATH, FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, LABEL_PURCHASE_BODY,
+  FULFILLMENT_SHIPSTATION_LABEL_PATH, FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH,
+  FULFILLMENT_SHIPSTATION_RATES_PATH, LABEL_PURCHASE_BODY,
   NOW_MS, OWNER, SHIP_TO, SHIPSTATION_RATE, d1Dependencies, orderFixture, request,
 } from './profileWriteTestSupport.ts';
 
@@ -117,6 +119,66 @@ test('ShipStation label purchase route claims, validates, purchases, and atomica
   assert.equal(order.read().fulfillmentTrackingCode, `https://tools.usps.com/go/TrackConfirmAction?tLabels=${trackingNumber}`);
 });
 
+test('a paid label keeps purchase details through an error and a sparse completion without copying error tracking', async t => {
+  const order = purchaseOrder(t);
+  const purchasedAt = NOW_MS - 60_000;
+  const label = { label_id: 'paid', shipment_id: 'shipment-1' };
+  const details = {
+    labelId: label.label_id, purchasedBy: OWNER, purchasedAt, rateId: LABEL_PURCHASE_BODY.rateId,
+    totalCost: SHIPSTATION_RATE.shipping_amount, carrierCode: SHIPSTATION_RATE.carrier_code,
+  };
+  const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+  const purchase = await handleProfileWriteRequest(request(path, LABEL_PURCHASE_BODY), order.env, path, {},
+    d1Dependencies(async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels') return Response.json({ labels: [] });
+      if (pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
+      if (pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
+      assert.equal(pathname, '/v2/labels/rates/rate-1');
+      return Response.json({
+        ...label, status: 'processing', created_at: new Date(purchasedAt).toISOString(),
+        shipment_cost: SHIPSTATION_RATE.shipping_amount,
+      });
+    }));
+  assert.equal(purchase.response.status, 200);
+  assert.partialDeepStrictEqual(order.station().label, { ...details, status: 'processing', providerCreatedAt: purchasedAt });
+
+  const check = async (status: string, trackingNumber?: string) => {
+    const lookup = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+    const { response } = await handleProfileWriteRequest(
+      request(lookup, { deliveryId: 7, dropId: 'card_nft_2' }), order.env, lookup, {}, d1Dependencies(async input => {
+        const { pathname } = new URL(String(input));
+        if (pathname === '/v2/labels') {
+          return Response.json({ labels: [{
+            ...label, label_id: 'historical', status: 'error', created_at: new Date(purchasedAt - 1000).toISOString(),
+          }] });
+        }
+        if (pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
+        assert.equal(pathname, '/v2/labels/paid');
+        return Response.json({
+          ...label, status, tracking_number: trackingNumber,
+          ...(status === 'error' ? { carrier_code: 'dhl_express', service_code: 'globalpost_priority' } : {}),
+        });
+      }),
+    );
+    assert.equal(response.status, 200);
+    const result = await response.json() as { label: CommerceDocumentData };
+    assert.partialDeepStrictEqual(result.label, { ...details, status });
+    assert.equal(result.label.providerCreatedAt, undefined);
+    assert.equal(result.label.retainedVerifiedDetails, undefined);
+    assert.partialDeepStrictEqual(order.station().label, { ...details, status, providerCreatedAt: purchasedAt });
+    return result.label;
+  };
+  await check('error', 'ERROR-ONLY');
+  await check('error', 'ANOTHER-ERROR');
+  assert.equal(order.read().fulfillmentTrackingCode, undefined);
+  const completed = await check('completed');
+  assert.equal(completed.trackingNumber, undefined);
+  assert.equal(order.read().fulfillmentTrackingCode, undefined);
+  await check('completed', 'VERIFIED');
+  assert.equal(order.read().fulfillmentTrackingCode, 'https://tools.usps.com/go/TrackConfirmAction?tLabels=VERIFIED');
+});
+
 test('ShipStation checks the origin day before rate lookup and immediately before charging an open quote', async t => {
   for (const mode of [
     'same-day', 'stale-quote', 'stale-provider', 'stale-shipment', 'stale-shipment-undated-rate', 'midnight', 'carrier-next-day',
@@ -165,25 +227,25 @@ test('ShipStation checks the origin day before rate lookup and immediately befor
 
 test('ShipStation label purchase route adopts an existing provider label without charging', async t => {
   const order = orderFixture(t, { shipstation: { shipmentId: 'shipment-1' } });
-  let purchaseCalls = 0;
+  const existing = { label_id: 'existing-label', shipment_id: 'shipment-1', status: 'completed' };
+  const calls: string[] = [];
   const providerFetch: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     assert.equal(url.hostname, 'api.shipstation.com');
+    calls.push(`${init?.method} ${url.pathname}`);
     if (url.pathname === '/v2/labels') {
-      return Response.json({
-        labels: [{
-          label_id: 'existing-label',
-          shipment_id: 'shipment-1',
-          status: 'completed',
-          tracking_number: 'existing-tracking',
-          carrier_code: 'stamps_com',
-          trackable: false,
-          label_download: { pdf: 'https://labels.example/existing.pdf' },
-        }],
-      });
+      return Response.json({ labels: [{
+        ...existing, tracking_number: 'STALE', label_download: { pdf: 'https://labels.example/stale.pdf' },
+      }] });
     }
-    if (init?.method === 'POST') purchaseCalls += 1;
-    return Response.json({ error: 'unexpected ShipStation request' }, { status: 500 });
+    assert.equal(url.pathname, '/v2/labels/existing-label');
+    return Response.json({
+      ...existing,
+      tracking_number: 'existing-tracking',
+      carrier_code: 'stamps_com',
+      trackable: false,
+      label_download: { pdf: 'https://labels.example/existing.pdf' },
+    });
   };
   const result = await handleProfileWriteRequest(
     request(FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, LABEL_PURCHASE_BODY),
@@ -202,7 +264,7 @@ test('ShipStation label purchase route adopts an existing provider label without
   assert.equal(payload.label.labelId, 'existing-label');
   assert.equal(Object.hasOwn(payload.label, 'trackable'), false);
   assert.equal(payload.labelDownloadUrl, 'https://labels.example/existing.pdf');
-  assert.equal(purchaseCalls, 0);
+  assert.deepEqual(calls, ['GET /v2/labels', 'GET /v2/labels/existing-label']);
   assert.partialDeepStrictEqual(order.station().label, { labelId: 'existing-label', trackable: false });
   assert.equal(order.read().fulfillmentTrackingCode, 'existing-tracking');
 });
@@ -486,7 +548,7 @@ test('ShipStation label purchase route records definite failures and unresolved 
     assert.doesNotMatch(JSON.stringify(payload), /100 Main St|Private/);
     if (mode !== 'definite') {
       assert.match(payload.error.message, /Check purchase status or open ShipStation/);
-      assert.equal(labelListCalls, 3);
+      assert.equal(labelListCalls, 2);
     }
     const state = purchaseState(order);
     assert.equal(state?.status, mode === 'definite' ? 'failed' : 'unknown');
@@ -568,6 +630,327 @@ test('ShipStation purchase failures retain safe provider diagnostics after a suc
   }
 });
 
+function interruptedPurchase(t: TestContext, listed: string[], otherRateId?: string) {
+  const order = purchaseOrder(t);
+  const createdAt = NOW_MS - 5000;
+  const providerLabel = (id: string) => ({
+    label_id: id, shipment_id: 'shipment-1', status: 'completed', tracking_number: id.toUpperCase(),
+    rate_id: id === 'paid' ? undefined : otherRateId,
+    label_download: { pdf: `https://labels.example/${id}.pdf` },
+  });
+  const state = {
+    charges: 0, scans: 0, lookups: [] as string[],
+    nowMs: NOW_MS, keepFailingWrites: false,
+    verify: (): Response | Promise<Response> => Response.json(providerLabel('paid')),
+  };
+  const invoke = (
+    path: typeof FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH | typeof FULFILLMENT_SHIPSTATION_LABEL_PATH |
+      typeof FULFILLMENT_SHIPSTATION_RATES_PATH,
+    confirmLabel?: GetFulfillmentShipStationLabelRequest['confirmLabel'],
+  ) => {
+    const req = request(path, path === FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH ? LABEL_PURCHASE_BODY : {
+      deliveryId: 7, dropId: 'card_nft_2', confirmLabel,
+    });
+    if (path === FULFILLMENT_SHIPSTATION_LABEL_PATH) req.headers.set('X-Mons-Order-Tracking', '2');
+    return handleProfileWriteRequest(req, order.env, path, {}, d1Dependencies(async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels') {
+        state.scans++;
+        return Response.json({ labels: state.charges ? listed.map(providerLabel) : [] });
+      }
+      if (pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
+      if (pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
+      if (pathname === '/v2/labels/rates/rate-1') {
+        state.charges++;
+        order.beforeWrite = () => {
+          if (!state.keepFailingWrites) order.beforeWrite = undefined;
+          throw new Error('D1 unavailable');
+        };
+        return Response.json({
+          label_id: 'paid', shipment_id: 'shipment-1', status: 'processing', created_at: new Date(createdAt).toISOString(),
+          shipment_cost: SHIPSTATION_RATE.shipping_amount,
+        });
+      }
+      const id = pathname.split('/').at(-1)!;
+      state.lookups.push(id);
+      if (id === 'previous') return Response.json({}, { status: 404 });
+      return id === 'paid' ? state.verify() : Response.json(providerLabel(id));
+    }, { nowMs: () => state.nowMs }));
+  };
+  return { order, state, invoke, createdAt };
+}
+
+test('recovery verifies the paid ID even if the listing puts another label first or omits the purchase', async t => {
+  for (const listed of [['other', 'paid'], ['paid', 'other'], ['other'], []]) {
+    const { order, state, invoke, createdAt } = interruptedPurchase(t, listed);
+    const { response } = await invoke(FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH);
+    assert.equal(response.status, 200);
+    assert.equal(state.charges, 1);
+    assert.equal(state.scans, 2);
+    assert.deepEqual(state.lookups, ['paid']);
+    assert.partialDeepStrictEqual(await response.json(), {
+      alreadyPurchased: false, labelDownloadUrl: 'https://labels.example/paid.pdf',
+      label: { labelId: 'paid', status: 'completed', trackingNumber: 'PAID' },
+    });
+    assert.partialDeepStrictEqual(order.station().label, {
+      labelId: 'paid', purchasedBy: OWNER, providerCreatedAt: createdAt,
+      rateId: LABEL_PURCHASE_BODY.rateId, totalCost: SHIPSTATION_RATE.shipping_amount,
+    });
+    assert.equal(purchaseState(order), undefined);
+  }
+});
+
+test('an unavailable paid label stays bound to the purchase across later lookups, rates and purchase retries', async t => {
+  const { order, state, invoke, createdAt } = interruptedPurchase(t, ['other']);
+  const paid = { label_id: 'paid', shipment_id: 'shipment-1', status: 'completed' };
+  const purchase = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+  const lookup = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+  state.verify = () => Response.json({}, { status: 503 });
+  assert.equal((await invoke(purchase)).response.status, 409);
+  assert.partialDeepStrictEqual(purchaseState(order), {
+    status: 'unknown', requestId: LABEL_PURCHASE_BODY.requestId, acceptedLabel: { labelId: 'paid', shipmentId: 'shipment-1' },
+  });
+  for (const [path, result] of [
+    [lookup, () => Response.json({}, { status: 404 })],
+    [FULFILLMENT_SHIPSTATION_RATES_PATH, () => Response.json({ ...paid, shipment_id: 'wrong-shipment' })],
+    [purchase, () => Response.json({ ...paid, label_id: 'other' })],
+    [purchase, () => Response.json({ ...paid, status: 'error', tracking_number: 'ERROR' })],
+  ] as const) {
+    state.verify = result;
+    const { response } = await invoke(path);
+    assert.equal(response.ok, false);
+    assert.equal(order.station().label, undefined);
+    assert.equal(order.read().fulfillmentTrackingCode, undefined);
+    assert.equal(purchaseState(order)?.status, 'unknown');
+  }
+  state.verify = () => Response.json({ ...paid, tracking_number: 'CONFIRMED' });
+  const { response } = await invoke(lookup);
+  assert.equal(response.status, 200);
+  assert.partialDeepStrictEqual(await response.json(), {
+    label: { labelId: 'paid', purchasedBy: OWNER, purchasedAt: createdAt, trackingNumber: 'CONFIRMED',
+      rateId: LABEL_PURCHASE_BODY.rateId, totalCost: SHIPSTATION_RATE.shipping_amount },
+  });
+  assert.equal(purchaseState(order), undefined);
+  assert.equal(state.scans, 2);
+  assert.deepEqual(state.lookups, Array(6).fill('paid'));
+  assert.equal(state.charges, 1);
+});
+
+test('only a confirmed void allows recovery to move on from the paid ID', async t => {
+  const { order, state, invoke } = interruptedPurchase(t, ['other']);
+  const purchase = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+  state.verify = () => Response.json({}, { status: 503 });
+  assert.equal((await invoke(purchase)).response.status, 409);
+  state.verify = () => Response.json({ label_id: 'paid', shipment_id: 'shipment-1', status: 'voided' });
+  assert.equal((await invoke(purchase)).response.status, 409);
+  assert.deepEqual(order.station().voidedLabelIds, ['paid']);
+  assert.equal(purchaseState(order)?.status, 'unknown');
+  const { response } = await invoke(purchase);
+  assert.equal(response.status, 200);
+  assert.partialDeepStrictEqual(await response.json(), { alreadyPurchased: true, label: { labelId: 'other' } });
+  const label = order.station().label as CommerceDocumentData;
+  assert.equal(label.purchasedBy, undefined);
+  assert.equal(label.rateId, undefined);
+  assert.equal(label.totalCost, undefined);
+  assert.equal(state.charges, 1);
+  assert.deepEqual(state.lookups, ['paid', 'paid', 'other']);
+});
+
+test('a failed recovery write retries the paid identity without another provider request', async t => {
+  const { order, state, invoke } = interruptedPurchase(t, ['other']);
+  let attempts = 0;
+  state.verify = () => {
+    order.beforeWrite = () => {
+      if (++attempts === 1) throw new Error('D1 unavailable');
+    };
+    return Response.json({}, { status: 404 });
+  };
+  const { response } = await invoke(FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH);
+  assert.equal(response.status, 409);
+  assert.equal(attempts, 2);
+  assert.equal(state.charges, 1);
+  assert.deepEqual(state.lookups, ['paid']);
+  assert.partialDeepStrictEqual(purchaseState(order), { status: 'unknown', acceptedLabel: { labelId: 'paid' } });
+  assert.equal(order.station().label, undefined);
+  assert.equal(order.station().rateQuotes, undefined);
+});
+
+async function lostPurchase(t: TestContext, listed: string[], otherRateId?: string) {
+  const fixture = interruptedPurchase(t, listed, otherRateId);
+  const { order, state, invoke } = fixture;
+  state.keepFailingWrites = true;
+  assert.equal((await invoke(FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH)).response.status, 409);
+  assert.deepEqual(state.lookups, ['paid']);
+  assert.equal(purchaseState(order)?.status, 'purchasing');
+  order.beforeWrite = undefined;
+  return fixture;
+}
+
+test('a purchase that lost every post-charge write stays unresolved after the claim expires', async t => {
+  const purchase = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+  const lookup = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+  const rates = FULFILLMENT_SHIPSTATION_RATES_PATH;
+  for (const [first, candidates, otherRateId] of [
+    [lookup, ['other', 'paid'], 'rate-2'],
+    [rates, ['other'], LABEL_PURCHASE_BODY.rateId],
+    [purchase, ['other'], undefined],
+    [lookup, [], LABEL_PURCHASE_BODY.rateId],
+  ] as const) {
+    const listed = [...candidates];
+    const { order, state, invoke } = await lostPurchase(t, listed, otherRateId);
+    state.nowMs += 120_001;
+    for (const path of [first, lookup, rates, purchase] as const) {
+      const { response } = await invoke(path);
+      assert.equal(response.status, path === purchase ? 409 : 200, path);
+      const body = await response.json() as CommerceDocumentData;
+      if (path !== purchase) assert.equal(body.purchaseUnknown, true);
+      if (path === rates) assert.deepEqual(body.rates, []);
+      assert.equal(body.label, undefined);
+      assert.equal(body.labelDownloadUrl, undefined);
+      assert.equal(order.station().label, undefined);
+      assert.equal(order.read().fulfillmentTrackingCode, undefined);
+      assert.equal(purchaseState(order)?.requestId, LABEL_PURCHASE_BODY.requestId);
+      assert.equal(state.charges, 1);
+      if (!listed.length) {
+        assert.equal(purchaseState(order)?.status, 'unknown');
+        listed.push('other');
+      }
+    }
+  }
+});
+
+async function reviewLostPurchase(t: TestContext) {
+  const { order, state, invoke } = await lostPurchase(t, ['other']);
+  const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+  state.nowMs += 120_001;
+  const { response } = await invoke(path);
+  assert.equal(response.status, 200);
+  const orderVersion = (await order.repository.get(order.key))!.version;
+  assert.partialDeepStrictEqual(await response.json(), {
+    purchaseUnknown: true, canConfirmLabel: true, fulfillmentTrackingVersion: orderVersion,
+  });
+  assert.equal(purchaseState(order)?.status, 'unknown');
+  const confirm = async (shipmentId = 'shipment-1') =>
+    (await invoke(path, { labelId: 'paid', shipmentId, orderVersion })).response;
+  state.lookups.length = 0;
+  return { order, state, confirm, invoke };
+}
+
+test('staff confirmation verifies the submitted label ID even when the shipment lists only another label', async t => {
+  const { order, state, confirm } = await reviewLostPurchase(t);
+  const response = await confirm();
+  assert.equal(response.status, 200);
+  assert.partialDeepStrictEqual(await response.json(), {
+    label: { labelId: 'paid', trackingNumber: 'PAID' }, labelDownloadUrl: 'https://labels.example/paid.pdf',
+    fulfillmentTrackingVersion: (await order.repository.get(order.key))!.version,
+  });
+  assert.partialDeepStrictEqual(order.station().label, { labelId: 'paid', trackingNumber: 'PAID' });
+  assert.equal(purchaseState(order), undefined);
+  assert.equal((await confirm()).ok, false);
+  assert.deepEqual(state.lookups, ['paid']);
+  assert.equal(state.charges, 1);
+});
+
+test('an unavailable previous void cannot block confirmation of a purchase after an outage', async t => {
+  const { order, state, invoke } = await lostPurchase(t, ['other']);
+  const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+  const shipmentId = 'shipment-1';
+  const previous = { labelId: 'previous', shipmentId, status: 'voided', trackingNumber: 'OLD', carrierCode: 'usps' };
+  await order.patch({ 'shipstation.label': previous, fulfillmentTrackingCode: 'OLD' });
+  state.nowMs += 120_001;
+  const { response } = await invoke(path);
+  assert.equal(response.status, 200);
+  const orderVersion = (await order.repository.get(order.key))!.version;
+  assert.partialDeepStrictEqual(await response.json(), {
+    purchaseUnknown: true, canConfirmLabel: true, fulfillmentTrackingCode: null, fulfillmentTrackingVersion: orderVersion,
+  });
+  const result = await invoke(path, { labelId: 'paid', shipmentId, orderVersion });
+  assert.equal(result.response.status, 200);
+  assert.deepEqual(state.lookups, ['paid', 'paid']);
+  assert.deepEqual(order.station().voidedLabelIds, ['previous']);
+  assert.partialDeepStrictEqual(order.station().label, { labelId: 'paid' });
+  assert.equal(state.charges, 1);
+});
+
+test('staff confirmation requires the reviewed version and shipment through the final write', async t => {
+  const { order, state, confirm } = await reviewLostPurchase(t);
+  assert.equal((await confirm('different-shipment')).ok, false);
+  assert.deepEqual(state.lookups, []);
+  const verify = state.verify;
+  state.verify = async () => {
+    await order.patch({ concurrentEdit: true });
+    return verify();
+  };
+  assert.equal((await confirm()).status, 409);
+  state.verify = verify;
+  assert.equal((await confirm()).status, 409);
+  assert.deepEqual(state.lookups, ['paid']);
+  assert.equal(purchaseState(order)?.status, 'unknown');
+  assert.equal(order.station().label, undefined);
+  assert.equal(state.charges, 1);
+});
+
+test('staff confirmation rejects inactive, return and conflicting provider labels', async t => {
+  for (const conflict of [
+    { label_id: 'other' }, { shipment_id: 'other' }, { rate_id: 'other' },
+    { is_return_label: true }, { status: 'error' }, { voided: true },
+  ]) {
+    const { order, state, confirm } = await reviewLostPurchase(t);
+    state.verify = () => Response.json({
+      label_id: 'paid', shipment_id: 'shipment-1', status: 'completed', tracking_number: 'STALE', ...conflict,
+    });
+    assert.equal((await confirm()).ok, false, JSON.stringify(conflict));
+    assert.deepEqual(state.lookups, ['paid']);
+    assert.equal(purchaseState(order)?.status, 'unknown');
+    assert.equal(order.station().label, undefined);
+    assert.equal(order.read().fulfillmentTrackingCode, undefined);
+    assert.equal(state.charges, 1);
+  }
+});
+
+test('a void seen during staff confirmation survives a stale active response and a fresh review', async t => {
+  const { order, state, confirm, invoke } = await reviewLostPurchase(t);
+  const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+  const active = state.verify;
+  state.verify = () => Response.json({ label_id: 'paid', shipment_id: 'shipment-1', status: 'voided' });
+  assert.equal((await confirm()).status, 409);
+  assert.deepEqual(order.station().voidedLabelIds, ['paid']);
+  state.verify = active;
+  assert.equal((await confirm()).status, 409);
+  const { response } = await invoke(path);
+  const review = await response.json() as { canConfirmLabel: boolean; fulfillmentTrackingVersion: number };
+  assert.equal(review.canConfirmLabel, true);
+  const fresh = await invoke(path, { labelId: 'paid', shipmentId: 'shipment-1', orderVersion: review.fulfillmentTrackingVersion });
+  assert.equal(fresh.response.status, 409);
+  assert.deepEqual(state.lookups, ['paid']);
+  assert.equal(state.scans, 2);
+  assert.equal(state.charges, 1);
+  assert.equal(order.station().label, undefined);
+  assert.equal(purchaseState(order)?.status, 'unknown');
+});
+
+test('staff confirmation cannot override a live or unchecked purchase or a saved paid identity', async t => {
+  for (const mode of ['live', 'expired', 'accepted']) {
+    const { order, state, invoke } = interruptedPurchase(t, ['other']);
+    state.keepFailingWrites = mode !== 'accepted';
+    if (mode === 'accepted') state.verify = () => Response.json({}, { status: 503 });
+    assert.equal((await invoke(FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH)).response.status, 409);
+    order.beforeWrite = undefined;
+    if (mode === 'expired') state.nowMs += 120_001;
+    const before = purchaseState(order);
+    if (mode === 'accepted') assert.partialDeepStrictEqual(before, { status: 'unknown', acceptedLabel: { labelId: 'paid' } });
+    else assert.equal(before?.status, 'purchasing');
+    const { response } = await invoke(FULFILLMENT_SHIPSTATION_LABEL_PATH, {
+      labelId: 'other', shipmentId: 'shipment-1', orderVersion: (await order.repository.get(order.key))!.version,
+    });
+    assert.equal(response.ok, false);
+    assert.deepEqual(state.lookups, ['paid']);
+    assert.deepEqual(purchaseState(order), before);
+    assert.equal(order.station().label, undefined);
+    assert.equal(state.charges, 1);
+  }
+});
+
 test('ShipStation label purchase stays unknown after a successful charge and repeated Commerce conflicts', async t => {
   const order = purchaseOrder(t);
   const committedStatuses: (string | undefined)[] = [];
@@ -578,9 +961,10 @@ test('ShipStation label purchase stays unknown after a successful charge and rep
     const url = new URL(String(input));
     assert.equal(url.hostname, 'api.shipstation.com');
     if (url.pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
-    if (url.pathname === '/v2/labels') {
-      if (purchaseCalls) order.beforeWrite = undefined;
-      return Response.json({ labels: [] });
+    if (url.pathname === '/v2/labels') return Response.json({ labels: [] });
+    if (url.pathname === '/v2/labels/charged-label') {
+      order.beforeWrite = undefined;
+      return Response.json({}, { status: 503 });
     }
     if (url.pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
     if (url.pathname === '/v2/labels/rates/rate-1') {
@@ -701,17 +1085,18 @@ test('ShipStation label purchase disconnect releases its claim after a cleanup c
   assert.equal(purchaseState(order)?.status, 'failed');
 });
 
-test('ShipStation label purchase disconnect reconciles an ambiguous charge before rethrowing cancellation', async t => {
+test('ShipStation label purchase disconnect saves an ambiguous charge for review before rethrowing cancellation', async t => {
   const order = purchaseOrder(t);
   const client = new AbortController();
   const reason = new DOMException('Client disconnected', 'AbortError');
-  let cleanupUsedFreshSignal = false;
+  let cleanupWrites = 0;
+  order.afterWrite = () => { if (client.signal.aborted) cleanupWrites++; };
   const providerFetch: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     assert.equal(url.hostname, 'api.shipstation.com');
     if (url.pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
     if (url.pathname === '/v2/labels') {
-      cleanupUsedFreshSignal ||= client.signal.aborted && init?.signal?.aborted === false;
+      assert.equal(client.signal.aborted, false);
       return Response.json({ labels: [] });
     }
     if (url.pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
@@ -741,7 +1126,7 @@ test('ShipStation label purchase disconnect reconciles an ambiguous charge befor
     ),
     (error) => error === reason,
   );
-  assert.equal(cleanupUsedFreshSignal, true);
+  assert.equal(cleanupWrites, 1);
   assert.equal(purchaseState(order)?.status, 'unknown');
 });
 
@@ -783,29 +1168,208 @@ test('ShipStation label purchase cleanup failure keeps the claim blocked and log
   assert.doesNotMatch(logs.join('\n'), /Private|100 Main|Bearer|secret-token|shipstation-api-key/);
 });
 
-test('ShipStation label purchase route reconciles a label after an ambiguous charged request', async t => {
+test('an ambiguous charge retains every void confirmed before submission and skips further discovery', async t => {
+  for (const firstSeen of [1, 2, 3]) {
+    const order = purchaseOrder(t);
+    await order.patch({ shipstation: { ...order.station(), voidedLabelIds: ['retired'] } });
+    const candidate = { label_id: 'candidate', shipment_id: 'shipment-1', status: 'completed',
+      tracking_number: 'VOID', label_download: { pdf: 'https://labels.example/void.pdf' } };
+    let scans = 0;
+    let verifications = 0;
+    let charges = 0;
+    const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+    const { response } = await handleProfileWriteRequest(request(path, LABEL_PURCHASE_BODY),
+      order.env, path, {}, d1Dependencies(async input => {
+        const { pathname } = new URL(String(input));
+        if (pathname === '/v2/labels') {
+          scans++;
+          return Response.json({ labels: scans < firstSeen ? [] : scans === firstSeen && scans < 3
+            ? [{ ...candidate, label_id: 'retired' }, candidate] : [candidate] });
+        }
+        if (pathname === '/v2/labels/candidate') {
+          verifications++;
+          return Response.json({ ...candidate, voided: true });
+        }
+        if (pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
+        if (pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
+        assert.equal(pathname, '/v2/labels/rates/rate-1');
+        charges++;
+        return Response.json({}, { status: 503 });
+      }));
+    assert.equal(response.status, 409);
+    assert.equal(scans, 2);
+    assert.equal(verifications, firstSeen <= 2 ? 1 : 0);
+    assert.equal(charges, 1);
+    assert.deepEqual(order.station().voidedLabelIds, firstSeen <= 2 ? ['retired', 'candidate'] : ['retired']);
+    assert.equal(order.station().label, undefined);
+    assert.equal(order.read().fulfillmentTrackingCode, undefined);
+    assert.equal(purchaseState(order)?.status, 'unknown');
+  }
+});
+
+for (const action of ['rate refresh', 'duplicate purchase', 'purchase with a new ID']) {
+  test(`a concurrent ${action} cannot adopt a label while a fresh purchase is in flight`, async t => {
+    const order = purchaseOrder(t);
+    const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+    const rates = action === 'rate refresh';
+    const concurrentPath = rates ? FULFILLMENT_SHIPSTATION_RATES_PATH : path;
+    const body = rates ? { deliveryId: 7, dropId: 'card_nft_2' } : {
+      ...LABEL_PURCHASE_BODY, requestId: action === 'duplicate purchase' ? LABEL_PURCHASE_BODY.requestId : crypto.randomUUID(),
+    };
+    const stale = { label_id: 'void', shipment_id: 'shipment-1', status: 'completed', tracking_number: 'STALE' };
+    const concurrentCalls: string[] = [];
+    let concurrent: Response | undefined;
+    let duringPurchase: CommerceDocumentData | undefined;
+    let charges = 0;
+    const providerFetch: typeof fetch = async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels') return Response.json({ labels: [] });
+      if (pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
+      if (pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
+      assert.equal(pathname, '/v2/labels/rates/rate-1');
+      charges++;
+      concurrent = (await handleProfileWriteRequest(
+        request(concurrentPath, body), order.env, concurrentPath, {}, d1Dependencies(async nested => {
+          const url = new URL(String(nested));
+          concurrentCalls.push(url.pathname);
+          return Response.json(url.pathname === '/v2/labels' ? { labels: [stale] } : stale);
+        }, { nowMs: () => NOW_MS + 1_000 }),
+      )).response;
+      duringPurchase = order.station();
+      return Response.json({ ...stale, voided: true });
+    };
+    const purchase = () => handleProfileWriteRequest(
+      request(path, LABEL_PURCHASE_BODY), order.env, path, {}, d1Dependencies(providerFetch, { timeoutMs: 2_000 }),
+    );
+    const initial = await purchase();
+    assert.deepEqual(concurrentCalls, []);
+    assert.equal(concurrent?.status, rates ? 200 : 409);
+    if (rates) assert.partialDeepStrictEqual(await concurrent.json(), { rates: [], purchaseUnknown: true });
+    assert.partialDeepStrictEqual(duringPurchase?.labelPurchase, { status: 'purchasing', requestId: LABEL_PURCHASE_BODY.requestId });
+    assert.equal(duringPurchase?.label, undefined);
+    assert.equal(initial.response.status, 409);
+    assert.partialDeepStrictEqual(purchaseState(order), { status: 'unknown', requestId: LABEL_PURCHASE_BODY.requestId });
+    assert.equal(order.read().fulfillmentTrackingCode, undefined);
+    assert.equal((await purchase()).response.status, 409);
+    assert.equal(charges, 1);
+  });
+}
+
+test('a voided purchase records the void without replacing another request’s claim', async t => {
   const order = purchaseOrder(t);
-  const quotedRates = order.station().rateQuotes;
+  const newer = { status: 'purchasing', requestId: crypto.randomUUID(), rateId: 'new-rate', claimedAt: NOW_MS };
+  const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+  const { response } = await handleProfileWriteRequest(request(path, LABEL_PURCHASE_BODY), order.env, path, {},
+    d1Dependencies(async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels') return Response.json({ labels: [] });
+      if (pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
+      if (pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
+      assert.equal(pathname, '/v2/labels/rates/rate-1');
+      await order.patch({ 'shipstation.labelPurchase': newer });
+      return Response.json({ label_id: 'retired', shipment_id: 'shipment-1', status: 'voided' });
+    }));
+  assert.equal(response.status, 409);
+  assert.deepEqual(purchaseState(order), newer);
+  assert.deepEqual(order.station().voidedLabelIds, ['retired']);
+});
+
+for (const source of ['retired ID', 'current void', 'concurrent retirement', 'unexpected new ID', 'failed void write',
+  'lost acknowledgement', 'legacy adoption']) {
+  test(`a paid request returning a voided label stays blocked until a verified replacement (${source})`, async t => {
+    const order = purchaseOrder(t);
+    const quotedRates = order.station().rateQuotes;
+    const label = { labelId: 'void', shipmentId: 'shipment-1', status: 'voided', purchasedAt: NOW_MS - 86_400_000 };
+    if (source === 'retired ID') await order.patch({ 'shipstation.voidedLabelIds': [label.labelId] });
+    if (source === 'current void') await order.patch({ 'shipstation.label': label });
+    const stale = { label_id: label.labelId, shipment_id: label.shipmentId, status: 'completed', tracking_number: 'STALE' };
+    const replacement = { ...stale, label_id: 'verified', tracking_number: 'VERIFIED' };
+    let charges = 0;
+    let writeFailures = 0;
+    let resolved = false;
+    let now = NOW_MS;
+    const providerFetch: typeof fetch = async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels') return Response.json({
+        labels: resolved ? [stale, { ...replacement, tracking_number: 'LISTED' }] : charges ? [stale] : [],
+      });
+      if (pathname === '/v2/labels/verified') return Response.json(replacement);
+      if (pathname === '/v2/labels/void') return Response.json(stale);
+      if (pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
+      if (pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
+      assert.equal(pathname, '/v2/labels/rates/rate-1');
+      assert.equal(init?.method, 'POST');
+      charges++;
+      if (source === 'concurrent retirement') await order.patch({ 'shipstation.voidedLabelIds': [label.labelId] });
+      if (source === 'legacy adoption') {
+        await order.patch({
+          shipstation: { shipmentId: label.shipmentId, label: { ...label, status: 'completed', trackingNumber: 'STALE' } },
+          fulfillmentTrackingCode: 'STALE',
+        });
+      }
+      if (source === 'failed void write' || source === 'lost acknowledgement') {
+        const hook = source === 'failed void write' ? 'beforeWrite' : 'afterWrite';
+        order[hook] = () => {
+          order[hook] = undefined;
+          writeFailures++;
+          throw new Error('D1 temporarily unavailable');
+        };
+      }
+      return Response.json({
+        ...stale, created_at: new Date(label.purchasedAt).toISOString(),
+        ...(source === 'unexpected new ID' ? { voided: true } : { status: 'voided' }),
+      });
+    };
+    const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+    const purchase = (requestId: string) => handleProfileWriteRequest(
+      request(path, { ...LABEL_PURCHASE_BODY, requestId }), order.env, path, {}, d1Dependencies(providerFetch, { nowMs: () => now }),
+    );
+    const initial = await purchase(LABEL_PURCHASE_BODY.requestId);
+    assert.equal(charges, 1);
+    assert.equal(writeFailures, Number(source === 'failed void write' || source === 'lost acknowledgement'));
+    assert.equal(initial.response.status, 409);
+    assert.partialDeepStrictEqual(purchaseState(order), { status: 'unknown', requestId: LABEL_PURCHASE_BODY.requestId });
+    assert.equal(order.read().fulfillmentTrackingCode, undefined);
+    assert.equal(order.station().rateQuotes, undefined);
+
+    now += 180_000;
+    await order.patch({ 'shipstation.rateQuotes': quotedRates });
+    const retry = await purchase(crypto.randomUUID());
+    assert.equal(retry.response.status, 409);
+    assert.equal(charges, 1);
+    assert.equal(order.read().fulfillmentTrackingCode, undefined);
+    assert.partialDeepStrictEqual(purchaseState(order), { status: 'unknown', requestId: LABEL_PURCHASE_BODY.requestId });
+
+    resolved = true;
+    const checked = await purchase(crypto.randomUUID());
+    assert.equal(checked.response.status, 200);
+    assert.partialDeepStrictEqual(await checked.response.json(), {
+      alreadyPurchased: true, label: { labelId: 'verified', status: 'completed', trackingNumber: 'VERIFIED' },
+    });
+    assert.equal(charges, 1);
+    assert.equal(purchaseState(order), undefined);
+    assert.equal(order.read().fulfillmentTrackingCode, 'VERIFIED');
+  });
+}
+
+test('ShipStation label purchase never adopts a listed label after a lost purchase response', async t => {
+  const order = purchaseOrder(t);
+  const recovered = { label_id: 'recovered-label', shipment_id: 'shipment-1', status: 'completed' };
   const commits: CommerceDocumentData[] = [];
   order.afterWrite = () => { commits.push(order.station()); };
   let labelListCalls = 0;
   let chargeAttempts = 0;
-  const providerFetch: typeof fetch = async (input) => {
+  const providerFetch: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     assert.equal(url.hostname, 'api.shipstation.com');
     if (url.pathname === '/v2/shipments/shipment-1') return Response.json(pendingShipment);
     if (url.pathname === '/v2/labels') {
       labelListCalls += 1;
-      return Response.json({
-        labels: labelListCalls === 3
-          ? [{
-              label_id: 'recovered-label',
-              shipment_id: 'shipment-1',
-              status: 'completed',
-              tracking_number: 'recovered-tracking',
-            }]
-          : [],
-      });
+      return Response.json({ labels: labelListCalls === 3 ? [{ ...recovered, tracking_number: 'STALE' }] : [] });
+    }
+    if (url.pathname === '/v2/labels/recovered-label') {
+      assert.equal(init?.method, 'GET');
+      return Response.json({ ...recovered, tracking_number: 'recovered-tracking' });
     }
     if (url.pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
     if (url.pathname === '/v2/labels/rates/rate-1') {
@@ -821,17 +1385,40 @@ test('ShipStation label purchase route reconciles a label after an ambiguous cha
     {},
     d1Dependencies(providerFetch),
   );
-  assert.equal(result.response.status, 200);
-  const payload = await result.response.json() as {
-    alreadyPurchased: boolean;
-    label: { labelId: string; trackingNumber: string };
-  };
-  assert.equal(payload.alreadyPurchased, false);
-  assert.equal(payload.label.labelId, 'recovered-label');
-  assert.equal(payload.label.trackingNumber, 'recovered-tracking');
-  assert.equal(labelListCalls, 3);
+  assert.equal(result.response.status, 409);
+  assert.equal(labelListCalls, 2);
   assert.equal(chargeAttempts, 1);
-  assertPurchaseCommits(commits, quotedRates, 'recovered-label');
+  assert.equal(commits.length, 2);
+  assert.partialDeepStrictEqual(commits[0].labelPurchase, { status: 'purchasing' });
+  assert.partialDeepStrictEqual(commits[1].labelPurchase, { status: 'unknown', requestId: LABEL_PURCHASE_BODY.requestId });
+  assert.equal(order.station().label, undefined);
+  assert.equal(order.read().fulfillmentTrackingCode, undefined);
+});
+
+test('a superseded purchase remembers a void on the second scan without changing the new claim or charging', async t => {
+  const order = purchaseOrder(t);
+  const replacement = { status: 'purchasing', requestId: 'replacement-request', rateId: 'rate-2', claimedAt: NOW_MS };
+  const candidate = { label_id: 'candidate', shipment_id: 'shipment-1', status: 'completed', tracking_number: 'STALE' };
+  const calls: string[] = [];
+  let scans = 0;
+  const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+  const { response } = await handleProfileWriteRequest(request(path, LABEL_PURCHASE_BODY),
+    order.env, path, {}, d1Dependencies(async input => {
+      const { pathname } = new URL(String(input));
+      calls.push(pathname);
+      if (pathname === '/v2/labels') return Response.json({ labels: ++scans === 1 ? [] : [candidate] });
+      if (pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
+      assert.equal(pathname, '/v2/labels/candidate');
+      assert.equal(purchaseState(order)?.requestId, LABEL_PURCHASE_BODY.requestId);
+      await order.patch({ shipstation: { ...order.station(), labelPurchase: replacement } });
+      return Response.json({ ...candidate, voided: true });
+    }));
+  assert.deepEqual(calls, ['/v2/labels', '/v2/rates/rate-1', '/v2/labels', '/v2/labels/candidate']);
+  assert.equal(response.status, 409);
+  assert.deepEqual(order.station().voidedLabelIds, ['candidate']);
+  assert.deepEqual(order.station().labelPurchase, replacement);
+  assert.equal(order.station().label, undefined);
+  assert.equal(order.read().fulfillmentTrackingCode, undefined);
 });
 
 test('ShipStation label purchase route never charges after its Commerce claim is replaced', async t => {

@@ -1,4 +1,5 @@
 import type { FulfillmentStatus } from '../../../../shared/fulfillmentStatus.js';
+import type { FulfillmentTrackingOwnership } from './deliveryOrderReadModel.js';
 import type { commerceFieldValue, CommerceJsonValue } from './commerceRepositoryTypes.js';
 import type { FulfillmentDeliveryOrderUpdates } from './fulfillmentDeliveryOrderUpdates.js';
 import type { ApiErrorCode } from './dataAccess.js';
@@ -14,6 +15,7 @@ export type DeliveryOrderFulfillmentUpdates = {
   fulfillmentStatus?: FulfillmentStatus | DeleteField;
   fulfillmentUpdatedAt?: ServerTimestamp;
   fulfillmentTrackingCode?: string | DeleteField;
+  fulfillmentTrackingOwnership?: FulfillmentTrackingOwnership;
 };
 
 export type DeliveryRecoveryPatch = {

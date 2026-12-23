@@ -88,7 +88,7 @@ export function shouldClearShipStationPurchaseState(
   label: Pick<FulfillmentShipStationLabel, 'status'>,
   releasePurchaseClaim = false,
 ): boolean {
-  return releasePurchaseClaim || isActiveShipStationLabel(label);
+  return isActiveShipStationLabel(label) || (releasePurchaseClaim && label.status === 'error');
 }
 
 export function shouldTransitionShipStationPurchaseState(
@@ -104,6 +104,7 @@ export function shouldTransitionShipStationPurchaseState(
 
 export function shipStationLabelResult(value: unknown): ShipStationLabelResult | null {
   const raw = record(value);
+  if (raw.is_return_label === true) return null;
   const labelId = stringValue(raw.label_id);
   const shipmentId = stringValue(raw.shipment_id);
   const providerStatus = labelStatus(raw.status);
@@ -313,10 +314,10 @@ export async function voidShipStationLabel(
   );
 }
 
-export async function adoptOrPurchaseShipStationLabel(
-  findExisting: () => Promise<ShipStationLabelResult | null>,
+export async function adoptOrPurchaseShipStationLabel<T extends ShipStationLabelResult>(
+  findExisting: () => Promise<T | null>,
   purchase: () => Promise<ShipStationLabelResult>,
-): Promise<{ result: ShipStationLabelResult; alreadyPurchased: boolean }> {
+): Promise<{ result: T; alreadyPurchased: true } | { result: ShipStationLabelResult; alreadyPurchased: false }> {
   const existing = await findExisting();
   if (existing) return { result: existing, alreadyPurchased: true };
   return { result: await purchase(), alreadyPurchased: false };

@@ -188,7 +188,8 @@ export default function FulfillmentApp({
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const closeExportMenu = useCallback(() => setExportMenuOpen(false), []);
   const figureMetadataByKey = useFigureMetadataSnapshot();
-  const [pendingStatusUpdates, setPendingStatusUpdates] = useState(0);
+  const [pendingStatusUpdates, setPendingStatusUpdates] = useState<{ orderKey: string }[]>([]);
+  const pendingStatusKeys = useMemo(() => new Set(pendingStatusUpdates.map(({ orderKey }) => orderKey)), [pendingStatusUpdates]);
   const [activeUpdateOrderKey, setActiveUpdateOrderKey] = useState<string | null>(null);
   const [activeAddressOrderKey, setActiveAddressOrderKey] = useState<string | null>(null);
   const [activeShipstationOrderKey, setActiveShipstationOrderKey] = useState<string | null>(null);
@@ -430,11 +431,13 @@ export default function FulfillmentApp({
   const handleCloseAddressModal = useCallback(() => setActiveAddressOrderKey(null), []);
   const statusApi = useMemo(() => ({
     updateFulfillmentStatus: async (...args: Parameters<typeof updateFulfillmentStatus>) => {
-      setPendingStatusUpdates((count) => count + 1);
+      const [deliveryId, , dropId] = args;
+      const pending = { orderKey: fulfillmentOrderKey({ deliveryId, dropId }) };
+      setPendingStatusUpdates((updates) => [...updates, pending]);
       try {
         return await updateFulfillmentStatus(...args);
       } finally {
-        setPendingStatusUpdates((count) => count - 1);
+        setPendingStatusUpdates((updates) => updates.filter((update) => update !== pending));
       }
     },
   }), []);
@@ -484,7 +487,7 @@ export default function FulfillmentApp({
     wallet: walletAdapter,
     signIn: signIn.ensureSignedIn,
     joinPendingSignIn: signIn.joinPendingSignIn,
-    mutationPending: pendingStatusUpdates > 0,
+    mutationPending: pendingStatusKeys.size > 0,
     suspended: fulfillmentSuspended,
     walletModalVisible,
     scopeKey: `fulfillment:${selectedDropId}`,
@@ -695,6 +698,7 @@ export default function FulfillmentApp({
                         showFullAddress={!group.collapseSharedContact || index === 0}
                         canAdminEditFulfillmentAddress={canAdminEditFulfillmentAddress}
                         secretCodeDownloadDisabled={secretCodeDownloadDisabled}
+                        statusSaving={pendingStatusKeys.has(fulfillmentOrderKey(order))}
                         onEditAddress={handleOpenAddressModal}
                         onEditStatus={handleOpenUpdateModal}
                         onPrintLabel={handleOpenShipstationModal}

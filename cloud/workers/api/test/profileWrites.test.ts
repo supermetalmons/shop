@@ -1119,7 +1119,7 @@ function assertFulfillmentStoreInputTypes(common: FulfillmentStoreContext): void
     common,
     dropId: 'card_nft_binder',
     deliveryId: 1,
-    expected: { shipmentId: 'shipment', labelIdentity: '', purchaseIdentity: '', claimId: null, claimedBy: null },
+    expected: { shipmentId: 'shipment', labelIdentity: '', purchase: '', claimId: null, claimedBy: null },
     claimId: 'claim',
     wallet: OWNER,
     onWriteAttempt: () => undefined,

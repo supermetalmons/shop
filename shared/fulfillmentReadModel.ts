@@ -56,6 +56,7 @@ export function fulfillmentOrderFromRecord(
     canViewSensitiveAddress: boolean;
     decryptAddress: (payload: string) => string | null;
     dropId: string;
+    manualTracking?: boolean;
     stripeChargeback?: boolean;
   },
 ): FulfillmentOrder | null {
@@ -207,7 +208,9 @@ export function fulfillmentOrderFromRecord(
     processedAt: optionalMillis(order.processedAt),
     fulfillmentStatus,
     fulfillmentTrackingCode: fulfillmentTrackingForShipment(
-      normalizeOptionalFulfillmentTrackingCode(order.fulfillmentTrackingCode), shipstationLabel, fulfillmentStatus,
+      normalizeOptionalFulfillmentTrackingCode(order.fulfillmentTrackingCode),
+      options.manualTracking ? undefined : shipstationLabel,
+      fulfillmentStatus,
     ),
     fulfillmentUpdatedAt: optionalMillis(order.fulfillmentUpdatedAt),
     ...(buyerOrderShippedEmailState ? { buyerOrderShippedEmailState } : {}),

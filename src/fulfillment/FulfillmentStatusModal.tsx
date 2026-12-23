@@ -2,14 +2,9 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { updateFulfillmentStatus } from '../api/fulfillment';
 import { Modal } from '../components/Modal';
 import { FULFILLMENT_STATUS_OPTIONS, normalizeFulfillmentStatus } from '../lib/fulfillmentStatus';
-import {
-  fulfillmentTrackingForShipment,
-  normalizeOptionalFulfillmentTrackingCode,
-  sanitizeFulfillmentTrackingCode,
-  shipStationTrackingHref,
-} from '../../shared/fulfillmentTracking';
 import type { FulfillmentOrder, FulfillmentStatus } from '../types';
 import { fulfillmentOrderKey } from './orders';
+import { applyFulfillmentStatus, statusTracking, type StatusTrackingDraft } from './orderTracking';
 
 type FulfillmentStatusModalProps = {
   order: FulfillmentOrder | null;
@@ -25,8 +20,8 @@ type FulfillmentStatusModalProps = {
 type StatusDraft = {
   expectedStatus: FulfillmentStatus | '';
   status: FulfillmentStatus | '';
-  trackingCode?: string;
-  useCarrier?: boolean;
+  tracking?: StatusTrackingDraft;
+  carrierRetry?: string;
 };
 const defaultApi = { updateFulfillmentStatus };
 
@@ -48,13 +43,9 @@ export function FulfillmentStatusModal({
   const orderKey = order ? fulfillmentOrderKey(order) : '';
   const currentStatus = normalizeFulfillmentStatus(order?.fulfillmentStatus);
   const expectedStatus = draft?.expectedStatus ?? currentStatus;
-  const currentTrackingCode = normalizeOptionalFulfillmentTrackingCode(order?.fulfillmentTrackingCode);
-  const carrierLink = shipStationTrackingHref(order?.shipstationLabel);
+  const tracking = statusTracking(order, draft?.tracking);
   const status = draft?.status ?? currentStatus;
-  const trackingCode = (draft?.useCarrier ? carrierLink : draft?.trackingCode) ??
-    fulfillmentTrackingForShipment(currentTrackingCode, order?.shipstationLabel, currentStatus) ?? '';
-  const value = sanitizeFulfillmentTrackingCode(trackingCode);
-  const dirty = currentStatus !== status || (status === 'Shipped' && (currentTrackingCode ?? '') !== value);
+  const dirty = currentStatus !== status || (status === 'Shipped' && tracking.changed);
   const saving = pendingKeys.has(orderKey);
 
   useLayoutEffect(() => {
@@ -85,25 +76,27 @@ export function FulfillmentStatusModal({
     const requestIsCurrent = () => mountedRef.current && isCurrentScope();
     const sessionIsCurrent = () => requestIsCurrent() && sessionRef.current === session;
     const nextStatus = normalizeFulfillmentStatus(status);
-    const mode = draft?.useCarrier && carrierLink ? 'carrier' : 'preserve';
-    const tracking = draft?.trackingCode === undefined ? { mode, value } as const : value;
+    const request = nextStatus === 'Shipped' ? tracking.request : undefined;
     pendingKeysRef.current.add(key);
     setPendingKeys(new Set(pendingKeysRef.current));
+    if (draft?.carrierRetry) setDraft({ ...draft, carrierRetry: undefined });
     onError(null);
     try {
       const response = await api.updateFulfillmentStatus(
-        order.deliveryId, nextStatus, order.dropId, expectedStatus, nextStatus === 'Shipped' ? tracking : undefined,
+        order.deliveryId, nextStatus, order.dropId, expectedStatus, request,
       );
       if (!requestIsCurrent()) return;
-      const normalized = normalizeFulfillmentStatus(response.fulfillmentStatus);
-      const responseTrackingCode = normalizeOptionalFulfillmentTrackingCode(response.fulfillmentTrackingCode);
-      onOrderUpdated(key, (current) => ({
-        ...current,
-        fulfillmentStatus: normalized || undefined,
-        fulfillmentTrackingCode: normalized === 'Shipped'
-          ? responseTrackingCode
-          : responseTrackingCode || normalizeOptionalFulfillmentTrackingCode(current.fulfillmentTrackingCode),
-      }));
+      onOrderUpdated(key, current => applyFulfillmentStatus(current, order, response, typeof request === 'string'));
+      if (nextStatus === 'Shipped' && tracking.useCarrier && tracking.saved && response.fulfillmentTrackingVersion === undefined &&
+        response.fulfillmentTrackingCode === tracking.saved) {
+        const message = `Order ${order.deliveryId} is marked Shipped. We couldn't confirm automatic tracking updates. Try saving the carrier link again in a moment.`;
+        if (sessionIsCurrent()) {
+          setDraft(current => current && { ...current, expectedStatus: response.fulfillmentStatus, carrierRetry: message });
+        } else {
+          onError(message);
+        }
+        return;
+      }
       if (sessionIsCurrent()) close();
     } catch (error) {
       if (!requestIsCurrent()) return;
@@ -138,20 +131,21 @@ export function FulfillmentStatusModal({
         {status === 'Shipped' ? (
           <input
             className="tracking-input"
-            value={trackingCode}
-            onChange={(event) => setDraft({ expectedStatus, status, trackingCode: event.target.value })}
+            value={tracking.input}
+            onChange={(event) => setDraft({ expectedStatus, status, tracking: { mode: 'manual', value: event.target.value } })}
             placeholder="Tracking link"
             aria-label="Tracking link"
             autoComplete="off"
           />
         ) : null}
+        {draft?.carrierRetry ? <div className="error" role="alert">{draft.carrierRetry}</div> : null}
         <div className="row row--end">
-          {status === 'Shipped' && carrierLink && carrierLink !== value ? (
+          {status === 'Shipped' && tracking.canSelectCarrier ? (
             <button
               type="button"
               className="ghost"
               disabled={!canManage || saving}
-              onClick={() => setDraft({ expectedStatus, status, useCarrier: true })}
+              onClick={() => setDraft({ expectedStatus, status, tracking: { mode: 'carrier' } })}
             >
               Use carrier link
             </button>

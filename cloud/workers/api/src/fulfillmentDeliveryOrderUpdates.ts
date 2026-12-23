@@ -3,6 +3,7 @@ import type {
   FulfillmentShipStationRate,
   ShipStationMoney,
 } from '../../../../shared/contracts.js';
+import type { FulfillmentTrackingOwnership, ShipStationErrorPeer } from './deliveryOrderReadModel.js';
 import type { ShipStationPackageInput } from '../../../../shared/shipstationPackage.js';
 import type { commerceFieldValue } from './commerceRepository.js';
 
@@ -11,6 +12,10 @@ type TimestampUpdate = number | ReturnType<typeof commerceFieldValue.serverTimes
 
 type StoredShipStationLabel = FulfillmentShipStationLabel & {
   purchasedAt: number;
+  providerCreatedAt?: number;
+  errorCreatedAt?: number;
+  retainedVerifiedDetails?: true;
+  errorPeers?: ShipStationErrorPeer[];
   recordedBy: string;
 };
 
@@ -21,6 +26,7 @@ export type FulfillmentDeliveryOrderUpdates = {
   fulfillmentAddressUpdatedBy?: string;
   fulfillmentAddressUpdatedAt?: TimestampUpdate;
   fulfillmentTrackingCode?: string | DeletedField;
+  fulfillmentTrackingOwnership?: FulfillmentTrackingOwnership;
   'shipstation.shipmentId'?: string;
   'shipstation.externalShipmentId'?: string;
   'shipstation.shipmentNumber'?: string;
@@ -49,8 +55,12 @@ export type FulfillmentDeliveryOrderUpdates = {
   'shipstation.ratesUpdatedBy'?: string;
   'shipstation.ratesUpdatedAt'?: TimestampUpdate;
   'shipstation.label'?: StoredShipStationLabel | DeletedField;
+  'shipstation.label.errorCreatedAt'?: number;
+  'shipstation.label.errorPeers'?: DeletedField;
   'shipstation.voidedLabelIds'?: string[];
+  'shipstation.latestVoidedLabel'?: { shipmentId: string; createdAt: number };
   'shipstation.labelPurchase'?: DeletedField;
+  'shipstation.labelPurchase.acceptedLabel'?: FulfillmentShipStationLabel | DeletedField;
   'shipstation.labelPurchase.status'?: 'purchasing' | 'unknown' | 'failed';
   'shipstation.labelPurchase.requestId'?: string;
   'shipstation.labelPurchase.rateId'?: string;

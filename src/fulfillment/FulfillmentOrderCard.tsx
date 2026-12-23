@@ -177,6 +177,7 @@ type FulfillmentOrderCardProps = {
   showFullAddress?: boolean;
   canAdminEditFulfillmentAddress: boolean;
   secretCodeDownloadDisabled: boolean;
+  statusSaving?: boolean;
   onEditAddress: (order: FulfillmentOrder) => void;
   onEditStatus: (orderKey: string) => void;
   onPrintLabel: (orderKey: string) => void;
@@ -191,6 +192,7 @@ export function FulfillmentOrderCard({
   showFullAddress = true,
   canAdminEditFulfillmentAddress,
   secretCodeDownloadDisabled,
+  statusSaving,
   onEditAddress,
   onEditStatus,
   onPrintLabel,
@@ -316,6 +318,8 @@ export function FulfillmentOrderCard({
                 <button
                   type="button"
                   className="link fulfillment-order-address-action small no-focus-style"
+                  disabled={statusSaving}
+                  title={statusSaving ? 'Saving order status…' : undefined}
                   onClick={() => onPrintLabel(orderKey)}
                 >
                   {labelError ? 'Review label' : 'Print Label'}

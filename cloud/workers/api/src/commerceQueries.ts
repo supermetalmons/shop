@@ -48,7 +48,7 @@ export const COMMERCE_DOCUMENT_COLUMNS = `${DOCUMENT_COLUMNS}, ${stripeCheckoutS
 const SHIPMENT_FIELDS = [
   'source', 'dropId', 'deliveryId', 'status', 'items', 'stripeCheckoutSessionId',
   'createdAt', 'processingAt', 'processedAt', 'fulfillmentStatus',
-  'fulfillmentTrackingCode', 'fulfillmentUpdatedAt',
+  'fulfillmentTrackingCode', 'fulfillmentTrackingOwnership', 'fulfillmentUpdatedAt',
 ] as const;
 const SHIPMENT_LABEL_FIELDS = ['labelId', 'shipmentId', 'status', 'carrierCode', 'serviceCode', 'trackingNumber', 'trackable'] as const;
 const SHIPMENT_COLUMNS = DOCUMENT_COLUMN_NAMES.map((name) => name === 'document_json'

@@ -18,6 +18,7 @@ import type {
   VoidFulfillmentShipStationLabelResponse,
 } from '../types';
 import { SHIPSTATION_EDITABLE_ADDRESS_FIELDS } from '../types';
+import type { FulfillmentTrackingResponse, GetFulfillmentShipStationLabelRequest } from '../../shared/contracts.ts';
 import {
   fulfillmentRoutes,
   type DeliveryOrderFulfillmentResponse,
@@ -26,8 +27,15 @@ import {
 } from '../../shared/api/fulfillment.ts';
 import { endpoint } from './endpoint';
 import { normalizeDropId } from '../../shared/deploymentCore.ts';
+import { isPositiveSafeInteger } from '../../shared/positiveInteger.ts';
 import { parseShipStationPackage } from '../../shared/shipstationPackage.ts';
-import { FULFILLMENT_EXPECTED_STATUS_HEADER, FULFILLMENT_TRACKING_HEADER } from '../../shared/fulfillmentTracking.ts';
+import {
+  FULFILLMENT_EXPECTED_STATUS_HEADER,
+  FULFILLMENT_ORDER_TRACKING_HEADER,
+  FULFILLMENT_ORDER_TRACKING_VERSIONED,
+  FULFILLMENT_TRACKING_HEADER,
+  isActiveShipStationLabel,
+} from '../../shared/fulfillmentTracking.ts';
 import { isFulfillmentManualReviewCursor } from '../../shared/fulfillmentManualReviewPagination.ts';
 import { isFulfillmentOrdersCursor } from '../../shared/fulfillmentOrdersPagination.ts';
 import {
@@ -63,23 +71,39 @@ export function fulfillmentShipStationAddressCorrectionDetails(
   return parseFulfillmentShipStationAddressCorrectionDetails(error.details);
 }
 
+const ORDER_TRACKING_KEYS = ['fulfillmentTrackingCode', 'fulfillmentTrackingVersion'] as const;
+
+function validTrackingCode(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.trim() === value;
+}
+
+function parseOrderTracking(
+  value: Record<string, unknown>,
+  legacyCode: 'string' | 'nullable' | 'absent' = 'nullable',
+): FulfillmentTrackingResponse | null {
+  const { fulfillmentTrackingCode, fulfillmentTrackingVersion } = value;
+  if (fulfillmentTrackingCode != null && !validTrackingCode(fulfillmentTrackingCode)) return null;
+  if (Object.hasOwn(value, 'fulfillmentTrackingVersion')) {
+    if (!isPositiveSafeInteger(fulfillmentTrackingVersion) ||
+      !Object.hasOwn(value, 'fulfillmentTrackingCode') || fulfillmentTrackingCode === undefined) return null;
+    return { fulfillmentTrackingCode, fulfillmentTrackingVersion };
+  }
+  if (legacyCode === 'absent' && Object.hasOwn(value, 'fulfillmentTrackingCode')) return null;
+  if (legacyCode === 'string' && fulfillmentTrackingCode === null) return null;
+  return fulfillmentTrackingCode === undefined ? {} : { fulfillmentTrackingCode };
+}
+
 export function parseFulfillmentStatusUpdate(value: unknown): DeliveryOrderFulfillmentResponse | null {
   if (!isRecord(value)) return null;
   if (!hasExactRequiredAndOptionalKeys(
     value,
     ['deliveryId', 'fulfillmentStatus'],
-    ['buyerOrderShippedEmailState', 'fulfillmentTrackingCode'],
+    ['buyerOrderShippedEmailState', ...ORDER_TRACKING_KEYS],
   )) return null;
+  const tracking = parseOrderTracking(value, 'string');
+  if (!tracking) return null;
   if (!Number.isSafeInteger(value.deliveryId) || Number(value.deliveryId) <= 0) return null;
   if (value.fulfillmentStatus !== '' && value.fulfillmentStatus !== 'Preparing' && value.fulfillmentStatus !== 'Shipped') return null;
-  if (
-    value.fulfillmentTrackingCode !== undefined &&
-    (
-      typeof value.fulfillmentTrackingCode !== 'string' ||
-      !value.fulfillmentTrackingCode ||
-      value.fulfillmentTrackingCode.trim() !== value.fulfillmentTrackingCode
-    )
-  ) return null;
   if (
     value.buyerOrderShippedEmailState !== undefined &&
     value.buyerOrderShippedEmailState !== 'pending' &&
@@ -91,9 +115,7 @@ export function parseFulfillmentStatusUpdate(value: unknown): DeliveryOrderFulfi
       : {}),
     deliveryId: Number(value.deliveryId),
     fulfillmentStatus: value.fulfillmentStatus,
-    ...(typeof value.fulfillmentTrackingCode === 'string'
-      ? { fulfillmentTrackingCode: value.fulfillmentTrackingCode }
-      : {}),
+    ...tracking,
   };
 }
 
@@ -202,13 +224,13 @@ export function parseAddFulfillmentOrderToShipStation(
 ): AddFulfillmentOrderToShipStationResponse | null {
   if (!isRecord(value)) return null;
   const required = ['deliveryId', 'shipmentId', 'alreadyAdded'] as const;
-  if (!hasExactRequiredAndOptionalKeys(value, required, ['shipstationAddedAt', 'fulfillmentTrackingCode'])) return null;
-  const tracking = value.fulfillmentTrackingCode;
+  if (!hasExactRequiredAndOptionalKeys(value, required, ['shipstationAddedAt', ...ORDER_TRACKING_KEYS])) return null;
+  const tracking = parseOrderTracking(value);
   if (
     !Number.isSafeInteger(value.deliveryId) || Number(value.deliveryId) <= 0 ||
     typeof value.shipmentId !== 'string' || !value.shipmentId ||
     typeof value.alreadyAdded !== 'boolean' ||
-    (tracking != null && (typeof tracking !== 'string' || !tracking || tracking.trim() !== tracking)) ||
+    !tracking ||
     (value.shipstationAddedAt !== undefined && (
       typeof value.shipstationAddedAt !== 'number' ||
       !Number.isFinite(value.shipstationAddedAt) ||
@@ -219,7 +241,7 @@ export function parseAddFulfillmentOrderToShipStation(
     deliveryId: Number(value.deliveryId),
     shipmentId: value.shipmentId,
     alreadyAdded: value.alreadyAdded,
-    ...(tracking !== undefined ? { fulfillmentTrackingCode: tracking } : {}),
+    ...tracking,
     ...(typeof value.shipstationAddedAt === 'number'
       ? { shipstationAddedAt: value.shipstationAddedAt }
       : {}),
@@ -234,11 +256,11 @@ function validShipStationLabelRetry(value: Record<string, unknown>, label: Fulfi
 export function parseGetFulfillmentShipStationLabel(value: unknown): GetFulfillmentShipStationLabelResponse | null {
   if (!isRecord(value)) return null;
   const required = ['deliveryId', 'shipmentId'] as const;
-  const optional = ['label', 'labelDownloadUrl', 'purchaseUnknown', 'canRetryLabel'] as const;
-  const allowed = new Set<string>([...required, ...optional]);
-  if (!required.every((key) => Object.hasOwn(value, key))) return null;
-  if (!Object.keys(value).every((key) => allowed.has(key))) return null;
+  const optional = ['label', 'labelDownloadUrl', 'purchaseUnknown', 'canConfirmLabel', 'canRetryLabel', ...ORDER_TRACKING_KEYS] as const;
+  if (!hasExactRequiredAndOptionalKeys(value, required, optional)) return null;
+  const tracking = parseOrderTracking(value);
   if (
+    !tracking ||
     !Number.isSafeInteger(value.deliveryId) || Number(value.deliveryId) <= 0 ||
     typeof value.shipmentId !== 'string' || !value.shipmentId ||
     (value.labelDownloadUrl !== undefined &&
@@ -248,12 +270,18 @@ export function parseGetFulfillmentShipStationLabel(value: unknown): GetFulfillm
   const label = value.label === undefined ? undefined : parseFulfillmentShipStationLabel(value.label);
   if (value.label !== undefined && (!label || label.shipmentId !== value.shipmentId)) return null;
   if (!validShipStationLabelRetry(value, label)) return null;
+  if (value.canConfirmLabel !== undefined && (
+    value.canConfirmLabel !== true || value.purchaseUnknown !== true || tracking.fulfillmentTrackingVersion === undefined ||
+    value.labelDownloadUrl !== undefined || isActiveShipStationLabel(label)
+  )) return null;
   return {
     deliveryId: Number(value.deliveryId),
     shipmentId: value.shipmentId,
+    ...tracking,
     ...(label ? { label } : {}),
     ...(typeof value.labelDownloadUrl === 'string' ? { labelDownloadUrl: value.labelDownloadUrl } : {}),
     ...(typeof value.purchaseUnknown === 'boolean' ? { purchaseUnknown: value.purchaseUnknown } : {}),
+    ...(value.canConfirmLabel === true ? { canConfirmLabel: true } : {}),
     ...(value.canRetryLabel === true ? { canRetryLabel: true } : {}),
   };
 }
@@ -263,10 +291,10 @@ export function parsePurchaseFulfillmentShipStationLabel(
 ): PurchaseFulfillmentShipStationLabelResponse | null {
   if (!isRecord(value)) return null;
   const required = ['deliveryId', 'shipmentId', 'label', 'alreadyPurchased'] as const;
-  const allowed = new Set<string>([...required, 'labelDownloadUrl']);
-  if (!required.every((key) => Object.hasOwn(value, key))) return null;
-  if (!Object.keys(value).every((key) => allowed.has(key))) return null;
+  if (!hasExactRequiredAndOptionalKeys(value, required, ['labelDownloadUrl', ...ORDER_TRACKING_KEYS])) return null;
+  const tracking = parseOrderTracking(value);
   if (
+    !tracking ||
     !Number.isSafeInteger(value.deliveryId) || Number(value.deliveryId) <= 0 ||
     typeof value.shipmentId !== 'string' || !value.shipmentId ||
     typeof value.alreadyPurchased !== 'boolean' ||
@@ -279,6 +307,7 @@ export function parsePurchaseFulfillmentShipStationLabel(
   return {
     deliveryId: Number(value.deliveryId),
     shipmentId: value.shipmentId,
+    ...tracking,
     label,
     ...(typeof value.labelDownloadUrl === 'string' ? { labelDownloadUrl: value.labelDownloadUrl } : {}),
     alreadyPurchased: value.alreadyPurchased,
@@ -290,8 +319,10 @@ export function parseVoidFulfillmentShipStationLabel(
 ): VoidFulfillmentShipStationLabelResponse | null {
   if (!isRecord(value)) return null;
   const required = ['deliveryId', 'shipmentId', 'label'] as const;
-  if (!hasExactKeys(value, required)) return null;
+  if (!hasExactRequiredAndOptionalKeys(value, required, ORDER_TRACKING_KEYS)) return null;
+  const tracking = parseOrderTracking(value, 'absent');
   if (
+    !tracking ||
     !Number.isSafeInteger(value.deliveryId) || Number(value.deliveryId) <= 0 ||
     typeof value.shipmentId !== 'string' || !value.shipmentId
   ) return null;
@@ -300,6 +331,7 @@ export function parseVoidFulfillmentShipStationLabel(
   return {
     deliveryId: Number(value.deliveryId),
     shipmentId: value.shipmentId,
+    ...tracking,
     label: { ...label, status: 'voided' },
   };
 }
@@ -440,11 +472,11 @@ function parseFulfillmentShipStationInvalidRate(
 export function parseGetFulfillmentShipStationRates(value: unknown): GetFulfillmentShipStationRatesResponse | null {
   if (!isRecord(value)) return null;
   const required = ['deliveryId', 'shipmentId', 'packageCount', 'rates', 'invalidRates'] as const;
-  const optional = ['package', 'label', 'labelDownloadUrl', 'purchaseUnknown', 'canRetryLabel'] as const;
-  const allowed = new Set<string>([...required, ...optional]);
-  if (!required.every((key) => Object.hasOwn(value, key))) return null;
-  if (!Object.keys(value).every((key) => allowed.has(key))) return null;
+  const optional = ['package', 'label', 'labelDownloadUrl', 'purchaseUnknown', 'canRetryLabel', ...ORDER_TRACKING_KEYS] as const;
+  if (!hasExactRequiredAndOptionalKeys(value, required, optional)) return null;
+  const tracking = parseOrderTracking(value);
   if (
+    !tracking ||
     !Number.isSafeInteger(value.deliveryId) || Number(value.deliveryId) <= 0 ||
     typeof value.shipmentId !== 'string' || !value.shipmentId ||
     !Number.isSafeInteger(value.packageCount) || Number(value.packageCount) < 0 ||
@@ -468,6 +500,7 @@ export function parseGetFulfillmentShipStationRates(value: unknown): GetFulfillm
   return {
     deliveryId: Number(value.deliveryId),
     shipmentId: value.shipmentId,
+    ...tracking,
     ...(packageInput ? { package: packageInput } : {}),
     packageCount: Number(value.packageCount),
     rates,
@@ -529,6 +562,8 @@ const getOrders = endpoint(fulfillmentRoutes.orders, (response, args) => {
     typeof order.status === 'string' &&
     validDmxFulfillmentOrder(order) &&
     validListedShipment(order) &&
+    (order.fulfillmentTrackingVersion === undefined || isPositiveSafeInteger(order.fulfillmentTrackingVersion)) &&
+    (order.fulfillmentTrackingCode === undefined || validTrackingCode(order.fulfillmentTrackingCode)) &&
     (order.ethereumTransaction === undefined ||
       (order.source === 'ethereum' || order.source === DMX_REDEMPTION_DELIVERY_ORDER_SOURCE) && isRecord(order.ethereumTransaction) &&
       hasExactKeys(order.ethereumTransaction, ['chainId', 'hash']) &&
@@ -607,8 +642,15 @@ const addShipment = endpoint(fulfillmentRoutes.shipment, forDelivery(parseAddFul
   'Invalid fulfillment ShipStation shipment response');
 const getRates = endpoint(fulfillmentRoutes.rates, forDelivery(parseGetFulfillmentShipStationRates),
   'Invalid fulfillment ShipStation rates response');
-const getLabel = endpoint(fulfillmentRoutes.label, forDelivery(parseGetFulfillmentShipStationLabel),
-  'Invalid fulfillment ShipStation label response');
+const labelForDelivery = forDelivery(parseGetFulfillmentShipStationLabel);
+const getLabel = endpoint(fulfillmentRoutes.label, (value, request) => {
+  const result = labelForDelivery(value, request);
+  const confirmed = request.confirmLabel;
+  if (confirmed && (!result || result.purchaseUnknown || result.shipmentId !== confirmed.shipmentId.trim() ||
+    result.label?.labelId !== confirmed.labelId.trim() || !isActiveShipStationLabel(result.label) ||
+    (result.fulfillmentTrackingVersion ?? 0) <= confirmed.orderVersion)) return null;
+  return result;
+}, 'Invalid fulfillment ShipStation label response');
 const purchaseLabel = endpoint(fulfillmentRoutes.labelPurchase, forDelivery(parsePurchaseFulfillmentShipStationLabel),
   'Invalid fulfillment ShipStation label purchase response. Check purchase status before retrying.');
 const voidedLabelForDelivery = forDelivery(parseVoidFulfillmentShipStationLabel);
@@ -620,7 +662,11 @@ const voidLabel = endpoint(fulfillmentRoutes.labelVoid, (value, request) => {
   return result;
 }, 'Invalid fulfillment ShipStation label void response');
 
-const labelOptions = { headers: { [FULFILLMENT_TRACKING_HEADER]: 'label' } };
+const versionedTrackingHeaders = { [FULFILLMENT_ORDER_TRACKING_HEADER]: FULFILLMENT_ORDER_TRACKING_VERSIONED };
+const orderTrackingOptions = { headers: {
+  [FULFILLMENT_TRACKING_HEADER]: 'label',
+  ...versionedTrackingHeaders,
+} };
 
 export class ShipStationPurchaseUnknownError extends Error {
   constructor(cause: unknown) {
@@ -637,7 +683,7 @@ export function createFulfillmentApiClient(
       limit: args.limit,
       cursor: args.cursor || undefined,
       dropId: args.dropId,
-    });
+    }, undefined, { headers: versionedTrackingHeaders });
   }
 
   function listFulfillmentManualReviewCheckouts(args: FulfillmentManualReviewRequest) {
@@ -664,6 +710,7 @@ export function createFulfillmentApiClient(
       ...(trackingCode != null ? { trackingCode } : {}),
     }, undefined, { headers: {
       [FULFILLMENT_EXPECTED_STATUS_HEADER]: expectedStatus || 'unset',
+      ...versionedTrackingHeaders,
       ...(typeof tracking === 'object' ? { [FULFILLMENT_TRACKING_HEADER]: tracking.mode } : {}),
     } });
   }
@@ -679,19 +726,19 @@ export function createFulfillmentApiClient(
     addressPatch?: ShipStationAddressPatch,
   ) {
     return addShipment(callProfileApi,
-      addFulfillmentOrderToShipStationRequestPayload(deliveryId, dropId, packageInput, addressPatch), undefined, labelOptions);
+      addFulfillmentOrderToShipStationRequestPayload(deliveryId, dropId, packageInput, addressPatch), undefined, orderTrackingOptions);
   }
 
   function getFulfillmentShipStationRates(deliveryId: number, dropId: string, packageInput?: ShipStationPackageInput) {
     return getRates(callProfileApi, { deliveryId, dropId, ...(packageInput ? { package: packageInput } : {}) },
-      undefined, labelOptions);
+      undefined, orderTrackingOptions);
   }
 
   async function purchaseFulfillmentShipStationLabel(args: PurchaseFulfillmentShipStationLabelRequest) {
     let purchaseMayHaveSucceeded = false;
     try {
       return await purchaseLabel(callProfileApi, args, undefined, {
-        ...labelOptions,
+        ...orderTrackingOptions,
         onDispatch: () => { purchaseMayHaveSucceeded = true; },
         onResponseStatus: status => {
           purchaseMayHaveSucceeded = (status >= 200 && status < 300) || status === 408 ||
@@ -708,12 +755,14 @@ export function createFulfillmentApiClient(
     }
   }
 
-  function getFulfillmentShipStationLabel(deliveryId: number, dropId: string) {
-    return getLabel(callProfileApi, { deliveryId, dropId }, undefined, labelOptions);
+  function getFulfillmentShipStationLabel(
+    deliveryId: number, dropId: string, confirmLabel?: GetFulfillmentShipStationLabelRequest['confirmLabel'],
+  ) {
+    return getLabel(callProfileApi, { deliveryId, dropId, ...(confirmLabel ? { confirmLabel } : {}) }, undefined, orderTrackingOptions);
   }
 
   function voidFulfillmentShipStationLabel(args: VoidFulfillmentShipStationLabelRequest) {
-    return voidLabel(callProfileApi, args, undefined, labelOptions);
+    return voidLabel(callProfileApi, args, undefined, orderTrackingOptions);
   }
 
   return {

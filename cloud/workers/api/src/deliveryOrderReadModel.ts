@@ -1,6 +1,6 @@
 import { preparedDeliveryRecoveryNextCheckMs, processingDeliveryRecoveryNextCheckMs } from '../../../../shared/deliveryRecovery.js';
 import { normalizeFulfillmentStatus, type FulfillmentStatus } from '../../../../shared/fulfillmentStatus.js';
-import { normalizeOptionalFulfillmentTrackingCode } from '../../../../shared/fulfillmentTracking.js';
+import { isActiveShipStationLabel, normalizeOptionalFulfillmentTrackingCode } from '../../../../shared/fulfillmentTracking.js';
 import { storedFulfillmentShipStationLabel } from '../../../../shared/shipstationLabels.js';
 import { parseShipStationPackage } from '../../../../shared/shipstationPackage.js';
 import type { FulfillmentShipStationLabel } from '../../../../shared/contracts.js';
@@ -19,6 +19,35 @@ export function parseDeliveryFulfillmentState(order: Record<string, unknown>): D
     fulfillmentStatus: normalizeFulfillmentStatus(order.fulfillmentStatus),
     fulfillmentTrackingCode: normalizeOptionalFulfillmentTrackingCode(order.fulfillmentTrackingCode),
   };
+}
+
+export type FulfillmentTrackingOwnership = { status: FulfillmentStatus | null } & (
+  | { mode: 'automatic'; code: string | null; numberedLabelId: string | null }
+  | { mode: 'manual'; code: string; numberedLabelId: string | null }
+  | { mode: 'cleared'; code: null; numberedLabelId: string }
+);
+
+export function numberedShipStationLabelId(label: FulfillmentShipStationLabel | undefined, previous: string | null): string | null {
+  if (!label || label.status === 'voided') return null;
+  return label.labelId === previous || (isActiveShipStationLabel(label) && label.trackingNumber) ? label.labelId : null;
+}
+
+export function parseFulfillmentTrackingOwnership(order: Record<string, unknown>): FulfillmentTrackingOwnership | undefined {
+  const ownership = order.fulfillmentTrackingOwnership;
+  if (!isRecord(ownership)) return;
+  const { mode, numberedLabelId } = ownership;
+  if (numberedLabelId !== null && (typeof numberedLabelId !== 'string' || !numberedLabelId)) return;
+  const { fulfillmentTrackingCode, fulfillmentStatus } = parseDeliveryFulfillmentState(order);
+  const code = fulfillmentTrackingCode ?? null;
+  const status = fulfillmentStatus ?? null;
+  if (code !== ownership.code) return;
+  const currentLabelId = numberedShipStationLabelId(parseDeliveryOrderShipStation(order).label, numberedLabelId);
+  if (mode === 'manual' && code) return { mode, status, code, numberedLabelId: currentLabelId };
+  if (status !== ownership.status || numberedLabelId !== currentLabelId) return;
+  if (mode === 'automatic') return { mode, status, code, numberedLabelId };
+  if (mode === 'cleared' && code === null && numberedLabelId && fulfillmentStatus === 'Shipped') {
+    return { mode, status, code, numberedLabelId };
+  }
 }
 
 type DeliveryAddressSnapshot = {
@@ -44,6 +73,8 @@ export function parseDeliveryAddressSnapshot(order: Record<string, unknown>): De
   };
 }
 
+export type ShipStationErrorPeer = { labelId: string; trackingNumber: string | null };
+
 export type DeliveryOrderShipStation = {
   shipmentId: string | undefined;
   claimId: string | undefined;
@@ -58,6 +89,8 @@ export type DeliveryOrderShipStation = {
   ratesUpdatedAt: number | undefined;
   labelPurchase: {
     raw: unknown;
+    acceptedLabel?: FulfillmentShipStationLabel | null;
+    rateId?: string;
     claimedAt: number | undefined;
     status: string | undefined;
     requestId: string | undefined;
@@ -65,7 +98,12 @@ export type DeliveryOrderShipStation = {
     exactRequestId: string | undefined;
   };
   readonly label: FulfillmentShipStationLabel | undefined;
+  readonly labelProviderCreatedAt: number | undefined;
+  readonly labelErrorHistory: { errorCreatedAt?: number; errorPeers: ShipStationErrorPeer[] };
+  readonly retainedVerifiedDetails: boolean;
+  readonly legacyTrackingHistory: 'assigned' | 'cleared' | undefined;
   readonly voidedLabelIds: string[];
+  readonly latestVoidedLabelCreatedAt: number | undefined;
   readonly package: ShipStationPackageInput | undefined;
   readonly packageCount: number;
   readonly rateQuotes: ReturnType<typeof storedShipStationRateQuotes>;
@@ -100,6 +138,9 @@ export function parseDeliveryOrderShipStation(order: Record<string, unknown>): D
     ratesUpdatedAt: numberValue(state.ratesUpdatedAt),
     labelPurchase: {
       raw: state.labelPurchase,
+      ...(purchase.rateId !== undefined ? { rateId: optionalString(purchase.rateId) } : {}),
+      ...(purchase.acceptedLabel !== undefined
+        ? { acceptedLabel: storedFulfillmentShipStationLabel(purchase.acceptedLabel) ?? null } : {}),
       claimedAt: numberValue(purchase.claimedAt),
       status: optionalString(purchase.status),
       requestId: optionalString(purchase.requestId),
@@ -110,8 +151,35 @@ export function parseDeliveryOrderShipStation(order: Record<string, unknown>): D
     get label() {
       return storedFulfillmentShipStationLabel(state.label);
     },
+    get labelProviderCreatedAt() {
+      if (!isRecord(state.label)) return;
+      const time = numberValue(state.label.providerCreatedAt);
+      return time && time > 0 && Number.isSafeInteger(time) ? time : undefined;
+    },
+    get labelErrorHistory() {
+      if (!isRecord(state.label) || state.label.status !== 'error') return { errorPeers: [] };
+      const peers = state.label.errorPeers;
+      const errorPeers = Array.isArray(peers) ? peers.filter((peer): peer is ShipStationErrorPeer => isRecord(peer) &&
+        typeof peer.labelId === 'string' && (peer.trackingNumber === null || typeof peer.trackingNumber === 'string')) : [];
+      // Older records only prove purchasedAt came from the provider when they recorded a tie.
+      const time = numberValue(state.label.errorCreatedAt ?? (errorPeers.length ? state.label.purchasedAt : undefined));
+      return { errorCreatedAt: time && time > 0 && Number.isSafeInteger(time) ? time : undefined, errorPeers };
+    },
+    get retainedVerifiedDetails() {
+      return isRecord(state.label) && state.label.status === 'error' && state.label.retainedVerifiedDetails === true;
+    },
+    get legacyTrackingHistory() {
+      const history = isRecord(state.label) && state.label.trackingHistory;
+      return history === 'assigned' || history === 'cleared' ? history : undefined;
+    },
     get voidedLabelIds() {
       return Array.isArray(state.voidedLabelIds) ? state.voidedLabelIds.filter(id => typeof id === 'string') : [];
+    },
+    get latestVoidedLabelCreatedAt() {
+      const latest = state.latestVoidedLabel;
+      if (!isRecord(latest) || latest.shipmentId !== optionalString(state.shipmentId)) return;
+      const time = numberValue(latest.createdAt);
+      return time && time > 0 && Number.isSafeInteger(time) ? time : undefined;
     },
     get package() {
       return parseShipStationPackage(state.package) ?? undefined;

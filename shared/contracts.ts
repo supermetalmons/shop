@@ -318,6 +318,7 @@ export type FulfillmentOrder = {
   processedAt?: number;
   fulfillmentStatus?: FulfillmentStatus;
   fulfillmentTrackingCode?: string;
+  fulfillmentTrackingVersion?: number;
   fulfillmentUpdatedAt?: number;
   buyerOrderShippedEmailState?: 'pending' | 'queued';
   fulfillmentInternalStatus?: string;
@@ -413,13 +414,17 @@ export type AddFulfillmentOrderToShipStationRequest = {
   addressPatch?: ShipStationAddressPatch;
 };
 
-export type AddFulfillmentOrderToShipStationResponse = {
+export type FulfillmentTrackingResponse = {
+  fulfillmentTrackingCode?: string | null;
+  fulfillmentTrackingVersion?: number;
+};
+
+export type AddFulfillmentOrderToShipStationResponse = FulfillmentTrackingResponse & {
   deliveryId: number;
   shipmentId: string;
   /** True when the order was already in ShipStation and no new shipment was created. */
   alreadyAdded: boolean;
   shipstationAddedAt?: number;
-  fulfillmentTrackingCode?: string | null;
 };
 
 export type GetFulfillmentShipStationRatesRequest = {
@@ -428,7 +433,7 @@ export type GetFulfillmentShipStationRatesRequest = {
   package?: ShipStationPackageInput;
 };
 
-export type GetFulfillmentShipStationRatesResponse = {
+export type GetFulfillmentShipStationRatesResponse = FulfillmentTrackingResponse & {
   deliveryId: number;
   shipmentId: string;
   package?: ShipStationPackageInput;
@@ -449,7 +454,7 @@ export type PurchaseFulfillmentShipStationLabelRequest = {
   requestId: string;
 };
 
-export type PurchaseFulfillmentShipStationLabelResponse = {
+export type PurchaseFulfillmentShipStationLabelResponse = FulfillmentTrackingResponse & {
   deliveryId: number;
   shipmentId: string;
   label: FulfillmentShipStationLabel;
@@ -460,14 +465,16 @@ export type PurchaseFulfillmentShipStationLabelResponse = {
 export type GetFulfillmentShipStationLabelRequest = {
   dropId: string;
   deliveryId: number;
+  confirmLabel?: { labelId: string; shipmentId: string; orderVersion: number };
 };
 
-export type GetFulfillmentShipStationLabelResponse = {
+export type GetFulfillmentShipStationLabelResponse = FulfillmentTrackingResponse & {
   deliveryId: number;
   shipmentId: string;
   label?: FulfillmentShipStationLabel;
   labelDownloadUrl?: string;
   purchaseUnknown?: boolean;
+  canConfirmLabel?: true;
   canRetryLabel?: true;
 };
 
@@ -477,7 +484,7 @@ export type VoidFulfillmentShipStationLabelRequest = {
   labelId: string;
 };
 
-export type VoidFulfillmentShipStationLabelResponse = {
+export type VoidFulfillmentShipStationLabelResponse = FulfillmentTrackingResponse & {
   deliveryId: number;
   shipmentId: string;
   label: FulfillmentShipStationLabel & { status: 'voided' };

@@ -89,6 +89,48 @@ for (const flag of ['shipstationPurchaseUnknown', 'shipstationUnlinkedLabelError
   });
 }
 
+test('staff can link a verified label only by explicitly confirming its ID after a status check', async t => {
+  const pending = {
+    deliveryId: 42, shipmentId: 'se-42', purchaseUnknown: true, canConfirmLabel: true as const,
+    fulfillmentTrackingCode: null, fulfillmentTrackingVersion: 7,
+  };
+  const getLabel = t.mock.fn<Api['getFulfillmentShipStationLabel']>(async (_delivery, _drop, confirmation) =>
+    confirmation ? {
+      deliveryId: 42, shipmentId: 'se-42', fulfillmentTrackingCode: null, fulfillmentTrackingVersion: 8,
+      label: { labelId: 'se-123', shipmentId: 'se-42', status: 'completed' },
+    } : pending);
+  const view = render(createElement(Harness, {
+    initialOrder: { ...order(), shipstationPurchaseUnknown: true },
+    api: api({ getFulfillmentShipStationLabel: getLabel }),
+  }));
+  const check = () => fireEvent.click(view.getByRole('button', { name: 'Check purchase status' }));
+  const field = () => view.getByRole('textbox', { name: 'ShipStation label ID' }) as HTMLInputElement;
+  const enter = (value: string) => fireEvent.change(field(), { target: { value } });
+  const confirm = () => view.getByRole('button', { name: 'Confirm existing label' }) as HTMLButtonElement;
+  fireEvent.click(view.getByRole('button', { name: 'Print order label' }));
+  assert.equal(view.queryByRole('textbox'), null);
+  check();
+  await view.findByRole('textbox');
+  assert.match(view.getByRole('status').textContent!, /shipment se-42/);
+  assert.equal(view.queryByRole('button', { name: /rates|purchase label|download|void/i }), null);
+  assert.equal(confirm().disabled, true);
+  for (const value of [' ', 'https://labels.example/se-123', 'x'.repeat(65)]) {
+    enter(value);
+    assert.equal(confirm().disabled, true);
+  }
+  enter('se-123');
+  await act(async () => { check(); });
+  assert.equal(field().value, '');
+  assert.deepEqual(getLabel.mock.calls.map(call => call.arguments), [[42, 'card_nft_2'], [42, 'card_nft_2']]);
+  enter('  se-123  ');
+  fireEvent.click(confirm());
+  assert.ok(await view.findByRole('button', { name: 'Download PDF' }));
+  assert.deepEqual(getLabel.mock.calls[2].arguments, [
+    42, 'card_nft_2', { labelId: 'se-123', shipmentId: 'se-42', orderVersion: 7 },
+  ]);
+  assert.equal(view.queryByRole('textbox'), null);
+});
+
 test('an errored label shows shipment details and requires checking status before fresh rates', async t => {
   const label = { labelId: 'se-123', shipmentId: 'se-42', trackingNumber: 'TRACK-42', status: 'error' } as const;
   const getLabel = t.mock.fn<Api['getFulfillmentShipStationLabel']>(async () => ({

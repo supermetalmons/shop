@@ -8,7 +8,7 @@ import type {
   ShipStationPackageInput,
 } from '../types';
 import type { FulfillmentShipStationAddressCorrectionSession } from '../lib/fulfillmentShipStationAddress';
-import { normalizeOptionalFulfillmentTrackingCode, shipStationTrackingCodeUpdate } from '../../shared/fulfillmentTracking.ts';
+import type { GetFulfillmentShipStationLabelRequest } from '../../shared/contracts.ts';
 import { defaultShipStationPackage } from '../../shared/shipstationPackage.js';
 import { buildShipStationCustomsDeclaration } from '../../shared/shipstationCustoms.js';
 import { parseShipStationShipTo } from '../../shared/shipstationAddress.js';
@@ -56,26 +56,6 @@ export function parseShipStationPackageDraft(draft: ShipStationPackageDraft): Sh
   };
 }
 
-export function shipStationLabelOrderUpdate(
-  order: FulfillmentOrder,
-  nextLabel: FulfillmentOrder['shipstationLabel'],
-) {
-  const trackingCodeUpdate = shipStationTrackingCodeUpdate(
-    normalizeOptionalFulfillmentTrackingCode(order.fulfillmentTrackingCode),
-    order.shipstationLabel,
-    nextLabel,
-    order.fulfillmentStatus,
-  );
-  return {
-    shipstationLabel: nextLabel,
-    ...(trackingCodeUpdate === null
-      ? { fulfillmentTrackingCode: undefined }
-      : trackingCodeUpdate
-        ? { fulfillmentTrackingCode: trackingCodeUpdate }
-        : {}),
-  };
-}
-
 export function downloadShipStationLabel(url: string): void {
   if (typeof window === 'undefined' || !/^https:\/\//i.test(url)) return;
   window.open(url, '_blank', 'noopener,noreferrer');
@@ -98,6 +78,7 @@ type ShipStationWorkflowState = {
   purchaseRequestId: string | null;
   labelDownloadUrl: string | null;
   purchaseUnknown: boolean;
+  labelConfirmation: GetFulfillmentShipStationLabelRequest['confirmLabel'];
   checkedError: { labelId: string; shipmentId: string; canRetry: boolean } | null;
 };
 
@@ -116,6 +97,7 @@ export function createShipStationWorkflowState(): ShipStationWorkflowState {
     purchaseRequestId: null,
     labelDownloadUrl: null,
     purchaseUnknown: false,
+    labelConfirmation: undefined,
     checkedError: null,
   };
 }
@@ -137,6 +119,7 @@ type ShipStationWorkflowEvent =
   | { type: 'purchase-started'; requestId: string }
   | { type: 'purchase-completed'; labelDownloadUrl: string | null }
   | { type: 'purchase-failed'; message: string; reason: 'unknown' | 'expired' | 'other' }
+  | { type: 'confirmation-edited'; labelId: string }
   | { type: 'void-reviewed' }
   | { type: 'void-cancelled' }
   | { type: 'void-completed' }
@@ -239,6 +222,10 @@ export function shipStationWorkflowReducer(
           rates: [], invalidRates: [], ratesExpanded: false, selectedRateId: null, review: 'none' as const, ratesRequested: true,
         } : {}),
       };
+    case 'confirmation-edited':
+      return state.labelConfirmation
+        ? { ...state, labelConfirmation: { ...state.labelConfirmation, labelId: event.labelId }, error: null }
+        : state;
     case 'void-reviewed':
       return { ...state, review: 'void', error: null };
     case 'void-cancelled':
@@ -250,13 +237,16 @@ export function shipStationWorkflowReducer(
         labelDownloadUrl: null,
       };
     case 'label-received': {
-      const { label, labelDownloadUrl, purchaseUnknown, canRetryLabel } = event.response;
+      const { label, labelDownloadUrl, purchaseUnknown, canRetryLabel, canConfirmLabel, fulfillmentTrackingVersion } = event.response;
       return {
         ...createShipStationWorkflowState(),
         operation: state.operation,
         packageEdits: state.packageEdits,
         purchaseRequestId: purchaseUnknown ? state.purchaseRequestId : null,
         purchaseUnknown: Boolean(purchaseUnknown),
+        labelConfirmation: purchaseUnknown && canConfirmLabel && fulfillmentTrackingVersion
+          ? { labelId: '', shipmentId: event.response.shipmentId, orderVersion: fulfillmentTrackingVersion }
+          : undefined,
         labelDownloadUrl: label?.status === 'completed' ? labelDownloadUrl || null : null,
         checkedError: label?.status === 'error'
           ? { labelId: label.labelId, shipmentId: label.shipmentId, canRetry: canRetryLabel === true }

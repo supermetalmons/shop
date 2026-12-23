@@ -162,6 +162,51 @@ const domesticShipment = {
   packages: [{ weight: { value: 4, unit: 'ounce' }, dimensions: { length: 12, width: 9, height: 2, unit: 'inch' } }],
 };
 
+test('a rate refresh remembers a verified void and checks a replacement after updating the shipment', async t => {
+  for (const mode of ['repeat', 'omit', 'late', 'changed claim']) {
+    const order = orderFixture(t, { shipstation: { shipmentId: 'shipment-1', voidedLabelIds: ['retired'] } });
+    const candidate = { label_id: 'candidate', shipment_id: 'shipment-1', status: 'completed', tracking_number: 'STALE' };
+    const replacement = { ...candidate, label_id: 'replacement' };
+    let scans = 0;
+    const verified: string[] = [];
+    const path = FULFILLMENT_SHIPSTATION_RATES_PATH;
+    const req = request(path, { dropId: 'card_nft_2', deliveryId: 7 });
+    req.headers.set('X-Mons-Order-Tracking', '2');
+    const { response } = await handleProfileWriteRequest(req, order.env, path, {}, d1Dependencies(async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels') {
+        const retired = { ...candidate, label_id: 'retired' };
+        if (++scans === 1) return Response.json({ labels: mode === 'late' || mode === 'changed claim' ? [retired] : [retired, candidate] });
+        return Response.json({ labels: mode === 'omit' ? [replacement] : [candidate, replacement] });
+      }
+      if (pathname === '/v2/shipments/shipment-1') return Response.json(domesticShipment);
+      verified.push(pathname);
+      if (pathname === '/v2/labels/candidate') {
+        if (mode === 'changed claim') await order.patch({ shipstation: { ...order.station(), ratesClaimId: 'replacement-claim' } });
+        return Response.json({ ...candidate, voided: true });
+      }
+      assert.equal(pathname, '/v2/labels/replacement');
+      return Response.json({ ...replacement, tracking_number: 'VERIFIED' });
+    }));
+    assert.deepEqual(order.station().voidedLabelIds, ['retired', 'candidate']);
+    if (mode === 'changed claim') {
+      assert.deepEqual(verified, ['/v2/labels/candidate']);
+      assert.equal(response.status, 409);
+      assert.equal(order.station().ratesClaimId, 'replacement-claim');
+      assert.equal(order.station().label, undefined);
+      assert.equal(order.read().fulfillmentTrackingCode, undefined);
+      continue;
+    }
+    assert.deepEqual(verified, ['/v2/labels/candidate', '/v2/labels/replacement']);
+    assert.equal(response.status, 200);
+    assert.partialDeepStrictEqual(await response.json(), {
+      label: { labelId: 'replacement', trackingNumber: 'VERIFIED' }, fulfillmentTrackingCode: 'VERIFIED',
+      fulfillmentTrackingVersion: (await order.repository.get(order.key))?.version,
+    });
+    assertClaimReleased(order.station());
+  }
+});
+
 test('ShipStation rejects stale dates even when midnight passes during a request or the final commit', async t => {
   for (const mode of ['stale-shipment', 'stale-rate', 'midnight', 'midnight-at-commit', 'carrier-next-day']) {
     const order = orderFixture(t, { shipstation: { shipmentId: 'shipment-1' } });
@@ -846,6 +891,28 @@ test('ShipStation rates stop at a discovered label error before updating the shi
     }[mode]);
     assertClaimReleased(order.station());
   }
+});
+
+test('the second rate scan releases its claim when the listing contradicts the same verified error', async t => {
+  const label = { labelId: 'failed', shipmentId: 'shipment-1', status: 'error', purchasedAt: NOW_MS };
+  const failed = { label_id: label.labelId, shipment_id: label.shipmentId, status: 'error' };
+  const order = orderFixture(t, { shipstation: { shipmentId: label.shipmentId, label } });
+  const path = FULFILLMENT_SHIPSTATION_RATES_PATH;
+  let scans = 0;
+  const { response } = await handleProfileWriteRequest(
+    request(path, { dropId: 'card_nft_2', deliveryId: 7 }), order.env, path, {},
+    d1Dependencies(async input => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels/failed') return Response.json(failed);
+      if (pathname === '/v2/labels') return Response.json({ labels: ++scans === 1 ? [] : [{ ...failed, status: 'completed' }] });
+      assert.equal(pathname, '/v2/shipments/shipment-1');
+      return Response.json({ ...domesticShipment, shipment_status: 'pending' });
+    }),
+  );
+  assert.equal(response.status, 200);
+  assert.equal(scans, 2);
+  assert.partialDeepStrictEqual(await response.json(), { label, rates: [] });
+  assertClaimReleased(order.station());
 });
 
 test('ShipStation rate refresh reports label changes and stops on a purchased shipment', async t => {

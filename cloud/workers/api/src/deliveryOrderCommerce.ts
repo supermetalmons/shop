@@ -2,10 +2,7 @@ import { shippedNotificationState } from '../../../../shared/notificationOutbox.
 import { NOTIFICATION_PUBLICATION_RETRY_WINDOW_MS } from './notificationOutboxPublication.js';
 import type { FulfillmentStatus } from '../../../../shared/fulfillmentStatus.js';
 import type { DeliveryOrderFulfillmentResponse } from '../../../../shared/api/fulfillment.js';
-import {
-  fulfillmentTrackingForShipment, isShipStationLabelTrackingCode, sanitizeFulfillmentTrackingCode, shipStationTrackingHref,
-} from '../../../../shared/fulfillmentTracking.js';
-import { parseDeliveryOrderShipStation } from './deliveryOrderReadModel.js';
+import { fulfillmentStatusTracking } from './shipstation/tracking.js';
 import {
   decideBuyerOrderShippedNotification,
   isBuyerOrderShippedNotificationEligible,
@@ -31,6 +28,7 @@ import type { DeliveryOrderFulfillmentUpdates } from './deliveryOrderUpdates.js'
 type DeliveryOrderFulfillmentMutation = {
   decision: BuyerOrderShippedDecision;
   order: CommerceDocumentData;
+  version: number;
   response: DeliveryOrderFulfillmentResponse;
 };
 
@@ -81,38 +79,26 @@ export function setDeliveryOrderFulfillment(args: {
       existingOutbox.entries[0]?.state === 'pending' &&
       existingOutbox.entries[0].idempotencyKey === `${args.dropId}:${args.deliveryId}:order_shipped`;
     const nextStatus = args.status || '';
-    const { shipmentId, label } = parseDeliveryOrderShipStation(document.data);
-    const unlinked = label && label.shipmentId !== shipmentId;
-    let nextTrackingCode = document.fulfillment.fulfillmentTrackingCode;
-    const preserveLegacyTracking = !shipmentId && label && nextTrackingCode &&
-      args.trackingCode === undefined && !args.useCarrierTracking;
-    if (preserveLegacyTracking) {
-      nextTrackingCode = fulfillmentTrackingForShipment(nextTrackingCode, label, document.fulfillment.fulfillmentStatus);
-    } else if (nextStatus === 'Shipped') {
-      if (args.trackingCode !== undefined) nextTrackingCode = sanitizeFulfillmentTrackingCode(args.trackingCode);
-      if (unlinked && (args.useCarrierTracking || isShipStationLabelTrackingCode(nextTrackingCode, label))) {
-        throw new ProfileReadError('failed-precondition', 409, 'Check the label in ShipStation. It does not match the order shipment.');
-      }
-      if (args.useCarrierTracking) {
-        nextTrackingCode = shipStationTrackingHref(label);
-        if (!nextTrackingCode) throw new ProfileReadError('aborted', 409, 'Carrier tracking is unavailable. Refresh the order.');
-      } else if (!unlinked) {
-        nextTrackingCode = fulfillmentTrackingForShipment(nextTrackingCode, label, document.fulfillment.fulfillmentStatus);
-      }
-    } else if (unlinked && isShipStationLabelTrackingCode(nextTrackingCode, label)) {
-      nextTrackingCode = undefined;
-    }
+    const ownership = fulfillmentStatusTracking(document.data, args);
+    const nextTrackingCode = ownership.code;
     const order: CommerceDocumentData = {
       ...document.data,
+      fulfillmentTrackingOwnership: ownership,
       dropId: args.dropId,
       fulfillmentUpdatedBy: args.wallet,
     };
     if (nextStatus) order.fulfillmentStatus = nextStatus;
     else delete order.fulfillmentStatus;
-    if (nextStatus === 'Shipped') {
-      if (nextTrackingCode) order.fulfillmentTrackingCode = nextTrackingCode;
-      else delete order.fulfillmentTrackingCode;
-    }
+    if (nextTrackingCode) order.fulfillmentTrackingCode = nextTrackingCode;
+    else delete order.fulfillmentTrackingCode;
+    const updates: DeliveryOrderFulfillmentUpdates = {
+      fulfillmentTrackingOwnership: ownership,
+      fulfillmentTrackingCode: nextTrackingCode ?? commerceFieldValue.delete(),
+      dropId: args.dropId,
+      fulfillmentUpdatedBy: args.wallet,
+      fulfillmentStatus: nextStatus || commerceFieldValue.delete(),
+      fulfillmentUpdatedAt: commerceFieldValue.serverTimestamp(),
+    };
     const decision = decideBuyerOrderShippedNotification({
       before: document.fulfillment,
       after: order,
@@ -121,15 +107,6 @@ export function setDeliveryOrderFulfillment(args: {
       emailState: cancelledBeforeSend ? undefined : existingOutbox?.state,
       createJobId: args.createNotificationJobId,
     });
-    const updates: DeliveryOrderFulfillmentUpdates = {
-      dropId: args.dropId,
-      fulfillmentUpdatedBy: args.wallet,
-      fulfillmentStatus: nextStatus || commerceFieldValue.delete(),
-      fulfillmentUpdatedAt: commerceFieldValue.serverTimestamp(),
-    };
-    if (nextStatus === 'Shipped') {
-      updates.fulfillmentTrackingCode = nextTrackingCode || commerceFieldValue.delete();
-    }
     await updateDeliveryOrder(unit, document.key, updates);
     if (decision.kind === 'send') {
       const nowMs = typeof args.common.nowMs === 'function' ? args.common.nowMs() : args.common.nowMs;
@@ -156,6 +133,7 @@ export function setDeliveryOrderFulfillment(args: {
     return {
       decision,
       order,
+      version: unit.stagedDocumentVersion(document.key),
       response: {
         ...(publicState ? { buyerOrderShippedEmailState: publicState } : {}),
         deliveryId: args.deliveryId,

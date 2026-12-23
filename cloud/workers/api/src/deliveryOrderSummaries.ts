@@ -6,7 +6,7 @@ import type { CommerceDocumentRecord } from './commerceRepository.js';
 import { normalizeDropId } from '../../../../shared/deploymentCore.js';
 import { isInternalReceiptDeliveryOrderSource } from '../../../../shared/fulfillmentSources.js';
 import { parseDropDeliveryOrderPath, type DropDeliveryOrderPathIdentity } from './dropPaths.js';
-import { parseDeliveryOrderShipStation } from './deliveryOrderReadModel.js';
+import { parseDeliveryOrderShipStation, parseFulfillmentTrackingOwnership } from './deliveryOrderReadModel.js';
 
 function normalizeDropIdMaybe(value: unknown): string | null {
   if (typeof value !== 'string' || !value.trim()) return null;
@@ -56,7 +56,7 @@ export function buyerShipmentSummary(fields: Record<string, unknown>): DeliveryO
     const { shipmentId, label } = parseDeliveryOrderShipStation(fields);
     if (isMismatchedShipmentTracking(summary.fulfillmentTrackingCode, shipmentId, label)) {
       delete summary.fulfillmentTrackingCode;
-    } else if (summary.fulfillmentStatus === 'Shipped') {
+    } else if (summary.fulfillmentStatus === 'Shipped' && parseFulfillmentTrackingOwnership(fields)?.mode !== 'manual') {
       summary.fulfillmentTrackingCode = fulfillmentTrackingForShipment(summary.fulfillmentTrackingCode, label, summary.fulfillmentStatus);
     }
   }

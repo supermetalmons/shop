@@ -5,6 +5,7 @@ import { STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE } from '../../../../shared/fulfil
 import { shippedNotificationState, type NotificationOutboxRecord } from '../../../../shared/notificationOutbox.js';
 import { isStripeChargebackSessionId } from '../../../../shared/stripeChargebacks.js';
 import type { CommerceDocumentRecord } from './commerceRepositoryTypes.js';
+import { parseFulfillmentTrackingOwnership } from './deliveryOrderReadModel.js';
 
 const FULFILLMENT_ORDER_FIELDS = [
   'deliveryId', 'owner', 'source', 'status', 'createdAt', 'processedAt', 'fulfillmentStatus',
@@ -44,6 +45,7 @@ export function fulfillmentOrderSummaryFromDocument(
     canViewSensitiveAddress: options.canViewSensitiveAddress,
     decryptAddress: options.decryptAddress,
     dropId: options.dropId,
+    manualTracking: parseFulfillmentTrackingOwnership(document.data)?.mode === 'manual',
     stripeChargeback: sessionId !== null && options.chargebackSessionIds.has(sessionId),
   });
   const label = order?.shipstationLabel;

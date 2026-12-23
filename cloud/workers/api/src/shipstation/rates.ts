@@ -2,10 +2,13 @@ import { parseDeliveryOrderShipStation, type DeliveryOrderShipStation } from '..
 import { fulfillmentRoutes } from '../../../../../shared/api/fulfillment.js';
 import { isActiveShipStationLabel } from '../../../../../shared/fulfillmentTracking.js';
 import {
-  type ShipStationRateMutationExpectation,
+  type ShipStationExpectation,
+  captureShipStationTracking,
+  hasUnidentifiedPurchase,
+  isLiveShipStationPurchase,
   rejectIrlShipStationOrder,
   requireShipStationShipmentId,
-  rateMutationExpectation,
+  shipStationExpectation,
   shipStationLabelIdentity,
 } from './state.js';
 import {
@@ -63,7 +66,7 @@ import {
   type ProfileWriteEnv,
   defineProfileWriteOperation,
 } from '../profileWriteOperation.js';
-import { reconcileFulfillmentShipStationLabel } from './labels.js';
+import { reconcileFulfillmentShipStationLabel } from './labelReconciliation.js';
 
 const SHIPSTATION_RATES_OPERATION_TIMEOUT_MS = 55_000;
 const MAX_SHIPSTATION_RATES_REQUEST_BYTES = 2048;
@@ -150,7 +153,7 @@ async function getCompletedShipStationRates(args: {
   common: CommerceWriteCommon;
   deliveryId: number;
   dropId: string;
-  expected: ShipStationRateMutationExpectation;
+  expected: ShipStationExpectation;
   inputHash: string;
   package: ShipStationPackageInput;
   pendingRequest?: PendingShipStationRateRequest;
@@ -262,21 +265,33 @@ async function getFulfillmentShipStationRates(
     let order = initial.data;
     rejectIrlShipStationOrder(order);
     shipmentId = requireShipStationShipmentId(order);
+    const before = parseDeliveryOrderShipStation(order);
+    if (isLiveShipStationPurchase(before.labelPurchase, common.nowMs) || hasUnidentifiedPurchase(before)) {
+      captureShipStationTracking(common, initial);
+      const label = before.label;
+      return {
+        deliveryId: body.deliveryId, shipmentId, purchaseUnknown: true,
+        label: label?.shipmentId === shipmentId ? label : undefined,
+        packageCount: before.packageCount, rates: [], invalidRates: [],
+      };
+    }
     const reconciled = await reconcileFulfillmentShipStationLabel({
       apiKey,
       common,
       deliveryId: body.deliveryId,
       dropId,
       order,
-      refreshInactiveStoredLabel: false,
+      purpose: 'quote',
       shipmentId,
       wallet,
     });
     if (!reconciled.blocking) {
-      order = (await loadDeliveryOrderDocument(common, dropId, body.deliveryId)).data;
+      const refreshed = await loadDeliveryOrderDocument(common, dropId, body.deliveryId);
+      order = refreshed.data;
       if (requireShipStationShipmentId(order) !== shipmentId) {
         throw new ProfileReadError('aborted', 409, 'The ShipStation shipment changed. Refresh the order and try again.');
       }
+      captureShipStationTracking(common, refreshed);
     }
     const station = parseDeliveryOrderShipStation(order);
     const label = reconciled.blocking ?? station.label;
@@ -297,7 +312,7 @@ async function getFulfillmentShipStationRates(
       };
     }
     const labelState = { label, ...(label?.status === 'error' ? { canRetryLabel: true as const } : {}) };
-    const initialExpectation = rateMutationExpectation(order, shipmentId);
+    const initialExpectation = shipStationExpectation(order, shipmentId);
     const claimedOrder = await claimShipStationRateRefresh({
       common,
       deliveryId: body.deliveryId,
@@ -307,7 +322,7 @@ async function getFulfillmentShipStationRates(
       wallet,
       onWriteAttempt: () => { needsClaimCleanup = true; },
     });
-    const claimedExpectation = rateMutationExpectation(claimedOrder, shipmentId, { claimId, wallet });
+    const claimedExpectation = shipStationExpectation(claimedOrder, shipmentId, { claimId, wallet });
     const shipment = await getShipStationShipmentById(apiKey, shipmentId, {
       fetch: common.providerFetch,
       signal: common.signal,
@@ -414,11 +429,10 @@ async function getFulfillmentShipStationRates(
       common,
       deliveryId: body.deliveryId,
       dropId,
-      expectedRateMutation: claimedExpectation,
-      inactiveProviderCreatedAt: reconciled.inactive?.labelId === label?.labelId
-        ? reconciled.inactiveProviderCreatedAt : undefined,
+      expected: claimedExpectation,
+      inactiveDate: reconciled.inactive?.labelId === label?.labelId ? reconciled.inactiveDate : undefined,
       order: claimedOrder,
-      refreshInactiveStoredLabel: false,
+      purpose: 'after-update',
       shipmentId,
       wallet,
     });

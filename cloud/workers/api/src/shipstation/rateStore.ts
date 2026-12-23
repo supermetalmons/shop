@@ -9,8 +9,9 @@ import type { FulfillmentDeliveryOrderUpdates } from '../fulfillmentDeliveryOrde
 import type { FulfillmentStoreContext } from '../profileWriteCommerce.js';
 import { commercePackage, commerceRateQuotes } from '../profileWriteRates.js';
 import {
-  type ShipStationRateMutationExpectation,
-  requireRateMutationState,
+  type ShipStationExpectation,
+  requireAvailableShipment,
+  requireShipStationState,
   SHIPSTATION_CLAIM_TTL_MS,
 } from './state.js';
 
@@ -18,7 +19,7 @@ export async function persistUnsupportedShipStationPackageCount(args: {
   common: FulfillmentStoreContext;
   deliveryId: number;
   dropId: string;
-  expected: ShipStationRateMutationExpectation;
+  expected: ShipStationExpectation;
   packageCount: number;
 }): Promise<void> {
   await mutateDeliveryOrder<void>({
@@ -26,7 +27,7 @@ export async function persistUnsupportedShipStationPackageCount(args: {
     deliveryId: args.deliveryId,
     dropId: args.dropId,
     build: ({ data: order }) => {
-      requireRateMutationState(order, args.expected);
+      requireShipStationState(order, args.expected);
       return {
         value: undefined,
         updates: {
@@ -47,7 +48,7 @@ export async function persistPendingShipStationRateRequest(args: {
   common: FulfillmentStoreContext;
   deliveryId: number;
   dropId: string;
-  expected: ShipStationRateMutationExpectation;
+  expected: ShipStationExpectation;
   inputHash: string;
   package: ShipStationPackageInput;
   request: { requestId: string; createdAt?: string };
@@ -58,7 +59,7 @@ export async function persistPendingShipStationRateRequest(args: {
     deliveryId: args.deliveryId,
     dropId: args.dropId,
     build: ({ data: order }) => {
-      const shipstation = requireRateMutationState(order, args.expected);
+      const shipstation = requireShipStationState(order, args.expected);
       if (isActiveShipStationLabel(shipstation.label)) {
         throw new ProfileReadError('failed-precondition', 409, 'This shipment already has a label.');
       }
@@ -125,7 +126,7 @@ export async function claimShipStationRateRefresh(args: {
   common: FulfillmentStoreContext;
   deliveryId: number;
   dropId: string;
-  expected: ShipStationRateMutationExpectation;
+  expected: ShipStationExpectation;
   claimId: string;
   wallet: string;
   onWriteAttempt: () => void;
@@ -135,14 +136,8 @@ export async function claimShipStationRateRefresh(args: {
     deliveryId: args.deliveryId,
     dropId: args.dropId,
     build: ({ data: currentOrder }) => {
-      const currentShipstation = requireRateMutationState(currentOrder, args.expected);
-      const currentPurchaseStatus = currentShipstation.labelPurchase.status;
-      if (currentPurchaseStatus === 'purchasing' || currentPurchaseStatus === 'unknown') {
-        throw new ProfileReadError('aborted', 409, 'A label purchase may already be in progress. Check purchase status first.');
-      }
-      if (isActiveShipStationLabel(currentShipstation.label)) {
-        throw new ProfileReadError('failed-precondition', 409, 'This shipment already has a label.');
-      }
+      const currentShipstation = requireShipStationState(currentOrder, args.expected);
+      requireAvailableShipment(currentShipstation);
       const claimedAt = currentShipstation.ratesClaimedAt ?? 0;
       if (claimedAt && args.common.nowMs - claimedAt < SHIPSTATION_CLAIM_TTL_MS) {
         throw new ProfileReadError('aborted', 409, 'Rates are already being refreshed for this shipment. Try again in a moment.');
@@ -166,7 +161,7 @@ export async function persistShipStationRatePackage(args: {
   common: FulfillmentStoreContext;
   deliveryId: number;
   dropId: string;
-  expected: ShipStationRateMutationExpectation;
+  expected: ShipStationExpectation;
   package: ShipStationPackageInput;
 }): Promise<void> {
   return mutateDeliveryOrder<void>({
@@ -174,7 +169,7 @@ export async function persistShipStationRatePackage(args: {
     deliveryId: args.deliveryId,
     dropId: args.dropId,
     build: ({ data: currentOrder }) => {
-      requireRateMutationState(currentOrder, args.expected);
+      requireShipStationState(currentOrder, args.expected);
       return {
         value: undefined,
         updates: {
@@ -190,7 +185,7 @@ export async function completeShipStationRateRefresh(args: {
   common: FulfillmentStoreContext;
   deliveryId: number;
   dropId: string;
-  expected: ShipStationRateMutationExpectation;
+  expected: ShipStationExpectation;
   package: ShipStationPackageInput;
   rates: GetFulfillmentShipStationRatesResponse['rates'];
   wallet: string;
@@ -200,7 +195,7 @@ export async function completeShipStationRateRefresh(args: {
     deliveryId: args.deliveryId,
     dropId: args.dropId,
     build: ({ data: currentOrder }) => {
-      const shipstation = requireRateMutationState(currentOrder, args.expected);
+      const shipstation = requireShipStationState(currentOrder, args.expected);
       if (isActiveShipStationLabel(shipstation.label)) {
         throw new ProfileReadError('failed-precondition', 409, 'This shipment already has a label.');
       }

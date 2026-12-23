@@ -133,6 +133,10 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
     handleReviewShipstationPurchase,
     handleConfirmShipstationPurchase,
     handleConfirmShipstationVoid,
+    labelConfirmation,
+    canConfirmLabel,
+    editConfirmationLabelId,
+    confirmExistingLabel,
     refreshShipstationLabel,
     editPackage,
     toggleRatesExpanded,
@@ -160,7 +164,7 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
               <div className="shipstation-header-actions">
                 <a
                   className="link small no-focus-style"
-                  href={labelError ? 'https://ship.shipstation.com/' : SHIPSTATION_AWAITING_SHIPMENT_URL}
+                  href={labelError || activeShipstationPurchaseUnknown ? 'https://ship.shipstation.com/' : SHIPSTATION_AWAITING_SHIPMENT_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
@@ -227,7 +231,35 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
               </div>
             ) : null}
 
-            {activeShipstationPurchaseUnknown || activeShipstationOrder.shipstationUnlinkedLabelError ? (
+            {labelConfirmation ? (
+              <div className="shipstation-review">
+                <div className="shipstation-review__title">Confirm the purchased label</div>
+                <div className="small" role="status">
+                  Verify the postage charge and label for shipment <strong>{labelConfirmation.shipmentId}</strong> in
+                  ShipStation, then paste the exact label ID. Confirming links that label without buying postage.
+                </div>
+                <label className="shipstation-review__label-id">
+                  <span className="muted small">ShipStation label ID</span>
+                  <input
+                    type="text"
+                    placeholder="Paste the label ID"
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    aria-invalid={Boolean(labelConfirmation.labelId.trim() && !canConfirmLabel)}
+                    value={labelConfirmation.labelId}
+                    onChange={event => editConfirmationLabelId(event.target.value)}
+                    disabled={activeShipstationBusy}
+                  />
+                </label>
+                {labelConfirmation.labelId.trim() && !canConfirmLabel ? (
+                  <div className="error" role="alert">Enter up to 64 letters, numbers, hyphens or underscores.</div>
+                ) : null}
+                <button type="button" disabled={activeShipstationBusy || !canConfirmLabel} onClick={() => void confirmExistingLabel()}>
+                  Confirm existing label
+                </button>
+              </div>
+            ) : activeShipstationPurchaseUnknown || activeShipstationOrder.shipstationUnlinkedLabelError ? (
               <div className="shipstation-notice" role="status">
                 {activeShipstationOrder.shipstationShipmentId
                   ? 'ShipStation may already have charged for this label. Check its status before taking any other action.'

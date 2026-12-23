@@ -1,4 +1,5 @@
 import { fulfillmentRoutes } from '../../../../shared/api/fulfillment.js';
+import { FULFILLMENT_ORDER_TRACKING_HEADER, FULFILLMENT_ORDER_TRACKING_VERSIONED } from '../../../../shared/fulfillmentTracking.js';
 import { profileRoutes, type DeliveryOrderOwnersRequest, type DeliveryOrderOwnersResponse } from '../../../../shared/api/profile.js';
 import type { NotificationOutboxRecord } from '../../../../shared/notificationOutbox.js';
 import type { ShipmentPageRequest } from '../../../../shared/shipmentHistory.js';
@@ -333,6 +334,7 @@ function timestampCursor(document: CommerceDocumentRecord): FulfillmentOrdersCur
 
 function fulfillmentOrdersFromDocuments(args: {
   addressSecret: string;
+  versionedTracking: boolean;
   canViewSensitiveAddress: boolean;
   documents: readonly CommerceDocumentRecord[];
   dropId: string;
@@ -351,6 +353,7 @@ function fulfillmentOrdersFromDocuments(args: {
       chargebackSessionIds: args.chargebackSessionIds,
       shippedOutbox: args.shippedOutboxes.get(document.key.path),
     });
+    if (order && args.versionedTracking) order.fulfillmentTrackingVersion = document.version;
     return order ? [order] : [];
   });
   return { orders, nextCursor: hasMore && page.length ? timestampCursor(page[page.length - 1]) : null };
@@ -358,6 +361,7 @@ function fulfillmentOrdersFromDocuments(args: {
 
 async function loadFulfillmentOrders(args: {
   addressSecret: string;
+  versionedTracking: boolean;
   canViewSensitiveAddress: boolean;
   cursor: FulfillmentOrdersCursor | null;
   dropId: string;
@@ -536,6 +540,7 @@ export async function handleStaffReadRequest(
         return {
           response: jsonResponse(await boundedRead(loadFulfillmentOrders({
             ...common,
+            versionedTracking: request.headers.get(FULFILLMENT_ORDER_TRACKING_HEADER) === FULFILLMENT_ORDER_TRACKING_VERSIONED,
             db: env.COMMERCE_DB,
             loadStripeChargebackSessionIds: dependencies.loadStripeChargebackSessionIds,
             addressSecret,

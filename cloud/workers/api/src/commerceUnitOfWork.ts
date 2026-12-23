@@ -364,6 +364,13 @@ export class CommerceUnitOfWork {
     this.pending.set(key.path, this.patchDocument(key, current, updates, true));
   }
 
+  stagedDocumentVersion(key: CommerceDocumentKey): number {
+    this.assertOpen();
+    const document = this.pending.get(key.path);
+    if (!document) throw new CommerceRepositoryError('invalid-argument', 'No pending write for this document.');
+    return document.version;
+  }
+
   async delete(key: CommerceDocumentKey, options: Readonly<{ mustExist?: boolean }> = {}): Promise<void> {
     this.assertOpen();
     if (key.kind === 'delivery_order') await this.loadRecoverySnapshot({ ...key, kind: 'delivery_order' });

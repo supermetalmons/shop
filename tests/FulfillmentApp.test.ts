@@ -390,25 +390,43 @@ test('fulfillment exposes mainnet wallet balance and disconnect removes its auth
   assert.ok(view.getByRole('button', { name: 'Wallet' }));
 });
 
-test('closing the status editor while saving keeps Disconnect disabled until the mutation settles', async () => {
-  await installSession(ADMIN);
-  const pending = deferred<Response>();
-  const requests = interceptRequests({ pendingStatusUpdate: pending.promise });
-  mock.method(Connection.prototype, 'getAccountInfo', async () => null);
-  const view = render(createElement(AppHarness, { wallet: ADMIN }));
-  await view.findByText('Order 7');
-  fireEvent.click(view.getByRole('button', { name: 'Edit status' }));
-  fireEvent.change(view.getByRole('combobox', { name: 'Fulfillment status' }), { target: { value: 'Shipped' } });
-  await act(async () => fireEvent.click(view.getByRole('button', { name: 'Save' })));
-  assert.ok(requests.some(({ path }) => path === '/api/fulfillment/order-status'));
-  fireEvent.click(view.getByRole('button', { name: 'Cancel' }));
-  fireEvent.click(view.getByRole('button', { name: 'Wallet' }));
-  assert.equal((view.getByRole('button', { name: 'Disconnect' }) as HTMLButtonElement).disabled, true);
-  await act(async () => {
-    pending.resolve(Response.json({ deliveryId: 7, fulfillmentStatus: 'Shipped' }));
+for (const outcome of ['succeeds', 'fails']) {
+  test(`Disconnect and the pending order's label action wait until the dismissed status save ${outcome}`, async t => {
+    if (outcome === 'fails') t.mock.method(console, 'error', () => undefined);
+    await installSession(ADMIN);
+    const pending = deferred<Response>();
+    const requests = interceptRequests({
+      pendingStatusUpdate: pending.promise,
+      ordersPage: () => Response.json({
+        orders: [
+          { ...order(), shipstationShipmentId: 'shipment-7' },
+          { ...order(), deliveryId: 6, fulfillmentStatus: undefined, shipstationUnlinkedLabelError: true },
+        ],
+        nextCursor: null,
+      }),
+    });
+    mock.method(Connection.prototype, 'getAccountInfo', async () => null);
+    const view = render(createElement(AppHarness, { wallet: ADMIN, initialDropId: 'card_nft_2' }));
+    await view.findByText('Order 7');
+    fireEvent.click(view.getByRole('button', { name: 'Edit status' }));
+    fireEvent.change(view.getByRole('combobox', { name: 'Fulfillment status' }), { target: { value: 'Shipped' } });
+    await act(async () => fireEvent.click(view.getByRole('button', { name: 'Save' })));
+    assert.ok(requests.some(({ path }) => path === '/api/fulfillment/order-status'));
+    fireEvent.click(view.getByRole('button', { name: 'Cancel' }));
+    const printLabel = () => view.getByRole('button', { name: 'Print Label' }) as HTMLButtonElement;
+    assert.equal(printLabel().disabled, true);
+    assert.equal((view.getByRole('button', { name: 'Review label' }) as HTMLButtonElement).disabled, false);
+    fireEvent.click(view.getByRole('button', { name: 'Wallet' }));
+    assert.equal((view.getByRole('button', { name: 'Disconnect' }) as HTMLButtonElement).disabled, true);
+    await act(async () => {
+      pending.resolve(outcome === 'succeeds'
+        ? Response.json({ deliveryId: 7, fulfillmentStatus: 'Shipped' })
+        : Response.json({ error: 'Status changed' }, { status: 409 }));
+    });
+    assert.equal((view.getByRole('button', { name: 'Disconnect' }) as HTMLButtonElement).disabled, false);
+    assert.equal(printLabel().disabled, false);
   });
-  assert.equal((view.getByRole('button', { name: 'Disconnect' }) as HTMLButtonElement).disabled, false);
-});
+}
 
 for (const wallet of MAINNET_ADMIN_SHIPPER_WALLET_ADDRESSES) {
   test(`the mainnet admin-shipper cannot select or request devnet drops even from a saved selection (${wallet.slice(0, 4)})`, async () => {
