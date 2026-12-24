@@ -270,5 +270,37 @@
         "pool": "quota-5"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-toy-wife-machine-v18-20261224",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "6d3d753089bf1147138ac81e7a62541e1528d798ab4286f5f7ff3ea42ef60cb2",
+    "predecessor": {
+      "catalogVersion": "111k-v17",
+      "manifestSha256": "96bffd214af328b4a9f0f133a259e3da3abb25d337e544a53ec1cca4c08b7e8c"
+    },
+    "target": {
+      "catalogVersion": "111k-v18",
+      "manifestSha256": "118a83f3f501bbfa93c71f59b025fea7d232b1639c34bd07311f5bc66b44cb3c"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "faaed4cb29951277da34bbbc05f59a09dbba16cbe99f571264c3e28379b5c5d4",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "Toy Wife Machine",
+        "firstId": 78823,
+        "lastId": 78903,
+        "ownerCount": 81,
+        "pool": "quota-0"
+      }
+    ]
   }
 ]

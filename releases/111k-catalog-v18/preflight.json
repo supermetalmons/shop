@@ -1,0 +1,99 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-toy-wife-machine-v18-20261224",
+  "catalog": {
+    "predecessor": {
+      "catalogVersion": "111k-v17",
+      "manifestSha256": "96bffd214af328b4a9f0f133a259e3da3abb25d337e544a53ec1cca4c08b7e8c"
+    },
+    "target": {
+      "catalogVersion": "111k-v18",
+      "manifestSha256": "118a83f3f501bbfa93c71f59b025fea7d232b1639c34bd07311f5bc66b44cb3c"
+    }
+  },
+  "suppliedInputSha256": "895ed8a31fc1a50443664b5b23c8b4c747c7df26eeab8e37a307170d2a4f543b",
+  "sourceSha256": "6d3d753089bf1147138ac81e7a62541e1528d798ab4286f5f7ff3ea42ef60cb2",
+  "definitionSha256": "077403f8cf04d79abd4f590389d55dbb220a7ea32a7bd1fb51344a9ed8c2832c",
+  "artistMappingSha256": "dfb73c5376c5bb6c3bcf3479f9ce721d65e9581ff10136839934b62ad046d167",
+  "additions": {
+    "artist": "Petra Cortright",
+    "paintings": 81,
+    "animated": 0,
+    "carriedForwardGifs": 2,
+    "changedSourceRows": 0,
+    "removedSourceRows": 0,
+    "previousSourceRows": 151660,
+    "suppliedRows": 151739,
+    "releaseRows": 151741,
+    "blocks": [
+      {
+        "collectionBlock": "Toy Wife Machine",
+        "paintings": 81,
+        "ready": 81,
+        "future": 0
+      }
+    ]
+  },
+  "policy": {
+    "preassigned": 81,
+    "ordinary": 0,
+    "future": 0
+  },
+  "promotionMedia": {
+    "mediaObjects": 81,
+    "traitSources": 81,
+    "checkedAt": "2026-12-24T21:06:57.654Z",
+    "definitionSha256": "077403f8cf04d79abd4f590389d55dbb220a7ea32a7bd1fb51344a9ed8c2832c"
+  },
+  "mediaChecks": {
+    "suppliedSha256": "895ed8a31fc1a50443664b5b23c8b4c747c7df26eeab8e37a307170d2a4f543b",
+    "startedUtc": "2026-12-24T21:04:49.151Z",
+    "newPaintings": 81,
+    "matchedPngs": 81,
+    "traitMatches": 81,
+    "sourceCredits": 0,
+    "headChecks": 4,
+    "webpByVariant": {
+      "mid": 81,
+      "thumbs": 81,
+      "thumbs/260": 81,
+      "thumbs/140": 81
+    },
+    "origins": [
+      "https://mons.shop",
+      "https://vvv.so",
+      "https://www.vvv.so"
+    ],
+    "range": "bytes=0-32",
+    "retries": 0,
+    "failures": 0,
+    "complete": true,
+    "checkedUtc": "2026-12-24T21:05:15.216Z",
+    "verifiedArtistCredits": 81
+  },
+  "boundaryChecks": {
+    "objects": 32,
+    "head": 32,
+    "ranged": 96,
+    "byType": {
+      "png": 13,
+      "webp": 7,
+      "mp4": 8,
+      "glb": 2,
+      "gif": 2
+    },
+    "gifPreviews": 2,
+    "retries": 0,
+    "checkedAt": "2026-12-24T21:06:01.005Z"
+  },
+  "rehearsal": {
+    "runtime": "local Miniflare with SQLite, D1, R2 and simulated chain and traits",
+    "ready": 81,
+    "published": 81,
+    "future": 0,
+    "supply": 111111,
+    "verificationPasses": 2
+  },
+  "focusedTestsPassed": 384
+}

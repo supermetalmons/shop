@@ -1,0 +1,152 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-toy-wife-machine-v18-20261224",
+  "definitionSha256": "077403f8cf04d79abd4f590389d55dbb220a7ea32a7bd1fb51344a9ed8c2832c",
+  "activatedUtc": "2026-12-24T21:31:16.070Z",
+  "verifiedUtc": "2026-12-24T21:40:59Z",
+  "registry": {
+    "state": "active",
+    "catalogVersion": "111k-v18",
+    "catalogSha256": "118a83f3f501bbfa93c71f59b025fea7d232b1639c34bd07311f5bc66b44cb3c",
+    "revision": 39,
+    "catalogRevision": 11,
+    "operationPointerCleared": true,
+    "originalRevision": 36
+  },
+  "publication": {
+    "slots": 111111,
+    "readyAtActivation": 81,
+    "published": 81,
+    "publiclyReadyAtVerification": 81,
+    "hatchedAtVerification": 0,
+    "futureAllocations": 0,
+    "verificationPasses": 2,
+    "conflicts": 0,
+    "retrying": 0,
+    "pendingEnrichment": 0,
+    "failedEnrichment": 0
+  },
+  "allocation": {
+    "blocks": [
+      {
+        "collectionBlock": "Toy Wife Machine",
+        "paintings": 81,
+        "ready": 81,
+        "future": 0
+      }
+    ],
+    "paintings": 81,
+    "animated": 0,
+    "holderOnly": 81,
+    "futureOnly": 0,
+    "overlap": 0,
+    "overwrittenPrior": 0
+  },
+  "applyMedia": {
+    "mediaObjects": 81,
+    "traitSources": 81,
+    "checkedAt": "2026-12-24T21:17:44.503Z",
+    "definitionSha256": "077403f8cf04d79abd4f590389d55dbb220a7ea32a7bd1fb51344a9ed8c2832c"
+  },
+  "scheduler": {
+    "worker": "mons-shop-api",
+    "cadence": "*/5 * * * *",
+    "observationDeadlineUtc": "2026-12-24T21:37:26.374Z",
+    "successfulRuns": [
+      {
+        "utc": "2026-12-24T21:35:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-24T21:40:00Z",
+        "requests": 1,
+        "errors": 0
+      }
+    ],
+    "verifiedInvocation": {
+      "scheduledUtc": "2026-12-24T21:40:07.000Z",
+      "workerVersionId": "050d70d7-2bd1-4b0f-99f7-ca3ecf58bd42",
+      "jobCount": 13,
+      "ethereumReveal": "succeeded"
+    }
+  },
+  "cleanup": {
+    "obsoleteFreeRows": 0,
+    "obsoletePoolRows": 0,
+    "legacyFreeRows": 0,
+    "legacyPoolRows": 0,
+    "temporaryCandidates": 0,
+    "temporaryActivationCandidates": 0,
+    "temporaryTraitStaging": 0,
+    "temporaryFreshEggs": 0,
+    "openCatalogJobs": 0,
+    "openHatchJobs": 0
+  },
+  "publicHealth": {
+    "firstCheckedUtc": "2026-12-24T21:05:18.563Z",
+    "lastCheckedUtc": "2026-12-24T21:41:00.396Z",
+    "checks": 306,
+    "failures": 0,
+    "catalogRevisions": [
+      10,
+      11
+    ],
+    "checksByRoute": [
+      {
+        "route": "config",
+        "checks": 102,
+        "failures": 0
+      },
+      {
+        "route": "stats",
+        "checks": 102,
+        "failures": 0
+      },
+      {
+        "route": "hatching/ready",
+        "checks": 102,
+        "failures": 0
+      }
+    ],
+    "scopedMetadataSamples": 1,
+    "storefronts": [
+      {
+        "host": "mons.shop",
+        "status": 200
+      },
+      {
+        "host": "www.mons.shop",
+        "status": 200
+      }
+    ],
+    "transientFailures": []
+  },
+  "apiRollout": {
+    "rolloutId": "0d39f302-d598-47be-baaf-be2f33837672",
+    "workerVersionId": "050d70d7-2bd1-4b0f-99f7-ca3ecf58bd42",
+    "deployedUtc": "2026-12-24T21:11:47.589738Z",
+    "observedAtFullTrafficUtc": "2026-12-24T21:11:55.933Z",
+    "trafficPercentage": 100,
+    "coordinatorPropagationMs": 300000,
+    "validation": {
+      "command": "npm run deploy:api",
+      "unitTestsPassed": 6136,
+      "runtimeTestsPassed": 111,
+      "workerBundlePassed": true,
+      "workerStartupPassed": true,
+      "pendingDataAndOpsMigrations": 0,
+      "commerceReadiness": "bounded release gate passed"
+    }
+  },
+  "holderMetadata": {
+    "checkedAt": "2026-12-24T21:41:00Z",
+    "total": 81,
+    "published": 81,
+    "ready": 81,
+    "verifiedReadyEggs": 81,
+    "hatched": 0,
+    "creditedHatches": 0
+  }
+}
