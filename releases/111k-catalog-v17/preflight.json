@@ -1,0 +1,129 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-six-blocks-v17-20261224",
+  "catalog": {
+    "predecessor": {
+      "catalogVersion": "111k-v16",
+      "manifestSha256": "702fea09a576d0ffe1ee7c81a0f3e95cce36000e2e40739057788e77b0b9cdce"
+    },
+    "target": {
+      "catalogVersion": "111k-v17",
+      "manifestSha256": "96bffd214af328b4a9f0f133a259e3da3abb25d337e544a53ec1cca4c08b7e8c"
+    }
+  },
+  "suppliedInputSha256": "1c1ff51d14cf3ca65c04c8ab382ad272b795e81eb0a1fe294f25c421e45f4cda",
+  "sourceSha256": "da5a5cea1005a5220323bc1f3cb4b10bc463e7093ebb6e35023e629b59609012",
+  "definitionSha256": "86b1a027f2d7997c480f631f44726af6bad1ee0163d050219feb8d3869d337e6",
+  "artistMappingSha256": "c7319fedce59c8c9c98618ca5b761a5e343b1370fcc3923b34921b8086c86af7",
+  "additions": {
+    "artist": "duguccipourmonchat",
+    "paintings": 888,
+    "animated": 0,
+    "carriedForwardGifs": 2,
+    "changedSourceRows": 0,
+    "removedSourceRows": 0,
+    "previousSourceRows": 150772,
+    "suppliedRows": 151658,
+    "releaseRows": 151660,
+    "blocks": [
+      {
+        "collectionBlock": "Babyfella",
+        "paintings": 111,
+        "ready": 67,
+        "future": 44
+      },
+      {
+        "collectionBlock": "Drifaded",
+        "paintings": 111,
+        "ready": 67,
+        "future": 44
+      },
+      {
+        "collectionBlock": "Drifemask",
+        "paintings": 111,
+        "ready": 67,
+        "future": 44
+      },
+      {
+        "collectionBlock": "Driframes",
+        "paintings": 111,
+        "ready": 66,
+        "future": 45
+      },
+      {
+        "collectionBlock": "Gengafellas",
+        "paintings": 111,
+        "ready": 66,
+        "future": 45
+      },
+      {
+        "collectionBlock": "UkiyoeFellas",
+        "paintings": 333,
+        "ready": 100,
+        "future": 233
+      }
+    ]
+  },
+  "policy": {
+    "preassigned": 433,
+    "ordinary": 0,
+    "future": 455
+  },
+  "promotionMedia": {
+    "mediaObjects": 888,
+    "traitSources": 888,
+    "checkedAt": "2026-12-24T08:47:35.123Z",
+    "definitionSha256": "86b1a027f2d7997c480f631f44726af6bad1ee0163d050219feb8d3869d337e6"
+  },
+  "mediaChecks": {
+    "suppliedSha256": "1c1ff51d14cf3ca65c04c8ab382ad272b795e81eb0a1fe294f25c421e45f4cda",
+    "startedUtc": "2026-12-24T08:43:52.058Z",
+    "newPaintings": 888,
+    "matchedPngs": 888,
+    "traitMatches": 888,
+    "sourceCredits": 0,
+    "headChecks": 4,
+    "webpByVariant": {
+      "mid": 888,
+      "thumbs": 888,
+      "thumbs/260": 888,
+      "thumbs/140": 888
+    },
+    "origins": [
+      "https://mons.shop",
+      "https://vvv.so",
+      "https://www.vvv.so"
+    ],
+    "range": "bytes=0-32",
+    "retries": 0,
+    "failures": 0,
+    "complete": true,
+    "checkedUtc": "2026-12-24T08:48:19.089Z",
+    "verifiedArtistCredits": 888
+  },
+  "boundaryChecks": {
+    "objects": 42,
+    "head": 42,
+    "ranged": 126,
+    "byType": {
+      "webp": 7,
+      "png": 23,
+      "mp4": 8,
+      "glb": 2,
+      "gif": 2
+    },
+    "gifPreviews": 2,
+    "retries": 0,
+    "checkedAt": "2026-12-24T08:47:22.819Z"
+  },
+  "rehearsal": {
+    "runtime": "local Miniflare with SQLite, D1, R2 and simulated chain and traits",
+    "ready": 433,
+    "published": 433,
+    "future": 455,
+    "supply": 111111,
+    "verificationPasses": 2
+  },
+  "focusedTestsPassed": 217
+}

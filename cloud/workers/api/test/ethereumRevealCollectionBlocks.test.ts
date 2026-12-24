@@ -135,6 +135,33 @@ test('all v16 derivs paintings retain the meinong credit through mainnet hatchin
   }
 });
 
+test('all six v17 blocks credit duguccipourmonchat through mainnet crate reveals and holder hatches', () => {
+  const catalog = getRevealCatalog('111k-v17')!;
+  const additions = revealCatalogAdditions(getRevealCatalog('111k-v16')!, catalog);
+  const catalogBlocks: unknown = source;
+  validateRevealCollectionBlocks(catalogBlocks);
+  const blocks = selectRevealCollectionBlocks(catalogBlocks, getRevealCatalogDescriptor('111k-v17'))!;
+  const counts = new Map<string, number>();
+  const credit = { trait_type: 'artist', value: 'duguccipourmonchat' };
+  for (const { category, assetId } of additions) {
+    assert.equal(category, 'painting');
+    const label = lookupRevealCollectionBlock(blocks, category, assetId)!;
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+    const block = { trait_type: 'collection block', value: label };
+    const payload = JSON.stringify([block, { trait_type: 'artist', value: 'source artist' }]);
+    for (const ownerHatching of [false, true]) {
+      const value = buildNewRevealedArtwork({ templateJson, tokenId: '42', crateTokenId: '111112', observation,
+        catalog, category, assetId, ownerHatching, deployment: { chainId: 1, dropId: '111k' } });
+      assert.deepEqual(value.artwork.attributes?.slice(0, 2), [block, credit]);
+      const enriched = applyRevealAttributePayload(value.metadataJson, payload, true);
+      assert.deepEqual(JSON.parse(enriched.metadataJson).attributes, value.artwork.attributes);
+    }
+  }
+  assert.deepEqual(Object.fromEntries(counts), {
+    Babyfella: 111, Drifaded: 111, Drifemask: 111, Driframes: 111, Gengafellas: 111, UkiyoeFellas: 333,
+  });
+});
+
 test('fresh mainnet JSON includes each credit before all other traits and leaves eggs and legacy artwork intact', () => {
   const deployment = { chainId: 1, dropId: '111k' };
   const catalog = getRevealCatalog(currentDescriptor.catalogVersion)!;

@@ -1,0 +1,187 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-six-blocks-v17-20261224",
+  "definitionSha256": "86b1a027f2d7997c480f631f44726af6bad1ee0163d050219feb8d3869d337e6",
+  "activatedUtc": "2026-12-24T09:16:29.616Z",
+  "verifiedUtc": "2026-12-24T09:31:01Z",
+  "registry": {
+    "state": "active",
+    "catalogVersion": "111k-v17",
+    "catalogSha256": "96bffd214af328b4a9f0f133a259e3da3abb25d337e544a53ec1cca4c08b7e8c",
+    "revision": 36,
+    "catalogRevision": 10,
+    "operationPointerCleared": true,
+    "originalRevision": 33
+  },
+  "publication": {
+    "slots": 111111,
+    "readyAtActivation": 433,
+    "published": 433,
+    "publiclyReadyAtVerification": 432,
+    "hatchedAtVerification": 1,
+    "futureAllocations": 455,
+    "verificationPasses": 2,
+    "conflicts": 0,
+    "retrying": 0,
+    "pendingEnrichment": 0,
+    "failedEnrichment": 0
+  },
+  "allocation": {
+    "blocks": [
+      {
+        "collectionBlock": "Babyfella",
+        "paintings": 111,
+        "ready": 67,
+        "future": 44
+      },
+      {
+        "collectionBlock": "Drifaded",
+        "paintings": 111,
+        "ready": 67,
+        "future": 44
+      },
+      {
+        "collectionBlock": "Drifemask",
+        "paintings": 111,
+        "ready": 67,
+        "future": 44
+      },
+      {
+        "collectionBlock": "Driframes",
+        "paintings": 111,
+        "ready": 66,
+        "future": 45
+      },
+      {
+        "collectionBlock": "Gengafellas",
+        "paintings": 111,
+        "ready": 66,
+        "future": 45
+      },
+      {
+        "collectionBlock": "UkiyoeFellas",
+        "paintings": 333,
+        "ready": 100,
+        "future": 233
+      }
+    ],
+    "paintings": 888,
+    "animated": 0,
+    "holderOnly": 433,
+    "futureOnly": 455,
+    "overlap": 0,
+    "overwrittenPrior": 0
+  },
+  "applyMedia": {
+    "mediaObjects": 888,
+    "traitSources": 888,
+    "checkedAt": "2026-12-24T08:59:06.229Z",
+    "definitionSha256": "86b1a027f2d7997c480f631f44726af6bad1ee0163d050219feb8d3869d337e6"
+  },
+  "scheduler": {
+    "worker": "mons-shop-api",
+    "cadence": "*/5 * * * *",
+    "observationDeadlineUtc": "2026-12-24T09:27:31.425Z",
+    "successfulRuns": [
+      {
+        "utc": "2026-12-24T09:20:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-24T09:25:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-24T09:30:00Z",
+        "requests": 1,
+        "errors": 0
+      }
+    ],
+    "verifiedInvocation": {
+      "scheduledUtc": "2026-12-24T09:30:07.000Z",
+      "workerVersionId": "d99dfdeb-2748-4a35-b3be-4a928d04e774",
+      "jobCount": 13,
+      "ethereumReveal": "succeeded"
+    }
+  },
+  "cleanup": {
+    "obsoleteFreeRows": 0,
+    "obsoletePoolRows": 0,
+    "legacyFreeRows": 0,
+    "legacyPoolRows": 0,
+    "temporaryCandidates": 0,
+    "temporaryActivationCandidates": 0,
+    "temporaryTraitStaging": 0,
+    "temporaryFreshEggs": 0,
+    "openCatalogJobs": 0,
+    "openHatchJobs": 0
+  },
+  "publicHealth": {
+    "firstCheckedUtc": "2026-12-24T08:44:29.102Z",
+    "lastCheckedUtc": "2026-12-24T09:31:02.906Z",
+    "checks": 384,
+    "failures": 0,
+    "catalogRevisions": [
+      9,
+      10
+    ],
+    "checksByRoute": [
+      {
+        "route": "config",
+        "checks": 128,
+        "failures": 0
+      },
+      {
+        "route": "stats",
+        "checks": 128,
+        "failures": 0
+      },
+      {
+        "route": "hatching/ready",
+        "checks": 128,
+        "failures": 0
+      }
+    ],
+    "scopedMetadataSamples": 1,
+    "storefronts": [
+      {
+        "host": "mons.shop",
+        "status": 200
+      },
+      {
+        "host": "www.mons.shop",
+        "status": 200
+      }
+    ],
+    "transientFailures": []
+  },
+  "apiRollout": {
+    "rolloutId": "c2caa750-b605-4009-81e0-b4334a9009ef",
+    "workerVersionId": "d99dfdeb-2748-4a35-b3be-4a928d04e774",
+    "deployedUtc": "2026-12-24T08:52:30.948775Z",
+    "observedAtFullTrafficUtc": "2026-12-24T08:52:39.420Z",
+    "trafficPercentage": 100,
+    "coordinatorPropagationMs": 300000,
+    "validation": {
+      "command": "npm run deploy:api",
+      "unitTestsPassed": 6135,
+      "runtimeTestsPassed": 111,
+      "workerBundlePassed": true,
+      "workerStartupPassed": true,
+      "pendingDataAndOpsMigrations": 0,
+      "commerceReadiness": "bounded release gate passed"
+    }
+  },
+  "holderMetadata": {
+    "checkedAt": "2026-12-24T09:31:02Z",
+    "total": 433,
+    "published": 433,
+    "ready": 432,
+    "verifiedReadyEggs": 432,
+    "hatched": 1,
+    "creditedHatches": 1
+  }
+}

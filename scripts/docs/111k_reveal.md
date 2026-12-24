@@ -159,7 +159,7 @@ as video. The two square *imago* animations have GIF originals and separate
 [`animated/mid/{id}.mp4` previews](111k_web_assets.md). Animation IDs have gaps.
 Read the media ID from the poster URL when deriving preview paths.
 
-The `111k-v16` catalog for fresh deployments contains 29,696 eggs, 77,934 paintings,
+The `111k-v17` catalog for fresh deployments contains 28,808 eggs, 78,822 paintings,
 58 videos, 3,000 3D models and 423 animated artworks for a total of 111,111.
 The token-ID range and request limits are unchanged. Each animation or video
 counts once across all its media files. Painting alts are optional views.

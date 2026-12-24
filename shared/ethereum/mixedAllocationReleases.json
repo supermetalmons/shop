@@ -198,5 +198,77 @@
         "pool": "quota-0"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-six-blocks-v17-20261224",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "da5a5cea1005a5220323bc1f3cb4b10bc463e7093ebb6e35023e629b59609012",
+    "predecessor": {
+      "catalogVersion": "111k-v16",
+      "manifestSha256": "702fea09a576d0ffe1ee7c81a0f3e95cce36000e2e40739057788e77b0b9cdce"
+    },
+    "target": {
+      "catalogVersion": "111k-v17",
+      "manifestSha256": "96bffd214af328b4a9f0f133a259e3da3abb25d337e544a53ec1cca4c08b7e8c"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "3199ddef13f0431bb12261220dba6994c56cb0db48df3d555f7ab21123d48c33",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "Babyfella",
+        "firstId": 77935,
+        "lastId": 78045,
+        "ownerCount": 67,
+        "pool": "quota-0"
+      },
+      {
+        "category": "painting",
+        "collectionBlock": "Drifaded",
+        "firstId": 78046,
+        "lastId": 78156,
+        "ownerCount": 67,
+        "pool": "quota-1"
+      },
+      {
+        "category": "painting",
+        "collectionBlock": "Drifemask",
+        "firstId": 78157,
+        "lastId": 78267,
+        "ownerCount": 67,
+        "pool": "quota-2"
+      },
+      {
+        "category": "painting",
+        "collectionBlock": "Driframes",
+        "firstId": 78268,
+        "lastId": 78378,
+        "ownerCount": 66,
+        "pool": "quota-3"
+      },
+      {
+        "category": "painting",
+        "collectionBlock": "Gengafellas",
+        "firstId": 78379,
+        "lastId": 78489,
+        "ownerCount": 66,
+        "pool": "quota-4"
+      },
+      {
+        "category": "painting",
+        "collectionBlock": "UkiyoeFellas",
+        "firstId": 78490,
+        "lastId": 78822,
+        "ownerCount": 100,
+        "pool": "quota-5"
+      }
+    ]
   }
 ]
