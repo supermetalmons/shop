@@ -155,16 +155,16 @@ For an animated artwork, the media fields are:
 
 Animated artworks have a PNG poster and the `animated` category and type trait.
 Use the returned `animation_url` to display a GIF as an image or play an MP4
-as video. The two square *imago* animations have GIF originals and separate
+as video. The *imago* and *Drifella VII* GIFs have separate
 [`animated/mid/{id}.mp4` previews](111k_web_assets.md). Animation IDs have gaps.
 Read the media ID from the poster URL when deriving preview paths.
 
-The `111k-v18` catalog for fresh deployments contains 28,727 eggs, 78,903 paintings,
-58 videos, 3,000 3D models and 423 animated artworks for a total of 111,111.
+The `111k-v19` catalog for fresh deployments contains 27,381 eggs, 79,054 paintings,
+58 videos, 3,000 3D models and 1,618 animated artworks for a total of 111,111.
 The token-ID range and request limits are unchanged. Each animation or video
 counts once across all its media files. Painting alts are optional views.
-Use the returned `aspectRatio` for every asset. Animations include 466:503
-and 1:1 frames, and videos include 16:9, 427:240 and 54:31 frames.
+Use the returned `aspectRatio` for every asset. The animated catalog spans 22 aspect ratios.
+Videos include 16:9, 427:240 and 54:31 frames.
 
 New assignments use a soft cap of six eggs per crate, including the final
 31-artwork crate. Once the current allocation reaches six eggs, additional

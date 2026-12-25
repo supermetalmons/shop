@@ -1,6 +1,6 @@
 # 111k reveal asset catalog
 
-[manifest.json](manifest.json) is the generated `111k-v18` reveal catalog for fresh
+[manifest.json](manifest.json) is the generated `111k-v19` reveal catalog for fresh
 deployments and explicit catalog expansion. [source.json](source.json) preserves the
 ordinary artwork dimensions from the supplied `111k.json`. Both import commands
 validate and exclude known relics and owner-supplement animations. The catalog uses the media root
@@ -12,17 +12,17 @@ for publication and registration.
 
 | Category | Allocated | Image | Animation/model | Ratio |
 | --- | ---: | --- | --- | --- |
-| Eggs | 28,727 | `eggs/{id}.png` | — | 1:1 |
-| Paintings | 78,903 | `paintings/{id}.png` | — | Per ID |
+| Eggs | 27,381 | `eggs/{id}.png` | — | 1:1 |
+| Paintings | 79,054 | `paintings/{id}.png` | — | Per ID |
 | 3D | 3,000 | `3d/{id}.png` | `3d/{id}.glb` | 1:1 preview |
-| Animated | 423 | `animated/{id}.png` | `animated/{id}.mp4` or `animated/{id}.gif` | 466:503 or 1:1 |
+| Animated | 1,618 | `animated/{id}.png` | `animated/{id}.mp4` or `animated/{id}.gif` | Per ID |
 | Videos | 58 | `videos/{id}.webp` | `videos/{id}.mp4` | Per ID |
 | **Artwork total** | **111,111** | | | |
 
 Category-local IDs are independent of onchain token IDs. Animation IDs skip
 the historical owner supplement. Resolve them through
 `categories.animated.assetIds`. The other primary categories use consecutive
-IDs starting at 1. A fresh deployment uses IDs 1–28,727 from the 76,700
+IDs starting at 1. A fresh deployment uses IDs 1–27,381 from the 76,700
 available egg PNGs. Each import recalculates
 the egg allocation as `111111 - nonEggArtworkCount` and rejects an insufficient
 egg inventory or more than 111,111 non-egg artworks.
@@ -56,14 +56,14 @@ Collection blocks must be nonempty strings and agree between primary/alternate
 paintings and video/poster pairs. Legacy pairs remain supported. Existing recorded
 block labels cannot change or disappear during catalog expansion.
 
-Retain the two *imago* GIF entries and all subsequent GIF entries in future
-inputs. If an export omits them, copy those rows from the previous catalog
+Retain all 1,197 GIF entries for *imago* and *Drifella VII* in future inputs.
+If an export omits them, copy those rows from the previous catalog
 into the working input and keep the supplied export unchanged. Each GIF must
 match its PNG poster's aspect ratio and block. Include only one original
 animation format per poster. Run these commands from the shop repository.
 
 ```sh
-npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v19
+npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v20
 npm run ethereum:assets -- collection-blocks --source /path/to/updated/111k.json
 npm run check:ethereum-assets
 ```
@@ -164,7 +164,7 @@ pending recovery without changing files.
 
 ## Manifest and metadata references
 
-Storage format version 2 is distinct from the `111k-v18` catalog revision.
+Storage format version 2 is distinct from the `111k-v19` catalog revision.
 `source.sha256` hashes the exact source bytes. `importSettings` records the
 available egg inventory and square egg ratio. The compact shared descriptor
 pins the catalog version and SHA-256 of `JSON.stringify(manifest)`; browser
@@ -233,7 +233,11 @@ It made 433 eggs ready for signed holder claims and placed 455 paintings in the 
 The [v18 mainnet release](../../../../releases/111k-catalog-v18/README.md)
 adds 81 paintings from Petra Cortright’s *Toy Wife Machine*. All 81 went to eggs
 for signed holder claims.
-Existing deployments retain access to catalogs v5 through v17 until their own catalog updates activate.
+The [v19 mainnet release](../../../../releases/111k-catalog-v19/README.md)
+adds 1,195 *Drifella VII* GIFs and 151 *Pokefella - Bulbafella Returns* paintings
+by evil biscuit. One draw across both blocks assigns 673 works to ready eggs
+and 673 to future crates.
+Existing deployments retain access to catalogs v5 through v18 until their own catalog updates activate.
 
 Generate and validate the complete 344,984-object baseline revision, then follow
 the reveal runbook for fresh-prefix publication, verification, contract

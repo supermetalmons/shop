@@ -95,28 +95,35 @@ test('both ends of the Simple Gan block credit parker ito through mainnet reveal
   }
 });
 
-test('imago paintings and both GIFs credit 「Patrician」 through mainnet reveal, hatch and enrichment', () => {
-  const catalog = getRevealCatalog('111k-v15')!;
-  const additions = revealCatalogAdditions(getRevealCatalog('111k-v14')!, catalog);
-  assert.equal(additions.length, 111);
-  assert.equal(additions.filter(asset => asset.category === 'painting').length, 109);
-  assert.equal(additions.filter(asset => asset.category === 'animated').length, 2);
-  const block = { trait_type: 'collection block', value: 'imago' };
-  const sourceTrait = { trait_type: 'source', value: 'preserved' };
-  const payload = JSON.stringify([block, { trait_type: 'artist', value: 'source artist' }, sourceTrait]);
-  for (const { category, assetId } of additions) for (const ownerHatching of [false, true]) {
-    const value = buildNewRevealedArtwork({ templateJson, tokenId: '42', crateTokenId: '111112', observation,
-      catalog, category, assetId, ownerHatching, deployment: { chainId: 1, dropId: '111k' } });
-    const attributes = [block, { trait_type: 'artist', value: '「Patrician」' },
-      { trait_type: 'series', value: '111K' }, { trait_type: 'type', value: category }];
-    const animationUrl = category === 'animated' ? `${catalog.baseUrl}animated/${assetId}.gif` : undefined;
-    assert.deepEqual(value.artwork.attributes, attributes);
-    assert.equal(value.artwork.animation_url, animationUrl);
-    const enriched = JSON.parse(applyRevealAttributePayload(value.metadataJson, payload, true).metadataJson);
-    assert.deepEqual(enriched.attributes, [...attributes, sourceTrait]);
-    assert.equal(enriched.animation_url, animationUrl);
-  }
-});
+for (const [version, predecessor, paintings, animations, paintingBlock, animatedBlock, artist] of [
+  ['111k-v15', '111k-v14', 109, 2, 'imago', 'imago', '「Patrician」'],
+  ['111k-v19', '111k-v18', 151, 1195, 'Pokefella - Bulbafella Returns', 'Drifella VII', 'evil biscuit'],
+] as const) {
+  test(`${version} paintings and GIFs credit ${artist} through mainnet reveal, hatch and enrichment`, () => {
+    const catalog = getRevealCatalog(version)!;
+    const additions = revealCatalogAdditions(getRevealCatalog(predecessor)!, catalog);
+    assert.equal(additions.length, paintings + animations);
+    assert.equal(additions.filter(asset => asset.category === 'painting').length, paintings);
+    assert.equal(additions.filter(asset => asset.category === 'animated').length, animations);
+    const sourceTrait = { trait_type: 'source', value: 'preserved' };
+    for (const { category, assetId } of additions) {
+      const block = { trait_type: 'collection block', value: category === 'animated' ? animatedBlock : paintingBlock };
+      const payload = JSON.stringify([block, { trait_type: 'artist', value: 'source artist' }, sourceTrait]);
+      const attributes = [block, { trait_type: 'artist', value: artist },
+        { trait_type: 'series', value: '111K' }, { trait_type: 'type', value: category }];
+      const animationUrl = category === 'animated' ? `${catalog.baseUrl}animated/${assetId}.gif` : undefined;
+      for (const ownerHatching of [false, true]) {
+        const value = buildNewRevealedArtwork({ templateJson, tokenId: '42', crateTokenId: '111112', observation,
+          catalog, category, assetId, ownerHatching, deployment: { chainId: 1, dropId: '111k' } });
+        assert.deepEqual(value.artwork.attributes, attributes);
+        assert.equal(value.artwork.animation_url, animationUrl);
+        const enriched = JSON.parse(applyRevealAttributePayload(value.metadataJson, payload, true).metadataJson);
+        assert.deepEqual(enriched.attributes, [...attributes, sourceTrait]);
+        assert.equal(enriched.animation_url, animationUrl);
+      }
+    }
+  });
+}
 
 for (const [version, predecessor, count, label, artist] of [
   ['111k-v16', '111k-v15', 350, 'derivs', 'meinong'],

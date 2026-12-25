@@ -4,8 +4,8 @@ This runbook covers Mons deployment and maintenance. Share the standalone [VVV i
 
 ## Operator setup
 
-The `111k-v18` catalog for new deployments contains 28,727 eggs, 78,903 paintings,
-58 videos, 3,000 3D models, and 423 animated artworks. The importer fills the
+The `111k-v19` catalog for new deployments contains 27,381 eggs, 79,054 paintings,
+58 videos, 3,000 3D models, and 1,618 animated artworks. The importer fills the
 111,111-artwork supply from 76,700 available eggs after counting all non-egg
 artworks. The runtime supports the current catalog and explicitly retained ancestor
 catalogs. Unknown-catalog API requests return `409`, watchdog scans skip them, and

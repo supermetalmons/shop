@@ -1,0 +1,166 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-drifella-pokefella-v19-20261225",
+  "definitionSha256": "ba20749465d88275df3a2e3c213c12c826790ac8203fcd39bda9083c2c31f5c2",
+  "activatedUtc": "2026-12-25T15:18:20.098Z",
+  "verifiedUtc": "2026-12-25T15:35:54Z",
+  "registry": {
+    "state": "active",
+    "catalogVersion": "111k-v19",
+    "catalogSha256": "79853e39efafa27b752f1177d0aeaee9fb807c9a3ffaa5ceca07fe9e31f65167",
+    "revision": 42,
+    "catalogRevision": 12,
+    "operationPointerCleared": true,
+    "originalRevision": 39
+  },
+  "publication": {
+    "slots": 111111,
+    "readyAtActivation": 673,
+    "published": 673,
+    "publiclyReadyAtVerification": 671,
+    "hatchedAtVerification": 2,
+    "futureAllocations": 673,
+    "verificationPasses": 2,
+    "conflicts": 0,
+    "retrying": 0,
+    "pendingEnrichment": 0,
+    "failedEnrichment": 0
+  },
+  "allocation": {
+    "blocks": [
+      {
+        "collectionBlock": "Pokefella - Bulbafella Returns",
+        "category": "painting",
+        "artworks": 151
+      },
+      {
+        "collectionBlock": "Drifella VII",
+        "category": "animated",
+        "artworks": 1195
+      }
+    ],
+    "paintings": 151,
+    "animated": 1195,
+    "holderOnly": 673,
+    "futureOnly": 673,
+    "overlap": 0,
+    "overwrittenPrior": 0
+  },
+  "applyMedia": {
+    "mediaObjects": 2541,
+    "traitSources": 1346,
+    "checkedAt": "2026-12-25T14:58:15.167Z",
+    "definitionSha256": "ba20749465d88275df3a2e3c213c12c826790ac8203fcd39bda9083c2c31f5c2"
+  },
+  "scheduler": {
+    "worker": "mons-shop-api",
+    "cadence": "*/5 * * * *",
+    "observationDeadlineUtc": "2026-12-25T15:32:42.522Z",
+    "successfulRuns": [
+      {
+        "utc": "2026-12-25T15:20:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-25T15:25:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-25T15:30:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-25T15:35:00Z",
+        "requests": 1,
+        "errors": 0
+      }
+    ],
+    "verifiedInvocation": {
+      "scheduledUtc": "2026-12-25T15:35:07.000Z",
+      "workerVersionId": "c2d07ef8-a2d0-4cfd-a338-30245610907b",
+      "jobCount": 13,
+      "ethereumReveal": "succeeded"
+    }
+  },
+  "cleanup": {
+    "obsoleteFreeRows": 0,
+    "obsoletePoolRows": 0,
+    "legacyFreeRows": 0,
+    "legacyPoolRows": 0,
+    "temporaryCandidates": 0,
+    "temporaryActivationCandidates": 0,
+    "temporaryTraitStaging": 0,
+    "temporaryFreshEggs": 0,
+    "openCatalogJobs": 0,
+    "openHatchJobs": 0
+  },
+  "publicHealth": {
+    "firstCheckedUtc": "2026-12-25T14:38:29.596Z",
+    "lastCheckedUtc": "2026-12-25T15:35:55.806Z",
+    "checks": 510,
+    "failures": 0,
+    "catalogRevisions": [
+      11,
+      12
+    ],
+    "checksByRoute": [
+      {
+        "route": "config",
+        "checks": 170,
+        "failures": 0
+      },
+      {
+        "route": "stats",
+        "checks": 170,
+        "failures": 0
+      },
+      {
+        "route": "hatching/ready",
+        "checks": 170,
+        "failures": 0
+      }
+    ],
+    "scopedMetadataSamples": 1,
+    "storefronts": [
+      {
+        "host": "mons.shop",
+        "status": 200
+      },
+      {
+        "host": "www.mons.shop",
+        "status": 200
+      }
+    ],
+    "transientFailures": []
+  },
+  "apiRollout": {
+    "rolloutId": "4da716e7-2f73-4998-b729-90fa68474a45",
+    "workerVersionId": "c2d07ef8-a2d0-4cfd-a338-30245610907b",
+    "deployedUtc": "2026-12-25T14:49:41.484837Z",
+    "observedAtFullTrafficUtc": "2026-12-25T14:49:49.563Z",
+    "trafficPercentage": 100,
+    "coordinatorPropagationMs": 300000,
+    "validation": {
+      "command": "npm run deploy:api",
+      "unitTestsPassed": 6137,
+      "runtimeTestsPassed": 111,
+      "workerBundlePassed": true,
+      "workerStartupPassed": true,
+      "pendingDataAndOpsMigrations": 0,
+      "commerceReadiness": "bounded release gate passed"
+    }
+  },
+  "holderMetadata": {
+    "checkedAt": "2026-12-25T15:35:55Z",
+    "total": 673,
+    "published": 673,
+    "ready": 671,
+    "verifiedReadyEggs": 671,
+    "hatched": 2,
+    "creditedHatches": 2
+  }
+}

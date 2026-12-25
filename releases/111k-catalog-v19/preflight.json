@@ -1,0 +1,106 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-drifella-pokefella-v19-20261225",
+  "catalog": {
+    "predecessor": {
+      "catalogVersion": "111k-v18",
+      "manifestSha256": "118a83f3f501bbfa93c71f59b025fea7d232b1639c34bd07311f5bc66b44cb3c"
+    },
+    "target": {
+      "catalogVersion": "111k-v19",
+      "manifestSha256": "79853e39efafa27b752f1177d0aeaee9fb807c9a3ffaa5ceca07fe9e31f65167"
+    }
+  },
+  "suppliedInputSha256": "5b55ee081421a8f83c798c112f0c0d1998405aa406beb8b2f3d12d2d93b6b6e2",
+  "sourceSha256": "8bffd736c9ee2d3a32078fad91db6ba181c57e9fd05823d68de1b3354d2feb80",
+  "definitionSha256": "ba20749465d88275df3a2e3c213c12c826790ac8203fcd39bda9083c2c31f5c2",
+  "artistMappingSha256": "34a73d4a39ac901e52b34850d6b0af1b73e611563448973f41aebd3b65b316ae",
+  "additions": {
+    "artist": "evil biscuit",
+    "paintings": 151,
+    "animated": 1195,
+    "carriedForwardGifs": 2,
+    "changedSourceRows": 0,
+    "removedSourceRows": 0,
+    "previousSourceRows": 151741,
+    "suppliedRows": 153085,
+    "releaseRows": 154282,
+    "blocks": [
+      {
+        "collectionBlock": "Pokefella - Bulbafella Returns",
+        "category": "painting",
+        "artworks": 151
+      },
+      {
+        "collectionBlock": "Drifella VII",
+        "category": "animated",
+        "artworks": 1195
+      }
+    ]
+  },
+  "policy": {
+    "preassigned": 673,
+    "ordinary": 0,
+    "future": 673
+  },
+  "promotionMedia": {
+    "mediaObjects": 2541,
+    "traitSources": 1346,
+    "checkedAt": "2026-12-25T14:44:59.410Z",
+    "definitionSha256": "ba20749465d88275df3a2e3c213c12c826790ac8203fcd39bda9083c2c31f5c2"
+  },
+  "mediaChecks": {
+    "suppliedSha256": "5b55ee081421a8f83c798c112f0c0d1998405aa406beb8b2f3d12d2d93b6b6e2",
+    "startedUtc": "2026-12-25T14:40:13.803Z",
+    "newPaintings": 151,
+    "newAnimated": 1195,
+    "gifChecks": 1195,
+    "previewChecks": 1195,
+    "matchedPngs": 1346,
+    "traitMatches": 1346,
+    "sourceCredits": 0,
+    "headChecks": 4,
+    "webpByVariant": {
+      "mid": 1346,
+      "thumbs": 1346,
+      "thumbs/260": 1346,
+      "thumbs/140": 1346
+    },
+    "origins": [
+      "https://mons.shop",
+      "https://vvv.so",
+      "https://www.vvv.so"
+    ],
+    "range": "bytes=0-32",
+    "retries": 0,
+    "failures": 0,
+    "complete": true,
+    "checkedUtc": "2026-12-25T14:46:04.995Z",
+    "verifiedArtistCredits": 1346
+  },
+  "boundaryChecks": {
+    "objects": 38,
+    "head": 38,
+    "ranged": 114,
+    "byType": {
+      "png": 15,
+      "webp": 7,
+      "mp4": 10,
+      "glb": 2,
+      "gif": 4
+    },
+    "gifPreviews": 4,
+    "retries": 0,
+    "checkedAt": "2026-12-25T14:40:22.320Z"
+  },
+  "rehearsal": {
+    "runtime": "local Miniflare with SQLite, D1, R2 and simulated chain and traits",
+    "ready": 673,
+    "published": 673,
+    "future": 673,
+    "supply": 111111,
+    "verificationPasses": 2
+  },
+  "focusedTestsPassed": 386
+}

@@ -302,5 +302,45 @@
         "pool": "quota-0"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-drifella-pokefella-v19-20261225",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "8bffd736c9ee2d3a32078fad91db6ba181c57e9fd05823d68de1b3354d2feb80",
+    "predecessor": {
+      "catalogVersion": "111k-v18",
+      "manifestSha256": "118a83f3f501bbfa93c71f59b025fea7d232b1639c34bd07311f5bc66b44cb3c"
+    },
+    "target": {
+      "catalogVersion": "111k-v19",
+      "manifestSha256": "79853e39efafa27b752f1177d0aeaee9fb807c9a3ffaa5ceca07fe9e31f65167"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "54cca089595a1bee890002ebb3caedbd0d056a662915d9bc657a0daa29595276",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "Pokefella - Bulbafella Returns",
+        "firstId": 78904,
+        "lastId": 79054,
+        "ownerCount": 673,
+        "pool": "quota-0"
+      },
+      {
+        "category": "animated",
+        "collectionBlock": "Drifella VII",
+        "firstId": 723,
+        "lastId": 1917,
+        "ownerCount": 0,
+        "pool": "quota-0"
+      }
+    ]
   }
 ]
