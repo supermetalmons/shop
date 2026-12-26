@@ -8,5 +8,5 @@ test('the API Worker bundles only the compact current and historical catalogs', 
   assert.ok('shared/ethereum/revealCatalogCurrent.json' in metafile.inputs);
   assert.ok('shared/ethereum/revealCatalogHistory.json' in metafile.inputs);
   assert.ok(!('scripts/ethereum-metadata/reveal-assets/111k_devnet/manifest.json' in metafile.inputs));
-  assert.ok(!('shared/ethereum/revealCatalogAncestors.json' in metafile.inputs));
+  assert.ok(!('shared/ethereum/revealCatalogChecksums.json' in metafile.inputs));
 });

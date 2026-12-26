@@ -104,24 +104,41 @@ The API and frontend check commands include this verification. Imports validate 
 paths, positive safe-integer dimensions, primary IDs with the historical
 animation gaps, alternate IDs, media pairs and supply before writing outputs.
 
-## Compact catalogs in the Worker
+## Compact catalogs and exact reproduction
 
-The importer keeps the full prior manifests in
-[`revealCatalogAncestors.json`](../../../../shared/ethereum/revealCatalogAncestors.json).
-The same recoverable write generates [`revealCatalogCurrent.json`](../../../../shared/ethereum/revealCatalogCurrent.json)
-from the current manifest and [`revealCatalogHistory.json`](../../../../shared/ethereum/revealCatalogHistory.json)
-from the prior manifests. Both files store consecutive asset IDs as ranges
-and repeated aspect ratio indexes as runs. Import and check mode decode each
-entry and verify its original manifest hash.
+[`revealCatalogHistory.json`](../../../../shared/ethereum/revealCatalogHistory.json)
+is the source for historical manifests, beginning with `111k-v5`. Each upgrade
+appends the previous manifest in compact form and copies its reviewed descriptor
+to [`revealCatalogChecksums.json`](../../../../shared/ethereum/revealCatalogChecksums.json)
+in the same recoverable write. Each checksum covers the full manifest serialized
+with `JSON.stringify` before compaction. Imports, checks and exports expand
+every entry, verify each checksum and enforce version order. They also check
+that every version recorded in [collection-blocks.json](collection-blocks.json)
+still has its original manifest hash. Revisions can skip numbers, and a new
+catalog can await its collection-block update.
+
+To reproduce a historical manifest or the complete array of prior manifests,
+run these commands from the repository root. The output uses the original
+two-space indentation and trailing newline. The full array excludes the
+[current manifest](manifest.json).
+
+```sh
+mkdir -p .cache
+npm run --silent ethereum:assets -- export-history --catalog-version 111k-v18 > .cache/111k-v18.json
+cmp .cache/111k-v18.json releases/111k-catalog-v18/manifest.json
+npm run --silent ethereum:assets -- export-history > .cache/111k-history.json
+```
+
+If history or its checksums are missing or inconsistent, restore both files
+from the same reviewed revision and run `npm run check:ethereum-assets`.
+The importer can rebuild [`revealCatalogCurrent.json`](../../../../shared/ethereum/revealCatalogCurrent.json)
+from the current manifest with `npm run ethereum:assets -- import`. It leaves
+historical entries and their recorded hashes unchanged at the same revision.
 
 The Worker bundles the compact files and reads the list of supported versions
 at startup. It decodes, verifies and freezes each catalog on first use. The
 current catalog stays cached alongside the two most recently used historical
 catalogs. Eviction leaves the release files and supported versions intact.
-
-Run `npm run ethereum:assets -- import` with no additional arguments to
-rebuild missing or stale compact files from the saved manifests. This keeps
-the current catalog version. Run `npm run check:ethereum-assets` to verify it.
 
 ## Collection blocks in reveal responses
 

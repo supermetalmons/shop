@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { buildRevealCollectionBlocks, importRevealCollectionBlocks } from '../scripts/ethereum-metadata/collectionBlocks.ts';
-import { buildRevealAssetCatalog, importRevealAssets } from '../scripts/ethereum-metadata/assetImport.ts';
+import { buildRevealAssetCatalog, exportRevealCatalogHistory, importRevealAssets } from '../scripts/ethereum-metadata/assetImport.ts';
+import { encodeRevealCatalog } from '../scripts/ethereum-metadata/revealCatalogHistory.ts';
 import { parseAssetCliArgs } from '../scripts/ethereum-metadata/assetCli.ts';
 import currentDescriptor from '../shared/ethereum/revealCatalog.json';
 import { computeRevealCatalogDescriptor } from '../shared/ethereum/revealAssetCatalog.ts';
@@ -158,6 +159,67 @@ test('check rejects a promoted catalog until its collection block binding is reg
   assert.deepEqual(await snapshot(options.rootDirectory), before);
   assert.equal((await importRevealCollectionBlocks({ rootDirectory: options.rootDirectory })).status, 'updated');
   assert.equal((await importRevealCollectionBlocks({ rootDirectory: options.rootDirectory, check: true })).status, 'checked');
+});
+
+test('imports and exports accept skipped versions and pending block updates but reject a rollback of both history files', async t => {
+  const options = await fixture(t);
+  const { rootDirectory } = options;
+  const v7 = await importRevealAssets({ ...options, catalogVersion: '111k-v7' });
+  assert.deepEqual((await importRevealCollectionBlocks(options)).catalogs, ['111k-v5', '111k-v7']);
+  const history = join(rootDirectory, 'shared/ethereum/revealCatalogHistory.json');
+  const checksums = join(rootDirectory, 'shared/ethereum/revealCatalogChecksums.json');
+  const savedHistory = await readFile(history);
+  const savedChecksums = await readFile(checksums);
+
+  await importRevealAssets({ ...options, catalogVersion: '111k-v9' });
+  assert.equal((await importRevealAssets({ rootDirectory, check: true })).status, 'checked');
+  assert.equal((await importRevealAssets({ rootDirectory })).status, 'unchanged');
+  assert.deepEqual(await exportRevealCatalogHistory('111k-v7', rootDirectory), v7.manifest);
+  assert.deepEqual((await importRevealCollectionBlocks(options)).catalogs, ['111k-v5', '111k-v7', '111k-v9']);
+
+  await writeFile(history, savedHistory);
+  await writeFile(checksums, savedChecksums);
+  const before = await snapshot(rootDirectory);
+  for (const version of [undefined, '111k-v5']) {
+    await assert.rejects(exportRevealCatalogHistory(version, rootDirectory), /previously bound reveal catalog is missing: 111k-v7/);
+  }
+  for (const check of [true, false]) {
+    await assert.rejects(importRevealAssets({ rootDirectory, check }), /previously bound reveal catalog is missing: 111k-v7/);
+    assert.deepEqual(await snapshot(rootDirectory), before);
+  }
+});
+
+test('imports and exports reject a changed historical catalog and matching checksum after its collection blocks are bound', async t => {
+  const options = await fixture(t);
+  const { rootDirectory } = options;
+  await importRevealAssets({ ...options, catalogVersion: '111k-v6' });
+  await importRevealCollectionBlocks(options);
+  const changed = catalog(dimensions());
+  changed.source.sha256 = 'f'.repeat(64);
+  const descriptor = computeRevealCatalogDescriptor(changed);
+  const replacement = encodeRevealCatalog(changed, descriptor);
+  await writeFile(join(rootDirectory, 'shared/ethereum/revealCatalogHistory.json'), JSON.stringify([replacement], null, 2) + '\n');
+  await writeFile(join(rootDirectory, 'shared/ethereum/revealCatalogChecksums.json'), JSON.stringify([descriptor], null, 2) + '\n');
+  const before = await snapshot(rootDirectory);
+  await assert.rejects(exportRevealCatalogHistory(undefined, rootDirectory), /catalog identity changed: 111k-v5/);
+  for (const check of [true, false]) {
+    await assert.rejects(importRevealAssets({ rootDirectory, check }), /catalog identity changed: 111k-v5/);
+    assert.deepEqual(await snapshot(rootDirectory), before);
+  }
+});
+
+test('first collection block import checks historical identities even when a replacement payload matches its own digest', async t => {
+  const options = await fixture(t);
+  await importRevealAssets({ ...options, catalogVersion: '111k-v6' });
+  const changed = catalog(dimensions());
+  changed.source.sha256 = 'f'.repeat(64);
+  const replacement = encodeRevealCatalog(changed, computeRevealCatalogDescriptor(changed));
+  await writeFile(join(options.rootDirectory, 'shared/ethereum/revealCatalogHistory.json'), JSON.stringify([replacement], null, 2) + '\n');
+  const before = await snapshot(options.rootDirectory);
+  for (const check of [true, false]) {
+    await assert.rejects(importRevealCollectionBlocks({ ...options, check }), /catalog descriptor checksum mismatch/);
+    assert.deepEqual(await snapshot(options.rootDirectory), before);
+  }
 });
 
 test('collection block import recovers a partially committed pair without changing frozen assets', async t => {

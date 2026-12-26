@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { basename, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildRevealAssetCatalog, withRevealAssetImportLock } from './assetImport.ts';
+import { ASSET_DIRECTORY as ASSETS, readRevealCatalogHistory } from './revealCatalogHistory.ts';
 import { ordinaryRevealCatalogSource } from './ownerHatchingCatalog.ts';
 import { createRecoverableFileSet, readOptionalFile as optional, type FileSetRecoveryEntry } from '../shared/recoverableFileSet.ts';
 import {   computeRevealCatalogDescriptor, revealCatalogAssetId, revealCatalogMedia, validateRevealAssetCatalog,
@@ -11,7 +12,6 @@ import { lookupRevealCollectionBlock, selectRevealCollectionBlocks, validateReve
   type RevealCollectionBlocks } from '../../shared/ethereum/revealCollectionBlocks.ts';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const ASSETS = 'scripts/ethereum-metadata/reveal-assets/111k_devnet';
 const FILES = ['collection-blocks.source.json', 'collection-blocks.json'] as const;
 const STATE = '.cache/111k-collection-blocks';
 const CATEGORIES = ['painting', 'video', '3d', 'animated'] as const;
@@ -188,15 +188,14 @@ export async function validateCollectionBlockUpgrade(root: string, source: Uint8
 
 async function runImport(root: string, options: RevealCollectionBlocksImportOptions) {
   const directory = join(root, ASSETS);
-  const [frozenSource, catalogBytes, descriptorBytes, ancestorBytes] = await Promise.all([
+  const [frozenSource, catalogBytes, descriptorBytes] = await Promise.all([
     readFile(join(directory, 'source.json')), readFile(join(directory, 'manifest.json')),
-    readFile(join(root, 'shared/ethereum/revealCatalog.json')), optional(join(root, 'shared/ethereum/revealCatalogAncestors.json')),
+    readFile(join(root, 'shared/ethereum/revealCatalog.json')),
   ]);
   const catalog: unknown = JSON.parse(catalogBytes.toString('utf8'));
-  validateRevealAssetCatalog(catalog, JSON.parse(descriptorBytes.toString('utf8')));
-  const ancestors: unknown = ancestorBytes ? JSON.parse(ancestorBytes.toString('utf8')) : [];
-  if (!Array.isArray(ancestors)) throw new Error('Invalid collection block ancestor catalogs.');
-  for (const ancestor of ancestors) validateRevealAssetCatalog(ancestor);
+  const descriptor = JSON.parse(descriptorBytes.toString('utf8'));
+  validateRevealAssetCatalog(catalog, descriptor);
+  const { ancestors } = await readRevealCatalogHistory(root, descriptor);
   const { previous, savedSource, savedArtifact } = await savedCollectionBlocks(directory, [catalog, ...ancestors]);
   const source = options.sourcePath ? Buffer.from(ordinaryRevealCatalogSource(await readFile(resolve(options.sourcePath), 'utf8'))) : savedSource;
   if (!source) throw new Error('Collection block source is missing; supply --source with the complete three-value manifest.');

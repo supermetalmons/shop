@@ -10,9 +10,10 @@ import { getInstalledMixedAllocation } from '../../shared/ethereum/installedMixe
 import { getRevealCatalog } from '../../shared/ethereum/revealCatalogRegistry.ts';
 import { drawMixedAllocation, mixedAllocationCounts, mixedAllocationHash, validateMixedAllocationDefinition, validateMixedAllocationRelease } from '../../shared/ethereum/revealMixedAllocation.ts';
 import { buildRevealAssetCatalog } from '../../scripts/ethereum-metadata/assetImport.ts';
-import { buildRevealCatalogHistory, encodeRevealCatalog } from '../../scripts/ethereum-metadata/revealCatalogHistory.ts';
+import { encodeRevealCatalog } from '../../scripts/ethereum-metadata/revealCatalogHistory.ts';
 import { buildRevealCollectionBlocks } from '../../scripts/ethereum-metadata/collectionBlocks.ts';
-import { computeRevealCatalogDescriptor, revealCatalogMedia, revealCatalogAssetId, revealCatalogAssetOrdinal } from '../../shared/ethereum/revealAssetCatalog.ts';
+import { computeRevealCatalogDescriptor, revealCatalogMedia, revealCatalogAssetId, revealCatalogAssetOrdinal, type RevealAssetCatalogDescriptor } from '../../shared/ethereum/revealAssetCatalog.ts';
+import catalogHistory from '../../shared/ethereum/revealCatalogHistory.json';
 import { mixedAllocationFixtureSource } from '../helpers/ethereumMixedAllocationSource.ts';
 
 const source = await mixedAllocationFixtureSource();
@@ -110,20 +111,24 @@ test('mixed promotion preserves the catalog on owner conflict and recovers after
   await copyFile(join(root, release, 'predecessor-collection-blocks.json'), join(root, assets, 'collection-blocks.json'));
   const ownerPath = join(root, 'shared/ethereum/ownerHatchingCatalog.json');
   const originalOwner = await readFile(join(root, release, 'predecessor-owner-supplement.json'), 'utf8');
-  const ancestorsPath = join(root, 'shared/ethereum/revealCatalogAncestors.json');
+  const checksumsPath = join(root, 'shared/ethereum/revealCatalogChecksums.json');
   const historyPath = join(root, 'shared/ethereum/revealCatalogHistory.json');
-  const history = (ancestors: readonly unknown[]) => JSON.stringify(buildRevealCatalogHistory(ancestors), null, 2) + '\n';
-  const writeAncestors = async (ancestors: readonly unknown[]) => {
-    await writeFile(ancestorsPath, JSON.stringify(ancestors, null, 2) + '\n');
+  const history = (ancestors: readonly RevealAssetCatalogDescriptor[]) => JSON.stringify(ancestors.map(descriptor => {
+    const entry = catalogHistory.find(row => row.catalogVersion === descriptor.catalogVersion);
+    assert.ok(entry && entry.manifestSha256 === descriptor.manifestSha256, `Missing fixture catalog ${descriptor.catalogVersion}`);
+    return entry;
+  }), null, 2) + '\n';
+  const writeAncestors = async (ancestors: readonly RevealAssetCatalogDescriptor[]) => {
+    await writeFile(checksumsPath, JSON.stringify(ancestors, null, 2) + '\n');
     await writeFile(historyPath, history(ancestors));
+  };
+  const assertHistory = async (ancestors: readonly RevealAssetCatalogDescriptor[]) => {
+    assert.deepEqual(JSON.parse(await readFile(checksumsPath, 'utf8')), ancestors);
+    assert.equal(await readFile(historyPath, 'utf8'), history(ancestors));
   };
   const v9Ancestors = collectionBlocks.catalogs
     .filter(({ catalogVersion }) => Number(catalogVersion.slice(6)) < Number(predecessor.catalogVersion.slice(6)))
-    .map(({ catalogVersion, manifestSha256 }) => {
-      const catalog = getRevealCatalog(catalogVersion, manifestSha256);
-      assert.ok(catalog, `Missing fixture catalog ${catalogVersion}`);
-      return catalog;
-    });
+    .map(({ catalogVersion, manifestSha256 }) => ({ catalogVersion, manifestSha256 }));
   await writeAncestors(v9Ancestors);
   await writeFile(join(root, 'shared/ethereum/mixedAllocationReleases.json'), '[]\n');
   const args = ['--import', 'tsx', 'scripts/ethereum-metadata/promoteMixedRelease.ts', '--source', join(release, 'original-input.json'), '--write'];
@@ -131,7 +136,7 @@ test('mixed promotion preserves the catalog on owner conflict and recovers after
   const conflictingOwner = JSON.parse(originalOwner);
   conflictingOwner.batches[0].id = 'different-owner-batch';
   await writeFile(ownerPath, JSON.stringify(conflictingOwner));
-  const installedFiles = [descriptor, currentPath, ownerPath, join(root, 'shared/ethereum/mixedAllocationReleases.json'), ancestorsPath, historyPath,
+  const installedFiles = [descriptor, currentPath, ownerPath, join(root, 'shared/ethereum/mixedAllocationReleases.json'), checksumsPath, historyPath,
     ...(await readdir(join(root, assets))).map(name => join(root, assets, name))];
   const snapshot = () => Promise.all(installedFiles.map(async path => sha256(await readFile(path))));
   const before = await snapshot();
@@ -196,7 +201,8 @@ test('mixed promotion preserves the catalog on owner conflict and recovers after
   assert.deepEqual(JSON.parse(await readFile(descriptor, 'utf8')), result.catalog);
   assert.equal(await readFile(manifest, 'utf8'), await readFile(join(root, release, 'manifest.json'), 'utf8'));
   assert.equal(await readFile(currentPath, 'utf8'), await compactCurrent());
-  assert.equal(await readFile(historyPath, 'utf8'), history([...v9Ancestors, predecessor]));
+  const v10Ancestors = [...v9Ancestors, definition.predecessor];
+  await assertHistory(v10Ancestors);
   await assert.rejects(readFile(join(root, '.cache/111k-assets/recovery.json')), { code: 'ENOENT' });
 
   const installedOwner = JSON.stringify(JSON.parse(await readFile(ownerPath, 'utf8')));
@@ -262,7 +268,7 @@ test('mixed promotion preserves the catalog on owner conflict and recovers after
     assert.equal(mediaPreflight.traitSources, batch === ordinary ? 0 : 1);
     assert.deepEqual(JSON.parse(await readFile(descriptor, 'utf8')), batch.approved.catalog);
     assert.equal(await readFile(currentPath, 'utf8'), await compactCurrent());
-    assert.equal(await readFile(historyPath, 'utf8'), history(JSON.parse(await readFile(ancestorsPath, 'utf8'))));
+    await assertHistory(batch === ordinary ? v10Ancestors : [...v10Ancestors, expectedCatalog]);
   }
   assert.deepEqual(JSON.parse(await readFile(join(root, 'shared/ethereum/mixedAllocationReleases.json'), 'utf8')).map((row: MixedReleasePolicy) => row.batchId),
     [policy.batchId, 'new-head']);

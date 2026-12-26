@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { hash } from 'node:crypto';
+import { globSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { basename, dirname } from 'node:path';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { computeRevealCatalogDescriptor } from '../shared/ethereum/revealAssetCatalog.ts';
 import { decodeRevealCatalog } from '../shared/ethereum/revealCatalogHistory.ts';
 import { getCurrentRevealCatalog, getRevealCatalog, getRevealCatalogDescriptor, getSupportedRevealCatalogVersions } from '../shared/ethereum/revealCatalogRegistry.ts';
 import current from '../shared/ethereum/revealCatalog.json';
+import checksums from '../shared/ethereum/revealCatalogChecksums.json';
 import currentEntry from '../shared/ethereum/revealCatalogCurrent.json';
 import history from '../shared/ethereum/revealCatalogHistory.json';
+
+const pretty = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 
 test('the compact current catalog reproduces the reviewed manifest and stays frozen', async () => {
   const manifest = JSON.parse(await readFile('scripts/ethereum-metadata/reveal-assets/111k_devnet/manifest.json', 'utf8'));
@@ -38,19 +45,38 @@ test('version lookups skip decoding while the first current read verifies the pa
   assert.throws(() => registry.getRevealCatalog(current.catalogVersion), /descriptor checksum mismatch/);
 });
 
-test('every historical catalog reproduces its exact manifest and descriptor', async () => {
-  const ancestors = JSON.parse(await readFile('shared/ethereum/revealCatalogAncestors.json', 'utf8'));
-  const versions = ancestors.map((catalog: { catalogVersion: string }) => catalog.catalogVersion);
+test('every historical catalog reproduces its independently pinned manifest checksum', () => {
+  const versions = checksums.map(entry => entry.catalogVersion);
   assert.deepEqual(getSupportedRevealCatalogVersions(), [...versions, current.catalogVersion]);
-  assert.ok(JSON.stringify(history).length < JSON.stringify(ancestors).length);
-  for (const ancestor of ancestors) {
-    const descriptor = computeRevealCatalogDescriptor(ancestor);
+  assert.deepEqual(history.map(({ payload: _, ...descriptor }) => descriptor), checksums);
+  for (const descriptor of checksums) {
     const { catalogVersion, manifestSha256 } = descriptor;
     assert.deepEqual(getRevealCatalogDescriptor(catalogVersion), descriptor);
     const catalog = getRevealCatalog(catalogVersion, manifestSha256)!;
-    assert.ok(JSON.stringify(catalog) === JSON.stringify(ancestor), catalogVersion);
+    assert.equal(hash('sha256', JSON.stringify(catalog)), manifestSha256, catalogVersion);
     assert.ok(Object.isFrozen(catalog) && Object.isFrozen(catalog.categories.paintings.aspectRatioIndexById));
     assert.ok(Object.isFrozen(getRevealCatalogDescriptor(catalogVersion)));
+  }
+});
+
+test('catalogs reproduce every available frozen release manifest byte for byte', async () => {
+  const paths = globSync('releases/111k-catalog-v*/manifest.json');
+  assert.ok(paths.length);
+  for (const path of paths) {
+    const manifest = await readFile(path, 'utf8');
+    const catalog = getRevealCatalog(basename(dirname(path)).replace('111k-catalog-', '111k-'));
+    assert.ok(catalog, path);
+    assert.ok(pretty(catalog) === manifest, path);
+  }
+});
+
+test('export-history reproduces the original v5–v18 archive and exports individual manifests', () => {
+  const catalogs = checksums.map(({ catalogVersion }) => getRevealCatalog(catalogVersion)!);
+  assert.equal(hash('sha256', pretty(catalogs.slice(0, 14))), '79215e96d3784d97700eca6a03bb7acf2b8adb47b2b99d639a40e8c0ec690cd8');
+  for (const [args, expected] of [[[], pretty(catalogs)], [['--catalog-version', '111k-v5'], pretty(catalogs[0])]] as const) {
+    const bytes = execFileSync(process.execPath, ['--import', 'tsx', 'scripts/ethereum-metadata/assetCli.ts', 'export-history', ...args],
+      { maxBuffer: Buffer.byteLength(expected) });
+    assert.equal(hash('sha256', bytes), hash('sha256', expected));
   }
 });
 
