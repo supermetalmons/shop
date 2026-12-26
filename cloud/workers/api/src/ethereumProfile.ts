@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ethereumProfileRoutes as routes } from '../../../../shared/api/ethereumProfile.js';
 import type { ProfileAddress } from '../../../../shared/contracts.js';
 import { createProfileAddressId, PROFILE_ADDRESS_ID_PATTERN } from '../../../../shared/profileD1.js';
 import { normalizeCountryCode } from '../../../../shared/countryNormalization.js';
@@ -9,6 +10,7 @@ import { readEthereumSession } from './ethereumAuth.js';
 import { loadEthereumProfile, loadEthereumProfileAddress, saveEthereumProfileAddress } from './ethereumProfileStore.js';
 import { ProfileAddressConflictError } from './profilePersistence.js';
 import { D1CommerceRepository } from './commerceRepository.js';
+import { validatedResult } from './httpResponse.js';
 
 const addressSchema = z.object({
   id: z.string().regex(PROFILE_ADDRESS_ID_PATTERN).optional(),
@@ -40,7 +42,7 @@ export async function loadEthereumAddress(context: Pick<EthereumRequestContext, 
   return address;
 }
 
-export async function ethereumProfile(request: Request, context: EthereumRequestContext, path: string): Promise<unknown> {
+export async function ethereumProfile(request: Request, context: EthereumRequestContext, path: string) {
   const session = await readEthereumSession(request, context);
   if (request.method === 'POST') {
     const body = await readEthereumBody(request, context.signal, addressSchema);
@@ -52,17 +54,21 @@ export async function ethereumProfile(request: Request, context: EthereumRequest
       const saved = await saveEthereumProfileAddress(context.env.OPS_DB, session.chain_id, {
         ...address, wallet: session.wallet, createdAtMs: context.nowMs, updatedAtMs: context.nowMs,
       }, context.signal);
-      return { address: saved };
+      return validatedResult(routes.saveAddress, body, { address: saved });
     } catch (error) {
       if (error instanceof ProfileAddressConflictError) throw new EthereumApiError('failed-precondition', error.message);
       throw error;
     }
   }
-  if (path.endsWith('/shipments')) {
-    return new D1CommerceRepository(context.env.COMMERCE_DB).queryShipmentHistoryPage({
-      ...shipmentPage(request, session.wallet, session.drop_id),
+  if (path === routes.shipments.path) {
+    const page = shipmentPage(request, session.wallet, session.drop_id);
+    const shipments = await new D1CommerceRepository(context.env.COMMERCE_DB).queryShipmentHistoryPage({
+      ...page,
       owner: session.wallet, dropId: session.drop_id, allowPaused: true,
     });
+    return validatedResult(routes.shipments, { address: session.wallet, dropId: session.drop_id, limit: page.limit }, shipments);
   }
-  return loadEthereumProfile(context.env.OPS_DB, session.chain_id, session.wallet, context.signal);
+  const route = path === routes.addresses.path ? routes.addresses : routes.profile;
+  const profile = await loadEthereumProfile(context.env.OPS_DB, session.chain_id, session.wallet, context.signal);
+  return validatedResult(route, { address: session.wallet }, profile);
 }

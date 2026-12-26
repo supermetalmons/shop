@@ -71,6 +71,7 @@ test('production storefront builds', async t => {
     assert.ok(!shop.modules.some(id => id.endsWith('/components/DeliveryForm.tsx')));
     assert.ok(shop.modules.some(id => id.endsWith('/shared/api/preorderRecovery.ts')));
     assert.ok(!shop.modules.some(id => id.endsWith('/shared/api/preorders.ts')));
+    assert.ok(!shop.modules.some(id => id.endsWith('/shared/ethereum/checkout.ts')));
     const dmx = graph('/ethereum/DmxSaleRuntime.tsx');
     assert.ok(dmx.modules.some(id => id.endsWith('/ethereum/dmxPurchaseJournal.ts')));
     assert.ok(dmx.modules.some(id => id.endsWith('/shared/ethereum/dmxStripeOrders.ts')));

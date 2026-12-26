@@ -1,9 +1,13 @@
 import { ETHEREUM_SESSION_HEADER, type EthereumSession } from '../../shared/ethereum/api';
+import type { EthereumRoute } from '../../shared/api/ethereumRoute';
+import { isRecord as record } from '../../shared/api/validation';
 import { abortScope } from '../lib/abortScope';
 import { monsApiOrigin } from '../lib/monsApiOrigin';
 import { ethereumRetryAfterMs } from './retryAfter';
 
-export type EthereumRequestOptions = { body?: unknown; session?: EthereumSession | null; signal?: AbortSignal; preserveTraitNumbers?: boolean };
+export type EthereumRequestOptions = {
+  body?: unknown; session?: EthereumSession | null; signal?: AbortSignal; preserveTraitNumbers?: boolean; timeoutMs?: number;
+};
 
 export class EthereumNetworkError extends Error {
   constructor(cause: TypeError) { super(cause.message, { cause }); this.name = 'EthereumNetworkError'; }
@@ -54,7 +58,7 @@ function parseItemJson(text: string): unknown {
 }
 
 export async function requestEthereumJson(path: string, options: EthereumRequestOptions): Promise<{ response: Response; value: unknown }> {
-  const { signal, dispose } = abortScope(options.signal ? [options.signal] : [], 30_000);
+  const { signal, dispose } = abortScope(options.signal ? [options.signal] : [], options.timeoutMs ?? 30_000);
   let response: Response | undefined;
   try {
     signal.throwIfAborted();
@@ -77,20 +81,46 @@ export async function requestEthereumJson(path: string, options: EthereumRequest
   } finally { dispose(); }
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+export function decodeEthereumResponse<Request, Result extends object>(
+  route: EthereumRoute<Request, Result>,
+  value: unknown,
+  request: NoInfer<Request>,
+  message = 'The Ethereum service returned an invalid response.',
+): Result {
+  const result = route.decode(value, request);
+  if (result === null) throw new Error(message);
+  return result;
 }
 
-export async function requestEthereumApi(path: string, options: EthereumRequestOptions = {}, fallbackMessage?: string): Promise<unknown> {
+type RequestFailure = (response: Response, detail: Record<string, unknown>, session?: EthereumSession | null) => Error;
+
+export async function requestEthereumRoute<Request, Result extends object>(
+  route: EthereumRoute<Request, Result>,
+  request: NoInfer<Request>,
+  { query, invalidResponse, failure, ...options }: Omit<EthereumRequestOptions, 'timeoutMs'> & {
+    query?: URLSearchParams; invalidResponse?: string; failure?: RequestFailure;
+  } = {},
+): Promise<Result> {
+  if ((route.method === 'POST') !== (options.body !== undefined)) throw new Error(`Invalid request method for ${route.path}`);
+  const search = query?.toString();
+  const path = search ? `${route.path}?${search}` : route.path;
+  const value = await requestEthereumApi(path, { ...options, timeoutMs: route.timeoutMs }, undefined, failure);
+  return decodeEthereumResponse(route, value, request, invalidResponse);
+}
+
+export async function requestEthereumApi(
+  path: string, options: EthereumRequestOptions = {}, fallbackMessage?: string, failure?: RequestFailure,
+): Promise<unknown> {
   const { response, value } = await requestEthereumJson(path, options);
   if (response.ok) return value;
-  const detail = record(value) && record(value.error) ? value.error : value;
-  const details = record(detail) && record(detail.details) ? detail.details : null;
-  const message = record(detail) && typeof detail.message === 'string' ? detail.message : fallbackMessage ?? (
+  const detail = record(value) ? record(value.error) ? value.error : value : {};
+  if (failure) throw failure(response, detail, options.session);
+  const details = record(detail.details) ? detail.details : null;
+  const message = typeof detail.message === 'string' ? detail.message : fallbackMessage ?? (
     response.status === 401 ? 'Your Ethereum session expired. Sign in again.' :
     response.status === 503 ? 'This Ethereum drop is not available yet.' : 'The Ethereum request failed. Please try again.');
   const code = details?.kind === 'transaction-reverted' ? 'transaction-reverted' :
-    record(detail) && typeof detail.code === 'string' ? detail.code : null;
+    typeof detail.code === 'string' ? detail.code : null;
   throw new EthereumApiError(response.status, message, code, response.status === 401 ? options.session?.token ?? null : null,
     ethereumRetryAfterMs(response.headers.get('Retry-After'), details?.retryAfterMs));
 }

@@ -1,3 +1,5 @@
+import { ethereumPublicRoutes as routes } from '../../../../shared/api/ethereumPublic.js';
+import { validatedResult } from './httpResponse.js';
 import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
 import type { EthereumPublicRelicSale, EthereumRelicStatus } from '../../../../shared/ethereum/api.js';
 import { ETHEREUM_CRATES_PER_RELIC, ETHEREUM_FUNCTIONS, ETHEREUM_MAX_RELICS,
@@ -33,7 +35,8 @@ export async function ethereumRelics(request: Request, context: Pick<EthereumCon
     env: context.env, signal: context.signal, fetch: context.fetch,
     config: { chainId: deployment.chainId, contractAddress: deployment.contractAddress, enabled: true },
   };
-  return withEthereumReadProvider(readContext, selected => readRelics(selected, owner));
+  const result = await withEthereumReadProvider(readContext, selected => readRelics(selected, owner));
+  return validatedResult(routes.relics, { chainId, contractAddress, owner }, result);
 }
 
 async function readRelics(readContext: EthereumReadContext, owner: string | null): Promise<EthereumRelicStatus> {

@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { ethereumCommerceRoutes as routes } from '../../../../shared/api/ethereumCommerce.js';
+import { validatedResult } from './httpResponse.js';
 import { decodeEventLogs, decodeReturn, encodeCall, type EthereumDecodedEvent } from '../../../../shared/ethereum/abi.js';
 import { crateClaimDigest, deliveryDigest, ethereumReceiptIdsHash, ethereumSignerAddress, signDigest } from '../../../../shared/ethereum/crypto.js';
 import {
@@ -116,7 +118,9 @@ async function prepareEthereumDelivery(request: Request, context: EthereumContex
   const body = await readEthereumBody(request, context.signal, z.object({
     tokenIds: z.array(decimalId).min(1).max(50), addressId: z.string().regex(/^[A-Za-z0-9]{20}$/), requestId: z.string().regex(UUID),
   }).strict());
-  return prepareEthereumDeliveryQuote(context, session.wallet, body);
+  return validatedResult(routes.deliveryPrepare, {
+    ...body, wallet: session.wallet, chainId: context.config.chainId, contractAddress: requireEthereumContract(context),
+  }, await prepareEthereumDeliveryQuote(context, session.wallet, body));
 }
 
 export async function prepareEthereumDeliveryQuote(context: EthereumContext, wallet: string,
@@ -365,10 +369,12 @@ async function prepareEthereumClaim(request: Request, context: EthereumContext):
   await requireEthereum111kWrites(context.env.COMMERCE_DB, context.config, context.signal);
   const signature = signDigest(secret, crateClaimDigest({ chainId: context.config.chainId,
     contractAddress, wallet: session.wallet, receiptId: body.receiptId, claimId: claim.claim_id, deadline }));
-  return { claimId: claim.claim_id, receiptId: body.receiptId, deadline, expiresAtMs: deadline * 1000, signature,
+  return validatedResult(routes.claimPrepare, { ...body, wallet: session.wallet, chainId: context.config.chainId, contractAddress }, {
+    claimId: claim.claim_id, receiptId: body.receiptId, deadline, expiresAtMs: deadline * 1000, signature,
     transaction: { to: contractAddress, chainId: context.config.chainId, value: '0x0',
       data: encodeCall('claimCrateReceipt(uint256,bytes32,uint256,bytes)', ['uint256', 'bytes32', 'uint256', 'bytes'],
-        [body.receiptId, claim.claim_id, deadline, signature]) } };
+        [body.receiptId, claim.claim_id, deadline, signature]) },
+  });
 }
 
 export async function confirmEthereumClaim(context: EthereumContext, claimId: string, transactionHash: string,
@@ -423,20 +429,22 @@ export async function confirmEthereumClaim(context: EthereumContext, claimId: st
   return { status: ready ? 'confirmed' : 'pending', confirmations };
 }
 
-export async function ethereumCommerce(request: Request, context: EthereumContext, path: string): Promise<unknown> {
-  if (path.endsWith('/delivery/prepare') || path.endsWith('/delivery/confirm') ||
-    path.endsWith('/claims/prepare') || path.endsWith('/claims/confirm')) {
+export async function ethereumCommerce(request: Request, context: EthereumContext, path: string) {
+  if (path === routes.deliveryPrepare.path || path === routes.deliveryConfirm.path ||
+    path === routes.claimPrepare.path || path === routes.claimConfirm.path) {
     await requireEthereum111kWrites(context.env.COMMERCE_DB, context.config, context.signal);
   }
-  if (path.endsWith('/delivery/prepare')) return prepareEthereumDelivery(request, context);
-  if (path.endsWith('/claims/prepare')) return prepareEthereumClaim(request, context);
+  if (path === routes.deliveryPrepare.path) return prepareEthereumDelivery(request, context);
+  if (path === routes.claimPrepare.path) return prepareEthereumClaim(request, context);
   const session = await verifyEthereumSession(request, context);
-  if (path.endsWith('/delivery/confirm')) {
+  if (path === routes.deliveryConfirm.path) {
     const body = await readEthereumBody(request, context.signal, z.object({ orderId: z.number().int().positive().max(2147483647), transactionHash: hash }).strict());
     const row = await loadEthereumDelivery(context, body.orderId);
     if (row.wallet !== session.wallet) throw new EthereumApiError('permission-denied', 'This delivery belongs to a different wallet.');
-    return confirmEthereumDelivery(context, body.orderId, ethereumTransactionHash(body.transactionHash));
+    return validatedResult(routes.deliveryConfirm, body,
+      await confirmEthereumDelivery(context, body.orderId, ethereumTransactionHash(body.transactionHash)));
   }
   const body = await readEthereumBody(request, context.signal, z.object({ claimId: hash, transactionHash: hash }).strict());
-  return confirmEthereumClaim(context, body.claimId.toLowerCase(), ethereumTransactionHash(body.transactionHash));
+  return validatedResult(routes.claimConfirm, body,
+    await confirmEthereumClaim(context, body.claimId.toLowerCase(), ethereumTransactionHash(body.transactionHash)));
 }

@@ -131,11 +131,10 @@ for (const chainId of [1, 11155111] as const) {
 }
 
 test('Ethereum relic fulfillment shows the matching relic without contents or code actions', async (t) => {
-  const urls: string[] = [];
+  const urls: URL[] = [];
   mockMethod(t, globalThis, 'fetch', async input => {
-    const url = String(input);
-    urls.push(url);
-    return Response.json({ image: 'https://cdn.lil.org/nft/111k/placeholder.png' });
+    urls.push(new URL(String(input)));
+    return Response.json({ name: 'Relic Receipt #18', image: 'https://cdn.lil.org/nft/111k/placeholder.png' });
   });
   const view = render(createElement(FulfillmentOrderCard, props({
     order: order({ dropId: '111k_devnet', source: 'ethereum', relics: [18] }), drop: undefined,
@@ -143,7 +142,7 @@ test('Ethereum relic fulfillment shows the matching relic without contents or co
   assert.ok(view.getByText('Relic #18'));
   const image = await view.findByRole('img', { name: 'relic receipt #18' });
   assert.equal(image.getAttribute('src'), 'https://cdn.lil.org/nft/111k/placeholder.png');
-  assert.ok(urls.some(url => new URL(url).searchParams.get('kind') === 'relic_receipt'));
+  assert.ok(urls.some(url => url.searchParams.get('kind') === 'relic_receipt' && url.searchParams.get('displayId') === '18'));
   assert.equal(view.queryByRole('button', { name: 'Show contents' }), null);
   assert.equal(view.queryByRole('button', { name: 'Download code PNG' }), null);
   assert.equal(view.queryByRole('button', { name: 'Print Label' }), null);
@@ -164,9 +163,7 @@ for (const dropId of [cardDrop.dropId, '111k_devnet']) {
 }
 
 test('Ethereum test orders display their 31 artwork contents and keep external shipping actions unavailable', async (t) => {
-  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({
-    image: 'data:image/svg+xml;base64,PHN2Zy8+',
-  }), { headers: { 'Content-Type': 'application/json' } }));
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ name: 'Receipt', image: 'data:image/svg+xml;base64,PHN2Zy8+' }));
   const onEditStatus = t.mock.fn<Props['onEditStatus']>();
   const onDownloadSecretCode = t.mock.fn<Props['onDownloadSecretCode']>();
   const ethereumOrder = order({ dropId: '111k_devnet', source: 'ethereum', owner: '0x1111111111111111111111111111111111111111',
@@ -176,6 +173,7 @@ test('Ethereum test orders display their 31 artwork contents and keep external s
   assert.equal(view.queryByRole('button', { name: 'Print Label' }), null);
   fireEvent.click(view.getByRole('button', { name: 'Show contents' }));
   assert.ok(view.getByText('Artwork #111111'));
+  assert.ok(await view.findByRole('img', { name: 'artwork receipt #111111' }));
   fireEvent.click(view.getByRole('button', { name: 'Edit status' }));
   const png = view.getByRole('button', { name: 'Download code PNG' });
   assertPngButtonIgnoresKeyRepeats(png);
@@ -192,9 +190,7 @@ test('Ethereum test orders display their 31 artwork contents and keep external s
 });
 
 test('Ethereum re-mined claims show confirming and keep codes unavailable until released', (t) => {
-  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({
-    image: 'data:image/svg+xml;base64,PHN2Zy8+',
-  }), { headers: { 'Content-Type': 'application/json' } }));
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ name: 'Receipt', image: 'data:image/svg+xml;base64,PHN2Zy8+' }));
   const claimProps = (receiptClaimStatus: string) => props({ drop: undefined, order: order({
     dropId: '111k_devnet', source: 'ethereum',
     boxes: [{ boxId: 5554, claimCode: 'ABCDEF123456', dudeIds: [111081], receiptClaimStatus }],

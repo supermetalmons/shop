@@ -178,7 +178,7 @@ function interceptRequests(options: {
       return Response.json({ checkouts: [], nextCursor: null });
     }
     if (path === '/ethereum/111k/metadata') {
-      return options.ethereumPreview?.() ?? Response.json({ image: 'data:image/svg+xml;base64,PHN2Zy8+' });
+      return options.ethereumPreview?.() ?? Response.json({ name: 'Receipt', image: 'data:image/svg+xml;base64,PHN2Zy8+' });
     }
     assert.fail(`Unexpected request: ${path}`);
   });

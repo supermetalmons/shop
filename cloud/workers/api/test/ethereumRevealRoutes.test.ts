@@ -123,9 +123,26 @@ test('unresolved and unminted results and errors never populate the reveal cache
   await f.flush();
   assert.equal(f.entries.size, 0);
   f.respond(() => ({ kind: 'ready', value: { ...f.complete, artworks: [f.complete.artworks[0]] } }));
-  await f.tokens();
+  assert.equal((await f.tokens()).status, 503);
   await f.flush();
   assert.equal(f.entries.size, 0);
+});
+
+test('invalid cached media falls back to the coordinator and invalid live media never enters the cache', async t => {
+  const f = cachedFixture();
+  t.after(() => f.database.close());
+  const malformed = { ...f.complete, artworks: f.complete.artworks.map(item => ({ ...item, aspectRatio: { width: 0, height: 1 } })) };
+  f.respond(() => ({ kind: 'ready', value: malformed }));
+  assert.equal((await f.tokens()).status, 503);
+  await f.flush();
+  assert.equal(f.entries.size, 0);
+  f.respond(() => ({ kind: 'ready', value: f.complete }));
+  await f.tokens();
+  await f.flush();
+  const [key, stored] = [...f.entries][0];
+  f.entries.set(key, Response.json(malformed, { headers: stored.headers }));
+  assert.deepEqual(await (await f.tokens()).json(), f.complete);
+  assert.equal(f.calls.length, 3);
 });
 
 test('egg responses are never cached and previously cached eggs cannot hide a hatch', async t => {
@@ -363,10 +380,23 @@ for (const method of ['transaction', 'tokens'] as const) {
     observation: { transactionHash: HASH, blockNumber: 101, blockHash: `0x${'bb'.repeat(32)}` } };
   const complete = method === 'transaction'
     ? { ...responseScope, status: 'revealed', artworks: [artwork], retryAfterMs: 0 }
-    : { ...responseScope, artworks: [artwork], unresolved: [], retryAfterMs: 0 };
+    : { ...responseScope, artworks: [artwork, { ...artwork, tokenId: '2' }], unresolved: [], retryAfterMs: 0 };
   const pending = method === 'transaction'
     ? { ...responseScope, status: 'pending', artworks: [], retryAfterMs: 2000 }
-    : { ...responseScope, artworks: [], unresolved: [{ tokenId: '1', status: 'recovering' }], retryAfterMs: 2000 };
+    : { ...responseScope, artworks: [], unresolved: ['1', '2'].map(tokenId => ({ tokenId, status: 'recovering' })), retryAfterMs: 2000 };
+
+  test(`${method} rejects private fields and responses for another deployment`, async t => {
+    const f = fixture();
+    t.after(() => f.database.close());
+    f.register();
+    for (const value of [{ ...complete, dropId: 'other' }, { ...complete, deploymentId: 'wrong-deployment' },
+      { ...complete, artworks: complete.artworks.map(item => ({ ...item, privateAssignment: 'internal details' })) }]) {
+      f.respond(() => ({ kind: 'ready', value }));
+      const response = await f.request(body, { path });
+      assert.equal(response.status, 503);
+      assert.doesNotMatch(await response.text(), /wrong-deployment|internal details/);
+    }
+  });
 
   for (const catalogVersion of ['111k-v1', '111k-v2', '111k-v3', '111k-v4']) test(`${method} retired catalog ${catalogVersion} returns 409 without touching the reveal object or admitting work`, async t => {
     const f = fixture();

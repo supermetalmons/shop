@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import { ETHEREUM_API_PATHS, type EthereumPublicCollectionConfig, type EthereumPublicCollectionScope } from '../../../../shared/ethereum/api.js';
+import { ethereumPublicRoutes as routes, parseEthereumPublicScope } from '../../../../shared/api/ethereumPublic.js';
+import { validatedResult } from './httpResponse.js';
+import type { EthereumPublicCollectionConfig, EthereumPublicCollectionScope } from '../../../../shared/ethereum/api.js';
 import { isEthereumCheckoutPartnerOrigin } from '../../../../shared/ethereum/checkout.js';
 import { ethereumNetwork } from '../../../../shared/ethereum/network.js';
 import { ETHEREUM_MAX_MINT_QUANTITY, ETHEREUM_MAX_UNBOX_QUANTITY, normalizeEthereumAddress } from '../../../../shared/ethereum/protocol.js';
@@ -22,10 +24,10 @@ const confirmationSchema = z.object({
   transactionHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/),
 }).strict();
 const readParameters: Readonly<Record<string, readonly string[]>> = {
-  [ETHEREUM_API_PATHS.config]: [],
-  [ETHEREUM_API_PATHS.stats]: ['owner'],
-  [ETHEREUM_API_PATHS.inventory]: ['owner', 'cursor', 'expectedTokenIds'],
-  [ETHEREUM_API_PATHS.metadata]: ['kind', 'displayId'],
+  [routes.config.path]: [],
+  [routes.stats.path]: ['owner'],
+  [routes.inventory.path]: ['owner', 'cursor', 'expectedTokenIds'],
+  [routes.metadata.path]: ['kind', 'displayId'],
 };
 
 function requestScope(input: { chainId?: unknown; contractAddress?: unknown }, required: boolean): CollectionScope | null {
@@ -63,6 +65,11 @@ function collectionScope(deployment: EthereumRevealDeployment, catalogRevision: 
     contractAddress: deployment.contractAddress, catalogRevision };
 }
 
+async function transactionResult(context: EthereumCollectionReadContext, transactionHash: string) {
+  return validatedResult(routes.transactionsConfirm, { ...context.config, transactionHash },
+    await confirmEthereumTransaction(context, transactionHash));
+}
+
 async function publicConfig(context: EthereumCollectionReadContext, deployment: EthereumRevealDeployment,
   scope: EthereumPublicCollectionScope): Promise<EthereumPublicCollectionConfig> {
   const stats = await ethereumCollectionStats(context, null);
@@ -76,12 +83,12 @@ async function publicConfig(context: EthereumCollectionReadContext, deployment: 
     confirmationBlocks: 3, maxMintQuantity: ETHEREUM_MAX_MINT_QUANTITY, maxUnboxQuantity: ETHEREUM_MAX_UNBOX_QUANTITY };
 }
 
-export async function ethereumPublicRequest(request: Request, context: EthereumRequestContext, path: string): Promise<unknown> {
+export async function ethereumPublicRequest(request: Request, context: EthereumRequestContext, path: string) {
   const url = new URL(request.url);
   const required = isEthereumCheckoutPartnerOrigin(ethereumRequestOrigin(request, isAllowedEthereumCheckoutStatusOrigin));
   let scope: CollectionScope | null;
   let transactionHash: string | undefined;
-  if (path === ETHEREUM_API_PATHS.transactionsConfirm) {
+  if (path === routes.transactionsConfirm.path) {
     if (url.search) throw new EthereumApiError('invalid-argument', 'Provide transaction confirmation fields in the JSON body.');
     const body = await readEthereumBody(request, context.signal, confirmationSchema);
     scope = requestScope(body, required);
@@ -104,25 +111,26 @@ export async function ethereumPublicRequest(request: Request, context: EthereumR
   }
   if (!scope) {
     const legacy = { ...context, config: ethereumConfig(context.env) };
-    if (path === ETHEREUM_API_PATHS.stats && !url.searchParams.has('owner')) {
+    if (path === routes.stats.path && !url.searchParams.has('owner')) {
       const cached = await cachedEthereumStorefrontStats(legacy);
-      if (cached) return cached;
+      if (cached) return validatedResult(routes.stats, { ...legacy.config, owner: null }, cached);
     }
-    return transactionHash ? confirmEthereumTransaction(legacy, transactionHash) : ethereumPublicRead(request, legacy, path);
+    return transactionHash ? transactionResult(legacy, transactionHash) : ethereumPublicRead(request, legacy, path);
   }
-  const readsArtworkMetadata = path !== ETHEREUM_API_PATHS.config && path !== ETHEREUM_API_PATHS.stats;
+  const readsArtworkMetadata = path !== routes.config.path && path !== routes.stats.path;
   for (;;) {
     context.signal.throwIfAborted();
     const deployment = await publicDeployment(context, scope);
     const ready = deployment.provisionedAtMs !== null && deployment.state !== 'provisioning';
-    if (!ready && path !== ETHEREUM_API_PATHS.config) throw new EthereumApiError('unavailable', 'The Ethereum collection is still provisioning.');
+    if (!ready && path !== routes.config.path) throw new EthereumApiError('unavailable', 'The Ethereum collection is still provisioning.');
     const selected = collectionContext(context, deployment);
     const checkCatalog = readsArtworkMetadata && !hasStablePublicCatalog(deployment);
     const before = checkCatalog
       ? await ethereumCatalogSnapshot(selected) : { catalogRevision: deployment.catalogRevision ?? 0 };
     const identity = collectionScope(deployment, before.catalogRevision);
-    const value = path === ETHEREUM_API_PATHS.config ? await publicConfig(selected, deployment, identity)
-      : transactionHash ? await confirmEthereumTransaction(selected, transactionHash)
+    const value = path === routes.config.path
+      ? validatedResult(routes.collectionConfig, scope, await publicConfig(selected, deployment, identity))
+      : transactionHash ? await transactionResult(selected, transactionHash)
       : await ethereumCollectionRead(request, selected, path).catch(error => {
         if (error instanceof InventoryCatalogChangedError) return error;
         throw error;
@@ -141,6 +149,10 @@ export async function ethereumPublicRequest(request: Request, context: EthereumR
       await sleepWithSignal(1, context.signal);
       continue;
     }
-    return { ...value, ...collectionScope(deployment, after.catalogRevision) };
+    const verified = parseEthereumPublicScope(collectionScope(deployment, after.catalogRevision), {
+      ...scope, deploymentId: current.deploymentId, dropId: current.dropId,
+    });
+    if (!verified) throw new EthereumApiError('unavailable', 'Invalid Ethereum collection identity.');
+    return { ...value, ...verified };
   }
 }

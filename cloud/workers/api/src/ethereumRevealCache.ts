@@ -1,3 +1,4 @@
+import { ethereumRevealRoutes } from '../../../../shared/api/ethereumReveal.js';
 import type { EthereumRevealTokensResponse } from '../../../../shared/ethereum/reveal.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { createTimedAbortScope, raceWithSignal } from './boundedRequest.js';
@@ -30,22 +31,9 @@ export async function createEthereumRevealCacheRequest(request: Request, deploym
   return new Request(new URL(`/_internal/ethereum-reveal-cache/v1/${key}`, request.url));
 }
 
-function complete(value: unknown, deployment: EthereumRevealDeployment, ids: string[]): value is EthereumRevealTokensResponse {
-  if (!value || typeof value !== 'object') return false;
-  const body = value as Partial<EthereumRevealTokensResponse>;
-  if (body.deploymentId !== deployment.deploymentId || body.dropId !== deployment.dropId ||
-    body.chainId !== deployment.chainId || body.contractAddress !== deployment.contractAddress ||
-    body.catalogRevision !== (deployment.catalogRevision ?? 0) || body.retryAfterMs !== 0 ||
-    !Array.isArray(body.unresolved) || body.unresolved.length || !Array.isArray(body.artworks) ||
-    body.artworks.length !== ids.length) return false;
-  const remaining = new Set(ids);
-  for (const artwork of body.artworks) {
-    if (!artwork || typeof artwork !== 'object' || artwork.category === 'egg' || !remaining.delete(artwork.tokenId) ||
-      typeof artwork.name !== 'string' || typeof artwork.image !== 'string' || !artwork.observation ||
-      typeof artwork.observation.transactionHash !== 'string' || typeof artwork.observation.blockHash !== 'string' ||
-      !Number.isSafeInteger(artwork.observation.blockNumber)) return false;
-  }
-  return remaining.size === 0;
+function complete(value: EthereumRevealTokensResponse, deployment: EthereumRevealDeployment, ids: string[]): boolean {
+  return value.catalogRevision === (deployment.catalogRevision ?? 0) && value.retryAfterMs === 0 &&
+    !value.unresolved.length && value.artworks.length === ids.length && value.artworks.every(artwork => artwork.category !== 'egg');
 }
 
 function ttl(value: EthereumRevealTokensResponse): number {
@@ -65,9 +53,10 @@ export async function readCachedEthereumReveal(cache: RevealCache, key: Request,
     if (!response) return null;
     const expiresAt = Number(response.headers.get(EXPIRY_HEADER));
     if (response.status !== 200 || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() || expiresAt > Date.now() + 5_000) return null;
-    const value = await readBoundedResponseJson(response, { maxBytes: MAX_BYTES, contentType: 'require-json',
+    const payload = await readBoundedResponseJson(response, { maxBytes: MAX_BYTES, contentType: 'require-json',
       parseJson: parseMetadataJson, signal: timeout.signal, createError: () => new Error('Invalid reveal cache response.') });
-    if (!complete(value, deployment, tokenIds) || expiresAt <= Date.now() || expiresAt > Date.now() + ttl(value)) return null;
+    const value = ethereumRevealRoutes.tokens.decode(payload, { ...deployment, tokenIds });
+    if (!value || !complete(value, deployment, tokenIds) || expiresAt <= Date.now() || expiresAt > Date.now() + ttl(value)) return null;
     const artworks = new Map(value.artworks.map(artwork => [artwork.tokenId, artwork]));
     return { value: { ...value, artworks: tokenIds.map(id => artworks.get(id)!) }, expiresAtMs: expiresAt };
   } catch {

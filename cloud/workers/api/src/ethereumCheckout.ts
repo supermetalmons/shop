@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import { ethereumCommerceRoutes as routes } from '../../../../shared/api/ethereumCommerce.js';
+import { validatedResult } from './httpResponse.js';
 import {
-  ETHEREUM_CHECKOUT_ID, ETHEREUM_CHECKOUT_PATHS, checkoutReturnUrl, normalizeCheckoutCallback,
+  ETHEREUM_CHECKOUT_ID, ETHEREUM_MAX_CHECKOUT_CALLBACK_LENGTH, checkoutReturnUrl, normalizeCheckoutCallback,
   normalizeCheckoutState, normalizeCheckoutTokenIds, type EthereumCheckoutStatusResponse,
   type EthereumCheckoutSubmissionResponse,
 } from '../../../../shared/ethereum/checkout.js';
@@ -116,7 +118,7 @@ async function createCheckout(request: Request, context: EthereumContext): Promi
   await requireEthereum111kWrites(context.env.COMMERCE_DB, context.config, context.signal);
   const body = await readEthereumBody(request, context.signal, z.object({ requestId: idSchema,
     dropId: z.literal(ETHEREUM_111K_DROP_ID), tokenIds: z.array(z.string()).min(1).max(50),
-    callbackUrl: z.string().max(2048).optional(), state: z.string().max(512).optional() }).strict());
+    callbackUrl: z.string().max(ETHEREUM_MAX_CHECKOUT_CALLBACK_LENGTH).optional(), state: z.string().max(512).optional() }).strict());
   const origin = ethereumRequestOrigin(request);
   let tokenIds: string[], callbackUrl: string, state: string | undefined;
   try {
@@ -131,7 +133,10 @@ async function createCheckout(request: Request, context: EthereumContext): Promi
   let checkout = await load();
   if (checkout) {
     if (!matches(checkout)) throw new EthereumApiError('failed-precondition', 'This checkout request was already used for different details.');
-    return checkoutStatus(context, checkout, true);
+    return validatedResult(routes.create, { ...body, origin }, await checkoutStatus(context, checkout, true));
+  }
+  if (callbackUrl.length > ETHEREUM_MAX_CHECKOUT_CALLBACK_LENGTH) {
+    throw new EthereumApiError('invalid-argument', 'Invalid checkout return URL.');
   }
   const snapshot = await ethereumBlockSnapshot(context);
   const infos = (await ethereumTokenInfos(context, tokenIds, snapshot.blockHash)).filter(item => isEthereumDeliveryKind(item.kind));
@@ -147,7 +152,7 @@ async function createCheckout(request: Request, context: EthereumContext): Promi
   });
   checkout = await load();
   if (!checkout || !matches(checkout)) throw new EthereumApiError('failed-precondition', 'This checkout request was already used for different details.');
-  return checkoutStatus(context, checkout, true, false);
+  return validatedResult(routes.create, { ...body, origin }, await checkoutStatus(context, checkout, true, false));
 }
 
 async function prepareCheckout(request: Request, context: EthereumContext) {
@@ -164,9 +169,12 @@ async function prepareCheckout(request: Request, context: EthereumContext) {
   if (attempt && ['started', 'submitted'].includes(attempt.status)) throw new EthereumApiError('failed-precondition', 'Your earlier transaction is still being checked.');
   const addressId = body.addressId ?? existing?.address_id;
   if (!addressId) throw new EthereumApiError('invalid-argument', 'Enter a shipping address first.');
-  return prepareEthereumDeliveryQuote(context, authentication.wallet,
+  const result = await prepareEthereumDeliveryQuote(context, authentication.wallet,
     { tokenIds: JSON.parse(checkout.token_ids_json), addressId, requestId: checkout.checkout_id },
     { checkoutId: checkout.checkout_id, items: checkoutItems(checkout) });
+  return validatedResult(routes.prepare, {
+    ...body, wallet: authentication.wallet, chainId: context.config.chainId, contractAddress: requireEthereumContract(context),
+  }, result);
 }
 
 async function assertCheckoutOwner(request: Request, context: EthereumContext, checkoutId: string) {
@@ -243,7 +251,10 @@ async function submissionCheckout(request: Request, context: EthereumContext): P
   } else {
     await recoverCheckoutAttempt(context, checkout, quote, body.attemptId, ethereumTransactionHash(body.transactionHash), existing);
   }
-  return { checkout: await checkoutStatus(context, checkout, true, false), canSend };
+  return validatedResult(routes.submission, {
+    ...body, origin: ethereumRequestOrigin(request), checkoutOrigin: checkout.origin,
+    wallet: quote.wallet, chainId: context.config.chainId, contractAddress: requireEthereumContract(context),
+  }, { checkout: await checkoutStatus(context, checkout, true, false), canSend });
 }
 
 async function recoverCheckoutAttempt(context: EthereumContext, checkout: EthereumCheckoutRow, quote: EthereumDeliveryRow,
@@ -391,21 +402,25 @@ async function refreshCheckout(request: Request, context: EthereumContext): Prom
       await discoverCheckoutDelivery(context, checkout, current, readReceipt);
     }
   }
-  return checkoutStatus(context, checkout, true, true, readReceipt);
+  return validatedResult(routes.refresh, { ...body, origin: ethereumRequestOrigin(request), checkoutOrigin: checkout.origin },
+    await checkoutStatus(context, checkout, true, true, readReceipt));
 }
 
-export async function ethereumCheckout(request: Request, context: EthereumContext, path: string): Promise<unknown> {
-  if (path === ETHEREUM_CHECKOUT_PATHS.status) {
+export async function ethereumCheckout(request: Request, context: EthereumContext, path: string) {
+  if (path === routes.status.path) {
     const params = new URL(request.url).searchParams;
     const checkoutId = params.get('checkoutId');
     if (!checkoutId || !ETHEREUM_CHECKOUT_ID.test(checkoutId) || params.size !== 1) throw new EthereumApiError('invalid-argument', 'Invalid checkout ID.');
     await limitEthereumRequest(request, context, 'checkout-status', context.env.PUBLIC_SHOP_RATE_LIMITER, isAllowedEthereumCheckoutStatusOrigin);
-    return checkoutStatus(context, await loadCheckout(context, checkoutId), isAllowedProfileOrigin(ethereumRequestOrigin(request, isAllowedEthereumCheckoutStatusOrigin)));
+    const origin = ethereumRequestOrigin(request, isAllowedEthereumCheckoutStatusOrigin);
+    const checkout = await loadCheckout(context, checkoutId);
+    return validatedResult(routes.status, { checkoutId, origin, checkoutOrigin: checkout.origin },
+      await checkoutStatus(context, checkout, isAllowedProfileOrigin(origin)));
   }
-  if (path === ETHEREUM_CHECKOUT_PATHS.prepare) return prepareCheckout(request, context);
-  if (path === ETHEREUM_CHECKOUT_PATHS.submission) return submissionCheckout(request, context);
-  await limitEthereumRequest(request, context, path, path === ETHEREUM_CHECKOUT_PATHS.create
+  if (path === routes.prepare.path) return prepareCheckout(request, context);
+  if (path === routes.submission.path) return submissionCheckout(request, context);
+  await limitEthereumRequest(request, context, path, path === routes.create.path
     ? context.env.STAFF_AUTH_CHALLENGE_RATE_LIMITER : context.env.PUBLIC_SHOP_RATE_LIMITER);
-  if (path === ETHEREUM_CHECKOUT_PATHS.create) return createCheckout(request, context);
+  if (path === routes.create.path) return createCheckout(request, context);
   return refreshCheckout(request, context);
 }

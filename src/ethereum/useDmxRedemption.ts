@@ -7,7 +7,6 @@ import { dmxStripeNetwork } from '../../shared/ethereum/dmxStripe';
 import { ethereumNetwork } from '../../shared/ethereum/network';
 import { ethereumAssetId } from '../../shared/ethereum/protocol';
 import type { ShipmentPageRequest } from '../../shared/shipmentHistory';
-import { parseDeliveryOrderSummary } from '../../shared/deliveryOrderSummary';
 import { ADDRESS_ENCRYPTION_PUBLIC_KEY } from '../config/addressEncryption';
 import { useShipmentHistory, type ShipmentHistoryIdentity } from '../hooks/useShipmentHistory';
 import { encryptAddressPayload } from '../lib/solana';
@@ -69,11 +68,8 @@ export function useDmxRedemption(config: DmxSaleConfig | undefined, wallet: Ethe
   const loadPage = useCallback(async (page: ShipmentPageRequest, signal: AbortSignal) => {
     if (!usableSession) throw new Error('Sign in to view your shipments.');
     try {
-      const result = await runEthereumRead({ client, queryKey: historyKey, signal },
+      return await runEthereumRead({ client, queryKey: historyKey, signal },
         readSignal => ethereumApi.shipments(usableSession, readSignal, page));
-      const orders = result.orders.map(order => parseDeliveryOrderSummary(order));
-      if (orders.some(order => !order || order.dropId !== usableSession.dropId)) throw new Error('The shipment service returned an invalid response.');
-      return { ...result, orders: orders.filter((order): order is NonNullable<typeof order> => order !== null) };
     } catch (error) { rejectSession(error, usableSession); throw error; }
   }, [client, historyKey, usableSession, rejectSession]);
   const historyPage = useQuery({

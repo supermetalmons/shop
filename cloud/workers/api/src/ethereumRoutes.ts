@@ -3,7 +3,7 @@ import { ethereumRouteDefinitions } from './ethereumRouteDefinitions.js';
 import { trackProviderFetch } from './providerMetrics.js';
 import { exactRoute, type ExactWorkerRoute } from './workerRoutes/support.js';
 
-export const ethereumRoutes: readonly ExactWorkerRoute[] = Object.entries(ethereumRouteDefinitions).map(([path, route]) => exactRoute(path, {
+export const ethereumRoutes: readonly ExactWorkerRoute[] = [...ethereumRouteDefinitions].map(([path, route]) => exactRoute(path, {
   commerceMutation: route.commerceMutation,
   cors: route.originPolicy === 'reveal' ? 'ethereum-reveal' : route.originPolicy === 'checkout-status' ? 'ethereum-checkout-status'
     : route.originPolicy === 'public-read' ? 'ethereum-public-read' : route.originPolicy === 'public-confirm' ? 'ethereum-public-confirm' : 'ethereum',

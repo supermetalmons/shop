@@ -10,7 +10,8 @@ export const ETHEREUM_CHECKOUT_PATHS = {
   refresh: '/ethereum/111k/checkout/refresh',
 } as const;
 
-export const ETHEREUM_CHECKOUT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export { ETHEREUM_CHECKOUT_ID } from './checkoutId.ts';
+export const ETHEREUM_MAX_CHECKOUT_CALLBACK_LENGTH = 2048;
 export type EthereumCheckoutState = 'ready' | 'prepared' | 'submitting' | 'pending' | 'success' | 'failed';
 export type EthereumCheckoutResult = 'canceled' | 'pending' | 'success' | 'failed';
 
@@ -76,15 +77,20 @@ export function isEthereumCheckoutPartnerOrigin(origin: string): boolean {
 }
 
 export function normalizeCheckoutCallback(value: unknown, origin: string): string {
-  if (!isStorefrontOrigin(origin)) throw new Error('Invalid checkout origin.');
   const raw = value === undefined || value === '' ? '/111k_devnet' : value;
-  if (typeof raw !== 'string' || raw.length > 2048 || raw !== raw.trim()) throw new Error('Invalid checkout return URL.');
+  if (typeof raw !== 'string' || raw.length > ETHEREUM_MAX_CHECKOUT_CALLBACK_LENGTH || raw !== raw.trim()) throw new Error('Invalid checkout return URL.');
   if (raw.startsWith('/') && raw !== '/111k_devnet') throw new Error('This checkout return URL is not allowed.');
   let url: URL;
   try { url = new URL(raw, origin); } catch { throw new Error('Invalid checkout return URL.'); }
+  return checkoutCallbackDestination(url, origin);
+}
+
+export function checkoutCallbackDestination(url: URL, origin: string, { allowProductionAlias = false } = {}): string {
+  if (!isStorefrontOrigin(origin)) throw new Error('Invalid checkout origin.');
   if (url.username || url.password || url.href.includes('?') || url.href.includes('#')) throw new Error('This checkout return URL is not allowed.');
   const internal = url.origin === origin && url.pathname === '/111k_devnet';
-  const production = url.href === 'https://mons.shop/111k_devnet';
+  const production = url.href === 'https://mons.shop/111k_devnet' ||
+    (allowProductionAlias && origin === 'https://mons.shop' && url.href === 'https://www.mons.shop/111k_devnet');
   const partner = isEthereumCheckoutPartnerOrigin(url.origin);
   if (!internal && !production && !partner) throw new Error('This checkout return URL is not allowed.');
   return url.href;
@@ -107,6 +113,7 @@ export function parseCheckoutEntry(search: string, origin: string): Omit<Ethereu
   if (params.get('drop') !== ETHEREUM_111K_DROP_ID) throw new Error('Checkout is only available for the 111K test drop.');
   const tokenIds = normalizeCheckoutTokenIds((params.get('ids') || '').split(','));
   const callbackUrl = normalizeCheckoutCallback(params.get('callback_url') ?? undefined, origin);
+  if (callbackUrl.length > ETHEREUM_MAX_CHECKOUT_CALLBACK_LENGTH) throw new Error('Invalid checkout return URL.');
   const state = normalizeCheckoutState(params.get('state') ?? undefined);
   return { dropId: ETHEREUM_111K_DROP_ID, tokenIds, callbackUrl, ...(state === undefined ? {} : { state }) };
 }

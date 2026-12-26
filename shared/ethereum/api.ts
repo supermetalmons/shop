@@ -52,8 +52,9 @@ export type EthereumPublicRelicSale = {
   limit: number; minted: number; priceWei: string; active: boolean; mintable: number;
   freeLimit: number; freeUsed: number; remainingFreeAllowance: number;
 };
-export type EthereumInventoryResponse = { items: EthereumInventoryItem[]; nextCursor: string | null; observedBlock: number;
-  deploymentId?: string | null; catalogRevision?: number };
+export type EthereumInventoryResponse = Partial<Omit<EthereumPublicCollectionScope, 'deploymentId'>> & {
+  items: EthereumInventoryItem[]; nextCursor: string | null; observedBlock: number; deploymentId?: string | null;
+};
 export type EthereumPreparedTransaction = { to: string; data: string; value: string; chainId: number };
 export type EthereumProfileResponse = { wallet: string; email?: string; addresses: ProfileAddress[] };
 export type EthereumSaveAddressRequest = SaveProfileAddressRequest;
@@ -72,7 +73,7 @@ export type EthereumClaimPrepareResponse = {
   signature: string; transaction: EthereumPreparedTransaction;
 };
 export type EthereumClaimConfirmRequest = { claimId: string; transactionHash: string };
-export type EthereumTransactionConfirmResponse = EthereumConfirmationResponse & {
+export type EthereumTransactionConfirmResponse = EthereumConfirmationResponse & Partial<EthereumPublicCollectionScope> & {
   items: EthereumInventoryItem[]; burnedTokenIds: string[];
 };
 export type { Ethereum111kConfig, EthereumDeliveryQuote, EthereumInventoryItem };

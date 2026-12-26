@@ -1,13 +1,15 @@
 import { z } from 'zod';
-import { ETHEREUM_REVEAL_MAX_TOKEN_IDS, ETHEREUM_REVEAL_PATHS, type EthereumRevealResult } from '../../../../shared/ethereum/reveal.js';
+import { ethereumRevealRoutes, requestedArtworkIds } from '../../../../shared/api/ethereumReveal.js';
+import { ETHEREUM_REVEAL_MAX_TOKEN_IDS, type EthereumRevealResult } from '../../../../shared/ethereum/reveal.js';
 import { readEthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { isSupportedRevealDeployment } from './ethereumRevealCatalog.js';
-import { normalizeEthereumAddress, normalizeEthereumTokenId } from '../../../../shared/ethereum/protocol.js';
+import { normalizeEthereumAddress } from '../../../../shared/ethereum/protocol.js';
 import { limitEthereumRequest } from './ethereumAuth.js';
 import { isAllowedEthereumCheckoutStatusOrigin } from './ethereumCheckoutOrigin.js';
 import { EthereumApiError, ethereumErrorResponse, readEthereumBody } from './ethereumError.js';
 import type { EthereumRequestContext } from './ethereumRuntime.js';
 import type { DeferredWork } from './deferredWork.js';
+import { validatedResult } from './httpResponse.js';
 import { cacheEthereumReveal, createEthereumRevealCacheRequest, readCachedEthereumReveal,
   sameEthereumRevealCacheScope } from './ethereumRevealCache.js';
 
@@ -20,18 +22,18 @@ const tokensSchema = z.object({ ...scope, tokenIds: z.array(z.string().max(78)).
 
 export async function ethereumReveal(request: Request, context: EthereumRequestContext, path: string, dependencies: {
   cache?: Pick<Cache, 'match' | 'put'> | null; defer?: DeferredWork;
-} = {}): Promise<unknown> {
+} = {}) {
   const deadlineMs = Date.now() + 2_000;
-  const transaction = path === ETHEREUM_REVEAL_PATHS.transaction;
-  if (!transaction && path !== ETHEREUM_REVEAL_PATHS.tokens) throw new EthereumApiError('not-found', 'Reveal method not found.');
+  const transaction = path === ethereumRevealRoutes.transaction.path;
+  if (!transaction && path !== ethereumRevealRoutes.tokens.path) throw new EthereumApiError('not-found', 'Reveal method not found.');
   await limitEthereumRequest(request, context, 'reveal-read',
     context.env.ETHEREUM_REVEAL_READ_RATE_LIMITER || context.env.PUBLIC_SHOP_RATE_LIMITER, isAllowedEthereumCheckoutStatusOrigin);
   const body = transaction
     ? await readEthereumBody(request, context.signal, transactionSchema)
     : await readEthereumBody(request, context.signal, tokensSchema);
-  const normalized = 'tokenIds' in body ? body.tokenIds.map(normalizeEthereumTokenId) : [];
-  if (normalized.some(id => !id || BigInt(id) > 111_111n)) throw new EthereumApiError('invalid-argument', 'Only artwork token IDs can be revealed.');
-  const ids = [...new Set(normalized as string[])];
+  const normalized = 'tokenIds' in body ? requestedArtworkIds(body.tokenIds) : [];
+  if (!normalized) throw new EthereumApiError('invalid-argument', 'Only artwork token IDs can be revealed.');
+  const ids = [...normalized];
   const contractAddress = normalizeEthereumAddress(body.contractAddress)!;
   const deployment = await readEthereumRevealDeployment(context.env.OPS_DB, { chainId: body.chainId, contractAddress });
   if (!deployment) throw new EthereumApiError('not-found', 'Reveal is not configured for this collection.');
@@ -40,6 +42,8 @@ export async function ethereumReveal(request: Request, context: EthereumRequestC
   }
   const namespace = context.env.ETHEREUM_REVEAL;
   if (!namespace) throw new EthereumApiError('unavailable', 'Reveal is temporarily unavailable.');
+  const collection = { chainId: body.chainId, contractAddress, deploymentId: deployment.deploymentId, dropId: deployment.dropId };
+  const tokenRequest = { ...collection, tokenIds: ids };
   const cache = dependencies.cache;
   const cacheKey = !transaction && cache && dependencies.defer
     ? await createEthereumRevealCacheRequest(request, deployment, ids) : null;
@@ -51,7 +55,9 @@ export async function ethereumReveal(request: Request, context: EthereumRequestC
         throw new EthereumApiError('unavailable', 'Reveal is temporarily unavailable.');
       }
       context.signal.throwIfAborted();
-      if (Date.now() < cached.expiresAtMs && sameEthereumRevealCacheScope(deployment, current)) return cached.value;
+      if (Date.now() < cached.expiresAtMs && sameEthereumRevealCacheScope(deployment, current)) {
+        return cached.value;
+      }
     }
   }
   const object = namespace.getByName(`${deployment.chainId}:${deployment.contractAddress}`);
@@ -79,13 +85,15 @@ export async function ethereumReveal(request: Request, context: EthereumRequestC
   };
   if ('transactionHash' in body) {
     const hash = body.transactionHash.toLowerCase();
-    return (await resolve(admit => object.revealTransaction(deployment, hash, admit, deadlineMs))).value;
+    const result = await resolve(admit => object.revealTransaction(deployment, hash, admit, deadlineMs));
+    return validatedResult(ethereumRevealRoutes.transaction, { ...collection, transactionHash: hash }, result.value);
   }
   const result = await resolve(admit => object.revealTokens(deployment, ids, admit, deadlineMs));
+  const value = validatedResult(ethereumRevealRoutes.tokens, tokenRequest, result.value);
   if (cache && cacheKey && dependencies.defer && sameEthereumRevealCacheScope(deployment, result.deployment)) {
-    cacheEthereumReveal(cache, cacheKey, deployment, ids, result.value, dependencies.defer);
+    cacheEthereumReveal(cache, cacheKey, deployment, ids, value, dependencies.defer);
   }
-  return result.value;
+  return value;
 }
 
 export function applyEthereumRevealCors(request: Request, response: Response): Response {

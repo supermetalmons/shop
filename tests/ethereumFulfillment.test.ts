@@ -83,7 +83,7 @@ test('fulfillment previews deduplicate only pending reads within the same scope 
   const fetch = mockMethod(t, globalThis, 'fetch', async (_input, init) => {
     requests.push(init ?? {});
     await held;
-    return Response.json({ image });
+    return Response.json({ name: 'Receipt', image });
   });
   const first = loadEthereumFulfillmentPreview('artwork_receipt', 222222, 'deployment-a');
   const duplicate = loadEthereumFulfillmentPreview('artwork_receipt', 222222, 'deployment-a');
@@ -110,7 +110,7 @@ test('cancelling an export keeps a shared on-screen Ethereum preview loading', a
   assert.equal(fetch.mock.callCount(), 1);
   assert.equal(fetch.mock.calls[0].arguments[1]?.signal?.aborted, false);
   const image = 'https://cdn.example/receipt.webp';
-  response.resolve(Response.json({ image }));
+  response.resolve(Response.json({ name: 'Receipt', image }));
   assert.equal(await display, image);
 });
 
@@ -138,14 +138,14 @@ test('the last cancelled preview reader stops the fetch and an immediate retry s
   await Promise.all([assert.rejects(one, { name: 'AbortError' }), assert.rejects(two, { name: 'AbortError' })]);
   assert.equal(preview(), retry);
   const image = 'https://cdn.example/retry.webp';
-  fresh.resolve(Response.json({ image }));
+  fresh.resolve(Response.json({ name: 'Receipt', image }));
   assert.equal(await retry, image);
 });
 
 test('a throttled preview shares the retry and uses a fresh timeout after Retry-After', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const image = 'https://cdn.example/receipt.webp';
-  const fetch = mockMethod(t, globalThis, 'fetch', async () => Response.json({ image }));
+  const fetch = mockMethod(t, globalThis, 'fetch', async () => Response.json({ name: 'Receipt', image }));
   fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 429, headers: { 'Retry-After': '60.5' } }));
   const exportJob = new AbortController();
   const pending = loadEthereumFulfillmentPreview('crate_receipt', 3, 'shared', exportJob.signal);
@@ -198,7 +198,7 @@ test('preview throttling falls back to 60 seconds and stops after two retries', 
 
 test('fulfillment previews reject unsafe image URLs', async t => {
   let image = '';
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ image }));
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ name: 'Receipt', image }));
   for (image of ['http://example.com/receipt.webp', 'https://user@example.com/receipt.webp', 'javascript:alert(1)']) {
     await assert.rejects(loadEthereumFulfillmentPreview('crate_receipt', 1), /Invalid Ethereum preview/);
   }

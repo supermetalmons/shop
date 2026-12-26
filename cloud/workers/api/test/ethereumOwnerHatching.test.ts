@@ -26,8 +26,11 @@ const WALLET = ethereumSignerAddress(KEY);
 const SIGNATURE = signDigest(KEY, personalMessageHash(ETHEREUM_OWNER_HATCHING_MESSAGE));
 const SCOPE = { chainId: 11155111, contractAddress: CONTRACT };
 const BODY = { ...SCOPE, tokenId: '1', signature: SIGNATURE };
+const artwork = { tokenId: '1', crateTokenId: '111112', category: 'painting', name: 'Artwork',
+  image: 'https://example.com/artwork.png', aspectRatio: { width: 466, height: 503 },
+  observation: { transactionHash: BLOCK_HASH, blockHash: BLOCK_HASH, blockNumber: 123 } };
 
-function fixture(chainId = 11155111) {
+function fixture(chainId = 11155111, overrides: Record<string, unknown> = {}) {
   const database = new DatabaseSync(':memory:');
   for (const migration of ['0009_ethereum_reveal_deployments', '0011_ethereum_reveal_retirement', '0012_ethereum_reveal_catalog_updates']) {
     database.exec(readFileSync(`cloud/workers/api/ops-migrations/${migration}.sql`, 'utf8'));
@@ -55,12 +58,12 @@ function fixture(chainId = 11155111) {
           ownerHatchingReady: async (deployment: EthereumRevealDeployment) => {
             calls.push({ method: 'ready', deployment });
             if (failure) throw failure;
-            return { ...result, tokenIds: ['1', '2'] };
+            return { ...result, tokenIds: ['1', '2'], ...overrides };
           },
           ownerHatch: async (deployment: EthereumRevealDeployment, input: unknown) => {
             calls.push({ method: 'hatch', deployment, input });
             if (failure) throw failure;
-            return { ...result, artworks: [], unresolved: [], retryAfterMs: 0 };
+            return { ...result, artworks: [artwork], unresolved: [], retryAfterMs: 0, ...overrides };
           },
         };
       };
@@ -96,10 +99,28 @@ test('owner hatching selects explicit collection without storefront configuratio
   const hatch = await f.request(paths.hatch, BODY);
   assert.equal(hatch.status, 200);
   assert.equal(hatch.headers.get('Cache-Control'), 'no-store');
-  assert.deepEqual(await hatch.json(), { ...f.result, artworks: [], unresolved: [], retryAfterMs: 0 });
+  assert.deepEqual(await hatch.json(), { ...f.result, artworks: [artwork], unresolved: [], retryAfterMs: 0 });
   assert.deepEqual(f.calls.map(call => call.method), ['ready', 'hatch']);
   assert.deepEqual(f.calls[1].input, { tokenId: '1', signature: SIGNATURE });
   assert.equal(new Set(f.limits).size, 2);
+});
+
+test('owner hatching only returns unique ready IDs and the requested hatched artwork', async t => {
+  for (const overrides of [{ tokenIds: ['1', '1'] }, { tokenIds: ['111112'] }, { tokenIds: ['0x1'] },
+    { tokenIds: [], privateAssignment: 'internal details' }]) {
+    const f = fixture(11155111, overrides);
+    t.after(() => f.database.close());
+    const response = await f.request(`${paths.ready}?chainId=11155111&contractAddress=${CONTRACT}`);
+    assert.equal(response.status, 503);
+    assert.doesNotMatch(await response.text(), /internal details/);
+  }
+  for (const overrides of [{ artworks: [] }, { artworks: [{ ...artwork, tokenId: '2' }] },
+    { artworks: [{ ...artwork, category: 'egg' }] }, { retryAfterMs: 10 }, { deploymentId: 'other' },
+    { artworks: [], unresolved: [{ tokenId: '1', status: 'recovering' }] }]) {
+    const f = fixture(11155111, overrides);
+    t.after(() => f.database.close());
+    assert.equal((await f.request(paths.hatch, BODY)).status, 503);
+  }
 });
 
 test('owner hatching rejects malformed scope, non-artwork IDs, extra fields, wrong methods and origins before coordination', async t => {

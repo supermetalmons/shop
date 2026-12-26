@@ -602,7 +602,7 @@ test('checkout response validation rejects hostile return destinations and misma
   const valid = snapshot();
   let response = valid;
   t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify(response), { status: 200 }));
-  const create = () => checkoutApi.create({ requestId: checkoutId, dropId: '111k_devnet', tokenIds: ['111112'] });
+  const create = () => checkoutApi.create({ requestId: checkoutId, dropId: '111k_devnet', tokenIds: ['111112'], callbackUrl: 'https://vvv.so/callback' });
   assert.equal((await create()).checkoutId, checkoutId);
   for (const invalid of [
     { ...valid, returnUrl: valid.returnUrl!.replace('vvv.so', 'evil.example') },
@@ -610,6 +610,8 @@ test('checkout response validation rejects hostile return destinations and misma
     { ...valid, returnUrl: valid.returnUrl!.replace('result=canceled', 'result=success') },
     { ...valid, tokenIds: ['111112', '111112'] },
     { ...valid, items: [{ ...valid.items[0], tokenId: '1' }] },
+    { ...valid, items: [{ ...valid.items[0], displayId: 2 }] },
+    { ...valid, items: [{ ...valid.items[0], kind: 'relic' as const }] },
   ]) {
     response = invalid;
     await assert.rejects(create);

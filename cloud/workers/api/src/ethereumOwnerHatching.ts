@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { ETHEREUM_OWNER_HATCHING_MESSAGE, ETHEREUM_OWNER_HATCHING_PATHS } from '../../../../shared/ethereum/ownerHatching.js';
+import { ethereumRevealRoutes, isArtworkTokenId } from '../../../../shared/api/ethereumReveal.js';
+import { ETHEREUM_OWNER_HATCHING_MESSAGE } from '../../../../shared/ethereum/ownerHatching.js';
 import { normalizeEthereumAddress, normalizeEthereumTokenId } from '../../../../shared/ethereum/protocol.js';
 import { readEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { raceWithSignal } from './boundedRequest.js';
@@ -12,6 +13,7 @@ import { isSupportedRevealDeployment } from './ethereumRevealCatalog.js';
 import { ethereumBlockSnapshot, verifyEthereumBlockSnapshot, withEthereumReadProvider,
   type EthereumCollectionReadContext, type EthereumEnvironment, type EthereumRequestContext } from './ethereumRuntime.js';
 import type { ProviderBudgetClient } from './ethereumProviderBudget.js';
+import { validatedResult } from './httpResponse.js';
 
 const scopeSchema = z.object({
   chainId: z.number().int().refine(value => [1, 11155111, 31337].includes(value)),
@@ -46,7 +48,7 @@ export async function authorizeOwnerHatch(env: EthereumEnvironment, deployment: 
   tokenId: string, signature: string, dependencies: {
     signal?: AbortSignal; fetch?: typeof fetch; providerBudgetClient?: ProviderBudgetClient;
   } = {}): Promise<void> {
-  if (normalizeEthereumTokenId(tokenId) !== tokenId || BigInt(tokenId) > 111_111n) {
+  if (!isArtworkTokenId(tokenId)) {
     throw new EthereumApiError('invalid-argument', 'Provide an artwork token ID.');
   }
   const context: EthereumCollectionReadContext = {
@@ -69,9 +71,9 @@ export async function authorizeOwnerHatch(env: EthereumEnvironment, deployment: 
   });
 }
 
-export async function ethereumOwnerHatching(request: Request, context: EthereumRequestContext, path: string): Promise<unknown> {
-  const ready = path === ETHEREUM_OWNER_HATCHING_PATHS.ready;
-  if (!ready && path !== ETHEREUM_OWNER_HATCHING_PATHS.hatch) {
+export async function ethereumOwnerHatching(request: Request, context: EthereumRequestContext, path: string) {
+  const ready = path === ethereumRevealRoutes.ready.path;
+  if (!ready && path !== ethereumRevealRoutes.hatch.path) {
     throw new EthereumApiError('not-found', 'Egg hatching method not found.');
   }
   await limitEthereumRequest(request, context, ready ? 'owner-hatching-read' : 'owner-hatching-hatch',
@@ -105,14 +107,18 @@ export async function ethereumOwnerHatching(request: Request, context: EthereumR
     throw new EthereumApiError('unavailable', 'Egg hatching is temporarily unavailable.');
   }
   const object = context.env.ETHEREUM_REVEAL.getByName(`${deployment.chainId}:${deployment.contractAddress}`);
+  const collection = { ...scope, deploymentId: deployment.deploymentId, dropId: deployment.dropId };
   try {
-    let value: unknown;
+    let value;
     if ('tokenId' in body) {
       const tokenId = normalizeEthereumTokenId(body.tokenId);
-      if (!tokenId || BigInt(tokenId) > 111_111n) throw new EthereumApiError('invalid-argument', 'Provide an artwork token ID.');
-      value = await raceWithSignal(object.ownerHatch(deployment, { tokenId, signature: body.signature }), context.signal);
+      if (!isArtworkTokenId(tokenId)) throw new EthereumApiError('invalid-argument', 'Provide an artwork token ID.');
+      const input = { tokenId, signature: body.signature };
+      const result = await raceWithSignal(object.ownerHatch(deployment, input), context.signal);
+      value = validatedResult(ethereumRevealRoutes.hatch, { ...collection, ...input }, result);
     } else {
-      value = await raceWithSignal(object.ownerHatchingReady(deployment), context.signal);
+      const result = await raceWithSignal(object.ownerHatchingReady(deployment), context.signal);
+      value = validatedResult(ethereumRevealRoutes.ready, collection, result);
     }
     const current = await raceWithSignal(readEthereumRevealDeployment(context.env.OPS_DB, scope), context.signal);
     if (!current || current.deploymentId !== deployment.deploymentId || current.retiredAtMs != null) {

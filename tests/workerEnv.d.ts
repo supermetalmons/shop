@@ -33,10 +33,34 @@ interface Env {
   SHIPSTATION_SHIP_FROM: string;
   ETHEREUM_111K_CHAIN_ID: string;
   ETHEREUM_111K_CONTRACT_ADDRESS: string;
+  ETHEREUM_111K_DEPLOYMENT_BLOCK: string;
+  ETHEREUM_111K_METADATA_BASE_URI: string;
+  ETHEREUM_111K_RPC_URL: string;
+  ETHEREUM_111K_DELIVERY_CONFIG_ID: string;
+  ETHEREUM_111K_REDEMPTION_SIGNING_ENABLED: string;
+  ETHEREUM_TAROT_MAINNET_CONTRACT_ADDRESS: string;
+  ETHEREUM_TAROT_SEPOLIA_CONTRACT_ADDRESS: string;
+  ETHEREUM_REVEAL_ADMISSION_RATE_LIMITER: RateLimit;
+  ETHEREUM_REVEAL_READ_RATE_LIMITER: RateLimit;
+  ETHEREUM_REVEAL: { getByName(name: string): TestRevealObject };
   STRIPE_SECRET_KEY: string;
   STRIPE_RESTRICTED_KEY: string;
   STRIPE_SECRET_KEY_LIVE: string;
   STRIPE_RESTRICTED_KEY_LIVE: string;
   STRIPE_RECEIPT_CLAIM_ADMISSION_ENABLED: 'true' | 'false';
   STRIPE_RECEIPT_CLAIM_WORKFLOW: Workflow<import('../cloud/workers/api/src/stripeReceiptClaimWorkflowState.ts').ReceiptClaimWorkflowPayload>;
+}
+
+type TestDeployment = import('../shared/ethereum/revealDeployment.ts').EthereumRevealDeployment;
+type TestRevealResult<T> = Promise<import('../shared/ethereum/reveal.ts').EthereumRevealResult<T>>;
+type TestRevealTokens = import('../shared/ethereum/reveal.ts').EthereumRevealTokensResponse;
+
+interface TestRevealObject {
+  catalogSnapshot(deployment: TestDeployment, ids: string[], open: boolean):
+    Promise<import('../cloud/workers/api/src/ethereumCatalogRevision.ts').EthereumCatalogRead>;
+  revealTransaction(deployment: TestDeployment, hash: string, admit: boolean, deadline: number):
+    TestRevealResult<import('../shared/ethereum/reveal.ts').EthereumRevealTransactionResponse>;
+  revealTokens(deployment: TestDeployment, ids: string[], admit: boolean, deadline: number): TestRevealResult<TestRevealTokens>;
+  ownerHatchingReady(deployment: TestDeployment): Promise<import('../shared/ethereum/ownerHatching.ts').EthereumOwnerHatchingReadyResponse>;
+  ownerHatch(deployment: TestDeployment, request: { tokenId: string; signature: string }): Promise<TestRevealTokens>;
 }

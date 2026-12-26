@@ -258,15 +258,15 @@ test('Ethereum inventory isolates chain, contract and owner, without changing NF
   assert.notDeepEqual(ethereumInventoryQueryKey(scope), ethereumInventoryQueryKey(ethereumInventoryScope(config, other)));
   assert.notEqual(scope, ethereumInventoryScope({ ...config, chainId: 31337 }, owner));
   assert.notEqual(scope, ethereumInventoryScope({ ...config, contractAddress: other }, owner));
-  const artwork = { ...item('123'), displayId: 841 };
-  const view = ethereumInventoryView(artwork);
+  const receipt = { ...item('1000841', 'artwork_receipt'), displayId: 841 };
+  const view = ethereumInventoryView(receipt);
   assert.equal(view.dudeId, 841);
-  assert.equal(view.ethereum.tokenId, '123');
-  assert.equal(view.id, ethereumAssetId(config.chainId, contract, '123'));
-  let response = { ...artwork, owner: other };
+  assert.equal(view.ethereum.tokenId, '1000841');
+  assert.equal(view.id, ethereumAssetId(config.chainId, contract, '1000841'));
+  let response = { ...receipt, owner: other };
   t.mock.method(globalThis, 'fetch', async () => Response.json({ items: [response], nextCursor: null, observedBlock: 1 }));
   await assert.rejects(ethereumApi.inventory(config, owner, null));
-  response = { ...artwork, chainId: 1 };
+  response = { ...receipt, chainId: 1 };
   await assert.rejects(ethereumApi.inventory(config, owner, null));
 });
 

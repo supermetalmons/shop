@@ -1,8 +1,9 @@
+import { isEthereumMetadata, validEthereumCatalogScope } from '../shared/api/ethereumItems.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolveEthereum111kConfig } from '../shared/ethereum/config.ts';
 import { assertEthereumCatalog, assertSameEthereumCatalog, ethereumCatalogKey, EthereumCatalogChangedError,
-  retainEthereumCatalogConfig, retainEthereumMetadata, validEthereumCatalogScope, validEthereumMetadataRevision } from '../src/ethereum/catalogRevision.ts';
+  retainEthereumCatalogConfig, retainEthereumMetadata } from '../src/ethereum/catalogRevision.ts';
 
 const config = resolveEthereum111kConfig({ contractAddress: `0x${'33'.repeat(20)}` });
 
@@ -23,8 +24,9 @@ test('catalog envelopes accept legacy revision zero and validate revision and de
 });
 
 test('token metadata revisions prevent stale artwork without retaining old ownership', () => {
-  for (const value of [undefined, 0, 1, 8]) assert.equal(validEthereumMetadataRevision(value), true);
-  for (const value of [null, -1, 0.5, '2']) assert.equal(validEthereumMetadataRevision(value), false);
+  const metadata = { name: 'Artwork', image: 'https://example.org/image.png' };
+  for (const value of [undefined, 0, 1, 8]) assert.equal(isEthereumMetadata({ ...metadata, metadataRevision: value }), true);
+  for (const value of [null, -1, 0.5, '2']) assert.equal(isEthereumMetadata({ ...metadata, metadataRevision: value }), false);
   const current = { metadataRevision: 3, name: 'Painting', image: 'painting.png', owner: 'old', revealStatus: 'revealed' as const };
   const stale = { metadataRevision: 0, name: 'Egg', image: 'egg.png', owner: 'new', revealStatus: 'revealed' as const };
   assert.deepEqual(retainEthereumMetadata(current, stale), { ...stale, ...current, owner: 'new', description: undefined,

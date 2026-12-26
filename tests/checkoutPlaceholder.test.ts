@@ -110,6 +110,15 @@ test('return from a pending checkout waits for durable storage and can be retrie
   }
 });
 
+test('return from mons.shop follows the original www checkout callback with its state intact', async t => {
+  const returnUrl = checkoutReturnUrl({ callbackUrl: 'https://www.mons.shop/111k_devnet', checkoutId,
+    chainId: config.chainId, state: 'saved+state/1', result: 'pending' });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ...pending, returnUrl }));
+  const view = renderCheckout(checkoutId);
+  await act(async () => fireEvent.click(view.getByRole('button', { name: 'return' })));
+  assert.equal(dom.window.location.href, returnUrl);
+});
+
 test('a missing saved checkout returns to the collection', async t => {
   t.mock.method(checkoutApi, 'status', async () => { throw new CheckoutApiError(404, 'Checkout not found.', null, 'not-found'); });
   const view = renderCheckout(checkoutId);

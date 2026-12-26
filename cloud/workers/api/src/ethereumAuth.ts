@@ -1,6 +1,7 @@
 import { z } from 'zod';
+import { ethereumProfileRoutes as routes } from '../../../../shared/api/ethereumProfile.js';
 import { ETHEREUM_AUTH_CHALLENGE_TTL_MS, ethereumSignInMessage } from '../../../../shared/ethereum/signIn.js';
-import { isEthereumAuthScope, type EthereumAuthScope } from '../../../../shared/ethereum/api.js';
+import { ETHEREUM_SESSION_HEADER, isEthereumAuthScope, type EthereumAuthScope } from '../../../../shared/ethereum/api.js';
 import { DMX_MAINNET_COLLECTION } from '../../../../shared/ethereum/dmxSale.js';
 import { EthereumApiError, readEthereumBody } from './ethereumError.js';
 import { ethereumAddress, ethereumConfig, type EthereumContext, type EthereumRequestContext } from './ethereumRuntime.js';
@@ -8,8 +9,8 @@ import { verifyEthereumPersonalSignature } from './ethereumPersonalSignature.js'
 import { isAllowedProfileOrigin } from './profileReadSupport.js';
 import { matchesSha256Hex, randomSessionSecret, sha256Hex } from './sessionSecrets.js';
 import { cleanupExpiredOpsRecords, type DueOpsExpiryTables } from './opsExpiryCleanup.js';
+import { validatedResult } from './httpResponse.js';
 
-const ETHEREUM_SESSION_HEADER = 'X-Mons-Ethereum-Session';
 const SESSION_TTL_MS = 3_600_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TOKEN = /^mons_eth_v1\.([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/;
@@ -90,9 +91,9 @@ export async function verifyEthereumSession(request: Request,
   return row;
 }
 
-export async function ethereumAuth(request: Request, context: EthereumRequestContext, path: string): Promise<unknown> {
+export async function ethereumAuth(request: Request, context: EthereumRequestContext, path: string) {
   const origin = ethereumRequestOrigin(request);
-  if (path.endsWith('/challenge')) {
+  if (path === routes.authChallenge.path) {
     const body = await readEthereumBody(request, context.signal, z.object({
       dropId: z.enum(['111k_devnet', 'divination_machina_x_testnet', 'divination_machina_x']), address: z.string(), chainId: z.number().int(),
     }).strict());
@@ -105,9 +106,9 @@ export async function ethereumAuth(request: Request, context: EthereumRequestCon
       (challenge_id, wallet, chain_id, drop_id, origin, message, issued_at_ms, expires_at_ms)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(challengeId, wallet, body.chainId, body.dropId, origin,
       message, context.nowMs, context.nowMs + ETHEREUM_AUTH_CHALLENGE_TTL_MS).run();
-    return { challengeId, message, expiresAtMs: context.nowMs + ETHEREUM_AUTH_CHALLENGE_TTL_MS };
+    return validatedResult(routes.authChallenge, body, { challengeId, message, expiresAtMs: context.nowMs + ETHEREUM_AUTH_CHALLENGE_TTL_MS });
   }
-  if (path.endsWith('/verify')) {
+  if (path === routes.authVerify.path) {
     const body = await readEthereumBody(request, context.signal, z.object({
       challengeId: z.string().regex(UUID), signature: z.string().regex(/^0x(?:[0-9a-fA-F]{2})*$/).max(8194),
     }).strict());
@@ -136,13 +137,13 @@ export async function ethereumAuth(request: Request, context: EthereumRequestCon
         .bind(context.nowMs, body.challengeId, context.nowMs),
     ]);
     if (results.some((result) => result.meta.changes !== 1)) throw new EthereumApiError('failed-precondition', 'This sign-in request was already used.');
-    return { token: `mons_eth_v1.${sessionId}.${secret}`, address: challenge.wallet,
-      chainId: challenge.chain_id, dropId: challenge.drop_id, expiresAtMs };
+    return validatedResult(routes.authVerify, body, { token: `mons_eth_v1.${sessionId}.${secret}`, address: challenge.wallet,
+      chainId: challenge.chain_id, dropId: config.dropId, expiresAtMs });
   }
-  await readEthereumBody(request, context.signal, z.object({}).strict());
+  const body = await readEthereumBody(request, context.signal, z.object({}).strict());
   const session = await readEthereumSession(request, context);
   await context.env.OPS_DB.prepare('DELETE FROM ethereum_auth_sessions WHERE session_id = ?').bind(session.session_id).run();
-  return { ok: true };
+  return validatedResult(routes.authLogout, body, { ok: true });
 }
 
 export async function cleanupEthereumAuth(db: D1Database, nowMs: number, due?: DueOpsExpiryTables): Promise<{

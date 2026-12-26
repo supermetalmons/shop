@@ -43,9 +43,17 @@ export function apiResponse<Request, Result extends object>(
   status: 200 | 202 = 200,
   options?: JsonResponseOptions,
 ): Response {
+  return jsonResponse(validatedResult(route, request, payload), status, options);
+}
+
+export function validatedResult<Request, Result extends object>(
+  route: ApiRoute<string, Request, Result>,
+  request: NoInfer<Request>,
+  payload: NoInfer<Result>,
+): Result {
   try {
     const result = route.decode(payload, request);
-    if (result !== null) return jsonResponse(result, status, options);
+    if (result !== null) return result;
   } catch (cause) {
     throw new ApiResponseError(`Invalid response for ${route.path}`, { cause });
   }

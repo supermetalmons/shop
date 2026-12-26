@@ -1,4 +1,4 @@
-import { ETHEREUM_CHECKOUT_ID } from '../../shared/ethereum/checkout.ts';
+import { ETHEREUM_CHECKOUT_ID } from '../../shared/ethereum/checkoutId.ts';
 import { isRetiredPendingPreorder } from './preorderPending';
 
 const RECOVERY_PREFIXES = ['mons:preorder-recovery:v1:', 'mons:preorder-recovery:v2:', 'mons:preorder-recovery:v3:'];

@@ -1,5 +1,7 @@
+import { ethereumPublicRoutes as routes } from '../../../../shared/api/ethereumPublic.js';
+import { validatedResult } from './httpResponse.js';
 import { encodeCall, decodeReturn } from '../../../../shared/ethereum/abi.js';
-import type { EthereumStats } from '../../../../shared/ethereum/api.js';
+import type { EthereumStats, EthereumInventoryResponse } from '../../../../shared/ethereum/api.js';
 import type { EthereumInventoryItem, EthereumItemKind, EthereumMetadata } from '../../../../shared/ethereum/protocol.js';
 import { isEthereumMetadataImage } from '../../../../shared/ethereum/metadataImage.js';
 import { fixedEthereumMetadata } from '../../../../shared/ethereum/fixedMetadata.js';
@@ -283,8 +285,8 @@ export function ethereumCollectionStatsFromData(context: EthereumCollectionReadC
     relicsAllocated, relicsMinted, publicRelicsMinted: Number(stats.publicRelicsMinted), remainingRelics: Number(unclaimedRelics) };
 }
 
-export async function ethereumPublicRead(request: Request, context: EthereumContext, path: string): Promise<unknown> {
-  if (path.endsWith('/config')) {
+export async function ethereumPublicRead(request: Request, context: EthereumContext, path: string) {
+  if (path === routes.config.path) {
     const catalog = await ethereumCatalogSnapshot(context);
     let enabled = context.config.enabled && await ethereum111kWritesAllowed(context.env.COMMERCE_DB, context.config, context.signal);
     if (enabled) {
@@ -296,25 +298,28 @@ export async function ethereumPublicRead(request: Request, context: EthereumCont
       }
     }
     await requireEthereumCatalogSnapshot(context, catalog);
-    return { ...context.config, enabled, deploymentId: catalog.deploymentId, catalogRevision: catalog.catalogRevision };
+    return validatedResult(routes.config, undefined, { ...context.config, enabled,
+      deploymentId: catalog.deploymentId, catalogRevision: catalog.catalogRevision });
   }
   return ethereumCollectionRead(request, context, path);
 }
 
-export async function ethereumCollectionRead(request: Request, context: EthereumCollectionReadContext, path: string): Promise<object> {
-  if (path.endsWith('/inventory') && !context.providerAttempt) {
+export async function ethereumCollectionRead(request: Request, context: EthereumCollectionReadContext, path: string):
+  Promise<EthereumStats | EthereumInventoryResponse | (EthereumMetadata & { catalogRevision?: number })> {
+  if (path === routes.inventory.path && !context.providerAttempt) {
     return withEthereumReadProvider(context, selected => ethereumCollectionRead(request, selected, path));
   }
   requireEthereumContract(context);
   const url = new URL(request.url);
-  if (path.endsWith('/stats')) {
+  if (path === routes.stats.path) {
     const owner = url.searchParams.has('owner') ? ethereumAddress(url.searchParams.get('owner')) : null;
-    return ethereumCollectionStats(context, owner);
+    return validatedResult(routes.stats, { ...context.config, owner }, await ethereumCollectionStats(context, owner));
   }
-  if (path.endsWith('/metadata')) {
-    const kind = url.searchParams.get('kind') as EthereumItemKind;
+  if (path === routes.metadata.path) {
+    const requested = url.searchParams.get('kind');
+    const kind = ETHEREUM_ITEM_KINDS.find(candidate => candidate === requested);
     const displayId = Number(url.searchParams.get('displayId'));
-    if (!ETHEREUM_ITEM_KINDS.includes(kind) || !Number.isInteger(displayId) || displayId < 1 ||
+    if (!kind || !Number.isInteger(displayId) || displayId < 1 ||
       displayId > ethereumItemDisplayIdMaximum(kind)) {
       throw new EthereumApiError('invalid-argument', 'Invalid item metadata request.');
     }
@@ -322,7 +327,8 @@ export async function ethereumCollectionRead(request: Request, context: Ethereum
     const { items, catalogRevision } = await ethereumInventorySnapshot(context, [{ tokenId, kind, displayId, owner: ZERO_ADDRESS }]);
     const { owner: _owner, tokenId: _tokenId, kind: _kind, displayId: _displayId, id: _id,
       chainId: _chainId, contractAddress: _contractAddress, ...metadata } = items[0];
-    return context.publicDeployment ? { ...metadata, catalogRevision } : metadata;
+    const result = validatedResult(routes.metadata, { kind, displayId }, metadata);
+    return context.publicDeployment ? { ...result, catalogRevision } : result;
   }
   return readInventory(context, url);
 }
@@ -423,7 +429,8 @@ async function readInventory(context: EthereumCollectionReadContext, url: URL) {
   }
   await verifyEthereumBlockSnapshot(context, snapshot);
   if (!context.publicDeployment) await requireEthereumCatalogSnapshot(context, page.catalog);
-  return { items, catalogRevision, deploymentId, nextCursor: page.nextCursor, observedBlock: snapshot.blockNumber };
+  return validatedResult(routes.inventory, { ...context.config, owner: wallet, cursor },
+    { items, catalogRevision, deploymentId, nextCursor: page.nextCursor, observedBlock: snapshot.blockNumber });
 }
 
 export function transferTokenIds(receipt: EthereumReceipt, contract: string): { minted: string[]; burned: string[] } {

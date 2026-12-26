@@ -8,22 +8,12 @@ export class EthereumCatalogChangedError extends Error {
   constructor() { super('The artwork catalog changed. Refreshing your collection.'); }
 }
 
-export function validEthereumCatalogScope(value: { catalogRevision?: unknown; deploymentId?: unknown }): boolean {
-  return (value.catalogRevision === undefined || Number.isSafeInteger(value.catalogRevision) && Number(value.catalogRevision) >= 0) &&
-    (value.deploymentId === undefined || value.deploymentId === null || typeof value.deploymentId === 'string' &&
-      /^[a-z0-9][a-z0-9-]{0,63}$/.test(value.deploymentId));
-}
-
 export function ethereumCatalogKey(scope: CatalogScope): readonly (string | number | null)[] {
   return scope.deploymentId ? [scope.deploymentId] : [];
 }
 
 export function assertEthereumCatalog(expected: CatalogScope, actual: CatalogScope): void {
   if (expected.deploymentId != null && expected.deploymentId !== actual.deploymentId) throw new EthereumCatalogChangedError();
-}
-
-export function validEthereumMetadataRevision(value: unknown): boolean {
-  return value === undefined || Number.isSafeInteger(value) && Number(value) >= 0;
 }
 
 export function retainEthereumMetadata<T extends EthereumMetadata>(current: T | undefined, next: T): T {

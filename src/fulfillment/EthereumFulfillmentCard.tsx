@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { EthereumItemKind } from '../../shared/ethereum/protocol';
-import { isEthereumMetadataImage } from '../../shared/ethereum/metadataImage';
+import { ethereumPublicRoutes } from '../../shared/api/ethereumPublic';
+import { decodeEthereumResponse } from '../ethereum/request';
 import { ethereumExplorerTransaction } from '../../shared/ethereum/network';
 import { raceWithSignal } from '../../shared/raceWithSignal';
 import type { FulfillmentOrder } from '../types';
@@ -15,18 +16,18 @@ import type { FulfillmentSecretCodeDownloadTarget } from './useFulfillmentExport
 
 const previews = new Map<string, { promise: Promise<string>; controller: AbortController; readers: number }>();
 
-async function fetchPreview(url: string, signal: AbortSignal): Promise<string> {
+async function fetchPreview(origin: string, kind: EthereumItemKind, displayId: number, signal: AbortSignal): Promise<string> {
+  const route = ethereumPublicRoutes.metadata;
+  const url = `${origin}${route.path}?${new URLSearchParams({ kind, displayId: String(displayId) })}`;
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
-    const request = abortScope([signal], 30_000);
+    const request = abortScope([signal], route.timeoutMs);
     let retryMs: number;
     try {
       const response = await fetch(url, { headers: { Accept: 'application/json' }, signal: request.signal, cache: 'no-store' });
       if (response.ok) {
         const value: unknown = await response.json();
-        if (!value || typeof value !== 'object' || !('image' in value) ||
-          !isEthereumMetadataImage(value.image)) throw new Error('Invalid Ethereum preview.');
-        return value.image;
+        return decodeEthereumResponse(route, value, { kind, displayId }, 'Invalid Ethereum preview.').image;
       }
       void response.body?.cancel().catch(() => undefined);
       if (response.status !== 429 || attempt >= 2) break;
@@ -44,8 +45,7 @@ async function fetchPreview(url: string, signal: AbortSignal): Promise<string> {
 
 function startPreview(key: string, origin: string, kind: EthereumItemKind, displayId: number) {
   const controller = new AbortController();
-  const url = `${origin}/ethereum/111k/metadata?${new URLSearchParams({ kind, displayId: String(displayId) })}`;
-  const promise = fetchPreview(url, controller.signal).finally(() => {
+  const promise = fetchPreview(origin, kind, displayId, controller.signal).finally(() => {
     if (previews.get(key)?.promise === promise) previews.delete(key);
   });
   const pending = { promise, controller, readers: 0 };

@@ -85,7 +85,7 @@ test('Ethereum PNG and ZIP claim links stay on the local app origin', async () =
     boxes: [{ boxId: 5555, claimCode: 'ABCDEF123456', dudeIds: [111081] }], cardClaims: [] }];
   inputs.fulfillmentFigureMetadataTargets = [];
   const image = 'https://cdn.lil.org/nft/111k/placeholder.png';
-  mock.method(globalThis, 'fetch', async () => Response.json({ image }));
+  mock.method(globalThis, 'fetch', async () => Response.json({ name: 'Receipt', image }));
   const files = dependencies();
   const { result } = renderHook(() => useFulfillmentExports(inputs, files));
   await act(async () => { await result.current.downloadSecretCodePng(inputs.displayedOrders[0], { kind: 'box', index: 0 }); });
@@ -127,17 +127,17 @@ test('Ethereum ZIP previews load four at a time and preparation progress continu
   assert.equal(active, 4);
   assert.equal(files.buildSecretCodesZipBlob.mock.callCount(), 0);
 
-  await act(async () => { previews[2].resolve(Response.json({ image: image(ids[2]) })); });
+  await act(async () => { previews[2].resolve(Response.json({ name: 'Receipt', image: image(ids[2]) })); });
   assert.ok(zipPercent(result.current.progress) > 0);
   assert.equal(result.current.busy, true);
   await act(async () => {
-    for (const index of [0, 1, 3]) previews[index].resolve(Response.json({ image: image(ids[index]) }));
+    for (const index of [0, 1, 3]) previews[index].resolve(Response.json({ name: 'Receipt', image: image(ids[index]) }));
   });
   assert.equal(fetchPreview.mock.callCount(), 6);
   assert.equal(maxActive, 4);
   assert.equal(files.buildSecretCodesZipBlob.mock.callCount(), 0);
   await act(async () => {
-    for (const index of [4, 5]) previews[index].resolve(Response.json({ image: image(ids[index]) }));
+    for (const index of [4, 5]) previews[index].resolve(Response.json({ name: 'Receipt', image: image(ids[index]) }));
   });
   assert.equal(zipPercent(result.current.progress), 20);
   assert.deepEqual(files.buildSecretCodesZipBlob.mock.calls[0].arguments[0].map((entry) => entry.previewImages),
@@ -161,7 +161,7 @@ test('a throttled 111K export resumes at the affected crate without restarting e
   t.mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
     reads.push(Number(new URL(String(url)).searchParams.get('displayId')));
     if (reads.length === 601) return new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
-    return Response.json({ image: 'https://cdn.example/preview.webp' });
+    return Response.json({ name: 'Receipt', image: 'https://cdn.example/preview.webp' });
   });
   const { result } = renderHook(() => useFulfillmentExports(inputs, files));
   let download!: Promise<void>;
@@ -198,7 +198,7 @@ test('failed Ethereum previews finish their batch before unlocking exports and s
   assert.equal(result.current.progress?.stage, 'zip');
   assert.equal(fetchPreview.mock.callCount(), 4);
   await act(async () => {
-    for (const preview of previews.slice(1)) preview.resolve(Response.json({ image: 'data:image/svg+xml;base64,PHN2Zy8+' }));
+    for (const preview of previews.slice(1)) preview.resolve(Response.json({ name: 'Receipt', image: 'data:image/svg+xml;base64,PHN2Zy8+' }));
     await download;
   });
   assert.equal(fetchPreview.mock.callCount(), 4);
@@ -207,7 +207,7 @@ test('failed Ethereum previews finish their batch before unlocking exports and s
   assert.equal(result.current.busy, false);
   assert.equal(result.current.error, 'Preview unavailable');
 
-  fetchPreview.mock.mockImplementation(async () => Response.json({ image: 'data:image/svg+xml;base64,PHN2Zy8+' }));
+  fetchPreview.mock.mockImplementation(async () => Response.json({ name: 'Receipt', image: 'data:image/svg+xml;base64,PHN2Zy8+' }));
   await act(async () => { await result.current.download('secret-codes', 'loaded'); });
   assert.equal(files.downloadBlobFile.mock.callCount(), 1);
   assert.equal(result.current.error, null);

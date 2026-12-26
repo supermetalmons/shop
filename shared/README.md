@@ -57,6 +57,36 @@ Exercise new endpoints with a local Worker response in
 tests. The preorder availability, preparation and submission routes remain
 available to the Worker. The storefront only uses status and cancellation.
 
+### Ethereum API contracts
+
+Use [`ethereumRoute`](api/ethereumRoute.ts) in the [public](api/ethereumPublic.ts),
+[profile](api/ethereumProfile.ts), [commerce](api/ethereumCommerce.ts) or
+[reveal](api/ethereumReveal.ts) module. Each contract supplies the method, path,
+30-second browser timeout and response decoder. The [Worker registry](../cloud/workers/api/src/ethereumRouteDefinitions.ts)
+derives allowed methods from those contracts and assigns access policy by path.
+GET and POST on `/ethereum/addresses` have different decoders. The two GET
+contracts for config cover the configured storefront and an explicitly selected
+collection.
+
+For public requests with explicit collection selectors, set `scoped: true` in
+the decoder context and pass the expected chain, contract and any known drop
+and deployment IDs. The [public contracts](api/ethereumPublic.ts) require
+the complete identity even on an empty page or a pending confirmation.
+Catalog revisions can advance. The configured storefront also accepts the
+legacy responses described in the [public API guide](../scripts/docs/111k_public_api.md).
+
+Pass the validated request and relevant context to
+[`validatedResult`](../cloud/workers/api/src/httpResponse.ts) before returning a
+Worker success. The [browser transport](../src/ethereum/request.ts) sends only
+the specified query and body. Its decoder can also check the expected wallet,
+collection or callback. Keep checks against earlier operations, such as matching
+an event to a saved wallet request, in the browser. Checkout and reveal retain
+their own error messages and retry handling.
+
+Exercise both sides with the [local Worker fixture](../tests/helpers/ethereumApiWorker.ts).
+The [route coverage test](../tests/integration/ethereumPublicApiContracts.test.ts)
+compares registered paths and methods with the published API.
+
 ### Fulfillment reads
 
 Staff clients send the selected `visibility` and `includeUndated: true` to

@@ -27,6 +27,17 @@ Parameters:
 | `callback_url` | Optional; any path on `https://vvv.so` or `https://www.vvv.so`, or the Mons `/111k_devnet` return route. No query, fragment, credentials, or nonstandard port. Defaults to Mons. |
 | `state` | Optional opaque correlation value, up to 512 characters without control characters. Use a fresh random value associated with the initiating request. Never put personal data or authentication credentials here. |
 
+New checkouts accept a callback URL of up to 2,048 characters after URL
+encoding. Overlong callbacks fail before a draft is saved. Existing drafts
+keep their saved return destination, including Unicode paths accepted under
+the earlier limit on the unencoded URL. The saved path stays intact even if
+it contains a literal percent sign or an incomplete escape.
+
+A checkout opened on either `mons.shop` or `www.mons.shop` can resume on the
+other hostname. The Worker validates the saved callback against the origin
+that created the checkout. The caller's origin determines whether the
+response includes that callback. VVV status reads omit it.
+
 Mons validates the request, resolves the NFTs from the configured deployment, and replaces the URL with `/checkout/<checkout-id>`. This URL can be reopened without reconnecting a wallet. Selection and return destination are immutable for that checkout.
 
 The visitor connects the wallet that owns every selected NFT, enters a shipping address, and confirms the Ethereum transaction. Connecting on VVV does not automatically connect or authenticate the same wallet on Mons. Checkout provides provider/account switching and revalidates ownership before preparing the transaction.

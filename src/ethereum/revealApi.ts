@@ -1,103 +1,46 @@
+import { ethereumRevealRoutes, isRevealHash, requestedArtworkIds } from '../../shared/api/ethereumReveal';
+import type { EthereumRoute } from '../../shared/api/ethereumRoute';
 import type { Ethereum111kConfig } from '../../shared/ethereum/config';
-import { ethereumItemDisplayIdMaximum, isEthereumCrateTokenId, normalizeEthereumAddress, normalizeEthereumTokenId } from '../../shared/ethereum/protocol';
-import {
-  ETHEREUM_REVEAL_MAX_TOKEN_IDS, ETHEREUM_REVEAL_PATHS,
-  type EthereumRevealedArtwork, type EthereumRevealTokensRequest, type EthereumRevealTokensResponse,
-  type EthereumRevealTransactionRequest, type EthereumRevealTransactionResponse,
-} from '../../shared/ethereum/reveal';
-import { hasValidEthereumMedia, isEthereumMediaUrl } from './artworkMedia';
-import { EthereumApiError } from './api';
-import { requestEthereumJson } from './request';
+import type { EthereumRevealScope } from '../../shared/ethereum/reveal';
+import { assertEthereumCatalog } from './catalogRevision';
+import { EthereumApiError, requestEthereumRoute } from './request';
 import { ethereumRetryAfterMs } from './retryAfter';
-import { assertEthereumCatalog, validEthereumCatalogScope, validEthereumMetadataRevision } from './catalogRevision';
 
 type RevealConfig = Pick<Ethereum111kConfig, 'chainId' | 'contractAddress' | 'catalogRevision' | 'deploymentId'>;
-const hashPattern = /^0x[0-9a-f]{64}$/;
 
 export class EthereumRevealApiError extends EthereumApiError {
   constructor(status: number, message: string, retryAfterMs: number | null) { super(status, message, null, null, retryAfterMs); }
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function invalid(): never { throw new Error('The artwork service returned an invalid response.'); }
-
-function tokenId(value: unknown): value is string {
-  return typeof value === 'string' && normalizeEthereumTokenId(value) === value && BigInt(value) <= ethereumItemDisplayIdMaximum('artwork');
-}
-
-function parseArtwork(value: unknown): EthereumRevealedArtwork {
-  if (!record(value) || !tokenId(value.tokenId) || !isEthereumCrateTokenId(value.crateTokenId) ||
-    !['egg', 'painting', 'video', '3d', 'animated'].includes(String(value.category)) || typeof value.name !== 'string' ||
-    value.description !== undefined && typeof value.description !== 'string' ||
-    value.collectionBlock !== undefined && value.collectionBlock !== null &&
-      (typeof value.collectionBlock !== 'string' || !value.collectionBlock.trim()) ||
-    !hasValidEthereumMedia(value) || !isEthereumMediaUrl(value.image) || value.aspectRatio === undefined ||
-    (value.category === 'video' || value.category === 'animated' || value.category === '3d'
-      ? !isEthereumMediaUrl(value.animation_url) : value.animation_url !== undefined) ||
-    !record(value.observation) || typeof value.observation.transactionHash !== 'string' ||
-    !hashPattern.test(value.observation.transactionHash) || typeof value.observation.blockHash !== 'string' ||
-    !hashPattern.test(value.observation.blockHash) || !Number.isSafeInteger(value.observation.blockNumber) ||
-    Number(value.observation.blockNumber) < 0 || !validEthereumMetadataRevision(value.metadataRevision) ||
-    value.attributes !== undefined && (!Array.isArray(value.attributes) || !value.attributes.every(attribute =>
-      record(attribute) && typeof attribute.trait_type === 'string' &&
-      (typeof attribute.value === 'string' || typeof attribute.value === 'boolean' ||
-        typeof attribute.value === 'number' && Number.isFinite(attribute.value))))) return invalid();
-  return value as EthereumRevealedArtwork;
-}
-
-async function request(path: string, config: RevealConfig,
-  body: Pick<EthereumRevealTransactionRequest, 'transactionHash'> | Pick<EthereumRevealTokensRequest, 'tokenIds'>,
-  signal?: AbortSignal): Promise<Record<string, unknown>> {
+function collection(config: RevealConfig) {
   if (!config.contractAddress) throw new Error('This Ethereum collection is not configured.');
-  const payload: EthereumRevealTransactionRequest | EthereumRevealTokensRequest = {
-    chainId: config.chainId, contractAddress: config.contractAddress, ...body,
-  };
-  const { response, value } = await requestEthereumJson(path, { body: payload, signal, preserveTraitNumbers: true });
-  if (!response.ok) {
-    const detail = record(value) && record(value.error) ? value.error : value;
-    const retryAfterMs = ethereumRetryAfterMs(response.headers.get('Retry-After'));
-    throw new EthereumRevealApiError(response.status, record(detail) && typeof detail.message === 'string' ? detail.message :
-      'Artworks are temporarily unavailable. We will keep checking.', retryAfterMs !== null && retryAfterMs > 0 ? retryAfterMs : null);
-  }
-  if (!record(value) || value.chainId !== config.chainId || normalizeEthereumAddress(value.contractAddress) !== config.contractAddress ||
-    typeof value.deploymentId !== 'string' || !value.deploymentId || typeof value.dropId !== 'string' || !value.dropId ||
-    !Number.isSafeInteger(value.retryAfterMs) || Number(value.retryAfterMs) < 0 || !Array.isArray(value.artworks) ||
-    !validEthereumCatalogScope(value)) return invalid();
-  assertEthereumCatalog(config, value);
-  return value;
+  return { chainId: config.chainId, contractAddress: config.contractAddress };
 }
 
-function artworks(value: Record<string, unknown>): EthereumRevealedArtwork[] {
-  const items = (value.artworks as unknown[]).map(parseArtwork);
-  if (new Set(items.map(item => item.tokenId)).size !== items.length) return invalid();
-  return items;
+async function request<Request, Result extends EthereumRevealScope>(route: EthereumRoute<Request, Result>,
+  config: RevealConfig, body: NoInfer<Request>, signal?: AbortSignal): Promise<Result> {
+  const result = await requestEthereumRoute(route, body, {
+    body, signal, preserveTraitNumbers: true,
+    invalidResponse: 'The artwork service returned an invalid response.',
+    failure(response, detail) {
+      const retryAfterMs = ethereumRetryAfterMs(response.headers.get('Retry-After'));
+      return new EthereumRevealApiError(response.status, typeof detail.message === 'string' ? detail.message :
+        'Artworks are temporarily unavailable. We will keep checking.', retryAfterMs !== null && retryAfterMs > 0 ? retryAfterMs : null);
+    },
+  });
+  assertEthereumCatalog(config, result);
+  return result;
 }
 
 export const ethereumRevealApi = {
-  async transaction(config: RevealConfig, transactionHash: string, signal?: AbortSignal): Promise<EthereumRevealTransactionResponse> {
+  async transaction(config: RevealConfig, transactionHash: string, signal?: AbortSignal) {
     const hash = transactionHash.toLowerCase();
-    if (!hashPattern.test(hash)) throw new Error('Invalid Ethereum transaction hash.');
-    const value = await request(ETHEREUM_REVEAL_PATHS.transaction, config, { transactionHash: hash }, signal);
-    if (!['pending', 'revealed', 'reverted', 'not_unpack'].includes(String(value.status))) return invalid();
-    const items = artworks(value);
-    if (value.status !== 'revealed' && items.length || value.status === 'revealed' && !items.length) return invalid();
-    if (value.observedBlock !== undefined && (!record(value.observedBlock) ||
-      !Number.isSafeInteger(value.observedBlock.number) || Number(value.observedBlock.number) < 0 ||
-      typeof value.observedBlock.hash !== 'string' || !hashPattern.test(value.observedBlock.hash))) return invalid();
-    return { ...value, artworks: items } as EthereumRevealTransactionResponse;
+    if (!isRevealHash(hash)) throw new Error('Invalid Ethereum transaction hash.');
+    return request(ethereumRevealRoutes.transaction, config, { ...collection(config), transactionHash: hash }, signal);
   },
-  async tokens(config: RevealConfig, tokenIds: readonly string[], signal?: AbortSignal): Promise<EthereumRevealTokensResponse> {
-    const ids = [...new Set(tokenIds)];
-    if (!ids.length || ids.length > ETHEREUM_REVEAL_MAX_TOKEN_IDS || !ids.every(tokenId)) throw new Error('Invalid artwork token IDs.');
-    const value = await request(ETHEREUM_REVEAL_PATHS.tokens, config, { tokenIds: ids }, signal);
-    const items = artworks(value);
-    if (!Array.isArray(value.unresolved) || !value.unresolved.every(item => record(item) && tokenId(item.tokenId) &&
-      (item.status === 'recovering' || item.status === 'unminted'))) return invalid();
-    const returnedIds = [...items.map(item => item.tokenId), ...value.unresolved.map(item => item.tokenId as string)];
-    if (returnedIds.length !== ids.length || new Set(returnedIds).size !== ids.length || returnedIds.some(id => !ids.includes(id))) return invalid();
-    return { ...value, artworks: items } as EthereumRevealTokensResponse;
+  async tokens(config: RevealConfig, tokenIds: readonly string[], signal?: AbortSignal) {
+    const ids = requestedArtworkIds(tokenIds);
+    if (!ids) throw new Error('Invalid artwork token IDs.');
+    return request(ethereumRevealRoutes.tokens, config, { ...collection(config), tokenIds: [...ids] }, signal);
   },
 };

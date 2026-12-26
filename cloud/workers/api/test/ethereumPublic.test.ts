@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { ethereumPublicRoutes as routes } from '../../../../shared/api/ethereumPublic.ts';
 import { decodeReturn, encodeAbi, encodeCall, ETHEREUM_EVENT_TOPICS } from '../../../../shared/ethereum/abi.ts';
 import { ETHEREUM_API_PATHS as paths, type EthereumInventoryResponse, type EthereumPublicCollectionConfig, type EthereumPublicCollectionScope, type EthereumStats } from '../../../../shared/ethereum/api.ts';
 import { ETHEREUM_CRATES_PER_RELIC, ethereumMetadataTokenId, type EthereumInventoryItem } from '../../../../shared/ethereum/protocol.ts';
@@ -658,20 +659,27 @@ test('stable scoped metadata reads only actual artwork pages and revalidates the
   const f = fixture();
   t.after(() => f.database.close());
   f.snapshot(tokenIds => canonicalSnapshot(f.deploymentId, tokenIds));
-  const metadata = await f.request(paths.metadata, '&kind=artwork&displayId=1') as { name: string; catalogRevision: number };
+  const scope = { chainId: f.chainId, contractAddress: CONTRACT, deploymentId: f.deploymentId, dropId: f.dropId };
+  const request = { ...scope, scoped: true };
+  const metadata = await f.request(paths.metadata, '&kind=artwork&displayId=1');
+  assert.deepEqual(routes.metadata.decode(metadata, { ...request, kind: 'artwork', displayId: 1 }), metadata);
+  assert.ok('name' in metadata && 'catalogRevision' in metadata);
   assert.equal(metadata.name, 'Canonical artwork v0');
   assert.equal(metadata.catalogRevision, 0);
   assert.equal(f.counts.snapshots, 1);
   assert.equal(f.counts.registry, 2);
-  const inventory = await f.request(paths.inventory, `&owner=${CONTRACT}`) as { items: unknown[] };
-  assert.deepEqual(inventory.items, []);
+  const inventory = await f.request(paths.inventory, `&owner=${CONTRACT}`);
+  const page = routes.inventory.decode(inventory, { ...request, owner: CONTRACT, cursor: null });
+  assert.deepEqual(page, inventory);
+  assert.deepEqual(page?.items, []);
   assert.equal(f.counts.snapshots, 1);
   assert.equal(f.counts.registry, 4);
   const pending = await ethereumPublicRequest(new Request(`https://api.mons.shop${paths.transactionsConfirm}`, {
     method: 'POST', headers: { Origin: 'https://vvv.so', 'Content-Type': 'application/json', 'X-Mons-CSRF': '1' },
     body: JSON.stringify({ chainId: f.chainId, contractAddress: CONTRACT, transactionHash: TRANSACTION_HASH }),
-  }), f.context, paths.transactionsConfirm) as { status: string };
-  assert.equal(pending.status, 'pending');
+  }), f.context, paths.transactionsConfirm);
+  assert.deepEqual(routes.transactionsConfirm.decode(pending, { ...request, transactionHash: TRANSACTION_HASH }),
+    { ...scope, catalogRevision: 0, status: 'pending', confirmations: 0, items: [], burnedTokenIds: [] });
   assert.equal(f.counts.snapshots, 1);
   assert.equal(f.counts.registry, 6);
 });
