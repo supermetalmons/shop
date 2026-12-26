@@ -1,12 +1,12 @@
 import type { PreorderCancelRequest, PreorderRecoveryResponse, PreorderStatusResponse } from '../../shared/preorders.ts';
-import { preorderRoutes } from '../../shared/api/preorders.ts';
+import { preorderRecoveryRoutes } from '../../shared/api/preorderRecovery.ts';
 import { endpoint } from '../api/endpoint';
 import { callProfileApi, type AuthenticatedApiCall } from '../api/transport';
 
 type ApiDependencies = { authenticatedCall: AuthenticatedApiCall };
 
-const cancelOrder = endpoint(preorderRoutes.cancel);
-const readStatus = endpoint(preorderRoutes.status);
+const cancelOrder = endpoint(preorderRecoveryRoutes.cancel);
+const readStatus = endpoint(preorderRecoveryRoutes.status);
 
 export function createPreorderApi(overrides: Partial<ApiDependencies> = {}) {
   const call = overrides.authenticatedCall ?? callProfileApi;

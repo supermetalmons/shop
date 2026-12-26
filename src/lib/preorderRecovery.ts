@@ -1,6 +1,6 @@
 import { getPreorderConfig, type PreorderOrder } from '../../shared/preorders.ts';
 import type { ShopPreorderAssetResolution } from '../../shared/shopApi';
-import { parsePreorderOrder } from '../../shared/api/preorders.ts';
+import { parsePreorderOrder } from '../../shared/api/preorderRecovery.ts';
 
 export type PreorderRecoveryRecord = {
   order: PreorderOrder;

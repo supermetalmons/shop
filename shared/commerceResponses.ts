@@ -15,11 +15,16 @@ import { decodeDeliveryRecoveryCursor } from './deliveryRecoveryPagination.ts';
 import { normalizeDropId } from './deploymentCore.ts';
 import { getDeploymentDrop } from './deploymentRegistry.ts';
 import { resolveDropMaxFigureId } from './dropFigureIds.ts';
+import { isPositiveSafeInteger } from './positiveInteger.ts';
 import { isBase58Bytes, isNonZeroBase58Bytes } from './solanaRpcProxy.ts';
 import { isStripeReceiptClaimCode } from './stripeReceiptClaims.ts';
 
 function responseDrop(dropId: string) {
   return normalizeDropId(dropId) === dropId ? getDeploymentDrop(dropId) : undefined;
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
 function isEncodedTransaction(value: unknown): value is string {
@@ -32,7 +37,7 @@ function packFigureIds(dropId: string, value: unknown): number[] | null {
   const maximum = resolveDropMaxFigureId(drop);
   const ids = new Set<number>();
   for (const id of value) {
-    if (!Number.isSafeInteger(id) || id < 1 || id > maximum || ids.has(id)) return null;
+    if (!isPositiveSafeInteger(id) || id > maximum || ids.has(id)) return null;
     ids.add(id);
   }
   return [...ids];
@@ -61,7 +66,6 @@ export function parseRevealDudesSubmissionUnknownDetails(
     value.kind !== 'reveal-submission-unknown' ||
     !isRecord(value.submission) ||
     !hasExactKeys(value.submission, ['signature', 'recentBlockhash', 'dudeIds']) ||
-    typeof value.submission.recentBlockhash !== 'string' ||
     !isNonZeroBase58Bytes(value.submission.recentBlockhash, 32)
   ) return null;
   const parsed = parseRevealDudesResponse({
@@ -84,19 +88,16 @@ export function parseDeliveryPrepareResponse(response: unknown): PrepareDelivery
     !isRecord(response) ||
     !hasExactKeys(response, ['encodedTx', 'blockhashContextSlot', 'deliveryLamports', 'deliveryId']) ||
     !isEncodedTransaction(response.encodedTx) ||
-    !Number.isSafeInteger(response.blockhashContextSlot) ||
-    Number(response.blockhashContextSlot) < 0 ||
-    !Number.isSafeInteger(response.deliveryLamports) ||
-    Number(response.deliveryLamports) < 0 ||
-    !Number.isSafeInteger(response.deliveryId) ||
-    Number(response.deliveryId) < 1 ||
-    Number(response.deliveryId) >= 2 ** 31
+    !isNonNegativeSafeInteger(response.blockhashContextSlot) ||
+    !isNonNegativeSafeInteger(response.deliveryLamports) ||
+    !isPositiveSafeInteger(response.deliveryId) ||
+    response.deliveryId >= 2 ** 31
   ) return null;
   return {
     encodedTx: response.encodedTx,
-    blockhashContextSlot: Number(response.blockhashContextSlot),
-    deliveryLamports: Number(response.deliveryLamports),
-    deliveryId: Number(response.deliveryId),
+    blockhashContextSlot: response.blockhashContextSlot,
+    deliveryLamports: response.deliveryLamports,
+    deliveryId: response.deliveryId,
   };
 }
 
@@ -107,7 +108,6 @@ export function parseReceiptTransferPrepareResponse(response: unknown): PrepareR
     !isEncodedTransaction(response.encodedTx) ||
     typeof response.dropId !== 'string' ||
     !responseDrop(response.dropId) ||
-    typeof response.certificateId !== 'string' ||
     !isBase58Bytes(response.certificateId, 32)
   ) {
     return null;
@@ -128,11 +128,9 @@ export function parseAdminIrlRedeemPrepareResponse(value: unknown): AdminIrlRede
     !/^[A-Za-z0-9]{20}$/.test(value.requestId) ||
     typeof value.dropId !== 'string' ||
     !responseDrop(value.dropId) ||
-    typeof value.adminWallet !== 'string' ||
     !isBase58Bytes(value.adminWallet, 32) ||
-    !Number.isSafeInteger(value.itemCount) ||
-    Number(value.itemCount) < 1 ||
-    Number(value.itemCount) > 32 ||
+    !isPositiveSafeInteger(value.itemCount) ||
+    value.itemCount > 32 ||
     (value.targetKind !== 'pack' && value.targetKind !== 'card_receipt') ||
     (value.targetKind === 'card_receipt' && value.itemCount !== 1)
   ) return null;
@@ -141,7 +139,7 @@ export function parseAdminIrlRedeemPrepareResponse(value: unknown): AdminIrlRede
     requestId: value.requestId,
     dropId: value.dropId,
     adminWallet: value.adminWallet,
-    itemCount: Number(value.itemCount),
+    itemCount: value.itemCount,
     targetKind: value.targetKind,
   };
 }
@@ -156,19 +154,15 @@ export function parseIssueReceiptsResult(value: unknown): IssueReceiptsResult | 
     !hasExactKeys(value, ['processed', 'deliveryId', 'receiptsMinted', 'receiptTxs', 'closeDeliveryTx']) ||
     value.processed !== true ||
     !isDeliveryId(value.deliveryId) ||
-    !Number.isSafeInteger(value.receiptsMinted) ||
-    Number(value.receiptsMinted) < 0 ||
+    !isNonNegativeSafeInteger(value.receiptsMinted) ||
     !Array.isArray(value.receiptTxs) ||
-    !value.receiptTxs.every((signature) => typeof signature === 'string' && isNonZeroBase58Bytes(signature, 64)) ||
-    (value.closeDeliveryTx !== null && (
-      typeof value.closeDeliveryTx !== 'string' ||
-      !isNonZeroBase58Bytes(value.closeDeliveryTx, 64)
-    ))
+    !value.receiptTxs.every((signature) => isNonZeroBase58Bytes(signature, 64)) ||
+    (value.closeDeliveryTx !== null && !isNonZeroBase58Bytes(value.closeDeliveryTx, 64))
   ) return null;
   return {
     processed: true,
     deliveryId: value.deliveryId,
-    receiptsMinted: Number(value.receiptsMinted),
+    receiptsMinted: value.receiptsMinted,
     receiptTxs: value.receiptTxs as string[],
     closeDeliveryTx: value.closeDeliveryTx as string | null,
   };
@@ -193,15 +187,14 @@ export function parseRecoverDeliveryOrdersResult(value: unknown): RecoverDeliver
       ['attempted', 'recovered', 'remainingProcessing', 'walletRecovery', 'results'],
       ['nextCheckAt', 'nextCursor'],
     ) ||
-    !Number.isSafeInteger(value.attempted) || Number(value.attempted) < 0 ||
-    !Number.isSafeInteger(value.recovered) || Number(value.recovered) < 0 ||
-    !Number.isSafeInteger(value.remainingProcessing) || Number(value.remainingProcessing) < 0 ||
+    !isNonNegativeSafeInteger(value.attempted) ||
+    !isNonNegativeSafeInteger(value.recovered) ||
+    !isNonNegativeSafeInteger(value.remainingProcessing) ||
     (value.nextCheckAt !== undefined && (!Number.isFinite(value.nextCheckAt) || Number(value.nextCheckAt) < 0)) ||
     (value.nextCursor !== undefined && value.nextCursor !== null && !decodeDeliveryRecoveryCursor(value.nextCursor)) ||
     !isRecord(value.walletRecovery) ||
     !hasExactKeys(value.walletRecovery, ['remainingProcessing', 'nextCheckAt']) ||
-    !Number.isSafeInteger(value.walletRecovery.remainingProcessing) ||
-    Number(value.walletRecovery.remainingProcessing) < 0 ||
+    !isNonNegativeSafeInteger(value.walletRecovery.remainingProcessing) ||
     (value.walletRecovery.nextCheckAt !== null && (
       !Number.isFinite(value.walletRecovery.nextCheckAt) ||
       Number(value.walletRecovery.nextCheckAt) < 0
@@ -246,7 +239,7 @@ export function parseAdminIrlRedeemFinalizeResult(value: unknown): AdminIrlRedee
     value.processed !== true ||
     typeof value.dropId !== 'string' || !responseDrop(value.dropId) ||
     typeof value.requestId !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(value.requestId) ||
-    (value.deliveryId !== undefined && (!Number.isSafeInteger(value.deliveryId) || Number(value.deliveryId) < 1)) ||
+    (value.deliveryId !== undefined && !isPositiveSafeInteger(value.deliveryId)) ||
     !Array.isArray(value.receiptTxs) ||
     !value.receiptTxs.every((signature) => isNonZeroBase58Bytes(signature, 64)) ||
     new Set(value.receiptTxs).size !== value.receiptTxs.length ||
@@ -260,12 +253,12 @@ export function parseAdminIrlRedeemFinalizeResult(value: unknown): AdminIrlRedee
     if (
       !isRecord(box) ||
       !hasExactRequiredAndOptionalKeys(box, ['boxId'], ['receiptAssetId', 'claimCode', 'dudeIds']) ||
-      !Number.isSafeInteger(box.boxId) || Number(box.boxId) < 1 || Number(box.boxId) > 0xffff_ffff ||
+      !isPositiveSafeInteger(box.boxId) || box.boxId > 0xffff_ffff ||
       (box.receiptAssetId !== undefined && !isBase58Bytes(box.receiptAssetId, 32)) ||
       (box.claimCode !== undefined && !isStripeReceiptClaimCode(box.claimCode)) ||
       (box.dudeIds !== undefined && (
         !Array.isArray(box.dudeIds) ||
-        !box.dudeIds.every((id) => Number.isSafeInteger(id) && Number(id) > 0 && Number(id) <= 0xffff) ||
+        !box.dudeIds.every((id) => isPositiveSafeInteger(id) && id <= 0xffff) ||
         new Set(box.dudeIds).size !== box.dudeIds.length
       ))
     ) return null;
@@ -274,7 +267,7 @@ export function parseAdminIrlRedeemFinalizeResult(value: unknown): AdminIrlRedee
     if (
       !isRecord(card) ||
       !hasExactRequiredAndOptionalKeys(card, ['figureId', 'receiptAssetId'], ['claimCode']) ||
-      !Number.isSafeInteger(card.figureId) || Number(card.figureId) < 1 || Number(card.figureId) > 0xffff_ffff ||
+      !isPositiveSafeInteger(card.figureId) || card.figureId > 0xffff_ffff ||
       !isBase58Bytes(card.receiptAssetId, 32) ||
       (card.claimCode !== undefined && !isStripeReceiptClaimCode(card.claimCode))
     ) return null;
@@ -300,10 +293,8 @@ export function parseIrlClaimPrepareResponse(response: unknown): PrepareIrlClaim
   const certificates = packFigureIds(response.dropId, response.certificates);
   if (
     !isEncodedTransaction(response.encodedTx) ||
-    !Number.isSafeInteger(response.blockhashContextSlot) ||
-    Number(response.blockhashContextSlot) < 0 ||
+    !isNonNegativeSafeInteger(response.blockhashContextSlot) ||
     !certificates?.length ||
-    typeof response.certificateId !== 'string' ||
     !isBase58Bytes(response.certificateId, 32) ||
     typeof response.message !== 'string' ||
     response.message.length === 0 ||
@@ -313,7 +304,7 @@ export function parseIrlClaimPrepareResponse(response: unknown): PrepareIrlClaim
   }
   return {
     encodedTx: response.encodedTx,
-    blockhashContextSlot: Number(response.blockhashContextSlot),
+    blockhashContextSlot: response.blockhashContextSlot,
     dropId: response.dropId,
     certificates,
     certificateId: response.certificateId,
@@ -331,29 +322,27 @@ export function parseStripeReceiptClaimResponse(value: unknown): StripeReceiptCl
     value.processed !== true ||
     typeof value.dropId !== 'string' ||
     !responseDrop(value.dropId) ||
-    !Number.isSafeInteger(value.deliveryId) ||
-    Number(value.deliveryId) < 1 ||
-    !Number.isSafeInteger(value.receiptsTransferred) ||
-    Number(value.receiptsTransferred) < 1 ||
+    !isPositiveSafeInteger(value.deliveryId) ||
+    !isPositiveSafeInteger(value.receiptsTransferred) ||
     !Array.isArray(value.receiptTxs) ||
-    !value.receiptTxs.every((signature) => typeof signature === 'string' && isBase58Bytes(signature, 64)) ||
+    !value.receiptTxs.every((signature) => isBase58Bytes(signature, 64)) ||
     (value.receiptKind !== undefined && value.receiptKind !== 'box' && value.receiptKind !== 'figure') ||
     (value.figureIds !== undefined && (
       !Array.isArray(value.figureIds) ||
-      !value.figureIds.every((figureId) => Number.isSafeInteger(figureId) && Number(figureId) > 0) ||
+      !value.figureIds.every(isPositiveSafeInteger) ||
       new Set(value.figureIds).size !== value.figureIds.length
     )) ||
     (value.receiptAssetIds !== undefined && (
       !Array.isArray(value.receiptAssetIds) ||
-      !value.receiptAssetIds.every((assetId) => typeof assetId === 'string' && isBase58Bytes(assetId, 32)) ||
+      !value.receiptAssetIds.every((assetId) => isBase58Bytes(assetId, 32)) ||
       new Set(value.receiptAssetIds).size !== value.receiptAssetIds.length
     ))
   ) return null;
   return {
     processed: true,
     dropId: value.dropId,
-    deliveryId: Number(value.deliveryId),
-    receiptsTransferred: Number(value.receiptsTransferred),
+    deliveryId: value.deliveryId,
+    receiptsTransferred: value.receiptsTransferred,
     receiptTxs: value.receiptTxs as string[],
     ...(value.receiptKind ? { receiptKind: value.receiptKind as 'box' | 'figure' } : {}),
     ...(value.figureIds ? { figureIds: value.figureIds as number[] } : {}),
