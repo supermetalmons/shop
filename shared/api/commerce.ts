@@ -1,64 +1,106 @@
 import {
   ADMIN_IRL_REDEEM_FINALIZE_HTTP_TIMEOUT_MS,
   ADMIN_IRL_REDEEM_FINALIZE_STATUS_PATH,
-  type AdminIrlRedeemFinalizePendingResponse,
-  type AdminIrlRedeemFinalizeResult,
+  parseAdminIrlRedeemFinalizePendingResponse,
   type AdminIrlRedeemFinalizeStatusRequest,
   type AdminIrlRedeemPrepareRequest,
-  type AdminIrlRedeemPreparedTxResponse,
-  type IssueReceiptsResult,
   type PrepareDeliveryRequest,
-  type PrepareDeliveryResponse,
   type PrepareIrlClaimRequest,
-  type PrepareIrlClaimResponse,
   type PrepareReceiptTransferRequest,
-  type PrepareReceiptTransferResponse,
   type RecoverDeliveryOrdersRequest,
-  type RecoverDeliveryOrdersResult,
-  type RevealDudesResponse,
-  type StripeCheckoutSessionRequest,
-  type StripeCheckoutSessionResponse,
   type StripeReceiptClaimRequest,
-  type StripeReceiptClaimResult,
 } from '../contracts.ts';
-import { DMX_STRIPE_ORDERS_PATH } from '../ethereum/dmxGuest.ts';
-import type { DmxStripeChainId } from '../ethereum/dmxStripe.ts';
-import type { DmxStripeOrderSummary } from '../ethereum/dmxStripeOrders.ts';
+import {
+  parseAdminIrlRedeemFinalizeResult,
+  parseAdminIrlRedeemPrepareResponse,
+  parseDeliveryPrepareResponse,
+  parseIrlClaimPrepareResponse,
+  parseIssueReceiptsResult,
+  parseReceiptTransferPrepareResponse,
+  parseRecoverDeliveryOrdersResult,
+  parseRevealDudesResponse,
+  parseStripeReceiptClaimResponse,
+} from '../commerceResponses.ts';
+import { decodeDeliveryRecoveryCursor } from '../deliveryRecoveryPagination.ts';
+import { normalizeDropId } from '../deploymentCore.ts';
 import {
   STRIPE_RECEIPT_CLAIM_HTTP_TIMEOUT_MS,
   STRIPE_RECEIPT_CLAIM_START_PATH,
   STRIPE_RECEIPT_CLAIM_STATUS_PATH,
-  type StripeReceiptClaimPendingResponse,
+  parseStripeReceiptClaimPendingResponse,
   type StripeReceiptClaimStatusRequest,
 } from '../stripeReceiptClaimWorkflow.ts';
-import { route } from './route.ts';
+import { checkoutRoute } from './checkout.ts';
+import { validatedRoute } from './validatedRoute.ts';
 
 type RevealDudesRequest = { owner: string; boxAssetId: string; dropId: string };
 type IssueReceiptsRequest = { owner: string; deliveryId: number; signature: string; dropId: string };
 export type AdminIrlRedeemFinalizeRequest = { requestId: string; dropId: string; transferSignature: string };
-type AdminFinalizeResponse = AdminIrlRedeemFinalizeResult | AdminIrlRedeemFinalizePendingResponse;
-type StripeClaimResponse = StripeReceiptClaimResult | StripeReceiptClaimPendingResponse;
+
+function decodeDeliveryRecovery(value: unknown, request: RecoverDeliveryOrdersRequest) {
+  const result = parseRecoverDeliveryOrdersResult(value);
+  if (!result) return null;
+  if (request.dropId && result.results.some(item => item.dropId !== request.dropId)) return null;
+  if (request.deliveryId !== undefined) {
+    if (result.nextCursor !== undefined || result.results.length > 1) return null;
+    const [item] = result.results;
+    return !item || item.deliveryId === request.deliveryId ? result : null;
+  }
+  if (result.nextCursor === undefined) return null;
+  if (typeof result.nextCursor === 'string') {
+    const cursor = decodeDeliveryRecoveryCursor(result.nextCursor);
+    if (!cursor || cursor.dropId !== (request.dropId ?? null) || cursor.force !== (request.force === true)) return null;
+  }
+  return result;
+}
+
+function decodeAdminFinalize(value: unknown, request: AdminIrlRedeemFinalizeRequest | AdminIrlRedeemFinalizeStatusRequest) {
+  const result = parseAdminIrlRedeemFinalizeResult(value) ?? parseAdminIrlRedeemFinalizePendingResponse(value);
+  if (!result) return null;
+  // Malformed successes can be retried. A different operation must fail immediately.
+  if (('processed' in result && 'requestId' in request &&
+    (result.dropId !== request.dropId || result.requestId !== request.requestId)) ||
+    ('operationId' in result && 'operationId' in request && result.operationId !== request.operationId)) {
+    throw new Error('Invalid Admin IRL redeem finalization response');
+  }
+  return result;
+}
+
+function decodeStripeClaim(value: unknown) {
+  return parseStripeReceiptClaimResponse(value) ?? parseStripeReceiptClaimPendingResponse(value);
+}
 
 export const commerceRoutes = {
-  reveal: route<RevealDudesRequest, RevealDudesResponse>()('/boxes/reveal', 65_000),
-  checkout: route<StripeCheckoutSessionRequest, StripeCheckoutSessionResponse>()('/checkout/session', 35_000),
-  dmxOrders: route<{ sessionIds: string[]; chainId?: DmxStripeChainId }, { orders: DmxStripeOrderSummary[] }>()(DMX_STRIPE_ORDERS_PATH),
-  deliveryPrepare: route<PrepareDeliveryRequest, PrepareDeliveryResponse>()('/delivery/prepare', 65_000),
-  transferPrepare: route<PrepareReceiptTransferRequest, PrepareReceiptTransferResponse>()('/receipts/transfer/prepare', 65_000),
-  adminPrepare: route<AdminIrlRedeemPrepareRequest, AdminIrlRedeemPreparedTxResponse>()('/admin/irl-redeem/prepare', 65_000),
-  adminFinalize: route<AdminIrlRedeemFinalizeRequest, AdminFinalizeResponse>()(
-    '/admin/irl-redeem/finalize', ADMIN_IRL_REDEEM_FINALIZE_HTTP_TIMEOUT_MS,
-  ),
-  adminFinalizeStatus: route<AdminIrlRedeemFinalizeStatusRequest, AdminFinalizeResponse>()(
-    ADMIN_IRL_REDEEM_FINALIZE_STATUS_PATH, ADMIN_IRL_REDEEM_FINALIZE_HTTP_TIMEOUT_MS,
-  ),
-  issue: route<IssueReceiptsRequest, IssueReceiptsResult>()('/delivery/receipts/issue', 65_000),
-  recover: route<RecoverDeliveryOrdersRequest, RecoverDeliveryOrdersResult>()('/delivery/receipts/recover', 65_000),
-  claimPrepare: route<PrepareIrlClaimRequest, PrepareIrlClaimResponse>()('/claims/irl/prepare', 65_000),
-  stripeClaim: route<StripeReceiptClaimRequest, StripeClaimResponse>()(
-    STRIPE_RECEIPT_CLAIM_START_PATH, STRIPE_RECEIPT_CLAIM_HTTP_TIMEOUT_MS,
-  ),
-  stripeClaimStatus: route<StripeReceiptClaimStatusRequest, StripeClaimResponse>()(
-    STRIPE_RECEIPT_CLAIM_STATUS_PATH, STRIPE_RECEIPT_CLAIM_HTTP_TIMEOUT_MS,
-  ),
+  reveal: validatedRoute('/boxes/reveal', (value, request: RevealDudesRequest) =>
+    parseRevealDudesResponse(value, normalizeDropId(request.dropId)), 65_000),
+  checkout: checkoutRoute,
+  deliveryPrepare: validatedRoute('/delivery/prepare', (value, _request: PrepareDeliveryRequest) =>
+    parseDeliveryPrepareResponse(value), 65_000),
+  transferPrepare: validatedRoute('/receipts/transfer/prepare', (value, request: PrepareReceiptTransferRequest) => {
+    const result = parseReceiptTransferPrepareResponse(value);
+    return result && result.dropId === normalizeDropId(request.dropId) &&
+      result.certificateId === request.receiptAssetId.trim() ? result : null;
+  }, 65_000),
+  adminPrepare: validatedRoute('/admin/irl-redeem/prepare', (value, request: AdminIrlRedeemPrepareRequest) => {
+    const result = parseAdminIrlRedeemPrepareResponse(value);
+    return result && result.dropId === normalizeDropId(request.dropId) &&
+      result.itemCount === request.itemIds.length ? result : null;
+  }, 65_000),
+  adminFinalize: validatedRoute('/admin/irl-redeem/finalize', (value, request: AdminIrlRedeemFinalizeRequest) =>
+    decodeAdminFinalize(value, request), ADMIN_IRL_REDEEM_FINALIZE_HTTP_TIMEOUT_MS),
+  adminFinalizeStatus: validatedRoute(ADMIN_IRL_REDEEM_FINALIZE_STATUS_PATH, (value, request: AdminIrlRedeemFinalizeStatusRequest) =>
+    decodeAdminFinalize(value, request), ADMIN_IRL_REDEEM_FINALIZE_HTTP_TIMEOUT_MS),
+  issue: validatedRoute('/delivery/receipts/issue', (value, request: IssueReceiptsRequest) => {
+    const result = parseIssueReceiptsResult(value);
+    return result?.deliveryId === request.deliveryId ? result : null;
+  }, 65_000),
+  recover: validatedRoute('/delivery/receipts/recover', decodeDeliveryRecovery, 65_000),
+  claimPrepare: validatedRoute('/claims/irl/prepare', (value, _request: PrepareIrlClaimRequest) =>
+    parseIrlClaimPrepareResponse(value), 65_000),
+  stripeClaim: validatedRoute(STRIPE_RECEIPT_CLAIM_START_PATH, (value, _request: StripeReceiptClaimRequest) =>
+    decodeStripeClaim(value), STRIPE_RECEIPT_CLAIM_HTTP_TIMEOUT_MS),
+  stripeClaimStatus: validatedRoute(STRIPE_RECEIPT_CLAIM_STATUS_PATH, (value, request: StripeReceiptClaimStatusRequest) => {
+    const result = decodeStripeClaim(value);
+    return result && 'operationId' in result && result.operationId !== request.operationId ? null : result;
+  }, STRIPE_RECEIPT_CLAIM_HTTP_TIMEOUT_MS),
 };

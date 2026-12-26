@@ -25,6 +25,7 @@ import {
   BOX_MINTER_CONFIG_DISCRIMINATOR,
 } from '../../../../shared/boxMinterConfigCodec.ts';
 import { IRL_CLAIM_CODE_DIGITS } from '../../../../shared/claimCodes.ts';
+import type { RecoverDeliveryOrdersRequest } from '../../../../shared/contracts.ts';
 import { readCommerceRecord, requireCommerceKey } from '../src/commerceTransactions.ts';
 import {
   persistPendingReceiptSubmission,
@@ -107,10 +108,11 @@ function dependencies(overrides: Record<string, unknown> = {}) {
       receiptTxs: [SIGNATURE],
       closeDeliveryTx: null,
     }),
-    recover: async () => ({
+    recover: async ({ cursor }: RecoverDeliveryOrdersRequest) => ({
       attempted: 1,
       recovered: 1,
       remainingProcessing: 0,
+      ...(cursor === undefined ? {} : { nextCursor: null }),
       walletRecovery: { remainingProcessing: 0, nextCheckAt: null },
       results: [{
         dropId: 'card_nft_2',
@@ -270,8 +272,9 @@ test('recovery route accepts the first page and reports recovery metrics', async
   assert.equal(result.recoveryMode, 'page');
   assert.equal(result.attempted, 1);
   assert.equal(result.recovered, 1);
-  const payload = await result.response.json() as { walletRecovery: { nextCheckAt: null } };
+  const payload = await result.response.json() as { walletRecovery: { nextCheckAt: null }; nextCursor: null };
   assert.equal(payload.walletRecovery.nextCheckAt, null);
+  assert.equal(payload.nextCursor, null);
 });
 
 test('legacy broad recovery is rejected before commerce reads or external work', async () => {

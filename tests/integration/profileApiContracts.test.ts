@@ -18,7 +18,24 @@ import { handleProfileWriteRequest, PROFILE_ADDRESSES_PATH } from '../../cloud/w
 import { ADMIN_DELIVERY_ORDER_OWNERS_PATH, ADMIN_PROFILE_PATH, handleStaffReadRequest } from '../../cloud/workers/api/src/staffReads.ts';
 import { createCommerceD1Harness, d1Database, seedCommerceDocuments } from '../../cloud/workers/api/test/commerceD1Harness.ts';
 import { createOpsTestDatabase } from '../../cloud/workers/api/test/opsTestDatabase.ts';
+import { ADDRESS_ID, d1Dependencies, request } from '../../cloud/workers/api/test/profileWriteTestSupport.ts';
 import { ADMIN, NOW_MS, UID } from '../../cloud/workers/api/test/readTestFixtures.ts';
+
+test('the Worker rejects mismatched or private saved address data before sending a success response', async t => {
+  const commerce = createCommerceD1Harness();
+  t.after(() => commerce.database.close());
+  const address = { id: ADDRESS_ID, encrypted: 'cipher', country: 'US', hint: '10…01' };
+  for (const patch of [{ id: 'X'.repeat(20) }, { encrypted: 'another-cipher' }, { wallet: ADMIN }]) {
+    const saveProfileAddress = t.mock.fn(async () => ({ ...address, ...patch }));
+    const { response } = await handleProfileWriteRequest(
+      request(PROFILE_ADDRESSES_PATH, address), { COMMERCE_DB: commerce.db }, PROFILE_ADDRESSES_PATH, {},
+      d1Dependencies(async () => assert.fail('Unexpected provider call'), { saveProfileAddress }),
+    );
+    assert.equal(saveProfileAddress.mock.callCount(), 1);
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), { ok: false, error: { code: 'internal', message: 'Profile request failed.' } });
+  }
+});
 
 test('profile clients decode Worker responses across sign-in, saved addresses and shipment lookups', async t => {
   const commerce = createCommerceD1Harness();

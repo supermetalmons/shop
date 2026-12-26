@@ -196,6 +196,13 @@ test('guest shipment history pages only its own DMX orders and rejects other sco
     assert.equal((await run({shipmentsPage: {cursor}})).response.status, 400);
   }
   assert.equal((await run({dropId: 'card_nft_2'})).response.status, 400);
+  const wrongNetwork = await handleDmxStripeHistory(request(DMX_STRIPE_HISTORY_PATH, guest.cookie, {chainId: 1}),
+    {...f.env, COMMERCE_DB: commerce.db}, {}, {
+      nowMs: () => NOW,
+      createRepository: () => ({queryShipmentHistoryPage: async () => page}),
+    });
+  assert.equal(wrongNetwork.response.status, 500);
+  assert.deepEqual(await wrongNetwork.response.json(), {ok: false, error: {code: 'internal', message: 'Profile request failed.'}});
   const ordinary = await f.bootstrap('/auth/anonymous/session');
   assert.equal((await run({}, ordinary.cookie)).response.status, 401);
 });

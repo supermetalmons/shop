@@ -1,5 +1,4 @@
-import type { ApiResult } from '../../../../shared/api/contracts.js';
-import { commerceRoutes } from '../../../../shared/api/commerce.js';
+import { dmxOrdersRoute } from '../../../../shared/api/dmxOrders.js';
 import { dmxStripeNetwork, isDmxStripeSessionId, DMX_STRIPE_FULFILLMENT_MODE, parseDmxStripeIdentity } from '../../../../shared/ethereum/dmxStripe.js';
 import type { DmxStripeOrderSummary } from '../../../../shared/ethereum/dmxStripeOrders.js';
 import { normalizeStripeCheckoutIdentity } from '../../../../shared/checkoutIdentity.js';
@@ -9,7 +8,7 @@ import { withAuthenticatedRequest } from './authenticatedRequest.js';
 import { createTimedAbortScope, raceReadWithSignal } from './boundedRequest.js';
 import { commerceKeys, D1CommerceRepository } from './commerceRepository.js';
 import { ProfileReadError } from './dataAccess.js';
-import { jsonResponse } from './httpResponse.js';
+import { apiResponse } from './httpResponse.js';
 import { profileReadFailure, readMethodNotAllowed, readProfileRequestBody, type ReadRequestResult } from './profileReadSupport.js';
 import { assertDmxGuestSubject, verifyDmxGuestRequestIdentity, type RequestAuthContext, type RequestIdentity } from './requestIdentity.js';
 import { toMillisMaybe } from './time.js';
@@ -21,7 +20,7 @@ import { readDmxStripeAllocationPreview } from './dmxStripeAllocationPreview.js'
 import type { DmxStripeAllocationInput } from './dmxStripeAllocation.js';
 import type { EthereumProviderEnvironment } from './ethereumProvider.js';
 
-export const DMX_STRIPE_ORDERS_PATH = commerceRoutes.dmxOrders.path;
+export const DMX_STRIPE_ORDERS_PATH = dmxOrdersRoute.path;
 
 type Dependencies = {
   createRepository: (db: D1Database) => Pick<D1CommerceRepository, 'getMany'>;
@@ -203,7 +202,7 @@ export async function handleDmxStripeOrders(request: Request, env: Pick<Env, 'CO
         } catch (error) {
           if (request.signal.aborted || !previewScope.signal.aborted) throw error;
         } finally { previewScope.dispose(); }
-        return { response: jsonResponse({ orders } satisfies ApiResult<typeof DMX_STRIPE_ORDERS_PATH>, 200), metrics, authOutcome: 'accepted' };
+        return { response: apiResponse(dmxOrdersRoute, { sessionIds: body.sessionIds, chainId }, { orders }), metrics, authOutcome: 'accepted' };
       } catch (error) { return profileReadFailure(error, request, identity, deadline, metrics); }
     });
 }

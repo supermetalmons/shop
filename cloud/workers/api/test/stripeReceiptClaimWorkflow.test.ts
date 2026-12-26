@@ -54,7 +54,7 @@ function harness() {
       calls.push('persist'); snapshot.operation.submission = submission;
     },
     broadcast: async () => {
-      assert.equal(snapshot.operation.submission?.signature, 'signature'); calls.push('broadcast');
+      assert.equal(snapshot.operation.submission?.signature, RECEIPT_RESULT.receiptTxs[0]); calls.push('broadcast');
     },
     complete: async () => { snapshot.operation.phase = 'complete'; snapshot.operation.result = RECEIPT_RESULT; },
     fail: async (_context: unknown, _snapshot: unknown, error: NonNullable<typeof snapshot.operation.error>, manual: boolean) => {

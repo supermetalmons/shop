@@ -313,7 +313,7 @@ async function addFulfillmentOrderToShipStation(
 
 export const shipStationShipmentOperations = [
   defineProfileWriteOperation({
-    path: fulfillmentRoutes.shipment.path,
+    route: fulfillmentRoutes.shipment,
     schema: shipStationShipmentSchema,
     maxBytes: MAX_SHIPSTATION_SHIPMENT_REQUEST_BYTES,
     timeoutMs: SHIPSTATION_SHIPMENT_OPERATION_TIMEOUT_MS,

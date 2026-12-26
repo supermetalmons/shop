@@ -18,7 +18,7 @@ import {
 } from './boundedRequest.js';
 import { withAuthenticatedRequest } from './authenticatedRequest.js';
 import { isRecord, ProfileReadError } from './dataAccess.js';
-import { jsonResponse } from './httpResponse.js';
+import { apiResponse } from './httpResponse.js';
 import { D1CommerceRepository } from './commerceRepository.js';
 import { resolveD1AuthWalletBinding } from './authWalletBindingD1.js';
 import {
@@ -231,12 +231,12 @@ export async function handleProfileReadRequest(
           throw new ProfileReadError('unauthenticated', 401, 'Wallet session changed. Sign in again.');
         }
         const matches = await boundedRead(common.repository.queryShipmentPresence({ ...presence, owner }));
-        return { response: jsonResponse(matches, 200), metrics, authOutcome: 'accepted' };
+        return { response: apiResponse(profileRoutes.shipmentPresence, presence, matches), metrics, authOutcome: 'accepted' };
       }
       if (requestBody.path === ANONYMOUS_STRIPE_DELIVERY_HISTORY_PATH) {
         const owner = identity.kind === 'staff-wallet' ? identity.wallet : stripeCheckoutAnonymousOwnerId(identity.authSubject);
         const shipments = await boundedRead(loadShipments({ ...common, owner, shipmentsPage: requestBody.shipmentsPage }));
-        return { response: jsonResponse(shipments, 200), metrics, authOutcome: 'accepted' };
+        return { response: apiResponse(profileRoutes.anonymousHistory, requestBody, shipments), metrics, authOutcome: 'accepted' };
       }
       if (requestBody.path === PROFILE_STATE_PATH) {
         const wallet = await boundedRead(resolveRequestWallet(
@@ -255,7 +255,7 @@ export async function handleProfileReadRequest(
             nextCursor: null,
           };
           return {
-            response: jsonResponse(response, 200),
+            response: apiResponse(profileRoutes.state, requestBody, response),
             metrics,
             authOutcome: 'accepted',
             profileStateSections: { profile: 'not-applicable', shipments: 'not-applicable' },
@@ -281,7 +281,7 @@ export async function handleProfileReadRequest(
             ? { nextCursor: shipmentPage.value.nextCursor } : {}),
         };
         return {
-          response: jsonResponse(response, 200),
+          response: apiResponse(profileRoutes.state, requestBody, response),
           metrics,
           authOutcome: 'accepted',
           profileStateSections: { profile: profile.status, shipments: shipments.status },
@@ -295,7 +295,7 @@ export async function handleProfileReadRequest(
       if (wallet !== ownerWallet) throw new ProfileReadError('unauthenticated', 401, 'Wallet session changed. Sign in again.');
       const shipments = await boundedRead(loadShipments({ ...common, owner: ownerWallet, shipmentsPage: requestBody.shipmentsPage }));
       const response: GetProfileShipmentsResponse = { responseMode: 'shipments', wallet, ...shipments };
-      return { response: jsonResponse(response, 200), metrics, authOutcome: 'accepted' };
+      return { response: apiResponse(profileRoutes.shipments, requestBody, response), metrics, authOutcome: 'accepted' };
     } catch (error) {
       return profileReadFailure(error, request, identity, deadline, metrics);
     }

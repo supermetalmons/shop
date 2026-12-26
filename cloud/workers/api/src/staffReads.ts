@@ -53,7 +53,7 @@ import {
 import { isRequestCancellationError, raceReadWithSignal } from './boundedRequest.js';
 import { withAuthenticatedRequest } from './authenticatedRequest.js';
 import { isRecord, ProfileReadError } from './dataAccess.js';
-import { jsonResponse } from './httpResponse.js';
+import { apiResponse } from './httpResponse.js';
 import { D1CommerceRepository, type CommerceDocumentRecord } from './commerceRepository.js';
 import {
   PROFILE_READ_TIMEOUT_MS,
@@ -529,11 +529,11 @@ export async function handleStaffReadRequest(
           throw new ProfileReadError('permission-denied', 403, 'Admin access denied.');
         }
         return {
-          response: jsonResponse(await boundedRead(loadDeliveryOrderOwners({
+          response: apiResponse(profileRoutes.deliveryOrderOwners, requestBody, await boundedRead(loadDeliveryOrderOwners({
             ...common,
             cursor: requestBody.cursor,
             pageSize: requestBody.pageSize,
-          })), 200),
+          }))),
           metrics,
           authOutcome: 'accepted',
         };
@@ -553,9 +553,7 @@ export async function handleStaffReadRequest(
           limit: requestBody.limit,
           includeUndated: requestBody.includeUndated,
         }));
-        const result = fulfillmentRoutes.orders.decode(page, requestBody);
-        if (!result) throw new ProfileReadError('internal', 500, 'Invalid fulfillment orders response.');
-        return { response: jsonResponse(result, 200), metrics, authOutcome: 'accepted' };
+        return { response: apiResponse(fulfillmentRoutes.orders, requestBody, page), metrics, authOutcome: 'accepted' };
       }
       if (requestBody.path === FULFILLMENT_MANUAL_REVIEW_PATH) {
         const { dropId, limit, cursor } = requestBody;
@@ -574,20 +572,18 @@ export async function handleStaffReadRequest(
           request,
           signal: deadline.signal,
         });
-        const result = fulfillmentRoutes.manualReview.decode(review, requestBody);
-        if (!result) throw new ProfileReadError('internal', 500, 'Invalid fulfillment manual-review response.');
-        return { response: jsonResponse(result, 200), metrics, authOutcome: 'accepted' };
+        return { response: apiResponse(fulfillmentRoutes.manualReview, requestBody, review), metrics, authOutcome: 'accepted' };
       }
       if (!walletHasAdminAccess(wallet, ADMIN_WALLETS)) {
         throw new ProfileReadError('permission-denied', 403, 'Admin access denied.');
       }
       const { ownerWallet, shipmentsPage } = requestBody;
       return {
-        response: jsonResponse(await boundedRead(loadAdminProfile(
+        response: apiResponse(profileRoutes.adminProfile, requestBody, await boundedRead(loadAdminProfile(
           { ...common, db: env.OPS_DB, ownerWallet },
           dependencies.loadProfileEmail,
           () => loadShipments({ ...common, owner: ownerWallet, shipmentsPage }),
-        )), 200),
+        ))),
         metrics,
         authOutcome: 'accepted',
       };

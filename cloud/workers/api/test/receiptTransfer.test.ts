@@ -33,7 +33,7 @@ const CONFIG = Keypair.generate().publicKey;
 const CERTIFICATE = Keypair.generate().publicKey;
 const BLOCKHASH = Keypair.generate().publicKey.toBase58();
 const HASH = bs58.encode(new Uint8Array(32).fill(7));
-const DROP_ID = 'receipt_transfer_test';
+const DROP_ID = 'card_nft_2';
 const METADATA_BASE = 'https://cdn.lil.org/nft/receipt_transfer_test/json';
 
 function testPublicKey(index: number): PublicKey {
@@ -42,10 +42,8 @@ function testPublicKey(index: number): PublicKey {
   return new PublicKey(bytes);
 }
 
-const baseDrop = Object.values(API_DROPS).find((drop) => drop.itemsPerBox > 0)!;
 const DROP: ApiDropConfig = {
-  ...baseDrop,
-  dropId: DROP_ID,
+  ...API_DROPS[DROP_ID],
   solanaCluster: 'devnet',
   boxMinterProgramId: PROGRAM.toBase58(),
   boxMinterConfigPda: CONFIG.toBase58(),

@@ -77,6 +77,18 @@ test('start requires an invocation id while status requires the complete code an
   assert.equal(fixture.ensured(), 0);
 });
 
+test('status rejects a pending response for another operation and retains same-operation recovery', async () => {
+  const fixture = harness();
+  fixture.snapshot.operation.operationId = `src-v1-${RECEIPT_REQUEST_ID}`;
+  const { response } = await handleStripeReceiptClaimWorkflowStatus(
+    request({ ...body, operationId: RECEIPT_OPERATION_ID }), env, {}, fixture.dependencies,
+  );
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get(STRIPE_CHECKOUT_RETRY_HEADER), 'same-operation');
+  assert.equal((await response.text()).includes(fixture.snapshot.operation.operationId), false);
+  assert.equal(fixture.ensured(), 0);
+});
+
 test('status is read-only and remains available while new admissions are disabled', async () => {
   const fixture = harness();
   const pending = await handleStripeReceiptClaimWorkflowStatus(request({ ...body, operationId: RECEIPT_OPERATION_ID }), env, {}, fixture.dependencies);
@@ -123,6 +135,18 @@ async function assertRejectedReplay(responses: Response[]) {
 }
 
 const legacyResult = { processed: true, dropId: 'card_nft_2', deliveryId: 1, receiptKind: 'box', receiptsTransferred: 1 };
+
+test('malformed completed claim details stop retries on start and status without exposing stored data', async t => {
+  const responses = await replayCompletedClaim(t, {}, { ...legacyResult, receiptTxs: ['invalid-saved-signature'] });
+  for (const response of responses) {
+    assert.equal(response.status, 409);
+    assert.equal(response.headers.get(STRIPE_CHECKOUT_RETRY_HEADER), null);
+    assert.deepEqual(await response.json(), {
+      ok: false,
+      error: { code: 'failed-precondition', message: 'We could not verify the completed receipt claim details. Please contact support.' },
+    });
+  }
+});
 
 test('start and status recover only missing legacy receipt signatures without rewriting the claim', async (t) => {
   const previous = bs58.encode(new Uint8Array(64).fill(1));
@@ -317,7 +341,7 @@ for (const [mode, handle] of [
       const claimKey = commerceKeys.claimCode(body.code);
       seedCommerceDocument(fixture, { key: claimKey, data: {
         namespace: 'stripe_receipt_v1', code: body.code, dropId: 'card_nft_2', deliveryId: 1,
-        boxId: 16, status: 'claimed', recipient: RECEIPT_RECIPIENT, receiptTxs: ['signature'],
+        boxId: 16, status: 'claimed', recipient: RECEIPT_RECIPIENT, receiptTxs: RECEIPT_RESULT.receiptTxs,
       } });
       seedCommerceDocument(fixture, { key: commerceKeys.deliveryOrder('card_nft_2', '1'), data: {
         dropId: 'card_nft_2', deliveryId: 1,

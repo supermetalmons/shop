@@ -1,7 +1,6 @@
 export type { FulfillmentStatus } from './lib/fulfillmentStatus';
 export type {
   AddFulfillmentOrderToShipStationRequest,
-  AddFulfillmentOrderToShipStationResponse,
   AdminIrlRedeemFinalizeResult,
   AdminIrlRedeemPreparedTxResponse,
   DeliveryOrderSummary,
@@ -29,10 +28,7 @@ export type {
   Profile,
   ProfileAddress,
   SaveProfileAddressRequest,
-  ProfileStateProfile,
-  ProfileStateSection,
   PurchaseFulfillmentShipStationLabelRequest,
-  PurchaseFulfillmentShipStationLabelResponse,
   RecoverDeliveryOrdersArgs,
   RecoverDeliveryOrdersResult,
   ReconcileProfileStateRequest,
@@ -47,9 +43,7 @@ export type {
   ShipStationMoney,
   ShipStationAddressPatch,
   ShipStationEditableAddressField,
-  UpdateFulfillmentAddressResponse,
   VoidFulfillmentShipStationLabelRequest,
-  VoidFulfillmentShipStationLabelResponse,
 } from '../shared/contracts';
 export { SHIPSTATION_EDITABLE_ADDRESS_FIELDS } from '../shared/contracts';
 export type { ShipStationPackageInput } from '../shared/shipstationPackage';

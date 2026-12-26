@@ -22,26 +22,40 @@ canonical implementation directly.
 
 ## Authenticated API contracts
 
-Declare each path, request, response and timeout in its feature module under
-[`api/`](api/). The default timeout is 20 seconds. The type-only
-[`contracts.ts`](api/contracts.ts) index lets TypeScript look up request and
-response types by path without loading other features in the browser.
+Define each route with [`validatedRoute`](api/validatedRoute.ts) in its
+[feature module](api/). Supply the path, a response decoder and an optional
+timeout. The default is 20 seconds. The [type-only index](api/contracts.ts)
+derives request and result types from each decoder without loading other
+features in the browser.
 
-Register the path in the Worker alongside its access policy. Bind its decoder
-with [`endpoint`](../src/api/endpoint.ts) in the client feature that uses it.
-The transport returns untrusted JSON. The decoder receives that value and the
-original request so it can check identities and cursors. A decoder can throw
-or return `null` with a caller-supplied error message. Keep workflow retries
-and HTTP status transitions in the feature client.
+The decoder receives untrusted JSON and the original request. Check the
+response shape and any relevant identities, selectors or cursors. Return the
+public result on success. Return `null` or throw on failure. The browser
+binds [`endpoint(route, message)`](../src/api/endpoint.ts) and uses the
+message or error factory for a null result. The client owns HTTP status
+transitions, retries and checks that require earlier requests.
 
-When both the Worker and client validate the same response, use
-[`validatedRoute`](api/validatedRoute.ts) and bind its `decode` method with
-[`endpoint`](../src/api/endpoint.ts). The decoder defines the
-request and response types for the route. The [fulfillment decoders](fulfillmentOrders.ts)
-check each order, its nested items and the page cursor. The Worker and
-client reject the entire page if any item fails validation. Older order
-responses may omit `nextCursor` and `relics`. Missing relics default to an
-empty list.
+Register the path and access policy in the Worker. For Zod request schemas,
+[`bindRequestSchema`](../cloud/workers/api/src/authenticatedRequest.ts)
+pairs the parsed body with a typed `respond` function. Other handlers call
+[`apiResponse`](../cloud/workers/api/src/httpResponse.ts) with the route,
+request and success payload. Apply header-dependent compatibility rules
+before decoding. Keep error responses in the feature handler. [Stripe
+checkout](stripeCheckoutSession.ts) requires HTTPS for hosted sessions
+before persisting them. A completed mainnet DMX checkout may return to a
+local HTTP storefront. The shared decoder checks the exact success URL
+against the requested return URL and the live session ID. When the caller
+omits the return URL, the browser supplies the page origin. The Worker
+uses the request origin as the same fallback for direct API requests.
+
+DMX shipment history checks each continuation cursor against the requested
+network's drop. Requests without a chain ID use Sepolia. The storefront
+still filters orders from older responses that contain multiple drops.
+
+The [fulfillment decoders](fulfillmentOrders.ts) check each order, its
+nested items and the page cursor. The Worker and client reject the entire
+page if any item fails validation. Older order responses may omit
+`nextCursor` and `relics`. Missing relics default to an empty list.
 
 Full fulfillment downloads send `includeUndated: true` on every order request.
 The Worker can then return a cursor with `processedAt: null` and the last
@@ -369,9 +383,10 @@ blocked if the charge or label cannot be verified.
 The Worker requires an active outbound label on the same shipment and
 rejects conflicting rate IDs. The submitted order version must match both
 before lookup and at commit. If the order changed, check its status again.
-The confirmation option is sent only to clients using versioned order
-tracking. A void observed during manual confirmation retires that ID and
-keeps the purchase blocked.
+Explicit label confirmation requires `X-Mons-Order-Tracking: 2`. Without it,
+the Worker returns HTTP 400 before checking the provider or updating the
+order. Older clients can still look up labels. A void observed during
+manual confirmation retires that ID and keeps the purchase blocked.
 
 If the provider confirms a void for the known purchased ID, the Worker
 keeps that ID and its voided status in `acceptedLabel`. If the purchase

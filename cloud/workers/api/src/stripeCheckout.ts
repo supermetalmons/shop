@@ -401,12 +401,7 @@ async function createStripeProviderSession(
         metadata: request.metadata,
         shipping_address_collection: { allowed_countries: [...request.allowedCountries] },
       }, { idempotencyKey: request.idempotencyKey });
-      const id = typeof session.id === 'string' ? session.id : '';
-      const url = typeof session.url === 'string' ? session.url : '';
-      if (!/^cs_(?:test|live)_[A-Za-z0-9_]+$/.test(id) || !url) {
-        throw new StripeCheckoutSessionError('unavailable', 'Stripe response did not include a checkout URL');
-      }
-      return { id, url, livemode: Boolean(session.livemode) };
+      return { id: session.id, url: session.url ?? '', livemode: session.livemode };
     } catch (error) {
       const settledProviderFailure = settledProviderStatus !== undefined &&
         (settledProviderStatus < 200 || settledProviderStatus >= 300);

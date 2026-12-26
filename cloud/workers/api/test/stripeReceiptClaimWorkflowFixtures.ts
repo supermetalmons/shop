@@ -1,3 +1,4 @@
+import bs58 from 'bs58';
 import type { StripeReceiptClaimResult } from '../../../../shared/contracts.js';
 import type { ReceiptClaimWorkflowSnapshot, ReceiptClaimWorkflowSubmission } from '../src/stripeReceiptClaimWorkflowState.js';
 
@@ -6,7 +7,8 @@ export const RECEIPT_REQUEST_ID = '123e4567-e89b-42d3-a456-426614174001';
 export const RECEIPT_RETRY_ID = '123e4567-e89b-42d3-a456-426614174002';
 export const RECEIPT_RECIPIENT = '8wtxG6HMg4sdYGixfEvJ9eAATheyYsAU3Y7pTmqeA5nM';
 export const RECEIPT_RESULT: StripeReceiptClaimResult = {
-  processed: true, dropId: 'card_nft_2', deliveryId: 1, receiptTxs: ['signature'], receiptKind: 'box', receiptsTransferred: 1,
+  processed: true, dropId: 'card_nft_2', deliveryId: 1, receiptKind: 'box', receiptsTransferred: 1,
+  receiptTxs: [bs58.encode(new Uint8Array(64).fill(5))],
 };
 
 export function receiptWorkflowSnapshot(): ReceiptClaimWorkflowSnapshot {
@@ -33,7 +35,7 @@ export function receiptWorkflowSnapshot(): ReceiptClaimWorkflowSnapshot {
 
 export function receiptWorkflowSubmission(): ReceiptClaimWorkflowSubmission {
   return {
-    signature: 'signature', signedTransactionBase64: 'signed-bytes', blockhash: 'blockhash',
+    signature: RECEIPT_RESULT.receiptTxs[0], signedTransactionBase64: 'signed-bytes', blockhash: 'blockhash',
     lastValidBlockHeight: 100, preparedAtMs: 1000, status: 'prepared',
     target: {
       flow: 'legacy_pack', receiptAssetId: 'asset', figureIds: [], dropId: 'card_nft_2', network: 'mainnet-beta',

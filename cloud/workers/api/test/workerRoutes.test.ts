@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { commerceRoutes } from '../../../../shared/api/commerce.ts';
+import { dmxOrdersRoute } from '../../../../shared/api/dmxOrders.ts';
 import { fulfillmentRoutes } from '../../../../shared/api/fulfillment.ts';
 import { preorderRoutes } from '../../../../shared/api/preorders.ts';
 import { profileRoutes } from '../../../../shared/api/profile.ts';
@@ -156,12 +157,13 @@ function routeContract(pathname: string) {
 
 test('every authenticated client contract resolves to one exact Worker route', () => {
   const routes = [
-    ...Object.values(commerceRoutes), ...Object.values(fulfillmentRoutes),
+    ...Object.values(commerceRoutes), dmxOrdersRoute, ...Object.values(fulfillmentRoutes),
     ...Object.values(preorderRoutes), ...Object.values(profileRoutes),
   ];
   assert.equal(routes.length, 37);
   assert.equal(new Set(routes.map(route => route.path)).size, routes.length);
-  for (const { path, timeoutMs } of routes) {
+  for (const { path, timeoutMs, decode } of routes) {
+    assert.equal(typeof decode, 'function', path);
     assert.ok(workerRouteRegistry.exactPaths.includes(path), path);
     assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0, path);
   }

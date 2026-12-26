@@ -32,7 +32,7 @@ import {
   rethrowDeferredWorkRegistrationError,
   type DeferredWork,
 } from './deferredWork.js';
-import { httpStatusForApiErrorCode, jsonResponse } from './httpResponse.js';
+import { apiResponse, httpStatusForApiErrorCode, jsonResponse } from './httpResponse.js';
 import { RevealSubmissionStoragePausedError } from './revealSubmissionD1.js';
 import { resolveRevealSubmission } from './revealSubmissionLifecycle.js';
 import {
@@ -442,7 +442,7 @@ export async function handleRevealDudes(
           submission,
         );
         return {
-          response: jsonResponse({ signature, dudeIds: submission.dudeIds }, 200),
+          response: apiResponse(commerceRoutes.reveal, body, { signature, dudeIds: submission.dudeIds }),
           metrics,
           authOutcome,
           dropId,

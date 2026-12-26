@@ -39,16 +39,14 @@ const PACK = Keypair.generate().publicKey;
 const RECEIPT = Keypair.generate().publicKey;
 const BLOCKHASH = Keypair.generate().publicKey.toBase58();
 const HASH = bs58.encode(new Uint8Array(32).fill(7));
-const DROP_ID = 'admin_irl_redeem_prepare_test';
+const DROP_ID = 'card_nft_2';
 const METADATA_BASE = 'https://cdn.lil.org/nft/admin_irl_redeem_prepare_test/json';
 const REQUEST_ID = 'AbCdEfGhIjKlMnOpQrSt';
 const ATTEMPT_ID = '8dc66f5f-0f2d-46aa-85c3-f8744dc46ad5';
 const REQUEST_UPDATE_TIME = '2026-08-20T00:00:01.000Z';
 
 const DROP: ApiDropConfig = {
-  ...API_DROPS.card_nft_2,
-  dropId: DROP_ID,
-  dropFamily: 'card_nft_2',
+  ...API_DROPS[DROP_ID],
   solanaCluster: 'devnet',
   boxMinterProgramId: PROGRAM.toBase58(),
   boxMinterConfigPda: CONFIG.toBase58(),

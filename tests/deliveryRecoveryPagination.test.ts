@@ -7,7 +7,8 @@ import {
   encodeDeliveryRecoveryCursor,
   type DeliveryRecoveryCursor,
 } from '../shared/deliveryRecoveryPagination.ts';
-import { createCommerceApiClient, parseRecoverDeliveryOrdersResult } from '../src/api/commerce.ts';
+import { parseRecoverDeliveryOrdersResult } from '../shared/commerceResponses.ts';
+import { createCommerceApiClient } from '../src/api/commerce.ts';
 
 const cursor: DeliveryRecoveryCursor = {
   version: 1,

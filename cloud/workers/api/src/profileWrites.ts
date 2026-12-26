@@ -9,8 +9,7 @@ import {
 } from '../../../../shared/fulfillmentAccess.js';
 import { FULFILLMENT_STATUS_OPTIONS } from '../../../../shared/fulfillmentStatus.js';
 import {
-  FULFILLMENT_EXPECTED_STATUS_HEADER, FULFILLMENT_ORDER_TRACKING_HEADER, FULFILLMENT_ORDER_TRACKING_VERSIONED,
-  FULFILLMENT_TRACKING_HEADER,
+  FULFILLMENT_EXPECTED_STATUS_HEADER, FULFILLMENT_TRACKING_HEADER,
 } from '../../../../shared/fulfillmentTracking.js';
 import {
   createProfileAddressId,
@@ -36,10 +35,7 @@ import {
   runCriticalRequestOperation,
 } from './boundedRequest.js';
 import { classifyAuthenticatedRequestError, requestIdentityErrorDetails, withAuthenticatedRequest } from './authenticatedRequest.js';
-import {
-  isRecord,
-  ProfileReadError,
-} from './dataAccess.js';
+import { ProfileReadError } from './dataAccess.js';
 import {
   apiErrorBody,
   httpStatusForApiErrorCode,
@@ -63,6 +59,7 @@ import {
   type ProfileWriteDependencies,
   type ProfileWriteEnv,
   defineProfileWriteOperation,
+  orderTrackingForRequest,
 } from './profileWriteOperation.js';
 import {
   pauseForRatePoll,
@@ -83,8 +80,6 @@ import { EthereumApiError } from './ethereumError.js';
 import { isEthereum111kFenceError } from '../../../../shared/ethereum/control.js';
 
 export const PROFILE_ADDRESSES_PATH = profileRoutes.addresses.path;
-const FULFILLMENT_ORDER_STATUS_PATH = fulfillmentRoutes.orderStatus.path;
-const FULFILLMENT_ORDER_ADDRESS_PATH = fulfillmentRoutes.orderAddress.path;
 
 type ProfileWriteMetrics = {
   upstreamCalls: number;
@@ -302,7 +297,7 @@ async function requireEthereumFulfillmentWrites(env: ProfileWriteEnv, dropId: st
 
 const profileWriteOperationDefinitions = [
   defineProfileWriteOperation({
-    path: PROFILE_ADDRESSES_PATH,
+    route: profileRoutes.addresses,
     schema: saveAddressSchema,
     maxBytes: MAX_SAVE_ADDRESS_BYTES,
     timeoutMs: PROFILE_WRITE_TIMEOUT_MS,
@@ -317,7 +312,7 @@ const profileWriteOperationDefinitions = [
     ),
   }),
   defineProfileWriteOperation({
-    path: FULFILLMENT_ORDER_STATUS_PATH,
+    route: fulfillmentRoutes.orderStatus,
     schema: fulfillmentStatusSchema,
     maxBytes: MAX_STATUS_REQUEST_BYTES,
     timeoutMs: PROFILE_WRITE_TIMEOUT_MS,
@@ -326,7 +321,7 @@ const profileWriteOperationDefinitions = [
     ),
   }),
   defineProfileWriteOperation({
-    path: FULFILLMENT_ORDER_ADDRESS_PATH,
+    route: fulfillmentRoutes.orderAddress,
     schema: fulfillmentAddressSchema,
     maxBytes: MAX_FULFILLMENT_ADDRESS_REQUEST_BYTES,
     timeoutMs: PROFILE_WRITE_TIMEOUT_MS,
@@ -372,16 +367,7 @@ export async function handleProfileWriteRequest(
       if (isStaffOnlyApiPath(path) && !isStaffRequestIdentity(identity)) {
         throw new ProfileReadError('unauthenticated', 401, 'Staff wallet authentication is required.');
       }
-      const protocol = request.headers.get(FULFILLMENT_ORDER_TRACKING_HEADER);
-      const versioned = protocol === FULFILLMENT_ORDER_TRACKING_VERSIONED;
-      const labelTracking = request.headers.get(FULFILLMENT_TRACKING_HEADER) === 'label';
-      const labelOperation = path === fulfillmentRoutes.label.path || path === fulfillmentRoutes.rates.path ||
-        path === fulfillmentRoutes.labelPurchase.path;
-      const includeTracking = versioned
-        ? labelOperation || path === fulfillmentRoutes.labelVoid.path || path === fulfillmentRoutes.shipment.path ||
-          path === fulfillmentRoutes.orderStatus.path
-        : (protocol === '1' && labelOperation) || (labelTracking && path === fulfillmentRoutes.shipment.path);
-      const orderTracking: CommerceWriteCommon['orderTracking'] = includeTracking ? {} : undefined;
+      const orderTracking = orderTrackingForRequest(path, request.headers);
       const common = {
         orderTracking,
         nowMs: dependencies.nowMs(),
@@ -397,21 +383,14 @@ export async function handleProfileWriteRequest(
         signal: deadline.signal,
         uid,
       })), deadline.signal);
-      const payload = await runCriticalRequestOperation(() => Promise.resolve().then(() => {
+      const response = await runCriticalRequestOperation(() => Promise.resolve().then(() => {
         deadline.signal.throwIfAborted();
         return operation({ wallet, common, env, dependencies, headers: request.headers });
       }), {
         deadline,
         defer: dependencies.defer,
       });
-      // Older fulfillment tabs reject unknown tracking fields.
-      if (!versioned && path === fulfillmentRoutes.label.path && isRecord(payload)) delete payload.canConfirmLabel;
-      if (!labelTracking && isRecord(payload) && isRecord(payload.label)) delete payload.label.trackable;
-      if (orderTracking?.snapshot && isRecord(payload)) {
-        payload.fulfillmentTrackingCode = orderTracking.snapshot.fulfillmentTrackingCode;
-        if (versioned) payload.fulfillmentTrackingVersion = orderTracking.snapshot.fulfillmentTrackingVersion;
-      }
-      return { response: jsonResponse(payload, 200), metrics, authOutcome: 'accepted' };
+      return { response, metrics, authOutcome: 'accepted' };
     } catch (error) {
       rethrowDeferredWorkRegistrationError(error);
       if (isRequestCancellationError(request, error)) throw error;

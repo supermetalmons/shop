@@ -230,9 +230,11 @@ type LabelWrite = LabelOrder & { expected: ShipStationExpectation; emailReview?:
 export function purchasedLabelDetails(label: FulfillmentShipStationLabel, rate: FulfillmentShipStationRate, wallet: string) {
   return {
     rateId: rate.rateId, purchasedBy: wallet,
-    carrierId: rate.carrierId, carrierCode: rate.carrierCode, carrierName: rate.carrierName,
+    ...(rate.carrierId ? { carrierId: rate.carrierId } : {}),
+    carrierCode: rate.carrierCode, carrierName: rate.carrierName,
     ...(rate.trackable !== undefined ? { trackable: rate.trackable } : {}),
-    serviceCode: rate.serviceCode, serviceName: rate.serviceName,
+    ...(rate.serviceCode ? { serviceCode: rate.serviceCode } : {}),
+    serviceName: rate.serviceName,
     ...label,
   };
 }

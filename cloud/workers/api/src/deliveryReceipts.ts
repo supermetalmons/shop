@@ -13,7 +13,7 @@ import type { ProfileProviderFetch } from './boundedResponse.js';
 import { isRequestCancellationError, runCriticalRequestOperation } from './boundedRequest.js';
 import { requestIdentityErrorDetails, withAuthenticatedRequest } from './authenticatedRequest.js';
 import { ProfileReadError } from './dataAccess.js';
-import { httpStatusForApiErrorCode, jsonResponse } from './httpResponse.js';
+import { apiResponse, httpStatusForApiErrorCode, jsonResponse } from './httpResponse.js';
 import { rethrowDeferredWorkRegistrationError, type DeferredWork } from './deferredWork.js';
 import { D1CommerceRepository } from './commerceRepository.js';
 import { deliveryRecoveryFailure } from './deliveryRecoveryAttempt.js';
@@ -176,7 +176,7 @@ export async function handleDeliveryReceiptRequest(
           { deadline, defer },
         );
         return {
-          response: jsonResponse(result, 200, {
+          response: apiResponse(commerceRoutes.issue, body, result, 200, {
             headers: { 'Timing-Allow-Origin': '*' },
           }),
           metrics,
@@ -200,7 +200,7 @@ export async function handleDeliveryReceiptRequest(
         { deadline, defer },
       );
       return {
-        response: jsonResponse(result, 200, {
+        response: apiResponse(commerceRoutes.recover, body, result, 200, {
           headers: { 'Timing-Allow-Origin': '*' },
         }),
         metrics,

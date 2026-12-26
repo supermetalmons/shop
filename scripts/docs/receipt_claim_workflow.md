@@ -18,6 +18,12 @@ Operations retain a 15-minute automatic confirmation window. A terminal retryabl
 
 Existing processing claims retain their original receiver and known submissions when adopted by a Workflow. Existing claimed results remain readable. Signed transaction bytes are stored in D1 and are not returned by Workflow steps or API responses.
 
+If a completed claim fails response validation, both start and status return
+HTTP 409 with `failed-precondition`. The client stops polling and directs the
+holder to support. Check the stored result against the confirmed transfer
+before taking any further action. A response validation failure does not
+reverse the transfer or start another Workflow.
+
 The [receipt target resolver](../../cloud/workers/api/src/stripeReceiptClaimTarget.ts)
 checks the order when reserving, retrying, preparing, broadcasting and completing
 a claim. A recorded source must match the order. A claim without a source uses

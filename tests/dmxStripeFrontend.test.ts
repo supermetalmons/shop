@@ -22,6 +22,7 @@ Object.defineProperty(navigator, 'locks', {configurable: true, value: createBrow
 const { act, cleanup, fireEvent, render, renderHook, waitFor, within } = await import('@testing-library/react');
 const { default: DmxSalePage, SalePageWithFeedback, visibleToast, watchToastTimer } = await import('./helpers/dmxSalePage.tsx');
 const { useDmxStripeCheckout } = await import('../src/ethereum/useDmxStripeCheckout.ts');
+const { createStripeCheckoutSession } = await import('../src/api/commerce.ts');
 
 const SUBJECT = 'anon:123e4567-e89b-42d3-a456-426614174000';
 const OTHER_SUBJECT = 'anon:123e4567-e89b-42d3-a456-426614174001';
@@ -1637,6 +1638,48 @@ test('mainnet checkout uses the live guest flow and its configured USD 199 unit 
   assert.deepEqual(loadStripeCheckoutMarkers(markerStorage).map(marker => ({dropId: marker.dropId, sessionId: marker.sessionId})),
     [{dropId: DMX_MAINNET_STRIPE_DROP_ID, sessionId: 'cs_live_dmx_mainnet'}]);
 });
+
+test('a DMX checkout without a return URL uses the requesting origin and rejects another port', async () => {
+  const f = mainnetFixture();
+  const origin = 'http://localhost:5173';
+  dom.reconfigure({url: `${origin}/${DMX_MAINNET_STRIPE_DROP_ID}?keep=1#cards`});
+  const request = {dropId: DMX_MAINNET_STRIPE_DROP_ID, quantity: 1};
+  const operationId = crypto.randomUUID();
+  const url = `${origin}/?stripe_checkout=success&session_id=${f.state.checkout.id}`;
+  f.state.checkout.url = url;
+  const session = await createStripeCheckoutSession(request, operationId);
+  assert.equal(session.url, url);
+  assert.equal(f.requests.find(call => call.path === '/api/checkout/session')?.body.returnUrl, origin);
+  f.state.checkout.url = url.replace('5173', '5174');
+  await assert.rejects(createStripeCheckoutSession(request, operationId), /Invalid Stripe checkout session response/);
+});
+
+for (const matches of [true, false]) {
+  test(`a completed localhost checkout ${matches ? 'returns to the original DMX page' : 'rejects another session'}`, async () => {
+    const f = mainnetFixture();
+    dom.reconfigure({url: `http://localhost:5173/${DMX_MAINNET_STRIPE_DROP_ID}`});
+    const pending = Promise.withResolvers<void>();
+    f.state.checkoutWait = pending.promise;
+    const {view} = f.mount(1);
+    fireEvent.click(await view.findByRole('button', {name: /Checkout/}));
+    const call = await waitFor(() => {
+      const checkout = f.requests.find(request => request.path === '/api/checkout/session');
+      assert.ok(checkout);
+      return checkout;
+    });
+    const sessionId = matches ? f.state.checkout.id : 'cs_live_other';
+    f.state.checkout.url = `${call.body.returnUrl}&stripe_checkout=success&session_id=${sessionId}`;
+    await act(async () => pending.resolve());
+    if (matches) {
+      await waitFor(() => assert.deepEqual(redirects, [f.state.checkout.url]));
+      assert.equal(loadStripeCheckoutMarkers(markerStorage)[0]?.sessionId, sessionId);
+    } else {
+      await waitFor(() => assert.ok(f.toasts.includes('Invalid Stripe checkout session response')));
+      assert.deepEqual(redirects, []);
+      assert.deepEqual(loadStripeCheckoutMarkers(markerStorage), []);
+    }
+  });
+}
 
 test('a stale mainnet Checkout button checks visibility before creating a live session', async () => {
   const f = mainnetFixture();

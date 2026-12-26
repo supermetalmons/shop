@@ -71,6 +71,8 @@ test('production storefront builds', async t => {
     assert.ok(!shop.modules.some(id => id.endsWith('/components/DeliveryForm.tsx')));
     const dmx = graph('/ethereum/DmxSaleRuntime.tsx');
     assert.ok(dmx.modules.some(id => id.endsWith('/ethereum/dmxPurchaseJournal.ts')));
+    assert.ok(dmx.modules.some(id => id.endsWith('/shared/ethereum/dmxStripeOrders.ts')));
+    assert.ok(!shop.modules.some(id => id.endsWith('/shared/ethereum/dmxStripeOrders.ts')));
     assert.deepEqual(dmx.modules.filter(id => id.endsWith('/components/DeliveryForm.tsx') ||
       id.endsWith('/shared/ethereum/tarot.ts') || id.endsWith('/ethereum/useEthereum111k.ts')), []);
     assert.ok(!shop.modules.some(id => id.endsWith('/shared/cardNft2CommonIds.json')));

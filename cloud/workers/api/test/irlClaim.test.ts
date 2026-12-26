@@ -40,7 +40,7 @@ const CERTIFICATE = Keypair.generate().publicKey;
 const BLOCKHASH = Keypair.generate().publicKey.toBase58();
 const BLOCKHASH_CONTEXT_SLOT = 123;
 const HASH = bs58.encode(new Uint8Array(32).fill(7));
-const DROP_ID = 'irl_claim_test';
+const DROP_ID = 'card_nft_2';
 
 function testPublicKey(index: number): PublicKey {
   const bytes = new Uint8Array(32);
@@ -48,10 +48,8 @@ function testPublicKey(index: number): PublicKey {
   return new PublicKey(bytes);
 }
 
-const baseDrop = Object.values(API_DROPS).find((drop) => drop.itemsPerBox > 0)!;
 const DROP: ApiDropConfig = {
-  ...baseDrop,
-  dropId: DROP_ID,
+  ...API_DROPS[DROP_ID],
   solanaCluster: 'devnet',
   boxMinterProgramId: PROGRAM.toBase58(),
   boxMinterConfigPda: CONFIG.toBase58(),

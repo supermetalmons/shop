@@ -818,6 +818,19 @@ test('checkout deadline bounds a non-cooperative wallet-binding read', async () 
   assert.equal(providerCalls, 0);
 });
 
+test('checkout rejects a session the browser cannot decode before writing it', async () => {
+  for (const invalid of [{ id: 'bad-id' }, { url: 'http://example.test' }, { extra: true }]) {
+    let writes = 0;
+    const result = await handleStripeCheckoutSession(request({ dropId: DROP.dropId }), env(), {}, dependencies({
+      createProviderSession: async () => ({ id: 'cs_test_123', url: 'https://checkout.stripe.com', livemode: false, ...invalid }),
+      persistCheckout: async () => { writes++; },
+    }));
+    assert.equal(result.response.status, 502);
+    assert.equal(result.response.headers.get(STRIPE_CHECKOUT_RETRY_HEADER), null);
+    assert.equal(writes, 0);
+  }
+});
+
 test('checkout treats a fully received malformed Stripe success as definitive', async () => {
   const result = await handleStripeCheckoutSession(
     request({ dropId: DROP.dropId }),

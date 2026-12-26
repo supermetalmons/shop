@@ -1,3 +1,4 @@
+import { commerceRoutes, type AdminIrlRedeemFinalizeRequest } from '../../../../shared/api/commerce.js';
 import {
   ADMIN_IRL_REDEEM_FINALIZE_HTTP_TIMEOUT_MS,
   ADMIN_IRL_REDEEM_FINALIZE_POLL_INTERVAL_MS,
@@ -7,12 +8,12 @@ import {
   isAdminIrlRedeemFinalizeOperationId,
   type AdminIrlRedeemFinalizeOperationId,
   type AdminIrlRedeemFinalizePendingResponse,
+  type AdminIrlRedeemFinalizeResult,
   type AdminIrlRedeemFinalizeRecovery,
 } from '../../../../shared/contracts.js';
 import { isMainnetOnlyStaffWallet } from '../../../../shared/fulfillmentAccess.js';
 import { loadAdminIrlRedeemFinalizeWorkflowResult } from './adminIrlRedeemFinalizeWorkflowStages.js';
 import { readAdminIrlRedeemFinalizeRequest, resolveAdminIrlRedeemFinalizeStaffWallet } from './adminIrlRedeemFinalizeRequest.js';
-import type { AdminIrlRedeemFinalizeWorkflowReservation } from './adminIrlRedeemFinalizeTypes.js';
 import {
   AdminIrlRedeemFinalizeError,
   adminIrlRedeemFinalizeWorkflowError,
@@ -47,7 +48,7 @@ import {
   isStaffRequestIdentity,
   verifyRequestIdentity,
 } from './requestIdentity.js';
-import { httpStatusForApiErrorCode, jsonResponse } from './httpResponse.js';
+import { ApiResponseError, apiResponse, httpStatusForApiErrorCode, jsonResponse } from './httpResponse.js';
 
 export { ADMIN_IRL_REDEEM_FINALIZE_STATUS_PATH };
 
@@ -99,16 +100,26 @@ function failureResponse(error: RouteError): Response {
   }, httpStatusForApiErrorCode(error.code, 502), { headers: TIMING_RESPONSE_HEADERS });
 }
 
-function pendingResponse(operationId: AdminIrlRedeemFinalizeOperationId): Response {
+function finalizeResponse(
+  operationId: AdminIrlRedeemFinalizeOperationId,
+  value: AdminIrlRedeemFinalizeResult | AdminIrlRedeemFinalizePendingResponse,
+  start?: AdminIrlRedeemFinalizeRequest,
+) {
+  const status = 'processed' in value ? 200 : 202;
+  const options = { headers: { ...TIMING_RESPONSE_HEADERS, ...(status === 202 && { 'Retry-After': '2' }) } };
+  return start
+    ? apiResponse(commerceRoutes.adminFinalize, start, value, status, options)
+    : apiResponse(commerceRoutes.adminFinalizeStatus, { operationId }, value, status, options);
+}
+
+function pendingResponse(operationId: AdminIrlRedeemFinalizeOperationId, start?: AdminIrlRedeemFinalizeRequest): Response {
   const body: AdminIrlRedeemFinalizePendingResponse = {
     accepted: true,
     operationId,
     status: 'pending',
     retryAfterMs: ADMIN_IRL_REDEEM_FINALIZE_POLL_INTERVAL_MS,
   };
-  return jsonResponse(body, 202, {
-    headers: { ...TIMING_RESPONSE_HEADERS, 'Retry-After': '2' },
-  });
+  return finalizeResponse(operationId, body, start);
 }
 
 function routeResult(
@@ -158,6 +169,7 @@ async function projectPersistedCompletion(
   operationId: AdminIrlRedeemFinalizeOperationId,
   reference: Extract<AdminIrlRedeemFinalizeWorkflowOutput, { ok: true }>['result'] | undefined,
   signal: AbortSignal,
+  start?: AdminIrlRedeemFinalizeRequest,
 ): Promise<AdminIrlRedeemFinalizeWorkflowRouteResult> {
   if (signal.aborted) throw signal.reason;
   const result = await raceWithSignal(loadAdminIrlRedeemFinalizeWorkflowResult({
@@ -165,12 +177,7 @@ async function projectPersistedCompletion(
     operationId,
     ...(reference ? { reference } : {}),
   }), signal);
-  return routeResult(jsonResponse(result, 200, { headers: TIMING_RESPONSE_HEADERS }), 'succeeded', {
-    operationId,
-    dropId: result.dropId,
-    targetKind: result.cards.length ? 'card_receipt' : 'pack',
-    ...(result.deliveryId === undefined ? {} : { deliveryId: result.deliveryId }),
-  });
+  return completedResponse(operationId, result, start);
 }
 
 function recoveryErrorForReconciliation(
@@ -195,12 +202,12 @@ async function projectReconciliation(
   operationId: AdminIrlRedeemFinalizeOperationId,
   reconciliation: AdminIrlRedeemFinalizeWorkflowReconciliation,
   signal: AbortSignal,
-  pendingDropId?: string,
+  start?: AdminIrlRedeemFinalizeRequest,
 ): Promise<AdminIrlRedeemFinalizeWorkflowRouteResult> {
   if (reconciliation.decision === 'pending') {
-    return routeResult(pendingResponse(operationId), 'pending', {
+    return routeResult(pendingResponse(operationId, start), 'pending', {
       operationId,
-      ...(pendingDropId ? { dropId: pendingDropId } : {}),
+      ...(start ? { dropId: start.dropId } : {}),
     });
   }
   if (reconciliation.decision === 'not-found') {
@@ -216,7 +223,7 @@ async function projectReconciliation(
     const reference = reconciliation.observation.state === 'succeeded'
       ? reconciliation.observation.output.result
       : undefined;
-    return projectPersistedCompletion(env, operationId, reference, signal);
+    return projectPersistedCompletion(env, operationId, reference, signal, start);
   }
   if (reconciliation.decision === 'terminal') {
     if (reconciliation.durable.state === 'manual-recovery') {
@@ -279,12 +286,12 @@ function methodNotAllowed(): AdminIrlRedeemFinalizeWorkflowRouteResult {
   );
 }
 
-function completedReservationResult(
+function completedResponse(
   operationId: AdminIrlRedeemFinalizeOperationId,
-  reservation: Extract<AdminIrlRedeemFinalizeWorkflowReservation, { status: 'complete' }>,
+  result: AdminIrlRedeemFinalizeResult,
+  start?: AdminIrlRedeemFinalizeRequest,
 ): AdminIrlRedeemFinalizeWorkflowRouteResult {
-  const result = reservation.result;
-  return routeResult(jsonResponse(result, 200, { headers: TIMING_RESPONSE_HEADERS }), 'succeeded', {
+  return routeResult(finalizeResponse(operationId, result, start), 'succeeded', {
     operationId,
     dropId: result.dropId,
     targetKind: result.cards.length ? 'card_receipt' : 'pack',
@@ -336,14 +343,14 @@ export async function handleAdminIrlRedeemFinalizeWorkflowStart(
         isCancellationError: (error) => isRequestCancellationError(request, error),
       },
     }, startDependencies);
-    if (result.status === 'complete') return completedReservationResult(operationId, result);
+    if (result.status === 'complete') return completedResponse(operationId, result.result, body);
     if (result.status === 'pending') {
-      return routeResult(pendingResponse(operationId), 'pending', {
+      return routeResult(pendingResponse(operationId, body), 'pending', {
         operationId,
         dropId: body.dropId,
       });
     }
-    return await projectReconciliation(env, operationId, result.reconciliation, deadline.signal, body.dropId);
+    return await projectReconciliation(env, operationId, result.reconciliation, deadline.signal, body);
   } catch (error) {
     if (isRequestCancellationError(request, error)) throw error;
     const normalized = deadline.timedOut()
@@ -356,7 +363,7 @@ export async function handleAdminIrlRedeemFinalizeWorkflowStart(
               adminIrlRedeemFinalizeWorkflowError(error).code,
               adminIrlRedeemFinalizeWorkflowError(error).message,
             );
-    const recovery = error instanceof EnsureRunningError ||
+    const recovery = error instanceof ApiResponseError || error instanceof EnsureRunningError ||
         (error instanceof CommerceRepositoryError && error.code === 'unavailable') ||
         deadline.timedOut() ||
         (error instanceof RequestIdentityError && error.kind !== 'invalid-token')
@@ -480,7 +487,7 @@ export async function handleAdminIrlRedeemFinalizeWorkflowStatus(
               adminIrlRedeemFinalizeWorkflowError(error).code,
             adminIrlRedeemFinalizeWorkflowError(error).message,
           );
-    const recovery = deadline.timedOut() ||
+    const recovery = error instanceof ApiResponseError || deadline.timedOut() ||
         (error instanceof RequestIdentityError && error.kind !== 'invalid-token')
       ? ADMIN_IRL_REDEEM_FINALIZE_RECOVERY
       : undefined;

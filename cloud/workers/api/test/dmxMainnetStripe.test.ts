@@ -207,6 +207,53 @@ test('a persisted live session replays only for the same buyer, operation and re
   await assert.rejects(recoverDmxCheckout(f.env, input, signal, read), /expired/);
 });
 
+for (const [origin, explicit] of [
+  ['http://localhost:5173', true],
+  ['http://127.0.0.1:5173', true],
+  ['http://localhost:5173', false],
+] as const) {
+  test(`completed DMX replay on ${origin} uses the ${explicit ? 'requested return URL' : 'origin fallback'}`, async context => {
+    const {env, harness} = fixture(context);
+    const operationId = crypto.randomUUID();
+    const returnUrl = explicit ? `${origin}/${DROP}?dmx_checkout=${operationId}` : undefined;
+    const prefix = returnUrl ? `${returnUrl}&` : `${origin}/?`;
+    const req = request('/checkout/session', {dropId: DROP, quantity: 2, returnUrl});
+    req.headers.set('Origin', origin);
+    req.headers.set(STRIPE_CHECKOUT_OPERATION_HEADER, operationId);
+    seedCommerceDocument(harness, {key: commerceKeys.stripeCheckout(DROP, SESSION), data: stripeCheckoutJsonObject({...document(), operationId})});
+    const stripe = await stripeClientForKey(env.STRIPE_SECRET_KEY_LIVE, 'live');
+    context.mock.method(stripe.checkout.sessions, 'retrieve', async () => ({
+      ...session(), client_reference_id: `${operationId}:${IDENTITY.owner}:${DROP}`,
+      success_url: `${prefix}stripe_checkout=success&session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${prefix}stripe_checkout=cancel`,
+    }));
+    const {response} = await handleStripeCheckoutSession(req, env, {}, {
+      verifyIdentity: async () => ({kind: 'anonymous', authSubject: SUBJECT}),
+      createProviderSession: async () => assert.fail('A completed checkout must not create another session'),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get(STRIPE_CHECKOUT_RETRY_HEADER), null);
+    assert.deepEqual(await response.json(), {id: SESSION, livemode: true, url: `${prefix}stripe_checkout=success&session_id=${SESSION}`});
+  });
+}
+
+test('a fresh provider session cannot use an HTTP completion URL even on localhost', async context => {
+  const {env} = fixture(context);
+  const origin = 'http://localhost:5173';
+  const req = request('/checkout/session', {dropId: DROP, quantity: 2, returnUrl: `${origin}/${DROP}`});
+  req.headers.set('Origin', origin);
+  req.headers.set(STRIPE_CHECKOUT_OPERATION_HEADER, crypto.randomUUID());
+  let writes = 0;
+  const {response} = await handleStripeCheckoutSession(req, {...env, ETHEREUM_DMX_MAINNET_STRIPE_ENABLED: 'true'}, {}, {
+    verifyIdentity: async () => ({kind: 'anonymous', authSubject: SUBJECT}),
+    loadDmxSaleConfig: async () => ({saleOpen: true, remaining: 499, maxQuantity: 15}),
+    createProviderSession: async ({successUrl}) => ({id: SESSION, livemode: true, url: successUrl.replace('{CHECKOUT_SESSION_ID}', SESSION)}),
+    persistCheckout: async () => { writes++; },
+  });
+  assert.equal(response.status, 502);
+  assert.equal(writes, 0);
+});
+
 test('mainnet admission preserves the Stripe operation after a failed Commerce write', async context => {
   const f = fixture(context);
   const operationId = crypto.randomUUID();

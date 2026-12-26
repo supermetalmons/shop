@@ -1,4 +1,5 @@
 import { commerceRoutes } from '../shared/api/commerce.ts';
+import { DMX_MAINNET_STRIPE_DROP_ID, DMX_STRIPE_DROP_ID } from '../shared/ethereum/dmxStripe.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
@@ -13,8 +14,9 @@ import {
   parseRecoverDeliveryOrdersResult,
   parseRevealDudesResponse,
   parseRevealDudesSubmissionUnknownDetails,
-  parseStripeCheckoutSessionResponse,
   parseStripeReceiptClaimResponse,
+} from '../shared/commerceResponses.ts';
+import {
   revealDudesSubmissionUnknownDetails,
   createCommerceApiClient,
   stripeCheckoutOperationAfterFailure,
@@ -37,23 +39,20 @@ import {
 import {
   addFulfillmentOrderToShipStationRequestPayload,
   createFulfillmentApiClient,
-  parseAddFulfillmentOrderToShipStation,
   parseFulfillmentShipStationAddressCorrectionDetails,
+  ShipStationPurchaseError,
+} from '../src/api/fulfillment.ts';
+import {
+  parseAddFulfillmentOrderToShipStation,
   parseFulfillmentStatusUpdate,
   parseGetFulfillmentShipStationLabel,
   parseGetFulfillmentShipStationRates,
   parsePurchaseFulfillmentShipStationLabel,
   parseUpdateFulfillmentAddress,
   parseVoidFulfillmentShipStationLabel,
-  ShipStationPurchaseError,
-} from '../src/api/fulfillment.ts';
-import {
-  createProfileApiClient,
-  parseProfileAddress,
-  parseProfileState,
-  profileOrders,
-  saveProfileAddressRequest,
-} from '../src/api/profile.ts';
+} from '../shared/fulfillmentWrites.ts';
+import { profileRoutes } from '../shared/api/profile.ts';
+import { createProfileApiClient, saveProfileAddressRequest } from '../src/api/profile.ts';
 import {
   ProfileApiError,
   requestProfileApi,
@@ -1000,16 +999,35 @@ test('profile API client preserves stable error codes and rejects malformed JSON
   );
 });
 
-test('profile API client summary validator accepts only exact shipment summaries', () => {
+test('profile shipment histories validate delivery orders and discard non-public fields', () => {
   const order = {
     dropId: 'card_nft_2',
     deliveryId: 7,
     status: 'ready_to_ship',
     items: [{ kind: 'box', refId: 3 }],
   };
-  assert.deepEqual(profileOrders([order]), [order]);
-  assert.equal(profileOrders([{ ...order, deliveryId: 0 }]), null);
-  assert.equal(profileOrders({}), null);
+  const page = { orders: [order], nextCursor: null };
+  const extra = { ...page, orders: [{ ...order, private: true }] };
+  const invalid = { ...page, orders: [{ ...order, deliveryId: 0 }] };
+  assert.deepEqual(profileRoutes.anonymousHistory.decode(extra, {}), page);
+  assert.deepEqual(profileRoutes.dmxHistory.decode(extra, { chainId: 1 }), page);
+  assert.equal(profileRoutes.anonymousHistory.decode(invalid, {}), null);
+  assert.equal(profileRoutes.dmxHistory.decode(invalid, {}), null);
+  assert.equal(profileRoutes.anonymousHistory.decode({ ...page, orders: {} }, {}), null);
+});
+
+test('profile session and reconciliation responses validate identity and recovery values', () => {
+  const request = { wallet: OWNER, message: 'message', signature: Array(64).fill(0) };
+  assert.deepEqual(profileRoutes.solanaAuth.decode({ wallet: OWNER }, request), { wallet: OWNER });
+  assert.equal(profileRoutes.solanaAuth.decode({ wallet: DESTINATION }, request), null);
+  assert.equal(profileRoutes.solanaAuth.decode({ wallet: OWNER, extra: true }, request), null);
+  const result = { mergedStripeDeliveryOrders: 2, deliveryRecovery: { nextCheckAt: 123 } };
+  assert.deepEqual(profileRoutes.reconcile.decode(result, { includeDeliveryRecovery: true }), result);
+  assert.equal(profileRoutes.reconcile.decode({ ...result, mergedStripeDeliveryOrders: -1 }, {}), null);
+  assert.equal(profileRoutes.reconcile.decode({ ...result, deliveryRecovery: { nextCheckAt: '123' } }, {}), null);
+  const owners = { owners: [OWNER], nextCursor: null, hasMore: false };
+  assert.deepEqual(profileRoutes.deliveryOrderOwners.decode(owners, {}), owners);
+  assert.equal(profileRoutes.deliveryOrderOwners.decode({ ...owners, owners: ['invalid'] }, {}), null);
 });
 
 test('profile state client sends an exact authenticated request and validates independent sections', async () => {
@@ -1033,7 +1051,7 @@ test('profile state client sends an exact authenticated request and validates in
       timeoutMs: 1000,
     },
   );
-  assert.deepEqual(parseProfileState(payload), payload);
+  assert.deepEqual(profileRoutes.state.decode(payload, {}), payload);
 });
 
 test('profile API retries one 401 with a fresh token and then fails terminally', async () => {
@@ -1132,11 +1150,39 @@ test('Stripe checkout uses the authenticated Cloudflare route with an exact resp
       replaySafe: true,
     },
   );
-  assert.deepEqual(parseStripeCheckoutSessionResponse(payload), payload);
-  assert.equal(parseStripeCheckoutSessionResponse({ ...payload as object, extra: true }), null);
-  assert.equal(parseStripeCheckoutSessionResponse({ ...payload as object, livemode: 'false' }), null);
+  const decode = (value: unknown) => commerceRoutes.checkout.decode(value, { dropId: 'card_nft_2' });
+  assert.deepEqual(decode(payload), payload);
+  assert.equal(decode({ ...payload as object, extra: true }), null);
+  assert.equal(decode({ ...payload as object, livemode: 'false' }), null);
   assert.equal(commerceRoutes.checkout.timeoutMs, 35_000);
 
+});
+
+test('HTTP checkout responses must match a live DMX completion on the requested local origin', () => {
+  const request = {
+    dropId: DMX_MAINNET_STRIPE_DROP_ID,
+    returnUrl: 'http://localhost:5173/drop?dmx_checkout=one&session_id=old#cards',
+  };
+  const session = {
+    id: 'cs_live_paid', livemode: true,
+    url: 'http://localhost:5173/drop?dmx_checkout=one&stripe_checkout=success&session_id=cs_live_paid#cards',
+  };
+  const { decode } = commerceRoutes.checkout;
+  assert.deepEqual(decode(session, request), session);
+  assert.equal(decode(session, { dropId: request.dropId }), null);
+  for (const dropId of ['card_nft_2', DMX_STRIPE_DROP_ID]) {
+    assert.equal(decode(session, { ...request, dropId }), null);
+  }
+  for (const host of ['example.com', 'localhost.example.com', 'user@localhost:5173']) {
+    assert.equal(decode({ ...session, url: session.url.replace('localhost:5173', host) },
+      { ...request, returnUrl: request.returnUrl.replace('localhost:5173', host) }), null);
+  }
+  for (const url of [
+    session.url.replace('5173', '5174'), session.url.replace('/drop', '/other'), session.url.replace('one', 'two'),
+    session.url.replace('success', 'cancel'), session.url.replace('#cards', ''), session.url.replace('cs_live_paid', 'cs_live_other'),
+  ]) assert.equal(decode({ ...session, url }, request), null);
+  assert.equal(decode({ ...session, livemode: false }, request), null);
+  assert.equal(decode({ ...session, id: 'cs_test_paid', url: session.url.replace('live', 'test') }, request), null);
 });
 
 test('IRL claim preparation uses the authenticated Cloudflare route with an exact response contract', async () => {
@@ -1219,9 +1265,10 @@ test('Admin IRL preparation uses the authenticated Cloudflare route with an exac
     itemCount: 1,
     targetKind: 'pack',
   } as const;
+  const request = { owner: OWNER, dropId: response.dropId, itemIds: [DESTINATION] };
   const payload = await requestProfileApi(
     '/admin/irl-redeem/prepare',
-    { owner: OWNER, dropId: 'card_nft_2', itemIds: [DESTINATION] },
+    request,
     {
       fetch: async (input, init) => {
         assert.equal(String(input), 'https://api.mons.shop/admin/irl-redeem/prepare');
@@ -1235,6 +1282,9 @@ test('Admin IRL preparation uses the authenticated Cloudflare route with an exac
     },
   );
   assert.deepEqual(parseAdminIrlRedeemPrepareResponse(payload), response);
+  assert.deepEqual(commerceRoutes.adminPrepare.decode(payload, request), response);
+  assert.equal(commerceRoutes.adminPrepare.decode(payload, { ...request, dropId: 'clear_cards_devnet_v2' }), null);
+  assert.equal(commerceRoutes.adminPrepare.decode(payload, { ...request, itemIds: [DESTINATION, OWNER] }), null);
   assert.equal(parseAdminIrlRedeemPrepareResponse({ ...response, extra: true }), null);
   assert.equal(parseAdminIrlRedeemPrepareResponse({ ...response, requestId: 'invalid' }), null);
   assert.equal(parseAdminIrlRedeemPrepareResponse({ ...response, itemCount: 0 }), null);
@@ -2206,9 +2256,10 @@ test('API write response validators accept only exact public contracts', () => {
     encrypted: 'cipher-text',
     email: 'owner@example.com',
   };
-  assert.deepEqual(parseProfileAddress(address), address);
-  assert.equal(parseProfileAddress({ ...address, private: true }), null);
-  assert.equal(parseProfileAddress({ ...address, id: 'not-auto-id' }), null);
+  assert.deepEqual(profileRoutes.addresses.decode(address, address), address);
+  assert.equal(profileRoutes.addresses.decode({ ...address, private: true }, address), null);
+  const malformed = { ...address, id: 'not-auto-id' };
+  assert.equal(profileRoutes.addresses.decode(malformed, malformed), null);
 
   const status = {
     deliveryId: 7,
@@ -2470,6 +2521,7 @@ test('ShipStation address correction details and request serialization use stric
 });
 
 test('profile state validator rejects mismatches, malformed summaries, and extra data', () => {
+  const parseProfileState = (value: unknown) => profileRoutes.state.decode(value, {});
   const valid = {
     responseMode: 'profile-state',
     sessionWallet: OWNER,

@@ -14,6 +14,4 @@ export class ProfileReadError extends Error {
   }
 }
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
+export { isRecord } from '../../../../shared/api/validation.js';

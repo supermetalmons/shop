@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createProfileApiClient, parseProfileState } from '../src/api/profile.ts';
+import { profileRoutes } from '../shared/api/profile.ts';
+import { DMX_PRODUCTS } from '../shared/ethereum/dmxProducts.ts';
+import { createProfileApiClient } from '../src/api/profile.ts';
 import type { AuthenticatedApiCall } from '../src/api/transport.ts';
 import type { ShipmentHistoryCursor, ShipmentPresenceRequest } from '../shared/shipmentHistory.ts';
 
@@ -60,7 +62,25 @@ test('admin and anonymous shipment clients require valid cursors on every page',
   assert.deepEqual(await continuing.getAnonymousStripeDeliveryHistory(), { orders: [ORDER], nextCursor: CURSOR });
 });
 
+test('DMX history validates cursors for the requested network while retaining mixed orders', async () => {
+  const { mainnet, sepolia } = DMX_PRODUCTS;
+  const orders = [mainnet, sepolia].map(({ dropId }) => ({ ...ORDER, dropId }));
+  const { decode } = profileRoutes.dmxHistory;
+  for (const [network, other] of [[mainnet, sepolia], [sepolia, mainnet]] as const) {
+    const page = { orders, nextCursor: { ...CURSOR, documentPath: `drops/${network.dropId}/deliveryOrders/1` } };
+    const api = client(async () => page);
+    assert.deepEqual(decode(page, { chainId: network.chainId }), page);
+    assert.equal(decode(page, { chainId: other.chainId }), null);
+    assert.deepEqual(decode(page, {}), network === sepolia ? page : null);
+    assert.deepEqual(await api.getDmxStripeDeliveryHistory({}, network.chainId), page);
+    await assert.rejects(api.getDmxStripeDeliveryHistory({}, other.chainId), /Invalid card shipment history/);
+    assert.deepEqual(decode({ orders, nextCursor: null }, { chainId: network.chainId }), { orders, nextCursor: null });
+  }
+  assert.equal(decode({ orders, nextCursor: CURSOR }, {}), null);
+});
+
 test('profile state requires a cursor for ready shipments and omits it for failed shipments', () => {
+  const parseProfileState = (value: unknown) => profileRoutes.state.decode(value, {});
   const state = {
     responseMode: 'profile-state', sessionWallet: OWNER,
     profile: { status: 'ready', value: { wallet: OWNER } },
@@ -102,6 +122,19 @@ test('presence failures propagate instead of returning an absent shipment', asyn
   const failure = new Error('database unavailable');
   const api = client(async () => { throw failure; });
   await assert.rejects(api.getShipmentPresence({ scope: 'wallet', expectedWallet: OWNER, deliveries: [{ dropId: 'drop', deliveryId: 100 }] }), (error) => error === failure);
+});
+
+test('shipment presence keeps requested delivery order and does not reintroduce duplicate selectors', () => {
+  const first = { dropId: 'drop-a', deliveryId: 1 };
+  const second = { dropId: 'drop-b', deliveryId: 1 };
+  const request: ShipmentPresenceRequest = { scope: 'anonymous', deliveries: [first, second, first] };
+  const response = { stripeSessionIds: [], deliveries: [second, first] };
+  assert.deepEqual(profileRoutes.shipmentPresence.decode(response, request), {
+    stripeSessionIds: [], deliveries: [first, second],
+  });
+  assert.equal(profileRoutes.shipmentPresence.decode({
+    ...response, deliveries: [{ ...first, deliveryId: 2 }],
+  }, request), null);
 });
 
 test('presence batches cannot combine results from different authenticated subjects', async () => {

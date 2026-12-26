@@ -7,11 +7,47 @@ import {
   DELIVERY_RECEIPTS_ISSUE_PATH, DELIVERY_RECEIPTS_RECOVER_PATH, handleDeliveryReceiptRequest,
 } from '../../cloud/workers/api/src/deliveryReceipts.ts';
 import { API_DROPS } from '../../cloud/workers/api/src/dropConfig.ts';
+import {
+  handleStripeReceiptClaimWorkflowStart, handleStripeReceiptClaimWorkflowStatus,
+} from '../../cloud/workers/api/src/stripeReceiptClaimWorkflowRoutes.ts';
 import { createCommerceD1Harness, d1Database } from '../../cloud/workers/api/test/commerceD1Harness.ts';
 import { createOpsTestDatabase } from '../../cloud/workers/api/test/opsTestDatabase.ts';
 import { ADMIN, OTHER, OWNER } from '../../cloud/workers/api/test/readTestFixtures.ts';
+import { RECEIPT_RESULT, receiptWorkflowSnapshot } from '../../cloud/workers/api/test/stripeReceiptClaimWorkflowFixtures.ts';
+import { STRIPE_RECEIPT_CLAIM_START_PATH, STRIPE_RECEIPT_CLAIM_STATUS_PATH } from '../../shared/stripeReceiptClaimWorkflow.ts';
 import { createCommerceApiClient } from '../../src/api/commerce.ts';
+import { ProfileApiError } from '../../src/api/transport.ts';
 import { workerApiCall } from '../helpers/workerApiCall.ts';
+
+test('the receipt client stops on an invalid completed claim, immediately or after polling', async t => {
+  t.mock.method(console, 'error', () => undefined);
+  const env = { COMMERCE_DB: {} } as Env;
+  const verifyIdentity = async () => ({ kind: 'anonymous' as const, authSubject: 'anon' });
+  const result = { ...RECEIPT_RESULT, receiptTxs: ['invalid-saved-signature'] };
+  for (const pending of [false, true]) {
+    const snapshot = receiptWorkflowSnapshot();
+    const paths: string[] = [];
+    const call = workerApiCall({ authSubject: 'anon' }, async (path, request) => {
+      paths.push(path);
+      if (path === STRIPE_RECEIPT_CLAIM_START_PATH) {
+        return handleStripeReceiptClaimWorkflowStart(request, env, {}, {
+          verifyIdentity,
+          reserve: async () => pending ? { status: 'pending', snapshot } : { status: 'complete', result },
+          ensure: async () => snapshot,
+        });
+      }
+      assert.equal(path, STRIPE_RECEIPT_CLAIM_STATUS_PATH);
+      snapshot.operation.phase = 'complete';
+      snapshot.operation.result = result;
+      return handleStripeReceiptClaimWorkflowStatus(request, env, {}, { verifyIdentity, load: async () => snapshot });
+    });
+    let now = 0;
+    const client = createCommerceApiClient(call, {}, { now: () => now, sleep: async ms => { now += ms; }, overallTimeoutMs: 5_000 });
+    await assert.rejects(client.claimStripeReceipt({ code: snapshot.code, recipient: snapshot.operation.recipient }), error =>
+      error instanceof ProfileApiError && error.status === 409 && error.code === 'failed-precondition' && !error.retrySameOperation);
+    assert.deepEqual(paths, pending ? [STRIPE_RECEIPT_CLAIM_START_PATH, STRIPE_RECEIPT_CLAIM_STATUS_PATH] : [STRIPE_RECEIPT_CLAIM_START_PATH]);
+  }
+});
 
 test('admin redemption client decodes a Worker-prepared pack transfer for the selected drop', async t => {
   const commerce = createCommerceD1Harness();
@@ -69,7 +105,11 @@ test('receipt clients match Worker issuance to the delivery and distinguish targ
   const client = createCommerceApiClient(call);
   const dropId = 'card_nft_2';
   assert.deepEqual(await client.issueReceipts(ADMIN, 7, signature, dropId), result);
-  await assert.rejects(client.issueReceipts(ADMIN, 8, signature, dropId), /Invalid receipt issuance response/);
+  await assert.rejects(client.issueReceipts(ADMIN, 8, signature, dropId), error =>
+    error instanceof ProfileApiError && error.status === 500 && error.code === 'internal' &&
+    error.message === 'Delivery receipt request failed.');
+  const staleWorker = createCommerceApiClient(async () => result);
+  await assert.rejects(staleWorker.issueReceipts(ADMIN, 8, signature, dropId), /Invalid receipt issuance response/);
   const targeted = await client.recoverMyDeliveryOrders({ deliveryId: 7, dropId });
   assert.equal(targeted.results[0]?.outcome, 'not_found');
   assert.equal(targeted.nextCursor, undefined);

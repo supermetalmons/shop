@@ -131,6 +131,27 @@ test('ShipStation label purchase route claims, validates, purchases, and atomica
   assert.equal(order.read().fulfillmentTrackingCode, `https://tools.usps.com/go/TrackConfirmAction?tLabels=${trackingNumber}`);
 });
 
+test('a purchased label omits missing rate details and keeps provider overrides', async t => {
+  for (const [rate, label] of [
+    [{ ...SHIPSTATION_RATE, carrier_id: undefined }, {}],
+    [{ ...SHIPSTATION_RATE, service_code: undefined }, {}],
+    [SHIPSTATION_RATE, { carrier_id: 'provider-carrier', service_code: 'provider-service' }],
+  ] as const) {
+    const { order, purchase, charges } = purchaseDispatch(t);
+    const response = await purchase({
+      rateResponse: Response.json(rate),
+      chargeResponse: Response.json({ label_id: 'paid', shipment_id: 'shipment-1', status: 'completed', ...label }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(charges.length, 1);
+    const result = await response.json() as { label: CommerceDocumentData };
+    const details = { ...rate, ...label };
+    assert.equal(result.label.carrierId, details.carrier_id);
+    assert.equal(result.label.serviceCode, details.service_code);
+    assert.deepEqual(order.station().label, { ...result.label, recordedBy: OWNER });
+  }
+});
+
 test('a paid label keeps purchase details through an error and a sparse completion without copying error tracking', async t => {
   const order = purchaseOrder(t);
   const purchasedAt = NOW_MS - 60_000;
@@ -929,6 +950,32 @@ async function reviewLostPurchase(t: TestContext) {
   state.lookups.length = 0;
   return { order, state, confirm, invoke };
 }
+
+test('legacy label lookups preserve their response shape but cannot confirm a purchase', async t => {
+  const path = FULFILLMENT_SHIPSTATION_LABEL_PATH;
+  const shipmentId = 'shipment-1';
+  const order = orderFixture(t, { shipstation: { shipmentId, labelPurchase: { status: 'unknown' } } });
+  const before = await order.repository.get(order.key);
+  const confirmLabel = { labelId: 'paid', shipmentId, orderVersion: before!.version };
+  const provider = t.mock.fn(async () => Response.json({ label_id: 'paid', shipment_id: shipmentId, status: 'completed' }));
+  for (const protocol of [undefined, '1']) {
+    const invoke = async (confirm: boolean) => {
+      const req = request(path, { dropId: 'card_nft_2', deliveryId: 7, ...(confirm && { confirmLabel }) });
+      if (protocol) req.headers.set('X-Mons-Order-Tracking', protocol);
+      return (await handleProfileWriteRequest(req, order.env, path, {}, d1Dependencies(provider))).response;
+    };
+    const lookup = await invoke(false);
+    assert.equal(lookup.status, 200);
+    assert.deepEqual(await lookup.json(), {
+      deliveryId: 7, shipmentId, purchaseUnknown: true, ...(protocol && { fulfillmentTrackingCode: null }),
+    });
+    const rejected = await invoke(true);
+    assert.equal(rejected.status, 400);
+    assert.partialDeepStrictEqual(await rejected.json(), { error: { code: 'invalid-argument' } });
+    assert.equal(provider.mock.callCount(), 0);
+    assert.deepEqual(await order.repository.get(order.key), before);
+  }
+});
 
 test('staff confirmation verifies the submitted label ID even when the shipment lists only another label', async t => {
   const { order, state, confirm } = await reviewLostPurchase(t);

@@ -1,9 +1,13 @@
-import { route } from './route.ts';
+export type ApiRoute<Path extends string, Request, Response> = {
+  readonly path: Path;
+  readonly timeoutMs: number;
+  readonly decode: (value: unknown, request: Request) => Response | null;
+};
 
 export function validatedRoute<Path extends `/${string}`, Request, Response extends object>(
   path: Path,
   decode: (value: unknown, request: Request) => Response | null,
-  timeoutMs?: number,
-) {
-  return { ...route<Request, Response>()(path, timeoutMs), decode };
+  timeoutMs = 20_000,
+): ApiRoute<Path, Request, Response> {
+  return { path, timeoutMs, decode };
 }

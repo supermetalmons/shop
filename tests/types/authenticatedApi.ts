@@ -1,3 +1,6 @@
+import { apiResponse } from '../../cloud/workers/api/src/httpResponse.ts';
+import { bindRequestSchema } from '../../cloud/workers/api/src/authenticatedRequest.ts';
+import { z } from 'zod';
 import { commerceRoutes } from '../../shared/api/commerce.ts';
 import type { ApiRequest, ApiResult } from '../../shared/api/contracts.ts';
 import { endpoint } from '../../src/api/endpoint.ts';
@@ -13,12 +16,27 @@ const decodeCheckout = () => ({ id: 'cs_test_1', url: 'https://example.com', liv
 call(selected, checkout);
 // @ts-expect-error Raw transport also requires a single path.
 requestProfileApi(selected.path, checkout, dependencies);
-// @ts-expect-error The checkout decoder cannot handle an admin preparation response.
-endpoint(selected, decodeCheckout);
+// @ts-expect-error Endpoint binding requires a single route.
+endpoint(selected);
 if (selected.path === commerceRoutes.checkout.path) {
   requestProfileApi(selected.path, checkout, dependencies);
-  endpoint(selected, decodeCheckout)(call, checkout);
+  endpoint(selected)(call, checkout);
+  // @ts-expect-error The route owns its decoder.
+  endpoint(selected, decodeCheckout);
+  // @ts-expect-error Checkout requires a drop.
+  endpoint(selected)(call, { requestId: '1' });
 }
+
+const bound = bindRequestSchema(commerceRoutes.checkout, z.object({ dropId: z.string() }));
+bound.parse(checkout).respond(decodeCheckout());
+// @ts-expect-error Worker schemas must produce the selected route's request.
+bindRequestSchema(commerceRoutes.checkout, z.object({ wallet: z.string() }));
+// @ts-expect-error The response must belong to this route.
+bound.parse(checkout).respond({ wallet: 'example' });
+// @ts-expect-error The request must belong to this route.
+apiResponse(commerceRoutes.checkout, { wallet: 'example' }, decodeCheckout());
+// @ts-expect-error A successful checkout needs a URL and mode.
+apiResponse(commerceRoutes.checkout, checkout, { id: 'cs_test_1' });
 
 type Recovery = ApiRequest<typeof commerceRoutes.recover.path>;
 const target = { dropId: 'card_nft_2', deliveryId: 7 };

@@ -1,9 +1,28 @@
+import type { z } from 'zod';
+import type { ApiRoute } from '../../../../shared/api/validatedRoute.js';
 import { createRequestDeadline, type RequestDeadline } from './boundedRequest.js';
 import type { ProfileProviderFetch } from './boundedResponse.js';
 import { ProfileReadError, type ApiErrorCode } from './dataAccess.js';
-import type { ApiErrorLike } from './httpResponse.js';
+import { apiResponse, type ApiErrorLike } from './httpResponse.js';
 import { trackProviderFetch } from './providerMetrics.js';
 import { RequestIdentityError, type RequestAuthContext, type RequestIdentity, type verifyRequestIdentity } from './requestIdentity.js';
+
+export function bindRequestSchema<Path extends string, Body, Result extends object>(
+  route: ApiRoute<Path, Body, Result>, schema: z.ZodType<NoInfer<Body>>,
+) {
+  return {
+    path: route.path,
+    parse(raw: unknown, message = 'Invalid request.') {
+      const parsed = schema.safeParse(raw);
+      if (!parsed.success) throw new ProfileReadError('invalid-argument', 400, message);
+      return {
+        path: route.path,
+        body: parsed.data,
+        respond: (value: Result) => apiResponse(route, parsed.data, value),
+      };
+    },
+  };
+}
 
 export function requestIdentityErrorDetails(
   error: RequestIdentityError,

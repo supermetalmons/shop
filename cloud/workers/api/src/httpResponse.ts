@@ -1,3 +1,4 @@
+import type { ApiRoute } from '../../../../shared/api/validatedRoute.js';
 import type { ApiErrorCode } from './dataAccess.js';
 
 export type JsonResponseOptions = Readonly<{
@@ -31,6 +32,24 @@ export function jsonResponse(
     }
   }
   return new Response(JSON.stringify(body), { status, headers });
+}
+
+export class ApiResponseError extends Error {}
+
+export function apiResponse<Request, Result extends object>(
+  route: ApiRoute<string, Request, Result>,
+  request: NoInfer<Request>,
+  payload: NoInfer<Result>,
+  status: 200 | 202 = 200,
+  options?: JsonResponseOptions,
+): Response {
+  try {
+    const result = route.decode(payload, request);
+    if (result !== null) return jsonResponse(result, status, options);
+  } catch (cause) {
+    throw new ApiResponseError(`Invalid response for ${route.path}`, { cause });
+  }
+  throw new ApiResponseError(`Invalid response for ${route.path}`);
 }
 
 export function httpStatusForApiErrorCode(

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import bs58 from 'bs58';
 import { getPreorderConfig, type PreorderOrder } from '../../shared/preorders.ts';
+import { preorderRoutes } from '../../shared/api/preorders.ts';
 import { createPreorderApi } from '../../src/lib/preorderApi.ts';
 import { requestProfileApi } from '../../src/api/transport.ts';
 
@@ -23,6 +24,7 @@ test('confirmed order markers are validated and recovery pagination uses the opt
   const runtime = client(payload);
   assert.deepEqual(await runtime.api.recoveries(config.preorderId, 'previous-page'), payload);
   assert.deepEqual(JSON.parse(String(runtime.calls[0].init?.body)), { preorderId: config.preorderId, includeRecoveries: true, recoveryCursor: 'previous-page' });
+  await assert.rejects(runtime.api.recoveries(config.preorderId, payload.nextRecoveryCursor), /invalid response/);
   for (const confirmedSlot of [-1, 1.5, '500']) {
     await assert.rejects(client({ order: { ...confirmed, confirmedSlot } }).api.status(config.preorderId, order.orderId), /invalid response/);
   }
@@ -78,4 +80,28 @@ test('status rejects malformed order identities and card mappings', async () => 
     { ...order, buyer: 'invalid' },
   ]) await assert.rejects(client({ order: changed }).api.status(config.preorderId, order.orderId), /invalid response/);
   await assert.rejects(client({ order: { ...order, orderId: 'another-order' } }).api.status(config.preorderId, order.orderId), /invalid response/);
+});
+
+test('preorder contracts bind availability, preparation and submission to their requests', () => {
+  const { preorderId } = config;
+  const available = {
+    preorderId, ethereumAddress: session.address, ownershipStatus: 'success', requiresAdminSignIn: false,
+    items: [{ id: 1, status: 'available' }],
+  };
+  assert.deepEqual(preorderRoutes.availability.decode(available, { preorderId }), available);
+  assert.throws(() => preorderRoutes.availability.decode(available, { preorderId: 'mi_note_cards' }), /invalid response/);
+  assert.throws(() => preorderRoutes.availability.decode({ ...available, items: [...available.items, ...available.items] },
+    { preorderId }), /invalid response/);
+
+  const request = { preorderId, buyer, requestId: 'request', cardIds: [1] };
+  const prepared = { order, transactionBase64: 'AQ==' };
+  assert.deepEqual(preorderRoutes.prepare.decode(prepared, request), prepared);
+  assert.throws(() => preorderRoutes.prepare.decode(prepared, { ...request, buyer: config.collection }), /invalid response/);
+  assert.throws(() => preorderRoutes.prepare.decode(prepared, { ...request, cardIds: [2] }), /invalid response/);
+  assert.throws(() => preorderRoutes.prepare.decode({ ...prepared, transactionBase64: null }, request), /invalid response/);
+
+  const submit = { preorderId, orderId: order.orderId, transactionBase64: 'AQ==' };
+  assert.throws(() => preorderRoutes.submit.decode({ order: null }, submit), /invalid response/);
+  assert.throws(() => preorderRoutes.submit.decode({ order }, { ...submit, orderId: 'another' }), /invalid response/);
+  assert.deepEqual(preorderRoutes.submit.decode({ order: { ...order, signedTransaction: 'private' } }, submit), { order });
 });

@@ -1,3 +1,5 @@
+import { checkoutRoute, decodeHostedCheckoutSession, formatCheckoutReturn } from './api/checkout.ts';
+import type { StripeCheckoutSessionRequest, StripeCheckoutSessionResponse } from './contracts.ts';
 import type { MintSelectionConfig, SolanaCluster } from './deploymentCore.ts';
 import type { DropFamily, DropSalesMode } from './deploymentCore.ts';
 import { DMX_STRIPE_FULFILLMENT_MODE, DMX_STRIPE_PRICE_CHANGED, dmxStripeNetwork, isDmxStripeSessionId, parseDmxStripeIdentity,
@@ -154,13 +156,7 @@ export type StripeCheckoutCreatedDocument = StripeCheckoutIdentity & StripeCheck
   updatedAt: unknown;
 };
 
-type StripeCheckoutSessionRequestData = {
-  dropId: string;
-  operationId: string;
-  variantKey?: string;
-  quantity?: number;
-  returnUrl?: string;
-};
+type StripeCheckoutSessionRequestData = StripeCheckoutSessionRequest & { operationId: string };
 
 export type StripeCheckoutProviderRequest = {
   mode: 'payment';
@@ -180,11 +176,7 @@ export type StripeCheckoutProviderRequest = {
   allowedCountries: readonly StripeCheckoutAllowedCountry[];
 };
 
-export type StripeCheckoutProviderResponse = {
-  id: string;
-  url: string;
-  livemode: boolean;
-};
+export type StripeCheckoutProviderResponse = StripeCheckoutSessionResponse;
 
 export type StripeCheckoutSessionCoreResult = {
   session: StripeCheckoutProviderResponse;
@@ -320,10 +312,7 @@ export function normalizeStripeCheckoutReturnUrl(args: {
     (args.allowedOrigins || []).some((origin) => normalizedHttpOrigin(origin) === parsed.origin);
   if (expectedOrigin && parsed.origin !== expectedOrigin) throw new Error('returnUrl origin mismatch');
   if (!allowedOrigin) throw new Error(expectedOrigin ? 'returnUrl origin is not allowed' : 'returnUrl origin mismatch');
-  parsed.searchParams.set('stripe_checkout', args.status);
-  parsed.searchParams.delete('session_id');
-  if (args.status === 'success') parsed.searchParams.set('session_id', '{CHECKOUT_SESSION_ID}');
-  return parsed.toString().replace('%7BCHECKOUT_SESSION_ID%7D', '{CHECKOUT_SESSION_ID}');
+  return formatCheckoutReturn(parsed, args.status);
 }
 
 export function normalizeStripeCheckoutQuantity(value: unknown): number {
@@ -600,7 +589,15 @@ export async function createStripeCheckoutSessionCore(
     if (drop.chainId === 1 && dependencies.recoverDmxCheckout) {
       const session = await dependencies.recoverDmxCheckout({product: drop, identity, quantity, operationId: request.operationId,
         expectedUnitAmountCents: input.expectedUnitAmountCents, successUrl, cancelUrl});
-      if (session) return {session, dropId: drop.dropId, mode: 'live'};
+      if (session) {
+        const recovered = checkoutRoute.decode(session, {
+          ...request, returnUrl: request.returnUrl ?? input.requestOrigin,
+        });
+        if (!recovered || !recovered.livemode) {
+          throw new StripeCheckoutOperationUncertainError('Stripe checkout is temporarily unavailable.');
+        }
+        return { session: recovered, dropId: drop.dropId, mode: 'live' };
+      }
     }
     if (!drop.enabled) throw new StripeCheckoutSessionError('failed-precondition', 'DMX Stripe checkout is unavailable.');
     unitAmountCents = drop.unitAmountCents;
@@ -665,16 +662,8 @@ export async function createStripeCheckoutSessionCore(
     metadata: buildStripeCheckoutSessionMetadata({ dropId: drop.dropId, identity, variantKey, quantity, ...(dmx ? { dmx } : {}) }),
     allowedCountries,
   };
-  const session = await dependencies.createProviderSession(providerRequest, mode);
-  let checkoutUrl: URL;
-  try {
-    checkoutUrl = new URL(session.url);
-  } catch {
-    throw new StripeCheckoutSessionError('unavailable', 'Stripe response did not include a checkout URL');
-  }
-  if (!normalizedString(session.id) || checkoutUrl.protocol !== 'https:' || typeof session.livemode !== 'boolean') {
-    throw new StripeCheckoutSessionError('unavailable', 'Stripe response did not include a checkout URL');
-  }
+  const session = decodeHostedCheckoutSession(await dependencies.createProviderSession(providerRequest, mode));
+  if (!session) throw new StripeCheckoutSessionError('unavailable', 'Stripe response did not include a checkout URL');
   if (session.livemode !== (mode === 'live')) {
     throw new StripeCheckoutSessionError('failed-precondition', 'Stripe response mode does not match the configured drop mode');
   }

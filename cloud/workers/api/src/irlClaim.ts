@@ -72,7 +72,7 @@ import {
 } from './boundedRequest.js';
 import { classifyAuthenticatedRequestError, withAuthenticatedRequest } from './authenticatedRequest.js';
 import { isRecord, ProfileReadError, type ApiErrorCode } from './dataAccess.js';
-import { apiErrorBody, httpStatusForApiErrorCode, jsonResponse, type ApiErrorLike } from './httpResponse.js';
+import { apiErrorBody, apiResponse, httpStatusForApiErrorCode, jsonResponse, type ApiErrorLike } from './httpResponse.js';
 import {
   parseSolanaRpcAccount,
   SolanaProviderError,
@@ -819,7 +819,7 @@ export async function handleIrlClaimPrepare(
         },
       }));
       dropId = response.dropId;
-      return { response: jsonResponse(response, 200), metrics, authOutcome: 'accepted', dropId };
+      return { response: apiResponse(commerceRoutes.claimPrepare, body, response), metrics, authOutcome: 'accepted', dropId };
     } catch (error) {
       if (isRequestCancellationError(request, error)) throw error;
       const { error: claimError, authOutcome, unexpected } = classifyAuthenticatedRequestError(error, {

@@ -78,7 +78,7 @@ import { ProfileReadError, isRecord } from './dataAccess.js';
 import { rethrowDeferredWorkRegistrationError, type DeferredWork } from './deferredWork.js';
 import { API_DROPS, getApiDrop, type ApiDropConfig } from './dropConfig.js';
 import { dropAdminIrlRedeemRequestPath } from './dropPaths.js';
-import { apiErrorBody, httpStatusForApiErrorCode, jsonResponse, type ApiErrorLike } from './httpResponse.js';
+import { apiErrorBody, apiResponse, httpStatusForApiErrorCode, jsonResponse, type ApiErrorLike } from './httpResponse.js';
 import { mapWithConcurrency } from './mapWithConcurrency.js';
 import {
   assetMatchesReceiptDropIdentity,
@@ -684,7 +684,7 @@ export async function handleAdminIrlRedeemPrepare(
       });
       targetKind = response.targetKind;
       return {
-        response: jsonResponse(response, 200),
+        response: apiResponse(commerceRoutes.adminPrepare, body, response),
         metrics,
         authOutcome: 'accepted',
         dropId: response.dropId,

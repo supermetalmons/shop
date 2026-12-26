@@ -67,7 +67,7 @@ import {
   type DeferredWork,
 } from './deferredWork.js';
 import { isRecord, type ApiErrorCode } from './dataAccess.js';
-import { apiErrorBody, httpStatusForApiErrorCode, jsonResponse, type ApiErrorLike } from './httpResponse.js';
+import { apiErrorBody, apiResponse, httpStatusForApiErrorCode, jsonResponse, type ApiErrorLike } from './httpResponse.js';
 import {
   parseSolanaRpcAccount,
   SolanaProviderError,
@@ -683,7 +683,7 @@ export async function handleReceiptTransferPrepare(
           signal: deadline.signal,
         },
       });
-      return { response: jsonResponse(response, 200), metrics, authOutcome: 'accepted', dropId: response.dropId };
+      return { response: apiResponse(commerceRoutes.transferPrepare, body, response), metrics, authOutcome: 'accepted', dropId: response.dropId };
     } catch (error) {
       rethrowDeferredWorkRegistrationError(error);
       if (isRequestCancellationError(request, error)) throw error;

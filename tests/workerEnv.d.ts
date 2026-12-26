@@ -2,6 +2,15 @@ interface RateLimit {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
+interface WorkflowInstance {
+  status(): Promise<{ status: string }>;
+}
+
+interface Workflow<Payload> {
+  get(id: string): Promise<WorkflowInstance>;
+  createBatch(batch: { id: string; params: Payload }[]): Promise<WorkflowInstance[]>;
+}
+
 interface Env {
   COMMERCE_DB: D1Database;
   OPS_DB: D1Database;
@@ -28,4 +37,6 @@ interface Env {
   STRIPE_RESTRICTED_KEY: string;
   STRIPE_SECRET_KEY_LIVE: string;
   STRIPE_RESTRICTED_KEY_LIVE: string;
+  STRIPE_RECEIPT_CLAIM_ADMISSION_ENABLED: 'true' | 'false';
+  STRIPE_RECEIPT_CLAIM_WORKFLOW: Workflow<import('../cloud/workers/api/src/stripeReceiptClaimWorkflowState.ts').ReceiptClaimWorkflowPayload>;
 }

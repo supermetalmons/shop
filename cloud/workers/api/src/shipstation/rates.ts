@@ -532,7 +532,7 @@ async function getFulfillmentShipStationRates(
 
 export const shipStationRateOperations = [
   defineProfileWriteOperation({
-    path: fulfillmentRoutes.rates.path,
+    route: fulfillmentRoutes.rates,
     schema: shipStationRatesSchema,
     maxBytes: MAX_SHIPSTATION_RATES_REQUEST_BYTES,
     timeoutMs: SHIPSTATION_RATES_OPERATION_TIMEOUT_MS,

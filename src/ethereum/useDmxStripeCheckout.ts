@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { onlineManager, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { DMX_CHECKOUT_GUEST_HEADER, DMX_STRIPE_PRICE_CHANGED, dmxStripeNetwork, isDmxStripeSessionId } from '../../shared/ethereum/dmxStripe';
-import { parseDmxStripeOrders, type DmxStripeOrderSummary } from '../../shared/ethereum/dmxStripeOrders';
-import { commerceRoutes } from '../../shared/api/commerce';
+import type { DmxStripeOrderSummary } from '../../shared/ethereum/dmxStripeOrders';
+import { dmxOrdersRoute } from '../../shared/api/dmxOrders';
 import { endpoint } from '../api/endpoint';
 import { DMX_SALE_MAX_QUANTITY, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { createStripeCheckoutSession } from '../api/commerce';
@@ -22,10 +22,7 @@ import type { DmxVendingReveal } from './DmxVendingPreview';
 import { checkoutFailure, reconcileDmxShipments } from './dmxShipmentReconciliation';
 import { useDmxShipmentDisputes } from './useDmxShipmentDisputes';
 
-const readDmxOrders = endpoint(commerceRoutes.dmxOrders, (value, request) => {
-  const orders = parseDmxStripeOrders(value, request.chainId);
-  return orders.every(order => request.sessionIds.includes(order.sessionId)) ? {orders} : null;
-}, 'Invalid DMX order response.');
+const readDmxOrders = endpoint(dmxOrdersRoute, 'Invalid DMX order response.');
 const subscribeSubject = (listener: () => void) => subscribeDmxGuestSession(listener);
 const PAYMENT_POLL_WINDOW_MS = 2 * 60_000;
 const PAYMENT_RECOVERY_WINDOW_MS = 30 * 60_000;

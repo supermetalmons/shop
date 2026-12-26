@@ -22,7 +22,7 @@ import {
   type RequestIdentity,
 } from './requestIdentity.js';
 import type { ProfileProviderFetch } from './boundedResponse.js';
-import { classifyAuthenticatedRequestError, requestIdentityErrorDetails, withAuthenticatedRequest } from './authenticatedRequest.js';
+import { bindRequestSchema, classifyAuthenticatedRequestError, requestIdentityErrorDetails, withAuthenticatedRequest } from './authenticatedRequest.js';
 import {
   isRequestCancellationError,
   isSignalCancellationError,
@@ -61,16 +61,16 @@ const AUTH_TIMEOUT_MS = 15_000;
 const RECONCILE_TIMEOUT_MS = 55_000;
 const MAX_REQUEST_BYTES = 4096;
 
-const solanaAuthSchema = z.object({
+const solanaAuth = bindRequestSchema(profileRoutes.solanaAuth, z.object({
   wallet: z.string().min(32).max(64),
   message: z.string().min(1).max(1024),
   signature: z.array(z.number().int().min(0).max(255)).length(64),
-}).strict();
+}).strict());
 
-const reconcileSchema = z.object({
+const reconcile = bindRequestSchema(profileRoutes.reconcile, z.object({
   mergeStripeDeliveryOrders: z.boolean().optional(),
   includeDeliveryRecovery: z.boolean().optional(),
-}).strict();
+}).strict());
 
 type ProfileLifecycleRepository = Pick<D1CommerceRepository, 'queryDeliveryRecoveryState' | 'run'>;
 
@@ -129,17 +129,13 @@ async function parseRequestBody(
   request: Request,
   path: ProfileLifecyclePath,
   signal: AbortSignal,
-): Promise<z.infer<typeof solanaAuthSchema> | ReconcileProfileStateRequest> {
+) {
   const value = await readBoundedRequestJson(request, {
     maxBytes: MAX_REQUEST_BYTES,
     signal,
     createError: () => new ProfileReadError('invalid-argument', 400, 'Invalid request.'),
   });
-  const result = path === SOLANA_AUTH_PATH
-    ? solanaAuthSchema.safeParse(value)
-    : reconcileSchema.safeParse(value);
-  if (!result.success) throw new ProfileReadError('invalid-argument', 400, 'Invalid request.');
-  return result.data;
+  return path === SOLANA_AUTH_PATH ? solanaAuth.parse(value) : reconcile.parse(value);
 }
 
 function validateAuthWalletSignature(params: {
@@ -314,7 +310,7 @@ export async function handleProfileLifecycleRequest(
       if (path === SOLANA_AUTH_PATH && (!origin || !isProfileRequestOriginAllowed(request))) {
         throw new ProfileReadError('permission-denied', 403, 'Origin is not allowed.');
       }
-      const body = await parseRequestBody(request, path, deadline.signal);
+      const parsed = await parseRequestBody(request, path, deadline.signal);
       const verifiedIdentity = await authenticate();
       identity = verifiedIdentity;
       const nowMs = dependencies.nowMs();
@@ -323,11 +319,11 @@ export async function handleProfileLifecycleRequest(
         repository: dependencies.createCommerceRepository(env.COMMERCE_DB),
         signal: deadline.signal,
       };
-      if (path === SOLANA_AUTH_PATH) {
+      if (parsed.path === SOLANA_AUTH_PATH) {
         if (isStaffRequestIdentity(verifiedIdentity)) {
           throw new ProfileReadError('permission-denied', 403, 'Staff wallets use staff authentication.');
         }
-        const authBody = body as z.infer<typeof solanaAuthSchema>;
+        const authBody = parsed.body;
         const wallet = canonicalWalletAddress(authBody.wallet);
         if (!wallet) throw new ProfileReadError('invalid-argument', 400, 'Invalid wallet address');
         if (dependencies.isStaffWallet(wallet)) {
@@ -377,19 +373,20 @@ export async function handleProfileLifecycleRequest(
           ) throw error;
           throw new ProfileReadError('unavailable', 503, 'Profile data is temporarily unavailable.');
         }
-        return { response: jsonResponse({ wallet }, 200), metrics, authOutcome: 'accepted' };
+        return { response: parsed.respond({ wallet }), metrics, authOutcome: 'accepted' };
       }
+      const reconcileBody = parsed.body;
       let response: ReconcileProfileStateResponse;
       try {
         const reconciliation = () => reconcileProfileState({
-          body: body as ReconcileProfileStateRequest,
+          body: reconcileBody,
           common,
           db: env.OPS_DB,
           dependencies,
           identity: verifiedIdentity,
           nowMs,
         });
-        response = (body as ReconcileProfileStateRequest).mergeStripeDeliveryOrders === true
+        response = reconcileBody.mergeStripeDeliveryOrders === true
           ? await runCriticalRequestOperation(reconciliation, { deadline, defer: dependencies.defer })
           : await raceReadWithSignal(reconciliation(), deadline.signal);
       } catch (error) {
@@ -399,7 +396,7 @@ export async function handleProfileLifecycleRequest(
         throw new ProfileReadError('unavailable', 503, 'Profile data is temporarily unavailable.');
       }
       return {
-        response: jsonResponse(response, 200),
+        response: parsed.respond(response),
         metrics,
         authOutcome: 'accepted',
         mergedStripeDeliveryOrders: response.mergedStripeDeliveryOrders,

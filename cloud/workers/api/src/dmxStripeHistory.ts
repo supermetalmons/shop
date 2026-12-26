@@ -1,3 +1,4 @@
+import { profileRoutes } from '../../../../shared/api/profile.js';
 import { dmxStripeNetwork } from '../../../../shared/ethereum/dmxStripe.js';
 import { DMX_STRIPE_HISTORY_PATH } from '../../../../shared/ethereum/dmxGuest.js';
 import { stripeCheckoutAnonymousOwnerId } from '../../../../shared/checkoutIdentity.js';
@@ -6,7 +7,7 @@ import { withAuthenticatedRequest } from './authenticatedRequest.js';
 import { raceReadWithSignal } from './boundedRequest.js';
 import { D1CommerceRepository } from './commerceRepository.js';
 import { ProfileReadError } from './dataAccess.js';
-import { jsonResponse } from './httpResponse.js';
+import { apiResponse } from './httpResponse.js';
 import { exactKeys, parseShipmentsPage, profileReadFailure, readMethodNotAllowed, readProfileRequestBody,
   type ReadRequestResult } from './profileReadSupport.js';
 import { assertDmxGuestSubject, verifyDmxGuestRequestIdentity, type RequestAuthContext, type RequestIdentity } from './requestIdentity.js';
@@ -47,7 +48,7 @@ export async function handleDmxStripeHistory(request: Request, env: Pick<Env, 'C
         owner, dropId,
         limit: page.limit ?? DEFAULT_SHIPMENT_PAGE_LIMIT, ...(page.cursor ? {startAfter: page.cursor} : {}),
       }), deadline.signal);
-      return {response: jsonResponse(result, 200), metrics, authOutcome: 'accepted'};
+      return {response: apiResponse(profileRoutes.dmxHistory, { shipmentsPage: page, chainId }, result), metrics, authOutcome: 'accepted'};
     } catch (error) { return profileReadFailure(error, request, identity, deadline, metrics); }
   });
 }

@@ -1,24 +1,27 @@
 import type {
   AddFulfillmentOrderToShipStationRequest,
-  AddFulfillmentOrderToShipStationResponse,
   FulfillmentManualReviewCursor,
   FulfillmentOrder,
   FulfillmentOrdersCursor,
   FulfillmentTrackingResponse,
   GetFulfillmentShipStationLabelRequest,
-  GetFulfillmentShipStationLabelResponse,
   GetFulfillmentShipStationRatesRequest,
-  GetFulfillmentShipStationRatesResponse,
   PurchaseFulfillmentShipStationLabelRequest,
-  PurchaseFulfillmentShipStationLabelResponse,
   UpdateFulfillmentAddressRequest,
-  UpdateFulfillmentAddressResponse,
   VoidFulfillmentShipStationLabelRequest,
-  VoidFulfillmentShipStationLabelResponse,
 } from '../contracts.ts';
 import { parseFulfillmentManualReviewResponse, parseFulfillmentOrdersResponse } from '../fulfillmentOrders.ts';
 import type { FulfillmentStatus } from '../fulfillmentStatus.ts';
-import { route } from './route.ts';
+import { isActiveShipStationLabel } from '../fulfillmentTracking.ts';
+import {
+  parseAddFulfillmentOrderToShipStation,
+  parseFulfillmentStatusUpdate,
+  parseGetFulfillmentShipStationLabel,
+  parseGetFulfillmentShipStationRates,
+  parsePurchaseFulfillmentShipStationLabel,
+  parseUpdateFulfillmentAddress,
+  parseVoidFulfillmentShipStationLabel,
+} from '../fulfillmentWrites.ts';
 import { validatedRoute } from './validatedRoute.ts';
 
 type PageRequest<Cursor> = { dropId: string; limit?: number; cursor?: Cursor | null };
@@ -38,24 +41,40 @@ export type DeliveryOrderFulfillmentResponse = FulfillmentTrackingResponse & {
   buyerOrderShippedEmailState?: FulfillmentOrder['buyerOrderShippedEmailState'];
 };
 
+function forDelivery<T extends { deliveryId: number }>(request: { deliveryId: number }, result: T | null) {
+  return result?.deliveryId === request.deliveryId ? result : null;
+}
+
 export const fulfillmentRoutes = {
   orders: validatedRoute('/fulfillment/orders', parseFulfillmentOrdersResponse),
   manualReview: validatedRoute('/fulfillment/manual-review-checkouts', parseFulfillmentManualReviewResponse),
-  orderStatus: route<UpdateFulfillmentStatusRequest, DeliveryOrderFulfillmentResponse>()('/fulfillment/order-status'),
-  orderAddress: route<UpdateFulfillmentAddressRequest, UpdateFulfillmentAddressResponse>()('/fulfillment/order-address'),
-  shipment: route<AddFulfillmentOrderToShipStationRequest, AddFulfillmentOrderToShipStationResponse>()(
-    '/fulfillment/shipstation-shipment', 65_000,
-  ),
-  rates: route<GetFulfillmentShipStationRatesRequest, GetFulfillmentShipStationRatesResponse>()(
-    '/fulfillment/shipstation-rates', 65_000,
-  ),
-  label: route<GetFulfillmentShipStationLabelRequest, GetFulfillmentShipStationLabelResponse>()(
-    '/fulfillment/shipstation-label', 50_000,
-  ),
-  labelPurchase: route<PurchaseFulfillmentShipStationLabelRequest, PurchaseFulfillmentShipStationLabelResponse>()(
-    '/fulfillment/shipstation-label-purchase', 65_000,
-  ),
-  labelVoid: route<VoidFulfillmentShipStationLabelRequest, VoidFulfillmentShipStationLabelResponse>()(
-    '/fulfillment/shipstation-label-void', 65_000,
-  ),
+  orderStatus: validatedRoute('/fulfillment/order-status', (value, request: UpdateFulfillmentStatusRequest) => {
+    const result = forDelivery(request, parseFulfillmentStatusUpdate(value));
+    return result?.fulfillmentStatus === (request.status ?? '') ? result : null;
+  }),
+  orderAddress: validatedRoute('/fulfillment/order-address', (value, request: UpdateFulfillmentAddressRequest) => {
+    const result = forDelivery(request, parseUpdateFulfillmentAddress(value));
+    return result?.address.full === request.full.trim() ? result : null;
+  }),
+  shipment: validatedRoute('/fulfillment/shipstation-shipment', (value, request: AddFulfillmentOrderToShipStationRequest) =>
+    forDelivery(request, parseAddFulfillmentOrderToShipStation(value)), 65_000),
+  rates: validatedRoute('/fulfillment/shipstation-rates', (value, request: GetFulfillmentShipStationRatesRequest) =>
+    forDelivery(request, parseGetFulfillmentShipStationRates(value)), 65_000),
+  label: validatedRoute('/fulfillment/shipstation-label', (value, request: GetFulfillmentShipStationLabelRequest) => {
+    const result = forDelivery(request, parseGetFulfillmentShipStationLabel(value));
+    const confirmed = request.confirmLabel;
+    if (confirmed && (!result || result.purchaseUnknown || result.shipmentId !== confirmed.shipmentId.trim() ||
+      result.label?.labelId !== confirmed.labelId.trim() || !isActiveShipStationLabel(result.label) ||
+      (result.fulfillmentTrackingVersion ?? 0) <= confirmed.orderVersion)) return null;
+    return result;
+  }, 50_000),
+  labelPurchase: validatedRoute('/fulfillment/shipstation-label-purchase', (value, request: PurchaseFulfillmentShipStationLabelRequest) =>
+    forDelivery(request, parsePurchaseFulfillmentShipStationLabel(value)), 65_000),
+  labelVoid: validatedRoute('/fulfillment/shipstation-label-void', (value, request: VoidFulfillmentShipStationLabelRequest) => {
+    const result = forDelivery(request, parseVoidFulfillmentShipStationLabel(value));
+    if (result && result.label.labelId !== request.labelId.trim()) {
+      throw new Error('ShipStation returned a different label. Check its status again.');
+    }
+    return result;
+  }, 65_000),
 };

@@ -3,7 +3,7 @@ import test, { afterEach, mock } from 'node:test';
 import { createElement, useState } from 'react';
 import type {
   FulfillmentOrder, GetFulfillmentShipStationLabelResponse, VoidFulfillmentShipStationLabelResponse,
-} from '../src/types.ts';
+} from '../shared/contracts.ts';
 import { setupFrontendDom } from './helpers/frontendDom.ts';
 
 setupFrontendDom();

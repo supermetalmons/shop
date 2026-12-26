@@ -1,7 +1,10 @@
 import { parseDeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
 import { checkBeforeCharge, reconcileFulfillmentShipStationLabel, type AcceptedPurchase } from './labelReconciliation.js';
 import { fulfillmentRoutes } from '../../../../../shared/api/fulfillment.js';
-import { isActiveShipStationLabel, isShipStationPurchaseUnresolved } from '../../../../../shared/fulfillmentTracking.js';
+import {
+  FULFILLMENT_ORDER_TRACKING_HEADER, FULFILLMENT_ORDER_TRACKING_VERSIONED,
+  isActiveShipStationLabel, isShipStationPurchaseUnresolved,
+} from '../../../../../shared/fulfillmentTracking.js';
 import {
   canReleasePreparation,
   captureShipStationTracking,
@@ -110,10 +113,14 @@ async function getFulfillmentShipStationLabel(
   wallet: string,
   common: CommerceWriteCommon,
   apiKey: string,
+  headers: Headers,
 ): Promise<GetFulfillmentShipStationLabelResponse> {
   const dropId = supportedDropId(body.dropId);
   requireFulfillmentAccess(wallet, dropId);
   requireShipStationEnabled(dropId);
+  if (body.confirmLabel && headers.get(FULFILLMENT_ORDER_TRACKING_HEADER) !== FULFILLMENT_ORDER_TRACKING_VERSIONED) {
+    throw new ProfileReadError('invalid-argument', 400, 'Label confirmation requires versioned order tracking. Refresh the page and try again.');
+  }
   if (!apiKey) {
     throw new ShipStationProfileError('failed-precondition', 409, 'ShipStation API key is not configured');
   }
@@ -743,17 +750,18 @@ async function purchaseFulfillmentShipStationLabel(
 
 export const shipStationLabelOperations = [
   defineProfileWriteOperation({
-    path: fulfillmentRoutes.label.path,
+    route: fulfillmentRoutes.label,
     schema: shipStationLabelSchema,
     maxBytes: MAX_SHIPSTATION_LABEL_REQUEST_BYTES,
     timeoutMs: SHIPSTATION_LABEL_OPERATION_TIMEOUT_MS,
-    handler: (body, { wallet, common, env }) => getFulfillmentShipStationLabel(
+    handler: (body, { wallet, common, env, headers }) => getFulfillmentShipStationLabel(
       body, wallet, common,
       typeof env.SHIPSTATION_API_KEY === 'string' ? env.SHIPSTATION_API_KEY.trim() : '',
+      headers,
     ),
   }),
   defineProfileWriteOperation({
-    path: fulfillmentRoutes.labelPurchase.path,
+    route: fulfillmentRoutes.labelPurchase,
     schema: shipStationLabelPurchaseSchema,
     maxBytes: MAX_SHIPSTATION_LABEL_PURCHASE_REQUEST_BYTES,
     timeoutMs: SHIPSTATION_LABEL_PURCHASE_OPERATION_TIMEOUT_MS,
@@ -764,7 +772,7 @@ export const shipStationLabelOperations = [
     ),
   }),
   defineProfileWriteOperation({
-    path: fulfillmentRoutes.labelVoid.path,
+    route: fulfillmentRoutes.labelVoid,
     schema: shipStationLabelVoidSchema,
     maxBytes: MAX_SHIPSTATION_LABEL_VOID_REQUEST_BYTES,
     timeoutMs: SHIPSTATION_LABEL_VOID_OPERATION_TIMEOUT_MS,

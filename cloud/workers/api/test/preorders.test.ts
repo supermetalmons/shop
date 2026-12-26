@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { afterEach, beforeEach } from 'node:test';
+import bs58 from 'bs58';
 import { Keypair } from '@solana/web3.js';
 import miNoteCatalog from '../../../../mi_note_cards.json';
 import { getPreorderConfig, PREORDER_CONFIGS } from '../../../../shared/preorders.ts';
@@ -23,6 +24,7 @@ afterEach(() => {
 });
 const preorderCardIds = miNoteCatalog.ethereumCollections.flatMap(({ tokens }) => tokens.map(({ clean_card_id }) => clean_card_id))
   .sort((left, right) => left - right);
+const SIGNATURE = bs58.encode(new Uint8Array(64).fill(1));
 const BUYER = Keypair.generate().publicKey.toBase58();
 const OTHER = Keypair.generate().publicKey.toBase58();
 const ETHEREUM = '0x0000000000000000000000000000000000000001';
@@ -68,14 +70,14 @@ function harness(options?: Parameters<typeof createCommerceD1Harness>[0]) {
     authorize: async ({ signedTransactionBase64 }) => {
       authorizations += 1;
       if (signedTransactionBase64 !== 'buyer-signed') throw new Error('unexpected transaction');
-      return { transactionBase64: 'fully-signed', signature: 'signature' };
+      return { transactionBase64: 'fully-signed', signature: SIGNATURE };
     },
     probe: async () => ({ status: outcome, slot: 550 }),
     send: async ({ transactionBase64 }) => {
       sends += 1;
       const rows = database.database.prepare("SELECT * FROM commerce_preorder_orders WHERE status = 'submitted'").all();
-      assert.ok(rows.some((row) => row.signed_transaction === transactionBase64 && row.signature === 'signature'));
-      return 'signature';
+      assert.ok(rows.some((row) => row.signed_transaction === transactionBase64 && row.signature === SIGNATURE));
+      return SIGNATURE;
     },
   };
   async function call(path: string, body: Record<string, unknown>, overrides: Overrides = {}) {
@@ -711,7 +713,7 @@ for (const state of ['submitted', 'confirmed', 'succeeded'] as const) {
     h.holdings([1]);
     const prepared = await h.prepare();
     let order = await h.store.submit((await h.store.get(prepared.body.order.orderId))!,
-      { transactionBase64: 'signed', signature: 'signature' }, 2000);
+      { transactionBase64: 'signed', signature: SIGNATURE }, 2000);
     if (state === 'confirmed') order = await h.store.confirm(order, 550, 3000);
     if (state === 'succeeded') order = await h.store.finish(order, 'succeeded', 3000);
     h.time(order.expiresAtMs + 1);
@@ -1035,7 +1037,7 @@ test('cancellation winning while submit signs prevents broadcasting the lost can
   const result = await h.call('submit', { preorderId: config.preorderId, orderId: prepared.body.order.orderId, transactionBase64: 'buyer-signed' }, {
     authorize: async () => {
       await h.call('cancel', { preorderId: config.preorderId, orderId: prepared.body.order.orderId });
-      return { transactionBase64: 'fully-signed', signature: 'signature' };
+      return { transactionBase64: 'fully-signed', signature: SIGNATURE };
     },
   });
   assert.equal(result.body.order.status, 'cancelled');
@@ -1092,7 +1094,7 @@ test('status polling and scheduled recovery broadcast persisted submissions afte
     const h = harness();
     const prepared = await h.prepare();
     const order = (await h.store.get(prepared.body.order.orderId))!;
-    await h.store.submit(order, { transactionBase64: 'fully-signed', signature: 'signature' }, 2000);
+    await h.store.submit(order, { transactionBase64: 'fully-signed', signature: SIGNATURE }, 2000);
     h.time(3000);
     assert.equal(h.counts().sends, 0);
     if (recovery === 'status') {
@@ -1120,7 +1122,7 @@ test('scheduled recovery drains expired disabled reservations before processing 
   const mainnet = getPreorderConfig('mi_note_cards')!;
   const active = await h.store.reserve({ ...template, orderId: crypto.randomUUID(), requestId: crypto.randomUUID(),
     preorderId: mainnet.preorderId, cluster: mainnet.cluster, collection: mainnet.collection });
-  const submitted = await h.store.submit(active, { transactionBase64: 'fully-signed', signature: 'signature' }, 2000);
+  const submitted = await h.store.submit(active, { transactionBase64: 'fully-signed', signature: SIGNATURE }, 2000);
   await h.store.defer(submitted, 120_000);
   h.time(200_000);
   h.outcome('finalized');
@@ -1194,7 +1196,7 @@ test('scheduled recovery keeps disabled submitted reservations after their origi
   t.after(() => { Object.assign(config, { enabled: true }); h.database.close(); });
   const prepared = await h.prepare();
   const submitted = await h.store.submit((await h.store.get(prepared.body.order.orderId))!,
-    { transactionBase64: 'fully-signed', signature: 'signature' }, 2000);
+    { transactionBase64: 'fully-signed', signature: SIGNATURE }, 2000);
   h.time(200_000);
   Object.assign(config, { enabled: false });
   const unexpected = t.mock.fn(async () => { assert.fail('Disabled collections must not perform on-chain work.'); });
@@ -1471,7 +1473,7 @@ test('preorder transitions return current state in one database call without sta
   }
   const prepared = await h.prepare([1]);
   const source = (await h.store.get(prepared.body.order.orderId))!;
-  const submitted = await transition(() => h.store.submit(source, { signature: 'signature', transactionBase64: 'fully-signed' }, 1100));
+  const submitted = await transition(() => h.store.submit(source, { signature: SIGNATURE, transactionBase64: 'fully-signed' }, 1100));
   assert.equal(submitted.status, 'submitted');
   assert.equal(submitted.revision, source.revision + 1);
   const staleSubmission = await transition(() => h.store.submit(source, { signature: 'stale-signature', transactionBase64: 'stale-signed' }, 1150));
@@ -1506,7 +1508,7 @@ test('preorder transitions accept null mutation results and retain the final per
     },
   });
   const store = new PreorderStore(db);
-  const submitted = await store.submit(source, { signature: 'signature', transactionBase64: 'fully-signed' }, 1100);
+  const submitted = await store.submit(source, { signature: SIGNATURE, transactionBase64: 'fully-signed' }, 1100);
   assert.equal(submitted.status, 'submitted');
   assert.equal(batchCalls, 1);
   assert.deepEqual(await store.submit(source, { signature: 'stale', transactionBase64: 'stale' }, 1200), submitted);
@@ -1545,7 +1547,7 @@ test('preorder transitions reject malformed batch responses and unexpected final
         },
       });
       await assert.rejects(new PreorderStore(db).submit(source,
-        { signature: 'signature', transactionBase64: 'fully-signed' }, 1100), {
+        { signature: SIGNATURE, transactionBase64: 'fully-signed' }, 1100), {
         name: 'Error', message: 'Invalid preorder database response.',
       });
       assert.equal(batchCalls, 1);
@@ -1567,7 +1569,7 @@ test('preorder transitions preserve D1 execution errors unchanged', async (t) =>
     },
   });
   await assert.rejects(new PreorderStore(db).submit(source,
-    { signature: 'signature', transactionBase64: 'fully-signed' }, 1100), (error) => error === cause);
+    { signature: SIGNATURE, transactionBase64: 'fully-signed' }, 1100), (error) => error === cause);
   assert.equal(batchCalls, 1);
   assert.equal((await h.store.get(source.orderId))?.status, 'prepared');
 });
@@ -1578,7 +1580,7 @@ test('recovery discovery reads only public order fields and cursor metadata in o
   t.after(() => h.database.close());
   const prepared = await h.prepare([1, 2]);
   const source = (await h.store.get(prepared.body.order.orderId))!;
-  const submitted = await h.store.submit(source, { signature: 'signature', transactionBase64: 'private-signed-transaction' }, 1100);
+  const submitted = await h.store.submit(source, { signature: SIGNATURE, transactionBase64: 'private-signed-transaction' }, 1100);
   const recovery = await h.store.confirm(submitted, 550, 1200);
   const foreground = await h.prepare([3]);
   calls.length = 0;
@@ -1602,7 +1604,7 @@ test('recovery discovery is paginated, wallet scoped, stable through finalizatio
   for (let id = 1; id <= 22; id += 1) {
     const prepared = await h.prepare([id]);
     const source = (await h.store.get(prepared.body.order.orderId))!;
-    const submitted = await h.store.submit(source, { signature: 'signature', transactionBase64: 'fully-signed' }, 1000);
+    const submitted = await h.store.submit(source, { signature: SIGNATURE, transactionBase64: 'fully-signed' }, 1000);
     orders.push(await h.store.confirm(submitted, 500 + id, 1000));
   }
   orders.sort((left, right) => left.orderId.localeCompare(right.orderId));
@@ -1656,7 +1658,7 @@ for (const preorderId of ['mi_note_cards', 'mi_note_cards_devnet']) {
       context.after(() => h.database.close());
       const prepared = await h.call('prepare', { preorderId, buyer: BUYER, cardIds: [1], requestId: crypto.randomUUID() });
       const submitted = await h.store.submit((await h.store.get(prepared.body.order.orderId))!,
-        { signature: 'signature', transactionBase64: 'fully-signed' }, 1100);
+        { signature: SIGNATURE, transactionBase64: 'fully-signed' }, 1100);
       confirm = () => {
         const changed = h.database.prepare(`UPDATE commerce_preorder_orders SET confirmed_slot = 550,
           updated_at_ms = 1200, next_check_at_ms = 16200, revision = revision + 1
@@ -1698,7 +1700,7 @@ for (const preorderId of ['mi_note_cards', 'mi_note_cards_devnet']) {
       const second = await prepare([2]);
       let foreground = (await h.store.get(second.body.order.orderId))!;
       if (foregroundStatus === 'submitted') {
-        foreground = await h.store.submit(foreground, { signature: 'signature', transactionBase64: 'fully-signed' }, 2000);
+        foreground = await h.store.submit(foreground, { signature: SIGNATURE, transactionBase64: 'fully-signed' }, 2000);
       }
       const recovery = (await h.store.get(first.body.order.orderId))!;
       let rpcCalls = 0;
@@ -1745,7 +1747,7 @@ test('bounded preorder inventory candidates prioritize requested older assets wi
     h.time(1000 + id);
     const prepared = await h.prepare([id]);
     const submitted = await h.store.submit((await h.store.get(prepared.body.order.orderId))!,
-      { signature: 'signature', transactionBase64: 'fully-signed' }, 1000 + id);
+      { signature: SIGNATURE, transactionBase64: 'fully-signed' }, 1000 + id);
     orders.push(await h.store.confirm(submitted, 500 + id, 1000 + id));
   }
   const recent = await listPreorderInventoryAssets(h.db, BUYER);
