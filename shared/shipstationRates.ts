@@ -17,9 +17,21 @@ import {
   parseShipStationPackage,
   type ShipStationPackageInput,
 } from './shipstationPackage.ts';
-import { shipStationErrorDetails, type ShipStationErrorDiagnostics } from './shipstationErrors.ts';
+import { isShipStationRecord, malformedShipStationErrors, shipStationErrorDetails, type ShipStationErrorDiagnostics } from './shipstationErrors.ts';
 
 const SHIPSTATION_RATE_STATUSES = new Set(['working', 'completed', 'partial', 'error']);
+const shipDateSchema = z.union([z.iso.date(), z.iso.datetime({ offset: true, local: true })]);
+const rateIdentifier = z.string().trim().min(1);
+export const shipStationRateIdSchema = rateIdentifier.max(64);
+const rateFields = z.object({
+  rate_id: shipStationRateIdSchema.optional(),
+  shipment_id: rateIdentifier.optional(),
+  carrier_id: rateIdentifier.optional(),
+  carrier_code: rateIdentifier.optional(),
+  service_code: rateIdentifier.optional(),
+  ship_date: shipDateSchema.optional(),
+  trackable: z.boolean().optional(),
+});
 
 export type ShipStationRatesProviderErrorCode = ShipStationProviderErrorCode;
 
@@ -139,9 +151,7 @@ export type ShipStationRateResponse = {
 export type ShipStationRatesClientOptions = ShipStationClientOptions;
 
 function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
+  return isShipStationRecord(value) ? value : {};
 }
 
 function providerResponseError(): ShipStationRatesProviderError {
@@ -673,28 +683,24 @@ function responseInvalidRates(value: unknown): FulfillmentShipStationInvalidRate
   return Array.from(grouped.values()).slice(0, 10);
 }
 
-export function shipStationRateSummaries(value: unknown, expectedRateRequestId?: string): ShipStationRateResponse {
-  const roots = Array.isArray(value) ? value : [value];
-  const responses = roots.map((root) => {
-    const raw = record(root);
-    return Object.keys(record(raw.rate_response)).length ? record(raw.rate_response) : raw;
-  });
-  const raw = expectedRateRequestId
-    ? responses.find((response) => stringValue(response.rate_request_id) === expectedRateRequestId) ?? {}
-    : responses[0] ?? {};
-  const shipmentId = stringValue(raw.shipment_id);
-  const rateRequestId = stringValue(raw.rate_request_id);
-  const createdAt = stringValue(raw.created_at);
+function compareRates(a: FulfillmentShipStationRate, b: FulfillmentShipStationRate) {
+  return a.totalAmount.currency.localeCompare(b.totalAmount.currency) ||
+    a.totalAmount.amount - b.totalAmount.amount ||
+    a.carrierName.localeCompare(b.carrierName) ||
+    a.serviceName.localeCompare(b.serviceName);
+}
+
+function readRateQuote(parts: readonly Record<string, unknown>[], expectedRateId: string, shipmentId: string) {
   const rates: FulfillmentShipStationRate[] = [];
   const rejectedRates: FulfillmentShipStationInvalidRate[] = [];
-  for (const candidate of Array.isArray(raw.rates) ? raw.rates : []) {
-    const rate = record(candidate);
+  for (const rate of parts) {
     if (!shipStationRateCarrier(rate.carrier_code)) continue;
     const rateId = stringValue(rate.rate_id);
     const rateShipmentId = stringValue(rate.shipment_id) || shipmentId;
     const rejectionMessages = rateErrorMessages(rate.error_messages);
     const responseIssues: string[] = [];
     const validationStatus = stringValue(rate.validation_status);
+    if (!rateFields.safeParse(rate).success) responseIssues.push('The rate has invalid carrier, shipment or date fields.');
     if (!rateId) responseIssues.push('The rate is missing its ShipStation rate ID.');
     if (!rateShipmentId) responseIssues.push('The rate is missing its ShipStation shipment ID.');
     if (validationStatus !== 'valid' && validationStatus !== 'has_warnings') {
@@ -777,11 +783,40 @@ export function shipStationRateSummaries(value: unknown, expectedRateRequestId?:
       warningMessages: stringList(rate.warning_messages),
     });
   }
-  rates.sort((a, b) =>
-    a.totalAmount.currency.localeCompare(b.totalAmount.currency) ||
-    a.totalAmount.amount - b.totalAmount.amount ||
-    a.carrierName.localeCompare(b.carrierName) ||
-    a.serviceName.localeCompare(b.serviceName));
+  const quote = rates.sort(compareRates)[0];
+  return { ...checkRateParts(quote, parts, expectedRateId, shipmentId), issue: quote ? undefined : rejectedRates[0] };
+}
+
+export function shipStationRateSummaries(value: unknown, expectedRateRequestId?: string): ShipStationRateResponse {
+  const roots = Array.isArray(value) ? value : [value];
+  const responses = roots.map((root) => {
+    const raw = record(root);
+    return Object.keys(record(raw.rate_response)).length ? record(raw.rate_response) : raw;
+  });
+  const raw = expectedRateRequestId
+    ? responses.find((response) => stringValue(response.rate_request_id) === expectedRateRequestId) ?? {}
+    : responses[0] ?? {};
+  const shipmentId = stringValue(raw.shipment_id);
+  const rateRequestId = stringValue(raw.rate_request_id);
+  const createdAt = stringValue(raw.created_at);
+  const rates: FulfillmentShipStationRate[] = [];
+  const rejectedRates: FulfillmentShipStationInvalidRate[] = [];
+  for (const candidate of Array.isArray(raw.rates) ? raw.rates : []) {
+    const rate = record(candidate);
+    if (!shipStationRateCarrier(rate.carrier_code)) continue;
+    const parts = rate.rate == null ? [rate] : [rate, record(rate.rate)];
+    const checked = readRateQuote(parts, stringValue(rate.rate_id), shipmentId || stringValue(rate.shipment_id));
+    if (parts.some(malformedRateResponse)) {
+      rejectedRates.push(invalidRate(rate, ['ShipStation returned malformed rate data.'], true));
+    } else if (parts.some(hasRateErrors)) {
+      rejectedRates.push(invalidRate(rate, ['ShipStation reported an error for this rate.']));
+    } else if (checked.rate) {
+      rates.push(checked.rate);
+    } else {
+      rejectedRates.push(checked.issue ?? invalidRate(rate, ['The rate has inconsistent details or charges.'], true));
+    }
+  }
+  rates.sort(compareRates);
   const explicitInvalidRates = (Array.isArray(raw.invalid_rates) ? raw.invalid_rates : []).flatMap((candidate) => {
     const rate = record(candidate);
     return shipStationRateCarrier(rate.carrier_code)
@@ -948,17 +983,29 @@ export function buildShipStationPackages(
 export async function getShipStationShipmentById(
   apiKey: string,
   shipmentId: string,
-  options: ShipStationRatesClientOptions = {},
-): Promise<ShipStationShipment & { ship_to: ShipStationAddress; packages: unknown[] }> {
+  options: ShipStationRatesClientOptions & { allowPendingDateRepair?: boolean } = {},
+): Promise<ShipStationShipment & { ship_to: ShipStationAddress; packages: unknown[]; needsDateRepair?: true }> {
   const { status, json, validJson } = await shipStationFetch(apiKey, `/shipments/${encodeURIComponent(shipmentId)}`, {
     method: 'GET',
   }, options);
   if (status < 200 || status >= 300) throw errorForStatus(status, json, 'shipment lookup');
   if (!validJson) throw providerResponseError();
   const raw = record(json);
-  const shipment = shipmentValue(Object.keys(record(raw.shipment)).length ? raw.shipment : raw);
+  const source = Object.keys(record(raw.shipment)).length ? record(raw.shipment) : raw;
+  const shipment = shipmentValue(source);
   if (stringValue(shipment.shipment_id) !== shipmentId || !shipment.ship_to || !Array.isArray(shipment.packages)) {
     throw providerResponseError();
+  }
+  if (source.ship_date != null && !shipDateSchema.safeParse(source.ship_date).success) {
+    const pending = shipment.shipment_status === 'pending';
+    if (pending && options.allowPendingDateRepair) {
+      return { ...shipment, ship_to: shipment.ship_to, packages: shipment.packages, ship_date: undefined, needsDateRepair: true };
+    }
+    throw new ShipStationRatesProviderError('failed-precondition', pending
+      ? 'The shipment date is invalid. Refresh rates before purchasing.'
+      : 'The shipment is no longer pending. Check purchase status before retrying.', {
+      operation: 'shipment lookup', status, invalidRate: true, ...(!pending && { invalidStatus: true }), errors: [],
+    });
   }
   return { ...shipment, ship_to: shipment.ship_to, packages: shipment.packages };
 }
@@ -1071,9 +1118,13 @@ export async function updateShipStationShipment(
   if (status < 200 || status >= 300) throw errorForStatus(status, json, 'shipment update');
   if (!validJson) throw providerResponseError();
   const raw = record(json);
-  const shipment = shipmentValue(Object.keys(record(raw.shipment)).length ? raw.shipment : raw);
+  const source = Object.keys(record(raw.shipment)).length ? record(raw.shipment) : raw;
+  const shipment = shipmentValue(source);
   if (stringValue(shipment.shipment_id) !== shipmentId || !Array.isArray(shipment.packages)) {
     throw providerResponseError();
+  }
+  if (source.ship_date != null && !shipDateSchema.safeParse(source.ship_date).success) {
+    throw new ShipStationRatesProviderError('failed-precondition', 'ShipStation returned an invalid date after updating the shipment.');
   }
   return shipment;
 }
@@ -1153,11 +1204,80 @@ export async function getShipStationShipmentRates(
   return response;
 }
 
+const selectedRateCharges = {
+  shipping_amount: 'shippingAmount',
+  insurance_amount: 'insuranceAmount',
+  confirmation_amount: 'confirmationAmount',
+  other_amount: 'otherAmount',
+  tax_amount: 'taxAmount',
+  total_amount: 'totalAmount',
+} as const;
+
+function matchesSelectedCharges(part: Record<string, unknown>, rate: FulfillmentShipStationRate): boolean {
+  const { currency } = rate.totalAmount;
+  for (const [field, key] of Object.entries(selectedRateCharges)) {
+    if (!Object.hasOwn(part, field) || (field === 'tax_amount' && part[field] == null)) continue;
+    const value = record(part[field]);
+    if (value.currency != null && stringValue(value.currency).toLowerCase() !== currency) return false;
+    const charge = shipStationMoney(value, currency);
+    if (!charge || !shipStationMoneyMatches(charge, rate[key] ?? { currency, amount: 0 })) return false;
+  }
+  return true;
+}
+
+function malformedRateResponse(part: Record<string, unknown>): boolean {
+  return malformedShipStationErrors(part) || (part.rate != null && !isShipStationRecord(part.rate));
+}
+
+function hasRateErrors({ errors, has_errors }: Record<string, unknown>): boolean {
+  return has_errors === true || (Array.isArray(errors) && errors.length > 0);
+}
+
+function checkRateParts(
+  rate: FulfillmentShipStationRate | undefined,
+  parts: readonly Record<string, unknown>[], rateId: string, shipmentId: string,
+): { rate?: FulfillmentShipStationRate; invalidRate?: true } {
+  let shipDate = rate?.shipDate;
+  let carrierId = rate?.carrierId ?? '';
+  let serviceCode = rate?.serviceCode ?? '';
+  for (const part of parts) {
+    const fields = rateFields.safeParse(part);
+    if (!fields.success) return { invalidRate: true };
+    const { rate_id, shipment_id, ship_date: date, carrier_id: account, service_code: service, carrier_code } = fields.data;
+    if (rate_id && rate_id !== rateId) return { invalidRate: true };
+    if (shipment_id && shipment_id !== shipmentId) return { invalidRate: true };
+    if (part.validation_status !== undefined && !['valid', 'has_warnings'].includes(stringValue(part.validation_status))) {
+      return { invalidRate: true };
+    }
+    if (rateErrorMessages(part.error_messages).length) return { invalidRate: true };
+    if (date && shipDate && date.slice(0, 10) !== shipDate.slice(0, 10)) return { invalidRate: true };
+    if (date) shipDate = date;
+    if (account && carrierId && account !== carrierId) return { invalidRate: true };
+    if (service && serviceCode && service !== serviceCode) return { invalidRate: true };
+    if (account) carrierId = account;
+    if (service) serviceCode = service;
+    if (rate && carrier_code && carrier_code !== rate.carrierCode) return { invalidRate: true };
+    if (rate && !matchesSelectedCharges(part, rate)) return { invalidRate: true };
+  }
+  if (!rate) {
+    const fields = ['rate_id', 'validation_status', 'carrier_code', 'carrier_id', 'service_code', 'ship_date', ...Object.keys(selectedRateCharges)];
+    const partial = parts.some(part => fields.some(key => Object.hasOwn(part, key)));
+    return partial ? { invalidRate: true } : {};
+  }
+  return { rate: {
+    ...rate, carrierId, serviceCode,
+    ...(shipDate && { shipDate }),
+    ...(parts.some(part => part.trackable === false) && { trackable: false }),
+  } };
+}
+
 export async function getShipStationRateById(
   apiKey: string,
   rateId: string,
   shipmentId: string,
-  options: ShipStationRatesClientOptions = {},
+  options: ShipStationRatesClientOptions & {
+    onRateObserved?: (rate: Pick<FulfillmentShipStationRate, 'totalAmount' | 'shipDate'>) => void;
+  } = {},
 ): Promise<FulfillmentShipStationRate> {
   const { status, json, validJson } = await shipStationFetch(
     apiKey,
@@ -1165,20 +1285,31 @@ export async function getShipStationRateById(
     { method: 'GET' },
     options,
   );
-  if (status < 200 || status >= 300) throw errorForStatus(status, json, 'selected rate lookup');
-  if (!validJson) throw providerResponseError();
   const payload = record(json);
-  const raw = Object.keys(record(payload.rate)).length ? record(payload.rate) : payload;
-  const rateShipmentId = stringValue(raw.shipment_id);
-  if (rateShipmentId && rateShipmentId !== shipmentId) throw providerResponseError();
-  const response = shipStationRateSummaries({
-    shipment_id: shipmentId,
-    status: 'completed',
-    rates: [{ ...raw, shipment_id: rateShipmentId || shipmentId }],
-  });
-  const rate = response.rates.find((candidate) => candidate.rateId === rateId);
+  const nested = record(payload.rate);
+  const errors = [...providerErrors(payload), ...providerErrors(nested)];
+  const errorPayload = { request_id: payload.request_id ?? nested.request_id, errors };
+  const parts = [payload, nested];
+  const { rate, invalidRate } = readRateQuote(parts, rateId, shipmentId);
+  if (rate) options.onRateObserved?.({ totalAmount: rate.totalAmount, shipDate: rate.shipDate });
+  const malformed = !validJson || !isShipStationRecord(json) || parts.some(malformedRateResponse);
+  const success = status >= 200 && status < 300;
+  if (success && malformed) {
+    const { diagnostics } = shipStationErrorDetails(errorPayload, 'ShipStation returned an invalid response', status);
+    throw new ShipStationRatesProviderError('unavailable', 'ShipStation returned an invalid response', {
+      ...diagnostics, operation: 'selected rate lookup', ...(invalidRate && { invalidRate }),
+    });
+  }
+  if (!success || parts.some(hasRateErrors)) {
+    throw errorForStatus(status, errorPayload, 'selected rate lookup', {
+      ...(status === 404 || invalidRate ? { invalidRate: true } : {}),
+      ...(malformed ? { malformedErrors: true } : {}),
+    });
+  }
   if (!rate) {
-    throw new ShipStationRatesProviderError('failed-precondition', 'The selected ShipStation rate is no longer valid');
+    throw new ShipStationRatesProviderError('failed-precondition', 'The selected ShipStation rate is no longer valid', {
+      operation: 'selected rate lookup', status, invalidRate: true, errors: [],
+    });
   }
   return rate;
 }

@@ -45,6 +45,7 @@ import {
   parsePurchaseFulfillmentShipStationLabel,
   parseUpdateFulfillmentAddress,
   parseVoidFulfillmentShipStationLabel,
+  ShipStationPurchaseError,
 } from '../src/api/fulfillment.ts';
 import {
   createProfileApiClient,
@@ -254,6 +255,37 @@ test('Stripe checkout operation ids survive only uncertain failures', () => {
 });
 
 
+test('label purchases default to a status check without dispatch callbacks and honor explicit recovery actions', async () => {
+  const request = {
+    deliveryId: 7, dropId: 'card_nft_2', rateId: 'rate-1', expectedTotal: { currency: 'usd', amount: 10 },
+    requestId: crypto.randomUUID(),
+  };
+  const check = async (call: AuthenticatedApiCall, expected: ShipStationPurchaseError['action']) => {
+    const client = createFulfillmentApiClient(call);
+    await assert.rejects(client.purchaseFulfillmentShipStationLabel(request), error => {
+      assert.ok(error instanceof ShipStationPurchaseError);
+      assert.equal(error.action, expected);
+      return true;
+    });
+  };
+  await check(async () => ({}), 'check-status');
+  await check(async () => { throw new TypeError('Disconnected'); }, 'check-status');
+  const limited = (details?: unknown) => async () => {
+    throw new ProfileApiError({ status: 429, code: 'resource-exhausted', message: 'Rate limited.', details });
+  };
+  await check(limited(), 'check-status');
+  await check(limited({ kind: 'shipstation-label-purchase', action: 'retry' }), 'check-status');
+  for (const action of ['check-status', 'refresh-rates', 'review'] as const) {
+    await check(limited({ kind: 'shipstation-label-purchase', action }), action);
+    await check(async () => {
+      throw new ProfileApiError({
+        status: 409, code: 'failed-precondition', message: 'Purchase rejected.',
+        details: { kind: 'shipstation-label-purchase', action },
+      });
+    }, action);
+  }
+});
+
 test('domain clients select authenticated routes through injected transport', async () => {
   const calls: Array<{
     pathname: string;
@@ -330,7 +362,8 @@ test('domain clients select authenticated routes through injected transport', as
     }),
   ];
   for (const run of cases) {
-    await assert.rejects(run, (error) => error === stop);
+    await assert.rejects(run, error => calls.at(-1)?.pathname === '/fulfillment/shipstation-label-purchase'
+      ? error instanceof ShipStationPurchaseError && error.action === 'check-status' && error.cause === stop : error === stop);
   }
   assert.deepEqual(calls.map(({ pathname }) => pathname), [
     '/profile/addresses',

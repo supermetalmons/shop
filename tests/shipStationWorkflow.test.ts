@@ -669,7 +669,8 @@ function purchaseThroughTransport(dependencies: {
 }
 
 for (const failure of [
-  'truncated HTTP 200 response', 'truncated HTTP 409 response', 'lost connection', 'timeout', 'gateway failure',
+  'truncated HTTP 200 response', 'truncated HTTP 409 response', 'truncated HTTP 429 response', 'lost connection', 'timeout',
+  'legacy HTTP 429 response', 'gateway failure', 'contradictory authentication error', 'misleading gateway response',
   'charge missing confirmation', 'previous purchase awaiting confirmation',
 ] as const) {
   test(`a label purchase with a ${failure} requires a status check before retrying`, async t => {
@@ -687,13 +688,23 @@ for (const failure of [
         }
         if (failure === 'lost connection') throw new TypeError('Failed to fetch');
         if (failure === 'gateway failure') return new Response('Bad Gateway', { status: 502 });
+        if (failure === 'legacy HTTP 429 response') return Response.json({ error: {
+          code: 'resource-exhausted', message: 'ShipStation rate limit during label lookup (code: invalid_status)',
+        } }, { status: 429 });
+        if (failure === 'contradictory authentication error' || failure === 'misleading gateway response') {
+          const authError = failure === 'contradictory authentication error';
+          return Response.json({ error: {
+            code: authError ? 'unauthenticated' : 'failed-precondition', message: 'Retry.',
+            details: { kind: 'shipstation-label-purchase', action: 'review' },
+          } }, { status: authError ? 409 : 502 });
+        }
         if (failure === 'timeout') {
           const signal = init?.signal;
           assert.ok(signal);
           return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
         }
         return new Response('{"deliveryId":1,"label":', {
-          status: failure === 'truncated HTTP 409 response' ? 409 : 200,
+          status: failure === 'truncated HTTP 409 response' ? 409 : failure === 'truncated HTTP 429 response' ? 429 : 200,
           headers: { 'Content-Type': 'application/json' },
         });
       },
@@ -725,9 +736,10 @@ for (const failure of ['credential failure', 'failed credential refresh', 'expli
     t.mock.method(console, 'error', () => undefined);
     const fetch = t.mock.fn(async () => {
       if (failure === 'commerce maintenance') return Response.json({ error: 'commerce-maintenance' }, { status: 503 });
-      if (failure === 'explicit decline') {
-        return Response.json({ error: { code: 'failed-precondition', message: 'Insufficient ShipStation funds.' } }, { status: 409 });
-      }
+      if (failure === 'explicit decline') return Response.json({ error: {
+        code: 'failed-precondition', message: 'Refresh rates or check purchase status.',
+        details: { kind: 'shipstation-label-purchase', action: 'review' },
+      } }, { status: 409 });
       return Response.json({ error: { code: 'unauthenticated', message: 'Sign in again.' } }, { status: 401 });
     });
     const purchase = purchaseThroughTransport({
@@ -752,10 +764,44 @@ for (const failure of ['credential failure', 'failed credential refresh', 'expli
   });
 }
 
+test('only explicit confirmation starts a new purchase attempt after a definite rejection', async t => {
+  t.mock.method(console, 'error', () => undefined);
+  const requests: string[] = [];
+  const purchase = purchaseThroughTransport({
+    fetch: async (_, init) => {
+      requests.push(JSON.parse(String(init?.body)).requestId);
+      if (requests.length === 1) return Response.json({ error: {
+        code: 'failed-precondition', message: 'Insufficient funds.',
+        details: { kind: 'shipstation-label-purchase', action: 'review' },
+      } }, { status: 409 });
+      return Response.json({ deliveryId: 1, shipmentId: 'shipment-1', label: label(), alreadyPurchased: false });
+    },
+  });
+  const view = mount([order()], {
+    getFulfillmentShipStationRates: async () => ratesResponse(),
+    purchaseFulfillmentShipStationLabel: purchase,
+  });
+  const workflow = () => view.result.current.workflow;
+  await act(() => workflow().handleGetShipstationRates());
+  await act(() => workflow().handleConfirmShipstationPurchase());
+  assert.deepEqual(requests, []);
+  act(() => workflow().handleReviewShipstationPurchase());
+  const first = workflow().shipstationPurchaseRequestId;
+  assert.ok(first);
+  await act(() => workflow().handleConfirmShipstationPurchase());
+  assert.deepEqual(requests, [first]);
+  await act(() => workflow().handleConfirmShipstationPurchase());
+  assert.equal(requests.length, 2);
+  assert.ok(requests[1]);
+  assert.notEqual(requests[1], first);
+  assert.equal(workflow().shipstationPurchaseRequestId, null);
+  assert.equal(workflow().activeShipstationLabel?.status, 'completed');
+});
+
 test('purchase uncertainty preserves its request identity and survives reopening until status resolves', async (t) => {
   t.mock.method(console, 'error', () => undefined);
   const getRates = t.mock.fn(async () => ratesResponse());
-  const purchase = t.mock.fn(async () => { throw new Error('ShipStation did not confirm the purchase. Check purchase status.'); });
+  const purchase = t.mock.fn(async () => { throw new Error('Unexpected purchase failure'); });
   const initial = order();
   const key = fulfillmentOrderKey(initial);
   const view = mount([initial], {
@@ -912,15 +958,20 @@ test('a label error returned at purchase stops further rate, purchase, and PDF a
   assert.equal(open.mock.callCount(), 0);
 });
 
-for (const message of [
-  'Invalid fulfillment ShipStation label purchase response. Check purchase status before retrying.',
-  'ShipStation rejected the label purchase (code: invalid_status)',
-  'The ShipStation label changed. Check its status again.',
-  'The ShipStation label purchase changed. Check its status again.',
-]) {
-  test(`purchase requires a status check and discards the quote after “${message}”`, async t => {
+for (const [reason, details] of [
+  ['explicit status check', { kind: 'shipstation-label-purchase', action: 'check-status' }],
+  ['legacy conflict', undefined],
+  ['unrecognized action', { kind: 'shipstation-label-purchase', action: 'retry' }],
+  ['unrelated details', { kind: 'other', action: 'review' }],
+  ['malformed details', { kind: 'shipstation-label-purchase', action: 'review', extra: true }],
+] as const) {
+  test(`purchase requires a status check and discards the quote after ${reason}`, async t => {
     t.mock.method(console, 'error', () => undefined);
-    const purchase = t.mock.fn(async () => { throw new Error(message); });
+    const purchase = t.mock.fn(purchaseThroughTransport({
+      fetch: async () => Response.json({ error: {
+        code: 'failed-precondition', message: 'Refresh rates.', details,
+      } }, { status: 409 }),
+    }));
     const view = mount([order({ shipstationLabel: label('error') })], {
       getFulfillmentShipStationRates: async () => ratesResponse({ label: label('error'), canRetryLabel: true }),
       purchaseFulfillmentShipStationLabel: purchase,
@@ -929,7 +980,9 @@ for (const message of [
     await act(async () => { await view.result.current.workflow.refreshShipstationLabel(false); });
     await act(async () => { await view.result.current.workflow.handleGetShipstationRates(); });
     act(() => view.result.current.workflow.handleReviewShipstationPurchase());
+    const requestId = view.result.current.workflow.shipstationPurchaseRequestId;
     await act(async () => { await view.result.current.workflow.handleConfirmShipstationPurchase(); });
+    assert.equal(view.result.current.workflow.shipstationPurchaseRequestId, requestId);
     assert.equal(view.result.current.workflow.activeShipstationPurchaseUnknown, true);
     assert.equal(view.result.current.workflow.activeShipstationErrorCheck, null);
     assert.equal(view.result.current.workflow.shipstationReviewingPurchase, false);
@@ -943,11 +996,16 @@ for (const message of [
   });
 }
 
-test('expired quotes leave purchase review and require fresh rates', async (t) => {
+test('a typed rate refresh discards the quote even when the message asks staff to check status', async (t) => {
   t.mock.method(console, 'error', () => undefined);
   const view = mount([order()], {
     getFulfillmentShipStationRates: async () => ratesResponse(),
-    purchaseFulfillmentShipStationLabel: async () => { throw new Error('This rate is no longer valid; refresh rates.'); },
+    purchaseFulfillmentShipStationLabel: purchaseThroughTransport({
+      fetch: async () => Response.json({ error: {
+        code: 'failed-precondition', message: 'Check purchase status.',
+        details: { kind: 'shipstation-label-purchase', action: 'refresh-rates' },
+      } }, { status: 409 }),
+    }),
   });
   await act(async () => { await view.result.current.workflow.handleGetShipstationRates(); });
   act(() => view.result.current.workflow.handleReviewShipstationPurchase());

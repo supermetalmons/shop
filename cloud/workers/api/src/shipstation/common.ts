@@ -28,7 +28,7 @@ import {
   ShipStationRatesProviderError,
 } from '../../../../../shared/shipstationRates.js';
 import { type ShipStationPackageInput } from '../../../../../shared/shipstationPackage.js';
-import type { FulfillmentShipStationAddressCorrectionDetails } from '../../../../../shared/contracts.js';
+import type { FulfillmentShipStationAddressCorrectionDetails, ShipStationPurchaseAction } from '../../../../../shared/contracts.js';
 import type { ShipStationErrorDiagnostics } from '../../../../../shared/shipstationErrors.js';
 import { isSignalCancellationError } from '../boundedRequest.js';
 import {
@@ -54,9 +54,15 @@ export function isCurrentShipDate(today: string, shipDate: string | undefined): 
   return !shipDate || shipDate.slice(0, 10) >= today;
 }
 
+export class ShipStationPurchaseConflict extends ProfileReadError {
+  constructor(readonly reason: 'invalid-rate' | 'invalid-status', message: string) {
+    super('failed-precondition', 409, message);
+  }
+}
+
 export function requireCurrentShipDate(today: string, shipDate: string | undefined): void {
   if (!isCurrentShipDate(today, shipDate)) {
-    throw new ProfileReadError('failed-precondition', 409, 'The ShipStation ship date has passed. Refresh rates before purchasing.');
+    throw new ShipStationPurchaseConflict('invalid-rate', 'The ShipStation ship date has passed. Refresh rates before purchasing.');
   }
 }
 
@@ -78,8 +84,17 @@ export class ShipStationProfileError extends ProfileReadError {
     message: string,
     readonly details?: unknown,
     readonly diagnostics?: ShipStationErrorDiagnostics,
+    readonly purchase?: { action: ShipStationPurchaseAction; invalidRate: boolean },
   ) {
     super(code, status, message);
+  }
+
+  get invalidRate(): boolean {
+    return this.purchase?.invalidRate === true || this.diagnostics?.invalidRate === true;
+  }
+
+  withPurchaseAction(action: ShipStationPurchaseAction, message = this.message): ShipStationProfileError {
+    return new ShipStationProfileError(this.code, this.status, message, this.details, this.diagnostics, { action, invalidRate: this.invalidRate });
   }
 }
 
@@ -191,7 +206,7 @@ export function requireShipStationPackageWeight(
 
 export function profileErrorForShipStation(
   error: ShipStationLabelProviderError | ShipStationRatesProviderError,
-): ProfileReadError {
+): ShipStationProfileError {
   const details: FulfillmentShipStationAddressCorrectionDetails | undefined =
     error instanceof ShipStationAddressCorrectionProviderError
       ? { kind: 'shipstation-address-correction', fields: error.fields }

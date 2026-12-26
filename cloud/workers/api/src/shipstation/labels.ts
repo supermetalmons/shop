@@ -10,18 +10,22 @@ import {
   rejectLiveShipStationPurchase,
   rejectIrlShipStationOrder,
   requireShipStationShipmentId,
+  shipStationConflict,
   shipStationExpectation,
+  purchaseRecoveryAction,
   purchaseFailureAction, type PurchasePhase,
 } from './state.js';
 import {
   commitLabelObservation,
   beginPostageSubmission,
+  isFailedPurchaseReplay,
   loadOrderForLabelAction,
   markExpiredPurchaseUnknown,
   persistFulfillmentShipStationLabel,
   purchasedLabelDetails,
   reconcileStoredVoidTracking,
   recordInactiveLabel,
+  shipStationQuoteProblem, type ShipStationQuoteEvidence, type ShipStationQuoteSource,
   claimFulfillmentShipStationLabelPurchase,
   transitionFulfillmentShipStationLabelPurchase,
 } from './labelStore.js';
@@ -37,6 +41,7 @@ import {
   getShipStationRateById,
   getShipStationShipmentById,
   shipStationMoneyMatches,
+  shipStationRateIdSchema,
   ShipStationRatesProviderError,
 } from '../../../../../shared/shipstationRates.js';
 import type {
@@ -47,7 +52,7 @@ import type {
 } from '../../../../../shared/contracts.js';
 import { createTimedAbortScope, isSignalCancellationError } from '../boundedRequest.js';
 import { ProfileReadError } from '../dataAccess.js';
-import { loadDeliveryOrderDocument } from '../deliveryOrderStore.js';
+import { loadDeliveryOrderDocument, readDeliveryOrder } from '../deliveryOrderStore.js';
 import type { CommerceWriteCommon } from '../profileWriteCommerce.js';
 import {
   profileErrorForShipStation,
@@ -57,6 +62,7 @@ import {
   requireCurrentShipDate,
   shipStationOriginDay,
   ShipStationProfileError,
+  ShipStationPurchaseConflict,
   clientCancellationReason,
 } from './common.js';
 import {
@@ -85,7 +91,7 @@ const shipStationLabelSchema = z.object({
 const shipStationLabelPurchaseSchema = z.object({
   dropId: z.string().min(1).max(64),
   deliveryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  rateId: z.string().trim().min(1).max(64),
+  rateId: shipStationRateIdSchema,
   expectedTotal: z.object({
     currency: z.string().trim().toLowerCase().regex(/^[a-z]{3}$/),
     amount: z.number().finite().nonnegative(),
@@ -406,11 +412,13 @@ async function failFulfillmentShipStationLabelPurchase(args: {
   attemptId: string;
   body: z.infer<typeof shipStationLabelPurchaseSchema>;
   common: CommerceWriteCommon;
+  evidence: ShipStationQuoteEvidence;
+  nowMs: () => number;
   dropId: string;
   message: string;
   shipmentId: string;
   wallet: string;
-}): Promise<{ label?: FulfillmentShipStationLabel; purchaseUnknown: boolean }> {
+}) {
   const scope = createTimedAbortScope(undefined, {
     timeoutMs: SHIPSTATION_LABEL_PURCHASE_CLEANUP_TIMEOUT_MS,
     timeoutMessage: 'Label purchase cleanup timed out',
@@ -537,7 +545,7 @@ async function purchaseFulfillmentShipStationLabel(
   requireFulfillmentAccess(wallet, dropId);
   requireShipStationEnabled(dropId);
   if (!apiKey) {
-    throw new ShipStationProfileError('failed-precondition', 409, 'ShipStation API key is not configured');
+    throw new ShipStationProfileError('failed-precondition', 409, 'ShipStation API key is not configured').withPurchaseAction('check-status');
   }
   const initial = await loadOrderForLabelAction(common, dropId, body.deliveryId);
   const shipmentId = requireShipStationShipmentId(initial.data);
@@ -545,6 +553,7 @@ async function purchaseFulfillmentShipStationLabel(
   rejectLiveShipStationPurchase(station, common.nowMs);
   const attemptId = crypto.randomUUID();
   const purchase: { phase: PurchasePhase; accepted?: AcceptedPurchase } = { phase: 'checking' };
+  const evidence: ShipStationQuoteEvidence = {};
   try {
     const reconciled = await reconcileFulfillmentShipStationLabel({
       apiKey,
@@ -569,6 +578,7 @@ async function purchaseFulfillmentShipStationLabel(
         alreadyPurchased: isActiveShipStationLabel(reconciled.blocking),
       };
     }
+    evidence.shipmentShipDate = reconciled.shipmentShipDate;
     let expected = await claimFulfillmentShipStationLabelPurchase({
       attemptId, body, common, dropId, expected: reconciled.expected, wallet,
       onWriteAttempt: () => { purchase.phase = 'claimed'; },
@@ -576,32 +586,28 @@ async function purchaseFulfillmentShipStationLabel(
     const selectedRate = await getShipStationRateById(apiKey, body.rateId, shipmentId, {
       fetch: common.providerFetch,
       signal: common.signal,
+      onRateObserved: rate => { evidence.rate = rate; },
     });
     if (selectedRate.shipmentId !== shipmentId) {
       throw new ProfileReadError('permission-denied', 403, 'The selected rate does not belong to this shipment.');
     }
     if (!shipStationMoneyMatches(body.expectedTotal, selectedRate.totalAmount)) {
-      throw new ProfileReadError(
-        'failed-precondition',
-        409,
-        'The selected rate changed. Refresh rates before purchasing.',
-      );
+      throw new ShipStationPurchaseConflict('invalid-rate', 'The selected rate changed. Refresh rates before purchasing.');
     }
     const resolution = await adoptOrPurchaseShipStationLabel(
       () => checkBeforeCharge({
         apiKey, common, deliveryId: body.deliveryId, dropId, shipmentId, wallet,
+        onInvalidRate: () => { evidence.invalidRate = true; },
       }, reconciled, expected),
       async () => {
         const shipment = await getShipStationShipmentById(apiKey, shipmentId, {
           fetch: common.providerFetch, signal: common.signal,
         });
+        evidence.shipmentShipDate = shipment.ship_date ?? evidence.shipmentShipDate;
         if (shipment.shipment_status !== 'pending') {
-          throw new ProfileReadError('failed-precondition', 409, 'The shipment is no longer pending. Check purchase status before retrying.');
+          throw new ShipStationPurchaseConflict('invalid-status', 'The shipment is no longer pending. Check purchase status before retrying.');
         }
-        const submission = await beginPostageSubmission({
-          common, body, dropId, expected, nowMs,
-          shipmentShipDate: shipment.ship_date, rateShipDate: selectedRate.shipDate,
-        });
+        const submission = await beginPostageSubmission({ common, body, dropId, expected, nowMs, evidence });
         common.signal.throwIfAborted();
         requireCurrentShipDate(shipStationOriginDay(nowMs()), submission.originDay);
         expected = submission.expected;
@@ -639,10 +645,12 @@ async function purchaseFulfillmentShipStationLabel(
     };
   } catch (error) {
     const failure = shipStationLabelPurchaseFailure(error);
-    const diagnostics = error instanceof ShipStationLabelProviderError
-      || error instanceof ShipStationRatesProviderError
-      || error instanceof ShipStationProfileError
-      ? error.diagnostics : undefined;
+    const providerError = error instanceof ShipStationLabelProviderError || error instanceof ShipStationRatesProviderError
+      ? profileErrorForShipStation(error) : error instanceof ShipStationProfileError ? error : undefined;
+    if (providerError?.invalidRate || (error instanceof ShipStationPurchaseConflict && error.reason === 'invalid-rate')) {
+      evidence.invalidRate = true;
+    }
+    const diagnostics = providerError?.diagnostics;
     console.error(JSON.stringify({
       event: 'fulfillment_shipstation_label_purchase_failed',
       dropId,
@@ -655,8 +663,25 @@ async function purchaseFulfillmentShipStationLabel(
       code: failure.code,
       ...(diagnostics ? { provider: diagnostics } : {}),
     }));
+    const recovery = providerError && purchaseRecoveryAction(providerError);
+    const failureForQuote = (quote: ShipStationQuoteSource) => {
+      if (!providerError || recovery !== 'review') return providerError ?? error;
+      const problem = shipStationQuoteProblem(quote, body, shipStationOriginDay(nowMs()), evidence);
+      if (problem) return providerError.withPurchaseAction('refresh-rates', problem);
+      return isFailedPurchaseReplay(quote, body.requestId) ? providerError.withPurchaseAction('check-status') : providerError;
+    };
     const action = purchaseFailureAction(purchase.phase, diagnostics?.status);
-    if (action === 'none') throw error;
+    if (action === 'none') {
+      if (!providerError || !recovery || recovery === 'check-status') throw providerError ?? error;
+      const current = await readDeliveryOrder(common, initial.key);
+      const latest = current && parseDeliveryOrderShipStation(current.data);
+      if (!latest || isActiveShipStationLabel(latest.label) || isShipStationPurchaseUnresolved(latest.labelPurchase.status) ||
+        shipStationConflict(latest, shipStationExpectation(initial.data, shipmentId))) {
+        throw new ShipStationProfileError('aborted', 409,
+          'The label purchase could not be verified. Check purchase status before retrying.', undefined, diagnostics);
+      }
+      throw failureForQuote(latest);
+    }
     const signalCancelled = isSignalCancellationError(common.signal, error);
     const clientCancellation = clientCancellationReason(error, common);
     if (action === 'reconcile') {
@@ -685,6 +710,8 @@ async function purchaseFulfillmentShipStationLabel(
         attemptId,
         body,
         common,
+        evidence,
+        nowMs,
         dropId,
         message: failure.message,
         shipmentId,
@@ -705,9 +732,10 @@ async function purchaseFulfillmentShipStationLabel(
         alreadyPurchased: true,
       };
     }
-    if (error instanceof ShipStationLabelProviderError || error instanceof ShipStationRatesProviderError) {
-      throw profileErrorForShipStation(error);
+    if (failureState.purchaseUnknown) {
+      throw new ProfileReadError('aborted', 409, 'The label purchase changed. Check purchase status before retrying.');
     }
+    if (providerError) throw failureForQuote(failureState.quote);
     if (error instanceof ProfileReadError) throw error;
     throw new ProfileReadError('internal', 500, 'Failed to purchase the ShipStation label');
   }

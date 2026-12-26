@@ -168,6 +168,7 @@ export type AuthenticatedApiCallOptions = {
   expectedAuthSubject?: string | null;
   onCredential?: (authSubject: string) => void;
   onDispatch?: () => void;
+  onPreDispatchFailure?: () => void;
   onResponseStatus?: (status: number) => void;
   replaySafe?: boolean;
   timeoutMs?: number;
@@ -242,6 +243,7 @@ export async function requestProfileApi<P extends AuthenticatedApiPath>(
     for (let attempt = 0; attempt < 2; attempt += 1) {
       deadlineRetryAfterMs = undefined;
       deadlineRetrySameOperation = replaySafe;
+      let dispatched = false;
       try {
         signal?.throwIfAborted();
         const credential = await waitForProfileApiValue(dependencies.getCredential(attempt > 0), controller.signal);
@@ -275,6 +277,7 @@ export async function requestProfileApi<P extends AuthenticatedApiPath>(
           signal: controller.signal,
         };
         options?.onDispatch?.();
+        dispatched = true;
         const response = await dependencies.fetch(url, init);
         signal?.throwIfAborted();
         options?.onResponseStatus?.(response.status);
@@ -313,8 +316,9 @@ export async function requestProfileApi<P extends AuthenticatedApiPath>(
         const normalizedError = controller.signal.aborted
           ? profileApiDeadlineError(deadlineRetrySameOperation, deadlineRetryAfterMs)
           : error;
-        if (attempt === 0 && normalizedError instanceof ProfileApiError && normalizedError.code === 'unauthenticated') {
-          continue;
+        if (!dispatched) {
+          if (attempt === 0 && normalizedError instanceof ProfileApiError && normalizedError.code === 'unauthenticated') continue;
+          options?.onPreDispatchFailure?.();
         }
         console.error(`[mons/api] ✖ ${pathname}`, {
           ...(callId ? { callId } : {}),

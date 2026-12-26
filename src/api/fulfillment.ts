@@ -16,7 +16,9 @@ import type {
   VoidFulfillmentShipStationLabelResponse,
 } from '../types';
 import { SHIPSTATION_EDITABLE_ADDRESS_FIELDS } from '../types';
-import type { FulfillmentTrackingResponse, GetFulfillmentShipStationLabelRequest } from '../../shared/contracts.ts';
+import type {
+  FulfillmentTrackingResponse, GetFulfillmentShipStationLabelRequest, ShipStationPurchaseAction,
+} from '../../shared/contracts.ts';
 import {
   fulfillmentRoutes,
   type DeliveryOrderFulfillmentResponse,
@@ -489,10 +491,27 @@ const orderTrackingOptions = { headers: {
   ...versionedTrackingHeaders,
 } };
 
-export class ShipStationPurchaseUnknownError extends Error {
-  constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : 'Check purchase status before retrying.', { cause });
-    this.name = 'ShipStationPurchaseUnknownError';
+function purchaseAction(error: unknown): ShipStationPurchaseAction {
+  if (!(error instanceof ProfileApiError)) return 'check-status';
+  if (error.status === 503 && error.code === 'commerce-maintenance') return 'review';
+  if ((error.status === 400 && error.code === 'invalid-argument') ||
+    (error.status === 401 && error.code === 'unauthenticated') ||
+    (error.status === 403 && error.code === 'permission-denied') ||
+    (error.status === 404 && error.code === 'not-found')) return 'review';
+  const rateLimited = error.status === 429 && error.code === 'resource-exhausted';
+  const conflict = error.status === 409 && (error.code === 'aborted' || error.code === 'failed-precondition');
+  if (!rateLimited && !conflict) return 'check-status';
+  const { details } = error;
+  if (!isRecord(details) || !hasExactKeys(details, ['kind', 'action']) ||
+    details.kind !== 'shipstation-label-purchase') return 'check-status';
+  const { action } = details;
+  return action === 'review' || action === 'refresh-rates' ? action : 'check-status';
+}
+
+export class ShipStationPurchaseError extends Error {
+  constructor(readonly action: ShipStationPurchaseAction, cause: unknown) {
+    super(cause instanceof Error ? cause.message : 'Failed to purchase the ShipStation label', { cause });
+    this.name = 'ShipStationPurchaseError';
   }
 }
 
@@ -557,23 +576,14 @@ export function createFulfillmentApiClient(
   }
 
   async function purchaseFulfillmentShipStationLabel(args: PurchaseFulfillmentShipStationLabelRequest) {
-    let purchaseMayHaveSucceeded = false;
+    let failedBeforeDispatch = false;
     try {
       return await purchaseLabel(callProfileApi, args, undefined, {
         ...orderTrackingOptions,
-        onDispatch: () => { purchaseMayHaveSucceeded = true; },
-        onResponseStatus: status => {
-          purchaseMayHaveSucceeded = (status >= 200 && status < 300) || status === 408 ||
-            status === 409 || status === 499 || status >= 500;
-        },
+        onPreDispatchFailure: () => { failedBeforeDispatch = true; },
       });
     } catch (error) {
-      if (!purchaseMayHaveSucceeded) throw error;
-      if (error instanceof ProfileApiError) {
-        if (error.code === 'commerce-maintenance') throw error;
-        if (error.status === 409 && error.code !== 'unavailable' && error.code !== 'http-409') throw error;
-      }
-      throw new ShipStationPurchaseUnknownError(error);
+      throw new ShipStationPurchaseError(failedBeforeDispatch ? 'review' : purchaseAction(error), error);
     }
   }
 

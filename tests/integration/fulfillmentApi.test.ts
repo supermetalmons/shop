@@ -10,7 +10,8 @@ import { d1StaffDependencies } from '../../cloud/workers/api/test/readTestFixtur
 import { fulfillmentRoutes } from '../../shared/api/fulfillment.ts';
 import type { FulfillmentTrackingResponse } from '../../shared/contracts.ts';
 import { canAddShipStationShipment } from '../../shared/fulfillmentTracking.ts';
-import { createFulfillmentApiClient } from '../../src/api/fulfillment.ts';
+import { createFulfillmentApiClient, ShipStationPurchaseError } from '../../src/api/fulfillment.ts';
+import { ProfileApiError } from '../../src/api/transport.ts';
 import { loadAllFulfillmentOrders } from '../../src/fulfillment/orderPages.ts';
 import { statusTracking } from '../../src/fulfillment/orderTracking.ts';
 import { canEditFulfillmentOrderAddress } from '../../src/lib/fulfillmentOrderVisibility.ts';
@@ -81,6 +82,409 @@ test('complete fulfillment reads reach matches beyond a full page of filtered un
   }, request => client.listFulfillmentOrders({ ...request, limit: 2 }));
   assert.deepEqual(progress, [0, 1]);
   assert.deepEqual(orders.map(order => order.deliveryId), [deliveryId]);
+});
+
+test('staff can buy a valid quote beyond the first 100 while overlong rate IDs are excluded', async t => {
+  const shipmentId = SHIPSTATION_RATE.shipment_id;
+  const last = { ...SHIPSTATION_RATE, rate_id: 'r'.repeat(64) };
+  const rates = Array.from({ length: 100 }, (_, i) => ({ ...SHIPSTATION_RATE, rate_id: `rate-${i}` }));
+  const charges: string[] = [];
+  const client = fulfillmentClient(t, async input => {
+    const { pathname } = new URL(String(input));
+    if (pathname === '/v2/labels') return Response.json({ labels: [] });
+    if (pathname === '/v2/shipments/shipment-1') return Response.json({
+      shipment_id: shipmentId, shipment_status: 'pending', ship_to: SHIP_FROM,
+      packages: [{ weight: { value: 4, unit: 'ounce' }, dimensions: { length: 12, width: 9, height: 2, unit: 'inch' } }],
+    });
+    if (pathname === '/v2/carriers') return Response.json({ carriers: [{ carrier_id: 'carrier-1', carrier_code: 'stamps_com' }] });
+    if (pathname === '/v2/rates') return Response.json({
+      shipment_id: shipmentId, rate_request_id: 'request-1', status: 'completed',
+      rates: [...rates, last, { ...last, rate_id: 'r'.repeat(65) }],
+    });
+    if (pathname === `/v2/rates/${last.rate_id}`) return Response.json(last);
+    if (pathname === `/v2/labels/rates/${last.rate_id}`) {
+      charges.push(pathname);
+      return Response.json({ label_id: 'paid', shipment_id: shipmentId, status: 'completed' });
+    }
+    assert.fail(`Unexpected call to ${pathname}`);
+  }, { shipstation: { shipmentId } });
+  const result = await client.getFulfillmentShipStationRates(deliveryId, dropId);
+  assert.equal(result.rates.length, 101);
+  assert.equal(result.invalidRates.length, 1);
+  assert.equal(result.rates[100].rateId, last.rate_id);
+  const purchase = await client.purchaseFulfillmentShipStationLabel({ ...LABEL_PURCHASE_BODY, rateId: result.rates[100].rateId });
+  assert.equal(purchase.label.rateId, last.rate_id);
+  assert.deepEqual(charges, [`/v2/labels/rates/${last.rate_id}`]);
+});
+
+async function assertRateRejection(
+  t: TestContext, payload: unknown, status: number, action: ShipStationPurchaseError['action'],
+  discardQuote = action === 'refresh-rates', workerStatus = status === 429 ? 429 : 409,
+) {
+  const { rateId, expectedTotal } = LABEL_PURCHASE_BODY;
+  const shipmentId = SHIPSTATION_RATE.shipment_id;
+  const rateQuotes = [{ shipmentId, rateId, totalAmount: expectedTotal }];
+  const calls: string[] = [];
+  const client = fulfillmentClient(t, async (input, init) => {
+    const { pathname } = new URL(String(input));
+    calls.push(`${init?.method} ${pathname}`);
+    if (pathname === '/v2/labels') return Response.json({ labels: [] });
+    return Response.json(payload, { status });
+  }, { shipstation: { shipmentId, rateQuotes } });
+  await assert.rejects(client.purchaseFulfillmentShipStationLabel(LABEL_PURCHASE_BODY), error => {
+    assert.ok(error instanceof ShipStationPurchaseError);
+    assert.equal(error.action, action, JSON.stringify(payload));
+    assert.ok(error.cause instanceof ProfileApiError);
+    assert.equal(error.cause.status, workerStatus);
+    assert.equal(error.cause.code, workerStatus === 429 ? 'resource-exhausted' : workerStatus === 502 ? 'unavailable' : 'failed-precondition');
+    return true;
+  });
+  assert.deepEqual(calls, ['GET /v2/labels', 'GET /v2/rates/rate-1']);
+  assert.deepEqual(client.fixture.station().rateQuotes, discardQuote ? undefined : rateQuotes, JSON.stringify(payload));
+  if (discardQuote) {
+    await assert.rejects(client.purchaseFulfillmentShipStationLabel({
+      ...LABEL_PURCHASE_BODY, requestId: crypto.randomUUID(),
+    }), error => error instanceof ShipStationPurchaseError && error.action === 'refresh-rates');
+    assert.deepEqual(calls, ['GET /v2/labels', 'GET /v2/rates/rate-1', 'GET /v2/labels']);
+  }
+}
+
+test('the fulfillment client distinguishes purchase actions for rejected and malformed selected rates', async t => {
+  t.mock.method(console, 'error', () => undefined);
+  const { expectedTotal } = LABEL_PURCHASE_BODY;
+  const errors = [{ error_code: 'insufficient_funds' }];
+  const mixed = { error_code: 'unspecified', message: 'The rate has expired. Insufficient funds.' };
+  const repriced = { ...SHIPSTATION_RATE, shipping_amount: { ...expectedTotal, amount: 11 } };
+  for (const [payload, status, action, discardQuote, workerStatus] of [
+    [{ errors: [{ error_code: 'invalid_status' }] }, 400, 'check-status'],
+    [{ errors: [{ error_code: 'invalid_status' }] }, 200, 'check-status'],
+    [{ ...SHIPSTATION_RATE, errors: [{ error_code: 'invalid_status' }] }, 200, 'check-status'],
+    [{ rate: { ...SHIPSTATION_RATE, errors: [{ error_code: 'invalid_status' }] } }, 200, 'check-status'],
+    [{ errors }, 400, 'review'],
+    [{ rate: SHIPSTATION_RATE, errors }, 200, 'review'],
+    [{ ...SHIPSTATION_RATE, rate: { errors } }, 200, 'review'],
+    [{ ...SHIPSTATION_RATE, ship_date: '2026-08-17', rate: { errors } }, 200, 'refresh-rates'],
+    [{ ...repriced, rate: { errors } }, 200, 'refresh-rates'],
+    [{ shipment_id: 'other', rate: { ...SHIPSTATION_RATE, shipment_id: undefined }, errors }, 200, 'refresh-rates'],
+    [{ shipment_id: 'other', rate: SHIPSTATION_RATE, errors }, 200, 'refresh-rates'],
+    [{ errors: [mixed] }, 200, 'refresh-rates'],
+    [{ errors: [mixed, { error_code: 'invalid_status' }] }, 200, 'check-status', true],
+    [{ rate: { ...SHIPSTATION_RATE, validation_status: 'invalid' }, errors }, 200, 'refresh-rates'],
+    [{ ...SHIPSTATION_RATE, rate_id: 'other', errors }, 200, 'refresh-rates'],
+    [{ rate: { ...SHIPSTATION_RATE, ship_date: '2026-08-17', errors } }, 200, 'refresh-rates'],
+    [{ ...repriced, errors }, 200, 'refresh-rates'],
+    [{ rate: repriced, errors: [{ error_code: 'invalid_status' }] }, 200, 'check-status', true],
+    [{ errors: [{ error_code: 'rate_expired' }] }, 400, 'refresh-rates'],
+    [{}, 404, 'refresh-rates'],
+    [{ ...SHIPSTATION_RATE, rate_id: 'other' }, 200, 'refresh-rates'],
+    [{ ...SHIPSTATION_RATE, rate: { other_amount: { currency: 'usd', amount: 99 } } }, 200, 'refresh-rates'],
+    [{ ...SHIPSTATION_RATE, rate: { carrier_code: 'dhl_express' } }, 200, 'refresh-rates'],
+    [{ service_code: 'usps_ground_advantage', rate: SHIPSTATION_RATE }, 200, 'refresh-rates'],
+    [{ ...SHIPSTATION_RATE, rate: { carrier_id: 2 } }, 200, 'refresh-rates'],
+    [{ service_code: 123, rate: SHIPSTATION_RATE }, 200, 'refresh-rates'],
+    [{ ...SHIPSTATION_RATE, rate: { ship_date: '2026-2-01' } }, 200, 'refresh-rates'],
+    [{ ...SHIPSTATION_RATE, rate: { ship_date: '2026-02-29' } }, 200, 'refresh-rates'],
+    [{ carrier_id: 'carrier-2', rate: SHIPSTATION_RATE }, 200, 'refresh-rates'],
+    [{ ...SHIPSTATION_RATE, rate: { ...SHIPSTATION_RATE, carrier_id: 'carrier-2' } }, 200, 'refresh-rates'],
+    [{ ...SHIPSTATION_RATE, ship_date: '2026-08-17', errors: 'malformed' }, 200, 'check-status', true, 502],
+    [{ ...SHIPSTATION_RATE, has_errors: 'true' }, 200, 'check-status', false, 502],
+    [{ ...SHIPSTATION_RATE, rate: { has_errors: 1 } }, 200, 'check-status', false, 502],
+    [{ ...SHIPSTATION_RATE, rate: [{ errors }] }, 200, 'check-status', false, 502],
+    [{ rate: repriced, has_errors: 'true' }, 200, 'check-status', true, 502],
+    [{ rate: repriced, errors: {} }, 200, 'check-status', true, 502],
+    [{ ...SHIPSTATION_RATE, rate: { other_amount: { currency: 'usd', amount: 99 }, errors: [null] } }, 200, 'check-status', true, 502],
+    [{ ...SHIPSTATION_RATE, rate: { error_messages: [{}] } }, 200, 'check-status', false, 502],
+    [{ ...SHIPSTATION_RATE, errors: [{ error_code: 'rate_expired' }], rate: { errors: {} } }, 200, 'check-status', true, 502],
+    [{ ...SHIPSTATION_RATE, errors: {}, rate: { errors: [{ error_code: 'rate_expired' }] } }, 200, 'check-status', true, 502],
+    [{ ...SHIPSTATION_RATE, rate: { errors: 'malformed' } }, 200, 'check-status', false, 502],
+  ] as const) {
+    await assertRateRejection(t, payload, status, action, discardQuote, workerStatus);
+  }
+});
+
+for (const status of [400, 429] as const) {
+  test(`a selected-rate HTTP ${status} preserves the quote checks and recovery action`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const errors = [{ error_code: 'insufficient_funds' }];
+    const expired = { ...SHIPSTATION_RATE, ship_date: '2026-08-17' };
+    const repriced = { ...SHIPSTATION_RATE, shipping_amount: { currency: 'usd', amount: 12 } };
+    for (const [payload, action, discard] of [
+      [{ errors }, 'review', false],
+      [{ rate: SHIPSTATION_RATE, errors }, 'review', false],
+      [{ rate: expired, errors }, 'refresh-rates', true],
+      [{ ...repriced, rate: { errors } }, 'refresh-rates', true],
+      [{ rate: repriced, errors: [{ error_code: 'invalid_status' }] }, 'check-status', true],
+      [{ ...SHIPSTATION_RATE, errors: {} }, 'check-status', false],
+      [{ rate: expired, errors: { error_code: 'invalid_status' } }, 'check-status', true],
+      [{ ...repriced, rate: { errors: 'malformed' } }, 'check-status', true],
+      [{ ...SHIPSTATION_RATE, errors: [{ error_code: 'rate_expired' }], rate: { errors: {} } }, 'check-status', true],
+    ] as const) {
+      await assertRateRejection(t, payload, status, action, discard);
+    }
+  });
+}
+
+const postagePath = '/v2/labels/rates/rate-1';
+
+async function assertPurchaseRejection(
+  t: TestContext, endpoint: string, rejection: Response, action: ShipStationPurchaseError['action'], discard: boolean,
+) {
+  const { status } = rejection;
+  const shipmentId = SHIPSTATION_RATE.shipment_id;
+  const { rateId, expectedTotal } = LABEL_PURCHASE_BODY;
+  const rateQuotes = [{ shipmentId, rateId, totalAmount: expectedTotal }];
+  const submissions: string[] = [];
+  const client = fulfillmentClient(t, async (input, init) => {
+    const { pathname } = new URL(String(input));
+    if (init?.method === 'POST') submissions.push(pathname);
+    if (pathname === endpoint) return rejection;
+    if (pathname === '/v2/labels') return Response.json({ labels: [] });
+    if (pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
+    if (pathname === '/v2/shipments/shipment-1') return Response.json({
+      shipment_id: shipmentId, shipment_status: 'pending', ship_to: SHIP_FROM, packages: [{}],
+    });
+    assert.fail(`Unexpected call to ${pathname}`);
+  }, { shipstation: { shipmentId, rateQuotes } });
+  await assert.rejects(client.purchaseFulfillmentShipStationLabel(LABEL_PURCHASE_BODY), error => {
+    assert.ok(error instanceof ShipStationPurchaseError);
+    assert.equal(error.action, action, endpoint);
+    assert.ok(error.cause instanceof ProfileApiError);
+    assert.equal(error.cause.status, status === 429 ? 429 : 409);
+    assert.equal(error.cause.code, status === 429 ? 'resource-exhausted' : 'failed-precondition');
+    return true;
+  });
+  assert.deepEqual(submissions, endpoint === postagePath ? [postagePath] : []);
+  assert.deepEqual(client.fixture.station().rateQuotes, discard ? undefined : rateQuotes);
+}
+
+for (const status of [400, 429] as const) {
+  test(`malformed HTTP ${status} errors require a status check throughout label purchase`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    for (const endpoint of ['/v2/labels', '/v2/rates/rate-1', '/v2/shipments/shipment-1', postagePath]) {
+      for (const body of [null, '{"errors":[', 'null', '"unavailable"', '[]', '{"has_errors":1}', '{"errors":{"error_code":"invalid_status"}}']) {
+        await assertPurchaseRejection(t, endpoint, new Response(body, { status }), 'check-status', false);
+      }
+      await assertPurchaseRejection(t, endpoint, Response.json({}, { status }), 'review', false);
+    }
+    const mixed = Response.json({ errors: [null, { error_code: 'rate_expired' }] }, { status });
+    await assertPurchaseRejection(t, postagePath, mixed, 'check-status', true);
+  });
+}
+
+for (const [codes, action] of [
+  [['rate_limit', 'invalid_status'], 'check-status'],
+  [['rate_limit', 'rate_expired'], 'refresh-rates'],
+  [['rate_limit', 'invalid_status', 'rate_expired'], 'check-status'],
+  [['rate_limit'], 'review'],
+] as const) {
+  test(`the fulfillment client preserves HTTP 429 and selects ${action} for ${codes.join(' and ')}`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const errors = codes.map(error_code => ({ error_code }));
+    const rejection = Response.json({ errors }, { status: 429 });
+    await assertPurchaseRejection(t, postagePath, rejection, action, codes.some(code => code === 'rate_expired'));
+  });
+}
+
+for (const scan of [1, 2]) {
+  for (const [first, second, action] of [
+    ['invalid_status', 'rate_limit', 'check-status'],
+    ['invalid_status', 'rate_expired', 'check-status'],
+    ['rate_expired', 'invalid_status', 'check-status'],
+    ['rate_expired', 'rate_limit', 'refresh-rates'],
+  ] as const) {
+    test(`purchase scan ${scan} selects ${action} after separate ${first} and ${second} lookups`, async t => {
+      t.mock.method(console, 'error', () => undefined);
+      const shipmentId = SHIPSTATION_RATE.shipment_id;
+      const { rateId, expectedTotal } = LABEL_PURCHASE_BODY;
+      const selected = { shipmentId, rateId, totalAmount: expectedTotal };
+      const other = { ...selected, rateId: 'rate-2' };
+      const limited = second === 'rate_limit';
+      const labels = (limited ? ['a', 'b', 'c'] : ['a', 'b']).map(label_id => ({
+        label_id, shipment_id: shipmentId, status: 'completed',
+      }));
+      const calls: string[] = [];
+      let scans = 0;
+      const client = fulfillmentClient(t, async (input, init) => {
+        const { pathname } = new URL(String(input));
+        calls.push(`${init?.method} ${pathname}`);
+        if (pathname === '/v2/labels') return Response.json({ labels: ++scans === scan ? labels : [] });
+        if (pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
+        const error_code = pathname === '/v2/labels/a' ? first : second;
+        return Response.json({ errors: [{ error_code }] }, { status: error_code === 'rate_limit' ? 429 : 400 });
+      }, { shipstation: { shipmentId, rateQuotes: [selected, other] } });
+      await assert.rejects(client.purchaseFulfillmentShipStationLabel(LABEL_PURCHASE_BODY), error => {
+        assert.ok(error instanceof ShipStationPurchaseError);
+        assert.ok(error.cause instanceof ProfileApiError);
+        assert.equal(error.cause.status, limited ? 429 : 409);
+        assert.equal(error.cause.code, limited ? 'resource-exhausted' : 'failed-precondition');
+        assert.equal(error.action, action);
+        return true;
+      });
+      assert.deepEqual(calls, [
+        ...(scan === 2 ? ['GET /v2/labels', 'GET /v2/rates/rate-1'] : []),
+        'GET /v2/labels', 'GET /v2/labels/a', 'GET /v2/labels/b',
+      ]);
+      if ([first, second].includes('rate_expired')) {
+        assert.deepEqual(client.fixture.station().rateQuotes, scan === 2 ? [other] : [selected, other]);
+      }
+    });
+  }
+}
+
+function clientWithErroredLabel(t: TestContext, providerFetch: typeof fetch) {
+  const shipmentId = SHIPSTATION_RATE.shipment_id;
+  const { rateId, expectedTotal } = LABEL_PURCHASE_BODY;
+  return fulfillmentClient(t, providerFetch, { shipstation: {
+    shipmentId, label: { labelId: 'failed', shipmentId, status: 'error' },
+    rateQuotes: [{ shipmentId, rateId, totalAmount: expectedTotal }],
+  } });
+}
+
+for (const [status, error_code] of [[429, 'rate_limit'], [400, 'rate_expired']] as const) {
+  test(`a missing errored label requires a status check when replacement discovery returns ${error_code}`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const calls: string[] = [];
+    const client = clientWithErroredLabel(t, async (input, init) => {
+      const { pathname } = new URL(String(input));
+      calls.push(`${init?.method} ${pathname}`);
+      if (pathname === '/v2/labels/failed') return Response.json({}, { status: 404 });
+      return Response.json({ errors: [{ error_code }] }, { status });
+    });
+    await assert.rejects(client.purchaseFulfillmentShipStationLabel(LABEL_PURCHASE_BODY), error => {
+      assert.ok(error instanceof ShipStationPurchaseError);
+      assert.ok(error.cause instanceof ProfileApiError);
+      assert.equal(error.cause.status, status === 429 ? 429 : 409);
+      assert.equal(error.action, 'check-status');
+      return true;
+    });
+    assert.deepEqual(calls, ['GET /v2/labels/failed', 'GET /v2/labels']);
+  });
+}
+
+test('a purchase adopts a verified replacement when the stored errored label is missing', async t => {
+  const replacement = { label_id: 'replacement', shipment_id: SHIPSTATION_RATE.shipment_id, status: 'completed' };
+  const calls: string[] = [];
+  const client = clientWithErroredLabel(t, async (input, init) => {
+    const { pathname } = new URL(String(input));
+    calls.push(`${init?.method} ${pathname}`);
+    if (pathname === '/v2/labels/failed') return Response.json({}, { status: 404 });
+    if (pathname === '/v2/labels') return Response.json({ labels: [replacement] });
+    return Response.json({ ...replacement, tracking_number: 'VERIFIED' });
+  });
+  const result = await client.purchaseFulfillmentShipStationLabel(LABEL_PURCHASE_BODY);
+  assert.equal(result.alreadyPurchased, true);
+  assert.equal(result.label.labelId, replacement.label_id);
+  assert.equal(result.label.trackingNumber, 'VERIFIED');
+  assert.deepEqual(calls, ['GET /v2/labels/failed', 'GET /v2/labels', 'GET /v2/labels/replacement']);
+});
+
+for (const [ship_date, action] of [['2026-08-17', 'refresh-rates'], ['2026-08-18', 'review']] as const) {
+  test(`a pending shipment dated ${ship_date} selects ${action} when the rate lookup is limited`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const shipment_id = SHIPSTATION_RATE.shipment_id;
+    let submissions = 0;
+    const client = clientWithErroredLabel(t, async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (init?.method === 'POST') submissions++;
+      if (pathname === '/v2/labels/failed') return Response.json({ label_id: 'failed', shipment_id, status: 'error' });
+      if (pathname === '/v2/labels') return Response.json({ labels: [] });
+      if (pathname === '/v2/shipments/shipment-1') return Response.json({
+        shipment_id, shipment_status: 'pending', ship_date, ship_to: SHIP_FROM, packages: [{}],
+      });
+      assert.equal(pathname, '/v2/rates/rate-1');
+      return Response.json({}, { status: 429 });
+    });
+    await assert.rejects(client.purchaseFulfillmentShipStationLabel(LABEL_PURCHASE_BODY), error => {
+      assert.ok(error instanceof ShipStationPurchaseError);
+      assert.equal(error.action, action);
+      return true;
+    });
+    assert.equal(submissions, 0);
+  });
+}
+
+for (const previousError of [false, true]) {
+  test(`refresh repairs an invalid pending ship date ${previousError ? 'with' : 'without'} a previous label error`, async t => {
+    t.mock.method(console, 'error', () => undefined);
+    const shipmentId = SHIPSTATION_RATE.shipment_id;
+    const { rateId, expectedTotal } = LABEL_PURCHASE_BODY;
+    const shipment = {
+      shipment_id: shipmentId, shipment_status: 'pending', ship_date: '2026-2-01', ship_to: SHIP_FROM,
+      packages: [{ weight: { value: 4, unit: 'ounce' }, dimensions: { length: 12, width: 9, height: 2, unit: 'inch' } }],
+    };
+    const writes: string[] = [];
+    const providerFetch: typeof fetch = async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (init?.method !== 'GET') writes.push(`${init?.method} ${pathname}`);
+      if (pathname === '/v2/labels/failed') return Response.json({ label_id: 'failed', shipment_id: shipmentId, status: 'error' });
+      if (pathname === '/v2/labels') return Response.json({ labels: [] });
+      if (pathname === '/v2/rates/rate-1') return Response.json(SHIPSTATION_RATE);
+      if (pathname === '/v2/shipments/shipment-1') {
+        if (init?.method === 'PUT') shipment.ship_date = JSON.parse(String(init.body)).ship_date;
+        return Response.json(shipment);
+      }
+      if (pathname === '/v2/carriers') return Response.json({ carriers: [{ carrier_id: 'carrier-1', carrier_code: 'stamps_com' }] });
+      if (pathname === '/v2/rates') return Response.json({
+        shipment_id: shipmentId, rate_request_id: 'request-2', status: 'completed',
+        rates: [{ ...SHIPSTATION_RATE, rate_id: 'rate-2', ship_date: shipment.ship_date }],
+      });
+      assert.fail(`Unexpected call to ${pathname}`);
+    };
+    const client = previousError ? clientWithErroredLabel(t, providerFetch) : fulfillmentClient(t, providerFetch, {
+      shipstation: { shipmentId, rateQuotes: [{ shipmentId, rateId, totalAmount: expectedTotal }] },
+    });
+    await assert.rejects(client.purchaseFulfillmentShipStationLabel(LABEL_PURCHASE_BODY),
+      error => error instanceof ShipStationPurchaseError && error.action === 'refresh-rates');
+    if (previousError) assert.equal((await client.getFulfillmentShipStationLabel(deliveryId, dropId)).canRetryLabel, true);
+    assert.deepEqual(writes, []);
+    const result = await client.getFulfillmentShipStationRates(deliveryId, dropId);
+    assert.deepEqual(writes, ['PUT /v2/shipments/shipment-1', 'POST /v2/rates']);
+    assert.equal(shipment.ship_date, '2026-08-18T00:00:00Z');
+    assert.equal(result.rates[0].rateId, 'rate-2');
+    assert.deepEqual(client.fixture.station().rateQuotes, [{ shipmentId, rateId: 'rate-2', totalAmount: expectedTotal }]);
+  });
+}
+
+test('a rate refresh in another tab invalidates the reviewed quote while label discovery is pending', async t => {
+  t.mock.method(console, 'error', () => undefined);
+  const { rateId, expectedTotal } = LABEL_PURCHASE_BODY;
+  const shipmentId = SHIPSTATION_RATE.shipment_id;
+  const shipment = {
+    shipment_id: shipmentId, shipment_status: 'pending', ship_to: SHIP_FROM,
+    packages: [{ weight: { value: 4, unit: 'ounce' }, dimensions: { length: 12, width: 9, height: 2, unit: 'inch' } }],
+  };
+  const pending = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  let submissions = 0;
+  let scans = 0;
+  const client = fulfillmentClient(t, async input => {
+    const { pathname } = new URL(String(input));
+    if (pathname === '/v2/labels' && ++scans === 1) {
+      started.resolve();
+      return pending.promise;
+    }
+    if (pathname === '/v2/labels') return Response.json({ labels: [] });
+    if (pathname === '/v2/shipments/shipment-1') return Response.json(shipment);
+    if (pathname === '/v2/carriers') return Response.json({ carriers: [{ carrier_id: 'carrier-1', carrier_code: 'stamps_com' }] });
+    if (pathname === '/v2/rates') return Response.json({
+      shipment_id: shipmentId, rate_request_id: 'request-2', status: 'completed', rates: [{ ...SHIPSTATION_RATE, rate_id: 'rate-2' }],
+    });
+    submissions++;
+    assert.fail(`Unexpected call to ${pathname}`);
+  }, { shipstation: { shipmentId, rateQuotes: [{ shipmentId, rateId, totalAmount: expectedTotal }] } });
+  const purchase = client.purchaseFulfillmentShipStationLabel(LABEL_PURCHASE_BODY);
+  await started.promise;
+  const quote = await client.getFulfillmentShipStationRates(deliveryId, dropId);
+  pending.resolve(Response.json({ errors: [{ error_code: 'rate_limit' }] }, { status: 429 }));
+  await assert.rejects(purchase, error => {
+    assert.ok(error instanceof ShipStationPurchaseError);
+    assert.equal(error.action, 'refresh-rates');
+    assert.ok(error.cause instanceof ProfileApiError);
+    assert.equal(error.cause.status, 429);
+    return true;
+  });
+  assert.equal(quote.rates[0].rateId, 'rate-2');
+  assert.equal(submissions, 0);
 });
 
 test('an expired purchase requires staff confirmation against the latest order before exposing the paid label', async t => {

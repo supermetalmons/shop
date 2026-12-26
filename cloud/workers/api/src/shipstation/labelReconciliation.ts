@@ -10,7 +10,7 @@ import { parseDeliveryOrderShipStation, parseFulfillmentLabelTracking } from '..
 import { loadDeliveryOrderDocument } from '../deliveryOrderStore.js';
 import { finishShipmentEmailReview, mutateDeliveryOrder, type ShipmentEmailReview } from '../fulfillmentStorePersistence.js';
 import type { CommerceWriteCommon } from '../profileWriteCommerce.js';
-import { profileErrorForShipStation } from './common.js';
+import { profileErrorForShipStation, ShipStationProfileError } from './common.js';
 import {
   compareErrorDates, decideLabelScan, decideStoredLabel, hasNewErrorTracking, storedLabelWithoutLookup,
   type DiscoveredLabel, type LabelSearch, type ScanPhase,
@@ -20,7 +20,7 @@ import {
 } from './labelStore.js';
 import { retireObsoleteShipStationLabel } from './shipmentStore.js';
 import {
-  captureShipStationTracking, hasUnidentifiedPurchase, outstandingPurchaseLabel,
+  captureShipStationTracking, hasUnidentifiedPurchase, mergeLabelLookupFailures, outstandingPurchaseLabel,
   requireShipStationState, shipStationExpectation, shipStationLabelIdentity,
   type ShipStationExpectation,
 } from './state.js';
@@ -32,6 +32,7 @@ type LabelContext = {
   dropId: string;
   shipmentId: string;
   wallet: string;
+  onInvalidRate?: () => void;
 };
 
 export type AcceptedPurchase = { label: Label; expected: ShipStationExpectation };
@@ -44,8 +45,10 @@ type Reconciliation = LabelContext & { order: CommerceDocumentData } & (
 
 type LabelReview = LabelSearch & {
   expected: ShipStationExpectation;
-  lookup: boolean;
+  purpose: Reconciliation['purpose'];
   trackedIds: ReadonlySet<string>;
+  shipmentShipDate?: string;
+  needsDateRepair?: true;
 };
 
 type ReconciledLabel =
@@ -84,6 +87,12 @@ async function scan(args: LabelContext, review: LabelReview, phase: ScanPhase, e
     return outcome;
   } catch (error) {
     await retainVerifiedTracking(args, active);
+    if (active.length || phase === 'missing' || phase === 'replacement-only') {
+      if (error instanceof ShipStationProfileError) throw error.withPurchaseAction('check-status');
+      if (error instanceof ShipStationLabelProviderError || error instanceof ShipStationRatesProviderError) {
+        throw profileErrorForShipStation(error).withPurchaseAction('check-status');
+      }
+    }
     throw error;
   } finally {
     if (outcome?.kind !== 'adopt' || !isActiveShipStationLabel(outcome.result.label)) {
@@ -110,23 +119,26 @@ async function scanCandidates(
   const remaining = listed.filter(label => label.labelId !== review.inactive?.labelId && !review.voidedLabelIds.has(label.labelId));
   const candidates = new Set(remaining.filter(label => isActiveShipStationLabel(label) ||
     (label.status === 'voided' && review.trackedIds.has(label.labelId))).map(label => label.labelId));
-  const listedVoids = review.lookup ? remaining.filter(label => label.status === 'voided') : [];
+  const listedVoids = review.purpose === 'lookup' ? remaining.filter(label => label.status === 'voided') : [];
   if (!emailReview.id && (candidates.size || listedVoids.length)) await holdPendingEmail();
   if (emailReview.id) for (const label of listedVoids) candidates.add(label.labelId);
-  let failure: ShipStationLabelProviderError | ProfileReadError | undefined;
+  let failure: ProfileReadError | undefined;
   for (const id of [...candidates].sort()) {
     let direct: ShipStationLabelResult;
     try {
       direct = await getShipStationLabelById(args.apiKey, id, options(args));
     } catch (error) {
-      if (!(error instanceof ShipStationLabelProviderError) || args.common.signal.aborted ||
-        [401, 403, 429].includes(error.diagnostics?.status ?? 0)) throw error;
+      if (error instanceof ShipStationLabelProviderError && error.diagnostics?.invalidRate) args.onInvalidRate?.();
+      if (!(error instanceof ShipStationLabelProviderError) || args.common.signal.aborted) throw error;
+      const current = profileErrorForShipStation(error);
+      if ([401, 403, 429].includes(error.diagnostics?.status ?? 0)) throw mergeLabelLookupFailures(current, failure);
       // A failed lookup blocks adoption and charging. Other IDs can still confirm a terminal void.
-      failure ??= error;
+      failure = failure ? mergeLabelLookupFailures(failure, current) : current;
       continue;
     }
     if (direct.label.shipmentId !== args.shipmentId) {
-      failure ??= new ProfileReadError('aborted', 409, 'The ShipStation shipment changed. Refresh the order and try again.');
+      const conflict = new ProfileReadError('aborted', 409, 'The ShipStation shipment changed. Refresh the order and try again.');
+      failure = failure ? mergeLabelLookupFailures(failure, conflict) : conflict;
       continue;
     }
     verified.set(id, direct);
@@ -147,8 +159,11 @@ async function scanCandidates(
   }
   if (decision.kind === 'adopt' || decision.kind === 'hold') return decision;
   if (decision.kind === 'check-pending') {
-    const shipment = await getShipStationShipmentById(args.apiKey, args.shipmentId, options(args));
+    const shipment = await getShipStationShipmentById(args.apiKey, args.shipmentId, {
+      ...options(args), allowPendingDateRepair: review.purpose === 'quote' || review.purpose === 'lookup',
+    });
     if (shipment.shipment_status !== 'pending') return { kind: 'hold' };
+    search = { ...search, shipmentShipDate: shipment.ship_date, needsDateRepair: shipment.needsDateRepair };
   }
   if (search.inactive?.status === 'error' && decision.inactiveDate !== undefined && decision.inactiveDate !== search.errorCreatedAt) {
     await rememberErrorDate(args, search.expected, decision.inactiveDate);
@@ -176,7 +191,7 @@ async function reconcile(args: Reconciliation): Promise<ReconciledLabel> {
     throw new ProfileReadError('aborted', 409, 'Check purchase status and confirm the label before retrying.');
   }
   let review: LabelReview = {
-    expected, lookup, ...initial.labelErrorHistory,
+    expected, purpose: args.purpose, ...initial.labelErrorHistory,
     trackedIds: new Set(parseFulfillmentLabelTracking(args.order).map(row => row.labelId)),
     voidedLabelIds: new Set(initial.voidedLabelIds),
     latestVoidedLabelCreatedAt: initial.latestVoidedLabelCreatedAt, inactive: stored,

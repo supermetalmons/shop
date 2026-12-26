@@ -44,6 +44,25 @@ export async function persistUnsupportedShipStationPackageCount(args: {
   });
 }
 
+export function discardPendingShipStationRateRequest(args: {
+  common: FulfillmentStoreContext;
+  deliveryId: number;
+  dropId: string;
+  expected: ShipStationExpectation;
+  requestId: string;
+}): Promise<void> {
+  return mutateDeliveryOrder<void>({
+    ...args,
+    build: ({ data }) => {
+      const station = requireShipStationState(data, args.expected);
+      if (station.rateRequest.requestId !== args.requestId) {
+        throw new ProfileReadError('aborted', 409, 'The ShipStation rate request changed. Refresh rates again.');
+      }
+      return { value: undefined, updates: { 'shipstation.rateRequest': commerceFieldValue.delete() } };
+    },
+  });
+}
+
 export async function persistPendingShipStationRateRequest(args: {
   common: FulfillmentStoreContext;
   deliveryId: number;

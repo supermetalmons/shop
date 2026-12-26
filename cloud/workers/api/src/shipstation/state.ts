@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ShipStationPurchaseAction, ShipStationPurchaseFailureDetails } from '../../../../../shared/contracts.js';
 import { isInternalReceiptDeliveryOrderSource } from '../../../../../shared/fulfillmentSources.js';
 import { isActiveShipStationLabel, isShipStationPurchaseUnresolved } from '../../../../../shared/fulfillmentTracking.js';
 import { shouldTransitionShipStationPurchaseState, storedFulfillmentShipStationLabel } from '../../../../../shared/shipstationLabels.js';
@@ -7,6 +8,7 @@ import {
   parseDeliveryOrderShipStation, parseDeliveryOrderStatus, type DeliveryOrderShipStation,
 } from '../deliveryOrderReadModel.js';
 import { visibleShipStationTrackingCode } from './tracking.js';
+import { ShipStationProfileError, ShipStationPurchaseConflict } from './common.js';
 import type { FulfillmentStoreContext } from '../profileWriteCommerce.js';
 
 export const SHIPSTATION_CLAIM_TTL_MS = 120_000;
@@ -62,7 +64,7 @@ export function requireAvailableShipment(station: DeliveryOrderShipStation) {
     throw new ProfileReadError('aborted', 409, 'A label purchase may already be in progress. Check purchase status before retrying.');
   }
   if (isActiveShipStationLabel(station.label)) {
-    throw new ProfileReadError('failed-precondition', 409, 'This shipment already has a label.');
+    throw new ShipStationPurchaseConflict('invalid-status', 'This shipment already has a label.');
   }
 }
 
@@ -74,6 +76,33 @@ export function purchaseFailureAction(phase: PurchasePhase, rejectionStatus?: nu
   if (phase === 'submitted' && rejectionStatus !== undefined &&
     [400, 401, 403, 404, 422, 429].includes(rejectionStatus)) return 'fail';
   return 'reconcile';
+}
+
+export function purchaseRecoveryAction(error: ProfileReadError): ShipStationPurchaseAction | undefined {
+  if (error.status !== 409 && error.status !== 429) return undefined;
+  if (error instanceof ShipStationPurchaseConflict) return error.reason === 'invalid-rate' ? 'refresh-rates' : 'check-status';
+  if (error.code === 'aborted') return 'check-status';
+  if (!(error instanceof ShipStationProfileError)) return undefined;
+  if (error.purchase) return error.purchase.action;
+  if (error.diagnostics?.invalidStatus || error.diagnostics?.malformedErrors) return 'check-status';
+  if (error.invalidRate) return 'refresh-rates';
+  if (error.diagnostics?.status === 404) return 'check-status';
+  return 'review';
+}
+
+export function mergeLabelLookupFailures(primary: ProfileReadError, other?: ProfileReadError): ProfileReadError {
+  if (!other) return primary;
+  const failures = [primary, other];
+  const actions = failures.map(error => purchaseRecoveryAction(error) ?? 'check-status');
+  const action = actions.includes('check-status') ? 'check-status' : actions.includes('refresh-rates') ? 'refresh-rates' : 'review';
+  const invalidRate = failures.some(error => error instanceof ShipStationProfileError && error.invalidRate);
+  const diagnostics = primary instanceof ShipStationProfileError ? primary.diagnostics : undefined;
+  return new ShipStationProfileError(primary.code, primary.status, primary.message, primary.details, diagnostics, { action, invalidRate });
+}
+
+export function purchaseFailureDetails(error: ProfileReadError): ShipStationPurchaseFailureDetails | undefined {
+  const action = purchaseRecoveryAction(error);
+  return action && { kind: 'shipstation-label-purchase', action };
 }
 
 export type FulfillmentTrackingSource = { data: Record<string, unknown>; version: number };

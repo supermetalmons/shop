@@ -231,6 +231,97 @@ two minutes, concurrent lookups and rate refreshes return the saved state
 with `purchaseUnknown` and skip provider calls. Other purchase and void
 requests receive HTTP 409.
 
+The label purchase route returns `error.details` with
+`kind: "shipstation-label-purchase"` for purchase conflicts and provider
+rate limits. The staff client uses the action to decide what to do next.
+Error messages are for display only.
+
+| Action | Staff workflow |
+| --- | --- |
+| `check-status` | Discard the quote, keep the pending request ID and block another purchase until a label check resolves the uncertainty. |
+| `refresh-rates` | Discard the quote and request ID. Get fresh rates and review the new price. |
+| `review` | Keep the quote available. Only another explicit confirmation sends a new request with a fresh ID. |
+
+Both purchase scans use the most restrictive action across all observed
+lookup failures. A status check takes priority over refreshing rates,
+and both take priority over keeping the quote. If a stored label is
+missing, a verified replacement can still be adopted. If replacement
+discovery fails, staff must check status. This also applies when the
+Worker lacks the ShipStation API key.
+
+A rate limit stops further provider lookups and normally returns HTTP
+429. If the order reread finds a conflicting shipment, an active label
+or an unresolved purchase, the Worker can return HTTP 409 with
+`check-status` instead. A verified active label requires a status
+check even when the label was never saved.
+
+Before keeping the quote, the Worker checks the shipment, rate ID, total,
+and dates against the current day at the shipping origin. It rereads the
+order after a failed initial lookup. For a definite rejection after
+claiming the purchase, it uses the quote from the cleanup transaction
+and checks the available provider rate and shipment dates. This includes
+the shipment date observed while checking a previous label error.
+
+The Worker checks the selected rate's identity, validity, price and
+ship date on both successful and failed provider responses. A failed
+response can invalidate a quote but can never authorize a purchase.
+Supplied account and service identifiers must be nonempty strings.
+Ship dates must be valid ISO dates or timestamps. The Worker compares
+the calendar day as supplied, without shifting it to UTC.
+At least one of the response or its nested `rate` object must supply a
+complete quote. The carrier account, service and each charge must agree
+wherever they appear, even when two different sets of charges have the
+same total. Either object can mark a service as untrackable.
+The same checks apply to each quote when requesting or polling rates.
+The Worker excludes quotes with inconsistent charges, provider errors
+or rate IDs longer than the purchase limit of 64 characters. Purchase
+checks the full list of saved quotes.
+
+When a pending shipment has a malformed date, staff can still check
+label status and refresh rates. A refresh remembers a malformed date
+observed while checking a previous label error, even if the next read
+omits the date. Before correcting the date, the Worker discards the old
+pending rate request under its refresh claim. This prevents a retry from
+resuming that request if the correction is interrupted.
+
+Refresh sets the ship date to the current day at the shipping origin
+and requests fresh quotes. If the update omits the date during a repair,
+the Worker reads the shipment once to confirm the correction. A missing,
+malformed or past date on that read blocks quotes. If either the update
+or the confirmation reports multiple packages, the Worker stops before
+requesting rates.
+
+Empty or malformed provider rejections require a status check during
+label discovery, rate lookup, shipment lookup and postage submission.
+This includes truncated JSON, malformed error lists and non-boolean
+error flags. A valid JSON object with no errors can still report a
+plain rate limit.
+Cleanup still uses valid expiry and price information from the response.
+When a generic provider message reports both insufficient funds and an
+expired rate, the expiry still invalidates the quote.
+
+The Worker records the shipment date before checking whether the shipment is
+still pending. A status check can take priority while cleanup still
+removes a stale quote. A later lookup failure or client disconnect
+preserves any rate rejection already observed during the scan.
+
+After a definite failure, only the attempt that owns the claim can
+remove the rejected quote. Cleanup matches the shipment, rate ID and
+total, keeping other rates available.
+
+A replay with a missing quote requires fresh rates. If a
+previously failed request ID still has a valid quote, the Worker
+requires a status check. An ordinary decline can be retried with a
+fresh request ID after staff confirm the purchase again.
+
+A lost reply, malformed purchase response or unrecognized HTTP 409 or 429
+requires a status check. This includes older Workers that omit the
+recovery action. A plain rate limit with an explicit `review` action
+keeps the quote available.
+The client can keep a quote when the transport explicitly reports a
+failure before sending the request. Missing callbacks leave the outcome
+uncertain.
+
 Each purchase attempt has a server-generated `attemptId` in addition to
 the client's request ID. The Worker saves the claim in the `preparing`
 phase, verifies the rate and searches again for a label. Immediately

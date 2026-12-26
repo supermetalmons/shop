@@ -7,7 +7,7 @@ import {
   getFulfillmentShipStationLabel,
   getFulfillmentShipStationRates,
   purchaseFulfillmentShipStationLabel,
-  ShipStationPurchaseUnknownError,
+  ShipStationPurchaseError,
   voidFulfillmentShipStationLabel,
 } from '../api/fulfillment';
 import type { FulfillmentOrder, ShipStationEditableAddressField, ShipStationPackageInput } from '../types';
@@ -272,7 +272,7 @@ export function useShipStationWorkflow(
   };
 
   const handleConfirmShipstationPurchase = async () => {
-    if (!activeShipstationOrder || !activeShipstationCanGetRates || !activeShipstationSelectedRate || !canManage) return;
+    if (state.review !== 'purchase' || !activeShipstationOrder || !activeShipstationCanGetRates || !activeShipstationSelectedRate || !canManage) return;
     const isCurrent = beginOperation();
     if (!isCurrent) return;
     const key = fulfillmentOrderKey(activeShipstationOrder);
@@ -297,12 +297,9 @@ export function useShipStationWorkflow(
       if (!isCurrent()) return;
       console.error(err);
       const message = err instanceof Error ? err.message : 'Failed to purchase the ShipStation label';
-      const reason = err instanceof ShipStationPurchaseUnknownError ||
-        /check (?:purchase|its) status|may already|did not confirm|\binvalid_status\b/i.test(message)
-        ? 'unknown'
-        : /rate.*changed|refresh rates|no longer valid/i.test(message) ? 'expired' : 'other';
-      dispatch({ type: 'purchase-failed', message, reason });
-      if (reason === 'unknown') {
+      const action = err instanceof ShipStationPurchaseError ? err.action : 'check-status';
+      dispatch({ type: 'purchase-failed', message, action });
+      if (action === 'check-status') {
         onOrderUpdated(key, (order) => ({ ...order, shipstationPurchaseUnknown: true }));
       }
     } finally {

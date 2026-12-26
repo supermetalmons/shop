@@ -12,6 +12,7 @@ import {
 } from './state.js';
 import {
   persistUnsupportedShipStationPackageCount,
+  discardPendingShipStationRateRequest,
   persistPendingShipStationRateRequest,
   releaseShipStationRatesClaim,
   claimShipStationRateRefresh,
@@ -325,6 +326,7 @@ async function getFulfillmentShipStationRates(
     const shipment = await getShipStationShipmentById(apiKey, shipmentId, {
       fetch: common.providerFetch,
       signal: common.signal,
+      allowPendingDateRepair: true,
     });
     checkShipmentStatus(shipment.shipment_status);
     const currentPackageDetails = shipStationPackageDetails(shipment);
@@ -345,7 +347,8 @@ async function getFulfillmentShipStationRates(
         ...labelState,
       };
     }
-    const storedOrderPackage = parseDeliveryOrderShipStation(claimedOrder).package;
+    const claimedStation = parseDeliveryOrderShipStation(claimedOrder);
+    const storedOrderPackage = claimedStation.package;
     const resolvedPackage = packageOverride ?? currentPackageDetails.package ?? storedOrderPackage;
     if (!resolvedPackage) {
       throw new ProfileReadError(
@@ -359,7 +362,8 @@ async function getFulfillmentShipStationRates(
     let customs: ShipStationCustoms | undefined;
     let products: ShipStationPackageProduct[] | undefined;
     let contentDescription: string | undefined;
-    let repairedShipment = Boolean(!packageOverride && !currentPackageDetails.package && storedOrderPackage);
+    const needsDateRepair = reconciled.needsDateRepair || shipment.needsDateRepair;
+    let repairedShipment = Boolean(needsDateRepair || (!packageOverride && !currentPackageDetails.package && storedOrderPackage));
     if (international) {
       const currentProducts = shipStationPackageProducts(sourcePackage);
       const currentContentDescription = shipStationPackageContentDescription(sourcePackage);
@@ -388,14 +392,28 @@ async function getFulfillmentShipStationRates(
       ...(customs ? { customs } : {}),
     };
     const inputHash = await shipStationRateInputHash(rateInput);
+    const supersededRequestId = needsDateRepair && claimedStation.rateRequest.requestId;
+    if (supersededRequestId) {
+      await discardPendingShipStationRateRequest({
+        common, deliveryId: body.deliveryId, dropId, expected: claimedExpectation, requestId: supersededRequestId,
+      });
+    }
     requireCurrentDay();
-    const updatedShipment = await updateShipStationShipment(
+    let updatedShipment = await updateShipStationShipment(
       apiKey,
       shipmentId,
       rateInput,
       { fetch: common.providerFetch, signal: common.signal },
     );
     checkShipmentStatus(updatedShipment.shipment_status);
+    if (needsDateRepair && !updatedShipment.ship_date && updatedShipment.packages?.length === 1) {
+      requireCurrentDay();
+      updatedShipment = await getShipStationShipmentById(apiKey, shipmentId, { fetch: common.providerFetch, signal: common.signal });
+      checkShipmentStatus(updatedShipment.shipment_status);
+      if (!updatedShipment.ship_date) {
+        throw new ProfileReadError('failed-precondition', 409, 'ShipStation did not confirm the corrected ship date.');
+      }
+    }
     requireCurrentShipDate(originDay, updatedShipment.ship_date);
     const updatedPackageDetails = shipStationPackageDetails(updatedShipment);
     if (updatedPackageDetails.packageCount !== 1) {
@@ -451,7 +469,7 @@ async function getFulfillmentShipStationRates(
     const pendingRateRequest = repairedShipment
       ? undefined
       : storedPendingShipStationRateRequest(
-          parseDeliveryOrderShipStation(claimedOrder).rateRequest,
+          claimedStation.rateRequest,
           shipmentId,
           storedPackage,
           inputHash,

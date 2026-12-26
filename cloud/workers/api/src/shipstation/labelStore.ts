@@ -14,7 +14,7 @@ import { mutateDeliveryOrder, type ShipmentEmailReview } from '../fulfillmentSto
 import type { FulfillmentDeliveryOrderUpdates } from '../fulfillmentDeliveryOrderUpdates.js';
 import type { FulfillmentStoreContext } from '../profileWriteCommerce.js';
 import { commerceMoney } from '../profileWriteRates.js';
-import { requireCurrentShipDate, shipStationOriginDay } from './common.js';
+import { isCurrentShipDate, shipStationOriginDay, ShipStationPurchaseConflict } from './common.js';
 import { compareErrorDates, type DiscoveredLabel } from './labelDiscovery.js';
 import {
   type ShipStationExpectation,
@@ -379,17 +379,39 @@ export async function rememberErrorDate(
   });
 }
 
-function requireShipStationQuote(station: DeliveryOrderShipStation, body: ShipStationLabelPurchaseInput, today: string): void {
-  if (station.ratesUpdatedAt !== undefined) {
-    requireCurrentShipDate(today, shipStationOriginDay(station.ratesUpdatedAt));
+export type ShipStationQuoteSource = Pick<DeliveryOrderShipStation, 'ratesUpdatedAt' | 'rateQuotes' | 'shipmentId' | 'labelPurchase'>;
+export type ShipStationQuoteEvidence = {
+  rate?: Pick<FulfillmentShipStationRate, 'shipDate' | 'totalAmount'>;
+  shipmentShipDate?: string;
+  invalidRate?: true;
+};
+
+export function isFailedPurchaseReplay(station: ShipStationQuoteSource, requestId: string) {
+  return station.labelPurchase.status === 'failed' && station.labelPurchase.requestId === requestId;
+}
+
+export function shipStationQuoteProblem(
+  station: ShipStationQuoteSource, body: ShipStationLabelPurchaseInput, today: string, evidence: ShipStationQuoteEvidence = {},
+) {
+  if (!isCurrentShipDate(today, evidence.rate?.shipDate) || !isCurrentShipDate(today, evidence.shipmentShipDate) ||
+    (station.ratesUpdatedAt !== undefined && !isCurrentShipDate(today, shipStationOriginDay(station.ratesUpdatedAt)))) {
+    return 'The selected quote has expired. Refresh rates before purchasing.';
   }
   const quote = station.rateQuotes.find(rate => rate.rateId === body.rateId);
-  if (!quote || quote.shipmentId !== station.shipmentId) {
-    throw new ProfileReadError('failed-precondition', 409, 'Refresh rates before purchasing this label.');
+  if (evidence.invalidRate || !quote || quote.shipmentId !== station.shipmentId) {
+    return 'Refresh rates before purchasing this label.';
   }
-  if (!shipStationMoneyMatches(body.expectedTotal, quote.totalAmount)) {
-    throw new ProfileReadError('failed-precondition', 409, 'The selected quote changed. Refresh rates before purchasing.');
+  if (!shipStationMoneyMatches(body.expectedTotal, quote.totalAmount) ||
+    (evidence.rate && !shipStationMoneyMatches(body.expectedTotal, evidence.rate.totalAmount))) {
+    return 'The selected quote changed. Refresh rates before purchasing.';
   }
+}
+
+function requireShipStationQuote(
+  station: DeliveryOrderShipStation, body: ShipStationLabelPurchaseInput, today: string, evidence?: ShipStationQuoteEvidence,
+): void {
+  const problem = shipStationQuoteProblem(station, body, today, evidence);
+  if (problem) throw new ShipStationPurchaseConflict('invalid-rate', problem);
 }
 
 export async function claimFulfillmentShipStationLabelPurchase(args: {
@@ -408,14 +430,9 @@ export async function claimFulfillmentShipStationLabelPurchase(args: {
     build: ({ data: order }) => {
       const shipstation = requireShipStationState(order, args.expected);
       requireAvailableShipment(shipstation);
-      const purchase = shipstation.labelPurchase;
       requireShipStationQuote(shipstation, args.body, shipStationOriginDay(args.common.nowMs));
-      if (purchase.status === 'failed' && purchase.requestId === args.body.requestId) {
-        throw new ProfileReadError(
-          'aborted',
-          409,
-          'This label purchase request was already handled. Review the purchase again.',
-        );
+      if (isFailedPurchaseReplay(shipstation, args.body.requestId)) {
+        throw new ProfileReadError('aborted', 409, 'This label purchase request was already handled. Check purchase status before retrying.');
       }
       args.onWriteAttempt();
       return {
@@ -441,11 +458,10 @@ export async function claimFulfillmentShipStationLabelPurchase(args: {
 export function beginPostageSubmission(args: {
   common: FulfillmentStoreContext;
   body: ShipStationLabelPurchaseInput;
+  evidence: ShipStationQuoteEvidence;
   dropId: string;
   expected: ShipStationExpectation;
   nowMs: () => number;
-  rateShipDate?: string;
-  shipmentShipDate?: string;
 }): Promise<{ expected: ShipStationExpectation; originDay: string }> {
   return mutateDeliveryOrder({
     common: args.common,
@@ -461,9 +477,7 @@ export function beginPostageSubmission(args: {
         throw new ProfileReadError('aborted', 409, 'The label reservation changed or expired. Check purchase status again.');
       }
       const today = shipStationOriginDay(now);
-      requireShipStationQuote(station, args.body, today);
-      requireCurrentShipDate(today, args.shipmentShipDate);
-      requireCurrentShipDate(today, args.rateShipDate);
+      requireShipStationQuote(station, args.body, today, args.evidence);
       return {
         value: {
           expected: { ...args.expected, purchase: { ...purchase, phase: 'submitting' as const } },
@@ -526,13 +540,14 @@ export function markExpiredPurchaseUnknown(args: LabelOrder, initial: DeliveryOr
 type PurchaseTransition = Omit<LabelOrder, 'deliveryId'> & {
   attemptId: string;
   shipmentId: string;
-  nextStatus: 'unknown' | 'failed';
   body: ShipStationLabelPurchaseInput;
   message: string;
-  acceptedLabel?: FulfillmentShipStationLabel;
-};
+} & (
+  | { nextStatus: 'unknown'; acceptedLabel?: FulfillmentShipStationLabel }
+  | { nextStatus: 'failed'; evidence: ShipStationQuoteEvidence; nowMs: () => number }
+);
 
-type PurchaseState = { label?: FulfillmentShipStationLabel; purchaseUnknown: boolean };
+type PurchaseState = { label?: FulfillmentShipStationLabel; purchaseUnknown: boolean; quote: ShipStationQuoteSource };
 
 export function transitionFulfillmentShipStationLabelPurchase(args: PurchaseTransition): Promise<PurchaseState> {
   const { deliveryId, requestId } = args.body;
@@ -547,9 +562,9 @@ export function transitionFulfillmentShipStationLabelPurchase(args: PurchaseTran
       const accepted = args.nextStatus === 'unknown' ? args.acceptedLabel : undefined;
       if (label && isActiveShipStationLabel(label) && label.shipmentId === args.shipmentId &&
         (accepted ? accepted.labelId === label.labelId : args.nextStatus === 'failed' && !isShipStationPurchaseUnresolved(purchase.status)) &&
-        !station.voidedLabelIds.includes(label.labelId)) return { value: { label, purchaseUnknown: false } };
+        !station.voidedLabelIds.includes(label.labelId)) return { value: { label, purchaseUnknown: false, quote: station } };
       if (!ownsPurchase(purchase, { requestId, attemptId: args.attemptId })) {
-        return { value: { purchaseUnknown: isShipStationPurchaseUnresolved(purchase.exactStatus) } };
+        return { value: { purchaseUnknown: isShipStationPurchaseUnresolved(purchase.exactStatus), quote: station } };
       }
       const updates: FulfillmentDeliveryOrderUpdates = {
         'shipstation.labelPurchase.status': args.nextStatus,
@@ -559,6 +574,14 @@ export function transitionFulfillmentShipStationLabelPurchase(args: PurchaseTran
         'shipstation.labelPurchase.lastErrorBy': args.wallet,
         'shipstation.labelPurchase.lastErrorAt': commerceFieldValue.serverTimestamp(),
       };
+      if (args.nextStatus === 'failed' && shipStationQuoteProblem(station, args.body, shipStationOriginDay(args.nowMs()), args.evidence)) {
+        const quotes = station.rateQuotes;
+        const remaining = quotes.filter(quote => quote.rateId !== args.body.rateId || quote.shipmentId !== args.shipmentId ||
+          !shipStationMoneyMatches(quote.totalAmount, args.body.expectedTotal));
+        if (remaining.length !== quotes.length) {
+          updates['shipstation.rateQuotes'] = remaining.length ? remaining : commerceFieldValue.delete();
+        }
+      }
       if (accepted) {
         const retired = station.voidedLabelIds.includes(accepted.labelId) ||
           (label?.status === 'voided' && label.labelId === accepted.labelId);
@@ -567,7 +590,7 @@ export function transitionFulfillmentShipStationLabelPurchase(args: PurchaseTran
           : accepted;
         updates['shipstation.rateQuotes'] = commerceFieldValue.delete();
       }
-      return { value: { purchaseUnknown: args.nextStatus !== 'failed' }, updates };
+      return { value: { purchaseUnknown: args.nextStatus !== 'failed', quote: station }, updates };
     },
   });
 }

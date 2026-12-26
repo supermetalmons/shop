@@ -75,6 +75,7 @@ import {
   ShipStationProfileError,
 } from './shipstation/common.js';
 import { shipStationLabelOperations } from './shipstation/labels.js';
+import { purchaseFailureDetails } from './shipstation/state.js';
 import { shipStationShipmentOperations } from './shipstation/shipments.js';
 import { ETHEREUM_111K_DROP_ID, normalizeEthereumAddress } from '../../../../shared/ethereum/protocol.js';
 import { requireEthereum111kWrites } from './ethereumControl.js';
@@ -146,8 +147,10 @@ const defaultDependencies: ProfileWriteDependencies = {
   warn: (entry) => console.warn(entry),
 };
 
-function errorResponse(error: ProfileReadError): Response {
-  return jsonResponse(apiErrorBody(error), error.status);
+function errorResponse(path: ProfileWritePath, error: ProfileReadError): Response {
+  const details = path === fulfillmentRoutes.labelPurchase.path
+    ? purchaseFailureDetails(error) ?? error.details : error.details;
+  return jsonResponse(apiErrorBody({ code: error.code, message: error.message, details }), error.status);
 }
 
 async function loadSessionWallet(args: {
@@ -352,7 +355,7 @@ export async function handleProfileWriteRequest(
   const dependencies = { ...defaultDependencies, timeoutMs: route.timeoutMs, ...overrides };
   if (request.method !== 'POST') {
     await request.body?.cancel().catch(() => undefined);
-    const response = errorResponse(new ProfileReadError('invalid-argument', 405, 'Method not allowed.'));
+    const response = errorResponse(path, new ProfileReadError('invalid-argument', 405, 'Method not allowed.'));
     response.headers.set('Allow', 'POST, OPTIONS');
     return { response, metrics: { upstreamCalls: 0, providerDurationMs: 0 }, authOutcome: 'rejected' };
   }
@@ -445,7 +448,7 @@ export async function handleProfileWriteRequest(
       const profileError = classified instanceof ProfileReadError ? classified : new ProfileReadError(
         classified.code, httpStatusForApiErrorCode(classified.code, 502), classified.message, classified.details,
       );
-      return { response: errorResponse(profileError), metrics, authOutcome };
+      return { response: errorResponse(path, profileError), metrics, authOutcome };
     }
   });
 }

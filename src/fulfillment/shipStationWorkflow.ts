@@ -8,7 +8,7 @@ import type {
   ShipStationPackageInput,
 } from '../types';
 import type { FulfillmentShipStationAddressCorrectionSession } from '../lib/fulfillmentShipStationAddress';
-import type { GetFulfillmentShipStationLabelRequest } from '../../shared/contracts.ts';
+import type { GetFulfillmentShipStationLabelRequest, ShipStationPurchaseAction } from '../../shared/contracts.ts';
 import { defaultShipStationPackage } from '../../shared/shipstationPackage.js';
 import { buildShipStationCustomsDeclaration } from '../../shared/shipstationCustoms.js';
 import { parseShipStationShipTo } from '../../shared/shipstationAddress.js';
@@ -118,7 +118,7 @@ type ShipStationWorkflowEvent =
   | { type: 'purchase-cancelled' }
   | { type: 'purchase-started'; requestId: string }
   | { type: 'purchase-completed'; labelDownloadUrl: string | null }
-  | { type: 'purchase-failed'; message: string; reason: 'unknown' | 'expired' | 'other' }
+  | { type: 'purchase-failed'; message: string; action: ShipStationPurchaseAction }
   | { type: 'confirmation-edited'; labelId: string }
   | { type: 'void-reviewed' }
   | { type: 'void-cancelled' }
@@ -211,17 +211,20 @@ export function shipStationWorkflowReducer(
       return { ...state, operation: 'purchasing', purchaseRequestId: event.requestId, error: null };
     case 'purchase-completed':
       return {
-        ...state, rates: [], ratesExpanded: false, selectedRateId: null, review: 'none',
+        ...state, rates: [], invalidRates: [], ratesExpanded: false, selectedRateId: null, review: 'none', purchaseRequestId: null,
         purchaseUnknown: false, checkedError: null, labelDownloadUrl: event.labelDownloadUrl,
       };
-    case 'purchase-failed':
+    case 'purchase-failed': {
+      if (event.action === 'review') return { ...state, error: event.message, purchaseRequestId: null };
+      const checkStatus = event.action === 'check-status';
       return {
         ...state, error: event.message,
-        ...(event.reason === 'unknown' ? { purchaseUnknown: true, checkedError: null } : { purchaseRequestId: null }),
-        ...(event.reason !== 'other' ? {
-          rates: [], invalidRates: [], ratesExpanded: false, selectedRateId: null, review: 'none' as const, ratesRequested: true,
-        } : {}),
+        rates: [], invalidRates: [], ratesExpanded: false, selectedRateId: null, review: 'none', ratesRequested: true,
+        purchaseUnknown: checkStatus,
+        purchaseRequestId: checkStatus ? state.purchaseRequestId : null,
+        checkedError: checkStatus ? null : state.checkedError,
       };
+    }
     case 'confirmation-edited':
       return state.labelConfirmation
         ? { ...state, labelConfirmation: { ...state.labelConfirmation, labelId: event.labelId }, error: null }

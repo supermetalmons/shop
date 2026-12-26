@@ -83,6 +83,8 @@ test('ShipStation refreshes an old ship date, preserves the corrected address an
         status: 'completed',
         rates: [
           { ...SHIPSTATION_RATE, rate_id: 'stale', ship_date: '2026-08-17' },
+          { ...SHIPSTATION_RATE, rate_id: 'inconsistent', total_amount: { currency: 'usd', amount: 14 } },
+          { ...SHIPSTATION_RATE, rate_id: 'rejected', errors: [{ error_code: 'rate_expired' }] },
           {
             ...SHIPSTATION_RATE,
             ship_date: '2026-08-18',
@@ -208,7 +210,7 @@ test('a rate refresh remembers a verified void and checks a replacement after up
 });
 
 test('ShipStation rejects stale dates even when midnight passes during a request or the final commit', async t => {
-  for (const mode of ['stale-shipment', 'stale-rate', 'midnight', 'midnight-at-commit', 'carrier-next-day']) {
+  for (const mode of ['stale-shipment', 'malformed-update', 'stale-rate', 'midnight', 'midnight-at-commit', 'carrier-next-day']) {
     const order = orderFixture(t, { shipstation: { shipmentId: 'shipment-1' } });
     let now = Date.parse('2026-08-19T03:59:59Z');
     let requestedRates = false;
@@ -219,6 +221,7 @@ test('ShipStation rejects stale dates even when midnight passes during a request
         if (init?.method === 'GET') return Response.json(domesticShipment);
         const shipDate = JSON.parse(String(init?.body)).ship_date;
         assert.equal(shipDate, '2026-08-18T00:00:00Z');
+        if (mode === 'malformed-update') return Response.json({ shipment: { ...domesticShipment, ship_date: '2026-2-01' } });
         return Response.json({ ...domesticShipment, ship_date: mode === 'stale-shipment' ? '2026-08-17T00:00:00Z' : shipDate });
       }
       if (pathname === '/v2/carriers') return Response.json({ carriers: [{ carrier_id: 'carrier-1', carrier_code: 'stamps_com' }] });
@@ -235,12 +238,154 @@ test('ShipStation rejects stale dates even when midnight passes during a request
       request(FULFILLMENT_SHIPSTATION_RATES_PATH, { dropId: 'card_nft_2', deliveryId: 7 }),
       order.env, FULFILLMENT_SHIPSTATION_RATES_PATH, {}, d1Dependencies(providerFetch, { nowMs: () => now }),
     );
-    assert.equal(requestedRates, mode !== 'stale-shipment', mode);
+    assert.equal(requestedRates, mode !== 'stale-shipment' && mode !== 'malformed-update', mode);
     const valid = mode === 'carrier-next-day';
     assert.equal(response.status, valid ? 200 : 409, mode);
     if (mode === 'midnight-at-commit') assert.match(await response.text(), /Refresh rates/);
     else assert.equal(Boolean(order.station().rateQuotes), valid, mode);
     assertClaimReleased(order.station());
+  }
+});
+
+test('ShipStation confirms a repaired date once when the update omits it', async t => {
+  for (const [status, date, valid, previousError] of [
+    ['pending', '2026-08-18', true],
+    ['pending', undefined, false],
+    ['pending', '2026-2-01', false],
+    ['pending', '2026-08-17', false],
+    ['label_purchased', '2026-08-18', false],
+    ['pending', '2026-08-18', true, true],
+    ['pending', undefined, false, true],
+  ] as const) {
+    const order = orderFixture(t, { shipstation: {
+      shipmentId: 'shipment-1',
+      ...(previousError && { label: { labelId: 'failed', shipmentId: 'shipment-1', status: 'error' } }),
+    } });
+    const shipment = { ...domesticShipment, shipment_status: 'pending' };
+    const calls: string[] = [];
+    const providerFetch: typeof fetch = async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v2/labels/failed') return Response.json({ label_id: 'failed', shipment_id: 'shipment-1', status: 'error' });
+      if (pathname === '/v2/labels') return Response.json({ labels: [] });
+      if (pathname === '/v2/shipments/shipment-1') {
+        calls.push(init?.method ?? 'GET');
+        if (calls.length === 1) return Response.json({ ...shipment, ship_date: '2026-2-01' });
+        if (init?.method === 'PUT' || !calls.includes('PUT')) return Response.json(shipment);
+        return Response.json({ ...shipment, shipment_status: status, ship_date: date });
+      }
+      calls.push(pathname);
+      if (pathname === '/v2/carriers') return Response.json({ carriers: [{ carrier_id: 'carrier-1', carrier_code: 'stamps_com' }] });
+      return Response.json({ shipment_id: 'shipment-1', rate_request_id: 'request-1', status: 'completed', rates: [SHIPSTATION_RATE] });
+    };
+    const { response } = await handleProfileWriteRequest(
+      request(FULFILLMENT_SHIPSTATION_RATES_PATH, { dropId: 'card_nft_2', deliveryId: 7 }),
+      order.env, FULFILLMENT_SHIPSTATION_RATES_PATH, {}, d1Dependencies(providerFetch),
+    );
+    assert.equal(response.status, valid ? 200 : 409, `${status} ${date}`);
+    const reads = previousError ? ['GET', 'GET'] : ['GET'];
+    assert.deepEqual(calls, [...reads, 'PUT', 'GET', ...(valid ? ['/v2/carriers', '/v2/rates'] : [])]);
+    assert.equal(Boolean(order.station().rateQuotes), valid);
+    assertClaimReleased(order.station());
+  }
+});
+
+test('date repair stops if either the update or its confirmation reports multiple packages', async t => {
+  for (const stage of ['update', 'confirmation']) {
+    const order = orderFixture(t, { shipstation: { shipmentId: 'shipment-1', packageCount: 1 } });
+    const shipment = { ...domesticShipment, shipment_status: 'pending' };
+    const multiple = { ...shipment, packages: [{}, {}] };
+    const calls: string[] = [];
+    const path = FULFILLMENT_SHIPSTATION_RATES_PATH;
+    const { response } = await handleProfileWriteRequest(request(path, { dropId: 'card_nft_2', deliveryId: 7 }),
+      order.env, path, {}, d1Dependencies(async (input, init) => {
+        const { pathname } = new URL(String(input));
+        if (pathname === '/v2/labels') return Response.json({ labels: [] });
+        assert.equal(pathname, '/v2/shipments/shipment-1');
+        calls.push(init?.method ?? 'GET');
+        if (calls.length === 1) return Response.json({ ...shipment, ship_date: '2026-2-01' });
+        if (init?.method === 'PUT') return Response.json(stage === 'update' ? multiple : shipment);
+        return Response.json({ ...(stage === 'confirmation' ? multiple : shipment), ship_date: '2026-08-18' });
+      }));
+    assert.deepEqual(calls, stage === 'update' ? ['GET', 'PUT'] : ['GET', 'PUT', 'GET']);
+    assert.equal(response.status, 200);
+    assert.partialDeepStrictEqual(await response.json(), { packageCount: 2, rates: [] });
+    assert.deepEqual(order.station(), { shipmentId: 'shipment-1', packageCount: 2 });
+  }
+});
+
+test('an interrupted date repair retires the old rate request and keeps its replacement resumable', async t => {
+  const order = orderFixture(t, { shipstation: { shipmentId: 'shipment-1' } });
+  let shipDate = '2026-08-18';
+  let limited = false;
+  let working = true;
+  let posts = 0;
+  const pendingAtUpdate: unknown[] = [];
+  const providerFetch: typeof fetch = async (input, init) => {
+    const { pathname } = new URL(String(input));
+    if (pathname === '/v2/labels') return Response.json({ labels: [] });
+    if (pathname === '/v2/shipments/shipment-1') {
+      if (init?.method === 'PUT') {
+        pendingAtUpdate.push((order.station().rateRequest as CommerceDocumentData | undefined)?.requestId);
+        shipDate = JSON.parse(String(init.body)).ship_date;
+      }
+      return Response.json({ ...domesticShipment, shipment_status: 'pending', ship_date: shipDate });
+    }
+    if (pathname === '/v2/carriers') {
+      if (limited) return Response.json({ errors: [] }, { status: 429 });
+      return Response.json({ carriers: [{ carrier_id: 'carrier-1', carrier_code: 'stamps_com' }] });
+    }
+    if (pathname === '/v2/rates') posts++;
+    else assert.equal(pathname, '/v2/shipments/shipment-1/rates');
+    return Response.json({
+      shipment_id: 'shipment-1', rate_request_id: `request-${posts}`,
+      status: working ? 'working' : 'completed',
+      rates: working ? [] : [{ ...SHIPSTATION_RATE, rate_id: `rate-${posts}` }],
+    });
+  };
+  const invoke = async () => {
+    const path = FULFILLMENT_SHIPSTATION_RATES_PATH;
+    const { response } = await handleProfileWriteRequest(request(path, { dropId: 'card_nft_2', deliveryId: 7 }),
+      order.env, path, {}, d1Dependencies(providerFetch, { pauseForRatePoll: async () => {} }));
+    assertClaimReleased(order.station());
+    return response.status;
+  };
+  assert.equal(await invoke(), 502);
+  assert.equal((order.station().rateRequest as CommerceDocumentData).requestId, 'request-1');
+  shipDate = '2026-2-01';
+  limited = true;
+  assert.equal(await invoke(), 429);
+  assert.deepEqual(pendingAtUpdate, [undefined, undefined]);
+  assert.equal(order.station().rateRequest, undefined);
+  limited = false;
+  assert.equal(await invoke(), 502);
+  assert.equal((order.station().rateRequest as CommerceDocumentData).requestId, 'request-2');
+  working = false;
+  assert.equal(await invoke(), 200);
+  assert.equal(posts, 2);
+  assert.partialDeepStrictEqual(order.station().rateQuotes, [{ rateId: 'rate-2' }]);
+  assert.equal(order.station().rateRequest, undefined);
+});
+
+test('date repair stops before updating a shipment if the claim or pending request changed', async t => {
+  for (const race of ['claim', 'request']) {
+    const replacement: CommerceDocumentData = race === 'claim'
+      ? { ratesClaimId: 'replacement' } : { rateRequest: { requestId: 'new-request' } };
+    const order = orderFixture(t, { shipstation: { shipmentId: 'shipment-1', rateRequest: { requestId: 'old-request' } } });
+    const calls: string[] = [];
+    const path = FULFILLMENT_SHIPSTATION_RATES_PATH;
+    const { response } = await handleProfileWriteRequest(request(path, { dropId: 'card_nft_2', deliveryId: 7 }),
+      order.env, path, {}, d1Dependencies(async (input, init) => {
+        const { pathname } = new URL(String(input));
+        calls.push(`${init?.method} ${pathname}`);
+        if (pathname === '/v2/labels') return Response.json({ labels: [] });
+        await order.patch({ shipstation: { ...order.station(), ...replacement } });
+        return Response.json({ ...domesticShipment, shipment_status: 'pending', ship_date: '2026-2-01' });
+      }));
+    assert.equal(response.status, 409);
+    assert.deepEqual(calls, ['GET /v2/labels', 'GET /v2/shipments/shipment-1']);
+    assert.partialDeepStrictEqual(order.station(), replacement);
+    if (race === 'claim') assert.deepEqual(order.station().rateRequest, { requestId: 'old-request' });
+    else assertClaimReleased(order.station());
   }
 });
 

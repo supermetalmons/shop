@@ -2,6 +2,9 @@ export type ShipStationErrorDiagnostics = Readonly<{
   status?: number;
   requestId?: string;
   operation?: string;
+  invalidStatus?: true;
+  invalidRate?: true;
+  malformedErrors?: true;
   errors: readonly Readonly<{
     code?: string;
     type?: string;
@@ -11,10 +14,15 @@ export type ShipStationErrorDiagnostics = Readonly<{
   }>[];
 }>;
 
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {};
+export function isShipStationRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function malformedShipStationErrors(value: Record<string, unknown>): boolean {
+  const { has_errors, errors, error_messages: messages } = value;
+  return (has_errors != null && typeof has_errors !== 'boolean') ||
+    (errors != null && (!Array.isArray(errors) || !errors.every(isShipStationRecord))) ||
+    (messages != null && (!Array.isArray(messages) || messages.some(entry => typeof entry !== 'string')));
 }
 
 function identifier(value: unknown): string {
@@ -38,22 +46,21 @@ const GENERIC_CODES = new Set([
   'invalid_string_length', 'field_value_required', 'invalid_object',
 ]);
 
-function specificErrorMessage(value: string): string | undefined {
+function specificError(value: string): { summary: string; invalidRate: boolean } | undefined {
   const text = value.toLowerCase().replace(/_/g, ' ');
+  const summaries: string[] = [];
   if (/\bfull\s*name\b/.test(text) && /at least 2 alphabetic characters/.test(text)
     && /followed by a space/.test(text) && /at least another 2 alphabetic characters/.test(text)) {
-    return 'The carrier requires first and last names with at least 2 letters each. Check both sender and recipient names.';
+    summaries.push('The carrier requires first and last names with at least 2 letters each. Check both sender and recipient names.');
   }
   if (/insufficient.{0,30}(fund|balance|credit)|(?:fund|balance|credit).{0,30}(insufficient|too low)|not enough.{0,30}(fund|balance|credit)/.test(text)) {
-    return CODE_MESSAGES.insufficient_funds;
+    summaries.push(CODE_MESSAGES.insufficient_funds);
   }
-  if (/\brate\b.{0,40}\bexpired\b|\bexpired\b.{0,40}\brate\b/.test(text)) {
-    return CODE_MESSAGES.rate_expired;
-  }
-  if (/\brate\b.{0,40}\bno longer valid\b/.test(text)) {
-    return 'The selected ShipStation rate is no longer valid. Refresh rates before purchasing.';
-  }
-  return undefined;
+  const expired = /\brate\b.{0,40}\bexpired\b|\bexpired\b.{0,40}\brate\b/.test(text);
+  const invalidRate = expired || /\brate\b.{0,40}\bno longer valid\b/.test(text);
+  if (expired) summaries.push(CODE_MESSAGES.rate_expired);
+  else if (invalidRate) summaries.push('The selected ShipStation rate is no longer valid. Refresh rates before purchasing.');
+  return summaries.length ? { summary: summaries.join(' '), invalidRate } : undefined;
 }
 
 function errorCategory(value: string): string | undefined {
@@ -91,31 +98,45 @@ export function shipStationErrorDetails(
   fallback: string,
   status?: number,
 ): { message: string; diagnostics: ShipStationErrorDiagnostics } {
-  const root = record(value);
-  const errors = (Array.isArray(root.errors) ? root.errors : []).slice(0, 5).map((entry) => {
-    const error = record(entry);
+  const validEnvelope = isShipStationRecord(value);
+  const root = validEnvelope ? value : {};
+  let invalidStatus = false;
+  let invalidRate = false;
+  const errors: ShipStationErrorDiagnostics['errors'][number][] = [];
+  for (const entry of Array.isArray(root.errors) ? root.errors : []) {
+    const error = isShipStationRecord(entry) ? entry : {};
     const code = identifier(error.error_code);
     const type = identifier(error.error_type);
-    const source = identifier(error.error_source);
-    const field = fieldName(error.field_name);
     const providerMessage = typeof error.message === 'string' ? error.message.slice(0, 4000) : '';
     const normalizedCode = code.toLowerCase();
     const canInfer = GENERIC_CODES.has(normalizedCode) && ['', 'validation', 'business_rules'].includes(type.toLowerCase());
+    const inferred = canInfer ? specificError(providerMessage) : undefined;
+    if (normalizedCode === 'invalid_status') invalidStatus = true;
+    if (normalizedCode === 'rate_expired' || normalizedCode === 'invalid_rate' || inferred?.invalidRate) invalidRate = true;
+    if (errors.length >= 5) {
+      if (invalidStatus && invalidRate) break;
+      continue;
+    }
+    const source = identifier(error.error_source);
+    const field = fieldName(error.field_name);
     const summary = (Object.hasOwn(CODE_MESSAGES, normalizedCode) ? CODE_MESSAGES[normalizedCode] : undefined)
-      || (canInfer ? specificErrorMessage(providerMessage)
+      || (canInfer ? inferred?.summary
         || errorCategory(field) || errorCategory(code) || errorCategory(providerMessage) : undefined)
       || (normalizedCode === 'unspecified' ? 'ShipStation did not provide a specific error code.' : code || fallback);
-    return {
+    errors.push({
       ...(code ? { code } : {}),
       ...(type ? { type } : {}),
       ...(source ? { source } : {}),
       ...(field ? { field } : {}),
       summary,
-    };
-  });
+    });
+  }
   const requestId = identifier(root.request_id);
   const httpStatus = typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined;
   const diagnostics: ShipStationErrorDiagnostics = {
+    ...(invalidStatus ? { invalidStatus } : {}),
+    ...(invalidRate ? { invalidRate } : {}),
+    ...((!validEnvelope || malformedShipStationErrors(root)) && { malformedErrors: true }),
     ...(httpStatus !== undefined ? { status: httpStatus } : {}),
     ...(requestId ? { requestId } : {}),
     errors,

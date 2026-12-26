@@ -115,10 +115,12 @@ export function createShipStationTransport<E extends Error>(
     }
   }
 
-  function errorForStatus(status: number, value: unknown, operation: string): E {
+  function errorForStatus(
+    status: number, value: unknown, operation: string, flags?: Pick<ShipStationErrorDiagnostics, 'invalidRate' | 'malformedErrors'>,
+  ): E {
     const details = shipStationErrorDetails(value, 'ShipStation returned an unrecognized error.', status);
     const { message } = details;
-    const diagnostics = { ...details.diagnostics, operation };
+    const diagnostics = { ...details.diagnostics, ...flags, operation };
     if (status === 401 || status === 403) {
       return new ProviderError('failed-precondition', `ShipStation rejected the API key during ${operation}: ${message}`, diagnostics);
     }

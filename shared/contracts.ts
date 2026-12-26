@@ -362,6 +362,13 @@ export type PurchaseFulfillmentShipStationLabelRequest = {
   requestId: string;
 };
 
+export type ShipStationPurchaseAction = 'check-status' | 'refresh-rates' | 'review';
+
+export type ShipStationPurchaseFailureDetails = {
+  kind: 'shipstation-label-purchase';
+  action: ShipStationPurchaseAction;
+};
+
 export type PurchaseFulfillmentShipStationLabelResponse = FulfillmentTrackingResponse & {
   deliveryId: number;
   shipmentId: string;

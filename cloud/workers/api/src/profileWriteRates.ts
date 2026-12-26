@@ -49,5 +49,5 @@ export function storedShipStationRateQuotes(value: unknown): Array<{
     const shipmentId = optionalString(entry.shipmentId);
     const totalAmount = storedShipStationMoney(entry.totalAmount);
     return rateId && shipmentId && totalAmount ? [{ rateId, shipmentId, totalAmount }] : [];
-  }).slice(0, 100);
+  });
 }

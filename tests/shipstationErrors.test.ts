@@ -37,6 +37,73 @@ test('unspecified ShipStation errors explain recognizable causes without returni
   }
 });
 
+test('a generic funding message can also invalidate a rate without exposing the provider text', () => {
+  for (const message of [
+    'The rate has expired. Insufficient funds for Private Recipient.',
+    'Insufficient funds for Private Recipient. This rate is no longer valid.',
+  ]) {
+    const details = (error_code: string, error_type: string) =>
+      shipStationErrorDetails({ errors: [{ error_code, error_type, message }] }, 'Rejected', 400);
+    const result = details('unspecified', 'business_rules');
+    assert.equal(result.diagnostics.invalidRate, true);
+    assert.match(result.message, /Insufficient ShipStation funds/);
+    assert.match(result.message, /Refresh rates/);
+    assert.doesNotMatch(JSON.stringify(result), /Private Recipient/);
+    assert.equal(details('unspecified', 'account_status').diagnostics.invalidRate, undefined);
+    assert.equal(details('insufficient_funds', 'business_rules').diagnostics.invalidRate, undefined);
+  }
+});
+
+test('malformed ShipStation error lists flag uncertainty without losing valid rate evidence', () => {
+  const diagnostics = (errors: unknown, error_messages?: unknown) =>
+    shipStationErrorDetails({ errors, error_messages }, 'Rejected', 400).diagnostics;
+  for (const errors of [undefined, null, [], [{ error_code: 'rate_limit' }]]) {
+    assert.equal(diagnostics(errors, ['message']).malformedErrors, undefined);
+  }
+  for (const errors of [{ error_code: 'invalid_status' }, 'invalid_status', [null], [[]], ['invalid_status']]) {
+    assert.equal(diagnostics(errors).malformedErrors, true);
+  }
+  assert.equal(diagnostics([], [{}]).malformedErrors, true);
+  const mixed = diagnostics([null, { error_code: 'rate_expired' }]);
+  assert.equal(mixed.malformedErrors, true);
+  assert.equal(mixed.invalidRate, true);
+});
+
+test('rate and status issues survive truncated explanations in either order', () => {
+  const long = { error_code: 'a'.repeat(100), error_type: 'b'.repeat(100), field_name: 'c'.repeat(128) };
+  const expired = { error_code: 'unspecified', message: 'This rate is no longer valid.' };
+  const invalid = { error_code: 'INVALID_STATUS' };
+  const details = (errors: object[]) => shipStationErrorDetails({ errors: [...Array(5).fill(long), ...errors] }, 'Rejected', 400);
+  assert.equal(details([expired]).diagnostics.invalidRate, true);
+  assert.equal(details([invalid]).diagnostics.invalidRate, undefined);
+  for (const errors of [[invalid, expired], [expired, invalid]]) {
+    const result = details(errors);
+    assert.equal(result.diagnostics.invalidStatus, true);
+    assert.equal(result.diagnostics.invalidRate, true);
+    assert.equal(result.diagnostics.errors.length, 5);
+    assert.doesNotMatch(result.message, /invalid_status|refresh rates/i);
+  }
+});
+
+test('a selected rate combines embedded errors without exposing raw provider messages', async () => {
+  await assert.rejects(getShipStationRateById('key', 'selected', 'shipment', {
+    fetch: async () => Response.json({
+      request_id: 'req-embedded-rate',
+      errors: [{ error_code: 'invalid_status', message: 'Private recipient' }],
+      rate: { errors: [{ error_code: 'rate_expired', message: 'Private address' }] },
+    }),
+  }), error => {
+    assert.ok(error instanceof ShipStationRatesProviderError);
+    assert.equal(error.diagnostics?.status, 200);
+    assert.equal(error.diagnostics?.operation, 'selected rate lookup');
+    assert.equal(error.diagnostics?.requestId, 'req-embedded-rate');
+    assert.equal(error.diagnostics?.invalidStatus, true);
+    assert.equal(error.diagnostics?.invalidRate, true);
+    assert.doesNotMatch(JSON.stringify(error), /Private/);
+    return true;
+  });
+});
+
 test('unspecified ShipStation errors preserve honest fallback and safe support context', () => {
   const result = shipStationErrorDetails({
     request_id: 'req-123',
