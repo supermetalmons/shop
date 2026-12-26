@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { CommerceUnitOfWork } from '../src/commerceUnitOfWork.ts';
 import { commerceFieldValue } from '../src/commerceRepository.ts';
 import { setDeliveryOrderFulfillment } from '../src/deliveryOrderCommerce.ts';
-import { mutateDeliveryOrder, type ShipmentEmailReview } from '../src/fulfillmentStorePersistence.ts';
+import { finishShipmentEmailReview, mutateDeliveryOrder, type ShipmentEmailReview } from '../src/fulfillmentStorePersistence.ts';
+import { recordInactiveLabel, persistFulfillmentShipStationLabel } from '../src/shipstation/labelStore.ts';
+import { shipStationExpectation } from '../src/shipstation/state.ts';
 import { visibleShipStationTrackingCode } from '../src/shipstation/tracking.ts';
 import { NOW_MS, orderFixture } from './profileWriteTestSupport.ts';
 
@@ -49,8 +52,7 @@ test('a tracking history write returns the same visibility and version as a staf
   const orderTracking = {};
   await mutateDeliveryOrder({
     ...delivery, common: { repository, nowMs: NOW_MS, orderTracking, signal: new AbortController().signal },
-    build: () => ({ value: undefined, trackingEvidence: [label] }),
-  });
+  }, 'tracking-observed', { labels: [label] });
   const after = (await repository.get(key))!;
   assert.equal(visibleShipStationTrackingCode(after.data), null);
   assert.equal(after.version, before.version + 1);
@@ -69,11 +71,10 @@ for (const sameUrl of [true, false]) {
     });
     assert.equal(shipped.decision.kind, 'send');
     const emailReview: ShipmentEmailReview = {};
-    await mutateDeliveryOrder({
-      ...delivery, common, build: () => ({
-        value: undefined, emailReview, updates: { 'shipstation.voidedLabelIds': [label.labelId] },
-      }),
-    });
+    await recordInactiveLabel(
+      { ...delivery, common, wallet: 'staff', emailReview }, shipStationExpectation(shipped.order, label.shipmentId),
+      { ...label, status: 'voided' },
+    );
     const held = (await repository.get(key))!;
     assert.equal(held.version, shipped.version + 1);
     assert.ok(emailReview.id);
@@ -84,14 +85,9 @@ for (const sameUrl of [true, false]) {
     assert.equal((await repository.notificationOutbox.get(key.path, 'shipped'))?.state, 'pending');
     const replacement = { ...label, labelId: 'replacement', trackingNumber: sameUrl ? label.trackingNumber : 'NEXT' };
     const code = trackingUrl(replacement.trackingNumber);
-    await mutateDeliveryOrder({
-      ...delivery, common, build: () => ({
-        value: undefined, completedReviewId: emailReview.id,
-        updates: {
-          'shipstation.label': replacement, fulfillmentTrackingCode: code,
-          fulfillmentTrackingOwnership: { mode: 'automatic', status: 'Shipped', code, numberedLabelId: replacement.labelId },
-        },
-      }),
+    await persistFulfillmentShipStationLabel({
+      ...delivery, common, wallet: 'staff', expected: shipStationExpectation(held.data, label.shipmentId),
+      operation: 'observation', result: { label: replacement, source: 'lookup', emailReviewId: emailReview.id },
     });
     const after = (await repository.get(key))!;
     assert.equal(after.version, held.version + 1);
@@ -101,3 +97,63 @@ for (const sameUrl of [true, false]) {
     assert.equal((await repository.notificationOutbox.get(key.path, 'shipped'))?.state, sameUrl ? 'pending' : 'cancelled');
   });
 }
+
+test('a second review cannot take the hold or prevent a confirmed void from retiring the label', async t => {
+  const { repository, key } = orderFixture(t, {
+    addressSnapshot: { email: 'buyer@example.com' }, shipstation: { shipmentId: label.shipmentId, label },
+  });
+  const common = { repository, nowMs: NOW_MS, signal: new AbortController().signal };
+  const shipped = await setDeliveryOrderFulfillment({
+    ...delivery, common, wallet: 'staff', status: 'Shipped', useCarrierTracking: true,
+    createNotificationJobId: () => crypto.randomUUID(),
+  });
+  const expected = shipStationExpectation(shipped.order, label.shipmentId);
+  const start = (review: ShipmentEmailReview) => mutateDeliveryOrder({ ...delivery, common }, 'review-requested', { expected, review });
+  const first: ShipmentEmailReview = {};
+  const other: ShipmentEmailReview = {};
+  await start(first);
+  assert.ok(first.id);
+  const held = (await repository.get(key))!;
+  await assert.rejects(start(other), /checking the shipment/);
+  assert.equal(other.id, undefined);
+  assert.deepEqual(await repository.get(key), held);
+
+  const previews = t.mock.method(CommerceUnitOfWork.prototype, 'previewUpdate');
+  await recordInactiveLabel(
+    { ...delivery, common, wallet: 'staff', emailReview: other }, shipStationExpectation(shipped.order, label.shipmentId),
+    { ...label, status: 'voided' },
+  );
+  assert.equal(previews.mock.callCount(), 0);
+  const retired = (await repository.get(key))!;
+  assert.equal(retired.version, held.version + 1);
+  assert.equal(visibleShipStationTrackingCode(retired.data), null);
+  assert.deepEqual(retired.data.fulfillmentShippedLabel, held.data.fulfillmentShippedLabel);
+  assert.equal((await repository.notificationOutbox.get(key.path, 'shipped'))?.state, 'pending');
+  await finishShipmentEmailReview({ ...delivery, common }, { id: 'stale' });
+  assert.deepEqual(await repository.get(key), retired);
+  await finishShipmentEmailReview({ ...delivery, common }, first);
+  assert.equal((await repository.notificationOutbox.get(key.path, 'shipped'))?.state, 'cancelled');
+  const finished = (await repository.get(key))!;
+  assert.equal(finished.version, retired.version + 1);
+  assert.equal(finished.data.fulfillmentShippedLabel, undefined);
+  await finishShipmentEmailReview({ ...delivery, common }, first);
+  assert.deepEqual(await repository.get(key), finished);
+});
+
+test('voiding a label with manual tracking and no pending mail skips the order preview', async t => {
+  const { repository, key } = orderFixture(t, {
+    fulfillmentStatus: 'Shipped', fulfillmentTrackingCode: 'manual', shipstation: { shipmentId: label.shipmentId, label },
+  });
+  const common = { repository, nowMs: NOW_MS, signal: new AbortController().signal };
+  const before = (await repository.get(key))!;
+  const previews = t.mock.method(CommerceUnitOfWork.prototype, 'previewUpdate');
+  await recordInactiveLabel(
+    { ...delivery, common, wallet: 'staff', emailReview: {} }, shipStationExpectation(before.data, label.shipmentId),
+    { ...label, status: 'voided' },
+  );
+  const after = (await repository.get(key))!;
+  assert.equal(previews.mock.callCount(), 0);
+  assert.equal(after.version, before.version + 1);
+  assert.equal(visibleShipStationTrackingCode(after.data), 'manual');
+  assert.partialDeepStrictEqual(after.data.shipstation, { label: { status: 'voided' } });
+});

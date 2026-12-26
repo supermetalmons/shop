@@ -194,8 +194,29 @@ prevents publishing that label's tracking to a buyer.
 ### ShipStation reconciliation
 
 The [purchase handler](../cloud/workers/api/src/shipstation/purchase.ts)
-owns provider calls. The [purchase store](../cloud/workers/api/src/shipstation/purchaseStore.ts)
-checks the current order and writes the claim inside Commerce transactions.
+owns provider calls. Stores pass a [named command](../cloud/workers/api/src/shipstation/orderTransitions.ts)
+and its inputs to `mutateDeliveryOrder`. Inside the Commerce transaction,
+the command handler checks the current order and returns the result,
+any order changes and any email decision it needs. A conflict reruns the
+handler against the latest order. Provider calls stay outside the retry loop.
+
+Keep each guard with the changes it authorizes. The
+[shipment](../cloud/workers/api/src/shipstation/shipmentTransitions.ts)
+and [rate](../cloud/workers/api/src/shipstation/rateTransitions.ts) handlers
+check claim ownership before linking a shipment or saving quotes.
+[Postage submission](../cloud/workers/api/src/shipstation/purchaseTransitions.ts)
+requires a live preparation for the same attempt and a current quote.
+Stale cleanup leaves a newer claim intact.
+
+The [email decision](../cloud/workers/api/src/shipstation/shipmentEmail.ts)
+requests an order preview only when it needs to check tracking or buyer
+eligibility. A confirmed void can retire
+tracking during another review. Only the matching review can release
+its active hold. The [transaction](../cloud/workers/api/src/fulfillmentStorePersistence.ts)
+commits the order and any outbox cancellation together, then reports
+tracking from the final order version. Only a staff status change can
+schedule a new shipment email.
+
 The [state model](../cloud/workers/api/src/shipstation/purchaseState.ts)
 distinguishes what this Worker knows about dispatch from what a later
 request can prove from the saved claim.
@@ -218,18 +239,15 @@ when it receives a paid label or needs a status check. A definite decline
 then requires fresh rates.
 Unrelated tracking edits still follow the order version independently.
 Cached PDFs and void confirmations belong to one shipment and label.
-Email eligibility uses the Commerce update rules to preview the order
-before adding any email hold. The tracking response comes from the final
-staged order once the transaction commits.
 
 [Reconciliation](../cloud/workers/api/src/shipstation/labelReconciliation.ts)
 collects provider observations for lookups, rate refreshes, purchases and
 recovery. It checks each active candidate by ID before adoption. The
 [decision functions](../cloud/workers/api/src/shipstation/labelDiscovery.ts)
 evaluate these observations without making network calls or writing data.
-The [label store](../cloud/workers/api/src/shipstation/labelStore.ts) checks
-the shipment, label and claims again in the transaction that applies the
-decision and updates tracking.
+The [label transitions](../cloud/workers/api/src/shipstation/labelTransitions.ts)
+check the shipment, label and claims again in the transaction that applies
+the decision and updates tracking ownership and history.
 
 A listing can block a purchase on an error. Discovery checks each distinct
 active candidate by ID, including candidates listed after a valid label.

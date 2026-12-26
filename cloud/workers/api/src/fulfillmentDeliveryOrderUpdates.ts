@@ -11,7 +11,7 @@ import type { commerceFieldValue } from './commerceRepository.js';
 type DeletedField = ReturnType<typeof commerceFieldValue.delete>;
 type TimestampUpdate = number | ReturnType<typeof commerceFieldValue.serverTimestamp>;
 
-type StoredShipStationLabel = FulfillmentShipStationLabel & {
+export type StoredShipStationLabel = FulfillmentShipStationLabel & {
   purchasedAt: number;
   providerCreatedAt?: number;
   errorCreatedAt?: number;

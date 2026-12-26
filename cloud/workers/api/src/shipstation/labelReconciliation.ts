@@ -105,13 +105,7 @@ async function scan(args: LabelContext, review: LabelReview, phase: ScanPhase, e
 async function scanCandidates(
   args: LabelContext, review: LabelReview, phase: ScanPhase, emailReview: ShipmentEmailReview, active: Label[],
 ): Promise<ScanOutcome> {
-  const holdPendingEmail = () => mutateDeliveryOrder({
-    ...args,
-    build: ({ data }) => {
-      requireShipStationState(data, review.expected);
-      return { value: undefined, emailReview };
-    },
-  });
+  const holdPendingEmail = () => mutateDeliveryOrder(args, 'review-requested', { expected: review.expected, review: emailReview });
   if (phase === 'replacement-only' && !emailReview.id) await holdPendingEmail();
   const rows = await listShipStationLabelsForShipment(args.apiKey, args.shipmentId, options(args));
   const verified = new Map<string, ShipStationLabelResult>();

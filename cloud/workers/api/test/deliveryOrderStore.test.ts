@@ -7,12 +7,13 @@ import {
   deliveryOrderFulfillmentDocument,
   loadDeliveryOrderDocument,
   readDeliveryOrder,
+  stageFulfillmentOrder,
   updateDeliveryOrder,
 } from '../src/deliveryOrderStore.ts';
 import type { NotificationOutboxMutation } from '../../../../shared/notificationOutbox.ts';
 import type { DeliveryRecoveryPatch } from '../src/deliveryOrderUpdates.ts';
 import type { FulfillmentDeliveryOrderUpdates } from '../src/fulfillmentDeliveryOrderUpdates.ts';
-import { mutateDeliveryOrder } from '../src/fulfillmentStorePersistence.ts';
+import { mutateDeliveryOrder, runFulfillmentTransition } from '../src/fulfillmentStorePersistence.ts';
 import { ProfileReadError } from '../src/dataAccess.ts';
 import { createCommerceD1Harness, seedCommerceDocument } from './commerceD1Harness.ts';
 
@@ -117,13 +118,11 @@ test('required delivery reads and no-op fulfillment mutations preserve the full 
   assert.deepEqual(canonical, expected);
   const readCounts: number[] = [];
   const value = { unchanged: true };
-  const result = await mutateDeliveryOrder({
+  const result = await runFulfillmentTransition({
     common: {
       nowMs: NOW_MS,
       signal: new AbortController().signal,
       repository: {
-        notificationOutbox: repository.notificationOutbox,
-        get: async () => assert.fail('Mutation must read inside its transaction'),
         run: (nowMs, operation) => repository.run(nowMs, async (unit) => {
           const reads = context.mock.method(unit, 'get', unit.get.bind(unit));
           const result = await operation(unit);
@@ -134,10 +133,9 @@ test('required delivery reads and no-op fulfillment mutations preserve the full 
     },
     deliveryId: DELIVERY_ID,
     dropId: DROP_ID,
-    build: (document) => {
-      assert.deepEqual(document, canonical);
-      return { value };
-    },
+  }, async (_unit, document) => {
+    assert.deepEqual(document, canonical);
+    return { tracking: document, value };
   });
   assert.equal(result, value);
   assert.deepEqual(readCounts, [1]);
@@ -157,8 +155,7 @@ test('delivery reads retain nullable and required missing-order behavior', async
     common,
     deliveryId: DELIVERY_ID,
     dropId: DROP_ID,
-    build: () => assert.fail('Missing orders must not reach the mutation builder'),
-  }), missingOrder);
+  }, 'tracking-observed', { labels: [] }), missingOrder);
 });
 
 test('required delivery reads and fulfillment mutations preserve raw repository failures', async (context) => {
@@ -187,8 +184,7 @@ test('required delivery reads and fulfillment mutations preserve raw repository 
     },
     deliveryId: DELIVERY_ID,
     dropId: DROP_ID,
-    build: () => assert.fail('Failed reads must not reach the mutation builder'),
-  }), sameFailure);
+  }, 'tracking-observed', { labels: [] }), sameFailure);
 });
 
 test('fulfillment mutations preserve nested siblings and legacy data while applying native transforms', async (context) => {
@@ -209,13 +205,12 @@ test('fulfillment mutations preserve nested siblings and legacy data while apply
     fulfillmentTrackingCode: commerceFieldValue.delete(),
     fulfillmentAddressUpdatedAt: commerceFieldValue.serverTimestamp(),
   };
-  await mutateDeliveryOrder({
-    common: { repository, nowMs: NOW_MS, signal: new AbortController().signal },
-    deliveryId: DELIVERY_ID,
-    dropId: DROP_ID,
-    build: () => ({ value: undefined, updates }),
+  const staged = await repository.run(NOW_MS, async unit => {
+    const record = await loadDeliveryOrderDocument({ repository: unit }, DROP_ID, DELIVERY_ID);
+    return stageFulfillmentOrder(unit, record, updates);
   });
   const stored = await loadDeliveryOrderDocument({ repository }, DROP_ID, DELIVERY_ID);
+  assert.deepEqual(stored, staged);
   assert.deepEqual(stored.data, {
     shipstation: {
       shipmentId: 'shipment',

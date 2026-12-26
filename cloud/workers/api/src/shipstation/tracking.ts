@@ -10,9 +10,9 @@ import {
   normalizeOptionalFulfillmentTrackingCode,
   shipStationTrackingHref,
 } from '../../../../../shared/fulfillmentTracking.js';
-import { commerceFieldValue, isCommerceDeleteField, type CommerceDocumentData } from '../commerceRepositoryTypes.js';
+import type { CommerceDocumentData } from '../commerceRepositoryTypes.js';
+import type { StoredShipStationLabel } from '../fulfillmentDeliveryOrderUpdates.js';
 import { ProfileReadError } from '../dataAccess.js';
-import type { FulfillmentDeliveryOrderUpdates } from '../fulfillmentDeliveryOrderUpdates.js';
 import {
   numberedShipStationLabelId,
   parseDeliveryFulfillmentState,
@@ -44,20 +44,24 @@ export function verifiedLabelUpdate(
   return { ...(previous.status === 'error' ? details : previous), ...observed };
 }
 
-export function retainShipStationTracking(
+export type LabelChange =
+  | { kind: 'keep' }
+  | { kind: 'replace'; label: StoredShipStationLabel }
+  | { kind: 'remove' };
+
+export function updatedTrackingHistory(
   order: Record<string, unknown>,
-  updates: FulfillmentDeliveryOrderUpdates,
+  change: LabelChange,
   observedVoid?: FulfillmentShipStationLabel,
   trackingEvidence: readonly FulfillmentShipStationLabel[] = [],
 ) {
-  const change = updates['shipstation.label'];
-  if (!change && !observedVoid && !trackingEvidence.length) return;
+  if (change.kind === 'keep' && !observedVoid && !trackingEvidence.length) return;
   const station = parseDeliveryOrderShipStation(order);
   const current = station.label;
   const accepted = station.labelPurchase.acceptedLabel;
-  if (!change && !accepted && !trackingEvidence.length && current?.status === 'voided' && current.trackingNumber &&
+  if (change.kind === 'keep' && !accepted && !trackingEvidence.length && current?.status === 'voided' && current.trackingNumber &&
     current.labelId === observedVoid?.labelId && current.shipmentId === observedVoid.shipmentId) return;
-  const next = isCommerceDeleteField(change) ? undefined : change ?? current;
+  const next = change.kind === 'remove' ? undefined : change.kind === 'replace' ? change.label : current;
   const history = parseFulfillmentLabelTracking(order);
   const previousCount = history.length;
   const identity = ({ labelId, trackingNumber, carrierCode, serviceCode }: FulfillmentLabelTracking) =>
@@ -96,7 +100,7 @@ export function retainShipStationTracking(
     }
     if (matches.size === 1) matches.forEach(remember);
   }
-  if (history.length > previousCount) updates.fulfillmentLabelTracking = history;
+  if (history.length > previousCount) return history;
 }
 
 export function isRetiredShipStationTracking(
@@ -226,26 +230,26 @@ export function fulfillmentStatusTracking(order: CommerceDocumentData, edit: {
   return { mode: 'manual', status, numberedLabelId, code: requested };
 }
 
-export function shipStationLabelTrackingUpdates(
+export function labelTrackingDecision(
   order: CommerceDocumentData,
   nextLabel: FulfillmentShipStationLabel | undefined,
   matchesRetiredTracking?: (code: string) => boolean,
-): Pick<FulfillmentDeliveryOrderUpdates, 'fulfillmentTrackingOwnership' | 'fulfillmentTrackingCode'> {
+): { ownership: FulfillmentTrackingOwnership; code?: string | null } {
   const { label, ownership } = readTracking(order, nextLabel);
   const code = ownership.code ?? undefined;
   const numberedLabelId = numberedShipStationLabelId(nextLabel, ownership.numberedLabelId);
   if (ownership.mode === 'manual' && !(code && matchesRetiredTracking?.(code))) {
-    return { fulfillmentTrackingOwnership: { ...ownership, numberedLabelId } };
+    return { ownership: { ...ownership, numberedLabelId } };
   }
   if (ownership.mode === 'cleared' && numberedLabelId === ownership.numberedLabelId) {
-    return { fulfillmentTrackingOwnership: ownership };
+    return { ownership };
   }
   const previous = label && nextLabel && compatibleService(label, nextLabel) ? label : undefined;
   const value = automaticShipStationTrackingUpdate(code, previous, nextLabel);
   return {
-    fulfillmentTrackingOwnership: {
+    ownership: {
       mode: 'automatic', status: ownership.status, numberedLabelId, code: value === undefined ? ownership.code : value,
     },
-    ...(value !== undefined ? { fulfillmentTrackingCode: value ?? commerceFieldValue.delete() } : {}),
+    code: value,
   };
 }
