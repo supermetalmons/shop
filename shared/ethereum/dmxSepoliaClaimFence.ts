@@ -1,8 +1,9 @@
 import { sha256Text } from '../sha256.ts';
+import { DMX_SEPOLIA_COLLECTION } from './dmxProducts.ts';
 import ids from '../../releases/dmx-sale-sepolia-v1/reserved-ids.json' with { type: 'json' };
 
 export const DMX_CLAIM_FENCE = Object.freeze({
-  version: 1, chainId: 11155111, collection: '0xc465f98f824a9d4017d09ef219f3b546794e49ef', count: 499,
+  version: 1, chainId: 11155111, collection: DMX_SEPOLIA_COLLECTION, count: 499,
   poolSha256: '9a04d07878275e4ec296f994876748c0e0cf3b7f82f5d83e78789ec7bc70f5e5',
 });
 export const DMX_CLAIM_FENCE_IDS = Object.freeze([...ids]);

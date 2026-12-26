@@ -1,9 +1,8 @@
 import { normalizeStripeUnitAmountCents, STRIPE_TEST_UNIT_AMOUNT_CENTS_DEFAULT } from '../stripeCheckoutCore.ts';
 import { normalizeEthereumAddress } from './protocol.ts';
 import { isTarotTokenId } from './tarotCard.ts';
-import { DMX_CLAIM_FENCE } from './dmxSepoliaClaimFence.ts';
 import { DMX_MAINNET_COLLECTION, type DmxSaleChainId } from './dmxSale.ts';
-import { DMX_PRODUCTS, DMX_MAINNET_DROP_ID, DMX_SEPOLIA_DROP_ID, dmxProduct } from './dmxProducts.ts';
+import { DMX_PRODUCTS, DMX_MAINNET_DROP_ID, DMX_SEPOLIA_COLLECTION, DMX_SEPOLIA_DROP_ID, dmxProduct } from './dmxProducts.ts';
 
 export const DMX_STRIPE_DROP_ID = DMX_SEPOLIA_DROP_ID;
 export const DMX_STRIPE_QUOTE_HEADER = 'X-Mons-DMX-Unit-Amount-Cents';
@@ -24,7 +23,7 @@ export function dmxStripeNetwork(chainId: DmxStripeChainId): {
     ? { ...product, livemode: true, stripeMode: 'live' as const,
       collectionAddress: DMX_MAINNET_COLLECTION, unitAmountCentsDefault: DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS }
     : { ...product, livemode: false, stripeMode: 'test' as const,
-      collectionAddress: DMX_CLAIM_FENCE.collection, unitAmountCentsDefault: STRIPE_TEST_UNIT_AMOUNT_CENTS_DEFAULT };
+      collectionAddress: DMX_SEPOLIA_COLLECTION, unitAmountCentsDefault: STRIPE_TEST_UNIT_AMOUNT_CENTS_DEFAULT };
 }
 
 export function dmxStripeChainIdForDropId(dropId: unknown): DmxStripeChainId | null {
