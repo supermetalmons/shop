@@ -244,11 +244,35 @@ cursor means the end only when `failures` is empty. Unrelated Stripe payments
 are counted without adding labels; an unresolved app order is a failure that
 must be investigated.
 
+## Fulfillment filters and duplicates
+
+The list loads up to 100 matching orders per page. **All drops** shows
+the most recently processed orders first across the entire selection.
+Undated orders come last. Only adjacent orders from the same buyer on
+one page can share a contact block.
+
+**All** includes packing replacements. **Redeemed for IRL** shows
+redemptions separately. **Not shipped** includes orders marked Preparing
+and orders with no shipping status. Changing the order filter reloads the
+list and preserves manual review and unsaved ShipStation measurements.
+Changing wallets or drops clears those measurements.
+
+When **Not shipped** includes Little Swag Boxes, **New Duplicates** counts
+copies of each artwork across the entire drop. It includes figures inside
+boxes and loose figures. If none have shipped, the count excludes one
+original. Once any copy has shipped, all remaining copies count as
+duplicates. For example, three unshipped copies show two duplicates.
+After one ships, the two remaining copies still count as duplicates.
+The tiles stay in place during a status save and show an ellipsis until
+counts refresh. A dash means the refresh failed. Use **Retry** in the panel
+or **Retry loading duplicate counts** after an initial failure to reload
+the summary independently.
+
 ## Fulfillment downloads
 
 Choose a drop and order filter, then open the export menu. **All matching**
-is the default each time. It reads fresh pages for the selected drops until
-each drop reaches its last page. Orders, sensitive addresses and secret code
+is the default each time. It reads fresh pages in the same order as the
+list until it reaches the end of the selection. Orders, sensitive addresses and secret code
 ZIPs use the same filter as the list. The result shows how many orders matched
 and, for a ZIP, the number of PNGs. Exports wait for status saves in this
 tab to finish, even if you close the editor. Changes by another operator

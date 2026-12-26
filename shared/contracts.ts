@@ -406,6 +406,7 @@ export type VoidFulfillmentShipStationLabelResponse = FulfillmentTrackingRespons
 };
 
 export type FulfillmentOrdersCursor = {
+  dropId?: string;
   processedAt: {
     seconds: number;
     nanos: number;

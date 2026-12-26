@@ -22,6 +22,8 @@ import { auditDmxRedemptions, DMX_REDEMPTION_AUDIT_QUERIES } from '../shared/dmx
 import { inventoryConfigMatches, inventoryDropConfigs, requireInventoryInitializationHeader } from '../shared/dudeInventoryMaintenance.ts';
 import { auditManifestInventory, inventoryWordMismatchSql } from '../shared/commerceInventoryAudit.ts';
 import { isCommerceDocumentSegment } from '../../shared/commerceDocumentPath.ts';
+import { isSupportedFulfillmentDrop } from '../../shared/fulfillmentAccess.ts';
+import { parseLegacyPositiveInteger } from '../../shared/positiveInteger.ts';
 import { inventoryCountsMatch } from '../../shared/dropInventoryManifest.ts';
 import { isStripeChargebackSessionId, isStripeDisputeId } from '../../shared/stripeChargebacks.ts';
 import {
@@ -31,6 +33,7 @@ import {
   packStatusOutboxDueQuery,
   dueReadyNotificationsQuery,
   dueStripeTerminalNotificationsQuery,
+  fulfillmentFigureInputsQuery,
   fulfillmentOrdersQuery,
   manualReviewCheckoutsQuery,
   pendingReadyNotificationsQuery,
@@ -88,6 +91,16 @@ function requireIdentitySearchIndex(plan: QueryPlan, indexName: string, identity
 function requireNoTemporaryBTree(plan: QueryPlan, operation: string): void {
   requirePlan(plan, (rows) => !rows.some((row) => String(row.detail || '').includes('USE TEMP B-TREE')),
     `Commerce D1 ${operation} query plan uses a temporary B-tree.`);
+}
+
+function requireVisibilitySearch(plan: QueryPlan, branches: number, ...seeks: string[]): void {
+  const prefix = 'SEARCH commerce_documents USING INDEX commerce_delivery_orders_visibility_cursor (drop_id=? AND fulfillment_visibility=?';
+  requireNoTemporaryBTree(plan, 'filtered fulfillment');
+  for (const seek of seeks.length ? seeks : ['']) {
+    const expected = `${prefix}${seek ? ' AND ' + seek : ''})`;
+    requirePlan(plan, rows => rows.filter(row => normalizedSql(row.detail) === expected).length === branches,
+      'Commerce D1 filtered fulfillment query plan does not seek each visibility and cursor range.');
+  }
 }
 
 function readCommerceD1Checks(queryBatch: D1MaintenanceQueryBatch) {
@@ -337,6 +350,7 @@ export function checkCommerceD1(
   if (inventoryWordMismatch.length) fail('Commerce D1 inventory sampling masks differ from source.');
 
   let authoritativeDocuments = 0;
+  const readyDeliveries = new Set<string>();
   for (const row of commerceD1AuditRows(queryRemoteCommerceD1, {
     table: 'commerce_documents', alias: 'document', keys: ['document_path'],
     columns: `document.document_path, document.document_kind, document.drop_id, document.document_id,
@@ -362,6 +376,15 @@ export function checkCommerceD1(
       assertCanonicalCommerceIdentity(document);
     } catch {
       fail('Commerce D1 contains an invalid identity document.');
+    }
+    if (identity.kind === 'delivery_order' && document.status === 'ready_to_ship' &&
+      identity.dropId !== null && isSupportedFulfillmentDrop(identity.dropId)) {
+      const deliveryId = parseLegacyPositiveInteger(document.deliveryId ?? identity.documentId);
+      if (deliveryId !== null) {
+        const key = `${identity.dropId}:${deliveryId}`;
+        if (readyDeliveries.has(key)) fail('Multiple ready fulfillment documents resolve to the same delivery in one drop.');
+        readyDeliveries.add(key);
+      }
     }
     if (['dude_pool', 'dude_assignment', 'box_assignment'].includes(String(row.document_kind)) &&
       !readyInventoryDrops.has(String(row.drop_id))) fail('Commerce D1 inventory initialization is incomplete.');
@@ -481,6 +504,22 @@ export function checkCommerceD1(
       }), error);
     }
   }
+  requireVisibilitySearch(queryPlan(fulfillmentOrdersQuery({
+    dropId: 'drop', visibility: 'not_shipped', limit: 1001,
+  })), 1);
+  requireVisibilitySearch(queryPlan(fulfillmentOrdersQuery({
+    dropId: 'drop', visibility: 'all', limit: 1001,
+    startAfter: { processedAt: { seconds: 1, nanos: 1 }, documentPath: 'drops/drop/deliveryOrders/1' },
+  })), 2, '(processed_at_seconds,processed_at_nanos,document_path)<(?,?,?)', 'processed_at_seconds=?');
+  requireVisibilitySearch(queryPlan(fulfillmentOrdersQuery({
+    dropIds: ['drop', 'drop_b'], visibility: 'all', limit: 1001, includeUndated: true,
+    startAfter: { processedAt: { seconds: 1, nanos: 1 }, documentPath: 'drops/drop/deliveryOrders/1' },
+  })), 4, '(processed_at_seconds,processed_at_nanos,document_path)<(?,?,?)', 'processed_at_seconds=?');
+  requireVisibilitySearch(queryPlan(fulfillmentOrdersQuery({
+    dropId: 'drop', visibility: 'all', limit: 1001, includeUndated: true,
+    startAfter: { processedAt: null, documentPath: 'drops/drop/deliveryOrders/1' },
+  })), 2, 'processed_at_seconds=? AND processed_at_nanos=? AND document_path<?');
+  requireVisibilitySearch(queryPlan(fulfillmentFigureInputsQuery('little_swag_boxes')), 2);
   const ownerNotificationPlan = queryPlan(pendingReadyNotificationsQuery({
     limit: 8,
     owner: 'owner',

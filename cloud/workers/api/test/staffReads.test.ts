@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import nacl from 'tweetnacl';
+import { fulfillmentRoutes } from '../../../../shared/api/fulfillment.ts';
 import { STRIPE_API_VERSION } from '../src/stripeProviderConfig.ts';
 import { createCommerceD1, createCommerceD1Harness, seedCommerceDocument, seedCommerceDocuments } from './commerceD1Harness.ts';
 import {
@@ -29,6 +30,7 @@ test('all staff reads reject anonymous identities before accessing data', async 
     [ADMIN_PROFILE_PATH, { ownerWallet: OWNER }],
     [ADMIN_DELIVERY_ORDER_OWNERS_PATH, {}],
     [FULFILLMENT_ORDERS_PATH, { dropId: 'card_nft_2' }],
+    [fulfillmentRoutes.duplicateFigures.path, { dropId: 'little_swag_boxes' }],
     [FULFILLMENT_MANUAL_REVIEW_PATH, { dropId: 'card_nft_2' }],
   ];
   for (const [path, body] of cases) {
@@ -670,6 +672,7 @@ test('delivery-order owner pagination enforces v1 cursors and page-size bounds',
     () => ({
       notificationOutbox: new D1CommerceRepository(createCommerceD1()).notificationOutbox,
       queryShipmentHistoryPage: async () => assert.fail('Unexpected paged shipment query'),
+      queryFulfillmentDuplicateFigures: async () => assert.fail('Unexpected duplicate figures query'),
       queryFulfillmentOrders: async () => [],
       queryManualReviewCheckouts: async () => [],
       queryDeliveryOrderOwners: async ({ limit }) => {

@@ -4,7 +4,9 @@ import { Modal } from '../components/Modal';
 import { FULFILLMENT_STATUS_OPTIONS, normalizeFulfillmentStatus } from '../lib/fulfillmentStatus';
 import type { FulfillmentOrder, FulfillmentStatus } from '../types';
 import { fulfillmentOrderKey } from './orders';
-import { applyFulfillmentStatus, statusTracking, type StatusTrackingDraft } from './orderTracking';
+import {
+  applyFulfillmentStatus, statusSaveResult, statusTracking, type StatusSaveResult, type StatusTrackingDraft,
+} from './orderTracking';
 
 type FulfillmentStatusModalProps = {
   order: FulfillmentOrder | null;
@@ -14,6 +16,7 @@ type FulfillmentStatusModalProps = {
   onClose: () => void;
   onOrderUpdated: (key: string, update: (order: FulfillmentOrder) => FulfillmentOrder) => void;
   onError: (message: string | null) => void;
+  onSaveStarted?: (order: FulfillmentOrder, request: Promise<StatusSaveResult>) => void;
   api?: { updateFulfillmentStatus: typeof updateFulfillmentStatus };
 };
 
@@ -33,6 +36,7 @@ export function FulfillmentStatusModal({
   onClose,
   onOrderUpdated,
   onError,
+  onSaveStarted,
   api = defaultApi,
 }: FulfillmentStatusModalProps) {
   const [draft, setDraft] = useState<StatusDraft | null>(null);
@@ -82,18 +86,18 @@ export function FulfillmentStatusModal({
     if (draft?.carrierRetry) setDraft({ ...draft, carrierRetry: undefined });
     onError(null);
     try {
-      const response = await api.updateFulfillmentStatus(
+      const pending = api.updateFulfillmentStatus(
         order.deliveryId, nextStatus, order.dropId, expectedStatus, request,
-      );
+      ).then(response => statusSaveResult(response, tracking));
+      onSaveStarted?.(order, pending);
+      const { response, carrierRetry } = await pending;
       if (!requestIsCurrent()) return;
       onOrderUpdated(key, current => applyFulfillmentStatus(current, order, response, typeof request === 'string'));
-      if (nextStatus === 'Shipped' && tracking.useCarrier && tracking.saved && response.fulfillmentTrackingVersion === undefined &&
-        response.fulfillmentTrackingCode === tracking.saved) {
-        const message = `Order ${order.deliveryId} is marked Shipped. We couldn't confirm automatic tracking updates. Try saving the carrier link again in a moment.`;
+      if (carrierRetry) {
         if (sessionIsCurrent()) {
-          setDraft(current => current && { ...current, expectedStatus: response.fulfillmentStatus, carrierRetry: message });
+          setDraft(current => current && { ...current, expectedStatus: response.fulfillmentStatus, carrierRetry });
         } else {
-          onError(message);
+          onError(carrierRetry);
         }
         return;
       }

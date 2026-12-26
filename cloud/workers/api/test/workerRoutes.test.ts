@@ -87,6 +87,7 @@ const EXPECTED_EXACT_ROUTES = [
   ['/profile/anonymous-stripe-delivery-history', 'profile', true, 'optional', false, 'profile', '/profile/anonymous-stripe-delivery-history'],
   ['/admin/profile', 'profile', true, 'required', false, 'profile', '/admin/profile'],
   ['/admin/delivery-order-owners', 'profile', true, 'required', false, 'profile', '/admin/delivery-order-owners'],
+  ['/fulfillment/duplicate-figures', 'profile', true, 'required', false, 'profile', '/fulfillment/duplicate-figures'],
   ['/fulfillment/orders', 'profile', true, 'required', false, 'profile', '/fulfillment/orders'],
   ['/fulfillment/manual-review-checkouts', 'profile', true, 'required', false, 'profile', '/fulfillment/manual-review-checkouts'],
   ['/profile/addresses', 'profile', true, 'optional', false, 'profile', '/profile/addresses'],
@@ -160,7 +161,7 @@ test('every authenticated client contract resolves to one exact Worker route', (
     ...Object.values(commerceRoutes), dmxOrdersRoute, ...Object.values(fulfillmentRoutes),
     ...Object.values(preorderRoutes), ...Object.values(profileRoutes),
   ];
-  assert.equal(routes.length, 37);
+  assert.equal(routes.length, 38);
   assert.equal(new Set(routes.map(route => route.path)).size, routes.length);
   for (const { path, timeoutMs, decode } of routes) {
     assert.equal(typeof decode, 'function', path);

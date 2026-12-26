@@ -69,6 +69,7 @@ export function addFulfillmentOrderToShipStationRequestPayload(
 }
 
 const getOrders = endpoint(fulfillmentRoutes.orders, 'Invalid fulfillment orders response');
+const getDuplicates = endpoint(fulfillmentRoutes.duplicateFigures, 'Invalid fulfillment duplicate figures response');
 const getManualReview = endpoint(fulfillmentRoutes.manualReview, 'Invalid fulfillment manual-review response');
 const updateStatus = endpoint(fulfillmentRoutes.orderStatus, 'Invalid fulfillment status response');
 const updateAddress = endpoint(fulfillmentRoutes.orderAddress, 'Invalid fulfillment address response');
@@ -113,12 +114,19 @@ export function createFulfillmentApiClient(
   callProfileApi: AuthenticatedApiCall = defaultCallProfileApi,
 ) {
   function listFulfillmentOrders(args: FulfillmentOrdersRequest, signal?: AbortSignal) {
-    return getOrders(callProfileApi, {
-      limit: args.limit,
-      cursor: args.cursor || undefined,
-      dropId: args.dropId,
-      ...(args.includeUndated && { includeUndated: true }),
-    }, undefined, { headers: versionedTrackingHeaders, ...(signal && { signal }) });
+    const page = { limit: args.limit, cursor: args.cursor || undefined };
+    const request: FulfillmentOrdersRequest = args.dropIds
+      ? { ...page, dropIds: args.dropIds, visibility: args.visibility, includeUndated: true }
+      : {
+          ...page, dropId: args.dropId,
+          ...(args.includeUndated && { includeUndated: true }),
+          ...(args.visibility !== undefined && { visibility: args.visibility }),
+        };
+    return getOrders(callProfileApi, request, undefined, { headers: versionedTrackingHeaders, ...(signal && { signal }) });
+  }
+
+  function listFulfillmentDuplicateFigures(request: { dropId: string }, signal?: AbortSignal) {
+    return getDuplicates(callProfileApi, { dropId: request.dropId }, undefined, { signal });
   }
 
   function listFulfillmentManualReviewCheckouts(args: FulfillmentManualReviewRequest) {
@@ -195,6 +203,7 @@ export function createFulfillmentApiClient(
     addFulfillmentOrderToShipStation,
     getFulfillmentShipStationLabel,
     getFulfillmentShipStationRates,
+    listFulfillmentDuplicateFigures,
     listFulfillmentManualReviewCheckouts,
     listFulfillmentOrders,
     purchaseFulfillmentShipStationLabel,
@@ -210,6 +219,7 @@ export const {
   addFulfillmentOrderToShipStation,
   getFulfillmentShipStationLabel,
   getFulfillmentShipStationRates,
+  listFulfillmentDuplicateFigures,
   listFulfillmentManualReviewCheckouts,
   listFulfillmentOrders,
   purchaseFulfillmentShipStationLabel,

@@ -10,6 +10,8 @@ import type {
   UpdateFulfillmentAddressRequest,
   VoidFulfillmentShipStationLabelRequest,
 } from '../contracts.ts';
+import { parseFulfillmentDuplicateFigures } from '../fulfillmentDuplicates.ts';
+import type { FulfillmentOrderVisibilityFilter } from '../fulfillmentOrderVisibility.ts';
 import { parseFulfillmentManualReviewResponse, parseFulfillmentOrdersResponse } from '../fulfillmentOrders.ts';
 import type { FulfillmentStatus } from '../fulfillmentStatus.ts';
 import { isActiveShipStationLabel } from '../fulfillmentTracking.ts';
@@ -25,7 +27,10 @@ import {
 import { validatedRoute } from './validatedRoute.ts';
 
 type PageRequest<Cursor> = { dropId: string; limit?: number; cursor?: Cursor | null };
-export type FulfillmentOrdersRequest = PageRequest<FulfillmentOrdersCursor> & { includeUndated?: boolean };
+export type FulfillmentOrdersRequest = { limit?: number; cursor?: FulfillmentOrdersCursor | null } & (
+  | { dropId: string; dropIds?: never; includeUndated?: boolean; visibility?: FulfillmentOrderVisibilityFilter }
+  | { dropIds: readonly string[]; dropId?: never; includeUndated: true; visibility: FulfillmentOrderVisibilityFilter }
+);
 export type FulfillmentManualReviewRequest = PageRequest<FulfillmentManualReviewCursor>;
 
 type UpdateFulfillmentStatusRequest = {
@@ -47,6 +52,7 @@ function forDelivery<T extends { deliveryId: number }>(request: { deliveryId: nu
 
 export const fulfillmentRoutes = {
   orders: validatedRoute('/fulfillment/orders', parseFulfillmentOrdersResponse),
+  duplicateFigures: validatedRoute('/fulfillment/duplicate-figures', parseFulfillmentDuplicateFigures),
   manualReview: validatedRoute('/fulfillment/manual-review-checkouts', parseFulfillmentManualReviewResponse),
   orderStatus: validatedRoute('/fulfillment/order-status', (value, request: UpdateFulfillmentStatusRequest) => {
     const result = forDelivery(request, parseFulfillmentStatusUpdate(value));

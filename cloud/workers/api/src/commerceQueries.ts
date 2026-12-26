@@ -4,6 +4,7 @@ import { STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE } from '../../../../shared/fulfil
 import type { CommerceTimestamp } from './commerceRepositoryTypes.js';
 import type { NotificationOutboxFamily } from '../../../../shared/notificationOutbox.js';
 import type { FulfillmentManualReviewCursor } from '../../../../shared/contracts.js';
+import type { FulfillmentOrderVisibilityFilter } from '../../../../shared/fulfillmentOrderVisibility.js';
 import type { ShipmentHistoryCursor } from '../../../../shared/shipmentHistory.js';
 import { stripeCheckoutStateSelectColumns } from './stripeCheckoutStateStore.js';
 import { DELIVERY_RECOVERY_CURSOR_MAX_PATH_LENGTH } from '../../../../shared/deliveryRecoveryPagination.js';
@@ -16,14 +17,15 @@ export type CommerceSqlQuery = {
 };
 
 export type FulfillmentOrdersQueryArgs = Readonly<{
-  dropId: string;
   limit: number;
-  includeUndated?: boolean;
   startAfter?: Readonly<{
     processedAt: CommerceTimestamp | null;
     documentPath: string;
   }>;
-}>;
+} & (
+  | { dropId: string; dropIds?: never; visibility?: FulfillmentOrderVisibilityFilter; includeUndated?: boolean }
+  | { dropIds: readonly string[]; dropId?: never; visibility: FulfillmentOrderVisibilityFilter; includeUndated: true }
+)>;
 
 export type ManualReviewCheckoutsQueryArgs = Readonly<{
   dropId: string;
@@ -158,28 +160,86 @@ export function shipmentPresenceQuery(args: {
   };
 }
 
-export function fulfillmentOrdersQuery(args: FulfillmentOrdersQueryArgs): CommerceSqlQuery {
-  const cursor = args.startAfter;
-  const select = `SELECT ${DOCUMENT_COLUMNS}
-      FROM commerce_documents INDEXED BY commerce_documents_drop_processed_cursor
+function mergeFulfillmentRanges(branches: string[]): string {
+  // D1 allows five terms per compound SELECT. Unbounded subqueries keep the ordered index merge lazy.
+  const maxTerms = 5;
+  if (branches.length <= maxTerms) return branches.join(' UNION ALL ');
+  const groups: string[] = [];
+  for (let i = 0; i < branches.length; i += maxTerms) {
+    groups.push(`SELECT * FROM (${branches.slice(i, i + maxTerms).join(' UNION ALL ')})`);
+  }
+  return mergeFulfillmentRanges(groups);
+}
+
+function fulfillmentQuery(args: FulfillmentOrdersQueryArgs, columns: string): CommerceSqlQuery {
+  const { visibility, startAfter: cursor } = args;
+  const index = visibility === undefined
+    ? 'commerce_documents_drop_processed_cursor' : 'commerce_delivery_orders_visibility_cursor';
+  const select = `SELECT ${columns}
+      FROM commerce_documents INDEXED BY ${index}
       WHERE document_kind = 'delivery_order' AND drop_id = ? AND status = 'ready_to_ship'`;
-  const bindings: CommerceSqlQuery['bindings'] = [args.dropId];
-  let seek = '';
-  if (cursor?.processedAt === null) {
-    seek = 'AND processed_at_seconds IS NULL AND processed_at_nanos IS NULL AND document_path < ?';
-    bindings.push(cursor.documentPath);
-  } else if (cursor) {
-    seek = `AND (processed_at_seconds, processed_at_nanos, document_path) < (?, ?, ?)
-      UNION ALL
-      ${select} AND processed_at_seconds IS NULL`;
-    bindings.push(cursor.processedAt.seconds, cursor.processedAt.nanos, cursor.documentPath, args.dropId);
+  const filters = visibility === 'all'
+    ? [" AND fulfillment_visibility = 'not_shipped'", " AND fulfillment_visibility = 'shipped'"]
+    : [visibility === undefined ? '' : ' AND fulfillment_visibility = ?'];
+  const values = cursor?.processedAt
+    ? [cursor.processedAt.seconds, cursor.processedAt.nanos, cursor.documentPath]
+    : cursor ? [cursor.documentPath] : [];
+  const placeholders = cursor?.processedAt ? '?, ?, ?' : '?';
+  // Share one cursor across all drops to stay within D1's 100-parameter limit.
+  const sharedCursor = args.dropIds !== undefined && cursor !== undefined;
+  const prefix = sharedCursor ? `WITH boundary AS NOT MATERIALIZED (VALUES (${placeholders})) ` : '';
+  const boundary = sharedCursor ? 'SELECT * FROM boundary' : placeholders;
+  const bindings: CommerceSqlQuery['bindings'] = sharedCursor ? [...values] : [];
+  const branches: string[] = [];
+  for (const dropId of args.dropIds ?? [args.dropId]) {
+    const scope = visibility === undefined || visibility === 'all' ? [dropId] : [dropId, visibility];
+    for (const filter of filters) {
+      const branch = select + filter;
+      bindings.push(...scope);
+      if (!cursor) {
+        branches.push(branch);
+        continue;
+      }
+      if (!sharedCursor) bindings.push(...values);
+      if (cursor.processedAt === null) {
+        branches.push(`${branch} AND processed_at_seconds IS NULL AND processed_at_nanos IS NULL AND document_path < (${boundary})`);
+      } else {
+        branches.push(`${branch} AND (processed_at_seconds, processed_at_nanos, document_path) < (${boundary})`,
+          `${branch} AND processed_at_seconds IS NULL`);
+        bindings.push(...scope);
+      }
+    }
   }
   return {
-    sql: `${select} ${seek}
+    sql: `${prefix}${mergeFulfillmentRanges(branches)}
       ORDER BY processed_at_seconds DESC, processed_at_nanos DESC, document_path DESC
       LIMIT CASE WHEN EXISTS (SELECT 1 FROM commerce_authority_control
         WHERE singleton = 1 AND authority_state = 'd1') THEN ? ELSE 0 END`,
     bindings: [...bindings, args.limit],
+  };
+}
+
+export function fulfillmentOrdersQuery(args: FulfillmentOrdersQueryArgs): CommerceSqlQuery {
+  return fulfillmentQuery(args, DOCUMENT_COLUMNS);
+}
+
+export function fulfillmentFigureInputsQuery(dropId: string): CommerceSqlQuery {
+  const query = fulfillmentQuery({ dropId, visibility: 'all', limit: -1 },
+    'document_path, processed_at_seconds, processed_at_nanos, document_id, source, fulfillment_status, document_json');
+  return {
+    sql: `SELECT document_id, source, fulfillment_status,
+      document_json -> '$.deliveryId' AS delivery_id_json,
+      (SELECT json_group_array(json_object('kind', item.value -> '$.kind', 'refId', item.value -> '$.refId'))
+        FROM json_each(document_json, '$.items') AS item
+        WHERE json_type(document_json, '$.items') = 'array' AND item.type = 'object'
+          AND item.value ->> '$.kind' IN ('box', 'dude')) AS items_json,
+      (SELECT json_group_array(json_object('boxId', claim.value -> '$.boxId',
+          'dudeIds', CASE WHEN json_type(claim.value, '$.dudeIds') = 'array'
+            THEN claim.value -> '$.dudeIds' ELSE json('[]') END))
+        FROM json_each(document_json, '$.irlClaims') AS claim
+        WHERE json_type(document_json, '$.irlClaims') = 'array' AND claim.type = 'object') AS irl_claims_json
+      FROM (${query.sql})`,
+    bindings: query.bindings,
   };
 }
 

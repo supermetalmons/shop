@@ -4,6 +4,7 @@ import { normalizeDropId } from './deploymentCore.ts';
 import { parseDmxFulfillmentProof } from './ethereum/dmxFulfillment.ts';
 import { DMX_STRIPE_FULFILLMENT_MODE, isDmxStripeDropId } from './ethereum/dmxStripe.ts';
 import { isFulfillmentManualReviewCursor } from './fulfillmentManualReviewPagination.ts';
+import { matchesFulfillmentVisibility } from './fulfillmentOrderVisibility.ts';
 import { isFulfillmentOrdersCursor } from './fulfillmentOrdersPagination.ts';
 import { DMX_REDEMPTION_DELIVERY_ORDER_SOURCE } from './fulfillmentSources.ts';
 import { FULFILLMENT_STATUS_OPTIONS } from './fulfillmentStatus.ts';
@@ -114,8 +115,8 @@ const order = z.object({
   cardClaims: z.array(cardClaim),
 });
 
-function checkedOrder(value: z.infer<typeof order>, dropId: string) {
-  if (value.dropId !== dropId) return null;
+function checkedOrder(value: z.infer<typeof order>) {
+  const { dropId } = value;
   const { shipstationLabel, shipstationShipmentId, shipstationUnlinkedLabelError, ethereumTransaction } = value;
   if (shipstationUnlinkedLabelError && (shipstationShipmentId || shipstationLabel)) return null;
   if (shipstationLabel && shipstationLabel.shipmentId !== shipstationShipmentId) return null;
@@ -150,16 +151,18 @@ export type FulfillmentOrder = NonNullable<ReturnType<typeof checkedOrder>>;
 const ordersPage = z.object({ orders: z.array(order), nextCursor: z.optional(z.unknown()) });
 
 export function parseFulfillmentOrdersResponse(value: unknown, request: FulfillmentOrdersRequest) {
-  const dropId = normalizeDropId(request.dropId);
+  const dropIds = request.dropIds?.map(id => normalizeDropId(id));
+  const selected = new Set(dropIds ?? [normalizeDropId(request.dropId ?? '')]);
   const page = ordersPage.safeParse(value).data;
-  if (!dropId || !page) return null;
+  if (!selected.size || selected.has('') || !page) return null;
   const { nextCursor } = page;
   if (request.includeUndated && nextCursor === undefined) return null;
-  if (nextCursor != null && !isFulfillmentOrdersCursor(nextCursor, request.cursor, request.includeUndated)) return null;
+  if (nextCursor != null && !isFulfillmentOrdersCursor(nextCursor, request.cursor, request.includeUndated, dropIds)) return null;
   const orders: FulfillmentOrder[] = [];
   for (const entry of page.orders) {
-    const parsed = checkedOrder(entry, dropId);
-    if (!parsed) return null;
+    if (!selected.has(entry.dropId)) return null;
+    const parsed = checkedOrder(entry);
+    if (!parsed || (request.visibility && !matchesFulfillmentVisibility(parsed, request.visibility))) return null;
     orders.push(parsed);
   }
   return { orders, ...(nextCursor === undefined ? {} : { nextCursor }) };

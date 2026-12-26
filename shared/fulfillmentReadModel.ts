@@ -44,6 +44,54 @@ function optionalMillis(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+export function fulfillmentOrderContents(documentId: string, order: Record<string, unknown>, dropId: string) {
+  const deliveryId = positiveInteger(order.deliveryId ?? documentId);
+  if (deliveryId === null) return null;
+  const source = optionalString(order.source);
+  const fulfillmentStatus = normalizeFulfillmentStatus(order.fulfillmentStatus);
+  const dmxProof = parseDmxFulfillmentProof({ ...order, deliveryId }, dropId);
+  if ((isDmxStripeDropId(dropId) || source === DMX_REDEMPTION_DELIVERY_ORDER_SOURCE) && !dmxProof) return null;
+  const items = Array.isArray(order.items) ? order.items : [];
+  const dmxCardIds = dmxProof?.proof.cardIds;
+  if (dmxCardIds && (items.length !== dmxCardIds.length || items.some(value => {
+    const item = record(value);
+    return item?.kind !== 'dude' || typeof item.refId !== 'number' || !dmxCardIds.includes(item.refId);
+  }) || new Set(items.map(value => record(value)?.refId)).size !== dmxCardIds.length)) return null;
+  const boxItems = items.flatMap((value) => {
+    const item = record(value);
+    const boxId = item?.kind === 'box' ? positiveInteger(item.refId) : null;
+    return boxId === null ? [] : [{ boxId, assetId: optionalString(item?.assetId) }];
+  });
+  const looseItems = items.flatMap((value) => {
+    const item = record(value);
+    const figureId = item?.kind === 'dude' ? positiveInteger(item.refId) : null;
+    return figureId === null ? [] : [{ figureId, assetId: optionalString(item?.assetId) }];
+  });
+  const relics = items.flatMap((value) => {
+    const item = record(value);
+    const relicId = item?.kind === 'relic' ? positiveInteger(item.refId) : null;
+    return relicId === null ? [] : [relicId];
+  }).sort((left, right) => left - right);
+  const claimsByBox = new Map<number, { code?: string; dudeIds: number[]; boxAssetId?: string; status?: string }>();
+  if (Array.isArray(order.irlClaims)) {
+    for (const value of order.irlClaims) {
+      const claim = record(value);
+      const boxId = positiveInteger(claim?.boxId);
+      if (boxId === null) continue;
+      claimsByBox.set(boxId, {
+        code: optionalString(claim?.code),
+        status: optionalString(claim?.status),
+        dudeIds: (Array.isArray(claim?.dudeIds) ? claim.dudeIds : []).flatMap((id) => {
+          const parsed = positiveInteger(id);
+          return parsed === null ? [] : [parsed];
+        }),
+        boxAssetId: optionalString(claim?.boxAssetId),
+      });
+    }
+  }
+  return { deliveryId, source, fulfillmentStatus, dmxProof, boxItems, looseItems, relics, claimsByBox };
+}
+
 export function fulfillmentOrderFromRecord(
   documentId: string,
   value: unknown,
@@ -57,11 +105,9 @@ export function fulfillmentOrderFromRecord(
 ): FulfillmentOrder | null {
   const order = record(value);
   if (!order) return null;
-  const deliveryId = positiveInteger(order.deliveryId ?? documentId);
-  if (deliveryId === null) return null;
-  const source = optionalString(order.source);
-  const dmxProof = parseDmxFulfillmentProof({ ...order, deliveryId }, options.dropId);
-  if ((isDmxStripeDropId(options.dropId) || source === DMX_REDEMPTION_DELIVERY_ORDER_SOURCE) && !dmxProof) return null;
+  const contents = fulfillmentOrderContents(documentId, order, options.dropId);
+  if (!contents) return null;
+  const { deliveryId, source, fulfillmentStatus, dmxProof, boxItems, looseItems, relics, claimsByBox } = contents;
   const ethereumTransaction: FulfillmentOrder['ethereumTransaction'] = dmxProof?.kind === 'redemption'
     ? { chainId: dmxProof.proof.chainId, hash: dmxProof.proof.transactionHash }
     : source === 'ethereum' &&
@@ -109,45 +155,6 @@ export function fulfillmentOrderFromRecord(
     encrypted: encryptedPayload,
     full,
   };
-
-  const items = Array.isArray(order.items) ? order.items : [];
-  const dmxCardIds = dmxProof?.proof.cardIds;
-  if (dmxCardIds && (items.length !== dmxCardIds.length || items.some(value => {
-    const item = record(value);
-    return item?.kind !== 'dude' || typeof item.refId !== 'number' || !dmxCardIds.includes(item.refId);
-  }) || new Set(items.map(value => record(value)?.refId)).size !== dmxCardIds.length)) return null;
-  const boxItems = items.flatMap((value) => {
-    const item = record(value);
-    const boxId = item?.kind === 'box' ? positiveInteger(item.refId) : null;
-    return boxId === null ? [] : [{ boxId, assetId: optionalString(item?.assetId) }];
-  });
-  const looseItems = items.flatMap((value) => {
-    const item = record(value);
-    const figureId = item?.kind === 'dude' ? positiveInteger(item.refId) : null;
-    return figureId === null ? [] : [{ figureId, assetId: optionalString(item?.assetId) }];
-  });
-  const relics = items.flatMap((value) => {
-    const item = record(value);
-    const relicId = item?.kind === 'relic' ? positiveInteger(item.refId) : null;
-    return relicId === null ? [] : [relicId];
-  }).sort((left, right) => left - right);
-  const claimsByBox = new Map<number, { code?: string; dudeIds: number[]; boxAssetId?: string; status?: string }>();
-  if (Array.isArray(order.irlClaims)) {
-    for (const value of order.irlClaims) {
-      const claim = record(value);
-      const boxId = positiveInteger(claim?.boxId);
-      if (boxId === null) continue;
-      claimsByBox.set(boxId, {
-        code: optionalString(claim?.code),
-        status: optionalString(claim?.status),
-        dudeIds: (Array.isArray(claim?.dudeIds) ? claim.dudeIds : []).flatMap((id) => {
-          const parsed = positiveInteger(id);
-          return parsed === null ? [] : [parsed];
-        }),
-        boxAssetId: optionalString(claim?.boxAssetId),
-      });
-    }
-  }
 
   const keyedClaims = record(order.stripeReceiptClaimsByBoxId);
   const listedClaims = order.stripeReceiptClaims;
@@ -200,7 +207,6 @@ export function fulfillmentOrderFromRecord(
   }
 
   const shipstationLabel = shipStationLabelForTracking(storedFulfillmentShipStationLabel(shipstation.label), shipstation.voidedLabelIds);
-  const fulfillmentStatus = normalizeFulfillmentStatus(order.fulfillmentStatus);
   const buyerOrderShippedEmailState = order.buyerOrderShippedEmailState === 'pending' ||
     order.buyerOrderShippedEmailState === 'queued'
     ? order.buyerOrderShippedEmailState

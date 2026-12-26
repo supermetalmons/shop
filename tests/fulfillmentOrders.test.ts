@@ -15,7 +15,6 @@ import {
   dedupeOrdersByKey,
   fulfillmentOrderKey,
   groupFulfillmentOrders,
-  sortFulfillmentOrders,
 } from '../src/fulfillment/orders.ts';
 
 function fulfillmentOrder(
@@ -53,22 +52,38 @@ function manualReviewCheckout(
   };
 }
 
-test('fulfillment orders sort deterministically and dedupe by drop and delivery', () => {
-  const latest = fulfillmentOrder(1, { dropId: 'z-drop', processedAt: 300 });
+test('fulfillment orders keep the server sequence and dedupe by drop and delivery', () => {
   const tiedDropA3 = fulfillmentOrder(3, { dropId: 'a-drop', createdAt: 200 });
   const tiedDropA1 = fulfillmentOrder(1, { dropId: 'a-drop', createdAt: 200 });
-  const tiedDropB = fulfillmentOrder(9, { dropId: 'b-drop', createdAt: 200 });
-  const input = [tiedDropA1, tiedDropB, latest, tiedDropA3];
-
-  assert.deepEqual(sortFulfillmentOrders(input), [latest, tiedDropA3, tiedDropA1, tiedDropB]);
-  assert.deepEqual(input, [tiedDropA1, tiedDropB, latest, tiedDropA3]);
+  const tiedDropB = fulfillmentOrder(3, { dropId: 'b-drop', createdAt: 200 });
 
   const duplicate = fulfillmentOrder(3, { dropId: 'a-drop', owner: 'duplicate-owner' });
   const unseen = fulfillmentOrder(4, { dropId: 'a-drop' });
   assert.deepEqual(
-    dedupeOrdersByKey([tiedDropA3, duplicate, tiedDropA1, unseen], new Set([fulfillmentOrderKey(tiedDropA1)])),
-    [tiedDropA3, unseen],
+    dedupeOrdersByKey([tiedDropA3, duplicate, tiedDropA1, tiedDropB, unseen], new Set([fulfillmentOrderKey(tiedDropA1)])),
+    [tiedDropA3, tiedDropB, unseen],
   );
+});
+
+test('a later order from the same owner never jumps ahead of an intervening shipment', () => {
+  const orders = [fulfillmentOrder(7, { owner: 'A' }), fulfillmentOrder(8, { owner: 'B' }), fulfillmentOrder(9, { owner: 'A' })];
+  const keys = orders.map(fulfillmentOrderKey);
+  const groups = groupFulfillmentOrders({ orders, pageOrderKeys: [keys], visibleOrderKeys: new Set(keys) });
+  assert.deepEqual(groups.map(group => group.orders.map(o => o.deliveryId)), [[7], [8], [9]]);
+});
+
+test('buyer groups keep their original identity when leading or intervening orders leave the filter', () => {
+  const orders = ['A', 'A', 'B', 'A', 'A'].map((owner, i) => fulfillmentOrder(i + 1, { owner }));
+  const keys = orders.map(fulfillmentOrderKey);
+  const group = (visible: string[]) => groupFulfillmentOrders({
+    orders, pageOrderKeys: [keys], visibleOrderKeys: new Set(visible),
+  });
+  const initial = group(keys);
+  assert.deepEqual(initial.map(g => g.firstOrderKey), [keys[0], keys[2], keys[3]]);
+  const remaining = group([keys[1], keys[4]]);
+  assert.deepEqual(remaining.map(g => g.firstOrderKey), [keys[0], keys[3]]);
+  assert.deepEqual(remaining.map(g => g.orders.map(o => o.deliveryId)), [[2], [5]]);
+  assert.deepEqual(group([]), []);
 });
 
 test('fulfillment grouping preserves page boundaries, owner groups, visibility, and contact collapse', () => {

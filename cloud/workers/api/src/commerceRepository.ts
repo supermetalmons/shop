@@ -1,3 +1,8 @@
+import { LITTLE_SWAG_BOXES_DROP_ID } from '../../../../shared/fulfillmentDuplicates.js';
+import { isCommerceDocumentSegment, parseCommerceDocumentPath } from '../../../../shared/commerceDocumentPath.js';
+import { MAX_FULFILLMENT_ORDER_DROPS } from '../../../../shared/fulfillmentOrdersPagination.js';
+import { normalizeFulfillmentOrderVisibilityFilter } from '../../../../shared/fulfillmentOrderVisibility.js';
+import { createDuplicateFigureSummary } from './fulfillmentDuplicates.js';
 import { buildWalletDeliveryRecoveryState } from '../../../../shared/deliveryRecovery.js';
 import { loadCommerceInventoryDraw, loadCommerceInventorySnapshot, type CommerceInventoryConfig } from './commerceInventorySampling.js';
 import { executeGuardedCommerceRead } from './commerceGuardedRead.js';
@@ -21,6 +26,7 @@ import {
   type DeliveryRecoveryPageQuery,
   dueReadyNotificationsQuery,
   dueStripeTerminalNotificationsQuery,
+  fulfillmentFigureInputsQuery,
   fulfillmentOrdersQuery,
   legacyClaimAssignmentsQuery,
   manualReviewCheckoutsQuery,
@@ -75,6 +81,12 @@ export * from './commerceRepositoryTypes.js';
 export { commerceKeyFromPath, commerceKeys } from './commerceDocumentCodec.js';
 export { loadCommerceAuthorityControl } from './commerceRepositorySupport.js';
 export { CommerceUnitOfWork } from './commerceUnitOfWork.js';
+
+function parseFigureField(value: unknown): unknown {
+  if (value === null) return null;
+  if (typeof value !== 'string') throw unavailableCommerceData();
+  return JSON.parse(value);
+}
 
 export class D1CommerceRepository {
   readonly notificationOutbox: NotificationOutboxRepository;
@@ -219,12 +231,44 @@ export class D1CommerceRepository {
 
   async queryFulfillmentOrders(args: FulfillmentOrdersQueryArgs): Promise<CommerceDocumentRecord[]> {
     const limit = positiveQueryLimit(args.limit);
+    const { dropIds } = args;
+    if (dropIds !== undefined && (
+      !Array.isArray(dropIds) || !dropIds.length || dropIds.length > MAX_FULFILLMENT_ORDER_DROPS ||
+      !dropIds.every(isCommerceDocumentSegment) || new Set(dropIds).size !== dropIds.length ||
+      args.dropId !== undefined || args.includeUndated !== true || !normalizeFulfillmentOrderVisibilityFilter(args.visibility)
+    )) throw new CommerceRepositoryError('invalid-argument', 'Invalid fulfillment drop selection.');
     if (args.startAfter !== undefined && (
       !isObject(args.startAfter) ||
       (args.startAfter.processedAt === null ? args.includeUndated !== true : !isTimestampLike(args.startAfter.processedAt)) ||
       typeof args.startAfter.documentPath !== 'string'
     )) throw new CommerceRepositoryError('invalid-argument', 'Invalid commerce query cursor.');
+    if (dropIds && args.startAfter) {
+      const key = parseCommerceDocumentPath(args.startAfter.documentPath);
+      if (key?.kind !== 'delivery_order' || !key.dropId || !dropIds.includes(key.dropId)) {
+        throw new CommerceRepositoryError('invalid-argument', 'Invalid fulfillment cursor drop.');
+      }
+    }
     return this.readDocuments(fulfillmentOrdersQuery({ ...args, limit }), 'fulfillment-orders', 'delivery_order');
+  }
+
+  async queryFulfillmentDuplicateFigures() {
+    const query = fulfillmentFigureInputsQuery(LITTLE_SWAG_BOXES_DROP_ID);
+    const result = await this.readBatchWithAuthority(() => this.db.prepare(query.sql).bind(...query.bindings));
+    const summary = createDuplicateFigureSummary();
+    for (const row of result.results) {
+      if (typeof row.document_id !== 'string') throw unavailableCommerceData();
+      summary.add({
+        documentId: row.document_id,
+        data: {
+          deliveryId: parseFigureField(row.delivery_id_json),
+          source: row.source,
+          fulfillmentStatus: row.fulfillment_status,
+          items: parseFigureField(row.items_json),
+          irlClaims: parseFigureField(row.irl_claims_json),
+        },
+      });
+    }
+    return summary.result();
   }
 
   async queryManualReviewCheckouts(args: ManualReviewCheckoutsQueryArgs): Promise<CommerceDocumentRecord[]> {

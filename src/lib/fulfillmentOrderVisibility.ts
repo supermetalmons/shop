@@ -1,35 +1,16 @@
 import type { FulfillmentOrder } from '../types';
 import { isActiveShipStationLabel } from '../../shared/fulfillmentTracking.ts';
-import {
-  isAdminIrlRedeemDeliveryOrderSource,
-  isInternalReceiptDeliveryOrderSource,
-} from '../../shared/fulfillmentSources';
-import { normalizeFulfillmentStatus } from './fulfillmentStatus';
+import { isInternalReceiptDeliveryOrderSource } from '../../shared/fulfillmentSources';
+import { matchesFulfillmentVisibility, type FulfillmentOrderVisibilityFilter } from '../../shared/fulfillmentOrderVisibility';
 
-export const FULFILLMENT_ORDER_VISIBILITY_OPTIONS = [
-  { value: 'not_shipped', label: 'Not shipped' },
-  { value: 'shipped', label: 'Shipped' },
-  { value: 'redeemed_for_irl', label: 'Redeemed for IRL' },
-  { value: 'all', label: 'All' },
-] as const;
-
-export type FulfillmentOrderVisibilityFilter = (typeof FULFILLMENT_ORDER_VISIBILITY_OPTIONS)[number]['value'];
+export {
+  FULFILLMENT_ORDER_VISIBILITY_OPTIONS,
+  isRedeemedForIrlFulfillmentOrder,
+  normalizeFulfillmentOrderVisibilityFilter,
+  type FulfillmentOrderVisibilityFilter,
+} from '../../shared/fulfillmentOrderVisibility';
 
 export const DEFAULT_FULFILLMENT_ORDER_VISIBILITY_FILTER: FulfillmentOrderVisibilityFilter = 'not_shipped';
-
-export function normalizeFulfillmentOrderVisibilityFilter(
-  value: unknown,
-): FulfillmentOrderVisibilityFilter | undefined {
-  return FULFILLMENT_ORDER_VISIBILITY_OPTIONS.some((option) => option.value === value)
-    ? value as FulfillmentOrderVisibilityFilter
-    : undefined;
-}
-
-type FulfillmentOrderVisibilityInput = Pick<FulfillmentOrder, 'source' | 'fulfillmentStatus'>;
-
-export function isRedeemedForIrlFulfillmentOrder(order: Pick<FulfillmentOrder, 'source'>): boolean {
-  return isAdminIrlRedeemDeliveryOrderSource(order.source);
-}
 
 export function canEditFulfillmentOrderAddress(
   order: Pick<
@@ -48,18 +29,9 @@ export function canEditFulfillmentOrderAddress(
   );
 }
 
-export function filterFulfillmentOrdersByVisibility<T extends FulfillmentOrderVisibilityInput>(
+export function filterFulfillmentOrdersByVisibility<T extends Pick<FulfillmentOrder, 'source' | 'fulfillmentStatus'>>(
   orders: readonly T[],
   filter: FulfillmentOrderVisibilityFilter,
 ): T[] {
-  if (filter === 'redeemed_for_irl') {
-    return orders.filter(isRedeemedForIrlFulfillmentOrder);
-  }
-
-  const nonIrlOrders = orders.filter((order) => !isRedeemedForIrlFulfillmentOrder(order));
-  if (filter === 'all') return nonIrlOrders;
-  if (filter === 'shipped') {
-    return nonIrlOrders.filter((order) => normalizeFulfillmentStatus(order.fulfillmentStatus) === 'Shipped');
-  }
-  return nonIrlOrders.filter((order) => normalizeFulfillmentStatus(order.fulfillmentStatus) !== 'Shipped');
+  return orders.filter(order => matchesFulfillmentVisibility(order, filter));
 }

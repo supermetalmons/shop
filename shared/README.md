@@ -52,23 +52,49 @@ DMX shipment history checks each continuation cursor against the requested
 network's drop. Requests without a chain ID use Sepolia. The storefront
 still filters orders from older responses that contain multiple drops.
 
-The [fulfillment decoders](fulfillmentOrders.ts) check each order, its
-nested items and the page cursor. The Worker and client reject the entire
-page if any item fails validation. Older order responses may omit
-`nextCursor` and `relics`. Missing relics default to an empty list.
-
-Full fulfillment downloads send `includeUndated: true` on every order request.
-The Worker can then return a cursor with `processedAt: null` and the last
-document ID to continue through orders without a processing timestamp.
-Only an explicit `nextCursor: null` finishes that drop. The client rejects
-missing or non-advancing cursors. Older Workers reject the new request field,
-so publish the API first. Ordinary scrolling retains the original cursor
-contract.
-
 Exercise new endpoints with a local Worker response in
 [`tests/integration/`](../tests/integration/). Both release checks run these
 tests. The preorder availability, preparation and submission routes remain
 available to the Worker. The storefront only uses status and cancellation.
+
+### Fulfillment reads
+
+Staff clients send the selected `visibility` and `includeUndated: true` to
+`/fulfillment/orders` for scrolling and complete exports. The Worker applies
+the [filter](fulfillmentOrderVisibility.ts) before the page limit, address
+decryption, chargeback checks and notification lookups. The [response
+decoder](fulfillmentOrders.ts) checks each order against the selected drops
+and visibility, validates nested items and rejects non-advancing cursors.
+
+Send `dropId` for one drop or `dropIds` for 2–20 distinct drops. The latter
+requires both `visibility` and `includeUndated: true`. The Worker verifies
+access to every drop before reading orders. D1 merges the selected ranges
+before applying one page limit, sorting by processing seconds, nanoseconds
+and full document path in descending order. Undated orders come last.
+Multi-drop cursors include `dropId` alongside `processedAt` and `id` so the
+path breaks ties even when two drops have the same delivery ID. Only
+`nextCursor: null` finishes a complete read.
+
+On single-drop reads, omitting `visibility` preserves the legacy list including IRL redemptions.
+Explicit `all` excludes those redemptions. Older clients can omit
+`includeUndated` and retain their original cursor behavior. Missing
+`relics` default to an empty list.
+
+The staff-only `/fulfillment/duplicate-figures` route requires access to
+`little_swag_boxes`. One indexed read projects figure and box references
+from all ready non-IRL orders in that drop, including shipped and undated
+orders. The [Worker](../cloud/workers/api/src/fulfillmentDuplicates.ts)
+groups the figures by media ID and returns only representative figure IDs,
+media IDs and duplicate counts. It does not load addresses or notification
+records.
+
+Migration [0059](../cloud/workers/api/commerce-migrations/0059_fulfillment_visibility.sql)
+adds a virtual visibility column and a partial index on ready delivery
+orders. The first rollout requires the full Commerce audit and API-first
+publication. The audit checks for ready documents that resolve to the same
+delivery ID within a supported fulfillment drop, including legacy numeric spellings. Such rows
+could otherwise show up under conflicting filters. Older Workers reject
+the new request fields.
 
 ### Fulfillment tracking
 
@@ -91,8 +117,10 @@ to settle before enabling label operations on that order, even if the editor
 closes. [Client tracking updates](../src/fulfillment/orderTracking.ts) handle
 unversioned replies and keep the highest observed version. If an older
 Worker returns the same link after a staff member selects **Use carrier
-link**, the editor keeps any saved status and asks them to retry. Only a
-versioned save confirms that change of ownership when the URL stays the same.
+link**, the editor keeps any saved status and asks them to retry. If they
+close the editor and switch order filters during the save, the retry warning
+appears on the order list. Only a versioned save confirms that change of
+ownership when the URL stays the same.
 
 The [Worker tracking rules](../cloud/workers/api/src/shipstation/tracking.ts)
 write private `fulfillmentTrackingOwnership` in the same transaction as the

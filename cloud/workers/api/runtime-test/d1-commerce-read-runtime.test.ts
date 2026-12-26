@@ -16,7 +16,11 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { createTestHarness } from 'wrangler';
 import { STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE } from '../../../../shared/fulfillmentSources.ts';
+import { LITTLE_SWAG_BOXES_DROP_ID } from '../../../../shared/fulfillmentDuplicates.ts';
+import { MAX_FULFILLMENT_ORDER_DROPS } from '../../../../shared/fulfillmentOrdersPagination.ts';
 import {
+  type FulfillmentOrdersQueryArgs,
+  fulfillmentFigureInputsQuery,
   fulfillmentOrdersQuery,
   manualReviewCheckoutsQuery,
   shipmentHistoryPageQuery,
@@ -410,6 +414,7 @@ test('commerce repository reads and transaction guards run through the real D1 r
       '0056_ethereum_checkout_expiry_and_claims.sql',
       '0057_shipped_notification_tracking.sql',
       '0058_shipped_notification_cancellation.sql',
+      '0059_fulfillment_visibility.sql',
     ]);
     assert.deepEqual(
       await env.COMMERCE_DB.prepare(`SELECT authority_state, revision, documents_revision, paused_at_ms
@@ -1392,7 +1397,12 @@ test('commerce repository reads and transaction guards run through the real D1 r
         const position = offset + index;
         const seconds = position < 9_900 ? position + 1 : null;
         const id = seconds === null ? `null-${fulfillmentId(position - 9_900)}` : fulfillmentId(seconds);
-        return { key: commerceKeys.deliveryOrder(fulfillmentDropId, id), data: { status: 'ready_to_ship' }, seconds };
+        const data = {
+          status: 'ready_to_ship',
+          ...(seconds && seconds % 100 === 1 ? { source: '\nadmin_irl_redeem\ufeff' } : {}),
+          ...(seconds && seconds % 100 === 2 ? { fulfillmentStatus: 'Shipped' } : {}),
+        };
+        return { key: commerceKeys.deliveryOrder(fulfillmentDropId, id), data, seconds };
       });
       await env.COMMERCE_DB.batch([
         ...insertLoadPage(env.COMMERCE_DB, fixtures),
@@ -1414,12 +1424,38 @@ test('commerce repository reads and transaction guards run through the real D1 r
       documentPath: commerceKeys.deliveryOrder(fulfillmentDropId, fulfillmentId(seconds)).path,
     });
     const nullFulfillmentIds = Array.from({ length: 20 }, (_, index) => `null-${fulfillmentId(99 - index)}`);
-    const fulfillmentPages = [
+    const extraDrops = Array.from({ length: MAX_FULFILLMENT_ORDER_DROPS - 1 }, (_, i) => `scope-${fulfillmentId(i)}`);
+    const allDrops = [fulfillmentDropId, ...extraDrops];
+    await env.COMMERCE_DB.batch([
+      ...insertLoadPage(env.COMMERCE_DB, extraDrops.flatMap((dropId, index): LoadDocument[] => [
+        { key: commerceKeys.deliveryOrder(dropId, '1'), seconds: 2_999,
+          data: { status: 'ready_to_ship', fulfillmentStatus: index % 2 ? 'Preparing' : 'Shipped' } },
+        { key: commerceKeys.deliveryOrder(dropId, '2'), seconds: null, data: { status: 'ready_to_ship' } },
+      ])),
+      env.COMMERCE_DB.prepare('UPDATE commerce_authority_control SET documents_revision = documents_revision + 1 WHERE singleton = 1'),
+    ]);
+    const datedTies = extraDrops.toReversed().map(dropId => commerceKeys.deliveryOrder(dropId, '1').path);
+    const undatedTies = extraDrops.toReversed().map(dropId => commerceKeys.deliveryOrder(dropId, '2').path);
+    const globalPages = [
+      { name: 'global dated', startAfter: fulfillmentCursor(3_000),
+        expected: [...datedTies, fulfillmentCursor(2_999).documentPath] },
+      { name: 'global undated', startAfter: { processedAt: null, documentPath: undatedTies[0] },
+        expected: [...undatedTies.slice(1), ...nullFulfillmentIds.slice(0, 2).map(id => commerceKeys.deliveryOrder(fulfillmentDropId, id).path)] },
+    ];
+    const fulfillmentPages: Array<Pick<FulfillmentOrdersQueryArgs, 'visibility' | 'startAfter'> & {
+      name: string; expected: string[];
+    }> = [
       { name: 'initial', startAfter: undefined, expected: Array.from({ length: 20 }, (_, index) => fulfillmentId(9_900 - index)) },
       { name: 'deep', startAfter: fulfillmentCursor(100), expected: Array.from({ length: 20 }, (_, index) => fulfillmentId(99 - index)) },
       { name: 'mixed', startAfter: fulfillmentCursor(6),
         expected: [...Array.from({ length: 5 }, (_, index) => fulfillmentId(5 - index)), ...nullFulfillmentIds.slice(0, 15)] },
       { name: 'null tail', startAfter: fulfillmentCursor(0), expected: nullFulfillmentIds },
+      { name: 'sparse shipped', visibility: 'shipped', startAfter: fulfillmentCursor(3_000),
+        expected: Array.from({ length: 20 }, (_, index) => fulfillmentId(2_902 - index * 100)) },
+      { name: 'sparse IRL', visibility: 'redeemed_for_irl', startAfter: fulfillmentCursor(3_000),
+        expected: Array.from({ length: 20 }, (_, index) => fulfillmentId(2_901 - index * 100)) },
+      { name: 'all mixed', visibility: 'all', startAfter: fulfillmentCursor(6),
+        expected: [...[5, 4, 3, 2].map(fulfillmentId), ...nullFulfillmentIds.slice(0, 16)] },
     ];
     const fulfillmentRowsRead: string[] = [];
     await env.COMMERCE_DB.batch([
@@ -1432,8 +1468,27 @@ test('commerce repository reads and transaction guards run through the real D1 r
 
     for (const analyzed of [false, true]) {
       if (analyzed) await env.COMMERCE_DB.prepare('ANALYZE').run();
-      for (const { name, startAfter, expected } of fulfillmentPages) {
-        const args = { dropId: fulfillmentDropId, limit: 20, startAfter };
+      for (const { name, startAfter, expected } of globalPages) {
+        const args = { dropIds: allDrops, visibility: 'all', limit: 20, includeUndated: true, startAfter } as const;
+        observedBatchSizes.length = 0;
+        observedBatchResults = undefined;
+        const page = await observedRepository.queryFulfillmentOrders(args);
+        assert.deepEqual(page.map(row => row.key.path), expected);
+        assert.deepEqual(observedBatchSizes, [2]);
+        const read = Number(latestObservedBatchResults()?.[1]?.meta.rows_read);
+        assert.ok(Number.isSafeInteger(read) && read >= 0 && read <= 200, `${name} read ${read} rows`);
+        fulfillmentRowsRead.push(`${name}${analyzed ? ' analyzed' : ''}: ${read}`);
+        const query = fulfillmentOrdersQuery(args);
+        assert.ok(query.bindings.length <= 100);
+        const plan = await env.COMMERCE_DB.prepare(`EXPLAIN QUERY PLAN ${query.sql}`)
+          .bind(...query.bindings).all<{ detail: string }>();
+        const details = plan.results.map(row => row.detail).join('\n');
+        assert.doesNotMatch(details, /SCAN commerce_documents|USE TEMP B-TREE/i);
+        assert.equal(details.match(/SEARCH commerce_documents USING INDEX commerce_delivery_orders_visibility_cursor/g)?.length,
+          allDrops.length * (startAfter.processedAt ? 4 : 2));
+      }
+      for (const { name, startAfter, visibility, expected } of fulfillmentPages) {
+        const args = { dropId: fulfillmentDropId, limit: 20, visibility, startAfter };
         observedBatchSizes.length = 0;
         observedBatchResults = undefined;
         const documents = await observedRepository.queryFulfillmentOrders(args);
@@ -1448,15 +1503,27 @@ test('commerce repository reads and transaction guards run through the real D1 r
           .bind(...query.bindings).all<{ detail: string }>();
         const details = plan.results.map((row) => row.detail).join('\n');
         assert.doesNotMatch(details, /SCAN commerce_documents|USE TEMP B-TREE/i);
+        if (visibility) assert.match(details, /commerce_delivery_orders_visibility_cursor \(drop_id=\? AND fulfillment_visibility=\?/);
+        else assert.match(details, /commerce_documents_drop_processed_cursor/);
         if (startAfter) {
           assert.match(details, /MERGE \(UNION ALL\)/);
-          assert.match(details, /commerce_documents_drop_processed_cursor.*\(processed_at_seconds,processed_at_nanos,document_path\)<\(\?,\?,\?\)/);
-          assert.match(details, /commerce_documents_drop_processed_cursor.*processed_at_seconds=\?/);
+          assert.match(details, /\(processed_at_seconds,processed_at_nanos,document_path\)<\(\?,\?,\?\)/);
+          assert.match(details, /processed_at_seconds=\?/);
         }
       }
     }
     observedBatchSizes.length = 0;
     observedPreparedSql.length = 0;
+
+    await context.test('native D1 counts projected loose and boxed figures in claim order', async () => {
+      await batchDocuments(env.COMMERCE_DB, [
+        insertDocument(env.COMMERCE_DB, commerceKeys.deliveryOrder(LITTLE_SWAG_BOXES_DROP_ID, '1'), {
+          status: 'ready_to_ship', items: ['bad', { kind: 'box', refId: '7' }, { kind: 'dude', refId: 344 }],
+          irlClaims: [{ boxId: 7, dudeIds: [99] }, 'bad', { boxId: '7', dudeIds: [1], code: 'private' }],
+        }),
+      ]);
+      assert.deepEqual(await repository.queryFulfillmentDuplicateFigures(), [{ figureId: 1, mediaId: 1, count: 1 }]);
+    });
 
     await context.test('receipt failure events capture atomically and deduplicate in native D1', async () => {
       const code = 'ALERTS-1234567890';
@@ -1592,10 +1659,10 @@ test('commerce repository reads and transaction guards run through the real D1 r
     assert.equal(Number.isSafeInteger(pausedReadyNotificationRowsRead), true);
     assert.equal(pausedReadyNotificationRowsRead <= 4, true, `Paused ready notifications read ${pausedReadyNotificationRowsRead} rows`);
 
-    for (const { name, startAfter } of fulfillmentPages) {
+    for (const { name, startAfter, visibility } of fulfillmentPages) {
       observedBatchSizes.length = 0;
       observedBatchResults = undefined;
-      await assert.rejects(observedRepository.queryFulfillmentOrders({ dropId: fulfillmentDropId, limit: 20, startAfter }),
+      await assert.rejects(observedRepository.queryFulfillmentOrders({ dropId: fulfillmentDropId, limit: 20, startAfter, visibility }),
         (error: unknown) => error instanceof CommerceRepositoryError && error.code === 'unavailable');
       assert.deepEqual(observedBatchSizes, [2]);
       const rowsRead = Number(latestObservedBatchResults()?.[1]?.meta.rows_read);
@@ -1604,10 +1671,15 @@ test('commerce repository reads and transaction guards run through the real D1 r
       fulfillmentRowsRead.push(`${name} paused: ${rowsRead}`);
     }
     context.diagnostic(`Fulfillment pagination rows read: ${fulfillmentRowsRead.join(', ')}`);
+    const figuresQuery = fulfillmentFigureInputsQuery(fulfillmentDropId);
+    const pausedFigures = await env.COMMERCE_DB.prepare(figuresQuery.sql).bind(...figuresQuery.bindings).all();
+    assert.deepEqual(pausedFigures.results, []);
+    assert.ok(pausedFigures.meta.rows_read <= 4, `Paused figures read ${pausedFigures.meta.rows_read} rows`);
 
     for (const read of [
       () => observedRepository.queryShipmentHistoryPage({ owner: 'named-owner', limit: 2 }),
       () => observedRepository.queryFulfillmentOrders({ dropId: 'named-reads', limit: 2 }),
+      () => observedRepository.queryFulfillmentOrders({ dropIds: allDrops, includeUndated: true, visibility: 'all', limit: 20 }),
       () => observedRepository.queryManualReviewCheckouts({ dropId: 'named-reads', limit: 26 }),
       () => observedRepository.queryLegacyClaimAssignments({ code: 'RUNTIME-LEGACY' }),
     ]) {

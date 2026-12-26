@@ -12,18 +12,18 @@ import { FiAlertTriangle, FiMoreHorizontal } from 'react-icons/fi';
 import type { FulfillmentOrder } from './types';
 import { useSolanaAuth } from './hooks/useSolanaAuth';
 import { useDismissibleLayer } from './hooks/useDismissibleLayer';
-import { updateFulfillmentStatus } from './api/fulfillment';
-import { getMediaIdForFigureId } from './lib/figureMediaMap';
 import { useFigureMetadataSnapshot, useFigureMetadataTargets } from './hooks/useFigureMetadata';
 import { resolveDropContent } from './lib/dropContent';
 import { fulfillmentOrderLooseFigureIds } from './lib/fulfillmentCodes';
 import { FulfillmentOrderCard } from './fulfillment/FulfillmentOrderCard';
+import { FulfillmentOrdersSection } from './fulfillment/FulfillmentOrdersSection';
 import { FulfillmentManualReviewMenu } from './fulfillment/FulfillmentManualReviewMenu';
 import { FulfillmentFigureTiles } from './fulfillment/FulfillmentMedia';
 import { FulfillmentStatusModal } from './fulfillment/FulfillmentStatusModal';
 import { FulfillmentAddressModal } from './fulfillment/FulfillmentAddressModal';
 import { FulfillmentShipStationModal } from './fulfillment/FulfillmentShipStationModal';
 import { useFulfillmentOrders } from './fulfillment/useFulfillmentOrders';
+import { useFulfillmentDuplicates } from './fulfillment/useFulfillmentDuplicates';
 import { FulfillmentExportMenu } from './fulfillment/FulfillmentExportMenu';
 import { preventRepeatedActivation } from './fulfillment/exportFiles';
 import { useFulfillmentExports } from './fulfillment/useFulfillmentExports';
@@ -45,72 +45,20 @@ import {
 import {
   listFrontendDrops,
   normalizeDropId,
-  type FigureMediaConfig,
   type FrontendDeploymentConfig,
 } from './config/deployment';
 import { hasFulfillmentAddressAdminAccess, listAllowedFulfillmentDropIds } from './lib/fulfillmentAccess';
 import { fulfillmentOrderKey, groupFulfillmentOrders } from './fulfillment/orders';
+import type { StatusSaveResult } from './fulfillment/orderTracking';
 import {
   collectFulfillmentFigureMetadataTargets,
 } from './fulfillment/figureMetadata';
 import { isDmxStripeDropId } from '../shared/ethereum/dmxStripe';
 import { ETHEREUM_FULFILLMENT_PRODUCTS } from '../shared/fulfillmentProducts';
-
-const LITTLE_SWAG_BOXES_DROP_ID = 'little_swag_boxes';
+import { LITTLE_SWAG_BOXES_DROP_ID } from '../shared/fulfillmentDuplicates';
 
 function listOrderFigureIds(order: FulfillmentOrder): number[] {
   return [...fulfillmentOrderLooseFigureIds(order), ...order.boxes.flatMap((box) => box.dudeIds)];
-}
-
-type DuplicateFigureSummary = {
-  groupKey: string;
-  figureId: number;
-  labelId: string;
-  count: number;
-  sortValue: number;
-};
-
-function summarizeDuplicateFigures(args: {
-  orders: FulfillmentOrder[];
-  previewMode: 'media_map_folder' | 'metadata_stills';
-  figureMedia?: FigureMediaConfig;
-  minimumCount?: number;
-}): DuplicateFigureSummary[] {
-  const { orders, previewMode, figureMedia, minimumCount = 2 } = args;
-  const grouped = new Map<string, DuplicateFigureSummary>();
-
-  orders.forEach((order) => {
-    listOrderFigureIds(order).forEach((figureIdRaw) => {
-      const figureId = Math.floor(Number(figureIdRaw));
-      if (!Number.isFinite(figureId) || figureId <= 0) return;
-
-      const mediaId = previewMode === 'media_map_folder' ? getMediaIdForFigureId(figureId, figureMedia) : null;
-      const key = mediaId ? `media:${mediaId}` : `figure:${figureId}`;
-      const labelId = mediaId ? String(mediaId) : String(figureId);
-      const sortValue = mediaId ?? figureId;
-      const existing = grouped.get(key);
-
-      if (existing) {
-        existing.count += 1;
-        if (figureId < existing.figureId) {
-          existing.figureId = figureId;
-        }
-        return;
-      }
-
-      grouped.set(key, {
-        groupKey: key,
-        figureId,
-        labelId,
-        count: 1,
-        sortValue,
-      });
-    });
-  });
-
-  return Array.from(grouped.values())
-    .filter((entry) => entry.count >= minimumCount)
-    .sort((a, b) => b.count - a.count || a.sortValue - b.sortValue || a.figureId - b.figureId);
 }
 
 type FulfillmentAppProps = {
@@ -190,7 +138,9 @@ export default function FulfillmentApp({
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const closeExportMenu = useCallback(() => setExportMenuOpen(false), []);
   const figureMetadataByKey = useFigureMetadataSnapshot();
-  const [pendingStatusUpdates, setPendingStatusUpdates] = useState<{ orderKey: string }[]>([]);
+  const [pendingStatusUpdates, setPendingStatusUpdates] = useState<{
+    orderKey: string; dropId: string; walletAddress: string; request: Promise<StatusSaveResult>;
+  }[]>([]);
   const pendingStatusKeys = useMemo(() => new Set(pendingStatusUpdates.map(({ orderKey }) => orderKey)), [pendingStatusUpdates]);
   const statusPending = pendingStatusKeys.size > 0;
   const [activeUpdateOrderKey, setActiveUpdateOrderKey] = useState<string | null>(null);
@@ -274,6 +224,8 @@ export default function FulfillmentApp({
     walletAddress: authenticatedWallet,
     enabled: hasFulfillmentAccess && signedIn,
     dropIds: selectedDropIds,
+    orderVisibilityFilter,
+    pendingStatusUpdates,
     onReset: resetOrderUi,
   });
 
@@ -300,68 +252,14 @@ export default function FulfillmentApp({
     [displayedOrders, orderPageKeys, orders],
   );
 
-  const duplicateDropOrders = useMemo(() => {
-    if (!duplicateDrop) return [];
-    return filterFulfillmentOrdersByVisibility(orders, 'all').filter(
-      (order) => normalizeDropId(order.dropId) === LITTLE_SWAG_BOXES_DROP_ID,
-    );
-  }, [duplicateDrop, orders]);
-
-  const displayedDuplicateDropOrders = useMemo(() => {
-    if (!duplicateDrop) return [];
-    return displayedOrders.filter((order) => normalizeDropId(order.dropId) === LITTLE_SWAG_BOXES_DROP_ID);
-  }, [displayedOrders, duplicateDrop]);
-
-  const allDuplicateFigures = useMemo(() => {
-    if (!duplicateDrop || !duplicateDropContent || !duplicateDropOrders.length) return [];
-    return summarizeDuplicateFigures({
-      orders: duplicateDropOrders,
-      previewMode: duplicateDropContent.figures.fulfillmentPreviewMode,
-      figureMedia: duplicateDrop.figureMedia,
-    });
-  }, [
-    duplicateDrop,
-    duplicateDrop?.figureMedia,
-    duplicateDropContent,
-    duplicateDropContent?.figures.fulfillmentPreviewMode,
-    duplicateDropOrders,
-  ]);
-
-  const duplicateFigures = useMemo(() => {
-    if (!duplicateDrop || !duplicateDropContent || orderVisibilityFilter !== 'not_shipped') return [];
-    if (!displayedDuplicateDropOrders.length || !allDuplicateFigures.length) return [];
-
-    const remainingDuplicates = summarizeDuplicateFigures({
-      orders: displayedDuplicateDropOrders,
-      previewMode: duplicateDropContent.figures.fulfillmentPreviewMode,
-      figureMedia: duplicateDrop.figureMedia,
-      minimumCount: 1,
-    });
-    const remainingCountByGroupKey = new Map(remainingDuplicates.map((entry) => [entry.groupKey, entry.count]));
-
-    return allDuplicateFigures
-      .map((entry) => {
-        const remainingCount = remainingCountByGroupKey.get(entry.groupKey) ?? 0;
-        if (remainingCount < 1) return null;
-        const adjustedCount = remainingCount === entry.count ? remainingCount - 1 : remainingCount;
-        if (adjustedCount < 1) return null;
-        return { ...entry, count: adjustedCount };
-      })
-      .filter((entry): entry is DuplicateFigureSummary => Boolean(entry));
-  }, [
-    allDuplicateFigures,
-    displayedDuplicateDropOrders,
-    duplicateDrop,
-    duplicateDrop?.figureMedia,
-    duplicateDropContent,
-    duplicateDropContent?.figures.fulfillmentPreviewMode,
-    orderVisibilityFilter,
-  ]);
-
-  const duplicateFigureByFigureId = useMemo(
-    () => new Map(duplicateFigures.map((entry) => [entry.figureId, entry])),
-    [duplicateFigures],
-  );
+  const {
+    figures: duplicateFigures, loading: duplicatesLoading, refreshing: duplicatesRefreshing,
+    failed: duplicatesFailed, refresh: refreshDuplicates,
+  } = useFulfillmentDuplicates({
+    enabled: Boolean(duplicateDrop) && orderVisibilityFilter === 'not_shipped',
+    saving: pendingStatusUpdates.some(update => update.dropId === LITTLE_SWAG_BOXES_DROP_ID),
+    isCurrentScope,
+  });
 
   const fulfillmentFigureMetadataTargets = useMemo(() => {
     const entries: Array<{ drop: FrontendDeploymentConfig; figureIds: number[] }> = [];
@@ -435,18 +333,15 @@ export default function FulfillmentApp({
   );
 
   const handleCloseAddressModal = useCallback(() => setActiveAddressOrderKey(null), []);
-  const statusApi = useMemo(() => ({
-    updateFulfillmentStatus: async (...args: Parameters<typeof updateFulfillmentStatus>) => {
-      const [deliveryId, , dropId] = args;
-      const pending = { orderKey: fulfillmentOrderKey({ deliveryId, dropId }) };
-      setPendingStatusUpdates((updates) => [...updates, pending]);
-      try {
-        return await updateFulfillmentStatus(...args);
-      } finally {
-        setPendingStatusUpdates((updates) => updates.filter((update) => update !== pending));
-      }
-    },
-  }), []);
+  function trackStatusSave(order: FulfillmentOrder, request: Promise<StatusSaveResult>) {
+    const pending = { orderKey: fulfillmentOrderKey(order), dropId: order.dropId, walletAddress: authenticatedWallet, request };
+    setPendingStatusUpdates(updates => [...updates, pending]);
+    const finish = () => {
+      setPendingStatusUpdates(updates => updates.filter(update => update !== pending));
+      if (pending.dropId === LITTLE_SWAG_BOXES_DROP_ID) refreshDuplicates();
+    };
+    void request.then(finish, finish);
+  }
 
   const hasVisibleOrderCards = duplicateFigures.length > 0 || groupedOrders.length > 0;
   const showManualReviewDropId = selectedDropIds.length > 1;
@@ -530,7 +425,11 @@ export default function FulfillmentApp({
             </button>
           </section>
         ) : (
-          <section className="orders" inert={Boolean(exportProgress)}>
+          <FulfillmentOrdersSection
+            inert={Boolean(exportProgress)}
+            showDuplicates={duplicateFigures.length > 0}
+            shipStationOpen={Boolean(activeShipstationOrder) && !walletModalVisible}
+          >
             <div className="row fulfillment-orders-toolbar">
               <select
                 id="fulfillment-drop-picker"
@@ -631,18 +530,36 @@ export default function FulfillmentApp({
                 </div>
               ) : null}
             </div>
-            {selectedDropIds.length && loading && !hasVisibleOrderCards ? <div className="muted small">Loading orders…</div> : null}
+            {selectedDropIds.length && loading && !groupedOrders.length ? <div className="muted small">Loading orders…</div> : null}
             {selectedDropIds.length && ordersError ? <div className="error" role="alert">{ordersError}</div> : null}
             {orderExports.error ? <div className="error" role="alert">{orderExports.error}</div> : null}
             {orderExports.notice ? <div className="muted small" role="status">{orderExports.notice}</div> : null}
+            {duplicatesLoading && <div className="muted small">Loading duplicate counts…</div>}
+            {duplicatesFailed && !duplicateFigures.length && (
+              <div className="row">
+                <span className="error" role="alert">Couldn’t load duplicate counts.</span>
+                <button type="button" className="secondary-light" onClick={refreshDuplicates}>
+                  Retry loading duplicate counts
+                </button>
+              </div>
+            )}
             {selectedDropIds.length && hasVisibleOrderCards ? (
               <div className="order-list">
                 {duplicateDrop && duplicateDropContent && duplicateFigures.length ? (
                   <div key={`${duplicateDrop.dropId}:duplicates`} className="card subtle">
                     <div className="card__head">
                       <div className="card__title">New Duplicates</div>
+                      {duplicatesRefreshing && <span className="muted small" role="status">Updating…</span>}
+                      {duplicatesFailed && (
+                        <span className="small" role="alert">
+                          Refresh failed.{' '}
+                          <button type="button" className="link small" aria-label="Retry loading duplicate counts" onClick={refreshDuplicates}>
+                            Retry
+                          </button>
+                        </span>
+                      )}
                     </div>
-                    <div className="order-items">
+                    <div className="order-items" aria-busy={duplicatesRefreshing}>
                       <FulfillmentFigureTiles
                         dropId={duplicateDrop.dropId}
                         drop={duplicateDrop}
@@ -653,11 +570,9 @@ export default function FulfillmentApp({
                         figureMediaBase={duplicateFigureMediaBase}
                         figureMedia={duplicateDrop.figureMedia}
                         figureMetadataByKey={figureMetadataByKey}
-                        labelOverride={({ figureId, mediaId }) => {
-                          const duplicate = duplicateFigureByFigureId.get(figureId);
-                          const labelId = duplicate?.labelId || (mediaId ? String(mediaId) : String(figureId));
-                          const count = duplicate?.count || 0;
-                          return `${labelId} x ${count}`;
+                        labelOverride={({ index }) => {
+                          const { mediaId, count } = duplicateFigures[index];
+                          return `${mediaId} x ${duplicatesRefreshing ? '…' : duplicatesFailed ? '—' : count}`;
                         }}
                       />
                     </div>
@@ -665,7 +580,7 @@ export default function FulfillmentApp({
                 ) : null}
                 {groupedOrders.map((group) => (
                   <div
-                    key={`${group.pageIndex}:${group.groupKey}`}
+                    key={group.firstOrderKey}
                     className="card subtle fulfillment-order-group"
                   >
                     {group.orders.map((order, index) => (
@@ -688,7 +603,7 @@ export default function FulfillmentApp({
                   </div>
                 ))}
               </div>
-            ) : selectedDropIds.length && !loading && !ordersLoadError ? (
+            ) : selectedDropIds.length && !loading && !loadingMore && !hasMore && !ordersLoadError && !duplicatesLoading ? (
               <div className="muted small">
                 {orderVisibilityFilter === 'all'
                   ? 'No orders.'
@@ -710,7 +625,7 @@ export default function FulfillmentApp({
               </div>
             ) : null}
             <div ref={setSentinel} />
-          </section>
+          </FulfillmentOrdersSection>
         )
       ) : null}
 
@@ -770,7 +685,7 @@ export default function FulfillmentApp({
       />
 
       <FulfillmentShipStationModal
-        key={`shipstation:${scopeVersion}`}
+        key={JSON.stringify([authenticatedWallet, hasFulfillmentAccess, selectedDropIds])}
         order={activeShipstationOrder}
         canManage={hasFulfillmentAccess && signedIn}
         suspended={walletModalVisible}
@@ -788,7 +703,7 @@ export default function FulfillmentApp({
         onClose={handleCloseUpdateModal}
         onOrderUpdated={updateOrder}
         onError={setOrdersError}
-        api={statusApi}
+        onSaveStarted={trackStatusSave}
       />
 
       {authError ? <div className="error">{authError}</div> : null}

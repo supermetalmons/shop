@@ -1,7 +1,8 @@
-import { fulfillmentRoutes } from '../../../../shared/api/fulfillment.js';
+import { fulfillmentRoutes, type FulfillmentOrdersRequest } from '../../../../shared/api/fulfillment.js';
+import { LITTLE_SWAG_BOXES_DROP_ID } from '../../../../shared/fulfillmentDuplicates.js';
+import { normalizeFulfillmentOrderVisibilityFilter } from '../../../../shared/fulfillmentOrderVisibility.js';
 import { FULFILLMENT_ORDER_TRACKING_HEADER, FULFILLMENT_ORDER_TRACKING_VERSIONED } from '../../../../shared/fulfillmentTracking.js';
 import { profileRoutes, type DeliveryOrderOwnersRequest, type DeliveryOrderOwnersResponse } from '../../../../shared/api/profile.js';
-import type { NotificationOutboxRecord } from '../../../../shared/notificationOutbox.js';
 import type { ShipmentPageRequest } from '../../../../shared/shipmentHistory.js';
 import {
   FULFILLMENT_ADMIN_WALLET_ADDRESSES,
@@ -25,7 +26,9 @@ import {
   isFulfillmentManualReviewCursor,
   manualReviewDocumentCursor,
 } from '../../../../shared/fulfillmentManualReviewPagination.js';
-import { FULFILLMENT_ORDER_LIMIT, isFulfillmentOrdersCursor } from '../../../../shared/fulfillmentOrdersPagination.js';
+import {
+  FULFILLMENT_ORDER_LIMIT, MAX_FULFILLMENT_ORDER_DROPS, fulfillmentCursorPath, isFulfillmentOrdersCursor,
+} from '../../../../shared/fulfillmentOrdersPagination.js';
 import { normalizeDropId } from '../../../../shared/deploymentCore.js';
 import { DEPLOYMENT_DROPS } from '../../../../shared/deploymentRegistry.js';
 import { dmxStripeChainIdForDropId, dmxStripeNetwork } from '../../../../shared/ethereum/dmxStripe.js';
@@ -71,18 +74,21 @@ import {
 export const ADMIN_PROFILE_PATH = profileRoutes.adminProfile.path;
 export const ADMIN_DELIVERY_ORDER_OWNERS_PATH = profileRoutes.deliveryOrderOwners.path;
 export const FULFILLMENT_ORDERS_PATH = fulfillmentRoutes.orders.path;
+const FULFILLMENT_DUPLICATE_FIGURES_PATH = fulfillmentRoutes.duplicateFigures.path;
 export const FULFILLMENT_MANUAL_REVIEW_PATH = fulfillmentRoutes.manualReview.path;
 
 export type StaffReadPath =
   | typeof ADMIN_PROFILE_PATH
   | typeof ADMIN_DELIVERY_ORDER_OWNERS_PATH
   | typeof FULFILLMENT_ORDERS_PATH
+  | typeof FULFILLMENT_DUPLICATE_FIGURES_PATH
   | typeof FULFILLMENT_MANUAL_REVIEW_PATH;
 
 export const STAFF_READ_PATHS = new Set<StaffReadPath>([
   ADMIN_PROFILE_PATH,
   ADMIN_DELIVERY_ORDER_OWNERS_PATH,
   FULFILLMENT_ORDERS_PATH,
+  FULFILLMENT_DUPLICATE_FIGURES_PATH,
   FULFILLMENT_MANUAL_REVIEW_PATH,
 ]);
 
@@ -101,7 +107,7 @@ type StaffReadDependencies = ReadRequestDependencies & {
   createCommerceRepository: (
     db: D1Database,
   ) => Pick<D1CommerceRepository,
-    'queryShipmentHistoryPage' | 'queryFulfillmentOrders' |
+    'queryShipmentHistoryPage' | 'queryFulfillmentOrders' | 'queryFulfillmentDuplicateFigures' |
     'queryManualReviewCheckouts' | 'queryDeliveryOrderOwners' | 'notificationOutbox'>;
   loadStripeChargebackSessionIds: typeof loadStripeChargebackSessionIds;
 };
@@ -125,10 +131,18 @@ const defaultDependencies: StaffReadDependencies = {
   verifyIdentity: verifyRequestIdentity,
 };
 
+type OrdersRead = FulfillmentOrdersRequest & {
+  path: typeof FULFILLMENT_ORDERS_PATH;
+  limit: number;
+  includeUndated: boolean;
+  cursor: FulfillmentOrdersCursor | null;
+};
+
 type ParsedStaffReadRequest =
   | { path: typeof ADMIN_PROFILE_PATH; ownerWallet: string; shipmentsPage: ShipmentPageRequest }
   | ({ path: typeof ADMIN_DELIVERY_ORDER_OWNERS_PATH } & DeliveryOrderOwnersRequest)
-  | { path: typeof FULFILLMENT_ORDERS_PATH; dropId: string; limit: number; cursor: FulfillmentOrdersCursor | null; includeUndated: boolean }
+  | OrdersRead
+  | { path: typeof FULFILLMENT_DUPLICATE_FIGURES_PATH; dropId: typeof LITTLE_SWAG_BOXES_DROP_ID }
   | { path: typeof FULFILLMENT_MANUAL_REVIEW_PATH; dropId: string; limit: number; cursor?: FulfillmentManualReviewCursor | null };
 
 function supportedDropId(value: unknown): string {
@@ -142,9 +156,9 @@ function supportedDropId(value: unknown): string {
   return dropId;
 }
 
-function fulfillmentCursor(value: unknown, includeUndated: boolean): FulfillmentOrdersCursor | null {
+function fulfillmentCursor(value: unknown, includeUndated: boolean, dropIds?: readonly string[]): FulfillmentOrdersCursor | null {
   if (value === undefined || value === null) return null;
-  if (!isFulfillmentOrdersCursor(value, null, includeUndated)) throw new ProfileReadError('invalid-argument', 400, 'Invalid cursor.');
+  if (!isFulfillmentOrdersCursor(value, null, includeUndated, dropIds)) throw new ProfileReadError('invalid-argument', 400, 'Invalid cursor.');
   return value;
 }
 
@@ -167,22 +181,39 @@ async function parseStaffReadRequest(
     }
     return { path, ...(typeof cursor === 'string' ? { cursor } : {}), ...(pageSize === undefined ? {} : { pageSize: Number(pageSize) }) };
   }
+  if (path === FULFILLMENT_DUPLICATE_FIGURES_PATH) {
+    const dropId = supportedDropId(parsed.dropId);
+    if (!exactKeys(parsed, ['dropId']) || dropId !== LITTLE_SWAG_BOXES_DROP_ID) {
+      throw new ProfileReadError('invalid-argument', 400, 'Invalid duplicate figures request.');
+    }
+    return { path, dropId };
+  }
   if (path === FULFILLMENT_ORDERS_PATH) {
-    if (!exactKeys(parsed, ['dropId', 'limit', 'cursor', 'includeUndated']) ||
+    const visibility = normalizeFulfillmentOrderVisibilityFilter(parsed.visibility);
+    if (!exactKeys(parsed, ['dropId', 'dropIds', 'limit', 'cursor', 'includeUndated', 'visibility']) ||
+      (parsed.visibility !== undefined && visibility === undefined) ||
       (parsed.includeUndated !== undefined && typeof parsed.includeUndated !== 'boolean')) {
       throw new ProfileReadError('invalid-argument', 400, 'Invalid request.');
     }
     const includeUndated = parsed.includeUndated === true;
-    const limit = parsed.limit;
-    if (limit !== undefined && (!Number.isInteger(limit) || Number(limit) < 1 || Number(limit) > FULFILLMENT_ORDER_LIMIT)) {
+    const limit = parsed.limit === undefined ? FULFILLMENT_ORDER_LIMIT : parsed.limit;
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > FULFILLMENT_ORDER_LIMIT) {
       throw new ProfileReadError('invalid-argument', 400, 'Invalid limit.');
     }
+    if (parsed.dropIds !== undefined) {
+      if (parsed.dropId !== undefined || !visibility || !includeUndated || !Array.isArray(parsed.dropIds) ||
+        parsed.dropIds.length < 2 || parsed.dropIds.length > MAX_FULFILLMENT_ORDER_DROPS) {
+        throw new ProfileReadError('invalid-argument', 400, 'Invalid fulfillment drops.');
+      }
+      const dropIds = parsed.dropIds.map(supportedDropId);
+      if (new Set(dropIds).size !== dropIds.length) {
+        throw new ProfileReadError('invalid-argument', 400, 'Repeated fulfillment drop.');
+      }
+      return { path, dropIds, limit, cursor: fulfillmentCursor(parsed.cursor, true, dropIds), includeUndated, visibility };
+    }
     return {
-      path,
-      dropId: supportedDropId(parsed.dropId),
-      limit: limit === undefined ? FULFILLMENT_ORDER_LIMIT : Number(limit),
-      cursor: fulfillmentCursor(parsed.cursor, includeUndated),
-      includeUndated,
+      path, dropId: supportedDropId(parsed.dropId), limit,
+      cursor: fulfillmentCursor(parsed.cursor, includeUndated), includeUndated, visibility,
     };
   }
   if (path === FULFILLMENT_MANUAL_REVIEW_PATH) {
@@ -330,73 +361,63 @@ function addressDecryptor(secretValue: string): (payload: string) => string | nu
   };
 }
 
-function fulfillmentOrdersFromDocuments(args: {
-  addressSecret: string;
-  versionedTracking: boolean;
-  canViewSensitiveAddress: boolean;
-  documents: readonly CommerceDocumentRecord[];
-  dropId: string;
-  limit: number;
-  includeUndated: boolean;
-  chargebackSessionIds: ReadonlySet<string>;
-  shippedOutboxes: ReadonlyMap<string, NotificationOutboxRecord>;
-}): { orders: FulfillmentOrder[]; nextCursor: FulfillmentOrdersCursor | null } {
-  const hasMore = args.documents.length > args.limit;
-  const page = hasMore ? args.documents.slice(0, args.limit) : args.documents;
-  const decryptAddress = addressDecryptor(args.addressSecret);
-  const orders = page.flatMap((document) => {
-    const order = fulfillmentOrderSummaryFromDocument(document, {
-      canViewSensitiveAddress: args.canViewSensitiveAddress,
-      decryptAddress,
-      dropId: args.dropId,
-      chargebackSessionIds: args.chargebackSessionIds,
-      shippedOutbox: args.shippedOutboxes.get(document.key.path),
-    });
-    if (order && args.versionedTracking) order.fulfillmentTrackingVersion = document.version;
-    return order ? [order] : [];
-  });
-  const last = hasMore ? page.at(-1) : undefined;
-  const nextCursor = last && (last.processedAt || args.includeUndated)
-    ? { processedAt: last.processedAt, id: last.key.documentId } : null;
-  return { orders, nextCursor };
-}
-
 async function loadFulfillmentOrders(args: {
+  request: OrdersRead;
+  wallet: string;
   addressSecret: string;
   versionedTracking: boolean;
-  canViewSensitiveAddress: boolean;
-  cursor: FulfillmentOrdersCursor | null;
-  dropId: string;
-  limit: number;
-  includeUndated: boolean;
   repository: Pick<D1CommerceRepository, 'queryFulfillmentOrders' | 'notificationOutbox'>;
   db: D1Database;
   loadStripeChargebackSessionIds: typeof loadStripeChargebackSessionIds;
   signal: AbortSignal;
 }): Promise<{ orders: FulfillmentOrder[]; nextCursor: FulfillmentOrdersCursor | null }> {
-  const documents = await args.repository.queryFulfillmentOrders({
-    dropId: args.dropId,
-    limit: args.limit + 1,
-    includeUndated: args.includeUndated,
-    ...(args.cursor ? {
-      startAfter: {
-        processedAt: args.cursor.processedAt,
-        documentPath: `drops/${args.dropId}/deliveryOrders/${args.cursor.id}`,
-      },
+  const { request, repository, signal } = args;
+  const { dropIds, dropId, visibility, cursor, limit, includeUndated } = request;
+  const scopes = new Map((dropIds ?? [dropId]).map(id => [id, {
+    ...fulfillmentAccess(args.wallet, id),
+    sessions: new Set<string>(),
+    chargebacks: new Set<string>(),
+  }]));
+  const documents = await repository.queryFulfillmentOrders({
+    ...(dropIds
+      ? { dropIds, visibility, includeUndated: true as const }
+      : { dropId, ...(visibility && { visibility }), includeUndated }),
+    limit: limit + 1,
+    ...(cursor ? {
+      startAfter: { processedAt: cursor.processedAt, documentPath: fulfillmentCursorPath(cursor, dropId) },
     } : {}),
   });
-  args.signal.throwIfAborted();
-  const sessionIds = [...new Set(documents.slice(0, args.limit).flatMap((document) => {
-    const sessionId = fulfillmentStripeSessionId(document, args.dropId);
-    return sessionId ? [sessionId] : [];
-  }))];
-  const chargebackSessionIds = sessionIds.length
-    ? await args.loadStripeChargebackSessionIds(args.db, args.dropId, sessionIds)
-    : new Set<string>();
-  const shippedOutboxes = new Map((await args.repository.notificationOutbox.getMany(
-    documents.slice(0, args.limit).map((document) => document.key.path), 'shipped',
-  )).map((record) => [record.parentPath, record]));
-  return fulfillmentOrdersFromDocuments({ ...args, documents, chargebackSessionIds, shippedOutboxes });
+  signal.throwIfAborted();
+  const page = documents.slice(0, limit).map(document => {
+    const id = document.key.dropId;
+    const scope = id && scopes.get(id);
+    if (!scope) throw new ProfileReadError('internal', 500, 'Invalid fulfillment order scope.');
+    const session = fulfillmentStripeSessionId(document, id);
+    if (session) scope.sessions.add(session);
+    return { document, id, scope };
+  });
+  await Promise.all([...scopes].map(async ([id, scope]) => {
+    if (scope.sessions.size) scope.chargebacks = await args.loadStripeChargebackSessionIds(args.db, id, [...scope.sessions]);
+  }));
+  signal.throwIfAborted();
+  const outboxes = await repository.notificationOutbox.getMany(page.map(({ document }) => document.key.path), 'shipped');
+  const shipped = new Map(outboxes.map(record => [record.parentPath, record]));
+  const decryptAddress = addressDecryptor(args.addressSecret);
+  const orders = page.flatMap(({ document, id, scope }) => {
+    const order = fulfillmentOrderSummaryFromDocument(document, {
+      canViewSensitiveAddress: scope.canViewSensitiveAddress,
+      decryptAddress,
+      dropId: id,
+      chargebackSessionIds: scope.chargebacks,
+      shippedOutbox: shipped.get(document.key.path),
+    });
+    if (order && args.versionedTracking) order.fulfillmentTrackingVersion = document.version;
+    return order ? [order] : [];
+  });
+  const last = documents.length > limit ? page.at(-1) : undefined;
+  const nextCursor = last && (last.document.processedAt || includeUndated)
+    ? { processedAt: last.document.processedAt, id: last.document.key.documentId, ...(dropIds && { dropId: last.id }) } : null;
+  return { orders, nextCursor };
 }
 
 async function fetchStripeSession(
@@ -538,20 +559,24 @@ export async function handleStaffReadRequest(
           authOutcome: 'accepted',
         };
       }
+      if (requestBody.path === FULFILLMENT_DUPLICATE_FIGURES_PATH) {
+        fulfillmentAccess(wallet, requestBody.dropId);
+        const figures = await boundedRead(common.repository.queryFulfillmentDuplicateFigures());
+        return {
+          response: apiResponse(fulfillmentRoutes.duplicateFigures, requestBody, { dropId: requestBody.dropId, figures }),
+          metrics,
+          authOutcome: 'accepted',
+        };
+      }
       if (requestBody.path === FULFILLMENT_ORDERS_PATH) {
-        const access = fulfillmentAccess(wallet, requestBody.dropId);
-        const addressSecret = typeof env.ADDRESS_DECRYPTION_SECRET === 'string' ? env.ADDRESS_DECRYPTION_SECRET : '';
         const page = await boundedRead(loadFulfillmentOrders({
           ...common,
+          request: requestBody,
+          wallet,
           versionedTracking: request.headers.get(FULFILLMENT_ORDER_TRACKING_HEADER) === FULFILLMENT_ORDER_TRACKING_VERSIONED,
           db: env.COMMERCE_DB,
           loadStripeChargebackSessionIds: dependencies.loadStripeChargebackSessionIds,
-          addressSecret,
-          canViewSensitiveAddress: access.canViewSensitiveAddress,
-          cursor: requestBody.cursor,
-          dropId: requestBody.dropId,
-          limit: requestBody.limit,
-          includeUndated: requestBody.includeUndated,
+          addressSecret: typeof env.ADDRESS_DECRYPTION_SECRET === 'string' ? env.ADDRESS_DECRYPTION_SECRET : '',
         }));
         return { response: apiResponse(fulfillmentRoutes.orders, requestBody, page), metrics, authOutcome: 'accepted' };
       }

@@ -18,6 +18,7 @@ import {
   packStatusOutboxDueQuery,
   dueReadyNotificationsQuery,
   dueStripeTerminalNotificationsQuery,
+  fulfillmentFigureInputsQuery,
   fulfillmentOrdersQuery,
   manualReviewCheckoutsQuery,
   pendingReadyNotificationsQuery,
@@ -444,6 +445,7 @@ for (const [type, name] of [
   ['index', 'commerce_preorder_inventory_buyer'], ['index', 'commerce_preorder_claim_order'],
   ['index', 'commerce_preorder_asset_lookup_address'],
   ['index', 'commerce_stripe_checkout_state_reconciliation_due'],
+  ['index', 'commerce_delivery_orders_visibility_cursor'],
   ['trigger', 'commerce_preorder_order_update_guard'], ['trigger', 'commerce_preorder_confirmation_guard'],
   ['trigger', 'commerce_preorder_claim_insert_guard'], ['trigger', 'commerce_preorder_claim_update_guard'],
   ['trigger', 'commerce_preorder_claim_delete_guard'], ['trigger', 'commerce_preorder_expiry_claim_release'],
@@ -483,6 +485,26 @@ test('active checkout health uses authoritative state and rejects missing or sta
       DELETE FROM commerce_stripe_checkout_state WHERE document_path = 'drops/drop/stripeCheckouts/0'; ${deleteGuard}`);
     assert.throws(() => checkCommerceD1(query), /differs from source/);
   } finally { database.close(); }
+});
+
+test('the full audit checks ready delivery ID aliases within each supported fulfillment drop', t => {
+  const database = currentDatabase(false);
+  t.after(() => database.close());
+  resumeDatabase(database);
+  const delivery = (dropId: string, id: string, data: Record<string, unknown>): FixtureDocument => ({
+    path: `drops/${dropId}/deliveryOrders/${id}`, kind: 'delivery_order', dropId, id,
+    data: { status: 'ready_to_ship', ...data },
+  });
+  insertDocuments(database, [
+    delivery('card_nft_2', '7', { fulfillmentStatus: 'Shipped' }),
+    delivery('little_swag_boxes', 'legacy', { deliveryId: '7.0' }),
+    delivery('card_nft_2', 'draft', { status: 'processing', deliveryId: 7 }),
+    delivery('retired_drop', '7', { fulfillmentStatus: 'Shipped' }),
+    delivery('retired_drop', 'legacy', { deliveryId: '7.0' }),
+  ]);
+  assert.equal(checkCommerceD1(localQuery(database)).authoritativeDocuments, 5);
+  insertDocuments(database, [delivery('card_nft_2', 'legacy', { deliveryId: '7.0' })]);
+  assert.throws(() => checkCommerceD1(localQuery(database)), /same delivery in one drop/);
 });
 
 test('Commerce D1 checker accepts the current schema using complete production queries', () => {
@@ -552,6 +574,14 @@ test('Commerce D1 checker accepts the current schema using complete production q
           documentPath: 'drops/drop/deliveryOrders/1',
         },
       }),
+      fulfillmentOrdersQuery({ dropId: 'drop', visibility: 'not_shipped', limit: 1001 }),
+      fulfillmentOrdersQuery({ dropId: 'drop', visibility: 'all', limit: 1001,
+        startAfter: { processedAt: { seconds: 1, nanos: 1 }, documentPath: 'drops/drop/deliveryOrders/1' } }),
+      fulfillmentOrdersQuery({ dropIds: ['drop', 'drop_b'], visibility: 'all', limit: 1001, includeUndated: true,
+        startAfter: { processedAt: { seconds: 1, nanos: 1 }, documentPath: 'drops/drop/deliveryOrders/1' } }),
+      fulfillmentOrdersQuery({ dropId: 'drop', visibility: 'all', limit: 1001, includeUndated: true,
+        startAfter: { processedAt: null, documentPath: 'drops/drop/deliveryOrders/1' } }),
+      fulfillmentFigureInputsQuery('little_swag_boxes'),
       pendingReadyNotificationsQuery({ limit: 8, owner: 'owner', startAfterPath: 'drops/a/deliveryOrders/1' }),
       pendingReadyNotificationsQuery({ limit: 8, startAfterPath: 'drops/a/deliveryOrders/1' }),
       packStatusOutboxDueQuery({ dropId: 'drop', dueAtMs: 1, limit: 4 }),
@@ -1014,6 +1044,27 @@ test('Commerce D1 checker rejects shipment scans, partial cursor seeks, and temp
       : query(requestedSql)), /does not search by owner and Stripe session/);
   } finally {
     database.close();
+  }
+});
+
+test('Commerce D1 checker requires full index seeks in both fulfillment visibility branches', context => {
+  const database = currentDatabase();
+  context.after(() => database.close());
+  const query = localQuery(database);
+  for (const target of [
+    fulfillmentOrdersQuery({ dropId: 'drop', visibility: 'all', limit: 1001,
+      startAfter: { processedAt: { seconds: 1, nanos: 1 }, documentPath: 'drops/drop/deliveryOrders/1' } }),
+    fulfillmentOrdersQuery({ dropIds: ['drop', 'drop_b'], visibility: 'all', limit: 1001, includeUndated: true,
+      startAfter: { processedAt: { seconds: 1, nanos: 1 }, documentPath: 'drops/drop/deliveryOrders/1' } }),
+    fulfillmentFigureInputsQuery('little_swag_boxes'),
+  ]) {
+    const sql = `EXPLAIN QUERY PLAN ${renderCommerceQuerySql(target)}`;
+    const plan = query(sql);
+    const branch = plan.find(row => String(row.detail).includes('commerce_delivery_orders_visibility_cursor'));
+    assert.ok(branch);
+    branch.detail = 'SEARCH commerce_documents USING INDEX commerce_delivery_orders_visibility_cursor (drop_id=?)';
+    assert.throws(() => checkCommerceD1(requested => requested === sql ? plan : query(requested)),
+      /does not seek each visibility and cursor range/);
   }
 });
 

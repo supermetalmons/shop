@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { deliveryOrderOwnersQuery } from '../src/commerceQueries.ts';
+import { deliveryOrderOwnersQuery, fulfillmentFigureInputsQuery } from '../src/commerceQueries.ts';
+import { LITTLE_SWAG_BOXES_DROP_ID } from '../../../../shared/fulfillmentDuplicates.ts';
+import { MAX_FULFILLMENT_ORDER_DROPS } from '../../../../shared/fulfillmentOrdersPagination.ts';
 import { parseReadyNotificationCandidate, parseStripeTerminalNotificationCandidate } from '../src/commerceDiscoveryCandidates.ts';
 import {
   CommerceRepositoryError,
@@ -89,7 +91,7 @@ function assertAuthoritativeReadBatch(observation: CommerceD1BatchObservation): 
     return;
   }
   assert.match(dataSql, /(?:FROM|JOIN) commerce_documents/);
-  if (/INDEXED BY commerce_documents_drop_processed_cursor/.test(dataSql)) {
+  if (/INDEXED BY commerce_(?:documents_drop_processed|delivery_orders_visibility)_cursor/.test(dataSql)) {
     assert.match(dataSql, /LIMIT CASE WHEN EXISTS \(SELECT 1 FROM commerce_authority_control WHERE singleton = 1 AND authority_state = 'd1'\) THEN \? ELSE 0 END/);
   } else if (/INDEXED BY commerce_(?:stripe_checkouts_manual_review|delivery_orders_shipment)_cursor/.test(dataSql)) {
     assert.match(dataSql, /EXISTS \(SELECT 1 FROM commerce_authority_control WHERE singleton = 1 AND authority_state = 'd1'\)/);
@@ -396,6 +398,140 @@ test('native cursors preserve nanosecond and document-path ordering across times
   }), []);
 });
 
+test('fulfillment visibility seeks through ties and undated rows and tracks committed status changes', async context => {
+  const calls: CommerceD1CallObservation[] = [];
+  const harness = createCommerceD1Harness({ observeCall: (call) => calls.push(call) });
+  context.after(() => harness.database.close());
+  const repository = new D1CommerceRepository(harness.db);
+  const key = (id: string) => commerceKeys.deliveryOrder('drop', id);
+  const processedAt = { seconds: 123, nanos: 123_456_789 };
+  const ready = { status: 'ready_to_ship' };
+  seedCommerceDocuments(harness, [
+    { key: key('1'), data: { ...ready, fulfillmentStatus: ' Preparing ' }, processedAt },
+    { key: key('2'), data: { ...ready, fulfillmentStatus: 'Shipped' }, processedAt },
+    { key: key('3'), data: { ...ready, source: '\t\nadmin_irl_redeem\u00a0\ufeff', fulfillmentStatus: 'Shipped' }, processedAt },
+    { key: key('4'), data: { ...ready, source: 'admin_receipt_issuance' }, processedAt },
+    { key: key('5'), data: { ...ready, fulfillmentStatus: ' Shipped ' } },
+    { key: key('6'), data: { ...ready, source: 'admin_irl_redeem' } },
+    { key: key('7'), data: { ...ready, fulfillmentStatus: 'Shipped' } },
+    { key: key('8'), data: { status: 'processing' }, processedAt },
+    { key: commerceKeys.deliveryOrder('other', '9'), data: ready, processedAt },
+  ]);
+
+  type Query = Parameters<D1CommerceRepository['queryFulfillmentOrders']>[0];
+  async function ids(visibility?: Query['visibility']) {
+    let startAfter: Query['startAfter'];
+    const result: string[] = [];
+    for (;;) {
+      const [order] = await readWithSingleBatch(calls, () => repository.queryFulfillmentOrders({
+        dropId: 'drop', visibility, limit: 1, includeUndated: true, startAfter,
+      }));
+      if (!order) return result;
+      assert.ok(!result.includes(order.key.documentId));
+      result.push(order.key.documentId);
+      startAfter = { processedAt: order.processedAt, documentPath: order.key.path };
+    }
+  }
+
+  assert.deepEqual(await ids(), ['4', '3', '2', '1', '7', '6', '5']);
+  assert.deepEqual(await ids('all'), ['4', '2', '1', '7', '5']);
+  assert.deepEqual(await ids('redeemed_for_irl'), ['3', '6']);
+  assert.deepEqual(await ids('not_shipped'), ['4', '1', '5']);
+  assert.deepEqual(await ids('shipped'), ['2', '7']);
+  await repository.run(1000, async unit => {
+    await unit.update(key('1'), { fulfillmentStatus: 'Shipped' });
+    await unit.update(key('2'), { fulfillmentStatus: commerceFieldValue.delete() });
+    await unit.update(key('8'), { status: 'ready_to_ship' });
+  });
+  assert.deepEqual(await ids('not_shipped'), ['8', '4', '2', '5']);
+  assert.deepEqual(await ids('shipped'), ['1', '7']);
+  pauseCommerce(harness);
+  await assert.rejects(repository.queryFulfillmentOrders({ dropId: 'drop', visibility: 'all', limit: 1 }), isUnavailableCommerceError);
+});
+
+test('global fulfillment pages merge drop and shipping ranges by nanoseconds and full document path', async context => {
+  const calls: CommerceD1CallObservation[] = [];
+  const harness = createCommerceD1Harness({ observeCall: call => calls.push(call) });
+  context.after(() => harness.database.close());
+  const repository = new D1CommerceRepository(harness.db);
+  const dropIds = ['a-b', 'a_z', 'a'];
+  const key = commerceKeys.deliveryOrder;
+  const ready = { status: 'ready_to_ship' };
+  const shipped = { ...ready, fulfillmentStatus: 'Shipped' };
+  const tie = { seconds: 100, nanos: 123_000_001 };
+  seedCommerceDocuments(harness, [
+    { key: key('a', '3'), data: ready, processedAt: tie },
+    { key: key('a-b', '9'), data: shipped, processedAt: tie },
+    { key: key('a_z', '1'), data: ready, processedAt: tie },
+    { key: key('a', '4'), data: shipped, processedAt: { ...tie, nanos: tie.nanos + 1 } },
+    { key: key('a-b', '6'), data: ready },
+    { key: key('a_z', '5'), data: shipped },
+    { key: key('a', '7'), data: ready },
+    { key: key('a', '8'), data: { ...shipped, source: 'admin_irl_redeem' }, processedAt: tie },
+    { key: key('a', '10'), data: { status: 'processing' }, processedAt: tie },
+    { key: key('other', '11'), data: ready, processedAt: tie },
+  ]);
+  for (const [visibility, expected] of [
+    ['all', ['4', '1', '3', '9', '5', '7', '6']],
+    ['not_shipped', ['1', '3', '7', '6']],
+    ['shipped', ['4', '9', '5']],
+    ['redeemed_for_irl', ['8']],
+  ] as const) {
+    const results: string[] = [];
+    let startAfter: Parameters<D1CommerceRepository['queryFulfillmentOrders']>[0]['startAfter'];
+    for (;;) {
+      const page = await readWithSingleBatch(calls, () => repository.queryFulfillmentOrders({
+        dropIds, visibility, includeUndated: true, startAfter, limit: 2,
+      }));
+      const last = page.at(-1);
+      if (!last) break;
+      assert.ok(page.length <= 2);
+      results.push(...page.map(order => order.key.documentId));
+      assert.ok(results.length <= expected.length);
+      startAfter = { processedAt: last.processedAt, documentPath: last.key.path };
+    }
+    assert.deepEqual(results, expected);
+  }
+});
+
+test('the duplicate figure projection preserves legacy IDs and claim order without returning private fields', async context => {
+  const calls: CommerceD1CallObservation[] = [];
+  const harness = createCommerceD1Harness({ observeCall: call => calls.push(call) });
+  context.after(() => harness.database.close());
+  const repository = new D1CommerceRepository(harness.db);
+  const key = (id: string) => commerceKeys.deliveryOrder(LITTLE_SWAG_BOXES_DROP_ID, id);
+  const ready = { status: 'ready_to_ship' };
+  seedCommerceDocuments(harness, [
+    { key: key('3'), data: {
+      ...ready, deliveryId: '3.0', addressSnapshot: { email: 'private@example.com' },
+      items: [null, 'bad', 0, [], { kind: 'dude', refId: '02', assetId: 'private-dude' },
+        { kind: 'relic', refId: 2 }, { kind: 'box', refId: 7, assetId: 'private-box' }],
+      irlClaims: [null, 'bad', [], { boxId: 7, dudeIds: [4], code: 'private-code' },
+        { boxId: '7', dudeIds: ['335'], boxAssetId: 'private-box' }, { boxId: 8, dudeIds: 'private-invalid' }],
+    } },
+    { key: key('2'), data: { ...ready, items: { bad: { kind: 'dude', refId: 2 } }, irlClaims: { bad: { boxId: 7 } } } },
+    { key: key('1'), data: ready },
+  ]);
+  const query = fulfillmentFigureInputsQuery(LITTLE_SWAG_BOXES_DROP_ID);
+  const rows = harness.database.prepare(query.sql).all(...query.bindings);
+  assert.deepEqual(rows.map(row => row.document_id), ['3', '2', '1']);
+  assert.doesNotMatch(JSON.stringify(rows), /private|assetId|boxAssetId/);
+  assert.deepEqual(JSON.parse(String(rows[0].delivery_id_json)), '3.0');
+  assert.deepEqual(JSON.parse(String(rows[0].items_json)), [{ kind: 'dude', refId: '02' }, { kind: 'box', refId: 7 }]);
+  assert.deepEqual(JSON.parse(String(rows[0].irl_claims_json)), [
+    { boxId: 7, dudeIds: [4] }, { boxId: '7', dudeIds: ['335'] }, { boxId: 8, dudeIds: [] },
+  ]);
+  for (const row of rows.slice(1)) {
+    assert.equal(row.items_json, '[]');
+    assert.equal(row.irl_claims_json, '[]');
+  }
+  assert.deepEqual(await readWithSingleBatch(calls, () => repository.queryFulfillmentDuplicateFigures()),
+    [{ figureId: 2, mediaId: 2, count: 1 }]);
+  pauseCommerce(harness);
+  assert.deepEqual(harness.database.prepare(query.sql).all(...query.bindings), []);
+  await assert.rejects(repository.queryFulfillmentDuplicateFigures(), isUnavailableCommerceError);
+});
+
 test('shipment pages filter owner, kind, source, and status across drops', async (context) => {
   const harness = createCommerceD1Harness();
   context.after(() => harness.database.close());
@@ -549,6 +685,18 @@ test('named reads reject empty owners and invalid fulfillment pagination before 
   await assert.rejects(repository.queryShipmentHistoryPage({ owner: '', limit: 1 }), isInvalidArgument);
   for (const limit of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
     await assert.rejects(repository.queryFulfillmentOrders({ dropId: 'drop', limit }), isInvalidArgument);
+  }
+  for (const dropIds of [[], ['drop', 'drop'], ['drop', 'bad/path'],
+    Array.from({ length: MAX_FULFILLMENT_ORDER_DROPS + 1 }, (_, i) => String(i))]) {
+    await assert.rejects(repository.queryFulfillmentOrders({
+      dropIds, visibility: 'all', limit: 1, includeUndated: true,
+    }), isInvalidArgument);
+  }
+  for (const documentPath of ['drops/other/deliveryOrders/2', 'drops/drop/stripeCheckouts/1']) {
+    await assert.rejects(repository.queryFulfillmentOrders({
+      dropIds: ['drop'], visibility: 'shipped', limit: 1, includeUndated: true,
+      startAfter: { processedAt: null, documentPath },
+    }), isInvalidArgument);
   }
   for (const startAfter of [
     null,

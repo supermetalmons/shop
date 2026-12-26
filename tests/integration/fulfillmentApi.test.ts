@@ -34,7 +34,8 @@ function fulfillmentClient(t: TestContext, providerFetch: typeof fetch, fields: 
   const client = createFulfillmentApiClient(workerApiCall({ authSubject: OWNER, token: 'test-token' }, (path, request) => {
     const route = Object.values(fulfillmentRoutes).find(route => route.path === path);
     assert.ok(route, `Unexpected fulfillment route ${path}`);
-    return route.path === fulfillmentRoutes.orders.path || route.path === fulfillmentRoutes.manualReview.path
+    return route.path === fulfillmentRoutes.orders.path || route.path === fulfillmentRoutes.manualReview.path ||
+      route.path === fulfillmentRoutes.duplicateFigures.path
       ? handleStaffReadRequest(request, env, route.path, {}, reads)
       : handleProfileWriteRequest(request, env, route.path, {}, writes);
   }));
@@ -66,7 +67,7 @@ test('fulfillment clients read and update the same order through the Worker', as
   assert.deepEqual(await client.listFulfillmentManualReviewCheckouts({ dropId }), { checkouts: [], nextCursor: null });
 });
 
-test('complete fulfillment reads reach matches beyond a full page of filtered undated orders', async t => {
+test('complete fulfillment reads skip excluded undated orders before paging', async t => {
   const client = fulfillmentClient(t, async () => assert.fail('Unexpected provider call'));
   await client.fixture.repository.run(NOW_MS, async unit => {
     for (const id of [8, 9]) {
@@ -80,7 +81,7 @@ test('complete fulfillment reads reach matches beyond a full page of filtered un
     dropIds: [dropId], orderVisibilityFilter: 'not_shipped', isCurrentScope: () => true,
     onProgress: count => progress.push(count),
   }, request => client.listFulfillmentOrders({ ...request, limit: 2 }));
-  assert.deepEqual(progress, [0, 1]);
+  assert.deepEqual(progress, [1]);
   assert.deepEqual(orders.map(order => order.deliveryId), [deliveryId]);
 });
 

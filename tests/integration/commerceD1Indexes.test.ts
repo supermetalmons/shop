@@ -3,12 +3,14 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { sqlSchemaFingerprint } from '../../scripts/shared/sqlSchemaFingerprint.ts';
+import { MAX_FULFILLMENT_ORDER_DROPS } from '../../shared/fulfillmentOrdersPagination.ts';
 import {
   adminIrlRedeemWorkflowStatusQuery,
   deliveryOrdersByOwnerQuery,
   deliveryRecoveryPageQuery,
   dueReadyNotificationsQuery,
   dueStripeTerminalNotificationsQuery,
+  fulfillmentFigureInputsQuery,
   fulfillmentOrdersQuery,
   legacyClaimAssignmentsQuery,
   manualReviewCheckoutsQuery,
@@ -1450,6 +1452,71 @@ test('fulfillment pagination seeks timestamp and null rows without temporary sor
     }
   } finally {
     db.close();
+  }
+});
+
+test('fulfillment visibility migration indexes existing orders and merges every cursor range without sorting', t => {
+  const db = database();
+  t.after(() => db.close());
+  const insert = db.prepare(`INSERT INTO commerce_documents (
+    document_path, document_kind, drop_id, document_id, document_json,
+    version, create_time, update_time, processed_at_seconds, processed_at_nanos
+  ) VALUES (?, 'delivery_order', 'drop', ?, ?, 1, 'created', 'updated', ?, ?)`);
+  runDocumentEpoch(db, () => {
+    for (let id = 1; id <= 500; id++) {
+      const data = {
+        deliveryId: id, status: 'ready_to_ship', source: id % 5 === 0 ? ' \u2000admin_irl_redeem\u2028' : 'stripe_offchain',
+        fulfillmentStatus: id % 2 === 0 ? 'Shipped' : 'Preparing',
+        items: [{ kind: 'dude', refId: id }], irlClaims: [], addressSnapshot: { encrypted: 'private' },
+      };
+      insert.run(`drops/drop/deliveryOrders/${id}`, String(id), JSON.stringify(data), id <= 450 ? id : null, id <= 450 ? 0 : null);
+    }
+  });
+  const documents = db.prepare('SELECT document_path, document_json, version FROM commerce_documents ORDER BY document_path').all();
+  const authority = db.prepare('SELECT * FROM commerce_authority_control').get();
+  runMigration(db, readFileSync(
+    new URL('../../cloud/workers/api/commerce-migrations/0059_fulfillment_visibility.sql', import.meta.url), 'utf8',
+  ));
+  assert.deepEqual(db.prepare('SELECT document_path, document_json, version FROM commerce_documents ORDER BY document_path').all(), documents);
+  assert.deepEqual(db.prepare('SELECT * FROM commerce_authority_control').get(), authority);
+
+  const figures = fulfillmentFigureInputsQuery('drop');
+  const dropIds = ['drop', ...Array.from({ length: MAX_FULFILLMENT_ORDER_DROPS - 1 }, (_, i) => `other-${i}`)];
+  for (const analyze of [false, true]) {
+    if (analyze) db.exec('ANALYZE');
+    for (const visibility of ['all', 'not_shipped', 'shipped', 'redeemed_for_irl'] as const) {
+      for (const startAfter of [
+        undefined,
+        { processedAt: { seconds: 100, nanos: 0 }, documentPath: 'drops/drop/deliveryOrders/100' },
+        { processedAt: null, documentPath: 'drops/drop/deliveryOrders/475' },
+      ]) {
+        for (const scope of [{ dropId: 'drop' }, { dropIds }]) {
+          const query = fulfillmentOrdersQuery({ ...scope, visibility, limit: 20, includeUndated: true, startAfter });
+          assert.ok(query.bindings.length <= 100);
+          const plan = planDetails(db, query);
+          assert.doesNotMatch(plan, /SCAN commerce_documents|USE TEMP B-TREE/);
+          const branches = (scope.dropIds?.length ?? 1) * (visibility === 'all' ? 2 : 1);
+          const seeks = plan.match(/SEARCH commerce_documents USING INDEX commerce_delivery_orders_visibility_cursor \(drop_id=\? AND fulfillment_visibility=\?.*/g) ?? [];
+          assert.equal(seeks.length, branches * (startAfter?.processedAt ? 2 : 1), plan);
+          if (startAfter?.processedAt) {
+            assert.equal(seeks.filter(s => s.includes('(processed_at_seconds,processed_at_nanos,document_path)<(?,?,?)')).length, branches);
+            assert.equal(seeks.filter(s => s.includes('processed_at_seconds=?)')).length, branches);
+          } else if (startAfter) {
+            assert.ok(seeks.every(s => s.includes('processed_at_seconds=? AND processed_at_nanos=? AND document_path<?')));
+          }
+        }
+      }
+    }
+    const plan = planDetails(db, figures);
+    assert.match(plan, /MERGE \(UNION ALL\)/);
+    assert.doesNotMatch(plan, /SCAN commerce_documents|USE TEMP B-TREE/);
+    const rows = db.prepare(figures.sql).all(...figures.bindings);
+    assert.equal(rows.length, 400);
+    assert.deepEqual({ ...rows[0] }, {
+      document_id: '449', source: 'stripe_offchain', fulfillment_status: 'Preparing', delivery_id_json: '449',
+      items_json: '[{"kind":"dude","refId":449}]', irl_claims_json: '[]',
+    });
+    assert.equal(rows.at(-1)?.document_id, '451');
   }
 });
 

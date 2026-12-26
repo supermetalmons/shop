@@ -19,6 +19,11 @@ type OrderTracking = Pick<FulfillmentOrder, 'fulfillmentTrackingCode' | 'fulfill
 
 export type StatusTrackingDraft = { mode: 'manual'; value: string } | { mode: 'carrier' };
 
+export type StatusSaveResult = {
+  response: DeliveryOrderFulfillmentResponse;
+  carrierRetry?: string;
+};
+
 export function statusTracking(order: FulfillmentOrder | null, draft?: StatusTrackingDraft) {
   const saved = normalizeOptionalFulfillmentTrackingCode(order?.fulfillmentTrackingCode);
   const carrierLink = shipStationTrackingHref(order?.shipstationLabel);
@@ -35,6 +40,18 @@ export function statusTracking(order: FulfillmentOrder | null, draft?: StatusTra
     input, request, saved, useCarrier,
     changed: useCarrier || value !== (saved ?? ''),
     canSelectCarrier: Boolean(carrierLink && !useCarrier && (saved === carrierLink || value !== carrierLink)),
+  };
+}
+
+export function statusSaveResult(
+  response: DeliveryOrderFulfillmentResponse,
+  tracking: ReturnType<typeof statusTracking>,
+): StatusSaveResult {
+  if (response.fulfillmentStatus !== 'Shipped' || !tracking.useCarrier || !tracking.saved ||
+    response.fulfillmentTrackingVersion !== undefined || response.fulfillmentTrackingCode !== tracking.saved) return { response };
+  return {
+    response,
+    carrierRetry: `Order ${response.deliveryId} is marked Shipped. We couldn't confirm automatic tracking updates. Try saving the carrier link again in a moment.`,
   };
 }
 

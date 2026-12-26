@@ -121,6 +121,7 @@ function createReadRepositoryFixture(providerFetch: ProfileProviderFetch) {
       return await response.json() as ShipmentHistoryPage;
     },
     queryShipmentPresence: async () => assert.fail('Unexpected shipment presence query'),
+    queryFulfillmentDuplicateFigures: async () => assert.fail('Unexpected duplicate figures query'),
     queryFulfillmentOrders: (args: Parameters<D1CommerceRepository['queryFulfillmentOrders']>[0]) =>
       loadDocuments({ operation: 'queryFulfillmentOrders', ...args }),
     queryManualReviewCheckouts: (args: Parameters<D1CommerceRepository['queryManualReviewCheckouts']>[0]) =>

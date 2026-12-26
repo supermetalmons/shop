@@ -3,6 +3,7 @@ import type { FulfillmentOrder } from '../types';
 export type FulfillmentOrderGroup = {
   pageIndex: number;
   groupKey: string;
+  firstOrderKey: string;
   orders: FulfillmentOrder[];
   collapseSharedContact: boolean;
 };
@@ -14,19 +15,6 @@ export function fulfillmentOrderKey(order: Pick<FulfillmentOrder, 'dropId' | 'de
 function fulfillmentOrderGroupKey(order: FulfillmentOrder): string {
   const owner = typeof order.owner === 'string' ? order.owner.trim() : '';
   return owner ? `owner:${owner}` : `delivery:${fulfillmentOrderKey(order)}`;
-}
-
-function fulfillmentOrderSortValue(order: FulfillmentOrder): number {
-  return order.processedAt || order.createdAt || 0;
-}
-
-export function sortFulfillmentOrders(orders: readonly FulfillmentOrder[]): FulfillmentOrder[] {
-  return [...orders].sort(
-    (a, b) =>
-      fulfillmentOrderSortValue(b) - fulfillmentOrderSortValue(a) ||
-      a.dropId.localeCompare(b.dropId) ||
-      b.deliveryId - a.deliveryId,
-  );
 }
 
 export function dedupeOrdersByKey(
@@ -93,26 +81,22 @@ export function groupFulfillmentOrders(args: {
   const orderByKey = new Map(args.orders.map((order) => [fulfillmentOrderKey(order), order] as const));
   const groups: FulfillmentOrderGroup[] = [];
   args.pageOrderKeys.forEach((pageOrderKeys, pageIndex) => {
-    const visibleGroups = new Map<string, FulfillmentOrder[]>();
-    pageOrderKeys.forEach((orderKey) => {
-      const order = orderByKey.get(orderKey);
-      if (!order || !args.visibleOrderKeys.has(orderKey)) return;
-      const groupKey = fulfillmentOrderGroupKey(order);
-      const visibleGroupOrders = visibleGroups.get(groupKey);
-      if (visibleGroupOrders) {
-        visibleGroupOrders.push(order);
-      } else {
-        visibleGroups.set(groupKey, [order]);
+    let group: FulfillmentOrderGroup | undefined;
+    for (const key of pageOrderKeys) {
+      const order = orderByKey.get(key);
+      if (!order) {
+        group = undefined;
+        continue;
       }
-    });
-    visibleGroups.forEach((visibleGroupOrders, groupKey) => {
-      groups.push({
-        pageIndex,
-        groupKey,
-        orders: visibleGroupOrders,
-        collapseSharedContact: canCollapseFulfillmentOrderGroupContact(visibleGroupOrders),
-      });
-    });
+      const groupKey = fulfillmentOrderGroupKey(order);
+      if (group?.groupKey !== groupKey) {
+        group = { pageIndex, groupKey, firstOrderKey: key, orders: [], collapseSharedContact: false };
+      }
+      if (!args.visibleOrderKeys.has(key)) continue;
+      if (!group.orders.length) groups.push(group);
+      group.orders.push(order);
+    }
   });
+  for (const group of groups) group.collapseSharedContact = canCollapseFulfillmentOrderGroupContact(group.orders);
   return groups;
 }

@@ -60,3 +60,25 @@ test('complete order reads require explicit completion and advance through undat
     await assert.rejects(read(invalid, undated), /Invalid fulfillment orders response/);
   }
 });
+
+test('merged pages require a selected drop and advance by full document path when timestamps tie', async () => {
+  const dropIds = [dropId, 'little_swag_boxes'];
+  const first = { ...cursor, dropId: dropIds[1], id: '1' };
+  const second = { ...cursor, dropId };
+  const read = (nextCursor: unknown, previous?: FulfillmentOrdersCursor) =>
+    createFulfillmentApiClient(async (_route, body) => {
+      assert.deepEqual(body, { dropIds, limit: 10, cursor: previous, includeUndated: true, visibility: 'all' });
+      return { orders: [], nextCursor };
+    }).listFulfillmentOrders({ dropIds, cursor: previous, limit: 10, includeUndated: true, visibility: 'all' });
+
+  for (const processedAt of [cursor.processedAt, null]) {
+    const before = { ...first, processedAt };
+    const after = { ...second, processedAt };
+    assert.deepEqual((await read(after, before)).nextCursor, after);
+    for (const invalid of [
+      before, after, { ...cursor, processedAt }, { ...after, dropId: 'outside' },
+      { ...after, id: 'a/b' }, { ...after, extra: true },
+    ]) await assert.rejects(read(invalid, after), /Invalid fulfillment orders response/);
+  }
+  await assert.rejects(page(first), /Invalid fulfillment orders response/);
+});

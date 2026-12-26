@@ -2,32 +2,32 @@ import { FULFILLMENT_ORDER_LIMIT, isFulfillmentOrdersCursor } from '../../shared
 import { listFulfillmentOrders } from '../api/fulfillment';
 import { filterFulfillmentOrdersByVisibility, type FulfillmentOrderVisibilityFilter } from '../lib/fulfillmentOrderVisibility';
 import type { FulfillmentOrder, FulfillmentOrdersCursor } from '../types';
-import { dedupeOrdersByKey, fulfillmentOrderKey, sortFulfillmentOrders } from './orders';
+import { dedupeOrdersByKey, fulfillmentOrderKey } from './orders';
 
-export type CursorsByDropId = Record<string, FulfillmentOrdersCursor | null>;
+const SCROLL_PAGE_SIZE = 100;
 
 export async function fetchFulfillmentOrderPage(
   dropIds: readonly string[],
-  cursors: CursorsByDropId | null,
+  cursor: FulfillmentOrdersCursor | null,
   listOrders: typeof listFulfillmentOrders,
-  includeUndated = false,
-  signal?: AbortSignal,
+  { visibility, mode, signal }: {
+    visibility: FulfillmentOrderVisibilityFilter;
+    mode: 'scroll' | 'export';
+    signal?: AbortSignal;
+  },
 ) {
-  const remaining = dropIds.filter(dropId => !cursors || cursors[dropId]);
-  const cursorsByDropId = { ...cursors };
-  const pages = await Promise.all(remaining.map(async dropId => {
-    const cursor = cursors?.[dropId] ?? null;
-    const { orders, nextCursor } = await listOrders({
-      dropId, cursor, limit: FULFILLMENT_ORDER_LIMIT, ...(includeUndated && { includeUndated }),
-    }, signal);
-    if (includeUndated && nextCursor === undefined) throw new Error('Could not confirm the last page of orders.');
-    if (nextCursor != null && !isFulfillmentOrdersCursor(nextCursor, cursor, includeUndated)) {
-      throw new Error('Invalid fulfillment orders cursor.');
-    }
-    cursorsByDropId[dropId] = nextCursor ?? null;
-    return orders;
-  }));
-  return { orders: sortFulfillmentOrders(dedupeOrdersByKey(pages.flat())), cursorsByDropId };
+  if (!dropIds.length) return { orders: [], nextCursor: null };
+  const limit = mode === 'export' ? FULFILLMENT_ORDER_LIMIT : SCROLL_PAGE_SIZE;
+  const multiple = dropIds.length > 1;
+  const { orders, nextCursor } = await listOrders({
+    ...(multiple ? { dropIds } : { dropId: dropIds[0] }),
+    cursor, limit, visibility, includeUndated: true,
+  }, signal);
+  if (nextCursor === undefined) throw new Error('Could not confirm the last page of orders.');
+  if (nextCursor !== null && !isFulfillmentOrdersCursor(nextCursor, cursor, true, multiple ? dropIds : undefined)) {
+    throw new Error('Invalid fulfillment orders cursor.');
+  }
+  return { orders: dedupeOrdersByKey(orders), nextCursor };
 }
 
 type CompleteOrdersOptions = {
@@ -44,20 +44,22 @@ export async function loadAllFulfillmentOrders(
 ): Promise<FulfillmentOrder[]> {
   const seen = new Set<string>();
   const matches: FulfillmentOrder[] = [];
-  let cursors: CursorsByDropId | null = null;
+  let cursor: FulfillmentOrdersCursor | null = null;
   const checkScope = () => {
     signal?.throwIfAborted();
     if (!isCurrentScope()) throw new DOMException('Fulfillment selection changed.', 'AbortError');
   };
   do {
     checkScope();
-    const page = await fetchFulfillmentOrderPage(dropIds, cursors, listOrders, true, signal);
+    const page = await fetchFulfillmentOrderPage(dropIds, cursor, listOrders, {
+      mode: 'export', visibility: orderVisibilityFilter, signal,
+    });
     checkScope();
     const fresh = page.orders.filter(order => !seen.has(fulfillmentOrderKey(order)));
     for (const order of fresh) seen.add(fulfillmentOrderKey(order));
     matches.push(...filterFulfillmentOrdersByVisibility(fresh, orderVisibilityFilter));
     onProgress?.(matches.length);
-    cursors = page.cursorsByDropId;
-  } while (Object.values(cursors).some(Boolean));
+    cursor = page.nextCursor;
+  } while (cursor !== null);
   return matches;
 }
