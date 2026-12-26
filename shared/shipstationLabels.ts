@@ -313,12 +313,3 @@ export async function voidShipStationLabel(
     shipStationLabelVoidRejectionMessage(reasonCode),
   );
 }
-
-export async function adoptOrPurchaseShipStationLabel<T extends ShipStationLabelResult>(
-  findExisting: () => Promise<T | null>,
-  purchase: () => Promise<ShipStationLabelResult>,
-): Promise<{ result: T; alreadyPurchased: true } | { result: ShipStationLabelResult; alreadyPurchased: false }> {
-  const existing = await findExisting();
-  if (existing) return { result: existing, alreadyPurchased: true };
-  return { result: await purchase(), alreadyPurchased: false };
-}

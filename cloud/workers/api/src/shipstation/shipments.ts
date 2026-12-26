@@ -20,11 +20,7 @@ import {
   validateShipStationShipTo,
   type ShipStationAddress,
 } from '../../../../../shared/shipstationAddress.js';
-import {
-  defaultShipStationPackage,
-  normalizeShipStationPackage,
-  SHIPSTATION_PACKAGE_RANGE_MESSAGE,
-} from '../../../../../shared/shipstationPackage.js';
+import { defaultShipStationPackage } from '../../../../../shared/shipstationPackage.js';
 import type {
   AddFulfillmentOrderToShipStationResponse,
   ShipStationAddressPatch,
@@ -39,9 +35,9 @@ import {
 } from '../profileWriteRates.js';
 import {
   shipStationRatesSchema,
-  supportedDropId,
-  requireFulfillmentAccess,
-  requireShipStationEnabled,
+  requireShipStationDrop,
+  shipStationApiKey,
+  shipStationPackageOverride,
   ShipStationProfileError,
   profileErrorForShipStation,
   decryptFulfillmentAddress,
@@ -140,14 +136,9 @@ async function addFulfillmentOrderToShipStation(
   common: ProfileWriteOperationContext,
   env: ProfileWriteEnv,
 ): Promise<AddFulfillmentOrderToShipStationResponse> {
-  const dropId = supportedDropId(body.dropId);
-  requireFulfillmentAccess(wallet, dropId);
-  requireShipStationEnabled(dropId);
-  const packageOverride = body.package ? normalizeShipStationPackage(body.package) : null;
-  if (body.package && !packageOverride) {
-    throw new ProfileReadError('invalid-argument', 400, SHIPSTATION_PACKAGE_RANGE_MESSAGE);
-  }
-  const apiKey = typeof env.SHIPSTATION_API_KEY === 'string' ? env.SHIPSTATION_API_KEY.trim() : '';
+  const dropId = requireShipStationDrop(body.dropId, wallet);
+  const packageOverride = shipStationPackageOverride(body.package);
+  const apiKey = shipStationApiKey(env);
   if (!apiKey) throw new ShipStationProfileError('failed-precondition', 409, 'ShipStation API key is not configured');
   const shipFromSecret = typeof env.SHIPSTATION_SHIP_FROM === 'string' ? env.SHIPSTATION_SHIP_FROM.trim() : '';
   let shipFrom: ReturnType<typeof parseShipStationShipFrom>;
@@ -159,16 +150,14 @@ async function addFulfillmentOrderToShipStation(
   }
   const addressSecret = typeof env.ADDRESS_DECRYPTION_SECRET === 'string' ? env.ADDRESS_DECRYPTION_SECRET : '';
   const claimId = crypto.randomUUID();
-  let claimWriteAttempted = false;
-  let postAttempted = false;
-  let shipmentCreated = false;
+  const creation: { phase: 'checking' | 'claiming' | 'submitted' | 'created' } = { phase: 'checking' };
   try {
     const claim = await claimFulfillmentShipStationShipment({
       claimId,
       common,
       deliveryId: body.deliveryId,
       dropId,
-      onWriteAttempt: () => { claimWriteAttempted = true; },
+      onWriteAttempt: () => { creation.phase = 'claiming'; },
       wallet,
     });
     if (claim.alreadyAdded) {
@@ -231,7 +220,7 @@ async function addFulfillmentOrderToShipStation(
       if (customsDeclaration) {
         requireShipStationPackageWeight(appliedPackage, customsDeclaration.totalNetWeightOunces);
       }
-      postAttempted = true;
+      creation.phase = 'submitted';
       shipment = await createShipStationShipment(apiKey, {
         external_shipment_id: externalShipmentId,
         shipment_number: String(body.deliveryId),
@@ -252,7 +241,7 @@ async function addFulfillmentOrderToShipStation(
         fetch: common.providerFetch,
         signal: common.signal,
       });
-      shipmentCreated = true;
+      creation.phase = 'created';
     }
     const shipmentId = optionalString(shipment.shipment_id);
     if (!shipmentId) throw new ShipStationRatesProviderError('internal', 'ShipStation did not return a shipment id');
@@ -281,12 +270,12 @@ async function addFulfillmentOrderToShipStation(
     const failureCode = error instanceof ShipStationRatesProviderError || error instanceof ProfileReadError
       ? error.code
       : 'internal';
-    const mayHaveCreated = shipmentCreated || (postAttempted && (
+    const mayHaveCreated = creation.phase === 'created' || (creation.phase === 'submitted' && (
       failureCode === 'deadline-exceeded' ||
       failureCode === 'unavailable' ||
       failureCode === 'internal'
     ));
-    if (claimWriteAttempted) {
+    if (creation.phase !== 'checking') {
       await safelyTransitionFulfillmentShipStationShipmentClaim({
         claimId,
         common,

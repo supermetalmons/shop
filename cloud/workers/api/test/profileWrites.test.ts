@@ -12,7 +12,7 @@ import {
 import { setFulfillmentAddress } from '../src/fulfillmentAddressStore.ts';
 import type { FulfillmentStoreContext } from '../src/profileWriteCommerce.ts';
 import { claimShipStationRateRefresh } from '../src/shipstation/rateStore.ts';
-import { transitionFulfillmentShipStationLabelPurchase } from '../src/shipstation/labelStore.ts';
+import { recordPurchaseFailure } from '../src/shipstation/purchaseStore.ts';
 import { createProfileAddressId } from '../../../../shared/profileD1.ts';
 import {
   decryptAddressCipherText,
@@ -979,6 +979,13 @@ test('write routes reject invalid payloads, unauthorized wallets, and missing or
     [FULFILLMENT_SHIPSTATION_LABEL_PATH, { dropId: 'card_nft_2', deliveryId: 7, extra: true }],
     [FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, { ...LABEL_PURCHASE_BODY, extra: true }],
     [FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, { ...LABEL_PURCHASE_BODY, requestId: 'not-a-uuid' }],
+    [FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, { ...LABEL_PURCHASE_BODY, reviewedError: { labelId: 'failed' } }],
+    [FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, {
+      ...LABEL_PURCHASE_BODY, reviewedError: { shipmentId: 'shipment-1', labelId: 'failed', trackingNumber: ' ' },
+    }],
+    [FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, {
+      ...LABEL_PURCHASE_BODY, reviewedError: { shipmentId: 'shipment-1', labelId: 'failed', canRetry: true },
+    }],
     [FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH, {
       ...LABEL_PURCHASE_BODY,
       expectedTotal: { currency: 'usd', amount: Number.POSITIVE_INFINITY },
@@ -1136,7 +1143,7 @@ function assertFulfillmentStoreInputTypes(common: FulfillmentStoreContext): void
     // @ts-expect-error Rate claims own their mutation logic inside the store.
     build: () => ({ updates: { owner: OTHER } }),
   });
-  void transitionFulfillmentShipStationLabelPurchase({
+  void recordPurchaseFailure({
     attemptId: 'attempt',
     common,
     dropId: 'card_nft_binder',

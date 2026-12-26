@@ -1,53 +1,23 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { commerceKeys } from '../../cloud/workers/api/src/commerceRepository.ts';
-import { handleProfileWriteRequest } from '../../cloud/workers/api/src/profileWrites.ts';
-import { handleStaffReadRequest } from '../../cloud/workers/api/src/staffReads.ts';
 import {
-  LABEL_PURCHASE_BODY, LABEL_VOID_BODY, NOW_MS, OWNER, SHIP_FROM, SHIPSTATION_RATE, d1Dependencies, orderFixture,
+  LABEL_PURCHASE_BODY, LABEL_VOID_BODY, NOW_MS, OWNER, SHIP_FROM, SHIPSTATION_RATE,
 } from '../../cloud/workers/api/test/profileWriteTestSupport.ts';
-import { d1StaffDependencies } from '../../cloud/workers/api/test/readTestFixtures.ts';
-import { fulfillmentRoutes } from '../../shared/api/fulfillment.ts';
 import type { FulfillmentTrackingResponse } from '../../shared/contracts.ts';
 import { canAddShipStationShipment } from '../../shared/fulfillmentTracking.ts';
-import { createFulfillmentApiClient, ShipStationPurchaseError } from '../../src/api/fulfillment.ts';
+import { ShipStationPurchaseError } from '../../src/api/fulfillment.ts';
 import { ProfileApiError } from '../../src/api/transport.ts';
 import { loadAllFulfillmentOrders } from '../../src/fulfillment/orderPages.ts';
 import { statusTracking } from '../../src/fulfillment/orderTracking.ts';
 import { canEditFulfillmentOrderAddress } from '../../src/lib/fulfillmentOrderVisibility.ts';
-import { workerApiCall } from '../helpers/workerApiCall.ts';
+import { fulfillmentClient } from '../helpers/fulfillmentClient.ts';
 
 const { deliveryId, dropId } = LABEL_PURCHASE_BODY;
 const full = 'Test Recipient\n100 Main St\nPittsburgh, PA 15222\nUnited States';
 
 function tracking({ fulfillmentTrackingCode, fulfillmentTrackingVersion }: FulfillmentTrackingResponse) {
   return { fulfillmentTrackingCode, fulfillmentTrackingVersion };
-}
-
-function fulfillmentClient(t: TestContext, providerFetch: typeof fetch, fields: Parameters<typeof orderFixture>[1] = {}) {
-  const fixture = orderFixture(t, { addressSnapshot: { countryCode: 'US' }, ...fields });
-  const { env } = fixture;
-  const reads = d1StaffDependencies(providerFetch, {
-    verifyIdentity: async () => ({ kind: 'staff-wallet', wallet: OWNER }),
-  });
-  const writes = d1Dependencies(providerFetch);
-  const client = createFulfillmentApiClient(workerApiCall({ authSubject: OWNER, token: 'test-token' }, (path, request) => {
-    const route = Object.values(fulfillmentRoutes).find(route => route.path === path);
-    assert.ok(route, `Unexpected fulfillment route ${path}`);
-    return route.path === fulfillmentRoutes.orders.path || route.path === fulfillmentRoutes.manualReview.path ||
-      route.path === fulfillmentRoutes.duplicateFigures.path
-      ? handleStaffReadRequest(request, env, route.path, {}, reads)
-      : handleProfileWriteRequest(request, env, route.path, {}, writes);
-  }));
-  async function storedTracking() {
-    const document = await fixture.repository.get(fixture.key);
-    assert.ok(document);
-    return {
-      fulfillmentTrackingCode: document.data.fulfillmentTrackingCode ?? null,
-      fulfillmentTrackingVersion: document.version,
-    };
-  }
-  return { ...client, fixture, storedTracking };
 }
 
 test('fulfillment clients read and update the same order through the Worker', async t => {
@@ -332,6 +302,10 @@ for (const scan of [1, 2]) {
   }
 }
 
+const retryPurchase = {
+  ...LABEL_PURCHASE_BODY, reviewedError: { shipmentId: SHIPSTATION_RATE.shipment_id, labelId: 'failed' },
+};
+
 function clientWithErroredLabel(t: TestContext, providerFetch: typeof fetch) {
   const shipmentId = SHIPSTATION_RATE.shipment_id;
   const { rateId, expectedTotal } = LABEL_PURCHASE_BODY;
@@ -351,7 +325,7 @@ for (const [status, error_code] of [[429, 'rate_limit'], [400, 'rate_expired']] 
       if (pathname === '/v2/labels/failed') return Response.json({}, { status: 404 });
       return Response.json({ errors: [{ error_code }] }, { status });
     });
-    await assert.rejects(client.purchaseFulfillmentShipStationLabel(LABEL_PURCHASE_BODY), error => {
+    await assert.rejects(client.purchaseFulfillmentShipStationLabel(retryPurchase), error => {
       assert.ok(error instanceof ShipStationPurchaseError);
       assert.ok(error.cause instanceof ProfileApiError);
       assert.equal(error.cause.status, status === 429 ? 429 : 409);
@@ -372,7 +346,7 @@ test('a purchase adopts a verified replacement when the stored errored label is 
     if (pathname === '/v2/labels') return Response.json({ labels: [replacement] });
     return Response.json({ ...replacement, tracking_number: 'VERIFIED' });
   });
-  const result = await client.purchaseFulfillmentShipStationLabel(LABEL_PURCHASE_BODY);
+  const result = await client.purchaseFulfillmentShipStationLabel(retryPurchase);
   assert.equal(result.alreadyPurchased, true);
   assert.equal(result.label.labelId, replacement.label_id);
   assert.equal(result.label.trackingNumber, 'VERIFIED');
@@ -395,7 +369,7 @@ for (const [ship_date, action] of [['2026-08-17', 'refresh-rates'], ['2026-08-18
       assert.equal(pathname, '/v2/rates/rate-1');
       return Response.json({}, { status: 429 });
     });
-    await assert.rejects(client.purchaseFulfillmentShipStationLabel(LABEL_PURCHASE_BODY), error => {
+    await assert.rejects(client.purchaseFulfillmentShipStationLabel(retryPurchase), error => {
       assert.ok(error instanceof ShipStationPurchaseError);
       assert.equal(error.action, action);
       return true;
@@ -434,7 +408,7 @@ for (const previousError of [false, true]) {
     const client = previousError ? clientWithErroredLabel(t, providerFetch) : fulfillmentClient(t, providerFetch, {
       shipstation: { shipmentId, rateQuotes: [{ shipmentId, rateId, totalAmount: expectedTotal }] },
     });
-    await assert.rejects(client.purchaseFulfillmentShipStationLabel(LABEL_PURCHASE_BODY),
+    await assert.rejects(client.purchaseFulfillmentShipStationLabel(previousError ? retryPurchase : LABEL_PURCHASE_BODY),
       error => error instanceof ShipStationPurchaseError && error.action === 'refresh-rates');
     if (previousError) assert.equal((await client.getFulfillmentShipStationLabel(deliveryId, dropId)).canRetryLabel, true);
     assert.deepEqual(writes, []);

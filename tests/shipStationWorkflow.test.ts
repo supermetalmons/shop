@@ -21,7 +21,7 @@ Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: tr
 const { act, cleanup, renderHook } = await import('@testing-library/react');
 const { useShipStationWorkflow } = await import('../src/fulfillment/useShipStationWorkflow.ts');
 const { ProfileApiError, requestProfileApi } = await import('../src/api/transport.ts');
-const { createFulfillmentApiClient } = await import('../src/api/fulfillment.ts');
+const { createFulfillmentApiClient, ShipStationPurchaseError } = await import('../src/api/fulfillment.ts');
 
 type Options = Parameters<typeof useShipStationWorkflow>[0];
 type Api = NonNullable<Parameters<typeof useShipStationWorkflow>[1]>;
@@ -798,6 +798,381 @@ test('only explicit confirmation starts a new purchase attempt after a definite 
   assert.equal(workflow().activeShipstationLabel?.status, 'completed');
 });
 
+test('review locks the selected quote and duplicate confirmations cannot dispatch a second charge', async t => {
+  const selected = { ...rate(), rateId: 'rate-2', totalAmount: { currency: 'usd', amount: 12 } };
+  const pending = deferred<Awaited<ReturnType<Api['purchaseFulfillmentShipStationLabel']>>>();
+  const purchase = t.mock.fn<Api['purchaseFulfillmentShipStationLabel']>(() => pending.promise);
+  const view = mount([order()], {
+    getFulfillmentShipStationRates: async () => ratesResponse({ rates: [rate(), selected] }),
+    purchaseFulfillmentShipStationLabel: purchase,
+  });
+  const workflow = () => view.result.current.workflow;
+  await act(() => workflow().handleGetShipstationRates());
+  act(() => workflow().handleSelectShipstationRate(selected.rateId));
+  act(() => workflow().handleReviewShipstationPurchase());
+  const requestId = workflow().shipstationPurchaseRequestId;
+  assert.ok(requestId);
+  act(() => {
+    workflow().handleSelectShipstationRate(rate().rateId);
+    workflow().handleReviewShipstationPurchase();
+  });
+  assert.equal(workflow().activeShipstationSelectedRate, selected);
+  let request!: Promise<void>;
+  act(() => {
+    request = workflow().handleConfirmShipstationPurchase();
+    void workflow().handleConfirmShipstationPurchase();
+    workflow().cancelPurchaseReview();
+  });
+  assert.equal(workflow().shipstationPurchasing, true);
+  assert.equal(workflow().activeShipstationBusy, true);
+  assert.deepEqual(purchase.mock.calls.map(call => call.arguments[0]), [{
+    dropId: order().dropId, deliveryId: 1, requestId, rateId: selected.rateId, expectedTotal: selected.totalAmount,
+  }]);
+  await act(async () => {
+    pending.resolve({ deliveryId: 1, shipmentId: 'shipment-1', label: label(), alreadyPurchased: false });
+    await request;
+  });
+  assert.equal(workflow().activeShipstationBusy, false);
+  assert.equal(workflow().shipstationPurchaseRequestId, null);
+  assert.equal(workflow().activeShipstationSelectedRate, null);
+});
+
+function correctPackage(current: FulfillmentOrder) {
+  return { ...current, shipstationPackage: { ...current.shipstationPackage!, weight: 25 } };
+}
+
+for (const change of ['replacement shipment', 'corrected package'] as const) {
+  test(`a reviewed quote cannot be used on a ${change} for the same order`, async t => {
+    const initial = order();
+    const purchase = t.mock.fn<Api['purchaseFulfillmentShipStationLabel']>(async () => { throw new Error('Unexpected purchase'); });
+    const view = mount([initial], {
+      getFulfillmentShipStationRates: async () => ratesResponse(),
+      purchaseFulfillmentShipStationLabel: purchase,
+    });
+    const workflow = () => view.result.current.workflow;
+    await act(() => workflow().handleGetShipstationRates());
+    act(() => workflow().handleReviewShipstationPurchase());
+    const confirmPrevious = workflow().handleConfirmShipstationPurchase;
+    act(() => view.result.current.onOrderUpdated(fulfillmentOrderKey(initial), current =>
+      change === 'corrected package' ? correctPackage(current) : { ...current, shipstationShipmentId: 'shipment-2' }));
+    assert.equal(workflow().activeShipstationSelectedRate, null);
+    assert.equal(workflow().shipstationReviewingPurchase, false);
+    assert.equal(workflow().shipstationPurchaseRequestId, null);
+    assert.equal(workflow().activeShipstationCanGetRates, true);
+    await act(confirmPrevious);
+    await act(() => workflow().handleConfirmShipstationPurchase());
+    assert.equal(purchase.mock.callCount(), 0);
+  });
+}
+
+for (const outcome of ['lost', 'paid', 'declined'] as const) {
+  for (const timing of ['while pending', 'batched before the response', 'batched after the response'] as const) {
+    test(`a package correction ${timing} preserves a ${outcome} purchase outcome`, async t => {
+      t.mock.method(console, 'error', () => undefined);
+      const initial = order({ fulfillmentTrackingVersion: 1 });
+      const pending = deferred<Awaited<ReturnType<Api['purchaseFulfillmentShipStationLabel']>>>();
+      const getRates = t.mock.fn(async () => ratesResponse());
+      const purchase = t.mock.fn(() => pending.promise);
+      const tracking = { fulfillmentTrackingCode: 'TRACK-1', fulfillmentTrackingVersion: 4 };
+      const paid = {
+        ...tracking, deliveryId: 1, shipmentId: 'shipment-1', label: label(), alreadyPurchased: false,
+        labelDownloadUrl: 'https://labels.example/label-1.pdf',
+      };
+      const view = mount([initial], {
+        getFulfillmentShipStationRates: getRates,
+        purchaseFulfillmentShipStationLabel: purchase,
+        getFulfillmentShipStationLabel: async () => labelResponse(tracking),
+      });
+      const workflow = () => view.result.current.workflow;
+      const correct = () => view.result.current.onOrderUpdated(fulfillmentOrderKey(initial), correctPackage);
+      await act(() => workflow().handleGetShipstationRates());
+      act(() => workflow().handleReviewShipstationPurchase());
+      const requestId = workflow().shipstationPurchaseRequestId;
+      assert.ok(requestId);
+      let request!: Promise<void>;
+      act(() => { request = workflow().handleConfirmShipstationPurchase(); });
+      assert.equal(purchase.mock.callCount(), 1);
+      if (timing === 'while pending') {
+        act(correct);
+        assert.equal(workflow().shipstationPurchasing, true);
+        assert.equal(workflow().activeShipstationCanGetRates, false);
+        assert.equal(workflow().activeShipstationSelectedRate, null);
+        assert.equal(workflow().shipstationPurchaseRequestId, requestId);
+        await act(() => workflow().handleGetShipstationRates());
+      }
+      await act(async () => {
+        if (timing === 'batched before the response') correct();
+        if (outcome === 'lost') pending.reject(new Error('Lost purchase response'));
+        else if (outcome === 'declined') pending.reject(new ShipStationPurchaseError('review', new Error('Insufficient funds')));
+        else pending.resolve(paid);
+        await request;
+        if (timing === 'batched after the response') correct();
+      });
+      assert.equal(workflow().activeShipstationBusy, false);
+      assert.equal(workflow().activeShipstationOrder?.shipstationPackage?.weight, 25);
+      assert.deepEqual(workflow().shipstationRates, []);
+      if (outcome === 'declined') {
+        assert.equal(workflow().shipstationError, 'Insufficient funds');
+        assert.equal(workflow().activeShipstationCanGetRates, true);
+        assert.equal(workflow().shipstationReviewingPurchase, false);
+        assert.equal(workflow().shipstationPurchaseRequestId, null);
+        await act(() => workflow().handleConfirmShipstationPurchase());
+        assert.equal(purchase.mock.callCount(), 1);
+        return;
+      }
+      assert.equal(workflow().activeShipstationCanGetRates, false);
+      await act(() => workflow().handleGetShipstationRates());
+      await act(() => workflow().handleConfirmShipstationPurchase());
+      assert.equal(getRates.mock.callCount(), 1);
+      assert.equal(purchase.mock.callCount(), 1);
+      if (outcome === 'lost') {
+        assert.equal(workflow().activeShipstationOrder?.shipstationPurchaseUnknown, true);
+        assert.equal(workflow().shipstationPurchaseRequestId, requestId);
+        await act(() => workflow().refreshShipstationLabel(false));
+      }
+      assert.equal(workflow().activeShipstationPurchaseUnknown, false);
+      assert.equal(workflow().shipstationPurchaseRequestId, null);
+      assert.deepEqual(workflow().activeShipstationLabel, label());
+      assert.equal(workflow().activeShipstationOrder?.fulfillmentTrackingCode, tracking.fulfillmentTrackingCode);
+      assert.equal(workflow().activeShipstationOrder?.fulfillmentTrackingVersion, tracking.fulfillmentTrackingVersion);
+      assert.equal(workflow().shipstationLabelDownloadUrl, paid.labelDownloadUrl);
+    });
+  }
+}
+
+test('a late purchase result cannot update a replacement shipment or release its pending status check', async () => {
+  const initial = order();
+  const pending = deferred<Awaited<ReturnType<Api['purchaseFulfillmentShipStationLabel']>>>();
+  const check = deferred<GetFulfillmentShipStationLabelResponse>();
+  const view = mount([initial], {
+    getFulfillmentShipStationRates: async () => ratesResponse(),
+    purchaseFulfillmentShipStationLabel: () => pending.promise,
+    getFulfillmentShipStationLabel: () => check.promise,
+  });
+  const workflow = () => view.result.current.workflow;
+  await act(() => workflow().handleGetShipstationRates());
+  act(() => workflow().handleReviewShipstationPurchase());
+  let request!: Promise<void>;
+  act(() => { request = workflow().handleConfirmShipstationPurchase(); });
+  act(() => view.result.current.onOrderUpdated(fulfillmentOrderKey(initial), current => ({ ...current, shipstationShipmentId: 'shipment-2' })));
+  let status!: Promise<void>;
+  act(() => { status = workflow().refreshShipstationLabel(false); });
+  await act(async () => {
+    pending.resolve({ deliveryId: 1, shipmentId: 'shipment-1', label: label(), alreadyPurchased: false });
+    await request;
+  });
+  assert.equal(workflow().shipstationLabelLoading, true);
+  assert.equal(workflow().activeShipstationLabel, undefined);
+  await act(async () => {
+    check.resolve({ deliveryId: 1, shipmentId: 'shipment-2' });
+    await status;
+  });
+  assert.equal(workflow().activeShipstationBusy, false);
+});
+
+for (const action of ['rates', 'purchase', 'purchase failure', 'download', 'void'] as const) {
+  for (const timing of ['before the response', 'in the same render'] as const) {
+    test(`a replacement label wins over late ${action} when updated ${timing}`, async t => {
+      t.mock.method(console, 'error', () => undefined);
+      const open = t.mock.method(dom.window, 'open', () => null);
+      const initial = order({
+        shipstationLabel: action === 'download' || action === 'void' ? label() : undefined,
+        fulfillmentTrackingVersion: 1,
+      });
+      const pending = deferred<void>();
+      const check = deferred<GetFulfillmentShipStationLabelResponse>();
+      const stale = { fulfillmentTrackingVersion: 2, fulfillmentTrackingCode: 'TRACK-1' };
+      const lookup = t.mock.fn(() => check.promise);
+      if (action === 'download') lookup.mock.mockImplementationOnce(async () => {
+        await pending.promise;
+        return labelResponse(stale);
+      });
+      const view = mount([initial], {
+        getFulfillmentShipStationRates: async () => {
+          if (action !== 'rates') return ratesResponse();
+          await pending.promise;
+          return ratesResponse(stale);
+        },
+        purchaseFulfillmentShipStationLabel: async () => {
+          await pending.promise;
+          if (action === 'purchase failure') throw new Error('Lost purchase response');
+          return {
+            ...stale, deliveryId: 1, shipmentId: 'shipment-1', alreadyPurchased: false, label: label(),
+            labelDownloadUrl: 'https://labels.example/label-1.pdf',
+          };
+        },
+        getFulfillmentShipStationLabel: lookup,
+        voidFulfillmentShipStationLabel: async () => {
+          await pending.promise;
+          return { ...stale, deliveryId: 1, shipmentId: 'shipment-1', label: { ...label(), status: 'voided' } };
+        },
+      });
+      const workflow = () => view.result.current.workflow;
+      if (action === 'purchase' || action === 'purchase failure') {
+        await act(() => workflow().handleGetShipstationRates());
+        act(() => workflow().handleReviewShipstationPurchase());
+      }
+      if (action === 'void') act(() => workflow().reviewVoid());
+      let request!: Promise<void>;
+      act(() => {
+        switch (action) {
+          case 'rates': request = workflow().handleGetShipstationRates(); break;
+          case 'download': request = workflow().refreshShipstationLabel(true); break;
+          case 'void': request = workflow().handleConfirmShipstationVoid(); break;
+          default: request = workflow().handleConfirmShipstationPurchase();
+        }
+      });
+      assert.equal(workflow().activeShipstationBusy, true);
+      const replacement = { ...label(), labelId: 'replacement', trackingNumber: 'NEW' };
+      const replace = () => view.result.current.onOrderUpdated(fulfillmentOrderKey(initial), current => ({
+        ...current, shipstationLabel: replacement, fulfillmentTrackingCode: 'NEW', fulfillmentTrackingVersion: 3,
+      }));
+      let status: Promise<void> | undefined;
+      if (timing === 'before the response') {
+        act(replace);
+        act(() => { status = workflow().refreshShipstationLabel(action === 'download'); });
+      }
+      await act(async () => {
+        if (timing === 'in the same render') replace();
+        pending.resolve();
+        await request;
+      });
+      assert.equal(open.mock.callCount(), 0);
+      assert.equal(workflow().activeShipstationLabel, replacement);
+      assert.equal(workflow().activeShipstationOrder?.fulfillmentTrackingCode, 'NEW');
+      assert.equal(workflow().activeShipstationPurchaseUnknown, false);
+      assert.equal(workflow().shipstationPurchaseRequestId, null);
+      assert.equal(workflow().shipstationLabelDownloadUrl, null);
+      assert.equal(workflow().shipstationError, null);
+      assert.deepEqual(workflow().shipstationRates, []);
+      if (status) {
+        assert.equal(workflow().shipstationLabelLoading, true);
+        const pdf = 'https://labels.example/replacement.pdf';
+        await act(async () => {
+          check.resolve(labelResponse({ label: replacement, labelDownloadUrl: pdf }));
+          await status;
+        });
+        assert.equal(workflow().shipstationLabelDownloadUrl, pdf);
+        assert.deepEqual(open.mock.calls.map(call => call.arguments[0]), action === 'download' ? [pdf] : []);
+      }
+      assert.equal(workflow().activeShipstationBusy, false);
+    });
+  }
+}
+
+for (const match of ['matches', 'differs from'] as const) {
+  test(`a batched voided label update preserves the draft and rejects a late quote whose label ${match} the update`, async t => {
+    const initial = order({ fulfillmentTrackingVersion: 1 });
+    const parcel = { ...initial.shipstationPackage!, weight: 25 };
+    const replacement = { ...label('voided'), labelId: 'replacement' };
+    const pending = deferred<GetFulfillmentShipStationRatesResponse>();
+    const fresh = { ...rate(), rateId: 'fresh' };
+    const getRates = t.mock.fn<Api['getFulfillmentShipStationRates']>(async () =>
+      ratesResponse({ label: replacement, package: parcel, rates: [fresh] }));
+    getRates.mock.mockImplementationOnce(() => pending.promise);
+    const purchase = t.mock.fn<Api['purchaseFulfillmentShipStationLabel']>(async () => ({
+      deliveryId: 1, shipmentId: 'shipment-1', label: { ...label(), labelId: 'fresh-label' }, alreadyPurchased: false,
+    }));
+    const view = mount([initial], {
+      getFulfillmentShipStationRates: getRates,
+      purchaseFulfillmentShipStationLabel: purchase,
+    });
+    const workflow = () => view.result.current.workflow;
+    act(() => workflow().editPackage('weight', '25'));
+    let request!: Promise<void>;
+    act(() => { request = workflow().handleGetShipstationRates(); });
+    await act(async () => {
+      view.result.current.onOrderUpdated(fulfillmentOrderKey(initial), current => ({
+        ...current, shipstationLabel: replacement, fulfillmentTrackingVersion: 3,
+      }));
+      pending.resolve(ratesResponse({
+        label: match === 'matches' ? { ...replacement } : label('voided'),
+        package: parcel, fulfillmentTrackingVersion: 2,
+      }));
+      await request;
+    });
+    assert.equal(workflow().activeShipstationLabel, replacement);
+    assert.equal(workflow().activeShipstationBusy, false);
+    assert.equal(workflow().activeShipstationOrder?.shipstationPackage?.weight, 20);
+    assert.equal(workflow().activeShipstationPackageDraft.weight, '25');
+    assert.deepEqual(workflow().shipstationRates, []);
+    act(() => workflow().handleReviewShipstationPurchase());
+    await act(() => workflow().handleConfirmShipstationPurchase());
+    assert.equal(purchase.mock.callCount(), 0);
+
+    await act(() => workflow().handleGetShipstationRates());
+    assert.deepEqual(getRates.mock.calls.map(call => call.arguments[2]), [parcel, parcel]);
+    assert.equal(workflow().activeShipstationOrder?.shipstationPackage?.weight, 25);
+    act(() => workflow().handleReviewShipstationPurchase());
+    await act(() => workflow().handleConfirmShipstationPurchase());
+    assert.deepEqual(purchase.mock.calls.map(call => call.arguments[0].rateId), [fresh.rateId]);
+  });
+}
+
+for (const timing of ['before the response', 'in the same render'] as const) {
+  test(`late rates cannot clear a purchase marked unknown ${timing}`, async t => {
+    const initial = order({ fulfillmentTrackingVersion: 1 });
+    const pending = deferred<GetFulfillmentShipStationRatesResponse>();
+    const getRates = t.mock.fn(() => pending.promise);
+    const view = mount([initial], {
+      getFulfillmentShipStationRates: getRates,
+      getFulfillmentShipStationLabel: async () => labelResponse({ fulfillmentTrackingVersion: 4 }),
+    });
+    const workflow = () => view.result.current.workflow;
+    let request!: Promise<void>;
+    act(() => { request = workflow().handleGetShipstationRates(); });
+    const markUnknown = () => view.result.current.onOrderUpdated(fulfillmentOrderKey(initial), current => ({
+      ...current, shipstationPurchaseUnknown: true, fulfillmentTrackingVersion: 3,
+    }));
+    if (timing === 'before the response') act(markUnknown);
+    await act(async () => {
+      if (timing === 'in the same render') markUnknown();
+      pending.resolve(ratesResponse({ purchaseUnknown: false, fulfillmentTrackingVersion: 2 }));
+      await request;
+    });
+    assert.equal(workflow().activeShipstationOrder?.shipstationPurchaseUnknown, true);
+    assert.equal(workflow().activeShipstationPurchaseUnknown, true);
+    assert.equal(workflow().activeShipstationCanGetRates, false);
+    assert.deepEqual(workflow().shipstationRates, []);
+    await act(() => workflow().handleGetShipstationRates());
+    assert.equal(getRates.mock.callCount(), 1);
+    await act(() => workflow().refreshShipstationLabel(false));
+    assert.equal(workflow().activeShipstationPurchaseUnknown, false);
+    assert.equal(workflow().activeShipstationLabel?.status, 'completed');
+  });
+}
+
+test('uncertain purchases keep their request through status checks until a verified label is linked', async t => {
+  t.mock.method(console, 'error', () => undefined);
+  const purchase = t.mock.fn(async () => { throw new Error('Lost acknowledgement'); });
+  const getLabel = t.mock.fn<Api['getFulfillmentShipStationLabel']>(async (_id, _drop, confirmation) =>
+    confirmation ? labelResponse({ fulfillmentTrackingCode: null, fulfillmentTrackingVersion: 8 }) : {
+      deliveryId: 1, shipmentId: 'shipment-1', purchaseUnknown: true, canConfirmLabel: true,
+      fulfillmentTrackingCode: null, fulfillmentTrackingVersion: 7,
+    });
+  const view = mount([order()], {
+    getFulfillmentShipStationRates: async () => ratesResponse(),
+    purchaseFulfillmentShipStationLabel: purchase,
+    getFulfillmentShipStationLabel: getLabel,
+  });
+  const workflow = () => view.result.current.workflow;
+  await act(() => workflow().handleGetShipstationRates());
+  act(() => workflow().handleReviewShipstationPurchase());
+  const requestId = workflow().shipstationPurchaseRequestId;
+  assert.ok(requestId);
+  await act(() => workflow().handleConfirmShipstationPurchase());
+  await act(() => workflow().refreshShipstationLabel(false));
+  act(() => workflow().editConfirmationLabelId('label-1'));
+  assert.equal(workflow().shipstationPurchaseRequestId, requestId);
+  assert.equal(workflow().activeShipstationCanGetRates, false);
+  await act(() => workflow().confirmExistingLabel());
+  assert.equal(purchase.mock.callCount(), 1);
+  assert.equal(workflow().shipstationPurchaseRequestId, null);
+  assert.equal(workflow().labelConfirmation, undefined);
+  assert.equal(workflow().activeShipstationPurchaseUnknown, false);
+  assert.equal(workflow().shipstationLabelDownloadUrl, 'https://labels.example/label-1.pdf');
+});
+
 test('purchase uncertainty preserves its request identity and survives reopening until status resolves', async (t) => {
   t.mock.method(console, 'error', () => undefined);
   const getRates = t.mock.fn(async () => ratesResponse());
@@ -895,6 +1270,98 @@ test('rates accompanying a newly discovered or changed label error require a loc
   assert.equal(purchase.mock.callCount(), 1);
   assert.equal(view.result.current.workflow.activeShipstationLabel?.status, 'completed');
 });
+
+for (const [change, before, after] of [
+  ['added', undefined, 'NEW'], ['changed', 'OLD', 'NEW'], ['removed', 'OLD', undefined],
+] as const) {
+  test(`a tracking number ${change} on an errored label during rates requires a fresh check before retrying`, async t => {
+    let failed: NonNullable<FulfillmentOrder['shipstationLabel']> = { ...label('error'), trackingNumber: before, carrierCode: 'usps' };
+    const initial = order({ shipstationLabel: failed });
+    const purchase = t.mock.fn<Api['purchaseFulfillmentShipStationLabel']>(async () => ({
+      deliveryId: 1, shipmentId: 'shipment-1', label: { ...label(), labelId: 'paid' }, alreadyPurchased: false,
+    }));
+    const view = mount([initial], {
+      getFulfillmentShipStationLabel: async () => labelResponse({ label: failed, canRetryLabel: true }),
+      getFulfillmentShipStationRates: async () => ratesResponse({ label: failed, canRetryLabel: true }),
+      purchaseFulfillmentShipStationLabel: purchase,
+    });
+    const workflow = () => view.result.current.workflow;
+    await act(() => workflow().refreshShipstationLabel(false));
+    failed = { ...failed, trackingNumber: after };
+    await act(() => workflow().handleGetShipstationRates());
+    assert.equal(workflow().activeShipstationLabel?.trackingNumber, after);
+    assert.equal(workflow().activeShipstationErrorCheck, null);
+    assert.equal(workflow().activeShipstationCanGetRates, false);
+    assert.deepEqual(workflow().shipstationRates, []);
+    act(() => workflow().handleReviewShipstationPurchase());
+    await act(() => workflow().handleConfirmShipstationPurchase());
+    assert.equal(purchase.mock.callCount(), 0);
+
+    await act(() => workflow().refreshShipstationLabel(false));
+    await act(() => workflow().handleGetShipstationRates());
+    act(() => workflow().handleReviewShipstationPurchase());
+    act(() => view.result.current.onOrderUpdated(fulfillmentOrderKey(initial), current => ({
+      ...current, fulfillmentTrackingCode: 'MANUAL', fulfillmentTrackingVersion: 2,
+    })));
+    await act(() => workflow().handleConfirmShipstationPurchase());
+    assert.equal(purchase.mock.callCount(), 1);
+    assert.deepEqual(purchase.mock.calls[0].arguments[0].reviewedError, {
+      shipmentId: failed.shipmentId, labelId: failed.labelId, ...(after ? { trackingNumber: after } : {}),
+    });
+    assert.equal(workflow().activeShipstationOrder?.fulfillmentTrackingCode, 'MANUAL');
+  });
+}
+
+for (const stage of ['status check', 'rates', 'review'] as const) {
+  test(`a new error tracking number on the order invalidates the previous ${stage}`, async t => {
+    const failed = label('error');
+    const initial = order({ shipstationLabel: failed });
+    const pending = deferred<void>();
+    const purchase = t.mock.fn<Api['purchaseFulfillmentShipStationLabel']>(async () => { throw new Error('Unexpected retry'); });
+    const view = mount([initial], {
+      getFulfillmentShipStationLabel: async () => {
+        if (stage === 'status check') await pending.promise;
+        return labelResponse({ label: failed, canRetryLabel: true });
+      },
+      getFulfillmentShipStationRates: async () => {
+        if (stage === 'rates') await pending.promise;
+        return ratesResponse({ label: failed, canRetryLabel: true });
+      },
+      purchaseFulfillmentShipStationLabel: purchase,
+    });
+    const workflow = () => view.result.current.workflow;
+    let request: Promise<void> | undefined;
+    if (stage === 'status check') {
+      act(() => { request = workflow().refreshShipstationLabel(false); });
+    } else {
+      await act(() => workflow().refreshShipstationLabel(false));
+      if (stage === 'rates') act(() => { request = workflow().handleGetShipstationRates(); });
+      else {
+        await act(() => workflow().handleGetShipstationRates());
+        act(() => workflow().handleReviewShipstationPurchase());
+        assert.equal(workflow().shipstationReviewingPurchase, true);
+      }
+    }
+    const stale = workflow();
+    await act(async () => {
+      view.result.current.onOrderUpdated(fulfillmentOrderKey(initial), current => ({
+        ...current, shipstationLabel: { ...failed, trackingNumber: 'NEW' },
+      }));
+      pending.resolve();
+      await request;
+    });
+    assert.equal(workflow().activeShipstationLabel?.trackingNumber, 'NEW');
+    assert.equal(workflow().activeShipstationBusy, false);
+    assert.equal(workflow().activeShipstationErrorCheck, null);
+    assert.equal(workflow().activeShipstationCanGetRates, false);
+    assert.equal(workflow().shipstationReviewingPurchase, false);
+    assert.equal(workflow().shipstationPurchaseRequestId, null);
+    assert.deepEqual(workflow().shipstationRates, []);
+    await act(stale.handleConfirmShipstationPurchase);
+    await act(() => workflow().handleConfirmShipstationPurchase());
+    assert.equal(purchase.mock.callCount(), 0);
+  });
+}
 
 test('a failed rate refresh revokes a previous pending status check', async t => {
   t.mock.method(console, 'error', () => undefined);
@@ -1053,11 +1520,37 @@ test('a void response for a different label cannot replace the purchased label',
       label: { ...label(), labelId: 'another-label', status: 'voided' },
     }),
   });
+  act(() => view.result.current.workflow.reviewVoid());
   await act(async () => { await view.result.current.workflow.handleConfirmShipstationVoid(); });
   assert.deepEqual(view.updates, []);
   assert.equal(view.result.current.orders[fulfillmentOrderKey(initial)].shipstationLabel?.status, 'completed');
   assert.match(view.result.current.workflow.shipstationError ?? '', /different label/);
   assert.equal(view.result.current.workflow.activeShipstationBusy, false);
+});
+
+test('a replacement label invalidates a cached PDF and pending void review for the same shipment', async t => {
+  const initial = order({ shipstationLabel: label() });
+  const open = t.mock.method(dom.window, 'open', () => null);
+  const voidLabel = t.mock.fn<Api['voidFulfillmentShipStationLabel']>(async () => { throw new Error('Unexpected void'); });
+  const view = mount([initial], {
+    getFulfillmentShipStationLabel: async () => labelResponse(),
+    voidFulfillmentShipStationLabel: voidLabel,
+  });
+  const workflow = () => view.result.current.workflow;
+  await act(() => workflow().refreshShipstationLabel(false));
+  act(() => workflow().reviewVoid());
+  const previous = workflow();
+  assert.equal(previous.shipstationReviewingVoid, true);
+  assert.equal(previous.shipstationLabelDownloadUrl, 'https://labels.example/label-1.pdf');
+  act(() => view.result.current.onOrderUpdated(fulfillmentOrderKey(initial), current => ({
+    ...current, shipstationLabel: { ...label(), labelId: 'label-2' },
+  })));
+  assert.equal(workflow().shipstationReviewingVoid, false);
+  assert.equal(workflow().shipstationLabelDownloadUrl, null);
+  act(previous.downloadLabel);
+  await act(previous.handleConfirmShipstationVoid);
+  assert.equal(open.mock.callCount(), 0);
+  assert.equal(voidLabel.mock.callCount(), 0);
 });
 
 test('processing labels poll while open and stop once completed or closed', async (t) => {

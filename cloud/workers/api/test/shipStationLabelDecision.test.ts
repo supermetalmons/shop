@@ -3,7 +3,8 @@ import test from 'node:test';
 import type { FulfillmentShipStationLabel as Label } from '../../../../shared/contracts.ts';
 import { shouldClearShipStationPurchaseState } from '../../../../shared/shipstationLabels.ts';
 import { decideLabelScan, decideStoredLabel, type LabelSearch } from '../src/shipstation/labelDiscovery.ts';
-import { purchaseFailureAction } from '../src/shipstation/state.ts';
+import { PostageAttempt, purchaseState } from '../src/shipstation/purchaseState.ts';
+import { parseDeliveryOrderShipStation } from '../src/deliveryOrderReadModel.ts';
 
 const base: LabelSearch = { voidedLabelIds: new Set(['retired']), errorPeers: [] };
 const error = (labelId: string, purchasedAt?: number): Label => ({
@@ -291,13 +292,61 @@ test('voided IDs stay terminal across all listing and lookup statuses', () => {
   }
 });
 
+const submission = {
+  shipmentId: 'shipment', labelIdentity: '', claimId: null, claimedBy: null,
+  purchase: { phase: 'submitting', attemptId: 'attempt', requestId: 'request' },
+} as const;
+
 test('a charge can only be released after a definite rejection or confirmation', () => {
-  for (const status of [undefined, 200, 302, 400, 408, 409, 422, 429, 500, 503]) {
-    assert.equal(purchaseFailureAction('checking', status), 'none');
-    assert.equal(purchaseFailureAction('claimed', status), 'fail');
-    assert.equal(purchaseFailureAction('submitted', status), [400, 422, 429].includes(status ?? 0) ? 'fail' : 'reconcile');
-    assert.equal(purchaseFailureAction('accepted', status), 'reconcile');
+  for (const status of [undefined, 200, 302, 400, 401, 403, 404, 408, 409, 422, 429, 500, 503]) {
+    const attempt = new PostageAttempt('attempt', 'request');
+    assert.equal(attempt.failure(status).kind, 'unclaimed');
+    attempt.claim();
+    attempt.claim();
+    assert.equal(attempt.failure(status).kind, 'failed');
+    attempt.dispatch(submission);
+    assert.equal(attempt.failure(status).kind, [400, 401, 403, 404, 422, 429].includes(status ?? 0) ? 'failed' : 'reconcile');
+    const label = { ...error('paid'), status: 'completed' } as const;
+    attempt.accept(label);
+    assert.deepEqual(attempt.failure(status), { kind: 'reconcile', accepted: { label, expected: submission } });
   }
   assert.equal(shouldClearShipStationPurchaseState({ status: 'voided' }, true), false);
   assert.equal(shouldClearShipStationPurchaseState({ status: 'error' }), false);
+});
+
+test('only the matching claim can dispatch once and a mismatched response cannot supply an identity', () => {
+  const attempt = new PostageAttempt('attempt', 'request');
+  assert.throws(() => attempt.dispatch(submission));
+  assert.throws(() => attempt.accept(error('early')));
+  attempt.claim();
+  for (const change of [{ attemptId: 'other' }, { requestId: 'other' }]) {
+    assert.throws(() => attempt.dispatch({ ...submission, purchase: { ...submission.purchase, ...change } }));
+  }
+  assert.deepEqual(attempt.diagnostics, { purchaseAttempted: false, purchaseAccepted: false });
+  attempt.dispatch(submission);
+  assert.throws(() => attempt.dispatch(submission));
+  assert.throws(() => attempt.claim());
+  assert.deepEqual(attempt.diagnostics, { purchaseAttempted: true, purchaseAccepted: false });
+  assert.throws(() => attempt.accept({ ...error('wrong'), status: 'completed', shipmentId: 'other' }));
+  assert.deepEqual(attempt.diagnostics, { purchaseAttempted: true, purchaseAccepted: true });
+  assert.deepEqual(attempt.failure(400), { kind: 'reconcile', accepted: undefined });
+  assert.throws(() => attempt.accept(error('again')));
+  assert.throws(() => attempt.dispatch(submission));
+});
+
+test('expiry releases only an identifiable preparation and preserves paid or ambiguous claims', () => {
+  const base = { status: 'purchasing', claimedAt: 1, rateId: 'rate', attemptId: crypto.randomUUID(), requestId: crypto.randomUUID() };
+  const state = (changes: object, now = 120_001) => purchaseState(parseDeliveryOrderShipStation({
+    shipstation: { shipmentId: 'shipment', labelPurchase: { ...base, ...changes } },
+  }), now);
+  for (const phase of ['preparing', 'submitting', undefined]) {
+    assert.equal(state({ phase }, 120_000), 'live');
+    assert.equal(state({ phase }), phase === 'preparing' ? 'release-preparation' : 'expired');
+    assert.equal(state({ phase, attemptId: undefined }), 'expired');
+    assert.equal(state({ phase, status: 'unknown' }), 'unidentified');
+    for (const acceptedLabel of [null, { ...error('paid'), status: 'completed' }]) {
+      assert.equal(state({ phase, acceptedLabel }), 'reconcile');
+    }
+  }
+  assert.equal(state({ status: 'failed' }), 'available');
 });

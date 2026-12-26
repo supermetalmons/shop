@@ -72,7 +72,7 @@ import {
   ShipStationProfileError,
 } from './shipstation/common.js';
 import { shipStationLabelOperations } from './shipstation/labels.js';
-import { purchaseFailureDetails } from './shipstation/state.js';
+import { purchaseFailureDetails } from './shipstation/purchaseState.js';
 import { shipStationShipmentOperations } from './shipstation/shipments.js';
 import { ETHEREUM_111K_DROP_ID, normalizeEthereumAddress } from '../../../../shared/ethereum/protocol.js';
 import { requireEthereum111kWrites } from './ethereumControl.js';

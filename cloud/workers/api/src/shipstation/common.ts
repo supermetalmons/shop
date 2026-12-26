@@ -27,14 +27,14 @@ import {
   ShipStationAddressCorrectionProviderError,
   ShipStationRatesProviderError,
 } from '../../../../../shared/shipstationRates.js';
-import { type ShipStationPackageInput } from '../../../../../shared/shipstationPackage.js';
+import { normalizeShipStationPackage, SHIPSTATION_PACKAGE_RANGE_MESSAGE, type ShipStationPackageInput } from '../../../../../shared/shipstationPackage.js';
 import type { FulfillmentShipStationAddressCorrectionDetails, ShipStationPurchaseAction } from '../../../../../shared/contracts.js';
 import type { ShipStationErrorDiagnostics } from '../../../../../shared/shipstationErrors.js';
 import { isSignalCancellationError } from '../boundedRequest.js';
 import {
   ProfileReadError,
 } from '../dataAccess.js';
-import { type ProfileWriteOperationContext } from '../profileWriteOperation.js';
+import type { ProfileWriteEnv, ProfileWriteOperationContext } from '../profileWriteOperation.js';
 
 const ADMIN_WALLETS = new Set(FULFILLMENT_ADMIN_WALLET_ADDRESSES);
 const SHIPPER_DROP_IDS_BY_WALLET = new Map(
@@ -66,9 +66,12 @@ export function requireCurrentShipDate(today: string, shipDate: string | undefin
   }
 }
 
-export const shipStationRatesSchema = z.object({
+export const shipStationOrderSchema = z.strictObject({
   dropId: z.string().min(1).max(64),
   deliveryId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+});
+
+export const shipStationRatesSchema = shipStationOrderSchema.extend({
   package: z.object({
     length: z.number(),
     width: z.number(),
@@ -115,10 +118,24 @@ export function supportedDropId(value: string): string {
   return dropId;
 }
 
-export function requireShipStationEnabled(dropId: string): void {
+export function requireShipStationDrop(value: string, wallet: string): string {
+  const dropId = supportedDropId(value);
+  requireFulfillmentAccess(wallet, dropId);
   if (dropId === '111k_devnet' || dropId === 'divination_machina_x_testnet') {
     throw new ProfileReadError('failed-precondition', 409, 'ShipStation is disabled for Ethereum test orders.');
   }
+  return dropId;
+}
+
+export function shipStationApiKey(env: ProfileWriteEnv) {
+  return typeof env.SHIPSTATION_API_KEY === 'string' ? env.SHIPSTATION_API_KEY.trim() : '';
+}
+
+export function shipStationPackageOverride(input?: ShipStationPackageInput) {
+  if (!input) return null;
+  const parcel = normalizeShipStationPackage(input);
+  if (!parcel) throw new ProfileReadError('invalid-argument', 400, SHIPSTATION_PACKAGE_RANGE_MESSAGE);
+  return parcel;
 }
 
 function decodeBase64(value: string): Uint8Array | null {

@@ -147,6 +147,7 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
     downloadLabel,
   } = useShipStationWorkflow(props, api);
   const labelError = activeShipstationLabel?.status === 'error';
+  const showPurchaseReview = shipstationReviewingPurchase && (activeShipstationCanGetRates || shipstationPurchasing);
 
   return (
     <Modal
@@ -267,7 +268,11 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
               </div>
             ) : null}
 
-            {activeShipstationMultiPackage && !activeShipstationHasLabel && !activeShipstationPurchaseUnknown &&
+            {shipstationPurchasing && !activeShipstationSelectedRate ? (
+              <div className="shipstation-notice" role="status">
+                The package changed after submission. Waiting for ShipStation to confirm the label purchase.
+              </div>
+            ) : activeShipstationMultiPackage && !activeShipstationHasLabel && !activeShipstationPurchaseUnknown &&
               (!labelError || activeShipstationErrorCheck?.canRetry) ? (
               <div className="shipstation-notice">
                 {activeShipstationOrder.shipstationPackageCount
@@ -277,7 +282,7 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
               </div>
             ) : null}
 
-            {activeShipstationCanAdd || activeShipstationCanGetRates ? (
+            {activeShipstationCanAdd || activeShipstationCanGetRates || showPurchaseReview ? (
               activeShipstationPackageKnown ? (
                 <div className="shipstation-package">
                   {SHIPSTATION_PACKAGE_FIELDS.map((field) => (
@@ -302,7 +307,7 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
               )
             ) : null}
 
-            {activeShipstationCanGetRates && shipstationReviewingPurchase && activeShipstationSelectedRate ? (
+            {showPurchaseReview && activeShipstationSelectedRate ? (
               <div className="shipstation-review">
                 <div className="shipstation-review__title">Review label purchase</div>
                 <div className="shipstation-review__row">
@@ -535,7 +540,9 @@ export function FulfillmentShipStationModal({ suspended, api, ...props }: Fulfil
                 {shipstationLabelLoading ? 'Preparing PDF…' : 'Download PDF'}
               </button>
             </>
-          ) : shipstationReviewingPurchase && activeShipstationSelectedRate ? (
+          ) : shipstationPurchasing && !activeShipstationSelectedRate ? (
+            <button type="button" disabled>Purchasing…</button>
+          ) : showPurchaseReview && activeShipstationSelectedRate ? (
             <>
               <button
                 type="button"

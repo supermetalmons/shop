@@ -1,4 +1,4 @@
-import { isActiveShipStationLabel } from '../../../../shared/fulfillmentTracking.js';
+import { isActiveShipStationLabel, isShipStationPurchaseUnresolved } from '../../../../shared/fulfillmentTracking.js';
 import type { UpdateFulfillmentAddressResponse } from '../../../../shared/contracts.js';
 import { ProfileReadError } from './dataAccess.js';
 import { commerceFieldValue } from './commerceRepository.js';
@@ -38,8 +38,7 @@ export async function setFulfillmentAddress(args: {
           'This order already has a ShipStation label. Void it before changing the delivery address.',
         );
       }
-      const purchaseStatus = shipstation.labelPurchase.exactStatus ?? '';
-      if (purchaseStatus === 'purchasing' || purchaseStatus === 'unknown') {
+      if (isShipStationPurchaseUnresolved(shipstation.labelPurchase.exactStatus)) {
         throw new ProfileReadError(
           'aborted',
           409,

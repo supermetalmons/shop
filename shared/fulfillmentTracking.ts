@@ -1,4 +1,4 @@
-import type { FulfillmentOrder, FulfillmentShipStationLabel } from './contracts.ts';
+import type { FulfillmentOrder, FulfillmentShipStationLabel, ShipStationErrorIdentity } from './contracts.ts';
 import type { FulfillmentStatus } from './fulfillmentStatus.ts';
 import { shipStationRateCarrier } from './shipstationCarriers.ts';
 import { normalizeOptionalFulfillmentTrackingCode } from './trackingLinks.ts';
@@ -17,6 +17,17 @@ export const FULFILLMENT_EXPECTED_STATUS_HEADER = 'X-Mons-Expected-Status';
 
 export function isShipStationPurchaseUnresolved(status: unknown): boolean {
   return status === 'purchasing' || status === 'unknown';
+}
+
+export function shipStationErrorIdentity(label: FulfillmentShipStationLabel | undefined): ShipStationErrorIdentity | undefined {
+  if (label?.status !== 'error') return undefined;
+  const { shipmentId, labelId, trackingNumber } = label;
+  return { shipmentId, labelId, ...(trackingNumber ? { trackingNumber } : {}) };
+}
+
+export function sameShipStationError(a: ShipStationErrorIdentity | undefined, b: ShipStationErrorIdentity | undefined) {
+  if (!a || !b) return a === b;
+  return a.shipmentId === b.shipmentId && a.labelId === b.labelId && a.trackingNumber === b.trackingNumber;
 }
 
 export function canAddShipStationShipment(order: Pick<FulfillmentOrder,

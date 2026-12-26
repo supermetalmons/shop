@@ -20,10 +20,13 @@ import {
 } from './labelStore.js';
 import { retireObsoleteShipStationLabel } from './shipmentStore.js';
 import {
-  captureShipStationTracking, hasUnidentifiedPurchase, mergeLabelLookupFailures, outstandingPurchaseLabel,
+  captureShipStationTracking,
   requireShipStationState, shipStationExpectation, shipStationLabelIdentity,
   type ShipStationExpectation,
 } from './state.js';
+import {
+  hasUnidentifiedPurchase, mergeLabelLookupFailures, outstandingPurchaseLabel, type AcceptedPurchase,
+} from './purchaseState.js';
 
 type LabelContext = {
   apiKey: string;
@@ -34,8 +37,6 @@ type LabelContext = {
   wallet: string;
   onInvalidRate?: () => void;
 };
-
-export type AcceptedPurchase = { label: Label; expected: ShipStationExpectation };
 
 type Reconciliation = LabelContext & { order: CommerceDocumentData } & (
   | { purpose: 'lookup' | 'quote' | 'purchase' }
@@ -181,11 +182,13 @@ export async function checkBeforeCharge(args: LabelContext, review: LabelReview,
 async function reconcile(args: Reconciliation): Promise<ReconciledLabel> {
   const initial = parseDeliveryOrderShipStation(args.order);
   const stored = initial.label;
-  const expected = args.purpose === 'after-update' ? args.expected : shipStationExpectation(args.order, args.shipmentId);
+  const initialExpectation = args.purpose === 'after-update' ? args.expected : shipStationExpectation(args.order, args.shipmentId);
+  const expected = args.purpose === 'recovery'
+    ? { ...initialExpectation, purchase: args.accepted.expected.purchase }
+    : initialExpectation;
   const lookup = args.purpose === 'lookup';
   const unidentified = args.purpose !== 'recovery' && hasUnidentifiedPurchase(initial);
   if (args.purpose === 'recovery') {
-    expected.purchase = args.accepted.expected.purchase;
     requireShipStationState(args.order, expected);
   } else if (unidentified && !lookup) {
     throw new ProfileReadError('aborted', 409, 'Check purchase status and confirm the label before retrying.');

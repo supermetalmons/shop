@@ -354,12 +354,19 @@ export type GetFulfillmentShipStationRatesResponse = FulfillmentTrackingResponse
   canRetryLabel?: true;
 };
 
+export type ShipStationErrorIdentity = {
+  shipmentId: string;
+  labelId: string;
+  trackingNumber?: string;
+};
+
 export type PurchaseFulfillmentShipStationLabelRequest = {
   dropId: string;
   deliveryId: number;
   rateId: string;
   expectedTotal: ShipStationMoney;
   requestId: string;
+  reviewedError?: ShipStationErrorIdentity;
 };
 
 export type ShipStationPurchaseAction = 'check-status' | 'refresh-rates' | 'review';

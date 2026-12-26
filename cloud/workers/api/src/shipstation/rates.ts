@@ -1,11 +1,9 @@
 import { parseDeliveryOrderShipStation, type DeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
 import { fulfillmentRoutes } from '../../../../../shared/api/fulfillment.js';
-import { isActiveShipStationLabel } from '../../../../../shared/fulfillmentTracking.js';
+import { isActiveShipStationLabel, isShipStationPurchaseUnresolved } from '../../../../../shared/fulfillmentTracking.js';
 import {
   type ShipStationExpectation,
   captureShipStationTracking,
-  hasUnidentifiedPurchase,
-  isLiveShipStationPurchase,
   requireShipStationShipmentId,
   shipStationExpectation,
   shipStationLabelIdentity,
@@ -36,11 +34,7 @@ import {
   type ShipStationPackageProduct,
   type ShipStationRateResponse,
 } from '../../../../../shared/shipstationRates.js';
-import {
-  normalizeShipStationPackage,
-  SHIPSTATION_PACKAGE_RANGE_MESSAGE,
-  type ShipStationPackageInput,
-} from '../../../../../shared/shipstationPackage.js';
+import type { ShipStationPackageInput } from '../../../../../shared/shipstationPackage.js';
 import type { GetFulfillmentShipStationRatesResponse } from '../../../../../shared/contracts.js';
 import { createTimedAbortScope } from '../boundedRequest.js';
 import {
@@ -51,9 +45,9 @@ import { loadDeliveryOrderDocument } from '../deliveryOrderStore.js';
 import type { CommerceWriteCommon } from '../profileWriteCommerce.js';
 import {
   shipStationRatesSchema,
-  supportedDropId,
-  requireFulfillmentAccess,
-  requireShipStationEnabled,
+  requireShipStationDrop,
+  shipStationApiKey,
+  shipStationPackageOverride,
   ShipStationProfileError,
   requireShipStationCustomsDeclaration,
   requireShipStationPackageWeight,
@@ -67,7 +61,8 @@ import {
   defineProfileWriteOperation,
 } from '../profileWriteOperation.js';
 import { reconcileFulfillmentShipStationLabel } from './labelReconciliation.js';
-import { loadOrderForLabelAction } from './labelStore.js';
+import { loadOrderForLabelAction } from './purchaseStore.js';
+import { purchaseState } from './purchaseState.js';
 
 const SHIPSTATION_RATES_OPERATION_TIMEOUT_MS = 55_000;
 const MAX_SHIPSTATION_RATES_REQUEST_BYTES = 2048;
@@ -244,29 +239,23 @@ async function getFulfillmentShipStationRates(
   env: ProfileWriteEnv,
   nowMs: () => number,
 ): Promise<GetFulfillmentShipStationRatesResponse> {
-  const dropId = supportedDropId(body.dropId);
-  requireFulfillmentAccess(wallet, dropId);
-  requireShipStationEnabled(dropId);
-  const packageOverride = body.package ? normalizeShipStationPackage(body.package) : null;
-  if (body.package && !packageOverride) {
-    throw new ProfileReadError('invalid-argument', 400, SHIPSTATION_PACKAGE_RANGE_MESSAGE);
-  }
-  const apiKey = typeof env.SHIPSTATION_API_KEY === 'string' ? env.SHIPSTATION_API_KEY.trim() : '';
+  const dropId = requireShipStationDrop(body.dropId, wallet);
+  const packageOverride = shipStationPackageOverride(body.package);
+  const apiKey = shipStationApiKey(env);
   if (!apiKey) throw new ShipStationProfileError('failed-precondition', 409, 'ShipStation API key is not configured');
   const shipFromSecret = typeof env.SHIPSTATION_SHIP_FROM === 'string' ? env.SHIPSTATION_SHIP_FROM.trim() : '';
   const claimId = crypto.randomUUID();
   const originDay = shipStationOriginDay(common.nowMs);
   const requireCurrentDay = () => requireCurrentShipDate(shipStationOriginDay(nowMs()), originDay);
-  let shipmentId = '';
-  let needsClaimCleanup = false;
-  let rateRequestCompleted = false;
+  let pending: { shipmentId: string; phase: 'claiming' | 'quoted' } | undefined;
   try {
     const shipFrom = parseShipStationShipFrom(shipFromSecret);
     const initial = await loadOrderForLabelAction(common, dropId, body.deliveryId);
     let order = initial.data;
-    shipmentId = requireShipStationShipmentId(order);
+    const shipmentId = requireShipStationShipmentId(order);
     const before = parseDeliveryOrderShipStation(order);
-    if (isLiveShipStationPurchase(before.labelPurchase, common.nowMs) || hasUnidentifiedPurchase(before)) {
+    const purchase = purchaseState(before, common.nowMs);
+    if (purchase !== 'available' && purchase !== 'reconcile') {
       captureShipStationTracking(common, initial);
       const label = before.trackingLabel;
       return {
@@ -296,7 +285,7 @@ async function getFulfillmentShipStationRates(
     const station = parseDeliveryOrderShipStation(order);
     const label = reconciled.blocking ?? station.label;
     const purchaseUnknown = !isActiveShipStationLabel(label) &&
-      (station.labelPurchase.status === 'purchasing' || station.labelPurchase.status === 'unknown');
+      isShipStationPurchaseUnresolved(station.labelPurchase.status);
     const newError = label?.status === 'error' && shipStationLabelIdentity(label) !== shipStationLabelIdentity(reconciled.inactive);
     if (reconciled.blocking || purchaseUnknown || newError) {
       return {
@@ -320,7 +309,7 @@ async function getFulfillmentShipStationRates(
       expected: initialExpectation,
       claimId,
       wallet,
-      onWriteAttempt: () => { needsClaimCleanup = true; },
+      onWriteAttempt: () => { pending = { shipmentId, phase: 'claiming' }; },
     });
     const claimedExpectation = shipStationExpectation(claimedOrder, shipmentId, { claimId, wallet });
     const shipment = await getShipStationShipmentById(apiKey, shipmentId, {
@@ -487,7 +476,7 @@ async function getFulfillmentShipStationRates(
       requireCurrentDay,
       shipmentId,
     });
-    rateRequestCompleted = true;
+    pending = { shipmentId, phase: 'quoted' };
     requireCurrentDay();
     const rates = rateResponse.rates.filter(rate => isCurrentShipDate(originDay, rate.shipDate));
     if (!rates.length && rateResponse.rates.length) {
@@ -502,7 +491,7 @@ async function getFulfillmentShipStationRates(
       rates,
       wallet,
     });
-    needsClaimCleanup = false;
+    pending = undefined;
     requireCurrentDay();
     return {
       deliveryId: body.deliveryId,
@@ -514,14 +503,14 @@ async function getFulfillmentShipStationRates(
       ...labelState,
     };
   } catch (error) {
-    if (needsClaimCleanup && shipmentId) {
+    if (pending) {
       await safelyReleaseShipStationRatesClaim({
         claimId,
         common,
         deliveryId: body.deliveryId,
-        discardPendingRequest: rateRequestCompleted || shipStationOriginDay(nowMs()) !== originDay,
+        discardPendingRequest: pending.phase === 'quoted' || shipStationOriginDay(nowMs()) !== originDay,
         dropId,
-        shipmentId,
+        shipmentId: pending.shipmentId,
         wallet,
       });
     }

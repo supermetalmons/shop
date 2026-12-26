@@ -20,7 +20,8 @@ import { ethereumInventoryItems, ethereumTokenInfos, type EthereumLog, type Ethe
 import { MAX_REVEAL_METADATA_BYTES } from '../src/ethereumRevealAttributes.ts';
 import { D1CommerceRepository, commerceKeys } from '../src/commerceRepository.ts';
 import { planReadyToShipNotifications } from '../src/readyToShipNotifications.ts';
-import { requireShipStationEnabled } from '../src/shipstation/common.ts';
+import { FULFILLMENT_ADMIN_WALLET_ADDRESSES } from '../../../../shared/fulfillmentAccess.ts';
+import { requireShipStationDrop } from '../src/shipstation/common.ts';
 import { createCommerceD1Harness, d1Database } from './commerceD1Harness.ts';
 import { ETHEREUM_CHECKOUT_PATHS as checkoutPaths, type EthereumCheckoutStatusResponse,
   type EthereumCheckoutSubmissionResponse } from '../../../../shared/ethereum/checkout.ts';
@@ -4648,8 +4649,10 @@ test('Ethereum test deliveries cannot create paid shipping labels or buyer and s
   try {
     const { prepared } = await f.confirmed();
     const order = f.order(prepared.orderId)!;
-    assert.throws(() => requireShipStationEnabled('111k_devnet'), /disabled/i);
-    assert.doesNotThrow(() => requireShipStationEnabled('card_nft_2'));
+    const [admin] = FULFILLMENT_ADMIN_WALLET_ADDRESSES;
+    assert.throws(() => requireShipStationDrop('111k_devnet', admin), /disabled/i);
+    assert.throws(() => requireShipStationDrop('divination_machina_x_testnet', admin), /disabled/i);
+    assert.equal(requireShipStationDrop('card_nft_2', admin), 'card_nft_2');
     assert.deepEqual(planReadyToShipNotifications({ before: { status: 'processing' }, after: order,
       deliveryId: prepared.orderId, dropId: '111k_devnet', nowMs: NOW }), []);
     assert.equal(f.commerce.database.prepare('SELECT COUNT(*) AS n FROM commerce_notification_outbox').get()!.n, 0);

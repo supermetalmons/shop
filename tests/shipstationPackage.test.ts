@@ -7,7 +7,6 @@ import {
   parseShipStationPackage,
 } from '../shared/shipstationPackage.ts';
 import {
-  adoptOrPurchaseShipStationLabel,
   createShipStationLabelFromRate,
   shipStationLabelResult,
   shouldClearShipStationPurchaseState,
@@ -763,33 +762,6 @@ test('purchase state only transitions for the same in-flight request without an 
   assert.equal(shouldTransitionShipStationPurchaseState({ status: 'failed', requestId: 'request-1' }, 'request-1', false), false);
   assert.equal(shouldTransitionShipStationPurchaseState({ status: 'unknown', requestId: 'request-1' }, 'request-1', false), false);
   assert.equal(shouldTransitionShipStationPurchaseState({ status: 'purchasing' }, undefined, false), true);
-});
-
-test('an existing ShipStation label is adopted without invoking the purchase request', async () => {
-  const existing = {
-    label: {
-      labelId: 'se-existing-label',
-      shipmentId: 'se-shipment',
-      status: 'completed' as const,
-    },
-  };
-  let purchaseCalls = 0;
-  const resolution = await adoptOrPurchaseShipStationLabel(
-    async () => existing,
-    async () => {
-      purchaseCalls += 1;
-      return {
-        label: {
-          labelId: 'se-new-label',
-          shipmentId: 'se-shipment',
-          status: 'completed',
-        },
-      };
-    },
-  );
-  assert.equal(resolution.alreadyPurchased, true);
-  assert.equal(resolution.result.label.labelId, 'se-existing-label');
-  assert.equal(purchaseCalls, 0);
 });
 
 test('tracking follows active labels and is removed when its source label becomes inactive', () => {

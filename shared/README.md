@@ -163,6 +163,35 @@ prevents publishing that label's tracking to a buyer.
 
 ### ShipStation reconciliation
 
+The [purchase handler](../cloud/workers/api/src/shipstation/purchase.ts)
+owns provider calls. The [purchase store](../cloud/workers/api/src/shipstation/purchaseStore.ts)
+checks the current order and writes the claim inside Commerce transactions.
+The [state model](../cloud/workers/api/src/shipstation/purchaseState.ts)
+distinguishes what this Worker knows about dispatch from what a later
+request can prove from the saved claim.
+
+| Local phase | If the operation stops |
+| --- | --- |
+| Checking | No claim write was attempted. Recheck the order before offering a quote retry. |
+| Claiming | No postage request was sent. Clean up only the matching attempt, even if the submission write lost its acknowledgment. |
+| Submitted | Release on a definite provider rejection. Otherwise reconcile without sending another purchase. |
+| Accepted | Verify the returned label on its shipment or preserve the uncertain outcome. Record confirmed voids immediately. |
+
+The [staff workflow](../src/fulfillment/shipStationWorkflow.ts) locks the
+selected quote during review and keeps a pending request ID through
+uncertain status checks. Changes to the shipment, label, package or
+purchase uncertainty invalidate the review. The dialog accepts rates and
+clears package edits only when the order accepts the same response.
+After staff submit a purchase, a package correction discards the quote
+and keeps the request pending. The dialog preserves the corrected package
+when it receives a paid label or needs a status check. A definite decline
+then requires fresh rates.
+Unrelated tracking edits still follow the order version independently.
+Cached PDFs and void confirmations belong to one shipment and label.
+Email eligibility uses the Commerce update rules to preview the order
+before adding any email hold. The tracking response comes from the final
+staged order once the transaction commits.
+
 [Reconciliation](../cloud/workers/api/src/shipstation/labelReconciliation.ts)
 collects provider observations for lookups, rate refreshes, purchases and
 recovery. It checks each active candidate by ID before adoption. The
@@ -272,6 +301,21 @@ Only the request holding a live purchase claim can resolve it. For up to
 two minutes, concurrent lookups and rate refreshes return the saved state
 with `purchaseUnknown` and skip provider calls. Other purchase and void
 requests receive HTTP 409.
+
+After **Check label status** allows a retry on an errored label, the
+dialog remembers its shipment ID, label ID and tracking number, including
+the absence of a number. A change to any of them invalidates the check
+and the quote, even if another tab refreshed the same rate and price.
+Staff must check the label again, get fresh rates and confirm the purchase.
+Editing the buyer's tracking link does not change this approval.
+
+The purchase request includes `reviewedError` only for these retries.
+It contains `shipmentId`, `labelId` and, when present, `trackingNumber`.
+The Worker compares those fields with the order when claiming the quote
+and again before requesting postage. Missing or stale approval blocks
+a new charge with HTTP 409 and `check-status`. Previously purchased labels
+can still be recovered. Publish the API first. Staff using an older tab
+must reload the storefront before retrying an errored label.
 
 The label purchase route returns `error.details` with
 `kind: "shipstation-label-purchase"` for purchase conflicts and provider

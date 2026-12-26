@@ -521,6 +521,13 @@ test('an approved void cannot use the local purchase time to hide an earlier pro
 
 type ProviderLabelError = typeof providerLabel & { created_at?: string; tracking_number?: string };
 
+function retryPurchaseBody(reviewed: ProviderLabelError) {
+  return {
+    ...LABEL_PURCHASE_BODY,
+    reviewedError: { shipmentId: reviewed.shipment_id, labelId: reviewed.label_id, trackingNumber: reviewed.tracking_number },
+  };
+}
+
 function errorProvider(direct: ProviderLabelError[], list: () => readonly ProviderLabelError[]): ProfileProviderFetch {
   const pending = pendingShipmentProvider([]);
   return async (input, init) => {
@@ -539,13 +546,14 @@ async function checkLabel(order: Order, fetch: ProfileProviderFetch) {
 
 async function assertErrorBlocksPurchase(
   order: Order, fetch: ProfileProviderFetch, changed: ProviderLabelError, scan: number,
-  listed: readonly ProviderLabelError[] = [changed],
+  { reviewed, listed = [changed] }: { reviewed?: ProviderLabelError; listed?: readonly ProviderLabelError[] },
 ) {
   const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
+  const body = reviewed ? retryPurchaseBody(reviewed) : LABEL_PURCHASE_BODY;
   let scans = 0;
   let charges = 0;
   const { response } = await handleProfileWriteRequest(
-    request(path, LABEL_PURCHASE_BODY), order.env, path, {}, d1Dependencies(async (input, init) => {
+    request(path, body), order.env, path, {}, d1Dependencies(async (input, init) => {
       const { pathname } = new URL(String(input));
       if (pathname === '/v2/labels' && ++scans === scan) return Response.json({ labels: listed });
       if (pathname === '/v2/labels/rates/rate-1') {
@@ -577,7 +585,7 @@ for (const scan of [1, 2]) {
     const failed = { ...datedLabels().recent, tracking_number: 'NEW' };
     for (const listed of [[voided, failed], [failed, voided]]) {
       const order = labelOrder(t, { rateQuotes });
-      await assertErrorBlocksPurchase(order, pendingShipmentProvider([]), failed, scan, listed);
+      await assertErrorBlocksPurchase(order, pendingShipmentProvider([]), failed, scan, { listed });
       assert.equal(order.station().latestVoidedLabel, undefined);
     }
   });
@@ -601,7 +609,7 @@ for (const scan of [1, 2]) {
         ...second, status, tracking_number: 'STALE', label_download: { pdf: 'https://labels.example/stale.pdf' },
       };
       const fetch = errorProvider([{ ...current, created_at: recent.created_at }, changed], () => []);
-      await assertErrorBlocksPurchase(order, fetch, changed, scan, [listed]);
+      await assertErrorBlocksPurchase(order, fetch, changed, scan, { reviewed: current, listed: [listed] });
       assert.partialDeepStrictEqual(order.station().label, { errorCreatedAt: Date.parse(second.created_at) });
     });
   }
@@ -623,7 +631,7 @@ test('a genuinely older processing label confirmed as an error at whole-second p
   let checks = 0;
   const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
   const { response } = await handleProfileWriteRequest(
-    request(path, LABEL_PURCHASE_BODY), order.env, path, {}, d1Dependencies(async (input, init) => {
+    request(path, retryPurchaseBody(current)), order.env, path, {}, d1Dependencies(async (input, init) => {
       const { pathname } = new URL(String(input));
       if (pathname === '/v2/labels/older') checks++;
       if (pathname === '/v2/labels/rates/rate-1') {
@@ -668,7 +676,8 @@ for (const tied of [false, true]) {
       assert.partialDeepStrictEqual(rates, { label, canRetryLabel: true, rates: [{ rateId: 'rate-1' }] });
       assert.partialDeepStrictEqual(order.station().label, label);
     }
-    await assertErrorBlocksPurchase(order, provider, { ...recent, label_id: 'newer', created_at: timestamp(900) }, tied ? 1 : 2);
+    await assertErrorBlocksPurchase(order, provider, { ...recent, label_id: 'newer', created_at: timestamp(900) }, tied ? 1 : 2,
+      { reviewed: first });
   });
 }
 
@@ -717,7 +726,8 @@ for (const method of ['lookup', 'rates']) {
       assert.equal(order.read().fulfillmentTrackingCode, undefined);
     }
     assert.partialDeepStrictEqual(await refreshRates(order, provider), { label, canRetryLabel: true, rates: [{ rateId: 'rate-1' }] });
-    await assertErrorBlocksPurchase(order, provider, { ...first, tracking_number: 'CHANGED' }, method === 'lookup' ? 1 : 2);
+    await assertErrorBlocksPurchase(order, provider, { ...first, tracking_number: 'CHANGED' }, method === 'lookup' ? 1 : 2,
+      { reviewed: direct[1] });
   });
 }
 
@@ -756,7 +766,7 @@ test('tied label errors settle on one retryable error even if the listing change
     let charges = 0;
     const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
     const { response } = await handleProfileWriteRequest(
-      request(path, LABEL_PURCHASE_BODY), order.env, path, {}, d1Dependencies(async (input, init) => {
+      request(path, retryPurchaseBody(current)), order.env, path, {}, d1Dependencies(async (input, init) => {
         const { pathname } = new URL(String(input));
         if (pathname === '/v2/labels') scans++;
         if (pathname === '/v2/labels/rates/rate-1') charges++;
@@ -848,7 +858,7 @@ test('a second scan listing only a known tied error keeps the checked label retr
   scans = 0;
   const path = FULFILLMENT_SHIPSTATION_LABEL_PURCHASE_PATH;
   const { response } = await handleProfileWriteRequest(
-    request(path, LABEL_PURCHASE_BODY), order.env, path, {}, d1Dependencies(provider),
+    request(path, retryPurchaseBody(current)), order.env, path, {}, d1Dependencies(provider),
   );
   assert.equal(response.status, 200);
   assert.equal(scans, 2);

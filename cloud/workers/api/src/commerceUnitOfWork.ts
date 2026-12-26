@@ -355,6 +355,17 @@ export class CommerceUnitOfWork {
     this.pending.set(key.path, this.patchDocument(key, current, updates, false));
   }
 
+  previewUpdate(key: CommerceDocumentKey, updates: Readonly<Record<string, CommerceUpdateValue>>): CommerceDocumentRecord {
+    this.assertOpen();
+    const current = this.original.get(key.path);
+    if (this.writesStarted || !current) {
+      throw new CommerceRepositoryError('invalid-argument', 'Preview requires a previously read document and no writes.');
+    }
+    assertDocumentIdentity(current.key, key);
+    rejectDeliveryRecoveryUpdates(key, updates);
+    return publicRecord(this.patchDocument(key, current, updates, true));
+  }
+
   async update(key: CommerceDocumentKey, updates: Readonly<Record<string, CommerceUpdateValue>>): Promise<void> {
     this.assertOpen();
     rejectDeliveryRecoveryUpdates(key, updates);
