@@ -98,6 +98,58 @@ test('shipment transition stores an atomic outbox intent and repeated saves pres
   assert.equal(Object.hasOwn(order!.data, 'buyerOrderShippedEmailState'), false);
 });
 
+test('a failed email decision discards the staged status and tracking snapshot', async t => {
+  const { repository } = fixture(t);
+  const before = await repository.get(key);
+  const orderTracking = {};
+  await assert.rejects(setDeliveryOrderFulfillment({
+    common: { repository, nowMs: NOW_MS, orderTracking },
+    createNotificationJobId: () => 'invalid', deliveryId: 7, dropId: DROP_ID,
+    status: 'Shipped', trackingCode: TRACKING_URL, wallet: 'staff',
+  }), /Invalid buyer order shipped notification job ID/);
+  assert.deepEqual(await repository.get(key), before);
+  assert.deepEqual(orderTracking, {});
+  assert.equal(await repository.notificationOutbox.get(key.path, 'shipped'), null);
+});
+
+test('status edits return the committed order as staff clear tracking and then the status', async t => {
+  const label = { labelId: 'label', shipmentId: 'shipment', status: 'completed', carrierCode: 'usps', trackingNumber: 'TRACK1' };
+  const { repository } = orderFixture(t, {
+    fulfillmentStatus: 'Preparing', addressSnapshot: { email: 'buyer@example.com' },
+    shipstation: { shipmentId: label.shipmentId, label },
+  });
+  const edit = async (nowMs: number, status: 'Shipped' | null, trackingCode?: string) => {
+    const result = await setDeliveryOrderFulfillment({
+      common: { repository, nowMs }, createNotificationJobId: () => JOB_ID, deliveryId: 7, dropId: DROP_ID,
+      status, trackingCode, wallet: 'staff',
+    });
+    const stored = await repository.get(key);
+    assert.equal(result.order.fulfillmentUpdatedAt, nowMs);
+    assert.deepEqual(result.order, stored?.data);
+    assert.equal(result.version, stored?.version);
+    return result;
+  };
+
+  const shipped = await edit(NOW_MS, 'Shipped', TRACKING_URL);
+  assert.equal(shipped.decision.kind, 'send');
+  assert.deepEqual(shipped.order.fulfillmentTrackingOwnership, {
+    mode: 'manual', code: TRACKING_URL, status: 'Shipped', numberedLabelId: label.labelId,
+  });
+  const cleared = await edit(NOW_MS + 1, 'Shipped', '');
+  assert.deepEqual(cleared.decision, { kind: 'skip', clearPending: true, reason: 'pending-no-longer-shipped' });
+  assert.equal((await repository.notificationOutbox.get(key.path, 'shipped'))?.state, 'cancelled');
+  assert.equal(Object.hasOwn(cleared.order, 'fulfillmentTrackingCode'), false);
+  assert.deepEqual(cleared.order.fulfillmentTrackingOwnership, {
+    mode: 'cleared', code: null, status: 'Shipped', numberedLabelId: label.labelId,
+  });
+  const unset = await edit(NOW_MS + 2, null);
+  assert.equal(unset.decision.kind, 'skip');
+  assert.equal(Object.hasOwn(unset.order, 'fulfillmentStatus'), false);
+  assert.deepEqual(unset.order.fulfillmentTrackingOwnership, {
+    mode: 'automatic', code: null, status: null, numberedLabelId: label.labelId,
+  });
+});
+
 test('shipment publication updates only the outbox and completed jobs are not sent twice', async (context) => {
   const { repository, update } = fixture(context);
   await update();

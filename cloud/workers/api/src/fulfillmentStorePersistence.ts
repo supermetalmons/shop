@@ -2,13 +2,39 @@ import { commerceFieldValue, CommerceWriteConflict, isCommerceDeleteField, type 
 import { isBuyerOrderShippedNotificationEligible, retiredShipmentEmailUrl, shipmentEmailHeld, shipmentEmailUrl } from './buyerOrderShipped.js';
 import { resolveFulfillmentTrackingHref } from '../../../../shared/fulfillmentTracking.js';
 import type { FulfillmentShipStationLabel } from '../../../../shared/contracts.js';
-import { runCommerceTransaction } from './commerceTransactions.js';
+import { runCommerceTransaction, type CommerceTransactionTarget } from './commerceTransactions.js';
 import { isRecord, ProfileReadError } from './dataAccess.js';
-import { isRetiredShipStationTracking, retainShipStationTracking, visibleShipStationTrackingCode } from './shipstation/tracking.js';
+import { captureShipStationTracking, type FulfillmentTrackingSource } from './shipstation/state.js';
+import { isRetiredShipStationTracking, retainShipStationTracking } from './shipstation/tracking.js';
 import { parseDeliveryFulfillmentState, parseDeliveryOrderShipStation } from './deliveryOrderReadModel.js';
-import { loadDeliveryOrderDocument, updateDeliveryOrder, type DeliveryOrderDocument } from './deliveryOrderStore.js';
+import { loadDeliveryOrderDocument, stageFulfillmentOrder, updateDeliveryOrder, type DeliveryOrderDocument } from './deliveryOrderStore.js';
 import type { FulfillmentDeliveryOrderUpdates } from './fulfillmentDeliveryOrderUpdates.js';
 import type { FulfillmentStoreContext } from './profileWriteCommerce.js';
+
+export type FulfillmentTransaction = {
+  common: CommerceTransactionTarget & Pick<FulfillmentStoreContext, 'orderTracking'>;
+  deliveryId: number;
+  dropId: string;
+};
+
+export async function runFulfillmentTransition<T>(
+  args: FulfillmentTransaction,
+  transition: (unit: CommerceUnitOfWork, record: DeliveryOrderDocument) => Promise<{ tracking: FulfillmentTrackingSource; value: T }>,
+): Promise<T> {
+  try {
+    const committed = await runCommerceTransaction(args.common, async unit => {
+      const record = await loadDeliveryOrderDocument({ repository: unit }, args.dropId, args.deliveryId);
+      return transition(unit, record);
+    });
+    captureShipStationTracking(args.common, committed.tracking);
+    return committed.value;
+  } catch (error) {
+    if (error instanceof CommerceWriteConflict) {
+      throw new ProfileReadError('aborted', 409, 'The delivery order changed. Try again.');
+    }
+    throw error;
+  }
+}
 
 export type ShipmentEmailReview = { id?: string };
 const SHIPMENT_EMAIL_REVIEW_MS = 120_000;
@@ -110,33 +136,10 @@ export async function mutateDeliveryOrder<T>(args: {
   deliveryId: number;
   dropId: string;
 }): Promise<T> {
-  try {
-    const committed = await runCommerceTransaction({
-      nowMs: args.common.nowMs,
-      repository: args.common.repository,
-      signal: args.common.signal,
-    }, async (unit) => {
-      const record = await loadDeliveryOrderDocument({ repository: unit }, args.dropId, args.deliveryId);
-      const mutation = args.build(record);
-      const visibleOrder = await reconcileShipmentEmail(unit, record, mutation, args.common.nowMs);
-      if (mutation.updates) await updateDeliveryOrder(unit, record.key, mutation.updates);
-      return {
-        value: mutation.value,
-        trackingCode: args.common.orderTracking ? visibleShipStationTrackingCode(visibleOrder) : null,
-        version: mutation.updates ? unit.stagedDocumentVersion(record.key) : record.version,
-      };
-    });
-    if (args.common.orderTracking) {
-      args.common.orderTracking.snapshot = {
-        fulfillmentTrackingCode: committed.trackingCode,
-        fulfillmentTrackingVersion: committed.version,
-      };
-    }
-    return committed.value;
-  } catch (error) {
-    if (error instanceof CommerceWriteConflict) {
-      throw new ProfileReadError('aborted', 409, 'The delivery order changed. Try again.');
-    }
-    throw error;
-  }
+  return runFulfillmentTransition(args, async (unit, record) => {
+    const mutation = args.build(record);
+    const data = await reconcileShipmentEmail(unit, record, mutation, args.common.nowMs);
+    const { version } = await stageFulfillmentOrder(unit, record, mutation.updates);
+    return { tracking: { data, version }, value: mutation.value };
+  });
 }

@@ -8,7 +8,6 @@ import {
 } from '../deliveryOrderReadModel.js';
 import { visibleShipStationTrackingCode } from './tracking.js';
 import type { FulfillmentStoreContext } from '../profileWriteCommerce.js';
-import type { DeliveryOrderDocument } from '../deliveryOrderStore.js';
 
 export const SHIPSTATION_CLAIM_TTL_MS = 120_000;
 
@@ -77,7 +76,12 @@ export function purchaseFailureAction(phase: PurchasePhase, rejectionStatus?: nu
   return 'reconcile';
 }
 
-export function captureShipStationTracking(common: FulfillmentStoreContext, order: DeliveryOrderDocument) {
+export type FulfillmentTrackingSource = { data: Record<string, unknown>; version: number };
+
+export function captureShipStationTracking(
+  common: Pick<FulfillmentStoreContext, 'orderTracking'>,
+  order: FulfillmentTrackingSource,
+) {
   if (!common.orderTracking) return;
   common.orderTracking.snapshot = {
     fulfillmentTrackingCode: visibleShipStationTrackingCode(order.data),

@@ -3,6 +3,7 @@ import type {
   FulfillmentShipStationRate,
   ShipStationMoney,
 } from '../../../../shared/contracts.js';
+import type { FulfillmentStatus } from '../../../../shared/fulfillmentStatus.js';
 import type { FulfillmentLabelTracking, FulfillmentTrackingOwnership, ShipStationErrorPeer } from './deliveryOrderReadModel.js';
 import type { ShipStationPackageInput } from '../../../../shared/shipstationPackage.js';
 import type { commerceFieldValue } from './commerceRepository.js';
@@ -19,14 +20,25 @@ type StoredShipStationLabel = FulfillmentShipStationLabel & {
   recordedBy: string;
 };
 
-export type FulfillmentDeliveryOrderUpdates = {
+type TrackingUpdates = {
   dropId?: string;
+  fulfillmentTrackingCode?: string | DeletedField;
+  fulfillmentTrackingOwnership?: FulfillmentTrackingOwnership;
+};
+
+export type FulfillmentStatusUpdates = TrackingUpdates & {
+  fulfillmentUpdatedBy?: string;
+  fulfillmentUpdatedAt?: ReturnType<typeof commerceFieldValue.serverTimestamp>;
+  fulfillmentStatus?: FulfillmentStatus | DeletedField;
+};
+
+export type FulfillmentUpdates = FulfillmentStatusUpdates & FulfillmentDeliveryOrderUpdates;
+
+export type FulfillmentDeliveryOrderUpdates = TrackingUpdates & {
   'addressSnapshot.encrypted'?: string;
   'addressSnapshot.hint'?: string;
   fulfillmentAddressUpdatedBy?: string;
   fulfillmentAddressUpdatedAt?: TimestampUpdate;
-  fulfillmentTrackingCode?: string | DeletedField;
-  fulfillmentTrackingOwnership?: FulfillmentTrackingOwnership;
   fulfillmentLabelTracking?: FulfillmentLabelTracking[];
   fulfillmentShippedLabel?: {
     jobId: string;

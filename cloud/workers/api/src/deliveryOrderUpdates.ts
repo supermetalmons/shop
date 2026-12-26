@@ -1,22 +1,11 @@
-import type { FulfillmentStatus } from '../../../../shared/fulfillmentStatus.js';
-import type { FulfillmentTrackingOwnership } from './deliveryOrderReadModel.js';
 import type { commerceFieldValue, CommerceJsonValue } from './commerceRepositoryTypes.js';
-import type { FulfillmentDeliveryOrderUpdates } from './fulfillmentDeliveryOrderUpdates.js';
+import type { FulfillmentUpdates } from './fulfillmentDeliveryOrderUpdates.js';
 import type { ApiErrorCode } from './dataAccess.js';
 import type { DeliveryCloseUpdate, DeliveryProcessingUpdate, DeliveryReadyUpdate } from './deliveryReceiptTypes.js';
 
 type DeleteField = ReturnType<typeof commerceFieldValue.delete>;
 type ServerTimestamp = ReturnType<typeof commerceFieldValue.serverTimestamp>;
 type Timestamp = ReturnType<typeof commerceFieldValue.timestamp>;
-
-export type DeliveryOrderFulfillmentUpdates = {
-  dropId?: string;
-  fulfillmentUpdatedBy?: string;
-  fulfillmentStatus?: FulfillmentStatus | DeleteField;
-  fulfillmentUpdatedAt?: ServerTimestamp;
-  fulfillmentTrackingCode?: string | DeleteField;
-  fulfillmentTrackingOwnership?: FulfillmentTrackingOwnership;
-};
 
 export type DeliveryRecoveryPatch = {
   'leaseExpiresAt'?: Timestamp | DeleteField;
@@ -68,6 +57,5 @@ export type DeliveryReceiptClaimUpdates = {
   [Field in keyof DeliveryReceiptClaimFields as `stripeReceiptClaimsByBoxId.box_${number}.${Field}`]-?: Exclude<DeliveryReceiptClaimFields[Field], undefined>;
 } & { dropId?: string };
 
-export type DeliveryOrderUpdates = (DeliveryOrderFulfillmentUpdates &
-  FulfillmentDeliveryOrderUpdates) | DeliveryOwnerMergeUpdate | DeliveryProcessingUpdate |
+export type DeliveryOrderUpdates = FulfillmentUpdates | DeliveryOwnerMergeUpdate | DeliveryProcessingUpdate |
   DeliveryReadyUpdate | DeliveryCloseUpdate | DeliveryReceiptClaimUpdates | PreparedDeliveryRecoveryUpdate;

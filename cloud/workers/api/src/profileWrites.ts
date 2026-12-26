@@ -76,7 +76,6 @@ import {
 } from './shipstation/common.js';
 import { shipStationLabelOperations } from './shipstation/labels.js';
 import { shipStationShipmentOperations } from './shipstation/shipments.js';
-import { visibleShipStationTrackingCode } from './shipstation/tracking.js';
 import { ETHEREUM_111K_DROP_ID, normalizeEthereumAddress } from '../../../../shared/ethereum/protocol.js';
 import { requireEthereum111kWrites } from './ethereumControl.js';
 import { EthereumApiError } from './ethereumError.js';
@@ -228,12 +227,6 @@ async function updateFulfillmentStatus(
     useCarrierTracking: trackingMode === 'carrier',
     wallet,
   });
-  if (common.orderTracking) {
-    common.orderTracking.snapshot = {
-      fulfillmentTrackingCode: visibleShipStationTrackingCode(mutation.order),
-      fulfillmentTrackingVersion: mutation.version,
-    };
-  }
   if (mutation.decision.kind === 'skip') {
     dependencies.log({
       event: 'buyer_order_shipped_notification_skipped',

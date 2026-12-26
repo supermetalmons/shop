@@ -16,6 +16,7 @@ import {
   parseDeliveryFulfillmentState,
   type DeliveryFulfillmentState,
 } from './deliveryOrderReadModel.js';
+import type { FulfillmentUpdates } from './fulfillmentDeliveryOrderUpdates.js';
 import type { DeliveryOrderUpdates } from './deliveryOrderUpdates.js';
 import type { DeliveryOrderCreate } from './deliveryOrderCreate.js';
 import type { RecoverySnapshot } from './deliveryRecoveryPersistence.js';
@@ -26,7 +27,6 @@ export type DeliveryOrderDocument = CommerceDocumentRecord<CommerceDocumentData,
 export type DeliveryOrderFulfillmentDocument = DeliveryOrderDocument & {
   fulfillment: DeliveryFulfillmentState;
 };
-
 
 export function deliveryOrderKey(path: string): DeliveryOrderKey {
   const key = requireCommerceKey(path);
@@ -43,7 +43,13 @@ export function deliveryOrderFulfillmentDocument(record: DeliveryOrderDocument):
   return { ...record, fulfillment: parseDeliveryFulfillmentState(record.data) };
 }
 
-
+export async function stageFulfillmentOrder(
+  unit: CommerceUnitOfWork, record: DeliveryOrderDocument, updates?: FulfillmentUpdates,
+): Promise<DeliveryOrderDocument> {
+  if (!updates) return record;
+  await updateDeliveryOrder(unit, record.key, updates);
+  return deliveryOrderDocument(unit.stagedDocument(record.key));
+}
 
 export function updateDeliveryOrder(
   transaction: Pick<CommerceUnitOfWork, 'update'>,

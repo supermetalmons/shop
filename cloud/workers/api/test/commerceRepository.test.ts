@@ -258,6 +258,30 @@ test('native writes persist canonical documents and lossless cursor timestamps',
   );
 });
 
+test('staged updates expose the committed transforms and version without sharing mutable data', async t => {
+  const harness = createCommerceD1Harness();
+  t.after(() => harness.database.close());
+  const repository = new D1CommerceRepository(harness.db);
+  const key = commerceKeys.deliveryOrder('poncho', '7');
+  const now = 1_700_000_000_123;
+  await repository.run(now, unit => unit.create(key, {
+    shipstation: { shipmentId: 'current', label: { labelId: 'old' } },
+  }));
+  const staged = await repository.run(now, async unit => {
+    assert.throws(() => unit.stagedDocument(key), /No pending write/);
+    await unit.update(key, {
+      'shipstation.label': commerceFieldValue.delete(),
+      'shipstation.voidedLabelIds': ['old'],
+      fulfillmentUpdatedAt: commerceFieldValue.serverTimestamp(),
+    });
+    unit.stagedDocument(key).data.shipstation = null;
+    return unit.stagedDocument(key);
+  });
+  assert.equal(staged.data.fulfillmentUpdatedAt, now + 1);
+  assert.deepEqual(staged.data.shipstation, { shipmentId: 'current', voidedLabelIds: ['old'] });
+  assert.deepEqual(await repository.get(key), staged);
+});
+
 test('plain JSON objects with mutation-like kind fields remain document data', async () => {
   const harness = createCommerceD1Harness();
   const repository = new D1CommerceRepository(harness.db);
