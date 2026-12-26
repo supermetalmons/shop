@@ -129,9 +129,8 @@ async function getFulfillmentShipStationLabel(
     }
   }
   if (state === 'live') {
-    captureShipStationTracking(common, initial);
-    const label = station.trackingLabel;
-    return { deliveryId, shipmentId, label: label?.shipmentId === shipmentId ? label : undefined, purchaseUnknown: true };
+    const { shipstationLabel: label } = captureShipStationTracking(common, initial);
+    return { deliveryId, shipmentId, label, purchaseUnknown: true };
   }
   if (state === 'expired' || state === 'unidentified') {
     let reviewed = initial;

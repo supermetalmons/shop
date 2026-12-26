@@ -36,6 +36,9 @@ export function watchPurchaseDeparture(onDeparture: (event: Event) => void, onSa
     window.removeEventListener('beforeunload', onDeparture);
   };
   return {
+    captureCurrentPage() {
+      href = window.location.href;
+    },
     stopWatchingDocument,
     dispose() {
       stopWatchingDocument();

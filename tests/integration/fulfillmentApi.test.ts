@@ -674,6 +674,42 @@ test('conflicting stored labels cannot supply staff tracking or mark another shi
   }
 });
 
+test('pending label and rate checks use the staff view of retired, mismatched and manually saved tracking', async t => {
+  const shipmentId = 'shipment-1';
+  const label = { labelId: 'new', shipmentId, status: 'completed', carrierCode: 'usps', trackingNumber: 'NEW' };
+  const retired = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
+  for (const [storedLabel, code, manual, expected] of [
+    [label, retired, false, null],
+    [label, retired, true, retired],
+    [{ ...label, shipmentId: 'elsewhere' }, 'NEW', true, null],
+    [{ ...label, shipmentId: 'elsewhere' }, 'independent', true, 'independent'],
+  ] as const) {
+    const client = fulfillmentClient(t, async () => assert.fail('Unexpected provider call'), {
+      fulfillmentStatus: 'Shipped', fulfillmentTrackingCode: code,
+      fulfillmentTrackingOwnership: { mode: 'manual', status: 'Shipped', code: manual ? code : 'stale', numberedLabelId: label.labelId },
+      fulfillmentLabelTracking: [{ labelId: 'old', carrierCode: 'usps', trackingNumber: 'OLD' }],
+      shipstation: {
+        shipmentId, label: storedLabel, voidedLabelIds: ['old'],
+        labelPurchase: { status: 'purchasing', claimedAt: NOW_MS },
+      },
+    });
+    const { orders: [order] } = await client.listFulfillmentOrders({ dropId });
+    assert.equal(order.shipstationPurchaseUnknown, true);
+    assert.equal(order.fulfillmentTrackingCode, expected ?? undefined);
+    assert.deepEqual(order.shipstationLabel, storedLabel.shipmentId === shipmentId ? label : undefined);
+    for (const response of [
+      await client.getFulfillmentShipStationLabel(deliveryId, dropId),
+      await client.getFulfillmentShipStationRates(deliveryId, dropId),
+    ]) {
+      assert.equal(response.purchaseUnknown, true);
+      assert.deepEqual(response.label, order.shipstationLabel);
+      assert.deepEqual(tracking(response), { fulfillmentTrackingCode: expected, fulfillmentTrackingVersion: order.fulfillmentTrackingVersion });
+    }
+    const buyer = await client.fixture.repository.queryShipmentHistoryPage({ owner: OWNER, limit: 1 });
+    assert.equal(buyer.orders[0].fulfillmentTrackingCode, code === 'independent' ? code : undefined);
+  }
+});
+
 test('terminal label IDs suppress automatic tracking on reads and status saves while preserving explicit manual links', async t => {
   const url = 'https://tools.usps.com/go/TrackConfirmAction?tLabels=OLD';
   for (const status of ['completed', 'error', 'voided']) {

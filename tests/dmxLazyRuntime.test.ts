@@ -68,6 +68,7 @@ async function fixture(t: TestContext, search = '') {
     configReads: 0,
     configGate: undefined as Promise<void> | undefined,
     walletBusy: false,
+    stripeBusyChanges: [] as boolean[],
     subject,
     connections: 0,
     reloads: 0,
@@ -119,6 +120,7 @@ async function fixture(t: TestContext, search = '') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   const props: ComponentProps<typeof DmxSalePage> = { chainId: 1, wallet, inventory, header: createElement('header', null, 'Header'),
     blocked: false, suspended: false, onWalletBusyChange: busy => { state.walletBusy = busy; },
+    onStripeBusyChange: busy => state.stripeBusyChanges.push(busy),
     purchaseNotices: null, showToast: message => state.notices.push(message) };
   const page = () => createElement(StrictMode, null, createElement(QueryClientProvider, { client },
     createElement(Page, props), createElement('section', { 'aria-label': 'Receipts' }, 'Existing receipts')));
@@ -169,22 +171,26 @@ test('an early Mint click submits the selected quantity exactly once after the r
   assert.equal(f.mint(), mint);
 });
 
-test('an early Checkout click opens one session for the selected quantity after the runtime arrives', async t => {
+test('an early Checkout click keeps logout blocked through runtime loading and opens one session for the selected quantity', async t => {
   const f = await fixture(t);
   fireEvent.change(f.slider(), { target: { value: '3' } });
   const checkout = f.checkout();
+  const beforeCheckout = f.state.stripeBusyChanges.length;
   fireEvent.click(checkout);
   fireEvent.click(checkout);
   assert.equal(checkout.disabled, true);
   assert.equal(f.state.checkouts.length, 0);
+  assert.equal(f.state.stripeBusyChanges.at(-1), true);
   await f.release();
   await waitFor(() => assert.deepEqual(f.state.redirects, [checkoutUrl]));
   assert.equal(f.state.checkouts.length, 1);
   assert.equal(f.state.checkouts[0].quantity, 3);
   assert.equal(f.checkout(), checkout);
   assert.equal(checkout.disabled, true);
+  assert.deepEqual(f.state.stripeBusyChanges.slice(beforeCheckout), [true]);
   act(() => window.dispatchEvent(new dom.window.PageTransitionEvent('pageshow', { persisted: true })));
   assert.equal(checkout.disabled, false);
+  assert.equal(f.state.stripeBusyChanges.at(-1), false);
 });
 
 test('an early Mint click connects a disconnected wallet once and continues with the original quantity', async t => {
@@ -403,10 +409,23 @@ for (const action of ['mint', 'checkout'] as const) test(`an early ${action} req
   f.state.config.stripeCheckout = { enabled: true, unitAmountCents: DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS + 1 };
   await f.release();
   await waitFor(() => assert.ok(f.state.notices.some(message => /price changed/i.test(message)), f.state.notices.join('; ')));
-  assert.deepEqual(f.state.sent, []);
-  assert.deepEqual(f.state.checkouts, []);
+  assert.equal(f.state.sent.length, 0);
+  assert.equal(f.state.checkouts.length, 0);
   assert.equal(f.slider().value, '2');
   assert.equal(f[action]().disabled, false);
+  fireEvent.change(f.slider(), { target: { value: '4' } });
+  if (action === 'checkout') assert.match(f.checkout().textContent ?? '', /\$796\.04/);
+  fireEvent.click(f[action]());
+  if (action === 'mint') {
+    await waitFor(() => assert.equal(f.state.sent.length, 1));
+    assert.equal(f.state.sent[0].data, encodeCall('buy(uint256)', ['uint256'], [4]));
+    assert.equal(BigInt(f.state.sent[0].value), BigInt(f.state.config.priceWei) * 4n);
+    assert.deepEqual(f.state.checkouts, []);
+  } else {
+    await waitFor(() => assert.deepEqual(f.state.redirects, [checkoutUrl]));
+    assert.deepEqual(f.state.checkouts.map(row => row.quantity), [4]);
+    assert.deepEqual(f.state.sent, []);
+  }
 });
 
 for (const action of ['mint', 'checkout'] as const) for (const availability of ['paused', 'sold out', 'low stock'] as const) {
@@ -433,6 +452,36 @@ test('an early Mint click does not automatically start recovery for an existing 
   await waitFor(() => assert.ok(f.state.notices.some(message => /Check previous mint/.test(message)), f.state.notices.join('; ')));
   assert.equal(f.view.queryByRole('dialog', {name: 'Check previous mint'}), null);
   assert.deepEqual(f.state.sent, []);
+});
+
+test('a queued Mint with a lost wallet reply restores its original quote after leaving and reopening DMX', async t => {
+  const f = await fixture(t);
+  const provider = f.props.wallet.provider!;
+  const request = provider.request;
+  const reply = Promise.withResolvers<void>();
+  t.after(() => reply.resolve());
+  t.mock.method(provider, 'request', async (args: Parameters<typeof request>[0]) => {
+    const result = await request(args);
+    if (args.method !== 'eth_sendTransaction') return result;
+    await reply.promise;
+    throw new Error('Wallet disconnected');
+  });
+  fireEvent.change(f.slider(), { target: { value: '3' } });
+  fireEvent.click(f.mint());
+  await f.release();
+  await waitFor(() => assert.equal(f.state.sent.length, 1));
+  assert.equal(f.checkout().disabled, true);
+  f.view.rerender(null);
+  await act(async () => reply.resolve());
+  f.state.config.priceWei = '150000000000000000';
+  f.rerender();
+  const recover = await f.view.findByRole('button', { name: /Check previous mint/ });
+  assert.equal(f.view.queryByRole('dialog'), null);
+  fireEvent.click(recover);
+  const dialog = await f.view.findByRole('dialog', { name: 'Check previous mint' });
+  assert.match(dialog.textContent ?? '', /3 cards · 0\.39 ETH/);
+  assert.equal(f.state.sent.length, 1);
+  assert.deepEqual(f.state.checkouts, []);
 });
 
 for (const outcome of ['completion', 'a peer update']) test(`recovery restores focus after ${outcome}`, async t => {
@@ -555,8 +604,60 @@ function visitHistoryEntry(url: string) {
   });
 }
 
-async function mintWaitingOnConfig(t: TestContext, stage: 'initial config' | 'config recheck') {
-  const f = await fixture(t, '?item=2');
+async function goBack() {
+  await act(async () => {
+    const popped = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+    window.history.back();
+    await popped;
+  });
+}
+
+for (const action of ['mint', 'checkout'] as const) {
+  test(`Back after a silent query change cancels a queued DMX ${action}`, async t => {
+    const f = await fixture(t, '?item=1');
+    window.history.pushState(null, '', '?item=2');
+    fireEvent.click(f[action]());
+    assert.equal(f[action]().disabled, true);
+    await goBack();
+    const blockedAfterBack = f[action]().disabled;
+    await f.release();
+    await f.view.findByText(mintAvailabilityText('499 left'));
+    assert.equal(window.location.search, '?item=1');
+    assert.equal(blockedAfterBack, false);
+    assert.deepEqual(f.state.sent, []);
+    assert.deepEqual(f.state.checkouts, []);
+    assert.deepEqual(f.state.redirects, []);
+  });
+
+  test(`leaving in the same event as a loaded ${action} click cancels the action`, async t => {
+    const f = await fixture(t);
+    await f.release();
+    await f.view.findByText(mintAvailabilityText('499 left'));
+    await act(async () => {
+      f[action]().click();
+      window.history.pushState(null, '', '?item=2');
+      window.dispatchEvent(new dom.window.PopStateEvent('popstate'));
+    });
+    assert.equal(f[action]().disabled, false);
+    assert.deepEqual(f.state.sent, []);
+    assert.deepEqual(f.state.checkouts, []);
+  });
+
+  test(`a loaded ${action} click excludes the other payment path before the next render`, async t => {
+    const f = await fixture(t);
+    await f.release();
+    await f.view.findByText(mintAvailabilityText('499 left'));
+    await act(async () => {
+      f[action]().click();
+      f[action === 'mint' ? 'checkout' : 'mint']().click();
+    });
+    await waitFor(() => assert.equal(f.state.sent.length + f.state.checkouts.length, 1));
+    assert.equal(f.state.sent.length, action === 'mint' ? 1 : 0);
+  });
+}
+
+async function mintWaitingOnConfig(t: TestContext, stage: 'initial config' | 'config recheck', silentQuery?: string) {
+  const f = await fixture(t, silentQuery ? '?item=1' : '?item=2');
   if (stage === 'config recheck') {
     await f.release();
     await f.view.findByText(mintAvailabilityText('499 left'));
@@ -565,6 +666,7 @@ async function mintWaitingOnConfig(t: TestContext, stage: 'initial config' | 'co
   t.after(() => gate.resolve());
   f.state.configGate = gate.promise;
   const reads = f.state.configReads;
+  if (silentQuery) window.history.pushState(null, '', silentQuery);
   fireEvent.click(f.mint());
   if (stage === 'initial config') await f.release();
   await waitFor(() => assert.ok(f.state.configReads > reads && f.state.walletBusy));
@@ -591,6 +693,14 @@ for (const stage of ['initial config', 'config recheck'] as const) {
   });
 }
 
+test('Back after a silent query change cancels Mint during the config recheck', async t => {
+  const f = await mintWaitingOnConfig(t, 'config recheck', '?item=2');
+  await goBack();
+  assert.equal(window.location.search, '?item=1');
+  await f.releaseConfig();
+  await assertMintRequiresNewClick(f);
+});
+
 test('Back to another DMX query cancels Mint while the runtime connects a wallet', async t => {
   const f = await fixture(t, '?item=2');
   const connectedWallet = f.props.wallet;
@@ -609,12 +719,28 @@ test('Back to another DMX query cancels Mint while the runtime connects a wallet
   await assertMintRequiresNewClick(f);
 });
 
-test('a fragment change preserves Mint during the DMX config recheck', async t => {
-  const f = await mintWaitingOnConfig(t, 'config recheck');
-  visitHistoryEntry('#inventory');
-  await f.releaseConfig();
-  await waitFor(() => assert.equal(f.state.sent.length, 1));
-});
+for (const change of ['account', 'provider'] as const) {
+  test(`a temporary ${change} change during the DMX config recheck requires another click`, async t => {
+    const f = await mintWaitingOnConfig(t, 'config recheck');
+    const original = f.props.wallet;
+    f.props.wallet = change === 'account' ? { ...original, address: controller }
+      : { ...original, provider: { request: original.provider!.request } };
+    f.rerender();
+    f.props.wallet = original;
+    f.rerender();
+    await f.releaseConfig();
+    await assertMintRequiresNewClick(f);
+  });
+}
+
+for (const query of [undefined, '?item=2']) {
+  test(`a fragment change preserves Mint during the DMX config recheck${query ? ' after a silent query change' : ''}`, async t => {
+    const f = await mintWaitingOnConfig(t, 'config recheck', query);
+    visitHistoryEntry('#inventory');
+    await f.releaseConfig();
+    await waitFor(() => assert.equal(f.state.sent.length, 1));
+  });
+}
 
 async function loadedMint(t: TestContext) {
   const f = await fixture(t, '?item=2');
@@ -690,6 +816,7 @@ for (const action of ['mint', 'checkout'] as const) {
       assert.equal(f[action]().disabled, true);
       visitHistoryEntry('?item=1');
       const blockedAfterBack = f[action]().disabled;
+      if (action === 'checkout') assert.equal(f.state.stripeBusyChanges.at(-1), false);
       await f.release();
       await f.view.findByText(mintAvailabilityText('499 left'));
       assert.equal(f.state.connections, 0);

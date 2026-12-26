@@ -2,7 +2,6 @@ import type { FulfillmentShipStationLabel } from '../../../../../shared/contract
 import type { FulfillmentStatus } from '../../../../../shared/fulfillmentStatus.js';
 import {
   automaticShipStationTrackingUpdate,
-  fulfillmentTrackingForShipment,
   isActiveShipStationLabel,
   isAutomaticShipStationTracking,
   isMismatchedShipmentTracking,
@@ -10,18 +9,17 @@ import {
   normalizeOptionalFulfillmentTrackingCode,
   shipStationTrackingHref,
 } from '../../../../../shared/fulfillmentTracking.js';
+import {
+  numberedShipStationLabelId,
+  parseFulfillmentLabelTracking,
+  readOrderTracking,
+  type FulfillmentLabelTracking,
+  type FulfillmentTrackingOwnership,
+} from '../../../../../shared/fulfillmentOrderTracking.js';
 import type { CommerceDocumentData } from '../commerceRepositoryTypes.js';
 import type { StoredShipStationLabel } from '../fulfillmentDeliveryOrderUpdates.js';
 import { ProfileReadError } from '../dataAccess.js';
-import {
-  numberedShipStationLabelId,
-  parseDeliveryFulfillmentState,
-  parseDeliveryOrderShipStation,
-  parseFulfillmentLabelTracking,
-  parseFulfillmentTrackingOwnership,
-  type FulfillmentLabelTracking,
-  type FulfillmentTrackingOwnership,
-} from '../deliveryOrderReadModel.js';
+import { parseDeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
 
 function normalizedCode(code?: string) {
   return code?.trim().toLowerCase();
@@ -103,31 +101,6 @@ export function updatedTrackingHistory(
   if (history.length > previousCount) return history;
 }
 
-export function isRetiredShipStationTracking(
-  order: Record<string, unknown>, code: string | undefined, retiring?: FulfillmentShipStationLabel,
-): boolean {
-  const value = normalizeOptionalFulfillmentTrackingCode(code);
-  if (!value) return false;
-  const station = parseDeliveryOrderShipStation(order);
-  const label = station.trackingLabel;
-  if (label && label.labelId !== retiring?.labelId && label.shipmentId === station.shipmentId && isActiveShipStationLabel(label) &&
-    (value === label.trackingNumber || value === shipStationTrackingHref(label))) return false;
-  if (label?.status === 'voided' && isShipStationLabelTrackingCode(value, label)) return true;
-  const retired = new Set(station.voidedLabelIds);
-  if (label?.status === 'voided') retired.add(label.labelId);
-  if (retiring) retired.add(retiring.labelId);
-  if (!retired.size) return false;
-  return parseFulfillmentLabelTracking(order).some(row =>
-    retired.has(row.labelId) && isShipStationLabelTrackingCode(value, { ...row, status: 'voided' }));
-}
-
-export function isBuyerTrackingEligible(order: Record<string, unknown>, code: string, previouslyRetired = false) {
-  const { shipmentId, trackingLabel: label } = parseDeliveryOrderShipStation(order);
-  if (isMismatchedShipmentTracking(code, shipmentId, label)) return false;
-  if (previouslyRetired) return !!label && label.shipmentId === shipmentId && shipStationTrackingHref(label) === code;
-  return !isRetiredShipStationTracking(order, code);
-}
-
 export function retiredTrackingMatcher(stored: FulfillmentShipStationLabel, observed?: FulfillmentShipStationLabel) {
   const direct = observed && verifiedLabelUpdate(stored, observed);
   return (code: string) => isShipStationLabelTrackingCode(code, direct) ||
@@ -145,42 +118,21 @@ export function displacedTrackingMatcher(
   return (code: string) => !isShipStationLabelTrackingCode(code, next) && previous(code);
 }
 
-function readTracking(order: Record<string, unknown>, nextLabel?: FulfillmentShipStationLabel) {
-  const station = parseDeliveryOrderShipStation(order);
-  const { trackingLabel: label, shipmentId } = station;
-  const saved = parseFulfillmentTrackingOwnership(order);
-  if (saved) return { label, shipmentId, ownership: saved };
-
-  const { fulfillmentTrackingCode: code, fulfillmentStatus } = parseDeliveryFulfillmentState(order);
-  const status = fulfillmentStatus ?? null;
-  const history = station.legacyTrackingHistory;
-  const numberedLabelId = numberedShipStationLabelId(label, history && label ? label.labelId : null);
-  const confirmedVoid = nextLabel?.status === 'voided' && label?.labelId === nextLabel.labelId
-    ? retiredTrackingMatcher(label, nextLabel) : undefined;
-  let ownership: FulfillmentTrackingOwnership;
-  if (!code && fulfillmentStatus === 'Shipped' && numberedLabelId && history !== 'assigned') {
-    ownership = { status, mode: 'cleared', numberedLabelId, code: null };
-  } else if (code && !isAutomaticShipStationTracking(code, label) && !confirmedVoid?.(code) &&
-    !isRetiredShipStationTracking(order, code, nextLabel?.status === 'voided' ? nextLabel : undefined)) {
-    ownership = { status, mode: 'manual', numberedLabelId, code };
-  } else {
-    ownership = { status, mode: 'automatic', numberedLabelId, code: code ?? null };
+function trackingOwnership(
+  tracking: ReturnType<typeof readOrderTracking>, nextLabel?: FulfillmentShipStationLabel,
+): FulfillmentTrackingOwnership {
+  const { label, status, code, ownership, legacyHistory } = tracking;
+  if (ownership) return ownership;
+  const numberedLabelId = numberedShipStationLabelId(label, legacyHistory && label ? label.labelId : null);
+  const retiring = nextLabel?.status === 'voided' ? nextLabel : undefined;
+  const confirmedVoid = retiring && label?.labelId === retiring.labelId ? retiredTrackingMatcher(label, retiring) : undefined;
+  if (!code && status === 'Shipped' && numberedLabelId && legacyHistory !== 'assigned') {
+    return { status, mode: 'cleared', numberedLabelId, code: null };
   }
-  return { label, shipmentId, ownership };
-}
-
-function tracksVoidedLabel(order: Record<string, unknown>, ownership: FulfillmentTrackingOwnership) {
-  return ownership.mode === 'automatic' && isRetiredShipStationTracking(order, ownership.code ?? undefined);
-}
-
-export function visibleShipStationTrackingCode(order: Record<string, unknown>): string | null {
-  const { label, shipmentId, ownership } = readTracking(order);
-  const code = ownership.code ?? undefined;
-  if (isMismatchedShipmentTracking(code, shipmentId, label)) return null;
-  if (ownership.mode !== 'automatic') return ownership.code;
-  if (!code && label?.shipmentId !== shipmentId) return null;
-  const visible = fulfillmentTrackingForShipment(code, label, ownership.status ?? undefined);
-  return isRetiredShipStationTracking(order, visible) ? null : visible ?? null;
+  if (code && !isAutomaticShipStationTracking(code, label) && !confirmedVoid?.(code) && !tracking.isRetired(code, retiring)) {
+    return { status, mode: 'manual', numberedLabelId, code };
+  }
+  return { status, mode: 'automatic', numberedLabelId, code: code ?? null };
 }
 
 export function fulfillmentStatusTracking(order: CommerceDocumentData, edit: {
@@ -188,8 +140,9 @@ export function fulfillmentStatusTracking(order: CommerceDocumentData, edit: {
   trackingCode?: string;
   useCarrierTracking?: boolean;
 }): FulfillmentTrackingOwnership {
-  const { label, shipmentId, ownership } = readTracking(order);
-  const code = ownership.code ?? undefined;
+  const tracking = readOrderTracking(order);
+  const { label, shipmentId, code } = tracking;
+  const ownership = trackingOwnership(tracking);
   const { numberedLabelId } = ownership;
   const status = edit.status || null;
   const automatic = (value?: string): FulfillmentTrackingOwnership => ({
@@ -197,7 +150,7 @@ export function fulfillmentStatusTracking(order: CommerceDocumentData, edit: {
   });
   const unlinked = label && label.shipmentId !== shipmentId;
   const carrier = shipStationTrackingHref(label);
-  const retired = tracksVoidedLabel(order, ownership);
+  const retired = ownership.mode === 'automatic' && tracking.isRetired(code);
   const preserved = ownership.mode === 'automatic' && code === label?.trackingNumber
     ? automatic(carrier ?? code) : { ...ownership, status };
   if (edit.status !== 'Shipped') {
@@ -212,7 +165,7 @@ export function fulfillmentStatusTracking(order: CommerceDocumentData, edit: {
     throw new ProfileReadError('failed-precondition', 409, 'Check the label in ShipStation. It does not match the order shipment.');
   }
   if ((label?.status === 'voided' && edit.useCarrierTracking) ||
-    (!preserve && !edit.useCarrierTracking && requested && !isBuyerTrackingEligible(order, requested))) {
+    (!preserve && !edit.useCarrierTracking && requested && !tracking.canShowToBuyer(requested))) {
     throw new ProfileReadError('failed-precondition', 409, 'This label was voided. Enter different tracking or refresh the order.');
   }
   if (edit.useCarrierTracking) {
@@ -235,8 +188,9 @@ export function labelTrackingDecision(
   nextLabel: FulfillmentShipStationLabel | undefined,
   matchesRetiredTracking?: (code: string) => boolean,
 ): { ownership: FulfillmentTrackingOwnership; code?: string | null } {
-  const { label, ownership } = readTracking(order, nextLabel);
-  const code = ownership.code ?? undefined;
+  const tracking = readOrderTracking(order);
+  const { label, code } = tracking;
+  const ownership = trackingOwnership(tracking, nextLabel);
   const numberedLabelId = numberedShipStationLabelId(nextLabel, ownership.numberedLabelId);
   if (ownership.mode === 'manual' && !(code && matchesRetiredTracking?.(code))) {
     return { ownership: { ...ownership, numberedLabelId } };

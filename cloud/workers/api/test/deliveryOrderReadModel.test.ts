@@ -223,7 +223,7 @@ test('staff summaries and shipping operations agree on stored label costs and pu
   const options = { dropId: 'card_nft_2', canViewSensitiveAddress: false, decryptAddress: () => null };
   const label = { labelId: 'label-1', shipmentId: 'shipment-1', status: 'completed' };
   function checkLabel(fields: Record<string, unknown>, expected: Record<string, unknown>) {
-    const order = { shipstation: { label: { ...label, ...fields } } };
+    const order = { shipstation: { shipmentId: label.shipmentId, label: { ...label, ...fields } } };
     assert.deepEqual(fulfillmentOrderFromRecord('1', order, options)?.shipstationLabel, { ...label, ...expected });
     assert.deepEqual(parseDeliveryOrderShipStation(order).label, { ...label, ...expected });
   }
@@ -243,6 +243,21 @@ test('staff summaries and shipping operations agree on stored label costs and pu
     totalCost: { currency: 'usd', amount: 0 },
     purchasedAt: 123,
   });
+});
+
+test('staff summaries hide unlinked labels but retain the stored status for shipment controls', () => {
+  const options = { dropId: 'card_nft_2', canViewSensitiveAddress: false, decryptAddress: () => null };
+  for (const status of ['completed', 'error', 'voided']) {
+    const label = { labelId: 'label-1', shipmentId: 'shipment-1', status, carrierCode: 'usps', trackingNumber: 'OLD' };
+    const order = { shipstation: { label, voidedLabelIds: [label.labelId] } };
+    const summary = fulfillmentOrderFromRecord('1', order, options);
+    assert.ok(summary);
+    assert.equal(summary.shipstationLabel, undefined);
+    assert.equal(summary.fulfillmentTrackingCode, undefined);
+    assert.equal(summary.shipstationPurchaseUnknown, status === 'completed' ? true : undefined);
+    assert.equal(summary.shipstationUnlinkedLabelError, status === 'error' ? true : undefined);
+    assert.equal(parseDeliveryOrderShipStation(order).label?.status, status);
+  }
 });
 
 test('missing and malformed ShipStation sections supply optional defaults without rejecting the order', () => {

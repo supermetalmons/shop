@@ -1,4 +1,5 @@
 import type { NotificationOutboxEntry } from '../../../../../shared/notificationOutbox.js';
+import { readOrderTracking } from '../../../../../shared/fulfillmentOrderTracking.js';
 import { resolveFulfillmentTrackingHref } from '../../../../../shared/fulfillmentTracking.js';
 import {
   isBuyerOrderShippedNotificationEligible, retiredShipmentEmailUrl, shipmentEmailHeld, shipmentEmailUrl,
@@ -6,7 +7,7 @@ import {
 import type { CommerceDocumentData } from '../commerceRepositoryTypes.js';
 import { isRecord, ProfileReadError } from '../dataAccess.js';
 import { parseDeliveryFulfillmentState } from '../deliveryOrderReadModel.js';
-import { isRetiredShipStationTracking, type LabelChange } from './tracking.js';
+import type { LabelChange } from './tracking.js';
 
 export type ShipmentEmailReview = { id?: string };
 
@@ -87,7 +88,7 @@ export function decideShipmentEmail(
     const url = entry.payload ? shipmentEmailUrl(before, entry)
       : resolveFulfillmentTrackingHref(parseDeliveryFulfillmentState(before).fulfillmentTrackingCode);
     const previous = retiredShipmentEmailUrl(before, entry);
-    const trackingUrl = url && (matchesRetiredTracking?.(url) || isRetiredShipStationTracking(preview(), url)) ? url : previous;
+    const trackingUrl = url && (matchesRetiredTracking?.(url) || readOrderTracking(preview()).isRetired(url)) ? url : previous;
     if (held && trackingUrl === previous) return { kind: 'keep' };
     return { kind: 'hold', jobId: entry.jobId, review, trackingUrl };
   }

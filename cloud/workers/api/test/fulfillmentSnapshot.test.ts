@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { staffOrderTracking } from '../../../../shared/fulfillmentOrderTracking.ts';
 import { CommerceUnitOfWork } from '../src/commerceUnitOfWork.ts';
 import { commerceFieldValue } from '../src/commerceRepository.ts';
 import { setDeliveryOrderFulfillment } from '../src/deliveryOrderCommerce.ts';
 import { finishShipmentEmailReview, mutateDeliveryOrder, type ShipmentEmailReview } from '../src/fulfillmentStorePersistence.ts';
 import { recordInactiveLabel, persistFulfillmentShipStationLabel } from '../src/shipstation/labelStore.ts';
 import { shipStationExpectation } from '../src/shipstation/state.ts';
-import { visibleShipStationTrackingCode } from '../src/shipstation/tracking.ts';
 import { NOW_MS, orderFixture } from './profileWriteTestSupport.ts';
 
 const delivery = { dropId: 'card_nft_2', deliveryId: 7 };
@@ -48,13 +48,13 @@ test('a tracking history write returns the same visibility and version as a staf
     shipstation: { shipmentId: label.shipmentId, voidedLabelIds: [label.labelId] },
   });
   const before = (await repository.get(key))!;
-  assert.equal(visibleShipStationTrackingCode(before.data), code);
+  assert.equal(staffOrderTracking(before.data).fulfillmentTrackingCode, code);
   const orderTracking = {};
   await mutateDeliveryOrder({
     ...delivery, common: { repository, nowMs: NOW_MS, orderTracking, signal: new AbortController().signal },
   }, 'tracking-observed', { labels: [label] });
   const after = (await repository.get(key))!;
-  assert.equal(visibleShipStationTrackingCode(after.data), null);
+  assert.equal(staffOrderTracking(after.data).fulfillmentTrackingCode, undefined);
   assert.equal(after.version, before.version + 1);
   assert.deepEqual(orderTracking, { snapshot: { fulfillmentTrackingCode: null, fulfillmentTrackingVersion: after.version } });
 });
@@ -92,7 +92,7 @@ for (const sameUrl of [true, false]) {
     const after = (await repository.get(key))!;
     assert.equal(after.version, held.version + 1);
     assert.equal(Object.hasOwn(after.data, 'fulfillmentShippedLabel'), false);
-    assert.equal(visibleShipStationTrackingCode(after.data), code);
+    assert.equal(staffOrderTracking(after.data).fulfillmentTrackingCode, code);
     assert.deepEqual(orderTracking, { snapshot: { fulfillmentTrackingCode: code, fulfillmentTrackingVersion: after.version } });
     assert.equal((await repository.notificationOutbox.get(key.path, 'shipped'))?.state, sameUrl ? 'pending' : 'cancelled');
   });
@@ -126,7 +126,7 @@ test('a second review cannot take the hold or prevent a confirmed void from reti
   assert.equal(previews.mock.callCount(), 0);
   const retired = (await repository.get(key))!;
   assert.equal(retired.version, held.version + 1);
-  assert.equal(visibleShipStationTrackingCode(retired.data), null);
+  assert.equal(staffOrderTracking(retired.data).fulfillmentTrackingCode, undefined);
   assert.deepEqual(retired.data.fulfillmentShippedLabel, held.data.fulfillmentShippedLabel);
   assert.equal((await repository.notificationOutbox.get(key.path, 'shipped'))?.state, 'pending');
   await finishShipmentEmailReview({ ...delivery, common }, { id: 'stale' });
@@ -154,6 +154,6 @@ test('voiding a label with manual tracking and no pending mail skips the order p
   const after = (await repository.get(key))!;
   assert.equal(previews.mock.callCount(), 0);
   assert.equal(after.version, before.version + 1);
-  assert.equal(visibleShipStationTrackingCode(after.data), 'manual');
+  assert.equal(staffOrderTracking(after.data).fulfillmentTrackingCode, 'manual');
   assert.partialDeepStrictEqual(after.data.shipstation, { label: { status: 'voided' } });
 });

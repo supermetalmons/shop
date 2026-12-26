@@ -6,7 +6,7 @@ import type { DmxPurchaseNotices } from '../shop/ui/useShopFeedback';
 import type { ShopRevealController } from '../shop/reveal/useShopReveal';
 import type { InventoryItem } from '../types';
 import type { DmxVendingPreview } from './DmxVendingPreview';
-import type { DmxMintAction, DmxSaleIntent } from './dmxSaleIntent';
+import type { DmxMintAction, DmxSaleSession, DmxSaleState } from './dmxSaleIntent';
 import type { EthereumWallet } from './useEthereumWallet';
 import type { DmxMintSelection } from './useDmxDiscount';
 
@@ -37,19 +37,17 @@ export type DmxSalePresentation = {
   config?: DmxSaleConfig;
   configError: boolean;
   controls: ReturnType<typeof dmxSaleControls>;
-  actionPending: boolean;
   recovering: boolean;
   stripeBusy: boolean;
   stopStripeRedirect?: () => void;
   walletMutationPending: boolean;
   vending: Pick<ComponentProps<typeof DmxVendingPreview>, 'reveal' | 'renderReveal' | 'onClose'>;
-  start: (intent: DmxSaleIntent) => void;
 };
 
 export type DmxSaleRuntimeProps = DmxSalePageProps & {
   selectedQuantity: number;
-  pendingIntent: DmxSaleIntent | null;
-  takeQueuedIntent: (intent: DmxSaleIntent) => boolean;
+  session: DmxSaleSession;
+  purchase: DmxSaleState;
   onPresentation: (presentation: DmxSalePresentation | null) => void;
 };
 

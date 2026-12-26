@@ -1,17 +1,15 @@
 import type { FulfillmentOrder } from '../../../../shared/contracts.js';
 import { fulfillmentOrderFromRecord } from '../../../../shared/fulfillmentReadModel.js';
-import { isMismatchedShipmentTracking, normalizeOptionalFulfillmentTrackingCode } from '../../../../shared/fulfillmentTracking.js';
 import { STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE } from '../../../../shared/fulfillmentSources.js';
 import { shippedNotificationState, type NotificationOutboxRecord } from '../../../../shared/notificationOutbox.js';
 import { isStripeChargebackSessionId } from '../../../../shared/stripeChargebacks.js';
 import type { CommerceDocumentRecord } from './commerceRepositoryTypes.js';
-import { parseDeliveryOrderShipStation, parseFulfillmentTrackingOwnership } from './deliveryOrderReadModel.js';
-import { isRetiredShipStationTracking } from './shipstation/tracking.js';
 
 const FULFILLMENT_ORDER_FIELDS = [
   'dropId', 'deliveryId', 'owner', 'source', 'status', 'createdAt', 'processedAt', 'fulfillmentStatus',
   'chainId', 'deliverySignature', 'dmx', 'dmxRedemption', 'fulfillmentMode',
-  'fulfillmentTrackingCode', 'fulfillmentUpdatedAt', 'fulfillmentInternalStatus', 'shipstation',
+  'fulfillmentTrackingCode', 'fulfillmentTrackingOwnership', 'fulfillmentLabelTracking',
+  'fulfillmentUpdatedAt', 'fulfillmentInternalStatus', 'shipstation',
   'addressSnapshot', 'items', 'irlClaims', 'stripeReceiptClaimsByBoxId', 'stripeReceiptClaims',
   'stripeReceiptClaim', 'adminIrlRedeem',
 ] as const;
@@ -42,27 +40,10 @@ export function fulfillmentOrderSummaryFromDocument(
   const shippedState = shippedNotificationState(options.shippedOutbox);
   if (shippedState) fields.buyerOrderShippedEmailState = shippedState;
   const sessionId = fulfillmentStripeSessionId(document, options.dropId);
-  const manualTracking = parseFulfillmentTrackingOwnership(document.data)?.mode === 'manual';
-  const order = fulfillmentOrderFromRecord(document.key.documentId, fields, {
+  return fulfillmentOrderFromRecord(document.key.documentId, fields, {
     canViewSensitiveAddress: options.canViewSensitiveAddress,
     decryptAddress: options.decryptAddress,
     dropId: options.dropId,
-    manualTracking,
     stripeChargeback: sessionId !== null && options.chargebackSessionIds.has(sessionId),
   });
-  if (order && !manualTracking && isRetiredShipStationTracking(document.data, order.fulfillmentTrackingCode)) {
-    delete order.fulfillmentTrackingCode;
-  }
-  const label = order?.shipstationLabel;
-  if (order && label && label.shipmentId !== order.shipstationShipmentId) {
-    if (!normalizeOptionalFulfillmentTrackingCode(fields.fulfillmentTrackingCode) ||
-      isMismatchedShipmentTracking(order.fulfillmentTrackingCode, order.shipstationShipmentId, label)) {
-      delete order.fulfillmentTrackingCode;
-    }
-    delete order.shipstationLabel;
-    const storedStatus = parseDeliveryOrderShipStation(document.data).label?.status;
-    if (!order.shipstationShipmentId && storedStatus === 'error') order.shipstationUnlinkedLabelError = true;
-    else if (order.shipstationShipmentId || storedStatus !== 'voided') order.shipstationPurchaseUnknown = true;
-  }
-  return order;
 }

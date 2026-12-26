@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
 import { JSDOM } from 'jsdom';
 import { createElement, useState } from 'react';
+import { shipStationRate } from './helpers/shipStationRate.ts';
 import type { FulfillmentOrder, GetFulfillmentShipStationRatesResponse } from '../src/types.ts';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://mons.shop/' });
@@ -193,6 +194,45 @@ test('an unknown package count allows retry after checking, then a real multi-pa
   fireEvent.click(await view.findByRole('button', { name: 'Get rates' }));
   assert.ok(await view.findByText(/This shipment has 2 packages/));
   assert.equal(view.queryByRole('button', { name: /check label|rates|purchase/i }), null);
+});
+
+test('review preserves a selected rate outside the lowest prices and locks its package until Back', async t => {
+  const shipmentId = 'se-42';
+  const rates = ['a', 'b', 'c', 'd'].map(id => shipStationRate(id, { shipmentId }));
+  const purchase = t.mock.fn<Api['purchaseFulfillmentShipStationLabel']>(async () => ({
+    deliveryId: 42, shipmentId, label: { labelId: 'paid', shipmentId, status: 'completed' }, alreadyPurchased: false,
+  }));
+  const view = render(createElement(Harness, {
+    api: api({
+      getFulfillmentShipStationRates: async () => ({ deliveryId: 42, shipmentId, packageCount: 1, rates, invalidRates: [] }),
+      purchaseFulfillmentShipStationLabel: purchase,
+    }),
+  }));
+  const click = (name: string | RegExp) => fireEvent.click(view.getByRole('button', { name }));
+  const weight = () => view.getByRole('textbox', { name: 'Package weight in ounces' }) as HTMLInputElement;
+  const chosen = () => view.getByRole('radio', { name: /ShipStation quote: d/ }) as HTMLInputElement;
+  click('Print order label');
+  click('Get rates');
+  await view.findByRole('radiogroup');
+  assert.equal(view.getAllByRole('radio').length, 3);
+  click('Show all 4 rates');
+  fireEvent.click(chosen());
+  click('Show fewer');
+  assert.ok(chosen().checked);
+  click('Review purchase');
+  assert.ok(view.getByText('ShipStation quote: d'));
+  assert.equal(view.queryByRole('radiogroup'), null);
+  assert.equal(weight().disabled, true);
+  click('Back');
+  assert.ok(chosen().checked);
+  assert.equal(weight().disabled, false);
+  assert.equal(purchase.mock.callCount(), 0);
+  click('Review purchase');
+  click(/Confirm purchase/);
+  await view.findByRole('button', { name: 'Download PDF' });
+  assert.equal(purchase.mock.callCount(), 1);
+  assert.equal(purchase.mock.calls[0].arguments[0].rateId, 'd');
+  assert.deepEqual(purchase.mock.calls[0].arguments[0].expectedTotal, rates[3].totalAmount);
 });
 
 test('ShipStation modal blocks busy dismissal, then restores opener focus and page scroll on close', async () => {

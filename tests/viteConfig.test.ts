@@ -73,9 +73,11 @@ test('production storefront builds', async t => {
     assert.ok(!shop.modules.some(id => id.endsWith('/shared/api/preorders.ts')));
     assert.ok(!shop.modules.some(id => id.endsWith('/shared/ethereum/checkout.ts')));
     const dmx = graph('/ethereum/DmxSaleRuntime.tsx');
-    assert.ok(dmx.modules.some(id => id.endsWith('/ethereum/dmxPurchaseJournal.ts')));
-    assert.ok(dmx.modules.some(id => id.endsWith('/shared/ethereum/dmxStripeOrders.ts')));
-    assert.ok(!shop.modules.some(id => id.endsWith('/shared/ethereum/dmxStripeOrders.ts')));
+    for (const module of ['/ethereum/dmxMint.ts', '/ethereum/useDmxPurchase.ts',
+      '/ethereum/dmxPurchaseJournal.ts', '/shared/ethereum/dmxStripeOrders.ts']) {
+      assert.ok(dmx.modules.some(id => id.endsWith(module)), module);
+      assert.ok(!shop.modules.some(id => id.endsWith(module)), `${module} must stay out of shop startup`);
+    }
     assert.deepEqual(dmx.modules.filter(id => id.endsWith('/components/DeliveryForm.tsx') ||
       id.endsWith('/shared/ethereum/tarot.ts') || id.endsWith('/ethereum/useEthereum111k.ts')), []);
     assert.ok(!shop.modules.some(id => id.endsWith('/shared/cardNft2CommonIds.json')));

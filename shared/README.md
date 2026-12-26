@@ -136,10 +136,12 @@ The order list omits an empty code. The client compares versions within one
 order and applies the newest tracking value independently of the returned
 status or label.
 
-Shipment adoption, retries and status updates return the same visible
-tracking as a staff reload at that order version. If an unlinked order
-still has a conflicting label, staff controls follow the stored label's
-eligibility rules, even when a terminal ID already hides its tracking.
+Use [`staffOrderTracking`](fulfillmentOrderTracking.ts) for staff order lists,
+write responses and pending label or rate checks. It derives visible tracking
+and the linked label from one order snapshot. If an unlinked order still
+has a conflicting label, staff controls follow the stored label's eligibility
+rules, even when a terminal ID already hides its tracking. Buyer history and
+shipment emails use `readOrderTracking(order).canShowToBuyer(value)`.
 
 Older tabs retain their existing response shapes. During a rollout a response
 without a version may represent a later write. The UI waits for a status save
@@ -239,6 +241,12 @@ when it receives a paid label or needs a status check. A definite decline
 then requires fresh rates.
 Unrelated tracking edits still follow the order version independently.
 Cached PDFs and void confirmations belong to one shipment and label.
+
+The [staff dialog](../src/fulfillment/FulfillmentShipStationModal.tsx) renders
+the [current step](../src/fulfillment/useShipStationWorkflow.ts) for the order.
+Each step exposes the actions staff can take. An uncertain purchase allows
+a status check or confirmation of an existing label. Only a reviewed quote
+can authorize a new purchase.
 
 [Reconciliation](../cloud/workers/api/src/shipstation/labelReconciliation.ts)
 collects provider observations for lookups, rate refreshes, purchases and

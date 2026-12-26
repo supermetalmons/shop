@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { normalizeCountryCode } from '../../shared/countryNormalization.ts';
 import {
-  canAddShipStationShipment, isActiveShipStationLabel, sameShipStationError, shipStationErrorIdentity,
+  canAddShipStationShipment, sameShipStationError, shipStationErrorIdentity,
 } from '../../shared/fulfillmentTracking.ts';
 import {
   addFulfillmentOrderToShipStation,
@@ -12,15 +12,19 @@ import {
   ShipStationPurchaseError,
   voidFulfillmentShipStationLabel,
 } from '../api/fulfillment';
-import type { FulfillmentOrder, GetFulfillmentShipStationLabelResponse, ShipStationEditableAddressField, ShipStationPackageInput } from '../types';
+import { isInternalReceiptDeliveryOrderSource } from '../../shared/fulfillmentSources';
+import type {
+  FulfillmentOrder, FulfillmentShipStationInvalidRate, FulfillmentShipStationRate,
+  GetFulfillmentShipStationLabelResponse, ShipStationEditableAddressField, ShipStationPackageInput,
+} from '../types';
 import {
+  type FulfillmentShipStationAddressCorrectionSession,
   fulfillmentShipStationAddressCanRetry,
   fulfillmentShipStationAddressCorrectionFailure,
   fulfillmentShipStationAddressDraft,
   fulfillmentShipStationAddressOtherFailure,
   fulfillmentShipStationAddressPatch,
 } from '../lib/fulfillmentShipStationAddress';
-import { groupFulfillmentShipStationRates, prepareFulfillmentShipStationRates } from '../lib/fulfillmentShipStationRates';
 import { normalizeShipStationPackage, SHIPSTATION_PACKAGE_RANGE_MESSAGE } from '../../shared/shipstationPackage.js';
 import { fulfillmentOrderKey } from './orders';
 import { applyShipStationLabel, shipmentTrackingUpdate } from './orderTracking';
@@ -34,6 +38,8 @@ import {
   shipStationWorkflowReducer,
   type ShipStationOrderEvent,
   type ShipStationPackageDraft,
+  type ShipStationQuote,
+  type ShipStationWorkflowEvent,
 } from './shipStationWorkflow';
 
 const defaultShipStationApi = {
@@ -88,25 +94,61 @@ export type ShipStationWorkflowOptions = {
   isCurrentScope: () => boolean;
 };
 
+type Command = () => Promise<void>;
+type Parcel = {
+  draft: ShipStationPackageDraft | null;
+  edit?: (field: keyof ShipStationPackageDraft, value: string) => void;
+};
+type ReviewQuote = Pick<ShipStationQuote, 'rates' | 'selected'> & { draft: ShipStationPackageDraft | null };
+
+type ShipStationStep =
+  | { phase: 'inactive' }
+  | { phase: 'unlinked' }
+  | { phase: 'multi-package'; count: number }
+  | {
+      phase: 'add'; parcel: Parcel; add?: Command;
+      correction?: FulfillmentShipStationAddressCorrectionSession & { edit?: (field: ShipStationEditableAddressField, value: string) => void };
+    }
+  | { phase: 'rates'; parcel: Parcel; refresh: boolean; invalidRates: FulfillmentShipStationInvalidRate[]; getRates?: Command }
+  | (ShipStationQuote & {
+      phase: 'quoted'; parcel: Parcel;
+      select: (rateId: string) => void; toggle: () => void; review: () => void;
+    })
+  | {
+      phase: 'review'; quote: ReviewQuote; requestId: string | null; invalidRates: FulfillmentShipStationInvalidRate[];
+      back: () => void; confirm: Command;
+    }
+  | { phase: 'purchasing'; quote: ReviewQuote | null; requestId: string }
+  | {
+      phase: 'unknown'; requestId: string | null; check?: Command;
+      confirmation?: { shipmentId: string; labelId: string; valid: boolean; edit?: (labelId: string) => void; confirm?: Command };
+    }
+  | { phase: 'check'; check?: Command }
+  | { phase: 'label'; download?: Command; reviewVoid?: () => void }
+  | { phase: 'void-review'; back?: () => void; confirm?: Command };
+
 export function useShipStationWorkflow(
-  { order: activeShipstationOrder, canManage, onClose, onOrderUpdated, isCurrentScope }: ShipStationWorkflowOptions,
+  { order, canManage, onClose, onOrderUpdated, isCurrentScope }: ShipStationWorkflowOptions,
   api = defaultShipStationApi,
 ) {
   const [state, dispatch] = useReducer(shipStationWorkflowReducer, undefined, createShipStationWorkflowState);
   const contextRef = useRef<{ state: typeof state; order: FulfillmentOrder | null; key: string; canManage: boolean } | null>(null);
   const operationPendingRef = useRef<symbol | null>(null);
   const [result, setResult] = useState<OrderResult | null>(null);
-  const activeShipstationOrderKeyResolved = activeShipstationOrder ? fulfillmentOrderKey(activeShipstationOrder) : '';
+  const orderKey = order ? fulfillmentOrderKey(order) : '';
+  const { purchase } = state;
+  const manageable = canManage && order && !isInternalReceiptDeliveryOrderSource(order.source);
+  const busy = state.operation !== 'idle' || purchase.phase === 'purchasing';
 
   useLayoutEffect(() => {
     const previous = contextRef.current;
-    contextRef.current = { state, order: activeShipstationOrder, key: activeShipstationOrderKeyResolved, canManage };
+    contextRef.current = { state, order, key: orderKey, canManage };
     if (result) setResult(null);
     const expected = result?.expected ?? previous?.order ?? null;
-    const packageChanged = !samePackage(expected, activeShipstationOrder);
+    const packageChanged = !samePackage(expected, order);
     const packageRequired = result ? requiresSamePackage(result.event) : state.operation === 'rates' || state.operation === 'adding';
-    if (previous?.key !== activeShipstationOrderKeyResolved || !sameShipment(expected, activeShipstationOrder) ||
-      (packageChanged && packageRequired) || (result && activeShipstationOrder?.[shipStationUpdate] !== result.token)) {
+    if (previous?.key !== orderKey || !sameShipment(expected, order) ||
+      (packageChanged && packageRequired) || (result && order?.[shipStationUpdate] !== result.token)) {
       operationPendingRef.current = null;
       dispatch({ type: 'reset' });
     } else if (result) {
@@ -118,7 +160,7 @@ export function useShipStationWorkflow(
     } else if (packageChanged) {
       dispatch({ type: 'package-changed' });
     }
-  }, [activeShipstationOrder, activeShipstationOrderKeyResolved, canManage, isCurrentScope, result, state]);
+  }, [order, orderKey, canManage, isCurrentScope, result, state]);
 
   useLayoutEffect(() => () => {
     contextRef.current = null;
@@ -127,9 +169,9 @@ export function useShipStationWorkflow(
 
   const canOperate = useCallback(() => {
     const current = contextRef.current;
-    return !operationPendingRef.current && isCurrentScope() && current?.state === state &&
-      current.order === activeShipstationOrder && current.canManage;
-  }, [activeShipstationOrder, isCurrentScope, state]);
+    return !busy && !operationPendingRef.current && isCurrentScope() && current?.state === state &&
+      current.order === order && current.canManage;
+  }, [busy, order, isCurrentScope, state]);
 
   const beginOperation = useCallback(() => {
     if (!canOperate()) return null;
@@ -165,100 +207,39 @@ export function useShipStationWorkflow(
     updateCurrentOrder(requested, current => ({ ...applyShipStationLabel(current, requested, response), ...changes }), event);
   }, [updateCurrentOrder]);
 
-  const activeShipstationAddressBaseline = useMemo(
-    () => activeShipstationOrder ? fulfillmentShipStationAddressDraft(activeShipstationOrder.address) : null,
-    [activeShipstationOrder],
+  const addressBaseline = useMemo(
+    () => order ? fulfillmentShipStationAddressDraft(order.address) : null,
+    [order],
   );
   const correctionCountryCode = state.addressCorrection?.draft.country_code;
-  const activeShipstationAddressTargetBaseline = useMemo(
-    () => activeShipstationOrder && correctionCountryCode !== undefined
-      ? fulfillmentShipStationAddressDraft({ ...activeShipstationOrder.address, countryCode: correctionCountryCode })
-      : activeShipstationAddressBaseline,
-    [activeShipstationOrder, activeShipstationAddressBaseline, correctionCountryCode],
+  const targetBaseline = useMemo(
+    () => order && correctionCountryCode !== undefined
+      ? fulfillmentShipStationAddressDraft({ ...order.address, countryCode: correctionCountryCode })
+      : addressBaseline,
+    [order, addressBaseline, correctionCountryCode],
   );
-  const activeShipstationPackageDraft = activeShipstationOrder
-    ? state.packageEdits[activeShipstationOrderKeyResolved] ??
-      (activeShipstationOrder.shipstationPackage
-        ? shipStationPackageDraft(activeShipstationOrder.shipstationPackage)
-        : defaultShipStationPackageDraft(activeShipstationOrder))
-    : { length: '', width: '', height: '', weight: '' };
-  const activeShipstationLabel = activeShipstationOrder?.shipstationLabel;
-  const activeShipstationHasLabel = isActiveShipStationLabel(activeShipstationLabel);
-  const hasLabelError = activeShipstationLabel?.status === 'error';
-  const activeShipstationErrorCheck = state.checkedError &&
-    state.checkedError.identity.shipmentId === activeShipstationOrder?.shipstationShipmentId &&
-    sameShipStationError(state.checkedError.identity, shipStationErrorIdentity(activeShipstationLabel))
+  const label = order?.shipstationLabel;
+  const checkedError = state.checkedError &&
+    state.checkedError.identity.shipmentId === order?.shipstationShipmentId &&
+    sameShipStationError(state.checkedError.identity, shipStationErrorIdentity(label))
     ? state.checkedError : null;
-  const activeShipstationPackageKnown = Boolean(
-    activeShipstationOrder &&
-      (!activeShipstationOrder.shipstationShipmentId ||
-        activeShipstationOrder.shipstationPackage ||
-        state.packageEdits[activeShipstationOrderKeyResolved]),
-  );
-  const activeShipstationMultiPackage = Boolean(
-    activeShipstationOrder?.shipstationShipmentId &&
-      activeShipstationOrder.shipstationPackageCount != null &&
-      activeShipstationOrder.shipstationPackageCount !== 1,
-  );
-  const { purchase } = state;
-  const activeShipstationPurchaseUnknown = purchase.phase === 'unknown' || Boolean(activeShipstationOrder?.shipstationPurchaseUnknown);
-  const labelConfirmation = canManage && activeShipstationOrder?.shipstationPurchaseUnknown &&
+  const labelConfirmation = canManage && order?.shipstationPurchaseUnknown &&
     purchase.phase === 'unknown' && purchase.confirmation &&
-    purchase.confirmation.shipmentId === activeShipstationOrder.shipstationShipmentId &&
-    purchase.confirmation.orderVersion === activeShipstationOrder.fulfillmentTrackingVersion
+    purchase.confirmation.shipmentId === order.shipstationShipmentId &&
+    purchase.confirmation.orderVersion === order.fulfillmentTrackingVersion
     ? purchase.confirmation : undefined;
   const canConfirmLabel = Boolean(labelConfirmation && /^[A-Za-z0-9_-]{1,64}$/.test(labelConfirmation.labelId.trim()));
-  const completedLabel = activeShipstationLabel?.status === 'completed' && !activeShipstationPurchaseUnknown
-    ? activeShipstationLabel : null;
-  const currentLabel = (purchase.phase === 'label' || purchase.phase === 'void-review') &&
-    purchase.shipmentId === activeShipstationOrder?.shipstationShipmentId && purchase.labelId === completedLabel?.labelId
-    ? purchase : null;
-  const activeShipstationBusy = state.operation !== 'idle' || purchase.phase === 'purchasing';
-  const quote = 'quote' in purchase && purchase.quote?.selected.shipmentId === activeShipstationOrder?.shipstationShipmentId
-    ? purchase.quote : null;
-  const activeShipstationSelectedRate = quote?.selected ?? null;
-  const selectedRateId = activeShipstationSelectedRate?.rateId ?? null;
-  const activeShipstationPreparedRates = useMemo(() => prepareFulfillmentShipStationRates(quote?.rates ?? []), [quote?.rates]);
-  const activeShipstationRateGroups = useMemo(
-    () => groupFulfillmentShipStationRates(activeShipstationPreparedRates.rates, selectedRateId),
-    [activeShipstationPreparedRates.rates, selectedRateId],
-  );
-  const activeShipstationSelectedRateDetail = activeShipstationSelectedRate
-    ? activeShipstationPreparedRates.detailByRateId.get(activeShipstationSelectedRate.rateId)
-    : undefined;
-  const visibleShipstationInvalidRates = quote
-    ? quote.invalidRates.filter((rate) => rate.responseIssue)
-    : purchase.phase === 'refresh-rates' ? purchase.invalidRates ?? [] : [];
-  const activeShipstationCanAdd = Boolean(activeShipstationOrder && !activeShipstationPurchaseUnknown &&
-    canAddShipStationShipment(activeShipstationOrder));
-  const activeShipstationAddressPatch = state.addressCorrection
-    ? fulfillmentShipStationAddressPatch(state.addressCorrection, activeShipstationAddressTargetBaseline)
-    : {};
-  const activeShipstationAddressCorrectionValid = Boolean(
-    state.addressCorrection && fulfillmentShipStationAddressCanRetry(state.addressCorrection, activeShipstationAddressTargetBaseline),
-  );
-  const activeShipstationCanGetRates = Boolean(
-    activeShipstationOrder?.shipstationShipmentId && !activeShipstationHasLabel &&
-      (!hasLabelError || activeShipstationErrorCheck?.canRetry) &&
-      !activeShipstationMultiPackage && !activeShipstationPurchaseUnknown && purchase.phase !== 'purchasing',
-  );
 
-  const handleCloseShipstationModal = () => {
-    if (operationPendingRef.current) return;
+  const close = () => {
+    if (busy || operationPendingRef.current) return;
     dispatch({ type: 'reset' });
     onClose();
   };
 
-  const handleAddToShipStation = async () => {
-    if (
-      !activeShipstationOrder || !activeShipstationCanAdd || !canManage || operationPendingRef.current ||
-      (Boolean(state.addressCorrection?.visibleFields.length) && !activeShipstationAddressCorrectionValid)
-    ) return;
-    const key = fulfillmentOrderKey(activeShipstationOrder);
-    const addressPatch = state.addressCorrection && Object.keys(activeShipstationAddressPatch).length > 0
-      ? activeShipstationAddressPatch
-      : undefined;
-    const draft = state.packageEdits[key] ?? defaultShipStationPackageDraft(activeShipstationOrder);
+  const addShipment = async (order: FulfillmentOrder, draft: ShipStationPackageDraft) => {
+    if (!canOperate()) return;
+    const patch = state.addressCorrection && fulfillmentShipStationAddressPatch(state.addressCorrection, targetBaseline);
+    const addressPatch = patch && Object.keys(patch).length > 0 ? patch : undefined;
     const parcel = normalizeShipStationPackage(parseShipStationPackageDraft(draft));
     if (!parcel) {
       dispatch({ type: 'failed', message: SHIPSTATION_PACKAGE_RANGE_MESSAGE });
@@ -269,18 +250,18 @@ export function useShipStationWorkflow(
     dispatch({ type: 'started', operation: 'adding' });
     try {
       const response = await api.addFulfillmentOrderToShipStation(
-        activeShipstationOrder.deliveryId, activeShipstationOrder.dropId, parcel, addressPatch,
+        order.deliveryId, order.dropId, parcel, addressPatch,
       );
       if (!isCurrent()) return;
       const now = Date.now();
-      updateCurrentOrder(activeShipstationOrder, order => ({
-        ...order,
+      updateCurrentOrder(order, current => ({
+        ...current,
         shipstationShipmentId: response.shipmentId,
-        shipstationAddedAt: response.shipstationAddedAt ?? order.shipstationAddedAt ?? now,
-        ...shipmentTrackingUpdate(order, activeShipstationOrder, response),
+        shipstationAddedAt: response.shipstationAddedAt ?? current.shipstationAddedAt ?? now,
+        ...shipmentTrackingUpdate(current, order, response),
         ...(!response.alreadyAdded ? { shipstationPackage: parcel, shipstationPackageCount: 1 } : {}),
       }), {
-        type: 'add-completed', key,
+        type: 'add-completed', key: orderKey,
         warning: response.alreadyAdded
           ? `This order was already in ShipStation, so these measurements${addressPatch ? ' and address corrections' : ''} were not applied.`
           : null,
@@ -290,15 +271,15 @@ export function useShipStationWorkflow(
       console.error(err);
       const correction = fulfillmentShipStationAddressCorrectionDetails(err);
       const correctionBaseline = addressPatch?.country_code
-        ? fulfillmentShipStationAddressDraft({ ...activeShipstationOrder.address, countryCode: addressPatch.country_code })
-        : activeShipstationAddressBaseline;
+        ? fulfillmentShipStationAddressDraft({ ...order.address, countryCode: addressPatch.country_code })
+        : addressBaseline;
       dispatch({
         type: 'add-failed',
         message: err instanceof Error ? err.message : 'Failed to add the order to ShipStation',
         correction: correction
           ? fulfillmentShipStationAddressCorrectionFailure(
               state.addressCorrection, correctionBaseline, correction.fields, addressPatch ?? {},
-              normalizeCountryCode(activeShipstationOrder.address.countryCode) || activeShipstationOrder.address.country,
+              normalizeCountryCode(order.address.countryCode) || order.address.country,
             )
           : fulfillmentShipStationAddressOtherFailure(state.addressCorrection, addressPatch ?? {}),
       });
@@ -307,12 +288,11 @@ export function useShipStationWorkflow(
     }
   };
 
-  const handleGetShipstationRates = async () => {
-    if (!activeShipstationOrder || !canManage || !activeShipstationCanGetRates || operationPendingRef.current) return;
-    const key = fulfillmentOrderKey(activeShipstationOrder);
-    const packageDraft = state.packageEdits[key];
+  const getRates = async (order: FulfillmentOrder) => {
+    if (!canOperate()) return;
+    const packageDraft = state.packageEdits[orderKey];
     const draftPackage = packageDraft ? parseShipStationPackageDraft(packageDraft) : undefined;
-    const canonicalPackage = activeShipstationOrder.shipstationPackage;
+    const canonicalPackage = order.shipstationPackage;
     const draftMatchesCanonical = Boolean(
       draftPackage && canonicalPackage &&
       SHIPSTATION_PACKAGE_FIELDS.every(({ key: field }) => draftPackage[field] === canonicalPackage[field]),
@@ -330,12 +310,12 @@ export function useShipStationWorkflow(
     dispatch({ type: 'started', operation: 'rates' });
     try {
       const response = await api.getFulfillmentShipStationRates(
-        activeShipstationOrder.deliveryId, activeShipstationOrder.dropId, parcel,
+        order.deliveryId, order.dropId, parcel,
       );
       if (!isCurrent()) return;
       const packageCountUnknown = response.packageCount === 0 &&
         (response.purchaseUnknown || (response.label && response.label.status !== 'voided' && !response.canRetryLabel));
-      applyLabelResponse(activeShipstationOrder, { type: 'rates-received', key, response }, {
+      applyLabelResponse(order, { type: 'rates-received', key: orderKey, response }, {
         ...(response.package ? { shipstationPackage: response.package } : {}),
         ...(!packageCountUnknown ? { shipstationPackageCount: response.packageCount } : {}),
       });
@@ -348,28 +328,23 @@ export function useShipStationWorkflow(
     }
   };
 
-  const handleReviewShipstationPurchase = () => {
-    if (purchase.phase !== 'quoted' || !activeShipstationCanGetRates || !activeShipstationSelectedRate || !canOperate()) return;
-    dispatch({ type: 'purchase-reviewed', requestId: globalThis.crypto.randomUUID() });
-  };
-
-  const handleConfirmShipstationPurchase = async () => {
-    if (purchase.phase !== 'review' || !activeShipstationOrder || !activeShipstationCanGetRates || !activeShipstationSelectedRate) return;
+  const confirmPurchase = async (order: FulfillmentOrder, selected: FulfillmentShipStationRate) => {
+    if (purchase.phase !== 'review') return;
     const isCurrent = beginOperation();
     if (!isCurrent) return;
     const requestId = purchase.requestId ?? globalThis.crypto.randomUUID();
     dispatch({ type: 'purchase-started', requestId });
     try {
       const response = await api.purchaseFulfillmentShipStationLabel({
-        dropId: activeShipstationOrder.dropId,
-        deliveryId: activeShipstationOrder.deliveryId,
-        rateId: activeShipstationSelectedRate.rateId,
-        expectedTotal: activeShipstationSelectedRate.totalAmount,
+        dropId: order.dropId,
+        deliveryId: order.deliveryId,
+        rateId: selected.rateId,
+        expectedTotal: selected.totalAmount,
         requestId,
-        ...(activeShipstationErrorCheck?.canRetry ? { reviewedError: activeShipstationErrorCheck.identity } : {}),
+        ...(checkedError?.canRetry ? { reviewedError: checkedError.identity } : {}),
       });
       if (!isCurrent()) return;
-      applyLabelResponse(activeShipstationOrder, { type: 'purchase-completed', response });
+      applyLabelResponse(order, { type: 'purchase-completed', response });
     } catch (err) {
       if (!isCurrent()) return;
       console.error(err);
@@ -377,28 +352,26 @@ export function useShipStationWorkflow(
       const action = err instanceof ShipStationPurchaseError ? err.action : 'check-status';
       const event = { type: 'purchase-failed', message, action } as const;
       if (action === 'check-status') {
-        updateCurrentOrder(activeShipstationOrder, order => ({ ...order, shipstationPurchaseUnknown: true }), event);
+        updateCurrentOrder(order, current => ({ ...current, shipstationPurchaseUnknown: true }), event);
       } else dispatch(event);
     } finally {
       finishOperation(isCurrent);
     }
   };
 
-  const handleConfirmShipstationVoid = async () => {
-    if (!activeShipstationOrder || !completedLabel || currentLabel?.phase !== 'void-review') return;
+  const confirmVoid = async (order: FulfillmentOrder, labelId: string) => {
     const isCurrent = beginOperation();
     if (!isCurrent) return;
-    const labelId = completedLabel.labelId;
     dispatch({ type: 'started', operation: 'voiding' });
     try {
       const response = await api.voidFulfillmentShipStationLabel({
-        dropId: activeShipstationOrder.dropId, deliveryId: activeShipstationOrder.deliveryId, labelId,
+        dropId: order.dropId, deliveryId: order.deliveryId, labelId,
       });
       if (!isCurrent()) return;
       if (response.label.labelId !== labelId) {
         throw new Error('ShipStation returned a different label. Check its status again.');
       }
-      applyLabelResponse(activeShipstationOrder, { type: 'void-completed', response });
+      applyLabelResponse(order, { type: 'void-completed', response });
     } catch (err) {
       if (!isCurrent()) return;
       console.error(err);
@@ -408,14 +381,14 @@ export function useShipStationWorkflow(
     }
   };
 
-  const requestShipstationLabel = useCallback(async (action: 'check' | 'confirm' | 'download') => {
-    if (!activeShipstationOrder?.shipstationShipmentId || !canManage) return;
+  const requestLabel = useCallback(async (action: 'check' | 'confirm' | 'download') => {
+    if (!order?.shipstationShipmentId || !canManage) return;
     if (action === 'confirm' && (!labelConfirmation || !canConfirmLabel)) return;
     const isCurrent = beginOperation();
     if (!isCurrent) return;
     dispatch({ type: 'started', operation: 'label' });
     try {
-      const { deliveryId, dropId } = activeShipstationOrder;
+      const { deliveryId, dropId } = order;
       const response = action === 'confirm' && labelConfirmation
         ? await api.getFulfillmentShipStationLabel(deliveryId, dropId, {
           ...labelConfirmation, labelId: labelConfirmation.labelId.trim(),
@@ -423,7 +396,7 @@ export function useShipStationWorkflow(
         : await api.getFulfillmentShipStationLabel(deliveryId, dropId);
       if (!isCurrent()) return;
       const download = action === 'download' && !response.purchaseUnknown && response.label?.status === 'completed';
-      applyLabelResponse(activeShipstationOrder, { type: 'label-received', response, download });
+      applyLabelResponse(order, { type: 'label-received', response, download });
     } catch (err) {
       if (!isCurrent()) return;
       console.error(err);
@@ -431,90 +404,102 @@ export function useShipStationWorkflow(
     } finally {
       finishOperation(isCurrent);
     }
-  }, [activeShipstationOrder, api, beginOperation, canManage, finishOperation, applyLabelResponse, labelConfirmation, canConfirmLabel]);
-
-  const refreshShipstationLabel = useCallback((download: boolean) =>
-    requestShipstationLabel(download ? 'download' : 'check'), [requestShipstationLabel]);
+  }, [order, api, beginOperation, canManage, finishOperation, applyLabelResponse, labelConfirmation, canConfirmLabel]);
 
   useEffect(() => {
-    if (!activeShipstationOrderKeyResolved || activeShipstationLabel?.status !== 'processing' || activeShipstationBusy) return;
-    const interval = window.setInterval(() => { void refreshShipstationLabel(false); }, 2500);
+    if (!manageable || !order?.shipstationShipmentId || label?.status !== 'processing' || busy) return;
+    const interval = window.setInterval(() => { void requestLabel('check'); }, 2500);
     return () => window.clearInterval(interval);
-  }, [activeShipstationBusy, activeShipstationLabel?.status, activeShipstationOrderKeyResolved, refreshShipstationLabel]);
+  }, [busy, manageable, label?.status, order?.shipstationShipmentId, requestLabel]);
 
-  const editPackage = (field: keyof ShipStationPackageDraft, value: string) => {
-    if (!activeShipstationOrder || operationPendingRef.current) return;
-    dispatch({ type: 'package-edited', key: activeShipstationOrderKeyResolved, draft: activeShipstationPackageDraft, field, value });
-  };
-  const editAddress = (field: ShipStationEditableAddressField, value: string) => {
-    if (operationPendingRef.current) return;
-    dispatch({ type: 'address-edited', field, value });
-  };
-  const downloadLabel = () => {
-    if (!completedLabel || !canOperate()) return;
-    if (currentLabel?.downloadUrl) downloadShipStationLabel(currentLabel.downloadUrl);
-    else void refreshShipstationLabel(true);
-  };
-  const reviewVoid = () => {
-    if (!completedLabel || !canOperate()) return;
-    const { shipmentId, labelId } = completedLabel;
-    dispatch({ type: 'void-reviewed', shipmentId, labelId });
+  const send = (event: ShipStationWorkflowEvent) => {
+    if (canOperate()) dispatch(event);
   };
 
-  return {
-    activeShipstationOrder,
-    activeShipstationOrderKeyResolved,
-    activeShipstationPackageDraft,
-    activeShipstationLabel,
-    activeShipstationErrorCheck,
-    activeShipstationHasLabel,
-    activeShipstationPackageKnown,
-    activeShipstationMultiPackage,
-    activeShipstationPurchaseUnknown,
-    activeShipstationBusy,
-    activeShipstationSelectedRate,
-    activeShipstationPreparedRates,
-    activeShipstationRateGroups,
-    activeShipstationSelectedRateDetail,
-    activeShipstationSelectedOtherRate: activeShipstationRateGroups.selectedOtherRate,
-    visibleShipstationInvalidRates,
-    activeShipstationCanAdd,
-    activeShipstationAddressCorrectionValid,
-    activeShipstationCanGetRates,
-    shipstationSaving: state.operation === 'adding',
-    shipstationRatesLoading: state.operation === 'rates',
-    shipstationPurchasing: purchase.phase === 'purchasing',
-    shipstationLabelLoading: state.operation === 'label',
-    shipstationVoiding: state.operation === 'voiding',
-    shipstationError: state.error,
-    shipstationAddressCorrection: state.addressCorrection,
-    shipstationRates: quote?.rates ?? [],
-    shipstationRatesExpanded: quote?.expanded ?? false,
-    shipstationSelectedRateId: selectedRateId,
-    shipstationRatesRequested: purchase.phase === 'refresh-rates' || Boolean(quote),
-    shipstationReviewingPurchase: Boolean(quote) && (purchase.phase === 'review' || purchase.phase === 'purchasing'),
-    shipstationReviewingVoid: currentLabel?.phase === 'void-review',
-    shipstationPurchaseRequestId: 'requestId' in purchase ? purchase.requestId : null,
-    shipstationLabelDownloadUrl: currentLabel?.downloadUrl ?? null,
-    shipstationPurchaseUnknown: purchase.phase === 'unknown',
-    handleCloseShipstationModal,
-    handleAddToShipStation,
-    handleGetShipstationRates,
-    handleSelectShipstationRate: (rateId: string) => dispatch({ type: 'rate-selected', rateId }),
-    handleReviewShipstationPurchase,
-    handleConfirmShipstationPurchase,
-    handleConfirmShipstationVoid,
-    labelConfirmation,
-    canConfirmLabel,
-    editConfirmationLabelId: (labelId: string) => dispatch({ type: 'confirmation-edited', labelId }),
-    confirmExistingLabel: () => requestShipstationLabel('confirm'),
-    refreshShipstationLabel,
-    editPackage,
-    toggleRatesExpanded: () => dispatch({ type: 'rates-toggled' }),
-    editAddress,
-    reviewVoid,
-    cancelVoidReview: () => dispatch({ type: 'void-cancelled' }),
-    cancelPurchaseReview: () => dispatch({ type: 'purchase-cancelled' }),
-    downloadLabel,
-  };
+  function currentStep(): ShipStationStep {
+    if (!order || !manageable) return { phase: 'inactive' };
+    const { shipstationShipmentId: shipmentId, shipstationPackageCount: count } = order;
+    const unknown = purchase.phase === 'unknown' || order.shipstationPurchaseUnknown;
+    if (!shipmentId && (unknown || order.shipstationUnlinkedLabelError)) return { phase: 'unlinked' };
+    const check = busy ? undefined : () => requestLabel('check');
+    if (unknown) {
+      return {
+        phase: 'unknown', requestId: purchase.phase === 'unknown' ? purchase.requestId : null, check,
+        confirmation: labelConfirmation && {
+          shipmentId: labelConfirmation.shipmentId, labelId: labelConfirmation.labelId, valid: canConfirmLabel,
+          edit: busy ? undefined : labelId => send({ type: 'confirmation-edited', labelId }),
+          confirm: !busy && canConfirmLabel ? () => requestLabel('confirm') : undefined,
+        },
+      };
+    }
+    if (shipmentId && (label?.status === 'processing' || (label?.status === 'error' && !checkedError?.canRetry))) {
+      return { phase: 'check', check };
+    }
+    if (shipmentId && label?.status === 'completed') {
+      const { labelId } = label;
+      const current = (purchase.phase === 'label' || purchase.phase === 'void-review') &&
+        purchase.shipmentId === shipmentId && purchase.labelId === labelId ? purchase : null;
+      if (current?.phase === 'void-review') {
+        return {
+          phase: 'void-review',
+          back: busy ? undefined : () => send({ type: 'void-cancelled' }),
+          confirm: busy ? undefined : () => confirmVoid(order, labelId),
+        };
+      }
+      return {
+        phase: 'label',
+        download: busy ? undefined : async () => {
+          if (!canOperate()) return;
+          if (current?.downloadUrl) downloadShipStationLabel(current.downloadUrl);
+          else await requestLabel('download');
+        },
+        reviewVoid: busy ? undefined : () => send({ type: 'void-reviewed', shipmentId, labelId }),
+      };
+    }
+    const draft = state.packageEdits[orderKey] ?? (order.shipstationPackage
+      ? shipStationPackageDraft(order.shipstationPackage) : shipmentId ? null : defaultShipStationPackageDraft(order));
+    const parcel: Parcel = {
+      draft,
+      edit: draft && !busy ? (field, value) => send({ type: 'package-edited', key: orderKey, draft, field, value }) : undefined,
+    };
+    if (!shipmentId) {
+      if (!canAddShipStationShipment(order)) return { phase: 'inactive' };
+      const correction = state.addressCorrection;
+      const valid = !correction?.visibleFields.length || fulfillmentShipStationAddressCanRetry(correction, targetBaseline);
+      return {
+        phase: 'add', parcel, add: !busy && valid && draft ? () => addShipment(order, draft) : undefined,
+        correction: correction?.visibleFields.length ? {
+          ...correction,
+          edit: busy ? undefined : (field, value) => send({ type: 'address-edited', field, value }),
+        } : undefined,
+      };
+    }
+    const quote = 'quote' in purchase && purchase.quote?.selected.shipmentId === shipmentId ? purchase.quote : null;
+    const review = quote && { draft, rates: quote.rates, selected: quote.selected };
+    if (purchase.phase === 'purchasing') return { phase: 'purchasing', quote: review, requestId: purchase.requestId };
+    if (count != null && count !== 1) return { phase: 'multi-package', count };
+    if (quote && review) {
+      const invalidRates = quote.invalidRates.filter(rate => rate.responseIssue);
+      if (purchase.phase === 'review') {
+        return {
+          phase: 'review', quote: review, requestId: purchase.requestId, invalidRates,
+          back: () => send({ type: 'purchase-cancelled' }),
+          confirm: () => confirmPurchase(order, quote.selected),
+        };
+      }
+      return {
+        phase: 'quoted', parcel, ...quote, invalidRates,
+        toggle: () => send({ type: 'rates-toggled' }),
+        select: rateId => send({ type: 'rate-selected', rateId }),
+        review: () => send({ type: 'purchase-reviewed', requestId: globalThis.crypto.randomUUID() }),
+      };
+    }
+    return {
+      phase: 'rates', parcel, refresh: purchase.phase === 'refresh-rates',
+      invalidRates: purchase.phase === 'refresh-rates' ? purchase.invalidRates ?? [] : [],
+      getRates: busy ? undefined : () => getRates(order),
+    };
+  }
+
+  return { step: currentStep(), checkedError, busy, error: state.error, close };
 }

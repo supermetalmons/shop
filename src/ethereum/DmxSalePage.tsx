@@ -1,4 +1,4 @@
-import { lazy, useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { DMX_SALE_MAX_REMAINING } from '../../shared/ethereum/dmxSale';
 import { isDmxStripeSessionId } from '../../shared/ethereum/dmxStripe';
 import { formatEtherAmount } from '../../shared/ethereum/protocol';
@@ -12,7 +12,7 @@ import { watchPurchaseDeparture } from '../navigation';
 import { loadDmxSaleRoute } from '../shop/productPages';
 import { formatStripeUsdAmountCents } from '../shop/purchase/useMintPanelForm';
 import { DmxVendingPreview } from './DmxVendingPreview';
-import { advanceDmxSaleQueue, captureDmxMintWallet, idleDmxQueue, type DmxSaleIntent, type DmxSaleQueue } from './dmxSaleIntent';
+import { captureDmxMintWallet, createDmxSaleSession, idleDmxSale, type DmxSaleIntent, type DmxSaleState } from './dmxSaleIntent';
 import { dmxSaleControls, dmxSaleOffer, type DmxSalePageProps, type DmxSalePresentation } from './dmxSalePresentation';
 
 const DmxSaleRuntime = lazy(loadDmxSaleRoute);
@@ -24,28 +24,27 @@ function useReportBusy(notify: ((busy: boolean) => void) | undefined, busy: bool
   useLayoutEffect(() => () => { notify?.(false); }, [notify]);
 }
 
-function useDmxSaleQueue({ wallet, blocked, suspended, showToast, purchaseNotices }: DmxSalePageProps) {
-  const showPurchaseError = purchaseNotices?.showPurchaseError ?? showToast;
-  const [queue, setQueue] = useState<DmxSaleQueue>(idleDmxQueue);
-  const current = useRef(queue);
-  const replace = useCallback((expected: DmxSaleQueue, next: DmxSaleQueue) => {
-    if (current.current !== expected || next === expected) return false;
-    current.current = next;
-    setQueue(next);
-    return true;
+function useDmxSaleSession({ wallet, blocked, suspended, showToast, purchaseNotices }: DmxSalePageProps) {
+  const [purchase, setPurchase] = useState<DmxSaleState>(idleDmxSale);
+  const [session] = useState(() => createDmxSaleSession(setPurchase));
+  const departure = useRef<ReturnType<typeof watchPurchaseDeparture> | null>(null);
+  const cancel = useEffectEvent(() => session.cancel(wallet));
+  useLayoutEffect(() => {
+    departure.current = watchPurchaseDeparture(cancel);
+    return () => {
+      departure.current?.dispose();
+      departure.current = null;
+      cancel();
+    };
   }, []);
-  const takeQueuedIntent = useCallback((intent: DmxSaleIntent) => replace(intent, idleDmxQueue), [replace]);
-  const pendingIntent = queue.kind === 'idle' ? null : queue;
   useLayoutEffect(() => {
-    if (!pendingIntent) return;
-    return watchPurchaseDeparture(() => takeQueuedIntent(pendingIntent)).dispose;
-  }, [pendingIntent, takeQueuedIntent]);
-  useLayoutEffect(() => {
-    if (!pendingIntent) return;
-    const { next, error } = advanceDmxSaleQueue(pendingIntent, wallet, blocked || suspended);
-    if (replace(pendingIntent, next) && error) showPurchaseError(error);
-  }, [pendingIntent, wallet.address, wallet.provider, wallet.status, wallet.error, blocked, suspended, replace, showPurchaseError]);
-  return { pendingIntent, takeQueuedIntent, enqueue: (intent: DmxSaleIntent) => replace(idleDmxQueue, intent) };
+    const error = session.observe(wallet, blocked || suspended);
+    if (error) (purchaseNotices?.showPurchaseError ?? showToast)(error);
+  });
+  const begin = (intent: DmxSaleIntent) => {
+    if (session.start(intent)) departure.current?.captureCurrentPage();
+  };
+  return { session, purchase, begin };
 }
 
 function useDmxSaleShell(props: DmxSalePageProps) {
@@ -53,7 +52,8 @@ function useDmxSaleShell(props: DmxSalePageProps) {
   const [selectedQuantity, setQuantity] = useState(1);
   const [purchaseAttention, setPurchaseAttention] = useState(0);
   const [presentation, setPresentation] = useState<DmxSalePresentation | null>(null);
-  const { pendingIntent, takeQueuedIntent, enqueue } = useDmxSaleQueue(props);
+  const { session, purchase, begin } = useDmxSaleSession(props);
+  const queued = purchase.phase === 'queued' ? purchase.intent : null;
   const recoveryOpener = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (presentation?.recovering) return;
@@ -63,7 +63,10 @@ function useDmxSaleShell(props: DmxSalePageProps) {
       opener.focus({preventScroll: true});
     }
   }, [presentation?.recovering]);
-  const stripeBusy = pendingIntent?.kind === 'checkout' || Boolean(presentation?.stripeBusy);
+  const stripeBusy = queued?.kind === 'checkout' || purchase.phase === 'checkout' || Boolean(presentation?.stripeBusy);
+  useLayoutEffect(() => {
+    if (purchase.phase === 'checkout' && presentation?.stripeBusy) session.finish(purchase);
+  }, [purchase, presentation?.stripeBusy, session]);
   useReportBusy(onWalletBusyChange, presentation?.walletMutationPending ?? false);
   useReportBusy(onStripeBusyChange, stripeBusy);
 
@@ -75,27 +78,33 @@ function useDmxSaleShell(props: DmxSalePageProps) {
   const returnParams = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search);
   const awaitingReturn = !presentation && returnParams.get('stripe_checkout') === 'success' &&
     isDmxStripeSessionId(returnParams.get('session_id')?.trim(), chainId);
-  const interactionBlocked = blocked || suspended || awaitingReturn || Boolean(pendingIntent);
+  const interactionBlocked = blocked || suspended || awaitingReturn || purchase.phase !== 'idle';
   const controls = interactionBlocked
     ? { ...saleControls, disabled: true, actionDisabled: true, checkoutDisabled: true, showPurchaseAttention: false }
     : saleControls;
   const { mintAction, unitAmountCents, actionDisabled, checkoutDisabled } = controls;
   const selection = presentation?.selection?.quantity === quantity ? presentation.selection : undefined;
-  const start = (kind: DmxSaleIntent['kind'], opener: HTMLElement | null = null) => {
+  const start = (kind: 'mint' | 'checkout', opener: HTMLElement | null = null) => {
     if (kind === 'mint' ? actionDisabled : checkoutDisabled) return;
     setPurchaseAttention(0);
-    const intent: DmxSaleIntent = kind === 'mint'
-      ? { kind, mintAction, chainId, quantity, priceWei: unitPriceWei, selection, config, wallet: captureDmxMintWallet(wallet), opener }
-      : { kind, quantity, unitAmountCents, config, authSubject: currentDmxGuestSubject() };
-    if (kind === 'mint' && mintAction === 'recover') recoveryOpener.current = opener;
-    if (presentation) presentation.start(intent);
-    else enqueue(intent);
+    if (kind === 'checkout') {
+      begin({ kind, quantity, unitAmountCents, config, authSubject: currentDmxGuestSubject() });
+      return;
+    }
+    const binding = captureDmxMintWallet(wallet);
+    if (mintAction === 'mint') {
+      begin({ kind, chainId, quantity, priceWei: unitPriceWei, selection, config, wallet: binding, opener });
+    } else {
+      if (mintAction === 'recover') recoveryOpener.current = opener;
+      begin({ kind: mintAction, wallet: binding });
+    }
   };
 
   return {
-    runtime: { selectedQuantity, pendingIntent, takeQueuedIntent, onPresentation: setPresentation },
+    runtime: { selectedQuantity, session, purchase: presentation ? purchase : idleDmxSale, onPresentation: setPresentation },
     panel: {
       offer, controls, presentation, selection, stripeBusy, suspended: suspended || wallet.status === 'choosing',
+      mintPending: purchase.phase === 'preparing' || purchase.phase === 'dispatched',
       purchaseAttention, setPurchaseAttention, setQuantity, start,
     },
   };
@@ -121,7 +130,7 @@ export default function DmxSalePage(props: DmxSalePageProps) {
 export function DmxMintPanel({ sale }: { sale?: ReturnType<typeof useDmxSaleShell>['panel'] }) {
   const {
     offer = dmxSaleOffer(1, undefined), controls = dmxSaleControls(offer, { ready: false, status: 'disconnected' }),
-    presentation, selection, stripeBusy = false, suspended, purchaseAttention = 0,
+    presentation, selection, stripeBusy = false, mintPending = false, suspended, purchaseAttention = 0,
     setPurchaseAttention = inactive, setQuantity = inactive, start = inactive,
   } = sale ?? {};
   const { max, showControls, quantity, unitPriceWei, status, config } = offer;
@@ -155,7 +164,7 @@ export function DmxMintPanel({ sale }: { sale?: ReturnType<typeof useDmxSaleShel
         stripePaymentDisabled={checkoutDisabled}
         attentionToken={showPurchaseAttention ? purchaseAttention : 0}
         onAttentionEnd={token => setPurchaseAttention(current => current === token ? 0 : current)}
-        submitBusy={Boolean(presentation?.actionPending || presentation?.recovering)}
+        submitBusy={mintPending || Boolean(presentation?.recovering)}
         busyLabel={presentation?.recovering ? 'Checking…' : undefined} disabled={actionDisabled} useDiscountMint={Boolean(discount)} showQuantitySlider={false}
         actionLabel={controls.actionLabel}
         quantityLabel={label} currencyLabel="ETH" totalPriceLabel={formatEtherAmount(BigInt(unitPriceWei) * BigInt(quantity), 18)}

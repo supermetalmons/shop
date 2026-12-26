@@ -4,8 +4,9 @@ import type {
   ShipStationMoney,
 } from '../../../../shared/contracts.js';
 import type { FulfillmentStatus } from '../../../../shared/fulfillmentStatus.js';
-import type { FulfillmentLabelTracking, FulfillmentTrackingOwnership, ShipStationErrorPeer } from './deliveryOrderReadModel.js';
+import type { FulfillmentLabelTracking, FulfillmentTrackingOwnership } from '../../../../shared/fulfillmentOrderTracking.js';
 import type { ShipStationPackageInput } from '../../../../shared/shipstationPackage.js';
+import type { ShipStationErrorPeer } from './deliveryOrderReadModel.js';
 import type { commerceFieldValue } from './commerceRepository.js';
 
 type DeletedField = ReturnType<typeof commerceFieldValue.delete>;

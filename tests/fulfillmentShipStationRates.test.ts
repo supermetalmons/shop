@@ -4,35 +4,9 @@ import {
   groupFulfillmentShipStationRates,
   prepareFulfillmentShipStationRates,
 } from '../src/lib/fulfillmentShipStationRates.ts';
-import type { FulfillmentShipStationRate } from '../src/types.ts';
+import { shipStationRate } from './helpers/shipStationRate.ts';
 
 const rates = (...rateIds: string[]) => rateIds.map((rateId) => ({ rateId }));
-
-const money = { currency: 'usd', amount: 0 };
-
-function shipStationRate(
-  rateId: string,
-  overrides: Partial<FulfillmentShipStationRate> = {},
-): FulfillmentShipStationRate {
-  return {
-    rateId,
-    shipmentId: 'se-shipment',
-    carrierId: 'se-usps',
-    carrierCode: 'stamps_com',
-    carrierName: 'USPS',
-    serviceCode: 'usps_ground_advantage',
-    serviceName: 'USPS Ground Advantage',
-    shippingAmount: { currency: 'usd', amount: 6.25 },
-    insuranceAmount: money,
-    confirmationAmount: money,
-    otherAmount: money,
-    totalAmount: { currency: 'usd', amount: 6.25 },
-    estimatedDeliveryDate: '2026-08-08T00:00:00Z',
-    guaranteedService: false,
-    warningMessages: [],
-    ...overrides,
-  };
-}
 
 test('ShipStation rate groups keep zero, one, and three rates in the shortlist', () => {
   for (const input of [rates(), rates('a'), rates('a', 'b', 'c')]) {

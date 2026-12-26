@@ -70,7 +70,7 @@ export function downloadShipStationLabel(url: string): void {
 
 type ShipStationOperation = 'idle' | 'adding' | 'rates' | 'label' | 'voiding';
 
-type Quote = {
+export type ShipStationQuote = {
   rates: FulfillmentShipStationRate[];
   invalidRates: FulfillmentShipStationInvalidRate[];
   selected: FulfillmentShipStationRate;
@@ -80,9 +80,9 @@ type Quote = {
 type Purchase =
   | { phase: 'idle' }
   | { phase: 'refresh-rates'; invalidRates?: FulfillmentShipStationInvalidRate[] }
-  | { phase: 'quoted'; quote: Quote }
-  | { phase: 'review'; quote: Quote; requestId: string | null }
-  | { phase: 'purchasing'; quote: Quote | null; requestId: string }
+  | { phase: 'quoted'; quote: ShipStationQuote }
+  | { phase: 'review'; quote: ShipStationQuote; requestId: string | null }
+  | { phase: 'purchasing'; quote: ShipStationQuote | null; requestId: string }
   | { phase: 'unknown'; requestId: string | null; confirmation?: GetFulfillmentShipStationLabelRequest['confirmLabel'] }
   | { phase: 'label' | 'void-review'; shipmentId: string; labelId: string; downloadUrl: string | null };
 
@@ -114,7 +114,7 @@ export type ShipStationOrderEvent =
   | { type: 'void-completed'; response: VoidFulfillmentShipStationLabelResponse }
   | { type: 'label-received'; response: GetFulfillmentShipStationLabelResponse; download: boolean };
 
-type ShipStationWorkflowEvent =
+export type ShipStationWorkflowEvent =
   | ShipStationOrderEvent
   | { type: 'reset' }
   | { type: 'started'; operation: Exclude<ShipStationOperation, 'idle'> }

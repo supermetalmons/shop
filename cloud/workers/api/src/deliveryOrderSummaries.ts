@@ -1,4 +1,5 @@
 import { parseDeliveryOrderSummary } from '../../../../shared/deliveryOrderSummary.js';
+import { readOrderTracking } from '../../../../shared/fulfillmentOrderTracking.js';
 import { fulfillmentTrackingForShipment } from '../../../../shared/fulfillmentTracking.js';
 import { parseCanonicalPositiveInteger, parsePositiveSafeInteger } from '../../../../shared/positiveInteger.js';
 import type { DeliveryOrderSummary } from '../../../../shared/contracts.js';
@@ -6,8 +7,6 @@ import type { CommerceDocumentRecord } from './commerceRepository.js';
 import { normalizeDropId } from '../../../../shared/deploymentCore.js';
 import { isInternalReceiptDeliveryOrderSource } from '../../../../shared/fulfillmentSources.js';
 import { parseDropDeliveryOrderPath, type DropDeliveryOrderPathIdentity } from './dropPaths.js';
-import { parseDeliveryOrderShipStation, parseFulfillmentTrackingOwnership } from './deliveryOrderReadModel.js';
-import { isBuyerTrackingEligible } from './shipstation/tracking.js';
 
 function normalizeDropIdMaybe(value: unknown): string | null {
   if (typeof value !== 'string' || !value.trim()) return null;
@@ -54,11 +53,11 @@ export function resolveDeliveryOrderDropId(order: unknown, path: string): string
 export function buyerShipmentSummary(fields: Record<string, unknown>): DeliveryOrderSummary | null {
   const summary = parseDeliveryOrderSummary(fields);
   if (summary?.fulfillmentTrackingCode) {
-    if (!isBuyerTrackingEligible(fields, summary.fulfillmentTrackingCode)) {
+    const tracking = readOrderTracking(fields);
+    if (!tracking.canShowToBuyer(summary.fulfillmentTrackingCode)) {
       delete summary.fulfillmentTrackingCode;
-    } else if (summary.fulfillmentStatus === 'Shipped' && parseFulfillmentTrackingOwnership(fields)?.mode !== 'manual') {
-      const { trackingLabel: label } = parseDeliveryOrderShipStation(fields);
-      summary.fulfillmentTrackingCode = fulfillmentTrackingForShipment(summary.fulfillmentTrackingCode, label, summary.fulfillmentStatus);
+    } else if (summary.fulfillmentStatus === 'Shipped' && tracking.ownership?.mode !== 'manual') {
+      summary.fulfillmentTrackingCode = fulfillmentTrackingForShipment(summary.fulfillmentTrackingCode, tracking.label, summary.fulfillmentStatus);
     }
   }
   return summary;

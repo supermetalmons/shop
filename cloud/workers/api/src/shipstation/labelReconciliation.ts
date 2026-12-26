@@ -1,4 +1,5 @@
 import type { FulfillmentShipStationLabel as Label } from '../../../../../shared/contracts.js';
+import { parseFulfillmentLabelTracking } from '../../../../../shared/fulfillmentOrderTracking.js';
 import { isActiveShipStationLabel } from '../../../../../shared/fulfillmentTracking.js';
 import {
   getShipStationLabelById, listShipStationLabelsForShipment, ShipStationLabelProviderError, type ShipStationLabelResult,
@@ -6,7 +7,7 @@ import {
 import { getShipStationShipmentById, ShipStationRatesProviderError } from '../../../../../shared/shipstationRates.js';
 import type { CommerceDocumentData } from '../commerceRepository.js';
 import { ProfileReadError } from '../dataAccess.js';
-import { parseDeliveryOrderShipStation, parseFulfillmentLabelTracking } from '../deliveryOrderReadModel.js';
+import { parseDeliveryOrderShipStation } from '../deliveryOrderReadModel.js';
 import { loadDeliveryOrderDocument } from '../deliveryOrderStore.js';
 import { finishShipmentEmailReview, mutateDeliveryOrder, type ShipmentEmailReview } from '../fulfillmentStorePersistence.js';
 import type { CommerceWriteCommon } from '../profileWriteCommerce.js';

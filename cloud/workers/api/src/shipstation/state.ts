@@ -1,11 +1,11 @@
 import { isInternalReceiptDeliveryOrderSource } from '../../../../../shared/fulfillmentSources.js';
+import { staffOrderTracking } from '../../../../../shared/fulfillmentOrderTracking.js';
 import { isActiveShipStationLabel, isShipStationPurchaseUnresolved } from '../../../../../shared/fulfillmentTracking.js';
 import { shouldTransitionShipStationPurchaseState, storedFulfillmentShipStationLabel } from '../../../../../shared/shipstationLabels.js';
 import { ProfileReadError } from '../dataAccess.js';
 import {
   parseDeliveryOrderShipStation, parseDeliveryOrderStatus, type DeliveryOrderShipStation,
 } from '../deliveryOrderReadModel.js';
-import { visibleShipStationTrackingCode } from './tracking.js';
 import { ShipStationPurchaseConflict } from './common.js';
 import type { FulfillmentStoreContext } from '../profileWriteCommerce.js';
 
@@ -47,11 +47,12 @@ export function captureShipStationTracking(
   common: Pick<FulfillmentStoreContext, 'orderTracking'>,
   order: FulfillmentTrackingSource,
 ) {
-  if (!common.orderTracking) return;
-  common.orderTracking.snapshot = {
-    fulfillmentTrackingCode: visibleShipStationTrackingCode(order.data),
+  const tracking = staffOrderTracking(order.data);
+  if (common.orderTracking) common.orderTracking.snapshot = {
+    fulfillmentTrackingCode: tracking.fulfillmentTrackingCode ?? null,
     fulfillmentTrackingVersion: order.version,
   };
+  return tracking;
 }
 
 type PurchaseAttempt = {

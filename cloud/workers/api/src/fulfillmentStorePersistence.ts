@@ -24,7 +24,7 @@ export async function runFulfillmentTransition<T>(
       const record = await loadDeliveryOrderDocument({ repository: unit }, args.dropId, args.deliveryId);
       return transition(unit, record);
     });
-    captureShipStationTracking(args.common, committed.tracking);
+    if (args.common.orderTracking) captureShipStationTracking(args.common, committed.tracking);
     return committed.value;
   } catch (error) {
     if (error instanceof CommerceWriteConflict) {

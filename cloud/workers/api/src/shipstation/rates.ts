@@ -256,11 +256,10 @@ async function getFulfillmentShipStationRates(
     const before = parseDeliveryOrderShipStation(order);
     const purchase = purchaseState(before, common.nowMs);
     if (purchase !== 'available' && purchase !== 'reconcile') {
-      captureShipStationTracking(common, initial);
-      const label = before.trackingLabel;
+      const { shipstationLabel: label } = captureShipStationTracking(common, initial);
       return {
         deliveryId: body.deliveryId, shipmentId, purchaseUnknown: true,
-        label: label?.shipmentId === shipmentId ? label : undefined,
+        label,
         packageCount: before.packageCount, rates: [], invalidRates: [],
       };
     }

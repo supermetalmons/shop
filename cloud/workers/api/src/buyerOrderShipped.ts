@@ -1,9 +1,8 @@
 import { parseDeliveryOrderNotificationView, type DeliveryOrderNotificationView } from './deliveryOrderNotificationView.js';
-import { parseFulfillmentTrackingOwnership } from './deliveryOrderReadModel.js';
+import { readOrderTracking } from '../../../../shared/fulfillmentOrderTracking.js';
 import type { NotificationOutboxEntry } from '../../../../shared/notificationOutbox.js';
 import { resolveFulfillmentTrackingHref } from '../../../../shared/trackingLinks.js';
 import { isRecord } from './dataAccess.js';
-import { isBuyerTrackingEligible } from './shipstation/tracking.js';
 import { buildBuyerOrderShippedEmailContent } from './notificationEmails.js';
 import { shouldNotifyBuyerForDeliveryShippedWrite } from './notifications.js';
 import { isInternalReceiptDeliveryOrderSource } from '../../../../shared/fulfillmentSources.js';
@@ -59,7 +58,7 @@ function legacyShipmentEmailUrl(payload: NotificationEmailJobV1) {
 export function shipmentEmailUrl(order: DeliveryOrder, entry?: ShipmentEmail) {
   if (entry?.payload) return entry.trackingUrl ?? legacyShipmentEmailUrl(entry.payload);
   const url = parseDeliveryOrderNotificationView(order).trackingUrl;
-  return url && isBuyerTrackingEligible(order, url) ? url : undefined;
+  return url && readOrderTracking(order).canShowToBuyer(url) ? url : undefined;
 }
 
 export function retiredShipmentEmailUrl(order: DeliveryOrder, entry?: ShipmentEmail) {
@@ -82,10 +81,11 @@ export function isBuyerOrderShippedNotificationEligible(
   const notification = parseDeliveryOrderNotificationView(order);
   if (!shippedWithTracking(notification) || !notification.buyerRecipient) return false;
   const retiredUrl = retiredShipmentEmailUrl(order, entry);
-  const url = !entry?.payload && retiredUrl && parseFulfillmentTrackingOwnership(order)?.mode !== 'manual'
-    ? retiredUrl : shipmentEmailUrl(order, entry);
+  const tracking = readOrderTracking(order);
+  const url = entry?.payload ? shipmentEmailUrl(order, entry)
+    : retiredUrl && tracking.ownership?.mode !== 'manual' ? retiredUrl : notification.trackingUrl;
   if (!url) return false;
-  return isBuyerTrackingEligible(order, url, retiredUrl === url || matchesRetiredTracking?.(url));
+  return tracking.canShowToBuyer(url, retiredUrl === url || matchesRetiredTracking?.(url));
 }
 
 export function decideBuyerOrderShippedNotification(args: {

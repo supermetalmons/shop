@@ -15,10 +15,7 @@ import {
   isReceiptClaimDeliveryOrderSource,
   STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE,
 } from './fulfillmentSources.ts';
-import {
-  fulfillmentTrackingForShipment, isShipStationPurchaseUnresolved, normalizeOptionalFulfillmentTrackingCode, shipStationLabelForTracking,
-} from './fulfillmentTracking.ts';
-import { storedFulfillmentShipStationLabel } from './shipstationLabels.ts';
+import { staffOrderTracking } from './fulfillmentOrderTracking.ts';
 import { parseShipStationPackage } from './shipstationPackage.ts';
 import { normalizeStripeCheckoutIdentity } from './checkoutIdentity.ts';
 import { createStripeReceiptOrderResolver, isStripeReceiptClaimCode } from './stripeReceiptClaims.ts';
@@ -99,7 +96,6 @@ export function fulfillmentOrderFromRecord(
     canViewSensitiveAddress: boolean;
     decryptAddress: (payload: string) => string | null;
     dropId: string;
-    manualTracking?: boolean;
     stripeChargeback?: boolean;
   },
 ): FulfillmentOrder | null {
@@ -206,7 +202,6 @@ export function fulfillmentOrderFromRecord(
     });
   }
 
-  const shipstationLabel = shipStationLabelForTracking(storedFulfillmentShipStationLabel(shipstation.label), shipstation.voidedLabelIds);
   const buyerOrderShippedEmailState = order.buyerOrderShippedEmailState === 'pending' ||
     order.buyerOrderShippedEmailState === 'queued'
     ? order.buyerOrderShippedEmailState
@@ -226,22 +221,13 @@ export function fulfillmentOrderFromRecord(
     createdAt: optionalMillis(order.createdAt),
     processedAt: optionalMillis(order.processedAt),
     fulfillmentStatus,
-    fulfillmentTrackingCode: fulfillmentTrackingForShipment(
-      normalizeOptionalFulfillmentTrackingCode(order.fulfillmentTrackingCode),
-      options.manualTracking ? undefined : shipstationLabel,
-      fulfillmentStatus,
-    ),
+    ...staffOrderTracking(order),
     fulfillmentUpdatedAt: optionalMillis(order.fulfillmentUpdatedAt),
     ...(buyerOrderShippedEmailState ? { buyerOrderShippedEmailState } : {}),
     fulfillmentInternalStatus: optionalString(order.fulfillmentInternalStatus),
-    shipstationShipmentId: optionalString(shipstation.shipmentId),
     shipstationAddedAt: optionalMillis(shipstation.createdAt),
     ...(shipstationPackage ? { shipstationPackage } : {}),
     ...(shipstationPackageCount !== undefined ? { shipstationPackageCount } : {}),
-    ...(shipstationLabel ? { shipstationLabel } : {}),
-    ...(isShipStationPurchaseUnresolved(record(shipstation.labelPurchase)?.status)
-      ? { shipstationPurchaseUnknown: true }
-      : {}),
     address,
     boxes,
     looseDudes: looseItems.map((item) => item.figureId).sort((left, right) => left - right),
