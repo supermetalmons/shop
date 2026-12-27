@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { isShipmentStripeSessionId } from '../../shared/shipmentHistory';
 import { normalizePathname, replaceStripeReturnUrl, subscribeToNavigation } from '../navigation';
 
 export type StripeCheckoutReturn =
@@ -25,12 +26,13 @@ export function consumeStripeCheckoutReturnFromUrl(options?: { dmx: boolean }): 
   const parsed = new URL(window.location.href);
   const status = stripeCheckoutStatus(parsed.searchParams);
   if (!status) return null;
-  const sessionId = parsed.searchParams.get('session_id')?.trim() || '';
+  const sessions = parsed.searchParams.getAll('session_id');
+  const sessionId = sessions.length === 1 ? sessions[0].trim() : undefined;
   const operationId = options?.dmx && parsed.searchParams.get('dmx_checkout');
   if (options?.dmx) parsed.searchParams.delete('dmx_checkout');
   parsed.searchParams.delete('stripe_checkout');
   parsed.searchParams.delete('session_id');
   replaceStripeReturnUrl(parsed);
   if (status === 'cancel') return operationId ? { status, operationId } : { status };
-  return sessionId ? { status, sessionId } : { status: 'unverified_success' };
+  return isShipmentStripeSessionId(sessionId) ? { status, sessionId } : { status: 'unverified_success' };
 }

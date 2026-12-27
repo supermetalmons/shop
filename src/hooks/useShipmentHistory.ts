@@ -32,7 +32,7 @@ async function loadShipmentPage(identity: ShipmentHistoryIdentity, page: Shipmen
     const response = await getAdminProfileView(identity.owner, page);
     return { orders: response.profile.orders ?? [], nextCursor: response.nextCursor ?? null };
   }
-  const response = await getAnonymousStripeDeliveryHistory(page);
+  const response = await getAnonymousStripeDeliveryHistory(page, identity.authSubject);
   return { orders: response.orders, nextCursor: response.nextCursor ?? null };
 }
 

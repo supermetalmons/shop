@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getAnonymousStripeDeliveryHistory, getShipmentPresence } from '../api/profile';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { getShipmentPresence } from '../api/profile';
 import { isRetryableApiError } from '../lib/apiErrors';
 import {
   retainMatchingOwnerRecoveryKey,
@@ -10,7 +10,6 @@ import {
 } from '../lib/profileClientLifecycle';
 import { stripeProfileRecoveryAfterRefresh, stripeMergeReconciliationOptions } from '../lib/profileState';
 import {
-  completeStripeCheckoutMarker,
   completedStripeCheckoutMarkerSummaryForAuthSubject,
   forgetCompletedStripeCheckoutMarkersForAuthSubject,
   isStripeCheckoutMintProgressSettled,
@@ -29,18 +28,12 @@ import {
 } from '../lib/stripeCheckoutRecovery';
 import type { MintStats } from '../types';
 import type { useSolanaAuth } from './useSolanaAuth';
-import { consumeStripeCheckoutReturnFromUrl, useStripeCheckoutPath, type StripeCheckoutReturn } from '../lib/stripeCheckoutReturn';
-import { isDmxStripeDropId } from '../../shared/ethereum/dmxStripe';
-
-const STRIPE_CHECKOUT_HISTORY_POLL_WINDOW_MS = 2 * 60_000;
+import { useStripeGuestRecovery } from './useStripeGuestRecovery';
+import { useStripeCheckoutReturn, STRIPE_CHECKOUT_HISTORY_POLL_WINDOW_MS, type StripeCheckoutStatusHandler } from './useStripeCheckoutReturn';
 
 type StripeCheckoutOptimisticMintProgress = StripeCheckoutMintProgress & {
   expiresAt: number;
 };
-
-function anonymousStripeDeliveryHistoryQueryKey(authSubject: string | null, markerKey: string) {
-  return ['anonymousStripeDeliveryHistory', authSubject, markerKey] as const;
-}
 
 type StripeCheckoutRecoveryOptions = {
   routePath?: string;
@@ -60,7 +53,8 @@ type StripeCheckoutRecoveryOptions = {
   mintStats: MintStats | undefined;
   shouldFetchMintStats: boolean;
   refetchStats: () => Promise<unknown>;
-  onCompleted: (message: string) => void;
+  onStatus: StripeCheckoutStatusHandler;
+  onCompleted: (message: string) => void | (() => void);
 };
 
 export function useStripeCheckoutRecovery({
@@ -71,7 +65,8 @@ export function useStripeCheckoutRecovery({
   mintStats,
   shouldFetchMintStats,
   refetchStats,
-  onCompleted: showSuccessHud,
+  onCompleted,
+  onStatus,
 }: StripeCheckoutRecoveryOptions) {
   const {
     authSubject,
@@ -87,7 +82,11 @@ export function useStripeCheckoutRecovery({
   const authenticatedWallet = authenticated && sessionWallet ? sessionWallet : undefined;
   const queryClient = useQueryClient();
   const [stripeCheckoutMarkers, setStripeCheckoutMarkers] = useState(() => loadStripeCheckoutMarkers());
-  const [stripeCheckoutReturnSessionId, setStripeCheckoutReturnSessionId] = useState<string | null>(null);
+  const { sessionId: stripeCheckoutReturnSessionId, pollUntil, attempt, confirm } = useStripeCheckoutReturn({
+    wallet: authReady && authenticatedWallet && (!connectedWallet || authenticatedWallet === connectedWallet)
+      ? authenticatedWallet : null,
+    routePath, authSubject, authReady, onMarkers: setStripeCheckoutMarkers, onStatus, onCompleted,
+  });
   const [stripeRecoveryOwner, setStripeRecoveryOwner] = useState<string | null>(null);
   const [stripeCheckoutProfileRecovery, setStripeCheckoutProfileRecovery] =
     useState<StripeCheckoutProfileRecoveryStatus | null>(null);
@@ -95,7 +94,6 @@ export function useStripeCheckoutRecovery({
     () => completedStripeCheckoutMarkerSummaryForAuthSubject(authSubject, stripeCheckoutMarkers),
     [authSubject, stripeCheckoutMarkers],
   );
-  const anonymousStripeHistoryMarkerKey = anonymousStripeHistoryCompletion.markerKey;
   const completedStripeCheckoutSessionIds = anonymousStripeHistoryCompletion.sessionIds;
   const stripeCheckoutRecoverySessionIds = useMemo(
     () =>
@@ -103,129 +101,53 @@ export function useStripeCheckoutRecovery({
         completedStripeCheckoutSessionIds,
         stripeCheckoutReturnSessionId,
       ),
-    [anonymousStripeHistoryMarkerKey, stripeCheckoutReturnSessionId],
+    [anonymousStripeHistoryCompletion.markerKey, stripeCheckoutReturnSessionId],
   );
   const stripeCheckoutRecoveryKey = stripeRecoveryKeyForResolvedSessions(
     authSubject,
     stripeCheckoutRecoverySessionIds,
   );
+  const profileRecoveryKey = sessionWallet
+    ? `${sessionWallet}:${attempt ?? ''}:${stripeCheckoutRecoveryKey}`
+    : `guest:${authSubject ?? ''}`;
+  const guestKey = useMemo(() => ['anonymousStripeDeliveryHistory', authSubject] as const, [authSubject]);
   const [stripeCheckoutOptimisticMintProgress, setStripeCheckoutOptimisticMintProgress] =
     useState<StripeCheckoutOptimisticMintProgress | null>(null);
   const [stripeCheckoutRecoveredProfile, setStripeCheckoutRecoveredProfile] =
     useState<OwnerRecoveryKey | null>(null);
-  const [walletShipmentPresence, setWalletShipmentPresence] = useState<{
-    authSubject: string;
-    wallet: string;
-    recoveryKey: string;
-    sessionIds: string[];
-  } | null>(null);
-  const checkoutPath = useStripeCheckoutPath();
-  const [checkoutReturn, setCheckoutReturn] = useState<StripeCheckoutReturn>();
   const stripeCheckoutOptimisticMintSessionRef = useRef<string | null>(null);
-  const pendingMarkerSessions = useRef(new Set<string>());
-  const stripeCheckoutReturnPollUntilRef = useRef(0);
   const stripeCheckoutRecoveryLoadedKeysRef = useRef<Set<string>>(new Set());
-  const walletShipmentPresenceReady = walletShipmentPresence?.authSubject === authSubject &&
-    walletShipmentPresence?.wallet === sessionWallet &&
-    walletShipmentPresence?.recoveryKey === stripeCheckoutRecoveryKey;
-  const walletShipmentStripeSessionIds = useMemo(
-    () => walletShipmentPresenceReady ? walletShipmentPresence?.sessionIds ?? [] : [],
-    [walletShipmentPresence, walletShipmentPresenceReady],
-  );
-  const pendingWalletStripeSessionIds = useMemo(
-    () =>
-      pendingStripeCheckoutRecoverySessionIds(
-        stripeCheckoutRecoverySessionIds,
-        walletShipmentStripeSessionIds,
-      ),
-    [walletShipmentStripeSessionIds, stripeCheckoutRecoverySessionIds],
-  );
   const stripeCheckoutProfileRecoveryPending = Boolean(
     stripeCheckoutRecoveryKey &&
-      (stripeCheckoutProfileRecovery?.key !== stripeCheckoutRecoveryKey ||
+      (stripeCheckoutProfileRecovery?.key !== profileRecoveryKey ||
         stripeCheckoutProfileRecovery.phase === 'pending'),
   );
   const stripeCheckoutAnonymousFallbackReady = Boolean(
     stripeCheckoutRecoveryKey &&
-      stripeCheckoutProfileRecovery?.key === stripeCheckoutRecoveryKey &&
+      stripeCheckoutProfileRecovery?.key === profileRecoveryKey &&
       stripeCheckoutProfileRecovery.phase === 'fallback',
   );
-  const hasLocalCompletedStripeCheckout = Boolean(anonymousStripeHistoryMarkerKey);
-  const anonymousStripeHistoryPollUntil = anonymousStripeHistoryCompletion.latestCompletedAt
+  const hasRecoverySessions = Boolean(stripeCheckoutRecoveryKey);
+  const anonymousStripeHistoryPollUntil = Math.max(pollUntil, anonymousStripeHistoryCompletion.latestCompletedAt
     ? anonymousStripeHistoryCompletion.latestCompletedAt + STRIPE_CHECKOUT_HISTORY_POLL_WINDOW_MS
-    : 0;
-  const anonymousStripeHistoryEnabled = shouldUseAnonymousStripeHistory({
+    : 0);
+  const anonymousStripeHistoryEnabled = authReady && shouldUseAnonymousStripeHistory({
     connectedWallet,
     recoveredWallet: authenticatedWallet || stripeRecoveryOwner,
-    hasCompletedCheckout: hasLocalCompletedStripeCheckout,
+    hasCompletedCheckout: hasRecoverySessions,
     recoveryFallbackReady: stripeCheckoutAnonymousFallbackReady,
   });
-  const anonymousStripeHistoryPollActive =
-    anonymousStripeHistoryEnabled &&
-    Boolean(anonymousStripeHistoryPollUntil && Date.now() < anonymousStripeHistoryPollUntil);
-  const {
-    data: anonymousStripeHistoryData,
-    dataUpdatedAt: anonymousStripeHistoryUpdatedAt,
-    isFetching: anonymousStripeHistoryLoading,
-    error: anonymousStripeHistoryError,
-  } = useQuery({
-    queryKey: anonymousStripeDeliveryHistoryQueryKey(authSubject, anonymousStripeHistoryMarkerKey),
-    enabled: anonymousStripeHistoryEnabled,
-    queryFn: async () => {
-      const presence = await getShipmentPresence({ scope: 'anonymous', stripeSessionIds: stripeCheckoutRecoverySessionIds })
-        .then((result) => ({ sessionIds: result.stripeSessionIds, error: null }))
-        .catch((error: unknown) => ({ sessionIds: null, error }));
-      const page = await getAnonymousStripeDeliveryHistory({ limit: 50 });
-      return { ...page, presence };
-    },
-    refetchInterval: (query) => {
-      if (!anonymousStripeHistoryPollActive || !anonymousStripeHistoryPollUntil) return false;
-      const error = query.state.error || query.state.data?.presence.error;
-      const completedAttempts = query.state.dataUpdateCount + query.state.errorUpdateCount;
-      const presentSessionIds = query.state.data?.presence.sessionIds ?? [];
-      return stripeCheckoutRetryDelay({
-        hasPendingWork: pendingStripeCheckoutRecoverySessionIds(
-          stripeCheckoutRecoverySessionIds,
-          presentSessionIds,
-        ).length > 0,
-        retryable: !error || isRetryableApiError(error),
-        now: Date.now(),
-        stopAt: anonymousStripeHistoryPollUntil,
-        retryIndex: Math.max(0, completedAttempts - 1),
-      }) ?? false;
-    },
-    refetchOnReconnect: anonymousStripeHistoryPollActive,
-    refetchOnWindowFocus: anonymousStripeHistoryPollActive,
-    staleTime: 10_000,
+  const anonymousHistory = useStripeGuestRecovery({
+    queryKey: guestKey,
+    attempt,
+    authSubject,
+    historyEnabled: anonymousStripeHistoryEnabled,
+    verifyReturn: authReady && !sessionWallet && stripeCheckoutAnonymousFallbackReady,
+    returnSessionId: stripeCheckoutReturnSessionId,
+    sessionIds: stripeCheckoutRecoverySessionIds,
+    stopAt: anonymousStripeHistoryPollUntil,
+    confirm,
   });
-
-  useLayoutEffect(() => {
-    if (!checkoutPath || (routePath && checkoutPath !== routePath) || isDmxStripeDropId(checkoutPath.slice(1))) return;
-    const result = consumeStripeCheckoutReturnFromUrl();
-    if (result && result.status !== 'cancel') setCheckoutReturn(result);
-  }, [checkoutPath, routePath]);
-
-  const announceCompletion = useEffectEvent(() => showSuccessHud('Stripe checkout completed.'));
-  useEffect(() => {
-    if (!checkoutReturn) return;
-    if (checkoutReturn.status === 'success') {
-      pendingMarkerSessions.current.add(checkoutReturn.sessionId);
-      stripeCheckoutReturnPollUntilRef.current = Date.now() + STRIPE_CHECKOUT_HISTORY_POLL_WINDOW_MS;
-      setStripeCheckoutReturnSessionId(checkoutReturn.sessionId);
-    }
-    announceCompletion();
-  }, [checkoutReturn]);
-
-  useEffect(() => {
-    if (!authSubject) return;
-    for (const sessionId of pendingMarkerSessions.current) {
-      const result = completeStripeCheckoutMarker({ sessionId, authSubject });
-      if (result.completed) setStripeCheckoutMarkers(result.markers);
-      if (result.completed || !result.markers.some(marker => marker.sessionId === sessionId)) {
-        pendingMarkerSessions.current.delete(sessionId);
-      }
-    }
-  }, [authSubject, checkoutReturn]);
 
   useEffect(() => {
     const sessionId = stripeCheckoutReturnSessionId;
@@ -258,10 +180,7 @@ export function useStripeCheckoutRecovery({
     }
     setStripeCheckoutOptimisticMintProgress({
       ...markerProgress,
-      expiresAt: Math.max(
-        stripeCheckoutReturnPollUntilRef.current,
-        Date.now() + STRIPE_CHECKOUT_HISTORY_POLL_WINDOW_MS,
-      ),
+      expiresAt: Date.now() + STRIPE_CHECKOUT_HISTORY_POLL_WINDOW_MS,
     });
   }, [
     authSubject,
@@ -275,31 +194,11 @@ export function useStripeCheckoutRecovery({
   useEffect(() => {
     const progress = stripeCheckoutOptimisticMintProgress;
     if (!progress) return;
-    if (
-      dropId === progress.dropId &&
-      isStripeCheckoutMintProgressSettled(mintStats, progress)
-    ) {
-      setStripeCheckoutOptimisticMintProgress((current) =>
-        current === progress ? null : current,
-      );
-      return;
-    }
-
+    const clear = () => setStripeCheckoutOptimisticMintProgress(current => current === progress ? null : current);
     const remainingMs = progress.expiresAt - Date.now();
-    if (remainingMs <= 0) {
-      setStripeCheckoutOptimisticMintProgress((current) =>
-        current === progress ? null : current,
-      );
-      return;
-    }
-    const timeout = setTimeout(() => {
-      setStripeCheckoutOptimisticMintProgress((current) =>
-        current === progress ? null : current,
-      );
-    }, remainingMs);
-    return () => {
-      clearTimeout(timeout);
-    };
+    if (remainingMs <= 0 || (dropId === progress.dropId && isStripeCheckoutMintProgressSettled(mintStats, progress))) return clear();
+    const timeout = setTimeout(clear, remainingMs);
+    return () => clearTimeout(timeout);
   }, [mintStats, dropId, stripeCheckoutOptimisticMintProgress]);
 
   useEffect(() => {
@@ -321,123 +220,69 @@ export function useStripeCheckoutRecovery({
     stripeRecoveryOwner,
   ]);
 
-  useEffect(() => {
-    if (
-      !authSubject ||
-      !stripeCheckoutRecoveryKey ||
-      !stripeCheckoutRecoverySessionIds.length ||
-      !walletShipmentPresenceReady
-    ) {
-      return;
-    }
-    const markerResult = forgetCompletedStripeCheckoutMarkersForAuthSubject({
-      authSubject,
-      sessionIds: walletShipmentStripeSessionIds,
-    });
-    if (markerResult.removed) {
-      setStripeCheckoutMarkers(markerResult.markers);
+  const applyWalletPresence = useEffectEvent((key: string, sessionIds: string[]) => {
+    if (!authSubject || !sessionWallet || key !== profileRecoveryKey) return false;
+    const settled = !pendingStripeCheckoutRecoverySessionIds(stripeCheckoutRecoverySessionIds, sessionIds).length;
+    const markerResult = forgetCompletedStripeCheckoutMarkersForAuthSubject({ authSubject, sessionIds });
+    const matchedReturn = stripeCheckoutReturnSessionId && sessionIds.includes(stripeCheckoutReturnSessionId)
+      ? stripeCheckoutReturnSessionId : null;
+    if (matchedReturn) confirm('wallet');
+    if (markerResult.removed) setStripeCheckoutMarkers(markerResult.markers);
+    if (settled || markerResult.removed || matchedReturn) {
       const inventoryRecoveryTarget = stripeInventoryRecoveryTargetForResolvedSessions({
         owner: sessionWallet,
         authSubject,
-        sessionIds: markerResult.removedSessionIds,
+        sessionIds: settled ? stripeCheckoutRecoverySessionIds :
+          mergeStripeCheckoutRecoverySessionIds(markerResult.removedSessionIds, matchedReturn),
       });
       if (inventoryRecoveryTarget) {
         setStripeCheckoutRecoveredProfile((current) =>
           retainMatchingOwnerRecoveryKey(current, inventoryRecoveryTarget),
         );
       }
-      if (anonymousStripeHistoryMarkerKey) {
-        queryClient.removeQueries({
-          queryKey: anonymousStripeDeliveryHistoryQueryKey(authSubject, anonymousStripeHistoryMarkerKey),
-          exact: true,
-        });
-      }
     }
-    const returnSessionResolved = Boolean(stripeCheckoutReturnSessionId &&
-      walletShipmentStripeSessionIds.includes(stripeCheckoutReturnSessionId));
-    if (returnSessionResolved) {
-      setStripeCheckoutReturnSessionId((current) =>
-        current === stripeCheckoutReturnSessionId ? null : current,
-      );
-    }
-    if (markerResult.removed || returnSessionResolved) {
+    if (markerResult.removed || matchedReturn) {
+      queryClient.removeQueries({ queryKey: guestKey });
       void refreshProfileState().catch((error) => {
         console.warn('[mons] failed to refresh shipments after Stripe checkout recovery', error);
       });
     }
-    if (!sessionWallet || pendingWalletStripeSessionIds.length) return;
+    if (!settled) return false;
     setStripeCheckoutProfileRecovery((current) =>
-      stripeProfileRecoveryAfterRefresh(current, stripeCheckoutRecoveryKey, true),
-    );
-    setStripeCheckoutRecoveredProfile((current) =>
-      retainMatchingOwnerRecoveryKey(current, {
-        owner: sessionWallet,
-        key: stripeCheckoutRecoveryKey,
-      }),
+      stripeProfileRecoveryAfterRefresh(current, profileRecoveryKey, true),
     );
     if (!connectedWallet) setStripeRecoveryOwner(sessionWallet);
-  }, [
-    anonymousStripeHistoryMarkerKey,
-    connectedWallet,
-    authSubject,
-    pendingWalletStripeSessionIds,
-    walletShipmentStripeSessionIds,
-    walletShipmentPresenceReady,
-    queryClient,
-    refreshProfileState,
-    sessionWallet,
-    stripeCheckoutRecoveryKey,
-    stripeCheckoutRecoverySessionIds.length,
-    stripeCheckoutReturnSessionId,
-  ]);
+    return true;
+  });
 
   useEffect(() => {
     if (!authSubject || !stripeCheckoutRecoveryKey || !stripeCheckoutRecoverySessionIds.length) return;
     if (!sessionWallet) {
       if (connectedWallet && (!authReady || authLoading)) return;
       if (!connectedWallet && sessionResolution !== 'settled') return;
-      setStripeCheckoutProfileRecovery({ key: stripeCheckoutRecoveryKey, phase: 'fallback' });
+      setStripeCheckoutProfileRecovery({ key: profileRecoveryKey, phase: 'fallback' });
       return;
     }
     let cancelled = false;
     let timeout: ReturnType<typeof setTimeout> | null = null;
-    const recoveryKey = stripeCheckoutRecoveryKey;
-    const stopAt = Math.max(
-      Date.now(),
-      anonymousStripeHistoryPollUntil,
-      stripeCheckoutReturnPollUntilRef.current,
-    );
-    const ownerRecoveryKey = `${sessionWallet}:${recoveryKey}`;
-    let deliveryRecoveryLoaded = stripeCheckoutRecoveryLoadedKeysRef.current.has(ownerRecoveryKey);
+    const stopAt = anonymousStripeHistoryPollUntil;
+    let deliveryRecoveryLoaded = stripeCheckoutRecoveryLoadedKeysRef.current.has(profileRecoveryKey);
     let retryIndex = 0;
-    setStripeCheckoutProfileRecovery({ key: recoveryKey, phase: 'pending' });
-
-    const markRecovered = () => {
-      setStripeCheckoutProfileRecovery({ key: recoveryKey, phase: 'recovered' });
-      setStripeCheckoutRecoveredProfile((current) =>
-        retainMatchingOwnerRecoveryKey(current, { owner: sessionWallet, key: recoveryKey }),
-      );
-      if (!connectedWallet) setStripeRecoveryOwner(sessionWallet);
-    };
+    setStripeCheckoutProfileRecovery({ key: profileRecoveryKey, phase: 'pending' });
 
     const recoverUntilSettled = async () => {
       if (cancelled) return;
       let retryable = true;
-      let pendingSessionIds = stripeCheckoutRecoverySessionIds;
+      let settled = false;
       const checkPresence = async () => {
         const presence = await getShipmentPresence({
           scope: 'wallet', expectedWallet: sessionWallet, stripeSessionIds: stripeCheckoutRecoverySessionIds,
-        });
-        if (cancelled) return;
-        pendingSessionIds = pendingStripeCheckoutRecoverySessionIds(
-          stripeCheckoutRecoverySessionIds, presence.stripeSessionIds,
-        );
-        setWalletShipmentPresence({ authSubject, wallet: sessionWallet, recoveryKey, sessionIds: presence.stripeSessionIds });
-        if (!pendingSessionIds.length) markRecovered();
+        }, authSubject);
+        if (!cancelled) settled = applyWalletPresence(profileRecoveryKey, presence.stripeSessionIds);
       };
       try {
         await checkPresence();
-        if (cancelled || !pendingSessionIds.length) return;
+        if (cancelled || settled) return;
         const reconciliationOptions = stripeMergeReconciliationOptions(deliveryRecoveryLoaded);
         const result = await reconcileProfile(reconciliationOptions);
         if (cancelled) return;
@@ -445,7 +290,7 @@ export function useStripeCheckoutRecovery({
         else {
           if (reconciliationOptions.includeDeliveryRecovery) {
             deliveryRecoveryLoaded = true;
-            stripeCheckoutRecoveryLoadedKeysRef.current.add(ownerRecoveryKey);
+            stripeCheckoutRecoveryLoadedKeysRef.current.add(profileRecoveryKey);
           }
           await checkPresence();
         }
@@ -453,7 +298,7 @@ export function useStripeCheckoutRecovery({
         retryable = isRetryableApiError(err);
         console.warn('[mons] failed to reconcile profile after Stripe checkout', err);
       } finally {
-        if (cancelled || !pendingSessionIds.length) return;
+        if (cancelled || settled) return;
         const retryDelay = stripeCheckoutRetryDelay({
           hasPendingWork: true,
           retryable,
@@ -462,7 +307,7 @@ export function useStripeCheckoutRecovery({
           retryIndex,
         });
         if (retryDelay === null) {
-          setStripeCheckoutProfileRecovery({ key: recoveryKey, phase: 'fallback' });
+          setStripeCheckoutProfileRecovery({ key: profileRecoveryKey, phase: 'fallback' });
           return;
         }
         retryIndex += 1;
@@ -481,22 +326,19 @@ export function useStripeCheckoutRecovery({
     authReady,
     connectedWallet,
     authSubject,
+    profileRecoveryKey,
     reconcileProfile,
     sessionWallet,
     sessionResolution,
     stripeCheckoutRecoveryKey,
-    stripeCheckoutRecoverySessionIds,
   ]);
 
   useEffect(() => {
     if (!authSubject || !sessionWallet || !stripeCheckoutAnonymousFallbackReady) return;
     let cancelled = false;
-    void getShipmentPresence({ scope: 'wallet', expectedWallet: sessionWallet, stripeSessionIds: stripeCheckoutRecoverySessionIds })
+    void getShipmentPresence({ scope: 'wallet', expectedWallet: sessionWallet, stripeSessionIds: stripeCheckoutRecoverySessionIds }, authSubject)
       .then((presence) => {
-        if (cancelled) return;
-        setWalletShipmentPresence({
-          authSubject, wallet: sessionWallet, recoveryKey: stripeCheckoutRecoveryKey, sessionIds: presence.stripeSessionIds,
-        });
+        if (!cancelled) applyWalletPresence(profileRecoveryKey, presence.stripeSessionIds);
       })
       .catch((error) => {
         if (!cancelled) console.warn('[mons] failed to check Stripe shipment presence after profile refresh', error);
@@ -504,25 +346,8 @@ export function useStripeCheckoutRecovery({
     return () => { cancelled = true; };
   }, [
     authSubject, sessionWallet, shipmentsRevision, stripeCheckoutAnonymousFallbackReady,
-    stripeCheckoutRecoveryKey, stripeCheckoutRecoverySessionIds,
+    profileRecoveryKey,
   ]);
-
-  const anonymousStripeDeliveryOrders = anonymousStripeHistoryData?.orders || [];
-  const anonymousStripeHistoryHasOrders = anonymousStripeDeliveryOrders.length > 0;
-  const anonymousStripeHistoryInitialLoading =
-    anonymousStripeHistoryPollActive && anonymousStripeHistoryLoading && !anonymousStripeHistoryData;
-  const anonymousStripeHistoryVisible = shouldUseAnonymousStripeHistory({
-    connectedWallet,
-    recoveredWallet: authenticatedWallet || stripeRecoveryOwner,
-    hasCompletedCheckout: anonymousStripeHistoryPollActive || anonymousStripeHistoryHasOrders,
-    recoveryFallbackReady: stripeCheckoutAnonymousFallbackReady,
-  });
-  const anonymousStripeHistoryWaitingForFulfillment =
-    anonymousStripeHistoryPollActive &&
-    !anonymousStripeHistoryHasOrders &&
-    !anonymousStripeHistoryError &&
-    (anonymousStripeHistoryInitialLoading ||
-      Boolean(anonymousStripeHistoryPollUntil && Date.now() < anonymousStripeHistoryPollUntil));
 
   const rememberCheckoutStarted = useCallback((checkout: Parameters<typeof rememberStripeCheckoutStarted>[0]) => {
     setStripeCheckoutMarkers(rememberStripeCheckoutStarted(checkout));
@@ -533,15 +358,7 @@ export function useStripeCheckoutRecovery({
     optimisticMintProgress: stripeCheckoutOptimisticMintProgress,
     profileRecoveryPending: stripeCheckoutProfileRecoveryPending,
     recoveredProfile: stripeCheckoutRecoveredProfile,
-    anonymousHistory: {
-      orders: anonymousStripeDeliveryOrders,
-      nextCursor: anonymousStripeHistoryData?.nextCursor ?? null,
-      updatedAt: anonymousStripeHistoryUpdatedAt,
-      visible: anonymousStripeHistoryVisible,
-      initialLoading: anonymousStripeHistoryInitialLoading,
-      waitingForFulfillment: anonymousStripeHistoryWaitingForFulfillment,
-      error: anonymousStripeHistoryError,
-    },
+    anonymousHistory,
     rememberCheckoutStarted,
   };
 }

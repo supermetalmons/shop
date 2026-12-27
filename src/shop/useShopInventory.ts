@@ -1,3 +1,4 @@
+import { useLayoutEffect } from 'react';
 import { shopModalState } from './interaction';
 import { useShopInventorySelection } from './inventory/useShopInventorySelection';
 import { useShopInventoryMaintenance } from './inventory/useShopInventorySource';
@@ -34,6 +35,9 @@ export function useShopInventory(session: ShopSession) {
     suspended: session.suspended, ethereumModalOpen: session.ethereum.modalOpen,
     viewerMode: reveal.revealOverlay?.viewerMode,
   });
+  const { setStripeDialogOpen } = session.feedback;
+  const dialogOpen = layers.headerSuspended || reveal.revealOverlayOpen || session.ethereum.wallet.status === 'choosing';
+  useLayoutEffect(() => setStripeDialogOpen(dialogOpen), [dialogOpen, setStripeDialogOpen]);
 
   useShopInventoryMaintenance(source, reveal);
   const inventory = useShopInventoryView({

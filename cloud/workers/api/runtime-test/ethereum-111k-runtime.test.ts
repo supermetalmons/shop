@@ -500,7 +500,7 @@ test('native D1 rejects stale Ethereum state inside the document commit', async 
   } finally { await server.close(); }
 });
 
-test('native Ethereum reconciliation reads only eligible rows in oldest-first order', async () => {
+test('native Ethereum reconciliation records only the highest-priority page through the receipt indexes', async () => {
   const server = await ethereumRuntime();
   try {
     await server.listen();
@@ -548,12 +548,30 @@ test('native Ethereum reconciliation reads only eligible rows in oldest-first or
           'transaction', 100, CASE WHEN n > 500 THEN 163 ELSE 164 END, 1000 - n FROM sequence`).bind(contract),
     ]);
     for (const table of ['ethereum_delivery_quotes', 'ethereum_crate_claims']) {
-      const sql = queries.find(query => query.startsWith(`SELECT * FROM ${table}`));
+      const sql = queries.find(query => query.startsWith(`UPDATE ${table} SET check_version_ms`));
       assert.ok(sql, `Missing reconciliation query for ${table}`);
-      const rows = await db.prepare(sql).bind(31337, contract).all<{ order_id: number }>();
-      assert.deepEqual(rows.results.map(row => row.order_id), Array.from({ length: 20 }, (_, index) => 525 - index));
+      await db.prepare(`UPDATE ${table} SET checked_at_ms = CASE WHEN order_id = 525 THEN 600 ELSE 479 END,
+        check_version_ms = CASE WHEN order_id = 524 THEN updated_at_ms - 1 ELSE updated_at_ms END,
+        verified_at_block = 164,
+        resume_check = CASE WHEN order_id = 525 THEN 1 ELSE 0 END
+        WHERE order_id >= 523`).run();
+      const selection = sql.match(/SELECT rowid FROM [\s\S]+? LIMIT 20/)?.[0];
+      assert.ok(selection);
+      const rows = await db.prepare(selection.replace('SELECT rowid', 'SELECT *')).bind(31337, contract).all<{ order_id: number }>();
+      assert.deepEqual(rows.results.map(row => row.order_id), [525, 522, 521, 523,
+        ...Array.from({ length: 16 }, (_, index) => 520 - index)]);
       assert.ok(Number.isSafeInteger(rows.meta.rows_read) && rows.meta.rows_read <= 40,
         `${table} reconciliation read ${rows.meta.rows_read} rows`);
+      const selectPage = () => db.prepare(sql).bind(31337, contract)
+        .all<{ order_id: number; check_version_ms: number; updated_at_ms: number; selection_revision: number }>();
+      const page = await selectPage();
+      assert.deepEqual(new Set(page.results.map(row => row.order_id)), new Set(rows.results.map(row => row.order_id)));
+      assert.ok(page.results.every(row => row.check_version_ms === row.updated_at_ms && row.selection_revision === 1));
+      assert.equal(page.meta.changes, 20);
+      assert.ok(page.meta.rows_read <= 180, `${table} page update read ${page.meta.rows_read} rows`);
+      const repeated = await selectPage();
+      assert.equal(repeated.meta.changes, 20);
+      assert.ok(repeated.results.every(row => row.check_version_ms === row.updated_at_ms && row.selection_revision === 2));
       const plan = await db.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(31337, contract).all<{ detail: string }>();
       const details = plan.results.map(row => row.detail).join('\n');
       assert.match(details, new RegExp(`SEARCH ${table} USING INDEX ${table}_reconciliation\\b`));

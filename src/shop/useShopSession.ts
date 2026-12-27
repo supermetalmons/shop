@@ -66,7 +66,7 @@ export function useShopSession(route: ResolvedAppRoute, suspended: boolean) {
   }, [drop.normalizedCurrentPath, ethereumWallet.cancel]);
 
   const feedback = useShopFeedback(statusUiSuspended, connectedWallet, ethereumWallet.address);
-  const { showToast, showSuccessHud } = feedback;
+  const { showToast } = feedback;
   const purchaseState = useShopPurchaseState(drop);
   const stripeRecovery = useStripeCheckoutRecovery({
     routePath: route.kind === 'claim' ? '/claim' : route.path,
@@ -76,7 +76,8 @@ export function useShopSession(route: ResolvedAppRoute, suspended: boolean) {
     mintStats: purchaseState.mintStats,
     shouldFetchMintStats: purchaseState.shouldFetchMintStats,
     refetchStats: purchaseState.refetchStats,
-    onCompleted: showSuccessHud,
+    onStatus: feedback.showStripeStatus,
+    onCompleted: feedback.showStripeSuccess,
   });
   const account = useShopAccount({ auth, connectedWallet, stripeCheckoutDataOwner: stripeRecovery.dataOwner,
     routeCluster: route.drop?.solanaCluster });

@@ -3,7 +3,7 @@ import { registerHooks } from 'node:module';
 import test, { after, afterEach, mock, type TestContext } from 'node:test';
 import { createElement, type ComponentProps } from 'react';
 import { flushSync } from 'react-dom';
-import { Connection } from '@solana/web3.js';
+import { Connection, PublicKey } from '@solana/web3.js';
 import { QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/react-query';
 import { ConnectionContext, WalletContext, type WalletContextState } from '@solana/wallet-adapter-react';
 import { WalletModalContext } from '@solana/wallet-adapter-react-ui';
@@ -80,7 +80,7 @@ afterEach(() => {
 after(() => { Reflect.deleteProperty(globalThis, bridgeKey); dom.window.close(); });
 
 function fixture(t: TestContext, setVisible: (visible: boolean) => void = () => {},
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })) {
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }), walletState = wallet) {
   t.after(() => queryClient.clear());
   const connection = new Connection('http://127.0.0.1:9999');
   function ShopRoute(props: ComponentProps<typeof App>) {
@@ -88,7 +88,7 @@ function fixture(t: TestContext, setVisible: (visible: boolean) => void = () => 
   }
   return (route: ResolvedAppRoute, loaded = true) => createElement(QueryClientProvider, { client: queryClient },
     createElement(ConnectionContext.Provider, { value: { connection } },
-      createElement(WalletContext.Provider, { value: wallet },
+      createElement(WalletContext.Provider, { value: walletState },
         createElement(WalletModalContext.Provider, { value: { visible: false, setVisible } },
           createElement(BackgroundBlurProvider, null, createElement(ShopLayout, { route, ShopRoute: loaded ? ShopRoute : undefined }))))));
 }
@@ -138,7 +138,7 @@ function stripeReturnFixture(t: TestContext) {
   mock.method(globalThis, 'fetch', async (input: unknown) => {
     const path = new URL(String(input), window.location.origin).pathname;
     if (path === '/api/auth/anonymous/session') return Response.json(session);
-    if (path === '/api/profile/shipment-presence') return Response.json({ stripeSessionIds: [], deliveries: [] });
+    if (path === '/api/profile/shipment-presence') return Response.json({ stripeSessionIds: [sessionId], deliveries: [] });
     if (path === '/api/profile/anonymous-stripe-delivery-history') return Response.json({ orders: [], nextCursor: null });
     assert.fail(`Unexpected request: ${path}`);
   });
@@ -210,6 +210,51 @@ test('a Stripe return to home stays reloadable and completes once before the fir
   assert.equal(window.location.href, 'https://mons.shop/?keep=1#inventory');
   assert.deepEqual(window.history.state, { retained: true });
   assert.equal(writes.mock.calls.filter(call => call.arguments[1].includes(sessionId)).length, 1);
+});
+
+test('a Stripe confirmation waits for both the transfer dialog and the receipt viewer to close', async t => {
+  const publicKey = new PublicKey(new Uint8Array(32).fill(1));
+  const page = fixture(t, undefined, undefined, {
+    ...wallet, connected: true, publicKey, signTransaction: async transaction => transaction,
+    wallet: { adapter: { publicKey, supportedTransactionVersions: new Set([0]) } } as unknown as WalletContextState['wallet'],
+  });
+  const subject = 'anon:123e4567-e89b-42d3-a456-426614174000';
+  const refreshProfileState = t.mock.fn(async () => true);
+  activeAuth = { ...auth, authenticated: true, sessionWallet: publicKey.toBase58(), authSubject: subject, error: null, refreshProfileState };
+  const presence = Promise.withResolvers<void>();
+  const sessionId = 'cs_test_receipt_transfer';
+  const receipt = {
+    id: new PublicKey(new Uint8Array(32).fill(2)).toBase58(), kind: 'certificate', dropId: 'card_nft_2', name: 'Card #1', dudeId: 1,
+  };
+  mock.method(globalThis, 'fetch', async (input: unknown) => {
+    const path = new URL(String(input), window.location.origin).pathname;
+    if (path === '/inventory') return Response.json({ ok: true, items: [receipt] });
+    if (path === '/pending-open-boxes') return Response.json({ ok: true, items: [] });
+    if (path === '/api/preorders/status') return Response.json({ order: null, recoveries: [], nextRecoveryCursor: null });
+    if (path === '/api/auth/anonymous/session') return Response.json({ subject, refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000 });
+    if (path === '/api/profile/shipment-presence') {
+      await presence.promise;
+      return Response.json({ stripeSessionIds: [sessionId], deliveries: [] });
+    }
+    assert.fail(`Unexpected request: ${path}`);
+  });
+  window.history.replaceState(null, '', `/?stripe_checkout=success&session_id=${sessionId}`);
+  const view = render(page(resolveAppRoute({ pathname: '/' })));
+  fireEvent.click(await view.findByRole('button', { name: 'View Card #1' }));
+  fireEvent.click(view.getByRole('button', { name: 'Transfer' }));
+  const transfer = view.getByRole('dialog', { name: 'Transfer receipt: Card #1' });
+  await act(async () => presence.resolve());
+  await waitFor(() => assert.equal(refreshProfileState.mock.callCount(), 1));
+  assert.ok(!document.querySelector('.success-hud'));
+  assert.ok(!view.queryByText('Stripe checkout completed.'));
+  fireEvent.click(within(transfer).getByRole('button', { name: 'Cancel' }));
+  const viewer = view.getByRole('dialog', { name: 'Card #1 viewer' });
+  assert.ok(!document.querySelector('.success-hud'));
+  assert.ok(!view.queryByText('Stripe checkout completed.'));
+  fireEvent.keyDown(document, { key: 'Escape' });
+  await view.findByText('Stripe checkout completed.');
+  assert.equal(viewer.isConnected, false);
+  assert.equal(document.querySelectorAll('.success-hud').length, 1);
 });
 
 for (const path of ['/', '/drifella_shirt']) {

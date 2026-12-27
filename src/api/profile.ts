@@ -126,8 +126,8 @@ export function createProfileApiClient(
     return adminProfile(callProfileApi, { ownerWallet, shipmentsPage });
   }
 
-  async function getAnonymousStripeDeliveryHistory(shipmentsPage: ShipmentPageRequest = {}): Promise<ShipmentHistoryPage> {
-    return anonymousHistory(callProfileApi, { shipmentsPage });
+  async function getAnonymousStripeDeliveryHistory(shipmentsPage: ShipmentPageRequest = {}, expectedAuthSubject?: string | null): Promise<ShipmentHistoryPage> {
+    return anonymousHistory(callProfileApi, { shipmentsPage }, undefined, { expectedAuthSubject });
   }
 
   async function getDmxStripeDeliveryHistory(shipmentsPage: ShipmentPageRequest = {}, chainId: DmxSaleChainId = 11155111,
@@ -141,7 +141,7 @@ export function createProfileApiClient(
     return { orders, nextCursor };
   }
 
-  async function getShipmentPresence(request: ShipmentPresenceRequest): Promise<ShipmentPresenceResponse> {
+  async function getShipmentPresence(request: ShipmentPresenceRequest, expectedAuthSubject?: string | null): Promise<ShipmentPresenceResponse> {
     const sessions = [...new Set(request.stripeSessionIds ?? [])];
     const deliveries = [...new Map((request.deliveries ?? []).map((delivery) => [
       JSON.stringify([delivery.dropId, delivery.deliveryId]), delivery,
@@ -151,7 +151,7 @@ export function createProfileApiClient(
       ...deliveries.map((delivery) => ({ delivery })),
     ];
     const result: ShipmentPresenceResponse = { stripeSessionIds: [], deliveries: [] };
-    let authSubject: string | undefined;
+    let authSubject = expectedAuthSubject;
     for (let offset = 0; offset < selectors.length; offset += MAX_SHIPMENT_PRESENCE_SELECTORS) {
       const batch = selectors.slice(offset, offset + MAX_SHIPMENT_PRESENCE_SELECTORS);
       const stripeSessionIds = batch.flatMap((entry) => 'session' in entry ? [entry.session] : []);

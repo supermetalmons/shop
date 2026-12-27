@@ -301,7 +301,8 @@ function fixture(controlActive = true) {
       [prepared.quote.fee, ids, receipts, prepared.quote.configId]),
     blockNumber: '0x64', blockHash: blockHash(100), transactionHash: hash, logIndex: '0x0' };
   }
-  function claimLog(prepared: EthereumClaimPrepareResponse, ids = physicalCrateArtworkIds(1).map(id => String(1_000_000 + id)), hash = CLAIM_HASH): EthereumLog {
+  function claimLog(prepared: Pick<EthereumClaimPrepareResponse, 'claimId' | 'receiptId'>,
+    ids = physicalCrateArtworkIds(1).map(id => String(1_000_000 + id)), hash = CLAIM_HASH): EthereumLog {
     return { address: CONTRACT, topics: [ETHEREUM_EVENT_TOPICS.CrateReceiptClaimed,
       prepared.claimId, topicAddress(WALLET), topicNumber(prepared.receiptId)],
     data: encodeAbi(['uint256[]'], [ids]), blockNumber: '0x64', blockHash: blockHash(100), transactionHash: hash, logIndex: '0x0' };
@@ -1111,6 +1112,42 @@ for (const reported of [false, true]) test(`pending checkout refresh verifies an
     assert.equal(Number(f.quoteRow(ready.prepared.orderId).updated_at_ms), previousUpdate + 1);
     assert.equal(f.state.calls.some(call => call.method === 'eth_getLogs'), false);
   } finally { f.close(); }
+});
+
+test('a stale checkout refresh cannot retire a discovered delivery selected for rechecking', { timeout: 5_000 }, async t => {
+  const f = fixture();
+  t.after(f.close);
+  f.state.head = 98;
+  const { checkout, prepared } = await startedCheckout(f);
+  const refresh = () => f.request<EthereumCheckoutStatusResponse>(checkoutPaths.refresh, { checkoutId: checkout.checkoutId });
+  f.state.logs = [f.deliveryLog(prepared)];
+  f.setReceipt(HASH, f.state.logs);
+  f.state.head = 102;
+  assert.equal((await refresh()).body.status, 'success');
+
+  f.state.head = 208;
+  f.commerce.database.prepare('INSERT INTO ethereum_reconciliation_cursor (chain_id, contract_address, next_block) VALUES (?, ?, ?)')
+    .run(31337, CONTRACT, f.state.head);
+  f.state.canonical.set(100, blockHash(999));
+  const missing = pauseRpc(f, rpc => rpc.method === 'eth_call' &&
+    (rpc.params[0] as { data: string }).data.startsWith(functionSelector('usedDeliveryOrders(uint256)')));
+  const older = refresh();
+  await missing.paused;
+  f.state.canonical.delete(100);
+  const canonical = pauseRpc(f, rpc => rpc.method === 'eth_getBlockByNumber' && Number(rpc.params[0]) === 100);
+  const newer = refresh();
+  await canonical.paused;
+  const selection = pauseReceiptScheduling(f, 'ethereum_delivery_quotes', 'page');
+  const pass = reconcileEthereum111k(f.env, AbortSignal.timeout(5_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
+  await selection.paused;
+  canonical.resume();
+  const result = await newer.finally(missing.resume);
+  await older.finally(selection.resume);
+  await pass;
+
+  assert.equal(result.body.status, 'success');
+  assert.equal(f.quoteRow(prepared.orderId).transaction_hash, HASH);
+  assert.equal(f.order(prepared.orderId)!.status, 'ready_to_ship');
 });
 
 test('checkout lost-hash recovery verifies immutable transaction intent and nonce and never enables another send', async () => {
@@ -2426,50 +2463,575 @@ test('repeated confirmation preserves fulfillment progress and reconciles orphan
   } finally { f.close(); }
 });
 
+async function seedOrphanedReceipts(f: ReturnType<typeof fixture>, kind: 'delivery' | 'claim', count: number) {
+  const { prepared } = await f.prepared(['7']);
+  const source = f.quoteRow(prepared.orderId);
+  const insertDelivery = f.commerce.database.prepare(`INSERT INTO ethereum_delivery_quotes
+    (chain_id, contract_address, order_id, request_id, wallet, address_id, address_json, token_ids_json,
+      items_json, fee_wei, deadline, status, transaction_hash, block_number, block_hash, published_at_ms,
+      verified_at_block, created_at_ms, updated_at_ms, config_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const insertClaim = f.commerce.database.prepare(`INSERT INTO ethereum_crate_claims
+    (chain_id, contract_address, receipt_id, crate_id, order_id, code_hash, code, claim_id, status,
+      transaction_hash, block_number, block_hash, verified_at_block, updated_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'claimed', ?, 100, ?, 102, ?)`);
+  const repository = new D1CommerceRepository(f.env.COMMERCE_DB);
+  for (let index = 0; index < count; index++) {
+    const orderId = 10_000 + index;
+    const hash = blockHash(index + 1);
+    const code = `CODE${index}`;
+    insertDelivery.run(31337, CONTRACT, orderId, crypto.randomUUID(), WALLET, ADDRESS_ID, source.address_json,
+      source.token_ids_json, source.items_json, source.fee_wei, source.deadline, hash,
+      kind === 'delivery' ? 100 : 10, blockHash(kind === 'delivery' ? 100 : 10), NOW,
+      kind === 'delivery' ? 102 : 100, NOW, NOW, source.config_id);
+    if (kind === 'claim') {
+      insertClaim.run(31337, CONTRACT, String(2_000_001 + index), index + 1,
+        orderId, hash, code, hash, hash, blockHash(100), NOW);
+      f.state.tokens.set(String(2_000_001 + index), { kind: 5, displayId: index + 1, owner: WALLET });
+    }
+    await repository.run(NOW, async (unit) => {
+      await unit.create(commerceKeys.deliveryOrder('111k_devnet', String(orderId)), {
+        source: 'ethereum', owner: WALLET, chainId: 31337, contractAddress: CONTRACT, status: 'ready_to_ship',
+        irlClaims: kind === 'claim' ? [{ code, boxId: index + 1, status: 'claimed' }] : [],
+      });
+    });
+  }
+  return kind === 'delivery' ? 'ethereum_delivery_quotes' : 'ethereum_crate_claims';
+}
+
+function pauseReceiptScheduling(f: ReturnType<typeof fixture>, table: string,
+  stall: 'page' | 'before admission' | 'after admission' | 'stale admission', admissionIndex = 2) {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let admissions = 0;
+  f.env.COMMERCE_DB = new Proxy(f.env.COMMERCE_DB, {
+    get(target, property) {
+      if (property !== 'prepare') return Reflect.get(target, property, target);
+      return (sql: string) => {
+        const statement = target.prepare(sql);
+        const page = sql.includes(`UPDATE ${table} SET check_version_ms = updated_at_ms`) && sql.includes('RETURNING *');
+        const admission = sql.includes(`UPDATE ${table} SET checked_at_ms = ?, resume_check = 0`);
+        if (stall === 'page' ? !page : !admission || ++admissions !== admissionIndex) return statement;
+        return { bind: (...values: unknown[]) => {
+          const bound = statement.bind(...values);
+          return { [page ? 'all' : 'run']: async () => {
+            const result = page ? await bound.all() : stall === 'after admission' ? await bound.run() : null;
+            started.resolve();
+            await release.promise;
+            return result ?? bound.run();
+          } };
+        } };
+      };
+    },
+  });
+  return { paused: started.promise, resume: release.resolve, fail: release.reject };
+}
+
+async function pendingOrphanConfirmation(f: ReturnType<typeof fixture>, kind: 'delivery' | 'claim', position: number,
+  stage: 'lookup' | 'repeat lookup' | 'acknowledgement' = 'acknowledgement') {
+  const table = await seedOrphanedReceipts(f, kind, position);
+  const { prepared, authentication } = await f.prepared(['7']);
+  const orderId = 9_999 + position;
+  const receiptId = String(2_000_000 + position);
+  const hash = blockHash(position);
+  const row = () => kind === 'claim' ? f.claimRow(receiptId) : f.quoteRow(orderId);
+  const log = kind === 'claim'
+    ? f.claimLog({ claimId: hash, receiptId }, physicalCrateArtworkIds(position).map(id => String(1_000_000 + id)), hash)
+    : f.deliveryLog({ ...prepared, orderId }, ['7'], ['1000007'], hash);
+  f.setReceipt(hash, [log]);
+  f.state.head = 164;
+  if (stage === 'repeat lookup') {
+    f.commerce.database.prepare(`UPDATE ${table} SET check_version_ms = updated_at_ms WHERE order_id = ?`).run(orderId);
+  }
+  const barrier = stage === 'acknowledgement'
+    ? pauseCommerceBatch(f, () => row().verified_at_block === null)
+    : pauseRpc(f, rpc => rpc.method === 'eth_getBlockByNumber' && Number(rpc.params[0]) === 100);
+  const confirmation = kind === 'claim'
+    ? f.request(paths.claimConfirm, { claimId: hash, transactionHash: hash }, authentication.token)
+    : f.request(paths.deliveryConfirm, { orderId, transactionHash: hash }, authentication.token);
+  await barrier.paused;
+  const version = row().updated_at_ms;
+  f.state.receipts.delete(hash);
+  const run = () => {
+    f.state.now += 300_000;
+    f.state.calls.length = 0;
+    return reconcileEthereum111k(f.env, new AbortController().signal, { fetch: f.providerFetch, nowMs: () => f.state.now });
+  };
+  const finish = async () => {
+    barrier.resume();
+    return (await confirmation).body.status;
+  };
+  return { table, orderId, receiptId, hash, row, version, run, finish };
+}
+
 for (const kind of ['delivery', 'claim'] as const) {
+  test(`a second full ${kind} page retains an in-flight receipt it cannot reach before its statement limit`, { timeout: 5_000 }, async t => {
+    const f = fixture();
+    t.after(f.close);
+    const table = await seedOrphanedReceipts(f, kind, 20);
+    const { prepared } = await f.prepared(['7']);
+    const orderId = 10_000;
+    const hash = blockHash(1);
+    const row = () => kind === 'claim' ? f.claimRow() : f.quoteRow(orderId);
+    f.commerce.database.prepare(`UPDATE ${table} SET updated_at_ms = ? WHERE order_id = ?`).run(NOW - 1, orderId);
+    f.setReceipt(hash, [kind === 'claim'
+      ? f.claimLog({ claimId: hash, receiptId: '2000001' }, undefined, hash)
+      : f.deliveryLog({ ...prepared, orderId }, ['7'], ['1000007'], hash)]);
+    f.state.head = 164;
+    f.state.now += 300_000;
+    const run = () => reconcileEthereum111k(f.env, AbortSignal.timeout(5_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
+    const canonical = pauseRpc(f, rpc => rpc.method === 'eth_getBlockByNumber' && Number(rpc.params[0]) === 100);
+    const earlier = run();
+    await canonical.paused;
+    f.state.receipts.delete(hash);
+    f.state.canonical.set(100, blockHash(13_000));
+    f.state.calls.length = 0;
+    const checked = () => f.state.calls.some(rpc => rpc.method === 'eth_getTransactionReceipt' && rpc.params[0] === hash);
+    try {
+      assert.equal((await run()).stopReason, 'item-limit');
+      assert.equal(checked(), false);
+    } finally { canonical.resume(); }
+    await earlier;
+    assert.equal(row().selection_revision, 2);
+    assert.equal(row().check_version_ms, row().updated_at_ms);
+    assert.equal(row().resume_check, 0);
+    for (let pass = 0; pass < 4 && !checked(); pass++) {
+      f.state.now += 300_000;
+      await run();
+    }
+    assert.equal(checked(), true);
+    assert.equal(row().transaction_hash, null);
+    const order = f.order(orderId)!;
+    if (kind === 'claim') assert.equal((order.irlClaims as Record<string, unknown>[])[0].status, 'available');
+    else assert.equal(order.status, 'processing');
+  });
+
+  for (const selection of ['before', 'during']) test(`overlapping ${kind} checks recover an orphan selected ${selection} a competing lookup`, { timeout: 5_000 }, async t => {
+    const f = fixture();
+    t.after(f.close);
+    const first = kind === 'claim' ? await confirmedCrateClaim(f) : await f.confirmed();
+    const orderId = first.prepared.orderId;
+    const row = () => kind === 'claim' ? f.claimRow() : f.quoteRow(orderId);
+    const hash = kind === 'claim' ? CLAIM_HASH : HASH;
+    const block = Number(row().block_number);
+    f.state.head = block + 64;
+    const run = () => reconcileEthereum111k(f.env, AbortSignal.timeout(5_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
+    const table = kind === 'claim' ? 'ethereum_crate_claims' : 'ethereum_delivery_quotes';
+    const admission = pauseReceiptScheduling(f, table, 'before admission', selection === 'before' ? 1 : 2);
+    const canonical = pauseRpc(f, rpc => rpc.method === 'eth_getBlockByNumber' && Number(rpc.params[0]) === block);
+    const [firstPause, secondPause] = selection === 'before' ? [admission, canonical] : [canonical, admission];
+    const earlier = run();
+    await firstPause.paused;
+    const later = run();
+    await secondPause.paused;
+    f.state.receipts.delete(hash);
+    f.state.logs = f.state.logs.filter(log => log.transactionHash !== hash);
+    f.state.canonical.set(block, blockHash(13_000));
+    f.state.calls.length = 0;
+    const checked = () => f.state.calls.some(rpc => rpc.method === 'eth_getTransactionReceipt' && rpc.params[0] === hash);
+    firstPause.resume();
+    try { await earlier; } finally { secondPause.resume(); }
+    await later;
+    assert.equal(checked(), false);
+
+    f.state.now += 300_000;
+    f.state.calls.length = 0;
+    await run();
+    assert.equal(checked(), true);
+    assert.equal(row().transaction_hash, null);
+    const order = f.order(orderId)!;
+    if (kind === 'claim') assert.equal((order.irlClaims as Record<string, unknown>[])[0].status, 'available');
+    else assert.equal(order.status, 'processing');
+  });
+
+  for (const [stage, next] of [
+    ['update', 'lookup'],
+    ['acknowledgement', 'selection'],
+    ['acknowledgement', 'lookup'],
+  ]) test(`a stale ${kind} retirement ${stage} cannot clear a receipt after a newer ${next}`, { timeout: 5_000 }, async t => {
+    const f = fixture();
+    t.after(f.close);
+    const { prepared } = kind === 'claim' ? await confirmedCrateClaim(f) : await f.confirmed();
+    const row = () => kind === 'claim' ? f.claimRow() : f.quoteRow(prepared.orderId);
+    const block = Number(row().block_number);
+    f.state.head = block + 100;
+    f.commerce.database.prepare('INSERT INTO ethereum_reconciliation_cursor (chain_id, contract_address, next_block) VALUES (?, ?, ?)')
+      .run(31337, CONTRACT, f.state.head);
+    const run = () => reconcileEthereum111k(f.env, AbortSignal.timeout(5_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
+
+    f.state.canonical.set(block, blockHash(13_000));
+    const used = functionSelector(kind === 'claim' ? 'usedClaims(bytes32)' : 'usedDeliveryOrders(uint256)');
+    const missing = stage === 'update'
+      ? pauseRpc(f, rpc => rpc.method === 'eth_call' && (rpc.params[0] as { data: string }).data.startsWith(used))
+      : pauseCommerceBatch(f, () => row().status === (kind === 'claim' ? 'available' : 'prepared'));
+    const older = run();
+    await missing.paused;
+    f.state.canonical.delete(block);
+    const canonical = next === 'selection'
+      ? pauseReceiptScheduling(f, kind === 'claim' ? 'ethereum_crate_claims' : 'ethereum_delivery_quotes', 'page')
+      : pauseRpc(f, rpc => rpc.method === 'eth_getBlockByNumber' && Number(rpc.params[0]) === block);
+    const newer = run();
+    await canonical.paused;
+    missing.resume();
+    try { await older; } finally { canonical.resume(); }
+    await newer;
+
+    assert.equal(row().transaction_hash, kind === 'claim' ? CLAIM_HASH : HASH);
+    assert.equal(row().verified_at_block, f.state.head);
+    const order = f.order(prepared.orderId)!;
+    if (kind === 'claim') assert.equal((order.irlClaims as Record<string, unknown>[])[0].status, 'claimed');
+    else assert.equal(order.status, 'ready_to_ship');
+  });
+
+  for (const source of ['scheduled', 'HTTP']) {
+    test(`an older ${source} ${kind} confirmation cannot override a newer missing receipt lookup`, { timeout: 5_000 }, async t => {
+      const f = fixture();
+      t.after(f.close);
+      const first = kind === 'claim' ? await confirmedCrateClaim(f) : await f.confirmed();
+      const orderId = first.prepared.orderId;
+      const row = () => kind === 'claim' ? f.claimRow() : f.quoteRow(orderId);
+      const hash = kind === 'claim' ? CLAIM_HASH : HASH;
+      const block = Number(row().block_number);
+      f.state.head = block + 64;
+      const run = () => reconcileEthereum111k(f.env, AbortSignal.timeout(5_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
+      const canonical = pauseRpc(f, rpc => rpc.method === 'eth_getBlockByNumber' && Number(rpc.params[0]) === block);
+      const older = source === 'scheduled' ? run() : kind === 'claim'
+        ? f.request(paths.claimConfirm, { claimId: row().claim_id, transactionHash: hash }, first.authentication.token)
+        : f.request(paths.deliveryConfirm, { orderId, transactionHash: hash }, first.authentication.token);
+      await canonical.paused;
+      f.state.receipts.delete(hash);
+      f.state.logs = f.state.logs.filter(log => log.transactionHash !== hash);
+      f.state.canonical.set(block, blockHash(13_000));
+      const matches = (rpc: Rpc) => rpc.method === 'eth_getTransactionReceipt' && rpc.params[0] === hash;
+      const missing = pauseRpc(f, matches);
+      const newer = run();
+      await missing.paused;
+      canonical.resume();
+      try { await older; } finally { missing.resume(); }
+      await newer;
+
+      assert.equal(row().transaction_hash, null);
+      assert.equal(row().status, kind === 'claim' ? 'available' : 'prepared');
+      const order = f.order(orderId)!;
+      if (kind === 'claim') assert.equal((order.irlClaims as Record<string, unknown>[])[0].status, 'available');
+      else assert.equal(order.status, 'processing');
+      f.state.calls.length = 0;
+      await run();
+      assert.equal(f.state.calls.some(matches), false);
+    });
+  }
+
+  for (const stage of ['lookup', 'repeat lookup', 'acknowledgement'] as const) test(`a late ${kind} ${stage} cannot hide an orphan beyond the statement budget`, { timeout: 5_000 }, async t => {
+    const f = fixture();
+    t.after(f.close);
+    const position = kind === 'delivery' ? 10 : 14;
+    const { orderId, hash, row, version, run, finish } = await pendingOrphanConfirmation(f, kind, position, stage);
+    if (kind === 'delivery') {
+      f.state.usedOrders.add(10_000);
+    } else {
+      for (let i = 1; i <= 5; i++) f.state.tokens.delete(String(2_000_000 + i));
+    }
+    const first = pauseRpc(f, rpc => rpc.method === 'eth_getTransactionReceipt');
+    const checked = () => f.state.calls.some(rpc => rpc.method === 'eth_getTransactionReceipt' && rpc.params[0] === hash);
+    const pass = run();
+    await first.paused;
+    const status = await finish().finally(first.resume);
+    assert.equal((await pass).stopReason, 'item-limit');
+    assert.equal(checked(), false);
+    assert.equal(status, stage === 'lookup' ? 'pending' : 'confirmed');
+    if (stage !== 'repeat lookup') assert.equal(row().updated_at_ms, version);
+    assert.equal(row().verified_at_block, stage === 'lookup' ? 102 : 164);
+    assert.equal(row().check_version_ms, row().updated_at_ms);
+    assert.equal(row().checked_at_ms, 0);
+    assert.equal(row().transaction_hash, hash);
+
+    await run();
+    assert.equal(checked(), true);
+    assert.equal(row().status, kind === 'claim' ? 'available' : 'prepared');
+    assert.equal(row().transaction_hash, null);
+    const order = f.order(orderId)!;
+    if (kind === 'claim') assert.equal((order.irlClaims as Record<string, unknown>[])[0].status, 'available');
+    else assert.equal(order.status, 'processing');
+  });
+
+  for (const position of [1, 2]) for (const stage of ['admission', 'lookup'] as const) {
+    test(`a late ${kind} acknowledgement cannot hide receipt ${position} interrupted during ${stage} or its failed retry`,
+      { timeout: 5_000 }, async t => {
+      const f = fixture();
+      t.after(f.close);
+      const { table, orderId, receiptId, hash, row, version, run, finish } = await pendingOrphanConfirmation(f, kind, position);
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const barrier = stage === 'admission' ? pauseReceiptScheduling(f, table, 'before admission', position)
+        : pauseRpc(f, rpc => rpc.method === 'eth_getTransactionReceipt' && rpc.params[0] === hash);
+      const pass = run();
+      await barrier.paused;
+      if (stage === 'admission') assert.equal(await finish(), 'confirmed');
+      t.mock.timers.tick(30_000);
+      if (stage === 'lookup') barrier.resume();
+      assert.equal((await pass).stopReason, 'time-limit');
+      assert.equal(row().resume_check, position === 1 ? 0 : 1);
+      if (stage === 'lookup') assert.equal(await finish(), 'confirmed');
+      assert.equal(row().verified_at_block, 164);
+      assert.equal(row().check_version_ms, version);
+      assert.equal(row().updated_at_ms, version);
+
+      const failure = new Error('Receipt temporarily unavailable');
+      f.state.afterRpc = async rpc => {
+        if (rpc.method === 'eth_getTransactionReceipt' && rpc.params[0] === hash) throw failure;
+      };
+      await assert.rejects(run(), (error: unknown) => error instanceof RpcProviderError && error.cause === failure);
+      const retry = row();
+      assert.equal(retry.resume_check, 0);
+      assert.equal(retry.check_version_ms, version);
+      assert.equal(retry.updated_at_ms, version);
+      barrier.resume();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.deepEqual(row(), retry);
+      f.state.afterRpc = null;
+      if (kind === 'claim') {
+        f.state.tokens.delete(receiptId);
+        assert.equal((await run()).deferred, 1);
+        assert.equal(row().verified_at_block, null);
+        assert.ok(Number(row().updated_at_ms) > Number(version));
+        f.state.tokens.set(receiptId, { kind: 5, displayId: position, owner: WALLET });
+      }
+      assert.equal((await run()).completed, 1);
+      assert.equal(row().transaction_hash, null);
+      const order = f.order(orderId)!;
+      if (kind === 'claim') assert.equal((order.irlClaims as Record<string, unknown>[])[0].status, 'available');
+      else assert.equal(order.status, 'processing');
+    });
+  }
+
+  for (const stage of ['page', 'before admission', 'after admission'] as const) {
+    const scenario = stage === 'page' ? 'after page selection' : `with a write failure ${stage}`;
+    test(`a late ${kind} acknowledgement cannot hide an orphan ${scenario}`, { timeout: 5_000 }, async t => {
+      const f = fixture();
+      t.after(f.close);
+      const first = kind === 'claim' ? await confirmedCrateClaim(f) : await f.confirmed();
+      const orderId = first.prepared.orderId;
+      const row = () => kind === 'claim' ? f.claimRow() : f.quoteRow(orderId);
+      const hash = kind === 'claim' ? CLAIM_HASH : HASH;
+      f.state.head = Number(row().block_number) + 64;
+      const projection = pauseCommerceBatch(f, () => row().verified_at_block === null);
+      const confirmation = kind === 'claim'
+        ? f.request(paths.claimConfirm, { claimId: row().claim_id, transactionHash: hash }, first.authentication.token)
+        : f.request(paths.deliveryConfirm, { orderId, transactionHash: hash }, first.authentication.token);
+      await projection.paused;
+      f.state.receipts.delete(hash);
+      f.state.logs = f.state.logs.filter(log => log.transactionHash !== hash);
+      const table = kind === 'claim' ? 'ethereum_crate_claims' : 'ethereum_delivery_quotes';
+      const barrier = pauseReceiptScheduling(f, table, stage, 1);
+      const run = () => reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
+      const pass = run();
+      await barrier.paused;
+      const version = row().updated_at_ms;
+      projection.resume();
+      try {
+        assert.equal((await confirmation).body.status, 'confirmed');
+        assert.equal(row().verified_at_block, f.state.head);
+        assert.equal(row().updated_at_ms, version);
+      } finally {
+        if (stage === 'page') barrier.resume();
+        else barrier.fail(new Error('Injected admission failure'));
+      }
+      if (stage === 'page') {
+        await pass;
+      } else {
+        await assert.rejects(pass, /Injected admission failure/);
+        assert.equal(row().check_version_ms, version);
+        await run();
+      }
+      assert.equal(row().status, kind === 'claim' ? 'available' : 'prepared');
+      assert.equal(row().transaction_hash, null);
+      assert.equal(row().verified_at_block, null);
+      const order = f.order(orderId)!;
+      if (kind === 'claim') assert.equal((order.irlClaims as Record<string, unknown>[])[0].status, 'available');
+      else assert.equal(order.status, 'processing');
+    });
+  }
+
+  for (const stall of ['page', 'before admission', 'after admission', 'stale admission'] as const) {
+    test(`${kind} scheduling stops at the phase deadline and preserves discovery (stall: ${stall})`, { timeout: 5_000 }, async context => {
+      const f = fixture();
+      context.after(f.close);
+      const table = await seedOrphanedReceipts(f, kind, 2);
+      context.mock.timers.enable({ apis: ['setTimeout'] });
+      const barrier = pauseReceiptScheduling(f, table, stall);
+      try {
+        const pass = reconcileEthereum111k(f.env, new AbortController().signal, { fetch: f.providerFetch, nowMs: () => NOW });
+        await barrier.paused;
+        if (stall === 'stale admission') {
+          f.commerce.database.prepare(`UPDATE ${table} SET updated_at_ms = ? WHERE order_id = 10001`).run(NOW + 2);
+        }
+        context.mock.timers.tick(30_000);
+        const result = await pass;
+        assert.equal(result.stopReason, 'time-limit');
+        assert.ok(f.state.calls.some(rpc => rpc.method === 'eth_getLogs'));
+        barrier.resume();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        assert.deepEqual(f.state.calls.filter(rpc => rpc.method === 'eth_getTransactionReceipt').map(rpc => rpc.params[0]),
+          stall === 'page' ? [] : [blockHash(1)]);
+        const row = f.commerce.database.prepare(`SELECT resume_check, checked_at_ms FROM ${table} WHERE order_id = 10001`).get()!;
+        const interrupted = stall === 'before admission' || stall === 'after admission';
+        assert.equal(row.resume_check, interrupted ? 1 : 0);
+        assert.equal(row.checked_at_ms, interrupted ? NOW + 1 : 0);
+      } finally { barrier.resume(); }
+    });
+  }
+
+  for (const limit of ['time-limit', 'item-limit'] as const) {
+    test(`a ${kind} cut off by the ${limit} gets the next full phase budget`, async context => {
+      const f = fixture();
+      try {
+        const count = limit === 'time-limit' ? 4 : kind === 'delivery' ? 10 : 9;
+        const table = await seedOrphanedReceipts(f, kind, count);
+        for (let i = 1; i < count; i++) {
+          if (kind === 'delivery') f.state.usedOrders.add(9999 + i);
+          else {
+            const hash = blockHash(i);
+            const ids = physicalCrateArtworkIds(i).map(id => String(1_000_000 + id));
+            f.setReceipt(hash, [f.claimLog({ claimId: hash, receiptId: String(2_000_000 + i) }, ids, hash)]);
+          }
+        }
+        if (limit === 'time-limit') {
+          context.mock.timers.enable({ apis: ['setTimeout'] });
+          f.state.afterRpc = async rpc => {
+            if (rpc.method === 'eth_getTransactionReceipt') context.mock.timers.tick(8_000);
+          };
+        }
+        const target = 9999 + count;
+        const row = () => f.commerce.database.prepare(`SELECT resume_check, transaction_hash FROM ${table} WHERE order_id = ?`).get(target)!;
+        const pass = async () => {
+          f.state.now += 300_000;
+          f.state.calls.length = 0;
+          f.databaseCalls.statements = 0;
+          const result = await reconcileEthereum111k(f.env, new AbortController().signal, { fetch: f.providerFetch, nowMs: () => f.state.now });
+          assert.ok(f.state.calls.some(rpc => rpc.method === 'eth_getLogs'));
+          assert.ok(f.databaseCalls.statements <= 400);
+          return result;
+        };
+        assert.equal((await pass()).stopReason, limit);
+        assert.equal(row().transaction_hash, blockHash(count));
+        assert.equal(row().resume_check, 1);
+        await pass();
+        assert.equal(f.state.calls.find(rpc => rpc.method === 'eth_getTransactionReceipt')?.params[0], blockHash(count));
+        assert.equal(row().transaction_hash, null);
+        assert.equal(row().resume_check, 0);
+        if (kind === 'delivery') assert.equal(f.order(target)!.status, 'processing');
+        else assert.equal((f.order(target)!.irlClaims as Record<string, unknown>[])[0].status, 'available');
+      } finally { f.close(); }
+    });
+  }
+
+  test(`a hanging first ${kind} yields to another interrupted receipt`, async context => {
+    const f = fixture();
+    try {
+      const table = await seedOrphanedReceipts(f, kind, 3);
+      f.commerce.database.prepare(`UPDATE ${table} SET resume_check = 1 WHERE order_id > 10000`).run();
+      context.mock.timers.enable({ apis: ['setTimeout'] });
+      f.state.afterRpc = async rpc => {
+        if (rpc.method === 'eth_getTransactionReceipt' && rpc.params[0] === blockHash(2)) context.mock.timers.tick(30_000);
+      };
+      for (let pass = 0; pass < 2; pass++) {
+        f.state.now += 300_000;
+        f.state.calls.length = 0;
+        const result = await reconcileEthereum111k(f.env, new AbortController().signal, { fetch: f.providerFetch, nowMs: () => f.state.now });
+        assert.equal(result.stopReason, 'time-limit');
+        const hashes = f.state.calls.filter(rpc => rpc.method === 'eth_getTransactionReceipt').map(rpc => rpc.params[0]);
+        assert.deepEqual(hashes, pass ? [blockHash(3), blockHash(1), blockHash(2)] : [blockHash(2)]);
+      }
+    } finally { f.close(); }
+  });
+
+  test(`an interrupted ${kind} cannot prioritize a newer check`, async context => {
+    const f = fixture();
+    try {
+      const table = await seedOrphanedReceipts(f, kind, 2);
+      context.mock.timers.enable({ apis: ['setTimeout'] });
+      f.state.afterRpc = async rpc => {
+        if (rpc.method !== 'eth_getTransactionReceipt' || rpc.params[0] !== blockHash(2)) return;
+        f.commerce.database.prepare(`UPDATE ${table} SET checked_at_ms = checked_at_ms + 1 WHERE order_id = 10001`).run();
+        context.mock.timers.tick(30_000);
+      };
+      const result = await reconcileEthereum111k(f.env, new AbortController().signal, { fetch: f.providerFetch, nowMs: () => NOW });
+      assert.equal(result.stopReason, 'time-limit');
+      const row = f.commerce.database.prepare(`SELECT checked_at_ms, resume_check FROM ${table} WHERE order_id = 10001`).get()!;
+      assert.equal(row.checked_at_ms, NOW + 2);
+      assert.equal(row.resume_check, 0);
+    } finally { f.close(); }
+  });
+
+  test(`a stale ${kind} page leaves concurrently checked or changed receipts alone`, async () => {
+    const f = fixture();
+    try {
+      const table = await seedOrphanedReceipts(f, kind, 3);
+      f.state.afterRpc = async rpc => {
+        if (rpc.method !== 'eth_getTransactionReceipt' || rpc.params[0] !== blockHash(1)) return;
+        f.commerce.database.prepare(`UPDATE ${table} SET checked_at_ms = ? WHERE order_id = 10001`).run(NOW + 1);
+        f.commerce.database.prepare(`UPDATE ${table} SET updated_at_ms = ? WHERE order_id = 10002`).run(NOW + 2);
+      };
+      const result = await reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => NOW });
+      assert.equal(result.completed, 1);
+      assert.equal(result.deferred, 2);
+      assert.deepEqual(f.state.calls.filter(rpc => rpc.method === 'eth_getTransactionReceipt').map(rpc => rpc.params[0]), [blockHash(1)]);
+      const rows = f.commerce.database.prepare(`SELECT checked_at_ms, updated_at_ms FROM ${table}
+        WHERE order_id IN (10001, 10002) ORDER BY order_id`).all();
+      assert.deepEqual(rows.map(row => [row.checked_at_ms, row.updated_at_ms]), [[NOW + 1, NOW], [0, NOW + 2]]);
+    } finally { f.close(); }
+  });
+
+  test(`persistent ${kind} receipt failures rotate without changing business versions`, async () => {
+    const f = fixture();
+    try {
+      const table = await seedOrphanedReceipts(f, kind, 42);
+      const failure = new Error('Receipt unavailable');
+      f.state.afterRpc = async rpc => {
+        if (rpc.method === 'eth_getTransactionReceipt' && rpc.params[0] !== blockHash(42)) throw failure;
+      };
+      const checked: string[] = [];
+      for (let pass = 0; pass < 3; pass++) {
+        f.state.calls.length = 0;
+        f.databaseCalls.statements = 0;
+        let failed = 0;
+        await assert.rejects(reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), {
+          fetch: f.providerFetch, nowMs: () => NOW, onResult: result => { failed = result.failed; },
+        }), (error: unknown) => error instanceof RpcProviderError && error.cause === failure);
+        assert.equal(failed, pass < 2 ? 20 : 19);
+        const receipts = f.state.calls.filter(rpc => rpc.method === 'eth_getTransactionReceipt');
+        assert.equal(receipts.length, 20);
+        checked.push(...receipts.map(rpc => String(rpc.params[0])));
+        assert.ok(f.state.calls.some(rpc => rpc.method === 'eth_getLogs'));
+        assert.ok(f.databaseCalls.statements <= 400);
+      }
+      assert.deepEqual(checked.slice(0, 42), Array.from({ length: 42 }, (_, i) => blockHash(i + 1)));
+      const failedRows = f.commerce.database.prepare(`SELECT COUNT(*) AS n FROM ${table}
+        WHERE order_id BETWEEN 10000 AND 10040 AND updated_at_ms = ? AND checked_at_ms > ? AND transaction_hash IS NOT NULL`)
+        .get(NOW, NOW);
+      assert.equal(failedRows!.n, 41);
+      const recovered = f.commerce.database.prepare(`SELECT transaction_hash FROM ${table} WHERE order_id = 10041`).get();
+      assert.equal(recovered!.transaction_hash, null);
+    } finally { f.close(); }
+  });
+
   test(`untouched orphaned ${kind} backlogs remain eligible after the recent-block window`, async () => {
     const f = fixture();
     try {
-      const { prepared } = await f.prepared(['7']);
-      const source = f.quoteRow(prepared.orderId);
-      const insertDelivery = f.commerce.database.prepare(`INSERT INTO ethereum_delivery_quotes
-        (chain_id, contract_address, order_id, request_id, wallet, address_id, address_json, token_ids_json,
-          items_json, fee_wei, deadline, status, transaction_hash, block_number, block_hash, published_at_ms,
-          verified_at_block, created_at_ms, updated_at_ms, config_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?)`);
-      const insertClaim = f.commerce.database.prepare(`INSERT INTO ethereum_crate_claims
-        (chain_id, contract_address, receipt_id, crate_id, order_id, code_hash, code, claim_id, status,
-          transaction_hash, block_number, block_hash, verified_at_block, updated_at_ms)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'claimed', ?, 100, ?, 102, ?)`);
-      const repository = new D1CommerceRepository(f.env.COMMERCE_DB);
-      for (let index = 0; index < 61; index++) {
-        const orderId = 10_000 + index;
-        const hash = `0x${(index + 1).toString(16).padStart(64, '0')}`;
-        const code = `CODE${index}`;
-        insertDelivery.run(31337, CONTRACT, orderId, crypto.randomUUID(), WALLET, ADDRESS_ID, source.address_json,
-          source.token_ids_json, source.items_json, source.fee_wei, source.deadline, hash,
-          kind === 'delivery' ? 100 : 10, blockHash(kind === 'delivery' ? 100 : 10), NOW,
-          kind === 'delivery' ? 102 : 100, NOW, NOW, source.config_id);
-        if (kind === 'claim') {
-          insertClaim.run(31337, CONTRACT, String(2_000_001 + index), index + 1,
-            orderId, hash, code, hash, hash, blockHash(100), NOW);
-          f.state.tokens.set(String(2_000_001 + index), { kind: 5, displayId: index + 1, owner: WALLET });
-        }
-        await repository.run(NOW, async (unit) => {
-          await unit.create(commerceKeys.deliveryOrder('111k_devnet', String(orderId)), {
-            source: 'ethereum', owner: WALLET, chainId: 31337, contractAddress: CONTRACT, status: 'ready_to_ship',
-            irlClaims: kind === 'claim' ? [{ code, boxId: index + 1, status: 'claimed' }] : [],
-          });
-        });
-      }
-      const table = kind === 'delivery' ? 'ethereum_delivery_quotes' : 'ethereum_crate_claims';
+      const table = await seedOrphanedReceipts(f, kind, 61);
       const status = kind === 'delivery' ? 'confirmed' : 'claimed';
       let remaining = 61;
       for (let attempt = 0; attempt < 10 && remaining; attempt++) {
         f.state.head = 127 + attempt * 25;
         f.state.now += 300_000;
         f.databaseCalls.statements = 0;
-        await reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
+        const result = await reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
+        if (!attempt) {
+          assert.equal(result.stopReason, 'item-limit');
+          assert.equal(result.hasMore, true);
+          const checked = f.commerce.database.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE checked_at_ms > 0`).get();
+          assert.equal(checked!.n, f.state.calls.filter(rpc => rpc.method === 'eth_getTransactionReceipt').length);
+          assert.ok(Number(checked!.n) < 20);
+        }
         const next = Number(f.commerce.database.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE status = ?`).get(status)!.n);
         assert.ok(next < remaining, 'Unfinished recovery must keep advancing after the reorg window');
         assert.ok(f.databaseCalls.statements <= 400);
@@ -2484,6 +3046,65 @@ for (const kind of ['delivery', 'claim'] as const) {
     } finally { f.close(); }
   });
 }
+
+test('repeated overlapping claim pages let untouched receipts advance past deferred claims', { timeout: 5_000 }, async t => {
+  const f = fixture();
+  t.after(f.close);
+  await seedOrphanedReceipts(f, 'claim', 21);
+  for (let i = 1; i <= 20; i++) f.state.tokens.delete(String(2_000_000 + i));
+  const run = () => reconcileEthereum111k(f.env, AbortSignal.timeout(5_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
+  for (let pass = 0; pass < 3; pass++) {
+    f.state.now += 300_000;
+    await Promise.all([run(), run()]);
+    assert.equal(f.commerce.database.prepare('SELECT COUNT(*) AS n FROM ethereum_crate_claims WHERE resume_check = 1').get()!.n, 0);
+  }
+  assert.equal(f.claimRow('2000021').status, 'available');
+  assert.equal((f.order(10_020)!.irlClaims as Record<string, unknown>[])[0].status, 'available');
+});
+
+test('a competing check on the last delivery statement uses the reserved recheck', { timeout: 5_000 }, async t => {
+  const f = fixture();
+  t.after(f.close);
+  await seedOrphanedReceipts(f, 'delivery', 10);
+  f.state.head = 164;
+  f.state.usedOrders.add(10_000).add(10_001);
+  const barrier = pauseReceiptScheduling(f, 'ethereum_delivery_quotes', 'before admission', 10);
+  const run = () => reconcileEthereum111k(f.env, AbortSignal.timeout(5_000), { fetch: f.providerFetch, nowMs: () => NOW });
+  const pass = run();
+  await barrier.paused;
+  f.commerce.database.prepare(`UPDATE ethereum_delivery_quotes SET checked_at_ms = ?, updated_at_ms = ?,
+    verified_at_block = 164 WHERE order_id = 10009`).run(NOW + 1, NOW + 1);
+  barrier.resume();
+  assert.equal((await pass).stopReason, 'item-limit');
+  const queued = f.quoteRow(10_009);
+  assert.equal(queued.resume_check, 0);
+  assert.equal(queued.check_version_ms, queued.updated_at_ms);
+  assert.equal(queued.selection_revision, 2);
+  await run();
+  assert.equal(f.quoteRow(10_009).transaction_hash, null);
+});
+
+test('a stalled receipt priority write does not block event discovery', async context => {
+  const f = fixture();
+  try {
+    await seedOrphanedReceipts(f, 'delivery', 2);
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    f.state.afterRpc = async rpc => {
+      if (rpc.method === 'eth_getTransactionReceipt' && rpc.params[0] === blockHash(2)) context.mock.timers.tick(30_000);
+    };
+    f.env.COMMERCE_DB = new Proxy(f.commerce.db, {
+      get(target, property) {
+        if (property !== 'prepare') return Reflect.get(target, property, target);
+        return (sql: string) => sql.includes('SET resume_check = 1') ? {
+          bind: () => ({ run: () => { context.mock.timers.tick(1_000); return new Promise(() => {}); } }),
+        } : target.prepare(sql);
+      },
+    });
+    await assert.rejects(reconcileEthereum111k(f.env, new AbortController().signal,
+      { fetch: f.providerFetch, nowMs: () => NOW }), /Receipt rescheduling timed out/);
+    assert.ok(f.state.calls.some(rpc => rpc.method === 'eth_getLogs'));
+  } finally { f.close(); }
+});
 
 test('a re-mined delivery loses fulfillment readiness until it regains three confirmations', async () => {
   const f = fixture();
@@ -2733,6 +3354,42 @@ test('a delivery retirement acknowledgement cannot clear a concurrent canonical 
   } finally { f.close(); }
 });
 
+for (const deferred of [false, true]) {
+  test(`a late claim acknowledgement cannot prevent ${deferred ? 'deferred' : 'immediate'} retirement of an orphaned claim`, { timeout: 5_000 }, async () => {
+    const f = fixture();
+    try {
+      const first = await confirmedCrateClaim(f);
+      f.state.head = 264;
+      const projection = pauseCommerceBatch(f, () => f.claimRow().verified_at_block === null);
+      const confirmation = f.request(paths.claimConfirm,
+        { claimId: first.claim.claimId, transactionHash: CLAIM_HASH }, first.authentication.token);
+      await projection.paused;
+      f.state.receipts.delete(CLAIM_HASH);
+      f.state.logs = f.state.logs.filter(log => log.transactionHash !== CLAIM_HASH);
+      if (deferred) f.state.tokens.delete(first.claim.receiptId);
+      const reconcile = () => reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
+      const lookup = pauseRpc(f, rpc => rpc.method === 'eth_getTransactionReceipt' && rpc.params[0] === CLAIM_HASH);
+      const pass = reconcile();
+      await lookup.paused;
+      projection.resume();
+      try {
+        assert.equal((await confirmation).body.status, 'confirmed');
+        assert.equal(f.claimRow().verified_at_block, 264);
+      } finally { lookup.resume(); }
+      await pass;
+      if (deferred) {
+        assert.equal(f.claimRow().status, 'claimed');
+        f.state.tokens.set(first.claim.receiptId, { kind: 5, displayId: 1, owner: WALLET });
+        await reconcile();
+      }
+      assert.equal(f.claimRow().status, 'available');
+      assert.equal(f.claimRow().transaction_hash, null);
+      assert.equal(f.claimRow().verified_at_block, null);
+      assert.equal((f.order(first.prepared.orderId)!.irlClaims as Record<string, unknown>[])[0].status, 'available');
+    } finally { f.close(); }
+  });
+}
+
 test('a claim retirement acknowledgement cannot clear a concurrent canonical reconfirmation', async () => {
   const f = fixture();
   try {
@@ -2960,7 +3617,9 @@ for (const changedClaimId of [false, true]) test(`a missing claim event preserve
     f.state.head = 205;
     f.state.logs = f.state.logs.filter((log) => log.transactionHash !== CLAIM_HASH);
     await reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
-    assert.deepEqual({ ...f.claimRow() }, { ...originalClaim, updated_at_ms: Math.max(Number(originalClaim.updated_at_ms) + 1, f.state.now) });
+    const observedAt = Math.max(Number(originalClaim.updated_at_ms) + 1, f.state.now);
+    assert.deepEqual({ ...f.claimRow() }, { ...originalClaim, selection_revision: 1, check_version_ms: originalClaim.updated_at_ms,
+      checked_at_ms: observedAt, updated_at_ms: observedAt });
     assert.equal((f.order(first.prepared.orderId)!.irlClaims as Record<string, unknown>[])[0].status, 'claimed');
     f.state.logs.push(replacementLog);
     await reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
@@ -2970,6 +3629,51 @@ for (const changedClaimId of [false, true]) test(`a missing claim event preserve
     assert.equal(f.claimRow().status, 'claimed');
   } finally { f.close(); }
 });
+
+for (const changedClaimId of [false, true]) {
+  test(`a delayed claim confirmation cannot outrun discovery of a replacement with ${changedClaimId ? 'another' : 'the same'} claim ID`, async () => {
+    const f = fixture();
+    try {
+      const first = await f.confirmed();
+      const { body: claim } = await f.request<EthereumClaimPrepareResponse>(paths.claimPrepare,
+        { receiptId: '2000001', code: f.claimRow().code }, first.authentication.token);
+      const confirm = () => f.request(paths.claimConfirm,
+        { claimId: claim.claimId, transactionHash: CLAIM_HASH }, first.authentication.token);
+      const projected = () => (f.order(first.prepared.orderId)!.irlClaims as Record<string, unknown>[])[0].status;
+      const reconcile = () => reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
+      f.state.head = 5000;
+      f.setReceipt(CLAIM_HASH, [{ ...f.claimLog(claim), blockNumber: '0x1388', blockHash: blockHash(5000) }], 5000);
+      assert.equal((await confirm()).body.status, 'pending');
+      f.state.head = 5002;
+      const barrier = pauseRpc(f, rpc => rpc.method === 'eth_getBlockByNumber' && rpc.params[0] === '0x1388');
+      const stale = confirm();
+      await barrier.paused;
+      const replacementHash = blockHash(50_000);
+      const claimId = changedClaimId ? blockHash(60_000) : claim.claimId;
+      const replacement = { ...f.claimLog({ ...claim, claimId }, undefined, replacementHash),
+        blockNumber: '0x138b', blockHash: blockHash(5003) };
+      f.state.canonical.set(5000, blockHash(15_000));
+      f.state.receipts.delete(CLAIM_HASH);
+      f.setReceipt(replacementHash, [replacement], 5003);
+      f.state.logs.push(replacement);
+      f.state.tokens.delete(claim.receiptId);
+      f.state.head = 5003;
+      try { await reconcile(); } finally { barrier.resume(); }
+      assert.deepEqual((await stale).body, { status: 'pending', confirmations: 0 });
+      assert.equal(f.claimRow().status, 'pending');
+      assert.equal(f.claimRow().transaction_hash, CLAIM_HASH);
+      assert.equal(projected(), 'pending');
+
+      f.state.head = 5005;
+      await reconcile();
+      await reconcile();
+      assert.equal(f.claimRow().transaction_hash, replacementHash);
+      assert.equal(f.claimRow().claim_id, claimId);
+      assert.equal(f.claimRow().status, 'claimed');
+      assert.equal(projected(), 'claimed');
+    } finally { f.close(); }
+  });
+}
 
 for (const oldReceipt of ['missing', 'reverted'] as const) {
   for (const changedClaimId of [false, true]) {
@@ -3039,11 +3743,18 @@ test('deferred deliveries rotate so later orphaned orders can be retired', async
       f.state.now += 300_000;
       await reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
       assert.equal(f.order(10_000)!.status, 'processing');
+      if (attempt === 0) {
+        const firstCheck = f.quoteRow(10_000);
+        assert.equal(firstCheck.check_version_ms, deferred.updated_at_ms);
+        assert.ok(Number(firstCheck.check_version_ms) < Number(firstCheck.updated_at_ms));
+      }
     }
-    const { updated_at_ms, ...unchanged } = f.quoteRow(10_000);
-    assert.deepEqual(unchanged, { ...Object.fromEntries(Object.entries(deferred).filter(([key]) => key !== 'updated_at_ms')),
-      status: 'pending', published_at_ms: null, verified_at_block: null });
+    const rotated = f.quoteRow(10_000);
+    const { updated_at_ms, checked_at_ms, check_version_ms } = rotated;
+    assert.deepEqual({ ...rotated }, { ...deferred, selection_revision: 4, updated_at_ms, checked_at_ms, check_version_ms, status: 'pending',
+      published_at_ms: null, verified_at_block: null });
     assert.ok(Number(updated_at_ms) > Number(deferred.updated_at_ms));
+    assert.ok(Number(checked_at_ms) > Number(deferred.checked_at_ms));
     assert.equal(f.quoteRow(10_020).transaction_hash, null);
     assert.equal(f.order(10_020)!.status, 'processing');
   } finally { f.close(); }
@@ -3115,7 +3826,8 @@ test('deferred claims rotate so newer orphaned claims can recover', async () => 
       await reconcileEthereum111k(f.env, AbortSignal.timeout(10_000), { fetch: f.providerFetch, nowMs: () => f.state.now });
       if (!attempt) {
         assert.equal(f.claimRow().status, 'claimed');
-        assert.deepEqual({ ...f.claimRow('2000002') }, { ...deferred, updated_at_ms: f.state.now });
+        assert.deepEqual({ ...f.claimRow('2000002') }, { ...deferred, selection_revision: 1, check_version_ms: deferred.updated_at_ms,
+          checked_at_ms: f.state.now, updated_at_ms: f.state.now });
       } else {
         assert.equal(f.claimRow().status, 'available');
         assert.equal(f.claimRow().transaction_hash, null);
@@ -3130,6 +3842,47 @@ test('deferred claims rotate so newer orphaned claims can recover', async () => 
       { receiptId: '2000001', code: f.claimRow().code }, current.authentication.token);
     assert.equal(ready.response.status, 200, JSON.stringify(ready.body));
   } finally { f.close(); }
+});
+
+test('a stalled claim invalidation leaves discovery time and cannot invalidate the discovered replacement', { timeout: 5_000 }, async t => {
+  const f = fixture();
+  const release = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  try {
+    const first = await confirmedCrateClaim(f);
+    const replacementHash = blockHash(50_000);
+    const replacement = { ...f.claimLog(first.claim, undefined, replacementHash),
+      blockNumber: '0xcb', blockHash: blockHash(203) };
+    f.state.receipts.delete(CLAIM_HASH);
+    f.setReceipt(replacementHash, [replacement], 203);
+    f.state.logs = [replacement];
+    f.state.tokens.delete(first.claim.receiptId);
+    f.state.head = 205;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    f.env.COMMERCE_DB = new Proxy(f.commerce.db, {
+      get(target, property) {
+        if (property !== 'prepare') return Reflect.get(target, property, target);
+        return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (!sql.includes('UPDATE ethereum_crate_claims SET updated_at_ms = MAX')) return statement;
+          return { bind: (...values: unknown[]) => ({ run: async () => {
+            started.resolve();
+            await release.promise;
+            return statement.bind(...values).run();
+          } }) };
+        };
+      },
+    });
+    const pass = reconcileEthereum111k(f.env, new AbortController().signal, { fetch: f.providerFetch, nowMs: () => NOW });
+    await started.promise;
+    t.mock.timers.tick(30_000);
+    assert.equal((await pass).stopReason, 'time-limit');
+    const canonical = f.claimRow();
+    assert.equal(canonical.transaction_hash, replacementHash);
+    release.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.claimRow(), canonical);
+  } finally { release.resolve(); f.close(); }
 });
 
 test('deferred queue rotation cannot overwrite a concurrent canonical claim confirmation', async () => {
@@ -3202,7 +3955,9 @@ test('receipt reconciliation propagates cancellation without starting discovery'
     f.state.afterRpc = async (rpc) => { if (rpc.method === 'eth_getTransactionReceipt') controller.abort(reason); };
     await assert.rejects(reconcileEthereum111k(f.env, controller.signal,
       { fetch: f.providerFetch, nowMs: () => f.state.now }), (error: unknown) => error === reason);
-    assert.deepEqual(f.quoteRow(first.prepared.orderId), original);
+    assert.deepEqual({ ...f.quoteRow(first.prepared.orderId) },
+      { ...original, selection_revision: 1, check_version_ms: original.updated_at_ms,
+        checked_at_ms: Math.max(Number(original.updated_at_ms) + 1, f.state.now) });
     assert.equal(f.state.calls.some((rpc) => rpc.method === 'eth_getLogs'), false);
   } finally { f.close(); }
 });

@@ -5,6 +5,10 @@ export const DEFAULT_SHIPMENT_PAGE_LIMIT = 50;
 export const MAX_SHIPMENT_PAGE_LIMIT = 100;
 export const MAX_SHIPMENT_PRESENCE_SELECTORS = 50;
 
+export function isShipmentStripeSessionId(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 256 && /^cs_[A-Za-z0-9_]+$/.test(value);
+}
+
 export type ShipmentHistoryCursor = {
   version: 1;
   owner: string;

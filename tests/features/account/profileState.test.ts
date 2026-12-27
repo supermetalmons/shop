@@ -256,7 +256,7 @@ test('profile refresh helpers preserve recovery and empty-state behavior', () =>
     includeDeliveryRecovery: true,
   });
   assert.equal(ownProfileShipmentsEmptyState({ ready: false, error: null, checkoutRecoveryPending: true }), 'loading');
-  assert.equal(ownProfileShipmentsEmptyState({ ready: true, error: null, checkoutRecoveryPending: true }), 'preparing');
+  assert.equal(ownProfileShipmentsEmptyState({ ready: true, error: null, checkoutRecoveryPending: true }), 'checking');
   assert.equal(ownProfileShipmentsEmptyState({ ready: true, error: null, checkoutRecoveryPending: false }), 'empty');
   assert.equal(ownProfileShipmentsEmptyState({ ready: true, error: 'denied', checkoutRecoveryPending: true }), 'error');
 });

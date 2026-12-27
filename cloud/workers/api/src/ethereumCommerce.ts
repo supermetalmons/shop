@@ -319,8 +319,17 @@ export function requireMatchingDelivery(event: Extract<EthereumDecodedEvent, { n
   }
 }
 
+type VerifiedReceipt<Row> = Awaited<ReturnType<typeof ethereumReceipt>> & { row: Row; scheduledCheck?: true };
+
+function confirmationVersions(row: EthereumDeliveryRow | EthereumClaimRow, nowMs: number, scheduledCheck = false) {
+  const updatedAtMs = Math.max(nowMs, row.updated_at_ms + 1);
+  // Only the scheduled lookup can consume a check still waiting on the selected page.
+  const keepCheck = !scheduledCheck && row.check_version_ms === row.updated_at_ms;
+  return { updated_at_ms: updatedAtMs, check_version_ms: keepCheck ? updatedAtMs : row.check_version_ms };
+}
+
 export async function confirmEthereumDelivery(context: EthereumContext, orderId: number, transactionHash: string,
-  verified?: Awaited<ReturnType<typeof ethereumReceipt>> & { row: EthereumDeliveryRow }): Promise<{ status: 'pending' | 'confirmed'; confirmations: number; orderId: number }> {
+  verified?: VerifiedReceipt<EthereumDeliveryRow>): Promise<{ status: 'pending' | 'confirmed'; confirmations: number; orderId: number }> {
   const row = verified?.row ?? await loadEthereumDelivery(context, orderId);
   const { receipt, confirmations } = verified ?? await ethereumReceipt(context, transactionHash);
   if (!receipt) return { status: 'pending', confirmations, orderId };
@@ -330,10 +339,9 @@ export async function confirmEthereumDelivery(context: EthereumContext, orderId:
   requireMatchingDelivery(event, row);
   const ready = confirmations >= context.config.confirmationBlocks;
   const blockNumber = rpcInteger(receipt.blockNumber);
-  const updatedAtMs = Math.max(context.nowMs, row.updated_at_ms + 1);
   const current: EthereumDeliveryRow = { ...row, status: ready ? 'confirmed' : 'pending', transaction_hash: transactionHash,
     block_number: blockNumber, block_hash: receipt.blockHash, verified_at_block: null,
-    published_at_ms: null, updated_at_ms: updatedAtMs };
+    published_at_ms: null, ...confirmationVersions(row, context.nowMs, verified?.scheduledCheck) };
   if (!await recordEthereumDeliveryConfirmation(context.env.COMMERCE_DB, row, current)) {
     return { status: 'pending', confirmations: 0, orderId };
   }
@@ -378,7 +386,7 @@ async function prepareEthereumClaim(request: Request, context: EthereumContext):
 }
 
 export async function confirmEthereumClaim(context: EthereumContext, claimId: string, transactionHash: string,
-  verified?: Awaited<ReturnType<typeof ethereumReceipt>> & { row: EthereumClaimRow }): Promise<{ status: 'pending' | 'confirmed'; confirmations: number }> {
+  verified?: VerifiedReceipt<EthereumClaimRow>): Promise<{ status: 'pending' | 'confirmed'; confirmations: number }> {
   const contract = requireEthereumContract(context);
   let row = verified?.row ?? await findEthereumClaim(context.env.COMMERCE_DB, context.config.chainId, contract, claimId);
   const { receipt, confirmations } = verified ?? await ethereumReceipt(context, transactionHash);
@@ -399,11 +407,10 @@ export async function confirmEthereumClaim(context: EthereumContext, claimId: st
   const ready = confirmations >= context.config.confirmationBlocks;
   const blockNumber = rpcInteger(receipt.blockNumber);
   const status = ready ? 'claimed' : 'pending';
-  const updatedAtMs = Math.max(context.nowMs, row.updated_at_ms + 1);
   const currentClaim: EthereumClaimRow = { ...row, contract_address: contract, claim_id: claimId, status,
     transaction_hash: transactionHash, block_number: blockNumber, block_hash: receipt.blockHash,
-    verified_at_block: null, updated_at_ms: updatedAtMs };
-  if (!await recordEthereumClaimConfirmation(context.env.COMMERCE_DB, row, currentClaim, context.nowMs)) {
+    verified_at_block: null, ...confirmationVersions(row, context.nowMs, verified?.scheduledCheck) };
+  if (!await recordEthereumClaimConfirmation(context.env.COMMERCE_DB, row, currentClaim)) {
     return { status: 'pending', confirmations: 0 };
   }
   const repository = new D1CommerceRepository(context.env.COMMERCE_DB);
@@ -414,7 +421,7 @@ export async function confirmEthereumClaim(context: EthereumContext, claimId: st
     if (!await matchesEthereumClaimState(context.env.COMMERCE_DB, currentClaim)) return false;
     unit.expectEthereumState({ kind: 'claim', chainId: row.chain_id, contractAddress: contract,
       id: row.receipt_id, orderId: row.order_id, claimId, status, transactionHash,
-      blockNumber, blockHash: receipt.blockHash, updatedAtMs });
+      blockNumber, blockHash: receipt.blockHash, updatedAtMs: currentClaim.updated_at_ms });
     const claims = Array.isArray(order.data.irlClaims) ? order.data.irlClaims : [];
     await unit.update(key, { irlClaims: claims.map((claim) => claim && typeof claim === 'object' && !Array.isArray(claim) &&
       claim.boxId === row.crate_id && claim.code === row.code

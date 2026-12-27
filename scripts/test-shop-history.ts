@@ -9,6 +9,7 @@ import { LITTLE_SWAG_HOODIE_CLEAN_IMAGE_URL } from '../shared/dropMediaDefaults.
 import { DMX_MAINNET_COLLECTION, DMX_MAINNET_MINT_PRICE_WEI } from '../shared/ethereum/dmxSale.ts';
 import { DMX_STRIPE_QUOTE_HEADER, dmxStripeNetwork } from '../shared/ethereum/dmxStripe.ts';
 import { resolveTarotConfig, tarotReceiptTokenId, TAROT_API_PATHS } from '../shared/ethereum/tarot.ts';
+import { TOAST_VISIBLE_MS } from '../src/shop/ui/feedback.ts';
 
 const origin = 'https://shop.invalid';
 const dropId = 'drifella_shirt';
@@ -1129,6 +1130,99 @@ async function pendingReturn(t: TestContext, path: string, from = '/') {
   await expectPending();
   return { page, hold, release, expectPending, expectRecovered };
 }
+
+async function pendingGuestOrder(t: TestContext, from = '/') {
+  const { page, hold, release, expectRecovered } = await pendingReturn(t, '/', from);
+  const presence = origin + '/api/profile/shipment-presence';
+  await page.route(presence, route => route.fulfill({ json: { stripeSessionIds: ['cs_return'], deliveries: [] } }));
+  await page.route(origin + '/api/profile/anonymous-stripe-delivery-history', route => route.fulfill({ json: {
+    orders: [{ dropId, deliveryId: 1, stripeCheckoutSessionId: 'cs_return', status: 'processing', items: [] }],
+    nextCursor: null,
+  } }));
+  const respond = await hold(presence);
+  const lookup = page.waitForRequest(presence);
+  release();
+  await expectRecovered();
+  assert.deepEqual((await lookup).postDataJSON(), { scope: 'anonymous', stripeSessionIds: ['cs_return'], deliveries: [] });
+  const confirm = async () => {
+    respond();
+    await page.locator('.delivery-list').getByText('Drifella Shirt').waitFor();
+  };
+  return { page, confirm };
+}
+
+test('a guest can navigate while the shop verifies a Stripe return and sees success only after the match', async t => {
+  const { page, confirm } = await pendingGuestOrder(t);
+  assert.equal(await page.locator('.success-hud').count(), 0);
+  await confirm();
+  await page.locator('.success-hud').waitFor();
+});
+
+async function openWalletPicker(page: Page, network: 'Solana' | 'Ethereum') {
+  if (network === 'Ethereum') {
+    await page.evaluate(() => {
+      for (const name of ['First', 'Second']) {
+        window.dispatchEvent(new CustomEvent('eip6963:announceProvider', { detail: {
+          info: { uuid: crypto.randomUUID(), name, rdns: `test.${name}`, icon: '' },
+          provider: { async request() { return []; } },
+        } }));
+      }
+    });
+  }
+  await page.getByRole('button', { name: 'Wallet', exact: true }).click();
+  await page.getByRole('button', { name: `Connect ${network}` }).click();
+  const picker = network === 'Solana'
+    ? page.locator('.wallet-adapter-modal[role="dialog"]')
+    : page.getByRole('dialog', { name: 'Connect wallet' });
+  await picker.waitFor();
+  return picker;
+}
+
+for (const network of ['Solana', 'Ethereum'] as const) {
+  test(`a verified guest checkout waits for the ${network} wallet picker to close before announcing success`, async t => {
+    const { page, confirm } = await pendingGuestOrder(t);
+    const picker = await openWalletPicker(page, network);
+    await confirm();
+    const hud = page.locator('.success-hud');
+    const announcement = page.locator('.success-announcer', { hasText: 'Stripe checkout completed.' });
+    assert.equal(await picker.isVisible(), true);
+    assert.equal(await hud.count(), 0);
+    assert.equal(await announcement.count(), 0);
+    await page.keyboard.press('Escape');
+    await picker.waitFor({ state: 'hidden' });
+    await hud.waitFor();
+    await announcement.waitFor({ state: 'attached' });
+  });
+}
+
+test('a pending Stripe return gets its full warning interval after the Ethereum wallet picker closes', async t => {
+  const { page, release, expectRecovered } = await pendingReturn(t, '/');
+  await page.clock.install();
+  release();
+  await expectRecovered();
+  const picker = await openWalletPicker(page, 'Ethereum');
+  const warning = page.locator('.toast:not(.toast--hidden)', { hasText: 'Order confirmation is still pending.' });
+  await page.clock.pauseAt(new Date(Date.now() + 120_000));
+  assert.ok(await picker.isVisible());
+  assert.equal(await warning.count(), 0);
+  await page.clock.fastForward(TOAST_VISIBLE_MS);
+  await page.keyboard.press('Escape');
+  await picker.waitFor({ state: 'hidden' });
+  await warning.waitFor();
+  await page.clock.fastForward(TOAST_VISIBLE_MS - 1);
+  assert.ok(await warning.isVisible());
+  await page.clock.fastForward(1);
+  await warning.waitFor({ state: 'hidden' });
+});
+
+test('Back to a Stripe cancellation recovers an earlier order without announcing checkout success', async t => {
+  const cancellation = '/?keep=cancelled&stripe_checkout=cancel&session_id=cs_other';
+  const { page, confirm } = await pendingGuestOrder(t, cancellation);
+  await page.evaluate(() => history.back());
+  await page.waitForURL(origin + '/?keep=cancelled');
+  await confirm();
+  assert.equal(await page.locator('.success-hud').count(), 0);
+});
 
 for (const path of ['/', '/' + dropId]) {
   test(`Forward to a Stripe return on ${path} at DOMContentLoaded blocks an immediate catalog click`, async t => {

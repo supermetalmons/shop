@@ -8,67 +8,43 @@ const SUCCESS_HUD_FADE_MS = 260;
 export function useSuccessHud(suspended = false) {
   const [phase, setPhase] = useState<'visible' | 'fading' | null>(null);
   const [announcement, setAnnouncement] = useState('');
-  const fadeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const clearTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const announcementTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelTimers = useRef<(() => void) | null>(null);
   const suspendedRef = useRef(suspended);
   suspendedRef.current = suspended;
 
-  const cancelTimers = useCallback(() => {
-    if (fadeTimeoutRef.current !== null) {
-      clearTimeout(fadeTimeoutRef.current);
-      fadeTimeoutRef.current = null;
-    }
-    if (clearTimeoutRef.current !== null) {
-      clearTimeout(clearTimeoutRef.current);
-      clearTimeoutRef.current = null;
-    }
-    if (announcementTimeoutRef.current !== null) {
-      clearTimeout(announcementTimeoutRef.current);
-      announcementTimeoutRef.current = null;
-    }
-  }, []);
-
   const clear = useCallback(() => {
-    cancelTimers();
+    cancelTimers.current?.();
+    cancelTimers.current = null;
     setPhase(null);
     setAnnouncement('');
-  }, [cancelTimers]);
+  }, []);
 
-  const show = useCallback(
-    (message: string) => {
-      if (suspendedRef.current) return;
-      cancelTimers();
+  const show = useCallback((message: string) => {
+    if (suspendedRef.current) return;
+    cancelTimers.current?.();
+    setPhase('visible');
+    setAnnouncement('');
 
-      setPhase('visible');
-      setAnnouncement('');
-      announcementTimeoutRef.current = setTimeout(() => {
-        announcementTimeoutRef.current = null;
-        if (suspendedRef.current) return;
-        setAnnouncement(message);
-      }, 0);
-      fadeTimeoutRef.current = setTimeout(() => {
-        fadeTimeoutRef.current = null;
-        if (suspendedRef.current) return;
-        setPhase('fading');
-        clearTimeoutRef.current = setTimeout(() => {
-          clearTimeoutRef.current = null;
-          if (suspendedRef.current) return;
-          setPhase(null);
-          setAnnouncement('');
-        }, SUCCESS_HUD_FADE_MS);
-      }, SUCCESS_HUD_VISIBLE_MS);
-    },
-    [cancelTimers],
-  );
+    const announce = setTimeout(() => setAnnouncement(message), 0);
+    let timer = setTimeout(() => {
+      setPhase('fading');
+      timer = setTimeout(clear, SUCCESS_HUD_FADE_MS);
+    }, SUCCESS_HUD_VISIBLE_MS);
+    const cancel = () => {
+      clearTimeout(announce);
+      clearTimeout(timer);
+    };
+    cancelTimers.current = cancel;
+    return () => {
+      if (cancelTimers.current === cancel) clear();
+    };
+  }, [clear]);
 
   useEffect(() => {
     if (suspended) clear();
   }, [clear, suspended]);
 
-  useEffect(() => {
-    return cancelTimers;
-  }, [cancelTimers]);
+  useEffect(() => () => cancelTimers.current?.(), []);
 
   return {
     phase: suspended ? null : phase,

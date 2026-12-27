@@ -72,7 +72,7 @@ export function mergeProfileState<T extends ProfileSnapshotState>(
   return next;
 }
 
-export type OwnProfileShipmentsEmptyState = 'loading' | 'error' | 'preparing' | 'empty';
+export type OwnProfileShipmentsEmptyState = 'loading' | 'error' | 'checking' | 'empty';
 
 export type StripeProfileRecoveryStatus = StripeCheckoutProfileRecoveryStatus;
 
@@ -83,7 +83,7 @@ export function ownProfileShipmentsEmptyState(args: {
 }): OwnProfileShipmentsEmptyState {
   if (args.error) return 'error';
   if (!args.ready) return 'loading';
-  if (args.checkoutRecoveryPending) return 'preparing';
+  if (args.checkoutRecoveryPending) return 'checking';
   return 'empty';
 }
 

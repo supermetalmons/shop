@@ -1,6 +1,6 @@
 import { profileRoutes } from '../../../../shared/api/profile.js';
 import {
-  MAX_SHIPMENT_PRESENCE_SELECTORS, isShipmentHistoryCursor,
+  MAX_SHIPMENT_PRESENCE_SELECTORS, isShipmentHistoryCursor, isShipmentStripeSessionId,
   type ShipmentPageRequest, type ShipmentPresenceRequest, type ShipmentDeliveryReference,
 } from '../../../../shared/shipmentHistory.js';
 import type {
@@ -93,7 +93,7 @@ function parseShipmentPresence(parsed: Record<string, unknown>): ShipmentPresenc
   if (!exactKeys(parsed, ['scope', 'expectedWallet', 'stripeSessionIds', 'deliveries']) ||
     !Array.isArray(sessions) || !Array.isArray(deliveries) ||
     sessions.length + deliveries.length < 1 || sessions.length + deliveries.length > MAX_SHIPMENT_PRESENCE_SELECTORS ||
-    !sessions.every((id): id is string => typeof id === 'string' && /^cs_[A-Za-z0-9_]+$/.test(id) && id.length <= 256) ||
+    !sessions.every(isShipmentStripeSessionId) ||
     !deliveries.every(isShipmentDeliveryReference) ||
     parsed.stripeSessionIds === null || parsed.deliveries === null) {
     throw invalid();

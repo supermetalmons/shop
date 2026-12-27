@@ -21,7 +21,7 @@ export function ShopShipmentsEmptyState({
 }: ShopShipmentsEmptyStateProps) {
   if (isOwnProfileView) {
     if (ownShipmentsEmptyState === 'error') return 'Unable to load shipments.';
-    if (ownShipmentsEmptyState === 'preparing') return 'Preparing shipment…';
+    if (ownShipmentsEmptyState === 'checking') return 'Checking your order…';
     return ownShipmentsEmptyState === 'empty' ? 'No shipments yet.' : 'Loading shipments…';
   }
   if (isViewerMode) {
