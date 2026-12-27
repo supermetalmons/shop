@@ -1,3 +1,4 @@
+import { Buffer } from 'buffer';
 import { FC, ReactNode, useMemo } from 'react';
 import {
   ConnectionProvider,
@@ -11,6 +12,8 @@ import { LedgerWalletAdapter } from '@solana/wallet-adapter-ledger';
 import { rpcEndpointForCluster, SHOP_SOLANA_CONNECTION_CONFIG } from '../lib/shopRpc';
 import type { SolanaCluster } from '../config/deployment';
 import { WalletModalFocusManager } from './WalletModalFocusManager';
+
+if (typeof window !== 'undefined' && !window.Buffer) window.Buffer = Buffer;
 
 interface Props {
   cluster: SolanaCluster;

@@ -8,13 +8,30 @@ import { resolveAppRoute } from '../../src/routes';
 import { publicMintPreview } from '../../src/shop/purchase/media';
 import ShopLayout from '../../src/shop/ui/ShopLayout';
 
-function publicPreviews() {
-  const previews: Record<string, string> = {};
+function storefrontHints(bundle: NonNullable<IndexHtmlTransformContext['bundle']>) {
+  const chunks = Object.values(bundle).filter(item => item.type === 'chunk');
+  function dependencies(source: string) {
+    const entry = chunks.find(item => item.facadeModuleId?.endsWith('/src/' + source));
+    if (!entry) throw new Error(`Missing storefront module: ${source}`);
+    const modules = new Set([entry.fileName]);
+    for (const name of modules) {
+      const chunk = bundle[name];
+      if (chunk?.type === 'chunk' && !chunk.isEntry) {
+        for (const dependency of chunk.imports) modules.add(dependency);
+      }
+    }
+    return [...modules];
+  }
+  const images: Record<string, string> = {};
   for (const product of storefrontProducts.values()) {
     const image = publicMintPreview(product)?.image;
-    if (image) previews[product.path] = image;
+    if (image) images[product.path] = image;
   }
-  return previews;
+  return {
+    images,
+    preview: dependencies('shop/ui/PendingMintPanel.tsx'),
+    nfc: dependencies('components/NfcPage.tsx'),
+  };
 }
 
 export function storefrontStartup(html: string, { bundle }: IndexHtmlTransformContext) {
@@ -23,16 +40,7 @@ export function storefrontStartup(html: string, { bundle }: IndexHtmlTransformCo
   const layout = createElement(ShopLayout, { route: resolveAppRoute({ pathname: '/' }) });
   const shop = createElement(LazyRoute, { children: layout });
   const catalog = renderToString(createElement(BackgroundBlurProvider, { children: shop }));
-  const preview = Object.values(bundle).find(item => item.type === 'chunk' && item.facadeModuleId?.endsWith('/shop/ui/PendingMintPanel.tsx'));
-  if (!preview) throw new Error('Missing mint preview module.');
-  const modules = new Set([preview.fileName]);
-  for (const name of modules) {
-    const chunk = bundle[name];
-    if (chunk?.type === 'chunk' && !chunk.isEntry) {
-      for (const dependency of chunk.imports) modules.add(dependency);
-    }
-  }
-  const hints = JSON.stringify({ images: publicPreviews(), modules: [...modules] }).replaceAll('<', '\\u003c');
+  const hints = JSON.stringify(storefrontHints(bundle)).replaceAll('<', '\\u003c');
   return html.replace(root, () => `${root}
     <template id="shop-home">${catalog}</template>
     <script>
@@ -64,17 +72,15 @@ export function storefrontStartup(html: string, { bundle }: IndexHtmlTransformCo
           window.removeEventListener('popstate', syncCatalog);
           syncCatalog();
         }, { once: true });
-        if (location.pathname !== '/' && !checkout()) {
-          const { images, modules } = ${hints};
-          const image = images[location.pathname.replace(/\\/+$/, '')];
-          if (image) {
-            const link = attrs => document.head.append(Object.assign(document.createElement('link'), attrs));
-            link({ rel: 'preload', as: 'image', href: image });
-            for (const file of modules) {
-              if (!document.querySelector('link[href="/' + file + '"], script[src="/' + file + '"]')) {
-                link({ rel: 'modulepreload', crossOrigin: '', href: '/' + file });
-              }
-            }
+        const { images, preview, nfc } = ${hints};
+        const path = location.pathname.replace(/\\/+$/, '');
+        const image = !checkout() && images[path];
+        const link = attrs => document.head.append(Object.assign(document.createElement('link'), attrs));
+        if (image) link({ rel: 'preload', as: 'image', href: image });
+        const modules = image ? preview : path === '/nfc' ? nfc : [];
+        for (const file of modules) {
+          if (!document.querySelector('link[href="/' + file + '"], script[src="/' + file + '"]')) {
+            link({ rel: 'modulepreload', crossOrigin: '', href: '/' + file });
           }
         }
         home.remove();

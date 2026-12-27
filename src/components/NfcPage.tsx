@@ -1,28 +1,26 @@
-import { lazy, useEffect, useRef, useState, type ReactNode } from 'react';
-import { useWalletModal } from '@solana/wallet-adapter-react-ui';
+import { useEffect, useRef, useState } from 'react';
 import type { TarotRequest } from '../../shared/ethereum/tarot';
 import type { NfcLink } from '../ethereum/tarotLink';
 import type { EthereumWallet } from '../ethereum/useEthereumWallet';
 import { useTarotCardTransition } from '../hooks/useTarotCardTransition';
-import { loadTarotClaim } from '../shop/productPages';
-import { LazyRoute } from './LazyRoute';
+import { tarotClaim } from '../shop/productPages';
+import { LazyRoute, RouteRetry } from './LazyRoute';
 import { NfcClaimPage } from './NfcClaimPage';
 import { NfcTarotCard } from './NfcTarotCard';
 
-const TarotClaimRuntime = lazy(loadTarotClaim);
-
 type Props = {
-  link: NfcLink; wallet: EthereumWallet; header?: ReactNode; suspended?: boolean; headerWalletOpen?: boolean;
+  suspended?: boolean; headerWalletOpen?: boolean; walletModalVisible?: boolean;
   onModalOpenChange?: (open: boolean) => void;
   recoveryBlocked?: boolean;
-};
+} & ({ link: NfcLink; wallet: EthereumWallet } | { link: Extract<NfcLink, { kind: 'artwork' }>; wallet?: never });
 
 function TarotCardPage({
-  tokenId, request, wallet, header, suspended = false, headerWalletOpen = false, onModalOpenChange, recoveryBlocked,
+  tokenId, request, wallet, suspended = false, headerWalletOpen = false, walletModalVisible = false, onModalOpenChange, recoveryBlocked,
 }: Omit<Props, 'link'> & { tokenId: number; request?: TarotRequest }) {
   const [eligible, setEligible] = useState(false);
-  const { visible: walletModalVisible } = useWalletModal();
-  const pickerOpen = Boolean(request && wallet.status === 'choosing');
+  const { module, error, retry } = tarotClaim.useModule({ enabled: Boolean(request), visit: request });
+  const TarotClaimRuntime = module?.default;
+  const pickerOpen = Boolean(request && wallet?.status === 'choosing');
   const { cardRef, artworkRef, receiptRef, receiptState, compact, transitioning, animateCard } =
     useTarotCardTransition(eligible, suspended || walletModalVisible || pickerOpen || headerWalletOpen);
   const initialScrollPending = useRef(true);
@@ -35,8 +33,7 @@ function TarotCardPage({
     return () => cancelAnimationFrame(frame);
   }, [walletModalVisible, pickerOpen, headerWalletOpen]);
 
-  return <>
-    {header}
+  return (
     <main className={`nfc-claim-page nfc-tarot-page${compact ? '' : ' nfc-claim-page--artwork'}${transitioning ? ' nfc-claim-page--entering' : ''}`}
       aria-label={compact ? 'NFC claim' : 'Tarot card'}>
       {compact && <h1 className="nfc-claim-page__title nfc-claim-reveal">You got 2 NFTs:</h1>}
@@ -57,20 +54,21 @@ function TarotCardPage({
           <div className="nfc-claim-nft__copy"><h2>NFC Card Receipt #{tokenId}</h2><p>Proves the authenticity of the physical card you just scanned.</p></div>
         </li>}
       </ul>
-      {request && <LazyRoute recoveryBlocked={recoveryBlocked}>
+      {error && <RouteRetry label="claim controls" retry={retry} recoveryBlocked={recoveryBlocked} />}
+      {request && wallet && TarotClaimRuntime && <LazyRoute recoveryBlocked={recoveryBlocked}>
         <TarotClaimRuntime request={request} wallet={wallet} suspended={suspended}
           headerWalletOpen={headerWalletOpen} walletModalVisible={walletModalVisible} compact={compact} transitioning={transitioning}
           onEligibleChange={setEligible} onModalOpenChange={onModalOpenChange} />
       </LazyRoute>}
     </main>
-  </>;
+  );
 }
 
-export function NfcPage({ link, ...props }: Props) {
-  if (link.kind === 'placeholder') return <>{props.header}<NfcClaimPage /></>;
-  if (link.kind === 'invalid') return <>{props.header}<main className="nfc-claim-page" aria-label="NFC claim">
+export default function NfcPage({ link, ...props }: Props) {
+  if (link.kind === 'placeholder') return <NfcClaimPage walletModalVisible={props.walletModalVisible} />;
+  if (link.kind === 'invalid') return <main className="nfc-claim-page" aria-label="NFC claim">
     <p className="nfc-claim-error" role="alert">This Tarot claim link is invalid.</p>
-  </main></>;
+  </main>;
   if (link.kind === 'artwork') return <TarotCardPage key={link.key} {...props} tokenId={link.tokenId} />;
   return <TarotCardPage key={link.key} {...props} request={link.request} tokenId={link.request.tokenId} />;
 }

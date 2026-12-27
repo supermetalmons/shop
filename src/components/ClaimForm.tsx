@@ -11,7 +11,7 @@ type ClaimFormResult = {
   deferred?: boolean;
 };
 
-interface ClaimFormProps {
+export interface ClaimFormProps {
   onClaim: (payload: { code: string; recipient?: string }) => Promise<ClaimFormResult | void>;
   walletActionBusy?: boolean;
   onSuccess?: () => void;

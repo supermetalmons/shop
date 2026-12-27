@@ -13,9 +13,9 @@ import { CARD_NFT_2_COMMON_CARD_ID_VALUES } from '../../../shared/cardNft2Common
 import { createViteConfig, rewriteDependencyPublicRpcFallbacks } from '../../../vite.config.ts';
 
 async function buildStorefront(t: TestContext, time: number) {
+  const config = createViteConfig('production', process.cwd(), time);
   const result = await build({
-    ...createViteConfig('production', process.cwd(), time),
-    configFile: false, logLevel: 'silent', build: { write: false },
+    ...config, configFile: false, logLevel: 'silent', build: { ...config.build, write: false },
   });
   assert.ok(!Array.isArray(result) && 'output' in result);
   const html = result.output.find(item => item.fileName === 'index.html');
@@ -52,17 +52,28 @@ test('production storefront builds', async t => {
     const catalog = graph();
     assert.ok(catalog.modules.some(id => id.endsWith('/components/DropsPanel.tsx')));
     assert.ok(!catalog.modules.some(id => id.endsWith('/lib/dropContent.ts')));
-    assert.ok(catalog.bytes < 150_000, `Catalog requires ${catalog.bytes} bytes of gzipped JavaScript`);
+    assert.ok(!catalog.modules.some(id => id.includes('/node_modules/buffer/')));
+    assert.ok(catalog.bytes < 130_000, `Catalog requires ${catalog.bytes} bytes of gzipped JavaScript`);
     const preview = graph('/shop/ui/PendingMintPanel.tsx');
     assert.ok(preview.modules.some(id => id.endsWith('/components/MintPanel.tsx')));
     assert.deepEqual(preview.modules.filter(id => id.includes('/@solana/') || id.endsWith('/App.tsx') ||
       id.endsWith('/lib/shopApi.ts') || id.includes('/three/') ||
       /\/lib\/(?:dropContent|interactiveCardPackReveal|ponchoDrifellaReveal)\.ts$/.test(id)), []);
     assert.ok(preview.bytes < 200_000, `Preview requires ${preview.bytes} bytes of gzipped JavaScript`);
+    const artwork = graph('/components/NfcPage.tsx');
+    assert.ok(artwork.modules.some(id => id.endsWith('/components/NfcTarotCard.tsx')));
+    assert.deepEqual(artwork.modules.filter(id => id.includes('/@solana/') || id.includes('/@solana-mobile/') ||
+      id.endsWith('/App.tsx') || id.endsWith('/useEthereumWallet.ts') || id.endsWith('/useTarotClaim.ts') ||
+      id.endsWith('/TarotClaimRuntime.tsx')), []);
+    assert.ok(artwork.bytes < 135_000, `NFC artwork requires ${artwork.bytes} bytes of gzipped JavaScript`);
     const shop = graph('/src/ShopRoute.tsx');
-    assert.ok(shop.modules.some(id => id.endsWith('/wallet/WalletContext.tsx')));
-    assert.ok(shop.modules.some(id => id.endsWith('/hooks/useStripeCheckoutRecovery.ts')));
-    assert.ok(shop.modules.some(id => id.endsWith('/components/NfcTarotCard.tsx')));
+    for (const module of ['/wallet/WalletContext.tsx', '/hooks/useStripeCheckoutRecovery.ts', '/lib/boxMinter.ts',
+      '/shop/purchase/useShopPurchaseActions.ts', '/shop/ui/ShopWalletControl.tsx', '/ethereum/useEthereumWallet.ts']) {
+      assert.ok(shop.modules.some(id => id.endsWith(module)), `${module} must be ready with the shop`);
+    }
+    assert.deepEqual(shop.modules.filter(id => id.includes('/node_modules/qrcode/') || id.endsWith('/events/events.js') ||
+      /\/components\/(?:NfcPage|NfcTarotCard|ClaimForm|ReceiptTransferForm)\.tsx$/.test(id)), []);
+    assert.ok(chunks.some(chunk => chunk.isDynamicEntry && chunk.moduleIds.some(id => id.endsWith('/qrcode/lib/browser.js'))));
     assert.deepEqual(shop.modules.filter(id => id.includes('/three/') || id.endsWith('/useTarotClaim.ts') ||
       /\/(?:TarotClaimRuntime|MiNotePackViewer|ClearCardThreeViewer)\.tsx$/.test(id)), []);
     assert.deepEqual(shop.modules.filter(id => id.endsWith('/api/fulfillment.ts') ||
@@ -86,7 +97,7 @@ test('production storefront builds', async t => {
       id.endsWith('/shared/ethereum/tarot.ts') || id.endsWith('/ethereum/useEthereum111k.ts')), []);
     assert.ok(!shop.modules.some(id => id.endsWith('/shared/cardNft2CommonIds.json')));
     const headroom = 470_000 - shop.bytes;
-    assert.ok(headroom >= 10 * 1024, `Shop startup requires ${shop.bytes} gzip bytes, leaving ${headroom} bytes`);
+    assert.ok(headroom >= 20 * 1024, `Shop startup requires ${shop.bytes} gzip bytes, leaving ${headroom} bytes`);
     for (const overlay of ['ShopRevealLayer', 'PonchoRevealOverlay', 'MiNotePackRevealOverlay', 'ClearCardRevealOverlay']) {
       const module = `/${overlay}.tsx`;
       assert.ok(shop.modules.some(id => id.endsWith(module)), `${overlay} must open without another import`);

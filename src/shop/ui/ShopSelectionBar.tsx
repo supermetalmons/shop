@@ -4,6 +4,7 @@ import {
   BackgroundLayerPortal
 } from '../../components/BackgroundBlurLayer';
 import { colorSchemeBackgroundImageStyle } from '../../components/ColorSchemeImage';
+import { loadShipmentForm } from '../../components/ShopForms';
 import type { ShopInventorySelection } from '../inventory/useShopInventorySelection';
 
 type ShopSelectionBarProps = Pick<ShopInventorySelection,
@@ -202,7 +203,8 @@ export function ShopSelectionBar({
         </button>
       ) : null}
       {canShipSelected && (
-        <button type="button" className="selection-panel__ship" onClick={handleOpenShip} disabled={walletActionBusy}>
+        <button type="button" className="selection-panel__ship" onPointerEnter={loadShipmentForm} onFocus={loadShipmentForm}
+          onClick={handleOpenShip} disabled={walletActionBusy}>
           <FaPlane aria-hidden="true" focusable="false" size={16} />
           <span>{shippingSignInPending ? 'Signing in…' : 'Send'}</span>
         </button>

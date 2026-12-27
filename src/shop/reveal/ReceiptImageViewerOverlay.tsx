@@ -1,6 +1,7 @@
 import { FaBoxOpen } from 'react-icons/fa6';
 import { isDmxStripeDropId } from '../../../shared/ethereum/dmxStripe';
 import { MediaWithFallback } from '../../components/MediaWithFallback';
+import { loadTransferForm } from '../../components/ShopForms';
 import { MediaViewerOverlay } from './MediaViewerOverlay';
 import { ReceiptImageViewerOverlayProps, ReceiptViewerImageShellStyle } from './types';
 
@@ -21,6 +22,7 @@ export function ReceiptImageViewerOverlay({
   onTransitionEnd,
 }: ReceiptImageViewerOverlayProps) {
   const interactionSuspended = closing || suspended;
+  const prepareTransfer = transfer && !transfer.label && !transfer.unavailable ? loadTransferForm : undefined;
   const isDmxCard = viewerSize === 'shipment-figure' && isDmxStripeDropId(dropId);
   const receiptImages = images?.length ? images : [{ key: 'receipt-image', name: alt, image: imageSrc }];
   const multiReceiptClass = receiptImages.length > 1 ? ' receipt-viewer-overlay__image-shell--multi' : '';
@@ -76,6 +78,8 @@ export function ReceiptImageViewerOverlay({
                   disabled={interactionSuspended || transfer.disabled}
                   aria-disabled={interactionSuspended || transfer.disabled || transfer.unavailable || undefined}
                   aria-busy={transfer.busy || undefined}
+                  onPointerEnter={prepareTransfer}
+                  onFocus={prepareTransfer}
                   onClick={(evt) => {
                     evt.stopPropagation();
                     if (interactionSuspended || transfer.disabled) return;

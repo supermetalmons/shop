@@ -1,27 +1,18 @@
-import { PublicKey } from '@solana/web3.js';
+import type { PublicKey } from '@solana/web3.js';
 import { FaBoxOpen, FaReceipt } from 'react-icons/fa6';
-import { ClaimForm } from '../../components/ClaimForm';
-import { ShipmentForm } from '../../components/ShipmentForm';
+import { ClaimForm, ReceiptTransferForm, ShipmentForm } from '../../components/ShopForms';
 import { Modal } from '../../components/Modal';
-import { ReceiptTransferForm } from '../../components/ReceiptTransferForm';
-import {
-  type FrontendDeploymentConfig
-} from '../../config/deployment';
+import type { FrontendDeploymentConfig } from '../../config/deployment';
 import { MediaWithFallback } from '../../components/MediaWithFallback';
-import type { ActiveModalLayer } from '../../lib/modalLayers';
-import {
-  isModalLayerSuspended
-} from '../../lib/modalLayers';
-import {
-  shortAddress
-} from '../../lib/solana';
+import { type ActiveModalLayer, isModalLayerSuspended } from '../../lib/modalLayers';
+import { shortAddress } from '../../lib/solana';
 import type { ShopAccount } from '../account/useShopAccount';
 import type { useClaimActions } from '../commerce/useClaimActions';
 import type { useCommerceModals } from '../commerce/useCommerceModals';
 import type { useDeliveryActions } from '../commerce/useDeliveryActions';
 import type { useReceiptActions } from '../commerce/useReceiptActions';
 import type { ShopInventorySelection } from '../inventory/useShopInventorySelection';
-import { RevealOverlayState } from '../reveal/types';
+import type { RevealOverlayState } from '../reveal/types';
 
 type ShopCommerceModalsProps = {
   modals: ReturnType<typeof useCommerceModals>;

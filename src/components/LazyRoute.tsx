@@ -1,13 +1,23 @@
 import { Component, Suspense, useLayoutEffect, type ReactNode } from 'react';
-import { hasUnsavedNfcScan } from '../ethereum/nfcScan';
+import { hasInMemoryNfcCodes, hasUnsavedNfcScan } from '../ethereum/nfcScan';
 import { RouteLoadError, scheduleRouteReload } from '../lib/routeLoading';
 
-function RouteRecovery({ blocked }: { blocked: boolean }) {
+export function RouteRecovery({ blocked = false }: { blocked?: boolean }) {
   const preserveScan = hasUnsavedNfcScan(window);
   useLayoutEffect(() => {
     if (!blocked && !preserveScan) return scheduleRouteReload();
   }, [blocked, preserveScan]);
   return null;
+}
+
+export function RouteRetry({ label, retry, recoveryBlocked = false }: {
+  label: string; retry: () => void; recoveryBlocked?: boolean;
+}) {
+  return <div className="shop-loading">
+    <RouteRecovery blocked={recoveryBlocked || hasInMemoryNfcCodes(window)} />
+    <p role="alert">Couldn’t load {label}.</p>
+    <button type="button" onClick={retry}>Retry</button>
+  </div>;
 }
 
 export class LazyRoute extends Component<{ children: ReactNode; fallback?: ReactNode; recoveryBlocked?: boolean }, { failed: boolean; recover: boolean }> {

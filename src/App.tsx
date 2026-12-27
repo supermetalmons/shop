@@ -83,7 +83,7 @@ export default function App({ route, suspended = false, headerActionsHost }: App
         adminMenuDevnetDrops={drop.adminMenuDevnetDrops} />
     ), headerActionsHost)}
     <ShopProductPage
-      {...productWallet} route={route} inventory={productInventory} reveal={reveal}
+      {...productWallet} route={route} inventory={productInventory} reveal={reveal} walletModalVisible={session.walletModalVisible}
       suspended={isNfcPage ? suspended : layers.productSuspended} statusUiSuspended={statusUiSuspended}
       blocked={walletActionBusy} showToast={showToast} purchaseNotices={feedback.dmxPurchaseNotices}
       additionalShipments={shipmentContent}

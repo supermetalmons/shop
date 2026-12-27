@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { after, afterEach, type TestContext } from 'node:test';
+import { deferredModule } from '../../../src/hooks/deferredModule.ts';
 import { markRouteLoadsInterrupted, RouteLoadError, routeLoader, scheduleRouteReload, trackDocumentRedirect } from '../../../src/lib/routeLoading.ts';
 import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 
@@ -118,6 +119,71 @@ test('successful route imports stay cached', async () => {
   assert.equal(await load(), module);
   assert.equal(await load(), module);
   assert.equal(calls, 1);
+});
+
+for (const fails of [false, true]) {
+  test(`Retry shares a pending child download that later ${fails ? 'fails' : 'succeeds'}`, async () => {
+    const visit = {};
+    const module = { default: () => null };
+    const download = Promise.withResolvers<typeof module>();
+    let calls = 0;
+    const child = deferredModule(async () => ++calls === 1 ? download.promise : module);
+    const original = child.preload(visit);
+    child.retryPreload(visit);
+    const mounted = child.preload(visit);
+    const returning = child.preload({});
+    assert.equal(returning, mounted);
+    await Promise.resolve();
+    assert.equal(calls, 1);
+    if (fails) {
+      download.reject(new TypeError('Download failed'));
+      await assert.rejects(original, RouteLoadError);
+    } else {
+      download.resolve(module);
+    }
+    assert.equal(await mounted, module);
+    assert.equal(await returning, module);
+    child.retryPreload(visit);
+    assert.equal(await child.preload(visit), module);
+    assert.equal(calls, fails ? 2 : 1);
+  });
+}
+
+test('returning visits share a single queued retry even if the parent retries twice', async () => {
+  const first = Promise.withResolvers<object>();
+  const second = Promise.withResolvers<object>();
+  let calls = 0;
+  const child = deferredModule(async () => ++calls === 1 ? first.promise : second.promise);
+  const visit = {};
+  const original = child.preload(visit);
+  child.retryPreload(visit);
+  const returning = {};
+  const queued = child.preload(returning);
+  child.retryPreload(returning);
+  assert.equal(child.preload(returning), queued);
+  first.reject(new TypeError('First attempt failed'));
+  await assert.rejects(original, RouteLoadError);
+  const duringRetry = child.preload({});
+  second.reject(new TypeError('Retry failed'));
+  await Promise.all([queued, duringRetry, child.preload(visit), child.preload(returning)].map(
+    attempt => assert.rejects(attempt, RouteLoadError),
+  ));
+  assert.equal(calls, 2);
+});
+
+test('Retry only restarts a failed preload for the requested visit and retains a second failure', async () => {
+  const visit = {};
+  let calls = 0;
+  const child = deferredModule(async () => { calls++; throw new TypeError('Unavailable'); });
+  const first = child.preload(visit);
+  await assert.rejects(first, RouteLoadError);
+  child.retryPreload({});
+  assert.equal(child.preload(visit), first);
+  child.retryPreload(visit);
+  const second = child.preload(visit);
+  await assert.rejects(second, RouteLoadError);
+  assert.equal(child.preload(visit), second);
+  assert.equal(calls, 2);
 });
 
 test('an active failure refreshes automatically and records a cooldown before navigation', t => {

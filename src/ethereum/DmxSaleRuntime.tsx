@@ -17,7 +17,7 @@ import type { DmxVendingReveal } from './DmxVendingPreview';
 import { dmxFulfillmentCardImage } from '../../shared/fulfillmentProducts';
 import { DMX_REDEMPTION_MAX_ITEMS } from '../../shared/ethereum/dmxRedemption';
 import { Modal } from '../components/Modal';
-import { ShipmentForm } from '../components/ShipmentForm';
+import { ShipmentForm } from '../components/ShopForms';
 import { ShopSelectionBar } from '../shop/ui/ShopSelectionBar';
 import { useDmxRedemption } from './useDmxRedemption';
 import { DmxRedemptionShipments } from './DmxRedemptionShipments';

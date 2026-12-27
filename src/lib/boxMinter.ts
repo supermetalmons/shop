@@ -1,3 +1,4 @@
+import { Buffer } from 'buffer';
 import { isSizeMintSelection, mapMintSelectionAvailability } from './mintSelection.ts';
 import {
   ComputeBudgetProgram,

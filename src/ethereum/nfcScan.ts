@@ -126,6 +126,10 @@ export function readScannedCode(browser: ScanWindow, tokenId: number, testnet: b
   return candidate ?? readSavedNfcCode(browser, tokenId, testnet);
 }
 
+export function hasInMemoryNfcCodes(browser: ScanWindow): boolean {
+  return Boolean(browser.nfcUnsavedCodes?.size);
+}
+
 export function hasUnsavedNfcScan(browser: ScanWindow): boolean {
   const codes = browser.nfcUnsavedCodes;
   if (!codes?.size || normalizePathname(browser.location.pathname) !== '/nfc') return false;

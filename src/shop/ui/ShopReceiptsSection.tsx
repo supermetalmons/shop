@@ -1,4 +1,5 @@
 import { InventoryGrid } from '../../components/InventoryGrid';
+import { loadClaimForm } from '../../components/ShopForms';
 import {
   InventoryItem
 } from '../../types';
@@ -26,6 +27,8 @@ export function ShopReceiptsSection({
         <button
           type="button"
           className="receipts-section__code-button"
+          onPointerEnter={loadClaimForm}
+          onFocus={loadClaimForm}
           onClick={onEnterCode}
         >
           Enter code

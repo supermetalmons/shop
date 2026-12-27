@@ -172,6 +172,11 @@ export function createViteConfig(
     },
     build: {
       outDir: 'dist',
+      rolldownOptions: {
+        treeshake: {
+          moduleSideEffects: [{ test: /\/node_modules\/(?:qrcode\/lib\/browser|events\/events)\.js$/, sideEffects: false }],
+        },
+      },
     },
   };
 }

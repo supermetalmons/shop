@@ -12,7 +12,7 @@ import {
   resolveDeliveryPricing,
 } from '../../shared/shipping.ts';
 
-interface DeliveryFormProps {
+export interface DeliveryFormProps {
   onSubmit: (payload: { formatted: string; country: string; countryCode: string; email: string }) => Promise<void>;
   defaultEmail?: string;
   itemsPerBox?: number;

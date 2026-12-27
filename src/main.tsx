@@ -1,9 +1,9 @@
-import { Buffer } from 'buffer';
 import React from 'react';
 import { flushSync } from 'react-dom';
 import ReactDOM from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useAppRoute } from './hooks/useAppRoute';
+import { deferredModule } from './hooks/deferredModule';
 import { getBuildInfo } from './lib/buildInfo';
 import { installMobileInteractionGuards } from './lib/mobileInteractionGuards';
 import { canonicalProductionUrl } from './lib/canonicalOrigin';
@@ -12,15 +12,19 @@ import { loadCheckoutPage } from './checkout/config';
 import { discardLegacyBrowserState } from './lib/discardLegacyBrowserState';
 import type { ResolvedAppRoute } from './routes';
 import { BackgroundBlurProvider } from './components/BackgroundBlurLayer';
-import { LazyRoute } from './components/LazyRoute';
+import { LazyRoute, RouteRecovery, RouteRetry } from './components/LazyRoute';
+import { loadClaimForm } from './components/ShopForms';
+import { hasInMemoryNfcCodes } from './ethereum/nfcScan';
 import { routeLoader } from './lib/routeLoading';
 import { ensureAnonymousSession } from './lib/anonymousSession';
 import { readStaffWalletSession } from './lib/staffWalletSession';
+import { useStripeCheckoutPath } from './lib/stripeCheckoutReturn';
 import ShopLayout from './shop/ui/ShopLayout';
-import { ethereumProductLoaders, loadTarotClaim } from './shop/productPages';
+import { ArtworkRoute } from './shop/ui/ShopNfcPage';
+import { ethereumProductLoaders, nfcPage, retryNfcChildren, tarotClaim } from './shop/productPages';
 import './styles.css';
 
-const loadShopRoute = routeLoader(() => import('./ShopRoute'));
+const shopRoute = deferredModule(() => import('./ShopRoute'));
 const DrifRoute = React.lazy(routeLoader(() => import('./DrifRoute')));
 const PasskeyWalletPage = React.lazy(routeLoader(() => import('./passkeys/WalletPage')));
 const DirectPaymentPage = React.lazy(routeLoader(() => import('./ethereum/DirectPaymentPage')));
@@ -31,11 +35,14 @@ const WarehouseDevApp = import.meta.env?.DEV ? React.lazy(() => import('./ethere
 
 function RoutedApp() {
   const route = useAppRoute();
-  const loadProduct = route.nfcLink?.kind === 'tarot' ? loadTarotClaim
+  const link = route.nfcLink;
+  const loadProduct = route.kind === 'claim' ? loadClaimForm
     : route.ethereum ? ethereumProductLoaders[route.ethereum.page] : null;
   React.useEffect(() => {
     void loadProduct?.().catch(() => {});
-  }, [loadProduct]);
+    if (link) void nfcPage.preload(link).catch(() => {});
+    if (link?.kind === 'tarot') void tarotClaim.preload(link.request).catch(() => {});
+  }, [loadProduct, link]);
 
   React.useEffect(() => {
     if (route.kind === 'notify' || route.kind === 'direct-payment') return;
@@ -50,14 +57,26 @@ type RoutedContentProps = {
 };
 
 function RoutedShop({ route }: RoutedContentProps) {
-  const [shop, setShop] = React.useState<Awaited<ReturnType<typeof loadShopRoute>>>();
-  const [error, setError] = React.useState<Error>();
+  const checkoutPath = useStripeCheckoutPath();
+  const artworkOnly = route.nfcLink?.kind === 'artwork' && checkoutPath === null;
+  const { module: shop, error, retry } = shopRoute.useModule({ enabled: !artworkOnly });
+  const standalone = artworkOnly && !shop;
+  const retryFailedShop = React.useEffectEvent(() => {
+    if (error && !standalone) retry();
+  });
+  React.useEffect(() => { retryFailedShop(); }, [route, checkoutPath]);
   React.useEffect(() => {
-    void loadShopRoute().then(setShop, setError);
+    if (standalone) return;
     if (!readStaffWalletSession()) void ensureAnonymousSession().catch(() => {});
-  }, []);
-  if (error) throw error;
-  return <ShopLayout route={route} ShopRoute={shop?.default} />;
+  }, [standalone]);
+  if (error && !standalone) {
+    if (!route.nfcLink && !hasInMemoryNfcCodes(window)) return <RouteRecovery />;
+    return <RouteRetry label="the shop" retry={() => {
+      if (route.nfcLink) retryNfcChildren(route.nfcLink, 'shop');
+      retry();
+    }} />;
+  }
+  return <ShopLayout route={route} ShopRoute={standalone ? ArtworkRoute : shop?.default} />;
 }
 
 function RoutedContent({ route }: RoutedContentProps) {
@@ -101,7 +120,6 @@ function RoutedContent({ route }: RoutedContentProps) {
 runBrowserBootstrap(canonicalProductionUrl(window.location.href), {
   redirect: (url) => window.location.replace(url),
   setup: () => {
-    if (!window.Buffer) window.Buffer = Buffer;
     discardLegacyBrowserState();
     installMobileInteractionGuards();
     document.title = getBuildInfo() === 'local dev' ? 'localshop' : 'mons.shop';

@@ -53,7 +53,7 @@ function walletState(publicKey: PublicKey | null = null) {
 
 function PageContents() {
   const route = useAppRoute();
-  const { setVisible } = useWalletModal();
+  const { setVisible, visible } = useWalletModal();
   return createElement('div', null,
     createElement(ShopHeader, {
       renderRight: ({ interactive }) => createElement('button', {
@@ -63,7 +63,7 @@ function PageContents() {
       }, 'Sign In'),
     }),
     route.nfcLink?.kind === 'placeholder'
-      ? createElement(NfcClaimPage, { key: route.nfcLink.key })
+      ? createElement(NfcClaimPage, { key: route.nfcLink.key, walletModalVisible: visible })
       : createElement('main', null, 'Home shop'),
   );
 }

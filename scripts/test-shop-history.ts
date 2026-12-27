@@ -18,10 +18,14 @@ const markerKey = 'monsStripeCheckoutMarkers:v2';
 const returnSuffix = '?keep=1&stripe_checkout=success&session_id=cs_return#inventory';
 const assets = new Map<string, string>();
 let shopChunk: string;
+let previewChunk: string;
 let dmxChunk: string;
 let miNoteShowcaseChunk: string;
 let miNoteWipChunk: string;
 let claimChunk: string;
+let nfcChunk: string;
+let claimFormChunk: string;
+let transferFormChunk: string;
 let entryChunk: string;
 let browser: Browser;
 
@@ -57,10 +61,14 @@ before(async () => {
   entryChunk = chunk('index.html');
   assert.ok(assets.get('/index.html')?.includes(entryChunk), 'Storefront HTML does not match its manifest');
   shopChunk = chunk('src/ShopRoute.tsx');
+  previewChunk = chunk('src/shop/ui/PendingMintPanel.tsx');
   dmxChunk = chunk('src/ethereum/DmxSaleRuntime.tsx');
   miNoteShowcaseChunk = chunk('src/components/MiNotePackShowcase.tsx');
   miNoteWipChunk = chunk('src/MiNoteCardsWipApp.tsx');
   claimChunk = chunk('src/components/TarotClaimRuntime.tsx');
+  nfcChunk = chunk('src/components/NfcPage.tsx');
+  claimFormChunk = chunk('src/components/ClaimForm.tsx');
+  transferFormChunk = chunk('src/components/ReceiptTransferForm.tsx');
   browser = await chromium.launch({ headless: true, executablePath: process.env.SHOP_HEADLESS_CHROMIUM });
 });
 after(async () => browser?.close());
@@ -81,10 +89,12 @@ async function shopPage(t: TestContext, mobile = false) {
   const session = { subject, refreshedAt: Date.now(), expiresAt: Date.now() + 3_600_000 };
   await page.addInitScript(session => localStorage.setItem('monsAnonymousSession:v1', JSON.stringify(session)), session);
   await page.routeWebSocket('**/*', socket => socket.close());
-  await page.route('**/*', async route => {
+  const mockRequests = () => page.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (route.request().resourceType() === 'image') {
-      return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' });
+      const card = /^\/nft\/dmx\/(clean|heroes)\/\d+\.webp$/.test(url.pathname);
+      return route.fulfill({ contentType: 'image/svg+xml',
+        body: `<svg xmlns="http://www.w3.org/2000/svg" width="${card ? 1008 : 1}" height="${card ? 1600 : 1}"/>` });
     }
     if (url.origin !== origin) return route.abort();
     if (url.pathname === '/api/checkout/session') errors.push(new Error('Unexpected checkout creation'));
@@ -102,6 +112,7 @@ async function shopPage(t: TestContext, mobile = false) {
     const contentType = file.endsWith('.js') ? 'application/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html';
     return route.fulfill({ body, contentType });
   });
+  await mockRequests();
   const hold = async (path: string) => {
     const gate = Promise.withResolvers<void>();
     t.after(() => gate.resolve());
@@ -111,7 +122,7 @@ async function shopPage(t: TestContext, mobile = false) {
     });
     return gate.resolve;
   };
-  return { page, hold };
+  return { page, hold, mockRequests };
 }
 
 test('the catalog works before the entry script arrives and hydrates in place while the wallet starts', async t => {
@@ -131,6 +142,7 @@ test('the catalog works before the entry script arrives and hydrates in place wh
   assert.ok(await brand.evaluate(link => Boolean(link.closest('[inert]'))));
   await tile.focus();
   const original = await tile.elementHandle();
+  assert.equal(await page.locator(`link[rel="modulepreload"][href="${shopChunk}"]`).count(), 0);
   const session = page.waitForResponse(origin + '/api/auth/anonymous/session');
   const eagerShop = page.waitForRequest(origin + shopChunk);
   start();
@@ -384,9 +396,196 @@ for (const [path, name, mobile] of [
   });
 }
 
-test('a cold NFC scan keeps its artwork and unsaved code through a failed claim download', async t => {
+test('a direct DMX visit prioritizes the preview and then loads the shop and mint runtime in parallel', async t => {
+  const { page, hold } = await shopPage(t);
+  const start = await hold(entryChunk);
+  const loadShop = await hold(shopChunk);
+  const loadDmx = await hold(dmxChunk);
+  await page.route('**/ethereum/dmx-sale/mainnet/config', route => route.fulfill({ json: dmxSaleConfig() }));
+  await page.goto(origin + '/divination_machina_x/', { waitUntil: 'commit' });
+  await page.locator(`link[rel="modulepreload"][href="${previewChunk}"]`).waitFor({ state: 'attached' });
+  const downloads = [shopChunk, dmxChunk].map(file => page.waitForRequest(origin + file));
+  start();
+  await Promise.all(downloads);
+  await page.locator('[inert] .mint-panel').waitFor();
+  loadShop();
+  loadDmx();
+  await page.getByRole('button', { name: 'Wallet' }).waitFor();
+  await announceWallets(page);
+  await page.locator('.mint-panel__submit').click();
+  await page.getByRole('dialog', { name: 'Connect wallet' }).waitFor();
+});
+
+test('Mi Note mint and wallet controls work without loading NFC or receipt forms', async t => {
+  const { page, hold } = await shopPage(t);
+  const deferred = [nfcChunk, claimChunk, claimFormChunk, transferFormChunk];
+  const downloads: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (deferred.includes(path)) downloads.push(path);
+  });
+  await hold(miNoteShowcaseChunk);
+  await page.goto(origin + '/mi_note_cards', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Wallet' }).waitFor();
+  await page.locator('.mint-panel__submit').click();
+  const picker = page.locator('.wallet-adapter-modal[role="dialog"]');
+  await picker.waitFor();
+  await page.keyboard.press('Escape');
+  await picker.waitFor({ state: 'hidden' });
+  await openWalletPicker(page, 'Ethereum');
+  await page.keyboard.press('Escape');
+  assert.deepEqual(downloads, []);
+  const loadForm = await hold(claimFormChunk);
+  const request = page.waitForRequest(origin + claimFormChunk);
+  const enter = page.getByRole('button', { name: 'Enter code' });
+  await enter.focus();
+  await request;
+  await enter.click();
+  await page.getByRole('dialog', { name: 'Secret Code' }).waitFor();
+  loadForm();
+  await page.getByPlaceholder('Code', { exact: true }).waitFor();
+  assert.deepEqual(downloads, [claimFormChunk]);
+});
+
+test('an artwork link skips the shop until Home and keeps the shop mounted across Back', async t => {
   const { page, hold } = await shopPage(t, true);
-  assert.ok(claimChunk);
+  const start = await hold(entryChunk);
+  const loadArtwork = await hold(nfcChunk);
+  const loadShop = await hold(shopChunk);
+  const eagerArtwork = page.waitForRequest(origin + nfcChunk);
+  const requests: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path === shopChunk || path === claimChunk || path.startsWith('/api/')) requests.push(path);
+  });
+  await page.goto(origin + '/nfc/?tokenId=777', { waitUntil: 'commit' });
+  await eagerArtwork;
+  const address = '0x' + '1'.repeat(40);
+  const provider = await page.evaluateHandle(address => {
+    localStorage.setItem('mons.shop.mi-note.ethereum-wallet', JSON.stringify({ type: 'legacy' }));
+    const calls = { methods: [] as string[], accountListeners: 0, removals: 0 };
+    Object.assign(window, { ethereum: {
+      async request({ method }: { method: string }) {
+        calls.methods.push(method);
+        return method === 'eth_accounts' ? [address] : [];
+      },
+      on(event: string) { if (event === 'accountsChanged') calls.accountListeners++; },
+      removeListener() { calls.removals++; },
+    } });
+    return calls;
+  }, address);
+  start();
+  await page.getByRole('status').waitFor();
+  loadArtwork();
+  const artwork = page.getByRole('img', { name: 'Mutating Card' });
+  await artwork.waitFor();
+  assert.equal(await artwork.getAttribute('src'), 'https://cdn.lil.org/nft/dmx/clean/777.webp');
+  await page.getByRole('link', { name: 'mons.shop on X' }).waitFor();
+  const home = page.getByRole('link', { name: 'Go to mons.shop home' });
+  const logo = await home.elementHandle();
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await provider.jsonValue(), { methods: [], accountListeners: 0, removals: 0 });
+  const loadingShop = page.waitForRequest(origin + shopChunk);
+  await home.click();
+  await loadingShop;
+  await page.getByRole('link', { name: 'Mi Note Cards' }).waitFor();
+  await page.goBack({ waitUntil: 'commit' });
+  await artwork.waitFor();
+  await page.goForward({ waitUntil: 'commit' });
+  loadShop();
+  const wallet = page.getByRole('button', { name: 'Wallet' });
+  const connected = page.getByLabel(`Ethereum wallet ${address}`);
+  const restored = { methods: ['eth_accounts'], accountListeners: 1, removals: 0 };
+  await wallet.click();
+  await connected.waitFor();
+  assert.deepEqual(await provider.jsonValue(), restored);
+  await page.keyboard.press('Escape');
+  await page.goBack();
+  await artwork.waitFor();
+  assert.equal(await wallet.count(), 0);
+  assert.deepEqual(await provider.jsonValue(), restored);
+  await page.goForward();
+  await wallet.click();
+  await connected.waitFor();
+  assert.deepEqual(await provider.jsonValue(), restored);
+  assert.ok(await logo.evaluate(link => link.isConnected));
+  assert.equal(requests.filter(path => path === shopChunk).length, 1);
+  assert.equal(requests.filter(path => path === '/api/auth/anonymous/session').length, 1);
+  assert.ok(!requests.includes(claimChunk));
+});
+
+test('a Stripe return on the same NFC artwork path starts checkout recovery', async t => {
+  const { page, hold } = await shopPage(t);
+  const release = await hold(shopChunk);
+  await page.goto(origin + '/nfc?tokenId=777', { waitUntil: 'domcontentloaded' });
+  const artwork = page.getByRole('img', { name: 'Mutating Card' });
+  await artwork.waitFor();
+  await page.evaluate(() => {
+    history.pushState(null, '', '?tokenId=777&stripe_checkout=success&session_id=cs_return');
+    dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await page.getByRole('status').waitFor();
+  assert.equal(await page.getByRole('link').count(), 0);
+  const lookup = page.waitForRequest(origin + '/api/profile/shipment-presence');
+  release();
+  assert.deepEqual((await lookup).postDataJSON().stripeSessionIds, ['cs_return']);
+  await artwork.waitFor();
+  assert.equal(page.url(), origin + '/nfc?tokenId=777');
+});
+
+test('Back restores cached NFC artwork offline after the shop download fails on Home', async t => {
+  const { page, hold, mockRequests } = await shopPage(t, true);
+  await page.route(origin + shopChunk, route => route.abort());
+  const fail = await hold(shopChunk);
+  await page.goto(origin + '/nfc?tokenId=777', { waitUntil: 'domcontentloaded' });
+  const checkArtwork = async () => {
+    for (const image of [page.getByRole('img', { name: 'Mutating Card' }), page.locator('img.nfc-tarot-hero')]) {
+      await image.waitFor();
+      const dimensions = await image.evaluate(async (img: HTMLImageElement) => {
+        await img.decode();
+        return [img.naturalWidth, img.naturalHeight];
+      });
+      assert.deepEqual(dimensions, [1008, 1600]);
+    }
+  };
+  await checkArtwork();
+  const root = await page.locator('#root').elementHandle();
+  const releaseStyles = await hold('/assets/*.css');
+  await page.getByRole('link', { name: 'Go to mons.shop home' }).click();
+  await page.getByRole('link', { name: 'Mi Note Cards' }).waitFor();
+  const preloadFailed = page.waitForEvent('requestfailed', request => request.url() === origin + shopChunk);
+  await page.context().setOffline(true);
+  fail();
+  await preloadFailed;
+  releaseStyles();
+  await page.waitForFunction(() => sessionStorage.getItem('mons.shop.route-reload-at') !== null);
+  await page.unrouteAll({ behavior: 'wait' });
+  await page.goBack({ waitUntil: 'commit' });
+  assert.equal(await page.evaluate(() => navigator.onLine), false);
+  await checkArtwork();
+  assert.ok(await root.evaluate(node => node.isConnected));
+  await mockRequests();
+  await page.context().setOffline(false);
+  await page.goForward({ waitUntil: 'commit' });
+  await page.getByRole('button', { name: 'Wallet' }).waitFor();
+  assert.ok(await root.evaluate(node => node.isConnected));
+});
+
+test('a saved NFC scan still loads claim controls when its URL only contains the token', async t => {
+  const { page } = await shopPage(t);
+  await page.addInitScript(() => localStorage.setItem('mons.shop.tarot.claim:mainnet:1', '00000000-0000-4000-8000-000000000001'));
+  const config = resolveTarotConfig({ testnet: false, enabled: true, contractAddress: '0x' + '2'.repeat(40) });
+  await page.route(origin + '/api' + TAROT_API_PATHS.status, route => route.fulfill({ json: {
+    config, tokenId: 1, receiptTokenId: tarotReceiptTokenId(1), claimed: false,
+    observedBlock: 10, observedTimestamp: 1, blockHash: '0x' + 'b'.repeat(64),
+  } }));
+  await page.goto(origin + '/nfc?tokenId=1', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Claim', exact: true }).waitFor();
+});
+
+const scanPath = '/nfc?code=00000000-0000-4000-8000-000000000001&tokenId=1&testnet=true';
+
+async function prepareMemoryOnlyScan(page: Page) {
   await page.addInitScript(() => {
     const setItem = Storage.prototype.setItem;
     Storage.prototype.setItem = function (key, value) {
@@ -394,26 +593,262 @@ test('a cold NFC scan keeps its artwork and unsaved code through a failed claim 
       setItem.call(this, key, value);
     };
   });
-  let attempts = 0;
-  await page.route(origin + claimChunk, route => ++attempts === 1 ? route.abort() : route.fallback());
-  const loadClaim = await hold(claimChunk);
   const config = resolveTarotConfig({ testnet: true, enabled: true, contractAddress: '0x' + '2'.repeat(40) });
   await page.route(origin + '/api' + TAROT_API_PATHS.status, route => route.fulfill({ json: {
     config, tokenId: 1, receiptTokenId: tarotReceiptTokenId(1), claimed: false,
     observedBlock: 10, observedTimestamp: 1, blockHash: '0x' + 'b'.repeat(64),
   } }));
-  await page.goto(origin + '/nfc?code=00000000-0000-4000-8000-000000000001&tokenId=1&testnet=true', { waitUntil: 'domcontentloaded' });
-  const artwork = page.getByRole('img', { name: 'Mutating Card' });
-  await artwork.waitFor();
+}
+
+async function openMemoryOnlyScan(page: Page) {
+  await prepareMemoryOnlyScan(page);
+  await page.goto(origin + scanPath, { waitUntil: 'domcontentloaded' });
   assert.equal(page.url(), origin + '/nfc?tokenId=1&testnet=true');
+  return {
+    artwork: page.getByRole('img', { name: 'Mutating Card' }),
+    claim: page.getByRole('button', { name: 'Claim', exact: true }),
+  };
+}
+
+for (const first of ['artwork', 'scan'] as const) {
+  test(`switching NFC links clears a failed ${first} page download without losing the scan`, async t => {
+    const { page } = await shopPage(t, true);
+    await prepareMemoryOnlyScan(page);
+    await page.clock.install();
+    await page.goto(origin, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'Wallet' }).waitFor();
+    const root = await page.locator('#root').elementHandle();
+    const publicPath = '/nfc?tokenId=777';
+    const paths = first === 'artwork' ? [scanPath, publicPath] : [publicPath, scanPath];
+    await page.route(origin + nfcChunk, route => route.abort());
+    await page.evaluate(paths => {
+      for (const path of paths) history.pushState(null, '', path);
+      dispatchEvent(new PopStateEvent('popstate'));
+    }, paths);
+    const retry = page.getByRole('button', { name: 'Retry', exact: true });
+    await retry.waitFor();
+    await page.unroute(origin + nfcChunk);
+    const loaded = page.waitForResponse(origin + nfcChunk);
+    await page.goBack({ waitUntil: 'commit' });
+    assert.ok((await loaded).ok());
+    const checkLink = async (scan: boolean) => {
+      const id = scan ? 1 : 777;
+      await page.locator(`img.nfc-tarot-card[src$="/clean/${id}.webp"]`).waitFor();
+      await page.getByRole('button', { name: 'Claim', exact: true }).waitFor({ state: scan ? 'visible' : 'detached' });
+      assert.equal(await retry.count(), 0);
+      assert.ok(await root.evaluate(node => node.isConnected));
+    };
+    await page.clock.fastForward(2_000);
+    await checkLink(first === 'artwork');
+    await page.goForward({ waitUntil: 'commit' });
+    await checkLink(first === 'scan');
+  });
+}
+
+test('a second NFC page failure on public artwork preserves the previous unsaved scan', async t => {
+  const { page } = await shopPage(t, true);
+  await page.clock.install();
+  await page.route(origin + nfcChunk, route => route.abort());
+  const { claim } = await openMemoryOnlyScan(page);
+  const retry = page.getByRole('button', { name: 'Retry', exact: true });
+  await retry.waitFor();
+  const failed = page.waitForEvent('requestfailed', request => request.url() === origin + nfcChunk);
+  await page.evaluate(() => {
+    history.pushState(null, '', '/nfc?tokenId=777');
+    dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await failed;
+  await retry.waitFor();
+  await page.clock.fastForward(2_000);
+  await page.unroute(origin + nfcChunk);
+  await page.goBack({ waitUntil: 'commit' });
+  await claim.waitFor();
+});
+
+for (const [width, height] of [[1366, 768], [844, 390], [360, 640]] as const) {
+  test(`NFC claim recovery stays fully in view at ${width}×${height}`, async t => {
+    const { page } = await shopPage(t, width < 1000);
+    await page.setViewportSize({ width, height });
+    await page.route(origin + claimChunk, route => route.abort());
+    const { artwork, claim } = await openMemoryOnlyScan(page);
+    const retry = page.getByRole('button', { name: 'Retry', exact: true });
+    await retry.waitFor();
+    await artwork.waitFor();
+    const card = await artwork.boundingBox();
+    assert.ok(card && Math.abs(card.width - card.height * 1008 / 1600) < 1);
+    for (const control of [page.getByRole('alert'), retry]) {
+      const box = await control.boundingBox();
+      assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height,
+        `Recovery control outside the viewport: ${JSON.stringify(box)}`);
+    }
+    assert.equal(await page.evaluate(() => scrollY), 0);
+    await page.unroute(origin + claimChunk);
+    await retry.click();
+    await claim.waitFor();
+  });
+}
+
+test('a cold NFC scan keeps its artwork and unsaved code through a failed claim download', async t => {
+  const { page, hold } = await shopPage(t, true);
+  assert.ok(claimChunk);
+  let attempts = 0;
+  await page.route(origin + claimChunk, route => ++attempts === 1 ? route.abort() : route.fallback());
+  const loadClaim = await hold(claimChunk);
+  const { artwork, claim } = await openMemoryOnlyScan(page);
+  await artwork.waitFor();
   const original = await artwork.elementHandle();
-  const claim = page.getByRole('button', { name: 'Claim', exact: true });
   assert.equal(await claim.count(), 0);
   loadClaim();
   await claim.waitFor();
   assert.equal(attempts, 2);
   assert.ok(await artwork.evaluate((image, initial) => image === initial, original));
 });
+
+for (const part of ['artwork', 'claim'] as const) {
+  test(`a slow shop reuses the failed NFC ${part} preload until Retry`, async t => {
+    const { page, hold } = await shopPage(t, true);
+    const start = await hold(entryChunk);
+    const loadShop = await hold(shopChunk);
+    const url = origin + (part === 'artwork' ? nfcChunk : claimChunk);
+    let failures = 0;
+    await page.route(url, route => {
+      failures++;
+      return route.abort();
+    });
+    const htmlPreload = part === 'artwork' ? page.waitForEvent('requestfailed', request => request.url() === url) : null;
+    const scan = openMemoryOnlyScan(page);
+    if (htmlPreload) {
+      await htmlPreload;
+      assert.equal(failures, 1);
+      failures = 0;
+    }
+    const retryFailed = page.waitForEvent('requestfailed', request => request.url() === url && failures === 2);
+    start();
+    const [{ claim }] = await Promise.all([scan, retryFailed]);
+    loadShop();
+    const retry = page.getByRole('button', { name: 'Retry', exact: true });
+    await retry.waitFor();
+    assert.equal(failures, 2);
+    await page.unroute(url);
+    await retry.click();
+    await claim.waitFor();
+  });
+}
+
+for (const first of ['shop', 'artwork'] as const) {
+  test(`one Retry on the ${first} recovers all failed NFC downloads`, async t => {
+    const { page, hold } = await shopPage(t, true);
+    const blocked = [nfcChunk, claimChunk];
+    if (first === 'shop') blocked.push(shopChunk);
+    let offline = true;
+    for (const file of blocked) {
+      await page.route(origin + file, route => offline ? route.abort() : route.fallback());
+    }
+    const releaseShop = await hold(shopChunk);
+    let failures = 0;
+    const claimFailed = page.waitForEvent('requestfailed', request =>
+      request.url() === origin + claimChunk && ++failures === 2);
+    let validations = 0;
+    page.on('request', request => {
+      if (request.url() === origin + '/api' + TAROT_API_PATHS.status) validations++;
+    });
+    const { claim } = await openMemoryOnlyScan(page);
+    const root = await page.locator('#root').elementHandle();
+    await claimFailed;
+    releaseShop();
+    const retry = page.getByRole('button', { name: 'Retry', exact: true });
+    await retry.waitFor();
+    assert.match(await page.getByRole('alert').innerText(), first === 'shop' ? /shop/ : /card/);
+    offline = false;
+    await retry.click();
+    await claim.waitFor();
+    assert.equal(await retry.count(), 0);
+    assert.equal(validations, 1);
+    assert.ok(await root.evaluate(node => node.isConnected));
+  });
+}
+
+test('Back shares a queued claim retry when the earlier download fails after returning to the card', async t => {
+  const { page } = await shopPage(t, true);
+  const pending = Promise.withResolvers<void>();
+  t.after(() => pending.resolve());
+  let attempts = 0;
+  let validations = 0;
+  page.on('request', request => {
+    if (request.url() === origin + '/api' + TAROT_API_PATHS.status) validations++;
+  });
+  await page.route(origin + nfcChunk, route => route.abort());
+  await page.route(origin + claimChunk, async route => {
+    if (++attempts === 1) return route.abort();
+    if (attempts > 2) return route.fallback();
+    await pending.promise;
+    return route.abort();
+  });
+  const { artwork, claim } = await openMemoryOnlyScan(page);
+  const retry = page.getByRole('button', { name: 'Retry', exact: true });
+  await retry.waitFor();
+  await page.unroute(origin + nfcChunk);
+  await retry.click();
+  await artwork.waitFor();
+  const root = await page.locator('#root').elementHandle();
+  await page.getByRole('link', { name: 'Go to mons.shop home' }).click();
+  await page.getByRole('button', { name: 'Wallet' }).waitFor();
+  await page.goBack({ waitUntil: 'commit' });
+  await artwork.waitFor();
+  assert.equal(attempts, 2);
+  pending.resolve();
+  await claim.waitFor();
+  assert.equal(attempts, 3);
+  assert.equal(validations, 1);
+  assert.equal(await retry.count(), 0);
+  assert.ok(await root.evaluate(node => node.isConnected));
+});
+
+for (const part of ['shop', 'artwork', 'claim'] as const) {
+  test(`a memory-only NFC scan can retry repeated ${part} download failures in place`, async t => {
+    const { page } = await shopPage(t, true);
+    const url = origin + (part === 'shop' ? shopChunk : part === 'artwork' ? nfcChunk : claimChunk);
+    let failures = 0;
+    await page.route(url, route => {
+      failures++;
+      return route.abort();
+    });
+    const { artwork, claim } = await openMemoryOnlyScan(page);
+    const retry = page.getByRole('button', { name: 'Retry', exact: true });
+    await retry.waitFor();
+    assert.ok(failures >= 2);
+    const original = part === 'shop' ? null : await (part === 'claim' ? artwork : page.getByRole('banner')).elementHandle();
+    await page.unroute(url);
+    await retry.click();
+    await claim.waitFor();
+    if (original) assert.ok(await original.evaluate(element => element.isConnected));
+  });
+
+  test(`Back recovers a memory-only NFC scan when its ${part} download failed on Home`, async t => {
+    const { page, hold } = await shopPage(t, true);
+    const chunk = part === 'shop' ? shopChunk : part === 'artwork' ? nfcChunk : claimChunk;
+    await page.route(origin + chunk, route => route.abort());
+    const fail = await hold(chunk);
+    if (part === 'shop') await page.clock.install();
+    const { artwork, claim } = await openMemoryOnlyScan(page);
+    if (part !== 'shop') await page.getByRole('link', { name: 'mons.shop on X' }).waitFor();
+    if (part === 'claim') await artwork.waitFor();
+    await page.getByRole('link', { name: 'Go to mons.shop home' }).click();
+    await page.getByRole('link', { name: 'Mi Note Cards' }).waitFor();
+    const failed = page.waitForEvent('requestfailed', request => request.url() === origin + chunk);
+    fail();
+    await failed;
+    if (part === 'shop') {
+      await page.getByRole('button', { name: 'Retry', exact: true }).waitFor();
+      await page.clock.fastForward(2_000);
+    }
+    await page.unroute(origin + chunk);
+    const recovered = page.waitForResponse(origin + chunk);
+    await page.goBack({ waitUntil: 'commit' });
+    assert.ok((await recovered).ok());
+    await claim.waitFor();
+  });
+}
 
 async function beginTouch(control: Locator) {
   const point = await control.evaluate(button => {
@@ -1158,17 +1593,19 @@ test('a guest can navigate while the shop verifies a Stripe return and sees succ
   await page.locator('.success-hud').waitFor();
 });
 
+async function announceWallets(page: Page) {
+  await page.evaluate(() => {
+    for (const name of ['First', 'Second']) {
+      window.dispatchEvent(new CustomEvent('eip6963:announceProvider', { detail: {
+        info: { uuid: crypto.randomUUID(), name, rdns: `test.${name}`, icon: '' },
+        provider: { async request() { return []; } },
+      } }));
+    }
+  });
+}
+
 async function openWalletPicker(page: Page, network: 'Solana' | 'Ethereum') {
-  if (network === 'Ethereum') {
-    await page.evaluate(() => {
-      for (const name of ['First', 'Second']) {
-        window.dispatchEvent(new CustomEvent('eip6963:announceProvider', { detail: {
-          info: { uuid: crypto.randomUUID(), name, rdns: `test.${name}`, icon: '' },
-          provider: { async request() { return []; } },
-        } }));
-      }
-    });
-  }
+  if (network === 'Ethereum') await announceWallets(page);
   await page.getByRole('button', { name: 'Wallet', exact: true }).click();
   await page.getByRole('button', { name: `Connect ${network}` }).click();
   const picker = network === 'Solana'

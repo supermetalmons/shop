@@ -1,5 +1,4 @@
 import { useEffect, useRef } from 'react';
-import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { NfcMutatingCard } from './NfcMutatingCard';
 
 const NFT_PREVIEWS = [
@@ -20,8 +19,7 @@ const NFT_PREVIEWS = [
   },
 ];
 
-export function NfcClaimPage() {
-  const { visible: walletModalVisible } = useWalletModal();
+export function NfcClaimPage({ walletModalVisible }: { walletModalVisible?: boolean }) {
   const initialScrollPendingRef = useRef(true);
 
   useEffect(() => {

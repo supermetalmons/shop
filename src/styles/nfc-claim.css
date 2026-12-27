@@ -281,6 +281,14 @@ body:has(.nfc-claim-page--artwork) {
   flex: 0 1 auto;
 }
 
+.nfc-claim-page--artwork:has(> .shop-loading) .nfc-tarot-card-stack {
+  min-height: 0;
+}
+
+.nfc-claim-page--artwork > .shop-loading {
+  flex: none;
+}
+
 .nfc-claim-page--artwork .nfc-tarot-card {
   position: relative;
   width: auto;

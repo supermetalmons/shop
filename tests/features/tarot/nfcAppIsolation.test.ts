@@ -161,7 +161,7 @@ test('Back closes a claim link and Forward reopens it with the original code', a
   const page = fixture(t);
   function RoutedApp() { return page(useAppRoute()); }
   const view = render(createElement(RoutedApp));
-  const code = view.getByDisplayValue('123456');
+  const code = await view.findByDisplayValue('123456');
   fireEvent.change(code, { target: { value: 'edited' } });
   await traverseHistory('back');
   assert.equal(view.queryByRole('dialog', { name: 'Secret Code' }), null);
@@ -179,7 +179,7 @@ test('a WIP preview suspends a manually opened claim and preserves its draft on 
   const view = render(page(home));
   fireEvent.click(view.getByRole('button', { name: 'Enter code' }));
   const dialog = view.getByRole('dialog', { name: 'Secret Code' });
-  fireEvent.change(within(dialog).getByPlaceholderText('Code'), { target: { value: 'draft' } });
+  fireEvent.change(await within(dialog).findByPlaceholderText('Code'), { target: { value: 'draft' } });
   await act(async () => view.rerender(page(resolveAppRoute({ pathname: '/mi_note_cards/wip' }))));
   assert.ok(dialog.hasAttribute('inert'));
   fireEvent.keyDown(document, { key: 'Escape' });
@@ -337,7 +337,7 @@ test('a scanned card reaches Claim when the browser denies local storage', async
   assert.deepEqual(status.mock.calls[0].arguments[0], { code, tokenId: 1, testnet: true });
 });
 
-test('Tarot renders the standard header and artwork immediately and preserves both after validation', async t => {
+test('Tarot renders the standard header and artwork before validation and preserves both afterward', async t => {
   const validation = Promise.withResolvers<Awaited<ReturnType<typeof tarotApi.status>>>();
   const service = mock.method(tarotApi, 'status', () => validation.promise);
   const setVisible = mock.fn();
@@ -352,7 +352,7 @@ test('Tarot renders the standard header and artwork immediately and preserves bo
   assert.ok(header.getByRole('link', { name: 'mons.shop on X' }));
   assert.equal(view.container.querySelector('.top__wallet-button'), null);
   assert.equal(view.container.querySelector('.top__actions'), null);
-  const artwork = within(view.getByRole('main', { name: 'Tarot card' })).getByRole('img', { name: 'Mutating Card' });
+  const artwork = within(await view.findByRole('main', { name: 'Tarot card' })).getByRole('img', { name: 'Mutating Card' });
   assert.equal(artwork.getAttribute('src'), 'https://cdn.lil.org/nft/dmx/clean/1.webp');
   assert.equal(view.queryByRole('button', { name: 'Claim' }), null);
   assert.equal(setVisible.mock.callCount(), 0);
@@ -378,7 +378,7 @@ test('Tarot renders the standard header and artwork immediately and preserves bo
 test('NFC validation failures remain silent alongside public artwork and the standard header', async t => {
   mock.method(tarotApi, 'status', async () => { throw new TarotApiError('This Tarot claim link is invalid.', 401); });
   const view = render(fixture(t)(tarotRoute));
-  const image = within(view.getByRole('main', { name: 'Tarot card' })).getByRole('img');
+  const image = within(await view.findByRole('main', { name: 'Tarot card' })).getByRole('img');
   await act(async () => undefined);
   assert.equal(within(view.getByRole('main', { name: 'Tarot card' })).getByRole('img'), image);
   assert.equal(view.queryByRole('alert'), null);
@@ -432,7 +432,7 @@ test('public artwork navigation keeps the standard header and requires no Tarot 
   const page = fixture(t);
   const route = resolveAppRoute({ pathname: '/nfc', search: '?tokenId=777' });
   const view = render(page(route));
-  const artwork = within(view.getByRole('main', { name: 'Tarot card' })).getByRole('img');
+  const artwork = within(await view.findByRole('main', { name: 'Tarot card' })).getByRole('img');
   assert.equal(artwork.getAttribute('src'), 'https://cdn.lil.org/nft/dmx/clean/777.webp');
   await act(async () => view.rerender(page(resolveAppRoute({ pathname: '/nfc', search: '?tokenId=777&code=wrong&testnet=true' }))));
   assert.ok(view.getByRole('banner'));

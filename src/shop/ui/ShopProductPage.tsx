@@ -1,6 +1,5 @@
 import { lazy, type ReactNode } from 'react';
 import { LazyRoute } from '../../components/LazyRoute';
-import { NfcPage } from '../../components/NfcPage';
 import { ShopHeaderSpacer } from '../../components/ShopHeader';
 import DmxSaleRoute from '../../ethereum/DmxSaleRoute';
 import type { EthereumWallet } from '../../ethereum/useEthereumWallet';
@@ -8,6 +7,7 @@ import type { ResolvedAppRoute } from '../../routes';
 import { loadEthereum111kPage } from '../productPages';
 import type { ShopRevealController } from '../reveal/useShopReveal';
 import { ShopInventorySection, type ShopProductInventory } from './ShopInventorySection';
+import { ShopNfcPage } from './ShopNfcPage';
 import type { DmxPurchaseNotices } from './useShopFeedback';
 
 const Ethereum111kPage = lazy(loadEthereum111kPage);
@@ -18,6 +18,7 @@ type ProductProps = {
   clearSolanaSelection: () => void;
   reveal: Pick<ShopRevealController, 'viewItem' | 'openImageViewer'>;
   wallet: EthereumWallet;
+  walletModalVisible: boolean;
   headerWalletOpen: boolean;
   headerWalletConnecting?: boolean;
   onModalOpenChange: (open: boolean) => void;
@@ -35,15 +36,13 @@ type ProductProps = {
 
 export function ShopProductPage(props: ProductProps) {
   const { route, inventory, reveal, wallet, onModalOpenChange, recoveryBlocked, suspended, blocked, showToast } = props;
-  const header = <ShopHeaderSpacer showXLink />;
-  if (route.kind === 'nfc') {
-    return <div className="drop-page-frame">
-      <NfcPage key={route.nfcLink!.key} link={route.nfcLink!} header={header} wallet={wallet}
-        recoveryBlocked={recoveryBlocked} suspended={suspended} headerWalletOpen={props.headerWalletOpen}
-        onModalOpenChange={onModalOpenChange} />
-    </div>;
+  if (route.nfcLink) {
+    return <ShopNfcPage link={route.nfcLink} wallet={wallet} walletModalVisible={props.walletModalVisible}
+      recoveryBlocked={recoveryBlocked} suspended={suspended} headerWalletOpen={props.headerWalletOpen}
+      onModalOpenChange={onModalOpenChange} />;
   }
 
+  const header = <ShopHeaderSpacer showXLink />;
   if (route.ethereum) {
     const common = {
       header, inventory, wallet, suspended, onModalOpenChange,

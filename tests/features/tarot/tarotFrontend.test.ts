@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import test, { after, afterEach, beforeEach, mock, type TestContext } from 'node:test';
-import { createElement } from 'react';
+import { createElement, Fragment } from 'react';
 import { encodeTarotClaim, resolveTarotConfig, tarotReceiptTokenId, type TarotBackendClaim, type TarotClaimRequest, type TarotConfirmRequest, type TarotConfirmResponse, type TarotPrepareResponse, type TarotRequest, type TarotStatus, type TarotStatusRequest } from '../../../shared/ethereum/tarot.ts';
 import type { EthereumWallet } from '../../../src/ethereum/useEthereumWallet.ts';
 import type { EthereumProviderListener } from '../../../src/wallet/injectedEthereumProviders.ts';
@@ -9,8 +9,7 @@ import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 
 let { dom, setMediaQueryMatches } = setupFrontendDom();
 const { act, cleanup, fireEvent, render, waitFor, within } = await import('@testing-library/react');
-const { WalletModalContext } = await import('@solana/wallet-adapter-react-ui');
-const { NfcPage } = await import('../../../src/components/NfcPage.tsx');
+const { default: NfcPage } = await import('../../../src/components/NfcPage.tsx');
 const { resolveNfcLink } = await import('../../../src/ethereum/tarotLink.ts');
 const { passkeyApi: walletApi } = await import('../../../src/passkeys/client.ts');
 const { tarotApi, TarotApiError } = await import('../../../src/ethereum/tarotApi.ts');
@@ -56,16 +55,14 @@ function wallet(connected = false): EthereumWallet {
   };
 }
 function page(linkSearch: string, value = wallet(), presentation: { headerWalletOpen?: boolean; walletModalVisible?: boolean } = {}) {
-  return createElement(WalletModalContext.Provider, { value: { visible: presentation.walletModalVisible ?? false, setVisible: () => {} } },
-    createElement(NfcPage, { link: resolveNfcLink(linkSearch), wallet: value,
-      headerWalletOpen: presentation.headerWalletOpen,
-      header: createElement('header', null, createElement('button', null, 'Shop header')) }));
+  return createElement(Fragment, null,
+    createElement('header', null, createElement('button', null, 'Shop header')),
+    createElement(NfcPage, { link: resolveNfcLink(linkSearch), wallet: value, ...presentation }));
 }
 function RoutedCard({ value }: { value: EthereumWallet }) {
   const { nfcLink } = useAppRoute();
   assert.ok(nfcLink);
-  return createElement(WalletModalContext.Provider, { value: { visible: false, setVisible: () => {} } },
-    createElement(NfcPage, { link: nfcLink, wallet: value }));
+  return createElement(NfcPage, { link: nfcLink, wallet: value });
 }
 function snapshotTab() {
   return { local: Object.entries(window.localStorage), session: Object.entries(window.sessionStorage), state: window.history.state };
