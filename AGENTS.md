@@ -19,8 +19,15 @@ a successful full audit within the same unchanged maintenance flow.
 
 ## 111k egg hatching
 
-When the user asks to hatch eggs and supplies an updated `111k.json`, follow
-`scripts/docs/111k_reveal_ops.md#mixed-allocation` end to end.
+When the user asks to hatch eggs or release 111k collection blocks, follow
+`scripts/docs/111k_reveal_ops.md#mixed-allocation` end to end. Accept a combined
+`111k.json` or one or more family exports such as `paintings.json`, `3d.json`,
+`animated.json` and `videos.json`. Pass each supplied file as a separate
+`--source` to mixed allocation. Preserve the originals. The tool carries
+forward other families and recorded GIF and MP4 animation rows. Check new
+animation formats against published originals and use the CDN's verified
+GIF receipts when the export contains only posters.
+
 That request includes the required catalog preparation, promotion, checks,
 application deployments, live apply, and completion verification unless the user
 asks for inspection/preparation only. Default to the current active Sepolia 111k

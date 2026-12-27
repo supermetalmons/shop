@@ -4,7 +4,7 @@ This runbook covers Mons deployment and maintenance. Share the standalone [VVV i
 
 ## Operator setup
 
-The `111k-v19` catalog for new deployments contains 27,381 eggs, 79,054 paintings,
+The `111k-v20` catalog for new deployments contains 24,937 eggs, 81,498 paintings,
 58 videos, 3,000 3D models, and 1,618 animated artworks. The importer fills the
 111,111-artwork supply from 76,700 available eggs after counting all non-egg
 artworks. The runtime supports the current catalog and explicitly retained ancestor
@@ -65,29 +65,61 @@ Use `npm run ethereum:mixed-allocation` for new 111k releases. A signed claim by
 
 ### Define and rehearse a release
 
-Before inspection, compare the supplied export with the predecessor input.
-Preserve the export unchanged. If it omits previously cataloged
-`animated/{id}.gif` rows, carry them forward unchanged in the complete working
-input under `.operations/`. Include a row for each new GIF original after
-checking its aspect ratio and collection block against its PNG poster.
-Use that same working input for inspection and preparation. Verify
-[`animated/mid/{id}.mp4` previews](111k_web_assets.md) separately.
-Count each poster and its animation together as one artwork.
+Preserve the supplied files unchanged under `.operations/`. For both `inspect`
+and `prepare`, pass a combined `111k.json` or repeat `--source` once per
+supplied family. A single `paintings.json`, `3d.json`, `animated.json` or
+`videos.json` is sufficient. Each file must contain the family's full history,
+including existing painting alternates. The tool identifies families by media
+path and rejects duplicate families. A row with only dimensions can gain a
+collection block. Existing dimensions and recorded labels must stay unchanged.
+
+For a new catalog, the tool starts with the latest installed catalog's
+complete archived `original-input.json`. It preserves omitted families,
+including relics and historical owner artwork. For a same-version release
+it uses the deployment's predecessor. On a retry, both combined and separate
+exports can use the frozen input's original ordering and checksums only
+when every row matches, including manually added GIFs.
+
+If the deployment trails the installed catalog, review **all** additions since
+its live predecessor, including intervening releases, before promotion.
+
+Both combined and family exports may omit previously cataloged
+`animated/{id}.gif` and `animated/{id}.mp4` rows. The tool restores only
+recorded originals from the verified source. Animation PNG posters and
+both files in each `videos/` MP4 and WebP pair remain required in their
+respective exports. For new animations, verify the root GIF or MP4
+against each PNG poster and block. The [mid MP4](111k_web_assets.md) is a
+separate preview for both formats. When a new GIF has only a poster row,
+pass its reviewed `animated-gif` publication receipt from the CDN project's
+`.cache/111k-receipts/animated/` with `--gif-receipt` once per batch. If no
+receipt is available, add the verified `animated/{id}.gif` rows to a private
+working copy. Posters without a GIF entry use MP4. Count each pair once.
 
 1. Discover the active Sepolia storefront from the scoped configuration and registry. Mainnet requires explicit selection. Read `npm run ethereum-reveal-control -- status --deployment-id "$hatch_deployment"`. Check the chain, contract, base URI, deployment block, original registration catalog, effective catalog version and hash, registry revision and any pending operation. Resume matching work with its original journal.
-2. Use the complete updated `111k.json` and a policy JSON. Set `batchId`, `deploymentId`, `chainId`, `contractAddress`, `metadataBaseUri`, `deploymentBlock`, `originCatalogVersion` (the registry’s immutable `catalogVersion`), `predecessor` (the effective `catalogVersion` and `manifestSha256`), `targetVersion`, and `quotas`. Use a new catalog version for additions. An owner-only release drawing entirely from existing inventory uses the predecessor version and the corresponding complete source, including retained owner artworks.
+2. Prepare a policy JSON. Set `batchId`, `deploymentId`, `chainId`, `contractAddress`, `metadataBaseUri`, `deploymentBlock`, `originCatalogVersion` (the registry’s immutable `catalogVersion`), `predecessor` (the effective `catalogVersion` and `manifestSha256`), `targetVersion`, and `quotas`. Use a new catalog version for additions. An owner-only release drawing entirely from existing inventory uses the predecessor version and the corresponding complete source, including retained owner artworks.
 3. Each quota specifies `collections` (collection-block names) and an `ownerCount`. For example, `{"collections":["DriFPS","Collage Paintings"],"ownerCount":100}` reserves 100 random new works across both collections. Separate quotas give an exact count to each collection. Omitted collections go entirely to future reveals. Empty quotas send all additions to the future pool. Quotas covering all additions produce an owner-only release.
 4. Use `ordinaryCount` for eggs whose owners can claim an ordinary artwork. The ledger privately selects unused replacement egg media against the deployment’s original inventory and prior reserves. It keeps an artwork available for every outstanding claim through sellout. These seats are in addition to the preassigned quotas. A release supports up to 2,000 ready eggs in total. All artwork selections and token pairings are drawn privately by the ledger.
 
+Use the same inputs for both commands. For example, use
+`inputs=(--source "$paintings" --source "$animated" --gif-receipt "$gif_receipt")`
+for a paintings and GIF release. For one family or one combined file, use
+the following sequence in Bash or Zsh.
+
 ```sh
-npm run ethereum:mixed-allocation -- inspect --source "$source" --policy "$policy"
-npm run ethereum:mixed-allocation -- prepare --source "$source" --policy "$policy" --bundle "$bundle"
+inputs=(--source "$source")
+npm run ethereum:mixed-allocation -- inspect "${inputs[@]}" --policy "$policy"
+npm run ethereum:mixed-allocation -- prepare "${inputs[@]}" --policy "$policy" --bundle "$bundle"
 npm run ethereum:mixed-allocation -- rehearse --bundle "$bundle"
 npm run ethereum:mixed-allocation -- promote --bundle "$bundle" --definition-sha256 "$reviewed_digest" --write
 npm run check:ethereum-assets
 ```
 
 Use an ignored `.operations/` bundle. If a draft v2 bundle predates `originCatalogVersion`, prepare it in a new directory and review the new digest. For a retained predecessor the optional `--predecessor-source` selects its exact normalized source. Review the full catalog inputs, quotas, counts and definition digest before promotion. Promotion checks ranged media downloads from the storefront and holder sites and validates the full artwork metadata before installing the reviewed definition locally. Retain the aggregate `mediaPreflight` result from promotion and first apply. It records the object and trait-source counts, check time and definition digest. On a retry, `null` means no new check ran. For deployments with a custom artwork template, pass its registration snapshot with `promote --template-file FILE`. Rehearsal uses disposable local inventory. Neither step applies a live allocation.
+
+The bundle's `original-input.json` is the complete working source. Keep it
+alongside the unchanged exports for release evidence. To resume from frozen
+inputs, use `--source "$bundle/original-input.json"` alone with the original
+policy. The frozen file already includes any verified GIF rows.
 
 ### Apply and verify
 

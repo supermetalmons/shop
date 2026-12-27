@@ -1,0 +1,165 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-clayfellas-glue-factory-v20-20261227",
+  "definitionSha256": "4b1ee1654beb985bc783c465904ff060908c6003f4fa0fabbf0b1d275e69897e",
+  "activatedUtc": "2026-12-27T20:35:37.957Z",
+  "verifiedUtc": "2026-12-27T20:51:15Z",
+  "registry": {
+    "state": "active",
+    "catalogVersion": "111k-v20",
+    "catalogSha256": "0c6c1e16290148f9279eca8cf233140dc5bd6119c1cc5d36756a42085fa8ee12",
+    "revision": 45,
+    "catalogRevision": 13,
+    "operationPointerCleared": true,
+    "originalRevision": 42
+  },
+  "publication": {
+    "slots": 111111,
+    "readyAtActivation": 400,
+    "published": 400,
+    "publiclyReadyAtVerification": 398,
+    "hatchedAtVerification": 2,
+    "futureAllocations": 2044,
+    "verificationPasses": 2,
+    "conflicts": 0,
+    "retrying": 0,
+    "pendingEnrichment": 0,
+    "failedEnrichment": 0
+  },
+  "allocation": {
+    "blocks": [
+      {
+        "collectionBlock": "clayfellas quest 63 ⅓",
+        "category": "painting",
+        "artworks": 222,
+        "ready": 178,
+        "future": 44
+      },
+      {
+        "collectionBlock": "a lady and a fella buy a glue factory",
+        "category": "painting",
+        "artworks": 2222,
+        "ready": 222,
+        "future": 2000
+      }
+    ],
+    "paintings": 2444,
+    "animated": 0,
+    "holderOnly": 400,
+    "futureOnly": 2044,
+    "overlap": 0,
+    "overwrittenPrior": 0
+  },
+  "applyMedia": {
+    "mediaObjects": 2444,
+    "traitSources": 2444,
+    "checkedAt": "2026-12-27T20:11:49.351Z",
+    "definitionSha256": "4b1ee1654beb985bc783c465904ff060908c6003f4fa0fabbf0b1d275e69897e"
+  },
+  "scheduler": {
+    "worker": "mons-shop-api",
+    "cadence": "*/5 * * * *",
+    "observationDeadlineUtc": "2026-12-27T20:46:15.288Z",
+    "successfulRuns": [
+      {
+        "utc": "2026-12-27T20:40:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-27T20:45:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-27T20:50:00Z",
+        "requests": 1,
+        "errors": 0
+      }
+    ],
+    "verifiedInvocation": {
+      "scheduledUtc": "2026-12-27T20:50:07.000Z",
+      "workerVersionId": "4f07afe9-4908-4d4f-b1af-57437f198f93",
+      "jobCount": 13,
+      "ethereumReveal": "succeeded"
+    }
+  },
+  "cleanup": {
+    "obsoleteFreeRows": 0,
+    "obsoletePoolRows": 0,
+    "legacyFreeRows": 0,
+    "legacyPoolRows": 0,
+    "temporaryCandidates": 0,
+    "temporaryActivationCandidates": 0,
+    "temporaryTraitStaging": 0,
+    "temporaryFreshEggs": 0,
+    "openCatalogJobs": 0,
+    "openHatchJobs": 0
+  },
+  "publicHealth": {
+    "firstCheckedUtc": "2026-12-27T19:51:53.696Z",
+    "lastCheckedUtc": "2026-12-27T20:51:17.032Z",
+    "checks": 501,
+    "failures": 0,
+    "catalogRevisions": [
+      12,
+      13
+    ],
+    "checksByRoute": [
+      {
+        "route": "config",
+        "checks": 167,
+        "failures": 0
+      },
+      {
+        "route": "stats",
+        "checks": 167,
+        "failures": 0
+      },
+      {
+        "route": "hatching/ready",
+        "checks": 167,
+        "failures": 0
+      }
+    ],
+    "scopedMetadataSamples": 1,
+    "storefronts": [
+      {
+        "host": "mons.shop",
+        "status": 200
+      },
+      {
+        "host": "www.mons.shop",
+        "status": 200
+      }
+    ],
+    "transientFailures": []
+  },
+  "apiRollout": {
+    "rolloutId": "f2e8c302-cf35-4f6d-9d38-414a1a943e96",
+    "workerVersionId": "4f07afe9-4908-4d4f-b1af-57437f198f93",
+    "deployedUtc": "2026-12-27T20:03:17.68398Z",
+    "observedAtFullTrafficUtc": "2026-12-27T20:03:26.394Z",
+    "trafficPercentage": 100,
+    "coordinatorPropagationMs": 300000,
+    "validation": {
+      "command": "npm run deploy:api",
+      "unitTestsPassed": 6366,
+      "runtimeTestsPassed": 112,
+      "workerBundlePassed": true,
+      "workerStartupPassed": true,
+      "pendingDataAndOpsMigrations": 0,
+      "commerceReadiness": "bounded release gate passed"
+    }
+  },
+  "holderMetadata": {
+    "checkedAt": "2026-12-27T20:51:16Z",
+    "total": 400,
+    "published": 400,
+    "ready": 398,
+    "verifiedReadyEggs": 398,
+    "hatched": 2,
+    "creditedHatches": 2
+  }
+}

@@ -1,8 +1,8 @@
 # 111k reveal asset catalog
 
-[manifest.json](manifest.json) is the generated `111k-v19` reveal catalog for fresh
+[manifest.json](manifest.json) is the generated `111k-v20` reveal catalog for fresh
 deployments and explicit catalog expansion. [source.json](source.json) preserves the
-ordinary artwork dimensions from the supplied `111k.json`. Both import commands
+ordinary artwork dimensions from the complete release input. Both import commands
 validate and exclude known relics and owner-supplement animations. The catalog uses the media root
 `https://cdn.lil.org/nft/111k/`; metadata JSONs still use the deployment's
 `cdn.mons.shop` prefix. See the [reveal runbook](../../../docs/111k_reveal_ops.md)
@@ -12,8 +12,8 @@ for publication and registration.
 
 | Category | Allocated | Image | Animation/model | Ratio |
 | --- | ---: | --- | --- | --- |
-| Eggs | 27,381 | `eggs/{id}.png` | — | 1:1 |
-| Paintings | 79,054 | `paintings/{id}.png` | — | Per ID |
+| Eggs | 24,937 | `eggs/{id}.png` | — | 1:1 |
+| Paintings | 81,498 | `paintings/{id}.png` | — | Per ID |
 | 3D | 3,000 | `3d/{id}.png` | `3d/{id}.glb` | 1:1 preview |
 | Animated | 1,618 | `animated/{id}.png` | `animated/{id}.mp4` or `animated/{id}.gif` | Per ID |
 | Videos | 58 | `videos/{id}.webp` | `videos/{id}.mp4` | Per ID |
@@ -22,7 +22,7 @@ for publication and registration.
 Category-local IDs are independent of onchain token IDs. Animation IDs skip
 the historical owner supplement. Resolve them through
 `categories.animated.assetIds`. The other primary categories use consecutive
-IDs starting at 1. A fresh deployment uses IDs 1–27,381 from the 76,700
+IDs starting at 1. A fresh deployment uses IDs 1–24,937 from the 76,700
 available egg PNGs. Each import recalculates
 the egg allocation as `111111 - nonEggArtworkCount` and rejects an insufficient
 egg inventory or more than 111,111 non-egg artworks.
@@ -50,6 +50,13 @@ IDs 1–18 under that root; existing publications retain their recorded image UR
 
 ## Import an updated dimensions map
 
+For a live release, [mixed allocation](../../../docs/111k_reveal_ops.md#mixed-allocation)
+accepts individual family exports directly. Repeat `--source` for each supplied
+file. It restores omitted GIF and MP4 rows under `animated/` from the previous
+input for both family and combined exports, and accepts `--gif-receipt` for new
+GIF originals. The standalone import commands below require a complete working
+input.
+
 The importer accepts a complete JSON object mapping relative media paths to
 `[width, height]` integer pairs or `[width, height, collectionBlock]` tuples.
 Collection blocks must be nonempty strings and agree between primary/alternate
@@ -63,7 +70,7 @@ match its PNG poster's aspect ratio and block. Include only one original
 animation format per poster. Run these commands from the shop repository.
 
 ```sh
-npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v20
+npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v21
 npm run ethereum:assets -- collection-blocks --source /path/to/updated/111k.json
 npm run check:ethereum-assets
 ```
@@ -124,8 +131,8 @@ two-space indentation and trailing newline. The full array excludes the
 
 ```sh
 mkdir -p .cache
-npm run --silent ethereum:assets -- export-history --catalog-version 111k-v18 > .cache/111k-v18.json
-cmp .cache/111k-v18.json releases/111k-catalog-v18/manifest.json
+npm run --silent ethereum:assets -- export-history --catalog-version 111k-v19 > .cache/111k-v19.json
+cmp .cache/111k-v19.json releases/111k-catalog-v19/manifest.json
 npm run --silent ethereum:assets -- export-history > .cache/111k-history.json
 ```
 
@@ -181,7 +188,7 @@ pending recovery without changing files.
 
 ## Manifest and metadata references
 
-Storage format version 2 is distinct from the `111k-v19` catalog revision.
+Storage format version 2 is distinct from the `111k-v20` catalog revision.
 `source.sha256` hashes the exact source bytes. `importSettings` records the
 available egg inventory and square egg ratio. The compact shared descriptor
 pins the catalog version and SHA-256 of `JSON.stringify(manifest)`; browser
@@ -254,7 +261,11 @@ The [v19 mainnet release](../../../../releases/111k-catalog-v19/README.md)
 adds 1,195 *Drifella VII* GIFs and 151 *Pokefella - Bulbafella Returns* paintings
 by evil biscuit. One draw across both blocks assigns 673 works to ready eggs
 and 673 to future crates.
-Existing deployments retain access to catalogs v5 through v18 until their own catalog updates activate.
+The [v20 mainnet release](../../../../releases/111k-catalog-v20/README.md)
+adds 2,444 paintings by gremlins2movie. Of the 222 paintings in *clayfellas quest 63 ⅓*,
+178 went to ready eggs and 44 to future crates. Of the 2,222 paintings in
+*a lady and a fella buy a glue factory*, 222 went to ready eggs and 2,000 to future crates.
+Existing deployments retain access to catalogs v5 through v19 until their own catalog updates activate.
 
 Generate and validate the complete 344,984-object baseline revision, then follow
 the reveal runbook for fresh-prefix publication, verification, contract

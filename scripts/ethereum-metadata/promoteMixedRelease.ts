@@ -8,6 +8,7 @@ import { readOptionalFile } from '../shared/recoverableFileSet.ts';
 import { withRevealAssetImportLock } from './assetImport.ts';
 import { validateRevealCollectionBlocks } from '../../shared/ethereum/revealCollectionBlocks.ts';
 import { sha256 } from './catalog.ts';
+import { assembleMixedSource } from './mixedSource.ts';
 import { readArtworkSource } from './ownerHatchingCatalog.ts';
 import { privateHatchPath } from './privateHatchPath.ts';
 import { writeDurableFile } from '../shared/durableFile.ts';
@@ -19,6 +20,19 @@ const ownerPath = join(root, 'shared/ethereum/ownerHatchingCatalog.json');
 const registryPath = join(root, 'shared/ethereum/mixedAllocationReleases.json');
 const pretty = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 const json = async (path: string) => JSON.parse(await readFile(path, 'utf8'));
+const archive = (version: string) => join(root, 'releases', version.replace('111k-', '111k-catalog-'));
+const readSources = (paths: string[]) => Promise.all(paths.map(path => readFile(path, 'utf8')));
+
+function archivedSourcePath(version: string) {
+  return version === '111k-v5' ? join(archive('111k-v6'), 'predecessor-source.json') : join(archive(version), 'source.json');
+}
+
+async function archivedInput(version: string, normalizedPath?: string) {
+  const path = Number(version.slice(6)) < 9
+    ? normalizedPath ?? archivedSourcePath(version)
+    : join(archive(version), 'original-input.json');
+  return (await readOptionalFile(path))?.toString('utf8');
+}
 
 function summary(definition: MixedAllocationDefinition) {
   return {
@@ -77,10 +91,12 @@ async function legacyPromotion(source: string) {
 
 export async function mixedReleaseFileCommand(command: string, args: string[]) {
   const { values } = parseArgs({ args, options: {
-    source: { type: 'string' }, policy: { type: 'string' }, bundle: { type: 'string' },
+    source: { type: 'string', multiple: true }, 'gif-receipt': { type: 'string', multiple: true },
+    policy: { type: 'string' }, bundle: { type: 'string' },
     'predecessor-source': { type: 'string' }, 'definition-sha256': { type: 'string' }, 'template-file': { type: 'string' }, write: { type: 'boolean' },
   } });
   if (command === 'promote') {
+    if (values.source || values['gif-receipt']) throw new Error('Promotion uses only the frozen bundle as its artwork source.');
     if (!values.bundle || !values.write || !values['definition-sha256']) throw new Error('Promotion requires --bundle, --definition-sha256 and --write.');
     const directory = privateHatchPath(values.bundle);
     return withRevealAssetImportLock(root, async importAssets => {
@@ -143,11 +159,24 @@ export async function mixedReleaseFileCommand(command: string, args: string[]) {
     throw new Error('Mixed inspection and preparation require --policy and --source. Preparation also requires --bundle.');
   }
   const policy = await json(values.policy) as MixedReleasePolicy;
-  const originalSource = await readFile(values.source, 'utf8');
   const directory = command === 'prepare' ? privateHatchPath(values.bundle!) : undefined;
   const { prepareMixedRelease, readPreparedMixedRelease, mixedDefinitionForPolicy } = await import('./mixedAllocation.ts');
-  if (directory && await readOptionalFile(join(directory, 'definition.json'))) {
-    const frozen = await readPreparedMixedRelease(directory);
+  const frozen = directory && await readOptionalFile(join(directory, 'definition.json')) ? await readPreparedMixedRelease(directory) : undefined;
+  const { getRevealCatalog, getSupportedRevealCatalogVersions } = await import('../../shared/ethereum/revealCatalogRegistry.ts');
+  const predecessor = frozen?.predecessor ?? getRevealCatalog(policy.predecessor.catalogVersion, policy.predecessor.manifestSha256);
+  if (!predecessor) throw new Error('Mixed predecessor catalog is unavailable.');
+  const versions = getSupportedRevealCatalogVersions();
+  const target = frozen?.targetCatalog.catalogVersion ?? policy.targetVersion;
+  const prior = versions.findLast(version => Number(version.slice(6)) < Number(target.slice(6)));
+  const base = prior && target !== predecessor.catalogVersion ? getRevealCatalog(prior)! : predecessor;
+  const baseSource = base.catalogVersion === predecessor.catalogVersion ? values['predecessor-source'] : undefined;
+  const readReplay = async () => {
+    if (frozen) return frozen.originalSource;
+    if (versions.includes(target) && target !== base.catalogVersion) return archivedInput(target);
+  };
+  const originalSource = await assembleMixedSource(await readSources(values.source), base,
+    () => archivedInput(base.catalogVersion, baseSource), await readSources(values['gif-receipt'] ?? []), readReplay);
+  if (frozen) {
     if (values['predecessor-source'] && sha256(await readFile(values['predecessor-source'])) !== frozen.predecessor.source.sha256) {
       throw new Error('Mixed predecessor source differs from the frozen catalog.');
     }
@@ -155,17 +184,14 @@ export async function mixedReleaseFileCommand(command: string, args: string[]) {
     if (!isDeepStrictEqual(requested, frozen.definition)) throw new Error('Frozen mixed release differs from requested source or policy.');
     return summary(frozen.definition);
   }
-  const { getRevealCatalog, getSupportedRevealCatalogVersions } = await import('../../shared/ethereum/revealCatalogRegistry.ts');
-  const predecessor = getRevealCatalog(policy.predecessor.catalogVersion, policy.predecessor.manifestSha256);
-  if (!predecessor) throw new Error('Mixed predecessor catalog is unavailable.');
   const current = await json(join(root, 'shared/ethereum/revealCatalog.json'));
   const installedSource = await readFile(join(assets, 'source.json'), 'utf8');
   const priorPath = values['predecessor-source'] ?? (current.manifestSha256 === policy.predecessor.manifestSha256
-    ? undefined : join(root, 'releases', policy.predecessor.catalogVersion.replace('111k-', '111k-catalog-'), 'source.json'));
+    ? undefined : archivedSourcePath(predecessor.catalogVersion));
   const release = prepareMixedRelease({
     originalSource, predecessorSource: priorPath ? await readFile(priorPath, 'utf8') : installedSource, installedSource,
     policy, predecessor, ownerSupplement: await json(ownerPath), collectionBlocks: await json(join(assets, 'collection-blocks.json')),
-    installedCatalogs: getSupportedRevealCatalogVersions().map(version => getRevealCatalog(version)!),
+    installedCatalogs: versions.map(version => getRevealCatalog(version)!),
   });
   if (directory) await freeze(directory, release);
   return summary(release.definition);

@@ -2,8 +2,8 @@ import { parseArgs } from 'node:util';
 
 const usage = `Usage: npm run ethereum:mixed-allocation -- COMMAND [options]
 
-  inspect  --source FILE --policy FILE [--predecessor-source FILE]
-  prepare  --source FILE --policy FILE --bundle DIR [--predecessor-source FILE]
+  inspect  --source FILE... --policy FILE [--gif-receipt FILE...] [--predecessor-source FILE]
+  prepare  --source FILE... --policy FILE --bundle DIR [--gif-receipt FILE...] [--predecessor-source FILE]
   rehearse --bundle DIR
   promote  --bundle DIR --definition-sha256 HASH [--template-file FILE] --write
 
@@ -11,6 +11,8 @@ const usage = `Usage: npm run ethereum:mixed-allocation -- COMMAND [options]
   apply | verify | refresh-scan | refresh-activation | cancel
            --batch-id ID [--deployment-id ID] [--expected-revision N] [--journal FILE] --write
 
+Supply a full 111k.json or repeat --source once per family (paintings.json, 3d.json, animated.json, videos.json).
+Repeat --gif-receipt for new GIF batches whose exports list only posters.
 Mainnet requires an explicit deployment ID. See scripts/docs/111k_reveal_ops.md#mixed-allocation.`;
 
 async function run([command, ...args]: string[]) {

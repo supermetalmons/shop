@@ -222,20 +222,27 @@ test('mixed promotion preserves the catalog on owner conflict and recovers after
   const complete = JSON.parse(await readFile(join(root, release, 'original-input.json'), 'utf8'));
   const painting = targetCatalog.categories.paintings.count + 1;
   const nextSource = { ...complete, [`paintings/${painting}.png`]: [80, 80, 'new artwork'] };
-  const prepare = async (scope: MixedReleasePolicy, fullSource: object) => {
-    const source = join(root, scope.batchId + '.json');
+  const prepare = async (scope: MixedReleasePolicy, ...sources: object[]) => {
     const policyFile = join(root, scope.batchId + '-policy.json');
     const bundle = join(root, '.operations', scope.batchId);
-    await writeFile(source, JSON.stringify(fullSource));
+    const inputs: string[] = [];
+    for (const [i, source] of sources.entries()) {
+      const file = join(root, scope.batchId + '-' + i + '.json');
+      await writeFile(file, JSON.stringify(source));
+      inputs.push('--source', file);
+    }
     await writeFile(policyFile, JSON.stringify(scope));
-    const args = [...cli, 'prepare', '--source', source, '--policy', policyFile, '--bundle', bundle];
+    const args = [...cli, 'prepare', ...inputs, '--policy', policyFile, '--bundle', bundle];
     const prepared = spawnSync(process.execPath, args, options);
     assert.equal(prepared.status, 0, prepared.stderr);
     const approved = JSON.parse(prepared.stdout);
     return { args, approved, bundle, policyFile, promote: ['--import', media, ...cli, 'promote', '--definition-sha256', approved.definitionSha256, '--bundle', bundle, '--write'] };
   };
   const ordinary = await prepare(policy, complete);
+  const family = (name: string) => Object.fromEntries(Object.entries(nextSource).filter(([path]) => path.startsWith(name + '/')));
   const head = await prepare({ ...policy, batchId: 'new-head', targetVersion: '111k-v11', ordinaryCount: 0 },
+    { ...family('paintings'), [`paintings/alt/${painting}.webp`]: [80, 80, 'new artwork'] }, family('3d'));
+  assert.deepEqual(JSON.parse(await readFile(join(head.bundle, 'original-input.json'), 'utf8')),
     { ...nextSource, [`paintings/alt/${painting}.webp`]: [80, 80, 'new artwork'] });
   const later = await prepare({ ...policy, batchId: 'later-older-predecessor', targetVersion: '111k-v12', ordinaryCount: 0 },
     { ...nextSource, [`paintings/${painting + 1}.png`]: [80, 80, 'another artwork'] });
@@ -273,6 +280,9 @@ test('mixed promotion preserves the catalog on owner conflict and recovers after
   assert.deepEqual(JSON.parse(await readFile(join(root, 'shared/ethereum/mixedAllocationReleases.json'), 'utf8')).map((row: MixedReleasePolicy) => row.batchId),
     [policy.batchId, 'new-head']);
   const installed = await snapshot();
+  const resumedFamilies = spawnSync(process.execPath, head.args, options);
+  assert.equal(resumedFamilies.status, 0, resumedFamilies.stderr);
+  assert.deepEqual(JSON.parse(resumedFamilies.stdout), head.approved);
   await writeFile(media, largeTraits);
   const repeatedCheck = spawnSync(process.execPath, [...head.promote, '--template-file', largeTemplate], options);
   assert.equal(repeatedCheck.status, 1);

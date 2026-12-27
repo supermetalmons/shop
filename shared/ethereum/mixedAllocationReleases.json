@@ -342,5 +342,45 @@
         "pool": "quota-0"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-clayfellas-glue-factory-v20-20261227",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "1a075e71cff51e489f5e096c899ea850bd5167c74a66962a3069ce0ab262fbe3",
+    "predecessor": {
+      "catalogVersion": "111k-v19",
+      "manifestSha256": "79853e39efafa27b752f1177d0aeaee9fb807c9a3ffaa5ceca07fe9e31f65167"
+    },
+    "target": {
+      "catalogVersion": "111k-v20",
+      "manifestSha256": "0c6c1e16290148f9279eca8cf233140dc5bd6119c1cc5d36756a42085fa8ee12"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "07715af76582365dde342d847d2f9f3503a114c2dc38d251f0d3dc220a2ee01e",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "clayfellas quest 63 ⅓",
+        "firstId": 79055,
+        "lastId": 79276,
+        "ownerCount": 178,
+        "pool": "quota-0"
+      },
+      {
+        "category": "painting",
+        "collectionBlock": "a lady and a fella buy a glue factory",
+        "firstId": 79277,
+        "lastId": 81498,
+        "ownerCount": 222,
+        "pool": "quota-1"
+      }
+    ]
   }
 ]

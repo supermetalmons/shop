@@ -1,0 +1,128 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-clayfellas-glue-factory-v20-20261227",
+  "catalog": {
+    "predecessor": {
+      "catalogVersion": "111k-v19",
+      "manifestSha256": "79853e39efafa27b752f1177d0aeaee9fb807c9a3ffaa5ceca07fe9e31f65167"
+    },
+    "target": {
+      "catalogVersion": "111k-v20",
+      "manifestSha256": "0c6c1e16290148f9279eca8cf233140dc5bd6119c1cc5d36756a42085fa8ee12"
+    }
+  },
+  "suppliedInputSha256": "f9e2b7ff6efe83ac061b3564a3110e411e0f8795ba14bac9bdbc0d3e72c6da72",
+  "sourceSha256": "1a075e71cff51e489f5e096c899ea850bd5167c74a66962a3069ce0ab262fbe3",
+  "definitionSha256": "4b1ee1654beb985bc783c465904ff060908c6003f4fa0fabbf0b1d275e69897e",
+  "artistMappingSha256": "24c679c1953b498d62bb05f793e40ac4e47bfb13dd9ea300ff2b09c377d8b609",
+  "additions": {
+    "artist": "gremlins2movie",
+    "paintings": 2444,
+    "carriedForwardRows": 6248,
+    "carriedForwardGifs": 1197,
+    "changedSourceRows": 0,
+    "removedSourceRows": 0,
+    "previousSourceRows": 154282,
+    "suppliedRows": 150478,
+    "releaseRows": 156726,
+    "blocks": [
+      {
+        "collectionBlock": "clayfellas quest 63 ⅓",
+        "category": "painting",
+        "artworks": 222,
+        "ready": 178,
+        "future": 44
+      },
+      {
+        "collectionBlock": "a lady and a fella buy a glue factory",
+        "category": "painting",
+        "artworks": 2222,
+        "ready": 222,
+        "future": 2000
+      }
+    ]
+  },
+  "policy": {
+    "preassigned": 400,
+    "ordinary": 0,
+    "future": 2044
+  },
+  "promotionMedia": {
+    "mediaObjects": 2444,
+    "traitSources": 2444,
+    "checkedAt": "2026-12-27T19:57:55.544Z",
+    "definitionSha256": "4b1ee1654beb985bc783c465904ff060908c6003f4fa0fabbf0b1d275e69897e"
+  },
+  "sourceReview": {
+    "sourceChecksumExceptions": 1,
+    "confirmedOriginalFile": true,
+    "metadataPathAndEditionMatch": true,
+    "cdnRgbaPixelsIdentical": true,
+    "checkedAt": "2026-12-27T19:55:05.746889+00:00"
+  },
+  "publicationReceipts": {
+    "verifiedCdnDownloadRecords": 14664,
+    "verifiedCdnBytes": 5551583372,
+    "verifiedCdnMetadata": 2444,
+    "sourcePngPixelChecks": 2444,
+    "sourceWebpDecodes": 9776,
+    "priorSourceHashDiscrepancies": 1,
+    "receiptSha256": [
+      "7b46bebe311b2932217191e9906a843291b844b50ae4b2e24f5166e73c387017",
+      "edb9cda6083da1ebaab611240eaa3828f001db63a2534f773d9a630ece81210f"
+    ]
+  },
+  "mediaChecks": {
+    "suppliedSha256": "f9e2b7ff6efe83ac061b3564a3110e411e0f8795ba14bac9bdbc0d3e72c6da72",
+    "startedUtc": "2026-12-27T19:52:08.964Z",
+    "newPaintings": 2444,
+    "verifiedArtistCredits": 2444,
+    "retainedAttributes": 123330,
+    "traitChecksumMatches": 2444,
+    "matchedPngs": 2444,
+    "traitMatches": 2444,
+    "sourceCredits": 0,
+    "headChecks": 4,
+    "webpByVariant": {
+      "mid": 2444,
+      "thumbs": 2444,
+      "thumbs/260": 2444,
+      "thumbs/140": 2444
+    },
+    "origins": [
+      "https://mons.shop",
+      "https://vvv.so",
+      "https://www.vvv.so"
+    ],
+    "range": "bytes=0-32",
+    "retries": 0,
+    "failures": 0,
+    "complete": true,
+    "checkedUtc": "2026-12-27T19:57:55.653Z"
+  },
+  "boundaryChecks": {
+    "objects": 40,
+    "head": 40,
+    "ranged": 120,
+    "byType": {
+      "png": 17,
+      "webp": 7,
+      "mp4": 10,
+      "glb": 2,
+      "gif": 4
+    },
+    "gifPreviews": 4,
+    "retries": 0,
+    "checkedAt": "2026-12-27T19:52:25.386Z"
+  },
+  "rehearsal": {
+    "runtime": "local Miniflare with SQLite, D1, R2 and simulated chain and traits",
+    "ready": 400,
+    "published": 400,
+    "future": 2044,
+    "supply": 111111,
+    "verificationPasses": 2
+  },
+  "focusedTestsPassed": 390
+}
