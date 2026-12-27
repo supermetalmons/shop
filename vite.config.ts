@@ -148,6 +148,8 @@ export function createViteConfig(
     // Vite 7 externalizes Node built-ins by default. We need the npm `buffer` polyfill
     // for Solana web3.js and our client code.
     resolve: {
+      // Keep module paths stable when the paired release symlinks node_modules.
+      preserveSymlinks: mode === 'production',
       alias: {
         buffer: 'buffer/',
         tweetnacl: compactTweetNacl,
