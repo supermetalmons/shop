@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import * as THREE from 'three';
 import type { CrateSceneProps } from '../../../../src/ethereum/crate/CrateScene.tsx';
 import type { CratePreviewAssets } from '../../../../src/ethereum/crate/crateAssets.ts';
+import { crateOpeningDuration, sampleCrateOpening } from '../../../../src/ethereum/crate/crateFlow.ts';
 import { CRATE_BOUNDS } from '../../../../src/ethereum/crate/crateModel.ts';
 import { setupFrontendDom } from '../../../helpers/frontendDom.ts';
 
@@ -35,9 +36,12 @@ class Renderer {
   shaderFailure: 'compile' | 'render' | null = null;
   renders = 0;
   pixelRatio = 1;
+  drawingBuffers: [number, number][] = [];
   constructor() { renderers.push(this); }
-  setPixelRatio(ratio: number) { this.pixelRatio = ratio; }
-  setSize() {}
+  setDrawingBufferSize(width: number, height: number, ratio: number) {
+    this.pixelRatio = ratio;
+    this.drawingBuffers.push([Math.floor(width * ratio), Math.floor(height * ratio)]);
+  }
   setRenderTarget(target: THREE.WebGLRenderTarget | null) { this.target = target; }
   getContext() { return { isContextLost: () => this.lost }; }
   initTexture(texture: THREE.Texture) { assert.equal(this.disposed, false); this.initialized.push(texture); }
@@ -82,7 +86,7 @@ const bridge = '__ethereumCrateSceneTest';
 Object.defineProperty(globalThis, bridge, { configurable: true, value: { Renderer, createModel } });
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith('/crate/CrateScene.tsx')) {
+    if (context.parentURL?.endsWith('/crate/CrateScene.tsx') || context.parentURL?.endsWith('/ethereum/revealSceneLifecycle.ts')) {
       if (specifier === 'three') return { url: 'test:crate-three', shortCircuit: true };
       if (specifier.endsWith('/crateModel')) return { url: 'test:crate-model', shortCircuit: true };
     }
@@ -96,7 +100,7 @@ const hooks = registerHooks({
     return nextLoad(url, context);
   },
 });
-const { default: CrateScene, crateRenderDensity } = await import('../../../../src/ethereum/crate/CrateScene.tsx');
+const { default: CrateScene } = await import('../../../../src/ethereum/crate/CrateScene.tsx');
 hooks.deregister();
 
 beforeEach(() => {
@@ -151,14 +155,56 @@ function previewMeshes() {
   return meshes;
 }
 
-test('density caps retina work and total pixels on large screens', () => {
+test('the renderer follows display density changes and caps the drawing buffer at three million pixels', async () => {
+  const run = harness();
+  await act(async () => {});
+  settle();
   for (const [width, height] of [[320, 568], [844, 390], [1440, 900], [5120, 2880]]) {
     for (const ratio of [1, 1.5, 2, 3, 4]) {
-      const density = crateRenderDensity(width, height, ratio);
+      Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: ratio });
+      run.update({ viewport: { left: 0, top: 0, width, height } });
+      const density = renderers[0].pixelRatio;
+      if (width * height * Math.min(ratio, 2) ** 2 <= 3_000_000) assert.equal(density, Math.min(ratio, 2));
       assert.ok(density > 0 && density <= 2 && density <= ratio);
       assert.ok(width * height * density ** 2 <= 3_000_000.001);
     }
   }
+  assert.equal(renderers.length, 1);
+  assert.equal(frames.size, 1);
+  settle();
+  assert.equal(run.events.ready, 1);
+});
+
+test('browser zoom waits for the updated viewport before resizing and drawing', async () => {
+  const run = harness({ viewport: { left: 0, top: 0, width: 1920, height: 1080 } });
+  await act(async () => {});
+  settle();
+  const renderer = renderers[0];
+  const draws = renderer.renders;
+  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 2 });
+  act(() => { window.dispatchEvent(new window.Event('resize')); });
+  advanceFrame();
+  assert.equal(renderer.renders, draws);
+  assert.equal(renderer.drawingBuffers.length, 1);
+
+  run.update({ viewport: { left: 0, top: 0, width: 960, height: 540 } });
+  settle();
+  assert.equal(renderer.renders, draws + 1);
+  assert.deepEqual(renderer.drawingBuffers.slice(1), [[1920, 1080]]);
+  assert.equal(renderer.pixelRatio, 2);
+});
+
+test('shrinking a high-DPI viewport applies its new size and pixel ratio in one resize', async () => {
+  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 2 });
+  const run = harness({ viewport: { left: 0, top: 0, width: 1920, height: 1080 } });
+  await act(async () => {});
+  settle();
+  const { drawingBuffers } = renderers[0];
+  assert.equal(drawingBuffers.length, 1);
+  run.update({ viewport: { left: 0, top: 0, width: 960, height: 540 } });
+  settle();
+  assert.deepEqual(drawingBuffers.slice(1), [[1920, 1080]]);
+  assert.ok(drawingBuffers.every(([width, height]) => width * height <= 3_000_000));
 });
 
 test('a fresh hit ID after a rejected attempt applies another visible crate impact', async () => {
@@ -318,11 +364,87 @@ test('partial GPU warming stays gated and replacement previews discard obsolete 
   assert.equal(modelLoads.length, 1);
 });
 
-test('hidden documents stop drawing and do not consume the opening timeline', async () => {
-  const run = harness({ assets: previews(), opening: true });
+test('replacing previews mid-opening preserves the remaining animation through loading and every upload frame', async () => {
+  const count = 20;
+  const run = harness({ assets: previews(count) });
   await act(async () => {});
+  settle();
+  run.update({ opening: true });
+  advanceFrame();
+  const remaining = 250;
+  const elapsed = crateOpeningDuration(count) - remaining;
+  advanceFrame(elapsed);
+  const model = modelLoads[0].model;
+  const opacity = sampleCrateOpening(elapsed, count).crateOpacity;
+  assert.ok(opacity > 0 && opacity < 1);
+  assert.equal(model.opacity, opacity);
+
+  run.update({ assets: null });
+  advanceFrame(5000);
+  assert.equal(model.opacity, opacity);
+  assert.equal(run.events.complete, 0);
+  run.update({ assets: previews(count) });
+  for (let uploaded = 2; uploaded <= count; uploaded += 2) {
+    advanceFrame(50);
+    assert.equal(renderers[0].initialized.length, count + uploaded);
+    assert.equal(run.events.assets, uploaded === count ? 2 : 1);
+    assert.equal(run.events.complete, 0);
+    assert.equal(model.opacity, opacity);
+  }
+  advanceFrame(remaining - 1);
+  assert.equal(model.opacity, sampleCrateOpening(elapsed + remaining - 1, count).crateOpacity);
+  assert.equal(run.events.complete, 0);
+  advanceFrame(1);
+  assert.equal(model.opacity, 0);
+  assert.equal(run.events.complete, 1);
+  assert.equal(frames.size, 0);
+  assert.deepEqual(run.events.errors, []);
+});
+
+test('a React update on every frame preserves the full crate opening timeline', async () => {
+  const assets = previews();
+  const run = harness({ assets });
+  await act(async () => {});
+  settle();
+  run.update({ opening: true });
+  advanceFrame();
+  const duration = crateOpeningDuration(assets.items.length);
+  for (let elapsed = 0; elapsed < duration; elapsed += 25) {
+    assert.equal(run.events.complete, 0);
+    assert.equal(modelLoads[0].model.opening, sampleCrateOpening(elapsed, assets.items.length).lid);
+    const draws = renderers[0].renders;
+    run.update({ onFrame: () => {} });
+    advanceFrame(Math.min(25, duration - elapsed));
+    assert.equal(renderers[0].renders, draws + 1);
+  }
+  assert.equal(run.events.complete, 1);
+  assert.equal(frames.size, 0);
+  assert.deepEqual(run.events.errors, []);
+});
+
+test('a failed final draw never reports a completed reveal', async () => {
+  const assets = previews();
+  const run = harness({ assets });
+  await act(async () => {});
+  settle();
+  run.update({ opening: true });
+  advanceFrame();
+  renderers[0].shaderFailure = 'render';
+  advanceFrame(crateOpeningDuration(assets.items.length));
+  assert.equal(run.events.complete, 0);
+  assert.equal(run.events.errors.length, 1);
+  assert.equal(renderers[0].disposed, true);
+  assert.equal(frames.size, 0);
+});
+
+test('hidden documents stop drawing and do not consume the opening timeline', async () => {
+  const run = harness({ assets: previews() });
+  await act(async () => {});
+  settle();
+  run.update({ opening: true });
   for (let index = 0; index < 8; index++) advanceFrame();
   const progress = modelLoads[0].model.opening;
+  assert.ok(progress > 0 && progress < 1);
   act(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
     document.dispatchEvent(new window.Event('visibilitychange'));

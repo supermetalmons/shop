@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { OBB } from 'three/addons/math/OBB.js';
 import { createCrateSprites, CRATE_SPRITE_BOUNDS } from '../../../../src/ethereum/warehouse/crateSprites.ts';
-import { createWarehouseCrateLayout, sampleWarehouseCrate, warehouseFracture, warehouseRenderDensity,
+import { createWarehouseCrateLayout, sampleWarehouseCrate, warehouseFracture,
   WAREHOUSE_CRITICAL_CONTACT_MS, WAREHOUSE_CRATE_RELEASE_MS,
   WAREHOUSE_CRATE_TRAVEL_MS, WAREHOUSE_OPEN_DURATION_MS } from '../../../../src/ethereum/warehouse/warehouseMotion.ts';
 import { WAREHOUSE_BOUNDS } from '../../../../src/ethereum/warehouse/warehouseModel.ts';
@@ -122,14 +122,4 @@ test('contact precedes fracture and crates stay inside until the shell clears', 
     sampleWarehouseCrate(pose, index, 0, true, object);
     assert.deepEqual(object.matrix.elements, landed.elements);
   });
-});
-
-test('warehouse density keeps high-DPI and large viewports within the pixel budget', () => {
-  for (const [width, height] of [[320, 568], [844, 390], [1440, 900], [5120, 2880]]) {
-    for (const ratio of [1, 1.5, 2, 3, 4]) {
-      const density = warehouseRenderDensity(width, height, ratio);
-      assert.ok(density > 0 && density <= 2 && density <= ratio);
-      assert.ok(width * height * density ** 2 <= 3_000_000.001);
-    }
-  }
 });

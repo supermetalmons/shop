@@ -1,38 +1,24 @@
-import { useLayoutEffect, useRef } from 'react';
 import * as THREE from 'three';
 import type { OverlayRect } from '../../shop/reveal/types';
-import type { CratePreviewAssets } from '../crate/crateAssets';
+import { useRevealScene, type RevealSceneContext, type RevealSceneProps } from '../revealSceneLifecycle';
 import { createCrateSprites } from './crateSprites';
 import type { WarehouseCrateImage } from './warehouseAssets';
-import { createWarehouseModel, WAREHOUSE_BOUNDS, WAREHOUSE_CAMERA, WAREHOUSE_IMAGE_ASPECT } from './warehouseModel';
-import { clamp, createWarehouseCrateLayout, sampleWarehouseCrate, smooth, warehouseFracture, warehouseRenderDensity,
+import { createWarehouseModel, type WarehouseModel, WAREHOUSE_BOUNDS, WAREHOUSE_CAMERA, WAREHOUSE_IMAGE_ASPECT } from './warehouseModel';
+import { clamp, createWarehouseCrateLayout, sampleWarehouseCrate, smooth, warehouseFracture,
   WAREHOUSE_CRATE_COUNT, WAREHOUSE_CRITICAL_CONTACT_MS, WAREHOUSE_HIT_CONTACT_MS, WAREHOUSE_HIT_DURATION_MS,
   WAREHOUSE_OPEN_DURATION_MS, WAREHOUSE_REDUCED_DURATION_MS, type WarehouseCratePose } from './warehouseMotion';
 
 export type WarehouseHit = { id: number; x: number; y: number };
-export type WarehouseSceneProps = {
-  assets: CratePreviewAssets | null;
+export type WarehouseSceneProps = RevealSceneProps & {
   crateImage: WarehouseCrateImage | null;
   hits: readonly WarehouseHit[];
-  opening: boolean;
-  active: boolean;
-  closing?: boolean;
-  suspended: boolean;
-  reducedMotion: boolean;
-  viewport: OverlayRect;
   containerRect: OverlayRect;
-  onReady: () => void;
-  onAssetsReady: () => void;
-  onComplete: () => void;
-  onError: (error: Error) => void;
-  onFrame: () => void;
   onImpact: (critical: boolean) => void;
-  inspectionTime?: number;
 };
 
-function createScene(host: HTMLDivElement, props: () => WarehouseSceneProps) {
-  const scene = new THREE.Scene();
-  const modelRequest = new AbortController();
+function createScene({
+  host, props, scene, renderer, model, signal, checkRenderer, present,
+}: RevealSceneContext<WarehouseSceneProps, WarehouseModel>) {
   const camera = new THREE.PerspectiveCamera(WAREHOUSE_CAMERA.fov, WAREHOUSE_IMAGE_ASPECT, 0.1, 180);
   const referencePosition = new THREE.Vector3(...WAREHOUSE_CAMERA.position);
   const referenceTarget = new THREE.Vector3(...WAREHOUSE_CAMERA.target);
@@ -90,19 +76,9 @@ function createScene(host: HTMLDivElement, props: () => WarehouseSceneProps) {
   shadows.visible = false;
   scene.add(shadows);
 
-  let renderer: THREE.WebGLRenderer | undefined;
-  let model: Awaited<ReturnType<typeof createWarehouseModel>> | undefined;
   let crates: ReturnType<typeof createCrateSprites> | undefined;
   let poses: WarehouseCratePose[] = [];
   let imageSource: WarehouseCrateImage | null = null;
-  let disposed = false;
-  let failed = false;
-  let shaderFailed = false;
-  let frame = 0;
-  let time = 0;
-  let previousTime = 0;
-  let wasRenderable = false;
-  let ready = false;
   let assetsReady = false;
   let complete = false;
   let openingReduced: boolean | null = null;
@@ -118,14 +94,8 @@ function createScene(host: HTMLDivElement, props: () => WarehouseSceneProps) {
   let particleCursor = 0;
   let recoilAt = -Infinity;
   let recoilStrength = 0;
-  let width = 0;
-  let height = 0;
   let finalDistance = referenceDistance;
 
-  const canRender = () => !disposed && !failed && props().active && !props().suspended && !document.hidden;
-  function invalidate() {
-    if (canRender() && !frame) frame = requestAnimationFrame(render);
-  }
   function clearCrates() {
     crates?.root.removeFromParent();
     crates?.dispose();
@@ -139,15 +109,7 @@ function createScene(host: HTMLDivElement, props: () => WarehouseSceneProps) {
     shadows.visible = false;
   }
   function dispose() {
-    if (disposed) return;
-    disposed = true;
-    modelRequest.abort();
-    cancelAnimationFrame(frame);
-    frame = 0;
-    document.removeEventListener('visibilitychange', visibilityChange);
-    renderer?.domElement.removeEventListener('webglcontextlost', contextLost);
     clearCrates();
-    model?.dispose();
     iceGeometry.dispose();
     iceMaterial.dispose();
     shardGeometry.dispose();
@@ -157,29 +119,10 @@ function createScene(host: HTMLDivElement, props: () => WarehouseSceneProps) {
     shadowTexture.dispose();
     shadowMaterial.dispose();
     shadows.dispose();
-    renderer?.dispose();
-    if (renderer && !renderer.getContext().isContextLost()) renderer.forceContextLoss();
-    renderer?.domElement.remove();
-  }
-  function fail(error: unknown) {
-    if (failed || disposed) return;
-    failed = true;
-    dispose();
-    props().onError(error instanceof Error ? error : new Error('The 3D display was interrupted.'));
-  }
-  function contextLost(event: Event) { event.preventDefault(); fail(new Error('The 3D display was interrupted.')); }
-  function checkRenderer() {
-    if (shaderFailed || renderer?.getContext().isContextLost()) throw new Error('Unable to prepare the warehouse display.');
-  }
-  function visibilityChange() {
-    const renderable = canRender();
-    if (!renderable || !wasRenderable) previousTime = 0;
-    wasRenderable = renderable;
-    if (!renderable) { cancelAnimationFrame(frame); frame = 0; }
-    else invalidate();
   }
   function fitPile() {
-    if (!crates || !poses.length || !width || !height) return;
+    if (!crates || !poses.length) return;
+    const { width, height } = props().viewport;
     pileBounds.makeEmpty();
     poses.forEach((pose, index) => {
       sampleWarehouseCrate(pose, index, WAREHOUSE_OPEN_DURATION_MS, true, object);
@@ -214,54 +157,37 @@ function createScene(host: HTMLDivElement, props: () => WarehouseSceneProps) {
     camera.setViewOffset(rect.width, rect.height, viewport.left - rect.left, viewport.top - rect.top, viewport.width, viewport.height);
     camera.updateMatrixWorld(true);
   }
-  function resize() {
-    if (!renderer || disposed) return;
-    const viewport = props().viewport;
-    if (!viewport.width || !viewport.height || !props().containerRect.width || !props().containerRect.height) return;
-    if (width !== viewport.width || height !== viewport.height) {
-      width = viewport.width;
-      height = viewport.height;
-      renderer.setPixelRatio(warehouseRenderDensity(width, height, window.devicePixelRatio));
-      renderer.setSize(width, height, false);
-    }
-    fitPile();
-  }
   function syncAssets() {
     if (props().assets && props().assets!.items.length !== WAREHOUSE_CRATE_COUNT) {
-      fail(new Error('Unable to arrange the warehouse results.'));
-      return;
+      throw new Error('Unable to arrange the warehouse results.');
     }
     if (props().crateImage === imageSource) return;
     clearCrates();
     imageSource = props().crateImage;
     if (!imageSource) return;
-    try {
-      const value = createCrateSprites(WAREHOUSE_CRATE_COUNT, imageSource);
-      crates = value;
-      scene.add(value.root);
-      poses = createWarehouseCrateLayout(value.bounds, WAREHOUSE_CRATE_COUNT);
-      poses.forEach((pose, index) => { sampleWarehouseCrate(pose, index, 0, false, object); value.setMatrixAt(index, object.matrix); });
-      value.root.visible = false;
-      value.commit();
-      const unique = new Set<THREE.Texture>();
-      value.root.traverse(child => {
-        if (!(child instanceof THREE.Mesh)) return;
-        for (const material of Array.isArray(child.material) ? child.material : [child.material]) {
-          const texture = (material as THREE.MeshBasicMaterial).map;
-          if (texture) unique.add(texture);
-        }
-      });
-      textures = [...unique];
-      fitPile();
-      invalidate();
-    } catch (error) { fail(error); }
+    const value = createCrateSprites(WAREHOUSE_CRATE_COUNT, imageSource);
+    crates = value;
+    scene.add(value.root);
+    poses = createWarehouseCrateLayout(value.bounds, WAREHOUSE_CRATE_COUNT);
+    poses.forEach((pose, index) => { sampleWarehouseCrate(pose, index, 0, false, object); value.setMatrixAt(index, object.matrix); });
+    value.root.visible = false;
+    value.commit();
+    const unique = new Set<THREE.Texture>();
+    value.root.traverse(child => {
+      if (!(child instanceof THREE.Mesh)) return;
+      for (const material of Array.isArray(child.material) ? child.material : [child.material]) {
+        const texture = (material as THREE.MeshBasicMaterial).map;
+        if (texture) unique.add(texture);
+      }
+    });
+    textures = [...unique];
   }
   function warmAssets() {
-    if (!renderer || !model || !crates || assetsReady) return false;
+    if (!crates || assetsReady) return false;
     if (warmStep < textures.length) { renderer.initTexture(textures[warmStep++]); return true; }
     if (warmStep === textures.length) {
       renderer.compile(scene, camera);
-      checkRenderer();
+      checkRenderer('Unable to prepare the warehouse display.');
       warmStep++;
       return true;
     }
@@ -277,9 +203,9 @@ function createScene(host: HTMLDivElement, props: () => WarehouseSceneProps) {
     meteor.position.copy(cameraTarget);
     try {
       renderer.render(scene, camera);
-      checkRenderer();
+      checkRenderer('Unable to prepare the warehouse display.');
     } finally {
-      if (!disposed) renderer.setRenderTarget(null);
+      if (!signal.aborted) renderer.setRenderTarget(null);
       model.root.visible = true;
       crates.root.visible = cratesVisible;
       shards.visible = shardsVisible;
@@ -294,16 +220,16 @@ function createScene(host: HTMLDivElement, props: () => WarehouseSceneProps) {
     return false;
   }
   function aim(hit: WarehouseHit | undefined, critical: boolean) {
-    model!.setFracture(0);
-    model!.setRecoil(0, 0, 0);
+    model.setFracture(0);
+    model.setRecoil(0, 0, 0);
     cameraPose(0);
     const { viewport, containerRect: rect } = props();
     const x = rect.left + ((hit?.x ?? 0) + 1) * rect.width / 2;
     const y = rect.top + ((hit?.y ?? 0) + 1) * rect.height / 2;
     pointer.set((x - viewport.left) / viewport.width * 2 - 1, 1 - (y - viewport.top) / viewport.height * 2);
     raycaster.setFromCamera(pointer, camera);
-    model!.root.updateMatrixWorld(true);
-    const intersection = raycaster.intersectObjects(model!.hitMeshes, false)[0];
+    model.root.updateMatrixWorld(true);
+    const intersection = raycaster.intersectObjects(model.hitMeshes, false)[0];
     if (intersection) meteorTarget.copy(intersection.point);
     else meteorTarget.set(0, 0.4, WAREHOUSE_BOUNDS.depth / 2);
     meteorStart.copy(meteorTarget).addScaledVector(referenceDirection, critical ? 11 : 8);
@@ -388,154 +314,107 @@ function createScene(host: HTMLDivElement, props: () => WarehouseSceneProps) {
     recoilAt = -Infinity;
     meteor.visible = false;
     particles.forEach(particle => { particle.born = -Infinity; });
-    model?.setDamage(0);
-    model?.setFracture(0);
-    model?.setOpacity(1);
+    model.setDamage(0);
+    model.setFracture(0);
+    model.setOpacity(1);
   }
-  function render(now: number) {
-    frame = 0;
-    if (!canRender() || !renderer || !model || !width || !height) { previousTime = 0; return; }
-    time += previousTime ? Math.max(0, now - previousTime) : 0;
-    previousTime = now;
-    try {
-      const inspecting = props().inspectionTime !== undefined;
-      cameraPose(0);
-      const warming = warmAssets();
-      if (disposed) return;
-      let moving = false;
-      meteor.visible = false;
-      if (!inspecting && openingStarted === null && normalHits < Math.min(2, props().hits.length)) {
-        if (hitStarted === null) { hitStarted = time; contacted = false; aim(props().hits[normalHits], false); }
-        const elapsed = time - hitStarted;
-        if (!contacted) animateMeteor(elapsed, false, props().reducedMotion);
-        if (!contacted && elapsed >= (props().reducedMotion ? 0 : WAREHOUSE_HIT_CONTACT_MS)) {
-          contacted = true;
-          model.setDamage(normalHits + 1, meteorTarget);
-          burst(false, time, props().reducedMotion);
-          props().onImpact(false);
-          if (disposed) return;
-        }
-        if (elapsed >= (props().reducedMotion ? 100 : WAREHOUSE_HIT_DURATION_MS)) { normalHits++; hitStarted = null; }
-        moving = true;
+  function render(time: number) {
+    const inspecting = props().inspectionTime !== undefined;
+    cameraPose(0);
+    const warming = warmAssets();
+    if (signal.aborted) return;
+    let moving = false;
+    meteor.visible = false;
+    if (!inspecting && openingStarted === null && normalHits < Math.min(2, props().hits.length)) {
+      if (hitStarted === null) { hitStarted = time; contacted = false; aim(props().hits[normalHits], false); }
+      const elapsed = time - hitStarted;
+      if (!contacted) animateMeteor(elapsed, false, props().reducedMotion);
+      if (!contacted && elapsed >= (props().reducedMotion ? 0 : WAREHOUSE_HIT_CONTACT_MS)) {
+        contacted = true;
+        model.setDamage(normalHits + 1, meteorTarget);
+        burst(false, time, props().reducedMotion);
+        props().onImpact(false);
+        if (signal.aborted) return;
       }
-      if (!inspecting && props().opening && props().assets && assetsReady && normalHits >= 2 && hitStarted === null && openingStarted === null) {
-        openingStarted = time;
-        openingReduced = props().reducedMotion;
+      if (elapsed >= (props().reducedMotion ? 100 : WAREHOUSE_HIT_DURATION_MS)) { normalHits++; hitStarted = null; }
+      moving = true;
+    }
+    if (!inspecting && props().opening && props().assets && assetsReady && normalHits >= 2 && hitStarted === null && openingStarted === null) {
+      openingStarted = time;
+      openingReduced = props().reducedMotion;
+      aim(props().hits[2], true);
+    }
+    let elapsed = inspecting ? Math.max(0, props().inspectionTime!) : openingStarted === null ? -1 : time - openingStarted;
+    if (!inspecting && !complete && openingStarted !== null && props().reducedMotion) openingReduced = true;
+    const reduced = inspecting ? props().reducedMotion : openingReduced ?? props().reducedMotion;
+    const duration = reduced ? WAREHOUSE_REDUCED_DURATION_MS : WAREHOUSE_OPEN_DURATION_MS;
+    if (complete && !inspecting) elapsed = duration;
+    if (elapsed >= 0 && props().assets && assetsReady) {
+      if (inspecting) {
+        model.setDamage(0);
+        const damageCount = Math.min(2, props().hits.length);
+        for (let index = 0; index < damageCount; index++) {
+          aim(props().hits[index], false);
+          model.setDamage(index + 1, meteorTarget);
+        }
         aim(props().hits[2], true);
+        particles.forEach(particle => { particle.born = -Infinity; });
+        particleCursor = 0;
+        recoilAt = -Infinity;
+        if (elapsed >= (reduced ? 0 : WAREHOUSE_CRITICAL_CONTACT_MS)) {
+          model.setDamage(damageCount + 1, meteorTarget);
+          burst(true, WAREHOUSE_CRITICAL_CONTACT_MS, reduced);
+        }
       }
-      let elapsed = inspecting ? Math.max(0, props().inspectionTime!) : openingStarted === null ? -1 : time - openingStarted;
-      if (!inspecting && !complete && openingStarted !== null && props().reducedMotion) openingReduced = true;
-      const reduced = inspecting ? props().reducedMotion : openingReduced ?? props().reducedMotion;
-      const duration = reduced ? WAREHOUSE_REDUCED_DURATION_MS : WAREHOUSE_OPEN_DURATION_MS;
-      if (complete && !inspecting) elapsed = duration;
-      if (elapsed >= 0 && props().assets && assetsReady) {
-        if (inspecting) {
-          model.setDamage(0);
-          const damageCount = Math.min(2, props().hits.length);
-          for (let index = 0; index < damageCount; index++) {
-            aim(props().hits[index], false);
-            model.setDamage(index + 1, meteorTarget);
-          }
-          aim(props().hits[2], true);
-          particles.forEach(particle => { particle.born = -Infinity; });
-          particleCursor = 0;
-          recoilAt = -Infinity;
-          if (elapsed >= (reduced ? 0 : WAREHOUSE_CRITICAL_CONTACT_MS)) {
-            model.setDamage(damageCount + 1, meteorTarget);
-            burst(true, WAREHOUSE_CRITICAL_CONTACT_MS, reduced);
-          }
-        }
-        animateMeteor(elapsed, true, reduced);
-        if (!criticalContacted && elapsed >= (reduced ? 0 : WAREHOUSE_CRITICAL_CONTACT_MS) && !inspecting) {
-          criticalContacted = true;
-          model.setDamage(3, meteorTarget);
-          burst(true, time, reduced);
-          props().onImpact(true);
-          if (disposed) return;
-        }
-        if (reduced) {
-          model.setFracture(0);
-          model.setOpacity(1 - smooth(elapsed / duration));
-        } else {
-          model.setOpacity(1);
-          model.setFracture(warehouseFracture(elapsed));
-        }
-        cameraPose(reduced ? 1 : smooth((elapsed - 450) / 1750));
-        updateCrates(elapsed, reduced);
-        moving = moving || elapsed < duration && !inspecting;
-      } else {
+      animateMeteor(elapsed, true, reduced);
+      if (!criticalContacted && elapsed >= (reduced ? 0 : WAREHOUSE_CRITICAL_CONTACT_MS) && !inspecting) {
+        criticalContacted = true;
+        model.setDamage(3, meteorTarget);
+        burst(true, time, reduced);
+        props().onImpact(true);
+        if (signal.aborted) return;
+      }
+      if (reduced) {
         model.setFracture(0);
+        model.setOpacity(1 - smooth(elapsed / duration));
+      } else {
         model.setOpacity(1);
-        if (crates) updateCrates(0, false);
+        model.setFracture(warehouseFracture(elapsed));
       }
-      const recoilAge = ((inspecting ? elapsed : time) - recoilAt) / 1000;
-      const recoil = !reduced && recoilAge >= 0 && recoilAge < 0.55
-        ? Math.sin(recoilAge * 35) * Math.exp(-recoilAge * 8) * recoilStrength : 0;
-      model.setRecoil(props().hits[inspecting ? 2 : Math.min(normalHits, 2)]?.x ?? 0, 0, recoil);
-      const particlesMoving = updateShards(inspecting ? elapsed : time, reduced);
-      renderer.render(scene, camera);
-      checkRenderer();
-      if (!ready) { ready = true; host.dataset.warehouseReady = 'true'; props().onReady(); }
-      if (disposed) return;
-      props().onFrame();
-      if (disposed) return;
-      if (!complete && !inspecting && elapsed >= duration && assetsReady) {
-        complete = true;
-        host.dataset.complete = 'true';
-        props().onComplete();
-      }
-      if (disposed) return;
-      const animating = warming || moving || !inspecting && (particlesMoving || Math.abs(recoil) > 0.001);
-      host.dataset.drawCalls = String(renderer.info.render.calls);
-      host.dataset.triangles = String(renderer.info.render.triangles);
-      host.dataset.textures = String(renderer.info.memory.textures);
-      host.dataset.animating = String(animating);
-      host.dataset.phase = complete ? 'complete' : elapsed >= 0 ? 'opening' : props().hits.length >= 3 ? 'charged' : 'sealed';
-      if (animating) invalidate();
-      else previousTime = 0;
-    } catch (error) { fail(error); }
+      cameraPose(reduced ? 1 : smooth((elapsed - 450) / 1750));
+      updateCrates(elapsed, reduced);
+      moving = moving || elapsed < duration && !inspecting;
+    } else {
+      model.setFracture(0);
+      model.setOpacity(1);
+      if (crates) updateCrates(0, false);
+    }
+    const recoilAge = ((inspecting ? elapsed : time) - recoilAt) / 1000;
+    const recoil = !reduced && recoilAge >= 0 && recoilAge < 0.55
+      ? Math.sin(recoilAge * 35) * Math.exp(-recoilAge * 8) * recoilStrength : 0;
+    model.setRecoil(props().hits[inspecting ? 2 : Math.min(normalHits, 2)]?.x ?? 0, 0, recoil);
+    const particlesMoving = updateShards(inspecting ? elapsed : time, reduced);
+    present(camera, 'warehouseReady');
+    if (signal.aborted) return;
+    if (!complete && !inspecting && elapsed >= duration && assetsReady) {
+      complete = true;
+      host.dataset.complete = 'true';
+      props().onComplete();
+    }
+    if (signal.aborted) return;
+    host.dataset.phase = complete ? 'complete' : elapsed >= 0 ? 'opening' : props().hits.length >= 3 ? 'charged' : 'sealed';
+    return warming || moving || !inspecting && (particlesMoving || Math.abs(recoil) > 0.001);
   }
   function sync() {
-    if (disposed) return;
     if (!props().hits.length && lastHitCount) resetHits();
     lastHitCount = props().hits.length;
-    resize();
     syncAssets();
-    visibilityChange();
+    fitPile();
   }
-  try {
-    renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' });
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.NoToneMapping;
-    renderer.debug.onShaderError = () => { shaderFailed = true; };
-    renderer.domElement.style.cssText = 'display:block;width:100%;height:100%';
-    renderer.domElement.setAttribute('aria-hidden', 'true');
-    renderer.domElement.addEventListener('webglcontextlost', contextLost);
-    host.append(renderer.domElement);
-    document.addEventListener('visibilitychange', visibilityChange);
-    resize();
-    void createWarehouseModel({ signal: modelRequest.signal }).then(value => {
-      if (disposed) { value.dispose(); return; }
-      model = value;
-      scene.add(value.root);
-      sync();
-    }).catch(fail);
-  } catch (error) { queueMicrotask(() => fail(error)); }
-  return { sync, dispose };
+  return { targetRect: () => props().containerRect, sync, render, dispose };
 }
 
 export default function WarehouseScene(props: WarehouseSceneProps) {
-  const host = useRef<HTMLDivElement>(null);
-  const current = useRef(props);
-  const controller = useRef<ReturnType<typeof createScene> | null>(null);
-  current.current = props;
-  useLayoutEffect(() => {
-    if (!host.current) return;
-    controller.current = createScene(host.current, () => current.current);
-    return () => { controller.current?.dispose(); controller.current = null; };
-  }, []);
-  useLayoutEffect(() => { controller.current?.sync(); });
-  return <div ref={host} className="crate-reveal__scene warehouse-reveal__scene" aria-hidden="true"
-    style={{ position: 'fixed', left: props.viewport.left, top: props.viewport.top, width: props.viewport.width,
-      height: props.viewport.height, pointerEvents: 'none', visibility: (props.active || props.closing) && !props.suspended ? 'visible' : 'hidden' }} />;
+  const scene = useRevealScene(props, createWarehouseModel, createScene);
+  return <div {...scene} className="crate-reveal__scene warehouse-reveal__scene" aria-hidden="true" />;
 }

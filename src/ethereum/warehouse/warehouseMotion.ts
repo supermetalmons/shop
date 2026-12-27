@@ -97,7 +97,3 @@ export function sampleWarehouseCrate(pose: WarehouseCratePose, index: number, el
 export function warehouseFracture(elapsedMs: number) {
   return smooth((elapsedMs - WAREHOUSE_CRITICAL_CONTACT_MS) / 900);
 }
-
-export function warehouseRenderDensity(width: number, height: number, ratio: number) {
-  return Math.min(Math.max(1, ratio || 1), 2, Math.sqrt(3_000_000 / Math.max(1, width * height)));
-}

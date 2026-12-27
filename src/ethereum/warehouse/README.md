@@ -18,8 +18,8 @@ loads when the overlay opens and is reused for both the
 scene and fallback. Texture upload, compilation, and the offscreen warm render
 are staged independently of confirmation; result arrival does not build or load a model.
 The critical meteor launches only when the reveal can run continuously, without
-a held meteor or waiting note. The scene renders only while preparing, animating
-or responding to input and resize. Hidden or suspended
+a held meteor or waiting note. The [shared renderer lifecycle](../revealSceneLifecycle.ts)
+draws during preparation, animation and updates. Hidden, suspended and zero-sized
 scenes pause without consuming animation time.
 
 Enabling reduced motion during destruction finishes with the short reveal.

@@ -181,7 +181,6 @@ const productionExportBaseline = [
   ["src/config/deployment.ts","exports","DROP_METADATA_IPFS_GATEWAY","tooling","scripts/shared/deploymentRegistryValidation.ts"],
   ["src/config/deployment.ts","exports","FRONTEND_DROPS","test","tests/integration/deploymentRegistry.test.ts"],
   ["src/ethereum/checkoutReservations.ts","exports","checkoutReservesItems","compatibility","src/shop/README.md"],
-  ["src/ethereum/crate/CrateScene.tsx","exports","crateRenderDensity","test","tests/features/ethereum/viewer/ethereumCrateScene.test.ts"],
   ["src/ethereum/crate/crateFlow.ts","exports","advanceCrateFlow","test","tests/features/ethereum/viewer/ethereumCrateFlow.test.ts"],
   ["src/ethereum/crate/crateFlow.ts","exports","CRATE_OPEN_DURATION_MS","test","tests/features/ethereum/viewer/ethereumCrateFlow.test.ts"],
   ["src/ethereum/crate/crateFlow.ts","exports","CRATE_REDUCED_DURATION_MS","test","tests/features/ethereum/viewer/ethereumCrateFlow.test.ts"],

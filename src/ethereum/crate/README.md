@@ -5,6 +5,11 @@ submission and confirmed reveal flow remains authoritative. Three crate hits,
 all decoded preview images, and GPU preparation must finish before opening.
 The scene's completion callback starts the presentation's dismissal cooldown.
 
+The crate and warehouse use the [same renderer lifecycle](../revealSceneLifecycle.ts).
+React updates request a redraw without resetting the animation clock. Each scene
+returns whether it needs another frame and releases its own geometry and textures
+on disposal. The overlay keeps the preview canvases available for fallback.
+
 `crateModel.ts` contains the geometry and calibrated camera. Exterior UVs project
 `public/111k/crate-reference-v16.webp`, a byte-identical local mirror of
 <https://cdn.lil.org/nft/111k/crate.webp>, onto real timber geometry. The camera,
@@ -15,7 +20,9 @@ Unphotographed interior surfaces use wood samples from the same image.
 
 `crateAssets.ts` prepares up to four previews at a time, retaining at most 512px
 on each image's longest edge. The scene warms two textures per frame before
-declaring readiness. No video or artwork model is loaded during unpacking.
+declaring readiness. If previews change mid-opening, the animation pauses until
+the new textures are ready and resumes with the same elapsed time. No video or
+artwork model is loaded during unpacking.
 
 ## Local preview
 

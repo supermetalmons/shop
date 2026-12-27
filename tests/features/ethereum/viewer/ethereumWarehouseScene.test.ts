@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import type { WarehouseSceneProps } from '../../../../src/ethereum/warehouse/WarehouseScene.tsx';
 import type { CratePreviewAssets } from '../../../../src/ethereum/crate/crateAssets.ts';
 import { WAREHOUSE_BOUNDS } from '../../../../src/ethereum/warehouse/warehouseModel.ts';
+import { WAREHOUSE_OPEN_DURATION_MS, warehouseFracture } from '../../../../src/ethereum/warehouse/warehouseMotion.ts';
 import { setupFrontendDom } from '../../../helpers/frontendDom.ts';
 
 const { dom } = setupFrontendDom();
@@ -38,8 +39,7 @@ class Renderer {
   renders = 0;
   pixelRatio = 1;
   constructor() { renderers.push(this); }
-  setPixelRatio(ratio: number) { this.pixelRatio = ratio; }
-  setSize() {}
+  setDrawingBufferSize(_width: number, _height: number, ratio: number) { this.pixelRatio = ratio; }
   setRenderTarget(target: THREE.WebGLRenderTarget | null) { this.target = target; }
   getContext() { return { isContextLost: () => this.lost }; }
   initTexture(texture: THREE.Texture) { assert.equal(this.disposed, false); this.initialized.push(texture); }
@@ -136,7 +136,7 @@ const bridge = '__ethereumWarehouseSceneTest';
 Object.defineProperty(globalThis, bridge, { configurable: true, value: { Renderer, createModel, createCrates } });
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith('/warehouse/WarehouseScene.tsx')) {
+    if (context.parentURL?.endsWith('/warehouse/WarehouseScene.tsx') || context.parentURL?.endsWith('/ethereum/revealSceneLifecycle.ts')) {
       if (specifier === 'three') return { url: 'test:warehouse-three', shortCircuit: true };
       if (specifier.endsWith('/warehouseModel')) return { url: 'test:warehouse-model', shortCircuit: true };
       if (specifier.endsWith('/crateSprites')) return { url: 'test:warehouse-crates', shortCircuit: true };
@@ -365,21 +365,40 @@ test('suspension defers GPU preparation and freezes the opening across a long pa
   assert.equal(run.events.complete, 1);
 });
 
-test('unrelated React updates do not freeze the active opening clock', async () => {
+test('a zero-sized target pauses the clock until the viewport is usable again', async () => {
   const run = harness({ assets: previews(), hits, opening: true });
   await act(async () => {});
+  for (let index = 0; index < 45; index++) await advanceFrame();
   const model = modelLoads[0].model;
-  for (let index = 0; model.fracture === 0 && index < 100; index++) await advanceFrame(25);
-  assert.ok(model.fracture > 0 && model.fracture < 1);
-  let previous = model.fracture;
-  for (let index = 0; index < 8; index++) {
-    run.update({ onFrame: () => {} });
-    await advanceFrame(25);
-    assert.ok(model.fracture > previous, 'A parent update must not discard the next frame interval.');
-    previous = model.fracture;
-  }
+  const fracture = model.fracture;
+  assert.ok(fracture > 0 && fracture < 1);
+  run.update({ containerRect: { left: 0, top: 0, width: 0, height: 0 } });
+  assert.equal(frames.size, 0);
+  time += 5000;
+  run.update({ containerRect: { left: 0, top: 0, width: 600, height: 400 },
+    viewport: { left: 0, top: 0, width: 3840, height: 2160 } });
+  await advanceFrame();
+  assert.equal(model.fracture, fracture);
+  assert.ok(3840 * 2160 * renderers[0].pixelRatio ** 2 <= 3_000_000.001);
   await settle();
   assert.equal(run.events.complete, 1);
+  assert.equal(renderers.length, 1);
+});
+
+test('a React update on every frame preserves the full warehouse opening timeline', async () => {
+  const run = harness({ assets: previews(), hits });
+  await settle();
+  run.update({ opening: true });
+  await advanceFrame();
+  for (let elapsed = 0; elapsed < WAREHOUSE_OPEN_DURATION_MS; elapsed += 25) {
+    assert.equal(run.events.complete, 0);
+    assert.equal(modelLoads[0].model.fracture, warehouseFracture(elapsed));
+    run.update({ onFrame: () => {} });
+    await advanceFrame(Math.min(25, WAREHOUSE_OPEN_DURATION_MS - elapsed));
+  }
+  assert.equal(run.events.complete, 1);
+  assert.equal(frames.size, 0);
+  assert.deepEqual(run.events.errors, []);
 });
 
 test('hidden documents pause hits and opening without consuming animation time', async () => {
@@ -387,6 +406,7 @@ test('hidden documents pause hits and opening without consuming animation time',
   await act(async () => {});
   for (let index = 0; index < 45; index++) await advanceFrame();
   const fracture = modelLoads[0].model.fracture;
+  assert.ok(fracture > 0 && fracture < 1);
   act(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
     document.dispatchEvent(new window.Event('visibilitychange'));
