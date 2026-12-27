@@ -809,6 +809,20 @@ function sponsoredFixture(f: ReturnType<typeof fixture>) {
   return { submitted, reads, attempts, request, setLatest(value: TarotBackendClaim | null) { latest = value; } };
 }
 
+test('Tarot status and claim fail closed when the relayer returns an incomplete pending claim', async t => {
+  const f = fixture(t);
+  const backend = sponsoredFixture(f);
+  backend.setLatest({ requestId: backend.request.requestId, state: 'pending', recipient: WALLET, transactionHash: null });
+  const errors = t.mock.method(console, 'error', () => {});
+  for (const path of [TAROT_API_PATHS.status, TAROT_API_PATHS.claim]) {
+    const result = await f.call(path, path === TAROT_API_PATHS.claim ? backend.request : f.credentials);
+    assert.equal(result.response.status, 503);
+    assert.deepEqual(result.body, { ok: false, error: { code: 'unavailable', message: 'Ethereum service is temporarily unavailable.' } });
+  }
+  assert.equal(errors.mock.callCount(), 2);
+  assert.equal(backend.submitted.length, 0);
+});
+
 test('the sale signing fence denies new direct and sponsored reserved claims while ordinary status and unaffected claims work', async t => {
   const f = fixture(t, true, DMX_CLAIM_FENCE.collection);
   const sponsored = sponsoredFixture(f);
@@ -1626,6 +1640,21 @@ function mintOperationFixture(t: TestContext, outcome: 'admit' | 'reject') {
   const finish = async () => { sponsorRelease.resolve(); await Promise.all(deferred); };
   return {f, env, post, activity, entered: sponsorEntered.promise, finish};
 }
+
+test('a mismatched passkey admission never returns a successful claim or a safe-to-retry refusal', async t => {
+  const { f, post, activity } = mintOperationFixture(t, 'admit');
+  const operationId = crypto.randomUUID();
+  const scope = { tokenId: 1, expectedCollection: CONTRACT, expectedWallet: WALLET };
+  const sender = f.env.TAROT_CLAIM_RELAYER!.getByName('tarot-claims:11155111');
+  f.env.TAROT_CLAIM_RELAYER = { getByName: () => ({ ...sender, async readPasskeyClaim() {
+    return { state: 'admitted', backendClaim: { requestId: operationId, recipient: OTHER, state: 'pending', transactionHash: HASH } };
+  } }) };
+  const before = activity();
+  const unavailable = { status: 503, body: { ok: false, error: { code: 'unavailable', message: 'Ethereum service is temporarily unavailable.' } } };
+  assert.deepEqual(await post('claim/status', { ...scope, operationId }), unavailable);
+  assert.deepEqual(await post('claim/submit', { ...scope, ...f.credentials, requestId: operationId }), unavailable);
+  assert.deepEqual(activity(), before);
+});
 
 test('scoped claim status reads a durable queued or admitted operation without submitting work', async t => {
   const {f, env, post, activity, entered, finish} = mintOperationFixture(t, 'admit');

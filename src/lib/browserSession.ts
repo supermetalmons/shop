@@ -1,18 +1,18 @@
+import type { BrowserSession } from '../../shared/api/browserSession';
+import type { ApiRoute } from '../../shared/api/validatedRoute';
 import { AUTHENTICATED_API_ORIGIN } from './authenticatedApiOrigin';
 import { readSessionJson } from './sessionResponse';
 
 const REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
-const REQUEST_TIMEOUT_MS = 20_000;
-
-type BrowserSession = {
-  subject: string;
-  refreshedAt: number;
-  expiresAt: number;
-};
 
 type BrowserSessionListener = (subject: string | null, reason?: 'session-renewed') => void;
 
-export function createBrowserSessionClient(options: { storageKey: string; lockName: string; sessionPath: string; logoutPath?: string }) {
+export function createBrowserSessionClient(options: {
+  storageKey: string;
+  lockName: string;
+  route: ApiRoute<string, number, BrowserSession>;
+  logoutPath?: string;
+}) {
   const STORAGE_KEY = options.storageKey;
   const LOCK_NAME = options.lockName;
   const listeners = new Set<BrowserSessionListener>();
@@ -22,20 +22,7 @@ export function createBrowserSessionClient(options: { storageKey: string; lockNa
   let memorySession: BrowserSession | null = null;
 
   function parseSession(value: unknown, nowMs = Date.now()): BrowserSession | null {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-    const raw = value as Partial<BrowserSession>;
-    const subject = typeof raw.subject === 'string' ? raw.subject : '';
-    const refreshedAt = Number(raw.refreshedAt);
-    const expiresAt = Number(raw.expiresAt);
-    if (
-      !/^anon:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(subject) ||
-      !Number.isSafeInteger(refreshedAt) ||
-      !Number.isSafeInteger(expiresAt) ||
-      refreshedAt < 0 ||
-      expiresAt <= nowMs ||
-      refreshedAt > expiresAt
-    ) return null;
-    return { subject, refreshedAt, expiresAt };
+    return options.route.decode(value, nowMs);
   }
 
   function storedValue(): string | null {
@@ -129,7 +116,7 @@ export function createBrowserSessionClient(options: { storageKey: string; lockNa
     const controller = new AbortController();
     const timeout = setTimeout(
       () => controller.abort(new DOMException('Timed out', 'TimeoutError')),
-      REQUEST_TIMEOUT_MS,
+      options.route.timeoutMs,
     );
     let responseReceived = false;
     try {
@@ -219,7 +206,7 @@ export function createBrowserSessionClient(options: { storageKey: string; lockNa
         ) {
           return lockedExisting;
         }
-        const session = responseSession(await call(options.sessionPath));
+        const session = responseSession(await call(options.route.path));
         return writeSession(session);
       }).finally(() => {
         ensurePromise = null;

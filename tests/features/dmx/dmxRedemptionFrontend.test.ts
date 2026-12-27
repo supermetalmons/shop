@@ -120,6 +120,24 @@ test('prepared redemption validates exact selected-card calldata and zero-value 
   assert.throws(() => checkedDmxRedemption(value, config, owner, Array.from({ length: 25 }, (_, i) => String(i + 1)), requestId));
 });
 
+test('dispatch rechecks the current wallet and rejects a quote that expired since preparation', t => {
+  const config = sale();
+  const value = prepared(config);
+  const check = (wallet: string) => checkedDmxRedemption(value, config, wallet, ['7', '8'], requestId);
+  assert.deepEqual(check(owner), value.transaction);
+  assert.throws(() => check(other), /DMX service returned an invalid response/);
+  t.mock.method(Date, 'now', () => value.expiresAtMs);
+  assert.throws(() => check(owner), /DMX service returned an invalid response/);
+});
+
+test('redemption errors retain the shipment fallback and the rejected session token', async t => {
+  const session = { token: 'session', address: owner, chainId: 11155111, dropId: 'divination_machina_x_testnet' as const, expiresAtMs: Date.now() + 60_000 };
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 401 }));
+  await assert.rejects(dmxRedemptionApi.status({ chainId: 11155111, requestId, tokenIds: ['7'] }, session),
+    error => error instanceof EthereumApiError && error.status === 401 && error.rejectedSessionToken === session.token &&
+      error.message === 'Could not prepare your shipment. Please try again.');
+});
+
 test('status parser rejects foreign requests, selections, networks and unfinalized publication', async t => {
   const expected = { chainId: 11155111 as const, requestId, tokenIds: ['7'] };
   const value: DmxRedemptionStatus = { ...expected, orderId: 42, state: 'pending', expiresAtMs: Date.now() + 60_000,

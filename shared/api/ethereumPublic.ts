@@ -10,10 +10,8 @@ import {
   ETHEREUM_MAX_MINT_QUANTITY, ETHEREUM_MAX_RELICS, ETHEREUM_MAX_UNBOX_QUANTITY, normalizeEthereumAddress, normalizeEthereumTokenId,
   type EthereumItemKind,
 } from '../ethereum/protocol.ts';
-import {
-  ethereumAmount, ethereumCount, isEthereumMetadata, matchesEthereumAddress, parseEthereumConfig, parseEthereumInventoryItem,
-  validEthereumCatalogScope, validEthereumNetwork,
-} from './ethereumItems.ts';
+import { ethereumAmount, ethereumCount, matchesEthereumAddress, validEthereumNetwork } from '../ethereum/validation.ts';
+import { isEthereumMetadata, parseEthereumConfig, parseEthereumInventoryItem, validEthereumCatalogScope } from './ethereumItems.ts';
 import { ethereumRoute } from './ethereumRoute.ts';
 import { isRecord } from './validation.ts';
 

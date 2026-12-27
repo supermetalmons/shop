@@ -1,5 +1,8 @@
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils.js';
+import { isRecord } from '../api/validation.ts';
+import { isPositiveSafeInteger } from '../positiveInteger.ts';
+import { ethereumCount } from './validation.ts';
 import { encodeAbi } from './abi.ts';
 import { DMX_SALE_MAX_QUANTITY, DMX_SALE_MAX_REMAINING, validDmxUnitPrice, type DmxSaleConfig } from './dmxSale.ts';
 
@@ -32,26 +35,37 @@ export function compareDmxOffers(a: DmxDiscountOffer, b: DmxDiscountOffer) {
   return diff === 0n ? a.tierId - b.tierId : diff < 0n ? -1 : 1;
 }
 
-export function validDmxDiscountQuote(value: unknown, config: DmxSaleConfig, wallet: string): value is DmxDiscountQuote {
-  const q = value as DmxDiscountQuote | null;
-  if (!q || q.chainId !== 1 || q.chainId !== config.chainId || !config.controllerAddress ||
-    q.controllerAddress !== config.controllerAddress || q.wallet !== wallet.toLowerCase() ||
-    !/^0x[0-9a-f]{40}$/.test(q.wallet) || !/^0x[0-9a-f]{40}$/.test(q.controllerAddress) ||
-    !Number.isSafeInteger(q.blockNumber) || q.blockNumber <= 0 || typeof q.blockHash !== 'string' || !hash.test(q.blockHash) ||
-    typeof q.revision !== 'string' || !/^[1-9][0-9]{0,77}$/.test(q.revision) || BigInt(q.revision) >= 1n << 256n ||
-    ![q.allowance, q.used, q.remaining, q.globalRemaining ?? 0].every(n => Number.isInteger(n) && n >= 0 && n <= DMX_SALE_MAX_REMAINING) ||
-    q.priceWei !== config.priceWei || !validDmxUnitPrice(q.priceWei, true) ||
-    !Array.isArray(q.offers) || q.offers.length > DMX_TIER_COUNT) return false;
+function count(value: unknown, max = DMX_SALE_MAX_REMAINING): value is number {
+  return ethereumCount(value, max);
+}
+
+export type DmxDiscountScope = Pick<DmxSaleConfig, 'chainId' | 'controllerAddress'> & { priceWei: string | null };
+
+export function validDmxDiscountQuote(value: unknown, config: DmxDiscountScope, wallet: string): value is DmxDiscountQuote {
+  if (!isRecord(value)) return false;
+  const { chainId, controllerAddress, blockNumber, blockHash, revision, allowance, used, remaining, globalRemaining, priceWei, offers } = value;
+  if (chainId !== 1 || chainId !== config.chainId || !config.controllerAddress || controllerAddress !== config.controllerAddress ||
+    value.wallet !== wallet.toLowerCase() || !/^0x[0-9a-f]{40}$/.test(value.wallet) || !/^0x[0-9a-f]{40}$/.test(controllerAddress) ||
+    !isPositiveSafeInteger(blockNumber) || typeof blockHash !== 'string' || !hash.test(blockHash) ||
+    typeof revision !== 'string' || !/^[1-9][0-9]{0,77}$/.test(revision) || BigInt(revision) >= 1n << 256n ||
+    !count(allowance) || !count(used) || !count(remaining) || globalRemaining !== undefined && !count(globalRemaining) ||
+    !validDmxUnitPrice(priceWei, true) || config.priceWei !== null && priceWei !== config.priceWei ||
+    !Array.isArray(offers) || offers.length > DMX_TIER_COUNT) return false;
   const seen = new Set<number>();
-  return q.offers.every((offer, i) => {
-    if (!offer || !Number.isInteger(offer.tierId) || offer.tierId < 0 || offer.tierId >= DMX_TIER_COUNT ||
-      seen.has(offer.tierId) || !validDmxUnitPrice(offer.unitPriceWei, true) || BigInt(offer.unitPriceWei) >= BigInt(q.priceWei) ||
-      !Number.isInteger(offer.maxQuantity) || offer.maxQuantity < 1 ||
-      offer.tierRemaining !== undefined && (!Number.isInteger(offer.tierRemaining) || offer.tierRemaining > DMX_SALE_MAX_REMAINING) ||
-      offer.maxQuantity > Math.min(DMX_SALE_MAX_QUANTITY, q.remaining, q.allowance - q.used,
-        q.globalRemaining ?? DMX_SALE_MAX_REMAINING, offer.tierRemaining ?? DMX_SALE_MAX_REMAINING) ||
-      i > 0 && compareDmxOffers(q.offers[i - 1], offer) >= 0) return false;
-    seen.add(offer.tierId);
-    return validDmxProof(dmxDiscountLeaf(q.chainId, q.controllerAddress, offer.tierId, q.wallet), offer.proof, offer.root);
-  });
+  let previous: DmxDiscountOffer | undefined;
+  for (const offer of offers) {
+    if (!isRecord(offer)) return false;
+    const { tierId, unitPriceWei, maxQuantity, tierRemaining, proof, root } = offer;
+    if (!count(tierId, DMX_TIER_COUNT - 1) || seen.has(tierId) || !validDmxUnitPrice(unitPriceWei, true) ||
+      BigInt(unitPriceWei) >= BigInt(priceWei) || !isPositiveSafeInteger(maxQuantity) ||
+      tierRemaining !== undefined && !count(tierRemaining) ||
+      maxQuantity > Math.min(DMX_SALE_MAX_QUANTITY, remaining, allowance - used,
+        globalRemaining ?? DMX_SALE_MAX_REMAINING, tierRemaining ?? DMX_SALE_MAX_REMAINING) ||
+      typeof root !== 'string' || !validDmxProof(dmxDiscountLeaf(chainId, controllerAddress, tierId, value.wallet), proof, root)) return false;
+    const current = { tierId, unitPriceWei, maxQuantity, tierRemaining, proof, root };
+    if (previous && compareDmxOffers(previous, current) >= 0) return false;
+    previous = current;
+    seen.add(tierId);
+  }
+  return true;
 }

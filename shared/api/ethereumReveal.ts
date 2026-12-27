@@ -9,7 +9,8 @@ import {
   type EthereumRevealTokensRequest, type EthereumRevealTokensResponse,
   type EthereumRevealTransactionRequest, type EthereumRevealTransactionResponse,
 } from '../ethereum/reveal.ts';
-import { ethereumCount, isEthereumMediaUrl, isEthereumMetadata, matchesEthereumAddress, validEthereumCatalogScope } from './ethereumItems.ts';
+import { ethereumCount, matchesEthereumAddress } from '../ethereum/validation.ts';
+import { isEthereumMediaUrl, isEthereumMetadata, validEthereumCatalogScope } from './ethereumItems.ts';
 import { ethereumRoute } from './ethereumRoute.ts';
 import { hasExactKeys, hasExactRequiredAndOptionalKeys, isRecord } from './validation.ts';
 

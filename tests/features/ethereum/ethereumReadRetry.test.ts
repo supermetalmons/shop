@@ -4,7 +4,7 @@ import test from 'node:test';
 import { QueryClient, QueryObserver, type QueryFunctionContext } from '@tanstack/react-query';
 import { ethereumApi, EthereumApiError } from '../../../src/ethereum/api.ts';
 import { pre111kApi } from '../../../src/ethereum/pre111kApi.ts';
-import { EthereumNetworkError, requestEthereumJson } from '../../../src/ethereum/request.ts';
+import { EthereumNetworkError } from '../../../src/ethereum/request.ts';
 import { ethereumRetryAfterMs } from '../../../src/ethereum/retryAfter.ts';
 import { ethereumReadCanRefetch, ethereumReadRefetchInterval, ethereumReadRetry,
   ethereumReadRetryDelay, ethereumReadRetryOptions, runEthereumRead } from '../../../src/ethereum/readRetry.ts';
@@ -245,17 +245,17 @@ test('query cancellation during retry backoff aborts its signal and prevents ano
 test('network fetch errors are marked while caller aborts and malformed successes remain unmodified', async t => {
   const network = new TypeError('Failed to fetch');
   const provider = t.mock.method(globalThis, 'fetch', async () => { throw network; });
-  await assert.rejects(requestEthereumJson('/read', {}), error => error instanceof EthereumNetworkError && error.cause === network);
+  await assert.rejects(ethereumApi.config(), error => error instanceof EthereumNetworkError && error.cause === network);
   const controller = new AbortController();
   const cancelled = new Error('Wallet changed');
   controller.abort(cancelled);
-  await assert.rejects(requestEthereumJson('/read', { signal: controller.signal }), error => error === cancelled);
+  await assert.rejects(ethereumApi.config(controller.signal), error => error === cancelled);
   provider.mock.mockImplementation(async () => new Response('{', { headers: { 'Content-Type': 'application/json' } }));
-  await assert.rejects(requestEthereumJson('/read', {}), error => error instanceof SyntaxError && !ethereumReadRetry(0, error));
+  await assert.rejects(ethereumApi.config(), error => error instanceof SyntaxError && !ethereumReadRetry(0, error));
   provider.mock.mockImplementation(async () => new Response(new ReadableStream({
     start(controller) { controller.error(new TypeError('Connection lost after headers')); },
   }), { headers: { 'Content-Type': 'application/json' } }));
-  await assert.rejects(requestEthereumJson('/read', {}), error => error instanceof EthereumNetworkError && ethereumReadRetry(0, error));
+  await assert.rejects(ethereumApi.config(), error => error instanceof EthereumNetworkError && ethereumReadRetry(0, error));
   provider.mock.mockImplementation(async () => new Response('Bad gateway', { status: 502 }));
   await assert.rejects(ethereumApi.config(), error => error instanceof EthereumApiError && error.status === 502 && ethereumReadRetry(0, error));
 });

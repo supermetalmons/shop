@@ -14,6 +14,7 @@ const PRE111K_FUNCTIONS = { reserveRelic: 'reserveRelic(uint256,uint256,bytes)' 
 export const PRE111K_TREASURY = '0x72d0c5623a05033f9ee4495d408bc6c05df8367d';
 export const PRE111K_MAX_RELICS = 17;
 export const PRE111K_AUTHORIZATION_TTL_SECONDS = 600;
+export const PRE111K_CONFIRMATION_BLOCKS = 3;
 
 export const PRE111K_CHAIN_IDS = { mainnet: 1, devnet: 11155111 } as const;
 export type Pre111kNetwork = keyof typeof PRE111K_CHAIN_IDS;
@@ -54,7 +55,7 @@ export function resolvePre111kDeployment(network: Pre111kNetwork, input: Deploym
     network, ...ethereumNetwork(PRE111K_CHAIN_IDS[network]),
     contractAddress, deploymentBlock, enabled: !!contractAddress && input.enabled === true,
     treasury: PRE111K_TREASURY,
-    confirmationBlocks: 3, maxRelics: PRE111K_MAX_RELICS,
+    confirmationBlocks: PRE111K_CONFIRMATION_BLOCKS, maxRelics: PRE111K_MAX_RELICS,
   };
 }
 

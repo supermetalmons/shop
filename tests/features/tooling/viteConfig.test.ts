@@ -72,8 +72,10 @@ test('production storefront builds', async t => {
     assert.ok(shop.modules.some(id => id.endsWith('/shared/api/preorderRecovery.ts')));
     assert.ok(!shop.modules.some(id => id.endsWith('/shared/api/preorders.ts')));
     assert.ok(!shop.modules.some(id => id.endsWith('/shared/ethereum/checkout.ts')));
-    assert.ok(!shop.modules.some(id => id.endsWith('/shared/ethereum/dmxSepoliaClaimFence.ts') ||
-      id.endsWith('/releases/dmx-sale-sepolia-v1/reserved-ids.json')));
+    const browserModules = chunks.flatMap(chunk => chunk.moduleIds);
+    assert.ok(browserModules.some(id => id.endsWith('/shared/api/tarot.ts')));
+    assert.deepEqual(browserModules.filter(id => id.endsWith('/shared/ethereum/dmxSepoliaClaimFence.ts') ||
+      id.endsWith('/releases/dmx-sale-sepolia-v1/reserved-ids.json')), []);
     const dmx = graph('/ethereum/DmxSaleRuntime.tsx');
     for (const module of ['/ethereum/dmxMint.ts', '/ethereum/useDmxPurchase.ts',
       '/ethereum/dmxPurchaseJournal.ts', '/shared/ethereum/dmxStripeOrders.ts']) {

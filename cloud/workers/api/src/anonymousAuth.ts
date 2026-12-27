@@ -1,12 +1,13 @@
 import { z } from 'zod';
-import { DMX_GUEST_SESSION_PATH } from '../../../../shared/ethereum/dmxGuest.js';
+import { browserSessionRoutes, isBrowserSessionSubject } from '../../../../shared/api/browserSession.js';
 import { isStorefrontOrigin } from '../../../../shared/storefrontOrigin.js';
 import { cleanupExpiredOpsRecords, type DueOpsExpiryTables } from './opsExpiryCleanup.js';
 import { isRequestCancellationError, readBoundedRequestJson } from './boundedRequest.js';
-import { jsonResponse as sharedJsonResponse } from './httpResponse.js';
+import { jsonResponse as sharedJsonResponse, validatedResult } from './httpResponse.js';
 import { matchesSha256Hex, randomSessionSecret, sha256Hex } from './sessionSecrets.js';
 
-const ANONYMOUS_AUTH_SESSION_PATH = '/auth/anonymous/session';
+const ANONYMOUS_AUTH_SESSION_PATH = browserSessionRoutes.anonymous.path;
+const DMX_GUEST_SESSION_PATH = browserSessionRoutes.dmx.path;
 const ANONYMOUS_AUTH_LOGOUT_PATH = '/auth/anonymous/logout';
 export const ANONYMOUS_AUTH_PATHS = new Set([
   ANONYMOUS_AUTH_SESSION_PATH,
@@ -18,7 +19,7 @@ const ANONYMOUS_AUTH_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ANONYMOUS_AUTH_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const ANONYMOUS_AUTH_MAX_REQUEST_BYTES = 256;
 const ANONYMOUS_AUTH_RATE_LIMIT_RETRY_MS = 60_000;
-type SessionPurpose = 'anonymous' | 'dmx';
+type SessionPurpose = keyof typeof browserSessionRoutes;
 const sessionPolicies = {
   anonymous: { table: 'anonymous_auth_sessions', productionCookie: '__Host-mons_anon_v1', developmentCookie: 'mons_anon_dev_v1', tokenPrefix: 'mons_anon_v1' },
   dmx: { table: 'dmx_guest_sessions', productionCookie: '__Host-mons_dmx_v1', developmentCookie: 'mons_dmx_dev_v1', tokenPrefix: 'mons_dmx_v1' },
@@ -73,7 +74,7 @@ function rowFromValue(value: Record<string, unknown> | null): AnonymousAuthRow |
   if (
     !UUID_V4_PATTERN.test(sessionId) ||
     !/^[0-9a-f]{64}$/.test(secretHash) ||
-    !/^anon:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(authSubject) ||
+    !isBrowserSessionSubject(authSubject) ||
     !/^[a-z0-9.-]+$/.test(originHostname) ||
     createdAtMs === null ||
     refreshedAtMs === null ||
@@ -218,6 +219,7 @@ async function createOrRefreshSession(
   nowMs: number,
   purpose: SessionPurpose,
 ): Promise<Response> {
+  const route = browserSessionRoutes[purpose];
   const name = cookieName(requestOrigin, purpose);
   const existingToken = cookieValue(request, name);
   if (existingToken) {
@@ -263,11 +265,11 @@ async function createOrRefreshSession(
           refreshed = winner;
         }
       }
-      return jsonResponse({
+      return jsonResponse(validatedResult(route, nowMs, {
         subject: refreshed.authSubject,
         refreshedAt: refreshed.refreshedAtMs,
         expiresAt: refreshed.expiresAtMs,
-      }, 200, sessionCookie(requestOrigin, existingToken, Math.floor(ANONYMOUS_AUTH_SESSION_TTL_MS / 1000), purpose));
+      }), 200, sessionCookie(requestOrigin, existingToken, Math.floor(ANONYMOUS_AUTH_SESSION_TTL_MS / 1000), purpose));
     }
   }
 
@@ -319,7 +321,7 @@ async function createOrRefreshSession(
     .run();
   if (Number(result.meta.changes || 0) !== 1) throw new AnonymousAuthError('provider-unavailable');
   console.log({ event: 'anonymous_auth_session_created', purpose, originHostname: requestOrigin.hostname.toLowerCase() });
-  return jsonResponse({ subject: authSubject, refreshedAt: nowMs, expiresAt: expiresAtMs }, 201, sessionCookie(
+  return jsonResponse(validatedResult(route, nowMs, { subject: authSubject, refreshedAt: nowMs, expiresAt: expiresAtMs }), 201, sessionCookie(
     requestOrigin,
     `${sessionPolicies[purpose].tokenPrefix}.${sessionId}.${secret}`,
     Math.floor(ANONYMOUS_AUTH_SESSION_TTL_MS / 1000),

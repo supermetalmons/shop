@@ -15,7 +15,8 @@ import {
   normalizeEthereumAddress,
 } from '../ethereum/protocol.ts';
 import { isPositiveSafeInteger } from '../positiveInteger.ts';
-import { ethereumAmount, ethereumCount, parseEthereumConfig, parseEthereumInventoryItem } from './ethereumItems.ts';
+import { ethereumAmount, ethereumCount } from '../ethereum/validation.ts';
+import { parseEthereumConfig, parseEthereumInventoryItem } from './ethereumItems.ts';
 import { ethereumRoute } from './ethereumRoute.ts';
 import { isRecord } from './validation.ts';
 

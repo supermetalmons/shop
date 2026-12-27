@@ -1,10 +1,12 @@
 import { z } from 'zod';
+import { dmxRedemptionRoutes as routes } from '../../../../shared/api/dmxRedemption.js';
 import type { ProfileAddress } from '../../../../shared/contracts.js';
 import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
 import { ethereumSignerAddress, signDigest } from '../../../../shared/ethereum/crypto.js';
 import { encodeDmxRedeem } from '../../../../shared/ethereum/dmx.js';
-import { DMX_REDEMPTION_MAX_ITEMS, DMX_REDEMPTION_PATHS,
-  type DmxRedemptionPrepareRequest, type DmxRedemptionPrepareResponse, type DmxRedemptionStatus } from '../../../../shared/ethereum/dmxRedemption.js';
+import { DMX_REDEMPTION_MAX_ITEMS, DMX_REDEMPTION_MAX_ORDER_ID, isDmxRedemptionRequestId, isDmxRedemptionTokenId,
+  type DmxRedemptionConfirmRequest, type DmxRedemptionPrepareRequest, type DmxRedemptionPrepareResponse,
+  type DmxRedemptionStatus } from '../../../../shared/ethereum/dmxRedemption.js';
 import { dmxStripeNetwork } from '../../../../shared/ethereum/dmxStripe.js';
 import { dmxRedemptionDigest } from '../../../../shared/ethereum/tarotCrypto.js';
 import type { DmxSaleChainId } from '../../../../shared/ethereum/dmxSale.js';
@@ -20,11 +22,26 @@ import { acknowledgeDmxRedemption, blockingDmxRedemptions, dmxRedemptionTokenIds
   findDmxRedemptionRequest, insertDmxRedemption, recordDmxRedemptionProof, recordDmxRedemptionScan,
   type DmxRedemptionRow } from './dmxRedemptionStore.js';
 import { publishDmxRedemption } from './dmxRedemptionPublication.js';
-import { jsonResponse } from './httpResponse.js';
+import { apiResponse, jsonResponse } from './httpResponse.js';
 
-const requestId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+const requestId = z.string().refine(isDmxRedemptionRequestId);
 const chainId = z.union([z.literal(1), z.literal(11155111)]);
-const tokenId = z.string().regex(/^[1-9][0-9]{0,2}$/).refine(id => Number(id) <= 777);
+const tokenId = z.string().refine(isDmxRedemptionTokenId);
+const prepareSchema = z.object({ chainId, tokenIds: z.array(tokenId).min(1).max(DMX_REDEMPTION_MAX_ITEMS),
+  addressId: z.string().regex(/^[A-Za-z0-9]{20}$/), requestId }).strict();
+const confirmSchema = z.object({ chainId, orderId: z.number().int().min(1).max(DMX_REDEMPTION_MAX_ORDER_ID),
+  transactionHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/) }).strict();
+const statusSchema = z.object({ chainId, requestId });
+
+async function redemptionRequest(request: Request, path: string, signal: AbortSignal):
+  Promise<DmxRedemptionPrepareRequest | DmxRedemptionConfirmRequest | Pick<DmxRedemptionStatus, 'chainId' | 'requestId'>> {
+  if (path === routes.prepare.path) return readEthereumBody(request, signal, prepareSchema);
+  if (path === routes.confirm.path) return readEthereumBody(request, signal, confirmSchema);
+  const params = new URL(request.url).searchParams;
+  const query = statusSchema.safeParse({ chainId: Number(params.get('chainId')), requestId: params.get('requestId') });
+  if (params.size !== 2 || !query.success) throw new EthereumApiError('invalid-argument', 'Invalid redemption query.');
+  return query.data;
+}
 
 export function dmxRedemptionContext(env: Env, chain: DmxSaleChainId, signal: AbortSignal,
   providerFetch: typeof fetch = fetch, nowMs = Date.now()): DmxRedemptionContext {
@@ -152,33 +169,29 @@ async function prepareDmxRedemption(context: DmxRedemptionContext, wallet: strin
 export async function handleDmxRedemptionRequest(request: Request, env: Env, path: string,
   dependencies: { fetch?: typeof fetch; nowMs?: () => number } = {}): Promise<Response> {
   try {
-    const isStatus = path === DMX_REDEMPTION_PATHS.status;
-    if (request.method !== (isStatus ? 'GET' : 'POST')) return jsonResponse({ ok: false, error: { code: 'invalid-argument', message: 'Method not allowed.' } }, 405);
+    const route = Object.values(routes).find(candidate => candidate.path === path);
+    if (!route || request.method !== route.method) return jsonResponse({ ok: false, error: { code: 'invalid-argument', message: 'Method not allowed.' } }, 405);
     ethereumRequestOrigin(request);
-    if (!isStatus && request.headers.get('X-Mons-CSRF') !== '1') throw new EthereumApiError('permission-denied', 'Invalid Ethereum request.');
+    if (route.method === 'POST' && request.headers.get('X-Mons-CSRF') !== '1') throw new EthereumApiError('permission-denied', 'Invalid Ethereum request.');
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(45_000)]);
-    const prepareSchema = z.object({ chainId, tokenIds: z.array(tokenId).min(1).max(DMX_REDEMPTION_MAX_ITEMS),
-      addressId: z.string().regex(/^[A-Za-z0-9]{20}$/), requestId }).strict();
-    const confirmSchema = z.object({ chainId, orderId: z.number().int().min(1).max(2_147_483_647),
-      transactionHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/) }).strict();
-    const params = new URL(request.url).searchParams;
-    if (isStatus && ([...params.keys()].some(key => !['chainId', 'requestId'].includes(key)) ||
-      params.getAll('chainId').length !== 1 || params.getAll('requestId').length !== 1)) throw new EthereumApiError('invalid-argument', 'Invalid redemption query.');
-    const query = isStatus ? z.object({ chainId, requestId }).safeParse({ chainId: Number(params.get('chainId')), requestId: params.get('requestId') }) : null;
-    if (query && !query.success) throw new EthereumApiError('invalid-argument', 'Invalid redemption query.');
-    const body = isStatus ? query!.data! : path === DMX_REDEMPTION_PATHS.prepare
-      ? await readEthereumBody(request, signal, prepareSchema) : await readEthereumBody(request, signal, confirmSchema);
+    const body = await redemptionRequest(request, path, signal);
     const context = dmxRedemptionContext(env, body.chainId, signal, dependencies.fetch, dependencies.nowMs?.());
     const session = await verifyEthereumSession(request, context);
     await limitEthereumRequest(request, context, `dmx-redemption:${session.wallet}`, env.STAFF_AUTH_SESSION_RATE_LIMITER);
     const authority = await loadCommerceAuthorityControl(env.COMMERCE_DB);
     if (authority.state !== 'd1') throw new EthereumApiError('unavailable', 'Commerce is temporarily paused.');
-    if ('tokenIds' in body) return jsonResponse(await prepareDmxRedemption(context, session.wallet, prepareSchema.parse(body)), 200);
+    if ('tokenIds' in body) {
+      const result = await prepareDmxRedemption(context, session.wallet, body);
+      return apiResponse(routes.prepare, { ...body, wallet: session.wallet, collectionAddress: context.config.contractAddress }, result);
+    }
     const row = 'orderId' in body ? await findDmxRedemption(env.COMMERCE_DB, body.chainId, context.config.contractAddress, body.orderId)
       : await findDmxRedemptionRequest(env.COMMERCE_DB, body.chainId, context.config.contractAddress, session.wallet, body.requestId);
     if (!row || row.wallet !== session.wallet) throw new EthereumApiError('not-found', 'DMX redemption not found.');
     const current = await reconcileDmxRedemption(context, row, 'transactionHash' in body ? body.transactionHash.toLowerCase() : undefined);
-    return jsonResponse(status(current), 200);
+    const tokenIds = dmxRedemptionTokenIds(row);
+    return 'orderId' in body
+      ? apiResponse(routes.confirm, { ...body, requestId: row.request_id, tokenIds }, status(current))
+      : apiResponse(routes.status, { ...body, tokenIds }, status(current));
   } catch (error) {
     if (request.signal.aborted) throw request.signal.reason;
     return ethereumErrorResponse(ethereumProviderApiError(error));

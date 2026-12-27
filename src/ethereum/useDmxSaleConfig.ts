@@ -1,7 +1,8 @@
 import { useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { DmxSaleChainId, DmxSaleConfig } from '../../shared/ethereum/dmxSale';
-import { DmxInvalidConfig, dmxSaleConfigKey, fetchDmxSaleConfig } from './dmxSale';
+import { DmxInvalidConfig } from '../../shared/api/dmxSale';
+import { dmxSaleConfigKey, fetchDmxSaleConfig } from './dmxSale';
 
 export function dmxSaleConfigQuery(chainId: DmxSaleChainId | null) {
   return {queryKey: dmxSaleConfigKey(chainId), staleTime: 0, queryFn: async ({signal}: {signal: AbortSignal}) => {

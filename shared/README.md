@@ -59,11 +59,12 @@ available to the Worker. The storefront only uses status and cancellation.
 
 ### Ethereum API contracts
 
-Use [`ethereumRoute`](api/ethereumRoute.ts) in the [public](api/ethereumPublic.ts),
-[profile](api/ethereumProfile.ts), [commerce](api/ethereumCommerce.ts) or
-[reveal](api/ethereumReveal.ts) module. Each contract supplies the method, path,
-30-second browser timeout and response decoder. The [Worker registry](../cloud/workers/api/src/ethereumRouteDefinitions.ts)
-derives allowed methods from those contracts and assigns access policy by path.
+Use [`ethereumRoute`](api/ethereumRoute.ts) for each Ethereum endpoint. Each
+contract supplies the method, path, 30-second browser timeout and response
+decoder. The [111K Worker registry](../cloud/workers/api/src/ethereumRouteDefinitions.ts)
+derives allowed methods from the [public](api/ethereumPublic.ts),
+[profile](api/ethereumProfile.ts), [commerce](api/ethereumCommerce.ts) and
+[reveal](api/ethereumReveal.ts) contracts and assigns access policy by path.
 GET and POST on `/ethereum/addresses` have different decoders. The two GET
 contracts for config cover the configured storefront and an explicitly selected
 collection.
@@ -83,9 +84,31 @@ collection or callback. Keep checks against earlier operations, such as matching
 an event to a saved wallet request, in the browser. Checkout and reveal retain
 their own error messages and retry handling.
 
+The other storefronts register their contracts in their own Worker handlers.
+Use [`apiResponse`](../cloud/workers/api/src/httpResponse.ts) to validate and
+serialize a successful response in one step.
+
+- [DMX sales](api/dmxSale.ts) select routes by chain. The Worker always
+  returns a block hash for inventory. The browser can read older pages without
+  a hash and restarts when the snapshot changes. A hidden storefront returns
+  a closed sale configuration even on the discount path. Only a matching
+  wallet quote can supply a discount.
+- [DMX redemptions](api/dmxRedemption.ts) and [pre111k reservations](api/pre111k.ts)
+  check prepared transactions against the original request. The browser
+  checks again before sending with the current wallet, expiry and purchase terms.
+- [Tarot and passkey claims](api/tarot.ts) share card and operation checks.
+  The [Tarot client](../src/ethereum/tarotApi.ts) owns credential handling,
+  claim headers and retry rules. Pass verification context separately from
+  the request body.
+- [Browser sessions](api/browserSession.ts) share a decoder for anonymous and
+  DMX guest session metadata. Each session retains its own cookie and storage key.
+
 Exercise both sides with the [local Worker fixture](../tests/helpers/ethereumApiWorker.ts).
 The [route coverage test](../tests/integration/ethereumPublicApiContracts.test.ts)
-compares registered paths and methods with the published API.
+compares 111K paths and methods with the published API. The
+[Worker registry tests](../cloud/workers/api/test/workerRoutes.test.ts) cover
+DMX, pre111k and Tarot. The [integration tests](../tests/integration/) exercise
+the Worker responses and browser decoders together.
 
 ### Fulfillment reads
 

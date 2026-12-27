@@ -1,9 +1,10 @@
 import { z } from 'zod';
+import { pre111kRoutes as routes } from '../../../../shared/api/pre111k.js';
 import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
 import { ethereumSignerAddress, signDigest } from '../../../../shared/ethereum/crypto.js';
 import {
-  PRE111K_API_PATHS, PRE111K_AUTHORIZATION_TTL_SECONDS, PRE111K_MAX_RELICS,
-  encodePre111kReservation, resolvePre111kConfig, resolvePre111kDeployment, type Pre111kAccessResponse, type Pre111kConfig,
+  PRE111K_AUTHORIZATION_TTL_SECONDS, PRE111K_MAX_RELICS,
+  encodePre111kReservation, resolvePre111kConfig, resolvePre111kDeployment, type Pre111kConfig,
   type Pre111kConfirmResponse, type Pre111kDeployment, type Pre111kNetwork, type Pre111kPrepareResponse, type Pre111kStatus,
 } from '../../../../shared/ethereum/pre111k.js';
 import { PRE111K_RESERVED_TOPIC, pre111kReservationDigest } from '../../../../shared/ethereum/pre111kCrypto.js';
@@ -15,7 +16,7 @@ import {
   verifyEthereumBlockSnapshot, type EthereumReadContext,
 } from './ethereumRuntime.js';
 import { readEthereumTransactionInclusion } from './ethereumTransactionInclusion.js';
-import { jsonResponse } from './httpResponse.js';
+import { apiResponse, jsonResponse } from './httpResponse.js';
 import { matchesSha256Hex, sha256Hex } from './sessionSecrets.js';
 import { ethereumProviderApiError, RpcProviderError, type EthereumProviderEnvironment } from './ethereumProvider.js';
 import { ProviderBudgetUnavailable } from './ethereumProviderBudget.js';
@@ -201,58 +202,56 @@ export async function handlePre111kRequest(request: Request, env: Pre111kEnviron
   nowMs?: () => number; fetch?: typeof fetch;
 } = {}): Promise<Response> {
   try {
-    if (!Object.values(PRE111K_API_PATHS).some(value => value === path)) throw new EthereumApiError('not-found', 'Unknown relic reservation request.');
-    const expectedMethod = path === PRE111K_API_PATHS.status ? 'GET' : 'POST';
+    const route = Object.values(routes).find(entry => entry.path === path);
+    if (!route) throw new EthereumApiError('not-found', 'Unknown relic reservation request.');
+    const expectedMethod = route.method;
     if (request.method !== expectedMethod) return jsonResponse({ ok: false, error: { code: 'invalid-argument', message: 'Method not allowed.' } }, 405,
       { headers: { Allow: `${expectedMethod}, OPTIONS` } });
     ethereumRequestOrigin(request);
     if (expectedMethod === 'POST' && request.headers.get('X-Mons-CSRF') !== '1') throw new EthereumApiError('permission-denied', 'Invalid reservation request.');
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
-    if (path === PRE111K_API_PATHS.access) {
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(route.timeoutMs)]);
+    if (path === routes.access.path) {
       await limitEthereumRequest(request, { signal }, 'pre111k:access', env.PREORDER_PREPARE_IP_RATE_LIMITER);
       const body = await readEthereumBody(request, signal, accessSchema);
       await requireAccessCode(env, body.code);
       signal.throwIfAborted();
-      return jsonResponse({ ok: true } satisfies Pre111kAccessResponse, 200);
+      return apiResponse(routes.access, undefined, { ok: true });
     }
-    let network: Pre111kNetwork;
-    let wallet: string | null;
-    let hash: string | null = null;
-    let code: unknown;
-    if (path === PRE111K_API_PATHS.status) {
+    const runtime = { env, signal, fetch: dependencies.fetch || ((input, init) => fetch(input, init)) } satisfies Omit<EthereumReadContext, 'config'>;
+    function pricedContext(network: Pre111kNetwork): Context {
+      const priceWei = network === 'mainnet' ? env.ETHEREUM_PRE111K_MAINNET_PRICE_WEI : env.ETHEREUM_PRE111K_SEPOLIA_PRICE_WEI;
+      const config = resolvePre111kConfig(network, { ...deploymentSettings(env, network), priceWei });
+      return { ...runtime, config, nowMs: (dependencies.nowMs || Date.now)() };
+    }
+    if (path === routes.status.path) {
       const params = new URL(request.url).searchParams;
       if (params.getAll('network').length !== 1 || params.getAll('wallet').length > 1 || [...params.keys()].some(key => !['network', 'wallet'].includes(key))) {
         throw new EthereumApiError('invalid-argument', 'Invalid reservation status request.');
       }
       const parsed = networkSchema.safeParse(params.get('network'));
       if (!parsed.success) throw new EthereumApiError('invalid-argument', 'Invalid reservation network.');
-      network = parsed.data;
-      wallet = params.has('wallet') ? ethereumAddress(params.get('wallet')) : null;
-    } else if (path === PRE111K_API_PATHS.prepare) {
-      const body = await readEthereumBody(request, signal, requestSchema.extend(accessSchema.shape));
-      network = body.network;
-      wallet = ethereumAddress(body.wallet);
-      if (network === 'mainnet') {
-        throw new EthereumApiError('failed-precondition', 'Relic reservations are closed. Claim on VVV.');
-      }
-      code = body.code;
-    } else {
+      const network = parsed.data;
+      const wallet = params.has('wallet') ? ethereumAddress(params.get('wallet')) : null;
+      await limitEthereumRequest(request, runtime, path, env.PUBLIC_SHOP_RATE_LIMITER);
+      return apiResponse(routes.status, { network, wallet }, await status(pricedContext(network), wallet));
+    }
+    if (path === routes.confirm.path) {
       const body = await readEthereumBody(request, signal, requestSchema.extend({ transactionHash: z.string() }).strict());
-      network = body.network;
-      wallet = ethereumAddress(body.wallet);
-      hash = ethereumTransactionHash(body.transactionHash);
+      const wallet = ethereumAddress(body.wallet);
+      const transactionHash = ethereumTransactionHash(body.transactionHash);
+      await limitEthereumRequest(request, runtime, path, env.PUBLIC_SHOP_RATE_LIMITER);
+      const config = resolvePre111kDeployment(body.network, deploymentSettings(env, body.network));
+      return apiResponse(routes.confirm, { network: body.network, wallet, transactionHash },
+        await confirm({ ...runtime, config }, wallet, transactionHash));
     }
-    const runtime = { env, signal, fetch: dependencies.fetch || ((input, init) => fetch(input, init)) } satisfies Omit<EthereumReadContext, 'config'>;
-    const settings = deploymentSettings(env, network);
-    if (path !== PRE111K_API_PATHS.prepare) await limitEthereumRequest(request, runtime, path, env.PUBLIC_SHOP_RATE_LIMITER);
-    if (path === PRE111K_API_PATHS.confirm) {
-      const config = resolvePre111kDeployment(network, settings);
-      return jsonResponse(await confirm({ ...runtime, config }, wallet!, hash!), 200);
+    const body = await readEthereumBody(request, signal, requestSchema.extend(accessSchema.shape));
+    const wallet = ethereumAddress(body.wallet);
+    if (body.network === 'mainnet') {
+      throw new EthereumApiError('failed-precondition', 'Relic reservations are closed. Claim on VVV.');
     }
-    const priceWei = network === 'mainnet' ? env.ETHEREUM_PRE111K_MAINNET_PRICE_WEI : env.ETHEREUM_PRE111K_SEPOLIA_PRICE_WEI;
-    const context: Context = { ...runtime, config: resolvePre111kConfig(network, { ...settings, priceWei }), nowMs: (dependencies.nowMs || Date.now)() };
-    const result = path === PRE111K_API_PATHS.status ? await status(context, wallet) : await prepare(request, context, wallet!, code);
-    return jsonResponse(result, 200, { headers: { 'Cache-Control': 'no-store' } });
+    const context = pricedContext(body.network);
+    return apiResponse(routes.prepare, { network: body.network, wallet, nowMs: context.nowMs, config: context.config },
+      await prepare(request, context, wallet, body.code));
   } catch (error) {
     if (request.signal.aborted) throw request.signal.reason;
     if (error instanceof RpcProviderError || error instanceof ProviderBudgetUnavailable) return ethereumErrorResponse(ethereumProviderApiError(error));

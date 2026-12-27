@@ -7,6 +7,7 @@ import { normalizeEthereumAddress } from './protocol.ts';
 import { isTarotTokenId } from './tarotCard.ts';
 
 export const DMX_REDEMPTION_MAX_ITEMS = 24;
+export const DMX_REDEMPTION_MAX_ORDER_ID = 2_147_483_647;
 export const DMX_REDEMPTION_PATHS = {
   prepare: '/ethereum/dmx/redemption/prepare',
   confirm: '/ethereum/dmx/redemption/confirm',
@@ -34,11 +35,22 @@ export type DmxRedemptionStatus = {
   transactionHash: string | null; finalized: boolean; orderPublished: boolean;
 };
 
+export function isDmxRedemptionRequestId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
+export function isDmxRedemptionTokenId(value: unknown): value is string {
+  return typeof value === 'string' && /^[1-9]\d{0,2}$/.test(value) && isTarotTokenId(Number(value));
+}
+
+export function validDmxRedemptionIds(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length > 0 && value.length <= DMX_REDEMPTION_MAX_ITEMS &&
+    new Set(value).size === value.length && value.every(isDmxRedemptionTokenId);
+}
+
 export function decodeDmxRedemptionTokenIds(json: string): string[] {
   const ids: unknown = JSON.parse(json);
-  if (!Array.isArray(ids) || !ids.length || ids.length > DMX_REDEMPTION_MAX_ITEMS ||
-    ids.some(id => typeof id !== 'string' || !/^[1-9][0-9]{0,2}$/.test(id) || !isTarotTokenId(Number(id))) ||
-    new Set(ids).size !== ids.length || JSON.stringify(ids) !== json) {
+  if (!validDmxRedemptionIds(ids) || JSON.stringify(ids) !== json) {
     throw new EthereumApiError('unavailable', 'Stored DMX redemption is invalid.');
   }
   return ids;

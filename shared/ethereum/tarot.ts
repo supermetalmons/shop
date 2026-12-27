@@ -51,7 +51,7 @@ export type PasskeyClaimOperation = {
 export type TarotFinalizedState = { blockNumber: number; blockHash: string; timestamp: number; claimed: boolean };
 export type TarotStatus = {
   passkeyEnabled?: boolean;
-  saleFence?: import('./dmxSepoliaClaimFence.ts').DmxClaimFenceReadiness;
+  saleFence?: import('./tarotSaleFence.ts').DmxClaimFenceReadiness;
   config: TarotConfig; tokenId: number; receiptTokenId: number; claimed: boolean;
   observedBlock: number; observedTimestamp: number; blockHash: string;
   backendClaim?: TarotBackendClaim | null;

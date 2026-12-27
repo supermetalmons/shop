@@ -1,11 +1,12 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
+import { tarotPasskeyRoutes } from '../../../../shared/api/tarot.js';
 import { TAROT_MAX_CARDS } from '../../../../shared/ethereum/tarot.js';
 import { EthereumApiError, ethereumErrorResponse, readEthereumBody } from './ethereumError.js';
 import { ethereumAddress } from './ethereumRuntime.js';
 import { RpcProviderError, ethereumProviderApiError } from './ethereumProvider.js';
 import { ProviderBudgetUnavailable } from './ethereumProviderBudget.js';
-import { jsonResponse } from './httpResponse.js';
+import { apiResponse, jsonResponse } from './httpResponse.js';
 import { sha256Hex } from './sessionSecrets.js';
 import { tarotConfig } from './tarotClaimSupport.js';
 import { trackProviderFetch } from './providerMetrics.js';
@@ -35,6 +36,7 @@ const authentication = z.object({ challengeId: id, response: publicCredential.ex
 }) }).strict();
 
 type PasskeyPolicy = Readonly<{
+  route?: (typeof tarotPasskeyRoutes)[keyof typeof tarotPasskeyRoutes];
   rateLimit: 'read' | 'write';
   networkSource: 'chainId' | 'testnet';
   requiresSponsor: boolean;
@@ -57,9 +59,9 @@ const policies = {
   session: walletRead,
   logout: walletWrite,
   'wallet/provision': sponsored,
-  claim: { ...nfcRequest, commerceMutation: true, claimIntake: 'opt-in' },
-  'claim/submit': { ...nfcRequest, commerceMutation: true, claimIntake: 'always' },
-  'claim/status': walletRead,
+  claim: { ...nfcRequest, route: tarotPasskeyRoutes.claim, commerceMutation: true, claimIntake: 'opt-in' },
+  'claim/submit': { ...nfcRequest, route: tarotPasskeyRoutes.submit, commerceMutation: true, claimIntake: 'always' },
+  'claim/status': { ...walletRead, route: tarotPasskeyRoutes.status },
   inventory: walletRead,
   'transfer/open': walletRead,
   'transfer/prepare': sponsored,
@@ -83,10 +85,10 @@ function requirePinnedCollection(expected: string, active: string | null) {
 }
 
 export async function handlePasskeyRequest({ request, env, dependencies, metrics, defer }: WorkerRouteContext, action: Action): Promise<Response> {
-  const policy = policies[action];
+  const policy: PasskeyPolicy = policies[action];
   let intake = claimIntake(request, policy.claimIntake);
   try {
-    if (request.method !== 'POST') return jsonResponse({ ok: false, error: { code: 'invalid-argument', message: 'Method not allowed.', details: intake } },
+    if (request.method !== (policy.route?.method ?? 'POST')) return jsonResponse({ ok: false, error: { code: 'invalid-argument', message: 'Method not allowed.', details: intake } },
       405, { headers: { Allow: 'POST' } });
     if (request.headers.get('Origin') !== PASSKEY_ORIGIN || request.headers.get('X-Mons-CSRF') !== '1') {
       throw new EthereumApiError('permission-denied', 'Open mons.shop to use your passkey.');
@@ -97,7 +99,7 @@ export async function handlePasskeyRequest({ request, env, dependencies, metrics
     if (!(await limiter.limit({ key: await sha256Hex(`passkeys:${policy.rateLimit}:${ip.toLowerCase()}`) })).success) {
       throw new EthereumApiError('resource-exhausted', 'Too many requests. Try again later.');
     }
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(policy.route?.timeoutMs ?? 30_000)]);
     const {chainId: selectedChain, ...payload} = await readEthereumBody(request, signal, z.object({chainId:chain.optional()}).passthrough());
     const chainId = policy.networkSource === 'testnet' ? payload.testnet === false ? 1 : 11155111 : selectedChain ?? 11155111;
     if (selectedChain !== undefined && selectedChain !== chainId) {
@@ -129,7 +131,7 @@ export async function handlePasskeyRequest({ request, env, dependencies, metrics
       const input = await body(z.object({ operationId:id, tokenId:z.int().min(1).max(TAROT_MAX_CARDS),
         expectedCollection:addr, expectedWallet:addr }).strict());
       requireExpectedWallet(row, input.expectedWallet);
-      return jsonResponse(await readClaimOperation(env, row.address, input, chainId), 200);
+      return apiResponse(tarotPasskeyRoutes.status, { ...input, chainId }, await readClaimOperation(env, row.address, input, chainId));
     }
     const context = { env, nowMs: Date.now(), signal, config: tarotConfig(env, chainId === 11155111),
       fetch: trackProviderFetch(dependencies.providerFetch, metrics) };
@@ -164,9 +166,9 @@ export async function handlePasskeyRequest({ request, env, dependencies, metrics
         intake = undefined;
         if (action === 'claim/submit') {
           const operation = await submitClaimOperation(context, row, {code, tokenId, testnet, requestId}, defer);
-          return jsonResponse(operation, operation.state === 'queued' ? 202 : 200);
+          return apiResponse(tarotPasskeyRoutes.submit, { ...input, chainId }, operation, operation.state === 'queued' ? 202 : 200);
         }
-        return jsonResponse(await claimToWallet(context, row, { code, tokenId, testnet, requestId }), 200);
+        return apiResponse(tarotPasskeyRoutes.claim, { ...input, chainId }, await claimToWallet(context, row, { code, tokenId, testnet, requestId }));
       }
       case 'inventory': {
         const filter = await body(z.union([
@@ -214,8 +216,8 @@ export async function handlePasskeyRequest({ request, env, dependencies, metrics
 }
 
 export const passkeyRoutes = (Object.keys(policies) as Action[]).map(action => {
-  const policy = policies[action];
-  return exactRoute('/passkeys/' + action, {
+  const policy: PasskeyPolicy = policies[action];
+  return exactRoute(policy.route?.path ?? '/passkeys/' + action, {
     commerceMutation: policy.commerceMutation, cors: 'none', profileOriginGate: false, staff: 'skip', unexpectedError: 'profile',
     commerceMaintenanceError: policy.claimIntake === 'none' ? undefined : request => {
       const details = claimIntake(request, policy.claimIntake);

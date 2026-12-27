@@ -6,7 +6,7 @@ import { monsApiOrigin } from '../lib/monsApiOrigin';
 import { ethereumRetryAfterMs } from './retryAfter';
 
 export type EthereumRequestOptions = {
-  body?: unknown; session?: EthereumSession | null; signal?: AbortSignal; preserveTraitNumbers?: boolean; timeoutMs?: number;
+  body?: unknown; session?: EthereumSession | null; signal?: AbortSignal; preserveTraitNumbers?: boolean;
 };
 
 export class EthereumNetworkError extends Error {
@@ -57,13 +57,15 @@ function parseItemJson(text: string): unknown {
   return JSON.parse(slices.join(''));
 }
 
-export async function requestEthereumJson(path: string, options: EthereumRequestOptions): Promise<{ response: Response; value: unknown }> {
-  const { signal, dispose } = abortScope(options.signal ? [options.signal] : [], options.timeoutMs ?? 30_000);
+async function requestEthereumJson(
+  path: string, { method, timeoutMs }: Pick<EthereumRoute<unknown, object>, 'method' | 'timeoutMs'>, options: EthereumRequestOptions,
+): Promise<{ response: Response; value: unknown }> {
+  const { signal, dispose } = abortScope(options.signal ? [options.signal] : [], timeoutMs);
   let response: Response | undefined;
   try {
     signal.throwIfAborted();
     response = await fetch(`${monsApiOrigin()}${path}`, {
-      method: options.body === undefined ? 'GET' : 'POST',
+      method,
       headers: {
         Accept: 'application/json',
         ...(options.body !== undefined ? { 'Content-Type': 'application/json', 'X-Mons-CSRF': '1' } : {}),
@@ -97,22 +99,15 @@ type RequestFailure = (response: Response, detail: Record<string, unknown>, sess
 export async function requestEthereumRoute<Request, Result extends object>(
   route: EthereumRoute<Request, Result>,
   request: NoInfer<Request>,
-  { query, invalidResponse, failure, ...options }: Omit<EthereumRequestOptions, 'timeoutMs'> & {
-    query?: URLSearchParams; invalidResponse?: string; failure?: RequestFailure;
+  { query, invalidResponse, fallbackMessage, failure, ...options }: EthereumRequestOptions & {
+    query?: URLSearchParams; invalidResponse?: string; fallbackMessage?: string; failure?: RequestFailure;
   } = {},
 ): Promise<Result> {
   if ((route.method === 'POST') !== (options.body !== undefined)) throw new Error(`Invalid request method for ${route.path}`);
   const search = query?.toString();
   const path = search ? `${route.path}?${search}` : route.path;
-  const value = await requestEthereumApi(path, { ...options, timeoutMs: route.timeoutMs }, undefined, failure);
-  return decodeEthereumResponse(route, value, request, invalidResponse);
-}
-
-export async function requestEthereumApi(
-  path: string, options: EthereumRequestOptions = {}, fallbackMessage?: string, failure?: RequestFailure,
-): Promise<unknown> {
-  const { response, value } = await requestEthereumJson(path, options);
-  if (response.ok) return value;
+  const { response, value } = await requestEthereumJson(path, route, options);
+  if (response.ok) return decodeEthereumResponse(route, value, request, invalidResponse);
   const detail = record(value) ? record(value.error) ? value.error : value : {};
   if (failure) throw failure(response, detail, options.session);
   const details = record(detail.details) ? detail.details : null;

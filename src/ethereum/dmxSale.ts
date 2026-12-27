@@ -1,5 +1,6 @@
+import { dmxSaleRoutes, DmxInvalidConfig, type DmxInventoryPage } from '../../shared/api/dmxSale';
 import { ETHEREUM_EVENT_TOPICS, encodeAbi, encodeCall, type EthereumLog } from '../../shared/ethereum/abi';
-import { dmxSalePaths, DMX_MAINNET_COLLECTION, DMX_SALE_MAX_REMAINING, DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, validDmxUnitPrice, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
+import { DMX_SALE_MAX_QUANTITY, DMX_SALE_PRICE_WEI, validDmxUnitPrice, type DmxSaleChainId, type DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { DMX_TIER_COUNT, type DmxDiscountQuote } from '../../shared/ethereum/dmxDiscounts';
 import { ethereumHexQuantity, normalizeEthereumAddress } from '../../shared/ethereum/protocol';
 import { isTarotTokenId } from '../../shared/ethereum/tarotCard';
@@ -9,7 +10,7 @@ import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
 import { unpadLegacyDmxNonceFloor, validDmxNonce, validDmxSubmissionAnchor, validHash, type DmxSubmissionAnchor } from './dmxSubmissionAnchor';
 import { ethereumTransactionMatchesIntent, readTransaction, type WalletTransaction } from './recovery';
 import type { EthereumTransaction } from './wallet';
-import { requestEthereumJson } from './request';
+import { requestEthereumRoute } from './request';
 import { ethereumStorageKeys, readEthereumStorage, writeEthereumStorage } from './state';
 import { ethereumChainId } from './wallet';
 
@@ -23,48 +24,33 @@ export const dmxInventoryKey = (scope: string | null) => ['dmx-sale', 'inventory
 export const dmxReceiptsKey = (scope: string | null) => ['dmx-sale', 'receipts', scope] as const;
 export const dmxControllerScope = (sale: DmxSaleConfig) => `dmx-sale:${sale.chainId}:${sale.collectionAddress}:${sale.controllerAddress}`;
 
-export class DmxInvalidConfig extends Error {}
+const saleUnavailable = 'Couldn’t load the DMX card sale. Please try again.';
+class InventoryChanged extends Error {}
 class DmxInvalidPurchase extends Error {
   constructor() { super('Invalid DMX purchase record. Check wallet activity before trying again.'); }
 }
 
 export async function fetchDmxSaleConfig(signal: AbortSignal, chainId: DmxSaleChainId = 11155111): Promise<DmxSaleConfig> {
-  const {response, value} = await requestEthereumJson(dmxSalePaths(chainId).config, {signal});
-  if (response.status === 404 || response.status === 410) throw new DmxInvalidConfig('DMX card sale not configured.');
-  if (chainId === 1 && response.status === 409 && record(value) && record(value.error) && value.error.code === 'failed-precondition') {
-    throw new DmxInvalidConfig('DMX card sale does not match the deployment.');
-  }
-  if (!response.ok) throw new Error('Couldn’t load the DMX card sale. Please try again.');
-  if (!record(value)) throw new DmxInvalidConfig('Invalid DMX card sale configuration.');
-  const collectionAddress = address(value.collectionAddress);
-  const controllerAddress = address(value.controllerAddress);
-  const hasPurchases = chainId === 1 ? value.hasPurchases : undefined;
-  const storefrontVisible = chainId === 1 ? value.storefrontVisible : undefined;
-  if (value.chainId !== chainId || !collectionAddress || chainId === 1 && collectionAddress !== DMX_MAINNET_COLLECTION || value.controllerAddress !== null && !controllerAddress ||
-    typeof value.saleOpen !== 'boolean' || !validDmxUnitPrice(value.priceWei, value.saleOpen) ||
-    value.v3 !== undefined && (chainId !== 1 || value.v3 !== true || !controllerAddress) ||
-    storefrontVisible !== undefined && typeof storefrontVisible !== 'boolean' ||
-    hasPurchases !== undefined && (typeof hasPurchases !== 'boolean' || hasPurchases && (!controllerAddress || value.priceWei === '0')) ||
-    value.maxQuantity !== DMX_SALE_MAX_QUANTITY || value.saleOpen && !controllerAddress ||
-    typeof value.remaining !== 'number' || !Number.isInteger(value.remaining) || value.remaining < 0 || value.remaining > DMX_SALE_MAX_REMAINING) {
-    throw new DmxInvalidConfig('Invalid DMX card sale configuration.');
-  }
-  const stripe = value.stripeCheckout;
-  if (stripe !== undefined && (!record(stripe) || typeof stripe.enabled !== 'boolean' ||
-    typeof stripe.unitAmountCents !== 'number' || !Number.isInteger(stripe.unitAmountCents) || stripe.unitAmountCents < 50 ||
-    stripe.unitAmountCents > 99_999_999)) throw new DmxInvalidConfig('Invalid DMX payment configuration.');
-  return { chainId, collectionAddress, controllerAddress, priceWei: value.priceWei,
-    ...(value.v3 === true && { v3: true as const }),
-    maxQuantity: value.maxQuantity, remaining: value.remaining, saleOpen: value.saleOpen, ...(hasPurchases !== undefined && {hasPurchases}),
-    ...(typeof storefrontVisible === 'boolean' && {storefrontVisible}),
-    ...(record(stripe) && { stripeCheckout: { enabled: stripe.enabled as boolean, unitAmountCents: stripe.unitAmountCents as number } }) };
+  return requestEthereumRoute(dmxSaleRoutes[chainId].config, undefined, {
+    signal,
+    failure({ status }, detail) {
+      if (status === 404 || status === 410) return new DmxInvalidConfig('DMX card sale not configured.');
+      if (chainId === 1 && status === 409 && detail.code === 'failed-precondition') {
+        return new DmxInvalidConfig('DMX card sale does not match the deployment.');
+      }
+      return new Error(saleUnavailable);
+    },
+  });
 }
 
 export async function fetchDmxInventory(owner: string, expected: number[], signal: AbortSignal, chainId: DmxSaleChainId = 11155111) {
   for (let attempt = 0; attempt < 2; attempt++) {
     signal.throwIfAborted();
-    const snapshot = await fetchInventoryPages(owner, expected, signal, chainId);
-    if (snapshot) return snapshot;
+    try {
+      return await fetchInventoryPages(owner, expected, signal, chainId);
+    } catch (error) {
+      if (!(error instanceof InventoryChanged)) throw error;
+    }
   }
   throw new Error('The card inventory changed while loading. Please try again.');
 }
@@ -86,21 +72,19 @@ async function fetchInventoryPages(owner: string, expected: number[], signal: Ab
       params.set('blockHash', anchor.hash);
       if (!cursor) params.set('expectedOnly', 'true');
     }
-    const {response, value} = await requestEthereumJson(`${dmxSalePaths(chainId).inventory}?${params}`, {signal});
-    if (!response.ok || !record(value)) {
-      const code = record(value) && record(value.error) ? value.error.code : undefined;
-      if ((response.status === 409 && code === 'aborted') || (anchor?.hash && response.status === 400 && code === 'invalid-argument')) return null;
-      throw new Error('Couldn’t load the DMX card sale. Please try again.');
-    }
-    const hash = value.observedBlockHash;
-    if (typeof value.observedBlock !== 'number' || !Number.isSafeInteger(value.observedBlock) || value.observedBlock < 0 ||
-      hash !== undefined && !validHash(hash) ||
-      !Array.isArray(value.items) || !value.items.every(item => record(item) && isTarotTokenId(item.tokenId)) ||
-      !(value.nextCursor === null || typeof value.nextCursor === 'string' && value.nextCursor.length > 0 && value.nextCursor.length <= 4096)) {
-      throw new Error('Invalid DMX card inventory.');
-    }
-    const pageHash = typeof hash === 'string' ? hash.toLowerCase() : undefined;
-    if (anchor && (anchor.number !== value.observedBlock || anchor.hash !== pageHash)) return null;
+    const value: DmxInventoryPage = await requestEthereumRoute(dmxSaleRoutes[chainId].inventory, {
+      cursor, expectedIds, expectedOnly: params.has('expectedOnly'), allowLegacyPage: true,
+    }, {
+      signal, query: params, invalidResponse: 'Invalid DMX card inventory.',
+      failure({ status }, detail) {
+        if (status === 409 && detail.code === 'aborted' || anchor?.hash && status === 400 && detail.code === 'invalid-argument') {
+          return new InventoryChanged();
+        }
+        return new Error(saleUnavailable);
+      },
+    });
+    const pageHash = value.observedBlockHash;
+    if (anchor && (anchor.number !== value.observedBlock || anchor.hash !== pageHash)) throw new InventoryChanged();
     for (const id of expectedIds) unchecked.delete(id);
     for (const {tokenId} of value.items) {
       ids.add(tokenId);

@@ -42,6 +42,7 @@ test('relic status accepts each network with backend pricing and validates walle
       { ...status(network), config: { ...status(network).config, maxRelics: 18 } },
       { ...status(network), config: { ...status(network).config, treasury: contract } },
       { ...status(network), config: { ...status(network).config, walletRpcUrl: 'http://evil.example' } },
+      { ...status(network), config: { ...status(network).config, walletRpcUrl: 'invalid' } },
     ]) {
       response = invalid;
       await assert.rejects(pre111kApi.status(network, wallet));
@@ -108,6 +109,12 @@ test('access rejection and service outages retain distinct structured API errors
   }
 });
 
+test('a response without a service error message keeps the relic-specific fallback', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('unavailable', { status: 503 }));
+  await assert.rejects(pre111kApi.status('devnet', null), error =>
+    error instanceof EthereumApiError && error.status === 503 && error.message === 'Couldn’t reach the relic service. Please try again.');
+});
+
 test('each reservation preparation includes the saved code alongside its network and wallet', async t => {
   let expectedNetwork: Pre111kNetwork = 'mainnet';
   mockMethod(t, globalThis, 'fetch', async (url, options) => {
@@ -121,6 +128,28 @@ test('each reservation preparation includes the saved code alongside its network
     assert.equal(result.network, network);
     assert.equal(result.wallet, wallet);
   }
+});
+
+test('reservation preparation rejects malformed, expired and mismatched replies before wallet submission', async t => {
+  const valid = prepared('devnet');
+  let response: unknown;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(response));
+  const prepare = () => pre111kApi.prepare('devnet', wallet, 'TESTPASS');
+  for (const invalid of [null, {}, { ...valid, network: 'mainnet' }, { ...valid, wallet: contract },
+    { ...valid, nonce: 17 }, { ...valid, deadline: 1 }, { ...valid, expiresAtMs: Date.now() },
+    { ...valid, expiresAtMs: valid.deadline * 1000 + 1 }, { ...valid, signature: '0x' }, { ...valid, transaction: null }]) {
+    response = invalid;
+    await assert.rejects(prepare(), /invalid response/i);
+  }
+  for (const change of [{ chainId: 1 }, { to: 'invalid' }, { value: '123' }, { data: '0x' },
+    { data: encodePre111kReservation(valid.nonce + 1, valid.deadline, valid.signature) }]) {
+    response = { ...valid, transaction: { ...valid.transaction, ...change } };
+    await assert.rejects(prepare(), /does not match your wallet or payment/);
+  }
+  response = valid;
+  const quote = await prepare();
+  t.mock.method(Date, 'now', () => quote.expiresAtMs);
+  assert.throws(() => checkedPre111kReservation(quote, status('devnet').config, wallet, quote.nonce), /invalid response/i);
 });
 
 test('transaction confirmation posts its network, wallet and hash and accepts pending or terminal results', async t => {

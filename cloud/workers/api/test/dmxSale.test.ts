@@ -507,3 +507,32 @@ test('a staged V3 Worker follows ownership, preserves the V2 purchase pause and 
   state.pinned=null;
   assert.equal((await get(path)).status,503);
 });
+
+for (const chainId of [1, 11155111] as const) {
+  test(`DMX ${chainId} rejects malformed sale data and keeps cache outages retryable`, async () => {
+    const { env, get } = fixture(chainId);
+    const { config } = dmxSalePaths(chainId);
+    const sale = { chainId, collectionAddress: chainId === 1 ? DMX_MAINNET_COLLECTION : collection,
+      controllerAddress: controller, priceWei: DMX_SALE_PRICE_WEI, maxQuantity: 15, remaining: 73, saleOpen: true };
+    let cached: typeof sale | null = sale;
+    let available = true;
+    Object.assign(env, { ETHEREUM_PUBLIC_READ_CACHE: {
+      getByName: () => ({ dmxSaleConfig: async () => {
+        if (!available) throw new Error('Cache unavailable');
+        return { ok: true, value: cached };
+      } }),
+    } });
+    assert.equal((await get(config)).status, 200);
+    for (const value of [{ ...sale, remaining: 500 }, null]) {
+      cached = value;
+      const invalid = await get(config);
+      if (chainId === 1) await assertDeploymentMismatch(invalid);
+      else {
+        assert.equal(invalid.status, 503);
+        assert.equal((await invalid.json() as { error: { code: string } }).error.code, 'unavailable');
+      }
+    }
+    available = false;
+    assert.equal((await get(config)).status, 503);
+  });
+}

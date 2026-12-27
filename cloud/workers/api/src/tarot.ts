@@ -1,8 +1,9 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
+import { tarotRoutes } from '../../../../shared/api/tarot.js';
 import { DMX_CLAIM_FENCE } from '../../../../shared/ethereum/dmxSepoliaClaimFence.js';
 import {
-  TAROT_API_PATHS, TAROT_MAX_CARDS, tarotReceiptTokenId,
+  TAROT_MAX_CARDS, tarotReceiptTokenId,
   type TarotBackendClaim, type TarotClaimRequest, type TarotClaimResponse, type TarotStatus, type TarotStatusRequest,
 } from '../../../../shared/ethereum/tarot.js';
 import { ethereumRequestOrigin } from './ethereumAuth.js';
@@ -10,7 +11,7 @@ import { EthereumApiError, ethereumErrorResponse, readEthereumBody } from './eth
 import { ethereumProviderApiError, RpcProviderError } from './ethereumProvider.js';
 import { ProviderBudgetUnavailable } from './ethereumProviderBudget.js';
 import { ethereumAddress, ethereumTransactionHash } from './ethereumRuntime.js';
-import { jsonResponse } from './httpResponse.js';
+import { apiResponse, jsonResponse } from './httpResponse.js';
 import { sha256Hex } from './sessionSecrets.js';
 import {
   confirmTarotClaim, createTarotAuthorization, requireClaimSigningAllowed, requireTarotCode, tarotConfig, tarotFinalizedState, tarotSigner, tarotState,
@@ -155,18 +156,19 @@ export async function handleTarotRequest(request: Request, env: TarotEnvironment
   nowMs?: () => number; fetch?: typeof fetch;
 } = {}): Promise<Response> {
   try {
-    if (!Object.values(TAROT_API_PATHS).some(value => value === path)) throw new EthereumApiError('not-found', 'Unknown Tarot Cards request.');
-    if (request.method !== 'POST') return jsonResponse({ ok: false, error: { code: 'invalid-argument', message: 'Method not allowed.' } }, 405,
+    const route = Object.values(tarotRoutes).find(route => route.path === path);
+    if (!route) throw new EthereumApiError('not-found', 'Unknown Tarot Cards request.');
+    if (request.method !== route.method) return jsonResponse({ ok: false, error: { code: 'invalid-argument', message: 'Method not allowed.' } }, 405,
       { headers: { Allow: 'POST, OPTIONS' } });
     ethereumRequestOrigin(request);
     if (request.headers.get('X-Mons-CSRF') !== '1') throw new EthereumApiError('permission-denied', 'Invalid Tarot Cards request.');
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
-    const confirmation = path === TAROT_API_PATHS.confirm;
-    const schema = path === TAROT_API_PATHS.status ? requestSchema.extend({
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(route.timeoutMs)]);
+    const confirmation = route === tarotRoutes.confirm;
+    const schema = route === tarotRoutes.status ? requestSchema.extend({
       requestId: z.uuidv4().optional(), includeFinalized: z.boolean().optional(), background: z.boolean().optional(), includeSaleFence: z.boolean().optional(),
     }).strict() : confirmation
       ? requestSchema.extend({ wallet: z.string(), transactionHash: z.string(), includeFinalized: z.boolean().optional() }).strict()
-      : path === TAROT_API_PATHS.claim ? requestSchema.extend({
+      : route === tarotRoutes.claim ? requestSchema.extend({
         recipient: z.string().trim().min(1).max(255), requestId: z.uuidv4(),
       }).strict() : requestSchema.extend({ wallet: z.string() }).strict();
     const body = await readEthereumBody<z.infer<typeof schema>>(request, signal, schema).catch(async error => {
@@ -174,7 +176,7 @@ export async function handleTarotRequest(request: Request, env: TarotEnvironment
         confirmation ? env.TAROT_CONFIRM_IP_RATE_LIMITER : env.TAROT_ACCESS_IP_RATE_LIMITER);
       throw error;
     });
-    const observation = path === TAROT_API_PATHS.status &&
+    const observation = route === tarotRoutes.status &&
       ('background' in body && body.background === true || 'includeFinalized' in body && body.includeFinalized === true);
     await limitTarotRequest(request, signal, confirmation ? 'confirm' : observation ? 'observe' : 'access',
       confirmation || observation ? env.TAROT_CONFIRM_IP_RATE_LIMITER : env.TAROT_ACCESS_IP_RATE_LIMITER);
@@ -183,13 +185,16 @@ export async function handleTarotRequest(request: Request, env: TarotEnvironment
     const context: TarotContext = { env, config, signal, nowMs: (dependencies.nowMs || Date.now)(),
       fetch: dependencies.fetch || ((input, init) => fetch(input, init)) };
     const codeHash = await requireTarotCode(context, body.tokenId, body.code);
-    const response = path === TAROT_API_PATHS.status ? await status(context, body) : confirmation
-      ? await confirmTarotClaim(context, body.tokenId, wallet!, ethereumTransactionHash('transactionHash' in body ? body.transactionHash : undefined),
-        { includeFinalized: 'includeFinalized' in body && body.includeFinalized === true })
-      : 'recipient' in body && typeof body.recipient === 'string' && 'requestId' in body && typeof body.requestId === 'string'
-        ? await claim(context, { ...body, recipient: body.recipient, requestId: body.requestId }, codeHash)
-        : await prepare(context, body.tokenId, wallet!);
-    return jsonResponse(response, 200);
+    if ('recipient' in body) return apiResponse(tarotRoutes.claim, body, await claim(context, body, codeHash));
+    if (!wallet) return apiResponse(tarotRoutes.status, body, await status(context, body));
+    if ('transactionHash' in body) {
+      const transactionHash = ethereumTransactionHash(body.transactionHash);
+      const includeFinalized = 'includeFinalized' in body && body.includeFinalized === true;
+      return apiResponse(tarotRoutes.confirm, { ...body, wallet, transactionHash, includeFinalized },
+        await confirmTarotClaim(context, body.tokenId, wallet, transactionHash, { includeFinalized }));
+    }
+    return apiResponse(tarotRoutes.prepare, { ...body, wallet, contractAddress: config.contractAddress, nowMs: context.nowMs },
+      await prepare(context, body.tokenId, wallet));
   } catch (error) {
     if (request.signal.aborted) throw request.signal.reason;
     if (error instanceof RpcProviderError || error instanceof ProviderBudgetUnavailable) return ethereumErrorResponse(ethereumProviderApiError(error));

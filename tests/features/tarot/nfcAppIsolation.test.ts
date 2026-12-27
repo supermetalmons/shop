@@ -621,13 +621,17 @@ test('the mainnet mint page shows initial controls, preserves checkout during re
   assert.ok(view.getByRole('button', {name: 'Connect wallet'}));
 });
 
-test('verified deployment mismatch disables checkout while retaining the mainnet mint page', async t => {
+test('invalid mainnet configuration clears an active offer and disables mint and checkout', async t => {
   const {page, state, refreshMainnet} = saleFixture(t);
+  state.mainnet = async () => Response.json({...mainnetSale, stripeCheckout: {enabled: true, unitAmountCents: 19900}});
   const view = render(page(mainnetDmxRoute));
   assert.ok(await view.findByText(mintAvailabilityText('499 left')));
+  assert.equal(view.getByRole('button', {name: /Checkout/}).hasAttribute('disabled'), false);
   state.mainnet = async () => Response.json({error: {code: 'failed-precondition'}}, {status: 409});
   await refreshMainnet();
   assert.ok(await view.findByText('Unavailable'));
+  assert.equal(view.queryByText(mintAvailabilityText('499 left')), null);
+  assert.equal(view.queryByRole('button', {name: /Checkout/}), null);
   assert.ok(view.container.querySelector<HTMLButtonElement>('button[form="dmx-sale-mint"]')!.disabled);
   assert.equal(view.queryByText('Soon'), null);
   state.mainnet = async () => Response.json({...mainnetSale, saleOpen: false});

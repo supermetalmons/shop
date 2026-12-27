@@ -1,11 +1,8 @@
 import { sha256Text } from '../sha256.ts';
-import { DMX_SEPOLIA_COLLECTION } from './dmxProducts.ts';
+import { DMX_CLAIM_FENCE } from './tarotSaleFence.ts';
 import ids from '../../releases/dmx-sale-sepolia-v1/reserved-ids.json' with { type: 'json' };
 
-export const DMX_CLAIM_FENCE = Object.freeze({
-  version: 1, chainId: 11155111, collection: DMX_SEPOLIA_COLLECTION, count: 499,
-  poolSha256: '9a04d07878275e4ec296f994876748c0e0cf3b7f82f5d83e78789ec7bc70f5e5',
-});
+export { DMX_CLAIM_FENCE, type DmxClaimFenceReadiness } from './tarotSaleFence.ts';
 export const DMX_CLAIM_FENCE_IDS = Object.freeze([...ids]);
 export const DMX_SEPOLIA_SALE_RELAYER = '0x0af969392e7598e577c2623bbef9c141fb505c3d';
 export const DMX_SEPOLIA_SALE_REVOKED_AT_MS = Date.parse('2026-12-01T12:38:09.248Z');
@@ -32,11 +29,3 @@ export function pendingOccupancyDigest(latest: string, pending: string, entries:
   if (new Set(hashes).size !== hashes.length) return null;
   return sha256Text(JSON.stringify(['dmx-sepolia-pending-v1', latest, pending, entries.length ? parentHash!.toLowerCase() : null, hashes]));
 }
-
-export type DmxClaimFenceReadiness = typeof DMX_CLAIM_FENCE & {
-  sponsorshipEnabled: boolean;
-  signedReservedPending: number; chainRecoveryRequired: number; relayerAddress: string;
-  latestNonce: string; pendingNonce: string; pendingOccupancySha256: string | null; journalNextNonce: string | null; nonceStatus: 'ready' | 'untracked' | 'retry';
-  paidAllocationVersion?: 1;
-  paidAllocatedPending?: number;
-};

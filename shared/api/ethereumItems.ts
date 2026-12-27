@@ -1,27 +1,14 @@
 import { ethereumMetadataBaseUri, type Ethereum111kConfig } from '../ethereum/config.ts';
 import { isEthereumMetadataImage } from '../ethereum/metadataImage.ts';
-import type { EthereumNetwork } from '../ethereum/network.ts';
 import {
   ethereumAssetId, ethereumItemDisplayIdMaximum, ethereumMetadataTokenId, ETHEREUM_111K_DROP_ID, ETHEREUM_ITEM_KINDS,
   ETHEREUM_MAX_DELIVERY_ITEMS, ETHEREUM_MAX_MINT_QUANTITY, ETHEREUM_MAX_UNBOX_QUANTITY,
   normalizeEthereumAddress, normalizeEthereumTokenId, type EthereumInventoryItem, type EthereumMetadata,
 } from '../ethereum/protocol.ts';
+import { ethereumAmount, ethereumCount, matchesEthereumAddress, validEthereumNetwork } from '../ethereum/validation.ts';
 import { isRecord } from './validation.ts';
 
 function invalid(): never { throw new Error('The Ethereum service returned an invalid response.'); }
-
-export function ethereumCount(value: unknown, maximum = Number.MAX_SAFE_INTEGER): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= maximum;
-}
-
-export function ethereumAmount(value: unknown): value is string {
-  return typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value);
-}
-
-export function matchesEthereumAddress(value: unknown, expected: unknown): value is string {
-  const address = normalizeEthereumAddress(expected);
-  return address !== null && !/^0x0{40}$/.test(address) && normalizeEthereumAddress(value) === address;
-}
 
 function validEthereumMetadataRevision(value: unknown): value is number | undefined {
   return value === undefined || ethereumCount(value);
@@ -70,14 +57,6 @@ export function isEthereumMetadata(value: unknown): value is EthereumMetadata {
     (value.readyToHatch === undefined || value.readyToHatch === true) &&
     (value.attributes === undefined || isEthereumAttributes(value.attributes)) &&
     validEthereumMetadataRevision(value.metadataRevision);
-}
-
-export function validEthereumNetwork(value: Record<string, unknown>): value is Record<string, unknown> & EthereumNetwork {
-  if (value.chainId !== 1 && value.chainId !== 11155111 && value.chainId !== 31337 ||
-    typeof value.chainName !== 'string' || typeof value.walletRpcUrl !== 'string' || typeof value.explorerUrl !== 'string') return false;
-  const rpc = new URL(value.walletRpcUrl);
-  return rpc.protocol === 'https:' || value.chainId === 31337 && rpc.protocol === 'http:' &&
-    ['localhost', '127.0.0.1', '[::1]'].includes(rpc.hostname);
 }
 
 function storefrontConfig(value: unknown): value is Ethereum111kConfig {

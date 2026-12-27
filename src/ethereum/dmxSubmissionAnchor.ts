@@ -1,11 +1,12 @@
 import { ethereumHexQuantity, normalizeEthereumAddress } from '../../shared/ethereum/protocol';
+import { isEthereumHash as validHash } from '../../shared/ethereum/validation';
 import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
 
 export type DmxSubmissionAnchor = { firstBlock: number; firstBlockHash?: string; nonceFloor?: string };
 
 type PurchaseObservation = { blockNumber: number; blockHash: string; settled: boolean; sender: string; buyer: string; nonce: string };
 
-export const validHash = (value: unknown): value is string => typeof value === 'string' && /^0x[0-9a-f]{64}$/i.test(value);
+export { validHash };
 export const validDmxNonce = (value: unknown, expected?: string): value is string =>
   typeof value === 'string' && /^0x[0-9a-f]{1,16}$/i.test(value) && (expected === undefined || BigInt(value) === BigInt(expected));
 const height = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;

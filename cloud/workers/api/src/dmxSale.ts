@@ -1,7 +1,7 @@
-import { DMX_DISCOUNT_PATH } from '../../../../shared/ethereum/dmxDiscounts.js';
+import { dmxSaleRoutes as contracts } from '../../../../shared/api/dmxSale.js';
 import { readDmxDiscounts } from './dmxDiscounts.js';
 import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
-import { DMX_MAINNET_SALE_STATE_PATH, DMX_SALE_MAX_QUANTITY, dmxSalePaths, type DmxSaleChainId, type DmxSaleInventory } from '../../../../shared/ethereum/dmxSale.js';
+import { DMX_SALE_MAX_QUANTITY, type DmxSaleInventory } from '../../../../shared/ethereum/dmxSale.js';
 import { dmxStripeProduct, mainnetCheckoutPaused } from './dmxStripeEnvironment.js';
 import { ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
 import { isTarotTokenId } from '../../../../shared/ethereum/tarotCard.js';
@@ -12,7 +12,7 @@ import { EthereumApiError, ethereumErrorResponse } from './ethereumError.js';
 import { ethereumProviderApiError } from './ethereumProvider.js';
 import { readAlchemyOwnerIds } from './ethereumRead.js';
 import { ethereumAddress, ethereumBlockSnapshot, ethereumCallBatch, ethereumRpc, withEthereumReadProvider, type EthereumReadContext } from './ethereumRuntime.js';
-import { jsonResponse } from './httpResponse.js';
+import { apiResponse, ApiResponseError, jsonResponse, validatedResult } from './httpResponse.js';
 import { trackProviderFetch } from './providerMetrics.js';
 import { exactRoute, type WorkerRouteContext } from './workerRoutes/support.js';
 
@@ -80,20 +80,21 @@ async function inventory(context: EthereumReadContext, controllerAddress: string
   return { ...page, items: candidates.filter(id => owned.includes(BigInt(id))).map(tokenId => ({ tokenId })) };
 }
 
-async function handleSale({ request, env, dependencies, metrics }: WorkerRouteContext, chainId: DmxSaleChainId, path: string) {
+const saleRoutes = [...Object.values(contracts[1]), ...Object.values(contracts[11155111])];
+
+async function handleSale({ request, env, dependencies, metrics }: WorkerRouteContext, route: typeof saleRoutes[number]) {
+  const { path, method, timeoutMs, chainId, kind } = route;
+  const storefrontRequest = chainId === 1 && kind === 'config';
   try {
-    if (request.method !== 'GET') {
+    if (request.method !== method) {
       return jsonResponse({ ok: false, error: { code: 'invalid-argument', message: 'Method not allowed.' } }, 405,
-        { headers: { Allow: 'GET, OPTIONS' } });
+        { headers: { Allow: `${method}, OPTIONS` } });
     }
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]);
     await limitEthereumRequest(request, { signal }, path, env.PUBLIC_SHOP_RATE_LIMITER);
-    const storefrontRequest = chainId === 1 && path === dmxSalePaths(1).config;
-    const discounts = path === DMX_DISCOUNT_PATH;
-    const configRequest = path !== dmxSalePaths(chainId).inventory;
     const url = new URL(request.url);
     for (const key of url.searchParams.keys()) {
-      const allowed = discounts ? key === 'wallet' : !configRequest &&
+      const allowed = kind === 'discounts' ? key === 'wallet' : kind === 'inventory' &&
         ['wallet', 'cursor', 'expectedIds', 'blockNumber', 'blockHash', 'expectedOnly'].includes(key);
       if (!allowed || url.searchParams.getAll(key).length > 1) invalidParameters();
     }
@@ -101,45 +102,51 @@ async function handleSale({ request, env, dependencies, metrics }: WorkerRouteCo
     const { collectionAddress, controllerAddress } = base;
     const context: EthereumReadContext = { env, signal, fetch: trackProviderFetch(dependencies.providerFetch, metrics),
       config: { chainId, enabled: true, contractAddress: collectionAddress } };
-    if (!configRequest) {
+    if (kind === 'inventory') {
       const query = inventoryQuery(url.searchParams);
       if (!controllerAddress) throw new EthereumApiError('unavailable', 'DMX sale inventory is not configured.');
-      return jsonResponse(await withEthereumReadProvider(context, selected => inventory(selected, controllerAddress, query)), 200);
+      const page = await withEthereumReadProvider(context, selected => inventory(selected, controllerAddress, query));
+      return apiResponse(route, query, page);
     }
-    if (storefrontRequest || discounts) {
+    if (storefrontRequest || kind === 'discounts') {
       const visible = controllerAddress && await env.OPS_DB?.prepare(
         'SELECT visible FROM dmx_mainnet_storefront WHERE controller_address = ?',
       ).bind(controllerAddress).first<number>('visible').catch(() => null);
-      if (visible !== 1) return jsonResponse({ ...base, v3: undefined, controllerAddress: null, storefrontVisible: false }, 200);
+      if (visible !== 1) {
+        const hidden = { ...base, v3: undefined, controllerAddress: null, storefrontVisible: false };
+        return kind === 'discounts' ? apiResponse(route, { hidden: true }, hidden) : apiResponse(route, undefined, hidden);
+      }
     }
-    if (discounts) {
+    if (kind === 'discounts') {
       const wallet = ethereumAddress(url.searchParams.get('wallet'));
       if (!controllerAddress || !base.v3) throw new EthereumApiError('failed-precondition', 'DMX discounts unavailable.');
-      return jsonResponse(await withEthereumReadProvider(context,
-        selected => readDmxDiscounts(selected, env.OPS_DB, controllerAddress, wallet)), 200);
+      const quote = await withEthereumReadProvider(context, selected => readDmxDiscounts(selected, env.OPS_DB, controllerAddress, wallet));
+      return apiResponse(route, { wallet, config: { chainId, controllerAddress, priceWei: null } }, quote);
     }
-    if (!controllerAddress) return jsonResponse(base, 200);
+    if (!controllerAddress) return apiResponse(route, undefined, base);
     const cache = env.ETHEREUM_PUBLIC_READ_CACHE;
     const value = cache && env.ETHEREUM_PUBLIC_READ_CACHE_ENABLED !== 'false'
-      ? await readCached(cache.getByName(dmxSaleCacheName(base)).dmxSaleConfig(chainId), signal)
+      ? validatedResult(route, undefined, await readCached(cache.getByName(dmxSaleCacheName(base)).dmxSaleConfig(chainId), signal))
       : await withEthereumReadProvider(context, selected => readDmxSaleConfig(selected, base, env.ETHEREUM_DMX_MAINNET_SALE_DEPLOYMENT_BLOCK_HASH));
     if (storefrontRequest && value.controllerAddress && value.controllerAddress !== controllerAddress) {
       const visible = await env.OPS_DB.prepare('SELECT visible FROM dmx_mainnet_storefront WHERE controller_address = ?')
         .bind(value.controllerAddress).first<number>('visible');
-      if (visible !== 1) return jsonResponse({...base, v3: undefined, controllerAddress: null, storefrontVisible: false}, 200);
+      if (visible !== 1) return apiResponse(route, undefined, { ...base, v3: undefined, controllerAddress: null, storefrontVisible: false });
     }
     const stripe = dmxStripeProduct(env, chainId);
-    return jsonResponse({ ...value, ...(storefrontRequest && { storefrontVisible: true }),
+    return apiResponse(route, undefined, { ...value, ...(storefrontRequest && { storefrontVisible: true }),
       ...(stripe?.enabled && stripe.controllerAddress === value.controllerAddress && (chainId !== 1 || value.saleOpen && !await mainnetCheckoutPaused(env)) ? {
       stripeCheckout: { enabled: true, unitAmountCents: stripe.unitAmountCents },
-    } : {}) }, 200);
+    } : {}) });
   } catch (error) {
     if (request.signal.aborted) throw request.signal.reason;
+    if (storefrontRequest && error instanceof ApiResponseError) {
+      return ethereumErrorResponse(new EthereumApiError('failed-precondition', 'Invalid DMX card sale configuration.'));
+    }
     return ethereumErrorResponse(ethereumProviderApiError(error));
   }
 }
 
-export const dmxSaleRoutes = ([11155111, 1] as const).flatMap(chainId =>
-  [...Object.values(dmxSalePaths(chainId)), ...(chainId === 1 ? [DMX_MAINNET_SALE_STATE_PATH, DMX_DISCOUNT_PATH] : [])].map(path => exactRoute(path, {
-    commerceMutation: false, cors: 'ethereum', profileOriginGate: true, staff: 'skip', unexpectedError: 'profile',
-  }, async context => ({ response: await handleSale(context, chainId, path) }))));
+export const dmxSaleRoutes = saleRoutes.map(route => exactRoute(route.path, {
+  commerceMutation: false, cors: 'ethereum', profileOriginGate: true, staff: 'skip', unexpectedError: 'profile',
+}, async context => ({ response: await handleSale(context, route) })));

@@ -1,7 +1,8 @@
+import { browserSessionRoutes } from '../../shared/api/browserSession';
 import { createBrowserSessionClient } from './browserSession';
 
 const session = createBrowserSessionClient({storageKey: 'monsAnonymousSession:v1', lockName: 'monsAnonymousSession:lock',
-  sessionPath: '/auth/anonymous/session', logoutPath: '/auth/anonymous/logout'});
+  route: browserSessionRoutes.anonymous, logoutPath: '/auth/anonymous/logout'});
 
 export const currentAnonymousSession = session.currentSession;
 export const currentAnonymousSubject = session.currentSubject;

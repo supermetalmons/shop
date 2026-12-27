@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { browserSessionRoutes } from '../../../../shared/api/browserSession.ts';
 import { commerceRoutes } from '../../../../shared/api/commerce.ts';
 import { dmxOrdersRoute } from '../../../../shared/api/dmxOrders.ts';
+import { dmxRedemptionRoutes } from '../../../../shared/api/dmxRedemption.ts';
+import { dmxSaleRoutes } from '../../../../shared/api/dmxSale.ts';
+import { pre111kRoutes } from '../../../../shared/api/pre111k.ts';
+import { tarotPasskeyRoutes, tarotRoutes } from '../../../../shared/api/tarot.ts';
 import { fulfillmentRoutes } from '../../../../shared/api/fulfillment.ts';
 import { preorderRoutes } from '../../../../shared/api/preorders.ts';
 import { profileRoutes } from '../../../../shared/api/profile.ts';
@@ -167,6 +172,24 @@ test('every authenticated client contract resolves to one exact Worker route', (
     assert.equal(typeof decode, 'function', path);
     assert.ok(workerRouteRegistry.exactPaths.includes(path), path);
     assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0, path);
+  }
+});
+
+test('all DMX, pre111k and Tarot routes have shared contracts', () => {
+  const contracts = [
+    ...Object.values(dmxSaleRoutes[1]), ...Object.values(dmxSaleRoutes[11155111]),
+    ...Object.values(dmxRedemptionRoutes), ...Object.values(pre111kRoutes), ...Object.values(tarotRoutes),
+    ...Object.values(tarotPasskeyRoutes), ...Object.values(browserSessionRoutes),
+  ];
+  const paths = workerRouteRegistry.exactPaths.filter(path =>
+    /^\/ethereum\/(dmx-sale|dmx|pre111k|tarot)\//.test(path) || path.startsWith('/passkeys/claim') ||
+    path === '/auth/dmx/session' || path === '/auth/anonymous/session');
+  assert.deepEqual(contracts.map(route => route.path).sort(), paths.sort());
+  for (const route of contracts) {
+    if (!('method' in route)) continue;
+    const read = route.path.startsWith('/ethereum/dmx-sale/') ||
+      route === pre111kRoutes.status || route === dmxRedemptionRoutes.status;
+    assert.equal(route.method, read ? 'GET' : 'POST', route.path);
   }
 });
 

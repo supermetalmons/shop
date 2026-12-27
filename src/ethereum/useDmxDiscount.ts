@@ -1,9 +1,10 @@
 import { useEffect, useReducer, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { DMX_DISCOUNT_PATH, validDmxDiscountQuote, type DmxDiscountQuote } from '../../shared/ethereum/dmxDiscounts';
+import { dmxSaleRoutes } from '../../shared/api/dmxSale';
+import type { DmxDiscountQuote } from '../../shared/ethereum/dmxDiscounts';
 import type { DmxSaleConfig } from '../../shared/ethereum/dmxSale';
 import { dmxPurchaseKey, dmxPurchases, dmxReceiptConflictsWithQuote, type DmxDiscount } from './dmxSale';
-import { requestEthereumJson } from './request';
+import { requestEthereumRoute } from './request';
 import { subscribeEthereumStorage } from './state';
 import { abortableEthereumOperation } from './wallet';
 
@@ -53,8 +54,11 @@ export function useDmxDiscount(config: DmxSaleConfig | undefined, wallet: string
   const query = useQuery({
     queryKey: key, enabled: active, retry: false, staleTime: 0, refetchInterval: 20_000,
     queryFn: async ({signal}) => {
-      const {response, value} = await requestEthereumJson(`${DMX_DISCOUNT_PATH}?wallet=${wallet}`, {signal});
-      if (!response.ok || !validDmxDiscountQuote(value, config!, wallet!)) throw new Error(unavailable);
+      if (!config || !wallet) throw new Error(unavailable);
+      const value = await requestEthereumRoute(dmxSaleRoutes[1].discounts, { config, wallet }, {
+        signal, query: new URLSearchParams({ wallet }), invalidResponse: unavailable, failure: () => new Error(unavailable),
+      });
+      if (!('offers' in value)) throw new Error(unavailable);
       return value;
     },
   });

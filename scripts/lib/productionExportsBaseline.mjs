@@ -129,7 +129,6 @@ const productionExportBaseline = [
   ["shared/ethereum/revealCatalogUpdate.ts","exports","revealCatalogUpdateHash","test","tests/features/ethereum/reveal/ethereumCatalogUpdate.test.ts"],
   ["shared/ethereum/revealDeployment.ts","exports","ETHEREUM_REVEAL_CATALOG_VERSION","tooling","scripts/shared/ethereum111kLocalReveal.ts"],
   ["shared/ethereum/revealMixedAllocation.ts","exports","mixedReleaseBlockHash","tooling","scripts/ethereum-metadata/mixedAllocation.ts"],
-  ["shared/ethereum/tarot.ts","exports","TAROT_CHAIN_ID","tooling","scripts/tarot/claimLinks.ts"],
   ["shared/ethereum/tarotCrypto.ts","exports","dmxMintDigest","test","cloud/workers/api/runtime-test/tarot-e2e.ts"],
   ["shared/fulfillmentAccess.ts","exports","MAINNET_ADMIN_SHIPPER_WALLET_ADDRESSES","test","tests/features/fulfillment/fulfillmentAccess.test.ts"],
   ["shared/fulfillmentAccess.ts","exports","STAFF_WALLET_ADDRESSES","test","tests/features/fulfillment/fulfillmentAccess.test.ts"],

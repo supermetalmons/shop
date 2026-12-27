@@ -1,82 +1,37 @@
-import { ethereumNetwork } from '../../shared/ethereum/network';
-import { encodePre111kReservation, isPre111kPriceWei, PRE111K_API_PATHS, PRE111K_CHAIN_IDS, PRE111K_MAX_RELICS, PRE111K_TREASURY, type Pre111kAccessResponse, type Pre111kConfig, type Pre111kConfirmResponse, type Pre111kNetwork, type Pre111kPrepareResponse, type Pre111kStatus } from '../../shared/ethereum/pre111k';
-import { ethereumAddress } from './wallet';
-import { requestEthereumApi } from './request';
+import { pre111kRoutes as routes } from '../../shared/api/pre111k';
+import type { Pre111kConfig, Pre111kNetwork, Pre111kPrepareResponse } from '../../shared/ethereum/pre111k';
+import { decodeEthereumResponse, requestEthereumRoute } from './request';
 
-function record(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
-
-function invalid(): never { throw new Error('The relic service returned an invalid response. Please try again.'); }
-function count(value: unknown): value is number { return Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= PRE111K_MAX_RELICS; }
-
-function request(path: string, body?: unknown, signal?: AbortSignal) {
-  return requestEthereumApi(path, { body, signal }, 'Couldn’t reach the relic service. Please try again.');
-}
-
-function config(value: unknown, network: Pre111kNetwork): Pre111kConfig {
-  const expected = ethereumNetwork(PRE111K_CHAIN_IDS[network]);
-  if (!record(value) || value.network !== network || value.chainId !== expected.chainId || typeof value.chainName !== 'string' ||
-    typeof value.enabled !== 'boolean' || !isPre111kPriceWei(value.priceWei) || value.maxRelics !== PRE111K_MAX_RELICS || value.confirmationBlocks !== 3 ||
-    !Number.isSafeInteger(value.deploymentBlock) || Number(value.deploymentBlock) < 0 ||
-    ethereumAddress(value.treasury) !== PRE111K_TREASURY ||
-    typeof value.walletRpcUrl !== 'string' || value.explorerUrl !== expected.explorerUrl ||
-    value.contractAddress !== null && (!ethereumAddress(value.contractAddress) || /^0x0{40}$/i.test(String(value.contractAddress))) ||
-    value.enabled && value.contractAddress === null) return invalid();
-  const rpc = new URL(value.walletRpcUrl);
-  if (rpc.protocol !== 'https:') return invalid();
-  return { ...value, contractAddress: ethereumAddress(value.contractAddress) } as Pre111kConfig;
-}
+const messages = {
+  invalidResponse: 'The relic service returned an invalid response. Please try again.',
+  fallbackMessage: 'Couldn’t reach the relic service. Please try again.',
+};
 
 export class Pre111kPriceChanged extends Error {
   constructor() { super('The reservation price changed. Review the new price and try again.'); }
 }
 
 export function checkedPre111kReservation(value: Pre111kPrepareResponse, expected: Pre111kConfig, wallet: string, nonce: number) {
-  if (!record(value) || value.network !== expected.network || ethereumAddress(value.wallet) !== wallet || value.nonce !== nonce ||
-    !count(value.nonce) || value.nonce >= PRE111K_MAX_RELICS || !Number.isSafeInteger(value.deadline) || value.deadline * 1000 <= Date.now() ||
-    !Number.isSafeInteger(value.expiresAtMs) || value.expiresAtMs <= Date.now() || value.expiresAtMs > value.deadline * 1000 ||
-    typeof value.signature !== 'string' || !/^0x[0-9a-fA-F]{130}$/.test(value.signature) || !record(value.transaction)) return invalid();
-  const transaction = value.transaction;
-  if (transaction.chainId !== expected.chainId || ethereumAddress(transaction.to) !== expected.contractAddress ||
-    typeof transaction.value !== 'string' || !/^0x[0-9a-fA-F]+$/.test(transaction.value) ||
-    typeof transaction.data !== 'string' || transaction.data.toLowerCase() !== encodePre111kReservation(value.nonce, value.deadline, value.signature).toLowerCase()) {
-    throw new Error('The reservation does not match your wallet or payment. Please try again.');
-  }
+  const { transaction } = decodeEthereumResponse(routes.prepare, value,
+    { network: expected.network, wallet, nonce, config: expected }, messages.invalidResponse);
   if (BigInt(transaction.value) !== BigInt(expected.priceWei)) throw new Pre111kPriceChanged();
-  return value.transaction;
+  return transaction;
 }
 
 export const pre111kApi = {
-  async verifyAccess(code: string, signal?: AbortSignal): Promise<Pre111kAccessResponse> {
-    const value = await request(PRE111K_API_PATHS.access, { code }, signal);
-    if (!record(value) || value.ok !== true) return invalid();
-    return { ok: true };
+  verifyAccess(code: string, signal?: AbortSignal) {
+    return requestEthereumRoute(routes.access, undefined, { ...messages, body: { code }, signal });
   },
-  async status(network: Pre111kNetwork, wallet: string | null, signal?: AbortSignal): Promise<Pre111kStatus> {
-    const params = new URLSearchParams({ network });
-    if (wallet) params.set('wallet', wallet);
-    const value = await request(`${PRE111K_API_PATHS.status}?${params}`, undefined, signal);
-    if (!record(value) || (wallet === null ? value.wallet !== null : ethereumAddress(value.wallet) !== wallet)) return invalid();
-    const parsed = config(value.config, network);
-    if (parsed.contractAddress === null) {
-      if (['totalReserved', 'reservedRelics', 'remainingRelics', 'observedBlock', 'blockHash'].some(key => value[key] !== null)) return invalid();
-    } else if (!count(value.totalReserved) || !count(value.remainingRelics) || value.remainingRelics !== parsed.maxRelics - value.totalReserved ||
-      (wallet === null ? value.reservedRelics !== null : !count(value.reservedRelics) || value.reservedRelics > value.totalReserved) ||
-      !Number.isSafeInteger(value.observedBlock) || Number(value.observedBlock) < 0 ||
-      typeof value.blockHash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(value.blockHash)) return invalid();
-    return { ...value, wallet, config: parsed } as Pre111kStatus;
+  status(network: Pre111kNetwork, wallet: string | null, signal?: AbortSignal) {
+    const query = new URLSearchParams({ network });
+    if (wallet) query.set('wallet', wallet);
+    return requestEthereumRoute(routes.status, { network, wallet }, { ...messages, query, signal });
   },
-  async prepare(network: Pre111kNetwork, wallet: string, code: string, signal?: AbortSignal): Promise<Pre111kPrepareResponse> {
-    return await request(PRE111K_API_PATHS.prepare, { network, wallet, code }, signal) as Pre111kPrepareResponse;
+  prepare(network: Pre111kNetwork, wallet: string, code: string, signal?: AbortSignal) {
+    return requestEthereumRoute(routes.prepare, { network, wallet }, { ...messages, body: { network, wallet, code }, signal });
   },
-  async confirm(network: Pre111kNetwork, wallet: string, transactionHash: string, signal?: AbortSignal): Promise<Pre111kConfirmResponse> {
-    const value = await request(PRE111K_API_PATHS.confirm, { network, wallet, transactionHash }, signal);
-    if (!record(value) || typeof value.status !== 'string' || !['pending', 'confirmed', 'failed'].includes(value.status) ||
-      typeof value.transactionHash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(value.transactionHash) ||
-      value.transactionHash.toLowerCase() !== transactionHash.toLowerCase() ||
-      !Number.isSafeInteger(value.confirmations) || Number(value.confirmations) < 0 ||
-      value.reservationNonce !== null && (!count(value.reservationNonce) || value.reservationNonce >= PRE111K_MAX_RELICS)) return invalid();
-    return { ...value, transactionHash: value.transactionHash.toLowerCase() } as Pre111kConfirmResponse;
+  confirm(network: Pre111kNetwork, wallet: string, transactionHash: string, signal?: AbortSignal) {
+    const body = { network, wallet, transactionHash };
+    return requestEthereumRoute(routes.confirm, body, { ...messages, body, signal });
   },
 };
