@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { getAdminProfileView, listDeliveryOrderOwners } from '../../api/profile';
-import type { useSolanaAuth } from '../../hooks/useSolanaAuth';
+import type { SolanaAuthState } from '../../hooks/useSolanaAuth';
 import { ADMIN_WALLETS, hasDevnetInventoryAccess, hasFulfillmentAppAccess } from '../../lib/fulfillmentAccess';
 import { profileForAuthorizedView } from '../../lib/profileState';
 import { ADMIN_OWNER_DOC_PAGE_SIZE } from './display';
@@ -12,7 +12,7 @@ import type { SolanaCluster } from '../../config/deployment';
 const DEFAULT_RUNTIME = { getAdminProfileView, listDeliveryOrderOwners };
 
 type ShopAccountOptions = {
-  auth: Pick<ReturnType<typeof useSolanaAuth>, 'profile' | 'sessionWallet' | 'authenticated' | 'deliveryRecoveryNextCheckAt'>;
+  auth: Pick<SolanaAuthState, 'profile' | 'sessionWallet' | 'authenticated' | 'deliveryRecoveryNextCheckAt'>;
   connectedWallet: string | undefined;
   stripeCheckoutDataOwner: string | undefined;
   routeCluster?: SolanaCluster;

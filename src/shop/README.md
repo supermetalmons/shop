@@ -9,6 +9,16 @@
 
 [`interaction.ts`](interaction.ts) defines which actions and dialogs block each other. Keep logout and route reload conditions separate. A queued DMX checkout blocks logout while the page can still recover a failed runtime download.
 
+[`useSolanaAuth`](../hooks/useSolanaAuth.ts) connects the wallet adapter to a [session controller](../lib/solanaAuthController.ts) and subscribes to its snapshots. The [browser runtime](../lib/solanaAuthRuntime.ts) supplies profile requests, session notifications, the sign-in domain and timers. Each mounted shop or fulfillment page owns its controller. Attaching starts profile polling. Detaching cancels pending actions and prevents late responses from restoring the previous owner.
+
+Within one controller, concurrent sign-in calls for the same wallet share a single pending request. Across controllers on the same page, the [sign-in flow](../lib/solanaWalletSignIn.ts) serializes guest authentication exchanges for the same subject. Staff challenge exchanges can run concurrently.
+
+Each sign-in callback stays bound to its wallet address. Guest and staff sign-in check the current signer immediately before prompting. A wallet change requires a fresh callback.
+
+Sign-in waits for the first [profile read](../lib/profileRefresh.ts). Background reconciliation for a new owner starts after that read settles, even on a temporary failure. The controller reserves its place in the delivery schedule before publishing the signed-in wallet, so reconciliation and its retries preserve newer delivery updates. Queued refreshes can finish after sign-in. Connecting the same wallet restarts reconciliation and preserves delivery updates for that owner. Replacing the owner invalidates outstanding updates. The [controller tests](../../tests/solanaAuthController.test.ts) run without React or a browser.
+
+Focus, visibility and online events that arrive during a profile refresh share one retry decision. They can queue a follow-up read. Only the latest refresh can set the next polling timer.
+
 [`useEthereumWallet`](../ethereum/useEthereumWallet.ts) owns provider discovery, account selection and restoration. All products share the original `mons.shop.mi-note.ethereum-wallet` preference. Products select their supported chain IDs and use [shared network settings](../../shared/ethereum/network.ts) for wallet prompts and explorer links. The [wallet operation](../ethereum/wallet.ts) checks the account and network before sending.
 
 [`products.ts`](products.ts) builds the storefront from Solana deployments, announcement metadata and Ethereum products. Each product supplies the route, network visibility and catalog presentation. The Ethereum page selects its lazy loader and chain independently of the background Solana wallet. Keep the registry lightweight so the catalog can render before wallet startup. The HTML preload and pending panel both use `publicMintPreview`.

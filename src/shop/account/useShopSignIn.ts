@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PublicKey } from '@solana/web3.js';
-import type { useSolanaAuth } from '../../hooks/useSolanaAuth';
+import type { SessionResolution, WalletSessionRestoration } from '../../hooks/useSolanaAuth';
 
 type ShopSignInOptions = {
-  auth: Pick<ReturnType<typeof useSolanaAuth>,
-    'loading' | 'sessionResolution' | 'signIn' | 'hasAuthenticatedWalletSession' | 'awaitWalletSessionRestoration'> & { intentCancellationSignal?: AbortSignal };
+  auth: {
+    loading: boolean;
+    sessionResolution: SessionResolution;
+    intentCancellationSignal?: AbortSignal;
+    signIn: () => Promise<{ wallet: string }>;
+    hasAuthenticatedWalletSession: (wallet: string) => boolean;
+    awaitWalletSessionRestoration: (wallet: string, signal?: AbortSignal) => Promise<WalletSessionRestoration>;
+  };
   connectedWallet: string | undefined;
   publicKey: PublicKey | null;
   wallet: { connecting: boolean; disconnecting: boolean };

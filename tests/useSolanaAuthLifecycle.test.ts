@@ -4,11 +4,11 @@ import { JSDOM } from 'jsdom';
 import { createElement, StrictMode, useLayoutEffect, useState, type ReactNode } from 'react';
 import { PublicKey } from '@solana/web3.js';
 import { WalletContext } from '@solana/wallet-adapter-react';
-import type { DeliveryOrderSummary, GetProfileStateResponse, ReconcileProfileStateResponse } from '../src/types.ts';
+import type { GetProfileStateResponse, ReconcileProfileStateResponse } from '../src/types.ts';
+import { RuntimeHarness, WALLET_A, WALLET_B, deferred, emptyState, readyState, shipment, walletState } from './helpers/solanaAuth.ts';
 import {
   useSolanaAuthWithRuntime,
   useSolanaAuth,
-  type SolanaAuthRuntime,
   type SolanaAuthWalletState,
 } from '../src/hooks/useSolanaAuth.ts';
 import {
@@ -43,163 +43,6 @@ const { useHeaderWallet } = await import('../src/shop/account/useHeaderWallet.ts
 const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
 
 afterEach(() => cleanup());
-
-const WALLET_A = '11111111111111111111111111111111';
-const WALLET_B = 'So11111111111111111111111111111111111111112';
-
-function deferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((next, fail) => {
-    resolve = next;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-}
-
-function shipment(deliveryId: number, status = 'processing'): DeliveryOrderSummary {
-  return { dropId: 'drop', deliveryId, status, items: [] };
-}
-
-function readyState(
-  wallet: string,
-  shipments: DeliveryOrderSummary[] = [],
-  email = 'owner@example.com',
-): GetProfileStateResponse {
-  return {
-    responseMode: 'profile-state',
-    sessionWallet: wallet,
-    profile: { status: 'ready', value: { wallet, email } },
-    shipments: { status: 'ready', value: shipments },
-    nextCursor: null,
-  };
-}
-
-function emptyState(): GetProfileStateResponse {
-  return {
-    responseMode: 'profile-state',
-    sessionWallet: null,
-    profile: null,
-    shipments: null,
-    nextCursor: null,
-  };
-}
-
-class RuntimeHarness {
-  uid: string | null = 'auth-a';
-  staffSession: StaffWalletSession | null = null;
-  anonymousUidCounter = 0;
-  nowMs = 1_000;
-  visible = true;
-  signOutCalls = 0;
-  loadCalls = 0;
-  reconcileCalls = 0;
-  authenticateCalls = 0;
-  nextState: GetProfileStateResponse = readyState(WALLET_A, [shipment(1)]);
-  loadImpl: () => Promise<GetProfileStateResponse> = async () => this.nextState;
-  reconcileImpl: () => Promise<ReconcileProfileStateResponse> = async () => ({ mergedStripeDeliveryOrders: 0 });
-  signOutImpl: () => Promise<void> = async () => {
-    this.nextState = emptyState();
-    this.emitAuthSubject(null);
-  };
-  authenticateImpl: (wallet: string) => Promise<{ wallet: string }> = async (wallet) => {
-    this.nextState = readyState(wallet);
-    return { wallet };
-  };
-  authSubjectListeners = new Set<(uid: string | null, reason?: 'credential-expired' | 'session-renewed') => void>();
-  refreshListeners = new Set<() => void>();
-  nextTimerId = 1;
-  timers = new Map<number, { at: number; callback: () => void; delay: number }>();
-
-  runtime: SolanaAuthRuntime = {
-    currentAuthSubject: () => this.uid,
-    subscribeAuthSubject: (listener) => {
-      this.authSubjectListeners.add(listener);
-      return () => this.authSubjectListeners.delete(listener);
-    },
-    ensureAuthenticated: async () => {
-      if (!this.uid) {
-        this.anonymousUidCounter += 1;
-        this.emitAuthSubject(`auth-anonymous-${this.anonymousUidCounter}`);
-      }
-      return this.uid!;
-    },
-    loadProfileState: async () => {
-      this.loadCalls += 1;
-      return this.loadImpl();
-    },
-    reconcileProfileState: async () => {
-      this.reconcileCalls += 1;
-      return this.reconcileImpl();
-    },
-    authenticateWallet: async (wallet) => {
-      this.authenticateCalls += 1;
-      return this.authenticateImpl(wallet);
-    },
-    signOut: async () => {
-      this.signOutCalls += 1;
-      await this.signOutImpl();
-    },
-    subscribeRefreshEvents: (listener) => {
-      this.refreshListeners.add(listener);
-      return () => this.refreshListeners.delete(listener);
-    },
-    isPageVisible: () => this.visible,
-    now: () => this.nowMs,
-    setTimer: (callback, delay) => {
-      const id = this.nextTimerId++;
-      this.timers.set(id, { at: this.nowMs + delay, callback, delay });
-      return id;
-    },
-    clearTimer: (timer) => {
-      if (typeof timer === 'number') this.timers.delete(timer);
-    },
-    currentStaffSession: () => this.staffSession,
-    installStaffSession: async (session, expectedToken, isCurrent) => {
-      if (isCurrent && !isCurrent()) return null;
-      if ((this.staffSession?.token || null) !== expectedToken) return this.staffSession;
-      this.staffSession = session;
-      this.emitAuthSubject(session.wallet);
-      return session;
-    },
-  };
-
-  emitAuthSubject(uid: string | null, reason?: 'credential-expired' | 'session-renewed') {
-    this.uid = uid;
-    this.authSubjectListeners.forEach((listener) => listener(uid, reason));
-  }
-
-  emitRefresh() {
-    this.refreshListeners.forEach((listener) => listener());
-  }
-
-  advance(ms: number) {
-    const target = this.nowMs + ms;
-    while (true) {
-      const due = [...this.timers.entries()]
-        .filter(([, timer]) => timer.at <= target)
-        .sort((left, right) => left[1].at - right[1].at)[0];
-      if (!due) break;
-      const [id, timer] = due;
-      this.timers.delete(id);
-      this.nowMs = timer.at;
-      timer.callback();
-    }
-    this.nowMs = target;
-  }
-
-  timerDelays() {
-    return [...this.timers.values()].map((timer) => timer.delay);
-  }
-}
-
-function walletState(wallet: string | null): SolanaAuthWalletState {
-  return {
-    connected: Boolean(wallet),
-    publicKey: wallet ? { toBase58: () => wallet } : null,
-    signMessage: async () => new Uint8Array(64),
-  };
-}
 
 test('disconnected sessions restore complete profile state through the API', async () => {
   const harness = new RuntimeHarness();
@@ -1545,6 +1388,43 @@ test('an authenticated action skips restoration and signing during a stalled pro
     background.resolve(harness.nextState);
     await refresh;
   });
+});
+
+for (const previous of [WALLET_A, null]) {
+  test(`a sign-in callback captured ${previous ? 'for another wallet' : 'while disconnected'} cannot sign for a new wallet`, async () => {
+    const harness = new RuntimeHarness();
+    harness.nextState = emptyState();
+    const signatures: (string | null)[] = [];
+    const { result, rerender } = renderHook((wallet: string | null) => useSolanaAuthWithRuntime({
+      ...walletState(wallet),
+      signMessage: async () => { signatures.push(wallet); return new Uint8Array(64); },
+    }, harness.runtime), { initialProps: previous });
+    await waitFor(() => assert.equal(result.current.sessionResolution, 'settled'));
+    const stale = result.current.signIn;
+    rerender(WALLET_B);
+    await waitFor(() => assert.equal(result.current.sessionResolution, 'settled'));
+    await act(async () => { await assert.rejects(stale(), { code: 'wallet-changed' }); });
+    assert.deepEqual(signatures, []);
+    assert.equal(harness.authenticateCalls, 0);
+    await act(async () => { assert.deepEqual(await result.current.signIn(), { wallet: WALLET_B }); });
+    assert.deepEqual(signatures, [WALLET_B]);
+    assert.equal(harness.authenticateCalls, 1);
+  });
+}
+
+test('a sign-in callback for the same address uses its newest signer', async t => {
+  const harness = new RuntimeHarness();
+  harness.nextState = emptyState();
+  const original = t.mock.fn(async () => new Uint8Array(64));
+  const replacement = t.mock.fn(async () => new Uint8Array(64));
+  const { result, rerender } = renderHook((signMessage: SolanaAuthWalletState['signMessage']) =>
+    useSolanaAuthWithRuntime({ ...walletState(WALLET_A), signMessage }, harness.runtime), { initialProps: original });
+  await waitFor(() => assert.equal(result.current.sessionResolution, 'settled'));
+  const signIn = result.current.signIn;
+  rerender(replacement);
+  await act(async () => { assert.deepEqual(await signIn(), { wallet: WALLET_A }); });
+  assert.equal(original.mock.callCount(), 0);
+  assert.equal(replacement.mock.callCount(), 1);
 });
 
 test('concurrent direct sign-ins share one promise, signature and wallet exchange', async () => {
