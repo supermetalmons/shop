@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
+import { migrateMiniflareOps } from './d1Runtime.ts';
 import type { TarotBackendClaim } from '../../../../shared/ethereum/tarot.ts';
 import type { TarotClaimRejection, TarotClaimRejectionInput } from '../src/tarotClaimRejection.ts';
 import type { TarotClaimInput } from '../src/tarotClaimRelayer.ts';
@@ -86,8 +87,7 @@ async function fixture(sponsorshipEnabled = true) {
       ETHEREUM_TAROT_SEPOLIA_SPONSORSHIP_ENABLED: {type: 'text', value: String(sponsorshipEnabled)} },
     exports: { RuntimeTarotClaimRelayer: { type: 'durable-object', storage: 'sqlite' } },
   } }] });
-  const ops=await runtime.getD1Database('OPS_DB',name);
-  await ops.prepare('CREATE TABLE passkey_nfc_claims(network TEXT,collection TEXT,wallet TEXT,token_id INTEGER,request_id TEXT,pending_code_hash TEXT)').run();
+  const ops = await migrateMiniflareOps(runtime);
   const run = async <T>(action: string, value: typeof input | TarotClaimRejectionInput = input, objectName?: string): Promise<T> => {
     const response = await runtime.dispatchFetch('https://tarot.test/', { method: 'POST',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action, input: value, objectName }) });
@@ -95,7 +95,7 @@ async function fixture(sponsorshipEnabled = true) {
     return response.json() as Promise<T>;
   };
   const evict = () => runtime.unsafeEvictDurableObject(name, 'RuntimeTarotClaimRelayer', { name: 'tarot-claims:1' });
-  return { runtime, run, evict };
+  return { runtime, ops, run, evict };
 }
 
 type Details = { alarmAt: number | null; alarms: number; account: { next_nonce: string };
@@ -242,15 +242,15 @@ test('an evicted relayer keeps a live passkey outbox reserved and releases an ab
   const name = 'tarot-claims:11155111';
   const claim = {...input, chainId:11155111 as const};
   try {
-    const db = await f.runtime.getD1Database('OPS_DB','tarot-relayer-runtime');
-    await db.prepare('INSERT INTO passkey_nfc_claims VALUES(?,?,?,?,?,?)').bind('eip155:11155111',
-      claim.contractAddress, claim.recipient, claim.tokenId, claim.requestId, claim.codeHash).run();
+    await f.ops.prepare(`INSERT INTO passkey_nfc_claims (network, collection, wallet, token_id, request_id, pending_code_hash)
+      VALUES (?, ?, ?, ?, ?, ?)`).bind('eip155:11155111', claim.contractAddress, claim.recipient, claim.tokenId,
+      claim.requestId, claim.codeHash).run();
     assert.equal(await f.run('reserve',claim,name),null);
     await f.runtime.unsafeEvictDurableObject('tarot-relayer-runtime','RuntimeTarotClaimRelayer',{name});
     assert.equal(await f.run('reservation',claim,name),true);
     const refused = await f.run<TarotClaimRejection>('claim',{...claim,requestId:'22222222-2222-4222-8222-222222222222'},name);
     assert.equal(refused.rejection.code, 'failed-precondition');
-    await db.prepare('DELETE FROM passkey_nfc_claims').run();
+    await f.ops.prepare('DELETE FROM passkey_nfc_claims').run();
     assert.equal(await f.run('reservation',claim,name),false);
     assert.equal((await f.run<TarotClaimRejection>('reserve',claim,name)).rejection.code,'failed-precondition');
     assert.equal((await f.run<TarotBackendClaim>('claim',{...claim, requestId:'33333333-3333-4333-8333-333333333333'},name)).state,'pending');
@@ -262,9 +262,9 @@ test('routed original issuance grants indexed wallet eligibility across eviction
   const name = 'tarot-claims:11155111';
   const legacy = {...input,chainId:11155111 as const,tokenId:3};
   try {
-    const db = await f.runtime.getD1Database('OPS_DB','tarot-relayer-runtime');
-    await db.prepare('INSERT INTO passkey_nfc_claims VALUES(?,?,?,?,?,NULL)').bind('eip155:11155111',
-      legacy.contractAddress,legacy.recipient,legacy.tokenId,legacy.requestId).run();
+    await f.ops.prepare(`INSERT INTO passkey_nfc_claims (network, collection, wallet, token_id, request_id)
+      VALUES (?, ?, ?, ?, ?)`).bind('eip155:11155111', legacy.contractAddress, legacy.recipient, legacy.tokenId,
+      legacy.requestId).run();
     const original = await f.run<TarotBackendClaim>('claim',legacy,name);
     assert.equal(original.state,'pending');
     const scope = {...legacy,indexedWallet:legacy.recipient};

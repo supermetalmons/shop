@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
 import { encodeAbi, encodeCall, decodeReturn, ETHEREUM_EVENT_TOPICS } from '../../../../shared/ethereum/abi.ts';
 import { ethereumSignerAddress } from '../../../../shared/ethereum/crypto.ts';
 import { dmxRedemptionReceiptTokenId } from '../../../../shared/ethereum/dmx.ts';
@@ -17,6 +15,7 @@ import { EthereumApiError } from '../src/ethereumError.ts';
 import { findDmxRedemptionRequest, insertDmxRedemption, recordDmxRedemptionProof, type DmxRedemptionRow } from '../src/dmxRedemptionStore.ts';
 import { reconcileDmxRedemptions } from '../src/dmxRedemptionReconciliation.ts';
 import type { EthereumLog, EthereumReceipt } from '../src/ethereumRead.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { createCommerceD1Harness, d1Database } from './commerceD1Harness.ts';
 import { saveEthereumProfileAddress } from '../src/ethereumProfileStore.ts';
 import { D1CommerceRepository, commerceKeys } from '../src/commerceRepository.ts';
@@ -48,12 +47,8 @@ function receiptFor(row: DmxRedemptionRow, blockNumber = 101): EthereumReceipt {
 
 async function fixture(t: TestContext, chainId: 1 | 11155111 = 11155111, addressChainId = chainId) {
   const commerce = createCommerceD1Harness();
-  const ops = new DatabaseSync(':memory:');
+  const ops = createOpsTestDatabase();
   t.after(() => { commerce.database.close(); ops.close(); });
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0008_ethereum_profiles.sql', 'utf8'));
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0010_ethereum_profile_address_guards.sql', 'utf8'));
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0021_ethereum_dmx_auth.sql', 'utf8'));
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0022_ethereum_profile_networks.sql', 'utf8'));
   const opsDb = d1Database(ops);
   const address = await saveEthereumProfileAddress(opsDb, addressChainId, { wallet, id: 'AbCdEfGhIjKlMnOpQrSt', country: 'Armenia',
     countryCode: 'AM', hint: 'Ada', encrypted: 'encrypted', email: 'holder@example.com', createdAtMs: nowMs, updatedAtMs: nowMs });

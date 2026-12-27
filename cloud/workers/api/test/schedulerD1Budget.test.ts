@@ -5,7 +5,7 @@ import { SCHEDULED_JOB_EVENT, scheduledJobGroups } from '../../../../shared/sche
 import { runScheduledReconciliations } from '../src/workerScheduled.ts';
 import vars from '../vars.json' with { type: 'json' };
 import { createCommerceD1Harness, d1Database, type CommerceD1CallObservation } from './commerceD1Harness.ts';
-import { createOpsTestDatabase } from './opsTestDatabase.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { unusedEthereumRevealBindings } from './unusedEthereumRevealBindings.ts';
 
 test('idle scheduler consolidates Commerce reads while preserving recovery and 111k event scanning', async t => {

@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { encodeErrorResult, keccak256, parseTransaction, recoverTransactionAddress, type Hex } from 'viem';
 import { mainnet } from 'viem/chains';
@@ -14,6 +12,7 @@ import { createTarotClaimChain, resolveTarotRecipient, type TarotRelayerEnvironm
 import { EthereumApiError } from '../src/ethereumError.ts';
 import type { TarotClaimInput, TarotSignedAttempt, TarotSignedClaim } from '../src/tarotClaimRelayer.ts';
 import { tarotRelayerNonceReadiness } from '../src/tarotRelayerNonceReadiness.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { d1Database } from './commerceD1Harness.ts';
 import { activateDmxPaidAllocation } from '../src/dmxPaidClaimActivation.ts';
 import { DMX_MAINNET_CLAIM_FENCE, mainnetSaleRevokedAtMs } from '../../../../shared/ethereum/dmxMainnetClaimFence.ts';
@@ -39,15 +38,9 @@ function fixture(t: TestContext, paid = false, chainId: 1 | 11155111 = CHAIN) {
   const tokenId = paid ? 777 : 1;
   const scopedInput = {...input, chainId, contractAddress: contract, tokenId, codeHash: createHash('sha256')
     .update(tarotCodeHashInput({chainId, contractAddress: contract, tokenId, code: CODE})).digest('hex')};
-  const db = new DatabaseSync(':memory:');
+  const db = createOpsTestDatabase();
   t.after(() => db.close());
-  for (const name of ['0014_tarot_claim_codes.sql', '0017_dmx_sepolia_retirement.sql', '0018_dmx_paid_claim_activations.sql']) {
-    db.exec(readFileSync(`cloud/workers/api/ops-migrations/${name}`, 'utf8'));
-  }
   if (chainId === 1) {
-    for (const name of ['0015_dmx_mainnet_claim_staging.sql', '0016_dmx_mainnet_bound_claim_codes.sql', '0020_dmx_mainnet_paid_claim_activations.sql']) {
-      db.exec(readFileSync(`cloud/workers/api/ops-migrations/${name}`, 'utf8'));
-    }
     const batch = '44444444-4444-4444-8444-444444444444';
     db.prepare(`INSERT INTO dmx_mainnet_claim_batches VALUES (?,1,'dmx-mainnet-v1','bound',?,777,?,1,1,1)`)
       .run(batch, contract, 'a'.repeat(64));

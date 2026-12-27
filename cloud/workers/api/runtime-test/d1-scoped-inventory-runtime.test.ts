@@ -1,8 +1,6 @@
-import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
+import { createD1RuntimeServer } from './d1Runtime.ts';
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
 import test from 'node:test';
-import { createTestHarness } from 'wrangler';
 import { assignCommerceDudes } from '../src/commerceDudeAssignments.ts';
 import { D1CommerceRepository, commerceKeys } from '../src/commerceRepository.ts';
 import { DEPLOYMENT_DROPS } from '../../../../shared/deploymentRegistry.ts';
@@ -13,16 +11,6 @@ const LEASE = '00000000-0000-4000-8000-000000000036';
 const GENERATION = '00000000-0000-4000-8000-000000001036';
 const NEW_DROP = 'mi_note_cards_devnet_runtime';
 const NOW = "CAST(strftime('%s', 'now') AS INTEGER) * 1000";
-
-async function runtimeServer() {
-  const productionConfig = await readApiHarnessConfig();
-  const config = {
-    ...productionConfig, main: resolve('cloud/workers/api/src/index.ts'), routes: undefined,
-  };
-  delete config.secrets;
-  delete config.services;
-  return createTestHarness({ root: resolve('.'), workers: [{ config }] });
-}
 
 function initialization(
   db: D1Database,
@@ -41,7 +29,7 @@ function initialization(
 }
 
 test('D1 atomically initializes new sparse inventory while another drop keeps assigning cards', async () => {
-  const server = await runtimeServer();
+  const server = await createD1RuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -126,7 +114,7 @@ test('D1 atomically initializes new sparse inventory while another drop keeps as
 });
 
 test('native D1 bounds sparse assignment reads from a full manifest through sellout', async (t) => {
-  const server = await runtimeServer();
+  const server = await createD1RuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');

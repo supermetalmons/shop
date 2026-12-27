@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { DMX_CLAIM_FENCE, DMX_CLAIM_FENCE_IDS, DMX_SEPOLIA_SALE_REVOKED_AT_MS } from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
 import { activateDmxPaidAllocation, readDmxPaidClaimActivation, type DmxPaidAllocationProof } from '../src/dmxPaidClaimActivation.ts';
 import { readTarotPaidActivationIds } from '../../../../scripts/tarot/claimLinks.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { d1Database } from './commerceD1Harness.ts';
 
 const CONTROLLER = `0x${'22'.repeat(20)}`;
@@ -19,11 +18,8 @@ const proof = (overrides: Partial<DmxPaidAllocationProof> = {}): DmxPaidAllocati
 });
 
 function fixture(t: TestContext) {
-  const database = new DatabaseSync(':memory:');
+  const database = createOpsTestDatabase();
   t.after(() => database.close());
-  for (const name of ['0014_tarot_claim_codes.sql', '0017_dmx_sepolia_retirement.sql', '0018_dmx_paid_claim_activations.sql']) {
-    database.exec(readFileSync(`cloud/workers/api/ops-migrations/${name}`, 'utf8'));
-  }
   const insert = database.prepare('INSERT INTO tarot_claim_codes VALUES(11155111,?,?,?,?,?)');
   for (let id = 1; id <= 777; id++) insert.run(DMX_CLAIM_FENCE.collection, id,
     id.toString(16).padStart(64, '0'), 1, DMX_CLAIM_FENCE_IDS.includes(id) ? DMX_SEPOLIA_SALE_REVOKED_AT_MS : null);

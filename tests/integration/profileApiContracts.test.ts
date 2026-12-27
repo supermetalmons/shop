@@ -17,7 +17,7 @@ import {
 import { handleProfileWriteRequest, PROFILE_ADDRESSES_PATH } from '../../cloud/workers/api/src/profileWrites.ts';
 import { ADMIN_DELIVERY_ORDER_OWNERS_PATH, ADMIN_PROFILE_PATH, handleStaffReadRequest } from '../../cloud/workers/api/src/staffReads.ts';
 import { createCommerceD1Harness, d1Database, seedCommerceDocuments } from '../../cloud/workers/api/test/commerceD1Harness.ts';
-import { createOpsTestDatabase } from '../../cloud/workers/api/test/opsTestDatabase.ts';
+import { createOpsTestDatabase } from '../../cloud/workers/api/test/d1TestDatabase.ts';
 import { ADDRESS_ID, d1Dependencies, request } from '../../cloud/workers/api/test/profileWriteTestSupport.ts';
 import { ADMIN, NOW_MS, UID } from '../../cloud/workers/api/test/readTestFixtures.ts';
 

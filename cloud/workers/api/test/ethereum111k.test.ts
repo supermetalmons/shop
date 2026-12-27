@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import type { DeliveryOrderSummary } from '../../../../shared/contracts.ts';
 import { encodeAbi, decodeReturn, ETHEREUM_EVENT_TOPICS, encodeCall } from '../../../../shared/ethereum/abi.ts';
@@ -22,6 +20,7 @@ import { D1CommerceRepository, commerceKeys } from '../src/commerceRepository.ts
 import { planReadyToShipNotifications } from '../src/readyToShipNotifications.ts';
 import { FULFILLMENT_ADMIN_WALLET_ADDRESSES } from '../../../../shared/fulfillmentAccess.ts';
 import { requireShipStationDrop } from '../src/shipstation/common.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { createCommerceD1Harness, d1Database } from './commerceD1Harness.ts';
 import { ETHEREUM_CHECKOUT_PATHS as checkoutPaths, type EthereumCheckoutStatusResponse,
   type EthereumCheckoutSubmissionResponse } from '../../../../shared/ethereum/checkout.ts';
@@ -63,13 +62,7 @@ function relicPath(owner?: string, chainId = 31337, contractAddress = CONTRACT):
 }
 
 function fixture(controlActive = true) {
-  const ops = new DatabaseSync(':memory:');
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0008_ethereum_profiles.sql', 'utf8'));
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0009_ethereum_reveal_deployments.sql', 'utf8'));
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0011_ethereum_reveal_retirement.sql', 'utf8'));
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0012_ethereum_reveal_catalog_updates.sql', 'utf8'));
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0010_ethereum_profile_address_guards.sql', 'utf8'));
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0022_ethereum_profile_networks.sql', 'utf8'));
+  const ops = createOpsTestDatabase();
   const registerDeployment = (chainId = 31337, contractAddress = CONTRACT, state: EthereumRevealDeployment['state'] = 'active') => {
     const id = `test-${chainId}-${contractAddress.slice(2, 10)}`;
     ops.prepare(`INSERT INTO ethereum_reveal_deployments

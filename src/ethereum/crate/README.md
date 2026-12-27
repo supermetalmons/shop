@@ -35,7 +35,7 @@ the scene or losing its WebGL context exercises the prepared-preview fallback.
 ## Checks
 
 ```sh
-node --import tsx --test tests/ethereumCrate*.test.ts tests/ethereumInventoryPresentation.test.ts tests/ethereum111kPage.test.ts
+node --import tsx --test tests/features/ethereum/viewer/ethereumCrate*.test.ts tests/features/ethereum/ethereumInventoryPresentation.test.ts tests/features/ethereum/ethereum111kPage.test.ts
 npm run typecheck
 npm run build
 ```

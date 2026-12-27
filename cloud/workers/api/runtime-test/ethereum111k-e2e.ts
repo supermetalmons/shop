@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { createOpsTestDatabase } from '../test/d1TestDatabase.ts';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
@@ -96,12 +96,6 @@ async function readTestMetadata(uri: string): Promise<EthereumMetadata> {
   assert.equal(typeof metadata.name, 'string');
   assert.ok(isEthereumMetadataImage(metadata.image));
   return metadata as EthereumMetadata;
-}
-
-async function initializeRevealRegistry(database: DatabaseSync): Promise<void> {
-  for (const migration of ['0009_ethereum_reveal_deployments', '0011_ethereum_reveal_retirement', '0012_ethereum_reveal_catalog_updates']) {
-    database.exec(await readFile(resolve(root, `cloud/workers/api/ops-migrations/${migration}.sql`), 'utf8'));
-  }
 }
 
 function testEnvironment(contract: string, key: string, ops: EthereumEnvironment['OPS_DB'], commerce: EthereumEnvironment['COMMERCE_DB']): EthereumEnvironment {
@@ -229,9 +223,8 @@ try {
   discountCommerce.database.prepare(`UPDATE ethereum_111k_control SET paused = 0, revision = revision + 1,
     paused_at_ms = NULL, chain_id = 31337, contract_address = ?, updated_at_ms = ? WHERE singleton = 1`)
     .run(contract.toLowerCase(), Date.now());
-  const discountOps = new DatabaseSync(':memory:');
+  const discountOps = createOpsTestDatabase();
   try {
-    await initializeRevealRegistry(discountOps);
     const api = apiClient(testEnvironment(contract, key, d1Database(discountOps), discountCommerce.db));
     const stats = () => api<EthereumStats>(`${ETHEREUM_API_PATHS.stats}?owner=${discountWallet}`);
     const initial = await stats();
@@ -364,9 +357,8 @@ try {
   assert.ok((metadataBatch as string[]).every(uri => uri === (metadataBatch as string[])[0]));
   batching.metadata30ResponseBytes = Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: 1, result: metadataRaw }));
   assert.ok(batching.metadata30ResponseBytes * 4 < 3 * 1024 * 1024);
-  const publicDatabase = new DatabaseSync(':memory:');
+  const publicDatabase = createOpsTestDatabase();
   try {
-    await initializeRevealRegistry(publicDatabase);
     const db = d1Database(publicDatabase);
     const environment = testEnvironment(contract, key, db, db);
     const rpcCalls: Array<{ method: string; params: unknown[] }> = [];
@@ -424,15 +416,8 @@ try {
   commerce.database.prepare(`UPDATE ethereum_111k_control SET paused = 0, revision = revision + 1,
     paused_at_ms = NULL, chain_id = 31337, contract_address = ?, updated_at_ms = ? WHERE singleton = 1`)
     .run(contract.toLowerCase(), Date.now());
-  const ops = new DatabaseSync(':memory:');
+  const ops = createOpsTestDatabase();
   try {
-    await initializeRevealRegistry(ops);
-    if (!commerce.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ethereum_delivery_quotes'").get()) {
-      commerce.database.exec(await readFile(resolve(root, 'cloud/workers/api/commerce-migrations/0037_ethereum_111k.sql'), 'utf8'));
-    }
-    ops.exec(await readFile(resolve(root, 'cloud/workers/api/ops-migrations/0008_ethereum_profiles.sql'), 'utf8'));
-    ops.exec(await readFile(resolve(root, 'cloud/workers/api/ops-migrations/0010_ethereum_profile_address_guards.sql'), 'utf8'));
-    ops.exec(await readFile(resolve(root, 'cloud/workers/api/ops-migrations/0022_ethereum_profile_networks.sql'), 'utf8'));
     const environment = testEnvironment(contract, key, d1Database(ops), commerce.db);
     const api = apiClient(environment);
     const challenge = await api<EthereumAuthChallenge>(ETHEREUM_API_PATHS.authChallenge, { dropId: '111k_devnet', address: buyer, chainId: 31337 });
@@ -771,9 +756,8 @@ try {
       proceeds.mintRecipients, proceeds.mintSharesBps, [], 5555], false);
   const relicContract = relicDeployment.contractAddress!;
   const relicPreorderRevenue = 26400000000000000n;
-  const relicDatabase = new DatabaseSync(':memory:');
+  const relicDatabase = createOpsTestDatabase();
   try {
-    await initializeRevealRegistry(relicDatabase);
     const templateJson = JSON.stringify(JSON.parse(await readFile(resolve(root, 'scripts/ethereum-metadata/templates/artwork.json'), 'utf8')));
     relicDatabase.exec(buildEthereumRevealRegistration({ deploymentId: 'relic-e2e', dropId: '111k_devnet', chainId: 31337,
       contractAddress: relicContract.toLowerCase(), metadataBaseUri: metadataBaseURI,
@@ -921,15 +905,11 @@ try {
 
   const beforeRelicRedemption = await rpc<string>('evm_snapshot');
   const relicCommerce = createCommerceD1Harness();
-  const relicOps = new DatabaseSync(':memory:');
+  const relicOps = createOpsTestDatabase();
   try {
-    await initializeRevealRegistry(relicOps);
     relicCommerce.database.prepare(`UPDATE ethereum_111k_control SET paused = 0, revision = revision + 1,
       paused_at_ms = NULL, chain_id = 31337, contract_address = ?, updated_at_ms = ? WHERE singleton = 1`)
       .run(relicContract.toLowerCase(), Date.now());
-    relicOps.exec(await readFile(resolve(root, 'cloud/workers/api/ops-migrations/0008_ethereum_profiles.sql'), 'utf8'));
-    relicOps.exec(await readFile(resolve(root, 'cloud/workers/api/ops-migrations/0010_ethereum_profile_address_guards.sql'), 'utf8'));
-    relicOps.exec(await readFile(resolve(root, 'cloud/workers/api/ops-migrations/0022_ethereum_profile_networks.sql'), 'utf8'));
     const api = apiClient(testEnvironment(relicContract, key, d1Database(relicOps), relicCommerce.db));
     const challenge = await api<EthereumAuthChallenge>(ETHEREUM_API_PATHS.authChallenge,
       { dropId: '111k_devnet', address: buyer, chainId: 31337 });
@@ -1003,9 +983,8 @@ try {
   await mkdir(output, { recursive: true });
   const previews = [{ kind: 1, id: 111111 }, { kind: 2, id: 5555 }, { kind: 3, id: 505 }, { kind: 4, id: 111111 }, { kind: 5, id: 5555 }, { kind: 6, id: 1 }, { kind: 6, id: 18 }, { kind: 7, id: 1 }, { kind: 7, id: 18 }];
   const metadataChecks: Array<{ uri: string; kind: string; displayId: number; apiMatchesSource: boolean }> = [];
-  const previewDatabase = new DatabaseSync(':memory:');
+  const previewDatabase = createOpsTestDatabase();
   try {
-    await initializeRevealRegistry(previewDatabase);
     const db = d1Database(previewDatabase);
     const api = apiClient(testEnvironment(contract, key, db, db));
     for (const preview of previews) {

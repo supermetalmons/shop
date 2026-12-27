@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { TAROT_API_PATHS } from '../../../../shared/ethereum/tarot.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { loadApiWorkerIndex } from './cloudflareWorkersTestLoader.ts';
 import { failOnDeferredWork } from './deferredWork.ts';
 import { d1Database } from './commerceD1Harness.ts';
@@ -29,10 +28,8 @@ test('Tarot routes enforce storefront CORS and retain POST-only behavior', async
 });
 
 test('full Worker Tarot quotas follow the trusted IP across allowed Origin changes', async t => {
-  const db = new DatabaseSync(':memory:');
+  const db = createOpsTestDatabase();
   t.after(() => db.close());
-  db.exec(readFileSync('cloud/workers/api/ops-migrations/0014_tarot_claim_codes.sql', 'utf8'));
-  db.exec(readFileSync('cloud/workers/api/ops-migrations/0017_dmx_sepolia_retirement.sql', 'utf8'));
   const counts = { access: new Map<string, number>(), confirm: new Map<string, number>() };
   const limiter = (operation: keyof typeof counts, maximum: number): RateLimit => ({ limit: async ({ key }) => {
     const count = (counts[operation].get(key) ?? 0) + 1;

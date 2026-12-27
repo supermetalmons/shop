@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after, before, type TestContext } from 'node:test';
-import { DatabaseSync } from 'node:sqlite';
+import { createOpsTestDatabase } from '../../cloud/workers/api/test/d1TestDatabase.ts';
 import { fileURLToPath } from 'node:url';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { assertExistingTarotCredentialPin, assertTarotCredentialPin, assertTarotDeploymentActive, createTarotClaimLinks, loadTarotClaimLinks,
@@ -76,11 +76,8 @@ function rebindFixture(t: TestContext, sourceContract = contract) {
   write('deployment.json', deployment);
   write('TarotCards.artifact.json', artifact);
   write('TarotCards.standard-input.json', input);
-  const database = new DatabaseSync(':memory:');
+  const database = createOpsTestDatabase();
   t.after(() => database.close());
-  for (const name of ['0014_tarot_claim_codes.sql', '0017_dmx_sepolia_retirement.sql']) {
-    database.exec(readFileSync(new URL('../../cloud/workers/api/ops-migrations/' + name, import.meta.url), 'utf8'));
-  }
   database.exec(tarotCredentialSql(source));
   const commands: string[] = [];
   const queries: string[] = [];

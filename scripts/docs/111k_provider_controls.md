@@ -209,7 +209,7 @@ release.
 1. Complete local validation before either release:
 
    ```sh
-   node --import tsx --test tests/ethereumProviderVerification.test.ts
+   node --import tsx --test tests/features/ethereum/ethereumProviderVerification.test.ts
    npm run typecheck:tools
    npm run check:dead-code
    npm run check:api

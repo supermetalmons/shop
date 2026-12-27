@@ -1,8 +1,7 @@
-import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
+import { assertRuntimeMigrations, createD1RuntimeServer } from './d1Runtime.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
-import { createTestHarness, unstable_splitSqlQuery } from 'wrangler';
+import { unstable_splitSqlQuery } from 'wrangler';
 import {
   applyD1PackStatusEvent,
   readD1PackStatus,
@@ -11,18 +10,7 @@ import {
 import { buildD1SummaryRebuildSql } from '../../../../scripts/shared/d1PackStatusMaintenance.ts';
 
 test('D1 pack-status steady state keeps events, metadata, and rebuilds atomic', async () => {
-  const productionConfig = await readApiHarnessConfig();
-  const runtimeConfig = {
-    ...productionConfig,
-    main: resolve('cloud/workers/api/src/index.ts'),
-    routes: undefined,
-  };
-  delete runtimeConfig.secrets;
-  delete runtimeConfig.services;
-  const server = createTestHarness({
-    root: resolve('.'),
-    workers: [{ config: runtimeConfig }],
-  });
+  const server = await createD1RuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -32,14 +20,7 @@ test('D1 pack-status steady state keeps events, metadata, and rebuilds atomic', 
       'SELECT cache_generation FROM pack_status_metadata WHERE singleton = 1',
     ).first<number>('cache_generation');
     assert.equal(await readGeneration(), 1);
-    const migrations = await env.DATA_DB.prepare(
-      'SELECT name FROM d1_migrations ORDER BY name',
-    ).all<{ name: string }>();
-    assert.deepEqual(migrations.results.map((row) => row.name), [
-      '0001_current_schema.sql',
-      '0002_pack_status_event_conflict_guard.sql',
-      '0003_pack_status_historical_replay.sql',
-    ]);
+    await assertRuntimeMigrations(env.DATA_DB, 'data');
 
     await env.DATA_DB.prepare(
       `INSERT INTO pack_status (

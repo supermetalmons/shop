@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { parseProfileAddress, type D1ProfileAddress } from '../../../../shared/profileD1.ts';
 import { loadD1ProfileAddress, saveD1ProfileAddress } from '../src/profileD1.ts';
 import { loadEthereumProfile, loadEthereumProfileAddress, saveEthereumProfileAddress } from '../src/ethereumProfileStore.ts';
 import { ProfileAddressConflictError } from '../src/profilePersistence.ts';
 import { d1Database } from './commerceD1Harness.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 
 const ADDRESS_ID = 'ABCDEFGHIJKLMNOPQRST';
 const ADDRESS: Omit<D1ProfileAddress, 'wallet'> = {
@@ -35,13 +35,9 @@ const adapters = [
 ] as const;
 
 function fixture(t: TestContext, applyNetworkScope = true) {
-  const database = new DatabaseSync(':memory:');
+  const database = createOpsTestDatabase(applyNetworkScope ? undefined : 21);
   t.after(() => database.close());
-  database.exec(readFileSync('cloud/workers/api/ops-migrations/0001_current_schema.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/ops-migrations/0008_ethereum_profiles.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/ops-migrations/0010_ethereum_profile_address_guards.sql', 'utf8'));
   const migrate = () => database.exec(readFileSync('cloud/workers/api/ops-migrations/0022_ethereum_profile_networks.sql', 'utf8'));
-  if (applyNetworkScope) migrate();
   return { database, db: d1Database(database), migrate };
 }
 

@@ -1,11 +1,7 @@
-import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
+import { createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
 import { inventoryWordMismatchSql } from '../../../../scripts/shared/commerceInventoryAudit.ts';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { createTestHarness } from 'wrangler';
 import { assignCommerceDudes } from '../src/commerceDudeAssignments.ts';
 import { CommerceRepositoryError, CommerceWriteConflict, D1CommerceRepository, commerceKeys } from '../src/commerceRepository.ts';
 import { pickDudeIdsForAssignment } from '../../../../shared/assignDudesPicker.ts';
@@ -74,22 +70,8 @@ async function available(db: D1Database): Promise<number[]> {
   return result.results.map((row) => row.dude_id);
 }
 
-async function inventoryRuntimeServer(migrationsDirectory?: string) {
-  const productionConfig = await readApiHarnessConfig();
-  const runtimeConfig = {
-    ...productionConfig,
-    main: resolve('cloud/workers/api/src/index.ts'),
-    routes: undefined,
-    d1_databases: productionConfig.d1_databases.map(database => database.binding === 'COMMERCE_DB' && migrationsDirectory
-      ? { ...database, migrations_dir: migrationsDirectory } : database),
-  };
-  delete runtimeConfig.secrets;
-  delete runtimeConfig.services;
-  return createTestHarness({ root: resolve('.'), workers: [{ config: runtimeConfig }] });
-}
-
 test('native inventory activation, atomic claims, and legacy fences work in the D1 runtime', async t => {
-  const server = await inventoryRuntimeServer();
+  const server = await createD1RuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -187,7 +169,7 @@ test('native inventory activation, atomic claims, and legacy fences work in the 
 
 test('inventory guards bound assignment reads during backfill and allocation', async () => {
   const inventorySize = 1000;
-  const server = await inventoryRuntimeServer();
+  const server = await createD1RuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -244,14 +226,8 @@ test('inventory guards bound assignment reads during backfill and allocation', a
 });
 
 test('D1 backfills a permuted legacy pool and resolves only selected slots in one extra batch', async t => {
-  const root = resolve('cloud/workers/api/commerce-migrations');
-  const directory = mkdtempSync(join(tmpdir(), 'mons-inventory-migrations-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const migration = '0055_inventory_sampling.sql';
-  for (const name of readdirSync(root).filter(name => name.endsWith('.sql') && name < migration)) {
-    copyFileSync(join(root, name), join(directory, name));
-  }
-  const server = await inventoryRuntimeServer(directory);
+  const migrations = stageCommerceMigrations(t, 54);
+  const server = await createD1RuntimeServer(migrations.directory);
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -272,7 +248,7 @@ test('D1 backfills a permuted legacy pool and resolves only selected slots in on
     ]);
     await resume(db);
     await marker(db, consumed, 'pre-migration', GENERATION).run();
-    copyFileSync(join(root, migration), join(directory, migration));
+    migrations.stageThrough(55);
     await worker.applyD1Migrations('COMMERCE_DB');
     const counts = () => db.prepare('SELECT available_count, assigned_count FROM commerce_inventory_sampling WHERE drop_id = ?')
       .bind(DROP_ID).first();
@@ -304,7 +280,7 @@ test('D1 backfills a permuted legacy pool and resolves only selected slots in on
 });
 
 test('native D1 snapshots tolerate disjoint assignments after loading and before commit', async t => {
-  const server = await inventoryRuntimeServer();
+  const server = await createD1RuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -359,7 +335,7 @@ test('native D1 snapshots tolerate disjoint assignments after loading and before
 });
 
 test('native D1 returns the winning same-box assignment after a stale snapshot', async () => {
-  const server = await inventoryRuntimeServer();
+  const server = await createD1RuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -396,7 +372,7 @@ test('native D1 returns the winning same-box assignment after a stale snapshot',
 });
 
 test('native D1 retries an overlapping snapshot without assigning a figure twice', async () => {
-  const server = await inventoryRuntimeServer();
+  const server = await createD1RuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -457,7 +433,7 @@ async function checkCardDraw(t: TestContext, remaining: number, maxBytes: number
     await pickDudeIdsForAssignment({ ...config, pool, randomInt, isAssigned: () => false });
   }
   assert.equal(pool.length, remaining);
-  const server = await inventoryRuntimeServer();
+  const server = await createD1RuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');

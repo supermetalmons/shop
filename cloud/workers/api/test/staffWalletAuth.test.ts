@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import bs58 from 'bs58';
 import nacl from 'tweetnacl';
@@ -14,109 +13,13 @@ import {
   handleStaffAuthRequest,
   verifyStaffSession,
 } from '../src/staffWalletAuth.ts';
+import { d1Database } from './commerceD1Harness.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 
 const NOW_MS = Date.parse('2026-08-25T12:00:00.000Z');
 const keypair = nacl.sign.keyPair();
 const WALLET = bs58.encode(keypair.publicKey);
 const OTHER_WALLET = bs58.encode(nacl.sign.keyPair().publicKey);
-
-function result(changes: number, rows: Record<string, unknown>[] = []): D1Result<Record<string, unknown>> {
-  return {
-    success: true,
-    results: rows,
-    meta: { changes },
-  } as D1Result<Record<string, unknown>>;
-}
-
-function sqliteValue(value: unknown): SQLInputValue {
-  if (
-    value === null ||
-    typeof value === 'string' ||
-    typeof value === 'number' ||
-    typeof value === 'bigint' ||
-    value instanceof Uint8Array
-  ) return value;
-  throw new Error('Unsupported test D1 binding');
-}
-
-class TestD1Statement implements D1PreparedStatement {
-  private bindings: SQLInputValue[] = [];
-
-  constructor(private readonly statement: StatementSync) {}
-
-  execute(): D1Result<Record<string, unknown>> {
-    if (this.statement.columns().length > 0) {
-      const rows = this.statement.all(...this.bindings).map((row) => ({ ...row }));
-      return result(0, rows);
-    }
-    return result(Number(this.statement.run(...this.bindings).changes));
-  }
-
-  bind(...values: unknown[]): D1PreparedStatement {
-    this.bindings = values.map(sqliteValue);
-    return this;
-  }
-
-  first<T = unknown>(colName: string): Promise<T | null>;
-  first<T = Record<string, unknown>>(): Promise<T | null>;
-  async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
-    const row = this.statement.get(...this.bindings);
-    if (!row) return null;
-    return (colName === undefined ? { ...row } : row[colName]) as T;
-  }
-
-  async run<T = Record<string, unknown>>(): Promise<D1Result<T>> {
-    return this.execute() as D1Result<T>;
-  }
-
-  async all<T = Record<string, unknown>>(): Promise<D1Result<T>> {
-    return this.execute() as D1Result<T>;
-  }
-
-  raw<T = unknown[]>(options: { columnNames: true }): Promise<[string[], ...T[]]>;
-  raw<T = unknown[]>(options?: { columnNames?: false }): Promise<T[]>;
-  async raw<T = unknown[]>(options?: { columnNames?: boolean }): Promise<T[] | [string[], ...T[]]> {
-    const rows = this.execute().results;
-    const columnNames = Object.keys(rows[0] || {});
-    const values = rows.map((row) => columnNames.map((columnName) => row[columnName]) as T);
-    return options?.columnNames ? [columnNames, ...values] : values;
-  }
-}
-
-class TestD1Database implements D1Database {
-  constructor(private readonly sqlite: DatabaseSync) {}
-
-  prepare(query: string): D1PreparedStatement {
-    return new TestD1Statement(this.sqlite.prepare(query));
-  }
-
-  async batch<T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]> {
-    this.sqlite.exec('BEGIN IMMEDIATE');
-    try {
-      const results = statements.map((statement) => {
-        if (!(statement instanceof TestD1Statement)) throw new Error('Unexpected test D1 statement');
-        return statement.execute() as D1Result<T>;
-      });
-      this.sqlite.exec('COMMIT');
-      return results;
-    } catch (error) {
-      this.sqlite.exec('ROLLBACK');
-      throw error;
-    }
-  }
-
-  exec(): Promise<D1ExecResult> {
-    throw new Error('Unexpected D1 exec');
-  }
-
-  withSession(): D1DatabaseSession {
-    throw new Error('Unexpected D1 session');
-  }
-
-  dump(): Promise<ArrayBuffer> {
-    throw new Error('Unexpected D1 dump');
-  }
-}
 
 class TestRateLimit implements RateLimit {
   readonly calls: string[] = [];
@@ -141,10 +44,8 @@ function database(): {
   challengeLimiter: TestRateLimit;
   sessionLimiter: TestRateLimit;
 } {
-  const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec('PRAGMA foreign_keys = ON');
-  sqlite.exec(readFileSync('cloud/workers/api/ops-migrations/0001_current_schema.sql', 'utf8'));
-  const db = new TestD1Database(sqlite);
+  const sqlite = createOpsTestDatabase();
+  const db = d1Database(sqlite);
   const challengeLimiter = new TestRateLimit(10);
   const sessionLimiter = new TestRateLimit(30);
   return {

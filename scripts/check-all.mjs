@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -10,7 +10,7 @@ const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
 export function runValidationCommand(command, args, options) {
-  console.log(`\n${options.label}`);
+  console.error(`\n${options.label}`);
   const result = spawnSync(command, args, { cwd: options.cwd, env: options.env ?? process.env, stdio: 'inherit' });
   if (result.error) throw new Error(`${options.label}: ${result.error.message}`, { cause: result.error });
   if (result.status !== 0) throw new Error(`${options.label} failed (${result.signal ?? `exit ${result.status}`}).`);
@@ -41,9 +41,9 @@ export async function runAllChecks(root = projectRoot, run = runValidationComman
   await run(npm, ['run', 'check'], { cwd: root, label: 'Routine repository checks' });
   await run(npm, ['run', 'test:dmx-ops'], { cwd: root, label: 'DMX sale and redemption tooling tests' });
   await runEthereumChecks(root, run);
-  const ethereumTests = readdirSync(join(root, 'tests/ethereum')).filter(name => name.endsWith('.test.ts')).sort();
+  const ethereumTests = globSync('tests/ethereum/**/*.test.ts', { cwd: root }).sort();
   if (!ethereumTests.length) throw new Error('No nested Ethereum integration tests were found.');
-  await run(process.execPath, ['--import', 'tsx', '--test', ...ethereumTests.map(name => `tests/ethereum/${name}`)],
+  await run(process.execPath, ['--import', 'tsx', '--test', ...ethereumTests],
     { cwd: root, label: 'Ethereum integration tests' });
   await withValidationWorkspace(root, 'ethereum', directory => run(npm, ['run', 'test:invariants:extended'],
     { cwd: join(directory, 'onchain/ethereum'), label: 'Extended Ethereum invariant campaign' }));

@@ -1,10 +1,6 @@
-import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
+import { createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
 import test from 'node:test';
-import { createTestHarness } from 'wrangler';
 import {
   CommerceWriteConflict,
   D1CommerceRepository,
@@ -54,19 +50,8 @@ function outbox(key: CommerceDocumentKey, changes: Partial<PackStatusOutboxRecor
 }
 
 test('real D1 expands pack-status outboxes and preserves atomic enqueue, CAS, indexes, and parent cascades', async (context) => {
-  const directory = mkdtempSync(join(tmpdir(), 'mons-pack-status-outbox-migrations-'));
-  context.after(() => rmSync(directory, { recursive: true, force: true }));
-  const source = resolve('cloud/workers/api/commerce-migrations');
-  for (const name of readdirSync(source).filter((name) => name.endsWith('.sql') && name < '0029_')) {
-    copyFileSync(join(source, name), join(directory, name));
-  }
-  const production = await readApiHarnessConfig();
-  const runtime = { ...production, main: resolve('cloud/workers/api/src/index.ts'), routes: undefined,
-    d1_databases: production.d1_databases.map(database => ({ ...database, remote: false,
-      migrations_dir: database.binding === 'COMMERCE_DB' ? directory : database.migrations_dir })) };
-  delete runtime.secrets;
-  delete runtime.services;
-  const server = createTestHarness({ root: resolve('.'), workers: [{ config: runtime }] });
+  const migrations = stageCommerceMigrations(context, 28);
+  const server = await createD1RuntimeServer(migrations.directory);
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -91,7 +76,7 @@ test('real D1 expands pack-status outboxes and preserves atomic enqueue, CAS, in
     ]);
     const repository = new D1CommerceRepository(db);
     await assert.rejects(repository.packStatusOutbox.get(key.path), { code: 'unavailable' });
-    copyFileSync(join(source, '0029_pack_status_outbox.sql'), join(directory, '0029_pack_status_outbox.sql'));
+    migrations.stageThrough(29);
     await worker.applyD1Migrations('COMMERCE_DB');
     assert.deepEqual(await db.prepare(`SELECT storage_mode, preparation_state FROM commerce_pack_status_outbox_control`).first(),
       { storage_mode: 'legacy', preparation_state: 'idle' });
@@ -101,7 +86,7 @@ test('real D1 expands pack-status outboxes and preserves atomic enqueue, CAS, in
     ]);
     await assert.rejects(repository.packStatusOutbox.get(key.path), { code: 'unavailable' });
 
-    copyFileSync(join(source, '0030_delivery_recovery.sql'), join(directory, '0030_delivery_recovery.sql'));
+    migrations.stageThrough(30);
     await worker.applyD1Migrations('COMMERCE_DB');
     await db.batch([...pause(db),
       db.prepare(`UPDATE commerce_delivery_recovery_control SET preparation_state = 'preparing',

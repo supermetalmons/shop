@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { DMX_MAINNET_CLAIM_FENCE as DMX_CLAIM_FENCE, DMX_MAINNET_CLAIM_FENCE_IDS, mainnetSaleRevokedAtMs } from '../../../../shared/ethereum/dmxMainnetClaimFence.ts';
 import { activateDmxPaidAllocation, readDmxPaidClaimActivation, type DmxPaidAllocationProof } from '../src/dmxPaidClaimActivation.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { d1Database } from './commerceD1Harness.ts';
 
 const CONTROLLER = `0x${'22'.repeat(20)}`;
@@ -19,12 +18,8 @@ const proof = (overrides: Partial<DmxPaidAllocationProof> = {}): DmxPaidAllocati
 });
 
 function fixture(t: TestContext) {
-  const database = new DatabaseSync(':memory:');
+  const database = createOpsTestDatabase();
   t.after(() => database.close());
-  for (const name of ['0014_tarot_claim_codes.sql', '0015_dmx_mainnet_claim_staging.sql', '0016_dmx_mainnet_bound_claim_codes.sql', '0017_dmx_sepolia_retirement.sql', '0018_dmx_paid_claim_activations.sql', '0020_dmx_mainnet_paid_claim_activations.sql']) {
-    database.exec(readFileSync(`cloud/workers/api/ops-migrations/${name}`, 'utf8'));
-  }
-  database.exec('PRAGMA foreign_keys=ON');
   database.prepare(`INSERT INTO dmx_mainnet_claim_batches VALUES (?,1,'dmx-mainnet-v1','bound',?,777,?,1,1,1)`)
     .run(BATCH, DMX_CLAIM_FENCE.collection, 'a'.repeat(64));
   const insert = database.prepare('INSERT INTO dmx_mainnet_bound_claim_codes VALUES (?,1,?,?,?,?,?)');

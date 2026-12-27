@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { ETHEREUM_API_PATHS as paths, ETHEREUM_SESSION_HEADER, type EthereumAuthScope, type EthereumSession } from '../../../../shared/ethereum/api.ts';
 import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.ts';
@@ -10,20 +9,16 @@ import { DMX_MAINNET_COLLECTION } from '../../../../shared/ethereum/dmxSale.ts';
 import { verifyEthereumSession } from '../src/ethereumAuth.ts';
 import { handleEthereumRequest } from '../src/ethereumHandler.ts';
 import type { EthereumEnvironment } from '../src/ethereumRuntime.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { createCommerceD1Harness, d1Database } from './commerceD1Harness.ts';
 
 const key = '0x' + '11'.repeat(32);
 const wallet = ethereumSignerAddress(key);
 const sepolia = '0x' + '2'.repeat(40);
 const now = 2_000_000_000_000;
-const migration = readFileSync('cloud/workers/api/ops-migrations/0021_ethereum_dmx_auth.sql', 'utf8');
 
 function fixture(t: TestContext, providerFetch: typeof fetch = async () => assert.fail('EOA authentication must not use RPC.')) {
-  const ops = new DatabaseSync(':memory:');
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0008_ethereum_profiles.sql', 'utf8'));
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0010_ethereum_profile_address_guards.sql', 'utf8'));
-  ops.exec(migration);
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0022_ethereum_profile_networks.sql', 'utf8'));
+  const ops = createOpsTestDatabase();
   const commerce = createCommerceD1Harness();
   t.after(() => { ops.close(); commerce.database.close(); });
   const limiter: RateLimit = { limit: async () => ({ success: true }) };
@@ -57,14 +52,13 @@ function fixture(t: TestContext, providerFetch: typeof fetch = async () => asser
 }
 
 test('auth migration preserves 111k sessions and challenges, indexes, uniqueness, and exact collection/network constraints', () => {
-  const db = new DatabaseSync(':memory:');
+  const db = createOpsTestDatabase(20);
   try {
-    db.exec(readFileSync('cloud/workers/api/ops-migrations/0008_ethereum_profiles.sql', 'utf8'));
     db.prepare(`INSERT INTO ethereum_auth_challenges VALUES ('old-challenge', ?, 31337, '111k_devnet', 'https://mons.shop', 'message', 1, 100, 2)`).run(wallet);
     db.prepare(`INSERT INTO ethereum_auth_sessions VALUES ('old-session', 'old-challenge', 'secret', ?, 31337, '111k_devnet', 'https://mons.shop', 1, 100)`).run(wallet);
     const challenges = db.prepare('SELECT * FROM ethereum_auth_challenges').all();
     const sessions = db.prepare('SELECT * FROM ethereum_auth_sessions').all();
-    db.exec(migration);
+    db.exec(readFileSync('cloud/workers/api/ops-migrations/0021_ethereum_dmx_auth.sql', 'utf8'));
     assert.deepEqual(db.prepare('SELECT * FROM ethereum_auth_challenges').all(), challenges);
     assert.deepEqual(db.prepare('SELECT * FROM ethereum_auth_sessions').all(), sessions);
     assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE type='index' AND name LIKE 'ethereum_auth_%_expiry' ORDER BY name").all().map(row => row.name),

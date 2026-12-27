@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { createOpsTestDatabase } from '../test/d1TestDatabase.ts';
 import { decodeReturn, encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
 import { ethereumSignerAddress, signDigest } from '../../../../shared/ethereum/crypto.ts';
 import { dmxRedemptionReceiptTokenId, encodeDmxMintTo, encodeDmxMintToAuthorized, encodeDmxRedeem,
@@ -53,7 +53,7 @@ async function metadataFetch(uri: string): Promise<Response> {
 }
 const build = spawnSync('forge', ['build', '--offline'], { cwd: project, stdio: 'inherit' });
 if (build.status !== 0) throw new Error('Contract compilation failed');
-const db = new DatabaseSync(':memory:');
+const db = createOpsTestDatabase();
 let releaseDirectory: string | undefined;
 type Receipt = { status: string; contractAddress: string | null; blockNumber: string; blockHash: string; transactionHash: string };
 async function send(from: string, transaction: { data: string; to?: string; value?: string }): Promise<Receipt> {
@@ -82,8 +82,6 @@ try {
   const contractAddress = deployment.contractAddress.toLowerCase();
   const deploymentBlock = Number(deployment.blockNumber);
   await rpc('anvil_mine', ['0x2']);
-  db.exec(await readFile(resolve(root, 'cloud/workers/api/ops-migrations/0014_tarot_claim_codes.sql'), 'utf8'));
-  db.exec(await readFile(resolve(root, 'cloud/workers/api/ops-migrations/0017_dmx_sepolia_retirement.sql'), 'utf8'));
   const manifest: MainnetClaimLinks | null = testnet ? null : {
     version: 1, chainId: 1, collectionKey: 'dmx-mainnet-v1', contractAddress: null,
     batchId: '00000000-0000-4000-8000-000000000000', createdAtMs: Date.now(),
@@ -94,17 +92,10 @@ try {
     }),
   };
   const codeFor = (tokenId: number) => manifest?.links[tokenId - 1].code ?? '11111111-1111-4111-8111-111111111111';
-  for (const migration of ['0024_passkey_wallets.sql', '0028_passkey_nfc_mint_intents.sql']) {
-    db.exec(await readFile(resolve(root, 'cloud/workers/api/ops-migrations', migration), 'utf8'));
-  }
   if (testnet) {
     for (const tokenId of [1, 2, 777]) db.prepare('INSERT INTO tarot_claim_codes VALUES (?, ?, ?, ?, ?, NULL)')
       .run(chainId, contractAddress, tokenId, createHash('sha256').update(tarotCodeHashInput({ chainId,
         contractAddress, tokenId, code: codeFor(tokenId) })).digest('hex'), Date.now());
-  } else {
-    for (const migration of ['0015_dmx_mainnet_claim_staging.sql', '0016_dmx_mainnet_bound_claim_codes.sql']) {
-      db.exec(await readFile(resolve(root, 'cloud/workers/api/ops-migrations', migration), 'utf8'));
-    }
   }
   const limiter: RateLimit = { limit: async () => ({ success: true }) };
   const env: TarotEnvironment = {

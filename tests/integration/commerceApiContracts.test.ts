@@ -11,7 +11,7 @@ import {
   handleStripeReceiptClaimWorkflowStart, handleStripeReceiptClaimWorkflowStatus,
 } from '../../cloud/workers/api/src/stripeReceiptClaimWorkflowRoutes.ts';
 import { createCommerceD1Harness, d1Database } from '../../cloud/workers/api/test/commerceD1Harness.ts';
-import { createOpsTestDatabase } from '../../cloud/workers/api/test/opsTestDatabase.ts';
+import { createOpsTestDatabase } from '../../cloud/workers/api/test/d1TestDatabase.ts';
 import { ADMIN, OTHER, OWNER } from '../../cloud/workers/api/test/readTestFixtures.ts';
 import { RECEIPT_RESULT, receiptWorkflowSnapshot } from '../../cloud/workers/api/test/stripeReceiptClaimWorkflowFixtures.ts';
 import { STRIPE_RECEIPT_CLAIM_START_PATH, STRIPE_RECEIPT_CLAIM_STATUS_PATH } from '../../shared/stripeReceiptClaimWorkflow.ts';

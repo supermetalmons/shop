@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { d1Database, type CommerceD1CallObservation } from './commerceD1Harness.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import {
   AuthWalletBindingD1BusyError,
   AuthWalletBindingD1SupersededError,
@@ -17,13 +17,6 @@ const WALLET = 'A87Upx1f1whNV5P8xQCK2YUTwE3uMYigjoKJAF3jiNpz';
 const OTHER_WALLET = 'So11111111111111111111111111111111111111112';
 const NOW_MS = 1_700_000_000_000;
 
-function bindingDatabase(): DatabaseSync {
-  const database = new DatabaseSync(':memory:');
-  database.exec(readFileSync('cloud/workers/api/ops-migrations/0001_current_schema.sql', 'utf8'));
-  return database;
-}
-
-
 async function seedBindingWithoutProfile(database: DatabaseSync) {
   database.prepare(`INSERT INTO auth_wallet_bindings (auth_subject, wallet, updated_at_ms, revision)
     VALUES (?, ?, ?, 1)`).run('canonical-subject', WALLET, NOW_MS);
@@ -31,7 +24,7 @@ async function seedBindingWithoutProfile(database: DatabaseSync) {
 }
 
 test('auth-wallet resolution never creates a wallet-shaped fallback binding', async () => {
-  const database = bindingDatabase();
+  using database = createOpsTestDatabase();
   const db = d1Database(database);
   assert.deepEqual(await resolveD1AuthWalletBinding(db, WALLET), {
     wallet: null,
@@ -46,7 +39,7 @@ test('auth-wallet resolution never creates a wallet-shaped fallback binding', as
 });
 
 test('auth-wallet binding operations remain optimistic and lease-safe', async () => {
-  const database = bindingDatabase();
+  using database = createOpsTestDatabase();
   const db = d1Database(database);
   const created = await establishD1AuthWalletBinding({
     baseline: null,
@@ -103,7 +96,7 @@ test('auth-wallet binding operations remain optimistic and lease-safe', async ()
 
 for (const operation of ['create', 'renew', 'rebind'] as const) {
   test(`auth-wallet ${operation} returns its committed row with two D1 calls`, async () => {
-    const database = bindingDatabase();
+    using database = createOpsTestDatabase();
     const baseline = operation === 'create' ? null : await establishD1AuthWalletBinding({
       baseline: null,
       db: d1Database(database),
@@ -149,7 +142,7 @@ for (const operation of ['create', 'renew', 'rebind'] as const) {
 
   for (const cancelAfter of ['read', 'write'] as const) {
     test(`auth-wallet ${operation} respects cancellation after its ${cancelAfter}`, async () => {
-      const database = bindingDatabase();
+      using database = createOpsTestDatabase();
       const baseline = operation === 'create' ? null : await seedBindingWithoutProfile(database);
       const controller = new AbortController();
       const reason = new Error('cancelled');
@@ -176,7 +169,7 @@ for (const operation of ['create', 'renew', 'rebind'] as const) {
 }
 
 test('auth-wallet creation retries when another request inserts the same binding first', async () => {
-  const database = bindingDatabase();
+  using database = createOpsTestDatabase();
   const calls: CommerceD1CallObservation[] = [];
   let raced = false;
   let committedBatches = 0;
@@ -206,7 +199,7 @@ test('auth-wallet creation retries when another request inserts the same binding
 
 for (const operation of ['renew', 'rebind'] as const) {
   test(`auth-wallet ${operation} rejects a superseding write during its first attempt`, async () => {
-    const database = bindingDatabase();
+    using database = createOpsTestDatabase();
     const baseline = await seedBindingWithoutProfile(database);
     let raced = false;
     const calls: CommerceD1CallObservation[] = [];
@@ -232,7 +225,7 @@ for (const operation of ['renew', 'rebind'] as const) {
 }
 
 test('auth-wallet rebinding clears an expired lease in its returned row', async () => {
-  const database = bindingDatabase();
+  using database = createOpsTestDatabase();
   const db = d1Database(database);
   const baseline = await establishD1AuthWalletBinding({
     baseline: null,
@@ -260,7 +253,7 @@ test('auth-wallet rebinding clears an expired lease in its returned row', async 
 });
 
 test('auth-wallet establishment performs no D1 calls when already cancelled', async () => {
-  const database = bindingDatabase();
+  using database = createOpsTestDatabase();
   const calls: CommerceD1CallObservation[] = [];
   const reason = new Error('cancelled');
   await assert.rejects(establishD1AuthWalletBinding({
@@ -276,7 +269,7 @@ test('auth-wallet establishment performs no D1 calls when already cancelled', as
 
 for (const operation of ['create', 'renew', 'rebind'] as const) {
   test(`auth-wallet ${operation} rolls back when profile creation fails`, async () => {
-    const database = bindingDatabase();
+    using database = createOpsTestDatabase();
     const db = d1Database(database);
     const baseline = operation === 'create' ? null : await seedBindingWithoutProfile(database);
     database.exec(`CREATE TRIGGER reject_profile BEFORE INSERT ON profiles
@@ -291,7 +284,7 @@ for (const operation of ['create', 'renew', 'rebind'] as const) {
 }
 
 test('auth-wallet renewal preserves existing profile email and timestamps', async () => {
-  const database = bindingDatabase();
+  using database = createOpsTestDatabase();
   const db = d1Database(database);
   const baseline = await establishD1AuthWalletBinding({
     baseline: null, db, authSubject: 'canonical-subject', nowMs: NOW_MS, wallet: WALLET,
@@ -306,7 +299,7 @@ test('auth-wallet renewal preserves existing profile email and timestamps', asyn
 });
 
 test('auth-wallet establishment does not replay a committed batch after losing its response', async () => {
-  const database = bindingDatabase();
+  using database = createOpsTestDatabase();
   const db = d1Database(database);
   const baseline = await seedBindingWithoutProfile(database);
   let attempts = 0;
@@ -339,7 +332,7 @@ for (const malformed of [
   [{ success: true, results: [] }, { success: true, results: [{}] }],
 ]) {
   test(`auth-wallet establishment rejects malformed batch results: ${JSON.stringify(malformed)}`, async () => {
-    const database = bindingDatabase();
+    using database = createOpsTestDatabase();
     let attempts = 0;
     const sourceDb = d1Database(database);
     const db = {

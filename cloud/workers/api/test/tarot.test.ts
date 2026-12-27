@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
 import { ethereumSignerAddress, recoverEthereumAddress } from '../../../../shared/ethereum/crypto.ts';
@@ -17,6 +16,7 @@ import { passkeyContracts, passkeyNetwork, passkeyProfile, passkeySafeDeployment
 import { EthereumApiError } from '../src/ethereumError.ts';
 import { tarotConfig } from '../src/tarotClaimSupport.ts';
 import { tarotRoutes } from '../src/tarotRoutes.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { d1Database } from './commerceD1Harness.ts';
 import type { TarotClaimAttempt, TarotClaimInput, TarotClaimScope } from '../src/tarotClaimRelayer.ts';
 import { TarotClaimRejected, type TarotClaimFailure } from '../src/tarotClaimRejection.ts';
@@ -41,21 +41,14 @@ const credentials = { tokenId: 1, testnet: true, code: CODE };
 const BATCH_ID = '44444444-4444-4444-8444-444444444444';
 type RpcRequest = { id: number; method: string; params: unknown[] };
 
-function fixture(t: TestContext, testnet = true, contract = CONTRACT) {
+function fixture(t: TestContext, testnet = true, contract = CONTRACT, db = createOpsTestDatabase()) {
   const chainId = tarotChainId(testnet);
   const scopedCredentials = { ...credentials, testnet };
-  const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  db.exec(readFileSync('cloud/workers/api/ops-migrations/0014_tarot_claim_codes.sql', 'utf8'));
-  db.exec(readFileSync('cloud/workers/api/ops-migrations/0017_dmx_sepolia_retirement.sql', 'utf8'));
-  db.exec(readFileSync('cloud/workers/api/ops-migrations/0018_dmx_paid_claim_activations.sql', 'utf8'));
   for (const tokenId of [1, 777]) db.prepare('INSERT INTO tarot_claim_codes VALUES (?, ?, ?, ?, ?, NULL)')
     .run(TAROT_CHAIN_ID, contract, tokenId, createHash('sha256').update(tarotCodeHashInput({ chainId: TAROT_CHAIN_ID,
       contractAddress: contract, tokenId, code: CODE })).digest('hex'), NOW);
   if (!testnet) {
-    for (const name of ['0015_dmx_mainnet_claim_staging.sql', '0016_dmx_mainnet_bound_claim_codes.sql', '0020_dmx_mainnet_paid_claim_activations.sql']) {
-      db.exec(readFileSync(`cloud/workers/api/ops-migrations/${name}`, 'utf8'));
-    }
     db.prepare(`INSERT INTO dmx_mainnet_claim_batches
       (batch_id,chain_id,collection_key,status,contract_address,credential_count,credential_set_sha256,created_at_ms,verified_at_ms,bound_at_ms)
       VALUES (?,1,'dmx-mainnet-v1','bound',?,777,?,?,?,?)`).run(BATCH_ID, contract, 'a'.repeat(64), NOW, NOW, NOW);
@@ -63,9 +56,6 @@ function fixture(t: TestContext, testnet = true, contract = CONTRACT) {
       (batch_id,chain_id,contract_address,token_id,code_hash,created_at_ms,revoked_at_ms) VALUES (?,1,?,?,?,?,NULL)`)
       .run(BATCH_ID, contract, tokenId, createHash('sha256').update(tarotCodeHashInput({ chainId: 1,
         contractAddress: contract, tokenId, code: CODE })).digest('hex'), NOW);
-  }
-  for (const name of ['0024_passkey_wallets.sql', '0028_passkey_nfc_mint_intents.sql']) {
-    db.exec(readFileSync('cloud/workers/api/ops-migrations/' + name, 'utf8'));
   }
   const calls: RpcRequest[] = [];
   const blockNumbers = new Map<string, number>();
@@ -1278,9 +1268,8 @@ test('the shared signer revalidates current mainnet mint eligibility before spon
 });
 
 test('the rollout hands off historical failures in bounded pages without signing or changing a newer claim', async t => {
-  const f = fixture(t);
+  const f = fixture(t, true, CONTRACT, createOpsTestDatabase(33));
   const {store} = durableAdmissionFixture(f);
-  f.db.exec(readFileSync('cloud/workers/api/ops-migrations/0026_passkey_recovery.sql','utf8'));
   const add = f.db.prepare(`INSERT INTO passkey_nfc_claims(network,collection,wallet,token_id,request_id,finalized)
     VALUES ('eip155:11155111',?,?,?,?,?)`);
   const ids = Array.from({length:11},()=>crypto.randomUUID());
@@ -1799,9 +1788,6 @@ for (const outcome of ['delivered', 'unclaimed', 'late disarm', 'missing history
         const assets = await inventory(context, holder);
         assert.deepEqual(assets.assets.map(asset => asset.tokenId), [1, tarotReceiptTokenId(1)]);
         assert.equal(index()?.finalized, 1);
-        for (const migration of ['0026_passkey_recovery', '0029_recheck_passkey_transfer_failures']) {
-          f.db.exec(readFileSync('cloud/workers/api/ops-migrations/' + migration + '.sql', 'utf8'));
-        }
         assert.equal((await prepareTransfer(context, holder, 1, OTHER)).tokenId, 1);
         assert.equal(index()?.request_id, originalId);
         return;

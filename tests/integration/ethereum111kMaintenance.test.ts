@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { DatabaseSync } from 'node:sqlite';
+import { createDataTestDatabase, createOpsTestDatabase } from '../../cloud/workers/api/test/d1TestDatabase.ts';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { createCommerceD1Harness, seedCommerceDocuments, type CommerceD1Harness } from '../../cloud/workers/api/test/commerceD1Harness.ts';
@@ -548,12 +548,9 @@ test('reset preserves shared profiles, addresses, auth sessions, and DATA pack-s
   const h = fixture(context);
   seed(h);
   const resetPlan = await plan(h);
-  const ops = new DatabaseSync(':memory:');
-  const data = new DatabaseSync(':memory:');
+  const ops = createOpsTestDatabase();
+  const data = createDataTestDatabase();
   context.after(() => { ops.close(); data.close(); });
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0001_current_schema.sql', 'utf8'));
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0008_ethereum_profiles.sql', 'utf8'));
-  data.exec(readFileSync('cloud/workers/api/migrations/0001_current_schema.sql', 'utf8'));
   ops.prepare('INSERT INTO profiles (wallet, email, created_at_ms, updated_at_ms) VALUES (?, ?, 0, 0)')
     .run('A'.repeat(32), 'private@example.test');
   ops.prepare('INSERT INTO ethereum_profiles (wallet, email, created_at_ms, updated_at_ms) VALUES (?, ?, 0, 0)')

@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import test, {type TestContext} from 'node:test';
-import {readFileSync} from 'node:fs';
-import {DatabaseSync} from 'node:sqlite';
 import {DMX_GUEST_SESSION_PATH, DMX_STRIPE_HISTORY_PATH} from '../../../../shared/ethereum/dmxGuest.ts';
 import {DMX_CHECKOUT_GUEST_HEADER, DMX_STRIPE_DROP_ID, DMX_STRIPE_QUOTE_HEADER, resolveDmxStripeCheckoutProduct} from '../../../../shared/ethereum/dmxStripe.ts';
 import {DMX_CLAIM_FENCE} from '../../../../shared/ethereum/dmxSepoliaClaimFence.ts';
@@ -13,6 +11,7 @@ import {handleDmxStripeHistory} from '../src/dmxStripeHistory.ts';
 import {DMX_STRIPE_ORDERS_PATH, handleDmxStripeOrders} from '../src/dmxStripeOrders.ts';
 import {handleStripeCheckoutSession} from '../src/stripeCheckout.ts';
 import {commerceKeys} from '../src/commerceRepository.ts';
+import {createOpsTestDatabase} from './d1TestDatabase.ts';
 import {createCommerceD1Harness, d1Database, seedCommerceDocument} from './commerceD1Harness.ts';
 
 const NOW = Date.parse('2026-12-02T12:00:00Z');
@@ -26,11 +25,8 @@ function request(path: string, cookie = '', body: unknown = {}) {
 }
 
 function fixture(t: TestContext) {
-  const database = new DatabaseSync(':memory:');
+  const database = createOpsTestDatabase();
   t.after(() => database.close());
-  for (const migration of ['0001_current_schema.sql', '0019_dmx_guest_sessions.sql']) {
-    database.exec(readFileSync(new URL(`../ops-migrations/${migration}`, import.meta.url), 'utf8'));
-  }
   const env = {OPS_DB: d1Database(database), ANONYMOUS_AUTH_SESSION_RATE_LIMITER: {
     limit: async () => ({success: true}),
   } satisfies RateLimit};

@@ -282,7 +282,7 @@ test('the designated admin retains Ethereum manual-review access', async context
   assert.deepEqual(await result.response.json(), { checkouts: [], nextCursor: null });
 });
 
-test('fulfillment exposes validated Ethereum transaction references through the staff route without raw order fields', async context => {
+test('fulfillment exposes only validated Ethereum transaction references for legacy orders migrated through 0041', async context => {
   const harness = createCommerceD1Harness({ ethereumControlMigration: false });
   context.after(() => harness.database.close());
   const hash = `0x${'ab'.repeat(32)}`;

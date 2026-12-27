@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { Miniflare, type MiniflareOptions } from 'miniflare';
-import { unstable_splitSqlQuery } from 'wrangler';
+import { migrateMiniflareOps } from './d1Runtime.ts';
 import { getRevealCatalog, getRevealCatalogDescriptor } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 import { ethereumSignerAddress, personalMessageHash, signDigest } from '../../../../shared/ethereum/crypto.ts';
 import { ETHEREUM_OWNER_HATCHING_MESSAGE, ETHEREUM_OWNER_HATCHING_PATHS } from '../../../../shared/ethereum/ownerHatching.ts';
@@ -249,11 +248,7 @@ test('native owner enrichment recovers failures and schedules work without block
     return value;
   };
   const initialize = async (runtime: Miniflare) => {
-    const db = await runtime.getD1Database('OPS_DB');
-    for (const migration of ['0009_ethereum_reveal_deployments', '0011_ethereum_reveal_retirement', '0012_ethereum_reveal_catalog_updates']) {
-      const sql = await readFile(resolve(`cloud/workers/api/ops-migrations/${migration}.sql`), 'utf8');
-      await db.batch(unstable_splitSqlQuery(sql).map(statement => db.prepare(statement)));
-    }
+    const db = await migrateMiniflareOps(runtime);
     await db.prepare(buildEthereumRevealRegistration({ deploymentId, dropId: '111k_devnet', chainId, contractAddress,
       metadataBaseUri, deploymentBlock: 100, catalogVersion: catalog.catalogVersion, templateJson,
       templateSha256: createHash('sha256').update(templateJson).digest('hex') })).run();

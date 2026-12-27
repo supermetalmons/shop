@@ -1,23 +1,18 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { resolveEthereum111kConfig } from '../../../../shared/ethereum/config.ts';
 import { ETHEREUM_CATALOG_SNAPSHOT_PAGE_SIZE, ethereumCatalogSnapshot, requireEthereumCatalogSnapshot } from '../src/ethereumCatalogRevision.ts';
 import { EthereumApiError } from '../src/ethereumError.ts';
 import { ethereumInventoryItems } from '../src/ethereumRead.ts';
 import type { EthereumContext, EthereumEnvironment } from '../src/ethereumRuntime.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { d1Database } from './commerceD1Harness.ts';
 
 const contract = `0x${'11'.repeat(20)}`;
 
 function fixture(t: TestContext, legacy = false) {
-  const database = new DatabaseSync(':memory:');
+  const database = createOpsTestDatabase(legacy ? 11 : undefined);
   t.after(() => database.close());
-  for (const migration of ['0009_ethereum_reveal_deployments', '0011_ethereum_reveal_retirement',
-    ...(!legacy ? ['0012_ethereum_reveal_catalog_updates'] : [])]) {
-    database.exec(readFileSync(`cloud/workers/api/ops-migrations/${migration}.sql`, 'utf8'));
-  }
   const db = d1Database(database);
   const limiter: RateLimit = { limit: async () => ({ success: true }) };
   const env: EthereumEnvironment = {

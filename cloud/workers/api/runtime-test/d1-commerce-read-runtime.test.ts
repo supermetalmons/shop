@@ -1,4 +1,4 @@
-import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
+import { assertRuntimeMigrations, createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
 import { nextPreparedDeliveryRecoveryDelayMs } from '../../../../shared/deliveryRecovery.ts';
 import { createDeliveryRecoveryRecord, parseDeliveryRecoveryRow } from '../../../../shared/deliveryRecoveryState.ts';
 import { deliveryRecoveryWriteStatement } from '../src/deliveryRecoveryPersistence.ts';
@@ -10,11 +10,7 @@ import { packStatusOutboxInsertStatement } from '../src/packStatusOutboxReposito
 import { idleCommerceJobs } from '../src/scheduledCommerce.ts';
 import { STRIPE_FULFILLMENT_REQUEUE_AFTER_MS } from '../src/stripeCheckoutReconciliation.ts';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
 import test from 'node:test';
-import { createTestHarness } from 'wrangler';
 import { STRIPE_OFFCHAIN_DELIVERY_ORDER_SOURCE } from '../../../../shared/fulfillmentSources.ts';
 import { LITTLE_SWAG_BOXES_DROP_ID } from '../../../../shared/fulfillmentDuplicates.ts';
 import { MAX_FULFILLMENT_ORDER_DROPS } from '../../../../shared/fulfillmentOrdersPagination.ts';
@@ -155,40 +151,8 @@ function insertOutbox(
 }
 
 test('document-path migration backfills a populated Commerce D1 in the real runtime', async (context) => {
-  const migrationDirectory = mkdtempSync(join(tmpdir(), 'mons-commerce-d1-migrations-'));
-  context.after(() => rmSync(migrationDirectory, { force: true, recursive: true }));
-  const migrationNames = [
-    '0001_current_schema.sql',
-    '0002_authority_control_lease.sql',
-    '0003_wipe_readiness_guard.sql',
-    '0004_ready_notification_owner_indexes.sql',
-    '0005_delivery_owner_query_revisions.sql',
-  ];
-  for (const migrationName of migrationNames) {
-    copyFileSync(
-      resolve('cloud/workers/api/commerce-migrations', migrationName),
-      join(migrationDirectory, migrationName),
-    );
-  }
-
-  const productionConfig = await readApiHarnessConfig();
-  const runtimeConfig = {
-    ...productionConfig,
-    main: resolve('cloud/workers/api/src/index.ts'),
-    routes: undefined,
-    d1_databases: productionConfig.d1_databases.map(database => ({
-      ...database,
-      migrations_dir: database.binding === 'COMMERCE_DB'
-        ? migrationDirectory
-        : database.migrations_dir,
-    })),
-  };
-  delete runtimeConfig.secrets;
-  delete runtimeConfig.services;
-  const server = createTestHarness({
-    root: resolve('.'),
-    workers: [{ config: runtimeConfig }],
-  });
+  const migrations = stageCommerceMigrations(context, 5);
+  const server = await createD1RuntimeServer(migrations.directory);
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -221,10 +185,7 @@ test('document-path migration backfills a populated Commerce D1 in the real runt
         WHERE singleton = 1 AND lease_token = '00000000-0000-4000-8000-000000000406'`),
     ]);
 
-    copyFileSync(
-      resolve('cloud/workers/api/commerce-migrations/0006_document_path_revisions.sql'),
-      join(migrationDirectory, '0006_document_path_revisions.sql'),
-    );
+    migrations.stageThrough(6);
     await worker.applyD1Migrations('COMMERCE_DB');
 
     const pathRevisions = await env.COMMERCE_DB.prepare(`SELECT document_path, revision
@@ -238,34 +199,15 @@ test('document-path migration backfills a populated Commerce D1 in the real runt
     assert.equal(authority?.revision, 2);
     assert.equal(authority?.documents_revision, 1);
     assert.equal(Number.isSafeInteger(authority?.paused_at_ms), true);
-    assert.deepEqual(
-      (await env.COMMERCE_DB.prepare('SELECT name FROM d1_migrations ORDER BY id').all<{ name: string }>())
-        .results.map((row) => row.name),
-      [...migrationNames, '0006_document_path_revisions.sql'],
-    );
+    await assertRuntimeMigrations(env.COMMERCE_DB, 'commerce', 6);
   } finally {
     await server.close();
   }
 });
 
 test('registered delivery configuration migration requires the old scope reset in the real D1 runtime', async context => {
-  const migrationDirectory = mkdtempSync(join(tmpdir(), 'mons-delivery-config-migrations-'));
-  context.after(() => rmSync(migrationDirectory, { force: true, recursive: true }));
-  const migrationsRoot = resolve('cloud/workers/api/commerce-migrations');
-  for (const name of readdirSync(migrationsRoot).filter(name => name.endsWith('.sql') && name < '0047_')) {
-    copyFileSync(join(migrationsRoot, name), join(migrationDirectory, name));
-  }
-  const productionConfig = await readApiHarnessConfig();
-  const runtimeConfig = {
-    ...productionConfig, main: resolve('cloud/workers/api/src/index.ts'), routes: undefined,
-    d1_databases: productionConfig.d1_databases.map(database => ({
-      ...database, migrations_dir: database.binding === 'COMMERCE_DB'
-        ? migrationDirectory : database.migrations_dir,
-    })),
-  };
-  delete runtimeConfig.secrets;
-  delete runtimeConfig.services;
-  const server = createTestHarness({ root: resolve('.'), workers: [{ config: runtimeConfig }] });
+  const migrations = stageCommerceMigrations(context, 46);
+  const server = await createD1RuntimeServer(migrations.directory);
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -297,8 +239,7 @@ test('registered delivery configuration migration requires the old scope reset i
        items_json, fee_wei, deadline, status, created_at_ms, updated_at_ms)
       VALUES (31337, ?, 1, 'old-order', 'wallet', 'address', '{}', '["7"]', '[]', '100', 1000, 'prepared', 1, 1)`;
     await db.prepare(oldInsert).bind(oldContract).run();
-    const migrationName = '0047_ethereum_delivery_routing.sql';
-    copyFileSync(join(migrationsRoot, migrationName), join(migrationDirectory, migrationName));
+    const { name: migrationName } = migrations.stageThrough(47);
     await assert.rejects(worker.applyD1Migrations('COMMERCE_DB'));
     assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM ethereum_delivery_quotes').first<{ n: number }>())!.n, 1);
     assert.equal(await db.prepare("SELECT name FROM pragma_table_info('ethereum_delivery_quotes') WHERE name = 'config_id'").first(), null);
@@ -335,87 +276,13 @@ test('registered delivery configuration migration requires the old scope reset i
 });
 
 test('commerce repository reads and transaction guards run through the real D1 runtime', async (context) => {
-  const productionConfig = await readApiHarnessConfig();
-  const runtimeConfig = {
-    ...productionConfig,
-    main: resolve('cloud/workers/api/src/index.ts'),
-    routes: undefined,
-  };
-  delete runtimeConfig.secrets;
-  delete runtimeConfig.services;
-  const server = createTestHarness({
-    root: resolve('.'),
-    workers: [{ config: runtimeConfig }],
-  });
+  const server = await createD1RuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
     await worker.applyD1Migrations('COMMERCE_DB');
     const env = await worker.getEnv();
-    const migrations = await env.COMMERCE_DB.prepare(
-      'SELECT name FROM d1_migrations ORDER BY name',
-    ).all<{ name: string }>();
-    assert.deepEqual(migrations.results.map((row) => row.name), [
-      '0001_current_schema.sql',
-      '0002_authority_control_lease.sql',
-      '0003_wipe_readiness_guard.sql',
-      '0004_ready_notification_owner_indexes.sql',
-      '0005_delivery_owner_query_revisions.sql',
-      '0006_document_path_revisions.sql',
-      '0007_stripe_terminal_notifications.sql',
-      '0008_admin_irl_redeem_workflow_operation.sql',
-      '0009_ready_notification_due_index.sql',
-      '0010_dude_inventory.sql',
-      '0011_stripe_order_disputes.sql',
-      '0012_stripe_identity_lookup_indexes.sql',
-      '0013_notification_outbox.sql',
-      '0014_drop_legacy_notification_indexes.sql',
-      '0015_manual_review_pagination.sql',
-      '0016_shipment_history_pagination.sql',
-      '0017_receipt_claim_workflow.sql',
-      '0018_preorders.sql',
-      '0019_preorder_buyer_index.sql',
-      '0020_preorder_expiry_index.sql',
-      '0021_preorder_ethereum_ownership.sql',
-      '0022_preorder_confirmation.sql',
-      '0023_preorder_card_range.sql',
-      '0024_preorder_card_range_1400.sql',
-      '0025_preorder_scoped_expiry.sql',
-      '0026_stripe_checkout_state.sql',
-      '0027_preorder_expiry_claim_release.sql',
-      '0028_preorder_card_range_1413.sql',
-      '0029_pack_status_outbox.sql',
-      '0030_delivery_recovery.sql',
-      '0031_preorder_card_range_1419.sql',
-      '0032_preorder_catalog.sql',
-      '0033_delivery_recovery_metadata_cleanup.sql',
-      '0034_drop_obsolete_commerce_indexes.sql',
-      '0035_preorder_catalog.sql',
-      '0036_scoped_inventory_initialization.sql',
-      '0037_ethereum_111k.sql',
-      '0038_ethereum_reconciliation.sql',
-      '0039_ethereum_reconciliation_indexes.sql',
-      '0040_ethereum_reconciliation_resume.sql',
-      '0041_ethereum_111k_control.sql',
-      '0042_receipt_claim_failure_outbox.sql',
-      '0043_ethereum_checkout.sql',
-      '0044_ethereum_checkout_attempt_order_index.sql',
-      '0045_preorder_asset_lookup.sql',
-      '0046_frozen_commerce_metadata_cleanup.sql',
-      '0047_ethereum_delivery_routing.sql',
-      '0048_ethereum_retirement_fence.sql',
-      '0049_dmx_redemptions.sql',
-      '0050_dmx_redemption_delivery_lookup.sql',
-      '0051_dmx_redemption_state_lookup.sql',
-      '0052_commerce_migration_audit.sql',
-      '0053_ethereum_checkout_reconciliation.sql',
-      '0054_commerce_document_partial_indexes.sql',
-      '0055_inventory_sampling.sql',
-      '0056_ethereum_checkout_expiry_and_claims.sql',
-      '0057_shipped_notification_tracking.sql',
-      '0058_shipped_notification_cancellation.sql',
-      '0059_fulfillment_visibility.sql',
-    ]);
+    await assertRuntimeMigrations(env.COMMERCE_DB, 'commerce');
     assert.deepEqual(
       await env.COMMERCE_DB.prepare(`SELECT authority_state, revision, documents_revision, paused_at_ms
         FROM commerce_authority_control WHERE singleton = 1`).first(),

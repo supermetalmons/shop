@@ -1,8 +1,6 @@
 import { parseDeliveryOrderReceiptView } from '../src/deliveryOrderReceiptView.js';
 import assert from 'node:assert/strict';
-import test, { type TestContext } from 'node:test';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import test, { after, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import {
   availableCommerceDudeIds,
@@ -13,6 +11,7 @@ import {
   seedCommerceDocument,
   seedCommerceDocuments,
 } from './commerceD1Harness.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import {
   createDeferredWorkCollector,
   failOnDeferredWork,
@@ -64,8 +63,8 @@ import {
 } from './deliveryStoreTestSupport.ts';
 
 function receiptAuthDatabase(): D1Database {
-  const database = new DatabaseSync(':memory:');
-  database.exec(readFileSync('cloud/workers/api/ops-migrations/0001_current_schema.sql', 'utf8'));
+  const database = createOpsTestDatabase();
+  after(() => database.close());
   database.prepare(`INSERT INTO auth_wallet_bindings (
     auth_subject, wallet, updated_at_ms, revision
   ) VALUES (?, ?, ?, 1)`).run('auth-uid', OWNER, READY_NOTIFICATION_NOW_MS);

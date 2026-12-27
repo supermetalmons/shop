@@ -1,27 +1,25 @@
 import assert from 'node:assert/strict';
-import { installBrowserLocks } from '../helpers/browserLocks.ts';
-import test, { beforeEach } from 'node:test';
-
-beforeEach(context => { if ('after' in context) installBrowserLocks(context); });
 import { createHash } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import test, { type TestContext } from 'node:test';
 import bs58 from 'bs58';
-import { getPreorderConfig, preorderMetadataUri } from '../../shared/preorders.ts';
+import { PreorderStore, publicPreorder } from '../../cloud/workers/api/src/preorderStore.ts';
+import { createCommerceD1Harness } from '../../cloud/workers/api/test/commerceD1Harness.ts';
+import { getPreorderConfig, preorderMetadataUri, PREORDER_RESERVATION_TTL_MS } from '../../shared/preorders.ts';
 import { MPL_CORE_PROGRAM_ADDRESS } from '../../shared/solanaProgramAddresses.ts';
-import { d1Database as sqliteD1Database } from '../../cloud/workers/api/test/commerceD1Harness.ts';
-import { readCommerceMigrations } from '../../scripts/shared/commerceMigrationReplay.ts';
+import { loadInventoryQuery } from '../../src/lib/inventoryQuery.ts';
+import { mergePreorderInventory, unresolvedPreorderInventoryAssets } from '../../src/lib/preorderInventory.ts';
+import { listPreorderRecoveries, resolvePreorderInventoryAssets, upsertPreorderRecovery } from '../../src/lib/preorderRecovery.ts';
+import { installBrowserLocks } from '../helpers/browserLocks.ts';
 
 const { handlePost } = await import(new URL('../../cloud/workers/api/src/shopInventory.ts', import.meta.url).href);
 const { defaultDependencies } = await import(new URL('../../cloud/workers/api/src/publicRouteSupport.ts', import.meta.url).href);
 type ProviderFetch = typeof fetch;
 
-const SIGNATURE = bs58.encode(new Uint8Array(64).fill(1));
-const assetLookupMigration = readCommerceMigrations().find(migration => migration.name === '0045_preorder_asset_lookup.sql')!;
 const assetId = (seed: string) => bs58.encode(createHash('sha256').update(seed).digest());
 const rpcResult = (id: string | number, result: unknown) => Response.json({ jsonrpc: '2.0', id, result });
 const quietDependencies = (providerFetch: ProviderFetch) => ({ ...defaultDependencies,
   providerFetch, randomUint32: () => 0, sleep: async () => {}, log: () => {} });
-const env = ({ commerceDb }: { commerceDb: ReturnType<typeof sqliteD1Database> }) => ({ COMMERCE_DB: commerceDb,
+const env = (db: D1Database) => ({ COMMERCE_DB: db,
   HELIUS_API_KEY: 'test-key', PUBLIC_SHOP_RATE_LIMITER: { limit: async () => ({ success: true }) } });
 const request = (pathname: string, body: unknown) => new Request(`https://api.mons.shop${pathname}`, {
   method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://mons.shop' }, body: JSON.stringify(body),
@@ -48,34 +46,40 @@ function preorderInventoryAccount(preorderId: string, id: number, owner: string)
   return { owner: MPL_CORE_PROGRAM_ADDRESS, executable: false, data: [data.toString('base64'), 'base64'] };
 }
 
-test('eighteen finalized preorders remain visible until collection search catches up with account and asset-batch reads', async (t) => {
-  const { loadInventoryQuery } = await import('../../src/lib/inventoryQuery.ts');
-  const { mergePreorderInventory, unresolvedPreorderInventoryAssets } = await import('../../src/lib/preorderInventory.ts');
-  const { listPreorderRecoveries, resolvePreorderInventoryAssets, upsertPreorderRecovery } = await import('../../src/lib/preorderRecovery.ts');
-  const config = getPreorderConfig('mi_note_cards')!;
-  const owner = assetId('preorder-index-handoff-owner');
-  const assets = Array.from({ length: 18 }, (_, index) => ({ id: index + 1, address: assetId(`preorder-index-handoff-${index}`) }));
-  const database = new DatabaseSync(':memory:');
+async function finalizedPreorders(t: TestContext, scenario: string) {
+  installBrowserLocks(t);
+  const { db, database } = createCommerceD1Harness();
   t.after(() => database.close());
-  database.exec(`CREATE TABLE commerce_preorder_orders (
-    order_id TEXT PRIMARY KEY, buyer TEXT, preorder_id TEXT, cluster TEXT, collection TEXT,
-    status TEXT, confirmed_slot INTEGER, assets_json TEXT, created_at_ms INTEGER
-  ); CREATE TABLE commerce_preorder_claims (
-    cluster TEXT, collection TEXT, card_id INTEGER, order_id TEXT REFERENCES commerce_preorder_orders(order_id),
-    PRIMARY KEY (cluster, collection, card_id)
-  )`);
-  database.exec(assetLookupMigration.sql);
+  const store = new PreorderStore(db);
+  const config = getPreorderConfig('mi_note_cards')!;
+  const owner = assetId(`preorder-${scenario}-handoff-owner`);
+  const assets = Array.from({ length: 18 }, (_, index) => ({
+    id: index + 1, address: assetId(`preorder-${scenario}-handoff-${index}`),
+  }));
   for (const asset of assets) {
-    const orderId = `handoff-${String(asset.id).padStart(2, '0')}`;
-    database.prepare('INSERT INTO commerce_preorder_orders VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(orderId, owner, config.preorderId, config.cluster, config.collection, 'succeeded', 200, JSON.stringify([asset]), asset.id);
-    database.prepare('INSERT INTO commerce_preorder_claims VALUES (?, ?, ?, ?)').run(config.cluster, config.collection, asset.id, orderId);
-    await upsertPreorderRecovery({ orderId, preorderId: config.preorderId,
-      buyer: owner, ethereumAddress: null, cardIds: [asset.id], assets: [asset], status: 'succeeded',
-      confirmedSlot: 200, expiresAtMs: 1, signature: SIGNATURE });
+    const orderId = `${scenario}-handoff-${String(asset.id).padStart(2, '0')}`;
+    const reserved = await store.reserve({
+      orderId, requestId: orderId, preorderId: config.preorderId, cluster: config.cluster, collection: config.collection,
+      buyer: owner, ethereumAddress: '0x0000000000000000000000000000000000000001',
+      cardIds: [asset.id], assets: [asset], status: 'prepared', revision: 1,
+      createdAtMs: asset.id, expiresAtMs: asset.id + PREORDER_RESERVATION_TTL_MS,
+      preparedTransaction: 'prepared', signedTransaction: null, signature: null,
+      blockhash: 'blockhash', blockhashContextSlot: 1, lastValidBlockHeight: 100,
+    });
+    const signature = bs58.encode(new Uint8Array(64).fill(asset.id));
+    const submitted = await store.submit(reserved, { transactionBase64: 'signed', signature }, 100);
+    const finalized = await store.finish(submitted, 'succeeded', 200, 200);
+    assert.equal(finalized.status, 'succeeded');
+    assert.equal(finalized.confirmedSlot, 200);
+    await upsertPreorderRecovery(publicPreorder(finalized));
   }
   const indexed = assets.map((asset) => ({ id: asset.address, interface: 'MplCoreAsset', burnt: false, ownership: { owner },
     grouping: [{ group_key: 'collection', group_value: config.collection }], content: { json_uri: preorderMetadataUri(config, asset.id) } }));
+  return { db, config, owner, assets, indexed };
+}
+
+test('eighteen finalized preorders remain visible until collection search catches up with account and asset-batch reads', async (t) => {
+  const { db, config, owner, assets, indexed } = await finalizedPreorders(t, 'index');
   let searchCaughtUp = false;
   let failAccountRead = false;
   const expectedBatches: string[][] = [];
@@ -92,12 +96,12 @@ test('eighteen finalized preorders remain visible until collection search catche
   const load = () => loadInventoryQuery(owner, { includeDevnet: false, useRecentExpectedAssets: true }, {
     prepare: () => ({ commit() {} }), reconcile() {}, listPreorders: listPreorderRecoveries, resolvePreorders: resolvePreorderInventoryAssets,
     fetchInventory: async (_owner, options) => {
-        assert.ok(options);
+      assert.ok(options);
       expectedBatches.push(options.expectedAssetIds?.['mainnet-beta'] ?? []);
       const response = await handleRequest(request('/inventory', { owner, includePreorderResolutions: true, includePreorderResolutionSlots: true, supportsConvertedPreorders: true,
         ...(options.preorderMinContextSlots ? { preorderMinContextSlots: options.preorderMinContextSlots } : {}),
         ...(options.expectedAssetIds ? { expectedAssetIds: options.expectedAssetIds } : {}) }),
-      env({ commerceDb: sqliteD1Database(database) }), quietDependencies(providerFetch));
+      env(db), quietDependencies(providerFetch));
       assert.equal(response.status, 200);
       const body = await response.json() as import('../../shared/shopApi.ts').ShopInventoryResponse;
       if (!searchCaughtUp || failAccountRead) assert.equal(body.resolvedPreorderAssetIds, undefined);
@@ -125,34 +129,8 @@ test('eighteen finalized preorders remain visible until collection search catche
 });
 
 test('older finalized negative proofs reject stale indexing until a new account read verifies transfer back', async (t) => {
-  const { loadInventoryQuery } = await import('../../src/lib/inventoryQuery.ts');
-  const { mergePreorderInventory } = await import('../../src/lib/preorderInventory.ts');
-  const { listPreorderRecoveries, resolvePreorderInventoryAssets, upsertPreorderRecovery } = await import('../../src/lib/preorderRecovery.ts');
-  const config = getPreorderConfig('mi_note_cards')!;
-  const owner = assetId('preorder-negative-handoff-owner');
-  const assets = Array.from({ length: 18 }, (_, index) => ({ id: index + 1, address: assetId(`preorder-negative-handoff-${index}`) }));
-  const database = new DatabaseSync(':memory:');
-  t.after(() => database.close());
-  database.exec(`CREATE TABLE commerce_preorder_orders (
-    order_id TEXT PRIMARY KEY, buyer TEXT, preorder_id TEXT, cluster TEXT, collection TEXT,
-    status TEXT, confirmed_slot INTEGER, assets_json TEXT, created_at_ms INTEGER
-  ); CREATE TABLE commerce_preorder_claims (
-    cluster TEXT, collection TEXT, card_id INTEGER, order_id TEXT REFERENCES commerce_preorder_orders(order_id),
-    PRIMARY KEY (cluster, collection, card_id)
-  )`);
-  database.exec(assetLookupMigration.sql);
-  for (const asset of assets) {
-    const orderId = `negative-handoff-${String(asset.id).padStart(2, '0')}`;
-    database.prepare('INSERT INTO commerce_preorder_orders VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(orderId, owner, config.preorderId, config.cluster, config.collection, 'succeeded', 200, JSON.stringify([asset]), asset.id);
-    database.prepare('INSERT INTO commerce_preorder_claims VALUES (?, ?, ?, ?)').run(config.cluster, config.collection, asset.id, orderId);
-    await upsertPreorderRecovery({ orderId, preorderId: config.preorderId,
-      buyer: owner, ethereumAddress: null, cardIds: [asset.id], assets: [asset], status: 'succeeded',
-      confirmedSlot: 200, expiresAtMs: 1, signature: SIGNATURE });
-  }
+  const { db, config, owner, assets, indexed } = await finalizedPreorders(t, 'negative');
   await resolvePreorderInventoryAssets(owner, assets.map(asset => asset.address), assets.map(asset => asset.address));
-  const indexed = assets.map((asset) => ({ id: asset.address, interface: 'MplCoreAsset', burnt: false, ownership: { owner },
-    grouping: [{ group_key: 'collection', group_value: config.collection }], content: { json_uri: preorderMetadataUri(config, asset.id) } }));
   let transferredBack = false;
   let accountFailure: 'none' | 'error' | 'stale' = 'none';
   let accountReads: string[][] = [];
@@ -181,7 +159,7 @@ test('older finalized negative proofs reject stale indexing until a new account 
     }, {
       prepare: () => ({ commit() {} }), reconcile() {}, listPreorders: listPreorderRecoveries, resolvePreorders: resolvePreorderInventoryAssets,
       fetchInventory: async (_owner, options) => {
-          assert.ok(options);
+        assert.ok(options);
         expectedIds = options.expectedAssetIds?.['mainnet-beta'] ?? [];
         assert.ok(expectedIds.length <= 15);
         for (const id of expectedIds) selectedIds.add(id);
@@ -189,7 +167,7 @@ test('older finalized negative proofs reject stale indexing until a new account 
         const response = await handleRequest(request('/inventory', { owner, includePreorderResolutions: true, includePreorderResolutionSlots: true, supportsConvertedPreorders: true,
           ...(options.preorderMinContextSlots ? { preorderMinContextSlots: options.preorderMinContextSlots } : {}),
           ...(options.expectedAssetIds ? { expectedAssetIds: options.expectedAssetIds } : {}) }),
-        env({ commerceDb: sqliteD1Database(database) }), quietDependencies(providerFetch));
+        env(db), quietDependencies(providerFetch));
         assert.equal(response.status, 200);
         const body = await response.json() as import('../../shared/shopApi.ts').ShopInventoryResponse;
         options.onPreorderAssetResolutions?.(body.preorderAssetResolutions ?? []);

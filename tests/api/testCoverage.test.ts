@@ -1,9 +1,24 @@
 import assert from 'node:assert/strict';
-import { globSync, mkdirSync, mkdtempDisposableSync, unlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { globSync, mkdirSync, mkdtempDisposableSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { shopTestCommand, shopTestSuites } from '../../scripts/test-shop.ts';
+
+test('the test runner leaves stdout exclusively to the JUnit reporter', () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), 'shop-test-reporter-'));
+  symlinkSync(join(import.meta.dirname, '../../node_modules'), join(root.path, 'node_modules'), 'dir');
+  mkdirSync(join(root.path, 'tests'));
+  writeFileSync(join(root.path, 'tests/example.test.ts'), "import test from 'node:test'; test('example', () => {});");
+  const runner = join(import.meta.dirname, '../../scripts/test-shop.ts');
+  const result = spawnSync(process.execPath, [runner, 'all', '--test-reporter=junit'], {
+    cwd: root.path, encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined, NODE_OPTIONS: undefined },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^<\?xml\b/);
+  assert.match(result.stdout, /<testcase name="example"/);
+});
 
 test('API release suites bound parallel files and accept explicit Node test concurrency', () => {
   using root = mkdtempDisposableSync(join(tmpdir(), 'shop-test-concurrency-'));
@@ -22,15 +37,48 @@ test('API release suites bound parallel files and accept explicit Node test conc
   }
 });
 
-test('API and unit checks run every routine test file once', () => {
+test('routine and split checks cover the same test tree, with Worker tests only in the split checks', () => {
   const { api, unit } = shopTestSuites();
-  const shared = globSync(['cloud/workers/api/test/*.test.ts', 'tests/api/*.test.ts', 'tests/integration/*.test.ts']);
-  assert.deepEqual([...api, ...unit].sort(), [...shared, ...globSync('tests/*.test.ts')].sort());
+  const shared = globSync(['tests/api/**/*.test.ts', 'tests/integration/**/*.test.ts']);
+  const routine = globSync('tests/**/*.test.ts').filter(file => !file.startsWith('tests/ethereum/')).sort();
+  assert.deepEqual(shopTestCommand('all', []).args.slice(3), routine);
+  assert.deepEqual([...api, ...unit].sort(), [...globSync('cloud/workers/api/test/**/*.test.ts'), ...routine].sort());
   const selected = new Set(api);
   assert.ok(selected.has('tests/api/checkCommerceReadiness.test.ts'), 'API releases must test bounded Commerce readiness');
-  for (const file of [...shared, 'tests/ethereumLocalReveal.test.ts', 'tests/ethereum111kReplacementCleanup.test.ts']) {
+  for (const file of [...shared, 'tests/features/ethereum/reveal/ethereumLocalReveal.test.ts', 'tests/features/ethereum/reveal/ethereum111kReplacementCleanup.test.ts']) {
     assert.ok(selected.has(file), file);
   }
+});
+
+test('nested tests stay in their release suites and local Ethereum tests stay opt-in', () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), 'shop-test-tree-'));
+  const feature = 'tests/features/ethereum/reveal/reader.test.ts';
+  const api = 'tests/api/checkout/orders.test.ts';
+  const integration = 'tests/integration/metadata/ethereumRemote.test.ts';
+  const worker = 'cloud/workers/api/test/delivery/recovery.test.ts';
+  const runtime = 'cloud/workers/api/runtime-test/delivery/recovery.test.ts';
+  const frontend = 'cloud/workers/frontend/test/routes/wallet.test.ts';
+  const foundry = 'tests/ethereum/local/receipt.test.ts';
+  for (const file of [feature, api, integration, worker, runtime, frontend, foundry, 'tests/features/ethereum/helper.ts']) {
+    mkdirSync(dirname(join(root.path, file)), { recursive: true });
+    writeFileSync(join(root.path, file), '');
+  }
+  for (const [suite, expected] of Object.entries({
+    all: [feature, api, integration], api: [worker, api, integration], unit: [feature],
+    runtime: [runtime], frontend: [frontend], ethereum: [foundry, feature, integration],
+  })) {
+    const { args, count } = shopTestCommand(suite, ['--test-concurrency=1'], root.path);
+    assert.equal(count, expected.length, suite);
+    assert.deepEqual(args, ['--import', 'tsx', '--test', '--test-concurrency=1', ...expected.sort()], suite);
+  }
+  for (const scope of ['ethereum', 'ethereum/reveal']) {
+    const command = shopTestCommand('feature', [scope, '--test-name-pattern=reader'], root.path);
+    assert.deepEqual(command.args, ['--import', 'tsx', '--test', '--test-name-pattern=reader', feature]);
+  }
+  assert.throws(() => shopTestCommand('feature', ['../ethereum'], root.path), /Expected a directory/);
+  assert.throws(() => shopTestCommand('feature', ['missing'], root.path), /No missing tests/);
+  unlinkSync(join(root.path, feature));
+  assert.throws(() => shopTestCommand('unit', [], root.path), /No unit tests/);
 });
 
 test('API checks follow static and dynamic Worker imports through nested and cyclic modules', () => {
@@ -42,6 +90,7 @@ test('API checks follow static and dynamic Worker imports through nested and cyc
   }
   write('cloud/workers/api/src/example.ts', 'export default 1');
   write('tests/direct.test.ts', "import '../cloud/workers/api/src/example.ts'");
+  write('tests/features/orders/nested.test.ts', "import '../../helpers/fixture.ts'");
   write('tests/indirect.test.ts', "import('./helpers/fixture.js')");
   write('tests/helpers/fixture.ts', "export { default } from '../../cloud/workers/api/src/example.ts'");
   write('tests/deep.test.ts', "import './helpers/first.js'");
@@ -57,7 +106,7 @@ test('API checks follow static and dynamic Worker imports through nested and cyc
   write('tests/other.test.ts', "import './unrelated.test.ts'; const message = '../cloud/workers/api/src/example.ts'");
   const { api, unit } = shopTestSuites(root.path);
   assert.deepEqual(api.sort(), [
-    'tests/cached.test.ts', 'tests/deep.test.ts', 'tests/direct.test.ts', 'tests/fresh.test.ts',
+    'tests/cached.test.ts', 'tests/deep.test.ts', 'tests/direct.test.ts', 'tests/features/orders/nested.test.ts', 'tests/fresh.test.ts',
     'tests/indirect.test.ts', 'tests/shared.test.ts', 'tests/url.test.ts', 'tests/variable.test.ts',
   ]);
   assert.deepEqual(unit.sort(), ['tests/other.test.ts', 'tests/unrelated.test.ts']);

@@ -56,7 +56,7 @@ floor contact and the upper crates' landing supports.
 ## Checks
 
 ```sh
-node --import tsx --test tests/ethereumWarehouse*.test.ts tests/ethereumCrate*.test.ts tests/ethereumInventoryPresentation.test.ts tests/ethereum111kPage.test.ts
+node --import tsx --test tests/features/ethereum/viewer/ethereumWarehouse*.test.ts tests/features/ethereum/viewer/ethereumCrate*.test.ts tests/features/ethereum/ethereumInventoryPresentation.test.ts tests/features/ethereum/ethereum111kPage.test.ts
 npm run typecheck
 npm run build
 ```

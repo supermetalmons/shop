@@ -6,7 +6,7 @@ import { isoCBOR } from '@simplewebauthn/server/helpers';
 import { getAddress, type Hex } from 'viem';
 import { passkeyNetwork, passkeyProfile, passkeySafeTransfer, passkeySequenceReviewDigest, PASSKEY_SAFE_PROFILE, type PasskeyChainId } from '../../../../shared/passkeySafe.ts';
 import { d1Database } from './commerceD1Harness.ts';
-import { createOpsTestDatabase } from './opsTestDatabase.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { EthereumApiError } from '../src/ethereumError.ts';
 import { handlePasskeyRequest } from '../src/passkeyRoutes.ts';
 import { loginOptions, loginVerify, logout, provisionWallet, registerOptions, registerVerify, sessionIdentity, sessionSummary } from '../src/passkeyAuth.ts';

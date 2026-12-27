@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test, { afterEach, beforeEach } from 'node:test';
+import test, { after, afterEach, beforeEach } from 'node:test';
 import bs58 from 'bs58';
 import { Keypair } from '@solana/web3.js';
 import miNoteCatalog from '../../../../mi_note_cards.json';
@@ -12,7 +12,8 @@ import { ProfileReadError } from '../src/dataAccess.ts';
 import { loadMiNoteEligibility } from '../src/miNoteEligibility.ts';
 import { RequestIdentityError, verifyRequestIdentity } from '../src/requestIdentity.ts';
 import { handleAnonymousAuthRequest } from '../src/anonymousAuth.ts';
-import { createCommerceD1Harness } from './commerceD1Harness.ts';
+import { createCommerceD1Harness, d1Database } from './commerceD1Harness.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 
 const config = getPreorderConfig('mi_note_cards_devnet')!;
 const checkoutDefaults = PREORDER_CONFIGS.map(config => config.checkoutEnabled);
@@ -39,6 +40,8 @@ function gate() {
 
 function harness(options?: Parameters<typeof createCommerceD1Harness>[0]) {
   const database = createCommerceD1Harness(options);
+  const ops = createOpsTestDatabase();
+  after(() => ops.close());
   const store = new PreorderStore(database.db);
   let now = 1000;
   let wallet = BUYER;
@@ -52,7 +55,10 @@ function harness(options?: Parameters<typeof createCommerceD1Harness>[0]) {
   let sends = 0;
   const rateKeys: string[] = [];
   const env = {
-    COMMERCE_DB: database.db, OPS_DB: database.db, HELIUS_API_KEY: 'test', COSIGNER_SECRET: 'test',
+    COMMERCE_DB: database.db,
+    OPS_DB: d1Database(ops, options?.observeStatement, options?.observeBatchAfterCommit,
+      options?.observeCall, options?.observeBatchBeforeBegin),
+    HELIUS_API_KEY: 'test', COSIGNER_SECRET: 'test',
     PREORDER_PREPARE_RATE_LIMITER: { limit: async ({ key }: { key: string }) => { rateKeys.push(key); return { success: true }; } },
     PREORDER_PREPARE_IP_RATE_LIMITER: { limit: async ({ key }: { key: string }) => { rateKeys.push(key); return { success: true }; } },
   } as Env;
@@ -92,7 +98,7 @@ function harness(options?: Parameters<typeof createCommerceD1Harness>[0]) {
   const prepare = (cardIds = [1], requestId = crypto.randomUUID(), overrides: Overrides = {}) => call('prepare', {
     preorderId: config.preorderId, buyer: wallet, cardIds, requestId,
   }, overrides);
-  return { ...database, store, env, deps, call, prepare, rateKeys,
+  return { ...database, ops, store, env, deps, call, prepare, rateKeys,
     wallet: (value: string) => { wallet = value; }, time: (value: number) => { now = value; },
     ethereum: (value: string) => { ethereumAddress = value; }, holdings: (value: number[]) => { ownedIds = value; },
     signedIn: (value: boolean) => { signedIn = value; },
@@ -269,9 +275,6 @@ test('availability and preparation require an Ethereum proof and only reveal its
 
 test('availability permits verified Ethereum access before a Solana wallet has signed in', async () => {
   const h = harness();
-  h.database.exec(`CREATE TABLE auth_wallet_bindings (
-    auth_subject TEXT PRIMARY KEY, wallet TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, revision INTEGER NOT NULL,
-    reconcile_lease_id TEXT, reconcile_lease_expires_at_ms INTEGER)`);
   h.holdings([9]);
   const response = await h.call('availability', { preorderId: config.preorderId }, {
     verifyIdentity: async () => ({ kind: 'anonymous', authSubject: 'ethereum-only-session' }),
@@ -290,18 +293,15 @@ test('availability permits verified Ethereum access before a Solana wallet has s
 for (const preorderId of ['mi_note_cards_devnet', 'mi_note_cards']) {
   test(`${preorderId} availability overlaps prerequisites before overlapping ownership and claims`, { timeout: 2000 }, async (t) => {
     const h = harness();
-    h.database.exec(`CREATE TABLE auth_wallet_bindings (
-      auth_subject TEXT PRIMARY KEY, wallet TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, revision INTEGER NOT NULL,
-      reconcile_lease_id TEXT, reconcile_lease_expires_at_ms INTEGER)`);
-    h.database.prepare('INSERT INTO auth_wallet_bindings VALUES (?, ?, 1000, 1, NULL, NULL)').run('buyer-session', BUYER);
+    h.ops.prepare('INSERT INTO auth_wallet_bindings VALUES (?, ?, 1000, 1, NULL, NULL)').run('buyer-session', BUYER);
     const control = gate(), ethereum = gate(), identity = gate(), binding = gate();
     const ownership = gate(), claims = gate();
     t.after(() => { for (const step of [control, ethereum, identity, binding, ownership, claims]) step.resolve(); });
-    const prepare = h.db.prepare.bind(h.db);
-    t.mock.method(h.db, 'prepare', (sql: string) => {
-      const statement = prepare(sql);
-      const step = sql.includes('FROM commerce_authority_control') ? control : sql.includes('FROM auth_wallet_bindings') ? binding : null;
-      if (step) {
+    for (const [db, table, step] of [[h.db, 'commerce_authority_control', control], [h.env.OPS_DB, 'auth_wallet_bindings', binding]] as const) {
+      const prepare = db.prepare.bind(db);
+      t.mock.method(db, 'prepare', (sql: string) => {
+        const statement = prepare(sql);
+        if (!sql.includes(`FROM ${table}`)) return statement;
         const first = statement.first.bind(statement);
         t.mock.method(statement, 'first', async <T>() => { await step.enter(); return first<T>(); });
         const bind = statement.bind.bind(statement);
@@ -311,9 +311,9 @@ for (const preorderId of ['mi_note_cards_devnet', 'mi_note_cards']) {
           t.mock.method(bound, 'first', async <T>() => { await step.enter(); return boundFirst<T>(); });
           return bound;
         });
-      }
-      return statement;
-    });
+        return statement;
+      });
+    }
     const readClaims = PreorderStore.prototype.availabilityClaims;
     const expire = t.mock.method(PreorderStore.prototype, 'expirePrepared');
     const claimRead = t.mock.method(PreorderStore.prototype, 'availabilityClaims', async function (this: PreorderStore, ...args: Parameters<PreorderStore['availabilityClaims']>) {
@@ -411,8 +411,9 @@ for (const failure of ['maintenance', 'ethereum'] as const) {
     t.after(() => { session.resolve(); buyer.resolve(); });
     let lateFailures = 0;
     let identitySignal: AbortSignal | undefined;
-    const prepare = h.db.prepare.bind(h.db);
-    t.mock.method(h.db, 'prepare', (sql: string) => {
+    const db = failure === 'maintenance' ? h.db : h.env.OPS_DB;
+    const prepare = db.prepare.bind(db);
+    t.mock.method(db, 'prepare', (sql: string) => {
       const statement = prepare(sql);
       if (failure === 'maintenance' && sql.includes('FROM commerce_authority_control')) {
         const first = statement.first.bind(statement);
@@ -476,8 +477,8 @@ test('availability preserves provider-failure logging when optional identity tim
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const read = gate();
   t.after(() => read.resolve());
-  const prepare = h.db.prepare.bind(h.db);
-  t.mock.method(h.db, 'prepare', (sql: string) => {
+  const prepare = h.env.OPS_DB.prepare.bind(h.env.OPS_DB);
+  t.mock.method(h.env.OPS_DB, 'prepare', (sql: string) => {
     const statement = prepare(sql);
     if (sql.includes('FROM anonymous_auth_sessions')) {
       const bind = statement.bind.bind(statement);
@@ -646,6 +647,17 @@ test('availability cancels without waiting for stalled claims', { timeout: 2000 
   assert.equal((await result.response.json() as { error: { code: string } }).error.code, 'aborted');
 });
 
+test('preorder write tracking covers both Commerce and Ops', async t => {
+  const calls: string[] = [];
+  const h = harness({ observeCall: ({ method }) => calls.push(method) });
+  t.after(() => h.database.close());
+  for (const db of [h.env.COMMERCE_DB, h.env.OPS_DB]) {
+    await db.prepare('CREATE TEMP TABLE write_probe (id INTEGER)').run();
+    await db.batch([db.prepare('INSERT INTO write_probe VALUES (1)')]);
+  }
+  assert.deepEqual(calls, ['run', 'batch', 'run', 'batch']);
+});
+
 for (const method of ['GET', 'POST']) {
   test(`availability ${method} ignores expired preparations without database writes`, async (t) => {
     const writes: unknown[] = [];
@@ -799,20 +811,14 @@ for (const preorderId of ['mi_note_cards_devnet', 'mi_note_cards']) {
 
 test('signed-in availability POST verifies the real anonymous cookie binding while ETH-only GET needs no Solana session', async () => {
   const h = harness();
-  h.database.exec(`CREATE TABLE anonymous_auth_sessions (
-    session_id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, auth_subject TEXT NOT NULL, origin_hostname TEXT NOT NULL,
-    created_at_ms INTEGER NOT NULL, refreshed_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL);
-    CREATE TABLE auth_wallet_bindings (
-      auth_subject TEXT PRIMARY KEY, wallet TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, revision INTEGER NOT NULL,
-      reconcile_lease_id TEXT, reconcile_lease_expires_at_ms INTEGER)`);
   const headers = { Origin: 'https://mons.shop', 'X-Mons-CSRF': '1', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' };
   const auth = await handleAnonymousAuthRequest(new Request('https://mons.shop/auth/anonymous/session', {
     method: 'POST', headers, body: '{}',
-  }), { OPS_DB: h.db, ANONYMOUS_AUTH_SESSION_RATE_LIMITER: { limit: async () => ({ success: true }) } }, '/auth/anonymous/session', 1000);
+  }), { OPS_DB: h.env.OPS_DB, ANONYMOUS_AUTH_SESSION_RATE_LIMITER: { limit: async () => ({ success: true }) } }, '/auth/anonymous/session', 1000);
   assert.equal(auth.status, 201);
   const { subject } = await auth.json() as { subject: string };
   const cookie = auth.headers.get('Set-Cookie')!.split(';')[0];
-  h.database.prepare('INSERT INTO auth_wallet_bindings VALUES (?, ?, 1000, 1, NULL, NULL)')
+  h.ops.prepare('INSERT INTO auth_wallet_bindings VALUES (?, ?, 1000, 1, NULL, NULL)')
     .run(subject, 'A87Upx1f1whNV5P8xQCK2YUTwE3uMYigjoKJAF3jiNpz');
   h.ethereum('0xe26067c76fdbe877f48b0a8400cf5db8b47af0fe');
   const overrides = { ...h.deps, verifyIdentity: verifyRequestIdentity, eligibility: loadMiNoteEligibility, log: () => {} };
@@ -962,12 +968,9 @@ test('one active preorder per authenticated wallet prevents reserving a second s
 
 test('anonymous checkout requires the existing signed wallet binding and uses it instead of the body wallet', async () => {
   const h = harness();
-  h.database.exec(`CREATE TABLE auth_wallet_bindings (
-    auth_subject TEXT PRIMARY KEY, wallet TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, revision INTEGER NOT NULL,
-    reconcile_lease_id TEXT, reconcile_lease_expires_at_ms INTEGER)`);
   const auth: Overrides = { verifyIdentity: async () => ({ kind: 'anonymous', authSubject: 'session' }) };
   assert.equal((await h.prepare([1], crypto.randomUUID(), auth)).status, 401);
-  h.database.prepare('INSERT INTO auth_wallet_bindings VALUES (?, ?, 1, 1, NULL, NULL)').run('session', OTHER);
+  h.ops.prepare('INSERT INTO auth_wallet_bindings VALUES (?, ?, 1, 1, NULL, NULL)').run('session', OTHER);
   assert.equal((await h.prepare([1], crypto.randomUUID(), auth)).status, 403);
   h.wallet(OTHER);
   assert.equal((await h.prepare([1], crypto.randomUUID(), auth)).status, 200);

@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { unstable_splitSqlQuery } from 'wrangler';
 import { createD1MaintenanceRunner } from '../../../../scripts/shared/d1MaintenanceRunner.ts';
 import {
@@ -21,23 +20,13 @@ import type { PackStatusCounters } from '../../../../shared/packStatus.ts';
 import { packStatusOutboxRow, type PackStatusOutboxRecord } from '../../../../shared/packStatusOutbox.ts';
 import { createDeliveryRecoveryRecord, deliveryRecoveryRow } from '../../../../shared/deliveryRecoveryState.ts';
 import { bootstrapTestCommerce, commerceTestQuery, createCurrentCommerceDatabase } from '../../../../tests/helpers/commerceDatabase.ts';
+import { createDataTestDatabase, dataMigrationNames } from './d1TestDatabase.ts';
 
 const dropRows = [
   ['card_nft_2', 100, 300, 3],
   ['little_swag_boxes', 50, 150, 3],
   ['poncho_drifella', 140, 420, 3],
 ] as const;
-
-const packStatusMigrationsDirectory = 'cloud/workers/api/migrations';
-const packStatusMigrationPaths = readdirSync(packStatusMigrationsDirectory)
-  .filter((name) => name.endsWith('.sql')).sort()
-  .map((name) => `${packStatusMigrationsDirectory}/${name}`);
-
-function createPackStatusDatabase(): DatabaseSync {
-  const database = new DatabaseSync(':memory:');
-  for (const path of packStatusMigrationPaths) database.exec(readFileSync(path, 'utf8'));
-  return database;
-}
 
 function databaseState(database: DatabaseSync) {
   return {
@@ -64,7 +53,7 @@ function countersRow(counters: PackStatusCounters, nowMs: number) {
 }
 
 function applicationSchema(): Record<string, unknown>[] {
-  const database = createPackStatusDatabase();
+  const database = createDataTestDatabase();
   try {
     return database.prepare(`SELECT name, type, tbl_name, sql
       FROM sqlite_schema
@@ -80,7 +69,7 @@ function applicationSchema(): Record<string, unknown>[] {
 
 function integrityInput(): D1IntegrityInput {
   return {
-    migrations: packStatusMigrationPaths.map((path) => ({ name: path.split('/').at(-1) })),
+    migrations: dataMigrationNames.map(name => ({ name })),
     metadata: [{ singleton: 1, cache_generation: 8 }],
     summaries: dropRows.map(([dropId, totalInitialSupply, totalCards, cardsPerPack]) => ({
       drop_id: dropId,
@@ -206,7 +195,7 @@ test('pack-status snapshots require current state tables even when no orders exi
 });
 
 test('D1 integrity reads all checks in one command without changing the report', () => {
-  const database = createPackStatusDatabase();
+  const database = createDataTestDatabase();
   try {
     const expected = { ...integrityInput(), eventCounts: [] };
     database.exec('CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL)');
@@ -336,7 +325,7 @@ test('D1 manifest validation requires the complete latest migration set', () => 
 });
 
 test('authoritative rebuild inserts and updates one summary while preserving other drops and events', (t) => {
-  const database = createPackStatusDatabase();
+  const database = createDataTestDatabase();
   t.after(() => database.close());
   const counters: PackStatusCounters = {
     dropId: 'card_nft_2',
@@ -377,7 +366,7 @@ test('authoritative rebuild inserts and updates one summary while preserving oth
 });
 
 test('all-drop authoritative rebuild preserves events and rejects stale event counts without changing state', (t) => {
-  const database = createPackStatusDatabase();
+  const database = createDataTestDatabase();
   t.after(() => database.close());
   const counters = dropRows.map(([
     dropId,

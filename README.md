@@ -72,13 +72,27 @@ npm run check
 npm run check:all
 ```
 
-`npm test` runs the top-level tests plus `tests/api/` and `tests/integration/`.
-Place Worker-specific tests in `cloud/workers/api/test/` or `tests/api/`.
-Use `tests/integration/` for tests that exercise Worker code together with
-the storefront or operational tools. Both release checks run the two shared
-test directories. `test:api` also includes top-level tests that import Worker
-source directly or through nested local imports. `test:unit` runs the remaining
-top-level tests so the repository-wide `check` runs each suite once.
+`npm test` discovers `*.test.ts` recursively under `tests/`, except for the
+Foundry suite in `tests/ethereum/`. Put routine tests in
+[`tests/features/<feature>/`](tests/features/) and reusable helpers in
+[`tests/helpers/`](tests/helpers/). Run a feature or a subdirectory with
+`npm run test:feature -- account` or `npm run test:feature -- ethereum/reveal`.
+Node test options can follow the directory name.
+
+Use `tests/api/` for API contracts and `tests/integration/` for tests that
+exercise Worker code with the storefront or operational tools. Both release
+checks include these directories. `npm run test:api` also runs
+`cloud/workers/api/test/` and any feature test that imports API Worker source,
+including through local helpers. `npm run test:unit` runs the remaining routine
+tests. The [test runner](scripts/test-shop.ts) keeps the two suites disjoint.
+Native Worker tests live in `cloud/workers/api/runtime-test/`.
+
+Use the [Ops and Data fixtures](cloud/workers/api/test/d1TestDatabase.ts),
+[Commerce Worker harness](cloud/workers/api/test/commerceD1Harness.ts) or
+[Commerce maintenance fixture](tests/helpers/commerceDatabase.ts) for a fresh
+database with the current migrations. [Runtime fixtures](cloud/workers/api/runtime-test/d1Runtime.ts)
+apply migrations in the local Worker runtime. Use an earlier schema only to
+test historical behavior or a migration, and make the cutoff explicit.
 
 For a [paired Worker release](scripts/docs/cloudflare_deployment.md#paired-worker-releases),
 `npm run dry-run:both` validates both packages with the release scanner and
@@ -110,7 +124,7 @@ separately and run the tests.
 
 ```sh
 npm ci --prefix onchain/ethereum --ignore-scripts
-node --import tsx --test tests/ethereum/*.test.ts
+node --import tsx --test 'tests/ethereum/**/*.test.ts'
 ```
 
 `npm test` and `npm run check:frontend` require a POSIX environment with

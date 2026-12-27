@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
 import { ethereumSignerAddress } from '../../../../shared/ethereum/crypto.ts';
@@ -9,6 +8,7 @@ import { prepareEthereumDeliveryQuote } from '../src/ethereumCommerce.ts';
 import { reconcileEthereum111k } from '../src/ethereumReconciliation.ts';
 import { ethereumConfig, type EthereumContext, type EthereumEnvironment } from '../src/ethereumRuntime.ts';
 import { commerceKeys } from '../src/commerceRepository.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { createCommerceD1Harness, d1Database, seedCommerceDocument } from './commerceD1Harness.ts';
 
 const NOW = 2_000_000_000_000;
@@ -29,10 +29,7 @@ function fixture(t: TestContext, ethereumCheckoutExpiryMigration = true) {
     hooks.beforeDelete = null;
     callback?.();
   } });
-  const ops = new DatabaseSync(':memory:');
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0008_ethereum_profiles.sql', 'utf8'));
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0010_ethereum_profile_address_guards.sql', 'utf8'));
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0022_ethereum_profile_networks.sql', 'utf8'));
+  const ops = createOpsTestDatabase();
   ops.prepare('INSERT INTO ethereum_network_profiles VALUES (31337, ?, NULL, ?, ?)').run(WALLET, NOW, NOW);
   ops.prepare('INSERT INTO ethereum_network_profile_addresses VALUES (31337, ?, ?, ?, ?)')
     .run(WALLET, ADDRESS_ID, JSON.stringify({ id: ADDRESS_ID, encrypted: 'saved-address', country: 'US', hint: 'US' }), NOW);

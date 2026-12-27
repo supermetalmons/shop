@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { keccak256, parseTransaction, toHex, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -10,6 +8,7 @@ import { dmxAllocationOrderId, type DmxStripeAllocationInput } from '../src/dmxS
 import { createDmxAllocationChain, validateDmxAllocationTransaction, type DmxAllocationEnvironment } from '../src/dmxStripeAllocationChain.ts';
 import { DmxStripeAllocationStore, type DmxAllocationJob, type DmxAllocationSignedTransaction, type DmxAllocationSql } from '../src/dmxStripeAllocationStore.ts';
 import { DmxStripeAllocator } from '../src/dmxStripeAllocator.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { d1Database } from './commerceD1Harness.ts';
 
 const SECRET = `0x${'01'.repeat(32)}` as Hex;
@@ -29,11 +28,8 @@ type RpcCall = { id: number; method: string; params: unknown[] };
 type Log = Record<string, unknown>;
 
 function fixture(context: TestContext) {
-  const database = new DatabaseSync(':memory:');
+  const database = createOpsTestDatabase();
   context.after(() => database.close());
-  for (const name of ['0014_tarot_claim_codes.sql', '0017_dmx_sepolia_retirement.sql', '0018_dmx_paid_claim_activations.sql']) {
-    database.exec(readFileSync(`cloud/workers/api/ops-migrations/${name}`, 'utf8'));
-  }
   const insert = database.prepare('INSERT INTO tarot_claim_codes VALUES(11155111,?,?,?,?,?)');
   for (const id of [...IDS, DMX_CLAIM_FENCE_IDS[2]]) {
     insert.run(DMX_CLAIM_FENCE.collection, id, id.toString(16).padStart(64, '0'), 1, DMX_SEPOLIA_SALE_REVOKED_AT_MS);

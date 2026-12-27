@@ -1,10 +1,8 @@
-import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
+import { createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
-import { createTestHarness } from 'wrangler';
 import { CommerceWriteConflict, D1CommerceRepository, commerceKeys } from '../src/commerceRepository.ts';
 import { deliveryRecoveryWriteStatement } from '../src/deliveryRecoveryPersistence.ts';
 import { deliveryRecoveryPageQuery, deliveryRecoveryStateQuery } from '../src/commerceQueries.ts';
@@ -34,23 +32,8 @@ function resume(db: D1Database): D1PreparedStatement[] {
 }
 
 test('native D1 delivery recovery cutover preserves state, fences old writers and commits independent CAS atomically', async (context) => {
-  const directory = mkdtempSync(join(tmpdir(), 'mons-delivery-recovery-migrations-'));
-  context.after(() => rmSync(directory, { recursive: true, force: true }));
-  const source = resolve('cloud/workers/api/commerce-migrations');
-  for (const name of readdirSync(source).filter((name) => name.endsWith('.sql') && name < '0030_')) {
-    copyFileSync(join(source, name), join(directory, name));
-  }
-  const production = await readApiHarnessConfig();
-  const runtime = {
-    ...production, main: resolve('cloud/workers/api/src/index.ts'), routes: undefined,
-    d1_databases: production.d1_databases.map(database => ({
-      ...database, remote: false,
-      migrations_dir: database.binding === 'COMMERCE_DB' ? directory : database.migrations_dir,
-    })),
-  };
-  delete runtime.secrets;
-  delete runtime.services;
-  const server = createTestHarness({ root: resolve('.'), workers: [{ config: runtime }] });
+  const migrations = stageCommerceMigrations(context, 29);
+  const server = await createD1RuntimeServer(migrations.directory);
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -77,7 +60,7 @@ test('native D1 delivery recovery cutover preserves state, fences old writers an
         .bind(key.path, JSON.stringify({ owner: 'owner', status: 'prepared', createdAt: 1_000, receiptRecovery: legacy })),
       db.prepare('UPDATE commerce_authority_control SET documents_revision = documents_revision + 1 WHERE singleton = 1'),
     ]);
-    copyFileSync(join(source, '0030_delivery_recovery.sql'), join(directory, '0030_delivery_recovery.sql'));
+    migrations.stageThrough(30);
     await worker.applyD1Migrations('COMMERCE_DB');
     assert.deepEqual(await db.prepare('SELECT storage_mode, preparation_state FROM commerce_delivery_recovery_control').first(),
       { storage_mode: 'legacy', preparation_state: 'idle' });
@@ -101,22 +84,19 @@ test('native D1 delivery recovery cutover preserves state, fences old writers an
       db.prepare("UPDATE commerce_delivery_recovery_control SET storage_mode = 'table'"),
       db.prepare('DELETE FROM commerce_authority_control_lease WHERE singleton = 1'),
     ]);
-    for (const name of readdirSync(source).filter((name) => name.endsWith('.sql') && name >= '0031_' && name < '0033_')) {
-      copyFileSync(join(source, name), join(directory, name));
-    }
+    migrations.stageThrough(32);
     await worker.applyD1Migrations('COMMERCE_DB');
-    const cleanupName = '0033_delivery_recovery_metadata_cleanup.sql';
-    const cleanup = readFileSync(join(source, cleanupName), 'utf8');
+    const { name: cleanupName, sql: cleanup } = migrations.stageThrough(33);
     const beforeCleanup = await db.prepare('SELECT * FROM commerce_documents WHERE document_path = ?').bind(key.path).first<Record<string, unknown>>();
     const guardsBeforeCleanup = (await db.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' ORDER BY name").all()).results;
     const revisionsBeforeCleanup = (await db.prepare('SELECT * FROM commerce_document_path_revisions ORDER BY document_path').all()).results;
     const authorityBeforeCleanup = await db.prepare('SELECT * FROM commerce_authority_control').first();
-    writeFileSync(join(directory, cleanupName), `${cleanup}\nINSERT INTO commerce_preorder_cards (card_id) VALUES (0);`);
+    writeFileSync(join(migrations.directory, cleanupName), `${cleanup}\nINSERT INTO commerce_preorder_cards (card_id) VALUES (0);`);
     await assert.rejects(worker.applyD1Migrations('COMMERCE_DB'), /CHECK constraint failed/);
     assert.deepEqual(await db.prepare('SELECT * FROM commerce_documents WHERE document_path = ?').bind(key.path).first(), beforeCleanup);
     assert.deepEqual((await db.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' ORDER BY name").all()).results, guardsBeforeCleanup);
     assert.equal(await db.prepare('SELECT name FROM d1_migrations WHERE name = ?').bind(cleanupName).first(), null);
-    writeFileSync(join(directory, cleanupName), cleanup);
+    writeFileSync(join(migrations.directory, cleanupName), cleanup);
     await worker.applyD1Migrations('COMMERCE_DB');
     const cleaned = await db.prepare('SELECT * FROM commerce_documents WHERE document_path = ?').bind(key.path).first<Record<string, unknown>>();
     const originalMetadata = JSON.parse(String(beforeCleanup!.document_json));

@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { encodeAbi } from '../../../../shared/ethereum/abi.ts';
 import { parseEthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
@@ -9,6 +7,7 @@ import catalogDescriptor from '../../../../shared/ethereum/revealCatalog.json';
 import { buildEthereumRevealRegistration, buildEthereumRevealTransition } from '../../../../scripts/ops/ethereumRevealControl.ts';
 import { requireRetiredRevealDeployment, parseRevealReplacementRequest } from '../src/ethereumRevealMaintenanceSupport.ts';
 import { acquireRevealCommerceFence } from '../src/ethereumRevealCommerceFence.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { loadCloudflareWorkersModule } from './cloudflareWorkersTestLoader.ts';
 import { createCommerceD1Harness, d1Database } from './commerceD1Harness.ts';
 import { runEthereum111kControl } from '../../../../scripts/ops/ethereum111kControl.ts';
@@ -22,11 +21,7 @@ const hash = (number: number) => `0x${number.toString(16).padStart(64, '0')}`;
 
 function fixture(t: TestContext, overrides: { oldChain?: number; oldDrop?: string; oldCatalog?: string; oldState?: string;
   newCatalog?: string; newState?: string } = {}) {
-  const database = new DatabaseSync(':memory:');
-  database.exec('PRAGMA foreign_keys=ON');
-  for (const file of ['0009_ethereum_reveal_deployments.sql', '0011_ethereum_reveal_retirement.sql', '0012_ethereum_reveal_catalog_updates.sql']) {
-    database.exec(readFileSync(`cloud/workers/api/ops-migrations/${file}`, 'utf8'));
-  }
+  const database = createOpsTestDatabase();
   const add = (deploymentId: string, contractAddress: string, block: number, chainId: number, dropId: string, catalogVersion: string, state: string, revision: number) => {
     database.exec(buildEthereumRevealRegistration({ deploymentId, contractAddress, deploymentBlock: block, chainId, dropId,
       metadataBaseUri: `https://cdn.mons.shop/${chainId === 1 ? '111k' : '111k-sepolia'}/${deploymentId}/`, catalogVersion,

@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { createOpsTestDatabase } from '../../cloud/workers/api/test/d1TestDatabase.ts';
 import type { TestContext } from 'node:test';
 import { createMainnetClaimLinks } from '../../scripts/tarot/mainnetClaims.ts';
 
@@ -24,12 +24,8 @@ export function bundle(t: TestContext) {
 }
 
 export function database(t: TestContext) {
-  const db = new DatabaseSync(':memory:');
+  const db = createOpsTestDatabase();
   t.after(() => db.close());
-  db.exec('PRAGMA foreign_keys=ON');
-  for (const name of ['0014_tarot_claim_codes.sql', '0015_dmx_mainnet_claim_staging.sql', '0016_dmx_mainnet_bound_claim_codes.sql']) {
-    db.exec(readFileSync(new URL(`../../cloud/workers/api/ops-migrations/${name}`, import.meta.url), 'utf8'));
-  }
   db.prepare('INSERT INTO tarot_claim_codes VALUES (11155111, ?, 1, ?, 123, NULL)')
     .run(`0x${'12'.repeat(20)}`, 'a'.repeat(64));
   const queries: string[] = [];

@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { decodeReturn, encodeAbi, encodeCall } from '../../../../shared/ethereum/abi.ts';
 import { ethereumSignerAddress, personalMessageHash, signDigest } from '../../../../shared/ethereum/crypto.ts';
@@ -16,6 +14,7 @@ import { applyEthereumPublicConfirmCors, applyEthereumPublicReadCors } from '../
 import { ethereumInventoryItems } from '../src/ethereumRead.ts';
 import { ethereumRoutes } from '../src/ethereumRoutes.ts';
 import type { EthereumCollectionReadContext, EthereumEnvironment } from '../src/ethereumRuntime.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { d1Database } from './commerceD1Harness.ts';
 
 const CONTRACT = `0x${'11'.repeat(20)}`;
@@ -31,10 +30,7 @@ const artwork = { tokenId: '1', crateTokenId: '111112', category: 'painting', na
   observation: { transactionHash: BLOCK_HASH, blockHash: BLOCK_HASH, blockNumber: 123 } };
 
 function fixture(chainId = 11155111, overrides: Record<string, unknown> = {}) {
-  const database = new DatabaseSync(':memory:');
-  for (const migration of ['0009_ethereum_reveal_deployments', '0011_ethereum_reveal_retirement', '0012_ethereum_reveal_catalog_updates']) {
-    database.exec(readFileSync(`cloud/workers/api/ops-migrations/${migration}.sql`, 'utf8'));
-  }
+  const database = createOpsTestDatabase();
   database.prepare(`INSERT INTO ethereum_reveal_deployments
     (deployment_id,drop_id,chain_id,contract_address,metadata_base_uri,deployment_block,catalog_version,template_json,
       template_sha256,state,revision,created_at_ms,updated_at_ms,provisioned_at_ms,activated_at_ms)

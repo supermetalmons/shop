@@ -1,10 +1,6 @@
-import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
+import { createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
 import test from 'node:test';
-import { createTestHarness } from 'wrangler';
 import { CommerceWriteConflict, D1CommerceRepository, commerceFieldValue, commerceKeys } from '../src/commerceRepository.ts';
 import { stripeCheckoutStateFromDocument } from '../../../../shared/stripeCheckoutState.ts';
 import { stripeCheckoutStateWriteStatement } from '../src/stripeCheckoutStateStore.ts';
@@ -27,19 +23,8 @@ function resume(db: D1Database): D1PreparedStatement[] {
 }
 
 test('real D1 expands checkout storage without disrupting legacy writes, then activates atomic typed state', async (context) => {
-  const directory = mkdtempSync(join(tmpdir(), 'mons-checkout-state-migrations-'));
-  context.after(() => rmSync(directory, { recursive: true, force: true }));
-  const source = resolve('cloud/workers/api/commerce-migrations');
-  for (const name of readdirSync(source).filter((name) => name.endsWith('.sql') && name < '0026_')) {
-    copyFileSync(join(source, name), join(directory, name));
-  }
-  const production = await readApiHarnessConfig();
-  const runtime = { ...production, main: resolve('cloud/workers/api/src/index.ts'), routes: undefined,
-    d1_databases: production.d1_databases.map(database => ({ ...database,
-      migrations_dir: database.binding === 'COMMERCE_DB' ? directory : database.migrations_dir })) };
-  delete runtime.secrets;
-  delete runtime.services;
-  const server = createTestHarness({ root: resolve('.'), workers: [{ config: runtime }] });
+  const migrations = stageCommerceMigrations(context, 25);
+  const server = await createD1RuntimeServer(migrations.directory);
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -60,7 +45,7 @@ test('real D1 expands checkout storage without disrupting legacy writes, then ac
         '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`).bind(key.path, JSON.stringify(legacy)),
       db.prepare('UPDATE commerce_authority_control SET documents_revision = documents_revision + 1 WHERE singleton = 1'),
     ]);
-    copyFileSync(join(source, '0026_stripe_checkout_state.sql'), join(directory, '0026_stripe_checkout_state.sql'));
+    migrations.stageThrough(26);
     await worker.applyD1Migrations('COMMERCE_DB');
     await db.batch([
       db.prepare("UPDATE commerce_documents SET document_json = json_set(document_json, '$.updatedAt', 200), version = version + 1 WHERE document_path = ?").bind(key.path),

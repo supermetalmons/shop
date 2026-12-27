@@ -3,7 +3,7 @@ import type { TestContext } from 'node:test';
 import { handleEthereumRequest } from '../../cloud/workers/api/src/ethereumHandler.ts';
 import type { EthereumEnvironment } from '../../cloud/workers/api/src/ethereumRuntime.ts';
 import { createCommerceD1Harness, d1Database } from '../../cloud/workers/api/test/commerceD1Harness.ts';
-import { createOpsTestDatabase } from '../../cloud/workers/api/test/opsTestDatabase.ts';
+import { createOpsTestDatabase } from '../../cloud/workers/api/test/d1TestDatabase.ts';
 import { mockMethod } from './mockMethod.ts';
 
 export const testCollection = { chainId: 11155111, contractAddress: '0x' + '1'.repeat(40) } as const;

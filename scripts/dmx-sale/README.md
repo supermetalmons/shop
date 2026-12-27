@@ -96,7 +96,7 @@ During a sponsorship pause the command prints the journal counts, nonce status a
 
 ```sh
 node scripts/dmx-sale/credentials.mjs check
-node --import tsx --test scripts/dmx-sale/*.test.mjs cloud/workers/api/test/tarot.test.ts cloud/workers/api/test/tarotClaimRelayer.test.ts tests/dmxMainnetClaims.test.ts tests/ethereum/dmxMainnetBinding.test.ts
+node --import tsx --test scripts/dmx-sale/*.test.mjs cloud/workers/api/test/tarot.test.ts cloud/workers/api/test/tarotClaimRelayer.test.ts tests/features/dmx/dmxMainnetClaims.test.ts tests/ethereum/dmxMainnetBinding.test.ts
 node scripts/dmx-sale/credentials.mjs fence
 npm run dmx-sale:acceptance -- --nfc-only
 node scripts/dmx-sale/credentials.mjs drain

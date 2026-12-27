@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { OPS_EXPIRY_CLEANUP_STATEMENTS } from '../../../../shared/opsExpiryCleanupSql.ts';
 import { cleanupExpiredOpsRecords } from '../src/opsExpiryCleanup.ts';
 import { cleanupEthereumAuth } from '../src/ethereumAuth.ts';
 import { d1Database } from './commerceD1Harness.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 
 function database(response: unknown, failure?: Error) {
   const prepared: Array<{ sql: string; values: unknown[] }> = [];
@@ -42,9 +41,8 @@ function backlog(hasMore: unknown) {
 }
 
 test('Ethereum auth cleanup bounds expiry deletes and preserves unexpired records', async (context) => {
-  const sqlite = new DatabaseSync(':memory:');
+  const sqlite = createOpsTestDatabase();
   context.after(() => sqlite.close());
-  sqlite.exec(readFileSync('cloud/workers/api/ops-migrations/0008_ethereum_profiles.sql', 'utf8'));
   const wallet = `0x${'1'.repeat(40)}`;
   const challenge = sqlite.prepare(`INSERT INTO ethereum_auth_challenges
     (challenge_id, wallet, chain_id, drop_id, origin, message, issued_at_ms, expires_at_ms)

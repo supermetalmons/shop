@@ -1,21 +1,17 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { duplicateCorrectionDefinition as definition, duplicateCorrectionDefinitionSha256 as digest } from '../../../../shared/ethereum/installedDuplicateCorrection.ts';
 import type { DuplicateCorrectionRequest } from '../../../../shared/ethereum/duplicateCorrection.ts';
 import type { DuplicateCorrectionLedgerResult } from '../../../../shared/ethereum/duplicateCorrectionLedger.ts';
 import { runDuplicateCorrection } from '../src/ethereumDuplicateCorrectionOperation.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { d1Database } from './commerceD1Harness.ts';
 
 const identity = { deploymentId:definition.deploymentId, operationId:definition.operationId, definitionSha256:digest, expectedRevision:12, sourceCatalogRevision:2 };
 const counts = { groups:1, paintings:2, revealed:1, reserved:0, keptFree:0, toReplace:1, replaced:0, conflicts:0, extraRevealed:0 };
 function fixture(t: TestContext) {
-  const db = new DatabaseSync(':memory:');
+  const db = createOpsTestDatabase();
   t.after(() => db.close());
-  for (const filename of ['0009_ethereum_reveal_deployments', '0011_ethereum_reveal_retirement', '0012_ethereum_reveal_catalog_updates', '0013_mixed_allocation_revisions']) {
-    db.exec(readFileSync(`cloud/workers/api/ops-migrations/${filename}.sql`, 'utf8'));
-  }
   db.prepare(`INSERT INTO ethereum_reveal_deployments(deployment_id,drop_id,chain_id,contract_address,metadata_base_uri,
     deployment_block,catalog_version,template_json,template_sha256,state,revision,created_at_ms,updated_at_ms,provisioned_at_ms,
     activated_at_ms)

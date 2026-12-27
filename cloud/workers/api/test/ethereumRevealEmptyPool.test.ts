@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { computeRevealCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.ts';
@@ -14,6 +13,7 @@ import { EthereumRevealCatalogReader } from '../src/ethereumRevealCatalogReader.
 import { EthereumRevealCatalogUpdateStore } from '../src/ethereumRevealCatalogUpdateStore.ts';
 import { EthereumRevealStore, type RevealSql } from '../src/ethereumRevealStore.ts';
 import type { verifyEmptyRevealChain } from '../src/ethereumRevealChain.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { d1Database } from './commerceD1Harness.ts';
 
 const source = getRevealCatalog('111k-v8')!;
@@ -39,12 +39,9 @@ const update = batch();
 function fixture(t: TestContext, initial: Partial<EthereumRevealDeployment> = {}) {
   const selected = { ...deployment, ...initial };
   const ledger = new DatabaseSync(':memory:');
-  const ops = new DatabaseSync(':memory:');
+  const ops = createOpsTestDatabase();
   t.after(() => { ledger.close(); ops.close(); });
   ledger.exec('PRAGMA foreign_keys=ON');
-  for (const migration of ['0009_ethereum_reveal_deployments', '0011_ethereum_reveal_retirement', '0012_ethereum_reveal_catalog_updates']) {
-    ops.exec(readFileSync(`cloud/workers/api/ops-migrations/${migration}.sql`, 'utf8'));
-  }
   ops.prepare(`INSERT INTO ethereum_reveal_deployments(deployment_id,drop_id,chain_id,contract_address,metadata_base_uri,
     deployment_block,catalog_version,template_json,template_sha256,state,revision,created_at_ms,updated_at_ms,provisioned_at_ms,activated_at_ms)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,1,5,?,3)`).run(selected.deploymentId, selected.dropId, selected.chainId,

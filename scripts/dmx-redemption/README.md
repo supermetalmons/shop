@@ -17,7 +17,7 @@ both networks.
 ## Validate and rehearse
 
 ```sh
-node --import tsx --test scripts/dmx-redemption/*.test.mjs tests/dmxMetadata.test.ts
+node --import tsx --test scripts/dmx-redemption/*.test.mjs tests/features/dmx/dmxMetadata.test.ts
 node --import tsx scripts/dmx-redemption/fork.mjs --network sepolia
 node --import tsx scripts/dmx-redemption/fork.mjs --network mainnet
 ```

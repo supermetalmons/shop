@@ -1,12 +1,9 @@
-import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
+import { createD1RuntimeServer, stageCommerceMigrations } from './d1Runtime.ts';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
-import { createTestHarness } from 'wrangler';
 import { getPreorderConfig } from '../../../../shared/preorders.ts';
-import { readCommerceMigrations, DEFAULT_COMMERCE_MIGRATIONS_DIRECTORY } from '../../../../scripts/shared/commerceMigrationReplay.ts';
 import { PreorderStore, type StoredPreorder } from '../src/preorderStore.ts';
 
 const BOOTSTRAP_CARD_IDS = [
@@ -14,22 +11,9 @@ const BOOTSTRAP_CARD_IDS = [
   ...Array.from({ length: 11 }, (_, index) => index + 1409),
 ];
 
-test('real D1 upgrades populated preorder claims to the catalog atomically', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'shop-preorder-catalog-runtime-'));
-  const production = await readApiHarnessConfig();
-  const migrations = readCommerceMigrations();
-  for (const migration of migrations.slice(0, 31)) {
-    copyFileSync(join(DEFAULT_COMMERCE_MIGRATIONS_DIRECTORY, migration.name), join(directory, migration.name));
-  }
-  const runtime = {
-    ...production,
-    main: resolve('cloud/workers/api/src/index.ts'), routes: undefined,
-    d1_databases: production.d1_databases.map(database => ({ ...database,
-      migrations_dir: database.binding === 'COMMERCE_DB' ? directory : database.migrations_dir })),
-  };
-  delete runtime.secrets;
-  delete runtime.services;
-  const server = createTestHarness({ root: resolve('.'), workers: [{ config: runtime }] });
+test('real D1 upgrades populated preorder claims to the catalog atomically', async (context) => {
+  const migrations = stageCommerceMigrations(context, 31);
+  const server = await createD1RuntimeServer(migrations.directory);
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
@@ -68,13 +52,13 @@ test('real D1 upgrades populated preorder claims to the catalog atomically', asy
         WHERE name GLOB 'commerce_preorder_*' AND type IN ('index', 'trigger') ORDER BY name`),
     ])).map(({ results }) => results);
     const before = await snapshot();
-    const migration = migrations.find(({ name }) => name === '0032_preorder_catalog.sql')!;
-    writeFileSync(join(directory, migration.name), migration.sql.replace('(1419)', '(1420)'));
+    const migration = migrations.stageThrough(32);
+    writeFileSync(join(migrations.directory, migration.name), migration.sql.replace('(1419)', '(1420)'));
     await assert.rejects(worker.applyD1Migrations('COMMERCE_DB'), /FOREIGN KEY constraint/);
     assert.deepEqual(await snapshot(), before);
     assert.equal(await db.prepare("SELECT name FROM sqlite_schema WHERE name = 'commerce_preorder_cards'").first(), null);
     assert.equal(await db.prepare('SELECT name FROM d1_migrations WHERE name = ?').bind(migration.name).first(), null);
-    writeFileSync(join(directory, migration.name), migration.sql);
+    writeFileSync(join(migrations.directory, migration.name), migration.sql);
     await worker.applyD1Migrations('COMMERCE_DB');
     assert.deepEqual(await snapshot(), before);
     const cards = await db.prepare('SELECT card_id FROM commerce_preorder_cards ORDER BY card_id').all<{ card_id: number }>();
@@ -89,6 +73,5 @@ test('real D1 upgrades populated preorder claims to the catalog atomically', asy
     await assert.rejects(db.prepare('DELETE FROM commerce_preorder_claims WHERE card_id = 1419').run(), /permanent/);
   } finally {
     await server.close();
-    rmSync(directory, { recursive: true, force: true });
   }
 });

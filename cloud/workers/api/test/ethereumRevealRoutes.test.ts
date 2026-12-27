@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { ETHEREUM_REVEAL_PATHS, type EthereumRevealResult } from '../../../../shared/ethereum/reveal.ts';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
@@ -10,6 +8,7 @@ import { handleEthereumRequest } from '../src/ethereumHandler.ts';
 import { ethereumRouteDefinition } from '../src/ethereumRouteDefinitions.ts';
 import { ethereumRoutes } from '../src/ethereumRoutes.ts';
 import type { EthereumEnvironment } from '../src/ethereumRuntime.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { d1Database } from './commerceD1Harness.ts';
 
 const CONTRACT = `0x${'11'.repeat(20)}`;
@@ -18,10 +17,7 @@ const TRANSACTION = { chainId: 11155111, contractAddress: CONTRACT, transactionH
 type RevealCall = { method: 'transaction' | 'tokens'; deployment: EthereumRevealDeployment; input: string | string[]; admit: boolean; deadlineMs?: number };
 
 function fixture(cacheDependencies: { cache?: Pick<Cache, 'match' | 'put'>; defer?: (promise: Promise<unknown>) => void } = {}) {
-  const database = new DatabaseSync(':memory:');
-  database.exec(readFileSync('cloud/workers/api/ops-migrations/0009_ethereum_reveal_deployments.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/ops-migrations/0011_ethereum_reveal_retirement.sql', 'utf8'));
-  database.exec(readFileSync('cloud/workers/api/ops-migrations/0012_ethereum_reveal_catalog_updates.sql', 'utf8'));
+  const database = createOpsTestDatabase();
   let allowed = true;
   let admissionAllowed = true;
   const limits: string[] = [];

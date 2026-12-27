@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { ETHEREUM_API_PATHS, ETHEREUM_SESSION_HEADER, type EthereumShipmentsResponse } from '../../../../shared/ethereum/api.ts';
 import { commerceKeys, D1CommerceRepository, type CommerceDocumentData } from '../src/commerceRepository.ts';
 import { handleEthereumRequest } from '../src/ethereumHandler.ts';
 import type { EthereumEnvironment } from '../src/ethereumRuntime.ts';
 import { sha256Hex } from '../src/sessionSecrets.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { createCommerceD1Harness, d1Database, seedCommerceDocuments } from './commerceD1Harness.ts';
 
 const OWNER = '0x1111111111111111111111111111111111111111';
@@ -19,9 +18,8 @@ async function fixture(t: TestContext) {
   const commerce = createCommerceD1Harness({ observeCall: () => { commerceReads++; } });
   commerce.database.prepare(`UPDATE ethereum_111k_control SET paused = 0, revision = revision + 1,
     paused_at_ms = NULL, chain_id = 31337, contract_address = ? WHERE singleton = 1`).run(OWNER);
-  const ops = new DatabaseSync(':memory:');
+  const ops = createOpsTestDatabase();
   t.after(() => { commerce.database.close(); ops.close(); });
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0008_ethereum_profiles.sql', 'utf8'));
   const sessionId = '10000000-0000-4000-8000-000000000001';
   const secret = 'a'.repeat(43);
   const token = `mons_eth_v1.${sessionId}.${secret}`;

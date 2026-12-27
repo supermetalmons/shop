@@ -14,7 +14,7 @@ import { finishTransfer, retryPasskeyApproval } from '../src/passkeyWallet.js';
 import { tarotConfig } from '../src/tarotClaimSupport.js';
 import type { PasskeySponsorTransaction, PasskeySponsorTransactionInput } from '../src/tarotPasskeySponsor.js';
 import { d1Database } from './commerceD1Harness.js';
-import { createOpsTestDatabase } from './opsTestDatabase.js';
+import { createOpsTestDatabase } from './d1TestDatabase.js';
 import { loadCloudflareWorkersModule } from './cloudflareWorkersTestLoader.js';
 
 const point = p256.Point.BASE.toAffine();

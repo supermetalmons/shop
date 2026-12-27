@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { sqlSchemaFingerprint } from '../../scripts/shared/sqlSchemaFingerprint.ts';
 import { MAX_FULFILLMENT_ORDER_DROPS } from '../../shared/fulfillmentOrdersPagination.ts';
@@ -20,43 +19,11 @@ import {
   staleStripeFulfillmentsQuery,
   type CommerceSqlQuery,
 } from '../../cloud/workers/api/src/commerceQueries.ts';
+import { commerceKeys } from '../../cloud/workers/api/src/commerceRepository.ts';
+import { createCommerceD1Harness, seedCommerceDocuments, seedNotificationOutbox } from '../../cloud/workers/api/test/commerceD1Harness.ts';
+import { readCommerceMigrations, replayCommerceMigrations } from '../../scripts/shared/commerceMigrationReplay.ts';
 
-const schemaSql = readFileSync(
-  new URL('../../cloud/workers/api/commerce-migrations/0001_current_schema.sql', import.meta.url),
-  'utf8',
-);
-const leaseMigrationSql = readFileSync(
-  new URL('../../cloud/workers/api/commerce-migrations/0002_authority_control_lease.sql', import.meta.url),
-  'utf8',
-);
-const wipeReadinessMigrationSql = readFileSync(
-  new URL('../../cloud/workers/api/commerce-migrations/0003_wipe_readiness_guard.sql', import.meta.url),
-  'utf8',
-);
-const readyNotificationOwnerIndexesMigrationSql = readFileSync(
-  new URL('../../cloud/workers/api/commerce-migrations/0004_ready_notification_owner_indexes.sql', import.meta.url),
-  'utf8',
-);
-const deliveryOwnerQueryRevisionsMigrationSql = readFileSync(
-  new URL('../../cloud/workers/api/commerce-migrations/0005_delivery_owner_query_revisions.sql', import.meta.url),
-  'utf8',
-);
-const documentPathRevisionsMigrationSql = readFileSync(
-  new URL('../../cloud/workers/api/commerce-migrations/0006_document_path_revisions.sql', import.meta.url),
-  'utf8',
-);
-const stripeTerminalNotificationsMigrationSql = readFileSync(
-  new URL('../../cloud/workers/api/commerce-migrations/0007_stripe_terminal_notifications.sql', import.meta.url),
-  'utf8',
-);
-const adminIrlRedeemWorkflowOperationMigrationSql = readFileSync(
-  new URL('../../cloud/workers/api/commerce-migrations/0008_admin_irl_redeem_workflow_operation.sql', import.meta.url),
-  'utf8',
-);
-const readyNotificationDueIndexMigrationSql = readFileSync(
-  new URL('../../cloud/workers/api/commerce-migrations/0009_ready_notification_due_index.sql', import.meta.url),
-  'utf8',
-);
+const migrations = readCommerceMigrations();
 const authorityLeaseToken = '123e4567-e89b-42d3-a456-426614174000';
 const d1NowMsSql = "CAST(strftime('%s', 'now') AS INTEGER) * 1000";
 const deliveryOwnerRevisionTriggers = [
@@ -79,33 +46,14 @@ const documentPathRevisionTriggers = [
   'commerce_document_path_revision_update_guard',
 ] as const;
 
-function databaseBeforeDeliveryOwnerRevisions(): DatabaseSync {
-  const db = new DatabaseSync(':memory:');
-  db.exec(schemaSql);
-  db.exec(leaseMigrationSql);
-  db.exec(wipeReadinessMigrationSql);
-  db.exec(readyNotificationOwnerIndexesMigrationSql);
-  return db;
-}
-
-function databaseBeforeDocumentPathRevisions(): DatabaseSync {
-  const db = databaseBeforeDeliveryOwnerRevisions();
-  db.exec(deliveryOwnerQueryRevisionsMigrationSql);
-  return db;
-}
-
-function databaseBeforeWorkflowOperationIndex(): DatabaseSync {
-  const db = databaseBeforeDocumentPathRevisions();
-  db.exec(documentPathRevisionsMigrationSql);
-  db.exec(stripeTerminalNotificationsMigrationSql);
-  return db;
-}
-
-function database(): DatabaseSync {
-  const db = databaseBeforeWorkflowOperationIndex();
-  db.exec(adminIrlRedeemWorkflowOperationMigrationSql);
-  db.exec(readyNotificationDueIndexMigrationSql);
-  resumeCommerceAfterMigration(db);
+function database(throughVersion?: number): DatabaseSync {
+  if (throughVersion === undefined) {
+    return createCommerceD1Harness({ stripeCheckoutStateMode: 'legacy', deliveryRecoveryMode: 'legacy' }).database;
+  }
+  const db = replayCommerceMigrations(migrations.slice(0, throughVersion));
+  if (db.prepare('SELECT authority_state FROM commerce_authority_control').get()?.authority_state === 'paused') {
+    resumeCommerceAfterMigration(db);
+  }
   return db;
 }
 
@@ -143,10 +91,10 @@ function runDocumentEpoch(db: DatabaseSync, operation: () => void): void {
   }
 }
 
-function runMigration(db: DatabaseSync, migrationSql: string): void {
+function runMigration(db: DatabaseSync, version: number): void {
   db.exec('BEGIN IMMEDIATE');
   try {
-    db.exec(migrationSql);
+    db.exec(migrations[version - 1].sql);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -231,7 +179,7 @@ function planDetails(db: DatabaseSync, query: CommerceSqlQuery): string {
 }
 
 test('Commerce migrations through the ready due index preserve the authority and guard schema', () => {
-  const db = database();
+  const db = database(9);
   try {
     const authority = { ...db.prepare('SELECT * FROM commerce_authority_control').get()! };
     const { updated_at_ms: updatedAtMs, ...authorityState } = authority;
@@ -309,7 +257,7 @@ test('Commerce migrations through the ready due index preserve the authority and
 });
 
 test('Delivery-owner migration preserves legacy guards and starts existing owners at epoch zero', () => {
-  const db = databaseBeforeDeliveryOwnerRevisions();
+  const db = database(4);
   try {
     const documentPath = 'drops/drop/deliveryOrders/1';
     const currentExpectations = JSON.stringify([{ path: documentPath, version: 1 }]);
@@ -325,7 +273,7 @@ test('Delivery-owner migration preserves legacy guards and starts existing owner
     db.prepare(`INSERT INTO commerce_commit_guards (
       guard_id, expectations_json, expected_documents_revision, created_at_ms
     ) VALUES ('before-migration', ?, 1, 1)`).run(currentExpectations);
-    db.exec(deliveryOwnerQueryRevisionsMigrationSql);
+    runMigration(db, 5);
 
     assert.deepEqual(deliveryOwnerRevisions(db), []);
     assert.equal(db.prepare(`SELECT delivery_owner_expectations_json
@@ -353,7 +301,7 @@ test('Delivery-owner migration preserves legacy guards and starts existing owner
 });
 
 test('Document-path migration backfills the current epoch and preserves legacy guards', () => {
-  const db = databaseBeforeDocumentPathRevisions();
+  const db = database(5);
   try {
     const firstPath = 'claimCodes/FIRST';
     const secondPath = 'claimCodes/SECOND';
@@ -380,7 +328,7 @@ test('Document-path migration backfills the current epoch and preserves legacy g
     ) VALUES ('before-path-migration', ?, 2, 1)`).run(legacyExpectations);
 
     pauseCommerceForMigration(db, true);
-    db.exec(documentPathRevisionsMigrationSql);
+    runMigration(db, 6);
     resumeCommerceAfterMigration(db);
 
     assert.deepEqual(documentPathRevisions(db), [
@@ -408,9 +356,9 @@ test('Document-path migration backfills the current epoch and preserves legacy g
 });
 
 test('Document-path migration requires a completed pause and failed attempts can retry cleanly', () => {
-  const fresh = databaseBeforeDocumentPathRevisions();
+  const fresh = database(5);
   try {
-    assert.doesNotThrow(() => runMigration(fresh, documentPathRevisionsMigrationSql));
+    assert.doesNotThrow(() => runMigration(fresh, 6));
     assert.deepEqual({ ...fresh.prepare(`SELECT authority_state, revision, documents_revision, paused_at_ms
       FROM commerce_authority_control WHERE singleton = 1`).get()! }, {
       authority_state: 'paused',
@@ -436,21 +384,21 @@ test('Document-path migration requires a completed pause and failed attempts can
     fresh.close();
   }
 
-  const emptyButDraining = databaseBeforeDocumentPathRevisions();
+  const emptyButDraining = database(5);
   try {
     pauseCommerceForMigration(emptyButDraining, false);
     assert.throws(
-      () => runMigration(emptyButDraining, documentPathRevisionsMigrationSql),
+      () => runMigration(emptyButDraining, 6),
       /commerce must be paused and drained before document-path migration/,
     );
     assert.deepEqual(documentPathMigrationObjects(emptyButDraining), []);
     pauseCommerceForMigration(emptyButDraining, true);
-    assert.doesNotThrow(() => runMigration(emptyButDraining, documentPathRevisionsMigrationSql));
+    assert.doesNotThrow(() => runMigration(emptyButDraining, 6));
   } finally {
     emptyButDraining.close();
   }
 
-  const active = databaseBeforeDocumentPathRevisions();
+  const active = database(5);
   try {
     runDocumentEpoch(active, () => insertTestDocument(active, {
       documentId: 'ACTIVE',
@@ -459,18 +407,18 @@ test('Document-path migration requires a completed pause and failed attempts can
       path: 'claimCodes/ACTIVE',
     }));
     assert.throws(
-      () => runMigration(active, documentPathRevisionsMigrationSql),
+      () => runMigration(active, 6),
       /commerce must be paused and drained before document-path migration/,
     );
     assert.deepEqual(documentPathMigrationObjects(active), []);
     pauseCommerceForMigration(active, true);
-    assert.doesNotThrow(() => runMigration(active, documentPathRevisionsMigrationSql));
+    assert.doesNotThrow(() => runMigration(active, 6));
     assert.deepEqual(documentPathRevisions(active), [{ documentPath: 'claimCodes/ACTIVE', revision: 1 }]);
   } finally {
     active.close();
   }
 
-  const draining = databaseBeforeDocumentPathRevisions();
+  const draining = database(5);
   try {
     runDocumentEpoch(draining, () => insertTestDocument(draining, {
       documentId: 'DRAINING',
@@ -480,18 +428,18 @@ test('Document-path migration requires a completed pause and failed attempts can
     }));
     pauseCommerceForMigration(draining, false);
     assert.throws(
-      () => runMigration(draining, documentPathRevisionsMigrationSql),
+      () => runMigration(draining, 6),
       /commerce must be paused and drained before document-path migration/,
     );
     assert.deepEqual(documentPathMigrationObjects(draining), []);
     pauseCommerceForMigration(draining, true);
-    assert.doesNotThrow(() => runMigration(draining, documentPathRevisionsMigrationSql));
+    assert.doesNotThrow(() => runMigration(draining, 6));
     assert.deepEqual(documentPathRevisions(draining), [{ documentPath: 'claimCodes/DRAINING', revision: 1 }]);
   } finally {
     draining.close();
   }
 
-  const usedButEmpty = databaseBeforeDocumentPathRevisions();
+  const usedButEmpty = database(5);
   try {
     runDocumentEpoch(usedButEmpty, () => insertTestDocument(usedButEmpty, {
       documentId: 'REMOVED',
@@ -503,12 +451,12 @@ test('Document-path migration requires a completed pause and failed attempts can
       "DELETE FROM commerce_documents WHERE document_path = 'claimCodes/REMOVED'",
     ));
     assert.throws(
-      () => runMigration(usedButEmpty, documentPathRevisionsMigrationSql),
+      () => runMigration(usedButEmpty, 6),
       /commerce must be paused and drained before document-path migration/,
     );
     assert.deepEqual(documentPathMigrationObjects(usedButEmpty), []);
     pauseCommerceForMigration(usedButEmpty, true);
-    assert.doesNotThrow(() => runMigration(usedButEmpty, documentPathRevisionsMigrationSql));
+    assert.doesNotThrow(() => runMigration(usedButEmpty, 6));
     assert.deepEqual(documentPathRevisions(usedButEmpty), []);
   } finally {
     usedButEmpty.close();
@@ -721,7 +669,7 @@ test('Delivery-owner revision triggers cover membership changes and coalesce eac
         });
       }
       insertTestDocument(db, {
-        data: { owner: 'alpha', status: 'open' },
+        data: { owner: 'alpha' },
         documentId: 'checkout',
         dropId: 'drop-a',
         kind: 'stripe_checkout',
@@ -778,7 +726,7 @@ test('Delivery-owner revision triggers cover membership changes and coalesce eac
         version = version + 1
         WHERE document_path = 'drops/drop-c/deliveryOrders/3'`);
       db.exec(`UPDATE commerce_documents SET
-        document_kind = 'stripe_checkout', version = version + 1
+        document_kind = 'stripe_checkout', document_json = json_remove(document_json, '$.status'), version = version + 1
         WHERE document_path = 'drops/drop-a/deliveryOrders/1'`);
     });
     assert.deepEqual(deliveryOwnerRevisions(db), [
@@ -1065,6 +1013,7 @@ test('Commerce wipe guards require an authority revision and maintenance readine
         'expected_documents_revision',
         'created_at_ms',
         'expected_authority_revision',
+        'delivery_recovery_expectations_json',
       ],
     );
   } finally {
@@ -1087,14 +1036,12 @@ test('Commerce wipe guard fingerprints preserve SQL literal contents', () => {
 });
 
 test('Commerce wipe readiness migration clears legacy paused markers', () => {
-  const db = new DatabaseSync(':memory:');
+  const db = database(2);
   try {
-    db.exec(schemaSql);
-    db.exec(leaseMigrationSql);
     db.exec(`UPDATE commerce_authority_control SET
       authority_state = 'paused', revision = 2, paused_at_ms = 1, updated_at_ms = 1
       WHERE singleton = 1`);
-    db.exec(wipeReadinessMigrationSql);
+    runMigration(db, 3);
     assert.equal(
       db.prepare('SELECT paused_at_ms FROM commerce_authority_control WHERE singleton = 1').get()!.paused_at_ms,
       null,
@@ -1109,17 +1056,15 @@ test('Commerce wipe readiness migration clears legacy paused markers', () => {
 });
 
 test('Commerce authority cannot resume while a wipe guard remains', () => {
-  const db = new DatabaseSync(':memory:');
+  const db = database(2);
   try {
-    db.exec(schemaSql);
-    db.exec(leaseMigrationSql);
     db.exec(`UPDATE commerce_authority_control SET
       authority_state = 'paused', revision = 2, paused_at_ms = 1, updated_at_ms = 1
       WHERE singleton = 1`);
     db.exec(`INSERT INTO commerce_wipe_guards (
       guard_id, expectations_json, expected_documents_revision, created_at_ms
     ) VALUES ('wipe:target:pending:0', '[]', 0, 1)`);
-    db.exec(wipeReadinessMigrationSql);
+    runMigration(db, 3);
     db.prepare(`INSERT INTO commerce_authority_control_lease (
       singleton, lease_token, acquired_at_ms, expires_at_ms
     ) VALUES (1, ?, ${d1NowMsSql}, ${d1NowMsSql} + 60000)`).run(authorityLeaseToken);
@@ -1133,10 +1078,8 @@ test('Commerce authority cannot resume while a wipe guard remains', () => {
 });
 
 test('Stripe terminal-notification index migration preserves active Commerce state', () => {
-  const db = databaseBeforeDocumentPathRevisions();
+  const db = database(6);
   try {
-    db.exec(documentPathRevisionsMigrationSql);
-    resumeCommerceAfterMigration(db);
     runDocumentEpoch(db, () => insertTestDocument(db, {
       kind: 'stripe_checkout',
       dropId: 'drop',
@@ -1150,7 +1093,7 @@ test('Stripe terminal-notification index migration preserves active Commerce sta
     }));
     const before = db.prepare('SELECT * FROM commerce_authority_control').all();
     const documentsBefore = db.prepare('SELECT * FROM commerce_documents').all();
-    runMigration(db, stripeTerminalNotificationsMigrationSql);
+    runMigration(db, 7);
     assert.deepEqual(db.prepare('SELECT * FROM commerce_authority_control').all(), before);
     assert.deepEqual(db.prepare('SELECT * FROM commerce_documents').all(), documentsBefore);
     assert.deepEqual(indexColumns(db, 'commerce_stripe_terminal_notifications_due'), ['null', 'document_path']);
@@ -1161,9 +1104,8 @@ test('Stripe terminal-notification index migration preserves active Commerce sta
 
 test('Admin IRL Workflow operation index migration preserves populated Commerce state', () => {
   for (const paused of [false, true]) {
-    const db = databaseBeforeWorkflowOperationIndex();
+    const db = database(7);
     try {
-      resumeCommerceAfterMigration(db);
       runDocumentEpoch(db, () => {
         for (const documentId of ['request-one', 'request-two']) {
           insertTestDocument(db, {
@@ -1188,7 +1130,7 @@ test('Admin IRL Workflow operation index migration preserves populated Commerce 
       const ownerRevisionsBefore = deliveryOwnerRevisions(db);
       const pathRevisionsBefore = documentPathRevisions(db);
 
-      runMigration(db, adminIrlRedeemWorkflowOperationMigrationSql);
+      runMigration(db, 8);
 
       assert.deepEqual(db.prepare('SELECT * FROM commerce_authority_control').all(), authorityBefore);
       assert.deepEqual(db.prepare('SELECT * FROM commerce_documents ORDER BY document_path').all(), documentsBefore);
@@ -1246,69 +1188,51 @@ test('Admin IRL Workflow status lookup searches its operation index without temp
   }
 });
 
-test('Commerce baseline keeps required covering and partial indexes', () => {
-  const db = database();
-  for (const name of ['0010_dude_inventory.sql', '0011_stripe_order_disputes.sql', '0012_stripe_identity_lookup_indexes.sql', '0013_notification_outbox.sql']) {
-    db.exec(readFileSync(new URL(`../../cloud/workers/api/commerce-migrations/${name}`, import.meta.url), 'utf8'));
-  }
+test('Commerce retains the legacy pack and checkout indexes until migration 34', () => {
+  const db = database(33);
   try {
-    const insert = db.prepare(`INSERT INTO commerce_documents (
-      document_path, document_kind, drop_id, document_id, document_json,
-      version, create_time, update_time, processed_at_seconds, processed_at_nanos
-    ) VALUES (?, 'delivery_order', 'drop', ?, ?, 1, 'created', 'updated', NULL, NULL)`);
-    runDocumentEpoch(db, () => {
-      for (let index = 1; index <= 500; index += 1) {
-        insert.run(
-          `drops/drop/deliveryOrders/${index}`,
-          String(index),
-          JSON.stringify({
-            owner: index % 2 ? 'owner' : 'other',
-            status: 'ready_to_ship',
-            buyerOrderReceivedEmailState: index === 100 ? 'pending' : 'queued',
-            shipperReadyToShipEmailState: index === 200 ? 'pending' : 'queued',
-          }),
-        );
-      }
-    });
+    assert.deepEqual(indexColumns(db, 'commerce_documents_pack_projection'), [
+      'document_kind',
+      'drop_id',
+      'pack_projection_state',
+      'pack_projection_next_attempt_ms',
+      'document_path',
+    ]);
+    assert.deepEqual(indexColumns(db, 'commerce_stripe_checkouts_reconciliation_due'), ['null', 'document_path']);
+    runMigration(db, 34);
+    assert.deepEqual(indexColumns(db, 'commerce_documents_pack_projection'), []);
+    assert.deepEqual(indexColumns(db, 'commerce_stripe_checkouts_reconciliation_due'), []);
+  } finally {
+    db.close();
+  }
+});
+
+test('Commerce keeps required covering and partial indexes on the current schema', () => {
+  const harness = createCommerceD1Harness();
+  const db = harness.database;
+  try {
+    seedCommerceDocuments(harness, Array.from({ length: 500 }, (_, index) => ({
+      key: commerceKeys.deliveryOrder('drop', String(index + 1)),
+      data: { owner: index % 2 ? 'other' : 'owner', status: 'ready_to_ship' },
+    })));
     assert.deepEqual(deliveryOwnerRevisions(db), [
       { owner: 'other', revision: 1 },
       { owner: 'owner', revision: 1 },
     ]);
     assert.equal(db.prepare(`SELECT documents_revision FROM commerce_authority_control
       WHERE singleton = 1`).get()!.documents_revision, 1);
-    pauseCommerceForMigration(db, true);
-    insertAuthorityLease(db);
-    db.exec(`UPDATE commerce_notification_outbox_control SET preparation_state = 'preparing', source_documents_revision = 1`);
     for (const [id, kind] of [[100, 'buyer_order_received'], [200, 'shipper_ready_to_ship']] as const) {
-      db.prepare(`INSERT INTO commerce_notification_outbox (
-        parent_path, family, drop_id, generation, outcome, state, entries_json, revision, attempt_count,
-        next_attempt_at_ms, claim_id, claim_expires_at_ms, retry_until_ms, created_at_ms, updated_at_ms, last_error_code
-      ) VALUES (?, 'ready', 'drop', '00000000-0000-4000-8000-000000000601', NULL, 'pending', ?, 1, 0, 0, NULL, NULL, 10000, 0, 0, NULL)`)
-        .run(`drops/drop/deliveryOrders/${id}`, JSON.stringify([{
+      seedNotificationOutbox(harness, {
+        parentPath: `drops/drop/deliveryOrders/${id}`, family: 'ready', dropId: 'drop',
+        generation: '00000000-0000-4000-8000-000000000601', outcome: null, state: 'pending',
+        entries: [{
           kind, jobId: '00000000-0000-4000-8000-000000000602',
           idempotencyKey: `drop:${id}:${kind === 'buyer_order_received' ? 'order_received' : 'ready_to_ship'}`, state: 'pending',
-        }]));
+        }],
+        revision: 1, attemptCount: 0, nextAttemptAtMs: 0, claimId: null, claimExpiresAtMs: null,
+        retryUntilMs: 10000, createdAtMs: 0, updatedAtMs: 0, lastErrorCode: null,
+      });
     }
-    db.exec(`UPDATE commerce_notification_outbox_control SET preparation_state = 'ready', prepared_at_ms = 0;
-      UPDATE commerce_notification_outbox_control SET storage_mode = 'table';
-      DELETE FROM commerce_authority_control_lease`);
-    resumeCommerceAfterMigration(db);
-    runMigration(db, readFileSync(
-      new URL('../../cloud/workers/api/commerce-migrations/0014_drop_legacy_notification_indexes.sql', import.meta.url),
-      'utf8',
-    ));
-    runMigration(db, readFileSync(
-      new URL('../../cloud/workers/api/commerce-migrations/0015_manual_review_pagination.sql', import.meta.url),
-      'utf8',
-    ));
-    runMigration(db, readFileSync(
-      new URL('../../cloud/workers/api/commerce-migrations/0016_shipment_history_pagination.sql', import.meta.url),
-      'utf8',
-    ));
-    runMigration(db, readFileSync(
-      new URL('../../cloud/workers/api/commerce-migrations/0026_stripe_checkout_state.sql', import.meta.url),
-      'utf8',
-    ));
     db.exec('ANALYZE');
     assert.deepEqual(indexColumns(db, 'commerce_documents_delivery_owner_path'), [
       'owner',
@@ -1332,18 +1256,14 @@ test('Commerce baseline keeps required covering and partial indexes', () => {
       `CREATE INDEX commerce_documents_delivery_owner_path ON commerce_documents (owner, document_path)
         WHERE document_kind = 'delivery_order'`.replace(/\s+/g, ' ').trim(),
     );
-    assert.deepEqual(indexColumns(db, 'commerce_documents_pack_projection'), [
-      'document_kind',
-      'drop_id',
-      'pack_projection_state',
-      'pack_projection_next_attempt_ms',
-      'document_path',
+    assert.deepEqual(indexColumns(db, 'commerce_pack_status_outbox_due'), [
+      'drop_id', 'next_attempt_at_ms', 'parent_path',
     ]);
     assert.deepEqual(db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'index' AND (
       name GLOB 'commerce_delivery_orders_*_notifications_pending*' OR
       name IN ('commerce_ready_notifications_due', 'commerce_stripe_terminal_notifications_due')
     )`).all(), []);
-    assert.deepEqual(indexColumns(db, 'commerce_stripe_checkouts_reconciliation_due'), ['null', 'document_path']);
+    assert.deepEqual(indexColumns(db, 'commerce_stripe_checkout_state_reconciliation_due'), ['updated_at_ms', 'document_path']);
     assert.deepEqual(indexColumns(db, 'commerce_notification_outbox_due'), ['next_attempt_at_ms', 'parent_path', 'family']);
     assert.deepEqual(indexColumns(db, 'commerce_notification_outbox_family_due'), ['family', 'next_attempt_at_ms', 'parent_path']);
     assert.deepEqual(indexColumns(db, 'commerce_notification_outbox_pending_path'), ['family', 'parent_path']);
@@ -1456,7 +1376,7 @@ test('fulfillment pagination seeks timestamp and null rows without temporary sor
 });
 
 test('fulfillment visibility migration indexes existing orders and merges every cursor range without sorting', t => {
-  const db = database();
+  const db = database(58);
   t.after(() => db.close());
   const insert = db.prepare(`INSERT INTO commerce_documents (
     document_path, document_kind, drop_id, document_id, document_json,
@@ -1474,9 +1394,7 @@ test('fulfillment visibility migration indexes existing orders and merges every 
   });
   const documents = db.prepare('SELECT document_path, document_json, version FROM commerce_documents ORDER BY document_path').all();
   const authority = db.prepare('SELECT * FROM commerce_authority_control').get();
-  runMigration(db, readFileSync(
-    new URL('../../cloud/workers/api/commerce-migrations/0059_fulfillment_visibility.sql', import.meta.url), 'utf8',
-  ));
+  runMigration(db, 59);
   assert.deepEqual(db.prepare('SELECT document_path, document_json, version FROM commerce_documents ORDER BY document_path').all(), documents);
   assert.deepEqual(db.prepare('SELECT * FROM commerce_authority_control').get(), authority);
 
@@ -1521,7 +1439,7 @@ test('fulfillment visibility migration indexes existing orders and merges every 
 });
 
 test('manual-review pagination migration indexes populated documents without changing commerce state', () => {
-  const db = database();
+  const db = database(14);
   try {
     runDocumentEpoch(db, () => {
       insertTestDocument(db, {
@@ -1535,9 +1453,7 @@ test('manual-review pagination migration indexes populated documents without cha
     });
     const before = db.prepare('SELECT document_path, document_json, version, create_time, update_time FROM commerce_documents').all();
     const authorityBefore = db.prepare('SELECT * FROM commerce_authority_control').all();
-    runMigration(db, readFileSync(
-      new URL('../../cloud/workers/api/commerce-migrations/0015_manual_review_pagination.sql', import.meta.url), 'utf8',
-    ));
+    runMigration(db, 15);
     assert.deepEqual(db.prepare('SELECT document_path, document_json, version, create_time, update_time FROM commerce_documents').all(), before);
     assert.deepEqual(db.prepare('SELECT * FROM commerce_authority_control').all(), authorityBefore);
     assert.deepEqual({ ...db.prepare('SELECT manual_review_sort_at_ms, manual_review_session_id FROM commerce_documents').get() }, {
@@ -1553,7 +1469,7 @@ test('manual-review pagination migration indexes populated documents without cha
 });
 
 test('shipment-history pagination migration preserves state and projects finite timestamps including zero', () => {
-  const db = database();
+  const db = database(15);
   try {
     const cases = [
       { processedAt: 0, processingAt: 50, createdAt: 100, expected: 0 },
@@ -1580,9 +1496,7 @@ test('shipment-history pagination migration preserves state and projects finite 
     const before = db.prepare('SELECT document_path, document_json, version, create_time, update_time FROM commerce_documents').all();
     const authorityBefore = db.prepare('SELECT * FROM commerce_authority_control').all();
     const ownerRevisionsBefore = deliveryOwnerRevisions(db);
-    runMigration(db, readFileSync(
-      new URL('../../cloud/workers/api/commerce-migrations/0016_shipment_history_pagination.sql', import.meta.url), 'utf8',
-    ));
+    runMigration(db, 16);
     assert.deepEqual(db.prepare('SELECT document_path, document_json, version, create_time, update_time FROM commerce_documents').all(), before);
     assert.deepEqual(db.prepare('SELECT * FROM commerce_authority_control').all(), authorityBefore);
     assert.deepEqual(deliveryOwnerRevisions(db), ownerRevisionsBefore);
@@ -1598,9 +1512,6 @@ test('shipment-history pagination migration preserves state and projects finite 
 test('shipment-history queries seek owner cursors and targeted presence without temporary sorting', () => {
   const db = database();
   try {
-    runMigration(db, readFileSync(
-      new URL('../../cloud/workers/api/commerce-migrations/0016_shipment_history_pagination.sql', import.meta.url), 'utf8',
-    ));
     runDocumentEpoch(db, () => {
       for (let id = 0; id < 500; id += 1) {
         insertTestDocument(db, {
@@ -1672,10 +1583,8 @@ function legacyReadyDueQuery(db: DatabaseSync, dueAtMs: number): CommerceSqlQuer
 }
 
 test('ready-notification due index upgrades populated Commerce without changing documents or old indexes', () => {
-  const db = databaseBeforeWorkflowOperationIndex();
+  const db = database(8);
   try {
-    db.exec(adminIrlRedeemWorkflowOperationMigrationSql);
-    resumeCommerceAfterMigration(db);
     runDocumentEpoch(db, () => {
       for (const [id, fields] of [
         ['unclaimed', {}],
@@ -1700,7 +1609,7 @@ test('ready-notification due index upgrades populated Commerce without changing 
     const authorityBefore = db.prepare('SELECT * FROM commerce_authority_control').all();
     const revisionsBefore = db.prepare('SELECT * FROM commerce_document_path_revisions ORDER BY document_path').all();
     db.exec('ANALYZE commerce_documents');
-    runMigration(db, readyNotificationDueIndexMigrationSql);
+    runMigration(db, 9);
     assert.deepEqual(db.prepare('SELECT * FROM commerce_documents ORDER BY document_path').all(), before);
     assert.deepEqual(db.prepare('SELECT * FROM commerce_authority_control').all(), authorityBefore);
     assert.deepEqual(db.prepare('SELECT * FROM commerce_document_path_revisions ORDER BY document_path').all(), revisionsBefore);
@@ -1726,7 +1635,7 @@ test('ready-notification due index upgrades populated Commerce without changing 
 });
 
 test('ready-notification due index treats integral real expiries as leases', () => {
-  const db = database();
+  const db = database(9);
   try {
     runDocumentEpoch(db, () => {
       insertTestDocument(db, {
@@ -1759,7 +1668,6 @@ test('Commerce baseline rejects root identity subjects and preserves nested snap
       owner: 'anonymous:anon:subject',
       ownerKind: 'anonymous',
       snapshot: { uid: 'historical-subject' },
-      status: 'created',
     };
     db.prepare(`INSERT INTO commerce_documents (
       document_path, document_kind, drop_id, document_id, document_json,

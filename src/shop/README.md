@@ -15,7 +15,7 @@ Within one controller, concurrent sign-in calls for the same wallet share a sing
 
 Each sign-in callback stays bound to its wallet address. Guest and staff sign-in check the current signer immediately before prompting. A wallet change requires a fresh callback.
 
-Sign-in waits for the first [profile read](../lib/profileRefresh.ts). Background reconciliation for a new owner starts after that read settles, even on a temporary failure. The controller reserves its place in the delivery schedule before publishing the signed-in wallet, so reconciliation and its retries preserve newer delivery updates. Queued refreshes can finish after sign-in. Connecting the same wallet restarts reconciliation and preserves delivery updates for that owner. Replacing the owner invalidates outstanding updates. The [controller tests](../../tests/solanaAuthController.test.ts) run without React or a browser.
+Sign-in waits for the first [profile read](../lib/profileRefresh.ts). Background reconciliation for a new owner starts after that read settles, even on a temporary failure. The controller reserves its place in the delivery schedule before publishing the signed-in wallet, so reconciliation and its retries preserve newer delivery updates. Queued refreshes can finish after sign-in. Connecting the same wallet restarts reconciliation and preserves delivery updates for that owner. Replacing the owner invalidates outstanding updates. The [controller tests](../../tests/features/account/solanaAuthController.test.ts) run without React or a browser.
 
 Focus, visibility and online events that arrive during a profile refresh share one retry decision. They can queue a follow-up read. Only the latest refresh can set the next polling timer.
 

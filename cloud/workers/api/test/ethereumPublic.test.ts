@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { ethereumPublicRoutes as routes } from '../../../../shared/api/ethereumPublic.ts';
 import { decodeReturn, encodeAbi, encodeCall, ETHEREUM_EVENT_TOPICS } from '../../../../shared/ethereum/abi.ts';
@@ -14,6 +12,7 @@ import { ethereumRpc, type EthereumCollectionReadContext, type EthereumEnvironme
 import { ethereumCollectionRead, ethereumCollectionStats, ethereumInventoryItems } from '../src/ethereumRead.ts';
 import { EthereumPublicReadCache, ethereumPublicReadCacheKey } from '../src/ethereumPublicReadCache.ts';
 import { EthereumProviderBudgetStore, ProviderBudgetClient, type ProviderBudgetRequest, type ProviderBudgetSql } from '../src/ethereumProviderBudget.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { loadCloudflareWorkersModule } from './cloudflareWorkersTestLoader.ts';
 import { d1Database } from './commerceD1Harness.ts';
 
@@ -32,10 +31,7 @@ function deferred<T = void>() {
 }
 
 function fixture(chainId = 1, state: EthereumRevealDeployment['state'] = 'active', contract = CONTRACT) {
-  const database = new DatabaseSync(':memory:');
-  for (const migration of ['0009_ethereum_reveal_deployments', '0011_ethereum_reveal_retirement', '0012_ethereum_reveal_catalog_updates']) {
-    database.exec(readFileSync(`cloud/workers/api/ops-migrations/${migration}.sql`, 'utf8'));
-  }
+  const database = createOpsTestDatabase();
   const deploymentId = chainId === 1 ? 'mainnet-v1' : 'test-sepolia';
   const metadataBaseUri = chainId === 1 ? 'https://cdn.mons.shop/111k/' : 'https://cdn.mons.shop/111k-sepolia/test-sepolia/';
   const dropId = chainId === 1 ? '111k' : '111k_devnet';

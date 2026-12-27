@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { computeRevealCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.ts';
 import { getRevealCatalog } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
 import { revealCatalogUpdateHash, type RevealCatalogUpdateBody } from '../../../../shared/ethereum/revealCatalogUpdate.ts';
 import { parseEthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.ts';
 import type { RevealSql } from '../src/ethereumRevealStore.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { loadCloudflareWorkersModule } from './cloudflareWorkersTestLoader.ts';
 import { d1Database } from './commerceD1Harness.ts';
 import { registerRevealCollectionBlocksFixture } from './revealCollectionBlocksFixture.ts';
@@ -44,11 +43,8 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 const contract = `0x${'ab'.repeat(20)}`;
 
 test('replacement samples use amended artwork while retaining immutable original assignment proof and read-only inspection', async t => {
-  const database = new DatabaseSync(':memory:');
+  const database = createOpsTestDatabase();
   t.after(() => database.close());
-  for (const migration of ['0009_ethereum_reveal_deployments', '0011_ethereum_reveal_retirement', '0012_ethereum_reveal_catalog_updates']) {
-    database.exec(readFileSync(`cloud/workers/api/ops-migrations/${migration}.sql`, 'utf8'));
-  }
   const template = '{"name":"{{tokenId}}","description":"111k","image":"https://cdn.lil.org/nft/111k/placeholder.png","attributes":[]}';
   database.prepare(`INSERT INTO ethereum_reveal_deployments(deployment_id,drop_id,chain_id,contract_address,metadata_base_uri,
     deployment_block,catalog_version,template_json,template_sha256,state,revision,created_at_ms,updated_at_ms,provisioned_at_ms,activated_at_ms)

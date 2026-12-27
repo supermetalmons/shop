@@ -17,12 +17,13 @@ import { loadCloudflareWorkersModule } from '../test/cloudflareWorkersTestLoader
 import { signDigest } from '../../../../shared/ethereum/crypto.js';
 import { encodeTarotClaimTo } from '../../../../shared/ethereum/tarot.js';
 import { tarotClaimDigest } from '../../../../shared/ethereum/tarotCrypto.js';
+import { createOpsTestDatabase } from '../test/d1TestDatabase.ts';
 import { startAnvil } from './anvil.js';
 
 const originalFetch = globalThis.fetch;
 const originalNow = Date.now;
 const db = new DatabaseSync(':memory:');
-const ops = new DatabaseSync(':memory:');
+const ops = createOpsTestDatabase();
 const host = await startAnvil({chainId: sepolia.id, hardfork: 'osaka'});
 try {
   const source = createPublicClient({chain: sepolia, transport: http(process.env.PASSKEY_SAFE_FIXTURE_SOURCE_RPC ?? 'https://ethereum-sepolia-rpc.publicnode.com')});
@@ -67,11 +68,6 @@ try {
       return {one: () => { assert.equal(rows.length, 1); return rows[0]; }, toArray: () => rows};
     }}, getAlarm: async () => alarmAt, setAlarm: async (ms: number) => {alarmAt = ms;}, deleteAlarm: async () => {alarmAt = null;}}} as unknown as DurableObjectState;
   const opsDb = d1Database(ops);
-  for (const migration of ['0024_passkey_wallets.sql','0025_passkey_wallet_claim_inventory.sql','0026_passkey_recovery.sql',
-    '0027_passkey_v1_cutover.sql','0028_passkey_nfc_mint_intents.sql','0029_recheck_passkey_transfer_failures.sql','0030_passkey_private_preflight.sql',
-    '0031_passkey_historical_refusals.sql', '0032_keep_historical_passkey_authorization.sql', '0033_passkey_historical_admission.sql']) {
-    ops.exec(await readFile(new URL('../ops-migrations/'+migration,import.meta.url),'utf8'));
-  }
   ops.prepare('INSERT INTO passkey_accounts VALUES (?,?)').run('holder',Date.now());
   const publicKey = Buffer.from(isoCBOR.encode(new Map<number,number | Uint8Array>([
     [1,2],[3,-7],[-1,1],[-2,hexToBytes(key.x)],[-3,hexToBytes(key.y)],

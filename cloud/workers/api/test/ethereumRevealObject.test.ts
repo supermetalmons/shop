@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
@@ -14,6 +13,7 @@ import { backfillRevealAttributePage } from '../src/ethereumRevealAttributeBackf
 import type { RevealVerificationResult, RevealVerificationScope, RevealVerificationWork } from '../src/ethereumRevealVerification.ts';
 import { handleEthereumRequest } from '../src/ethereumHandler.ts';
 import type { EthereumEnvironment } from '../src/ethereumRuntime.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { loadCloudflareWorkersModule } from './cloudflareWorkersTestLoader.ts';
 import { d1Database } from './commerceD1Harness.ts';
 import { revealTraitFixtureBlock } from '../runtime-test/revealTraitFixture.ts';
@@ -100,14 +100,11 @@ async function abortable<T>(work: Promise<T>, signal?: AbortSignal | null): Prom
 let seededDatabase: Uint8Array | undefined;
 
 function fixture(t: TestContext, catalogVersion = deployment.catalogVersion, registered = deployment) {
-  const database = new DatabaseSync(':memory:');
-  database.exec('PRAGMA foreign_keys=ON');
   const standard = registered === deployment && catalogVersion === deployment.catalogVersion;
-  if (standard && seededDatabase) database.deserialize(seededDatabase);
+  const seed = standard ? seededDatabase : undefined;
+  const database = seed ? new DatabaseSync(':memory:') : createOpsTestDatabase();
+  if (seed) database.deserialize(seed);
   else {
-    database.exec(readFileSync('cloud/workers/api/ops-migrations/0009_ethereum_reveal_deployments.sql', 'utf8'));
-    database.exec(readFileSync('cloud/workers/api/ops-migrations/0011_ethereum_reveal_retirement.sql', 'utf8'));
-    database.exec(readFileSync('cloud/workers/api/ops-migrations/0012_ethereum_reveal_catalog_updates.sql', 'utf8'));
     database.prepare(`INSERT INTO ethereum_reveal_deployments(deployment_id,drop_id,chain_id,contract_address,metadata_base_uri,
       deployment_block,catalog_version,template_json,template_sha256,state,revision,created_at_ms,updated_at_ms,provisioned_at_ms,activated_at_ms)
       VALUES(?,?,?,?,?,?,?,?,?,'active',3,1,3,2,3)`).run(registered.deploymentId, registered.dropId, registered.chainId, CONTRACT,

@@ -3,8 +3,6 @@ import { emptyReconciliationResult } from '../src/reconciliationResult.ts';
 import test from 'node:test';
 import { unusedEthereumRevealBindings } from './unusedEthereumRevealBindings.ts';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { sha256Hex } from '../src/sessionSecrets.ts';
 import { MI_NOTE_SESSION_HEADER } from '../../../../shared/miNoteAuth.ts';
 import bs58 from 'bs58';
@@ -46,6 +44,7 @@ import { isStaffOnlyApiPath } from '../src/requestIdentity.ts';
 import { loadApiWorkerIndex } from './cloudflareWorkersTestLoader.ts';
 import { createDeferredWorkCollector } from './deferredWork.ts';
 import { createCommerceD1Harness, d1Database as sqliteD1Database } from './commerceD1Harness.ts';
+import { createDataTestDatabase, createOpsTestDatabase } from './d1TestDatabase.ts';
 import { PreorderStore, type StoredPreorder } from '../src/preorderStore.ts';
 import { sleepWithSignal } from '../src/boundedRequest.ts';
 import { runScheduledReconciliations } from '../src/workerScheduled.ts';
@@ -1548,9 +1547,8 @@ test('pack-status route reads every supported drop from D1 only', async () => {
 });
 
 test('pack-status reads the current summary in one D1 query per request without using the cache', async (context) => {
-  const database = new DatabaseSync(':memory:');
+  const database = createDataTestDatabase();
   context.after(() => database.close());
-  database.exec(readFileSync(new URL('../migrations/0001_current_schema.sql', import.meta.url), 'utf8'));
   database.exec(`INSERT INTO pack_status (
     drop_id, version, total_initial_supply, total_cards, cards_per_pack, unsealed_online,
     redeemed_irl_normal, redeemed_irl_stripe, redeemed_unsealed_cards, updated_at_ms
@@ -4740,9 +4738,7 @@ test('pending opens omit missing or unresolved assets but reject unexpected and 
 });
 
 test('Mi Note routes require Ethereum verification and preserve private GET CORS', async (context) => {
-  const database = new DatabaseSync(':memory:');
-  database.exec(readFileSync(new URL('../ops-migrations/0001_current_schema.sql', import.meta.url), 'utf8'));
-  database.exec(readFileSync(new URL('../ops-migrations/0007_mi_note_auth.sql', import.meta.url), 'utf8'));
+  const database = createOpsTestDatabase();
   context.after(() => database.close());
   const commerce = createCommerceD1Harness();
   context.after(() => commerce.database.close());

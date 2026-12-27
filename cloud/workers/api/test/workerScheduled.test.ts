@@ -5,8 +5,7 @@ import { PASSKEY_TRANSFER_WORK_SQL } from '../src/passkeyTransferQueries.ts';
 import { runScheduledReconciliations, type ScheduledReconcilers } from '../src/workerScheduled.ts';
 import { emptyReconciliationResult } from '../src/reconciliationResult.ts';
 import { createCommerceD1Harness, d1Database, type CommerceD1CallObservation } from './commerceD1Harness.ts';
-import { DatabaseSync } from 'node:sqlite';
-import { readdirSync, readFileSync } from 'node:fs';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 import { reconcileEthereum111k } from '../src/ethereumReconciliation.ts';
 
 type CleanupTable = 'rate_limit_buckets' | 'staff_auth_sessions' | 'anonymous_auth_sessions' | 'mi_note_auth_sessions' | 'passkey_challenges' | 'ethereum_auth_sessions';
@@ -105,9 +104,8 @@ function assertOpsFailures(error: unknown, failures: unknown[]): boolean {
 test('Ethereum maintenance skips its chain work while every other scheduled job runs', async context => {
   context.mock.method(console, 'log', () => {});
   const commerce = createCommerceD1Harness();
-  const ops = new DatabaseSync(':memory:');
+  const ops = createOpsTestDatabase();
   context.after(() => { commerce.database.close(); ops.close(); });
-  ops.exec(readFileSync('cloud/workers/api/ops-migrations/0008_ethereum_profiles.sql', 'utf8'));
   const calls: string[] = [];
   await runScheduledReconciliations({
     COMMERCE_DB: commerce.db, OPS_DB: d1Database(ops),
@@ -269,12 +267,8 @@ test('synchronous OPS failure remains the direct rejection', async (context) => 
 });
 
 test('OPS cleanup probes expiry once, deletes only due tables and still checks passkey transfers on idle runs', async t => {
-  const sqlite = new DatabaseSync(':memory:');
+  const sqlite = createOpsTestDatabase();
   t.after(() => sqlite.close());
-  const migrations = 'cloud/workers/api/ops-migrations';
-  for (const name of readdirSync(migrations).filter(name => name.endsWith('.sql')).sort()) {
-    sqlite.exec(readFileSync(`${migrations}/${name}`, 'utf8'));
-  }
   sqlite.exec(`INSERT INTO rate_limit_buckets VALUES ('caller', printf('%064x', 1), 2, NULL, NULL, NULL, 0, 600000, 1, 0);
     INSERT INTO staff_auth_challenges VALUES (printf('%036x', 1), '11111111111111111111111111111111', 'mons.shop', 0, 719999, NULL);`);
   const calls: CommerceD1CallObservation[] = [];

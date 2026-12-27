@@ -1,9 +1,7 @@
-import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
+import { assertRuntimeMigrations, createD1RuntimeServer } from './d1Runtime.ts';
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
 import test from 'node:test';
 import { createCommerceD1 } from '../test/commerceD1Harness.ts';
-import { createTestHarness } from 'wrangler';
 import { DUE_OPS_EXPIRY_SQL, OPS_EXPIRY_CLEANUP_STATEMENTS } from '../../../../shared/opsExpiryCleanupSql.ts';
 import { dueOpsExpiryTables } from '../src/opsExpiryCleanup.ts';
 import { passkeyNetwork } from '../../../../shared/passkeySafe.ts';
@@ -263,68 +261,13 @@ async function assertAtomicWalletSessionPersistence(db: D1Database): Promise<voi
 }
 
 test('ops D1 migrations preserve historical controls and receipt-transfer limits', async () => {
-  const productionConfig = await readApiHarnessConfig();
-  const runtimeConfig = {
-    ...productionConfig,
-    main: resolve('cloud/workers/api/src/index.ts'),
-    routes: undefined,
-  };
-  delete runtimeConfig.secrets;
-  delete runtimeConfig.services;
-  const server = createTestHarness({
-    root: resolve('.'),
-    workers: [{ config: runtimeConfig }],
-  });
+  const server = await createD1RuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');
     await worker.applyD1Migrations('OPS_DB');
     const env = await worker.getEnv();
-    const migrations = await env.OPS_DB.prepare(
-      'SELECT name FROM d1_migrations ORDER BY name',
-    ).all<{ name: string }>();
-    assert.deepEqual(migrations.results.map((row) => row.name), [
-      '0001_current_schema.sql',
-      '0002_reveal_submission_write_fence.sql',
-      '0003_remove_ready_notification_pause.sql',
-      '0004_repair_ready_notification_cursor.sql',
-      '0005_remove_redundant_anonymous_auth_subject_index.sql',
-      '0006_cover_expiry_cleanup_indexes.sql',
-      '0007_mi_note_auth.sql',
-      '0008_ethereum_profiles.sql',
-      '0009_ethereum_reveal_deployments.sql',
-      '0010_ethereum_profile_address_guards.sql',
-      '0011_ethereum_reveal_retirement.sql',
-      '0012_ethereum_reveal_catalog_updates.sql',
-      '0013_mixed_allocation_revisions.sql',
-      '0014_tarot_claim_codes.sql',
-      '0015_dmx_mainnet_claim_staging.sql',
-      '0016_dmx_mainnet_bound_claim_codes.sql',
-      '0017_dmx_sepolia_retirement.sql',
-      '0018_dmx_paid_claim_activations.sql',
-      '0019_dmx_guest_sessions.sql',
-      '0020_dmx_mainnet_paid_claim_activations.sql',
-      '0021_ethereum_dmx_auth.sql',
-      '0022_ethereum_profile_networks.sql',
-      '0023_dmx_mainnet_storefront.sql',
-      '0024_passkey_wallets.sql',
-      '0025_passkey_wallet_claim_inventory.sql',
-      '0026_passkey_recovery.sql',
-      '0027_passkey_v1_cutover.sql',
-      '0028_passkey_nfc_mint_intents.sql',
-      '0029_recheck_passkey_transfer_failures.sql',
-      '0030_passkey_private_preflight.sql',
-      '0031_passkey_historical_refusals.sql',
-      '0032_keep_historical_passkey_authorization.sql',
-      '0033_passkey_historical_admission.sql',
-      '0034_passkey_operation_indexes.sql',
-      '0035_track_legacy_mint_writes.sql',
-      '0036_passkey_challenge_network.sql',
-      '0037_passkey_mainnet_mint_observer.sql',
-      '0038_dmx_discount_proofs.sql',
-      '0039_dmx_checkout_admission.sql',
-      '0040_passkey_transfer_reconciliation_network.sql',
-    ]);
+    await assertRuntimeMigrations(env.OPS_DB, 'ops');
     await assert.rejects(env.OPS_DB.prepare(`INSERT INTO passkey_transfer_intents
       (intent_id,user_id,network,collection,token_id,recipient,safe_nonce,safe_hash,deadline_ms)
       VALUES ('stale','retired','eip155:11155111','collection',6,'recipient','0','hash',0)`).run(), /Refresh the wallet/);

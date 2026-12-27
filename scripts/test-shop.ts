@@ -1,5 +1,5 @@
 import { globSync, readFileSync } from 'node:fs';
-import { dirname, resolve, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import ts from 'typescript';
 import { runValidationCommand } from './check-all.mjs';
 
@@ -38,6 +38,10 @@ function moduleNames(file: string) {
   return names;
 }
 
+function routineTests(root: string) {
+  return globSync('tests/**/*.test.ts', { cwd: root, exclude: ['tests/ethereum/**'] }).sort();
+}
+
 export function shopTestSuites(root = process.cwd()) {
   const worker = resolve(root, 'cloud/workers/api/src') + sep;
   const options = { moduleResolution: ts.ModuleResolutionKind.Bundler, allowJs: true, resolveJsonModule: false };
@@ -68,21 +72,43 @@ export function shopTestSuites(root = process.cwd()) {
     return false;
   }
 
-  const api = globSync(['cloud/workers/api/test/*.test.ts', 'tests/api/*.test.ts', 'tests/integration/*.test.ts'], { cwd: root });
+  const api = globSync('cloud/workers/api/test/**/*.test.ts', { cwd: root });
   const unit: string[] = [];
-  for (const name of globSync('tests/*.test.ts', { cwd: root })) {
-    const suite = usesWorker(resolve(root, name)) ? api : unit;
-    suite.push(name);
+  const shared = [join('tests', 'api') + sep, join('tests', 'integration') + sep];
+  for (const file of routineTests(root)) {
+    if (shared.some(directory => file.startsWith(directory)) || usesWorker(resolve(root, file))) api.push(file);
+    else unit.push(file);
   }
-  return { api, unit };
+  return { api: api.sort(), unit };
+}
+
+function suiteFiles(suite: string, root: string, feature?: string) {
+  switch (suite) {
+    case 'all': return routineTests(root);
+    case 'feature': {
+      if (!feature || !/^[\w-]+(?:\/[\w-]+)*$/.test(feature)) {
+        throw new Error('Expected a directory under tests/features, for example account or ethereum/reveal.');
+      }
+      return globSync(`tests/features/${feature}/**/*.test.ts`, { cwd: root }).sort();
+    }
+    case 'api':
+    case 'unit': return shopTestSuites(root)[suite];
+    case 'runtime': return globSync('cloud/workers/api/runtime-test/**/*.test.ts', { cwd: root }).sort();
+    case 'frontend': return globSync('cloud/workers/frontend/test/**/*.test.ts', { cwd: root }).sort();
+    case 'ethereum': return globSync([
+      'tests/features/ethereum/**/*.test.ts', 'tests/integration/**/ethereum*.test.ts',
+      'tests/ethereum*.test.ts', 'tests/ethereum/**/*.test.ts',
+    ], { cwd: root }).sort();
+    default: throw new Error(`Unknown shop test suite: ${suite}`);
+  }
 }
 
 export function shopTestCommand(suite: string, args: string[], root = process.cwd()) {
-  if (suite !== 'api' && suite !== 'unit' && suite !== 'runtime') throw new Error('Expected api, runtime or unit.');
-  const files = suite === 'runtime' ? globSync('cloud/workers/api/runtime-test/*.test.ts', { cwd: root }) : shopTestSuites(root)[suite];
-  if (!files.length) throw new Error(`No ${suite} tests found.`);
   const flags = [...args];
-  if (suite !== 'unit' && !flags.some(arg => arg === '--test-concurrency' || arg.startsWith('--test-concurrency='))) {
+  const feature = suite === 'feature' ? flags.shift() : undefined;
+  const files = suiteFiles(suite, root, feature);
+  if (!files.length) throw new Error(`No ${feature ?? suite} tests found.`);
+  if ((suite === 'api' || suite === 'runtime') && !flags.some(arg => arg === '--test-concurrency' || arg.startsWith('--test-concurrency='))) {
     flags.push(`--test-concurrency=${suite === 'api' ? 4 : 3}`);
   }
   return { args: ['--import', 'tsx', '--test', ...flags, ...files], count: files.length };
@@ -92,6 +118,6 @@ if (import.meta.main) {
   const [suite, ...args] = process.argv.slice(2);
   const command = shopTestCommand(suite, args);
   runValidationCommand(process.execPath, command.args, {
-    cwd: process.cwd(), label: `Running ${command.count} ${suite} test files`,
+    cwd: process.cwd(), label: `Running ${command.count} test files (${suite === 'feature' ? args[0] : suite})`,
   });
 }

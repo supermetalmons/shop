@@ -1,22 +1,15 @@
-import { readApiHarnessConfig } from '../../../../scripts/shared/workerConfig.ts';
+import { createD1RuntimeServer } from './d1Runtime.ts';
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
 import test from 'node:test';
 import bs58 from 'bs58';
 import { Keypair } from '@solana/web3.js';
-import { createTestHarness } from 'wrangler';
 import { listPreorderInventoryAssets, PreorderStore, publicPreorder, type StoredPreorder } from '../src/preorderStore.ts';
 import { getPreorderConfig } from '../../../../shared/preorders.ts';
 import { PREORDER_CARD_IDS } from '../../../../shared/preorderCardIds.generated.ts';
 import { recoverPreorder } from '../../../../scripts/ops/recoverPreorder.ts';
 
 test('real D1 atomically claims preorders, fences submission and safely recovers verified outcomes', async (t) => {
-  const production = await readApiHarnessConfig();
-  const runtime = { ...production, main: resolve('cloud/workers/api/src/index.ts'), routes: undefined,
-    d1_databases: production.d1_databases };
-  delete runtime.secrets;
-  delete runtime.services;
-  const server = createTestHarness({ root: resolve('.'), workers: [{ config: runtime }] });
+  const server = await createD1RuntimeServer();
   try {
     await server.listen();
     const worker = server.getWorker<Env>('mons-shop-api');

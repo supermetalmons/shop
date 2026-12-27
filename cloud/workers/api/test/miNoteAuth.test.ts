@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { ethereumSignerAddress, personalMessageHash, signDigest } from '../../../../shared/ethereum/crypto.ts';
 import {
@@ -9,6 +7,7 @@ import {
 } from '../../../../shared/miNoteAuth.ts';
 import { cleanupExpiredMiNoteAuthState, handleMiNoteAuthRequest, MiNoteAuthError, verifyMiNoteSession } from '../src/miNoteAuth.ts';
 import { d1Database } from './commerceD1Harness.ts';
+import { createOpsTestDatabase } from './d1TestDatabase.ts';
 
 const NOW = Date.parse('2026-09-26T12:00:00Z');
 const ORIGIN = 'https://mons.shop';
@@ -32,8 +31,7 @@ function request(path: string, data: unknown = {}, token?: string, origin = ORIG
 }
 
 function fixture() {
-  const database = new DatabaseSync(':memory:');
-  database.exec(readFileSync(new URL('../ops-migrations/0007_mi_note_auth.sql', import.meta.url), 'utf8'));
+  const database = createOpsTestDatabase();
   const limiter: RateLimit = { limit: async () => ({ success: true }) };
   const env = { OPS_DB: d1Database(database), STAFF_AUTH_CHALLENGE_RATE_LIMITER: limiter, STAFF_AUTH_SESSION_RATE_LIMITER: limiter };
   const challenge = async (origin = ORIGIN) => {

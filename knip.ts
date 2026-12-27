@@ -27,11 +27,8 @@ const config = {
         'src/lib/miNotePackRenderSetup.ts!',
         ...newDropEntries,
         'scripts/newPreorderCollections/*.ts',
-        'tests/api/*.test.ts',
-        'tests/integration/*.test.ts',
+        'tests/**/*.test.ts',
         'tests/types/*.ts',
-        'tests/ethereum/*.test.ts',
-        'tests/*.test.ts',
       ],
       project: [
         'src/**/*.{ts,tsx}!',
@@ -47,13 +44,13 @@ const config = {
     },
     'cloud/workers/api': {
       cloudflare: false,
-      entry: ['src/index.ts!', 'cloudflare.config.ts!', 'test/*.test.ts', 'runtime-test/*.test.ts', 'runtime-test/*FixtureWorker.ts'],
+      entry: ['src/index.ts!', 'cloudflare.config.ts!', 'test/**/*.test.ts', 'runtime-test/**/*.test.ts', 'runtime-test/*FixtureWorker.ts'],
       project: ['src/**/*.ts!', '*.{ts,json}!', '!package.json', 'test/**/*.ts', 'runtime-test/**/*.ts'],
       ignoreExportsUsedInFile: { type: true },
     },
     'cloud/workers/frontend': {
       cloudflare: false,
-      entry: ['src/index.ts!', 'cloudflare.config.ts!', 'test/*.test.ts'],
+      entry: ['src/index.ts!', 'cloudflare.config.ts!', 'test/**/*.test.ts'],
       project: ['src/**/*.ts!', '*.{ts,json}!', '!package.json', 'test/**/*.ts'],
       ignoreExportsUsedInFile: { type: true },
     },
