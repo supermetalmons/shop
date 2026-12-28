@@ -1,3 +1,4 @@
+import { ETHEREUM_EVENT_TOPICS } from './nft111kSignatures.generated.ts';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { requireEthereumAddress, type Hex } from './protocol.ts';
@@ -137,10 +138,6 @@ function functionSelector(signature: string): Hex {
   return `0x${bytesToHex(keccak_256(utf8ToBytes(signature))).slice(0, 8)}`;
 }
 
-function eventTopic(signature: string): Hex {
-  return `0x${bytesToHex(keccak_256(utf8ToBytes(signature)))}`;
-}
-
 export function encodeCall(signature: string, types: readonly AbiType[], args: readonly unknown[]): Hex {
   return `${functionSelector(signature)}${encodeAbi(types, args).slice(2)}`;
 }
@@ -209,6 +206,44 @@ export function decodeReturn(types: readonly AbiType[], value: string): unknown[
   return decodeSequence(types.map(type => parseType(type)), data, 0);
 }
 
+type Encodable<T> = T extends bigint ? bigint | number | string
+  : T extends Hex ? string | Uint8Array
+  : T extends object ? { readonly [K in keyof T]: Encodable<T[K]> }
+  : T;
+
+export function bindFunction<Input extends unknown[], Output extends unknown[]>(
+  selector: Hex, inputs: readonly (AbiType | Record<string, AbiType>)[], outputs: readonly AbiType[],
+) {
+  const structs: [number, string[]][] = [];
+  const types = inputs.map((input, index) => {
+    if (typeof input === 'string') return input;
+    structs.push([index, Object.keys(input)]);
+    return `(${Object.values(input).join(',')})`;
+  });
+  return {
+    selector,
+    encode(...args: { [K in keyof Input]: Encodable<Input[K]> }): Hex {
+      for (const [index, fields] of structs) {
+        const values = args[index] as Record<string, unknown>;
+        args[index] = fields.map(name => values[name]);
+      }
+      return `${selector}${encodeAbi(types, args).slice(2)}`;
+    },
+    decodeInput(data: string): Input | null {
+      if (data.slice(0, 10).toLowerCase() !== selector) return null;
+      const args = decodeReturn(types, `0x${data.slice(10)}`);
+      for (const [index, fields] of structs) {
+        const values = args[index] as unknown[];
+        args[index] = Object.fromEntries(fields.map((name, i) => [name, values[i]]));
+      }
+      return args as Input;
+    },
+    decodeResult(data: string): Output {
+      return decodeReturn(outputs, data) as Output;
+    },
+  } as const;
+}
+
 export type EthereumLog = {
   address: string; topics: string[]; data: string; logIndex?: string;
   blockNumber?: string; blockHash?: string; transactionHash?: string; removed?: boolean;
@@ -221,12 +256,7 @@ export type EthereumDecodedEvent =
       configId: number; log: EthereumLog }
   | { name: 'CrateReceiptClaimed'; claimId: string; wallet: string; receiptId: string; receiptIds: string[]; log: EthereumLog };
 
-export const ETHEREUM_EVENT_TOPICS = {
-  Transfer: eventTopic('Transfer(address,address,uint256)'),
-  CrateUnboxed: eventTopic('CrateUnboxed(uint256,address,uint256,uint256)'),
-  DeliveryRedeemed: eventTopic('DeliveryRedeemed(uint256,address,uint256,uint256[],uint256[],uint256)'),
-  CrateReceiptClaimed: eventTopic('CrateReceiptClaimed(bytes32,address,uint256,uint256[])'),
-} as const;
+export { ETHEREUM_EVENT_TOPICS };
 
 export function decodeEventLogs(logs: readonly EthereumLog[], contractAddress?: string): EthereumDecodedEvent[] {
   const expected = contractAddress ? requireEthereumAddress(contractAddress) : null;

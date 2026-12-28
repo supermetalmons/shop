@@ -188,32 +188,4 @@ export type EthereumDeliveryQuote = {
   configId: number;
 };
 
-export const ETHEREUM_FUNCTIONS = {
-  mintCrates: 'mintCrates(uint256)',
-  mintCratesDiscounted: 'mintCratesDiscounted(uint256,bytes32[])',
-  mintWarehouses: 'mintWarehouses(uint256)',
-  allocateRelics: 'allocateRelics(uint256)',
-  claimRelic: 'claimRelic(uint256)',
-  setPublicRelicSale: 'setPublicRelicSale(uint256,uint256,bool)',
-  mintRelic: 'mintRelic(uint256)',
-  setPublicRelicFreeMintAllowances: 'setPublicRelicFreeMintAllowances(address[],uint16)',
-  mintFreeRelic: 'mintFreeRelic(uint256)',
-  publicRelicStats: 'publicRelicStats(address)',
-  relicClaimedMask: 'getRelicClaimedMask()',
-  mintFree: 'mintFree(uint8,uint256)',
-  freeMintAllowances: 'freeMintAllowances(address)',
-  setFreeMintAllowances: 'setFreeMintAllowances(address[],uint16,uint16,uint16)',
-  unboxCrate: 'unboxCrate(uint256)',
-  unboxCrates: 'unboxCrates(uint256[])',
-  unboxWarehouse: 'unboxWarehouse(uint256)',
-  unboxRelic: 'unboxRelic(uint256)',
-  transfer: 'safeTransferFrom(address,address,uint256)',
-  redeemForDelivery: 'redeemForDelivery(uint256[],(uint256,address,uint256,uint256,bytes32,uint256),bytes)',
-  claimCrateReceipt: 'claimCrateReceipt(uint256,bytes32,uint256,bytes)',
-  tokenInfo: 'getTokenInfo(uint256)',
-  tokenInfos: 'getTokenInfos(uint256[])',
-  tokenURI: 'tokenURI(uint256)',
-  previewTokenURI: 'previewTokenURI(uint8,uint256)',
-  previewTokenURIs: 'previewTokenURIs(uint8[],uint256[])',
-  stats: 'stats(address)',
-} as const;
+export { ETHEREUM_FUNCTIONS } from './nft111kSignatures.generated.ts';

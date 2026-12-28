@@ -6,14 +6,15 @@ import {
   normalizeCheckoutState, normalizeCheckoutTokenIds, type EthereumCheckoutStatusResponse,
   type EthereumCheckoutSubmissionResponse,
 } from '../../../../shared/ethereum/checkout.js';
-import { decodeEventLogs, decodeReturn, encodeAbi, encodeCall, ETHEREUM_EVENT_TOPICS } from '../../../../shared/ethereum/abi.js';
+import { decodeEventLogs, encodeAbi, ETHEREUM_EVENT_TOPICS } from '../../../../shared/ethereum/abi.js';
+import * as nft from '../../../../shared/ethereum/nft111k.generated.js';
 import { ETHEREUM_111K_DROP_ID, ethereumHexQuantity, isEthereumDeliveryKind, type EthereumInventoryItem } from '../../../../shared/ethereum/protocol.js';
 import { EthereumApiError, readEthereumBody } from './ethereumError.js';
 import { ethereumRequestOrigin, limitEthereumRequest, verifyEthereumSession } from './ethereumAuth.js';
 import { isAllowedProfileOrigin } from './profileReadSupport.js';
 import { requireEthereum111kWrites } from './ethereumControl.js';
 import {
-  confirmEthereumDelivery, loadEthereumDelivery, prepareEthereumDeliveryQuote, requireMatchingDelivery,
+  confirmEthereumDelivery, ethereumDeliveryOrderUsed, loadEthereumDelivery, prepareEthereumDeliveryQuote, requireMatchingDelivery,
   retireEthereumDelivery,
 } from './ethereumCommerce.js';
 import { findEthereumCheckoutQuote, matchesPublishedEthereumDelivery, type EthereumDeliveryRow } from './ethereumCommerceStore.js';
@@ -25,7 +26,7 @@ import {
   saveEthereumCheckoutProof, type EthereumCheckoutAttemptRow, type EthereumCheckoutRow,
 } from './ethereumCheckoutStore.js';
 import {
-  ethereumBlockSnapshot, ethereumCall, ethereumRpc, ethereumTransactionHash, requireEthereumContract,
+  ethereumBlockSnapshot, ethereumRpc, ethereumTransactionHash, requireEthereumContract,
   rpcInteger, verifyEthereumBlockSnapshot, type EthereumTimedBlockSnapshot, type EthereumContext,
 } from './ethereumRuntime.js';
 import { ethereumInventoryItems, ethereumReceipt, ethereumTokenInfos, parseEthereumLog } from './ethereumRead.js';
@@ -211,8 +212,9 @@ async function submissionCheckout(request: Request, context: EthereumContext): P
       }
       const failures = await inspectEthereumCheckoutFailures(context, { wallet: quote.wallet, tokenIdsJson: quote.token_ids_json });
       requireResolvedEthereumCheckoutFailures(failures);
-      const [used] = decodeReturn(['bool'], await ethereumCall(context, encodeCall('usedDeliveryOrders(uint256)', ['uint256'], [quote.order_id])));
-      if (used) throw new EthereumApiError('failed-precondition', 'This redemption is already onchain. Wait for confirmation.');
+      if (await ethereumDeliveryOrderUsed(context, quote.order_id)) {
+        throw new EthereumApiError('failed-precondition', 'This redemption is already onchain. Wait for confirmation.');
+      }
       const selected = checkoutItems(checkout);
       const current = await ethereumTokenInfos(context, JSON.parse(quote.token_ids_json));
       if (current.length !== selected.length || current.some((item, index) => item.owner !== quote.wallet ||
@@ -289,9 +291,9 @@ async function expireUnusedCheckoutAttempt(context: EthereumContext, quote: Ethe
     snapshot = await ethereumBlockSnapshot(context, 'finalized', { timestamp: true });
     if (snapshot.timestamp <= Math.max(quote.deadline, attempt.quote_deadline) || snapshot.blockNumber < context.config.deploymentBlock) return;
     const raw = await ethereumRpc(context, 'eth_call', [{ to: quote.contract_address,
-      data: encodeCall('usedDeliveryOrders(uint256)', ['uint256'], [quote.order_id]) },
+      data: nft.usedDeliveryOrders.encode(quote.order_id) },
     { blockHash: snapshot.blockHash, requireCanonical: true }]);
-    if (typeof raw !== 'string' || decodeReturn(['bool'], raw)[0] !== false) return;
+    if (typeof raw !== 'string' || nft.usedDeliveryOrders.decodeResult(raw)[0] !== false) return;
     await verifyEthereumBlockSnapshot(context, snapshot);
   } catch {
     context.signal.throwIfAborted();
@@ -349,8 +351,7 @@ export async function reconcileEthereumCheckoutAttempt(context: EthereumContext,
 
 async function discoverCheckoutDelivery(context: EthereumContext, checkout: EthereumCheckoutRow, quote: EthereumDeliveryRow,
   readReceipt: CheckoutReceiptReader): Promise<void> {
-  const [used] = decodeReturn(['bool'], await ethereumCall(context, encodeCall('usedDeliveryOrders(uint256)', ['uint256'], [quote.order_id])));
-  if (!used) return;
+  if (!await ethereumDeliveryOrderUsed(context, quote.order_id)) return;
   const head = rpcInteger(await ethereumRpc(context, 'eth_blockNumber', []));
   const start = Math.max(checkout.created_block, head - 1999);
   const raw = await ethereumRpc(context, 'eth_getLogs', [{ address: quote.contract_address,

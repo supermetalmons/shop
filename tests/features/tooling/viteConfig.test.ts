@@ -84,6 +84,13 @@ test('production storefront builds', async t => {
     assert.ok(!shop.modules.some(id => id.endsWith('/shared/api/preorders.ts')));
     assert.ok(!shop.modules.some(id => id.endsWith('/shared/ethereum/checkout.ts')));
     const browserModules = chunks.flatMap(chunk => chunk.moduleIds);
+    assert.deepEqual(browserModules.filter(id => id.endsWith('/shared/ethereum/abi.generated.ts') ||
+      id.endsWith('/scripts/shared/nft111k.generated.ts')), []);
+    const bindings = '/shared/ethereum/nft111k.generated.ts';
+    assert.ok(graph('/ethereum/Ethereum111kPage.tsx').modules.some(id => id.endsWith(bindings)));
+    for (const startup of [shop, catalog, preview, artwork]) {
+      assert.ok(!startup.modules.some(id => id.endsWith(bindings)));
+    }
     assert.ok(browserModules.some(id => id.endsWith('/shared/api/tarot.ts')));
     assert.deepEqual(browserModules.filter(id => id.endsWith('/shared/ethereum/dmxSepoliaClaimFence.ts') ||
       id.endsWith('/releases/dmx-sale-sepolia-v1/reserved-ids.json')), []);

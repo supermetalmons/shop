@@ -34,12 +34,18 @@ npm ci --ignore-scripts
 npm run check
 ```
 
-`npm test` regenerates deterministic authorization/calldata vectors in `fixtures/eip712.json`. `scripts/check-fixtures.mjs` validates those authorization fixtures. Regenerate `shared/ethereum/abi.generated.ts` after changing the contract interface:
+`npm test` regenerates deterministic authorization/calldata vectors in `fixtures/eip712.json`. `scripts/check-fixtures.mjs` validates those authorization fixtures. After changing the contract interface or the method lists in [the generator](scripts/generate-abi.mjs), regenerate the full ABI, typed bindings, signatures and event topics.
 
 ```sh
 npm run build
 npm run abi
 ```
+
+Use [application bindings](../../shared/ethereum/nft111k.generated.ts) in the storefront and API. [Tool bindings](../../scripts/shared/nft111k.generated.ts) cover additional methods used by local and operator scripts. Pass delivery quotes as named objects. The generated binding puts fields in contract order. A selector mismatch returns `null` from `decodeInput`. Invalid ABI data for a matching method throws. Each caller still checks wallet, amounts, token identities and any required canonical encoding.
+
+Both generation and `node scripts/generate-abi.mjs --check` check the selected declarations against the [deployed interface](fixtures/nft111k-interface.json) before writing any files. This independent snapshot records the 47 functions and 10 events used from the mainnet v1 (`bff1c488`) and Sepolia v17 (`42c44202`) release ABIs. It includes return types, tuple field order and event indexing. The generator never updates it. When adding a binding, verify its declaration against both releases before extending the snapshot. Keep incompatible interfaces separate for deployments that still use the old one.
+
+The [root ABI tests](../../tests/features/ethereum/ethereumAbi.test.ts) compare generated selectors and topics with the deployed snapshot and check calldata against Solidity fixtures without requiring Foundry.
 
 The repository-root `npm run check:all` runs these checks and the extended invariants in a disposable source copy, keeping committed fixtures unchanged. It also covers the application, Ethereum E2E, Solana SBF, and native renderer suites; see the [validation prerequisites](../../README.md#validation).
 

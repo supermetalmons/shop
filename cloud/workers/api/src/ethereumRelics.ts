@@ -1,8 +1,8 @@
 import { ethereumPublicRoutes as routes } from '../../../../shared/api/ethereumPublic.js';
 import { validatedResult } from './httpResponse.js';
-import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
+import * as nft from '../../../../shared/ethereum/nft111k.generated.js';
 import type { EthereumPublicRelicSale, EthereumRelicStatus } from '../../../../shared/ethereum/api.js';
-import { ETHEREUM_CRATES_PER_RELIC, ETHEREUM_FUNCTIONS, ETHEREUM_MAX_RELICS,
+import { ETHEREUM_CRATES_PER_RELIC, ETHEREUM_MAX_RELICS,
   ethereumItemDisplayIdMaximum, ethereumRelicClaimCount, normalizeEthereumAddress } from '../../../../shared/ethereum/protocol.js';
 import { readEthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import { decode111kStats, valid111kRelicSupply } from '../../../../shared/ethereum/stats.js';
@@ -44,16 +44,16 @@ async function readRelics(readContext: EthereumReadContext, owner: string | null
   if (!contractAddress) throw new EthereumApiError('unavailable', 'Ethereum collection is unavailable.');
   const snapshot = await ethereumBlockSnapshot(readContext);
   const [maskData, statsData, allowanceData] = await ethereumCallBatch(readContext, [
-    encodeCall(ETHEREUM_FUNCTIONS.relicClaimedMask, [], []),
-    encodeCall(ETHEREUM_FUNCTIONS.stats, ['address'], [owner ?? ZERO_ADDRESS]),
-    encodeCall(ETHEREUM_FUNCTIONS.freeMintAllowances, ['address'], [owner ?? ZERO_ADDRESS]),
+    nft.getRelicClaimedMask.encode(),
+    nft.stats.encode(owner ?? ZERO_ADDRESS),
+    nft.freeMintAllowances.encode(owner ?? ZERO_ADDRESS),
   ], snapshot.blockHash);
   const stats = maskData.length === 66 && allowanceData.length === 386 ? decode111kStats(statsData) : null;
   if (!stats) {
     throw new EthereumApiError('unavailable', 'The Ethereum collection returned invalid relic availability.');
   }
-  const claimedMask = Number(decodeReturn(['uint256'], maskData)[0]);
-  const allowance = decodeReturn(['uint16', 'uint16', 'uint16', 'uint16', 'uint16', 'uint16'], allowanceData);
+  const claimedMask = Number(nft.getRelicClaimedMask.decodeResult(maskData)[0]);
+  const allowance = nft.freeMintAllowances.decodeResult(allowanceData);
   const allocatedCrates = Number(stats.allocatedCrates);
   const relicsAllocated = Number(stats.relicsAllocated);
   const relicsMinted = Number(stats.relicsMinted);
@@ -68,9 +68,9 @@ async function readRelics(readContext: EthereumReadContext, owner: string | null
   let publicSale: EthereumPublicRelicSale | null = null;
   if (stats.wordCount === 15) {
     const [data] = await ethereumCallBatch(readContext,
-      [encodeCall(ETHEREUM_FUNCTIONS.publicRelicStats, ['address'], [owner ?? ZERO_ADDRESS])], snapshot.blockHash);
+      [nft.publicRelicStats.encode(owner ?? ZERO_ADDRESS)], snapshot.blockHash);
     if (data.length !== 2 + 64 * 7) throw new EthereumApiError('unavailable', 'The Ethereum collection returned invalid public relic availability.');
-    const values = decodeReturn(['uint256', 'uint256', 'uint256', 'bool', 'uint256', 'uint16', 'uint16'], data);
+    const values = nft.publicRelicStats.decodeResult(data);
     const [limit, minted, mintable, freeLimit, freeUsed] = [values[0], values[1], values[4], values[5], values[6]].map(Number);
     const active = values[3] === true;
     const remainingCrates = ethereumItemDisplayIdMaximum('crate') - allocatedCrates;

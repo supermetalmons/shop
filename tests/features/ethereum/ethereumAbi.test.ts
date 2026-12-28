@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { parseAbi, toEventSelector, toFunctionSelector, toFunctionSignature } from 'viem';
+import deployedInterface from '../../../onchain/ethereum/fixtures/nft111k-interface.json' with { type: 'json' };
+import { generateBindings } from '../../../onchain/ethereum/scripts/generate-abi.mjs';
+import * as tools from '../../../scripts/shared/nft111k.generated.ts';
+import * as nft from '../../../shared/ethereum/nft111k.generated.ts';
 import { encodeAbi, decodeReturn, encodeCall, decodeEventLogs, ETHEREUM_EVENT_TOPICS } from '../../../shared/ethereum/abi.ts';
 import { crateClaimDigest, deliveryDigest, ethereumReceiptIdsHash, ethereumTokenIdsHash, ethereumSignerAddress, personalMessageHash, recoverEthereumAddress, signDigest } from '../../../shared/ethereum/crypto.ts';
 import { ethereumCrateFromTokenId, isEthereumCrateTokenId, parseEthereumCrateBatch, ETHEREUM_MAX_UNBOX_QUANTITY,
@@ -10,17 +15,60 @@ import { ethereumMetadataBaseUri, resolveEthereum111kConfig } from '../../../sha
 import { nft111KAbi } from '../../../shared/ethereum/abi.generated.ts';
 import { ETHEREUM_FUNCTIONS } from '../../../shared/ethereum/protocol.ts';
 
-test('generated contract ABI covers every client call and collection metadata', () => {
-  type Input = { type: string; components?: readonly Input[] };
-  const typeName = (input: Input): string => input.type.startsWith('tuple')
-    ? `(${input.components!.map(typeName).join(',')})${input.type.slice(5)}` : input.type;
-  const signatures = new Set(nft111KAbi.filter(entry => entry.type === 'function')
-    .map(entry => `${entry.name}(${entry.inputs.map(typeName).join(',')})`));
-  for (const signature of Object.values(ETHEREUM_FUNCTIONS)) assert.ok(signatures.has(signature), signature);
+const deployed = parseAbi(deployedInterface);
+
+test('client signatures match the deployed interface and the contract retains collection metadata', () => {
+  const expected = deployed.filter(entry => entry.type === 'function').map(entry => toFunctionSignature(entry));
+  assert.deepEqual(Object.values(ETHEREUM_FUNCTIONS).sort(), expected.sort());
+  const signatures = new Set(nft111KAbi.filter(entry => entry.type === 'function').map(entry => toFunctionSignature(entry)));
   assert.ok(signatures.has('baseURI()'));
   assert.ok(signatures.has('setBaseURI(string)'));
   assert.equal(signatures.has('renderer()'), false);
   assert.equal(signatures.has('setRenderer(address)'), false);
+});
+
+test('committed bindings reproduce from the ABI without a Foundry build', () => {
+  for (const [path, source] of Object.entries(generateBindings(nft111KAbi))) {
+    assert.equal(readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8'), source, path);
+  }
+  const mint = nft111KAbi.find(entry => entry.type === 'function' && entry.name === 'mintCrates')!;
+  assert.throws(() => generateBindings(nft111KAbi.filter(entry => entry !== mint)), /mintCrates/);
+  assert.throws(() => generateBindings([...nft111KAbi, mint]), /mintCrates/);
+});
+
+test('generated selectors and event topics match deployed contracts, including the three-argument transfer overload', () => {
+  for (const [name, method] of Object.entries({ ...nft, ...tools })) {
+    const entry = deployed.find(item => item.type === 'function' && item.name === name);
+    assert.ok(entry?.type === 'function');
+    assert.equal(method.selector, toFunctionSelector(entry), name);
+  }
+  const events = deployed.filter(entry => entry.type === 'event');
+  assert.deepEqual(ETHEREUM_EVENT_TOPICS, Object.fromEntries(events.map(event => [event.name, toEventSelector(event)])));
+});
+
+test('regenerating bindings rejects selector changes even when the TypeScript argument remains bigint', () => {
+  const changed = nft111KAbi.map(entry => entry.type === 'function' && entry.name === 'unboxWarehouse'
+    ? { ...entry, inputs: [{ name: 'tokenId', type: 'uint128', internalType: 'uint128' }] } : entry);
+  assert.throws(() => generateBindings(changed), /unboxWarehouse/);
+});
+
+test('regenerating bindings rejects indexed field changes even when the event topic stays the same', () => {
+  const delivery = nft111KAbi.find(entry => entry.type === 'event' && entry.name === 'DeliveryRedeemed')!;
+  const changed = { ...delivery, inputs: delivery.inputs.map(input => ({
+    ...input, indexed: input.name === 'orderId' || input.name === 'fee',
+  })) };
+  assert.equal(toEventSelector(changed), toEventSelector(delivery));
+  assert.throws(() => generateBindings(nft111KAbi.map(entry => entry === delivery ? changed : entry)), /DeliveryRedeemed/);
+});
+
+test('bindings distinguish unrelated calls from invalid data and retain ABI bounds', () => {
+  assert.equal(nft.unboxCrate.decodeInput(nft.unboxCrates.encode([111112])), null);
+  assert.deepEqual(nft.unboxCrate.decodeInput(nft.unboxCrate.encode(111112).toUpperCase()), [111112n]);
+  assert.throws(() => nft.unboxCrate.decodeInput(nft.unboxCrate.selector));
+  assert.throws(() => nft.mintCrates.encode(Number.MAX_SAFE_INTEGER + 1));
+  assert.throws(() => tools.previewTokenURIs.encode([256], [1]));
+  assert.throws(() => nft.usedDeliveryOrders.decodeResult(encodeAbi(['uint256'], [2])));
+  assert.throws(() => nft.getTokenInfos.decodeResult('0x'));
 });
 
 const WALLET = '0x1111111111111111111111111111111111111111';
@@ -54,7 +102,7 @@ test('batch token-info tuples and ordered crate commitments match Foundry cast',
   const castInfos = '0x00000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000003000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000003350000000000000000000000001111111111111111111111111111111111111111000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000500000000000000000000000000000000000000000000000000000000000015b30000000000000000000000002222222222222222222222222222222222222222';
   const infos = [[1n, 821n, WALLET], [0n, 0n, `0x${'0'.repeat(40)}`], [5n, 5555n, CONTRACT]];
   assert.equal(encodeAbi(['(uint8,uint256,address)[]'], [infos]), castInfos);
-  assert.deepEqual(decodeReturn(['(uint8,uint256,address)[]'], castInfos), [infos]);
+  assert.deepEqual(nft.getTokenInfos.decodeResult(castInfos), [infos]);
   const ids = [111112, 116666, 111113];
   assert.equal(ethereumTokenIdsHash(ids), '0x9b86e2acc7b70d77172ef248460e61b40ff43b920fa8cb4e27fb3640849e7b3c');
   assert.notEqual(ethereumTokenIdsHash([...ids].reverse()), ethereumTokenIdsHash(ids));
@@ -122,12 +170,17 @@ test('delivery and claim digests and calldata match Solidity-generated fixtures'
   assert.equal(crateClaimDigest({ ...domain, ...fixture.claim }), fixture.claim.digest);
   assert.equal(recoverEthereumAddress(fixture.delivery.digest, fixture.delivery.signature), fixture.signer);
   assert.equal(recoverEthereumAddress(fixture.claim.digest, fixture.claim.signature), fixture.signer);
-  assert.equal(encodeCall(ETHEREUM_FUNCTIONS.redeemForDelivery,
-    ['uint256[]', '(uint256,address,uint256,uint256,bytes32,uint256)', 'bytes'],
-    [fixture.delivery.tokenIds, [fixture.delivery.orderId, fixture.wallet, fixture.delivery.fee, fixture.delivery.deadline, fixture.delivery.receiptIdsHash,
-      fixture.delivery.configId], fixture.delivery.signature]), fixture.delivery.calldata);
-  assert.equal(encodeCall('claimCrateReceipt(uint256,bytes32,uint256,bytes)', ['uint256', 'bytes32', 'uint256', 'bytes'],
-    [fixture.claim.receiptId, fixture.claim.claimId, fixture.claim.deadline, fixture.claim.signature]), fixture.claim.calldata);
+  const { delivery, claim, wallet } = fixture;
+  const quote = { wallet, configId: delivery.configId, receiptIdsHash: delivery.receiptIdsHash,
+    fee: delivery.fee, deadline: delivery.deadline, orderId: delivery.orderId };
+  assert.equal(nft.redeemForDelivery.encode(delivery.tokenIds, quote, delivery.signature), delivery.calldata);
+  assert.deepEqual(nft.redeemForDelivery.decodeInput(delivery.calldata), [delivery.tokenIds.map(BigInt), {
+    ...quote, orderId: BigInt(quote.orderId), fee: BigInt(quote.fee),
+    configId: BigInt(quote.configId), deadline: BigInt(quote.deadline),
+  }, delivery.signature]);
+  assert.equal(nft.claimCrateReceipt.encode(claim.receiptId, claim.claimId, claim.deadline, claim.signature), claim.calldata);
+  assert.deepEqual(nft.claimCrateReceipt.decodeInput(claim.calldata),
+    [BigInt(claim.receiptId), claim.claimId, BigInt(claim.deadline), claim.signature]);
 });
 
 test('batch calldata and ordered crate hashes match Solidity-generated fixtures', () => {
@@ -135,15 +188,15 @@ test('batch calldata and ordered crate hashes match Solidity-generated fixtures'
     calls: { unboxCratesUnsorted: string; allocateRelics2: string; claimRelic18: string; unboxRelic18: string; getTokenInfos: string; previewTokenURIs: string };
     batchUnbox: { tokenIds: number[]; artworkCount: number; tokenIdsHash: string };
   };
-  assert.equal(encodeCall(ETHEREUM_FUNCTIONS.unboxCrates, ['uint256[]'], [fixture.batchUnbox.tokenIds]), fixture.calls.unboxCratesUnsorted);
+  assert.equal(nft.unboxCrates.encode(fixture.batchUnbox.tokenIds), fixture.calls.unboxCratesUnsorted);
   assert.equal(encodeCall(ETHEREUM_FUNCTIONS.allocateRelics, ['uint256'], [2]), fixture.calls.allocateRelics2);
-  assert.equal(encodeCall(ETHEREUM_FUNCTIONS.claimRelic, ['uint256'], [18]), fixture.calls.claimRelic18);
-  assert.equal(encodeCall(ETHEREUM_FUNCTIONS.unboxRelic, ['uint256'], [117189]), fixture.calls.unboxRelic18);
+  assert.equal(nft.claimRelic.encode(18), fixture.calls.claimRelic18);
+  assert.equal(nft.unboxRelic.encode(117189), fixture.calls.unboxRelic18);
   assert.equal(ethereumTokenIdsHash(fixture.batchUnbox.tokenIds), fixture.batchUnbox.tokenIdsHash);
   assert.equal(parseEthereumCrateBatch(fixture.batchUnbox.tokenIds.map(String))?.artworkCount, fixture.batchUnbox.artworkCount);
   assert.equal(fixture.batchUnbox.tokenIds.flatMap(id => physicalCrateArtworkIds(id - 111111)).length, fixture.batchUnbox.artworkCount);
-  assert.equal(encodeCall(ETHEREUM_FUNCTIONS.tokenInfos, ['uint256[]'], [[1, 0, 111112]]), fixture.calls.getTokenInfos);
-  assert.equal(encodeCall(ETHEREUM_FUNCTIONS.previewTokenURIs, ['uint8[]', 'uint256[]'], [[4, 1, 5], [111111, 42, 5555]]), fixture.calls.previewTokenURIs);
+  assert.equal(nft.getTokenInfos.encode([1, 0, 111112]), fixture.calls.getTokenInfos);
+  assert.equal(tools.previewTokenURIs.encode([4, 1, 5], [111111, 42, 5555]), fixture.calls.previewTokenURIs);
 });
 
 test('crate token IDs are canonical decimal strings and batch counts preserve the ordered selection', () => {
@@ -177,6 +230,10 @@ test('events decode only the configured contract and retain exact uint256 token 
   assert.equal(events[0].name, 'Transfer');
   assert.equal(events[1].name, 'DeliveryRedeemed');
   if (events[1].name === 'DeliveryRedeemed') {
+    assert.equal(events[1].orderId, 42);
+    assert.equal(events[1].wallet, WALLET);
+    assert.equal(events[1].fee, '5');
+    assert.deepEqual(events[1].tokenIds, ['111112', '1']);
     assert.deepEqual(events[1].receiptIds, ['2000001', '1000001']);
     assert.equal(events[1].configId, CONFIG_ID);
   }

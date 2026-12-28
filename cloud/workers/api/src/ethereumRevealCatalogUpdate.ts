@@ -1,4 +1,4 @@
-import { encodeCall } from '../../../../shared/ethereum/abi.js';
+import * as nft from '../../../../shared/ethereum/nft111k.generated.js';
 import { ethereumTokenMetadataUri } from '../../../../shared/ethereum/metadataUri.js';
 import { readEthereumRevealDeployment, type EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
 import type { EthereumRevealCatalogUpdateRequest, EthereumRevealCatalogUpdateResult } from '../../../../shared/ethereum/revealMaintenance.js';
@@ -64,7 +64,7 @@ export class EthereumRevealCatalogUpdate {
       retryAfterMs: phase === 'observing' ? Math.max(0, Math.min(5_000, (record?.observationUntilMs ?? 0) - Date.now()))
         : phase === 'publishing' && status && status.published < status.frozen ? 1_000 : 0,
       ...(phase === 'complete' ? { refreshTransaction: { chainId: deployment.chainId, to: deployment.contractAddress,
-        data: encodeCall('setBaseURI(string)', ['string'], [deployment.metadataBaseUri]), value: '0x0' as const } } : {}) };
+        data: nft.setBaseURI.encode(deployment.metadataBaseUri), value: '0x0' as const } } : {}) };
   }
 
   async run(value: unknown, deployment: EthereumRevealDeployment): Promise<EthereumRevealCatalogUpdateResult> {

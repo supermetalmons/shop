@@ -8,7 +8,7 @@ export async function withValidationWorkspace(root, kind, action) {
   if (kind !== 'ethereum') throw new Error(`Unknown validation workspace: ${kind}`);
   const directory = mkdtempSync(join(tmpdir(), `mons-${kind}-validation-`));
   try {
-    const scopes = ['package.json', 'onchain/ethereum', 'shared', 'src/ethereum/discounts', 'scripts/ethereum-metadata/lock.ts',
+    const scopes = ['package.json', 'onchain/ethereum', 'shared', 'src/ethereum/discounts', 'scripts/shared/nft111k.generated.ts', 'scripts/ethereum-metadata/lock.ts',
       'scripts/shared/ethereum111kReleaseLocations.ts', 'scripts/shared/ownershipFile.ts', 'scripts/shared/durableFile.ts', 'scripts/shared/durableJsonJournal.ts',
       'scripts/shared/asyncD1MaintenanceQuery.ts', 'scripts/shared/commerceD1Maintenance.ts', 'scripts/shared/d1MaintenanceRunner.ts',
       'scripts/shared/cloudflareCli.ts', 'scripts/shared/d1Query.mjs', 'scripts/shared/operatorParent.cjs',

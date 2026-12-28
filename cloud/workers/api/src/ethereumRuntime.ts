@@ -1,8 +1,8 @@
 import { resolveEthereum111kConfig } from '../../../../shared/ethereum/config.js';
 import type { Ethereum111kConfig } from '../../../../shared/ethereum/api.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
-import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
-import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_RELICS, ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
+import * as nft from '../../../../shared/ethereum/nft111k.generated.js';
+import { ETHEREUM_MAX_RELICS, ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
 import { EthereumApiError } from './ethereumError.js';
 import { isRecord } from './dataAccess.js';
 import { rpcInteger } from '../../../../shared/ethereum/rpcValue.js';
@@ -96,11 +96,10 @@ export function requireEthereumContract(context: EthereumReadContext): string {
 
 export async function ethereumRelicInterfaceAvailable(context: EthereumReadContext): Promise<boolean> {
   context.relicInterfaceCheck ??= (async () => {
-    const [maximum, mask] = await ethereumCallBatch(context, [encodeCall('MAX_RELICS()', [], []),
-      encodeCall(ETHEREUM_FUNCTIONS.relicClaimedMask, [], [])]);
+    const [maximum, mask] = await ethereumCallBatch(context, [nft.MAX_RELICS.encode(), nft.getRelicClaimedMask.encode()]);
     return maximum.length === 66 && mask.length === 66 &&
-      decodeReturn(['uint256'], maximum)[0] === BigInt(ETHEREUM_MAX_RELICS) &&
-      (decodeReturn(['uint256'], mask)[0] as bigint) < 1n << BigInt(ETHEREUM_MAX_RELICS);
+      nft.MAX_RELICS.decodeResult(maximum)[0] === BigInt(ETHEREUM_MAX_RELICS) &&
+      nft.getRelicClaimedMask.decodeResult(mask)[0] < 1n << BigInt(ETHEREUM_MAX_RELICS);
   })();
   return context.relicInterfaceCheck;
 }

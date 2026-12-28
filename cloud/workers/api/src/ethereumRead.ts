@@ -1,13 +1,13 @@
 import { ethereumPublicRoutes as routes } from '../../../../shared/api/ethereumPublic.js';
 import { validatedResult } from './httpResponse.js';
-import { encodeCall, decodeReturn } from '../../../../shared/ethereum/abi.js';
+import * as nft from '../../../../shared/ethereum/nft111k.generated.js';
 import type { EthereumStats, EthereumInventoryResponse } from '../../../../shared/ethereum/api.js';
 import type { EthereumInventoryItem, EthereumItemKind, EthereumMetadata } from '../../../../shared/ethereum/protocol.js';
 import { isEthereumMetadataImage } from '../../../../shared/ethereum/metadataImage.js';
 import { fixedEthereumMetadata } from '../../../../shared/ethereum/fixedMetadata.js';
 import { ethereumTokenMetadataUri } from '../../../../shared/ethereum/metadataUri.js';
 import {
-  ETHEREUM_CRATES_PER_WAREHOUSE, ETHEREUM_FUNCTIONS, ETHEREUM_INVENTORY_EXPECTED_REQUEST_SIZE, ETHEREUM_ITEM_KINDS,
+  ETHEREUM_CRATES_PER_WAREHOUSE, ETHEREUM_INVENTORY_EXPECTED_REQUEST_SIZE, ETHEREUM_ITEM_KINDS,
   ETHEREUM_MAX_TOKEN_INFO_BATCH_SIZE, ethereumAssetId, ethereumHexQuantity, ethereumItemKind,
   ethereumItemDisplayIdMaximum, ethereumMetadataTokenId, isPossibleArtworkMintCount, normalizeEthereumTokenId,
 } from '../../../../shared/ethereum/protocol.js';
@@ -127,9 +127,9 @@ function readChunks<T>(values: T[], size: number): T[][] {
 
 export async function ethereumTokenInfos(context: EthereumCollectionReadContext, ids: string[], blockReference = 'latest'): Promise<EthereumTokenInfo[]> {
   const batches = readChunks(ids, ETHEREUM_MAX_TOKEN_INFO_BATCH_SIZE);
-  const values = await ethereumCallBatch(context, batches.map((batch) => encodeCall(ETHEREUM_FUNCTIONS.tokenInfos, ['uint256[]'], [batch])), blockReference);
+  const values = await ethereumCallBatch(context, batches.map(batch => nft.getTokenInfos.encode(batch)), blockReference);
   return values.flatMap((value, index) => {
-    const [rows] = decodeReturn(['(uint8,uint256,address)[]'], value);
+    const [rows] = nft.getTokenInfos.decodeResult(value);
     if (!Array.isArray(rows) || rows.length !== batches[index].length) throw new EthereumApiError('unavailable', 'Ethereum token information is incomplete.');
     return rows.flatMap(([rawKind, rawDisplayId, rawOwner], itemIndex) => {
       if (rawKind === 0n && rawDisplayId === 0n && rawOwner === ZERO_ADDRESS) return [];
@@ -249,7 +249,7 @@ async function readEthereumCollectionStats(context: EthereumCollectionReadContex
   if (!await ethereumRelicInterfaceAvailable(context)) {
     throw new EthereumApiError('failed-precondition', 'The Ethereum collection does not support relic allocations.');
   }
-  const statsData = await ethereumCall(context, encodeCall(ETHEREUM_FUNCTIONS.stats, ['address'], [owner ?? ZERO_ADDRESS]));
+  const statsData = await ethereumCall(context, nft.stats.encode(owner ?? ZERO_ADDRESS));
   return ethereumCollectionStatsFromData(context, owner, statsData);
 }
 

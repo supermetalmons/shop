@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { encodeCall } from '../../../../shared/ethereum/abi.js';
-import { ETHEREUM_FUNCTIONS } from '../../../../shared/ethereum/protocol.js';
+import * as nft from '../../../../shared/ethereum/nft111k.generated.js';
 import { getStandaloneOwnerHatchingBatch, ownerHatchingCatalogSha256 } from '../../../../shared/ethereum/ownerHatchingCatalog.js';
 import { ethereumTokenMetadataUri } from '../../../../shared/ethereum/metadataUri.js';
 import { redactOwnerHatchingCursor, type OwnerHatchingMaintenanceRequest, type OwnerHatchingMaintenanceResult } from '../../../../shared/ethereum/ownerHatchingMaintenance.js';
@@ -110,7 +109,7 @@ export class EthereumOwnerHatchingOperations {
   private scanSnapshot(deployment: EthereumRevealDeployment) {
     return withEthereumReadProvider(this.context(deployment), async context => {
       const snapshot = await ethereumBlockSnapshot(context);
-      const [statsData] = await ethereumCallBatch(context, [encodeCall(ETHEREUM_FUNCTIONS.stats, ['address'], [`0x${'0'.repeat(40)}`])], snapshot.blockHash);
+      const [statsData] = await ethereumCallBatch(context, [nft.stats.encode(`0x${'0'.repeat(40)}`)], snapshot.blockHash);
       const stats = ethereumCollectionStatsFromData(context, null, statsData);
       await verifyEthereumBlockSnapshot(context, snapshot);
       return { ...snapshot, total: stats.artworksMinted };

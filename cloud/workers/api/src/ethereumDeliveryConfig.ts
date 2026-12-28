@@ -1,4 +1,4 @@
-import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
+import * as nft from '../../../../shared/ethereum/nft111k.generated.js';
 import { ETHEREUM_MAX_DELIVERY_CONFIGS } from '../../../../shared/ethereum/protocol.js';
 import { EthereumApiError } from './ethereumError.js';
 import { ethereumCall, requireEthereumContract, type EthereumContext } from './ethereumRuntime.js';
@@ -19,12 +19,12 @@ export async function resolveEthereumDeliveryConfig(context: EthereumContext): P
   if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) invalidConfig();
   const configId = requireEthereumDeliveryConfigId(Number(raw));
   const contract = requireEthereumContract(context);
-  const result = await ethereumCall(context, encodeCall('deliveryConfigs(uint256)', ['uint256'], [configId]));
+  const result = await ethereumCall(context, nft.deliveryConfigs.encode(configId));
   if (result.length !== 2 + 64 * 6) invalidConfig();
-  let fields: unknown[];
-  try { fields = decodeReturn(['address', 'address', 'uint16', 'uint256', 'uint256', 'uint256'], result); }
+  let fields;
+  try { fields = nft.deliveryConfigs.decodeResult(result); }
   catch { invalidConfig(); }
-  const [receiver1, receiver2, share, received, released1, released2] = fields as [string, string, bigint, bigint, bigint, bigint];
+  const [receiver1, receiver2, share, received, released1, released2] = fields;
   if (receiver1 === ZERO || receiver1 === contract || receiver2 === contract || receiver1 === receiver2 ||
     (receiver2 === ZERO ? share !== 0n : share === 0n || share >= 10_000n)) invalidConfig();
   const entitlement2 = received * share / 10_000n;

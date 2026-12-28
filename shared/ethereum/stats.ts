@@ -1,10 +1,7 @@
 import { decodeReturn } from './abi.ts';
+import { STATS_FIELDS } from './nft111kSignatures.generated.ts';
+import { stats } from './nft111k.generated.ts';
 import { ETHEREUM_CRATES_PER_RELIC, ETHEREUM_CRATES_PER_WAREHOUSE, ETHEREUM_MAX_DISCOUNT_ALLOWANCE, ETHEREUM_MAX_RELICS, ethereumItemDisplayIdMaximum } from './protocol.ts';
-
-const STATS_TYPES = [
-  'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'bool', 'bytes32', 'uint256',
-  'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'uint256',
-] as const;
 
 export function decode111kStats(raw: unknown) {
   if (typeof raw !== 'string') return null;
@@ -13,7 +10,7 @@ export function decode111kStats(raw: unknown) {
   const [allocatedCrates, warehousesMinted, artworksMinted, cratePriceWei, warehousePriceWei,
     saleActive, discountMerkleRoot, discountCratePriceWei, discountAllowance, discountUsed,
     relicsAllocated, relicsMinted, maxDiscountedMints, totalDiscountedMints, publicRelicsMinted = 0n,
-  ] = decodeReturn(STATS_TYPES.slice(0, wordCount), raw) as [
+  ] = wordCount === 15 ? stats.decodeResult(raw)[0] : decodeReturn(STATS_FIELDS.slice(0, wordCount), raw) as [
     bigint, bigint, bigint, bigint, bigint, boolean, string, bigint,
     bigint, bigint, bigint, bigint, bigint?, bigint?, bigint?,
   ];

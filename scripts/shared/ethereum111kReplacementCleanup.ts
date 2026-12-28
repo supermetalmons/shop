@@ -2,7 +2,7 @@ import { readApiWorkerConfig } from './workerConfig.ts';
 import { open, readFile, realpath, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { decodeReturn, encodeCall } from '../../shared/ethereum/abi.ts';
+import * as nft from './nft111k.generated.ts';
 import { ethereumMetadataBaseUri } from '../../shared/ethereum/config.ts';
 import { ETHEREUM_111K_CONTROL_SQL, parseEthereum111kControl } from '../../shared/ethereum/control.ts';
 import { parseEthereumRevealDeployment, type EthereumRevealDeployment } from '../../shared/ethereum/revealDeployment.ts';
@@ -668,11 +668,11 @@ async function verifyChain(release: ReplacementRelease, snapshot: ReplacementSna
   await verify111kReplacementTransactions(release, rpc);
   await verifyRevealDeployment({ ALCHEMY_MI_NOTE_API_KEY: 'replacement-verification' }, snapshot.newDeployment,
     AbortSignal.timeout(45_000), (_input, init) => fetch(endpoint, init));
-  const checks = [[release.contractAddress, 'saleActive()', true], [release.previousContract, 'saleActive()', false],
-    [release.previousContract, 'redemptionsPaused()', true]] as const;
+  const checks = [[release.contractAddress, nft.saleActive, true], [release.previousContract, nft.saleActive, false],
+    [release.previousContract, nft.redemptionsPaused, true]] as const;
   for (const [contract, method, expected] of checks) {
-    const value = await rpc('eth_call', [{ to: contract, data: encodeCall(method, [], []) }, 'latest']);
-    if (typeof value !== 'string' || decodeReturn(['bool'], value)[0] !== expected) throw new Error('Replacement sale or retired-contract pause state is not ready for finalization.');
+    const value = await rpc('eth_call', [{ to: contract, data: method.encode() }, 'latest']);
+    if (typeof value !== 'string' || method.decodeResult(value)[0] !== expected) throw new Error('Replacement sale or retired-contract pause state is not ready for finalization.');
   }
 }
 

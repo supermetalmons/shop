@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createTestHarness } from 'wrangler';
 import nacl from 'tweetnacl';
-import { decodeReturn, encodeCall } from '../shared/ethereum/abi.ts';
+import * as tools from './shared/nft111k.generated.ts';
+import * as nft from '../shared/ethereum/nft111k.generated.ts';
 import { ethereumSignerAddress } from '../shared/ethereum/crypto.ts';
 import { ethereumMetadataBaseUri } from '../shared/ethereum/config.ts';
-import { ETHEREUM_CRATES_PER_RELIC, ETHEREUM_FUNCTIONS, ETHEREUM_MAX_DELIVERY_CONFIGS, ETHEREUM_MAX_RELICS,
+import { ETHEREUM_CRATES_PER_RELIC, ETHEREUM_MAX_DELIVERY_CONFIGS, ETHEREUM_MAX_RELICS,
   ETHEREUM_MAX_UNBOX_QUANTITY, ethereumRelicClaimCount, requireEthereumAddress } from '../shared/ethereum/protocol.ts';
 import { decode111kStats, valid111kDiscountUsage, valid111kRelicSupply } from '../shared/ethereum/stats.ts';
 import { parseInitialDeliveryReceiver, parseProceedsConfig } from '../onchain/ethereum/scripts/proceeds-config.mjs';
@@ -52,9 +53,10 @@ async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
   return body.result;
 }
 
+const call = (data: string) => rpc('eth_call', [{ to: contractAddress, data }, 'latest']);
 const [chainId, client, collectionCode, signerResult] = await Promise.all([
   rpc('eth_chainId'), rpc('web3_clientVersion'), rpc('eth_getCode', [contractAddress, 'latest']),
-  rpc('eth_call', [{ to: contractAddress, data: encodeCall('quoteSigner()', [], []) }, 'latest']),
+  call(nft.quoteSigner.encode()),
 ]);
 if (chainId !== '0x7a69' || typeof client !== 'string' || !client.toLowerCase().includes('anvil')) {
   throw new Error('Start the local Anvil chain before starting this API.');
@@ -63,20 +65,14 @@ if (typeof collectionCode !== 'string' || collectionCode.length < 4) {
   throw new Error('The local deployment is missing. Run npm --prefix onchain/ethereum run deploy:local again.');
 }
 if (requireEthereumAddress(deployment.quoteSigner) !== signer || typeof signerResult !== 'string' ||
-  decodeReturn(['address'], signerResult)[0] !== signer) throw new Error('Local API requires the public A11CE test signer used by deploy:local.');
+  nft.quoteSigner.decodeResult(signerResult)[0] !== signer) throw new Error('Local API requires the public A11CE test signer used by deploy:local.');
 
 const [unboxLimit, tokenInfos, tokenURIs, collectionStats, metadataBaseURI, relicLimit, relicCrates, relicReceiptOffset, relicClaimedMask] = await Promise.all([
-  rpc('eth_call', [{ to: contractAddress, data: encodeCall('MAX_UNBOX_QUANTITY()', [], []) }, 'latest']),
-  rpc('eth_call', [{ to: contractAddress, data: encodeCall(ETHEREUM_FUNCTIONS.tokenInfos, ['uint256[]'], [[]]) }, 'latest']),
-  rpc('eth_call', [{ to: contractAddress, data: encodeCall(ETHEREUM_FUNCTIONS.previewTokenURIs, ['uint8[]', 'uint256[]'], [[], []]) }, 'latest']),
-  rpc('eth_call', [{ to: contractAddress, data: encodeCall(ETHEREUM_FUNCTIONS.stats, ['address'], [`0x${'0'.repeat(40)}`]) }, 'latest']),
-  rpc('eth_call', [{ to: contractAddress, data: encodeCall('baseURI()', [], []) }, 'latest']),
-  rpc('eth_call', [{ to: contractAddress, data: encodeCall('MAX_RELICS()', [], []) }, 'latest']),
-  rpc('eth_call', [{ to: contractAddress, data: encodeCall('CRATES_PER_RELIC()', [], []) }, 'latest']),
-  rpc('eth_call', [{ to: contractAddress, data: encodeCall('RELIC_RECEIPT_OFFSET()', [], []) }, 'latest']),
-  rpc('eth_call', [{ to: contractAddress, data: encodeCall('getRelicClaimedMask()', [], []) }, 'latest']),
+  call(tools.MAX_UNBOX_QUANTITY.encode()), call(nft.getTokenInfos.encode([])), call(tools.previewTokenURIs.encode([], [])),
+  call(nft.stats.encode(`0x${'0'.repeat(40)}`)), call(nft.baseURI.encode()), call(nft.MAX_RELICS.encode()),
+  call(tools.CRATES_PER_RELIC.encode()), call(tools.RELIC_RECEIPT_OFFSET.encode()), call(nft.getRelicClaimedMask.encode()),
 ]);
-if (typeof metadataBaseURI !== 'string' || decodeReturn(['string'], metadataBaseURI)[0] !== deployment.metadataBaseURI) {
+if (typeof metadataBaseURI !== 'string' || nft.baseURI.decodeResult(metadataBaseURI)[0] !== deployment.metadataBaseURI) {
   throw new Error('The local collection metadata base URI does not match its deployment manifest.');
 }
 const stats = decode111kStats(collectionStats);
@@ -88,43 +84,42 @@ if (deployment.maxDiscountedMints !== expectedDiscountCap) {
   throw new Error('The local collection discount cap does not match its deployment manifest.');
 }
 const claimedMask = typeof relicClaimedMask === 'string' && relicClaimedMask.length === 66
-  ? decodeReturn(['uint256'], relicClaimedMask)[0] as bigint : -1n;
+  ? nft.getRelicClaimedMask.decodeResult(relicClaimedMask)[0] : -1n;
 if (claimedMask < 0n || claimedMask >= 1n << BigInt(ETHEREUM_MAX_RELICS) ||
   !stats || BigInt(ethereumRelicClaimCount(Number(claimedMask))) !== stats.relicsMinted + stats.publicRelicsMinted ||
-  typeof unboxLimit !== 'string' || decodeReturn(['uint256'], unboxLimit)[0] !== BigInt(ETHEREUM_MAX_UNBOX_QUANTITY) ||
-  typeof tokenInfos !== 'string' || (decodeReturn(['(uint8,uint256,address)[]'], tokenInfos)[0] as unknown[]).length !== 0 ||
-  typeof tokenURIs !== 'string' || (decodeReturn(['string[]'], tokenURIs)[0] as unknown[]).length !== 0 ||
-  typeof relicLimit !== 'string' || decodeReturn(['uint256'], relicLimit)[0] !== BigInt(ETHEREUM_MAX_RELICS) ||
-  typeof relicCrates !== 'string' || decodeReturn(['uint256'], relicCrates)[0] !== BigInt(ETHEREUM_CRATES_PER_RELIC) ||
-  typeof relicReceiptOffset !== 'string' || decodeReturn(['uint256'], relicReceiptOffset)[0] !== 3_000_000n ||
+  typeof unboxLimit !== 'string' || tools.MAX_UNBOX_QUANTITY.decodeResult(unboxLimit)[0] !== BigInt(ETHEREUM_MAX_UNBOX_QUANTITY) ||
+  typeof tokenInfos !== 'string' || nft.getTokenInfos.decodeResult(tokenInfos)[0].length !== 0 ||
+  typeof tokenURIs !== 'string' || tools.previewTokenURIs.decodeResult(tokenURIs)[0].length !== 0 ||
+  typeof relicLimit !== 'string' || nft.MAX_RELICS.decodeResult(relicLimit)[0] !== BigInt(ETHEREUM_MAX_RELICS) ||
+  typeof relicCrates !== 'string' || tools.CRATES_PER_RELIC.decodeResult(relicCrates)[0] !== BigInt(ETHEREUM_CRATES_PER_RELIC) ||
+  typeof relicReceiptOffset !== 'string' || tools.RELIC_RECEIPT_OFFSET.decodeResult(relicReceiptOffset)[0] !== 3_000_000n ||
   stats.discountUsed !== 0n || !valid111kRelicSupply(stats)) {
   throw new Error('The local collection does not implement the current relic claim availability interface. Run npm --prefix onchain/ethereum run deploy:local again.');
 }
 
-async function proceedsRead(signature: string, types: string[], values: unknown[], resultType: string) {
-  const result = await rpc('eth_call', [{ to: contractAddress, data: encodeCall(signature, types, values) }, 'latest']);
+async function proceedsRead<Args extends unknown[], Result>(
+  method: { encode(...args: Args): string; decodeResult(raw: string): Result }, ...args: Args): Promise<Result> {
+  const result = await call(method.encode(...args));
   if (typeof result !== 'string') throw new Error('Invalid local proceeds contract response.');
-  return decodeReturn([resultType], result)[0];
+  return method.decodeResult(result);
 }
-const [recipientCount, recipients, shares, deliveryConfigCount, initialConfig, selectedConfig, ...accounting] = await Promise.all([
-  proceedsRead('mintRecipientCount()', [], [], 'uint256'),
-  Promise.all(proceeds.mintRecipients.map((_, index) => proceedsRead('mintRecipients(uint256)', ['uint256'], [index], 'address'))),
-  Promise.all(proceeds.mintRecipients.map(address => proceedsRead('mintSharesBps(address)', ['address'], [address], 'uint256'))),
-  proceedsRead('deliveryConfigCount()', [], [], 'uint256'),
-  proceedsRead('deliveryConfigs(uint256)', ['uint256'], [1], '(address,address,uint16,uint256,uint256,uint256)'),
-  proceedsRead('deliveryConfigs(uint256)', ['uint256'], [deliveryConfigId], '(address,address,uint16,uint256,uint256,uint256)'),
-  ...['totalMintReceived()', 'totalMintReleased()']
-    .map(signature => proceedsRead(signature, [], [], 'uint256')),
-  ...proceeds.mintRecipients.flatMap(address => ['mintReleased(address)', 'releasableMint(address)']
-    .map(signature => proceedsRead(signature, ['address'], [address], 'uint256'))),
+const [[recipientCount], recipients, shares, [deliveryConfigCount], initialConfig, selectedConfig, ...accounting] = await Promise.all([
+  proceedsRead(tools.mintRecipientCount),
+  Promise.all(proceeds.mintRecipients.map((_, index) => proceedsRead(tools.mintRecipients, index))),
+  Promise.all(proceeds.mintRecipients.map(address => proceedsRead(tools.mintSharesBps, address))),
+  proceedsRead(tools.deliveryConfigCount),
+  proceedsRead(nft.deliveryConfigs, 1),
+  proceedsRead(nft.deliveryConfigs, deliveryConfigId),
+  proceedsRead(tools.totalMintReceived), proceedsRead(tools.totalMintReleased),
+  ...proceeds.mintRecipients.flatMap(address => [proceedsRead(tools.mintReleased, address), proceedsRead(tools.releasableMint, address)]),
 ]);
 if (recipientCount !== BigInt(proceeds.mintRecipients.length) ||
-  !Array.isArray(recipients) || recipients.some((recipient, index) => recipient !== proceeds.mintRecipients[index]) ||
-  !Array.isArray(shares) || shares.some((share, index) => share !== BigInt(proceeds.mintSharesBps[index])) ||
+  !Array.isArray(recipients) || recipients.some(([recipient], index) => recipient !== proceeds.mintRecipients[index]) ||
+  !Array.isArray(shares) || shares.some(([share], index) => share !== BigInt(proceeds.mintSharesBps[index])) ||
   typeof deliveryConfigCount !== 'bigint' || deliveryConfigCount < 1n || deliveryConfigCount > BigInt(ETHEREUM_MAX_DELIVERY_CONFIGS) ||
   !Array.isArray(initialConfig) || initialConfig[0] !== initialDeliveryReceiver || initialConfig[1] !== `0x${'0'.repeat(40)}` || initialConfig[2] !== 0n ||
   !Array.isArray(selectedConfig) || selectedConfig[0] === `0x${'0'.repeat(40)}` ||
-  accounting.some(value => typeof value !== 'bigint')) {
+  accounting.some(([value]) => typeof value !== 'bigint')) {
   throw new Error('The local collection does not match its proceeds configuration. Run npm --prefix onchain/ethereum run deploy:local again.');
 }
 

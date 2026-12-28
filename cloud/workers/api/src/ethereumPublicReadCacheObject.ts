@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
-import { decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
+import * as nft from '../../../../shared/ethereum/nft111k.generated.js';
 import type { EthereumStats } from '../../../../shared/ethereum/api.js';
-import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_RELICS } from '../../../../shared/ethereum/protocol.js';
+import { ETHEREUM_MAX_RELICS } from '../../../../shared/ethereum/protocol.js';
 import { dmxSaleCacheName, readDmxSaleConfig, saleConfig } from './dmxSaleState.js';
 import type { DmxSaleChainId, DmxSaleConfig } from '../../../../shared/ethereum/dmxSale.js';
 import { EthereumApiError } from './ethereumError.js';
@@ -92,12 +92,11 @@ export class EthereumPublicReadCacheObject extends DurableObject<Env> {
     const key = await sha256Hex(JSON.stringify([context.config.chainId, context.config.contractAddress, deploymentKey,
       context.providerAttempt?.provider, context.providerAttempt?.url]));
     const checkMaximum = (this.maximumRelicsVerified.get(key) ?? 0) <= now;
-    const calls = [encodeCall(ETHEREUM_FUNCTIONS.relicClaimedMask, [], []),
-      encodeCall(ETHEREUM_FUNCTIONS.stats, ['address'], [owner ?? '0x0000000000000000000000000000000000000000'])];
-    if (checkMaximum) calls.push(encodeCall('MAX_RELICS()', [], []));
+    const calls = [nft.getRelicClaimedMask.encode(), nft.stats.encode(owner ?? '0x0000000000000000000000000000000000000000')];
+    if (checkMaximum) calls.push(nft.MAX_RELICS.encode());
     const [mask, stats, maximum] = await ethereumCallBatch(context, calls);
-    if (mask.length !== 66 || (decodeReturn(['uint256'], mask)[0] as bigint) >= 1n << BigInt(ETHEREUM_MAX_RELICS) ||
-      checkMaximum && (maximum.length !== 66 || decodeReturn(['uint256'], maximum)[0] !== BigInt(ETHEREUM_MAX_RELICS))) {
+    if (mask.length !== 66 || nft.getRelicClaimedMask.decodeResult(mask)[0] >= 1n << BigInt(ETHEREUM_MAX_RELICS) ||
+      checkMaximum && (maximum.length !== 66 || nft.MAX_RELICS.decodeResult(maximum)[0] !== BigInt(ETHEREUM_MAX_RELICS))) {
       throw new EthereumApiError('failed-precondition', 'The Ethereum collection does not support relic allocations.');
     }
     if (checkMaximum) {

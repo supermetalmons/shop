@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { randomInt } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { keccak_256 } from '@noble/hashes/sha3.js';
-import { encodeCall, decodeReturn, decodeEventLogs } from '../../shared/ethereum/abi.ts';
+import { decodeEventLogs } from '../../shared/ethereum/abi.ts';
+import * as tools from '../shared/nft111k.generated.ts';
+import * as nft from '../../shared/ethereum/nft111k.generated.ts';
 import { deliveryDigest, ethereumReceiptIdsHash, recoverEthereumAddress } from '../../shared/ethereum/crypto.ts';
 import { RECEIPT_COLLECTION, RECEIPT_CONFIRMATIONS, ZERO_ADDRESS, receiptSha256, validateReceiptProof,
   type ReceiptAuthorization, type ReceiptChainProof, type ReceiptChainSnapshot, type ReceiptPlan,
@@ -11,8 +13,6 @@ import { operationPaths, readReceiptJson, readReceiptPlan, receiptEvidenceExists
 import { createReceiptRpc, receiptInteger, type ReceiptRpc } from './rpc.ts';
 import { decodeReceiptTransaction, type ReceiptSigner } from './signers.ts';
 
-const REDEEM = 'redeemForDelivery(uint256[],(uint256,address,uint256,uint256,bytes32,uint256),bytes)';
-const TYPES = ['uint256[]', '(uint256,address,uint256,uint256,bytes32,uint256)', 'bytes'];
 export type ReceiptChainDependencies = {
   rpc?: ReceiptRpc; signer?: ReceiptSigner; now?: () => number;
   decodeTransaction?: typeof decodeReceiptTransaction; requireFinalized?: boolean; writeObservation?: boolean;
@@ -24,33 +24,34 @@ export function receiptTransactionHash(raw: string): string {
   return `0x${Buffer.from(keccak_256(Buffer.from(raw.slice(2), 'hex'))).toString('hex')}`;
 }
 export function createReceiptOrderId(): number { return 2 ** 32 + randomInt(2 ** 32); }
-const call = async (rpc: ReceiptRpc, signature: string, inputs: string[], values: unknown[], outputs: string[], block: unknown) =>
-  decodeReturn(outputs, await rpc('eth_call', [{ to: RECEIPT_COLLECTION.contractAddress, data: encodeCall(signature, inputs, values) }, block]));
+async function call<Args extends unknown[], Result>(rpc: ReceiptRpc, block: { blockHash: string; requireCanonical: boolean },
+  method: { encode(...args: Args): string; decodeResult(raw: string): Result }, ...args: Args): Promise<Result> {
+  const data = method.encode(...args);
+  return method.decodeResult(await rpc('eth_call', [{ to: RECEIPT_COLLECTION.contractAddress, data }, block]));
+}
 export async function readReceiptChainSnapshot(holder: string, tokenIds: string[], receiptIds: string[], orderId: number,
   rpc: ReceiptRpc = createReceiptRpc()): Promise<ReceiptChainSnapshot> {
   assert.equal(await rpc('eth_chainId'), '0x1', 'RPC is not Ethereum mainnet');
   const block = await rpc('eth_getBlockByNumber', ['latest', false]);
   const at = { blockHash: block.hash, requireCanonical: true };
-  const entries = await Promise.all([
+  const all = [...tokenIds, ...receiptIds];
+  const [runtime, holderCode, [quoteSigner], [redemptionsPaused], deliveryConfig, [orderUsed], [infos], [baseURI],
+    nonce, pendingNonce, balance] = await Promise.all([
     rpc('eth_getCode', [RECEIPT_COLLECTION.contractAddress, at]), rpc('eth_getCode', [holder, at]),
-    call(rpc, 'quoteSigner()', [], [], ['address'], at), call(rpc, 'redemptionsPaused()', [], [], ['bool'], at),
-    call(rpc, 'deliveryConfigs(uint256)', ['uint256'], [1], ['address', 'address', 'uint16', 'uint256', 'uint256', 'uint256'], at),
-    call(rpc, 'usedDeliveryOrders(uint256)', ['uint256'], [orderId], ['bool'], at),
-    call(rpc, 'getTokenInfos(uint256[])', ['uint256[]'], [[...tokenIds, ...receiptIds]], ['(uint8,uint256,address)[]'], at),
-    call(rpc, 'baseURI()', [], [], ['string'], at), rpc('eth_getTransactionCount', [holder, 'latest']),
+    call(rpc, at, nft.quoteSigner), call(rpc, at, tools.redemptionsPaused),
+    call(rpc, at, nft.deliveryConfigs, 1), call(rpc, at, nft.usedDeliveryOrders, orderId),
+    call(rpc, at, nft.getTokenInfos, all), call(rpc, at, nft.baseURI),
+    rpc('eth_getTransactionCount', [holder, 'latest']),
     rpc('eth_getTransactionCount', [holder, 'pending']), rpc('eth_getBalance', [holder, 'pending']),
   ]);
-  assert.equal(receiptTransactionHash(entries[0]), RECEIPT_COLLECTION.runtimeHash, 'Unexpected collection runtime');
-  assert.equal(entries[7][0], RECEIPT_COLLECTION.metadataBaseUri, 'Unexpected metadata namespace');
+  assert.equal(receiptTransactionHash(runtime), RECEIPT_COLLECTION.runtimeHash, 'Unexpected collection runtime');
+  assert.equal(baseURI, RECEIPT_COLLECTION.metadataBaseUri, 'Unexpected metadata namespace');
   assert.equal((await rpc('eth_getBlockByNumber', [block.number, false])).hash, block.hash, 'Chain snapshot reorganized');
-  const all = [...tokenIds, ...receiptIds];
-  const infos = entries[6][0] as [bigint, bigint, string][];
   assert.equal(infos.length, all.length, 'Incomplete token information');
   return { blockNumber: receiptInteger(block.number), blockHash: block.hash, timestamp: receiptInteger(block.timestamp),
-    baseFeeWei: BigInt(block.baseFeePerGas).toString(), holderCode: entries[1], quoteSigner: entries[2][0] as string,
-    redemptionsPaused: entries[3][0] as boolean, deliveryConfig: entries[4].map(String), orderUsed: entries[5][0] as boolean,
+    baseFeeWei: BigInt(block.baseFeePerGas).toString(), holderCode, quoteSigner, redemptionsPaused, deliveryConfig: deliveryConfig.map(String), orderUsed,
     tokens: infos.map(([kind, displayId, owner], index) => ({ tokenId: all[index], kind: Number(kind), displayId: String(displayId), owner })),
-    nonce: receiptInteger(entries[8]), pendingNonce: receiptInteger(entries[9]), etherBalanceWei: BigInt(entries[10]).toString() };
+    nonce: receiptInteger(nonce), pendingNonce: receiptInteger(pendingNonce), etherBalanceWei: BigInt(balance).toString() };
 }
 export function requireReceiptBefore(state: ReceiptChainSnapshot, input: Pick<ReceiptPlan, 'holder' | 'tokenIds' | 'receiptIds'>,
   frozen?: ReceiptChainSnapshot): void {
@@ -80,8 +81,7 @@ function quoteFor(plan: ReceiptPlan, deadline: number): ReceiptQuote {
     receiptIdsHash: ethereumReceiptIdsHash(plan.receiptIds), configId: 1 };
 }
 export function receiptRedemptionData(plan: Pick<ReceiptPlan, 'tokenIds'>, quote: ReceiptQuote, signature: string): string {
-  return encodeCall(REDEEM, TYPES, [plan.tokenIds,
-    [quote.orderId, quote.wallet, quote.fee, quote.deadline, quote.receiptIdsHash, quote.configId], signature]);
+  return nft.redeemForDelivery.encode(plan.tokenIds, quote, signature);
 }
 export function validateReceiptAuthorization(record: ReceiptAuthorization, plan: ReceiptPlan): void {
   assert.equal(record.version, 1);
@@ -231,12 +231,16 @@ export function validateReceiptRedemptionEvents(plan: Pick<ReceiptPlan, 'holder'
     { name: 'DeliveryRedeemed', orderId: plan.orderId, wallet: plan.holder, fee: '0', tokenIds: plan.tokenIds, receiptIds: plan.receiptIds, configId: plan.configId },
   ], 'Receipt redemption events do not match the frozen selection');
 }
-function validateOnchainCalldata(plan: ReceiptPlan, transaction: any): void {
-  assert.equal(transaction.input.slice(0, 10), encodeCall(REDEEM, [], []));
-  const [ids, tuple, signature] = decodeReturn(TYPES, `0x${transaction.input.slice(10)}`) as [bigint[], [bigint, string, bigint, bigint, string, bigint], string];
+function validateOnchainCalldata(plan: ReceiptPlan, data: string): void {
+  const decoded = nft.redeemForDelivery.decodeInput(data);
+  assert.ok(decoded, 'Unexpected receipt redemption method');
+  const [ids, { orderId, wallet, fee, deadline, receiptIdsHash, configId }, signature] = decoded;
   assert.deepEqual(ids.map(String), plan.tokenIds);
-  const quote = { orderId: Number(tuple[0]), wallet: tuple[1], fee: String(tuple[2]), deadline: Number(tuple[3]), receiptIdsHash: tuple[4], configId: Number(tuple[5]) } as ReceiptQuote;
-  validateReceiptAuthorization({ version: 1, planSha256: plan.planSha256, quote, signature, data: transaction.input,
+  assert.equal(fee, BigInt(plan.feeWei));
+  assert.equal(configId, BigInt(plan.configId));
+  const quote: ReceiptQuote = { orderId: Number(orderId), wallet, fee: plan.feeWei,
+    deadline: Number(deadline), receiptIdsHash, configId: plan.configId };
+  validateReceiptAuthorization({ version: 1, planSha256: plan.planSha256, quote, signature, data,
     digest: deliveryDigest({ ...quote, chainId: 1, contractAddress: plan.scope.contractAddress, tokenIds: plan.tokenIds }), signedAt: '' }, plan);
 }
 export async function verifyReceiptChain(directory: string, dependencies: ReceiptChainDependencies = {}): Promise<ReceiptChainVerification> {
@@ -262,7 +266,7 @@ export async function verifyReceiptChain(directory: string, dependencies: Receip
   assert.equal(transaction.to.toLowerCase(), plan.scope.contractAddress);
   assert.equal(receiptInteger(transaction.nonce), plan.before.nonce);
   assert.equal(BigInt(transaction.value), 0n);
-  validateOnchainCalldata(plan, transaction);
+  validateOnchainCalldata(plan, transaction.input);
   validateReceiptRedemptionEvents(plan, receipt.logs, plan.scope.contractAddress);
   const after = await (dependencies.readSnapshot ?? readReceiptChainSnapshot)(plan.holder, plan.tokenIds, plan.receiptIds, plan.orderId, rpc);
   const receiptBlockNumber = receiptInteger(receipt.blockNumber);
@@ -280,8 +284,8 @@ export async function verifyReceiptChain(directory: string, dependencies: Receip
   const tokenURIs: string[] = [];
   for (let offset = 0; offset < plan.tokenIds.length; offset += 30) {
     const ids = plan.tokenIds.slice(offset, offset + 30);
-    tokenURIs.push(...(await call(rpc, 'previewTokenURIs(uint8[],uint256[])', ['uint8[]', 'uint256[]'],
-      [ids.map(() => 4), ids], ['string[]'], at))[0] as string[]);
+    const [uris] = await call(rpc, at, tools.previewTokenURIs, ids.map(() => 4), ids);
+    tokenURIs.push(...uris);
   }
   const proof: ReceiptChainProof = { version: 1, status: 'confirmed', planSha256: plan.planSha256, chainId: 1,
     contractAddress: plan.scope.contractAddress, holder: plan.holder, tokenIds: plan.tokenIds, receiptIds: plan.receiptIds,

@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { encodeCall } from '../../shared/ethereum/abi.ts';
+import { stats } from '../../shared/ethereum/nft111k.generated.ts';
 import { decode111kStats } from '../../shared/ethereum/stats.ts';
 import { readBoundedResponseJson } from '../../shared/boundedResponse.ts';
 import { rpcInteger, validEthereumRpcResponse, type EthereumRpcEnvelope } from '../../shared/ethereum/rpcValue.ts';
@@ -55,7 +55,7 @@ export async function verifyQuickNodeProvider(options: { contract: string; trans
   if (!head || !validHash(head.hash)) throw new Error('Invalid provider block.');
   const observedBlock = rpcInteger(head.number);
   const canonical = { blockHash: head.hash, requireCanonical: true };
-  const data = encodeCall('stats(address)', ['address'], ['0x0000000000000000000000000000000000000000']);
+  const data = stats.encode('0x0000000000000000000000000000000000000000');
   let pinned: unknown;
   await check('pinned-contract-statistics', async () => {
     pinned = await rpc('eth_call', [{ to: options.contract, data }, head.number]);

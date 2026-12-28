@@ -1,5 +1,5 @@
-import { decodeReturn, encodeCall } from '../../shared/ethereum/abi';
-import { ETHEREUM_FUNCTIONS, type EthereumContainerKind } from '../../shared/ethereum/protocol';
+import * as nft from '../../shared/ethereum/nft111k.generated';
+import type { EthereumContainerKind } from '../../shared/ethereum/protocol';
 import { migrateEthereumRevealJob, readEthereumTransaction, writeEthereumStorage, type EthereumSubmission } from './state';
 
 import {
@@ -146,26 +146,30 @@ export function migrateEthereumDropOperation(scope: string, onReadError?: () => 
   const { hash: savedHash, awaitingHash, ...legacy } = transaction;
   if (!['mint', 'relic-claim', 'unbox'].includes(legacy.action) || !legacy.intent) return;
   const methods = [
-    [ETHEREUM_FUNCTIONS.mintCrates, 'mint', 'crate', ['uint256']],
-    [ETHEREUM_FUNCTIONS.mintCratesDiscounted, 'mint', 'crate', ['uint256', 'bytes32[]']],
-    [ETHEREUM_FUNCTIONS.mintWarehouses, 'mint', 'warehouse', ['uint256']],
-    [ETHEREUM_FUNCTIONS.claimRelic, 'relic-claim', 'relic', ['uint256']],
-    [ETHEREUM_FUNCTIONS.unboxCrate, 'unbox', 'crate', ['uint256']],
-    [ETHEREUM_FUNCTIONS.unboxCrates, 'unbox', 'crate', ['uint256[]']],
-    [ETHEREUM_FUNCTIONS.unboxWarehouse, 'unbox', 'warehouse', ['uint256']],
-    [ETHEREUM_FUNCTIONS.unboxRelic, 'unbox', 'relic', ['uint256']],
+    [nft.mintCrates, 'mint', 'crate'],
+    [nft.mintCratesDiscounted, 'mint', 'crate'],
+    [nft.mintWarehouses, 'mint', 'warehouse'],
+    [nft.claimRelic, 'relic-claim', 'relic'],
+    [nft.unboxCrate, 'unbox', 'crate'],
+    [nft.unboxCrates, 'unbox', 'crate'],
+    [nft.unboxWarehouse, 'unbox', 'warehouse'],
+    [nft.unboxRelic, 'unbox', 'relic'],
   ] as const;
-  const method = methods.find(([signature, action]) => action === legacy.action && legacy.intent!.data.slice(0, 10) === encodeCall(signature, [], []));
-  if (!method) return;
+  const { data } = legacy.intent;
+  const match = methods.find(([method, action]) => action === legacy.action && data.startsWith(method.selector));
+  if (!match) return;
+  const [method, action, kind] = match;
   try {
-    const [argument] = decodeReturn([...method[3]], `0x${legacy.intent.data.slice(10)}`);
-    const sourceTokenIds = method[1] === 'unbox' ? (Array.isArray(argument) ? argument : [argument]).map(String) : [];
+    const args = method.decodeInput(data);
+    if (!args) return;
+    const [argument] = args;
+    const sourceTokenIds = action === 'unbox' ? (Array.isArray(argument) ? argument : [argument]).map(String) : [];
     const hash = awaitingHash ? undefined : savedHash;
     const id = `legacy-${hash?.slice(2) ?? legacy.submittedAt}`;
-    const operation: EthereumDropOperation = { ...legacy, id, action: method[1], kind: method[2], hash,
-      quantity: method[1] === 'mint' ? Number(argument) : sourceTokenIds.length || 1, sourceTokenIds,
-      discountedQuantity: method[0] === ETHEREUM_FUNCTIONS.mintCratesDiscounted ? Number(argument) : 0,
-      ...(method[1] === 'relic-claim' ? { relicId: Number(argument) } : {}),
+    const operation: EthereumDropOperation = { ...legacy, id, action, kind, hash,
+      quantity: action === 'mint' ? Number(argument) : sourceTokenIds.length || 1, sourceTokenIds,
+      discountedQuantity: method === nft.mintCratesDiscounted ? Number(argument) : 0,
+      ...(action === 'relic-claim' ? { relicId: Number(argument) } : {}),
       ...(!hash || !legacy.transactionSender ? { nonce: undefined } : {}),
     };
     if (valid(operation, scope) && operation.submittedAt + ETHEREUM_DROP_OPERATION_TTL > Date.now()) {

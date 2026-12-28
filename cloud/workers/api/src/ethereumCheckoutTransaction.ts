@@ -1,4 +1,5 @@
-import { decodeEventLogs, decodeReturn, encodeCall } from '../../../../shared/ethereum/abi.js';
+import { decodeEventLogs } from '../../../../shared/ethereum/abi.js';
+import * as nft from '../../../../shared/ethereum/nft111k.generated.js';
 import { ethereumReceiptIdsHash } from '../../../../shared/ethereum/crypto.js';
 import { ethereumReceiptTokenId, isEthereumDeliveryKind } from '../../../../shared/ethereum/protocol.js';
 import { EthereumApiError } from './ethereumError.js';
@@ -27,12 +28,11 @@ async function readCheckoutTransaction(context: EthereumContext, hash: string): 
 }
 
 function matchesDeliveryIntent(transaction: CheckoutTransaction, quote: EthereumDeliveryRow, deadline: number): boolean {
-  if (transaction.to !== quote.contract_address || BigInt(transaction.value) !== BigInt(quote.fee_wei) ||
-    transaction.data.slice(0, 10) !== encodeCall('redeemForDelivery(uint256[],(uint256,address,uint256,uint256,bytes32,uint256),bytes)', [], [])) return false;
+  if (transaction.to !== quote.contract_address || BigInt(transaction.value) !== BigInt(quote.fee_wei)) return false;
   try {
-    const [ids, fields] = decodeReturn(['uint256[]', '(uint256,address,uint256,uint256,bytes32,uint256)', 'bytes'], `0x${transaction.data.slice(10)}`) as
-      [bigint[], [bigint, string, bigint, bigint, string, bigint], string];
-    const [orderId, wallet, fee, expires, receiptIdsHash, configId] = fields;
+    const args = nft.redeemForDelivery.decodeInput(transaction.data);
+    if (!args) return false;
+    const [ids, { orderId, wallet, fee, deadline: expires, receiptIdsHash, configId }] = args;
     const items = JSON.parse(quote.items_json) as EthereumTokenInfo[];
     return orderId === BigInt(quote.order_id) && wallet === quote.wallet && fee === BigInt(quote.fee_wei) &&
       expires === BigInt(deadline) && JSON.stringify(ids.map(String)) === quote.token_ids_json &&

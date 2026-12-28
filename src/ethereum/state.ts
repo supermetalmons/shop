@@ -1,9 +1,9 @@
 import type { EthereumAuthScope, Ethereum111kConfig, EthereumInventoryItem, EthereumSession } from '../../shared/ethereum/api';
-import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_EXPECTED_IDS, ethereumAssetId, normalizeEthereumAddress, normalizeEthereumTokenId, parseEthereumCrateBatch } from '../../shared/ethereum/protocol';
+import * as nft from '../../shared/ethereum/nft111k.generated';
+import { ETHEREUM_MAX_EXPECTED_IDS, ethereumAssetId, normalizeEthereumAddress, normalizeEthereumTokenId, parseEthereumCrateBatch } from '../../shared/ethereum/protocol';
 import type { InventoryItem } from '../types';
 import { ETHEREUM_CONTAINER_MEDIA } from './containerMedia';
 import { relicDisplayMedia } from './relicMedia';
-import { decodeReturn, encodeCall } from '../../shared/ethereum/abi';
 import { ethereumCatalogKey } from './catalogRevision';
 import { isEthereumGifUrl } from './artworkMedia';
 
@@ -323,14 +323,12 @@ function ethereumCrateUnpackIds(operation: EthereumSubmission): string[] | null 
   try {
     if (BigInt(operation.intent.value) !== 0n) return null;
     const data = operation.intent.data.toLowerCase();
-    const batch = data.slice(0, 10) === encodeCall(ETHEREUM_FUNCTIONS.unboxCrates, [], []);
-    const signature = batch ? ETHEREUM_FUNCTIONS.unboxCrates : ETHEREUM_FUNCTIONS.unboxCrate;
-    if (data.slice(0, 10) !== encodeCall(signature, [], [])) return null;
-    const types = [batch ? 'uint256[]' : 'uint256'];
-    const args = decodeReturn(types, `0x${data.slice(10)}`);
-    if (encodeCall(signature, types, args) !== data) return null;
-    const ids = (batch ? args[0] as bigint[] : [args[0] as bigint]).map(String);
-    return parseEthereumCrateBatch(ids)?.tokenIds ?? null;
+    const batch = nft.unboxCrates.decodeInput(data);
+    const ids = batch ? batch[0] : nft.unboxCrate.decodeInput(data);
+    if (!ids) return null;
+    const canonical = batch ? nft.unboxCrates.encode(ids) : nft.unboxCrate.encode(ids[0]);
+    if (canonical !== data) return null;
+    return parseEthereumCrateBatch(ids.map(String))?.tokenIds ?? null;
   } catch { return null; }
 }
 

@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { ethereumCommerceRoutes as routes } from '../../../../shared/api/ethereumCommerce.js';
 import { validatedResult } from './httpResponse.js';
-import { decodeEventLogs, decodeReturn, encodeCall, type EthereumDecodedEvent } from '../../../../shared/ethereum/abi.js';
+import { decodeEventLogs, type EthereumDecodedEvent } from '../../../../shared/ethereum/abi.js';
+import * as nft from '../../../../shared/ethereum/nft111k.generated.js';
 import { crateClaimDigest, deliveryDigest, ethereumReceiptIdsHash, ethereumSignerAddress, signDigest } from '../../../../shared/ethereum/crypto.js';
 import {
   ETHEREUM_AUTHORIZATION_TTL_SECONDS, physicalCrateArtworkIds, ethereumAssetId, ethereumMetadataTokenId,
@@ -42,8 +43,13 @@ export async function loadEthereumDelivery(context: EthereumContext, orderId: nu
   return row;
 }
 
+export async function ethereumDeliveryOrderUsed(context: EthereumContext, orderId: number): Promise<boolean> {
+  const result = await ethereumCall(context, nft.usedDeliveryOrders.encode(orderId));
+  return nft.usedDeliveryOrders.decodeResult(result)[0];
+}
+
 export async function retireEthereumDelivery(context: EthereumContext, row: EthereumDeliveryRow): Promise<boolean> {
-  const [used] = decodeReturn(['bool'], await ethereumCall(context, encodeCall('usedDeliveryOrders(uint256)', ['uint256'], [row.order_id])));
+  const used = await ethereumDeliveryOrderUsed(context, row.order_id);
   const status = used ? 'pending' : 'prepared';
   if (!await retireEthereumDeliveryState(context.env.COMMERCE_DB, row, status, context.nowMs)) return false;
   const retiredAtMs = Math.max(context.nowMs, row.updated_at_ms + 1);
@@ -91,7 +97,7 @@ async function signerSecret(context: EthereumContext): Promise<string> {
   if (!secret) throw new EthereumApiError('unavailable', 'Ethereum delivery signing is not configured.');
   let address: string;
   try { address = ethereumSignerAddress(secret); } catch { throw new EthereumApiError('unavailable', 'Ethereum delivery signing is not configured.'); }
-  const [expected] = decodeReturn(['address'], await ethereumCall(context, encodeCall('quoteSigner()', [], [])));
+  const [expected] = nft.quoteSigner.decodeResult(await ethereumCall(context, nft.quoteSigner.encode()));
   if (address !== expected) throw new EthereumApiError('unavailable', 'Ethereum delivery signing is not configured for this collection.');
   return secret;
 }
@@ -157,8 +163,9 @@ export async function prepareEthereumDeliveryQuote(context: EthereumContext, wal
     throw new EthereumApiError('failed-precondition', 'This delivery request was already used for a different selection.');
   }
   if (row?.status === 'confirmed') throw new EthereumApiError('failed-precondition', 'This delivery was already completed.');
-  const [used] = row ? decodeReturn(['bool'], await ethereumCall(context, encodeCall('usedDeliveryOrders(uint256)', ['uint256'], [row.order_id]))) : [false];
-  if (used) throw new EthereumApiError('failed-precondition', 'This delivery is already onchain. Wait for its confirmation.');
+  if (row && await ethereumDeliveryOrderUsed(context, row.order_id)) {
+    throw new EthereumApiError('failed-precondition', 'This delivery is already onchain. Wait for its confirmation.');
+  }
   const items = await ethereumTokenInfos(context, tokenIds);
   if (items.length !== tokenIds.length || items.some((item) => item.owner !== wallet || !isEthereumDeliveryKind(item.kind))) {
     throw new EthereumApiError('permission-denied', 'Only owned artworks, crates and relics can be delivered.');
@@ -207,10 +214,7 @@ export async function prepareEthereumDeliveryQuote(context: EthereumContext, wal
   const signature = signDigest(secret, deliveryDigest({ ...quote, chainId: context.config.chainId, contractAddress, tokenIds }));
   return { orderId: row.order_id, expiresAtMs: row.deadline * 1000, quote, signature,
     transaction: { to: contractAddress, chainId: context.config.chainId, value: ethereumHexQuantity(row.fee_wei),
-      data: encodeCall('redeemForDelivery(uint256[],(uint256,address,uint256,uint256,bytes32,uint256),bytes)',
-        ['uint256[]', '(uint256,address,uint256,uint256,bytes32,uint256)', 'bytes'],
-        [tokenIds, [quote.orderId, quote.wallet, quote.fee, quote.deadline, quote.receiptIdsHash,
-          quote.configId], signature]) } };
+      data: nft.redeemForDelivery.encode(tokenIds, quote, signature) } };
 }
 
 function randomClaimCode(): string {
@@ -380,8 +384,7 @@ async function prepareEthereumClaim(request: Request, context: EthereumContext):
   return validatedResult(routes.claimPrepare, { ...body, wallet: session.wallet, chainId: context.config.chainId, contractAddress }, {
     claimId: claim.claim_id, receiptId: body.receiptId, deadline, expiresAtMs: deadline * 1000, signature,
     transaction: { to: contractAddress, chainId: context.config.chainId, value: '0x0',
-      data: encodeCall('claimCrateReceipt(uint256,bytes32,uint256,bytes)', ['uint256', 'bytes32', 'uint256', 'bytes'],
-        [body.receiptId, claim.claim_id, deadline, signature]) },
+      data: nft.claimCrateReceipt.encode(body.receiptId, claim.claim_id, deadline, signature) },
   });
 }
 

@@ -1,7 +1,8 @@
 import type { Ethereum111kConfig, EthereumPreparedTransaction } from '../../shared/ethereum/api';
-import { decodeEventLogs, decodeReturn, encodeCall, type EthereumLog } from '../../shared/ethereum/abi';
+import { decodeEventLogs, decodeReturn, ETHEREUM_EVENT_TOPICS, type EthereumLog } from '../../shared/ethereum/abi';
 import { ethereumReceiptIdsHash, ethereumTokenIdsHash } from '../../shared/ethereum/crypto';
-import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_UNBOX_QUANTITY, ethereumItemDisplayIdMaximum, parseEthereumCrateBatch } from '../../shared/ethereum/protocol';
+import * as nft from '../../shared/ethereum/nft111k.generated';
+import { ETHEREUM_MAX_UNBOX_QUANTITY, ethereumItemDisplayIdMaximum, parseEthereumCrateBatch } from '../../shared/ethereum/protocol';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import type { EIP1193Provider } from '../wallet/injectedEthereumProviders';
@@ -100,51 +101,36 @@ async function ethereumReplacement(args: {
   };
 }
 
-const recoveryEventTopics = Object.fromEntries([
-  'CratesPurchased(address,uint256,uint256,uint256)',
-  'WarehousesPurchased(address,uint256,uint256,uint256)',
-  'RelicClaimed(address,uint256,uint256)',
-  'WarehouseUnboxed(uint256,address,uint256,uint256)',
-  'RelicUnboxed(uint256,address,uint256,uint256)',
-  'CrateUnboxed(uint256,address,uint256,uint256)',
-  'CratesUnboxed(address,bytes32,uint256,uint256)',
-].map(signature => [signature.slice(0, signature.indexOf('(')), `0x${bytesToHex(keccak_256(utf8ToBytes(signature)))}`]));
-
-function intentArguments(intent: NonNullable<EthereumSubmission['intent']>, signature: string, types: string[]): unknown[] | null {
-  return intent.data.slice(0, 10).toLowerCase() === encodeCall(signature, [], [])
-    ? decodeReturn(types, `0x${intent.data.slice(10)}`) : null;
-}
-
 export function matchesEthereumOperationEvent(pending: EthereumSubmission, owner: string, contract: string, log: EthereumLog): boolean {
   const intent = pending.intent;
   if (!intent || ethereumAddress(log.address) !== contract || log.removed) return false;
   if (pending.action !== 'mint' && pending.action !== 'delivery' && BigInt(intent.value) !== 0n) return false;
   const topic = log.topics[0]?.toLowerCase();
   if (pending.action === 'relic-claim') {
-    const args = intentArguments(intent, ETHEREUM_FUNCTIONS.claimRelic, ['uint256']);
-    if (!args || intent.data.length !== 74 || topic !== recoveryEventTopics.RelicClaimed || log.topics.length !== 3 || log.data.length !== 66) return false;
-    const relicId = args[0] as bigint;
+    const args = nft.claimRelic.decodeInput(intent.data);
+    if (!args || intent.data.length !== 74 || topic !== ETHEREUM_EVENT_TOPICS.RelicClaimed || log.topics.length !== 3 || log.data.length !== 66) return false;
+    const [relicId] = args;
     return relicId >= 1n && relicId <= 18n && decodeReturn(['address'], log.topics[1])[0] === owner &&
       decodeReturn(['uint256'], log.topics[2])[0] === relicId && decodeReturn(['uint256'], log.data)[0] === 117171n + relicId;
   }
   if (pending.action === 'mint') {
-    for (const [signature, event, types] of [
-      [ETHEREUM_FUNCTIONS.mintCrates, 'CratesPurchased', ['uint256']],
-      [ETHEREUM_FUNCTIONS.mintCratesDiscounted, 'CratesPurchased', ['uint256', 'bytes32[]']],
-      [ETHEREUM_FUNCTIONS.mintWarehouses, 'WarehousesPurchased', ['uint256']],
+    for (const [method, event] of [
+      [nft.mintCrates, 'CratesPurchased'],
+      [nft.mintCratesDiscounted, 'CratesPurchased'],
+      [nft.mintWarehouses, 'WarehousesPurchased'],
     ] as const) {
-      const args = intentArguments(intent, signature, [...types]);
-      if (!args || topic !== recoveryEventTopics[event] || log.topics.length !== 2) continue;
+      const args = method.decodeInput(intent.data);
+      if (!args || topic !== ETHEREUM_EVENT_TOPICS[event] || log.topics.length !== 2) continue;
       const [, quantity, paid] = decodeReturn(['uint256', 'uint256', 'uint256'], log.data);
       return decodeReturn(['address'], log.topics[1])[0] === owner && quantity === args[0] && paid === BigInt(intent.value);
     }
     return false;
   }
   if (pending.action === 'unbox') {
-    const batchArgs = intentArguments(intent, ETHEREUM_FUNCTIONS.unboxCrates, ['uint256[]']);
+    const batchArgs = nft.unboxCrates.decodeInput(intent.data);
     if (batchArgs) {
-      const ids = batchArgs[0] as bigint[];
-      if (ids.length > ETHEREUM_MAX_UNBOX_QUANTITY || topic !== recoveryEventTopics.CratesUnboxed || log.topics.length !== 3) return false;
+      const [ids] = batchArgs;
+      if (ids.length > ETHEREUM_MAX_UNBOX_QUANTITY || topic !== ETHEREUM_EVENT_TOPICS.CratesUnboxed || log.topics.length !== 3) return false;
       const batch = parseEthereumCrateBatch(ids.map(String));
       if (!batch) return false;
       const [firstArtToken, artworkCount] = decodeReturn(['uint256', 'uint256'], log.data) as bigint[];
@@ -152,9 +138,13 @@ export function matchesEthereumOperationEvent(pending: EthereumSubmission, owner
         artworkCount === BigInt(batch.artworkCount) && firstArtToken > 0n &&
         firstArtToken + artworkCount - 1n <= ethereumItemDisplayIdMaximum('artwork');
     }
-    for (const [signature, event] of [[ETHEREUM_FUNCTIONS.unboxCrate, 'CrateUnboxed'], [ETHEREUM_FUNCTIONS.unboxWarehouse, 'WarehouseUnboxed'], [ETHEREUM_FUNCTIONS.unboxRelic, 'RelicUnboxed']]) {
-      const args = intentArguments(intent, signature, ['uint256']);
-      if (!args || topic !== recoveryEventTopics[event] || log.topics.length !== 3) continue;
+    for (const [method, event] of [
+      [nft.unboxCrate, 'CrateUnboxed'],
+      [nft.unboxWarehouse, 'WarehouseUnboxed'],
+      [nft.unboxRelic, 'RelicUnboxed'],
+    ] as const) {
+      const args = method.decodeInput(intent.data);
+      if (!args || topic !== ETHEREUM_EVENT_TOPICS[event] || log.topics.length !== 3) continue;
       decodeReturn(['uint256', 'uint256'], log.data);
       return decodeReturn(['uint256'], log.topics[1])[0] === args[0] && decodeReturn(['address'], log.topics[2])[0] === owner;
     }
@@ -162,20 +152,19 @@ export function matchesEthereumOperationEvent(pending: EthereumSubmission, owner
   }
   const event = decodeEventLogs([log], contract)[0];
   if (pending.action === 'delivery' && event?.name === 'DeliveryRedeemed') {
-    const args = intentArguments(intent, ETHEREUM_FUNCTIONS.redeemForDelivery, ['uint256[]', '(uint256,address,uint256,uint256,bytes32,uint256)', 'bytes']);
+    const args = nft.redeemForDelivery.decodeInput(intent.data);
     if (!args) return false;
-    const [ids, [orderId, wallet, fee, , receiptIdsHash, configId]] =
-      args as [bigint[], [bigint, string, bigint, bigint, string, bigint], string];
+    const [ids, { orderId, wallet, fee, receiptIdsHash, configId }] = args;
     return event.wallet === owner && wallet === owner && event.orderId === pending.orderId && BigInt(event.orderId) === orderId &&
       BigInt(event.fee) === fee && fee === BigInt(intent.value) && JSON.stringify(event.tokenIds) === JSON.stringify(ids.map(String)) &&
       ethereumReceiptIdsHash(event.receiptIds) === receiptIdsHash && BigInt(event.configId) === configId;
   }
   if (pending.action === 'claim' && event?.name === 'CrateReceiptClaimed') {
-    const args = intentArguments(intent, ETHEREUM_FUNCTIONS.claimCrateReceipt, ['uint256', 'bytes32', 'uint256', 'bytes']);
+    const args = nft.claimCrateReceipt.decodeInput(intent.data);
     return Boolean(args && event.wallet === owner && event.receiptId === String(args[0]) && event.claimId === args[1] && event.claimId === pending.claimId);
   }
   if (pending.action === 'transfer' && event?.name === 'Transfer') {
-    const args = intentArguments(intent, ETHEREUM_FUNCTIONS.transfer, ['address', 'address', 'uint256']);
+    const args = nft.safeTransferFrom.decodeInput(intent.data);
     return Boolean(args && args[0] === owner && event.from === owner && event.to === args[1] && event.tokenId === String(args[2]));
   }
   return false;

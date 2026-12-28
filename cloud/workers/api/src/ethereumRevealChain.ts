@@ -1,5 +1,7 @@
-import { decodeEventLogs, decodeReturn, encodeCall, ETHEREUM_EVENT_TOPICS } from '../../../../shared/ethereum/abi.js';
-import { ethereumCrateFromTokenId, ethereumHexQuantity, ethereumItemDisplayIdMaximum, ETHEREUM_FUNCTIONS,
+import { decodeEventLogs, decodeReturn, ETHEREUM_EVENT_TOPICS } from '../../../../shared/ethereum/abi.js';
+import { STATS_FIELDS } from '../../../../shared/ethereum/nft111kSignatures.generated.js';
+import * as nft from '../../../../shared/ethereum/nft111k.generated.js';
+import { ethereumCrateFromTokenId, ethereumHexQuantity, ethereumItemDisplayIdMaximum,
   ETHEREUM_MAX_UNBOX_QUANTITY, parseEthereumCrateBatch } from '../../../../shared/ethereum/protocol.js';
 import type { EthereumRevealObservation } from '../../../../shared/ethereum/reveal.js';
 import type { EthereumRevealDeployment } from '../../../../shared/ethereum/revealDeployment.js';
@@ -13,7 +15,7 @@ const HASH = /^0x[0-9a-fA-F]{64}$/;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const BYTES = /^0x(?:[0-9a-fA-F]{2})*$/;
 const MAX_ARTWORKS = ethereumItemDisplayIdMaximum('artwork');
-const STATS_TYPES = ['uint256', 'uint256', 'uint256', 'uint256', 'uint256', 'bool', 'bytes32', 'uint256', 'uint256', 'uint256'];
+const STATS_PREFIX = STATS_FIELDS.slice(0, 10);
 
 type RevealChainEnvironment = Parameters<typeof withEthereumProvider>[0];
 type RevealProviderOptions = { active?: boolean; budgetClient?: EthereumProviderBudget };
@@ -117,7 +119,7 @@ export async function verifyRevealDeployment(env: RevealChainEnvironment,
     const reference = { blockHash: block.hash, requireCanonical: true };
     const [code, data, createdCode, previousCode] = await Promise.all([
       rpc('eth_getCode', [deployment.contractAddress, reference]),
-      rpc('eth_call', [{ to: deployment.contractAddress, data: encodeCall('baseURI()', [], []) }, reference]),
+      rpc('eth_call', [{ to: deployment.contractAddress, data: nft.baseURI.encode() }, reference]),
       rpc('eth_getCode', [deployment.contractAddress, { blockHash: created.hash, requireCanonical: true }]),
       rpc('eth_getCode', [deployment.contractAddress, { blockHash: previous.hash, requireCanonical: true }]),
     ]);
@@ -126,7 +128,7 @@ export async function verifyRevealDeployment(env: RevealChainEnvironment,
     if (createdCode === '0x' || previousCode !== '0x') {
       throw new EthereumApiError('failed-precondition', 'The collection was not created at its configured deployment block.');
     }
-    const [uri] = decodeReturn(['string'], data);
+    const [uri] = nft.baseURI.decodeResult(data);
     if (uri !== deployment.metadataBaseUri) throw new EthereumApiError('failed-precondition', 'The collection metadata URL does not match its reveal deployment.');
     await Promise.all([block, created, previous].map(async expected => {
       const canonical = parseBlock(await rpc('eth_getBlockByNumber', [ethereumHexQuantity(expected.number), false]));
@@ -144,12 +146,12 @@ export async function verifyEmptyRevealChain(env: RevealChainEnvironment,
     const block = parseBlock(await rpc('eth_getBlockByNumber', ['latest', false]));
     const reference = { blockHash: block.hash, requireCanonical: true };
     const [stats, uri] = await Promise.all([
-      rpc('eth_call', [{ to: deployment.contractAddress, data: encodeCall(ETHEREUM_FUNCTIONS.stats, ['address'], [ZERO]) }, reference]),
-      rpc('eth_call', [{ to: deployment.contractAddress, data: encodeCall('baseURI()', [], []) }, reference]),
+      rpc('eth_call', [{ to: deployment.contractAddress, data: nft.stats.encode(ZERO) }, reference]),
+      rpc('eth_call', [{ to: deployment.contractAddress, data: nft.baseURI.encode() }, reference]),
     ]);
     if (typeof stats !== 'string' || !BYTES.test(stats) || typeof uri !== 'string' || !BYTES.test(uri)) throw unavailable();
-    const values = decodeReturn(STATS_TYPES, stats);
-    if (values[2] !== 0n || values[5] !== false || decodeReturn(['string'], uri)[0] !== deployment.metadataBaseUri) {
+    const values = decodeReturn(STATS_PREFIX, stats);
+    if (values[2] !== 0n || values[5] !== false || nft.baseURI.decodeResult(uri)[0] !== deployment.metadataBaseUri) {
       throw new Error('Empty pool rebuild requires zero minted artworks, a closed sale, and the registered metadata URI.');
     }
     const canonical = parseBlock(await rpc('eth_getBlockByNumber', [ethereumHexQuantity(block.number), false]));
@@ -172,15 +174,10 @@ function parseLog(value: unknown): ChainLog {
 }
 
 function pendingCrateIds(input: string): string[] | null {
-  const selector = input.slice(0, 10);
-  let ids: bigint[];
-  if (selector === encodeCall(ETHEREUM_FUNCTIONS.unboxCrate, [], [])) {
-    if (input.length < 74) throw new Error('Incomplete pending calldata.');
-    ids = decodeReturn(['uint256'], `0x${input.slice(10, 74)}`) as bigint[];
-  } else if (selector === encodeCall(ETHEREUM_FUNCTIONS.unboxCrates, [], [])) {
-    [ids] = decodeReturn(['uint256[]'], `0x${input.slice(10, 10 + Math.floor((input.length - 10) / 64) * 64)}`) as [bigint[]];
-  } else return null;
-  if (ids.length > ETHEREUM_MAX_UNBOX_QUANTITY) return null;
+  const completeWords = Math.floor((input.length - 10) / 64);
+  const ids = nft.unboxCrate.decodeInput(input.slice(0, 74)) ??
+    nft.unboxCrates.decodeInput(input.slice(0, 10 + completeWords * 64))?.[0];
+  if (!ids || ids.length > ETHEREUM_MAX_UNBOX_QUANTITY) return null;
   return parseEthereumCrateBatch(ids.map(String))?.tokenIds ?? null;
 }
 
@@ -204,9 +201,9 @@ async function inspectPending(rpc: Rpc, deployment: RevealChainDeployment, hash:
   if (row.blockNumber !== null && row.blockNumber !== undefined) return { status: 'pending', seen: true };
   const block = parseBlock(await rpc('eth_getBlockByNumber', ['latest', false]));
   const result = await rpc('eth_call', [{ to: deployment.contractAddress,
-    data: encodeCall(ETHEREUM_FUNCTIONS.tokenInfos, ['uint256[]'], [ids]) }, { blockHash: block.hash, requireCanonical: true }]);
+    data: nft.getTokenInfos.encode(ids) }, { blockHash: block.hash, requireCanonical: true }]);
   if (typeof result !== 'string' || !BYTES.test(result)) throw unavailable();
-  const [infos] = decodeReturn(['(uint8,uint256,address)[]'], result) as [[bigint, bigint, string][]];
+  const [infos] = nft.getTokenInfos.decodeResult(result);
   if (infos.length !== ids.length) throw unavailable();
   const owned = infos.every(([kind, displayId, owner], index) => kind === 2n &&
     displayId === BigInt(ethereumCrateFromTokenId(ids[index])!.displayId) && owner === String(row.from).toLowerCase() && owner !== ZERO);
@@ -308,9 +305,9 @@ export async function recoverRevealTokens(env: RevealChainEnvironment, deploymen
     await verifyChain(rpc, deployment);
     const observedBlock = parseBlock(await rpc('eth_getBlockByNumber', ['latest', false]));
     const stats = await rpc('eth_call', [{ to: deployment.contractAddress,
-      data: encodeCall(ETHEREUM_FUNCTIONS.stats, ['address'], [ZERO]) }, { blockHash: observedBlock.hash, requireCanonical: true }]);
+      data: nft.stats.encode(ZERO) }, { blockHash: observedBlock.hash, requireCanonical: true }]);
     if (typeof stats !== 'string' || !BYTES.test(stats)) throw unavailable();
-    const mintedThrough = Number(decodeReturn(STATS_TYPES, stats)[2]);
+    const mintedThrough = Number(decodeReturn(STATS_PREFIX, stats)[2]);
     if (!Number.isSafeInteger(mintedThrough) || mintedThrough < 0 || mintedThrough > MAX_ARTWORKS) throw unavailable();
     const candidates = tokenIds.filter(id => Number(id) <= mintedThrough);
     const result: EthereumRevealTokenRecovery = { provenance: [], scannedRange: null, remainingRanges: [], mintedThrough, observedBlock };

@@ -1,7 +1,7 @@
 import type { Ethereum111kConfig, EthereumClaimPrepareResponse, EthereumDeliveryPrepareResponse, EthereumInventoryItem, EthereumPreparedTransaction } from '../../shared/ethereum/api';
-import { encodeCall } from '../../shared/ethereum/abi';
 import { ethereumReceiptIdsHash } from '../../shared/ethereum/crypto';
-import { ETHEREUM_FUNCTIONS, ETHEREUM_MAX_DELIVERY_CONFIGS, ethereumReceiptTokenId, isEthereumDeliveryKind, normalizeEthereumAddress } from '../../shared/ethereum/protocol';
+import * as nft from '../../shared/ethereum/nft111k.generated';
+import { ETHEREUM_MAX_DELIVERY_CONFIGS, ethereumReceiptTokenId, isEthereumDeliveryKind, normalizeEthereumAddress } from '../../shared/ethereum/protocol';
 
 function checkedTransaction(transaction: EthereumPreparedTransaction, config: Ethereum111kConfig, expectedData: string, expectedValue: string): EthereumPreparedTransaction {
   if (normalizeEthereumAddress(transaction.to) !== config.contractAddress || transaction.chainId !== config.chainId ||
@@ -33,9 +33,8 @@ export function checkedEthereumDelivery(prepared: EthereumDeliveryPrepareRespons
   if (!Number.isSafeInteger(quote.configId) || quote.configId < 1 || quote.configId > ETHEREUM_MAX_DELIVERY_CONFIGS) {
     throw new Error('The delivery quote has an invalid payment configuration. Please try again.');
   }
-  const data = encodeCall(ETHEREUM_FUNCTIONS.redeemForDelivery, ['uint256[]', '(uint256,address,uint256,uint256,bytes32,uint256)', 'bytes'],
-    [selected.map(item => item.tokenId), [prepared.orderId, owner, config.deliveryFeeWei, quote.deadline, receiptIdsHash,
-      quote.configId], prepared.signature]);
+  const data = nft.redeemForDelivery.encode(selected.map(item => item.tokenId),
+    { ...quote, orderId: prepared.orderId, wallet: owner, fee: config.deliveryFeeWei, receiptIdsHash }, prepared.signature);
   return checkedTransaction(prepared.transaction, config, data, config.deliveryFeeWei);
 }
 
@@ -44,7 +43,6 @@ export function checkedEthereumClaim(prepared: EthereumClaimPrepareResponse, con
     !validAuthorization(prepared.signature, prepared.deadline, prepared.expiresAtMs)) {
     throw new Error('The claim does not match this receipt or has expired. Please try again.');
   }
-  const data = encodeCall(ETHEREUM_FUNCTIONS.claimCrateReceipt, ['uint256', 'bytes32', 'uint256', 'bytes'],
-    [receiptId, prepared.claimId, prepared.deadline, prepared.signature]);
+  const data = nft.claimCrateReceipt.encode(receiptId, prepared.claimId, prepared.deadline, prepared.signature);
   return checkedTransaction(prepared.transaction, config, data, '0');
 }

@@ -1,4 +1,5 @@
-import { decodeEventLogs, decodeReturn, encodeCall, ETHEREUM_EVENT_TOPICS, type EthereumDecodedEvent } from '../../../../shared/ethereum/abi.js';
+import { decodeEventLogs, ETHEREUM_EVENT_TOPICS, type EthereumDecodedEvent } from '../../../../shared/ethereum/abi.js';
+import * as nft from '../../../../shared/ethereum/nft111k.generated.js';
 import { ethereumHexQuantity } from '../../../../shared/ethereum/protocol.js';
 import {
   confirmEthereumClaim, confirmEthereumDelivery, retireEthereumDelivery,
@@ -154,10 +155,10 @@ async function rescheduleInterruptedCheck(parent: EthereumContext, row: RecentRe
 
 async function retireEthereumClaim(context: EthereumContext, row: EthereumClaimRow): Promise<boolean> {
   const [usedResult, [info]] = await Promise.all([
-    ethereumCall(context, encodeCall('usedClaims(bytes32)', ['bytes32'], [row.claim_id])),
+    ethereumCall(context, nft.usedClaims.encode(row.claim_id)),
     ethereumTokenInfos(context, [row.receipt_id]),
   ]);
-  const [used] = decodeReturn(['bool'], usedResult);
+  const [used] = nft.usedClaims.decodeResult(usedResult);
   const retire = !used && info?.kind === 'crate_receipt' && info.displayId === row.crate_id;
   // A retry may have inherited a final height from an acknowledgement of the orphaned block.
   const verifiedAtBlock = !retire && row.verified_at_block !== null && row.block_number !== null &&

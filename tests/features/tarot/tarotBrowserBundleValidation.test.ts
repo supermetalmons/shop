@@ -48,7 +48,7 @@ function validate(content: string, options: {
       'shared/sha256.ts', 'shared/ethereum/dmxProducts.ts', 'shared/ethereum/dmxSepoliaClaimFence.ts',
       'shared/ethereum/tarotSaleFence.ts', 'releases/dmx-sale-sepolia-v1/reserved-ids.json',
       'shared/ethereum/tarot.ts', 'shared/ethereum/tarotCard.ts', 'shared/ethereum/dmx.ts', 'shared/ethereum/abi.ts',
-      'shared/ethereum/protocol.ts', 'shared/ethereum/network.ts',
+      'shared/ethereum/protocol.ts', 'shared/ethereum/nft111kSignatures.generated.ts', 'shared/ethereum/network.ts',
       'cloud/workers/api/vars.json']) {
       mkdirSync(dirname(join(directory, filename)), { recursive: true });
       copyFileSync(resolve(filename), join(directory, filename));

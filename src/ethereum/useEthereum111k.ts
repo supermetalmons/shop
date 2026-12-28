@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { EthereumInventoryItem, EthereumPreparedTransaction, EthereumRelicStatus, EthereumStats } from '../../shared/ethereum/api';
 import { DEFAULT_ETHEREUM_111K_CONFIG, type Ethereum111kConfig } from '../../shared/ethereum/config';
-import { encodeCall } from '../../shared/ethereum/abi';
-import { ETHEREUM_FUNCTIONS, ETHEREUM_MINT_KINDS, ETHEREUM_MAX_RELICS, ethereumAssetId, ethereumHexQuantity, type EthereumContainerKind, type EthereumMintKind } from '../../shared/ethereum/protocol';
+import * as nft from '../../shared/ethereum/nft111k.generated';
+import { ETHEREUM_MINT_KINDS, ETHEREUM_MAX_RELICS, ethereumAssetId, ethereumHexQuantity, type EthereumContainerKind, type EthereumMintKind } from '../../shared/ethereum/protocol';
 import type { EthereumRevealedArtwork } from '../../shared/ethereum/reveal';
 import type { EthereumWallet } from './useEthereumWallet';
 import { abortScope } from '../lib/abortScope';
@@ -281,8 +281,8 @@ export function useEthereum111k(wallet: EthereumWallet, mintKind: EthereumContai
         throw new Error('Your earlier mint is still being checked. Please try again shortly.');
       }
       if (latest.discounted !== expected.discounted || latest.unitPriceWei !== expected.unitPriceWei) throw new Error('Your mint terms changed. Check the updated price and try again.');
-      const data = latest.discounted ? encodeCall(ETHEREUM_FUNCTIONS.mintCratesDiscounted, ['uint256', 'bytes32[]'], [quantity, terms.proof!]) :
-        encodeCall({ crate: ETHEREUM_FUNCTIONS.mintCrates, warehouse: ETHEREUM_FUNCTIONS.mintWarehouses }[kind], ['uint256'], [quantity]);
+      const data = latest.discounted ? nft.mintCratesDiscounted.encode(quantity, terms.proof!) :
+        (kind === 'crate' ? nft.mintCrates : nft.mintWarehouses).encode(quantity);
       await submit(operation, capturedScope, { action: 'mint', kind, quantity, sourceTokenIds: [], discountedQuantity: latest.discounted ? quantity : 0 },
         transaction(data, ethereumHexQuantity(BigInt(expected.unitPriceWei) * BigInt(quantity))), assertSupply);
       return true;
@@ -307,7 +307,7 @@ export function useEthereum111k(wallet: EthereumWallet, mintKind: EthereumContai
     };
     assertAvailable();
     await submit(operation, capturedScope, { action: 'relic-claim', kind: 'relic', quantity: 1, sourceTokenIds: [], discountedQuantity: 0, relicId },
-      transaction(encodeCall(ETHEREUM_FUNCTIONS.claimRelic, ['uint256'], [relicId])), assertAvailable);
+      transaction(nft.claimRelic.encode(relicId)), assertAvailable);
     return true;
   }) === true;
   const unbox = (selected: EthereumInventoryItem | readonly EthereumInventoryItem[]): Promise<string | null> => run('Confirm opening in your wallet…', async (operation, capturedScope) => {
@@ -320,9 +320,11 @@ export function useEthereum111k(wallet: EthereumWallet, mintKind: EthereumContai
       if (readPendingOperations(capturedScope).some(record => record.sourceTokenIds.some(id => sourceTokenIds.includes(id)))) throw new Error('These containers are already opening.');
     };
     assertAvailable();
-    const data = selectedItems.length === 1 ? encodeCall(selectedItems[0].kind === 'crate' ? ETHEREUM_FUNCTIONS.unboxCrate : selectedItems[0].kind === 'relic' ? ETHEREUM_FUNCTIONS.unboxRelic : ETHEREUM_FUNCTIONS.unboxWarehouse, ['uint256'], [selectedItems[0].tokenId]) :
-      encodeCall(ETHEREUM_FUNCTIONS.unboxCrates, ['uint256[]'], [sourceTokenIds]);
-    return submit(operation, capturedScope, { action: 'unbox', kind: selectedItems[0].kind as EthereumContainerKind, quantity: selectedItems.length, sourceTokenIds, discountedQuantity: 0 }, transaction(data), assertAvailable);
+    const kind = selectedItems[0].kind as EthereumContainerKind;
+    const data = selectedItems.length === 1
+      ? { crate: nft.unboxCrate, warehouse: nft.unboxWarehouse, relic: nft.unboxRelic }[kind].encode(sourceTokenIds[0])
+      : nft.unboxCrates.encode(sourceTokenIds);
+    return submit(operation, capturedScope, { action: 'unbox', kind, quantity: selectedItems.length, sourceTokenIds, discountedQuantity: 0 }, transaction(data), assertAvailable);
   });
   const pendingMints = useMemo<EthereumPendingMint[]>(() => operations.filter(operation => operation.action !== 'unbox').map(operation => ({
     id: operation.id, kind: operation.kind, quantity: operation.quantity, submittedAt: operation.submittedAt,
