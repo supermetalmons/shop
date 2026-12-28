@@ -14,10 +14,11 @@ let { dom } = setupFrontendDom();
 const { act, cleanup, renderHook, waitFor } = await import('@testing-library/react');
 const { QueryClient, QueryClientProvider, focusManager, onlineManager } = await import('@tanstack/react-query');
 const { useEthereum111k } = await import('../../../src/ethereum/useEthereum111k.ts');
+const { createEthereumOperationReconciliation } = await import('../../../src/ethereum/operationReconciliation.ts');
 const { ethereumApi, EthereumApiError } = await import('../../../src/ethereum/api.ts');
 const { ethereumRevealApi } = await import('../../../src/ethereum/revealApi.ts');
 const { ethereumDiscounts, EMPTY_ETHEREUM_DISCOUNT_ROOT } = await import('../../../src/ethereum/discounts.ts');
-const { ethereumInventoryScope, readEthereumExpected, readEthereumPending, readEthereumRevealJobs, rememberEthereumRevealJob, writeEthereumStorage } = await import('../../../src/ethereum/state.ts');
+const { ethereumInventoryScope, forgetEthereumRevealJob, readEthereumExpected, readEthereumPending, readEthereumRevealJobs, rememberEthereumRevealJob, writeEthereumStorage } = await import('../../../src/ethereum/state.ts');
 const { ETHEREUM_DROP_OPERATION_TTL, readEthereumDropOperations, writeEthereumDropOperation } = await import('../../../src/ethereum/dropOperations.ts');
 const { rememberEthereumConfirmedInventory } = await import('../../../src/ethereum/confirmedInventory.ts');
 type Wallet = Parameters<typeof useEthereum111k>[0];
@@ -472,6 +473,10 @@ function savedOperation(hash = hashFor(1), submittedAt = Date.now()) {
   return { id: 'restored', scope, action: 'mint' as const, kind: 'crate' as const, quantity: 1, sourceTokenIds: [], discountedQuantity: 0, submittedAt, hash,
     intent: { to: contract, data: encodeCall(ETHEREUM_FUNCTIONS.mintCrates, ['uint256'], [1]), value: '0x0' } };
 }
+function savedCrateOpening() {
+  return { ...savedOperation(), action: 'unbox' as const, sourceTokenIds: ['111112'],
+    intent: { to: contract, data: encodeCall(ETHEREUM_FUNCTIONS.unboxCrate, ['uint256'], ['111112']), value: '0x0' } };
+}
 
 function manualRecoveryTicks(t: TestContext, interval = 4_000) {
   const schedule = globalThis.setInterval;
@@ -902,6 +907,37 @@ test('retrying reveal metadata after confirmation does not restore the retired t
   assert.equal(receipts.mock.callCount(), 1);
 });
 
+test('an unreadable retirement checkpoint guards the crate without restarting a canceled opening', async t => {
+  const tick = manualRecoveryTicks(t);
+  const opening = savedCrateOpening();
+  writeEthereumDropOperation(scope, opening.id, opening);
+  rememberEthereumRevealJob(scope, opening.hash, opening.submittedAt, opening);
+  forgetEthereumRevealJob(scope, opening.hash);
+  const writes = t.mock.method(window.Storage.prototype, 'setItem', () => { throw Error('Storage unavailable'); });
+  writeEthereumDropOperation(scope, opening.id, null);
+  writes.mock.restore();
+  window.dispatchEvent(new window.Event('focus'));
+  const saved = Object.entries(window.localStorage);
+  dom.window.close();
+  ({ dom } = setupFrontendDom());
+  for (const [key, value] of saved) window.localStorage.setItem(key, value);
+  const get = window.Storage.prototype.getItem;
+  const reads = t.mock.method(window.Storage.prototype, 'getItem', function(this: Storage, key: string) {
+    if (key.includes(':recovery:')) throw Error('Storage unavailable');
+    return get.call(this, key);
+  });
+  const receipts = t.mock.method(ethereumApi, 'confirm');
+  const view = harness();
+  await ready(view);
+  assert.ok(view.result.current.pendingItemIds.has(token().id));
+  assert.deepEqual(readEthereumRevealJobs(scope), []);
+  reads.mock.restore();
+  await tick();
+  assert.equal(receipts.mock.callCount(), 0);
+  assert.equal(view.result.current.pendingItemIds.size, 0);
+  await act(async () => { assert.ok(await view.result.current.unbox(token())); });
+});
+
 test('a failed scan on a cold reload cannot revive a receipt awaiting reveal metadata', async t => {
   const { tick, hash, original, blocked, view } = await blockedRevealMigration(t);
   confirmations.set(hash, { status: 'confirmed', confirmations: 1, items: [token('1', owner, 'artwork')], burnedTokenIds: ['111112'] });
@@ -1136,6 +1172,34 @@ test('a consumed observed nonce retires only a missing-receipt hint and refreshe
   assert.deepEqual(readEthereumExpected(scope), []);
 });
 
+test('a peer confirmation still clears the winning submission after a stale nonce retirement', async t => {
+  const tick = manualRecoveryTicks(t);
+  const connected = wallet();
+  const previous = savedOperation();
+  const next = { ...previous, hash: hashFor(2) };
+  const key = `ethereum111k:drop-operation:v1:${scope}:${previous.id}`;
+  writeEthereumDropOperation(scope, previous.id, { ...previous, transactionSender: owner, nonce: '0x1' });
+  const request = connected.provider!.request;
+  mockMethod(t, connected.provider!, 'request', async args => {
+    if (args.method === 'eth_getTransactionCount') return '0x2';
+    if (args.method === 'eth_getTransactionReceipt') {
+      window.localStorage.setItem(key, JSON.stringify(next));
+      return null;
+    }
+    return request(args);
+  });
+  const view = harness(connected);
+  await ready(view);
+  assert.deepEqual(view.result.current.operations, [next]);
+  await act(async () => {
+    rememberEthereumConfirmedInventory(scope, next.id, ['111112'], [], next.submittedAt);
+    window.localStorage.removeItem(key);
+    window.dispatchEvent(new window.StorageEvent('storage', { key }));
+  });
+  assert.equal(view.result.current.pendingMints.length, 0);
+  assert.equal(tick.active(), 0);
+});
+
 test('pending discounts reserve allowance without changing warehouse prices or blocking a public mint', async t => {
   const root = `0x${'d'.repeat(64)}`;
   t.mock.method(ethereumApi, 'stats', async () => ({ ...statistics, discountMerkleRoot: root, discountAllowance: 2 }));
@@ -1250,6 +1314,22 @@ test('a pending mint reserves the final crate before another wallet request', as
   assert.match(view.result.current.error!, /no longer available/);
   assert.equal(connected.sent.length, 1);
   assert.equal(view.result.current.pendingMints.length, 1);
+});
+
+test('a last-crate reservation in another tab blocks dispatch even before the storage event', async t => {
+  t.mock.method(ethereumApi, 'stats', async () => ({ ...statistics, remainingCrates: 1, remainingWarehouses: 0 }));
+  const connected = wallet();
+  const view = harness(connected);
+  await ready(view);
+  const peer = { ...savedOperation(), hash: undefined };
+  const original = connected.provider!.request;
+  mockMethod(t, connected.provider!, 'request', async request => {
+    if (request.method === 'eth_accounts') window.localStorage.setItem(`ethereum111k:drop-operation:v1:${scope}:${peer.id}`, JSON.stringify(peer));
+    return original(request);
+  });
+  await act(async () => { assert.equal(await view.result.current.mint('crate', 1), false); });
+  assert.match(view.result.current.error!, /no longer available/);
+  assert.equal(connected.sent.length, 0);
 });
 
 for (const remainingCrates of [11, 12]) test(`a pending warehouse reserves eleven crates from the shared ${remainingCrates}-crate supply`, async t => {
@@ -1400,16 +1480,174 @@ for (const status of ['reverted', 'not_unpack'] as const) {
   });
 }
 
-test('lease expiry releases an open unpack session without a permanent spinner or a false cancellation notice', async () => {
+for (const retry of [false, true]) test(`lease expiry releases an open unpack session after a ${retry ? 'retried' : 'successful'} hash write`, async t => {
+  const tick = manualRecoveryTicks(t);
   const view = harness();
   await ready(view);
-  let hash: string | null = null;
-  await act(async () => { hash = await view.result.current.unbox(token('116667', owner, 'warehouse')); });
+  const hash = hashFor(1);
+  let failed = false;
+  const setItem = window.Storage.prototype.setItem;
+  if (retry) t.mock.method(window.Storage.prototype, 'setItem', function(this: Storage, key: string, value: string) {
+    if (!failed && key.startsWith(`ethereum111k:drop-operation:v1:${scope}:`) && JSON.parse(value).hash === hash) {
+      failed = true;
+      throw Error('Storage unavailable');
+    }
+    setItem.call(this, key, value);
+  });
+  await act(async () => { assert.equal(await view.result.current.unbox(token('116667', owner, 'warehouse')), hash); });
+  assert.equal(failed, retry);
   const [operation] = readEthereumDropOperations(scope);
-  act(() => { writeEthereumDropOperation(scope, operation.id, { ...operation, submittedAt: Date.now() - ETHEREUM_DROP_OPERATION_TTL }); });
-  await waitFor(() => assert.ok(view.result.current.unpackErrors[hash!]));
+  assert.equal(operation.nonce, '0x1');
+  t.mock.method(Date, 'now', () => operation.submittedAt + ETHEREUM_DROP_OPERATION_TTL);
+  await tick();
+  assert.ok(view.result.current.unpackErrors[hash]);
   assert.equal(view.result.current.pendingItemIds.size, 0);
   assert.equal(view.result.current.error, null);
+});
+
+async function pendingMintBatches(t: TestContext) {
+  const tick = manualRecoveryTicks(t);
+  const connected = wallet();
+  const pending = Array.from({ length: 8 }, (_, index) => ({ ...savedOperation(hashFor(index + 1)), id: `mint-${index}` }));
+  for (const mint of pending) writeEthereumDropOperation(scope, mint.id, mint);
+  const view = harness(connected);
+  await ready(view);
+  const nonces = pending.map((_, index) => '0x' + (index + 1));
+  const showTransactions = () => pending.forEach(({ hash, intent }, index) =>
+    connected.transactions.set(hash, { ...intent, hash, from: owner, nonce: nonces[index] }));
+  return { tick, connected, view, showTransactions, nonces, hashes: pending.map(item => item.hash) };
+}
+
+test('recovery reuses unchanged snapshots and bounds storage work as wallet details arrive', async t => {
+  const { tick, view, showTransactions, nonces, hashes } = await pendingMintBatches(t);
+  const snapshot = view.result.current.operations;
+  const receipts = t.mock.method(ethereumApi, 'confirm');
+  const keys = t.mock.method(window.Storage.prototype, 'key');
+  const reads = t.mock.method(window.Storage.prototype, 'getItem');
+  const scans = () => keys.mock.calls.filter(call => call.arguments[0] === 0).length;
+  await tick();
+  assert.deepEqual(receipts.mock.calls.map(call => call.arguments[0]), hashes);
+  assert.equal(scans(), 1);
+  assert.equal(view.result.current.operations, snapshot);
+  showTransactions();
+  await tick();
+  assert.deepEqual(view.result.current.operations.map(item => item.nonce), nonces);
+  assert.ok(scans() <= 5, `${scans()} storage scans over two ticks`);
+  assert.ok(reads.mock.callCount() <= 8 * hashes.length, `${reads.mock.callCount()} reads for ${hashes.length} mints`);
+});
+
+test('hiding saves the four in-flight wallet lookups and defers remaining mints until visible', async t => {
+  const { tick, connected, view, showTransactions, nonces, hashes } = await pendingMintBatches(t);
+  showTransactions();
+  const gate = Promise.withResolvers<void>();
+  const request = connected.provider!.request;
+  const lookups: string[] = [];
+  mockMethod(t, connected.provider!, 'request', async args => {
+    if (args.method === 'eth_getTransactionByHash') {
+      lookups.push((args.params as string[])[0]);
+      await gate.promise;
+    }
+    return request(args);
+  });
+  const visibility = async (value: 'hidden' | 'visible') => act(async () => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value });
+    document.dispatchEvent(new window.Event('visibilitychange'));
+  });
+  await tick();
+  assert.equal(lookups.length, 4);
+  await visibility('hidden');
+  await act(async () => { gate.resolve(); });
+  assert.equal(lookups.length, 4);
+  assert.deepEqual(readEthereumDropOperations(scope).filter(item => item.nonce).map(item => item.hash), lookups);
+  await visibility('visible');
+  assert.deepEqual(lookups, hashes);
+  assert.deepEqual(view.result.current.operations.map(item => item.nonce), nonces);
+});
+
+for (const event of ['pagehide', 'focus']) test(`a mint survives reload when writes recover on ${event}`, async t => {
+  manualRecoveryTicks(t);
+  const view = harness();
+  await ready(view);
+  const blocked = t.mock.method(window.Storage.prototype, 'setItem', () => { throw Error('Storage unavailable'); });
+  await mint(view);
+  assert.equal(view.result.current.operations[0]?.hash, hashFor(1));
+  if (event === 'focus') view.unmount();
+  blocked.mock.restore();
+  await act(async () => { window.dispatchEvent(new window.Event(event)); });
+  const saved = Object.entries(window.localStorage);
+  if (event === 'pagehide') view.unmount();
+  dom.window.close();
+  ({ dom } = setupFrontendDom());
+  for (const [key, value] of saved) window.localStorage.setItem(key, value);
+  const [restored] = readEthereumDropOperations(scope);
+  assert.equal(restored?.hash, hashFor(1));
+  assert.equal(restored.transactionSender, owner);
+  assert.equal(restored.nonce, '0x1');
+  const connected = wallet();
+  const request = connected.provider!.request;
+  mockMethod(t, connected.provider!, 'request', async args => args.method === 'eth_getTransactionCount' ? '0x2' : request(args));
+  const reloaded = harness(connected);
+  await ready(reloaded);
+  assert.deepEqual(reloaded.result.current.pendingMints, []);
+  assert.equal(reloaded.result.current.mintSupply?.remainingCrates, statistics.remainingCrates);
+});
+
+test('a late wallet lookup cannot overwrite a newer peer submission', async t => {
+  manualRecoveryTicks(t);
+  const previous = savedOperation();
+  const next = { ...previous, hash: hashFor(2) };
+  writeEthereumDropOperation(scope, previous.id, previous);
+  const connected = wallet();
+  const request = connected.provider!.request;
+  mockMethod(t, connected.provider!, 'request', async args => {
+    if (args.method !== 'eth_getTransactionByHash') return request(args);
+    window.localStorage.setItem(`ethereum111k:drop-operation:v1:${scope}:${previous.id}`, JSON.stringify(next));
+    return { ...previous.intent, hash: previous.hash, from: owner, nonce: '0x1' };
+  });
+  const view = harness(connected);
+  await ready(view);
+  assert.deepEqual(readEthereumDropOperations(scope), [next]);
+});
+
+test('a peer replacement releases the last crate when the original mint is no longer visible to the wallet', async t => {
+  manualRecoveryTicks(t);
+  t.mock.method(ethereumApi, 'stats', async () => ({ ...statistics, remainingCrates: 1, remainingWarehouses: 0 }));
+  const previous = savedOperation(hashFor(2));
+  writeEthereumDropOperation(scope, previous.id, previous);
+  const connected = wallet();
+  const view = harness(connected);
+  await ready(view);
+  assert.equal(view.result.current.mintSupply?.remainingCrates, 0);
+  await act(async () => { writeEthereumDropOperation(scope, previous.id, null, previous); });
+  await mint(view);
+  assert.equal(connected.sent.length, 1);
+});
+
+for (const failed of [false, true]) test(failed
+  ? 'a peer replacement releases a warehouse opening when its confirmation request fails'
+  : 'a successful warehouse confirmation takes precedence over a peer replacement during the request', async t => {
+  const tick = manualRecoveryTicks(t);
+  const gate = Promise.withResolvers<EthereumTransactionConfirmResponse>();
+  const receipts = t.mock.method(ethereumApi, 'confirm', () => gate.promise);
+  const view = harness();
+  await ready(view);
+  const hash = hashFor(1);
+  await act(async () => { assert.equal(await view.result.current.unbox(token('116667', owner, 'warehouse')), hash); });
+  assert.equal(receipts.mock.callCount(), 1);
+  const [opening] = readEthereumDropOperations(scope);
+  await act(async () => { writeEthereumDropOperation(scope, opening.id, null, { hash, submittedAt: opening.submittedAt }); });
+  assert.equal(view.result.current.unpackErrors[hash], undefined);
+  if (failed) {
+    await act(async () => { gate.reject(new Error('Network unavailable')); });
+    assert.ok(view.result.current.unpackErrors[hash]);
+    assert.equal(view.result.current.unpackResults[hash], undefined);
+    await tick();
+    assert.equal(receipts.mock.callCount(), 1);
+    return;
+  }
+  await act(async () => { gate.resolve({ status: 'confirmed', confirmations: 1, items: [token()], burnedTokenIds: ['116667'] }); });
+  assert.deepEqual(view.result.current.unpackResults[hash], [token()]);
+  assert.deepEqual(readEthereumExpected(scope), ['111112']);
 });
 
 test('bounded receipt polling checks every operation with at most four concurrent requests', async t => {
@@ -1908,6 +2146,49 @@ test('an early crate reveal keeps its source guarded and reconciles after storag
   assert.deepEqual(readEthereumExpected(scope), [minted.tokenId]);
   assert.equal(view.result.current.unpackResults[hash][0].name, 'Painting');
   assert.equal(revealRequest.mock.calls.length, 1);
+});
+
+test('a shared transaction hash keeps local reveal retention, completion and failure separate by wallet', () => {
+  const reconciliation = createEthereumOperationReconciliation();
+  const client = new QueryClient();
+  clients.push(client);
+  const opening = savedCrateOpening();
+  const otherScope = ethereumInventoryScope(config, other)!;
+  reconciliation.submitted(opening);
+  reconciliation.submitted({ ...opening, id: 'second' });
+  reconciliation.submitted({ ...opening, scope: otherScope });
+  const [firstJob] = readEthereumRevealJobs(scope);
+  const [otherJob] = readEthereumRevealJobs(otherScope);
+  assert.equal(reconciliation.retainReveal(scope, firstJob), true);
+  assert.equal(reconciliation.retainReveal(otherScope, otherJob), true);
+  reconciliation.revealCompleted(scope, opening.hash);
+  assert.equal(reconciliation.retainReveal(scope, firstJob), false);
+  assert.equal(reconciliation.retainReveal(otherScope, otherJob), true);
+  window.localStorage.clear();
+  reconciliation.revealFailed(otherScope, opening.hash, client);
+  assert.equal(reconciliation.retainReveal(otherScope, otherJob), false);
+  assert.deepEqual(reconciliation.readPending(otherScope), []);
+  assert.deepEqual(reconciliation.readPending(scope).map(item => item.id), [opening.id, 'second']);
+});
+
+test('a confirmed crate opening leaves matching transaction receipts in another wallet independently recoverable', async t => {
+  manualRecoveryTicks(t);
+  const opening = savedCrateOpening();
+  const otherScope = ethereumInventoryScope(config, other)!;
+  writeEthereumDropOperation(scope, opening.id, opening);
+  for (const id of [opening.id, 'second']) writeEthereumDropOperation(otherScope, id, { ...opening, scope: otherScope, id });
+  const receipts = mockMethod(t, ethereumApi, 'confirm', async (_hash, _config, address) => ({
+    status: 'confirmed', confirmations: 1, items: [token('1', address, 'artwork')], burnedTokenIds: opening.sourceTokenIds,
+  }));
+  const view = harness();
+  await ready(view);
+  await waitFor(() => assert.deepEqual(readEthereumDropOperations(scope), []));
+  assert.equal(readEthereumRevealJobs(scope).length, 1);
+  view.rerender({ wallet: wallet(other), mintKind: 'crate' });
+  await ready(view);
+  await waitFor(() => assert.deepEqual(readEthereumDropOperations(otherScope), []));
+  assert.deepEqual(receipts.mock.calls.map(call => call.arguments[2]), [owner, other, other]);
+  assert.equal(readEthereumRevealJobs(otherScope).length, 1);
 });
 
 test('a slower initiating observer receives its crate reveal after another observer completes the shared job', async t => {

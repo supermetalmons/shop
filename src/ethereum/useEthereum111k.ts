@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { EthereumInventoryItem, EthereumPreparedTransaction, EthereumRelicStatus, EthereumStats } from '../../shared/ethereum/api';
 import { DEFAULT_ETHEREUM_111K_CONFIG, type Ethereum111kConfig } from '../../shared/ethereum/config';
 import { encodeCall } from '../../shared/ethereum/abi';
@@ -20,6 +20,8 @@ import { definiteEthereumSubmissionRejection, readEthereumDropBusy, readEthereum
 import { ethereumCatalogKey, retainEthereumCatalogConfig, retainEthereumMetadata } from './catalogRevision';
 import { ethereumReadCanRefetch, ethereumReadRefetchInterval, ethereumReadRetryOptions, runEthereumRead } from './readRetry';
 import { ethereumRelicsQuery, ethereumStatsQuery } from './dropQueries';
+
+const emptyOperations: readonly EthereumDropOperation[] = [];
 
 function subscribeVisibility(listener: () => void): () => void {
   document.addEventListener('visibilitychange', listener);
@@ -88,20 +90,22 @@ export function useEthereum111k(wallet: EthereumWallet, mintKind: EthereumContai
   }, [client, config, scope]);
   const unpackResults = outcomes.scope === scope ? outcomes.results : {};
   const unpackErrors = outcomes.scope === scope ? outcomes.errors : {};
+  const isCurrent = useCallback(() => current.current.mounted && current.current.scope === scope &&
+    current.current.catalogIdentity === catalogIdentity, [scope, catalogIdentity]);
   const publishUnpack = useCallback((hash: string, items: EthereumInventoryItem[]) => {
-    if (!current.current.mounted || current.current.scope !== scope || current.current.catalogIdentity !== catalogIdentity) return;
-    reconciliation.revealCompleted(hash);
+    if (!scope || !isCurrent()) return;
+    reconciliation.revealCompleted(scope, hash);
     setOutcomes(previous => {
       const existing = new Map((previous.scope === scope ? previous.results[hash] ?? [] : []).map(item => [item.id, item]));
       return { scope, results: { ...(previous.scope === scope ? previous.results : {}),
         [hash]: items.map(item => retainEthereumMetadata(existing.get(item.id), item)) }, errors: previous.scope === scope ? previous.errors : {} };
     });
-  }, [scope, catalogIdentity, reconciliation]);
+  }, [scope, isCurrent, reconciliation]);
   const publishUnpackError = useCallback((hash: string, message: string) => {
-    if (!scope || !current.current.mounted || current.current.scope !== scope) return;
+    if (!scope || !isCurrent()) return;
     setOutcomes(previous => ({ scope, results: previous.scope === scope ? previous.results : {},
       errors: { ...(previous.scope === scope ? previous.errors : {}), [hash]: message } }));
-  }, [scope]);
+  }, [scope, isCurrent]);
   useEffect(() => { setError(null); }, [scope]);
   useEffect(() => {
     const provider = wallet.provider;
@@ -141,10 +145,10 @@ export function useEthereum111k(wallet: EthereumWallet, mintKind: EthereumContai
       chainId: config.chainId, contractAddress: config.contractAddress!, owner, kind: 'artwork', displayId: Number(artwork.tokenId), revealStatus: 'revealed' })));
   }, [owner, config.chainId, config.contractAddress, publishUnpack]);
   const onRevealFailed = useCallback((hash: string, message: string) => {
-    if (!scope || !current.current.mounted || current.current.scope !== scope) return;
+    if (!scope || !isCurrent()) return;
     publishUnpackError(hash, message);
     reconciliation.revealFailed(scope, hash, client);
-  }, [scope, publishUnpackError, reconciliation, client]);
+  }, [scope, isCurrent, publishUnpackError, reconciliation, client]);
   const retainLocalReveal = useCallback((job: EthereumRevealJob) => reconciliation.retainReveal(scope, job), [scope, reconciliation]);
   const { applyArtwork, isTracking: isTrackingReveal } = useEthereumReveals(config, scope, rawItems, onArtworksRevealed, onRevealFailed, retainLocalReveal);
   const items = useMemo(() => rawItems.map(applyArtwork), [rawItems, applyArtwork]);
@@ -155,22 +159,26 @@ export function useEthereum111k(wallet: EthereumWallet, mintKind: EthereumContai
     void client.invalidateQueries({ queryKey: ['ethereum111k', 'reveal-tokens'] });
   }, [scope, client]);
   const operationStore = useMemo(() => {
-    let snapshot = scope ? JSON.stringify(readEthereumDropOperations(scope, Date.now(), true)) : '[]';
+    let snapshot = scope ? readEthereumDropOperations(scope, Date.now(), true) : emptyOperations;
     const subscribe = (notify: () => void) => {
       if (!scope || !owner) return () => {};
       return reconciliation.watch({
         client, scope, owner, config,
         currentWallet: () => current.current.scope === scope ? current.current.wallet : null,
-        isCurrent: () => current.current.mounted && current.current.scope === scope,
-        publishOperations: stored => { snapshot = JSON.stringify(stored); notify(); },
+        isCurrent,
+        publishOperations: stored => {
+          const next = replaceEqualDeep(snapshot, stored);
+          if (next === snapshot) return;
+          snapshot = next;
+          notify();
+        },
         isTrackingReveal, publishUnpack, publishUnpackError, setError, refresh,
       });
     };
     return { subscribe, getSnapshot: () => snapshot };
   }, [scope, owner, config.enabled, config.chainId, config.contractAddress, config.deploymentId, config.metadataBaseUri,
-    client, reconciliation, publishUnpack, publishUnpackError, refresh, isTrackingReveal]);
-  const snapshot = useSyncExternalStore(operationStore.subscribe, operationStore.getSnapshot, () => '[]');
-  const operations = useMemo(() => JSON.parse(snapshot) as EthereumDropOperation[], [snapshot]);
+    client, reconciliation, isCurrent, publishUnpack, publishUnpackError, refresh, isTrackingReveal]);
+  const operations = useSyncExternalStore(operationStore.subscribe, operationStore.getSnapshot, () => emptyOperations);
   const mintSupply = useMemo(() => stats.data ? reserveMintSupply(stats.data, operations) : undefined, [stats.data, operations]);
   const relics = { ...relicQuery, data: useMemo(() => relicQuery.data ? reserveRelics(relicQuery.data, operations) : undefined, [relicQuery.data, operations]) };
   const mintQuote = (kind: EthereumMintKind, quantity: number): EthereumMintQuote | null => {

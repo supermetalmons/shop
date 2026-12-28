@@ -2,7 +2,9 @@ import { decodeReturn, encodeCall } from '../../shared/ethereum/abi';
 import { ETHEREUM_FUNCTIONS, type EthereumContainerKind } from '../../shared/ethereum/protocol';
 import { migrateEthereumRevealJob, readEthereumTransaction, writeEthereumStorage, type EthereumSubmission } from './state';
 
-import { recoveryLifetime, recoveryRecords, saveRecoveryValue } from './recoveryStorage';
+import {
+  flushRecoveryUpdates, queueRecoveryUpdate, readRecoveryValue, recoveryLifetime, recoveryRecords, saveRecoveryValue, wasRecoveryValueReplaced,
+} from './recoveryStorage';
 
 export const ETHEREUM_DROP_OPERATION_TTL = recoveryLifetime;
 export type EthereumDropOperation = Omit<EthereumSubmission, 'action'> & {
@@ -64,10 +66,42 @@ export function readEthereumDropOperations(scope: string, now = Date.now(), incl
   return result.sort((a, b) => a.submittedAt - b.submittedAt || a.id.localeCompare(b.id));
 }
 
-export function writeEthereumDropOperation(scope: string, id: string, value: EthereumDropOperation | null): void {
+export function hasStoredEthereumDropOperation({ scope, id, hash }: EthereumDropOperation): boolean {
+  let failed = false;
+  const stored = readRecoveryValue(storageKey(scope, id), () => { failed = true; });
+  return !failed && valid(stored, scope) && stored.id === id && stored.hash === hash &&
+    stored.submittedAt + ETHEREUM_DROP_OPERATION_TTL > Date.now();
+}
+
+function operationNotifier(scope: string) {
   const browser = window;
-  const notify = () => browser.dispatchEvent(new browser.CustomEvent(eventName, { detail: scope }));
-  saveRecoveryValue(storageKey(scope, id), value, notify);
+  return () => browser.dispatchEvent(new browser.CustomEvent(eventName, { detail: scope }));
+}
+
+export function wasEthereumDropOperationReplaced({ scope, id, hash }: EthereumDropOperation): boolean {
+  return !!hash && wasRecoveryValueReplaced(storageKey(scope, id), hash);
+}
+
+export function createTransactionObservations(scope: string) {
+  const notify = operationNotifier(scope);
+  const record = (observed: EthereumDropOperation) => {
+    if (observed.scope !== scope || !observed.hash || !observed.transactionSender || !observed.nonce) return;
+    queueRecoveryUpdate(storageKey(scope, observed.id), current => {
+      if (!valid(current, scope) || current.transactionSender || current.id !== observed.id || current.hash !== observed.hash ||
+        current.submittedAt !== observed.submittedAt || current.submittedAt + ETHEREUM_DROP_OPERATION_TTL <= Date.now() ||
+        current.intent?.to !== observed.intent?.to || current.intent?.data !== observed.intent?.data ||
+        current.intent?.value !== observed.intent?.value) return;
+      const { transactionSender, nonce, transactionCallHash } = observed;
+      return { ...current, transactionSender, nonce, transactionCallHash };
+    }, notify);
+  };
+  return { record, flush: () => flushRecoveryUpdates() };
+}
+
+export function writeEthereumDropOperation(scope: string, id: string, value: EthereumDropOperation | null,
+  replaced?: { hash: string; submittedAt: number }): void {
+  const notify = operationNotifier(scope);
+  saveRecoveryValue(storageKey(scope, id), value, notify, replaced);
   notify();
 }
 

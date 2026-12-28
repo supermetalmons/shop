@@ -7,8 +7,16 @@ const deleted = ':retired:';
 const metadataKey = /^ethereum111k:(?:drop-operation|confirmed-inventory):v1:.+:recovery:(\d{1,16}):(?:retired:)?[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 export const recoveryLifetime = 30 * 60_000;
 
-type Snapshot = { canonical: string | null; revision: string; generation: number; value: unknown };
-type Pending = { base: Snapshot; value: object | null; expires: number; superseded?: boolean; notify?: () => void };
+type Snapshot = { canonical: string | null; revision: string; generation: number; value: unknown; replaced?: unknown };
+type Pending = {
+  base: Snapshot;
+  value: object | null;
+  expires: number;
+  notify?: () => void;
+  fallback?: object;
+  replaced?: string;
+  superseded?: boolean;
+};
 type Store = { snapshots: Map<string, Snapshot>; pending: Map<string, Pending>; timer?: number; cleanupAt?: number; cleanupTimer?: number };
 const stores = new WeakMap<Window, Store>();
 
@@ -57,7 +65,7 @@ function cleanCheckpoints(browser: Window) {
         const entry = parse(storage.getItem(id));
         if (typeof entry?.retired === 'string') continue;
         const key = id.slice(0, id.lastIndexOf(checkpoint));
-        if (entry?.value === null && entry.canonical === snapshot(storage, key, keys(storage, key + checkpoint)).canonical) continue;
+        if (entry?.value === null && entry.canonical === snapshot(storage, key).canonical) continue;
         storage.removeItem(id);
       } else next = Math.min(next, expires);
     }
@@ -72,26 +80,34 @@ function parse(raw: string | null): Record<string, unknown> | null {
   } catch { return null; }
 }
 
-function snapshot(storage: Storage, key: string, candidates: string[]): Snapshot {
+function snapshot(storage: Storage, key: string, candidates = keys(storage, key + checkpoint)): Snapshot {
   const raw = storage.getItem(key);
-  const retired = candidates.flatMap(id => {
-    if (!Number.isSafeInteger(expiry(id))) return [];
-    const marker = parse(storage.getItem(id))?.retired;
-    if (typeof marker === 'string') return [`${id}:${marker}`];
-    return id.includes(deleted) && expiry(id) > Date.now() ? [id] : [];
-  }).sort();
-  const canonical = raw ?? (retired.length ? retired.join('|') : null);
+  const retired: string[] = [];
+  const entries = new Map<string, Record<string, unknown>>();
+  const now = Date.now();
+  let replaced: unknown;
+  for (const id of candidates) {
+    const expires = expiry(id);
+    if (!Number.isSafeInteger(expires)) continue;
+    const entry = parse(storage.getItem(id));
+    if (typeof entry?.retired === 'string') retired.push(`${id}:${entry.retired}`);
+    else if (id.includes(deleted) && expires > now) retired.push(id);
+    else {
+      if (entry && (expires > now || entry.value === null)) entries.set(id, entry);
+      continue;
+    }
+    if (expires > now && entry?.replaced) replaced = entry.replaced;
+  }
+  const canonical = raw ?? (retired.length ? retired.sort().join('|') : null);
   const value = parse(raw);
   if (value) delete value.recoveryRevision;
-  let latest: Snapshot = { canonical, revision: '', generation: 0, value };
-  for (const revision of candidates) {
-    const expires = expiry(revision);
-    if (revision.includes(deleted) || !Number.isSafeInteger(expires)) continue;
-    const entry = parse(storage.getItem(revision));
-    if (!entry || (expires <= Date.now() && entry.value !== null) || entry.canonical !== canonical ||
-      typeof entry.generation !== 'number' || !Number.isSafeInteger(entry.generation) || entry.generation < 1) continue;
+  if (raw !== null) replaced = value?.retired && value.replaced;
+  let latest: Snapshot = { canonical, revision: '', generation: 0, value, replaced };
+  for (const [revision, entry] of entries) {
+    if (entry.canonical !== canonical || typeof entry.generation !== 'number' ||
+      !Number.isSafeInteger(entry.generation) || entry.generation < 1) continue;
     if (entry.generation > latest.generation || entry.generation === latest.generation && revision > latest.revision) {
-      latest = { canonical, revision, generation: entry.generation, value: entry.value };
+      latest = { canonical, revision, generation: entry.generation, value: entry.value, replaced: entry.replaced };
     }
   }
   return latest;
@@ -101,19 +117,30 @@ function same(a: Snapshot, b: Snapshot) {
   return a.canonical === b.canonical && a.revision === b.revision;
 }
 
+function matchesPending(state: Snapshot, pending: Pending) {
+  // The original submission may have been saved even though its readback failed.
+  return same(state, pending.base) ||
+    (pending.fallback !== undefined && JSON.stringify(state.value) === JSON.stringify(pending.fallback));
+}
+
 function remember(store: Store, key: string, state: Snapshot) {
   if (state.canonical === null && !state.revision) store.snapshots.delete(key);
   else store.snapshots.set(key, state);
 }
 
+function activePending(store: Store, key: string) {
+  const pending = store.pending.get(key);
+  return pending?.superseded ? undefined : pending;
+}
+
 function read(browser: Window, key: string, candidates?: string[], onReadError?: () => void): unknown {
   const store = storeFor(browser);
-  const pending = store.pending.get(key);
+  const pending = activePending(store, key);
   try {
-    const storage = browser.localStorage;
-    const state = snapshot(storage, key, candidates ?? keys(storage, key + checkpoint));
+    const state = snapshot(browser.localStorage, key, candidates);
     remember(store, key, state);
-    if (pending && !pending.superseded && !same(state, pending.base)) {
+    if (pending) {
+      if (matchesPending(state, pending)) return pending.value;
       pending.superseded = true;
       browser.queueMicrotask(() => {
         if (store.pending.get(key) === pending) {
@@ -122,36 +149,68 @@ function read(browser: Window, key: string, candidates?: string[], onReadError?:
         }
       });
     }
-    return pending && !pending.superseded ? pending.value : state.value;
+    return state.value;
   } catch {
     onReadError?.();
-    return pending && !pending.superseded ? pending.value : store.snapshots.get(key)?.value;
+    if (pending) return pending.value;
+    const cached = store.snapshots.get(key);
+    if (cached) return cached.value;
+    if (candidates?.length) {
+      try {
+        // An unreadable checkpoint may have retired the transaction. Keep only its reservation.
+        const reservation = snapshot(browser.localStorage, key, []).value;
+        if (reservation && typeof reservation === 'object' && 'hash' in reservation) delete reservation.hash;
+        return reservation;
+      } catch {}
+    }
   }
 }
 
-export function readRecoveryValue(key: string) {
-  return read(window, prefix + key);
+export function readRecoveryValue(key: string, onReadError?: () => void) {
+  return read(window, prefix + key, undefined, onReadError);
 }
 
-export function recoveryRecords(start: string, onReadError?: () => void): Map<string, unknown> {
+export function wasRecoveryValueReplaced(name: string, hash: string) {
   const store = storeFor(window);
+  const key = prefix + name;
+  return (activePending(store, key) ?? store.snapshots.get(key))?.replaced === hash;
+}
+
+function recoveryKeys(browser: Window, start: string) {
+  const store = storeFor(browser);
   const scoped = prefix + start;
   const groups = new Map<string, string[]>();
-  let enumerated = false;
   for (const key of [...store.pending.keys(), ...store.snapshots.keys()]) {
     if (key.startsWith(scoped)) groups.set(key, []);
   }
   try {
-    for (const physical of keys(window.localStorage, scoped)) {
+    for (const physical of keys(browser.localStorage, scoped)) {
       const suffix = metadataKey.test(physical);
       const key = suffix ? physical.slice(0, physical.lastIndexOf(checkpoint)) : physical;
       let candidates = groups.get(key);
       if (!candidates) groups.set(key, candidates = []);
       if (suffix) candidates.push(physical);
     }
-    enumerated = true;
-  } catch { onReadError?.(); }
+    return { groups, enumerated: true };
+  } catch { return { groups, enumerated: false }; }
+}
+
+export function recoveryRecords(start: string, onReadError?: () => void): Map<string, unknown> {
+  const { groups, enumerated } = recoveryKeys(window, start);
+  if (!enumerated) onReadError?.();
   return new Map([...groups].map(([key, candidates]) => [key.slice(prefix.length), read(window, key, enumerated ? candidates : undefined, onReadError)]));
+}
+
+export function queueRecoveryUpdate(name: string, update: (current: unknown) => { submittedAt: number } | undefined, notify: () => void) {
+  const store = storeFor(window);
+  const key = prefix + name;
+  const pending = activePending(store, key);
+  const base = pending?.base ?? store.snapshots.get(key);
+  if (!base) return;
+  const value = update(pending ? pending.value : base.value);
+  if (!value) return;
+  store.pending.set(key, { base, value, expires: value.submittedAt + recoveryLifetime, notify,
+    fallback: pending?.value ?? undefined });
 }
 
 function persist(storage: Storage, key: string, raw: string) {
@@ -159,29 +218,43 @@ function persist(storage: Storage, key: string, raw: string) {
   if (storage.getItem(key) !== raw) throw new Error('Storage unavailable');
 }
 
-function flushRecord(browser: Window, store: Store, key: string, entry: Pending) {
-  if (entry.superseded || Date.now() >= entry.expires) return;
+function flushRecord(browser: Window, store: Store, key: string, entry: Pending, candidates: string[]) {
   const storage = browser.localStorage;
-  const candidates = keys(storage, key + checkpoint);
-  let state = snapshot(storage, key, candidates);
-  if (same(state, entry.base)) {
-    const id = key + checkpoint + entry.expires + ':' + crypto.randomUUID();
-    persist(storage, id, JSON.stringify({ canonical: state.canonical, generation: state.generation + 1,
-      value: entry.value }));
-    scheduleCleanup(browser, store, entry.expires);
-    state = snapshot(storage, key, keys(storage, key + checkpoint));
+  const state = snapshot(storage, key, candidates);
+  if (!matchesPending(state, entry)) { remember(store, key, state); return; }
+  const revision = key + checkpoint + entry.expires + ':' + crypto.randomUUID();
+  const next = { canonical: state.canonical, generation: state.generation + 1, value: entry.value, replaced: entry.replaced };
+  try { persist(storage, revision, JSON.stringify(next)); }
+  catch (error) {
+    if (!entry.fallback || storage.getItem(revision) !== null) throw error;
+    next.value = entry.fallback;
+    persist(storage, revision, JSON.stringify(next));
   }
-  remember(store, key, state);
+  scheduleCleanup(browser, store, entry.expires);
+  remember(store, key, { ...next, revision });
+}
+
+export function flushRecoveryUpdates(browser: Window = window) {
+  const store = storeFor(browser);
+  if (!store.pending.size) return;
+  const { groups, enumerated } = recoveryKeys(browser, '');
+  const notifications = new Set<() => void>();
+  for (const [key, entry] of store.pending) {
+    if (!entry.superseded && entry.expires > Date.now()) {
+      if (!enumerated) continue;
+      try { flushRecord(browser, store, key, entry, groups.get(key) ?? []); } catch { continue; }
+    }
+    store.pending.delete(key);
+    if (entry.notify) notifications.add(entry.notify);
+  }
+  if (store.pending.size) schedule(browser, store);
+  for (const notify of notifications) notify();
 }
 
 function schedule(browser: Window, store: Store) {
   if (store.timer !== undefined) return;
   const flush = () => {
-    for (const [key, entry] of store.pending) {
-      try { flushRecord(browser, store, key, entry); } catch { continue; }
-      store.pending.delete(key);
-      entry.notify?.();
-    }
+    flushRecoveryUpdates(browser);
     if (!store.pending.size) {
       browser.clearInterval(store.timer);
       store.timer = undefined;
@@ -194,47 +267,62 @@ function schedule(browser: Window, store: Store) {
   browser.addEventListener('pagehide', flush);
 }
 
-export function saveRecoveryValue<T extends { submittedAt: number }>(name: string, value: T | null, notify?: () => void) {
+function retire(storage: Storage, key: string, base: Snapshot, expires: number, replaced?: string) {
+  const id = crypto.randomUUID();
+  const fence = key + checkpoint + expires + deleted + id;
+  try {
+    persist(storage, fence, replaced ? JSON.stringify({ replaced }) : '1');
+    const others = keys(storage, key + checkpoint).filter(candidate => candidate !== fence);
+    if (!same(snapshot(storage, key, others), base)) {
+      storage.removeItem(fence);
+      return;
+    }
+  } catch {
+    storage.removeItem(fence);
+    if (!same(snapshot(storage, key), base)) return;
+    const raw = storage.getItem(key);
+    if (base.revision && raw === null) {
+      persist(storage, base.revision, JSON.stringify({ retired: id, replaced }));
+    } else if (raw === base.canonical) {
+      persist(storage, key, JSON.stringify(replaced ? { retired: id, replaced } : id));
+    }
+    return;
+  }
+  if (base.canonical !== null && storage.getItem(key) === base.canonical) {
+    storage.removeItem(key);
+    if (storage.getItem(key) !== null) throw new Error('Storage unavailable');
+  }
+}
+
+export function saveRecoveryValue<T extends { submittedAt: number }>(name: string, value: T | null, notify?: () => void,
+  replacement?: { hash: string; submittedAt: number }) {
   const browser = window;
   const key = prefix + name;
   const store = storeFor(browser);
-  const prior = store.pending.get(key);
-  let base = (prior && !prior.superseded ? prior.base : store.snapshots.get(key)) ??
-    { canonical: null, revision: '', generation: 0, value: null };
+  const pending = activePending(store, key);
+  const conflicts = (record: unknown) => replacement && record !== null &&
+    (typeof record !== 'object' || !('submittedAt' in record) || record.submittedAt !== replacement.submittedAt ||
+      'hash' in record && record.hash !== undefined && record.hash !== replacement.hash);
+  if (pending && conflicts(pending.value)) return;
+  let base = pending?.base ?? store.snapshots.get(key) ?? { canonical: null, revision: '', generation: 0, value: null };
   const expires = (value?.submittedAt ?? Date.now()) + recoveryLifetime;
   try {
     const storage = browser.localStorage;
-    const candidates = keys(storage, key + checkpoint);
-    base = snapshot(storage, key, candidates);
-    const id = crypto.randomUUID();
+    base = snapshot(storage, key);
+    if (conflicts(base.value)) { remember(store, key, base); return; }
     if (value === null) {
-      const fence = key + checkpoint + expires + deleted + id;
-      try {
-        persist(storage, fence, '1');
-      } catch {
-        // Reuse a stored record's space while preserving a distinct retirement fence.
-        const raw = JSON.stringify(id);
-        try { persist(storage, key, raw); }
-        catch (error) {
-          if (!base.revision || storage.getItem(key) !== null) throw error;
-          persist(storage, base.revision, JSON.stringify({ retired: id }));
-        }
-        remember(store, key, snapshot(storage, key, keys(storage, key + checkpoint)));
-        store.pending.delete(key);
-        return;
-      }
+      retire(storage, key, base, expires, replacement?.hash);
       scheduleCleanup(browser, store, expires);
-      storage.removeItem(key);
-      if (storage.getItem(key) !== null) throw new Error('Storage unavailable');
-      remember(store, key, snapshot(storage, key, keys(storage, key + checkpoint)));
+      remember(store, key, snapshot(storage, key));
     } else {
-      const raw = JSON.stringify({ ...value, recoveryRevision: id });
+      const raw = JSON.stringify({ ...value, recoveryRevision: crypto.randomUUID() });
       persist(storage, key, raw);
       remember(store, key, { canonical: raw, revision: '', generation: 0, value });
     }
     store.pending.delete(key);
   } catch {
-    store.pending.set(key, { base, value, expires, notify });
+    if (conflicts(base.value)) return;
+    store.pending.set(key, { base, value, expires, notify, replaced: replacement?.hash });
     schedule(browser, store);
   }
 }
