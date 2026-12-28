@@ -59,6 +59,18 @@ test('current hidden price, admission, deployment identity and claim controls ar
   }
 });
 
+test('deployment selection uses creation time and rejects malformed provider fields', () => {
+  const {current} = fixture();
+  const previous = {...current, id: '66666666-6666-4666-8666-666666666666', created_on: '2026-12-02T00:00:00Z'};
+  for (const rows of [[previous, current], [current, previous]]) {
+    assert.deepEqual(currentMainnetApiDeployment(rows), current);
+  }
+  for (const row of [{...current, id: [deploymentId]}, {...current, created_on: 1},
+    {...current, versions: [{version_id: [versionId], percentage: 100}]}, {...current, versions: [null]}]) {
+    assert.throws(() => currentMainnetApiDeployment([row]));
+  }
+});
+
 test('ambiguous, partial, wrong-version and duplicate-binding metadata is rejected', () => {
   const proof = fixture();
   assert.throws(() => currentMainnetApiDeployment([]));

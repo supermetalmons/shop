@@ -5,10 +5,14 @@ import { dirname } from 'node:path';
 const DEFAULT_IO = { closeSync, fsyncSync, linkSync, openSync, readFileSync, renameSync, rmSync, writeFileSync };
 export type DurableFileIo = typeof DEFAULT_IO;
 
-export function syncParentDirectory(filePath: string, ioOverrides: Partial<DurableFileIo> = {}): void {
+export function syncDirectory(directory: string, ioOverrides: Partial<DurableFileIo> = {}): void {
   const io = { ...DEFAULT_IO, ...ioOverrides };
-  const parent = io.openSync(dirname(filePath), 'r');
+  const parent = io.openSync(directory, 'r');
   try { io.fsyncSync(parent); } finally { io.closeSync(parent); }
+}
+
+export function syncParentDirectory(filePath: string, ioOverrides: Partial<DurableFileIo> = {}): void {
+  syncDirectory(dirname(filePath), ioOverrides);
 }
 
 export function throwFileWriteErrors(errors: unknown[]): void {

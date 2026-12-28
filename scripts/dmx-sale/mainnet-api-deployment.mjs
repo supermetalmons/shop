@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {resolve} from 'node:path';
 import {apiWorkerName, accountId as configuredAccount} from '../../cloud/workers/api/resources.ts';
-import {cfBinary, createOperatorDirectory, operatorEnvironment} from '../shared/cloudflareCli.ts';
+import {currentWorkerDeployment as currentMainnetApiDeployment, readWorkerMetadata} from '../shared/workerDeployment.ts';
 import {DMX_MAINNET_STRIPE_UNIT_AMOUNT_CENTS} from '../../shared/ethereum/dmxStripe.ts';
 import {writeJsonOnce} from '../shared/durableJsonJournal.ts';
 import {privateDirectory} from '../tarot/claimLinks.ts';
@@ -11,23 +10,11 @@ import {digest, loadMainnetEnvironment, root} from './mainnet-state.mjs';
 
 const worker = 'mons-shop-api';
 const accountId = 'e25f90fc073ea309b54b8b5144bf28e0';
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const hash = /^0x[0-9a-f]{64}$/;
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
 
-export function currentMainnetApiDeployment(rows) {
-  assert.ok(Array.isArray(rows) && rows.length > 0 && rows.every(row => uuid.test(row?.id ?? '') &&
-    Number.isFinite(Date.parse(row.created_on))), 'Current API deployment metadata is unavailable');
-  const sorted = rows.toSorted((a, b) => Date.parse(b.created_on) - Date.parse(a.created_on));
-  const current = sorted[0];
-  assert.ok(sorted.length === 1 || Date.parse(current.created_on) > Date.parse(sorted[1].created_on),
-    'Current API deployment is ambiguous');
-  assert.ok(Array.isArray(current.versions) && current.versions.length === 1 &&
-    uuid.test(current.versions[0].version_id ?? '') && current.versions[0].percentage === 100,
-  'The API must serve one version at 100 percent');
-  return {id: current.id, created_on: current.created_on, versions: current.versions};
-}
+export {currentMainnetApiDeployment};
 
 export function validateMainnetApiDeployment(proof, expected) {
   const current = currentMainnetApiDeployment([proof.current]);
@@ -73,16 +60,7 @@ function cloudflareRead(args) {
   loadMainnetEnvironment();
   assert.equal(apiWorkerName, worker, 'Wrong local API Worker configuration');
   assert.equal(configuredAccount, accountId, 'Wrong local API account configuration');
-  const env = operatorEnvironment();
-  let output;
-  try {
-    using directory = createOperatorDirectory();
-    output = execFileSync(process.execPath, [cfBinary, 'workers', ...args, '--worker', worker], {
-      cwd: directory.path, encoding: 'utf8', env,
-      stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 8 * 1024 * 1024});
-  } catch {throw new Error('Current API deployment lookup failed; retry verification');}
-  try {return JSON.parse(output);}
-  catch {throw new Error('Current API deployment lookup returned invalid JSON');}
+  return readWorkerMetadata(worker, args);
 }
 
 export async function readCurrentMainnetApiDeployment(expected, {read = cloudflareRead, save, now = Date.now} = {}) {

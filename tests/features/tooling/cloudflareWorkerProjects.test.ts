@@ -7,6 +7,7 @@ import test from 'node:test';
 import { loadAndParseConfig } from '@cloudflare/config';
 import { createServer, resolveConfig } from 'vite';
 import { privateFilePatterns } from '../../../scripts/shared/viteFileAccess.ts';
+import { workerOutputDigest } from '../../../scripts/shared/pairedWorkerRelease.ts';
 
 for (const project of ['api', 'frontend']) {
   const root = resolve('cloud/workers', project);
@@ -55,12 +56,14 @@ test('the API serves workspace .dev.vars on its local port and isolates producti
   assert.equal(await response.text(), 'configured');
 });
 
-test('standalone frontend Worker builds require a generated storefront', async t => {
+test('frontend builds require a storefront and the pinned CLI accepts restored output with deployment receipts', async t => {
   const root = await mkdtemp(join(tmpdir(), 'mons-frontend-worker-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const file of ['cloud/workers/frontend/vite.config.ts', 'cloud/workers/frontend/cloudflare.config.ts',
     'cloud/workers/frontend/package.json', 'cloud/workers/frontend/src/index.ts', 'cloud/workers/api/resources.ts', 'cloud/workers/api/resources.json',
-    'scripts/shared/viteFileAccess.ts']) {
+    'scripts/shared/viteFileAccess.ts', 'scripts/shared/cloudflareCli.ts', 'scripts/shared/workerPublication.ts',
+    'scripts/shared/durableFile.ts', 'scripts/shared/localArtifacts.ts', 'scripts/shared/ownershipFile.ts',
+    'scripts/ethereum-metadata/lock.ts']) {
     await mkdir(dirname(join(root, file)), { recursive: true });
     await copyFile(file, join(root, file));
   }
@@ -78,4 +81,26 @@ test('standalone frontend Worker builds require a generated storefront', async t
   build();
   assert.equal(await readFile(join(cwd, '.cloudflare/output/v1/workers/default/assets/index.html'), 'utf8'),
     '<html>storefront</html>');
+  const restored = join(root, 'restored');
+  const output = join(restored, '.cloudflare/output/v1');
+  const receipt = join(root, 'receipt.jsonl');
+  const digest = workerOutputDigest(join(cwd, '.cloudflare/output/v1'), output);
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { execFileSync } from 'node:child_process';
+    import { publicationArgs, withWorkerPublication } from './scripts/shared/workerPublication.ts';
+    await withWorkerPublication(() => {
+      const args = publicationArgs(['deploy', '--prebuilt', '--dry-run', '--tag', 'shop-test']);
+      execFileSync(process.execPath, args, { cwd: 'restored', stdio: 'inherit' });
+    });
+  `], {
+    cwd: root, stdio: 'pipe',
+    env: { PATH: process.env.PATH, HOME: root, CI: 'true', CF_SEND_TELEMETRY: 'false', WRANGLER_OUTPUT_FILE_PATH: receipt },
+  });
+  assert.equal(workerOutputDigest(output), digest);
+  const record = JSON.parse(await readFile(receipt, 'utf8'));
+  assert.equal(record.type, 'deploy');
+  assert.equal(record.version, 1);
+  assert.equal(record.worker_name, 'mons-shop');
+  assert.equal(record.worker_name_overridden, false);
+  assert.equal(record.version_id, null);
 });

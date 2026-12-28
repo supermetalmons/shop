@@ -114,10 +114,22 @@ export function shopTestCommand(suite: string, args: string[], root = process.cw
   return { args: ['--import', 'tsx', '--test', ...flags, ...files], count: files.length };
 }
 
+export function shopTestCommands(suite: string, args: string[], root = process.cwd(), nodeOptions = process.env.NODE_OPTIONS ?? '') {
+  const command = shopTestCommand(suite, args, root);
+  const reveal = join('cloud', 'workers', 'api', 'runtime-test', 'ethereum-reveal-runtime.test.ts');
+  const inheritedReporter = /(?:^|\s)--test[-_]reporter(?:[-_]destination)?(?:=|\s|$)/.test(nodeOptions.replaceAll('"', ''));
+  if (suite !== 'runtime' || args.length || inheritedReporter || command.count === 1 || !command.args.includes(reveal)) return [command];
+  return [
+    { args: ['--import', 'tsx', '--test', reveal], count: 1 },
+    { args: command.args.filter(arg => arg !== reveal), count: command.count - 1 },
+  ];
+}
+
 if (import.meta.main) {
   const [suite, ...args] = process.argv.slice(2);
-  const command = shopTestCommand(suite, args);
-  runValidationCommand(process.execPath, command.args, {
-    cwd: process.cwd(), label: `Running ${command.count} test files (${suite === 'feature' ? args[0] : suite})`,
-  });
+  for (const command of shopTestCommands(suite, args)) {
+    runValidationCommand(process.execPath, command.args, {
+      cwd: process.cwd(), label: `Running ${command.count} test ${command.count === 1 ? 'file' : 'files'} (${suite === 'feature' ? args[0] : suite})`,
+    });
+  }
 }

@@ -7,6 +7,7 @@ const dependencies = ['node_modules', 'cloud/workers/api/node_modules', 'cloud/w
   'onchain/ethereum/node_modules'];
 
 const releaseInputs = new Set(Object.entries({
+  '111k-catalog-v6': ['predecessor-source.json', 'source.json'],
   '111k-catalog-v7': ['batch.json', 'predecessor-source.json', 'source.json'],
   '111k-catalog-v9': ['original-input.json', 'source.json'],
   '111k-catalog-v10': [
@@ -14,6 +15,8 @@ const releaseInputs = new Set(Object.entries({
     'original-input.json', 'owner-supplement.json', 'predecessor-collection-blocks.json',
     'predecessor-owner-supplement.json', 'source.json',
   ],
+  '111k-catalog-v17': ['original-input.json', 'source.json'],
+  '111k-catalog-v18': ['original-input.json', 'preflight.json'],
   '111k-mainnet-duplicate-correction-2026-11-19': ['definition.json', 'duplicate-painting-groups.csv.gz', 'eligible-egg-media.json'],
   '111k-mainnet-v1/rare-crate-2026-11-12': ['116666.json', 'journal.json'],
   '111k-relic-images-2026-11-11': ['preflight.json'],
@@ -39,12 +42,16 @@ function isReleaseEvidence(name) {
     !/^releases\/111k-catalog-v[1-9]\d*\/(?:README\.md|verification\.json)$/.test(name);
 }
 
-function releaseFiles(root, tree) {
+export function checkReleaseImports(root) {
   for (const operation of ['111k-assets', '111k-collection-blocks']) {
     if (lstatSync(join(root, '.cache', operation, 'recovery.json'), { throwIfNoEntry: false })) {
       throw new Error(`Resume the interrupted ${operation} import before releasing the Workers.`);
     }
   }
+}
+
+function releaseFiles(root, tree) {
+  checkReleaseImports(root);
   const files = (...args) => runCheckoutGit(root, ['ls-files', '-z', '--exclude-standard', ...args]).split('\0').filter(Boolean);
   const includeIgnored = tree === 'copy' ? ['public', 'releases'] : ['public'];
   const names = new Set([...files('--cached', '--others'), ...files('--others', '--ignored', '--', ...includeIgnored)]);

@@ -44,12 +44,12 @@ dotenv files before using `npm run cf:api -- login`.
 Use `npm run deploy:both` when releasing the API and storefront together.
 It runs generated data and Ethereum asset checks once, checks both Workers'
 types and tests, and splits the shop tests between `test:api` and `test:unit`.
-Each invocation validates both private packages, including API startup,
+Each new release validates both private packages, including API startup,
 Chromium history, the [frontend release scan](#frontend-worker) and both
 Cloudflare dry runs, before starting any database changes.
 
 For local validation alone, run `npm run dry-run:both`. It skips remote D1
-operations and publication. Results are never reused across invocations.
+operations and publication. A dry run cannot be resumed or promoted.
 
 The paired runner copies the current source into a disposable workspace in
 `cloud/workers/api/.cache/`. The copy includes uncommitted changes, nonignored
@@ -73,11 +73,78 @@ before API publication. If the source changes, the runner stops at the next
 check. Any migrations that have already run remain applied.
 
 The [API rollout rules](#api-worker) apply unchanged. Use `npm run deploy:both:full`
-when the release requires a full Commerce audit. Both publish commands
-deploy the API first. If API publication fails, the frontend stays untouched.
-If only frontend publication fails, verify the deployed versions and retry
-the frontend from the same source with `npm run deploy`. Publication of the
-two Workers is sequential and there is no automatic rollback.
+when the release requires a full Commerce audit. Both commands publish the API
+first and leave the frontend untouched if API publication fails. There is no
+automatic rollback. The operator needs access to read the deployments and
+versions of both Workers. Keep one version at 100% traffic on each Worker
+and avoid concurrent deployments from other checkouts.
+
+All publication commands in one checkout share a lock. If the runner stops
+while the Cloudflare CLI is publishing or migrating D1, or while the full
+Commerce audit is running, wait for the surviving process to exit before
+retrying. The next command recovers the lock. Paired
+releases record both active deployments before database preparation and
+check them again before publishing the API.
+
+### Resuming a paired release
+
+After a temporary failure, run the resume command printed by the runner from
+the same checkout. Both release modes use the same command.
+
+```bash
+npm run deploy:both:resume -- <release-id>
+```
+
+The ID appears before API publication. If the process was interrupted, find
+the ID in `.operations/worker-releases/<release-id>/release.json`. The private
+directory holds the validated frontend build, its digest, the API package
+digest, original deployments and publication receipts. The runner
+tags both versions with a digest of that release record. Preserve the directory
+until verification succeeds.
+
+Resume checks the API receipt, live version, tag and recorded deployment ID.
+If the runner stopped before it recorded the new API deployment ID, the live
+deployment must immediately follow the previous API deployment in Cloudflare
+history. A rollback to the same version, missing history or an intervening
+deployment blocks publication.
+
+Before another upload and before marking a release complete, the runner checks
+frontend history back to the recorded starting deployment. It rechecks earlier
+pages for changes and expands the 100-entry search limit when the journal
+records enough attempts to push the starting deployment further back. Every
+subsequent deployment must use a distinct version tagged for this release at 100% traffic.
+This allows consecutive interrupted attempts. A rollback, another release,
+split traffic or incomplete history stops recovery and preserves the package.
+
+When the runner reports blocked recovery, keep the journal and inspect the
+live deployments before starting a new release. A transient metadata lookup
+failure or a version that has yet to appear can be checked again by resuming.
+
+Resume holds the 111K asset import lock and checks for interrupted imports at
+startup. Each paired upload rechecks the journals immediately before starting.
+Complete any interrupted import before retrying.
+
+When another upload is needed, the runner restores the saved storefront in
+a fresh directory, checks its digest, reruns the
+[browser release scan](#frontend-worker) with the current private
+manifests and runs the frontend Cloudflare dry run. It skips builds, source
+tests, D1 operations and API publication. Changes to local storefront code or
+`dist/` cannot change the package. A different live release or split traffic
+blocks publication.
+
+Each frontend attempt has a separate receipt file. A declined attempt with
+a null version ID leaves the package available for retry. The runner checks
+for a completed attempt again after the dry run, before any new upload.
+If the CLI already recorded a successful frontend deployment, resume verifies
+both Workers without publishing again. If traffic switched to the tagged
+frontend before the CLI finished updating triggers, resume can redeploy the
+same package to finish that step. A missing API completion receipt requires
+checking Cloudflare and starting a new paired release. A tag alone cannot
+confirm that the API triggers were updated.
+
+After live verification, the runner writes `complete.json` with both deployment
+and version IDs and removes the saved frontend build. A completed release
+can only be verified. Standalone `npm run deploy` builds a new storefront.
 
 ## Frontend Worker
 

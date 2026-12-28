@@ -97,12 +97,19 @@ test historical behavior or a migration, and make the cutoff explicit.
 For a [paired Worker release](scripts/docs/cloudflare_deployment.md#paired-worker-releases),
 `npm run dry-run:both` validates both packages with the release scanner and
 the same nonoverlapping test suites. `npm run deploy:both` runs those checks
-and publishes the API followed by the frontend. Use the standalone commands
-when releasing only one Worker.
+and publishes the API followed by the frontend. When the runner offers
+`npm run deploy:both:resume -- <release-id>`, use that command to recover
+the exact validated package. Use the standalone commands when
+releasing only one Worker.
 
-The API checks run up to four test files in parallel, then up to three Worker
-runtime files. For a local override, use `npm run test:api -- --test-concurrency=2`
-or `npm run test:api:runtime -- --test-concurrency=1`. Run `npm run check:api`
+The API checks run up to four test files in parallel. The default Worker runtime
+suite runs the 200-request reveal stress test alone so other local Workers
+do not compete for its deadline. It then runs the remaining files up to three
+at a time. Passing Node test options to `test:api:runtime` or setting a reporter
+in `NODE_OPTIONS` runs the suite in one invocation so filters and reports cover
+all runtime files. For a local
+override, use `npm run test:api -- --test-concurrency=2` or
+`npm run test:api:runtime -- --test-concurrency=1`. Run `npm run check:api`
 for release validation including the deployment dry run.
 
 `check` and `check:frontend` run `npm run build:shop:tested` to build the storefront

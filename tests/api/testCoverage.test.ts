@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { globSync, mkdirSync, mkdtempDisposableSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { globSync, mkdirSync, mkdtempDisposableSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { shopTestCommand, shopTestSuites } from '../../scripts/test-shop.ts';
+import { shopTestCommand, shopTestCommands, shopTestSuites } from '../../scripts/test-shop.ts';
 
 test('the test runner leaves stdout exclusively to the JUnit reporter', () => {
   using root = mkdtempDisposableSync(join(tmpdir(), 'shop-test-reporter-'));
@@ -18,6 +18,27 @@ test('the test runner leaves stdout exclusively to the JUnit reporter', () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^<\?xml\b/);
   assert.match(result.stdout, /<testcase name="example"/);
+});
+
+test('inherited JUnit settings produce one complete runtime report on stdout or disk', () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), 'shop-runtime-reporter-'));
+  symlinkSync(join(import.meta.dirname, '../../node_modules'), join(root.path, 'node_modules'), 'dir');
+  const directory = join(root.path, 'cloud/workers/api/runtime-test');
+  mkdirSync(directory, { recursive: true });
+  for (const name of ['ethereum-reveal-runtime', 'ordinary']) {
+    writeFileSync(join(directory, name + '.test.ts'), `import test from 'node:test'; test('${name}', () => {});`);
+  }
+  const runner = join(import.meta.dirname, '../../scripts/test-shop.ts');
+  for (const options of ['--test-reporter=junit', '--no-warnings --test-reporter junit --test-reporter-destination="report file.xml"']) {
+    const result = spawnSync(process.execPath, [runner, 'runtime'], {
+      cwd: root.path, encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined, NODE_OPTIONS: options },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const xml = options.includes('destination') ? readFileSync(join(root.path, 'report file.xml'), 'utf8') : result.stdout;
+    assert.equal(xml.match(/<\?xml\b/g)?.length, 1);
+    assert.equal(xml.match(/<testcase name="ethereum-reveal-runtime"/g)?.length, 1);
+    assert.equal(xml.match(/<testcase name="ordinary"/g)?.length, 1);
+  }
 });
 
 test('API release suites bound parallel files and accept explicit Node test concurrency', () => {
@@ -34,6 +55,21 @@ test('API release suites bound parallel files and accept explicit Node test conc
       assert.deepEqual(args.slice(0, -2), ['--import', 'tsx', '--test', ...flags]);
       assert.deepEqual(args.slice(-2).sort(), files);
     }
+  }
+});
+
+test('the default runtime gate runs the 200-request reveal test alone and every runtime file once', () => {
+  const [stress, rest, ...extra] = shopTestCommands('runtime', [], process.cwd(), '--no-warnings');
+  const reveal = join('cloud', 'workers', 'api', 'runtime-test', 'ethereum-reveal-runtime.test.ts');
+  assert.deepEqual(extra, []);
+  assert.deepEqual(stress, { args: ['--import', 'tsx', '--test', reveal], count: 1 });
+  assert.ok(rest.args.includes('--test-concurrency=3'));
+  assert.deepEqual([reveal, ...rest.args.slice(-rest.count)].sort(), globSync('cloud/workers/api/runtime-test/**/*.test.ts').sort());
+  for (const options of [['--test-reporter=junit'], ['--test-concurrency=1'], ['--test-name-pattern=reveal']]) {
+    assert.deepEqual(shopTestCommands('runtime', options), [shopTestCommand('runtime', options)]);
+  }
+  for (const options of ['"--test_reporter=junit"', '--test-reporter-destination=report.xml']) {
+    assert.deepEqual(shopTestCommands('runtime', [], process.cwd(), options), [shopTestCommand('runtime', [])]);
   }
 });
 

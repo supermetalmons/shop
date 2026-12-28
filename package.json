@@ -182,6 +182,7 @@
     "deploy:api:full": "node scripts/release-worker.mjs api publish-full",
     "deploy:both": "node scripts/release-worker.mjs both publish",
     "deploy:both:full": "node scripts/release-worker.mjs both publish-full",
+    "deploy:both:resume": "node scripts/release-worker.mjs both resume",
     "deploy-all-onchain": "node --experimental-strip-types scripts/deploy-all-onchain.ts",
     "verify:mainnet-uri-migrations": "node --experimental-strip-types scripts/verify-mainnet-uri-migrations.ts",
     "deploy-receipt-pool": "node --experimental-strip-types scripts/deploy-receipt-pool.ts",

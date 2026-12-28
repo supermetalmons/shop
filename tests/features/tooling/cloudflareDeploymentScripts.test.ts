@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { withMetadataLock } from '../../../scripts/ethereum-metadata/lock.ts';
 import { readApiWorkerConfig } from '../../../scripts/shared/workerConfig.ts';
 import { createViteConfig, resolveViteClientSettings } from '../../../vite.config.ts';
 
@@ -36,6 +39,9 @@ function releaseFixture(t: TestContext, overrides: Record<string, string> = {}) 
     writeFileSync(join(root, file), source, { mode: 0o755 });
   }
   for (const file of ['scripts/release-worker.mjs', 'scripts/shared/cloudflareCli.ts', 'scripts/shared/apiReleaseDatabase.mjs',
+    'scripts/shared/pairedWorkerRelease.ts', 'scripts/shared/workerDeployment.ts', 'scripts/shared/localArtifacts.ts',
+    'scripts/shared/durableJsonJournal.ts', 'scripts/shared/durableFile.ts', 'scripts/shared/ownershipFile.ts',
+    'scripts/ethereum-metadata/lock.ts', 'scripts/shared/workerPublication.ts',
     'scripts/shared/workerReleaseSource.mjs', 'scripts/shared/checkoutGit.ts', 'scripts/shared/d1MigrationReplay.ts',
     'cloud/workers/api/resources.ts', 'cloud/workers/api/resources.json']) {
     write(file, readFileSync(new URL('../../../' + file, import.meta.url), 'utf8'));
@@ -50,7 +56,7 @@ function releaseFixture(t: TestContext, overrides: Record<string, string> = {}) 
   }
   const scripts = { ...packageJson.scripts };
   for (const name of ['check:frontend:source', 'test:shop:history', 'check:api:build', 'check:frontend:code', 'test:unit', 'build',
-    'check:pack-status-d1', 'check:ops-d1', 'check:commerce-ready', 'check:commerce-d1']) {
+    'check:pack-status-d1', 'check:ops-d1', 'check:commerce-ready']) {
     scripts[name] = `node fixture.mjs ${name}`;
   }
   write('package.json', JSON.stringify({ private: true, type: 'module', scripts: { ...scripts, ...overrides } }));
@@ -62,8 +68,10 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSyn
 import { basename, dirname, join } from 'node:path';
 const root = process.env.FIXTURE_ROOT;
 const paired = process.env.FIXTURE_TARGET === 'both';
+const resume = process.env.FIXTURE_RESUME === 'yes';
 const cache = join(root, 'cloud/workers/api/.cache');
 const snapshot = paired && existsSync(cache) && readdirSync(cache).find(name => name.startsWith('worker-release-'));
+if (resume) assert.ok(!snapshot);
 const source = snapshot ? join(cache, snapshot) : root;
 const frontendArtifact = [process.cwd(), ...process.argv, process.env.SHOP_HISTORY_MANIFEST]
   .some(value => value?.includes('/cloud/workers/frontend/.cloudflare/'));
@@ -74,14 +82,34 @@ const shared = join(workspace, '.cloudflare/output/v1');
 const file = target === 'frontend' ? 'assets/index.html' : 'bundle/index.js';
 const frozenPath = join(root, 'frozen-path-' + target);
 const audit = join(root, 'commerce-audit');
+const names = { api: '${apiWorker.name}', frontend: 'mons-shop' };
+const deploymentPath = role => join(root, '.cache/fixture-' + role + '.json');
+const live = role => JSON.parse(readFileSync(deploymentPath(role), 'utf8'));
 const inventory = () => JSON.parse(readFileSync(join(originalApi, 'resources.json'), 'utf8'));
 function write(path, content) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, content);
 }
+function deploy(role, tag, version_id = crypto.randomUUID()) {
+  const { history, id, created_on, versions, tag: priorTag, priorTags } = live(role);
+  const timestamp = new Date(Math.max(Date.now(), Date.parse(created_on) + 1)).toISOString();
+  write(deploymentPath(role), JSON.stringify({ id: crypto.randomUUID(), created_on: timestamp,
+    versions: [{ version_id, percentage: 100 }], tag, history: [{ id, created_on, versions }, ...history],
+    priorTags: { ...priorTags, [versions[0].version_id]: priorTag } }));
+  return version_id;
+}
+function receipt(output, role, version_id) {
+  mkdirSync(dirname(output), { recursive: true });
+  appendFileSync(output, JSON.stringify({ type: 'deploy', version: 1, worker_name: names[role],
+    worker_name_overridden: false, version_id, timestamp: new Date().toISOString() }) + '\\n');
+}
 function event(name) {
   if (paired && ['worker build', 'cf dry-run', 'cf publish'].includes(name)) name += ' ' + target;
   appendFileSync(join(root, 'events'), name + '\\n');
+  if (name === 'check:commerce-ready' && process.env.REPLACE_FRONTEND) deploy('frontend', 'other');
+  if (name === 'cf dry-run frontend' && process.env.LATE_RECEIPT) {
+    receipt(process.env.LATE_RECEIPT, 'frontend', deploy('frontend', live('api').tag));
+  }
   if (name === 'cf dry-run api' && process.env.TRANSIENT_PUBLIC) write(join(root, 'public/transient.txt'), 'unvalidated');
   if (name === process.env.EDIT_SOURCE_AT) write(join(process.env.EDIT_COPY ? source : root, process.env.EDIT_SOURCE), 'changed');
   if (name === 'check:commerce-d1 --for-deployment') write(audit, 'pending');
@@ -109,6 +137,21 @@ export function commerceReleaseAction(full) {
   if (process.env.PENDING_COMMERCE) return 'migrate';
   return full || (existsSync(audit) && readFileSync(audit, 'utf8') === 'pending') ? 'audit' : 'ready';
 }
+export async function runAudit() {
+  assert.equal(process.cwd(), source);
+  assert.equal(process.argv[1], join(source, 'scripts/ops/checkCommerceD1.ts'));
+  assert.deepEqual(process.argv.slice(2), ['--for-deployment']);
+  const {accountId, databases} = inventory();
+  assert.deepEqual(JSON.parse(process.env.MONS_API_RELEASE_TARGETS), {accountId, databases});
+  const lock = join(root, '.operations/worker-publisher.lock');
+  assert.equal(JSON.parse(readFileSync(join(lock, readdirSync(lock)[0]), 'utf8')).pid, process.pid);
+  if (process.env.HOLD_AUDIT) {
+    write(join(root, '.cache/audit-started'), String(process.ppid));
+    const until = Date.now() + 15_000;
+    while (!existsSync(join(root, '.cache/release-audit')) && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  event('check:commerce-d1 --for-deployment');
+}
 export function workerBuild() {
   assert.deepEqual(process.argv.slice(2), ['build', '--config', join(source, 'cloud/workers', target, 'vite.config.ts')]);
   assert.equal(dirname(process.cwd()), join(workspace, '.cloudflare'));
@@ -120,8 +163,9 @@ export function workerBuild() {
   write(join(output, 'config.json'), JSON.stringify({ producer: {name:'fixture',version:'1.0.0'},
     settings: {accountId:'${apiWorker.account_id}'}, buildContext: {isPreview:false,mode:'production'} }));
   const worker = join(output, 'workers/default');
-  write(join(worker, 'worker.config.json'), JSON.stringify({ name: target === 'api' ? '${apiWorker.name}' : 'fixture-frontend',
-    env: target === 'api' ? env : {}, compatibilityDate:'2026-08-08', manifest:{type:'partial',mainModule:'index.js',modules:{}} }));
+  write(join(worker, 'worker.config.json'), JSON.stringify({ name: names[target],
+    env: target === 'api' ? env : { MONS_API: {type:'worker',worker:names.api} },
+    compatibilityDate:'2026-08-08', manifest:{type:'partial',mainModule:'index.js',modules:{}} }));
   write(join(worker, 'bundle/index.js'), 'export default {};');
   if (target === 'frontend') {
     assert.ok(!existsSync(join(source, 'dist/.vite/manifest.json')));
@@ -143,7 +187,10 @@ export function scan(args) {
     }
   }
   const folder = frontend ? args[args.indexOf('--assets-dir') + 1] : args[0];
-  if (frontend) assert.equal(folder, readFileSync(join(root, 'tested-assets'), 'utf8'));
+  if (resume) {
+    assert.ok(frontend && folder.startsWith(join(workspace, '.cloudflare/release-')));
+    assert.notEqual(folder, readFileSync(join(root, 'tested-assets'), 'utf8'));
+  } else if (frontend) assert.equal(folder, readFileSync(join(root, 'tested-assets'), 'utf8'));
   const worker = dirname(folder);
   assert.ok(worker.startsWith(join(workspace, '.cloudflare') + '/'));
   assert.notEqual(worker, join(shared, 'workers/default'));
@@ -165,6 +212,33 @@ export function cf(args) {
     return event('db:migrate:' + role);
   }
   assert.equal(process.env.FIXTURE_SCAN_TOKEN, undefined);
+  if (args[0] === 'workers' && args[1] !== 'check') {
+    assert.equal(process.env.CLOUDFLARE_ACCOUNT_ID, inventory().accountId);
+    const name = args[args.indexOf('--worker') + 1];
+    const role = Object.keys(names).find(key => names[key] === name);
+    assert.ok(role);
+    if (process.env.FAIL_READ === role) process.exit(23);
+    if (process.env.ROLLBACK === role && live(role).history.length === 1) {
+      const original = live(role);
+      deploy(role, 'other');
+      deploy(role, original.tag, original.versions[0].version_id);
+    }
+    const { tag, history, priorTags, ...deployment } = live(role);
+    if (args[1] === 'deployments') {
+      const paged = args.includes('--page');
+      const page = paged ? Number(args[4]) : 1;
+      assert.ok(Number.isSafeInteger(page) && page > 0);
+      assert.deepEqual(args, ['workers', 'deployments', 'list',
+        ...(paged ? ['--page', String(page), '--per-page', '10'] : []), '--worker', name]);
+      const rows = process.env.DELAY_UPDATE === role ? history : [deployment, ...history];
+      return console.log(JSON.stringify({ deployments: rows.slice((page - 1) * 10, page * 10) }));
+    }
+    const id = args[3];
+    assert.deepEqual(args, ['workers', 'versions', 'get', id, '--worker', name]);
+    const versionTag = id === deployment.versions[0].version_id ? tag : priorTags?.[id];
+    assert.ok(versionTag !== undefined);
+    return console.log(JSON.stringify({ id, annotations: { 'workers/tag': versionTag } }));
+  }
   const worker = join(process.cwd(), '.cloudflare/output/v1/workers/default');
   assert.equal(worker, readFileSync(frozenPath, 'utf8'));
   assert.equal(readFileSync(join(worker, file), 'utf8'), target === 'frontend' ? 'storefront' : 'export default {};');
@@ -175,9 +249,23 @@ export function cf(args) {
     return event('profile');
   }
   const dry = args.includes('--dry-run');
+  const tag = args.includes('--tag') ? args[args.indexOf('--tag') + 1] : '';
   assert.deepEqual(args.toSorted(), ['deploy','--prebuilt', ...(target === 'api' ? ['--no-provision'] : []),
+    ...(paired && !dry ? ['--tag', tag] : []),
     ...(dry ? ['--dry-run'] : [])].toSorted());
   event(dry ? 'cf dry-run' : 'cf publish');
+  if (!dry) {
+    const output = process.env.WRANGLER_OUTPUT_FILE_PATH;
+    if (paired) assert.ok(output && tag);
+    if (process.env.DECLINE === target) {
+      receipt(output, target, null);
+      process.exit(23);
+    }
+    const version = deploy(target, tag);
+    if (process.env.PARTIAL_PUBLISH === target) process.exit(23);
+    if (output) receipt(output, target, version);
+    if (process.env.LOST_ACK === target) process.exit(23);
+  }
   if (dry && process.env.EDIT_DATABASE_INPUT) {
     const path = join(originalApi, process.env.EDIT_DATABASE_INPUT);
     write(path, path.endsWith('.sql') ? 'SELECT 2;' : '{}');
@@ -196,7 +284,7 @@ if (basename(process.argv[1]) === 'fixture.mjs') {
       assert.equal(existsSync(join(source, '${unrelatedCatalog}')), false);
     }
   }
-  if (['check:pack-status-d1','check:ops-d1','check:commerce-ready','check:commerce-d1'].includes(process.argv[2])) {
+  if (['check:pack-status-d1','check:ops-d1','check:commerce-ready'].includes(process.argv[2])) {
     const {accountId, databases} = inventory();
     assert.deepEqual(JSON.parse(process.env.MONS_API_RELEASE_TARGETS), {accountId, databases});
   }
@@ -225,6 +313,8 @@ if (basename(process.argv[1]) === 'fixture.mjs') {
 }
 `);
   for (const target of ['frontend', 'api']) {
+    write(`.cache/fixture-${target}.json`, JSON.stringify({ id: crypto.randomUUID(), created_on: new Date().toISOString(),
+      versions: [{ version_id: crypto.randomUUID(), percentage: 100 }], tag: 'initial', history: [] }));
     write(`cloud/workers/${target}/.env.production.local`, 'CLOUDFLARE_DEPENDENCIES_INSTRUMENTATION=invalid');
     write(`cloud/workers/${target}/package.json`, '{"private":true,"type":"module"}');
     write(`cloud/workers/${target}/cloudflare.config.ts`, 'export default {};');
@@ -235,10 +325,17 @@ if (basename(process.argv[1]) === 'fixture.mjs') {
     write('scripts/' + file, "import {scan} from '../fixture.mjs'; scan(process.argv.slice(2));");
   }
   write('node_modules/cf/package.json', '{"type":"module"}');
+  symlinkSync(new URL('../../../node_modules/tsx', import.meta.url), join(root, 'node_modules/tsx'), 'dir');
+  write('scripts/ops/checkCommerceD1.ts', `
+    import { pathToFileURL } from 'node:url';
+    import { runAudit } from '../../fixture.mjs';
+    if (import.meta.url === pathToFileURL(process.argv[1]).href) await runAudit();
+  `);
   write('node_modules/cf/bin/cf', "#!/usr/bin/env node\nimport {cf} from '../../../fixture.mjs'; cf(process.argv.slice(2));");
   write('node_modules/vite/package.json', '{"type":"module"}');
   write('node_modules/vite/bin/vite.js', "import {workerBuild} from '../../../fixture.mjs'; workerBuild();");
   write('.gitignore', 'node_modules/\ndist/\n.cache/\n.cloudflare/\n.npm/\n.env*\n.operations/\nevents\nfrozen-path-*\ntested-assets\ncommerce-audit\n*.ignored\n.DS_Store\n');
+  mkdirSync(join(root, '.operations'), { mode: 0o700 });
   write('.operations/example.txt', 'outside the release');
   write('public/.DS_Store', 'metadata');
   write('public/frozen.ignored', 'original');
@@ -249,13 +346,14 @@ if (basename(process.argv[1]) === 'fixture.mjs') {
   execFileSync('git', ['init', '-q'], { cwd: root });
   execFileSync('git', ['add', 'shared/source.ts', saleDeployment, unrelatedCatalog], { cwd: root });
   write('shared/source.ts', 'uncommitted');
-  return (name: string, args: string[] = [], environment: NodeJS.ProcessEnv = {}) => {
+  const run = (name: string, args: string[] = [], environment: NodeJS.ProcessEnv = {}) => {
     write('events', '');
     if (environment.INTERRUPTED_IMPORT) write(`.cache/${environment.INTERRUPTED_IMPORT}/recovery.json`, '[]');
     const target = name.includes('both') ? 'both' : name.includes('api') ? 'api' : 'frontend';
     const result = spawnSync('npm', ['run', name, ...(args.length ? ['--', ...args] : [])], {
       cwd: root, encoding: 'utf8', timeout: 60_000, env: {
         PATH: process.env.PATH, HOME: root, CI: 'true', DO_NOT_TRACK: '1', FIXTURE_ROOT: root, FIXTURE_TARGET: target,
+        FIXTURE_RESUME: name === 'deploy:both:resume' ? 'yes' : 'no',
         npm_config_offline: 'true', npm_config_loglevel: 'error', npm_config_userconfig: join(root, '.npmrc'), ...environment,
       },
     });
@@ -268,6 +366,7 @@ if (basename(process.argv[1]) === 'fixture.mjs') {
     }
     return { status: result.status, stderr: result.stderr, events: readFileSync(join(root, 'events'), 'utf8').trim().split('\n').filter(Boolean) };
   };
+  return Object.assign(run, { root });
 }
 
 test('frontend checks build once and releases test, scan and publish the same private output', t => {
@@ -312,6 +411,373 @@ test('paired releases stop at a failed gate and never publish the frontend after
   }
 });
 
+test('standalone publishes respect the paired release lock before changing D1 or deploying', async t => {
+  const run = releaseFixture(t);
+  const releases = join(run.root, '.operations/worker-releases');
+  mkdirSync(releases, { mode: 0o700 });
+  await withMetadataLock(join(releases, 'publish.lock'), async () => {
+    for (const command of ['deploy', 'deploy:api', 'deploy:api:full']) {
+      const result = run(command);
+      assert.notEqual(result.status, 0, command);
+      assert.match(result.stderr, /publish\.lock/);
+      assert.ok(!result.events.some(event => event.startsWith('db:migrate:') || event.startsWith('cf publish')), command);
+    }
+  });
+});
+
+test('a surviving CLI holds publication until it finishes after its runner exits', async t => {
+  const run = releaseFixture(t);
+  const cli = join(run.root, 'node_modules/cf/bin/cf');
+  const release = join(run.root, '.cache/release-cli');
+  const lock = join(run.root, '.operations/worker-publisher.lock');
+  const original = readFileSync(cli);
+  writeFileSync(cli, `
+    import { existsSync } from 'node:fs';
+    import { setTimeout as delay } from 'node:timers/promises';
+    process.send('ready');
+    const until = Date.now() + 15_000;
+    while (!existsSync('.cache/release-cli') && Date.now() < until) await delay(25);
+  `);
+  try {
+    execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import { spawn } from 'node:child_process';
+      import { once } from 'node:events';
+      import { publicationArgs, withWorkerPublication } from './scripts/shared/workerPublication.ts';
+      await withWorkerPublication(async () => {
+        const child = spawn(process.execPath, publicationArgs(['deploy', '--prebuilt']), {
+          stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+        });
+        await Promise.race([once(child, 'message'), once(child, 'exit').then(() => { throw Error('CLI exited early'); })]);
+        process.exit(0);
+      });
+    `], { cwd: run.root, timeout: 10_000, stdio: 'inherit' });
+    for (const result of [run('deploy:api'), run('deploy:both:resume', [crypto.randomUUID()])]) {
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /worker-publisher\.lock/);
+      assert.deepEqual(result.events, []);
+    }
+  } finally {
+    writeFileSync(release, '');
+    writeFileSync(cli, original);
+  }
+  for (let i = 0; i < 100 && existsSync(lock); i++) await delay(25);
+  assert.equal(existsSync(lock), false);
+  const recovered = run('deploy');
+  assert.equal(recovered.status, 0, recovered.stderr);
+});
+
+test('a frontend change during readiness stops the paired release before API publication', t => {
+  const result = releaseFixture(t)('deploy:both', [], { REPLACE_FRONTEND: 'yes' });
+  assert.notEqual(result.status, 0);
+  assert.equal(result.events.at(-1), 'check:commerce-ready', result.stderr);
+  assert.doesNotMatch(result.stderr, /deploy:both:resume/);
+});
+
+test('a fresh paired release verifies API traffic before starting migrations', t => {
+  const run = releaseFixture(t);
+  const path = join(run.root, '.cache/fixture-api.json');
+  const live = JSON.parse(readFileSync(path, 'utf8'));
+  live.versions = [live.versions[0].version_id, crypto.randomUUID()].map(version_id => ({ version_id, percentage: 50 }));
+  writeFileSync(path, JSON.stringify(live));
+  const result = run('deploy:both');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /100 percent/);
+  assert.ok(!result.events.some(event => event.startsWith('db:migrate:') || event.startsWith('cf publish')));
+});
+
+function interruptedPair(t: TestContext, environment: NodeJS.ProcessEnv, command = 'deploy:both') {
+  const run = releaseFixture(t);
+  const result = run(command, [], environment);
+  assert.equal(result.status, 23, result.stderr);
+  const id = result.stderr.match(/deploy:both:resume -- ([a-f0-9-]{36})/)?.[1];
+  assert.ok(id, result.stderr);
+  const directory = join(run.root, '.operations/worker-releases', id);
+  const resume = (env: NodeJS.ProcessEnv = {}) => run('deploy:both:resume', [id], env);
+  return { run, resume, directory, id, result };
+}
+
+test('resume publishes the tested storefront without rebuilding, migrating or repeating a full audit', t => {
+  const { run, resume, directory, id, result } = interruptedPair(t, { FAIL_EVENT: 'cf publish frontend' }, 'deploy:both:full');
+  assert.ok(result.events.includes('check:commerce-d1 --for-deployment'));
+  const saved = join(directory, 'frontend');
+  const assets = join(saved, 'workers/default/assets');
+  assert.equal(readFileSync(join(assets, 'index.html'), 'utf8'), 'storefront');
+  assert.equal(existsSync(join(assets, '.vite/manifest.json')), false);
+  assert.deepEqual(readdirSync(saved).sort(), ['config.json', 'workers']);
+  const journal = JSON.parse(readFileSync(join(directory, 'release.json'), 'utf8'));
+  assert.equal(journal.id, id);
+  assert.equal(journal.apiWorkerName, apiWorker.name);
+  assert.equal(journal.accountId, apiWorker.account_id);
+  assert.match(journal.frontendDigest, /^[0-9a-f]{64}$/);
+  writeFileSync(join(run.root, 'shared/source.ts'), 'subsequent checkout changes');
+  writeFileSync(join(run.root, 'public/frozen.ignored'), 'newer local asset');
+  const failure = resume({ FAIL_EVENT: 'scan frontend' });
+  assert.equal(failure.status, 23, failure.stderr);
+  assert.deepEqual(failure.events, ['scan frontend']);
+  const retry = resume();
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(retry.events, ['scan frontend', 'cf dry-run frontend', 'cf publish frontend']);
+  assert.equal(existsSync(saved), false);
+  const completed = JSON.parse(readFileSync(join(directory, 'complete.json'), 'utf8'));
+  for (const role of ['api', 'frontend']) {
+    const path = join(run.root, '.cache/fixture-' + role + '.json');
+    const live = JSON.parse(readFileSync(path, 'utf8'));
+    assert.deepEqual(completed[role], { deploymentId: live.id, versionId: live.versions[0].version_id });
+    writeFileSync(path, JSON.stringify({ ...live, history: [] }));
+  }
+  const repeated = resume();
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.deepEqual(repeated.events, []);
+});
+
+test('resume rejects changed package contents, linked assets, edited journals and a different account', t => {
+  const { resume, directory } = interruptedPair(t, { FAIL_EVENT: 'cf publish frontend' });
+  const output = join(directory, 'frontend');
+  for (const file of ['workers/default/assets/index.html', 'workers/default/bundle/index.js', 'config.json']) {
+    const path = join(output, file);
+    const original = readFileSync(path);
+    writeFileSync(path, 'tampered');
+    const retry = resume();
+    assert.match(retry.stderr, /Saved frontend package changed/);
+    assert.doesNotMatch(retry.stderr, /deploy:both:resume/);
+    assert.deepEqual(retry.events, []);
+    writeFileSync(path, original);
+  }
+  const link = join(output, 'workers/default/assets/link');
+  symlinkSync(join(output, 'config.json'), link);
+  const linked = resume();
+  assert.match(linked.stderr, /regular Worker output/);
+  assert.doesNotMatch(linked.stderr, /deploy:both:resume/);
+  assert.deepEqual(linked.events, []);
+  rmSync(link);
+  const wrongAccount = resume({ CLOUDFLARE_ACCOUNT_ID: 'another-account' });
+  assert.match(wrongAccount.stderr, /account differs/);
+  assert.deepEqual(wrongAccount.events, []);
+  const file = join(directory, 'release.json');
+  const journal = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...journal, frontendDigest: 'a'.repeat(64) }));
+  const changed = resume();
+  assert.match(changed.stderr, /does not match this release/);
+  assert.doesNotMatch(changed.stderr, /deploy:both:resume/);
+  assert.deepEqual(changed.events, []);
+});
+
+test('resume refuses intervening deployments, split traffic and a replacement during dry run', t => {
+  const { run, resume, directory } = interruptedPair(t, { FAIL_EVENT: 'cf publish frontend' });
+  for (const role of ['api', 'frontend']) {
+    const path = join(run.root, '.cache/fixture-' + role + '.json');
+    const live = JSON.parse(readFileSync(path, 'utf8'));
+    for (const replacement of [
+      { ...live, versions: [{ version_id: crypto.randomUUID(), percentage: 100 }], tag: 'other' },
+      { ...live, versions: [{ ...live.versions[0], percentage: 50 }] },
+      { ...live, id: crypto.randomUUID() },
+    ]) {
+      writeFileSync(path, JSON.stringify(replacement));
+      const retry = resume();
+      assert.notEqual(retry.status, 0);
+      assert.doesNotMatch(retry.stderr, /deploy:both:resume/);
+      assert.ok(!retry.events.some(event => event.startsWith('cf publish')), retry.stderr);
+      assert.equal(existsSync(join(directory, 'frontend')), true);
+    }
+    writeFileSync(path, JSON.stringify(live));
+  }
+  const raced = resume({ EDIT_SOURCE_AT: 'cf dry-run frontend', EDIT_SOURCE: '.cache/fixture-api.json' });
+  assert.notEqual(raced.status, 0);
+  assert.deepEqual(raced.events, ['scan frontend', 'cf dry-run frontend']);
+});
+
+test('a lost acknowledgment after a completed CLI deployment never publishes the same Worker twice', t => {
+  for (const role of ['api', 'frontend']) {
+    const { resume, directory, id } = interruptedPair(t, { LOST_ACK: role });
+    const pending = resume({ DELAY_UPDATE: role });
+    assert.notEqual(pending.status, 0);
+    assert.ok(pending.stderr.includes(`deploy:both:resume -- ${id}`), pending.stderr);
+    assert.deepEqual(pending.events, []);
+    assert.ok(!existsSync(join(directory, 'complete.json')));
+    assert.ok(existsSync(join(directory, 'frontend')));
+    const retry = resume();
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.deepEqual(retry.events, role === 'api' ? ['scan frontend', 'cf dry-run frontend', 'cf publish frontend'] : []);
+    assert.ok(existsSync(join(directory, 'complete.json')));
+    assert.ok(!existsSync(join(directory, 'frontend')));
+  }
+});
+
+for (const [failure, role] of [['LOST_ACK', 'api'], ['LOST_ACK', 'frontend'], ['PARTIAL_PUBLISH', 'frontend']]) {
+  test(`a rollback to the same ${role} version after ${failure} blocks recovery and preserves the package`, t => {
+    const { run, resume, directory } = interruptedPair(t, { [failure]: role });
+    const retry = resume({ ROLLBACK: role });
+    const state = JSON.parse(readFileSync(join(run.root, '.cache/fixture-' + role + '.json'), 'utf8'));
+    assert.notEqual(state.id, state.history[1].id);
+    assert.deepEqual(state.versions, state.history[1].versions);
+    assert.notDeepEqual(state.versions, state.history[0].versions);
+    assert.notEqual(retry.status, 0);
+    assert.match(retry.stderr, /Recovery blocked/);
+    assert.doesNotMatch(retry.stderr, /deploy:both:resume/);
+    if (role === 'api') assert.deepEqual(retry.events, [], retry.stderr);
+    assert.ok(!retry.events.includes('cf publish frontend'));
+    assert.ok(existsSync(join(directory, 'frontend')));
+    assert.ok(!existsSync(join(directory, 'complete.json')));
+  });
+}
+
+test('a transient deployment read failure recommends the same release and a retry succeeds', t => {
+  const { resume, id, directory } = interruptedPair(t, { FAIL_EVENT: 'cf publish frontend' });
+  const failed = resume({ FAIL_READ: 'api' });
+  assert.notEqual(failed.status, 0);
+  assert.ok(failed.stderr.includes(`deploy:both:resume -- ${id}`), failed.stderr);
+  assert.deepEqual(failed.events, []);
+  assert.ok(existsSync(join(directory, 'frontend')));
+  const retry = resume();
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(retry.events, ['scan frontend', 'cf dry-run frontend', 'cf publish frontend']);
+  assert.ok(existsSync(join(directory, 'complete.json')));
+  assert.ok(!existsSync(join(directory, 'frontend')));
+});
+
+test('declined frontend attempts leave the saved package available until a successful retry', t => {
+  const decline = { DECLINE: 'frontend' };
+  const { run, resume, directory } = interruptedPair(t, decline);
+  const retry = resume(decline);
+  assert.equal(retry.status, 23, retry.stderr);
+  assert.match(retry.stderr, /deploy:both:resume/);
+  const live = () => JSON.parse(readFileSync(join(run.root, '.cache/fixture-frontend.json'), 'utf8'));
+  assert.equal(live().history.length, 0);
+  const success = resume();
+  assert.equal(success.status, 0, success.stderr);
+  assert.deepEqual(success.events, ['scan frontend', 'cf dry-run frontend', 'cf publish frontend']);
+  assert.equal(live().history.length, 1);
+  const receipts = readdirSync(directory).filter(file => /^frontend\..+\.jsonl$/.test(file));
+  assert.equal(receipts.length, 3);
+  for (const file of receipts) assert.doesNotThrow(() => JSON.parse(readFileSync(join(directory, file), 'utf8')));
+  assert.ok(!existsSync(join(directory, 'frontend')));
+});
+
+test('recovery rejects malformed aborts and contradictory frontend receipts', t => {
+  const { resume, directory } = interruptedPair(t, { FAIL_EVENT: 'cf publish frontend' });
+  const { previousFrontend } = JSON.parse(readFileSync(join(directory, 'release.json'), 'utf8'));
+  const receipt = { type: 'deploy', version: 1, worker_name: 'mons-shop', worker_name_overridden: false, version_id: null };
+  for (const rows of [
+    [{ ...receipt, worker_name: 'another-worker' }], [{ ...receipt, worker_name_overridden: true }],
+    [{ ...receipt, version_id: previousFrontend.versionId }],
+    [{ ...receipt, version_id: 'invalid' }], [1, 2].map(() => ({ ...receipt, version_id: crypto.randomUUID() })),
+  ]) {
+    writeFileSync(join(directory, 'frontend.jsonl'), rows.map(row => JSON.stringify(row)).join('\n'));
+    const result = resume();
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /deployment receipt|receipt refers to the version from before/);
+    assert.doesNotMatch(result.stderr, /deploy:both:resume/);
+    assert.deepEqual(result.events, []);
+  }
+});
+
+test('a completed frontend receipt arriving during the resume dry run avoids a second publish', t => {
+  const { resume, directory } = interruptedPair(t, { FAIL_EVENT: 'cf publish frontend' });
+  const retry = resume({ LATE_RECEIPT: join(directory, 'frontend.jsonl') });
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(retry.events, ['scan frontend', 'cf dry-run frontend']);
+  assert.ok(existsSync(join(directory, 'complete.json')));
+  assert.ok(!existsSync(join(directory, 'frontend')));
+});
+
+test('two partial frontend switches with the release tag can finish from the saved package', t => {
+  const partial = { PARTIAL_PUBLISH: 'frontend' };
+  const { run, resume, directory } = interruptedPair(t, partial);
+  const retry = resume(partial);
+  assert.equal(retry.status, 23, retry.stderr);
+  assert.match(retry.stderr, /deploy:both:resume/);
+  const path = join(run.root, '.cache/fixture-frontend.json');
+  const state = JSON.parse(readFileSync(path, 'utf8'));
+  assert.equal(state.history.length, 2);
+  const prior = state.history[0].versions[0].version_id;
+  assert.equal(state.priorTags[prior], state.tag);
+  writeFileSync(path, JSON.stringify({ ...state, priorTags: { ...state.priorTags, [prior]: 'other' } }));
+  const unrelated = resume();
+  assert.notEqual(unrelated.status, 0);
+  assert.doesNotMatch(unrelated.stderr, /deploy:both:resume/);
+  assert.ok(!unrelated.events.includes('cf publish frontend'));
+  assert.ok(existsSync(join(directory, 'frontend')));
+  writeFileSync(path, JSON.stringify(state));
+  const result = resume();
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.events, ['scan frontend', 'cf dry-run frontend', 'cf publish frontend']);
+  assert.ok(existsSync(join(directory, 'complete.json')));
+  assert.ok(!existsSync(join(directory, 'frontend')));
+});
+
+test('the tenth frontend switch verifies against the previous page and remains complete on resume', t => {
+  const partial = { PARTIAL_PUBLISH: 'frontend' };
+  const { run, resume, directory } = interruptedPair(t, partial);
+  for (let attempt = 2; attempt <= 9; attempt++) {
+    const retry = resume(partial);
+    assert.equal(retry.status, 23, retry.stderr);
+    assert.equal(retry.events.at(-1), 'cf publish frontend');
+  }
+  const success = resume();
+  assert.equal(success.status, 0, success.stderr);
+  assert.deepEqual(success.events, ['scan frontend', 'cf dry-run frontend', 'cf publish frontend']);
+  const live = JSON.parse(readFileSync(join(run.root, '.cache/fixture-frontend.json'), 'utf8'));
+  assert.equal(live.history.length, 10);
+  const completed = JSON.parse(readFileSync(join(directory, 'complete.json'), 'utf8'));
+  assert.equal(completed.frontend.deploymentId, live.id);
+  assert.ok(!existsSync(join(directory, 'frontend')));
+  const repeated = resume();
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.deepEqual(repeated.events, []);
+});
+
+test('frontend verification rejects rollbacks and other releases spanning deployment pages', t => {
+  const { run, resume, directory } = interruptedPair(t, { PARTIAL_PUBLISH: 'frontend' });
+  const path = join(run.root, '.cache/fixture-frontend.json');
+  const { history, tag, priorTags, ...first } = JSON.parse(readFileSync(path, 'utf8'));
+  const newer = Array.from({ length: 10 }, (_, i) => ({
+    id: crypto.randomUUID(), created_on: new Date(Date.parse(first.created_on) + 10 - i).toISOString(),
+    versions: [{ version_id: crypto.randomUUID(), percentage: 100 }],
+  }));
+  for (const rollback of [true, false]) {
+    writeFileSync(path, JSON.stringify({
+      ...newer[0], tag, versions: rollback ? first.versions : newer[0].versions,
+      history: [...newer.slice(1), first, ...history],
+      priorTags: { ...priorTags, ...Object.fromEntries(newer.map(row => [row.versions[0].version_id, tag])),
+        [first.versions[0].version_id]: rollback ? tag : 'unrelated' },
+    }));
+    const blocked = resume();
+    assert.notEqual(blocked.status, 0);
+    assert.match(blocked.stderr, rollback ? /rollback/ : /Another release intervened/);
+    assert.ok(!blocked.events.includes('cf publish frontend'));
+    assert.ok(existsSync(join(directory, 'frontend')));
+    assert.ok(!existsSync(join(directory, 'complete.json')));
+  }
+});
+
+test('neither a null version receipt nor a live API tag alone permits resuming the frontend', t => {
+  for (const failure of ['DECLINE', 'PARTIAL_PUBLISH']) {
+    const run = releaseFixture(t);
+    const failed = run('deploy:both', [], { [failure]: 'api' });
+    assert.equal(failed.status, 23, failed.stderr);
+    assert.equal(failed.events.at(-1), 'cf publish api');
+    assert.doesNotMatch(failed.stderr, /deploy:both:resume/);
+    const [id] = readdirSync(join(run.root, '.operations/worker-releases'));
+    const retry = run('deploy:both:resume', [id]);
+    assert.notEqual(retry.status, 0);
+    assert.match(retry.stderr, /Missing completed deployment receipt/);
+    assert.doesNotMatch(retry.stderr, /deploy:both:resume/);
+    assert.deepEqual(retry.events, []);
+  }
+});
+
+test('resume requires one release ID and rejects a Worker name override before touching Cloudflare', t => {
+  const run = releaseFixture(t);
+  for (const args of [[], ['../escape'], [crypto.randomUUID(), '--force'], [crypto.randomUUID()]]) {
+    const result = run('deploy:both:resume', args);
+    assert.notEqual(result.status, 0);
+    assert.deepEqual(result.events, []);
+  }
+  const overridden = run('deploy:both', [], { CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: 'other' });
+  assert.match(overridden.stderr, /Worker name override/);
+  assert.deepEqual(overridden.events, []);
+});
+
 test('paired releases reject changes to working-tree inputs before any migrations or publication', t => {
   for (const [stage, file] of [['check:api:build', 'shared/source.ts'], ['worker build api', 'src/new.ts'],
     ['scan frontend', 'public/asset.ignored']]) {
@@ -350,6 +816,30 @@ test('paired validation still blocks interrupted 111k imports in the checkout', 
     assert.match(result.stderr, /Resume the interrupted/);
     assert.deepEqual(result.events, []);
   }
+});
+
+test('an active or interrupted import blocks resume and leaves the verified package available', async t => {
+  const { run, resume, directory } = interruptedPair(t, { FAIL_EVENT: 'cf publish frontend' });
+  await withMetadataLock(join(run.root, '.111k-assets.lock'), async () => {
+    const busy = resume();
+    assert.notEqual(busy.status, 0);
+    assert.match(busy.stderr, /111k-assets\.lock/);
+    assert.deepEqual(busy.events, []);
+  });
+  for (const operation of ['111k-assets', '111k-collection-blocks']) {
+    const journal = `.cache/${operation}/recovery.json`;
+    const result = resume({ EDIT_SOURCE_AT: 'cf dry-run frontend', EDIT_SOURCE: journal });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Resume the interrupted/);
+    assert.deepEqual(result.events, ['scan frontend', 'cf dry-run frontend']);
+    assert.ok(existsSync(join(directory, 'frontend')));
+    assert.ok(!existsSync(join(directory, 'complete.json')));
+    assert.equal(readFileSync(join(run.root, journal), 'utf8'), 'changed');
+    rmSync(join(run.root, journal));
+  }
+  const retry = resume();
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(retry.events, ['scan frontend', 'cf dry-run frontend', 'cf publish frontend']);
 });
 
 test('paired releases recheck database targets and the source snapshot through readiness', t => {
@@ -402,6 +892,39 @@ test('both API release modes validate the checkpoint, audit when needed and veri
     assert.deepEqual(retry.events, [...gates, audit, ...publish]);
   }
 });
+
+for (const [target, action] of [['api', 'publish-full'], ['both', 'publish']]) {
+  test(`a surviving Commerce audit blocks publication after the ${target === 'api' ? 'API' : 'paired'} release runner exits`, async t => {
+    const { root } = releaseFixture(t);
+    const started = join(root, '.cache/audit-started');
+    const lock = join(root, '.operations/worker-publisher.lock');
+    const env = {
+      PATH: process.env.PATH, HOME: root, CI: 'true', npm_config_offline: 'true', FIXTURE_ROOT: root,
+      FIXTURE_TARGET: target, HOLD_AUDIT: 'yes', PENDING_COMMERCE: target === 'both' ? 'yes' : '',
+    };
+    const runner = spawn(process.execPath, ['scripts/release-worker.mjs', target, action], {
+      cwd: root, env, stdio: ['ignore', 'ignore', 'inherit'],
+    });
+    try {
+      for (let i = 0; i < 2400 && !existsSync(started) && runner.exitCode === null && !runner.signalCode; i++) await delay(25);
+      assert.equal(readFileSync(started, 'utf8'), String(runner.pid));
+      const exited = once(runner, 'exit');
+      runner.kill('SIGKILL');
+      await exited;
+      const retry = spawnSync(process.execPath, ['scripts/release-worker.mjs', 'both', 'resume', crypto.randomUUID()], {
+        cwd: root, env, encoding: 'utf8',
+      });
+      assert.notEqual(retry.status, 0);
+      assert.match(retry.stderr, /worker-publisher\.lock/);
+    } finally {
+      if (runner.exitCode === null && !runner.signalCode) runner.kill('SIGKILL');
+      writeFileSync(join(root, '.cache/release-audit'), '');
+    }
+    for (let i = 0; i < 100 && existsSync(lock); i++) await delay(25);
+    assert.equal(existsSync(lock), false);
+    assert.equal(readFileSync(join(root, 'commerce-audit'), 'utf8'), 'verified');
+  });
+}
 
 test('a routine retry reuses a completed audit only if publication alone failed', t => {
   const run = releaseFixture(t);

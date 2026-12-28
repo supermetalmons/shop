@@ -1,5 +1,6 @@
 {
   "apiWorkerName": "mons-shop-api",
+  "frontendWorkerName": "mons-shop",
   "adminFinalizationWorkflowName": "mons-shop-admin-irl-redeem-finalize-v1",
   "accountId": "e25f90fc073ea309b54b8b5144bf28e0",
   "databases": {
