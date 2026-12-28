@@ -20,25 +20,49 @@ test('the test runner leaves stdout exclusively to the JUnit reporter', () => {
   assert.match(result.stdout, /<testcase name="example"/);
 });
 
-test('inherited JUnit settings produce one complete runtime report on stdout or disk', () => {
-  using root = mkdtempDisposableSync(join(tmpdir(), 'shop-runtime-reporter-'));
-  symlinkSync(join(import.meta.dirname, '../../node_modules'), join(root.path, 'node_modules'), 'dir');
-  const directory = join(root.path, 'cloud/workers/api/runtime-test');
+function runtimeFixture(root: string) {
+  symlinkSync(join(import.meta.dirname, '../../node_modules'), join(root, 'node_modules'), 'dir');
+  const directory = join(root, 'cloud/workers/api/runtime-test');
   mkdirSync(directory, { recursive: true });
   for (const name of ['ethereum-reveal-runtime', 'ordinary']) {
     writeFileSync(join(directory, name + '.test.ts'), `import test from 'node:test'; test('${name}', () => {});`);
   }
   const runner = join(import.meta.dirname, '../../scripts/test-shop.ts');
-  for (const options of ['--test-reporter=junit', '--no-warnings --test-reporter junit --test-reporter-destination="report file.xml"']) {
+  return (options: string) => {
     const result = spawnSync(process.execPath, [runner, 'runtime'], {
-      cwd: root.path, encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined, NODE_OPTIONS: options },
+      cwd: root, encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined, NODE_OPTIONS: options },
     });
     assert.equal(result.status, 0, result.stderr);
-    const xml = options.includes('destination') ? readFileSync(join(root.path, 'report file.xml'), 'utf8') : result.stdout;
+    return result.stdout;
+  };
+}
+
+test('inherited JUnit settings produce one complete runtime report on stdout or disk', () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), 'shop-runtime-reporter-'));
+  const run = runtimeFixture(root.path);
+  for (const options of ['--test-reporter=junit', '--no-warnings --test-reporter junit --test-reporter-destination="report file.xml"']) {
+    const stdout = run(options);
+    const xml = options.includes('destination') ? readFileSync(join(root.path, 'report file.xml'), 'utf8') : stdout;
     assert.equal(xml.match(/<\?xml\b/g)?.length, 1);
     assert.equal(xml.match(/<testcase name="ethereum-reveal-runtime"/g)?.length, 1);
     assert.equal(xml.match(/<testcase name="ordinary"/g)?.length, 1);
   }
+});
+
+test('inherited sharding selects from the full runtime suite', () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), 'shop-runtime-shard-'));
+  const run = runtimeFixture(root.path);
+  const stdout = run('--test-shard=2/2');
+  assert.match(stdout, /ordinary/);
+  assert.doesNotMatch(stdout, /ethereum-reveal-runtime/);
+});
+
+test('inherited global setup runs once for the runtime suite', () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), 'shop-runtime-setup-'));
+  const run = runtimeFixture(root.path);
+  writeFileSync(join(root.path, 'setup.mjs'), "export function globalSetup() { console.log('setup started'); }");
+  const stdout = run('--no-warnings --test-global-setup ./setup.mjs');
+  assert.equal(stdout.match(/setup started/g)?.length, 1);
 });
 
 test('API release suites bound parallel files and accept explicit Node test concurrency', () => {
@@ -68,7 +92,8 @@ test('the default runtime gate runs the 200-request reveal test alone and every 
   for (const options of [['--test-reporter=junit'], ['--test-concurrency=1'], ['--test-name-pattern=reveal']]) {
     assert.deepEqual(shopTestCommands('runtime', options), [shopTestCommand('runtime', options)]);
   }
-  for (const options of ['"--test_reporter=junit"', '--test-reporter-destination=report.xml']) {
+  for (const options of ['"--test_reporter=junit"', '--test-reporter-destination=report.xml', '--test-rerun-failures=rerun.json',
+    '--no-test-randomize', '--experimental-test-isolation=none']) {
     assert.deepEqual(shopTestCommands('runtime', [], process.cwd(), options), [shopTestCommand('runtime', [])]);
   }
 });

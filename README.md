@@ -105,10 +105,10 @@ releasing only one Worker.
 The API checks run up to four test files in parallel. The default Worker runtime
 suite runs the 200-request reveal stress test alone so other local Workers
 do not compete for its deadline. It then runs the remaining files up to three
-at a time. Passing Node test options to `test:api:runtime` or setting a reporter
-in `NODE_OPTIONS` runs the suite in one invocation so filters and reports cover
-all runtime files. For a local
-override, use `npm run test:api -- --test-concurrency=2` or
+at a time. Passing Node test options to `test:api:runtime` or setting them in
+`NODE_OPTIONS` runs the suite in one invocation so sharding, global setup and
+reporting apply to the whole suite. For a local override, use
+`npm run test:api -- --test-concurrency=2` or
 `npm run test:api:runtime -- --test-concurrency=1`. Run `npm run check:api`
 for release validation including the deployment dry run.
 

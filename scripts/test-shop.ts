@@ -117,8 +117,8 @@ export function shopTestCommand(suite: string, args: string[], root = process.cw
 export function shopTestCommands(suite: string, args: string[], root = process.cwd(), nodeOptions = process.env.NODE_OPTIONS ?? '') {
   const command = shopTestCommand(suite, args, root);
   const reveal = join('cloud', 'workers', 'api', 'runtime-test', 'ethereum-reveal-runtime.test.ts');
-  const inheritedReporter = /(?:^|\s)--test[-_]reporter(?:[-_]destination)?(?:=|\s|$)/.test(nodeOptions.replaceAll('"', ''));
-  if (suite !== 'runtime' || args.length || inheritedReporter || command.count === 1 || !command.args.includes(reveal)) return [command];
+  const inheritedTestOptions = /(?:^|\s)--(?:no[-_])?(?:experimental[-_])?test[-_]/.test(nodeOptions.replaceAll('"', ''));
+  if (suite !== 'runtime' || args.length || inheritedTestOptions || command.count === 1 || !command.args.includes(reveal)) return [command];
   return [
     { args: ['--import', 'tsx', '--test', reveal], count: 1 },
     { args: command.args.filter(arg => arg !== reveal), count: command.count - 1 },
