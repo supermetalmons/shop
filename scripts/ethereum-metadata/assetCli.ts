@@ -3,9 +3,12 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { exportRevealCatalogHistory, importRevealAssets, type RevealAssetImportOptions } from './assetImport.ts';
 import { importRevealCollectionBlocks } from './collectionBlocks.ts';
+import { archiveCatalogs } from './catalogArchive.ts';
 
 const usage = `Usage: npm run ethereum:assets -- <import|collection-blocks> [options]
        npm run --silent ethereum:assets -- export-history [--catalog-version VERSION]
+       npm run ethereum:assets -- archive --catalog-version VERSION
+       npm run ethereum:assets -- archive --check [--catalog-version VERSION]
 
   --source PATH              Complete asset manifest (default: command's saved source)
   --catalog-version VERSION  Catalog revision, e.g. 111k-v5 (default: saved descriptor)
@@ -14,7 +17,7 @@ const usage = `Usage: npm run ethereum:assets -- <import|collection-blocks> [opt
   --help                     Show this help
 `;
 
-export function parseAssetCliArgs(args: string[]): (RevealAssetImportOptions & { command?: 'collection-blocks' | 'export-history' }) | null {
+export function parseAssetCliArgs(args: string[]): (RevealAssetImportOptions & { command?: 'collection-blocks' | 'export-history' | 'archive' }) | null {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
@@ -27,11 +30,15 @@ export function parseAssetCliArgs(args: string[]): (RevealAssetImportOptions & {
     },
   });
   if (values.help) return null;
-  if (positionals.length !== 1 || !['import', 'collection-blocks', 'export-history'].includes(positionals[0])) throw new Error(usage);
-  if (positionals[0] === 'export-history' && (values.source !== undefined || values['available-eggs'] !== undefined || values.check)) {
+  const [command] = positionals;
+  if (positionals.length !== 1 || (command !== 'import' && command !== 'collection-blocks' &&
+    command !== 'export-history' && command !== 'archive')) throw new Error(usage);
+  if (command === 'archive' && (values.source !== undefined || values['available-eggs'] !== undefined ||
+    (!values.check && !values['catalog-version']))) throw new Error(usage);
+  if (command === 'export-history' && (values.source !== undefined || values['available-eggs'] !== undefined || values.check)) {
     throw new Error('export-history only accepts --catalog-version');
   }
-  if (positionals[0] === 'collection-blocks' && (values['catalog-version'] !== undefined || values['available-eggs'] !== undefined)) {
+  if (command === 'collection-blocks' && (values['catalog-version'] !== undefined || values['available-eggs'] !== undefined)) {
     throw new Error('collection-blocks binds to existing catalogs and does not accept allocation options');
   }
   if (values.source !== undefined && !values.source.trim()) throw new Error('--source cannot be empty');
@@ -43,7 +50,7 @@ export function parseAssetCliArgs(args: string[]): (RevealAssetImportOptions & {
     throw new Error('--available-eggs must be a positive safe integer');
   }
   return {
-    ...(positionals[0] === 'collection-blocks' || positionals[0] === 'export-history' ? { command: positionals[0] } : {}),
+    ...(command !== 'import' ? { command } : {}),
     ...(values.source !== undefined ? { sourcePath: resolve(values.source) } : {}),
     ...(values['catalog-version'] !== undefined ? { catalogVersion: values['catalog-version'] } : {}),
     ...(availableEggs !== undefined ? { availableEggs } : {}),
@@ -55,6 +62,10 @@ async function main(): Promise<void> {
   const options = parseAssetCliArgs(process.argv.slice(2));
   if (!options) {
     process.stdout.write(usage);
+    return;
+  }
+  if (options.command === 'archive') {
+    console.log(JSON.stringify(await archiveCatalogs(resolve(import.meta.dirname, '../../releases'), options)));
     return;
   }
   if (options.command === 'export-history') {

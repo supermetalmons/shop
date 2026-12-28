@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 import test from 'node:test';
 import { build } from 'esbuild';
+import { readCatalogArchive } from '../../../../scripts/ethereum-metadata/catalogArchive.ts';
 import { computeRevealCatalogDescriptor } from '../../../../shared/ethereum/revealAssetCatalog.ts';
 import { decodeRevealCatalog } from '../../../../shared/ethereum/revealCatalogHistory.ts';
 import { getCurrentRevealCatalog, getRevealCatalog, getRevealCatalogDescriptor, getSupportedRevealCatalogVersions } from '../../../../shared/ethereum/revealCatalogRegistry.ts';
@@ -59,14 +60,16 @@ test('every historical catalog reproduces its independently pinned manifest chec
   }
 });
 
-test('catalogs reproduce every available frozen release manifest byte for byte', async () => {
-  const paths = globSync('releases/111k-catalog-v*/manifest.json');
-  assert.ok(paths.length);
+test('compressed release archives reproduce the frozen source checksums and exact manifest bytes', async () => {
+  const paths = globSync('releases/111k-catalog-v*/{source,manifest}.json.gz');
+  assert.ok(paths.some(path => basename(path) === 'manifest.json.gz'));
+  assert.ok(paths.some(path => basename(path) === 'source.json.gz'));
   for (const path of paths) {
-    const manifest = await readFile(path, 'utf8');
+    const bytes = await readCatalogArchive(path);
     const catalog = getRevealCatalog(basename(dirname(path)).replace('111k-catalog-', '111k-'));
     assert.ok(catalog, path);
-    assert.ok(pretty(catalog) === manifest, path);
+    if (basename(path) === 'source.json.gz') assert.equal(hash('sha256', bytes), catalog.source.sha256, path);
+    else assert.ok(bytes.equals(Buffer.from(pretty(catalog))), path);
   }
 });
 

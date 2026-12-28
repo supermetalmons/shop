@@ -14,4 +14,4 @@ The first API deployment stopped before publication when a local Worker test hit
 
 The [supplied export](supplied-input.json) adds 350 paintings and omits two GIF rows from [v15](../111k-catalog-v15/README.md). The [complete input](original-input.json) restores both rows unchanged. All 150,422 previous rows match. The [preflight report](preflight.json) covers 350 originals, 1,400 WebP previews, 350 trait records, artist credits, the local rehearsal and 198 focused tests.
 
-[Normalized source](source.json) · [Manifest](manifest.json) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)
+[Normalized source](source.json.gz) · [Manifest](manifest.json.gz) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)

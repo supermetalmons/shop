@@ -24,4 +24,4 @@ The release passed both verification rounds. The scheduled reveal job succeeded 
 
 The [supplied export](supplied-input.json) omitted two *imago* GIF entries. The [complete input](original-input.json) restores those entries from [v16](../111k-catalog-v16/README.md) and preserves all 150,772 earlier rows. The [preflight report](preflight.json) covers 888 originals, 3,552 WebP previews, 888 trait records, artist credits, catalog boundaries and the local rehearsal.
 
-[Normalized source](source.json) · [Manifest](manifest.json) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)
+[Normalized source](source.json.gz) · [Manifest](manifest.json.gz) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)

@@ -22,4 +22,4 @@ The [paintings export](supplied-input.json) preserved all 148,034 earlier painti
 
 The [preflight report](preflight.json) covers 2,444 PNGs, 9,776 WebP previews, 2,444 metadata files and all artist credits. One Clayfellas source metadata file listed a different image checksum. Its path and edition matched the supplied PNG. A fresh comparison verified that the published PNG preserved every pixel of the supplied original.
 
-[Normalized source](source.json) · [Manifest](manifest.json) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)
+[Normalized source](source.json.gz) · [Manifest](manifest.json.gz) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)

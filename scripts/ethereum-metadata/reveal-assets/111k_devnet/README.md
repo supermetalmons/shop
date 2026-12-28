@@ -132,7 +132,7 @@ two-space indentation and trailing newline. The full array excludes the
 ```sh
 mkdir -p .cache
 npm run --silent ethereum:assets -- export-history --catalog-version 111k-v19 > .cache/111k-v19.json
-cmp .cache/111k-v19.json releases/111k-catalog-v19/manifest.json
+gzip -dc releases/111k-catalog-v19/manifest.json.gz | cmp .cache/111k-v19.json -
 npm run --silent ethereum:assets -- export-history > .cache/111k-history.json
 ```
 
@@ -146,6 +146,30 @@ The Worker bundles the compact files and reads the list of supported versions
 at startup. It decodes, verifies and freezes each catalog on first use. The
 current catalog stays cached alongside the two most recently used historical
 catalogs. Eviction leaves the release files and supported versions intact.
+
+### Release archives
+
+Under `releases/111k-catalog-v*/`, generated sources use `source.json.gz` from
+v9 and generated manifests use `manifest.json.gz` from v10. Earlier sources
+are the original inputs and stay in plain JSON. The installed files here and
+private operation bundles also stay in plain JSON.
+
+For a completed release, copy the reviewed source, manifest and original input
+into its release directory. Run the following commands with the release version.
+
+```sh
+npm run ethereum:assets -- archive --catalog-version "$catalog_version"
+npm run check:catalog-archives
+```
+
+The archive command checks the normalized source against the catalog's
+SHA-256 and the manifest against the exact formatted catalog. It verifies the
+decompressed bytes before removing the generated JSON copies. The command
+locks the selected version and stages compressed files under `releases/.cache/`.
+After an interruption, rerun the same archive command to remove abandoned
+temporary files and finish the conversion. Keep original exports, complete inputs
+and verification evidence unchanged. The read-only check reports unfinished
+archives in all release directories from v9 and runs during `npm run check`.
 
 ## Collection blocks in reveal responses
 

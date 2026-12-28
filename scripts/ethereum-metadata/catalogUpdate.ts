@@ -5,6 +5,7 @@ import { validateRevealCatalogUpdateBatch } from '../../shared/ethereum/revealCa
 import type { EthereumRevealCatalogUpdateRequest, EthereumRevealCatalogUpdateResult } from '../../shared/ethereum/revealMaintenance.ts';
 import { withEthereumRevealMaintenance } from '../shared/ethereumRevealMaintenance.ts';
 import { buildRevealAssetCatalog } from './assetImport.ts';
+import { catalogArchivePath, readCatalogArchive } from './catalogArchive.ts';
 import { sha256 } from './catalog.ts';
 
 type UpdateTransport = (request: EthereumRevealCatalogUpdateRequest) => Promise<EthereumRevealCatalogUpdateResult>;
@@ -31,13 +32,18 @@ function requireUnchangedSource(before: string, after: string): void {
 }
 
 export async function readRevealCatalogUpdateBundle(directory: string) {
-  const [raw, source, predecessorSource] = await Promise.all(['batch.json', 'source.json', 'predecessor-source.json']
-    .map(name => readFile(join(directory, name), 'utf8')));
+  const sourcePath = catalogArchivePath(directory, 'source.json');
+  const [raw, bytes, predecessorSource] = await Promise.all([
+    readFile(join(directory, 'batch.json'), 'utf8'),
+    readCatalogArchive(sourcePath),
+    readFile(join(directory, 'predecessor-source.json'), 'utf8'),
+  ]);
   const batch: unknown = JSON.parse(raw);
   validateRevealCatalogUpdateBatch(batch);
-  if (sha256(source) !== batch.target.manifest.source.sha256 || sha256(predecessorSource) !== batch.predecessor.manifest.source.sha256) {
+  if (sha256(bytes) !== batch.target.manifest.source.sha256 || sha256(predecessorSource) !== batch.predecessor.manifest.source.sha256) {
     throw new Error('Frozen catalog source checksum mismatch.');
   }
+  const source = bytes.toString('utf8');
   requireUnchangedSource(predecessorSource, source);
   const generated = buildRevealAssetCatalog(source, { catalogVersion: batch.target.descriptor.catalogVersion,
     availableEggs: batch.target.manifest.importSettings.availableEggs });

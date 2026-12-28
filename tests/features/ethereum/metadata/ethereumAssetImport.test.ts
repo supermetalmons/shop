@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { buildRevealAssetCatalog, importRevealAssets } from '../../../../scripts/ethereum-metadata/assetImport.ts';
+import { readCatalogArchive } from '../../../../scripts/ethereum-metadata/catalogArchive.ts';
 import { importRevealCollectionBlocks } from '../../../../scripts/ethereum-metadata/collectionBlocks.ts';
 import { parseAssetCliArgs } from '../../../../scripts/ethereum-metadata/assetCli.ts';
 import { computeRevealCatalogDescriptor, revealCatalogMedia, validateRevealAssetCatalog } from '../../../../shared/ethereum/revealAssetCatalog.ts';
@@ -80,7 +81,7 @@ function interruptImport(options: Parameters<typeof importRevealAssets>[0], dest
 }
 
 test('saved v10 source imports the five categories, partial painting alternatives and balanced egg supply', async () => {
-  const source = await readFile(new URL('../../../../releases/111k-catalog-v10/source.json', import.meta.url));
+  const source = await readCatalogArchive(new URL('../../../../releases/111k-catalog-v10/source.json.gz', import.meta.url));
   const catalog = buildRevealAssetCatalog(source, { catalogVersion: '111k-v10' });
   validateRevealAssetCatalog(catalog);
   assert.equal(catalog.version, 2);
@@ -144,7 +145,7 @@ test('a fresh import keeps deployed v10 available and excludes owner animations 
   const { rootDirectory, inputPath } = await fixture(t);
   const release = new URL('../../../../releases/111k-catalog-v10/', import.meta.url);
   const original = await readFile(new URL('original-input.json', release), 'utf8');
-  const normalized = await readFile(new URL('source.json', release), 'utf8');
+  const normalized = (await readCatalogArchive(new URL('source.json.gz', release))).toString('utf8');
   const options = { rootDirectory, sourcePath: inputPath };
   await writeFile(inputPath, original);
   const v10 = await importRevealAssets({ ...options, catalogVersion: '111k-v10' });

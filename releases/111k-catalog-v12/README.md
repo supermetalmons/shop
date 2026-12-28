@@ -6,4 +6,4 @@ The API rollout kept sales, reveals and claims active. All 414 public checks pas
 
 The [complete input](original-input.json) preserves all 148,290 entries from [v11](../111k-catalog-v11/README.md) and adds 333 paintings at 2,500 × 3,000 pixels. Checks covered all 333 originals, 333 trait sources and 1,332 storefront WebPs. The [preflight report](preflight.json) includes the reviewed definition digest and media results.
 
-[Normalized source](source.json) · [Manifest](manifest.json) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)
+[Normalized source](source.json.gz) · [Manifest](manifest.json.gz) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)

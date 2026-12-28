@@ -22,4 +22,4 @@ The [supplied export](supplied-input.json) added 1,346 PNGs. The [complete input
 
 The [preflight report](preflight.json) covers the original artist credits, 1,346 PNGs, 1,195 GIFs, 1,195 MP4 previews, 5,384 WebP images, 1,346 trait records and the local rehearsal.
 
-[Normalized source](source.json) · [Manifest](manifest.json) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)
+[Normalized source](source.json.gz) · [Manifest](manifest.json.gz) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)

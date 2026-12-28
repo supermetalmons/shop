@@ -8,7 +8,7 @@ Sales, reveals and claims stayed enabled. All 501 checks of mainnet configuratio
 
 The [complete input](original-input.json) preserves all 148,623 entries from [v12](../111k-catalog-v12/README.md) and adds 1,230 primary paintings. The [preflight report](preflight.json) records the reviewed definition, local rehearsal and checks of 1,230 originals, 1,230 trait sources and 4,920 WebP variants.
 
-[Normalized source](source.json) · [Manifest](manifest.json) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)
+[Normalized source](source.json.gz) · [Manifest](manifest.json.gz) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)
 
 ## Artist correction on December 14, 2026
 

@@ -34,7 +34,7 @@ All 111,111 slots were verified before atomic activation. The five-minute
 observation, obsolete-allocation cleanup, and fence release completed.
 
 The supplied file is retained unchanged as [original-input.json](original-input.json).
-The [normalized source](source.json) excludes only the 18 separately managed
+The [normalized source](source.json.gz) excludes only the 18 separately managed
 relic image entries; [normalization evidence](source-normalization.json) records
 both hashes and every exclusion. Existing artwork paths, dimensions, labels,
 and alternate-image identities were preserved.

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { basename, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildRevealAssetCatalog, withRevealAssetImportLock } from './assetImport.ts';
+import { readCatalogArchive } from './catalogArchive.ts';
 import { ASSET_DIRECTORY as ASSETS, readRevealCatalogHistory } from './revealCatalogHistory.ts';
 import { ordinaryRevealCatalogSource } from './ownerHatchingCatalog.ts';
 import { createRecoverableFileSet, readOptionalFile as optional, type FileSetRecoveryEntry } from '../shared/recoverableFileSet.ts';
@@ -197,7 +198,9 @@ async function runImport(root: string, options: RevealCollectionBlocksImportOpti
   validateRevealAssetCatalog(catalog, descriptor);
   const { ancestors } = await readRevealCatalogHistory(root, descriptor);
   const { previous, savedSource, savedArtifact } = await savedCollectionBlocks(directory, [catalog, ...ancestors]);
-  const source = options.sourcePath ? Buffer.from(ordinaryRevealCatalogSource(await readFile(resolve(options.sourcePath), 'utf8'))) : savedSource;
+  const source = options.sourcePath
+    ? Buffer.from(ordinaryRevealCatalogSource((await readCatalogArchive(resolve(options.sourcePath))).toString('utf8')))
+    : savedSource;
   if (!source) throw new Error('Collection block source is missing; supply --source with the complete three-value manifest.');
   const artifact = buildRevealCollectionBlocks({ source, frozenSource, catalog, ancestors, previous });
   const next = [source, Buffer.from(`${JSON.stringify(artifact, null, 2)}\n`)];

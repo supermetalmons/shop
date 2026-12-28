@@ -5,6 +5,7 @@ import { cp, copyFile, mkdtemp, readFile, readdir, realpath, rm, symlink, writeF
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { sha256 } from '../../scripts/ethereum-metadata/catalog.ts';
+import { readCatalogArchive } from '../../scripts/ethereum-metadata/catalogArchive.ts';
 import { buildMixedAllocation, prepareMixedRelease, readPreparedMixedRelease, type MixedReleasePolicy } from '../../scripts/ethereum-metadata/mixedAllocation.ts';
 import { getInstalledMixedAllocation } from '../../shared/ethereum/installedMixedAllocation.ts';
 import { getRevealCatalog } from '../../shared/ethereum/revealCatalogRegistry.ts';
@@ -91,7 +92,7 @@ test('mixed promotion preserves the catalog on owner conflict and recovers after
   t.after(() => rm(root, { recursive: true, force: true }));
   const assets = 'scripts/ethereum-metadata/reveal-assets/111k_devnet';
   const release = 'releases/111k-catalog-v10';
-  const v9source = 'releases/111k-catalog-v9/source.json';
+  const v9source = 'releases/111k-catalog-v9/source.json.gz';
   for (const path of ['package.json', 'scripts/ethereum-metadata', 'scripts/shared', 'shared',
     release, v9source, 'releases/111k-relic-images-2026-11-11/preflight.json']) {
     await cp(resolve(path), join(root, path), { recursive: true });
@@ -106,8 +107,9 @@ test('mixed promotion preserves the catalog on owner conflict and recovers after
   await writeFile(descriptor, JSON.stringify(definition.predecessor, null, 2) + '\n');
   const previousCompact = await compactCurrent();
   await writeFile(currentPath, previousCompact);
-  await copyFile(join(root, v9source), join(root, assets, 'source.json'));
-  await copyFile(join(root, v9source), join(root, assets, 'collection-blocks.source.json'));
+  const normalized = await readCatalogArchive(join(root, v9source));
+  await writeFile(join(root, assets, 'source.json'), normalized);
+  await writeFile(join(root, assets, 'collection-blocks.source.json'), normalized);
   await copyFile(join(root, release, 'predecessor-collection-blocks.json'), join(root, assets, 'collection-blocks.json'));
   const ownerPath = join(root, 'shared/ethereum/ownerHatchingCatalog.json');
   const originalOwner = await readFile(join(root, release, 'predecessor-owner-supplement.json'), 'utf8');
@@ -199,7 +201,7 @@ test('mixed promotion preserves the catalog on owner conflict and recovers after
   const result = JSON.parse(resumed.stdout);
   assert.deepEqual(result.catalog, expectedCatalog);
   assert.deepEqual(JSON.parse(await readFile(descriptor, 'utf8')), result.catalog);
-  assert.equal(await readFile(manifest, 'utf8'), await readFile(join(root, release, 'manifest.json'), 'utf8'));
+  assert.ok((await readFile(manifest)).equals(await readCatalogArchive(join(root, release, 'manifest.json.gz'))));
   assert.equal(await readFile(currentPath, 'utf8'), await compactCurrent());
   const v10Ancestors = [...v9Ancestors, definition.predecessor];
   await assertHistory(v10Ancestors);
@@ -382,7 +384,7 @@ test('mixed preflight validates canonical metadata size and media on the holder 
 });
 
 test('v9 preparation and frozen verification require standalone owner artworks and relics', async t => {
-  const predecessorSource = await readFile(resolve('releases/111k-catalog-v9/source.json'), 'utf8');
+  const predecessorSource = (await readCatalogArchive('releases/111k-catalog-v9/source.json.gz')).toString('utf8');
   const withRelics = await readFile(resolve('releases/111k-catalog-v9/original-input.json'), 'utf8');
   const drowee = ownerSupplement.batches.find(batch => batch.id === 'drowee-2026-11-13')!;
   const additions = Object.fromEntries(drowee.artworks.map(art => [

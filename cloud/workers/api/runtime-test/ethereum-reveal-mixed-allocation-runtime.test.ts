@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { readCatalogArchive } from '../../../../scripts/ethereum-metadata/catalogArchive.ts';
 import { prepareMixedRelease } from '../../../../scripts/ethereum-metadata/mixedAllocation.ts';
 import { rehearseMixedBundle, rehearsePreparedMixedRelease } from '../../../../scripts/ethereum-metadata/rehearseMixedAllocation.ts';
 
@@ -23,10 +24,14 @@ test('the frozen November mixed release exchanges only free eggs under concurren
 const families = ['paintings', 'videos', '3d', 'animated'] as const;
 
 async function fixtureInputs() {
-  const source = (path: string) => readFile(new URL('../../../../' + path, import.meta.url), 'utf8');
-  const frozen = 'releases/111k-catalog-v10/';
-  const [predecessorSource, supplement, blocks, originalSource] = await Promise.all(
-    ['source', 'owner-supplement', 'collection-blocks', 'original-input'].map(name => source(frozen + name + '.json')));
+  const frozen = new URL('../../../../releases/111k-catalog-v10/', import.meta.url);
+  const [source, supplement, blocks, originalSource] = await Promise.all([
+    readCatalogArchive(new URL('source.json.gz', frozen)),
+    readFile(new URL('owner-supplement.json', frozen), 'utf8'),
+    readFile(new URL('collection-blocks.json', frozen), 'utf8'),
+    readFile(new URL('original-input.json', frozen), 'utf8'),
+  ]);
+  const predecessorSource = source.toString('utf8');
   const predecessor = getRevealCatalog('111k-v10')!;
   const ownerSupplement: unknown = JSON.parse(supplement);
   const collectionBlocks: unknown = JSON.parse(blocks);

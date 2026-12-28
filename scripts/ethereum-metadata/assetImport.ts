@@ -8,6 +8,7 @@ import {
 } from '../../shared/ethereum/revealAssetCatalog.ts';
 import type { EthereumArtworkCategory } from '../../shared/ethereum/reveal.ts';
 import { withMetadataLock } from './lock.ts';
+import { readCatalogArchive } from './catalogArchive.ts';
 import { getOwnerHatchingGrail } from '../../shared/ethereum/ownerHatchingCatalog.ts';
 import { ordinaryRevealCatalogSource } from './ownerHatchingCatalog.ts';
 import { ASSET_DIRECTORY, CHECKSUMS_PATH, HISTORY_PATH, encodeRevealCatalog, readRevealCatalogHistory } from './revealCatalogHistory.ts';
@@ -341,7 +342,7 @@ async function runImport(rootDirectory: string, options: RevealAssetImportOption
     readOptional(manifestPath),
     readOptional(descriptorPath),
     readOptional(currentPath),
-    readFile(options.sourcePath ? resolve(options.sourcePath) : join(assetDirectory, 'source.json')),
+    readCatalogArchive(options.sourcePath ? resolve(options.sourcePath) : join(assetDirectory, 'source.json')),
     readFile(options.artworkTemplatePath ? resolve(options.artworkTemplatePath) : ARTWORK_TEMPLATE),
   ]);
   const existing = savedCatalog(existingManifestBytes, existingDescriptorBytes, currentBytes);

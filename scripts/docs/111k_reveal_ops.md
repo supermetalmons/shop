@@ -139,6 +139,12 @@ Follow publication, the scheduler observation interval, verification and tempora
 
 ### Retained release history
 
+When recording a completed release, [compress and verify the generated
+catalog files](../ethereum-metadata/reveal-assets/111k_devnet/README.md#release-archives)
+in its public release directory. Link to `source.json.gz` and `manifest.json.gz`.
+Keep the working bundle, original exports and complete input unchanged.
+The mixed allocation tools read compressed predecessors directly.
+
 Before the first rollout, stop starting legacy operator jobs on **mainnet and active Sepolia**. Keep sales, reveals and holder claims online. Compare outstanding ordinary claims with free non-egg inventory and resolve any existing shortfall.
 
 - Check the registry update pointer and latest cutoff coordinator journal. Resolve unactivated cutoffs and finish publication, observation and cleanup for activated cutoffs under the old Worker.

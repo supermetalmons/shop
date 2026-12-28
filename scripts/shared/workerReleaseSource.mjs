@@ -9,13 +9,13 @@ const dependencies = ['node_modules', 'cloud/workers/api/node_modules', 'cloud/w
 const releaseInputs = new Set(Object.entries({
   '111k-catalog-v6': ['predecessor-source.json', 'source.json'],
   '111k-catalog-v7': ['batch.json', 'predecessor-source.json', 'source.json'],
-  '111k-catalog-v9': ['original-input.json', 'source.json'],
+  '111k-catalog-v9': ['original-input.json', 'source.json.gz'],
   '111k-catalog-v10': [
-    'collection-blocks.json', 'definition.json', 'mainnet-mixed-20261117.journal.json', 'manifest.json',
+    'collection-blocks.json', 'definition.json', 'mainnet-mixed-20261117.journal.json', 'manifest.json.gz',
     'original-input.json', 'owner-supplement.json', 'predecessor-collection-blocks.json',
-    'predecessor-owner-supplement.json', 'source.json',
+    'predecessor-owner-supplement.json', 'source.json.gz',
   ],
-  '111k-catalog-v17': ['original-input.json', 'source.json'],
+  '111k-catalog-v17': ['original-input.json', 'source.json.gz'],
   '111k-catalog-v18': ['original-input.json', 'preflight.json'],
   '111k-mainnet-duplicate-correction-2026-11-19': ['definition.json', 'duplicate-painting-groups.csv.gz', 'eligible-egg-media.json'],
   '111k-mainnet-v1/rare-crate-2026-11-12': ['116666.json', 'journal.json'],

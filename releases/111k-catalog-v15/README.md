@@ -14,4 +14,4 @@ Sales and reveals stayed active. All 354 checks of mainnet configuration, statis
 
 The [supplied export](supplied-input.json) retains every entry from [v14](../111k-catalog-v14/README.md) and adds 111 PNGs. The [complete release input](original-input.json) also records the two GIF originals alongside their PNG posters. Each animation counts as one artwork. Future imports must retain both GIF entries. The [preflight report](preflight.json) covers 111 PNGs, two GIFs, 111 trait sources, 444 WebP variants, two MP4 previews, the local rehearsal and 140 focused tests.
 
-[Normalized source](source.json) · [Manifest](manifest.json) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)
+[Normalized source](source.json.gz) · [Manifest](manifest.json.gz) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)

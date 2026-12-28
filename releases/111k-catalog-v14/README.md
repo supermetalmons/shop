@@ -10,4 +10,4 @@ Sales and reveals stayed active. All 369 public checks of configuration, statist
 
 The [complete input](original-input.json) retains all 149,853 entries from [v13](../111k-catalog-v13/README.md) and adds 456 primary paintings at 1,055 × 1,408 pixels. The [preflight report](preflight.json) records the local rehearsal, 199 focused tests and checks of 456 originals, 456 trait files and 1,824 WebP variants.
 
-[Normalized source](source.json) · [Manifest](manifest.json) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)
+[Normalized source](source.json.gz) · [Manifest](manifest.json.gz) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)

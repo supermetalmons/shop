@@ -35,16 +35,17 @@ test('paired snapshots isolate release history while retaining catalog fixtures 
   fixture(root);
   const required = [
     'releases/111k-catalog-v6/predecessor-source.json', 'releases/111k-catalog-v6/source.json',
-    'releases/111k-catalog-v17/original-input.json', 'releases/111k-catalog-v17/source.json',
+    'releases/111k-catalog-v17/original-input.json', 'releases/111k-catalog-v17/source.json.gz',
     'releases/111k-catalog-v18/original-input.json', 'releases/111k-catalog-v18/preflight.json',
-    'releases/111k-catalog-v7/batch.json', 'releases/111k-catalog-v9/original-input.json',
+    'releases/111k-catalog-v7/batch.json', 'releases/111k-catalog-v9/original-input.json', 'releases/111k-catalog-v9/source.json.gz',
+    'releases/111k-catalog-v10/source.json.gz', 'releases/111k-catalog-v10/manifest.json.gz',
     'releases/111k-catalog-v10/definition.json', 'releases/111k-catalog-v10/predecessor-owner-supplement.json',
     'releases/111k-catalog-v123/README.md', 'releases/111k-catalog-v123/verification.json', 'releases/README.md',
     'releases/mi-note-cards/inventory.json', 'releases/dmx-sale-mainnet-v2/deployment.json',
     'public/releases/111k-catalog-v123/source.json',
   ];
   const evidence = ['releases/111k-catalog-v10/preflight/evidence.json', 'releases/111k-catalog-v123/source.json',
-    'releases/unrelated/deployment.json'];
+    'releases/111k-catalog-v123/source.json.gz', 'releases/111k-catalog-v123/manifest.json.gz', 'releases/unrelated/deployment.json'];
   for (const path of [...required, ...evidence]) write(root, path);
   runCheckoutGit(root, ['add', '-f', 'releases/111k-catalog-v7/batch.json', evidence[0]]);
   using snapshot = snapshotReleaseSource(root);

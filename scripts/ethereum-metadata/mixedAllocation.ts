@@ -10,6 +10,7 @@ import { MIXED_ALLOCATION_GROUPS, MIXED_ALLOCATION_PREDECESSOR as PREDECESSOR } 
 import { mixedAllocationHash, mixedReleaseBlockHash, validateMixedAllocationRelease, validateMixedAllocationDefinition, type MixedAllocationGroup,
   type MixedAllocationDefinition } from '../../shared/ethereum/revealMixedAllocation.ts';
 import { buildRevealAssetCatalog } from './assetImport.ts';
+import { catalogArchivePath, readCatalogArchive } from './catalogArchive.ts';
 import { sha256 } from './catalog.ts';
 import { buildRevealCollectionBlocks } from './collectionBlocks.ts';
 import { readArtworkSource, ordinaryRevealCatalogSource, removeCatalogRelics, type ArtworkSource } from './ownerHatchingCatalog.ts';
@@ -28,9 +29,10 @@ export async function buildMixedAllocation(bytes: string, expectedSourceSha256: 
   if (sourceSha256 !== expectedSourceSha256) throw new Error('Mixed allocation source SHA-256 does not match.');
   const predecessor = getRevealCatalog(PREDECESSOR.catalogVersion, PREDECESSOR.manifestSha256);
   if (!predecessor) throw new Error('The frozen mixed allocation predecessor is unavailable.');
-  const priorBytes = await readFile(new URL('../../releases/111k-catalog-v9/source.json', import.meta.url), 'utf8');
+  const directory = join(import.meta.dirname, '../../releases/111k-catalog-v9');
+  const priorBytes = await readCatalogArchive(catalogArchivePath(directory, 'source.json'));
   if (sha256(priorBytes) !== predecessor.source.sha256) throw new Error('Predecessor artwork source SHA-256 does not match.');
-  const previous = JSON.parse(priorBytes) as ArtworkSource;
+  const previous = JSON.parse(priorBytes.toString('utf8')) as ArtworkSource;
   const ordinarySource = readArtworkSource(bytes);
   const manifestPaths = Object.keys(ordinarySource).length;
   for (const [path, entry] of Object.entries(previous)) {

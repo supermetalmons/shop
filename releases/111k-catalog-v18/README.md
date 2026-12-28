@@ -14,4 +14,4 @@ The [supplied export](supplied-input.json) added 81 paintings at 2400 × 1440. T
 
 All 81 original source records credit Petra Cortright. The [preflight report](preflight.json) covers the artist mapping, 81 full-size PNGs, 324 WebP previews, 81 trait records, catalog boundaries and the local rehearsal.
 
-[Normalized source](source.json) · [Manifest](manifest.json) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)
+[Normalized source](source.json.gz) · [Manifest](manifest.json.gz) · [Collection blocks](collection-blocks.json) · [Allocation workflow](../../scripts/docs/111k_reveal_ops.md#mixed-allocation)
