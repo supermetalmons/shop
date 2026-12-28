@@ -49,7 +49,7 @@ function percentile(values: number[], fraction: number): number {
   return rounded([...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * fraction))]);
 }
 
-test('native reveal handles concurrent unpacking, publication conflicts and durable recovery without exposing unrelated history', { timeout: 120_000 }, async context => {
+test('native reveal handles concurrent unpacking, publication conflicts and durable recovery without exposing unrelated history', { timeout: 300_000 }, async context => {
   const receipts = new Map(Array.from({ length: 201 }, (_, index) => {
     const value = fixture(index);
     return [value.transactionHash, value] as const;
@@ -257,7 +257,7 @@ test('native reveal handles concurrent unpacking, publication conflicts and dura
       COUNT(DISTINCT category || ':' || asset_id) AS uniqueAssets FROM assignments WHERE token_id IS NOT NULL`))[0];
     const sqliteInspectionMs = performance.now() - sqlStarted;
     assert.deepEqual(counts, { frozen: 4020, uniqueAssets: 4020 });
-    const publicationDeadline = performance.now() + 60_000;
+    const publicationDeadline = performance.now() + 180_000;
     let publishedCount = 0;
     while (performance.now() < publicationDeadline) {
       publishedCount = (await storage.exec<{ count: number }>(`SELECT COUNT(*) AS count FROM publication

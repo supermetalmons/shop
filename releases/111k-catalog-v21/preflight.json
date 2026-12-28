@@ -1,0 +1,125 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-cows-v21-20261228",
+  "catalog": {
+    "predecessor": {
+      "catalogVersion": "111k-v20",
+      "manifestSha256": "0c6c1e16290148f9279eca8cf233140dc5bd6119c1cc5d36756a42085fa8ee12"
+    },
+    "target": {
+      "catalogVersion": "111k-v21",
+      "manifestSha256": "2315a57417f9adae3f5c697f9d2a935f8c26e49322400a62c0cd525b35950cc6"
+    }
+  },
+  "suppliedInputSha256": "20bbc973eaa6305c06e9daa30f9cb7a8909f59078645d07d0f364b9ba6687e84",
+  "sourceSha256": "9c6ba765c47c65c2b54469d69d8ce0f58530d7090c681f0fa75525570648b1b8",
+  "definitionSha256": "ec985a9cd4b82a3ed3d4ce9b0dd8d8eede174d810fe31c8086adff6db6cc33e4",
+  "artistMappingSha256": "bf1105568b98b9a0fec9bba06186f511b0df6c212cca677bb2c16b01033cc818",
+  "additions": {
+    "artist": "Jim Spindle",
+    "paintings": 1111,
+    "carriedForwardRows": 6248,
+    "carriedForwardGifs": 1197,
+    "changedSourceRows": 0,
+    "removedSourceRows": 0,
+    "previousSourceRows": 156726,
+    "suppliedRows": 151589,
+    "releaseRows": 157837,
+    "blocks": [
+      {
+        "collectionBlock": "Cows",
+        "category": "painting",
+        "artworks": 1111,
+        "ready": 1000,
+        "future": 111
+      }
+    ]
+  },
+  "policy": {
+    "preassigned": 1000,
+    "ordinary": 0,
+    "future": 111
+  },
+  "promotionMedia": {
+    "mediaObjects": 1111,
+    "traitSources": 1111,
+    "checkedAt": "2026-12-28T16:32:36.867Z",
+    "definitionSha256": "ec985a9cd4b82a3ed3d4ce9b0dd8d8eede174d810fe31c8086adff6db6cc33e4"
+  },
+  "publicationReceipts": {
+    "verifiedCdnDownloadRecords": 6666,
+    "verifiedCdnBytes": 2039012966,
+    "verifiedCdnMetadata": 1111,
+    "sourcePngPixelChecks": 1111,
+    "sourceWebpDecodes": 4444,
+    "sourceArchiveChecksums": 2222,
+    "sourceLabelDifferences": 0,
+    "sourceArtist": "Jim Spindle",
+    "sourceArtistCredits": 1111,
+    "retainedAttributes": 9881,
+    "receiptSha256": [
+      "ed679c0110da4abb096d8e6f68d5c66536dfd69122f1692ef98c8fba9f9732f6"
+    ],
+    "releaseProofSha256": "81184d2ee3dc8fc8de69be2e75c72cd9ddff30de51243e276047c9f9fa87063e",
+    "checkedAt": "2026-12-28T16:29:04.528518+00:00"
+  },
+  "mediaChecks": {
+    "suppliedSha256": "20bbc973eaa6305c06e9daa30f9cb7a8909f59078645d07d0f364b9ba6687e84",
+    "startedUtc": "2026-12-28T16:28:12.517Z",
+    "newPaintings": 1111,
+    "verifiedArtistCredits": 1111,
+    "retainedAttributes": 9881,
+    "traitChecksumMatches": 1111,
+    "matchedPngs": 1111,
+    "traitMatches": 1111,
+    "headChecks": 2,
+    "webpByVariant": {
+      "mid": 1111,
+      "thumbs": 1111,
+      "thumbs/260": 1111,
+      "thumbs/140": 1111
+    },
+    "origins": [
+      "https://mons.shop",
+      "https://vvv.so",
+      "https://www.vvv.so"
+    ],
+    "range": "bytes=0-32",
+    "retries": 0,
+    "failures": 0,
+    "complete": true,
+    "checkedUtc": "2026-12-28T16:31:14.473Z",
+    "embeddedArtistFieldsInNormalizedTraits": 0,
+    "pixelDimensions": [
+      1024,
+      1024
+    ],
+    "rangedMediaChecks": 16665
+  },
+  "boundaryChecks": {
+    "manifestSha256": "2315a57417f9adae3f5c697f9d2a935f8c26e49322400a62c0cd525b35950cc6",
+    "objects": 90,
+    "head": 90,
+    "ranged": 270,
+    "byType": {
+      "webp": 59,
+      "png": 15,
+      "mp4": 10,
+      "glb": 2,
+      "gif": 4
+    },
+    "gifPreviews": 4,
+    "retries": 0,
+    "checkedAt": "2026-12-28T16:30:23.051Z"
+  },
+  "rehearsal": {
+    "runtime": "local Miniflare with SQLite, D1, R2 and simulated chain and traits",
+    "ready": 1000,
+    "published": 1000,
+    "future": 111,
+    "supply": 111111,
+    "verificationPasses": 2
+  },
+  "focusedTestsPassed": 402
+}

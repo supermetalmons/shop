@@ -382,5 +382,37 @@
         "pool": "quota-1"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-cows-v21-20261228",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "9c6ba765c47c65c2b54469d69d8ce0f58530d7090c681f0fa75525570648b1b8",
+    "predecessor": {
+      "catalogVersion": "111k-v20",
+      "manifestSha256": "0c6c1e16290148f9279eca8cf233140dc5bd6119c1cc5d36756a42085fa8ee12"
+    },
+    "target": {
+      "catalogVersion": "111k-v21",
+      "manifestSha256": "2315a57417f9adae3f5c697f9d2a935f8c26e49322400a62c0cd525b35950cc6"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "6720e344af132c4f05c2757b7225e1c48d4191c211f4476a609a8af7ec52f049",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "Cows",
+        "firstId": 81499,
+        "lastId": 82609,
+        "ownerCount": 1000,
+        "pool": "quota-0"
+      }
+    ]
   }
 ]

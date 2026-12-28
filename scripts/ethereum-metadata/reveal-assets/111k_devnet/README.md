@@ -1,6 +1,6 @@
 # 111k reveal asset catalog
 
-[manifest.json](manifest.json) is the generated `111k-v20` reveal catalog for fresh
+[manifest.json](manifest.json) is the generated `111k-v21` reveal catalog for fresh
 deployments and explicit catalog expansion. [source.json](source.json) preserves the
 ordinary artwork dimensions from the complete release input. Both import commands
 validate and exclude known relics and owner-supplement animations. The catalog uses the media root
@@ -12,8 +12,8 @@ for publication and registration.
 
 | Category | Allocated | Image | Animation/model | Ratio |
 | --- | ---: | --- | --- | --- |
-| Eggs | 24,937 | `eggs/{id}.png` | — | 1:1 |
-| Paintings | 81,498 | `paintings/{id}.png` | — | Per ID |
+| Eggs | 23,826 | `eggs/{id}.png` | — | 1:1 |
+| Paintings | 82,609 | `paintings/{id}.png` | — | Per ID |
 | 3D | 3,000 | `3d/{id}.png` | `3d/{id}.glb` | 1:1 preview |
 | Animated | 1,618 | `animated/{id}.png` | `animated/{id}.mp4` or `animated/{id}.gif` | Per ID |
 | Videos | 58 | `videos/{id}.webp` | `videos/{id}.mp4` | Per ID |
@@ -22,7 +22,7 @@ for publication and registration.
 Category-local IDs are independent of onchain token IDs. Animation IDs skip
 the historical owner supplement. Resolve them through
 `categories.animated.assetIds`. The other primary categories use consecutive
-IDs starting at 1. A fresh deployment uses IDs 1–24,937 from the 76,700
+IDs starting at 1. A fresh deployment uses IDs 1–23,826 from the 76,700
 available egg PNGs. Each import recalculates
 the egg allocation as `111111 - nonEggArtworkCount` and rejects an insufficient
 egg inventory or more than 111,111 non-egg artworks.
@@ -70,7 +70,7 @@ match its PNG poster's aspect ratio and block. Include only one original
 animation format per poster. Run these commands from the shop repository.
 
 ```sh
-npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v21
+npm run ethereum:assets -- import --source /path/to/updated/111k.json --catalog-version 111k-v22
 npm run ethereum:assets -- collection-blocks --source /path/to/updated/111k.json
 npm run check:ethereum-assets
 ```
@@ -131,8 +131,8 @@ two-space indentation and trailing newline. The full array excludes the
 
 ```sh
 mkdir -p .cache
-npm run --silent ethereum:assets -- export-history --catalog-version 111k-v19 > .cache/111k-v19.json
-gzip -dc releases/111k-catalog-v19/manifest.json.gz | cmp .cache/111k-v19.json -
+npm run --silent ethereum:assets -- export-history --catalog-version 111k-v20 > .cache/111k-v20.json
+gzip -dc releases/111k-catalog-v20/manifest.json.gz | cmp .cache/111k-v20.json -
 npm run --silent ethereum:assets -- export-history > .cache/111k-history.json
 ```
 
@@ -212,7 +212,7 @@ pending recovery without changing files.
 
 ## Manifest and metadata references
 
-Storage format version 2 is distinct from the `111k-v20` catalog revision.
+Storage format version 2 is distinct from the `111k-v21` catalog revision.
 `source.sha256` hashes the exact source bytes. `importSettings` records the
 available egg inventory and square egg ratio. The compact shared descriptor
 pins the catalog version and SHA-256 of `JSON.stringify(manifest)`; browser
@@ -289,7 +289,10 @@ The [v20 mainnet release](../../../../releases/111k-catalog-v20/README.md)
 adds 2,444 paintings by gremlins2movie. Of the 222 paintings in *clayfellas quest 63 ⅓*,
 178 went to ready eggs and 44 to future crates. Of the 2,222 paintings in
 *a lady and a fella buy a glue factory*, 222 went to ready eggs and 2,000 to future crates.
-Existing deployments retain access to catalogs v5 through v19 until their own catalog updates activate.
+The [v21 mainnet release](../../../../releases/111k-catalog-v21/README.md)
+adds 1,111 paintings from *Cows* by Jim Spindle. It made 1,000 eggs ready for
+signed holder claims and placed 111 paintings in the future crate pool.
+Existing deployments retain access to catalogs v5 through v20 until their own catalog updates activate.
 
 Generate and validate the complete 344,984-object baseline revision, then follow
 the reveal runbook for fresh-prefix publication, verification, contract

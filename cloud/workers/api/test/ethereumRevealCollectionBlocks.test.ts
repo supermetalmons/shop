@@ -154,6 +154,7 @@ for (const [version, predecessor, artist, expected] of [
   ['111k-v20', '111k-v19', 'gremlins2movie', {
     'clayfellas quest 63 ⅓': 222, 'a lady and a fella buy a glue factory': 2222,
   }],
+  ['111k-v21', '111k-v20', 'Jim Spindle', { Cows: 1111 }],
 ] as const) {
   test(`${version} blocks credit ${artist} through mainnet crate reveals and holder hatches`, () => {
     const catalog = getRevealCatalog(version)!;

@@ -1,0 +1,175 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-cows-v21-20261228",
+  "definitionSha256": "ec985a9cd4b82a3ed3d4ce9b0dd8d8eede174d810fe31c8086adff6db6cc33e4",
+  "activatedUtc": "2026-12-28T17:58:19.097Z",
+  "verifiedUtc": "2026-12-28T18:30:32Z",
+  "registry": {
+    "state": "active",
+    "catalogVersion": "111k-v21",
+    "catalogSha256": "2315a57417f9adae3f5c697f9d2a935f8c26e49322400a62c0cd525b35950cc6",
+    "revision": 48,
+    "catalogRevision": 14,
+    "operationPointerCleared": true,
+    "originalRevision": 45
+  },
+  "publication": {
+    "slots": 111111,
+    "readyAtActivation": 1000,
+    "published": 1000,
+    "publiclyReadyAtVerification": 964,
+    "hatchedAtVerification": 36,
+    "futureAllocations": 111,
+    "verificationPasses": 2,
+    "conflicts": 0,
+    "retrying": 0,
+    "pendingEnrichment": 0,
+    "failedEnrichment": 0
+  },
+  "allocation": {
+    "blocks": [
+      {
+        "collectionBlock": "Cows",
+        "category": "painting",
+        "artworks": 1111,
+        "ready": 1000,
+        "future": 111
+      }
+    ],
+    "paintings": 1111,
+    "animated": 0,
+    "holderOnly": 1000,
+    "futureOnly": 111,
+    "overlap": 0,
+    "overwrittenPrior": 0
+  },
+  "applyMedia": {
+    "mediaObjects": 1111,
+    "traitSources": 1111,
+    "checkedAt": "2026-12-28T17:38:21.505Z",
+    "definitionSha256": "ec985a9cd4b82a3ed3d4ce9b0dd8d8eede174d810fe31c8086adff6db6cc33e4"
+  },
+  "scheduler": {
+    "worker": "mons-shop-api",
+    "cadence": "*/5 * * * *",
+    "observationDeadlineUtc": "2026-12-28T18:20:29.143Z",
+    "successfulRuns": [
+      {
+        "utc": "2026-12-28T18:05:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-28T18:10:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-28T18:15:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-28T18:20:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-28T18:25:00Z",
+        "requests": 1,
+        "errors": 0
+      }
+    ],
+    "verifiedInvocation": {
+      "scheduledUtc": "2026-12-28T18:25:07.000Z",
+      "workerVersionId": "a76453ce-b9d2-445c-a3c5-caeb9d69fb8b",
+      "jobCount": 13,
+      "ethereumReveal": "succeeded"
+    }
+  },
+  "cleanup": {
+    "obsoleteFreeRows": 0,
+    "obsoletePoolRows": 0,
+    "legacyFreeRows": 0,
+    "legacyPoolRows": 0,
+    "temporaryCandidates": 0,
+    "temporaryActivationCandidates": 0,
+    "temporaryTraitStaging": 0,
+    "temporaryFreshEggs": 0,
+    "openCatalogJobs": 0,
+    "openHatchJobs": 0
+  },
+  "publicHealth": {
+    "firstCheckedUtc": "2026-12-28T16:28:02.701Z",
+    "lastCheckedUtc": "2026-12-28T18:30:34.332Z",
+    "checks": 1071,
+    "failures": 0,
+    "catalogRevisions": [
+      13,
+      14
+    ],
+    "checksByRoute": [
+      {
+        "route": "config",
+        "checks": 357,
+        "failures": 0
+      },
+      {
+        "route": "stats",
+        "checks": 357,
+        "failures": 0
+      },
+      {
+        "route": "hatching/ready",
+        "checks": 357,
+        "failures": 0
+      }
+    ],
+    "scopedMetadataSamples": 1,
+    "storefronts": [
+      {
+        "host": "mons.shop",
+        "status": 200
+      },
+      {
+        "host": "www.mons.shop",
+        "status": 200
+      }
+    ],
+    "transientFailures": []
+  },
+  "apiRollout": {
+    "rolloutId": "8836351e-fa8b-41a3-aece-8e31a7b0bb47",
+    "workerVersionId": "a76453ce-b9d2-445c-a3c5-caeb9d69fb8b",
+    "deployedUtc": "2026-12-28T17:31:04.445406Z",
+    "observedAtFullTrafficUtc": "2026-12-28T17:31:13.025Z",
+    "trafficPercentage": 100,
+    "coordinatorPropagationMs": 300000,
+    "validation": {
+      "command": "npm run deploy:api",
+      "unitTestsPassed": 6382,
+      "runtimeTestsPassed": 112,
+      "workerBundlePassed": true,
+      "workerStartupPassed": true,
+      "pendingDataAndOpsMigrations": 0,
+      "commerceReadiness": "bounded release gate passed",
+      "localStressTest": {
+        "requests": 200,
+        "published": 4000,
+        "publicationMsFromAdmission": 67152.01,
+        "publicationWaitLimitMs": 180000,
+        "overallTimeoutMs": 300000
+      }
+    }
+  },
+  "holderMetadata": {
+    "checkedAt": "2026-12-28T18:30:34Z",
+    "total": 1000,
+    "published": 1000,
+    "ready": 964,
+    "verifiedReadyEggs": 964,
+    "hatched": 36,
+    "creditedHatches": 36
+  }
+}

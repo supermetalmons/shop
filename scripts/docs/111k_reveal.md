@@ -159,7 +159,7 @@ as video. The *imago* and *Drifella VII* GIFs have separate
 [`animated/mid/{id}.mp4` previews](111k_web_assets.md). Animation IDs have gaps.
 Read the media ID from the poster URL when deriving preview paths.
 
-The `111k-v20` catalog for fresh deployments contains 24,937 eggs, 81,498 paintings,
+The `111k-v21` catalog for fresh deployments contains 23,826 eggs, 82,609 paintings,
 58 videos, 3,000 3D models and 1,618 animated artworks for a total of 111,111.
 The token-ID range and request limits are unchanged. Each animation or video
 counts once across all its media files. Painting alts are optional views.
