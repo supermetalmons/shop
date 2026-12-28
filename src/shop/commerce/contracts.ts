@@ -14,6 +14,6 @@ export type CommerceWalletContext = {
 };
 
 export type CommerceInventoryRefresh = () => Promise<{ data?: InventoryItem[]; error?: unknown }>;
-export type DeliveryRecovery = (request?: RecoverDeliveryOrdersArgs) => Promise<unknown>;
+export type DeliveryRecovery = (request?: RecoverDeliveryOrdersArgs, stillNeeded?: () => boolean) => Promise<unknown>;
 export type PreparedTransactionSender = ReturnType<typeof useWalletTransactions>['signAndSendPreparedViaConnection'];
 export type DropConnection = (dropId: string) => Connection;

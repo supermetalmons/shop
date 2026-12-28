@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import bs58 from 'bs58';
 import { Keypair, PublicKey, TransactionMessage, VersionedTransaction } from '@solana/web3.js';
-import type { DecodedBoxMinterConfigData } from '../../../../shared/boxMinterConfigCodec.ts';
+import { decodedBoxMinterConfig } from '../../../../tests/helpers/boxMinterConfig.ts';
+import { isMplCoreCollectionAccount } from '../src/boxMinterConfigRead.ts';
 import { MPL_CORE_PROGRAM_ADDRESS } from '../../../../shared/solanaProgramAddresses.ts';
 import { StripeCheckoutFulfillmentError } from '../src/stripeCheckout/errors.ts';
 import { isRetryableStripeCheckoutFulfillmentError, runStripeCheckoutFulfillmentWithRetry } from '../src/stripeCheckout/retryPolicy.ts';
@@ -12,7 +13,6 @@ import { createCommerceD1Harness, seedCommerceDocument } from './commerceD1Harne
 import {
   flowDependencies,
   fulfillmentRuntime,
-  isMplCoreCollectionAccount,
   lazyAddressEncryptor,
   packStatusEventQuantity,
   validateOnchainConfig,
@@ -22,7 +22,6 @@ import {
 const stripeCheckoutFulfillmentTestHooks = {
   flowDependencies,
   fulfillmentRuntime,
-  isMplCoreCollectionAccount,
   lazyAddressEncryptor,
   packStatusEventQuantity,
   validateOnchainConfig,
@@ -35,45 +34,6 @@ function commerceFixture(context: TestContext) {
   return {
     harness,
     commerce: { repository: new D1CommerceRepository(harness.db), nowMs: Date.now },
-  };
-}
-
-function matchingConfig(): {
-  decoded: DecodedBoxMinterConfigData;
-  runtime: ReturnType<typeof stripeCheckoutFulfillmentTestHooks.fulfillmentRuntime>;
-} {
-  const runtime = stripeCheckoutFulfillmentTestHooks.fulfillmentRuntime('card_nft_binder_devnet');
-  const treasury = new PublicKey(runtime.config.treasury);
-  return {
-    runtime,
-    decoded: {
-      admin: PublicKey.unique().toBytes(),
-      treasury: treasury.toBytes(),
-      coreCollection: runtime.collectionMint.toBytes(),
-      priceLamports: 0n,
-      discountPriceLamports: 0n,
-      discountMerkleRoot: new Uint8Array(32),
-      discountMintsPerWallet: runtime.config.discountMintsPerWallet,
-      maxSupply: runtime.config.maxSupply,
-      maxPerTx: runtime.config.maxPerTx,
-      itemsPerBox: runtime.itemsPerBox,
-      started: true,
-      minted: 0,
-      namePrefix: runtime.config.namePrefix,
-      figureNamePrefix: runtime.config.figureNamePrefix,
-      symbol: runtime.config.symbol,
-      uriBase: runtime.config.metadataBase,
-      bump: 1,
-      mintVariantKind: 0,
-      mintVariantStartIds: [0, 0, 0],
-      mintVariantEndIds: [0, 0, 0],
-      mintVariantNextIds: [0, 0, 0],
-      paymentRouting: {
-        schema: 'legacy',
-        mintProceeds: [{ address: treasury.toBytes(), percentage: 100 }],
-        deliveryPaymentReceiver: treasury.toBytes(),
-      },
-    },
   };
 }
 
@@ -119,7 +79,8 @@ for (const secret of ['not-base58', bs58.encode(new Uint8Array(32).fill(1))]) {
 }
 
 test('Stripe fulfillment validates deployment invariants against on-chain config', () => {
-  const { decoded, runtime } = matchingConfig();
+  const runtime = fulfillmentRuntime('card_nft_binder_devnet');
+  const decoded = decodedBoxMinterConfig(runtime.config);
   const result = stripeCheckoutFulfillmentTestHooks.validateOnchainConfig(runtime, decoded);
   assert.equal(result.coreCollection.toBase58(), runtime.collectionMint.toBase58());
   assert.throws(
@@ -131,20 +92,57 @@ test('Stripe fulfillment validates deployment invariants against on-chain config
   );
 });
 
+test('Stripe fulfillment retains collection retry behavior and reports the first mismatched split recipient', () => {
+  const runtime = fulfillmentRuntime('mi_note_cards_devnet');
+  const decoded = decodedBoxMinterConfig(runtime.config);
+  const routing = decoded.paymentRouting!;
+  assert.doesNotThrow(() => validateOnchainConfig(runtime, decoded));
+  assert.throws(() => validateOnchainConfig(runtime, { ...decoded, coreCollection: new Uint8Array(32) }), {
+    code: 'unavailable', message: 'COLLECTION_MINT does not match on-chain config',
+  });
+  assert.throws(() => validateOnchainConfig(runtime, {
+    ...decoded, paymentRouting: { ...routing, mintProceeds: [...routing.mintProceeds].reverse() },
+  }), {
+    code: 'failed-precondition', message: 'On-chain payment routing does not match deployment config',
+    details: { dropId: runtime.dropId, recipientIndex: 0 },
+  });
+});
+
+test('Stripe fulfillment prioritizes terminal configuration drift over a retryable collection mismatch', () => {
+  const runtime = fulfillmentRuntime('mi_note_cards_devnet');
+  const decoded = { ...decodedBoxMinterConfig(runtime.config), coreCollection: new Uint8Array(32) };
+  const routing = decoded.paymentRouting!;
+  const paymentRouting = { ...routing, mintProceeds: [...routing.mintProceeds].reverse() };
+  const maxSupply = decoded.maxSupply + 1;
+  for (const [change, message] of [
+    [{ maxSupply }, /maxSupply/],
+    [{ paymentRouting }, /payment routing/],
+    [{ maxSupply, paymentRouting }, /maxSupply/],
+  ] as const) {
+    assert.throws(() => validateOnchainConfig(runtime, { ...decoded, ...change }), error => {
+      assert(error instanceof StripeCheckoutFulfillmentError);
+      assert.equal(error.code, 'failed-precondition');
+      assert.match(error.message, message);
+      assert.equal(isRetryableStripeCheckoutFulfillmentError(error), false);
+      return true;
+    });
+  }
+});
+
 test('Stripe fulfillment accepts only MPL Core collection accounts', () => {
   const data = new Uint8Array(49);
   data[0] = 5;
   const collection = { data, owner: new PublicKey(MPL_CORE_PROGRAM_ADDRESS) };
-  assert.equal(stripeCheckoutFulfillmentTestHooks.isMplCoreCollectionAccount(collection), true);
-  assert.equal(stripeCheckoutFulfillmentTestHooks.isMplCoreCollectionAccount({
+  assert.equal(isMplCoreCollectionAccount(collection), true);
+  assert.equal(isMplCoreCollectionAccount({
     ...collection,
     data: new Uint8Array(48),
   }), false);
-  assert.equal(stripeCheckoutFulfillmentTestHooks.isMplCoreCollectionAccount({
+  assert.equal(isMplCoreCollectionAccount({
     ...collection,
     data: new Uint8Array(49),
   }), false);
-  assert.equal(stripeCheckoutFulfillmentTestHooks.isMplCoreCollectionAccount({
+  assert.equal(isMplCoreCollectionAccount({
     ...collection,
     owner: PublicKey.unique(),
   }), false);

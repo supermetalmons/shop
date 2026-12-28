@@ -24,10 +24,9 @@ import {
 } from '../../../../shared/boxMinterConfigCodec.js';
 import { BOX_MINTER_CONFIG_SEED } from '../../../../shared/boxMinterProtocol.js';
 import { normalizeCountryCode } from '../../../../shared/countryNormalization.js';
-import {
-  boxMinterMetadataBaseMatchesDrop,
-  normalizeDropId,
-} from '../../../../shared/deploymentCore.js';
+import { committedDropConfigMismatch } from '../../../../shared/committedDropConfig.js';
+import { normalizeDropId } from '../../../../shared/deploymentCore.js';
+import { isMplCoreCollectionAccount } from './boxMinterConfigRead.js';
 import { isStripeOffchainDeliveryOrderSource } from '../../../../shared/fulfillmentSources.js';
 import {
   packStatusCardsPerPack,
@@ -85,8 +84,6 @@ const MPL_NOOP_PROGRAM_ID = new PublicKey(MPL_NOOP_PROGRAM_ADDRESS);
 const MPL_ACCOUNT_COMPRESSION_PROGRAM_ID = new PublicKey(MPL_ACCOUNT_COMPRESSION_PROGRAM_ADDRESS);
 const MPL_CORE_PROGRAM_ID = new PublicKey(MPL_CORE_PROGRAM_ADDRESS);
 const MPL_CORE_CPI_SIGNER = new PublicKey(MPL_CORE_CPI_SIGNER_ADDRESS);
-const MPL_CORE_COLLECTION_V1_DISCRIMINATOR = 5;
-const MPL_CORE_COLLECTION_V1_MIN_BYTES = 49;
 
 type FulfillmentRuntime = StripeCheckoutDropRuntime & {
   config: ApiDropConfig;
@@ -378,60 +375,15 @@ export function validateOnchainConfig(
   runtime: FulfillmentRuntime,
   decoded: DecodedBoxMinterConfigData,
 ): StripeCheckoutOnchainConfig {
-  const mismatch = (condition: boolean, message: string, details?: Record<string, unknown>) => {
-    if (condition) throw fulfillmentError('failed-precondition', message, { dropId: runtime.dropId, ...details });
-  };
-  mismatch(decoded.itemsPerBox !== runtime.itemsPerBox, 'On-chain itemsPerBox does not match deployment config');
-  mismatch(decoded.maxSupply !== runtime.maxSupply, 'On-chain maxSupply does not match deployment config');
-  mismatch(
-    decoded.discountMintsPerWallet !== runtime.config.discountMintsPerWallet,
-    'On-chain discount limit does not match deployment config',
-  );
-  mismatch(
-    !boxMinterMetadataBaseMatchesDrop(
-      decoded.uriBase,
-      runtime.config.metadataBase,
-      runtime.config.metadataBaseAliases,
-    ),
-    'On-chain metadata base does not match deployment config',
-  );
-  const treasury = new PublicKey(decoded.treasury).toBase58();
-  mismatch(treasury !== runtime.config.treasury, 'On-chain treasury does not match deployment config');
-  const configuredRouting = runtime.config.paymentRouting;
-  const onchainRouting = decoded.paymentRouting;
-  if (!configuredRouting) {
-    mismatch(onchainRouting?.schema !== 'legacy', 'On-chain payment routing does not match deployment config');
-  } else {
-    mismatch(onchainRouting?.schema !== 'split-payments-v1', 'On-chain payment routing does not match deployment config');
-    if (onchainRouting?.schema === 'split-payments-v1') {
-      mismatch(
-        new PublicKey(onchainRouting.deliveryPaymentReceiver).toBase58() !== configuredRouting.deliveryPaymentReceiver ||
-          onchainRouting.mintProceeds.length !== configuredRouting.mintProceeds.length,
-        'On-chain payment routing does not match deployment config',
-      );
-      configuredRouting.mintProceeds.forEach((expected, index) => {
-        const actual = onchainRouting.mintProceeds[index];
-        mismatch(
-          !actual || new PublicKey(actual.address).toBase58() !== expected.address || actual.percentage !== expected.percentage,
-          'On-chain payment routing does not match deployment config',
-          { recipientIndex: index },
-        );
-      });
-    }
+  const mismatch = committedDropConfigMismatch(decoded, runtime.config);
+  if (mismatch) {
+    throw fulfillmentError(mismatch.field === 'collectionMint' ? 'unavailable' : 'failed-precondition',
+      mismatch.message, { dropId: runtime.dropId, ...mismatch.details });
   }
   return {
     admin: new PublicKey(decoded.admin),
     coreCollection: new PublicKey(decoded.coreCollection),
   };
-}
-
-export function isMplCoreCollectionAccount(
-  account: { data: Uint8Array; owner: PublicKey } | null,
-): boolean {
-  return account !== null &&
-    account.owner.equals(MPL_CORE_PROGRAM_ID) &&
-    account.data.length >= MPL_CORE_COLLECTION_V1_MIN_BYTES &&
-    account.data[0] === MPL_CORE_COLLECTION_V1_DISCRIMINATOR;
 }
 
 async function onchainConfig(runtime: FulfillmentRuntime, runRpc: FulfillmentRpc): Promise<StripeCheckoutOnchainConfig> {
@@ -550,15 +502,6 @@ export function flowDependencies(
     getDropRuntime: fulfillmentRuntime,
     runRpc,
     ensureOnchainCoreConfig: (runtime) => onchainConfig(runtime, runRpc),
-    requireStripeCheckoutCollectionMatchesConfig: (runtime, config, code = 'failed-precondition') => {
-      if (!runtime.collectionMint.equals(config.coreCollection)) {
-        throw fulfillmentError(code, 'COLLECTION_MINT does not match on-chain config', {
-          configured: runtime.collectionMint.toBase58(),
-          onchain: config.coreCollection.toBase58(),
-          dropId: runtime.dropId,
-        });
-      }
-    },
     cosigner: () => signer(env.COSIGNER_SECRET),
     encryptAddress: lazyAddressEncryptor(env.ADDRESS_DECRYPTION_SECRET),
     normalizeCountryCode,

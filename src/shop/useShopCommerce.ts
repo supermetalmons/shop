@@ -46,13 +46,13 @@ export function useShopCommerce(session: ShopSession, { inventory, selection, re
     queueOverlayAction: reveal.queueOverlayAction, openReceiptImageViewerGroup: reveal.openReceiptImageViewerGroup,
   });
   const deliveryRecovery = {
-    prepared, runDeliveryRecovery, hideAssetsForWallet: source.actions.hideAssetsForWallet,
+    prepared, hideAssetsForWallet: source.actions.hideAssetsForWallet,
     refreshProfileState: auth.refreshProfileState,
   };
   const recovery = usePreparedTransactionRecovery({
-    ...submission, ...deliveryRecovery, presentConfirmedNumericClaim, isViewerMode, isSignedInWallet,
+    ...submission, ...deliveryRecovery, runDeliveryRecovery, presentConfirmedNumericClaim, isViewerMode, isSignedInWallet,
     claimModalGenerationRef: modals.claimModalGenerationRef, suspended: session.commerceUiSuspended,
-    hasAuthenticatedWalletSession: auth.hasAuthenticatedWalletSession,
+    hasAuthenticatedWalletSession: auth.hasAuthenticatedWalletSession, sessionSignal: auth.intentCancellationSignal,
   });
   const delivery = useDeliveryActions({
     ...submission, ...deliveryRecovery, recovery, awaitingSignIn: preserveDelivery, setVisible: session.setVisible,

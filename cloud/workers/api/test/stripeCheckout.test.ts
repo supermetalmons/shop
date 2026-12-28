@@ -2,12 +2,15 @@ import { stripeKeysForMode as stripeKeys, STRIPE_API_VERSION } from '../src/stri
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createCommerceD1 } from './commerceD1Harness.ts';
+import { decodedBoxMinterConfig } from '../../../../tests/helpers/boxMinterConfig.ts';
+import { BOX_MINTER_CONFIG_ACCOUNT_SIZE_DROP_SEED, BOX_MINTER_CONFIG_DISCRIMINATOR } from '../../../../shared/boxMinterConfigCodec.ts';
+import { MPL_CORE_PROGRAM_ADDRESS } from '../../../../shared/solanaProgramAddresses.ts';
+import { requireApiDrop } from '../src/dropConfig.ts';
 import bs58 from 'bs58';
 import { Keypair } from '@solana/web3.js';
 import {
   STRIPE_CHECKOUT_BINDER_SHIPPING_COUNTRIES,
   StripeCheckoutSessionError,
-  type StripeCheckoutOnchainConfig,
   type StripeCheckoutSessionDrop,
 } from '../../../../shared/stripeCheckoutSession.ts';
 import {
@@ -32,6 +35,10 @@ const DROP: StripeCheckoutSessionDrop = {
   stripeCheckoutEnabled: true,
   stripeProductTaxCode: 'txcd_99999999',
   itemsPerBox: 0,
+  metadataBase: 'https://cdn.example/binder/',
+  maxSupply: 100,
+  discountMintsPerWallet: 1,
+  treasury: Keypair.generate().publicKey.toBase58(),
   namePrefix: 'binder',
   boxMinterProgramId: Keypair.generate().publicKey.toBase58(),
   boxMinterConfigPda: Keypair.generate().publicKey.toBase58(),
@@ -39,19 +46,7 @@ const DROP: StripeCheckoutSessionDrop = {
   receiptsMerkleTree: Keypair.generate().publicKey.toBase58(),
 };
 
-const ONCHAIN_CONFIG: StripeCheckoutOnchainConfig = {
-  admin: Keypair.generate().publicKey.toBase58(),
-  coreCollection: DROP.collectionMint,
-  maxSupply: 100,
-  maxPerTx: 5,
-  itemsPerBox: 0,
-  minted: 1,
-  started: true,
-  mintVariantKind: 0,
-  mintVariantStartIds: [0, 0, 0],
-  mintVariantEndIds: [0, 0, 0],
-  mintVariantNextIds: [0, 0, 0],
-};
+const ONCHAIN_CONFIG = { ...decodedBoxMinterConfig(DROP), maxPerTx: 5, minted: 1 };
 
 const STAFF_WALLET = 'A87Upx1f1whNV5P8xQCK2YUTwE3uMYigjoKJAF3jiNpz';
 const OPERATION_ID = '11111111-1111-4111-8111-111111111111';
@@ -170,6 +165,87 @@ test('checkout handler authenticates, creates one session, and persists the exac
   assert.equal(writes[0]?.document.ownerKind, 'anonymous');
   assert.equal(writes[0]?.document.authSubject, 'auth-uid');
   assert.equal(Object.hasOwn(writes[0]?.document || {}, 'uid'), false);
+});
+
+test('checkout rejects deployment drift before calling Stripe or writing a checkout', async t => {
+  const split = requireApiDrop('mi_note_cards_devnet').paymentRouting!;
+  const drop = { ...DROP, paymentRouting: split, treasury: split.deliveryPaymentReceiver };
+  const decoded = decodedBoxMinterConfig(drop);
+  const routing = decoded.paymentRouting!;
+  const cases = [
+    [{ maxSupply: decoded.maxSupply + 1 }, /maxSupply/],
+    [{ itemsPerBox: 1 }, /itemsPerBox/],
+    [{ uriBase: 'https://cdn.example/other/' }, /metadata base/],
+    [{ discountMintsPerWallet: 2 }, /discount limit/],
+    [{ treasury: ONCHAIN_CONFIG.treasury }, /treasury/],
+    [{ coreCollection: ONCHAIN_CONFIG.treasury }, /COLLECTION_MINT/],
+    [{ paymentRouting: ONCHAIN_CONFIG.paymentRouting }, /payment routing/],
+    [{ paymentRouting: { ...routing, mintProceeds: [...routing.mintProceeds].reverse() } }, /payment routing/],
+  ] as const;
+  const createProviderSession = t.mock.fn(dependencies().createProviderSession);
+  const persistCheckout = t.mock.fn(dependencies().persistCheckout);
+  for (const [changed, message] of cases) {
+    const { response } = await handleStripeCheckoutSession(request({ dropId: drop.dropId }), env(), {}, dependencies({
+      getDrop: () => drop,
+      loadOnchainConfig: async () => ({ ...decoded, ...changed }),
+      createProviderSession,
+      persistCheckout,
+    }));
+    assert.equal(response.status, 409);
+    const { error } = await response.json() as { error: { code: string; message: string } };
+    assert.equal(error.code, 'failed-precondition');
+    assert.match(error.message, message);
+  }
+  assert.equal(createProviderSession.mock.callCount(), 0);
+  assert.equal(persistCheckout.mock.callCount(), 0);
+  const { response } = await handleStripeCheckoutSession(request({ dropId: drop.dropId }), env(), {}, dependencies({
+    getDrop: () => drop, loadOnchainConfig: async () => decoded, createProviderSession, persistCheckout,
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(createProviderSession.mock.callCount(), 1);
+  assert.equal(persistCheckout.mock.callCount(), 1);
+});
+
+test('checkout reads the collection and mint config together and checks the decoded deployment before payment', async t => {
+  const drop = requireApiDrop('card_nft_binder_devnet');
+  const u32 = (value: number) => {
+    const data = Buffer.alloc(4);
+    data.writeUInt32LE(value);
+    return data;
+  };
+  const string = (value: string) => Buffer.concat([u32(Buffer.byteLength(value)), Buffer.from(value)]);
+  const account = (data: Buffer, owner: string) => ({ data: [data.toString('base64'), 'base64'], owner });
+  for (const scenario of ['valid', 'supply', 'collection', 'owner', 'malformed'] as const) {
+    const collection = Buffer.alloc(49);
+    collection[0] = scenario === 'collection' ? 0 : 5;
+    const config = Buffer.concat([
+      BOX_MINTER_CONFIG_DISCRIMINATOR, Buffer.alloc(32), bs58.decode(drop.treasury),
+      bs58.decode(drop.collectionMint), Buffer.alloc(48), u32(drop.maxSupply + Number(scenario === 'supply')),
+      Buffer.from([drop.maxPerTx, drop.itemsPerBox]), u32(0),
+      string(drop.namePrefix), string(drop.symbol), string(drop.metadataBase),
+      Buffer.from([1, 1, drop.discountMintsPerWallet]), string(drop.figureNamePrefix),
+    ], BOX_MINTER_CONFIG_ACCOUNT_SIZE_DROP_SEED);
+    const createProviderSession = t.mock.fn(dependencies().createProviderSession);
+    const requests: unknown[] = [];
+    const { response } = await handleStripeCheckoutSession(request({ dropId: drop.dropId }), env(), {}, dependencies({
+      getDrop: undefined,
+      loadOnchainConfig: undefined,
+      providerFetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const { id, method, params } = JSON.parse(String(init?.body));
+        requests.push({ method, params });
+        return Response.json({ jsonrpc: '2.0', id, result: { value: scenario === 'malformed' ? [] : [
+          account(collection, MPL_CORE_PROGRAM_ADDRESS),
+          account(config, scenario === 'owner' ? MPL_CORE_PROGRAM_ADDRESS : drop.boxMinterProgramId),
+        ] } });
+      },
+      createProviderSession,
+    }));
+    assert.deepEqual(requests, [{ method: 'getMultipleAccounts', params: [
+      [drop.collectionMint, drop.boxMinterConfigPda], { commitment: 'confirmed', encoding: 'base64' },
+    ] }]);
+    assert.equal(response.status, scenario === 'valid' ? 200 : scenario === 'malformed' ? 502 : 409, scenario);
+    assert.equal(createProviderSession.mock.callCount(), scenario === 'valid' ? 1 : 0, scenario);
+  }
 });
 
 test('checkout accepts legacy requests and generates a collision-safe operation id', async () => {
@@ -343,7 +419,7 @@ test('checkout prerequisites validate cosigner identity and address decryption m
   });
   assert.doesNotThrow(() => requireFulfillmentPrerequisites(validEnv, {
     ...ONCHAIN_CONFIG,
-    admin: cosigner.publicKey.toBase58(),
+    admin: cosigner.publicKey.toBytes(),
   }));
   assert.throws(
     () => requireFulfillmentPrerequisites(validEnv, ONCHAIN_CONFIG),
@@ -352,7 +428,7 @@ test('checkout prerequisites validate cosigner identity and address decryption m
   assert.throws(
     () => requireFulfillmentPrerequisites({ ...validEnv, ADDRESS_DECRYPTION_SECRET: '' }, {
       ...ONCHAIN_CONFIG,
-      admin: cosigner.publicKey.toBase58(),
+      admin: cosigner.publicKey.toBytes(),
     }),
     /ADDRESS_DECRYPTION_SECRET/,
   );
@@ -655,7 +731,7 @@ test('checkout on-chain config keeps stable bounded two-attempt provider reads',
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
         requestIds.push(body.id);
         if (retryCalls === 1) return new Response('temporary', { status: 503 });
-        return Response.json({ jsonrpc: '2.0', id: body.id, result: { value: null } });
+        return Response.json({ jsonrpc: '2.0', id: body.id, result: { value: [null, null] } });
       },
     }),
   );

@@ -76,7 +76,6 @@ const productionExportBaseline = [
   ["cloud/workers/api/src/stripeCheckout/service.ts","exports","StripeCheckoutPackStatusProjectionError","test","tests/integration/offchainFulfillment.test.ts"],
   ["cloud/workers/api/src/stripeCheckoutFulfillment.ts","exports","flowDependencies","test","cloud/workers/api/test/stripeCheckoutFulfillment.test.ts"],
   ["cloud/workers/api/src/stripeCheckoutFulfillment.ts","exports","fulfillmentRuntime","test","cloud/workers/api/test/stripeCheckoutFulfillment.test.ts"],
-  ["cloud/workers/api/src/stripeCheckoutFulfillment.ts","exports","isMplCoreCollectionAccount","test","cloud/workers/api/test/stripeCheckoutFulfillment.test.ts"],
   ["cloud/workers/api/src/stripeCheckoutFulfillment.ts","exports","lazyAddressEncryptor","test","cloud/workers/api/test/stripeCheckoutFulfillment.test.ts"],
   ["cloud/workers/api/src/stripeCheckoutFulfillment.ts","exports","packStatusEventQuantity","test","cloud/workers/api/test/stripeCheckoutFulfillment.test.ts"],
   ["cloud/workers/api/src/stripeCheckoutFulfillment.ts","exports","validateOnchainConfig","test","cloud/workers/api/test/irlClaim.test.ts"],

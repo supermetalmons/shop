@@ -48,6 +48,13 @@ against the requested return URL and the live session ID. When the caller
 omits the return URL, the browser supplies the page origin. The Worker
 uses the request origin as the same fallback for direct API requests.
 
+Solana checkout reads the collection and mint configuration in one RPC call.
+It checks [deployment settings](committedDropConfig.ts) and availability
+before creating a Stripe session. Fulfillment reads both accounts again
+and applies the same deployment checks before issuing receipts.
+Fulfillment retries a collection mismatch only when all other deployment
+checks pass. A supply, metadata or payment routing mismatch takes priority.
+
 DMX shipment history checks each continuation cursor against the requested
 network's drop. Requests without a chain ID use Sepolia. The storefront
 still filters orders from older responses that contain multiple drops.

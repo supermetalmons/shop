@@ -1,12 +1,6 @@
-import {
-  useCallback,
-  useEffect,
-  useRef
-} from 'react';
-import {
-  recoverMyDeliveryOrders
-} from '../../api/commerce';
-import { useSolanaAuth } from '../../hooks/useSolanaAuth';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { recoverMyDeliveryOrders } from '../../api/commerce';
+import type { useSolanaAuth } from '../../hooks/useSolanaAuth';
 import {
   cappedDeadlineStep,
   invalidateWalletScopedSerialRun,
@@ -14,9 +8,7 @@ import {
   walletDeliveryRecoveryNextCheckAt,
   type WalletScopedSerialRun
 } from '../../lib/profileClientLifecycle';
-import {
-  RecoverDeliveryOrdersArgs
-} from '../../types';
+import type { RecoverDeliveryOrdersArgs } from '../../types';
 import { decodeDeliveryRecoveryCursor } from '../../../shared/deliveryRecoveryPagination';
 
 type DeliveryRecoveryOptions = {
@@ -28,31 +20,56 @@ type DeliveryRecoveryOptions = {
   refetchInventory: () => Promise<unknown>;
 };
 type DeliveryRecoveryContinuation = { wallet: string; request: RecoverDeliveryOrdersArgs & { cursor: string } };
+type RecoveryJob = { request: RecoverDeliveryOrdersArgs; stillNeeded?: () => boolean };
 
 export function useDeliveryRecovery(
   { auth, authenticatedWallet, hasAuthenticatedAccount, isViewerMode, currentOwnerDeliveryRecoveryNextCheckAt, refetchInventory }: DeliveryRecoveryOptions,
   recoverOrders = recoverMyDeliveryOrders,
 ) {
   const { hasAuthenticatedWalletSession, beginDeliveryRecoveryScheduleUpdate, reconcileProfile, refreshProfileState } = auth;
-  const deliveryRecoveryRunRef = useRef<WalletScopedSerialRun<RecoverDeliveryOrdersArgs> | null>(null);
+  const deliveryRecoveryRunRef = useRef<WalletScopedSerialRun<RecoveryJob> | null>(null);
   const lastTriggeredDeliveryRecoveryAtRef = useRef<number | null>(null);
   const continuationRef = useRef<DeliveryRecoveryContinuation | null>(null);
-  useEffect(() => {
-    invalidateWalletScopedSerialRun(deliveryRecoveryRunRef);
+  const viewerExit = useRef<{ ready: Promise<void>; resume: () => void } | null>(null);
+  useLayoutEffect(() => {
     lastTriggeredDeliveryRecoveryAtRef.current = null;
     continuationRef.current = null;
-  }, [authenticatedWallet]);
+    return () => {
+      invalidateWalletScopedSerialRun(deliveryRecoveryRunRef);
+      viewerExit.current?.resume();
+      viewerExit.current = null;
+    };
+  }, [authenticatedWallet, hasAuthenticatedAccount]);
+  useLayoutEffect(() => {
+    if (!isViewerMode || viewerExit.current) return;
+    let resume!: () => void;
+    const ready = new Promise<void>(resolve => { resume = resolve; });
+    viewerExit.current = { ready, resume };
+  }, [isViewerMode, authenticatedWallet, hasAuthenticatedAccount]);
+  useEffect(() => {
+    if (isViewerMode) return;
+    viewerExit.current?.resume();
+    viewerExit.current = null;
+  }, [isViewerMode]);
+
   const runDeliveryRecovery = useCallback(
-    async (request: RecoverDeliveryOrdersArgs = {}) => {
+    async (request: RecoverDeliveryOrdersArgs = {}, stillNeeded?: () => boolean) => {
       const recoveryWallet = authenticatedWallet;
-      if (!recoveryWallet || !hasAuthenticatedAccount || isViewerMode) return;
+      if (!recoveryWallet || !hasAuthenticatedAccount || isViewerMode || !hasAuthenticatedWalletSession(recoveryWallet)) return;
 
       return runWalletScopedSerial({
         runRef: deliveryRecoveryRunRef,
         wallet: recoveryWallet,
-        request,
+        request: { request, stillNeeded },
         isContextCurrent: () => hasAuthenticatedWalletSession(recoveryWallet),
-        execute: async (activeRequest, isCurrentRun) => {
+        execute: async (job, isCurrentRun) => {
+          while (viewerExit.current && isCurrentRun()) await viewerExit.current.ready;
+          const canDispatch = () => isCurrentRun() && job.stillNeeded?.() !== false;
+          if (!canDispatch()) return;
+          const onDispatch = () => {
+            if (!canDispatch()) throw new DOMException('Delivery recovery superseded', 'AbortError');
+          };
+          const activeRequest = job.request;
           const commitRecoverySchedule = beginDeliveryRecoveryScheduleUpdate();
           const continuation = continuationRef.current;
           const sameScope = continuation?.wallet === recoveryWallet && activeRequest.deliveryId === undefined &&
@@ -62,12 +79,14 @@ export function useDeliveryRecovery(
           const paginated = activeRequest.deliveryId === undefined;
           let cursor = activeRequest.cursor !== undefined ? activeRequest.cursor : sameScope ? continuation!.request.cursor : null;
           let refreshInventory = false;
+          let refreshProfile = false;
 
           try {
             for (let page = 0; page < (paginated ? 2 : 1); page += 1) {
-              if (!isCurrentRun() || !hasAuthenticatedWalletSession(recoveryWallet)) return;
-              const result = await recoverOrders(paginated ? { ...activeRequest, cursor } : activeRequest);
-              if (!isCurrentRun() || !hasAuthenticatedWalletSession(recoveryWallet)) return;
+              if (!canDispatch()) return;
+              const result = await recoverOrders(paginated ? { ...activeRequest, cursor } : activeRequest, { onDispatch });
+              while (viewerExit.current && isCurrentRun()) await viewerExit.current.ready;
+              if (!isCurrentRun()) return;
               refreshInventory ||= result.attempted > 0 || result.recovered > 0;
               const nextCursor = result.nextCursor;
               if (paginated && typeof nextCursor === 'string') {
@@ -87,21 +106,19 @@ export function useDeliveryRecovery(
                   commitRecoverySchedule(nextCheckAt);
                 }
               }
-              if (isCurrentRun() && hasAuthenticatedWalletSession(recoveryWallet)) {
-                void refreshProfileState().catch(() => undefined);
-              }
+              refreshProfile = true;
               break;
             }
           } catch (err) {
+            if (!canDispatch()) return;
             console.warn('Delivery recovery failed', err);
-            if (
-              isCurrentRun() &&
-              hasAuthenticatedWalletSession(recoveryWallet)
-            ) {
-              commitRecoverySchedule(Date.now() + 30_000);
-            }
+            commitRecoverySchedule(Date.now() + 30_000);
           } finally {
-            if (refreshInventory && isCurrentRun() && hasAuthenticatedWalletSession(recoveryWallet)) {
+            while (viewerExit.current && isCurrentRun()) await viewerExit.current.ready;
+            if (refreshProfile && isCurrentRun()) {
+              void refreshProfileState().catch(() => undefined);
+            }
+            if (refreshInventory && isCurrentRun()) {
               await refetchInventory().catch(() => undefined);
             }
           }
@@ -153,6 +170,5 @@ export function useDeliveryRecovery(
       if (timeoutId !== null) window.clearTimeout(timeoutId);
     };
   }, [authenticatedWallet, hasAuthenticatedAccount, isViewerMode, runDeliveryRecovery, scheduledDeliveryRecoveryAt]);
-  useEffect(() => () => invalidateWalletScopedSerialRun(deliveryRecoveryRunRef), []);
   return runDeliveryRecovery;
 }

@@ -54,7 +54,6 @@ function fixture() {
       return operation(connection);
     },
     ensureOnchainCoreConfig: async () => { events.push('config'); return config; },
-    requireStripeCheckoutCollectionMatchesConfig: () => { events.push('collection'); },
     cosigner: () => signer,
     buildTx: (instructions, payerKey, recentBlockhash, signers) => {
       events.push('build');
@@ -114,7 +113,7 @@ test('Stripe admin order replay validates its record without another transaction
   assert.deepEqual(await f.run(), {
     metadataId: 41, metadataIds: [41, 42, 43], receiptOwner: f.signer.publicKey, receiptTx: null,
   });
-  assert.deepEqual(f.events, ['config', 'collection', 'getAccountInfo:adminOrder']);
+  assert.deepEqual(f.events, ['config', 'getAccountInfo:adminOrder']);
 });
 
 test('Stripe admin order creation verifies the resulting record after one send', async () => {
@@ -122,7 +121,7 @@ test('Stripe admin order creation verifies the resulting record after one send',
   f.reads.push(null, f.account());
   assert.equal((await f.run()).receiptTx, 'receipt-signature');
   assert.deepEqual(f.events, [
-    'config', 'collection', 'getAccountInfo:adminOrder', 'getLatestBlockhash:stripeCheckoutFulfillment',
+    'config', 'getAccountInfo:adminOrder', 'getLatestBlockhash:stripeCheckoutFulfillment',
     'build', 'send', 'getAccountInfo:adminOrderAfterSend',
   ]);
 });
@@ -187,9 +186,9 @@ test('Stripe admin order gates account reads on signer and collection validation
   assert.deepEqual(wrongSigner.events, ['config']);
 
   const wrongCollection = fixture();
-  wrongCollection.deps.requireStripeCheckoutCollectionMatchesConfig = () => { throw new Error('collection mismatch'); };
+  wrongCollection.deps.ensureOnchainCoreConfig = async () => { throw new Error('collection mismatch'); };
   await assert.rejects(wrongCollection.run(), /collection mismatch/);
-  assert.deepEqual(wrongCollection.events, ['config']);
+  assert.deepEqual(wrongCollection.events, []);
 });
 
 test('Stripe admin order treats an empty system account as absent but rejects another owner', async () => {

@@ -25,6 +25,7 @@ import {
   callProfileApi as defaultCallProfileApi,
   ProfileApiError,
   type AuthenticatedApiCall,
+  type AuthenticatedApiCallOptions,
 } from './transport';
 
 export async function ensureAuthenticated(): Promise<string> {
@@ -54,10 +55,11 @@ function retryableProfileAddressError(error: unknown): boolean {
 export async function saveProfileAddressRequest(
   request: SaveProfileAddressRequest,
   call: AuthenticatedApiCall,
+  options?: Pick<AuthenticatedApiCallOptions, 'signal' | 'onDispatch'>,
 ): Promise<ProfileAddress> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      return await saveAddress(call, request);
+      return await saveAddress(call, request, undefined, options);
     } catch (error) {
       if (attempt > 0 || !retryableProfileAddressError(error)) throw error;
     }
@@ -85,6 +87,7 @@ export function createProfileApiClient(
     hint: string,
     email?: string,
     countryCode?: string,
+    options?: Pick<AuthenticatedApiCallOptions, 'signal' | 'onDispatch'>,
   ): Promise<ProfileAddress> {
     const request: SaveProfileAddressRequest = {
       id: createProfileAddressId(),
@@ -94,7 +97,7 @@ export function createProfileApiClient(
       hint,
       email,
     };
-    return saveProfileAddressRequest(request, callProfileApi);
+    return saveProfileAddressRequest(request, callProfileApi, options);
   }
 
   async function solanaAuth(

@@ -1,4 +1,5 @@
-import { matchesCommittedDropConfig } from './committedDropConfig.js';
+import { matchesCommittedDropConfig } from '../../../../shared/committedDropConfig.js';
+import { isMplCoreCollectionAccount } from './boxMinterConfigRead.js';
 import bs58 from 'bs58';
 import {
   Connection,
@@ -44,8 +45,6 @@ export { hasConfirmedSignatureCommitment } from './transactionSubmissionRecovery
 export const TX_SEND_TIMEOUT_MS = 12_000;
 export const TX_CONFIRM_TIMEOUT_MS = 25_000;
 export const MAX_U32 = 0xffff_ffff;
-const MPL_CORE_COLLECTION_V1_DISCRIMINATOR = 5;
-const MPL_CORE_COLLECTION_V1_MIN_BYTES = 49;
 const IX_CLOSE_DELIVERY = Buffer.from('ae641ab98ea5f208', 'hex');
 const MPL_CORE_PROGRAM_ID = new PublicKey(MPL_CORE_PROGRAM_ADDRESS);
 const SPL_NOOP_PROGRAM_ID = new PublicKey(SPL_NOOP_PROGRAM_ADDRESS);
@@ -176,12 +175,7 @@ export async function fetchOnchainConfig(
     [runtime.collectionMint, runtime.boxMinterConfigPda],
     { commitment: 'confirmed' },
   );
-  if (
-    !collection?.data ||
-    !collection.owner.equals(MPL_CORE_PROGRAM_ID) ||
-    collection.data.length < MPL_CORE_COLLECTION_V1_MIN_BYTES ||
-    collection.data[0] !== MPL_CORE_COLLECTION_V1_DISCRIMINATOR
-  ) {
+  if (!isMplCoreCollectionAccount(collection)) {
     throw new DeliveryReceiptError('failed-precondition', 'Configured collection is not an MPL Core collection.');
   }
   if (!info?.data || info.data.length < 104) {

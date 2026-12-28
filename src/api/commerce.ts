@@ -276,13 +276,14 @@ export function createCommerceApiClient(
     owner: string,
     selection: DeliverySelection,
     dropId: string,
+    options?: Pick<AuthenticatedApiCallOptions, 'signal' | 'onDispatch'>,
   ): Promise<PrepareDeliveryResponse> {
     return deliveryPrepare(callProfileApi, {
       owner,
       dropId,
       itemIds: selection.itemIds,
       addressId: selection.addressId,
-    });
+    }, undefined, options);
   }
 
   async function prepareReceiptTransferTx(args: PrepareReceiptTransferRequest): Promise<PrepareReceiptTransferResponse> {
@@ -383,20 +384,24 @@ export function createCommerceApiClient(
     deliveryId: number,
     signature: string,
     dropId: string,
+    signal?: AbortSignal,
   ): Promise<IssueReceiptsResult> {
-    return issue(callProfileApi, { owner, deliveryId, signature, dropId });
+    return issue(callProfileApi, { owner, deliveryId, signature, dropId }, undefined, { signal });
   }
 
-  async function recoverMyDeliveryOrders(args: RecoverDeliveryOrdersArgs = {}): Promise<RecoverDeliveryOrdersResult> {
+  async function recoverMyDeliveryOrders(
+    args: RecoverDeliveryOrdersArgs = {},
+    options?: Pick<AuthenticatedApiCallOptions, 'onDispatch'>,
+  ): Promise<RecoverDeliveryOrdersResult> {
     const dropId = args.dropId?.trim().toLowerCase();
     const force = args.force === true ? { force: true } : {};
     if (args.deliveryId !== undefined) {
       if (!dropId || args.cursor !== undefined || !isDeliveryId(args.deliveryId)) {
         throw new Error('Invalid targeted delivery recovery request');
       }
-      return recover(callProfileApi, { dropId, deliveryId: args.deliveryId, ...force });
+      return recover(callProfileApi, { dropId, deliveryId: args.deliveryId, ...force }, undefined, options);
     }
-    return recover(callProfileApi, { ...(dropId ? { dropId } : {}), ...force, cursor: args.cursor ?? null });
+    return recover(callProfileApi, { ...(dropId ? { dropId } : {}), ...force, cursor: args.cursor ?? null }, undefined, options);
   }
 
   async function requestClaimTx(

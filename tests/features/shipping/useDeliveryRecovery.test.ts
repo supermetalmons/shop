@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import test, { after, afterEach } from 'node:test';
+import { createElement, type PropsWithChildren } from 'react';
 import { setupFrontendDom } from '../../helpers/frontendDom.ts';
 import { encodeDeliveryRecoveryCursor } from '../../../shared/deliveryRecoveryPagination.ts';
 import type { RecoverDeliveryOrdersArgs, RecoverDeliveryOrdersResult } from '../../../shared/contracts.ts';
 
 const { dom } = setupFrontendDom();
 const { act, cleanup, renderHook, waitFor } = await import('@testing-library/react');
+const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
+const { useWalletInventoryQuery } = await import('../../../src/hooks/useWalletInventoryQuery.ts');
 const { useDeliveryRecovery } = await import('../../../src/shop/account/useDeliveryRecovery.ts');
+const { createCommerceApiClient } = await import('../../../src/api/commerce.ts');
+const { requestProfileApi } = await import('../../../src/api/transport.ts');
 const OWNER = '11111111111111111111111111111111';
 const OTHER_OWNER = 'So11111111111111111111111111111111111111112';
 
@@ -95,6 +100,115 @@ test('delivery recovery drops a stale wallet response before continuing or updat
   assert.equal(h.profileRefreshes, 0);
   await act(() => hook.result.current());
   assert.deepEqual(requests[1], { cursor: null });
+});
+
+test('a stale targeted recovery cannot cancel the active wallet’s delivery queue', async () => {
+  const h = harness();
+  const pending = Promise.withResolvers<RecoverDeliveryOrdersResult>();
+  const recover = async () => pending.promise;
+  const hook = renderHook(options => useDeliveryRecovery(options, recover), { initialProps: h.options });
+  const stale = hook.result.current;
+  h.setWallet(OTHER_OWNER);
+  hook.rerender({ ...h.options, authenticatedWallet: OTHER_OWNER });
+  await act(async () => {
+    const active = hook.result.current();
+    await stale({ dropId: 'card_nft_2', deliveryId: 17, force: true });
+    pending.resolve(result(null, 1));
+    await active;
+  });
+  assert.deepEqual(h.schedules, [null]);
+  assert.equal(h.inventoryRefreshes, 1);
+  assert.equal(h.profileRefreshes, 1);
+});
+
+test('a superseded recovery cannot dispatch again after a credential refresh', async t => {
+  t.mock.method(console, 'error', () => {});
+  t.mock.method(console, 'warn', () => {});
+  const h = harness();
+  let needed = true;
+  let requests = 0;
+  const api = createCommerceApiClient((route, payload, capture, options) => requestProfileApi(route.path, payload, {
+    origin: () => 'https://shop.invalid',
+    timeoutMs: 1_000,
+    getCredential: async refresh => {
+      if (refresh) needed = false;
+      return { authSubject: OWNER };
+    },
+    fetch: async () => {
+      requests++;
+      return Response.json({}, { status: 401 });
+    },
+  }, capture, options));
+  const hook = renderHook(() => useDeliveryRecovery(h.options, api.recoverMyDeliveryOrders));
+  await act(() => hook.result.current({ dropId: 'card_nft_2', deliveryId: 17, force: true }, () => needed));
+  assert.equal(needed, false);
+  assert.equal(requests, 1);
+  assert.deepEqual(h.schedules, []);
+});
+
+function delayFirstRecovery() {
+  const pending = Promise.withResolvers<RecoverDeliveryOrdersResult>();
+  const requests: Array<RecoverDeliveryOrdersArgs | undefined> = [];
+  const recover = async (request?: RecoverDeliveryOrdersArgs) => {
+    requests.push(request);
+    return requests.length === 1 ? pending.promise : result(null);
+  };
+  return { pending, requests, recover };
+}
+
+for (const changeWallet of [false, true]) {
+  test(`viewer mode pauses delivery updates and queued targets until ${changeWallet ? 'a wallet change cancels them' : 'the owner returns'}`, async t => {
+    const h = harness();
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+    t.after(() => client.clear());
+    for (const owner of [OWNER, OTHER_OWNER]) client.setQueryData(['inventory', owner, false], []);
+    const wrapper = ({ children }: PropsWithChildren) => createElement(QueryClientProvider, { client }, children);
+    const reads: string[] = [];
+    const { pending, requests, recover } = delayFirstRecovery();
+    const hook = renderHook((options: typeof h.options) => {
+      const owner = options.isViewerMode ? OTHER_OWNER : options.authenticatedWallet!;
+      const { refetch } = useWalletInventoryQuery({
+        queryKey: ['inventory', owner, false],
+        queryFn: async () => { reads.push(owner); return []; },
+        activeIntervalMs: 45_000,
+        hasPending: () => false,
+      });
+      return useDeliveryRecovery({ ...options, refetchInventory: refetch }, recover);
+    }, { initialProps: h.options, wrapper });
+
+    const first = { dropId: 'card_nft_2', deliveryId: 17, force: true };
+    const second = { ...first, deliveryId: 18 };
+    const running = Promise.all([hook.result.current(first), hook.result.current(second)]);
+    hook.rerender({ ...h.options, isViewerMode: true });
+    await act(async () => { pending.resolve(result(null, 1)); });
+    assert.deepEqual(reads, []);
+    assert.deepEqual(requests, [first]);
+    assert.equal(h.profileRefreshes, 0);
+
+    const wallet = changeWallet ? OTHER_OWNER : OWNER;
+    h.setWallet(wallet);
+    hook.rerender({ ...h.options, authenticatedWallet: wallet });
+    await act(async () => { await running; });
+    assert.deepEqual(reads, changeWallet ? [] : [OWNER]);
+    assert.deepEqual(requests, changeWallet ? [first] : [first, second]);
+    assert.equal(h.profileRefreshes, changeWallet ? 0 : 2);
+  });
+}
+
+test('delivery recovery waits for the owner before requesting the next page', async () => {
+  const h = harness();
+  const { pending, requests, recover } = delayFirstRecovery();
+  const hook = renderHook(options => useDeliveryRecovery(options, recover), { initialProps: h.options });
+  const running = hook.result.current();
+  hook.rerender({ ...h.options, isViewerMode: true });
+  await act(async () => { pending.resolve(result(cursor(1), 1)); });
+  assert.deepEqual(requests, [{ cursor: null }]);
+  assert.equal(h.inventoryRefreshes, 0);
+
+  hook.rerender(h.options);
+  await act(async () => { await running; });
+  assert.deepEqual(requests, [{ cursor: null }, { cursor: cursor(1) }]);
+  assert.equal(h.inventoryRefreshes, 1);
 });
 
 test('delivery recovery resets pagination when filters change and keeps targeted requests unchanged', async () => {

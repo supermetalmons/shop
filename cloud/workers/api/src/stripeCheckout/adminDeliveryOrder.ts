@@ -45,11 +45,6 @@ export type AdminDeliveryOrderDependencies<
     label: string,
   ) => Promise<T>;
   ensureOnchainCoreConfig: (dropRuntime: Runtime) => Promise<Config>;
-  requireStripeCheckoutCollectionMatchesConfig: (
-    dropRuntime: Runtime,
-    cfg: Config,
-    code?: 'failed-precondition' | 'unavailable',
-  ) => void;
   cosigner: () => Keypair;
   buildTx: (
     instructions: TransactionInstruction[],
@@ -125,7 +120,6 @@ export async function ensureAdminDeliveryOrder<
       cosigner: signer.publicKey.toBase58(),
     });
   }
-  deps.requireStripeCheckoutCollectionMatchesConfig(dropRuntime, cfg, 'unavailable');
 
   const receiptOwner = cfg.admin;
   const [adminOrderPda, orderBump] = deriveAdminOrderPda(dropRuntime.boxMinterProgramId, dropRuntime.boxMinterConfigPda, orderHash);

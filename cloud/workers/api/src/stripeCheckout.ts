@@ -3,12 +3,14 @@ import bs58 from 'bs58';
 import { decodeSolanaSigner } from './solanaSigner.js';
 import Stripe from 'stripe';
 import { getApiDrop } from './dropConfig.js';
+import { isMplCoreCollectionAccount } from './boxMinterConfigRead.js';
 import {
   ADDRESS_CIPHER_SECRET_KEY_LENGTH,
 } from '../../../../shared/addressCipher.js';
 import {
   BoxMinterConfigCodecError,
   decodeBoxMinterConfigData,
+  type DecodedBoxMinterConfigData,
 } from '../../../../shared/boxMinterConfigCodec.js';
 import {
   StripeCheckoutOperationUncertainError,
@@ -16,7 +18,6 @@ import {
   createStripeCheckoutIdentity,
   createStripeCheckoutSessionCore,
   type StripeCheckoutCreatedDocument,
-  type StripeCheckoutOnchainConfig,
   type StripeCheckoutProviderRequest,
   type StripeCheckoutProviderResponse,
   type StripeCheckoutSessionDrop,
@@ -133,8 +134,8 @@ type CheckoutDependencies = {
     signal: AbortSignal,
   ) => Promise<StripeCheckoutProviderResponse>;
   getDrop?: (dropId: string) => StripeCheckoutProduct | undefined;
-  loadOnchainConfig?: (drop: StripeCheckoutSessionDrop) => Promise<StripeCheckoutOnchainConfig>;
-  requireFulfillmentPrerequisites?: (config: StripeCheckoutOnchainConfig) => void;
+  loadOnchainConfig?: (drop: StripeCheckoutSessionDrop) => Promise<DecodedBoxMinterConfigData>;
+  requireFulfillmentPrerequisites?: (config: DecodedBoxMinterConfigData) => void;
   loadDmxSaleConfig?: (product: DmxStripeCheckoutProduct) => Promise<{ saleOpen: boolean; remaining: number; maxQuantity: number }>;
   requireDmxFulfillmentPrerequisites?: (product: DmxStripeCheckoutProduct) => void;
   persistCheckout?: (path: string, document: StripeCheckoutCreatedDocument) => Promise<void>;
@@ -180,29 +181,6 @@ function isNestedSignalCancellationError(error: unknown, signal: AbortSignal): b
   return signal.aborted && errorContainsCause(error, signal.reason);
 }
 
-function checkoutDrop(dropId: string): StripeCheckoutSessionDrop | undefined {
-  const drop = getApiDrop(dropId);
-  if (!drop) return undefined;
-  return {
-    dropId: drop.dropId,
-    solanaCluster: drop.solanaCluster,
-    dropFamily: drop.dropFamily,
-    collectionName: drop.collectionName,
-    ...(drop.displayName ? { displayName: drop.displayName } : {}),
-    ...(drop.salesMode ? { salesMode: drop.salesMode } : {}),
-    ...(drop.mintSelection ? { mintSelection: drop.mintSelection } : {}),
-    ...(drop.stripeCheckoutEnabled === undefined ? {} : { stripeCheckoutEnabled: drop.stripeCheckoutEnabled }),
-    ...(drop.stripeLiveUnitAmountCents === undefined ? {} : { stripeLiveUnitAmountCents: drop.stripeLiveUnitAmountCents }),
-    ...(drop.stripeProductTaxCode ? { stripeProductTaxCode: drop.stripeProductTaxCode } : {}),
-    itemsPerBox: drop.itemsPerBox,
-    namePrefix: drop.namePrefix,
-    boxMinterProgramId: drop.boxMinterProgramId,
-    ...(drop.boxMinterConfigPda ? { boxMinterConfigPda: drop.boxMinterConfigPda } : {}),
-    collectionMint: drop.collectionMint,
-    receiptsMerkleTree: drop.receiptsMerkleTree,
-  };
-}
-
 const CHECKOUT_CONFIG_RETRY_POLICY: SolanaRetryPolicy = {
   attempts: 2,
   delayMs: () => 100,
@@ -216,7 +194,7 @@ async function fetchOnchainConfig(
   apiKey: string,
   providerFetch: ProfileProviderFetch,
   signal: AbortSignal,
-): Promise<StripeCheckoutOnchainConfig> {
+): Promise<DecodedBoxMinterConfigData> {
   const configPda = String(drop.boxMinterConfigPda || '').trim();
   if (!configPda) {
     throw new StripeCheckoutSessionError('failed-precondition', 'Box minter config PDA is not configured.');
@@ -233,8 +211,8 @@ async function fetchOnchainConfig(
   });
   let result: unknown;
   try {
-    result = await provider.rpc('getAccountInfo', [
-      configPda,
+    result = await provider.rpc('getMultipleAccounts', [
+      [drop.collectionMint, configPda],
       { commitment: 'confirmed', encoding: 'base64' },
     ], { errorMode: 'truthy', redirect: 'follow' });
   } catch (error) {
@@ -247,50 +225,43 @@ async function fetchOnchainConfig(
     }
     throw new StripeCheckoutSessionError('unavailable', 'On-chain checkout configuration is temporarily unavailable.');
   }
-  if (!isRecord(result)) {
+  if (!isRecord(result) || !Array.isArray(result.value) || result.value.length !== 2) {
     throw new StripeCheckoutSessionError('unavailable', 'On-chain checkout configuration returned an invalid response.');
   }
-  const value = result.value;
-  if (!isRecord(value) || value.owner !== drop.boxMinterProgramId || !Array.isArray(value.data)) {
+  const [collection, config] = result.value;
+  const parseAccount = (value: unknown) => {
+    if (value === null) return null;
+    try {
+      return parseSolanaRpcAccount(value, { maxEncodedBytes: CHECKOUT_PROVIDER_MAX_BYTES });
+    } catch {
+      throw new StripeCheckoutSessionError('unavailable', 'On-chain checkout configuration returned invalid data.');
+    }
+  };
+  if (!isMplCoreCollectionAccount(parseAccount(collection))) {
+    throw new StripeCheckoutSessionError('failed-precondition', 'Collection account is missing or invalid');
+  }
+  const account = parseAccount(config);
+  if (!account || account.owner.toBase58() !== drop.boxMinterProgramId) {
     throw new StripeCheckoutSessionError('failed-precondition', 'Box minter config PDA is invalid.');
   }
-  let accountData: Uint8Array;
   try {
-    accountData = parseSolanaRpcAccount(value, { maxEncodedBytes: CHECKOUT_PROVIDER_MAX_BYTES }).data;
-  } catch {
-    throw new StripeCheckoutSessionError('unavailable', 'On-chain checkout configuration returned invalid data.');
-  }
-  let decoded;
-  try {
-    decoded = decodeBoxMinterConfigData(Buffer.from(accountData), { validateDiscriminator: true });
+    return decodeBoxMinterConfigData(account.data, { validateDiscriminator: true });
   } catch (error) {
     if (error instanceof BoxMinterConfigCodecError) {
       throw new StripeCheckoutSessionError('failed-precondition', error.message, error.details);
     }
     throw error;
   }
-  return {
-    admin: bs58.encode(decoded.admin),
-    coreCollection: bs58.encode(decoded.coreCollection),
-    maxSupply: decoded.maxSupply,
-    maxPerTx: decoded.maxPerTx,
-    itemsPerBox: decoded.itemsPerBox,
-    minted: decoded.minted,
-    started: decoded.started,
-    mintVariantKind: decoded.mintVariantKind,
-    mintVariantStartIds: decoded.mintVariantStartIds,
-    mintVariantEndIds: decoded.mintVariantEndIds,
-    mintVariantNextIds: decoded.mintVariantNextIds,
-  };
 }
 
-export function requireFulfillmentPrerequisites(env: CheckoutEnv, config: StripeCheckoutOnchainConfig): void {
+export function requireFulfillmentPrerequisites(env: CheckoutEnv, config: DecodedBoxMinterConfigData): void {
   const cosigner = decodeSolanaSigner(String(env.COSIGNER_SECRET || ''), () =>
     new StripeCheckoutSessionError('failed-precondition', 'COSIGNER_SECRET is not configured for Stripe checkout fulfillment'))
     .publicKey.toBase58();
-  if (cosigner !== config.admin) {
+  const expectedAdmin = bs58.encode(config.admin);
+  if (cosigner !== expectedAdmin) {
     throw new StripeCheckoutSessionError('failed-precondition', 'COSIGNER_SECRET does not match on-chain admin', {
-      expectedAdmin: config.admin,
+      expectedAdmin,
       cosigner,
     });
   }
@@ -515,7 +486,7 @@ export async function handleStripeCheckoutSession(
       }, {
         getDrop: dependencies.getDrop || ((dropId) => {
           const chainId = dmxStripeChainIdForDropId(dropId);
-          return chainId === null ? checkoutDrop(dropId) : dmxStripeProduct(env, chainId) ?? undefined;
+          return chainId === null ? getApiDrop(dropId) : dmxStripeProduct(env, chainId) ?? undefined;
         }),
         loadOnchainConfig: dependencies.loadOnchainConfig ||
           ((drop) => fetchOnchainConfig(drop, heliusApiKey, trackedFetch, deadline.signal)),

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import {
   PENDING_PREPARED_TRANSACTION_PREPARING_TTL_MS,
   pendingPreparingTransactionExpired,
@@ -6,7 +6,8 @@ import {
   type PendingSubmittedTransaction,
 } from '../../lib/pendingPreparedTransactions';
 import { reconcileSubmittedTransaction, shortAddress } from '../../lib/solana';
-import { getShipmentPresence } from '../../api/profile';
+import { abortScope } from '../../lib/abortScope';
+import { watchShipment } from './watchShipment';
 import type { FrontendDeploymentConfig } from '../../config/deployment';
 import type { usePreparedTransactionState } from './usePreparedTransactionState';
 import type { useClaimPresentation } from './useClaimPresentation';
@@ -14,10 +15,24 @@ import type { CommerceInventoryRefresh, DeliveryRecovery, DropConnection } from 
 import {
   pendingSubmittedTransactionKey,
   DELIVERY_SHIPMENT_REFRESH_INITIAL_DELAY_MS,
-  DELIVERY_SHIPMENT_REFRESH_MAX_DELAY_MS,
-  DELIVERY_SHIPMENT_REFRESH_TIMEOUT_MS,
   type PendingPreparedResolution,
 } from './transactionSupport';
+
+type DeliveryFollowUp = 'early' | 'recover' | 'refresh';
+
+type Recovery = {
+  attached: boolean;
+  pendingSignature?: boolean;
+  check?: Promise<PendingPreparedResolution>;
+  retry?: number;
+  earlyRecovery?: number;
+  watcher?: ReturnType<typeof watchShipment> | null;
+  deferred?: { wallet: string; dropId: string; deliveryId: number; action: DeliveryFollowUp };
+};
+
+function shipmentKey(wallet: string, dropId: string, deliveryId: number) {
+  return `${wallet}:delivery:${dropId}:${deliveryId}`;
+}
 
 type PreparedRecoveryOptions = {
   prepared: ReturnType<typeof usePreparedTransactionState>;
@@ -29,6 +44,7 @@ type PreparedRecoveryOptions = {
   isViewerMode: boolean;
   suspended: boolean;
   isSignedInWallet: boolean;
+  sessionSignal: AbortSignal;
   getDropConnection: DropConnection;
   hasAuthenticatedWalletSession: (wallet: string) => boolean;
   hideAssetsForWallet: (wallet: string, ids: readonly string[]) => void;
@@ -49,6 +65,7 @@ export function usePreparedTransactionRecovery({
   isViewerMode,
   suspended,
   isSignedInWallet,
+  sessionSignal,
   getDropConnection,
   hasAuthenticatedWalletSession,
   hideAssetsForWallet,
@@ -64,23 +81,136 @@ export function usePreparedTransactionRecovery({
     readPendingPreparedTransaction,
     forgetPendingPreparedTransaction,
   } = prepared;
-  const pendingPreparedReconciliationsRef = useRef<Map<string, Promise<PendingPreparedResolution>>>(new Map());
-  const pendingPreparedRetryTimersRef = useRef<Map<string, number>>(new Map());
-  const shipmentRefreshStopsRef = useRef<Set<() => void>>(new Set());
-  const shipmentRefreshStopsByTransactionKeyRef = useRef<Map<string, () => void>>(new Map());
-  const shipmentRefreshMountedRef = useRef(false);
+  const recoveries = useRef(new Map<string, Recovery>()).current;
+  const session = useRef<AbortSignal | null>(null);
+  const pendingDeliveryKey = isSignedInWallet && pendingPreparedTransaction?.wallet === connectedWallet &&
+    pendingPreparedTransaction?.phase === 'submitted' && pendingPreparedTransaction.kind === 'delivery'
+    ? pendingSubmittedTransactionKey(pendingPreparedTransaction) : null;
+
+  useLayoutEffect(() => {
+    if (!pendingDeliveryKey) return;
+    const recovery: Recovery = recoveries.get(pendingDeliveryKey) ?? { attached: false };
+    recoveries.set(pendingDeliveryKey, recovery);
+    recovery.pendingSignature = true;
+    return () => {
+      recovery.pendingSignature = false;
+      releaseIfIdle(pendingDeliveryKey, recovery);
+    };
+  }, [pendingDeliveryKey]);
+
+  useLayoutEffect(() => {
+    const lifetime = new AbortController();
+    const scope = abortScope([sessionSignal, lifetime.signal]);
+    session.current = scope.signal;
+    return () => {
+      session.current = null;
+      lifetime.abort();
+      scope.dispose();
+      for (const [key, recovery] of recoveries) {
+        detach(recovery);
+        window.clearTimeout(recovery.earlyRecovery);
+        recovery.earlyRecovery = undefined;
+        recovery.deferred = undefined;
+        recovery.watcher?.stop();
+        recovery.watcher = undefined;
+        releaseIfIdle(key, recovery);
+      }
+    };
+  }, [connectedWallet, isSignedInWallet, sessionSignal]);
+
+  useLayoutEffect(() => {
+    if (!isViewerMode) return;
+    for (const [key, recovery] of recoveries) {
+      detach(recovery);
+      recovery.watcher?.pause();
+      releaseIfIdle(key, recovery);
+    }
+  }, [isViewerMode]);
+
+  function detach(recovery: Recovery) {
+    window.clearTimeout(recovery.retry);
+    recovery.retry = undefined;
+    recovery.attached = false;
+  }
+
+  function hasCurrentWalletSession(wallet: string) {
+    return session.current !== null && !session.current.aborted &&
+      connectedWalletRef.current === wallet && hasAuthenticatedWalletSession(wallet);
+  }
+
+  function captureWalletSession(wallet: string) {
+    const signal = session.current;
+    if (!signal || !hasCurrentWalletSession(wallet)) return null;
+    return { signal, isCurrent: () => signal === session.current && hasCurrentWalletSession(wallet) };
+  }
+
+  function isViewingWallet(wallet: string) {
+    return ownerRef.current === wallet && hasCurrentWalletSession(wallet);
+  }
+
+  function releaseIfIdle(key: string, recovery: Recovery) {
+    if (recovery.pendingSignature || recovery.check || recovery.retry !== undefined || recovery.watcher || recovery.deferred) return;
+    if (recoveries.get(key) === recovery) recoveries.delete(key);
+  }
+
+  function startShipmentRefresh(wallet: string, dropId: string, deliveryId: number, key = shipmentKey(wallet, dropId, deliveryId)) {
+    if (!hasCurrentWalletSession(wallet)) return false;
+    const recovery: Recovery = recoveries.get(key) ?? { attached: true };
+    if (recovery.watcher !== undefined) return false;
+    recoveries.set(key, recovery);
+    recovery.watcher = watchShipment({
+      wallet, dropId, deliveryId, isCurrent: () => isViewingWallet(wallet), refreshProfileState,
+      onStop: () => {
+        recovery.watcher = null;
+        releaseIfIdle(key, recovery);
+      },
+    });
+    return true;
+  }
+
+  function followUpDelivery(
+    wallet: string, dropId: string, deliveryId: number, action: DeliveryFollowUp,
+    key = shipmentKey(wallet, dropId, deliveryId),
+  ) {
+    const owner = captureWalletSession(wallet);
+    if (!owner) return;
+    if (ownerRef.current !== wallet) {
+      const recovery: Recovery = recoveries.get(key) ?? { attached: false };
+      recovery.deferred = { wallet, dropId, deliveryId, action };
+      recoveries.set(key, recovery);
+      return;
+    }
+    if (action === 'refresh') {
+      const profile = refreshProfileState().catch(err => {
+        console.warn('[mons] failed to refresh shipments after issuing shipment receipts', err);
+        return false;
+      });
+      recoveries.get(key)?.watcher?.resume(profile);
+      return Promise.all([
+        refetchInventory().catch(err => console.warn('[mons] failed to refresh inventory after issuing shipment receipts', err)),
+        profile,
+      ]);
+    }
+    const stillNeeded = () => owner.isCurrent() && (action !== 'early' || recoveries.get(key)?.pendingSignature === true);
+    if (!stillNeeded()) return;
+    void runDeliveryRecovery({ dropId, deliveryId, force: true }, stillNeeded).catch(err => {
+      console.warn('[mons] failed to recover shipment', err);
+    });
+  }
 
   useEffect(() => {
-    shipmentRefreshMountedRef.current = true;
-    return () => {
-      shipmentRefreshMountedRef.current = false;
-      pendingPreparedRetryTimersRef.current.forEach((timer) => window.clearTimeout(timer));
-      pendingPreparedRetryTimersRef.current.clear();
-      shipmentRefreshStopsRef.current.forEach((stop) => stop());
-      shipmentRefreshStopsRef.current.clear();
-      shipmentRefreshStopsByTransactionKeyRef.current.clear();
-    };
-  }, []);
+    if (isViewerMode || !connectedWallet || !isSignedInWallet) return;
+    for (const [key, recovery] of recoveries) {
+      const delivery = recovery.deferred;
+      if (delivery) {
+        recovery.deferred = undefined;
+        const { wallet, dropId, deliveryId, action } = delivery;
+        if (isViewingWallet(wallet)) void followUpDelivery(wallet, dropId, deliveryId, action, key);
+      }
+      recovery.watcher?.resume();
+      releaseIfIdle(key, recovery);
+    }
+  }, [connectedWallet, isSignedInWallet, isViewerMode]);
 
   function reconcilePendingPreparedTransaction(
     record: PendingSubmittedTransaction,
@@ -91,217 +221,119 @@ export function usePreparedTransactionRecovery({
     } = {},
   ): Promise<PendingPreparedResolution> {
     const key = pendingSubmittedTransactionKey(record);
-    const existing = pendingPreparedReconciliationsRef.current.get(key);
-    if (existing) return existing;
-    const scheduledRetry = pendingPreparedRetryTimersRef.current.get(key);
-    if (scheduledRetry !== undefined) {
-      window.clearTimeout(scheduledRetry);
-      pendingPreparedRetryTimersRef.current.delete(key);
+    const recovery: Recovery = recoveries.get(key) ?? { attached: false };
+    recoveries.set(key, recovery);
+    const isCurrent = () => recovery.attached && isViewingWallet(record.wallet);
+    if (!recovery.attached && hasCurrentWalletSession(record.wallet)) {
+      recovery.attached = ownerRef.current === record.wallet;
+      if (record.kind === 'delivery' && startShipmentRefresh(record.wallet, record.dropId, record.deliveryId, key)) {
+        recovery.earlyRecovery = window.setTimeout(() => {
+          followUpDelivery(record.wallet, record.dropId, record.deliveryId, 'early', key);
+        }, DELIVERY_SHIPMENT_REFRESH_INITIAL_DELAY_MS);
+      }
     }
+    if (recovery.check) return recovery.check;
+    window.clearTimeout(recovery.retry);
+    recovery.retry = undefined;
+    const announce = (message: string) => {
+      if (options.announce !== false && isCurrent()) showToast(message);
+    };
 
     const run = (async (): Promise<PendingPreparedResolution> => {
       let resolution: PendingPreparedResolution = 'unknown';
       try {
         const connection = getDropConnection(requireKnownDropConfig(record.dropId, 'pending transaction').dropId);
-        resolution = await reconcileSubmittedTransaction(
-          connection,
-          {
-            signature: record.signature,
-            recentBlockhash: record.recentBlockhash,
-            blockhashContextSlot: record.blockhashContextSlot,
-          },
-          { timeoutMs: 75_000 },
-        );
+        resolution = await reconcileSubmittedTransaction(connection, record, { timeoutMs: 75_000 });
       } catch (err) {
         console.warn(`[mons] failed to reconcile pending ${record.kind} transaction`, err);
+      } finally {
+        window.clearTimeout(recovery.earlyRecovery);
+        recovery.earlyRecovery = undefined;
       }
 
-      const walletIsCurrent = (
-        connectedWalletRef.current === record.wallet &&
-        ownerRef.current === record.wallet
-      );
+      if (resolution !== 'unknown') {
+        recovery.pendingSignature = false;
+        recovery.deferred = undefined;
+      }
+      const label = record.kind === 'delivery' ? 'Shipment' : 'Claim';
+      if (resolution === 'failed' || resolution === 'expired') {
+        recovery.watcher?.stop();
+        forgetPendingPreparedTransaction(record);
+        announce(`${label} transaction ${resolution} · you can retry`);
+        return resolution;
+      }
+
       if (resolution === 'confirmed') {
         if (record.kind === 'delivery') hideAssetsForWallet(record.wallet, record.itemIds);
-        await forgetPendingPreparedTransaction(record);
+        forgetPendingPreparedTransaction(record);
         if (record.kind === 'delivery') {
-          void runDeliveryRecovery({ dropId: record.dropId, deliveryId: record.deliveryId, force: true });
-          await refetchInventory().catch((err) => {
+          followUpDelivery(record.wallet, record.dropId, record.deliveryId, 'recover', key);
+          if (!isCurrent()) return resolution;
+          await refetchInventory().catch(err => {
             console.warn('[mons] failed to refresh inventory after pending shipment', err);
           });
-          if (options.announce !== false && walletIsCurrent) {
-            showToast(`Shipment confirmed · id ${record.deliveryId} · ${shortAddress(record.signature)}`);
-          }
-        } else {
-          presentConfirmedNumericClaim(
-            record,
-            options.previousReceiptIds,
-            options.claimUiIsCurrent,
-          );
-          if (options.announce !== false && walletIsCurrent) {
-            showToast(`Claim confirmed · ${shortAddress(record.signature)}`);
-          }
+          announce(`Shipment confirmed · id ${record.deliveryId} · ${shortAddress(record.signature)}`);
+        } else if (isCurrent()) {
+          presentConfirmedNumericClaim(record, options.previousReceiptIds, options.claimUiIsCurrent);
+          announce(`Claim confirmed · ${shortAddress(record.signature)}`);
         }
         return resolution;
       }
 
-      if (resolution === 'failed' || resolution === 'expired') {
-        if (record.kind === 'delivery') shipmentRefreshStopsByTransactionKeyRef.current.get(key)?.();
-        await forgetPendingPreparedTransaction(record);
-        if (options.announce !== false && walletIsCurrent) {
-          const label = record.kind === 'delivery' ? 'Shipment' : 'Claim';
-          showToast(`${label} transaction ${resolution} · you can retry`);
-        }
-        return resolution;
-      }
-
-      if (record.kind === 'delivery') {
-        void runDeliveryRecovery({ dropId: record.dropId, deliveryId: record.deliveryId, force: true });
-      }
-      if (
-        typeof window !== 'undefined' &&
-        !pendingPreparedRetryTimersRef.current.has(key)
-      ) {
-        const retry = window.setTimeout(() => {
-          pendingPreparedRetryTimersRef.current.delete(key);
-          if (
-            connectedWalletRef.current !== record.wallet ||
-            ownerRef.current !== record.wallet ||
-            !hasAuthenticatedWalletSession(record.wallet)
-          ) return;
+      if (!isCurrent()) return resolution;
+      if (record.kind === 'delivery') followUpDelivery(record.wallet, record.dropId, record.deliveryId, 'early', key);
+      recovery.retry = window.setTimeout(() => {
+        recovery.retry = undefined;
+        if (isCurrent()) {
           const current = readPendingPreparedTransaction(record.wallet, false);
-          const retryReconciliation = (entry: PendingSubmittedTransaction) => {
-            void reconcilePendingPreparedTransaction(entry, {
-              ...options,
-              announce: false,
-            });
-          };
-          if (current?.phase === 'submitted' && current.signature === record.signature) {
-            retryReconciliation(current);
-            return;
+          const stillPending = current?.phase === 'submitted' && samePendingPreparedTransaction(current, record);
+          if (stillPending || recovery.watcher) {
+            void reconcilePendingPreparedTransaction(record, { ...options, announce: false });
           }
-          if (shipmentRefreshStopsByTransactionKeyRef.current.has(key)) retryReconciliation(record);
-        }, 30_000);
-        pendingPreparedRetryTimersRef.current.set(key, retry);
-      }
-      if (options.announce !== false && walletIsCurrent) {
-        const label = record.kind === 'delivery' ? 'Shipment' : 'Claim';
-        showToast(`${label} confirmation is still pending · do not submit again`);
-      }
+        }
+        releaseIfIdle(key, recovery);
+      }, 30_000);
+      announce(`${label} confirmation is still pending · do not submit again`);
       return resolution;
     })();
 
-    pendingPreparedReconciliationsRef.current.set(key, run);
+    recovery.check = run;
     const clearRun = () => {
-      if (pendingPreparedReconciliationsRef.current.get(key) === run) {
-        pendingPreparedReconciliationsRef.current.delete(key);
-      }
+      recovery.check = undefined;
+      releaseIfIdle(key, recovery);
     };
     void run.then(clearRun, clearRun);
     return run;
   }
-
-  const startShipmentRefresh = useCallback((
-    wallet: string,
-    dropId: string,
-    deliveryId: number,
-    transactionKey?: string,
-  ) => {
-    if (!shipmentRefreshMountedRef.current) return;
-    let refreshDelay = DELIVERY_SHIPMENT_REFRESH_INITIAL_DELAY_MS;
-    let retryTimer: number | null = null;
-    let deadline: number | null = null;
-    let stopped = false;
-    const stop = () => {
-      if (stopped) return;
-      stopped = true;
-      if (retryTimer !== null) {
-        window.clearTimeout(retryTimer);
-        retryTimer = null;
-      }
-      if (deadline !== null) {
-        window.clearTimeout(deadline);
-        deadline = null;
-      }
-      shipmentRefreshStopsRef.current.delete(stop);
-      if (
-        transactionKey &&
-        shipmentRefreshStopsByTransactionKeyRef.current.get(transactionKey) === stop
-      ) {
-        shipmentRefreshStopsByTransactionKeyRef.current.delete(transactionKey);
-      }
-    };
-    const refresh = async () => {
-      if (stopped) return;
-      if (!hasAuthenticatedWalletSession(wallet)) {
-        stop();
-        return;
-      }
-      try {
-        const presence = await getShipmentPresence({ scope: 'wallet', expectedWallet: wallet, deliveries: [{ dropId, deliveryId }] });
-        if (stopped || !hasAuthenticatedWalletSession(wallet)) {
-          stop();
-          return;
-        }
-        const refreshed = await refreshProfileState();
-        if (stopped || !hasAuthenticatedWalletSession(wallet)) {
-          stop();
-          return;
-        }
-        if (refreshed && presence.deliveries.some((delivery) => delivery.dropId === dropId && delivery.deliveryId === deliveryId)) {
-          stop();
-          return;
-        }
-      } catch (err) {
-        console.warn('[mons] failed to refresh pending shipment', err);
-      }
-      if (stopped) return;
-      if (!hasAuthenticatedWalletSession(wallet)) {
-        stop();
-        return;
-      }
-      retryTimer = window.setTimeout(() => {
-        retryTimer = null;
-        void refresh();
-      }, refreshDelay);
-      refreshDelay = Math.min(refreshDelay * 2, DELIVERY_SHIPMENT_REFRESH_MAX_DELAY_MS);
-    };
-    if (transactionKey) shipmentRefreshStopsByTransactionKeyRef.current.get(transactionKey)?.();
-    deadline = window.setTimeout(stop, DELIVERY_SHIPMENT_REFRESH_TIMEOUT_MS);
-    shipmentRefreshStopsRef.current.add(stop);
-    if (transactionKey) shipmentRefreshStopsByTransactionKeyRef.current.set(transactionKey, stop);
-    void refresh();
-  }, [hasAuthenticatedWalletSession, refreshProfileState]);
 
   useEffect(() => {
     const entry = pendingPreparedTransaction;
     if (!connectedWallet || !entry || entry.wallet !== connectedWallet || isViewerMode || suspended) return;
     if (pendingPreparedSubmissionKeysRef.current.has(entry.wallet)) return;
     if (entry.phase === 'preparing') {
-      const key = `${entry.wallet}:preparing:${entry.operationId}`;
       if (pendingPreparingTransactionExpired(entry)) {
         forgetPendingPreparedTransaction(entry);
         return;
       }
-      if (pendingPreparedRetryTimersRef.current.has(key)) return;
       const retry = window.setTimeout(() => {
-        pendingPreparedRetryTimersRef.current.delete(key);
         const current = readPendingPreparedTransaction(entry.wallet);
         if (current && samePendingPreparedTransaction(current, entry) && pendingPreparingTransactionExpired(current)) {
           forgetPendingPreparedTransaction(current);
         }
       }, Math.max(1, entry.createdAt + PENDING_PREPARED_TRANSACTION_PREPARING_TTL_MS - Date.now()));
-      pendingPreparedRetryTimersRef.current.set(key, retry);
-      return;
+      return () => window.clearTimeout(retry);
     }
     if (!isSignedInWallet) return;
     const claimGeneration = claimModalGenerationRef.current;
-    void reconcilePendingPreparedTransaction(entry, {
-      claimUiIsCurrent: () => (
-        connectedWalletRef.current === entry.wallet &&
-        claimModalGenerationRef.current === claimGeneration
-      ),
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled || !isViewingWallet(entry.wallet) || pendingPreparedSubmissionKeysRef.current.has(entry.wallet)) return;
+      void reconcilePendingPreparedTransaction(entry, {
+        claimUiIsCurrent: () => claimModalGenerationRef.current === claimGeneration,
+      });
     });
-  }, [connectedWallet, isSignedInWallet, isViewerMode, pendingPreparedTransaction, suspended]);
+    return () => { cancelled = true; };
+  }, [connectedWallet, isSignedInWallet, isViewerMode, pendingPreparedTransaction, sessionSignal, suspended]);
 
-  return { reconcilePendingPreparedTransaction, startShipmentRefresh };
+  return { reconcilePendingPreparedTransaction, startShipmentRefresh, followUpDelivery, isViewingWallet, captureWalletSession };
 }

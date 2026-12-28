@@ -6,12 +6,21 @@ import {
 } from '../../../../shared/boxMinterConfigCodec.js';
 import { normalizeBoxMinterMetadataBaseForComparison } from '../../../../shared/deploymentCore.js';
 import { MPL_CORE_PROGRAM_ADDRESS } from '../../../../shared/solanaProgramAddresses.js';
-import { matchesCommittedDropConfig, type CommittedDropConfig } from './committedDropConfig.js';
+import { matchesCommittedDropConfig, type CommittedDropConfig } from '../../../../shared/committedDropConfig.js';
 import { isRecord } from './dataAccess.js';
 
 const MPL_CORE_PROGRAM_ID = new PublicKey(MPL_CORE_PROGRAM_ADDRESS);
 const MPL_CORE_COLLECTION_V1_MIN_BYTES = 49;
 const MPL_CORE_COLLECTION_V1_DISCRIMINATOR = 5;
+
+export function isMplCoreCollectionAccount(
+  account: { data: Uint8Array; owner: PublicKey } | null,
+): boolean {
+  return !!account?.data &&
+    account.owner.equals(MPL_CORE_PROGRAM_ID) &&
+    account.data.length >= MPL_CORE_COLLECTION_V1_MIN_BYTES &&
+    account.data[0] === MPL_CORE_COLLECTION_V1_DISCRIMINATOR;
+}
 
 type ConfigError = new (code: 'failed-precondition' | 'unavailable', message: string, details?: unknown) => Error;
 
@@ -59,10 +68,10 @@ export async function readBoxMinterConfig(options: {
   }
   const mint = options.parseAccount(rawCollection, 'COLLECTION_MINT');
   const config = options.parseAccount(rawConfig, 'BOX_MINTER_CONFIG_PDA');
-  if (!mint.owner.equals(MPL_CORE_PROGRAM_ID) || (
-    options.policy.collection === 'collection-v1' &&
-    (mint.data.length < MPL_CORE_COLLECTION_V1_MIN_BYTES || mint.data[0] !== MPL_CORE_COLLECTION_V1_DISCRIMINATOR)
-  )) {
+  const validCollection = options.policy.collection === 'collection-v1'
+    ? isMplCoreCollectionAccount(mint)
+    : mint.owner.equals(MPL_CORE_PROGRAM_ID);
+  if (!validCollection) {
     if (diagnostics === 'opening') throw new Failure('failed-precondition', 'COLLECTION_MINT is not an MPL Core collection account.');
     const details = diagnostics === 'receipt-transfer'
       ? { collection, expectedOwner: MPL_CORE_PROGRAM_ADDRESS, actualOwner: mint.owner.toBase58(), dropId }

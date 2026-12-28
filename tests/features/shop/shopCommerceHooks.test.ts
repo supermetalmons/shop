@@ -1,6 +1,6 @@
 import { mockMethod } from '../../helpers/mockMethod.ts';
 import assert from 'node:assert/strict';
-import test, { afterEach } from 'node:test';
+import test, { afterEach, type TestContext } from 'node:test';
 import { useRef } from 'react';
 import bs58 from 'bs58';
 import { PublicKey, TransactionMessage, VersionedTransaction, type Connection } from '@solana/web3.js';
@@ -8,6 +8,7 @@ import type { WalletContextState } from '@solana/wallet-adapter-react';
 import { getFrontendDrop } from '../../../src/config/deployment.ts';
 import type { ReceiptOperation } from '../../../src/lib/receiptTransfer.ts';
 import type { InventoryItem } from '../../../src/types.ts';
+import { useDeliveryRecovery } from '../../../src/shop/account/useDeliveryRecovery.ts';
 import { usePreparedTransactionState } from '../../../src/shop/commerce/usePreparedTransactionState.ts';
 import { useReceiptOperationState } from '../../../src/shop/commerce/useReceiptOperationState.ts';
 import { useCommerceModals } from '../../../src/shop/commerce/useCommerceModals.ts';
@@ -15,7 +16,7 @@ import { useWalletTransactions } from '../../../src/shop/commerce/useWalletTrans
 import { useClaimPresentation } from '../../../src/shop/commerce/useClaimPresentation.ts';
 import { usePreparedTransactionRecovery } from '../../../src/shop/commerce/usePreparedTransactionRecovery.ts';
 import { createPreparedTransactionCoordinator, runPreparedSubmission } from '../../../src/shop/preparedSubmission.ts';
-import { sendPreparedTransaction } from '../../../src/lib/solana.ts';
+import { sendPreparedTransaction, shortAddress } from '../../../src/lib/solana.ts';
 import { PREPARED_TRANSACTION_SIGNED_SEND_TIMEOUT_MS } from '../../../src/shop/commerce/transactionSupport.ts';
 import {
   forgetPendingPreparedTransaction,
@@ -433,45 +434,334 @@ test('numeric claim preview uses the captured inventory and opens once when refr
   assert.equal(snapshots[0], inventory);
 });
 
-test('confirmed prepared recovery deduplicates reconciliation and persists results for the original wallet', async () => {
-  const status = deferred<{ context: { slot: number }; value: { slot: number; err: null; confirmations: number; confirmationStatus: 'confirmed' } }>();
-  let checks = 0;
-  const connection = { getSignatureStatus: () => { checks += 1; return status.promise; } } as unknown as Connection;
-  const hidden: { wallet: string; ids: readonly string[] }[] = [];
-  const toasts: string[] = [];
+function mockShipmentPresence(context: TestContext, delivery: { dropId: string; deliveryId: number }, respond: () => Response) {
+  mockMethod(context, globalThis, 'fetch', async (input, init) => {
+    if (String(input) === '/api/auth/anonymous/session') {
+      return Response.json({
+        subject: 'anon:00000000-0000-4000-8000-000000000001',
+        refreshedAt: Date.now(), expiresAt: Date.now() + 86_400_000,
+      });
+    }
+    assert.equal(String(input), '/api/profile/shipment-presence');
+    assert.deepEqual(JSON.parse(String(init?.body)), { scope: 'wallet', expectedWallet: walletA, stripeSessionIds: [], deliveries: [delivery] });
+    return respond();
+  });
+}
+
+function renderRecovery(overrides: Partial<Parameters<typeof usePreparedTransactionRecovery>[0]>) {
   const connectedWalletRef = { current: walletA as string | null };
   const ownerRef = { current: walletA as string | undefined };
-  const entry: PendingSubmittedDeliveryTransaction = { ...preparingDelivery(), phase: 'submitted', signature, recentBlockhash: blockhash };
-  const { result } = renderHook(() => {
-    const prepared = usePreparedTransactionState(walletA, connectedWalletRef);
+  const { signal: sessionSignal } = new AbortController();
+  const hook = renderHook((connectedWallet: string) => {
+    const prepared = usePreparedTransactionState(connectedWallet, connectedWalletRef);
     const recovery = usePreparedTransactionRecovery({
-      prepared, connectedWallet: walletA, connectedWalletRef, ownerRef,
-      claimModalGenerationRef: { current: 1 }, isViewerMode: false, suspended: true,
-      isSignedInWallet: true, requireKnownDropConfig, getDropConnection: () => connection,
-      hasAuthenticatedWalletSession: () => true,
-      hideAssetsForWallet: (wallet, ids) => { hidden.push({ wallet, ids }); },
-      runDeliveryRecovery: async () => undefined,
+      prepared, connectedWallet, connectedWalletRef, ownerRef,
+      claimModalGenerationRef: { current: 1 }, isViewerMode: connectedWallet !== ownerRef.current, suspended: false,
+      isSignedInWallet: true, sessionSignal, requireKnownDropConfig,
+      getDropConnection: () => assert.fail('unexpected transaction reconciliation'),
+      hasAuthenticatedWalletSession: wallet => wallet === connectedWalletRef.current,
+      hideAssetsForWallet: () => undefined, runDeliveryRecovery: async () => undefined,
       refetchInventory: async () => ({ data: [] }), refreshProfileState: async () => true,
-      showToast: (message) => { toasts.push(message); },
+      showToast: () => undefined,
       presentConfirmedNumericClaim: () => ({ itemsPerBox: 1, boxNamePrefix: '', figureNamePrefix: '', deferred: true }),
+      ...overrides,
     });
-    return { prepared, recovery };
+    return { prepared, ...recovery };
+  }, { initialProps: walletA, reactStrictMode: true });
+  return {
+    ...hook,
+    viewOwner(owner: string) {
+      ownerRef.current = owner;
+      hook.rerender(connectedWalletRef.current!);
+    },
+    switchWallet(wallet = walletB) {
+      connectedWalletRef.current = wallet;
+      ownerRef.current = wallet;
+      hook.rerender(wallet);
+    },
+  };
+}
+
+for (const resume of ['own profile', 'different wallet'] as const) {
+  test(`a confirmed shipment while viewing another profile resumes only for its wallet · ${resume}`, async context => {
+    const entry: PendingSubmittedDeliveryTransaction = { ...preparingDelivery(), phase: 'submitted', signature, recentBlockhash: blockhash };
+    const delivery = { dropId: entry.dropId, deliveryId: entry.deliveryId };
+    mockShipmentPresence(context, delivery, () => Response.json({ stripeSessionIds: [], deliveries: [delivery] }));
+    const status = deferred<unknown>();
+    const connection = { getSignatureStatus: () => status.promise } as unknown as Connection;
+    const orders: unknown[] = [];
+    const toasts: string[] = [];
+    let inventoryReads = 0;
+    const { result, viewOwner, switchWallet } = renderRecovery({
+      getDropConnection: () => connection,
+      runDeliveryRecovery: async request => { orders.push(request); },
+      refetchInventory: async () => { inventoryReads++; return { data: [] }; },
+      showToast: message => { toasts.push(message); },
+    });
+    act(() => { result.current.prepared.rememberPendingPreparedTransaction(entry); });
+    const check = result.current.reconcilePendingPreparedTransaction(entry);
+    viewOwner(walletB);
+    await act(async () => {
+      status.resolve({ context: { slot: 123 }, value: { slot: 123, err: null, confirmations: 1, confirmationStatus: 'confirmed' } });
+      assert.equal(await check, 'confirmed');
+    });
+    assert.equal(loadPendingPreparedTransaction(walletA), null);
+    assert.deepEqual(orders, []);
+    assert.equal(inventoryReads, 0);
+    if (resume === 'different wallet') switchWallet();
+    else viewOwner(walletA);
+    await act(async () => {});
+    assert.deepEqual(orders, resume === 'own profile' ? [{ ...delivery, force: true }] : []);
+    assert.deepEqual(toasts, []);
   });
-  act(() => { result.current.prepared.rememberPendingPreparedTransaction(entry); });
-  const first = result.current.recovery.reconcilePendingPreparedTransaction(entry);
-  const second = result.current.recovery.reconcilePendingPreparedTransaction(entry);
-  assert.equal(first, second);
-  assert.equal(checks, 1);
-  connectedWalletRef.current = walletB;
-  ownerRef.current = walletB;
-  await act(async () => {
-    status.resolve({ context: { slot: 123 }, value: { slot: 123, err: null, confirmations: 1, confirmationStatus: 'confirmed' } });
-    assert.equal(await first, 'confirmed');
+}
+
+for (const finish of [
+  'no change', 'wallet change before confirmation', 'wallet reconnect', 'wallet change during refresh', 'unmount during refresh',
+] as const) {
+  test(`confirmed prepared recovery settles once for the original wallet with ${finish}`, async (context) => {
+    const status = deferred<{ context: { slot: number }; value: { slot: number; err: null; confirmations: number; confirmationStatus: 'confirmed' } }>();
+    const inventory = deferred<{ data: InventoryItem[] }>();
+    let refreshes = 0;
+    let checks = 0;
+    const connection = { getSignatureStatus: () => { checks += 1; return status.promise; } } as unknown as Connection;
+    const hidden: { wallet: string; ids: readonly string[] }[] = [];
+    const toasts: string[] = [];
+    const entry: PendingSubmittedDeliveryTransaction = { ...preparingDelivery(), phase: 'submitted', signature, recentBlockhash: blockhash };
+    const delivery = { dropId: entry.dropId, deliveryId: entry.deliveryId };
+    mockShipmentPresence(context, delivery, () => Response.json({ stripeSessionIds: [], deliveries: [delivery] }));
+    const orders: unknown[] = [];
+    const { result, unmount, switchWallet } = renderRecovery({
+      getDropConnection: () => connection,
+      hideAssetsForWallet: (wallet, ids) => { hidden.push({ wallet, ids }); },
+      runDeliveryRecovery: async request => { orders.push(request); },
+      refetchInventory: () => { refreshes += 1; return inventory.promise; },
+      showToast: message => { toasts.push(message); },
+    });
+    act(() => { result.current.prepared.rememberPendingPreparedTransaction(entry); });
+    const first = result.current.reconcilePendingPreparedTransaction(entry);
+    const second = result.current.reconcilePendingPreparedTransaction(entry);
+    assert.equal(first, second);
+    assert.equal(checks, 1);
+    if (finish === 'wallet change before confirmation' || finish === 'wallet reconnect') switchWallet();
+    if (finish === 'wallet reconnect') {
+      switchWallet(walletA);
+      await act(async () => {});
+    }
+    await act(async () => {
+      status.resolve({ context: { slot: 123 }, value: { slot: 123, err: null, confirmations: 1, confirmationStatus: 'confirmed' } });
+    });
+    assert.equal(checks, 1);
+    assert.equal(refreshes, finish === 'wallet change before confirmation' ? 0 : 1);
+    assert.deepEqual(orders, finish === 'wallet change before confirmation' ? [] : [{ ...delivery, force: true }]);
+    assert.deepEqual(toasts, []);
+    if (finish === 'wallet change during refresh') switchWallet();
+    if (finish === 'unmount during refresh') unmount();
+    await act(async () => {
+      inventory.resolve({ data: [] });
+      assert.equal(await first, 'confirmed');
+    });
+    assert.deepEqual(hidden, [{ wallet: walletA, ids: [receiptId] }]);
+    assert.equal(loadPendingPreparedTransaction(walletA), null);
+    assert.deepEqual(toasts, finish === 'no change' || finish === 'wallet reconnect' ? [`Shipment confirmed · id ${entry.deliveryId} · ${shortAddress(signature)}`] : []);
   });
-  assert.deepEqual(hidden, [{ wallet: walletA, ids: [receiptId] }]);
-  assert.equal(loadPendingPreparedTransaction(walletA), null);
-  assert.equal(toasts.length, 0);
-});
+}
+
+for (const outcome of ['failed', 'slow', 'retry'] as const) {
+  test(`restored shipment shares one watcher across signature checks · ${outcome}`, async context => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    context.mock.method(console, 'warn', () => undefined);
+    const entry: PendingSubmittedDeliveryTransaction = { ...preparingDelivery(), phase: 'submitted', signature, recentBlockhash: blockhash };
+    assert.ok(persistPendingPreparedTransaction(entry));
+    const delivery = { dropId: entry.dropId, deliveryId: entry.deliveryId };
+    const orders: unknown[] = [];
+    const messages: string[] = [];
+    let polls = 0;
+    let attempts = 0;
+    let reads = 0;
+    mockShipmentPresence(context, delivery, () => {
+      polls++;
+      return Response.json({ stripeSessionIds: [], deliveries: outcome === 'failed' ? [] : [delivery] });
+    });
+    const connection = {
+      getSignatureStatus: async () => {
+        const processing = ++reads === 1 && outcome === 'slow';
+        return { context: { slot: 123 }, value: {
+          slot: 123, err: outcome === 'failed' ? { InstructionError: [0, 'Custom'] } : null,
+          confirmations: processing ? 0 : 1, confirmationStatus: processing ? 'processed' : 'confirmed',
+        } };
+      },
+    } as unknown as Connection;
+    const { result } = renderRecovery({
+      getDropConnection: () => {
+        if (++attempts === 1 && outcome === 'retry') throw new Error('Temporarily offline');
+        return connection;
+      },
+      runDeliveryRecovery: async request => { orders.push(request); },
+      showToast: message => { messages.push(message); },
+    });
+    await act(async () => {});
+    if (outcome === 'slow') {
+      assert.deepEqual(orders, []);
+      await act(async () => { context.mock.timers.tick(2_000); });
+      assert.deepEqual(orders, [{ ...delivery, force: true }]);
+      assert.deepEqual(loadPendingPreparedTransaction(walletA), entry);
+      await act(async () => { context.mock.timers.tick(1_000); });
+      assert.equal(reads, 2);
+    }
+    if (outcome === 'retry') {
+      assert.deepEqual(loadPendingPreparedTransaction(walletA), entry);
+      await act(async () => { context.mock.timers.tick(29_999); });
+      assert.equal(attempts, 1);
+      await act(async () => { context.mock.timers.tick(1); });
+      assert.equal(attempts, 2);
+    }
+    await act(async () => { context.mock.timers.tick(60_000); });
+    assert.equal(result.current.prepared.pendingPreparedTransaction, null);
+    assert.equal(loadPendingPreparedTransaction(walletA), null);
+    assert.equal(polls, 1);
+    assert.deepEqual(orders, outcome === 'failed' ? [] : [{ ...delivery, force: true }, { ...delivery, force: true }]);
+    assert.equal(messages.length, 1);
+    assert.match(messages[0], outcome === 'failed' ? /transaction failed/ : outcome === 'retry' ? /still pending/ : /Shipment confirmed/);
+  });
+}
+
+for (const outcome of ['failed', 'confirmed'] as const) {
+  test(`queued early shipment recovery is superseded by a ${outcome} signature`, async context => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    const entry: PendingSubmittedDeliveryTransaction = { ...preparingDelivery(), phase: 'submitted', signature, recentBlockhash: blockhash };
+    assert.ok(persistPendingPreparedTransaction(entry));
+    const delivery = { dropId: entry.dropId, deliveryId: entry.deliveryId };
+    mockShipmentPresence(context, delivery, () => Response.json({ stripeSessionIds: [], deliveries: [] }));
+    const orders: unknown[] = [];
+    const gate = deferred<void>();
+    const queue = renderHook(() => useDeliveryRecovery({
+      auth: {
+        hasAuthenticatedWalletSession: (wallet: string) => wallet === walletA,
+        beginDeliveryRecoveryScheduleUpdate: () => () => true,
+        refreshProfileState: async () => true,
+      } as unknown as Parameters<typeof useDeliveryRecovery>[0]['auth'],
+      authenticatedWallet: walletA, hasAuthenticatedAccount: true, isViewerMode: false,
+      currentOwnerDeliveryRecoveryNextCheckAt: null, refetchInventory: async () => undefined,
+    }, async request => {
+      orders.push(request);
+      if (orders.length === 1) await gate.promise;
+      return { attempted: 0, recovered: 0, remainingProcessing: 0, walletRecovery: { remainingProcessing: 0, nextCheckAt: null }, results: [] };
+    }));
+    const running = queue.result.current();
+    let settled = false;
+    const connection = {
+      getSignatureStatus: async () => ({ context: { slot: 123 }, value: {
+        slot: 123, err: settled && outcome === 'failed' ? { InstructionError: [0, 'Custom'] } : null,
+        confirmations: settled ? 1 : 0, confirmationStatus: settled ? 'confirmed' : 'processed',
+      } }),
+    } as unknown as Connection;
+    renderRecovery({ getDropConnection: () => connection, runDeliveryRecovery: queue.result.current });
+    await act(async () => {});
+    await act(async () => { context.mock.timers.tick(2_000); });
+    assert.deepEqual(loadPendingPreparedTransaction(walletA), entry);
+    settled = true;
+    await act(async () => { context.mock.timers.tick(1_000); });
+    assert.equal(loadPendingPreparedTransaction(walletA), null);
+    assert.deepEqual(orders, [{ cursor: null }]);
+    await act(async () => { gate.resolve(); await running; });
+    assert.deepEqual(orders, outcome === 'failed' ? [{ cursor: null }] : [{ cursor: null }, { ...delivery, force: true }]);
+  });
+}
+
+for (const outcome of ['owner returns', 'signature confirms', 'signature fails', 'wallet changes'] as const) {
+  test(`early shipment recovery comes due while viewing another profile · ${outcome}`, async context => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    const entry: PendingSubmittedDeliveryTransaction = { ...preparingDelivery(), phase: 'submitted', signature, recentBlockhash: blockhash };
+    assert.ok(persistPendingPreparedTransaction(entry));
+    const delivery = { dropId: entry.dropId, deliveryId: entry.deliveryId };
+    const target = { ...delivery, force: true };
+    const orders: unknown[] = [];
+    let settled = false;
+    const connection = {
+      getSignatureStatus: async () => ({ context: { slot: 123 }, value: {
+        slot: 123, err: settled && outcome === 'signature fails' ? { InstructionError: [0, 'Custom'] } : null,
+        confirmations: settled ? 1 : 0, confirmationStatus: settled ? 'confirmed' : 'processed',
+      } }),
+    } as unknown as Connection;
+    mockShipmentPresence(context, delivery, () => Response.json({ stripeSessionIds: [], deliveries: [] }));
+    const { viewOwner, switchWallet } = renderRecovery({
+      getDropConnection: () => connection,
+      runDeliveryRecovery: async request => { orders.push(request); },
+    });
+    await act(async () => {});
+    await act(async () => { context.mock.timers.tick(1_999); });
+    viewOwner(walletB);
+    await act(async () => { context.mock.timers.tick(1); });
+    assert.deepEqual(orders, []);
+
+    if (outcome === 'owner returns') {
+      await act(async () => { viewOwner(walletA); });
+      assert.deepEqual(orders, [target]);
+      viewOwner(walletB);
+      await act(async () => { viewOwner(walletA); });
+      await act(async () => { context.mock.timers.tick(2_000); });
+      assert.deepEqual(orders, [target]);
+    } else if (outcome === 'wallet changes') {
+      switchWallet(walletB);
+    }
+    settled = true;
+    await act(async () => { context.mock.timers.tick(3_000); });
+    assert.equal(loadPendingPreparedTransaction(walletA), null);
+    if (outcome === 'signature confirms' || outcome === 'signature fails') viewOwner(walletA);
+    if (outcome === 'wallet changes') switchWallet(walletA);
+    await act(async () => { context.mock.timers.tick(2_000); });
+    const expected = outcome === 'owner returns' ? [target, target] : outcome === 'signature confirms' ? [target] : [];
+    assert.deepEqual(orders, expected);
+  });
+}
+
+for (const { scenario, foundOnPoll, timeAway, expectedPolls } of [
+  { scenario: 'shipment already found', foundOnPoll: 1, timeAway: 1_000, expectedPolls: 1 },
+  { scenario: 'shipment found on return', foundOnPoll: 3, timeAway: 1_000, expectedPolls: 3 },
+  { scenario: 'deadline reached while away', foundOnPoll: Infinity, timeAway: 300_000, expectedPolls: 2 },
+]) {
+  test(`returning to a pending signature preserves shipment polling state · ${scenario}`, async context => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    const entry: PendingSubmittedDeliveryTransaction = { ...preparingDelivery(), phase: 'submitted', signature, recentBlockhash: blockhash };
+    assert.ok(persistPendingPreparedTransaction(entry));
+    const delivery = { dropId: entry.dropId, deliveryId: entry.deliveryId };
+    const target = { ...delivery, force: true };
+    const orders: unknown[] = [];
+    let polls = 0;
+    let confirmed = false;
+    mockShipmentPresence(context, delivery, () => {
+      polls++;
+      return Response.json({ stripeSessionIds: [], deliveries: polls >= foundOnPoll ? [delivery] : [] });
+    });
+    const connection = {
+      getSignatureStatus: async () => ({ context: { slot: 123 }, value: {
+        slot: 123, err: null, confirmations: confirmed ? 1 : 0, confirmationStatus: confirmed ? 'confirmed' : 'processed',
+      } }),
+    } as unknown as Connection;
+    const { viewOwner } = renderRecovery({
+      getDropConnection: () => connection,
+      runDeliveryRecovery: async request => { orders.push(request); },
+    });
+    await act(async () => {});
+    await act(async () => { context.mock.timers.tick(2_000); });
+    assert.equal(polls, Math.min(2, foundOnPoll));
+    assert.deepEqual(orders, [target]);
+
+    viewOwner(walletB);
+    await act(async () => { context.mock.timers.tick(timeAway); });
+    await act(async () => { viewOwner(walletA); });
+    await act(async () => { context.mock.timers.tick(2_000); });
+    assert.deepEqual(loadPendingPreparedTransaction(walletA), entry);
+    assert.deepEqual({ polls, orders }, { polls: expectedPolls, orders: [target] });
+
+    confirmed = true;
+    await act(async () => { context.mock.timers.tick(3_000); });
+    assert.equal(loadPendingPreparedTransaction(walletA), null);
+    assert.equal(polls, expectedPolls);
+    assert.deepEqual(orders, [target, target]);
+  });
+}
 
 for (const finish of ['present', 'wallet-change', 'unmount'] as const) {
   test(`pending shipment refresh uses exact presence and stops on ${finish}`, async (context) => {
@@ -480,40 +770,21 @@ for (const finish of ['present', 'wallet-change', 'unmount'] as const) {
     context.mock.method(console, 'error', () => undefined);
     let presenceCalls = 0;
     let refreshCalls = 0;
-    const connectedWalletRef = { current: walletA as string | null };
-    const ownerRef = { current: walletA as string | undefined };
     const delivery = { dropId: drop.dropId, deliveryId: 77 };
-    mockMethod(context, globalThis, 'fetch', async (input, init) => {
-      if (String(input) === '/api/auth/anonymous/session') {
-        return Response.json({
-          subject: 'anon:00000000-0000-4000-8000-000000000001',
-          refreshedAt: Date.now(), expiresAt: Date.now() + 86_400_000,
-        });
-      }
-      assert.equal(String(input), '/api/profile/shipment-presence');
-      assert.deepEqual(JSON.parse(String(init?.body)), { scope: 'wallet', expectedWallet: walletA, stripeSessionIds: [], deliveries: [delivery] });
+    mockShipmentPresence(context, delivery, () => {
       presenceCalls += 1;
       if (presenceCalls === 1) {
         return Response.json({ error: { code: 'unavailable', message: 'Presence temporarily unavailable.' } }, { status: 503 });
       }
       return Response.json({ stripeSessionIds: [], deliveries: presenceCalls === 2 ? [] : [delivery] });
     });
-    const { result, unmount } = renderHook(() => {
-      const prepared = usePreparedTransactionState(walletA, connectedWalletRef);
-      return usePreparedTransactionRecovery({
-        prepared, connectedWallet: walletA, connectedWalletRef, ownerRef,
-        claimModalGenerationRef: { current: 1 }, isViewerMode: false, suspended: true,
-        isSignedInWallet: true, requireKnownDropConfig,
-        getDropConnection: () => assert.fail('unexpected transaction reconciliation'),
-        hasAuthenticatedWalletSession: (wallet) => wallet === connectedWalletRef.current,
-        hideAssetsForWallet: () => undefined, runDeliveryRecovery: async () => undefined,
-        refetchInventory: async () => ({ data: [] }),
-        refreshProfileState: async () => { refreshCalls += 1; return true; },
-        showToast: () => undefined,
-        presentConfirmedNumericClaim: () => ({ itemsPerBox: 1, boxNamePrefix: '', figureNamePrefix: '', deferred: true }),
-      });
+    const { result, unmount, switchWallet } = renderRecovery({
+      refreshProfileState: async () => { refreshCalls += 1; return true; },
     });
-    await act(async () => { result.current.startShipmentRefresh(walletA, delivery.dropId, delivery.deliveryId); });
+    await act(async () => {
+      result.current.startShipmentRefresh(walletA, delivery.dropId, delivery.deliveryId);
+      result.current.startShipmentRefresh(walletA, delivery.dropId, delivery.deliveryId);
+    });
     assert.equal(presenceCalls, 1);
     if (finish === 'present') {
       await act(async () => { context.mock.timers.tick(2_000); });
@@ -521,8 +792,7 @@ for (const finish of ['present', 'wallet-change', 'unmount'] as const) {
       await act(async () => { context.mock.timers.tick(4_000); });
       assert.equal(presenceCalls, 3);
     } else if (finish === 'wallet-change') {
-      connectedWalletRef.current = walletB;
-      ownerRef.current = walletB;
+      switchWallet();
     } else {
       unmount();
     }
@@ -532,46 +802,71 @@ for (const finish of ['present', 'wallet-change', 'unmount'] as const) {
   });
 }
 
+for (const [finish, expectedPolls] of [['resume', 3], ['deadline', 2], ['wallet change', 1]] as const) {
+  test(`an unfinished shipment watch survives only a temporary viewer switch · ${finish}`, async context => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    const delivery = { dropId: drop.dropId, deliveryId: 77 };
+    let polls = 0;
+    mockShipmentPresence(context, delivery, () => {
+      polls++;
+      return Response.json({ stripeSessionIds: [], deliveries: polls >= 3 ? [delivery] : [] });
+    });
+    const { result, viewOwner, switchWallet } = renderRecovery({});
+    await act(async () => { result.current.startShipmentRefresh(walletA, delivery.dropId, delivery.deliveryId); });
+    viewOwner(walletB);
+    await act(async () => { context.mock.timers.tick(finish === 'deadline' ? 299_000 : 10_000); });
+    assert.equal(polls, 1);
+    if (finish === 'wallet change') {
+      switchWallet();
+      switchWallet(walletA);
+    } else {
+      await act(async () => { viewOwner(walletA); });
+      assert.equal(polls, 2);
+    }
+    await act(async () => { context.mock.timers.tick(2_000); });
+    assert.equal(polls, expectedPolls);
+  });
+}
+
+test('a late profile refresh from before a viewer switch cannot stop the resumed shipment watch', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const delivery = { dropId: drop.dropId, deliveryId: 77 };
+  const first = deferred<boolean>();
+  let refreshes = 0;
+  mockShipmentPresence(context, delivery, () => Response.json({ stripeSessionIds: [], deliveries: [delivery] }));
+  const { result, viewOwner } = renderRecovery({
+    refreshProfileState: async () => ++refreshes === 1 ? first.promise : refreshes > 2,
+  });
+  await act(async () => { result.current.startShipmentRefresh(walletA, delivery.dropId, delivery.deliveryId); });
+  assert.equal(refreshes, 1);
+  viewOwner(walletB);
+  await act(async () => { viewOwner(walletA); });
+  assert.equal(refreshes, 2);
+  await act(async () => { first.resolve(true); });
+  await act(async () => { context.mock.timers.tick(2_000); });
+  assert.equal(refreshes, 3);
+  await act(async () => { context.mock.timers.tick(30_000); });
+  assert.equal(refreshes, 3);
+});
+
 for (const failure of ['incomplete', 'rejected'] as const) {
   test(`present shipments keep refreshing when the profile refresh is ${failure}`, async (context) => {
     context.mock.timers.enable({ apis: ['setTimeout'] });
     context.mock.method(console, 'warn', () => undefined);
     const calls: string[] = [];
     let refreshCalls = 0;
-    const connectedWalletRef = { current: walletA as string | null };
-    const ownerRef = { current: walletA as string | undefined };
     const delivery = { dropId: drop.dropId, deliveryId: 77 };
-    mockMethod(context, globalThis, 'fetch', async (input, init) => {
-      if (String(input) === '/api/auth/anonymous/session') {
-        return Response.json({
-          subject: 'anon:00000000-0000-4000-8000-000000000001',
-          refreshedAt: Date.now(), expiresAt: Date.now() + 86_400_000,
-        });
-      }
-      assert.equal(String(input), '/api/profile/shipment-presence');
-      assert.deepEqual(JSON.parse(String(init?.body)), { scope: 'wallet', expectedWallet: walletA, stripeSessionIds: [], deliveries: [delivery] });
+    mockShipmentPresence(context, delivery, () => {
       calls.push('presence');
       return Response.json({ stripeSessionIds: [], deliveries: [delivery] });
     });
-    const { result } = renderHook(() => {
-      const prepared = usePreparedTransactionState(walletA, connectedWalletRef);
-      return usePreparedTransactionRecovery({
-        prepared, connectedWallet: walletA, connectedWalletRef, ownerRef,
-        claimModalGenerationRef: { current: 1 }, isViewerMode: false, suspended: true,
-        isSignedInWallet: true, requireKnownDropConfig,
-        getDropConnection: () => assert.fail('unexpected transaction reconciliation'),
-        hasAuthenticatedWalletSession: (wallet) => wallet === connectedWalletRef.current,
-        hideAssetsForWallet: () => undefined, runDeliveryRecovery: async () => undefined,
-        refetchInventory: async () => ({ data: [] }),
-        refreshProfileState: async () => {
-          calls.push('refresh');
-          refreshCalls += 1;
-          if (refreshCalls === 1 && failure === 'rejected') throw new Error('Profile refresh failed');
-          return refreshCalls > 1;
-        },
-        showToast: () => undefined,
-        presentConfirmedNumericClaim: () => ({ itemsPerBox: 1, boxNamePrefix: '', figureNamePrefix: '', deferred: true }),
-      });
+    const { result } = renderRecovery({
+      refreshProfileState: async () => {
+        calls.push('refresh');
+        refreshCalls += 1;
+        if (refreshCalls === 1 && failure === 'rejected') throw new Error('Profile refresh failed');
+        return refreshCalls > 1;
+      },
     });
     await act(async () => { result.current.startShipmentRefresh(walletA, delivery.dropId, delivery.deliveryId); });
     assert.deepEqual(calls, ['presence', 'refresh']);

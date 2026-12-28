@@ -116,6 +116,14 @@ After signed broadcast, keep the local payer signature for recovery unless the f
 
 Delivery and numeric claims share the prepared-transaction ledger. Receipt transfers and admin redemption share a separate receipt-operation ledger. Preserve wallet generations, persistence keys, and pending-submission recovery when changing those boundaries.
 
+[Prepared transaction recovery](commerce/usePreparedTransactionRecovery.ts) shares one in-flight signature check per wallet and submission. Switching wallets stops shipment polling and retries. A running check can still settle the original wallet’s ledger. Only the active wallet receives UI updates. Finding a shipment and refreshing the profile ends shipment polling independently of signature confirmation.
+
+Shipment preparation, wallet approval and broadcast require the same sign-in. Replacing the session cancels outstanding preparation and receipt requests, including HTTP retries, even if the same wallet signs in again. A transaction already broadcast remains eligible for reconciliation.
+
+An admin viewing another profile stays signed in to the shipping wallet. Receipt issuance may continue. Delivery recovery waits for the admin to return before applying results, requesting another page or processing queued orders. Successful issuance refreshes the profile and inventory on return even if the shipment presence check fails.
+
+On return, unfinished shipment checks resume with their original five-minute deadline. Completed or expired checks stay stopped. The queue rechecks the signature state before sending an early recovery request, including one that came due while away. Confirmation replaces a queued request with the final recovery request, and failure or expiry cancels it. A wallet change or sign-out discards deferred work.
+
 Full Ethereum drops adapt their items into the shared inventory, selection bar, reveal shell, and fullscreen media viewer. Their operation records are local hints scoped to owner and deployment; each expires thirty minutes after submission and only a wallet request or its consumed items are locked. Confirmation and reveal reconciliation update inventory independently of the ephemeral presentation session. Restored records must never open an overlay. Checkout reservations, status requests, and request locks do not participate in full-drop minting or unpacking. Keep the direct-payment relic pages and Solana history separate from this composition.
 
 [Ethereum recovery](../ethereum/operationReconciliation.ts) checks up to four receipts at a time and pauses new batches while the page is hidden. Verified wallet details use the same [JSON checkpoints and retry queue](../ethereum/recoveryStorage.ts) as submissions. A replacement reported by another tab releases the matching reservation, but a successful receipt takes precedence. Clearing storage alone leaves local reservations intact.

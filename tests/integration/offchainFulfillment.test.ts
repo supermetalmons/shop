@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { PublicKey } from '@solana/web3.js';
 import Stripe from 'stripe';
+import { decodedBoxMinterConfig } from '../helpers/boxMinterConfig.ts';
 import {
   ACCOUNT_ADMIN_DELIVERY_ORDER,
   IX_ADMIN_DELIVER_VARIANT_ORDER,
@@ -190,7 +191,6 @@ async function stripeFulfillmentCancellationFixture(t: TestContext, suffix: stri
       requireDropId: () => dropId,
       runRpc: unexpectedDependency,
       ensureOnchainCoreConfig: unexpectedDependency,
-      requireStripeCheckoutCollectionMatchesConfig: unexpectedDependency,
       cosigner: unexpectedDependency,
       encryptAddress: unexpectedDependency,
       normalizeCountryCode: unexpectedDependency,
@@ -3197,6 +3197,10 @@ test('checkout session core rejects disabled drops before config fetch', async (
         dropFamily: 'little_swag_hoodies',
         collectionName: 'Little Swag Hoodies',
         itemsPerBox: 0,
+        metadataBase: 'https://cdn.example/hoodies/',
+        maxSupply: 30,
+        treasury: pubkey(6).toBase58(),
+        discountMintsPerWallet: 1,
         namePrefix: 'hoodie',
         mintSelection: { kind: 'size', options: [
           { key: 'L', label: 'L', startId: 1, endId: 10 },
@@ -3243,24 +3247,18 @@ test('checkout session core persists the established Stripe checkout document', 
       stripeCheckoutEnabled: true,
       stripeProductTaxCode: 'txcd_99999999',
       itemsPerBox: 0,
+      metadataBase: 'https://cdn.example/binder/',
+      maxSupply: 100,
+      treasury: pubkey(6).toBase58(),
+      discountMintsPerWallet: 1,
       namePrefix: 'binder',
       boxMinterProgramId: pubkey(1).toBase58(),
       boxMinterConfigPda: pubkey(2).toBase58(),
       collectionMint,
       receiptsMerkleTree: pubkey(4).toBase58(),
     }),
-    loadOnchainConfig: async () => ({
-      admin: pubkey(5).toBase58(),
-      coreCollection: collectionMint,
-      maxSupply: 100,
-      maxPerTx: 5,
-      itemsPerBox: 0,
-      minted: 1,
-      started: true,
-      mintVariantKind: 0,
-      mintVariantStartIds: [0, 0, 0],
-      mintVariantEndIds: [0, 0, 0],
-      mintVariantNextIds: [0, 0, 0],
+    loadOnchainConfig: async (drop) => ({
+      ...decodedBoxMinterConfig(drop), admin: pubkey(5).toBytes(), maxPerTx: 5, minted: 1,
     }),
     requireFulfillmentPrerequisites: () => undefined,
     createProviderSession: async (request, mode) => {

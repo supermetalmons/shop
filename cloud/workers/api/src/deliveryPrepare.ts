@@ -1,5 +1,5 @@
 import { commerceRoutes } from '../../../../shared/api/commerce.js';
-import { matchesCommittedDropConfig } from './committedDropConfig.js';
+import { matchesCommittedDropConfig } from '../../../../shared/committedDropConfig.js';
 import { z } from 'zod';
 import {
   type AddressLookupTableAccount,

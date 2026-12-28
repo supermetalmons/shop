@@ -3,15 +3,14 @@ import { requestDeliveryTx, issueReceipts } from '../../api/commerce';
 import { saveEncryptedAddress } from '../../api/profile';
 import type { FrontendDeploymentConfig } from '../../config/deployment';
 import { encryptAddressPayload, sendPreparedTransaction, shortAddress } from '../../lib/solana';
-import { isUserRejectedError } from './transactionSupport';
 import { isRetryableReceiptIssuanceError, retryWithBackoff } from '../../lib/apiErrors';
 import { createPreparedTransactionCoordinator, runPreparedSubmission } from '../preparedSubmission';
 import type { InventoryItem } from '../../types';
-import type { CommerceWalletContext, CommerceInventoryRefresh, PreparedTransactionSender, DeliveryRecovery, DropConnection } from './contracts';
+import type { CommerceWalletContext, CommerceInventoryRefresh, PreparedTransactionSender, DropConnection } from './contracts';
 import type { usePreparedTransactionState } from './usePreparedTransactionState';
 import type { useCommerceModals } from './useCommerceModals';
 import type { usePreparedTransactionRecovery } from './usePreparedTransactionRecovery';
-import { PREPARED_TRANSACTION_SIGNED_SEND_TIMEOUT_MS, createPendingPreparedOperationId, pendingSubmittedTransactionKey } from './transactionSupport';
+import { PREPARED_TRANSACTION_SIGNED_SEND_TIMEOUT_MS, createPendingPreparedOperationId, isUserRejectedError } from './transactionSupport';
 
 type DeliveryActionOptions = Omit<CommerceWalletContext, 'owner'> & {
   requireKnownDropConfig: (dropId: string | undefined, context: string) => FrontendDeploymentConfig;
@@ -34,7 +33,6 @@ type DeliveryActionOptions = Omit<CommerceWalletContext, 'owner'> & {
   hideAssetsForWallet: (wallet: string, ids: readonly string[]) => void;
   refetchInventory: CommerceInventoryRefresh;
   refreshProfileState: () => Promise<unknown>;
-  runDeliveryRecovery: DeliveryRecovery;
 };
 
 export function useDeliveryActions({
@@ -64,7 +62,6 @@ export function useDeliveryActions({
   hideAssetsForWallet,
   refetchInventory,
   refreshProfileState,
-  runDeliveryRecovery,
 }: DeliveryActionOptions) {
   const {
     pendingDeliveryItemIds,
@@ -75,7 +72,7 @@ export function useDeliveryActions({
     forgetPendingPreparedTransaction,
   } = prepared;
   const { deliveryOpen, setDeliveryOpen, deliveryActionGenerationRef } = modals;
-  const { startShipmentRefresh, reconcilePendingPreparedTransaction } = recovery;
+  const { startShipmentRefresh, reconcilePendingPreparedTransaction, followUpDelivery, isViewingWallet, captureWalletSession } = recovery;
   useEffect(() => {
     if (!deliveryOpen || awaitingSignIn || canShipSelected || pendingDeliveryItemIds.size) return;
     setDeliveryOpen(false);
@@ -115,10 +112,12 @@ export function useDeliveryActions({
     const deliveryWallet = publicKey.toBase58();
     const deliveryGeneration = ++deliveryActionGenerationRef.current;
     const deliverableIds = deliverableItems.map((item) => item.id);
+    let deliverySession: ReturnType<typeof captureWalletSession> = null;
     const deliveryUiIsCurrent = () => (
       deliveryActionGenerationRef.current === deliveryGeneration &&
       connectedWalletRef.current === deliveryWallet &&
-      ownerRef.current === deliveryWallet
+      ownerRef.current === deliveryWallet &&
+      (!deliverySession || deliverySession.isCurrent())
     );
     const deliveryTransaction = createPreparedTransactionCoordinator('delivery', {
       wallet: deliveryWallet,
@@ -164,9 +163,13 @@ export function useDeliveryActions({
       const deliveryConnection = getDropConnection(deliveryDrop.dropId);
       const signedIn = await ensureSignedIn();
       if (!signedIn) return;
+      deliverySession = captureWalletSession(deliveryWallet);
+      if (!deliverySession) return;
+      const { signal, isCurrent: sessionIsCurrent } = deliverySession;
       assertDeliveryWalletCurrent();
+      const preparation = { signal, onDispatch: assertDeliveryWalletCurrent };
       const { cipherText, hint } = encryptAddressPayload(formatted, encryptionKey);
-      const saved = await saveEncryptedAddress(cipherText, country, hint, email, countryCode);
+      const saved = await saveEncryptedAddress(cipherText, country, hint, email, countryCode, preparation);
       assertDeliveryWalletCurrent();
 
       const requestTx = async () => {
@@ -175,6 +178,7 @@ export function useDeliveryActions({
           deliveryWallet,
           { itemIds: deliverableIds, addressId: saved.id },
           deliveryDrop.dropId,
+          preparation,
         );
         assertDeliveryWalletCurrent();
         return prepared;
@@ -218,33 +222,20 @@ export function useDeliveryActions({
           hideAssetsForWallet(deliveryWallet, deliverableIds);
         },
         onPending: (pendingSubmission) => {
-          startShipmentRefresh(
-            pendingSubmission.wallet,
-            pendingSubmission.dropId,
-            pendingSubmission.deliveryId,
-            pendingSubmittedTransactionKey(pendingSubmission),
-          );
           if (deliveryUiIsCurrent()) {
             showToast(
               `Shipment submitted · id ${pendingSubmission.deliveryId} · confirmation pending · ${shortAddress(pendingSubmission.signature)}`,
             );
           }
-          const recovery = runDeliveryRecovery({
-            dropId: pendingSubmission.dropId,
-            deliveryId: pendingSubmission.deliveryId,
-            force: true,
-          });
-          void recovery.catch(() => undefined);
           void reconcilePendingPreparedTransaction(pendingSubmission).catch(() => undefined);
         },
         beforeRetry: () => {
-          if (deliveryUiIsCurrent()) {
-            showToast('Prepared transaction expired before you approved it. Preparing a fresh one…');
-          }
+          if (!deliveryUiIsCurrent()) return false;
+          showToast('Prepared transaction expired before you approved it. Preparing a fresh one…');
           return true;
         },
       });
-      if (result.status !== 'confirmed') return;
+      if (result.status !== 'confirmed' || !sessionIsCurrent()) return;
       const { context: resp, signature: sig } = result;
       const idSuffix = resp.deliveryId ? ` · id ${resp.deliveryId}` : '';
       if (deliveryUiIsCurrent()) showToast(`Shipment submitted${idSuffix} · ${sig}`);
@@ -253,16 +244,20 @@ export function useDeliveryActions({
         setDeliveryOpen(false);
         removeSelected(deliverableIds);
       }
-      void refetchInventory().catch((err) => {
-        console.warn('[mons] failed to refresh inventory after shipment', err);
-      });
+      if (isViewingWallet(deliveryWallet)) {
+        void refetchInventory().catch((err) => {
+          console.warn('[mons] failed to refresh inventory after shipment', err);
+        });
+      }
       const deliveryId = resp.deliveryId;
       if (deliveryId) {
         startShipmentRefresh(deliveryWallet, deliveryDrop.dropId, deliveryId);
         try {
           if (deliveryUiIsCurrent()) showToast(`Shipment submitted${idSuffix} · ${sig} · issuing receipts…`);
           const issued = await retryWithBackoff(
-            () => issueReceipts(deliveryWallet, deliveryId, sig, deliveryDrop.dropId),
+            () => sessionIsCurrent()
+              ? issueReceipts(deliveryWallet, deliveryId, sig, deliveryDrop.dropId, signal)
+              : Promise.resolve(null),
             {
               maxAttempts: 3,
               baseDelayMs: 500,
@@ -270,34 +265,28 @@ export function useDeliveryActions({
               shouldRetry: isRetryableReceiptIssuanceError,
             },
           );
-          const minted = Number(issued?.receiptsMinted || 0);
+          if (!issued || !sessionIsCurrent()) return;
+          const minted = Number(issued.receiptsMinted || 0);
           if (deliveryUiIsCurrent()) {
             showToast(`Shipment submitted${idSuffix} · ${sig} · receipts issued (${minted})`);
           }
-          await Promise.all([
-            refetchInventory().catch((err) => {
-              console.warn('[mons] failed to refresh inventory after issuing shipment receipts', err);
-            }),
-            refreshProfileState().catch((err) => {
-              console.warn('[mons] failed to refresh shipments after issuing shipment receipts', err);
-            }),
-          ]);
+          await followUpDelivery(deliveryWallet, deliveryDrop.dropId, deliveryId, 'refresh');
         } catch (err) {
+          if (!sessionIsCurrent()) return;
           console.warn('Direct issueReceipts failed, starting background recovery', err);
-          void refreshProfileState().catch((refreshErr) => {
-            console.warn('[mons] failed to refresh shipment before recovery', refreshErr);
-          });
-          void runDeliveryRecovery({
-            dropId: deliveryDrop.dropId,
-            deliveryId,
-            force: true,
-          });
+          if (isViewingWallet(deliveryWallet)) {
+            void refreshProfileState().catch((refreshErr) => {
+              console.warn('[mons] failed to refresh shipment before recovery', refreshErr);
+            });
+          }
+          followUpDelivery(deliveryWallet, deliveryDrop.dropId, deliveryId, 'recover');
           if (deliveryUiIsCurrent()) {
             showToast(`Shipment submitted${idSuffix} · ${sig} · receipts recovering in background`);
           }
         }
       }
     } catch (err) {
+      if (deliverySession && !deliverySession.isCurrent()) return;
       console.error(err);
       if (deliveryUiIsCurrent() && !isUserRejectedError(err)) {
         showToast(err instanceof Error ? err.message : 'Failed to ship');
