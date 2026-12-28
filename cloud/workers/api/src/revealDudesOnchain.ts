@@ -1,16 +1,9 @@
-import { matchesCommittedDropConfig } from './committedDropConfig.js';
+import { validateOpeningConfig } from './boxMinterConfigRead.js';
+import { createSolanaPreparationReads } from './solanaPreparationReads.js';
 import { PublicKey } from '@solana/web3.js';
 import { HELIUS_COLLECTION_GROUPING_OPTIONS } from '../../../../shared/dasAssetCollections.js';
 import type { DasAsset } from '../../../../shared/dasAsset.js';
-import {
-  normalizeBoxMinterMetadataBaseForComparison,
-} from '../../../../shared/deploymentCore.js';
 import { DEPLOYMENT_DROPS, projectDeploymentPaymentRouting, type DeploymentRegistryDrop } from '../../../../shared/deploymentRegistry.js';
-import {
-  BoxMinterConfigCodecError,
-  decodeBoxMinterConfigData,
-  type DecodedBoxMinterConfigData,
-} from '../../../../shared/boxMinterConfigCodec.js';
 import { BOX_MINTER_PENDING_OPEN_SEED } from '../../../../shared/boxMinterProtocol.js';
 import { decodePendingOpenData } from '../../../../shared/pendingOpenCodec.js';
 import { isTransientShopRpcError } from '../../../../shared/solanaRpcProxy.js';
@@ -19,13 +12,11 @@ import { isSignalCancellationError } from './boundedRequest.js';
 import { isRecord } from './dataAccess.js';
 import {
   createSolanaProvider,
-  parseSolanaRpcAccount,
   SolanaProviderError,
   type SolanaRetryPolicy,
 } from './solanaProvider.js';
 import { readLatestBlockhashWithContext } from './solanaRpcReads.js';
 import {
-  MPL_CORE_PROGRAM_ID,
   RevealDudesError,
   RevealRpcError,
   type ProviderContext,
@@ -96,69 +87,26 @@ export async function rpcCall(
   }
 }
 
-function parseRpcAccount(value: unknown, label: string): { owner: PublicKey; data: Uint8Array } {
-  try {
-    return parseSolanaRpcAccount(value, { maxEncodedBytes: PROVIDER_MAX_BYTES });
-  } catch (error) {
-    if (error instanceof SolanaProviderError && error.reason === 'account-shape') {
-      throw new RevealDudesError('failed-precondition', `${label} is invalid.`);
-    }
-    throw new RevealDudesError('unavailable', 'Reveal provider returned invalid account data.');
-  }
-}
+const { loadConfig, parseAccount, loadLatestBlockhash } = createSolanaPreparationReads({
+  error: RevealDudesError,
+  providerName: 'Reveal provider',
+  rpcCall,
+  maxEncodedBytes: PROVIDER_MAX_BYTES,
+  config: { collection: 'owner-only', diagnostics: 'opening' },
+  blockhash: readLatestBlockhashWithContext,
+});
 
+export { loadLatestBlockhash };
 
 export async function validateOnchainConfig(
   context: ProviderContext,
   runtime: RevealRuntime,
 ): Promise<{ admin: PublicKey; coreCollection: PublicKey }> {
-  const result = await rpcCall(context, runtime, 'getMultipleAccounts', [[
-    runtime.collectionMint.toBase58(),
-    runtime.boxMinterConfigPda.toBase58(),
-  ], { commitment: 'confirmed', encoding: 'base64' }]);
-  if (!isRecord(result) || !Array.isArray(result.value) || result.value.length !== 2) {
-    throw new RevealDudesError('unavailable', 'Reveal provider returned an invalid account response.');
-  }
-  if (!result.value[0] || !result.value[1]) {
-    throw new RevealDudesError('failed-precondition', 'On-chain mint configuration is missing.', { dropId: runtime.dropId });
-  }
-  const collection = parseRpcAccount(result.value[0], 'COLLECTION_MINT');
-  const config = parseRpcAccount(result.value[1], 'BOX_MINTER_CONFIG_PDA');
-  if (!collection.owner.equals(MPL_CORE_PROGRAM_ID)) {
-    throw new RevealDudesError('failed-precondition', 'COLLECTION_MINT is not an MPL Core collection account.');
-  }
-  if (!config.owner.equals(runtime.boxMinterProgramId)) {
-    throw new RevealDudesError('failed-precondition', 'BOX_MINTER_CONFIG_PDA has an unexpected owner.');
-  }
-  let decoded: DecodedBoxMinterConfigData;
-  try {
-    decoded = decodeBoxMinterConfigData(config.data, {
-      validateDiscriminator: true,
-      validateItemsPerBox: true,
-      normalizeDiscountMintsPerWallet: true,
-      decodeExtensions: true,
-    });
-  } catch (error) {
-    if (error instanceof BoxMinterConfigCodecError) {
-      throw new RevealDudesError('failed-precondition', error.message, error.details);
-    }
-    throw error;
-  }
-  const coreCollection = new PublicKey(decoded.coreCollection);
-  if (
-    !matchesCommittedDropConfig(decoded, {
-      ...runtime.config,
-      ...projectDeploymentPaymentRouting(runtime.config),
-      collectionMint: runtime.collectionMint.toBase58(),
-      itemsPerBox: runtime.itemsPerBox,
-    }, 'operations')
-  ) {
-    throw new RevealDudesError('failed-precondition', 'Committed drop configuration does not match the on-chain config.', {
-      dropId: runtime.dropId,
-      configuredMetadataBase: runtime.config.metadataBase,
-      onchainMetadataBase: normalizeBoxMinterMetadataBaseForComparison(decoded.uriBase),
-    });
-  }
+  const decoded = await loadConfig(context, runtime);
+  const coreCollection = validateOpeningConfig({
+    ...runtime,
+    config: { ...runtime.config, ...projectDeploymentPaymentRouting(runtime.config) },
+  }, decoded, RevealDudesError);
   return { admin: new PublicKey(decoded.admin), coreCollection };
 }
 
@@ -199,7 +147,7 @@ export async function loadPendingOpen(
       { pending: pendingPda.toBase58(), boxAssetId: boxAsset.toBase58() },
     );
   }
-  const account = parseRpcAccount(value, 'Pending open');
+  const account = parseAccount(value, 'Pending open');
   if (!account.owner.equals(runtime.boxMinterProgramId)) {
     throw new RevealDudesError('failed-precondition', 'Pending open has an unexpected owner.');
   }
@@ -240,14 +188,4 @@ export async function loadPendingOpen(
     dudeAssets: decoded.dudeAssets.map((bytes) => new PublicKey(bytes)),
     layout: decoded.layout,
   };
-}
-
-export async function loadLatestBlockhash(
-  context: ProviderContext,
-  runtime: RevealRuntime,
-): Promise<{ blockhash: string; blockhashContextSlot: number }> {
-  return readLatestBlockhashWithContext({
-    rpc: (method, params) => rpcCall(context, runtime, method, params),
-    invalidResponse: () => new RevealDudesError('unavailable', 'Reveal provider returned an invalid blockhash.'),
-  });
 }

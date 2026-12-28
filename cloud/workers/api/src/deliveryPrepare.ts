@@ -17,7 +17,6 @@ import {
   type ApiDropConfig,
 } from './dropConfig.js';
 import { dropDeliveryOrderPath } from './dropPaths.js';
-import { readBoxMinterConfig } from './boxMinterConfigRead.js';
 import {
   isBoxMinterDiscountMintsPerWallet,
 } from '../../../../shared/boxMinterProtocol.js';
@@ -27,10 +26,7 @@ import type {
 } from '../../../../shared/contracts.js';
 import { DELIVERY_PREPARE_ATTEMPT_HEADER } from '../../../../shared/contracts.js';
 import { normalizeCountryCode } from '../../../../shared/countryNormalization.js';
-import {
-  normalizeDropId,
-  type SolanaCluster,
-} from '../../../../shared/deploymentCore.js';
+import { normalizeDropId } from '../../../../shared/deploymentCore.js';
 import {
   dasAssetBoxId,
   dasAssetDudeId,
@@ -39,7 +35,6 @@ import {
 } from '../../../../shared/dasAsset.js';
 import { uniqueAssetGroupingCollectionMint } from '../../../../shared/dasAssetCollections.js';
 import { DELIVERY_RECOVERY_PREPARED_CHECK_DELAYS_MS } from '../../../../shared/deliveryRecovery.js';
-import { HELIUS_SEARCH_ASSETS_MAX_PAGE_BYTES } from '../../../../shared/heliusDas.js';
 import {
   MPL_CORE_PROGRAM_ADDRESS,
   SPL_NOOP_PROGRAM_ADDRESS,
@@ -67,17 +62,12 @@ import {
 import { isRecord, ProfileReadError } from './dataAccess.js';
 import { apiErrorBody, apiResponse, httpStatusForApiErrorCode, jsonResponse, type ApiErrorLike } from './httpResponse.js';
 import {
-  parseSolanaRpcAccount,
-  SolanaProviderError,
-} from './solanaProvider.js';
-import { translateSolanaProviderError } from './solanaProviderErrors.js';
-import {
   createSolanaReadProvider,
   SOLANA_TRANSIENT_RPC_READ_RETRY,
   SOLANA_REST_READ_RETRY,
   type SolanaReadProviderContext as ProviderContext,
 } from './solanaReadProvider.js';
-import { readLatestBlockhashWithContext, readSolanaLookupTable } from './solanaRpcReads.js';
+import { readLatestBlockhashWithContext } from './solanaRpcReads.js';
 import { isTransactionEncodingTooLarge, SOLANA_MAX_RAW_TX_BYTES } from './solanaTransaction.js';
 import {
   CommerceWriteConflict,
@@ -110,9 +100,6 @@ const REQUEST_MAX_BYTES = 4096;
 const HANDLER_TIMEOUT_MS = 55_000;
 const CLEANUP_TIMEOUT_MS = 5_000;
 const PROVIDER_CONCURRENCY = 3;
-const ASSET_FETCH_MAX_ATTEMPTS = 6;
-const ASSET_FETCH_MAX_WAIT_MS = 12_000;
-const ASSET_FETCH_RETRY_BASE_DELAY_MS = 300;
 const MAX_DELIVERY_ITEMS = 32;
 const MAX_DELIVERY_ID_ATTEMPTS = 16;
 const DUMMY_BLOCKHASH = '11111111111111111111111111111111';
@@ -134,18 +121,7 @@ type DeliveryPrepareEnv = Pick<
   'COSIGNER_SECRET' | 'HELIUS_API_KEY'
 > & Pick<Env, 'COMMERCE_DB'> & Partial<Pick<Env, 'OPS_DB'>>;
 
-type DeliveryRuntime = {
-  config: ApiDropConfig;
-  dropId: string;
-  cluster: SolanaCluster;
-  boxMinterProgramId: PublicKey;
-  boxMinterConfigPda: PublicKey;
-  collectionMint: PublicKey;
-  deliveryLookupTable?: PublicKey;
-  itemsPerBox: number;
-  maxSupply: number;
-  maxDudeId: number;
-};
+type DeliveryRuntime = ReturnType<typeof buildRuntime>;
 
 type OnchainState = {
   admin: PublicKey;
@@ -251,7 +227,7 @@ function canonicalPublicKey(value: string, label: string): PublicKey {
   }
 }
 
-function buildRuntime(config: ApiDropConfig): DeliveryRuntime {
+function buildRuntime(config: ApiDropConfig) {
   return {
     ...buildDeliveryDropRuntime(config, {
       error: DeliveryPrepareError,
@@ -268,95 +244,21 @@ function clusterSharesCollection(runtime: DeliveryRuntime): boolean {
     candidate.collectionMint === runtime.collectionMint.toBase58());
 }
 
-function provider(context: ProviderContext, runtime: DeliveryRuntime) {
-  return createSolanaReadProvider(context, runtime.cluster, 'delivery-prepare', SOLANA_TRANSIENT_RPC_READ_RETRY);
-}
+const { rpcCall, fetchAsset, loadConfig, loadLatestBlockhash, loadLookupTable } = createSolanaReadProvider({
+  error: DeliveryPrepareError,
+  providerName: 'Delivery provider',
+  requestIdPrefix: 'delivery-prepare',
+  notFound: failure => failure.resource === 'asset' ? new DeliveryPrepareError('not-found', 'Asset not found.') : undefined,
+  retry: SOLANA_TRANSIENT_RPC_READ_RETRY,
+  restRetry: SOLANA_REST_READ_RETRY,
+  indexingRetry: { attempts: 6, baseDelayMs: 300, maxElapsedMs: 12_000, capDelayToRemaining: true },
+  config: { collection: 'collection-v1', diagnostics: 'delivery' },
+  blockhash: readLatestBlockhashWithContext,
+  lookupTable: { missing: 'error', inactive: 'error' },
+});
 
-function translateProviderError(
-  context: ProviderContext,
-  error: unknown,
-): DeliveryPrepareError {
-  return translateSolanaProviderError(error, {
-    signal: context.signal,
-    providerName: 'Delivery provider',
-    createError: (code, message, details) => new DeliveryPrepareError(code, message, details),
-    notFound: (failure) => failure.resource === 'asset'
-      ? new DeliveryPrepareError('not-found', 'Asset not found.')
-      : undefined,
-  });
-}
-
-async function rpcCall(
-  context: ProviderContext,
-  runtime: DeliveryRuntime,
-  method: string,
-  params: unknown,
-): Promise<unknown> {
-  try {
-    return await provider(context, runtime).rpc(method, params);
-  } catch (error) {
-    throw translateProviderError(context, error);
-  }
-}
-
-async function fetchAsset(
-  context: ProviderContext,
-  runtime: DeliveryRuntime,
-  assetId: string,
-): Promise<DasAsset> {
-  try {
-    return await provider(context, runtime).getAsset(assetId, {
-      indexingRetry: {
-        attempts: ASSET_FETCH_MAX_ATTEMPTS,
-        baseDelayMs: ASSET_FETCH_RETRY_BASE_DELAY_MS,
-        capDelayToRemaining: true,
-        maxElapsedMs: ASSET_FETCH_MAX_WAIT_MS,
-      },
-      restRetry: SOLANA_REST_READ_RETRY,
-    });
-  } catch (error) {
-    throw translateProviderError(context, error);
-  }
-}
-
-function parseRpcAccount(value: unknown, label: string): { owner: PublicKey; data: Uint8Array } {
-  try {
-    return parseSolanaRpcAccount(value, { maxEncodedBytes: HELIUS_SEARCH_ASSETS_MAX_PAGE_BYTES });
-  } catch (error) {
-    if (error instanceof SolanaProviderError && error.reason === 'account-shape') {
-      throw new DeliveryPrepareError('failed-precondition', `${label} is invalid.`);
-    }
-    throw new DeliveryPrepareError('unavailable', 'Delivery provider returned invalid account data.');
-  }
-}
-
-
-async function loadOnchainState(
-  context: ProviderContext,
-  runtime: DeliveryRuntime,
-): Promise<OnchainState> {
-  const decoded = await readBoxMinterConfig({
-    rpc: (method, params) => rpcCall(context, runtime, method, params),
-    collectionMint: runtime.collectionMint,
-    configPda: runtime.boxMinterConfigPda,
-    programId: runtime.boxMinterProgramId,
-    parseAccount: parseRpcAccount,
-    collectionPolicy: 'collection-v1',
-    errors: {
-      invalidResponse: () => new DeliveryPrepareError('unavailable', 'Delivery provider returned an invalid account response.'),
-      missingCollection: () => new DeliveryPrepareError('failed-precondition', 'Configured collection was not found on-chain.', {
-        collection: runtime.collectionMint.toBase58(),
-        dropId: runtime.dropId,
-      }),
-      missingConfig: () => new DeliveryPrepareError('failed-precondition', 'Box minter config PDA not found.', {
-        configPda: runtime.boxMinterConfigPda.toBase58(),
-        dropId: runtime.dropId,
-      }),
-      invalidCollection: () => new DeliveryPrepareError('failed-precondition', 'Configured collection is not an MPL Core collection.'),
-      invalidConfigOwner: () => new DeliveryPrepareError('failed-precondition', 'Box minter config PDA has an unexpected owner.'),
-      invalidConfig: (error) => new DeliveryPrepareError('failed-precondition', error.message, error.details),
-    },
-  });
+async function loadOnchainState(context: ProviderContext, runtime: DeliveryRuntime): Promise<OnchainState> {
+  const decoded = await loadConfig(context, runtime);
   const admin = new PublicKey(decoded.admin);
   const treasury = new PublicKey(decoded.treasury);
   const coreCollection = new PublicKey(decoded.coreCollection);
@@ -374,31 +276,6 @@ async function loadOnchainState(
     });
   }
   return { admin, treasury, coreCollection };
-}
-
-async function loadLatestBlockhash(
-  context: ProviderContext,
-  runtime: DeliveryRuntime,
-): Promise<{ blockhash: string; blockhashContextSlot: number }> {
-  return readLatestBlockhashWithContext({
-    rpc: (method, params) => rpcCall(context, runtime, method, params),
-    invalidResponse: () => new DeliveryPrepareError('unavailable', 'Delivery provider returned an invalid blockhash.'),
-  });
-}
-
-async function loadLookupTable(
-  context: ProviderContext,
-  runtime: DeliveryRuntime,
-): Promise<AddressLookupTableAccount[]> {
-  return readSolanaLookupTable({
-    rpc: (method, params) => rpcCall(context, runtime, method, params),
-    address: runtime.deliveryLookupTable,
-    parseAccount: (value) => parseRpcAccount(value, 'DELIVERY_LOOKUP_TABLE'),
-    label: 'DELIVERY_LOOKUP_TABLE',
-    missing: 'error',
-    inactive: 'error',
-    configurationError: (message) => new DeliveryPrepareError('failed-precondition', message),
-  });
 }
 
 async function deliveryPdaExists(

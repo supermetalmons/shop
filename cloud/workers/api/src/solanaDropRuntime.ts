@@ -1,10 +1,17 @@
 import { PublicKey } from '@solana/web3.js';
-import { BOX_MINTER_CONFIG_SEED, isConfiguredBoxMinterItemsPerBox } from '../../../../shared/boxMinterProtocol.js';
+import {
+  BOX_MINTER_CONFIG_SEED,
+  BOX_MINTER_MIN_OPENABLE_ITEMS_PER_BOX,
+  isConfiguredBoxMinterItemsPerBox,
+} from '../../../../shared/boxMinterProtocol.js';
 import { normalizeDropId } from '../../../../shared/deploymentCore.js';
+import type { DeploymentRegistryDrop } from '../../../../shared/deploymentRegistry.js';
 import { resolveDropConfigRole } from '../../../../shared/dropConfigRoles.js';
 import { resolveDropMaxFigureId } from '../../../../shared/dropFigureIds.js';
 import type { ApiDropConfig } from './dropConfig.js';
+import type { ReceiptDropIdentity } from './receiptProof.js';
 
+type DropConfig = ApiDropConfig | DeploymentRegistryDrop;
 type RuntimeErrorConstructor = new (code: 'failed-precondition', message: string, details?: unknown) => Error;
 type RuntimeOptions = {
   error: RuntimeErrorConstructor;
@@ -36,7 +43,7 @@ export function configuredDropPublicKey(
   return key;
 }
 
-function dropRuntimeValues(config: ApiDropConfig) {
+function dropRuntimeValues(config: DropConfig) {
   return {
     dropId: normalizeDropId(config.dropId),
     itemsPerBox: Number(config.itemsPerBox),
@@ -51,8 +58,8 @@ function validDropRuntimeValues(values: ReturnType<typeof dropRuntimeValues>): b
     Number.isSafeInteger(values.maxDudeId) && values.maxDudeId <= 0xffff;
 }
 
-function dropRuntimeIdentity(
-  config: ApiDropConfig,
+function dropRuntimeIdentity<Config extends DropConfig>(
+  config: Config,
   ErrorType: RuntimeErrorConstructor,
   defaultConfigPdaAsMissing = false,
 ) {
@@ -69,6 +76,26 @@ function dropRuntimeIdentity(
     boxMinterProgramId,
     boxMinterConfigPda,
     collectionMint: configuredDropPublicKey('COLLECTION_MINT', config.collectionMint, ErrorType),
+  };
+}
+
+export function buildOpeningDropRuntime<Config extends DropConfig>(
+  config: Config,
+  options: RuntimeOptions & { dropId?: string },
+) {
+  const { dropId, itemsPerBox, maxSupply, maxDudeId } = dropRuntimeValues(config);
+  if (
+    itemsPerBox < BOX_MINTER_MIN_OPENABLE_ITEMS_PER_BOX ||
+    !Number.isInteger(maxSupply) || maxSupply < 1 ||
+    !Number.isSafeInteger(maxDudeId) || maxDudeId > 0xffff
+  ) {
+    throw new options.error('failed-precondition', options.invalidConfigurationMessage);
+  }
+  return {
+    ...dropRuntimeIdentity(config, options.error),
+    dropId: options.dropId ?? dropId,
+    itemsPerBox,
+    maxDudeId,
   };
 }
 
@@ -105,5 +132,29 @@ export function buildReceiptDropRuntime(config: ApiDropConfig, options: RuntimeO
     receiptsTreeCanopyDepth,
     ...values,
     receiptMaxId,
+  };
+}
+
+type ReceiptRuntime = ReturnType<typeof buildReceiptDropRuntime>;
+
+export function receiptDropIdentity(
+  runtime: Pick<ReceiptRuntime, 'collectionMint' | 'config' | 'receiptsMerkleTree' | 'receiptMaxId'>,
+): ReceiptDropIdentity {
+  return {
+    collectionMintStr: runtime.collectionMint.toBase58(),
+    metadataBase: runtime.config.metadataBase,
+    metadataBaseAliases: runtime.config.metadataBaseAliases,
+    receiptsMerkleTree: runtime.receiptsMerkleTree,
+    receiptPoolId: runtime.config.receiptPoolId,
+    receiptMaxId: runtime.receiptMaxId,
+  };
+}
+
+export function receiptProofTree(
+  runtime: Pick<ReceiptRuntime, 'receiptsMerkleTree' | 'receiptsTreeMaxDepth' | 'receiptsTreeCanopyDepth'>,
+) {
+  return {
+    expectedTree: runtime.receiptsMerkleTree,
+    dimensions: { maxDepth: runtime.receiptsTreeMaxDepth, canopyDepth: runtime.receiptsTreeCanopyDepth },
   };
 }

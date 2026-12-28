@@ -88,21 +88,25 @@ function context(result: unknown, requests: unknown[] = []): ProviderContext {
 const adapters = [
   {
     name: 'delivery', errorName: 'DeliveryPrepareError', providerName: 'Delivery',
+    requestPrefix: 'delivery-prepare', transientRpcAttempts: 2,
     load: (provider: ProviderContext, drop = DROP) =>
       deliveryPrepareTestHooks.loadOnchainState(provider, deliveryPrepareTestHooks.buildRuntime(drop)),
   },
   {
     name: 'receipt transfer', errorName: 'ReceiptTransferError', providerName: 'Receipt transfer',
+    requestPrefix: 'receipt-transfer', transientRpcAttempts: 1,
     load: (provider: ProviderContext, drop = DROP) =>
       receiptTransferTestHooks.loadOnchainState(provider, receiptTransferTestHooks.buildRuntime(drop)),
   },
   {
     name: 'IRL claim', errorName: 'IrlClaimError', providerName: 'Claim',
+    requestPrefix: 'irl-claim', transientRpcAttempts: 1,
     load: (provider: ProviderContext, drop = DROP) =>
       irlClaimTestHooks.loadOnchainState(provider, irlClaimTestHooks.buildRuntime(drop)),
   },
   {
     name: 'admin redeem', errorName: 'AdminIrlRedeemPrepareError', providerName: 'Admin IRL redeem',
+    requestPrefix: 'admin-irl-redeem', transientRpcAttempts: 1,
     load: (provider: ProviderContext, drop = DROP) => loadAdminState(provider, buildAdminRuntime(drop)),
   },
 ] as const;
@@ -217,6 +221,23 @@ for (const adapter of adapters) {
         ? 'Committed drop configuration does not match the on-chain config.'
         : 'Committed operations configuration does not match the on-chain config.',
     });
+  });
+
+  test(`${adapter.name} keeps its retry limit and diagnostics for transient config RPC errors`, async () => {
+    const ids: string[] = [];
+    await assert.rejects(adapter.load({
+      apiKey: 'test-key', signal: new AbortController().signal,
+      providerFetch: async (_input, init) => {
+        const { id } = JSON.parse(String(init?.body)) as { id: string };
+        ids.push(id);
+        return Response.json({ jsonrpc: '2.0', id, error: { code: -32005, message: 'temporarily unavailable' } });
+      },
+    }), {
+      name: adapter.errorName, code: 'unavailable',
+      message: `${adapter.providerName} provider is temporarily unavailable.`,
+      details: { method: 'getMultipleAccounts', upstreamCode: -32005 },
+    });
+    assert.deepEqual(ids, Array(adapter.transientRpcAttempts).fill(`${adapter.requestPrefix}-getMultipleAccounts`));
   });
 
   test(`${adapter.name} preserves the original cancellation reason`, async () => {

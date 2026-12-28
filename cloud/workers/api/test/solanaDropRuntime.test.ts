@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PublicKey } from '@solana/web3.js';
+import { DEPLOYMENT_DROPS } from '../../../../shared/deploymentRegistry.ts';
+import { irlClaimTestHooks } from '../src/irlClaim.ts';
+import { runtimeForDrop as revealRuntime } from '../src/revealDudesDomain.ts';
 import { API_DROPS, type ApiDropConfig } from '../src/dropConfig.ts';
 import { buildRuntime as adminRuntime } from '../src/adminIrlRedeemRuntime.ts';
 import { deliveryPrepareTestHooks } from '../src/deliveryPrepare.ts';
@@ -150,5 +153,33 @@ test('runtime adapters require only the keys their operation uses', () => {
   }
   assert.throws(() => runtimeForDrop('unsupported_runtime_test'), {
     name: 'DeliveryReceiptError', code: 'invalid-argument', message: 'Unsupported dropId: unsupported_runtime_test',
+  });
+});
+
+test('claim and reveal share opening config selection and retain operation-specific requirements', t => {
+  const dropId = 'opening_runtime_test';
+  const config = { ...DROP, dropId, paymentRouting: undefined };
+  const singleton = PublicKey.findProgramAddressSync([Buffer.from('config')], new PublicKey(config.boxMinterProgramId))[0];
+  assert.equal(DEPLOYMENT_DROPS[dropId], undefined);
+  t.after(() => { delete DEPLOYMENT_DROPS[dropId]; });
+  for (const boxMinterConfigPda of [undefined, PublicKey.default.toBase58()]) {
+    const drop = DEPLOYMENT_DROPS[dropId] = { ...config, boxMinterConfigPda };
+    for (const runtime of [irlClaimTestHooks.buildRuntime(drop), revealRuntime(dropId)]) {
+      assert.ok(runtime.boxMinterConfigPda.equals(boxMinterConfigPda ? PublicKey.default : singleton));
+    }
+  }
+
+  const closed = DEPLOYMENT_DROPS[dropId] = { ...config, itemsPerBox: 0, boxMinterProgramId: 'invalid' };
+  assert.throws(() => revealRuntime(dropId), {
+    name: 'RevealDudesError', code: 'failed-precondition', message: 'This drop does not support opening.',
+  });
+  assert.throws(() => irlClaimTestHooks.buildRuntime(closed), {
+    name: 'IrlClaimError', code: 'failed-precondition', message: 'This drop does not use secret claim codes.',
+  });
+
+  const withoutTree = DEPLOYMENT_DROPS[dropId] = { ...config, receiptsMerkleTree: '' };
+  assert.doesNotThrow(() => revealRuntime(dropId));
+  assert.throws(() => irlClaimTestHooks.buildRuntime(withoutTree), {
+    name: 'IrlClaimError', code: 'failed-precondition', message: 'RECEIPTS_MERKLE_TREE is not configured.',
   });
 });

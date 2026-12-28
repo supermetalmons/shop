@@ -1,5 +1,5 @@
 import { commerceRoutes } from '../../../../shared/api/commerce.js';
-import { matchesCommittedDropConfig } from './committedDropConfig.js';
+import { validateReceiptConfig } from './boxMinterConfigRead.js';
 import { z } from 'zod';
 import {
   type AddressLookupTableAccount,
@@ -22,16 +22,12 @@ import {
 import {
   normalizeDropId,
   normalizeDropSalesMode,
-  type SolanaCluster,
 } from '../../../../shared/deploymentCore.js';
-import { readBoxMinterConfig } from './boxMinterConfigRead.js';
 import {
   BUBBLEGUM_PROGRAM_ADDRESS,
   MPL_ACCOUNT_COMPRESSION_PROGRAM_ADDRESS,
-  MPL_CORE_PROGRAM_ADDRESS,
   MPL_NOOP_PROGRAM_ADDRESS,
 } from '../../../../shared/solanaProgramAddresses.js';
-import { HELIUS_SEARCH_ASSETS_MAX_PAGE_BYTES } from '../../../../shared/heliusDas.js';
 import {
   assetMatchesReceiptDropIdentity,
   assetMatchesReceiptMetadataIdentity,
@@ -68,20 +64,16 @@ import {
 } from './deferredWork.js';
 import { isRecord, type ApiErrorCode } from './dataAccess.js';
 import { apiErrorBody, apiResponse, httpStatusForApiErrorCode, jsonResponse, type ApiErrorLike } from './httpResponse.js';
-import {
-  parseSolanaRpcAccount,
-  SolanaProviderError,
-} from './solanaProvider.js';
-import { translateSolanaProviderError } from './solanaProviderErrors.js';
+import { receiptReadNotFound } from './solanaProviderErrors.js';
 import {
   createSolanaReadProvider,
   SOLANA_READ_RETRY,
   SOLANA_REST_READ_RETRY,
   type SolanaReadProviderContext as ProviderContext,
 } from './solanaReadProvider.js';
-import { readLatestBlockhash, readSolanaLookupTable } from './solanaRpcReads.js';
+import { readLatestBlockhash } from './solanaRpcReads.js';
 import { buildSizedTransaction, SOLANA_MAX_RAW_TX_BYTES } from './solanaTransaction.js';
-import { buildReceiptDropRuntime } from './solanaDropRuntime.js';
+import { buildReceiptDropRuntime, receiptDropIdentity, receiptProofTree } from './solanaDropRuntime.js';
 
 export const RECEIPT_TRANSFER_PREPARE_PATH = commerceRoutes.transferPrepare.path;
 
@@ -92,7 +84,6 @@ const BURN_POLICY = { missingAssetResult: true, nonBooleanFlagIsBurnt: false } a
 const BUBBLEGUM_PROGRAM_ID = new PublicKey(BUBBLEGUM_PROGRAM_ADDRESS);
 const MPL_NOOP_PROGRAM_ID = new PublicKey(MPL_NOOP_PROGRAM_ADDRESS);
 const MPL_ACCOUNT_COMPRESSION_PROGRAM_ID = new PublicKey(MPL_ACCOUNT_COMPRESSION_PROGRAM_ADDRESS);
-const MPL_CORE_PROGRAM_ID = new PublicKey(MPL_CORE_PROGRAM_ADDRESS);
 
 const requestSchema = z.object({
   owner: z.string().min(1).max(64),
@@ -119,20 +110,7 @@ class ReceiptTransferError extends Error {
   }
 }
 
-type ReceiptTransferRuntime = {
-  config: ApiDropConfig;
-  dropId: string;
-  cluster: SolanaCluster;
-  boxMinterProgramId: PublicKey;
-  boxMinterConfigPda: PublicKey;
-  collectionMint: PublicKey;
-  receiptsMerkleTree: PublicKey;
-  deliveryLookupTable?: PublicKey;
-  receiptsTreeMaxDepth?: number;
-  receiptsTreeCanopyDepth: number;
-  receiptMaxId: number;
-  maxDudeId: number;
-};
+type ReceiptTransferRuntime = ReturnType<typeof buildRuntime>;
 
 type RateLimitContext = {
   database: ReceiptTransferRateLimitD1Database;
@@ -201,7 +179,7 @@ function canonicalPublicKey(value: string, label: string): PublicKey {
   }
 }
 
-function buildRuntime(config: ApiDropConfig): ReceiptTransferRuntime {
+function buildRuntime(config: ApiDropConfig) {
   const { itemsPerBox: _itemsPerBox, maxSupply: _maxSupply, ...runtime } = buildReceiptDropRuntime(config, {
     error: ReceiptTransferError,
     invalidConfigurationMessage: 'Receipt transfer drop configuration is invalid.',
@@ -209,159 +187,21 @@ function buildRuntime(config: ApiDropConfig): ReceiptTransferRuntime {
   return runtime;
 }
 
-function provider(context: ProviderContext, runtime: ReceiptTransferRuntime) {
-  return createSolanaReadProvider(context, runtime.cluster, 'receipt-transfer', SOLANA_READ_RETRY);
-}
+const { rpcCall, fetchAsset, fetchAssetProof, loadConfig, loadLatestBlockhash, loadLookupTable } = createSolanaReadProvider({
+  error: ReceiptTransferError,
+  providerName: 'Receipt transfer provider',
+  requestIdPrefix: 'receipt-transfer',
+  notFound: receiptReadNotFound(ReceiptTransferError),
+  retry: SOLANA_READ_RETRY,
+  restRetry: SOLANA_REST_READ_RETRY,
+  config: { collection: 'owner-only', diagnostics: 'receipt-transfer' },
+  blockhash: readLatestBlockhash,
+  lookupTable: { missing: 'empty', inactive: 'allow' },
+});
 
-function translateProviderError(
-  context: ProviderContext,
-  error: unknown,
-  assetId?: string,
-): ReceiptTransferError {
-  return translateSolanaProviderError(error, {
-    signal: context.signal,
-    providerName: 'Receipt transfer provider',
-    createError: (code, message, details) => new ReceiptTransferError(code, message, details),
-    notFound: (failure) => {
-      if (failure.method === 'getAssetRest') {
-        return new ReceiptTransferError('not-found', 'Asset not found.');
-      }
-      if (failure.method === 'getAssetProofRest') {
-        return new ReceiptTransferError('not-found', 'Asset proof not found');
-      }
-      if (failure.resource === 'asset-proof') {
-        return new ReceiptTransferError('not-found', 'Asset proof not found', { assetId });
-      }
-      return new ReceiptTransferError(
-        'not-found',
-        'Asset not found. If you just transferred or minted it, wait a few seconds and try again.',
-      );
-    },
-  });
-}
-
-async function rpcCall(
-  context: ProviderContext,
-  runtime: ReceiptTransferRuntime,
-  method: string,
-  params: unknown,
-): Promise<unknown> {
-  try {
-    return await provider(context, runtime).rpc(method, params);
-  } catch (error) {
-    throw translateProviderError(context, error);
-  }
-}
-
-async function fetchAsset(
-  context: ProviderContext,
-  runtime: ReceiptTransferRuntime,
-  assetId: string,
-): Promise<DasAsset> {
-  try {
-    return await provider(context, runtime).getAsset(assetId, {
-      restRetry: SOLANA_REST_READ_RETRY,
-    });
-  } catch (error) {
-    throw translateProviderError(context, error, assetId);
-  }
-}
-
-async function fetchAssetProof(
-  context: ProviderContext,
-  runtime: ReceiptTransferRuntime,
-  assetId: string,
-): Promise<Record<string, unknown>> {
-  try {
-    return await provider(context, runtime).getAssetProof(assetId, {
-      restRetry: SOLANA_REST_READ_RETRY,
-    });
-  } catch (error) {
-    throw translateProviderError(context, error, assetId);
-  }
-}
-
-function parseRpcAccount(value: unknown, label: string): { owner: PublicKey; data: Uint8Array } {
-  try {
-    return parseSolanaRpcAccount(value, { maxEncodedBytes: HELIUS_SEARCH_ASSETS_MAX_PAGE_BYTES });
-  } catch (error) {
-    if (error instanceof SolanaProviderError && error.reason === 'account-shape') {
-      throw new ReceiptTransferError('failed-precondition', `${label} is invalid.`);
-    }
-    throw new ReceiptTransferError('unavailable', 'Receipt transfer provider returned invalid account data.');
-  }
-}
-
-async function loadOnchainState(
-  context: ProviderContext,
-  runtime: ReceiptTransferRuntime,
-): Promise<OnchainState> {
-  const decoded = await readBoxMinterConfig({
-    rpc: (method, params) => rpcCall(context, runtime, method, params),
-    collectionMint: runtime.collectionMint,
-    configPda: runtime.boxMinterConfigPda,
-    programId: runtime.boxMinterProgramId,
-    parseAccount: parseRpcAccount,
-    collectionPolicy: 'owner-only',
-    errors: {
-      invalidResponse: () => new ReceiptTransferError('unavailable', 'Receipt transfer provider returned an invalid account response.'),
-      missingCollection: () => new ReceiptTransferError('failed-precondition', 'Configured receipt collection was not found on-chain.', {
-        collection: runtime.collectionMint.toBase58(),
-        dropId: runtime.dropId,
-      }),
-      missingConfig: () => new ReceiptTransferError('failed-precondition', 'Box minter config PDA not found.', {
-        configPda: runtime.boxMinterConfigPda.toBase58(),
-        dropId: runtime.dropId,
-      }),
-      invalidCollection: (actualOwner) => new ReceiptTransferError('failed-precondition', 'Configured receipt collection is not an MPL Core collection.', {
-        collection: runtime.collectionMint.toBase58(),
-        expectedOwner: MPL_CORE_PROGRAM_ID.toBase58(),
-        actualOwner: actualOwner.toBase58(),
-        dropId: runtime.dropId,
-      }),
-      invalidConfigOwner: (actualOwner) => new ReceiptTransferError('failed-precondition', 'Box minter config PDA has an unexpected owner.', {
-        configPda: runtime.boxMinterConfigPda.toBase58(),
-        expectedOwner: runtime.boxMinterProgramId.toBase58(),
-        actualOwner: actualOwner.toBase58(),
-        dropId: runtime.dropId,
-      }),
-      invalidConfig: (error) => new ReceiptTransferError('failed-precondition', error.message, error.details),
-    },
-  });
-  const coreCollection = new PublicKey(decoded.coreCollection);
-  if (runtime.config.operationsConfig && !matchesCommittedDropConfig(decoded, runtime.config, 'operations')) {
-    throw new ReceiptTransferError('failed-precondition', 'Committed operations configuration does not match the on-chain config.');
-  }
-  if (!coreCollection.equals(runtime.collectionMint)) {
-    throw new ReceiptTransferError('failed-precondition', 'COLLECTION_MINT does not match on-chain config', {
-      configured: runtime.collectionMint.toBase58(),
-      onchain: coreCollection.toBase58(),
-      dropId: runtime.dropId,
-    });
-  }
-  return { coreCollection };
-}
-
-async function loadLatestBlockhash(context: ProviderContext, runtime: ReceiptTransferRuntime): Promise<string> {
-  return readLatestBlockhash({
-    rpc: (method, params) => rpcCall(context, runtime, method, params),
-    invalidResponse: () => new ReceiptTransferError('unavailable', 'Receipt transfer provider returned an invalid blockhash.'),
-  });
-}
-
-async function loadLookupTable(
-  context: ProviderContext,
-  runtime: ReceiptTransferRuntime,
-): Promise<AddressLookupTableAccount[]> {
-  return readSolanaLookupTable({
-    rpc: (method, params) => rpcCall(context, runtime, method, params),
-    address: runtime.deliveryLookupTable,
-    parseAccount: (value) => parseRpcAccount(value, 'DELIVERY_LOOKUP_TABLE'),
-    label: 'DELIVERY_LOOKUP_TABLE',
-    missing: 'empty',
-    inactive: 'allow',
-    configurationError: (message) => new ReceiptTransferError('failed-precondition', message),
-  });
+async function loadOnchainState(context: ProviderContext, runtime: ReceiptTransferRuntime): Promise<OnchainState> {
+  const decoded = await loadConfig(context, runtime);
+  return { coreCollection: validateReceiptConfig(runtime, decoded, ReceiptTransferError) };
 }
 
 async function enforceRateLimit(
@@ -393,17 +233,6 @@ async function enforceRateLimit(
   }
 }
 
-function receiptDropIdentity(runtime: ReceiptTransferRuntime) {
-  return {
-    collectionMintStr: runtime.collectionMint.toBase58(),
-    metadataBase: runtime.config.metadataBase,
-    metadataBaseAliases: runtime.config.metadataBaseAliases,
-    receiptsMerkleTree: runtime.receiptsMerkleTree,
-    receiptPoolId: runtime.config.receiptPoolId,
-    receiptMaxId: runtime.receiptMaxId,
-  };
-}
-
 function receiptIdentityExpectation(
   asset: DasAsset,
   runtime: ReceiptTransferRuntime,
@@ -432,12 +261,8 @@ function parseProof(
     return decodeReceiptProof({
       asset,
       proof,
-      expectedTree: runtime.receiptsMerkleTree,
       expectedOwner: owner,
-      dimensions: {
-        maxDepth: runtime.receiptsTreeMaxDepth,
-        canopyDepth: runtime.receiptsTreeCanopyDepth,
-      },
+      ...receiptProofTree(runtime),
     });
   } catch (error) {
     if (!(error instanceof ReceiptProofDecodeError)) throw error;

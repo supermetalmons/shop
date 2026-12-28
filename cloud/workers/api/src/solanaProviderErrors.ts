@@ -30,3 +30,12 @@ export function translateSolanaProviderError<Failure extends Error>(error: unkno
   }
   return options.createError('unavailable', unavailable);
 }
+
+export function receiptReadNotFound(Failure: new (code: 'not-found', message: string, details?: unknown) => Error) {
+  return (failure: SolanaProviderError, assetId?: string) => {
+    if (failure.method === 'getAssetRest') return new Failure('not-found', 'Asset not found.');
+    if (failure.method === 'getAssetProofRest') return new Failure('not-found', 'Asset proof not found');
+    if (failure.resource === 'asset-proof') return new Failure('not-found', 'Asset proof not found', { assetId });
+    return new Failure('not-found', 'Asset not found. If you just transferred or minted it, wait a few seconds and try again.');
+  };
+}

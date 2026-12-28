@@ -8,7 +8,7 @@ import { isRecord } from './dataAccess.js';
 
 type RpcRead = (method: string, params: unknown) => Promise<unknown>;
 
-type BlockhashReadOptions = Readonly<{
+export type BlockhashReadOptions = Readonly<{
   rpc: RpcRead;
   invalidResponse: () => Error;
 }>;
@@ -46,13 +46,16 @@ export async function readLatestBlockhashWithContext(
   return { blockhash, blockhashContextSlot: Number(context.slot) };
 }
 
-export async function readSolanaLookupTable(options: Readonly<{
+export type SolanaLookupTablePolicy = Readonly<{
+  missing: 'error' | 'empty';
+  inactive: 'error' | 'empty' | 'allow';
+}>;
+
+export async function readSolanaLookupTable(options: SolanaLookupTablePolicy & Readonly<{
   rpc: RpcRead;
   address: PublicKey | undefined;
   parseAccount: (value: unknown) => { owner: PublicKey; data: Uint8Array };
   label: string;
-  missing: 'error' | 'empty';
-  inactive: 'error' | 'empty' | 'allow';
   configurationError: (message: string) => Error;
 }>): Promise<AddressLookupTableAccount[]> {
   if (!options.address) return [];

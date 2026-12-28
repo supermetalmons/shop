@@ -1,7 +1,6 @@
 import { commerceRoutes } from '../../../../shared/api/commerce.js';
-import { resolveDropConfigRole } from '../../../../shared/dropConfigRoles.js';
-import { resolveDropMaxFigureId } from '../../../../shared/dropFigureIds.js';
-import { matchesCommittedDropConfig } from './committedDropConfig.js';
+import { buildOpeningDropRuntime, configuredDropPublicKey, receiptProofTree } from './solanaDropRuntime.js';
+import { validateOpeningConfig } from './boxMinterConfigRead.js';
 import {
   type AddressLookupTableAccount,
   ComputeBudgetProgram,
@@ -26,16 +25,7 @@ import {
   type DecodedReceiptProof,
 } from './receiptProof.js';
 import type { DecodedBoxMinterConfigData } from '../../../../shared/boxMinterConfigCodec.js';
-import { readBoxMinterConfig } from './boxMinterConfigRead.js';
-import {
-  BOX_MINTER_CONFIG_SEED,
-  BOX_MINTER_MIN_OPENABLE_ITEMS_PER_BOX,
-} from '../../../../shared/boxMinterProtocol.js';
-import {
-  normalizeBoxMinterMetadataBaseForComparison,
-  normalizeDropId,
-  type SolanaCluster,
-} from '../../../../shared/deploymentCore.js';
+import { normalizeDropId } from '../../../../shared/deploymentCore.js';
 import {
   dasAssetBoxId,
   dasAssetDudeId,
@@ -48,7 +38,6 @@ import { ownedAssetPages } from './receiptAssetSearch.js';
 import {
   HELIUS_SEARCH_ASSETS_MAX_CANDIDATES,
   HELIUS_SEARCH_ASSETS_MAX_CURSOR_PAGES,
-  HELIUS_SEARCH_ASSETS_MAX_PAGE_BYTES,
   HELIUS_SEARCH_ASSETS_PAGE_LIMITS,
 } from '../../../../shared/heliusDas.js';
 import {
@@ -74,17 +63,12 @@ import { classifyAuthenticatedRequestError, withAuthenticatedRequest } from './a
 import { isRecord, ProfileReadError, type ApiErrorCode } from './dataAccess.js';
 import { apiErrorBody, apiResponse, httpStatusForApiErrorCode, jsonResponse, type ApiErrorLike } from './httpResponse.js';
 import {
-  parseSolanaRpcAccount,
-  SolanaProviderError,
-} from './solanaProvider.js';
-import { translateSolanaProviderError } from './solanaProviderErrors.js';
-import {
   createSolanaReadProvider,
   SOLANA_READ_RETRY,
   SOLANA_SINGLE_ATTEMPT,
   type SolanaReadProviderContext as ProviderContext,
 } from './solanaReadProvider.js';
-import { readLatestBlockhashWithContext, readSolanaLookupTable } from './solanaRpcReads.js';
+import { readLatestBlockhashWithContext } from './solanaRpcReads.js';
 import { buildSizedTransaction, SOLANA_MAX_RAW_TX_BYTES } from './solanaTransaction.js';
 import { D1CommerceRepository, commerceKeys } from './commerceRepository.js';
 import { resolveD1AuthWalletBinding } from './authWalletBindingD1.js';
@@ -122,20 +106,7 @@ class IrlClaimError extends Error {
   }
 }
 
-type IrlClaimRuntime = {
-  config: ApiDropConfig;
-  dropId: string;
-  cluster: SolanaCluster;
-  boxMinterProgramId: PublicKey;
-  boxMinterConfigPda: PublicKey;
-  collectionMint: PublicKey;
-  receiptsMerkleTree: PublicKey;
-  deliveryLookupTable?: PublicKey;
-  receiptsTreeMaxDepth?: number;
-  receiptsTreeCanopyDepth: number;
-  itemsPerBox: number;
-  maxDudeId: number;
-};
+type IrlClaimRuntime = ReturnType<typeof buildRuntime>;
 
 type CommerceReadContext = {
   commerceDb: D1Database;
@@ -223,52 +194,16 @@ function canonicalWallet(value: string): string {
   }
 }
 
-function publicKey(label: string, value: string | undefined, required = true): PublicKey | undefined {
-  const normalized = String(value || '').trim();
-  if (!normalized) {
-    if (!required) return undefined;
-    throw new IrlClaimError('failed-precondition', `${label} is not configured.`);
-  }
-  try {
-    const key = new PublicKey(normalized);
-    if (required && key.equals(PublicKey.default)) {
-      throw new IrlClaimError('failed-precondition', `${label} is not configured.`);
-    }
-    return key;
-  } catch (error) {
-    if (error instanceof IrlClaimError) throw error;
-    throw new IrlClaimError('failed-precondition', `${label} is invalid.`);
-  }
-}
-
-function buildRuntime(config: ApiDropConfig): IrlClaimRuntime {
-  const dropId = normalizeDropId(config.dropId);
-  const itemsPerBox = Number(config.itemsPerBox);
-  const maxSupply = Number(config.maxSupply);
-  const maxDudeId = resolveDropMaxFigureId(config);
-  if (
-    itemsPerBox < BOX_MINTER_MIN_OPENABLE_ITEMS_PER_BOX ||
-    !Number.isInteger(maxSupply) || maxSupply < 1 ||
-    !Number.isSafeInteger(maxDudeId) || maxDudeId > 0xffff
-  ) {
-    throw new IrlClaimError('failed-precondition', 'This drop does not use secret claim codes.');
-  }
-  const boxMinterProgramId = publicKey('BOX_MINTER_PROGRAM_ID', config.boxMinterProgramId)!;
-  const boxMinterConfigPda = publicKey('BOX_MINTER_CONFIG_PDA', resolveDropConfigRole(config, 'operations').boxMinterConfigPda, false) ||
-    PublicKey.findProgramAddressSync([Buffer.from(BOX_MINTER_CONFIG_SEED)], boxMinterProgramId)[0];
+function buildRuntime(config: ApiDropConfig) {
   return {
-    config,
-    dropId,
-    cluster: config.solanaCluster,
-    boxMinterProgramId,
-    boxMinterConfigPda,
-    collectionMint: publicKey('COLLECTION_MINT', config.collectionMint)!,
-    receiptsMerkleTree: publicKey('RECEIPTS_MERKLE_TREE', config.receiptsMerkleTree)!,
-    deliveryLookupTable: publicKey('DELIVERY_LOOKUP_TABLE', config.deliveryLookupTable, false),
+    ...buildOpeningDropRuntime(config, {
+      error: IrlClaimError,
+      invalidConfigurationMessage: 'This drop does not use secret claim codes.',
+    }),
+    receiptsMerkleTree: configuredDropPublicKey('RECEIPTS_MERKLE_TREE', config.receiptsMerkleTree, IrlClaimError),
+    deliveryLookupTable: configuredDropPublicKey('DELIVERY_LOOKUP_TABLE', config.deliveryLookupTable, IrlClaimError, false),
     ...(config.receiptsTreeMaxDepth == null ? {} : { receiptsTreeMaxDepth: config.receiptsTreeMaxDepth }),
     receiptsTreeCanopyDepth: Number(config.receiptsTreeCanopyDepth || 0),
-    itemsPerBox,
-    maxDudeId,
   };
 }
 
@@ -281,39 +216,19 @@ function clusterSharesCollection(runtime: IrlClaimRuntime): boolean {
   return Object.values(API_DROPS).filter((drop) => collectionScopeKey(drop) === key).length > 1;
 }
 
-function provider(context: ProviderContext, runtime: IrlClaimRuntime) {
-  return createSolanaReadProvider(context, runtime.cluster, 'irl-claim', SOLANA_READ_RETRY);
-}
-
-function translateProviderError(
-  context: ProviderContext,
-  error: unknown,
-  assetId?: string,
-): IrlClaimError {
-  return translateSolanaProviderError(error, {
-    signal: context.signal,
-    providerName: 'Claim provider',
-    createError: (code, message, details) => new IrlClaimError(code, message, details),
-    notFound: (failure) => new IrlClaimError(
-      'not-found',
-      'Asset proof not found',
-      failure.resource === 'asset-proof' ? { assetId } : undefined,
-    ),
-  });
-}
-
-async function rpcCall(
-  context: ProviderContext,
-  runtime: IrlClaimRuntime,
-  method: string,
-  params: unknown,
-): Promise<unknown> {
-  try {
-    return await provider(context, runtime).rpc(method, params);
-  } catch (error) {
-    throw translateProviderError(context, error);
-  }
-}
+const { rpcCall, fetchAssetProof, loadConfig, loadLatestBlockhash, loadLookupTable } = createSolanaReadProvider({
+  error: IrlClaimError,
+  providerName: 'Claim provider',
+  requestIdPrefix: 'irl-claim',
+  notFound: (failure, assetId) => new IrlClaimError(
+    'not-found', 'Asset proof not found', failure.resource === 'asset-proof' ? { assetId } : undefined,
+  ),
+  retry: SOLANA_READ_RETRY,
+  restRetry: SOLANA_SINGLE_ATTEMPT,
+  config: { collection: 'owner-only', diagnostics: 'opening' },
+  blockhash: readLatestBlockhashWithContext,
+  lookupTable: { missing: 'empty', inactive: 'allow' },
+});
 
 async function fetchOwnedAssets(
   context: ProviderContext,
@@ -346,100 +261,13 @@ async function fetchOwnedAssets(
   return scan();
 }
 
-async function fetchAssetProof(
-  context: ProviderContext,
-  runtime: IrlClaimRuntime,
-  assetId: string,
-): Promise<Record<string, unknown>> {
-  try {
-    return await provider(context, runtime).getAssetProof(assetId, {
-      restRetry: SOLANA_SINGLE_ATTEMPT,
-    });
-  } catch (error) {
-    throw translateProviderError(context, error, assetId);
-  }
-}
-
-function parseRpcAccount(value: unknown, label: string): { owner: PublicKey; data: Uint8Array } {
-  try {
-    return parseSolanaRpcAccount(value, { maxEncodedBytes: HELIUS_SEARCH_ASSETS_MAX_PAGE_BYTES });
-  } catch (error) {
-    if (error instanceof SolanaProviderError && error.reason === 'account-shape') {
-      throw new IrlClaimError('failed-precondition', `${label} is invalid.`);
-    }
-    throw new IrlClaimError('unavailable', 'Claim provider returned invalid account data.');
-  }
-}
-
-
 function validateOnchainConfig(runtime: IrlClaimRuntime, decoded: DecodedBoxMinterConfigData): PublicKey {
-  const coreCollection = new PublicKey(decoded.coreCollection);
-  if (
-    !matchesCommittedDropConfig(decoded, {
-      ...runtime.config,
-      collectionMint: runtime.collectionMint.toBase58(),
-      itemsPerBox: runtime.itemsPerBox,
-    }, 'operations')
-  ) {
-    throw new IrlClaimError('failed-precondition', 'Committed drop configuration does not match the on-chain config.', {
-      dropId: runtime.dropId,
-      configuredMetadataBase: runtime.config.metadataBase,
-      onchainMetadataBase: normalizeBoxMinterMetadataBaseForComparison(decoded.uriBase),
-    });
-  }
-  return coreCollection;
+  return validateOpeningConfig(runtime, decoded, IrlClaimError);
 }
 
-async function loadOnchainState(
-  context: ProviderContext,
-  runtime: IrlClaimRuntime,
-): Promise<OnchainState> {
-  const missingConfiguration = () => new IrlClaimError('failed-precondition', 'On-chain mint configuration is missing.', {
-    dropId: runtime.dropId,
-  });
-  const decoded = await readBoxMinterConfig({
-    rpc: (method, params) => rpcCall(context, runtime, method, params),
-    collectionMint: runtime.collectionMint,
-    configPda: runtime.boxMinterConfigPda,
-    programId: runtime.boxMinterProgramId,
-    parseAccount: parseRpcAccount,
-    collectionPolicy: 'owner-only',
-    decodeOptions: { validateItemsPerBox: true, normalizeDiscountMintsPerWallet: true },
-    errors: {
-      invalidResponse: () => new IrlClaimError('unavailable', 'Claim provider returned an invalid account response.'),
-      missingCollection: missingConfiguration,
-      missingConfig: missingConfiguration,
-      invalidCollection: () => new IrlClaimError('failed-precondition', 'COLLECTION_MINT is not an MPL Core collection account.'),
-      invalidConfigOwner: () => new IrlClaimError('failed-precondition', 'BOX_MINTER_CONFIG_PDA has an unexpected owner.'),
-      invalidConfig: (error) => new IrlClaimError('failed-precondition', error.message, error.details),
-    },
-  });
+async function loadOnchainState(context: ProviderContext, runtime: IrlClaimRuntime): Promise<OnchainState> {
+  const decoded = await loadConfig(context, runtime);
   return { config: decoded, coreCollection: validateOnchainConfig(runtime, decoded) };
-}
-
-async function loadLatestBlockhash(
-  context: ProviderContext,
-  runtime: IrlClaimRuntime,
-): Promise<{ blockhash: string; blockhashContextSlot: number }> {
-  return readLatestBlockhashWithContext({
-    rpc: (method, params) => rpcCall(context, runtime, method, params),
-    invalidResponse: () => new IrlClaimError('unavailable', 'Claim provider returned an invalid blockhash.'),
-  });
-}
-
-async function loadLookupTable(
-  context: ProviderContext,
-  runtime: IrlClaimRuntime,
-): Promise<AddressLookupTableAccount[]> {
-  return readSolanaLookupTable({
-    rpc: (method, params) => rpcCall(context, runtime, method, params),
-    address: runtime.deliveryLookupTable,
-    parseAccount: (value) => parseRpcAccount(value, 'DELIVERY_LOOKUP_TABLE'),
-    label: 'DELIVERY_LOOKUP_TABLE',
-    missing: 'empty',
-    inactive: 'allow',
-    configurationError: (message) => new IrlClaimError('failed-precondition', message),
-  });
 }
 
 async function loadBoundWallet(
@@ -506,12 +334,8 @@ function parseProof(
     return decodeReceiptProof({
       asset,
       proof,
-      expectedTree: runtime.receiptsMerkleTree,
       expectedOwner: owner,
-      dimensions: {
-        maxDepth: runtime.receiptsTreeMaxDepth,
-        canopyDepth: runtime.receiptsTreeCanopyDepth,
-      },
+      ...receiptProofTree(runtime),
       maxProofAccounts: 64,
     });
   } catch (error) {
@@ -569,7 +393,7 @@ function burnInstruction(
 }
 
 function mintReceiptsInstruction(
-  runtime: IrlClaimRuntime,
+  runtime: Pick<IrlClaimRuntime, 'boxMinterProgramId' | 'boxMinterConfigPda' | 'receiptsMerkleTree'>,
   cosigner: PublicKey,
   owner: PublicKey,
   coreCollection: PublicKey,

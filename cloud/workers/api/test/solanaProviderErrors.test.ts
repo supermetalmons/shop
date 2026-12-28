@@ -5,7 +5,7 @@ import { SolanaProviderError } from '../src/solanaProvider.ts';
 import { deliveryPrepareTestHooks } from '../src/deliveryPrepare.ts';
 import { receiptTransferTestHooks } from '../src/receiptTransfer.ts';
 import { irlClaimTestHooks } from '../src/irlClaim.ts';
-import { rpcCall, fetchAssetProof } from '../src/adminIrlRedeemOnchain.ts';
+import { rpcCall, fetchAsset, fetchAssetProof } from '../src/adminIrlRedeemOnchain.ts';
 import { buildRuntime } from '../src/adminIrlRedeemRuntime.ts';
 import { API_DROPS } from '../src/dropConfig.ts';
 import type { SolanaReadProviderContext } from '../src/solanaReadProvider.ts';
@@ -149,6 +149,48 @@ test('receipt and claim adapters preserve missing-proof details for RPC and REST
           });
         },
       }), { code: 'not-found', message: 'Asset proof not found', details: rest ? undefined : { assetId } });
+    }
+  }
+});
+
+test('asset reads distinguish REST 404 from an empty RPC result after indexing', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const retryHint = 'Asset not found. If you just transferred or minted it, wait a few seconds and try again.';
+  const readers = [
+    {
+      name: 'DeliveryPrepareError',
+      read: deliveryPrepareTestHooks.fetchAsset,
+      rpcMessage: 'Asset not found.',
+      restMessage: 'Delivery provider is temporarily unavailable.',
+      restCode: 'unavailable',
+    },
+    {
+      name: 'AdminIrlRedeemPrepareError', read: fetchAsset,
+      rpcMessage: retryHint, restMessage: 'Asset not found.', restCode: 'not-found',
+    },
+    {
+      name: 'ReceiptTransferError', read: receiptTransferTestHooks.fetchAsset,
+      rpcMessage: retryHint, restMessage: 'Asset not found.', restCode: 'not-found',
+    },
+  ];
+  for (const reader of readers) {
+    for (const rest of [false, true]) {
+      await assert.rejects(reader.read({
+        apiKey: 'test-key',
+        signal: new AbortController().signal,
+        providerFetch: async (_input, init) => {
+          t.mock.timers.tick(12_000);
+          if (!init?.body) return new Response(null, { status: 404 });
+          const { id } = JSON.parse(String(init.body));
+          return Response.json({ jsonrpc: '2.0', id,
+            ...(rest ? { error: { code: -32601, message: 'method not found' } } : { result: null }),
+          });
+        },
+      }, { cluster: drop.solanaCluster }, 'asset'), {
+        name: reader.name,
+        code: rest ? reader.restCode : 'not-found',
+        message: rest ? reader.restMessage : reader.rpcMessage,
+      });
     }
   }
 });

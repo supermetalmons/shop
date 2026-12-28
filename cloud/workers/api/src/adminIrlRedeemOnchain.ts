@@ -1,30 +1,26 @@
-import {
-  type AddressLookupTableAccount,
-  PublicKey,
-} from '@solana/web3.js';
-import { readBoxMinterConfig } from './boxMinterConfigRead.js';
+import { PublicKey } from '@solana/web3.js';
 import { BOX_MINTER_PENDING_OPEN_SEED } from '../../../../shared/boxMinterProtocol.js';
 import type { DasAsset } from '../../../../shared/dasAsset.js';
-import { HELIUS_SEARCH_ASSETS_MAX_PAGE_BYTES } from '../../../../shared/heliusDas.js';
 import { AdminIrlRedeemPrepareError } from './adminIrlRedeemErrors.js';
 import type { AdminIrlRedeemRuntime } from './adminIrlRedeemRuntime.js';
-import { matchesCommittedDropConfig } from './committedDropConfig.js';
+import { validateReceiptConfig } from './boxMinterConfigRead.js';
 import { isRecord } from './dataAccess.js';
 import {
   decodeReceiptProof,
   ReceiptProofDecodeError,
   type DecodedReceiptProof,
 } from './receiptProof.js';
-import { SolanaProviderError, parseSolanaRpcAccount } from './solanaProvider.js';
-import { translateSolanaProviderError } from './solanaProviderErrors.js';
+import { receiptReadNotFound } from './solanaProviderErrors.js';
 import {
   createSolanaReadProvider,
   SOLANA_READ_RETRY,
   SOLANA_REST_READ_RETRY,
   type SolanaReadProviderContext as ProviderContext,
 } from './solanaReadProvider.js';
-import { readLatestBlockhash, readSolanaLookupTable } from './solanaRpcReads.js';
+import { receiptProofTree } from './solanaDropRuntime.js';
+import { readLatestBlockhash } from './solanaRpcReads.js';
 
+export { receiptDropIdentity } from './solanaDropRuntime.js';
 export { buildRuntime } from './adminIrlRedeemRuntime.js';
 export type { ProviderContext };
 
@@ -33,137 +29,27 @@ export type OnchainState = {
   coreCollection: PublicKey;
 };
 
-function provider(context: ProviderContext, runtime: AdminIrlRedeemRuntime) {
-  return createSolanaReadProvider(context, runtime.cluster, 'admin-irl-redeem', SOLANA_READ_RETRY);
-}
+const { rpcCall, fetchAsset, fetchAssetProof, loadConfig, loadLatestBlockhash, loadLookupTable } = createSolanaReadProvider({
+  error: AdminIrlRedeemPrepareError,
+  providerName: 'Admin IRL redeem provider',
+  requestIdPrefix: 'admin-irl-redeem',
+  notFound: receiptReadNotFound(AdminIrlRedeemPrepareError),
+  retry: SOLANA_READ_RETRY,
+  restRetry: SOLANA_REST_READ_RETRY,
+  indexingRetry: { attempts: 6, baseDelayMs: 300, maxElapsedMs: 12_000, capDelayToRemaining: false },
+  config: { collection: 'owner-only', diagnostics: 'admin-redeem' },
+  blockhash: readLatestBlockhash,
+  lookupTable: { missing: 'empty', inactive: 'empty' },
+});
 
-function translateProviderError(
-  context: ProviderContext,
-  error: unknown,
-  assetId?: string,
-): AdminIrlRedeemPrepareError {
-  return translateSolanaProviderError(error, {
-    signal: context.signal,
-    providerName: 'Admin IRL redeem provider',
-    createError: (code, message, details) => new AdminIrlRedeemPrepareError(code, message, details),
-    notFound: (failure) => {
-      if (failure.method === 'getAssetRest') {
-        return new AdminIrlRedeemPrepareError('not-found', 'Asset not found.');
-      }
-      if (failure.method === 'getAssetProofRest') {
-        return new AdminIrlRedeemPrepareError('not-found', 'Asset proof not found');
-      }
-      if (failure.resource === 'asset-proof') {
-        return new AdminIrlRedeemPrepareError('not-found', 'Asset proof not found', { assetId });
-      }
-      return new AdminIrlRedeemPrepareError(
-        'not-found',
-        'Asset not found. If you just transferred or minted it, wait a few seconds and try again.',
-      );
-    },
-  });
-}
-
-export async function rpcCall(
-  context: ProviderContext,
-  runtime: AdminIrlRedeemRuntime,
-  method: string,
-  params: unknown,
-): Promise<unknown> {
-  try {
-    return await provider(context, runtime).rpc(method, params);
-  } catch (error) {
-    throw translateProviderError(context, error);
-  }
-}
-
-export async function fetchAsset(
-  context: ProviderContext,
-  runtime: AdminIrlRedeemRuntime,
-  assetId: string,
-): Promise<DasAsset> {
-  try {
-    return await provider(context, runtime).getAsset(assetId, {
-      indexingRetry: {
-        attempts: 6,
-        baseDelayMs: 300,
-        capDelayToRemaining: false,
-        maxElapsedMs: 12_000,
-      },
-      restRetry: SOLANA_REST_READ_RETRY,
-    });
-  } catch (error) {
-    throw translateProviderError(context, error, assetId);
-  }
-}
-
-export async function fetchAssetProof(
-  context: ProviderContext,
-  runtime: AdminIrlRedeemRuntime,
-  assetId: string,
-): Promise<Record<string, unknown>> {
-  try {
-    return await provider(context, runtime).getAssetProof(assetId, {
-      restRetry: SOLANA_REST_READ_RETRY,
-    });
-  } catch (error) {
-    throw translateProviderError(context, error, assetId);
-  }
-}
-
-function parseRpcAccount(value: unknown, label: string): { owner: PublicKey; data: Uint8Array } {
-  try {
-    return parseSolanaRpcAccount(value, { maxEncodedBytes: HELIUS_SEARCH_ASSETS_MAX_PAGE_BYTES });
-  } catch (error) {
-    if (error instanceof SolanaProviderError && error.reason === 'account-shape') {
-      throw new AdminIrlRedeemPrepareError('failed-precondition', `${label} is invalid.`);
-    }
-    throw new AdminIrlRedeemPrepareError('unavailable', 'Admin IRL redeem provider returned invalid account data.');
-  }
-}
+export { rpcCall, fetchAsset, fetchAssetProof, loadLatestBlockhash, loadLookupTable };
 
 export async function loadOnchainState(
   context: ProviderContext,
   runtime: AdminIrlRedeemRuntime,
 ): Promise<OnchainState> {
-  const decoded = await readBoxMinterConfig({
-    rpc: (method, params) => rpcCall(context, runtime, method, params),
-    collectionMint: runtime.collectionMint,
-    configPda: runtime.boxMinterConfigPda,
-    programId: runtime.boxMinterProgramId,
-    parseAccount: parseRpcAccount,
-    collectionPolicy: 'owner-only',
-    errors: {
-      invalidResponse: () => new AdminIrlRedeemPrepareError('unavailable', 'Admin IRL redeem provider returned an invalid account response.'),
-      missingCollection: () => new AdminIrlRedeemPrepareError('failed-precondition', 'Configured collection was not found on-chain.', {
-        collection: runtime.collectionMint.toBase58(),
-        dropId: runtime.dropId,
-      }),
-      missingConfig: () => new AdminIrlRedeemPrepareError('failed-precondition', 'Box minter config PDA not found.', {
-        configPda: runtime.boxMinterConfigPda.toBase58(),
-        dropId: runtime.dropId,
-      }),
-      invalidCollection: () => new AdminIrlRedeemPrepareError('failed-precondition', 'Configured collection is not an MPL Core collection.'),
-      invalidConfigOwner: (actualOwner) => new AdminIrlRedeemPrepareError('failed-precondition', 'Box minter config PDA has an unexpected owner.', {
-        configPda: runtime.boxMinterConfigPda.toBase58(),
-        expectedOwner: runtime.boxMinterProgramId.toBase58(),
-        actualOwner: actualOwner.toBase58(),
-        dropId: runtime.dropId,
-      }),
-      invalidConfig: (error) => new AdminIrlRedeemPrepareError('failed-precondition', error.message, error.details),
-    },
-  });
-  const coreCollection = new PublicKey(decoded.coreCollection);
-  if (runtime.config.operationsConfig && !matchesCommittedDropConfig(decoded, runtime.config, 'operations')) {
-    throw new AdminIrlRedeemPrepareError('failed-precondition', 'Committed operations configuration does not match the on-chain config.');
-  }
-  if (!coreCollection.equals(runtime.collectionMint)) {
-    throw new AdminIrlRedeemPrepareError('failed-precondition', 'COLLECTION_MINT does not match on-chain config', {
-      configured: runtime.collectionMint.toBase58(),
-      onchain: coreCollection.toBase58(),
-      dropId: runtime.dropId,
-    });
-  }
+  const decoded = await loadConfig(context, runtime);
+  const coreCollection = validateReceiptConfig(runtime, decoded, AdminIrlRedeemPrepareError);
   return { admin: new PublicKey(decoded.admin), coreCollection };
 }
 
@@ -189,39 +75,6 @@ export async function loadPendingOpenAccounts(
   return result.value.map(Boolean);
 }
 
-export async function loadLatestBlockhash(context: ProviderContext, runtime: AdminIrlRedeemRuntime): Promise<string> {
-  return readLatestBlockhash({
-    rpc: (method, params) => rpcCall(context, runtime, method, params),
-    invalidResponse: () => new AdminIrlRedeemPrepareError('unavailable', 'Admin IRL redeem provider returned an invalid blockhash.'),
-  });
-}
-
-export async function loadLookupTable(
-  context: ProviderContext,
-  runtime: AdminIrlRedeemRuntime,
-): Promise<AddressLookupTableAccount[]> {
-  return readSolanaLookupTable({
-    rpc: (method, params) => rpcCall(context, runtime, method, params),
-    address: runtime.deliveryLookupTable,
-    parseAccount: (value) => parseRpcAccount(value, 'DELIVERY_LOOKUP_TABLE'),
-    label: 'DELIVERY_LOOKUP_TABLE',
-    missing: 'empty',
-    inactive: 'empty',
-    configurationError: (message) => new AdminIrlRedeemPrepareError('failed-precondition', message),
-  });
-}
-
-export function receiptDropIdentity(runtime: AdminIrlRedeemRuntime) {
-  return {
-    collectionMintStr: runtime.collectionMint.toBase58(),
-    metadataBase: runtime.config.metadataBase,
-    metadataBaseAliases: runtime.config.metadataBaseAliases,
-    receiptsMerkleTree: runtime.receiptsMerkleTree,
-    receiptPoolId: runtime.config.receiptPoolId,
-    receiptMaxId: runtime.receiptMaxId,
-  };
-}
-
 export function parseProof(
   asset: DasAsset,
   proof: Record<string, unknown>,
@@ -232,12 +85,8 @@ export function parseProof(
     return decodeReceiptProof({
       asset,
       proof,
-      expectedTree: runtime.receiptsMerkleTree,
       expectedOwner: owner,
-      dimensions: {
-        maxDepth: runtime.receiptsTreeMaxDepth,
-        canopyDepth: runtime.receiptsTreeCanopyDepth,
-      },
+      ...receiptProofTree(runtime),
     });
   } catch (error) {
     if (!(error instanceof ReceiptProofDecodeError)) throw error;
