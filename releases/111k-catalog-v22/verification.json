@@ -1,0 +1,188 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-cigarettes-prefella-v22-20261228",
+  "definitionSha256": "b0dee0d39c6244a56771e04db9ca415610abe083e72c82f1c40b763b0ec9721b",
+  "activatedUtc": "2026-12-28T22:34:22.919Z",
+  "verifiedUtc": "2026-12-28T23:03:00Z",
+  "registry": {
+    "state": "active",
+    "catalogVersion": "111k-v22",
+    "catalogSha256": "5a7901633a815cf310913c18f56856d83ac4fc3e3a475c85b4fb670362f0ecf9",
+    "revision": 51,
+    "catalogRevision": 15,
+    "operationPointerCleared": true,
+    "originalRevision": 48
+  },
+  "publication": {
+    "slots": 111111,
+    "readyAtActivation": 1222,
+    "published": 1222,
+    "publiclyReadyAtVerification": 1205,
+    "hatchedAtVerification": 17,
+    "futureAllocations": 4333,
+    "verificationPasses": 2,
+    "conflicts": 0,
+    "retrying": 0,
+    "pendingEnrichment": 0,
+    "failedEnrichment": 0,
+    "journalResumes": 1
+  },
+  "allocation": {
+    "blocks": [
+      {
+        "collectionBlock": "Cigarettes Look Like 1s",
+        "category": "painting",
+        "artworks": 2222,
+        "ready": 1111,
+        "future": 1111
+      },
+      {
+        "collectionBlock": "PreFellas",
+        "category": "painting",
+        "artworks": 3333,
+        "ready": 111,
+        "future": 3222
+      }
+    ],
+    "paintings": 5555,
+    "animated": 0,
+    "holderOnly": 1222,
+    "futureOnly": 4333,
+    "overlap": 0,
+    "overwrittenPrior": 0
+  },
+  "applyMedia": {
+    "mediaObjects": 5555,
+    "traitSources": 5555,
+    "checkedAt": "2026-12-28T21:59:21.499Z",
+    "definitionSha256": "b0dee0d39c6244a56771e04db9ca415610abe083e72c82f1c40b763b0ec9721b"
+  },
+  "scheduler": {
+    "worker": "mons-shop-api",
+    "cadence": "*/5 * * * *",
+    "observationDeadlineUtc": "2026-12-28T22:59:52.329Z",
+    "successfulRuns": [
+      {
+        "utc": "2026-12-28T22:35:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-28T22:40:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-28T22:45:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-28T22:50:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-28T22:55:00Z",
+        "requests": 1,
+        "errors": 0
+      },
+      {
+        "utc": "2026-12-28T23:00:00Z",
+        "requests": 1,
+        "errors": 0
+      }
+    ],
+    "verifiedInvocation": {
+      "scheduledUtc": "2026-12-28T23:00:07.000Z",
+      "workerVersionId": "f6938cc6-093c-4cae-ac87-a074ac117aa2",
+      "jobCount": 13,
+      "ethereumReveal": "succeeded"
+    }
+  },
+  "cleanup": {
+    "obsoleteFreeRows": 0,
+    "obsoletePoolRows": 0,
+    "legacyFreeRows": 0,
+    "legacyPoolRows": 0,
+    "temporaryCandidates": 0,
+    "temporaryActivationCandidates": 0,
+    "temporaryTraitStaging": 0,
+    "temporaryFreshEggs": 0,
+    "openCatalogJobs": 0,
+    "openHatchJobs": 0
+  },
+  "publicHealth": {
+    "firstCheckedUtc": "2026-12-28T21:20:17.569Z",
+    "lastCheckedUtc": "2026-12-28T23:03:01.405Z",
+    "checks": 894,
+    "failures": 0,
+    "catalogRevisions": [
+      14,
+      15
+    ],
+    "checksByRoute": [
+      {
+        "route": "config",
+        "checks": 298,
+        "failures": 0
+      },
+      {
+        "route": "stats",
+        "checks": 298,
+        "failures": 0
+      },
+      {
+        "route": "hatching/ready",
+        "checks": 298,
+        "failures": 0
+      }
+    ],
+    "scopedMetadataSamples": 1,
+    "storefronts": [
+      {
+        "host": "mons.shop",
+        "status": 200
+      },
+      {
+        "host": "www.mons.shop",
+        "status": 200
+      }
+    ],
+    "transientFailures": []
+  },
+  "apiRollout": {
+    "rolloutId": "daab76d9-86d4-4d83-b967-8f526afc2f03",
+    "workerVersionId": "f6938cc6-093c-4cae-ac87-a074ac117aa2",
+    "deployedUtc": "2026-12-28T21:48:00.351435Z",
+    "observedAtFullTrafficUtc": "2026-12-28T21:48:07.568Z",
+    "trafficPercentage": 100,
+    "coordinatorPropagationMs": 300000,
+    "validation": {
+      "command": "npm run deploy:api",
+      "unitTestsPassed": 6387,
+      "runtimeTestsPassed": 112,
+      "workerBundlePassed": true,
+      "workerStartupPassed": true,
+      "pendingDataAndOpsMigrations": 0,
+      "commerceReadiness": "bounded release gate passed",
+      "localStressTest": {
+        "requests": 200,
+        "published": 4000,
+        "publicationMsFromAdmission": 78577.35,
+        "publicationWaitLimitMs": 180000,
+        "overallTimeoutMs": 300000
+      }
+    }
+  },
+  "holderMetadata": {
+    "checkedAt": "2026-12-28T23:03:01Z",
+    "total": 1222,
+    "published": 1222,
+    "ready": 1205,
+    "verifiedReadyEggs": 1205,
+    "hatched": 17,
+    "creditedHatches": 17
+  }
+}

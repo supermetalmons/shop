@@ -1,0 +1,160 @@
+{
+  "deploymentId": "mainnet-v1",
+  "chainId": 1,
+  "batchId": "mainnet-cigarettes-prefella-v22-20261228",
+  "catalog": {
+    "predecessor": {
+      "catalogVersion": "111k-v21",
+      "manifestSha256": "2315a57417f9adae3f5c697f9d2a935f8c26e49322400a62c0cd525b35950cc6"
+    },
+    "target": {
+      "catalogVersion": "111k-v22",
+      "manifestSha256": "5a7901633a815cf310913c18f56856d83ac4fc3e3a475c85b4fb670362f0ecf9"
+    }
+  },
+  "suppliedInputSha256": "af1c5c45f06602eca30a5f51599991080c66eadb8096b92d3239357bc9a9660a",
+  "sourceSha256": "47cf941ba092a8422e0dfd8f059a166c18f15c28170d20d2c8cd337ba75f92f7",
+  "definitionSha256": "b0dee0d39c6244a56771e04db9ca415610abe083e72c82f1c40b763b0ec9721b",
+  "artistMappingSha256": "08588334e5f292914dd60ac8f823644e0c8e1d826bdab9105e238a2a51e9350f",
+  "additions": {
+    "artistCredits": {
+      "Cigarettes Look Like 1s": [
+        "parker ito"
+      ],
+      "PreFellas": [
+        "parker ito"
+      ]
+    },
+    "verifiedMainnetCredits": 5555,
+    "paintings": 5555,
+    "carriedForwardRows": 6248,
+    "carriedForwardGifs": 1197,
+    "changedSourceRows": 0,
+    "removedSourceRows": 0,
+    "previousSourceRows": 157837,
+    "suppliedRows": 157144,
+    "releaseRows": 163392,
+    "blocks": [
+      {
+        "collectionBlock": "Cigarettes Look Like 1s",
+        "category": "painting",
+        "artworks": 2222,
+        "ready": 1111,
+        "future": 1111
+      },
+      {
+        "collectionBlock": "PreFellas",
+        "category": "painting",
+        "artworks": 3333,
+        "ready": 111,
+        "future": 3222
+      }
+    ]
+  },
+  "policy": {
+    "preassigned": 1222,
+    "ordinary": 0,
+    "future": 4333
+  },
+  "promotionMedia": {
+    "mediaObjects": 5555,
+    "traitSources": 5555,
+    "checkedAt": "2026-12-28T21:35:46.111Z",
+    "definitionSha256": "b0dee0d39c6244a56771e04db9ca415610abe083e72c82f1c40b763b0ec9721b"
+  },
+  "publicationReceipts": {
+    "verifiedCdnPublicationRecords": 33330,
+    "verifiedCdnPublicationBytes": 35739014841,
+    "verifiedCdnMetadata": 5555,
+    "uploaded": 33325,
+    "matchingExisting": 5,
+    "journalConfirmations": 33330,
+    "verification": "durable-full-v1: r2-md5-size-cache-control-content-type-and-fresh-public-range",
+    "optionalFullPngDownloads": 3561,
+    "optionalFullPngBytes": 12783335326,
+    "sourcePngPixelChecks": 5555,
+    "sourceWebpDecodes": 22220,
+    "sourceArchiveChecksums": 11110,
+    "sourceLabelDifferences": 0,
+    "sourceArtistCredits": 0,
+    "retainedAttributes": 52499,
+    "blocks": {
+      "Cigarettes Look Like 1s": {
+        "paintings": 2222,
+        "pixelDimensions": [
+          2508,
+          2508
+        ],
+        "retainedAttributes": 22547
+      },
+      "PreFellas": {
+        "paintings": 3333,
+        "pixelDimensions": [
+          1200,
+          1200
+        ],
+        "retainedAttributes": 29952
+      }
+    },
+    "receiptSha256": [
+      "225095fad9bba0ceab8fc882fad2c2a9d84f811c385e6926d2cdf7692f3efe1d"
+    ],
+    "releaseProofSha256": "14af5c16b19b3e9d818f8346e2b309a74f6d89a8b005cce3533c41316b35c864",
+    "checkedAt": "2026-12-28T21:23:04.135647+00:00"
+  },
+  "mediaChecks": {
+    "suppliedSha256": "af1c5c45f06602eca30a5f51599991080c66eadb8096b92d3239357bc9a9660a",
+    "startedUtc": "2026-12-28T21:21:44.093Z",
+    "newPaintings": 5555,
+    "sourceArtistCredits": 0,
+    "sourceRecordsChecked": 5555,
+    "retainedAttributes": 52499,
+    "traitChecksumMatches": 5555,
+    "matchedPngs": 5555,
+    "traitMatches": 5555,
+    "sourceCredits": 0,
+    "headChecks": 4,
+    "webpByVariant": {
+      "mid": 5555,
+      "thumbs": 5555,
+      "thumbs/260": 5555,
+      "thumbs/140": 5555
+    },
+    "origins": [
+      "https://mons.shop",
+      "https://vvv.so",
+      "https://www.vvv.so"
+    ],
+    "range": "bytes=0-32",
+    "retries": 0,
+    "failures": 0,
+    "rangedMediaChecks": 83325,
+    "complete": true,
+    "checkedUtc": "2026-12-28T21:36:03.795Z"
+  },
+  "boundaryChecks": {
+    "manifestSha256": "5a7901633a815cf310913c18f56856d83ac4fc3e3a475c85b4fb670362f0ecf9",
+    "objects": 100,
+    "head": 100,
+    "ranged": 300,
+    "byType": {
+      "png": 17,
+      "webp": 67,
+      "mp4": 10,
+      "glb": 2,
+      "gif": 4
+    },
+    "gifPreviews": 4,
+    "retries": 0,
+    "checkedAt": "2026-12-28T21:21:08.657Z"
+  },
+  "rehearsal": {
+    "runtime": "local Miniflare with SQLite, D1, R2 and simulated chain and traits",
+    "ready": 1222,
+    "published": 1222,
+    "future": 4333,
+    "supply": 111111,
+    "verificationPasses": 2
+  },
+  "focusedTestsPassed": 403
+}

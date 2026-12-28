@@ -414,5 +414,45 @@
         "pool": "quota-0"
       }
     ]
+  },
+  {
+    "version": 2,
+    "batchId": "mainnet-cigarettes-prefella-v22-20261228",
+    "deploymentId": "mainnet-v1",
+    "chainId": 1,
+    "contractAddress": "0x08cded8258730bda384ff198001e47a1b50f7f9d",
+    "metadataBaseUri": "https://cdn.mons.shop/111k/",
+    "deploymentBlock": 26387160,
+    "originCatalogVersion": "111k-v8",
+    "sourceSha256": "47cf941ba092a8422e0dfd8f059a166c18f15c28170d20d2c8cd337ba75f92f7",
+    "predecessor": {
+      "catalogVersion": "111k-v21",
+      "manifestSha256": "2315a57417f9adae3f5c697f9d2a935f8c26e49322400a62c0cd525b35950cc6"
+    },
+    "target": {
+      "catalogVersion": "111k-v22",
+      "manifestSha256": "5a7901633a815cf310913c18f56856d83ac4fc3e3a475c85b4fb670362f0ecf9"
+    },
+    "ordinaryCount": 0,
+    "collectionBlocksSha256": "836b3daf96bf965c8fe815919391d8f34bc5aafce12cc79ad8255d4c3884979b",
+    "ownerSupplementSha256": "5a31cbfedb39acb4368a9d4e36ce9effa979fba6693898676ba84a23dcbf4d63",
+    "groups": [
+      {
+        "category": "painting",
+        "collectionBlock": "Cigarettes Look Like 1s",
+        "firstId": 82610,
+        "lastId": 84831,
+        "ownerCount": 1111,
+        "pool": "quota-0"
+      },
+      {
+        "category": "painting",
+        "collectionBlock": "PreFellas",
+        "firstId": 84832,
+        "lastId": 88164,
+        "ownerCount": 111,
+        "pool": "quota-1"
+      }
+    ]
   }
 ]
